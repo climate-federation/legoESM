@@ -22,10 +22,12 @@ References
 
 from __future__ import annotations
 
+import contextlib
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.grids.halo import (
@@ -349,7 +351,104 @@ def create_cubed_sphere(
     -------
     CubedSphereGrid
         The grid with all metric terms computed.
+
+    Notes
+    -----
+    The static geometry is computed in float64 whatever ``jax_enable_x64``
+    says, then stored in the requested dtype under the session's x64 policy
+    (with x64 off: 32-bit, unless ``jax_explicit_x64_dtypes=allow``).
+    Built in float32, the spherical-excess areas (l'Huilier for
+    equiangular, corner-angle sum minus 2*pi for ED) lose precision through
+    cancellation on small cells (max relative area error 4.7e-2 at C96 ED,
+    2.0e-3 equiangular) and dx/dy, angles and halo weights lose ~1e-4.
+    On backends without float64 (Apple ``mps``) the build runs on the CPU.
+    A traced ``radius``/``omega`` (differentiating through them) keeps this:
+    the unit-sphere, unit-rotation geometry is built in float64 and the
+    traced scales are applied afterwards (area ~ R^2, lengths ~ R, f ~
+    omega).  Any other traced argument keeps the in-precision build, since
+    autodiff cannot cross the scoped-x64 region; use ``JAX_ENABLE_X64=1``.
+    The Duo-Grid tables are built outside the scoped region, as before (they
+    are computed in NumPy float64 already).
     """
+    def _traced(x):
+        return any(isinstance(v, jax.core.Tracer)
+                   for v in jax.tree_util.tree_leaves(x))
+
+    args = (n, radius, omega, dtype, use_duogrid, k2e_nord, duogrid_ng,
+            stretch_fac, target_lon, target_lat, do_cube_transform, shift_fac,
+            gnomonic)
+    if jax.config.jax_enable_x64 or _traced(args[:1] + args[3:]):
+        grid = _build_cubed_sphere(*args)
+    else:
+        scale = _traced((radius, omega))
+        from legoesm.runtime.backend import supports_float64
+        # Float64-less backends (Apple ``mps``) build on the CPU device.
+        place = (contextlib.nullcontext() if supports_float64()
+                 else jax.default_device(jax.devices("cpu")[0]))
+        # Concrete array scales go in as NumPy so they follow ``place``.
+        r_b, om_b = ((1.0, 1.0) if scale else
+                     tuple(np.asarray(jax.device_get(x))
+                           if isinstance(x, jax.Array) else x
+                           for x in (radius, omega)))
+        # Compile-time eval: under an enclosing jit the build runs eagerly
+        # (no float64 ops are staged into an x64-off computation).
+        with place, jax.ensure_compile_time_eval(), jax.enable_x64(True):
+            g64 = _build_cubed_sphere(
+                n, r_b, om_b, jnp.float64, False, *args[5:])
+            host = jax.device_get({k: v for k, v in g64._asdict().items()
+                                   if isinstance(v, jax.Array)
+                                   and k != "radius"})
+        # Storage cast outside the scoped region, so the session's own x64
+        # policy (truncate / warn / error / allow) applies as before.
+        _dt = _storage_dtype(dtype)
+        if scale:
+            # Scale in at least float32, then store in ``_dt``.
+            # Scales cast to the compute dtype first (an integer radius
+            # would overflow radius**2; no implicit dtype promotion).
+            cdt = _dt if jnp.finfo(_dt).bits >= 32 else jnp.float32
+            host = {k: jnp.asarray(v, dtype=cdt) for k, v in host.items()}
+            r_c, om_c = (jnp.asarray(x, dtype=cdt) for x in (radius, omega))
+            for k in _LENGTH_FIELDS:
+                host[k] = host[k] * r_c
+            host["area"] = host["area"] * r_c * r_c
+            host["f"] = host["f"] * om_c
+        host = {k: jnp.asarray(v, dtype=_dt) for k, v in host.items()}
+        grid = g64._replace(
+            radius=radius,
+            duogrid=_build_duogrid(n, radius, use_duogrid, k2e_nord,
+                                   duogrid_ng, gnomonic),
+            **host)
+
+    # Eagerly populate the vectorized halo index cache so that the
+    # first call to pad_halo (which may happen inside jax.lax.scan)
+    # does not trigger a cache write during JAX tracing.
+    from legoesm.grids.halo import precompute_halo_tables
+    precompute_halo_tables(n)
+
+    return grid
+
+
+# CubedSphereGrid fields proportional to the sphere radius.
+_LENGTH_FIELDS = ("dx", "dy", "hx_ext", "hy_ext", "hx_ext_h2", "hy_ext_h2",
+                  "hx_ext_h3", "hy_ext_h3")
+
+
+def _storage_dtype(dtype):
+    """Grid storage dtype: ``dtype``, else the precision policy's storage."""
+    if dtype is not None:
+        return dtype
+    try:
+        from legoesm.core.precision import get_policy
+        return get_policy().storage
+    except Exception:
+        return jnp.float32
+
+
+def _build_cubed_sphere(
+    n, radius, omega, dtype, use_duogrid, k2e_nord, duogrid_ng, stretch_fac,
+    target_lon, target_lat, do_cube_transform, shift_fac, gnomonic,
+) -> CubedSphereGrid:
+    """Body of :func:`create_cubed_sphere`, in the ambient precision."""
     if gnomonic == "equiangular":
         _lonlat, _angle_b, _half_b, _area_b = (
             _compute_gnomonic_lonlat, compute_padded_angle,
@@ -457,6 +556,54 @@ def create_cubed_sphere(
     cos_angle_padded_h3_val = jnp.cos(angle_padded_h3)
     sin_angle_padded_h3_val = jnp.sin(angle_padded_h3)
 
+    duogrid = _build_duogrid(n, radius, use_duogrid, k2e_nord, duogrid_ng,
+                             gnomonic)
+
+    # Grid arrays use the storage dtype from the precision policy.
+    # Defaults to float32 for backward compatibility.
+    _dt = _storage_dtype(dtype)
+    grid = CubedSphereGrid(
+        n=n,
+        radius=radius,
+        lon=lon.astype(_dt),
+        lat=lat.astype(_dt),
+        area=area.astype(_dt),
+        dx=dx.astype(_dt),
+        dy=dy.astype(_dt),
+        f=f.astype(_dt),
+        cos_lat=cos_lat.astype(_dt),
+        sin_lat=sin_lat.astype(_dt),
+        angle=angle.astype(_dt),
+        x_cart=x_cart.astype(_dt),
+        y_cart=y_cart.astype(_dt),
+        z_cart=z_cart.astype(_dt),
+        angle_padded=angle_padded.astype(_dt),
+        cos_angle=cos_angle_val.astype(_dt),
+        sin_angle=sin_angle_val.astype(_dt),
+        cos_angle_padded=cos_angle_padded_val.astype(_dt),
+        sin_angle_padded=sin_angle_padded_val.astype(_dt),
+        hx_ext=hx_ext.astype(_dt),
+        hy_ext=hy_ext.astype(_dt),
+        halo_interp_offsets=halo_offsets.astype(_dt),
+        cos_angle_padded_h2=cos_angle_padded_h2_val.astype(_dt),
+        sin_angle_padded_h2=sin_angle_padded_h2_val.astype(_dt),
+        hx_ext_h2=hx_ext_h2.astype(_dt),
+        hy_ext_h2=hy_ext_h2.astype(_dt),
+        halo_interp_offsets_h2=halo_offsets_h2.astype(_dt),
+        halo_interp_offsets_h3=halo_offsets_h3.astype(_dt),
+        cos_angle_padded_h3=cos_angle_padded_h3_val.astype(_dt),
+        sin_angle_padded_h3=sin_angle_padded_h3_val.astype(_dt),
+        hx_ext_h3=hx_ext_h3.astype(_dt),
+        hy_ext_h3=hy_ext_h3.astype(_dt),
+        duogrid=duogrid,
+        gnomonic_form=gnomonic,
+        fv3_grid_type=0 if gnomonic == "ed" else 2,
+    )
+    return grid
+
+
+def _build_duogrid(n, radius, use_duogrid, k2e_nord, duogrid_ng, gnomonic):
+    """Duo-Grid data for :func:`create_cubed_sphere` (``None`` if unused)."""
     # Optional: Duo-Grid kinked-to-extended remapping data.
     # Duo-Grid requires ng >= 2 so both halo depths used by the FV3
     # d2a2c_vect and PPM transport paths are remapped. Since ng <= n//2,
@@ -503,61 +650,7 @@ def create_cubed_sphere(
                 n, radius=radius, ng=ng,
                 k2e_nord=2 if k2e_nord is None else k2e_nord)
 
-    # Grid arrays use the storage dtype from the precision policy.
-    # Defaults to float32 for backward compatibility.
-    if dtype is None:
-        try:
-            from legoesm.core.precision import get_policy
-            _dt = get_policy().storage
-        except Exception:
-            _dt = jnp.float32
-    else:
-        _dt = dtype
-    grid = CubedSphereGrid(
-        n=n,
-        radius=radius,
-        lon=lon.astype(_dt),
-        lat=lat.astype(_dt),
-        area=area.astype(_dt),
-        dx=dx.astype(_dt),
-        dy=dy.astype(_dt),
-        f=f.astype(_dt),
-        cos_lat=cos_lat.astype(_dt),
-        sin_lat=sin_lat.astype(_dt),
-        angle=angle.astype(_dt),
-        x_cart=x_cart.astype(_dt),
-        y_cart=y_cart.astype(_dt),
-        z_cart=z_cart.astype(_dt),
-        angle_padded=angle_padded.astype(_dt),
-        cos_angle=cos_angle_val.astype(_dt),
-        sin_angle=sin_angle_val.astype(_dt),
-        cos_angle_padded=cos_angle_padded_val.astype(_dt),
-        sin_angle_padded=sin_angle_padded_val.astype(_dt),
-        hx_ext=hx_ext.astype(_dt),
-        hy_ext=hy_ext.astype(_dt),
-        halo_interp_offsets=halo_offsets.astype(_dt),
-        cos_angle_padded_h2=cos_angle_padded_h2_val.astype(_dt),
-        sin_angle_padded_h2=sin_angle_padded_h2_val.astype(_dt),
-        hx_ext_h2=hx_ext_h2.astype(_dt),
-        hy_ext_h2=hy_ext_h2.astype(_dt),
-        halo_interp_offsets_h2=halo_offsets_h2.astype(_dt),
-        halo_interp_offsets_h3=halo_offsets_h3.astype(_dt),
-        cos_angle_padded_h3=cos_angle_padded_h3_val.astype(_dt),
-        sin_angle_padded_h3=sin_angle_padded_h3_val.astype(_dt),
-        hx_ext_h3=hx_ext_h3.astype(_dt),
-        hy_ext_h3=hy_ext_h3.astype(_dt),
-        duogrid=duogrid,
-        gnomonic_form=gnomonic,
-        fv3_grid_type=0 if gnomonic == "ed" else 2,
-    )
-
-    # Eagerly populate the vectorized halo index cache so that the
-    # first call to pad_halo (which may happen inside jax.lax.scan)
-    # does not trigger a cache write during JAX tracing.
-    from legoesm.grids.halo import precompute_halo_tables
-    precompute_halo_tables(n)
-
-    return grid
+    return duogrid
 
 
 def create_fv3_native_cubed_sphere(

@@ -201,12 +201,21 @@ def laplacian_3d(phi: jax.Array, grid) -> jax.Array:
       + (phi[..., j+1, i] - 2 phi[..., j, i] + phi[..., j-1, i]) / dy**2``
     """
     _check_horizontal_shape(phi, grid, "phi")
+    return horizontal_laplacian(phi, grid.dx, grid.dy)
+
+
+def horizontal_laplacian(phi: jax.Array, dx, dy, x_axis: int = -1,
+                         y_axis: int = -2) -> jax.Array:
+    """The ONE periodic 5-point horizontal Laplacian of the plane dycores,
+    on any layout (``x_axis`` / ``y_axis``): :func:`laplacian_3d` (and the
+    plane CE ``laplacian_vlast``, hence its biharmonic) and the
+    pseudo-incompressible LES biharmonic de-noiser call it."""
     lap_x = (
-        jnp.roll(phi, -1, axis=-1) - 2.0 * phi + jnp.roll(phi, 1, axis=-1)
-    ) / (grid.dx ** 2)
+        jnp.roll(phi, -1, axis=x_axis) - 2.0 * phi + jnp.roll(phi, 1, axis=x_axis)
+    ) / (dx ** 2)
     lap_y = (
-        jnp.roll(phi, -1, axis=-2) - 2.0 * phi + jnp.roll(phi, 1, axis=-2)
-    ) / (grid.dy ** 2)
+        jnp.roll(phi, -1, axis=y_axis) - 2.0 * phi + jnp.roll(phi, 1, axis=y_axis)
+    ) / (dy ** 2)
     return lap_x + lap_y
 
 

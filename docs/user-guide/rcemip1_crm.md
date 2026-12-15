@@ -9,7 +9,7 @@ scratch scripts it used to live in so that a clean checkout can reproduce it.
 ## Run it
 
 ```bash
-scripts/run/run_rcemip1_crm.sh spinup                 # 60 days, RRTMGP + clouds + Kessler
+scripts/run/run_rcemip1_crm.sh spinup                 # 60 days, RRTMGP + clouds + Morrison
 scripts/run/run_rcemip1_crm.sh production morrison    # 1 day, RRTMGP + clouds
 ```
 
@@ -45,10 +45,10 @@ What matches the oracle, and what does not:
 | **dx / domain** | 3000 m, 576×288 = 1728×864 km | 3000 m, 128² = 384×384 km (compute limit) |
 | **dt** | 12 s | **6 s** — see below |
 
-**Do not use `--microphysics kessler` for the spin-up.** (The wrapper's spin-up
-still defaults to Kessler; set `SPINUP_MICRO=morrison` to follow this advice.)
+**Do not use `--microphysics kessler` for the spin-up.** The wrapper's spin-up
+defaults to Morrison; `SPINUP_MICRO=kessler` is an explicit opt-out only.
 Kessler is warm-only, so a
-60-day spin-up equilibrates with no ice microphysics and no ice-radiative
+60-day Kessler spin-up equilibrates with no ice microphysics and no ice-radiative
 effect and then hands that biased upper troposphere to every production leg.
 
 **dt is 6 s, half the oracle's 12 s.** dt=12 was found marginally stable on
@@ -71,12 +71,19 @@ from the newest checkpoint instead of starting over, and a 60-day run can be
 done across several sittings. On an empty output directory it falls back to a
 fresh initial condition.
 
+Resuming does not check which microphysics wrote the checkpoint. A spin-up
+directory written before the default moved to Morrison (#2784) holds a Kessler
+checkpoint; resuming it under the Morrison default copies cloud and rain mass
+with zero number concentration, which the restart loader only warns about.
+Use a fresh `SPINUP_OUT` for a Morrison spin-up, or set `SPINUP_MICRO=kessler`
+to continue an old Kessler one.
+
 ## Why two phases
 
 **Spin-up** — 128 x 128 x 100, dx = 4 km (512 km doubly-periodic domain),
-dt = 6 s, RRTMGP radiation with interactive clouds, Kessler microphysics,
-`--precision mixed`, run to 60 days with daily checkpoints. Kessler keeps the microphysics
-cheap over the long haul, but the radiation stays RRTMGP throughout — see below.
+dt = 6 s, RRTMGP radiation with interactive clouds, Morrison microphysics,
+`--precision mixed`, run to 60 days with daily checkpoints. Radiation stays
+RRTMGP throughout — see below.
 
 **Production** — restart from that checkpoint with RRTMGP plus interactive
 clouds and whichever microphysics scheme you actually want. The six schemes the
@@ -89,11 +96,15 @@ time mean against the published RCEMIP 300 K ranges with
 near-surface T and q_v, cold-point T and height, mid-tropospheric w RMS, peak
 cloud fraction.
 
-Switching from Kessler to a **two-moment** scheme requires
-`--restart-reset-condensate`, which the wrapper applies automatically: copying
-bare condensate mass with zero number concentration is thermodynamically
-inconsistent and blows the run up. The new scheme regrows condensate in
-minutes of simulated time. `kessler` and `sundqvist` inherit the state directly.
+The wrapper applies `--restart-reset-condensate` to every **two-moment**
+production scheme. It keys on the production scheme, not on what the spin-up
+ran, so after the default Morrison spin-up it still discards the spun-up
+condensate and keeps only water vapour; the scheme regrows condensate in
+minutes of simulated time. The flag exists for a Kessler checkpoint, whose bare
+condensate mass with zero number concentration is inconsistent and blows a
+two-moment run up. `kessler` and `sundqvist` production legs get no flag; from
+a Morrison checkpoint they keep only the tracer slots their own state carries,
+so the spun-up ice is dropped.
 
 ## Configuration, and the traps
 
@@ -105,7 +116,7 @@ minutes of simulated time. `kessler` and `sundqvist` inherit the state directly.
 | **seed** | `--theta-noise-amp 0.05 --seed-kind band_noise --seed-kmax 8` | **mandatory — see below** |
 | hyperdiffusion | `1.0e7`, passed explicitly | the value the 60-day reference run actually used and the one verified here. `run_rcemip_plane.py` now defaults to `dx_aware_hyperdiff(dx)` = 1e8*(dx/1000)^4 (2.56e10 at dx = 4 km) instead of the old dx-blind 1.0e6; both convect, so the wrapper pins the proven number rather than silently changing the reference configuration |
 | radiation | `rrtmgp --clouds` in both phases, refreshed every 150 steps = 900 s | inside the 300-1800 s RCEMIP norm; gray under-drives, see below |
-| microphysics | `kessler` (spin-up) / your choice (production) | |
+| microphysics | `morrison` (spin-up; `SPINUP_MICRO=kessler` opts out) / your choice (production) | Kessler is warm-only, see above |
 | SGS, acoustics | driver defaults Smagorinsky `Cs = 0.19`, `--sgs-vertical`, `--substep-horizontal-acoustic`; the wrapper adds `--semi-implicit` (off by default in the driver) | CRM preset, 3-D SGS |
 
 ### The initial condition must not be supersaturated

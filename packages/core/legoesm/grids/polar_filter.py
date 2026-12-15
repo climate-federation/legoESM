@@ -34,21 +34,31 @@ from legoesm.grids.latlon import LatLonGrid
 # ``polar_filter`` free of a ``parallel.latlon_mpi`` import (no cycle) and the
 # dycore call sites (``fourier_filter(field, grid, mask)``) unchanged.  ``None``
 # (serial / lat-band proc_lon==1 / SPMD) → the local rFFT path below, unchanged.
-_LON_GATHER_CTX = None   # (gather_full: fn(field)->full, scatter_block: fn(full)->block)
+_LON_GATHER_CTX = None   # (gather_full, scatter_block, self_adjoint_vjp)
 
 
-def set_polar_filter_lon_gather(gather_full, scatter_block) -> None:
+def set_polar_filter_lon_gather(gather_full, scatter_block, *, self_adjoint_vjp: bool = False) -> None:
     """Install the longitude gather/scatter pair used by :func:`fourier_filter`
-    under a 2-D (proc_lon>1) lat-lon MPI decomposition.  Both must be AD-safe
+    under a 2-D (p_lon>1) lat-lon decomposition.  Both must be AD-safe
     (the filter runs inside the differentiated tendency).  Pass ``None, None``
-    to clear (restore the serial local-rFFT path)."""
+    to clear (restore the serial local-rFFT path).
+
+    ``self_adjoint_vjp=True`` (opt-in, used by 2-D SPMD) installs an exact
+    custom VJP that reuses the forward real-mask filter (``F^T == F``) for the
+    field cotangent and computes the exact Parseval mask gradient, avoiding an
+    XLA CPU ``FftThunk`` non-monotonic layout failure under ``shard_map`` +
+    ``jax.grad``.  Default ``False`` leaves the 2-D MPI path (and its forward-
+    mode ``jax.jvp`` / ``jacfwd`` support) untouched.
+    """
     global _LON_GATHER_CTX
     _LON_GATHER_CTX = (
-        None if gather_full is None else (gather_full, scatter_block))
+        None if gather_full is None
+        else (gather_full, scatter_block, bool(self_adjoint_vjp)))
 
 
 def get_polar_filter_lon_gather():
-    """Return the active ``(gather_full, scatter_block)`` pair or ``None``."""
+    """Return the active ``(gather_full, scatter_block, self_adjoint_vjp)``
+    tuple or ``None``."""
     return _LON_GATHER_CTX
 
 
@@ -138,6 +148,66 @@ def compute_polar_filter_mask(
     return mask
 
 
+def _ctx_filter(
+    field: jnp.ndarray,
+    mask: jnp.ndarray,
+    gather_full,
+    scatter_block,
+    *,
+    is_3d: bool,
+    self_adjoint_vjp: bool,
+) -> jnp.ndarray:
+    """Shared 2-D / 3-D lon-gathered polar filter with optional exact custom VJP."""
+    ax = 1 if is_3d else -1
+
+    def _apply(x, m):
+        full = gather_full(x)
+        n_lon_g = full.shape[ax]
+        hat = jnp.fft.rfft(full, axis=ax)
+        m_b = m[:, :, None] if is_3d else m
+        filt = jnp.fft.irfft(hat * m_b, n=n_lon_g, axis=ax)
+        return scatter_block(filt)
+
+    if not self_adjoint_vjp:
+        return _apply(field, mask)
+
+    if jnp.iscomplexobj(mask):
+        raise ValueError("polar_filter self_adjoint_vjp requires a real mask")
+
+    import jax
+
+    @jax.custom_vjp
+    def _filt(x, m):
+        return _apply(x, m)
+
+    def _filt_fwd(x, m):
+        return _apply(x, m), (x, m)
+
+    def _filt_bwd(res, ct):
+        x, m = res
+        # Field cotangent: for a real even mask, F^T == F.
+        dx = _apply(ct, m)
+        # Exact Parseval mask cotangent: d<ct, irfft(rfft(x)*m)>/dm_k.
+        full_x = gather_full(x)
+        full_ct = gather_full(ct)
+        n_lon_g = full_x.shape[ax]
+        n_freq = n_lon_g // 2 + 1
+        hat_x = jnp.fft.rfft(full_x, axis=ax)
+        hat_ct = jnp.fft.rfft(full_ct, axis=ax)
+        w = jnp.full((n_freq,), 2.0 / n_lon_g, dtype=m.dtype).at[0].set(1.0 / n_lon_g)
+        if n_lon_g % 2 == 0:
+            w = w.at[-1].set(1.0 / n_lon_g)
+        prod = jnp.real(jnp.conj(hat_x) * hat_ct)
+        if is_3d:
+            dm = jnp.sum(prod, axis=2) * w[None, :]
+        else:
+            dm = prod * w[None, :]
+        return dx, dm.astype(m.dtype)
+
+    _filt.defvjp(_filt_fwd, _filt_bwd)
+    return _filt(field, mask)
+
+
 def fourier_filter(
     field: jnp.ndarray,
     grid: LatLonGrid,
@@ -160,16 +230,11 @@ def fourier_filter(
     """
     ctx = _LON_GATHER_CTX
     if ctx is not None:
-        # 2-D lat-lon MPI (proc_lon>1): gather the full longitude circle for
-        # this rank's rows, rFFT/mask/irFFT on it (``mask`` is already
-        # global-``n_freq``), then scatter this rank's lon block back.  Both
-        # collectives are AD-safe (custom-VJP allgather / allreduce).
-        gather_full, scatter_block = ctx
-        full = gather_full(field)                   # (n_lat_local, n_lon_global)
-        n_lon_g = full.shape[-1]
-        hat = jnp.fft.rfft(full, axis=-1)
-        filt = jnp.fft.irfft(hat * mask, n=n_lon_g, axis=-1)
-        return scatter_block(filt)                  # (n_lat_local, n_lon_local)
+        gather_full, scatter_block, self_adj = ctx
+        return _ctx_filter(
+            field, mask, gather_full, scatter_block,
+            is_3d=False, self_adjoint_vjp=self_adj,
+        )
     field_hat = jnp.fft.rfft(field, axis=-1)
     return jnp.fft.irfft(field_hat * mask, n=grid.n_lon, axis=-1)
 
@@ -196,14 +261,10 @@ def fourier_filter_3d(
     """
     ctx = _LON_GATHER_CTX
     if ctx is not None:
-        # 2-D lat-lon MPI (proc_lon>1): gather full lon (axis 1), filter,
-        # scatter this rank's block back.  lon_gather_full handles the
-        # trailing ``nlev`` axis; ``mask`` is already global-``n_freq``.
-        gather_full, scatter_block = ctx
-        full = gather_full(field_3d)                # (n_lat_local, n_lon_g, nlev)
-        n_lon_g = full.shape[1]
-        hat = jnp.fft.rfft(full, axis=1)
-        filt = jnp.fft.irfft(hat * mask[:, :, None], n=n_lon_g, axis=1)
-        return scatter_block(filt)
+        gather_full, scatter_block, self_adj = ctx
+        return _ctx_filter(
+            field_3d, mask, gather_full, scatter_block,
+            is_3d=True, self_adjoint_vjp=self_adj,
+        )
     field_hat = jnp.fft.rfft(field_3d, axis=1)
     return jnp.fft.irfft(field_hat * mask[:, :, None], n=grid.n_lon, axis=1)

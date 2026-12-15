@@ -61,6 +61,16 @@ def test_spinup_defaults_to_rrtmgp_not_gray(source):
     assert m.group(1) == "rrtmgp", f"spin-up radiation defaults to {m.group(1)}"
 
 
+def test_spinup_defaults_to_morrison_not_kessler(source):
+    """Kessler is warm-only: a Kessler spin-up equilibrates with no ice and no
+    ice-radiative effect, then hands that upper troposphere to production
+    (#2784). Kessler stays reachable only via SPINUP_MICRO=kessler."""
+    m = re.search(r"SPINUP_MICRO=\$\{SPINUP_MICRO:-(\w+)\}", source)
+    assert m, "SPINUP_MICRO default not found"
+    assert m.group(1) == "morrison", f"spin-up microphysics defaults to {m.group(1)}"
+    assert '--microphysics "$SPINUP_MICRO"' in source, "opt-out not wired to the spin-up"
+
+
 def test_clouds_only_paired_with_the_band_model(source):
     """--clouds is meaningless for the gray scheme, so the extra flag must be
     conditional on rrtmgp rather than passed unconditionally."""

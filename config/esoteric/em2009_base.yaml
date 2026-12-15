@@ -24,6 +24,19 @@ t_init: 300.0                     # equator surface air temperature [K]; pole = 
 land_ic: null                     # res-6 real-land soil file does not apply; aridity seed from the start RH
 gravity_wave_drag: none           # production GWD is orographic only (mcfarlane); a geography has no
                                   # subgrid orography, so zero mountain drag = no GWD (user 2026-11-21)
+# Top Rayleigh sponge on the edge winds (user 2026-12-05): without any upper drag the
+# winter polar cap at the top level sat at 166-169 K, radiatively controlled (ridge
+# 1-yr run).  Reference = MPAS-A config_rayleigh_damp_u (top 6 levels, 1/(5 d) at the
+# top, linear in level index, no heating); the existing sin^2 knob with its base at
+# the bottom of level 6 (interface sigma 0.0471145) gives e-folds 5.1/5.3/6.3/10.4/30 d
+# on levels 1-5 vs MPAS-A 5/6/7.5/10/15 (VOTED a/a/a).  Its KE loss is NOT returned as
+# heat: it is applied after the step, outside the dycore energy fixer (MPAS-A also adds
+# no heating, though its drag is a momentum tendency inside the RK step): ~0.6 W/m2
+# estimated on the day-360 winds (VOTED a/a/a: accept and record).  The 2-layer del2 sponge stays
+# (VOTED a/a/b).
+sponge_enabled: true
+sponge_coeff_per_day: 0.2
+sponge_sigma_top: 0.0471
 
 # ---- (c) coupled lane --------------------------------------------------------
 unfused_radiation: false          # production value; run_coupled's own default is true (inert on MPAS)
@@ -37,6 +50,7 @@ ocean_nlev: 20
 ocean_dt: 300.0                   # code default; CFL at L5 not yet shown
 ocean_H_max: 5200.0               # = the geography's flat ocean depth (VOTED V6 b/b/b)
 ocean_ic: qobs                    # stratified rest, the z=0 surface = APE Qobs SST profile (user 2026-11-22: a uniform start leaves no meridional SST contrast); the top layer the atmosphere sees starts slightly colder (profile decays with depth; VOTED b/b/a)
+ocean_vertical_mixing: tke        # OMIP MPAS production NEMO TKE card; the KPP default over-mixed the tropics to ~370 m in 30 d (VOTED c/c/c 2026-11-26)
 mpas_ice_skin_prognostic: false   # coupled: the sea-ice model owns the ice surface
 sea_ice_flux_split: null          # auto -> off: the split charges the ice skin, off here (validator's remedy; VOTED a/b/a)
 sea_ice_albedo_scheme: constant   # what 'auto' resolves to without the skin (VOTED W6 a/a/a)

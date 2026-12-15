@@ -284,7 +284,13 @@ def test_grad_is_exact_in_both_modes_and_fast_vmap_matches_single_calls(use_poli
     np.testing.assert_array_equal(_bits(batched), _bits(single))
 
 
-def test_lazy_backward_is_traced_under_the_mode_current_when_pulled(monkeypatch):
+def test_solver_backward_is_traced_with_the_forward_under_its_mode(monkeypatch):
+    """``thomas_solve`` is a ``custom_linear_solve``: its transposed solve (the
+    backward) is traced together with the forward, under the forward's mode,
+    so pulling the cotangent after the scope closes traces nothing.  While the
+    solve was a ``custom_vjp`` this test pinned the docstring's known hole
+    instead (that backward was traced when pulled, under the mode current
+    then); the hole remains for ``custom_vjp`` rules."""
     traced_under = []
     guard = tridiagonal.nemo_source_round
 
@@ -299,10 +305,8 @@ def test_lazy_backward_is_traced_under_the_mode_current_when_pulled(monkeypatch)
     forward = set(traced_under)
     traced_under.clear()
     pull(jnp.ones_like(x))
-    # Accepted hole (numerics_mode docstring): the custom_vjp backward is
-    # traced when the cotangent is pulled, under the mode current then.
     assert forward == {"nemo_fast"}
-    assert set(traced_under) == {None}
+    assert traced_under == []
 
 
 def test_bind_aot_runs_only_under_the_mode_it_was_built_in():

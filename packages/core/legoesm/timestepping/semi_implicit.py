@@ -91,6 +91,12 @@ class SemiImplicitData(NamedTuple):
     sigma_range: jax.Array
 
 
+def _si_dtype(ref=None):
+    """Return float64 when x64 and native float64 hardware (or 64-bit *ref*) are active, else float32."""
+    from legoesm.core.conservation import conservation_accumulator
+    return conservation_accumulator(ref)
+
+
 def compute_tau_matrix(
     sigma_coord: SigmaCoordinate | HybridSigmaPressureCoordinate,
     T_ref: float,
@@ -145,16 +151,17 @@ def compute_tau_matrix(
     nlev = sigma_coord.n_levels
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
 
+    _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
     if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=jnp.float64)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
+        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
     else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=jnp.float64)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
+        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
         sigma_range = 1.0 - sigma_top
 
-    sigma_full = jnp.asarray(sigma_coord.sigma_full, dtype=jnp.float64)
-    p_ref = jnp.asarray(constants.p_ref, dtype=jnp.float64)
+    sigma_full = jnp.asarray(sigma_coord.sigma_full, dtype=_dt)
+    p_ref = jnp.asarray(constants.p_ref, dtype=_dt)
     p_full = sigma_full * p_ref  # reference full-level pressure (p_ref cancels)
 
     def adiabatic_of_D(D: jax.Array) -> jax.Array:
@@ -169,7 +176,7 @@ def compute_tau_matrix(
 
     # ``adiabatic_of_D`` is EXACTLY linear in D, so its Jacobian is the
     # operator matrix; dT'/dt = -tau @ D  =>  tau = -d(adiabatic)/dD.
-    dadiab_dD = jax.jacfwd(adiabatic_of_D)(jnp.zeros(nlev, dtype=jnp.float64))
+    dadiab_dD = jax.jacfwd(adiabatic_of_D)(jnp.zeros(nlev, dtype=_dt))
     return -dadiab_dD
 
 
@@ -236,16 +243,17 @@ def compute_Gamma_matrix(
 
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
 
+    _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
     if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=jnp.float64)
-        ln_ratio = jnp.asarray(sigma_coord.ln_ratio_ref, dtype=jnp.float64)
-        alpha_sb = jnp.asarray(sigma_coord.alpha_ref, dtype=jnp.float64)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
+        ln_ratio = jnp.asarray(sigma_coord.ln_ratio_ref, dtype=_dt)
+        alpha_sb = jnp.asarray(sigma_coord.alpha_ref, dtype=_dt)
+        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
     else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=jnp.float64)
-        ln_ratio = jnp.asarray(sigma_coord.ln_ratio, dtype=jnp.float64)
-        alpha_sb = jnp.asarray(sigma_coord.alpha, dtype=jnp.float64)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
+        ln_ratio = jnp.asarray(sigma_coord.ln_ratio, dtype=_dt)
+        alpha_sb = jnp.asarray(sigma_coord.alpha, dtype=_dt)
+        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
         sigma_range = 1.0 - sigma_top
 
     if tau is None:
@@ -336,11 +344,12 @@ def precompute_si_matrices(
     Gamma = compute_Gamma_matrix(sigma_coord, T_ref, tau=tau)
 
     # Eigenvalues of -nabla^2: n(n+1)/a^2
-    ns = jnp.arange(n_max + 1, dtype=jnp.float64)
+    _dt = _si_dtype(getattr(grid, "Pnm", None))
+    ns = jnp.arange(n_max + 1, dtype=_dt)
     eigenvalues = ns * (ns + 1) / a**2
 
     # Build (I + alpha^2 * dt^2 * eigenvalue[n] * Gamma) for each n
-    I = jnp.eye(nlev, dtype=jnp.float64)
+    I = jnp.eye(nlev, dtype=_dt)
     coeff = alpha**2 * dt**2
 
     # Vectorized construction
@@ -348,11 +357,11 @@ def precompute_si_matrices(
 
     # Store dsigma and sigma_range for lnps correction
     if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=jnp.float64)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
+        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
     else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=jnp.float64)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=jnp.float64)
+        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
+        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
         sigma_range = 1.0 - sigma_top
 
     return SemiImplicitData(
@@ -552,8 +561,9 @@ def ssp_rk3_step_si(
                 + b.astype(jnp.real(yi).dtype) * yi),
             state, y_step), None
 
-    weights = (jnp.asarray([0.0, 0.75, 1.0 / 3.0], dtype=jnp.float64),
-               jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=jnp.float64))
+    _dt = _si_dtype(si_data.Gamma)
+    weights = (jnp.asarray([0.0, 0.75, 1.0 / 3.0], dtype=_dt),
+               jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt))
     # scan needs a type-stable carry; a lane whose SI matrices promote the
     # state (complex64 state, float64 matrices) keeps the unrolled stages.
     out = jax.eval_shape(lambda y: _stage(y, (weights[0][1], weights[1][1]))[0],
@@ -660,85 +670,6 @@ def leapfrog_si_step(
     return si_correction(
         state_explicit, state_n, si_data, grid, dt2, predictor="leapfrog",
     )
-
-
-def robert_asselin_filter(state_nm1, state_n, state_np1, gamma, alpha=0.53):
-    """Robert-Asselin-Williams (RAW) time filter for leapfrog.
-
-    The standard Robert-Asselin filter damps the computational mode
-    (2·dt oscillation) that leapfrog permits, but introduces a
-    first-order phase error.  The Williams (2009) modification splits
-    the correction between the current and next time levels with
-    OPPOSITE signs, restoring second-order accuracy while preserving
-    the damping AND (at α = 0.5) conserving the three-time-level mean:
-
-        d_n = (γ/2) · (X^{n-1} − 2·X^n + X^{n+1})
-        X^n_filtered    = X^n    + α     · d_n
-        X^{n+1}_filtered = X^{n+1} − (1 − α) · d_n
-
-    With α = 0.5 the corrections cancel in the n + (n+1) sum (the
-    "neutral" property), but Williams shows this choice is
-    unconditionally unstable for the leapfrog amplitude factor;
-    α ≈ 0.53 is the practical conditionally-stable choice and is
-    used as the default here.  With α = 1 only X^n is modified and
-    the original Robert-Asselin filter (3rd-order phase error) is
-    recovered.
-
-    NOTE — iter-54 fix: a prior implementation had both filter
-    increments with the SAME sign and with α/(1−α) swapped:
-        X^n_filtered    = X^n + (1 − α)·d_n
-        X^{n+1}_filtered = X^{n+1} + α·d_n
-    This does NOT preserve the three-time-level sum (sum changes by
-    +d_n every step) and produces a slow climate-relevant drift
-    toward the centered value at γ = 0.05.
-
-    Parameters
-    ----------
-    state_nm1 : pytree
-        State at time n-1 (already filtered from previous step).
-    state_n : pytree
-        State at time n (unfiltered).
-    state_np1 : pytree
-        State at time n+1 (just computed, unfiltered).
-    gamma : float
-        Filter coefficient (typically 0.05-0.2 — Williams 2009 uses
-        γ ≈ 0.1 for most tests).
-    alpha : float
-        Williams parameter.  0.53 (default) is conditionally stable
-        and gives near-optimal RAW behaviour for typical climate
-        runs.  0.5 conserves the three-time-level mean exactly but is
-        unconditionally unstable per Williams 2009 §3b.  1.0 recovers
-        the original Robert-Asselin filter (no modification on n+1).
-
-    Returns
-    -------
-    state_n_filtered, state_np1_filtered : tuple of pytrees
-        Filtered states at time n and n+1.
-
-    References
-    ----------
-    - Robert, A. J. (1966). The integration of a low order spectral form of
-      the primitive meteorological equations. J. Met. Soc. Japan, 44, 237-245.
-    - Asselin, R. (1972). Frequency filter for time integrations.
-      Mon. Wea. Rev., 100, 487-490.
-    - Williams, P. D. (2009). A proposed modification to the
-      Robert-Asselin time filter.  Mon. Wea. Rev., 137, 2538-2546
-      (eqs. 8-9 of the published paper give the canonical RAW form).
-    """
-    coeff = gamma / 2.0
-    d_n = jax.tree.map(
-        lambda xm, xn, xp: coeff * (xm - 2.0 * xn + xp),
-        state_nm1, state_n, state_np1,
-    )
-    state_n_filtered = jax.tree.map(
-        lambda xn, dn: xn + alpha * dn,
-        state_n, d_n,
-    )
-    state_np1_filtered = jax.tree.map(
-        lambda xp, dn: xp - (1.0 - alpha) * dn,
-        state_np1, d_n,
-    )
-    return state_n_filtered, state_np1_filtered
 
 
 # Pytree arithmetic shared with every other integrator (ssp_rk*, split_explicit):

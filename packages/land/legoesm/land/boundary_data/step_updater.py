@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
+import jax
 import jax.numpy as jnp
 
 from legoesm.land.param_providers import PFTParamProvider
@@ -51,6 +52,7 @@ from legoesm.land.boundary_data.gap_fill import (
 # desert gap); it is collapsed to the bare-soil PFT so ``fracs @ table`` yields a
 # valid (nonzero) bare row instead of an all-zero, divide-by-zero column.
 _ZERO_COVER_EPS = 1e-6
+_NORM_DENOM_FLOOR = 1e-10
 
 
 def _cover_fracs_at_year(pft_years, years_jnp, year):
@@ -67,22 +69,37 @@ def _cover_fracs_at_year(pft_years, years_jnp, year):
     # Zero-cover columns -> pure bare soil (PFT index 0).
     bare = jnp.zeros_like(fracs).at[:, 0].set(1.0)
     fracs = jnp.where(zero, bare, fracs)
-    return fracs / jnp.maximum(jnp.sum(fracs, axis=-1, keepdims=True), 1e-10)
+    return fracs / jnp.maximum(
+        jnp.sum(fracs, axis=-1, keepdims=True), _NORM_DENOM_FLOOR)
+
+
+def _select_dom_monthly(table, dom_idx: jnp.ndarray) -> jnp.ndarray:
+    """Gather the dominant PFT's monthly values for each column."""
+    return jnp.take_along_axis(table, dom_idx[None, :, None], axis=2)[:, :, 0]
 
 
 class CanopyUpdaterInputs(NamedTuple):
     """Host-precomputed, step-invariant inputs of the canopy per-step updater —
     a pytree of arrays, so a caller may hand it THROUGH a jitted function (an
-    offline calibrator batching over cells) instead of closing over it."""
-    lai_monthly: jnp.ndarray     # (12, ncol, npft)
-    htop_monthly: jnp.ndarray    # (12, ncol, npft)
-    sai_monthly: jnp.ndarray     # (12, ncol, npft)
-    hbot_monthly: jnp.ndarray    # (12, ncol, npft)
+    offline calibrator batching over cells) instead of closing over it.
+
+    For stationary surfdata (``nyear == 1``), :func:`precompute_canopy_updater`
+    resolves ``dom_idx`` once during setup and stores only the dominant-PFT
+    ``(12, ncol)`` monthly slices (setting ``pft_years`` and ``years`` to
+    ``None``), shrinking the tables by ``npft`` (17x) and removing the
+    constant-folded ``argmax`` reduction from compiled land steps.  Transient
+    surfdata (``nyear > 1``) keeps the full ``(12, ncol, npft)`` monthly tables
+    and ``(nyear, ncol, npft)`` cover fractions with ``dom_idx=None``.
+    """
+    lai_monthly: jnp.ndarray     # (12, ncol, npft) or (12, ncol) when stationary
+    htop_monthly: jnp.ndarray    # (12, ncol, npft) or (12, ncol) when stationary
+    sai_monthly: jnp.ndarray     # (12, ncol, npft) or (12, ncol) when stationary
+    hbot_monthly: jnp.ndarray    # (12, ncol, npft) or (12, ncol) when stationary
     soil_color: jnp.ndarray      # (ncol,)
     glacier_col: jnp.ndarray     # (ncol,) 1.0 on glacier-dominant columns
     covered: jnp.ndarray         # (ncol,) surfdata-covered mask
-    pft_years: jnp.ndarray       # (nyear, ncol, npft)
-    years: jnp.ndarray           # (nyear,)
+    pft_years: jnp.ndarray | None  # (nyear, ncol, npft) transient; None when stationary
+    years: jnp.ndarray | None      # (nyear,) transient; None when stationary
     lut_hc: jnp.ndarray          # per-PFT lookups (npft,)
     lut_fc4: jnp.ndarray
     lut_vc3: jnp.ndarray
@@ -96,29 +113,49 @@ class CanopyUpdaterInputs(NamedTuple):
     lut_root_depth: jnp.ndarray | None = None   # optional per-PFT root tables
     lut_theta_wp: jnp.ndarray | None = None
     lut_theta_fc: jnp.ndarray | None = None
+    dom_idx: jnp.ndarray | None = None          # (ncol,) precomputed when nyear == 1
 
 
 def precompute_canopy_updater(gsd, *, glacier_alb=None,
                               pft_root_params=None) -> CanopyUpdaterInputs:
-    """The static (host-side, once) half of the canopy per-step updater."""
+    """The setup-time, step-invariant half of the canopy per-step updater."""
     _glac_vis = GLACIER_ALB_VIS if glacier_alb is None else float(glacier_alb[0])
     _glac_nir = GLACIER_ALB_NIR if glacier_alb is None else float(glacier_alb[1])
     lut = pft_lookup_arrays()
     _rta = (None if pft_root_params is None
             else {k: jnp.asarray(np.asarray(v, dtype=np.float64))
                   for k, v in pft_root_params.items()})
-    pft_years = jnp.asarray(np.asarray(gsd.pft_frac))
-    ncol = int(pft_years.shape[1])
+    pft_raw = jnp.asarray(gsd.pft_frac)
+    nyear, ncol = int(pft_raw.shape[0]), int(pft_raw.shape[1])
+    if nyear == 1:
+        # Use the step's JAX normalization: fp32 reduction order can decide a near tie.
+        years = jnp.asarray(gsd.years)
+        fracs = _cover_fracs_at_year(pft_raw, years, years[0])
+        dom_idx = jnp.argmax(fracs, axis=-1).astype(jnp.int32)
+        lai_monthly = _select_dom_monthly(gsd.lai_monthly, dom_idx)
+        htop_monthly = _select_dom_monthly(gsd.htop_monthly, dom_idx)
+        sai_monthly = _select_dom_monthly(gsd.sai_monthly, dom_idx)
+        hbot_monthly = _select_dom_monthly(gsd.hbot_monthly, dom_idx)
+        pft_years = None
+        years = None
+    else:
+        lai_monthly = jnp.asarray(gsd.lai_monthly)
+        htop_monthly = jnp.asarray(gsd.htop_monthly)
+        sai_monthly = jnp.asarray(gsd.sai_monthly)
+        hbot_monthly = jnp.asarray(gsd.hbot_monthly)
+        pft_years = pft_raw
+        years = jnp.asarray(np.asarray(gsd.years, dtype=np.float64))
+        dom_idx = None
     return CanopyUpdaterInputs(
-        lai_monthly=jnp.asarray(gsd.lai_monthly),
-        htop_monthly=jnp.asarray(gsd.htop_monthly),
-        sai_monthly=jnp.asarray(gsd.sai_monthly),
-        hbot_monthly=jnp.asarray(gsd.hbot_monthly),
+        lai_monthly=lai_monthly,
+        htop_monthly=htop_monthly,
+        sai_monthly=sai_monthly,
+        hbot_monthly=hbot_monthly,
         soil_color=jnp.asarray(np.asarray(gsd.soil_color)),
         glacier_col=jnp.asarray(glacier_mask(gsd).astype(np.float64)),
         covered=jnp.asarray(surfdata_covered(gsd)),
         pft_years=pft_years,
-        years=jnp.asarray(np.asarray(gsd.years, dtype=np.float64)),
+        years=years,
         lut_hc=jnp.asarray(lut["hc"]), lut_fc4=jnp.asarray(lut["fc4"]),
         lut_vc3=jnp.asarray(lut["vc3"]), lut_vc4=jnp.asarray(lut["vc4"]),
         lut_rz0m=jnp.asarray(lut["rz0m"]), lut_rd=jnp.asarray(lut["rd"]),
@@ -129,6 +166,40 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None,
         lut_root_depth=None if _rta is None else _rta["root_depth"],
         lut_theta_wp=None if _rta is None else _rta["theta_wp"],
         lut_theta_fc=None if _rta is None else _rta["theta_fc"],
+        dom_idx=dom_idx,
+    )
+
+
+def slice_canopy_updater(pre: CanopyUpdaterInputs, idx) -> CanopyUpdaterInputs:
+    """Restrict ``pre`` to column indices ``idx`` (e.g. packed land columns).
+
+    Because :func:`apply_canopy_updater` is purely column-local, applying the
+    sliced pytree to ``theta_top[idx]`` reproduces ``gather_land_columns`` of
+    the full-grid updater bit-for-bit without carrying ocean or off-rank
+    columns into the compiled land step.  Works for both stationary
+    (``(12, ncol)``) and transient (``(12, ncol, npft)``) inputs, and accepts
+    repeated indices (e.g. device-sharding padding slots).
+    """
+    ncol = int(pre.soil_color.shape[0])
+    idx_jnp = jnp.asarray(idx)
+    bare_fb = jax.tree_util.tree_map(
+        lambda x: (x[idx_jnp]
+                   if (hasattr(x, "shape") and getattr(x, "ndim", 0) >= 1
+                       and x.shape[0] == ncol)
+                   else x),
+        pre.bare_fb,
+    )
+    return pre._replace(
+        lai_monthly=pre.lai_monthly[:, idx_jnp],
+        htop_monthly=pre.htop_monthly[:, idx_jnp],
+        sai_monthly=pre.sai_monthly[:, idx_jnp],
+        hbot_monthly=pre.hbot_monthly[:, idx_jnp],
+        soil_color=pre.soil_color[idx_jnp],
+        glacier_col=pre.glacier_col[idx_jnp],
+        covered=pre.covered[idx_jnp],
+        pft_years=None if pre.pft_years is None else pre.pft_years[:, idx_jnp],
+        bare_fb=bare_fb,
+        dom_idx=None if pre.dom_idx is None else pre.dom_idx[idx_jnp],
     )
 
 
@@ -138,8 +209,11 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     ``theta_top`` / ``doy`` / ``year`` from the precomputed inputs."""
     ncol = int(pre.soil_color.shape[0])
     full = lambda v: jnp.full(ncol, v)
-    fracs = _cover_fracs_at_year(pre.pft_years, pre.years, year)      # (ncol, npft)
-    dom_idx = jnp.argmax(fracs, axis=-1)                              # (ncol,) traced
+    if pre.dom_idx is not None:
+        dom_idx = pre.dom_idx
+    else:
+        fracs = _cover_fracs_at_year(pre.pft_years, pre.years, year)  # (ncol, npft)
+        dom_idx = jnp.argmax(fracs, axis=-1)                          # (ncol,) traced
     is_veg_col = pre.lut_isveg[dom_idx]
     hc_default = pre.lut_hc[dom_idx]
     fC4 = pre.lut_fc4[dom_idx]
@@ -148,14 +222,16 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     rz0m = jnp.where(is_veg_col > 0.0, pre.lut_rz0m[dom_idx], RZ0M_BARE)
     rd = jnp.where(is_veg_col > 0.0, pre.lut_rd[dom_idx], 0.0)
 
-    lai_m = interp_monthly(pre.lai_monthly, doy)                      # (ncol, npft)
-    htop_m = interp_monthly(pre.htop_monthly, doy)
-    LAI = jnp.take_along_axis(lai_m, dom_idx[:, None], axis=1)[:, 0]
-    SAI = jnp.take_along_axis(interp_monthly(pre.sai_monthly, doy),
-                              dom_idx[:, None], axis=1)[:, 0]
-    hbot_surf = jnp.take_along_axis(interp_monthly(pre.hbot_monthly, doy),
-                                    dom_idx[:, None], axis=1)[:, 0]
-    hc_surf = jnp.take_along_axis(htop_m, dom_idx[:, None], axis=1)[:, 0]
+    def _monthly_dom(table):
+        m = interp_monthly(table, doy)
+        if m.ndim == 2:
+            return jnp.take_along_axis(m, dom_idx[:, None], axis=1)[:, 0]
+        return m
+
+    LAI = _monthly_dom(pre.lai_monthly)
+    hc_surf = _monthly_dom(pre.htop_monthly)
+    SAI = _monthly_dom(pre.sai_monthly)
+    hbot_surf = _monthly_dom(pre.hbot_monthly)
     LAI = jnp.where(is_veg_col > 0.0,
                     jnp.where(jnp.isfinite(LAI), LAI, 0.0), 0.0)
     SAI = jnp.where(is_veg_col > 0.0,
@@ -222,7 +298,7 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
     Splits :func:`~legoesm.land.boundary_data.surface_data_to_land_params` +
     :func:`~legoesm.land.boundary_data.fill_land_param_gaps` into a static
     precompute (soil_color, glacier / surfdata-covered masks, PFT lookups,
-    bare-fallback templates — host-side, runs once) and a JAX-pure per-step
+    bare-fallback templates — computed once during setup) and a JAX-pure per-step
     updater that ingests the inputs that change with time: ``theta_top``
     (top-layer wetness; varies with the soil state), ``doy`` (day-of-year,
     advances each step) and ``year`` (calendar year; drives transient cover).
@@ -248,6 +324,19 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
     from legoesm.land.canopy import CanopyConfig
     is_canopy = isinstance(surface_scheme, CanopyConfig)
 
+    if is_canopy:
+        pre = precompute_canopy_updater(gsd, glacier_alb=glacier_alb,
+                                        pft_root_params=pft_root_params)
+
+        def _update_canopy(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
+            """Return ``(CanopyLandParams, lai_col)``: ``lai_col`` is the
+            per-column dominant-PFT LAI used in the params, useful as a
+            diagnostic in the scan body."""
+            return apply_canopy_updater(pre, theta_top, doy, year)
+
+        _update_canopy.canopy_updater_inputs = pre
+        return _update_canopy
+
     # Ice-surface albedo pair: the calibrated override when supplied, else the
     # uncalibrated module default.  Resolved ONCE here (static Python floats, so
     # they constant-fold into the traced updater — no retrace, no extra leaf).
@@ -267,18 +356,6 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
     pft_years = jnp.asarray(np.asarray(gsd.pft_frac))          # (nyear, ncol, npft)
     years_jnp = jnp.asarray(np.asarray(gsd.years, dtype=np.float64))  # (nyear,)
     ncol = int(pft_years.shape[1])
-
-    if is_canopy:
-        pre = precompute_canopy_updater(gsd, glacier_alb=glacier_alb,
-                                        pft_root_params=pft_root_params)
-
-        def _update_canopy(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
-            """Return ``(CanopyLandParams, lai_col)``: ``lai_col`` is the
-            per-column dominant-PFT LAI used in the params, useful as a
-            diagnostic in the scan body."""
-            return apply_canopy_updater(pre, theta_top, doy, year)
-
-        return _update_canopy
 
     # ---- SEB / slab path: PFT-weighted params + LAI -> albedo_veg blend ----
     bare_fb = bare_land_surface_params(ncol)

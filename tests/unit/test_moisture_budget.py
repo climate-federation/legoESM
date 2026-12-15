@@ -114,9 +114,39 @@ class TestMoistureBudgetTracker:
         # After 3 updates, we should have 3 entries
         assert len(tracker.times) == 3
         assert len(tracker.dW_dt) == 3
-        # First dW/dt is 0 (no previous), second should be negative (drying)
-        assert tracker.dW_dt[0] == 0.0
+        # First dW/dt is NaN (no previous sample: no tendency is measured, and
+        # a 0.0 would read as a closed budget), second negative (drying)
+        assert np.isnan(tracker.dW_dt[0])
+        assert np.isnan(tracker.residual[0])
         assert tracker.dW_dt[1] < 0.0  # q decreased
+
+    def test_repeated_timestamp_is_nan_not_closed(self):
+        """Two samples at the same time give no interval: NaN, not a 0.0 tendency."""
+        tracker = MoistureBudgetTracker()
+        dsigma = jnp.full(3, 1.0 / 3)
+        p_s = jnp.full((2, 2), 100000.0)
+        zero = jnp.zeros((2, 2))
+        tracker.update(jnp.full((2, 2, 3), 0.01), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=3600.0)
+        tracker.update(jnp.full((2, 2, 3), 0.009), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=3600.0)
+        assert np.isnan(tracker.dW_dt[1])
+        assert np.isnan(tracker.residual[1])
+        # backward timestamp: same branch, same NaN
+        tracker.update(jnp.full((2, 2, 3), 0.008), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=1800.0)
+        assert np.isnan(tracker.dW_dt[2])
+        assert np.isnan(tracker.residual[2])
+        # a real interval afterwards measures a finite (drying) tendency again
+        tracker.update(jnp.full((2, 2, 3), 0.007), p_s, dsigma, zero,
+                       evap=zero, elapsed_seconds=5400.0)
+        assert np.isfinite(tracker.dW_dt[3]) and tracker.dW_dt[3] < 0.0
+        # the NaN branch still advances the stored sample: dt = 5400 - 1800
+        np.testing.assert_allclose(
+            tracker.dW_dt[3],
+            (tracker.column_water[3] - tracker.column_water[2]) / 3600.0,
+            rtol=1e-12)
+        assert np.isfinite(tracker.residual[3])
 
     def test_summary_format(self):
         """Summary produces readable output."""

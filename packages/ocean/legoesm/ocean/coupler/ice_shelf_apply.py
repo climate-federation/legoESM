@@ -28,7 +28,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.core.field import Field
 from legoesm.ocean.physics.ice_shelf import (
     IceShelfConfig,
     compute_basal_melt,
@@ -37,38 +36,70 @@ from legoesm.ocean.physics.ice_shelf import (
 
 
 def _ice_base_layer_index(
-    draft_m: np.ndarray, dz_ref: np.ndarray,
-) -> np.ndarray:
-    """Per-cell layer index ``k`` containing the ice base.
-
-    Uses reference layer thicknesses ``dz_ref`` to build interface
-    depths ``z_iface = [0, dz_0, dz_0+dz_1, ...]``.  The cavity layer
-    index is the largest ``k`` such that ``z_iface[k] <= draft_m``,
-    clipped to ``[0, nlev-1]`` so deep drafts collapse to the
-    deepest layer and shallow / zero drafts collapse to the
-    surface layer.
-
-    Parameters
-    ----------
-    draft_m : ndarray ``(...)``
-        Ice-base depth [m, positive down].
-    dz_ref : ndarray ``(nlev,)``
-        Reference layer thickness, top → bottom.
-
-    Returns
-    -------
-    k : ndarray ``(...)`` int64
-    """
-    if dz_ref.ndim != 1:
+    draft_m: np.ndarray | jnp.ndarray, dz_ref: np.ndarray | jnp.ndarray,
+) -> jnp.ndarray:
+    """Per-cell layer index ``k`` containing the ice base (pure JAX)."""
+    dz_j = jnp.asarray(dz_ref)
+    if dz_j.ndim != 1:
         raise ValueError(
             f"_ice_base_layer_index: dz_ref must be 1-D, got "
-            f"shape {dz_ref.shape}"
+            f"shape {dz_j.shape}"
         )
-    z_iface = np.concatenate([[0.0], np.cumsum(dz_ref)])
+    draft_j = jnp.asarray(draft_m, dtype=dz_j.dtype)
+    z_iface = jnp.concatenate([jnp.zeros((1,), dtype=dz_j.dtype), jnp.cumsum(dz_j)])
     # ``searchsorted(side='right')`` gives the count of interfaces
     # strictly <= draft; subtract 1 for the cell-centred layer index.
-    k = np.searchsorted(z_iface, draft_m, side="right") - 1
-    return np.clip(k, 0, dz_ref.size - 1).astype(np.int64)
+    k = jnp.searchsorted(z_iface, draft_j, side="right") - 1
+    return jnp.clip(k, 0, dz_j.shape[0] - 1).astype(jnp.int32)
+
+
+def _basal_melt_core(
+    T_arr, S_arr, eta_arr, land_mask, mask, draft, dz_ref,
+    *, dt: float, rho_0: float, c_p: float, config: IceShelfConfig,
+):
+    """Pure-JAX device-resident Holland-Jenkins basal-melt update (lat-lon & MPAS)."""
+    T_dtype = T_arr.dtype
+    S_dtype = S_arr.dtype
+    eta_dtype = eta_arr.dtype
+    work_dtype = jnp.result_type(T_dtype, S_dtype, eta_dtype)
+
+    T_w = T_arr.astype(work_dtype)
+    S_w = S_arr.astype(work_dtype)
+    eta_w = eta_arr.astype(work_dtype)
+    active_bool = (mask > 0.0) & (land_mask > 0.0)
+    active = jnp.where(active_bool, mask.astype(work_dtype) * land_mask.astype(work_dtype), 0.0)
+    nlev = S_w.shape[-1]
+    dz_geom = dz_ref[:nlev]
+    # Keep geometry precision for interface searchsorted so fp32 tracers do not
+    # shift a draft lying just below a layer interface into the next layer.
+    draft_safe_geom = jnp.where(active_bool, draft, 0.0)
+    k_draft = _ice_base_layer_index(draft_safe_geom, dz_geom)
+    k_exp = k_draft[..., None]
+    T_amb = jnp.take_along_axis(T_w, k_exp, axis=-1)[..., 0]
+    S_amb = jnp.take_along_axis(S_w, k_exp, axis=-1)[..., 0]
+    # Sanitize inactive cells before compute_basal_melt so NaN fills cannot
+    # contaminate forward diagnostics or reverse-mode AD.
+    T_amb_safe = jnp.where(active_bool, T_amb, 0.0)
+    S_amb_safe = jnp.where(active_bool, S_amb, 35.0)
+    draft_safe = jnp.where(active_bool, draft.astype(work_dtype), 0.0)
+    p_ice = ice_base_pressure_dbar(draft_safe)
+
+    melt = compute_basal_melt(T_amb_safe, S_amb_safe, p_ice, config=config)
+    m_dot = jnp.where(active_bool, melt.m_dot_m_s.astype(work_dtype) * active, 0.0)
+    fw = jnp.where(active_bool, melt.freshwater_to_ocean.astype(work_dtype) * active, 0.0)
+    Q = jnp.where(active_bool, melt.heat_extracted_from_ocean.astype(work_dtype) * active, 0.0)
+
+    eta_new = jnp.where(active_bool, eta_w + fw / rho_0 * dt, eta_w).astype(eta_dtype)
+
+    lev_idx = jnp.arange(nlev, dtype=k_draft.dtype)
+    update_mask = active_bool[..., None] & (lev_idx == k_exp)
+    dz_w = dz_geom.astype(work_dtype)
+    dz_draft = jnp.maximum(dz_w[k_draft], 1.0e-6)
+    dS_at_k = -S_amb_safe * fw / (rho_0 * dz_draft) * dt
+    dT_at_k = -Q * dt / (rho_0 * c_p * dz_draft)
+    S_new = jnp.where(update_mask, S_w + dS_at_k[..., None], S_w).astype(S_dtype)
+    T_new = jnp.where(update_mask, T_w + dT_at_k[..., None], T_w).astype(T_dtype)
+    return T_new, S_new, eta_new, m_dot, fw, Q, k_draft
 
 
 def apply_ice_shelf_basal_step(
@@ -133,82 +164,26 @@ def apply_ice_shelf_basal_step(
     if c_p is None:
         c_p = float(constants.c_sw)
 
-    mask = np.asarray(ice_shelf_mask, dtype=np.float64)
-    draft = np.asarray(ice_draft_m, dtype=np.float64)
-    land_mask = np.asarray(state.land_mask.data, dtype=np.float64)
-    active = mask * land_mask    # only wet cavity cells participate
-
-    S_arr = np.asarray(state.S.data, dtype=np.float64)
-    T_arr = np.asarray(state.T.data, dtype=np.float64)
-    eta_arr = np.asarray(state.eta.data, dtype=np.float64).copy()
-
-    nlev = S_arr.shape[-1]
-    dz_ref = np.asarray(z_coord.dz_ref, dtype=np.float64)[:nlev]
-    # Per-cell layer index containing the ice base.
-    k_draft = _ice_base_layer_index(draft, dz_ref)      # (...,)
-    k_exp = k_draft[..., None]                          # (..., 1)
-    # Cavity ambient: read T, S at the draft layer rather than the
-    # surface (the latter would yield mixed-layer values, not the
-    # deep-water mass actually in contact with the ice shelf base).
-    T_amb = np.take_along_axis(T_arr, k_exp, axis=-1)[..., 0]
-    S_amb = np.take_along_axis(S_arr, k_exp, axis=-1)[..., 0]
-    p_ice = ice_base_pressure_dbar(jnp.asarray(draft))
-
-    melt = compute_basal_melt(
-        jnp.asarray(T_amb),
-        jnp.asarray(S_amb),
-        p_ice,
-        config=config,
+    T_new, S_new, eta_new, m_dot, fw, Q, k_draft = _basal_melt_core(
+        jnp.asarray(state.T.data),
+        jnp.asarray(state.S.data),
+        jnp.asarray(state.eta.data),
+        jnp.asarray(state.land_mask.data),
+        jnp.asarray(ice_shelf_mask),
+        jnp.asarray(ice_draft_m),
+        jnp.asarray(z_coord.dz_ref),
+        dt=dt, rho_0=rho_0, c_p=c_p, config=config,
     )
-
-    m_dot = np.asarray(melt.m_dot_m_s, dtype=np.float64)
-    fw = np.asarray(melt.freshwater_to_ocean, dtype=np.float64)
-    Q = np.asarray(melt.heat_extracted_from_ocean, dtype=np.float64)
-
-    # Mask: only active cavity cells contribute.
-    m_dot = m_dot * active
-    fw = fw * active
-    Q = Q * active
-
-    # Free-surface rise from melt FW (barotropic mass response).
-    eta_new = eta_arr + fw / rho_0 * dt
-
-    # Distribute the FW dilution + heat cooling INTO the draft layer
-    # only.  Vectorised per-layer scatter: ``lev_one_hot[..., k]`` is
-    # 1 where the layer matches the per-cell draft index, 0 else.
-    lev_idx = np.arange(nlev, dtype=np.int64)            # (nlev,)
-    one_hot = (lev_idx == k_exp).astype(np.float64)      # (..., nlev)
-    dz_per_layer = dz_ref                                # (nlev,)
-    # Per-layer thickness at the draft layer of each cell (zeros
-    # elsewhere thanks to the one-hot mask).
-    dz_draft = np.maximum(
-        np.take_along_axis(
-            np.broadcast_to(dz_per_layer, S_arr.shape),
-            k_exp, axis=-1,
-        )[..., 0],
-        1.0e-6,
-    )
-    # Salinity dilution at draft layer: dS_k = -S_amb · F_FW · dt /
-    # (ρ_0 · dz_k).  Multiplied by the one-hot mask so other layers
-    # are unaffected.
-    dS_at_k = -S_amb * fw / (rho_0 * dz_draft) * dt
-    dT_at_k = -Q * dt / (rho_0 * c_p * dz_draft)
-    S_new = S_arr + one_hot * dS_at_k[..., None]
-    T_new = T_arr + one_hot * dT_at_k[..., None]
-
     new_state = state._replace(
-        S=Field(jnp.asarray(S_new), name=state.S.name,
-                dims=state.S.dims, units=state.S.units),
-        T=Field(jnp.asarray(T_new), name=state.T.name,
-                dims=state.T.dims, units=state.T.units),
-        eta=Field(jnp.asarray(eta_new), name=state.eta.name,
-                  dims=state.eta.dims, units=state.eta.units),
+        S=state.S.replace(data=S_new),
+        T=state.T.replace(data=T_new),
+        eta=state.eta.replace(data=eta_new),
     )
     diagnostics = {
         "m_dot_m_s": m_dot,
         "freshwater_kg_m2_s": fw,
         "heat_extracted_W_m2": Q,
-        "ice_base_layer_idx": k_draft.astype(np.int32),
+        "ice_base_layer_idx": k_draft,
     }
     return new_state, diagnostics
 
@@ -247,12 +222,12 @@ def apply_ice_shelf_basal_step_mpas(
     if c_p is None:
         c_p = float(constants.c_sw)
 
-    mask = np.asarray(ice_shelf_mask, dtype=np.float64)
-    draft = np.asarray(ice_draft_m, dtype=np.float64)
-    land_mask = np.asarray(state.land_mask.data, dtype=np.float64)
-    S_arr = np.asarray(state.S.data, dtype=np.float64)
-    T_arr = np.asarray(state.T.data, dtype=np.float64)
-    eta_arr = np.asarray(state.eta.data, dtype=np.float64).copy()
+    mask = jnp.asarray(ice_shelf_mask)
+    draft = jnp.asarray(ice_draft_m)
+    land_mask = jnp.asarray(state.land_mask.data)
+    S_arr = jnp.asarray(state.S.data)
+    T_arr = jnp.asarray(state.T.data)
+    eta_arr = jnp.asarray(state.eta.data)
     # Validate every 1-D cell-axis input matches the MPAS contract:
     # ``S/T`` are ``(nCells, nlev)``; ``eta``, ``land_mask``,
     # ``ice_shelf_mask``, ``ice_draft_m`` are ``(nCells,)``.
@@ -277,59 +252,22 @@ def apply_ice_shelf_basal_step_mpas(
             "apply_ice_shelf_basal_step_mpas: state.S/T must be "
             f"(nCells={nC}, nlev), got S {S_arr.shape}, T {T_arr.shape}"
         )
-    active = mask * land_mask
 
-    nlev = S_arr.shape[-1]
-    dz_ref = np.asarray(z_coord.dz_ref, dtype=np.float64)[:nlev]
-    k_draft = _ice_base_layer_index(draft, dz_ref)        # (nCells,)
-    k_exp = k_draft[..., None]                            # (nCells, 1)
-    T_amb = np.take_along_axis(T_arr, k_exp, axis=-1)[..., 0]
-    S_amb = np.take_along_axis(S_arr, k_exp, axis=-1)[..., 0]
-    p_ice = ice_base_pressure_dbar(jnp.asarray(draft))
-
-    melt = compute_basal_melt(
-        jnp.asarray(T_amb),
-        jnp.asarray(S_amb),
-        p_ice,
-        config=config,
+    T_new, S_new, eta_new, m_dot, fw, Q, k_draft = _basal_melt_core(
+        T_arr, S_arr, eta_arr, land_mask, mask, draft,
+        jnp.asarray(z_coord.dz_ref),
+        dt=dt, rho_0=rho_0, c_p=c_p, config=config,
     )
-    m_dot = np.asarray(melt.m_dot_m_s, dtype=np.float64)
-    fw = np.asarray(melt.freshwater_to_ocean, dtype=np.float64)
-    Q = np.asarray(melt.heat_extracted_from_ocean, dtype=np.float64)
-
-    m_dot = m_dot * active
-    fw = fw * active
-    Q = Q * active
-
-    eta_new = eta_arr + fw / rho_0 * dt
-
-    lev_idx = np.arange(nlev, dtype=np.int64)
-    one_hot = (lev_idx == k_exp).astype(np.float64)        # (nCells, nlev)
-    dz_draft = np.maximum(
-        np.take_along_axis(
-            np.broadcast_to(dz_ref, S_arr.shape),
-            k_exp, axis=-1,
-        )[..., 0],
-        1.0e-6,
-    )
-    dS_at_k = -S_amb * fw / (rho_0 * dz_draft) * dt
-    dT_at_k = -Q * dt / (rho_0 * c_p * dz_draft)
-    S_new = S_arr + one_hot * dS_at_k[..., None]
-    T_new = T_arr + one_hot * dT_at_k[..., None]
-
     new_state = state._replace(
-        S=Field(jnp.asarray(S_new), name=state.S.name,
-                dims=state.S.dims, units=state.S.units),
-        T=Field(jnp.asarray(T_new), name=state.T.name,
-                dims=state.T.dims, units=state.T.units),
-        eta=Field(jnp.asarray(eta_new), name=state.eta.name,
-                  dims=state.eta.dims, units=state.eta.units),
+        S=state.S.replace(data=S_new),
+        T=state.T.replace(data=T_new),
+        eta=state.eta.replace(data=eta_new),
     )
     diagnostics = {
         "m_dot_m_s": m_dot,
         "freshwater_kg_m2_s": fw,
         "heat_extracted_W_m2": Q,
-        "ice_base_layer_idx": k_draft.astype(np.int32),
+        "ice_base_layer_idx": k_draft,
     }
     return new_state, diagnostics
 

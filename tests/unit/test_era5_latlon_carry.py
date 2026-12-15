@@ -365,8 +365,9 @@ def test_prognostic_carry_seeds_helper_warm_rain_empty():
     """The shared helper returns {} for warm-rain (no carry-structure flip)."""
     seeds = prognostic_carry_seeds("kessler", "louis", (4, 4, 5))
     assert seeds == {}
-    # sundqvist is also warm-rain (3 slots).
-    assert prognostic_carry_seeds("sundqvist", "smagorinsky", (4, 4, 5)) == {}
+    # sundqvist is also warm-rain (3 slots): only its gscond carry is seeded.
+    assert set(prognostic_carry_seeds("sundqvist", "smagorinsky", (4, 4, 5))) == {
+        "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}
     # SDM default (condensation-only, 2 slots) ⇒ no double-moment seed.
     assert "q_i" not in prognostic_carry_seeds("sdm", "louis", (4, 4, 5))
 

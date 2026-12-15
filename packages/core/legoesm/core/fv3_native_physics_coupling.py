@@ -380,7 +380,8 @@ def heating_to_fv3_cp_air(t_dt):
 
 
 def fv_update_phys_moist_duo_jax(pt, delp, q, t_dt, q_dt, dt, *, n, ng,
-                                 cp_air, cp_vapor, c_liq, c_ice, nwat):
+                                 cp_air, cp_vapor, c_liq, c_ice, nwat,
+                                 water_mass=None):
     """Port of FV3 ``fv_update_phys``'s ``nwat > 0`` scalar block on the
     compute window, hydrostatic (fv_update_phys.F90:318-372).  ``q`` /
     ``q_dt`` are the FULL tracer lists (``nq >= nwat``): the first
@@ -418,6 +419,11 @@ def fv_update_phys_moist_duo_jax(pt, delp, q, t_dt, q_dt, dt, *, n, ng,
     ``(m, m, npz)``; t_dt ``(m, m, npz)``.  Halos untouched.  Returns
     ``(pt_new, delp_new, [q_new x nq], ps_dt)`` -- ``ps_dt`` on the
     compute block ``(n, n, npz)``; no input is mutated.
+
+    ``water_mass``: the water slots (< ``nwat``) that are MASS, default
+    all; a scheme reusing a slot for a non-mass field (P3: snow -> rime
+    mass already inside ice, graupel -> rime volume) leaves it out, so it
+    moves no layer mass and enters ``moist_cp`` as zero.
     """
     import jax.numpy as jnp
     pt, delp, t_dt = map(jnp.asarray, (pt, delp, t_dt))
@@ -435,13 +441,16 @@ def fv_update_phys_moist_duo_jax(pt, delp, q, t_dt, q_dt, dt, *, n, ng,
     qc = [a[ci, ci] for a in q]
     dqc = [a[ci, ci] for a in q_dt]
     q_upd = [a + dt * da for a, da in zip(qc, dqc)]          # :324
-    dq_water = dqc[0]
-    for a in dqc[1:nwat]:
-        dq_water = dq_water + a
+    mass = tuple(range(nwat)) if water_mass is None else tuple(water_mass)
+    dq_water = dqc[mass[0]]
+    for i in mass[1:]:
+        dq_water = dq_water + dqc[i]
     ps_dt = 1.0 + dt * dq_water                                # :335
     delp_c = delp[ci, ci] * ps_dt                             # :336
     q_adj = [a / ps_dt for a in q_upd]                        # :352
-    cvm = moist_cp_fv3(q_adj[:nwat], cp_air=cp_air, cp_vapor=cp_vapor,
+    q_cp = [a if i in mass else jnp.zeros_like(a)
+            for i, a in enumerate(q_adj[:nwat])]
+    cvm = moist_cp_fv3(q_cp, cp_air=cp_air, cp_vapor=cp_vapor,
                        c_liq=c_liq, c_ice=c_ice)              # :367
     pt_c = pt[ci, ci] + t_dt[ci, ci] * dt * cp_air / cvm      # :371
     pt_new = pt.at[ci, ci].set(pt_c)
@@ -812,7 +821,7 @@ def apply_column_increments_sixface_jax(state, press, q, view, tab,
                                         wind_vectors6, u_dt_c, v_dt_c,
                                         t_dt_c, q_dt_c, *, dt, n, ng, km,
                                         ptop, akap, moist_cp=False,
-                                        nwat=3):
+                                        nwat=3, water_mass=None):
     """fv_update_phys on six faces for COLUMN tendencies given on the
     compute window ``(6, n, n, km)`` (passes 2-3 of the Held-Suarez twin
     plus the moist scalar block of the Kessler bridge, so both and the
@@ -888,7 +897,7 @@ def apply_column_increments_sixface_jax(state, press, q, view, tab,
             pt_n, delp_n, q_n, ps_dt = fv_update_phys_moist_duo_jax(
                 pt, delp, list(qs[:nq]), tdt, list(qs[nq:]), dt, n=n, ng=ng,
                 cp_air=FV3_CP_AIR, cp_vapor=FV3_CP_VAPOR, c_liq=FV3_C_LIQ,
-                c_ice=FV3_C_ICE, nwat=nwat)
+                c_ice=FV3_C_ICE, nwat=nwat, water_mass=water_mass)
             return (pt_n, delp_n, ps_dt) + tuple(q_n)
         t_dt6_m = zeros.at[:, ci, ci].set(heating_to_fv3_cp_air(t_dt_c))
         pt6, delp_m, _ps_dt6, *q_m = jax.vmap(_moist)(

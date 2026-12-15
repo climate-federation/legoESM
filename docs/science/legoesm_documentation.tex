@@ -273,7 +273,7 @@ uv sync --extra dev                                  # full development install
 uv sync --package legoesm-ocean                      # one component, standalone
 python scripts/experiment/install_federation.py --all --extras dev   # pip only
 \end{verbatim}
-Optional extras of the root package are \texttt{ml}, \texttt{mesh}, \texttt{viz}, \texttt{data}, \texttt{canopy}, \texttt{mpi}, \texttt{mps}, \texttt{wizard}, \texttt{dev}, \texttt{docs} and \texttt{all}; a tested MPI stack is pinned in \texttt{requirements\_mpi.txt}.  The console entry point \texttt{legoesm} offers the subcommands \texttt{run}, \texttt{test}, \texttt{benchmark}, \texttt{reproduce} and \texttt{wizard}.
+Optional extras of the root package are \texttt{ml}, \texttt{mesh}, \texttt{viz}, \texttt{data}, \texttt{canopy}, \texttt{mpi}, \texttt{mps}, \texttt{wizard}, \texttt{dev}, \texttt{docs} and \texttt{all}; a tested MPI stack is pinned in \texttt{requirements\_mpi.txt}.  The console entry point \texttt{legoesm} offers the subcommands \texttt{run}, \texttt{reproduce} and \texttt{wizard}.
 
 \subsection{Run configuration}
 The atmosphere's canonical runtime schema is \texttt{ExperimentConfig} (\texttt{legoesm.driver.config}), a NamedTuple composing \texttt{GridConfig}, \texttt{DycoreConfig} and \texttt{OutputConfig} with the physics and forcing fields; \texttt{ExperimentConfig.validate\_strict()} checks scheme selections and bounds when the model is built.  The production drivers are configured in three layers, applied in this order:

@@ -80,8 +80,8 @@ def dsw_tail_phase_3d(ctx: dict, state: list, csw_outs: list,
     npx = n + 1
     m_a = n + 2 * ng
     # decision B1: per-level additive del-2 sponge coefficient (0 = off)
-    from legoesm.core.fv3_duo_stepper import sponge_d2_profile
-    d2k = sponge_d2_profile(km, c.get("sponge_del2_top_layers", 0),
+    from legoesm.core.sponge import del2_sponge_additive
+    d2k = del2_sponge_additive(km, c.get("sponge_del2_top_layers", 0),
                             c.get("sponge_del2_top_factor", 8.0),
                             c.get("sponge_d2_top", 0.0))
 

@@ -3,8 +3,9 @@
 The reverse mode of the raw Thomas recursion divides by ``denom**2`` per pivot, so a
 pivot clamped to ``_TINY`` (a near-singular system — e.g. an implicit soil-thermal
 matrix whose heat capacity collapses for a stiff-clay, near-saturated land cell) gives
-a FINITE forward but a NaN backward.  ``thomas_solve`` now carries a ``custom_vjp`` that
-solves the transposed tridiagonal system instead (the analytic VJP of a linear solve).
+a FINITE forward but a NaN backward.  ``thomas_solve`` differentiates the linear solve
+instead (a ``jax.lax.custom_linear_solve``; its reverse rule solves the transposed
+tridiagonal system, the analytic VJP of a linear solve).
 
 Pins: forward bit-identical to the raw sweep, gradient equal to finite-difference AND to
 the raw element-wise autodiff on a well-conditioned system (no regression), and a FINITE
@@ -15,7 +16,6 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 jax.config.update("jax_enable_x64", True)
 
@@ -203,47 +203,59 @@ def test_first_order_gradient_is_unchanged_by_the_1736_fix():
     assert jnp.allclose(g_band, g_dense, rtol=1e-10, atol=1e-12)
 
 
-def test_plain_forward_mode_through_the_solver_still_raises():
-    """The custom_vjp defines no JVP, and that is still true and still by
-    design -- #1736 fixed forward-OVER-REVERSE, not plain forward mode.
-
-    Pins the first docstring bullet so a future 'fix' cannot quietly make
-    jacfwd work by deleting the custom adjoint and its clamp protection.
+def test_plain_forward_mode_matches_a_dense_solve():
+    """``jax.jvp``/``jacfwd`` through the solver work: the solve is a
+    ``custom_linear_solve``, whose tangent ``A⁻¹(ḋ − Ȧ x)`` is another solve
+    with the same sweep.  This replaces the pin that plain forward mode raises
+    (the custom_vjp had no JVP), which guarded against making jacfwd work by
+    deleting the custom adjoint and its clamp protection; that protection now
+    holds in forward mode too (float32 near-singular pivot, pinned in
+    ``tests/timestepping/test_linear_solves_forward_mode.py``).
     """
+    x0 = jnp.linspace(0.5, 1.5, 6)
+    v = jnp.ones_like(x0) / jnp.sqrt(6.0)
+    got = jax.jvp(_banded_objective, (x0,), (v,))[1]
+    want = jax.jvp(_dense_objective, (x0,), (v,))[1]
+    assert jnp.allclose(got, want, rtol=1e-12, atol=1e-14)
     n = 4
     a = jnp.concatenate([jnp.zeros(1), -jnp.ones(n - 1)])
     c = jnp.concatenate([-jnp.ones(n - 1), jnp.zeros(1)])
-    b, d = 4.0 * jnp.ones(n), jnp.ones(n)
-    with pytest.raises(TypeError, match="forward-mode autodiff"):
-        jax.jvp(lambda bb: thomas_solve(a, bb, c, d), (b,), (jnp.ones(n),))
+    b, d = 4.0 + jnp.arange(n), jnp.ones(n)
+    off = jnp.diag(-jnp.ones(n - 1), -1) + jnp.diag(-jnp.ones(n - 1), 1)
+    assert jnp.allclose(jax.jacfwd(lambda bb: thomas_solve(a, bb, c, d))(b),
+                        jax.jacfwd(lambda bb: jnp.linalg.solve(off + jnp.diag(bb), d))(b),
+                        rtol=1e-12, atol=1e-14)
 
 
-def test_second_order_at_a_clamped_pivot_is_the_price_of_1736():
-    """Records the trade #1736 made, so it cannot be discovered by surprise.
+def test_second_order_at_a_near_singular_pivot_stays_finite():
+    """Second derivatives at near-singular pivots (1e-30), float64 and float32.
 
-    Higher-order reverse no longer recurses through the custom rule, so a
-    second derivative taken where a pivot is CLAMPED differentiates the raw
-    ``1/denom**2``.  In float64 -- what production runs -- this stays finite;
-    the test asserts that, and asserts the first-order adjoint is finite there
-    too, which is the property the custom_vjp exists to provide and which
-    #1736 did NOT trade away.
+    The pivots here (1e-30, then ~1e30, 2e-30, 5e29) sit far above ``_TINY``
+    (the float32 ulp at 1e-30 is 9e-38, so ``+ _TINY`` rounds away): the clamp
+    does not bind, but the raw sweep's ``1/denom**2`` (1e60) overflows
+    float32.  #1736's forward-over-reverse differentiated that raw sweep
+    inside the VJP rule, finite in float64 but NaN in float32 on this system.
+    Every derivative order now comes from the linear-solve rule, so both
+    orders of nesting stay finite in both precisions; the first-order adjoint
+    stays finite as before.  (A second derivative is still a solve of a
+    solve: at a pivot near 1e-25 its intermediates reach ~1/pivot**2 and can
+    overflow float32; see the ``thomas_solve`` docstring.)
     """
     n = 4
+    for dtype in (jnp.float64, jnp.float32):
+        def near_singular(x, dtype=dtype):
+            a = jnp.concatenate([jnp.zeros(1, dtype), -jnp.ones(n - 1, dtype)])
+            c = jnp.concatenate([-jnp.ones(n - 1, dtype), jnp.zeros(1, dtype)])
+            b = jnp.full(n, 1e-30, dtype) * x          # near-singular pivots (above _TINY)
+            return jnp.sum(thomas_solve(a, b, c, jnp.ones(n, dtype)) ** 2)
 
-    def near_singular(x):
-        a = jnp.concatenate([jnp.zeros(1), -jnp.ones(n - 1)])
-        c = jnp.concatenate([-jnp.ones(n - 1), jnp.zeros(1)])
-        b = jnp.full(n, 1e-30) * x          # pivots driven towards the clamp
-        return jnp.sum(thomas_solve(a, b, c, jnp.ones(n)) ** 2)
-
-    x0 = jnp.ones(())
-    g = jax.grad(near_singular)(x0)
-    assert jnp.isfinite(g), "first-order adjoint must stay clamp-protected"
-    hv = jax.jvp(jax.grad(near_singular), (x0,), (jnp.ones(()),))[1]
-    assert jnp.isfinite(hv), (
-        "float64 second order must stay finite at a clamped pivot; if this "
-        "goes NaN the #1736 trade is worse than measured and the clamp floor "
-        "needs raising")
+        x0 = jnp.ones((), dtype)
+        g = jax.grad(near_singular)(x0)
+        assert jnp.isfinite(g), "first-order adjoint must stay finite at a near-singular pivot"
+        hv = jax.jvp(jax.grad(near_singular), (x0,), (jnp.ones((), dtype),))[1]
+        hh = jax.grad(jax.grad(near_singular))(x0)
+        assert jnp.isfinite(hv) and jnp.isfinite(hh), (
+            f"{jnp.dtype(dtype).name} second order must stay finite at a clamped pivot")
 
 
 def test_e3sm_vd_lu_order_solves_the_same_system_and_differentiates():

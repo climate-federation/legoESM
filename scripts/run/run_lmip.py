@@ -65,7 +65,7 @@ from legoesm.land.canopy.config import CLMMLCanopyConfig
 # Importing the interface does NOT import clm-ml-jax: the backend is imported
 # lazily inside the call, so run_lmip still runs without it installed.
 from legoesm.land.canopy.clm_ml_interface import extract_clm_ml_grid_info
-from legoesm.land.soil_grid import SoilGridConfig
+from legoesm.land.soil_grid import VALID_FILL_DEPTH_BY, SoilGridConfig
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.richards import RichardsConfig
@@ -248,6 +248,7 @@ def build_config_from_args(args: argparse.Namespace) -> LMIPRunConfig:
             total_depth=args.soil_depth,
             # Keep the historical LMIP top-layer thickness.
             growth_factor=1.5,
+            fill_depth_by=args.soil_fill_depth_by,
         ),
         hydraulics=SoilHydraulicsConfig(**texture_kwargs),
         thermal=SoilThermalConfig(enable_freeze_thaw=args.freeze_thaw),
@@ -706,6 +707,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Number of soil layers")
     p.add_argument("--soil-depth", type=float, default=3.0,
                    help="Total soil depth [m]")
+    p.add_argument("--soil-fill-depth-by", choices=VALID_FILL_DEPTH_BY, default="dz_top",
+                   help="What --soil-depth solves: the top-layer thickness "
+                        "(dz_top, default) or the layer growth factor.")
     p.add_argument("--freeze-thaw", action="store_true",
                    help="Enable soil-water freeze/thaw (apparent-heat-capacity "
                         "zero-curtain) in the soil thermal solver.")
