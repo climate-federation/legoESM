@@ -98,10 +98,12 @@ stored per column in ``tests/.../icon_graupel_smooth_gaps.json`` (measured job
   limiter's quotient are evaluated only where their rates can be non-zero
   (forward identical): without that, ``qc + qr < 1e-154`` (the real ICON input
   holds 11 such cells) gave non-finite gradients in 483 cells (job 11737005).
-* the ``MAX(0, x)`` clips of the updated mixing ratios: where the band is
-  empty (``q = 0`` with zero tendency) the derivative is the right-hand 1, not
-  the hard kink's 0 (vote V14; before it, on the real ICON input, 4248 of 4248
-  zero-graupel cells had d qg_out / d qg_in = 0, job 11739002).
+* the ``MAX(0, x)`` clips of the updated mixing ratios and the sedimentation
+  limiter's ``0 == 0`` tie: at a species-free level the derivative of the
+  output with respect to the input is the right-hand one, not 0 (votes V14,
+  V19; before them, on the real ICON input, e.g. 4248 of 4248 zero-graupel
+  cells had d qg_out / d qg_in = 0, job 11739002; after, none of the zero cells
+  of any species, job 11741028).
 * the cloud-water limiter's ``zcorr = 1`` where homogeneous freezing acts holds
   in the hard form; with limiter smoothing that tie gives ``1/(1 + width/4)``;
   the ``qv + qc <= qsat_w`` gate (rain evaporation, and the rain freezing it

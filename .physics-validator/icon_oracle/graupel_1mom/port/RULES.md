@@ -137,3 +137,56 @@ codex exec timed out at 400 s (UNAVAILABLE), so majority = author + GLM.
   hardcoded-constant / inline-coefficient ratchets on other modules, the same 5 as job
   11735346 before this review.  Mutants (jobs 11737349, 11737489): M5-M10 "test FAILED".
 - Not received: GLM findings after F2 (the relayed text was cut off); not reviewed here.
+
+## Review round 2 of 38057edc3e (codex CLI FIX + GLM FIX), 2026-12-14
+
+Measured by `port/review_probe.py` r2_* (jobs 11739002 before, 11739518 after the fixes;
+control "instrumented-column-pass-vs-module base hard/default: BITWISE" in both).  Votes
+author / GLM / codex (codex exec reachable this round).
+
+- N1 CONFIRMED, fixed (V10 a/b/a -> a): coefficients as jit arguments, mismatched rain-N0
+  mode ran silently, prr_gsp rel diff 7.975e-2 / 7.423e-2.  The variable mode is the key
+  `rain_n0_variable` of the coefficient dict (static under jit); after: "ValueError" both
+  directions.  Tests `test_rain_n0_flag_mismatch_raises_under_jit`; mutant M11.
+- N2 recorded (V12 a/b/a -> a): the shared qv + qc <= qsat_w gate is 0 at exact equality
+  (ramp on the subsaturated side, D27); 0 exact-equality cells, 2-5 fractional per fixture
+  (job 11736909); per-column gap stored.
+- N3 CONFIRMED, fixed (V11 b/b/b): qv = 1.01 qsat_ice in 238 cold cells, default: snow
+  deposition above zsvmax - zsvidep in 4 cells, excess 6.298e-2 of the supersaturation
+  budget (hard 0).  Differentiable mode (comparison smoothing): MIN(ssdep, MAX(cap, 0));
+  after: "above cap 0 of 238".  Test `test_snow_deposition_never_above_its_cap`; M15.
+- N4 REFUTED as a port defect: qnc = 0 in 30 base columns, the ORACLE returns non-finite t
+  in 76 cells; hard port "NaN masks equal True"; default additionally non-finite qc 76,
+  qr 65, prr 7.  Not valid ICON input; documented, no change.
+- N5 recorded (V16 a/a/b -> a): zninc <= 1e-160 with qi = 0: forward finite, state
+  gradients finite, d/d zninc non-finite in 8 cells (x64 square underflow); 1e-100 clean.
+- N6 CONFIRMED, fixed (oracle-dictated, no vote): kstart = ke + 1 with nonzero incoming
+  fluxes, the oracle zeroes prr/prs/pri/prg_gsp of the active columns; the port kept them.
+  After: "port arrays differing from oracle []".  Test `test_empty_range`; mutant M12.
+- N7 CONFIRMED, fixed (V13 b/b/b, then V13r a/a/a): factor 1 with lvariable_rain_n0, default
+  multiplier 0.9975 (rel 2.343e-4 vs constant N0); the voted distributive form still tied at
+  x >= 1 (1.0025, rel 2.185e-4, job 11739329; 43 of 3600 base cells have (300 qr)^2 >= 1).
+  Now 1 where factor >= 1 (config-only, hard), else MAX(f, MIN(1, x)); after: "default:
+  lvariable True vs False at factor 1: bitwise True".  Test
+  `test_rain_n0_multiplier_exact_at_factor_one`; mutant M14.
+- N8 CONFIRMED, fixed (V14 b/b/b, V19 b/b/b): real ICON input, default, cells with
+  q_in == 0 and d(sum q_out)/dq_in == 0, before: qg 4248/4248, qc 10582/10938, qi 2520/4609,
+  qr 1960/4416, qs 1960/3768 (job 11739002).  V14 (clip pass-through at empty band) fixed
+  qg and qc (job 11739518); the new test then failed for qs (job 11739539): the
+  sedimentation limiter MIN(zpk, zza) is a 0 == 0 tie there and the smooth MIN returned
+  the second operand's derivative.  V19 keeps the first operand at that tie (gfortran's
+  rule, forward identical).  After (job 11741028): "==0 0" for qc, qi, qr, qs, qg.  Test
+  `test_zero_species_gradient_is_the_right_hand_one`; mutants M16, M17.
+- N9 CONFIRMED, fixed (V15 a/a/a): qnc3d=None in 1-D mode raised TypeError; now runs, and
+  None with use3dcdnc raises ValueError.  Test `test_qnc3d_optional_in_1d_mode`; M13.
+- N10 recorded (V17 a/b/a -> a): per-column max gap kept (RULE 5 wording); the real ICON
+  case stays out of the unit bitwise test (R16 FTZ, input outside the repo).
+- V18 (a/a/a): gated on "any width > 0", the new forms changed the XLA graph of every
+  one-field gap run (presence-only non-zero in 300 columns, max 1.4e-4 -> 2.4e-4, job
+  11739328).  Each form now runs with the width field causing its defect.  Re-measured
+  (job 11739517): every stored gap entry of all 6 field sets identical ("changed entries
+  0"); hard "ALL BITWISE".  After V19 (job 11741027): again "changed entries 0" in all 6
+  field sets, hard "ALL BITWISE".
+- Mutants M11-M17 (job 11741029): every one "test FAILED (non-vacuous)".
+- GLM part A 1 (water closure, 23 rate pairs) and A 2 (latent heats): no defect, LOW.  GLM
+  findings after A 2 were cut off in the relay; not reviewed here.
