@@ -159,6 +159,10 @@ def date_manifest(root, base):
                 entry['source_paths'].append(str((directory / name).resolve()))
     rows += [held[k] for k in sorted(held)]
     gaps = validate_dates(rows)
+    split_by_time = {np.datetime64(r['start'], 'h'): r['split'] for r in rows}
+    times = sorted(split_by_time)
+    cross_split_gaps = [int((b - a) / np.timedelta64(1, 'h')) for a, b in zip(times, times[1:])
+                        if split_by_time[a] != split_by_time[b]]
     assert len(dates) == 10000
     assert Counter(r['shift_k'] for r in rows if r['split'] == 'train') == {
         0: 10000, -4: 50, -2: 50, 2: 50, 4: 50}
@@ -196,6 +200,8 @@ def date_manifest(root, base):
                     script_sha256=digest(Path(__file__)),
                     source_existence_only=True, source_missing=sum(not r['exists'] for r in sources),
                     n_source_files=len(sources), counts_train=train_counts,
+                    min_cross_split_start_gap_hours=min(cross_split_gaps),
+                    min_cross_split_window_clearance_hours=min(cross_split_gaps) - 3,
                     unique_parent_gap_hours=dict(min=int(gaps.min()), max=int(gaps.max()),
                                                  quantiles=np.quantile(gaps, [0, .25, .5, .75, 1]).tolist()),
                     metadata_hashes={p: {f: digest(Path(p) / f) for f in ('.zattrs', '.zmetadata')
@@ -212,7 +218,10 @@ def date_manifest(root, base):
         for ax, dim in zip(axrow[:3], ('year', 'month', 'hour_utc')):
             for j, group in enumerate(sorted({f"{r['split']}/dT{r['shift_k']:+d}" for r in subset})):
                 c = [r for r in counts if r['group'] == group and r['dimension'] == dim]
-                ax.plot([int(r['bin']) for r in c], [r['count'] for r in c], '.-',
+                bins = (range(1940, 2024) if dim == 'year' else
+                        range(1, 13) if dim == 'month' else range(24))
+                values = {int(r['bin']): r['count'] for r in c}
+                ax.plot(list(bins), [values.get(k, 0) for k in bins], '.-',
                         color=evaluator.OKABE_ITO[j % len(evaluator.OKABE_ITO)], label=group)
             ax.set(xlabel=dim.replace('_', ' '), ylabel='starts (count)')
         unique = np.unique([np.datetime64(r['start'], 'h') for r in subset])
