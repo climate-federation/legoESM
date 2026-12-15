@@ -160,9 +160,10 @@ class SpeedyDycoreConfig(NamedTuple):
     tracer_limiter_width: float = 0.05
     # The global-mean (n = 0) ln p_s coefficient as a DIAGNOSTIC of the
     # conserved global mass (legoESM, docs/speedy_dycore.md "Exact mass"):
-    # SPEEDY's leapfrog, semi-implicit trapezoid and RAW filter are linear in
-    # ln p_s while the mass int exp(ln p_s) dA is convex in it, so no update
-    # linear in ln p_s keeps the mass (O(dt^2) drift, ~7e-8 on Held-Suarez).
+    # SPEEDY's leapfrog, semi-implicit trapezoid and RAW filter combine time
+    # levels of ln p_s affinely while the mass int exp(ln p_s) dA is convex
+    # in it, so these updates do not keep the mass (Jensen; O(dt^2) drift,
+    # ~7e-8 on Held-Suarez).
     # True: the prognostic pair is (n > 0 ln p_s modes, mass M); dM/dt =
     # -int div(p_s vbar) dA = 0 exactly (plus the physics air source), and
     # each stored level's n = 0 coefficient is the one giving it mass M --
@@ -471,7 +472,11 @@ def _with_mass(mass, grid, *states):
 def _physics_mass_gain(S, grid, ops, dt):
     """The quadrature-mass gain ``dt int S_col dA / sum(dsigma)`` [Pa m^2] of
     the physics air source ``S`` (layers, [Pa/s]): the modelled air
-    ``p_s sum(dsigma)`` gains ``dt int S_col`` (speedy_physics_lnps_increment)."""
+    ``p_s sum(dsigma)`` gains ``dt int S_col`` -- the SAME ``S`` and global
+    target as :func:`speedy_physics_lnps_increment`.  A non-positive target
+    mass needs ``sum_cols area (air + dt S_col) <= 0``, so some column has
+    ``air + dt S_col <= 0``: that increment's ``air_deficit`` is then > 0
+    (the step is refused by ``step()``, reported to traced callers)."""
     return dt * jnp.sum(grid.grid_area * jnp.sum(S, axis=-1)) / jnp.sum(ops.dhs)
 
 

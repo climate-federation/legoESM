@@ -1008,9 +1008,14 @@ def test_infeasible_air_sink_is_refused_without_tracers(setup):
     assert m.carry is None
     assert m._phys_state is None and m._sfc_precip is None
     # the pure step reports it too (traced callers)
-    c = sp.speedy_startup(s, grid, sigma, sp.speedy_operators(grid, sigma, cfg),
-                          cfg, dt, physics_tend=tend)
-    assert float(c.tracer_sink_deficit) > 0.0
+    ops = sp.speedy_operators(grid, sigma, cfg)
+    for c_ in (cfg, cfg._replace(mass_diagnostic_lnps_mean=False)):
+        c = sp.speedy_startup(s, grid, sigma, ops, c_, dt, physics_tend=tend)
+        assert float(c.tracer_sink_deficit) > 0.0
+        # and the leapfrog (from a feasible startup)
+        c0 = sp.speedy_startup(s, grid, sigma, ops, c_, dt)
+        c1 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, c_, dt, physics_tend=tend)
+        assert float(c1.tracer_sink_deficit) > 0.0
 
 
 def test_failed_step_keeps_the_published_physics_outputs(setup):
