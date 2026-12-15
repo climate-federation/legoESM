@@ -36,12 +36,17 @@ def candidate_dates():
     """Exactly 10,000 starts, balanced years/months/hours, >=48 h apart."""
     years = [y for y in range(1940, 2024) if split_of(str(y)) == 'train']
     dates = []
+    omitted = 0
+    season_months = ((11, 0, 1), (2, 3, 4), (5, 6, 7), (8, 9, 10))
     for yi, year in enumerate(years):
         n = (yi + 1) * 10000 // len(years) - yi * 10000 // len(years)
-        q, r = divmod(n, 12)
-        counts = np.full(12, q)
-        # Rotating consecutive remainder months avoids always preferring January.
-        counts[(np.arange(r) + yi * 7) % 12] += 1
+        counts = np.full(12, -(-n // 12))
+        if counts.sum() != n:
+            assert counts.sum() - n == 1
+            # 32 years have 131 rather than 132 starts: omit eight starts
+            # per season, cycling its three months (exactly 2500/season).
+            counts[season_months[omitted % 4][(omitted // 4) % 3]] -= 1
+            omitted += 1
         for m, count in enumerate(counts, 1):
             month = np.datetime64(f'{year:04d}-{m:02d}-01T00', 'h')
             end = month + np.timedelta64(calendar.monthrange(year, m)[1] * 24, 'h')
@@ -164,6 +169,15 @@ def source_existence(paths):
     return rows
 
 
+def metadata_hashes(store):
+    """Hash Zarr v2/v3 metadata including relative names; never field chunks."""
+    names = {'.zattrs', '.zarray', '.zgroup', '.zmetadata', 'zarr.json'}
+    files = [p for p in store.rglob('*') if p.name in names and p.is_file()]
+    if not files:
+        raise ValueError(f'no Zarr metadata in {store}')
+    return {str(p.relative_to(store)): digest(p) for p in sorted(files)}
+
+
 def date_manifest(root, base):
     dates = candidate_dates()
     rows = [dict(split='train', shift_k=0, start=str(t), source_paths=[]) for t in dates]
@@ -227,6 +241,8 @@ def date_manifest(root, base):
                        and r['dimension'] == d] for d in ('year', 'month', 'hour_utc', 'season')}
     assert max(train_counts['year']) - min(train_counts['year']) <= 1
     assert max(train_counts['hour_utc']) - min(train_counts['hour_utc']) <= 1
+    assert train_counts['season'] == [2500] * 4
+    assert max(train_counts['month']) - min(train_counts['month']) <= 1
     manifest = dict(rows=rows, existing_directory_listings=inventory,
                     absent_legacy_base_valyears=True,
                     source_sha=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
@@ -239,8 +255,7 @@ def date_manifest(root, base):
                     min_cross_split_window_clearance_hours=min(cross_split_gaps) - 3,
                     unique_parent_gap_hours=dict(min=int(gaps.min()), max=int(gaps.max()),
                                                  quantiles=np.quantile(gaps, [0, .25, .5, .75, 1]).tolist()),
-                    metadata_hashes={p: {f: digest(Path(p) / f) for f in ('.zattrs', '.zmetadata')
-                                         if (Path(p) / f).is_file()}
+                    metadata_hashes={p: metadata_hashes(Path(p))
                                      for r in held.values() for p in r['source_paths']})
     write_json(root / 'dates.json', manifest)
     write_csv(root / 'dates.csv', [{**r, 'source_paths': '|'.join(r['source_paths'])} for r in rows])
@@ -261,7 +276,10 @@ def date_manifest(root, base):
             ax.set(xlabel=dim.replace('_', ' '), ylabel='starts (count)')
         unique = np.unique([np.datetime64(r['start'], 'h') for r in subset])
         local_gaps = np.diff(unique).astype('timedelta64[h]').astype(int)
-        axrow[3].hist(local_gaps / 24, bins=30, color=evaluator.OKABE_ITO[0])
+        days = local_gaps / 24
+        bins = np.geomspace(days.min(), days.max() * 1.001, 31)
+        axrow[3].hist(days, bins=bins, color=evaluator.OKABE_ITO[0])
+        axrow[3].set_xscale('log')
         axrow[3].set(xlabel='unique-parent gap (days)', ylabel='gaps (count)')
         axrow[0].set_title(f'{split}, shifts={shifts}, N={len(subset)}')
         axrow[2].legend(fontsize=6, ncol=2)

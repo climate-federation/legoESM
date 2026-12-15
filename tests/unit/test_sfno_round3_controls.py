@@ -15,6 +15,9 @@ def test_candidate_exact_counts_spacing_years_hours_and_planted_violations():
         c = Counter(labels)
         assert max(c.values()) - min(c.values()) <= 1
     assert len(Counter(str(t)[11:13] for t in dates)) == 24
+    assert set(Counter((int(str(t)[5:7]) % 12) // 3 for t in dates).values()) == {2500}
+    months = Counter(str(t)[5:7] for t in dates)
+    assert max(months.values()) - min(months.values()) <= 1
     shifts = controls.shifted_dates(dates)
     assert len(set(str(t) for a in shifts.values() for t in a)) == 200
     for shift, selected in shifts.items():
@@ -85,3 +88,17 @@ def test_source_directory_audit_preserves_missing_and_unmeasured(tmp_path, monke
         raise PermissionError('planted unreadable archive')
     monkeypatch.setattr(controls.os, 'scandir', denied)
     assert controls.source_existence([present])[0]['exists'] is None
+
+
+def test_v2_v3_metadata_hashes_detect_changes_and_refuse_empty(tmp_path):
+    with pytest.raises(ValueError, match='no Zarr metadata'):
+        controls.metadata_hashes(tmp_path)
+    (tmp_path / 'zarr.json').write_text('{"zarr_format": 3}')
+    (tmp_path / '.zattrs').write_text('{"units": "m"}')
+    # Field chunks are not part of this metadata-only inventory.
+    (tmp_path / 'chunk').write_bytes(b'weather data placeholder')
+    a = controls.metadata_hashes(tmp_path)
+    assert set(a) == {'zarr.json', '.zattrs'}
+    (tmp_path / 'zarr.json').write_text('{"zarr_format": 3, "attributes": {"changed": true}}')
+    b = controls.metadata_hashes(tmp_path)
+    assert a['zarr.json'] != b['zarr.json'] and a['.zattrs'] == b['.zattrs']

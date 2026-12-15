@@ -149,3 +149,22 @@ regular/missing/symlink/unreadable controls test the labels. This changes the
 availability instrument only; all selection/spacing/count bars stay fixed.
 Any missing OR unmeasured source blocks generation until resolved in review.
 Detail proposal Codex YES / Claude PENDING / GLM PENDING.
+
+First exported candidate (CPU 29755197, retained at round3/dates.json): base
+season counts 2501 DJF /2491 MAM /2500 JJA /2508 SON. Refine before final
+review: each eligible year has 132 starts except 32 years with131; distribute
+those 32 omitted starts eight per season, rotating among its months. New hard
+checks require exactly2500/season and monthly counts differing by at most one,
+retaining all prior year/hour/spacing/boundary checks. This is a stricter
+post-candidate selection revision, pre-registered here before its final run;
+not a claim that the first candidate met exact seasonal balance.
+
+The first held-out metadata inventory looked only for Zarr v2 root metadata,
+so its maps were empty for actual v3 stores. Correct to hash v2/v3 metadata
+including relative names (zarr.json at group/array levels); empty inventories
+fail. A changed-v3-content planted control checks the new hash. No weather
+field chunks are read for this manifest inventory. The repeat audit separately
+retains its FULL content checks. Export final dates to round3/dates_final/,
+preserving the first candidate. Use log-spaced gap histogram bins so normal
+2–3 day gaps remain visible alongside held-out-year gaps; no statistics change.
+Detail proposals still Codex YES / Claude PENDING / GLM PENDING.
