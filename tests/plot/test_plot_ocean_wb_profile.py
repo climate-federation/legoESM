@@ -94,7 +94,13 @@ def test_two_day_extrapolation_is_normalized_per_day(tmp_path):
     reduced.write_text(json.dumps({'days':2,'date':'fixture','names':['x'],'loss':39.,
         'gradients':[8.], 'value_and_grad_output_dtypes':['float32','float32'],
         'value_and_grad_hlo_f64_array_mentions':1,'value_and_grad_warm_s':[10.,10.]}))
-    M.main([str(source),'--fp32',str(reduced),'--out',str(tmp_path/'plots')])
+    batch = tmp_path/'batch.json'
+    batch.write_text(json.dumps({'days':2,'date':'fixture','names':['x'],'batch_size':2,
+                                 'value_and_grad_warm_s':[60.,60.]}))
+    M.main([str(source),'--fp32',str(reduced),'--batch',str(batch),'--out',str(tmp_path/'plots')])
+    withheld = json.loads((tmp_path/'plots/batch_savings_withheld.json').read_text())
+    assert withheld['eligible_training_saving'] is False
+    assert withheld['measured_days'] == 2
     trace = json.loads((tmp_path/'plots/trace_summary.json').read_text())
     assert trace['windows']['profile_warm_forward']['idle_fraction'] is None
     result = json.loads((tmp_path/'plots/estimates.json').read_text())

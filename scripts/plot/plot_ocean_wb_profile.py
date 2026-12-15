@@ -232,7 +232,7 @@ def plot_real6(record, batch, run_dir, log_path, out):
             bar.set_hatch('//')
         ax.text(value,bar.get_y()+bar.get_height()/2,f' {value:.3f}',va='center')
     ax.set(xlabel=f"GPU-h per epoch equivalent (16 six-day samples; job savings ÷{budget['epochs']} epochs)",
-        title='OceanBench conditional levers — 2026-12-15 — 1 six-day sample measured\nEstimates/ceilings overlap; grey bar is cost, not saving')
+        title='OceanBench run-5 conditional levers — 2026-12-15 — 1 six-day sample measured\nEstimates/ceilings overlap; grey bar is cost, not saving')
     fig.text(.01,.01,batch_note,fontsize=9)
     fig.tight_layout(rect=(0,.03,1,1));fig.savefig(out/'ranked_levers.png',dpi=180);plt.close(fig)
 
@@ -329,9 +329,15 @@ def main(argv=None):
         reference = json.loads(args.precision_reference.read_text()) if args.precision_reference else record
         if (batch['date'],batch['days'],batch['names'],batch.get('batch_size')) != (reference['date'],reference['days'],reference['names'],2):
             raise ValueError('Batch estimate requires two replicas of the matched scalar window')
-        levers['Batch 2 — changes Adam sequence (estimated)'] = (
-            np.median(reference['value_and_grad_warm_s']) - np.median(batch['value_and_grad_warm_s'])/2
-        )*6*16/reference['days']/3600
+        if batch['days'] == 6:
+            levers['Batch 2 — changes Adam sequence (estimated)'] = (
+                np.median(reference['value_and_grad_warm_s']) - np.median(batch['value_and_grad_warm_s'])/2
+            )*16/3600
+        else:
+            (args.out/'batch_savings_withheld.json').write_text(json.dumps({
+                'eligible_training_saving':False,
+                'reason':'Short-rollout fit does not establish six-day memory capacity',
+                'measured_days':batch['days']}, indent=2))
     ordered = sorted(levers.items(), key=lambda p:p[1])
     fig, ax = plt.subplots(figsize=(10,4))
     ax.barh([p[0] for p in ordered], [p[1] for p in ordered], color='#E69F00')
