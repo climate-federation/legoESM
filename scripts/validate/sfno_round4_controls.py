@@ -285,13 +285,19 @@ def storage_audit(root, manifest, base):
     source_rows = json.loads((root / 'pilot_source_coverage.json').read_text())
     inv = json.loads((root / 'invariant.json').read_text())
     records = []
+    groups = {'c192_l64_3h_heat_exact' + suffix for suffix in ('', '_dTm4', '_dTm2', '_dTp2', '_dTp4')}
     for raw in sorted(base.glob('c192_l64_3h_heat_exact*')):
-        if raw.name.endswith('_gauss384') or not raw.is_dir():
+        if raw.name not in groups or not raw.is_dir():
             continue
         remapped = raw.with_name(raw.name + '_gauss384')
         if not remapped.is_dir():
             continue
         stores = [p for p in sorted(raw.glob('*.zarr')) if (remapped / p.name).is_dir()]
+        from scripts.validate.sfno_round3_controls import split_of
+        stores = [p for p in stores if split_of(p.name.removesuffix('.zarr')) == 'train']
+        if len(stores) < 4:
+            raise ValueError(f'insufficient matched training stores: {raw}')
+        stores = [stores[int(i)] for i in np.linspace(0, len(stores) - 1, 4, dtype=int)]
         def measure(store):
             partner = remapped / store.name
             a, b = storage_bytes(store), storage_bytes(partner)
@@ -306,6 +312,8 @@ def storage_audit(root, manifest, base):
         print(f'[STORAGE] {raw.name}: {len(records)} cumulative matched samples', flush=True)
     if not records:
         raise ValueError('no matched existing samples')
+    if len(records) != 20:
+        raise ValueError('storage sample must contain exactly four pairs in each of five groups')
     write_csv(root / 'storage_samples.csv', records)
     overhead = {str(p): p.stat().st_size for p in base.glob('c192_l64_3h_heat_exact*/grid_static.npz')}
     temp = {str(p): storage_bytes(p) for p in base.glob('c192_l64_3h_heat_exact*/tmp*') if p.is_dir()}
@@ -318,7 +326,8 @@ def storage_audit(root, manifest, base):
         max_pair_allocated_bytes=max_alloc, existing_temp=temp, static_bytes=overhead,
         filesystem_total_bytes=free.total, filesystem_free_bytes=free.free,
         projection_bytes=estimate, below_80percent_free=estimate <= .8 * free.free,
-        verdict='PROVISIONAL existing samples; future pilot peak temp/compression not yet measured'))
+        sampling='20 existing training pairs: four chronological index quartiles per shift group',
+        verdict='PROVISIONAL sampled existing stores; full archive maximum and future pilot peak temp/compression unmeasured'))
     report = dict(utc=datetime.now(timezone.utc).isoformat(), slurm_job_id=os.environ.get('SLURM_JOB_ID'),
                   head=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                   manifest_sha256=digest(manifest), invariant_sha256=inv['sha256'],

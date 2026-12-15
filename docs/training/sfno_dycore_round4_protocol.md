@@ -82,3 +82,17 @@ accumulation, shared budget analytic controls, and NH heat/gradient kernel
 checks. Keep the CPU resource/time caps; no numerical bar changes. The
 separate14-test generator/round3/new-instrument suite already passed. This
 follows the repository rule to split large compiler-heavy suites.
+
+## Storage scope correction, before any byte result is exported
+
+The resumed all-store census reached only25/497 base pairs in49 s; a complete
+multi-group census would risk the20 min CPU cap and exceeds the requested
+bytes-per-sample check. Cancel only CPU29756155 (no storage summary exported).
+Pre-register a20-pair storage sample instead: four existing TRAINING pairs
+in each of base,-4,-2,+2,+4 K groups, at sorted matching-store indices
+linspace(0,N-1,4,dtype=int). Require all five groups and exact20 count; no
+replacement on failure. Keep file-accurate logical/allocated bytes, free/quota
+receipts,10200 multiplier and80% bound. Label both the full archive maximum
+and future pilot/temp maximum UNMEASURED; a subset maximum is not an archive
+maximum. This supersedes the initial all-matched census proposal, not its
+capacity bar. Detail vote Codex YES / Claude PENDING / GLM PENDING.
