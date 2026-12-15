@@ -106,8 +106,8 @@ def gaps(port, icon):
     rec = {}
     for k in STATE + FLUX:
         p, i = np.asarray(port[k]), np.asarray(icon[k])
-        if not np.isfinite(p).all():
-            raise FloatingPointError(f"non-finite port {k}")
+        if not (np.isfinite(p).all() and np.isfinite(i).all()):
+            raise FloatingPointError(f"non-finite port or icon {k}")
         rec[k] = float(np.abs(p - i).max() / max(float(np.abs(i).max()), 1e-300))
     rec["max_abs_dT_K"] = float(np.abs(np.asarray(port["t"]) - np.asarray(icon["t"])).max())
     rec["max_abs_dqc"] = float(np.abs(np.asarray(port["qc"]) - np.asarray(icon["qc"])).max())

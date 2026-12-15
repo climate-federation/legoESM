@@ -482,3 +482,9 @@ R4 voted); GLM 7 agrees.  codex 1 = R3 (recorded with the measurement); codex 2 
 probe docstring; codex 3 wording fixed (sigmoid, half weight at 5000 Pa); codex 4 finiteness and
 fp64-geometry asserts added; codex 5: the per-cell relative check (an unvoted tolerance) replaced
 by the voted column check, 1e-12 of column water.
+
+### Review round 3 (2026-12-15, head 32a4291839, last round): GLM SHIP, codex FIX (3)
+codex 1 exemption wording now says "at the default gate width" (a 95000 Pa width keeps 73 % of
+the condensate at 1000 hPa); codex 2 the mixed-precision test also compares precip_frozen;
+codex 3 sequence_gap.py fails on non-finite oracle output too.  GLM nits (linear dry-cell rate,
+0.022 K not a bound) go in the PR body.  These fixes are NOT re-reviewed (3-round cap).

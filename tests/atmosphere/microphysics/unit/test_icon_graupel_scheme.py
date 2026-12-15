@@ -163,7 +163,7 @@ def test_mixed_precision_geometry_is_cast():
     ref = _call(a32, h32, dt)
     mixed = ig.icon_graupel_microphysics(a32["t"], a32["qv"], h32, a["p"], None, a["rho"],
                                          a["dz"], dt, ig.IconGraupelConfig())
-    for k in TEND:
+    for k in TEND + ("precip_frozen",):
         x = np.asarray(getattr(mixed, k))
         assert x.dtype == np.float32 and np.isfinite(x).all(), k
         np.testing.assert_array_equal(x, np.asarray(getattr(ref, k)), err_msg=k)
