@@ -72,18 +72,22 @@ def precision_receipt(dyn, bundle):
                 config=dyn.config._asdict())
 
 
-def heat_closure(requested_j, returned_j, withheld_j):
+def heat_closure(requested_j, returned_j, withheld_j, *, withheld_abs_j=None):
     """Positive requested heat enters gas; withheld heat remains an explicit debt."""
-    vals = np.array([requested_j, returned_j, withheld_j], dtype=np.float64)
+    withheld_abs_j = abs(withheld_j) if withheld_abs_j is None else withheld_abs_j
+    vals = np.array([requested_j, returned_j, withheld_j, withheld_abs_j], dtype=np.float64)
     if not np.isfinite(vals).all():
         raise ValueError('nonfinite heat budget')
+    if withheld_abs_j < abs(withheld_j):
+        raise ValueError('withheld magnitude is smaller than its net')
     residual = float(requested_j - returned_j - withheld_j)
     relative = abs(residual) / max(abs(requested_j), abs(returned_j), 1.0)
     return dict(requested_j=requested_j, returned_j=returned_j, withheld_j=withheld_j,
+                withheld_abs_j=withheld_abs_j,
                 residual_j=residual, relative_residual=relative,
                 application_closed=relative <= 1e-10,
                 # Passing accounting with nonzero withheld heat is not conservation.
-                withheld_debt=withheld_j != 0.0)
+                withheld_debt=withheld_abs_j != 0.0)
 
 
 def native_step_budget(dyn, bundle, view, before, after, step, dt):
@@ -100,7 +104,9 @@ def native_step_budget(dyn, bundle, view, before, after, step, dt):
     columns = dyn.last_pre_remap.get('heat_budget')
     heat = None if columns is None else heat_closure(*(
         float(np.sum(np.asarray(columns, dtype=np.float64)[..., k] * area, dtype=np.float64) / FV3_GRAV)
-        for k in range(3)))
+        for k in range(3)), withheld_abs_j=float(np.sum(
+            np.asarray(dyn.last_pre_remap['heat_limiter_removed'], dtype=np.float64)[..., 1] * area,
+            dtype=np.float64) / FV3_GRAV))
     return dict(step=step, time_s=step * dt, start=start, end=end,
                 signed_change=delta, fractional_change=fractional,
                 mass_at_bar={k: fractional[k] is not None and abs(fractional[k]) <= 1e-10

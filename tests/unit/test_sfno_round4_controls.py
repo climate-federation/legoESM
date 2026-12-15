@@ -111,6 +111,13 @@ def test_storage_counts_nonempty_file_bytes_and_refuses_links(tmp_path):
         controls.storage_bytes(directory_link)
 
 
+def test_opposite_withheld_heat_cannot_hide_local_debt():
+    result = controls.heat_closure(10.0, 10.0, 0.0, withheld_abs_j=2.0)
+    assert result['application_closed'] and result['withheld_debt']
+    with pytest.raises(ValueError, match='magnitude'):
+        controls.heat_closure(10.0, 9.0, 1.0, withheld_abs_j=0.0)
+
+
 def test_invariant_control_rejects_bad_code_empty_missing_and_changed_content(tmp_path, monkeypatch):
     target = tmp_path / 'target'
     target.write_bytes(b'nonempty synthetic GRIB fixture')
