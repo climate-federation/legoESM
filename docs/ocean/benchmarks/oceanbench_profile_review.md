@@ -119,3 +119,71 @@ Additional review dispositions:
   batch-4 capacity. Only executed one-day batch-2 FIT is claimed.
 - The two-day job's startup and imported-profiler Git stamps differ; both are
   retained in the report. Physics sources were unchanged across every arm.
+
+
+## Round 2 — 2026-12-15: complete and independently approved
+
+This section supersedes the earlier one-day batch saving and short-rollout
+budget estimates. The active report is `oceanbench_profile_report.md`.
+
+| Original Claude finding | Final disposition |
+|---|---|
+| Missing startup gate | Include 2590 s/job, including cold gradient compile. Rank fewer samples and first-gradient reuse as unimplemented candidates. |
+| Approximately 16-minute epoch gap | Actual six-day gradient is 150.4888 s; the trainer runs five full MAE rollouts per sample. Their measured cost is 69.4972 s/sample. Gradient, actual MAE and MAE compile/5 explain 59.6766 of 59.86 min/epoch; retain +11.00 s unattributed. |
+| Missing final D20 cost | Include 536 s/job diagnostic window and 20 s shutdown. Disclose checkpoint/I/O boundary uncertainty. |
+| Ranked chart missing costs | Regenerate both charts with explicit per-job/per-epoch denominators, gate, MAE, compile, signed unattributed cost and batch OOM annotation. |
+| Six-day batch fit untested | Job 29759406 fails its first synchronized execution requesting 44.61 GiB. Withdraw the 0.230 GPU-h estimate and prevent legacy short-window extrapolations from printing it again. |
+
+Measurement jobs 29759405 (24m08s, complete) and 29759406 (8m27s, OOM) both
+started and imported the probe at 06ee9d8442. They prepare all 16 original
+samples, preserve pooled normalizers, and select epoch 30/sample 7/date
+2005-10-02 with the original resumed parameters. All eight gradients are finite
+and nonzero; repeated losses/gradients are bit-identical. No optimizer updates
+on ocean data were performed. Historical source and log verify the post-gate
+metadata anchor, no initial MAE and one MAE table per epoch.
+
+CPU checks: 57 passed in job 29759690; nine final plotting controls passed in
+29760010. Controls cover exact Adam/EMA/state identity with logging on/off,
+actual five-call order, negative residual preservation, planted missing MAE,
+both sides of the pre-registered attribution test, OOM exclusion and an
+attractive short-window batch saving that must remain absent. Earlier trace,
+precision and finite-difference controls are retained.
+
+Claude and GLM independently APPROVE the full diff and report, then APPROVE
+CLOSURE based on artifact receipts. All five methodological detail votes are
+YES from Codex, Claude and GLM. Their runtime conditions were verified. The
+first Claude closure transport produced unexecuted tool-call text rather than
+a verdict; it was discarded, and the explicit receipt-only retry was counted.
+No reviewer claimed direct filesystem access in that receipt-only assessment.
+
+The queued CPU rendering job 29759719 was cancelled before allocation. The
+identical command and CPU backend completed in seven seconds as job 29760887
+on one allocated A100, capped at two minutes. This rendering-only fallback
+received Codex YES, Claude YES and GLM YES. Slurm confirms both states. It adds
+0.00194 allocated GPU-h and performs no model computation.
+
+Artifact verification confirms both PNG headers/dimensions and SHA-256 values;
+generated estimates exactly match the reviewed budget, including five epochs,
+3591.6 s/epoch, +11.00186 s residual, 889.43025 s duplicated MAE, CONFIRM verdict,
+OOM status, no batch/precision saving and 21470 s total job windows. Figure
+paths and digests are recorded in the report. Runtime artifacts remain outside
+Git as required.
+
+Non-blocking findings were dispositioned explicitly: clarify the omit-MAE
+value as a warm-execution ceiling; defer the unused legacy six-day format's
+missing FIT guard until its next touch (the active real6 path requires FIT);
+refute the claimed missing no-Batch assertion with the exact key-set assertion
+at `tests/plot/test_plot_ocean_wb_profile.py:107`; and verify the normalizer,
+thickness digest and scalar timing receipts. Units are already explicit on
+the ranking axis and report table.
+
+PENDING-VOTE: adopting fewer gate samples, gate-gradient reuse or MAE output
+reuse. USER DECISION: precision policy, averaged-gradient training, diagnostic
+cadence and rematerialization/solver design. None adopted. UNASKED choices:
+none. No training launch, production-default change, solver change, push or PR.
+
+Detailed handoff receipts: `profile_r2_claude_final_review.md`,
+`profile_r2_glm_final_review.md`, `profile_r2_claude_closure_retry.md`,
+`profile_r2_glm_closure.md`, `profile_r2_figure_verification.json`,
+`profile_r2_review_dispositions.md`, and `review_requests_profile.md` under
+`/scratch/b/b381103/oceanwb/handoff/`.
