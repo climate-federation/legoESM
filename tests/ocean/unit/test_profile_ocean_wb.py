@@ -58,3 +58,34 @@ def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision, bat
     assert record['final_cache_sizes'] == ([1,1] if batch == 1 else [0,1])
     if precision == 'fp64' and batch == 1:
         assert all(g['passed'] for g in record['ad_fd_gate'])
+
+
+def test_fd_control_rejects_planted_wrong_gradient(tmp_path, monkeypatch):
+    import contextlib
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import json
+
+    class Params(eqx.Module):
+        raw: jax.Array
+
+    original_vg = jax.value_and_grad
+    def corrupt_gradient(loss):
+        real = original_vg(loss)
+        def wrong(p, x):
+            value, grad = real(p, x)
+            return value, eqx.tree_at(lambda g: g.raw, grad, grad.raw + 1)
+        return wrong
+    monkeypatch.setenv('OWB_PROFILE_PRECISION', 'fp64')
+    monkeypatch.setenv('OWB_PROFILE_BATCH', '1')
+    monkeypatch.setattr(jax, 'value_and_grad', corrupt_gradient)
+    monkeypatch.setattr(jax.profiler, 'trace', lambda *a, **k: contextlib.nullcontext())
+    with jax.enable_x64(True):
+        M.profile_loss(lambda p,x: jnp.sum((p.raw*x)**2), Params(jnp.array([2.])),
+                       jnp.array([3.]), tmp_path, {}, days=1, date='planted', names=('a',),
+                       fd_eps=(1e-5,1e-6), fd_agrees=lambda a,b: abs(a-b)<1e-5)
+    record = json.loads((tmp_path/'profile.json').read_text())
+    assert record['gradients'] == [37.]
+    assert not record['ad_fd_gate_passed']
+    assert all(not g['passed'] for g in record['ad_fd_gate'])

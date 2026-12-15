@@ -113,6 +113,7 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
                     gate.append(dict(name=name, eps=eps, ad=ad, fd=fd, passed=bool(fd_agrees(ad, fd))))
             record["ad_fd_gate_s"] = time.perf_counter() - t
             record["ad_fd_gate"] = gate
+            record["ad_fd_gate_passed"] = all(g["passed"] for g in gate)
             save()
         if checkpoint_fn is not None:
             _, seconds = timed(checkpoint_fn)
