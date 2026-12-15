@@ -62,3 +62,13 @@ def test_raw_xplane_retains_gpu_events_and_aligned_windows(tmp_path):
     assert result['kernel_count'] == 2
     assert result['idle_fraction'] == pytest.approx(.5)
     assert result['window_s'] == pytest.approx(1e-5)
+
+
+def test_truncated_export_cannot_publish_false_idle():
+    chrome = {'profile_warm_forward':{'gpu_events':2,'idle_fraction':.8}}
+    result = M.reconcile_trace_exports(chrome, {'profile_warm_forward':{'gpu_events':10}})
+    assert result['profile_warm_forward']['idle_fraction'] is None
+    assert result['profile_warm_forward']['incomplete_export']
+    assert result['profile_warm_forward']['gpu_events_lower_bound'] == 2
+    complete = {'profile_warm_forward':{'gpu_events':10,'idle_fraction':.2}}
+    assert M.reconcile_trace_exports(complete, {'profile_warm_forward':{'gpu_events':10}}) == complete

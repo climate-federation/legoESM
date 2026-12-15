@@ -60,6 +60,18 @@ def summarize_trace(events, model_steps=48):
     return result
 
 
+def reconcile_trace_exports(chrome, full):
+    """A truncated export cannot estimate idle; retain only a count lower bound."""
+    for name, window in list(chrome.items()):
+        expected = full.get(name, {}).get('gpu_events')
+        if expected is not None and window['gpu_events'] < expected:
+            chrome[name] = {'incomplete_export':True,
+                            'gpu_events_lower_bound':window['gpu_events'],
+                            'idle_fraction':None,
+                            'reason':'GPU event count is lower than the full XPlane'}
+    return chrome
+
+
 def xspace_class():
     """Use protobuf for the published XPlane schema; unneeded fields stay unknown.
 
@@ -144,6 +156,7 @@ def main(argv=None):
             'executable_memory': record['value_and_grad_executable_memory']}, indent=2))
         return
     scale = 6 * 16 / record['days']
+    full = None
     xplanes = sorted(args.profile.parent.glob('trace/**/*.xplane.pb'))
     if len(xplanes) == 1:
         full = summarize_xplane(xplanes[0], record.get('model_steps', round(record['days']*86400/1800)))
@@ -154,6 +167,8 @@ def main(argv=None):
     if traces:
         with gzip.open(traces[0], 'rt') as source:
             trace = summarize_trace(json.load(source)['traceEvents'], record['model_steps'] if 'model_steps' in record else round(record['days']*86400/1800))
+        if full is not None:
+            trace = reconcile_trace_exports(trace, full['windows'])
         (args.out/'trace_summary.json').write_text(json.dumps({'format':'Chrome export; may be event-capped, prefer XPlane', 'windows':trace}, indent=2))
     import matplotlib
     matplotlib.use('Agg')
