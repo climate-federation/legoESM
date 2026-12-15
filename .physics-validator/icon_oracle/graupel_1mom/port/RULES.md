@@ -362,9 +362,13 @@ V39-Q1 legacy_name: no alias (field never on main, excluded, not trainable; the 
 allows `legacy_name` only in `params`) -- a(reason-string text)/c/c -> c.
 V39-Q2 gaps fixture key renamed in place, values unchanged -- a/a/a.
 V40 wiring into the microphysics dispatch: BLOCKED, not a detail vote.  ICON runs
-`satad_v_3D` (mo_satad, UNCOVERED here) before `graupel_run`
-(mo_nwp_gscp_interface.f90); `graupel` itself has no vapour -> cloud-water
-condensation, so a selectable scheme without satad would never form cloud water.
-Design question to the user.
+`satad_v_3D` (mo_satad, UNCOVERED here) in mo_nh_interface_nwp.f90:691-693 before
+`nwp_microphysics`, and again after `graupel_run` in mo_nwp_gscp_interface.f90:1010-1028.
+`graupel` itself has no direct vapour -> cloud-water condensation: its cloud-water
+tendency is `zqct = simelt - scau - scfrz - scac - sshed - srim - srim2`
+(gscp_graupel.f90:1356), whose only source is cloud-ice melting; vapour goes to ice,
+snow, graupel (deposition, nucleation) and rain (`sconr`).  A selectable scheme without
+satad would lack ICON's liquid saturation adjustment.  Design question to the user
+(codex review of this record: wording narrowed from "never forms cloud water").
 V41 follow-up issue for the open minor items (runner, stale anchors, shedding fixture,
 dtype guard on t).
