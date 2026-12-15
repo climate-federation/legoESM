@@ -69,3 +69,19 @@ def test_repeat_detects_nonzero_floor_and_refuses_changed_protocol():
         bad['rmse']['ps'] = value
         with pytest.raises(ValueError):
             controls.repeat_comparison(a, bad, old, a)
+
+
+def test_source_directory_audit_preserves_missing_and_unmeasured(tmp_path, monkeypatch):
+    present, missing, link = [tmp_path / s for s in ('present.grb', 'missing.grb', 'link.grb')]
+    present.write_bytes(b'not real weather data')
+    link.symlink_to(present)
+    rows = {r['path']: r for r in controls.source_existence([present, missing, link])}
+    assert rows[str(present)]['exists'] is True
+    assert rows[str(missing)]['exists'] is False
+    assert rows[str(link)]['exists'] is None
+    assert rows[str(link)]['unmeasured_reason']
+    # No success if the source cannot actually be inventoried.
+    def denied(path):
+        raise PermissionError('planted unreadable archive')
+    monkeypatch.setattr(controls.os, 'scandir', denied)
+    assert controls.source_existence([present])[0]['exists'] is None

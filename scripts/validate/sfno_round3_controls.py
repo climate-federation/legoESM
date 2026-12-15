@@ -11,6 +11,7 @@ import calendar
 from collections import Counter, defaultdict
 import csv
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -132,6 +133,37 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
+def source_existence(paths):
+    """Batch directory entries; never follow 70,001 individual archive links.
+
+    Regular files are present, absent names are missing. Symlink targets and
+    unreadable directories remain UNMEASURED, not silently counted as files.
+    This is still only a name/type audit, not an hourly/content verification.
+    """
+    by_dir = defaultdict(list)
+    for path in paths:
+        by_dir[path.parent].append(path)
+    rows = []
+    for directory, selected in sorted(by_dir.items()):
+        try:
+            with os.scandir(directory) as entries:
+                kinds = {e.name: ('symlink' if e.is_symlink() else
+                                 'regular' if e.is_file(follow_symlinks=False) else 'other')
+                         for e in entries}
+            error = ''
+        except FileNotFoundError:
+            kinds, error = {}, ''
+        except OSError as exc:
+            kinds, error = {}, str(exc)
+        for path in sorted(selected):
+            kind = kinds.get(path.name, 'absent')
+            exists = None if error or kind == 'symlink' else kind == 'regular'
+            rows.append(dict(path=str(path), exists=exists, entry_type=kind,
+                             unmeasured_reason=error or ('symlink target not read' if kind == 'symlink' else '')))
+        print(f'[SOURCE_DIRECTORY] {directory}: {len(selected)} requested names', flush=True)
+    return rows
+
+
 def date_manifest(root, base):
     dates = candidate_dates()
     rows = [dict(split='train', shift_k=0, start=str(t), source_paths=[]) for t in dates]
@@ -175,7 +207,8 @@ def date_manifest(root, base):
                 # Reuse the prep driver's source resolver rather than duplicate its layout.
                 source_paths.add(prep._grib_path(code, y, m, kind=kind, day=d))
     source_paths.add(prep._grib_path(129, 1940, 1, kind='inv'))
-    sources = [dict(path=str(p), exists=p.is_file()) for p in sorted(source_paths)]
+    print('[SOURCE] batched directory existence audit', flush=True)
+    sources = source_existence(source_paths)
     write_csv(root / 'era5_source_existence.csv', sources)
     counts = []
     groups = defaultdict(list)
@@ -198,7 +231,9 @@ def date_manifest(root, base):
                     absent_legacy_base_valyears=True,
                     source_sha=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                     script_sha256=digest(Path(__file__)),
-                    source_existence_only=True, source_missing=sum(not r['exists'] for r in sources),
+                    source_existence_only=True,
+                    source_missing=sum(r['exists'] is False for r in sources),
+                    source_unmeasured=sum(r['exists'] is None for r in sources),
                     n_source_files=len(sources), counts_train=train_counts,
                     min_cross_split_start_gap_hours=min(cross_split_gaps),
                     min_cross_split_window_clearance_hours=min(cross_split_gaps) - 3,
@@ -235,7 +270,8 @@ def date_manifest(root, base):
     fig.savefig(root / 'date_manifest.pdf')
     plt.close(fig)
     print(f'[DATES] {len(rows)} entries; train=10200; min parent gap={gaps.min()} h; '
-          f'missing source paths={manifest["source_missing"]}', flush=True)
+          f'missing source paths={manifest["source_missing"]}; '
+          f'unmeasured source paths={manifest["source_unmeasured"]}', flush=True)
 
 
 def repeat_comparison(a, b, historical, round2):

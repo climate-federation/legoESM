@@ -137,3 +137,15 @@ not accept as the scalar constructor argument. Convert explicitly to Python
 int; no date-selection rule or acceptance criterion changes. CPU 29754693
 passed all 16 trainer/evaluator tests in 81.60 s, including actual reset-Adam
 model-trajectory failure and fp64-only floating checkpoint leaves.
+
+CPU 29754896 passed both numerical instrument tests (5.43 s), then spent its
+allocation in the serial per-file source-archive stat audit before export.
+Cancelled only this task's job; no numerical failure or missing file inferred.
+Replace 70,001 individual stat calls with per-directory scandir name/type
+inventories. Direct regular files count present, absent names missing; symlink
+targets and unreadable directories remain explicitly UNMEASURED. No source
+bytes are fetched and no link is followed to claim availability. New planted
+regular/missing/symlink/unreadable controls test the labels. This changes the
+availability instrument only; all selection/spacing/count bars stay fixed.
+Any missing OR unmeasured source blocks generation until resolved in review.
+Detail proposal Codex YES / Claude PENDING / GLM PENDING.
