@@ -4930,6 +4930,9 @@ def test_w_limiter_heat_return_cli_and_production():
     assert _fv3_duo_cfg([]).dycore.w_limiter_heat_return is True
     assert _fv3_duo_cfg(["--no-w-limiter-heat-return"]).dycore.w_limiter_heat_return is False
     assert _fv3_duo_cfg(["--w-limiter-heat-return"]).dycore.w_limiter_heat_return is True
+    for name in ("amip_production_fv3duo_c24.yaml", "amip_production_fv3duo_c48.yaml"):
+        fields = _resolved_deck_fields(_repo_root()/"config"/"amip"/name)
+        assert fields["dycore.w_limiter_heat_return"] is True
 
 
 def test_fv3_duo_fill_flag_round_trips_and_validates():
@@ -5582,6 +5585,7 @@ _DUO_DECK_OWN_ROWS = frozenset({
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top", "dycore.fv3_duo_nord",
     "dycore.fv3_duo_d4_bg", "dycore.fv3_duo_fill",
+    "dycore.w_limiter_heat_return",  # #2857: production explicitly selects True
     "dycore.mpas_sponge_del2_top_layers", "dycore.mpas_sponge_del2_top_factor",
     "dycore.mpas_div_damp4_scale", "dycore.mpas_vert_advection_scheme",
     "mpas_qv_smooth_del4_m4s",

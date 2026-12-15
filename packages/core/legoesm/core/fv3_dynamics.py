@@ -928,6 +928,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 pr["pe"], pr["peln"], pr["pk"], pr["pkz"],
                 st["delp"], st["pt"], st["u"], st["v"], pr["ps"],
                 list(qq), om, *_nh_ops)
+            # Limiter budgets stay output-only on the raw remap result;
+            # this dynamics carry assembles prognostics only (loop arm too).
             # Assembly mirrors the loop arm KEY-FOR-KEY: vmap stacks
             # every output leaf at axis 0, which is exactly what the
             # loop arm's jnp.stack builds, and the same carry-contract
