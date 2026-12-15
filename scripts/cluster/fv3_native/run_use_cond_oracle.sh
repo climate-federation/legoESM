@@ -59,26 +59,30 @@ MPIRUN=${MPIRUN:-mpirun -np 6}
 PIN=$FV3_ORACLE_ROOT
 SRC=$FV3_SRC
 export FV3_ORACLE_ROOT
-export PYTHONPATH=$(ls -d "$REPO"/packages/*/ | tr '\n' ':')
 export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
-# Score from a CLEAN checkout only: the recorded repo sha must be the code
-# that scored (untracked files are ignored; tracked edits refuse).
-[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] \
-  || { echo "REPO $REPO has uncommitted tracked changes; check out the PR head clean"; exit 2; }
-REPO_SHA=$(git -C "$REPO" rev-parse HEAD) || exit 2
 # this invocation's own score directory (never pre-existing), so no report
-# from an earlier run can satisfy the gate
+# or snapshot from an earlier run can satisfy the gate
 RUN_ID=${PBS_JOBID:-${SLURM_JOB_ID:-manual}}_$(date +%Y%m%dT%H%M%S)_$$
 OUT_DIR=$OUT_DIR/use_cond_oracle_$RUN_ID
 mkdir -p "$(dirname "$OUT_DIR")" && mkdir "$OUT_DIR" || { echo "cannot create fresh $OUT_DIR"; exit 2; }
-echo "repo_sha $REPO_SHA" > "$OUT_DIR/SCORE_PROVENANCE"
+# Everything legoESM-side (IC writer, harness, JAX port) runs from an
+# ISOLATED export of the recorded commit -- `git archive` of REPO_SHA: no
+# working-tree edits, no untracked packages -- so the certificate names
+# exactly the code that scored.
+REPO_SHA=$(git -C "$REPO" rev-parse --verify HEAD^{commit}) || { echo "git rev-parse failed"; exit 2; }
+SNAP=$OUT_DIR/legoesm_$REPO_SHA
+mkdir "$SNAP" || exit 2
+git -C "$REPO" archive --format=tar "$REPO_SHA" | tar -x -C "$SNAP"
+[ "${PIPESTATUS[0]}" = 0 ] && [ "${PIPESTATUS[1]}" = 0 ] || { echo "snapshot export failed"; exit 2; }
+export PYTHONPATH=$(ls -d "$SNAP"/packages/*/ | tr '\n' ':')
+[ -n "$PYTHONPATH" ] || { echo "snapshot has no packages/"; exit 2; }
 [ -f "$SRC/model/fv_dynamics.F90" ] || { echo "PINNED TREE MISSING ($SRC)"; exit 1; }
 [ -f "$FMS_LIB" ] || { echo "FMS_LIB not a file ($FMS_LIB)"; exit 1; }
 for d in run_hydro_1step_gfs run_nh_1step_gfs run_hydro_zerostep_consv_gfs \
          run_nh_zerostep_moist_gfs; do
   [ -d "$PIN/$d" ] || { echo "BASE DECK MISSING $PIN/$d (rsync it, see runbook)"; exit 1; }
 done
-echo "repo_sha $(git -C "$REPO" rev-parse HEAD)  fv3_src $SRC"
+echo "repo_sha $REPO_SHA (scored from $SNAP)  fv3_src $SRC"
 # ONE job at a time per oracle root: the executable, the tracer IC and the
 # published decks live at fixed paths the harness reads by name, so a
 # second job could swap any of them between hashing/checking and scoring.
@@ -95,19 +99,29 @@ FF="-O2 -fdefault-real-8 -fdefault-double-8 -fcray-pointer -ffree-line-length-no
 FILES=$(ls $SRC/tools/global_grid/*.F90 $SRC/tools/*.F90 $SRC/model/*.F90 \
           $SRC/driver/solo/*.F90 $FV3_DRV/solo/atmos_model.F90) \
   || { echo "source list incomplete"; exit 1; }
-# What the binary is built FROM: sources, FMS library, compiler, flags.
-# Written beside the executable at build time; SKIP_BUILD=1 reuses a cached
-# executable only if this fingerprint and the recorded exe hash both match.
-# every effective build input: the F90 sources, the FMS library + its
-# module/include trees, and the netCDF include + library files linked
-INPUTS=$( { echo $FILES | tr ' ' '\n'; echo "$FMS_LIB"
-            find "$FMS_INC" "$FMS_SRC_INC" "$NETCDF_FORTRAN/include" -type f
-            find "$NETCDF_FORTRAN/lib" "$NETCDF_C/lib" -maxdepth 1 \
-                 \( -name 'libnetcdf*.so*' -o -name 'libnetcdf*.a' \) ; } | sort -u ) \
-  || { echo "cannot enumerate build inputs"; exit 1; }
+# What the binary is built FROM.  Written beside the executable at build
+# time; SKIP_BUILD=1 reuses a cached executable only if this fingerprint
+# and the recorded exe hash both match.  Inputs: the WHOLE pinned tree
+# (model/ tools/ driver/: F90 + every include the -I$SRC/tools search can
+# resolve), the solo driver, FMS_LIB, the FMS module/include trees, the
+# netCDF include tree and the libnetcdf* linked.  Symlinks are followed
+# (find -L); every enumeration and every hash is status-checked.
+list_inputs () {
+  find -L "$SRC/model" "$SRC/tools" "$SRC/driver" -type f || return 1
+  echo "$FV3_DRV/solo/atmos_model.F90"; echo "$FMS_LIB"
+  find -L "$FMS_INC" -type f || return 1
+  find -L "$FMS_SRC_INC" -type f || return 1
+  find -L "$NETCDF_FORTRAN/include" -type f || return 1
+  find -L "$NETCDF_FORTRAN/lib" "$NETCDF_C/lib" -maxdepth 1 \
+       \( -name 'libnetcdf*.so*' -o -name 'libnetcdf*.a' \) || return 1
+}
+INPUTS=$(list_inputs) || { echo "cannot enumerate build inputs"; exit 1; }
+INPUTS=$(echo "$INPUTS" | LC_ALL=C sort -u)
 [ -n "$INPUTS" ] || { echo "no build inputs found"; exit 1; }
-SRC_SHA=$(echo "$INPUTS" | while read -r f; do sha256sum "$f" || exit 1; done | sha256sum | cut -d' ' -f1) \
-  && [ ${#SRC_SHA} = 64 ] || { echo "hashing build inputs failed"; exit 1; }
+HASHES=$(while IFS= read -r f; do sha256sum "$f" || exit 1; done <<< "$INPUTS") \
+  || { echo "hashing build inputs failed"; exit 1; }
+SRC_SHA=$(echo "$HASHES" | sha256sum | cut -d' ' -f1)
+[ ${#SRC_SHA} = 64 ] || { echo "hashing build inputs failed"; exit 1; }
 FC_ID=$($FC --version 2>/dev/null | head -1)
 fingerprint () {
   echo "inputs_sha256 $SRC_SHA"; echo "fc $FC ($FC_ID)"; echo "fflags $FF"
@@ -152,9 +166,10 @@ run_deck () {  # name source-deck zero-step-restart-dir minutes(""=keep) tracer-
   local W=$PIN/$1 SRCD=$2 ZS=$3 MIN=$4 TR=$5 STAGE=$PIN/$1.staging.$$
   if [ -e "$W/PROVENANCE" ] && [ "${FORCE:-0}" != "1" ]; then
     echo "REFUSING to overwrite $W (FORCE=1 to redo)"; exit 9; fi
-  rm -rf "$STAGE"; mkdir -p "$STAGE/RESTART" "$STAGE/INPUT" || exit 8
+  rm -rf "$STAGE" || exit 8
+  mkdir -p "$STAGE/RESTART" "$STAGE/INPUT" || exit 8
   cp "$SRCD"/{input.nml,diag_table,field_table} "$STAGE/" || exit 8
-  [ -d "$SRCD/INPUT" ] && cp -r "$SRCD/INPUT/." "$STAGE/INPUT/"
+  if [ -d "$SRCD/INPUT" ]; then cp -r "$SRCD/INPUT/." "$STAGE/INPUT/" || exit 8; fi
   cp "$ZS"/RESTART/* "$STAGE/INPUT/" || exit 8
   cp "$TR"/fv_tracer.res.tile*.nc "$STAGE/INPUT/" || exit 8
   cd "$STAGE" || exit 8
@@ -185,11 +200,16 @@ FT
     echo "site ${ORACLE_SITE:-unknown} job ${PBS_JOBID:-${SLURM_JOB_ID:-none}}"
     echo "defines $DEFS"
     echo "exe_sha256 $EXE_SHA"; echo "source_deck $SRCD"; echo "restart_from $ZS"
-    echo "repo_sha $(git -C "$REPO" rev-parse HEAD)"
+    echo "repo_sha $REPO_SHA"
     echo "tracer_ic $TR"
     echo "minutes ${MIN:-source deck}"
     grep -iE "^ *(HYDROSTATIC|ADIABATIC|NWAT|NPZ|K_SPLIT|N_SPLIT|WARM_START) " logfile.000000.out | head -10
-  } > PROVENANCE
+  } > PROVENANCE || exit 9
+  # content hashes of EVERY file the harness may read (all but the two
+  # bookkeeping files), so a partial recopy cannot pass check_deck
+  find . -type f ! -name PROVENANCE ! -name CONTENT.sha256 -print0 \
+    | LC_ALL=C sort -z | xargs -0 sha256sum > CONTENT.sha256 \
+    && [ -s CONTENT.sha256 ] || { echo "content manifest failed $1"; exit 9; }
   cd "$PIN" || exit 9
   # publication must not fail open: a stale deck left behind by a failed
   # rm/mv would otherwise be scored as this job's
@@ -204,11 +224,19 @@ check_deck () {
   [ -f "$P" ] || { echo "DECK $1 has no PROVENANCE"; return 1; }
   grep -qxF "exe_sha256 $EXE_SHA" "$P" || { echo "DECK $1 not built by exe $EXE_SHA"; return 1; }
   grep -qxF "defines $DEFS" "$P" || { echo "DECK $1 defines differ from $DEFS"; return 1; }
+  [ -s "$1/CONTENT.sha256" ] || { echo "DECK $1 has no CONTENT.sha256"; return 1; }
+  ( cd "$1" && sha256sum --quiet --strict -c CONTENT.sha256 ) \
+    || { echo "DECK $1 content differs from its manifest"; return 1; }
+  # and no file outside the manifest was added
+  local n_have n_list
+  n_have=$(cd "$1" && find . -type f ! -name PROVENANCE ! -name CONTENT.sha256 | wc -l)
+  n_list=$(wc -l < "$1/CONTENT.sha256")
+  [ "$n_have" = "$n_list" ] || { echo "DECK $1 has files outside its manifest"; return 1; }
 }
 if [ "${SKIP_DECKS:-0}" != "1" ]; then
   TRIC=$PIN/use_cond_ic
   rm -rf "$TRIC" "${TRIC}_noliq"
-  "$PY" "$REPO/scripts/validate/fv3_native/write_tracer_oracle_ic.py" \
+  "$PY" "$SNAP/scripts/validate/fv3_native/write_tracer_oracle_ic.py" \
       --zerostep-run "$PIN/run_hydro_zerostep_consv_gfs" --out-dir "$TRIC" \
       || { echo "IC WRITER FAILED"; exit 7; }
   # the response twin's tracers: the SAME files with liq_wat zeroed, so
@@ -251,7 +279,7 @@ CEIL_H=2e-9 CEIL_N=3e-6
 MR_H=${MAX_REL_HYDRO:-$CEIL_H} MR_N=${MAX_REL_NH:-$CEIL_N}
 LOOSE=$("$PY" -c "import sys; h,n,ch,cn=map(float,sys.argv[1:]); print(int(not (0 < h <= ch and 0 < n <= cn)))" \
         "$MR_H" "$MR_N" "$CEIL_H" "$CEIL_N") || { echo "bad MAX_REL_*"; exit 2; }
-cd "$REPO" || exit 1
+cd "$SNAP" || exit 1
 H=scripts/validate/fv3_native/full_step_oracle_parity.py
 "$PY" $H --backend jax --moist --tracers --tracer2 modulated --use-cond \
     --max-rel "$MR_H" --json "$OUT_DIR/use_cond_hydro.json" \
@@ -264,12 +292,6 @@ RC_N=${PS[0]}; [ "${PS[1]}" = 0 ] || { echo "score log write failed"; RC_N=14; }
 for J in use_cond_hydro use_cond_nh; do
   [ -s "$OUT_DIR/$J.json" ] || { echo "missing $OUT_DIR/$J.json"; RC_H=15; }
 done
-{ echo "exe_sha256 $EXE_SHA"; echo "rc_hydro $RC_H rc_nh $RC_N"
-  echo "max_rel $MR_H $MR_N"; } >> "$OUT_DIR/SCORE_PROVENANCE"
-# the scored code must still be the recorded revision
-[ "$(git -C "$REPO" rev-parse HEAD)" = "$REPO_SHA" ] \
-  && [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] \
-  || { echo "REPO changed during scoring"; RC_H=16; }
 echo "SCORE hydro rc=$RC_H (max-rel $MR_H) nh rc=$RC_N (max-rel $MR_N); 0 = within"
 RC=0
 [ "$RC_H" = 0 ] && [ "$RC_N" = 0 ] || RC=11
@@ -277,5 +299,17 @@ RC=0
 # The certificate covers the DYCORE lane (FV3DuoConfig use_cond, both
 # arms).  The Kessler-side thickness (fv_compute_p_z) has no Fortran
 # Kessler oracle; it is gated by the literal transcription test only.
-[ $RC = 0 ] && echo USE_COND_ORACLE_CERTIFIED_DYNAMICS || echo USE_COND_ORACLE_NOT_CERTIFIED
+VERDICT=USE_COND_ORACLE_NOT_CERTIFIED
+[ $RC = 0 ] && VERDICT=USE_COND_ORACLE_CERTIFIED_DYNAMICS
+# provenance is written LAST, after every check, and must itself succeed
+# before any certificate is printed
+{ echo "repo_sha $REPO_SHA"; echo "exe_sha256 $EXE_SHA"
+  echo "rc_hydro $RC_H rc_nh $RC_N"; echo "max_rel $MR_H $MR_N"
+  echo "ceilings $CEIL_H $CEIL_N"; echo "verdict $VERDICT"
+  for A in hydro nh; do for D in zerostep_usecond 1step_usecond 1step_usecond_noliq; do
+    echo "deck run_${A}_${D}_gfs $(sha256sum < "$PIN/run_${A}_${D}_gfs/CONTENT.sha256" | cut -d' ' -f1)"
+  done; done
+} > "$OUT_DIR/SCORE_PROVENANCE" && grep -qxF "verdict $VERDICT" "$OUT_DIR/SCORE_PROVENANCE" \
+  || { echo "SCORE_PROVENANCE write failed"; echo USE_COND_ORACLE_NOT_CERTIFIED; exit 17; }
+echo "$VERDICT"
 exit $RC

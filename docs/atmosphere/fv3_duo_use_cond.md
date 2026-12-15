@@ -170,8 +170,19 @@ Pass = `USE_COND_ORACLE_CERTIFIED_DYNAMICS`: both arms within the FIXED
 ceilings (hydro 2e-9 = the vapour moist arm's, NH 3e-6 = the NH arm's;
 `MAX_REL_HYDRO`/`MAX_REL_NH` may only tighten them -- a looser value is
 report-only and exits 13), and all six scored decks' PROVENANCE name this
-job's executable sha256 and the USE_COND defines (exit 12 otherwise; a
+job's executable sha256 and the USE_COND defines AND their files match
+their CONTENT.sha256 manifests with no extra file (exit 12 otherwise; a
 failed publication exits 9 instead of leaving a stale deck to be scored).
+Integrity rules of the job: one job per oracle root (flock); the
+executable is reused (`SKIP_BUILD=1`) only if its BUILD_MANIFEST matches
+the hash of every build input (whole pinned tree, FMS lib + includes,
+netCDF includes + libs, compiler id, flags, defines); the legoESM side
+(IC writer, harness, port) runs from a `git archive` export of the
+recorded HEAD inside a fresh per-run directory
+`$OUT_DIR/use_cond_oracle_<job>_<time>_<pid>/`, which also receives the
+JSON/logs and, LAST, `SCORE_PROVENANCE` (repo sha, exe sha, rc, ceilings,
+deck manifest hashes, verdict); a failed provenance write exits 17
+without a certificate.
 
 SCOPE of the certificate: the DYCORE lane (`FV3DuoConfig(use_cond=True)`,
 hydro + NH, dynamics only -- the decks run no physics).  It does NOT
