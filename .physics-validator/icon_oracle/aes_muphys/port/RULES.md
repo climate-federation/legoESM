@@ -1,0 +1,87 @@
+# ICON AES muphys graupel port — ForTress rules (CLAUDE.md RULE 6)
+
+Oracle: ICON release-2026.10-public 7de853356c, `mo_aes_graupel.f90::graupel_run`,
+`mo_aes_thermo.f90` (`qsat_rho`, `qsat_ice_rho`, `internal_energy`,
+`T_from_internal_energy`, `saturation_adjustment` for the sequence-gap oracle only),
+`mo_cloud_mig.f90::cloud_mig`; gfortran 8.5.0 `-O0 -ffp-contract=off -fdefault-real-8`
+(the NWP harness flags), plus a no-flag control build and a `--coverage` build, all three
+bitwise equal on every banked output (job 11774351: 117/117 arrays each).
+Port: `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_aes_graupel.py`.
+Bitwise configuration: x64, glibc `exp` / `log` / `pow` via the `_exp` / `_log` / `_pow`
+hooks, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
+
+## Rules
+
+The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchanged, with:
+
+| id | Fortran pattern | guard | JAX emission |
+|---|---|---|---|
+| A1 | `x ** 2.0_wp`, `** 3.0_wp`, `** 4.0_wp`, `** 0.5`, any REAL exponent | real(8), -O0 | `_pow(x, y)`: gfortran calls glibc `pow` for every REAL exponent, also integer-valued ones (checked on -O0 assembly with a `selected_real_kind(12,307)` probe; `kind(1.d0)` under `-fdefault-real-8` is real(16) and calls `powq`, not used here). NWP R3/R4 (`x*x`, `__powidf2`) are for INTEGER literals only. |
+| A2 | `LOG(x)` in `vm`, `cloud_to_rain`, `rain_to_vapor` | real(8) | `_log` hook (glibc) in the bitwise run |
+| A3 | PARAMETER folds (`tmelt**(-b)`, `ami**(-1/3)`, `SQRT(v0s/nu)`, `(x3+1)**2.0`) | compile time (MPFR) | host Python with glibc `pow` / `math.sqrt` (`icon_aes_graupel_constants`); bitwise confirmed by the oracle compare |
+| A4 | `qnc(ivstart)` in `cloud_to_rain` | every column | `fields.qnc[iv_start]` (fixture `qnc_varying` with ivstart 2 checks it) |
+| A5 | `kmin` from the ORIGINAL state, `k >= MINVAL(kmin)` | phase 1 before phase 2 | cumulative OR over levels from `k_start` of the input presence |
+| A6 | gfortran `SUM(sx2x(iqx,:))` | -O0 | `0.0 + a1 + ... + a6` in index order (`_fsum`) |
+| R16 | subnormal values | XLA CPU FTZ+DAZ | real-input fixture: 4 cells where port and oracle are both subnormal; compare reports them by name, every other cell bitwise (vote V15) |
+
+## Evidence
+
+- Hard limit vs oracle (job 11780976, head b49ddad034): `base`, `dt180`, `cia_half`, `subdomain`,
+  `qnc_varying` BITWISE; `icon_input` (real ICON input, 160x70) BITWISE except 4 subnormal-only
+  cells. Mutant control (`pow` as `exp(y log x)`): NOT bitwise on every fixture (the compare can fail).
+- Coverage (gcov, job 11774351): every line and branch of `mo_aes_graupel.f90` executed except
+  `graupel_init` / `graupel_finalize` (print-only). `mo_cloud_mig.f90` fully executed.
+  UNCOVERED in `mo_aes_thermo.f90`: `potential_temperature`, `dewpoint_temperature`,
+  `specific_humidity`, `dqsatdT`, `dqsatdT_ice`, `vaporization_energy`, `sublimation_energy`
+  (never called by graupel_run / cloud_mig; not ported).
+
+## Reuse (user 2026-12-15: no redundancy)
+
+- No NWP physics kernel is bitwise-reusable: the AES code is a separate rewrite (different
+  process functions, constants, cv heating); NWP inlines its processes.
+- Reused: the RULE 5 switch primitives and width fields (moved unchanged from `icon_graupel.py`
+  to the public `icon_switches.py`); ICON's density-based saturation humidity as one shared
+  `icon_switches.qsat_rho` (NWP had it inline twice, AES needs it for qsat_rho / qsat_ice_rho,
+  vote V10; NWP stays bitwise); the repo saturation adjustment `saturation_adjustment_gsam`
+  and its three config fields, as the NWP option (vote V42 Q1); the NWP synthetic fixtures.
+- ICON's AES `saturation_adjustment` and `dqsatdT_rho`: not ported — replaced by the repo
+  saturation adjustment (user 2026-12-15).
+
+## KNOWN DIFFERENCES
+
+1. RULE 5 smooth default vs hard limit (per-column gaps stored in
+   `tests/atmosphere/microphysics/unit/icon_aes_graupel_smooth_gaps.json`, job 11780976).
+   Gap = max over arrays of max |soft - hard| / max |hard| over the fixture.
+   Real ICON input, all fields at default: T 1.1e-3 K, qv 2.9e-8, qc 1.7e-11, qi 2.0e-7
+   (3 % of its max), qr 1.7e-6 (11 %), qg 1.5e-6 (3 %), surface rain 8e-12 kg/m2/s.
+   The gap metric reaches 4.7e3 on surface graupel flux only because ICON's maximum there is
+   4.4e-18 kg/m2/s (port 2e-14). Synthetic fixtures (cells placed on every threshold):
+   presence 0.64, temperature 0.60, others <= 2.4e-2. Hard limit recovered by
+   `ICON_AES_GRAUPEL_HARD_LIMIT` (all five width fields 0).
+2. Sequence (`port/sequence_gap.py`, job 11780976): the scheme vs ICON's cloud_mig
+   (ICON satad -> graupel -> satad), same inputs. Real ICON input: max |dT| 0.021 K per 30 s;
+   relative to ICON's largest tendency: dT 1.73, dqv 2.73, dqc 1.64 (tendencies are small
+   there), precipitation 3e-9 (hard) / 3.7e-6 (default). Synthetic: up to 13.4 K, all from the
+   adjustment (repo adjustment alone vs ICON's: 13.4 K). ICON's adjustment holds density and
+   internal energy fixed; the repo's holds pressure and uses c_pd, with a 5000 Pa gate.
+
+## Votes (2026-12-15; author / GLM glm-5.4 / codex low effort)
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| V1 | fixtures cia 0.5 and varying qnc with ivstart 2 | a keep | a | a | keep |
+| V2 | branch coverage by a gcov build checked bitwise vs the -O0 oracle | a | a | a | keep |
+| V3 | constant-volume heating ported exactly, no cp option | a | a | a | no option |
+| V4 | width defaults = NWP's | a | a | a | reuse |
+| V5 | cia excluded from trainables (as NWP tune_*) | a | a | a | exclude |
+| V6 | smooth scales: sign split |prefactor|(|qv|+|qsat|); dvsw+qc |qv+qc|+|qsat|; clip_q |q|+|dq dt| | a | a | a | these |
+| V7 | cloud_mig tendency MAX((new-old)/dt, -old/dt) as (positive_part(new) - old)/dt | a | a | a | this |
+| V8 | sedimentation k >= kmin as cumulative OR of presence | a | a | a | this |
+| V9 | melt gate t > MAX(tmelt, tmelt - tx dvsw0) as AND of two T steps | a | a | a | this |
+| V10 | shared public qsat_rho helper (NWP's 2 inline sites + AES) | a | a | a | factor |
+| V11 | precipitation = rain+ice+snow+graupel; pre_gsp not returned | a | a | a | this |
+| V12 | gradient tests: FD ladder + check_grads order 1 rev (NWP exemptions if needed) | a | a | a | this |
+| V13 | jit parity rtol 1e-9 atol 1e-18 | a | a | a | keep |
+| V14 | sequence gap on the banked cloud_mig fixtures | a | a | a | this |
+| V15 | real-input fixture kept in the bitwise test, subnormal-only cells reported | a | a | a | keep |
+| V16 | sign-gated branches on one-sided weights (NWP dep_pos/dep_neg), band inside the valid side | a | a | a | one-sided |

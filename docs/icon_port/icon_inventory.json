@@ -3494,7 +3494,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - print-only no-op"
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
@@ -3503,241 +3504,243 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - print-only no-op"
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 99,
     "name": "graupel_run",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 377,
     "name": "precip",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 406,
     "name": "vm",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 451,
     "name": "snow_number",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 502,
     "name": "snow_lambda",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 520,
     "name": "ice_number",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 537,
     "name": "ice_mass",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 552,
     "name": "ice_sticking",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 573,
     "name": "deposition_factor",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 594,
     "name": "cloud_to_rain",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 648,
     "name": "cloud_x_ice",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 663,
     "name": "cloud_to_snow",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 686,
     "name": "cloud_to_graupel",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 707,
     "name": "rain_to_vapor",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 740,
     "name": "rain_to_graupel",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 782,
     "name": "deposition_auto_conversion",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 807,
     "name": "ice_to_snow",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 830,
     "name": "ice_to_graupel",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 855,
     "name": "snow_to_rain",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 879,
     "name": "snow_to_graupel",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 900,
     "name": "graupel_to_rain",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 924,
     "name": "ice_deposition_nucleation",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 943,
     "name": "vapor_x_ice",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 973,
     "name": "vapor_x_snow",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
     "line": 1028,
     "name": "vapor_x_graupel",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_cloud_mig.f90",
     "line": 25,
     "name": "cloud_mig",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": true,
+    "note": "ported as icon_aes_graupel_microphysics with the repo saturation adjustment (user 2026-12-15); sequence gap vs ICON recorded as KNOWN DIFFERENCE"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3746,25 +3749,26 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - replaced by repo saturation adjustment (user 2026-12-15)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 178,
     "name": "internal_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 202,
     "name": "t_from_internal_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3773,7 +3777,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3782,7 +3787,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3791,43 +3797,48 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 285,
     "name": "sat_pres_water",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 297,
     "name": "sat_pres_ice",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 309,
     "name": "qsat_rho",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 321,
     "name": "qsat_ice_rho",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3836,7 +3847,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - replaced by repo saturation adjustment (user 2026-12-15)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3845,7 +3857,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3854,7 +3867,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3863,7 +3877,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3872,7 +3887,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
    }
   ],
   "aes_tmx_vdf": [
