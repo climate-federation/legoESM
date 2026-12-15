@@ -760,7 +760,8 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
                      remap_follows=False, hydrostatic=True, nh=None,
                      p_fac=0.05, a_imp=1.0, dp0=None, use_logp=False,
                      flux_cap=None, batched: bool = False,
-                     hydrostatic_logp: bool = False, beta: float = 0.0):
+                     hydrostatic_logp: bool = False, beta: float = 0.0,
+                     budget_diag: bool = False):
     """``do it = 1, n_split`` -- one outer dynamics step, JAX lane.
 
     ``dt = bdt/n_split`` (dyn_core.F90:249); the shipped duo decks run
@@ -926,16 +927,45 @@ def acoustic_loop_3d(ctx, state, dt_atmos, km, *, n_split, ptop, akap,
                 ctx, state, heat, press["pkz"], km, cfg=cfg, cp_air=cp_air,
                 bdt=dt_atmos)
         else:
+            before_heat = state
             state, pkz_nh, heat_cut = apply_dissipative_heating_3d(
                 ctx, state, heat, None, km, cfg=cfg, cp_air=cp_air,
                 bdt=dt_atmos, hydrostatic=False, akap=akap)
             # dyn_core.F90:1791 stores the pre-heating pkz it recomputed
             press = {**press, "pkz": pkz_nh}
             extra = {"heat_limiter_removed": heat_cut}
+            if budget_diag:
+                extra['heat_budget'] = dissipative_heat_budget(
+                    ctx, before_heat, state, heat, pkz_nh, heat_cut, km,
+                    cfg=cfg, cp_air=cp_air, akap=akap)
 
     return {"state": state, "nh": nh, "flux_cap": flux_cap,
             "press": press,
             "stages": {"first": stages_first, "last": stages_last}, **extra}
+
+
+def dissipative_heat_budget(ctx, before, after, heat, pkz, cut, km, *,
+                            cfg, cp_air, akap):
+    """Output-only NH heat audit, per column [requested, actual, withheld].
+
+    Units Pa m2/s2 (multiply by area/g for J); positive enters internal
+    energy. Actual return is measured from the two native temperatures,
+    independently of the limited temperature increment used by the kernel.
+    This audits the heat application, not the upstream KE-removal estimate.
+    """
+    n, ng = ctx.n, ctx.ng
+    w = slice(ng, ng + n)
+    dp = before['delp'][:, w, w, :]
+    old = before['pt'][:, w, w, :]
+    new = after['pt'][:, w, w, :]
+    rdgas = akap * cp_air
+    cv = cp_air - rdgas
+    new_pkz = jnp.exp((akap / (1.0 - akap)) * jnp.log(
+        (-rdgas / FV3_GRAV) * dp / before['delz'] * new))
+    actual = cv * dp * (new * new_pkz - old * pkz)
+    requested = _smoothed_heat_window(ctx, heat, km, cfg)
+    return jnp.stack((jnp.sum(requested, -1), jnp.sum(actual, -1),
+                      cut[..., 0]), axis=-1)
 
 
 #: FV3 namelist ``delt_max`` default (fv_arrays.F90:492, "limiter for

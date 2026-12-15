@@ -775,7 +775,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                               p_fac=p_fac, a_imp=a_imp, dp0=dp0,
                               use_logp=use_logp, flux_cap=fc,
                               hydrostatic_logp=hydrostatic_logp,
-                              beta=beta)
+                              beta=beta, budget_diag=pre_remap_diag)
         st = ac["state"]
         nhc = ac["nh"]
         g = ac["press"]
@@ -1068,7 +1068,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
 
         # NH d_con: the heat this cycle's rate limiter withheld (diagnostic)
         hcut = ac.get("heat_limiter_removed") if pre_remap_diag else None
-        return (st, pr, qq, om, nhc, nspl, nexc), (ac["stages"], pre_remap, hcut)
+        return (st, pr, qq, om, nhc, nspl, nexc), (
+            ac["stages"], pre_remap, hcut,
+            ac.get('heat_budget') if pre_remap_diag else None)
 
     # nsplt seeds at 1 (a schedule of all-ones is "no sub-cycling", the
     # correct answer when nq == 0 and the tracer routine never runs) and
@@ -1082,17 +1084,21 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     # is first AND last.  Middle iterations' stage payloads are dropped,
     # exactly as the spec drops the middle press bundles.
     if k_split == 1:
-        carry, (stages, pre_remap, hcut) = _n_map(carry0, True)
+        carry, (stages, pre_remap, hcut, hbudget) = _n_map(carry0, True)
     else:
         def _mid(c, _):
             c2, _s = _n_map(c, False)
-            return c2, _s[2]
-        carry, hmid = lax.scan(_mid, carry0, None, length=k_split - 1)
-        carry, (stages, pre_remap, hcut) = _n_map(carry, True)
+            return c2, (_s[2], _s[3])
+        carry, (hmid, bmid) = lax.scan(_mid, carry0, None, length=k_split - 1)
+        carry, (stages, pre_remap, hcut, hbudget) = _n_map(carry, True)
         if hcut is not None:             # the step's total, every cycle
             hcut = hcut + jnp.sum(hmid, axis=0)
+        if hbudget is not None:
+            hbudget = hbudget + jnp.sum(bmid, axis=0)
     if hcut is not None:
         pre_remap = {**pre_remap, "heat_limiter_removed": hcut}
+    if hbudget is not None:
+        pre_remap = {**pre_remap, 'heat_budget': hbudget}
     state, press, q, omga, nh, nsplt, nsplt_exceeded = carry
     extra = {"pre_remap": pre_remap} if (omega_diag or pre_remap_diag) else {}
     return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,

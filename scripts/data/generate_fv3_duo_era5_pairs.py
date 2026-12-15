@@ -57,7 +57,42 @@ def start_times(first, last, gap_hours, years=None):
     return t if years is None else t[np.isin(t.astype("datetime64[Y]").astype(int) + 1970, years)]
 
 
-def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
+def manifest_times(path, delta_t_k):
+    """Pinned, arbitrary training starts; shifts retain their base parents.
+
+    Accept the reviewed round-3 ``rows`` format, including held-out entries
+    for split auditing; only training entries of the requested shift run.
+    The whole file's bytes are part of the output-directory identity.
+    """
+    from scripts.validate.sfno_round3_controls import validate_dates
+    raw = Path(path).read_bytes()
+    rows = json.loads(raw)["rows"]
+    for row in rows:
+        value = row['start']
+        t = np.datetime64(value, 'h')
+        if np.isnat(t) or str(t) != value:
+            raise ValueError('manifest starts must be canonical YYYY-MM-DDTHH')
+    validate_dates(rows)
+    times = np.asarray([np.datetime64(r['start'], 'h') for r in rows
+                        if r['split'] == 'train' and r['shift_k'] == delta_t_k])
+    if not len(times):
+        raise ValueError('manifest has no training starts for requested shift')
+    return np.sort(times), hashlib.sha256(raw).hexdigest()
+
+
+def select_times(args):
+    """Resolve one explicit schedule before writing files or building a model."""
+    if args.date_manifest is not None:
+        if any(v is not None for v in (args.first, args.last, args.gap_hours, args.years)):
+            raise ValueError('date manifest cannot be combined with lattice/year options')
+        times, sha = manifest_times(args.date_manifest, args.delta_t_k)
+        return times, {'date_manifest_sha256': sha, 'manifest_starts': times.astype(str).tolist()}
+    if any(v is None for v in (args.first, args.last, args.gap_hours)):
+        raise ValueError('supply date manifest OR first/last/gap-hours')
+    return start_times(args.first, args.last, args.gap_hours, args.years), {}
+
+
+def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=False):
     """Advance ``ic`` and return ``(dataset, attrs)``; None when the run goes
     non-finite."""
     import jax
@@ -69,8 +104,17 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
         digest.update(np.ascontiguousarray(np.asarray(leaf, dtype=np.float64)).tobytes())
     t1 = time.perf_counter()
     b = ic
-    for _ in range(n_steps):
+    audit = []
+    if native_budget_audit:
+        from scripts.validate.sfno_round4_controls import native_step_budget, precision_receipt
+        precision = precision_receipt(dyn, ic)
+    previous = b0
+    for step in range(n_steps):
         b = dyn.step(b, dt)
+        if native_budget_audit:
+            current = probe.budgets(dyn, b, view)
+            audit.append(native_step_budget(dyn, b, view, previous, current, step + 1, dt))
+            previous = current
     jax.block_until_ready(b)
     t2 = time.perf_counter()
     if not probe._finite(b, jax):
@@ -92,6 +136,10 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa):
              "input_state_sha256_fp64": digest.hexdigest(),
              "seconds": {"diagnostics_start": t1 - t0, "advance": t2 - t1,
                          "diagnostics_end": time.perf_counter() - t2}}
+    if native_budget_audit:
+        attrs['native_budget_audit'] = audit
+        attrs['precision'] = precision
+        attrs['conservation_verdict'] = 'UNMEASURED: physical torque sources and upstream KE removal'
     return ds, attrs
 
 
@@ -115,9 +163,14 @@ def _write_static(grid, dyn, tmp, out):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    for name in ("--first", "--last", "--out-dir", "--eta"):
+    for name in ("--out-dir", "--eta"):
         ap.add_argument(name, required=True)
-    for name in ("--gap-hours", "--resolution", "--km", "--k-split", "--n-split",
+    for name in ("--first", "--last", "--date-manifest"):
+        ap.add_argument(name)
+    ap.add_argument('--gap-hours', type=int)
+    ap.add_argument('--native-budget-audit', action='store_true',
+                    help='record native per-step budgets; unresolved torque forbids a pass')
+    for name in ("--resolution", "--km", "--k-split", "--n-split",
                  "--terrain-filter-iter", "--shard", "--n-shards"):
         ap.add_argument(name, type=int, required=True)
     ap.add_argument("--dt", type=float, required=True)
@@ -139,6 +192,8 @@ def main(argv=None):
 
     import jax
     jax.config.update("jax_enable_x64", True)
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp64())
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig, FV3DuoDynamicsModel)
@@ -153,16 +208,19 @@ def main(argv=None):
         raise SystemExit(f"--dt {args.dt} does not divide {args.hours} h")
     if not 0 <= args.shard < args.n_shards:
         raise SystemExit(f"--shard {args.shard} is not in 0..{args.n_shards - 1}")
-    times = start_times(args.first, args.last, args.gap_hours, args.years)[args.shard::args.n_shards]
+    times, schedule_identity = select_times(args)
+    times = times[args.shard::args.n_shards]
     times = times[:args.limit]
     out = Path(args.out_dir)
     tmp = out / f"tmp_shard{args.shard}"
     tmp.mkdir(parents=True, exist_ok=True)
     # one directory = one configuration: a resumed or sibling shard with
     # other settings would mix incompatible samples under the same names
-    settings = json.dumps({k: v for k, v in sorted(vars(args).items())
-                           if k not in ("shard", "limit", "out_dir")
-                           and not (k == "years" and v is None)})
+    settings_dict = {k: v for k, v in sorted(vars(args).items())
+                     if k not in ('shard', 'limit', 'out_dir', 'date_manifest')
+                     and not (k in ('years', 'first', 'last', 'gap_hours') and v is None)
+                     and not (k == 'native_budget_audit' and not v)}
+    settings = json.dumps({**settings_dict, **schedule_identity}, sort_keys=True)
     stage = tmp / "settings.json"
     stage.unlink(missing_ok=True)        # never write through a link to the published file
     stage.write_text(settings)
@@ -184,6 +242,10 @@ def main(argv=None):
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split,
                   d_con=args.d_con,
                   d_con_nh_closure=None if args.d_con == 0.0 else args.d_con_nh_closure)
+    if args.native_budget_audit:
+        if args.k_split != 1:
+            raise SystemExit('native budget audit currently requires k_split=1')
+        common.update(pre_remap_diag=True)
     dyn = col = view = None
     failed = 0
     for t in times:
@@ -218,7 +280,8 @@ def main(argv=None):
                                         delta_t_k=args.delta_t_k)
             jax.block_until_ready(ic)
             t_ic = time.perf_counter()
-            made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa)
+            made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa,
+                               native_budget_audit=args.native_budget_audit)
         finally:
             shutil.rmtree(src)
         if made is None:

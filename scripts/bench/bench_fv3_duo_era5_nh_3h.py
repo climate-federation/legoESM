@@ -154,7 +154,7 @@ def pre_remap_bundle(dyn, bundle):
     if dyn.zvir != 0.0:
         raise SystemExit("the pre-remap energy is written for the dry arm")
     pre = {k: v for k, v in dyn.last_pre_remap.items()
-           if k not in ("w_limiter_removed", "heat_limiter_removed")}
+           if k not in ("w_limiter_removed", "heat_limiter_removed", "heat_budget")}
     n, ng = dyn.grid.n, dyn.grid.ng
     ci = slice(ng, ng + n)
     theta = jnp.asarray(pre["pt"])[:, ci, ci]
