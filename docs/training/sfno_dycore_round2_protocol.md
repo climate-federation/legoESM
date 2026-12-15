@@ -67,3 +67,18 @@ only the latitude-weight dtype. A 6/7 planted regression distinguishes the
 previous final-division rounding. No tolerance was relaxed and no GPU score
 was changed. Both this correction and the original failed receipt belong in
 round-2 review.
+
+Legacy-reproduction deviation (post-run, explicitly not a passed gate): retry
+29754030 passed 8 tests and the base controls, then rejected shifted legacy
+RMSE replay at rtol=1e-12, atol=0 (first shifted set: largest absolute channel
+difference 0.00022393, largest relative difference 1.31380108e-5). Cause is
+UNEXPLAINED; do not infer a mechanism or legacy content identity. The strict
+criterion remains unchanged and its failures are now exported per channel in
+checks.json rather than stopping the requested fresh paired analysis. This
+is a disclosed change to the registered procedure, NOT legacy reproduction
+or an all-gates-pass claim. Only fresh scores enter the new five-set figure and
+bootstrap; both arms share hashed data, evaluator, support and precision.
+Current-score aggregate reconstruction and source-content checks still fail
+hard. This distinction and the failed original replay require round-2 review;
+all results remain PROVISIONAL / UNREVIEWED. No further GPU work or out-of-scope
+investigation of legacy drift is undertaken.

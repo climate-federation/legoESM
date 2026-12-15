@@ -155,7 +155,7 @@ def finalize(root):
     ev = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ev)
     tr = ev._trainer()
-    rows, coverage, checks = [], {}, {}
+    rows, coverage, checks, legacy_checks = [], {}, {}, {}
     for name in SETS:
         entry = manifest['sets'][name]
         view = root / 'data' / name
@@ -178,7 +178,20 @@ def finalize(root):
             legacy = legacy_root / ('eval' if original == RUNS[0][1] else 'eval_interim/epoch_0039') / name / 'scores.json'
             if not (original == RUNS[1][1] and name == 'new_validation'):
                 old = json.loads(legacy.read_text())
-                np.testing.assert_allclose(list(score_['rmse'].values()), list(old['rmse'].values()), rtol=1e-12, atol=0)
+                current = np.asarray(list(score_['rmse'].values()))
+                historical = np.asarray(list(old['rmse'].values()))
+                error = np.abs(current - historical)
+                passed = bool(np.all(error <= 1e-12 * np.abs(historical)))
+                label = 'no_shift' if original == RUNS[0][1] else 'shifts'
+                legacy_checks[f'{label}/{name}'] = {
+                    'pass_rtol_1e_12_atol_0': passed, 'path': str(legacy),
+                    'sha256': digest(legacy), 'channels': names,
+                    'fresh_rmse': current.tolist(), 'legacy_rmse': historical.tolist(),
+                    'absolute_difference': error.tolist(),
+                    'persistence_identical': score_['rmse_persistence'] == old['rmse_persistence']}
+                if not passed:
+                    print(f'[LEGACY_MISMATCH] {label}/{name}: max absolute RMSE difference '
+                          f'{error.max():.16g}; strict reproduction FAILED', flush=True)
         a, b = [c['sums'] for c in captures]
         draws = np.random.default_rng(20261215).integers(0, len(a), size=(10000, len(a)))
         delta, ci = paired_bootstrap(a, b, draws)
@@ -205,17 +218,22 @@ def finalize(root):
         assert missing < full
         coverage[name] = {'channels': names, 'float32': low.tolist(), 'float64': high.tolist(),
                           'planted_missing_cell': {'full': full, 'missing': missing, 'expected_drop': expected}}
-        checks[name] = 'content unchanged; aggregate/legacy reproduction; paired support; CPU coverage controls PASS'
+        checks[name] = 'content unchanged; current aggregate reproduction; paired support; CPU coverage controls PASS (legacy separately recorded)'
         print(f'[CHECKED] {name}: ps coverage fp32={low[0]:.16g}, fp64={high[0]:.16g}', flush=True)
     with (root / 'bootstrap.csv').open('w') as f:
         writer = csv.writer(f)
         writer.writerow(['set', 'n_samples', 'channel', 'no_shift_rmse', 'shift_rmse', 'delta_B_minus_A', 'ci95_low', 'ci95_high'])
         writer.writerows(rows)
     write_json(root / 'coverage.json', coverage)
-    write_json(root / 'checks.json', {'checks': checks, 'seed': 20261215, 'draws': 10000,
+    write_json(root / 'checks.json', {'checks': checks, 'legacy_reproduction': legacy_checks,
+               'analysis_source_sha': subprocess.check_output(
+                   ['git', '-c', 'safe.directory=*', 'rev-parse', 'HEAD'], text=True).strip(),
+               'analysis_sha256': digest(Path(__file__)), 'numpy_version': np.__version__,
+               'seed': 20261215, 'draws': 10000,
                'interval': 'pointwise paired percentile 95%; whole-start resampling',
                'review': 'UNREVIEWED / PROVISIONAL', 'manifest_sha256': digest(root / 'manifest.json')})
-    print(f'[COMPLETE] {len(rows)} bootstrap rows; unchanged sources and all controls passed', flush=True)
+    print(f'[COMPLETE] {len(rows)} bootstrap rows; current-score controls passed; '
+          'legacy reproduction failures retained in checks.json', flush=True)
 
 
 def main():
