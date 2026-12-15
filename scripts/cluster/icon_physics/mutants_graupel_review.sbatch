@@ -10,6 +10,8 @@
 # Non-vacuity of the tests added for the codex/GLM review: each mutant reverts one
 # fix (or disables one checked property) in a throwaway worktree at EXPECT_SHA and
 # runs the test that should catch it.  Expected line per mutant: "test FAILED".
+# The same -k selection must first pass on the unedited commit (>= 1 test
+# selected), else the mutant is VOID (review round 3, C10, vote V26).
 #   sbatch --export=ALL,EXPECT_SHA=$(git -C <wt> rev-parse HEAD) mutants_graupel_review.sbatch
 set -uo pipefail
 WT=/burg-archive/glab/users/pg2328/_icon_phys_wt
@@ -24,10 +26,15 @@ mutant() {  # mutant <name> <test file> <-k expr> <python edit script>
   local name=$1 tf=$2 k=$3 edit=$4 M=$B/mut/$1
   rm -rf "$M"; git -C "$WT" worktree remove --force "$M" 2>/dev/null; git -C "$WT" worktree prune
   git -C "$WT" worktree add -q --detach "$M" "$EXPECT_SHA" || { echo "MUTANT $name: worktree failed"; return; }
+  local log=$M.log pp="$M/src:$(ls -d $M/packages/*/ | sed 's:/$::' | tr '\n' ':')$M"
+  (cd "$M" && PYTHONPATH="$pp" $PY -m pytest -q -p no:cacheprovider "$tf" -k "$k" > "$M.base.log" 2>&1)
+  local brc=$?
+  if [ $brc -ne 0 ] || ! tail -1 "$M.base.log" | grep -qE '[0-9]+ passed'; then
+    echo "MUTANT $name [$k]: VOID, unedited baseline rc=$brc; $(tail -1 "$M.base.log")"
+    git -C "$WT" worktree remove --force "$M"; return
+  fi
   (cd "$M" && $PY -c "$edit") || { echo "MUTANT $name: edit anchor missing"; return; }
-  local log=$M.log
-  (cd "$M" && PYTHONPATH="$M/src:$(ls -d $M/packages/*/ | sed 's:/$::' | tr '\n' ':')$M" \
-     $PY -m pytest -q -p no:cacheprovider "$tf" -k "$k" > "$log" 2>&1)
+  (cd "$M" && PYTHONPATH="$pp" $PY -m pytest -q -p no:cacheprovider "$tf" -k "$k" > "$log" 2>&1)
   local rc=$?
   if [ $rc -eq 1 ]; then echo "MUTANT $name [$k]: test FAILED (non-vacuous); $(grep -m1 -E '^E .*(Error|assert|carries)' "$log")"
   else echo "MUTANT $name [$k]: rc=$rc NOT CAUGHT; $(tail -1 "$log")"; fi
@@ -36,6 +43,16 @@ mutant() {  # mutant <name> <test file> <-k expr> <python edit script>
 sub() {  # python one-liner replacing exactly one occurrence of $2 by $3 in file $1
   printf 'import pathlib;p=pathlib.Path(%s);s=p.read_text();a=%s;assert s.count(a)==1,a;p.write_text(s.replace(a,%s))' "$1" "$2" "$3"
 }
+if [ -n "${R3:-}" ]; then  # round 3 (codex review of 3bad640c36): one mutant per fix
+mutant M18_revert_dtype $T2 float32_state "$(sub "'$MOD'" "'    return jnp.result_type(*fl) if fl else None'" "'    return None'")"
+mutant M19_revert_cold_warm_nesting $T2 cold_warm_deposition "$(sub "'$MOD'" "'    return _w(l4, _w(t_le_t0, dep_cold, _w(mw, _w(evm, dep_melt, zero), dep_evap)), zero)'" "'    warm = _and(l4, _not(t_le_t0))\n    return _w(_and(l4, t_le_t0), dep_cold, _w(_and(warm, mw), _w(evm, dep_melt, zero), _w(warm, dep_evap, zero)))'")"
+mutant M20_revert_shed_exclusive $T2 while_shedding "$(sub "'$MOD'" "'    sshed = w(t_ge_t0, srim + srim2, zero)\n    srim, srim2 = w(t_ge_t0, zero, srim), w(t_ge_t0, zero, srim2)'" "'    shed = _and(warm3, t_ge_t0)\n    sshed = w(shed, srim + srim2, zero)\n    srim, srim2 = w(shed, zero, srim), w(shed, zero, srim2)'");$(sub "'$MOD'" "'_and(warm3, _not(t_ge_t0), qc_ge_qc0)'" "'_and(warm3, _not(shed), qc_ge_qc0)'")"
+mutant M21_revert_n0_cap $T2 never_above_one "$(sub "'$MOD'" "'_fmin(1.0, sw.max(factor, sw.min(1.0, x)))'" "'sw.max(factor, sw.min(1.0, x))'")"
+mutant M22_revert_ddt_tie $T2 ddt_tend_zero_tie "$(sub "'$MOD'" "'            tend = _fmax(dq, lo) if'" "'            tend = _fmax(lo, dq) if'")"
+# forward-identical, diagnostic derivative zeroed: only the diagnostics in the FD check can catch it
+mutant M23_diag_grad_zeroed $T2 "gradients_at_the_default and presence" "$(sub "'$MOD'" "'.at[cs, ks].set(tend)'" "'.at[cs, ks].set(jax.lax.stop_gradient(tend))'")"
+echo "MUTANTS_DONE"; exit 0
+fi
 if [ -n "${R2:-}" ]; then  # round 2 (codex review of 38057edc3e): one mutant per fix
 mutant M11_revert_flag_structure $T1 flag_mismatch_raises_under_jit "$(sub "'$MOD'" "'(\"rain_n0_variable\" in coefs) != bool(lvariable_rain_n0)'" "'False'")"
 mutant M12_revert_empty_k_flux_reset $T1 empty_range "$(sub "'$MOD'" "'    if k_start >= nlev:      # ICON still'" "'    if k_start >= nlev:\n        return f\n    if False:      # ICON still'")"

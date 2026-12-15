@@ -495,8 +495,16 @@ def _is_bool(c):
     return jnp.asarray(c).dtype == jnp.bool_
 
 
-def _wt(c):
-    return jnp.asarray(c, dtype=jnp.result_type(float)) if _is_bool(c) else c
+def _wt(c, dt=None):
+    """A hard (bool) gate as a weight of dtype ``dt`` (default: JAX's float)."""
+    return jnp.asarray(c, dtype=dt or jnp.result_type(float)) if _is_bool(c) else c
+
+
+def _fdt(cs):
+    """Float dtype of the weights among ``cs`` that bool gates are combined with
+    (float32 state under x64 must not become float64; review round 3, C1, vote V20)."""
+    fl = [c for c in cs if not _is_bool(c)]
+    return jnp.result_type(*fl) if fl else None
 
 
 def _w(c, a, b):
@@ -515,14 +523,18 @@ def _and(*cs):
         for c in cs[1:]:
             out = out & c
         return out
-    out = _wt(cs[0])
+    dt = _fdt(cs)
+    out = _wt(cs[0], dt)
     for c in cs[1:]:
-        out = out * _wt(c)
+        out = out * _wt(c, dt)
     return out
 
 
 def _or(a, b):
-    return a | b if _is_bool(a) and _is_bool(b) else 1.0 - (1.0 - _wt(a)) * (1.0 - _wt(b))
+    if _is_bool(a) and _is_bool(b):
+        return a | b
+    dt = _fdt((a, b))
+    return 1.0 - (1.0 - _wt(a, dt)) * (1.0 - _wt(b, dt))
 
 
 def _not(c):
@@ -593,10 +605,13 @@ def _rain_n0_multiplier(sw, factor, x):
     branch, hard), else the identical MAX(factor, MIN(1, x)), smooth in x.  The
     smooth MIN of the tied operands gave 0.9975 at factor 1 (vote V13), and
     MAX(MIN(1, factor), MIN(1, x)) still tied at x >= 1 (1.0025, job 11739329;
-    vote V13r).  Active with limiter smoothing, the source of the tie (vote V18)."""
+    vote V13r).  Active with limiter smoothing, the source of the tie (vote V18).
+    The smooth MAX of factor just below 1 and MIN(1, x) = 1 rose above 1 (1.00245
+    at factor 0.9999; review round 3, C5, job 11742145): ICON's cap MIN(1, .) is
+    applied hard to the result (vote V23)."""
     if sw.w["limiter_rel_width"] == 0:
         return sw.min(1.0, sw.max(factor, x))
-    return jnp.where(factor >= 1.0, 1.0, sw.max(factor, sw.min(1.0, x)))
+    return jnp.where(factor >= 1.0, 1.0, _fmin(1.0, sw.max(factor, sw.min(1.0, x))))
 
 
 def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
@@ -622,6 +637,17 @@ def _min_tie_first(sw, a, b):
     if sw.w["limiter_rel_width"] == 0:
         return m
     return jnp.where(jnp.abs(a) + jnp.abs(b) == 0.0, a, m)
+
+
+def _cold_warm_dep(l4, t_le_t0, mw, evm, dep_cold, dep_melt, dep_evap):
+    """Snow/graupel deposition in ICON's nesting (gscp_graupel.f90:1131-1283):
+    IF (qi/qs/qg present) IF (T <= t0) cold ELSE IF (melting) (IF (qv < qsw0) melt
+    ELSE 0) ELSE evaporation.  Blending ``cold ? . : (warm*melt ? . : (warm ? . : 0))``
+    counted ``warm`` twice, so in the cold/warm band the melting-branch rate got a
+    different weight than the melting it belongs to (up to 24.6 % of the available
+    snow/graupel in 4-5 base-fixture cells; review round 3, C3, job 11742145; vote V21)."""
+    zero = jnp.zeros_like(dep_cold)
+    return _w(l4, _w(t_le_t0, dep_cold, _w(mw, _w(evm, dep_melt, zero), dep_evap)), zero)
 
 
 def _clip_q(sw, hard, x, scale):
@@ -811,11 +837,13 @@ def _level(c, opts, sw, carry, x):
     srim = w(_and(warm3, llqs), zcrim * qcg * exp_axp, zero)
     srim2 = w(warm3, c["zcrim_g"] * qcg * zelnrimexp_g, zero)
     t_ge_t0 = sw.gt("temperature_width_K", tg >= t0, tg - t0, 1.0)
-    shed = _and(warm3, t_ge_t0)
-    sshed = w(shed, srim + srim2, zero)
-    srim, srim2 = w(shed, zero, srim), w(shed, zero, srim2)
+    # Fortran nesting inside warm3 (srim, srim2 already carry it): IF (T >= t0) shed ELSE
+    # sconsg.  Gating on warm3 * (T >= t0) counted warm3 twice and let sconsg and srim run
+    # in the shedding regime at fractional warm3 (review round 3, C4, vote V22)
+    sshed = w(t_ge_t0, srim + srim2, zero)
+    srim, srim2 = w(t_ge_t0, zero, srim), w(t_ge_t0, zero, srim2)
     qc_ge_qc0 = sw.gt("presence_rel_width", qcg >= c["qc0"], qcg - c["qc0"], jnp.maximum(c["qc0"], zqmin))
-    sconsg = w(_and(warm3, _not(shed), qc_ge_qc0), c["zcsg"] * qcg * zeln3o4qsk, zero)
+    sconsg = w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c["zcsg"] * qcg * zeln3o4qsk, zero)
     zscmax = qcg * zdtr
     hom3 = _and(llqc, _not(t_gt_thn))
     scfrz = w(hom3, zscmax, zero)
@@ -918,7 +946,8 @@ def _level(c, opts, sw, carry, x):
     simelt = w(warm, zzai * z1orhog * zdtr, zero)
     qsw0 = c["zpvsw0"] / (rhog * c["r_v"] * t0)
     zqvsw0diff = qvg - qsw0
-    melt = _and(warm, sw.tgt(tg > (t0 - c["ztcrit"] * zqvsw0diff), tg - (t0 - c["ztcrit"] * zqvsw0diff)))
+    mw = sw.tgt(tg > (t0 - c["ztcrit"] * zqvsw0diff), tg - (t0 - c["ztcrit"] * zqvsw0diff))
+    melt = _and(warm, mw)
     zx1 = (tg - t0) + c["zasmel"] * zqvsw0diff
     ssmelt = sw.min((c["ssmelt_a"] / ppg + c["ssmelt_b"]) * zx1 * zeln8qsk, zssmax)
     sgmelt = sw.min((c["sgmelt_a"] / ppg + c["sgmelt_b"]) * zx1 * zeln6qgk, zsgmax)
@@ -936,8 +965,8 @@ def _level(c, opts, sw, carry, x):
     ssmelt = w(melt, w(evm, ssmelt_m, ssmelt), zero)
     sgmelt = w(melt, w(evm, sgmelt_m, sgmelt), zero)
     sconr = w(_and(melt, _not(evm)), ssdep_w + sgdep_w, zero)
-    ssdep = w(cold, ssdep_c, w(melt, w(evm, ssdep_m, zero), w(warm, ssdep_e, zero)))
-    sgdep = w(cold, sgdep_c, w(melt, w(evm, sgdep_m, zero), w(warm, sgdep_e, zero)))
+    ssdep = _cold_warm_dep(l4, t_le_t0, mw, evm, ssdep_c, ssdep_m, ssdep_e)
+    sgdep = _cold_warm_dep(l4, t_le_t0, mw, evm, sgdep_c, sgdep_m, sgdep_e)
 
     # Section 6: rain evaporation (:1293-1320)
     # D27: the ramp sits on the subsaturated side (no negative evaporation)
@@ -1103,6 +1132,10 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     if ldiag_qtend:
         for q in ("qv", "qc", "qi", "qr", "qs"):
             qin = getattr(f, q)[cs, ks]
-            upd[f"ddt_tend_{q}"] = getattr(f, f"ddt_tend_{q}").at[cs, ks].set(
-                _fmax(-qin * zdtr, (upd[q][cs, ks] - qin) * zdtr))
+            lo, dq = -qin * zdtr, (upd[q][cs, ks] - qin) * zdtr
+            # dq >= lo always (q_out >= 0, rounding monotone): differentiable mode puts dq
+            # first so the q_in == q_out == 0 tie takes the state branch's derivative
+            # (gfortran keeps the first operand at ties; review round 3, C7, vote V24)
+            tend = _fmax(dq, lo) if sw.w["positive_part_rel_width"] > 0 else _fmax(lo, dq)
+            upd[f"ddt_tend_{q}"] = getattr(f, f"ddt_tend_{q}").at[cs, ks].set(tend)
     return f._replace(**upd)

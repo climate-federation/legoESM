@@ -53,6 +53,9 @@ CASES = {name: (arrays, init, opts) for name, arrays, init, opts in sg.cases(FIX
 DEFAULTS = {"presence_rel_width": 0.01, "temperature_width_K": 0.1, "limiter_rel_width": 0.01,
             "positive_part_rel_width": 0.01, "comparison_rel_width": 0.01}
 STATE = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
+# diagnostics also checked by finite differences (review round 3, C9, vote V25)
+DIAG = ("prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp", "ddt_tend_t", "ddt_tend_qv", "ddt_tend_qc",
+        "ddt_tend_qi", "ddt_tend_qr", "ddt_tend_qs")
 
 
 def test_defaults_and_hard_limit():
@@ -109,17 +112,19 @@ def _call(fields, coefs, opts, init, widths):
 
 
 def _relative_state_fn(arrays, init, opts, widths):
-    """Outputs as a function of a dimensionless relative perturbation ``u`` of
-    the state (``x (1 + u)``: zeros stay zero), normalised per array."""
+    """State and diagnostic outputs (flattened, normalised per array) as a
+    function of a dimensionless relative perturbation ``u`` of the state
+    (``x (1 + u)``: zeros stay zero; their derivatives are checked exactly by the
+    zero-species and ddt-tie tests)."""
     coefs = ig.icon_graupel_coefficients(sg.config_of(init))
     base = {k: jnp.asarray(v) for k, v in arrays.items()}
     hard = _call(ig.IconGraupelFields(**base), coefs, opts, init, ig.ICON_GRAUPEL_HARD_LIMIT)
-    norm = {k: 1.0 / max(float(jnp.abs(getattr(hard, k)).max()), 1e-300) for k in STATE}
+    norm = {k: 1.0 / max(float(jnp.abs(getattr(hard, k)).max()), 1e-300) for k in STATE + DIAG}
 
     def f(u):
         st = dict(base, **{k: base[k] * (1.0 + u[i]) for i, k in enumerate(STATE)})
         out = _call(ig.IconGraupelFields(**st), coefs, opts, init, widths)
-        return jnp.stack([getattr(out, k) * norm[k] for k in STATE])
+        return jnp.concatenate([(getattr(out, k) * norm[k]).ravel() for k in STATE + DIAG])
     return f
 
 
@@ -131,7 +136,7 @@ def test_gradients_at_the_default(field):
     f = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, DEFAULTS))
     u = jnp.zeros((len(STATE),) + arrays["t"][np.asarray(cols)].shape)
     check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
-    ct = jax.random.normal(jax.random.PRNGKey(0), u.shape)
+    ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
     f_hard = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, dict(DEFAULTS, **{field: 0.0})))
     g_hard = np.asarray(jax.jit(lambda v: jax.vjp(f_hard, v)[1](ct)[0])(u))
@@ -165,6 +170,80 @@ def test_rain_n0_multiplier_exact_at_factor_one():
     x = jnp.asarray([0.0, 1e-6, 0.5, 0.97, 1.03, 2.0])
     m = ig._rain_n0_multiplier(ig._Switches(DEFAULTS), jnp.asarray(1.0), x)
     assert np.array_equal(np.asarray(m), np.ones(6))
+
+
+def test_rain_n0_multiplier_never_above_one():
+    """ICON's MIN(1, .) bounds the multiplier; the smooth MAX of factor just below
+    1 and MIN(1, x) = 1 gave up to 1.00245 (review round 3, C5, job 11742145; vote V23)."""
+    x = jnp.asarray([0.0, 0.5, 0.99, 0.999, 1.0, 1.001, 1.5, 10.0])
+    for f in (0.9, 0.99, 0.995, 0.999, 0.9999):
+        m = np.asarray(ig._rain_n0_multiplier(ig._Switches(DEFAULTS), jnp.asarray(f), x))
+        assert (m <= 1.0).all() and (m >= f).all(), (f, m)
+
+
+def test_float32_state_under_x64():
+    """float32 fields with x64 enabled: the smooth gates keep the state dtype (the
+    lax.scan carry raised TypeError float32 vs float64; review round 3, C1, job
+    11742145; vote V20)."""
+    arrays, init, opts = CASES["base"]
+    sub = {k: (v.astype(np.float32) if v.dtype == np.float64 else v) for k, v in _sub(arrays, E2E_COLS).items()}
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    out = _call(ig.IconGraupelFields(**{k: jnp.asarray(v) for k, v in sub.items()}), coefs, opts, init, DEFAULTS)
+    for k in STATE:
+        assert getattr(out, k).dtype == jnp.float32, k
+        assert np.isfinite(np.asarray(getattr(out, k))).all(), k
+
+
+def test_cold_warm_deposition_follows_icon_nesting():
+    """Half cold, melting, qv < qsw0: half the cold rate plus half the melting-branch
+    rate, the evaporation branch weight 0 (ICON nests it under NOT melting).  The
+    blend that counted warm twice gave 2.0 (review round 3, C3, job 11742145; vote V21)."""
+    one, half = jnp.asarray(1.0), jnp.asarray(0.5)
+    out = ig._cold_warm_dep(one, half, one, one, jnp.asarray(1.0), jnp.asarray(2.0), jnp.asarray(8.0))
+    assert float(out) == 1.5
+
+
+def test_no_riming_or_snow_to_graupel_while_shedding():
+    """T >= t0 + 0.5 K everywhere, qi = 0, snow present, cloud water inside its
+    presence band (warm3 fractional): ICON sheds all rimed water to rain (srim,
+    srim2, sconsg = 0), so snow + graupel do not depend on qc.  Gating on
+    warm3 * (T >= t0) let srim and sconsg act (review round 3, C4: srim up to
+    0.21 qc/dt, job 11742145; vote V22)."""
+    from legoesm import constants
+    arrays, init, opts = CASES["base"]
+    sub = {k: np.array(v) for k, v in _sub(arrays, [0, 1, 2, 3]).items()}
+    sub["t"] = np.maximum(sub["t"], constants.T_freeze + 0.5)
+    sub["qi"] = np.zeros_like(sub["qi"])
+    sub["qc"] = np.full_like(sub["qc"], 1.005e-15)
+    sub["qs"] = np.full_like(sub["qs"], 1e-4)
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    f0 = {k: jnp.asarray(v) for k, v in sub.items() if k in ig.IconGraupelFields._fields}
+
+    def snow_graupel(d):
+        out = _call(ig.IconGraupelFields(**dict(f0, qc=f0["qc"] + d)), coefs, opts, init, DEFAULTS)
+        return jnp.sum(out.qs + out.qg)
+    g = np.asarray(jax.jit(jax.grad(snow_graupel))(jnp.zeros_like(f0["qc"])))
+    assert np.isfinite(g).all() and (g == 0.0).all(), np.abs(g).max()
+
+
+def test_ddt_tend_zero_tie_takes_state_branch():
+    """At q_in == q_out == 0, d(ddt_tend_q)/dq_in equals that of (q_out - q_in)/dt
+    (the right-hand one); the tie took -1/dt in 919 of 1209 zero-qc base cells
+    (review round 3, C7, job 11742145; vote V24)."""
+    arrays, init, opts = CASES["base"]
+    sub = _sub(arrays, E2E_COLS)
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    f0 = {k: jnp.asarray(v) for k, v in sub.items() if k in ig.IconGraupelFields._fields}
+    zdtr = 1.0 / opts["zdt"]
+    for q in ("qc", "qi", "qr", "qs"):
+        def run(d, q=q):
+            return _call(ig.IconGraupelFields(**dict(f0, **{q: f0[q] + d})), coefs, opts, init, DEFAULTS)
+        g1 = np.asarray(jax.jit(jax.grad(lambda d: jnp.sum(getattr(run(d), f"ddt_tend_{q}"))))(jnp.zeros_like(f0[q])))
+        g2 = np.asarray(jax.jit(jax.grad(lambda d: jnp.sum((getattr(run(d), q) - (f0[q] + d)) * zdtr)))(
+            jnp.zeros_like(f0[q])))
+        z = sub[q] == 0.0
+        assert z.any(), q
+        assert np.array_equal(g1[z], g2[z]), (q, int((g1[z] != g2[z]).sum()))
 
 
 def test_snow_deposition_never_above_its_cap():

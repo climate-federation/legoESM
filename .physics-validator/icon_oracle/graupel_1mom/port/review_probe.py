@@ -511,15 +511,16 @@ _R3_PATCHES = [
     ("    ssmelt, sconsg = zcorr * ssmelt, zcorr * sconsg\n    ssdep = w(sub, zcorr * ssdep, ssdep)\n",
      "    ssmelt, sconsg = zcorr * ssmelt, zcorr * sconsg\n    ssdep = w(sub, zcorr * ssdep, ssdep)\n"
      "    _D.update(s7_ssmelt=ssmelt, s7_sconsg=sconsg, s7_ssdep=ssdep, s7_zssmax=zssmax, s7_sub=_wt(sub) + zero)\n"),
-    ("    sgdep = w(cold, sgdep_c, w(melt, w(evm, sgdep_m, zero), w(warm, sgdep_e, zero)))\n",
-     "    sgdep = w(cold, sgdep_c, w(melt, w(evm, sgdep_m, zero), w(warm, sgdep_e, zero)))\n"
+    # anchors at the fixed code (V21/V22); job 11742145 ran them at 33ba7c8f00 on the pre-fix lines
+    ("    sgdep = _cold_warm_dep(l4, t_le_t0, mw, evm, sgdep_c, sgdep_m, sgdep_e)\n",
+     "    sgdep = _cold_warm_dep(l4, t_le_t0, mw, evm, sgdep_c, sgdep_m, sgdep_e)\n"
      "    _mw = sw.tgt(tg > (t0 - c['ztcrit'] * zqvsw0diff), tg - (t0 - c['ztcrit'] * zqvsw0diff))\n"
      "    _D.update(c3_ssdep=ssdep, c3_sgdep=sgdep,\n"
      "              c3_ssdep_n=w(l4, w(t_le_t0, ssdep_c, w(_mw, w(evm, ssdep_m, zero), ssdep_e)), zero),\n"
      "              c3_sgdep_n=w(l4, w(t_le_t0, sgdep_c, w(_mw, w(evm, sgdep_m, zero), sgdep_e)), zero),\n"
      "              c3_cold=_wt(cold) + zero, c3_l4=_wt(l4) + zero, c3_zssmax=zssmax, c3_zsgmax=zsgmax)\n"),
-    ("    sconsg = w(_and(warm3, _not(shed), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n",
-     "    sconsg = w(_and(warm3, _not(shed), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n"
+    ("    sconsg = w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n",
+     "    sconsg = w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n"
      "    _D.update(c4_warm3=_wt(warm3) + zero, c4_tge=_wt(t_ge_t0) + zero, c4_sconsg=sconsg,\n"
      "              c4_sconsg_n=w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c['zcsg'] * qcg * zeln3o4qsk, zero),\n"
      "              c4_srim=srim, c4_srim2=srim2, c4_sshed=sshed, c4_qc=qcg)\n"),
