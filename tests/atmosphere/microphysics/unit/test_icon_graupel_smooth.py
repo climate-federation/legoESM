@@ -205,12 +205,15 @@ def test_float32_state_under_x64():
 
 
 def test_cold_warm_deposition_follows_icon_nesting():
-    """Half cold, melting, qv < qsw0: half the cold rate plus half the melting-branch
-    rate, the evaporation branch weight 0 (ICON nests it under NOT melting).  The
-    blend that counted warm twice gave 2.0 (review round 3, C3, job 11742145; vote V21)."""
-    one, half = jnp.asarray(1.0), jnp.asarray(0.5)
-    out = ig._cold_warm_dep(one, half, one, one, jnp.asarray(1.0), jnp.asarray(2.0), jnp.asarray(8.0))
-    assert float(out) == 1.5
+    """ICON: IF (present) IF (T <= t0) cold ELSE IF (melting) (IF (qv < qsw0) melt ELSE 0)
+    ELSE evaporation, as exclusive-branch weights l4 (tle c + (1 - tle)(mw evm m + (1 - mw) e)).
+    Distinct dyadic weights and rates (every product exact): a nesting that weights any
+    branch differently gives another value.  The blend that counted warm twice gave 2.0
+    at (1, 0.5, 1, 1) (review round 3, C3, job 11742145; vote V21); the single 1.5 point
+    could not tell several nestings apart (review round 4, GLM)."""
+    l4, tle, mw, evm, c, m, e = 0.5, 0.25, 0.75, 0.5, 8.0, 16.0, 64.0
+    out = ig._cold_warm_dep(*(jnp.asarray(v) for v in (l4, tle, mw, evm, c, m, e)))
+    assert float(out) == l4 * (tle * c + (1 - tle) * (mw * evm * m + (1 - mw) * e)) == 9.25
 
 
 def test_no_riming_or_snow_to_graupel_while_shedding():
