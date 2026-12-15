@@ -59,7 +59,12 @@ def test_the_seed_follows_the_driver_registry_slot_rule():
     for cfg in (None, MorrisonConfig()):
         assert tuple(prognostic_carry_seeds(
             "morrison", "none", shape, microphysics_config=cfg)) == _NINE[3:]
-    assert prognostic_carry_seeds("sundqvist", "none", shape,
+    # Zhao-Carr carries its previous-step thermodynamic state, but no snow
+    # number or other double-moment tracers (as on the driver lane).
+    assert set(prognostic_carry_seeds(
+        "sundqvist", "none", shape, microphysics_config=mg2)) == {
+            "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}
+    assert prognostic_carry_seeds("kessler", "none", shape,
                                   microphysics_config=mg2) == {}
 
 

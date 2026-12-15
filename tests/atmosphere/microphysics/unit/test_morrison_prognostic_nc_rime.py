@@ -405,12 +405,15 @@ def test_splinters_are_sources_of_the_ice_limiters(monkeypatch):
 
     c, base, sk = run(True)
     _, out, so = run(False)
-    assert len(base) == len(out) == 2          # qi limiter, then ni limiter
+    # One mass limiter, then number limiters for autoconversion and accretion.
+    assert len(base) == len(out) == 3
     m, n = (np.asarray(x)[c] for x in so["split"][1:])
     total = np.asarray(sk["split_in"])[c]
     s = np.asarray(sk["rime"])[c] / np.where(total > 0, total, 1.0)
     dqi = (out[0][1] - base[0][1])[c]
-    dni = (out[1][1] - base[1][1])[c]
     ulp = 4 * np.finfo(float).eps        # the sources sum ~1e7 x the splinter mass
     assert (m > 0).all() and np.allclose(dqi, s * m, rtol=1e-9, atol=ulp * np.abs(out[0][1]).max())
-    assert (n > 0).all() and np.allclose(dni, n, rtol=1e-9, atol=ulp * np.abs(out[1][1]).max())
+    for limited, baseline in zip(out[1:], base[1:]):
+        dni = (limited[1] - baseline[1])[c]
+        assert (n > 0).all() and np.allclose(
+            dni, n, rtol=1e-9, atol=ulp * np.abs(limited[1]).max())
