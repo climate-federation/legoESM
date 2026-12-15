@@ -136,10 +136,17 @@ def paired_bootstrap(a, b, draws):
     return delta(np.ones((1, len(a))))[0], np.percentile(delta(counts), [2.5, 97.5], axis=0)
 
 
+def coverage_sums(valid, lat_w):
+    """Broadcast sums before division; retain the evaluator's fp64 accumulator."""
+    return np.asarray([(w[:, None, None] * valid).sum((0, 1))
+                       for w in (lat_w, lat_w.astype(np.float64))], dtype=np.float64)
+
+
 def coverage_weights(valid, lat_w):
-    """Existing float32 reduction vs the identical float64-weight control."""
-    return [(w[:, None, None] * valid).sum((0, 1)) / (w.sum() * valid.shape[1])
-            for w in (lat_w, lat_w.astype(np.float64))]
+    """One-start coverage with float64 accumulated sums, as in the evaluator."""
+    sums = coverage_sums(valid, lat_w)
+    return [sums[i] / (1 * w.sum() * valid.shape[1])
+            for i, w in enumerate((lat_w, lat_w.astype(np.float64)))]
 
 
 def finalize(root):
@@ -183,8 +190,10 @@ def finalize(root):
         for store in captures[0]['stores']:
             x, y = tr.load_pair(Path(str(store)))
             valid = np.isfinite(x) & np.isfinite(y)
-            controls.append(coverage_weights(valid, lat_w))
-        low, high = np.mean(controls, axis=0)
+            controls.append(coverage_sums(valid, lat_w))
+        numerators = np.sum(controls, axis=0, dtype=np.float64)
+        low, high = [numerators[i] / (len(controls) * w.sum() * scores[0]['grid'][1])
+                     for i, w in enumerate((lat_w, lat_w.astype(np.float64)))]
         np.testing.assert_allclose(low, list(scores[0]['scored_area_fraction'].values()), rtol=1e-12, atol=0)
         np.testing.assert_allclose(high[0], 1.0, rtol=0, atol=1e-12)
         valid = np.ones((len(lat_w), scores[0]['grid'][1], 1), dtype=bool)

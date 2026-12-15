@@ -84,3 +84,16 @@ def test_content_hash_detects_changed_bytes_and_names(tmp_path):
     (tmp_path / 'chunk').write_bytes(b'baseline')
     (tmp_path / 'chunk').rename(tmp_path / 'other')
     assert initial != control.store_digest(tmp_path)
+
+
+def test_coverage_divides_after_float64_accumulation():
+    weights = np.array([1.0], dtype=np.float32)
+    valid = np.ones((1, 7, 1), dtype=bool)
+    valid[0, 0, 0] = False
+    existing, double = control.coverage_weights(valid, weights)
+    np.testing.assert_array_equal(existing, [6 / 7])
+    np.testing.assert_array_equal(double, [6 / 7])
+    # The first draft divided in fp32, then averaged coverages, losing bits.
+    planted = np.float32(6) / np.float32(7)
+    assert float(planted) != existing[0]
+    np.testing.assert_array_equal(control.coverage_sums(valid, weights), [[6], [6]])

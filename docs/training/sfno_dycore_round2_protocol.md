@@ -56,3 +56,14 @@ Pre-implementation search: existing SFNO evaluator/plotter and tests have no
 per-start error export or bootstrap; packages and scripts searched for bootstrap
 and resample. Existing other-campaign bootstrap helpers target tower/site/block
 statistics, not pooled channel RMSE; reuse NumPy and evaluator sums here.
+
+CPU control correction, before reporting any result: first analysis job
+29753774 rejected the coverage replay (max error 3.97364299e-8). The control
+had divided each start's weight sum in float32, then averaged fractions;
+the evaluator instead accumulates float32 broadcast sums into float64 and
+only then divides by (N * float32 latitude-weight sum * longitude count).
+The control now preserves that exact order and dtype; the float64 arm changes
+only the latitude-weight dtype. A 6/7 planted regression distinguishes the
+previous final-division rounding. No tolerance was relaxed and no GPU score
+was changed. Both this correction and the original failed receipt belong in
+round-2 review.
