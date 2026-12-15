@@ -45,9 +45,10 @@ rows are **pre-speedup backward launch shares**, not October 8 runtime shares.
 There is no current-code value in that plot. Report configuration differences
 and do not call the old and new numbers an isolated merge effect.
 
-Preregistered discriminators: VG <= 193 s confirms no observed stage-1
-regression against the supplied historical number; VG > 193 s refutes that
-descriptive statement, but cannot attribute the difference to the merge.
+Preregistered discriminators: VG <= 193 s confirms that the new program is
+at or below the supplied historical timing; VG > 193 s refutes that
+descriptive statement. Neither outcome establishes a merge regression or
+speedup because the programs and objectives differ.
 Backward-launch dominance is confirmed by >50% known attributed launches
 marked transpose; <=50% refutes it; incomplete/dynamic counts withhold verdict.
 A component is launch-dominant only if its share exceeds every other row
