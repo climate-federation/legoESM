@@ -202,7 +202,10 @@ def _resolve_ocean_halo_transport(
 
     Returns ``(resolved, requested)`` where ``resolved`` is ``"ppermute"`` or
     ``"ragged"``.  When ``halo_transport`` is ``None``, reads
-    ``LEGOESM_MPAS_RAGGED_HALO`` via :func:`resolve_ragged_halo` and gates on
+    ``LEGOESM_MPAS_RAGGED_HALO`` via :func:`resolve_ragged_halo` (note:
+    ``"auto"`` currently reuses the atmosphere's ``<= 32`` device ceiling
+    until ocean GPU A/B receipts set an ocean-specific cutoff; unset/``"0"``
+    keeps ``"ppermute"`` as the default) and gates on
     CUDA/GPU devices (XLA:CPU has no ``ragged-all-to-all`` thunk, so an env
     request on CPU resolves to ``"ppermute"`` with a warning rather than
     crashing).  Passing ``halo_transport="ragged"`` explicitly bypasses the

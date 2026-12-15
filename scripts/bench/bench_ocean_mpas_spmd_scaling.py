@@ -145,17 +145,22 @@ def apply_pcg_overrides(config, args):
     return resolve_barotropic_pcg_defaults(config._replace(**over))
 
 
-def _budget_totals(state, area_cell, dz_frac):
+def _budget_totals(state, area_cell, z_coord, min_water_column_m: float):
     """Global (ocean_area, eta_volume, heat_content, salt_content) via a pure
-    jitted reduction — multicontroller-safe on sharded P('device') arrays."""
+    jitted reduction — multicontroller-safe on sharded P('device') arrays.
+    Reuses ``ocean.vertical.compute_layer_thickness`` so z* and partial-cell
+    coordinates and ``config.min_water_column_m`` match the model exactly."""
     import jax.numpy as jnp
+    from legoesm.ocean.vertical import compute_layer_thickness
 
     mask = state.land_mask.data
     w_area = area_cell * mask
     ocean_area = jnp.maximum(jnp.sum(w_area), 1e-30)
     eta_vol = jnp.sum(state.eta.data * w_area)
-    H = jnp.maximum(state.H_bathy.data + state.eta.data, 1.0) * mask
-    h_k = H[:, None] * dz_frac[None, :]
+    h_k = compute_layer_thickness(
+        state.eta.data, state.H_bathy.data, z_coord,
+        min_water_column_m=min_water_column_m,
+    ) * mask[:, None]
     heat = jnp.sum(jnp.sum(h_k * state.T.data, axis=1) * w_area)
     salt = jnp.sum(jnp.sum(h_k * state.S.data, axis=1) * w_area)
     return ocean_area, eta_vol, heat, salt
@@ -249,15 +254,16 @@ def main() -> int:
         def advance(st, aux=None):   # timed_scan_blocks calls 1-arg when aux is None
             return model.step(st, args.dt)
 
-    budget_fn = jax.jit(_budget_totals)
-    dz_frac = z_coord.dz_ref / z_coord.H_max
+    min_wc = float(config.min_water_column_m)
+    budget_fn = jax.jit(
+        lambda st, area: _budget_totals(st, area, z_coord, min_wc))
 
     try:
         t0 = time.perf_counter()
         jax.block_until_ready(jax.tree.leaves(advance(state, aux)))
         compile_ms = (time.perf_counter() - t0) * 1e3
         b0_area, b0_vol, b0_heat, b0_salt = [
-            float(x) for x in budget_fn(state, area_sh, dz_frac)]
+            float(x) for x in budget_fn(state, area_sh)]
         # Trace the FUSED BLOCKS the receipt times, not a hand-rolled replay:
         # a Python-dispatched replay carries dispatch gaps the enclosing scan
         # does not have, so its kernel/collective/gap shares could not budget
@@ -295,7 +301,7 @@ def main() -> int:
         # EVERY prognostic leaf, not a host fetch of one sharded field.
         finite = state_all_finite(state)
         b1_area, b1_vol, b1_heat, b1_salt = [
-            float(x) for x in budget_fn(state, area_sh, dz_frac)]
+            float(x) for x in budget_fn(state, area_sh)]
         volume_drift_m = abs(b1_vol / b1_area - b0_vol / b0_area)
         heat_rel_drift = abs(b1_heat - b0_heat) / max(abs(b0_heat), 1e-30)
         salt_rel_drift = abs(b1_salt - b0_salt) / max(abs(b0_salt), 1e-30)

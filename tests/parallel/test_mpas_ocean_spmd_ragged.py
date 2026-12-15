@@ -316,8 +316,9 @@ try:
         finally:
             os.environ.pop(k, None)
 
-    # 4. End-to-end ppermute execution + jax.grad under Shardy (zero DeprecationWarning)
-    #    and verify ragged eliminated all halo collective_permute ops vs ppermute.
+    # 4. End-to-end ppermute execution + jax.grad under Shardy (zero DeprecationWarning),
+    #    warm-cache dtype sensitivity (bf16 after fp32 preserves bf16), and verify
+    #    ragged eliminated all halo collective_permute ops vs ppermute.
     lay_pp = build_mpas_ocean_spmd_layout(
         mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport="ppermute")
     step_pp = make_sharded_mpas_ocean_step(model, lay_pp, land_mask=state.land_mask.data)
@@ -338,10 +339,76 @@ finally:
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 
 
+def test_ocean_spmd_empty_both_and_dtype_cache_key():
+    """Verify (1) MPASOceanHaloRefresh.both((), ()) returns ((), ()) without
+    calling jnp.result_type() on an empty sequence, and (2) spmd_step's JIT
+    cache key includes per-field dtypes so switching T from float32 to bfloat16
+    on a warm step unpacks T as bfloat16 inside _step_impl."""
+    script = """
+import jax.numpy as jnp
+from legoesm.grids.voronoi import create_voronoi_mesh
+from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
+from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+from legoesm.ocean.mpas_config import MPASOceanConfig
+from legoesm.ocean.vertical import create_ocean_z_star
+from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
+from legoesm.parallel.voronoi_spmd_ocean import (
+    build_mpas_ocean_spmd_layout,
+    disarm_mpas_ocean_spmd,
+    make_sharded_mpas_ocean_step,
+    mask_padded_cells,
+    n_real_cells,
+    shard_state_mpas_ocean_spmd,
+)
+
+n_dev = 4
+mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), n_dev)
+n_real = n_real_cells(mesh)
+z_coord = create_ocean_z_star(n_levels=4, H_max=1000.0)
+config = MPASOceanConfig(
+    barotropic_solver="implicit_cn",
+    barotropic_implicit_pcg_variant="standard",
+    barotropic_implicit_pcg_precond="gpoly",
+    barotropic_implicit_pcg_fixed_iters=2,
+)
+state = mask_padded_cells(rest_state_mpas_ocean(mesh, z_coord, H_max=1000.0), n_real)
+seen_empty = []
+seen_T_dtypes = []
+
+class _ProbeModel(MPASOceanModel):
+    def _step_impl(self, local_state, dt, **kwargs):
+        hr = kwargs.get("halo_refresh")
+        assert hr is not None
+        seen_empty.append(hr.both((), ()))
+        seen_T_dtypes.append(local_state.T.data.dtype)
+        return local_state
+
+model = _ProbeModel(mesh, z_coord, config)
+try:
+    lay = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport="ppermute")
+    step = make_sharded_mpas_ocean_step(model, lay, land_mask=state.land_mask.data)
+    st_f32 = shard_state_mpas_ocean_spmd(state, lay)
+    out_f32 = step(st_f32, 60.0, aux=step.aux)
+    assert out_f32.T.data.dtype == jnp.float32
+
+    st_bf16 = st_f32._replace(T=st_f32.T.replace(data=st_f32.T.data.astype(jnp.bfloat16)))
+    out_bf16 = step(st_bf16, 60.0, aux=step.aux)
+    assert out_bf16.T.data.dtype == jnp.bfloat16
+finally:
+    disarm_mpas_ocean_spmd()
+
+assert seen_empty == [((), ()), ((), ())]
+assert seen_T_dtypes == [jnp.float32, jnp.bfloat16]
+"""
+    res = _run_4dev_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+
+
 @pytest.mark.skipif(not _has_multi_cuda(), reason="requires >= 2 CUDA GPUs for ragged_all_to_all execution")
 def test_ocean_ragged_vs_ppermute_gpu_parity_and_grad():
-    """On >= 2 CUDA GPUs, ragged and ppermute ocean steps must be bit-identical
-    forward (pure data movement) and match in jax.grad to round-off."""
+    """On >= 2 CUDA GPUs, ragged and ppermute ocean steps on a spatially varying
+    state (non-uniform T, S, u, eta) over 3 steps must be bit-identical forward
+    and match in jax.grad w.r.t. both cells (T) and edges (u) to round-off."""
     import jax.numpy as jnp
     import numpy as np
     from legoesm.grids.voronoi import create_voronoi_mesh
@@ -370,24 +437,52 @@ def test_ocean_ragged_vs_ppermute_gpu_parity_and_grad():
         barotropic_implicit_pcg_fixed_iters=4,
     )
     state = mask_padded_cells(rest_state_mpas_ocean(mesh, z_coord, H_max=1000.0), n_real)
+    # Spatially varying perturbations on T, S, eta, u so a mis-routed halo slot
+    # changes the result (non-vacuous parity + AD).
+    rng = np.random.default_rng(42)
+    mask_c = np.asarray(state.land_mask.data)
+    c1, c2 = np.asarray(mesh.cellsOnEdge[0]), np.asarray(mesh.cellsOnEdge[1])
+    mask_e = np.where((c1 >= 0) & (c2 >= 0), mask_c[np.maximum(c1, 0)] * mask_c[np.maximum(c2, 0)], 0.0)
+    T0 = np.asarray(state.T.data) + 1.5 * rng.standard_normal(state.T.data.shape) * mask_c[:, None]
+    S0 = np.asarray(state.S.data) + 0.3 * rng.standard_normal(state.S.data.shape) * mask_c[:, None]
+    eta0 = 0.2 * rng.standard_normal(state.eta.data.shape) * mask_c
+    u0 = 0.1 * rng.standard_normal(state.u.data.shape) * mask_e[:, None]
+    state = state._replace(
+        T=state.T.replace(data=jnp.asarray(T0, dtype=state.T.data.dtype)),
+        S=state.S.replace(data=jnp.asarray(S0, dtype=state.S.data.dtype)),
+        eta=state.eta.replace(data=jnp.asarray(eta0, dtype=state.eta.data.dtype)),
+        u=state.u.replace(data=jnp.asarray(u0, dtype=state.u.data.dtype)),
+    )
     model = MPASOceanModel(mesh, z_coord, config)
+    w_T = jnp.asarray(rng.standard_normal(state.T.data.shape), dtype=state.T.data.dtype)
+    w_u = jnp.asarray(rng.standard_normal(state.u.data.shape), dtype=state.u.data.dtype)
+    w_eta = jnp.asarray(rng.standard_normal(state.eta.data.shape), dtype=state.eta.data.dtype)
+
+    def _run(transport):
+        lay = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport=transport)
+        step = make_sharded_mpas_ocean_step(model, lay, land_mask=state.land_mask.data)
+        st = shard_state_mpas_ocean_spmd(state, lay)
+
+        def _rollout(t_arr, u_arr, a):
+            cur = st._replace(T=st.T.replace(data=t_arr), u=st.u.replace(data=u_arr))
+            for _ in range(3):
+                cur = step(cur, 60.0, aux=a)
+            return cur
+
+        out = _rollout(st.T.data, st.u.data, step.aux)
+
+        def _loss(t_arr, u_arr, a):
+            cur = _rollout(t_arr, u_arr, a)
+            return (jnp.sum(cur.T.data * w_T)
+                    + jnp.sum(cur.u.data * w_u)
+                    + jnp.sum(cur.eta.data * w_eta))
+
+        g_T, g_u = jax.jit(jax.grad(_loss, argnums=(0, 1)))(st.T.data, st.u.data, step.aux)
+        return out, g_T, g_u
 
     try:
-        lay_pp = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport="ppermute")
-        step_pp = make_sharded_mpas_ocean_step(model, lay_pp, land_mask=state.land_mask.data)
-        st_pp = shard_state_mpas_ocean_spmd(state, lay_pp)
-        out_pp = step_pp(st_pp, 60.0, aux=step_pp.aux)
-        g_pp = jax.jit(jax.grad(
-            lambda t, a: jnp.sum(step_pp(st_pp._replace(T=st_pp.T.replace(data=t)), 60.0, aux=a).T.data ** 2)
-        ))(st_pp.T.data, step_pp.aux)
-
-        lay_rg = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport="ragged")
-        step_rg = make_sharded_mpas_ocean_step(model, lay_rg, land_mask=state.land_mask.data)
-        st_rg = shard_state_mpas_ocean_spmd(state, lay_rg)
-        out_rg = step_rg(st_rg, 60.0, aux=step_rg.aux)
-        g_rg = jax.jit(jax.grad(
-            lambda t, a: jnp.sum(step_rg(st_rg._replace(T=st_rg.T.replace(data=t)), 60.0, aux=a).T.data ** 2)
-        ))(st_rg.T.data, step_rg.aux)
+        out_pp, gT_pp, gu_pp = _run("ppermute")
+        out_rg, gT_rg, gu_rg = _run("ragged")
     finally:
         disarm_mpas_ocean_spmd()
 
@@ -398,4 +493,5 @@ def test_ocean_ragged_vs_ppermute_gpu_parity_and_grad():
             err_msg=f"ragged vs ppermute forward mismatch on {fld}",
         )
     tol = 1e-12 if jax.config.jax_enable_x64 else 1e-5
-    np.testing.assert_allclose(np.asarray(g_rg), np.asarray(g_pp), rtol=tol, atol=tol)
+    np.testing.assert_allclose(np.asarray(gT_rg), np.asarray(gT_pp), rtol=tol, atol=tol)
+    np.testing.assert_allclose(np.asarray(gu_rg), np.asarray(gu_pp), rtol=tol, atol=tol)

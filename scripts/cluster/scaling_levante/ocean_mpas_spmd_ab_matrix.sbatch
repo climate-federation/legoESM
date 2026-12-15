@@ -20,8 +20,11 @@
 #   RM  : standard / gpoly / 20 / metis / ragged            (vs M & R: partitioner x ragged)
 #
 #   CONFIRM (arm beats control): paired A/B delta exceeds control repeat spread
-#                                AND untimed correctness/residual check passes.
-#   REFUTE                     : delta within repeat spread or numerical gate fails.
+#                                AND in-job finite + conservation-drift gate
+#                                passes (plus separate untimed Helmholtz
+#                                residual parity check before promoting any
+#                                solver change to default).
+#   REFUTE                     : delta within repeat spread or any gate fails.
 #
 # Usage examples:
 #   sbatch --nodes=8  ocean_mpas_spmd_ab_matrix.sbatch                 # strong L8 @ 32 GPUs
@@ -55,6 +58,14 @@ DT="${DT:-600}"
 X64="${JAX_ENABLE_X64:-0}"
 ARMS="${ARMS:-A S R M J D D50 C RM A}"
 LIMIT_S="${LIMIT_S:-1800}"
+# Conservation drift gates (same calibration as bench_ocean_mpas_scaling.py).
+if [[ "$X64" == "1" ]]; then
+  DRIFT_VOL_MAX="${DRIFT_VOL_MAX:-1e-6}"
+  DRIFT_TRACER_MAX="${DRIFT_TRACER_MAX:-1e-6}"
+else
+  DRIFT_VOL_MAX="${DRIFT_VOL_MAX:-1e-3}"
+  DRIFT_TRACER_MAX="${DRIFT_TRACER_MAX:-1e-3}"
+fi
 
 # Ocean GPU control NCCL pin (8 channels; 32-ch stalled at 128 GPUs, job 27589437).
 COMMON_ENV=(
@@ -118,7 +129,26 @@ run_arm() {
     echo "!!! FAILED $tag after $(( SECONDS - t0 ))s"; rc=1
     [[ -e "$OUTDIR/${tag}.jsonl" ]] && mv -f "$OUTDIR/${tag}.jsonl" "$OUTDIR/${tag}.failed.jsonl"
   else
-    echo "--- ok $tag in $(( SECONDS - t0 ))s"
+    if ! "$PY" -c '
+import json, sys
+path, vmax, tmax = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+with open(path) as f:
+    rec = json.loads(f.readlines()[-1])
+ok = bool(rec.get("finite_ok"))
+vd = float(rec["volume_drift_m"])
+hd = float(rec["heat_rel_drift"])
+sd = float(rec["salt_rel_drift"])
+print(f"    gate: ms={rec[\"steady_median_ms\"]} transport={rec[\"halo_transport\"]} "
+      f"vol_drift={vd:.2e} heat_drift={hd:.2e} salt_drift={sd:.2e}")
+if not (ok and vd <= vmax and hd <= tmax and sd <= tmax):
+    sys.exit(f"GATE FAILED: finite={ok} vol={vd:.2e} (max {vmax:.1e}) "
+             f"heat={hd:.2e} salt={sd:.2e} (max {tmax:.1e})")
+' "$OUTDIR/${tag}.jsonl" "$DRIFT_VOL_MAX" "$DRIFT_TRACER_MAX"; then
+      echo "!!! GATE FAILED $tag after $(( SECONDS - t0 ))s"; rc=1
+      mv -f "$OUTDIR/${tag}.jsonl" "$OUTDIR/${tag}.failed.jsonl"
+    else
+      echo "--- ok $tag in $(( SECONDS - t0 ))s"
+    fi
   fi
 }
 
