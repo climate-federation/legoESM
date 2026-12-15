@@ -98,7 +98,12 @@ Audit items, each re-checked against the pinned Fortran tree:
      not call the bridge, the literal test uses the bridge's input.  The
      bridge cannot read the carry (the duo bundle does not persist
      q_con); closing it needs q_con in the bundle -- recorded as an open
-     item for the switch-on decision, not certified.
+     item for the switch-on decision, not certified.  Consequence of V1
+     (Inkling, final round): the Fortran hydrostatic arm hands physics
+     `pt = T*(1-q_con)` (no (1-q_con) in its close-out), so its
+     `tvm = rrg*pt*(1+zvir*q_v)` over `peg` counts the condensate twice,
+     as its geopk does; the port's bridge receives the V1-completed T,
+     so its thickness counts it once.  This follows V1, not a new choice.
    * nh_p_grad / split_p_grad: NOT a USE_COND site.  The only `(1-q_con)`
      there is under `#ifdef GAS_HYDRO_P` (dyn_core.F90:2204-2206,
      2219-2221, 2311-2313, 2329-2331) and assigns `dul`/`dvl` from an
