@@ -108,3 +108,15 @@ cap and every assertion. This changes memory allocation, not numerical bars,
 not model design, not physics and not a timeout. The instrument14-test suite
 used only~2.1 GiB; its results are independent. Retain the OOM receipt and
 cancelled dependent finalization; do not describe them as passed tests.
+
+## Legacy multi-arm test remains UNVERIFIED
+
+CPU29756936 reached its unchanged10 min cap before the first existing
+multi-arm test returned a pytest verdict (TIMEOUT, elapsed10:07). No failing
+numerical assertion was observed and no passing verdict is inferred. Do not
+raise the timeout or change that test's assertions. The selected cycle,
+analytic-budget and gradient checks behind it did not execute; submit those
+same already registered commands separately as CPU29757213. Current-code
+instrument suite7 passed and figures completed independently in29756942.
+The large Fortran/face-loop/w-heating multi-arm regression remains explicitly
+UNVERIFIED and is a review limitation, not a withdrawn failure or a pass.
