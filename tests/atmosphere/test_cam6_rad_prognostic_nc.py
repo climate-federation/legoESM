@@ -117,6 +117,10 @@ def test_nonproduction_config_radiation_runs_with_the_prognostic_number():
     from legoesm.driver.model_driver import _standalone_cloud_config
     from tests.unit.test_amip_production_prognostic_nc_deck import _cfg
     f = _cfg(_AMIP / "amip_production_prognostic_nc.yaml")._replace(
+        # Machine inputs from config/amip/amip_production.sh; the YAML deck
+        # deliberately leaves these to the launcher. No input is read here.
+        topography="/work/bb1596/b309178/diffESM/legoesm_ap/data/bathymetry/etopo2022_60s_0p25deg.nc",
+        ic_path="/scratch/b/b309178/era5_ic_1979-01-01_gproxy_L21.zarr",
         cloud_cam6_rad_prognostic_nc=True,
         rrtmgp_liquid_optics="cam6_gammadist", rrtmgp_cam6_liquid_file="unused-liquid.nc",
         rrtmgp_ice_optics="cam6_mitchell", rrtmgp_mitchell_ice_file="unused-ice.nc",
