@@ -1189,13 +1189,23 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         carry, _ = lax.scan(_mid, carry0, None, length=k_split - 1)
         carry, (stages, pre_remap) = _n_map(carry, True)
     state, press, q, omga, nh, nsplt, nsplt_exceeded = carry
+    extra = {"pre_remap": pre_remap} if omega_diag else {}
     if use_cond:
         # fv_dynamics re-diagnoses q_con/cappa at every entry (:281-345),
-        # so they are internal to the call: the returned bundle keeps the
-        # caller's pytree structure.
+        # so they are internal to the DYNAMICS: the returned state keeps
+        # the caller's pytree structure.  But the q_con the call LEAVES
+        # behind is what FV3 hands physics (Atm%q_con -> fv_compute_p_z,
+        # driver/coupled/atmosphere.F90:1086-1093/1203-1225), so it is
+        # returned separately as ``q_con`` (full padded array): on the
+        # HYDROSTATIC arm the d_sw-transported field (sw_core.F90:
+        # 941-955, 1111-1129) with its last ext_scalar halo (:484-498) --
+        # neither remapped nor re-diagnosed, since fv_mapz.F90 touches
+        # q_con only on the NH MOIST_CAPPA arm (:221-227, :463-470) or in
+        # the consv_te block (:669-674, refused here); on the NH arm the
+        # re-diagnosis from the remapped tracers (:463-470).
+        extra["q_con"] = state["q_con"]
         state = {k: v for k, v in state.items()
                  if k not in ("q_con", "cappa")}
-    extra = {"pre_remap": pre_remap} if omega_diag else {}
     return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,
             # C5, propagated: check_nsplt_schedule(out) is the caller's
             # gate and works on this dict unchanged.
@@ -1302,7 +1312,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             # unconstrained makes GSPMD resolve it REPLICATED, i.e. a
             # full gather of every stage array at each step's boundary.
             _face_roots = ("state", "press", "q", "omga", "nh", "stages",
-                           "pre_remap")
+                           "pre_remap", "q_con")
             out = {**out,
                    **{k: jax.tree.map(
                           lambda x: jax.lax.with_sharding_constraint(

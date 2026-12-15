@@ -571,7 +571,9 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     hydrostatic; Kessler trio = FV3 nwat case 4, so ``q_con = q_c + q_r``
     of slots 1, 2).  ``pt`` is still TEMPERATURE: that lane's close-out
     divides by ``(1+r_vir q_v)(1-q_con)`` (vote V1,
-    docs/atmosphere/fv3_duo_use_cond.md).  What changes is the layer
+    docs/atmosphere/fv3_duo_use_cond.md), and the Kessler thermodynamics
+    use it.  The thickness alone uses Fortran's own input ``T*(1-qd)``
+    (vote V7, see below).  What changes is the layer
     thickness FV3 hands physics: ``fv_compute_p_z`` integrates the
     hypsometric height over the CONDENSATE-FREE pressure ``peg``
     (driver/coupled/atmosphere.F90:1203-1225), ``dz = rrg*T_v*dlg``, not
@@ -581,9 +583,12 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     ``delp/(dpln*rdgas*pt)`` with the density temperature ``pt``) so
     ``rho*dz == delp/grav`` stays EXACT -- the sedimentation the core
     moves is the mass ``fv_update_phys`` removes (no water created or
-    lost inside the column, no fixer).  ``q_con`` is the post-step
-    tracers' ``qd`` (the same ``fv3_q_con`` the close-out divided by,
-    so the temperature and the thickness see ONE condensate)."""
+    lost inside the column, no fixer).  ``q_con`` is ``state["q_con"]``,
+    the dynamics' carry (FV3's ``Atm%q_con`` at physics time): on the
+    hydrostatic arm the d_sw-transported field, which is NOT the
+    post-step tracers' ``qd`` (fv_mapz.F90 does not re-diagnose it
+    there); FV3 physics never updates it (fv_update_phys.F90 has no
+    q_con), so neither does this bridge."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = int(n), int(ng), int(km)
     m = n + 2 * ng
@@ -621,17 +626,39 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     if use_cond:
         from legoesm.core.fv3_native_physics_coupling import (
             fv3_condensate_free_dlnp, fv3_q_con)
-        # :1203-1225: dlg over peg = pe(top) + sum delp*(1-q_con); q_con
-        # of the RAW tracers (the dycore's own qd, as the close-out)
+        # :1203-1225: dlg over peg = pe(top) + sum delp*(1-q_con), with
+        # q_con = Atm%q_con, the field the dynamics LEFT (atmosphere.F90:
+        # 1086-1093 passes Atm%q_con to fv_compute_p_z), carried in
+        # state["q_con"] -- NOT re-diagnosed from the tracers: on the
+        # hydrostatic arm it is the d_sw-transported q_con (sw_core.F90:
+        # 941-955, 1111-1129), which fv_mapz.F90 neither remaps nor
+        # re-diagnoses (only :463-470 NH MOIST_CAPPA, :669-674 consv_te)
+        if "q_con" not in state:
+            raise ValueError(
+                "use_cond=True needs state['q_con'], the dynamics' q_con "
+                "carry (FV3DuoDynamicsModel under use_cond builds it)")
+        qcon6 = jnp.asarray(state["q_con"])
+        if qcon6.shape != delp6.shape:
+            raise ValueError(f"state['q_con'] must be {delp6.shape}, got "
+                             f"{qcon6.shape}")
         dlg = fv3_condensate_free_dlnp(
-            pe6[..., 0], delp6[:, ci, ci], fv3_q_con([qv_c, qc_c, qr_c]))
+            pe6[..., 0], delp6[:, ci, ci], qcon6[:, ci, ci])
         # tvm = rrg*pt*(1.+zvir*q_sph) (:1216), FV3's own rdgas/grav/zvir
         # and the RAW q_sph (the tracer floor stays inside the Kessler
-        # core); rho below makes R cancel in rho*dz either way
+        # core); rho below makes R cancel in rho*dz either way.  ``pt``
+        # is the pt FV3 hands physics on this (hydrostatic) arm: its
+        # close-out divides by (1+r_vir*qv) only (fv_mapz.F90 last_step
+        # hydrostatic, "!use_cond not implemented"), leaving T*(1-qd),
+        # qd the moist_cp condensate of the REMAPPED tracers -- where the
+        # V1 port divides by (1-qd) as well.  So Fortran's tvm input is
+        # T_c*(1-qd) with qd = fv3_q_con of these post-dynamics tracers
+        # (vote V7: physics geometry reproduces Fortran's input exactly;
+        # the Kessler thermodynamics keep the V1 T).
         from legoesm.grids.fv3_native_gridstruct import (FV3_RDGAS,
                                                          FV3_RVGAS)
         zvir = FV3_RVGAS / FV3_RDGAS - 1.0
-        dz_c = (FV3_RDGAS / FV3_GRAV) * T_c * (1.0 + zvir * qv_c) * dlg
+        pt_fv3 = T_c * (1.0 - fv3_q_con([qv_c, qc_c, qr_c]))
+        dz_c = (FV3_RDGAS / FV3_GRAV) * pt_fv3 * (1.0 + zvir * qv_c) * dlg
         rho_c = (delp6[:, ci, ci] / (FV3_GRAV * dz_c)).reshape(ncol, km)
     else:
         dz_c = (constants.R_d

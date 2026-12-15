@@ -279,12 +279,22 @@ def test_dry_columns_are_a_no_op(duo_bundle, hard):
 # (fv_compute_p_z, driver/coupled/atmosphere.F90:1203-1225)
 # ---------------------------------------------------------------------
 
+def _with_q_con(state, q_con):
+    """The use_cond bundle: ``state`` + the dynamics' q_con carry."""
+    return {**state, "q_con": jnp.asarray(q_con)}
+
+
+def _tracer_qd(q):
+    return jnp.asarray(q[1]) + jnp.asarray(q[2])      # moist_cp case(4)
+
+
 def _use_cond_literal_dz_rho(state, press, q):
     """fv_compute_p_z's USE_COND hydrostatic branch, written as the
     Fortran loops (NOT the shared helper under test), on the compute
     window: peg(1) = pe(1); peg(k) = peg(k-1) + delp(k-1)*(1-q_con(k-1));
-    dz = rrg*T*(1+zvir*q_v)*log(peg(k+1)/peg(k)) (FV3 rdgas/zvir, raw
-    q_v); and the column-mass
+    dz = rrg*pt*(1+zvir*q_v)*log(peg(k+1)/peg(k)) (FV3 rdgas/zvir, raw
+    q_v) with pt = T*(1-(q_c+q_r)), the temperature FV3's hydrostatic
+    close-out hands physics; and the column-mass
     density den = delp/(grav*dz)."""
     from legoesm.grids.fv3_native_gridstruct import FV3_RDGAS, FV3_RVGAS
     rrg, zvir = FV3_RDGAS / FV3_GRAV, FV3_RVGAS / FV3_RDGAS - 1.0
@@ -294,7 +304,8 @@ def _use_cond_literal_dz_rho(state, press, q):
     delp = np.asarray(state["delp"])[:, ci, ci]
     T = np.asarray(state["pt"])[:, ci, ci]
     qv, qc, qr = (np.asarray(q[s])[:, ci, ci] for s in range(3))
-    q_con = qc + qr                                   # moist_cp case(4)
+    # Atm%q_con, the dynamics' carry -- NOT re-derived from qc, qr
+    q_con = np.asarray(state["q_con"])[:, ci, ci]
     dz = np.empty_like(delp)
     for t in range(6):
         for i in range(N):
@@ -305,8 +316,11 @@ def _use_cond_literal_dz_rho(state, press, q):
                                * (1.0 - q_con[t, i, j, k - 1]))
                 for k in range(KM):
                     dlg = np.log(peg[k + 1] / peg[k])
-                    # tvm with the RAW q_sph (:1216), no floor
-                    tvm = rrg * T[t, i, j, k] * (1. + zvir * qv[t, i, j, k])
+                    # tvm with the RAW q_sph (:1216), no floor; pt is
+                    # FV3's hydrostatic close-out T*(1-qd) (vote V7)
+                    pt_f = T[t, i, j, k] * (1. - (qc[t, i, j, k]
+                                                  + qr[t, i, j, k]))
+                    tvm = rrg * pt_f * (1. + zvir * qv[t, i, j, k])
                     dz[t, i, j, k] = tvm * dlg
     return dz, delp / (FV3_GRAV * dz)
 
@@ -330,6 +344,10 @@ def test_use_cond_thickness_is_fv_compute_p_z_literal(duo_bundle,
     # one NEGATIVE vapour cell: fv_compute_p_z reads q_sph raw, so a
     # floor in the thickness would show here
     q = [q[0].at[0, NG, NG, 2].set(-1e-4), q[1], q[2]]
+    # a carry that is NOT the tracers' qd (the hydrostatic case: q_con
+    # is transported in d_sw, never re-diagnosed by the remap), so a
+    # bridge recomputing q_con from the tracers fails the literal
+    state = _with_q_con(state, 0.5 * _tracer_qd(q))
     kessler_tendencies_sixface_jax(state, press, q, dt=DT, n=N, ng=NG,
                                    km=KM, use_cond=True)
     dz_lit, rho_lit = _use_cond_literal_dz_rho(state, press, q)
@@ -346,6 +364,17 @@ def test_use_cond_thickness_is_fv_compute_p_z_literal(duo_bundle,
     assert seen["rho"] is None, "default lane must keep the shared rho"
     dz0 = np.asarray(seen["dz"]).reshape(dz_lit.shape)
     assert np.abs(dz / dz0 - 1.0).max() > 1e-5
+    # the carry, not the tracers, sets the thickness
+    seen.clear()
+    kessler_tendencies_sixface_jax(_with_q_con(state, _tracer_qd(q)), press,
+                                   q, dt=DT, n=N, ng=NG, km=KM, use_cond=True)
+    dz_tr = np.asarray(seen["dz"]).reshape(dz_lit.shape)
+    assert np.abs(dz / dz_tr - 1.0).max() > 1e-6
+    # use_cond without the carry is refused, never silently re-derived
+    with pytest.raises(ValueError, match=r"state\['q_con'\]"):
+        kessler_tendencies_sixface_jax(
+            {k: v for k, v in state.items() if k != "q_con"}, press, q,
+            dt=DT, n=N, ng=NG, km=KM, use_cond=True)
 
 
 def test_use_cond_omitted_equals_explicit_false(duo_bundle):
@@ -366,8 +395,11 @@ def test_use_cond_zero_condensate_reduces_to_the_default(duo_bundle):
     state, press, q = duo_bundle
     q0 = [q[0], jnp.zeros_like(q[1]), jnp.zeros_like(q[2])]
     a = apply_kessler_step_sixface_jax(state, press, q0, dt=DT, **KW)
-    b = apply_kessler_step_sixface_jax(state, press, q0, dt=DT,
-                                       use_cond=True, **KW)
+    b = apply_kessler_step_sixface_jax(
+        _with_q_con(state, np.zeros_like(state["delp"])), press, q0,
+        dt=DT, use_cond=True, **KW)
+    # physics never updates Atm%q_con (fv_update_phys.F90 has no q_con)
+    assert not np.asarray(b[0].pop("q_con")).any()
     moved = np.abs(np.asarray(a[0]["pt"]) - state["pt"]).max()
     assert moved > 0.0, "vacuous: no saturation adjustment"
     for x, y in zip(jax.tree_util.tree_leaves(a), jax.tree_util.tree_leaves(b)):
@@ -382,6 +414,7 @@ def test_use_cond_column_mass_change_is_the_surface_rain(duo_bundle):
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
     from legoesm.atmosphere.physics.microphysics.output import make_zero_hydrometeors
     state, press, q = duo_bundle
+    state = _with_q_con(state, 0.5 * _tracer_qd(q))
     out_state, _, out_q = apply_kessler_step_sixface_jax(
         state, press, q, dt=DT, use_cond=True, **KW)
     ci = slice(NG, NG + N)

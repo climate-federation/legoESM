@@ -722,6 +722,16 @@ class FV3DuoDynamicsModel:
                 f"{where}: state must be a dict with keys "
                 f"{sorted(FV3_DUO_STATE_KEYS)}, got {got}. Build it with "
                 f"dcmip16_initial_state().")
+        # -DUSE_COND carries FV3's Atm%q_con (what physics reads) in
+        # state["state"]["q_con"]; the default deck carries no such leaf
+        has_qcon = isinstance(state["state"], dict) and "q_con" in state["state"]
+        if has_qcon != bool(self.config.use_cond):
+            raise ValueError(
+                f"{where}: state['state'] {'has' if has_qcon else 'lacks'} "
+                f"the q_con carry but use_cond={self.config.use_cond}; the "
+                f"USE_COND deck carries FV3's Atm%q_con for physics and "
+                f"the default deck does not. Build it with "
+                f"dcmip16_initial_state().")
         # BOUNDARY dtype guard (2026-08-28, triple-review fix): the phase
         # gates now check dtype UNIFORMITY, not strict fp64, so a
         # uniformly-f32 carry fed to an fp64-configured run would sail
@@ -759,8 +769,8 @@ class FV3DuoDynamicsModel:
         For multi-step device-resident execution with one sync per segment,
         use :meth:`make_segment_fn`."""
         self._validate_state(state, where="FV3DuoDynamicsModel.step")
-        out = self._step_fn(state["state"], state["press"], state["q"],
-                            dt, state["omga"], state["nh"])
+        out = self._step_fn(self._dyn_state(state["state"]), state["press"],
+                            state["q"], dt, state["omga"], state["nh"])
         # C5, on concrete outputs OUTSIDE jit: an nsplt above NSPLT_MAX
         # would otherwise under-advect the tracers silently.
         check_nsplt_schedule(out)
@@ -776,7 +786,24 @@ class FV3DuoDynamicsModel:
                 f"fv_dynamics left pt in {out['pt_units']!r}, not K — the "
                 f"remap did not run (km <= 4?); this wrapper's state "
                 f"contract is temperature.")
-        return {k: out[k] for k in FV3_DUO_STATE_KEYS}
+        return self._bundle_out(out)
+
+    def _dyn_state(self, st):
+        """The dynamics input: the q_con carry is physics-facing only --
+        fv_dynamics re-diagnoses q_con at entry (fv_dynamics.F90:
+        281-345), so it never feeds the step."""
+        if not self.config.use_cond:
+            return st
+        return {k: v for k, v in st.items() if k != "q_con"}
+
+    def _bundle_out(self, out):
+        """The step's bundle; under use_cond ``state["q_con"]`` is the
+        q_con the call left behind (FV3's Atm%q_con, see
+        ``fv_dynamics_step``), the field physics reads."""
+        nxt = {k: out[k] for k in FV3_DUO_STATE_KEYS}
+        if self.config.use_cond:
+            nxt["state"] = {**out["state"], "q_con": out["q_con"]}
+        return nxt
 
     def make_segment_fn(self, n_steps: int, dt: float, *,
                         donate_state: bool = False):
@@ -807,7 +834,7 @@ class FV3DuoDynamicsModel:
 
         def _one_step(st):
             out = self._step_fn(
-                st["state"], st["press"], st["q"],
+                self._dyn_state(st["state"]), st["press"], st["q"],
                 dt_f, st["omga"], st["nh"],
             )
             if out["pt_units"] != "K":
@@ -815,7 +842,7 @@ class FV3DuoDynamicsModel:
                     f"fv_dynamics left pt in {out['pt_units']!r}, not K "
                     "— the remap did not run (km <= 4?); this wrapper's "
                     "state contract is temperature.")
-            nxt = {k: out[k] for k in FV3_DUO_STATE_KEYS}
+            nxt = self._bundle_out(out)
             step_exc = jnp.asarray(out["nsplt_exceeded"], dtype=jnp.bool_)
             step_ns = jnp.asarray(out["nsplt"], dtype=jnp.int32)
             pre_remap = out.get("pre_remap") if self.config.omega_diag else None
@@ -939,6 +966,11 @@ class FV3DuoDynamicsModel:
         omga = jnp.zeros(
             (6,) + tuple(field_shape("delp", n, ng, cfg.km)),
             dtype=self._storage_dtype)
+        if cfg.use_cond:
+            # the Atm%q_con carry physics reads after a step; the DCMIP16
+            # IC carries no condensate, so it starts at zero (dynamics
+            # never reads it: fv_dynamics re-diagnoses q_con at entry)
+            jstate = {**jstate, "q_con": jnp.zeros_like(jstate["delp"])}
         bundle = {"state": jstate, "press": press, "q": q, "omga": omga,
                   "nh": nh}
         # Correct-by-construction (GLM review): the primary IC provenance

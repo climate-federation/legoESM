@@ -54,27 +54,51 @@ for v in FV3_SRC FV3_DRV FMS_LIB FMS_INC FMS_SRC_INC NETCDF_FORTRAN NETCDF_C \
          FV3_ORACLE_ROOT REPO PY OUT_DIR; do
   [ -n "${!v:-}" ] || { echo "MISSING required env $v"; exit 2; }
 done
+# Path-valued inputs are made ABSOLUTE before anything changes directory
+# (build, decks and scoring all cd): a relative value would silently
+# change meaning mid-run.
+for v in FV3_SRC FV3_DRV FMS_LIB FMS_INC FMS_SRC_INC NETCDF_FORTRAN NETCDF_C \
+         FV3_ORACLE_ROOT REPO; do
+  a=$(realpath -e -- "${!v}") || { echo "$v does not exist (${!v})"; exit 2; }
+  printf -v "$v" '%s' "$a"; export "$v"
+done
+OUT_DIR=$(realpath -m -- "$OUT_DIR") || { echo "bad OUT_DIR"; exit 2; }
+case "$PY" in /*) ;; */*) PY=$(realpath -e -- "$PY") || { echo "PY does not exist"; exit 2; };; esac
+export OUT_DIR PY
 FC=${FC:-mpif90}
 MPIRUN=${MPIRUN:-mpirun -np 6}
 PIN=$FV3_ORACLE_ROOT
 SRC=$FV3_SRC
 export FV3_ORACLE_ROOT
 export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
-# this invocation's own score directory (never pre-existing), so no report
-# or snapshot from an earlier run can satisfy the gate
-RUN_ID=${PBS_JOBID:-${SLURM_JOB_ID:-manual}}_$(date +%Y%m%dT%H%M%S)_$$
-OUT_DIR=$OUT_DIR/use_cond_oracle_$RUN_ID
-mkdir -p "$(dirname "$OUT_DIR")" && mkdir "$OUT_DIR" || { echo "cannot create fresh $OUT_DIR"; exit 2; }
-# Everything legoESM-side (IC writer, harness, JAX port) runs from an
-# ISOLATED export of the recorded commit -- `git archive` of REPO_SHA: no
-# working-tree edits, no untracked packages -- so the certificate names
-# exactly the code that scored.
-REPO_SHA=$(git -C "$REPO" rev-parse --verify HEAD^{commit}) || { echo "git rev-parse failed"; exit 2; }
-SNAP=$OUT_DIR/legoesm_$REPO_SHA
-mkdir "$SNAP" || exit 2
-git -C "$REPO" archive --format=tar "$REPO_SHA" | tar -x -C "$SNAP"
-PS=("${PIPESTATUS[@]}")
-[ "${PS[0]}" = 0 ] && [ "${PS[1]}" = 0 ] || { echo "snapshot export failed"; exit 2; }
+if [ -z "${USE_COND_ORACLE_SNAP:-}" ]; then
+  # PROLOGUE (runs from the submitting checkout): this invocation's own
+  # score directory (never pre-existing, so no report or snapshot from an
+  # earlier run can satisfy the gate) and an ISOLATED export of the
+  # recorded commit -- `git archive` of REPO_SHA: no working-tree edits,
+  # no untracked files.  Then RE-EXEC this script FROM THE EXPORT, so the
+  # deck generation, harness flags, thresholds and verdict below are the
+  # recorded commit's, never a dirty checkout's.
+  RUN_ID=${PBS_JOBID:-${SLURM_JOB_ID:-manual}}_$(date +%Y%m%dT%H%M%S)_$$
+  OUT_DIR=$OUT_DIR/use_cond_oracle_$RUN_ID
+  mkdir -p "$(dirname "$OUT_DIR")" && mkdir "$OUT_DIR" || { echo "cannot create fresh $OUT_DIR"; exit 2; }
+  REPO_SHA=$(git -C "$REPO" rev-parse --verify HEAD^{commit}) || { echo "git rev-parse failed"; exit 2; }
+  SNAP=$OUT_DIR/legoesm_$REPO_SHA
+  mkdir "$SNAP" || exit 2
+  git -C "$REPO" archive --format=tar "$REPO_SHA" | tar -x -C "$SNAP"
+  PS=("${PIPESTATUS[@]}")
+  [ "${PS[0]}" = 0 ] && [ "${PS[1]}" = 0 ] || { echo "snapshot export failed"; exit 2; }
+  ME=$SNAP/scripts/cluster/fv3_native/run_use_cond_oracle.sh
+  [ -f "$ME" ] || { echo "recorded commit lacks $ME"; exit 2; }
+  export USE_COND_ORACLE_SNAP=$SNAP USE_COND_ORACLE_SHA=$REPO_SHA OUT_DIR
+  exec bash "$ME" "$@"
+fi
+# BODY (runs from the export): refuse anything but the prologue's export
+SNAP=$USE_COND_ORACLE_SNAP
+REPO_SHA=${USE_COND_ORACLE_SHA:?prologue did not record REPO_SHA}
+[ "$(realpath -e -- "$0")" = "$SNAP/scripts/cluster/fv3_native/run_use_cond_oracle.sh" ] \
+  || { echo "body must run from the snapshot $SNAP, not $0"; exit 2; }
+[ "$SNAP" = "$OUT_DIR/legoesm_$REPO_SHA" ] || { echo "snapshot/OUT_DIR mismatch"; exit 2; }
 # snapshot package dirs ONLY, colon-joined with no empty entry (an empty
 # entry would put the current directory on sys.path)
 PYTHONPATH=$(ls -d "$SNAP"/packages/*/ | paste -sd: -) || { echo "snapshot has no packages/"; exit 2; }

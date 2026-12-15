@@ -610,7 +610,13 @@ def test_hydrostatic_zero_condensate_is_bitwise_vapour_only(_grid):
     q0 = st["q"][0]
     st = {**st, "q": [q0, jnp.zeros_like(q0), jnp.zeros_like(q0)]}
     a = m0.step(st, 900.0)
-    b = m1.step(st, 900.0)
+    # the use_cond bundle additionally carries Atm%q_con (zero here)
+    st1 = {**st, "state": {**st["state"],
+                           "q_con": jnp.zeros_like(st["state"]["delp"])}}
+    b = m1.step(st1, 900.0)
+    assert set(b["state"]) == set(st1["state"])
+    assert not np.asarray(b["state"]["q_con"]).any()
+    b = {**b, "state": {k: v for k, v in b["state"].items() if k != "q_con"}}
     la = jax.tree_util.tree_leaves(a)
     lb = jax.tree_util.tree_leaves(b)
     assert len(la) == len(lb)
@@ -716,6 +722,61 @@ def test_hydrostatic_q_con_routing_and_transport_budget(_grid, monkeypatch):
     assert abs((b1 - b0) / b0) <= 1e-13, (b1 - b0) / b0
 
 
+@pytest.mark.parametrize("hydrostatic", [True, False])
+def test_q_con_carry_is_the_field_fv3_hands_physics(_grid, monkeypatch,
+                                                    hydrostatic):
+    """The use_cond bundle returns Atm%q_con as the call leaves it, the
+    field fv_compute_p_z reads (driver/coupled/atmosphere.F90:1086-1093).
+    Hydrostatic: the d_sw-transported q_con of the LAST acoustic loop
+    (sw_core.F90:941-955, 1111-1129), untouched by the remap (fv_mapz
+    re-diagnoses it only NH :463-470 / consv_te :669-674) -- so it is
+    NOT the post-step tracers' qd.  NH: that re-diagnosis, i.e. qd of
+    the remapped tracers.  The carry never feeds the next step (entry
+    re-diagnosis, fv_dynamics.F90:281-345)."""
+    import legoesm.core.fv3_dynamics as fd
+    ng, n = _grid.ng, _grid.n
+    ci = slice(ng, ng + n)
+    seen = []
+    real_loop = fd.acoustic_loop_3d
+
+    def loop_spy(ctx, st, *a, **k):
+        out = real_loop(ctx, st, *a, **k)
+        jax.debug.callback(lambda x: seen.append(np.asarray(x)),
+                           out["state"]["q_con"][:, ci, ci, :])
+        return out
+    monkeypatch.setattr(fd, "acoustic_loop_3d", loop_spy)
+    m = _model(_grid, moist=True, use_cond=True, hydrostatic=hydrostatic)
+    st = m.dcmip16_initial_state(do_pert=True)
+    assert not np.asarray(st["state"]["q_con"]).any()
+    q0 = st["q"][0]
+    qc = 2.0e-3 * q0 / jnp.max(q0)
+    st = {**st, "q": [q0, qc, 0.5 * qc]}
+    out = m.step(st, 900.0)
+    carry = np.asarray(out["state"]["q_con"])[:, ci, ci, :]
+    qd = np.asarray(fv3_q_con([np.asarray(out["q"][i])[:, ci, ci, :]
+                               for i in range(3)]))
+    if hydrostatic:
+        assert len(seen) == m.config.k_split
+        assert np.array_equal(carry, seen[-1])
+        gap = np.abs(carry - qd).max() / np.abs(qd).max()
+        assert 1e-8 < gap < 0.5, gap       # transported, not re-diagnosed
+    else:
+        assert np.array_equal(carry, qd)
+    # the carry is physics-facing only: any value gives the same step
+    st2 = {**st, "state": {**st["state"], "q_con": out["state"]["q_con"]}}
+    o2 = m.step(st2, 900.0)
+    for x, y in zip(jax.tree_util.tree_leaves(out),
+                    jax.tree_util.tree_leaves(o2)):
+        assert np.array_equal(np.asarray(x), np.asarray(y))
+    # and the bundle contract is enforced both ways
+    with pytest.raises(ValueError, match="q_con carry"):
+        m.step({**st, "state": {k: v for k, v in st["state"].items()
+                                if k != "q_con"}}, 900.0)
+    m0 = _model(_grid, moist=True, hydrostatic=hydrostatic)
+    with pytest.raises(ValueError, match="q_con carry"):
+        m0.step(st, 900.0)
+
+
 def test_hydrostatic_close_out_divides_by_one_minus_q_con():
     """Vote V1 (the one departure): the hydrostatic last-step close-out
     returns T, not T*(1-q_con).  Same face, same remap, use_cond on vs
@@ -812,3 +873,50 @@ def test_nh_moist_use_cond_production_segment(_grid):
     # response 3.2e-4 (13 %), vapour response 1.2e-4 (5 %)
     assert np.abs(w_wet - w_vap).max() > 1e-3 * scale, "condensate passive"
     assert np.abs(w_vap - w_dry).max() > 1e-3 * scale, "vapour passive"
+
+
+@pytest.mark.parametrize("solver", ["riem_solver_c", "riem_solver3"])
+def test_nh_buoyancy_condensate_term_is_live(_grid, monkeypatch, solver):
+    """Mutation control for the NH buoyancy (codex r6/r7 MEDIUM): drop
+    the condensate ONLY where ONE NH vertical solve reads it -- the
+    peg/pm2 loading of Riem_Solver_C (nh_utils.F90:355-383) or of
+    Riem_Solver3 (nh_core.F90:91-131), one per case -- with every other
+    moisture path untouched (same tracers, same (1+dp1)(1-q_con) density
+    pt, same moist cappa, same d_sw q_con transport, the OTHER solver
+    intact).  The mutated solver must have received nonzero condensate,
+    and the step's w must move: each solver's term is live on its own."""
+    import legoesm.core.fv3_cgrid_phase_3d as cg
+    import legoesm.core.fv3_dsw_tail_3d as tl
+    ng, n = _grid.ng, _grid.n
+    cs = slice(ng, ng + n)
+    dt = 900.0
+    st = _model(_grid, moist=True, use_cond=True,
+                hydrostatic=False).dcmip16_initial_state(do_pert=True)
+    q0 = st["q"][0]
+    wet = {**st, "q": [q0, 1.0e-3 * (q0 > 1e-4), 2.0e-4 * (q0 > 1e-3)]}
+    w_ref = np.asarray(_model(_grid, moist=True, use_cond=True,
+                              hydrostatic=False).step(wet, dt)
+                       ["state"]["w"])[:, cs, cs]
+    mod = cg if solver == "riem_solver_c" else tl
+    real = getattr(mod, solver)
+    fed = []
+
+    def mutant(*a, **k):
+        if k.get("q_con") is not None:
+            jax.debug.callback(lambda x: fed.append(float(x)),
+                               jnp.max(jnp.abs(k["q_con"])))
+            k = {**k, "q_con": jnp.zeros_like(k["q_con"])}
+        return real(*a, **k)
+    monkeypatch.setattr(mod, solver, mutant)
+    # a FRESH model, so its step is traced with the mutant in place
+    w_mut = np.asarray(_model(_grid, moist=True, use_cond=True,
+                              hydrostatic=False).step(wet, dt)
+                       ["state"]["w"])[:, cs, cs]
+    assert fed and max(fed) > 1e-4, fed[:3]     # it saw the condensate
+    scale = float(np.abs(w_ref).max())
+    assert scale > 0.0
+    # measured (C12 L10, 900 s, |w| peak 2.6e-3 m/s): riem_solver_c 9.3e-4
+    # of peak (the C-grid half-step reaches w only through uc/vc),
+    # riem_solver3 2.4e-2; round-off would be ~1e-13
+    rel = np.abs(w_ref - w_mut).max() / scale
+    assert rel > 1e-4, f"{solver} condensate loading is passive ({rel})"

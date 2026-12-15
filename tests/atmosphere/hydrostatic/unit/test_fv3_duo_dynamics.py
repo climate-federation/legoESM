@@ -1732,8 +1732,16 @@ class TestFV3DuoUseCondSwitch:
         off.setup()
         assert on.model.config.use_cond and not off.model.config.use_cond
         b = _saturate_and_seed_rain(on._fv3_duo_fresh_ic(), on.model.grid)
+        # a q_con carry that is NOT the tracers' qd (the hydrostatic
+        # dynamics leave the d_sw-transported field): the hook must pass
+        # the carry through to the bridge, and leave it unchanged
+        qd = b["q"][1] + b["q"][2]
+        assert float(jnp.abs(qd).max()) > 0.0
+        b = {**b, "state": {**b["state"], "q_con": 0.5 * qd}}
         dt = float(on.config.dycore.dt)
         got = on._fv3_duo_apply_kessler(b, dt)
+        assert np.array_equal(np.asarray(got["state"]["q_con"]),
+                              np.asarray(b["state"]["q_con"]))
         g = on.model.grid
         from legoesm.driver.model_driver import _spectral_micro_config
         kw = dict(dt=dt, n=g.n, ng=g.ng, km=on.model.config.km,
@@ -1747,6 +1755,12 @@ class TestFV3DuoUseCondSwitch:
         x = np.asarray(got["state"]["pt"])
         scale = np.abs(x).max()
         assert np.abs(x - np.asarray(want_uc[0]["pt"])).max() <= 1e-13 * scale
+        # ... and the carry is what it read: re-deriving it from tracers
+        # gives another answer
+        want_tr = apply_kessler_step_sixface_jax(
+            {**b["state"], "q_con": qd}, b["press"], b["q"], use_cond=True,
+            **kw)
+        assert np.abs(x - np.asarray(want_tr[0]["pt"])).max() > 1e-12 * scale
         # the switch is live: the default thickness gives another answer
         d_def = np.abs(np.asarray(got["q"][2]) - np.asarray(want_def[2][2])).max()
         assert d_def > 0.0
@@ -1766,8 +1780,26 @@ class TestFV3DuoUseCondSwitch:
             assert str(z["_schema"]) == "fv3duo_ckpt_v1_usecond"
         with np.load(ck_off) as z:
             assert str(z["_schema"]) == "fv3duo_ckpt_v1"
+            assert "state_q_con" not in z.files     # default key set
         on.load_checkpoint(ck_on)
         off.load_checkpoint(ck_off)
+        # the carry round-trips bit-exactly through the usecond schema
+        on._fv3_duo_save_checkpoint(got, 2, 0.2)
+        ck2 = sorted(d_on.glob("fv3duo_ckpt_step_*.npz"))[-1]
+        with np.load(ck2) as z:
+            assert np.array_equal(z["state_q_con"],
+                                  np.asarray(got["state"]["q_con"]))
+            noqcon = {k: z[k] for k in z.files if k != "state_q_con"}
+        st_rt = on._decode_fv3_duo_checkpoint_arrays(ck2)[0]
+        assert np.asarray(st_rt["q_con"]).tobytes() == np.asarray(
+            got["state"]["q_con"]).tobytes()
+        # a usecond checkpoint without the carry is refused (re-deriving
+        # q_con from the tracers would change the physics thickness)
+        miss = d_on / "noqcon.npz"
+        with open(miss, "wb") as fh:
+            np.savez(fh, **noqcon)
+        with pytest.raises(ValueError, match="state_q_con is MISSING"):
+            on.load_checkpoint(miss)
         with pytest.raises(ValueError, match="condensate-loading mismatch"):
             off.load_checkpoint(ck_on)
         with pytest.raises(ValueError, match="condensate-loading mismatch"):

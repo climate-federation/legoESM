@@ -12677,8 +12677,10 @@ class ModelDriver:
 
             def _kessler(state, press, q, dt):
                 if lay is not None:
+                    # + the use_cond q_con carry the bridge reads
                     faces = {k: scatter_owned(lay, state[k], jnp)
-                             for k in ("pt", "delp")}
+                             for k in ("pt", "delp", "q_con")
+                             if k in state}
                     pressf = {k: scatter_owned(lay, press[k], jnp)
                               for k in press}
                     # EVERY tracer goes through the bridge: passengers
@@ -13523,6 +13525,19 @@ class ModelDriver:
                     f"(need every press_* of "
                     f"{sorted(self._FV3_DUO_PRESS_KEYS)}), omga "
                     f"{'present' if 'omga' in files else 'MISSING'}.")
+            # fv3duo_ckpt_v1_usecond persists FV3's Atm%q_con carry as
+            # state_q_con (the field the Kessler bridge reads; NOT
+            # recomputable from the tracers on the hydrostatic arm), and
+            # the default schema must not carry one
+            if ("q_con" in state) != bool(mcfg.use_cond):
+                raise ValueError(
+                    f"fv3_duo checkpoint {path.name}: state_q_con is "
+                    f"{'present' if 'q_con' in state else 'MISSING'} but "
+                    f"use_cond={bool(mcfg.use_cond)}; the "
+                    f"{self._FV3_DUO_CKPT_SCHEMA_USE_COND} schema carries "
+                    f"the dynamics' q_con (re-diagnosing it from the "
+                    f"tracers would change the physics thickness), the "
+                    f"default schema does not.")
             qi = sorted(int(nm[len("q_"):]) for nm in files
                         if nm.startswith("q_"))
             # CONTIGUITY IS NOT ENOUGH (codex BLOCKER 2026-08-19): the

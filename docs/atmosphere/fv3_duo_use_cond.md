@@ -84,26 +84,39 @@ Audit items, each re-checked against the pinned Fortran tree:
      (fast_sat_adj.F90:167-169; :163-165 is the same column mass on the
      hydrostatic arm) so `rho*dz == delp/grav` stays exact
      and the sedimented rain is exactly the mass `fv_update_phys` removes
-     (no fixer; test asserts it).  `q_con` = `fv3_q_con` of the post-step
-     tracers, the same condensate the close-out divided by.  KNOWN
-     DIFFERENCE (input, not formula): Fortran hands physics the
-     `Atm%q_con` carry.  On the NH MOIST_CAPPA arm that carry is
-     re-diagnosed from the remapped tracers (fv_mapz.F90:463-468,
-     kord_tm < 0), i.e. exactly the bridge's input; on the HYDROSTATIC
-     arm with consv_te = 0 it is the separately transported + remapped
-     q_con field (ext_scalar, fv_dynamics.F90:484-498; the only hydro
-     re-diagnosis, :669-674, is inside the consv_te energy block), which
-     differs from the qd of the remapped tracers at the level of the two
-     remaps' limiters.  Neither gate sees this: the dynamics oracle does
-     not call the bridge, the literal test uses the bridge's input.  The
-     bridge cannot read the carry (the duo bundle does not persist
-     q_con); closing it needs q_con in the bundle -- recorded as an open
-     item for the switch-on decision, not certified.  Consequence of V1
-     (Inkling, final round): the Fortran hydrostatic arm hands physics
-     `pt = T*(1-q_con)` (no (1-q_con) in its close-out), so its
-     `tvm = rrg*pt*(1+zvir*q_v)` over `peg` counts the condensate twice,
-     as its geopk does; the port's bridge receives the V1-completed T,
-     so its thickness counts it once.  This follows V1, not a new choice.
+     (no fixer; test asserts it).  `q_con` is FV3's own input, the
+     `Atm%q_con` carry the dynamics leave behind (atmosphere.F90:1086-1093
+     passes it to fv_compute_p_z), carried in the bundle as
+     `state["q_con"]` when use_cond is on (V6, closed 2026-12-15).  On
+     the HYDROSTATIC arm (consv_te = 0) it is the d_sw-transported field
+     of the last acoustic loop (sw_core.F90:941-955, 1111-1129, halo by
+     ext_scalar :484-498), which fv_mapz.F90 neither remaps nor
+     re-diagnoses (its q_con sites are NH-only, :221-227 / :463-470, or
+     inside the consv_te energy block :669-674, refused here) -- so it
+     is NOT the remapped tracers' qd (measured: ~2 % max gap after a
+     1-day C12 L5 Kessler run).  On the NH MOIST_CAPPA arm it is the
+     re-diagnosis from the remapped tracers (:463-470).  Physics never
+     updates it (fv_update_phys.F90 has no q_con), and the next
+     fv_dynamics call re-diagnoses it at entry (:281-345), so the carry
+     is physics-facing only: the step ignores its input value (test).
+     The `fv3duo_ckpt_v1_usecond` checkpoint persists it as
+     `state_q_con` and refuses a file without it; the default bundle and
+     `fv3duo_ckpt_v1` carry no such leaf.  Tests:
+     `test_q_con_carry_is_the_field_fv3_hands_physics` (hydro = last
+     d_sw field bitwise and != qd; NH = qd bitwise),
+     `test_use_cond_thickness_is_fv_compute_p_z_literal` (the literal
+     reads a carry != qd), `test_kessler_bridge_and_checkpoint_contract`
+     (driver passes the carry through, round-trip, missing refused).
+     Temperature in the thickness (vote V7, 2026-12-15): the Fortran
+     hydrostatic arm hands physics `pt = T*(1-qd)` (its close-out divides
+     by `(1+r_vir q_v)` only; qd the moist_cp condensate of the remapped
+     tracers), so its `tvm = rrg*pt*(1+zvir*q_v)` over `peg` counts the
+     condensate twice, as its geopk does.  The port's V1 close-out hands
+     the bridge the completed T, so the bridge rebuilds Fortran's exact
+     input `pt = T*(1-qd)` (qd = `fv3_q_con` of the post-dynamics
+     tracers, the same qd the close-out divided by) for the thickness
+     only; the Kessler thermodynamics keep the V1 T.  So the physics
+     geometry is Fortran's, term for term; V1 stays the one departure.
    * nh_p_grad / split_p_grad: NOT a USE_COND site.  The only `(1-q_con)`
      there is under `#ifdef GAS_HYDRO_P` (dyn_core.F90:2204-2206,
      2219-2221, 2311-2313, 2329-2331) and assigns `dul`/`dvl` from an
@@ -181,9 +194,12 @@ failed publication exits 9 instead of leaving a stale deck to be scored).
 Integrity rules of the job: one job per oracle root (flock); the
 executable is reused (`SKIP_BUILD=1`) only if its BUILD_MANIFEST matches
 the hash of every build input (whole pinned tree, FMS lib + includes,
-netCDF includes + libs, compiler id, flags, defines); the legoESM side
-(IC writer, harness, port) runs from a `git archive` export of the
-recorded HEAD inside a fresh per-run directory
+netCDF includes + libs, compiler id, flags, defines); path inputs are
+made absolute before any `cd`; the job script itself, after a short
+prologue (env checks, export), RE-EXECS from a `git archive` export of
+the recorded HEAD, so the IC writer, harness, port AND the deck
+generation, thresholds and verdict logic are all the recorded commit's
+(a dirty checkout cannot change them), inside a fresh per-run directory
 `$OUT_DIR/use_cond_oracle_<job>_<time>_<pid>/`, which also receives the
 JSON/logs and, LAST, `SCORE_PROVENANCE` (repo sha, exe sha, rc, ceilings,
 deck manifest hashes, verdict); a failed provenance write exits 17
@@ -277,4 +293,5 @@ Decomposition (diagnostic monkeypatches, not shipped):
 | V3 | NH: single flag pairs USE_COND with MOIST_CAPPA | yes | -- | yes | yes |
 | V4 | d_sw5 division done in the d_sw2 port (bit-identical) | B | A | A | A |
 | V5 | keep q_con seam flux un-averaged (faithful) | A | A | A | A |
-| V6 | Kessler-bridge q_con on the hydro arm: tracer qd (A, consistent with the V1 close-out) vs carry the Fortran Atm%q_con through the bundle (B) | A (r4) / B (r6) | -- | A | A, documented OPEN for the switch-on decision (switch stays off) |
+| V7 | bridge thickness temperature: Fortran's input T*(1-qd) (B) vs the V1-completed T (A) | B (r7: "reproduce the Fortran geometry input, or approve a 2nd departure") | -- | B | B (faithful geometry; V1 thermodynamics unchanged) |
+| V6 | Kessler-bridge q_con on the hydro arm: tracer qd (A, consistent with the V1 close-out) vs carry the Fortran Atm%q_con through the bundle (B) | A (r4) / B (r6) | -- | A, then B | B (CLOSED 2026-12-15: faithful carry, use_cond-only; default bundle/checkpoint byte-identical) |
