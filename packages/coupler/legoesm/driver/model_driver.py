@@ -8277,7 +8277,7 @@ class ModelDriver:
             return st
         return st
 
-    def _add_cc_wind_increment(self, du_cc, dv_cc, dt):
+    def _add_cc_wind_increment(self, du_cc, dv_cc, dt, p_s_phys):
         """Add an operator-split CELL-CENTRE wind tendency to ``self.state``.
 
         On the D lane the increment is lifted to the corners with the SAME
@@ -8289,14 +8289,20 @@ class ModelDriver:
         projected back, which is where the eddy damping lived.
         """
         if self._persistent_cgrid_active():
-            # The dycore's own physics-increment lift (interpolators + polar
-            # filter), then the pole wall on v.
-            du_f, dv_f = self.model.lift_wind_increment(
-                du_cc, dv_cc, own_polar_masks=True)
-            v_f = self.model.wall_v(self.state.v_f.data + dt * dv_f)
-            self.state = self.state._replace(
-                u_f=self.state.u_f.replace(data=self.state.u_f.data + dt * du_f),
-                v_f=self.state.v_f.replace(data=v_f),
+            # The dycore's own physics-increment lift (mass-weighted, polar
+            # filter, pole wall) and the heating that closes energy against
+            # the carried face KE (#2862).  Layer masses from ``p_s_phys``,
+            # the surface pressure the physics saw (the moisture update has
+            # since moved ``self.state.p_s``).
+            st = self.state
+            du_f, dv_f, dT = self.model.lift_wind_increment(
+                dt * du_cc, dt * dv_cc, st.u_f.data, st.v_f.data,
+                p_s_phys, own_polar_masks=True)
+            v_f = self.model.wall_v(st.v_f.data + dv_f)
+            self.state = st._replace(
+                u_f=st.u_f.replace(data=st.u_f.data + du_f),
+                v_f=st.v_f.replace(data=v_f),
+                T=st.T.replace(data=(st.T.data + dT).astype(st.T.data.dtype)),
             )
             return
         if not self._persistent_dgrid_active():
@@ -22236,6 +22242,7 @@ class ModelDriver:
         # (incl. the opt-in #323 energy-consistent q_v floor), sat-adjust
         # rain-out and the smoother tail all move p_s; the warm-up keeps its
         # historical absence of the moisture fixer.
+        _p_s_phys = self.state.p_s.data      # the mass the physics saw
         new_T, _ = self._per_step_moisture_update(
             phys_out, new_T, DT, dsigma, sat_adjust=(MICROPHYSICS == "none"),
             hyperdiffusion_3d=hyperdiffusion_3d)
@@ -22249,7 +22256,8 @@ class ModelDriver:
         if hasattr(phys_out, 'du_dt') and phys_out.du_dt is not None:
             # Cell-centre tendency; on the persistent-D lane it is lifted to
             # the corners before it is added (#1028).
-            self._add_cc_wind_increment(phys_out.du_dt, phys_out.dv_dt, DT)
+            self._add_cc_wind_increment(
+                phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
         self._scale_winds(self._fric_decay)
 
         jax.block_until_ready(self._prognostic_wind_leaf())
@@ -22405,6 +22413,7 @@ class ModelDriver:
             # double-moment fields), floors (incl. the opt-in #323 energy-
             # consistent q_v floor), sat-adjust rain-out, moisture fixer and
             # smoother tail all move p_s; the dry mass is untouched.
+            _p_s_phys = self.state.p_s.data  # the mass the physics saw
             new_T, precip_ls = self._per_step_moisture_update(
                 phys_out, new_T, DT, dsigma,
                 sat_adjust=(MICROPHYSICS == "none"),
@@ -22420,7 +22429,8 @@ class ModelDriver:
             if hasattr(phys_out, 'du_dt') and phys_out.du_dt is not None:
                 # Cell-centre tendency; lifted to the corners first on the
                 # persistent-D lane (#1028).
-                self._add_cc_wind_increment(phys_out.du_dt, phys_out.dv_dt, DT)
+                self._add_cc_wind_increment(
+                    phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
 
             # Rayleigh friction
             self._scale_winds(self._fric_decay)
