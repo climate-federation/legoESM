@@ -257,3 +257,98 @@ compute node).
   libm_exp=True): ALL BITWISE"; "5 failed, 7872 passed, 2 skipped" -- the 5 failures are the
   same hardcoded-constant / inline-coefficient ratchets on other modules as jobs 11735346,
   11737490 and 11741075.
+
+## Review round 4 of 3bad640c36..26d2430087 (codex CLI + GLM), 2026-12-15
+
+Raw: `_codex_icon_review/codex_r4.log`, `glm_r4_*.txt`.  Measured by `port/review_probe.py`
+r4_* (jobs 11744448-11744453, 11744461 at 652c0991d2/69a5fc1411; 11744554 and 11744705
+after); control "instrumented-column-pass-vs-module base hard/default: BITWISE".  Votes
+author / GLM glm-5.4 / codex (codex exec, low effort, compute node); every vote below was
+unanimous.
+
+- A, USER DECISION 2026-12-15: the presence band 0.01 max(floor, zqmin) (1e-17 at zqmin)
+  gave max |dL/dq| up to 1.2e11 per kg/kg (qs) and 0 below the band, a training cliff.
+  Candidates measured (base fixture, all fields at default; presence-only gap base max /
+  base median / worst fixture; max |dL/dq| over qc..qg): rel 0.01: 1.4e-4 / 0 / 6.1e-4,
+  3.7e4..1.2e11; abs 1e-10: 0.113 / 1.3e-8 / 0.383, 6.2e6..8.0e7; abs 1e-9: 0.113 /
+  3.4e-7 / 0.383, 4.4e5..3.1e7; abs 1e-8: 0.286 / 8.1e-5 / 0.383, 3.5e6..8.8e7; abs
+  max(1e-9, rel) identical to abs 1e-9.  V28 (form a: absolute band in q's units; value b:
+  1e-9; name b: `presence_width_kg_kg`).  Width 0 unchanged ICON: "ALL BITWISE".
+- codex 1 CONFIRMED, fixed (V29 a; V30 threshold a 0.05): the hard MIN(1, .) on the smooth
+  rain-N0 multiplier put a derivative jump of 0.206 / 0.217 / 0.090 inside the band at
+  f = 0.995 / 0.999 / 0.9999.  Now 1 - MIN~(1 - f, 1 - MIN~(1, x)): f <= m <= 1, exactly 1
+  for x >= 1.05, jump 0.025.  Three tests: hard limit (width 0 == ICON), bounds, gradient
+  (jump < 0.05, check_grads); mutant M25.
+- codex 2 + 5 CONFIRMED, fixed (V32 a, V33 a): the shedding test started at t0 + 0.5 K and
+  differentiated qs + qg, in which the snow->graupel term cancels.  At old qc, base:
+  conversion-only revert left qs + qg unchanged (60.27 at dT 0.025) while qs moved
+  (1.812 -> 1.690); at dT 0.1 + 1e-6 current gives 0 in qs and qg, conversion revert qs
+  0.691, riming revert qg 8.12.  The test now runs at dT 0.1 + 1e-6 and 0.5, qs and qg
+  separately; M20 split into M27 (conversion gate) and M28 (riming gates).
+- codex 3 CONFIRMED, fixed (V31 a): float32 fields with one float64 field: "TypeError: scan
+  body function carry input and carry output must have equal types" (hard and default).
+  Now a ValueError naming the fields (job 11744554); test `test_mixed_float_dtypes_raise`;
+  mutant M26.
+- codex 4 + GLM CONFIRMED, fixed (V35 c, V36 a): the FD convergence error was normalised by
+  the max |AD| over all arrays (the snow flux, max |AD| 1.9e-2 vs 9.9, invisible) and had no
+  final bound.  After A, presence also has O(eps) truncation (qr 5.2 / 5.2e-3 at eps 1e-7 /
+  1e-10) and check_grads failed for it (job 11744639, "FAILED
+  test_gradients_at_the_default[presence_width_kg_kg]").  Now every field: per array, error
+  / own max |AD| over eps 1e-6..1e-10; pass if the minimum <= 1e-5 or it falls >= 5x per
+  decade over the last three eps and ends <= 1e-2; check_grads kept for temperature,
+  limiter, positive part.  Measured all 85 field x array rows (job 11744705).  Mutant M30
+  (snow-flux derivative zeroed, forward identical).
+- codex 6 CONFIRMED, fixed: the r3 C3/C4 after-fix references copied the production
+  expressions; now Fortran exclusive-branch weight products (C3, weights sum checked) and
+  gate products (C4): C3 default 5 band cells, rel <= 1.6e-16; C4 0; hard 0.
+- codex 7 + GLM CONFIRMED, fixed (V34 a): the mutant runner counted any exit 1 as a kill and
+  exited 0 when a mutant survived or was VOID.  Kill now = rc 1 + "N failed" + an `E
+  AssertionError`/`E assert` line; VOID, ERROR, NOT CAUGHT, missing anchor and worktree
+  failure count as bad and the job exits non-zero.  Controls C1 (exception, no assertion)
+  and C2 (no-op edit) must both be reported bad.
+- codex 8 REFUTED: the gap JSON was updated in f565562706.
+- GLM cloud-ice limiter gate REFUTED: every fixture, hard and default: zsimax < 0 cells 0,
+  zsimax == 0 with ice 0, fractional gate 0 -- the gate sits on the domain boundary.
+- GLM chained snow-N0 clamps REFUTED as compounding: never outside [n0s_min, n0s_max];
+  smooth above hard in 5-6 cells by <= 2.357e-3 relative, inside one limiter band (part of
+  the recorded limiter gap).
+- GLM rain/snow-N0 tests bounds-only: addressed by codex 1's three tests.
+- GLM nesting test 1.5 ambiguous CONFIRMED, fixed (9995f0f762): distinct dyadic weights,
+  value 9.25; mutants M19r (revert) and M29 (evaporation gated by NOT evm).
+- GLM float32 test without fp64 comparison CONFIRMED, fixed (V37 a): measured per array
+  max |f32 - f64| / max |f64|: default <= 1.42e-5, hard <= 3.42e-5 (job 11744554); bound
+  1e-4, hard and default; mutant M32 (float32-only 1e-3 drift).
+- GLM fall-speed presence-band spikes: the intrinsic ICON power law; bounded by A (max
+  |dL/dq| above).  GLM smooth clip shaves small water: already the recorded positive-part
+  KNOWN DIFFERENCE.  GLM $MOD absolute path REFUTED (relative, edit runs inside the worktree).
+- Gaps re-measured (job 11744553, 76d85fba03): hard "ALL BITWISE"; presence 3772 of 3844
+  entries changed (non-zero columns 943 -> 3844; base max 1.4e-4 -> 0.113, worst 6.1e-4 ->
+  0.383 dt180); all-default 1208 of 3896 (pooled median 2.8e-4 -> 3.3e-4, maxima
+  unchanged); limiter 7 entries of var_rain_n0 (C1 multiplier); every other set 0.
+- Gradient test follow-up (V38 a/a/a): with seed-1 directions the comparison field's
+  ddt_tend_t fell 10x per decade to 3.7e-5 at eps 1e-9, then hit the roundoff floor (1.8e-5
+  at 1e-10) and failed "last three eps" (job 11747569; M30 VOID, job 11747570).  Now: two
+  consecutive >= 5x drops anywhere on the ladder and min <= 1e-2, or min <= 1e-5.  The
+  scale takes max |FD| at the smallest eps as well (GLM: with AD zeroed, a truncation-
+  inflated FD(1e-6) scale could shrink the error), and AD/FD must be finite.
+- Mutants (job 11747645, sha 649cfc6304; each selection passed unedited first): M25-M32 and
+  M19r every one "test FAILED (non-vacuous)", "MUTANTS_DONE bad=0".
+  Controls (job 11747571): "C1_exception_not_assertion: ERROR, failed without an
+  assertion", "C2_noop_survives: NOT CAUGHT", "MUTANTS_DONE bad=2 (expected 2)".
+- Self-review of the round-4 diff (codex CLI + GLM, findings reported, not all fixed):
+  codex: rain-N0 form below f by rounding for non-dyadic f (CONFIRMED, 2.8e-17 at f 0.1;
+  docstring corrected); NaN could hide behind min()/max() (fixed: finiteness asserted);
+  shedding probe qc may sit below qc0 so M27 survives (REFUTED: M27 killed, qs 4.6e-3);
+  near-edge shedding case keeps warmer fixture cells (OPEN); runner counts an assertion in
+  one test as a kill while another errors (OPEN); old R1-R3 mutant M10 anchors the removed
+  relative band (OPEN, stale historical section); f32 test checks flux finiteness only via
+  the bound (fixed).  GLM: `presence_width_kg_kg` also bands densities q*rho [kg m-3]
+  (OPEN, name voted V28; question to user); dtype guard does not check t itself (OPEN);
+  runner: pytest.raises kills read as ERROR, no per-mutant timeout, no positive control,
+  controls job exits 1 by design, no flake rerun (OPEN).
+- Test stage, job 11747644 (sha 649cfc6304): "RESULT port-vs-oracle (13 graupel fixtures,
+  libm_exp=True): ALL BITWISE"; "5 failed, 7878 passed, 2 skipped" -- the same 5 ratchets
+  on other modules as before.  Commits 76d85fba03 .. 649cfc6304 are the pinned states the
+  jobs above ran on (kept, not squashed, so the cited SHAs resolve).
+- Inventory: graupel flags already ported / oracle_match / differentiable / tested; no
+  change.
