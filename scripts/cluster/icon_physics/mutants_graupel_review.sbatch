@@ -49,6 +49,23 @@ mutant() {  # mutant <name> <test file> <-k expr> <python edit script>
 sub() {  # python one-liner replacing exactly one occurrence of $2 by $3 in file $1
   printf 'import pathlib;p=pathlib.Path(%s);s=p.read_text();a=%s;assert s.count(a)==1,a;p.write_text(s.replace(a,%s))' "$1" "$2" "$3"
 }
+if [ -n "${CTRL:-}" ]; then  # runner controls (round 4, codex 7): both must be reported as failures, job exit 1
+mutant C1_exception_not_assertion $T2 cold_warm_deposition "$(sub "'$MOD'" "'def _cold_warm_dep(l4, t_le_t0, mw, evm, dep_cold, dep_melt, dep_evap):\n'" "'def _cold_warm_dep(l4, t_le_t0, mw, evm, dep_cold, dep_melt, dep_evap):\n    raise RuntimeError(\"ctrl\")\n'")"
+mutant C2_noop_survives $T2 cold_warm_deposition "$(sub "'$MOD'" "'# --- elementwise primitives'" "'# --- elementwise  primitives'")"
+echo "MUTANTS_DONE bad=$BAD (expected 2)"; [ $BAD -eq 0 ]; exit $?
+fi
+if [ -n "${R4:-}" ]; then  # round 4 (codex + GLM review of 3bad640c36..26d2430087): one mutant per fix / new test
+mutant M25_revert_n0_c1 $T2 rain_n0_multiplier_gradient "$(sub "'$MOD'" "'1.0 - sw.min(1.0 - factor, 1.0 - sw.min(1.0, x)))'" "'_fmin(1.0, sw.max(factor, sw.min(1.0, x))))'")"
+mutant M26_revert_dtype_guard $T2 mixed_float_dtypes "$(sub "'$MOD'" "'    if mixed:\n'" "'    if False:\n'")"
+mutant M27_revert_conversion_gate_only $T2 while_shedding "$(sub "'$MOD'" "'_and(warm3, _not(t_ge_t0), qc_ge_qc0)'" "'_and(warm3, _not(_and(warm3, t_ge_t0)), qc_ge_qc0)'")"
+mutant M28_revert_riming_gates_only $T2 while_shedding "$(sub "'$MOD'" "'    sshed = w(t_ge_t0, srim + srim2, zero)\n    srim, srim2 = w(t_ge_t0, zero, srim), w(t_ge_t0, zero, srim2)'" "'    shed = _and(warm3, t_ge_t0)\n    sshed = w(shed, srim + srim2, zero)\n    srim, srim2 = w(shed, zero, srim), w(shed, zero, srim2)'")"
+mutant M19r_revert_cold_warm_nesting $T2 cold_warm_deposition "$(sub "'$MOD'" "'    return _w(l4, _w(t_le_t0, dep_cold, _w(mw, _w(evm, dep_melt, zero), dep_evap)), zero)'" "'    warm = _and(l4, _not(t_le_t0))\n    return _w(_and(l4, t_le_t0), dep_cold, _w(_and(warm, mw), _w(evm, dep_melt, zero), _w(warm, dep_evap, zero)))'")"
+# a nesting the former single (1, 0.5, 1, 1) point could not see: evaporation also gated by NOT evm
+mutant M29_evap_gated_by_evm $T2 cold_warm_deposition "$(sub "'$MOD'" "'_w(mw, _w(evm, dep_melt, zero), dep_evap)'" "'_w(mw, _w(evm, dep_melt, zero), _w(evm, zero, dep_evap))'")"
+# forward-identical, a small diagnostic's derivative zeroed: only the per-array FD normalisation can see it
+mutant M30_prs_grad_zeroed $T2 "gradients_at_the_default and comparison" "$(sub "'$MOD'" "'    prs = 0.5 * (rhog * qsg * zvzs + zpks)'" "'    prs = jax.lax.stop_gradient(0.5 * (rhog * qsg * zvzs + zpks))'")"
+echo "MUTANTS_DONE bad=$BAD"; [ $BAD -eq 0 ]; exit $?
+fi
 if [ -n "${R3:-}" ]; then  # round 3 (codex review of 3bad640c36): one mutant per fix
 mutant M18_revert_dtype $T2 float32_state "$(sub "'$MOD'" "'    return jnp.result_type(*fl) if fl else None'" "'    return None'")"
 mutant M19_revert_cold_warm_nesting $T2 cold_warm_deposition "$(sub "'$MOD'" "'    return _w(l4, _w(t_le_t0, dep_cold, _w(mw, _w(evm, dep_melt, zero), dep_evap)), zero)'" "'    warm = _and(l4, _not(t_le_t0))\n    return _w(_and(l4, t_le_t0), dep_cold, _w(_and(warm, mw), _w(evm, dep_melt, zero), _w(warm, dep_evap, zero)))'")"

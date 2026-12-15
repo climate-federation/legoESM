@@ -78,16 +78,21 @@ stored per column in ``tests/.../icon_graupel_smooth_gaps.json`` (measured job
 11733356, commit 7b10b72d46; re-measured job 11742339, commit 1b13f6b379, after
 votes V21/V22: 14 entries changed, all column 228 of each fixture (plus dt180
 column 141 at rel 3e-5 of its value), temperature and all-default sets, e.g. base column 228
-6.5e-5 -> 3.7e-6; the maxima and the median below unchanged):
+6.5e-5 -> 3.7e-6; re-measured job 11744553, commit 76d85fba03, after the
+absolute presence band (V28) and the C1 rain-N0 multiplier (V29): presence set
+3772 of 3844 entries changed (non-zero columns 943 -> 3844), all-default 1208
+of 3896 (pooled median 2.8e-4 -> 3.3e-4, maxima unchanged), limiter 7 entries
+of var_rain_n0 (e.g. column 248 1.66e-5 -> 3.36e-5), every other set 0):
 
 * all fields at default (the production setting): every column differs; max
   0.58 (base), 0.58-0.64 over the fixtures (0.64 dt180), median of the pooled
-  column gaps 2.8e-4.  Temperature smoothing alone gives the same 0.5804 on
+  column gaps 3.3e-4.  Temperature smoothing alone gives the same 0.5804 on
   base, from the cold/warm switch at t0 (site bisection): inside 0.1 K above
   273.15 K ice and warm processes both act and one cell's qc tendency changes
   by 58 % of the array maximum;
 * one field at default, the others hard (base / worst fixture): presence
-  1.4e-4 / 6.1e-4, temperature 0.58 / 0.60, limiter 0.45 / 0.68, positive part
+  0.11 / 0.38 (dt180; base median 3.4e-7: cells whose species lie inside the
+  1e-9 kg/kg band count as partly absent), temperature 0.58 / 0.60, limiter 0.45 / 0.68, positive part
   1.3e-2 / 2.4e-2, comparison 3.8e-4 / 2.3e-2.  The limiter's 0.45: at a
   homogeneous-freezing tie (all rain freezes, zsrsum = zsrmax) the smooth MAX
   leaves 0.25 % of the rain liquid, which then flips the still-hard

@@ -248,8 +248,12 @@ def test_mixed_float_dtypes_raise(other):
     sub[other] = _sub(arrays, E2E_COLS)[other]
     coefs = ig.icon_graupel_coefficients(sg.config_of(init))
     for widths in (ig.ICON_GRAUPEL_HARD_LIMIT, DEFAULTS):
-        with pytest.raises(ValueError, match=f"t's dtype.*{other}"):
+        try:   # any other outcome (a run, the scan's TypeError) is an assertion failure
             _call(ig.IconGraupelFields(**{k: jnp.asarray(v) for k, v in sub.items()}), coefs, opts, init, widths)
+            err = None
+        except Exception as e:  # noqa: BLE001 -- the exception type is the assertion
+            err = e
+        assert isinstance(err, ValueError) and "t's dtype" in str(err) and other in str(err), repr(err)
 
 
 def test_cold_warm_deposition_follows_icon_nesting():
