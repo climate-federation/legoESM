@@ -67,6 +67,35 @@ def test_shifted_clearance_checks_all_heldout_and_forward_windows():
         controls.shifted_clearance(bad)
 
 
+def test_generator_refuses_changed_manifest_or_unstamped_policy_before_ingestion(tmp_path, monkeypatch):
+    import importlib
+    provenance = importlib.import_module('legoesm.io.git_provenance')
+    monkeypatch.setattr(provenance, 'git_provenance', lambda *a: SimpleNamespace(dirty=True, commit='test'))
+    manifest = tmp_path / 'dates.json'
+    manifest.write_text(json.dumps(dict(rows=[dict(start='1940-01-04T00', split='train', shift_k=0)])))
+    out = tmp_path / 'outputs'
+    argv = ['--date-manifest', str(manifest), '--out-dir', str(out), '--eta', 'fv3_l64_gfs',
+            '--resolution', '192', '--km', '64', '--k-split', '1', '--n-split', '8',
+            '--terrain-filter-iter', '4', '--shard', '0', '--n-shards', '1',
+            '--dt', '150', '--d-con', '1', '--d-con-nh-closure', 'energy',
+            '--hours', '3', '--delta-t-k', '0', '--plevs-hpa', '500']
+    # The planted dirty-provenance exit occurs after atomic settings publication,
+    # but before any ERA5 extraction/model construction/integration.
+    with pytest.raises(SystemExit, match='clean checkout'):
+        gen.main(argv)
+    settings = json.loads((out / 'settings.json').read_text())
+    assert settings['precision_policy'] == 'fp64' and settings['native_storage_dtype'] == 'float64'
+    assert settings['manifest_starts'] == ['1940-01-04T00']
+    manifest.write_text(manifest.read_text() + '\n')
+    with pytest.raises(SystemExit, match='other settings'):
+        gen.main(argv)
+    # A legacy directory without the resolved precision identity also refuses.
+    settings.pop('precision_policy')
+    (out / 'settings.json').write_text(json.dumps(settings, sort_keys=True))
+    with pytest.raises(SystemExit, match='other settings'):
+        gen.main(argv)
+
+
 def test_storage_counts_nonempty_file_bytes_and_refuses_links(tmp_path):
     (tmp_path / 'a').write_bytes(b'x' * 123)
     (tmp_path / 'sub').mkdir()
