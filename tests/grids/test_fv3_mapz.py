@@ -2754,15 +2754,22 @@ def test_w_limiter_false_bitwise_reference(limiter_heat_case, moist, last):
     native = jax.tree_util.tree_map(
         lambda x: np.array(x) if hasattr(x, 'dtype') else x, f)
     l2e_n(**native)
-    assert np.array_equal(got.w, native['w'])
+    assert np.isfinite(native['w']).all()
+    assert np.asarray(got.w).shape == native['w'].shape
+    assert np.asarray(got.w).dtype == native['w'].dtype
+    assert np.asarray(got.w).tobytes() == native['w'].tobytes()
     assert not np.array_equal(got.w, before.w)
     for key in ('pe', 'peln', 'pk', 'pkz', 'delp', 'pt', 'u', 'v',
                 'ps', 'q', 'omga', 'delz'):
         aa = jax.tree_util.tree_leaves(getattr(before, key))
         bb = jax.tree_util.tree_leaves(getattr(got, key))
         for a, b in zip(aa, bb, strict=True):
-            assert np.array_equal(a, b), key
+            a, b = np.asarray(a), np.asarray(b)
+            assert np.isfinite(a).all() and np.isfinite(b).all(), key
+            assert a.shape == b.shape and a.dtype == b.dtype, key
+            assert a.tobytes() == b.tobytes(), key
     heated = l2e_j(**f)
+    assert np.isfinite(heated.pt).all()
     assert not np.array_equal(heated.pt, got.pt)
     for key in ('w_limiter_energy', 'w_limiter_energy_residual',
                 'w_limiter_escape_momentum', 'w_limiter_escape_energy'):
