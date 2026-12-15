@@ -335,3 +335,22 @@ def test_planted_reviewed_energy_upgrade_refreezes_only_energy():
     b2 = json.loads(json.dumps(base))
     b2["probes"]["p"]["energy_diagnostic"] = "exact"
     assert check_ratchet(b2, head, "x", None, None, rev) != []
+
+
+def test_planted_upgrade_without_reviewed_components_keeps_them():
+    """An upgrade entry with no reviewed component limits re-freezes only
+    the scalar limit and energy0: the base's component limits still ratchet
+    (removing or raising them fails)."""
+    base, head, rev = _upgrade_pair()
+    base["probes"]["p"]["energy_component_rel_max"] = [1e-13, 1e-13]
+    base["probes"]["p"]["deck"]["energy0"] = [2.0, 3.0]
+    rev["p"]["energy_component_rel_max"] = None
+    for comps, ok in (([1e-13, 1e-13, 1e-13], False), (None, False),
+                      ([1e-13, 1e-13], True), ([1e-13, 1e-12], False)):
+        h = json.loads(json.dumps(head))
+        if comps is None:
+            h["probes"]["p"].pop("energy_component_rel_max")
+        else:
+            h["probes"]["p"]["energy_component_rel_max"] = comps
+        assert (check_ratchet(base, h, "x", None, None, rev) == []) is ok, \
+            comps

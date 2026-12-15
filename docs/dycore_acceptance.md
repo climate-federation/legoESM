@@ -816,19 +816,23 @@ diagnostics; see "Known debt"):
   approximate form so its frozen deck is unchanged.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
-- Ocean total energy (exact since 2026-12-15): E drift 1.98e-8 (lat-lon),
-  2.04e-8 (MPAS), 4.53e-8 (spectral), 2.14e-8 (cube) of |E0| ~8e23 J
-  (3.5e23 spectral); limits 2.5e-8 / 2.6e-8 / 5.7e-8 / 2.7e-8.  About
-  1.6e16 J over 12000 s on every grid (~4 mW/m^2): the K_v = 1e-4
-  background vertical diffusion raising the potential energy of the
-  stratification -- a parameterized source, not a scheme error.  With
-  K_v, A_h and barotropic diffusion off the residual is 6.7e-10 (MPAS),
-  9.0e-10 (spectral, hyperdiffusion off too), 3.4e-10 (cube), the same at
-  dt 600/300/150 s: spatial, a monotone interior-PE gain from the tracer
-  advection's spurious diapycnal mixing (about the size of the bump's
-  available energy; KE + surface PE exchange as expected).  Open: an
-  adiabatic companion probe and a per-core discrete KE (the diagnostic
-  uses the shared cell-centred velocity).
+- Ocean total energy (exact since 2026-12-15): E drift 1.97e-8 (lat-lon),
+  2.03e-8 (MPAS), 4.52e-8 (spectral), 2.17e-8 (cube) of |E0| ~8e23 J
+  (3.5e23 spectral); limits 2.5e-8 / 2.6e-8 / 5.7e-8 / 2.8e-8.  KE is
+  each core's native norm (C-grid C2 mean of squared face velocities,
+  MPAS TRiSK, collocated 0.5|u|^2), the dynamic enthalpy is integrated
+  exactly over each moving layer.  About 1.6e16 J over 12000 s on every
+  grid (~4 mW/m^2): the K_v = 1e-4 background vertical diffusion raising
+  the potential energy of the stratification -- a parameterized source,
+  not a scheme error.  With K_v, A_h and barotropic diffusion off the
+  residual is 6.9e-10 (MPAS), 8.9e-10 (spectral, hyperdiffusion off too),
+  2.8e-10 (cube; lat-lon K_v off alone 8.7e-11), the same at dt
+  600/300/150 s: a monotone interior-PE gain (KE + surface PE exchange
+  as expected).  It is the upwind tracer advection's numerical
+  diapycnal mixing: MPAS with `tracer_advection="tvd"` drops it to
+  9.4e-12 (the probe deck runs the default `"upwind"`); the cube and
+  spectral cores use the interface-upwind `vertical_advection_ocean`
+  (consistent, not switch-tested).  Open: an adiabatic companion probe.
 - With the flow moving, the cube ocean (`OceanModel`, C12L8) loses 2.7e-8
   of its volume in 20 steps. This is PLAUSIBLE either scheme drift or an area
   mismatch between the probe's diagnostic and the model's operators; it is

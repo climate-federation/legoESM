@@ -96,7 +96,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
         "C12L8 cfg=fbc066568f",
-        (2.7e-08, 3.2e-08, 3.2e-08)),
+        (2.8e-08, 3.2e-08, 3.2e-08)),
     "ocean_latlon": (1e-13, 2.5e-08,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
         "36x72L8 cfg=8289804014",
@@ -314,9 +314,9 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
 #: limits measured x1.25, rounded up to 2 significant digits (2 identical
 #: fp64 CPU runs; ocean heat/salt at their previous limit).  Measured:
 #: nh_cubed_sphere (H, te) 2.6385910995e-08 / 1.4132487263e-08 (NH form;
-#: hydrostatic-form proxy 2.46e-08 / 1.28e-08); ocean E 1.9774351767e-08
-#: (lat-lon), 2.0372968897e-08 (MPAS), 4.5322287903e-08 (spectral),
-#: 2.1359725233e-08 (cube).  nh_spectral / nh_mpas upgraded with UNCHANGED
+#: hydrostatic-form proxy 2.46e-08 / 1.28e-08); ocean E 1.9707587954e-08
+#: (lat-lon), 2.0311164527e-08 (MPAS), 4.5156541093e-08 (spectral),
+#: 2.1673802762e-08 (cube).  nh_spectral / nh_mpas upgraded with UNCHANGED
 #: energy0 and limits (pi' = 0 at the TC1 IC), so they need no entry.
 FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
     "nh_cubed_sphere": {
@@ -324,25 +324,25 @@ FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
         "energy_rel_max": 3.3e-08,
         "energy_component_rel_max": [3.3e-08, 1.8e-08]},
     "ocean_latlon": {
-        "energy0": [-8.213700614011655e+23, 1.761059515822075e+19,
+        "energy0": [-8.260798170703629e+23, 1.761059515822075e+19,
                     9.670333113640403e+19],
         "energy_rel_max": 2.5e-08,
         "energy_component_rel_max": [2.5e-08, 1e-13, 1e-13]},
     "ocean_mpas": {
-        "energy0": [-8.155311789052033e+23, 1.748540459076583e+19,
+        "energy0": [-8.202074537796967e+23, 1.748540459076583e+19,
                     9.601588886277964e+19],
         "energy_rel_max": 2.6e-08,
         "energy_component_rel_max": [2.6e-08, 1e-13, 1e-13]},
     "ocean_spectral": {
-        "energy0": [-3.528507727114913e+23, 1.3005286944750633e+19,
+        "energy0": [-3.5473251188548476e+23, 1.3005286944750633e+19,
                     7.141464778830568e+19],
         "energy_rel_max": 5.7e-08,
         "energy_component_rel_max": [5.7e-08, 5.5e-13, 5.5e-13]},
     "ocean_cubed_sphere": {
-        "energy0": [-8.24994380130212e+23, 1.7688303867525155e+19,
+        "energy0": [-8.297249181087003e+23, 1.7688303867525155e+19,
                     9.71300420273129e+19],
         "energy_rel_max": 3.2e-08,
-        "energy_component_rel_max": [2.7e-08, 3.2e-08, 3.2e-08]},
+        "energy_component_rel_max": [2.8e-08, 3.2e-08, 3.2e-08]},
 }
 
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {

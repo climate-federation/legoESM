@@ -427,6 +427,8 @@ def _energy_upgrade_failures(base: dict, head: dict, what: str,
             continue
         nb = dict(b)
         for k in _UPGRADE_KEYS:
+            if k == "energy_component_rel_max" and rc is None:
+                continue        # unreviewed components keep ratcheting
             if k in h:
                 nb[k] = h[k]
             else:

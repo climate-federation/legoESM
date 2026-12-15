@@ -149,6 +149,33 @@ class BoussinesqTotalEnergy:
     total: float       # KE + PE_surface + PE_interior [J]
 
 
+def _native_cell_ke(state, grid_type: str, grid) -> np.ndarray:
+    """Kinetic energy per unit mass at cells in each core's NATIVE norm
+    (positive definite on its staggering, so no grid-scale velocity mode
+    is invisible): lat-lon C-grid the C2 mean of the four squared face
+    velocities (``nemo_c2_kinetic_energy``, NEMO ``nkeg_C2``), MPAS the
+    TRiSK edge norm (``kinetic_energy_cell_3d``: sum dc dv u^2 / 4 / area),
+    collocated cores (cube, spectral) ``0.5 |u|^2``."""
+    if grid_type in ("latlon", "latlon_regional", "latlon_channel"):
+        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+            nemo_c2_kinetic_energy,
+        )
+        u = jnp.asarray(state.u.data, jnp.float64) \
+            * jnp.asarray(state.u_mask.data, jnp.float64)[..., None]
+        v = jnp.asarray(state.v.data, jnp.float64) \
+            * jnp.asarray(state.v_mask.data, jnp.float64)[..., None]
+        return np.asarray(nemo_c2_kinetic_energy(u, v), dtype=np.float64)
+    if grid_type in ("mpas", "mpas_regional", "mpas_channel"):
+        from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+        mask = np.asarray(state.land_mask.data, dtype=np.float64)
+        coe = np.asarray(grid.cellsOnEdge, dtype=np.int64)
+        wet = ((mask[coe[0]] > 0.5) & (mask[coe[1]] > 0.5)).astype(np.float64)
+        u = jnp.asarray(state.u.data, jnp.float64) * jnp.asarray(wet)[:, None]
+        return np.asarray(kinetic_energy_cell_3d(u, grid), dtype=np.float64)
+    u, v = _cell_velocity(state, grid_type, grid)
+    return 0.5 * (u ** 2 + v ** 2)
+
+
 def compute_boussinesq_total_energy(state, z_coord, *, grid_type: str, grid,
                                     eos_fn, rho_0: float, g_val: float,
                                     u_cell=None, v_cell=None,
@@ -166,20 +193,23 @@ def compute_boussinesq_total_energy(state, z_coord, *, grid_type: str, grid,
 
     the energy the adiabatic, inviscid Boussinesq equations conserve with
     a nonlinear, pressure-dependent EOS (``h^\ddagger`` is the Boussinesq
-    dynamic enthalpy; for a pressure-independent EOS ``\rho_0 h^\ddagger =
-    g (\rho - \rho_0) z``, the familiar potential energy).  The ``\rho_0 g
-    z`` part of the potential energy integrates to the surface term
-    ``\tfrac12 \rho_0 g \eta^2`` plus the state-independent
-    ``-\tfrac12 \rho_0 g H^2``, which is dropped.
+    dynamic enthalpy of a parcel of fixed (T, S); for a pressure-independent
+    EOS ``\rho_0 h^\ddagger = g (\rho - \rho_0) z``, the familiar
+    potential energy).  The ``\rho_0 g z`` part of the potential energy
+    integrates to the surface term ``\tfrac12 \rho_0 g \eta^2`` plus the
+    state-independent ``-\tfrac12 \rho_0 g H^2``, which is dropped.
 
     ``eos_fn`` / ``rho_0`` / ``g_val`` must be the CALLER's model's own
     (``make_eos_fn(config.eos, ...)``, ``config.rho_0``, ``config.g``).
-    ``z`` is each cell centre's height in its moving column (``eta`` minus
-    the thicknesses above minus half its own); the ``z'`` integral is
-    ``n_quad``-point Gauss-Legendre over ``[z, 0]``.  KE uses the
-    cell-centred velocity of :func:`compute_energy_budget`
-    (``_cell_velocity``) unless the caller passes ``u_cell, v_cell`` (a
-    spectral core's grid-space winds).  Diagnostic only; plain floats.
+    Each layer is a finite volume of uniform (T, S) between its moving
+    interfaces (``eta`` minus the thicknesses above): its potential energy
+    ``\int_{z_b}^{z_t} \rho_0 h^\ddagger dz`` is integrated EXACTLY up to
+    quadrature (``n_quad``-point Gauss-Legendre in ``z`` over the layer and
+    in ``z'`` over ``[z, 0]``; no midpoint rule, so stretching layers
+    carry no O(h^3) term).  KE is the core's native norm
+    (:func:`_native_cell_ke`) unless the caller passes collocated
+    ``u_cell, v_cell`` (a spectral core's grid-space winds).  The EOS is
+    evaluated under the fp64 precision policy.  Diagnostic only; floats.
     """
     from legoesm.ocean.vertical import compute_layer_thickness
     mask = np.asarray(state.land_mask.data, dtype=np.float64)
@@ -189,39 +219,43 @@ def compute_boussinesq_total_energy(state, z_coord, *, grid_type: str, grid,
         jnp.asarray(state.eta.data), jnp.asarray(state.H_bathy.data),
         z_coord, min_water_column_m=min_water_column_m), dtype=np.float64)
     if u_cell is None:
-        u_cell, v_cell = _cell_velocity(state, grid_type, grid)
-    u_cell = np.asarray(u_cell, dtype=np.float64)
-    v_cell = np.asarray(v_cell, dtype=np.float64)
+        ke_cell = _native_cell_ke(state, grid_type, grid)
+    else:
+        ke_cell = 0.5 * (np.asarray(u_cell, dtype=np.float64) ** 2
+                         + np.asarray(v_cell, dtype=np.float64) ** 2)
     vol = (area * mask)[..., None] * h_k
-    ke = float(0.5 * rho_0 * ((u_cell ** 2 + v_cell ** 2) * vol).sum())
+    ke = float(rho_0 * (ke_cell * vol).sum())
     pe_s = float(0.5 * rho_0 * g_val * ((eta ** 2) * area * mask).sum())
 
-    # cell-centre heights of the moving column (k = 0 at the surface)
+    # layer interfaces of the moving column (k = 0 at the surface)
     z_top = eta[..., None] - np.concatenate(
         [np.zeros_like(h_k[..., :1]), np.cumsum(h_k, axis=-1)[..., :-1]],
         axis=-1)
-    z_c = z_top - 0.5 * h_k
     T = jnp.asarray(state.T.data, dtype=jnp.float64)
     S = jnp.asarray(state.S.data, dtype=jnp.float64)
     xg, wg = np.polynomial.legendre.leggauss(int(n_quad))
-    integral = np.zeros_like(z_c)
-    # the EOS polynomials run in the precision POLICY's compute dtype
-    # (fp32 under the default policy: rho - rho_0 to ~1e-5); the energy
-    # integral needs fp64, so evaluate under the fp64 policy (restored)
+    # layer mean of rho_0 h_dagger: outer nodes z_j in [z_top - h, z_top],
+    # inner nodes in [z_j, 0] (z_j < 0 below the surface; a layer reaching
+    # above z = 0 integrates the same signed form)
+    layer_mean = np.zeros_like(z_top)
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     old_policy = get_policy()
     set_policy(PrecisionPolicy.fp64())
     try:
-        for x, w in zip(xg, wg):
-            zq = 0.5 * z_c * (1.0 - x)          # node in [z_c, 0]
-            rho = np.asarray(eos_fn(T, S, jnp.asarray(-rho_0 * g_val * zq)),
-                             dtype=np.float64)
-            integral += 0.5 * w * (rho - rho_0)
+        for xo, wo in zip(xg, wg):
+            zj = z_top - 0.5 * h_k * (1.0 - xo)
+            inner = np.zeros_like(z_top)
+            for x, w in zip(xg, wg):
+                zq = 0.5 * zj * (1.0 - x)          # node in [z_j, 0]
+                rho = np.asarray(
+                    eos_fn(T, S, jnp.asarray(-rho_0 * g_val * zq)),
+                    dtype=np.float64)
+                inner += 0.5 * w * (rho - rho_0)
+            # inner = (1/(-z_j)) int_{z_j}^0 (rho - rho_0) dz'
+            layer_mean += 0.5 * wo * (-g_val * inner * (-zj))
     finally:
         set_policy(old_policy)
-    # integral = (1/|z_c|) * int_{z_c}^0 (rho - rho_0) dz'
-    rho0_hdag = -g_val * integral * (-z_c)
-    pe_i = float((rho0_hdag * vol).sum())
+    pe_i = float((layer_mean * vol).sum())
     return BoussinesqTotalEnergy(KE=ke, PE_surface=pe_s, PE_interior=pe_i,
                                  total=ke + pe_s + pe_i)
 

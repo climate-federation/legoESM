@@ -1534,9 +1534,9 @@ def _ocean_total_energy_fn(config, z, *, grid_type, grid, cell_velocity=None):
     the core's OWN equation of state (``make_eos_fn(config.eos,
     config.eos_linear)``, the construction every probed core uses),
     ``config.rho_0`` and ``config.g``, on the probe's layer thicknesses
-    (``min_water_column_m=1``).  ``cell_velocity(state) -> (u, v)``
-    overrides the shared cell-centred velocity (spectral grid-space
-    winds)."""
+    (``min_water_column_m=1``), KE in the core's native norm (C-grid C2,
+    MPAS TRiSK, collocated cube).  ``cell_velocity(state) -> (u, v)``
+    supplies collocated winds instead (spectral grid-space winds)."""
     from legoesm.ocean.budgets import compute_boussinesq_total_energy
     from legoesm.ocean.eos import make_eos_fn
     if config.eos not in ("wright", "linear"):

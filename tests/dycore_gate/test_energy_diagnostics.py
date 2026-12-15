@@ -180,12 +180,15 @@ def test_boussinesq_energy_linear_eos_is_the_potential_energy():
 
 
 def test_boussinesq_energy_wright_dynamic_enthalpy_converges():
-    """Pressure-dependent EOS: rho_0 h_dagger = -g int_z^0 (rho(T, S,
-    -rho_0 g z') - rho_0) dz' -- the Gauss-Legendre value agrees with a
-    fine composite-trapezoid quadrature of the same integral."""
+    """Pressure-dependent EOS: each layer's int_{z_b}^{z_t} rho_0 h_dagger dz
+    with rho_0 h_dagger(z) = -g int_z^0 (rho(T, S, -rho_0 g z') - rho_0)
+    dz' -- the nested Gauss-Legendre value agrees with a fine composite
+    Simpson rule of the same double integral (no midpoint rule in z)."""
+    from scipy.integrate import simpson
+    import scripts.matrix.conservation_probes as cp
     from legoesm.ocean.budgets import compute_boussinesq_total_energy
     from legoesm.ocean.eos import make_eos_fn
-    st, z, grid = _ocean_fixture(4)
+    st, z, grid = _ocean_fixture(4, shape=(2, 2), nlev=4)
     eos = make_eos_fn("wright")
     rho0, g = 1025.0, 9.81
     e = compute_boussinesq_total_energy(st, z, grid_type="cubed_sphere",
@@ -196,18 +199,37 @@ def test_boussinesq_energy_wright_dynamic_enthalpy_converges():
     eta = np.asarray(st.eta.data)
     ztop = eta[..., None] - np.concatenate(
         [np.zeros_like(h[..., :1]), np.cumsum(h, -1)[..., :-1]], -1)
-    zc = ztop - 0.5 * h
-    s = np.linspace(0.0, 1.0, 4001)
-    zq = zc[..., None] * s                       # z_c .. 0
-    T = np.broadcast_to(np.asarray(st.T.data)[..., None], zq.shape)
-    S = np.broadcast_to(np.asarray(st.S.data)[..., None], zq.shape)
-    import scripts.matrix.conservation_probes as cp
+    so = np.linspace(0.0, 1.0, 201)
+    si = np.linspace(0.0, 1.0, 1201)
+    zo = ztop[..., None] - h[..., None] * so            # layer nodes
+    zq = zo[..., None] * si                              # z_j .. 0
+    T = np.broadcast_to(np.asarray(st.T.data)[..., None, None], zq.shape)
+    S = np.broadcast_to(np.asarray(st.S.data)[..., None, None], zq.shape)
     with cp._fp64_policy():
         rho = np.asarray(eos(jnp.asarray(T), jnp.asarray(S),
                              jnp.asarray(-rho0 * g * zq)))
-    integral = np.trapezoid(rho - rho0, s, axis=-1) * (-zc)
-    pe_i = np.sum(-g * integral * a[..., None] * h)
-    assert e.PE_interior == pytest.approx(pe_i, rel=1e-9)
+    hdag = -g * simpson(rho - rho0, x=si, axis=-1) * (-zo)
+    layer_mean = simpson(hdag, x=so, axis=-1)
+    pe_i = np.sum(layer_mean * a[..., None] * h)
+    assert e.PE_interior == pytest.approx(pe_i, rel=1e-10)
+
+
+def test_native_ke_sees_opposing_face_velocities():
+    """The C-grid and TRiSK KE norms are positive definite: opposite face
+    velocities that cancel in a cell-centre average still carry energy."""
+    from legoesm.ocean.budgets import _native_cell_ke
+    nlat, nlon, nlev = 3, 4, 2
+    u = np.zeros((nlat, nlon + 1, nlev))
+    u[:, 1::2] = 1.0
+    u[:, 0::2] = -1.0            # u_w = -u_e in every cell
+    st = SimpleNamespace(u=_f(u), v=_f(np.zeros((nlat + 1, nlon, nlev))),
+                         u_mask=_f(np.ones((nlat, nlon + 1))),
+                         v_mask=_f(np.ones((nlat + 1, nlon))))
+    ke = _native_cell_ke(st, "latlon", None)
+    np.testing.assert_allclose(ke, 0.5)       # 0.25 * (1 + 1)
+    from legoesm.ocean.budgets import _cell_velocity
+    uc, vc = _cell_velocity(st, "latlon", None)
+    assert np.allclose(uc, 0.0) and np.allclose(vc, 0.0)   # the blind spot
 
 
 def test_probes_use_the_shared_energy_functions(monkeypatch):

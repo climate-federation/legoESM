@@ -218,7 +218,7 @@
     "dt": 600.0,
     "mass0": 2.7751264457034665e+18,
     "energy0": [
-     -8.24994380130212e+23,
+     -8.297249181087003e+23,
      1.7688303867525155e+19,
      9.71300420273129e+19
     ]
@@ -229,14 +229,14 @@
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
     "variant": "C12L8 cfg=fbc066568f",
     "energy_component_rel_max": [
-     2.135972523277268e-08,
+     2.1673802762364036e-08,
      2.5159221151613175e-08,
      2.5213374258474525e-08
     ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 3.2e-08.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 3.4e-10 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy of the core's Wright EOS, exact per layer; KE in the core's native norm) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 3.2e-08.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 2.8e-10 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
    "energy_component_rel_max": [
-    2.7e-08,
+    2.8e-08,
     3.2e-08,
     3.2e-08
    ]
@@ -251,23 +251,23 @@
     "dt": 600.0,
     "mass0": 2.762934689169492e+18,
     "energy0": [
-     -8.213700614011655e+23,
+     -8.260798170703629e+23,
      1.761059515822075e+19,
      9.670333113640403e+19
     ]
    },
    "measured": {
     "mass_rel_max": 3.335583731358568e-15,
-    "energy_rel_max": 1.9774351766698713e-08,
+    "energy_rel_max": 1.9707587954249654e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
     "variant": "36x72L8 cfg=8289804014",
     "energy_component_rel_max": [
-     1.9774351766698713e-08,
+     1.9707587954249654e-08,
      1.2676005438452983e-14,
      2.202530124836817e-15
     ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 1e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is not separable (config override unsupported); K_v off alone 9.2e-11 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy of the core's Wright EOS, exact per layer; KE in the core's native norm) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 1e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is not separated (the probe's config only takes K_v; K_v off alone 8.7e-11) (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
    "energy_component_rel_max": [
     2.5e-08,
     1e-13,
@@ -284,23 +284,23 @@
     "dt": 600.0,
     "mass0": 2.743293481222204e+18,
     "energy0": [
-     -8.155311789052033e+23,
+     -8.202074537796967e+23,
      1.748540459076583e+19,
      9.601588886277964e+19
     ]
    },
    "measured": {
     "mass_rel_max": 3.732739522800831e-16,
-    "energy_rel_max": 2.0372968897428588e-08,
+    "energy_rel_max": 2.0311164526826308e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
     "variant": "ico3L8 cfg=83cbb92cb3",
     "energy_component_rel_max": [
-     2.0372968897428588e-08,
+     2.0311164526826308e-08,
      4.685050298650941e-16,
      5.119152734215188e-16
     ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 1e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 6.7e-10 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy of the core's Wright EOS, exact per layer; KE in the core's native norm) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 1e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 6.9e-10 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
    "energy_component_rel_max": [
     2.6e-08,
     1e-13,
@@ -359,23 +359,23 @@
     "dt": 600.0,
     "mass0": 2.0404056830232146e+18,
     "energy0": [
-     -3.528507727114913e+23,
+     -3.5473251188548476e+23,
      1.3005286944750633e+19,
      7.141464778830568e+19
     ]
    },
    "measured": {
     "mass_rel_max": 3.0111658927045326e-15,
-    "energy_rel_max": 4.532228790287743e-08,
+    "energy_rel_max": 4.515654109290302e-08,
     "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
     "variant": "T21L8 aquaplanet cfg=019a58a251",
     "energy_component_rel_max": [
-     4.532228790287743e-08,
+     4.515654109290302e-08,
      1.0708260462965917e-14,
      4.3406400451471645e-13
     ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 5.5e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 9.0e-10 (hyperdiffusion also off) (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy of the core's Wright EOS, exact per layer; KE in the core's native norm) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 5.5e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 8.9e-10 (hyperdiffusion also off) (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
    "energy_component_rel_max": [
     5.7e-08,
     5.5e-13,
