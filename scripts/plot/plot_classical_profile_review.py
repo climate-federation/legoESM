@@ -172,6 +172,23 @@ def main(argv=None):
         fig.tight_layout()
         fig.savefig(a.out / "parameter_census.png", dpi=150)
         plt.close(fig)
+        if setup.get("status") == "shape_validated":
+            keys = ["build_s", "table_warmup_s", "sample_list_s", "first_sample_read_s",
+                    "cached_sample_read_s", "placement_s", "shape_trace_s"]
+            labels = ["build", "table warmup", "list + raw/cache gate", "first lazy sample read",
+                      "repeat lazy sample read", "placement", "abstract loss/gradient trace"]
+            vals = [setup[k] for k in keys]
+            fig, ax = plt.subplots(figsize=(9, 4.5))
+            ax.barh(labels[::-1], vals[::-1], color=OKABE_ITO[:7][::-1])
+            ax.set_xscale("log")
+            ax.set_xlim(min(vals) / 2, max(vals) * 3)
+            ax.set_xlabel("CPU preflight wall seconds (log scale)")
+            for i, v in enumerate(vals[::-1]):
+                ax.text(v * 1.05, i, f"{v:.3f}", va="center", fontsize=9)
+            ax.set_title("UNREVIEWED CPU preflight — no model-step or GPU compile timing", fontsize=10)
+            fig.tight_layout()
+            fig.savefig(a.out / "cpu_preflight.png", dpi=150)
+            plt.close(fig)
     print("PLOTS_COMPLETE", a.out)
 
 

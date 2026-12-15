@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import os
+from numbers import Integral
 from pathlib import Path
 import time
 
@@ -167,10 +168,14 @@ def main(argv=None):
         compiled = lowered.compile()
         report["compile_s"] = time.perf_counter() - t0
         memory = compiled.compiled.memory_analysis()
-        report["executable_memory_bytes"] = None if memory is None else {
-            key: getattr(memory, key) for key in (
-                "temp_size_in_bytes", "argument_size_in_bytes",
-                "output_size_in_bytes", "alias_size_in_bytes")}
+        # JAX documents this result as backend/version dependent. Unknown
+        # entries remain null, never zero or an invented capacity estimate.
+        memory_fields = {}
+        for key in ("temp_size_in_bytes", "argument_size_in_bytes",
+                    "output_size_in_bytes", "alias_size_in_bytes"):
+            value = memory.get(key) if isinstance(memory, dict) else getattr(memory, key, None)
+            memory_fields[key] = int(value) if isinstance(value, Integral) else None
+        report["executable_memory_bytes"] = None if memory is None else memory_fields
         report["status"] = "compiled_only"
         compiled_out = a.out.with_name(
             f"{a.out.stem}_compiled_rank{jax.process_index()}.json")
