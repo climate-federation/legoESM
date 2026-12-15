@@ -310,3 +310,111 @@ def _backend_paths(cc, monkeypatch, q_cloud, **rad):
     return seen
 
 
+
+
+def _default_reference_outputs():
+    """Inputs also executable on pre-extraction main, without any new fields.
+
+    Capture full column flux/heating arrays (including clear-sky diagnostics),
+    plain and McICA solves, and cloud radii on tracer/aerosol number paths.
+    Thin ice exercises the existing aerosol branch below SAM's ice threshold.
+    """
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+    from tests.unit import _cam6_rad_columns as cc
+
+    out = {}
+    cfg = rrtmgp_config_from_experiment(ExperimentConfig(), include_clouds=True)
+    rrtmgp_mod._legoesm_optics_cache.clear()
+    solver = rrtmgp_mod.RRTMGP.from_legoesm_config(cfg)
+    inp = _column_inputs()
+    for mcica in (False, True):
+        extra = (dict(mcica_cloud_fraction=jnp.full_like(inp["T"], 0.5),
+                      mcica_mask_width=0.1) if mcica else {})
+        result = solver.solve_columns(**inp, clear_sky=True, **extra)
+        for k, v in result._asdict().items():
+            if v is not None:
+                out[f"solve_{mcica}_{k}"] = np.asarray(v)
+    c = cc.columns(6)
+    for aerosol in (False, True):
+        for thin in (False, True):
+            props = compute_cloud_properties(
+                c["T"], c["p_full"], c["q_v"], c["p_half"][:, 1:] - c["p_half"][:, :-1],
+                cc.cloud_config(), q_cloud=c["q_c"],
+                q_ice=jnp.full_like(c["q_i"], 1e-16) if thin else c["q_i"],
+                n_ice=jnp.full_like(c["n_i"], 5e-7) if thin else c["n_i"],
+                n_cloud=c["n_c_tracer"], n_cloud_in_cloud=aerosol,
+                cloud_fraction_override=c["alst"], lat=c["lat"],
+                conv_mass_flux_up=c["conv_mass_flux_up"], conv_icwmr=c["conv_icwmr"],
+                p_half=c["p_half"], clubb_config=cc.CLUBB,
+                mg2_ice_dcs_m=500e-6, mg2_ice_slope_log_width=0.01)
+            for k in ("r_eff_liq", "r_eff_ice", "lwp", "iwp", "ast"):
+                out[f"cloud_{aerosol}_{thin}_{k}"] = np.asarray(getattr(props, k))
+    return out
+
+
+def test_defaults_are_bitwise_pre_extraction_main():
+    """Frozen by running _default_reference_outputs against main 42d7eb86c7
+    on SLURM CPU, fp64. Compare dtype, shape AND bytes, including signed zeros.
+    The fixture is independent of the extracted implementation.
+    """
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures" / "cam6_optics_off_main_42d7eb86c7.npz"
+    out = _default_reference_outputs()
+    with np.load(fixture) as ref:
+        assert str(ref["source_commit"]) == "42d7eb86c7"
+        assert set(ref.files) == set(out) | {"source_commit"}
+        for k, actual in out.items():
+            expected = ref[k]
+            assert actual.dtype == expected.dtype, k
+            assert actual.shape == expected.shape, k
+            assert actual.tobytes() == expected.tobytes(), k
+
+
+def test_main_byte_reference_rejects_enabled_optics(monkeypatch):
+    """Positive activation control: changing optics must break the OFF reference."""
+    from pathlib import Path
+
+    inp = _column_inputs()
+    solver = _solver(monkeypatch, **_LIQ_ON, **_ICE_ON)
+    result = solver.solve_columns(**inp, cloud_liq_mu=jnp.full_like(inp["T"], 3.5), clear_sky=True)
+    fixture = Path(__file__).parent / "fixtures" / "cam6_optics_off_main_42d7eb86c7.npz"
+    with np.load(fixture) as ref:
+        for k in ("sw_flux_up", "lw_flux_up"):
+            actual, expected = np.asarray(getattr(result, k)), ref[f"solve_False_{k}"]
+            assert actual.dtype == expected.dtype and actual.shape == expected.shape
+            assert actual.tobytes() != expected.tobytes(), k
+
+
+def test_liquid_validation_and_cli():
+    from scripts.run.run_amip import _postprocess_args, build_arg_parser, build_config_from_args
+
+    for kw, msg in (
+        (dict(rrtmgp_liquid_optics="gamma"), "rrtmgp_liquid_optics"),
+        (dict(rrtmgp_liquid_optics="cam6_gammadist", radiation="rrtmg"), "rrtmgp_cam6_liquid_file"),
+        (dict(rrtmgp_liquid_optics="cam6_gammadist", rrtmgp_cam6_liquid_file="x", radiation="gray"),
+         "rrtmgp_liquid_optics"),
+        (dict(rrtmgp_liquid_optics="cam6_gammadist", rrtmgp_cam6_liquid_file="x"), "native MPAS column"),
+        (dict(rrtmgp_ice_lw_cap_width=-1.0), "rrtmgp_ice_lw_cap_width"),
+        (dict(rrtmgp_ice_lw_cap_width=11.0), "rrtmgp_ice_lw_cap_width"),
+    ):
+        with pytest.raises(ValueError, match=msg):
+            ExperimentConfig(**kw).validate_strict()
+    for kw, msg in ((dict(liquid_optics="x"), "unknown RRTMGP cloud liquid optics"),
+                    (dict(liquid_optics="cam6_gammadist"), "cam6_liquid_file")):
+        with pytest.raises(ValueError, match=msg):
+            rrtmgp_mod.RRTMGP._build_optics_and_vmr(
+                rrtmgp_config_from_experiment(ExperimentConfig())._replace(**kw))
+    p = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(p.parse_args(["--dataset", "analytical"]), p))
+    assert (cfg.rrtmgp_liquid_optics, cfg.rrtmgp_cam6_liquid_file,
+            cfg.cloud_cam6_rad_prognostic_nc, cfg.rrtmgp_ice_lw_cap_width) == ("rrtmgp", "", False, 0.25)
+    cfg = build_config_from_args(_postprocess_args(p.parse_args(
+        ["--dataset", "analytical", "--rrtmgp-liquid-optics", "cam6_gammadist",
+         "--rrtmgp-cam6-liquid-file", "/x/F.nc", "--rrtmgp-ice-optics", "cam6_mitchell",
+         "--rrtmgp-mitchell-ice-file", "/x/ice.nc", "--rrtmgp-ice-lw-cap-width", "0.0",
+         "--cloud-cam6-rad-prognostic-nc"]), p))
+    r = rrtmgp_config_from_experiment(cfg)
+    assert (r.liquid_optics, r.cam6_liquid_file, r.ice_optics, r.mitchell_ice_file, r.ice_lw_cap_width) == (
+        "cam6_gammadist", "/x/F.nc", "cam6_mitchell", "/x/ice.nc", 0.0)
+    assert cfg.cloud_cam6_rad_prognostic_nc

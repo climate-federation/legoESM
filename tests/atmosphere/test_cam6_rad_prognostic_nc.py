@@ -111,12 +111,17 @@ def _one_call(cloud_cfg):
     return seen
 
 
-def test_faithful_deck_radiation_runs_with_the_prognostic_number():
-    """The faithful deck's resolved cloud switches with the prognostic number reach
+def test_nonproduction_config_radiation_runs_with_the_prognostic_number():
+    """An explicit non-production optics configuration with prognostic number reaches
     the solver with MG2's droplet shape; without the switch the call refuses."""
     from legoesm.driver.model_driver import _standalone_cloud_config
     from tests.unit.test_amip_production_prognostic_nc_deck import _cfg
-    f = _cfg(_AMIP / "amip_production_cam6_faithful.yaml")
+    f = _cfg(_AMIP / "amip_production_prognostic_nc.yaml")._replace(
+        cloud_cam6_rad_prognostic_nc=True,
+        rrtmgp_liquid_optics="cam6_gammadist", rrtmgp_cam6_liquid_file="unused-liquid.nc",
+        rrtmgp_ice_optics="cam6_mitchell", rrtmgp_mitchell_ice_file="unused-ice.nc",
+        rrtmgp_ice_lw_cap_width=0.25)
+    f.validate_strict()
     assert f.morrison_prognostic_droplet_number and not f.nc_from_aerosol
     assert f.rrtmgp_liquid_optics == "cam6_gammadist"
     cloud = _standalone_cloud_config(f, "cam6_clubb")
