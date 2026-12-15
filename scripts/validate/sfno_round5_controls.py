@@ -144,6 +144,34 @@ def write_csv(path, rows):
         w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
 
 
+def label_inventory(base, out):
+    """Existing raw-store metadata only: true repeat candidates need same IC/config."""
+    from collections import defaultdict
+    rows=[]
+    for directory in sorted(base.glob('c192_l64_3h_heat_exact*')):
+        if '_gauss' in directory.name or not directory.is_dir():
+            continue
+        for path in sorted(directory.glob('*.zarr')):
+            meta=path/'zarr.json'
+            attrs=(json.loads(meta.read_text())['attributes'] if meta.exists()
+                   else json.loads((path/'.zattrs').read_text()))
+            sample=attrs.get('sample',{})
+            if isinstance(sample,str):sample=json.loads(sample)
+            rows.append(dict(path=str(path),time=attrs.get('time'),shift=attrs.get('delta_t_k'),
+                config=attrs.get('config'),git_sha=attrs.get('git_sha'),
+                input_hash=sample.get('input_state_sha256_fp64'),seconds=sample.get('seconds'),
+                metadata_sha256=digest(meta if meta.exists() else path/'.zattrs')))
+    groups=defaultdict(list)
+    for row in rows:
+        if row['input_hash']:
+            groups[(row['input_hash'],row['config'])].append(row['path'])
+    duplicates=[v for v in groups.values() if len(v)>1]
+    result=dict(n_stores=len(rows),duplicate_input_config_groups=duplicates,rows=rows)
+    write_json(out,result)
+    print('COMPLETE: label-generation inventory',len(rows),'stores',len(duplicates),'duplicate IC/config groups',flush=True)
+    return result
+
+
 def analyze(root, handoff):
     import jax
     import xarray as xr
@@ -169,12 +197,19 @@ def analyze(root, handoff):
     grid = trainer.make_grid(gs, 'double')
     weight = np.asarray(grid.weights, dtype=np.float64)[:, None, None]
     totals = np.zeros((len(channels), 3))
+    budgets=[]
+    immutable={str(p):digest(p) for p in (manifest_path,scores_path,stats_path,source/'grid_static.npz')}
     content = {}
     for path in selected:
         # Enforce the historical full-byte manifest, before consuming any array.
         assert store_digest(Path(path)) == manifest['sets']['new_validation']['stores'][path], path
         content[path] = manifest['sets']['new_validation']['stores'][path]
         with xr.open_zarr(path) as ds:
+            sample=json.loads(ds.attrs['sample'])
+            b0,b1=sample['budgets_start'],sample['budgets_end']
+            budgets.append(dict(start=Path(path).stem,**{k+'_change':b1[k]-b0[k] for k in b0},
+                energy_plus_lid_change=(b1['energy']+b1['lid_pv'])-(b0['energy']+b0['lid_pv']),
+                budgets_start=b0,budgets_end=b1))
             x, y = ds.x.values.astype(np.float64), ds.y.values.astype(np.float64)
             for i in range(len(channels)):
                 totals[i] += moments(y[..., i], weight[...,0], np.isfinite(x[...,i]) & np.isfinite(y[...,i]))
@@ -204,7 +239,8 @@ def analyze(root, handoff):
     area = static['area_m2'][:,None].astype(np.float64)
     horizontal = np.zeros((len(channels),4)) # weight, squared-error, squared-change, original weight
     native = np.zeros((6,13,5)) # supported thickness-area, error2, target1,target2,total thickness-area
-    budgets, layouts, cast_rows = [], [], []
+    layouts, cast_rows = [], []
+    immutable[str(raw_static_path)]=digest(raw_static_path)
     native_pins = {}
     for path in raw_paths:
         native_pins[str(path)] = store_digest(path)
@@ -240,9 +276,7 @@ def analyze(root, handoff):
                     ok = eligible & np.isfinite(reconstructed) & np.isfinite(truth)
                     w = np.where(ok,native_weight,0.)
                     native[vi,j] += [w.sum(),np.sum(w*np.where(ok,reconstructed-truth,0.)**2),np.sum(w*np.where(ok,truth,0.)),np.sum(w*np.where(ok,truth,0.)**2),np.sum(native_weight*eligible)]
-            sample=json.loads(ds.attrs['sample'])
-            b0,b1=sample['budgets_start'],sample['budgets_end']
-            budgets.append(dict(start=path.stem,**{k+'_change':b1[k]-b0[k] for k in b0},budgets_start=b0,budgets_end=b1))
+            assert not any(k.startswith('in_state_') for k in ds.data_vars)
         print('RECONSTRUCTED',path.name,flush=True)
     hrows=[]
     for i,c in enumerate(channels):
@@ -271,7 +305,14 @@ def analyze(root, handoff):
         assert store_digest(Path(path))==pin, 'changed during diagnostic: '+path
     write_json(root/'input_identity.json',dict(gaussian=content,native=native_pins,
         manifest_sha256=digest(manifest_path),scores_sha256=digest(scores_path),stats_sha256=digest(stats_path),raw_static_sha256=digest(raw_static_path)))
+    for path,pin in immutable.items():
+        assert digest(Path(path))==pin, 'changed static evidence: '+path
     base=raw_paths[0].parent.parent
+    inventory=label_inventory(base,root/'label_inventory.json')
+    # A discovered duplicate requires paired-label analysis, never an automatic
+    # spec-only verdict. Stop rather than silently skip available evidence.
+    if inventory['duplicate_input_config_groups']:
+        raise ValueError('repeat candidates exist: disposition/measure label pairs before finalization')
     settings={str(p):json.loads(p.read_text()) for p in sorted(base.glob('c192_l64_3h_heat_exact*/settings.json')) if '_gauss' not in str(p.parent)}
     write_json(root/'source_inventory.json',dict(settings=settings,selected_layouts=layouts,
         native_input_available=False,noise_verdict='UNMEASURED: no independently certified duplicate generation or paired precision run identified; settings audit only'))
@@ -320,11 +361,11 @@ def plot(root):
     for ext in ('png','pdf'):fig.savefig(root/f'interface_floor.{ext}',dpi=150)
     plt.close(fig)
     budgets=json.loads((root/'native_target_budgets.json').read_text())
-    fig,axes=plt.subplots(1,2,figsize=(12,5))
-    for ax,k,unit in zip(axes,('dry_mass','energy'),('kg','J')):
-        ax.bar([r['start'] for r in budgets],[r[k+'_change'] for r in budgets],color=OKABE_ITO[5]);ax.tick_params(axis='x',rotation=25)
+    fig,axes=plt.subplots(1,3,figsize=(16,5))
+    for ax,k,unit in zip(axes,('dry_mass','energy','energy_plus_lid'),('kg','J','J')):
+        ax.bar(np.arange(1,len(budgets)+1),[r[k+'_change'] for r in budgets],color=OKABE_ITO[5]);ax.set_xlabel('Validation start (chronological index)')
         ax.set(ylabel=f'Native target {k} change ({unit} / 3 h)',title='Stored fp64 budget instrument endpoints')
-    fig.suptitle('Round 5 C192 L64 targets, N4 existing 3 h pairs; native emulator budgets UNMEASURED')
+    fig.suptitle('Round 5 C192 L64 targets, N23 existing 3 h pairs; native emulator budgets UNMEASURED')
     fig.tight_layout()
     for ext in ('png','pdf'):fig.savefig(root/f'target_budgets.{ext}',dpi=150)
     plt.close(fig)
@@ -334,8 +375,9 @@ def plot(root):
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action',choices=('analyze','plot'));ap.add_argument('--root',type=Path,required=True)
+    ap.add_argument('action',choices=('analyze','plot','inventory'));ap.add_argument('--root',type=Path,required=True)
     ap.add_argument('--handoff',type=Path,required=True)
     a=ap.parse_args()
     if a.action=='analyze':analyze(a.root,a.handoff)
+    elif a.action=='inventory':label_inventory(Path('/work/bb1596/b381103/duo_era5_pairs'),a.root/'label_inventory.json')
     else:plot(a.root)

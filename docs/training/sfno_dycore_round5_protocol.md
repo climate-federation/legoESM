@@ -81,3 +81,16 @@ One figure with Okabe–Ito colors, units, sample counts, 1%/0.1% lines;
 exact CSV/JSON siblings. Every unmeasured requested quantity remains explicit.
 Final figures/results are PROVISIONAL until both independent reviews. No
 reviewer execution/vote is fabricated; append a request and STOP.
+
+Pre-measurement clarification: native endpoint reconstruction reprojects the
+actual stored fp32 native fields through the shared pressure diagnostic,
+rather than treating the saved pressure outputs (made from fp64 state) as an
+exact native projection. Export their discrepancy as serialization consistency,
+not generation noise. Native target budgets are available as attrs on ALL23
+Gaussian stores, so report all23 per-step changes, including E+lid-pV, alongside
+N23 emulator proxy aggregates (per-start emulator proxy errors unavailable).
+Scan all existing heat-exact raw root metadata for equal input-hash/config
+repeat candidates; any duplicate forces explicit paired-label disposition
+before a spec-only label-noise conclusion. No pair generation is authorized.
+The first pending diagnostic submissions were cancelled before computation
+while this inventory/layout clarification was incorporated; preserve receipts.

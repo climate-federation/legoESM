@@ -81,3 +81,14 @@ def test_roundtrip_constant_nonconstant_and_missing_support(horizontal):
     fields['q'][:]=np.nan
     result=r5.roundtrip(fields,clon,clat,grid,fw,iw)
     assert np.isnan(result['q']).all()
+
+
+def test_label_inventory_detects_true_input_config_candidate(tmp_path):
+    import json
+    directory=tmp_path/'c192_l64_3h_heat_exact';directory.mkdir()
+    for i,(ic,cfg) in enumerate((('nonzerohash','same'),('nonzerohash','same'),('otherhash','same'),('nonzerohash','different'))):
+        path=directory/f'{i}.zarr';path.mkdir()
+        (path/'zarr.json').write_text(json.dumps(dict(attributes=dict(config=cfg,sample=json.dumps(dict(input_state_sha256_fp64=ic))))))
+    got=r5.label_inventory(tmp_path,tmp_path/'inventory.json')
+    assert got['n_stores']==4
+    assert got['duplicate_input_config_groups']==[[str(directory/'0.zarr'),str(directory/'1.zarr')]]
