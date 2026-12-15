@@ -171,6 +171,10 @@ def main(argv=None):
             trace = summarize_trace(json.load(source)['traceEvents'], record['model_steps'] if 'model_steps' in record else round(record['days']*86400/1800))
         if full is not None:
             trace = reconcile_trace_exports(trace, full['windows'])
+        else:
+            trace = {name:{'gpu_events_lower_bound':window.get('gpu_events',0),
+                           'idle_fraction':None, 'reason':'No raw XPlane to establish export completeness'}
+                     for name,window in trace.items()}
         (args.out/'trace_summary.json').write_text(json.dumps({'format':'Chrome export; may be event-capped, prefer XPlane', 'windows':trace}, indent=2))
     import matplotlib
     matplotlib.use('Agg')
@@ -203,10 +207,9 @@ def main(argv=None):
         if (reference['date'], reference['days'], reference['names']) != (other['date'], other['days'], other['names']):
             raise ValueError('Precision comparisons require identical sample, rollout and parameter names')
         if ('value_and_grad_warm_s' in other and other.get('value_and_grad_output_dtypes') == ['float32','float32']):
-            precision_label = ('FP32 — user decision (estimated)' if other.get('value_and_grad_hlo_f64_array_mentions') == 0 else
-                               'Float32 state, mixed HLO — user decision')
-            levers[precision_label] = (np.median(reference['value_and_grad_warm_s'])-np.median(other['value_and_grad_warm_s']))*6*16/reference['days']/3600
-            comparison = {'hlo_f64_array_mentions':other.get('value_and_grad_hlo_f64_array_mentions'), 'loss_abs': abs(reference['loss']-other['loss']),
+            comparison = {'hlo_f64_array_mentions':other.get('value_and_grad_hlo_f64_array_mentions'),
+                'measured_runtime_delta_gpu_h_per_epoch':float((np.median(reference['value_and_grad_warm_s'])-np.median(other['value_and_grad_warm_s']))*6*16/reference['days']/3600),
+                'eligible_training_saving':False, 'loss_abs': abs(reference['loss']-other['loss']),
                 'loss_rel': abs(reference['loss']-other['loss'])/abs(reference['loss']),
                 'gradients': {name: {'fp64': a, 'fp32': b, 'abs': abs(a-b), 'rel': abs(a-b)/max(abs(a),np.finfo(float).tiny)}
                               for name,a,b in zip(reference['names'],reference['gradients'],other['gradients'])}}

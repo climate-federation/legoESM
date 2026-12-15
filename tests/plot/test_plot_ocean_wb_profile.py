@@ -80,7 +80,13 @@ def test_two_day_extrapolation_is_normalized_per_day(tmp_path):
     source.write_text(json.dumps({'days':2,'date':'fixture','names':['x'],'setup_s':{},
         'forward_compile_s':10., 'value_and_grad_compile_s':20., 'epoch_mae_compile_s':30.,
         'forward_warm_s':[4.,4.], 'value_and_grad_warm_s':[50.,50.], 'epoch_mae_warm_s':[4.,4.]}))
+    import gzip
+    (tmp_path/'trace').mkdir()
+    with gzip.open(tmp_path/'trace/capped.trace.json.gz','wt') as f:
+        json.dump({'traceEvents':[{'ph':'X','name':'profile_warm_forward','ts':0,'dur':10}]},f)
     M.main([str(source),'--out',str(tmp_path/'plots')])
+    trace = json.loads((tmp_path/'plots/trace_summary.json').read_text())
+    assert trace['windows']['profile_warm_forward']['idle_fraction'] is None
     result = json.loads((tmp_path/'plots/estimates.json').read_text())
     assert result['six_day_16_sample_training_gpu_h'] == pytest.approx(2/3)
     assert result['levers']['Omit epoch MAE (changes diagnostics; ceiling)'] == pytest.approx(192/3600)
