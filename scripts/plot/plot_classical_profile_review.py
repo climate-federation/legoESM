@@ -92,8 +92,8 @@ def main(argv=None):
                   "loss/other", "unattributed"]
     with (a.out / "component_launches.tsv").open("w") as fh:
         writer = csv.writer(fh, delimiter="\t")
-        writer.writerow(["component", "metadata_fwd_kernels", "metadata_bwd_kernels",
-                         "unknown_direction_kernels", "component_seconds"])
+        writer.writerow(["component", "metadata_fwd_kernel_upper_bound", "metadata_bwd_kernel_upper_bound",
+                         "unknown_direction_kernel_upper_bound", "component_seconds"])
         indexed = {} if kernels is None else {
             (r["component"], r["direction"]): r["kernels"] for r in kernels["rows"]}
         for c in components:

@@ -106,3 +106,14 @@ production policy instead. This supersedes "fp64 policy" in the primary
 measurement paragraph; x64 enablement alone must never be reported as that
 policy. The independent dry dycore comparison still explicitly uses fp64 on
 both arms. No runtime model, cache contents or production precision changed.
+
+Counter correction before use: the initial new counter described N+1 loop
+condition executions as exact. That claim is withdrawn in the tool and tests.
+The [OpenXLA implementation](https://github.com/openxla/xla/blob/main/xla/backends/gpu/runtime/while_thunk.cc)
+has paths that omit known-trip conditions, run N checks for unrolled command
+buffers, or run N+1 checks for a true while. That source is not pinned to the
+installed jaxlib, so no exact installed-runtime claim follows. The instrument
+now reports **kernel upper bounds**, counting at most N+1 conditions, never
+exact launch totals. Unknown trips still refuse. An installed-runtime trace
+or version-pinned runtime source is needed before claiming exact shares;
+the new parser alone cannot establish the registered launch-dominance verdict.

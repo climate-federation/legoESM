@@ -3,7 +3,8 @@
 Not elapsed time: FFT, BLAS and communication thunks are excluded. Fused
 kernels inherit one compiler source label. Forward/transpose is a metadata
 heuristic, including rematerialization. Conditional counts are upper bounds;
-unbounded loops refuse a numerical verdict. Loop conditions run N+1 times.
+unbounded loops refuse a numerical verdict. Known-loop conditions contribute
+an N+1 upper bound; GPU runtimes may omit them or execute only N checks.
 """
 from __future__ import annotations
 
@@ -163,7 +164,8 @@ def count(hlo, seq, meta):
     rows = Counter()
     for (src, mode), n in counts.items():
         rows[component(src), mode] += n
-    return dict(total_kernels=total, conditional_upper_bound=conditional_seen,
+    return dict(kernel_upper_bound=total, conditional_upper_bound=conditional_seen,
+                known_loop_condition_bound="N+1 checks; actual runtime may omit conditions",
                 excluded_thunks=dict(excluded),
                 attribution="single compiler source label per fused kernel; no elapsed seconds",
                 rows=[dict(component=c, direction=d, kernels=n)
@@ -183,7 +185,7 @@ def main(argv=None):
     report["input_paths"] = [str(x) for x in (a.hlo, a.sequence, a.metadata)]
     report["probe_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     a.out.write_text(json.dumps(report, indent=2))
-    print("KERNEL_CENSUS_COMPLETE", report["total_kernels"], a.out)
+    print("KERNEL_CENSUS_UPPER_BOUND_COMPLETE", report["kernel_upper_bound"], a.out)
 
 
 if __name__ == "__main__":

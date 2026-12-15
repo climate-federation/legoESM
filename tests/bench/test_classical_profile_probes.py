@@ -117,7 +117,7 @@ condition:
 
 def test_kernel_counter_loop_condition_and_unknown_attribution(kernel_dump):
     report = count(*kernel_dump)
-    assert report["total_kernels"] == 8  # 4 condition, 3 body, 1 unknown.
+    assert report["kernel_upper_bound"] == 8  # <=4 condition, 3 body, 1 unknown.
     rows = {(r["component"], r["direction"]): r["kernels"] for r in report["rows"]}
     assert rows == {("CLUBB", "fwd"): 4, ("CLUBB", "bwd"): 3,
                     ("unattributed", "unknown"): 1}
@@ -139,11 +139,11 @@ def test_kernel_counter_planted_source_omission_is_visible(kernel_dump):
                if r["component"] == "unattributed") == 8
 
 
-def test_kernel_counter_zero_trip_still_checks_condition(kernel_dump):
+def test_kernel_counter_zero_trip_condition_upper_bound(kernel_dump):
     hlo, seq, meta = kernel_dump
     hlo.write_text(hlo.read_text().replace('"n":"3"', '"n":"0"'))
     report = count(hlo, seq, meta)
-    assert report["total_kernels"] == 2  # One condition plus the outside kernel.
+    assert report["kernel_upper_bound"] == 2  # At most one condition plus outside kernel.
 
 
 def test_plot_missing_measurement_is_not_zero_and_cpu_is_not_gpu():
@@ -167,4 +167,4 @@ def test_kernel_counter_conditional_uses_largest_branch(kernel_dump):
 ''')
     result = count(hlo, seq, meta)
     assert result["conditional_upper_bound"]
-    assert result["total_kernels"] == 10
+    assert result["kernel_upper_bound"] == 10
