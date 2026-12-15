@@ -502,6 +502,9 @@ def test_withheld_heat_is_summed_over_the_remap_cycles(monkeypatch):
         dyn.step(b, DT)
         cut = np.asarray(dyn.last_pre_remap["heat_limiter_removed"])
         assert cut.shape == (6, N, N, 2) and (cut == float(k_split)).all()
+        budget = np.asarray(dyn.last_pre_remap['heat_budget'])
+        assert budget.shape == (6, N, N, 3)
+        assert (budget[..., 2] == float(k_split)).all()
 
 
 def test_temperature_shift_holds_relative_humidity():
