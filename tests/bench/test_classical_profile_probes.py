@@ -10,6 +10,7 @@ import yaml
 from scripts.bench.profile_wb_classical import measure, stage_spec
 from scripts.bench.bench_speedy_vs_spectral import build_case
 from scripts.bench.count_wb_kernel_launches import count
+from scripts.plot.plot_classical_profile_review import profile_rows
 
 
 def test_production_curriculum_stage_selection():
@@ -143,3 +144,27 @@ def test_kernel_counter_zero_trip_still_checks_condition(kernel_dump):
     hlo.write_text(hlo.read_text().replace('"n":"3"', '"n":"0"'))
     report = count(hlo, seq, meta)
     assert report["total_kernels"] == 2  # One condition plus the outside kernel.
+
+
+def test_plot_missing_measurement_is_not_zero_and_cpu_is_not_gpu():
+    rows = profile_rows()
+    assert rows[0] == ("VG, 12 model steps (s)", 541, 193, None)
+    assert all(row[-1] is None for row in rows)
+    with pytest.raises(ValueError, match="both FWD and VG"):
+        profile_rows({"backend": "gpu"}, None)
+    with pytest.raises(ValueError, match="real 16-GPU"):
+        profile_rows({"backend": "cpu", "devices": ["cpu"]}, {})
+
+
+def test_kernel_counter_conditional_uses_largest_branch(kernel_dump):
+    hlo, seq, meta = kernel_dump
+    seq.write_text(seq.read_text() + '''006: kConditional
+  false_branch:
+    007: kKernel profile_annotation=body
+    008: kKernel profile_annotation=body
+  true_branch:
+    009: kKernel profile_annotation=condition
+''')
+    result = count(hlo, seq, meta)
+    assert result["conditional_upper_bound"]
+    assert result["total_kernels"] == 10

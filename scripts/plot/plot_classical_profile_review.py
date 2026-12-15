@@ -1,0 +1,131 @@
+"""Okabe-Ito PNG and TSV review artifacts; missing measurements stay missing."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from pathlib import Path
+
+OKABE_ITO = ["#E69F00", "#56B4E9", "#009E73", "#F0E442",
+             "#0072B2", "#D55E00", "#CC79A7", "#999999"]
+
+
+def profile_rows(fwd=None, vg=None):
+    if fwd is not None or vg is not None:
+        if fwd is None or vg is None:
+            raise ValueError("both FWD and VG are required for comparison")
+        for r in (fwd, vg):
+            if r["backend"] != "gpu" or len(r["devices"]) != 16:
+                # jax.default_backend() is 'gpu' on CUDA, not 'cuda'.
+                raise ValueError("current comparison needs the real 16-GPU profile")
+        for key in ("model_sha", "deck_sha256", "grid", "dt", "precision_policy",
+                    "segment_steps", "adjoint_per_segment", "scored_leads"):
+            if fwd[key] != vg[key]:
+                raise ValueError(f"different profile inputs: {key}")
+    rows = [
+        ("VG, 12 model steps (s)", 541, 193,
+         None if vg is None else vg["warm_median_s"]),
+        ("FWD, 12 model steps (s)", None, None,
+         None if fwd is None else fwd["warm_median_s"]),
+        ("VG minus FWD increment (s)", None, None,
+         None if vg is None else vg["warm_median_s"] - fwd["warm_median_s"]),
+    ]
+    for mode, r in (("FWD", fwd), ("VG", vg)):
+        for key in ("build_s", "table_warmup_s", "sample_list_s", "first_sample_read_s",
+                    "cached_sample_read_s", "placement_s", "lower_s", "compile_s", "first_s"):
+            rows.append((mode + " " + key, None, None, None if r is None else r[key]))
+    return rows
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--fwd", type=Path)
+    p.add_argument("--vg", type=Path)
+    p.add_argument("--kernels", type=Path)
+    p.add_argument("--dycore", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    a = p.parse_args(argv)
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    def read(path):
+        return None if path is None else json.loads(path.read_text())
+
+    fwd, vg, kernels, dycore = map(read, (a.fwd, a.vg, a.kernels, a.dycore))
+    rows = profile_rows(fwd, vg)
+    a.out.mkdir(parents=True, exist_ok=True)
+    with (a.out / "profile_comparison.tsv").open("w") as fh:
+        writer = csv.writer(fh, delimiter="\t")
+        writer.writerow(["metric", "historical_before", "historical_after", "current"])
+        writer.writerows([[x if x is not None else "UNMEASURED" for x in row] for row in rows])
+    fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4.5))
+    vals, labels = [49, 21, 8, 7, 15], ["CLUBB mixing length", "ZM entropy solve",
+                                        "tridiagonal", "sedimentation", "rest"]
+    left.barh(labels[::-1], vals[::-1], color=OKABE_ITO[:5][::-1])
+    left.set_xlabel("Pre-speedup backward kKernel share (%)")
+    left.set_title("Historical launch-count attribution", fontsize=10)
+    for i, v in enumerate(vals[::-1]):
+        left.text(v + 0.4, i, str(v) + "%", va="center")
+    times, names, colors = [541, 193], ["historical\nbefore", "Oct 8\nafter"], [OKABE_ITO[5], OKABE_ITO[2]]
+    if vg is not None:
+        times.append(vg["warm_median_s"])
+        names.append("current\n6-step adjoint")
+        colors.append(OKABE_ITO[4])
+    right.bar(names, times, color=colors)
+    right.set_ylabel("Value + gradient seconds / 12 model steps")
+    right.set_title("Historical context; differing programs", fontsize=10)
+    for i, v in enumerate(times):
+        right.text(i, v + 5, f"{v:.2f} s", ha="center")
+    if vg is None:
+        right.text(0.98, 0.83, "Current: UNMEASURED\nInstrument review required",
+                   transform=right.transAxes, ha="right", va="top", fontsize=9,
+                   bbox=dict(facecolor="white", edgecolor=OKABE_ITO[7]))
+    fig.suptitle("CAM6 profile review — kernel counts are not component seconds", fontsize=11)
+    fig.text(0.5, 0.01, "Historical values: nrprof/plots/plot_oct_profile.py; no isolated merge speedup claim.",
+             ha="center", fontsize=8)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.96))
+    fig.savefig(a.out / "profile_review.png", dpi=150)
+    plt.close(fig)
+    components = ["dycore/transforms", "radiation", "CLUBB", "ZM",
+                  "MG2/other microphysics", "sedimentation", "GWD", "surface",
+                  "loss/other", "unattributed"]
+    with (a.out / "component_launches.tsv").open("w") as fh:
+        writer = csv.writer(fh, delimiter="\t")
+        writer.writerow(["component", "metadata_fwd_kernels", "metadata_bwd_kernels",
+                         "unknown_direction_kernels", "component_seconds"])
+        indexed = {} if kernels is None else {
+            (r["component"], r["direction"]): r["kernels"] for r in kernels["rows"]}
+        for c in components:
+            writer.writerow([c, *["UNMEASURED" if kernels is None else indexed.get((c, d), 0)
+                                   for d in ("fwd", "bwd", "unknown")], "UNMEASURED"])
+    if dycore is not None:
+        t = dycore["timings"]
+        fig, axes = plt.subplots(1, 2, figsize=(9, 4))
+        for ax, suffix, title in zip(axes, ("fwd", "vg"), ("Dry full-state forward", "Perturbation loss + gradient")):
+            keys = ["spectral_" + suffix,
+                    "speedy_steady_fwd" if suffix == "fwd" else "speedy_vg"]
+            values = [t[k]["median_s"] * 1000 for k in keys]
+            lower = [(t[k]["median_s"] - t[k]["min_s"]) * 1000 for k in keys]
+            upper = [(t[k]["max_s"] - t[k]["median_s"]) * 1000 for k in keys]
+            ax.bar(["spectral SI RK3", "SPEEDY leapfrog"], values,
+                   color=[OKABE_ITO[4], OKABE_ITO[0]], yerr=[lower, upper], capsize=4)
+            for i, v in enumerate(values):
+                ax.text(i, v, f"{v:.3f}", ha="center", va="bottom")
+            ax.set_title(title, fontsize=10)
+            ax.set_ylabel("CPU ms / call; median and min–max")
+        fig.suptitle("PROVISIONAL dry T63L32 CPU comparison — no CAM6, no GPU extrapolation", fontsize=10)
+        fig.tight_layout(rect=(0, 0, 1, 0.94))
+        fig.savefig(a.out / "dycore_cpu_review.png", dpi=150)
+        plt.close(fig)
+        with (a.out / "dycore_cpu.tsv").open("w") as fh:
+            writer = csv.writer(fh, delimiter="\t")
+            writer.writerow(["call", "lower_s", "compile_s", "first_s", "warm_median_s", "min_s", "max_s"])
+            for key, r in t.items():
+                writer.writerow([key, r["lower_s"], r["compile_s"], r["first_s"],
+                                 r["median_s"], r["min_s"], r["max_s"]])
+    print("PLOTS_COMPLETE", a.out)
+
+
+if __name__ == "__main__":
+    main()
