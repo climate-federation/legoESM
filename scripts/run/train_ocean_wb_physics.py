@@ -1566,7 +1566,7 @@ def main(argv=None):
         "resumed_from_checkpoint": None if a.resume_checkpoint is None else str(a.resume_checkpoint),
         "continued_from_checkpoint": None if a.continue_checkpoint is None else str(a.continue_checkpoint),
         "gate_abs_grad_max": gate,
-        "gate_coverage": {"mode": "all_gradients" if not a.gate_grad_samples else "gradient_and_forward",
+        "gate_coverage": {"mode": "all_gradients" if len(per) == len(samples) else "gradient_and_forward",
                           "gradient_sample_indices": list(range(len(per))),
                           "gradient_count": len(per), "forward_only_count": len(samples) - len(per)},
         "start_values": {n: float(v) for n, v in params.as_dict().items()}},

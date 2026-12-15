@@ -565,7 +565,7 @@ def test_mae_mean_calls_once_per_sample_and_preserves_every_bit():
     calls = []
     def lead(p, x):
         calls.append(x)
-        return {k: np.array([-0.0, 1e16, -1e16, x + .125 + i], np.float64)
+        return {k: np.array([-0.0, [1e16, 1., -1e16][x], x + .125 + i], np.float64)
                 for i, k in enumerate(fields)}
     wall = lambda phase, fn, **metadata: fn()
     old = {k: np.mean([np.asarray(lead(None, x)[k]) for x in samples], axis=0) for k in fields}
@@ -648,3 +648,43 @@ def test_forward_gate_detects_day5_failure_even_with_finite_day6_and_loss():
         assert float(loss) == 2. and not bool(finite)
         loss, finite = fn(forcing.at[4].set(5.))
         assert float(loss) == 2. and bool(finite)
+
+
+def test_forward_gate_matches_actual_loss_closure_with_and_without_tbptt():
+    """Execute main's actual closures on a small differentiable recurrence.
+
+    This checks the production wiring rather than reimplementing its loss in
+    a test; a different forcing, IC, or scored forward pass cannot hide here.
+    """
+    import ast
+    import inspect
+    from types import SimpleNamespace
+    import jax
+    main_ast = ast.parse(inspect.getsource(T.main)).body[0]
+    nodes = [n for n in main_ast.body if isinstance(n, ast.FunctionDef)
+             and n.name in ("truncate", "loss_fn", "forward_check")]
+    assert {n.name for n in nodes} == {"truncate", "loss_fn", "forward_check"}
+    for tbptt in (0, 2):
+        env = dict(vars(T))
+        toy = SimpleNamespace(set_state_fields=lambda state, ic: ic,
+                              state_fields=lambda state: {"T": state},
+                              l1_loss=lambda fields, target, weights, std:
+                                  (fields["T"] - target["T"])**2 * weights["T"])
+        env.update(a=SimpleNamespace(tbptt_days=tbptt), O=toy, state0=jnp.array(0.),
+                   base_cfg=None, run_day=lambda state,cfg,frc: state*cfg + frc,
+                   day_inputs=lambda x: x["frc"])
+        import equinox as eqx
+        class Params(eqx.Module):
+            raw: jax.Array
+            def to_latlon_config(self, base):
+                return self.raw
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "<actual main closures>", "exec"), env)
+        x = dict(ic=jnp.array(2.), std={}, tgt={"T":jnp.arange(6.)/4},
+                 w={"T":jnp.arange(6.)+1}, frc=jnp.arange(6.)/8)
+        p = Params(jnp.array(.5))
+        loss, grad = jax.jit(jax.value_and_grad(env["loss_fn"]))(p, x)
+        checked = env["forward_check"](p, x)
+        assert np.asarray(loss).tobytes() == np.asarray(checked[0]).tobytes()
+        assert bool(checked[1]) and np.isfinite(float(grad.raw)) and float(grad.raw) != 0.
+        changed = env["forward_check"](p, dict(x, frc=x["frc"] + .25))
+        assert np.asarray(loss).tobytes() != np.asarray(changed[0]).tobytes()

@@ -252,8 +252,8 @@ def plot_mae_pair(record, out):
     ax.bar_label(bars, fmt="%.1f s")
     ax.set(ylabel="Warm MAE wall time per 16-sample epoch [s, estimated]",
            title="OceanBench MAE — 2026-12-15 — 2 samples × 6 days\n"
-                 "Mean of two order-balanced pairs, scaled ×8")
-    fig.text(.5, .01, f"Same executable; compile {record['compile_s']:.1f} s once/process, unchanged, excluded",
+                 "Mean of two order-balanced pairs, scaled to 16 samples")
+    fig.text(.5, .01, f"AOT compile {record['compile_s']:.1f} s measured separately; excluded from warm costs",
              ha="center", fontsize=9)
     fig.tight_layout(rect=(0, .04, 1, 1))
     fig.savefig(out / "mae_before_after.png", dpi=180)
