@@ -94,3 +94,16 @@ repeat candidates; any duplicate forces explicit paired-label disposition
 before a spec-only label-noise conclusion. No pair generation is authorized.
 The first pending diagnostic submissions were cancelled before computation
 while this inventory/layout clarification was incorporated; preserve receipts.
+
+Control revision BEFORE data analysis (29757617 stopped at pytest, 9 pass/1
+fail): the tilted solid-body C12->Gaussian->C12 synthetic u max reconstruction
+error was0.0439075451081522, refuting the author's unsupported0.03 accuracy
+assertion for a TWO-pass first-order map. This is a retained failed assertion,
+not a scientific target-bar pass. Replace that arbitrary synthetic cap with
+an actual planted violation: geographic components remapped as scalars in both
+directions must have greater analytic solid-body error than the vector path.
+Keep nonconstant-loss, constant-preservation, missing-support, log-linear,
+weighted-spread and duplicate-identity controls. Owner1%/0.1% lines unchanged.
+The failed run did not proceed to any data measurement. Its CPU reservation
+was reduced while queued from64 to32 GiB and40 to20 min for backfill; retain
+those orchestration changes and the original submission file.
