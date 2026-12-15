@@ -279,3 +279,30 @@ def test_probes_use_the_shared_energy_functions(monkeypatch):
     H, te = cp._duo_nh_energy_fn(duo)(b)
     assert te == pytest.approx(24 * 2.0 / FV3_GRAV)
     assert H == pytest.approx(24 * (2.0 + 100.0 * 3.0) / FV3_GRAV)
+
+
+def test_native_ke_mpas_is_the_trisk_edge_norm():
+    """MPAS branch: per-cell KE = sum over the cell's wet edges of
+    dc*dv*u^2/4 / area (a literal loop), so a land-adjacent edge carries
+    none and a cell-averaged reconstruction is not used."""
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.budgets import _native_cell_ke
+    mesh = create_voronoi_mesh(subdivision_level=1)
+    rng = np.random.default_rng(7)
+    nE, nC, nlev = int(mesh.nEdges), int(mesh.nCells), 2
+    u = rng.normal(0, 1, (nE, nlev))
+    mask = np.ones(nC)
+    mask[0] = 0.0
+    st = SimpleNamespace(u=_f(u), land_mask=_f(mask))
+    ke = _native_cell_ke(st, "mpas", mesh)
+    coe = np.asarray(mesh.cellsOnEdge)
+    eoc = np.asarray(mesh.edgesOnCell)
+    dc, dv = np.asarray(mesh.dcEdge), np.asarray(mesh.dvEdge)
+    area = np.asarray(mesh.areaCell)
+    want = np.zeros((nC, nlev))
+    for c in range(nC):
+        for e in eoc[:, c]:
+            if e < 0 or mask[coe[0, e]] < 0.5 or mask[coe[1, e]] < 0.5:
+                continue
+            want[c] += 0.25 * dc[e] * dv[e] * u[e] ** 2 / area[c]
+    np.testing.assert_allclose(ke, want, rtol=1e-12)
