@@ -144,3 +144,16 @@ the inverse-only fallback; C12/nmax10/nsub6 exercises production quadrature.
 Require ARRAY-EXACT equality of both weights/indices/layouts with that frozen
 source. A1% perturbation of nonzero inverse weights must make the equality
 check fail. This is a mutation control, not a relaxed accuracy threshold.
+
+Refusal disposition BEFORE final repeat-value export: CPU29758167 passed12
+tests29.88s and frozen-factory checks, then refused candidate4 (+2 K) because
+its Gaussian input arrays differ despite equal recorded native input hashes.
+Candidates0–3 had passed that identity check; no pooled repeat result or
+native reconstruction was exported. Do NOT relax the exact-input/support gate.
+Evaluate all8 candidates, record input RMSE/max/mask differences per channel,
+qualify only exact-interface-input/equal-target-support pairs for the pooled
+repeat statistic, and export other target discrepancies as UNCONTROLLED
+INPUT/SUPPORT diagnostics. Report candidate/qualified/refused counts and
+individual identities; no inference to other starts/shifts or a population
+noise floor. The planted mismatch-refusal unit test remains unchanged. This
+is an availability/comparability disposition, not error-based selection.

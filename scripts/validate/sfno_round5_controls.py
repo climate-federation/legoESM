@@ -194,7 +194,8 @@ def score_label_repeats(root, handoff, inventory):
     std=[float(r['target_spread']) if r['target_spread'] else None for r in current]
     groups=inventory['duplicate_input_config_groups']
     totals=np.zeros((3,len(channels)))
-    pins,meta_pins,details,pair_rows={},{},[],[]
+    pins,meta_pins,details,pair_rows,input_rows={},{},[],[],[]
+    eligible_count=0
     identity=('time','hours','dt','n_steps','resolution','config','git_sha','terrain_filter_iter','delta_t_k')
     for i,group in enumerate(groups):
         if len(group)!=2:raise ValueError('disposition non-pair duplicate group explicitly')
@@ -232,22 +233,41 @@ def score_label_repeats(root, handoff, inventory):
                 x,y=ds.x.values,ds.y.values
                 if x.dtype!=np.float32 or y.dtype!=np.float32:raise ValueError('label storage dtype changed')
                 arrays.append((x,y))
-        sums=paired_label_sums(*arrays[0],*arrays[1],weights)
-        totals[:2]+=sums[:2];totals[2]=np.maximum(totals[2],sums[2])
+        eligible=(np.array_equal(arrays[0][0],arrays[1][0],equal_nan=True)
+                  and np.array_equal(np.isfinite(arrays[0][1]),np.isfinite(arrays[1][1])))
+        for j,c in enumerate(channels):
+            a,b=(pair[0][...,j].astype(np.float64) for pair in arrays)
+            delta=a-b
+            m=moments(delta,weights[:,None])
+            input_rows.append(dict(pair=i,channel=c,input_rmse=float(np.sqrt(m[2]/m[0])) if m[0] else None,
+                input_max_abs=float(np.max(np.where(np.isfinite(delta),abs(delta),0.))),
+                input_mask_changed=int(np.sum(np.isfinite(a)!=np.isfinite(b))),eligible=eligible))
+        if eligible:
+            sums=paired_label_sums(*arrays[0],*arrays[1],weights)
+            totals[:2]+=sums[:2];totals[2]=np.maximum(totals[2],sums[2])
+            eligible_count+=1
+        else:
+            # Descriptive target disagreement for a refused candidate. This is
+            # explicitly NOT put through the paired-noise gate or pooled below.
+            sums=np.zeros((3,len(channels)))
+            for j in range(len(channels)):
+                delta=arrays[0][1][...,j].astype(np.float64)-arrays[1][1][...,j].astype(np.float64)
+                m=moments(delta,weights[:,None])
+                sums[:,j]=[m[0],m[2],np.max(np.where(np.isfinite(delta),abs(delta),0.))]
         for j,c in enumerate(channels):
             rmse=float(np.sqrt(sums[1,j]/sums[0,j])) if sums[0,j] else None
-            pair_rows.append(dict(pair=i,channel=c,units=current[j]['units'],rmse=rmse,
+            pair_rows.append(dict(pair=i,channel=c,status=('QUALIFIED' if eligible else 'UNCONTROLLED_INPUT_OR_SUPPORT'),units=current[j]['units'],rmse=rmse,
                 pct_base_validation_spread=percent(rmse,std[j]) if rmse is not None else None,
                 max_abs=float(sums[2,j])))
-        details.append(dict(pair=i,raw_paths=group,gaussian_paths=[str(p) for p in gaussian],
+        details.append(dict(pair=i,qualified=eligible,raw_paths=group,gaussian_paths=[str(p) for p in gaussian],
             identity={k:attrs[0][k] for k in identity},input_hash=samples[0]['input_state_sha256_fp64'],
             execution_receipts_differ=samples[0]['seconds']!=samples[1]['seconds'],
             seconds=[s['seconds'] for s in samples],independent_job_identity='UNMEASURED: no job IDs/device/software manifests in legacy stores'))
-        print('REPEAT LABELS',i,paths[0].name,flush=True)
+        print('REPEAT LABELS',i,paths[0].name,'QUALIFIED' if eligible else 'REFUSED_INPUT_OR_SUPPORT',flush=True)
     rows=[]
     for j,c in enumerate(channels):
         rmse=float(np.sqrt(totals[1,j]/totals[0,j])) if totals[0,j] else None
-        rows.append(dict(channel=c,units=current[j]['units'],n_pairs=len(groups),rmse=rmse,
+        rows.append(dict(channel=c,units=current[j]['units'],n_pairs=eligible_count,rmse=rmse,
             pct_base_validation_spread=percent(rmse,std[j]) if rmse is not None else None,
             max_abs=float(totals[2,j])))
     for p,pin in pins.items():
@@ -256,9 +276,10 @@ def score_label_repeats(root, handoff, inventory):
         if digest(Path(p))!=pin:raise ValueError('repeat metadata changed')
     write_csv(root/'repeat_labels.csv',rows)
     if pair_rows:write_csv(root/'repeat_label_pairs.csv',pair_rows)
-    summary=dict(n_pairs=len(groups),details=details,all_stored_targets_equal=bool(np.all(totals[2]==0)),
+    if input_rows:write_csv(root/'repeat_input_differences.csv',input_rows)
+    summary=dict(n_candidate_pairs=len(groups),n_pairs=eligible_count,n_refused=len(groups)-eligible_count,details=details,all_scored_targets_equal=(bool(np.all(totals[2]==0)) if eligible_count else None),
         fp32_vs_fp64='UNMEASURED: no matched mixed-generation-precision experiment identified',
-        attribution='Observed nominal-fp64 generation/remap repeat disagreement after fp32 storage; NOT isolated fp32 noise or a predictive floor',
+        attribution='Qualified nominal-fp64 generation/remap repeat disagreement after fp32 storage; input/support-incompatible candidates excluded from noise pool and reported separately. NOT isolated fp32 noise or a predictive floor',
         max_pct_base_validation_spread=max((r['pct_base_validation_spread'] for r in rows if r['pct_base_validation_spread'] is not None),default=None))
     write_json(root/'repeat_label_summary.json',summary)
     write_json(root/'repeat_label_input_identity.json',dict(stores=pins,metadata=meta_pins))
@@ -481,7 +502,7 @@ def plot(root):
         for records,column,label,color,style in ((selected,'model_pct_spread','Small shifts epoch41 (N23)',OKABE_ITO[5],'-'),
                 ([r for r in horiz if r['channel'] in {a['channel'] for a in selected}],'pct_spread','Horizontal change round trip (N4)',OKABE_ITO[1],'-'),
                 ([r for r in native if r['channel'] in {a['channel'] for a in selected}],'pct_gaussian_channel_spread','Native endpoint bins / Gaussian spread (N4)',OKABE_ITO[6],':'),
-                ([r for r in repeats if r['channel'] in {a['channel'] for a in selected}],'pct_base_validation_spread','Stored-label repeat disagreement (N8)',OKABE_ITO[7],'--')):
+                ([r for r in repeats if r['channel'] in {a['channel'] for a in selected}],'pct_base_validation_spread',f"Qualified repeat disagreement (N{repeats[0]['n_pairs']})",OKABE_ITO[7],'--')):
             if not records:continue
             vals=[float(r[column]) if r[column] else np.nan for r in records]
             if column=='pct_base_validation_spread':
@@ -496,8 +517,8 @@ def plot(root):
     ax=axes.flat[-1];ax.axis('off')
     handles,labels=axes.flat[1].get_legend_handles_labels();ax.legend(handles,labels,loc='upper left',fontsize=9)
     summary=json.loads((root/'summary.json').read_text())
-    ax.text(0,.5,'Reconstruction residuals are NOT proven predictive floors.\nNative endpoint bins use different spatial/vertical support.\nMissing native input: full native change UNMEASURED.\nNative emulator mass/energy: UNMEASURED.\nN8 repeat disagreement measured; fp32-vs-fp64 UNMEASURED.\n\nExisting emulator vs target (N23):\nps mean error = %.5g Pa (total-column proxy)\n13-level energy PROXY mean = %.5g W/m²\nNo conservation pass.'%(summary['emulator_ps_error_pa']['mean'],summary['emulator_energy_PROXY_error_w_m2']['mean']),va='top',fontsize=9,linespacing=1.6)
-    fig.suptitle('Round 5: small_gauss384_single_shifts epoch41, base validation N23; reconstruction N4\nC192 native64 ↔ pressure13 ↔ Gaussian384×768 — provisional CPU existing-data diagnostic',fontsize=14)
+    ax.text(0,.5,'Reconstruction residuals are NOT proven predictive floors.\nNative endpoint bins use different spatial/vertical support.\nMissing native input: full native change UNMEASURED.\nNative emulator mass/energy: UNMEASURED.\nQualified repeats measured; fp32-vs-fp64 UNMEASURED.\n\nExisting emulator vs target (N23):\nps mean error = %.5g Pa (total-column proxy)\n13-level energy PROXY mean = %.5g W/m²\nNo conservation pass.'%(summary['emulator_ps_error_pa']['mean'],summary['emulator_energy_PROXY_error_w_m2']['mean']),va='top',fontsize=9,linespacing=1.6)
+    fig.suptitle(f"Round 5: small_gauss384_single_shifts epoch41, base validation N23; reconstruction N4; qualified shifted repeats N{repeats[0]['n_pairs']}\nC192 native64 ↔ pressure13 ↔ Gaussian384×768 — provisional CPU existing-data diagnostic",fontsize=14)
     fig.tight_layout(rect=(0,0,1,.94))
     for ext in ('png','pdf'):fig.savefig(root/f'interface_floor.{ext}',dpi=150)
     plt.close(fig)
