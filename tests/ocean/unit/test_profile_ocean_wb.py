@@ -120,3 +120,39 @@ def test_real6_preserves_five_mae_calls_and_gate_repeats(tmp_path, monkeypatch):
     assert record['nonzero_finite_gradients']
     assert len([c for c in calls if c[0] == 'profile_actual_mae']) == 10
     assert [c[1]['field'] for c in calls if c[0] == 'profile_actual_mae'] == ['T','S','u','v','eta']*2
+
+
+def test_mae_byte_gate_has_nonvacuous_controls():
+    old = {"T": np.array([2., -0.])}
+    same = {k: v.copy() for k,v in old.items()}
+    assert M.mae_pair_verdict([old, same, same, old]) == "CONFIRM"
+    changed = {"T": np.array([2.1, -0.])}
+    assert M.mae_pair_verdict([old, changed, same, old]) == "REFUTE"
+    positive_zero = {"T": np.array([2., 0.])}
+    assert M.mae_pair_verdict([old, positive_zero, same, old]) == "REFUTE"
+    assert M.mae_pair_verdict([old, same, same, changed]) == "INCONCLUSIVE_BASELINE_NONDETERMINISM"
+    assert M.mae_pair_verdict([old, {"T":np.array([np.nan])}, same, old]) == "INCONCLUSIVE_NONFINITE"
+
+
+def test_mae_pair_real_helper_counts_and_arrays(tmp_path):
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import json
+    from scripts.run.train_ocean_wb_physics import sample_mean_lead_mae
+    class Params(eqx.Module):
+        raw: jax.Array
+    fields = ('T','S','u','v','eta')
+    lead = jax.jit(lambda p,x: {k: p.raw[0]*x + i for i,k in enumerate(fields)})
+    M.profile_mae_pair(lead, sample_mean_lead_mae, Params(jnp.array([2.])),
+        [jnp.arange(6.), jnp.arange(6.)+1], fields, lambda phase,fn,**kw: fn(), tmp_path,
+        days=6, dates=['a','b'], sample_indices=[7,1], epoch=30, dt=1800., normalizers={}, setup={})
+    record = json.loads((tmp_path/'mae_pair.json').read_text())
+    assert record['verdict'] == 'CONFIRM'
+    assert [r['calls'] for r in record['timings']] == [10,2,2,10]
+    assert record['cache_size_before'] == record['cache_size_after'] == 1
+    arrays = np.load(tmp_path/'mae_pair_arrays.npz')
+    assert arrays['run0_mean_T'].tolist() == [1,3,5,7,9,11]
+    for key in ('sample0_T', 'sample1_eta', 'mean_v'):
+        assert arrays['run0_'+key].tobytes() == arrays['run1_'+key].tobytes()
+    assert record['estimated_epoch_s']['old'] == np.mean([record['timings'][i]['seconds'] for i in (0,3)])*8

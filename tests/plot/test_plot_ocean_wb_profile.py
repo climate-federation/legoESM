@@ -156,3 +156,14 @@ def test_real6_budget_keeps_job_cost_and_signed_residual(tmp_path):
     assert M.real6_budget(record,None,tmp_path,log)['unattributed_s_per_epoch'] == 76
     record['mae_five_call_s'] = [33,33]
     assert M.real6_budget(record,None,tmp_path,log)['duplicated_mae_majority_gap_verdict'] == 'REFUTE'
+
+
+def test_mae_pair_plot_arithmetic_and_refusal(tmp_path):
+    record = dict(verdict='CONFIRM', sample_count=2, estimated_epoch_s={'old':800.,'new':160.}, compile_s=90.)
+    M.plot_mae_pair(record, tmp_path)
+    import json
+    data = json.loads((tmp_path/'mae_estimates.json').read_text())
+    assert data['estimated_gpu_h_saved_per_epoch'] == 640/3600
+    assert (tmp_path/'mae_before_after.png').read_bytes().startswith(b'\x89PNG')
+    with pytest.raises(ValueError):
+        M.plot_mae_pair(dict(record, verdict='REFUTE'), tmp_path)

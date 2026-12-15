@@ -237,6 +237,33 @@ def plot_real6(record, batch, run_dir, log_path, out):
     fig.tight_layout(rect=(0,.03,1,1));fig.savefig(out/'ranked_levers.png',dpi=180);plt.close(fig)
 
 
+def plot_mae_pair(record, out):
+    """Warm MAE cost; two sampled dates extrapolated to a 16-sample epoch."""
+    if record["verdict"] != "CONFIRM":
+        raise ValueError("Unconfirmed paired MAE result cannot produce savings")
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    costs = record["estimated_epoch_s"]
+    saving = (costs["old"] - costs["new"]) / 3600
+    fig, ax = plt.subplots(figsize=(8, 4))
+    bars = ax.bar(["Before: 5 calls/sample", "After: 1 call/sample"],
+                  [costs["old"], costs["new"]], color=["#D55E00", "#0072B2"])
+    ax.bar_label(bars, fmt="%.1f s")
+    ax.set(ylabel="Warm MAE wall time per 16-sample epoch [s, estimated]",
+           title="OceanBench MAE — 2026-12-15 — 2 samples × 6 days\n"
+                 "Mean of two order-balanced pairs, scaled ×8")
+    fig.text(.5, .01, f"Same executable; compile {record['compile_s']:.1f} s once/process, unchanged, excluded",
+             ha="center", fontsize=9)
+    fig.tight_layout(rect=(0, .04, 1, 1))
+    fig.savefig(out / "mae_before_after.png", dpi=180)
+    plt.close(fig)
+    (out / "mae_estimates.json").write_text(json.dumps(dict(
+        verdict=record["verdict"], measured_samples=record["sample_count"],
+        estimated_epoch_samples=16, estimated_epoch_s=costs,
+        estimated_gpu_h_saved_per_epoch=saving, compile_s=record["compile_s"]), indent=2))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', type=Path)
@@ -250,6 +277,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     record = json.loads(args.profile.read_text())
+    if record.get('mode') == 'mae_pair_no_updates':
+        plot_mae_pair(record, args.out)
+        return
     if record.get('mode') == 'real6_no_updates':
         batch = json.loads(args.batch.read_text()) if args.batch else None
         if batch is not None and batch.get('status') != 'FIT' and args.batch_log:

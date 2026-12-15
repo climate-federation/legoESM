@@ -187,3 +187,17 @@ Detailed handoff receipts: `profile_r2_claude_final_review.md`,
 `profile_r2_glm_closure.md`, `profile_r2_figure_verification.json`,
 `profile_r2_review_dispositions.md`, and `review_requests_profile.md` under
 `/scratch/b/b381103/oceanwb/handoff/`.
+
+## Round 3 — requested duplicate MAE fix
+
+ASKED: shared MAE fix, two six-day sample paired Slurm job <=1GPU-h, counting
+regression, before/after figure, local commits/report; no push/training/default
+change. A gate opt-in, B MAE helper, C paired measurement: Codex YES, GLM YES,
+Claude YES. Receipts in handoff/profile_r3_{glm,claude}_choices.md. Adopt Claude's
+old-vs-old determinism condition (Codex/Claude YES majority); no default move.
+Opt-in example: oceanbench_profile_gate_optin.args. No scientific calculation
+changed by MAE scheduling. Gate mode explicitly reduces adjoint date coverage.
+Preimplementation searches across production, scripts and tests found the sole
+shared MAE table and historical profile_real6; extend existing profile/plot
+scripts and direct tests. Branch already ocean/oceanbench-profile, energy head
+ef21fbb011 is ancestor; no merge needed. Worktree list receipt in handoff.

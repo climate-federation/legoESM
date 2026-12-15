@@ -192,3 +192,85 @@ def profile_real6(vg, lead_mae, params, sample, out, *, days, date, names, field
             raise RuntimeError("Repeated profile values differ")
     record["status"] = "FIT" if batch == 2 else "COMPLETE"
     save()
+
+
+def mae_pair_verdict(runs):
+    """Require deterministic finite baselines before attributing a byte mismatch."""
+    def equal(a, b):
+        return a.keys() == b.keys() and all(
+            a[k].dtype == b[k].dtype and a[k].shape == b[k].shape
+            and a[k].tobytes() == b[k].tobytes() for k in a)
+    if not all(np.isfinite(v).all() for run in runs for v in run.values()):
+        return "INCONCLUSIVE_NONFINITE"
+    if not equal(runs[0], runs[3]):
+        return "INCONCLUSIVE_BASELINE_NONDETERMINISM"
+    return "CONFIRM" if equal(runs[0], runs[1]) and equal(runs[3], runs[2]) else "REFUTE"
+
+
+def profile_mae_pair(lead_mae, aggregate, params, samples, fields, wall_call, out, *,
+                     days, dates, sample_indices, epoch, dt, normalizers, setup):
+    """Paired historical/fixed MAE reports on the SAME executable; no updates."""
+    import hashlib
+    if days != 6 or len(samples) != 2 or dt != 1800.0:
+        raise ValueError("Registered MAE pair requires two six-day, 1800 s samples")
+    out = Path(out)
+    record = dict(mode="mae_pair_no_updates", days=days, dt_s=dt, dates=dates,
+                  sample_indices=sample_indices, epoch=epoch, normalizers=normalizers,
+                  fields=list(fields), sample_count=len(samples), setup_s=setup,
+                  params=np.asarray(params.raw).tolist(), job=os.environ.get("SLURM_JOB_ID"),
+                  jax=jax.__version__, devices=[str(d) for d in jax.devices()],
+                  sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                  order=["old", "new", "new", "old"])
+    def save():
+        (out / "mae_pair.json").write_text(json.dumps(record, indent=2, allow_nan=False))
+    save()
+    exe, sec = timed(lambda: lead_mae.lower(params, samples[0]).compile())
+    record["compile_s"] = sec
+    record["executable_sha256"] = hashlib.sha256(exe.as_text().encode()).hexdigest()
+    # Prime every selected sample before timing either implementation.
+    record["warmup_s"] = [timed(lambda: lead_mae(params, x))[1] for x in samples]
+    record["cache_size_before"] = lead_mae._cache_size()
+    runs, times, archives = [], [], {}
+    for repeat, mode in enumerate(record["order"]):
+        raw, calls = {}, []
+        def logged(phase, call, **metadata):
+            calls.append(metadata["sample"])
+            result = wall_call("paired_" + mode + "_mae", call, repeat=repeat, **metadata)
+            if mode == "new":
+                result = {k: np.asarray(v) for k, v in result.items()}
+                raw.update({f"sample{metadata['sample']}_{k}": v for k, v in result.items()})
+            return result
+        def old_field(k, j, x):
+            v = np.asarray(logged("epoch_mae", lambda: lead_mae(params, x),
+                                  tag="paired_old", field=k, sample=j)[k])
+            raw[f"sample{j}_{k}"] = v
+            return v
+        def report():
+            if mode == "old":
+                # Exact historical field/sample ordering, np.asarray and np.mean.
+                return {k: np.mean([old_field(k, j, x) for j, x in enumerate(samples)], axis=0)
+                        for k in fields}
+            return aggregate(lead_mae, params, samples, fields, logged, "paired_new")
+        values, sec = timed(report)
+        raw.update({"mean_" + k: v for k, v in values.items()})
+        if len(calls) != len(samples) * (len(fields) if mode == "old" else 1):
+            raise RuntimeError("Wrong rollout count in paired MAE instrument")
+        times.append(dict(mode=mode, seconds=sec, calls=len(calls)))
+        runs.append(raw)
+        archives.update({f"run{repeat}_{k}": v for k, v in raw.items()})
+        record["timings"] = times
+        save()
+    record["cache_size_after"] = lead_mae._cache_size()
+    record["verdict"] = mae_pair_verdict(runs)
+    if record["cache_size_after"] != record["cache_size_before"]:
+        record["verdict"] = "INCONCLUSIVE_RECOMPILE"
+    record["raw_arrays"] = str(out / "mae_pair_arrays.npz")
+    np.savez(out / "mae_pair_arrays.npz", **archives)
+    record["array_sha256"] = {k: hashlib.sha256(v.tobytes()).hexdigest() for k, v in archives.items()}
+    record["estimated_epoch_samples"] = 16
+    record["estimated_epoch_s"] = {mode: float(np.mean([r["seconds"] for r in times if r["mode"] == mode]))
+                                    * 16 / len(samples) for mode in ("old", "new")}
+    save()
+    print(json.dumps(record, allow_nan=False), flush=True)
+    if record["verdict"] != "CONFIRM":
+        raise RuntimeError("MAE pair did not confirm: " + record["verdict"])

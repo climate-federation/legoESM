@@ -83,6 +83,10 @@ def parse_args(argv=None):
     p.add_argument("--days", type=int, default=2, help="rollout length [days]")
     p.add_argument("--n-samples", type=int, default=4)
     p.add_argument("--epochs", type=int, default=2)
+    p.add_argument("--gate-grad-samples", type=int, default=0,
+                   help="startup gradient checks on the first N samples (0 = all, unchanged "
+                        "default); remaining samples get daily forward field/loss finiteness "
+                        "checks only, which cannot detect adjoint-only failures on those dates")
     p.add_argument("--first-year", type=int, default=1993)
     p.add_argument("--last-year", type=int, default=2017)
     p.add_argument("--seed", type=int, default=0)
@@ -122,6 +126,10 @@ def parse_args(argv=None):
                    help="exact resume from a checkpoint.pkl (params, EMA, Adam state, epoch); "
                         "pass the interrupted run's --epochs and other flags unchanged")
     a = p.parse_args(argv)
+    n_gate_samples = (len(os.environ["OWB_SAMPLE_DATES"].split(","))
+                      if os.environ.get("OWB_SAMPLE_DATES") else a.n_samples)
+    if not 0 <= a.gate_grad_samples <= n_gate_samples:
+        p.error("--gate-grad-samples must be between 0 (all) and the sample count")
     if a.tbptt_days < 0:
         p.error("--tbptt-days must be >= 0")
     if a.stat_epochs > 0 and a.stat_members < 2:
@@ -202,6 +210,56 @@ def gate_failure(loss, grads):
     if np.isfinite(float(loss)) and not bad:
         return None
     return f"loss {float(loss)}, non-finite gradient for {bad}"
+
+
+def sample_mean_lead_mae(lead_mae, params, samples, fields, wall_call, tag):
+    """One rollout per sample; preserve the historical per-field np.mean inputs/order.
+
+    Timing records use layout=one_call_per_sample; older epoch_mae records were
+    emitted once per field per sample. Only the small diagnostic arrays are kept.
+    """
+    values = [{k: np.asarray(v) for k, v in wall_call(
+        "epoch_mae", lambda: lead_mae(params, x), tag=tag, sample=j,
+        layout="one_call_per_sample").items()} for j, x in enumerate(samples)]
+    return {k: np.mean([v[k] for v in values], axis=0) for k in fields}
+
+
+def forward_finite_loss(run_day, state, cfg, x, forcing, O):
+    """Score the forward rollout and reduce T/S/u/v/eta finiteness at EVERY day."""
+    def day(c, tw):
+        c = run_day(c, cfg, tw[2])
+        fields = O.state_fields(c)
+        finite = jnp.all(jnp.stack([jnp.all(jnp.isfinite(v)) for v in fields.values()]))
+        return c, (O.l1_loss(fields, tw[0], tw[1], x["std"]), finite)
+
+    _, (losses, finite) = scan_days(day, O.set_state_fields(state, x["ic"]),
+                                   (x["tgt"], x["w"], forcing))
+    return jnp.mean(losses), jnp.all(finite)
+
+
+def startup_gate_samples(vg, forward_check, params, samples, names, grad_samples,
+                         wall_call, dates):
+    """Yield the existing gradient gate or opt-in daily forward check per date.
+
+    Sample order is deterministic, before training shuffles. A finite forward
+    pass cannot certify finite gradients on dates without an adjoint check.
+    """
+    count = grad_samples or len(samples)
+    if not 1 <= count <= len(samples):
+        raise ValueError("gradient sample count must be in [1, sample count]")
+    for j, x in enumerate(samples):
+        if j < count:
+            loss, g = wall_call("startup_gate", lambda: vg(params, x),
+                                sample=j, date=str(dates[j]))
+            grads = {n: g.raw[i] for i, n in enumerate(names)}
+            msg = gate_failure(loss, grads)
+        else:
+            loss, finite = wall_call("startup_forward_gate", lambda: forward_check(params, x),
+                                     sample=j, date=str(dates[j]))
+            grads = None
+            msg = (None if np.isfinite(float(loss)) and bool(finite)
+                   else f"loss {float(loss)}, non-finite daily forward fields")
+        yield j, loss, grads, msg
 
 
 def _first_nan_op(step, s, cfg, fw, sf):
@@ -1097,6 +1155,12 @@ def main(argv=None):
         n = x["tgt"]["T"].shape[0]
         return jnp.mean(scan_days(day, s, (x["tgt"], x["w"], day_inputs(x), jnp.arange(n)))[1])
 
+    @jax.jit
+    def forward_check(params, x):
+        """Opt-in gate: finite T/S/u/v/eta at every day, plus finite scored loss."""
+        return forward_finite_loss(run_day, state0, params.to_latlon_config(base_cfg),
+                                   x, day_inputs(x), O)
+
     def stat_terms(params, x, which=None):
         """Multivariate energy score of an IC-perturbed ensemble's window mean, variance and the
         window mean's zonal spectra vs ORAS5's; the spin-up runs without gradient, the window with it."""
@@ -1174,8 +1238,7 @@ def main(argv=None):
 
     def mae_table(p_, tag):
         """Sample-mean MAE per lead day; u, v, eta printed in cm/s and cm."""
-        m = {k: np.mean([np.asarray(wall_call("epoch_mae", lambda: lead_mae(p_, x),
-                  tag=tag, field=k, sample=j)[k]) for j, x in enumerate(samples)], axis=0) for k in O.FIELDS}
+        m = sample_mean_lead_mae(lead_mae, p_, samples, O.FIELDS, wall_call, tag)
         scale = {"T": 1.0, "S": 1.0, "u": 100.0, "v": 100.0, "eta": 100.0}
         for d in range(a.days):
             print(f"[{label}] MAE {tag} lead day {d + 1}: " + " ".join(
@@ -1186,7 +1249,15 @@ def main(argv=None):
         if a.stat_epochs or a.eval_history or a.resume_checkpoint or a.continue_checkpoint:
             raise SystemExit("OWB_PROFILE measures the deterministic loss; checkpoint/eval/stat flags excluded")
         sys.path.insert(0, str(REPO / "scripts/bench"))
-        from profile_ocean_wb import profile_loss, profile_real6
+        from profile_ocean_wb import profile_loss, profile_real6, profile_mae_pair
+        if os.environ.get("OWB_PROFILE_MAE_PAIR"):
+            selected = np.random.default_rng(a.seed + 1 + ep0).permutation(len(samples))[:2]
+            profile_mae_pair(lead_mae, sample_mean_lead_mae, params,
+                             [samples[i] for i in selected], O.FIELDS, wall_call, a.out,
+                             days=a.days, dates=[str(dates[i]) for i in selected],
+                             sample_indices=selected.tolist(), epoch=ep0, dt=a.dt,
+                             normalizers=std, setup=profile_marks)
+            return
         if os.environ.get("OWB_PROFILE_REAL6"):
             first = int(np.random.default_rng(a.seed + 1 + ep0).permutation(len(samples))[0])
             profile_real6(vg, lead_mae, params, samples[first], a.out,
@@ -1413,10 +1484,11 @@ def main(argv=None):
         if bad:
             raise SystemExit(f"[{label}] FD check FAILED (eps {FD_GATE_EPS}, |AD/FD - 1| > 0.02): {bad}")
         raise SystemExit(0)
-    for j, x in enumerate(samples):
-        l0, g = wall_call("startup_gate", lambda: vg(params, x), sample=j, date=str(dates[j]))
-        per.append({n: g.raw[i] for i, n in enumerate(kn)})
-        msg = gate_failure(l0, per[-1])
+    for j, l0, grads, msg in startup_gate_samples(
+            vg, forward_check, params, samples, kn, a.gate_grad_samples, wall_call, dates):
+        x = samples[j]
+        if grads is not None:
+            per.append(grads)
         if msg:
             if not np.isfinite(float(l0)):
                 print(f"[{label}] first non-finite forward state: "
@@ -1424,7 +1496,8 @@ def main(argv=None):
                       flush=True)
             raise SystemExit(f"[{label}] GATE FAILED: sample {j} ({dates[j]}) {msg}")
     gate = {n: float(max(abs(float(p[n])) for p in per)) for n in kn}
-    print(f"[{label}] gate |grad| max over {len(samples)} samples: {gate}", flush=True)
+    print(f"[{label}] gate |grad| max over {len(per)} gradient samples: {gate}; "
+          f"{len(samples) - len(per)} forward-only dates (daily T/S/u/v/eta + loss)", flush=True)
     assert_no_inert_over(per)
     print(f"[{label}] GATE PASSED ({time.time() - t0:.0f} s)", flush=True)
 
@@ -1492,7 +1565,11 @@ def main(argv=None):
                                                          "epoch": resume_row["epoch"]},
         "resumed_from_checkpoint": None if a.resume_checkpoint is None else str(a.resume_checkpoint),
         "continued_from_checkpoint": None if a.continue_checkpoint is None else str(a.continue_checkpoint),
-        "gate_abs_grad_max": gate, "start_values": {n: float(v) for n, v in params.as_dict().items()}},
+        "gate_abs_grad_max": gate,
+        "gate_coverage": {"mode": "all_gradients" if not a.gate_grad_samples else "gradient_and_forward",
+                          "gradient_sample_indices": list(range(len(per))),
+                          "gradient_count": len(per), "forward_only_count": len(samples) - len(per)},
+        "start_values": {n: float(v) for n, v in params.as_dict().items()}},
         indent=1, default=str))
     if a.resume_checkpoint is None and a.continue_checkpoint is None:
         hist_path.write_text("")

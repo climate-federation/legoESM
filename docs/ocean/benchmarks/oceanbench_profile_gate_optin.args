@@ -1,0 +1,5 @@
+# Optional startup coverage, approved in round-3 detail vote. Append to an existing
+# trainer invocation; production default remains all-date gradients.
+# First sample is index0 in deterministic sample order. Others: daily T/S/u/v/eta
+# plus loss finiteness only; finite-forward/nonfinite-adjoint failures can escape.
+--gate-grad-samples 1

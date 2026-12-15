@@ -557,3 +557,94 @@ def test_wall_timing_preserves_adam_ema_and_logs_only_when_enabled(monkeypatch, 
     assert all(e['elapsed_s'] > 0 and e['end_unix_ns'] >= e['start_unix_ns'] for e in events)
     for a,b in zip(jax.tree.leaves(plain),jax.tree.leaves(logged)):
         np.testing.assert_array_equal(a,b)
+
+
+def test_mae_mean_calls_once_per_sample_and_preserves_every_bit():
+    fields = O.FIELDS
+    samples = [0, 1, 2]
+    calls = []
+    def lead(p, x):
+        calls.append(x)
+        return {k: np.array([-0.0, 1e16, -1e16, x + .125 + i], np.float64)
+                for i, k in enumerate(fields)}
+    wall = lambda phase, fn, **metadata: fn()
+    old = {k: np.mean([np.asarray(lead(None, x)[k]) for x in samples], axis=0) for k in fields}
+    assert len(calls) == len(fields) * len(samples)
+    calls.clear()
+    new = T.sample_mean_lead_mae(lead, None, samples, fields, wall, "test")
+    assert calls == samples  # FAILS with the historical field-outer comprehension.
+    for k in fields:
+        assert old[k].dtype == new[k].dtype
+        assert old[k].tobytes() == new[k].tobytes()
+
+
+def test_gate_sample_coverage_default_and_opt_in():
+    from types import SimpleNamespace
+    calls = []
+    def vg(p, x):
+        calls.append(("grad", x))
+        return 2.0, SimpleNamespace(raw=np.array([.5, -2.0]))
+    def forward(p, x):
+        calls.append(("forward", x))
+        return 2.0, True
+    wall = lambda phase, fn, **metadata: fn()
+    samples = list(range(16))
+    full = list(T.startup_gate_samples(vg, forward, None, samples, ["a", "b"], 0, wall, samples))
+    assert calls == [("grad", x) for x in samples]
+    assert all(r[3] is None and r[2] == {"a": .5, "b": -2.0} for r in full)
+    calls.clear()
+    fast = list(T.startup_gate_samples(vg, forward, None, samples, ["a", "b"], 1, wall, samples))
+    assert calls == [("grad", 0)] + [("forward", x) for x in samples[1:]]
+    assert fast[0][2] == full[0][2]
+    assert all(r[2] is None and r[3] is None for r in fast[1:])
+    for count in (-1, 17):
+        with pytest.raises(ValueError):
+            list(T.startup_gate_samples(vg, forward, None, samples, ["a", "b"], count, wall, samples))
+
+
+def test_opt_in_gate_rejects_bad_remaining_date_and_bad_first_gradient():
+    from types import SimpleNamespace
+    from legoesm.training.inert_params import assert_no_inert_over
+    wall = lambda phase, fn, **metadata: fn()
+    vg = lambda p, x: (1., SimpleNamespace(raw=np.array([1.])))
+    # Planted failure in the forward reduction must reject this remaining date.
+    forward = lambda p, x: (1., False)
+    rows = list(T.startup_gate_samples(vg, forward, None, [0, 1], ["a"], 1, wall, [0, 1]))
+    assert rows[0][3] is None and "non-finite" in rows[1][3]
+    rows = list(T.startup_gate_samples(vg, lambda p,x: (np.inf, True), None,
+                                     [0, 1], ["a"], 1, wall, [0, 1]))
+    assert rows[1][3] is not None
+    badvg = lambda p, x: (1., SimpleNamespace(raw=np.array([np.nan])))
+    assert list(T.startup_gate_samples(badvg, forward, None, [0], ["a"], 1, wall, [0]))[0][3]
+    with pytest.raises((ValueError, RuntimeError, AssertionError)):
+        assert_no_inert_over([{"a": 0.}])
+
+
+def test_gate_cli_default_and_bounds(monkeypatch):
+    monkeypatch.delenv("OWB_SAMPLE_DATES", raising=False)
+    argv = ["--store", "s", "--out", "o", "--forcing", "bulk", "--n-samples", "16"]
+    assert T.parse_args(argv).gate_grad_samples == 0
+    assert T.parse_args(argv + ["--gate-grad-samples", "1"]).gate_grad_samples == 1
+    for n in (-1, 17):
+        with pytest.raises(SystemExit):
+            T.parse_args(argv + ["--gate-grad-samples", str(n)])
+    monkeypatch.setenv("OWB_SAMPLE_DATES", "2000-01-01,2001-01-01")
+    with pytest.raises(SystemExit):
+        T.parse_args(argv + ["--gate-grad-samples", "3"])
+
+
+def test_forward_gate_detects_day5_failure_even_with_finite_day6_and_loss():
+    from types import SimpleNamespace
+    import jax
+    toy = SimpleNamespace(set_state_fields=lambda state, ic: state,
+                          state_fields=lambda state: {k: state for k in O.FIELDS},
+                          l1_loss=lambda fields, target, weights, std: jnp.array(2.))
+    x = {"ic": None, "std": {}, "tgt": jnp.arange(6), "w": jnp.ones(6)}
+    forcing = jnp.array([1., 2., 3., 4., jnp.nan, 6.])
+    # Each step deliberately replaces the state: final state is finite again.
+    checked = lambda f: T.forward_finite_loss(lambda state,cfg,frc: frc, jnp.array(0.), None, x, f, toy)
+    for fn in (checked, jax.jit(checked)):
+        loss, finite = fn(forcing)
+        assert float(loss) == 2. and not bool(finite)
+        loss, finite = fn(forcing.at[4].set(5.))
+        assert float(loss) == 2. and bool(finite)

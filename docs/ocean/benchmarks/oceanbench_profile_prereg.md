@@ -57,3 +57,22 @@ saving quoted from one-day fit. No FD sweeps or device trace in these six-day
 jobs: prior FD instrument controls remain, while these jobs answer wall-time
 and capacity. Every job <=55 min and clean committed tree at submission/start.
 All detail choices recorded PENDING-VOTE until independent review replies.
+
+
+Round-3 preregistration (before paired MAE job, 2026-12-15): run5 setup, same
+16 pooled normalizers/resumed params, first TWO seed1+epoch30 shuffled samples,
+six days/1800s, one A10080 <=55min. No gradient, optimizer or training. Compare
+historical field-outer/sample-inner mean against production one-call/sample
+helper, SAME lead_mae executable, dtype/order/scaling unchanged. Warm each date;
+time old/new/new/old (10/2/2/10 calls). Save every field's six-lead per-sample
+array plus means, SHA256, parameters, dates, JAX/cache/executable/Git/job stamps.
+CONFIRM = finite, identical dtype/shape/bytes in both pairs, old-vs-old stable,
+cache count unchanged. REFUTE = any pair byte mismatch with deterministic
+finite baseline. INCONCLUSIVE = nonfinite, old-vs-old mismatch or recompilation;
+do not attribute nondeterminism to refactor. Raw arrays allow independent check.
+Report observed two-sample times, scaled16/samplecount=8 estimates separately;
+compile unchanged/excluded from warm savings. No whole-training speed claim.
+Counting stub must fail on historical comprehension; planted nonzero mismatch,
+nonfinite and nondeterminism must fail byte gate. Shared heldout MAE path fixed;
+other7->3 rollouts remain deferred. Opt-in gate choice A and details B/C voted
+YES Codex/Claude/GLM; Claude old-vs-old condition adopted (Codex YES).
