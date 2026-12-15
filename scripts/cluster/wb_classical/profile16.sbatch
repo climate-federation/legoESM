@@ -26,7 +26,10 @@ export LEGOESM_JIT_CACHE_DIR="" PYTHONUNBUFFERED=1
 mkdir -p "$PROFILE_OUT"
 sha256sum "$INSTRUMENT_ROOT/scripts/bench/profile_wb_classical.py" config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml > "$PROFILE_OUT/inputs.sha256"
 srun --nodes=4 --ntasks=4 --ntasks-per-node=1 --gpus-per-node=4 bash -c '
-export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$PROFILE_OUT/hlo_$SLURM_PROCID --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
+export XLA_FLAGS="--xla_gpu_autotune_level=0"
+if [[ "$SLURM_PROCID" == 0 ]]; then
+  export XLA_FLAGS="$XLA_FLAGS --xla_dump_to=$PROFILE_OUT/hlo_0 --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
+fi
 exec /work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python -u "$INSTRUMENT_ROOT/scripts/bench/profile_wb_classical.py" \
   --deck config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml \
   --model-sha b3b7586c91a7d9b04924bd39ac9fa5c7ce163dd3 \

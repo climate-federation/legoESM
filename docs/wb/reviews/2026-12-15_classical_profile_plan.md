@@ -86,6 +86,10 @@ unknown launch attribution; no inferred component seconds; retain empty JIT
 cache for comparability with the original launcher during the profile.
 VOTE-PENDING: Claude / GLM for every pick. No majority is claimed.
 Persistent caching for production remains a separate unresolved vote.
+Codex pick: dump HLO on rank 0 only, retaining timing/metadata JSON from
+every rank; avoid four copies of the large dump. The source census describes
+that rank's compiled program. Compile timings include rank 0 dump overhead.
+VOTE-PENDING Claude / GLM.
 
 ## Review gate
 
