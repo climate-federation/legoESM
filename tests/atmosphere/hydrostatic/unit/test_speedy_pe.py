@@ -277,6 +277,188 @@ def test_global_mean_lnps_tendency(setup):
     np.testing.assert_array_equal(np.asarray(tf.lnps[1:]), np.asarray(t0.lnps[1:]))
 
 
+def _hs_mass_series(grid, sigma, cfg, n):
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    from legoesm.atmosphere.forcing.idealized.held_suarez import (
+        held_suarez_forcing_spectral)
+    s = sp.speedy_rest_state(grid, sigma)
+    nz = isothermal_rest_state_spectral(grid, sigma, T_init=0.0)
+    s = s._replace(T_hat=s.T_hat.replace(data=s.T_hat.data + nz.T_hat.data))
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    M0 = float(sp.speedy_global_mass(s, grid))
+    out = []
+    for _ in range(n):
+        s = m.step(s, sp.SPEEDY_T30_DT, physics_fn=held_suarez_forcing_spectral)
+        out.append(float(sp.speedy_global_mass(s, grid)) / M0 - 1)
+    return np.abs(np.asarray(out))
+
+
+def test_held_suarez_mass_conserved_to_round_off(setup):
+    """Regression (matrix HS row, 6.8e-8 after 2 days): Held-Suarez T30L8
+    from SPEEDY's rest state, 1 day.  The default (n = 0 ln p_s from the
+    conserved mass) keeps the global mass to round-off at EVERY step; the
+    integrated n = 0 tendency drifts O(dt^2) (convex exp map of the linear
+    leapfrog / semi-implicit / RAW updates of ln p_s)."""
+    grid, sigma, cfg, _ = setup
+    assert cfg.mass_diagnostic_n0
+    d = _hs_mass_series(grid, sigma, cfg, 36)
+    assert d.max() < 1e-13, d.max()
+    old = _hs_mass_series(grid, sigma, cfg._replace(mass_diagnostic_lnps_mean=False), 36)
+    assert old.max() > 1e-8
+
+
+def test_mass_diagnostic_n0_changes_only_the_mean_lnps(setup):
+    """The n = 0 mode has no gradient: from the same carry, one step with and
+    without the mass-diagnosed n = 0 differs ONLY in lnps_hat[0] (vor, div,
+    T and every n > 0 ln p_s mode bit-identical), on both stored levels; and
+    each stored level then carries level n's mass."""
+    grid, sigma, cfg, ops = setup
+    rng = np.random.default_rng(3)
+    lowl = ((np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 8))
+    s0 = sp.speedy_rest_state(grid, sigma)
+    s0 = s0._replace(
+        T_hat=s0.T_hat.replace(data=s0.T_hat.data + jnp.asarray(
+            rng.standard_normal((grid.n_sh, 8)) * lowl[:, None])),
+        lnps_hat=s0.lnps_hat.replace(data=s0.lnps_hat.data + 1e-2 * jnp.asarray(
+            rng.standard_normal(grid.n_sh) * lowl)))
+    off = cfg._replace(mass_diagnostic_lnps_mean=False)
+    c = sp.speedy_startup(s0, grid, sigma, ops, off, sp.SPEEDY_T30_DT)
+    a = sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, sp.SPEEDY_T30_DT)
+    b = sp.speedy_leapfrog_step(c, grid, sigma, ops, off, sp.SPEEDY_T30_DT)
+    m_n = float(jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, c.curr.lnps_hat.data))))
+    for xa, xb in ((a.prev, b.prev), (a.curr, b.curr)):
+        for f in ("vor_hat", "div_hat", "T_hat"):
+            np.testing.assert_array_equal(np.asarray(getattr(xa, f).data),
+                                          np.asarray(getattr(xb, f).data))
+        np.testing.assert_array_equal(np.asarray(xa.lnps_hat.data[1:]),
+                                      np.asarray(xb.lnps_hat.data[1:]))
+        assert xa.lnps_hat.data[0] != xb.lnps_hat.data[0]
+        m = float(jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, xa.lnps_hat.data))))
+        assert abs(m / m_n - 1) < 4e-15
+    # the startup's x1 carries level 0's mass too
+    c1 = sp.speedy_startup(s0, grid, sigma, ops, cfg, sp.SPEEDY_T30_DT)
+    m0 = float(jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, s0.lnps_hat.data))))
+    m1 = float(jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, c1.curr.lnps_hat.data))))
+    assert abs(m1 / m0 - 1) < 4e-15
+
+
+def _qmass(grid, st):
+    return float(jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, st.lnps_hat.data))))
+
+
+@pytest.mark.parametrize("kx", [7, 8])
+def test_mass_diagnostic_n0_spatially_varying_air_source(setup, kx):
+    """A spatially varying physics ln p_s source on a moving state: BOTH
+    stored levels of the startup and of every leapfrog step carry exactly
+    the previous level-n mass plus the source's quadrature-mass gain
+    ``dt int S_col dA / sum(dsigma)`` (at L7, sum(dsigma) = 0.98)."""
+    grid, sigma, cfg, ops = setup
+    if kx != 8:
+        sigma = sp.speedy_sigma_coordinate(kx)
+        ops = sp.speedy_operators(grid, sigma, cfg)
+    sumds = float(np.sum(np.asarray(sigma.dsigma)))
+    rng = np.random.default_rng(11)
+    lowl = ((np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 8))
+    s = sp.speedy_rest_state(grid, sigma)
+    s = s._replace(T_hat=s.T_hat.replace(data=s.T_hat.data + jnp.asarray(
+        0.5 * rng.standard_normal((grid.n_sh, kx)) * lowl[:, None])))
+    lat = np.asarray(grid.lat2d)
+    lon = np.asarray(grid.lon2d)
+    rate = 1e-6 * (1.0 + np.cos(lat) ** 2 * np.cos(2 * lon)) - 0.4e-6 * np.sin(lat)
+    z = jnp.zeros_like(s.vor_hat.data)
+    ph = s._replace(vor_hat=s.vor_hat.replace(data=z), div_hat=s.div_hat.replace(data=z),
+                    T_hat=s.T_hat.replace(data=z),
+                    lnps_hat=s.lnps_hat.replace(data=sh_analysis(grid, jnp.asarray(rate))),
+                    tracers={})
+    dt = 2400.0
+
+    def gain(lag):
+        _, S, _ = sp.speedy_physics_air_sources(ph, lag, grid, ops)
+        return dt * float(jnp.sum(grid.grid_area * jnp.sum(S, -1))) / sumds
+
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph)
+    want = _qmass(grid, s) + gain(s)
+    assert abs(gain(s)) > 1e-6 * want
+    for lev in (c.prev, c.curr):
+        assert abs(_qmass(grid, lev) / want - 1) < 5e-15
+    for _ in range(4):
+        want = _qmass(grid, c.curr) + gain(c.prev)
+        c = sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, dt, physics_tend=ph)
+        for lev in (c.prev, c.curr):
+            assert abs(_qmass(grid, lev) / want - 1) < 5e-15
+
+
+def test_mass_diagnostic_n0_driver_path_restart(setup):
+    """The driver's precomputed-physics path (forcing_data given): mass to
+    round-off every step, and a restart from the saved carry continues bit
+    for bit."""
+    from legoesm.atmosphere.forcing.idealized.held_suarez import (
+        held_suarez_forcing_spectral)
+    grid, sigma, cfg, _ = setup
+
+    def phys(st, g, sg, forcing):
+        return held_suarez_forcing_spectral(st, g, sg)
+    s0 = _wet_state(grid, sigma)
+    f = jnp.zeros(())
+    M0 = _qmass(grid, s0)
+    a = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    sa = s0
+    for i in range(10):
+        sa = a.step(sa, 2400.0, physics_fn=phys, forcing_data=f)
+        assert abs(_qmass(grid, sa) / M0 - 1) < 1e-13
+        if i == 4:
+            saved, mid = a.carry, sa
+    b = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    b.set_carry(saved, 2400.0)
+    sb = mid
+    for _ in range(5):
+        sb = b.step(sb, 2400.0, physics_fn=phys, forcing_data=f)
+    for x, y in zip(jax.tree.leaves(a.carry), jax.tree.leaves(b.carry)):
+        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
+
+
+def test_mass_diagnostic_n0_jvp(setup):
+    """Forward-mode AD through a jitted leapfrog step: a perturbation of an
+    n > 0 ln p_s mode of level n moves the new level's mass exactly as it
+    moves level n's (the conserved mass), and the tangent is finite."""
+    grid, sigma, cfg, ops = setup
+    rng = np.random.default_rng(5)
+    lowl = ((np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 8))
+    s0 = sp.speedy_rest_state(grid, sigma)
+    s0 = s0._replace(T_hat=s0.T_hat.replace(data=s0.T_hat.data + jnp.asarray(
+        rng.standard_normal((grid.n_sh, 8)) * lowl[:, None])))
+    c = sp.speedy_startup(s0, grid, sigma, ops, cfg, sp.SPEEDY_T30_DT)
+    mode = jnp.zeros(grid.n_sh, complex).at[3].set(1.0)
+
+    def f(eps):
+        cur = c.curr._replace(lnps_hat=c.curr.lnps_hat.replace(
+            data=c.curr.lnps_hat.data + eps * mode))
+        new = sp.speedy_leapfrog_step(c._replace(curr=cur), grid, sigma, ops,
+                                      cfg, sp.SPEEDY_T30_DT).curr
+        q = lambda st: jnp.sum(grid.grid_area * jnp.exp(  # noqa: E731
+            sh_synthesis(grid, st.lnps_hat.data)))
+        return q(new), q(cur)
+    (mn, mc), (tn, tc) = jax.jit(lambda e: jax.jvp(f, (e,), (1.0,)))(0.0)
+    assert np.isfinite(float(tn)) and abs(float(tc)) > 0
+    np.testing.assert_allclose(float(tn), float(tc), rtol=1e-9)
+    assert abs(float(mn) / float(mc) - 1) < 5e-15
+
+
+def test_mass_diagnostic_n0_resolution(setup):
+    """None (default) = on unless SPEEDY's faithful ln p_s invariant; an
+    explicit True together with it is refused (two n = 0 invariants)."""
+    _, _, cfg, _ = setup
+    assert cfg.mass_diagnostic_lnps_mean is None and cfg.mass_diagnostic_n0
+    assert not cfg._replace(speedy_mean_lnps_invariant=True).mass_diagnostic_n0
+    assert not cfg._replace(mass_diagnostic_lnps_mean=False).mass_diagnostic_n0
+    bad = cfg._replace(mass_diagnostic_lnps_mean=True, speedy_mean_lnps_invariant=True)
+    with pytest.raises(ValueError, match="conflicts"):
+        bad.mass_diagnostic_n0
+    grid, sigma, _, _ = setup
+    with pytest.raises(ValueError, match="conflicts"):
+        sp.SpeedyPrimitiveEquationModel(grid, sigma, bad)
+
+
 def test_explicit_alph0_runs_linear_terms_at_level_n(setup):
     """alph = 0 (SPEEDY's explicit branch): the gravity-wave terms read level
     n, no implicit solve; physics and diffusion still read n-1."""
@@ -543,8 +725,11 @@ def test_tracer_transport_free_stream_positive_conservative(setup):
     one = np.asarray(s.tracers["one"])
     assert np.max(np.abs(one - 1.0)) < 1e-12
     air = float(sp.speedy_global_mass(s, grid)) / M0 - 1
+    # the air is conserved to round-off (n = 0 ln p_s diagnosed from the
+    # mass), so both are at round-off: compare at its level
+    assert abs(air) < 1e-13
     np.testing.assert_allclose(_tracer_mass(grid, sigma, s, "one") / W0 - 1, air,
-                               rtol=1e-6, atol=1e-15)
+                               rtol=1e-6, atol=1e-14)
     assert np.min(np.asarray(s.tracers["q_v"])) >= 0.0
     assert np.max(np.abs(np.asarray(s.tracers["q_v"]) - q0)) > 1e-6   # it moves
 
@@ -823,9 +1008,64 @@ def test_infeasible_air_sink_is_refused_without_tracers(setup):
     assert m.carry is None
     assert m._phys_state is None and m._sfc_precip is None
     # the pure step reports it too (traced callers)
-    c = sp.speedy_startup(s, grid, sigma, sp.speedy_operators(grid, sigma, cfg),
-                          cfg, dt, physics_tend=tend)
+    ops = sp.speedy_operators(grid, sigma, cfg)
+    for c_ in (cfg, cfg._replace(mass_diagnostic_lnps_mean=False)):
+        c = sp.speedy_startup(s, grid, sigma, ops, c_, dt, physics_tend=tend)
+        assert float(c.tracer_sink_deficit) > 0.0
+        # and the leapfrog (from a feasible startup)
+        c0 = sp.speedy_startup(s, grid, sigma, ops, c_, dt)
+        c1 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, c_, dt, physics_tend=tend)
+        assert float(c1.tracer_sink_deficit) > 0.0
+
+
+def test_nonpositive_diagnosed_mass_target_is_refused(setup, monkeypatch):
+    """Cancellation edge (review): a post-source target mass <= 0 that every
+    column check passed is still reported as infeasible (startup and
+    leapfrog) and refused by step(), not diagnosed into log(<= 0)."""
+    grid, sigma, cfg, ops = setup
+    s = sp.speedy_rest_state(grid, sigma)
+    z = jnp.zeros_like(s.vor_hat.data)
+    tend = s._replace(vor_hat=s.vor_hat.replace(data=z), div_hat=s.div_hat.replace(data=z),
+                      T_hat=s.T_hat.replace(data=z),
+                      lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)))
+    dt = 2400.0
+    c0 = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
+    assert float(sp.speedy_startup(s, grid, sigma, ops, cfg, dt,
+                                   physics_tend=tend).tracer_sink_deficit) == 0.0
+    M = jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, s.lnps_hat.data)))
+    # a gain that cancels the mass exactly (target 0), then just beyond it;
+    # every column check passes (the actual source is zero)
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -M)
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=tend)
     assert float(c.tracer_sink_deficit) > 0.0
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -(1 + 1e-12) * M)
+    c1 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=tend)
+    assert float(c1.tracer_sink_deficit) > 0.0
+
+    # +inf (an overflowing global sum) and NaN are refused too (NaN deficit)
+    for bad in (jnp.inf, jnp.nan):
+        monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_, b=bad: b)
+        c2 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=tend)
+        assert np.isnan(float(c2.tracer_sink_deficit))
+
+    def phys(state, grid_, sigma_, phys_state=None, forcing=None):
+        return tend, None
+    # through step(): exactly 0 at the startup, and a rejected LEAPFROG step
+    # keeps the existing carry
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -M)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    with pytest.raises(RuntimeError, match="infeasible"):
+        m.step(s, dt, physics_fn=phys, phys_state="input")
+    assert m.carry is None
+    # (a fresh model: the jitted startup above is cached with the -M gain)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: 0.0 * M)
+    s1 = m.step(s, dt, physics_fn=phys, phys_state="input")
+    kept = m.carry
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -(1 + 1e-12) * M)
+    with pytest.raises(RuntimeError, match="infeasible"):
+        m.step(s1, dt, physics_fn=phys, phys_state="input")
+    assert m.carry is kept
 
 
 def test_failed_step_keeps_the_published_physics_outputs(setup):
@@ -918,14 +1158,19 @@ def test_integrate_carry_reports_the_worst_step(setup, monkeypatch):
     assert float(c.tracer_substeps_needed) == 99.0
 
 
-def test_tracer_budget_closes_with_the_surface_reservoir(setup):
+@pytest.mark.parametrize("integrated_n0", [True, False])
+def test_tracer_budget_closes_with_the_surface_reservoir(setup, integrated_n0):
     """Held-Suarez (no tracer sources), 10 steps: the atmosphere's tracer
-    mass changes (the dycore's residual air flux carries it through the
-    surface), and that change plus the diagnosed surface reservoir is zero to
-    round-off: in - out - d(storage) - reservoir = 0, per tracer."""
+    mass change plus the diagnosed surface reservoir is zero to round-off
+    (in - out - d(storage) - reservoir = 0, per tracer).  With the n = 0
+    ln p_s tendency integrated the dycore's air drifts and the residual air
+    flux carries tracer through the surface (the reservoir is needed); with
+    the default (n = 0 from the conserved mass) the tracer mass itself is
+    conserved to round-off."""
     from legoesm.atmosphere.forcing.idealized.held_suarez import (
         held_suarez_forcing_spectral)
     grid, sigma, cfg, ops = setup
+    cfg = cfg._replace(mass_diagnostic_lnps_mean=not integrated_n0)
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     s0 = _wet_state(grid, sigma)
     s = s0
@@ -936,7 +1181,10 @@ def test_tracer_budget_closes_with_the_surface_reservoir(setup):
         w0 = _tracer_mass(grid, sigma, s0, k)
         dw = _tracer_mass(grid, sigma, s, k) - w0
         resv = float((np.asarray(m.carry.reservoir[k]) * area).sum())
-        assert abs(dw) > 1e-11 * w0        # the reservoir is needed
+        if integrated_n0:
+            assert abs(dw) > 1e-11 * w0    # the reservoir is needed
+        else:
+            assert abs(dw) < 1e-13 * w0    # tracer mass conserved
         assert abs(dw + resv) < 1e-13 * w0
 
 

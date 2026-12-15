@@ -221,8 +221,13 @@ def test_wind_increment_is_dt_times_face_interpolated_tendency(setup):
     out = model.step(state, DT, physics_fn=fn)
     got_du = np.asarray(out.u - ref.u)
     got_dv = np.asarray(out.v - ref.v)
-    exp_du = DT * np.asarray(interp_cell_to_uface(du_c))
-    exp_dv = DT * np.asarray(interp_cell_to_vface_halo(dv_c))
+    # mass-weighted onto the face layer masses (#2862): avg(du dp)/avg(dp)
+    # the mass the physics saw: no physics p_s / water change and the
+    # pressure floor inactive here, so the dynamics-only p_s (codex r3)
+    dp = sigma.layer_thickness_dp(ref.p_s)
+    dp_u, dp_v = interp_cell_to_uface(dp), interp_cell_to_vface_halo(dp)
+    exp_du = DT * np.asarray(interp_cell_to_uface(du_c * dp) / dp_u)
+    exp_dv = DT * np.asarray(interp_cell_to_vface_halo(dv_c * dp) / dp_v)
     # away from the poles the polar filter is the identity
     mid = slice(n_lat // 4, 3 * n_lat // 4)
     np.testing.assert_allclose(got_du[mid], exp_du[mid], rtol=1e-11, atol=1e-15)
@@ -235,12 +240,15 @@ def test_wind_increment_is_dt_times_face_interpolated_tendency(setup):
     # expected increment with the model's own operator and compare bitwise
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         fourier_filter_3d, pad_lon_cgrid)   # the module's own names
-    f_int = fourier_filter_3d(jnp.asarray(exp_du)[:, :-1, :], grid, model._polar_mask)
-    f_du = np.asarray(jnp.concatenate([f_int, pad_lon_cgrid(f_int, halo=1)[:, -1:, :]], axis=1))
+    # (the filter acts on the face MOMENTUM avg(du dp), #2862)
+    m_u = jnp.asarray(exp_du) * dp_u
+    f_int = fourier_filter_3d(m_u[:, :-1, :], grid, model._polar_mask)
+    f_du = np.asarray(jnp.concatenate([f_int, pad_lon_cgrid(f_int, halo=1)[:, -1:, :]], axis=1) / dp_u)
     np.testing.assert_allclose(got_du, f_du, rtol=1e-11, atol=1e-15)
     # v: the v-face mask on every INTERIOR face row (codex: equator +
     # walled endpoints alone pass with the wrong mask or no filter)
-    f_dv = np.asarray(fourier_filter_3d(jnp.asarray(exp_dv), grid, model._polar_mask_v))
+    f_dv = np.asarray(fourier_filter_3d(jnp.asarray(exp_dv) * dp_v, grid,
+                                        model._polar_mask_v) / dp_v)
     assert model._polar_mask_v is not None and np.abs(f_dv[1:-1] - exp_dv[1:-1]).max() > 0.0
     np.testing.assert_allclose(got_dv[1:-1], f_dv[1:-1], rtol=1e-11, atol=1e-15)
 

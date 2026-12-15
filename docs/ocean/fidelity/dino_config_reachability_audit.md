@@ -95,3 +95,47 @@ Method note: the audit inferred "NEMO has a seasonal cycle, lego's wind does
 not" from the card's `ln_ann_cyc=T` comment without checking whether NEMO's WIND
 consumes it. Rule 0 — read the oracle's source for the specific quantity, not
 the flag that nominally governs it.
+
+## Mesh coupling of the certified MLF card (#2746, code re-read on main 2026-12-14)
+
+**The certified `nemo_dino_kamm_mlf` card runs only where the `nemo_*` mesh
+fields exist, and today the DINO driver builds them only for NEMO's R1 mesh
+(`nemo_faithful_grid=True`, 52x199).** The off-mesh probe of 2026-10-23
+(`lesommer/my-legoESM-ocean-experiments`, run
+`kraken_2026-10-23_dino-r4-card-60d`) found that on the analytic Mercator grid
+the card stops within 30 s at the guard in `_tke_step_entry_n2_bundle`
+(`ocean_model_latlon_cgrid.py`), which raises when `nemo_gdept_0` /
+`nemo_gdepw_0` / `nemo_e3t_0` are absent. That failure is the probe's
+receipt; the points below are read off the code, not re-run.
+
+Why switching `tke_n2_evaluation_stage` to `implicit_solve_state` does not
+help:
+
+- The bundle returns early for that stage only when GM/Redi is not on the
+  carried route. The card sets `gm_redi_slope_n2_evaluation='carried_step_entry'`
+  with `gm_redi_slope_n2='nemo_bn2'`, so the carried slope N² still builds the
+  bundle and reaches the raw-mesh check.
+- **Misleading error text:** that check's message names only
+  `tke_n2_evaluation_stage='step_entry'`, even when it is reached through the
+  GM/Redi carried route with the TKE stage already switched.
+- With `wzv_call2_evaluation='nemo_literal'` (set by the card), `_step_impl`
+  reads `z_coord.nemo_e3t_0` directly for the QCO Kmm velocity cycle / tracer
+  face thickness. This is a bare attribute read, not a guarded refusal, and
+  has no reconstructed-ladder alternative.
+- The issue also lists bottom-boundary-layer geometry reads. On main those
+  are conditional on `bbl_adv_option==2` or `bbl_diffusive_option==1`; both
+  default to 0 and neither DINO card sets them, so they are not a mesh
+  dependency of the current card.
+
+The checks test field *presence*, not provenance: they cannot tell a raw NEMO
+ladder from a reconstructed one stored under the `nemo_*` names.
+
+**Consequence for the DINO resolution hierarchy:** R1 is the only resolution
+with a certified NEMO-faithful lane. The generic mesh builder
+(`nemo_dino_mesh(NemoDinoNamelist)`, `rn_e1_deg` configurable) can produce
+raw fields for other resolutions, but the DINO driver's faithful domain is
+fixed to R1, and no other resolution has been certified against NEMO. Until
+then R2+ runs use non-card lanes (e.g. the `nemo_paper` overlay). Running the
+certified card elsewhere is a deliberate porting/certification step with its
+own oracle (wire the mesh builder for that resolution, re-run the NEMO
+comparison), not a one-switch config deviation.

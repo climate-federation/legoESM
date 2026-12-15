@@ -1186,11 +1186,16 @@ def make_voronoi_mpi_step(
         # mixed-precision run's owned cells could diverge from serial beyond
         # the reduction-order residual, and the fp64 mass-fixer correction
         # would otherwise leave p_s in fp64 (carry-dtype instability).
+        phis_in = state.phis  # static terrain (#2704/#2766), input bytes
         state = cast_pytree(state, None, "compute")
+        # ``phis`` is static: SSP-RK stage combinations move a zero-tendency
+        # leaf by ULPs, so every stage sees the step's input terrain and the
+        # integrator's terrain output is dropped (serial #2764 pattern).
         state_new = dispatch_integrator(
-            state, lambda s: _mpi_tendency_fn(s, dt), dt,
+            state,
+            lambda s: _mpi_tendency_fn(s._replace(phis=state.phis), dt), dt,
             config.time_integrator,
-        )
+        )._replace(phis=state.phis)
         if getattr(config, "energy_fixer", False):
             # Dycore energy fixer, mirroring the serial ``_step_jit`` (F15):
             # owned cells + one allreduce-SUM (AD-safe).  The cell KE reads
@@ -1388,8 +1393,10 @@ def make_voronoi_mpi_step(
                                      None),
                 layer_dp=sigma_coord.layer_thickness_dp)
 
+        # #2766: the returned terrain IS the input terrain, bit for bit.
         return (finalize_to_storage(
-                    cast_pytree(state_new, None, "storage")),
+                    cast_pytree(state_new, None, "storage"))._replace(
+                        phis=phis_in),
                 phys_state_out, sfc_diag, _led_step)
 
     logger.info(

@@ -231,3 +231,50 @@ def test_distributed_polar_filter_is_ad_safe():
         assert gnorm > 0.0, "zero gradient — filter VJP is inert"
     finally:
         set_polar_filter_lon_gather(None, None)
+
+
+def test_polar_heat_projection_lon_split_matches_serial():
+    """#2819: the frictional-heat polar projection's zonal (k = 0) means go
+    through the filter's lon gather, so under a longitude split each rank's
+    block equals the serial full-ring result (a rank-local mean would not:
+    the dp-weighted shift then differs by O(1) between the two halves)."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        polar_band_limit_heat)
+    from legoesm.grids.polar_filter import compute_polar_filter_mask
+    from legoesm.parallel.latlon_mpi import (
+        lon_gather_full,
+        lon_scatter_full,
+        make_lon_row_comm,
+    )
+
+    comm = MPI.COMM_WORLD
+    rank, n = comm.Get_rank(), comm.Get_size()
+    if n != 2:
+        pytest.skip("lon-split projection probe runs under exactly 2 ranks")
+    grid = create_latlon_grid(16)                      # 16 x 32
+    nlev = 3
+    rng = np.random.default_rng(7)                     # same on every rank
+    H = rng.standard_normal((grid.n_lat, grid.n_lon, nlev))
+    dp = 1.0e3 * (1.0 + 0.5 * rng.random((grid.n_lat, grid.n_lon, nlev)))
+    set_polar_filter_lon_gather(None, None)
+    mask_g = compute_polar_filter_mask(grid, dt=1800.0, cutoff_lat_deg=30.0)
+    want = np.asarray(polar_band_limit_heat(jnp.asarray(H), jnp.asarray(dp),
+                                            grid, mask_g))
+    assert np.abs(want - H).max() > 1e-2               # the projection acts
+    layout = make_latlon_2d_layout(rank, 1, 2, grid.n_lat, grid.n_lon)
+    bg = slice_latlon_grid_to_block_2d(grid, layout)
+    rc = make_lon_row_comm(layout)
+    mask = compute_polar_filter_mask(bg, dt=1800.0, cutoff_lat_deg=30.0,
+                                     n_lon_override=grid.n_lon)
+    sl = slice(layout.lon_start, layout.lon_end)
+    set_polar_filter_lon_gather(
+        lambda f: lon_gather_full(f, layout, rc),
+        lambda f: lon_scatter_full(f, layout))
+    try:
+        got = np.asarray(polar_band_limit_heat(
+            jnp.asarray(H[:, sl]), jnp.asarray(dp[:, sl]), bg, mask))
+    finally:
+        set_polar_filter_lon_gather(None, None)
+    err = float(np.abs(got - want[:, sl]).max())
+    err = comm.allreduce(err, op=MPI.MAX)
+    assert err < 1e-12, err

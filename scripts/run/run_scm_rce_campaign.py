@@ -1631,17 +1631,24 @@ def run_scm_rce(
         # precip is deliberately NOT restored: it is read from the microphysics
         # tendency at the point of application, and putting it here as well
         # would invite exactly the double count that was just removed.
-        return summed._replace(
-            lhflx_sfc=tend.lhflx_sfc, shflx_sfc=tend.shflx_sfc), phys_out
+        # #2855: what IS returned, separately, is the surface rain of the
+        # physics call itself [mm/day] (convection's straight-to-surface rain
+        # when convection is not split off; any microphysics run inside
+        # physics_fn).  The sum drops it and microphysics sub-stepping
+        # (physics_fn then excludes microphysics) never sees it.
+        return (summed._replace(
+            lhflx_sfc=tend.lhflx_sfc, shflx_sfc=tend.shflx_sfc), phys_out,
+            applied_precip_mm_day(tend, state))
 
     def apply_convection_substeps(state, phys_state):
+        _zero = jnp.zeros((), dtype=state.T.data.dtype)
         if not use_split_convection:
-            return state, phys_state, jnp.zeros((), dtype=state.T.data.dtype)
+            return state, phys_state, _zero, _zero
         sub_dt = dt / effective_convection_substeps
         sub_weight = jnp.asarray(1.0 / effective_convection_substeps, dtype=state.T.data.dtype)
 
         def substep(carry, _i):
-            sub_state, sub_phys, precip_accum = carry
+            sub_state, sub_phys, precip_accum, sfc_accum = carry
             conv_tend, conv_phys = conv_physics_fn(
                 sub_state,
                 grid,
@@ -1658,14 +1665,20 @@ def run_scm_rce(
                 new_sub_state,
                 conv_phys,
                 precip_accum + sub_weight * precip_rate,
+                # #2855: rain the bridge sends straight to the surface
+                # (adjustment schemes' drying; rain_to_surface splits).  It
+                # never enters q_c, so neither the q_c diagnostic above nor
+                # microphysics can count it.
+                sfc_accum + sub_weight * applied_precip_mm_day(
+                    conv_tend, sub_state),
             ), None
 
-        (new_state, new_phys, precip_rate), _ = lax.scan(
+        (new_state, new_phys, precip_rate, sfc_rate), _ = lax.scan(
             substep,
-            (state, phys_state, jnp.zeros((), dtype=state.T.data.dtype)),
+            (state, phys_state, _zero, _zero),
             jnp.arange(effective_convection_substeps, dtype=jnp.int32),
         )
-        return new_state, new_phys, precip_rate
+        return new_state, new_phys, precip_rate, sfc_rate
 
     def apply_split_microphysics_step(state, tend):
         if effective_microphysics_substeps <= 1:
@@ -1702,11 +1715,13 @@ def run_scm_rce(
     def body(carry, k):
         state, phys_state = carry
         t = k.astype(jnp.float64) * dt_arr
-        base_tend, new_phys = fixed_sst_tendency(state, phys_state, t)
+        base_tend, new_phys, physics_precip = fixed_sst_tendency(
+            state, phys_state, t)
         new_state, micro_precip = apply_split_microphysics_step(
             state, base_tend,
         )
-        new_state, new_phys, convective_precip = apply_convection_substeps(
+        (new_state, new_phys, convective_precip,
+         convective_sfc_precip) = apply_convection_substeps(
             new_state, new_phys,
         )
         new_state = apply_surface_sst_anchor(new_state)
@@ -1736,7 +1751,13 @@ def run_scm_rce(
         else:
             convective_precip_for_score = jnp.zeros(
                 (), dtype=new_state.T.data.dtype)
-        precip = micro_precip + convective_precip_for_score
+        # #2855: rain sent straight to the surface (adjustment convection's
+        # drying, ZM/Tiedtke rain) never reaches q_c or microphysics, so it is
+        # counted whatever microphysics runs, from the APPLIED tendencies:
+        # the physics call's own precip (unsplit convection) plus the split
+        # convection substeps' (zero when not split).
+        precip = (micro_precip + convective_precip_for_score
+                  + physics_precip + convective_sfc_precip)
         # E recorded ALONGSIDE P, from the same applied tendency and with the
         # same per-step weight, so the water budget can be closed with both
         # terms sampled identically (see applied_evap_mm_day).
@@ -1748,7 +1769,8 @@ def run_scm_rce(
     def cached_radiation_body(carry, k):
         state, phys_state, rad_cache = carry
         t = k.astype(jnp.float64) * dt_arr
-        nonrad_tend, new_phys = fixed_sst_tendency(state, phys_state, t)
+        nonrad_tend, new_phys, physics_precip = fixed_sst_tendency(
+            state, phys_state, t)
 
         def refresh(_unused):
             rad_tend, _rad_phys = _call_physics_with_fixed_sst(
@@ -1765,7 +1787,8 @@ def run_scm_rce(
         new_state, micro_precip = apply_split_microphysics_step(
             state, add_tendencies(nonrad_tend, rad_tend),
         )
-        new_state, new_phys, convective_precip = apply_convection_substeps(
+        (new_state, new_phys, convective_precip,
+         convective_sfc_precip) = apply_convection_substeps(
             new_state, new_phys,
         )
         new_state = apply_surface_sst_anchor(new_state)
@@ -1795,7 +1818,13 @@ def run_scm_rce(
         else:
             convective_precip_for_score = jnp.zeros(
                 (), dtype=new_state.T.data.dtype)
-        precip = micro_precip + convective_precip_for_score
+        # #2855: rain sent straight to the surface (adjustment convection's
+        # drying, ZM/Tiedtke rain) never reaches q_c or microphysics, so it is
+        # counted whatever microphysics runs, from the APPLIED tendencies:
+        # the physics call's own precip (unsplit convection) plus the split
+        # convection substeps' (zero when not split).
+        precip = (micro_precip + convective_precip_for_score
+                  + physics_precip + convective_sfc_precip)
         evap = applied_evap_mm_day(nonrad_tend, new_state)
         out = (new_state.T.data[0, 0, 0], qv, qcond, qcloud, qprecip,
                precip, evap)

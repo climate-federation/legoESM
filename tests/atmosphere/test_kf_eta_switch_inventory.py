@@ -78,12 +78,12 @@ BASELINE = {
     "D7f": ("hard", 8), "D7g": ("smooth", 21), "D7h": ("hard", 6), "D7i": ("hard", 15),
     "D7j": ("hard", 4), "D7js": ("smooth", 1), "D7k": ("hard", 3), "E1": ("smooth", 2), "E2": ("smooth", 2),
     "E3": ("smooth", 3), "E4": ("smooth", 2), "E5": ("smooth", 8), "E6": ("smooth", 5),
-    "E7": ("smooth", 4), "E8": ("smooth", 2), "E9": ("smooth", 8), "E10": ("hard", 5),
-    "E11": ("hard", 12), "E11c": ("smooth", 4), "E12": ("hard", 5), "E13": ("hard", 2),
-    "E14": ("hard", 1), "E15": ("hard", 9), "E15s": ("smooth", 3), "E16": ("hard", 5), "E17": ("hard", 1), "E17s": ("smooth", 2),
+    "E7": ("smooth", 4), "E8": ("smooth", 2), "E9": ("smooth", 8), "E10": ("smooth", 13),
+    "E11": ("hard", 12), "E11c": ("smooth", 4), "E12": ("hard", 5), "E13": ("smooth", 2),
+    "E14": ("smooth", 2), "E15": ("hard", 9), "E15s": ("smooth", 4), "E16": ("hard", 10), "E17": ("hard", 1), "E17s": ("smooth", 2),
     "E18": ("hard", 1), "E18s": ("smooth", 1), "E19": ("hard", 1),
     "E19s": ("smooth", 2), "F1": ("smooth", 19), "F2": ("smooth", 40),
-    "S": ("static", 299), "H": ("static", 17),
+    "S": ("static", 309), "H": ("static", 17),
 }
 
 

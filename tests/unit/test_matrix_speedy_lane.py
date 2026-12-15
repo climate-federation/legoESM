@@ -55,7 +55,7 @@ def test_mass_attribution_probe_smoke(tmp_path):
     # round-off), and is not round-off itself
     assert abs(f["mass_rel"]) > 1e-8
     assert abs(f["mass_rel"] - f["jensen_pred"]) < 1e-13
-    # the legoESM default (n = 0 tendency kept) drifts far less
+    # the legoESM default (n = 0 from the conserved mass) drifts far less
     d = r["default"][-1]
     assert abs(d["mass_rel"]) < 0.5 * abs(f["mass_rel"])
 
@@ -75,4 +75,6 @@ def test_tracer_transport_probe_smoke(tmp_path):
     mod.main(["--days", "1", "--every", "1", "--out", str(tmp_path)])
     r = json.loads((tmp_path / "speedy_tracer_transport.json").read_text())["rows"][-1]
     assert r["one_err"] < 1e-12 and r["qv_min"] >= 0 and 0 <= r["band_min"] <= r["band_max"] <= 1
-    np.testing.assert_allclose(r["tracer_rel"]["one"], r["air_rel"], rtol=1e-6, atol=1e-15)
+    # the air is conserved to round-off by default: compare at its level
+    assert abs(r["air_rel"]) < 1e-13
+    np.testing.assert_allclose(r["tracer_rel"]["one"], r["air_rel"], rtol=1e-6, atol=1e-14)

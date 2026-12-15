@@ -6098,7 +6098,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
     if _cons_note:
         notes += f", {_cons_note}"
     notes += ", mass fixer " + (
-        "none (SPEEDY lane: n=0 ln p_s tendency kept, legoESM default)"
+        "none (SPEEDY lane: n=0 ln p_s diagnosed from the conserved mass, legoESM default)"
         if tc.grid_type == "speedy" else
         "on (ln p_s core)" if tc.grid_type == "spectral"
         else "none (FV3 flux-form)" if tc.grid_type == "cubed_sphere"
@@ -7607,18 +7607,19 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         if test_case == "tc1":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
                 dcmip25_tc1_init_mpas)
-            state, hcoord, tmetric = dcmip25_tc1_init_mpas(
+            state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
                 mesh, n_levels=nlev)
         elif test_case == "tc2a":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
                 dcmip25_tc2_init_mpas)
-            state, hcoord, tmetric, mesh = dcmip25_tc2_init_mpas(
+            state, hcoord, tmetric, mesh, base_state = dcmip25_tc2_init_mpas(
                 mesh, n_levels=nlev, subcase="a")
         elif test_case == "tc3":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_3_mpas import (
                 dcmip25_tc3_init_mpas)
             state, hcoord, tmetric, mesh = dcmip25_tc3_init_mpas(
                 mesh, n_levels=nlev)
+            base_state = None
         else:
             record(tc, "SKIP", 0.0, f"MPAS NH: unsupported test case {test_case}")
             return "SKIP", 0.0, ""
@@ -7655,7 +7656,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
             # as the cubed-sphere NH config in iter-7).
             fix_mass=True, anchor_mass_to_initial=True)
         model = MPASCompressibleEulerModel(
-            mesh, hcoord, tmetric, nh_config)
+            mesh, hcoord, tmetric, nh_config, base_state=base_state)
 
         lon_cell = np.asarray(mesh.lonCell, dtype=np.float64) * 180 / np.pi
         lat_cell = np.asarray(mesh.latCell, dtype=np.float64) * 180 / np.pi

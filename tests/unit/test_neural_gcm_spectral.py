@@ -935,9 +935,9 @@ class TestMidEpochResume:
             pass
 
         def _save_then_kill(ckpt_dir, model, opt_state, epoch, next_chunk,
-                            ema_model=None):
+                            ema_model=None, dycore_options=None):
             real_save(ckpt_dir, model, opt_state, epoch, next_chunk,
-                      ema_model=ema_model)
+                      ema_model=ema_model, dycore_options=dycore_options)
             counter["n"] += 1
             if counter["n"] == 2:   # after chunk idx 1 -> saved (epoch0, chunk2)
                 raise _Kill()
@@ -992,9 +992,9 @@ class TestMidEpochResume:
             pass
 
         def _save_then_kill(ckpt_dir, model, opt_state, epoch, next_chunk,
-                            ema_model=None):
+                            ema_model=None, dycore_options=None):
             real_save(ckpt_dir, model, opt_state, epoch, next_chunk,
-                      ema_model=ema_model)
+                      ema_model=ema_model, dycore_options=dycore_options)
             counter["n"] += 1
             if counter["n"] == 2:
                 raise _Kill()
@@ -1010,9 +1010,10 @@ class TestMidEpochResume:
         real_load = mod._load_midepoch_checkpoint
 
         def _load_drop_optstate(ckpt_dir, model_template, opt_state_template,
-                                ema_template=None):
+                                ema_template=None, dycore_options=None):
             res = real_load(ckpt_dir, model_template, opt_state_template,
-                            ema_template=ema_template)
+                            ema_template=ema_template,
+                            dycore_options=dycore_options)
             if res is None:
                 return None
             # fresh opt_state; the rest (EMA if present, epoch, chunk) as loaded
