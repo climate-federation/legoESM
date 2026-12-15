@@ -130,3 +130,10 @@ these balance properties before exporting any dates.
   (analysis), based on the prior suite's measured ~2.1 GiB and 1:27 runtime.
   No scientific configuration changed. Other jobs were neither modified nor
   cancelled. The global running GPU count was below five at submission.
+
+CPU 29754695 rejected the corrected allocator before export because its
+feasible-bound calculation can return a NumPy integer, which datetime64 does
+not accept as the scalar constructor argument. Convert explicitly to Python
+int; no date-selection rule or acceptance criterion changes. CPU 29754693
+passed all 16 trainer/evaluator tests in 81.60 s, including actual reset-Adam
+model-trajectory failure and fp64-only floating checkpoint leaves.

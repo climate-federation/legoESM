@@ -60,7 +60,7 @@ def candidate_dates():
                 if first > last:
                     raise ValueError('monthly date allocation exhausted')
                 t = min(max(t, first), last)
-                dates.append(np.datetime64(t, 'h'))
+                dates.append(np.datetime64(int(t), 'h'))
     return np.asarray(dates)
 
 
