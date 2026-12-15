@@ -615,6 +615,47 @@ def r3_ddt_grad(fdir):
                   f"there {int((a != b).sum())}; grad(ddt) == -1/dt there {int((a == -zdtr).sum())}", flush=True)
 
 
+def r3_fd_diag(fdir):
+    """C9 follow-up: the FD check with diagnostics failed for comparison_rel_width (rel 1.19e-3
+    vs rtol 1e-3, job 11742394).  Per output array, forward AD vs central FD of the
+    test's relative perturbation (x (1 + eps v), v ~ N(0, 1) seed 0) on the test's 4 columns,
+    eps 1e-5 .. 1e-9: converging = FD truncation/band crossing, flat = AD defect."""
+    gaps = json.loads((HERE.parents[3] / "tests/atmosphere/microphysics/unit/icon_graupel_smooth_gaps.json").read_text())
+    arrays, init, opts = _case(fdir, "base")
+    keys = ("t", "qv", "qc", "qi", "qr", "qs", "qg", "prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp", "ddt_tend_t",
+            "ddt_tend_qv", "ddt_tend_qc", "ddt_tend_qi", "ddt_tend_qr", "ddt_tend_qs")
+    state = keys[:7]
+    for field in ("comparison_rel_width", "presence_rel_width", "limiter_rel_width"):
+        g = gaps[field]["base"]
+        cols = sorted(int(i) for i in sorted(g, key=lambda i: -g[i])[:4])
+        sub = {k: jnp.asarray(v[np.asarray(cols)]) for k, v in arrays.items()}
+        coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+        st = dict(sg.static_of(init, opts), iv_start=0, iv_end=len(cols))
+        hard = ig.icon_graupel(ig.IconGraupelFields(**sub), coefs, zdt=opts["zdt"], qi0=opts["qi0"], qc0=opts["qc0"],
+                               widths=HARD, **st)
+        norm = {k: 1.0 / max(float(jnp.abs(getattr(hard, k)).max()), 1e-300) for k in keys}
+
+        def f(u):
+            fs = dict(sub, **{k: sub[k] * (1.0 + u[i]) for i, k in enumerate(state)})
+            out = ig.icon_graupel(ig.IconGraupelFields(**fs), coefs, zdt=opts["zdt"], qi0=opts["qi0"], qc0=opts["qc0"],
+                                  widths=DEF, **st)
+            return {k: getattr(out, k) * norm[k] for k in keys}
+        fj = jax.jit(f)
+        u = jnp.zeros((len(state),) + sub["t"].shape)
+        v = jax.random.normal(jax.random.PRNGKey(0), u.shape)
+        _, ad = jax.jit(lambda u, v: jax.jvp(f, (u,), (v,)))(u, v)
+        for k in keys:
+            a = np.asarray(ad[k])
+            errs = []
+            for eps in (1e-5, 1e-6, 1e-7, 1e-8, 1e-9):
+                fd = (np.asarray(fj(u + eps * v)[k]) - np.asarray(fj(u - eps * v)[k])) / (2 * eps)
+                errs.append(np.abs(fd - a).max() / max(np.abs(a).max(), 1e-300))
+            i = np.unravel_index(np.argmax(np.abs(np.asarray((fj(u + 1e-7 * v)[k] - fj(u - 1e-7 * v)[k]) / 2e-7) - a)), a.shape)
+            print(f"RESULT r3_C9 {field} cols {cols} {k}: max|AD| {np.abs(a).max():.3e}; rel err at eps "
+                  f"1e-5..1e-9 " + " ".join(f"{e:.2e}" for e in errs) + f"; argmax(eps 1e-7) {tuple(int(j) for j in i)}",
+                  flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixture_dir")
@@ -666,6 +707,8 @@ def main():
         r3_n0_factor()
     if "r3_C7" in only:
         r3_ddt_grad(a.fixture_dir)
+    if "r3_C9" in only:
+        r3_fd_diag(a.fixture_dir)
     return 0
 
 
