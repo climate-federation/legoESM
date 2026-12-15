@@ -1110,7 +1110,8 @@ def build_parser():
 # bare-scheme compile; the full nlev=20 stack crashes). Warm-rain kessler
 # stays well under the limit and gives the same equator-to-pole SST structure.
 _SPECTRAL_HEAVY_MICRO = frozenset(
-    {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm"})
+    {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm",
+     "icon_graupel"})
 
 def resolve_coupled_microphysics(grid: str, microphysics: str | None):
     """Resolve the per-grid microphysics default for a coupled run.
