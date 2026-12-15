@@ -42,7 +42,8 @@ def test_profile_analytic_loss_and_fd_gate(tmp_path, monkeypatch, precision):
     monkeypatch.setenv('OWB_PROFILE_PRECISION', precision)
     monkeypatch.setattr(jax.profiler, 'trace', lambda *a, **k: contextlib.nullcontext())
     with jax.enable_x64(True):
-        M.profile_loss(lambda p, x: jnp.sum((p.raw*x)**2),
+        closed_scale = jnp.array(1., dtype=jnp.float64)
+        M.profile_loss(lambda p, x: jnp.sum((p.raw*x*closed_scale)**2),
                        Params(jnp.array([2., 3.])), jnp.array([1., 2.]), tmp_path, {},
                        days=1, date='analytic', names=('a', 'b'), fd_eps=(1e-5,1e-6),
                        fd_agrees=lambda a,b: abs(a-b)<1e-5)
