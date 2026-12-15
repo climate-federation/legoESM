@@ -1430,8 +1430,11 @@ def test_wall_default_surface_is_frozen():
 # and is in _FV3_DUO_AUTO_RESOLVED, so it passes only at that value and
 # True is refused (test_auto_fields_pass_at_their_resolved_value_only).
 # Nothing MOVED; the allow-list is unchanged.
-# #2857: add only dycore.w_limiter_heat_return=True; False is allowed and
-# routed to both model constructors and both remap execution paths.
+# #2857: the inherited literal already fails on baseline 65eb52f294.
+# CPU SLURM checks compare every row: current surface = actual baseline
+# surface + only dycore.w_limiter_heat_return=True. Historical drift is
+# recorded, not re-approved. False is allowed and routed to both model
+# constructors and both remap execution paths.
 _WALL_SURFACE_SHA256 = "e81a2d4dd08200294a648baa72b9a2d64ef8664b6795ef9acad4967ca37c1024"
 
 
