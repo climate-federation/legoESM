@@ -515,14 +515,21 @@ _R3_PATCHES = [
     ("    sgdep = _cold_warm_dep(l4, t_le_t0, mw, evm, sgdep_c, sgdep_m, sgdep_e)\n",
      "    sgdep = _cold_warm_dep(l4, t_le_t0, mw, evm, sgdep_c, sgdep_m, sgdep_e)\n"
      "    _mw = sw.tgt(tg > (t0 - c['ztcrit'] * zqvsw0diff), tg - (t0 - c['ztcrit'] * zqvsw0diff))\n"
-     "    _D.update(c3_ssdep=ssdep, c3_sgdep=sgdep,\n"
-     "              c3_ssdep_n=w(l4, w(t_le_t0, ssdep_c, w(_mw, w(evm, ssdep_m, zero), ssdep_e)), zero),\n"
-     "              c3_sgdep_n=w(l4, w(t_le_t0, sgdep_c, w(_mw, w(evm, sgdep_m, zero), sgdep_e)), zero),\n"
+     "    _D.update(c3_ssdep=ssdep, c3_sgdep=sgdep)\n"
+     # reference = the Fortran IF chain as exclusive-branch weights (cold, melt&evm, melt&~evm -> 0,
+     # evaporation), products of the gate values, not the nested blend production uses (round 4, codex 6)
+     "    _wl, _wc, _wm, _we = _wt(l4) + zero, _wt(t_le_t0) + zero, _wt(_mw) + zero, _wt(evm) + zero\n"
+     "    _D.update(c3_ssdep_n=_wl * (_wc * ssdep_c + (1.0 - _wc) * (_wm * _we * ssdep_m + (1.0 - _wm) * ssdep_e)),\n"
+     "              c3_sgdep_n=_wl * (_wc * sgdep_c + (1.0 - _wc) * (_wm * _we * sgdep_m + (1.0 - _wm) * sgdep_e)),\n"
+     "              c3_wsum=_wl * (_wc + (1.0 - _wc) * (_wm * _we + _wm * (1.0 - _we) + (1.0 - _wm))) - _wl)\n"
+     "    _D.update(\n"
      "              c3_cold=_wt(cold) + zero, c3_l4=_wt(l4) + zero, c3_zssmax=zssmax, c3_zsgmax=zsgmax)\n"),
     ("    sconsg = w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n",
      "    sconsg = w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n"
      "    _D.update(c4_warm3=_wt(warm3) + zero, c4_tge=_wt(t_ge_t0) + zero, c4_sconsg=sconsg,\n"
-     "              c4_sconsg_n=w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c['zcsg'] * qcg * zeln3o4qsk, zero),\n"
+     # reference: product of the three gate values (Fortran: warm3 .AND. .NOT.(T >= t0) .AND. qc >= qc0)
+     "              c4_sconsg_n=(_wt(warm3) + zero) * (1.0 - (_wt(t_ge_t0) + zero)) * (_wt(qc_ge_qc0) + zero)\n"
+     "              * (c['zcsg'] * qcg * zeln3o4qsk),\n"
      "              c4_srim=srim, c4_srim2=srim2, c4_sshed=sshed, c4_qc=qcg)\n"),
 ]
 
@@ -550,14 +557,15 @@ def r3_rates(fdir):
                 d = np.abs(o[f"c3_{s}"] - o[f"c3_{s}_n"])
                 rel = np.where(o[mx] > 0, d / np.where(o[mx] > 0, o[mx], 1.0), np.where(d > 0, np.inf, 0.0))
                 print(f"RESULT r3_C3 {name} {tag} {s}: cold/warm band cells {int(band.sum())}; "
-                      f"cells current != Fortran-nested {int((d > 0).sum())}; max |diff| {d.max():.3e}; "
-                      f"max |diff|/available {rel.max():.3e}")
+                      f"cells |current - Fortran-branch-weights|/available > 1e-12: {int((rel > 1e-12).sum())}; "
+                      f"max |diff| {d.max():.3e}; max |diff|/available {rel.max():.3e}; "
+                      f"max |branch weights sum - l4| {np.abs(o['c3_wsum']).max():.3e}")
             fr3 = (o["c4_warm3"] > 0) & (o["c4_warm3"] < 1) & (o["c4_tge"] > 0)
             d = np.abs(o["c4_sconsg"] - o["c4_sconsg_n"])
             qa = o["c4_qc"] * float(1.0 / opts["zdt"])
             rel = np.where(qa > 0, d / np.where(qa > 0, qa, 1.0), 0.0)
             print(f"RESULT r3_C4 {name} {tag}: cells 0<warm3<1 & tge>0 {int(fr3.sum())}; "
-                  f"sconsg != exclusive form {int((d > 0).sum())}; max |diff| {d.max():.3e}; "
+                  f"sconsg vs gate-product form, |diff|/(qc/dt) > 1e-12: {int((rel > 1e-12).sum())}; max |diff| {d.max():.3e}; "
                   f"max |diff|/(qc/dt) {rel.max():.3e}; srim+srim2 nonzero where tge==1: "
                   f"{int(((o['c4_srim'] + o['c4_srim2']) != 0)[o['c4_tge'] == 1].sum())}", flush=True)
 
@@ -656,6 +664,208 @@ def r3_fd_diag(fdir):
                   flush=True)
 
 
+# --- review round 4 of 3bad640c36..26d2430087 (codex CLI FIX + GLM FIX) and the user's
+# presence-band decision (2026-12-15: a fixed kg/kg band, ICON at width 0) ----------------------
+
+_PRES_LINE = '        return self.gt("presence_rel_width", hard, q - floor, jnp.maximum(floor, zqmin))\n'
+_QC0_LINE = ('    qc_ge_qc0 = sw.gt("presence_rel_width", qcg >= c["qc0"], qcg - c["qc0"], '
+             'jnp.maximum(c["qc0"], zqmin))\n')
+# candidate presence forms; the width value rides in the presence_rel_width slot of the widths
+# dict (probe only): "abs" = ramp over floor .. floor + W for every floor; "absmax" = over
+# floor .. floor + max(W, 0.01 floor)
+_PRES_FORMS = {
+    "abs": '        return self.gt("presence_rel_width", hard, q - floor, 1.0)\n',
+    "absmax": ('        return self.gt("presence_rel_width", hard, q - floor, '
+               'jnp.maximum(1.0, 0.01 * floor / self.w["presence_rel_width"]))\n'),
+}
+_PRES_CANDS = {"rel0.01": ("rel", 0.01), "abs1e-10": ("abs", 1e-10), "abs1e-9": ("abs", 1e-9),
+               "abs1e-8": ("abs", 1e-8), "absmax1e-9": ("absmax", 1e-9)}
+_RUNS = {}
+
+
+def _mod_run(mod, tag, arrays, init, opts, widths, fields=None):
+    """Full ``mod.icon_graupel`` (jitted, cached per module tag / static config / widths)."""
+    st = sg.static_of(init, opts)
+    key = (tag, tuple(sorted(st.items())), tuple(sorted(widths.items())))
+    if key not in _RUNS:
+        _RUNS[key] = jax.jit(lambda f, c, zdt, qi0, qc0: mod.icon_graupel(
+            f, c, zdt=zdt, qi0=qi0, qc0=qc0, widths=dict(widths), **st))
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    f = fields or ig.IconGraupelFields(**{k: jnp.asarray(arrays[k]) for k in ig.IconGraupelFields._fields})
+    return _RUNS[key](f, coefs, opts["zdt"], opts["qi0"], opts["qc0"])
+
+
+def r4_presence(fdir, cand):
+    """User decision A: per candidate presence band, the one-field (presence only) and
+    all-default per-column gaps on every fixture, and on base (300 columns, all-default) the
+    gradient of L = sum of the per-array-normalised outputs w.r.t. each species' input."""
+    form, wv = _PRES_CANDS[cand]
+    extra = [] if form == "rel" else [(_PRES_LINE, _PRES_FORMS[form]),
+                                     (_QC0_LINE, '    qc_ge_qc0 = sw.pres(qcg >= c["qc0"], qcg, c["qc0"], zqmin)\n')]
+    mod = instrumented(extra)
+    one = dict(HARD, presence_rel_width=wv)
+    alld = dict(DEF, presence_rel_width=wv)
+    pooled = []
+    for name, arrays, init, opts in sg.cases(fdir):
+        arrays = {k: v for k, v in arrays.items() if k in ig.IconGraupelFields._fields}
+        hard = {k: np.asarray(getattr(_mod_run(mod, cand, arrays, init, opts, HARD), k)) for k in OUT_KEYS}
+        for t, wd in (("presence_only", one), ("all_default", alld)):
+            soft = {k: np.asarray(getattr(_mod_run(mod, cand, arrays, init, opts, wd), k)) for k in OUT_KEYS}
+            g = sg.column_gap(soft, hard)
+            if t == "all_default":
+                pooled.append(g)
+            print(f"RESULT r4_A {cand} {name} {t}: columns > 0 {int((g > 0).sum())}, max {g.max():.3e}, "
+                  f"median {np.median(g):.3e}", flush=True)
+    pooled = np.concatenate(pooled)
+    print(f"RESULT r4_A {cand} pooled all_default: max {pooled.max():.3e} median {np.median(pooled):.3e}")
+    arrays, init, opts = _case(fdir, "base")
+    f0 = {k: jnp.asarray(v) for k, v in arrays.items()}
+    hard = _mod_run(mod, cand, arrays, init, opts, HARD)
+    keys = ("t", "qv", "qc", "qi", "qr", "qs", "qg", "prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp", "ddt_tend_t",
+            "ddt_tend_qv", "ddt_tend_qc", "ddt_tend_qi", "ddt_tend_qr", "ddt_tend_qs")
+    norm = {k: 1.0 / max(float(jnp.abs(getattr(hard, k)).max()), 1e-300) for k in keys}
+    sp = ("qv", "qc", "qi", "qr", "qs", "qg")
+
+    def loss(q):
+        out = _mod_run(mod, cand, arrays, init, opts, alld, fields=ig.IconGraupelFields(**dict(f0, **q)))
+        return sum(jnp.sum(getattr(out, k) * norm[k]) for k in keys)
+    g = jax.jit(jax.grad(loss))({k: f0[k] for k in sp})
+    for k in sp:
+        a, q = np.asarray(g[k]), np.asarray(arrays[k])
+        small = (q > 0) & (q < 1e-8)
+        print(f"RESULT r4_A {cand} base grad all_default d L/d {k}: finite {bool(np.isfinite(a).all())}; "
+              f"max|g| {np.abs(a).max():.3e} kg/kg^-1; p99.9|g| {np.quantile(np.abs(a), 0.999):.3e}; "
+              f"max|g q| {np.abs(a * q).max():.3e}; cells |g|>1e12 {int((np.abs(a) > 1e12).sum())}; "
+              f"cells 0<q<1e-8 {int(small.sum())} (g!=0 there {int((a[small] != 0).sum())})", flush=True)
+
+
+def r4_n0():
+    """codex 1: derivative of the rain-N0 multiplier across ICON's MIN(1, .) at the default
+    limiter width, current form vs two smooth candidates; plus value bounds."""
+    sw = ig._Switches(DEF)
+    forms = {
+        "current": lambda f, x: ig._rain_n0_multiplier(sw, f, x),
+        "a_1-min(1-f,1-min(1,x))": lambda f, x: jnp.where(f >= 1.0, 1.0, 1.0 - sw.min(1.0 - f, 1.0 - sw.min(1.0, x))),
+        "b_min(1,max(f,min(1,x)))": lambda f, x: jnp.where(f >= 1.0, 1.0, sw.min(1.0, sw.max(f, sw.min(1.0, x)))),
+    }
+    x = jnp.linspace(0.0, 1.2, 240001)
+    dx = float(x[1] - x[0])
+    for name, fn in forms.items():
+        for f in (0.1, 0.9, 0.99, 0.995, 0.999, 0.9999, 1.0):
+            m = np.asarray(fn(f, x))
+            d = np.asarray(jax.vmap(jax.grad(lambda xx, f=f, fn=fn: fn(f, xx)))(x))
+            icon = np.minimum(1.0, np.maximum(f, np.asarray(x)))
+            j = np.abs(np.diff(d))
+            i = int(np.argmax(j))
+            print(f"RESULT r4_codex1 {name} factor {f}: max m {m.max():.12f}; min(m - f) {(m - f).min():.3e}; "
+                  f"max|m - ICON| {np.abs(m - icon).max():.3e}; m(x>=1.05) all 1: {bool((m[np.asarray(x) >= 1.05] == 1.0).all())}; "
+                  f"max |d m/dx jump| between grid points (dx {dx:.1e}) {j.max():.3e} at x {float(x[i]):.6f}", flush=True)
+
+
+_SHED_REVERT_CONV = ('_and(warm3, _not(t_ge_t0), qc_ge_qc0)', '_and(warm3, _not(_and(warm3, t_ge_t0)), qc_ge_qc0)')
+_SHED_REVERT_RIM = ('    sshed = w(t_ge_t0, srim + srim2, zero)\n    srim, srim2 = w(t_ge_t0, zero, srim), w(t_ge_t0, zero, srim2)\n',
+                    '    shed = _and(warm3, t_ge_t0)\n    sshed = w(shed, srim + srim2, zero)\n'
+                    '    srim, srim2 = w(shed, zero, srim), w(shed, zero, srim2)\n')
+
+
+def r4_shed(fdir):
+    """codex 2 + 5: the shedding test's setting (base cols 0-3, qi = 0, qs = 1e-4, qc = 1.005e-15 =
+    inside the presence band) at T = max(T, t0 + dT): d(sum qs)/dqc, d(sum qg)/dqc, d(sum qs+qg)/dqc,
+    for the current module and with only the snow->graupel gate (conv) or only the riming gates
+    (rim) reverted to the pre-V22 form."""
+    from legoesm import constants
+    arrays, init, opts = _case(fdir, "base")
+    base = {k: np.array(v[np.asarray([0, 1, 2, 3])]) for k, v in arrays.items()}
+    base["qi"] = np.zeros_like(base["qi"])
+    base["qc"] = np.full_like(base["qc"], 1.005e-15)
+    base["qs"] = np.full_like(base["qs"], 1e-4)
+    init_ = init
+    st = dict(sg.static_of(init, opts), iv_start=0, iv_end=4)
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init_))
+    mods = {"current": ig, "conv_reverted": instrumented([(_SHED_REVERT_CONV[0], _SHED_REVERT_CONV[1])]),
+            "rim_reverted": instrumented([_SHED_REVERT_RIM])}
+    for dT in (0.0, 0.025, 0.05, 0.075, 0.1 + 1e-6, 0.5):
+        a = dict(base, t=np.maximum(base["t"], constants.T_freeze + dT))
+        f0 = {k: jnp.asarray(v) for k, v in a.items()}
+        for mname, mod in mods.items():
+            res = []
+            for obj in ("qs", "qg", "qs+qg"):
+                def L(d, mod=mod, obj=obj):
+                    out = mod.icon_graupel(ig.IconGraupelFields(**dict(f0, qc=f0["qc"] + d)), coefs, zdt=opts["zdt"],
+                                           qi0=opts["qi0"], qc0=opts["qc0"], widths=DEF, **st)
+                    return jnp.sum(out.qs if obj == "qs" else out.qg if obj == "qg" else out.qs + out.qg)
+                g = np.asarray(jax.jit(jax.grad(L))(jnp.zeros_like(f0["qc"])))
+                res.append(f"{obj} max|g| {np.abs(g).max():.3e}")
+            print(f"RESULT r4_codex2_5 dT {dT} {mname}: " + "; ".join(res), flush=True)
+
+
+def r4_dtype(fdir):
+    """codex 3: mixed float32 / float64 fields (x64 on)."""
+    arrays, init, opts = _case(fdir, "base")
+    f32 = {k: (v.astype(np.float32) if np.asarray(v).dtype == np.float64 else v) for k, v in arrays.items()}
+    for mix, a in (("t f32, rest f64", dict(arrays, t=arrays["t"].astype(np.float32))),
+                   ("all f32, dz f64", dict(f32, dz=arrays["dz"])),
+                   ("all f32, rho f64", dict(f32, rho=arrays["rho"]))):
+        for tag, wd in (("hard", HARD), ("default", DEF)):
+            try:
+                out = sg.run(a, init, opts, wd)
+                print(f"RESULT r4_codex3 {mix} {tag}: ran; t dtype {out['t'].dtype}")
+            except Exception as e:  # noqa: BLE001 -- the exception is the measurement
+                print(f"RESULT r4_codex3 {mix} {tag}: {type(e).__name__}: {str(e)[:200]}")
+
+
+_G_PATCHES = [
+    ("    zsisum = siau + sagg + sagg2 + sicri + zsvisub\n",
+     "    zsisum = siau + sagg + sagg2 + sicri + zsvisub\n    _D.update(g1_zsimax=zsimax, g1_zsisum=zsisum, g1_ci=_wt(ci) + zero)\n"),
+    ("    zcorr = w(sw.gt(\"comparison_rel_width\", zsimax > 0.0, zsimax, jnp.abs(zsimax)),\n",
+     "    _D['g1_gate'] = _wt(sw.gt(\"comparison_rel_width\", zsimax > 0.0, zsimax, jnp.abs(zsimax))) + zero\n"
+     "    zcorr = w(sw.gt(\"comparison_rel_width\", zsimax > 0.0, zsimax, jnp.abs(zsimax)),\n"),
+    ("    zn0s = c[\"n0s_fac\"] * m2s * _powi3(m2s / m3s)\n",
+     "    zn0s = c[\"n0s_fac\"] * m2s * _powi3(m2s / m3s)\n    _D.update(g7_pre=zn0s, g7_hlp=c[\"zn0s1\"] * _exp(c[\"zn0s2\"] * ztc))\n"),
+    ("    zn0s = w(llqs, zn0s, c[\"zn0s0\"])\n",
+     "    _D.update(g7_post=zn0s, g7_llqs=_wt(llqs) + zero)\n    zn0s = w(llqs, zn0s, c[\"zn0s0\"])\n"),
+]
+
+
+def r4_glm(fdir):
+    """GLM: (G1) cloud-ice limiter gate scaled by zsimax itself: zsimax < 0 cells, cells
+    zsimax == 0 with zsisum > 0 (where the gate selects 0), fractional gate cells;
+    (G7) chained snow-N0 clamps: smooth chain vs the hard chain on the same pre-clamp N0."""
+    mod = instrumented(_G_PATCHES)
+    control(mod, fdir)
+    c = ig._fixed_constants()
+    for name, arrays, init, opts in sg.cases(fdir):
+        arrays = {k: v for k, v in arrays.items() if k in ig.IconGraupelFields._fields}
+        for tag, wd in (("hard", HARD), ("default", DEF)):
+            o = columns_out(mod, arrays, init, opts, wd)
+            zs, ss, ci, gate = o["g1_zsimax"], o["g1_zsisum"], o["g1_ci"], o["g1_gate"]
+            print(f"RESULT r4_glm1 {name} {tag}: zsimax<0 cells {int((zs < 0).sum())}; zsimax==0 & ci>0 & zsisum>0 "
+                  f"{int(((zs == 0) & (ci > 0) & (ss > 0)).sum())}; fractional gate {int(((gate > 0) & (gate < 1)).sum())}")
+            pre, hlp, post, l = o["g7_pre"], o["g7_hlp"], o["g7_post"], o["g7_llqs"]
+            h = np.maximum(np.minimum(np.minimum(np.maximum(pre, c["n0s_lo_fac"] * hlp), c["n0s_hi_fac"] * hlp),
+                                      c["n0s_max"]), c["n0s_min"])
+            m = (l > 0) & np.isfinite(pre)
+            rel = np.abs(post - h)[m] / h[m] if m.any() else np.zeros(1)
+            print(f"RESULT r4_glm7 {name} {tag}: snow cells {int(m.sum())}; zn0s outside [n0s_min, n0s_max] "
+                  f"{int(((post[m] < c['n0s_min']) | (post[m] > c['n0s_max'])).sum())}; above max(hard chain) "
+                  f"{int((post[m] > h[m] * (1 + 1e-12)).sum())}; max |smooth - hard chain|/hard {rel.max():.3e}", flush=True)
+
+
+def r4_fp32(fdir):
+    """GLM: float32 run vs float64 run on the float32 test's columns (E2E 0, 38, .., 266), per
+    state array max |f32 - f64| / max |f64|, hard and default."""
+    arrays, init, opts = _case(fdir, "base")
+    cols = np.asarray(list(range(0, 300, 38))[:8])
+    sub = {k: v[cols] for k, v in arrays.items()}
+    s32 = {k: (v.astype(np.float32) if v.dtype == np.float64 else v) for k, v in sub.items()}
+    o = dict(opts, ivstart=1, ivend=len(cols))
+    for tag, wd in (("hard", HARD), ("default", DEF)):
+        a, b = sg.run(s32, init, o, wd), sg.run(sub, init, o, wd)
+        r = {k: float(np.abs(a[k].astype(np.float64) - b[k]).max() / max(np.abs(b[k]).max(), 1e-300))
+             for k in ("t", "qv", "qc", "qi", "qr", "qs", "qg", "prr_gsp", "prs_gsp")}
+        print(f"RESULT r4_glm_fp32 {tag}: " + " ".join(f"{k} {v:.2e}" for k, v in r.items()), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixture_dir")
@@ -709,6 +919,19 @@ def main():
         r3_ddt_grad(a.fixture_dir)
     if "r3_C9" in only:
         r3_fd_diag(a.fixture_dir)
+    for o in sorted(only):
+        if o.startswith("r4_pres_"):
+            r4_presence(a.fixture_dir, o[len("r4_pres_"):])
+    if "r4_n0" in only:
+        r4_n0()
+    if "r4_shed" in only:
+        r4_shed(a.fixture_dir)
+    if "r4_dtype" in only:
+        r4_dtype(a.fixture_dir)
+    if "r4_glm" in only:
+        r4_glm(a.fixture_dir)
+    if "r4_fp32" in only:
+        r4_fp32(a.fixture_dir)
     return 0
 
 
