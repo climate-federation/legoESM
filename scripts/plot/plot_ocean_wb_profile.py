@@ -1,0 +1,110 @@
+"""Summarize warm JAX Chrome traces and plot the OceanBench compute profile."""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import gzip
+import json
+from pathlib import Path
+
+
+def interval_union(intervals):
+    """Length of a union: overlapping GPU streams must not count twice."""
+    total, end = 0.0, float('-inf')
+    for start, stop in sorted(intervals):
+        total += max(0.0, stop - max(start, end))
+        end = max(end, stop)
+    return total
+
+
+def summarize_trace(events):
+    """Use named GPU stream threads; report unknown when a trace lacks GPU events."""
+    gpu_pids, stream_tids = set(), set()
+    for event in events:
+        name = event.get('args', {}).get('name', '').lower()
+        if event.get('ph') == 'M' and event.get('name') == 'process_name' and 'gpu' in name:
+            gpu_pids.add(event['pid'])
+        if event.get('ph') == 'M' and event.get('name') == 'thread_name' and 'stream' in name:
+            stream_tids.add((event['pid'], event['tid']))
+    windows = [e for e in events if e.get('ph') == 'X' and e.get('name') in (
+        'profile_warm_forward', 'profile_warm_value_and_grad')]
+    result = {}
+    for window in windows:
+        start, stop = window['ts'], window['ts'] + window['dur']
+        gpu = [e for e in events if e.get('ph') == 'X' and e.get('dur', 0) > 0
+               and ((e.get('pid') in gpu_pids and (e.get('pid'), e.get('tid')) in stream_tids)
+                    or e.get('cat', '').lower() == 'kernel')
+               and e['ts'] < stop and e['ts'] + e['dur'] > start]
+        if not gpu:
+            result[window['name']] = {'gpu_events': 0, 'idle_fraction': None}
+            continue
+        spans, kernels, copies = [], defaultdict(lambda: [0, 0.0]), []
+        for e in gpu:
+            a, b = max(start, e['ts']), min(stop, e['ts'] + e['dur'])
+            spans.append((a, b))
+            kernels[e['name']][0] += 1
+            kernels[e['name']][1] += (b-a) / 1e6
+            if 'memcpy' in e['name'].lower():
+                copies.append(e['name'])
+        result[window['name']] = {'gpu_events': len(gpu),
+            'gpu_events_per_model_step': len(gpu) / 48,
+            'idle_fraction': 1 - interval_union(spans) / window['dur'],
+            'window_s': window['dur']/1e6, 'memcpy_events': copies,
+            'top_events': sorted([{'name': k, 'count': v[0], 'sum_s': v[1]} for k,v in kernels.items()],
+                                 key=lambda v: -v['sum_s'])[:15]}
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('profile', type=Path)
+    parser.add_argument('--fp32', type=Path)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args(argv)
+    args.out.mkdir(parents=True, exist_ok=True)
+    record = json.loads(args.profile.read_text())
+    traces = list(args.profile.parent.glob('trace/**/*.trace.json.gz'))
+    if traces:
+        with gzip.open(traces[0], 'rt') as source:
+            trace = summarize_trace(json.load(source)['traceEvents'])
+        (args.out/'trace_summary.json').write_text(json.dumps(trace, indent=2))
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import numpy as np
+    forward = float(np.median(record['forward_warm_s']))
+    combined = float(np.median(record['value_and_grad_warm_s']))
+    split = dict(record['setup_s'])
+    split.update(forward_compile_s=record['forward_compile_s'],
+                 gradient_compile_s=record['value_and_grad_compile_s'],
+                 forward_s=forward, backward_increment_s=combined-forward,
+                 ad_fd_gate_s=record.get('ad_fd_gate_s', 0))
+    fig, ax = plt.subplots(figsize=(10,5))
+    ax.barh(list(split), list(split.values()), color='#0072B2')
+    ax.set(xlabel='Wall time [s]', title='OceanBench profile — 2026-12-15 — 1 sample, 1 day\nCold setup + compile + gate; warm forward and backward increment')
+    fig.tight_layout(); fig.savefig(args.out/'wall_split.png', dpi=180); plt.close(fig)
+    # These are upper bounds for changing diagnostics/scheduling, not proven speedups.
+    levers = {'Move epoch MAE off training GPU (upper bound)': forward*6*16/3600,
+              'Persistent compile reuse (5-epoch amortized ceiling)':
+              (record['forward_compile_s']+record['value_and_grad_compile_s'])/5/3600}
+    if args.fp32:
+        other = json.loads(args.fp32.read_text())
+        if 'value_and_grad_warm_s' in other:
+            levers['FP32 — user decision (estimated)'] = (combined-np.median(other['value_and_grad_warm_s']))*6*16/3600
+            comparison = {'loss_abs': abs(record['loss']-other['loss']),
+                'loss_rel': abs(record['loss']-other['loss'])/abs(record['loss']),
+                'gradients': {name: {'fp64': a, 'fp32': b, 'abs': abs(a-b), 'rel': abs(a-b)/max(abs(a),np.finfo(float).tiny)}
+                              for name,a,b in zip(record['names'],record['gradients'],other['gradients'])}}
+            (args.out/'precision_comparison.json').write_text(json.dumps(comparison, indent=2))
+    ordered = sorted(levers.items(), key=lambda p:p[1])
+    fig, ax = plt.subplots(figsize=(10,4))
+    ax.barh([p[0] for p in ordered], [p[1] for p in ordered], color='#E69F00')
+    ax.set(xlabel='Potential GPU-hours saved per epoch [GPU-h / 16 six-day samples]',
+           title='OceanBench levers — 2026-12-15 — 1 sample measured\nLinear estimates and ceilings; no optimization adopted')
+    fig.tight_layout(); fig.savefig(args.out/'ranked_levers.png', dpi=180); plt.close(fig)
+    (args.out/'estimates.json').write_text(json.dumps(dict(forward_s=forward, combined_s=combined,
+        six_day_16_sample_training_gpu_h=combined*6*16/3600, levers=levers),indent=2))
+
+
+if __name__ == '__main__':
+    main()
