@@ -251,3 +251,9 @@ compute node).
   3e-5), every other field set "changed 0"; maxima and pooled median unchanged.
 - GLM round-3 findings: relay cut off after "[P1 cold/warm 0.1 K overl"; not reviewed here
   (UNCOVERED).  C3 above is the same cold/warm-band family.
+- Mutants M18-M24 (job 11743357, sha 757c239c71; each selection passed unedited first):
+  every one "test FAILED (non-vacuous)".
+- Test stage, job 11743356 (sha 757c239c71): "RESULT port-vs-oracle (13 graupel fixtures,
+  libm_exp=True): ALL BITWISE"; "5 failed, 7872 passed, 2 skipped" -- the 5 failures are the
+  same hardcoded-constant / inline-coefficient ratchets on other modules as jobs 11735346,
+  11737490 and 11741075.
