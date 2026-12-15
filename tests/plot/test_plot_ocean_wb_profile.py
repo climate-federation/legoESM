@@ -41,3 +41,24 @@ def test_capacity_record_does_not_require_scalar_forward(tmp_path):
     result = json.loads((tmp_path/'figures/batch_summary.json').read_text())
     assert result['batch_size'] == 2
     assert result['warm_s'] == [4.,4.1]
+
+
+def test_raw_xplane_retains_gpu_events_and_aligned_windows(tmp_path):
+    space = M.xspace_class()()
+    host = space.planes.add(name='/host:CPU')
+    md = host.event_metadata.add(key=1)
+    md.value.name = 'profile_warm_forward'
+    line = host.lines.add(id=1, name='host', timestamp_ns=1000000000)
+    line.events.add(metadata_id=1, offset_ps=0, duration_ps=10000000)
+    gpu = space.planes.add(name='/device:GPU:0')
+    md = gpu.event_metadata.add(key=2)
+    md.value.name = 'fusion'
+    line = gpu.lines.add(id=2, name='Stream #1', timestamp_ns=1000000001)
+    line.events.add(metadata_id=2, offset_ps=0, duration_ps=3000000)
+    line.events.add(metadata_id=2, offset_ps=7000000, duration_ps=2000000)
+    path = tmp_path/'xplane.pb'
+    path.write_bytes(space.SerializeToString())
+    result = M.summarize_xplane(path, 1)['windows']['profile_warm_forward']
+    assert result['kernel_count'] == 2
+    assert result['idle_fraction'] == pytest.approx(.5)
+    assert result['window_s'] == pytest.approx(1e-5)

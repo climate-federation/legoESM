@@ -39,20 +39,91 @@ def summarize_trace(events, model_steps=48):
             result[window['name']] = {'gpu_events': 0, 'idle_fraction': None}
             continue
         spans, kernels, copies = [], defaultdict(lambda: [0, 0.0]), []
+        transfer_s = defaultdict(float)
         for e in gpu:
             a, b = max(start, e['ts']), min(stop, e['ts'] + e['dur'])
             spans.append((a, b))
             kernels[e['name']][0] += 1
             kernels[e['name']][1] += (b-a) / 1e6
-            if 'memcpy' in e['name'].lower():
+            if e['name'].lower().startswith(('memcpyh2d','memcpyd2h','memcpyd2d')):
                 copies.append(e['name'])
+                transfer_s[e['name']] += (b-a)/1e6
         result[window['name']] = {'gpu_events': len(gpu),
             'gpu_events_per_model_step': len(gpu) / model_steps,
             'idle_fraction': 1 - interval_union(spans) / window['dur'],
-            'window_s': window['dur']/1e6, 'memcpy_events': copies,
+            'window_s': window['dur']/1e6,
+            'transfer_counts':{name:copies.count(name) for name in set(copies)},
+            'transfer_s':dict(transfer_s), 'kernel_count':len(gpu)-len(copies),
+            'kernel_launches_per_model_step':(len(gpu)-len(copies))/model_steps,
             'top_events': sorted([{'name': k, 'count': v[0], 'sum_s': v[1]} for k,v in kernels.items()],
                                  key=lambda v: -v['sum_s'])[:15]}
     return result
+
+
+def xspace_class():
+    """Use protobuf for the published XPlane schema; unneeded fields stay unknown.
+
+    Schema: openxla/xla third_party/tsl/tsl/profiler/protobuf/xplane.proto.
+    Reading XPlane avoids the Chrome export's event-count cap.
+    """
+    from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+    fd = descriptor_pb2.FileDescriptorProto(name='ocean_profile_xplane.proto',
+                                           package='ocean_profile', syntax='proto3')
+    # (name, field number, protobuf type, repeated, message type)
+    definitions = {
+        'XEvent': [('metadata_id',1,3,False,None), ('offset_ps',2,3,False,None),
+                   ('duration_ps',3,3,False,None)],
+        'XLine': [('id',1,3,False,None), ('name',2,9,False,None),
+                  ('timestamp_ns',3,3,False,None), ('events',4,11,True,'XEvent'),
+                  ('display_name',11,9,False,None)],
+        'XEventMetadata': [('id',1,3,False,None), ('name',2,9,False,None),
+                           ('display_name',4,9,False,None)],
+        'MetadataEntry': [('key',1,3,False,None), ('value',2,11,False,'XEventMetadata')],
+        'XPlane': [('id',1,3,False,None), ('name',2,9,False,None),
+                   ('lines',3,11,True,'XLine'), ('event_metadata',4,11,True,'MetadataEntry')],
+        'XSpace': [('planes',1,11,True,'XPlane'), ('errors',2,9,True,None),
+                   ('warnings',3,9,True,None)]}
+    for name, fields in definitions.items():
+        msg = fd.message_type.add(name=name)
+        for field, number, kind, repeated, target in fields:
+            item = msg.field.add(name=field, number=number, type=kind,
+                                 label=3 if repeated else 1)
+            if target:
+                item.type_name = '.ocean_profile.' + target
+    pool = descriptor_pool.DescriptorPool()
+    pool.Add(fd)
+    return message_factory.GetMessageClass(pool.FindMessageTypeByName('ocean_profile.XSpace'))
+
+
+def summarize_xplane(path, model_steps):
+    """Summarize full raw GPU streams and host annotation windows, without export caps."""
+    space = xspace_class()()
+    space.ParseFromString(Path(path).read_bytes())
+    if space.errors:
+        raise ValueError('XPlane collection errors: ' + str(list(space.errors)))
+    base_ns = min(line.timestamp_ns for plane in space.planes for line in plane.lines)
+    events = []
+    for pid, plane in enumerate(space.planes):
+        gpu = 'gpu' in plane.name.lower()
+        metadata = {entry.key: entry.value for entry in plane.event_metadata}
+        if gpu:
+            events.append(dict(ph='M',name='process_name',pid=pid,args={'name':plane.name}))
+        for line in plane.lines:
+            stream = 'stream' in (line.display_name or line.name).lower()
+            if gpu and not stream:
+                continue
+            if gpu:
+                events.append(dict(ph='M',name='thread_name',pid=pid,tid=line.id,
+                                   args={'name':line.display_name or line.name}))
+            for event in line.events:
+                meta = metadata.get(event.metadata_id)
+                name = (meta.display_name or meta.name) if meta else str(event.metadata_id)
+                if gpu or name in ('profile_warm_forward','profile_warm_value_and_grad'):
+                    events.append(dict(ph='X',name=name,pid=pid,tid=line.id,
+                        ts=(line.timestamp_ns-base_ns)/1000 + event.offset_ps/1e6,
+                        dur=event.duration_ps/1e6))
+    return {'source':str(path), 'collection_warnings':list(space.warnings),
+            'windows':summarize_trace(events, model_steps)}
 
 
 def main(argv=None):
@@ -72,13 +143,17 @@ def main(argv=None):
             'executable_memory': record['value_and_grad_executable_memory']}, indent=2))
         return
     scale = 6 * 16 / record['days']
+    xplanes = sorted(args.profile.parent.glob('trace/**/*.xplane.pb'))
+    if len(xplanes) == 1:
+        full = summarize_xplane(xplanes[0], record.get('model_steps', round(record['days']*86400/1800)))
+        (args.out/'xplane_summary.json').write_text(json.dumps(full, indent=2))
     traces = sorted(args.profile.parent.glob('trace/**/*.trace.json.gz'))
     if len(traces) > 1:
         raise ValueError('Ambiguous trace directory: use a fresh output directory per run')
     if traces:
         with gzip.open(traces[0], 'rt') as source:
             trace = summarize_trace(json.load(source)['traceEvents'], record['model_steps'] if 'model_steps' in record else round(record['days']*86400/1800))
-        (args.out/'trace_summary.json').write_text(json.dumps(trace, indent=2))
+        (args.out/'trace_summary.json').write_text(json.dumps({'format':'Chrome export; may be event-capped, prefer XPlane', 'windows':trace}, indent=2))
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
