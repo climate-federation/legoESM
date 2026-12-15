@@ -104,6 +104,13 @@ def main(argv=None):
     leaves = jax.tree.leaves(arr)
     report["trainable_arrays"] = len(leaves)
     report["trainable_scalars"] = sum(int(np.size(x)) for x in leaves)
+    report["trainable_leaf_shapes"] = [
+        dict(path=jax.tree_util.keystr(path), shape=list(x.shape), dtype=str(x.dtype),
+             scalars=int(x.size))
+        for path, x in jax.tree_util.tree_leaves_with_path(arr)]
+    report["head_scalars"] = (sum(int(x.size) for x in jax.tree.leaves(arr.head))
+                              if hasattr(arr, "head") else 0)
+    report["core_scalars"] = report["trainable_scalars"] - report["head_scalars"]
     report["status"] = "setup_only"
     a.out.parent.mkdir(parents=True, exist_ok=True)
     setup_out = a.out.with_name(f"{a.out.stem}_setup_rank{jax.process_index()}.json")
