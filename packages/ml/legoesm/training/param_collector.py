@@ -83,6 +83,7 @@ SPEC_MODULES: tuple[str, ...] = (
     # --- atmosphere physics (Phase 4 spec migration) ---
     "legoesm.atmosphere.physics.gravity_wave_drag.config",
     "legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms",
+    "legoesm.atmosphere.physics.dry_adjustment",
     "legoesm.atmosphere.physics.methane_oxidation",
     "legoesm.atmosphere.physics.radiation.ozone_cariolle",
     "legoesm.atmosphere.physics.clouds.config",
@@ -94,12 +95,14 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.radiation.ecrad_ifs.config",
     "legoesm.atmosphere.physics.microphysics.aerosol_activation",
     "legoesm.atmosphere.physics.microphysics.arg_activation",
+    "legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology",
     "legoesm.atmosphere.physics.microphysics.prognostic_aerosol",
     "legoesm.atmosphere.physics.turbulence.config",
     "legoesm.atmosphere.physics.turbulence.clubb",
     "legoesm.atmosphere.physics.turbulence.pbl_height",
     "legoesm.atmosphere.physics.turbulence.myj_wrf",
     "legoesm.atmosphere.physics.radiation.config",
+    "legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics",
     "legoesm.atmosphere.physics.ml_parameterization",
 )
 

@@ -27,6 +27,7 @@ from legoesm.atmosphere.physics.microphysics.cam6_modal_aerosol import (
     read_pinned_netcdf,
 )
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam_lininterp import lininterp_2d, lininterp_init
+from legoesm.core.smooth import smoothstep_cubic
 
 __physics_contract__ = {
     "summary": "CAM6 PPE prescribed-aerosol monthly climatology loader + CAM tracer_data horizontal mapping.",
@@ -38,6 +39,17 @@ __physics_contract__ = {
     "reference": "CAM6 tracer_data.F90 / interpolate_data.F90; PPE member 000 (Eidhammer et al. 2024)",
     "idealized_test": "gfortran build of verbatim lininterp_init/lininterp3d2d vs this port; "
                       "month-by-month read == all-at-once read",
+}
+
+__param_spec__ = {
+    "Cam6StratAerosolConfig": {
+        "scheme_key": "atm.rad.Cam6StratAerosolConfig",
+        "excluded": {
+            "cut_width_pa": "numerics: RULE 5 smoothing width of CAM's stratospheric-aerosol tropopause cut "
+                            "(prescribed_strataero.F90:340-348), 0 = CAM",
+        },
+        "params": {},
+    },
 }
 
 # --- PPE member 000 files (manifest ppe000_sha256.txt, 2026-10-16) ----------
@@ -252,3 +264,174 @@ def cam6_aerosol_forcing(data_dir, t: float, lon_w, lat_w, held=None):
     n, np1 = months
     fact1 = time_fact1(CLIM_RECORD_TIMES[n], CLIM_RECORD_TIMES[np1], t, NOLEAP_ONE_YR)
     return held, {**held[1], "fact1": jnp.asarray(fact1)}
+
+
+# --- CAM bulk (non-modal) prescribed aerosol: one cyclic 12-record file --------
+# prescribed_aero specifier of the bulk-aerosol CAM6 configuration (model name,
+# file field); the same mass fields feed radiation and bulk droplet activation.
+BULK_FILE = "aero_1.9x2.5_L26_2000clim_c091112.nc"
+BULK_SHA256 = {BULK_FILE: "36f58c5f8ca77d0bb39d1925fa0e755c42caff2b1d80f2530ed9dc712d570335"}
+BULK_SPECIFIER = (("sulf", "SO4"), ("bcar1", "CB1"), ("bcar2", "CB2"), ("ocar1", "OC1"), ("ocar2", "OC2"),
+                  ("sslt1", "SSLT01"), ("sslt2", "SSLT02"), ("sslt3", "SSLT03"), ("sslt4", "SSLT04"),
+                  ("dust1", "DST01"), ("dust2", "DST02"), ("dust3", "DST03"), ("dust4", "DST04"))
+
+
+class Cam6BulkAerosolFile(NamedTuple):
+    """Start-up constants of the bulk file: tracer_data horizontal weights for the
+    model columns, hybrid coefficients, P0 [Pa] and record times [noleap days since Jan 1]."""
+    path: Path
+    lon_w: tuple
+    lat_w: tuple
+    hyam: np.ndarray
+    hybm: np.ndarray
+    p0: float
+    times: tuple
+
+
+def open_bulk_aerosol_file(path, lat_rad, lon_rad) -> Cam6BulkAerosolFile:
+    path = Path(path)
+    with read_pinned_netcdf(path, BULK_SHA256) as d:
+        d.set_auto_mask(False)
+        lon_w, lat_w = horizontal_weights(d["lat"][:], d["lon"][:], lat_rad, lon_rad)
+        times = tuple(noleap_days_since_jan1(int(a), int(b)) for a, b in zip(d["date"][:], d["datesec"][:]))
+        return Cam6BulkAerosolFile(path, lon_w, lat_w, np.asarray(d["hyam"][:], np.float64),
+                                   np.asarray(d["hybm"][:], np.float64), float(d["P0"][...]), times)
+
+
+def bulk_aerosol_forcing(f: Cam6BulkAerosolFile, t: float, held=None):
+    """As :func:`cam6_aerosol_forcing` for the bulk file: ``(held, {"rec": {model
+    name: (2, lev, ncol)}, "PS": (2, ncol), "fact1": ()})`` at model time ``t``."""
+    months = bracket(f.times, t)
+    if held is None or held[0] != months:
+        with read_pinned_netcdf(f.path, BULK_SHA256) as d:
+            d.set_auto_mask(False)
+            rd = lambda v: lininterp_2d(np.stack([np.asarray(d[v][m], np.float64) for m in months]), f.lon_w, f.lat_w)
+            held = (months, {"rec": {name: jnp.asarray(rd(v)) for name, v in BULK_SPECIFIER},
+                             "PS": jnp.asarray(rd("PS"))})
+    n, np1 = months
+    fact1 = time_fact1(f.times[n], f.times[np1], t, NOLEAP_ONE_YR)
+    return held, {**held[1], "fact1": jnp.asarray(fact1)}
+
+
+def bulk_aerosol_at_model_levels(aer: dict, f: Cam6BulkAerosolFile, pmid):
+    """``{model name: (ncol, nlev) [kg/kg]}`` at ``pmid`` (ncol, nlev) [Pa]."""
+    return {name: interpolate_to_model(r[0].T, r[1].T, aer["PS"][0], aer["PS"][1], aer["fact1"],
+                                       f.hyam, f.hybm, f.p0, pmid) for name, r in aer["rec"].items()}
+
+
+# --- CAM prescribed stratospheric aerosol: zonal-mean file, three sulfate modes ---
+# prescribed_strataero.F90 three-mode specifier (model name, file field); wet
+# sulfate mass [kg/kg] and wet diameter [m] (radius = diameter / 2, :329-331).
+STRAT_MASS_FIELDS = (("VOLC_MMR1", "so4mass_a1"), ("VOLC_MMR2", "so4mass_a2"), ("VOLC_MMR3", "so4mass_a3"))
+STRAT_DIAMETER_FIELDS = (("VOLC_RAD_GEOM1", "diamwet_a1"), ("VOLC_RAD_GEOM2", "diamwet_a2"),
+                         ("VOLC_RAD_GEOM3", "diamwet_a3"))
+STRAT_SHA256 = {
+    "ozone_strataero_WACCM_L70_zm5day_18500101-20150103_CMIP6ensAvg_c180923.nc":
+        "af78601c9a6cd5b074c22849e88a12660f55000423e04d36f99d5572773ef8fd",
+    "ozone_strataero_CAM6chem_2000climo_zm_5day_c171004.nc":
+        "06eafdeeb670aef601ee944eed801eea4cea24d0cc3b0bf596c6eb70eecc5a2d",
+}
+_STRAT_POLAR_LAT_DEG = 50.0      # prescribed_strataero.F90:345 (use_chemtrop false)
+_STRAT_POLAR_CUT_PA = 30000.0    # :346
+
+
+class Cam6StratAerosolConfig(NamedTuple):
+    """``use_chemtrop``: CAM ``prescribed_strataero_use_chemtrop`` (CMIP6 AMIP
+    case: true; no default: the run names it).  ``cut_width_pa``: width of the smooth tropopause cut
+    (:func:`strat_aerosol_keep`); 0 = CAM's step."""
+    use_chemtrop: bool
+    cut_width_pa: float = 1000.0
+
+
+class Cam6StratAerosolFile(NamedTuple):
+    """Start-up constants of the zonal-mean file: latitude weights for the model
+    columns, hybrid coefficients, P0 [Pa], record times [noleap days: within the
+    year when ``cyclic``, else ``365 * year + day of year``]."""
+    path: Path
+    lat_w: tuple
+    hyam: np.ndarray
+    hybm: np.ndarray
+    p0: float
+    times: np.ndarray
+    cyclic: bool
+
+
+def serial_noleap_days(year: int, day_of_year: float) -> float:
+    """Model time on the serial axis of :class:`Cam6StratAerosolFile`."""
+    return NOLEAP_ONE_YR * year + day_of_year
+
+
+def open_strat_aerosol_file(path, lat_rad, cyclic: bool) -> Cam6StratAerosolFile:
+    """sha256-checked once here (the serial file is 9 GB); CAM ``zonal_ave``
+    file: latitude ``lininterp_init`` bndry only (tracer_data.F90:1552-1556)."""
+    path = Path(path)
+    with read_pinned_netcdf(path, STRAT_SHA256) as d:
+        d.set_auto_mask(False)
+        d2r = np.pi / 180.0  # coeff-ok: mo_constants d2r
+        lat_w = lininterp_init(np.asarray(d["lat"][:], np.float64) * d2r, np.asarray(lat_rad, np.float64), 1)
+        date, sec = np.asarray(d["date"][:], np.int64), np.asarray(d["datesec"][:], np.int64)
+        doy = np.array([noleap_days_since_jan1(int(a), int(b)) for a, b in zip(date, sec)])
+        times = doy if cyclic else NOLEAP_ONE_YR * (date // 10000) + doy  # coeff-ok: YYYYMMDD year
+        if np.any(np.diff(times) <= 0.0):
+            raise ValueError(f"{path}: record times are not increasing")
+        return Cam6StratAerosolFile(path, lat_w, np.asarray(d["hyam"][:], np.float64),
+                                    np.asarray(d["hybm"][:], np.float64), float(d["P0"][...]), times, bool(cyclic))
+
+
+def strat_aerosol_forcing(f: Cam6StratAerosolFile, t: float, held=None):
+    """The two records bracketing ``t`` (time axis of ``f``) of the six fields
+    and PS at the model columns, plus ``fact1``; a serial file refuses a time
+    outside its records."""
+    if f.cyclic:
+        n, np1 = bracket(tuple(f.times), t)
+        fact1 = time_fact1(f.times[n], f.times[np1], t, NOLEAP_ONE_YR)
+    else:
+        if not f.times[0] <= t < f.times[-1]:
+            raise ValueError(f"{f.path}: time {t} outside the file's records [{f.times[0]}, {f.times[-1]})")
+        n = int(np.searchsorted(f.times, t, side="right")) - 1
+        np1 = n + 1
+        fact1 = (f.times[np1] - t) / (f.times[np1] - f.times[n])
+    if held is None or held[0] != (n, np1):
+        import netCDF4
+        jjm, jjp, wgts, wgtn = f.lat_w
+        with netCDF4.Dataset(f.path) as d:
+            d.set_auto_mask(False)
+
+            def rd(v):
+                a = np.stack([np.asarray(d[v][m], np.float64) for m in (n, np1)])
+                return a[..., jjm] * wgts + a[..., jjp] * wgtn
+            held = ((n, np1), {"rec": {name: jnp.asarray(rd(v)) for name, v in STRAT_MASS_FIELDS + STRAT_DIAMETER_FIELDS},
+                               "PS": jnp.asarray(rd("PS"))})
+    return held, {**held[1], "fact1": jnp.asarray(fact1)}
+
+
+def strat_aerosol_keep(pmid, lat_rad, trop_lev, config: Cam6StratAerosolConfig):
+    """1 where CAM keeps the prescribed stratospheric aerosol, 0 where it zeroes it
+    (prescribed_strataero.F90:340-348): zero at and below the tropopause layer
+    ``trop_lev`` (0-based top-down, -1 = not found -> all zero); without
+    ``config.use_chemtrop``, poleward of 50 deg zero where ``pmid >= 300 hPa`` instead.
+
+    KNOWN DIFFERENCE (RULE 5): both cuts are thresholds on the model's pressure
+    (the layer cut is ``pmid < pmid[trop_lev]``).  For ``cut_width_pa > 0`` the
+    step is a C1 ramp from 0 at the cut pressure to 1 at ``cut - width``: CAM
+    at and below the cut and above ``cut - width``; ``cut_width_pa = 0`` is CAM."""
+    p_trop = jnp.take_along_axis(pmid, jnp.maximum(trop_lev, 0)[:, None], axis=1)
+    p_cut = jnp.where((trop_lev < 0)[:, None], 0.0, p_trop)
+    if not config.use_chemtrop:
+        polar = jnp.abs(lat_rad) * (180.0 / np.pi) > _STRAT_POLAR_LAT_DEG  # coeff-ok: rad2deg
+        p_cut = jnp.where(polar[:, None], _STRAT_POLAR_CUT_PA, p_cut)
+    if config.cut_width_pa == 0.0:
+        return (pmid < p_cut).astype(pmid.dtype)
+    return smoothstep_cubic((p_cut - pmid) / config.cut_width_pa)
+
+
+def strat_aerosol_at_model_levels(aer: dict, f: Cam6StratAerosolFile, pmid, keep):
+    """``({VOLC_MMRn: (ncol, nlev) [kg/kg]}, {VOLC_RAD_GEOMn: (ncol, nlev) [m]})``;
+    mass times ``keep`` (:func:`strat_aerosol_keep`).  The radius is left uncut:
+    CAM zeroes it together with the mass, where the optics are zero anyway."""
+    def one(name):
+        r = aer["rec"][name]
+        return interpolate_to_model(r[0].T, r[1].T, aer["PS"][0], aer["PS"][1], aer["fact1"],
+                                    f.hyam, f.hybm, f.p0, pmid)
+    return ({n: keep * one(n) for n, _ in STRAT_MASS_FIELDS},
+            {n: 0.5 * one(n) for n, _ in STRAT_DIAMETER_FIELDS})

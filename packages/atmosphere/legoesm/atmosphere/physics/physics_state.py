@@ -314,6 +314,11 @@ class PhysicsState(NamedTuple):
     zc_T_prev: jnp.ndarray = None
     zc_q_v_prev: jnp.ndarray = None
     zc_p_s_prev: jnp.ndarray = None
+    # Surface pressure [Pa], (ncol,), of the step that solved the radiation
+    # held in ``rad_heating``: the held steps rescale that heating by layer
+    # mass (RRTMGPConfig.held_heating_mass_rescale).  Zero = no radiation
+    # step yet (the heating is then used as held).  None with the switch off.
+    rad_heating_p_s: jnp.ndarray = None
     # turbulence=ysu: the WRF revised MM5 surface layer's carried state,
     # shape (ncol, 6) in ``turbulence.ysu.SFCLAY_FIELDS`` order (ust, mol,
     # znt, hfx, qfx, pblh), seeded at WRF's cold start; None for every other
@@ -541,6 +546,9 @@ def init_physics_state(
         zc_T_prev=_zc_seed(physics_config, (ncol, nlev), dtype),
         zc_q_v_prev=_zc_seed(physics_config, (ncol, nlev), dtype),
         zc_p_s_prev=_zc_seed(physics_config, (ncol,), dtype),
+        rad_heating_p_s=(jnp.zeros((ncol,), dtype=dtype) if getattr(
+            physics_config.radiation.rrtmgp, "held_heating_mass_rescale", False)
+            else None),
         sfclay=_init_sfclay(ncol, physics_config, dtype),
     ))
 
@@ -682,6 +690,7 @@ def update_physics_state(phys_state, updates):
         zc_T_prev=updates.get("zc_T_prev", phys_state.zc_T_prev),
         zc_q_v_prev=updates.get("zc_q_v_prev", phys_state.zc_q_v_prev),
         zc_p_s_prev=updates.get("zc_p_s_prev", phys_state.zc_p_s_prev),
+        rad_heating_p_s=updates.get("rad_heating_p_s", phys_state.rad_heating_p_s),
         sfclay=updates.get("sfclay", phys_state.sfclay),
         five_carry=updates.get("five_carry", phys_state.five_carry),
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),

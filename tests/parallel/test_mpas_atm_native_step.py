@@ -66,7 +66,7 @@ def _need_multi_device(n: int):
 
 def _build(*, moist: bool, reorder_for: int = 2,
            time_integrator: str = "ssp_rk3", hybrid: bool = False,
-           vertical_form: str = "legacy"):
+           vertical_form: str = "legacy", virtual_temperature: bool = False):
     """Reordered mesh + config + model + (moist) BCW initial state.
 
     The mesh is reordered for ``reorder_for``-way sharding on BOTH the
@@ -93,6 +93,7 @@ def _build(*, moist: bool, reorder_for: int = 2,
         fix_mass=True, pv_scheme="energy",
         time_integrator=time_integrator,
         vertical_form=vertical_form,
+        virtual_temperature=virtual_temperature,
     )
     model = MPASPrimitiveEquationModel(mesh, sigma, cfg)
     state = baroclinic_wave_init_mpas(mesh, sigma, perturbed=True,
@@ -515,6 +516,26 @@ class TestNativeFullProductionParity:
         du = np.max(np.abs(np.asarray(ref.u.data)
                            - np.asarray(legacy.step(state0, _DT).u.data)))
         assert du > 1e-10, f"{form} and legacy agree: the form gate is vacuous"
+
+
+    @pytest.mark.parametrize("n_dev", [2, 4])
+    @pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+    def test_virtual_temperature_matches_serial(self, form, n_dev):
+        """Vapour buoyancy (its moist work term is an adjoint that reads one
+        halo ring deeper than the dry core): the sharded step on 2 and 4
+        devices reproduces the serial step, moist, hybrid; and the switch
+        changes the answer (non-vacuous)."""
+        _need_multi_device(n_dev)
+        mesh, _, _, model, state0 = _build(moist=True, hybrid=True, reorder_for=n_dev,
+                                           vertical_form=form, virtual_temperature=True)
+        ref = model.step(state0, _DT)
+        step, _dc = _make_sharded_step(mesh, model, n_dev)
+        _assert_state_close(step(state0, _DT), ref, moist=True,
+                            label=f"virtual T {form} {n_dev} devices")
+        _, _, _, dry, _ = _build(moist=True, hybrid=True, reorder_for=n_dev,
+                                 vertical_form=form)
+        dT = np.max(np.abs(np.asarray(ref.T.data) - np.asarray(dry.step(state0, _DT).T.data)))
+        assert dT > 1e-8, f"virtual T {form}: switch changes nothing (vacuous)"
 
 
 # ===========================================================================

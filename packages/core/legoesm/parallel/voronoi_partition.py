@@ -872,8 +872,10 @@ def build_local_mesh(
                              else mesh.subgrid_topo_stddev[lc]),
         land_frac=(None if mesh.land_frac is None
                    else mesh.land_frac[lc]),
+        tofd_sgh30=(None if mesh.tofd_sgh30 is None else mesh.tofd_sgh30[lc]),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else mesh.subgrid_topo_filt_stddev[lc]),
+        oro_ridges=(None if mesh.oro_ridges is None else mesh.oro_ridges[lc]),
     )
 
 
@@ -1005,9 +1007,13 @@ def _pad_voronoi_for_sharding(mesh: VoronoiMesh, n_devices: int) -> VoronoiMesh:
                                          pad_cells, fill=0.0)),
         land_frac=(None if mesh.land_frac is None
                    else pad_1d(mesh.land_frac, pad_cells, fill=0.0)),
+        tofd_sgh30=(None if mesh.tofd_sgh30 is None else pad_1d(mesh.tofd_sgh30, pad_cells, fill=0.0)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad_1d(mesh.subgrid_topo_filt_stddev, pad_cells,
                                               fill=0.0)),
+        # zero rows = no ridge (mxdis 0)
+        oro_ridges=(None if mesh.oro_ridges is None else jnp.pad(
+            mesh.oro_ridges, ((0, pad_cells), (0, 0), (0, 0)))),
     )
 
 
@@ -1241,8 +1247,11 @@ def reorder_voronoi_for_sharding(
                                              cell_perm)),
         land_frac=(None if mesh.land_frac is None
                    else reorder_1d(mesh.land_frac, cell_perm)),
+        tofd_sgh30=(None if mesh.tofd_sgh30 is None else reorder_1d(mesh.tofd_sgh30, cell_perm)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else reorder_1d(mesh.subgrid_topo_filt_stddev, cell_perm)),
+        oro_ridges=(None if mesh.oro_ridges is None
+                    else reorder_1d(mesh.oro_ridges, cell_perm)),
     )
 
     if edge_order == "block":

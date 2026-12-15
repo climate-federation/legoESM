@@ -117,6 +117,9 @@ class PEOperators(NamedTuple):
     p_ceil: float
     vertical_form: str
     face_pairs: Callable[[jax.Array], tuple]      # cell -> ((f1, f2) per face family)
+    # Cell areas [m2], the weights of the global sums whose adjoint gives the
+    # moist work term (virtual temperature); None -> that option is refused.
+    cell_area: Any = None
 
 
 VERTICAL_FORMS = ("as83", "as83_logmean", "sb81_theta", "legacy")
@@ -351,6 +354,10 @@ def primitive_equation_tendencies(
     div_u = gops.divergence(*vel)
     ctx["div_u"] = div_u
     if as83:   # mass-weighted theta transport, same face theta as the PGF
+        def theta_work(th, th_f, th_half):   # dp * dT(th), the dry adiabatic T tendency
+            fl = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, th_f)))
+            return (pi * (-fl + th * div_dp) + pi * as83_vertical_theta_flux(th, th_half, vv)
+                    + dp * th * dpi_dps * dps[..., None])
         flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_f)))
         horiz_T = pi * (-flux + theta * div_dp) / dp
         vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
@@ -917,7 +924,8 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         lambda vel: kinetic_energy_cell_3d(vel[0], mesh),
         vorticity_term, v_dot_grad_L, None, dissipation, tracer_fn, ps_post,
         lambda dvel: dvel, scheme, config.p_floor, config.p_ceil,
-        vertical_form, lambda f: ((f[c1], f[c2]),))
+        vertical_form, lambda f: ((f[c1], f[c2]),),
+        cell_area=mesh.areaCell)
 
 
 def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = None,

@@ -1120,6 +1120,9 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
                    else pad1(mesh.land_frac, pad_c, fill=0.0)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad1(mesh.subgrid_topo_filt_stddev, pad_c, fill=0.0)),
+        # zero rows = no ridge (mxdis 0)
+        oro_ridges=(None if mesh.oro_ridges is None else jnp.pad(
+            mesh.oro_ridges, ((0, max(pad_c, 0)), (0, 0), (0, 0)))),
     )
 
 

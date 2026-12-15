@@ -1,0 +1,17 @@
+# Control for the CAM-faithful comparison on current main (user ruling
+# 2026-12-04): main's production deck plus three rows, the setup of the old
+# parity control (form drag on + graupel off, on vapour buoyancy).  Ozone stays
+# main's (ozone_forcing: external).  Everything else is amip_production.yaml.
+include: amip_production.yaml
+# Water-vapour buoyancy in the MPAS AS83 dynamics: virtual theta in the
+# geopotential and pressure gradient with the matching moist pressure work
+# (total energy closes with dry c_p).  Production in the 1.207 year.
+dynamics_virtual_temperature: true
+# CAM6 Beljaars turbulent orographic form drag (beljaars_drag.F90), with the
+# checksummed SGH30 variance asset of amip_tofd_beljaars.yaml.
+tofd_beljaars: true
+tofd_sgh30_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/orography/cam6/sgh30_cam_a03b84b7c4_3cb2681492683e4aa31019a95b04240b52d1c65b111c0fdb94edf0202c3a15f1_bilinear_variance.nc
+tofd_sgh30_sha256: 525f93a717ba618ed1f659f370b2e7b56eceab66ed0449cdc6d869e3a13be327
+tofd_wind_width_ms: 0.1
+# CAM6 MG2 has no graupel (micro_mg_cam.F90:139).
+morrison_do_graupel: false

@@ -22,6 +22,7 @@ from legoesm.atmosphere.physics._shared import safe_divide
 from legoesm.atmosphere.physics.radiation.rrtmgp import constants
 from legoesm.atmosphere.physics.radiation.rrtmgp import kernel_ops
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import atmospheric_state
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics import cloud_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import lookup_gas_optics_base
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import optics_base
@@ -255,6 +256,16 @@ def _gpoint_snow(igpt, cloud_snow, cloud_path_fn):
   return {'cloud_snow': (sampled[2],) + tuple(cloud_snow[1:3]) + (sampled[3],)}
 
 
+def _gpoint_ice_size(igpt, cloud_r_eff_ice, cloud_path_fn):
+  """Ice size for g-point ``igpt``: with McICA, an ``IceSize`` carries the
+  g-point's sampled cap weight (the McICA path fn's last output), so the
+  Mitchell LW cap is taken before the subcolumn mask as before the cloud
+  weight."""
+  if cloud_path_fn is None or not isinstance(cloud_r_eff_ice, cloud_optics.IceSize):
+    return cloud_r_eff_ice
+  return cloud_optics.IceSize(cloud_r_eff_ice.radius, cloud_path_fn(igpt)[-1])
+
+
 def _accumulate_over_gpoints(step_fn, n_gpt, init_val, gpoint_batch_size,
                              checkpoint=True):
   """Sum the per-g-point flux contributions produced by ``step_fn``.
@@ -476,7 +487,8 @@ def solve_lw(
       # ``safe_divide`` avoids the -a/b^2 VJP overflow at the tau floor
       # (same rationale as the shortwave aerosol mix in ``solve_sw``).
       tau_bg = jnp.maximum(precomputed_props['optical_depth'], 1.0e-12)
-      tau_aer = jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      tau_aer = jnp.maximum(_band_of(aerosol_absorption_optical_depth, tau_bg,
+                                     optics_lib.gas_optics_lw, igpt), 0.0)
       tau_tot = tau_bg + tau_aer
       w_tot = jnp.clip(
           safe_divide(
@@ -558,7 +570,7 @@ def solve_lw(
       precomputed_props = optics_lib.compute_lw_optical_properties(
           pressure, temperature, molecules, igpt, vmr_fields,
           cloud_r_eff_liq, liq_g,
-          cloud_r_eff_ice, ice_g,
+          _gpoint_ice_size(igpt, cloud_r_eff_ice, cloud_path_fn), ice_g,
           cloud_fraction=cloud_fraction, **snow_kw,
       )
       fluxes = _lw_gpoint_fluxes(igpt, precomputed_props, liq_g, ice_g)
@@ -570,7 +582,8 @@ def solve_lw(
           pressure, temperature, molecules, igpt, vmr_fields)
       cloudy_props = optics_lib.add_cloud_optical_properties(
           igpt, gas_props, True, cloud_r_eff_liq, liq_g,
-          cloud_r_eff_ice, ice_g, cloud_fraction=cloud_fraction, **snow_kw)
+          _gpoint_ice_size(igpt, cloud_r_eff_ice, cloud_path_fn), ice_g,
+          cloud_fraction=cloud_fraction, **snow_kw)
       sfc_t = sfc_temperature
       if isinstance(sfc_t, float):
         sfc_t = sfc_t * jnp.ones(temperature.shape[:2], dtype=temperature.dtype)
@@ -656,6 +669,14 @@ def compute_sw_optical_props_gpt(
       igpt, optics_lib, sw_optical_props, aerosol_optical_depth,
       aerosol_single_scattering_albedo, aerosol_asymmetry_factor,
       aerosol_volcanic_moments)
+
+
+def _band_of(aerosol_tau, background, gas_optics, igpt):
+  """A per-band aerosol optical depth (leading band axis) at this g-point's
+  band; a band-independent one (same rank as ``background``) unchanged."""
+  if aerosol_tau.ndim > background.ndim:
+    return aerosol_tau[gas_optics.g_point_to_bnd[igpt]]
+  return aerosol_tau
 
 
 def _mix_sw_aerosol_and_clip(
@@ -852,7 +873,9 @@ def compute_lw_optical_field(
     if aerosol_absorption_optical_depth is not None:
       # LW aerosol is a pure absorber (ssa=0): add its absorption OD directly,
       # matching the solve_lw aerosol treatment.
-      abs_od = abs_od + jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      abs_od = abs_od + jnp.maximum(_band_of(
+          aerosol_absorption_optical_depth, abs_od, optics_lib.gas_optics_lw,
+          igpt), 0.0)
     return {
         'abs_optical_depth': abs_od,
         'planck_src': planck['planck_src'],

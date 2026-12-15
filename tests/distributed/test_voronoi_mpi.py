@@ -488,3 +488,141 @@ class TestPPMStepMPI:
             np.testing.assert_allclose(
                 mpi_qv, serial.tracers["q_v"].data,
                 rtol=1e-8, atol=1e-12, err_msg="MPI q_v vs serial (ppm)")
+
+
+class TestTOFD:
+    """TOFD uses R->P->R and requires fresh halos after macmic, not just before physics."""
+
+    def test_native_operator_matches_serial(self, mesh):
+        _skip_if_no_mpi()
+        from legoesm import constants
+        from legoesm.core.precision import set_policy, PrecisionPolicy
+        from legoesm.grids.vertical import standard_hybrid_levels
+        from legoesm.atmosphere.physics.tofd import make_tofd_physics
+        from legoesm.parallel.voronoi_partition import partition_cells_geometric, scatter_to_local
+        set_policy(PrecisionPolicy.fp64())
+        mesh=create_voronoi_mesh(subdivision_level=SUBDIVISION_LEVEL,lloyd_iterations=5)
+        assert mesh.areaCell.dtype == jnp.float64
+        rank,n_ranks = _get_mpi_info()
+        sig=standard_hybrid_levels(NLEV)
+        mesh=mesh._replace(tofd_sgh30=80.+160.*jnp.cos(mesh.latCell)**2)
+        layout=make_voronoi_partition_layout(mesh,rank,n_ranks,
+                    cell_owner=partition_cells_geometric(mesh,n_ranks))
+        g0=baroclinic_wave_init_mpas(mesh,sig,perturbed=True,moist=True)
+        shape=g0.u.data.shape
+        g0=g0._replace(u=g0.u.replace(data=8.*jnp.sin(jnp.arange(np.prod(shape)).reshape(shape)*.71)+2.))
+        serial=make_tofd_physics(1800.)(g0,mesh,sig)
+        loc=scatter_state_voronoi(g0,layout.partition)
+        # Corrupt ALL input halos. Omitting pre-TOFD refresh must fail parity.
+        own_c=jnp.asarray(layout.owned_mask_cells);own_e=jnp.asarray(layout.owned_mask_edges)
+        loc=loc._replace(u=loc.u.replace(data=jnp.where(own_e[:,None],loc.u.data,100.)),
+            T=loc.T.replace(data=jnp.where(own_c[:,None],loc.T.data,200.)),
+            p_s=loc.p_s.replace(data=jnp.where(own_c,loc.p_s.data,70000.)),
+            tracers={k:f.replace(data=jnp.where(own_c[:,None],f.data,.001)) for k,f in loc.tracers.items()})
+        from legoesm.atmosphere.physics.tofd import refresh_tofd_state
+        fresh=jax.jit(lambda st: refresh_tofd_state(st,layout.halo_exchange))(loc)
+        # Explicitly prove the arbitrary-trailing-dimension tracer exchange,
+        # independently of the height response used by the TOFD parity check.
+        for key,field in fresh.tracers.items():
+            np.testing.assert_array_equal(field.data,
+                scatter_to_local(g0.tracers[key].data,layout.partition,'cell'))
+        got=jax.jit(make_tofd_physics(1800.,halo_exchange=layout.halo_exchange))(loc,layout.local_mesh,sig)
+        for key,entity in (('du_dt','edge'),('dT_dt','cell'),('tauu_tofd','cell'),('tauv_tofd','cell'),('tofd_ke_heat','cell')):
+            mask=np.asarray(own_e if entity=='edge' else own_c)
+            expected=scatter_to_local(getattr(serial,key).data,layout.partition,entity)
+            np.testing.assert_allclose(getattr(got,key).data[mask],expected[mask],rtol=1e-12,atol=1e-15,
+                                       err_msg=f'{n_ranks} ranks {key} native TOFD')
+
+    @pytest.mark.parametrize('macmic',[1,2])
+    def test_production_step_effect_matches_serial(self,mesh,macmic):
+        _skip_if_no_mpi()
+        from legoesm.core.precision import set_policy,PrecisionPolicy
+        from legoesm.atmosphere.physics.combined import PhysicsConfig,make_physics
+        from legoesm.atmosphere.physics.radiation import RadiationConfig
+        from legoesm.atmosphere.physics.convection import ConvectionConfig
+        from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig
+        from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
+        from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
+        from legoesm.atmosphere.physics.physics_state import init_physics_state
+        from legoesm.grids.vertical import standard_hybrid_levels
+        from legoesm.parallel.voronoi_partition import partition_cells_geometric
+        set_policy(PrecisionPolicy.fp64())
+        mesh=create_voronoi_mesh(subdivision_level=SUBDIVISION_LEVEL,lloyd_iterations=5)
+        assert mesh.areaCell.dtype == jnp.float64
+        rank,n_ranks=_get_mpi_info()
+        sig=standard_hybrid_levels(NLEV)
+        mesh=mesh._replace(tofd_sgh30=80.+160.*jnp.cos(mesh.latCell)**2)
+        layout=make_voronoi_partition_layout(mesh,rank,n_ranks,
+            cell_owner=partition_cells_geometric(mesh,n_ranks))
+        g0=baroclinic_wave_init_mpas(mesh,sig,perturbed=True,moist=True)
+        cfg=MPASPrimitiveEquationConfig(nu_del4=0.,nu_del4_ps=0.,fix_mass=True,
+            time_integrator='ssp_rk3',vertical_form='as83',virtual_temperature=True)
+        dt=60.
+        def run(on):
+            pc=PhysicsConfig(radiation=RadiationConfig(scheme='none'),
+                convection=ConvectionConfig(scheme='none'),microphysics=MicrophysicsConfig(scheme='none'),
+                turbulence=TurbulenceConfig(scheme='clubb',clubb=CLUBBConfig(prognostic=True)),
+                tofd_beljaars=on)
+            serfn=make_physics(pc,model_type='mpas',dt=dt,cld_macmic_num_steps=macmic,surface_bulk_coeffs=None)
+            locfn=make_physics(pc,model_type='mpas',dt=dt,cld_macmic_num_steps=macmic,surface_bulk_coeffs=None,
+                               tofd_halo_exchange=layout.halo_exchange)
+            model=MPASPrimitiveEquationModel(mesh,sig,cfg)
+            serial=model.step(g0,dt,physics_fn=serfn,phys_state=init_physics_state(mesh.nCells,NLEV,pc))
+            step=make_voronoi_mpi_step(model,layout,sig,cfg,physics_fn=locfn,return_phys_state=True)
+            local,_=step(scatter_state_voronoi(g0,layout.partition),dt,
+                         phys_state=init_physics_state(layout.local_mesh.nCells,NLEV,pc))
+            return serial,gather_state_voronoi(local,layout.partition)
+        ser1,mpi1=run(True);ser0,mpi0=run(False)
+        if rank==0:
+            for key in ('T','u','p_s'):
+                s=np.asarray(getattr(ser1,key).data);m=np.asarray(getattr(mpi1,key).data)
+                np.testing.assert_allclose(m,s,rtol=1e-8,atol=1e-8)
+                eff_s=s-np.asarray(getattr(ser0,key).data)
+                eff_m=m-np.asarray(getattr(mpi0,key).data)
+                size=float(np.max(np.abs(eff_s)));gap=float(np.max(np.abs(eff_m-eff_s)))
+                print(f'TOFD {n_ranks} ranks macmic={macmic} {key}: effect={size:.12g}, gap={gap:.12g}')
+                if key in ('T','u'):
+                    assert size>1e-6
+                    assert gap<.01*size
+
+
+class TestVirtualTemperature:
+    """Vapour buoyancy in the AS83 core on the production MPI route: over three
+    steps, the MPI virtual-T EFFECT (switch on minus off) matches the serial
+    effect to 1 % of its size, and the states match serial."""
+
+    @pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+    def test_step_matches_serial(self, mesh, form):
+        _skip_if_no_mpi()
+        from legoesm.grids.vertical import standard_hybrid_levels
+        from legoesm.parallel.voronoi_partition import partition_cells_geometric
+        rank, n_ranks = _get_mpi_info()
+        sig = standard_hybrid_levels(NLEV)
+        layout = make_voronoi_partition_layout(
+            mesh, rank, n_ranks, cell_owner=partition_cells_geometric(mesh, n_ranks))
+        g0 = baroclinic_wave_init_mpas(mesh, sig, perturbed=True, moist=True)
+
+        def run(vt):
+            cfg = MPASPrimitiveEquationConfig(nu_del4=0.0, nu_del4_ps=0.0, fix_mass=True,
+                                              time_integrator="ssp_rk3", vertical_form=form,
+                                              virtual_temperature=vt)
+            model = MPASPrimitiveEquationModel(mesh, sig, cfg)
+            step = make_voronoi_mpi_step(model, layout, sig, cfg)
+            s, loc = g0, scatter_state_voronoi(g0, layout.partition)
+            for _ in range(3):
+                s, loc = model.step(s, DT), step(loc, DT)
+            return s, gather_state_voronoi(loc, layout.partition)
+        ser1, mpi1 = run(True)
+        ser0, mpi0 = run(False)
+        if rank == 0:
+            for f in ("T", "u", "p_s"):
+                np.testing.assert_allclose(getattr(mpi1, f).data, getattr(ser1, f).data,
+                                           rtol=1e-8, atol=1e-8,
+                                           err_msg=f"virtual T {form}: MPI {f} vs serial")
+                eff_s = np.asarray(getattr(ser1, f).data) - np.asarray(getattr(ser0, f).data)
+                eff_m = np.asarray(getattr(mpi1, f).data) - np.asarray(getattr(mpi0, f).data)
+                size = float(np.abs(eff_s).max())
+                print(f"virtual T {form} {n_ranks} ranks {f}: effect {size:.3e}, "
+                      f"MPI-serial effect gap {float(np.abs(eff_m - eff_s).max()):.3e}")
+                assert size > 1e-6, f"{f}: virtual-T effect too small to test"
+                assert float(np.abs(eff_m - eff_s).max()) < 0.01 * size

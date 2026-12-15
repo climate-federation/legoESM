@@ -303,6 +303,13 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    # SUPERSEDED, no effect (merge of main, 2026-12-15): the dynamics always
+    # carry moisture in buoyancy (density temperature, vapour + condensate
+    # loading, with the matching energy-conserving conversion) whenever the
+    # state holds water tracers.  The field stays so decks that set
+    # ``DycoreConfig.dynamics_virtual_temperature`` still load; both values
+    # run the same dynamics.  Appended at the END.
+    virtual_temperature: bool = False
 
 
 # ============================================================================
