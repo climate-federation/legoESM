@@ -98,6 +98,7 @@ def main(argv=None):
                   model_source=__import__("legoesm.atmosphere.dynamics.gcm.speedy_pe",
                       fromlist=["__file__"]).__file__,
                   setup_s=time.perf_counter() - t0, backend=jax.default_backend(),
+                  hostname=os.uname().nodename, cpu_affinity=sorted(os.sched_getaffinity(0)),
                   devices=[str(d) for d in jax.devices()], jax=jax.__version__,
                   job=os.environ.get("SLURM_JOB_ID"),
                   grid=[grid.n_lat, grid.n_lon, sigma.n_levels], dt=a.dt,
