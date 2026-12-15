@@ -363,7 +363,7 @@ allows `legacy_name` only in `params`) -- a(reason-string text)/c/c -> c.
 V39-Q2 gaps fixture key renamed in place, values unchanged -- a/a/a.
 V40 wiring into the microphysics dispatch: BLOCKED, not a detail vote.  ICON runs
 `satad_v_3D` (mo_satad, UNCOVERED here) in mo_nh_interface_nwp.f90:691-693 before
-`nwp_microphysics`, and again after `graupel_run` in mo_nwp_gscp_interface.f90:1010-1028.
+`nwp_microphysics`, and again after `graupel_run` when `lsatad` is true (mo_nwp_gscp_interface.f90:1010-1028).
 `graupel` itself has no direct vapour -> cloud-water condensation: its cloud-water
 tendency is `zqct = simelt - scau - scfrz - scac - sshed - srim - srim2`
 (gscp_graupel.f90:1356), whose only source is cloud-ice melting; vapour goes to ice,
