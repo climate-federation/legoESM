@@ -1,0 +1,50 @@
+# SFNO round 4 — CPU launch-gate work only
+
+Scope: round-4 authorization in handoff/review_requests.md. No GPU pilot,
+training, generation, remap, data download, production-default change, push or
+PR. Medium-model pilot specification remains byte-for-byte unchanged.
+
+Pre-implementation search: generator start_times/settings/make_sample, ERA5
+prep source resolver/time checker, round3 validate_dates/source inventory,
+NH audit fv3_nh_column_energy, benchmark budgets/pre_remap_bundle, heating
+kernel and existing conservation/heat controls. Reuse these paths.
+
+Registered measurements (before jobs):
+
+* Follow the unresolved invariant symlink on a CPU worker; record link chain,
+  resolved path, stat, complete SHA256 and CDO metadata/read receipt. CONFIRM
+  readable nonempty target and valid parameter129; REFUTE missing/unreadable/
+  wrong parameter. Do not fetch a replacement.
+* Add explicit arbitrary-date manifest ingestion, retaining legacy lattice
+  behavior; pin content in settings identity. CPU tests must reject changed
+  identity, duplicate/non-hour dates, wrong splits and orphan shifts, and
+  prove sharding partitions exactly the requested dates. No dycore run at C192.
+* Audit all 200 shifted training parents independently against ALL held-out
+  starts, checking both forward 3 h windows and inherited split. CONFIRM
+  >=263 h start distance and >=260 h window clearance, exact parent identity;
+  REFUTE any smaller gap, wrong split, absent parent or overlap. Report each
+  shift separately; do not infer independence from these gaps.
+* Native budget instrument reuses benchmark full-state fp64 integrals and
+  the active NH heat-return kernel. Report dry/vapour kg, energy and lid-pV J,
+  axial angular momentum kg m2/s, signed changes and fractional changes.
+  Separate measured operator increments from physical torque attribution;
+  missing source terms MUST remain UNMEASURED and keep launch blocked.
+  Validate using CPU synthetic native states and nonzero planted mass,
+  heat-return and AAM violations. Heating closure bar remains 1e-10 of
+  max(abs(requested),abs(returned),1 J); no new physical acceptance bars.
+* Resolve the generator's fp64 policy explicitly, inspect state/grid dtypes
+  in CPU controls, and record live remote main SHA/open fp32 conservation PRs
+  with source/default evidence. Do not merge/cherry-pick fixes. Missing relevant
+  fixes or unresolved defaults remain launch blockers, never waived by fp64.
+* Measure existing matching raw/remapped stores: logical/allocated bytes,
+  files, static overhead and filesystem/quota receipts. Report all available
+  matched samples, not a compressed zero-field estimate. Existing-sample
+  10,200*max(raw+remapped)+observed temporary bytes versus80% free space is
+  provisional: future pilot must still measure its own maximum/temp/quota.
+* Committed probes generate exact CSV/JSON and Okabe–Ito PNG/PDF figures with
+  run/sample count/units. Controls must detect planted violations. All tests,
+  field reads, archive scans, numerical work and plots run in SLURM CPU jobs.
+
+Outcome: commit code/results, update handoff/status.md, append round-4 review
+request with figures and unresolved gates, then STOP. Independent Claude and
+GLM votes remain pending; this handoff explicitly requests later review.
