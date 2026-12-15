@@ -62,11 +62,12 @@ def main(argv=None):
     import jax.numpy as jnp
     import numpy as np
     import yaml
-    from legoesm.core.precision import PrecisionPolicy, set_policy
+    from legoesm.core.precision import get_policy
     from legoesm.training import scale_build as sb
     from evaluations.wb_forecast import diagnose_headline_fields
 
-    set_policy(PrecisionPolicy.fp64())
+    # Match the production launcher: x64 enabled, policy not overridden.
+    # Forcing fp64 here changes sigma construction and the state-cache tag.
     yml = yaml.safe_load(Path(a.deck).read_text())
     leads, n_segs = stage_spec(yml, a.stage)
     cfg = wb.build_scale_config_from_args([
@@ -77,6 +78,7 @@ def main(argv=None):
         Path(a.deck).read_bytes()).hexdigest(), argv=vars(a) | {"out": str(a.out)},
         job=os.environ.get("SLURM_JOB_ID"), process=jax.process_index(),
         backend=jax.default_backend(), devices=[str(d) for d in jax.devices()],
+        precision_policy={k: str(v) for k, v in get_policy()._asdict().items()},
         hardware=[d.device_kind for d in jax.devices()], jax=jax.__version__,
         scale_build=sb.__file__, runtime_root=str(Path.cwd()),
         flags={k: os.environ.get(k) for k in (

@@ -9,6 +9,7 @@ import yaml
 
 from scripts.bench.profile_wb_classical import measure, stage_spec
 from scripts.bench.bench_speedy_vs_spectral import build_case
+from scripts.bench.count_wb_kernel_launches import count
 
 
 def test_production_curriculum_stage_selection():
@@ -81,3 +82,64 @@ def test_thin_deck_only_changes_sampling_epoch_budget_and_validation_enable():
     assert len(old_idx) == 7292  # Last 12 ICs target the held-out 2020 year.
     assert all(str(times[tg])[:4] != "2020" for _, _, tg in idx)
     assert stage_spec(thin, 4)[1] == 4
+
+
+@pytest.fixture
+def kernel_dump(tmp_path):
+    hlo = tmp_path / "hlo.txt"
+    seq = tmp_path / "seq.txt"
+    meta = tmp_path / "meta.txt"
+    hlo.write_text('''FileNames
+1 "/snapshot/packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py"
+FunctionNames
+1 "mixing_length"
+FileLocations
+1 file_name_id=1 function_name_id=1
+StackFrames
+1 file_location_id=1 parent_frame_id=0
+
+%loop = () while(), backend_config={"known_trip_count":{"n":"3"}}
+%condition = f64[] fusion(), metadata={op_name="jit(loss)" stack_frame_id=1}
+%body = f64[] fusion(), metadata={op_name="transpose(jit(loss))" stack_frame_id=1}
+''')
+    seq.write_text('''001: kWhile
+condition:
+    002: kKernel profile_annotation=condition
+  body:
+    003: kKernel profile_annotation=body
+004: kKernel profile_annotation=absent
+005: kFft
+''')
+    meta.write_text('profile_annotation: "loop"\nthunk_id: 1\n')
+    return hlo, seq, meta
+
+
+def test_kernel_counter_loop_condition_and_unknown_attribution(kernel_dump):
+    report = count(*kernel_dump)
+    assert report["total_kernels"] == 8  # 4 condition, 3 body, 1 unknown.
+    rows = {(r["component"], r["direction"]): r["kernels"] for r in report["rows"]}
+    assert rows == {("CLUBB", "fwd"): 4, ("CLUBB", "bwd"): 3,
+                    ("unattributed", "unknown"): 1}
+    assert report["excluded_thunks"] == {"kFft": 1}
+
+
+def test_kernel_counter_planted_unknown_trip_refuses(kernel_dump):
+    hlo, seq, meta = kernel_dump
+    hlo.write_text(hlo.read_text().replace('"known_trip_count":{"n":"3"}', ""))
+    with pytest.raises(ValueError, match="unknown loop trip"):
+        count(hlo, seq, meta)
+
+
+def test_kernel_counter_planted_source_omission_is_visible(kernel_dump):
+    hlo, seq, meta = kernel_dump
+    hlo.write_text(hlo.read_text().replace("stack_frame_id=1", "stack_frame_id=99"))
+    report = count(hlo, seq, meta)
+    assert sum(r["kernels"] for r in report["rows"]
+               if r["component"] == "unattributed") == 8
+
+
+def test_kernel_counter_zero_trip_still_checks_condition(kernel_dump):
+    hlo, seq, meta = kernel_dump
+    hlo.write_text(hlo.read_text().replace('"n":"3"', '"n":"0"'))
+    report = count(hlo, seq, meta)
+    assert report["total_kernels"] == 2  # One condition plus the outside kernel.

@@ -11,8 +11,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
+# The immutable model snapshot has its own regular `scripts` package; make
+# this instrument's shared timing module importable without changing model paths.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.bench.profile_wb_classical import measure
 
 

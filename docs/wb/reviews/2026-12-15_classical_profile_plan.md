@@ -94,3 +94,15 @@ These include probes. CPU development checks may exercise instruments, but
 new instrument output remains provisional until both reviews. If reviews are
 unavailable, write `review_requests_2.md` with the exact remaining work and
 stop; never fill missing measurement cells with estimates or legacy numbers.
+
+## CPU development corrections (before any GPU submission)
+
+The initial profile draft forced `PrecisionPolicy.fp64()`. That does **not**
+match the launcher: it only sets `JAX_ENABLE_X64=1`, and the trainer does not
+set the precision policy. CPU shape job 29754385 failed before tracing the
+loss because the forced policy selected an absent state-cache tag
+`wb_states_1c61aad892ba64b7.zarr`. The profile now retains and records the
+production policy instead. This supersedes "fp64 policy" in the primary
+measurement paragraph; x64 enablement alone must never be reported as that
+policy. The independent dry dycore comparison still explicitly uses fp64 on
+both arms. No runtime model, cache contents or production precision changed.
