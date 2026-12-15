@@ -4926,6 +4926,12 @@ def test_fv3_duo_windows_flags_round_trip_and_validate():
     cfg.validate_strict()
 
 
+def test_w_limiter_heat_return_cli_and_production():
+    assert _fv3_duo_cfg([]).dycore.w_limiter_heat_return is True
+    assert _fv3_duo_cfg(["--no-w-limiter-heat-return"]).dycore.w_limiter_heat_return is False
+    assert _fv3_duo_cfg(["--w-limiter-heat-return"]).dycore.w_limiter_heat_return is True
+
+
 def test_fv3_duo_fill_flag_round_trips_and_validates():
     """--fv3-duo-fill reaches DycoreConfig (default False = the oracle
     deck) and validate_strict refuses it off the fv3_duo discretization."""

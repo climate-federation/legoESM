@@ -1447,7 +1447,7 @@ def _run_driver_both(make_face, ntracer=2, **kw):
               if isinstance(v, np.ndarray)}
     before["q"] = [np.array(x, copy=True) for x in q_n]
     l2e_n(**face_n, q=q_n, **kw)
-    out = l2e_j(**{k: (jnp.asarray(v) if isinstance(v, np.ndarray) else v)
+    out = l2e_j(w_limiter_heat_return=False, **{k: (jnp.asarray(v) if isinstance(v, np.ndarray) else v)
                    for k, v in face_j.items()},
                 q=[jnp.asarray(x) for x in q_j], **kw)
     face_n["q"] = q_n
@@ -1504,6 +1504,7 @@ def test_driver_jax_matches_numpy_lane_nonhydrostatic(w_limiter):
              f"nh-limiter={w_limiter}")
     # NON-VACUITY: the limiter arm really is a different answer.
     if w_limiter:
+        assert np.array_equal(out.w, ref["w"])  # bitwise reference limiter
         assert np.asarray(out.w).max() <= W_MAX_MAPZ + 1e-9
     else:
         assert np.asarray(out.w).max() > W_MAX_MAPZ
@@ -2583,3 +2584,130 @@ def test_rezone_scans_take_the_remap_unroll_setting(monkeypatch):
     text = str(jax.make_jaxpr(lambda q: map1_ppm_j(
         jnp.asarray(pe1), q, jnp.asarray(pe2), km, km, 1, 9))(jnp.asarray(q1)))
     assert text.count("unroll=7") == 2
+
+# #2857: use the existing NH fixture and actual remap, with limiter-off
+# remap as the before-limiter boundary. No alternate heating implementation.
+@pytest.fixture
+def limiter_heat_case():
+    def make(profile, *, moist=False, last=True, dtype=np.float64):
+        f = _nh_face(w_const=0.0, deform=0.0)
+        n, ng, km = f['n'], f['ng'], f['km']
+        w = np.zeros(km)
+        w[:len(profile)] = profile
+        f['w'][ng:ng+n, ng:ng+n, :] = w
+        f.update(last_step=last, adiabatic=not moist,
+                 r_vir=0.61 if moist else 0.0)
+        if moist:
+            f['sphum_index'] = 1
+        f['q'] = _tracers(f) if moist else []
+        return {k: (jnp.asarray(v, dtype=dtype) if isinstance(v, np.ndarray)
+                    else [jnp.asarray(x, dtype=dtype) for x in v] if k == 'q'
+                    else v) for k, v in f.items()}
+    return make
+
+
+def _physical_remap_T(out, f):
+    ng, n = f['ng'], f['n']
+    t = out.pt[ng:ng+n, ng:ng+n]
+    if not f['last_step']:
+        t = t * out.pkz
+        if f['r_vir']:
+            t = t / (1 + f['r_vir'] * out.q[f['sphum_index']][ng:ng+n, ng:ng+n])
+    return np.asarray(t, dtype=np.float64)
+
+
+@pytest.mark.parametrize('profile', [
+    [200., 5., 0.], [-150., -5., 0.], [0., 0., 200.],
+    [0., 0., -150.], [1.e6, 0., 0.], [-1.e6, 0., 0.], [5., 5., 5.]])
+@pytest.mark.parametrize('moist', [False, True])
+@pytest.mark.parametrize('last', [False, True])
+def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
+    f = limiter_heat_case(profile, moist=moist, last=last)
+    before = l2e_j(**f, w_limiter_heat_return=False)
+    off = l2e_j(**dict(f, w_limiter=True), w_limiter_heat_return=False)
+    out = l2e_j(**dict(f, w_limiter=True))  # approved default must close
+    ng, n = f['ng'], f['n']
+    win = (slice(ng, ng+n), slice(ng, ng+n))
+    dp = np.asarray(out.delp[win])
+    cv = f['cp'] - f['rdgas']
+    t0, t1 = _physical_remap_T(before, f), _physical_remap_T(out, f)
+    wb, wa = np.asarray(before.w[win]), np.asarray(out.w[win])
+    # Independent squared-KE budget; production uses the factored difference.
+    dk = np.sum(0.5 * dp * (wa**2 - wb**2), axis=-1)
+    dh = np.sum(dp * cv * (t1 - t0), axis=-1)
+    # 64 eps bounds conversion, reduction and reconstruction rounding against
+    # the operands' extensive energy scale (not the small residual).
+    scale = np.sum(dp * (cv * (abs(t0) + abs(t1))
+                         + 0.5 * (wb**2 + wa**2)), axis=-1)
+    tol = 64 * np.finfo(np.float64).eps * scale
+    np.testing.assert_array_less(abs(dh + dk), tol)
+    assert np.array_equal(out.w, off.w)
+    for key in ('delp', 'u', 'v', 'delz'):
+        assert np.array_equal(getattr(before, key), getattr(out, key))
+    for a, b in zip(before.q, out.q):
+        assert np.array_equal(a, b)
+    if abs(profile[0]) > 1.e5:
+        assert np.any(np.asarray(out.w_limiter_escape_momentum) != 0)
+        assert np.any(np.asarray(out.w_limiter_escape_energy) > 0)
+    elif profile != [5., 5., 5.]:
+        assert np.max(abs(dk)) > np.max(tol)
+        # Planted violation: the exact same closure gate FAILS without heat.
+        with pytest.raises(AssertionError):
+            np.testing.assert_array_less(abs(dk), tol)
+        assert np.any(wa**2 > wb**2)  # receivers can gain kinetic energy
+    momentum = np.sum(dp * (wb - wa), axis=-1) / f['grav']
+    mom_scale = np.sum(dp * (abs(wb) + abs(wa)), axis=-1) / f['grav']
+    np.testing.assert_allclose(momentum, out.w_limiter_escape_momentum,
+                               atol=64*np.finfo(float).eps*np.max(mom_scale), rtol=0)
+    residual = np.asarray(out.w_limiter_energy_residual)
+    np.testing.assert_array_less(abs(residual), tol / f['grav'])
+    print(f'#2857 fp64 profile={profile} moist={moist} last={last} '
+          f'closure_max={np.max(abs(dh+dk)):.17g} '
+          f'stored_residual_max={np.max(abs(residual)):.17g} J/m2')
+
+
+def test_w_limiter_heat_fp32_stored_residual(limiter_heat_case):
+    # Barely over the bound: a real KE loss but sub-ULP physical heating.
+    f = limiter_heat_case([90.0001, 0., 0.], dtype=np.float32)
+    before = l2e_j(**f, w_limiter_heat_return=False)
+    out = l2e_j(**dict(f, w_limiter=True))
+    assert out.pt.dtype == jnp.float32 and out.w.dtype == jnp.float32
+    assert np.any(np.asarray(out.w_limiter_energy) != 0)
+    ng, n = f['ng'], f['n']
+    win = (slice(ng, ng+n), slice(ng, ng+n))
+    # Last split is dry T: use actual stored temperatures in an fp64 budget.
+    dp = np.asarray(out.delp[win], dtype=np.float64)
+    dt = np.asarray(out.pt[win], dtype=np.float64) - np.asarray(before.pt[win], dtype=np.float64)
+    stored = np.sum(dp * (f['cp'] - f['rdgas']) * dt, axis=-1) / f['grav']
+    residual = stored - np.asarray(out.w_limiter_energy)
+    tol = 16*np.finfo(float).eps*np.maximum(abs(residual), 1.)
+    np.testing.assert_array_less(abs(residual - out.w_limiter_energy_residual), tol)
+    assert np.any(abs(residual) > 0)  # never conceal rounded-away heat
+    print(f'#2857 fp32 residual_max={np.max(abs(residual)):.17g} J/m2')
+
+
+def test_w_limiter_heat_jit_and_active_gradients(limiter_heat_case):
+    f = dict(limiter_heat_case([200., 5., 0.]), w_limiter=True)
+    out = l2e_j(**f)
+    compiled = lagrangian_to_eulerian_jit(**f)
+    for a, b in zip(jax.tree_util.tree_leaves(out), jax.tree_util.tree_leaves(compiled)):
+        # Fused jit may regroup operations; bound by 64 eps of operand scale.
+        np.testing.assert_allclose(a, b, rtol=64*np.finfo(float).eps,
+                                   atol=64*np.finfo(float).eps)
+    ng, n = f['ng'], f['n']
+    # Vary only the already active upper-bound donor, 110 m/s from its tie;
+    # all receivers remain interior. Differentiate the actual heat output.
+    def heat(amplitude):
+        w = f['w'].at[ng:ng+n, ng:ng+n, 0].set(amplitude)
+        result = l2e_j(**dict(f, w=w))
+        return jnp.mean(result.pt[ng:ng+n, ng:ng+n])
+    x = jnp.asarray(200.)
+    derivative = jax.grad(heat)(x)
+    assert jnp.isfinite(derivative) and derivative != 0
+    # Central finite differences: h=eps**(1/3)*state scale; truncation and
+    # rounding are O(eps**(2/3)); 64 covers the remap reductions/conversions.
+    eps = np.finfo(float).eps
+    check_grads(heat, (x,), order=1, modes=('fwd', 'rev'),
+                eps=eps**(1/3)*float(x),
+                atol=64*eps**(2/3)*float(out.pt.max()),
+                rtol=64*eps**(2/3)*float(x))
