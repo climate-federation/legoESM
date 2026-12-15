@@ -1,0 +1,89 @@
+# SFNO handoff round 3 — pre-registered scope (2026-12-15)
+
+Owner authorizes a–d in handoff/review_requests.md and brief.md. All compute
+uses SLURM. No generation/remap, medium training, benchmark, push or PR launch.
+Claude + GLM review is requested after a–d; do not execute reviewers this round.
+Detail choices below are candidates: Codex YES, Claude PENDING, GLM PENDING.
+No majority is claimed and no new training code runs on GPU before review.
+
+## a. Same-GPU determinism check
+
+One short GPU allocation, two successive fresh Python processes, unchanged
+round-2 evaluator and trainer frozen from this protocol commit; checkpoint B
+(epoch_0041.eqx), val_dTm2 (23 starts), single inference, same sealed round-2
+run/data views. Choose this arm because it had the largest reported legacy ps
+difference (0.0002670809751634806 Pa). Transform environment unset, same as R2.
+Record GPU UUID/hardware, software, code/checkpoint/grid/sample content hashes
+and SLURM receipts. Verify round-2 manifest before/after via CPU content audit.
+No trace observer or changed inference/scoring. Timing is descriptive only.
+
+Registered statistic: per-channel absolute RMSE difference between repetitions,
+and difference / abs(repetition 1 RMSE); exact equality and the existing strict
+rtol=1e-12, atol=0 replay criterion. Compare each channel's repeat difference
+to its legacy-vs-round2 difference. A nonzero repeat difference demonstrates
+run-to-run variability in this configuration; repeat differences at least as
+large as historical drift support its scale as a possible explanation. Exact
+repeats refute observing such a floor here, not all GPU nondeterminism. Two
+runs cannot estimate a distribution or establish the historical drift's cause.
+Report all channels in CSV and physical-unit variable panels, no mixed-unit max.
+
+## b. Candidate date manifest (CPU only)
+
+Reuse existing 1940-01-01 inclusive to 2024-01-01 exclusive source interval,
+trainer validation years 1958/1978/1998/2018 and test years 1959/1979/1999/2020.
+Exactly 10,000 unshifted TRAIN starts, plus 50 per dT=-4,-2,+2,+4 K (200).
+All existing base/shifted validation/test stores, including valyears directories,
+are inventoried separately with source paths/hashes; no held-out data generated
+or field arrays opened. Identical timestamps for augmentations are explicit
+paired variants, not independent samples. Use 200 distinct selected base starts
+as augmentation parents. Min 48 h applies to distinct parent times, including
+cross-split boundaries; retained legacy exceptions, if any, are reported.
+
+Candidate detail algorithm: distribute counts across 76 training years with
+yearly totals differing by at most one; rotate remainder months across years.
+Within each month spread timestamps over its interior, at least 72 h from
+month boundaries, rotating through all 24 analysis hours and enforcing >=48 h.
+The 72 h margin also excludes a 3 h target from a held-out year with >=48 h
+clearance. Select 200 evenly spaced base indices; interleave shifts. Report
+exact year/month/season/hour counts for base, each shift and held-out splits;
+minimum/quantiles/histograms of unique-parent gaps and cross-split clearance.
+Check balance, counts, split inheritance, duplicate keys and planted leakage,
+short-gap and changed-hash violations. Inspect expected ERA5 daily source paths
+(existence only, no source fetch); missing/unreadable files remain visible and
+block any generation launch. Hour/level/content coverage remains unverified.
+Figure: counts by year/month/hour and gap histogram, Okabe–Ito, sample counts,
+units. Spacing and balance do not establish statistical independence.
+
+## c. Step-level trainer checkpoints (code + SLURM CPU tests only)
+
+Reuse shared atomic save_checkpoint/load_checkpoint and existing optimizer
+(the schedule step counter is part of opt_state). Retain epoch checkpoint
+format for evaluator/legacy compatibility. Candidate explicit opt-in cadence:
+--checkpoint-every-steps (0 retains legacy epoch-only behavior), production
+launcher passes CHECKPOINT_EVERY_STEPS explicitly. New format contains model,
+full optimizer, epoch, next batch/sample position, exact permutation, shuffle
+RNG state, accumulated losses, global step and run identity. Deterministic
+SFNO has dropout=0 and no post-initialization JAX RNG use. Save seed + epoch
+PCG64 state/order rather than introducing a different shuffle or schedule.
+One atomic rolling checkpoint, epoch checkpoints retained. Resume selects most
+advanced consistent state, rejects bad identity/position/order/corruption,
+never silently falls back past an invalid partial file. Partial checkpoint at
+last batch reruns validation before publishing epoch state. Metrics repair must
+avoid duplicate completed epochs after interruption; wall time is not parity.
+
+Registered gate: tiny actual SFNO, x64, same total epochs/schedule/batch order;
+interrupt after saved batch including epoch-final and later-epoch boundaries,
+resume, compare every model/optimizer leaf and all losses exactly with the
+uninterrupted run. Planted optimizer reset, order/position/RNG/identity changes
+must fail parity or validation. Test legacy resume and single precision too.
+Write reload parity figure + exact leaf/loss differences; no model architecture,
+loss, normalization, physics, or conservation calculation changes.
+
+## d. Pilot specifications only
+
+Write generation/remap (~20 starts) and width256/8-block subset-training pilot
+specs with exact candidate counts, optimizer-step budget, synchronized timing,
+bytes, memory, finite/nonzero gradients, reload parity and native budget gates.
+Explicit confirmation/refutation criteria and unresolved production precision,
+source availability, date-manifest ingestion and fp32-fix gates. No pilot runs.
+Review both code and spec before either launch; no full 10,200-start campaign.
