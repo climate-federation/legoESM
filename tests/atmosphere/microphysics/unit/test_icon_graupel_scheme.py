@@ -87,6 +87,7 @@ def test_dispatch_registry_and_slots():
     got = fn(a["t"], a["qv"], h, a["p"], None, a["rho"], a["dz"], dt, cfg)
     ref = _call(a, h, dt)
     for k in TEND:   # dispatch wraps the backend (precision override); same numbers
+        assert np.isfinite(np.asarray(getattr(ref, k))).all(), k
         np.testing.assert_array_equal(np.asarray(getattr(got, k)), np.asarray(getattr(ref, k)), err_msg=k)
     assert resolve_kernel(MICROPHYSICS_REGISTRY, "icon_graupel") is ig.icon_graupel_microphysics
     assert min_tracer_slots("icon_graupel") == 6
@@ -140,7 +141,8 @@ def test_adjustments_add_no_water():
     g = _graupel(a, h, t1, qv1, qc1, dt, cfg)
     t2, qv2, qc2 = _gsam(g.t, g.qv, g.qc, a["p"], cfg)
     for (qa, ca), (qb, cb) in (((a["qv"], h.q_c), (qv1, qc1)), ((g.qv, g.qc), (qv2, qc2))):
-        np.testing.assert_allclose(np.asarray(qb + cb), np.asarray(qa + ca), rtol=1e-12, atol=0.0)
+        np.testing.assert_allclose(np.asarray((m * (qb + cb - qa - ca)).sum(1) / scale), 0.0,
+                                   rtol=0.0, atol=1e-12)
     q1 = qv1 + qc1 + h.q_r + h.q_i + h.q_s + h.q_g
     qg = g.qv + g.qc + g.qr + g.qi + g.qs + g.qg
     res_graupel = (m * (qg - q1)).sum(1) + dt * (g.prr_gsp + g.prs_gsp + g.pri_gsp + g.prg_gsp)
@@ -155,6 +157,7 @@ def test_adjustments_add_no_water():
 def test_mixed_precision_geometry_is_cast():
     """fp32 state with fp64 dz / p / rho (vote R2) runs and equals the all-fp32 call."""
     a, h, dt = _inputs()
+    assert all(a[k].dtype == jnp.float64 for k in ("p", "rho", "dz"))
     a32 = {k: v.astype(jnp.float32) for k, v in a.items()}
     h32 = jax.tree_util.tree_map(lambda x: x.astype(jnp.float32), h)
     ref = _call(a32, h32, dt)
@@ -162,7 +165,7 @@ def test_mixed_precision_geometry_is_cast():
                                          a["dz"], dt, ig.IconGraupelConfig())
     for k in TEND:
         x = np.asarray(getattr(mixed, k))
-        assert x.dtype == np.float32, k
+        assert x.dtype == np.float32 and np.isfinite(x).all(), k
         np.testing.assert_array_equal(x, np.asarray(getattr(ref, k)), err_msg=k)
 
 

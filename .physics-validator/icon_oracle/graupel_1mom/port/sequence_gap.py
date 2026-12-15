@@ -22,6 +22,9 @@ arguments the NWP driver passes (qnc = cloud_num 200e6, ithermo_water 0, zninc
 = Cooper on each side's own post-adjustment T), i.e. the scheme as wired vs
 ICON.  There ``hard`` runs l_cv = 1 on both sides (isolates the adjustment);
 ``default`` runs the scheme's defaults (l_cv = 0) against ICON's l_cv = 1.
+NOT measured: ICON rediagnoses pressure after satad #1 and passes it to graupel
+(mo_nh_interface_nwp.f90:710-726); both sides here pass the input pfull.  The
+input's 30 s step and kstart = 1 are kept (no kstart_moist > 1 case).
 The synthetic fixtures hold unphysical cells (e.g. T 197 K, qv 2.3e-2) that
 ICON's satad heats by ~73 K; their gaps measure that regime, not the wiring.
 

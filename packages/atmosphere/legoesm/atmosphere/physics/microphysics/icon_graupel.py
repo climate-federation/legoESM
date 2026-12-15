@@ -1245,8 +1245,12 @@ def icon_graupel_microphysics(
     At the default widths the adjustment's smooth positivity floor puts
     2.8e-8 kg/kg of cloud water (and as much negative vapour) into a fully
     dry cell (measured; ICON's satad leaves it dry; vote R3: recorded, the
-    adjustment is reused unchanged); below the 5000 Pa gate the repo
-    adjustment does not act, so the state can leave there supersaturated.
+    adjustment is reused unchanged); graupel's ``MAX(0, qv)`` then clips the
+    vapour debt, a net water source (fully dry column: 7.2e-4 kg/m^2 on the
+    first call, then ~7e-7 kg/m^2 per 60 s call, ``port/RULES.md``).  The
+    adjustment's 5000 Pa gate is a sigmoid (``gsam_satadj_p_min_width_pa``):
+    half weight at 5000 Pa, fading out below, so the state can leave there
+    supersaturated.
     """
     del p_half
     dz, p_full, rho = (jnp.asarray(x, T.dtype) for x in (dz, p_full, rho))   # vote R2

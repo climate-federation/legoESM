@@ -455,3 +455,30 @@ dispatch wraps the backend, so an identity check is wrong and `callable` is vacu
 precipitation expectation uses the wrapper's grouping; docstring no longer says precipitation is
 all the water leaving the column; closure probe labels the l_cv=True arm; sequence_gap.py gains
 `--driver-input` (ICON driver arguments, Cooper zninc on each side's adjusted T).
+
+### Review round 2 (2026-12-15, head b061bff2c5): codex FIX (5), GLM FIX (7)
+
+Measured (compute nodes, x64):
+- Sequence gap with ICON's driver arguments on ICON's driver input (sequence_gap.py
+  --driver-input, job 11759921), max|port - icon| / max|icon|:
+  | arm | T | q_v | q_c (abs) | q_i | q_s | q_r | rain flux | max abs dT |
+  |---|---|---|---|---|---|---|---|---|
+  | hard (l_cv 1 both) | 7.5e-5 | 1.04e-3 | 2.7e-2 (8.7e-6) | 1.3e-2 | 1.4e-2 | 1.9e-4 | 1.2e-9 | 0.021 K |
+  | default (port l_cv 0) | 7.6e-5 | 1.03e-3 | 2.8e-2 (8.9e-6) | 1.3e-2 | 1.4e-2 | 4.8e-4 | 2.9e-6 | 0.022 K |
+  | first adjustment alone | 7.6e-5 | 1.03e-3 | 2.7e-2 (8.7e-6) | - | - | - | - | 0.022 K |
+  The adjustment accounts for the gap; l_cv moves it little at the input's 30 s step.
+  Not measured: ICON's pressure rediagnosis after satad #1, kstart_moist > 1.
+- Fully dry 20-level column (220-300 K, 60 s), repeated calls at the default: water created
+  7.2e-4 kg/m^2 at call 1, 1.4e-3 at call 1000 (about 7e-7 per call after the first), no
+  precipitation, max|dT| 9.9e-3 K.  Source: the adjustment's smooth floor (2.8e-8 kg/kg cloud
+  water, equal negative vapour) and graupel's MAX(0, qv).  Recorded (R3), not changed.
+
+Findings: GLM 1 (default vs ICON unmeasured) -> measured above; GLM 2 (cv premise): the
+scheme's adjustment is constant-pressure c_pd, so a c_vd graupel between two c_pd adjustments
+is inconsistent whatever the lane; R1 stands; GLM 3 -> measured above; GLM 4 (bitwise scope):
+the bitwise claim is the graupel kernel only, the sequence gap is a KNOWN DIFFERENCE; GLM 5
+(fp32 tolerance test) and GLM 6 (tracer slots, R4) not adopted (no fidelity claim in fp32;
+R4 voted); GLM 7 agrees.  codex 1 = R3 (recorded with the measurement); codex 2 recorded in the
+probe docstring; codex 3 wording fixed (sigmoid, half weight at 5000 Pa); codex 4 finiteness and
+fp64-geometry asserts added; codex 5: the per-cell relative check (an unvoted tolerance) replaced
+by the voted column check, 1e-12 of column water.
