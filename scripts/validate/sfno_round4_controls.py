@@ -359,6 +359,29 @@ def figures(root):
         for ext in ('png', 'pdf'):
             fig.savefig(root / f'native_heat_control.{ext}')
         plt.close(fig)
+        native = control['native_step']
+        units = dict(dry_mass='kg', vapour_mass='kg', energy='J', lid_pv='J', aam='kg m2/s')
+        write_csv(root / 'native_endpoint.csv', [dict(quantity=k, units=units[k],
+            start=native['start'][k], end=native['end'][k],
+            signed_change=v, fractional_change=native['fractional_change'][k])
+            for k, v in native['signed_change'].items()])
+        fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+        axes[0].bar(['Dry', 'Vapour'], [native['signed_change'][k] for k in ('dry_mass', 'vapour_mass')], color=OKABE_ITO[5])
+        axes[0].set(ylabel='Signed native mass change (kg)')
+        axes[1].bar(['Energy', 'Lid pV', 'Sum'], [native['signed_change']['energy'], native['signed_change']['lid_pv'],
+            native['energy_plus_lid_change_j']], color=OKABE_ITO[6])
+        axes[1].set(ylabel='Signed native energy change (J)')
+        axes[2].bar(['Acoustic + transport', 'Remap'], [native['acoustic_transport_aam_increment'],
+            native['remap_aam_increment']], color=OKABE_ITO[3])
+        axes[2].set(ylabel='Signed AAM operator increment (kg m²/s)')
+        for ax in axes:
+            ax.axhline(0, color='black', linewidth=.5)
+            ax.tick_params(axis='x', labelrotation=15)
+        fig.suptitle('Round 4 native C12 L5 CPU, 80 m/s initial wind: N=1 step (600 s)\nRaw changes; physical torque sources and upstream KE accounting UNMEASURED; no conservation pass')
+        fig.tight_layout()
+        for ext in ('png', 'pdf'):
+            fig.savefig(root / f'native_budgets.{ext}')
+        plt.close(fig)
     print('[COMPLETE] round-4 figures', flush=True)
 
 
