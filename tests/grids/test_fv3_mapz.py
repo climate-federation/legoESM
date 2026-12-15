@@ -2804,3 +2804,36 @@ def test_w_limiter_heat_strict_fp32(limiter_heat_case):
         np.testing.assert_array_equal(out.w_limiter_energy_residual,
                                       -out.w_limiter_energy)
         print(f'#2857 strict-fp32 residual_max={np.max(abs(out.w_limiter_energy_residual)):.17g} J/m2')
+
+
+def test_w_limiter_heat_stays_in_source_column(limiter_heat_case):
+    """Different signed losses plus inactive columns forbid global heating."""
+    f = limiter_heat_case([0., 0., 0.])
+    ng, n = f['ng'], f['n']
+    w = f['w'].at[ng, ng, :2].set(jnp.asarray([200., 5.]))
+    w = w.at[ng+1, ng, :].set(91.)
+    f['w'] = w
+    before = l2e_j(**f)
+    out = l2e_j(**dict(f, w_limiter=True))
+    win = (slice(ng, ng+n), slice(ng, ng+n))
+    dp = np.asarray(out.delp[win])
+    wb, wa = np.asarray(before.w[win]), np.asarray(out.w[win])
+    t0, t1 = _physical_remap_T(before, f), _physical_remap_T(out, f)
+    cv = f['cp'] - f['rdgas']
+    D = np.sum(0.5*dp*(wb**2-wa**2), axis=-1)
+    stored = np.sum(dp*cv*(t1-t0), axis=-1)
+    scale = np.sum(dp*(cv*(abs(t0)+abs(t1))+0.5*(wb**2+wa**2)), axis=-1)
+    tol = 64*np.finfo(float).eps*scale
+    np.testing.assert_array_less(abs(stored-D), tol)
+    assert D[0, 0] > tol[0, 0] and D[1, 0] < -tol[1, 0]
+    assert np.all(t1[0, 0] > t0[0, 0]) and np.all(t1[1, 0] < t0[1, 0])
+    inactive = np.ones((n, n), dtype=bool)
+    inactive[:2, 0] = False
+    assert np.array_equal(t1[inactive], t0[inactive])
+    # Planted violation: total energy still closes if spread globally,
+    # but the same per-column gate must reject that nonlocal correction.
+    global_dT = D.sum()/(cv*dp.sum())
+    wrong_stored = cv*dp.sum(axis=-1)*global_dT
+    with pytest.raises(AssertionError):
+        np.testing.assert_array_less(abs(wrong_stored-D), tol)
+    print(f'#2857 heterogeneous closure_max={np.max(abs(stored-D))/f["grav"]:.17g} J/m2')
