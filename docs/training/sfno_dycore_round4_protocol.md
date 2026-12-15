@@ -71,3 +71,14 @@ this task's CPU job and resume ONLY storage. Replace Path.is_symlink + stat
 (two metadata requests/file) with cached scandir entry types + one stat/file;
 process eight independent stores concurrently. Counts/bytes/bars unchanged.
 Reject directory symlinks too. No source decode repeated; no file is removed.
+
+## Regression process split
+
+CPU29755842's combined native suite accumulated ~8.7 GiB compiler memory and
+ran >11 min with only nine progress marks and no final pytest summary. Cancel
+only that process; do not call it a passing suite. Replace it with fresh
+processes for the directly affected NH heat-return regression, remap-cycle
+accumulation, shared budget analytic controls, and NH heat/gradient kernel
+checks. Keep the CPU resource/time caps; no numerical bar changes. The
+separate14-test generator/round3/new-instrument suite already passed. This
+follows the repository rule to split large compiler-heavy suites.
