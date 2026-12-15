@@ -159,6 +159,11 @@ def main(argv=None):
         t0 = time.perf_counter()
         compiled = lowered.compile()
         report["compile_s"] = time.perf_counter() - t0
+        memory = compiled.compiled.memory_analysis()
+        report["executable_memory_bytes"] = None if memory is None else {
+            key: getattr(memory, key) for key in (
+                "temp_size_in_bytes", "argument_size_in_bytes",
+                "output_size_in_bytes", "alias_size_in_bytes")}
         elapsed, result = measure(compiled, (arr, sample), a.repeats + 1)
         report.update(first_s=elapsed[0], warm_s=elapsed[1:],
                       warm_median_s=float(np.median(elapsed[1:])))
