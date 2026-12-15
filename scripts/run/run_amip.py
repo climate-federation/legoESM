@@ -468,9 +468,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--dynamics-virtual-temperature", action=_BoolOneSpelling,
         default=_DYCORE_DEFAULTS.dynamics_virtual_temperature,
         dest="dynamics_virtual_temperature",
-        help="MPAS lane, as83 vertical forms: include water-vapour buoyancy in the "
-             "dynamics (virtual theta in the geopotential and pressure gradient, "
-             "matching moist pressure work).  Default off (dry dynamics).",
+        help="No effect (kept so existing decks load): the hydrostatic dycores "
+             "always carry moisture in buoyancy (density temperature, vapour and "
+             "condensate loading) when the state holds water.",
     )
     # Task #25: JIT compile bloat at production scale.  The inline
     # SSP-RK3 calls tendency_fn 3× sequentially → XLA inlines three

@@ -521,10 +521,9 @@ class TestNativeFullProductionParity:
     @pytest.mark.parametrize("n_dev", [2, 4])
     @pytest.mark.parametrize("form", ["as83", "as83_logmean"])
     def test_virtual_temperature_matches_serial(self, form, n_dev):
-        """Vapour buoyancy (its moist work term is an adjoint that reads one
-        halo ring deeper than the dry core): the sharded step on 2 and 4
-        devices reproduces the serial step, moist, hybrid; and the switch
-        changes the answer (non-vacuous)."""
+        """Moist hybrid step with the (now no-effect) switch set: the sharded
+        step on 2 and 4 devices reproduces the serial step.  Moist buoyancy
+        itself is tested on the dycore's own tests."""
         _need_multi_device(n_dev)
         mesh, _, _, model, state0 = _build(moist=True, hybrid=True, reorder_for=n_dev,
                                            vertical_form=form, virtual_temperature=True)
@@ -532,10 +531,6 @@ class TestNativeFullProductionParity:
         step, _dc = _make_sharded_step(mesh, model, n_dev)
         _assert_state_close(step(state0, _DT), ref, moist=True,
                             label=f"virtual T {form} {n_dev} devices")
-        _, _, _, dry, _ = _build(moist=True, hybrid=True, reorder_for=n_dev,
-                                 vertical_form=form)
-        dT = np.max(np.abs(np.asarray(ref.T.data) - np.asarray(dry.step(state0, _DT).T.data)))
-        assert dT > 1e-8, f"virtual T {form}: switch changes nothing (vacuous)"
 
 
 # ===========================================================================

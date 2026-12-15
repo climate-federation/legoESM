@@ -552,9 +552,10 @@ class DycoreConfig(NamedTuple):
     # carries its own SpectralPEConfig.frictional_heating, default on).
     # Appended at the tuple END (positional ABI).
     latlon_frictional_heating: bool = True
-    # Vapour buoyancy in the MPAS AS83 dynamics: virtual theta in the
-    # geopotential and PGF plus the matching moist pressure work (energy
-    # closes with dry c_p).  False = dry dynamics.  MPAS + as83* only.
+    # No effect (kept so existing decks load): the hydrostatic dycores always
+    # carry moisture in buoyancy (density temperature with vapour and
+    # condensate loading) when the state holds water.  Either value runs the
+    # same dynamics; True is still refused off MPAS + as83*.
     dynamics_virtual_temperature: bool = False
 
 
