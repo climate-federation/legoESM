@@ -86,6 +86,6 @@ more within-stage checkpoints. Withdrawn: that triples the thin deck's maximum
 update/forecast work. Retain four and use an explicit baseline for the plateau
 test. Old draft numbers are not the current recommendation.
 
-UNVERIFIED: actual GPU time at each curriculum stage; sample-cache availability;
-the total live scalar count; the head/embedding contribution to convergence;
+UNVERIFIED: actual GPU time at each curriculum stage; full thin-deck cache coverage;
+gradient reachability of the candidate scalars; the head/embedding contribution to convergence;
 plateau-controller implementation. Dual review PENDING. No training launched.
