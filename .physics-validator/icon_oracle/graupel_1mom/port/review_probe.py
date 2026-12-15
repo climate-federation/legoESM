@@ -493,6 +493,126 @@ def r2_qnc3d_none(fdir):
     except Exception as e:  # noqa: BLE001 -- the exception type is the measurement
         print(f"RESULT r2_N9 qnc3d=None use3dcdnc=False: {type(e).__name__}: {e}")
 
+# --- review round 3 of 3bad640c36 (codex CLI FIX + GLM FIX) ---------------------------------
+
+def r3_dtype(fdir):
+    """C1: float32 fields with x64 enabled (default widths promote bool gates to float64?)."""
+    arrays, init, opts = _case(fdir, "base")
+    a32 = {k: (v.astype(np.float32) if np.asarray(v).dtype == np.float64 else v) for k, v in arrays.items()}
+    for tag, wd in (("hard", HARD), ("default", DEF)):
+        try:
+            out = sg.run(a32, init, opts, wd)
+            print(f"RESULT r3_C1 float32 fields, x64 on, {tag}: ran; t dtype {out['t'].dtype}")
+        except Exception as e:  # noqa: BLE001 -- the exception is the measurement
+            print(f"RESULT r3_C1 float32 fields, x64 on, {tag}: {type(e).__name__}: {str(e)[:300]}")
+
+
+_R3_PATCHES = [
+    ("    ssmelt, sconsg = zcorr * ssmelt, zcorr * sconsg\n    ssdep = w(sub, zcorr * ssdep, ssdep)\n",
+     "    ssmelt, sconsg = zcorr * ssmelt, zcorr * sconsg\n    ssdep = w(sub, zcorr * ssdep, ssdep)\n"
+     "    _D.update(s7_ssmelt=ssmelt, s7_sconsg=sconsg, s7_ssdep=ssdep, s7_zssmax=zssmax, s7_sub=_wt(sub) + zero)\n"),
+    ("    sgdep = w(cold, sgdep_c, w(melt, w(evm, sgdep_m, zero), w(warm, sgdep_e, zero)))\n",
+     "    sgdep = w(cold, sgdep_c, w(melt, w(evm, sgdep_m, zero), w(warm, sgdep_e, zero)))\n"
+     "    _mw = sw.tgt(tg > (t0 - c['ztcrit'] * zqvsw0diff), tg - (t0 - c['ztcrit'] * zqvsw0diff))\n"
+     "    _D.update(c3_ssdep=ssdep, c3_sgdep=sgdep,\n"
+     "              c3_ssdep_n=w(l4, w(t_le_t0, ssdep_c, w(_mw, w(evm, ssdep_m, zero), ssdep_e)), zero),\n"
+     "              c3_sgdep_n=w(l4, w(t_le_t0, sgdep_c, w(_mw, w(evm, sgdep_m, zero), sgdep_e)), zero),\n"
+     "              c3_cold=_wt(cold) + zero, c3_l4=_wt(l4) + zero, c3_zssmax=zssmax, c3_zsgmax=zsgmax)\n"),
+    ("    sconsg = w(_and(warm3, _not(shed), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n",
+     "    sconsg = w(_and(warm3, _not(shed), qc_ge_qc0), c[\"zcsg\"] * qcg * zeln3o4qsk, zero)\n"
+     "    _D.update(c4_warm3=_wt(warm3) + zero, c4_tge=_wt(t_ge_t0) + zero, c4_sconsg=sconsg,\n"
+     "              c4_sconsg_n=w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c['zcsg'] * qcg * zeln3o4qsk, zero),\n"
+     "              c4_srim=srim, c4_srim2=srim2, c4_sshed=sshed, c4_qc=qcg)\n"),
+]
+
+
+def r3_rates(fdir):
+    """C2: snow depletion after the section-7 limiter vs zssmax; C3: warm-branch ssdep/sgdep
+    vs the Fortran nesting l4 -> (T <= t0) -> melt -> evm; C4: sconsg/srim where warm3 is
+    fractional and T >= t0 (Fortran: exclusive)."""
+    mod = instrumented(_R3_PATCHES)
+    control(mod, fdir)
+    for name, arrays, init, opts in sg.cases(fdir):
+        arrays = {k: v for k, v in arrays.items() if k in ig.IconGraupelFields._fields}
+        for tag, wd in (("hard", HARD), ("default", DEF)):
+            o = columns_out(mod, arrays, init, opts, wd)
+            dep = o["s7_ssmelt"] + o["s7_sconsg"] + np.maximum(-o["s7_ssdep"], 0.0)
+            zs = o["s7_zssmax"]
+            over = dep > zs * (1.0 + 1e-12)
+            frac = (o["s7_sub"] > 0.0) & (o["s7_sub"] < 1.0)
+            ratio = np.where(zs > 0, dep / np.where(zs > 0, zs, 1.0), 0.0)
+            print(f"RESULT r3_C2 {name} {tag}: depletion > zssmax(1+1e-12) cells {int(over.sum())}; "
+                  f"max depletion/zssmax {ratio.max():.6e}; fractional sub-weight cells {int(frac.sum())} "
+                  f"(ssdep there: >0 {int((o['s7_ssdep'][frac] > 0).sum())}, <=0 {int((o['s7_ssdep'][frac] <= 0).sum())})")
+            band = (o["c3_cold"] > 0) & (o["c3_cold"] < o["c3_l4"])
+            for s, mx in (("ssdep", "c3_zssmax"), ("sgdep", "c3_zsgmax")):
+                d = np.abs(o[f"c3_{s}"] - o[f"c3_{s}_n"])
+                rel = np.where(o[mx] > 0, d / np.where(o[mx] > 0, o[mx], 1.0), np.where(d > 0, np.inf, 0.0))
+                print(f"RESULT r3_C3 {name} {tag} {s}: cold/warm band cells {int(band.sum())}; "
+                      f"cells current != Fortran-nested {int((d > 0).sum())}; max |diff| {d.max():.3e}; "
+                      f"max |diff|/available {rel.max():.3e}")
+            fr3 = (o["c4_warm3"] > 0) & (o["c4_warm3"] < 1) & (o["c4_tge"] > 0)
+            d = np.abs(o["c4_sconsg"] - o["c4_sconsg_n"])
+            qa = o["c4_qc"] * float(1.0 / opts["zdt"])
+            rel = np.where(qa > 0, d / np.where(qa > 0, qa, 1.0), 0.0)
+            print(f"RESULT r3_C4 {name} {tag}: cells 0<warm3<1 & tge>0 {int(fr3.sum())}; "
+                  f"sconsg != exclusive form {int((d > 0).sum())}; max |diff| {d.max():.3e}; "
+                  f"max |diff|/(qc/dt) {rel.max():.3e}; srim+srim2 nonzero where tge==1: "
+                  f"{int(((o['c4_srim'] + o['c4_srim2']) != 0)[o['c4_tge'] == 1].sum())}", flush=True)
+
+
+def r3_c4_forced(fdir):
+    """C4 on a forced cell: base column, levels with T > t0 + 0.2 K get qc = 1.005 zqmin
+    (presence weight fractional) and qs = 1e-4 (snow present): sconsg/(qc/dt) there."""
+    mod = instrumented(_R3_PATCHES)
+    arrays, init, opts = _case(fdir, "base")
+    a = {k: np.array(v) for k, v in arrays.items()}
+    from legoesm import constants
+    hot = a["t"] > constants.T_freeze + 0.2
+    a["qc"] = np.where(hot, 1.005e-15, a["qc"])
+    a["qs"] = np.where(hot, 1e-4, a["qs"])
+    o = columns_out(mod, a, init, opts, DEF)
+    fr = (o["c4_warm3"] > 0) & (o["c4_warm3"] < 1) & (o["c4_tge"] == 1)
+    qa = o["c4_qc"] * float(1.0 / opts["zdt"])
+    r = np.where(fr, o["c4_sconsg"] / np.where(qa > 0, qa, 1.0), 0.0)
+    rs = np.where(fr, (o["c4_srim"] + o["c4_srim2"]) / np.where(qa > 0, qa, 1.0), 0.0)
+    print(f"RESULT r3_C4_forced: cells fractional warm3 & tge==1 {int(fr.sum())}; sconsg>0 there "
+          f"{int((o['c4_sconsg'][fr] > 0).sum())}, max sconsg/(qc/dt) {r.max():.3e}; "
+          f"srim+srim2>0 there {int(((o['c4_srim'] + o['c4_srim2'])[fr] > 0).sum())}, max/(qc/dt) {rs.max():.3e}; "
+          f"exclusive-form sconsg max {np.abs(o['c4_sconsg_n'][fr]).max() if fr.any() else 0.0:.3e}")
+
+
+def r3_n0_factor():
+    """C5: rain-N0 multiplier for factor just below 1 (ICON: MIN(1, MAX(f, x)) <= 1)."""
+    sw = ig._Switches(DEF)
+    x = jnp.asarray([0.0, 0.5, 0.99, 0.999, 1.0, 1.001, 1.5, 10.0])
+    for f in (0.9, 0.98, 0.99, 0.995, 0.999, 0.9999, 1.0):
+        m = np.asarray(ig._rain_n0_multiplier(sw, jnp.asarray(f), x))
+        print(f"RESULT r3_C5 factor {f}: max multiplier {m.max():.10f}; cells > 1 {int((m > 1).sum())} of {m.size}")
+
+
+def r3_ddt_grad(fdir):
+    """C7: d(sum ddt_tend_q)/dq_in at q_in == 0 vs d(sum (q_out - q_in)/dt)/dq_in (base, additive)."""
+    arrays, init, opts = _case(fdir, "base")
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    st = sg.static_of(init, opts)
+    assert st["ldiag_qtend"]
+    cs, ks = slice(st["iv_start"], st["iv_end"]), slice(st["k_start"], None)
+    f0 = {k: jnp.asarray(v) for k, v in arrays.items()}
+    zdtr = 1.0 / opts["zdt"]
+    for q in ("qv", "qc", "qi", "qr", "qs"):
+        for tag, wd in (("hard", HARD), ("default", DEF)):
+            def run(d, f0=f0, q=q, wd=wd):
+                return ig.icon_graupel(ig.IconGraupelFields(**dict(f0, **{q: f0[q] + d})), coefs, zdt=opts["zdt"],
+                                       qi0=opts["qi0"], qc0=opts["qc0"], widths=wd, **st)
+            g1 = np.asarray(jax.jit(jax.grad(lambda d: jnp.sum(getattr(run(d), f"ddt_tend_{q}"))))(jnp.zeros_like(f0[q])))
+            g2 = np.asarray(jax.jit(jax.grad(lambda d: jnp.sum((getattr(run(d), q) - (f0[q] + d)) * zdtr)))(
+                jnp.zeros_like(f0[q])))
+            z = (np.asarray(arrays[q]) == 0.0)[cs, ks]
+            a, b = g1[cs, ks][z], g2[cs, ks][z]
+            print(f"RESULT r3_C7 {q} {tag}: cells q_in==0 {int(z.sum())}; grad(ddt) != grad((q_out-q_in)/dt) "
+                  f"there {int((a != b).sum())}; grad(ddt) == -1/dt there {int((a == -zdtr).sum())}", flush=True)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -535,6 +655,16 @@ def main():
         r2_zero_species_grad(a.fixture_dir, a.input)
     if "r2_N9" in only:
         r2_qnc3d_none(a.fixture_dir)
+    if "r3_C1" in only:
+        r3_dtype(a.fixture_dir)
+    if "r3_rates" in only:
+        r3_rates(a.fixture_dir)
+    if "r3_C4f" in only:
+        r3_c4_forced(a.fixture_dir)
+    if "r3_C5" in only:
+        r3_n0_factor()
+    if "r3_C7" in only:
+        r3_ddt_grad(a.fixture_dir)
     return 0
 
 
