@@ -96,3 +96,15 @@ receipts,10200 multiplier and80% bound. Label both the full archive maximum
 and future pilot/temp maximum UNMEASURED; a subset maximum is not an archive
 maximum. This supersedes the initial all-matched census proposal, not its
 capacity bar. Detail vote Codex YES / Claude PENDING / GLM PENDING.
+
+## Isolated legacy regression memory receipt
+
+CPU29756320 was OOM-killed at4:35 (MaxRSS8268588 KiB) in the first existing
+multi-arm heat regression, before a pytest verdict; remaining sequential
+checks did not execute. The earlier pending resource reduction to8 GiB was
+insufficient for this particular face-loop/Fortran/energy/control regression.
+Repeat the same separated commands with32 GiB and4 CPUs, retaining the10 min
+cap and every assertion. This changes memory allocation, not numerical bars,
+not model design, not physics and not a timeout. The instrument14-test suite
+used only~2.1 GiB; its results are independent. Retain the OOM receipt and
+cancelled dependent finalization; do not describe them as passed tests.
