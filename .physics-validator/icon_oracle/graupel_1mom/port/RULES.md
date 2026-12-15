@@ -190,3 +190,7 @@ author / GLM / codex (codex exec reachable this round).
 - Mutants M11-M17 (job 11741029): every one "test FAILED (non-vacuous)".
 - GLM part A 1 (water closure, 23 rate pairs) and A 2 (latent heats): no defect, LOW.  GLM
   findings after A 2 were cut off in the relay; not reviewed here.
+- Test stage, job 11741075 (sha 8deaa3f6b2): "RESULT port-vs-oracle (13 graupel fixtures,
+  libm_exp=True): ALL BITWISE"; "5 failed, 7867 passed, 2 skipped" -- the 5 failures are
+  the same hardcoded-constant / inline-coefficient ratchets on other modules as jobs
+  11735346 and 11737490.
