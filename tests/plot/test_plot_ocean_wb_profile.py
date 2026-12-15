@@ -115,3 +115,30 @@ def test_ambiguous_xplanes_are_rejected(tmp_path):
     (trace/'a.xplane.pb').touch(); (trace/'b.xplane.pb').touch()
     with pytest.raises(ValueError, match='Ambiguous XPlane'):
         M.main([str(source),'--out',str(tmp_path/'plots')])
+
+
+def test_real6_budget_keeps_job_cost_and_signed_residual(tmp_path):
+    import os
+    base = 1797206400  # arbitrary fixture timestamp
+    # Job 10000 s = 100 setup + 1000 gate + 5*1600 epochs + 800 D20 +100 shutdown.
+    for name,offset in [('run_meta.json',1100),('training_history.jsonl',9100),
+                        ('checkpoint.pkl',9100),('d20_diagnostic.npz',9900)]:
+        path = tmp_path/name
+        path.write_text('{}\n'*5 if 'history' in name else '{}')
+        os.utime(path,(base+offset,base+offset))
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    stamp = lambda t: datetime.fromtimestamp(t,ZoneInfo('Europe/Brussels')).isoformat()[:19]
+    log = tmp_path/'log'
+    log.write_text(f'Start time : {stamp(base)}\nEnd time : {stamp(base+10000)}\nGATE PASSED (1000 s)')
+    record = dict(gradient_warm_s=[50,50],mae_five_call_s=[55,55],mae_warm_s=[11,11],
+                  gradient_compile_s=200,mae_compile_s=100)
+    result = M.real6_budget(record,None,tmp_path,log)
+    assert sum(result['job_components_s'].values()) == 10000
+    assert result['observed_epoch_s'] == 1600
+    assert result['unattributed_s_per_epoch'] == -100  # preserve over-prediction
+    assert result['levers']['MAE reuse four duplicate rollouts (estimate)'] == pytest.approx(704/3600)
+    assert not any('Batch' in k for k in result['levers'])
+    # A planted missing MAE call changes the budget by 16*11, so this is not self-comparison.
+    record['mae_five_call_s'] = [44,44]
+    assert M.real6_budget(record,None,tmp_path,log)['unattributed_s_per_epoch'] == 76

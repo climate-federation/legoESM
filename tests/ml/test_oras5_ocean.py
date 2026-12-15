@@ -537,3 +537,23 @@ def test_scan_days_matches_scan_including_a_single_day():
         assert jax.tree.all(jax.tree.map(lambda g, w: g.shape == w.shape and bool(jnp.allclose(g, w)), got, want))
     c, y = T.scan_days(lambda c, x: (c + x, None), jnp.float64(0.0), jnp.ones(1))
     assert y is None and float(c) == 1.0
+
+
+def test_wall_timing_preserves_adam_ema_and_logs_only_when_enabled(monkeypatch, capsys):
+    import jax
+    from legoesm.ml.training import TrainingConfig, create_optimizer
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    p = TrainableOceanParams.from_defaults(LATLON_DYNAMICS_TRAINABLE)
+    samples = [jnp.arange(p.raw.size)+k for k in (1,2)]
+    vg = jax.jit(jax.value_and_grad(lambda p,x: jnp.sum((p.raw-x)**2)))
+    opt = create_optimizer(TrainingConfig(lr=.01,warmup_steps=1,total_steps=4,optimizer='adam'))
+    monkeypatch.delenv('OWB_WALL_TIMING', raising=False)
+    plain = T.run_epochs(vg,p,p,opt,opt.init(p),samples,range(1),0,.99)
+    assert capsys.readouterr().out == ''
+    monkeypatch.setenv('OWB_WALL_TIMING','1')
+    logged = T.run_epochs(vg,p,p,opt,opt.init(p),samples,range(1),0,.99)
+    events = [json.loads(line[5:]) for line in capsys.readouterr().out.splitlines()]
+    assert [e['phase'] for e in events] == ['training_gradient','adam','apply_updates','ema']*2
+    assert all(e['elapsed_s'] > 0 and e['end_unix_ns'] >= e['start_unix_ns'] for e in events)
+    for a,b in zip(jax.tree.leaves(plain),jax.tree.leaves(logged)):
+        np.testing.assert_array_equal(a,b)

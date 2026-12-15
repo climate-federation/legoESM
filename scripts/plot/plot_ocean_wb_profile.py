@@ -138,16 +138,112 @@ def summarize_xplane(path, model_steps):
             'windows':summarize_trace(events, model_steps)}
 
 
+def real6_budget(record, batch, run_dir, log_path):
+    """Reconcile six-day measurements with run-5's preserved timestamps.
+
+    File timestamps bound intervals, not exact phase transitions. Gate includes
+    its cold gradient compile. The epoch window includes the cold MAE compile.
+    """
+    import datetime
+    import re
+    import statistics
+    from zoneinfo import ZoneInfo
+    run_dir, log_path = Path(run_dir), Path(log_path)
+    log = log_path.read_text()
+    start = re.search(r"Start time\s*:\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", log).group(1)
+    end = re.search(r"End time\s*:\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", log).group(1)
+    stamp = lambda text: datetime.datetime.fromisoformat(text).replace(tzinfo=ZoneInfo('Europe/Brussels')).timestamp()
+    gate_s = float(re.search(r"GATE PASSED \(([0-9.]+) s\)", log).group(1))
+    paths = {k: run_dir/v for k,v in dict(meta='run_meta.json', history='training_history.jsonl',
+                                         checkpoint='checkpoint.pkl', d20='d20_diagnostic.npz').items()}
+    times = {k:p.stat().st_mtime for k,p in paths.items()}
+    n_epochs = len([line for line in paths['history'].read_text().splitlines() if line.strip()])
+    grad = statistics.median(record['gradient_warm_s'])
+    mae = statistics.median(record['mae_five_call_s'])
+    single_mae = statistics.median(record['mae_warm_s'])
+    epoch_s = (times['history']-times['meta'])/n_epochs
+    components = dict(setup_and_pregate_s=times['meta']-stamp(start)-gate_s,
+        startup_gate_including_compile_s=gate_s, epoch_window_s=epoch_s*n_epochs,
+        final_diagnostic_window_s=times['d20']-times['history'],
+        shutdown_s=stamp(end)-times['d20'])
+    # The observed epoch window has one MAE compile; warm gradients reuse gate JIT.
+    residual_s = epoch_s-16*(grad+mae)-record['mae_compile_s']/n_epochs
+    levers = {'Gate fewer samples (candidate; job saving / epochs)':15*grad/n_epochs/3600,
+        'Gate first-update reuse (conditional; job saving / epochs)':grad/n_epochs/3600,
+        'MAE reuse four duplicate rollouts (estimate)':16*(mae-single_mae)/3600,
+        'Omit MAE (diagnostic change; ceiling)':16*mae/3600,
+        'Compile reuse (job saving / epochs; overlaps gate)':
+            (record['gradient_compile_s']+record['mae_compile_s'])/n_epochs/3600}
+    if batch is not None and batch.get('status') == 'FIT':
+        keys = ('days','date','names','params','sample_index')
+        if any(batch[k] != record[k] for k in keys) or batch['batch_size'] != 2:
+            raise ValueError('Six-day batch estimate requires matched sample and parameters')
+        levers['Batch 2 (changes Adam; estimate)'] = 16*(grad-statistics.median(batch['gradient_warm_s'])/2)/3600
+    return dict(job='29701913', sources={k:str(p) for k,p in paths.items()},
+        log=str(log_path), timestamps_unix_s=times, epochs=n_epochs,
+        job_elapsed_s=stamp(end)-stamp(start), job_components_s=components,
+        observed_epoch_s=epoch_s, six_day_gradient_s=grad, six_day_mae_five_call_s=mae,
+        six_day_mae_single_call_s=single_mae, gradient_epoch_s=16*grad,
+        mae_epoch_s=16*mae, mae_compile_amortized_s=record['mae_compile_s']/n_epochs,
+        unattributed_s_per_epoch=residual_s, levers=levers,
+        batch_status='UNMEASURED' if batch is None else batch.get('status','INCOMPLETE'))
+
+
+def plot_real6(record, batch, run_dir, log_path, out):
+    """Plot measured job costs and conditional levers with explicit denominators."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    budget = real6_budget(record, batch, run_dir, log_path)
+    (out/'estimates.json').write_text(json.dumps(budget, indent=2))
+    fig, axes = plt.subplots(1,2,figsize=(14,5))
+    comp = budget['job_components_s']
+    axes[0].barh(list(comp),[v/60 for v in comp.values()],color='#0072B2')
+    axes[0].set(xlabel='Wall time per run-5 job [min]',title='Observed run 5: 5 epochs, 16 samples each')
+    split = {'Gradient ×16':budget['gradient_epoch_s'],
+        'MAE five calls ×16':budget['mae_epoch_s'],
+        'MAE compile /5':budget['mae_compile_amortized_s'],
+        'Unattributed (signed)':budget['unattributed_s_per_epoch']}
+    axes[1].barh(list(split),[v/60 for v in split.values()],color=['#009E73','#E69F00','#56B4E9','#999999'])
+    axes[1].set(xlabel='Wall time per epoch [min]',title='Six-day sample measurement ×16 + residual')
+    fig.suptitle('OceanBench wall budget — 2026-12-15 — 1 six-day sample measured')
+    fig.tight_layout(); fig.savefig(out/'wall_split.png',dpi=180); plt.close(fig)
+    values = {**budget['levers'], 'Unattributed cost (not a saving)':budget['unattributed_s_per_epoch']/3600}
+    if budget['batch_status'] != 'FIT':
+        # Unknown is a text annotation, never a zero-saving bar.
+        batch_note = 'Batch 2: '+budget['batch_status']+'; saving unknown'
+    else:
+        batch_note = 'Batch 2: six-day FIT; changes optimizer updates'
+    ordered = sorted(values.items(), key=lambda p:p[1])
+    fig, ax = plt.subplots(figsize=(13,6))
+    colors = ['#999999' if k.startswith('Unattributed') else '#E69F00' for k,v in ordered]
+    bars = ax.barh([k for k,v in ordered],[v for k,v in ordered],color=colors)
+    for bar,(key,value) in zip(bars,ordered):
+        if key.startswith('Unattributed'):
+            bar.set_hatch('//')
+        ax.text(value,bar.get_y()+bar.get_height()/2,f' {value:.3f}',va='center')
+    ax.set(xlabel='GPU-h per epoch equivalent (16 six-day samples; job savings ÷5 epochs)',
+        title='OceanBench conditional levers — 2026-12-15 — 1 six-day sample measured\nEstimates/ceilings overlap; grey bar is cost, not saving')
+    fig.text(.01,.01,batch_note,fontsize=9)
+    fig.tight_layout(rect=(0,.03,1,1));fig.savefig(out/'ranked_levers.png',dpi=180);plt.close(fig)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', type=Path)
     parser.add_argument('--fp32', type=Path)
     parser.add_argument('--batch', type=Path, help='Two-replica capacity/throughput record')
     parser.add_argument('--precision-reference', type=Path, help='Matched fp64 window for --fp32')
+    parser.add_argument('--run5-dir', type=Path)
+    parser.add_argument('--run5-log', type=Path)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     record = json.loads(args.profile.read_text())
+    if record.get('mode') == 'real6_no_updates':
+        batch = json.loads(args.batch.read_text()) if args.batch else None
+        plot_real6(record, batch, args.run5_dir, args.run5_log, args.out)
+        return
     if record.get('batch_size', 1) != 1:
         (args.out/'batch_summary.json').write_text(json.dumps({
             'batch_size': record['batch_size'], 'days': record['days'],
