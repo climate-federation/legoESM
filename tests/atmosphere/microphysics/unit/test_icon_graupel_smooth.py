@@ -135,16 +135,31 @@ def test_gradients_at_the_default(field):
     arrays, init, opts = CASES["base"]
     f = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, DEFAULTS))
     u = jnp.zeros((len(STATE),) + arrays["t"][np.asarray(cols)].shape)
-    if field == "comparison_rel_width":
-        # FD truncation here is O(eps) (C1 band edge): rel error 1.5e-1 at eps 1e-7, 10x smaller
-        # per decade, AD the limit (job 11743078); check_grads at 1e-7 failed at 1.19e-3 once the
-        # diagnostics joined (job 11742394).  Assert convergence to AD instead (vote V27).
-        v = jax.random.normal(jax.random.PRNGKey(1), u.shape)
-        ad = np.asarray(jax.jit(lambda u, v: jax.jvp(f, (u,), (v,))[1])(u, v))
-        errs = [np.abs((np.asarray(f(u + e * v)) - np.asarray(f(u - e * v))) / (2 * e) - ad).max()
-                / np.abs(ad).max() for e in (1e-6, 1e-7, 1e-8)]
-        assert errs[-1] < errs[0] and all(b <= 1e-6 or a / b >= 5.0 for a, b in zip(errs, errs[1:])), errs
-    else:
+    # Per-array FD -> AD convergence for every field (votes V27, V35, V36): each output array's
+    # error is normalised by ITS OWN max |AD| (the former max over all arrays hid the snow flux,
+    # max |AD| 1.9e-2 vs 9.9; review round 4, codex 4).  Presence and comparison have O(eps)
+    # truncation at C1 band edges (qr 5.2 / 5.2e-3 at eps 1e-7 / 1e-10, 10x per decade, job
+    # 11744705), so check_grads cannot pass there; it stays for the other three fields.
+    v = jax.random.normal(jax.random.PRNGKey(1), u.shape)
+    ad = np.asarray(jax.jit(lambda u, v: jax.jvp(f, (u,), (v,))[1])(u, v))
+    n = arrays["t"][np.asarray(cols)].size
+    sizes = [len(cols) if k.startswith("pr") else n for k in STATE + DIAG]  # fluxes (ncol,), rest (ncol, nlev)
+    assert sum(sizes) == ad.size
+    edges = np.cumsum([0] + sizes)
+    eps_ladder = (1e-6, 1e-7, 1e-8, 1e-9, 1e-10)
+    fds = [(np.asarray(f(u + e * v)) - np.asarray(f(u - e * v))) / (2 * e) for e in eps_ladder]
+    bad = {}
+    for name, lo, hi in zip(STATE + DIAG, edges[:-1], edges[1:]):
+        # FD in the scale too: an AD derivative zeroed by mistake must not skip its array
+        scale = max(np.abs(ad[lo:hi]).max(), np.abs(fds[0][lo:hi]).max())
+        if scale == 0.0:
+            continue
+        errs = [np.abs(fd[lo:hi] - ad[lo:hi]).max() / scale for fd in fds]
+        converging = all(a >= 5.0 * b for a, b in zip(errs[-3:], errs[-2:])) and errs[-1] <= 1e-2
+        if not (min(errs) <= 1e-5 or converging):
+            bad[name] = errs
+    assert not bad, bad
+    if field not in ("comparison_rel_width", "presence_width_kg_kg"):
         check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
@@ -210,7 +225,7 @@ def test_rain_n0_multiplier_bounds_at_the_default():
 
 def test_rain_n0_multiplier_gradient_at_the_default():
     """C1 through ICON's cap: the AD derivative changes by less than 0.05 between grid
-    points 5e-6 apart (vote V29: the hard MIN(1, .) on the smooth form jumped 0.21 at
+    points 5e-6 apart (votes V29, V30: the hard MIN(1, .) on the smooth form jumped 0.21 at
     f = 0.999, review round 4, codex 1, job 11744453; the C1 form 0.025), is strictly
     between 0 and 1 somewhere (the switch carries derivative), and passes check_grads
     inside the bands."""
@@ -228,14 +243,23 @@ def test_rain_n0_multiplier_gradient_at_the_default():
 def test_float32_state_under_x64():
     """float32 fields with x64 enabled: the smooth gates keep the state dtype (the
     lax.scan carry raised TypeError float32 vs float64; review round 3, C1, job
-    11742145; vote V20)."""
+    11742145; vote V20), and the float32 run stays within 1e-4 of the float64 run per
+    array, max |f32 - f64| / max |f64| (measured worst 1.42e-5 default, 3.42e-5 hard qg,
+    job 11744554; review round 4, GLM; vote V37)."""
     arrays, init, opts = CASES["base"]
-    sub = {k: (v.astype(np.float32) if v.dtype == np.float64 else v) for k, v in _sub(arrays, E2E_COLS).items()}
+    sub64 = _sub(arrays, E2E_COLS)
+    sub = {k: (v.astype(np.float32) if v.dtype == np.float64 else v) for k, v in sub64.items()}
     coefs = ig.icon_graupel_coefficients(sg.config_of(init))
-    out = _call(ig.IconGraupelFields(**{k: jnp.asarray(v) for k, v in sub.items()}), coefs, opts, init, DEFAULTS)
-    for k in STATE:
-        assert getattr(out, k).dtype == jnp.float32, k
-        assert np.isfinite(np.asarray(getattr(out, k))).all(), k
+    for widths in (DEFAULTS, ig.ICON_GRAUPEL_HARD_LIMIT):
+        out = _call(ig.IconGraupelFields(**{k: jnp.asarray(v) for k, v in sub.items()}), coefs, opts, init, widths)
+        ref = _call(ig.IconGraupelFields(**{k: jnp.asarray(v) for k, v in sub64.items()}), coefs, opts, init, widths)
+        for k in STATE:
+            assert getattr(out, k).dtype == jnp.float32, k
+            assert np.isfinite(np.asarray(getattr(out, k))).all(), k
+        rel = {k: float(np.abs(np.asarray(getattr(out, k), np.float64) - np.asarray(getattr(ref, k))).max()
+                        / max(np.abs(np.asarray(getattr(ref, k))).max(), 1e-300))
+               for k in STATE + ("prr_gsp", "prs_gsp")}
+        assert max(rel.values()) <= 1e-4, rel
 
 
 @pytest.mark.parametrize("other", ["dz", "rho", "qnc"])

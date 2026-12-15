@@ -64,6 +64,10 @@ mutant M19r_revert_cold_warm_nesting $T2 cold_warm_deposition "$(sub "'$MOD'" "'
 mutant M29_evap_gated_by_evm $T2 cold_warm_deposition "$(sub "'$MOD'" "'_w(mw, _w(evm, dep_melt, zero), dep_evap)'" "'_w(mw, _w(evm, dep_melt, zero), _w(evm, zero, dep_evap))'")"
 # forward-identical, a small diagnostic's derivative zeroed: only the per-array FD normalisation can see it
 mutant M30_prs_grad_zeroed $T2 "gradients_at_the_default and comparison" "$(sub "'$MOD'" "'    prs = 0.5 * (rhog * qsg * zvzs + zpks)'" "'    prs = jax.lax.stop_gradient(0.5 * (rhog * qsg * zvzs + zpks))'")"
+# the former relative presence band (0.01 of max(floor, zqmin)) at the new field value 1e-9
+mutant M31_presence_relative_band $T2 "default_gap_per_column and presence and base" "$(sub "'$MOD'" "'q - floor, 1.0)'" "'q - floor, 1e7 * jnp.maximum(floor, 1e-15))'")"
+# a float32-only 1e-3 error in the fall-speed implicit factor: only the f32-vs-f64 bound sees it
+mutant M32_float32_drift $T2 float32_state "$(sub "'$MOD'" "'    zdtdh = 0.5 * zdt / x[\"dz\"]\n'" "'    zdtdh = 0.5 * zdt / x[\"dz\"] * (1.001 if x[\"dz\"].dtype == jnp.float32 else 1.0)\n'")"
 echo "MUTANTS_DONE bad=$BAD"; [ $BAD -eq 0 ]; exit $?
 fi
 if [ -n "${R3:-}" ]; then  # round 3 (codex review of 3bad640c36): one mutant per fix
