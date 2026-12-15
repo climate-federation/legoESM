@@ -171,6 +171,11 @@ def main(argv=None):
             key: getattr(memory, key) for key in (
                 "temp_size_in_bytes", "argument_size_in_bytes",
                 "output_size_in_bytes", "alias_size_in_bytes")}
+        report["status"] = "compiled_only"
+        compiled_out = a.out.with_name(
+            f"{a.out.stem}_compiled_rank{jax.process_index()}.json")
+        compiled_out.write_text(json.dumps(report, indent=2))
+        print("PROFILE_COMPILE_COMPLETE", compiled_out, flush=True)
         elapsed, result = measure(compiled, (arr, sample), a.repeats + 1)
         report.update(first_s=elapsed[0], warm_s=elapsed[1:],
                       warm_median_s=float(np.median(elapsed[1:])))
