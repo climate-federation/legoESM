@@ -50,7 +50,7 @@ import smooth_gaps as sg  # noqa: E402
 _GAPS_JSON = Path(__file__).with_name("icon_graupel_smooth_gaps.json")
 GAPS = json.loads(_GAPS_JSON.read_text()) if _GAPS_JSON.exists() else {}
 CASES = {name: (arrays, init, opts) for name, arrays, init, opts in sg.cases(FIX)}
-DEFAULTS = {"presence_width_kg_kg": 1e-9, "temperature_width_K": 0.1, "limiter_rel_width": 0.01,
+DEFAULTS = {"presence_width": 1e-9, "temperature_width_K": 0.1, "limiter_rel_width": 0.01,
             "positive_part_rel_width": 0.01, "comparison_rel_width": 0.01}
 STATE = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
 # diagnostics also checked by finite differences (review round 3, C9, vote V25)
@@ -66,7 +66,7 @@ def test_defaults_and_hard_limit():
         ig.icon_graupel_widths(ig.IconGraupelConfig(temperature_width_K=-0.1))
     arrays, init, opts = CASES["base"]
     with pytest.raises(ValueError, match="widths must name exactly"):
-        sg.run(arrays, init, opts, {"presence_width_kg_kg": 1e-9})
+        sg.run(arrays, init, opts, {"presence_width": 1e-9})
 
 
 def test_hard_limit_is_literal():
@@ -164,7 +164,7 @@ def test_gradients_at_the_default(field):
         if not (min(errs) <= 1e-5 or converging):
             bad[name] = errs
     assert not bad, bad
-    if field not in ("comparison_rel_width", "presence_width_kg_kg"):
+    if field not in ("comparison_rel_width", "presence_width"):
         check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
@@ -312,7 +312,7 @@ def test_no_riming_or_snow_to_graupel_while_shedding(dT):
     sub = {k: np.array(v) for k, v in _sub(arrays, [0, 1, 2, 3]).items()}
     sub["t"] = np.maximum(sub["t"], constants.T_freeze + dT)
     sub["qi"] = np.zeros_like(sub["qi"])
-    sub["qc"] = np.full_like(sub["qc"], 1e-15 + 0.5 * DEFAULTS["presence_width_kg_kg"])
+    sub["qc"] = np.full_like(sub["qc"], 1e-15 + 0.5 * DEFAULTS["presence_width"])
     sub["qs"] = np.full_like(sub["qs"], 1e-4)
     coefs = ig.icon_graupel_coefficients(sg.config_of(init))
     f0 = {k: jnp.asarray(v) for k, v in sub.items() if k in ig.IconGraupelFields._fields}

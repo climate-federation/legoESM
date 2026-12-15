@@ -352,3 +352,19 @@ unanimous.
   jobs above ran on (kept, not squashed, so the cited SHAs resolve).
 - Inventory: graupel flags already ported / oracle_match / differentiable / tested; no
   change.
+
+## Finish-up votes (2026-12-15; author / GLM glm-5.4 / codex low effort)
+
+V39 rename `presence_width_kg_kg` -> `presence_width`; units of the tested quantity
+(kg/kg, kg/m^3, kg/m^2/s) stated in the module docstring, field comment and the
+`__param_spec__` reason -- a/a/(pending at vote time).
+V39-Q1 legacy_name: no alias (field never on main, excluded, not trainable; the schema
+allows `legacy_name` only in `params`) -- a(reason-string text)/c/c -> c.
+V39-Q2 gaps fixture key renamed in place, values unchanged -- a/a/a.
+V40 wiring into the microphysics dispatch: BLOCKED, not a detail vote.  ICON runs
+`satad_v_3D` (mo_satad, UNCOVERED here) before `graupel_run`
+(mo_nwp_gscp_interface.f90); `graupel` itself has no vapour -> cloud-water
+condensation, so a selectable scheme without satad would never form cloud water.
+Design question to the user.
+V41 follow-up issue for the open minor items (runner, stale anchors, shedding fixture,
+dtype guard on t).

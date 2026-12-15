@@ -21,11 +21,14 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5; votes D11-D29 in ``port/RULES.md``):
 ``icon_graupel_widths(IconGraupelConfig())``.  Every switch on traced state goes
 through one of five width fields; width 0 emits the literal hard expression.
 
-* ``presence_width_kg_kg`` (1e-9): ``q > floor`` tests (floors zqmin = 1e-15,
+* ``presence_width`` (1e-9): ``q > floor`` tests (floors zqmin = 1e-15,
   qc_sb_min, qv_nuc_min, qs_dep_min, qc0, 0) incl. the flux / fall-speed
   zeroing -- one-sided C1 step, exactly 0 at ``q <= floor``, exactly 1 from
   ``floor + width``, the same absolute band in the tested quantity's units (as
-  ICON reuses zqmin for contents and fluxes).  User decision 2026-12-15, form /
+  ICON reuses zqmin for contents and fluxes): kg/kg for mixing ratios, kg/m^3
+  for the partial densities q*rho, kg/m^2/s for the sedimentation fluxes.
+  Renamed from ``presence_width_kg_kg`` (vote V39: the old suffix named one unit
+  of three).  User decision 2026-12-15, form /
   value / name vote V28: the former band ``0.01 max(floor, zqmin)`` (1e-17 at
   zqmin) gave gradients ~1.5e17 inside it and 0 below, a training cliff;
 * ``temperature_width_K`` (0.1 K): T > zthn, T <= t0 (cold/warm), T >= t0
@@ -232,7 +235,7 @@ __param_spec__ = {
             "tune_mu_rain": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
             "tune_icesedi_exp": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
             "tune_rain_n0_factor": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
-            "presence_width_kg_kg": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
+            "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22); units of the tested quantity: kg/kg (mixing ratios), kg/m^3 (q*rho), kg/m^2/s (fluxes)",
             "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
@@ -327,7 +330,7 @@ class IconGraupelConfig(NamedTuple):
     # RULE 5 smoothing widths of the scheme's switches on model state (votes
     # D11-D13 in port/RULES.md; KNOWN DIFFERENCE in the module docstring).
     # 0 = ICON's hard form (ICON_GRAUPEL_HARD_LIMIT, the oracle-match setting).
-    presence_width_kg_kg: float = 1.0e-9      # q > floor tests: C1 step over floor .. floor + this [kg/kg]
+    presence_width: float = 1.0e-9      # q > floor tests: C1 step over floor .. floor + this [tested quantity: kg/kg, kg/m^3, kg/m^2/s]
     temperature_width_K: float = 0.1       # T thresholds: C1 step over this many K [K]
     limiter_rel_width: float = 0.01        # MIN/MAX limiters: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01  # MAX(0, x) clips: C1 band width*(sum |terms| of x)
@@ -497,7 +500,7 @@ def _poly_n0s(m, ztc, nnr):
 
 
 # --- RULE 5 switches (port/RULES.md D11-D22) ---
-_HARD_FIELDS = ("presence_width_kg_kg", "temperature_width_K", "limiter_rel_width",
+_HARD_FIELDS = ("presence_width", "temperature_width_K", "limiter_rel_width",
                 "positive_part_rel_width", "comparison_rel_width")
 ICON_GRAUPEL_HARD_LIMIT = {k: 0.0 for k in _HARD_FIELDS}
 
@@ -585,9 +588,9 @@ class _Switches:
         return hard if w == 0 else 1.0 - step_rel(x, scale, w)
 
     def pres(self, hard, q, floor):
-        """Presence ``q > floor``: C1 ramp over ``floor < q < floor + presence_width_kg_kg`` (an
+        """Presence ``q > floor``: C1 ramp over ``floor < q < floor + presence_width`` (an
         absolute band in q's units, user decision 2026-12-15, vote V28)."""
-        return self.gt("presence_width_kg_kg", hard, q - floor, 1.0)
+        return self.gt("presence_width", hard, q - floor, 1.0)
 
     def tgt(self, hard, x):
         """Temperature test ``x > 0`` (x in K)."""
