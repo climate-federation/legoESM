@@ -70,7 +70,7 @@ from legoesm.core.smooth import smooth_max_c1, smooth_min_c1, validate_smoothing
 from legoesm.atmosphere.physics.microphysics._warm_rain import saturation_adjustment_gsam
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS, Switches, and_, clip_q, fmax, fmin, if_, min_tie_first, not_, or_,
-    switch_widths)
+    qsat_rho, switch_widths)
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState, MicrophysicsOutput
 
 __physics_contract__ = {
@@ -322,11 +322,11 @@ def _poly5(a, x):
 # --- mo_aes_thermo.f90 ---
 def _qsat_rho(c, tk, rho):
     """qsat_rho = sat_pres_water(T) / (rho rv T)."""
-    return c["c1es"] * _exp(c["c3les"] * (tk - c["tmelt"]) / (tk - c["c4les"])) / (rho * c["rv"] * tk)
+    return qsat_rho(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], c["rv"], tk, rho)
 
 
 def _qsat_ice_rho(c, tk, rho):
-    return c["c1es"] * _exp(c["c3ies"] * (tk - c["tmelt"]) / (tk - c["c4ies"])) / (rho * c["rv"] * tk)
+    return qsat_rho(_exp, c["c1es"], c["c3ies"], c["c4ies"], c["tmelt"], c["rv"], tk, rho)
 
 
 def _internal_energy(c, tk, qv, qliq, qice, rho, dz):

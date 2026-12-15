@@ -186,7 +186,7 @@ from legoesm.core.smooth import smooth_max_c1, smooth_min_c1, validate_smoothing
 from legoesm.atmosphere.physics.microphysics.icon_switches import (  # noqa: F401  (moved here, names kept)
     SWITCH_WIDTH_FIELDS, Switches as _Switches, and_ as _and, as_weight as _wt, fmax as _fmax,
     fmin as _fmin, if_ as _w, is_bool as _is_bool, nonzero as _on, not_ as _not, or_ as _or,
-    switch_widths, weight_dtype as _fdt, min_tie_first as _min_tie_first, clip_q as _clip_q)
+    switch_widths, weight_dtype as _fdt, min_tie_first as _min_tie_first, clip_q as _clip_q, qsat_rho)
 from legoesm.atmosphere.physics.microphysics._warm_rain import saturation_adjustment_gsam
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState, MicrophysicsOutput
 
@@ -675,7 +675,7 @@ def _level(c, opts, sw, carry, x):
     zimg = 1.0 / (1.0 + zvzg * zdtdh)
     zimi = 1.0 / (1.0 + zvzi * zdtdh)
     zqrk, zqsk, zqgk, zqik = zzar * zimr, zzas * zims, zzag * zimg, zzai * zimi
-    zqvsi = (c["c1es"] * _exp(c["c3ies"] * (tg - t0) / (tg - c["c4ies"]))) / (rhog * c["r_v"] * tg)
+    zqvsi = qsat_rho(_exp, c["c1es"], c["c3ies"], c["c4ies"], t0, c["r_v"], tg, rhog)
     llqr = sw.pres(zqrk > zqmin, zqrk, zqmin)
     llqs = sw.pres(zqsk > zqmin, zqsk, zqmin)
     llqg = sw.pres(zqgk > zqmin, zqgk, zqmin)
@@ -867,7 +867,7 @@ def _level(c, opts, sw, carry, x):
     sgdep_m = sw.max(-zsgmax, sgdep_w)
     ssmelt_m = sw.pos(_fmax(ssmelt + ssdep_m, 0.0), ssmelt + ssdep_m, jnp.abs(ssmelt) + jnp.abs(ssdep_m))
     sgmelt_m = sw.pos(_fmax(sgmelt + sgdep_m, 0.0), sgmelt + sgdep_m, jnp.abs(sgmelt) + jnp.abs(sgdep_m))
-    zqvsw = (c["c1es"] * _exp(c["c3les"] * (tg - t0) / (tg - c["c4les"]))) / (rhog * c["r_v"] * tg)
+    zqvsw = qsat_rho(_exp, c["c1es"], c["c3les"], c["c4les"], t0, c["r_v"], tg, rhog)
     zqvsidiff_w = qvg - zqvsw
     ssdep_e = sw.max(-zssmax, (c["ssdepe_a"] - ppg * c["ssdepe_b"]) * zqvsidiff_w * zeln8qsk)
     sgdep_e = sw.max(-zsgmax, (c["sgdepe_a"] - ppg * c["sgdepe_b"]) * zqvsidiff_w * zeln6qgk)

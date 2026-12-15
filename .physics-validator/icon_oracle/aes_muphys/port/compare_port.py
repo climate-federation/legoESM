@@ -10,7 +10,9 @@
 --gap-json per-fixture / per-array difference statistics.
 
 graupel_run fixtures only (satad / cloud_mig are not ported: user 2026-12-15).
-Every verdict line starts with RESULT.  Bitwise = identical bytes.
+Every verdict line starts with RESULT.  Bitwise = identical bytes, except cells
+where both port and oracle are subnormal (rule R16 of the NWP port: XLA CPU
+executes with FTZ+DAZ); those are counted and named on the verdict line.
 """
 import argparse
 import ctypes
@@ -66,7 +68,9 @@ def stats(a, b):
     d = np.abs(a - b)
     rel = d / np.maximum(np.abs(b), 1e-300)
     ulp = np.abs(a.view(np.int64) - b.view(np.int64))
-    return dict(n=int(a.size), n_not_bitwise=int(ne.sum()), max_abs=float(np.max(d) if d.size else 0.0),
+    tiny = np.finfo(np.float64).tiny
+    sub = ne & (np.abs(a) < tiny) & (np.abs(b) < tiny)   # R16: XLA CPU runs FTZ+DAZ (NWP port/RULES.md)
+    return dict(n=int(a.size), n_not_bitwise=int(ne.sum()), n_subnormal_only=int(sub.sum()), max_abs=float(np.max(d) if d.size else 0.0),
                 max_rel=float(np.max(np.where(ne, rel, 0.0)) if d.size else 0.0),
                 max_ulp=int(ulp.max() if ne.any() else 0), nan_mismatch=int((np.isnan(a) != np.isnan(b)).sum()))
 
@@ -97,11 +101,14 @@ def main():
         out = run_port(arrays, dict(m), widths)
         n += 1
         rec = {k: stats(out[k], z[f"out_{k}"]) for k in OUT_KEYS}
-        ok = all(r["n_not_bitwise"] == 0 for r in rec.values())
+        ok = all(r["n_not_bitwise"] == r["n_subnormal_only"] for r in rec.values())
+        n_sub = sum(r["n_subnormal_only"] for r in rec.values())
         report[name] = rec
         all_ok &= ok
         bad = {k: (r["n_not_bitwise"], r["max_ulp"], r["max_rel"]) for k, r in rec.items() if r["n_not_bitwise"]}
-        print(f"RESULT {name}: {'BITWISE' if ok else 'DIFF ' + json.dumps(bad)}")
+        verdict = ("BITWISE" + (f" except {n_sub} subnormal-only cells (R16 FTZ)" if n_sub else "")) if ok \
+            else "DIFF " + json.dumps(bad)
+        print(f"RESULT {name}: {verdict}")
     if a.gap_json:
         Path(a.gap_json).write_text(json.dumps(report, indent=1))
     print(f"RESULT port-vs-oracle ({a.widths}, libm={a.libm}): {n} fixtures, "

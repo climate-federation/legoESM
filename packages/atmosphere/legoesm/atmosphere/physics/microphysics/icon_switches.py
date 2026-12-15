@@ -153,6 +153,15 @@ class Switches:
         return jnp.where(nonzero(ok), x, 1.0) if self.diff else x
 
 
+def qsat_rho(exp, c1es, c3, c4, tmelt, rv, t, rho):
+    """ICON's saturation specific humidity at density ``rho`` (NWP gscp_graupel
+    inline, AES mo_aes_thermo qsat_rho / qsat_ice_rho):
+    ``c1es*EXP(c3*(T-tmelt)/(T-c4)) / (rho*rv*T)`` in Fortran operation order;
+    ``exp`` is the caller's hook (the oracle tests swap in glibc's).  Shared by
+    both ICON graupel ports (vote V10, 2026-12-15)."""
+    return c1es * exp(c3 * (t - tmelt) / (t - c4)) / (rho * rv * t)
+
+
 def min_tie_first(sw, a, b):
     """Sedimentation limiter ``MIN(zpk, zza)``.  With limiter smoothing the
     relative band is empty at ``a == b == 0`` (a species absent with no
