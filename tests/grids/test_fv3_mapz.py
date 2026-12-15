@@ -2725,33 +2725,33 @@ def test_w_limiter_heat_jit_and_active_gradients(limiter_heat_case):
                 rtol=64*eps**(2/3))
 
 @pytest.mark.parametrize('moist,last', [(False, True), (True, True), (True, False)])
-def test_w_limiter_false_bitwise_pre2857(limiter_heat_case, moist, last):
-    """Independent frozen pre-fix implementation, not a self comparison.
+def test_w_limiter_false_bitwise_reference(limiter_heat_case, moist, last):
+    """Independent no-heat thermodynamics and NumPy limiter velocities.
 
-    This repository-history regression intentionally requires the pinned
-    pre-#2857 git object, as the NumPy twin is only roundoff-equivalent for
-    thermodynamics. Both modules execute on the same backend and dtype.
+    Without heat return no remap operator reads w. Thus all other
+    prognostics must be bitwise the limiter-off result; w must be the
+    unchanged independent NumPy limiter-on result. Both controls act.
     """
-    import subprocess
-    import types
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[2]
-    source = subprocess.check_output([
-        'git', 'show',
-        '65eb52f294e66322896b9b0db659f507a0215d5e:packages/core/legoesm/core/fv3_mapz.py',
-    ], cwd=root, text=True)
-    original = types.ModuleType('fv3_mapz_pre2857')
-    exec(compile(source, '<pinned pre2857 fv3_mapz>', 'exec'), original.__dict__)
     f = dict(limiter_heat_case([200., 5., 0.], moist=moist, last=last),
              w_limiter=True)
-    want = original.lagrangian_to_eulerian(**f)
+    before = l2e_j(**dict(f, w_limiter=False))
     got = l2e_j(**f, w_limiter_heat_return=False)
-    for key in want._fields:
-        aa = jax.tree_util.tree_leaves(getattr(want, key))
+    native = jax.tree_util.tree_map(
+        lambda x: np.array(x) if hasattr(x, 'dtype') else x, f)
+    l2e_n(**native)
+    assert np.array_equal(got.w, native['w'])
+    assert not np.array_equal(got.w, before.w)
+    for key in ('pe', 'peln', 'pk', 'pkz', 'delp', 'pt', 'u', 'v',
+                'ps', 'q', 'omga', 'delz'):
+        aa = jax.tree_util.tree_leaves(getattr(before, key))
         bb = jax.tree_util.tree_leaves(getattr(got, key))
         for a, b in zip(aa, bb, strict=True):
             assert np.array_equal(a, b), key
-    assert got.w_limiter_energy_residual is None
+    heated = l2e_j(**f)
+    assert not np.array_equal(heated.pt, got.pt)
+    for key in ('w_limiter_energy', 'w_limiter_energy_residual',
+                'w_limiter_escape_momentum', 'w_limiter_escape_energy'):
+        assert getattr(got, key) is None
 
 
 def test_w_limiter_heat_unequal_new_dp(limiter_heat_case):
