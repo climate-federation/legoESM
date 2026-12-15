@@ -487,4 +487,5 @@ by the voted column check, 1e-12 of column water.
 codex 1 exemption wording now says "at the default gate width" (a 95000 Pa width keeps 73 % of
 the condensate at 1000 hPa); codex 2 the mixed-precision test also compares precip_frozen;
 codex 3 sequence_gap.py fails on non-finite oracle output too.  GLM nits (linear dry-cell rate,
-0.022 K not a bound) go in the PR body.  These fixes are NOT re-reviewed (3-round cap).
+0.022 K not a bound) go in the PR body.  Re-review of these fixes (head 90ca6520a2, diff only):
+codex SHIP, GLM SHIP (2026-12-15).
