@@ -136,3 +136,11 @@ application operator changes. The final job uses the original40min reservation
 All final values will be refreshed on that committed candidate. The original
 polar test also retained an obsolete zero-v expectation after switching to a
 tilted rotation; the revised control compares both actual analytic components.
+
+Pre-final-run factory gate: compare the paired builder to the independently
+loaded, frozen6dc143ea53 factory source (not just to refactored wrappers).
+C12/Gaussian nmax2/nsub1 must contain actually uncovered cube cells and exercise
+the inverse-only fallback; C12/nmax10/nsub6 exercises production quadrature.
+Require ARRAY-EXACT equality of both weights/indices/layouts with that frozen
+source. A1% perturbation of nonzero inverse weights must make the equality
+check fail. This is a mutation control, not a relaxed accuracy threshold.

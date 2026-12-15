@@ -265,6 +265,49 @@ def score_label_repeats(root, handoff, inventory):
     return summary
 
 
+def factory_equivalence(root):
+    """Independent frozen pre-refactor factories, including a real fallback case."""
+    import hashlib
+    import importlib.util
+    from legoesm.grids import conservative_regrid_cubedsphere as current
+    from legoesm.grids.factory import create_fv3_duo_grid
+    from legoesm.grids.gaussian import create_gaussian_grid
+    raw=subprocess.check_output(['git','-c','safe.directory=*','show',
+        '6dc143ea53:packages/core/legoesm/grids/conservative_regrid_cubedsphere.py'])
+    path=root/'frozen_regrid_6dc143ea53.py'
+    path.write_bytes(raw)
+    spec=importlib.util.spec_from_file_location('r5_pre_refactor_factory',path)
+    old=importlib.util.module_from_spec(spec);spec.loader.exec_module(old)
+    native=create_fv3_duo_grid(12)
+    ci=slice(3,15)
+    cube=SimpleNamespace(grid_shape_2d=(6,12,12),
+        grid_lat=np.stack([g['agrid_lat'][ci,ci] for g in native.ctx_np['gs6']]),
+        grid_lon=np.stack([g['agrid_lon'][ci,ci] for g in native.ctx_np['gs6']]))
+    reports=[]
+    def equal(got,expected):
+        for a,b in zip(got,expected):np.testing.assert_array_equal(a,b)
+    for nmax,nsub in ((2,1),(10,6)):
+        grid=create_gaussian_grid(nmax,dealiasing='quadratic')
+        fw,iw=current.make_cube_latlon_weights(cube,grid,n_sub=nsub)
+        oldfw=old.make_cube_to_latlon_weights(cube,grid,n_sub=nsub)
+        oldiw=old.make_latlon_to_cube_weights(grid,cube,n_sub=nsub)
+        equal(fw,oldfw);equal(iw,oldiw)
+        covered=np.unique(np.asarray(fw.src_idx_flat)).size
+        missing=6*12*12-covered
+        if nsub==1:assert missing>0, 'fallback control must exercise actual uncovered cube cells'
+        changed=iw._replace(weights=iw.weights*1.01)
+        fired=False
+        try:equal(changed,oldiw)
+        except AssertionError:fired=True
+        assert fired and np.max(np.asarray(iw.weights))>0
+        reports.append(dict(cube_n=12,n_max=nmax,n_sub=nsub,forward_overlaps=len(fw.weights),
+            inverse_overlaps=len(iw.weights),missing_cube_before_inverse_fallback=missing,
+            arrays_exact=True,nonzero_weight_mutation_rejected=fired))
+    write_json(root/'factory_equivalence.json',dict(reference_commit='6dc143ea53',
+        reference_sha256=hashlib.sha256(raw).hexdigest(),cases=reports))
+    print('COMPLETE: array-exact frozen factory controls; actual inverse fallback; planted nonzero weight violation',flush=True)
+
+
 def analyze(root, handoff):
     import jax
     import xarray as xr
@@ -272,6 +315,7 @@ def analyze(root, handoff):
     from legoesm.grids.conservative_regrid_cubedsphere import make_cube_latlon_weights
     set_policy(PrecisionPolicy.fp64())
     assert jax.default_backend() == 'cpu'
+    factory_equivalence(root)
     manifest_path = handoff / 'round2/manifest.json'
     manifest = json.loads(manifest_path.read_text())
     selected = sorted(manifest['sets']['new_validation']['stores'])
