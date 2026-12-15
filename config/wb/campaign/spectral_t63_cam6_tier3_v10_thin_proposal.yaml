@@ -96,8 +96,8 @@ eval_years:
 - 2020
 era5_cadence_hours: 6
 smoke_radiation: rrtmgp
-# Three epochs per existing curriculum stage; this is a maximum, not a target.
-n_epochs: 12
+# Retain v9's four-stage/four-epoch maximum; the stop proposal may end earlier.
+n_epochs: 4
 # Enable the existing full-horizon validation on the unchanged 24 held-out ICs.
 n_val_windows: 24
 optimizer: adamw

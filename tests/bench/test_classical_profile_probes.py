@@ -61,8 +61,8 @@ def test_thin_deck_only_changes_sampling_epoch_budget_and_validation_enable():
     old = yaml.safe_load((decks / "spectral_t63_cam6_tier3_v9.yaml").read_text())
     thin = yaml.safe_load((decks / "spectral_t63_cam6_tier3_v10_thin_proposal.yaml").read_text())
     diff = {k for k in old.keys() | thin.keys() if old.get(k) != thin.get(k)}
-    assert diff == {"train_windows", "n_epochs", "n_val_windows"}
-    assert thin["n_epochs"] == 12 and thin["n_val_windows"] == 24
+    assert diff == {"train_windows", "n_val_windows"}
+    assert thin["n_epochs"] == 4 and thin["n_val_windows"] == 24
     windows = thin["train_windows"]
     assert len(windows) == 60 and len({tuple(w) for w in windows}) == 60
     for year in range(2015, 2020):
