@@ -73,9 +73,13 @@ REPO_SHA=$(git -C "$REPO" rev-parse --verify HEAD^{commit}) || { echo "git rev-p
 SNAP=$OUT_DIR/legoesm_$REPO_SHA
 mkdir "$SNAP" || exit 2
 git -C "$REPO" archive --format=tar "$REPO_SHA" | tar -x -C "$SNAP"
-[ "${PIPESTATUS[0]}" = 0 ] && [ "${PIPESTATUS[1]}" = 0 ] || { echo "snapshot export failed"; exit 2; }
-export PYTHONPATH=$(ls -d "$SNAP"/packages/*/ | tr '\n' ':')
-[ -n "$PYTHONPATH" ] || { echo "snapshot has no packages/"; exit 2; }
+PS=("${PIPESTATUS[@]}")
+[ "${PS[0]}" = 0 ] && [ "${PS[1]}" = 0 ] || { echo "snapshot export failed"; exit 2; }
+# snapshot package dirs ONLY, colon-joined with no empty entry (an empty
+# entry would put the current directory on sys.path)
+PYTHONPATH=$(ls -d "$SNAP"/packages/*/ | paste -sd: -) || { echo "snapshot has no packages/"; exit 2; }
+case ":$PYTHONPATH:" in *::*) echo "empty PYTHONPATH entry"; exit 2;; esac
+export PYTHONPATH
 [ -f "$SRC/model/fv_dynamics.F90" ] || { echo "PINNED TREE MISSING ($SRC)"; exit 1; }
 [ -f "$FMS_LIB" ] || { echo "FMS_LIB not a file ($FMS_LIB)"; exit 1; }
 for d in run_hydro_1step_gfs run_nh_1step_gfs run_hydro_zerostep_consv_gfs \
@@ -227,15 +231,19 @@ check_deck () {
   [ -s "$1/CONTENT.sha256" ] || { echo "DECK $1 has no CONTENT.sha256"; return 1; }
   ( cd "$1" && sha256sum --quiet --strict -c CONTENT.sha256 ) \
     || { echo "DECK $1 content differs from its manifest"; return 1; }
-  # and no file outside the manifest was added
-  local n_have n_list
-  n_have=$(cd "$1" && find . -type f ! -name PROVENANCE ! -name CONTENT.sha256 | wc -l)
-  n_list=$(wc -l < "$1/CONTENT.sha256")
-  [ "$n_have" = "$n_list" ] || { echo "DECK $1 has files outside its manifest"; return 1; }
+  # the manifest's path set is EXACTLY the deck's: no symlink, no
+  # duplicate entry, no unlisted file
+  [ -z "$(cd "$1" && find . -type l)" ] || { echo "DECK $1 contains symlinks"; return 1; }
+  local have list
+  have=$(cd "$1" && find . ! -type d ! -name PROVENANCE ! -name CONTENT.sha256 | LC_ALL=C sort) || return 1
+  list=$(sed 's/^[0-9a-f]\{64\}  //' "$1/CONTENT.sha256" | LC_ALL=C sort) || return 1
+  [ "$list" = "$(echo "$list" | LC_ALL=C sort -u)" ] || { echo "DECK $1 manifest has duplicate entries"; return 1; }
+  [ "$have" = "$list" ] || { echo "DECK $1 file set differs from its manifest"; return 1; }
 }
 if [ "${SKIP_DECKS:-0}" != "1" ]; then
   TRIC=$PIN/use_cond_ic
   rm -rf "$TRIC" "${TRIC}_noliq"
+  cd "$SNAP" || exit 7     # python's cwd/script dir = the snapshot
   "$PY" "$SNAP/scripts/validate/fv3_native/write_tracer_oracle_ic.py" \
       --zerostep-run "$PIN/run_hydro_zerostep_consv_gfs" --out-dir "$TRIC" \
       || { echo "IC WRITER FAILED"; exit 7; }
@@ -301,15 +309,23 @@ RC=0
 # Kessler oracle; it is gated by the literal transcription test only.
 VERDICT=USE_COND_ORACLE_NOT_CERTIFIED
 [ $RC = 0 ] && VERDICT=USE_COND_ORACLE_CERTIFIED_DYNAMICS
-# provenance is written LAST, after every check, and must itself succeed
-# before any certificate is printed
-{ echo "repo_sha $REPO_SHA"; echo "exe_sha256 $EXE_SHA"
-  echo "rc_hydro $RC_H rc_nh $RC_N"; echo "max_rel $MR_H $MR_N"
-  echo "ceilings $CEIL_H $CEIL_N"; echo "verdict $VERDICT"
-  for A in hydro nh; do for D in zerostep_usecond 1step_usecond 1step_usecond_noliq; do
-    echo "deck run_${A}_${D}_gfs $(sha256sum < "$PIN/run_${A}_${D}_gfs/CONTENT.sha256" | cut -d' ' -f1)"
-  done; done
-} > "$OUT_DIR/SCORE_PROVENANCE" && grep -qxF "verdict $VERDICT" "$OUT_DIR/SCORE_PROVENANCE" \
+# provenance is written LAST, after every check; each deck digest and the
+# write itself must succeed (and read back complete) before any
+# certificate is printed
+DECK_LINES=""
+for A in hydro nh; do for D in zerostep_usecond 1step_usecond 1step_usecond_noliq; do
+  DG=$(sha256sum < "$PIN/run_${A}_${D}_gfs/CONTENT.sha256" | cut -d' ' -f1)
+  [ ${#DG} = 64 ] || { echo "deck digest failed run_${A}_${D}_gfs"; echo USE_COND_ORACLE_NOT_CERTIFIED; exit 17; }
+  DECK_LINES="${DECK_LINES}deck run_${A}_${D}_gfs $DG"$'\n'
+done; done
+PROV="repo_sha $REPO_SHA
+exe_sha256 $EXE_SHA
+rc_hydro $RC_H rc_nh $RC_N
+max_rel $MR_H $MR_N
+ceilings $CEIL_H $CEIL_N
+${DECK_LINES}verdict $VERDICT"
+printf '%s\n' "$PROV" > "$OUT_DIR/SCORE_PROVENANCE" \
+  && [ "$(cat "$OUT_DIR/SCORE_PROVENANCE")" = "$PROV" ] \
   || { echo "SCORE_PROVENANCE write failed"; echo USE_COND_ORACLE_NOT_CERTIFIED; exit 17; }
 echo "$VERDICT"
 exit $RC

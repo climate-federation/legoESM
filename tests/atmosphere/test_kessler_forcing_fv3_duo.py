@@ -382,8 +382,8 @@ def test_use_cond_column_mass_change_is_the_surface_rain(duo_bundle):
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
     from legoesm.atmosphere.physics.microphysics.output import make_zero_hydrometeors
     state, press, q = duo_bundle
-    out_state, _, _ = apply_kessler_step_sixface_jax(state, press, q, dt=DT,
-                                                     use_cond=True, **KW)
+    out_state, _, out_q = apply_kessler_step_sixface_jax(
+        state, press, q, dt=DT, use_cond=True, **KW)
     ci = slice(NG, NG + N)
     ncol = 6 * N * N
     dz_lit, rho_lit = _use_cond_literal_dz_rho(state, press, q)
@@ -406,3 +406,13 @@ def test_use_cond_column_mass_change_is_the_surface_rain(duo_bundle):
     d_mass = (np.asarray(out_state["delp"])[:, ci, ci] - delp_c).sum(-1) / FV3_GRAV
     assert precip.max() > 0.0, "vacuous: no rain reached the surface"
     assert np.allclose(d_mass, -precip * DT, rtol=1e-9, atol=1e-14)
+    # split: the WATER column (delp * (q_v+q_c+q_r)) loses exactly the
+    # surface rain and the DRY air column is unchanged -- so the tracers
+    # were renormalised to the new layer mass, not just delp moved
+    delp1 = np.asarray(out_state["delp"])[:, ci, ci]
+    w0 = (delp_c * sum(np.asarray(q[s])[:, ci, ci] for s in range(3))).sum(-1)
+    w1 = (delp1 * sum(np.asarray(out_q[s])[:, ci, ci] for s in range(3))).sum(-1)
+    assert np.allclose((w1 - w0) / FV3_GRAV, -precip * DT, rtol=1e-9, atol=1e-14)
+    dry0 = (delp_c * (1.0 - sum(np.asarray(q[s])[:, ci, ci] for s in range(3)))).sum(-1)
+    dry1 = (delp1 * (1.0 - sum(np.asarray(out_q[s])[:, ci, ci] for s in range(3)))).sum(-1)
+    assert np.allclose(dry1, dry0, rtol=1e-13, atol=0)
