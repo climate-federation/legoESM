@@ -1018,6 +1018,38 @@ def test_infeasible_air_sink_is_refused_without_tracers(setup):
         assert float(c1.tracer_sink_deficit) > 0.0
 
 
+def test_nonpositive_diagnosed_mass_target_is_refused(setup, monkeypatch):
+    """Cancellation edge (review): a post-source target mass <= 0 that every
+    column check passed is still reported as infeasible (startup and
+    leapfrog) and refused by step(), not diagnosed into log(<= 0)."""
+    grid, sigma, cfg, ops = setup
+    s = sp.speedy_rest_state(grid, sigma)
+    z = jnp.zeros_like(s.vor_hat.data)
+    tend = s._replace(vor_hat=s.vor_hat.replace(data=z), div_hat=s.div_hat.replace(data=z),
+                      T_hat=s.T_hat.replace(data=z),
+                      lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)))
+    dt = 2400.0
+    c0 = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
+    assert float(sp.speedy_startup(s, grid, sigma, ops, cfg, dt,
+                                   physics_tend=tend).tracer_sink_deficit) == 0.0
+    M = jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, s.lnps_hat.data)))
+    # a gain that cancels the mass exactly (target 0), then just beyond it;
+    # every column check passes (the actual source is zero)
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -M)
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=tend)
+    assert float(c.tracer_sink_deficit) > 0.0
+    monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_: -(1 + 1e-12) * M)
+    c1 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=tend)
+    assert float(c1.tracer_sink_deficit) > 0.0
+
+    def phys(state, grid_, sigma_, phys_state=None, forcing=None):
+        return tend, None
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    with pytest.raises(RuntimeError, match="infeasible"):
+        m.step(s, dt, physics_fn=phys, phys_state="input")
+    assert m.carry is None
+
+
 def test_failed_step_keeps_the_published_physics_outputs(setup):
     """An exception AFTER the physics produced new outputs (here the dycore
     rejecting an undeclared tracer tendency) leaves the last committed

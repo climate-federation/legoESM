@@ -480,6 +480,19 @@ def _physics_mass_gain(S, grid, ops, dt):
     return dt * jnp.sum(grid.grid_area * jnp.sum(S, axis=-1)) / jnp.sum(ops.dhs)
 
 
+def _post_source_mass(m, S, grid, ops, dt, air_def):
+    """``(target, deficit)``: the post-source quadrature mass the diagnosis
+    is handed and the air deficit [Pa] with the TARGET itself checked too
+    (round-off near total air removal could pass every column check yet
+    leave a target <= 0): a non-positive or NaN target reports
+    ``tiny - target / area`` (> 0, NaN-propagating), refused by ``step()``
+    and reported to traced callers as any other infeasible sink."""
+    target = m + _physics_mass_gain(S, grid, ops, dt)
+    bad = jnp.where(target > 0, 0.0, jnp.finfo(target.dtype).tiny
+                    - target / jnp.sum(grid.grid_area))
+    return target, jnp.maximum(air_def, bad)
+
+
 class _Tend(NamedTuple):
     vor: jax.Array
     div: jax.Array
@@ -892,8 +905,8 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
         d, air_def = speedy_physics_lnps_increment(x1, S, grid, ops, dt)
         prev, x1 = _add_lnps(state0, d), _add_lnps(x1, d)
         if diag:   # the shared n > 0 increment; both at the post-source mass
-            prev, x1 = _with_mass(m0 + _physics_mass_gain(S, grid, ops, dt),
-                                  grid, prev, x1)
+            target, air_def = _post_source_mass(m0, S, grid, ops, dt, air_def)
+            prev, x1 = _with_mass(target, grid, prev, x1)
     W1, x1, need, R, deficit = speedy_tracer_step(state0, W0, x1, grid, ops,
                                                   cfg, dt, ph0, state0)
     return SpeedyCarry(prev=prev, curr=x1, w_prev=W0, w_curr=W1,
@@ -938,8 +951,8 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         d, air_def = speedy_physics_lnps_increment(new, S, grid, ops, dt)
         curr_f, new = _add_lnps(curr_f, d), _add_lnps(new, d)
         if diag:   # the shared n > 0 increment; both at the post-source mass
-            curr_f, new = _with_mass(m_n + _physics_mass_gain(S, grid, ops, dt),
-                                     grid, curr_f, new)
+            target, air_def = _post_source_mass(m_n, S, grid, ops, dt, air_def)
+            curr_f, new = _with_mass(target, grid, curr_f, new)
     # tracers: from level n as the tracer saw it (curr, paired with w_curr)
     # to the FINAL n+1 (filtered), so the air change includes the filter
     w_new, new, need, R, deficit = speedy_tracer_step(curr, w_curr, new, grid,
