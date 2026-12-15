@@ -86,10 +86,12 @@ def test_generator_refuses_changed_manifest_or_unstamped_policy_before_ingestion
     settings = json.loads((out / 'settings.json').read_text())
     assert settings['precision_policy'] == 'fp64' and settings['native_storage_dtype'] == 'float64'
     assert settings['manifest_starts'] == ['1940-01-04T00']
-    manifest.write_text(manifest.read_text() + '\n')
+    original_manifest = manifest.read_text()
+    manifest.write_text(original_manifest + '\n')
     with pytest.raises(SystemExit, match='other settings'):
         gen.main(argv)
     # A legacy directory without the resolved precision identity also refuses.
+    manifest.write_text(original_manifest)  # isolate policy; manifest identity agrees again
     settings.pop('precision_policy')
     (out / 'settings.json').write_text(json.dumps(settings, sort_keys=True))
     with pytest.raises(SystemExit, match='other settings'):
