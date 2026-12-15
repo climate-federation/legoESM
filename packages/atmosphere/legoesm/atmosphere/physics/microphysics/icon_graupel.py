@@ -349,7 +349,9 @@ class IconGraupelConfig(NamedTuple):
     qi0: float = 0.0                       # cloud-ice threshold of ice autoconversion [kg/kg]
     qc0: float = 0.0                       # cloud-water threshold of autoconversion [kg/kg]
     ithermo_water: int = 0                 # 0 = constant latent heats (mo_nwp_phy_nml)
-    l_cv: bool = True                      # True = heat capacity cv (ICON NWP); False = cp
+    # Heat capacity of graupel's latent heating: False = c_pd, as the repo lanes and the
+    # repo adjustment apply heating (vote R1 2026-12-15, 3/3); True = c_vd, ICON NWP.
+    l_cv: bool = False
     # The repo saturation adjustment run before and after graupel (user 2026-12-15:
     # _warm_rain.saturation_adjustment_gsam; vote V42 Q1/Q2): MorrisonConfig's fields,
     # names and user-approved (2026-10-21) defaults.  Hard limit = inf, inf, 0.
@@ -1223,9 +1225,14 @@ def icon_graupel_microphysics(
     ``qi0``, ``qc0`` and ``ithermo_water`` from ``config``, no LHN flux, no
     tendency diagnostics.  ``hydrometeors.N_*`` and ``p_half`` are not read.
 
-    Precipitation = rain + snow + ice + graupel surface fluxes (all the water
-    leaving the column; ICON's ``prec_gsp_rate`` leaves out ice, vote V42 Q8);
-    ``precip_frozen`` = snow + ice + graupel.
+    Precipitation = rain + snow + ice + graupel surface fluxes (ICON's
+    ``prec_gsp_rate`` leaves out ice, vote V42 Q8); ``precip_frozen`` = snow +
+    ice + graupel.  These are graupel's surface rates, the mean of the old and
+    new sedimentation flux (gscp_graupel.f90:1430), so precipitation * dt is
+    NOT the column's water loss in one call (ICON's own non-closure; measured
+    in ``port/RULES.md``).  ``dz``, ``p_full`` and ``rho`` are cast to
+    ``T.dtype`` (graupel refuses mixed dtypes; vote R2).  ``l_cv`` defaults to
+    False (c_pd heating, vote R1); ICON NWP runs True.
 
     KNOWN DIFFERENCE vs ICON's sequence (vote V42 Q11/Q12; measured against the
     compiled ICON satad -> graupel -> satad in ``port/RULES.md``): ICON's satad
@@ -1235,8 +1242,14 @@ def icon_graupel_microphysics(
     between satad #1 and graupel and rediagnoses the pressure after satad #1
     (this call passes ``p_full`` unchanged); ICON's moist physics starts at
     ``kstart_moist`` (``htop_moist_proc`` = 22.5 km), this call at the top.
+    At the default widths the adjustment's smooth positivity floor puts
+    2.8e-8 kg/kg of cloud water (and as much negative vapour) into a fully
+    dry cell (measured; ICON's satad leaves it dry; vote R3: recorded, the
+    adjustment is reused unchanged); below the 5000 Pa gate the repo
+    adjustment does not act, so the state can leave there supersaturated.
     """
     del p_half
+    dz, p_full, rho = (jnp.asarray(x, T.dtype) for x in (dz, p_full, rho))   # vote R2
     sat = dict(excess_sharpness=config.gsam_satadj_excess_sharpness,
                qc_floor_sharpness=config.gsam_satadj_qc_floor_sharpness,
                p_min_width_pa=config.gsam_satadj_p_min_width_pa)

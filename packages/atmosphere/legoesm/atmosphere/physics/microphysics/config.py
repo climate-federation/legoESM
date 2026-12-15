@@ -173,7 +173,8 @@ HARD_SAT_GUARD_EXEMPT = {
         "the liquid saturation curve that condenses AND evaporates) after the "
         "graupel scheme, as ICON's driver runs its own satad after "
         "graupel_run, so the state never leaves the call super-saturated "
-        "w.r.t. liquid. IconGraupelConfig carries no guard fields (user "
+        "w.r.t. liquid above the adjustment's p >= 5000 Pa gate (below it the "
+        "adjustment does not act). IconGraupelConfig carries no guard fields (user "
         "2026-12-15: the repo adjustment, no second one)."
     ),
     "none": (

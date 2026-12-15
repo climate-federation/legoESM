@@ -1,6 +1,9 @@
 """Water / energy closure and gradient sanity of microphysics="icon_graupel"
 (icon_graupel_microphysics: repo satad -> graupel -> repo satad) on the banked
-synthetic fixtures, x64.  Measures, prints; asserts nothing.
+synthetic fixtures, x64.  Measures, prints; asserts nothing.  The scheme runs its
+own driver arguments (IconGraupelConfig); the fixtures supply state and dt only.
+The energy budget is c_pd's: it closes for l_cv=False (default); the icon_cv arm's
+residual is the c_vd heating it applies, not a leak.
 
 water residual per column = sum_k rho dz (q_tot_out - q_tot_in) + precip dt,
 relative to sum_k rho dz q_tot_in.
@@ -49,7 +52,7 @@ def main():
         mass = np.asarray(a["rho"]) * np.asarray(a["dz"])
         qtot = a["qv"] + sum(a[v] for v in SRC.values())
         for label, cfg in (("default", ig.IconGraupelConfig()),
-                           ("default_cp", ig.IconGraupelConfig(l_cv=False))):
+                           ("icon_cv", ig.IconGraupelConfig(l_cv=True))):
             o = call(a, cfg, dt)
             dq = (np.asarray(o.dq_v_dt) + sum(np.asarray(getattr(o, f"dq_{s[2:]}_dt")) for s in Q)) * dt
             res = ((mass * dq).sum(1) + np.asarray(o.precipitation) * dt) / (mass * qtot).sum(1)

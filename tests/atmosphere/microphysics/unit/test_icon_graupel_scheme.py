@@ -74,7 +74,7 @@ def _graupel(a, h, t, qv, qc, dt, cfg):
         prr_gsp=z1, prs_gsp=z1, pri_gsp=z1, prg_gsp=z1, qrsflux=z2, ddt_tend_t=z2,
         ddt_tend_qv=z2, ddt_tend_qc=z2, ddt_tend_qi=z2, ddt_tend_qr=z2, ddt_tend_qs=z2)
     return ig.icon_graupel(f, ig.icon_graupel_coefficients(cfg), zdt=dt, qi0=0.0, qc0=0.0,
-                           iv_start=0, iv_end=n, k_start=0, use3dcdnc=False, l_cv=True,
+                           iv_start=0, iv_end=n, k_start=0, use3dcdnc=False, l_cv=cfg.l_cv,
                            ldass_lhn=False, ldiag_ttend=False, ldiag_qtend=False,
                            ithermo_water=0, lvariable_rain_n0=False,
                            widths=ig.icon_graupel_widths(cfg))
@@ -82,14 +82,20 @@ def _graupel(a, h, t, qv, qc, dt, cfg):
 
 def test_dispatch_registry_and_slots():
     name, fn, cfg = get_microphysics_fn(MicrophysicsConfig(scheme="icon_graupel"))
-    assert name == "icon_graupel" and cfg == ig.IconGraupelConfig() and callable(fn)
+    assert name == "icon_graupel" and cfg == ig.IconGraupelConfig()
+    a, h, dt = _inputs(cols=COLS[:2])
+    got = fn(a["t"], a["qv"], h, a["p"], None, a["rho"], a["dz"], dt, cfg)
+    ref = _call(a, h, dt)
+    for k in TEND:   # dispatch wraps the backend (precision override); same numbers
+        np.testing.assert_array_equal(np.asarray(getattr(got, k)), np.asarray(getattr(ref, k)), err_msg=k)
     assert resolve_kernel(MICROPHYSICS_REGISTRY, "icon_graupel") is ig.icon_graupel_microphysics
     assert min_tracer_slots("icon_graupel") == 6
 
 
-def test_driver_defaults_are_icons():
+def test_driver_defaults():
+    """ICON namelist defaults, except l_cv (c_pd heating, vote R1)."""
     c = ig.IconGraupelConfig()
-    assert (c.qi0, c.qc0, c.ithermo_water, c.l_cv) == (0.0, 0.0, 0, True)
+    assert (c.qi0, c.qc0, c.ithermo_water, c.l_cv) == (0.0, 0.0, 0, False)
     assert ig._ICON_CLOUD_NUM == 200.0e6
 
 
@@ -108,7 +114,7 @@ def test_is_satad_graupel_satad(hard):
     exp = dict(dT_dt=(t2 - a["t"]) / dt, dq_v_dt=(qv2 - a["qv"]) / dt, dq_c_dt=(qc2 - h.q_c) / dt,
                dq_r_dt=(g.qr - h.q_r) / dt, dq_i_dt=(g.qi - h.q_i) / dt,
                dq_s_dt=(g.qs - h.q_s) / dt, dq_g_dt=(g.qg - h.q_g) / dt,
-               precipitation=g.prr_gsp + g.prs_gsp + g.pri_gsp + g.prg_gsp,
+               precipitation=g.prr_gsp + (g.prs_gsp + g.pri_gsp + g.prg_gsp),
                precip_frozen=g.prs_gsp + g.pri_gsp + g.prg_gsp)
     for k, v in exp.items():
         np.testing.assert_array_equal(np.asarray(getattr(out, k)), np.asarray(v), err_msg=k)
@@ -122,23 +128,42 @@ def test_is_satad_graupel_satad(hard):
 def test_adjustments_add_no_water():
     """ICON's graupel does not close the column water budget in one call (the
     surface rate is the mean of old and new flux, gscp_graupel.f90:1430: base
-    fixture 7.3e-3 of the column water at the hard limit, bitwise the oracle's);
-    the two adjustments must add nothing to that residual."""
+    fixture 7.3e-3 of the column water at the hard limit, bitwise the oracle's).
+    Each adjustment conserves q_v + q_c cell by cell, and the call's residual is
+    graupel's own, measured from graupel's input (vote R5: 1e-12)."""
     a, h, dt = _inputs()
     cfg = ig.IconGraupelConfig()
     m = a["rho"] * a["dz"]
     q0 = a["qv"] + sum(getattr(h, k) for k in SRC)
+    scale = (m * q0).sum(1)
+    t1, qv1, qc1 = _gsam(a["t"], a["qv"], h.q_c, a["p"], cfg)
+    g = _graupel(a, h, t1, qv1, qc1, dt, cfg)
+    t2, qv2, qc2 = _gsam(g.t, g.qv, g.qc, a["p"], cfg)
+    for (qa, ca), (qb, cb) in (((a["qv"], h.q_c), (qv1, qc1)), ((g.qv, g.qc), (qv2, qc2))):
+        np.testing.assert_allclose(np.asarray(qb + cb), np.asarray(qa + ca), rtol=1e-12, atol=0.0)
+    q1 = qv1 + qc1 + h.q_r + h.q_i + h.q_s + h.q_g
+    qg = g.qv + g.qc + g.qr + g.qi + g.qs + g.qg
+    res_graupel = (m * (qg - q1)).sum(1) + dt * (g.prr_gsp + g.prs_gsp + g.pri_gsp + g.prg_gsp)
+    assert float(jnp.abs(res_graupel / scale).max()) > 1e-6     # the graupel residual is real
     out = _call(a, h, dt, cfg)
     dq = dt * (out.dq_v_dt + out.dq_c_dt + out.dq_r_dt + out.dq_i_dt + out.dq_s_dt + out.dq_g_dt)
     res_call = (m * dq).sum(1) + dt * out.precipitation
-    t1, qv1, qc1 = _gsam(a["t"], a["qv"], h.q_c, a["p"], cfg)
-    g = _graupel(a, h, t1, qv1, qc1, dt, cfg)
-    qg = g.qv + g.qc + g.qr + g.qi + g.qs + g.qg
-    res_graupel = (m * (qg - q0)).sum(1) + dt * (g.prr_gsp + g.prs_gsp + g.pri_gsp + g.prg_gsp)
-    scale = (m * q0).sum(1)
-    assert float(jnp.abs(res_graupel / scale).max()) > 1e-6     # the graupel residual is real
     np.testing.assert_allclose(np.asarray(res_call / scale), np.asarray(res_graupel / scale),
                                rtol=0.0, atol=1e-12)
+
+
+def test_mixed_precision_geometry_is_cast():
+    """fp32 state with fp64 dz / p / rho (vote R2) runs and equals the all-fp32 call."""
+    a, h, dt = _inputs()
+    a32 = {k: v.astype(jnp.float32) for k, v in a.items()}
+    h32 = jax.tree_util.tree_map(lambda x: x.astype(jnp.float32), h)
+    ref = _call(a32, h32, dt)
+    mixed = ig.icon_graupel_microphysics(a32["t"], a32["qv"], h32, a["p"], None, a["rho"],
+                                         a["dz"], dt, ig.IconGraupelConfig())
+    for k in TEND:
+        x = np.asarray(getattr(mixed, k))
+        assert x.dtype == np.float32, k
+        np.testing.assert_array_equal(x, np.asarray(getattr(ref, k)), err_msg=k)
 
 
 def _flat_fn(a, h, dt):

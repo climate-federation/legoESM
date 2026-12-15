@@ -15,9 +15,17 @@ Arms (graupel widths / gsam fields):
   satad    the first adjustment alone, gsam hard vs ICON satad
 
 Gap per output array = max |port - icon| / max |icon| over the fixture; also
-the max |dT| [K].  Default XLA path, x64.
+the max |dT| [K] and max |dqc| [kg/kg].  Default XLA path, x64.
 
-    python sequence_gap.py FIXTURE_DIR LIBORACLE [--json OUT]
+--driver-input NC adds case ``real_driver``: ICON's driver input file with the
+arguments the NWP driver passes (qnc = cloud_num 200e6, ithermo_water 0, zninc
+= Cooper on each side's own post-adjustment T), i.e. the scheme as wired vs
+ICON.  There ``hard`` runs l_cv = 1 on both sides (isolates the adjustment);
+``default`` runs the scheme's defaults (l_cv = 0) against ICON's l_cv = 1.
+The synthetic fixtures hold unphysical cells (e.g. T 197 K, qv 2.3e-2) that
+ICON's satad heats by ~73 K; their gaps measure that regime, not the wiring.
+
+    python sequence_gap.py FIXTURE_DIR LIBORACLE [--driver-input NC] [--json OUT]
 """
 import argparse
 import json
@@ -35,6 +43,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 
+from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics.microphysics import icon_graupel as ig  # noqa: E402
 from legoesm.atmosphere.physics.microphysics._warm_rain import saturation_adjustment_gsam  # noqa: E402
 
@@ -69,16 +78,22 @@ def port_satad(a, opts, gsam):
     return dict(a, t=np.where(m, t, a["t"]), qv=np.where(m, qv, a["qv"]), qc=np.where(m, qc, a["qc"]))
 
 
-def icon_sequence(o, arrays, init, opts):
+def cooper(a):
+    return dict(a, zninc=ig._COOPER_A * np.exp(ig._COOPER_B * (constants.T_freeze - a["t"])))
+
+
+def icon_sequence(o, arrays, init, opts, coop=False):
     o.init(**init)
     a = icon_satad(o, arrays, opts)
+    a = cooper(a) if coop else a
     _, g = o.graupel(a, opts)
     a = icon_satad(o, dict(a, **g), opts)
     return {k: a[k] for k in STATE + FLUX}
 
 
-def port_sequence(arrays, init, opts, widths, gsam):
+def port_sequence(arrays, init, opts, widths, gsam, coop=False):
     a = port_satad(arrays, opts, gsam)
+    a = cooper(a) if coop else a
     g = run(a, init, opts, widths)
     a = port_satad(dict(a, **{k: np.asarray(v) for k, v in g.items()}), opts, gsam)
     return dict({k: a[k] for k in STATE}, **{k: np.asarray(g[k]) for k in FLUX})
@@ -92,6 +107,8 @@ def gaps(port, icon):
             raise FloatingPointError(f"non-finite port {k}")
         rec[k] = float(np.abs(p - i).max() / max(float(np.abs(i).max()), 1e-300))
     rec["max_abs_dT_K"] = float(np.abs(np.asarray(port["t"]) - np.asarray(icon["t"])).max())
+    rec["max_abs_dqc"] = float(np.abs(np.asarray(port["qc"]) - np.asarray(icon["qc"])).max())
+    rec["max_icon_qc"] = float(np.abs(np.asarray(icon["qc"])).max())
     return rec
 
 
@@ -100,6 +117,7 @@ def main():
     ap.add_argument("fixture_dir")
     ap.add_argument("liboracle")
     ap.add_argument("--json")
+    ap.add_argument("--driver-input")
     a = ap.parse_args()
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} lib {a.liboracle} "
@@ -121,6 +139,23 @@ def main():
             worst = max(STATE + FLUX, key=lambda k: r[k])
             print(f"RESULT seq {name} {arm}: worst {worst} {r[worst]:.3e}  max|dT| "
                   f"{r['max_abs_dT_K']:.3e} K  qv {r['qv']:.3e} qc {r['qc']:.3e}", flush=True)
+    if a.driver_input:
+        arrays = orc.driver_arrays(orc.read_driver_input(a.driver_input), qnc=ig._ICON_CLOUD_NUM)
+        opts = dict(orc.driver_opts("graupel_1.nc", arrays["t"].shape[0]), ithermo_water=0, l_cv=1)
+        init = dict(orc.DRIVER_INIT)
+        icon = icon_sequence(o, arrays, init, opts, coop=True)
+        rec = {"hard": gaps(port_sequence(arrays, init, opts, widths["hard"], gsams["hard"], True), icon),
+               "default": gaps(port_sequence(arrays, init, dict(opts, l_cv=int(_C.l_cv)),
+                                            widths["default"], gsams["default"], True), icon)}
+        o.init(**init)
+        s_icon, s_port = icon_satad(o, arrays, opts), port_satad(arrays, opts, GSAM_HARD)
+        rec["satad"] = gaps(dict(s_port, **{k: icon[k] for k in FLUX}),
+                            dict(s_icon, **{k: icon[k] for k in FLUX}))
+        report["real_driver"] = rec
+        for arm, r in rec.items():
+            print(f"RESULT seq real_driver {arm}: " + " ".join(f"{k} {r[k]:.2e}" for k in STATE + FLUX)
+                  + f"  max|dT| {r['max_abs_dT_K']:.3e} K  max|dqc| {r['max_abs_dqc']:.2e} "
+                  f"(icon max qc {r['max_icon_qc']:.2e})", flush=True)
     if a.json:
         Path(a.json).write_text(json.dumps(report, indent=1, sort_keys=True))
 

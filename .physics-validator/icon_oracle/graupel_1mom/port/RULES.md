@@ -423,3 +423,35 @@ uncommitted state; re-run in the test job):
 - Full call, default config, |water residual| / column water <= 1.3e-3 (1.7e-3 dt180);
   with l_cv=False the column c_pd T - L q budget closes to 6e-5 of sum c_pd T
   (2.8e-3 with ICON's l_cv=True: cv heating inside a cp budget).
+
+### Review round 1 (2026-12-15): codex FIX (7), GLM FIX (7); votes R1-R7 (author / GLM / codex)
+
+Measurements behind the votes (compute nodes, x64, commit 346a9d2755):
+- ICON driver input (`input-data.nc`, 160 columns, driver options), graupel alone at the hard
+  limit: column water residual 6e-16 of column water (closes there); synthetic `base` 7.3e-3,
+  `dt180` 0.116 (the fixtures' large in-column fluxes).  Same scheme input after the repo
+  adjustment: 8e-6 / 7e-6.
+- Full call on the real input: c_pd energy residual / column latent exchange, median (max):
+  l_cv=True 2.5e-2 (0.16), l_cv=False 1.2e-4 (1.5e-4).
+- Repo adjustment at the default widths on a fully dry cell (290 K, 1000 hPa, q_v = 0):
+  q_c 2.78e-8, q_v -2.78e-8, dT 6.9e-5 K.
+- Sequence gap (sequence_gap.py, job 11755159): synthetic fixtures max|dT| 17.8 K from the first
+  adjustment alone, located at an unphysical cell (T 196.8 K, q_v 2.3e-2, q_sat 1.6e-6; ICON's
+  satad heats it 72.7 K, the repo's 55.0 K: c_vd vs c_pd); ICON driver input, adjustment alone
+  max|dT| 0.022 K, q_v gap 1.0e-3.
+
+| item | author | GLM | codex | result |
+|---|---|---|---|---|
+| R1 graupel heat capacity default | b (l_cv=False) | b | b | default False; True reproduces ICON |
+| R2 mixed precision | a (wrapper casts dz/p/rho to T.dtype) | a | a | cast in wrapper |
+| R3 dry-cell 2.8e-8 kg/kg from the smooth floor | a (record KNOWN DIFFERENCE) | a | a | docstring + PR |
+| R4 tracer-slot check on hydrostatic / cube-NH adapters | a (out of scope, follow-up) | a | a | PR follow-up list |
+| R5 conservation test tolerance | a (1e-12 of column water; graupel residual from its own input + each adjustment conserves q_v+q_c) | a | a | test rewritten |
+| R6 super-saturation guard | a (exemption) | a | a | reason now names the 5000 Pa gate |
+| R7 routines.csv note column | a | a | a | kept |
+
+Not voted (defects, fixed): dispatch test now compares the dispatched call's numbers (the
+dispatch wraps the backend, so an identity check is wrong and `callable` is vacuous);
+precipitation expectation uses the wrapper's grouping; docstring no longer says precipitation is
+all the water leaving the column; closure probe labels the l_cv=True arm; sequence_gap.py gains
+`--driver-input` (ICON driver arguments, Cooper zninc on each side's adjusted T).
