@@ -118,6 +118,8 @@ def native_step_budget(dyn, bundle, view, before, after, step, dt):
 
 def storage_bytes(path):
     """Logical and allocated regular-file bytes, excluding symlink targets."""
+    if Path(path).is_symlink():
+        raise ValueError(f'storage inventory refuses symlink: {path}')
     total, allocated, files = 0, 0, 0
     pending = [Path(path)]
     while pending:

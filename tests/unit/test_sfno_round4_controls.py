@@ -105,6 +105,10 @@ def test_storage_counts_nonempty_file_bytes_and_refuses_links(tmp_path):
     (tmp_path / 'link').symlink_to(tmp_path / 'a')
     with pytest.raises(ValueError, match='symlink'):
         controls.storage_bytes(tmp_path)
+    directory_link = tmp_path / 'dirlink'
+    directory_link.symlink_to(tmp_path / 'sub', target_is_directory=True)
+    with pytest.raises(ValueError, match='symlink'):
+        controls.storage_bytes(directory_link)
 
 
 def test_invariant_control_rejects_bad_code_empty_missing_and_changed_content(tmp_path, monkeypatch):
