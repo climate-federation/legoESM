@@ -1875,10 +1875,11 @@ def compute_cloud_properties(
             )
             _icldm = jnp.maximum(_ast_cam6, MG2_MINCLD)
             _tiny = jnp.finfo(jnp.result_type(q_i_pos)).tiny
-            # the actual tracer ice, not the 1e-15 floor of the SAM branch: the
-            # qsmall gate below admits in-cloud ice down to 1e-18 (codex P2)
+            # Opt-in prognostic radii admit the actual thin ice down to qsmall.
+            # Keep main's aerosol-number floor and gate when this switch is OFF.
+            _q_i_psd = q_i_trc if config.cam6_rad_prognostic_nc else q_i_pos
             q_i_ic = jnp.exp(smooth_min(
-                jnp.log(jnp.maximum(q_i_trc / _icldm, _tiny)),
+                jnp.log(jnp.maximum(_q_i_psd / _icldm, _tiny)),
                 math.log(_MG2_ICE_QIC_MAX),
                 rule5_sharpness(config.mg2_ice_cap_log_width)))
             _, lami = mg2_ice_slope(q_i_ic, n_i_pos / _icldm,
@@ -1888,8 +1889,12 @@ def compute_cloud_properties(
             # (micro_mg2_0.F90:2742-2763; cesm-jax micro_mg3_0.py:528), not
             # SAM's grid-mean 1e-14.  Hard, as the liquid MU gate above.
             from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_QSMALL
-            has_trc_ice = q_i_trc / _icldm >= MG2_QSMALL
-            has_ice = jnp.clip(q_i, 0.0) / _icldm >= MG2_QSMALL
+            if config.cam6_rad_prognostic_nc:
+                has_trc_ice = q_i_trc / _icldm >= MG2_QSMALL
+                has_ice = jnp.clip(q_i, 0.0) / _icldm >= MG2_QSMALL
+            else:
+                has_trc_ice = q_i_trc > 1.0e-14           # main's SAM QSMALL
+                has_ice = jnp.clip(q_i, 0.0) > 1.0e-14
         else:
             lami = (cons12 * n_i_pos / q_i_pos) ** (1.0 / 3.0)
             has_trc_ice = q_i_trc > 1.0e-14               # SAM QSMALL

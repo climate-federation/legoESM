@@ -352,38 +352,75 @@ def _default_reference_outputs():
     return out
 
 
-def test_defaults_are_bitwise_pre_extraction_main():
-    """Frozen by running _default_reference_outputs against main 42d7eb86c7
-    on SLURM CPU, fp64. Compare dtype, shape AND bytes, including signed zeros.
-    The fixture is independent of the extracted implementation.
+@pytest.fixture(scope="module")
+def main_reference(tmp_path_factory):
+    """Run pinned main in a separate process; follow the existing git-archive
+    comparison pattern in test_si3_o6_rdgrft_cor._parent_rheo_leaves.
+    No captured binary is required before the test can run.
     """
+    import os
     from pathlib import Path
+    import subprocess
+    import sys
 
-    fixture = Path(__file__).parent / "fixtures" / "cam6_optics_off_main_42d7eb86c7.npz"
-    out = _default_reference_outputs()
-    with np.load(fixture) as ref:
+    root = Path(__file__).resolve().parents[2]
+    tmp = tmp_path_factory.mktemp("cam6_main_reference")
+    parent = tmp / "main"
+    parent.mkdir()
+    archive = subprocess.run(
+        ["git", "archive", "42d7eb86c7", "src", "packages",
+         "tests/__init__.py", "tests/unit/__init__.py", "tests/unit/_cam6_rad_columns.py"],
+        cwd=root, capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(parent)], input=archive, check=True)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        str(p) for p in (parent / "src", parent, *sorted((parent / "packages").iterdir()))),
+        "CUDA_VISIBLE_DEVICES": "", "JAX_PLATFORMS": "cpu", "JAX_ENABLE_X64": "1"}
+    child = r"""
+import importlib.util
+import pathlib
+import sys
+import numpy as np
+spec = importlib.util.spec_from_file_location('reference_inputs', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+out = m._default_reference_outputs()
+root = pathlib.Path.cwd().resolve()
+for name, module in tuple(sys.modules.items()):
+    path = getattr(module, '__file__', None)
+    if name.startswith('legoesm.') and path:
+        assert pathlib.Path(path).resolve().is_relative_to(root), (name, path)
+np.savez(sys.argv[2], source_commit=np.asarray('42d7eb86c7'), **out)
+"""
+    output = tmp / "reference.npz"
+    subprocess.run([sys.executable, "-c", child, str(Path(__file__).resolve()), str(output)],
+                   cwd=parent, env=env, check=True)
+    with np.load(output) as ref:
         assert str(ref["source_commit"]) == "42d7eb86c7"
-        assert set(ref.files) == set(out) | {"source_commit"}
-        for k, actual in out.items():
-            expected = ref[k]
-            assert actual.dtype == expected.dtype, k
-            assert actual.shape == expected.shape, k
-            assert actual.tobytes() == expected.tobytes(), k
+        return {k: ref[k] for k in ref.files if k != "source_commit"}
 
 
-def test_main_byte_reference_rejects_enabled_optics(monkeypatch):
+def test_defaults_are_bitwise_pre_extraction_main(main_reference):
+    """Default-off dtype, shape AND bytes must match pinned main, including
+    signed zeros. Independent archived package imports are checked in child.
+    """
+    out = _default_reference_outputs()
+    assert set(main_reference) == set(out)
+    for k, actual in out.items():
+        expected = main_reference[k]
+        assert actual.dtype == expected.dtype, k
+        assert actual.shape == expected.shape, k
+        assert actual.tobytes() == expected.tobytes(), k
+
+
+def test_main_byte_reference_rejects_enabled_optics(monkeypatch, main_reference):
     """Positive activation control: changing optics must break the OFF reference."""
-    from pathlib import Path
-
     inp = _column_inputs()
     solver = _solver(monkeypatch, **_LIQ_ON, **_ICE_ON)
     result = solver.solve_columns(**inp, cloud_liq_mu=jnp.full_like(inp["T"], 3.5), clear_sky=True)
-    fixture = Path(__file__).parent / "fixtures" / "cam6_optics_off_main_42d7eb86c7.npz"
-    with np.load(fixture) as ref:
-        for k in ("sw_flux_up", "lw_flux_up"):
-            actual, expected = np.asarray(getattr(result, k)), ref[f"solve_False_{k}"]
-            assert actual.dtype == expected.dtype and actual.shape == expected.shape
-            assert actual.tobytes() != expected.tobytes(), k
+    for k in ("sw_flux_up", "lw_flux_up"):
+        actual, expected = np.asarray(getattr(result, k)), main_reference[f"solve_False_{k}"]
+        assert actual.dtype == expected.dtype and actual.shape == expected.shape
+        assert actual.tobytes() != expected.tobytes(), k
 
 
 def test_liquid_validation_and_cli():
