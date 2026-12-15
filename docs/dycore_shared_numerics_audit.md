@@ -266,7 +266,7 @@ moisture); plane CE EOS/PGF dry, moisture only via SAM linear `b_moist` (DELIB).
 - Water: `fix_total_water` **DEAD**. `fix_moisture_hydrostatic` is LIVE (not dead): the
   driver calls it when the moisture fixer is on, in the per-step moisture update
   (`coupler/legoesm/driver/model_driver.py:3067`, when `target_moisture` is set) and in
-  the compiled split-step finalizer (`coupler/legoesm/driver/compiled_segments.py:2015`,
+  the compiled split-step finalizer (`coupler/legoesm/driver/compiled_segments.py:2023`,
   when `statics.fix_moisture`). Not a deletion candidate. CRM `fix_moist_mass_plane`
   same factor.
 - Energy: `dycore_column_energy`/`energy_fixer_dT` canonical; `speedy_total_energy` same
