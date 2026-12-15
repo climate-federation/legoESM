@@ -50,7 +50,7 @@ import smooth_gaps as sg  # noqa: E402
 _GAPS_JSON = Path(__file__).with_name("icon_graupel_smooth_gaps.json")
 GAPS = json.loads(_GAPS_JSON.read_text()) if _GAPS_JSON.exists() else {}
 CASES = {name: (arrays, init, opts) for name, arrays, init, opts in sg.cases(FIX)}
-DEFAULTS = {"presence_rel_width": 0.01, "temperature_width_K": 0.1, "limiter_rel_width": 0.01,
+DEFAULTS = {"presence_width_kg_kg": 1e-9, "temperature_width_K": 0.1, "limiter_rel_width": 0.01,
             "positive_part_rel_width": 0.01, "comparison_rel_width": 0.01}
 STATE = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
 # diagnostics also checked by finite differences (review round 3, C9, vote V25)
@@ -66,7 +66,7 @@ def test_defaults_and_hard_limit():
         ig.icon_graupel_widths(ig.IconGraupelConfig(temperature_width_K=-0.1))
     arrays, init, opts = CASES["base"]
     with pytest.raises(ValueError, match="widths must name exactly"):
-        sg.run(arrays, init, opts, {"presence_rel_width": 0.01})
+        sg.run(arrays, init, opts, {"presence_width_kg_kg": 1e-9})
 
 
 def test_hard_limit_is_literal():
@@ -182,13 +182,47 @@ def test_rain_n0_multiplier_exact_at_factor_one():
     assert np.array_equal(np.asarray(m), np.ones(6))
 
 
-def test_rain_n0_multiplier_never_above_one():
-    """ICON's MIN(1, .) bounds the multiplier; the smooth MAX of factor just below
-    1 and MIN(1, x) = 1 gave up to 1.00245 (review round 3, C5, job 11742145; vote V23)."""
-    x = jnp.asarray([0.0, 0.5, 0.99, 0.999, 1.0, 1.001, 1.5, 10.0])
-    for f in (0.9, 0.99, 0.995, 0.999, 0.9999):
-        m = np.asarray(ig._rain_n0_multiplier(ig._Switches(DEFAULTS), jnp.asarray(f), x))
-        assert (m <= 1.0).all() and (m >= f).all(), (f, m)
+# dyadic factors: 1 - f and 1 - (1 - f) are exact, so "m == f" below is an exact statement
+N0_FACTORS = (0.5, 0.875, 1 - 2.0 ** -7, 1 - 2.0 ** -9, 1 - 2.0 ** -14)
+N0_X = jnp.linspace(0.0, 1.2, 240001)
+
+
+def test_rain_n0_multiplier_hard_limit_is_icon():
+    """Width 0: ICON's MIN(1, MAX(f, x)) exactly (RULE 5 hard-limit test of the multiplier)."""
+    sw = ig._Switches(ig.ICON_GRAUPEL_HARD_LIMIT)
+    for f in N0_FACTORS + (1.0, 1.5):
+        m = np.asarray(ig._rain_n0_multiplier(sw, jnp.asarray(f), N0_X))
+        assert np.array_equal(m, np.minimum(1.0, np.maximum(f, np.asarray(N0_X)))), f
+
+
+def test_rain_n0_multiplier_bounds_at_the_default():
+    """f <= m <= 1 (ICON's MIN(1, .) bounds it; the smooth MAX of f just below 1 and
+    MIN(1, x) = 1 gave up to 1.00245, review round 3, C5, job 11742145; vote V23), and
+    ICON's value exactly outside the bands: f for x <= f/2, 1 for x >= 1.05 (a constant
+    m == 1 fails the first; review round 4, GLM)."""
+    sw = ig._Switches(DEFAULTS)
+    x = np.asarray(N0_X)
+    for f in N0_FACTORS:
+        m = np.asarray(ig._rain_n0_multiplier(sw, jnp.asarray(f), N0_X))
+        assert (m <= 1.0).all() and (m >= f).all(), f
+        assert (m[x <= f / 2] == f).all() and (m[x >= 1.05] == 1.0).all(), f
+
+
+def test_rain_n0_multiplier_gradient_at_the_default():
+    """C1 through ICON's cap: the AD derivative changes by less than 0.05 between grid
+    points 5e-6 apart (vote V29: the hard MIN(1, .) on the smooth form jumped 0.21 at
+    f = 0.999, review round 4, codex 1, job 11744453; the C1 form 0.025), is strictly
+    between 0 and 1 somewhere (the switch carries derivative), and passes check_grads
+    inside the bands."""
+    sw = ig._Switches(DEFAULTS)
+    for f in N0_FACTORS:
+        def m(x, f=f):
+            return ig._rain_n0_multiplier(sw, jnp.asarray(f), x)
+        d = np.asarray(jax.vmap(jax.grad(m))(N0_X))
+        assert np.isfinite(d).all() and np.abs(np.diff(d)).max() < 0.05, (f, np.abs(np.diff(d)).max())
+        assert ((d > 0.0) & (d < 1.0)).any(), f
+        for x0 in ((f, 1.0 - 0.25 * (1.0 - f), 0.995) if f <= N0_FACTORS[2] else ()):
+            check_grads(m, (jnp.asarray(x0),), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
 
 
 def test_float32_state_under_x64():
@@ -204,6 +238,20 @@ def test_float32_state_under_x64():
         assert np.isfinite(np.asarray(getattr(out, k))).all(), k
 
 
+@pytest.mark.parametrize("other", ["dz", "rho", "qnc"])
+def test_mixed_float_dtypes_raise(other):
+    """float32 fields with one float64 field (x64 on): ICON is all REAL(wp); the mix made
+    the lax.scan carry types differ (TypeError, review round 4, codex 3, job 11744453),
+    now a ValueError naming the field, hard and default (vote V31)."""
+    arrays, init, opts = CASES["base"]
+    sub = {k: (v.astype(np.float32) if v.dtype == np.float64 else v) for k, v in _sub(arrays, E2E_COLS).items()}
+    sub[other] = _sub(arrays, E2E_COLS)[other]
+    coefs = ig.icon_graupel_coefficients(sg.config_of(init))
+    for widths in (ig.ICON_GRAUPEL_HARD_LIMIT, DEFAULTS):
+        with pytest.raises(ValueError, match=f"t's dtype.*{other}"):
+            _call(ig.IconGraupelFields(**{k: jnp.asarray(v) for k, v in sub.items()}), coefs, opts, init, widths)
+
+
 def test_cold_warm_deposition_follows_icon_nesting():
     """ICON: IF (present) IF (T <= t0) cold ELSE IF (melting) (IF (qv < qsw0) melt ELSE 0)
     ELSE evaporation, as exclusive-branch weights l4 (tle c + (1 - tle)(mw evm m + (1 - mw) e)).
@@ -216,27 +264,31 @@ def test_cold_warm_deposition_follows_icon_nesting():
     assert float(out) == l4 * (tle * c + (1 - tle) * (mw * evm * m + (1 - mw) * e)) == 9.25
 
 
-def test_no_riming_or_snow_to_graupel_while_shedding():
-    """T >= t0 + 0.5 K everywhere, qi = 0, snow present, cloud water inside its
-    presence band (warm3 fractional): ICON sheds all rimed water to rain (srim,
-    srim2, sconsg = 0), so snow + graupel do not depend on qc.  Gating on
-    warm3 * (T >= t0) let srim and sconsg act (review round 3, C4: srim up to
-    0.21 qc/dt, job 11742145; vote V22)."""
+@pytest.mark.parametrize("dT", [0.1 + 1e-6, 0.5])
+def test_no_riming_or_snow_to_graupel_while_shedding(dT):
+    """T >= t0 + dT everywhere (dT = 0.5 K, and the edge of the 0.1 K temperature band),
+    qi = 0, snow present, cloud water inside its presence band (warm3 fractional): ICON
+    sheds all rimed water to rain (srim, srim2, sconsg = 0), so neither snow nor graupel
+    depends on qc.  Gating on warm3 * (T >= t0) let srim and sconsg act (review round 3,
+    C4: srim up to 0.21 qc/dt, job 11742145; vote V22).  qs and qg are differentiated
+    separately: in sum(qs + qg) the snow -> graupel conversion cancels (review round 4,
+    codex 5: with only the conversion gate reverted, d qs/d qc moved 1.81 -> 1.69 at
+    t0 + 0.025 K while d (qs + qg)/d qc stayed 60.27, job 11744453; votes V32, V33)."""
     from legoesm import constants
     arrays, init, opts = CASES["base"]
     sub = {k: np.array(v) for k, v in _sub(arrays, [0, 1, 2, 3]).items()}
-    sub["t"] = np.maximum(sub["t"], constants.T_freeze + 0.5)
+    sub["t"] = np.maximum(sub["t"], constants.T_freeze + dT)
     sub["qi"] = np.zeros_like(sub["qi"])
-    sub["qc"] = np.full_like(sub["qc"], 1.005e-15)
+    sub["qc"] = np.full_like(sub["qc"], 1e-15 + 0.5 * DEFAULTS["presence_width_kg_kg"])
     sub["qs"] = np.full_like(sub["qs"], 1e-4)
     coefs = ig.icon_graupel_coefficients(sg.config_of(init))
     f0 = {k: jnp.asarray(v) for k, v in sub.items() if k in ig.IconGraupelFields._fields}
-
-    def snow_graupel(d):
-        out = _call(ig.IconGraupelFields(**dict(f0, qc=f0["qc"] + d)), coefs, opts, init, DEFAULTS)
-        return jnp.sum(out.qs + out.qg)
-    g = np.asarray(jax.jit(jax.grad(snow_graupel))(jnp.zeros_like(f0["qc"])))
-    assert np.isfinite(g).all() and (g == 0.0).all(), np.abs(g).max()
+    for q in ("qs", "qg"):
+        def species(d, q=q):
+            out = _call(ig.IconGraupelFields(**dict(f0, qc=f0["qc"] + d)), coefs, opts, init, DEFAULTS)
+            return jnp.sum(getattr(out, q))
+        g = np.asarray(jax.jit(jax.grad(species))(jnp.zeros_like(f0["qc"])))
+        assert np.isfinite(g).all() and (g == 0.0).all(), (q, np.abs(g).max())
 
 
 def test_ddt_tend_zero_tie_takes_state_branch():

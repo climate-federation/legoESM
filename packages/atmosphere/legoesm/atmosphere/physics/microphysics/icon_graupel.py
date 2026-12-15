@@ -21,10 +21,13 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5; votes D11-D29 in ``port/RULES.md``):
 ``icon_graupel_widths(IconGraupelConfig())``.  Every switch on traced state goes
 through one of five width fields; width 0 emits the literal hard expression.
 
-* ``presence_rel_width`` (0.01): ``q > floor`` tests (floors zqmin = 1e-15,
+* ``presence_width_kg_kg`` (1e-9): ``q > floor`` tests (floors zqmin = 1e-15,
   qc_sb_min, qv_nuc_min, qs_dep_min, qc0, 0) incl. the flux / fall-speed
   zeroing -- one-sided C1 step, exactly 0 at ``q <= floor``, exactly 1 from
-  ``floor + width*max(floor, zqmin)``;
+  ``floor + width``, the same absolute band in the tested quantity's units (as
+  ICON reuses zqmin for contents and fluxes).  User decision 2026-12-15, form /
+  value / name vote V28: the former band ``0.01 max(floor, zqmin)`` (1e-17 at
+  zqmin) gave gradients ~1.5e17 inside it and 0 below, a training cliff;
 * ``temperature_width_K`` (0.1 K): T > zthn, T <= t0 (cold/warm), T >= t0
   (shedding), T < ztrfrz, T < zthet, T <= t_hetnuc, the melting threshold, and
   the [-40, 0] C clamp of the snow N0 (C1 min/max of band 0.1 K);
@@ -49,8 +52,9 @@ the cloud-water limiter (hard form: zcorr = 1 where the oracle freezes); the
 snow-deposition cap is ``MIN(ssdep, MAX(cap, 0))`` unconditionally (equal to
 ICON's IF form, never above the cap; vote V11); the rain-N0 multiplier
 ``MIN(1, MAX(f, x))`` is evaluated as the identical ``MAX(f, MIN(1, x))``
-with 1 where f >= 1 (config-only branch, hard; votes V13, V13r) and ICON's
-cap MIN(1, .) applied hard to the result (vote V23); the
+with 1 where f >= 1 (config-only branch, hard; votes V13, V13r), written as
+``1 - MIN(1 - f, 1 - MIN(1, x))`` so the smooth form never exceeds 1 and stays
+C1 (votes V23, V29); the
 ``MAX(0, .)`` clips of the updated mixing ratios return ``x`` itself where their
 band is empty (``x == 0`` exactly: value 0, derivative 1; vote V14), and the
 second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise, and
@@ -93,7 +97,9 @@ column 141 at rel 3e-5 of its value), temperature and all-default sets, e.g. bas
   tie); the smooth ``MAX(0, x)`` shaves residuals below ``width x scale``
   (water lost, as the oracle's clip creates water); ``>=`` gates are false at
   exact equality.  Gradients through presence ramps
-  scale like 1/(0.01 x 1e-15) inside them.
+  scale like 1.5/1e-9 inside them (base fixture, all-default: max |dL/dq| 2e6-3e7
+  per kg/kg per species vs up to 1.2e11 with the former band, L = sum of the
+  per-array-normalised outputs; job 11744450 vs 11744448).
 * zero droplet number: guarded only where autoconversion is gated off (where it
   is on, the oracle's inf is kept): with qnc = 0 in 30 base columns the oracle
   itself returns non-finite t in 76 cells, the hard port the same NaN mask, the
@@ -221,7 +227,7 @@ __param_spec__ = {
             "tune_mu_rain": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
             "tune_icesedi_exp": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
             "tune_rain_n0_factor": "hard-form oracle port (ICON tuning namelist); tiers/bounds pending the differentiable stage (vote 2026-12-14 D5)",
-            "presence_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
+            "presence_width_kg_kg": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
             "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote 2026-12-14 D22)",
@@ -316,7 +322,7 @@ class IconGraupelConfig(NamedTuple):
     # RULE 5 smoothing widths of the scheme's switches on model state (votes
     # D11-D13 in port/RULES.md; KNOWN DIFFERENCE in the module docstring).
     # 0 = ICON's hard form (ICON_GRAUPEL_HARD_LIMIT, the oracle-match setting).
-    presence_rel_width: float = 0.01       # q > floor tests: C1 step over width*max(floor, zqmin)
+    presence_width_kg_kg: float = 1.0e-9      # q > floor tests: C1 step over floor .. floor + this [kg/kg]
     temperature_width_K: float = 0.1       # T thresholds: C1 step over this many K [K]
     limiter_rel_width: float = 0.01        # MIN/MAX limiters: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01  # MAX(0, x) clips: C1 band width*(sum |terms| of x)
@@ -486,7 +492,7 @@ def _poly_n0s(m, ztc, nnr):
 
 
 # --- RULE 5 switches (port/RULES.md D11-D22) ---
-_HARD_FIELDS = ("presence_rel_width", "temperature_width_K", "limiter_rel_width",
+_HARD_FIELDS = ("presence_width_kg_kg", "temperature_width_K", "limiter_rel_width",
                 "positive_part_rel_width", "comparison_rel_width")
 ICON_GRAUPEL_HARD_LIMIT = {k: 0.0 for k in _HARD_FIELDS}
 
@@ -573,9 +579,10 @@ class _Switches:
         w = self.w[field]
         return hard if w == 0 else 1.0 - step_rel(x, scale, w)
 
-    def pres(self, hard, q, floor, zqmin):
-        """Presence ``q > floor``; band width relative to max(floor, zqmin)."""
-        return self.gt("presence_rel_width", hard, q - floor, jnp.maximum(floor, zqmin))
+    def pres(self, hard, q, floor):
+        """Presence ``q > floor``: C1 ramp over ``floor < q < floor + presence_width_kg_kg`` (an
+        absolute band in q's units, user decision 2026-12-15, vote V28)."""
+        return self.gt("presence_width_kg_kg", hard, q - floor, 1.0)
 
     def tgt(self, hard, x):
         """Temperature test ``x > 0`` (x in K)."""
@@ -617,10 +624,14 @@ def _rain_n0_multiplier(sw, factor, x):
     vote V13r).  Active with limiter smoothing, the source of the tie (vote V18).
     The smooth MAX of factor just below 1 and MIN(1, x) = 1 rose above 1 (1.00245
     at factor 0.9999; review round 3, C5, job 11742145): ICON's cap MIN(1, .) is
-    applied hard to the result (vote V23)."""
+    applied hard to the result (vote V23); that hard cap put a derivative kink inside
+    the band (d m/dx jumped by 0.21 between grid points 5e-6 apart at factor 0.999; review
+    round 4, codex 1, job 11744453).  Now ``1 - MIN~(1 - f, 1 - MIN~(1, x))``, the same
+    value (MIN(1, MAX(f, y)) = 1 - MIN(1 - f, 1 - y) for f, y <= 1) with C1 smooth MINs:
+    never above 1, never below f, exactly 1 above the band (vote V29)."""
     if sw.w["limiter_rel_width"] == 0:
         return sw.min(1.0, sw.max(factor, x))
-    return jnp.where(factor >= 1.0, 1.0, _fmin(1.0, sw.max(factor, sw.min(1.0, x))))
+    return jnp.where(factor >= 1.0, 1.0, 1.0 - sw.min(1.0 - factor, 1.0 - sw.min(1.0, x)))
 
 
 def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
@@ -701,10 +712,10 @@ def _level(c, opts, sw, carry, x):
     zrho1o2 = _exp(hlp * c["x1o2"])
     zrhofac_qi = _exp(hlp * c["icesedi_exp"])
     zqrk, zqsk, zqgk, zqik = qrg * rhog, qsg * rhog, qgg * rhog, qig * rhog
-    llqr = sw.pres(zqrk > zqmin, zqrk, zqmin, zqmin)
-    llqs = sw.pres(zqsk > zqmin, zqsk, zqmin, zqmin)
-    llqg = sw.pres(zqgk > zqmin, zqgk, zqmin, zqmin)
-    llqi = sw.pres(zqik > zqmin, zqik, zqmin, zqmin)
+    llqr = sw.pres(zqrk > zqmin, zqrk, zqmin)
+    llqs = sw.pres(zqsk > zqmin, zqsk, zqmin)
+    llqg = sw.pres(zqgk > zqmin, zqgk, zqmin)
+    llqi = sw.pres(zqik > zqmin, zqik, zqmin)
     zdtdh = 0.5 * zdt / x["dz"]
     zzar = zqrk / zdtdh + carry["zprvr"] + carry["zpkr"]
     zzas = zqsk / zdtdh + carry["zprvs"] + carry["zpks"]
@@ -776,12 +787,12 @@ def _level(c, opts, sw, carry, x):
     zimi = 1.0 / (1.0 + zvzi * zdtdh)
     zqrk, zqsk, zqgk, zqik = zzar * zimr, zzas * zims, zzag * zimg, zzai * zimi
     zqvsi = (c["c1es"] * _exp(c["c3ies"] * (tg - t0) / (tg - c["c4ies"]))) / (rhog * c["r_v"] * tg)
-    llqr = sw.pres(zqrk > zqmin, zqrk, zqmin, zqmin)
-    llqs = sw.pres(zqsk > zqmin, zqsk, zqmin, zqmin)
-    llqg = sw.pres(zqgk > zqmin, zqgk, zqmin, zqmin)
-    llqc = sw.pres(qcg > zqmin, qcg, zqmin, zqmin)
-    llqi = sw.pres(qig > zqmin, qig, zqmin, zqmin)
-    icg = sw.pres((qig + qcg) > zqmin, qig + qcg, zqmin, zqmin)
+    llqr = sw.pres(zqrk > zqmin, zqrk, zqmin)
+    llqs = sw.pres(zqsk > zqmin, zqsk, zqmin)
+    llqg = sw.pres(zqgk > zqmin, zqgk, zqmin)
+    llqc = sw.pres(qcg > zqmin, qcg, zqmin)
+    llqi = sw.pres(qig > zqmin, qig, zqmin)
+    icg = sw.pres((qig + qcg) > zqmin, qig + qcg, zqmin)
     t_lt_trfrz = sw.gt("temperature_width_K", tg < c["ztrfrz"], c["ztrfrz"] - tg, 1.0)
 
     # 2.4-2.6 (:931-971)
@@ -811,8 +822,8 @@ def _level(c, opts, sw, carry, x):
 
     # 2.8 deposition nucleation (:994-1004)
     l28 = _and(sw.gt("temperature_width_K", tg < c["zthet"], c["zthet"] - tg, 1.0),
-               sw.pres(qvg > c["qv_nuc_min"], qvg, c["qv_nuc_min"], zqmin),
-               _not(sw.pres(~(qig <= 0.0), qig, 0.0, zqmin)),
+               sw.pres(qvg > c["qv_nuc_min"], qvg, c["qv_nuc_min"]),
+               _not(sw.pres(~(qig <= 0.0), qig, 0.0)),
                sw.cgt(qvg > zqvsi, qvg, zqvsi))
     snuc_val = c["zmi0"] * z1orhog * sw.min(x["zninc"], c["znimax"]) * zdtr
     snuc = w(l28, snuc_val, zero)
@@ -820,7 +831,7 @@ def _level(c, opts, sw, carry, x):
     # Section 3: cloud water (:1011-1124)
     t_gt_thn = sw.tgt(tg > c["zthn"], tg - c["zthn"])
     warm3 = _and(llqc, t_gt_thn)
-    sb = _and(warm3, sw.pres(qcg > c["qc_sb_min"], qcg, c["qc_sb_min"], zqmin))
+    sb = _and(warm3, sw.pres(qcg > c["qc_sb_min"], qcg, c["qc_sb_min"]))
     if not sw.diff:
         ztau = _fmax(_fmin(1.0 - qcg / (qcg + qrg), c["tau_max"]), c["tau_min"])
     else:   # 0/0 at qc = qr = 0 gives tau_max through gfortran's NaN rule: kept explicitly
@@ -851,7 +862,7 @@ def _level(c, opts, sw, carry, x):
     # in the shedding regime at fractional warm3 (review round 3, C4, vote V22)
     sshed = w(t_ge_t0, srim + srim2, zero)
     srim, srim2 = w(t_ge_t0, zero, srim), w(t_ge_t0, zero, srim2)
-    qc_ge_qc0 = sw.gt("presence_rel_width", qcg >= c["qc0"], qcg - c["qc0"], jnp.maximum(c["qc0"], zqmin))
+    qc_ge_qc0 = sw.pres(qcg >= c["qc0"], qcg, c["qc0"])
     sconsg = w(_and(warm3, _not(t_ge_t0), qc_ge_qc0), c["zcsg"] * qcg * zeln3o4qsk, zero)
     zscmax = qcg * zdtr
     hom3 = _and(llqc, _not(t_gt_thn))
@@ -886,7 +897,7 @@ def _level(c, opts, sw, carry, x):
     qcgk_1 = carry["qi_up"] + carry["qs_up"] + carry["qg_up"]
     top = _and(sw.cgt(carry["qv_up"] + carry["qc_up"] < carry["zqvsw_up"],
                       carry["zqvsw_up"], carry["qv_up"] + carry["qc_up"]),
-               _not(sw.pres(~(qcgk_1 < zqmin), qcgk_1, zqmin, zqmin)))
+               _not(sw.pres(~(qcgk_1 < zqmin), qcgk_1, zqmin)))
     dist = w(top, zero, carry["dist_cldtop"] + x["dz"])
     dist = w(l_red, dist, carry["dist_cldtop"])
     reduce_dep = sw.min(fnuc + (1.0 - fnuc) * (c["reduce_dep_ref"] + dist / c["dist_cldtop_ref"]), 1.0)
@@ -925,7 +936,7 @@ def _level(c, opts, sw, carry, x):
     zztau = c["sdau_fac"] * (_exp(c["sdau_exp"] * _log(c["zmsmin"] / zmi)) - 1.0)
     sdau = w(ci, zsvidep / zztau, zero)
     sicri = w(ci, c["zcicri"] * qig * zeln7o8qrk, zero)
-    qs_dep = sw.pres(qsg > c["qs_dep_min"], qsg, c["qs_dep_min"], zqmin)
+    qs_dep = sw.pres(qsg > c["qs_dep_min"], qsg, c["qs_dep_min"])
     srcri = w(_and(ci, qs_dep), c["zcrcri"] * (qig / zmi) * zeln13o8qrk, zero)
     zxfac = 1.0 + zbsdep * _exp(c["ccsdxp"] * _log(zcslam))
     yl = zcslam + c["zeps"]
@@ -1025,10 +1036,10 @@ def _level(c, opts, sw, carry, x):
     # Section 10 (:1383-1455)
     def flux(q, v):
         f = q * rhog * v
-        return w(_not(sw.pres(~(f <= zqmin), f, zqmin, zqmin)), zero, f)
+        return w(_not(sw.pres(~(f <= zqmin), f, zqmin)), zero, f)
 
     def vfall(qsum, v0, xp, fac):
-        p = sw.pres(~(qsum <= zqmin), qsum, zqmin, zqmin)
+        p = sw.pres(~(qsum <= zqmin), qsum, zqmin)
         return w(_not(p), zero, v0 * _exp(xp * _log(sw.safe(qsum * 0.5 * rhog, p))) * fac)
 
     zprvr, zprvs = flux(qrg, zvzr), flux(qsg, zvzs)
@@ -1113,6 +1124,13 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
                          f"built with lvariable_rain_n0={'rain_n0_variable' in coefs}")
     if use3dcdnc and f.qnc3d is None:
         raise ValueError("icon_graupel: use3dcdnc=True needs qnc3d (it may be None only in 1-D CDNC mode)")
+    # ICON is all REAL(wp): a float field of another dtype than t broke the scan carry with a
+    # TypeError (review round 4, codex 3, job 11744453; vote V31: refuse, never cast)
+    mixed = {k: str(jnp.asarray(v).dtype) for k, v in f._asdict().items()
+             if v is not None and jnp.issubdtype(jnp.asarray(v).dtype, jnp.floating)
+             and jnp.asarray(v).dtype != jnp.asarray(f.t).dtype}
+    if mixed:
+        raise ValueError(f"icon_graupel: every float field must have t's dtype {jnp.asarray(f.t).dtype}; got {mixed}")
     if iv_start >= iv_end:   # ICON: zero column iterations, nothing written
         return f
     if k_start >= nlev:      # ICON still clears the active columns' surface fluxes (gscp_graupel.f90:556-575)

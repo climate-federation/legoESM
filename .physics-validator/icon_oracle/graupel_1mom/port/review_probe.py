@@ -633,7 +633,7 @@ def r3_fd_diag(fdir):
     keys = ("t", "qv", "qc", "qi", "qr", "qs", "qg", "prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp", "ddt_tend_t",
             "ddt_tend_qv", "ddt_tend_qc", "ddt_tend_qi", "ddt_tend_qr", "ddt_tend_qs")
     state = keys[:7]
-    for field in ("comparison_rel_width", "presence_rel_width", "limiter_rel_width"):
+    for field in ("comparison_rel_width", "presence_width_kg_kg", "limiter_rel_width"):
         g = gaps[field]["base"]
         cols = sorted(int(i) for i in sorted(g, key=lambda i: -g[i])[:4])
         sub = {k: jnp.asarray(v[np.asarray(cols)]) for k, v in arrays.items()}

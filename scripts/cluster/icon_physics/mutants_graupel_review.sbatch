@@ -11,7 +11,10 @@
 # fix (or disables one checked property) in a throwaway worktree at EXPECT_SHA and
 # runs the test that should catch it.  Expected line per mutant: "test FAILED".
 # The same -k selection must first pass on the unedited commit (>= 1 test
-# selected), else the mutant is VOID (review round 3, C10, vote V26).
+# selected), else the mutant is VOID (review round 3, C10, vote V26).  A kill counts only when
+# pytest exits 1 with "N failed" AND an assertion failure in its log (an exception raised by
+# the mutation is reported as ERROR, not a kill); VOID, ERROR, NOT CAUGHT, a missing edit
+# anchor or a failed worktree make the job exit 1 (review round 4, codex 7 / GLM C).
 #   sbatch --export=ALL,EXPECT_SHA=$(git -C <wt> rev-parse HEAD) mutants_graupel_review.sbatch
 set -uo pipefail
 WT=/burg-archive/glab/users/pg2328/_icon_phys_wt
@@ -22,22 +25,25 @@ export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
 MOD=packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_graupel.py
 T1=tests/atmosphere/microphysics/unit/test_icon_graupel.py
 T2=tests/atmosphere/microphysics/unit/test_icon_graupel_smooth.py
+BAD=0
 mutant() {  # mutant <name> <test file> <-k expr> <python edit script>
   local name=$1 tf=$2 k=$3 edit=$4 M=$B/mut/$1
-  rm -rf "$M"; git -C "$WT" worktree remove --force "$M" 2>/dev/null; git -C "$WT" worktree prune
-  git -C "$WT" worktree add -q --detach "$M" "$EXPECT_SHA" || { echo "MUTANT $name: worktree failed"; return; }
+  rm -rf "$M" "$M.log" "$M.base.log"; git -C "$WT" worktree remove --force "$M" 2>/dev/null; git -C "$WT" worktree prune
+  git -C "$WT" worktree add -q --detach "$M" "$EXPECT_SHA" || { echo "MUTANT $name: worktree failed"; BAD=$((BAD+1)); return; }
   local log=$M.log pp="$M/src:$(ls -d $M/packages/*/ | sed 's:/$::' | tr '\n' ':')$M"
   (cd "$M" && PYTHONPATH="$pp" $PY -m pytest -q -p no:cacheprovider "$tf" -k "$k" > "$M.base.log" 2>&1)
   local brc=$?
   if [ $brc -ne 0 ] || ! tail -1 "$M.base.log" | grep -qE '[0-9]+ passed'; then
     echo "MUTANT $name [$k]: VOID, unedited baseline rc=$brc; $(tail -1 "$M.base.log")"
-    git -C "$WT" worktree remove --force "$M"; return
+    git -C "$WT" worktree remove --force "$M"; BAD=$((BAD+1)); return
   fi
-  (cd "$M" && $PY -c "$edit") || { echo "MUTANT $name: edit anchor missing"; return; }
+  (cd "$M" && $PY -c "$edit") || { echo "MUTANT $name: edit anchor missing"; git -C "$WT" worktree remove --force "$M"; BAD=$((BAD+1)); return; }
   (cd "$M" && PYTHONPATH="$pp" $PY -m pytest -q -p no:cacheprovider "$tf" -k "$k" > "$log" 2>&1)
   local rc=$?
-  if [ $rc -eq 1 ]; then echo "MUTANT $name [$k]: test FAILED (non-vacuous); $(grep -m1 -E '^E .*(Error|assert|carries)' "$log")"
-  else echo "MUTANT $name [$k]: rc=$rc NOT CAUGHT; $(tail -1 "$log")"; fi
+  if [ $rc -eq 1 ] && tail -1 "$log" | grep -qE '[0-9]+ failed' && grep -qE '^E +(AssertionError|assert )' "$log"; then
+    echo "MUTANT $name [$k]: test FAILED (non-vacuous); $(grep -m1 -E '^E +(AssertionError|assert )' "$log")"
+  elif [ $rc -eq 1 ]; then echo "MUTANT $name [$k]: ERROR, failed without an assertion; $(grep -m1 -E '^E ' "$log")"; BAD=$((BAD+1))
+  else echo "MUTANT $name [$k]: rc=$rc NOT CAUGHT; $(tail -1 "$log")"; BAD=$((BAD+1)); fi
   git -C "$WT" worktree remove --force "$M"
 }
 sub() {  # python one-liner replacing exactly one occurrence of $2 by $3 in file $1
@@ -52,7 +58,7 @@ mutant M22_revert_ddt_tie $T2 ddt_tend_zero_tie "$(sub "'$MOD'" "'            te
 # forward-identical, diagnostic derivative zeroed: only the diagnostics in the FD check can catch it
 mutant M23_diag_grad_zeroed $T2 "gradients_at_the_default and presence" "$(sub "'$MOD'" "'.at[cs, ks].set(tend)'" "'.at[cs, ks].set(jax.lax.stop_gradient(tend))'")"
 mutant M24_diag_grad_zeroed_convergence $T2 "gradients_at_the_default and comparison" "$(sub "'$MOD'" "'.at[cs, ks].set(tend)'" "'.at[cs, ks].set(jax.lax.stop_gradient(tend))'")"
-echo "MUTANTS_DONE"; exit 0
+echo "MUTANTS_DONE bad=$BAD"; [ $BAD -eq 0 ]; exit $?
 fi
 if [ -n "${R2:-}" ]; then  # round 2 (codex review of 38057edc3e): one mutant per fix
 mutant M11_revert_flag_structure $T1 flag_mismatch_raises_under_jit "$(sub "'$MOD'" "'(\"rain_n0_variable\" in coefs) != bool(lvariable_rain_n0)'" "'False'")"
@@ -62,7 +68,7 @@ mutant M14_revert_n0_multiplier $T2 rain_n0_multiplier "$(sub "'$MOD'" "'    if 
 mutant M15_revert_snow_cap_blend $T2 snow_deposition "$(sub "'$MOD'" "'    return sw.min(ssdep, sw.pos(_fmax(cap, 0.0), cap, jnp.abs(zsvmax) + jnp.abs(zsvidep)))'" "'    return _w(sw.gt(\"comparison_rel_width\", ssdep > 0.0, ssdep, 1e-3), sw.min(ssdep, cap), ssdep)'")"
 mutant M16_revert_zero_band_passthrough $T2 zero_species "$(sub "'$MOD'" "'    return jnp.where(scale == 0.0, x, p) if sw.w[\"positive_part_rel_width\"] > 0 else p'" "'    return p'");$(sub "'$MOD'" "'        return jnp.where(q == 0.0, q, _fmax(0.0, q)) if sw.w[\"positive_part_rel_width\"] > 0 else _fmax(0.0, q)'" "'        return _fmax(0.0, q)'")"
 mutant M17_revert_sedimentation_tie $T2 zero_species "$(sub "'$MOD'" "'    return jnp.where(jnp.abs(a) + jnp.abs(b) == 0.0, a, m)'" "'    return m'")"
-echo "MUTANTS_DONE"; exit 0
+echo "MUTANTS_DONE bad=$BAD"; [ $BAD -eq 0 ]; exit $?
 fi
 [ -n "${ONLY_M:-}" ] || {
 mutant M5_revert_G1 $T2 tiny_cloud_water "$(sub "'$MOD'" "'ok = (qcr > 0.0) & _on(sb)'" "'ok = qcr > 0.0'")"
@@ -73,4 +79,5 @@ mutant M8_revert_flag_check $T1 flag_mismatch "$(sub "'$MOD'" "'bool(flag) != bo
 mutant M9_cold_warm_band $T2 "all_default and base" "$(sub "'$MOD'" "'        return self.le(\"temperature_width_K\", hard, x, 1.0)'" "'        return self.le(\"temperature_width_K\", hard, x, 2.0)'")"
 # presence smoothing made hard inside the default; check_grads removed so only the new VJP assertion can fail
 [ -n "${ONLY_M:-}" ] || mutant M10_presence_inert $T2 "gradients_at_the_default and presence" "$(sub "'$MOD'" "'        return self.gt(\"presence_rel_width\", hard, q - floor, jnp.maximum(floor, zqmin))'" "'        return hard'");$(sub "'$T2'" "'    check_grads(f, (u,), order=1'" "'    0 and check_grads(f, (u,), order=1'")"
-echo "MUTANTS_DONE"
+echo "MUTANTS_DONE bad=$BAD"
+[ $BAD -eq 0 ]
