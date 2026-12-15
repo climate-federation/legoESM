@@ -1046,7 +1046,7 @@ def test_nonpositive_diagnosed_mass_target_is_refused(setup, monkeypatch):
     for bad in (jnp.inf, jnp.nan):
         monkeypatch.setattr(sp, "_physics_mass_gain", lambda S, g, o, dt_, b=bad: b)
         c2 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=tend)
-        assert not (float(c2.tracer_sink_deficit) <= 0.0)
+        assert np.isnan(float(c2.tracer_sink_deficit))
 
     def phys(state, grid_, sigma_, phys_state=None, forcing=None):
         return tend, None

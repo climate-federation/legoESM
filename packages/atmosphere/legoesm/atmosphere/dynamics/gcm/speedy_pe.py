@@ -485,8 +485,8 @@ def _post_source_mass(m, S, grid, ops, dt, air_def):
     is handed and the air deficit [Pa] with the TARGET itself checked too
     (round-off near total air removal could pass every column check yet
     leave a target <= 0): a non-positive target reports ``tiny - target /
-    area`` (> 0), a non-finite one (NaN, or +inf from an overflowing global
-    sum) NaN; both are refused by ``step()`` and reported to traced callers
+    area`` (> 0; -inf gives +inf), NaN or +inf (an overflowing global sum)
+    gives NaN; both are refused by ``step()`` and reported to traced callers
     as any other infeasible sink (``jnp.maximum`` propagates NaN)."""
     target = m + _physics_mass_gain(S, grid, ops, dt)
     ok = jnp.isfinite(target) & (target > 0)
