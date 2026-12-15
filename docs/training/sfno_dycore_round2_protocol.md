@@ -1,0 +1,58 @@
+# SFNO review round 2 measurement protocol (2026-12-15)
+
+Authorized scope: review_requests.md Review round 1 and the owner's explicit
+follow-up: V4, coverage CPU float64 control, paired bootstrap for all five sets,
+q tick labels, regenerated figures/numbers, commit and handoff update only.
+No physics, evaluator, training or generation changes; no PR or push.
+
+## Registered before jobs
+
+- V4: existing evaluate_sfno_dycore_emulator.py, unmodified, single precision,
+  3 h, 2 timing calls, pinned epoch_0059.eqx (A, no shifts) and epoch_0041.eqx
+  (B, shifts). Copy each checkpoint and unchanged run.json/stats/metrics into
+  a sealed run view containing only that checkpoint. Use --split all --data
+  on a sealed symlink view of A's exact 23 base validation starts. Original
+  runs/manifests remain untouched. CPU hashes every source file before/after.
+- To obtain the requested start-paired bootstrap, score all five sets in the
+  SAME ONE GPU job (two models x five sets). Existing legacy aggregates cannot
+  supply per-start squared errors. A Python trace observer copies the existing
+  evaluator's cumulative sums after each start, then differences them; it does
+  not alter inference, masks, metric weights, sums or checkpoint loading.
+  Aggregate reconstruction must match the saved scores. Shifted reruns must
+  reproduce legacy scores; V4 A must reproduce its original 23-start score.
+  B's legacy 31-start base score is expressly excluded.
+- Report every channel's B-minus-A pooled area-weighted RMSE and paired
+  percentile interval: 10,000 resamples of 23 whole starts with replacement,
+  seed 20261215, central 95%, shared draw indices for A/B and channels within
+  each set. Recompute sqrt(sum squared error / sum weight) for each resample;
+  never average per-start RMSE. These are pointwise intervals, no multiplicity
+  correction or causal augmentation claim. Negative delta favors B. Interval
+  wholly negative/positive supports lower/higher error for these saved models;
+  one crossing zero is unresolved. Unequal training epochs and normalization
+  remain confounders. Shifted sets measure robustness, not general superiority.
+- Coverage CPU control: reuse captured single-precision latitude weights and
+  the exact input/target finite masks. Compare existing float32 broadcast-sum
+  numerator/denominator against the identical calculation after float64 weight
+  casting, including a fully finite surface-pressure field. Prediction errors
+  are not recomputed or corrected. Float64 removes the excess if fully finite
+  coverage is within 1e-12 of one while float32 reproduces the saved excess;
+  otherwise rounding alone is refuted. Planted missing-cell control must
+  decrease float64 coverage by that cell's analytically normalized weight.
+- Non-vacuity: bootstrap known constant offset, swapped arms, mismatched start
+  identity; observer toy loop and reconstructed sums; coverage missing cell.
+  Run controls/tests via SLURM CPU, not on the login node.
+- q labels: scientific notation, same kg/kg values and units. Existing plotter
+  remains provisional; all five rows must pass its support/protocol checks.
+
+Artifacts include source SHA, source content hashes, sample order, pinned
+checkpoint hashes, evaluator hash, unchanged score JSONs, per-start sums,
+coverage controls, bootstrap CSV, comparison PNG/PDF and summary numbers.
+Detail implementation choices above are explicit Codex proposals for round-2
+Claude + GLM review, not invented reviewer votes. The owner has authorized
+these measurements with the existing evaluator; new analysis stays UNREVIEWED
+until that requested review. No new GPU inference implementation is used.
+
+Pre-implementation search: existing SFNO evaluator/plotter and tests have no
+per-start error export or bootstrap; packages and scripts searched for bootstrap
+and resample. Existing other-campaign bootstrap helpers target tower/site/block
+statistics, not pooled channel RMSE; reuse NumPy and evaluator sums here.

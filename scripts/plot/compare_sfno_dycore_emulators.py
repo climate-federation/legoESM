@@ -124,6 +124,8 @@ def main(argv=None):
                 ax.invert_yaxis()
                 ax.set_ylabel("pressure [hPa]")
                 ax.set_xlabel(f"RMSE [{unit}]")
+                if var == "q":
+                    ax.ticklabel_format(axis="x", style="sci", scilimits=(0, 0), useOffset=False)
             ax.grid(alpha=.25)
         if not reasons:
             for channel in a["rmse"]:
