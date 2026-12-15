@@ -200,9 +200,11 @@ def main(argv=None):
         reference = json.loads(args.precision_reference.read_text()) if args.precision_reference else record
         if (reference['date'], reference['days'], reference['names']) != (other['date'], other['days'], other['names']):
             raise ValueError('Precision comparisons require identical sample, rollout and parameter names')
-        if ('value_and_grad_warm_s' in other and other.get('value_and_grad_hlo_f64_array_mentions') == 0):
-            levers['FP32 — user decision (estimated)'] = (np.median(reference['value_and_grad_warm_s'])-np.median(other['value_and_grad_warm_s']))*6*16/reference['days']/3600
-            comparison = {'loss_abs': abs(reference['loss']-other['loss']),
+        if ('value_and_grad_warm_s' in other and other.get('value_and_grad_output_dtypes') == ['float32','float32']):
+            precision_label = ('FP32 — user decision (estimated)' if other.get('value_and_grad_hlo_f64_array_mentions') == 0 else
+                               'Float32 state, mixed HLO — invalid gradients')
+            levers[precision_label] = (np.median(reference['value_and_grad_warm_s'])-np.median(other['value_and_grad_warm_s']))*6*16/reference['days']/3600
+            comparison = {'hlo_f64_array_mentions':other.get('value_and_grad_hlo_f64_array_mentions'), 'loss_abs': abs(reference['loss']-other['loss']),
                 'loss_rel': abs(reference['loss']-other['loss'])/abs(reference['loss']),
                 'gradients': {name: {'fp64': a, 'fp32': b, 'abs': abs(a-b), 'rel': abs(a-b)/max(abs(a),np.finfo(float).tiny)}
                               for name,a,b in zip(reference['names'],reference['gradients'],other['gradients'])}}
