@@ -72,7 +72,8 @@ def main(argv=None):
 
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
-    report = {"review": "UNREVIEWED — provisional", "sets": {}, "source_sha":
+    report = {"review": "UNREVIEWED — provisional", "sets": {},
+              "plotter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "source_sha":
               subprocess.check_output(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
                                       text=True).strip(),
               "historical_provenance": "Legacy scores lack sample/content hashes; lists reconstructed now.",
@@ -140,7 +141,7 @@ def main(argv=None):
     handles, legend = axes[1, 0].get_legend_handles_labels()
     fig.legend(handles, legend, loc="lower center", ncol=3)
     fig.suptitle("PROVISIONAL / UNREVIEWED — 3 h, single precision\n" + " versus ".join(labels)
-                 + "\nSaved-model comparison; training epochs differ. Legacy coverage >1 is unresolved.", fontsize=12)
+                 + "\nSaved-model comparison; training epochs differ. Original evaluator coverage >1 retained; RMSE unchanged.", fontsize=12)
     fig.tight_layout(rect=(0, .025, 1, .95))
     fig.savefig(out / "comparison.png", dpi=140)
     fig.savefig(out / "comparison.pdf")
