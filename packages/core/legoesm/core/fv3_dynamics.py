@@ -260,6 +260,41 @@ def total_energy_2d_hydrostatic_jax(pt, delp, u, v, pe, peln, hs, rsin2,
                                rsin2, cosa_s, cp_times=cp * tv, n=n, ng=ng)
 
 
+def total_energy_2d_nonhydrostatic_jax(pt, delp, u, v, w, delz, hs, rsin2,
+                                       cosa_s, *, cv, grav, n, ng):
+    """``te_2d`` of compute_total_energy's NON-HYDROSTATIC branch
+    (fv_mapz.F90:1154-1183, the dry ``cv_air`` form; MOIST_CAPPA off),
+    face-stacked.  DIAGNOSTIC ONLY: the step never calls it.
+
+    ``phiz`` accumulates DOWNWARD from ``hs`` through the layer
+    thicknesses (``phiz(k) = phiz(k+1) - grav*delz(k)``, delz < 0), and
+    each layer carries ``delp*(cv*pt + 0.5*(phiz(k) + phiz(k+1)) +
+    0.5*w^2 + K_D)`` with K_D the D-grid KE norm of the hydrostatic
+    branch (``_ke_column_jax``).  ``pt`` is TEMPERATURE, ``w`` and ``delz``
+    the full-level NH prognostics ((6, n, n, km) compute window or
+    halo-padded, sliced here).  Returns ``(te_2d, phiz_top)`` [J/m^2 * g,
+    m^2/s^2] so a caller can add the constant-p_top lid work
+    ``ptop*phiz_top`` (the hydrostatic ``H`` analogue).
+    """
+    ia = ng
+
+    def win(x):
+        x = jnp.asarray(x)
+        return x if x.shape[1] == n else x[:, ia:ia + n, ia:ia + n, :]
+
+    ptw, ww, dz = win(pt), win(w), win(delz)
+    hs_w = hs[:, ia:ia + n, ia:ia + n]
+    # phiz[k] (interface ABOVE layer k) = hs - grav * sum_{k' >= k} delz
+    rev = jnp.cumsum(dz[:, :, :, ::-1], axis=3)[:, :, :, ::-1]
+    phi_top_k = hs_w[..., None] - grav * rev          # interface above k
+    phi_bot_k = phi_top_k + grav * dz                 # interface below k
+    cv_term = (cv * ptw + 0.5 * (phi_top_k + phi_bot_k)
+               + 0.5 * ww * ww)
+    te = _ke_column_jax(delp[:, ia:ia + n, ia:ia + n, :], u, v, rsin2,
+                        cosa_s, cp_times=cv_term, n=n, ng=ng)
+    return te, phi_top_k[..., 0]
+
+
 def fixer_energy_2d_hydrostatic_jax(pt, delp, u, v, pe, peln, hs, rsin2,
                                     cosa_s, *, cp, rg, n, ng, km):
     """``te_2d`` (the fixer, :638-658), face-stacked.

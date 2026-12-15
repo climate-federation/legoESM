@@ -370,15 +370,86 @@ def _has_nonfinite(artifacts: dict) -> bool:
     return False
 
 
+#: the energy leaves an upgrade to the exact diagnostic re-freezes
+_UPGRADE_KEYS = ("energy_rel_max", "energy_component_rel_max")
+
+
+def _energy_upgrade_failures(base: dict, head: dict, what: str,
+                             upgrades: dict) -> tuple[dict, list[str]]:
+    """Admit the REVIEWED energy-diagnostic upgrades: a probe whose base
+    ``energy_diagnostic`` is ``proxy`` / ``content`` and whose head is
+    ``exact`` measures a different quantity, so its energy limits and deck
+    ``energy0`` are not comparable to the base's.  For a probe listed in
+    ``upgrades[probe] = {"energy0": [...], "energy_rel_max": x,
+    "energy_component_rel_max": [...] | None}`` (the code-owner-reviewed
+    re-freeze), the head must carry exactly that ``energy0`` (rel 1e-9) and
+    limits at or under the reviewed ones; the base's energy leaves are then
+    replaced by the head's before the ordinary walk, so every OTHER leaf
+    still ratchets.  An unlisted upgrade, a downgrade, or any other change
+    keeps the ordinary rules.  Returns (patched base, failures)."""
+    errs: list[str] = []
+    bp, hp = (base or {}).get("probes"), (head or {}).get("probes")
+    if not (isinstance(bp, dict) and isinstance(hp, dict) and upgrades):
+        return base, errs
+    out = dict(base)
+    out["probes"] = dict(bp)
+    for name, rev in upgrades.items():
+        b, h = bp.get(name), hp.get(name)
+        if not (isinstance(b, dict) and isinstance(h, dict)):
+            continue
+        if not (b.get("energy_diagnostic") in ("proxy", "content")
+                and h.get("energy_diagnostic") == "exact"):
+            continue
+        where = f"{what}/probes/{name}"
+        e0 = (h.get("deck") or {}).get("energy0")
+        want = rev.get("energy0") or []
+        if not (isinstance(e0, list) and len(e0) == len(want) and all(
+                isinstance(x, (int, float)) and math.isclose(x, y,
+                                                             rel_tol=1e-9)
+                for x, y in zip(e0, want))):
+            errs.append(f"{where}: energy-diagnostic upgrade energy0 {e0!r} "
+                        f"is not the reviewed {want!r}")
+            continue
+        lim = h.get("energy_rel_max")
+        if not (isinstance(lim, (int, float)) and not isinstance(lim, bool)
+                and lim <= rev["energy_rel_max"]):
+            errs.append(f"{where}: energy-diagnostic upgrade limit {lim!r} "
+                        f"above the reviewed {rev['energy_rel_max']!r}")
+            continue
+        rc, hc = rev.get("energy_component_rel_max"), \
+            h.get("energy_component_rel_max")
+        if rc is not None and not (
+                isinstance(hc, list) and len(hc) == len(rc) and all(
+                    isinstance(x, (int, float)) and not isinstance(x, bool)
+                    and x <= y for x, y in zip(hc, rc))):
+            errs.append(f"{where}: energy-diagnostic upgrade component "
+                        f"limits {hc!r} above the reviewed {rc!r}")
+            continue
+        nb = dict(b)
+        for k in _UPGRADE_KEYS:
+            if k in h:
+                nb[k] = h[k]
+            else:
+                nb.pop(k, None)
+        nb["energy_diagnostic"] = h["energy_diagnostic"]
+        nb["deck"] = dict(b.get("deck") or {}, energy0=list(e0))
+        out["probes"][name] = nb
+    return out, errs
+
+
 def check_ratchet(base: dict, head: dict, what: str,
                   reviewed_new_cases: dict | None = None,
-                  reviewed_rebinds: dict | None = None) -> list[str]:
+                  reviewed_rebinds: dict | None = None,
+                  reviewed_energy_upgrades: dict | None = None) -> list[str]:
     """Nothing loosens against the protected base branch: every numeric
     ``*max*`` leaf of ``head`` <= the same leaf in ``base``, and no base key
     (probe / grid / case / budget) disappears.  New keys are allowed (they
     are checked by the policy tests).  ``measured`` sub-trees are records,
-    not limits, and are skipped."""
-    errs: list[str] = []
+    not limits, and are skipped.  ``reviewed_energy_upgrades`` admits the
+    reviewed proxy/content -> exact energy re-freezes
+    (:func:`_energy_upgrade_failures`)."""
+    base, errs = _energy_upgrade_failures(base, head, what,
+                                          reviewed_energy_upgrades or {})
 
     def waivers(b, h, path):
         if not isinstance(h, dict):

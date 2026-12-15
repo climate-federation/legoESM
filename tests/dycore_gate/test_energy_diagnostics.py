@@ -1,0 +1,259 @@
+"""The exact energy diagnostics the NH and ocean conservation probes gate
+(``energy_diagnostic: "exact"``): each matches an independent reference
+evaluation, keeps its pre-existing default path bit-identical, and the probes
+route through the SHARED implementation (no probe-local re-derivation)."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64,
+                                reason="fp64 diagnostics (the gate runs "
+                                       "JAX_ENABLE_X64=1)")
+
+
+def _f(x):
+    return SimpleNamespace(data=jnp.asarray(x, jnp.float64))
+
+
+def _nh_fixture(seed=0, shape=(6, 3, 3), nlev=5):
+    from legoesm.grids.vertical import create_height_coordinate
+    rng = np.random.default_rng(seed)
+    hc = create_height_coordinate(nlev, H=20000.0)
+    st = SimpleNamespace(
+        u=_f(rng.normal(0, 10, shape + (nlev,))),
+        v=_f(rng.normal(0, 10, shape + (nlev,))),
+        w=_f(rng.normal(0, 1, shape + (nlev + 1,))),
+        theta_prime=_f(rng.normal(0, 2, shape + (nlev,))),
+        rho_prime=_f(rng.normal(0, 1e-3, shape + (nlev,))))
+    tm = SimpleNamespace(jacobian=jnp.ones(shape, jnp.float64))
+    grid = SimpleNamespace(area=jnp.asarray(rng.uniform(1, 2, shape)))
+    return st, grid, hc, tm
+
+
+def test_compute_nh_energy_exact_form_matches_the_eos():
+    """Exact form = sum rho J dz A (K + c_v T + g z) with T = theta * pi,
+    pi = (R_d rho theta / p_0)^(R_d/c_v) (the cores' EOS), and the
+    staggered-w KE 0.25 (w_lo^2 + w_hi^2)."""
+    from legoesm import constants as C
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+        compute_exner_perturbation,
+    )
+    from legoesm.core.conservation import compute_nh_energy
+    st, grid, hc, tm = _nh_fixture()
+    pi_p = compute_exner_perturbation(st.rho_prime.data, st.theta_prime.data,
+                                      hc)
+    got = compute_nh_energy(st, grid, hc, tm, exner_prime=pi_p,
+                            w_ke="mean_of_squares")["total_energy"]
+    rho = np.asarray(hc.rho_ref) + np.asarray(st.rho_prime.data)
+    th = np.asarray(hc.theta_ref) + np.asarray(st.theta_prime.data)
+    pi = (C.R_d * rho * th / C.p_ref) ** (C.R_d / C.c_vd)
+    w = np.asarray(st.w.data)
+    ke = 0.5 * (np.asarray(st.u.data) ** 2 + np.asarray(st.v.data) ** 2) \
+        + 0.25 * (w[..., :-1] ** 2 + w[..., 1:] ** 2)
+    e = ke + C.c_vd * th * pi + C.g * np.asarray(hc.z_full)
+    want = np.sum(rho * np.asarray(hc.dz) * e
+                  * np.asarray(grid.area)[..., None])
+    assert float(got) == pytest.approx(want, rel=1e-12)
+
+
+def test_compute_nh_energy_default_is_unchanged():
+    """The default (approximate) form is bit-identical to the original
+    formula: T = theta * exner_ref and 0.5 (mean of w)^2."""
+    from legoesm import constants as C
+    from legoesm.core.conservation import compute_nh_energy
+    st, grid, hc, tm = _nh_fixture(1)
+    got = compute_nh_energy(st, grid, hc, tm)["total_energy"]
+    rho = np.asarray(hc.rho_ref) + np.asarray(st.rho_prime.data)
+    th = np.asarray(hc.theta_ref) + np.asarray(st.theta_prime.data)
+    w = np.asarray(st.w.data)
+    wf = 0.5 * (w[..., :-1] + w[..., 1:])
+    e = 0.5 * (np.asarray(st.u.data) ** 2 + np.asarray(st.v.data) ** 2
+               + wf ** 2) + C.c_vd * th * np.asarray(hc.exner_ref) \
+        + C.g * np.asarray(hc.z_full)
+    want = np.sum(rho * np.asarray(hc.dz) * e
+                  * np.asarray(grid.area)[..., None])
+    assert float(got) == pytest.approx(want, rel=1e-12)
+    with pytest.raises(ValueError, match="w_ke"):
+        compute_nh_energy(st, grid, hc, tm, w_ke="bogus")
+
+
+def test_fv3_nh_total_energy_matches_the_fortran_loop():
+    """total_energy_2d_nonhydrostatic_jax == compute_total_energy's NH
+    branch (fv_mapz.F90:1154-1183) written as its literal k-loop."""
+    from legoesm.core.fv3_dynamics import total_energy_2d_nonhydrostatic_jax
+    rng = np.random.default_rng(2)
+    n, ng, km = 3, 1, 4
+    m = n + 2 * ng
+    pt = rng.uniform(200, 300, (6, m, m, km))
+    delp = rng.uniform(1e3, 3e3, (6, m, m, km))
+    u = rng.normal(0, 10, (6, m, m + 1, km))
+    v = rng.normal(0, 10, (6, m + 1, m, km))
+    w = rng.normal(0, 1, (6, m, m, km))
+    delz = -rng.uniform(100, 2000, (6, n, n, km))
+    hs = rng.uniform(0, 5e3, (6, m, m))
+    rsin2 = rng.uniform(0.9, 1.1, (6, m, m))
+    cosa = rng.uniform(-0.1, 0.1, (6, m, m))
+    cv, grav = 717.55, 9.80665
+    te, phit = total_energy_2d_nonhydrostatic_jax(
+        *(jnp.asarray(x) for x in (pt, delp, u, v, w, delz, hs, rsin2,
+                                   cosa)), cv=cv, grav=grav, n=n, ng=ng)
+    want = np.zeros((6, n, n))
+    want_top = np.zeros((6, n, n))
+    for t in range(6):
+        for i in range(n):
+            for j in range(n):
+                a, b = i + ng, j + ng
+                phiz = np.zeros(km + 1)
+                phiz[km] = hs[t, a, b]
+                for k in range(km - 1, -1, -1):
+                    phiz[k] = phiz[k + 1] - grav * delz[t, i, j, k]
+                acc = 0.0
+                for k in range(km):
+                    u0, u1 = u[t, a, b, k], u[t, a, b + 1, k]
+                    v0, v1 = v[t, a, b, k], v[t, a + 1, b, k]
+                    acc += delp[t, a, b, k] * (
+                        cv * pt[t, a, b, k] + 0.5 * (
+                            phiz[k] + phiz[k + 1] + w[t, a, b, k] ** 2
+                            + 0.5 * rsin2[t, a, b] * (
+                                u0 ** 2 + u1 ** 2 + v0 ** 2 + v1 ** 2
+                                - (u0 + u1) * (v0 + v1) * cosa[t, a, b])))
+                want[t, i, j] = acc
+                want_top[t, i, j] = phiz[0]
+    np.testing.assert_allclose(np.asarray(te), want, rtol=1e-13)
+    np.testing.assert_allclose(np.asarray(phit), want_top, rtol=1e-13)
+
+
+def _ocean_fixture(seed=3, shape=(4, 5), nlev=6):
+    from legoesm.ocean.vertical import create_ocean_z_star
+    rng = np.random.default_rng(seed)
+    z = create_ocean_z_star(nlev, H_max=4000.0)
+    st = SimpleNamespace(
+        eta=_f(rng.normal(0, 0.1, shape)),
+        H_bathy=_f(np.full(shape, 4000.0)),
+        land_mask=_f(np.ones(shape)),
+        T=_f(rng.uniform(2, 25, shape + (nlev,))),
+        S=_f(rng.uniform(34, 36, shape + (nlev,))),
+        u=_f(rng.normal(0, 0.1, shape + (nlev,))),
+        v=_f(rng.normal(0, 0.1, shape + (nlev,))))
+    grid = SimpleNamespace(area=jnp.asarray(rng.uniform(1e9, 2e9, shape)))
+    return st, z, grid
+
+
+def _thickness(st, z):
+    from legoesm.ocean.vertical import compute_layer_thickness
+    return np.asarray(compute_layer_thickness(st.eta.data, st.H_bathy.data,
+                                              z))
+
+
+def test_boussinesq_energy_linear_eos_is_the_potential_energy():
+    """Pressure-independent EOS: rho_0 h_dagger = g (rho - rho_0) z, so
+    E = KE + 0.5 rho_0 g eta^2 A + g sum (rho - rho_0) z_c vol."""
+    from legoesm.ocean.budgets import compute_boussinesq_total_energy
+    from legoesm.ocean.eos import make_eos_fn
+    st, z, grid = _ocean_fixture()
+    eos = make_eos_fn("linear")
+    rho0, g = 1025.0, 9.81
+    e = compute_boussinesq_total_energy(st, z, grid_type="cubed_sphere",
+                                        grid=grid, eos_fn=eos, rho_0=rho0,
+                                        g_val=g)
+    h = _thickness(st, z)
+    a = np.asarray(grid.area)
+    eta = np.asarray(st.eta.data)
+    ztop = eta[..., None] - np.concatenate(
+        [np.zeros_like(h[..., :1]), np.cumsum(h, -1)[..., :-1]], -1)
+    zc = ztop - 0.5 * h
+    rho = np.asarray(eos(st.T.data, st.S.data, jnp.zeros_like(st.T.data)))
+    vol = a[..., None] * h
+    pe_i = np.sum(g * (rho - rho0) * zc * vol)
+    ke = 0.5 * rho0 * np.sum((np.asarray(st.u.data) ** 2
+                              + np.asarray(st.v.data) ** 2) * vol)
+    pe_s = 0.5 * rho0 * g * np.sum(eta ** 2 * a)
+    assert e.PE_interior == pytest.approx(pe_i, rel=1e-12)
+    assert e.KE == pytest.approx(ke, rel=1e-12)
+    assert e.PE_surface == pytest.approx(pe_s, rel=1e-12)
+    assert e.total == pytest.approx(ke + pe_s + pe_i, rel=1e-12)
+
+
+def test_boussinesq_energy_wright_dynamic_enthalpy_converges():
+    """Pressure-dependent EOS: rho_0 h_dagger = -g int_z^0 (rho(T, S,
+    -rho_0 g z') - rho_0) dz' -- the Gauss-Legendre value agrees with a
+    fine composite-trapezoid quadrature of the same integral."""
+    from legoesm.ocean.budgets import compute_boussinesq_total_energy
+    from legoesm.ocean.eos import make_eos_fn
+    st, z, grid = _ocean_fixture(4)
+    eos = make_eos_fn("wright")
+    rho0, g = 1025.0, 9.81
+    e = compute_boussinesq_total_energy(st, z, grid_type="cubed_sphere",
+                                        grid=grid, eos_fn=eos, rho_0=rho0,
+                                        g_val=g)
+    h = _thickness(st, z)
+    a = np.asarray(grid.area)
+    eta = np.asarray(st.eta.data)
+    ztop = eta[..., None] - np.concatenate(
+        [np.zeros_like(h[..., :1]), np.cumsum(h, -1)[..., :-1]], -1)
+    zc = ztop - 0.5 * h
+    s = np.linspace(0.0, 1.0, 4001)
+    zq = zc[..., None] * s                       # z_c .. 0
+    T = np.broadcast_to(np.asarray(st.T.data)[..., None], zq.shape)
+    S = np.broadcast_to(np.asarray(st.S.data)[..., None], zq.shape)
+    import scripts.matrix.conservation_probes as cp
+    with cp._fp64_policy():
+        rho = np.asarray(eos(jnp.asarray(T), jnp.asarray(S),
+                             jnp.asarray(-rho0 * g * zq)))
+    integral = np.trapezoid(rho - rho0, s, axis=-1) * (-zc)
+    pe_i = np.sum(-g * integral * a[..., None] * h)
+    assert e.PE_interior == pytest.approx(pe_i, rel=1e-9)
+
+
+def test_probes_use_the_shared_energy_functions(monkeypatch):
+    """The probes' energies route through the shared diagnostics: replacing
+    the shared symbol changes the probe energy (no probe-local copy)."""
+    import legoesm.core.conservation as cons
+    import legoesm.core.fv3_dynamics as fdyn
+    import legoesm.ocean.budgets as bud
+    import scripts.matrix.conservation_probes as cp
+
+    calls = []
+
+    def spy_nh(*a, **k):
+        calls.append(("nh", k.get("w_ke"), k.get("exner_prime") is not None))
+        return {"total_energy": jnp.asarray(7.0)}
+    monkeypatch.setattr(cons, "compute_nh_energy", spy_nh)
+    st, grid, hc, tm = _nh_fixture(5, shape=(2, 3), nlev=4)
+    e = cp._nh_energy(st.u.data[0], st.v.data[0], st.w.data[0],
+                      st.theta_prime.data[0], st.rho_prime.data[0], hc,
+                      tm.jacobian[0], grid.area[0], 1)
+    assert float(e) == 7.0 and calls == [("nh", "mean_of_squares", True)]
+
+    def spy_oc(*a, **k):
+        return SimpleNamespace(total=11.0)
+    monkeypatch.setattr(bud, "compute_boussinesq_total_energy", spy_oc)
+    cfg = SimpleNamespace(eos="wright", eos_linear=None, rho_0=1025.0,
+                          g=9.81)
+    fn = cp._ocean_total_energy_fn(cfg, None, grid_type="latlon", grid=None)
+    assert fn(None) == 11.0
+    with pytest.raises(ValueError, match="eos"):
+        cp._ocean_total_energy_fn(
+            SimpleNamespace(**{**vars(cfg), "eos": "nemo_seos"}), None,
+            grid_type="latlon", grid=None)
+
+    def spy_fv3(*a, **k):
+        n = k["n"]
+        return jnp.full((6, n, n), 2.0), jnp.full((6, n, n), 3.0)
+    monkeypatch.setattr(fdyn, "total_energy_2d_nonhydrostatic_jax", spy_fv3)
+    n, ng = 2, 1
+    gs = {"rsin2": np.ones((4, 4)), "cosa_s": np.zeros((4, 4)),
+          "area": np.ones((4, 4))}
+    duo = SimpleNamespace(
+        grid=SimpleNamespace(ctx_np={"n": n, "ng": ng, "gs6": [gs] * 6}),
+        model=SimpleNamespace(ptop=100.0))
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    b = {"state": {k: None for k in ("pt", "delp", "u", "v", "w", "delz")}}
+    H, te = cp._duo_nh_energy_fn(duo)(b)
+    assert te == pytest.approx(24 * 2.0 / FV3_GRAV)
+    assert H == pytest.approx(24 * (2.0 + 100.0 * 3.0) / FV3_GRAV)

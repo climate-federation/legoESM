@@ -38,9 +38,10 @@ def test_no_loosening_against_base(name):
         pytest.skip(f"{name} not on {ref} yet (introducing commit)")
     head = json.loads((HERE / name).read_text())
     from tests.dycore_gate.test_budget_freeze import (
-        FROZEN_NEW_CASE_LIMITS, FROZEN_VARIANT_REBINDS)
+        FROZEN_ENERGY_UPGRADES, FROZEN_NEW_CASE_LIMITS,
+        FROZEN_VARIANT_REBINDS)
     errs = check_ratchet(base, head, name, FROZEN_NEW_CASE_LIMITS,
-                         FROZEN_VARIANT_REBINDS)
+                         FROZEN_VARIANT_REBINDS, FROZEN_ENERGY_UPGRADES)
     assert not errs, "\n".join(errs)
 
 
@@ -284,3 +285,53 @@ def test_planted_fv3_te_budget_is_ratcheted():
     head = json.loads(json.dumps(base))
     head["grids"]["g"]["cases"]["c"]["fv3_te"]["max"] = 1.1e-7   # tighter
     assert check_ratchet(base, head, "x") == []
+
+
+def _upgrade_pair():
+    base = {"probes": {"p": {
+        "kind": "legacy", "mass_rel_max": 1e-13, "energy_rel_max": 1e-13,
+        "energy_diagnostic": "content",
+        "deck": {"n_steps": 20, "dt": 600.0, "mass0": 1.0,
+                 "energy0": [2.0, 3.0]}}}}
+    head = json.loads(json.dumps(base))
+    hp = head["probes"]["p"]
+    hp.update(energy_diagnostic="exact", energy_rel_max=2.5e-8,
+              energy_component_rel_max=[2.5e-8, 1e-13, 1e-13])
+    hp["deck"]["energy0"] = [-8.0, 2.0, 3.0]
+    rev = {"p": {"energy0": [-8.0, 2.0, 3.0], "energy_rel_max": 2.5e-8,
+                 "energy_component_rel_max": [2.5e-8, 1e-13, 1e-13]}}
+    return base, head, rev
+
+
+def test_planted_reviewed_energy_upgrade_refreezes_only_energy():
+    """A reviewed content/proxy -> exact upgrade re-freezes the energy
+    limits and deck energy0 (a different quantity); without the review, a
+    raised limit or a changed energy0 still fails, and every other leaf
+    (mass, schedule) keeps ratcheting through an admitted upgrade."""
+    base, head, rev = _upgrade_pair()
+    assert check_ratchet(base, head, "x", None, None, rev) == []
+    errs = check_ratchet(base, head, "x")
+    assert any("raised" in e for e in errs), errs
+    assert any("changed deck" in e for e in errs), errs
+    for mut, expect in (
+            (lambda p: p.update(energy_rel_max=3e-8), "above the reviewed"),
+            (lambda p: p["energy_component_rel_max"].__setitem__(1, 1e-12),
+             "component limits"),
+            (lambda p: p["deck"].update(energy0=[-9.0, 2.0, 3.0]),
+             "not the reviewed"),
+            (lambda p: p.update(mass_rel_max=1e-12), "raised"),
+            (lambda p: p["deck"].update(n_steps=10), "changed schedule"),
+            (lambda p: p.update(energy_diagnostic="proxy"), "weaker")):
+        h = json.loads(json.dumps(head))
+        mut(h["probes"]["p"])
+        errs = check_ratchet(base, h, "x", None, None, rev)
+        assert any(expect in e for e in errs), (expect, errs)
+    # tighter than reviewed: fine
+    h = json.loads(json.dumps(head))
+    h["probes"]["p"]["energy_rel_max"] = 2e-8
+    h["probes"]["p"]["energy_component_rel_max"][0] = 2e-8
+    assert check_ratchet(base, h, "x", None, None, rev) == []
+    # an already-exact base is not an upgrade: ordinary rules
+    b2 = json.loads(json.dumps(base))
+    b2["probes"]["p"]["energy_diagnostic"] = "exact"
+    assert check_ratchet(b2, head, "x", None, None, rev) != []

@@ -181,43 +181,44 @@
   "nh_cubed_sphere": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 3.1e-08,
-   "energy_diagnostic": "proxy",
+   "energy_rel_max": 3.3e-08,
+   "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 12,
     "dt": 1920.0,
     "mass0": 5.089461067713464e+19,
     "energy0": [
-     1.2982010895023112e+24,
-     1.2941659997155587e+24
+     1.298940215370745e+24,
+     1.2949051255839953e+24
     ]
    },
    "measured": {
     "mass_rel_max": 1.6096006808988932e-16,
-    "energy_rel_max": 2.4596890366488584e-08,
+    "energy_rel_max": 2.6385910994908194e-08,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
     "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b",
     "energy_component_rel_max": [
-     2.4596890366488584e-08,
-     1.2769071499750496e-08
+     2.6385910994908194e-08,
+     1.4132487262640353e-08
     ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, re-frozen 2026-12-13 on the (H, te0_2d) energy pair) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET; energy components (H = te + p_top*Phi_top, te0_2d) bounded separately: H x1.25 of its first measurement, te0_2d at its previous frozen limit",
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 on FV3's NONHYDROSTATIC energy pair (compute_total_energy NH branch, fv_mapz.F90:1154-1183: cv*T + gz from delz + w^2/2 + K_D; H = te + p_top*Phi_top with the NH lid height), replacing the hydrostatic-form proxy (H 2.46e-8 / te 1.28e-8); each component bounded separately (x1.25 of its measurement); the drift is d_con = 0's dissipated KE not returned as heat (legacy debt; the NH arm refuses d_con > 0)",
    "energy_component_rel_max": [
-    3.1e-08,
-    1.6e-08
+    3.3e-08,
+    1.8e-08
    ]
   },
   "ocean_cubed_sphere": {
    "kind": "legacy",
    "mass_rel_max": 3.2e-08,
    "energy_rel_max": 3.2e-08,
-   "energy_diagnostic": "content",
+   "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
     "dt": 600.0,
     "mass0": 2.7751264457034665e+18,
     "energy0": [
+     -8.24994380130212e+23,
      1.7688303867525155e+19,
      9.71300420273129e+19
     ]
@@ -226,59 +227,91 @@
     "mass_rel_max": 2.5179149404230954e-08,
     "energy_rel_max": 2.5213374258474525e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=fbc066568f"
+    "variant": "C12L8 cfg=fbc066568f",
+    "energy_component_rel_max": [
+     2.135972523277268e-08,
+     2.5159221151613175e-08,
+     2.5213374258474525e-08
+    ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 3.2e-08.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 3.4e-10 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "energy_component_rel_max": [
+    2.7e-08,
+    3.2e-08,
+    3.2e-08
+   ]
   },
   "ocean_latlon": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 1e-13,
-   "energy_diagnostic": "content",
+   "energy_rel_max": 2.5e-08,
+   "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
     "dt": 600.0,
     "mass0": 2.762934689169492e+18,
     "energy0": [
+     -8.213700614011655e+23,
      1.761059515822075e+19,
      9.670333113640403e+19
     ]
    },
    "measured": {
     "mass_rel_max": 3.335583731358568e-15,
-    "energy_rel_max": 1.2676005438452983e-14,
+    "energy_rel_max": 1.9774351766698713e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=8289804014"
+    "variant": "36x72L8 cfg=8289804014",
+    "energy_component_rel_max": [
+     1.9774351766698713e-08,
+     1.2676005438452983e-14,
+     2.202530124836817e-15
+    ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 1e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is not separable (config override unsupported); K_v off alone 9.2e-11 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "energy_component_rel_max": [
+    2.5e-08,
+    1e-13,
+    1e-13
+   ]
   },
   "ocean_mpas": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 1e-13,
-   "energy_diagnostic": "content",
+   "energy_rel_max": 2.6e-08,
+   "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
     "dt": 600.0,
     "mass0": 2.743293481222204e+18,
     "energy0": [
+     -8.155311789052033e+23,
      1.748540459076583e+19,
      9.601588886277964e+19
     ]
    },
    "measured": {
     "mass_rel_max": 3.732739522800831e-16,
-    "energy_rel_max": 5.119152734215188e-16,
+    "energy_rel_max": 2.0372968897428588e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=83cbb92cb3"
+    "variant": "ico3L8 cfg=83cbb92cb3",
+    "energy_component_rel_max": [
+     2.0372968897428588e-08,
+     4.685050298650941e-16,
+     5.119152734215188e-16
+    ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 1e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 6.7e-10 (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "energy_component_rel_max": [
+    2.6e-08,
+    1e-13,
+    1e-13
+   ]
   },
   "nh_spectral": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
    "energy_rel_max": 4.7e-06,
-   "energy_diagnostic": "proxy",
+   "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
     "dt": 6.0,
@@ -289,17 +322,17 @@
    },
    "measured": {
     "mass_rel_max": 3.493261690123367e-15,
-    "energy_rel_max": 3.7091486751963954e-06,
+    "energy_rel_max": 3.709147123810069e-06,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
     "variant": "T21L20 cfg=33cf1a518e"
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is the EXACT dry total energy (compute_nh_energy exact form, re-measured 2026-12-15: KE + c_v T + g z with T = theta * (exner_ref + pi'), pi' the core's own EOS); the drift is the top sponge's KE sink (matrix TC1 deck): with sponge and del-4 both off it is 4.7e-14 (proxy form: 1.5e-12); the old proxy read the same drift to 4 digits because pi' = 0 at the TC1 IC and stays O(1e-6)"
   },
   "nh_mpas": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
    "energy_rel_max": 3.9e-06,
-   "energy_diagnostic": "proxy",
+   "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
     "dt": 2.689321114384813,
@@ -310,33 +343,44 @@
    },
    "measured": {
     "mass_rel_max": 3.8814018782746025e-16,
-    "energy_rel_max": 3.116060368852229e-06,
+    "energy_rel_max": 3.116060300257397e-06,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
     "variant": "ico4L20 cfg=f1739246c9"
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is the EXACT dry total energy (compute_nh_energy exact form, re-measured 2026-12-15: KE + c_v T + g z with T = theta * (exner_ref + pi'), pi' the core's own EOS); the drift is the top sponge's KE sink (matrix TC1 deck): with sponge and del-4 both off it is 1.3e-15 (proxy form: 6.8e-14); the old proxy read the same drift to 4 digits because pi' = 0 at the TC1 IC and stays O(1e-6)"
   },
   "ocean_spectral": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 5.5e-13,
-   "energy_diagnostic": "content",
+   "energy_rel_max": 5.7e-08,
+   "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
     "dt": 600.0,
     "mass0": 2.0404056830232146e+18,
     "energy0": [
+     -3.528507727114913e+23,
      1.3005286944750633e+19,
      7.141464778830568e+19
     ]
    },
    "measured": {
     "mass_rel_max": 3.0111658927045326e-15,
-    "energy_rel_max": 4.3406400451471645e-13,
+    "energy_rel_max": 4.532228790287743e-08,
     "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-    "variant": "T21L8 aquaplanet cfg=019a58a251"
+    "variant": "T21L8 aquaplanet cfg=019a58a251",
+    "energy_component_rel_max": [
+     4.532228790287743e-08,
+     1.0708260462965917e-14,
+     4.3406400451471645e-13
+    ]
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); re-frozen 2026-12-15 with an EXACT energy: components (E, heat, salt), E the Boussinesq total energy (Young 2010: rho_0 (|u|^2/2 + dynamic enthalpy, the core's Wright EOS) dV + rho_0 g eta^2/2 dA), x1.25 of its measurement; heat and salt contents keep their previous frozen limit 5.5e-13.  E's drift is dominated by the K_v = 1e-4 background vertical diffusion raising the potential energy of the stratification (physical parameterized source, ~4 mW/m^2); with K_v, A_h and barotropic diffusion off the residual is 9.0e-10 (hyperdiffusion also off) (dt-independent across dt 600/300/150 s: spurious mixing of the tracer advection, not time truncation)",
+   "energy_component_rel_max": [
+    5.7e-08,
+    5.5e-13,
+    5.5e-13
+   ]
   },
   "nh_plane": {
    "kind": "legacy",

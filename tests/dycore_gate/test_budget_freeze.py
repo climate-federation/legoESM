@@ -84,30 +84,39 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "pe_mpas": (1e-13, 8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
         "ico4L8 cfg=ed2eba1900"),
-    "nh_cubed_sphere": (1e-13, 3.1e-08,
+    # nh_cubed_sphere and the four ocean probes re-frozen 2026-12-15 on
+    # their EXACT energy (FROZEN_ENERGY_UPGRADES below; the proxy/content
+    # limits measured another quantity): the energy limit is the max of the
+    # component limits, each x1.25 of its measurement (ocean heat and salt
+    # at their previous frozen limit)
+    "nh_cubed_sphere": (1e-13, 3.3e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
         "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b",
-        (3.1e-08, 1.6e-08)),
+        (3.3e-08, 1.8e-08)),
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
-        "C12L8 cfg=fbc066568f"),
-    "ocean_latlon": (1e-13, 1e-13,
+        "C12L8 cfg=fbc066568f",
+        (2.7e-08, 3.2e-08, 3.2e-08)),
+    "ocean_latlon": (1e-13, 2.5e-08,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=8289804014"),
+        "36x72L8 cfg=8289804014",
+        (2.5e-08, 1e-13, 1e-13)),
     # re-bound 2026-12-13 (main 7092460cda: shared (T,S) vertical-mixing
     # factorization); mass/heat-salt drifts identical to all 17 digits
-    "ocean_mpas": (1e-13, 1e-13,
+    "ocean_mpas": (1e-13, 2.6e-08,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=83cbb92cb3"),
+        "ico3L8 cfg=83cbb92cb3",
+        (2.6e-08, 1e-13, 1e-13)),
     "nh_spectral": (1e-13, 4.7e-06,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
         "T21L20 cfg=33cf1a518e"),
     "nh_mpas": (1e-13, 3.9e-06,
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
         "ico4L20 cfg=f1739246c9"),
-    "ocean_spectral": (1e-13, 5.5e-13,
+    "ocean_spectral": (1e-13, 5.7e-08,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-        "T21L8 aquaplanet cfg=019a58a251"),
+        "T21L8 aquaplanet cfg=019a58a251",
+        (5.7e-08, 5.5e-13, 5.5e-13)),
     "nh_plane": (3.7e-06, None,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
         "20x4x20 cfg=6bf2563fc1"),
@@ -298,6 +307,44 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
     "nh_mpas": ("ico4L20 cfg=ab451e1ada", "ico4L20 cfg=f1739246c9"),
 }
 
+#: REVIEWED energy-diagnostic upgrades (proxy/content -> exact), 2026-12-15:
+#: the exact energy is another quantity, so its limits and deck energy0
+#: re-freeze (checks._energy_upgrade_failures admits exactly these against
+#: the ratchet base).  energy0 = the probe's initial (component) integrals;
+#: limits measured x1.25, rounded up to 2 significant digits (2 identical
+#: fp64 CPU runs; ocean heat/salt at their previous limit).  Measured:
+#: nh_cubed_sphere (H, te) 2.6385910995e-08 / 1.4132487263e-08 (NH form;
+#: hydrostatic-form proxy 2.46e-08 / 1.28e-08); ocean E 1.9774351767e-08
+#: (lat-lon), 2.0372968897e-08 (MPAS), 4.5322287903e-08 (spectral),
+#: 2.1359725233e-08 (cube).  nh_spectral / nh_mpas upgraded with UNCHANGED
+#: energy0 and limits (pi' = 0 at the TC1 IC), so they need no entry.
+FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
+    "nh_cubed_sphere": {
+        "energy0": [1.298940215370745e+24, 1.2949051255839953e+24],
+        "energy_rel_max": 3.3e-08,
+        "energy_component_rel_max": [3.3e-08, 1.8e-08]},
+    "ocean_latlon": {
+        "energy0": [-8.213700614011655e+23, 1.761059515822075e+19,
+                    9.670333113640403e+19],
+        "energy_rel_max": 2.5e-08,
+        "energy_component_rel_max": [2.5e-08, 1e-13, 1e-13]},
+    "ocean_mpas": {
+        "energy0": [-8.155311789052033e+23, 1.748540459076583e+19,
+                    9.601588886277964e+19],
+        "energy_rel_max": 2.6e-08,
+        "energy_component_rel_max": [2.6e-08, 1e-13, 1e-13]},
+    "ocean_spectral": {
+        "energy0": [-3.528507727114913e+23, 1.3005286944750633e+19,
+                    7.141464778830568e+19],
+        "energy_rel_max": 5.7e-08,
+        "energy_component_rel_max": [5.7e-08, 5.5e-13, 5.5e-13]},
+    "ocean_cubed_sphere": {
+        "energy0": [-8.24994380130212e+23, 1.7688303867525155e+19,
+                    9.71300420273129e+19],
+        "energy_rel_max": 3.2e-08,
+        "energy_component_rel_max": [2.7e-08, 3.2e-08, 3.2e-08]},
+}
+
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
     # #2754 ICON-NH grid (2026-12-14): the five icon cases' first budgets,
     # from the full --grid icon shim run (5/5 PASS): mass round-off (measured
@@ -415,3 +462,25 @@ def test_planted_fv3_te_freeze_failures():
     h = json.loads(json.dumps(base))
     h["grids"][g]["cases"]["new"] = {"fv3_te": {"max": 1.0, "x0": 1.0}}
     assert any("unreviewed" in e for e in fv3_te_freeze_failures(h, fz))
+
+
+def test_energy_upgrades_match_the_budgets_and_the_freeze():
+    """Each reviewed energy-diagnostic upgrade is what budgets.json carries
+    (exact diagnostic, the reviewed energy0, limits at or under the reviewed
+    ones) and what FROZEN_LEGACY froze (same energy and component limits)."""
+    import math
+    probes = json.loads(
+        Path(__file__).with_name("budgets.json").read_text())["probes"]
+    for name, rev in FROZEN_ENERGY_UPGRADES.items():
+        b = probes[name]
+        assert b["energy_diagnostic"] == "exact", name
+        e0 = b["deck"]["energy0"]
+        assert len(e0) == len(rev["energy0"]) and all(
+            math.isclose(x, y, rel_tol=1e-9)
+            for x, y in zip(e0, rev["energy0"])), name
+        assert b["energy_rel_max"] <= rev["energy_rel_max"], name
+        assert all(x <= y for x, y in zip(b["energy_component_rel_max"],
+                                          rev["energy_component_rel_max"]))
+        frz = FROZEN_LEGACY[name]
+        assert frz[1] == rev["energy_rel_max"], name
+        assert list(frz[4]) == rev["energy_component_rel_max"], name
