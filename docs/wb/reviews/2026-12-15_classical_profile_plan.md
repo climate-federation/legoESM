@@ -108,6 +108,18 @@ stop; never fill missing measurement cells with estimates or legacy numbers.
 
 ## CPU development corrections (before any GPU submission)
 
+Dry benchmark correction: the first CPU run 29754688 constructed the library
+`SpectralPEConfig` directly. Its full-band default is 1.0, whereas the WB
+resolver pins 0.667. The raw first result is retained as a **full-band library
+case**, not a current-WB dycore measurement. The revised probe obtains its
+configuration from the unchanged production `_spectral_pe_config(v9)` helper
+and records the deck hash. A separate CPU rerun will write
+`cpu_dycore_wb_config.json`; no overwrite of the first measurement. The same
+ratio >1 / <=1 discriminator applies. Both have nominal T63 grids and the
+same 32 levels; different effective spectral cuts must be disclosed. This
+corrects instrument scope, not production dynamics. Codex pick: actual WB
+resolver and separate retained full-band case; VOTE-PENDING Claude / GLM.
+
 The initial profile draft forced `PrecisionPolicy.fp64()`. That does **not**
 match the launcher: it only sets `JAX_ENABLE_X64=1`, and the trainer does not
 set the precision policy. CPU shape job 29754385 failed before tracing the

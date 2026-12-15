@@ -20,15 +20,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.bench.profile_wb_classical import measure
 
 
-def build_case(n_max, nlev, dt):
+def build_case(n_max, nlev, dt, deck="config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml"):
     import jax.numpy as jnp
     from legoesm import constants
     from legoesm.core.precision import PrecisionPolicy, set_policy
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
-    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
-        SpectralPEConfig, SpectralPrimitiveEquationModel)
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPrimitiveEquationModel
+    from legoesm.training import scale_build as sb
+    import yaml
 
     set_policy(PrecisionPolicy.fp64())
     grid = create_gaussian_grid(n_max)
@@ -36,10 +37,9 @@ def build_case(n_max, nlev, dt):
     speedy_cfg = sp.SpeedyDycoreConfig(
         rgas=constants.R_d, akap=constants.kappa, grav=constants.g)
     speedy = sp.SpeedyPrimitiveEquationModel(grid, sigma, speedy_cfg)
-    spectral_cfg = SpectralPEConfig(
-        semi_implicit=True, si_substeps=3, time_integrator="ssp_rk3",
-        hyperdiff_coeff=2.5e15, hyperdiff_order=2,
-        spectral_filter_order=8, spectral_filter_strength=0.01)
+    # Use the actual training resolver, including its pinned 0.667 cut;
+    # constructing the library config directly silently selects full band.
+    spectral_cfg = sb._spectral_pe_config(yaml.safe_load(Path(deck).read_text()))
     spectral = SpectralPrimitiveEquationModel(grid, sigma, spectral_cfg,
                                              allow_unsupported_backend=True)
     # These are precisely step()'s four eager precomputations; avoid tracing
@@ -85,6 +85,7 @@ def main(argv=None):
     p.add_argument("--nlev", type=int, default=32)
     p.add_argument("--dt", type=float, default=1800.0)
     p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--deck", default="config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml")
     p.add_argument("--model-sha", required=True)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
@@ -96,9 +97,10 @@ def main(argv=None):
         p.error("repeats must be positive")
     t0 = time.perf_counter()
     (grid, sigma, state, carry, spectral_step, speedy_step, startup, loss,
-     spectral_cfg, speedy_cfg) = build_case(a.n_max, a.nlev, a.dt)
+     spectral_cfg, speedy_cfg) = build_case(a.n_max, a.nlev, a.dt, a.deck)
     result = dict(model_sha=a.model_sha,
                   probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  deck_sha256=hashlib.sha256(Path(a.deck).read_bytes()).hexdigest(),
                   model_source=__import__("legoesm.atmosphere.dynamics.gcm.speedy_pe",
                       fromlist=["__file__"]).__file__,
                   setup_s=time.perf_counter() - t0, backend=jax.default_backend(),

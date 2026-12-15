@@ -53,6 +53,7 @@ def test_dycore_case_has_common_levels_constants_and_nonrest_input():
     assert speedy_cfg.akap == constants.kappa
     assert not state.tracers
     assert spectral_cfg.si_substeps == 3
+    assert spectral_cfg.dealiasing_fraction == 0.667
 
 
 def test_thin_deck_only_changes_sampling_epoch_budget_and_validation_enable():
