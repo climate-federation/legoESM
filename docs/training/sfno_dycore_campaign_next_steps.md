@@ -156,6 +156,15 @@ transforms, validation, IO, and memory do not all scale that way. Source of
 This is not approval for 42 medium epochs. Optimizer settings, epoch budget,
 checkpoint rule, training precision and batch size need review/owner approval.
 
+**Launch blocker:** the crude 34 h/epoch estimate exceeds the current GPU
+launcher's 12 h limit. The trainer saves only at epoch boundaries and resumes
+at the next epoch (`train_sfno_dycore_emulator.py:307–344`); partial epochs
+cannot currently be resumed. Measure an actual medium pilot before choosing
+an allocation. If an epoch does not fit, independently review mid-epoch
+checkpointing (optimizer state, shuffle position and deterministic reload
+parity), or seek an approved allocation/runtime change, before full training.
+Do not assume repeated `--resume` jobs recover partial progress.
+
 At five continuously available GPUs, generation's ideal lower bound is about
 117 h elapsed; actual shared-queue time is longer. Recheck the user's running
 and pending GPU jobs before every submission; five is a shared cap, not five
