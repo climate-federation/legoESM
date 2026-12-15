@@ -1,0 +1,36 @@
+#!/bin/bash
+#PBS -A P08010000
+#PBS -N fv3_usecond_oracle
+#PBS -q main
+#PBS -l job_priority=regular
+#PBS -l select=1:ncpus=128:mpiprocs=6:mem=200GB
+#PBS -l walltime=03:00:00
+#PBS -j oe
+#PBS -k eod
+# NCAR Derecho wrapper of run_use_cond_oracle.sh (the -DUSE_COND FV3 oracle:
+# build + 2x3 decks + parity score; runbook docs/atmosphere/fv3_duo_use_cond.md
+# "Cluster oracle run").  CPU only, 6 MPI ranks, ~1-2 h (build dominates).
+#
+# Submit from the legoESM checkout at the PR head:
+#   qsub -v ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env \
+#        scripts/cluster/fv3_native/use_cond_oracle.derecho.pbs
+# ORACLE_SITE_ENV must export FV3_SRC FV3_DRV FMS_LIB FMS_INC FMS_SRC_INC
+# FV3_ORACLE_ROOT PY OUT_DIR (see run_use_cond_oracle.sh; NETCDF_* and the
+# compiler/launcher are set below from the loaded modules).
+set -uo pipefail
+cd "${PBS_O_WORKDIR}" || exit 2
+REPO=$(git rev-parse --show-toplevel) || exit 2
+ENVF=${ORACLE_SITE_ENV:-$HOME/fv3_usecond_oracle.env}
+[ -f "$ENVF" ] || { echo "site env $ENVF missing"; exit 2; }
+# PrgEnv-gnu: the build flags are gfortran's (-fdec, -fcray-pointer).
+# VERIFY the module names with `module avail` if this fails to load.
+module --force purge || exit 2
+module load ncarenv gcc cray-mpich netcdf || { echo "module load failed"; exit 2; }
+source "$ENVF" || { echo "site env $ENVF failed"; exit 2; }
+export REPO ORACLE_SITE=derecho
+export FC=${FC:-ftn}
+export MPIRUN=${MPIRUN:-mpiexec -n 6 -ppn 6}
+export NETCDF_C=${NETCDF_C:-$(nc-config --prefix)}
+export NETCDF_FORTRAN=${NETCDF_FORTRAN:-$(nf-config --prefix)}
+[ -d "$NETCDF_C/lib" ] && [ -d "$NETCDF_FORTRAN/include" ] || { echo "netCDF prefixes not found"; exit 2; }
+exec bash "$REPO/scripts/cluster/fv3_native/run_use_cond_oracle.sh"

@@ -746,3 +746,69 @@ def test_hydrostatic_close_out_divides_by_one_minus_q_con():
     assert qc.min() > 1e-4, qc.min()
     assert _rel(pt_on * (1.0 - qc), pt_off) <= RTOL
     assert _rel(pt_on, pt_off) > 1e-4          # non-vacuity: divisor bites
+
+
+def test_nh_moist_use_cond_production_segment(_grid):
+    """The NH moist (-DUSE_COND -DMOIST_CAPPA) lane through the PRODUCTION
+    entry point -- make_segment_fn's one-compile lax.scan, as run_amip
+    segments step -- over several steps with live vapour AND condensate:
+
+    * the segment is the repeated per-step call (rounding-level);
+    * finite, |w| bounded, pt stays temperature (> 150 K);
+    * global air mass and water mass (q_v + q_c + q_r) conserved to
+      round-off on the scheme (no fixer on this lane);
+    * moisture enters buoyancy: the same IC on the DRY NH deck gives a
+      different w, and so does the same moist deck without condensate
+      (the loading is not passive)."""
+    n_steps, dt = 4, 900.0
+    m = _model(_grid, moist=True, use_cond=True, hydrostatic=False)
+    st = m.dcmip16_initial_state(do_pert=True)
+    q0 = st["q"][0]
+    wet = {**st, "q": [q0, 1.0e-3 * (q0 > 1e-4), 2.0e-4 * (q0 > 1e-3)]}
+    seg = m.make_segment_fn(n_steps, dt)
+    out = seg(wet)
+    ref = wet
+    for _ in range(n_steps):
+        ref = m.step(ref, dt)
+
+    def peak_close(x, y, rel=1e-11):
+        x, y = np.asarray(x), np.asarray(y)
+        return np.abs(x - y).max() <= rel * max(np.abs(x).max(), 1e-300)
+
+    for nm in ("u", "v", "pt", "delp", "w", "delz"):
+        assert peak_close(out["state"][nm], ref["state"][nm]), nm
+    for i in range(3):
+        assert peak_close(out["q"][i], ref["q"][i]), i
+
+    ng, n = _grid.ng, _grid.n
+    cs = slice(ng, ng + n)
+    for nm in ("u", "v", "pt", "delp", "w", "delz"):
+        assert np.isfinite(np.asarray(out["state"][nm])).all(), nm
+    assert float(np.abs(np.asarray(out["state"]["w"])[:, cs, cs]).max()) < 10.0
+    assert float(np.asarray(out["state"]["pt"])[:, cs, cs].min()) > 150.0
+    area = np.stack([np.asarray(_grid.ctx_np["gs6"][t]["area"])[cs, cs]
+                     for t in range(6)])
+
+    def mass(f):
+        return float(np.sum(np.asarray(f)[:, cs, cs, :] * area[..., None]))
+    m0, m1 = mass(wet["state"]["delp"]), mass(out["state"]["delp"])
+    assert abs(m1 - m0) / m0 <= 1e-12, (m1 - m0) / m0
+    w0 = mass(wet["state"]["delp"] * (wet["q"][0] + wet["q"][1] + wet["q"][2]))
+    w1 = mass(out["state"]["delp"] * (out["q"][0] + out["q"][1] + out["q"][2]))
+    assert abs(w1 - w0) / w0 <= 1e-12, (w1 - w0) / w0
+
+    # buoyancy: vapour (dry deck, same IC) and condensate loading both
+    # move the NH vertical velocity after the first step
+    w_wet = np.asarray(m.step(wet, dt)["state"]["w"])[:, cs, cs]
+    no_cond = {**wet, "q": [q0, jnp.zeros_like(q0), jnp.zeros_like(q0)]}
+    w_vap = np.asarray(m.step(no_cond, dt)["state"]["w"])[:, cs, cs]
+    # same temperature, no water at all: only the vapour's virtual
+    # temperature / moist kappa separate this from w_vap
+    no_water = {**wet, "q": [jnp.zeros_like(q0)] * 3}
+    w_dry = np.asarray(m.step(no_water, dt)["state"]["w"])[:, cs, cs]
+    scale = float(np.abs(w_wet).max())
+    assert scale > 0.0
+    # measured (C12 L10, 900 s): |w| peak 2.6e-3 m/s, condensate
+    # response 3.2e-4 (13 %), vapour response 1.2e-4 (5 %)
+    assert np.abs(w_wet - w_vap).max() > 1e-3 * scale, "condensate passive"
+    assert np.abs(w_vap - w_dry).max() > 1e-3 * scale, "vapour passive"

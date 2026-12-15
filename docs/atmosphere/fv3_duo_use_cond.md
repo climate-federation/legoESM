@@ -2,6 +2,10 @@
 
 Opt-in port of FV3's condensate loading into the JAX duo dycore.
 `FV3DuoConfig(moist=True, use_cond=True, cond_nwat=3|5|6)`; default OFF.
+Driver switch: `dycore.fv3_duo_use_cond` / `run_amip --fv3-duo-use-cond`
+(default False; needs `--microphysics kessler` on the hydrostatic closed
+lane).  It STAYS OFF in every deck until the cluster oracle run below
+certifies the lane.
 
 ## Status
 
@@ -14,7 +18,9 @@ Opt-in port of FV3's condensate loading into the JAX duo dycore.
 * Until then every arm is gated against literal NumPy transcriptions of the
   Fortran loops (`tests/grids/test_fv3_use_cond.py`).
 * Default program: bitwise unchanged (76 output leaves, hydro/NH x dry/moist,
-  2 steps, C12 L10, vs upstream/main eaa8084f9a).
+  2 steps, C12 L10, vs upstream/main eaa8084f9a).  Re-proved after the
+  debt close-out merge (vs upstream/main 9f3c135222): see "Debt close-out
+  2026-12-14" below.
 
 ## Pairing: USE_COND needs MOIST_CAPPA on the NH arm
 
@@ -40,9 +46,132 @@ USE_COND + MOIST_CAPPA; MOIST_CAPPA touches no hydrostatic site.
 | remap NH pre/post cappa, q_con (fv_mapz.F90:221-227, :463-470) | `fv3_mapz.lagrangian_to_eulerian(use_cond=True)` |
 | remap last_step NH (:978-982) | same |
 
+| physics-side hydrostatic thickness `fv_compute_p_z` peg/dlg (driver/coupled/atmosphere.F90:1203-1225) | `kessler_forcing.kessler_tendencies_sixface_jax(use_cond=)` via `fv3_native_physics_coupling.fv3_condensate_free_dlnp` |
+| driver switch + checkpoint contract | `dycore.fv3_duo_use_cond`; `_use_cond`/`_cond_nwat`/`_moist_cappa` stamps |
+
 Not USE_COND (GAS_HYDRO_P, dead code that references an undefined `du`):
 the `(1-q_con)` factors in nh_p_grad/split_p_grad (dyn_core.F90:2204-2330).
 Nested/regional BC sites, fast_sat_adj and inline MP are outside the duo lane.
+
+## Debt close-out 2026-12-14 (merge of upstream/main 9f3c135222)
+
+Audit items, each re-checked against the pinned Fortran tree:
+
+1. **Driver never sets use_cond** -- now a config switch,
+   `dycore.fv3_duo_use_cond` (CLI `--fv3-duo-use-cond`), default False.
+   `validate_strict` pins it to `discretization='fv3_duo'`, the closed lane
+   (`column_lane` refuses it by name: the column model reads `pt` as T
+   without the condensate close-out) and `microphysics='kessler'` (the
+   only moist deck; Kessler trio = FV3 nwat case 4 -> `cond_nwat=3`).
+   The factory passes `use_cond`/`cond_nwat` ONLY when on (the model
+   config is otherwise exactly the pre-switch one) and logs an
+   UNCERTIFIED warning.  Kessler stays hydrostatic-only in the driver, so
+   the NH (MOIST_CAPPA) arm is reachable from `FV3DuoConfig` only.
+2. **No restart flag** -- the checkpoint writer stamps `_use_cond`,
+   `_cond_nwat`, `_moist_cappa` (= use_cond and NH) ONLY when on, so a
+   default checkpoint keeps its exact pre-#2758 key set; the loader
+   treats absent as off and refuses a mismatch either way
+   ("condensate-loading mismatch").
+3. **"(1-q_con) missing" in Kessler T / nh_p_grad / fast_sat_adj** --
+   verified per site:
+   * Kessler temperature: NOT missing.  The bridge reads `pt` as T, and on
+     the use_cond lane the close-out divides by `(1+r_vir q_v)(1-q_con)`
+     (V1), so T is exact.  The real USE_COND site on the physics side is
+     the LAYER THICKNESS: `fv_compute_p_z` integrates the hydrostatic
+     height over the condensate-free `peg` (atmosphere.F90:1203-1225),
+     `dz = rrg*T*(1+zvir q_v)*log(peg(k+1)/peg(k))`.  Ported (opt-in),
+     with FV3's column-mass density `den = delp/(grav*dz)`
+     (fast_sat_adj.F90:167-169; :163-165 is the same column mass on the
+     hydrostatic arm) so `rho*dz == delp/grav` stays exact
+     and the sedimented rain is exactly the mass `fv_update_phys` removes
+     (no fixer; test asserts it).  `q_con` = `fv3_q_con` of the post-step
+     tracers, the same condensate the close-out divided by (Fortran reads
+     the `Atm%q_con` carry; identical up to the d_sw transport of q_con
+     vs the tracers -- an oracle item).
+   * nh_p_grad / split_p_grad: NOT a USE_COND site.  The only `(1-q_con)`
+     there is under `#ifdef GAS_HYDRO_P` (dyn_core.F90:2204-2206,
+     2219-2221, 2311-2313, 2329-2331) and assigns `dul`/`dvl` from an
+     undefined `du`/`dv` that nothing reads -- dead in every build.  The
+     faithful port carries no factor.
+   * fast_sat_adj: its MOIST_CAPPA `(1-qpz)` / `(1-q_con)` sites
+     (fast_sat_adj.F90:149-153, 637-641) belong to a scheme the duo lane
+     does not run: `lagrangian_to_eulerian` refuses `do_sat_adj`
+     (fv3_mapz.py:1429-1433, "the fast saturation-adjustment and inline-MP
+     blocks ... are NOT ported").  No
+     factor can be missing from an unported routine; porting fast_sat_adj
+     is a separate scheme port.
+4. **No NH moist production-lane test** -- added
+   `test_nh_moist_use_cond_production_segment`: `make_segment_fn` (the
+   one-compile scan the driver segments run) over 4 x 900 s, C12 L10,
+   live q_v + q_c + q_r: segment == repeated step (1e-11 of peak),
+   finite, global air and water mass to 1e-12, and moisture in buoyancy
+   (condensate response 13 % and vapour response 5 % of the |w| peak).
+
+Byte identity, MEASURED 2026-12-14 (probe of `dtype/shape/sha256` of
+every leaf, run once on a checkout of upstream/main 9f3c135222 -- which
+has no use_cond code at all -- and once on this branch): 131/131 leaves
+identical, 0 differing.  Covered: hydro/NH x dry/moist
+`FV3DuoDynamicsModel` 2 x 900 s at C12 L10 (moist with live q_c/q_r),
+the default Kessler bridge on the hydro-moist output, and a 1-day
+`ModelDriver` run (dry and Kessler, C12 L5) incl. the checkpoint key set
+and every checkpoint array except `_git_sha`.  The one intended
+non-numeric output change: config dumps (`experiment_config_to_dict`,
+run manifests) gain `dycore.fv3_duo_use_cond: false` (field appended at
+the DycoreConfig tuple end).  The yaml_to_experiment goldens are NOT
+regenerated here: they already fail on main 9f3c135222 (2/15, stale on
+fields this branch does not touch), so folding them in would hide that.
+
+## Cluster oracle run (certification; user-submitted)
+
+One job builds the `-DUSE_COND -DMOIST_CAPPA` fv3_solo, runs the six
+decks (hydro/NH x zero-step IC / 1-step / liq_wat-free twin) and scores
+the JAX lane with `full_step_oracle_parity.py --use-cond` (both arms):
+
+* core: `scripts/cluster/fv3_native/run_use_cond_oracle.sh` (site-agnostic;
+  every path from the environment, fails closed on a missing one, refuses
+  a non-GFS-constants or non-nwat=4 run, never overwrites a published deck
+  without `FORCE=1`);
+* Derecho: `qsub -v ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env
+  scripts/cluster/fv3_native/use_cond_oracle.derecho.pbs`;
+* Levante: `sbatch --export=ALL,ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env
+  scripts/cluster/fv3_native/use_cond_oracle.levante.sbatch`;
+* Ginsburg: the original `build_use_cond_oracle.sbatch` (decks only).
+
+Before submitting on a new cluster:
+
+1. `rsync` from the Ginsburg pinned archive
+   (`/burg-archive/glab/users/pg2328/fv3_oracle_pinned`) to
+   `$FV3_ORACLE_ROOT`: the source tree `atmos_cubed_sphere-symmetryclean`
+   and the base decks `run_hydro_1step_gfs`, `run_nh_1step_gfs`,
+   `run_hydro_zerostep_consv_gfs`, `run_nh_zerostep_moist_gfs` (with their
+   `INPUT/`, `RESTART/`, `PROVENANCE`), plus `atmos_drivers` (solo
+   `atmos_model.F90`).
+2. Build FMS (the release of the Ginsburg `fms-src`) with GFS constants
+   and r8: `cmake -DCONSTANTS=GFS -D64BIT=ON -DOPENMP=OFF`, same gfortran +
+   MPI + netCDF modules the wrapper loads.
+3. Write `$HOME/fv3_usecond_oracle.env` exporting `FV3_SRC FV3_DRV FMS_LIB
+   FMS_INC FMS_SRC_INC FV3_ORACLE_ROOT PY OUT_DIR` (`PY` = a python with
+   the legoESM deps + netCDF4); check the wrapper's `module load` line
+   against `module avail` and its account line.
+4. Submit from the legoESM checkout at the PR head.
+
+Pass = `USE_COND_ORACLE_CERTIFIED_DYNAMICS`: both arms within the FIXED
+ceilings (hydro 2e-9 = the vapour moist arm's, NH 3e-6 = the NH arm's;
+`MAX_REL_HYDRO`/`MAX_REL_NH` may only tighten them -- a looser value is
+report-only and exits 13), and all six scored decks' PROVENANCE name this
+job's executable sha256 and the USE_COND defines (exit 12 otherwise; a
+failed publication exits 9 instead of leaving a stale deck to be scored).
+
+SCOPE of the certificate: the DYCORE lane (`FV3DuoConfig(use_cond=True)`,
+hydro + NH, dynamics only -- the decks run no physics).  It does NOT
+exercise the Kessler-side thickness/density (fv_compute_p_z port): there
+is no Fortran FV3+Kessler oracle; that site is gated by the literal
+transcription test (`test_use_cond_thickness_is_fv_compute_p_z_literal`)
+and the column water-mass closure test only.  So after a pass: record the
+residuals + JSON here; flipping `dycore.fv3_duo_use_cond` on in a Kessler
+deck is a SEPARATE reviewed decision that must state this physics-side
+gap (and the doc's open condensate gate probes, MOIST_PENDING).  A fail
+is a port bug until shown otherwise (localise with `--save-fields`).
 
 ## Departure one: hydrostatic last-step close-out
 

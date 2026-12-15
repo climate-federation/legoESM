@@ -549,6 +549,15 @@ class DycoreConfig(NamedTuple):
     # carries its own SpectralPEConfig.frictional_heating, default on).
     # Appended at the tuple END (positional ABI).
     latlon_frictional_heating: bool = True
+    # fv3_duo -DUSE_COND condensate loading (FV3DuoConfig.use_cond, PR
+    # #2758): the moist (Kessler) closed lane carries q_con = q_c + q_r in
+    # the density temperature, geopk/pkg and the close-out, and Kessler
+    # sees FV3's condensate-free layer thickness.  Default False until the
+    # Fortran -DUSE_COND oracle (scripts/cluster/fv3_native/
+    # run_use_cond_oracle.sh) certifies it; True is UNCERTIFIED and
+    # needs microphysics='kessler' on the hydrostatic closed lane.
+    # Appended at the tuple END (positional ABI).
+    fv3_duo_use_cond: bool = False
 
 
 class EvaluationConfig(NamedTuple):
@@ -3044,6 +3053,21 @@ class ExperimentConfig(NamedTuple):
         _sponge_default = (DycoreConfig().fv3_duo_sponge_layers,
                            DycoreConfig().fv3_duo_sponge_factor,
                            DycoreConfig().fv3_duo_sponge_d2_top)
+        if d.fv3_duo_use_cond is not False:
+            if d.fv3_duo_use_cond is not True:
+                errors.append("dycore.fv3_duo_use_cond must be a bool, got "
+                              f"{d.fv3_duo_use_cond!r}")
+            elif d.discretization != "fv3_duo" or d.column_lane:
+                errors.append(
+                    "dycore.fv3_duo_use_cond is the closed fv3_duo lane's "
+                    "-DUSE_COND condensate loading; got dycore."
+                    f"discretization={d.discretization!r}, column_lane="
+                    f"{d.column_lane!r}")
+            elif self.microphysics != "kessler":
+                errors.append(
+                    "dycore.fv3_duo_use_cond loads the Kessler condensate "
+                    "(q_c, q_r) of the moist duo deck; it needs "
+                    f"microphysics='kessler', got {self.microphysics!r}")
         if _sponge != _sponge_default and d.discretization != "fv3_duo":
             errors.append(
                 "dycore.fv3_duo_sponge_* is the fv3_duo top del-2 sponge; got "

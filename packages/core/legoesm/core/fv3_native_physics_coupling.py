@@ -416,6 +416,37 @@ def moist_cv_fv3(q_water, *, cv_air, cv_vap, c_liq, c_ice):
     return cvm, qd
 
 
+def fv3_condensate_free_dlnp(pe_top, delp, q_con):
+    """The ``-DUSE_COND`` hydrostatic layer log-thickness that FV3 hands
+    physics (``fv_compute_p_z``, driver/coupled/atmosphere.F90:1203-1225):
+
+        peg(1) = pe(1)                                        (:1206)
+        peg(k) = peg(k-1) + delp(k-1)*(1.-q_con(k-1))         (:1212)
+        dlg(k) = log(peg(k+1)/peg(k))                         (:1223)
+
+    and ``z_half(k) = z_half(k+1) + rrg*T*(1+zvir*q_v)*dlg`` (:1225) --
+    i.e. the layer's height is integrated over the condensate-free
+    pressure, the same accumulator as geopk's ``peg`` (dyn_core.F90:
+    2747-2749).  ``pe_top`` ``(...)``, ``delp``/``q_con`` ``(..., km)``
+    top-down; returns ``dlg`` ``(..., km)``.  ``peg`` is a RUNNING sum
+    (Fortran's sequential k loop), so ``lax.scan``, not ``cumsum``."""
+    import jax.numpy as jnp
+    from jax import lax
+    delp = jnp.asarray(delp)
+    q_con = jnp.asarray(q_con)
+
+    def _down(peg, x):
+        dp_k, qc_k = x
+        nxt = peg + dp_k * (1.0 - qc_k)
+        return nxt, jnp.log(nxt / peg)
+
+    _, dlg_k = lax.scan(
+        _down, jnp.broadcast_to(jnp.asarray(pe_top, delp.dtype),
+                                delp.shape[:-1]),
+        (jnp.moveaxis(delp, -1, 0), jnp.moveaxis(q_con, -1, 0)))
+    return jnp.moveaxis(dlg_k, 0, -1)
+
+
 def moist_cp_warm_rain(q_v, q_c, q_r, *, cp_air, cp_vapor, c_liq):
     """``moist_cp`` for the warm-rain trio: :func:`moist_cp_fv3` at
     ``nwat = 3``."""

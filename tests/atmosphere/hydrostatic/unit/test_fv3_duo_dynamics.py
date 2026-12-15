@@ -1418,7 +1418,14 @@ def test_wall_default_surface_is_frozen():
 # and is in _FV3_DUO_AUTO_RESOLVED, so it passes only at that value and
 # True is refused (test_auto_fields_pass_at_their_resolved_value_only).
 # Nothing MOVED; the allow-list is unchanged.
-_WALL_SURFACE_SHA256 = "1a2e7c317d6785f2d329d165791faf033fd9f70fd5885917530d5ac00c6796dc"
+#
+# 2026-12-14 (USE_COND debt close-out on #2758): the literal was stale on
+# main again (upstream/main 9f3c135222 hashes 0480a4b6...); this branch's
+# surface, dumped on both trees and differenced, is main's plus exactly 1
+# ADDED: dycore.fv3_duo_use_cond (False).  It is allow-listed AND consumed
+# (FV3DuoConfig.use_cond on the Kessler deck, validate_strict-pinned to
+# microphysics='kessler' on the closed lane).  Nothing MOVED.
+_WALL_SURFACE_SHA256 = "23476afe3be65b6fb8a2a7ad6af0b0029be33c1cdda6883e0d33df45bb122cf2"
 
 
 def test_wall_leaf_types_are_scalar():
@@ -1622,3 +1629,156 @@ def test_hydrostatic_logp_option_reaches_the_step(bundle):
         km=KM, n_split=2, hydrostatic=False, hydrostatic_logp=True))
     with pytest.raises(ValueError, match="hydrostatic_logp"):
         m_nh.step(m_nh.dcmip16_initial_state(), BDT)
+
+
+# ---------------------------------------------------------------------
+# 7. -DUSE_COND driver switch (PR #2758): dycore.fv3_duo_use_cond, OFF
+#    until the Fortran oracle certifies it
+# ---------------------------------------------------------------------
+
+def _use_cond_config(**over):
+    cfg = _fv3_duo_config(microphysics=over.pop("microphysics", "kessler"),
+                          **over)
+    return cfg._replace(dycore=cfg.dycore._replace(fv3_duo_use_cond=True))
+
+
+class TestFV3DuoUseCondSwitch:
+
+    def test_default_off_and_validated(self):
+        from legoesm.driver.config import DycoreConfig
+        assert DycoreConfig().fv3_duo_use_cond is False
+        _use_cond_config().validate_strict()
+        with pytest.raises(ValueError, match="microphysics='kessler'"):
+            _use_cond_config(microphysics="none").validate_strict()
+        bad = _use_cond_config()
+        with pytest.raises(ValueError, match="closed fv3_duo lane"):
+            bad._replace(dycore=bad.dycore._replace(
+                discretization="cdgrid")).validate_strict()
+        with pytest.raises(ValueError, match="must be a bool"):
+            bad._replace(dycore=bad.dycore._replace(
+                fv3_duo_use_cond=1)).validate_strict()
+
+    def test_factory_routes_the_switch(self):
+        """On: FV3DuoConfig(use_cond=True, cond_nwat=3) on the moist
+        Kessler deck.  Off: the model config is exactly the pre-switch
+        one (no use_cond key reaches it)."""
+        from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+            FV3DuoConfig)
+        from legoesm.driver.component_factory import create_atmosphere_dycore
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        from legoesm.grids.vertical import create_sigma_coordinate
+        on = create_atmosphere_dycore(_use_cond_config(),
+                                      create_cubed_sphere(N),
+                                      create_sigma_coordinate(KM))
+        assert on.config.use_cond is True and on.config.cond_nwat == 3
+        assert on.config.moist is True
+        off = create_atmosphere_dycore(_fv3_duo_config(microphysics="kessler"),
+                                       create_cubed_sphere(N),
+                                       create_sigma_coordinate(KM))
+        assert off.config.use_cond is False
+        assert off.config.cond_nwat == FV3DuoConfig().cond_nwat
+        # the switch changes use_cond and nothing else in the model deck
+        assert on.config._replace(use_cond=False) == off.config
+
+    def test_column_lane_refuses_the_switch(self):
+        from legoesm.driver.component_factory import (
+            _create_fv3_duo_column_model)
+        cfg = _use_cond_config()
+        cfg = cfg._replace(dycore=cfg.dycore._replace(column_lane=True))
+        from legoesm.grids.factory import create_fv3_duo_grid
+        with pytest.raises(ValueError, match="fv3_duo_use_cond"):
+            _create_fv3_duo_column_model(cfg, cfg.grid, "hydrostatic",
+                                         bundle=create_fv3_duo_grid(N))
+
+    def test_cli_flag_round_trips(self):
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[4]
+                               / "scripts" / "run"))
+        from run_amip import (_postprocess_args, build_arg_parser,
+                              build_config_from_args)
+        argv = ["--dataset", "analytical", "--grid-type", "cubed_sphere",
+                "--discretization", "fv3_duo", "--resolution", "12",
+                "--nlev", "5", "--precision", "fp64",
+                "--radiation", "none", "--convection", "none",
+                "--microphysics", "kessler", "--turbulence", "none",
+                "--gravity-wave-drag", "none", "--allow-disabled-physics"]
+        p = build_arg_parser()
+        cfg = build_config_from_args(_postprocess_args(p.parse_args(argv), p))
+        assert cfg.dycore.fv3_duo_use_cond is False
+        cfg = build_config_from_args(_postprocess_args(
+            p.parse_args(argv + ["--fv3-duo-use-cond"]), p))
+        assert cfg.dycore.fv3_duo_use_cond is True
+        cfg.validate_strict()
+
+    def test_kessler_bridge_and_checkpoint_contract(self, tmp_path):
+        """The driver's Kessler hook runs the USE_COND thickness when the
+        switch is on; the checkpoint stamps record it (and ONLY when on:
+        a default checkpoint keeps its pre-#2758 key set), and a
+        mismatched resume is refused both ways."""
+        from legoesm.atmosphere.forcing.idealized.kessler_forcing import (
+            apply_kessler_step_sixface_jax)
+        from legoesm.driver.model_driver import ModelDriver
+        from legoesm.grids.fv3_native_gridstruct import FV3_KAPPA
+        from tests.grids.test_fv3_duo_window_spmd import _saturate_and_seed_rain
+        d_on, d_off = tmp_path / "on", tmp_path / "off"
+        d_on.mkdir(); d_off.mkdir()
+        on = ModelDriver(_use_cond_config(output_dir=str(d_on)),
+                         output_dir=d_on)
+        on.setup()
+        off = ModelDriver(_fv3_duo_config(output_dir=str(d_off),
+                                          microphysics="kessler"),
+                          output_dir=d_off)
+        off.setup()
+        assert on.model.config.use_cond and not off.model.config.use_cond
+        b = _saturate_and_seed_rain(on._fv3_duo_fresh_ic(), on.model.grid)
+        dt = float(on.config.dycore.dt)
+        got = on._fv3_duo_apply_kessler(b, dt)
+        g = on.model.grid
+        from legoesm.driver.model_driver import _spectral_micro_config
+        kw = dict(dt=dt, n=g.n, ng=g.ng, km=on.model.config.km,
+                  ptop=on.model._ptop, akap=FV3_KAPPA,
+                  config=_spectral_micro_config(
+                      on.config, lane="FV3-duo Kessler").kessler)
+        want_uc = apply_kessler_step_sixface_jax(
+            b["state"], b["press"], b["q"], use_cond=True, **kw)
+        want_def = apply_kessler_step_sixface_jax(
+            b["state"], b["press"], b["q"], **kw)
+        x = np.asarray(got["state"]["pt"])
+        scale = np.abs(x).max()
+        assert np.abs(x - np.asarray(want_uc[0]["pt"])).max() <= 1e-13 * scale
+        # the switch is live: the default thickness gives another answer
+        d_def = np.abs(np.asarray(got["q"][2]) - np.asarray(want_def[2][2])).max()
+        assert d_def > 0.0
+
+        st_on = on._fv3_duo_checkpoint_stamps(on.model.config, 1, 0.1, 3)
+        st_off = off._fv3_duo_checkpoint_stamps(off.model.config, 1, 0.1, 3)
+        assert bool(st_on["_use_cond"]) and int(st_on["_cond_nwat"]) == 3
+        assert bool(st_on["_moist_cappa"]) is False      # hydrostatic arm
+        assert not {"_use_cond", "_cond_nwat", "_moist_cappa"} & set(st_off)
+        on._fv3_duo_save_checkpoint(on._fv3_duo_fresh_ic(), 1, 0.1)
+        off._fv3_duo_save_checkpoint(off._fv3_duo_fresh_ic(), 1, 0.1)
+        ck_on = sorted(d_on.glob("fv3duo_ckpt_step_*.npz"))[-1]
+        ck_off = sorted(d_off.glob("fv3duo_ckpt_step_*.npz"))[-1]
+        # an enabled checkpoint carries its own schema (a pre-switch
+        # loader, which accepts exactly v1, refuses it); default keeps v1
+        with np.load(ck_on) as z:
+            assert str(z["_schema"]) == "fv3duo_ckpt_v1_usecond"
+        with np.load(ck_off) as z:
+            assert str(z["_schema"]) == "fv3duo_ckpt_v1"
+        on.load_checkpoint(ck_on)
+        off.load_checkpoint(ck_off)
+        with pytest.raises(ValueError, match="condensate-loading mismatch"):
+            off.load_checkpoint(ck_on)
+        with pytest.raises(ValueError, match="condensate-loading mismatch"):
+            on.load_checkpoint(ck_off)
+        # schema and stamps disagreeing (stamps stripped from a usecond
+        # file) is refused as corrupt, not resumed as v1
+        with np.load(ck_on) as z:
+            stripped = {k: z[k] for k in z.files
+                        if k not in ("_use_cond", "_cond_nwat", "_moist_cappa")}
+        bad = d_off / "stripped.npz"
+        with open(bad, "wb") as fh:
+            np.savez(fh, **stripped)
+        with pytest.raises(ValueError, match="disagrees with its use_cond"):
+            off.load_checkpoint(bad)

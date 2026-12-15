@@ -9,6 +9,8 @@
 #SBATCH --exclude=g055,g083,g210,g161,g203,g013,g132,g086
 #SBATCH --output=/burg-archive/glab/users/pg2328/fv3_duo_gaps/use_cond_oracle_%j.log
 # DRAFT -- NOT YET SUBMITTED (needs user approval; never run by the author).
+# Ginsburg, decks only.  The site-agnostic build + decks + SCORE job (Derecho,
+# Levante wrappers) is run_use_cond_oracle.sh.
 #
 # THE -DUSE_COND ORACLE for the duo port's condensate-loading lane
 # (docs/atmosphere/fv3_duo_use_cond.md).  Two pieces:
