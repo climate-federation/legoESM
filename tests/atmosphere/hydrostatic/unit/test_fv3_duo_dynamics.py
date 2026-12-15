@@ -1782,3 +1782,14 @@ class TestFV3DuoUseCondSwitch:
             np.savez(fh, **stripped)
         with pytest.raises(ValueError, match="disagrees with its use_cond"):
             off.load_checkpoint(bad)
+        # malformed stamps are refused, never coerced (2 -> True, 3.9 -> 3)
+        for k, v in (("_use_cond", np.int64(2)), ("_cond_nwat", np.float64(3.0)),
+                     ("_moist_cappa", np.array([False]))):
+            with np.load(ck_on) as z:
+                arr = {kk: z[kk] for kk in z.files}
+            arr[k] = v
+            mal = d_on / f"mal{k}.npz"
+            with open(mal, "wb") as fh:
+                np.savez(fh, **arr)
+            with pytest.raises(ValueError, match=f"stamp {k} must be"):
+                on.load_checkpoint(mal)

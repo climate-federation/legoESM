@@ -61,7 +61,17 @@ SRC=$FV3_SRC
 export FV3_ORACLE_ROOT
 export PYTHONPATH=$(ls -d "$REPO"/packages/*/ | tr '\n' ':')
 export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
-mkdir -p "$OUT_DIR"
+# Score from a CLEAN checkout only: the recorded repo sha must be the code
+# that scored (untracked files are ignored; tracked edits refuse).
+[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] \
+  || { echo "REPO $REPO has uncommitted tracked changes; check out the PR head clean"; exit 2; }
+REPO_SHA=$(git -C "$REPO" rev-parse HEAD) || exit 2
+# this invocation's own score directory (never pre-existing), so no report
+# from an earlier run can satisfy the gate
+RUN_ID=${PBS_JOBID:-${SLURM_JOB_ID:-manual}}_$(date +%Y%m%dT%H%M%S)_$$
+OUT_DIR=$OUT_DIR/use_cond_oracle_$RUN_ID
+mkdir -p "$(dirname "$OUT_DIR")" && mkdir "$OUT_DIR" || { echo "cannot create fresh $OUT_DIR"; exit 2; }
+echo "repo_sha $REPO_SHA" > "$OUT_DIR/SCORE_PROVENANCE"
 [ -f "$SRC/model/fv_dynamics.F90" ] || { echo "PINNED TREE MISSING ($SRC)"; exit 1; }
 [ -f "$FMS_LIB" ] || { echo "FMS_LIB not a file ($FMS_LIB)"; exit 1; }
 for d in run_hydro_1step_gfs run_nh_1step_gfs run_hydro_zerostep_consv_gfs \
@@ -83,14 +93,25 @@ EXE=$B/fv3_solo_usecond.exe
 DEFS="-DSPMD -Duse_libMPI -Duse_netCDF -DINTERNAL_FILE_NML -DUSE_COND -DMOIST_CAPPA"
 FF="-O2 -fdefault-real-8 -fdefault-double-8 -fcray-pointer -ffree-line-length-none -fno-range-check -fdec -cpp ${FFLAGS_SITE:-}"
 FILES=$(ls $SRC/tools/global_grid/*.F90 $SRC/tools/*.F90 $SRC/model/*.F90 \
-          $SRC/driver/solo/*.F90 $FV3_DRV/solo/atmos_model.F90)
+          $SRC/driver/solo/*.F90 $FV3_DRV/solo/atmos_model.F90) \
+  || { echo "source list incomplete"; exit 1; }
 # What the binary is built FROM: sources, FMS library, compiler, flags.
 # Written beside the executable at build time; SKIP_BUILD=1 reuses a cached
 # executable only if this fingerprint and the recorded exe hash both match.
-SRC_SHA=$(cat $FILES "$FMS_LIB" | sha256sum | cut -d' ' -f1)
+# every effective build input: the F90 sources, the FMS library + its
+# module/include trees, and the netCDF include + library files linked
+INPUTS=$( { echo $FILES | tr ' ' '\n'; echo "$FMS_LIB"
+            find "$FMS_INC" "$FMS_SRC_INC" "$NETCDF_FORTRAN/include" -type f
+            find "$NETCDF_FORTRAN/lib" "$NETCDF_C/lib" -maxdepth 1 \
+                 \( -name 'libnetcdf*.so*' -o -name 'libnetcdf*.a' \) ; } | sort -u ) \
+  || { echo "cannot enumerate build inputs"; exit 1; }
+[ -n "$INPUTS" ] || { echo "no build inputs found"; exit 1; }
+SRC_SHA=$(echo "$INPUTS" | while read -r f; do sha256sum "$f" || exit 1; done | sha256sum | cut -d' ' -f1) \
+  && [ ${#SRC_SHA} = 64 ] || { echo "hashing build inputs failed"; exit 1; }
 FC_ID=$($FC --version 2>/dev/null | head -1)
 fingerprint () {
-  echo "src_sha256 $SRC_SHA"; echo "fc $FC ($FC_ID)"; echo "fflags $FF"
+  echo "inputs_sha256 $SRC_SHA"; echo "fc $FC ($FC_ID)"; echo "fflags $FF"
+  echo "netcdf $NETCDF_FORTRAN $NETCDF_C"
   echo "defines $DEFS"
 }
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
@@ -243,6 +264,12 @@ RC_N=${PS[0]}; [ "${PS[1]}" = 0 ] || { echo "score log write failed"; RC_N=14; }
 for J in use_cond_hydro use_cond_nh; do
   [ -s "$OUT_DIR/$J.json" ] || { echo "missing $OUT_DIR/$J.json"; RC_H=15; }
 done
+{ echo "exe_sha256 $EXE_SHA"; echo "rc_hydro $RC_H rc_nh $RC_N"
+  echo "max_rel $MR_H $MR_N"; } >> "$OUT_DIR/SCORE_PROVENANCE"
+# the scored code must still be the recorded revision
+[ "$(git -C "$REPO" rev-parse HEAD)" = "$REPO_SHA" ] \
+  && [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] \
+  || { echo "REPO changed during scoring"; RC_H=16; }
 echo "SCORE hydro rc=$RC_H (max-rel $MR_H) nh rc=$RC_N (max-rel $MR_N); 0 = within"
 RC=0
 [ "$RC_H" = 0 ] && [ "$RC_N" = 0 ] || RC=11

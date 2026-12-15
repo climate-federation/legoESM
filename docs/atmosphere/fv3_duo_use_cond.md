@@ -85,9 +85,20 @@ Audit items, each re-checked against the pinned Fortran tree:
      hydrostatic arm) so `rho*dz == delp/grav` stays exact
      and the sedimented rain is exactly the mass `fv_update_phys` removes
      (no fixer; test asserts it).  `q_con` = `fv3_q_con` of the post-step
-     tracers, the same condensate the close-out divided by (Fortran reads
-     the `Atm%q_con` carry; identical up to the d_sw transport of q_con
-     vs the tracers -- an oracle item).
+     tracers, the same condensate the close-out divided by.  KNOWN
+     DIFFERENCE (input, not formula): Fortran hands physics the
+     `Atm%q_con` carry.  On the NH MOIST_CAPPA arm that carry is
+     re-diagnosed from the remapped tracers (fv_mapz.F90:463-468,
+     kord_tm < 0), i.e. exactly the bridge's input; on the HYDROSTATIC
+     arm with consv_te = 0 it is the separately transported + remapped
+     q_con field (ext_scalar, fv_dynamics.F90:484-498; the only hydro
+     re-diagnosis, :669-674, is inside the consv_te energy block), which
+     differs from the qd of the remapped tracers at the level of the two
+     remaps' limiters.  Neither gate sees this: the dynamics oracle does
+     not call the bridge, the literal test uses the bridge's input.  The
+     bridge cannot read the carry (the duo bundle does not persist
+     q_con); closing it needs q_con in the bundle -- recorded as an open
+     item for the switch-on decision, not certified.
    * nh_p_grad / split_p_grad: NOT a USE_COND site.  The only `(1-q_con)`
      there is under `#ifdef GAS_HYDRO_P` (dyn_core.F90:2204-2206,
      2219-2221, 2311-2313, 2329-2331) and assigns `dul`/`dvl` from an

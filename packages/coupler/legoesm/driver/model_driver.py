@@ -13460,9 +13460,20 @@ class ModelDriver:
                     f"the checkpoint.")
             # -DUSE_COND contract: absent stamps = off (pre-#2758 and
             # every default writer), so compare the full stamp dicts
-            ck_uc = {k: (bool(d[k]) if k != "_cond_nwat" else int(d[k]))
-                     for k in ("_use_cond", "_cond_nwat", "_moist_cappa")
-                     if k in files}
+            ck_uc = {}
+            for k in ("_use_cond", "_cond_nwat", "_moist_cappa"):
+                if k not in files:
+                    continue
+                a = np.asarray(d[k])
+                # exact scalar types, never coerced: _use_cond=2 or
+                # _cond_nwat=3.9 is a corrupt stamp, not True / 3
+                kind = "i" if k == "_cond_nwat" else "b"
+                if a.shape != () or a.dtype.kind != kind:
+                    raise ValueError(
+                        f"fv3_duo checkpoint {path.name}: stamp {k} must "
+                        f"be a {'integer' if kind == 'i' else 'bool'} "
+                        f"scalar, got dtype {a.dtype} shape {a.shape}")
+                ck_uc[k] = int(a) if kind == "i" else bool(a)
             want_uc = {k: (bool(v) if k != "_cond_nwat" else int(v))
                        for k, v in self._fv3_duo_use_cond_stamps(mcfg).items()}
             # the schema string and the stamps must tell ONE story
