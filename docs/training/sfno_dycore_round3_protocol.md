@@ -87,3 +87,12 @@ bytes, memory, finite/nonzero gradients, reload parity and native budget gates.
 Explicit confirmation/refutation criteria and unresolved production precision,
 source availability, date-manifest ingestion and fp32-fix gates. No pilot runs.
 Review both code and spec before either launch; no full 10,200-start campaign.
+
+## Implementation correction before date-manifest production
+
+CPU 29754570's planted-instrument suite rejected the first date allocator:
+nearest-hour rounding could put the final monthly timestamp past the 72 h
+interior. No manifest/figures produced by that job. Correct the implementation
+by reserving 49 h per remaining rotating-hour start and projecting each target
+onto the feasible hour lattice. Keep the 48 h minimum, 72 h boundary margin,
+counts and hour balance unchanged. This is a feasibility bug, not a relaxed bar.

@@ -45,16 +45,21 @@ def candidate_dates():
             month = np.datetime64(f'{year:04d}-{m:02d}-01T00', 'h')
             end = month + np.timedelta64(calendar.monthrange(year, m)[1] * 24, 'h')
             lo, hi = month + np.timedelta64(72, 'h'), end - np.timedelta64(72, 'h')
-            for target in np.linspace(lo.astype(int), hi.astype(int), count):
+            for j, target in enumerate(np.linspace(lo.astype(int), hi.astype(int), count)):
                 hour = len(dates) % 24
                 t = int(round((target - hour) / 24)) * 24 + hour
                 floor = int(lo.astype(int))
                 if dates:
                     floor = max(floor, dates[-1].astype(int) + 48)
-                if t < floor:
-                    t += -(-(floor - t) // 24) * 24
-                if t > hi.astype(int):
+                # Successive desired hours differ by one modulo 24, so their
+                # minimum legal separation is 49 h. Reserve that room for
+                # every remaining start, then project onto this hour's lattice.
+                ceiling = int(hi.astype(int)) - 49 * (count - j - 1)
+                first = -(-(floor - hour) // 24) * 24 + hour
+                last = (ceiling - hour) // 24 * 24 + hour
+                if first > last:
                     raise ValueError('monthly date allocation exhausted')
+                t = min(max(t, first), last)
                 dates.append(np.datetime64(t, 'h'))
     return np.asarray(dates)
 

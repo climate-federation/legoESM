@@ -317,6 +317,11 @@ def test_mid_epoch_resume_exact_x64(data, tmp_path, monkeypatch, stop_step):
     with pytest.raises(RuntimeError, match='planted walltime'):
         trainer.main(_args(root, resumed, 2, *extra))
     monkeypatch.setattr(training, 'save_checkpoint', original)
+    run_b = json.loads((resumed / 'run.json').read_text())
+    initial_model, initial_opt = trainer.build(run_b, N_STATE, N_PLEV, W, grid)
+    initial_state = initial_opt.init(eqx.filter(initial_model, eqx.is_array))
+    interrupted_state = training.load_checkpoint(
+        (initial_model, initial_state, trainer.progress_template(run_b)), resumed / 'partial.eqx')
     trainer.main(_args(root, resumed, 2, *extra, '--resume'))
     run = json.loads((full / 'run.json').read_text())
     model, opt = trainer.build(run, N_STATE, N_PLEV, W, grid)
@@ -334,7 +339,6 @@ def test_mid_epoch_resume_exact_x64(data, tmp_path, monkeypatch, stop_step):
             k: v for k, v in y.items() if k != 'seconds'}
     assert any(np.issubdtype(x.dtype, np.float64) for x in a)
     # Reset Adam/schedule at resume: parity MUST fail on these nonzero updates.
-    run_b = json.loads((resumed / 'run.json').read_text())
     m, opt_b, p = training.load_checkpoint(
         (model, opt.init(eqx.filter(model, eqx.is_array)), trainer.progress_template(run_b)),
         resumed / 'partial.eqx')
@@ -350,6 +354,18 @@ def test_mid_epoch_resume_exact_x64(data, tmp_path, monkeypatch, stop_step):
             'resumed_losses': [r['train_loss'] for r in rows[1]],
             'precision': 'double', 'n_training_starts': 3,
             'batch_size': 2, 'epochs': 2}, indent=2))
+    if stop_step == 1:
+        # A nonempty Adam state was saved at update one (LR=0, moments !=0).
+        # Actually resume with reset moments AND schedule; exact parity fails.
+        m_saved, opt_saved, p_saved = interrupted_state
+        assert any(not np.array_equal(x, y) for x, y in zip(
+            jax.tree.leaves(opt_saved), jax.tree.leaves(initial_state)))
+        original((m_saved, initial_state, p_saved), resumed / 'partial.eqx')
+        for path in resumed.glob('epoch_*.eqx'):
+            path.unlink()  # only this test's own generated checkpoints
+        trainer.main(_args(root, resumed, 2, *extra, '--resume'))
+        corrupt = _leaves(resumed / 'epoch_0001.eqx', template)
+        assert any(not np.array_equal(x, y) for x, y in zip(a, corrupt))
 
 
 def test_partial_controls_refuse_planted_changes():
