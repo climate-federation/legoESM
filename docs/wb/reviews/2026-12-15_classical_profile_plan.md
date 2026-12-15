@@ -1,0 +1,96 @@
+# Classical CAM6 profile preregistration
+
+Model pin: `b3b7586c91a7d9b04924bd39ac9fa5c7ce163dd3`; immutable runtime
+snapshot `/work/bd1083/b309178/diffESM/legoesm_pg/wbsurface_frozen/cls_b3b7586c91`.
+Task 1 commits are untouched. Author: Codex. Instrument review: PENDING
+Claude + GLM. No training, push, merge, or physics change is authorized here.
+
+## Measurement 2, before 3, before the deck proposal
+
+Extend the existing `wt_wbcam6/scripts/tmp/_probe_wb_colmesh.py`, retaining
+the trainer's column mesh and placers. The existing probe is insufficient:
+it calls `combined_loss` on a full-adjoint rollout, whereas the current deck
+loads a tuple of `(carry, surface targets)` per lead and the trainer calls
+`multi_lead_loss(..., adjoint_steps=6)`. Never present its timings as the
+current training step. Reuse its compile and synchronized execution method.
+
+Primary measurement: T63, 96 x 192 x 32, v9 unchanged, fp64 policy with
+deck-selected fp32 radiation, 16 A100-80 GPUs, one real scene, stage 1
+(6 h forecast = 12 model steps, last 6 differentiated). Later curriculum
+stages are separate programs; this measurement cannot price the 72 h stage.
+Time setup, table warmup, sample-list construction, lazy first/cached sample
+read, host-to-device placement, lowering, compilation, first execution and
+three warm synchronized executions separately. Run forward and value+gradient
+in separate processes to avoid executable memory overlap. Backward increment
+is VG minus FWD, explicitly an increment including rematerialization and
+different compiler choices, not a directly timed pure backward program.
+Print loss, finite/nonzero gradient counts, scalar trainable count, device
+and sample shardings, package paths, model pin, probe hash, deck hash, job,
+hardware, and flags. No production gradient-access verdict from one scene.
+
+Use the existing `_kcount.py` on XLA dumps as a launch-count attribution,
+never as seconds. Rows: dycore/transforms, radiation, CLUBB, ZM, MG2,
+sedimentation, GWD, surface, loss/other/unattributed; split forward/transpose
+metadata. Preserve unknown counts and report attribution coverage. Static
+trip counts and conditional upper bounds must remain labeled; runtime
+while-loop counts must not silently default to one. Validate with a tiny
+known-loop dump and a planted source/metadata omission before relying on it.
+No `jax.profiler` trace: the handoff documents its failure on this program.
+Per-component runtime seconds remain UNMEASURED unless a supported runtime
+trace resolves them; kernel shares cannot be multiplied by total seconds.
+
+October context (not a controlled speed ratio): the supplied plot's generator
+records 541 -> 193 seconds per 12 model steps, 16 GPUs. Its 49/21/8/7 percent
+rows are **pre-speedup backward launch shares**, not October 8 runtime shares.
+There is no current-code value in that plot. Report configuration differences
+and do not call the old and new numbers an isolated merge effect.
+
+Preregistered discriminators: VG <= 193 s confirms no observed stage-1
+regression against the supplied historical number; VG > 193 s refutes that
+descriptive statement, but cannot attribute the difference to the merge.
+Backward-launch dominance is confirmed by >50% known attributed launches
+marked transpose; <=50% refutes it; incomplete/dynamic counts withhold verdict.
+A component is launch-dominant only if its share exceeds every other row
+and unattributed share. These are diagnostics, not fidelity/acceptance bars.
+
+Resource plan (estimates, not measurements): first CPU shape/data checks,
+then an existing-code single-node GPU pilot only if needed. The exact
+16-GPU FWD+VG pair may compile for about 1--2 h per arm based on the old
+4,249 s VG compile: approximately 40 GPU-hours total, hard ceiling 64
+(two 2 h allocations x 16). This is not a cheap sub-GPU-hour benchmark.
+Do not submit it before dual instrument review; state a fresh expected cost
+before each submission. CPU cannot establish A100 wall time or GPU thunks.
+At most one profiling GPU job at a time; submit only when account-wide running
+GPU jobs are below five. Leave other jobs alone.
+
+## Measurement 3
+
+CPU first, no GPU allocation: compare pure dry dycore kernels on the identical
+T63 96 x 192 grid and identical 32 midpoint-sigma levels, dt=1800 s, fp64,
+same non-rest initial state and constants. Spectral SI uses 3 substeps as v9;
+SPEEDY uses its own SI leapfrog and needs two levels. Separate startup from
+steady leapfrog; do not time the stateful public `step` as an AD path.
+Record lower/compile, warm median, range and value+gradient cost. A ratio
+spectral/SPEEDY >1 confirms a cheaper SPEEDY kernel on this CPU case; <=1
+refutes it. It is not a full CAM6 training speedup or a GPU extrapolation.
+Read the current builders and test the pure integration AD path. CAM6
+feasibility must distinguish driver wiring, pure dycore AD, stateful physics
+carry, training builder support and a measured coupled gradient. No switch.
+
+## Detail votes
+
+Codex picks: stage-1 exact loss before later stages; separate FWD/VG processes;
+three warm repeats; median and range; CPU feasibility before GPU; explicit
+unknown launch attribution; no inferred component seconds; retain empty JIT
+cache for comparability with the original launcher during the profile.
+VOTE-PENDING: Claude / GLM for every pick. No majority is claimed.
+Persistent caching for production remains a separate unresolved vote.
+
+## Review gate
+
+The handoff requires: "Every substantive change: review by Claude + GLM before
+it is relied on" and "stop for review before launching GPU work on new code."
+These include probes. CPU development checks may exercise instruments, but
+new instrument output remains provisional until both reviews. If reviews are
+unavailable, write `review_requests_2.md` with the exact remaining work and
+stop; never fill missing measurement cells with estimates or legacy numbers.
