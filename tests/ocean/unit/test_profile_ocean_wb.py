@@ -134,7 +134,8 @@ def test_mae_byte_gate_has_nonvacuous_controls():
     assert M.mae_pair_verdict([old, {"T":np.array([np.nan])}, same, old]) == "INCONCLUSIVE_NONFINITE"
 
 
-def test_mae_pair_real_helper_counts_and_arrays(tmp_path):
+@pytest.mark.parametrize("cache_growth", [False, True])
+def test_mae_pair_real_helper_counts_and_arrays(tmp_path, cache_growth):
     import equinox as eqx
     import jax
     import jax.numpy as jnp
@@ -144,13 +145,28 @@ def test_mae_pair_real_helper_counts_and_arrays(tmp_path):
         raw: jax.Array
     fields = ('T','S','u','v','eta')
     lead = jax.jit(lambda p,x: {k: p.raw[0]*x + i for i,k in enumerate(fields)})
-    M.profile_mae_pair(lead, sample_mean_lead_mae, Params(jnp.array([2.])),
-        [jnp.arange(6.), jnp.arange(6.)+1], fields, lambda phase,fn,**kw: fn(), tmp_path,
-        days=6, dates=['a','b'], sample_indices=[7,1], epoch=30, dt=1800., normalizers={}, setup={})
+    import contextlib
+    if cache_growth:
+        actual_lead = lead
+        class PlantedCacheGrowth:
+            sizes = iter((1, 2))
+            def lower(self, *args):
+                return actual_lead.lower(*args)
+            def __call__(self, *args):
+                return actual_lead(*args)
+            def _cache_size(self):
+                return next(self.sizes)
+        lead = PlantedCacheGrowth()
+    context = pytest.raises(RuntimeError, match="INCONCLUSIVE_RECOMPILE") if cache_growth else contextlib.nullcontext()
+    with context:
+        M.profile_mae_pair(lead, sample_mean_lead_mae, Params(jnp.array([2.])),
+            [jnp.arange(6.), jnp.arange(6.)+1], fields, lambda phase,fn,**kw: fn(), tmp_path,
+            days=6, dates=['a','b'], sample_indices=[7,1], epoch=30, dt=1800., normalizers={}, setup={})
     record = json.loads((tmp_path/'mae_pair.json').read_text())
-    assert record['verdict'] == 'CONFIRM'
+    assert record['verdict'] == ('INCONCLUSIVE_RECOMPILE' if cache_growth else 'CONFIRM')
     assert [r['calls'] for r in record['timings']] == [10,2,2,10]
-    assert record['cache_size_before'] == record['cache_size_after'] == 1
+    assert record['cache_size_before'] == 1
+    assert record['cache_size_after'] == (2 if cache_growth else 1)
     arrays = np.load(tmp_path/'mae_pair_arrays.npz')
     assert arrays['run0_mean_T'].tolist() == [1,3,5,7,9,11]
     for key in ('sample0_T', 'sample1_eta', 'mean_v'):
