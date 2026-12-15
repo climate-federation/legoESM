@@ -93,3 +93,30 @@ def test_fd_control_rejects_planted_wrong_gradient(tmp_path, monkeypatch):
 
 def test_timer_accepts_checkpoint_without_array_result():
     assert M.timed(lambda: None)[0] is None
+
+
+def test_real6_preserves_five_mae_calls_and_gate_repeats(tmp_path, monkeypatch):
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import json
+    class Params(eqx.Module):
+        raw: jax.Array
+    calls = []
+    def logged(phase, call, **metadata):
+        calls.append((phase, metadata))
+        return call()
+    loss = lambda p, x: jnp.sum((p.raw*x)**2)
+    monkeypatch.setenv('OWB_PROFILE_BATCH', '1')
+    M.profile_real6(jax.jit(jax.value_and_grad(loss)),
+        jax.jit(lambda p,x: {k:loss(p,x) for k in ('T','S','u','v','eta')}),
+        Params(jnp.array([2.])), jnp.array([3.]), tmp_path,
+        days=6, date='fixture', names=['a'], fields=['T','S','u','v','eta'],
+        setup={}, sample_index=7, epoch=30, wall_call=logged, loss=loss)
+    record = json.loads((tmp_path/'real6.json').read_text())
+    assert record['loss'] == 36
+    assert record['gradients'] == [36]
+    assert record['gradient_repeat_bitwise_equal']
+    assert record['nonzero_finite_gradients']
+    assert len([c for c in calls if c[0] == 'profile_actual_mae']) == 10
+    assert [c[1]['field'] for c in calls if c[0] == 'profile_actual_mae'] == ['T','S','u','v','eta']*2

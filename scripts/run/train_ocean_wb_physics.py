@@ -49,6 +49,20 @@ KPP_TRAIN_ARGV = [*(f"--kpp-{k.replace('_', '-')}={v}" for k, v in KPP_TRAIN_WID
                   "--kpp-crossing-linear-interp"]
 
 
+def wall_call(phase, call, **metadata):
+    """Opt-in synchronized wall timestamps; no change to computed values."""
+    if not os.environ.get("OWB_WALL_TIMING"):
+        return call()
+    start_ns = time.time_ns()
+    started = time.perf_counter()
+    result = call()
+    jax.block_until_ready(result)
+    print("WALL " + json.dumps(dict(phase=phase, start_unix_ns=start_ns,
+          end_unix_ns=time.time_ns(), elapsed_s=time.perf_counter()-started,
+          **metadata)), flush=True)
+    return result
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -473,18 +487,22 @@ def run_epochs(vg, params, ema, opt, opt_state, samples, epochs, seed, ema_decay
         losses = []
         ss = samples(ep) if callable(samples) else samples   # callable: curriculum / phases
         for i in np.random.default_rng(seed + 1 + ep).permutation(len(ss)):
-            loss, g = vg(params, ss[i])
+            loss, g = wall_call("training_gradient", lambda: vg(params, ss[i]),
+                                epoch=int(ep), sample=int(i))
             if on_step is not None:
                 on_step(ep, len(losses), i, loss, g)
             if not (np.isfinite(float(loss)) and np.all(np.isfinite(np.asarray(g.raw)))):
                 raise SystemExit(f"non-finite loss or gradient at epoch {ep} sample {i}, "
                                  f"parameters {params.as_dict()}")
-            upd, opt_state = opt.update(g, opt_state, params)
-            params = optax.apply_updates(params, upd)
+            upd, opt_state = wall_call("adam", lambda: opt.update(g, opt_state, params),
+                                       epoch=int(ep), sample=int(i))
+            params = wall_call("apply_updates", lambda: optax.apply_updates(params, upd),
+                               epoch=int(ep), sample=int(i))
             if not np.all(np.isfinite(np.asarray(params.raw))):
                 raise SystemExit(f"non-finite parameters after the update at epoch {ep} "
                                  f"sample {i}: update {upd.raw}")
-            ema = ema_update(ema, params, ema_decay)
+            ema = wall_call("ema", lambda: ema_update(ema, params, ema_decay),
+                            epoch=int(ep), sample=int(i))
             losses.append(float(loss))
         if on_epoch is not None:
             on_epoch(ep, float(np.mean(losses)), params, ema, opt_state)
@@ -1156,7 +1174,8 @@ def main(argv=None):
 
     def mae_table(p_, tag):
         """Sample-mean MAE per lead day; u, v, eta printed in cm/s and cm."""
-        m = {k: np.mean([np.asarray(lead_mae(p_, x)[k]) for x in samples], axis=0) for k in O.FIELDS}
+        m = {k: np.mean([np.asarray(wall_call("epoch_mae", lambda: lead_mae(p_, x),
+                  tag=tag, field=k, sample=j)[k]) for j, x in enumerate(samples)], axis=0) for k in O.FIELDS}
         scale = {"T": 1.0, "S": 1.0, "u": 100.0, "v": 100.0, "eta": 100.0}
         for d in range(a.days):
             print(f"[{label}] MAE {tag} lead day {d + 1}: " + " ".join(
@@ -1167,7 +1186,14 @@ def main(argv=None):
         if a.stat_epochs or a.eval_history or a.resume_checkpoint or a.continue_checkpoint:
             raise SystemExit("OWB_PROFILE measures the deterministic loss; checkpoint/eval/stat flags excluded")
         sys.path.insert(0, str(REPO / "scripts/bench"))
-        from profile_ocean_wb import profile_loss
+        from profile_ocean_wb import profile_loss, profile_real6
+        if os.environ.get("OWB_PROFILE_REAL6"):
+            first = int(np.random.default_rng(a.seed + 1 + ep0).permutation(len(samples))[0])
+            profile_real6(vg, lead_mae, params, samples[first], a.out,
+                          days=a.days, date=str(dates[first]), names=kn, fields=O.FIELDS,
+                          setup=profile_marks, sample_index=first, epoch=ep0, wall_call=wall_call,
+                          loss=loss_any)
+            return
         profile_marks["remaining_setup_s"] = time.perf_counter() - profile_started - sum(profile_marks.values())
         # Initialized Adam has the production checkpoint structure; no updates are run.
         profile_opt = create_optimizer(TrainingConfig(lr=a.lr, warmup_steps=a.warmup,
@@ -1388,7 +1414,7 @@ def main(argv=None):
             raise SystemExit(f"[{label}] FD check FAILED (eps {FD_GATE_EPS}, |AD/FD - 1| > 0.02): {bad}")
         raise SystemExit(0)
     for j, x in enumerate(samples):
-        l0, g = vg(params, x)
+        l0, g = wall_call("startup_gate", lambda: vg(params, x), sample=j, date=str(dates[j]))
         per.append({n: g.raw[i] for i, n in enumerate(kn)})
         msg = gate_failure(l0, per[-1])
         if msg:

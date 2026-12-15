@@ -31,3 +31,29 @@ loss and all gradients to the serial one-day probe; no claim that averaging
 samples preserves sequential Adam updates. This is a capacity/performance
 measurement, not an adopted training schedule. Add 2-day scalar loss/gradient,
 actual epoch MAE and initialized-Adam checkpoint serialization measurements.
+
+
+Round-2 preregistration (before six-day jobs, 2026-12-15): reproduce run-5's
+16 sample dates and pooled normalizers with its run4 history parameters. Select
+epoch 30's first shuffled sample (index 7, 2005-10-02). No Adam updates. Measure
+explicit compilation, synchronized repeated gradient calls, and actual MAE's
+five full lead_mae calls per sample (one per O.FIELDS member), preserving call
+order. Repeated gate/training values must be bitwise identical at fixed params
+and sample; this does not authorize caching across updates. A one-sample gate
+candidate passes access only if all eight gradients are finite and nonzero;
+full sample-domain validation remains a distinct requirement. No gate change.
+
+Discriminating measurement: five-call MAE minus one-call MAE, scaled over 16
+six-day samples, explains the majority of the prior ~16 min/epoch discrepancy
+if >8 min; <=8 min refutes majority attribution. Preserve the remaining signed
+run-5 timing residual as unattributed; one sample cannot reconstruct all dates
+or historical load. Gate 2590 s/job includes cold gradient compile, D20 has a
+separate ~9 min/job budget. Neither is recurring per epoch.
+
+Separate batch-2 six-day job: reuse the existing WB helper, same sample and
+parameters, compile then synchronize three executions. FIT only if they finish;
+OOM/timeout is not FIT. Record live/pool/allocator memory separately. No batch
+saving quoted from one-day fit. No FD sweeps or device trace in these six-day
+jobs: prior FD instrument controls remain, while these jobs answer wall-time
+and capacity. Every job <=55 min and clean committed tree at submission/start.
+All detail choices recorded PENDING-VOTE until independent review replies.

@@ -132,3 +132,63 @@ def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps,
             record["trace_error"] = repr(exc)
         record["final_cache_sizes"] = [fw._cache_size(), vg._cache_size()]
         save()
+
+
+def profile_real6(vg, lead_mae, params, sample, out, *, days, date, names, fields,
+                  setup, sample_index, epoch, wall_call, loss):
+    """Measure the real sample and five-call MAE pattern without any updates.
+
+    All samples are prepared by the trainer before selecting its first shuffled
+    sample, preserving run-5 pooled normalizers. Batch capacity is a separate job.
+    """
+    batch = int(os.environ.get("OWB_PROFILE_BATCH", "1"))
+    if days != 6 or batch not in (1, 2):
+        raise ValueError("Real-six-day profiling requires six days and batch 1 or 2")
+    record = dict(days=days, date=date, names=list(names), fields=list(fields),
+                  sample_index=sample_index, epoch=epoch, batch_size=batch,
+                  setup_s=setup, job=os.environ.get("SLURM_JOB_ID"), jax=jax.__version__,
+                  sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                  params=np.asarray(params.raw).tolist(), mode="real6_no_updates")
+    out = Path(out)
+    def save():
+        (out/"real6.json").write_text(json.dumps(record, indent=2, allow_nan=False))
+        print(json.dumps(record, allow_nan=False), flush=True)
+    if batch == 2:
+        from legoesm.training.data_parallel import data_parallel_value_and_grad
+        vg = jax.jit(lambda p, x: data_parallel_value_and_grad(loss, p, x))
+        sample = jax.tree.map(lambda x: jnp.stack([x, x]), sample)
+    save()
+    for name, fn in [("gradient", vg)] + ([("mae", lead_mae)] if batch == 1 else []):
+        exe, sec = timed(lambda: fn.lower(params, sample).compile())
+        record[name+"_compile_s"] = sec
+        mem = exe.memory_analysis()
+        record[name+"_temporary_bytes"] = mem.temp_size_in_bytes
+        result, cold = timed(lambda: wall_call("profile_"+name+"_first", lambda: fn(params, sample),
+                                              sample=sample_index, date=date))
+        record[name+"_first_s"] = cold
+        repeats = []
+        equal = True
+        for repeat in range(2):
+            value, sec = timed(lambda: wall_call("profile_"+name, lambda: fn(params, sample),
+                                                sample=sample_index, date=date, repeat=repeat))
+            equal &= all(np.array_equal(np.asarray(a), np.asarray(b))
+                         for a,b in zip(jax.tree.leaves(result),jax.tree.leaves(value)))
+            repeats.append(sec)
+        record[name+"_warm_s"] = repeats
+        record[name+"_repeat_bitwise_equal"] = bool(equal)
+        if name == "gradient":
+            record["loss"] = float(result[0])
+            record["gradients"] = np.asarray(result[1].raw).tolist()
+            record["nonzero_finite_gradients"] = bool(np.isfinite(record["gradients"]).all()
+                                                    and np.all(np.asarray(record["gradients"]) != 0))
+        else:
+            record["mae_five_call_s"] = []
+            for repeat in range(2):
+                values, sec = timed(lambda: {k: np.asarray(wall_call("profile_actual_mae",                    lambda: lead_mae(params, sample), sample=sample_index, date=date, field=k,                    repeat=repeat)[k]) for k in fields})
+                record["mae_five_call_s"].append(sec)
+        record["memory_stats"] = jax.devices()[0].memory_stats()
+        save()
+        if not equal:
+            raise RuntimeError("Repeated profile values differ")
+    record["status"] = "FIT" if batch == 2 else "COMPLETE"
+    save()
