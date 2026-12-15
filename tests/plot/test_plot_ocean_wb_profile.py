@@ -79,15 +79,29 @@ def test_two_day_extrapolation_is_normalized_per_day(tmp_path):
     source = tmp_path/'profile.json'
     source.write_text(json.dumps({'days':2,'date':'fixture','names':['x'],'setup_s':{},
         'forward_compile_s':10., 'value_and_grad_compile_s':20., 'epoch_mae_compile_s':30.,
+        'loss':40., 'gradients':[2.],
         'forward_warm_s':[4.,4.], 'value_and_grad_warm_s':[50.,50.], 'epoch_mae_warm_s':[4.,4.]}))
     import gzip
     (tmp_path/'trace').mkdir()
     with gzip.open(tmp_path/'trace/capped.trace.json.gz','wt') as f:
-        json.dump({'traceEvents':[{'ph':'X','name':'profile_warm_forward','ts':0,'dur':10}]},f)
-    M.main([str(source),'--out',str(tmp_path/'plots')])
+        events = [{'ph':'M','name':'process_name','pid':1,'args':{'name':'GPU:0'}},
+                  {'ph':'M','name':'thread_name','pid':1,'tid':2,'args':{'name':'Stream #1'}},
+                  {'ph':'X','name':'profile_warm_forward','ts':0,'dur':10},
+                  {'ph':'X','name':'fusion','pid':1,'tid':2,'ts':1,'dur':2}]
+        assert M.summarize_trace(events)['profile_warm_forward']['idle_fraction'] == pytest.approx(.8)
+        json.dump({'traceEvents':events},f)
+    reduced = tmp_path/'reduced.json'
+    reduced.write_text(json.dumps({'days':2,'date':'fixture','names':['x'],'loss':39.,
+        'gradients':[8.], 'value_and_grad_output_dtypes':['float32','float32'],
+        'value_and_grad_hlo_f64_array_mentions':1,'value_and_grad_warm_s':[10.,10.]}))
+    M.main([str(source),'--fp32',str(reduced),'--out',str(tmp_path/'plots')])
     trace = json.loads((tmp_path/'plots/trace_summary.json').read_text())
     assert trace['windows']['profile_warm_forward']['idle_fraction'] is None
     result = json.loads((tmp_path/'plots/estimates.json').read_text())
+    assert set(result['levers']) == {'Persistent compile reuse (5-epoch amortized ceiling)',
+                                     'Omit epoch MAE (changes diagnostics; ceiling)'}
+    comparison = json.loads((tmp_path/'plots/precision_comparison.json').read_text())
+    assert comparison['eligible_training_saving'] is False
     assert result['six_day_16_sample_training_gpu_h'] == pytest.approx(2/3)
     assert result['levers']['Omit epoch MAE (changes diagnostics; ceiling)'] == pytest.approx(192/3600)
 
