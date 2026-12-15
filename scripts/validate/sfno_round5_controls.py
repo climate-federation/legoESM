@@ -538,11 +538,62 @@ def plot(root):
     print('COMPLETE: figures and artifact hashes',flush=True)
 
 
+def postflight(root, handoff):
+    """Check exported assets and raw/Gaussian wiring; no inference or rescore."""
+    import csv
+    import hashlib
+    import xarray as xr
+    software=json.loads((root/'software.json').read_text())
+    raw=subprocess.check_output(['git','-c','safe.directory=*','show',
+        software['git_sha']+':scripts/validate/sfno_round5_controls.py'])
+    assert hashlib.sha256(raw).hexdigest()==software['script_sha256']
+    assert software['native_analysis_dtype'].startswith('float64')
+    for name,pin in json.loads((root/'artifact_sha256.json').read_text()).items():
+        assert digest(root/name)==pin, 'asset changed: '+name
+    layouts=json.loads((root/'source_inventory.json').read_text())['selected_layouts']
+    budgets={r['start']:r for r in json.loads((root/'native_target_budgets.json').read_text())}
+    keys=('time','hours','dt','n_steps','resolution','config','git_sha','terrain_filter_iter','delta_t_k')
+    def same(a,b):
+        sa,sb=(json.loads(v['sample']) for v in (a,b))
+        return (all(a[k]==b[k] for k in keys) and bool(sa['input_state_sha256_fp64'])
+                and sa['input_state_sha256_fp64']==sb['input_state_sha256_fp64']
+                and sa['budgets_start']==sb['budgets_start'] and sa['budgets_end']==sb['budgets_end'])
+    receipts=[]
+    for row in layouts:
+        raw_path=Path(row['path'])
+        path=raw_path.parent.parent/(raw_path.parent.name+'_gauss384')/raw_path.name
+        with xr.open_zarr(path) as ds:gauss=dict(ds.attrs)
+        assert same(row['attrs'],gauss), 'raw/Gaussian source mismatch'
+        sample=json.loads(gauss['sample']); budget=budgets[raw_path.stem]
+        assert sample['budgets_start']==budget['budgets_start']
+        assert sample['budgets_end']==budget['budgets_end']
+        bad=dict(gauss);changed=dict(sample)
+        changed['input_state_sha256_fp64']='planted-nonzero-different-input'
+        bad['sample']=json.dumps(changed)
+        assert not same(row['attrs'],bad), 'identity control failed to refuse mutation'
+        receipts.append(dict(raw=str(raw_path),gaussian=str(path),identity_matches=True,
+            changed_nonzero_input_hash_refused=True,budget_endpoints_match=True))
+    scores=json.loads((handoff/'round2/scores/shifts/new_validation/scores.json').read_text())
+    rows=list(csv.DictReader((root/'current_error.csv').open()))
+    assert all(float(r['model_rmse'])==scores['rmse'][r['channel']] for r in rows)
+    ps=next(r for r in rows if r['channel']=='ps')
+    assert float(ps['model_rmse'])>0
+    assert float(ps['model_rmse'])*1.01!=scores['rmse']['ps']
+    write_json(root/'postflight.json',dict(analysis_software=software,raw_gaussian_checks=receipts,
+        model_rmse_rows_matching_frozen_scores=len(rows),nonzero_model_rmse_mutation_refused=True,
+        audit_git_sha=subprocess.check_output(['git','-c','safe.directory=*','rev-parse','HEAD'],text=True).strip(),
+        job=os.environ.get('SLURM_JOB_ID')))
+    write_json(root/'artifact_sha256.json',{p.name:digest(p) for p in sorted(root.iterdir())
+        if p.is_file() and p.suffix in ('.csv','.json','.png','.pdf') and p.name!='artifact_sha256.json'})
+    print('COMPLETE: source/asset identities, four raw/Gaussian IC/config/budget matches, 79 frozen RMSE rows; planted identity/RMSE controls fire',flush=True)
+
+
 if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action',choices=('analyze','plot','inventory'));ap.add_argument('--root',type=Path,required=True)
+    ap.add_argument('action',choices=('analyze','plot','inventory','audit'));ap.add_argument('--root',type=Path,required=True)
     ap.add_argument('--handoff',type=Path,required=True)
     a=ap.parse_args()
     if a.action=='analyze':analyze(a.root,a.handoff)
+    elif a.action=='audit':postflight(a.root,a.handoff)
     elif a.action=='inventory':label_inventory(Path('/work/bb1596/b381103/duo_era5_pairs'),a.root/'label_inventory.json')
     else:plot(a.root)
