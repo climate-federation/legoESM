@@ -130,6 +130,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', type=Path)
     parser.add_argument('--fp32', type=Path)
+    parser.add_argument('--batch', type=Path, help='Two-replica capacity/throughput record')
     parser.add_argument('--precision-reference', type=Path, help='Matched fp64 window for --fp32')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
@@ -191,6 +192,14 @@ def main(argv=None):
                 'gradients': {name: {'fp64': a, 'fp32': b, 'abs': abs(a-b), 'rel': abs(a-b)/max(abs(a),np.finfo(float).tiny)}
                               for name,a,b in zip(reference['names'],reference['gradients'],other['gradients'])}}
             (args.out/'precision_comparison.json').write_text(json.dumps(comparison, indent=2))
+    if args.batch:
+        batch = json.loads(args.batch.read_text())
+        reference = json.loads(args.precision_reference.read_text()) if args.precision_reference else record
+        if (batch['date'],batch['days'],batch['names'],batch.get('batch_size')) != (reference['date'],reference['days'],reference['names'],2):
+            raise ValueError('Batch estimate requires two replicas of the matched scalar window')
+        levers['Batch 2 — changes Adam sequence (estimated)'] = (
+            np.median(reference['value_and_grad_warm_s']) - np.median(batch['value_and_grad_warm_s'])/2
+        )*6*16/reference['days']/3600
     ordered = sorted(levers.items(), key=lambda p:p[1])
     fig, ax = plt.subplots(figsize=(10,4))
     ax.barh([p[0] for p in ordered], [p[1] for p in ordered], color='#E69F00')
