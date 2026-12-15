@@ -135,7 +135,17 @@ def test_gradients_at_the_default(field):
     arrays, init, opts = CASES["base"]
     f = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, DEFAULTS))
     u = jnp.zeros((len(STATE),) + arrays["t"][np.asarray(cols)].shape)
-    check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
+    if field == "comparison_rel_width":
+        # FD truncation here is O(eps) (C1 band edge): rel error 1.5e-1 at eps 1e-7, 10x smaller
+        # per decade, AD the limit (job 11743078); check_grads at 1e-7 failed at 1.19e-3 once the
+        # diagnostics joined (job 11742394).  Assert convergence to AD instead (vote V27).
+        v = jax.random.normal(jax.random.PRNGKey(1), u.shape)
+        ad = np.asarray(jax.jit(lambda u, v: jax.jvp(f, (u,), (v,))[1])(u, v))
+        errs = [np.abs((np.asarray(f(u + e * v)) - np.asarray(f(u - e * v))) / (2 * e) - ad).max()
+                / np.abs(ad).max() for e in (1e-6, 1e-7, 1e-8)]
+        assert errs[-1] < errs[0] and all(b <= 1e-6 or a / b >= 5.0 for a, b in zip(errs, errs[1:])), errs
+    else:
+        check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
     f_hard = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, dict(DEFAULTS, **{field: 0.0})))

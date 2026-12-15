@@ -51,6 +51,7 @@ mutant M21_revert_n0_cap $T2 never_above_one "$(sub "'$MOD'" "'_fmin(1.0, sw.max
 mutant M22_revert_ddt_tie $T2 ddt_tend_zero_tie "$(sub "'$MOD'" "'            tend = _fmax(dq, lo) if'" "'            tend = _fmax(lo, dq) if'")"
 # forward-identical, diagnostic derivative zeroed: only the diagnostics in the FD check can catch it
 mutant M23_diag_grad_zeroed $T2 "gradients_at_the_default and presence" "$(sub "'$MOD'" "'.at[cs, ks].set(tend)'" "'.at[cs, ks].set(jax.lax.stop_gradient(tend))'")"
+mutant M24_diag_grad_zeroed_convergence $T2 "gradients_at_the_default and comparison" "$(sub "'$MOD'" "'.at[cs, ks].set(tend)'" "'.at[cs, ks].set(jax.lax.stop_gradient(tend))'")"
 echo "MUTANTS_DONE"; exit 0
 fi
 if [ -n "${R2:-}" ]; then  # round 2 (codex review of 38057edc3e): one mutant per fix

@@ -236,6 +236,13 @@ compute node).
   covers pr*_gsp and ddt_tend_*; zero-input directions stay covered by the exact
   zero-species and ddt-tie tests (additive FD at zero crosses presence ramps).  Mutant M23
   (diagnostic derivative zeroed, forward identical).
+  With the diagnostics in, `test_gradients_at_the_default[comparison_rel_width]` failed
+  check_grads (rel 1.19e-3 vs rtol 1e-3, job 11742394).  r3_C9 (job 11743078): AD vs central
+  FD error falls 10x per decade of eps in every array (qc 1.47e-1 / 1.47e-2 / 1.47e-3 at eps
+  1e-7 / 1e-8 / 1e-9; diagnostics <= 2e-5), O(eps) truncation at a C1 band edge, AD the limit;
+  presence and limiter fields <= 4e-5 at 1e-7.  V27 (author b, GLM b, codex UNAVAILABLE
+  (timeout 420 s) -> b): for that field the test asserts convergence of FD to AD (error
+  shrinks >= 5x per decade 1e-6..1e-8, or is <= 1e-6) instead of check_grads; mutant M24.
 - C10 CONFIRMED, fixed (V26 a/a/a): job 11737349 counted M7/M8 as killed by AttributeError
   ('numpy.ndarray' object has no attribute 'at'), not by their assertions.  The runner now
   requires the unedited -k selection to pass first (else VOID).
