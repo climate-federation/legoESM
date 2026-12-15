@@ -194,7 +194,8 @@ def real6_budget(record, batch, run_dir, log_path):
         batch_comparison=batch_comparison,
         duplicated_mae_s_per_epoch=16*(mae-single_mae),
         duplicated_mae_majority_gap_verdict=('CONFIRM' if 16*(mae-single_mae) > 480 else 'REFUTE'),
-        batch_status='UNMEASURED' if batch is None else batch.get('status','INCOMPLETE'))
+        batch_status='UNMEASURED' if batch is None else batch.get('status','INCOMPLETE'),
+        batch_failure_log=None if batch is None else batch.get('failure_log'))
 
 
 def plot_real6(record, batch, run_dir, log_path, out):
@@ -219,7 +220,7 @@ def plot_real6(record, batch, run_dir, log_path, out):
     values = {**budget['levers'], 'Unattributed cost (not a saving)':budget['unattributed_s_per_epoch']/3600}
     if budget['batch_status'] != 'FIT':
         # Unknown is a text annotation, never a zero-saving bar.
-        batch_note = 'Batch 2: '+budget['batch_status']+'; saving unknown'
+        batch_note = 'Batch 2: '+budget['batch_status']+'; '+('no eligible saving' if budget['batch_status'] == 'OOM' else 'saving unknown')
     else:
         batch_note = 'Batch 2: six-day FIT; changes optimizer updates'
     ordered = sorted(values.items(), key=lambda p:p[1])
@@ -242,6 +243,7 @@ def main(argv=None):
     parser.add_argument('--fp32', type=Path)
     parser.add_argument('--batch', type=Path, help='Two-replica capacity/throughput record')
     parser.add_argument('--precision-reference', type=Path, help='Matched fp64 window for --fp32')
+    parser.add_argument('--batch-log', type=Path, help='Failure evidence for an incomplete capacity record')
     parser.add_argument('--run5-dir', type=Path)
     parser.add_argument('--run5-log', type=Path)
     parser.add_argument('--out', type=Path, required=True)
@@ -250,6 +252,10 @@ def main(argv=None):
     record = json.loads(args.profile.read_text())
     if record.get('mode') == 'real6_no_updates':
         batch = json.loads(args.batch.read_text()) if args.batch else None
+        if batch is not None and batch.get('status') != 'FIT' and args.batch_log:
+            failure_log = args.batch_log.read_text()
+            if 'RESOURCE_EXHAUSTED' in failure_log and 'Out of memory' in failure_log:
+                batch = {**batch, 'status':'OOM', 'failure_log':str(args.batch_log)}
         plot_real6(record, batch, args.run5_dir, args.run5_log, args.out)
         return
     if record.get('batch_size', 1) != 1:

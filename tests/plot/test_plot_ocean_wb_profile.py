@@ -141,6 +141,10 @@ def test_real6_budget_keeps_job_cost_and_signed_residual(tmp_path):
     assert result['unattributed_s_per_epoch'] == -100  # preserve over-prediction
     assert result['levers']['MAE reuse four duplicate rollouts (estimate)'] == pytest.approx(704/3600)
     assert not any('Batch' in k for k in result['levers'])
+    failed = M.real6_budget(record,{'status':'OOM','failure_log':'fixture.log'},tmp_path,log)
+    assert failed['batch_status'] == 'OOM'
+    assert failed['batch_failure_log'] == 'fixture.log'
+    assert not any('Batch' in k for k in failed['levers'])
     # A planted missing MAE call changes the budget by 16*11, so this is not self-comparison.
     record['mae_five_call_s'] = [44,44]
     assert M.real6_budget(record,None,tmp_path,log)['unattributed_s_per_epoch'] == 76
