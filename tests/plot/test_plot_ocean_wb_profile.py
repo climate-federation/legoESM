@@ -30,3 +30,14 @@ def test_trace_reports_idle_and_launches():
 def test_missing_gpu_trace_is_unknown_not_idle():
     result = M.summarize_trace([{'ph':'X','name':'profile_warm_forward','ts':0,'dur':10}])
     assert result['profile_warm_forward']['idle_fraction'] is None
+
+
+def test_capacity_record_does_not_require_scalar_forward(tmp_path):
+    import json
+    source = tmp_path / 'capacity.json'
+    source.write_text(json.dumps({'batch_size':2, 'days':1,
+        'value_and_grad_warm_s':[4.,4.1], 'value_and_grad_executable_memory':{'temp_size_in_bytes':123}}))
+    M.main([str(source), '--out', str(tmp_path/'figures')])
+    result = json.loads((tmp_path/'figures/batch_summary.json').read_text())
+    assert result['batch_size'] == 2
+    assert result['warm_s'] == [4.,4.1]

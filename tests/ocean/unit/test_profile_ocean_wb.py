@@ -89,3 +89,7 @@ def test_fd_control_rejects_planted_wrong_gradient(tmp_path, monkeypatch):
     assert record['gradients'] == [37.]
     assert not record['ad_fd_gate_passed']
     assert all(not g['passed'] for g in record['ad_fd_gate'])
+
+
+def test_timer_accepts_checkpoint_without_array_result():
+    assert M.timed(lambda: None)[0] is None

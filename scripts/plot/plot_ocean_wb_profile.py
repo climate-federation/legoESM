@@ -59,10 +59,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', type=Path)
     parser.add_argument('--fp32', type=Path)
+    parser.add_argument('--precision-reference', type=Path, help='Matched fp64 window for --fp32')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     record = json.loads(args.profile.read_text())
+    if record.get('batch_size', 1) != 1:
+        (args.out/'batch_summary.json').write_text(json.dumps({
+            'batch_size': record['batch_size'], 'days': record['days'],
+            'warm_s': record['value_and_grad_warm_s'],
+            'memory_stats': record.get('memory_stats'),
+            'executable_memory': record['value_and_grad_executable_memory']}, indent=2))
+        return
+    scale = 6 * 16 / record['days']
     traces = sorted(args.profile.parent.glob('trace/**/*.trace.json.gz'))
     if len(traces) > 1:
         raise ValueError('Ambiguous trace directory: use a fresh output directory per run')
@@ -80,24 +89,32 @@ def main(argv=None):
     split.update(forward_compile_s=record['forward_compile_s'],
                  gradient_compile_s=record['value_and_grad_compile_s'],
                  forward_s=forward, backward_increment_s=combined-forward,
-                 ad_fd_gate_s=record.get('ad_fd_gate_s', 0))
+                 probe_ad_fd_gate_s=record.get('ad_fd_gate_s', 0))
+    for key in ('epoch_mae_compile_s', 'checkpoint_write_s'):
+        if key in record:
+            split[key] = record[key]
+    if 'epoch_mae_warm_s' in record:
+        split['epoch_mae_s'] = float(np.median(record['epoch_mae_warm_s']))
     fig, ax = plt.subplots(figsize=(10,5))
     ax.barh(list(split), list(split.values()), color='#0072B2')
-    ax.set(xlabel='Wall time [s]', title='OceanBench profile — 2026-12-15 — 1 sample, 1 day\nCold setup + compile + gate; warm forward and backward increment')
+    ax.set(xlabel='Wall time [s]', title=f"OceanBench profile — 2026-12-15 — 1 sample, {record['days']} day(s)\nCold setup + compile + probe gate; warm execution")
     fig.tight_layout(); fig.savefig(args.out/'wall_split.png', dpi=180); plt.close(fig)
     # These are upper bounds for changing diagnostics/scheduling, not proven speedups.
     levers = {'Persistent compile reuse (5-epoch amortized ceiling)':
-              (record['forward_compile_s']+record['value_and_grad_compile_s'])/5/3600}
+              (record['value_and_grad_compile_s']+record.get('epoch_mae_compile_s',0))/5/3600}
     if 'epoch_mae_warm_s' in record:
-        levers['Omit epoch MAE (changes diagnostics; ceiling)'] = float(np.median(record['epoch_mae_warm_s']))*6*16/3600
+        levers['Omit epoch MAE (changes diagnostics; ceiling)'] = float(np.median(record['epoch_mae_warm_s']))*scale/3600
     if args.fp32:
         other = json.loads(args.fp32.read_text())
+        reference = json.loads(args.precision_reference.read_text()) if args.precision_reference else record
+        if (reference['date'], reference['days'], reference['names']) != (other['date'], other['days'], other['names']):
+            raise ValueError('Precision comparisons require identical sample, rollout and parameter names')
         if ('value_and_grad_warm_s' in other and other.get('value_and_grad_hlo_f64_array_mentions') == 0):
-            levers['FP32 — user decision (estimated)'] = (combined-np.median(other['value_and_grad_warm_s']))*6*16/3600
-            comparison = {'loss_abs': abs(record['loss']-other['loss']),
-                'loss_rel': abs(record['loss']-other['loss'])/abs(record['loss']),
+            levers['FP32 — user decision (estimated)'] = (np.median(reference['value_and_grad_warm_s'])-np.median(other['value_and_grad_warm_s']))*6*16/reference['days']/3600
+            comparison = {'loss_abs': abs(reference['loss']-other['loss']),
+                'loss_rel': abs(reference['loss']-other['loss'])/abs(reference['loss']),
                 'gradients': {name: {'fp64': a, 'fp32': b, 'abs': abs(a-b), 'rel': abs(a-b)/max(abs(a),np.finfo(float).tiny)}
-                              for name,a,b in zip(record['names'],record['gradients'],other['gradients'])}}
+                              for name,a,b in zip(reference['names'],reference['gradients'],other['gradients'])}}
             (args.out/'precision_comparison.json').write_text(json.dumps(comparison, indent=2))
     ordered = sorted(levers.items(), key=lambda p:p[1])
     fig, ax = plt.subplots(figsize=(10,4))
@@ -106,7 +123,7 @@ def main(argv=None):
            title='OceanBench levers — 2026-12-15 — 1 sample measured\nLinear estimates and ceilings; no optimization adopted')
     fig.tight_layout(); fig.savefig(args.out/'ranked_levers.png', dpi=180); plt.close(fig)
     (args.out/'estimates.json').write_text(json.dumps(dict(forward_s=forward, combined_s=combined,
-        six_day_16_sample_training_gpu_h=combined*6*16/3600, levers=levers),indent=2))
+        six_day_16_sample_training_gpu_h=combined*scale/3600, levers=levers),indent=2))
 
 
 if __name__ == '__main__':
