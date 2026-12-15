@@ -105,7 +105,8 @@ def _mpas_pe(integ):
 def _mpas_nh(integ):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.grids.vertical import (create_height_coordinate,
-                                        compute_terrain_metric)
+                                        compute_terrain_metric,
+                                        compute_base_state_3d)
     from legoesm.core.state import MPASNonHydrostaticState
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
         MPASCompressibleEulerConfig, MPASCompressibleEulerModel)
@@ -128,9 +129,11 @@ def _mpas_nh(integ):
                    units="m2/s2"),
         tracers=Field(data=z(mesh.nCells, nl, 0), name="tracers",
                       dims=("nCells", "nlev", "tracer"), units="kg/kg"))
+    tm = compute_terrain_metric(zs, hc)
     m = MPASCompressibleEulerModel(
-        mesh, hc, compute_terrain_metric(zs, hc), MPASCompressibleEulerConfig(
-            nu_del2=1e4, n_acoustic_substeps=4, outer_integrator=integ))
+        mesh, hc, tm, MPASCompressibleEulerConfig(
+            nu_del2=1e4, n_acoustic_substeps=4, outer_integrator=integ),
+        base_state=compute_base_state_3d(hc, tm))
     return (lambda s: m.step(s, 5.0), s0,
             lambda s: s.phis.data, lambda s, t: s._replace(phis=s.phis.replace(data=t)), m)
 
