@@ -292,3 +292,79 @@ def test_extra_directories_train_and_validate_but_not_normalise(data, tmp_path, 
     np.savez(shifted / "grid_static.npz", **{**g, "lat_deg": g["lat_deg"] + 1.0})
     with pytest.raises(SystemExit, match="not on the grid"):
         trainer.main(_args(root, tmp_path / "y", 1, "--extra-data", str(shifted)))
+
+
+@pytest.mark.parametrize('stop_step', [1, 2, 3])
+def test_mid_epoch_resume_exact_x64(data, tmp_path, monkeypatch, stop_step):
+    """Real SFNO, including a short final batch and a later-epoch interruption."""
+    from legoesm.ml import training
+    import jax.numpy as jnp
+    import os
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, grid = data
+    full, resumed = tmp_path / 'full', tmp_path / 'resumed'
+    extra = ('--checkpoint-every-steps', '1')
+    trainer.main(_args(root, full, 2, *extra))
+    original = training.save_checkpoint
+
+    def interrupted(tree, path, **kwargs):
+        original(tree, path, **kwargs)
+        if Path(path).name == 'partial.eqx' and int(tree[2]['global_step']) == stop_step:
+            raise RuntimeError('planted walltime interruption')
+
+    monkeypatch.setattr(training, 'save_checkpoint', interrupted)
+    with pytest.raises(RuntimeError, match='planted walltime'):
+        trainer.main(_args(root, resumed, 2, *extra))
+    monkeypatch.setattr(training, 'save_checkpoint', original)
+    trainer.main(_args(root, resumed, 2, *extra, '--resume'))
+    run = json.loads((full / 'run.json').read_text())
+    model, opt = trainer.build(run, N_STATE, N_PLEV, W, grid)
+    template = (model, opt.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0))
+    a, b = [_leaves(p / 'epoch_0001.eqx', template) for p in (full, resumed)]
+    diffs = []
+    for x, y in zip(a, b):
+        np.testing.assert_array_equal(x, y)
+        diffs.append(float(np.max(np.abs(np.asarray(x) - np.asarray(y)))))
+    rows = [[json.loads(s) for s in (p / 'metrics.jsonl').read_text().splitlines()]
+            for p in (full, resumed)]
+    assert [r['epoch'] for r in rows[1]] == [0, 1]
+    for x, y in zip(*rows):
+        assert {k: v for k, v in x.items() if k != 'seconds'} == {
+            k: v for k, v in y.items() if k != 'seconds'}
+    assert any(np.issubdtype(x.dtype, np.float64) for x in a)
+    # Reset Adam/schedule at resume: parity MUST fail on these nonzero updates.
+    run_b = json.loads((resumed / 'run.json').read_text())
+    m, opt_b, p = training.load_checkpoint(
+        (model, opt.init(eqx.filter(model, eqx.is_array)), trainer.progress_template(run_b)),
+        resumed / 'partial.eqx')
+    assert int(p['global_step']) == 4
+    assert any(not np.array_equal(x, y) for x, y in zip(
+        jax.tree.leaves(opt_b), jax.tree.leaves(opt.init(eqx.filter(m, eqx.is_array)))))
+    artifact = os.environ.get('SFNO_R3_ROOT')
+    if artifact:
+        Path(artifact, f'parity_step{stop_step}.json').write_text(json.dumps({
+            'stop_step': stop_step, 'n_model_optimizer_epoch_leaves': len(a),
+            'leaf_max_abs_differences': diffs, 'losses_identical': True,
+            'full_losses': [r['train_loss'] for r in rows[0]],
+            'resumed_losses': [r['train_loss'] for r in rows[1]],
+            'precision': 'double', 'n_training_starts': 3,
+            'batch_size': 2, 'epochs': 2}, indent=2))
+
+
+def test_partial_controls_refuse_planted_changes():
+    run = dict(train=list(range(7)), batch_size=3, seed=3, epochs=4)
+    p = trainer.progress_template(run)
+    order, state = trainer.epoch_order(3, 1, 7)
+    p.update(epoch=np.asarray(1), next_sample=np.asarray(3), global_step=np.asarray(4),
+             order=order, rng_state=state)
+    p['losses'][0] = 0.125
+    trainer.validate_progress(p, run)
+    for field in ('version', 'next_sample', 'global_step', 'order', 'rng_state', 'run_hash', 'losses'):
+        bad = {k: v.copy() for k, v in p.items()}
+        if field == 'losses':
+            bad[field][0] = np.nan
+        else:
+            bad[field].flat[0] += 1
+        with pytest.raises(SystemExit, match='partial'):
+            trainer.validate_progress(bad, run)

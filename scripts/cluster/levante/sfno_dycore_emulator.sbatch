@@ -2,7 +2,7 @@
 # SFNO dycore emulator: remap cube samples to a Gaussian grid, or train.
 #   sbatch --array=0-$((N_SHARDS-1)) --export=ALL,TASK=remap,SAMPLES=..,OUT=..,NMAX=..,DEALIAS=..,N_SHARDS=.. \
 #       scripts/cluster/levante/sfno_dycore_emulator.sbatch
-#   sbatch --export=ALL,TASK=train,DATA=..,EXTRA=..,OUT=..,EMBED=..,BLOCKS=..,SPECTRAL=..,EPOCHS=..,BATCH=..,WARMUP=..,SEED=..,PRECISION=..,SH_GEMM=.. \
+#   sbatch --export=ALL,TASK=train,DATA=..,EXTRA=..,OUT=..,EMBED=..,BLOCKS=..,SPECTRAL=..,EPOCHS=..,BATCH=..,WARMUP=..,SEED=..,PRECISION=..,SH_GEMM=..,CHECKPOINT_EVERY_STEPS=.. \
 #       scripts/cluster/levante/sfno_dycore_emulator.sbatch        (RESUME=1 to continue)
 #   EXTRA: space-separated further sample directories, empty for none.
 # Every setting is required (no defaults).
@@ -38,6 +38,7 @@ case "$TASK" in
         --embed-dim "$EMBED" --n-blocks "$BLOCKS" --spectral-weights "$SPECTRAL" \
         --epochs "$EPOCHS" --batch-size "$BATCH" --warmup-steps "$WARMUP" --seed "$SEED" \
         --precision "$PRECISION" \
+        --checkpoint-every-steps "${CHECKPOINT_EVERY_STEPS?set CHECKPOINT_EVERY_STEPS (0 = epochs only)}" \
         ${RESUME:+--resume} ;;
   *) echo "TASK must be remap or train" >&2; exit 2 ;;
 esac

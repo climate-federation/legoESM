@@ -33,7 +33,10 @@ from the training samples of ``--data`` only, and the validation loss is also
 reported per directory (votes author / codex / GLM recorded in the commit).
 
 Every epoch writes ``epoch_NNNN.eqx`` = (model, optimizer state, epoch): a
-full resumable state.  ``run.json`` records the settings, the sample lists
+full resumable state. With ``--checkpoint-every-steps N``, an atomic rolling
+``partial.eqx`` also preserves the exact next batch, permutation, shuffle RNG,
+loss history and global optimizer step. Epoch files retain their legacy format.
+``run.json`` records the settings, the sample lists
 and the hashes of the statistics and of the grid file; ``--resume`` refuses anything that differs.  The first step refuses to train if any trainable leaf
 has an identically zero or non-finite gradient.
 """
@@ -218,6 +221,60 @@ def require_finite(tree, what):
         raise SystemExit(f"non-finite {what}: {bad}")
 
 
+def epoch_order(seed, epoch, n):
+    """Existing PCG64 shuffle and its state immediately after permutation."""
+    rng = np.random.default_rng([seed, epoch])
+    order = rng.permutation(n)
+    state = json.dumps(rng.bit_generator.state, sort_keys=True).encode()
+    # Fixed shape permits an Equinox reload template independent of RNG values.
+    return order, np.frombuffer(state.ljust(512, b"\0"), dtype=np.uint8).copy()
+
+
+def progress_template(run):
+    """Array-only rolling state; optimizer includes Adam and schedule counters.
+
+    There is no stochastic forward RNG: build fixes dropout=0. Seed/epoch
+    generate the next epoch's shuffle; the current exact permutation and PCG64
+    state are both retained and checked, including the NumPy version in run.json.
+    """
+    n = len(run["train"])
+    return {"version": np.asarray(1), "epoch": np.asarray(0),
+            "next_sample": np.asarray(0), "global_step": np.asarray(0),
+            "order": np.zeros(n, dtype=np.int64),
+            "rng_state": np.zeros(512, dtype=np.uint8),
+            "losses": np.zeros(-(-n // run["batch_size"]), dtype=np.float64),
+            "run_hash": np.frombuffer(hashlib.sha256(
+                json.dumps(run, sort_keys=True).encode()).digest(), dtype=np.uint8).copy()}
+
+
+def validate_progress(p, run):
+    """Refuse inconsistent progress instead of silently restarting an epoch."""
+    n, bs = len(run["train"]), run["batch_size"]
+    e, s, g = (int(p[k]) for k in ("epoch", "next_sample", "global_step"))
+    template = progress_template(run)
+    if (int(p["version"]) != 1 or not 0 <= e < run["epochs"]
+            or not 0 < s <= n or (s != n and s % bs)
+            or g != e * len(p["losses"]) + -(-s // bs)
+            or not np.array_equal(p["run_hash"], template["run_hash"])):
+        raise SystemExit("--resume: invalid partial identity/position/step")
+    order, state = epoch_order(run["seed"], e, n)
+    if not (np.array_equal(p["order"], order) and np.array_equal(p["rng_state"], state)):
+        raise SystemExit("--resume: partial data order/RNG differs")
+    if not np.all(np.isfinite(p["losses"][: -(-s // bs)])):
+        raise SystemExit("--resume: partial losses are non-finite")
+
+
+def record_epoch(out, row):
+    """Publish metrics before the epoch state; replay replaces unfinished rows."""
+    path = out / "metrics.jsonl"
+    rows = ([json.loads(line) for line in path.read_text().splitlines()]
+            if path.exists() else [])
+    rows = [r for r in rows if r["epoch"] < row["epoch"]] + [row]
+    tmp = path.with_suffix(".jsonl.tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    os.replace(tmp, path)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", required=True, help="directory of remapped stores")
@@ -234,8 +291,12 @@ def main(argv=None):
     ap.add_argument("--precision", required=True, choices=PRECISIONS,
                     help="precision of the whole network (weights, transforms, loss)")
     ap.add_argument("--resume", action="store_true",
-                    help="continue from the newest epoch_NNNN.eqx in --out-dir")
+                    help="continue from the latest epoch or atomic partial state")
+    ap.add_argument("--checkpoint-every-steps", type=int, default=0,
+                    help="atomic partial checkpoint cadence; 0 = epoch files only")
     args = ap.parse_args(argv)
+    if args.checkpoint_every_steps < 0 or args.batch_size <= 0 or args.epochs <= 0:
+        ap.error("checkpoint cadence must be >=0; batch size and epochs must be >0")
 
     import jax
     import jax.numpy as jnp
@@ -270,13 +331,15 @@ def main(argv=None):
     # normalisation all follow from it).
     stats_file, run_file = out / "stats.npz", out / "run.json"
     saved = sorted(out.glob("epoch_*.eqx"))
+    partial = out / "partial.eqx"
     if not args.resume:
-        if saved or run_file.exists():
+        if saved or partial.exists() or run_file.exists():
             raise SystemExit(f"{out} holds a run; pass --resume or use a new directory")
         np.savez(stats_file, **compute_stats(split[data]["train"], grid.weights))
-    elif not (saved and run_file.exists() and stats_file.exists()):
+    elif not ((saved or partial.exists()) and run_file.exists() and stats_file.exists()):
         raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
-    run = {**{k: v for k, v in vars(args).items() if k != "resume"},
+    run = {**{k: v for k, v in vars(args).items()
+              if k != "resume" and (k != "checkpoint_every_steps" or v != 0)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
@@ -284,6 +347,8 @@ def main(argv=None):
            "stats_sha256": hashlib.sha256(stats_file.read_bytes()).hexdigest(),
            "grid_static_sha256": hashlib.sha256(
                (data / "grid_static.npz").read_bytes()).hexdigest()}
+    if args.checkpoint_every_steps:
+        run["shuffle_numpy_version"] = np.__version__
     if run["sh_env"]["LEGOESM_SH_GEMM_BF16"] not in ("", "0"):
         raise SystemExit("LEGOESM_SH_GEMM_BF16 is for inference only; unset it to train")
     if args.resume:
@@ -304,15 +369,25 @@ def main(argv=None):
     model, optimizer = build(run, n_state, n_plev, const, grid)
     opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
     first = 0
-    if args.resume:
+    if args.resume and saved:
         model, opt_state, done = load_checkpoint((model, opt_state, jnp.asarray(0)), saved[-1])
         first = int(done) + 1
         print(f"[RESUME] {saved[-1].name}", flush=True)
+    progress = None
+    if args.resume and partial.exists():
+        model_p, opt_p, p = load_checkpoint(
+            (model, opt_state, progress_template(run)), partial)
+        validate_progress(p, run)
+        if int(p["epoch"]) >= first:
+            if int(p["epoch"]) != first:
+                raise SystemExit("--resume: partial skips an unpublished epoch")
+            model, opt_state, progress = model_p, opt_p, p
+            print(f"[RESUME] partial epoch {first} next sample {int(p['next_sample'])}", flush=True)
 
     def loss_of(m, x, y, w):
         return area_weighted_mse(jax.vmap(lambda v: m(v, grid))(x), y, grid.weights, w)
 
-    if first == 0:
+    if first == 0 and progress is None:
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
         grads = eqx.filter_grad(loss_of)(model, *batch([train[i] for i in order[:args.batch_size]]))
         assert_no_inert(named_leaves(grads))
@@ -324,14 +399,25 @@ def main(argv=None):
     validate = eqx.filter_jit(loss_of)
     for epoch in range(first, args.epochs):
         tic = time.perf_counter()
-        order = np.random.default_rng([args.seed, epoch]).permutation(len(train))
-        losses = []
-        for s in range(0, len(train), args.batch_size):
+        order, rng_state = epoch_order(args.seed, epoch, len(train))
+        start = int(progress["next_sample"]) if progress is not None else 0
+        losses = (list(np.asarray(progress["losses"])[: -(-start // args.batch_size)])
+                  if progress is not None else [])
+        for s in range(start, len(train), args.batch_size):
             model, opt_state, loss = step(
                 model, opt_state, *batch([train[i] for i in order[s:s + args.batch_size]]))
             losses.append(float(loss))
             if not np.isfinite(losses[-1]):
                 raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")
+            global_step = epoch * -(-len(train) // args.batch_size) + len(losses)
+            if args.checkpoint_every_steps and global_step % args.checkpoint_every_steps == 0:
+                require_finite((model, opt_state), f"state at step {global_step}")
+                p = progress_template(run)
+                p.update(epoch=np.asarray(epoch),
+                         next_sample=np.asarray(min(s + args.batch_size, len(train))),
+                         global_step=np.asarray(global_step), order=order, rng_state=rng_state)
+                p["losses"][:len(losses)] = losses
+                save_checkpoint((model, opt_state, p), partial)
         by_dir = {str(d): [float(validate(model, *batch([p]))) for p in split[d]["validation"]]
                   for d in dirs}
         row = {"epoch": epoch, "train_loss": float(np.mean(losses)),
@@ -339,9 +425,9 @@ def main(argv=None):
                "validation_loss_by_dir": {d: float(np.mean(v)) for d, v in by_dir.items() if v},
                "seconds": time.perf_counter() - tic}
         require_finite((model, opt_state), f"state after epoch {epoch} (not checkpointed)")
+        record_epoch(out, row)
         save_checkpoint((model, opt_state, jnp.asarray(epoch)), out / f"epoch_{epoch:04d}.eqx")
-        with open(out / "metrics.jsonl", "a") as f:
-            f.write(json.dumps(row) + "\n")
+        progress = None
         print(f"[EPOCH] {json.dumps(row)}", flush=True)
 
 
