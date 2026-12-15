@@ -595,6 +595,24 @@ def main() -> int:
     # nd==1 keeps the old on-device build: that lane TIMES the
     # single-device step, so its state belongs on the accelerator.
     import contextlib
+    from legoesm.core.numerics_mode import current_numerics, numerics_scope
+    _outer_num_stack = contextlib.ExitStack()
+    if current_numerics() is None and os.environ.get("LEGOESM_NEMO_EXACT", "0") != "1":
+        _outer_num_stack.enter_context(numerics_scope("nemo_fast"))
+    try:
+        return _main_body(args, nd, n_lat, prec, _prec_label, _dtype_bytes)
+    finally:
+        _outer_num_stack.close()
+
+
+def _main_body(args, nd, n_lat, prec, _prec_label, _dtype_bytes):
+    import contextlib
+    from legoesm.core.numerics_mode import current_numerics
+    from legoesm.ocean.dynamics.sharded_ocean_step import (
+        gather_state_latlon,
+        make_sharded_ocean_step,
+        shard_state_latlon,
+    )
     _build_ctx = contextlib.nullcontext()
     if nd > 1:
         try:
@@ -1114,6 +1132,7 @@ def main() -> int:
             "solver_iters": solver_iters,
             "solver_iters_mode": solver_iters_mode,
             "zero_forcing_probe_measured": zero_forcing_probe_measured,
+            "numerics_mode": current_numerics() or "nemo_exact",
         },
     ))
     rec["state_nonfinite_values"] = state_nonfinite

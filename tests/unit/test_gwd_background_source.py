@@ -235,10 +235,10 @@ def test_momentum_fixer_uses_the_pre_limiter_stress():
             return out
 
         def spy_fix(tend_level, dt, dpm, uu, vv, du, dv, ds, pint, gravit,
-                    tau_net, xv, yv):
+                    tau_net, xv, yv, **kw):
             seen["tau_net"] = np.asarray(tau_net)
             return orig_fix(tend_level, dt, dpm, uu, vv, du, dv, ds, pint,
-                            gravit, tau_net, xv, yv)
+                            gravit, tau_net, xv, yv, **kw)
 
         mod.gw_drag_prof, mod.momentum_energy_conservation = spy_prof, spy_fix
         try:

@@ -462,3 +462,55 @@ class TestMPASNHDifferentiable:
         grad = jax.grad(loss_fn)(base_state.tracers.data)
         assert grad.shape == base_state.tracers.data.shape
         assert bool(jnp.all(jnp.isfinite(grad)))
+
+
+def test_mpas_nh_physics_sees_the_dynamics_moist_eos(mpas_setup, monkeypatch):
+    """MPAS-NH microphysics and radiation take p and T = theta*pi from the
+    dycore's moist EOS (theta_m on the dry density), not the dry EOS; with
+    q_v = 0.014 the two pressures differ by ~3 %."""
+    import legoesm.atmosphere.physics.microphysics.integration as mi
+    import legoesm.atmosphere.physics.radiation.integration as ri
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
+    from legoesm.atmosphere.physics.radiation.output import RadiationOutput
+    from legoesm.atmosphere.physics.thermodynamics import (
+        pressure_from_eos, sanitize_theta_rho)
+
+    mesh, hc, tm = mpas_setup["mesh"], mpas_setup["hc"], mpas_setup["tm"]
+    ncol, nlev = mpas_setup["ncol"], mpas_setup["nlev"]
+    state = mpas_setup["state"]
+    tr = jnp.zeros((ncol, nlev, 4), dtype=jnp.float64).at[..., 0].set(0.014)
+    s = state._replace(tracers=state.tracers.replace(data=tr))
+    theta, rho = sanitize_theta_rho(hc.theta_ref + s.theta_prime.data,
+                                    hc.rho_ref + s.rho_prime.data)
+    p_moist = pressure_from_eos(rho, theta + moist_theta_factors(theta, tr)[0])
+    T_moist = theta * (p_moist / constants.p_ref) ** constants.kappa
+    assert float(jnp.min(p_moist / pressure_from_eos(rho, theta))) > 1.02
+
+    cap = {}
+    real_kessler = mi.kessler_microphysics
+
+    def _spy_micro(T, q_v, hydro, p_full, *args, **kwargs):
+        cap["micro"] = (T, p_full)
+        return real_kessler(T, q_v, hydro, p_full, *args, **kwargs)
+
+    monkeypatch.setattr(mi, "kessler_microphysics", _spy_micro)
+    make_microphysics_physics(
+        MicrophysicsConfig(scheme="kessler", kessler=KesslerConfig()),
+        model_type="mpas_nh", dt=20.0)(s, mesh, hc, tm)
+
+    def _spy_rad(**kwargs):
+        cap["rad"] = (kwargs["T"], kwargs["p_full"])
+        z, zh = jnp.zeros((ncol, nlev)), jnp.zeros((ncol, nlev + 1))
+        return RadiationOutput(lw_flux_up=zh, lw_flux_down=zh, sw_flux_up=zh,
+                               sw_flux_down=zh, heating_rate=z,
+                               lw_heating_rate=z, sw_heating_rate=z)
+
+    monkeypatch.setattr(ri, "_call_radiation_backend", _spy_rad)
+    make_radiation_physics(RadiationConfig(scheme="gray", gray=GrayRadiationConfig()),
+                           model_type="mpas_nh")(s, mesh, hc, tm)
+
+    for name in ("micro", "rad"):
+        T, p = cap[name]
+        assert jnp.allclose(p, p_moist, rtol=1e-12, atol=0.0), name
+        assert jnp.allclose(T, T_moist, rtol=1e-12, atol=0.0), name

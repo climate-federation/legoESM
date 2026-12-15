@@ -40,12 +40,13 @@ def test_nh_mass_conservation_mpas():
     from legoesm.core.conservation import compute_nh_dry_mass_mpas
 
     mesh = create_voronoi_mesh(4)
-    state, hcoord, tmetric = dcmip25_tc1_init_mpas(mesh, n_levels=10)
+    state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(mesh, n_levels=10)
     cfg = MPASCompressibleEulerConfig(
         n_acoustic_substeps=10,
         fix_mass=True, anchor_mass_to_initial=True,
     )
-    model = MPASCompressibleEulerModel(mesh, hcoord, tmetric, cfg)
+    model = MPASCompressibleEulerModel(
+        mesh, hcoord, tmetric, cfg, base_state=base_state)
 
     def _mass(s):
         return float(compute_nh_dry_mass_mpas(
@@ -59,7 +60,7 @@ def test_nh_mass_conservation_mpas():
 
 
 def test_nh_mass_conservation_spectral():
-    """Spectral NH (iter-9): ``rho_prime_hat[0,:] += Δρ·sqrt(4π)``."""
+    """Spectral NH (iter-9): ``jrho_prime_hat += Δρ·analysis(J)``."""
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
         SpectralCompressibleEulerModel, SpectralNHConfig,
@@ -105,12 +106,13 @@ def test_long_run_nh_mass_conservation_mpas():
     from legoesm.core.conservation import compute_nh_dry_mass_mpas
 
     mesh = create_voronoi_mesh(4)
-    state, hcoord, tmetric = dcmip25_tc1_init_mpas(mesh, n_levels=10)
+    state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(mesh, n_levels=10)
     cfg = MPASCompressibleEulerConfig(
         n_acoustic_substeps=10,
         fix_mass=True, anchor_mass_to_initial=True,
     )
-    model = MPASCompressibleEulerModel(mesh, hcoord, tmetric, cfg)
+    model = MPASCompressibleEulerModel(
+        mesh, hcoord, tmetric, cfg, base_state=base_state)
 
     def _mass(s):
         return float(compute_nh_dry_mass_mpas(
@@ -131,7 +133,8 @@ def test_long_run_nh_mass_conservation_spectral():
 
     Parallel to iter-33/34/60 long-run guards on cube PE / cube SW /
     cube NH / MPAS NH.  Validates iter-9 spectral NH anchored fixer
-    (`rho_prime_hat[0,:] += Δρ·sqrt(4π)`).  Direct measurement: drift
+    (`jrho_prime_hat += Δρ·analysis(J)`).  Direct measurement before
+    #2682 (rho' prognostic, fixer on the (0,0) mode): drift
     = 1.94e-16 on T21 spectral NH with DCMIP-2025 TC1 init.
     """
     from legoesm.grids.gaussian import create_gaussian_grid

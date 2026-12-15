@@ -376,3 +376,13 @@ def test_land_canopy_sw_scheme_round_trip():
     cfg = build_config_from_args(_parse_args([
         "--lat", "45.0", "--land-canopy-sw-scheme", "two_stream"])).land.surface_scheme
     assert cfg.sw_scheme == "two_stream"
+
+
+def test_soil_fill_depth_by_flag_round_trips():
+    assert build_config_from_args(
+        _parse_args(["--lat", "45.0"])).land.soil_grid.fill_depth_by == "dz_top"
+    cfg = build_config_from_args(
+        _parse_args(["--lat", "45.0", "--soil-fill-depth-by", "growth_factor"]))
+    assert cfg.land.soil_grid.fill_depth_by == "growth_factor"
+    with pytest.raises(SystemExit):
+        _parse_args(["--lat", "45.0", "--soil-fill-depth-by", "bogus"])

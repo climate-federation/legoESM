@@ -466,3 +466,54 @@ class TestHelpers:
     def test_field_metadata_none(self, land_state):
         meta = _extract_field_metadata(land_state)
         assert meta["runoff"]["is_none"] is True
+
+
+def test_legacy_field_is_refused(tmp_path):
+    """A field a state class declares renamed-and-redefined must not load."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_nh import SpectralNHState
+
+    class _Renamed(NamedTuple):
+        new: Field
+        checkpoint_legacy_fields = {"old": "replaced by new"}
+
+    f = Field(data=jnp.ones(3), name="x", dims=("x",), units="1")
+    path = tmp_path / "legacy.npz"
+    np.savez(path, old=np.ones(3))
+    with pytest.raises(ValueError, match="old: replaced by new"):
+        load_state_checkpoint(path, _Renamed(new=f), strict=False)
+    from legoesm.io.state_checkpoint import _validate_metadata
+    issues = _validate_metadata({"saved_fields": ["old"]}, _Renamed(new=f), None)
+    assert any(i.startswith("ERROR: legacy field 'old'") for i in issues)
+    # The spectral NH state declares its pre-#2682 density field.
+    assert "rho_prime_hat" in SpectralNHState.checkpoint_legacy_fields
+
+
+def test_field_encoding_marker_is_required(tmp_path):
+    """A field whose array is ambiguous across encodings must load only with
+    a sidecar naming the declared encoding (spectral NH: a mixing-ratio
+    checkpoint's tracers_hat has the J*rho*q key and shape)."""
+    import os
+    from legoesm.atmosphere.dynamics.gcm import spectral_nh as sn
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import create_height_coordinate
+
+    assert sn.SpectralNHState.checkpoint_field_encodings == {
+        "jrho_prime_hat": sn._JRHO_NAME, "tracers_hat": sn._JRQ_NAME}
+    state = sn.nh_rest_state_spectral(
+        create_gaussian_grid(5), create_height_coordinate(4, 10000.0), n_tracers=1)
+    good = tmp_path / "good.npz"
+    save_state_checkpoint(good, state, 0, 0.0, 1.0)
+    loaded, *_ = load_state_checkpoint(good, state)
+    assert loaded.tracers_hat.name == sn._JRQ_NAME
+    # Main-format (mixing-ratio) tracers: same arrays, legacy Field.name.
+    q_state = state._replace(tracers_hat=state.tracers_hat.replace(
+        name="tracers_hat", units="kg/kg"))
+    bad = tmp_path / "q.npz"
+    save_state_checkpoint(bad, q_state, 0, 0.0, 1.0)
+    with pytest.raises(ValueError, match="'J_rho_q_hat'; got 'tracers_hat'"):
+        load_state_checkpoint(bad, state, strict=False)
+    # Without its metadata sidecar the template would vouch for the array.
+    os.remove(next(p for p in tmp_path.iterdir()
+                   if p.name.startswith("good") and p.suffix == ".json"))
+    with pytest.raises(ValueError, match="no companion metadata"):
+        load_state_checkpoint(good, state, strict=False)

@@ -27,6 +27,10 @@ class LandState(NamedTuple):
     # step.  Independent of any externally prescribed
     # ``CanopyLandParams.TgC`` (which takes precedence when both are set).
     TgC: jax.Array | None = None
+    # Lower-layer soil temperature [K] of the two-layer slab
+    # (``LandConfig.two_layer_soil``); ``T_soil`` is then the top layer.
+    # ``None`` for the single slab.  Same shape as ``T_soil``.
+    T_soil_low: Field | None = None
 
 
 class MultiLayerLandState(NamedTuple):
@@ -99,3 +103,7 @@ class MultiLayerLandState(NamedTuple):
     # it does not.  Present iff ``config.thermal.snow_insulation``; ``None``
     # (default) keeps the legacy heat-free snow bucket.  Appended last.
     T_snow: jax.Array | None = None
+    # Intercepted canopy SNOW [kg m-2], (ncol,): CLM5 ``snocan`` (snowveg_flag
+    # ON_RAD).  Present iff ``config.canopy_snow``; ``None`` carries no store.
+    # Real mass, heat-free like the bulk snow bucket it unloads into.  Appended last.
+    W_canopy_snow: jax.Array | None = None

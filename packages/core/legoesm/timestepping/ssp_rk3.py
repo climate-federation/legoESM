@@ -11,6 +11,19 @@ The scheme:
 
 where F(state) computes tendencies (time derivatives).
 
+Stages 2 and 3 are evaluated in the algebraically identical increment form
+``k = state + b * ((k_prev + dt*F(k_prev)) - state)`` (b = 1/4, 2/3) so the
+implied stage weights sum to one exactly; the stored ``1/3 + 2/3`` sum to
+``1 - 2**-54`` in float64, which made conserved integrals (mass) drift
+systematically by O(eps) per step.  See ``pytree_ops.pytree_increment``.
+State leaves must be floating or complex (the increment subtracts leaves).
+Non-finite behaviour: an already non-finite state stays non-finite (an
+``inf`` leaf may now come out as ``nan``, both caught by ``isfinite``
+blow-up guards), and a finite stage whose increment ``y - x`` overflows
+(|x|, |y| ~ finfo.max) becomes non-finite where ``a*x + b*y`` might not --
+neither is a reachable physical state, so no weighted-blend fallback is
+paid for on the hot path (codex review vote, 2026-11-28).
+
 References
 ----------
 - Shu, C.-W., & Osher, S. (1988). Efficient Implementation of Essentially
@@ -24,7 +37,7 @@ from typing import Callable, TypeVar
 import jax
 
 from legoesm.timestepping.pytree_ops import pytree_axpy as _pytree_axpy
-from legoesm.timestepping.pytree_ops import pytree_linear_combination as _pytree_linear_combination
+from legoesm.timestepping.pytree_ops import pytree_increment as _pytree_increment
 from legoesm.timestepping.scan_loop import integrate_scan_generic
 
 State = TypeVar("State")
@@ -59,12 +72,15 @@ def ssp_rk3_step(
     # Stage 2: k2 = 3/4 * state + 1/4 * (k1 + dt * F(k1))
     tend_1 = tendency_fn(k1)
     k1_plus_dt_tend1 = _pytree_axpy(k1, tend_1, dt)
-    k2 = _pytree_linear_combination(state, k1_plus_dt_tend1, 0.75, 0.25)
+    # (increment form: state + 1/4 * (k1_plus_dt_tend1 - state))
+    k2 = _pytree_increment(state, k1_plus_dt_tend1, 0.25)
 
     # Stage 3: k3 = 1/3 * state + 2/3 * (k2 + dt * F(k2))
     tend_2 = tendency_fn(k2)
     k2_plus_dt_tend2 = _pytree_axpy(k2, tend_2, dt)
-    k3 = _pytree_linear_combination(state, k2_plus_dt_tend2, 1.0 / 3.0, 2.0 / 3.0)
+    # (increment form: state + 2/3 * (k2_plus_dt_tend2 - state); weights
+    # sum to 1 exactly, unlike the stored 1/3 + 2/3 = 1 - 2**-54)
+    k3 = _pytree_increment(state, k2_plus_dt_tend2, 2.0 / 3.0)
 
     return k3
 
@@ -90,10 +106,11 @@ def ssp_rk3_step_scan(
 
     Stage update arithmetic:
 
-        k_{n+1} = α_n * state_init + β_n * (k_n + dt * F(k_n))
+        k_{n+1} = state_init + β_n * ((k_n + dt * F(k_n)) - state_init)
 
-    with α = (0, 0.75, 1/3), β = (1, 0.25, 2/3).  Pass coefficients
-    inside the scan-carry as JAX arrays so the body is fully
+    with β = (1, 0.25, 2/3) (increment form of α_n = 1 - β_n, so the
+    weights sum to one exactly); stage 0 (β = 1) returns the axpy
+    unchanged.  Coefficients are scan xs arrays so the body is fully
     closed-form (no Python-side branching).
 
     Parameters
@@ -107,18 +124,17 @@ def ssp_rk3_step_scan(
     """
     import jax.numpy as jnp
 
-    # α_n weights ``state_init`` (kept as scan carry); β_n weights the
-    # axpy ``(k_n + dt * F(k_n))``.  Build as Float arrays so they're
-    # part of the scan's xs (the only thing that differs per stage).
-    alpha = jnp.asarray([0.0, 0.75, 1.0 / 3.0])
+    # β_n weights the increment ``(k_n + dt * F(k_n)) - state_init`` added
+    # to ``state_init`` (kept as scan carry).  Float array indexed by the
+    # scan xs (the only thing that differs per stage).
     beta = jnp.asarray([1.0, 0.25, 2.0 / 3.0])
 
     def scan_body(carry, stage_idx):
         k_curr, state_init = carry
         tend = tendency_fn(k_curr)
         k_axpy = _pytree_axpy(k_curr, tend, dt)
-        a = alpha[stage_idx]
         b = beta[stage_idx]
+        first = stage_idx == 0
         # Smoke 8070583 surfaced: ``jnp.asarray([…])`` produces a
         # STRONGLY-typed float64 array.  Indexing it gives a float64
         # scalar; multiplying with a float32 state leaf upcasts to
@@ -127,7 +143,7 @@ def ssp_rk3_step_scan(
         # do not match.  Fix: cast ``a`` and ``b`` to each leaf's own
         # dtype inside ``jax.tree.map`` so the linear combination
         # preserves the leaf dtype — same arithmetic as
-        # ``_pytree_linear_combination`` but dtype-stable for mixed-
+        # ``_pytree_increment`` but dtype-stable for mixed-
         # precision pytrees.
         def _comb(si, ki):
             # Cast BOTH the RK coefficients AND the tendency leaf ``ki`` to the
@@ -139,9 +155,12 @@ def ssp_rk3_step_scan(
             # stable at the storage precision, matching the non-scan ssp_rk3
             # (which has no carry-type check) bit-for-bit on equal-dtype leaves.
             # See #835.
-            a_typed = a.astype(si.dtype)
+            # Increment form ``si + b*(ki - si)`` (weights sum to 1 exactly);
+            # stage 0 passes ``ki`` through bit-exactly (``si + (ki - si)``
+            # could round, and is NaN for a non-finite ``si``).
             b_typed = b.astype(si.dtype)
-            return a_typed * si + b_typed * ki.astype(si.dtype)
+            ki_t = ki.astype(si.dtype)
+            return jnp.where(first, ki_t, si + b_typed * (ki_t - si))
 
         k_new = jax.tree.map(_comb, state_init, k_axpy)
         return (k_new, state_init), None

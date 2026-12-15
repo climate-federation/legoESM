@@ -220,6 +220,19 @@ class HydrostaticTendencies(NamedTuple):
     # layer, heating discarded as in CAM): the energy budget's explicit sink.
     # Set by the radiation bridge only; None otherwise.  Appended LAST.
     rad_absorbed_above_top: Field | None = None
+    # Per-level wind tendency of each physics process [m/s^2], data shape
+    # (ncol, N_LEDGER, 2, nlev): rows ``process_ledger.LEDGER_PROCESSES``
+    # (physics rows only), components (du, dv).  UNSCALED rates, as the
+    # cache keeps them under a physics cadence.  ``make_physics(
+    # momentum_rows=True)`` only; None = off.  Appended LAST.
+    momentum_rows: Field | None = None
+    # Half-level SEDIMENTATION mass fluxes of the water species [kg/m^2/s,
+    # +downward], data (ncol, nlev+1, 6) in conservation.WATER_MASS_SPECIES
+    # order, step-mean; top 0, bottom = surface precipitation.  Published by
+    # microphysics that report it (Kessler, conserving form); read by the
+    # ICON-NH column lane to move momentum / enthalpy with falling water.
+    # None = not reported.  Appended LAST.
+    sed_flux_half: Field | None = None
 
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
@@ -741,6 +754,14 @@ class MPASOceanState(NamedTuple):
     # chain): zero behaviour change for every existing MPAS run/restart.
     # APPENDED LAST so positional/tuple consumers keep their field order.
     tke: Field | None = None
+    # Explicit sink/source of the depth-dependent tracer step
+    # (MPASOceanConfig.tracer_dt_level_ratio): per column, the cumulative
+    # content the acceleration itself added, sum_k h*dT [K m] and sum_k h*dS
+    # [psu m] (RULE 0 sink: area * (sum_k h*T - accel_heat) closes wherever
+    # the unaccelerated step conserves; see MPASOceanConfig).  Seeded to zero by MPASOceanModel.seed_accel_sink when the
+    # ratio is set; None otherwise (no change to any other run's carry).
+    accel_heat: Field | None = None
+    accel_salt: Field | None = None
 
 
 class MPASOceanTendencies(NamedTuple):

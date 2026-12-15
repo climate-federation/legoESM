@@ -139,13 +139,15 @@ def _flow_amip(q, answers: dict) -> None:
             print("  An SST file path is required for non-analytical datasets.")
     # AMIP is hydrostatic PE; reuse the global gating so the emitted
     # (discretization, grid, integrator) is always a driver-supported triple.
-    discs = wc.legal_discretizations("hydrostatic")
+    discs = wc.legal_amip_discretizations()
     answers["discretization"] = _select(q, "Spatial discretization:", discs)
-    grids = wc.legal_grids("hydrostatic", answers["discretization"])
+    grids = wc.legal_amip_grids(answers["discretization"])
     answers["grid_type"] = _select(q, "Grid type:", grids)
     integs = wc.legal_amip_integrators(answers["discretization"])
     answers["integrator"] = _select(q, "Time integrator:", integs)
-    answers["resolution"] = _int(q, "Horizontal resolution (cells/face or n_lat):", 16)
+    answers["resolution"] = _int(
+        q, "Horizontal resolution (n_lat / truncation; MPAS: subdivision level):",
+        wc.default_resolution(answers["grid_type"]))
     answers["nlev"] = _int(q, "Vertical levels:", 40)
     answers["days"] = _int(q, "Run duration (days):", 30)
     answers["dt"] = _float(q, "Timestep dt (seconds):", 600.0)
@@ -181,7 +183,10 @@ def _flow_coupled(q, answers: dict) -> None:
     print("\n  Land/ocean complexity ladder (the --preset axis):")
     chosen = _select(q, "Coupled preset (land of various complexity):", labels)
     answers["preset"] = chosen.split("  —  ")[0].strip()
-    answers["resolution"] = _int(q, "Horizontal resolution (cells/face):", 16)
+    answers["grid_type"] = _select(q, "Grid type:", list(wc.COUPLED_GRIDS))
+    answers["resolution"] = _int(
+        q, "Horizontal resolution (n_lat / truncation; voronoi: subdivision level):",
+        wc.default_resolution(answers["grid_type"]))
     answers["nlev"] = _int(q, "Atmosphere vertical levels:", 20)
     answers["days"] = _int(q, "Run duration (days):", 30)
     answers["radiation"] = _select(q, "Radiation scheme:", list(wc.RADIATION_SCHEMES))

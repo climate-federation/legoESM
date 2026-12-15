@@ -838,7 +838,8 @@ class DiagnosticCollector:
         return idx_lo, idx_hi, alpha
 
     def _tas_2m(self, state, q_v, sst, sic, T_ice, u_low=None, v_low=None,
-                *, T_land=None, q_land=None, land_fraction=None):
+                *, T_land=None, q_land=None, land_fraction=None,
+                T2m_land=None):
         """2 m air temperature for CMIP ``tas`` from the MOST surface-layer
         similarity profile (interpolate the lowest model level down to 2 m).
         Returns the lowest-level T when the surface inputs (SST / sigma) are
@@ -852,6 +853,14 @@ class DiagnosticCollector:
         this field.  There is no below-canopy 2 m profile in this code, so the
         land branch uses the same MOST profile anchored on the land skin; do
         not read the result as a sub-canopy screen temperature.
+
+        ``T2m_land`` (keyword-only, optional) is the land scheme's OWN 2 m air
+        temperature (two-leaf canopy: CLM5 ``t_ref2m`` from its roughness,
+        displacement, Obukhov length and canopy-air node).  Where it is finite
+        it REPLACES the profile above on the land leg, which runs the ocean
+        bulk law (Charnock roughness, no displacement) over the land skin.
+        Non-finite entries (held columns, schemes that solve none) keep that
+        profile.
 
         ``u_low`` / ``v_low`` override the lowest-level winds (lets the MPAS
         path pass the reconstructed CELL winds from
@@ -952,6 +961,9 @@ class DiagnosticCollector:
         q_sfc_land = (saturation_mixing_ratio(T_land, p_s) if q_land is None
                       else q_land)
         T_2m_land = _profile_to_2m(T_land, q_sfc_land, ocean=False)
+        if T2m_land is not None:
+            T2m_land = jnp.asarray(T2m_land, dtype=T_2m_land.dtype)
+            T_2m_land = jnp.where(jnp.isfinite(T2m_land), T2m_land, T_2m_land)
         T_2m_sea = _profile_to_2m(T_sfc_sea, q_sfc_sea, ocean=True)
         f_land = jnp.clip(jnp.asarray(land_fraction, dtype=T_2m_land.dtype),
                           0.0, 1.0)
@@ -1107,6 +1119,7 @@ class DiagnosticCollector:
         q_s=None,
         q_g=None,
         t_low_mean=None,
+        cell_area=None,
     ) -> None:
         """Collect diagnostics at a diagnostic interval.
 
@@ -1144,6 +1157,12 @@ class DiagnosticCollector:
             diurnal alias over land; the residual alias of the stability
             offset itself is small).  ``None`` (default) keeps the legacy
             instantaneous ``tas``.
+        cell_area : array, optional
+            Per-cell area of the (gathered) fields, weighting every global
+            mean and the zonal monthly bands (#2905).  ``None`` uses the
+            registered area weights (:meth:`set_area_weights`); the lat-lon
+            MPI driver passes the GATHERED global areas because the
+            registered ones are its band's.
         """
         # Fuse 12 diagnostic reductions into one ``jnp.stack`` +
         # ``np.asarray`` host transfer.  Each ``float(jnp.X(...))``
@@ -1158,7 +1177,7 @@ class DiagnosticCollector:
             wind_term = jnp.max(jnp.abs(state.u.data))
         cwv = column_water_vapor(q_v, state.p_s.data, self.dsigma,
                                  dp=self._dp(state.p_s.data))
-        _aw = self._area_w
+        _aw = cell_area if cell_area is not None else self._area_w
         # Build a zero-padded sentinel for optional fields (shflx, lhflx,
         # sw_down_toa) so they can be fused into the single device→host
         # transfer.  Using jnp.zeros(()) keeps the scalar shape uniform.
@@ -1223,8 +1242,8 @@ class DiagnosticCollector:
         # Stacked into one ``np.asarray`` host transfer (same dtype as
         # T) so the two profile means share a single device→host sync.
         _profiles_host = np.asarray(jnp.stack([
-            area_weighted_profile(state.T.data, self._area_w),
-            area_weighted_profile(q_v, self._area_w).astype(state.T.data.dtype),
+            area_weighted_profile(state.T.data, _aw),
+            area_weighted_profile(q_v, _aw).astype(state.T.data.dtype),
         ]))
         self.profiles_T.append(_profiles_host[0])
         self.profiles_qv.append(_profiles_host[1] * 1000.0)
@@ -1263,7 +1282,7 @@ class DiagnosticCollector:
             self.dsigma, self.sigma_full,
             sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
             elapsed_seconds=elapsed_s,
-            area_weights=self._area_w,
+            area_weights=_aw,
             dp=self._dp(state.p_s.data),
             p_full=self._p_full(state.p_s.data),
             q_frozen=_frozen_condensate(state),
@@ -1280,7 +1299,7 @@ class DiagnosticCollector:
             evap=(evspsbl if evspsbl is not None
                   else jnp.zeros_like(state.p_s.data)),
             elapsed_seconds=elapsed_s,
-            area_weights=self._area_w,
+            area_weights=_aw,
             dp=self._dp(state.p_s.data),
         )
 
@@ -1315,7 +1334,12 @@ class DiagnosticCollector:
             fields_2d['psl'] = _ps_np * np.exp(
                 _phis_np / (_c.R_d * np.maximum(fields_2d['T_low'], _c.T_min_atmosphere))
             )
-            self.monthly_accum.add_2d(doy, year, fields_2d, lat_deg_grid)
+            # Area-weighted bands (#2905); grids without grid_area keep the
+            # cell-count mean.
+            _zonal_area = _aw
+            _zonal_area = None if _zonal_area is None else np.asarray(_zonal_area)
+            self.monthly_accum.add_2d(doy, year, fields_2d, lat_deg_grid,
+                                      area=_zonal_area)
             # profile_u: use geographic eastward wind when rotation angle is
             # available (cubed-sphere).  Panel-local u averaged over latitude
             # bands produces sign cancellations across cube faces.
@@ -1345,7 +1369,8 @@ class DiagnosticCollector:
                 fields_3d['q_c'] = np.asarray(q_c) * 1000.0
             if q_i is not None:
                 fields_3d['q_i'] = np.asarray(q_i) * 1000.0
-            self.monthly_accum.add_3d(doy, year, fields_3d, lat_deg_grid)
+            self.monthly_accum.add_3d(doy, year, fields_3d, lat_deg_grid,
+                                      area=_zonal_area)
             self.monthly_accum.add_scalar(doy, year, {
                 'T_atm': mean_T,
                 'T_low': mean_T_low,
@@ -1809,6 +1834,7 @@ class DiagnosticCollector:
         o3=None,
         flux_interval_days=None,
         include_state=True,
+        cell_area=None,
     ) -> bool:
         """Feed the CMIP spatial (``Amon``/``day``) + zonal-mean monthly
         accumulators from NATIVE-grid host arrays, bypassing the heavy
@@ -1845,10 +1871,9 @@ class DiagnosticCollector:
         * ``ua850``/``va850`` come from :meth:`_interp_to_plev19`, which BOUNDED
           -extrapolates below the lowest model level (inherited shared-helper
           behaviour, identical to :meth:`collect`; not masked to NaN).
-        * The zonal ``MonthlyAccumulator`` arithmetic-averages cells per lat
-          band (inherited); exact only for equal-area cells — a variable-
-          resolution MPAS mesh biases the zonal mean.  The SPATIAL (regridded)
-          CMOR path is unaffected (area-neutral IDW to a regular grid).
+        * The zonal ``MonthlyAccumulator`` band means are weighted by
+          *cell_area* (MPAS ``areaCell``, #2905); without it they fall back
+          to the cell-count mean, exact only for equal-area cells.
 
         Commit is ATOMIC: every regrid / plev interpolation AND the zonal
         lat-length check (the failure-prone work) run in PHASE 1, before any
@@ -1870,6 +1895,9 @@ class DiagnosticCollector:
         lat_deg : array, shape ``(nCells,)``, optional
             Cell-centre latitude [degrees] for the zonal-mean bands.  When
             ``None`` the zonal accumulator is skipped.
+        cell_area : array, shape ``(nCells,)``, optional
+            Cell area [m2] (MPAS ``areaCell``) weighting the zonal band
+            means.  ``None`` = cell-count mean (exact only for equal areas).
         q_v : array, shape ``(nCells, nlev)``, optional
             Water-vapour mixing ratio [kg/kg].
         u_east, v_north : array, shape ``(nCells, nlev)``, optional
@@ -2363,6 +2391,16 @@ class DiagnosticCollector:
                 raise ValueError(
                     "feed_cmip_accumulators_native: lat_deg has non-finite "
                     "values")
+            area_np = None
+            if cell_area is not None:
+                area_np = np.asarray(cell_area, dtype=np.float64)
+                if (area_np.shape != (_ncol,)
+                        or not np.all(np.isfinite(area_np))
+                        or np.any(area_np <= 0.0)):
+                    raise ValueError(
+                        "feed_cmip_accumulators_native: cell_area must be "
+                        f"finite, positive, shape ({_ncol},); got "
+                        f"{area_np.shape}")
             if include_state:
                 z2d['T_low'] = np.asarray(T_low)   # lowest model level, NOT 2 m tas
             if precip_np is not None:
@@ -2433,11 +2471,14 @@ class DiagnosticCollector:
             if _same_bin:
                 _state_z, _flux_z = z2d, {}
             if _state_z:
-                self.monthly_accum.add_2d(doy, year, _state_z, lat_np)
+                self.monthly_accum.add_2d(doy, year, _state_z, lat_np,
+                                          area=area_np)
             if _flux_z:
-                self.monthly_accum.add_2d(flux_doy, flux_year, _flux_z, lat_np)
+                self.monthly_accum.add_2d(flux_doy, flux_year, _flux_z, lat_np,
+                                          area=area_np)
             if z3d:
-                self.monthly_accum.add_3d(doy, year, z3d, lat_np)
+                self.monthly_accum.add_3d(doy, year, z3d, lat_np,
+                                          area=area_np)
             fed = True
 
         return fed

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 from functools import partial
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -39,6 +39,7 @@ from legoesm.core.conservation import (
 from legoesm.core.precision import cast_pytree, finalize_to_storage
 
 from legoesm.core.field import Field
+from legoesm.core.sponge import del2_sponge_multiplier
 from legoesm.core.state import (
     with_dyn_tendencies,
     MPAS_SFC_DIAG_EXTRA_KEYS,
@@ -61,7 +62,11 @@ from legoesm.core.operators_voronoi import (
     cell_to_edge_avg_3d,
     apvm_correction_3d,
 )
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_tendencies
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+    mpas_pe_tendencies,
+    moist_density_temperature,
+    theta_form_vertical_conversion,
+)
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import (
     SigmaCoordinate,
@@ -73,11 +78,12 @@ from legoesm.grids.vertical import (
     compute_geopotential_hybrid,
     compute_sigma_dot_from_cumsum,
     compute_mass_flux_from_cumsum,
+    sigma_as_hybrid,
     VERTICAL_ADVECTION_SCHEMES,
     vertical_advection,
+    vertical_advection_tracer,
     vertical_advection_hybrid,
     vertical_advection_hybrid_ppm,
-    vertical_advection_hybrid_van_leer,
     vertical_advection_theta,
     vertical_advection_theta_hybrid,
     vertical_advection_tv_hybrid_ppm,
@@ -89,6 +95,7 @@ from legoesm.timestepping.integration import (
 )
 from legoesm.parallel.reductions import global_sum_mpi, is_multi_process
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 
 
 class MPASPrimitiveEquationConfig(NamedTuple):
@@ -185,9 +192,9 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # coupled/AMIP path sets a small value.
     nu_vert4_T: float = 0.0
     # Vertical advection scheme for the SIGMA lane (``vertical_coord="sigma"``),
-    # applied to the θ thermodynamic transport, the tracers and the edge winds
-    # — one selector for the one shared operator they all call.
-    # "upwind" (default) is first-order donor cell; its leading truncation
+    # applied to the θ thermodynamic transport and the edge winds (tracers
+    # take ``tracer_vertical_scheme``, below, except hybrid 'ppm').
+    # "upwind" (the default until 2026-11-28; now "sb", below) is first-order donor cell; its leading truncation
     # error is a diffusion K_σ = |σ̇|·Δσ/2, measured at +0.822 K/day at the
     # tropical UTLS maximum (15S-15N, 91.4 hPa, cldF_fsd N=37 checkpoints) —
     # larger than the entire production temperature tendency there.
@@ -199,15 +206,21 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # is regression evidence, not a guarantee (see the kernel docstring).
     # Measured global max of that pair on the target run (raw interface
     # velocities, 37 checkpoint snapshots, uniform grid): 0.0642, 15.6x inside
-    # the uniform-grid bound.  Requires nlev >= 4.  Default keeps every
-    # existing MPAS result bit-identical.  NOT wired to the hybrid lane's temperature
+    # the uniform-grid bound.  Requires nlev >= 4.  NOT wired to the hybrid lane's temperature
     # (theta form, upwind or 'sb') — selecting it there RAISES rather than
-    # running silently inert.  Hybrid-lane TRACERS always take the conservative
-    # limited ``vertical_advection_hybrid_van_leer``, independent of this field.
+    # running silently inert. Tracers select their conservative reconstruction
+    # independently via tracer_vertical_scheme on both pressure coordinates.
+    # "sb" on SIGMA (user decision 2026-11-28; sigma = hybrid with A = 0) runs
+    # the hybrid lane's vertical numerics on the A = 0 view (sigma_as_hybrid):
+    # conservative SB theta-form T and the hybrid upwind edge-wind operator
+    # (ico JW 2 d energy rate +0.30 W/m^2 sigma / +0.52 hybrid with upwind,
+    # ~-0.002 W/m^2 with 'sb').  DEFAULT "sb" since 2026-11-28 (user
+    # approved): the conservative transport is the production default on both
+    # coordinates; "upwind" (first-order donor cell) stays selectable.
     # Appended at the tuple END: this preserves POSITIONAL CONSTRUCTION by
     # existing callers, not full tuple ABI (exact unpacking / len() / _make
     # with a short tuple still break; no such caller exists in-repo).
-    vert_advection_scheme: str = "upwind"
+    vert_advection_scheme: str = "sb"
     # CAM-style top diffusion sponge: the del2 viscosity in the top n layers
     # is multiplied by factor**((n-k)/n) (k = 0 the model top, so the top
     # layer gets the full factor), 1 below.  0 / 1.0 = off, byte-identical.
@@ -284,6 +297,12 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     damping_exp_del2: float = 2.0
     damping_exp_del4: float = 4.0
     damping_ref_stiffness: float = 0.0
+    # Appended after existing fields to preserve positional construction.
+    tracer_vertical_scheme: Literal["sb", "van_leer"] = "van_leer"
+    # Condensate MASS tracers of the run's microphysics (its declaration,
+    # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
+    # for rime mass / rime volume): the T_rho loading and the water budgets.
+    condensate_species: tuple = CONDENSATE_TRACERS
 
 
 # ============================================================================
@@ -539,20 +558,6 @@ def vertical_del4_tracer_tendency_log(
     return vertical_del4_tracer_tendency_flux(g, nu_vert4, layer_mass, mobility=mobility)
 
 
-def sponge_del2_profile(nlev: int, n_layers: int, factor) -> jnp.ndarray:
-    """Per-level del2 viscosity multiplier of a CAM-style top diffusion sponge:
-    factor**((n_layers - k)/n_layers) for level k < n_layers (k = 0 is the
-    model top, so the top layer gets the full factor), 1.0 below; all ones when
-    n_layers <= 0 (byte-identical off state).  ``n_layers`` is a static config
-    value (Python int); ``factor`` may be traced."""
-    if n_layers <= 0:
-        return jnp.ones(nlev)
-    fac = jnp.asarray(factor)
-    k = jnp.arange(nlev)
-    exponent = jnp.maximum(n_layers - k, 0) / n_layers     # exactly 0 below the sponge
-    return fac ** exponent
-
-
 def edge_damping_scales(mesh, config):
     """Per-edge multipliers ``(f2, f4)`` of the del2 and del4 damping
     coefficients (``MPASPrimitiveEquationConfig.edge_scaled_damping``), or
@@ -616,15 +621,24 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     # ``vector_laplacian_del2_3d`` call (1 div + 1 curl + 1 grad +
     # 1 tangential-curl difference) per RHS evaluation.  Same exploit
     # as Loop 135 for the latlon ocean K_h+K_bih sharing.
-    _nu2 = config.nu_del2 * sponge_del2_profile(
-        u_3d.shape[-1], config.sponge_del2_top_layers,
-        config.sponge_del2_top_factor).astype(u_3d.dtype)
+    # sponge off: the plain scalar coefficient (weak-typed, the form the MPAS
+    # CE used before sharing this helper); on: the per-level multiplier.
+    if config.sponge_del2_top_layers <= 0:
+        def _nu2x(x):
+            return config.nu_del2 * x
+    else:
+        _nu2 = config.nu_del2 * del2_sponge_multiplier(
+            u_3d.shape[-1], config.sponge_del2_top_layers,
+            config.sponge_del2_top_factor).astype(u_3d.dtype)
+
+        def _nu2x(x):
+            return _nu2[None, :] * x
     if config.nu_del2 > 0 and config.nu_del4 > 0:
         _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
-        du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(_del2_u)
+        du_dt_3d = du_dt_3d + _nu2x(_s2(_del2_u))
         du_dt_3d = du_dt_3d - config.nu_del4 * _s4(vector_laplacian_del2_3d(_del2_u, mesh))
     elif config.nu_del2 > 0:
-        du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(vector_laplacian_del2_3d(u_3d, mesh))
+        du_dt_3d = du_dt_3d + _nu2x(_s2(vector_laplacian_del2_3d(u_3d, mesh)))
     elif config.nu_del4 > 0:
         du_dt_3d = du_dt_3d + config.nu_del4 * _s4(vector_laplacian_del4_3d(u_3d, mesh))
 
@@ -644,13 +658,15 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     the continuity's layer thicknesses, read by ``tracer_horizontal_scheme
     = "flux_fct"``."""
     _vert_scheme = config.vert_advection_scheme
+    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+        raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
     # --- 7. Tracer transport (moisture etc.) ---
     # Advect prognostic tracers with the dycore's OWN edge wind (u_3d) and
     # vertical mass flux (mass_flux for hybrid / sigma_dot for σ), so moisture
     # transport is MASS-CONSISTENT with the thermodynamics — same horizontal
     # operator (shared ``tracer_horizontal_advection``) and the SAME vertical
-    # operator the dycore uses for T (on the hybrid lane: the conservative
-    # limited tracer operator, T takes its theta form).  Physics (microphysics/convection)
+    # mass flux (continuity-paired ``vertical_advection_tracer`` selected by
+    # ``tracer_vertical_scheme``; hybrid 'ppm' takes CAM-FV PPM).  Physics (microphysics/convection)
     # tracer tendencies add on.  ``tracers=None`` ⇒ dry, no extra work.
     tracer_tends_out = None
     if tracers is not None and len(tracers) > 0:
@@ -677,17 +693,13 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                     qk, mass_flux, p_s, sigma_coord, dt, kord=7, iv=0,
                     sharpness=config.vert_ppm_limiter_sharpness),
                 in_axes=-1, out_axes=-1)(q)
-        elif _hybrid:
-            dq = dq + jax.vmap(
-                lambda qk: vertical_advection_hybrid_van_leer(
-                    qk, mass_flux, p_s, sigma_coord,
-                    flux_smoothing_width=config.tracer_van_leer_flux_width,
-                    smoothing_width=config.tracer_van_leer_width),
-                in_axes=-1, out_axes=-1)(q)
         else:
             dq = dq + jax.vmap(
-                lambda qk: vertical_advection(
-                    qk, sigma_dot, sigma_coord, scheme=_vert_scheme),
+                lambda qk: vertical_advection_tracer(
+                    qk, mass_flux if _hybrid else sigma_dot, sigma_coord, p_s,
+                    scheme=config.tracer_vertical_scheme,
+                    smoothing_width=config.tracer_van_leer_width,
+                    flux_smoothing_width=config.tracer_van_leer_flux_width),
                 in_axes=-1, out_axes=-1)(q)
         if _dps_del4 is not None:
             # The p_s hyperdiffusion moves layer mass dB_k * _dps_del4 that no
@@ -819,11 +831,17 @@ def mpas_legacy_pe_tendencies(
             "limited operator), so it would be silently inert. "
             "Use vertical_coord='sigma', or 'upwind'/'sb' on the hybrid lane."
         )
-    if not _hybrid and _vert_scheme in ("sb", "ppm"):
+    # 'sb' on sigma (user decision 2026-11-28): sigma is the hybrid
+    # coordinate with A = 0, so the sigma lane takes the hybrid lane's
+    # vertical numerics on that twin (``sigma_as_hybrid``): SB theta-form T
+    # (``vertical_advection_theta(scheme="sb")``), the hybrid upwind
+    # edge-wind operator, the conservative limited tracer operator.  'ppm' stays hybrid-only.
+    if not _hybrid and _vert_scheme == "ppm":
         raise ValueError(
             f"vert_advection_scheme={_vert_scheme!r} is wired into the HYBRID "
             "lane only; on the sigma lane it would be silently inert. Use "
-            "vertical_coord='cam_l32'/'hybrid', or 'upwind'/'van_leer' on sigma."
+            "vertical_coord='cam_l32'/'hybrid', or 'upwind'/'van_leer'/'sb' "
+            "on sigma."
         )
 
     if _vert_scheme == "ppm" and isinstance(dt, (int, float)) and not dt > 0:
@@ -845,6 +863,12 @@ def mpas_legacy_pe_tendencies(
     T_3d.shape[-1]
     p_s = jnp.clip(p_s, config.p_floor, config.p_ceil)
 
+    # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
+    # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
+    # advected variable stays T.  No q_v: Tv IS T_3d (the dry path, bitwise).
+    Tv = moist_density_temperature(T_3d, state.tracers, config.condensate_species)
+    _is_moist = Tv is not T_3d
+
     # --- 1. Pressure at full levels ---
     if _hybrid:
         p_full = pressure_from_hybrid(sigma_coord, p_s)   # (nCells, nlev)
@@ -854,9 +878,9 @@ def mpas_legacy_pe_tendencies(
 
     # --- 2. Geopotential ---
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T_3d, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T_3d, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     ln_ps = jnp.log(p_s)
 
@@ -926,7 +950,8 @@ def mpas_legacy_pe_tendencies(
         ln_ps_edge_pre = _Tpd_pl_edge[:, -1]   # (nEdges,) — reused below
         B_full = sigma_coord.B_full  # (nlev,)
         hybrid_factor_edge = B_full * p_s_edge_scalar[:, None] / jnp.maximum(p_full_edge, 1e-10)
-        pg_corr_3d = R_d * T_edge_3d * grad_ln_ps[:, None] * hybrid_factor_edge
+        Tv_edge_3d = T_edge_3d if not _is_moist else cell_to_edge_avg_3d(Tv, mesh)
+        pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None] * hybrid_factor_edge
     else:
         # Batch (T_3d, p_s, ln_ps) into a single cell_to_edge_avg_3d call.
         # ``p_s`` rides as one extra passive slot so the σ-branch flux-form
@@ -946,7 +971,8 @@ def mpas_legacy_pe_tendencies(
             p_s_edge_scalar[:, None]
             * sigma_coord.dsigma.astype(p_s.dtype)[None, :]
         )  # (nEdges, nlev)
-        pg_corr_3d = R_d * T_edge_3d * grad_ln_ps[:, None]  # (nEdges, nlev)
+        Tv_edge_3d = T_edge_3d if not _is_moist else cell_to_edge_avg_3d(Tv, mesh)
+        pg_corr_3d = R_d * Tv_edge_3d * grad_ln_ps[:, None]  # (nEdges, nlev)
 
     # PV flux: h_proxy = dp/g (pressure thickness).  For the hybrid
     # branch ``dp_edge_3d`` was produced by the batched cell-to-edge
@@ -1142,6 +1168,13 @@ def mpas_legacy_pe_tendencies(
     # Vertical advection of u: approximate via edge-averaged sigma-dot
     if _hybrid:
         vert_adv_u = _vertical_advection_edge(u_3d, mass_flux, sigma_coord, mesh, hybrid=True, p_s=p_s)
+    elif _vert_scheme == "sb":
+        # sigma + 'sb': the hybrid lane's edge-wind operator (upwind
+        # ``vertical_advection_hybrid``, edge-averaged mass flux) on the A = 0
+        # view, interface mass flux p_s * sigma_dot.
+        vert_adv_u = _vertical_advection_edge(
+            u_3d, p_s[:, None] * sigma_dot, sigma_as_hybrid(sigma_coord), mesh,
+            hybrid=True, p_s=p_s)
     else:
         vert_adv_u = _vertical_advection_edge(
             u_3d, sigma_dot, sigma_coord, mesh, hybrid=False,
@@ -1161,7 +1194,7 @@ def mpas_legacy_pe_tendencies(
     # coordinate builders p_full stays well above ``p_floor`` at every full
     # level, so the two paths' top-level behaviour coincides in practice.)
     p_adiab = jnp.maximum(p_full, config.p_floor)
-    adiabatic = kappa * T_3d * omega_ps / p_adiab
+    adiabatic = kappa * Tv * omega_ps / p_adiab
 
     # v·∇(ln p_s) at cells: div(u * ln_ps_edge) - ln_ps * div(u).
     # ``div_flux_lnps`` was already computed via the batched divergence
@@ -1172,7 +1205,15 @@ def mpas_legacy_pe_tendencies(
     # so the adiabatic correction needs the same factor.
     if _hybrid:
         v_grad_lnps = v_grad_lnps * (sigma_coord.B_full * p_s[:, None] / p_adiab)
-    adiabatic = adiabatic + kappa * T_3d * v_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_grad_lnps
+    if _is_moist:
+        # vert_thermo_T carries kappa T F/p (theta form, and the ppm T_v
+        # remap too: measured, wet - dry = 0 at constant q_v); the moist
+        # vertical conversion adds kappa (T_v - T) F/p, on ppm via the
+        # conservative theta-form pair.
+        adiabatic = adiabatic + theta_form_vertical_conversion(
+            Tv - T_3d, mass_flux if _hybrid else sigma_dot, p_s, sigma_coord,
+            _hybrid, "sb" if _vert_scheme == "ppm" else _vert_scheme)
 
     dT_dt_3d = horiz_adv_T_3d + vert_thermo_T + adiabatic
     _thermo_terms = (ThermoTerms(horiz_adv=_horiz_adv_only,
@@ -1336,7 +1377,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         budget accumulator (what the fixer conserves)."""
         from legoesm.core.conservation import dry_surface_pressure
         ps_dry = dry_surface_pressure(state.p_s.data, state.tracers,
-                                      self.sigma_coord)
+                                      self.sigma_coord,
+                                      water_names=("q_v",) + tuple(self.config.condensate_species))
         return jnp.sum(
             ps_dry.astype(jnp.float64)
             * self.mesh.areaCell.astype(jnp.float64),
@@ -1478,11 +1520,15 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         the others do not run.  Converging those paths onto operator-split is
         a future-consistency item, not a correctness issue here.
         """
+        phis_in = state.phis  # static terrain (#2704), input bytes
         state = cast_pytree(state, None, "compute")
 
         # --- 1. Dynamics: RK-integrate dynamics-only tendencies (physics OFF;
         #        tracer ADVECTION stays in the dynamics, mass-consistently). ---
         def dyn_tendency_fn(s):
+            # ``phis`` is static (#2704): SSP-RK stage combinations move it
+            # by ULPs, so every stage sees the step's input terrain.
+            s = s._replace(phis=state.phis)
             tend = mpas_model_tendencies(
                 s, self.mesh, self.sigma_coord, self.config,
                 physics_tendency=None, dt=dt,
@@ -1516,7 +1562,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
 
         state_new = dispatch_integrator(
             state, dyn_tendency_fn, dt, self.config.time_integrator,
-        )
+        )._replace(phis=state.phis)  # static terrain (#2704)
         if self.config.energy_fixer:
             # --- 1b. Dycore energy fixer (CAM check_energy_fix, F15): the
             # energy the dynamics window lost (damping KE, numerics) comes
@@ -1588,7 +1634,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 from legoesm.core.conservation import apply_physics_water_mass
                 _tr_phys, _ps_phys = apply_physics_water_mass(
                     state_new.tracers, _pt.tracer_tendencies, _ps_phys,
-                    self.sigma_coord, dt)
+                    self.sigma_coord, dt,
+                    water_names=("q_v",) + tuple(self.config.condensate_species))
             state_new = MPASHydrostaticState(
                 u=state_new.u.replace(data=state_new.u.data + dt * _pt.du_dt.data),
                 T=state_new.T.replace(data=state_new.T.data + dt * _pt.dT_dt.data),
@@ -1619,6 +1666,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 total_area=self._total_area,
                 target_mass=target_mass,
                 sigma_coord=self.sigma_coord,
+                water_names=("q_v",) + tuple(self.config.condensate_species),
             )
             if self.config.energy_fixer:
                 # The dry-mass fixer runs OUTSIDE the energy window (after
@@ -1686,7 +1734,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=self.mesh.areaCell,
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                condensate=self.config.condensate_species)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
@@ -1730,8 +1779,10 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # ``finalize_to_storage`` does, and keeps ``p_s`` at the accumulate
         # dtype (the exact mass correction is load-bearing). No-op wherever
         # storage == accumulate, i.e. every mode except mixed.
+        # #2704: the returned terrain IS the input terrain, bit for bit.
         return (finalize_to_storage(
-                    cast_pytree(state_new, None, "storage")), phys_state_out,
+                    cast_pytree(state_new, None, "storage"))._replace(
+                        phis=phis_in), phys_state_out,
                 sfc_diag, _led_step)
 
     # integrate() and integrate_scan() inherited from IntegrationMixin
@@ -1744,7 +1795,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
 
 def _fix_mass_mpas_hydro(
     state_new, state_old, mesh, total_area=None, target_mass=None,
-    sigma_coord=None,
+    sigma_coord=None, water_names=None,
 ):
     """Fix DRY-mass conservation: uniform additive correction to p_s.
 
@@ -1779,8 +1830,9 @@ def _fix_mass_mpas_hydro(
     area_acc = area.astype(acc)
     if sigma_coord is not None:
         from legoesm.core.conservation import dry_surface_pressure
-        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord)
-        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord)
+        _w = {} if water_names is None else {"water_names": water_names}
+        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
+        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
     else:
         ps_old, ps_new = state_old.p_s.data, state_new.p_s.data
     if target_mass is not None:

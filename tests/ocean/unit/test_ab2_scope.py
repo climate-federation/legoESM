@@ -269,41 +269,115 @@ def test_advective_momentum_diss_is_nonzero_and_withheld():
     assert np.max(np.abs(du_diss)) > 0.0
 
 
-# --------------------------------------- steady-state fixed-point invariance
+# ------------------------------------- dissipative agreement at exact rest
 
-def test_steady_state_invariance_linear_column():
-    """Both scopes converge to the SAME fixed point of a linear dissipative
-    system.
+def _passive_front_rest(scope, **kw):
+    """The channel with a PASSIVE thermal front (linear EOS, alpha_T = beta_S
+    = 0) and u = v = 0: no density gradient, so the state stays exactly at
+    rest and the only active dynamics is tracer diffusion."""
+    from legoesm.ocean.eos import LinearEOSConfig
+    state, model = _channel(
+        outer_integrator="ab2", ab2_scope=scope, bottom_drag_r=0.0,
+        eos="linear", eos_linear=LinearEOSConfig(alpha_T=0.0, beta_S=0.0), **kw)
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    return state, model
 
-    AB2 and forward-Euler-on-dissipation share the steady balance: at a fixed
-    point ΔX^n = ΔX^{n-1}, so the AB2 advective weights collapse (a_n − a_p = 1)
-    and the dissipative term (weight 1.0 either way) is unchanged — the two
-    scopes have the SAME fixed point.
 
-    Realize it with a MOTIONLESS tracer-diffusion column (u=v=0, no GM/Redi):
-    the only active dynamics is lateral K_h diffusion smoothing the meridional
-    thermal front. The fixed point is the diffusive equilibrium (a uniform T at
-    the conserved domain mean). Both scopes must converge to it identically.
+def test_scopes_agree_on_pure_dissipation_at_rest():
+    """With no advective increment the two scopes differ only in how the
+    explicit lateral diffusion is weighted (AB2-extrapolated for "total",
+    weight 1.0 for "advective"; vertical mixing is implicit in both).  On a
+    nearly steady increment the AB2 weights nearly collapse to 1, so the
+    difference is dominated by AB2's documented bootstrap (prior increment
+    0, a 1.6x first step): measured dT = 3.376e-7 K at step 1 and 3.375e-7 K
+    at step 500.  The
+    diffusive fixed point itself is not reached (diffusion time across a
+    2500 km cell at K_h = 500 m2/s is ~1e10 s, against 9e5 s run).
+
+    Upper bound 1e-6 * scale (1.27e-5 K): fails if the advective arm drops
+    lateral diffusion (dT 2.8e-4), halves it (1.4e-4) or drops vertical
+    diffusion (1.3e-2).  Floor 1e-9 K: fails if "total" collapses to
+    forward-Euler weights (dT 6e-14, round-off).  The K_h = 0 control fails
+    if BOTH arms lose lateral diffusion.
     """
-    state, m_total = _channel(outer_integrator="ab2", ab2_scope="total",
-                              bottom_drag_r=0.0)
-    _, m_adv = _channel(outer_integrator="ab2", ab2_scope="advective",
-                        bottom_drag_r=0.0)
-    # Zero the velocity so there is no advection / Coriolis dynamics — pure
-    # tracer lateral diffusion toward the diffusive fixed point.
-    zero_u = jnp.zeros_like(state.u.data)
-    zero_v = jnp.zeros_like(state.v.data)
-    state = state._replace(u=state.u.replace(data=zero_u),
-                           v=state.v.replace(data=zero_v))
+    state, m_total = _passive_front_rest("total")
+    _, m_adv = _passive_front_rest("advective")
+    _, m_nokh = _passive_front_rest("total", K_h=0.0)
     s_t = _run(m_total, state, 500)
     s_a = _run(m_adv, state, 500)
-    # The transient differs (AB2 vs weight-1.0 dissipation) but the equilibrium
-    # must agree to a tight tolerance: same forward-Euler-stable diffusive
-    # balance of the same operator.
-    dT = np.max(np.abs(np.asarray(s_t.T.data) - np.asarray(s_a.T.data)))
-    scaleT = np.max(np.abs(np.asarray(s_t.T.data)
-                          - np.mean(np.asarray(s_t.T.data))))
-    assert dT <= 1e-4 * max(scaleT, 1.0), f"equilibria diverge: dT={dT}"
+    for s in (s_t, s_a):
+        assert np.max(np.abs(np.asarray(s.u.data))) == 0.0
+        assert np.max(np.abs(np.asarray(s.v.data))) == 0.0
+    T_t = np.asarray(s_t.T.data)
+    scaleT = np.max(np.abs(T_t - np.mean(T_t)))
+    bound = 1e-6 * max(scaleT, 1.0)
+    dT = np.max(np.abs(T_t - np.asarray(s_a.T.data)))
+    assert 1e-9 <= dT <= bound, f"scopes: dT={dT}, bound={bound}"
+    dT_lat = np.max(np.abs(T_t - np.asarray(_run(m_nokh, state, 500).T.data)))
+    assert dT_lat > bound, f"lateral diffusion inert: dT={dT_lat}"
+
+
+class _NonFiniteState(Exception):
+    pass
+
+
+@pytest.mark.xfail(
+    strict=True, raises=_NonFiniteState,
+    reason="KNOWN DEFECT of the DEFAULT Coriolis operators on this coarse "
+           "grid (22.5 deg rows, dt 1800 s): an ACTIVE thermal front in this "
+           "channel, started at rest, reaches max|u| 74 "
+           "m/s at step 500 and NaN by 600.  In the linear-EOS copy (where the "
+           "energy budget is exact) the potential energy does not fall -- the "
+           "kinetic energy (1e23 J) is created, not converted "
+           "(probes scripts/tmp/latlon_front_energy.py and "
+           "latlon_front_work.py at commit 36a31c52ab, branch "
+           "diag/latlon-front-blowup; logs with SHA stamps in "
+           "enso_logs/llblow on Ginsburg); all ablations below are linear-EOS.  The explicit baroclinic tendencies "
+           "do negative work; with omega = 0 there is no runaway.  Still "
+           "blows up with forward Euler, half dt, eta damping off, 30 "
+           "barotropic substeps, implicit_cn, trapezoidal Coriolis time "
+           "schemes, or either energy-conserving Coriolis option alone.  "
+           "With BOTH, this Wright-EOS config peaked at 0.57 m/s over 1000 "
+           "steps (measured; the test below asserts < 1.0 m/s).  Which stage "
+           "injects the energy (rotation sub-step or barotropic Coriolis) is "
+           "inferred from the ablations, not budgeted term by term.")
+def test_active_front_channel_stays_finite():
+    state, model = _channel(outer_integrator="ab2", ab2_scope="total",
+                            bottom_drag_r=0.0)
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    s = state
+    for step in range(1, 1001):
+        s = model.step(s, _DT)
+        if step % 50 == 0:
+            for name in ("u", "v", "T", "S", "eta"):
+                if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
+                    raise _NonFiniteState(name, step)
+
+
+def test_active_front_channel_bounded_with_energy_conserving_coriolis():
+    """The xfail above with both energy-conserving Coriolis operators
+    (coriolis_baroclinic_operator="energy_conserving" + barotropic_coriolis=
+    "een_metric"; default explicit_substep solver and forward_backward time
+    scheme): finite every step for 1000 steps, peak |u| below 1.0 m/s
+    (measured 0.57; the baroclinic fix alone reached 2.25 m/s by step 700)."""
+    state, model = _channel(outer_integrator="ab2", ab2_scope="total",
+                            bottom_drag_r=0.0,
+                            coriolis_baroclinic_operator="energy_conserving",
+                            barotropic_coriolis="een_metric",
+                            barotropic_solver="explicit_substep",
+                            coriolis_time_scheme="forward_backward")
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
+    s = state
+    peak = 0.0
+    for step in range(1, 1001):
+        s = model.step(s, _DT)
+        for name in ("u", "v", "T", "S", "eta"):
+            assert np.all(np.isfinite(np.asarray(getattr(s, name).data))), (name, step)
+        peak = max(peak, float(jnp.max(jnp.abs(s.u.data))))
+    assert peak < 1.0, peak
 
 
 # ------------------------------------------- composition with additive friction

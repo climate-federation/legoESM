@@ -782,7 +782,10 @@ class MoistureBudgetTracker:
             if dt > 0:
                 dW_dt = (mean_W - self._prev_water) / dt
             else:
-                dW_dt = 0.0
+                # Repeated or backward timestamp: no interval, no tendency.
+                # NaN for the same reason as the first sample below -- a zero
+                # would publish a fabricated closed budget.
+                dW_dt = float("nan")
             # CLOSURE residual: E − P − dW/dt = 0 for a conserving column
             # (E positive-up source, P positive sink — see class docstring).
             # A POSITIVE residual = water destroyed inside the atmosphere

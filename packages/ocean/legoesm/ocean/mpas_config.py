@@ -185,6 +185,10 @@ class MPASOceanConfig(NamedTuple):
     barotropic_damping: float = 0.0
     barotropic_diffusion_alpha: float = 0.01
     barotropic_diffusion_dt_ref: float = 60.0
+    # True: the eta damping's volume flux is booked into the time-averaged
+    # transport the tracers are advected with (explicit_substep only).
+    # False: the pre-2026-11-25 behaviour, tracers never see that water.
+    barotropic_diffusion_book_transport: bool = True
     barotropic_div_damp: float = 0.0  # Divergence damping on barotropic velocity (dimensionless)
     barotropic_u_viscosity: float = 0.0  # Lateral viscosity on u_bar [m²/s].
                                          # Damps the TRiSK rotational null branch
@@ -628,6 +632,26 @@ class MPASOceanConfig(NamedTuple):
     # at the edge (NEMO ln_dynadv_vec; explicit, as NEMO is below Aimp's Courant
     # threshold).
     vertical_momentum_scheme: str = "upwind_perturbation"
+
+    # Depth-dependent tracer time step (Bryan 1984 deep-ocean acceleration),
+    # MITgcm dTtracerLev semantics: level k's T/S tendencies (explicit terms,
+    # the implicit vertical-diffusion row, the transport part of advection)
+    # advance with dt * ratio[k]; momentum, free surface, TKE and the
+    # freshwater thickness/dilution pair keep dt.  None = off (every level at
+    # dt).  One float per level, ratio[0] == 1, all >= 1.  It creates and
+    # destroys heat and salt where the ratio varies between levels; that
+    # content is routed to the explicit sink carried in the state
+    # (MPASOceanState.accel_heat / accel_salt, seeded by
+    # MPASOceanModel.seed_accel_sink): the sink holds exactly the
+    # acceleration's own content, so with it sum A*(sum_k h*T - accel_heat)
+    # closes wherever the unaccelerated step does.  Outside it (they act
+    # with the ratio off too): the S >= 0 clamp, the optional freeze floor,
+    # the 1e-10 thickness floors.  The sink accumulates in the storage dtype:
+    # under fp32 storage small late increments are lost against a large
+    # running total (the production spin-up is fp64).  Refused with the
+    # conservation fixer and on the MPAS ocean SPMD lane.  Appended at the
+    # END: positional callers stay valid.
+    tracer_dt_level_ratio: tuple | None = None
 
 class MPASSimpleOceanConfig(NamedTuple):
     """Configuration for simplified ocean on Voronoi mesh.

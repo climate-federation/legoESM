@@ -519,8 +519,9 @@ def _mpas_fn(kind, form="sb81_theta"):
 @pytest.mark.parametrize("grid_kind", ["latlon", "mpas"])
 def test_no_form_reads_the_config_form(grid_kind):
     """No ``vertical_form`` = the config's own form, bit-for-bit: sb81_theta from
-    an sb81_theta config (not the old as83 default: the two differ), legacy from
-    a default config, which therefore also runs on sigma."""
+    an sb81_theta config (not as83: the two differ); a default config runs its
+    model default -- lat-lon "auto" -> as83 (since 2026-11-28, also on sigma
+    through the A = 0 view), MPAS legacy -- on both coordinates."""
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
     if grid_kind == "latlon":
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
@@ -548,9 +549,10 @@ def test_no_form_reads_the_config_form(grid_kind):
     sb = cfg._replace(vertical_form="sb81_theta")
     same(run(hyb, sb), run(hyb, sb, vertical_form="sb81_theta"))
     assert _rel(run(hyb, sb)[1], run(hyb, sb, vertical_form="as83")[1]) > 1e-6
-    assert cfg.vertical_form == "legacy"
-    same(run(hyb, cfg), run(hyb, cfg, vertical_form="legacy"))
-    same(run(_coord("sigma"), cfg), run(_coord("sigma"), cfg, vertical_form="legacy"))
+    default = "as83" if grid_kind == "latlon" else "legacy"
+    assert cfg.vertical_form == ("auto" if grid_kind == "latlon" else "legacy")
+    same(run(hyb, cfg), run(hyb, cfg, vertical_form=default))
+    same(run(_coord("sigma"), cfg), run(_coord("sigma"), cfg, vertical_form=default))
 
 
 _KIND_FORM = [("sigma", "sb81_theta"), ("hybrid", "sb81_theta"),
@@ -609,7 +611,11 @@ def test_gradient_through_100_steps(grid_kind, kind, form):
         return jnp.mean((st[0] / 250.0) ** 2) + jnp.mean((st[-1] / 1e-3) ** 2)
 
     g = float(jax.grad(loss)(0.0))
-    h = 1e-4
+    # h = 3e-5 (was 1e-4; voted author + codex, 2026-11-26): with the
+    # pole-row energy-conserving Coriolis term the latlon sigma/sb81_theta
+    # FD at 1e-4 sat at 1.3e-5 rel; FD sweep 1e-3/3e-4/1e-4/3e-5/1e-5 ->
+    # 2.2e-4/2.2e-5/1.3e-5/8.7e-7/1.2e-6, i.e. it converges to AD.
+    h = 3e-5
     fd = float((loss(h) - loss(-h)) / (2 * h))
     print(f"\n100-step grad {grid_kind} {kind} {form}: AD {g:.6e} FD {fd:.6e}")
     assert np.isfinite(g) and g != 0.0
@@ -993,3 +999,24 @@ def test_mpas_pv_fence_is_value_neutral(form):
         st, mesh, coord, cfg, dt=600.0, vertical_form=form, fence_pv_flux=fence))(s)
     for a, b in zip(jax.tree_util.tree_leaves(f(True)), jax.tree_util.tree_leaves(f(False))):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+@pytest.mark.parametrize("form", ["legacy", "sb81_theta", "as83", "as83_logmean"])
+def test_latlon_fp32_state_gives_fp32_tendencies(form):
+    """An fp32 lat-lon state keeps fp32 tendencies in every vertical form even
+    with x64 enabled (the AS83 face metrics are built in the default float and
+    used to promote du, dv to fp64)."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import cgrid_latlon_pe_tendencies
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        CGridLatLonPrimitiveEquationConfig,
+    )
+    set_policy(PrecisionPolicy.fp32())  # the autouse fixture restores the policy
+    grid, coord = _ll_grid(), _coord("hybrid")
+    s = _ll_state(grid)
+    s32 = s._replace(u=s.u.astype(jnp.float32), v=s.v.astype(jnp.float32),
+                     T=s.T.astype(jnp.float32), p_s=s.p_s.astype(jnp.float32),
+                     phis=s.phis.astype(jnp.float32),
+                     tracers={k: q.astype(jnp.float32) for k, q in s.tracers.items()})
+    out = cgrid_latlon_pe_tendencies(s32, grid, coord, CGridLatLonPrimitiveEquationConfig(),
+                                     dt=600.0, vertical_form=form)
+    assert [str(x.dtype) for x in out[:4]] == ["float32"] * 4

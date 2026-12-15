@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 30-year 2.5-degree AMIP CMIP runs on a single local GPU, all four grids.
+# 30-year 2.5-degree AMIP CMIP runs on a single local GPU, lat-lon, gaussian and voronoi (the retired cube row was removed, #2782).
 #
-# Sequential queue (one GPU): cubed-sphere -> lat-lon -> gaussian -> voronoi.
+# Sequential queue (one GPU): lat-lon -> gaussian -> voronoi.
 # Every run is CHECKPOINTED yearly (--checkpoint-days 365) and this script
 # resumes from the latest checkpoint on restart, so it is safe to interrupt
 # and re-invoke (cron/systemd/manual).  Move to SLURM by wrapping each
@@ -34,8 +34,8 @@ export JAX_PLATFORMS=cuda
 export JAX_ENABLE_X64=1
 
 # grid_type discretization resolution extra...
+# No cube row: the retired finite_volume cube is refused (issue #2782).
 CASES=(
-  "cubed_sphere finite_volume 36"
   "latlon       finite_volume 72"
   "gaussian     spectral      47"
   "voronoi      mpas          5  --turbulence none"
