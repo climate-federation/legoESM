@@ -250,7 +250,7 @@ def plot_mae_pair(record, out):
     bars = ax.bar(["Before: 5 calls/sample", "After: 1 call/sample"],
                   [costs["old"], costs["new"]], color=["#D55E00", "#0072B2"])
     ax.bar_label(bars, fmt="%.1f s")
-    ax.set(ylabel="Warm MAE wall time per 16-sample epoch [s, estimated]",
+    ax.set(ylabel="Warm MAE time per epoch [s]\n16-sample estimate",
            title="OceanBench MAE — 2026-12-15 — 2 samples × 6 days\n"
                  "Mean of two order-balanced pairs, scaled to 16 samples")
     fig.text(.5, .01, f"AOT compile {record['compile_s']:.1f} s measured separately; excluded from warm costs",
