@@ -130,6 +130,14 @@ VOTE-PENDING Claude / GLM. Rerun the same WB configuration/FD gates, no
 tolerance or outcome threshold change. Do not mix the unbound old timings
 with the bound comparison or interpret their delta as a filter effect.
 
+Final provenance-only rerun: add explicit argv, inherited execution flags,
+jaxlib/NumPy versions, timing-helper hash and actual n_max to the same
+bound WB comparison. Write `cpu_dycore_wb_stamped.json`, retain earlier raw
+files. No change to configurations, timing repeats, FD interval/tolerance,
+or the ratio discriminator. Use this fully stamped run as the primary table,
+not a selection of the fastest observed timings. Codex pick: full stamps;
+VOTE-PENDING Claude / GLM.
+
 The initial profile draft forced `PrecisionPolicy.fp64()`. That does **not**
 match the launcher: it only sets `JAX_ENABLE_X64=1`, and the trainer does not
 set the precision policy. CPU shape job 29754385 failed before tracing the

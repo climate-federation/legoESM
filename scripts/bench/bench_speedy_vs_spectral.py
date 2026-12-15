@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -107,14 +108,21 @@ def main(argv=None):
      spectral_cfg, speedy_cfg) = build_case(a.n_max, a.nlev, a.dt, a.deck)
     result = dict(model_sha=a.model_sha,
                   probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  timing_helper_sha256=hashlib.sha256(
+                      Path(sys.modules[measure.__module__].__file__).read_bytes()).hexdigest(),
                   deck_sha256=hashlib.sha256(Path(a.deck).read_bytes()).hexdigest(),
+                  argv=vars(a) | {"out": str(a.out)},
+                  flags={k: os.environ.get(k) for k in (
+                      "XLA_FLAGS", "JAX_PLATFORMS", "JAX_ENABLE_X64", "JAX_DISABLE_JIT",
+                      "LEGOESM_JIT_CACHE_DIR", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")},
                   model_source=__import__("legoesm.atmosphere.dynamics.gcm.speedy_pe",
                       fromlist=["__file__"]).__file__,
                   setup_s=time.perf_counter() - t0, backend=jax.default_backend(),
                   hostname=os.uname().nodename, cpu_affinity=sorted(os.sched_getaffinity(0)),
                   devices=[str(d) for d in jax.devices()], jax=jax.__version__,
+                  jaxlib=importlib.metadata.version("jaxlib"), numpy=np.__version__,
                   job=os.environ.get("SLURM_JOB_ID"),
-                  grid=[grid.n_lat, grid.n_lon, sigma.n_levels], dt=a.dt,
+                  grid=[grid.n_lat, grid.n_lon, sigma.n_levels], n_max=grid.n_max, dt=a.dt,
                   sigma_half=np.asarray(sigma.sigma_half).tolist(),
                   spectral_config=spectral_cfg._asdict(),
                   speedy_config=speedy_cfg._asdict(),
