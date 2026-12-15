@@ -883,9 +883,7 @@ def main(argv=None):
     a = parse_args(argv)
     profile_started = time.perf_counter()
     profile_marks = {}
-    import os
-    profile_precision = os.environ.get("OWB_PROFILE_PRECISION", "fp64") if os.environ.get("OWB_PROFILE") else "fp64"
-    jax.config.update("jax_enable_x64", profile_precision != "fp32")
+    jax.config.update("jax_enable_x64", True)
     import os   # main imports os locally further down, which makes the name local to all of main
     if os.environ.get("OWB_CG_MONITOR"):   # PROBE ONLY: residual of every CG solve, forward and adjoint
         install_cg_monitor()
@@ -909,7 +907,7 @@ def main(argv=None):
                  "--dz-ref-file", str(a.dz_file), "--H-max", f"{dz.sum():.9f}",
                  "--dt", str(a.dt), "--days", "1",
                  "--bathymetry", str(REPO / "data/bathymetry/etopo_1deg.nc"),
-                 "--implicit-vertical-mixing", "--north-cap-lat", "80", "--precision", profile_precision,
+                 "--implicit-vertical-mixing", "--north-cap-lat", "80", "--precision", "fp64",
                  # The global fixer resets heat and salt to the previous step's totals, so
                  # it cancels the net surface heat flux and freshwater dilution training
                  # is forced with.  Off here; the model's own drift is the budget probe's
@@ -1023,6 +1021,11 @@ def main(argv=None):
             barotropic_implicit_pcg_maxiter=int(os.environ["OWB_PCG_MAXITER"]))
         print(f"[{label}] PROBE: barotropic_implicit_pcg_maxiter = "
               f"{base_cfg.barotropic.barotropic_implicit_pcg_maxiter}", flush=True)
+    if os.environ.get("OWB_PROFILE") and os.environ.get("OWB_PROFILE_PRECISION") == "fp32":
+        # Preserve fp64 setup/grid validation; cast the ENTIRE scan carry, including
+        # geometry and masks. The profiler verifies the compiled arithmetic dtype.
+        state0 = jax.tree.map(lambda v: v.astype(jnp.float32) if hasattr(v, "dtype")
+                             and jnp.issubdtype(v.dtype, jnp.floating) else v, state0)
     step = make_step(model, a.dt)
     from legoesm.coupler.config import CouplerConfig
     from legoesm.training.era5_ocean_forcing import surface_forcing
