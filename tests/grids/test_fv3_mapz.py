@@ -2595,7 +2595,7 @@ def limiter_heat_case():
         w = np.zeros(km)
         w[:len(profile)] = profile
         f['w'][ng:ng+n, ng:ng+n, :] = w
-        f.update(last_step=last, adiabatic=not moist,
+        f.update(last_step=last, adiabatic=(not moist or not last),
                  r_vir=0.61 if moist else 0.0)
         if moist:
             f['sphum_index'] = 1
@@ -2618,7 +2618,8 @@ def _physical_remap_T(out, f):
 
 @pytest.mark.parametrize('profile', [
     [200., 5., 0.], [-150., -5., 0.], [0., 0., 200.],
-    [0., 0., -150.], [1.e6, 0., 0.], [-1.e6, 0., 0.], [5., 5., 5.]])
+    [0., 0., -150.], [1.e6, 0., 0.], [-1.e6, 0., 0.], [5., 5., 5.],
+    [91.] * KM])
 @pytest.mark.parametrize('moist', [False, True])
 @pytest.mark.parametrize('last', [False, True])
 def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
@@ -2646,6 +2647,9 @@ def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
         assert np.array_equal(getattr(before, key), getattr(out, key))
     for a, b in zip(before.q, out.q):
         assert np.array_equal(a, b)
+    if profile == [91.] * KM:
+        assert np.all(np.asarray(out.w_limiter_energy) < 0)
+        assert np.all(t1 < t0)
     if abs(profile[0]) > 1.e5:
         assert np.any(np.asarray(out.w_limiter_escape_momentum) != 0)
         assert np.any(np.asarray(out.w_limiter_escape_energy) > 0)
@@ -2690,11 +2694,19 @@ def test_w_limiter_heat_jit_and_active_gradients(limiter_heat_case):
     f = dict(limiter_heat_case([200., 5., 0.]), w_limiter=True)
     out = l2e_j(**f)
     compiled = lagrangian_to_eulerian_jit(**f)
-    for a, b in zip(jax.tree_util.tree_leaves(out), jax.tree_util.tree_leaves(compiled)):
+    for a, b in zip(jax.tree_util.tree_leaves(out._replace(w_limiter_energy_residual=None)),
+                    jax.tree_util.tree_leaves(compiled._replace(w_limiter_energy_residual=None))):
         # Fused jit may regroup operations; bound by 64 eps of operand scale.
         np.testing.assert_allclose(a, b, rtol=64*np.finfo(float).eps,
                                    atol=64*np.finfo(float).eps)
     ng, n = f['ng'], f['n']
+    dp = np.asarray(out.delp[ng:ng+n, ng:ng+n])
+    energy_scale = np.sum(dp * ((f['cp']-f['rdgas']) *
+                               abs(_physical_remap_T(out, f))
+                               + 0.5*np.asarray(f['w'][ng:ng+n, ng:ng+n])**2), axis=-1)
+    np.testing.assert_array_less(
+        abs(np.asarray(out.w_limiter_energy_residual - compiled.w_limiter_energy_residual)),
+        64*np.finfo(float).eps*energy_scale/f['grav'])
     # Vary only the already active upper-bound donor, 110 m/s from its tie;
     # all receivers remain interior. Differentiate the actual heat output.
     def heat(amplitude):
@@ -2709,5 +2721,71 @@ def test_w_limiter_heat_jit_and_active_gradients(limiter_heat_case):
     eps = np.finfo(float).eps
     check_grads(heat, (x,), order=1, modes=('fwd', 'rev'),
                 eps=eps**(1/3)*float(x),
-                atol=64*eps**(2/3)*float(out.pt.max()),
-                rtol=64*eps**(2/3)*float(x))
+                atol=64*eps**(2/3)*float(heat(x)/x),
+                rtol=64*eps**(2/3))
+
+@pytest.mark.parametrize('moist,last', [(False, True), (True, True), (True, False)])
+def test_w_limiter_false_bitwise_pre2857(limiter_heat_case, moist, last):
+    """Independent frozen pre-fix implementation, not a self comparison.
+
+    This repository-history regression intentionally requires the pinned
+    pre-#2857 git object, as the NumPy twin is only roundoff-equivalent for
+    thermodynamics. Both modules execute on the same backend and dtype.
+    """
+    import subprocess
+    import types
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    source = subprocess.check_output([
+        'git', 'show',
+        '65eb52f294e66322896b9b0db659f507a0215d5e:packages/core/legoesm/core/fv3_mapz.py',
+    ], cwd=root, text=True)
+    original = types.ModuleType('fv3_mapz_pre2857')
+    exec(compile(source, '<pinned pre2857 fv3_mapz>', 'exec'), original.__dict__)
+    f = dict(limiter_heat_case([200., 5., 0.], moist=moist, last=last),
+             w_limiter=True)
+    want = original.lagrangian_to_eulerian(**f)
+    got = l2e_j(**f, w_limiter_heat_return=False)
+    for key in want._fields:
+        aa = jax.tree_util.tree_leaves(getattr(want, key))
+        bb = jax.tree_util.tree_leaves(getattr(got, key))
+        for a, b in zip(aa, bb, strict=True):
+            assert np.array_equal(a, b), key
+    assert got.w_limiter_energy_residual is None
+
+
+def test_w_limiter_heat_unequal_new_dp(limiter_heat_case):
+    f = limiter_heat_case([200., 5., 0.], moist=True)
+    # Nonuniform target coordinate, same valid Lagrangian source coordinate.
+    bk = jnp.linspace(0., 1., f['km'] + 1)**2
+    f.update(bk=bk, ak=f['ptop'] * (1. - bk))
+    before = l2e_j(**f, w_limiter_heat_return=False)
+    out = l2e_j(**dict(f, w_limiter=True))
+    ng, n = f['ng'], f['n']
+    win = (slice(ng, ng+n), slice(ng, ng+n))
+    dp = np.asarray(out.delp[win])
+    assert np.all(np.max(dp, axis=-1) > np.min(dp, axis=-1))
+    wb, wa = np.asarray(before.w[win]), np.asarray(out.w[win])
+    t0, t1 = _physical_remap_T(before, f), _physical_remap_T(out, f)
+    cv = f['cp'] - f['rdgas']
+    delta = np.sum(dp * (cv*(t1-t0) + 0.5*(wa**2-wb**2)), axis=-1)
+    scale = np.sum(dp*(cv*(abs(t0)+abs(t1))+0.5*(wb**2+wa**2)), axis=-1)
+    tol = 64*np.finfo(float).eps*scale
+    np.testing.assert_array_less(abs(delta), tol)
+    assert np.any(wb != wa)
+    with pytest.raises(AssertionError):
+        np.testing.assert_array_less(abs(np.sum(0.5*dp*(wa**2-wb**2), axis=-1)), tol)
+
+
+def test_w_limiter_heat_strict_fp32(limiter_heat_case):
+    with jax.enable_x64(False):
+        f = limiter_heat_case([90.0001, 0., 0.], dtype=np.float32)
+        off = l2e_j(**dict(f, w_limiter=True), w_limiter_heat_return=False)
+        out = l2e_j(**dict(f, w_limiter=True))
+        assert out.pt.dtype == out.w.dtype == out.w_limiter_energy_residual.dtype == jnp.float32
+        assert np.array_equal(out.pt, off.pt)  # correction was rounded away
+        assert np.any(np.asarray(out.w_limiter_energy) > 0)
+        # No stored heat => diagnostic must book the entire KE loss.
+        np.testing.assert_array_equal(out.w_limiter_energy_residual,
+                                      -out.w_limiter_energy)
+        print(f'#2857 strict-fp32 residual_max={np.max(abs(out.w_limiter_energy_residual)):.17g} J/m2')

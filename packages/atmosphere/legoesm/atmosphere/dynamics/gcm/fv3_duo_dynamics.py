@@ -136,8 +136,9 @@ class FV3DuoConfig(NamedTuple):
     #: positivity of the deck.  The oracle deck pins ``fill=.F.`` (the
     #: certified parity arms), so the DEFAULT stays False; the CAM6 deck
     #: sets it explicitly (decision B3, 2026-10-01).
-    w_limiter_heat_return: bool = True
     fill: bool = False
+    #: #2857: local signed KE-to-heat return; False recovers FV3 reference.
+    w_limiter_heat_return: bool = True
     #: d_sw5 divergence-damping ORDER and coefficient (sw_core.F90:1811
     #: ``dd8 = (da_min_c*d4_bg)**(nord+1)`` on ``divg_d`` every acoustic
     #: substep): nord=1 is del-4 (CAM6's ldiv4 class, FV3's own default),

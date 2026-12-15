@@ -1586,7 +1586,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                 f"fv_mapz.F90:975 uses the explicit sphum argument, and "
                 f"assuming tracer 0 divides by the wrong species. Got "
                 f"{_si_in!r}.")
-        if not hydrostatic and adiabatic:
+        if last_step and not hydrostatic and adiabatic:
             # fv_mapz.F90:985 -- on the NON-hydrostatic arm the closing
             # T_v -> T conversion sits inside `if (.not. adiabatic)`, so
             # with adiabatic=.true. the oracle does NOT convert at all

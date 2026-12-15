@@ -608,6 +608,18 @@ class TestComponentFactoryDispatch:
                 base._replace(dycore=base.dycore._replace(hyperdiff_scale=2.0)),
                 create_cubed_sphere(N), create_sigma_coordinate(KM))
 
+    @pytest.mark.parametrize("enabled", [False, True])
+    def test_limiter_heat_return_reaches_nh_factory(self, enabled):
+        from legoesm.driver.component_factory import create_atmosphere_dycore
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        from legoesm.grids.vertical import create_sigma_coordinate
+        base = _fv3_duo_config(model_type="nonhydrostatic")
+        cfg = base._replace(dycore=base.dycore._replace(
+            w_limiter_heat_return=enabled))
+        model = create_atmosphere_dycore(cfg, create_cubed_sphere(N),
+                                        create_sigma_coordinate(KM))
+        assert model.config.w_limiter_heat_return is enabled
+
     def test_kessler_hydrostatic_constructs(self):
         """hydro + microphysics='kessler' (alone) passes the wall and
         the specific guards: the one routed scheme on this lane."""
