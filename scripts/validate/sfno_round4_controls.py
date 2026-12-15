@@ -62,7 +62,12 @@ def precision_receipt(dyn, bundle):
         raise ValueError(f'native fp64 gate: policy={roles} state={state} grid={grid}')
     if dyn.config.storage_dtype != 'float64':
         raise ValueError('native storage config is not fp64')
+    def leaf_types(tree):
+        return {jax.tree_util.keystr(path): dict(shape=list(x.shape), dtype=str(x.dtype))
+                for path, x in jax.tree_util.tree_flatten_with_path(tree)[0]
+                if hasattr(x, 'dtype')}
     return dict(policy=roles, state_dtypes=state, grid_dtypes=grid,
+                state_leaves=leaf_types(bundle), grid_leaves=leaf_types(dyn.grid.ctx_np),
                 storage_dtype=dyn.config.storage_dtype, jax_enable_x64=True,
                 config=dyn.config._asdict())
 
@@ -236,6 +241,30 @@ def audit(root, manifest, base):
                                         levels=lev, confirmed=bool(valid), error=stamp.stderr + levels.stderr))
         print(f'[SOURCE] {t}: metadata inventoried', flush=True)
     write_json(root / 'pilot_source_coverage.json', source_rows)
+    # Actual existing prep path, at the chronological extremes of the arbitrary
+    # pilot schedule. This builds ERA5 ICs on CPU, never advances a dycore.
+    ingestion = []
+    from legoesm.training.era5_to_state import open_era5_zarr
+    for r in (selection[0], selection[15]):
+        t = r['start']
+        y, m, d = map(int, t[:10].split('-'))
+        target = root / f'era5_ingestion_{t}.zarr'
+        if target.exists():
+            raise FileExistsError(f'never overwrite an existing ingestion receipt: {target}')
+        src = prep.build_era5_ic_zarr(y, m, d, target, hour=int(t[11:13]),
+                                      grid='gaussian', with_geopotential=True)
+        ds = open_era5_zarr(str(src))
+        actual = np.atleast_1d(ds.time.values).astype('datetime64[h]')
+        if actual.tolist() != [np.datetime64(t, 'h')]:
+            raise ValueError('arbitrary-date ingestion substituted a timestamp')
+        if (ds.sizes['lat'], ds.sizes['lon'], ds.sizes['level']) != (640, 1280, 37):
+            raise ValueError('arbitrary-date ingestion shape mismatch')
+        ingestion.append(dict(start=t, path=str(src), sizes=dict(ds.sizes),
+                              variables=list(ds.data_vars), time=str(actual[0]),
+                              metadata_sha256=digest(src / 'zarr.json')))
+        ds.close()
+        print(f'[INGESTION] {t}: exact time and N320/37 levels', flush=True)
+    write_json(root / 'ingestion.json', ingestion)
     records = []
     for raw in sorted(base.glob('c192_l64_3h_heat_exact*')):
         if raw.name.endswith('_gauss384') or not raw.is_dir():
