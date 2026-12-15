@@ -172,7 +172,8 @@ class CompressibleEulerConfig(NamedTuple):
                                           # Only active when
                                           # semi_implicit_acoustic=True.
     substep_horizontal_acoustic: bool = False
-                                          # Plane SI dycore only. When True the
+                                          # Plane dycore only (SI or explicit
+                                          # vertical acoustics). When True the
                                           # horizontal pressure gradient AND the
                                           # mass-continuity divergence are moved
                                           # OUT of the slow tendency and INTO the
@@ -192,6 +193,13 @@ class CompressibleEulerConfig(NamedTuple):
                                           # theta_0/rho_0. Substepping the
                                           # horizontal acoustic terms lowers their
                                           # effective CFL to c_s*dt/(nsub*dx) << 1.
+                                          # The vertical-only split (False) is
+                                          # unstable at every dt tested for
+                                          # grid-scale modes with horizontal +
+                                          # vertical structure (the explicit
+                                          # 200 m warm bubble blows up at dt=0.5
+                                          # AND dt=0.1 s); use True for any run
+                                          # that must stay stable.
                                           # Default False preserves the iter-183
                                           # coarse-grid contract bit-for-bit.
     # The following two knobs are consumed ONLY by the doubly-periodic
