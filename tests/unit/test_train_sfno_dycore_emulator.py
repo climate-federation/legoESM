@@ -337,7 +337,8 @@ def test_mid_epoch_resume_exact_x64(data, tmp_path, monkeypatch, stop_step):
     for x, y in zip(*rows):
         assert {k: v for k, v in x.items() if k != 'seconds'} == {
             k: v for k, v in y.items() if k != 'seconds'}
-    assert any(np.issubdtype(x.dtype, np.float64) for x in a)
+    floating = [x for x in a if np.issubdtype(x.dtype, np.floating)]
+    assert floating and all(x.dtype == np.float64 for x in floating)
     # Reset Adam/schedule at resume: parity MUST fail on these nonzero updates.
     m, opt_b, p = training.load_checkpoint(
         (model, opt.init(eqx.filter(model, eqx.is_array)), trainer.progress_template(run_b)),
@@ -365,7 +366,8 @@ def test_mid_epoch_resume_exact_x64(data, tmp_path, monkeypatch, stop_step):
             path.unlink()  # only this test's own generated checkpoints
         trainer.main(_args(root, resumed, 2, *extra, '--resume'))
         corrupt = _leaves(resumed / 'epoch_0001.eqx', template)
-        assert any(not np.array_equal(x, y) for x, y in zip(a, corrupt))
+        n_model = len(jax.tree.leaves(eqx.filter(model, eqx.is_array)))
+        assert any(not np.array_equal(x, y) for x, y in zip(a[:n_model], corrupt[:n_model]))
 
 
 def test_partial_controls_refuse_planted_changes():
