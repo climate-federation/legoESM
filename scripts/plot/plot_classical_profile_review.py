@@ -43,6 +43,7 @@ def main(argv=None):
     p.add_argument("--vg", type=Path)
     p.add_argument("--kernels", type=Path)
     p.add_argument("--dycore", type=Path)
+    p.add_argument("--setup", type=Path)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     import matplotlib
@@ -53,6 +54,7 @@ def main(argv=None):
         return None if path is None else json.loads(path.read_text())
 
     fwd, vg, kernels, dycore = map(read, (a.fwd, a.vg, a.kernels, a.dycore))
+    setup = read(a.setup)
     rows = profile_rows(fwd, vg)
     a.out.mkdir(parents=True, exist_ok=True)
     with (a.out / "profile_comparison.tsv").open("w") as fh:
@@ -156,6 +158,20 @@ def main(argv=None):
     plt.close(fig)
     (a.out / "thin_counts.json").write_text(json.dumps(dict(
         ic_per_pass=counts, max_updates=updates, scope="planned production-indexer counts"), indent=2))
+    if setup is not None:
+        fig, ax = plt.subplots(figsize=(6, 4))
+        values = [setup["core_scalars"], setup["head_scalars"]]
+        ax.bar(["physics core", "surface head\n(including position embedding)"], values,
+               color=[OKABE_ITO[4], OKABE_ITO[0]])
+        ax.set_yscale("log")
+        ax.set_ylim(1, max(values) * 4)
+        ax.set_ylabel("candidate scalar parameters (log scale)")
+        for i, v in enumerate(values):
+            ax.text(i, v * 1.1, f"{v:,}", ha="center", va="bottom")
+        ax.set_title("UNREVIEWED v9 parameter census — before gradient gate", fontsize=10)
+        fig.tight_layout()
+        fig.savefig(a.out / "parameter_census.png", dpi=150)
+        plt.close(fig)
     print("PLOTS_COMPLETE", a.out)
 
 
