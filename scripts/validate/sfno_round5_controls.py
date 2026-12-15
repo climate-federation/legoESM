@@ -66,8 +66,6 @@ def interpolate_back(values, plev, target_pressure):
 
 def roundtrip(fields, cube_lon, cube_lat, grid, forward, inverse):
     """Cube->Gaussian->cube, Cartesian winds in both directions, no fp32 cast."""
-    from legoesm.grids.conservative_regrid import apply_conservative_regrid
-    import jax.numpy as jnp
     result = {}
     for key in ('ps', 'z', 't', 'w', 'q'):
         f = fields[key]
@@ -125,7 +123,7 @@ def native_fields(ds, static, n, context):
     fields = dict(z=.5*(ze[:, 1:]+ze[:, :-1]), t=col(ds.state_pt.values),
                   w=col(ds.state_w.values), q=col(ds.state_q.values))
     tab, amat = context
-    u, v = ds.state_u.values, ds.state_v.values
+    u, v, pt = ds.state_u.values, ds.state_v.values, ds.state_pt.values
     # Eight levels bound compilation/intermediate memory; no changed wind op.
     view = jax.jit(lambda u, v, pt: column_view_sixface_jax(
         dict(u=u, v=v, pt=pt), tab, amat, n=n, ng=3, km=8)[2:])
@@ -133,7 +131,7 @@ def native_fields(ds, static, n, context):
     for k in range(0, 64, 8):
         a, b = view(jnp.asarray(u[..., k:k+8], dtype=jnp.float64),
                     jnp.asarray(v[..., k:k+8], dtype=jnp.float64),
-                    jnp.asarray(ds.state_pt.values[..., k:k+8], dtype=jnp.float64))
+                    jnp.asarray(pt[..., k:k+8], dtype=jnp.float64))
         ua.append(np.asarray(a)[:, ci, ci]); va.append(np.asarray(b)[:, ci, ci])
     fields.update(u=np.concatenate(ua, -1).reshape(-1,64),
                   v=np.concatenate(va, -1).reshape(-1,64))
@@ -206,7 +204,7 @@ def analyze(root, handoff):
     area = static['area_m2'][:,None].astype(np.float64)
     horizontal = np.zeros((len(channels),4)) # weight, squared-error, squared-change, original weight
     native = np.zeros((6,13,5)) # supported thickness-area, error2, target1,target2,total thickness-area
-    budgets, layouts = [], []
+    budgets, layouts, cast_rows = [], [], []
     native_pins = {}
     for path in raw_paths:
         native_pins[str(path)] = store_digest(path)
@@ -225,17 +223,25 @@ def analyze(root, handoff):
                     w = area[:,0]*ok
                     horizontal[index] += [w.sum(),np.sum(w*np.where(ok,rebuilt[:,j]-truth[:,j],0.)**2),np.sum(w*np.where(ok,truth[:,j],0.)**2),np.sum(area[:,0]*np.isfinite(truth[:,j]))]
             fields, dp, pm, pe, ze = native_fields(ds,static,n,context)
+            native13 = dict(ps=pe[:,-1], z=probe.at_pressure(ze,np.log(pe),plev),
+                **{k:probe.at_pressure(fields[k],np.log(pm),plev) for k in ('t','u','v','w','q')})
+            for k in native13:
+                valid=np.isfinite(native13[k]) & np.isfinite(after[k])
+                cast_rows.append(dict(start=path.stem,variable=k,
+                    max_abs_native_f32_reprojection_minus_saved_label=float(np.max(abs(native13[k][valid]-after[k][valid])))))
+            native_rebuilt=roundtrip(native13,clon,clat,grid2,fw,iw)
             bins = np.argmin(abs(np.log(pm)[...,None]-np.log(plev)),axis=-1)
             native_weight = area*dp
             for vi,key in enumerate(remap.LEVEL_VARS):
-                reconstructed = interpolate_back(ra[key],plev,pm)
+                reconstructed = interpolate_back(native_rebuilt[key],plev,pm)
                 truth = fields[key]
                 for j in range(13):
                     eligible = bins==j
                     ok = eligible & np.isfinite(reconstructed) & np.isfinite(truth)
                     w = np.where(ok,native_weight,0.)
                     native[vi,j] += [w.sum(),np.sum(w*np.where(ok,reconstructed-truth,0.)**2),np.sum(w*np.where(ok,truth,0.)),np.sum(w*np.where(ok,truth,0.)**2),np.sum(native_weight*eligible)]
-            b0,b1=ds.attrs['budgets_start'],ds.attrs['budgets_end']
+            sample=json.loads(ds.attrs['sample'])
+            b0,b1=sample['budgets_start'],sample['budgets_end']
             budgets.append(dict(start=path.stem,**{k+'_change':b1[k]-b0[k] for k in b0},budgets_start=b0,budgets_end=b1))
         print('RECONSTRUCTED',path.name,flush=True)
     hrows=[]
@@ -259,6 +265,7 @@ def analyze(root, handoff):
     write_csv(root/'horizontal_change_roundtrip.csv',hrows)
     write_csv(root/'native_endpoint_roundtrip.csv',nrows)
     write_json(root/'native_target_budgets.json',budgets)
+    write_csv(root/'serialization_consistency.csv',cast_rows)
     # Post-read full-byte identity, including native endpoint stores.
     for path,pin in {**content,**native_pins}.items():
         assert store_digest(Path(path))==pin, 'changed during diagnostic: '+path
