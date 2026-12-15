@@ -1,0 +1,83 @@
+# Round 5 registered diagnostic (2026-12-15)
+
+Scope: SLURM CPU, existing pairs/saved scores only. No inference, training,
+new dycore integration, GPU pilot, medium-plan edits, production/default edits,
+push or PR. This candidate stops for independent Claude + GLM review.
+
+## Questions, measurements and thresholds (registered before measurement)
+
+The revised owner target supersedes persistence as acceptance denominator.
+For EVERY channel use the area-weighted population standard deviation of
+validation TARGETS pooled over the same 23 base starts as the controlled
+round-2 scores, on finite input/target support. This includes spatial and
+between-start variance, and defines w even though training input w is zero.
+No division by a replaced/floored zero std: undefined channels stay null.
+Also export training stats std and persistence ratios as secondary quantities.
+Codex proposes this single definition for all channels; Claude/GLM votes pending.
+RMSE/spread *100 <1 passes the owner line, <0.1 passes the aspirational line;
+>= either line refutes that specific attainment. No aggregate substitutes for
+an every-channel verdict. No numerical target is relaxed.
+
+Reuse frozen round-2 shifts epoch41/new_validation scores (N23), with their
+historical provenance/coverage limitations. Scores are not rerun or corrected.
+Use sorted validation positions 0,7,14,22 (N4) for a bounded reconstruction
+sample; compare current-model N23 separately, never claim matched N or a
+predictive lower bound. Read existing source metadata to determine availability.
+
+1. Horizontal 3h-change round trip on the saved cube pressure levels:
+   map BOTH endpoints cube->Gaussian->cube with existing conservative weights,
+   Cartesian-vector wind remapping and MIN_VALID_WEIGHT=0.5. Subtract the
+   reconstructed endpoints and compare to their original difference. Report
+   per channel area-weighted RMSE, support fraction, %cube persistence and
+   %validation spread. Finite support must exist at both endpoints before AND
+   after the round trip. Export excluded area. Do not compare unlike masks
+   without the support disclosure. This measures a reconstruction residual,
+   NOT an irreducible conditional prediction error.
+2. Full endpoint native64->pressure13->Gaussian->cube->native64 reconstruction
+   where native endpoint fields and geometry allow it. Inverse vertical map:
+   linear interpolation in log p with NumPy interp, NaN outside the available
+   pressure range (no invented above-top/below-ground data). Native mass
+   pressures are derived from stored delp and ptop; height from delz and saved
+   surface height. Reuse order4 geographic wind view if feasible, otherwise
+   mark native wind reconstruction UNMEASURED rather than substitute D winds.
+   Score native reconstruction errors in nearest-log-pressure bins around
+   each of the 13 levels, using actual cube area * layer pressure thickness,
+   and separately export covered thickness and native target std. This
+   native-support statistic has a different support from Gaussian model error;
+   label that difference in figure and do not call it a matched skill score.
+   Full native 3h-change round trip is UNMEASURED if native input arrays are
+   absent: input hashes cannot reconstruct arrays. Never substitute endpoint
+   error for an observed change error. Pressure-level horizontal statistic
+   above remains available for all fields.
+3. Label noise: audit existing settings and input hashes for a true repeat or
+   fp32/fp64 paired generation. Same checkpoint inference repeats are NOT label
+   repeats. If no pair is available, specification only: future matched input,
+   configuration/source identity and native/pressure/remap dtype comparison,
+   no launch. fp32 cast spacing is not an observed generation-noise floor.
+4. Per 3h step native target dry mass, energy and lid-pV changes from the
+   dycore's existing fp64 budget attrs (same instrument as round4). Emulator
+   has no native64 state: native emulator dry mass/energy stay UNMEASURED.
+   Reuse existing evaluator global-mean ps error and 13-level energy PROXY
+   error; label ps as total-column-mass proxy, not dry-air mass. No inference
+   or invented native lifting/conservation projection. No conservation pass.
+
+## Instrument checks and provenance
+
+Search/reuse: generator make_sample/pressure_levels/at_pressure/budgets,
+remapper build_remap/remap_scalar/remap_wind, conservative inverse weights,
+evaluator area_mean/column_energy, round2 content hashes and frozen scores,
+round4 CSV/hash/figure helpers. No new equations or model operators.
+Tests on CPU SLURM: analytic log-linear inverse interpolation, unsupported
+NaN boundaries, nonzero planted sublevel structure lost by the 13-level map,
+nonconstant horizontal smoothing control, constant scalar preservation,
+wind-vector remap, weighted moments/zero-spread undefined and target-line
+classifications. Controls must detect perturbations of nonzero signals.
+Record source SHA, script hashes, selected paths/layouts/settings, software,
+SLURM receipts and SHA256 of input bytes used and output artifacts. Actual
+native fp32 endpoint serialization limits comparisons with fp64 budget attrs;
+no fp64-state recovery is claimed. Preserve failures and changes to protocol.
+
+One figure with Okabe–Ito colors, units, sample counts, 1%/0.1% lines;
+exact CSV/JSON siblings. Every unmeasured requested quantity remains explicit.
+Final figures/results are PROVISIONAL until both independent reviews. No
+reviewer execution/vote is fabricated; append a request and STOP.
