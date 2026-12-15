@@ -117,3 +117,15 @@ now reports **kernel upper bounds**, counting at most N+1 conditions, never
 exact launch totals. Unknown trips still refuse. An installed-runtime trace
 or version-pinned runtime source is needed before claiming exact shares;
 the new parser alone cannot establish the registered launch-dominance verdict.
+
+The production-policy rerun (29754689) also refuses an absent cache, now
+`wb_states_286b25288d823bca.zarr`. No fallback or cache-tag substitution is
+permitted. CPU-only data prerequisite: use the **unchanged snapshot's**
+`scripts/data/build_wb_state_cache.py` to initialize and fill the new tag.
+A scratch copy of v9 restricts cache coverage to the first training day and
+the first existing validation IC (same 2014/2015 data, no model/scoring change).
+The profiling run still reads the original v9 file. The temporary deck affects
+which records are materialized, not their format or values; the loader's raw
+versus cached equality gate remains active. Codex pick: minimum first-day
+coverage and one validation IC to use the existing builder unchanged.
+VOTE-PENDING Claude/GLM. Do not initialize a full five-year cache for this probe.

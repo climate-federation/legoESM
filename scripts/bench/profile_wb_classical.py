@@ -100,6 +100,15 @@ def main(argv=None):
     t0 = time.perf_counter()
     make_seg(params)  # Existing probe's table warmup, outside all traces.
     report["table_warmup_s"] = time.perf_counter() - t0
+    arr, static = eqx.partition(params, eqx.is_inexact_array)
+    leaves = jax.tree.leaves(arr)
+    report["trainable_arrays"] = len(leaves)
+    report["trainable_scalars"] = sum(int(np.size(x)) for x in leaves)
+    report["status"] = "setup_only"
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    setup_out = a.out.with_name(f"{a.out.stem}_setup_rank{jax.process_index()}.json")
+    setup_out.write_text(json.dumps(report, indent=2))
+    print("PROFILE_SETUP_COMPLETE", setup_out, flush=True)
     # One requested training scene; no synthetic substitute or deck mutation.
     # Four ICs of this one-day window are enumerated, sample 0 alone is read.
     sample_yml = dict(yml, train_windows=[[2015, 0, 1]])
@@ -113,10 +122,6 @@ def main(argv=None):
     sample = samples[0]
     report["cached_sample_read_s"] = time.perf_counter() - t0
     report["scene"] = [2015, 0, "00UTC"]
-    arr, static = eqx.partition(params, eqx.is_inexact_array)
-    leaves = jax.tree.leaves(arr)
-    report["trainable_arrays"] = len(leaves)
-    report["trainable_scalars"] = sum(int(np.size(x)) for x in leaves)
     if mesh is None:
         place_sample, place_rep, in_trace_rep = jax.device_put, jax.device_put, lambda x: x
     else:
@@ -167,7 +172,7 @@ def main(argv=None):
             report["nonzero_grad_arrays"] = sum(bool(jnp.any(x != 0)) for x in grad)
             if report["nonfinite_grad_arrays"]:
                 raise RuntimeError("nonfinite gradient; timing not accepted")
-    a.out.parent.mkdir(parents=True, exist_ok=True)
+    report["status"] = "shape_validated" if a.shape_only else "complete"
     out = a.out.with_name(f"{a.out.stem}_rank{jax.process_index()}.json")
     out.write_text(json.dumps(report, indent=2))
     print("PROFILE_COMPLETE " + str(out), flush=True)
