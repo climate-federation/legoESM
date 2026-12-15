@@ -194,3 +194,53 @@ author / GLM / codex (codex exec reachable this round).
   libm_exp=True): ALL BITWISE"; "5 failed, 7867 passed, 2 skipped" -- the 5 failures are
   the same hardcoded-constant / inline-coefficient ratchets on other modules as jobs
   11735346 and 11737490.
+
+## Review round 3 of 3bad640c36 (codex CLI FIX + GLM FIX), 2026-12-14
+
+Measured by `port/review_probe.py` r3_* (job 11742145 before at 33ba7c8f00, job 11742340
+after at 1b13f6b379; control "instrumented-column-pass-vs-module base hard/default: BITWISE"
+in both).  Votes author / GLM glm-5.4 / codex (codex exec reachable, low effort, run on a
+compute node).
+
+- C1 CONFIRMED, fixed (V20 a/a/a): float32 fields with x64, default: "TypeError: scan body
+  function carry input and carry output must have equal types" (dist_cldtop float32 vs
+  float64); hard ran.  Bool gates combined with smooth weights now take the weights' dtype.
+  After: "default: ran; t dtype float32".  Test `test_float32_state_under_x64`; mutant M18.
+- C2 REFUTED: the section-7 sublimation weight `sub` is exactly 1 for ssdep <= 0 (one-sided
+  step_rel), fractional only for small deposition (ssdep > 0); measured, every fixture, hard
+  and default: "depletion > zssmax(1+1e-12) cells 0; max depletion/zssmax 1.000000e+00;
+  fractional sub-weight cells 0".  No change.
+- C3 CONFIRMED, fixed (V21 a/a/a): the warm branch counted `warm` twice; default, 5
+  cold/warm-band cells per fixture, ssdep differs from the Fortran nesting in 4, sgdep in
+  5, max 24.6 % of the available snow/graupel.  Now `_cold_warm_dep` (ICON nesting l4 ->
+  T <= t0 -> melt -> evm).  After: "cells current != Fortran-nested 0".  Test
+  `test_cold_warm_deposition_follows_icon_nesting`; mutant M19.
+- C4 CONFIRMED, fixed (V22 a/a/a): no fixture cell has fractional warm3 with T >= t0 (1
+  cell differs at 7.9e-31); forced (base, T > t0 + 0.2 K, qc = 1.005 zqmin, qs = 1e-4):
+  1001 cells, sconsg up to 1.15e-2 qc/dt and srim + srim2 up to 0.207 qc/dt where ICON has
+  0.  Now IF (T >= t0) shed ELSE sconsg inside warm3.  After: "sconsg>0 there 0 ...
+  srim+srim2>0 there 0".  Test `test_no_riming_or_snow_to_graupel_while_shedding`; M20.
+- C5 CONFIRMED, fixed (V23 author a, GLM b, codex a -> a): multiplier 1.00062 / 1.00202 /
+  1.00245 at factor 0.995 / 0.999 / 0.9999 (default factor 1.0 exact, not a tunable).  ICON's
+  MIN(1, .) applied hard to the smooth form.  After: "max multiplier 1.0000000000" at every
+  factor.  Test `test_rain_n0_multiplier_never_above_one`; mutant M21.
+- C6 previously recorded (V8, V12): the qv + qc <= qsat_w gate also gates below-cloud
+  freezing; 0 exact-equality cells (job 11736909).  No change.
+- C7 CONFIRMED, fixed (V24 a/a/a): base, default, cells q_in == 0 where d(sum ddt_tend_q)/dq_in
+  != d(sum (q_out - q_in)/dt)/dq_in: qc 919/1209, qi 104/1233, qr 266/1236, qs 168/1259
+  (hard mode: non-differentiable by design, D16).  Operands swapped with positive-part
+  smoothing (the zero-species family, V14).  After: 0 in every species.  Test
+  `test_ddt_tend_zero_tie_takes_state_branch`; mutant M22.
+- C8 previously recorded (N5, V16): tiny positive zninc, non-finite d/d zninc only.  No change.
+- C9 CONFIRMED (test design), fixed (V25 author a, GLM a, codex b -> a): the FD check now
+  covers pr*_gsp and ddt_tend_*; zero-input directions stay covered by the exact
+  zero-species and ddt-tie tests (additive FD at zero crosses presence ramps).  Mutant M23
+  (diagnostic derivative zeroed, forward identical).
+- C10 CONFIRMED, fixed (V26 a/a/a): job 11737349 counted M7/M8 as killed by AttributeError
+  ('numpy.ndarray' object has no attribute 'at'), not by their assertions.  The runner now
+  requires the unedited -k selection to pass first (else VOID).
+- Gaps re-measured (job 11742339): hard "ALL BITWISE"; 14 stored entries changed, all in the
+  temperature and all-default sets (column 228 of each fixture, dt180 column 141 at rel
+  3e-5), every other field set "changed 0"; maxima and pooled median unchanged.
+- GLM round-3 findings: relay cut off after "[P1 cold/warm 0.1 K overl"; not reviewed here
+  (UNCOVERED).  C3 above is the same cold/warm-band family.

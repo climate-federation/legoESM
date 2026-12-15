@@ -49,7 +49,8 @@ the cloud-water limiter (hard form: zcorr = 1 where the oracle freezes); the
 snow-deposition cap is ``MIN(ssdep, MAX(cap, 0))`` unconditionally (equal to
 ICON's IF form, never above the cap; vote V11); the rain-N0 multiplier
 ``MIN(1, MAX(f, x))`` is evaluated as the identical ``MAX(f, MIN(1, x))``
-with 1 where f >= 1 (config-only branch, hard; votes V13, V13r); the
+with 1 where f >= 1 (config-only branch, hard; votes V13, V13r) and ICON's
+cap MIN(1, .) applied hard to the result (vote V23); the
 ``MAX(0, .)`` clips of the updated mixing ratios return ``x`` itself where their
 band is empty (``x == 0`` exactly: value 0, derivative 1; vote V14), and the
 second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise, and
@@ -57,15 +58,23 @@ the sedimentation limiter ``MIN(zpk, zza)`` of rain, snow and ice keeps its
 first operand at the ``0 == 0`` tie (gfortran's rule; vote V19).  These are
 active with the width field whose smoothing causes the defect
 (comparison, limiter, positive part; vote V18), so the other fields' one-field
-gap measurements keep their graph.  Kept
-hard because inert on its reachable domain: the ``ddt_tend_q*`` MAX (updated
-q >= 0).
+gap measurements keep their graph.  Weights follow the Fortran IF nesting: the
+snow/graupel deposition of the cold, melting and evaporating branches
+(vote V21) and riming vs shedding inside the warm-cloud gate (vote V22); hard
+gates combined with smooth weights take the weights' dtype (float32 state under
+x64; vote V20).  The ``ddt_tend_q*`` MAX stays hard (updated q >= 0, so the
+second operand never loses); with positive-part smoothing its operands are
+swapped so the ``q_in == q_out == 0`` tie takes the state branch's derivative
+(forward identical up to the sign of zero; vote V24).
 
 KNOWN DIFFERENCE (smooth default vs ICON; ICON = width 0, bitwise, see below).
 Gap per fixture column = max over the 20 OUT/INOUT arrays of max_k |soft - hard|
 over the fixture-wide max |hard| of that array, 13 synthetic fixtures, x64,
 stored per column in ``tests/.../icon_graupel_smooth_gaps.json`` (measured job
-11733356, commit 7b10b72d46):
+11733356, commit 7b10b72d46; re-measured job 11742339, commit 1b13f6b379, after
+votes V21/V22: 14 entries changed, all column 228 of each fixture (plus dt180
+column 141 at rel 3e-5 of its value), temperature and all-default sets, e.g. base column 228
+6.5e-5 -> 3.7e-6; the maxima and the median below unchanged):
 
 * all fields at default (the production setting): every column differs; max
   0.58 (base), 0.58-0.64 over the fixtures (0.64 dt180), median of the pooled
