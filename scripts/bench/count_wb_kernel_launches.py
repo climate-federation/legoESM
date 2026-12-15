@@ -50,6 +50,7 @@ def read_hlo(path):
 
 def component(source):
     s = source.lower()
+    module = s.split(":", 1)[0]
     if source == "?":
         return "unattributed"
     # Sedimentation owns its leaf routines even when called by MG2/Morrison.
@@ -58,17 +59,21 @@ def component(source):
     for token, name in (("radiation", "radiation"), ("clubb", "CLUBB"),
                         ("zhang", "ZM"), ("morrison", "MG2/other microphysics"),
                         ("microphysics", "MG2/other microphysics"),
-                        ("gravity_wave", "GWD"), ("surface", "surface")):
-        if token in s:
+                        ("gravity_wave", "GWD")):
+        if token in module:
             return name
+    # Surface diagnostics and the learned surface head are loss work, not
+    # the physical surface-flux scheme. A function name is not an owner.
+    if "atmosphere/physics/surface" in module or module.startswith("core/bulk_flux"):
+        return "surface"
     # A generic solver's innermost source cannot establish its caller. CLUBB
     # also uses tridiagonal solves; assigning all timestepping to the dycore
     # would inflate the very cost this campaign is comparing.
     if "tridiag" in s:
         return "shared tridiagonal"
-    if "timestepping/" in s and "semi_implicit" not in s:
+    if "timestepping/" in module and "semi_implicit" not in module:
         return "shared timestepping"
-    if "/dynamics/" in s or "grids/gaussian" in s or "timestepping/semi_implicit" in s:
+    if "/dynamics/" in module or "grids/gaussian" in module or "timestepping/semi_implicit" in module:
         return "dycore/transforms"
     return "loss/other"
 

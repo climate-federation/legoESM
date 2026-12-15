@@ -176,3 +176,8 @@ def test_shared_solver_source_does_not_claim_dycore_ownership():
     assert component("timestepping/time_filters.py:raw_filter") == "shared timestepping"
     assert component("atmosphere/dynamics/gcm/spectral_pe.py:spectral_pe_tendencies") == "dycore/transforms"
     assert component("atmosphere/physics/turbulence/clubb.py:mixing_length") == "CLUBB"
+    assert component("atmosphere/dynamics/gcm/spectral_pe.py:T_pressure_surface_correction_hat") == "dycore/transforms"
+    assert component("training/near_surface_head.py:apply_head") == "loss/other"
+    assert component("training/losses.py:surface_field_terms") == "loss/other"
+    assert component("atmosphere/physics/surface/surface_fluxes.py:compute_fluxes") == "surface"
+    assert component("core/bulk_flux.py:compute_bulk_fluxes") == "surface"
