@@ -120,6 +120,16 @@ same 32 levels; different effective spectral cuts must be disclosed. This
 corrects instrument scope, not production dynamics. Codex pick: actual WB
 resolver and separate retained full-band case; VOTE-PENDING Claude / GLM.
 
+CPU affinity correction: job 29755292 passed all 11 instrument tests, then
+OpenBLAS terminated the benchmark before any timing rows were printed. The
+batch shell retained a 256-thread mask despite `cpus-per-task=16`; the old
+full-band run had emitted a related thread warning. The benchmark now binds
+to 16 available logical CPUs before JAX backend creation, records the mask,
+and refuses an impossible request. Codex pick: 16 logical CPUs on both arms;
+VOTE-PENDING Claude / GLM. Rerun the same WB configuration/FD gates, no
+tolerance or outcome threshold change. Do not mix the unbound old timings
+with the bound comparison or interpret their delta as a filter effect.
+
 The initial profile draft forced `PrecisionPolicy.fp64()`. That does **not**
 match the launcher: it only sets `JAX_ENABLE_X64=1`, and the trainer does not
 set the precision policy. CPU shape job 29754385 failed before tracing the

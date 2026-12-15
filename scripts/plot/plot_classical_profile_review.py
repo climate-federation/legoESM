@@ -100,6 +100,8 @@ def main(argv=None):
             writer.writerow([c, *["UNMEASURED" if kernels is None else indexed.get((c, d), 0)
                                    for d in ("fwd", "bwd", "unknown")], "UNMEASURED"])
     if dycore is not None:
+        if dycore["backend"] != "cpu":
+            raise ValueError("dycore CPU figure requires CPU measurements")
         t = dycore["timings"]
         fig, axes = plt.subplots(1, 2, figsize=(9, 4))
         for ax, suffix, title in zip(axes, ("fwd", "vg"), ("Dry full-state forward", "Perturbation loss + gradient")):
@@ -108,13 +110,15 @@ def main(argv=None):
             values = [t[k]["median_s"] * 1000 for k in keys]
             lower = [(t[k]["median_s"] - t[k]["min_s"]) * 1000 for k in keys]
             upper = [(t[k]["max_s"] - t[k]["median_s"]) * 1000 for k in keys]
-            ax.bar(["spectral SI RK3", "SPEEDY leapfrog"], values,
+            cut = dycore["spectral_config"]["dealiasing_fraction"]
+            ax.bar([f"spectral SI RK3\ncut={cut:g}", "SPEEDY leapfrog\nfull band"], values,
                    color=[OKABE_ITO[4], OKABE_ITO[0]], yerr=[lower, upper], capsize=4)
             for i, v in enumerate(values):
                 ax.text(i, v, f"{v:.3f}", ha="center", va="bottom")
             ax.set_title(title, fontsize=10)
             ax.set_ylabel("CPU ms / call; median and min–max")
-        fig.suptitle("PROVISIONAL dry T63L32 CPU comparison — no CAM6, no GPU extrapolation", fontsize=10)
+        lat, lon, lev = dycore["grid"]
+        fig.suptitle(f"PROVISIONAL dry {lat}×{lon}×{lev} CPU comparison — no CAM6, no GPU extrapolation", fontsize=10)
         fig.tight_layout(rect=(0, 0, 1, 0.94))
         fig.savefig(a.out / "dycore_cpu_review.png", dpi=150)
         plt.close(fig)

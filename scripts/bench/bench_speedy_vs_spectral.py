@@ -85,10 +85,17 @@ def main(argv=None):
     p.add_argument("--nlev", type=int, default=32)
     p.add_argument("--dt", type=float, default=1800.0)
     p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--cpu-threads", type=int, default=16)
     p.add_argument("--deck", default="config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml")
     p.add_argument("--model-sha", required=True)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
+    # SLURM batch shells may retain the whole node mask. Bind before creating
+    # XLA's pools, which can otherwise exceed OpenBLAS's thread-region limit.
+    available = sorted(os.sched_getaffinity(0))
+    if not 1 <= a.cpu_threads <= len(available):
+        p.error("cpu-threads must fit the available affinity mask")
+    os.sched_setaffinity(0, available[:a.cpu_threads])
     import jax
     import numpy as np
     if jax.default_backend() != "cpu":
