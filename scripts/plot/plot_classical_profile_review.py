@@ -124,6 +124,34 @@ def main(argv=None):
             for key, r in t.items():
                 writer.writerow([key, r["lower_s"], r["compile_s"], r["first_s"],
                                  r["median_s"], r["min_s"], r["max_s"]])
+    # Planned sample counts through the production indexer, not run results.
+    from types import SimpleNamespace
+    import numpy as np
+    import yaml
+    from legoesm.training import scale_build as sb
+    decks = Path(__file__).resolve().parents[2] / "config/wb/campaign"
+    cfg = SimpleNamespace(training_core="spectral", smoke=False)
+    calendar = np.arange(np.datetime64("2015-01-01T00"),
+                         np.datetime64("2021-01-01T00"), np.timedelta64(6, "h"))
+    counts, updates = [], []
+    for name in ("spectral_t63_cam6_tier3_v9.yaml", "spectral_t63_cam6_tier3_v10_thin_proposal.yaml"):
+        y = yaml.safe_load((decks / name).read_text())
+        _, stride, _ = sb.wb_lead_strides(cfg, y, 6)
+        n = len(list(sb._training_sample_indices(cfg, y, calendar, 4, stride)))
+        counts.append(n)
+        updates.append(n * y["n_epochs"])
+    fig, axes = plt.subplots(1, 2, figsize=(8, 4))
+    for ax, values, title in zip(axes, (counts, updates), ("Training ICs per pass", "Maximum optimizer updates")):
+        ax.bar(["v9", "thin proposal"], values, color=[OKABE_ITO[4], OKABE_ITO[2]])
+        ax.set_title(title, fontsize=10)
+        for i, v in enumerate(values):
+            ax.text(i, v, f"{v:,}", ha="center", va="bottom")
+    fig.suptitle("Sampling proposal — VOTE-PENDING; no training launched", fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.savefig(a.out / "thin_deck_proposal.png", dpi=150)
+    plt.close(fig)
+    (a.out / "thin_counts.json").write_text(json.dumps(dict(
+        ic_per_pass=counts, max_updates=updates, scope="planned production-indexer counts"), indent=2))
     print("PLOTS_COMPLETE", a.out)
 
 
