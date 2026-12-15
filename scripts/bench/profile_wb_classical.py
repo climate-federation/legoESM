@@ -148,7 +148,9 @@ def main(argv=None):
             lead_segs=tuple(h // leads[0] for h in leads), lead_weights=lead_weights)
 
     fn = loss_fn if a.mode == "fwd" else jax.value_and_grad(loss_fn)
+    t0 = time.perf_counter()
     shape = jax.eval_shape(fn, arr, sample)
+    report["shape_trace_s"] = time.perf_counter() - t0
     report["output_shapes"] = str(jax.tree.map(lambda x: (x.shape, str(x.dtype)), shape))
     if not a.shape_only:
         t0 = time.perf_counter()

@@ -32,7 +32,7 @@ def profile_rows(fwd=None, vg=None):
     ]
     for mode, r in (("FWD", fwd), ("VG", vg)):
         for key in ("build_s", "table_warmup_s", "sample_list_s", "first_sample_read_s",
-                    "cached_sample_read_s", "placement_s", "lower_s", "compile_s", "first_s"):
+                    "cached_sample_read_s", "placement_s", "shape_trace_s", "lower_s", "compile_s", "first_s"):
             rows.append((mode + " " + key, None, None, None if r is None else r[key]))
     return rows
 
