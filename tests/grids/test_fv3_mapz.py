@@ -2661,8 +2661,8 @@ def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
         assert np.any(wa**2 > wb**2)  # receivers can gain kinetic energy
     momentum = np.sum(dp * (wb - wa), axis=-1) / f['grav']
     mom_scale = np.sum(dp * (abs(wb) + abs(wa)), axis=-1) / f['grav']
-    np.testing.assert_allclose(momentum, out.w_limiter_escape_momentum,
-                               atol=64*np.finfo(float).eps*np.max(mom_scale), rtol=0)
+    np.testing.assert_array_less(abs(momentum - out.w_limiter_escape_momentum),
+                                 64*np.finfo(float).eps*mom_scale)
     residual = np.asarray(out.w_limiter_energy_residual)
     np.testing.assert_array_less(abs(residual), tol / f['grav'])
     print(f'#2857 fp64 profile={profile} moist={moist} last={last} '
@@ -2670,9 +2670,10 @@ def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
           f'stored_residual_max={np.max(abs(residual)):.17g} J/m2')
 
 
-def test_w_limiter_heat_fp32_stored_residual(limiter_heat_case):
+@pytest.mark.parametrize("profile", [[90.0001, 0., 0.], [200., 5., 0.]])
+def test_w_limiter_heat_fp32_stored_residual(limiter_heat_case, profile):
     # Barely over the bound: a real KE loss but sub-ULP physical heating.
-    f = limiter_heat_case([90.0001, 0., 0.], dtype=np.float32)
+    f = limiter_heat_case(profile, dtype=np.float32)
     before = l2e_j(**f, w_limiter_heat_return=False)
     out = l2e_j(**dict(f, w_limiter=True))
     assert out.pt.dtype == jnp.float32 and out.w.dtype == jnp.float32
@@ -2684,7 +2685,9 @@ def test_w_limiter_heat_fp32_stored_residual(limiter_heat_case):
     dt = np.asarray(out.pt[win], dtype=np.float64) - np.asarray(before.pt[win], dtype=np.float64)
     stored = np.sum(dp * (f['cp'] - f['rdgas']) * dt, axis=-1) / f['grav']
     residual = stored - np.asarray(out.w_limiter_energy)
-    tol = 16*np.finfo(float).eps*np.maximum(abs(residual), 1.)
+    tol = 16*np.finfo(float).eps*(abs(out.w_limiter_energy) + abs(stored))
+    if profile[0] == 200.:
+        assert np.any(stored != 0)  # diagnostic also covers representable heat
     np.testing.assert_array_less(abs(residual - out.w_limiter_energy_residual), tol)
     assert np.any(abs(residual) > 0)  # never conceal rounded-away heat
     print(f'#2857 fp32 residual_max={np.max(abs(residual)):.17g} J/m2')
@@ -2707,8 +2710,10 @@ def test_w_limiter_heat_jit_and_active_gradients(limiter_heat_case):
     np.testing.assert_array_less(
         abs(np.asarray(out.w_limiter_energy_residual - compiled.w_limiter_energy_residual)),
         64*np.finfo(float).eps*energy_scale/f['grav'])
-    # Vary only the already active upper-bound donor, 110 m/s from its tie;
-    # all receivers remain interior. Differentiate the actual heat output.
+    # Vary the active donor, 110 m/s above its tie. With equal dp the
+    # next layer receives 110, reaches 115 and spills 25 into the third;
+    # the active branch topology has a 25 m/s margin. Saturated outputs
+    # have zero sensitivity at their structural ties. Differentiate heat.
     def heat(amplitude):
         w = f['w'].at[ng:ng+n, ng:ng+n, 0].set(amplitude)
         result = l2e_j(**dict(f, w=w))

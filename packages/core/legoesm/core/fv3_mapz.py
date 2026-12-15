@@ -12,7 +12,9 @@ that tree while writing this module (``grep -n '^ *subroutine'``):
 rezone :1412-1451, the ``kord > 7`` dispatch :1406/:1500/:1708, and the
 module parameters :43-45/:51-52.
 
-**The NumPy lane is the specification.**  This module is certified
+**The NumPy lane is the specification**, except for the default local
+limiter heat return (KNOWN DIFFERENCE #2857 below). The NumPy twin
+retains reference no-heat behavior.  This module is certified
 AGAINST it, never against the Fortran directly (one authority per hop).
 Every constant is IMPORTED from the NumPy twin rather than retyped.
 
@@ -1228,6 +1230,13 @@ class LagrangianToEulerianOut(NamedTuple):
     ``q`` is a tuple of tracer arrays (possibly empty).  ``w`` and
     ``delz`` are ``None`` on the hydrostatic lane, exactly as they are
     unused there.
+
+    ``w_limiter_energy`` is signed removed KE per area, INCLUDING the
+    separately attributed ``w_limiter_escape_energy`` (do not add them).
+    ``w_limiter_energy_residual`` is heat actually stored at the limiter
+    boundary minus that removed KE. Escape momentum is positive upward
+    momentum discarded per area; heat cannot restore it. Budgets cover
+    interior columns only, shape (n, n), with no area aggregation.
     """
     pe: jnp.ndarray
     peln: jnp.ndarray
