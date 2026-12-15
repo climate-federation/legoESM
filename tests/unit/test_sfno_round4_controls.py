@@ -107,7 +107,7 @@ def test_native_cpu_budget_observes_heat_mass_and_aam_without_changing_state(mon
     old_policy = get_policy()
     set_policy(PrecisionPolicy.fp64())
     try:
-        dyn, ic = _build(u_solid=20.0, d_con=1.0, d_con_nh_closure='energy')
+        dyn, ic = _build(u_solid=80.0, d_con=1.0, d_con_nh_closure='energy')
         diag = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(pre_remap_diag=True))
         view = gen.probe.make_view(diag, stack_held_suarez_metrics(diag.grid.ctx_np)[0])
         receipt = controls.precision_receipt(diag, ic)

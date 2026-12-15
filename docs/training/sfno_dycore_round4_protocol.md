@@ -48,3 +48,16 @@ Registered measurements (before jobs):
 Outcome: commit code/results, update handoff/status.md, append round-4 review
 request with figures and unresolved gates, then STOP. Independent Claude and
 GLM votes remain pending; this handoff explicitly requests later review.
+
+## First native control rejected (CPU29755797)
+
+The initial C12 L5,20 m/s solid-rotation one-step fixture passed exact native
+state parity but FAILED the unchanged 1e-10 heat-application closure bar:
+requested1.148676301405486e16 J, signed residual-7,288,204 J,
+relative6.344871907305913e-10. Do not relax the bar or call this closed.
+Actual heat is measured by subtracting reconstructed native temperatures;
+the test must retain that measurement rather than substitute the kernel's
+intended increment. Repeat the CPU control at80 m/s (only fixture wind
+changes) to test whether a larger nonzero heat signal clears the same bar.
+This fixture revision is registered before the repeat; the failed receipt
+remains citable. No inference about C192 pilot closure follows from either.
