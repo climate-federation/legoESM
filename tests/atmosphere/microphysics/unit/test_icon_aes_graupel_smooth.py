@@ -1,0 +1,150 @@
+"""RULE 5 tests of the smoothed ICON AES graupel port: the NWP port's five
+switch fields and method (icon_switches; test_icon_graupel_smooth.py).
+
+* HARD LIMIT: every field at 0 is the literal hard form, bitwise with the
+  compiled oracle (test_icon_aes_graupel.py::test_icon_aes_graupel_oracle_bitwise).
+* GAP: per fixture column, that field at its default (others 0) vs the hard
+  limit, stored in icon_aes_graupel_smooth_gaps.json (port/smooth_gaps.py
+  --write), asserted at rtol 1e-6 / atol 1e-12 plus the non-zero pattern; the
+  all-fields-default gap likewise.
+* GRADIENT: at the default, on the 4 base columns with that field's largest
+  gap: forward derivative converges to central differences per output array
+  (``fd_bad``), ``check_grads`` order 1 (rev), and the VJP differs from the one
+  with that field hard (its smoothing carries derivative).
+Plus eager vs jit parity at the default.
+"""
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+from jax.test_util import check_grads  # noqa: E402
+
+from legoesm.atmosphere.physics.microphysics import icon_aes_graupel as ag  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[4]
+PV = ROOT / ".physics-validator" / "icon_oracle" / "aes_muphys"
+sys.path.insert(0, str(PV / "port"))
+import smooth_gaps as sg  # noqa: E402
+
+GAPS = json.loads(Path(__file__).with_name("icon_aes_graupel_smooth_gaps.json").read_text())
+CASES = {name: (arrays, opts) for name, arrays, opts in sg.cases(PV / "banked" / "fixtures")}
+DEFAULTS = {"presence_width": 1e-9, "temperature_width_K": 0.1, "limiter_rel_width": 0.01,
+            "positive_part_rel_width": 0.01, "comparison_rel_width": 0.01}
+STATE = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
+DIAG = ("pflx", "prr_gsp", "pri_gsp", "prs_gsp", "prg_gsp", "pre_gsp")
+
+
+def fd_bad(f, u, names, sizes, key=1):
+    """Arrays whose forward derivative does not converge to central differences:
+    error per array normalised by its own max |derivative|; pass when <= 1e-5 at
+    some eps, or <= 1e-2 and falling >= 5x per decade over three consecutive eps
+    (the NWP criterion, votes V27/V35/V36/V38)."""
+    v = jax.random.normal(jax.random.PRNGKey(key), u.shape)
+    ad = np.asarray(jax.jit(lambda u, v: jax.jvp(f, (u,), (v,))[1])(u, v))
+    assert sum(sizes) == ad.size
+    edges = np.cumsum([0] + list(sizes))
+    fds = [(np.asarray(f(u + e * v)) - np.asarray(f(u - e * v))) / (2 * e) for e in (1e-6, 1e-7, 1e-8, 1e-9, 1e-10)]
+    assert np.isfinite(ad).all() and all(np.isfinite(fd).all() for fd in fds)
+    bad = {}
+    for name, lo, hi in zip(names, edges[:-1], edges[1:]):
+        scale = max(np.abs(ad[lo:hi]).max(), np.abs(fds[-1][lo:hi]).max())
+        if scale == 0.0:
+            continue
+        errs = [np.abs(fd[lo:hi] - ad[lo:hi]).max() / scale for fd in fds]
+        converging = min(errs) <= 1e-2 and any(errs[i] >= 5.0 * errs[i + 1] >= 25.0 * errs[i + 2]
+                                               for i in range(len(errs) - 2))
+        if not (min(errs) <= 1e-5 or converging):
+            bad[name] = errs
+    return bad
+
+
+def test_defaults_and_hard_limit():
+    assert ag.icon_aes_graupel_widths(ag.IconAesGraupelConfig()) == DEFAULTS
+    assert ag.ICON_AES_GRAUPEL_HARD_LIMIT == {k: 0.0 for k in DEFAULTS}
+    assert set(DEFAULTS) == set(GAPS) - {"all_default"}
+    with pytest.raises(ValueError, match="temperature_width_K"):
+        ag.icon_aes_graupel_widths(ag.IconAesGraupelConfig(temperature_width_K=-0.1))
+    arrays, opts = CASES["base"]
+    with pytest.raises(ValueError, match="widths must name exactly"):
+        sg.run(arrays, opts, {"presence_width": 1e-9})
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+@pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
+def test_default_gap_per_column_is_the_recorded_one(field, name):
+    arrays, opts = CASES[name]
+    hard = sg.run(arrays, opts, ag.ICON_AES_GRAUPEL_HARD_LIMIT)
+    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
+    gap = sg.column_gap(sg.run(arrays, opts, widths), hard)
+    rec = np.zeros_like(gap)
+    for i, v in GAPS[field][name].items():
+        rec[int(i)] = v
+    np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12)
+    assert np.array_equal(gap > 0.0, rec > 0.0)
+
+
+def _cols(field, n=4):
+    g = GAPS[field]["base"]
+    return sorted(int(i) for i in sorted(g, key=lambda i: -g[i])[:n])
+
+
+def _relative_fn(cols, widths):
+    """State and diagnostics (flattened, normalised per array) as a function of a
+    relative perturbation ``u`` of the state, ``x (1 + u)``."""
+    arrays, opts = CASES["base"]
+    base = {k: jnp.asarray(v[np.asarray(cols)]) for k, v in arrays.items()}
+    c = ag.icon_aes_graupel_constants()
+
+    def call(st, w):
+        return ag.icon_aes_graupel(ag.AesGraupelFields(**st), c, dt=opts["dt"], cia=opts["cia"], iv_start=0,
+                                   iv_end=len(cols), k_start=0, widths=w)
+    hard = call(base, ag.ICON_AES_GRAUPEL_HARD_LIMIT)
+    norm = {k: 1.0 / max(float(jnp.abs(getattr(hard, k)).max()), 1e-300) for k in STATE + DIAG}
+
+    def f(u):
+        st = dict(base, **{k: base[k] * (1.0 + u[i]) for i, k in enumerate(STATE)})
+        out = call(st, widths)
+        return jnp.concatenate([(getattr(out, k) * norm[k]).ravel() for k in STATE + DIAG])
+    return f, base["t"].shape
+
+
+@pytest.mark.parametrize("field", sorted(DEFAULTS))
+def test_gradients_at_the_default(field):
+    cols = _cols(field)
+    assert cols, f"no base column has a {field} gap: gradient test would be vacuous"
+    f, shp = _relative_fn(cols, DEFAULTS)
+    f = jax.jit(f)
+    u = jnp.zeros((len(STATE),) + shp)
+    n = shp[0] * shp[1]
+    bad = fd_bad(f, u, STATE + DIAG, [n if k in STATE + ("pflx",) else shp[0] for k in STATE + DIAG])
+    assert not bad, bad
+    check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
+    ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
+    g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
+    fh = jax.jit(_relative_fn(cols, dict(DEFAULTS, **{field: 0.0}))[0])
+    gh = np.asarray(jax.jit(lambda v: jax.vjp(fh, v)[1](ct)[0])(u))
+    assert np.isfinite(g).all()
+    assert np.abs(g - gh).max() > 0.0, f"{field}: its smoothing carries no derivative on {cols}"
+
+
+def test_eager_vs_jit_parity_at_the_default():
+    arrays, opts = CASES["base"]
+    sub = {k: jnp.asarray(v[:16]) for k, v in arrays.items()}
+    c = ag.icon_aes_graupel_constants()
+
+    def call(st):
+        return ag.icon_aes_graupel(ag.AesGraupelFields(**st), c, dt=opts["dt"], cia=opts["cia"], iv_start=0,
+                                   iv_end=16, k_start=0, widths=DEFAULTS)
+    jit_out = jax.jit(call)(sub)
+    with jax.disable_jit():
+        eager = call(sub)
+    for k in STATE + DIAG:
+        np.testing.assert_allclose(np.asarray(getattr(eager, k)), np.asarray(getattr(jit_out, k)),
+                                   rtol=1e-9, atol=1e-18, err_msg=k)

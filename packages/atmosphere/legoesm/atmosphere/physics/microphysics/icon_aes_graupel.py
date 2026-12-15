@@ -151,6 +151,7 @@ _SN_TMIN_D, _SN_RHO_S_MN = 40.0, 2.0e-7
 _SN_XA, _SN_XB = (-1.65e+0, 5.45e-2, 3.27e-4), (1.42e+0, 1.19e-2, 9.60e-5)
 _SN_N0S0, _SN_N0S1_A, _SN_N0S1_B, _SN_N0S2, _SN_N0S3 = 8.00e+5, 13.5, 5.65e+05, -0.107, 13.5
 _SN_N0S4_F, _SN_N0S5, _SN_N0S6_F, _SN_N0S7, _SL_LMD_0 = 0.5, 1.e6, 1.e2, 1.e9, 1.0e+10
+_SN_ALF_BASE = 10.0             # alf = 10**(...)
 # ice_number / ice_mass / ice_sticking / deposition_factor
 _IN_A, _IN_B, _IN_NIMAX, _IM_MI_MAX = 5.000, 0.304, 250.e+3, 1.0e-09
 _IS_A, _IS_B, _IS_EFF_MIN, _IS_EFF_FAC, _IS_TCRIT_D = 0.09, 1.00, 0.075, 3.5e-3, 85.0
@@ -158,6 +159,7 @@ _DF_KAPPA, _DF_B, _DF_C0, _DF_P0 = 2.40e-2, 1.94, 2.22e-5, 101325.0
 # cloud_to_rain
 _CR_QMIN_AC, _CR_TAU_MAX, _CR_TAU_MIN, _CR_A, _CR_B, _CR_C = 1.00e-06, 0.90, 1.00e-30, 6.00e+02, 0.68, 5.00e-05
 _CR_X3, _CR_X2, _CR_X1 = 2.00, 2.60e-10, 9.44e+09
+_CR_AU_DEN = 20.0              # au_kernel = x1 / (20 x2) ...
 _CR_A_AC = (-2.155543e+00, -1.148491e+00, -1.882563e-02, 2.941391e-03, 5.575598e-05)
 # cloud_to_snow / cloud_to_graupel
 _CS_ECS, _CS_GAM = 0.9, 2.61
@@ -263,7 +265,7 @@ def icon_aes_graupel_constants() -> dict[str, float]:
         # snow_number / snow_lambda
         sn_tmin=tmelt - _SN_TMIN_D, sn_tmax=tmelt, sn_rho_s_mn=_SN_RHO_S_MN,
         sn_n0s0=_SN_N0S0, sn_n0s2=_SN_N0S2, sn_n0s3=_SN_N0S3, sn_n0s5=_SN_N0S5, sn_n0s7=_SN_N0S7,
-        sl_exp=1.0 / (_BMS + 1.0), sl_lmd_0=_SL_LMD_0,
+        sl_exp=1.0 / (_BMS + 1.0), sl_lmd_0=_SL_LMD_0, sn_alf_base=_SN_ALF_BASE,
         # ice_number / ice_mass / ice_sticking / deposition_factor
         in_a=_IN_A, in_b=_IN_B, in_nimax=_IN_NIMAX, im_mi_max=_IM_MI_MAX,
         is_a=_IS_A, is_b=_IS_B, is_eff_min=_IS_EFF_MIN, is_eff_fac=_IS_EFF_FAC,
@@ -273,7 +275,7 @@ def icon_aes_graupel_constants() -> dict[str, float]:
         # cloud_to_rain
         cr_qmin_ac=_CR_QMIN_AC, cr_tau_max=_CR_TAU_MAX, cr_tau_min=_CR_TAU_MIN, cr_a=_CR_A,
         cr_b=_CR_B, cr_c=_CR_C,
-        cr_au_kernel=(_CR_X1 / (20.0 * _CR_X2) * (_CR_X3 + 2.0) * (_CR_X3 + 4.0)
+        cr_au_kernel=(_CR_X1 / (_CR_AU_DEN * _CR_X2) * (_CR_X3 + 2.0) * (_CR_X3 + 4.0)
                       / pw(_CR_X3 + 1.0, 2.0)),
         # cloud_to_snow / cloud_to_graupel
         cs_b_rim=-(v1s + 3.0), cs_c_rim=_CS_GAM * _CS_ECS * v0s * 3.0,
@@ -370,7 +372,7 @@ def _snow_number(sw, c, t, rho_s):
         tc = fmax(fmin(t, c["sn_tmax"]), c["sn_tmin"]) - c["tmelt"]
     else:
         tc = smooth_max_c1(smooth_min_c1(t, c["sn_tmax"], wt), c["sn_tmin"], wt) - c["tmelt"]
-    alf = _pow(10.0, c["sn_xa1"] + tc * (c["sn_xa2"] + tc * c["sn_xa3"]))
+    alf = _pow(c["sn_alf_base"], c["sn_xa1"] + tc * (c["sn_xa2"] + tc * c["sn_xa3"]))
     bet = c["sn_xb1"] + tc * (c["sn_xb2"] + tc * c["sn_xb3"])
     n0s = c["sn_n0s3"] * _pow(sw.max(rho_s, c["sn_rho_s_mn"]) / c["ams"], 4.0 - 3.0 * bet) / (alf * alf * alf)
     y = _exp(c["sn_n0s2"] * tc)
