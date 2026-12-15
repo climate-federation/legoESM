@@ -107,3 +107,26 @@ years across shifts, then distance to an evenly spaced index target. This keeps
 yearly counts 0/1. Exact monthly counts are reported, not forced equal for N=50.
 These are pending detail votes, not an independence claim. New control asserts
 these balance properties before exporting any dates.
+
+## Receipts / deviations to review
+
+- GPU 29754379 failed before inference: this venv has no pip module, so its
+  software-record command aborted after 4 s. GPU 29754416 is the only allocation
+  that performed inference: importlib.metadata recorded package versions; both
+  fresh evaluator processes completed (3:30 allocation). Frozen evaluator and
+  trainer, checkpoint, run and statistics hashes match before/after. The failed
+  allocation is retained, not counted as a successful repeat.
+- Fresh data-content hashes were not read immediately before these repeats.
+  The CPU audit compares post-repeat content to round-2's pre/post manifest;
+  it cannot exclude a transient concurrent modification restored before audit.
+  This is a timing deviation from the proposed fresh pre/post data audit,
+  disclosed separately from the unchanged code/checkpoint pre/post hashes.
+- CPU 29754407 passed 16 trainer/evaluator tests. A stronger actual reset-Adam
+  trajectory violation was then added; CPU 29754693 retests that candidate.
+- CPU 29754570 failed 1/2 instrument tests before any date manifest or repeat
+  summary was produced. CPU 29754695 retests the feasible date allocation,
+  balanced shifts and all analysis/figures. Retain the failed receipt.
+- CPU requests were reduced while pending to 8 GiB and 10 min (tests) /20 min
+  (analysis), based on the prior suite's measured ~2.1 GiB and 1:27 runtime.
+  No scientific configuration changed. Other jobs were neither modified nor
+  cancelled. The global running GPU count was below five at submission.
