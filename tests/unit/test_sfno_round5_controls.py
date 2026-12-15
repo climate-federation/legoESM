@@ -129,3 +129,32 @@ def test_repeat_disagreement_detects_nonzero_error_and_refuses_mismatch():
     bad=y2.copy();bad[0,0,0]=np.nan
     with pytest.raises(ValueError,match='different target support'):
         r5.paired_label_sums(x,y,x,bad,[1.,2.])
+
+
+def test_native_stored_fields_promoted_before_reconstruction():
+    from types import SimpleNamespace
+    from legoesm.grids.factory import create_fv3_duo_grid
+    from legoesm.core.precision import set_policy, PrecisionPolicy
+    set_policy(PrecisionPolicy.fp64())
+    n=12;m=n+6;ci=slice(3,n+3)
+    grid=create_fv3_duo_grid(n)
+    lat=np.stack([g['agrid_lat'][ci,ci] for g in grid.ctx_np['gs6']])
+    lon=np.stack([g['agrid_lon'][ci,ci] for g in grid.ctx_np['gs6']])
+    static=dict(lat_deg=np.rad2deg(lat).ravel(),lon_deg=np.rad2deg(lon).ravel(),
+                ptop_pa=np.array(20.),surface_height_m=np.zeros(6*n*n))
+    context=r5.native_wind_context(static,n)
+    shape=(6,m,m,64)
+    arrays=dict(delp=np.full(shape,100.,dtype=np.float32),
+        delz=np.full((6,n,n,64),-100.,dtype=np.float32),
+        pt=np.full(shape,301.0234,dtype=np.float32),
+        q=np.full(shape,2.001e-6,dtype=np.float32),
+        w=np.full(shape,.03123,dtype=np.float32),
+        u=np.full((6,m,m+1,64),.25,dtype=np.float32),
+        v=np.full((6,m+1,m,64),.5,dtype=np.float32))
+    ds=SimpleNamespace(**{'state_'+k:SimpleNamespace(values=v) for k,v in arrays.items()})
+    fields,dp,pm,pe,ze=r5.native_fields(ds,static,n,context)
+    assert all(f.dtype==np.dtype(np.float64) for f in (*fields.values(),dp,pm,pe,ze))
+    # Nonzero data: a float32 square actually differs from promoted arithmetic.
+    raw=arrays['pt'][0,3,3,0]
+    assert float((arrays['pt']**2)[0,3,3,0])!=float(np.float64(raw)**2)
+    np.testing.assert_array_equal(fields['t'],arrays['pt'][:,ci,ci].astype(np.float64).reshape(-1,64))

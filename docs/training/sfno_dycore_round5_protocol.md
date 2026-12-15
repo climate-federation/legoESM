@@ -157,3 +157,17 @@ INPUT/SUPPORT diagnostics. Report candidate/qualified/refused counts and
 individual identities; no inference to other starts/shifts or a population
 noise floor. The planted mismatch-refusal unit test remains unchanged. This
 is an availability/comparability disposition, not error-based selection.
+
+Native arithmetic correction BEFORE reliance:29758309 finished and exported
+candidate artifacts, now quarantined in `superseded_29758309/`. Source review
+found the host column extractor retained native T/w/q float32, so native
+second moments squared float32 values before float64 accumulation (and the
+shared pressure interpolation could subtract native values in float32).
+Promote ALL native column fields to float64 immediately on extraction; assert
+field/coordinate dtypes before projection/reduction. Add a direct C12/L64
+stored-fp32 fixture exercising the real native column view and dtype guard,
+with a nonzero native-temperature square that differs in float32 arithmetic.
+Do not treat set_policy alone as promotion of NumPy arrays. Recompute final
+results on this committed correction; old curves/tables are superseded, not
+fp64 evidence. No owner line or physical model changed. Figure captions also
+state retained oracle pressure coordinates and the six/eight repeat scope.

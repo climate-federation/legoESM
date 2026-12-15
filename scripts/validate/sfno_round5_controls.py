@@ -113,7 +113,7 @@ def native_fields(ds, static, n, context):
     import jax.numpy as jnp
     from legoesm.core.fv3_native_physics_coupling import column_view_sixface_jax
     ci = slice(3, 3+n)
-    col = lambda x: np.asarray(x)[:, ci, ci].reshape(-1, 64)
+    col = lambda x: np.asarray(x, dtype=np.float64)[:, ci, ci].reshape(-1, 64)
     dp = col(ds.state_delp.values).astype(np.float64)
     pe = float(static['ptop_pa']) + np.concatenate([np.zeros((len(dp), 1)), np.cumsum(dp, -1)], -1)
     pm = .5 * (pe[:, 1:] + pe[:, :-1])
@@ -135,6 +135,8 @@ def native_fields(ds, static, n, context):
         ua.append(np.asarray(a)[:, ci, ci]); va.append(np.asarray(b)[:, ci, ci])
     fields.update(u=np.concatenate(ua, -1).reshape(-1,64),
                   v=np.concatenate(va, -1).reshape(-1,64))
+    if any(f.dtype != np.dtype(np.float64) for f in (*fields.values(),dp,pm,pe,ze)):
+        raise TypeError('native reconstruction fields must be promoted before arithmetic')
     return fields, dp, pm, pe, ze
 
 
@@ -482,6 +484,7 @@ def analyze(root, handoff):
     write_json(root/'software.json',dict(python=platform.python_version(),numpy=np.__version__,jax=jax.__version__,xarray=xr.__version__,
         git_sha=subprocess.check_output(['git','-c','safe.directory=*','rev-parse','HEAD'],text=True).strip(),
         job=os.environ.get('SLURM_JOB_ID'),device=str(jax.devices()),
+        native_analysis_dtype='float64; assertion before native projection and reduction',
         script_sha256=digest(Path(__file__))))
     print('COMPLETE: diagnostics, exact exports, pre/post content pins',flush=True)
 
@@ -511,13 +514,13 @@ def plot(root):
                 vals=[v if v>0 else np.nan for v in vals]
             ax.plot(vals,y,style+'o',ms=3,color=color,label=label)
         ax.axvline(1.,color='black',ls='--',label='Owner 1%');ax.axvline(.1,color=OKABE_ITO[3],ls='--',label='Ideal 0.1%')
-        ax.set_xscale('log');ax.invert_yaxis();ax.set(title=key,xlabel='RMSE / Gaussian target spread (%)',ylabel='Pressure (hPa)' if key!='ps' else 'Surface channel')
+        ax.set_xscale('log');ax.invert_yaxis();ax.set(title=f"{key} [{selected[0]['units']}]",xlabel='RMSE / Gaussian target spread (%)',ylabel='Pressure (hPa)' if key!='ps' else 'Surface channel')
         if key=='ps':ax.set_yticks([0],['ps'])
         ax.grid(alpha=.2)
     ax=axes.flat[-1];ax.axis('off')
     handles,labels=axes.flat[1].get_legend_handles_labels();ax.legend(handles,labels,loc='upper left',fontsize=9)
     summary=json.loads((root/'summary.json').read_text())
-    ax.text(0,.5,'Reconstruction residuals are NOT proven predictive floors.\nNative endpoint bins use different spatial/vertical support.\nMissing native input: full native change UNMEASURED.\nNative emulator mass/energy: UNMEASURED.\nQualified repeats measured; fp32-vs-fp64 UNMEASURED.\n\nExisting emulator vs target (N23):\nps mean error = %.5g Pa (total-column proxy)\n13-level energy PROXY mean = %.5g W/m²\nNo conservation pass.'%(summary['emulator_ps_error_pa']['mean'],summary['emulator_energy_PROXY_error_w_m2']['mean']),va='top',fontsize=9,linespacing=1.6)
+    ax.text(0,.55,'Reconstruction residuals are NOT proven predictive floors.\nNative endpoint bins use different spatial/vertical support.\nInverse retains oracle pressure coordinates; A-grid winds.\nMissing native input: full native change UNMEASURED.\nNative emulator mass/energy: UNMEASURED.\nQualified repeats6/8; two changed-input cases retained.\nfp32-vs-fp64 UNMEASURED.\n\nExisting emulator vs target (N23):\nps mean error = %.5g Pa (total-column proxy)\n13-level energy PROXY mean = %.5g W/m²\nNo conservation pass.'%(summary['emulator_ps_error_pa']['mean'],summary['emulator_energy_PROXY_error_w_m2']['mean']),va='top',fontsize=8.5,linespacing=1.4)
     fig.suptitle(f"Round 5: small_gauss384_single_shifts epoch41, base validation N23; reconstruction N4; qualified shifted repeats N{repeats[0]['n_pairs']}\nC192 native64 ↔ pressure13 ↔ Gaussian384×768 — provisional CPU existing-data diagnostic",fontsize=14)
     fig.tight_layout(rect=(0,0,1,.94))
     for ext in ('png','pdf'):fig.savefig(root/f'interface_floor.{ext}',dpi=150)
@@ -526,7 +529,7 @@ def plot(root):
     fig,axes=plt.subplots(1,3,figsize=(16,5))
     for ax,k,unit in zip(axes,('dry_mass','energy','energy_plus_lid'),('kg','J','J')):
         ax.bar(np.arange(1,len(budgets)+1),[r[k+'_change'] for r in budgets],color=OKABE_ITO[5]);ax.set_xlabel('Validation start (chronological index)')
-        ax.set(ylabel=f'Native target {k} change ({unit} / 3 h)',title='Stored fp64 budget instrument endpoints')
+        ax.set(ylabel=f"Native target {dict(dry_mass='dry mass',energy='energy',energy_plus_lid='energy + lid pV')[k]} change ({unit} / 3 h)",title='Stored fp64 budget instrument endpoints')
     fig.suptitle('Round 5 C192 L64 targets, N23 existing 3 h pairs; native emulator budgets UNMEASURED')
     fig.tight_layout()
     for ext in ('png','pdf'):fig.savefig(root/f'target_budgets.{ext}',dpi=150)
