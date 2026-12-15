@@ -175,6 +175,14 @@ def test_water_closes_where_downdraft_outevaporates_the_updraft():
     assert np.all(np.abs(resid) <= 1e-12 * np.maximum(scale, 1e-30)), (
         np.max(np.abs(resid) / np.maximum(scale, 1e-30)))
     assert np.all(P >= 0.0)
+    # the deficit comes out of the downdraft evaporation in BOTH the moisture
+    # and the latent-cooling term: the scheme's own enthalpy (water only,
+    # L_f = 0) int(c_pd dT + L_v dq_v) dp/g closes in the clip-binding columns
+    dH = np.asarray(jnp.sum((constants.c_pd * o.dT_dt + constants.L_v * o.dq_v_dt)
+                            * dpg, -1))
+    hs = np.asarray(jnp.sum(jnp.abs(constants.c_pd * o.dT_dt) * dpg, -1))
+    assert np.all(np.abs(dH) <= 1e-12 * np.maximum(hs, 1e-30)), (
+        np.max(np.abs(dH) / np.maximum(hs, 1e-30)))
 
 
 def _water_resid(o, dpg):
@@ -195,6 +203,7 @@ def test_water_closes_with_surface_rain_and_snow(monkeypatch):
     o = tmod.tiedtke_wrf(**a, land=jnp.zeros(32), dt=_DT)
     P, S = np.asarray(o.precip), np.asarray(o.precip_snow)
     assert ((S > 0.0) & (P - S > 0.0)).sum() >= 10     # mixed columns
+    assert np.all(P >= 0.0) and np.all(S >= 0.0)
     resid, scale = _water_resid(o, dpg)
     assert np.all(np.abs(resid) <= 1e-12 * np.maximum(scale, 1e-30)), (
         np.max(np.abs(resid) / np.maximum(scale, 1e-30)))
@@ -250,4 +259,4 @@ def test_budget_corrections_have_finite_gradients(T_top, T_sfc, dtype):
     gT, gq = jax.grad(loss, argnums=(0, 1))(a["T"], a["q_v"])
     for g in (gT, gq):
         assert np.all(np.isfinite(np.asarray(g)))
-    assert np.any(np.asarray(gT) != 0.0)
+    assert np.any(np.asarray(gT) != 0.0) and np.any(np.asarray(gq) != 0.0)

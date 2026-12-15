@@ -4,13 +4,16 @@ Residual per column: int (dq_v + dq_c + dq_i) dp/g + precip  [kg/m2/s];
 zero when the scheme conserves water.  Runs ``tiedtke_wrf`` directly (fp64)
 on idealized moist tropical columns (30 pure-sigma levels, sigma_top 0.02,
 dt 600 s, low-level moisture convergence 3e-8 kg/kg/s) for two cloud-top
-temperatures, and on the oracle fixture's 2 x 21 columns.
+temperatures, on the #2850 report's fixture (two cloud-top and two cold
+surface temperatures) and on the oracle fixture's 2 x 21 columns; every case
+also runs the host adapter for the frozen moist-enthalpy residual.
 
 ``--variant noclip`` is an INSTRUMENT ONLY: it re-executes the module source
 with the two surface-flux clips removed, so precipitation may go negative.
 If that closes the budget, the clips are the whole source of the residual.
 
-Writes ``<out>/tiedtke_water_budget_<variant>.npz`` (stamped with git SHA).
+Writes ``<out>/tiedtke_water_budget_<label>.npz`` (stamped with git SHA; pass a
+distinct ``--label`` per variant, the default ``code`` is overwritten).
 """
 from __future__ import annotations
 
@@ -47,6 +50,8 @@ def scheme(variant):
             raise SystemExit(f"noclip: clip line not found: {c!r}")
         src = src.replace(c, "")
     # the #2850 downdraft-evaporation correction compensates the clip: off too
+    if _CORR not in src:
+        raise SystemExit(f"noclip: correction line not found: {_CORR!r}")
     src = src.replace(_CORR, "    zdmfdp_c = zdmfdp\n")
     m = types.ModuleType("tiedtke_noclip")
     exec(compile(src, tmod.__file__, "exec"), m.__dict__)
