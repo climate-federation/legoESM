@@ -2650,23 +2650,33 @@ def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
     if profile == [91.] * KM:
         assert np.all(np.asarray(out.w_limiter_energy) < 0)
         assert np.all(t1 < t0)
+    if profile == [5., 5., 5.]:
+        assert np.array_equal(out.pt, off.pt)
+        assert np.array_equal(out.pkz, off.pkz)
     if abs(profile[0]) > 1.e5:
         assert np.any(np.asarray(out.w_limiter_escape_momentum) != 0)
         assert np.any(np.asarray(out.w_limiter_escape_energy) > 0)
     elif profile != [5., 5., 5.]:
         assert np.max(abs(dk)) > np.max(tol)
         # Planted violation: the exact same closure gate FAILS without heat.
+        dh_off = np.sum(dp * cv * (_physical_remap_T(off, f) - t0), axis=-1)
         with pytest.raises(AssertionError):
-            np.testing.assert_array_less(abs(dk), tol)
+            np.testing.assert_array_less(abs(dh_off + dk), tol)
         assert np.any(wa**2 > wb**2)  # receivers can gain kinetic energy
     momentum = np.sum(dp * (wb - wa), axis=-1) / f['grav']
     mom_scale = np.sum(dp * (abs(wb) + abs(wa)), axis=-1) / f['grav']
     np.testing.assert_array_less(abs(momentum - out.w_limiter_escape_momentum),
                                  64*np.finfo(float).eps*mom_scale)
+    # Independently infer pre-escape top momentum from the column budget.
+    top_before = wa[..., 0] + momentum*f['grav']/dp[..., 0]
+    expected_escape_ke = 0.5*dp[..., 0]*(top_before**2-wa[..., 0]**2)/f['grav']
+    ke_scale = np.sum(0.5*dp*(wb**2+wa**2), axis=-1)/f['grav']
+    np.testing.assert_array_less(abs(expected_escape_ke-out.w_limiter_escape_energy),
+                                 64*np.finfo(float).eps*ke_scale)
     residual = np.asarray(out.w_limiter_energy_residual)
     np.testing.assert_array_less(abs(residual), tol / f['grav'])
     print(f'#2857 fp64 profile={profile} moist={moist} last={last} '
-          f'closure_max={np.max(abs(dh+dk)):.17g} '
+          f'closure_max={np.max(abs(dh+dk))/f["grav"]:.17g} '
           f'stored_residual_max={np.max(abs(residual)):.17g} J/m2')
 
 
