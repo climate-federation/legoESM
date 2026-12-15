@@ -89,7 +89,7 @@ def main(argv=None):
     plt.close(fig)
     components = ["dycore/transforms", "radiation", "CLUBB", "ZM",
                   "MG2/other microphysics", "sedimentation", "GWD", "surface",
-                  "loss/other", "unattributed"]
+                  "shared tridiagonal", "shared timestepping", "loss/other", "unattributed"]
     with (a.out / "component_launches.tsv").open("w") as fh:
         writer = csv.writer(fh, delimiter="\t")
         writer.writerow(["component", "metadata_fwd_kernel_upper_bound", "metadata_bwd_kernel_upper_bound",

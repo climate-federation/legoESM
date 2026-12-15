@@ -9,7 +9,7 @@ import yaml
 
 from scripts.bench.profile_wb_classical import measure, stage_spec
 from scripts.bench.bench_speedy_vs_spectral import build_case
-from scripts.bench.count_wb_kernel_launches import count
+from scripts.bench.count_wb_kernel_launches import component, count
 from scripts.plot.plot_classical_profile_review import profile_rows
 
 
@@ -168,3 +168,10 @@ def test_kernel_counter_conditional_uses_largest_branch(kernel_dump):
     result = count(hlo, seq, meta)
     assert result["conditional_upper_bound"]
     assert result["kernel_upper_bound"] == 10
+
+
+def test_shared_solver_source_does_not_claim_dycore_ownership():
+    assert component("timestepping/tridiagonal.py:solve_tridiagonal") == "shared tridiagonal"
+    assert component("timestepping/time_filters.py:raw_filter") == "shared timestepping"
+    assert component("atmosphere/dynamics/gcm/spectral_pe.py:spectral_pe_tendencies") == "dycore/transforms"
+    assert component("atmosphere/physics/turbulence/clubb.py:mixing_length") == "CLUBB"

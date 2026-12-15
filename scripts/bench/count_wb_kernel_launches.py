@@ -61,7 +61,14 @@ def component(source):
                         ("gravity_wave", "GWD"), ("surface", "surface")):
         if token in s:
             return name
-    if "/dynamics/" in s or "grids/gaussian" in s or "timestepping/" in s:
+    # A generic solver's innermost source cannot establish its caller. CLUBB
+    # also uses tridiagonal solves; assigning all timestepping to the dycore
+    # would inflate the very cost this campaign is comparing.
+    if "tridiag" in s:
+        return "shared tridiagonal"
+    if "timestepping/" in s and "semi_implicit" not in s:
+        return "shared timestepping"
+    if "/dynamics/" in s or "grids/gaussian" in s or "timestepping/semi_implicit" in s:
         return "dycore/transforms"
     return "loss/other"
 

@@ -91,6 +91,12 @@ every rank; avoid four copies of the large dump. The source census describes
 that rank's compiled program. Compile timings include rank 0 dump overhead.
 VOTE-PENDING Claude / GLM.
 
+Shared solver ownership: tridiagonal and generic timestepping source labels
+remain separate shared rows. In particular, CLUBB's tridiagonal work must not
+be assigned to the dycore merely because its innermost source is under
+`timestepping/`. Codex pick: withhold component ownership without caller
+evidence; VOTE-PENDING Claude / GLM.
+
 ## Review gate
 
 The handoff requires: "Every substantive change: review by Claude + GLM before
