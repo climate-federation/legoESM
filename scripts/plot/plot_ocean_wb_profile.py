@@ -158,6 +158,8 @@ def main(argv=None):
     scale = 6 * 16 / record['days']
     full = None
     xplanes = sorted(args.profile.parent.glob('trace/**/*.xplane.pb'))
+    if len(xplanes) > 1:
+        raise ValueError('Ambiguous XPlane files: use one-device output per run')
     if len(xplanes) == 1:
         full = summarize_xplane(xplanes[0], record.get('model_steps', round(record['days']*86400/1800)))
         (args.out/'xplane_summary.json').write_text(json.dumps(full, indent=2))
@@ -202,7 +204,7 @@ def main(argv=None):
             raise ValueError('Precision comparisons require identical sample, rollout and parameter names')
         if ('value_and_grad_warm_s' in other and other.get('value_and_grad_output_dtypes') == ['float32','float32']):
             precision_label = ('FP32 — user decision (estimated)' if other.get('value_and_grad_hlo_f64_array_mentions') == 0 else
-                               'Float32 state, mixed HLO — invalid gradients')
+                               'Float32 state, mixed HLO — user decision')
             levers[precision_label] = (np.median(reference['value_and_grad_warm_s'])-np.median(other['value_and_grad_warm_s']))*6*16/reference['days']/3600
             comparison = {'hlo_f64_array_mentions':other.get('value_and_grad_hlo_f64_array_mentions'), 'loss_abs': abs(reference['loss']-other['loss']),
                 'loss_rel': abs(reference['loss']-other['loss'])/abs(reference['loss']),

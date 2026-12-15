@@ -72,3 +72,26 @@ def test_truncated_export_cannot_publish_false_idle():
     assert result['profile_warm_forward']['gpu_events_lower_bound'] == 2
     complete = {'profile_warm_forward':{'gpu_events':10,'idle_fraction':.2}}
     assert M.reconcile_trace_exports(complete, {'profile_warm_forward':{'gpu_events':10}}) == complete
+
+
+def test_two_day_extrapolation_is_normalized_per_day(tmp_path):
+    import json
+    source = tmp_path/'profile.json'
+    source.write_text(json.dumps({'days':2,'date':'fixture','names':['x'],'setup_s':{},
+        'forward_compile_s':10., 'value_and_grad_compile_s':20., 'epoch_mae_compile_s':30.,
+        'forward_warm_s':[4.,4.], 'value_and_grad_warm_s':[50.,50.], 'epoch_mae_warm_s':[4.,4.]}))
+    M.main([str(source),'--out',str(tmp_path/'plots')])
+    result = json.loads((tmp_path/'plots/estimates.json').read_text())
+    assert result['six_day_16_sample_training_gpu_h'] == pytest.approx(2/3)
+    assert result['levers']['Omit epoch MAE (changes diagnostics; ceiling)'] == pytest.approx(192/3600)
+
+
+def test_ambiguous_xplanes_are_rejected(tmp_path):
+    import json
+    source = tmp_path/'profile.json'
+    source.write_text(json.dumps({'days':1}))
+    trace = tmp_path/'trace'
+    trace.mkdir()
+    (trace/'a.xplane.pb').touch(); (trace/'b.xplane.pb').touch()
+    with pytest.raises(ValueError, match='Ambiguous XPlane'):
+        M.main([str(source),'--out',str(tmp_path/'plots')])
