@@ -43,6 +43,7 @@ mutant M13_revert_qnc3d_optional $T1 qnc3d_optional "$(sub "'$MOD'" "'+ ((\"qnc3
 mutant M14_revert_n0_multiplier $T2 rain_n0_multiplier "$(sub "'$MOD'" "'    if sw.w[\"limiter_rel_width\"] == 0:\n        return sw.min(1.0'" "'    if True:\n        return sw.min(1.0'")"
 mutant M15_revert_snow_cap_blend $T2 snow_deposition "$(sub "'$MOD'" "'    return sw.min(ssdep, sw.pos(_fmax(cap, 0.0), cap, jnp.abs(zsvmax) + jnp.abs(zsvidep)))'" "'    return _w(sw.gt(\"comparison_rel_width\", ssdep > 0.0, ssdep, 1e-3), sw.min(ssdep, cap), ssdep)'")"
 mutant M16_revert_zero_band_passthrough $T2 zero_species "$(sub "'$MOD'" "'    return jnp.where(scale == 0.0, x, p) if sw.w[\"positive_part_rel_width\"] > 0 else p'" "'    return p'");$(sub "'$MOD'" "'        return jnp.where(q == 0.0, q, _fmax(0.0, q)) if sw.w[\"positive_part_rel_width\"] > 0 else _fmax(0.0, q)'" "'        return _fmax(0.0, q)'")"
+mutant M17_revert_sedimentation_tie $T2 zero_species "$(sub "'$MOD'" "'    return jnp.where(jnp.abs(a) + jnp.abs(b) == 0.0, a, m)'" "'    return m'")"
 echo "MUTANTS_DONE"; exit 0
 fi
 [ -n "${ONLY_M:-}" ] || {

@@ -52,8 +52,10 @@ ICON's IF form, never above the cap; vote V11); the rain-N0 multiplier
 with 1 where f >= 1 (config-only branch, hard; votes V13, V13r); the
 ``MAX(0, .)`` clips of the updated mixing ratios return ``x`` itself where their
 band is empty (``x == 0`` exactly: value 0, derivative 1; vote V14), and the
-second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise.  These
-three are active with the width field whose smoothing causes the defect
+second ``MAX(0, .)`` of qr, qs, qi, qg passes ``q == 0`` through likewise, and
+the sedimentation limiter ``MIN(zpk, zza)`` of rain, snow and ice keeps its
+first operand at the ``0 == 0`` tie (gfortran's rule; vote V19).  These are
+active with the width field whose smoothing causes the defect
 (comparison, limiter, positive part; vote V18), so the other fields' one-field
 gap measurements keep their graph.  Kept
 hard because inert on its reachable domain: the ``ddt_tend_q*`` MAX (updated
@@ -608,6 +610,18 @@ def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
     return sw.min(ssdep, sw.pos(_fmax(cap, 0.0), cap, jnp.abs(zsvmax) + jnp.abs(zsvidep)))
 
 
+def _min_tie_first(sw, a, b):
+    """Sedimentation limiter ``MIN(zpk, zza)``.  With limiter smoothing the
+    relative band is empty at ``a == b == 0`` (a species absent with no
+    inflow) and the smooth MIN returned ``b`` with its derivative, so
+    ``zza - MIN`` had derivative 0; there the first operand is kept, gfortran's
+    tie rule (forward identical; vote V19)."""
+    m = sw.min(a, b)
+    if sw.w["limiter_rel_width"] == 0:
+        return m
+    return jnp.where(jnp.abs(a) + jnp.abs(b) == 0.0, a, m)
+
+
 def _clip_q(sw, hard, x, scale):
     """``MAX(0, x)`` of an updated mixing ratio.  Differentiable mode: where the
     band is empty (``scale == 0``, so ``x == 0`` exactly) ``x`` itself, value 0
@@ -710,11 +724,11 @@ def _level(c, opts, sw, carry, x):
     zvzg = w(last, sw.max(zvzg, c["v_sedi_graupel_min"]), zvzg)
 
     # 2.3 (:857-925)
-    zpkr = sw.min(zpkr, zzar)
-    zpks = sw.min(zpks, zzas)
+    zpkr = _min_tie_first(sw, zpkr, zzar)
+    zpks = _min_tie_first(sw, zpks, zzas)
     zpkg = sw.min(zpkg, sw.pos(_fmax(0.0, zzag), zzag,
                                jnp.abs(zqgk / zdtdh) + jnp.abs(carry["zprvg"]) + jnp.abs(carry["zpkg"])))
-    zpki = sw.min(zpki, zzai)
+    zpki = _min_tie_first(sw, zpki, zzai)
     zzar = zdtdh * (zzar - zpkr)
     zzas = zdtdh * (zzas - zpks)
     zzag = zdtdh * (zzag - zpkg)
