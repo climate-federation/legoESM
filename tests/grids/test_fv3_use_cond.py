@@ -703,6 +703,7 @@ def test_hydrostatic_q_con_routing_and_transport_budget(_grid, monkeypatch):
     qc = 2.0e-3 * q0 / jnp.max(q0)
     st = {**st, "q": [q0, qc, 0.5 * qc]}
     m.step(st, 900.0)
+    jax.effects_barrier()          # every debug callback has landed
     entry = [np.asarray(fv3_q_con([np.asarray(st["q"][i][t])[ng:ng + n, ng:ng + n, :]
                                    for i in range(3)])) for t in range(6)]
     # callbacks under vmap/scan carry no ordering guarantee: match by value
@@ -752,12 +753,15 @@ def test_q_con_carry_is_the_field_fv3_hands_physics(_grid, monkeypatch,
     qc = 2.0e-3 * q0 / jnp.max(q0)
     st = {**st, "q": [q0, qc, 0.5 * qc]}
     out = m.step(st, 900.0)
+    jax.effects_barrier()          # every debug callback has landed
     carry = np.asarray(out["state"]["q_con"])[:, ci, ci, :]
     qd = np.asarray(fv3_q_con([np.asarray(out["q"][i])[:, ci, ci, :]
                                for i in range(3)]))
     if hydrostatic:
-        assert len(seen) == m.config.k_split
-        assert np.array_equal(carry, seen[-1])
+        # k_split = 1: ONE acoustic loop per step, so the one callback IS
+        # the final iteration (no reliance on callback arrival order)
+        assert m.config.k_split == 1 and len(seen) == 1, len(seen)
+        assert np.array_equal(carry, seen[0])
         gap = np.abs(carry - qd).max() / np.abs(qd).max()
         assert 1e-8 < gap < 0.5, gap       # transported, not re-diagnosed
     else:
@@ -912,6 +916,7 @@ def test_nh_buoyancy_condensate_term_is_live(_grid, monkeypatch, solver):
     w_mut = np.asarray(_model(_grid, moist=True, use_cond=True,
                               hydrostatic=False).step(wet, dt)
                        ["state"]["w"])[:, cs, cs]
+    jax.effects_barrier()          # every debug callback has landed
     assert fed and max(fed) > 1e-4, fed[:3]     # it saw the condensate
     scale = float(np.abs(w_ref).max())
     assert scale > 0.0

@@ -45,7 +45,6 @@ USE_COND + MOIST_CAPPA; MOIST_CAPPA touches no hydrostatic site.
 | d_sw2 q_con update (:1111-1129) + d_sw5 /delp (:1628-1633) | `fv3_duo_sw_core.d_sw2_duo(q_con=)` |
 | remap NH pre/post cappa, q_con (fv_mapz.F90:221-227, :463-470) | `fv3_mapz.lagrangian_to_eulerian(use_cond=True)` |
 | remap last_step NH (:978-982) | same |
-
 | physics-side hydrostatic thickness `fv_compute_p_z` peg/dlg (driver/coupled/atmosphere.F90:1203-1225) | `kessler_forcing.kessler_tendencies_sixface_jax(use_cond=)` via `fv3_native_physics_coupling.fv3_condensate_free_dlnp` |
 | driver switch + checkpoint contract | `dycore.fv3_duo_use_cond`; `_use_cond`/`_cond_nwat`/`_moist_cappa` stamps |
 
@@ -79,7 +78,10 @@ Audit items, each re-checked against the pinned Fortran tree:
      (V1), so T is exact.  The real USE_COND site on the physics side is
      the LAYER THICKNESS: `fv_compute_p_z` integrates the hydrostatic
      height over the condensate-free `peg` (atmosphere.F90:1203-1225),
-     `dz = rrg*T*(1+zvir q_v)*log(peg(k+1)/peg(k))`.  Ported (opt-in),
+     `dz = rrg*pt_fv3*(1+zvir q_v)*log(peg(k+1)/peg(k))`, with
+     `pt_fv3 = T*(1-qd)` (qd from the post-dynamics TRACERS: Fortran's
+     hydrostatic close-out output, vote V7 below) in `tvm`, while `peg`
+     uses the transported `q_con` CARRY.  Ported (opt-in),
      with FV3's column-mass density `den = delp/(grav*dz)`
      (fast_sat_adj.F90:167-169; :163-165 is the same column mass on the
      hydrostatic arm) so `rho*dz == delp/grav` stays exact
@@ -108,8 +110,8 @@ Audit items, each re-checked against the pinned Fortran tree:
      reads a carry != qd), `test_kessler_bridge_and_checkpoint_contract`
      (driver passes the carry through, round-trip, missing refused).
      Temperature in the thickness (vote V7, 2026-12-15): the Fortran
-     hydrostatic arm hands physics `pt = T*(1-qd)` (its close-out divides
-     by `(1+r_vir q_v)` only; qd the moist_cp condensate of the remapped
+     hydrostatic arm hands physics `pt = T*(1-qd)` (its close-out,
+     fv_mapz.F90:973-976, divides by `(1+r_vir q_v)` only; qd the moist_cp condensate of the remapped
      tracers), so its `tvm = rrg*pt*(1+zvir*q_v)` over `peg` counts the
      condensate twice, as its geopk does.  The port's V1 close-out hands
      the bridge the completed T, so the bridge rebuilds Fortran's exact
@@ -138,15 +140,17 @@ Audit items, each re-checked against the pinned Fortran tree:
 
 Byte identity, MEASURED 2026-12-14 (probe of `dtype/shape/sha256` of
 every leaf, run once on a checkout of upstream/main 9f3c135222 -- which
-has no use_cond code at all -- and once on this branch): 131/131 leaves
+has the core use_cond dynamics path but no driver switch, Kessler-bridge
+use_cond or q_con carry -- and once on this branch; re-measured
+2026-12-15 after the q_con carry): 131/131 leaves
 identical, 0 differing.  Covered: hydro/NH x dry/moist
 `FV3DuoDynamicsModel` 2 x 900 s at C12 L10 (moist with live q_c/q_r),
 the default Kessler bridge on the hydro-moist output, and a 1-day
 `ModelDriver` run (dry and Kessler, C12 L5) incl. the checkpoint key set
-and every checkpoint array except `_git_sha`.  The one intended
-non-numeric output change: config dumps (`experiment_config_to_dict`,
-run manifests) gain `dycore.fv3_duo_use_cond: false` (field appended at
-the DycoreConfig tuple end).  The yaml_to_experiment goldens are NOT
+and every checkpoint array except `_git_sha`.  The
+config dumps (`experiment_config_to_dict`, run manifests) are unchanged
+too: the appended `dycore.fv3_duo_use_cond` key is written only when ON
+(a missing key loads as False).  The yaml_to_experiment goldens are NOT
 regenerated here: they already fail on main 9f3c135222 (2/15, stale on
 fields this branch does not touch), so folding them in would hide that.
 
@@ -160,10 +164,11 @@ the JAX lane with `full_step_oracle_parity.py --use-cond` (both arms):
   every path from the environment, fails closed on a missing one, refuses
   a non-GFS-constants or non-nwat=4 run, never overwrites a published deck
   without `FORCE=1`);
-* Derecho: `qsub -v ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env
+* Derecho: `qsub -v ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env,ORACLE_REPO_SHA=$(git rev-parse HEAD)
   scripts/cluster/fv3_native/use_cond_oracle.derecho.pbs`;
-* Levante: `sbatch --export=ALL,ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env
-  scripts/cluster/fv3_native/use_cond_oracle.levante.sbatch`;
+* Levante: `sbatch --export=ALL,ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env,ORACLE_REPO_SHA=$(git rev-parse HEAD)
+  scripts/cluster/fv3_native/use_cond_oracle.levante.sbatch`
+  (the commit is pinned at submission; the job refuses to run without it);
 * Ginsburg: the original `build_use_cond_oracle.sbatch` (decks only).
 
 Before submitting on a new cluster:
@@ -182,7 +187,17 @@ Before submitting on a new cluster:
    FMS_INC FMS_SRC_INC FV3_ORACLE_ROOT PY OUT_DIR` (`PY` = a python with
    the legoESM deps + netCDF4); check the wrapper's `module load` line
    against `module avail` and its account line.
-4. Submit from the legoESM checkout at the PR head.
+4. Pin the FV3 source identity (the pinned tree's model/ tools/ driver/
+   AND the solo `atmos_model.F90`): on the Ginsburg pinned archive run
+   `{ (cd atmos_cubed_sphere-symmetryclean && find -L model tools driver -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) && (cd atmos_drivers/solo && sha256sum atmos_model.F90); } | sha256sum`
+   and export the digest as `EXPECT_FV3_TREE_SHA256` in the env file.
+   The job copies those sources ONCE (under its lock) to
+   `$FV3_ORACLE_ROOT/src_usecond_copy` and hashes and compiles that copy
+   only; it prints its own `fv3_tree_sha256`; without a match it still
+   scores but is NOT certified (exit 18).
+5. Submit from the legoESM checkout at the PR head (the job re-execs
+   itself from a `git archive` export of HEAD and verifies that export
+   byte-for-byte; `tests/grids/test_use_cond_oracle_job_snapshot.py`).
 
 Pass = `USE_COND_ORACLE_CERTIFIED_DYNAMICS`: both arms within the FIXED
 ceilings (hydro 2e-9 = the vapour moist arm's, NH 3e-6 = the NH arm's;
@@ -194,7 +209,12 @@ failed publication exits 9 instead of leaving a stale deck to be scored).
 Integrity rules of the job: one job per oracle root (flock); the
 executable is reused (`SKIP_BUILD=1`) only if its BUILD_MANIFEST matches
 the hash of every build input (whole pinned tree, FMS lib + includes,
-netCDF includes + libs, compiler id, flags, defines); path inputs are
+netCDF includes + libs, compiler id, flags, defines); the FV3 tree,
+solo driver and FMS lib/includes are copied once under the lock and only
+the copy is hashed and compiled (`FFLAGS_SITE` may not add search
+paths); the netCDF prefixes are site modules hashed in place (KNOWN
+LIMIT: an in-place netCDF reinstall during the build is not excluded;
+the exe hash in every deck's PROVENANCE still pins the binary); path inputs are
 made absolute before any `cd`; the job script itself, after a short
 prologue (env checks, export), RE-EXECS from a `git archive` export of
 the recorded HEAD, so the IC writer, harness, port AND the deck

@@ -1711,6 +1711,20 @@ class TestFV3DuoUseCondSwitch:
         assert cfg.dycore.fv3_duo_use_cond is True
         cfg.validate_strict()
 
+    def test_default_config_dump_is_unchanged(self):
+        """The appended switch is serialized only when ON, so a default
+        config dump / run manifest keeps its pre-switch key set."""
+        from legoesm.driver.config import (experiment_config_from_dict,
+                                           experiment_config_to_dict)
+        off = _fv3_duo_config(microphysics="kessler")
+        on = _use_cond_config()
+        d_off, d_on = (experiment_config_to_dict(off),
+                       experiment_config_to_dict(on))
+        assert "fv3_duo_use_cond" not in d_off["dycore"]
+        assert d_on["dycore"]["fv3_duo_use_cond"] is True
+        assert experiment_config_from_dict(d_off) == off
+        assert experiment_config_from_dict(d_on) == on
+
     def test_kessler_bridge_and_checkpoint_contract(self, tmp_path):
         """The driver's Kessler hook runs the USE_COND thickness when the
         switch is on; the checkpoint stamps record it (and ONLY when on:

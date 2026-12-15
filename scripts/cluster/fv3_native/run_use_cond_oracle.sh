@@ -39,6 +39,8 @@
 #   REPO             legoESM checkout at the PR head being certified
 #   PY               python with the legoESM deps + netCDF4
 #   OUT_DIR          logs / JSON destination
+#   ORACLE_REPO_SHA  the full commit to certify, captured AT SUBMISSION
+#                    (qsub -v / sbatch --export ORACLE_REPO_SHA=$(git rev-parse HEAD))
 # Optional:
 #   FC               MPI Fortran compiler wrapper  (default mpif90)
 #   MPIRUN           6-rank launcher command        (default "mpirun -np 6")
@@ -49,6 +51,9 @@
 #   SKIP_BUILD=1     reuse $FV3_ORACLE_ROOT/build_usecond_gfsconst (only if
 #                    its BUILD_MANIFEST matches the current sources/flags/exe)
 #   SKIP_DECKS=1     score existing decks only
+#   EXPECT_FV3_TREE_SHA256  the approved pinned tree's fv3_tree_sha256 (the
+#                    job prints it); WITHOUT a match the run scores but is
+#                    NOT certified (exit 18)
 set -uo pipefail
 for v in FV3_SRC FV3_DRV FMS_LIB FMS_INC FMS_SRC_INC NETCDF_FORTRAN NETCDF_C \
          FV3_ORACLE_ROOT REPO PY OUT_DIR; do
@@ -63,7 +68,16 @@ for v in FV3_SRC FV3_DRV FMS_LIB FMS_INC FMS_SRC_INC NETCDF_FORTRAN NETCDF_C \
   printf -v "$v" '%s' "$a"; export "$v"
 done
 OUT_DIR=$(realpath -m -- "$OUT_DIR") || { echo "bad OUT_DIR"; exit 2; }
-case "$PY" in /*) ;; */*) PY=$(realpath -e -- "$PY") || { echo "PY does not exist"; exit 2; };; esac
+# PY: absolute WITHOUT resolving the executable symlink (a venv's
+# bin/python must stay the venv's, PEP 405); a bare name is looked up in
+# PATH ONCE, here, before any cd (a relative PATH entry would otherwise
+# resolve differently later)
+case "$PY" in */*) ;; *) PY=$(command -v -- "$PY") || { echo "PY not found in PATH"; exit 2; };; esac
+case "$PY" in
+  /*) ;;
+  */*) PY=$(cd -- "$(dirname -- "$PY")" && pwd)/$(basename -- "$PY") || { echo "PY dir does not exist"; exit 2; };;
+esac
+[ -x "$PY" ] || { echo "PY not executable ($PY)"; exit 2; }
 export OUT_DIR PY
 FC=${FC:-mpif90}
 MPIRUN=${MPIRUN:-mpirun -np 6}
@@ -79,10 +93,16 @@ if [ -z "${USE_COND_ORACLE_SNAP:-}" ]; then
   # no untracked files.  Then RE-EXEC this script FROM THE EXPORT, so the
   # deck generation, harness flags, thresholds and verdict below are the
   # recorded commit's, never a dirty checkout's.
+  # the commit is pinned AT SUBMISSION (the wrappers' submit lines pass
+  # ORACLE_REPO_SHA=$(git rev-parse HEAD)), never read from a checkout
+  # that may have moved while the job was queued
+  [[ "${ORACLE_REPO_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+    || { echo "ORACLE_REPO_SHA (40-hex commit, set at submission) missing"; exit 2; }
+  REPO_SHA=$(git -C "$REPO" rev-parse --verify "$ORACLE_REPO_SHA^{commit}") \
+    && [ "$REPO_SHA" = "$ORACLE_REPO_SHA" ] || { echo "ORACLE_REPO_SHA is not a commit of $REPO"; exit 2; }
   RUN_ID=${PBS_JOBID:-${SLURM_JOB_ID:-manual}}_$(date +%Y%m%dT%H%M%S)_$$
   OUT_DIR=$OUT_DIR/use_cond_oracle_$RUN_ID
   mkdir -p "$(dirname "$OUT_DIR")" && mkdir "$OUT_DIR" || { echo "cannot create fresh $OUT_DIR"; exit 2; }
-  REPO_SHA=$(git -C "$REPO" rev-parse --verify HEAD^{commit}) || { echo "git rev-parse failed"; exit 2; }
   SNAP=$OUT_DIR/legoesm_$REPO_SHA
   mkdir "$SNAP" || exit 2
   git -C "$REPO" archive --format=tar "$REPO_SHA" | tar -x -C "$SNAP"
@@ -99,6 +119,22 @@ REPO_SHA=${USE_COND_ORACLE_SHA:?prologue did not record REPO_SHA}
 [ "$(realpath -e -- "$0")" = "$SNAP/scripts/cluster/fv3_native/run_use_cond_oracle.sh" ] \
   || { echo "body must run from the snapshot $SNAP, not $0"; exit 2; }
 [ "$SNAP" = "$OUT_DIR/legoesm_$REPO_SHA" ] || { echo "snapshot/OUT_DIR mismatch"; exit 2; }
+# The markers are only environment variables, so the body PROVES what it
+# runs from instead of trusting them: the run directory holds nothing
+# but the export (fresh), and the export is byte-for-byte a fresh
+# `git archive` of REPO_SHA (no edited, added or missing file).
+[ "$(ls -A -- "$OUT_DIR")" = "legoesm_$REPO_SHA" ] \
+  || { echo "run directory $OUT_DIR is not fresh"; exit 2; }
+[ "$(git -C "$REPO" rev-parse --verify "$REPO_SHA^{commit}" 2>/dev/null)" = "$REPO_SHA" ] \
+  || { echo "REPO_SHA $REPO_SHA is not a commit of $REPO"; exit 2; }
+VER=$(mktemp -d) || exit 2
+git -C "$REPO" archive --format=tar "$REPO_SHA" | tar -x -C "$VER"
+PS=("${PIPESTATUS[@]}")
+[ "${PS[0]}" = 0 ] && [ "${PS[1]}" = 0 ] || { rm -rf "$VER"; echo "verification export failed"; exit 2; }
+diff -r --no-dereference -q "$VER" "$SNAP" >/dev/null
+DRC=$?
+rm -rf "$VER"
+[ $DRC = 0 ] || { echo "snapshot $SNAP differs from git archive $REPO_SHA (edited export?)"; exit 2; }
 # snapshot package dirs ONLY, colon-joined with no empty entry (an empty
 # entry would put the current directory on sys.path)
 PYTHONPATH=$(ls -d "$SNAP"/packages/*/ | paste -sd: -) || { echo "snapshot has no packages/"; exit 2; }
@@ -118,6 +154,28 @@ echo "repo_sha $REPO_SHA (scored from $SNAP)  fv3_src $SRC"
 command -v flock >/dev/null || { echo "flock not available"; exit 2; }
 exec 9>"$PIN/.use_cond_oracle.lock" || { echo "cannot open lock"; exit 2; }
 flock -n 9 || { echo "another use_cond oracle job holds $PIN/.use_cond_oracle.lock"; exit 3; }
+# PRIVATE SOURCE COPY (under the lock, fixed path so the build cache
+# fingerprint is stable): the FV3 tree's model/ tools/ driver/ and the
+# solo atmos_model.F90 are copied ONCE; the identity digest, the build-
+# input manifest and the compiler all read THIS copy, so an rsync into
+# the live tree mid-job cannot change what is compiled vs what is gated.
+# FMS (lib + both include trees) is copied the same way; the netCDF
+# prefixes are site modules, hashed in place (see the runbook).
+COPY=$PIN/src_usecond_copy
+rm -rf "$COPY" && mkdir -p "$COPY/fv3" "$COPY/solo" "$COPY/fms_inc" "$COPY/fms_src_inc" \
+  || { echo "cannot create $COPY"; exit 2; }
+cp -rL "$SRC/model" "$SRC/tools" "$SRC/driver" "$COPY/fv3/" \
+  && cp -L "$FV3_DRV/solo/atmos_model.F90" "$COPY/solo/" \
+  && cp -L "$FMS_LIB" "$COPY/libfms_r8.a" \
+  && cp -rL "$FMS_INC/." "$COPY/fms_inc/" \
+  && cp -rL "$FMS_SRC_INC/." "$COPY/fms_src_inc/" \
+  || { echo "copying the FV3/FMS sources failed"; exit 1; }
+SRC=$COPY/fv3
+DRV_SOLO=$COPY/solo/atmos_model.F90
+FMS_LIB=$COPY/libfms_r8.a FMS_INC=$COPY/fms_inc FMS_SRC_INC=$COPY/fms_src_inc
+# site flags may not add search paths the manifest does not hash
+case " ${FFLAGS_SITE:-} " in *" -I"*|*" -L"*|*" -B"*|*"-isystem"*|*"-J"*)
+  echo "FFLAGS_SITE may not add -I/-L/-B/-J/-isystem search paths"; exit 2;; esac
 
 # ---------------- 1. build ------------------------------------------
 B=$PIN/build_usecond_gfsconst
@@ -125,7 +183,7 @@ EXE=$B/fv3_solo_usecond.exe
 DEFS="-DSPMD -Duse_libMPI -Duse_netCDF -DINTERNAL_FILE_NML -DUSE_COND -DMOIST_CAPPA"
 FF="-O2 -fdefault-real-8 -fdefault-double-8 -fcray-pointer -ffree-line-length-none -fno-range-check -fdec -cpp ${FFLAGS_SITE:-}"
 FILES=$(ls $SRC/tools/global_grid/*.F90 $SRC/tools/*.F90 $SRC/model/*.F90 \
-          $SRC/driver/solo/*.F90 $FV3_DRV/solo/atmos_model.F90) \
+          $SRC/driver/solo/*.F90 $DRV_SOLO) \
   || { echo "source list incomplete"; exit 1; }
 # What the binary is built FROM.  Written beside the executable at build
 # time; SKIP_BUILD=1 reuses a cached executable only if this fingerprint
@@ -136,7 +194,7 @@ FILES=$(ls $SRC/tools/global_grid/*.F90 $SRC/tools/*.F90 $SRC/model/*.F90 \
 # (find -L); every enumeration and every hash is status-checked.
 list_inputs () {
   find -L "$SRC/model" "$SRC/tools" "$SRC/driver" -type f || return 1
-  echo "$FV3_DRV/solo/atmos_model.F90"; echo "$FMS_LIB"
+  echo "$DRV_SOLO"; echo "$FMS_LIB"
   find -L "$FMS_INC" -type f || return 1
   find -L "$FMS_SRC_INC" -type f || return 1
   find -L "$NETCDF_FORTRAN/include" -type f || return 1
@@ -150,6 +208,16 @@ HASHES=$(while IFS= read -r f; do sha256sum "$f" || exit 1; done <<< "$INPUTS") 
   || { echo "hashing build inputs failed"; exit 1; }
 SRC_SHA=$(echo "$HASHES" | sha256sum | cut -d' ' -f1)
 [ ${#SRC_SHA} = 64 ] || { echo "hashing build inputs failed"; exit 1; }
+# identity of the compiled FV3 sources ALONE -- the pinned tree's model/
+# tools/ driver/ (paths relative to it) AND the solo atmos_model.F90 --
+# from the private copy, comparable across sites: a certificate requires
+# it to equal EXPECT_FV3_TREE_SHA256, the reference sources' value
+TREE_SHA=$( { (cd "$SRC" && find -L model tools driver -type f -print0 | LC_ALL=C sort -z \
+                | xargs -0 -r sha256sum) && (cd "$COPY/solo" && sha256sum atmos_model.F90); } \
+           | sha256sum | cut -d' ' -f1) \
+  || { echo "hashing the FV3 sources failed"; exit 1; }
+[[ "$TREE_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "hashing the FV3 tree failed"; exit 1; }
+echo "fv3_tree_sha256 $TREE_SHA"
 FC_ID=$($FC --version 2>/dev/null | head -1)
 fingerprint () {
   echo "inputs_sha256 $SRC_SHA"; echo "fc $FC ($FC_ID)"; echo "fflags $FF"
@@ -251,6 +319,10 @@ FT
 # the USE_COND defines (re-checked before scoring, also under SKIP_DECKS).
 check_deck () {
   local P=$1/PROVENANCE
+  # the deck itself must be a real directory at exactly this path (a
+  # symlinked deck could point into another, differently locked root)
+  [ ! -L "$1" ] && [ "$(realpath -e -- "$1")" = "$1" ] \
+    || { echo "DECK $1 is a symlink or not at its canonical path"; return 1; }
   [ -f "$P" ] || { echo "DECK $1 has no PROVENANCE"; return 1; }
   grep -qxF "exe_sha256 $EXE_SHA" "$P" || { echo "DECK $1 not built by exe $EXE_SHA"; return 1; }
   grep -qxF "defines $DEFS" "$P" || { echo "DECK $1 defines differ from $DEFS"; return 1; }
@@ -333,8 +405,18 @@ RC=0
 # The certificate covers the DYCORE lane (FV3DuoConfig use_cond, both
 # arms).  The Kessler-side thickness (fv_compute_p_z) has no Fortran
 # Kessler oracle; it is gated by the literal transcription test only.
+if [ "${EXPECT_FV3_TREE_SHA256:-}" != "$TREE_SHA" ]; then
+  echo "FV3 tree $TREE_SHA is not the approved EXPECT_FV3_TREE_SHA256=${EXPECT_FV3_TREE_SHA256:-unset}: report only"
+  [ $RC = 0 ] && RC=18
+fi
 VERDICT=USE_COND_ORACLE_NOT_CERTIFIED
 [ $RC = 0 ] && VERDICT=USE_COND_ORACLE_CERTIFIED_DYNAMICS
+# the build record travels with the scores
+cp -- "$B/BUILD_MANIFEST" "$OUT_DIR/BUILD_MANIFEST" \
+  && printf '%s\n' "$HASHES" > "$OUT_DIR/BUILD_INPUTS.sha256" \
+  || { echo "cannot copy the build record"; echo USE_COND_ORACLE_NOT_CERTIFIED; exit 17; }
+BM_SHA=$(sha256sum < "$OUT_DIR/BUILD_MANIFEST" | cut -d' ' -f1)
+[[ "$BM_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "hashing BUILD_MANIFEST failed"; echo USE_COND_ORACLE_NOT_CERTIFIED; exit 17; }
 # provenance is written LAST, after every check; each deck digest and the
 # write itself must succeed (and read back complete) before any
 # certificate is printed
@@ -345,6 +427,9 @@ for A in hydro nh; do for D in zerostep_usecond 1step_usecond 1step_usecond_noli
   DECK_LINES="${DECK_LINES}deck run_${A}_${D}_gfs $DG"$'\n'
 done; done
 PROV="repo_sha $REPO_SHA
+fv3_tree_sha256 $TREE_SHA (expected ${EXPECT_FV3_TREE_SHA256:-unset})
+build_inputs_sha256 $SRC_SHA
+build_manifest_sha256 $BM_SHA
 exe_sha256 $EXE_SHA
 rc_hydro $RC_H rc_nh $RC_N
 max_rel $MR_H $MR_N

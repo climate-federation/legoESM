@@ -11,7 +11,7 @@
 # "Cluster oracle run").  CPU only, 6 MPI ranks, ~1-2 h (build dominates).
 #
 # Submit from the legoESM checkout at the PR head:
-#   sbatch --export=ALL,ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env \
+#   sbatch --export=ALL,ORACLE_SITE_ENV=$HOME/fv3_usecond_oracle.env,ORACLE_REPO_SHA=$(git rev-parse HEAD) \
 #          scripts/cluster/fv3_native/use_cond_oracle.levante.sbatch
 # ORACLE_SITE_ENV must export FV3_SRC FV3_DRV FMS_LIB FMS_INC FMS_SRC_INC
 # FV3_ORACLE_ROOT PY OUT_DIR (see run_use_cond_oracle.sh; NETCDF_* and the

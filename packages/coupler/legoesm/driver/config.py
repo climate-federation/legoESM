@@ -6641,6 +6641,11 @@ def experiment_config_to_dict(config: ExperimentConfig) -> dict:
             if hasattr(sub_d.get('evaluation'), '_asdict'):
                 sub_d['evaluation'] = sub_d['evaluation']._asdict()
             d[key] = sub_d
+    # opt-in -DUSE_COND switch (PR #2758): written only when ON, so every
+    # default config dump / run manifest stays byte-identical to the
+    # pre-switch writer (a missing key loads as the False default)
+    if d["dycore"].get("fv3_duo_use_cond") is False:
+        del d["dycore"]["fv3_duo_use_cond"]
     return d
 
 

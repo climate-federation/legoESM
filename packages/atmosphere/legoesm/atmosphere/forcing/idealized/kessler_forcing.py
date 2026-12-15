@@ -588,7 +588,11 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     hydrostatic arm the d_sw-transported field, which is NOT the
     post-step tracers' ``qd`` (fv_mapz.F90 does not re-diagnose it
     there); FV3 physics never updates it (fv_update_phys.F90 has no
-    q_con), so neither does this bridge."""
+    q_con), so neither does this bridge.  It is valid as FV3's input only
+    right after a dynamics step (the driver's order; the DCMIP IC seeds
+    zeros and the dynamics run first).  TWO condensate fields enter the
+    thickness, as in Fortran: ``peg`` from this carry (:1212) and ``tvm``
+    from FV3's close-out ``pt = T*(1-qd)``, qd of the tracers (:1216)."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = int(n), int(ng), int(km)
     m = n + 2 * ng
@@ -647,8 +651,9 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
         # and the RAW q_sph (the tracer floor stays inside the Kessler
         # core); rho below makes R cancel in rho*dz either way.  ``pt``
         # is the pt FV3 hands physics on this (hydrostatic) arm: its
-        # close-out divides by (1+r_vir*qv) only (fv_mapz.F90 last_step
-        # hydrostatic, "!use_cond not implemented"), leaving T*(1-qd),
+        # close-out divides by (1+r_vir*qv) only (fv_mapz.F90:973-976,
+        # `pt = (pt+dtmp/cp*pkz)/(1.+r_vir*q)`; contrast the NH arm
+        # :978-982, which also divides by (1.-gz)), leaving T*(1-qd),
         # qd the moist_cp condensate of the REMAPPED tracers -- where the
         # V1 port divides by (1-qd) as well.  So Fortran's tvm input is
         # T_c*(1-qd) with qd = fv3_q_con of these post-dynamics tracers
