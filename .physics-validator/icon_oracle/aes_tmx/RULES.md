@@ -6,7 +6,7 @@ Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_aes/tmx/mo_tmx_smag
 sha256 per routine, file sha256 pinned; `banked/extract_manifest.txt`), libiconmath
 a66ba16b `mo_math_utilities.F90` (`tdma_solver_vec`), `mo_aes_thermo.f90`. gfortran
 10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8`-free control build and a
-`--coverage` build; all three bitwise equal on every banked output (job 11790699).
+`--coverage` build; all three bitwise equal on every banked output (job 11790864).
 Harness: `oracle_wrapper.f90` (BIND(C) entries), `stubs.f90` (framework types only, no
 arithmetic), `fixtures.py`, `run_oracle.py`, `scripts/cluster/icon_physics/build_run_tmx_oracle.sbatch`.
 Port: `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tmx.py`.
@@ -34,7 +34,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 
 ## Scope (vote V7)
 
-Ported (stage 1, 26 of 90 inventory routines are column routines; see the inventory note):
+Ported (stage 1: 23 of the 90 inventory routines fully, 2 vertical parts; inventory notes say which):
 `Smagorinsky_init` (`compute_mixing_length`, `compute_scaling_factor_louis`), `Smagorinsky_model`,
 `stability_term_classic`, `stability_term_louis`, `diffuse_vertical_explicit`,
 `diffuse_vertical_implicit`, `compute_flux_x`, `compute_static_energy`,
@@ -42,8 +42,9 @@ Ported (stage 1, 26 of 90 inventory routines are column routines; see the invent
 `compute_internal_energy`, `compute_temperature_from_internal_energy`,
 `compute_internal_energy_vi`, `get_virtual_potential_temperature`,
 `interpolate_eddy_viscosity2cell`, `prepare_diffusion_matrix_wp` / `_mp` (same body),
-`Assign_constant_eddy_viscosity`, `temp_to_energy` / `energy_to_temp` dispatch, plus the
-vertical parts of `Compute_diffusion_hydrometeors` / `Compute_diffusion_temperature`.
+`Assign_constant_eddy_viscosity`, `temp_to_energy` / `energy_to_temp` dispatch,
+`Update_energy_tendencies` (transcribed oracle, O3), plus the vertical parts of
+`Compute_diffusion_hydrometeors` / `Compute_diffusion_temperature`.
 
 Stage 2 (ICON triangular grid, not ported yet): shear production / velocity-gradient tensor
 (`compute_mech_prod`, edge/vertex interpolation, RBF), horizontal diffusion terms, edge-based
@@ -63,12 +64,22 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 
 ## Evidence
 
-- Oracle builds (job 11790699, head 7aed0bc0ed-class harness): oracle, no-flag control and coverage
-  builds BITWISE on all 6 cases (`default`, `dt30`, `explicit_static`, `classic`,
-  `louis_land_ice_off`, `km_const_scaled`; 24 columns x 40 levels each).
-- Port vs oracle, hard limit: 228/228 arrays BITWISE (with and without the glibc pow hook).
-  Mutant control (repo normalised Thomas order instead of T3): 46 arrays differ (the compare can fail).
-- UNCOVERED: see `banked/coverage.txt` (gcov -b -c of the coverage build).
+- Oracle builds (job 11790864, worktree 89c7aaae50): oracle, no-flag control and coverage builds
+  BITWISE on all 7 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`,
+  `km_const_scaled`, `fine_grid`; 24 columns x 40 levels each). `banked/manifest.txt`.
+- Port vs oracle, hard limit: 294/294 arrays BITWISE (with the glibc pow hook; also without it on
+  the test nodes). Mutant control (repo normalised Thomas order instead of T3): arrays downstream
+  of the implicit solve differ (the compare can fail; asserted in CI).
+- Coverage (`banked/coverage.txt`, gcc 10.2 gcov -b -c): `mo_tmx_smagorinsky` 100 % lines,
+  extracted `mo_vdf_atmo` routines 99 %, `mo_nh_vert_interp_les` routines 97 %, `mo_tmx_numerics`
+  63 % (unexecuted = stage-2 edge/vertex helpers and `step_forward_explicit_euler`, not ported).
+  UNCOVERED source arms: `brunt_vaisala_freq` without `opt_rlstart` (mo_nh_vert_interp_les :117,
+  ICON's TMX always passes it); `tdma_solver_vec` callers in libiconmath other than the TMX one.
+  Untaken gcov branches otherwise are gfortran array-descriptor branches on subroutine headers.
+  MIN/MAX are branchless at -O0, so their arms were counted on the banked inputs instead: every
+  arm is taken (classic `MAX(0,x)` both, Louis `MAX` both, `MAX(km_min, .)` both, `MAX(1e-28, mp)`
+  floor binds on the zero-shear cells, mixing-length `MIN` both only thanks to `fine_grid`);
+  `MIN(1, f)` never takes the `1` arm except at `Ri = 0` ties (f <= 1 identically).
 
 ## RULE 5 switches (votes V8-V11, V14)
 
@@ -106,6 +117,9 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V13 | gaps per field + all-default, per case, per column, 5 outputs | A | A | A |
 | V14 | gradient tests: check_grads + VJP differs from hard, FD-sweep fallback | A | A | A |
 | V15 | CI bitwise subprocess + mutant asserted not bitwise | A | A | A |
+| V16 | port Update_energy_tendencies now (transcribed oracle O3, `dissipation_factor` field = ICON default 1.0, appended fixture draws, 0.6 in km_const_scaled) | A | A | A |
+| V17 | add `fine_grid` case (areas 1e4..3e6 m2) so the mixing-length MIN takes both arms | A | A | A |
+| V18 | keep `MIN(max_turb_scale, .)` hard (grid-only inputs) | A | A | A |
 
 ## Review record
 
