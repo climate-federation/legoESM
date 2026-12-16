@@ -489,6 +489,14 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      omega_diag: bool = False) -> dict:
     """One ``fv_dynamics`` call: ``bdt`` of model time (:451-674), functional.
 
+    NH KNOWN DIFFERENCES (source-contract review 2026-12-16):
+    ``consv_te_include_lid=True`` targets H=e+ptop*Phi_top; False targets
+    the literal FV3 e. ``consv_te_adiabatic=False`` preserves non-USE_COND
+    FV3's adiabatic exclusion (:985); True explicitly permits dry NH
+    heating. The final addition uses cv and holds delz/w/delp/winds fixed.
+    Reductions use fp64 XLA sum trees, deterministic for a fixed layout;
+    they do not claim FV3 BITWISE_EFP_SUM or cross-layout bitwise identity.
+
     C4/D4 returns ``{"state", "press", "q", "omga", "nh", "stages",
     "omga_is_meaningless", "pt_units"}`` and the CALLER threads everything
     into the next call; nothing is written through an argument.

@@ -188,3 +188,18 @@ def test_plot_preserves_nonzero_signed_data(tmp_path):
     out = tmp_path/'plot.png'
     mod.plot_results(data, out)
     assert out.stat().st_size > 0
+
+
+def test_benchmark_contract_flags_required():
+    import importlib.util
+    script = Path(__file__).resolve().parents[2]/'scripts/bench/bench_fv3_duo_era5_nh_3h.py'
+    spec = importlib.util.spec_from_file_location('fv3_consv_bench', script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with pytest.raises(SystemExit) as exc:
+        mod.main(['--era5-zarr','unused','--resolution','192','--eta','fv3_l64_gfs',
+                  '--km','64','--dt','150','--k-split','1','--n-split','8',
+                  '--terrain-filter-iter','4'])
+    assert exc.value.code == 2  # missing all three explicit consv choices
+    assert mod._finite({'x':jnp.asarray([1., 2.])}, jax)
+    assert not mod._finite({'x':jnp.asarray([1., float('nan')])}, jax)
