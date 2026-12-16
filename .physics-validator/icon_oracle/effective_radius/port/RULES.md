@@ -121,6 +121,9 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | WR8 | available on every lane running compute_cloud_properties; nothing selects it by default | A | A | A | A |
 | WR9 | uncomputed cells (q <= 1e-6) keep the repo radius | A | A | A | A |
 | WR10 | `icon_rrtm` (101) not offered (needs land / glacier fractions) | A | A | A | A |
+| WR11 | wiring input guards stay hard: `max(T, 1)` for rho, `max(q, 0)`, `clip(clc, 0, 1)` (as the surrounding repo code; kinks only where ICON's presence weight is ~0) | A | A | CODEX5 | A |
+| WR12 | gradient test (presence_width, combine): the largest-gap column holds a cell at the qcrit tie inside the 1e-9 band, where the smooth form is only C1; single-eps `check_grads` (eps 1e-7, rtol 1e-3) misses by 2.4e-3 rel (O(eps) truncation, job 11794517). Kept: the FD-step sweep (second-order criterion) converging to the analytic VJP, finite-gradient and derivative-carried asserts; only `check_grads` skipped there | A | A | CODEX5 | A |
+| WR13 | CMIP clwvi / clivi feed pins `r_eff_scheme = "repo"` with its other radiative factors (published path = mass, not ICON's capped radiative water); test at the cap, mutant job 11794823 | A | A | CODEX5 | A |
 
 WR2 as implemented: ICON's `ncn_param_incloud` multiplies an IN-CLOUD number by clc to make it
 grid-mean (q is grid-mean); the vote text described the guard the other way round. Applied for

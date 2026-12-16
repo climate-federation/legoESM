@@ -130,19 +130,26 @@ def test_cloud_properties_option_is_the_port(hard):
     from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
     from legoesm.atmosphere.physics.clouds.config import build_cloud_config
     t, p, q_v, dp, qc, qi = _column_case()
-    base = compute_cloud_properties(t, p, q_v, dp, build_cloud_config("resolved"), q_cloud=qc, q_ice=qi)
+    # A clean-air grid-mean droplet number [1/m3]: the 2e-3 / 3e-3 kg/kg cells then exceed
+    # ICON's 30 um liquid cap.  (ICON's Fu ice radius stops at 38 um, its x_max, so the
+    # 99 um ice cap cannot bind.)
+    n_c = jnp.full_like(t, 5.0e6)
+    kw = dict(q_cloud=qc, q_ice=qi, n_cloud=n_c)
+    base = compute_cloud_properties(t, p, q_v, dp, build_cloud_config("resolved"), **kw)
     icon = compute_cloud_properties(t, p, q_v, dp, build_cloud_config(
-        "resolved", r_eff_scheme="icon_nwp", icon_reff_hard_limit=hard), q_cloud=qc, q_ice=qi)
+        "resolved", r_eff_scheme="icon_nwp", icon_reff_hard_limit=hard), **kw)
     want = ire.icon_nwp_cloud_reff(t, compute_rho(t, p, q_v), qc, qi, base.cloud_fraction,
-                                   base.r_eff_liq, base.r_eff_ice,
+                                   base.r_eff_liq, base.r_eff_ice, n_cloud=n_c,
                                    widths=ire.ICON_REFF_HARD_LIMIT if hard else None)
     np.testing.assert_array_equal(icon.r_eff_liq, want[0])
     np.testing.assert_array_equal(icon.r_eff_ice, want[1])
     np.testing.assert_array_equal(icon.cloud_fraction, base.cloud_fraction)
     assert np.any(np.asarray(icon.r_eff_liq) != np.asarray(base.r_eff_liq))
-    assert float(jnp.max(icon.r_eff_ice)) <= ire.ICON_REFF_MAX_QI * (1 + 1e-12)
-    capped = np.asarray(want[3]) < 1.0
-    assert capped.any() and np.all(np.asarray(icon.iwp)[capped] < np.asarray(base.iwp)[capped])
+    assert float(jnp.max(icon.r_eff_liq)) <= ire.ICON_REFF_MAX_QC * (1 + 1e-12)
+    capped = np.asarray(want[2]) < 1.0
+    assert capped.any() and np.all(np.asarray(icon.lwp)[capped] < np.asarray(base.lwp)[capped])
+    np.testing.assert_array_equal(icon.lwp, base.lwp * want[2])
+    np.testing.assert_array_equal(icon.iwp, base.iwp * want[3])
     with pytest.raises(ValueError, match="r_eff_scheme"):
         compute_cloud_properties(t, p, q_v, dp, build_cloud_config("resolved", r_eff_scheme="bogus"),
                                  q_cloud=qc, q_ice=qi)
