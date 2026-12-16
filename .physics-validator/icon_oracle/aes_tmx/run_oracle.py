@@ -84,8 +84,8 @@ def run_case(lib, fx, st):
     rhs = F(np.linspace(-1e-3, 1e-3, n * k).reshape(n, k))
     for imp in (0, 1):
         tend = F(np.full((n, k), 0.25))
-        lib.oracle_diffuse(I(n), I(k), I(imp), D(1.0 / fx["dtime"]), ptr(out["mat000_a"]), ptr(out["mat000_b"]),
-                           ptr(out["mat000_c"]), ptr(rhs), ptr(F(fx["temp"])), ptr(tend))
+        lib.oracle_diffuse(I(n), I(k), I(imp), D(1.0 / fx["dtime"]), ptr(out["mat00_a"]), ptr(out["mat00_b"]),
+                           ptr(out["mat00_c"]), ptr(rhs), ptr(F(fx["temp"])), ptr(tend))
         out[f"diffuse_{imp}"] = tend
 
     for name, flx, sign in (("qv", "evapotrans", 0), ("qc", None, 0), ("co2", "evapotrans", 1)):
@@ -119,7 +119,7 @@ def fixtures_mode(lib_path, outdir):
         arrs = {f"in_{k}": np.asarray(v) for k, v in fx.items()}
         arrs.update({f"set_{k}": np.asarray(v) for k, v in st.items()})
         arrs.update({f"out_{k}": np.ascontiguousarray(v) for k, v in out.items()})
-        np.savez(outdir / f"{name}.npz", **arrs)
+        np.savez_compressed(outdir / f"{name}.npz", **arrs)
         bad = [k for k, v in out.items() if not np.all(np.isfinite(v))]
         print(f"case {name}: {len(out)} outputs, non-finite: {bad}")
     print(f"RESULT fixtures {len(fixtures.CASES)} cases written to {outdir}")
@@ -128,7 +128,11 @@ def fixtures_mode(lib_path, outdir):
 def compare_mode(a, b):
     a, b = pathlib.Path(a), pathlib.Path(b)
     bad = 0
-    for fa in sorted(a.glob("*.npz")):
+    files = sorted(a.glob("*.npz"))
+    if not files or len(files) != len(list(b.glob("*.npz"))):
+        print(f"RESULT compare FAILED: {len(files)} vs {len(list(b.glob('*.npz')))} case files")
+        return False
+    for fa in files:
         za, zb = np.load(fa), np.load(b / fa.name)
         for k in za.files:
             if not np.array_equal(za[k].view(np.uint8), zb[k].view(np.uint8)):

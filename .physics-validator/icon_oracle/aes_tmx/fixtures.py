@@ -21,7 +21,7 @@ def column_grid(rng, ncol, nlev, ztop=30000.0):
     dz_ic[:, 0] = 2.0 * (zh[:, 0] - zf[:, 0])
     dz_ic[:, -1] = 2.0 * (zf[:, -1] - zh[:, -1])
     wgtfac = np.full((ncol, nlev + 1), 0.5)
-    wgtfac[:, 1:-1] = (zh[:, 1:-1] - zf[:, :-2]) / (zf[:, 1:] - zf[:, :-2])
+    wgtfac[:, 1:-1] = (zh[:, 1:-1] - zf[:, :-1]) / (zf[:, 1:] - zf[:, :-1])
 
     def lagrange(x0, xs):
         w = []

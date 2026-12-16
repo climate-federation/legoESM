@@ -37,15 +37,17 @@ FLAGS_ORACLE="-O0 -ffp-contract=off"
 FLAGS_R8="-O0 -ffp-contract=off -fdefault-real-8"
 OUT=$B/out/tmx_${SLURM_JOB_ID:-manual}
 
-[ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
-[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-[ -z "$(git -C "$WT" status --porcelain -- "$PV" "$WT/scripts/cluster/icon_physics")" ] || { echo "harness files dirty"; exit 2; }
+if [ -z "${DEV:-}" ]; then   # DEV=1: development build of the working tree, never banked
+  [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
+  [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
+  [ -z "$(git -C "$WT" status --porcelain -- "$PV" "$WT/scripts/cluster/icon_physics")" ] || { echo "harness files dirty"; exit 2; }
+fi
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
 [ "$(git -C "$IM" rev-parse HEAD)" = "$IM_SHA" ] || { echo "iconmath not at $IM_SHA"; exit 2; }
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
-echo "node $(hostname)  wt $EXPECT_SHA  icon $ICON_SHA  $($FC --version | head -1)"
+echo "node $(hostname)  wt ${EXPECT_SHA:-DEV}  icon $ICON_SHA  $($FC --version | head -1)"
 
 $PY "$PV/extract.py" "$ICON/src" "$OUT/extract" | tee "$OUT/extract_manifest.txt"
 
@@ -66,7 +68,7 @@ build() {  # build <name> <flags>
     -DFS_ENABLE_BACKTRACE_TEST=OFF > "$O/fs_cmake.log"
   $CMAKE --build "$O/fs" -j 2 > "$O/fs_build.log"
   local FSM=$O/fs/src/mod FSL=$O/fs/src/libfortran-support.a
-  local cf="$flags -fPIC -cpp -J$O/mod -I$O/mod -I$FSM"
+  local cf="$flags -fPIC -cpp -J$O/mod -I$O/mod -I$FSM -I$ICON/src/include"
   for s in $SRCS; do
     case $s in
       @stubs) $FC $cf -c "$PV/stubs.f90" -o "$O/obj/stubs.o" ;;
@@ -84,7 +86,7 @@ build r8 "$FLAGS_R8"
 build cov "$FLAGS_ORACLE --coverage"
 [ "${BUILD_ONLY:-}" = 1 ] && exit 0
 
-{ echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; echo "iconmath_sha $IM_SHA"; $FC --version | head -1
+{ echo "worktree_sha ${EXPECT_SHA:-DEV}"; echo "icon_sha $ICON_SHA"; echo "iconmath_sha $IM_SHA"; $FC --version | head -1
   echo "fortran-support $(git -C "$B/ext/fortran-support" rev-parse HEAD)"
   echo "flags_oracle $FLAGS_ORACLE"; echo "flags_r8 $FLAGS_R8"
   echo "glibc $(ldd --version | head -1)"
