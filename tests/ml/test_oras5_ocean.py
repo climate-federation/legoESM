@@ -472,6 +472,72 @@ def test_curriculum_and_stat_flags_parse(tmp_path):
             T.parse_args(base + bad)
 
 
+def test_energy_probe_rejects_training_and_mixed_modes(tmp_path, monkeypatch):
+    monkeypatch.setenv("OWB_ENERGY_PROBE", "1")
+    base = ["--store", str(tmp_path), "--out", str(tmp_path), "--forcing", "bulk"]
+    valid = base + ["--epochs", "0", "--stat-epochs", "1"]
+    assert T.parse_args(valid).stat_members == 4
+    for extra in (["--epochs", "1"], ["--stat-epochs", "0"],
+                  ["--eval-history", "h"], ["--resume-checkpoint", "c"],
+                  ["--continue-checkpoint", "c"], ["--curriculum", "6:1"]):
+        with pytest.raises(SystemExit):
+            T.parse_args(valid + extra)
+    monkeypatch.setenv("OWB_PROFILE", "1")
+    with pytest.raises(SystemExit):
+        T.parse_args(valid)
+
+
+def test_energy_probe_actual_main_branch_selects_training_key_and_returns(tmp_path, monkeypatch):
+    """Execute main's real terminal branch; no replica of its sampling/wiring."""
+    import ast
+    import inspect
+    import time
+    from types import SimpleNamespace
+    import jax
+
+    main_ast = ast.parse(inspect.getsource(T.main)).body[0]
+    branches = [n for n in main_ast.body if isinstance(n, ast.If)
+                and 'OWB_ENERGY_PROBE' in ast.unparse(n.test)]
+    assert len(branches) == 1
+    branch = branches[0]
+    # Leave the actual early return in place; a removed return reaches the sentinel.
+    node = ast.parse('def probe_branch():\n    raise AssertionError("probe fell through")').body[0]
+    node.body.insert(0, branch)
+    calls = []
+    monkeypatch.setitem(sys.modules, 'profile_ocean_wb',
+                        SimpleNamespace(profile_stat_sample=lambda *a, **k: calls.append((a, k))))
+    monkeypatch.setenv('OWB_ENERGY_PROBE', '1')
+    a = SimpleNamespace(seed=0, stat_spinup_days=0, stat_window_days=10,
+                        store='store', forcing='bulk', out=tmp_path)
+    dates = ['1993-01-01', '2000-01-01', '2010-01-01', '2017-01-01']
+    built, forced = [], []
+    def build(*args):
+        built.append(args)
+        return {'ic': jnp.array([2.])}
+    def forcing(*args):
+        forced.append(args)
+        return jnp.arange(10.)
+    env = dict(vars(T), O=O, a=a, ep0=35, samples=[{'std': {'T': jnp.array(3.)}}]*4,
+               dates=dates, wet3='wet', um='um', vm='vm', base='base', place='place',
+               lat_rad='lat', lon_rad='lon', params='params', stat_terms='terms',
+               stat_loss_fn='loss', kn=['A_h'], std={'T': 3.}, profile_marks={},
+               profile_started=time.perf_counter(), build_stat_sample=build, forcing_arrays=forcing)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
+                 '<actual energy probe branch>', 'exec'), env)
+    assert env['probe_branch']() is None
+    assert len(calls) == 1 and len(built) == len(forced) == 1
+    args, kw = calls[0]
+    meta = kw['metadata']
+    j = int(np.random.default_rng(36).permutation(4)[0])
+    assert meta['sample_index'] == j and meta['date'] == dates[j] and meta['epoch'] == 35
+    assert args[:3] == ('terms', 'loss', 'params') and args[4] == tmp_path
+    np.testing.assert_array_equal(args[3]['key'],
+                                  jax.random.fold_in(jax.random.PRNGKey(j), 35))
+    assert built[0] == (O, 'store', dates[j], 0, 10, 'wet', 'um', 'vm', 'base', 'place')
+    assert forced[0] == (a, dates[j], 10, 'lat', 'lon')
+    assert float(args[3]['std']['T']) == 3.
+
+
 def test_run_epochs_takes_per_epoch_samples_and_resumes_exactly(tmp_path):
     """A per-epoch sample provider (curriculum) still resumes exactly from a checkpoint."""
     import equinox as eqx

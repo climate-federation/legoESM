@@ -126,6 +126,14 @@ def parse_args(argv=None):
                    help="exact resume from a checkpoint.pkl (params, EMA, Adam state, epoch); "
                         "pass the interrupted run's --epochs and other flags unchanged")
     a = p.parse_args(argv)
+    if os.environ.get("OWB_ENERGY_PROBE"):
+        conflicts = [k for k in os.environ if k.startswith("OWB_")
+                     and k not in ("OWB_ENERGY_PROBE", "OWB_WALL_TIMING")
+                     and os.environ[k]]
+        if (a.epochs != 0 or a.stat_epochs != 1 or a.curriculum or a.eval_history
+                or a.resume_checkpoint or a.continue_checkpoint or conflicts):
+            p.error("OWB_ENERGY_PROBE requires --epochs 0 --stat-epochs 1, excludes "
+                    "curriculum/eval/checkpoint/other OWB probe modes, and never trains")
     n_gate_samples = (len(os.environ["OWB_SAMPLE_DATES"].split(","))
                       if os.environ.get("OWB_SAMPLE_DATES") else a.n_samples)
     if not 0 <= a.gate_grad_samples <= n_gate_samples:
@@ -1221,6 +1229,29 @@ def main(argv=None):
         ep0 = resume_row["epoch"] + 1
         print(f"[{label}] resumed from {a.resume_history} epoch {resume_row['epoch']}: "
               f"{resume_row['params']}", flush=True)
+
+    if os.environ.get("OWB_ENERGY_PROBE"):
+        # Terminal measurement path: identical statistical objective, no updates.
+        sys.path.insert(0, str(REPO / "scripts/bench"))
+        from profile_ocean_wb import profile_stat_sample
+        j = int(np.random.default_rng(a.seed + 1 + ep0).permutation(len(samples))[0])
+        n = a.stat_spinup_days + a.stat_window_days
+        started = time.perf_counter()
+        x = dict(build_stat_sample(O, a.store, dates[j], a.stat_spinup_days,
+                                   a.stat_window_days, wet3, um, vm, base, place),
+                 std=samples[j]["std"],
+                 key=jax.random.fold_in(jax.random.PRNGKey(a.seed * 1000 + j), ep0),
+                 **({"frc": forcing_arrays(a, dates[j], n, lat_rad, lon_rad)}
+                    if a.forcing != "none" else {}))
+        jax.block_until_ready(x)
+        profile_marks["statistical_sample_s"] = time.perf_counter() - started
+        profile_marks["total_setup_s"] = time.perf_counter() - profile_started
+        profile_stat_sample(stat_terms, stat_loss_fn, params, x, a.out,
+                            metadata=dict(date=str(dates[j]), dates=[str(d) for d in dates],
+                                          sample_index=j, epoch=ep0, setup_s=profile_marks,
+                                          args={k: str(v) for k, v in vars(a).items()},
+                                          normalizers=std, names=list(kn)))
+        return
 
     # gate: every trained knob carries a finite nonzero gradient on the samples (any sample)
     vg = jax.jit(jax.value_and_grad(loss_any))

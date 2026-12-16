@@ -23,6 +23,49 @@ def test_timer_synchronizes_and_preserves_nonzero_result():
     assert duration > 0
 
 
+@pytest.mark.parametrize("bad", [False, True])
+def test_stat_sample_profiles_real_gradient_and_preserves_failure(tmp_path, bad):
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import json
+
+    class Params(eqx.Module):
+        raw: jax.Array
+
+    def terms(p, x):
+        v = jnp.sum((p.raw * x["input"]) ** 2)
+        return {"mean": v, "var": v * 2, "spec": v * 3}
+
+    def loss(p, x):
+        val = sum(v / x["scale"][k] for k, v in terms(p, x).items()) / 3
+        return val * (jnp.nan if bad else 1.)
+
+    import contextlib
+    with jax.enable_x64(True):
+        params = Params(jnp.array([2., 3.]))
+        sample = {"input": jnp.array([1., 2.])}
+        context = pytest.raises(RuntimeError, match="Non-finite") if bad else contextlib.nullcontext()
+        with context:
+            M.profile_stat_sample(terms, loss, params, sample, tmp_path,
+                                  metadata={"date": "fixture", "sample_index": 0})
+        np.testing.assert_array_equal(params.raw, [2., 3.])
+        assert "scale" not in sample
+    record = json.loads((tmp_path / "stat_sample.json").read_text())
+    assert record["terms"] == {"mean": 40., "var": 80., "spec": 120.}
+    assert record["probe_only"] and record["updates"] == 0
+    assert record["terms_warm_s"] > 0 and record["value_and_grad_compile_s"] > 0
+    assert record["scale_scope"] == "one probe sample only"
+    if bad:
+        assert record["status"] == "FAILED" and "Non-finite" in record["error"]
+        assert record["phase"] == "value_and_grad_warm_execution"
+    else:
+        assert record["status"] == "COMPLETE" and record["phase"] == "complete"
+        assert record["loss"] == 1.
+        np.testing.assert_allclose(record["gradients"], [.1, .6], rtol=0, atol=1e-15)
+        assert record["value_and_grad_repeat_equal"]
+
+
 def test_array_equality_control_rejects_changed_output():
     with pytest.raises(AssertionError):
         np.testing.assert_array_equal(np.array([2.]), np.array([2.1]))

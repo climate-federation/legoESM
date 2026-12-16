@@ -32,6 +32,78 @@ def compare_values(reference, candidate):
             "max_rel": float((delta / np.maximum(np.abs(a), np.finfo(float).tiny)).max())}
 
 
+def profile_stat_sample(terms, loss, params, sample, out, *, metadata):
+    """Measure the trainer's actual statistical closures, without optimizer updates.
+
+    Scales come from THIS sample only; the training phase uses all samples.
+    Timings are N=1 cost evidence, never a measured epoch or skill comparison.
+    Save progress before each potentially failing compile/execution.
+    """
+    record = dict(metadata, status="STARTED", phase="setup", jax=jax.__version__,
+                  job=os.environ.get("SLURM_JOB_ID"),
+                  sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                  dirty=subprocess.check_output(["git", "status", "--porcelain"], text=True),
+                  devices=[str(d) for d in jax.devices()],
+                  probe_only=True, updates=0, scale_scope="one probe sample only",
+                  raw_params=np.asarray(params.raw).tolist())
+    path = Path(out) / "stat_sample.json"
+
+    def save(phase):
+        record["phase"] = phase
+        record["memory_stats"] = jax.devices()[0].memory_stats()
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(record, indent=2, allow_nan=False))
+        tmp.replace(path)
+        print("ENERGY_PROBE " + json.dumps(record, allow_nan=False), flush=True)
+
+    save("setup")
+    try:
+        for name, fn in (("terms", jax.jit(terms)),
+                         ("value_and_grad", jax.jit(jax.value_and_grad(loss)))):
+            shapes, seconds = timed(lambda: jax.eval_shape(fn, params, sample))
+            record[name + "_shape_s"] = seconds
+            record[name + "_output_shapes"] = [
+                dict(shape=list(v.shape), dtype=str(v.dtype))
+                for v in jax.tree.leaves(shapes)]
+            save(name + "_compile")
+            exe, seconds = timed(lambda: fn.lower(params, sample).compile())
+            record[name + "_compile_s"] = seconds
+            mem = exe.memory_analysis()
+            record[name + "_executable_memory"] = (None if mem is None else {
+                k: int(getattr(mem, k)) for k in (
+                    "argument_size_in_bytes", "output_size_in_bytes",
+                    "temp_size_in_bytes", "alias_size_in_bytes")})
+            save(name + "_first_execution")
+            result, seconds = timed(lambda: exe(params, sample))
+            record[name + "_first_s"] = seconds
+            save(name + "_warm_execution")
+            repeat, seconds = timed(lambda: exe(params, sample))
+            record[name + "_warm_s"] = seconds
+            if not all(np.isfinite(np.asarray(v)).all() for v in jax.tree.leaves((result, repeat))):
+                raise RuntimeError("Non-finite statistical probe result")
+            record[name + "_repeat_equal"] = all(
+                np.array_equal(np.asarray(a), np.asarray(b))
+                for a, b in zip(jax.tree.leaves(result), jax.tree.leaves(repeat)))
+            if not record[name + "_repeat_equal"]:
+                raise RuntimeError("Statistical probe repeat changed outputs")
+            if name == "terms":
+                record["terms"] = {k: float(v) for k, v in result.items()}
+                if not all(v > 0 for v in record["terms"].values()):
+                    raise RuntimeError("Statistical scales must be finite and > 0")
+                sample = dict(sample, scale={k: jnp.asarray(v) for k, v in result.items()})
+            else:
+                record["loss"] = float(result[0])
+                record["gradients"] = np.asarray(result[1].raw).tolist()
+            save(name + "_complete")
+        record["status"] = "COMPLETE"
+        save("complete")
+    except Exception as exc:
+        record.update(status="FAILED", error=str(exc))
+        save(record["phase"])
+        raise
+    return record
+
+
 def profile_loss(loss, params, sample, out, setup, *, days, date, names, fd_eps, fd_agrees, eval_fn=None, checkpoint_fn=None, dt=1800.0):
     """Compile, warm, time and trace; fp32 is explicitly an experimental arm."""
     out = Path(out)
