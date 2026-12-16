@@ -676,7 +676,7 @@ def test_coupled_mpas_ocean_refuses_an_unwired_start(tmp_path):
     d = CoupledESMDriver(_mpas_cfg(_gen(tmp_path, "aquaplanet")), CoupledConfig(
         f_land_mode="analytical", land_mode="none", ocean_mode="dynamic",
         ocean_ic="woa"), output_dir=str(tmp_path / "run"))
-    with pytest.raises(ValueError, match="must be 'rest' or 'qobs'"):
+    with pytest.raises(ValueError, match="must be 'rest', 'qobs' or 'deepmip_eocene'"):
         d.setup()
 
 
