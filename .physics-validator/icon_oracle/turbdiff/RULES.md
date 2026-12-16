@@ -119,6 +119,18 @@ Majority keeps all eight; nothing reverted:
   Rejected (b): drop turbtran from the wired model and diagnose the ke1 TKE boundary from
   the repo's u* and buoyancy flux (leaves the port test-only, changes ICON's TKE boundary).
 
+- D2 (user decision 2026-12-16, relayed by the coordinator): ICON cloud cover
+  (cldcov_koe / cover_cosmo, ported bitwise on PR #2960, branch
+  feat/icon-physics-small-schemes, both reviewers SHIP) is wired TOGETHER with ICON
+  turbulence.  At the wiring stage: merge that branch's cloud-cover commits into this one
+  and make cloud cover selectable only with the ICON turbulence option; it takes the
+  moisture variance and the other turbulence outputs from turbdiff.  The new sub-grid
+  cloud-water field is allocated only when that option is selected, so every other config
+  keeps the same state.  No default or production change; detail choices go to a vote.
+  turbdiff and vertdiff come first.  (Relevant open review point: GLM stage-3a finding 4,
+  return turbdiff's SDSS separately from the cloud cover it replaces in rcld, so the
+  wiring cannot feed one as the other; to be voted at wiring.)
+
 ## Stage 3 votes: turbdiff (2026-12-16, author/GLM/codex)
 
 - T1 a/a/a: port exactly the banked path (icon_turb_diffusion module docstring); every
@@ -142,7 +154,7 @@ Majority keeps all eight; nothing reverted:
   tests per switch; then vertdiff; then wiring (W1).
 
 Stage 3a review round 1 (GLM SHIP; codex FIX, 6 findings) -> fix votes X1-X6, author/GLM
-a/a on all (majority; codex vote: see below):
+a/a/a on all (author/GLM/codex):
 - X1: turbdiff raises unless nprv = ntur = 0 with one tke time level (ICON's only callers,
   mo_nwp_turbdiff_interface.f90:595 and mo_nwp_phy_init.f90:1672/1819, pass nprv = nzprv,
   ntur = 1, ntim = 1); the init call's ntim copy loop is gone.
