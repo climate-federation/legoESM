@@ -471,12 +471,15 @@ class TestDriverStandardICMPAS:
         finally:
             drv.state = flat
 
-    def test_refuses_a_reduced_p_s_the_hybrid_coordinate_cannot_hold(self, drv):
-        flat = drv.state
+    @pytest.mark.parametrize("coord_name", ["hybrid", "cam_l32"])
+    def test_refuses_a_reduced_p_s_the_hybrid_coordinate_cannot_hold(self, drv, coord_name):
+        # the check keys on the coordinate's A/B, not on its config name
+        flat, cfg = drv.state, drv.config
         phis = jnp.full_like(flat.phis.data, constants.g * 9000.0)
         drv.state = flat._replace(phis=flat.phis.replace(data=phis))
+        drv.config = cfg._replace(grid=cfg.grid._replace(vertical_coord=coord_name))
         try:
             with pytest.raises(ValueError, match="reduced p_s"):
                 drv._apply_standard_atmosphere_ic()
         finally:
-            drv.state = flat
+            drv.state, drv.config = flat, cfg

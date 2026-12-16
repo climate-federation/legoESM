@@ -87,7 +87,9 @@ def test_tracer_dt_ratio_flag_defaults_unset_and_refuses_other_lanes(tmp_path):
 
 # sha256 of the Ridge deck's atmosphere start (p_s, T, q_v) built by the code
 # BEFORE ic='standard' learned MPAS terrain (5aa12a42a0): the flat-ground path
-# must stay bitwise identical.
+# must stay bitwise identical.  A regenerated mesh is not bitwise portable
+# across machines, so the pin holds only on the mesh it was taken on.
+_RIDGE_MESH_SHA = "675118e5bc1fa9a0787f6edb7f0ff1663cc453a820d95fa203329b6cd9263f25"
 _RIDGE_START_SHA = {
     "p_s": "d873abffbd3e8986a6df5f22b3f5499628b8edd430d9dfdc90115c5a3a352094",
     "T": "36a7425e242c37ff43deff4b3ec23845c68f53cfe929f40423d1f97861e998e0",
@@ -106,15 +108,20 @@ def ridge_start_sha(tmp_path):
     assert not np.any(np.asarray(a.state.phis.data))     # E&M ridge is flat
     return {k: hashlib.sha256(np.ascontiguousarray(np.asarray(v)).tobytes()).hexdigest()
             for k, v in (("p_s", a.state.p_s.data), ("T", a.state.T.data),
-                         ("q_v", a.tracers["q_v"]))}
+                         ("q_v", a.tracers["q_v"]),
+                         ("mesh", np.stack([np.asarray(a.grid.latCell),
+                                            np.asarray(a.grid.lonCell)])))}
 
 
 @pytest.fixture
 def _restore_precision():
     """setup() sets the global precision policy; restore it (as test_geography)."""
+    import jax
     from legoesm.core import precision
     pol, ovr = precision.get_policy(), precision.get_module_overrides()
+    x64 = jax.config.read("jax_enable_x64")
     yield
+    jax.config.update("jax_enable_x64", x64)
     precision.set_policy(pol)
     precision.clear_module_overrides()
     for mod, roles in ovr.items():
@@ -122,7 +129,10 @@ def _restore_precision():
 
 
 def test_flat_deck_start_is_bitwise_unchanged(tmp_path, _restore_precision):
-    assert ridge_start_sha(tmp_path) == _RIDGE_START_SHA
+    got = ridge_start_sha(tmp_path)
+    if got.pop("mesh") != _RIDGE_MESH_SHA:
+        pytest.skip("regenerated MPAS mesh differs from the pinned one on this machine")
+    assert got == _RIDGE_START_SHA
 
 
 @pytest.mark.parametrize("co2", [1400.0, 280.0])
