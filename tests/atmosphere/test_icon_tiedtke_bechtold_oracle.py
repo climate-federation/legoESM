@@ -228,3 +228,71 @@ def test_icon_cumastrn_nondefault_switch_raises():
         M.icon_cumastrn(None, 1, 1, 1.0, {}, {"lmsgwam": True})
     with pytest.raises(ValueError):           # SPP is on whenever PERTB is present
         M.icon_cumastrn(None, 1, 1, 1.0, {}, {"pertb": None})
+
+
+# RULE 5, CUMASTRN glue (votes S1-S11, F1-F6, E1-E3): smooth switches (hard_switches=False).
+# The hard limit is test_cumastrn_bitwise_vs_icon_oracle (hard_switches=True, 408/408).
+SMOOTH = json.loads((PV / "banked" / "smooth_glue_gaps.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def smooth_run():
+    r = _runf(FIX, "--libm-exp", "--smooth", "gaps")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    return r.stdout
+
+
+def test_cumastrn_smooth_gap_per_case(smooth_run):
+    """KNOWN DIFFERENCE: per case (arm x set) and output, max |smooth - oracle| /
+    max |oracle|, as stored (1e-6 relative, 1e-12 absolute floor); invariants hold."""
+    got = {" ".join(ln.split()[1:-1]): float(ln.split()[-1])
+           for ln in smooth_run.splitlines() if ln.startswith("GAP ")}
+    assert set(got) == set(SMOOTH["gap"])
+    for k, want in SMOOTH["gap"].items():
+        assert abs(got[k] - want) <= max(1e-6 * abs(want), 1e-12), (k, got[k], want)
+    assert "invariants 84/84 hold" in smooth_run
+
+
+def test_cumastrn_budgets(smooth_run):
+    """Column water closes (<= 1e-10 of max column drying, E1) and the LMFUVDIS heating
+    cancels the column KE tendency (E3) in both modes; enthalpy in the frame
+    cp dT + Lv dq - Lf (ice + snow) does NOT close (finding, E2): the hard residual is
+    pinned per case and the smooth form moves it by <= 1e-6 of max column heating."""
+    rows = [ln.split() for ln in smooth_run.splitlines() if ln.startswith("BUDGET ")]
+    assert len(rows) == 12
+    for r in rows:
+        case = " ".join(r[2:4]).rstrip(":")
+        water, ke, dsh = float(r[5]), float(r[7]), float(r[12])
+        hwater, hke, henth = float(r[15]), float(r[17]), float(r[19])
+        assert max(water, hwater) <= 1e-10 and max(ke, hke) <= SMOOTH["ke_tol"], r
+        want = SMOOTH["enthalpy_hard"][case]
+        assert abs(henth - want) <= 1e-6 * want, (case, henth, want)
+        assert dsh <= 1e-6, (case, dsh)
+
+
+def test_cumastrn_smooth_gradients():
+    """Gradient at the smooth default through the whole glue: finite in every case,
+    nonzero in convecting ones (callees still hard)."""
+    r = _runf(FIX, "--libm-exp", "--smooth", "grads")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert "RESULT smooth grads: 12/12 cases finite and nonzero" in r.stdout
+
+
+def test_cumastrn_smooth_cap_and_sqrt_check_grads():
+    """Per-site (vote S10): the smooth sequential cap inside its window and the safe sqrt
+    at 0, jax.test_util.check_grads (x64)."""
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
+    from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
+    with jax.enable_x64(True):
+        sm = IfsSmooth(False)
+        on = jnp.asarray(True)
+        for s in (0.999, 1.0, 1.004):   # ratio lim/mf = 1: inside the 0.01 window
+            check_grads(lambda s, lim, mf: M._seq_cap(sm, on, s, lim, mf),
+                        (jnp.float64(s), jnp.float64(2.0), jnp.float64(2.0)), order=2,
+                        modes=("fwd", "rev"), eps=1e-6)
+        assert float(M._seq_cap(sm, on, jnp.float64(1.0), jnp.float64(1.0), jnp.float64(1.0))) <= 1.0
+        g = jax.grad(lambda x: M._sqrt(sm, x))(jnp.float64(0.0))
+        assert jnp.isfinite(g)
+        check_grads(lambda x: M._sqrt(sm, x), (jnp.float64(0.5),), order=2, eps=1e-6)

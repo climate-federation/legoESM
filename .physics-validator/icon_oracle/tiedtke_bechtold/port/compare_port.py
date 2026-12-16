@@ -470,7 +470,7 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
         fd = (fl(tuple(a + b for a, b in zip(v0, d))) - fl(tuple(a - b for a, b in zip(v0, d)))) / 2.0
         ad = sum(jnp.sum(g * b) for g, b in zip(gr, d))
         rel = float(jnp.abs(fd - ad) / jnp.maximum(jnp.abs(ad), 1e-300))
-        conv = bool(np.any(np.asarray(x["ldcum"]))) or bool(np.any(outs["ldcum"]))
+        conv = bool(np.any(outs["ildcum"]))
         out.append((name, fin, nz or not conv, rel))
     return out
 
@@ -546,7 +546,8 @@ def main():
         for m, n, wr, en, hs, kr in BUD:
             h = hard[n]
             print(f"BUDGET {m} {n}: water {wr:.3e} KE-pairing {kr:.3e} enthalpy {np.max(np.abs(en)) / hs:.9e}"
-                  f" |smooth-hard| enthalpy {np.max(np.abs(en - h[2])) / h[3]:.3e}")
+                  f" |smooth-hard| enthalpy {np.max(np.abs(en - h[2])) / h[3]:.3e}"
+                  f" hard: water {h[1]:.3e} KE-pairing {h[4]:.3e} enthalpy {np.max(np.abs(h[2])) / h[3]:.9e}")
         bad_inv = [n for n, ok in INV if not ok]
         for n in bad_inv:
             print("INVARIANT FAILS", n)
