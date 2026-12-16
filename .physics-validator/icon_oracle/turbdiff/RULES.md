@@ -18,6 +18,9 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | V8 | byte-exact compare, file/key/manifest checks, hard failure on non-finite | a/a/a | a |
 | V9 | INTENT(IN) of turbtran's two LOGICAL temporaries rests on the compiler | a/a/a | a |
 | V10 | exit codes 10 = mismatch, 11 = incomplete or non-finite bank | a/a/a | a |
+| V11 | stage-2a helper bank uses points from the V4 test columns (no extra T sweep) | a/a/a | a |
+| V12 | GLM optional hardening (version asserts, pure.npz sha256, libm-path anchors) left unbuilt, open | a/b/a | a |
+| V13 | ICON rd, p0ref in shared constants as `R_d_icon`, `p0ref_icon` | a/a/a | a |
 
 Retroactive votes on choices first made without asking (coordinator 2026-12-16;
 (a) keep, (b) alternative). Codex's (b) reasons: U4 keeps prescribed drag from
