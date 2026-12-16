@@ -132,6 +132,7 @@ def main():
               "rain_x_min", "rain_x_max", "cloud_x_min"]
     nb = [k for k in need_c if k not in pc or k not in oc.files or oc[k].dtype != np.float64
           or oc[k].shape != () or np.asarray(pc[k]).shape != () or np.asarray(pc[k]).dtype != np.float64
+          or not (np.isfinite(pc[k]) and np.isfinite(oc[k]))
           or np.asarray(pc[k]).view(np.int64) != oc[k].view(np.int64)]
     print(f"RESULT coefficients: {len(need_c) - len(nb)}/{len(need_c)} bitwise" + (f" differ {nb}" if nb else ""))
     bad += len(nb)
@@ -171,6 +172,9 @@ def main():
             bad += 1
             continue
         st_in = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
+        live = sum(int((z[f"out_{k}"] != z[f"in_{k}"]).sum()) for k in ("qv", "qc", "qnc", "qr", "qnr", "tk"))
+        print(f"RESULT liveness {f.stem}: oracle changed {live} values")
+        bad += live == 0                     # a whole call that does no microphysics proves nothing
         res = fn(st_in, c, float(z["dt"]))
         st = {k: stats(np.asarray(res[k]), z[f"out_{k}"]) for k in OUT_MCRPH}
         n = sum(s["n_not_bitwise"] for s in st.values())

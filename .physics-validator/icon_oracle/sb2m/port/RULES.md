@@ -66,6 +66,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V13 | review fixes: fixture columns 10/11, NaN + unported-field guards, partial tracker flags | author + reviewer (GLM r2 / codex r1) | adopted |
 | V14 | codex r2 fixes: guard on every output, float64/shape/positivity entry checks, negative-rain column 12, fixture/coefficient schema checks, two more partial tracker flags | author + reviewer (codex r2) | adopted |
 | V15 | codex r3 / GLM r5 fixes: dt finite scalar, tk 2-D, non-finite fixtures fail, port coefficient dtype/shape, job-private oracle build dir, whole ICON clone clean + externals at ICON gitlink | author + reviewers (codex r3, GLM r5) | adopted |
+| V16 | codex r4 / GLM r6 fixes: domain guard on fixed ICON tmelt, dt float64 scalar, whole-call liveness gate, coefficient finiteness, dt=0 test | author + reviewers (codex r4, GLM r6) | adopted |
 
 ## KNOWN DIFFERENCES / notes
 

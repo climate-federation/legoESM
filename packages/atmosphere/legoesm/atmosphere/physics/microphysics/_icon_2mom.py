@@ -508,7 +508,7 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     or below tmelt, any input is non-finite, rho/pres/dz/dt is not positive, or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
     given) is non-zero: those cells need the stage-2 ice processes.  Raises ``ValueError`` for
     inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and for a
-    non-scalar ``dt``.
+    ``dt`` that is not a float64 scalar.
     """
     extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
     if extra:
@@ -516,15 +516,15 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
                          "CCN / IN / liquid-on-ice) and are not ported")
     s = {k: jnp.asarray(v) for k, v in state.items()}
     dt = jnp.asarray(dt)
-    if s["tk"].ndim != 2 or dt.ndim != 0:
-        raise ValueError(f"icon_2mom_warm: tk must be (ncol, nlev) and dt a scalar, got "
-                         f"{s['tk'].shape} and {dt.shape}")
+    if s["tk"].ndim != 2 or dt.ndim != 0 or dt.dtype != jnp.float64:
+        raise ValueError(f"icon_2mom_warm: tk must be (ncol, nlev) and dt a float64 scalar, got "
+                         f"{s['tk'].shape} and {dt.dtype} {dt.shape}")
     full, half = s["tk"].shape, (s["tk"].shape[0], s["tk"].shape[1] + 1)
     for k, v in s.items():
         want = half if k in ("hhl", "w") else full
         if v.shape != want or v.dtype != jnp.float64:
             raise ValueError(f"icon_2mom_warm: {k} must be float64 {want}, got {v.dtype} {v.shape}")
-    bad = jnp.any(~(s["tk"] > c["tmelt"]))
+    bad = jnp.any(~(s["tk"] > _TMELT))       # fixed ICON tmelt: a caller's c cannot widen the domain
     for k, v in s.items():
         bad = bad | jnp.any(~jnp.isfinite(v))
     for k in ("rho", "pres", "dz"):

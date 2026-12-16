@@ -68,8 +68,20 @@ def test_timestep_must_be_finite_positive_scalar():
     f = jax.jit(lambda st, c, dt: m.icon_2mom_warm(st, c, dt)["ninact"])
     with pytest.raises(Exception, match="stage-1 warm chain"):
         jax.block_until_ready(f(s, m.icon_2mom_constants(), np.inf))
-    with pytest.raises(ValueError, match="dt a scalar"):
-        m.icon_2mom_warm(s, m.icon_2mom_constants(), np.array([30.0, 60.0]))
+    with pytest.raises(Exception, match="stage-1 warm chain"):
+        jax.block_until_ready(f(s, m.icon_2mom_constants(), 0.0))
+    for bad_dt in (np.array([30.0, 60.0]), np.float32(30.0), True):
+        with pytest.raises(ValueError, match="float64 scalar"):
+            m.icon_2mom_warm(s, m.icon_2mom_constants(), bad_dt)
+
+
+def test_domain_guard_ignores_caller_tmelt():
+    s = _fixture_state()
+    s["tk"] = s["tk"].copy()
+    s["tk"][0, -1] = m.constants.T_freeze - 5.0
+    c = dict(m.icon_2mom_constants(), tmelt=200.0)
+    with pytest.raises(Exception, match="stage-1 warm chain"):
+        jax.block_until_ready(m.icon_2mom_warm(s, c, 30.0))
 
 
 def test_guard_survives_jitted_single_output():
