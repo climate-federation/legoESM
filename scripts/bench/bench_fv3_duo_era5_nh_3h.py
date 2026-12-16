@@ -10,9 +10,11 @@ cells, levels.  Then ``[BUDGET]`` lines, start -> end relative change:
 dry-air mass, water-vapour mass, total energy (the NH branch of FV3
 ``compute_total_energy``, the conservation audit's validated
 ``fv3_nh_column_energy``) and axial angular momentum (FV3 ``compute_aam``
-on its own ``c2l_ord2`` geographic winds).  The optional consv_te NH correction is recorded in the resolved config.
+on its own ``c2l_ord2`` geographic winds). The optional consv_te NH
+correction is recorded in the resolved config.
 Reused from 45cedc8bd4, with the energy formula promoted into the core;
-no d_con physics or unsupported attribution paths are imported.  ``[RATE]`` adds the per-sample reader and
+no d_con physics or unsupported attribution paths are imported.
+``[RATE]`` adds the per-sample reader and
 state-build time, GPU-seconds and samples per GPU-hour; ``[WIND]`` the
 maximum wind and advective CFL at t = 0 and at the end.
 
@@ -112,16 +114,19 @@ def budgets(dyn, bundle, view):
     )
     pt = jnp.asarray(st["pt"])[:, ci, ci]
     cv = FV3_CP_AIR - FV3_RDGAS
-    ke_col = lambda cpt: ke_column_jax(
-        delp,
-        st["u"],
-        st["v"],
-        stk("rsin2"),  # noqa: E731
-        stk("cosa_s"),
-        cp_times=cpt,
-        n=n,
-        ng=ng,
-    )
+
+    def ke_col(cpt):
+        return ke_column_jax(
+            delp,
+            st["u"],
+            st["v"],
+            stk("rsin2"),  # noqa: E731
+            stk("cosa_s"),
+            cp_times=cpt,
+            n=n,
+            ng=ng,
+        )
+
     tot = lambda col: float(global_area_sum(col, cells)) / FV3_GRAV  # noqa: E731
     masses = {
         "dry_mass": float(global_area_sum(jnp.sum(delp * (1.0 - q), -1), cells)) / FV3_GRAV,
@@ -275,11 +280,14 @@ def health(dyn, bundle, view, dt, top_pa=200.0):
         from legoesm.core.fv3_native_mapz import W_MAX_MAPZ, W_MIN_MAPZ
 
         gs = dyn.grid.ctx_np["gs6"]
-        deg = lambda key: np.rad2deg(
-            np.stack(  # noqa: E731
-                [np.asarray(g[key])[ci, ci] for g in gs]
+
+        def deg(key):
+            return np.rad2deg(
+                np.stack(  # noqa: E731
+                    [np.asarray(g[key])[ci, ci] for g in gs]
+                )
             )
-        )
+
         lat, lon = deg("agrid_lat"), deg("agrid_lon")
         w = np.asarray(bundle["state"]["w"])[:, ci, ci]
         for tag, field in (("w", np.abs(w)), ("wind", speed)):
@@ -723,7 +731,8 @@ def main(argv=None):
     run_s = float(np.sum(steps_s))
     cells = 6 * args.resolution**2
     say(
-        f"[ADVANCE] model=fv3_duo_{'hydro' if args.hydrostatic else 'nh'} C{args.resolution} cells={cells} "
+        f"[ADVANCE] model=fv3_duo_{'hydro' if args.hydrostatic else 'nh'} "
+        f"C{args.resolution} cells={cells} "
         f"levels={args.km} precision={cfg.storage_dtype} devices={args.devices} "
         f"({jax.devices()[0].device_kind}) dt={args.dt} steps={n_steps}: "
         f"{run_s:.2f} s wall per {args.hours:g} h simulated "
