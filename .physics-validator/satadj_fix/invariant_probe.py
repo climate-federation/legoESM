@@ -47,6 +47,11 @@ def report(tag, T_, qv_, qc_, p_, dt):
         print(f"{tag:28s} {np.dtype(dt).name:7s} {name:6s} cells gaining cloud {bad.sum():6d}/{len(gain)}"
               f"  max gain {gain.max():.3e} kg/kg  (clear {bad[qc_ == 0].sum()}, cloudy {bad[qc_ > 0].sum()})"
               f"  min q_v {qvn.min():.3e}")
+        if bad.any():
+            qs0 = np.asarray(saturation_specific_humidity(jnp.asarray(T_, np.float64), jnp.asarray(p_, np.float64)))
+            print(f"    gaining cells: T {T_[bad].min():.1f}-{T_[bad].max():.1f} K, p {p_[bad].min():.0f}-"
+                  f"{p_[bad].max():.0f} Pa, q_sat(T) {qs0[bad].min():.3e}-{qs0[bad].max():.3e}; "
+                  f"all cells with q_sat(T) < 0.05: {(bad & (qs0 < 0.05)).sum()} gain")
 
 
 for dt in (np.float64, np.float32):
