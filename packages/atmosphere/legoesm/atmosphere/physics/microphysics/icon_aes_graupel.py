@@ -50,7 +50,7 @@ cell and per column to round-off at the default, as in the hard form.
 
 KNOWN DIFFERENCE (smooth default vs ICON): measured per fixture column and
 stored with the tests (``tests/atmosphere/microphysics/unit/
-icon_aes_graupel_smooth_gaps.json``, job 11780976).  On ICON's real input, all
+icon_aes_graupel_smooth_gaps.json``, job 11781917).  On ICON's real input, all
 widths at default, one 30 s step: T within 1.1e-3 K, qv 2.9e-8 kg/kg, rain up to
 11 % of its maximum (1.7e-6 kg/kg), ice and graupel 3 %; synthetic threshold
 fixtures up to 0.64 of the array maximum.  ``ICON_AES_GRAUPEL_HARD_LIMIT``

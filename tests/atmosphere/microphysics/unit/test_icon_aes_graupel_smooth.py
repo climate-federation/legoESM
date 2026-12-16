@@ -41,11 +41,13 @@ STATE = ("t", "qv", "qc", "qi", "qr", "qs", "qg")
 DIAG = ("pflx", "prr_gsp", "pri_gsp", "prs_gsp", "prg_gsp", "pre_gsp")
 
 
-def fd_bad(f, u, names, sizes, key=1):
+def fd_bad(f, u, names, sizes, key=1, first_order=False):
     """Arrays whose forward derivative does not converge to central differences:
     error per array normalised by its own max |derivative|; pass when <= 1e-5 at
     some eps, or <= 1e-2 and falling >= 5x per decade over three consecutive eps
-    (the NWP criterion, votes V27/V35/V36/V38)."""
+    (the NWP criterion, votes V27/V35/V36/V38).  ``first_order``: also pass when
+    the error falls >= 5x at each of the last three eps steps, the O(eps)
+    truncation of central differences at a C1 band edge (vote V22)."""
     v = jax.random.normal(jax.random.PRNGKey(key), u.shape)
     ad = np.asarray(jax.jit(lambda u, v: jax.jvp(f, (u,), (v,))[1])(u, v))
     assert sum(sizes) == ad.size
@@ -60,7 +62,8 @@ def fd_bad(f, u, names, sizes, key=1):
         errs = [np.abs(fd[lo:hi] - ad[lo:hi]).max() / scale for fd in fds]
         converging = min(errs) <= 1e-2 and any(errs[i] >= 5.0 * errs[i + 1] >= 25.0 * errs[i + 2]
                                                for i in range(len(errs) - 2))
-        if not (min(errs) <= 1e-5 or converging):
+        linear = first_order and all(errs[i] >= 5.0 * errs[i + 1] for i in range(len(errs) - 4, len(errs) - 1))
+        if not (min(errs) <= 1e-5 or converging or linear):
             bad[name] = errs
     return bad
 
@@ -123,9 +126,16 @@ def test_gradients_at_the_default(field):
     f = jax.jit(f)
     u = jnp.zeros((len(STATE),) + shp)
     n = shp[0] * shp[1]
-    bad = fd_bad(f, u, STATE + DIAG, [n if k in STATE + ("pflx",) else shp[0] for k in STATE + DIAG])
+    # temperature: its columns hold cells exactly on T thresholds (tfrz_hom 236.15 K), the
+    # one-sided C1 step's band edge; FD error falls 10x per decade over the whole ladder
+    # (qr 485 .. 0.37, job d5e7e9e87f, port/grad_localize.py), so first-order convergence is
+    # accepted and check_grads skipped there (vote V22, as NWP for presence/comparison)
+    edge = field == "temperature_width_K"
+    bad = fd_bad(f, u, STATE + DIAG, [n if k in STATE + ("pflx",) else shp[0] for k in STATE + DIAG],
+                 first_order=edge)
     assert not bad, bad
-    check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
+    if not edge:
+        check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
     fh = jax.jit(_relative_fn(cols, dict(DEFAULTS, **{field: 0.0}))[0])

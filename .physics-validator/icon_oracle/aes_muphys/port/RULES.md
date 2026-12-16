@@ -50,13 +50,14 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
 ## KNOWN DIFFERENCES
 
 1. RULE 5 smooth default vs hard limit (per-column gaps stored in
-   `tests/atmosphere/microphysics/unit/icon_aes_graupel_smooth_gaps.json`, job 11780976).
+   `tests/atmosphere/microphysics/unit/icon_aes_graupel_smooth_gaps.json`, job 11781917, after votes V17-V19).
    Gap = max over arrays of max |soft - hard| / max |hard| over the fixture.
    Real ICON input, all fields at default: T 1.1e-3 K, qv 2.9e-8, qc 1.7e-11, qi 2.0e-7
    (3 % of its max), qr 1.7e-6 (11 %), qg 1.5e-6 (3 %), surface rain 8e-12 kg/m2/s.
    The gap metric reaches 4.7e3 on surface graupel flux only because ICON's maximum there is
    4.4e-18 kg/m2/s (port 2e-14). Synthetic fixtures (cells placed on every threshold):
-   presence 0.64, temperature 0.60, others <= 2.4e-2. Hard limit recovered by
+   presence 0.64, temperature 0.60, limiter 5.0e-2 (dt180), positive part 1.3e-3,
+   comparison 2.1e-5. Hard limit recovered by
    `ICON_AES_GRAUPEL_HARD_LIMIT` (all five width fields 0).
 2. Sequence (`port/sequence_gap.py`, job 11780976): the scheme vs ICON's cloud_mig
    (ICON satad -> graupel -> satad), same inputs. Real ICON input: max |dT| 0.021 K per 30 s;
@@ -100,3 +101,4 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
 | V19 | no clip of updated q / tendency in the differentiable mode | a | a | a | no clip |
 | V20 | sedimentation run-blend energy: record as known difference, no fix | a | a | a | record |
 | V21 | per-column water closure test tolerance 1e-12, hard and default | a | a | a | 1e-12 |
+| V22 | temperature gradient test at cells on T thresholds (C1 band edge, FD error 10x/decade): accept first-order convergence, no check_grads there | a | b (shift T inside band) | a | a |
