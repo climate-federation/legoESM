@@ -57,7 +57,7 @@ __physics_contract__ = {
     },
     "sign_convention": "mass flux positive upward (updraught), negative (downdraught)",
     "conserves": ["none"],  # column water/enthalpy budget tests pending (RULE 5 stage)
-    "differentiable": True,
+    "differentiable": False,  # hard form; RULE 5 smoothing pending
     "reference": "ICON 2026.10 mo_cumaster.f90 (cumastrn)",
     "idealized_test": "tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py",
 }
@@ -85,7 +85,11 @@ ZMFU_EPS = 1.0e-15  # :1986,:1992,:2225
 CONV_GUST_MAX = 30.0  # :488
 
 
-def _check_defaults(sw):
+def _check_defaults(sw, p, x):
+    """Static switches, whether passed as keywords or carried in ``p``; SPP is on in the
+    Fortran whenever PERTB is present (mo_cumaster.f90:589)."""
+    if "pertb" in x:
+        raise ValueError("ICON cumastrn port: SPP (pertb) is not ported")
     ok = dict(
         icapdcycl=0,
         lmfit=False,
@@ -108,7 +112,12 @@ def _check_defaults(sw):
         llconscheck=False,
         l_lpi=False,
         l_lfd=False,
+        itype_parcel_ascent=1,
+        lstoch_expl=False,
+        lstoch_sde=False,
+        lstoch_deep=False,
     )
+    sw = {**{k: v for k, v in p.items() if k in ok}, **sw}
     bad = {k: v for k, v in sw.items() if k not in ok or ok[k] != v}
     if bad:
         raise ValueError(f"ICON cumastrn port: non-default static switches not ported: {bad}")
@@ -120,8 +129,10 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     eiscrit, entrdd, rmfdeps*, rmfcmin, rmfcmax, rmflic, rmflia, rmflmax, rmfdef,
     rcpecons, rtaumel, entshalp, ruvper, rdetrain, rentrain, capethresh, rcapqadv).
     ``x``: CUMASTRN arguments by name (ldland, ldlake, ldshcv, ldcum as bool).
-    Returns ``x`` updated with every INOUT/OUT the Fortran writes."""
-    _check_defaults(switches)
+    Returns ``x`` updated with every INOUT/OUT the Fortran writes.  INTENT(OUT) arrays the
+    Fortran leaves undefined at the default (MF_BULK, MF_PERTURB, MF_NUM; PDTKE_CON with
+    ``ltkecon`` False) come back as passed in: not compared, not a result."""
+    _check_defaults(switches, p, x)
     rg, rcpd, retv, rlvtt, rlstt = th.RG, th.RCPD, th.RETV, th.RLVTT, th.RLSTT
     f = x["pten"].dtype
     lev = jnp.arange(K + 1)

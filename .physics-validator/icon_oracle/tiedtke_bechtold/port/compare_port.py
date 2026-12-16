@@ -364,6 +364,8 @@ def cumastrn_cases(fix, tdir, sets):
 
 
 INV = []
+# INTENT(OUT) left undefined by the Fortran at the default (stochastic convection off)
+UNDEFINED = ("mf_bulk", "mf_perturb", "mf_num")
 
 
 def invariants(name, K, ktdia, p, x, o):
@@ -382,7 +384,7 @@ def invariants(name, K, ktdia, p, x, o):
         (f"{name} inv finite", all(bool(np.all(np.isfinite(v))) for v in o.values()
                                    if v.dtype.kind == "f")),
         (f"{name} inv k700/k950 in MSEE range",
-         bool(np.all(np.asarray(x["k700"]) >= k0) and np.all(np.asarray(x["k950"]) >= k0))),
+         all(bool(np.all((np.asarray(x[k]) >= k0) & (np.asarray(x[k]) <= K))) for k in ("k700", "k950"))),
     ]
 
 
@@ -395,6 +397,8 @@ def cumastrn_stage(fix, tdir, mutant, sets=SETS):
         o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x)))(x)
         INV.extend(invariants(name, K, ktdia, p, x, o))
         for k, ref in outs.items():
+            if k in UNDEFINED:
+                continue
             v = o[BOOLS.get(k, k)]
             v = np.asarray(v).astype(np.int32) if k in BOOLS else np.asarray(v)
             checks.append((f"{name} cumastrn {k}", same(v if v.ndim == 1 else v[:, 1:], ref)))

@@ -153,12 +153,13 @@ def _runf(fix, *extra):
 
 
 @pytest.mark.parametrize("fix,kind,n", [
-    (FIX, "", 444),            # the 12 banked fixture sets
-    (EXTRA, "_RND", 444),      # G3a: persistent-field arrays started from random values
-    (EXTRA, "_ALONE", 444),    # G3b: every column run alone (KLON = 1)
-    (EXTRA, "_FUZZ0", 444), (EXTRA, "_FUZZ1", 444), (EXTRA, "_FUZZ2", 444)])   # H2
+    (FIX, "", 408),            # the 12 banked fixture sets
+    (EXTRA, "_RND", 408),      # G3a: persistent-field arrays started from random values
+    (EXTRA, "_ALONE", 408),    # G3b: every column run alone (KLON = 1)
+    (EXTRA, "_FUZZ0", 408), (EXTRA, "_FUZZ1", 408), (EXTRA, "_FUZZ2", 408)])   # H2
 def test_cumastrn_bitwise_vs_icon_oracle(fix, kind, n):
-    """All CUMASTRN outputs bitwise, 4 arms x 3 sets, plus the H1 invariants."""
+    """Every CUMASTRN output the Fortran defines (34 per set; MF_BULK/MF_PERTURB/MF_NUM are
+    INTENT(OUT) left undefined at the default), 4 arms x 3 sets, plus the H1 invariants."""
     r = _runf(fix, "--libm-exp", "--sets", ",".join(s + kind for s in SETS3))
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert (f"RESULT cumastrn port-vs-oracle stage=cumastrn libm_exp=True mutant=None: "
@@ -174,30 +175,38 @@ def test_cumastrn_mutant_is_caught():
 
 def test_cumastrn_xla_transcendentals_known_difference():
     """KNOWN DIFFERENCE (H3): with XLA's own exp/pow (production; the glibc hooks are
-    test-only) 276/444 arrays are bitwise, max |port - oracle| / max |oracle| 1.001e-12
-    (measured, pin 3fcbf3f9eb)."""
+    test-only) 240/408 arrays are bitwise, max |port - oracle| / max |oracle| 1.001e-12
+    (measured on this machine and XLA build, pin 3fcbf3f9eb: a pinned measurement, so a
+    backend change shows up here); the invariants (finite outputs included) still hold."""
     r = _runf(FIX)
+    out = r.stdout[-3000:] + r.stderr[-3000:]
     assert ("RESULT cumastrn port-vs-oracle stage=cumastrn libm_exp=False mutant=None: "
-            "276/444 bitwise (max rel gap 1.001e-12)") in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+            "240/408 bitwise (max rel gap 1.001e-12)") in r.stdout, out
+    assert "RESULT invariants: 84/84 hold" in r.stdout, out
 
 
 def test_cumastrn_invariants_can_fail():
-    """Non-vacuity of the H1 invariants: a column violating each one is flagged."""
+    """Non-vacuity of the H1 invariants: each named invariant flags its own violation."""
     sys.path.insert(0, str(COMPARE.parent))
     import compare_port as cp
     K, kt = 10, 2
     good = dict(ldcum=np.array([True]), kctop=np.array([4]), kcbot=np.array([8]),
                 ktype=np.array([1]), pmfu=np.zeros((1, K + 1)), pmfd=np.zeros((1, K + 1)),
-                pmflxr=np.zeros((1, K + 2)), pmflxs=np.zeros((1, K + 2)), prain=np.zeros(1))
+                pmflxr=np.zeros((1, K + 2)), pmflxs=np.zeros((1, K + 2)), prain=np.zeros(1),
+                pcape=np.zeros(1))
     p, x = {"kcon2": 3}, {"k700": np.array([5]), "k950": np.array([7])}
-    assert all(ok for _, ok in cp.invariants("t", K, kt, p, x, good))
-    bad = [dict(kctop=np.array([2])), dict(kcbot=np.array([10])), dict(ktype=np.array([0])),
-           dict(pmfu=-np.ones((1, K + 1))), dict(pmfd=np.ones((1, K + 1))),
-           dict(prain=-np.ones(1)), dict(pmflxr=np.full((1, K + 2), np.nan))]
-    for b in bad:
-        assert not all(ok for _, ok in cp.invariants("t", K, kt, p, x, dict(good, **b))), b
-    assert not all(ok for _, ok in cp.invariants("t", K, kt, p, {"k700": np.array([2]),
-                                                                  "k950": np.array([7])}, good))
+
+    def failing(o, xx=x):
+        return {n.split(" inv ")[1] for n, ok in cp.invariants("t", K, kt, p, xx, o) if not ok}
+    assert failing(good) == set()
+    for b, name in ((dict(kctop=np.array([2])), "levels"), (dict(kcbot=np.array([10])), "levels"),
+                    (dict(ktype=np.array([0])), "ktype"), (dict(pmfu=-np.ones((1, K + 1))), "pmfu>=0"),
+                    (dict(pmfd=np.ones((1, K + 1))), "pmfd<=0"),
+                    (dict(prain=-np.ones(1)), "precip fluxes>=0"),
+                    (dict(pcape=np.full(1, np.nan)), "finite")):
+        assert failing(dict(good, **b)) == {name}, (b, name)
+    for k, v in (("k700", 2), ("k950", K + 1)):
+        assert failing(good, dict(x, **{k: np.array([v])})) == {"k700/k950 in MSEE range"}
 
 
 def test_icon_cumastrn_nondefault_switch_raises():
@@ -206,3 +215,8 @@ def test_icon_cumastrn_nondefault_switch_raises():
                dict(lmfscv=False), dict(lstoch=True), dict(unknown_switch=True)):
         with pytest.raises(ValueError):
             M.icon_cumastrn(None, 1, 1, 1.0, {}, {}, **kw)
+    for p in (dict(itype_parcel_ascent=2), dict(lstoch_expl=True), dict(lstoch_deep=True)):
+        with pytest.raises(ValueError):       # carried in the parameter dict
+            M.icon_cumastrn(None, 1, 1, 1.0, p, {})
+    with pytest.raises(ValueError):           # SPP is on whenever PERTB is present
+        M.icon_cumastrn(None, 1, 1, 1.0, {}, {"pertb": None})

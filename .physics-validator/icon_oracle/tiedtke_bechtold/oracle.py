@@ -142,9 +142,12 @@ class Oracle:
         buf = {}
         for name, kind, s, intent in CU_ARGS:
             dt = np.int32 if kind == "i" else np.float64
-            src = fx if intent != "out" else (init or {})
-            buf[name] = (np.array(src[name], dt, order="F", copy=True) if name in src
-                         else np.zeros(shp[s], dt, order="F"))
+            if intent != "out":
+                buf[name] = np.array(fx[name], dt, order="F", copy=True)
+            elif init and name in init:
+                buf[name] = np.array(init[name], dt, order="F", copy=True)
+            else:
+                buf[name] = np.zeros(shp[s], dt, order="F")
             assert buf[name].shape == shp[s], name
         before = {k: v.copy(order="F") for k, v in buf.items()}
         self.lib.oracle_cumastrn(klon, klev, fx["ktdia"], ptsphy, int(l_lpi), int(l_lfd), int(ltke),

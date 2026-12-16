@@ -60,7 +60,7 @@ G3 new fixtures: (a) nonzero random INOUT inputs; (b) LLO3 discriminator (cooled
 G4 end-to-end test: chained icon_cumastrn vs all CUMASTRN outputs bitwise; mutant downdraught limiter 0.98 -> 0.97 (lives in the glue, not a callee) — 1/1/1.
 H1 invariants on the port's CUMASTRN outputs (levels, KTYPE, mass-flux and precipitation signs, finiteness, K700/K950 inside MSEE's range) — 1/1/1.
 H2 fuzz fixtures: 3 fixed-seed draws per arm/set, T + N(0,1 K), q*exp(N(0,0.1)), u,v + N(0,2 m/s), bitwise — 1/1/1.
-H3 XLA exp/pow gap recorded as KNOWN DIFFERENCE, glibc hooks test-only — 1/1/1 (GLM flag: a non-hooked lane pinned to the measured result: done).
+H3 XLA exp/pow gap recorded as KNOWN DIFFERENCE, glibc hooks test-only — 1/1/1 (GLM flag: a non-hooked lane pinned to the measured result and the invariants: done).
 H4 RULE 5 scope = the IFS "partial" precedent (user decision 2026-11-12 for the sibling port) — 1/1/1.
 H5 reuse BechtoldConfig.ifs_hard_switches — 1/1/1.
 H6 smoothing order: glue, then CUASCN/CUBASEN, then CUDESCN/CUFLXN, each with its tests and gap table — 1/1/1.
@@ -77,21 +77,26 @@ H7 budget tolerance = measured hard residual x 10 rounded up to a power of ten �
   mutants cuascn_detr 163/288, cuddrafn_entr 80/228, cuflxn_wetb 40/240, cutend_rmfsol (RMFSOL 1 -> 0.999) CAUGHT,
   cubasen_zmix 78/300 CAUGHT. Without glibc exp: cudescn 187/228 (max rel 6.2e-15), cuflxn 240/240.
 
-- CUMASTRN end to end (pin 3fcbf3f9eb / efb338adbf, oracle lib 9308a515da699052): 444/444 bitwise
-  (glibc exp/pow) on the 12 sets; random-start sets (G3a, banked/extra *_RND) 444/444, so every
-  array the Fortran leaves untouched passes through; mutant cumastrn_ddlim 32/444 CAUGHT; XLA
-  exp/pow 276/444 bitwise, max rel gap 1.001e-12 (KNOWN DIFFERENCE, H3).
-- LLO3 (G3b): every column of every set run alone (KLON = 1, banked/extra *_ALONE): CUMASTRN
-  outputs equal the in-block ones in 192/192 columns, and the port matches them 444/444; the
-  cooled-departure search (lowest 3 levels -2..-10 K next to a deep column, every non-deep
-  column) found no column whose outputs differ alone vs in block; the instrumented trace-alone
-  run (lib 909a3526d324448a) found 0/192 columns where CUASCN's PTU/PQU/PLU differ alone vs in
-  block.  From the source: CUBASEN writes KLAB = 1 and the reset values (PTENH, PQENH, 0)
-  below the departure level of every deep column it resets (mo_cuinit.f90 :1153-1166), shallow
-  columns depart from the surface test (JKK = KLEV, :1088-1091), and non-convective columns get
-  KDPL = KLEV-1 (:1097), so the reset at JK > KDPL either meets KLAB(JK+1) > 0 or rewrites the
-  values already there: the always-entered block is output-equivalent at the default
-  (PLAUSIBLE as a proof, CONFIRMED on the fixtures).
+- CUMASTRN end to end (pin 3fcbf3f9eb / efb338adbf / dc785aad51, oracle lib 9308a515da699052):
+  every output the Fortran defines (34 per set; MF_BULK/MF_PERTURB/MF_NUM are INTENT(OUT) left
+  undefined with stochastic convection off and are not compared) bitwise with glibc exp/pow:
+  408/408 on the 12 sets, on the random-start sets (G3a, banked/extra *_RND: every INOUT array the
+  Fortran leaves untouched passes through), on the column-alone sets and on 3 x 12 fuzz sets (H2);
+  mutant cumastrn_ddlim CAUGHT; XLA exp/pow 240/408 bitwise, max rel gap 1.001e-12 (KNOWN
+  DIFFERENCE, H3; pinned measurement for this machine and XLA build).
+- LLO3 (G3b): CUMASTRN outputs of every column run alone (KLON = 1) equal the in-block ones in
+  192/192 columns; the cooled-departure search (lowest 3 levels -2..-10 K beside a deep column,
+  every non-deep column) found no column whose outputs differ; the instrumented trace-alone run
+  (lib 909a3526d324448a) found CUASCN's post-call PTU/PQU/PLU equal alone vs in block in 192/192
+  columns (output equality of the call; the per-level gate itself is not instrumented).  Source
+  argument (PLAUSIBLE as a proof): the reset is at JK > KDPL inside CUASCN's ascent loop, which
+  starts at JK = KLEV-1, so columns with KDPL >= KLEV-1 (non-convective, :1097; surface-test
+  shallow, :1088-1091) never take it; below an elevated departure of a deep column CUBASEN has
+  already written KLAB = 1 and exactly the reset values (mo_cuinit.f90 :1153-1166), so LLO3 is
+  already open there; before LLO3 first opens LLFLAG is false across the block, so no other
+  guarded work is skipped.  Always-entered is output-equivalent at the default.
+- PDTKE_CON with ltkecon = .FALSE. is INTENT(OUT) left undefined; the port returns its input
+  there; no oracle run covers ltkecon = .FALSE.
 
 ## Not covered (UNCOVERED, not "passing")
 
