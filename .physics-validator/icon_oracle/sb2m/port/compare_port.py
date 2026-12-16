@@ -1,0 +1,150 @@
+"""Compare the JAX ICON 2-moment warm-chain port with the banked compiled-oracle fixtures.
+
+    python compare_port.py FIXTURE_DIR [--libm] [--json OUT]
+
+--libm  swap the port's ``_exp`` / ``_log`` / ``_pow`` / ``_tanh`` hooks for glibc's (host
+        callbacks); run with XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'
+        and JAX_ENABLE_X64=1 for the bitwise verdict.
+
+Checks: run-time coefficients and the Segal-Khain table (host side), each banked process
+routine (first-divergence localisation), and the whole two_moment_mcrph call at dt 30 s
+and 60 s.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
+"""
+import argparse
+import ctypes
+import ctypes.util
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+
+from legoesm.atmosphere.physics.microphysics import _icon_2mom as m  # noqa: E402
+
+MISMATCH_EXIT = 4
+OUT_MCRPH = ["tk", "qv", "qc", "qnc", "qr", "qnr", "ninact", "prec_r"]
+
+
+def glibc_hook(name, nargs):
+    libm = ctypes.CDLL(ctypes.util.find_library("m"))
+    fn = getattr(libm, name)
+    fn.restype, fn.argtypes = ctypes.c_double, [ctypes.c_double] * nargs
+    vf = np.frompyfunc(fn, nargs, 1)
+
+    def host(*a):
+        a = np.broadcast_arrays(*[np.asarray(x, dtype=np.float64) for x in a])
+        return np.asarray(vf(*a), dtype=np.float64).reshape(a[0].shape)
+
+    def hook(*x):
+        x = jnp.broadcast_arrays(*[jnp.asarray(v, jnp.float64) for v in x])
+        return jax.pure_callback(host, jax.ShapeDtypeStruct(x[0].shape, x[0].dtype), *x,
+                                 vmap_method="expand_dims")
+    return hook
+
+
+def stats(a, b):
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    if a.shape != b.shape:
+        return dict(n=-1, n_not_bitwise=-1, max_abs=float("inf"), max_rel=float("inf"))
+    ne = a.view(np.int64) != b.view(np.int64)
+    d = np.abs(a - b)
+    rel = d / np.maximum(np.abs(b), 1e-300)
+    return dict(n=int(a.size), n_not_bitwise=int(ne.sum()), max_abs=float(d.max() if d.size else 0),
+                max_rel=float(np.nanmax(rel) if rel.size else 0),
+                first=(np.argwhere(ne)[0].tolist() if ne.any() else None))
+
+
+def proc_lev(c, z):
+    """Per-level activation inputs for the process fixture (all levels, as oracle_proc)."""
+    rho, hhl, w = z["in_rho"], z["in_hhl"], z["in_w"]
+    nlev = rho.shape[1]
+    kp1 = np.minimum(np.arange(nlev) + 1, nlev - 1)
+    return dict(rho=rho, rho_kp1=rho[:, kp1], qc_kp1=z["in_qc"][:, kp1], w_lo=w[:, 1:],
+                zh_hi=hhl[:, :-1], zh_lo=hhl[:, 1:],
+                is_bottom=np.broadcast_to(np.arange(nlev) == nlev - 1, rho.shape))
+
+
+def run_proc(pid, z, c):
+    """One process routine of the port on the 2-D density fixture; returns OUT arrays."""
+    g = {k[3:]: jnp.asarray(z[k]) for k in z.files if k.startswith("in_")}
+    dt = float(z["dt"])
+    o = {k: g[k] for k in ("qv", "qc", "qnc", "qr", "qnr", "vn", "vq")}
+    if pid == 1:
+        o["qc"], o["qnc"], o["qr"], o["qnr"] = m._autoconversion_sb(c, dt, g["rhocld"], g["qc"], g["qnc"], g["qr"], g["qnr"])
+    elif pid == 2:
+        o["qc"], o["qnc"], o["qr"] = m._accretion_sb(c, dt, g["qc"], g["qnc"], g["qr"])
+    elif pid == 3:
+        o["qnr"] = m._rain_selfcollection_sb(c, dt, g["rhocorr"], g["qr"], g["qnr"])
+    elif pid == 4:
+        o["qv"], o["qr"], o["qnr"] = m._rain_evaporation(c, dt, g["rhocorr"], g["tk"], g["pres"],
+                                                         g["qv"], g["qc"], g["qr"], g["qnr"])
+    elif pid == 5:
+        lev = {k: jnp.asarray(v) for k, v in proc_lev(c, z).items()}
+        # activation is per column vector; vmap over levels (axis 1)
+        f = jax.vmap(lambda lv, qv, qc, nc: m._ccn_activation(c, lv, qv, qc, nc), in_axes=(1, 1, 1, 1), out_axes=1)
+        o["qv"], o["qc"], o["qnc"] = f(lev, g["qv"], g["qc"], g["qnc"])
+    elif pid == 6:
+        o["qnc"], o["qnr"] = m._set_default_n(c, g["qc"], g["qnc"], g["qr"], g["qnr"])
+    elif pid == 7:
+        o["vn"], o["vq"] = m._sedi_vel_rain(c, g["qr"], g["qnr"], g["rhocorr"])
+    return {k: np.asarray(v) for k, v in o.items()}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("fixdir")
+    ap.add_argument("--libm", action="store_true")
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    if a.libm:
+        m._exp, m._log, m._pow, m._tanh = (glibc_hook("exp", 1), glibc_hook("log", 1),
+                                           glibc_hook("pow", 2), glibc_hook("tanh", 1))
+    fix = Path(a.fixdir)
+    report, bad = {}, 0
+    # host-side coefficients and table
+    oc = np.load(fix / "coefficients.npz")
+    pc = m.icon_2mom_coefficients()
+    nb = [k for k in pc if np.float64(pc[k]).view(np.int64) != np.float64(oc[k]).view(np.int64)]
+    print(f"RESULT coefficients: {len(pc) - len(nb)}/{len(pc)} bitwise" + (f" differ {nb}" if nb else ""))
+    bad += len(nb)
+    ot = np.load(fix / "sk_table.npz")
+    lt, grids, odx = m._SK_TABLE
+    tb = [stats(lt, ot["ltable"])] + [stats(g, ot[f"x{i + 1}"]) for i, g in enumerate(grids)] + [stats(np.array(odx), ot["odx"])]
+    nt = sum(s["n_not_bitwise"] != 0 for s in tb)
+    print(f"RESULT segal-khain table: {len(tb) - nt}/{len(tb)} arrays bitwise")
+    bad += nt
+    c = {k: jnp.asarray(v) for k, v in m.icon_2mom_constants().items()}
+    for f in sorted(fix.glob("proc_*.npz")):
+        z = np.load(f)
+        pid = int(f.name.split("_")[1])
+        res = run_proc(pid, z, c)
+        st = {k: stats(res[k], z[f"out_{k}"]) for k in res}
+        n = sum(s["n_not_bitwise"] for s in st.values())
+        report[f.name] = st
+        print(f"RESULT proc {f.stem}: {'BITWISE' if n == 0 else f'{n} cells differ'}"
+              + ("" if n == 0 else " " + str({k: (s['n_not_bitwise'], s['max_rel'], s['first']) for k, s in st.items() if s['n_not_bitwise']})))
+        bad += n > 0
+    fn = jax.jit(m.icon_2mom_warm)
+    for f in sorted(fix.glob("mcrph_dt*.npz")):
+        z = np.load(f)
+        st_in = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
+        res = fn(st_in, c, float(z["dt"]))
+        st = {k: stats(np.asarray(res[k]), z[f"out_{k}"]) for k in OUT_MCRPH}
+        n = sum(s["n_not_bitwise"] for s in st.values())
+        report[f.name] = st
+        print(f"RESULT whole call {f.stem}: {'BITWISE' if n == 0 else f'{n} cells differ'}"
+              + ("" if n == 0 else " " + str({k: (s['n_not_bitwise'], s['max_rel'], s['first']) for k, s in st.items() if s['n_not_bitwise']})))
+        bad += n > 0
+    if a.json:
+        Path(a.json).write_text(json.dumps(report, indent=1))
+    print(f"RESULT port-vs-oracle (libm={a.libm}): {'ALL BITWISE' if bad == 0 else f'{bad} checks not bitwise'}")
+    return 0 if bad == 0 else MISMATCH_EXIT
+
+
+if __name__ == "__main__":
+    sys.exit(main())
