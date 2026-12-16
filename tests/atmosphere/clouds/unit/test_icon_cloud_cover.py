@@ -58,6 +58,13 @@ def test_fixtures_cover_every_routine_and_switch():
             assert v != getattr(default, k), (name, k)
     taus = META["koe_tau"]["config"]
     assert len({taus["tune_tau_shallow"], taus["tune_tau_mid"], taus["tune_tau_deep"]}) == 3
+    # each convection type (ktype 1, 2, 3) has detraining cells whose oracle cover changes
+    zt, zb = np.load(FIX / "koe_tau.npz"), np.load(FIX / "koe_base.npz")
+    for kt in (1, 2, 3):
+        cols = zt["in_ktype"] == kt
+        active = cols[:, None] & (zt["in_pmfude_rate"] > 0.0)
+        assert active.any(), kt
+        assert np.any(zt["out_cc_tot"][active] != zb["out_cc_tot"][active]), kt
 
 
 def test_constants_are_icons():

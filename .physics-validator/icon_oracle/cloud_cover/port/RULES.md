@@ -124,3 +124,8 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
   Switches path with fmax / fmin; the extra min only exists when a width is > 0); codex writes
   to the wrapper's converted integer / logical copies (they are passed to INTENT(IN) dummies,
   which gfortran refuses to assign at compile time).
+- Round 3 (head 7c348c59aa): GLM SHIP. codex FIX (3): the cc_tot interval test checked the
+  caller's sentinel outside the computed range (pytest on deb956da89: 1 failed, 415 passed;
+  now checks the range and that the sentinel is kept); decay-time variant now asserts each
+  convection type detrains and changes the oracle cover; smooth-mode compare keeps the
+  boolean-vs-numeric check for every field but `lstratocumulus`. All fixed.

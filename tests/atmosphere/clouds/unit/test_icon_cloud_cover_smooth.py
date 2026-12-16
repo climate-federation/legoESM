@@ -178,11 +178,16 @@ def test_omitted_widths_are_the_config_defaults(name):
 
 
 def test_cc_tot_stays_in_unit_interval_at_the_default():
-    """Every KOE fixture at the default widths: 0 <= cc_tot <= 1 (vote Y1)."""
+    """Every KOE fixture at the default widths: 0 <= cc_tot <= 1 in the computed range
+    (vote Y1); outside it the caller's value is kept."""
     for name, (z, m) in CASES.items():
         if m["kind"] == "koe":
+            o = m["opts"]
             cc = sg.run(z, m, DEFAULTS)["cc_tot"]
-            assert np.all((cc >= 0.0) & (cc <= 1.0)), (name, float(cc.min()), float(cc.max()))
+            sel = np.zeros(cc.shape, bool)
+            sel[o["kidia"] - 1:o["kfdia"], o["kstart"] - 1:] = True
+            assert np.all((cc[sel] >= 0.0) & (cc[sel] <= 1.0)), (name, float(cc[sel].min()), float(cc[sel].max()))
+            np.testing.assert_array_equal(cc[~sel], z["in_cc_tot"][~sel])
 
 
 @pytest.mark.parametrize("ab", [(0.0, 0.0), (1.0, 1.0), (0.5, 0.5), (1.0, 0.999), (0.0, 1e-300)])
