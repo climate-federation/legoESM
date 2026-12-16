@@ -36,9 +36,15 @@ CONST = {"rg": "RG", "rd": "RD", "rv": "RV", "rcpd": "RCPD", "retv": "RETV", "rl
          "rtwat_rtice_r": "RTWAT_RTICE_R", "rtwat_rticecu_r": "RTWAT_RTICECU_R"}
 
 
+GAP = [0.0]   # largest max|port - oracle| / max|oracle| over the non-bitwise arrays
+
+
 def same(a, b):
     a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
-    return a.shape == b.shape and a.tobytes() == b.tobytes()
+    ok = a.shape == b.shape and a.tobytes() == b.tobytes()
+    if not ok and a.shape == b.shape:
+        GAP[0] = max(GAP[0], float(np.max(np.abs(a - b)) / max(np.max(np.abs(b)), 1e-300)))
+    return ok
 
 
 def thermo_stage(fix, mutant):
@@ -90,7 +96,7 @@ def main():
         print(f"RESULT mutant {tag}: {len(bad)}/{len(checks)} arrays differ ({'CAUGHT' if bad else 'NOT CAUGHT'})")
         sys.exit(0 if bad else 1)
     print(f"RESULT thermo port-vs-oracle {tag}: {len(checks) - len(bad)}/{len(checks)} bitwise"
-          + (" ALL BITWISE" if not bad else ""))
+          + (" ALL BITWISE" if not bad else f" (max rel gap {GAP[0]:.3e})"))
     sys.exit(0 if not bad else 1)
 
 

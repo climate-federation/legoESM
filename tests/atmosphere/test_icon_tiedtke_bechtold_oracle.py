@@ -1,0 +1,80 @@
+"""ICON Tiedtke-Bechtold port vs the compiled ICON 2026.10 oracle (CLAUDE.md RULE 6).
+
+Fixtures: ``.physics-validator/icon_oracle/tiedtke_bechtold/banked/fixtures``
+(job 11790659; oracle, no-flag and --coverage builds bitwise equal, 1868/1868
+arrays).  Stage "thermo": ICON's convection constants (sucst/su_yoethf, arm N; the
+legoESM overwrite, arm L), the mo_cufunctions statement functions, SATUR (KFLAG 1)
+and CUADJTQ KCALL 1/2/3 -- the last two reuse the repo's
+:mod:`legoesm.atmosphere.physics._ifs_thermo` unchanged.  Bitwise needs glibc exp
+and no FMA / quotient reassociation, so it runs in a subprocess with
+``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` (vote D7).
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm.atmosphere.physics import _ifs_thermo as T
+
+ROOT = Path(__file__).resolve().parents[2]
+PV = ROOT / ".physics-validator" / "icon_oracle" / "tiedtke_bechtold"
+FIX = PV / "banked" / "fixtures"
+COMPARE = PV / "port" / "compare_port.py"
+ENV = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp",
+           JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
+
+
+def _run(*extra):
+    return subprocess.run([sys.executable, str(COMPARE), str(FIX), *extra], capture_output=True,
+                          text=True, env=ENV, timeout=1800)
+
+
+def test_thermo_bitwise_vs_icon_oracle():
+    r = _run("--libm-exp")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert "RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE" in r.stdout
+
+
+def test_thermo_mutant_is_caught():
+    """Non-vacuity: SATUR with OpenIFS's virtual correction (ZQS instead of Q) must fail."""
+    r = _run("--libm-exp", "--mutant", "satur_openifs")
+    assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+@pytest.mark.parametrize("arm,bundle", [("N13", T.icon_thermo), ("L13", T.lego_thermo)])
+def test_constants_bitwise_vs_icon_oracle(arm, bundle):
+    """In-process (no exp involved): the oracle's mo_cuparameters constants after
+    sucst/su_yoethf (N) or the legoESM overwrite (L) equal the bundle bit for bit."""
+    st = json.loads(str(np.load(FIX / f"{arm}_L32.npz")["state"]))
+    th = bundle()
+    for k in ("rg", "rd", "rv", "rcpd", "retv", "rlvtt", "rlstt", "rlmlt", "rtt", "r2es", "r3les",
+              "r3ies", "r4les", "r4ies", "r5les", "r5ies", "r5alvcp", "r5alscp", "ralvdcp",
+              "ralsdcp", "ralfdcp", "rtice", "rticecu", "rtwat_rtice_r", "rtwat_rticecu_r"):
+        assert np.float64(st[k]).tobytes() == np.float64(getattr(th, k.upper())).tobytes(), k
+
+
+def test_icon_satur_uses_specific_humidity():
+    """ICON SATUR: qsat = min(0.5, e/p) / (1 - RETV*q), not OpenIFS's / (1 - RETV*qsat)."""
+    jax.config.update("jax_enable_x64", True)
+    th = T.icon_thermo()
+    t, p = jnp.float64(300.0), jnp.float64(9.0e4)
+    zqs = T.foeewmcu(th, t) / p
+    for q in (0.0, 0.01, 0.02):
+        np.testing.assert_allclose(T.icon_satur_qsat(th, t, p, q), zqs / (1.0 - th.RETV * q), rtol=1e-15)
+    assert float(T.icon_satur_qsat(th, t, p, 0.0)) != float(T.satur_qsat(th, t, p, kflag=1))
+    # the hard 0.5 cap (vote D8) binds where e/p > 0.5
+    assert float(T.icon_satur_qsat(th, t, jnp.float64(100.0), 0.0)) == 0.5
+
+
+def test_icon_satur_gradient():
+    jax.config.update("jax_enable_x64", True)
+    th = T.icon_thermo()
+    from jax.test_util import check_grads
+    check_grads(lambda t, q: T.icon_satur_qsat(th, t, 8.0e4, q), (jnp.float64(285.0), jnp.float64(0.008)),
+                order=1, modes=("rev",))
