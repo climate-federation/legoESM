@@ -45,7 +45,11 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
    default arms (1200 / 3600 s, 2.5e-3 Pa): all widths 6.1e-2 (L137), 4.4e-2 (L32),
    1.0e-2 (STRESS), from the critical-speed and saturation widths; N^2 floor 8.6e-10,
    deposition 0 (limiter not binding), cap 0 (not reached).  Synthetic STRESS arm
-   (86400 s, 4 Pa): all 0.61 (speed width), deposition 1.4e-2, cap 2.8e-3.
+   (86400 s, 4 Pa): all 0.61 (speed width), deposition 1.4e-2, cap 0: UNCOVERED (vote G11).
+   The C1 cap (G14) is exact outside |x -+ 0.05| < 2.5e-4 m/s2 and no fixture tendency lands in
+   that band (the 69 capped STRESS cells lie beyond it; job 11794935); the smooth_clamp it
+   replaced measured 2.8e-3 there. Its hard limit is oracle-tested (cap mutant 70/72); its
+   gap test stores the zeros, its gradient test is skipped as vacuous.
    Hard limit (every width 0) = ICON bitwise.
 
 ## Votes (author / GLM / codex -> majority)

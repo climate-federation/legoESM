@@ -40,7 +40,8 @@ KNOWN DIFFERENCES: (1) the cap is the C1 band clamp (``smooth_min_c1`` /
 0.01; 0 = ICON's clip; vote G14), and the four widths
 above apply as for IFS: per-column relative gap at ICON's default arms up to
 6.1e-2 (critical-speed and saturation widths), 0.61 on a synthetic 4 Pa,
-86400 s stress arm, cap alone 2.8e-3 there; (2) frictional heating: ICON
+86400 s stress arm; the cap's band holds no fixture tendency (gap 0,
+UNCOVERED); (2) frictional heating: ICON
 NWP applies none, the lane kernel keeps the energy-exact heating below
 (vote G6); (3) launch level from the lane's standard pressures, not ICON's
 height-based reference pressure (index may differ by one, vote G8); (4) the
