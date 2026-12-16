@@ -7,7 +7,7 @@ namelist default). Compiled gfortran 8.5.0 `-O0 -ffp-contract=off` WITHOUT
 `-fdefault-real-8` (ICON's own build configs never set it, vote V1), glibc 2.28, Xeon Gold
 6226R. Harness: `../oracle_wrapper.f90` (BIND(C)), `../stubs.f90`, `../run_oracle.py`;
 build+fixtures job `scripts/cluster/icon_physics/build_run_sb2m_oracle.sbatch`, banked by job
-11790696 (`../banked/MANIFEST.txt`). Port:
+11793068 (`../banked/MANIFEST.txt`). Port:
 `packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py` (stage 1: warm chain).
 Bitwise configuration: x64, glibc `exp`/`log`/`pow`/`tanh` via hooks (host callbacks),
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
@@ -30,18 +30,18 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S8 | `MIN(FLOOR((x - x(1))*odx) + 1, n-1)` 1-based table index | x clamped into table | `min(floor((x - x[0])*odx), n-2)` 0-based |
 | S9 | c1es..c4les in `mo_granules_phys` | non-Cray build: run-time variables set by `init_satpres_coeffs` | harness calls `init_satpres_coeffs(1)`; port uses the DWD values |
 
-## Evidence (job 11790710, `compare_sb2m_port.sbatch`)
+## Evidence (job 11793396, `compare_sb2m_port.sbatch`, 12 fixture columns)
 
 - B (glibc hooks, SSE4_2, algsimp off): coefficients 18/18, SK table 6/6, processes 7/7,
   whole call dt 30 s and 60 s — `RESULT port-vs-oracle (libm=True): ALL BITWISE`.
 - C (algsimp ON): also ALL BITWISE (no reassociation site in this chain).
-- D mutant (`au_k1 * (1 + 2^-50)`): autoconversion 73 cells and whole call 28 cells not bitwise
-  (rc 4) — the compare can fail.
+- D mutant (`au_k1 * (1 + 2^-50)`): autoconversion and whole call (28 cells) not bitwise
+  (rc 4) — the compare can fail; the job gates on B rc 0, D rc 4 and `test_icon_2mom` (10 passed).
 - A default path (XLA exp/log/pow/tanh, default ISA): max relative difference 9.1e-15
   (evaporation), whole call 8.5e-15 — recorded, not a defect.
-- Oracle controls (job 11790696): `iicephase 1 vs 0: 123/123 arrays bitwise` (the ice block
+- Oracle controls (job 11793068): `iicephase 1 vs 0: 270/270 arrays bitwise` (inputs and outputs) (the ice block
   is a no-op on warm ice-free columns, so stage 1 is the default configuration's full path
-  there); `-fdefault-real-8` control differs in 25/123 arrays (98/123 bitwise) (S1 is load-bearing).
+  there); `-fdefault-real-8` control differs in 25/270 arrays (245/270 bitwise) (S1 is load-bearing).
 - Counterexamples that revised the harness: (1) the first oracle never evaporated
   (`e_sw = 0`, S9); (2) SK literal construction (S7).
 
@@ -61,6 +61,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V10 | closure tolerance | a/a/a | per column abs residual <= 1e-12 x column water (x64) |
 | V11 | stage boundary | a/a/a | draft PR with stage 1 hard form; RULE-5 smoothing = stage 2 |
 | V12 | ratchet for SB2001 1/20 | a/a/a | `# coeff-ok:` on the line |
+| V13 | review fixes: fixture columns 10/11, NaN + unported-field guards, partial tracker flags | author + reviewer (GLM r2 / codex r1) | adopted |
 
 ## KNOWN DIFFERENCES / notes
 
@@ -81,9 +82,10 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   `luse_mu_Dm_rain`, `lturb_enhc`, prognostic CCN (`n_cn`), `rain_gfak <= 0`,
   `reduce_evaporation`, TKE present, `l_cv = .FALSE.`, `ithermo_water /= 0`,
   `itype_satpres_coeffs = 2`, other `ccn_type`/`auto_typ`.
-- Branch coverage is not gcov-instrumented. Measured from the banked process fixtures (oracle
-  cells changed): autoconversion 309 values, accretion 212, self-collection 112, evaporation 192,
-  activation 102, set_default_n 47, sedi_vel 216 (`compare_port.py` fails on a dead process);
-  breakup D>0.3 mm 101 / no breakup 30; evaporation mue6 D<=1.1 mm 37 / D>1.1 mm 27;
-  activation zf>z0 6 / zf<=z0 28. UNCOVERED: autoconversion tau cap (tau>0.9, 0 cells), breakup
-  factor cap 1.05, every other sub-branch not listed here.
+- Branch coverage is not gcov-instrumented. Measured on the banked fixtures (job 11793068, 12
+  columns; oracle values changed): autoconversion 481, accretion 257, self-collection 127,
+  evaporation 192, activation 186, set_default_n 47, sedi_vel 246 (`compare_port.py` fails on a
+  dead process). Sub-branches (cells): autoconversion tau cap 15; breakup on 116 / off 30 /
+  factor cap 1.05 46; evaporation mue6 D<=1.1 mm 37 / >1.1 mm 27; activation sub-floor updraft 7,
+  updraft above table 8, vapour-limited 7, bottom-level exemption 1, zf>z0 6, N_c clamp in an
+  inactive cell 15; ninact relaxation 30. Every sub-branch not listed here is UNCOVERED.
