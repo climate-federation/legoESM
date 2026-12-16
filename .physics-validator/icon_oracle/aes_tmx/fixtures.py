@@ -1,0 +1,89 @@
+"""Seeded synthetic column fixtures for the ICON AES TMX oracle (vote V5).
+
+ICON has no standalone TMX driver or reference data, so the inputs are synthetic but
+physical: [ncol, nlev] arrays (level 0 = model top, ICON's jk = 1), half levels
+[ncol, nlev+1].  Each fixture is a dict of float64 arrays and scalars; the same dict
+feeds the compiled oracle (run_oracle.py) and the JAX port (compare_port.py).
+"""
+import numpy as np
+
+G_ICON, RD_ICON = 9.80665, 287.04  # mo_granules_phys grav, rd (only to build plausible inputs)
+
+
+def column_grid(rng, ncol, nlev, ztop=30000.0):
+    zs = rng.uniform(0.0, 3000.0, ncol)
+    eta = np.linspace(1.0, 0.0, nlev + 1) ** 1.6                    # stretched, finest at the ground
+    zh = zs[:, None] + (ztop - zs[:, None]) * eta[None, :]          # interfaces, top first
+    zf = 0.5 * (zh[:, :-1] + zh[:, 1:])
+    dz = zh[:, :-1] - zh[:, 1:]
+    dz_ic = np.empty((ncol, nlev + 1))
+    dz_ic[:, 1:-1] = zf[:, :-1] - zf[:, 1:]
+    dz_ic[:, 0] = 2.0 * (zh[:, 0] - zf[:, 0])
+    dz_ic[:, -1] = 2.0 * (zf[:, -1] - zh[:, -1])
+    wgtfac = np.full((ncol, nlev + 1), 0.5)
+    wgtfac[:, 1:-1] = (zh[:, 1:-1] - zf[:, :-2]) / (zf[:, 1:] - zf[:, :-2])
+
+    def lagrange(x0, xs):
+        w = []
+        for i in range(3):
+            o = [j for j in range(3) if j != i]
+            w.append((x0 - xs[o[0]]) * (x0 - xs[o[1]]) / ((xs[i] - xs[o[0]]) * (xs[i] - xs[o[1]])))
+        return np.stack(w, axis=-1)
+    wq = lagrange(zh[:, -1], [zf[:, -1], zf[:, -2], zf[:, -3]])     # bottom: levels nlev, nlev-1, nlev-2
+    wq1 = lagrange(zh[:, 0], [zf[:, 0], zf[:, 1], zf[:, 2]])        # top: levels 1, 2, 3
+    return dict(zh=zh, zf=zf, dz=dz, dz_ic=dz_ic, inv_dz_ic=1.0 / dz_ic, wgtfac_c=wgtfac,
+                wgtfacq_c=wq, wgtfacq1_c=wq1, geopot_agl_ic=G_ICON * (zh - zh[:, -1:]))
+
+
+def make(seed=0, ncol=24, nlev=40, dtime=600.0):
+    rng = np.random.default_rng(seed)
+    f = column_grid(rng, ncol, nlev)
+    z = f["zf"] - f["zh"][:, -1:]
+    t = np.where(z < 11000.0, 288.0 - 6.5e-3 * z, 216.5) + rng.normal(0.0, 1.5, (ncol, nlev))
+    t[: ncol // 3, -4:] += np.linspace(0.0, 4.0, 4)                 # superadiabatic surface layers
+    qv = 0.015 * np.exp(-z / 2500.0) * rng.uniform(0.5, 1.2, (ncol, nlev))
+
+    def cond(scale):
+        q = scale * rng.uniform(0.0, 1.0, (ncol, nlev)) ** 3
+        q[rng.uniform(size=(ncol, nlev)) < 0.4] = 0.0
+        return q
+    qc, qi, qr, qs, qg = (cond(s) for s in (5e-4, 2e-4, 3e-4, 2e-4, 1e-4))
+    pres = 1.0e5 * np.exp(-f["zf"] / 8000.0)
+    tv = t * (1.0 + 0.61 * qv - qc - qi)
+    rho = pres / (RD_ICON * tv)
+    mp = 10.0 ** rng.uniform(-8.0, -3.0, (ncol, nlev + 1))
+    mp[0] = 0.0                                                     # zero shear column (eps_louis floor)
+    mp[1, ::3] = 0.0
+    n2 = rng.uniform(-1.0e-3, 1.0e-3, (ncol, nlev + 1))
+    n2[2] = 0.0
+    # columns 3..5: Ri = 2 N2/mp straddling the classic cut 1 - Ri rPr = 0 (Ri = 1/3) and the
+    # Louis crossover 1 - Ri rPr = (1 + b s |Ri|)^-4
+    n2[3] = mp[3] * rng.uniform(0.1, 0.25, nlev + 1)
+    n2[4] = mp[4] * rng.uniform(-0.2, 0.2, nlev + 1)
+    n2[5] = mp[5] * rng.uniform(0.0, 3.0, nlev + 1)
+    area = 10.0 ** rng.uniform(6.5, 10.5, ncol)                     # ~R2B10 .. R2B4 cell areas
+    return dict(
+        f, ncol=ncol, nlev=nlev, dtime=dtime, temp=t, qv=qv, qc=qc, qi=qi, qr=qr, qs=qs, qg=qg,
+        pres=pres, rho=rho, temp_virt=tv, mair=rho * f["dz"], mech_prod=mp, bruvais_in=n2, area=area,
+        fract_land=rng.uniform(0.0, 1.0, ncol), fract_ice=np.clip(rng.uniform(0.3, 0.7, ncol), 0.0, 1.0),
+        shfl=rng.uniform(-150.0, 250.0, ncol), ufts=rng.uniform(-150.0, 250.0, ncol),
+        ufvs=rng.uniform(-300.0, 600.0, ncol), evapotrans=rng.uniform(-2.0e-5, 1.0e-4, ncol),
+        qv_new=qv * (1.0 + rng.normal(0.0, 1e-3, (ncol, nlev))), qc_new=qc, qi_new=qi,
+    )
+
+
+# (name, make() kwargs, scheme settings).  Defaults = ICON's TMX namelist defaults
+# (mo_turb_vdiff_config.f90:143-168): solver_type 2, energy_type 2, Louis on every surface.
+DEFAULT = dict(solver_type=2, energy_type=2, use_louis=1, use_louis_land=1, use_louis_ice=1,
+               louis_constant_b=4.2, smag_constant=0.23, max_turb_scale=300.0,
+               turb_prandtl=0.33333333333, km_min=0.001, use_km_const=0, km_const=1.0,
+               use_scale_turb_energy_flux=0, scale_turb_energy_flux=1.0)
+CASES = [
+    ("default", dict(seed=0), {}),
+    ("dt30", dict(seed=1, dtime=30.0), {}),
+    ("explicit_static", dict(seed=2, dtime=30.0), dict(solver_type=1, energy_type=1)),
+    ("classic", dict(seed=3), dict(use_louis=0)),
+    ("louis_land_ice_off", dict(seed=4), dict(use_louis_land=0, use_louis_ice=0)),
+    ("km_const_scaled", dict(seed=5), dict(use_km_const=1, km_const=5.0,
+                                           use_scale_turb_energy_flux=1, scale_turb_energy_flux=0.7)),
+]
