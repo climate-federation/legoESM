@@ -83,6 +83,12 @@ def combine_arrays(seed=1):
     reff2[0, 2], q2[0, 2] = 1.0e-4, F32(5e-5)       # q2 > qcrit_reff tie (single-precision literal)
     reff1[0, 3], q1[0, 3], reff2[0, 3], q2[0, 3] = 1.0e-6, 1e-5, 1e-4, 1e-3  # reff_1 > 1e-6 tie
     q1[0, 4], reff1[0, 4], q2[0, 4], reff2[0, 4] = 0.0, 2e-6, 1e-4, 2e-4    # q/reff below the 1E-6 test
+    reff2[0, 5], q2[0, 5] = 1.0e-4, 5e-5            # double 5e-5 > ICON's single-precision qcrit_reff
+    # cells inside the RULE 5 bands of the smooth form (gap and gradient tests), both ranges
+    for i, k in ((1, 3), (5, 6)):
+        reff2[i, k], q2[i, k], reff1[i, k], q1[i, k] = 1.004e-5, 1e-3, 1e-5, 1e-4      # reff_2 > 1e-5
+        reff2[i, k + 1], q2[i, k + 1] = 1e-4, F32(5e-5) + 4e-10                       # q2 > qcrit_reff
+        reff1[i, k + 2], q1[i, k + 2], reff2[i, k + 2], q2[i, k + 2] = 1.004e-6, 1e-5, 1e-4, 1e-3  # reff_1 > 1e-6
     return dict(q1=q1, reff1=reff1, q2=q2, reff2=reff2, clc=clc)
 
 
@@ -92,6 +98,8 @@ def setmax_arrays(seed=2):
     q = _logu(rng, -8.0, -3.0, (n, L), 0.8)
     reff = np.where(rng.random((n, L)) < 0.85, 10.0 ** rng.uniform(-6.0, -3.5, (n, L)), 0.0)
     reff[1, 1], reff[1, 2] = 30.0e-6, 99.0e-6        # ties at both driver maxima
+    reff[1, 3], reff[5, 4] = 30.1e-6, 99.4e-6        # inside the RULE 5 comparison band
+    reff[5, 5], reff[6, 6] = 30.1e-6, 99.4e-6
     return dict(q=q, reff=reff)
 
 
