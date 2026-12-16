@@ -23,3 +23,13 @@ to tests/atmosphere/physics/turbulence/icon_turb_transfer_smooth_gaps.json.
 
 review round 2 (R1-R9): bank unchanged; gaps JSON regenerated per output and column (R6)
 by DEV job 11789345; the hard limit is re-checked bitwise by the pinned job on this head.
+
+stage 3a (turbdiff, vote T5b): calls/01,02,05,08,11,14_turbdiff.npz and calls.json replaced
+by DEV job 11793805's re-bank (build of 8eff8d6b5f): the wrapper associates edr and
+tur_len_scale (ldiagnose_tke = T path; new out_edr/out_len_scale) and oracle_cfg dumps the
+turbdiff_config fields.  run_oracle.py --superset vs the previous bank: BITWISE_EQUAL (every
+old array and calls.json entry byte-identical, so associating them feeds back into nothing);
+turbtran/vertdiff npz and pure.npz byte-identical files.  r8 control bitwise, all 6 bank
+mutants exit as required.  edr level 1 (top) is left undefined by ICON (k_st = 2), measured.
+Port: RESULT turbdiff BITWISE_EQUAL, RESULT turbtran BITWISE_EQUAL, RESULT pure
+BITWISE_EQUAL; compare_port --routine turbdiff --mutant c_diff exits 10 (len_scale, tketens).

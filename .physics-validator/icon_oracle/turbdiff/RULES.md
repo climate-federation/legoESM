@@ -119,6 +119,28 @@ Majority keeps all eight; nothing reverted:
   Rejected (b): drop turbtran from the wired model and diagnose the ke1 TKE boundary from
   the repo's u* and buoyancy flux (leaves the port test-only, changes ICON's TKE boundary).
 
+## Stage 3 votes: turbdiff (2026-12-16, author/GLM/codex)
+
+- T1 a/a/a: port exactly the banked path (icon_turb_diffusion module docstring); every
+  other selector or switch raises ValueError (`check_path`, `PORTED_PATH`).
+- T2 a/a/a: the oracle cfg dump grows the turbdiff_config fields turbdiff reads;
+  `compare_port --routine turbdiff` refuses (exit 11) a bank whose dumped values differ
+  from IconTurbConfig/PORTED_PATH; a c_diff +1 ULP mutant must exit 10.
+- T3 a/a/a: new `icon_turb_diffusion.py`; shared routines generalised in
+  `icon_turb_utilities.py`, one function per Fortran routine (adjust_satur_equil,
+  solve_turb_budgets, bound_level_interp, prep/calc_impl_vert_diff); turbtran re-verified
+  bitwise after the generalisation.
+- T4 a/a/a: in-body ICON literals become named module constants; turbdiff_config scalars
+  and selectors become IconTurbConfig fields at ICON defaults, excluded in __param_spec__
+  (tiers voted at wiring, V26).
+- T5 a/a/a, corrected by T5b a/a/a (T5's premise was wrong: the wrapper passed edr and
+  tur_len_scale as NULL, i.e. ldiagnose_tke = F): re-bank with both associated (the
+  ldiagnose_tke = T path) as extra outputs; every array of the old bank must be
+  byte-identical in the new one (`run_oracle.py --superset`), proving no feedback; port and
+  compare edr and len_scale too.
+- T6 a/a/a: stage 3a = turbdiff hard form, bitwise; 3b = RULE 5 smoothing with the three
+  tests per switch; then vertdiff; then wiring (W1).
+
 ## Harness rules (audit record)
 
 - H1 `init_satpres_coeffs(1)` before any call, as `mo_atmo_nonhydrostatic.f90:331`.

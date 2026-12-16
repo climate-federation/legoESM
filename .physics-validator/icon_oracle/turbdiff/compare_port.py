@@ -111,7 +111,8 @@ def compare_turbdiff(bank, mutant=None):
     cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT)   # RULE 5 hard limit
     turb = manifest["cfg"]["turb"]
     want = {**{k: float(getattr(cfg, k)) for k in cfg._fields if k in turb},
-            **{k: float(v) for k, v in td.PORTED_PATH.items()}}
+            **{k: float(v) for k, v in td.PORTED_PATH.items()},
+            **{k: float(v) for k, v in tt.FIXED_SELECTORS.items()}}  # it_end, itype_sher, ...
     wrong = {k: (turb.get(k), v) for k, v in want.items() if turb.get(k) != v}
     if wrong:
         raise InvalidBankError(f"banked turbdiff_config != port (bank, port): {wrong}")
