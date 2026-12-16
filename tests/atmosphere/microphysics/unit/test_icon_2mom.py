@@ -75,6 +75,15 @@ def test_timestep_must_be_finite_positive_scalar():
             m.icon_2mom_warm(s, m.icon_2mom_constants(), bad_dt)
 
 
+@pytest.mark.parametrize("key,val", [("rain_gfak", 0.0), ("au_k1", np.nan)])
+def test_non_default_constants_rejected(key, val):
+    c = dict(m.icon_2mom_constants())
+    assert key in c
+    c[key] = val
+    with pytest.raises(Exception, match="stage-1 warm chain"):
+        jax.block_until_ready(m.icon_2mom_warm(_fixture_state(), c, 30.0))
+
+
 def test_domain_guard_ignores_caller_tmelt():
     s = _fixture_state()
     s["tk"] = s["tk"].copy()

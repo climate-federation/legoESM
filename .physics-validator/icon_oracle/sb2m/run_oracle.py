@@ -264,6 +264,19 @@ def cmd_compare(args):
     return 0 if bad == 0 else 4
 
 
+def cmd_switch_live(args):
+    """Positive control: same inputs, finite outputs, and the switch moves tk or q_v."""
+    za, zb = np.load(Path(args.a) / "mcrph_cold.npz"), np.load(Path(args.b) / "mcrph_cold.npz")
+    same_in = sorted(za.files) == sorted(zb.files) and all(
+        za[k].dtype == np.float64 and np.array_equal(za[k].view(np.int64), zb[k].view(np.int64))
+        for k in za.files if k.startswith("in_") or k == "dt")
+    finite = all(np.isfinite(z[k]).all() for z in (za, zb) for k in z.files)
+    moved = {k: int((za[k] != zb[k]).sum()) for k in ("out_tk", "out_qv")}
+    ok = same_in and finite and sum(moved.values()) > 0
+    print(f"RESULT switch live: inputs identical {same_in}, finite {finite}, changed {moved} -> {ok}")
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -275,7 +288,12 @@ def main():
     c = sp.add_parser("compare")
     c.add_argument("a")
     c.add_argument("b")
+    v = sp.add_parser("switch_live")
+    v.add_argument("a")
+    v.add_argument("b")
     args = ap.parse_args()
+    if args.cmd == "switch_live":
+        return cmd_switch_live(args)
     if args.cmd == "fixtures":
         cmd_fixtures(args)
         return 0

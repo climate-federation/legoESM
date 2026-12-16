@@ -89,11 +89,10 @@ $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_warm
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || true
 # warm-domain control: gating (stage-1 scope rests on it)
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_warm0" 2>&1 | tee "$OUT/compare_warm0.log" || fail "iicephase 1 vs 0 not bitwise on warm fixtures"
-# positive control: on cold columns with seeded ice the switch must change the answer (rc 4)
+# positive control: on cold columns with seeded ice the switch must change tk or q_v (same inputs)
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/cold1" --cold || fail "cold iicephase1"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/cold0" --cold --iicephase 0 || fail "cold iicephase0"
-rcI=0; $PY "$PV/run_oracle.py" compare "$OUT/cold1" "$OUT/cold0" 2>&1 | tee "$OUT/compare_cold.log" | tail -3 || true
-$PY "$PV/run_oracle.py" compare "$OUT/cold1" "$OUT/cold0" > /dev/null 2>&1 || rcI=$?
-[ "$rcI" = 4 ] || fail "iicephase switch inert on cold seeded-ice columns (rc $rcI)"
+$PY "$PV/run_oracle.py" compare "$OUT/cold1" "$OUT/cold0" > "$OUT/compare_cold.log" 2>&1 || true
+$PY "$PV/run_oracle.py" switch_live "$OUT/cold1" "$OUT/cold0" | tee -a "$OUT/compare_cold.log" || fail "iicephase switch inert on cold seeded-ice columns"
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

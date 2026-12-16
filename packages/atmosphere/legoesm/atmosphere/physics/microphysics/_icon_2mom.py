@@ -509,7 +509,8 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     or below tmelt, any input is non-finite, rho/pres/dz/dt is not positive, or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
     given) is non-zero: those cells need the stage-2 ice processes.  Raises ``ValueError`` for
     inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and for a
-    ``dt`` that is not a float64 scalar.
+    ``dt`` that is not a float64 scalar.  ``c`` must equal ``icon_2mom_constants()`` (ICON's
+    default configuration; checked at run time, values may be traced).
     """
     extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
     if extra:
@@ -534,6 +535,14 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
         if k in s:
             bad = bad | jnp.any(s[k] != 0.0)
     bad = bad | ~(dt > 0.0) | ~jnp.isfinite(dt)
+    # stage 1 = ICON's default configuration only: constants must equal it exactly (traced check,
+    # so a NaN or a value selecting an unported branch, e.g. rain_gfak = 0, fails)
+    ref = icon_2mom_constants()
+    if set(c) != set(ref):
+        raise ValueError(f"icon_2mom_warm: constants keys differ from icon_2mom_constants(): "
+                         f"{sorted(set(c) ^ set(ref))}")
+    for k, v in ref.items():
+        bad = bad | (jnp.asarray(c[k]) != v)
     tk = s["tk"]
     rho, dz, hhl, w = s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
@@ -607,5 +616,5 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     out["rain_flux_now"] = carry["q_fnow"]
     # every returned field carries the domain check (equinox drops checks on unused values)
     return {k: eqx.error_if(v, bad, "icon_2mom_warm: a level at or below tmelt, a non-finite or "
-                            "non-positive rho/pres/dz/dt, or an ice species is present; only the "
+                            "non-positive rho/pres/dz/dt, non-default constants, or an ice species is present; only the "
                             "stage-1 warm chain is ported") for k, v in out.items()}
