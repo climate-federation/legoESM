@@ -75,13 +75,17 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
-
-from legoesm import constants
 from legoesm.core.smooth import (
-    max_rel, positive_part_rel, smooth_clamp, sqrt_c1, step_rel,
+    max_rel,
+    positive_part_rel,
+    smooth_clamp,
+    sqrt_c1,
+    step_rel,
     validate_smoothing_width,
 )
 from legoesm.grids.topography import SSOFields
+
+from legoesm import constants
 
 __physics_contract__ = {
     "summary": (
@@ -103,7 +107,7 @@ __physics_contract__ = {
         "flux(k+1) = flux(k) - dudt(k) (p_half(k+1) - p_half(k)) / g from 0 at the top; "
         "taux_sfc = flux at the surface (ICON str_u_sso)."
     ),
-    "conserves": ["momentum (column tendency integral = surface stress)"],
+    "conserves": ["momentum"],
     "differentiable": True,
     "reference": (
         "Lott and Miller 1997 (QJRMS 123); ICON 2026.10 src/atm_phy_schemes/mo_sso_cosmo.f90."
@@ -115,18 +119,24 @@ __physics_contract__ = {
     ),
 }
 
-_PENDING = "hard-form oracle port (ICON nwp_tuning_nml); tiers/bounds pending wiring (vote V11)"
-_WIDTH = "RULE 5 smoothing width (numerics), not trainable (vote D5)"
 __param_spec__ = {
     "IconSSOConfig": {
         "scheme_key": "atm.gwd.IconSSOConfig",
         "excluded": {
-            "gkdrag": _PENDING, "gkdrag_enh": _PENDING, "gkwake": _PENDING,
-            "grcrit": _PENDING, "grcrit_enh": _PENDING, "gfrcrit": _PENDING,
-            "minsso_m": _PENDING, "minsso_gwd_m": _PENDING, "blockred": _PENDING,
-            "floor_rel_width": _WIDTH, "positive_part_rel_width": _WIDTH,
-            "speed_width_m_s": _WIDTH, "crossing_rel_width": _WIDTH,
-            "tendency_cap_rel_width": _WIDTH,
+            "gkdrag": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "gkdrag_enh": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "gkwake": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "grcrit": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "grcrit_enh": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "gfrcrit": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "minsso_m": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "minsso_gwd_m": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "blockred": "ICON nwp_tuning_nml default; tiers/bounds pending wiring (E5)",
+            "floor_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote D5)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote D5)",
+            "speed_width_m_s": "RULE 5 smoothing width (numerics), not trainable (vote D5)",
+            "crossing_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote D5)",
+            "tendency_cap_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote D5)",
         },
         "params": {},
     },

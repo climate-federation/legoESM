@@ -18,7 +18,6 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
-
 from legoesm.atmosphere.physics.gravity_wave_drag import icon_sso as isso  # noqa: E402
 from legoesm.grids.topography import SSOFields  # noqa: E402
 
@@ -54,7 +53,8 @@ def test_config_defaults_are_icon_namelist():
     c = isso.IconSSOConfig()
     assert (c.gkdrag, c.gkdrag_enh, c.gkwake, c.grcrit, c.grcrit_enh, c.gfrcrit, c.minsso_m,
             c.minsso_gwd_m, c.blockred) == (0.075, 0.075, 1.5, 0.25, 0.25, 0.4, 10.0, 0.0, 100.0)
-    assert META["l90_default"]["params"] == {k: getattr(c, k) for k in META["l90_default"]["params"]}
+    prm = META["l90_default"]["params"]
+    assert prm == {k: getattr(c, k) for k in prm}
     assert isso.icon_sso_widths(c) == {k: 0.01 for k in isso.WIDTH_FIELDS}
     with pytest.raises(ValueError, match="crossing_rel_width"):
         isso.icon_sso_widths(c._replace(crossing_rel_width=-1.0))

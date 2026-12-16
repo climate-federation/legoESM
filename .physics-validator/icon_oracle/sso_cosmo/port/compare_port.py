@@ -24,7 +24,6 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
-
 from legoesm.atmosphere.physics.gravity_wave_drag import icon_sso as isso  # noqa: E402
 from legoesm.grids.topography import SSOFields  # noqa: E402
 
@@ -114,7 +113,7 @@ def compare(fix_dir, mutant=None):
             if not same(v, np.ascontiguousarray(ref)):
                 bad += 1
                 d = np.abs(v.astype(np.float64) - ref)
-                cols = np.unique(np.nonzero(d)[0]).tolist() if d.ndim > 1 else np.nonzero(d)[0].tolist()
+                cols = np.unique(np.nonzero(d)[0]).tolist()
                 print(f"  {name} {k}: NOT bitwise (max abs {d.max():.3e}, rel "
                       f"{d.max() / max(np.abs(ref).max(), 1e-300):.3e}, columns "
                       f"{[m['columns'][i] for i in cols]})")

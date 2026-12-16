@@ -25,7 +25,6 @@ import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from jax.test_util import check_grads  # noqa: E402
-
 from legoesm.atmosphere.physics.gravity_wave_drag import icon_sso as isso  # noqa: E402
 from legoesm.grids.topography import SSOFields  # noqa: E402
 

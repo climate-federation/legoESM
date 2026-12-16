@@ -126,12 +126,12 @@ largest-gap column, VJP default vs that field hard differs, finite gradients on 
 | F2 | gradual-shear critical column, coverage note if zero | A | A | A | A |
 | F3 | NumPy placement replica, no own test | A | A | A | A |
 | F4 | VJP-difference check: exact inequality | A | A | B | A |
-| H1 | soft kcrit = 1 - prod(1 - c) | A | A | CODEX4 | A |
-| H2 | soft kkcrith mask G | A | A | CODEX4 | A |
-| H3 | one speed width for all calm/critical tests | A | A | CODEX4 | A |
-| H4 | two mutants (Phillips 0.19, Froude 1.4) | A | A | CODEX4 | A |
-| H5 | breaking-top zero gap recorded, not iterated | A | A | CODEX4 | A |
-| H6 | check_grads eps 1e-6 x64, seeded weighted loss | A | A | CODEX4 | A |
+| H1 | soft kcrit = 1 - prod(1 - c) | A | A | A | A |
+| H2 | soft kkcrith mask G | A | A | A | A |
+| H3 | one speed width for all calm/critical tests | A | A | A | A |
+| H4 | two mutants (Phillips 0.19, Froude 1.4) | A | A | A | A |
+| H5 | breaking-top zero gap recorded, not iterated | A | A | B | A |
+| H6 | check_grads eps 1e-6 x64, seeded weighted loss | A | A | A | A |
 
 Registration in `param_collector.SPEC_MODULES` is required by the existing drift test, not a choice.
 
