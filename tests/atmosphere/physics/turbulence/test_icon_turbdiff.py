@@ -29,10 +29,11 @@ def test_pure_helpers_check_grads():
     import jax.numpy as jnp
     from jax.test_util import check_grads
 
+    from legoesm import constants
     from legoesm.atmosphere.physics.turbulence import icon_turbdiff as it
 
     jax.config.update("jax_enable_x64", True)
-    t = jnp.array([210.0, 273.15, 305.0])
+    t = jnp.array([210.0, constants.T_freeze, 305.0])
     p = jnp.array([2.0e4, 8.5e4, 1.02e5])
     check_grads(it.zpsat_w, (t,), order=2, modes=("fwd", "rev"))
     check_grads(it.zexner, (p,), order=2, modes=("fwd", "rev"))

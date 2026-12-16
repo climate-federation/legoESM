@@ -35,7 +35,8 @@ def main():
     got = {"zbnd_val": jax.jit(it.zbnd_val)(d["in_val1"], d["in_val2"], d["in_dep1"], d["in_dep2"]),
            "zexner": jax.jit(it.zexner)(d["in_pres"]),
            "zpsat_w": jax.jit(it.zpsat_w)(d["in_temp"])}
-    bad = [k for k, v in got.items() if np.asarray(v, np.float64).tobytes() != d[f"out_{k}"].tobytes()]
+    bad = [k for k, v in got.items() if np.asarray(v).dtype != np.float64 or np.shape(v) != d[f"out_{k}"].shape
+           or np.asarray(v).tobytes() != d[f"out_{k}"].tobytes()]
     for k, v in got.items():
         print(f"{k}: max |port - oracle| = {np.max(np.abs(np.asarray(v) - d[f'out_{k}'])):.3e}")
     print("RESULT pure: " + ("BITWISE_EQUAL" if not bad else f"DIFFER {bad}"))

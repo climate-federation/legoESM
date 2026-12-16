@@ -60,7 +60,7 @@ class Oracle:
         self.lib.oracle_turbtran.argtypes = [_I] * 6 + [_D] + _argtypes(TRAN)
         self.lib.oracle_turbdiff.argtypes = [_I] * 8 + [_D] + _argtypes(DIFF) + [_PI]
         self.lib.oracle_vertdiff.argtypes = [_I] * 7 + [_D] + _argtypes(VERT)
-        self.lib.oracle_pure.argtypes = [_I] + [_P] * 9
+        self.lib.oracle_pure.argtypes = [_I] + [_P] * 5 + [_I] + [_P] * 4
 
     def setup(self, ke, k1500m):
         self.lib.oracle_setup(ke, k1500m)
@@ -107,7 +107,9 @@ class Oracle:
     def pure(self, val1, val2, dep1, dep2, pres, temp):
         """turb_utilities' public PURE helpers, elementwise: zbnd_val, zexner, zpsat_w"""
         args = [np.array(x, dtype=np.float64, order="F", copy=True) for x in (val1, val2, dep1, dep2, pres, temp)]
-        n = args[0].size
-        out = [np.full(n, SENTINEL, order="F") for _ in range(3)]
-        self.lib.oracle_pure(n, *args, *out)
-        return dict(zip(("zbnd_val", "zexner", "zpsat_w"), out))
+        nb, n = args[0].size, args[4].size
+        if {a.size for a in args[:4]} != {nb} or args[5].size != n:
+            raise ValueError("zbnd_val inputs, and pres/temp, must each share one length")
+        bnd, exner, psat = (np.full(m, SENTINEL, order="F") for m in (nb, n, n))
+        self.lib.oracle_pure(nb, *args[:4], bnd, n, *args[4:], exner, psat)
+        return {"zbnd_val": bnd, "zexner": exner, "zpsat_w": psat}

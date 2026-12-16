@@ -223,14 +223,14 @@ def bank_pure(lib, path):
     with the next level's as the zbnd_val pair, weighted by the two layer thicknesses"""
     fx = F.build()
     dz = fx["hhl"][:, :-1] - fx["hhl"][:, 1:]
-    nxt = lambda x: np.roll(x, -1, axis=1).ravel()  # noqa: E731
-    inp = {"val1": fx["t"].ravel(), "val2": nxt(fx["t"]), "dep1": dz.ravel(), "dep2": nxt(dz),
+    up, lo = (lambda x: x[:, :-1].ravel()), (lambda x: x[:, 1:].ravel())  # noqa: E731
+    inp = {"val1": up(fx["t"]), "val2": lo(fx["t"]), "dep1": up(dz), "dep2": lo(dz),
            "pres": fx["prs"].ravel(), "temp": fx["t"].ravel()}
     ora = Oracle(lib)
     ora.setup(F.KE, F.k1500m(F.vct_a()))  # init_satpres_coeffs (RULES.md H1)
     out = ora.pure(**inp)
-    if not (out["zpsat_w"] > 0.0).all():
-        raise RuntimeError("zpsat_w <= 0: saturation coefficients not initialised")
+    if not all(np.isfinite(v).all() for v in out.values()) or not (out["zpsat_w"] > 0.0).all():
+        raise RuntimeError("non-finite helper output, or zpsat_w <= 0 (saturation coefficients not initialised)")
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, **{f"in_{k}": v for k, v in inp.items()}, **{f"out_{k}": v for k, v in out.items()})
 
@@ -258,8 +258,8 @@ def main():
             sys.exit(EXIT_NONFINITE)
         bad = compare(ref, cand)
         rp, cp = Path(a.compare) / "pure.npz", out / "pure.npz"
-        if rp.exists() and (not cp.exists() or any(
-                np.load(rp)[k].tobytes() != np.load(cp)[k].tobytes() for k in np.load(rp).files)):
+        if not rp.exists() or not cp.exists() or set(np.load(rp).files) != set(np.load(cp).files) or any(
+                np.load(rp)[k].tobytes() != np.load(cp)[k].tobytes() for k in np.load(rp).files):
             bad.append("pure.npz")
         print(f"[{a.tag}] vs {a.compare}: " + ("BITWISE_EQUAL" if not bad else f"DIFFER {bad[:10]}"))
         sys.exit(EXIT_MISMATCH if bad else 0)

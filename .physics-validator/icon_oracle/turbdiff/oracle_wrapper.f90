@@ -174,14 +174,16 @@ CONTAINS
   END SUBROUTINE oracle_vertdiff
 
   ! The public PURE helpers of turb_utilities, elementwise.
-  SUBROUTINE oracle_pure(n, val1, val2, dep1, dep2, pres, temp, bnd, exner, psat) &
+  SUBROUTINE oracle_pure(nb, val1, val2, dep1, dep2, bnd, n, pres, temp, exner, psat) &
        BIND(C, name='oracle_pure')
-    INTEGER(c_int), VALUE :: n
-    REAL(c_double), INTENT(IN) :: val1(n), val2(n), dep1(n), dep2(n), pres(n), temp(n)
-    REAL(c_double), INTENT(OUT) :: bnd(n), exner(n), psat(n)
+    INTEGER(c_int), VALUE :: nb, n
+    REAL(c_double), INTENT(IN) :: val1(nb), val2(nb), dep1(nb), dep2(nb), pres(n), temp(n)
+    REAL(c_double), INTENT(OUT) :: bnd(nb), exner(n), psat(n)
     INTEGER :: i
-    DO i = 1, n
+    DO i = 1, nb
       bnd(i) = zbnd_val(val1(i), val2(i), dep1(i), dep2(i))
+    END DO
+    DO i = 1, n
       exner(i) = zexner(pres(i))
       psat(i) = zpsat_w(temp(i))
     END DO

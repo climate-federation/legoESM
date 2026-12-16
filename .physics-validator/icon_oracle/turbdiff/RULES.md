@@ -55,3 +55,21 @@ Majority keeps all eight; nothing reverted:
   sentinel-plant controls (tcm, zvari top level component 1) guard the mask.
 - H3 certificate scope: each routine call for its banked inputs, not an ICON
   trajectory; vertdiff reads turbtran's surface fluxes (ICON over land: TERRA's).
+
+## Port stage 2a review (zbnd_val, zexner, zpsat_w)
+
+Round 1 on 3516176e4d: GLM FIX, codex FIX.
+- GLM 1-2 (symmetric/shallow inputs could hide crossed-weight or 1-ULP constant mutants):
+  REFUTED by measurement. Every +1-ULP constant (B1, B2W, B4W, TMELT, RDOCP, P0REF) and
+  every association mutant (crossed zbnd weights, reassociated zbnd, log-split zexner,
+  reassociated zpsat_w) changes 19-280 banked points; p spans 644-101688 Pa.
+- GLM 3 / codex 3 (scope): bitwise is against this gfortran -O0 -ffp-contract=off build
+  with glibc exp/log, not production ICON at -O2; the default jnp path differs by 1 ULP.
+  Recorded in the module docstring.  No tolerance is asserted on the default path.
+- GLM 5 anchors zexner(p0ref)=1 and zpsat_w(tmelt)=b1: hold (measured); not added as tests.
+- codex: test literal 273.15 -> constants.T_freeze; port output shape/dtype now checked;
+  banked helper outputs must be finite; a missing reference pure.npz now fails --compare;
+  zbnd pairs were wrapping bottom level to top within each column -> adjacent pairs only
+  (oracle_pure takes separate lengths).  codex "610.78 violates a ratchet": REFUTED, the
+  hardcoded-constants ratchet passes on the module.  codex "zqvap/zdqsdt are public":
+  CONFIRMED (no default PRIVATE in the module); docstring corrected.
