@@ -78,10 +78,19 @@ def call_fn(cfg, c):
 
 
 def run(widths, c, a):
+    """Outputs as numpy; on turbdiff the elements ICON leaves undefined (the banked inputs'
+    sentinels, passed through; run_oracle._undefined_ok, as compare_port masks them) set
+    to 0."""
     cfg = it.IconTurbConfig()._replace(**widths)
     fn = diff_fn if c["routine"] == "turbdiff" else call_fn
-    return {k: np.asarray(v) for k, v in jax.jit(fn(cfg, c))(a)._asdict().items()
-            if v is not None}
+    out = {k: np.asarray(v) for k, v in jax.jit(fn(cfg, c))(a)._asdict().items()
+           if v is not None}
+    if c["routine"] == "turbdiff":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from run_oracle import _undefined_ok
+        out = {k: np.where(_undefined_ok(f"out_{k}", v, c["linit"], set()), 0.0, v)
+               for k, v in out.items()}
+    return out
 
 
 def default_widths():
