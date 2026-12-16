@@ -60,6 +60,7 @@ class Oracle:
         self.lib.oracle_turbtran.argtypes = [_I] * 6 + [_D] + _argtypes(TRAN)
         self.lib.oracle_turbdiff.argtypes = [_I] * 8 + [_D] + _argtypes(DIFF) + [_PI]
         self.lib.oracle_vertdiff.argtypes = [_I] * 7 + [_D] + _argtypes(VERT)
+        self.lib.oracle_pure.argtypes = [_I] + [_P] * 9
 
     def setup(self, ke, k1500m):
         self.lib.oracle_setup(ke, k1500m)
@@ -102,3 +103,11 @@ class Oracle:
         return self._call(self.lib.oracle_vertdiff,
                           (nvec, ke, ivstart, ivend, kstart_cloud, ldoexpcor, ldocirflx, dt),
                           a, VERT)
+
+    def pure(self, val1, val2, dep1, dep2, pres, temp):
+        """turb_utilities' public PURE helpers, elementwise: zbnd_val, zexner, zpsat_w"""
+        args = [np.array(x, dtype=np.float64, order="F", copy=True) for x in (val1, val2, dep1, dep2, pres, temp)]
+        n = args[0].size
+        out = [np.full(n, SENTINEL, order="F") for _ in range(3)]
+        self.lib.oracle_pure(n, *args, *out)
+        return dict(zip(("zbnd_val", "zexner", "zpsat_w"), out))

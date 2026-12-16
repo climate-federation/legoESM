@@ -35,6 +35,15 @@ Majority keeps all eight; nothing reverted:
 | U7 | coverage report merges uncovered lines <= 3 apart | no merging | a/a/b | a |
 | U8 | debug flags `-g -fbacktrace -fcheck=all -finit-real=snan -ffpe-trap=invalid,zero,overflow` | add integer/logical init | a/a/a | a |
 
+## Design decisions (user, relayed by the coordinator 2026-12-16)
+
+- D1 (Q2, option 1): when wired, surface sensible/latent/momentum fluxes come from the
+  repo's existing surface/land code.  turbtran supplies only in-column pieces (transfer
+  coefficients and surface-layer profile quantities turbdiff needs) and must not compute
+  its own surface fluxes in the model.  Deformation, divergence and w-gradients come
+  from the dycore.  The scheme is a selectable option; defaults and production configs
+  unchanged (any change there = ask the user).
+
 ## Harness rules (audit record)
 
 - H1 `init_satpres_coeffs(1)` before any call, as `mo_atmo_nonhydrostatic.f90:331`.

@@ -13,6 +13,7 @@ MODULE icon_turb_oracle
   USE turb_transfer, ONLY: turbtran
   USE turb_diffusion, ONLY: turbdiff
   USE turb_vertdiff, ONLY: vertdiff
+  USE turb_utilities, ONLY: zbnd_val, zexner, zpsat_w
   IMPLICIT NONE
   PRIVATE
 
@@ -171,5 +172,19 @@ CONTAINS
          u_tens=u_tens, v_tens=v_tens, t_tens=t_tens, qv_tens=qv_tens, qc_tens=qc_tens, &
          shfl_s=shfl_s, qvfl_s=qvfl_s, zvari=zvari)
   END SUBROUTINE oracle_vertdiff
+
+  ! The public PURE helpers of turb_utilities, elementwise.
+  SUBROUTINE oracle_pure(n, val1, val2, dep1, dep2, pres, temp, bnd, exner, psat) &
+       BIND(C, name='oracle_pure')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: val1(n), val2(n), dep1(n), dep2(n), pres(n), temp(n)
+    REAL(c_double), INTENT(OUT) :: bnd(n), exner(n), psat(n)
+    INTEGER :: i
+    DO i = 1, n
+      bnd(i) = zbnd_val(val1(i), val2(i), dep1(i), dep2(i))
+      exner(i) = zexner(pres(i))
+      psat(i) = zpsat_w(temp(i))
+    END DO
+  END SUBROUTINE oracle_pure
 
 END MODULE icon_turb_oracle

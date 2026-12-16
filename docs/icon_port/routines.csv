@@ -237,9 +237,9 @@ nwp_turbdiff_turbtran,prep_impl_vert_diff,src/atm_phy_schemes/turb_utilities.f90
 nwp_turbdiff_turbtran,calc_impl_vert_diff,src/atm_phy_schemes/turb_utilities.f90,2858,0,0,0,0,
 nwp_turbdiff_turbtran,vert_smooth,src/atm_phy_schemes/turb_utilities.f90,3091,0,0,0,0,
 nwp_turbdiff_turbtran,bound_level_interp,src/atm_phy_schemes/turb_utilities.f90,3225,0,0,0,0,
-nwp_turbdiff_turbtran,zbnd_val,src/atm_phy_schemes/turb_utilities.f90,3365,0,0,0,0,
-nwp_turbdiff_turbtran,zexner,src/atm_phy_schemes/turb_utilities.f90,3375,0,0,0,0,
-nwp_turbdiff_turbtran,zpsat_w,src/atm_phy_schemes/turb_utilities.f90,3385,0,0,0,0,
+nwp_turbdiff_turbtran,zbnd_val,src/atm_phy_schemes/turb_utilities.f90,3365,1,1,1,1,"stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
+nwp_turbdiff_turbtran,zexner,src/atm_phy_schemes/turb_utilities.f90,3375,1,1,1,1,"stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
+nwp_turbdiff_turbtran,zpsat_w,src/atm_phy_schemes/turb_utilities.f90,3385,1,1,1,1,"stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
 nwp_turbdiff_turbtran,zqvap_old,src/atm_phy_schemes/turb_utilities.f90,3394,0,0,0,0,
 nwp_turbdiff_turbtran,zqvap,src/atm_phy_schemes/turb_utilities.f90,3404,0,0,0,0,
 nwp_turbdiff_turbtran,zdqsdt_old,src/atm_phy_schemes/turb_utilities.f90,3417,0,0,0,0,

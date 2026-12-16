@@ -1,0 +1,176 @@
+{
+ "k1500m": 32,
+ "kstart_moist": 6,
+ "cfg": {
+  "rsur_sher": 0.0,
+  "lsflcnd": true,
+  "ilow_def_cond": 2,
+  "z0_ice": 0.001
+ },
+ "calls": [
+  {
+   "file": "00_turbtran.npz",
+   "routine": "turbtran",
+   "iini": 1,
+   "ltkeinp": 0,
+   "igz0inp": 0,
+   "dt_tke": 180.0
+  },
+  {
+   "file": "01_turbdiff.npz",
+   "routine": "turbdiff",
+   "linit": 1,
+   "ltkeinp": 0,
+   "lrunsso": 1,
+   "lruncnv": 1,
+   "dt": 180.0,
+   "ldoexpcor": 0,
+   "ldocirflx": 0
+  },
+  {
+   "file": "02_turbdiff.npz",
+   "routine": "turbdiff",
+   "linit": 0,
+   "ltkeinp": 0,
+   "lrunsso": 1,
+   "lruncnv": 1,
+   "dt": 180.0,
+   "step": 0,
+   "ldoexpcor": 0,
+   "ldocirflx": 0
+  },
+  {
+   "file": "03_vertdiff.npz",
+   "routine": "vertdiff",
+   "kstart_cloud": 6,
+   "ldoexpcor": 0,
+   "ldocirflx": 0,
+   "dt": 180.0,
+   "step": 0
+  },
+  {
+   "file": "04_turbtran.npz",
+   "routine": "turbtran",
+   "iini": -1,
+   "ltkeinp": 0,
+   "igz0inp": 0,
+   "dt_tke": 180.0
+  },
+  {
+   "file": "05_turbdiff.npz",
+   "routine": "turbdiff",
+   "linit": 0,
+   "ltkeinp": 0,
+   "lrunsso": 1,
+   "lruncnv": 1,
+   "dt": 180.0,
+   "step": 1,
+   "ldoexpcor": 0,
+   "ldocirflx": 0
+  },
+  {
+   "file": "06_vertdiff.npz",
+   "routine": "vertdiff",
+   "kstart_cloud": 6,
+   "ldoexpcor": 0,
+   "ldocirflx": 0,
+   "dt": 180.0,
+   "step": 1
+  },
+  {
+   "file": "07_turbtran.npz",
+   "routine": "turbtran",
+   "iini": 0,
+   "ltkeinp": 0,
+   "igz0inp": 0,
+   "dt_tke": 180.0
+  },
+  {
+   "file": "08_turbdiff.npz",
+   "routine": "turbdiff",
+   "linit": 0,
+   "ltkeinp": 0,
+   "lrunsso": 1,
+   "lruncnv": 1,
+   "dt": 180.0,
+   "step": 2,
+   "ldoexpcor": 0,
+   "ldocirflx": 0
+  },
+  {
+   "file": "09_vertdiff.npz",
+   "routine": "vertdiff",
+   "kstart_cloud": 6,
+   "ldoexpcor": 0,
+   "ldocirflx": 0,
+   "dt": 180.0,
+   "step": 2
+  },
+  {
+   "file": "10_turbtran.npz",
+   "routine": "turbtran",
+   "iini": 0,
+   "ltkeinp": 0,
+   "igz0inp": 0,
+   "dt_tke": 180.0
+  },
+  {
+   "file": "11_turbdiff.npz",
+   "routine": "turbdiff",
+   "linit": 0,
+   "ltkeinp": 0,
+   "lrunsso": 1,
+   "lruncnv": 1,
+   "dt": 180.0,
+   "step": 3,
+   "ldoexpcor": 0,
+   "ldocirflx": 0
+  },
+  {
+   "file": "12_vertdiff.npz",
+   "routine": "vertdiff",
+   "kstart_cloud": 6,
+   "ldoexpcor": 0,
+   "ldocirflx": 0,
+   "dt": 180.0,
+   "step": 3
+  },
+  {
+   "file": "13_turbtran.npz",
+   "routine": "turbtran",
+   "iini": 0,
+   "ltkeinp": 0,
+   "igz0inp": 0,
+   "dt_tke": 180.0
+  },
+  {
+   "file": "14_turbdiff.npz",
+   "routine": "turbdiff",
+   "linit": 0,
+   "ltkeinp": 0,
+   "lrunsso": 1,
+   "lruncnv": 1,
+   "dt": 180.0,
+   "step": 4,
+   "ldoexpcor": 0,
+   "ldocirflx": 0
+  },
+  {
+   "file": "15_vertdiff.npz",
+   "routine": "vertdiff",
+   "kstart_cloud": 6,
+   "ldoexpcor": 0,
+   "ldocirflx": 0,
+   "dt": 180.0,
+   "step": 4
+  },
+  {
+   "file": "16_turbtran.npz",
+   "routine": "turbtran",
+   "iini": 0,
+   "ltkeinp": 0,
+   "igz0inp": 0,
+   "dt_tke": 180.0
+  }
+ ]
+}

@@ -218,6 +218,23 @@ def compare(a, b):
     return bad
 
 
+def bank_pure(lib, path):
+    """inputs from the voted fixtures: every full-level t and pressure, and each level's t
+    with the next level's as the zbnd_val pair, weighted by the two layer thicknesses"""
+    fx = F.build()
+    dz = fx["hhl"][:, :-1] - fx["hhl"][:, 1:]
+    nxt = lambda x: np.roll(x, -1, axis=1).ravel()  # noqa: E731
+    inp = {"val1": fx["t"].ravel(), "val2": nxt(fx["t"]), "dep1": dz.ravel(), "dep2": nxt(dz),
+           "pres": fx["prs"].ravel(), "temp": fx["t"].ravel()}
+    ora = Oracle(lib)
+    ora.setup(F.KE, F.k1500m(F.vct_a()))  # init_satpres_coeffs (RULES.md H1)
+    out = ora.pure(**inp)
+    if not (out["zpsat_w"] > 0.0).all():
+        raise RuntimeError("zpsat_w <= 0: saturation coefficients not initialised")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, **{f"in_{k}": v for k, v in inp.items()}, **{f"out_{k}": v for k, v in out.items()})
+
+
 def main():
     """Exit status: 0 ok; EXIT_MISMATCH banks differ; EXIT_NONFINITE a bank is incomplete or
     holds a non-finite value outside UNDEFINED_OK sentinels; anything else is a crash."""
@@ -229,6 +246,7 @@ def main():
     a = ap.parse_args()
     out = Path(a.out)
     if a.lib:
+        bank_pure(a.lib, out / "pure.npz")
         calls, finite = run(a.lib, out / "calls")
         print(f"[{a.tag}] {len(calls)} calls banked, complete and finite: {finite}")
         if not finite:
@@ -239,6 +257,10 @@ def main():
             print(f"[{a.tag}] bank incomplete or non-finite")
             sys.exit(EXIT_NONFINITE)
         bad = compare(ref, cand)
+        rp, cp = Path(a.compare) / "pure.npz", out / "pure.npz"
+        if rp.exists() and (not cp.exists() or any(
+                np.load(rp)[k].tobytes() != np.load(cp)[k].tobytes() for k in np.load(rp).files)):
+            bad.append("pure.npz")
         print(f"[{a.tag}] vs {a.compare}: " + ("BITWISE_EQUAL" if not bad else f"DIFFER {bad[:10]}"))
         sys.exit(EXIT_MISMATCH if bad else 0)
 
