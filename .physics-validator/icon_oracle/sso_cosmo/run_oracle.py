@@ -45,7 +45,7 @@ class Oracle:
         self.lib = C.CDLL(str(lib))
         self.lib.oracle_constants.argtypes = [_PD]
         self.lib.oracle_lat_mask.argtypes = [_I, _PD, _PD]
-        self.lib.oracle_sso.argtypes = ([_I, _I, _PD, _D] + [_PD] * 16 + [_PI] + [_PD] * 5)
+        self.lib.oracle_sso.argtypes = ([_I, _I, _PD, _D] + [_PD] * 13 + [_PI] + [_PD] * 5)
 
     def constants(self):
         c = _f(np.zeros(3))
