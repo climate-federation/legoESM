@@ -152,6 +152,9 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # to the reduced tables.
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
          "gas_table_files"),
+        # CAM6 cloud ice/liquid selectors must reject unknown table names.
+        ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
+         "_build_optics_and_vmr"),
         # SI3 aEVP lateral boundary: an unknown north_fold / lbc point type
         # must raise, never fall back to the doubly periodic halo.
         ("packages/ice/legoesm/ice/dynamics.py", "_si3_halo"),
@@ -223,6 +226,9 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # Aerosol -> cloud-droplet activation scheme selector (proxy vs ARG2000);
         # a typo'd scheme must raise, not silently run different activation.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/arg_activation.py", "activated_nc_field"),
+        # ICON graupel saturation-pressure coefficient set (1 | 2): an unknown
+        # value must raise (ICON finish()es), never fall back to set 1.
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_graupel.py", "icon_graupel_coefficients"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "_get_microphysics_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "make_microphysics_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py", "morrison_microphysics"),
