@@ -100,6 +100,8 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | Y4 | document double-build parity for REAL(vp) outputs | A | A | A | A |
 | Y5 | thin bottom layers in the synthetic grid (vs separate cover_cosmo fixture) | A | A | B | A |
 | Z1 | config raises when tune_cu_alfa > 0 and tune_cu_cdnc <= 50e6 (ICON divides by tune_cu_cdnc - 50e6) | A | A | A | A |
+| R1 | (retroactive; was UNASKED) cover_cosmo fixture columns 4-7 surface theta jumps -0.02/-0.05/-0.08/-0.15 K (three inside the 0.1 K band, one outside) | A keep | A | A | A |
+| R2 | (retroactive; was UNASKED) oracle build directories per Slurm job instead of one shared folder | A keep | A | A | A |
 
 ## Review record
 
