@@ -1019,9 +1019,6 @@ class ExperimentConfig(NamedTuple):
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
-    hcfc22_pptv: float = 240.0
-    ccl4_pptv: float = 75.0
-    cf4_pptv: float = 85.0
     S_0: float = constants.S_0
     ozone_source: str = "standard"
     ozone_forcing: str = "inline"       # inline, external, off
@@ -2571,6 +2568,10 @@ class ExperimentConfig(NamedTuple):
     clubb_mf_alphturb: float | None = None
     # APPENDED LAST.  CLUBB_SCALAR_FIELDS member (CLUBBParams.C6rtb).
     clubb_c6rtb: float | None = None
+    # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
+    hcfc22_pptv: float = 240.0
+    ccl4_pptv: float = 75.0
+    cf4_pptv: float = 85.0
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?

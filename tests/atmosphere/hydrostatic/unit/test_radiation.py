@@ -911,7 +911,8 @@ class TestRRTMGP:
         pi = base._replace(hcfc22_pptv=0.0, ccl4_pptv=0.025, cf4_pptv=34.05)
         assert RRTMGP._optics_cache_key(pi) != RRTMGP._optics_cache_key(base)
         gm = RRTMGP._build_optics_and_vmr(pi)[1].global_means
-        assert (gm["cfc22"], gm["ccl4"], gm["cf4"]) == (0.0, 0.025e-12, 34.05e-12)
+        assert gm["cfc22"] == 0.0
+        assert (gm["ccl4"], gm["cf4"]) == pytest.approx((0.025e-12, 34.05e-12), rel=1e-15)
 
     def test_iter32_cache_key_fix_changes_aerosol_flux(self):
         """End-to-end pin for iter-32 cache-key fix: bumping

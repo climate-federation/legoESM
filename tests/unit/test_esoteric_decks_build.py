@@ -156,3 +156,25 @@ def test_deepmip_eocene_decks_build(co2, tmp_path):
     assert a.subgrid_orography_path.endswith("deepmip_eocene_sso_2deg.nc")
     assert c.ocean_H_max_m == 6100.0 and c.ocean_nlev == 20 and c.ocean_tracer_dt_level_ratio is None
     a.validate_strict()
+
+
+def test_deepmip_eocene_ocean_start_survives_the_geography_rebuild(tmp_path, _restore_precision):
+    """The Lunt 2026 Sect. 2.4 start (T at the reference level centres, S 34.7)
+    is what the ocean holds after the geography's partial-cell rebuild."""
+    from legoesm.ocean.init_mpas import deepmip_eocene_temperature_C
+    from legoesm.ocean.vertical import create_ocean_z_star
+    geo = str(tmp_path / "box.nc")
+    mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0)).to_netcdf(geo)
+    d = rc.main(["--config", str(REPO / "config/esoteric/deepmip_eocene_5x.yaml"),
+                 "--geography", geo, "--output", str(tmp_path / "run"), "--days", "1"],
+                build_only=True)
+    d._atm.setup()
+    d._init_ocean()
+    c, st = d.coupled_cfg, d._ocean_state
+    wet = np.asarray(st.land_mask.data) > 0.5
+    assert wet.any() and not wet.all()
+    depth = -np.asarray(create_ocean_z_star(c.ocean_nlev, H_max=c.ocean_H_max_m).z_full_ref)
+    T, S = np.asarray(st.T.data), np.asarray(st.S.data)
+    want = deepmip_eocene_temperature_C(np.asarray(d._ocean_grid.latCell), depth)
+    np.testing.assert_array_equal(T[wet], want.astype(T.dtype)[wet])
+    assert np.all(S[wet] == np.asarray(34.7, dtype=S.dtype))

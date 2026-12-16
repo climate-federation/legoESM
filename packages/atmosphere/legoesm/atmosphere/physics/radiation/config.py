@@ -261,9 +261,6 @@ class RRTMGPConfig(NamedTuple):
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
-    hcfc22_pptv: float = 240.0
-    ccl4_pptv: float = 75.0
-    cf4_pptv: float = 85.0
     sfc_emissivity: float = 0.98
     sfc_albedo: float = 0.06
     # Optional DIRECT-beam surface albedo (RAD-3). None ⇒ use sfc_albedo for
@@ -353,6 +350,10 @@ class RRTMGPConfig(NamedTuple):
     # F_nwvl200_mu20_lam50_res64_t298_c080428.nc).  Appended last.
     liquid_optics: str = "rrtmgp"
     cam6_liquid_file: str = ""
+    # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
+    hcfc22_pptv: float = 240.0
+    ccl4_pptv: float = 75.0
+    cf4_pptv: float = 85.0
 
 
 class OzoneProfileConfig(NamedTuple):
