@@ -2,8 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
 
-**Goal:** Download MODIS albedo, LST, snow cover (native 0.05° CMG subset), CERES SYN1deg-Day and OCO-2 Lite SIF
-with an Earthdata login, raw values with provenance, within ~0.7 TB of free quota.
+**Goal:** Download MODIS albedo, LST, snow cover aggregated at download to the 0.25° ERA5 land grid (good-QC mean +
+count), CERES SYN1deg-Day (native 1°, land cells) and OCO-2 Lite SIF with an Earthdata login, with provenance, at
+minimal storage.
 
 **Architecture:** One script per product family under `scripts/data/landbench/download/`, reusing `_common.py`
 (`fetch`, manifests, batch sidecars). Granule lists from NASA CMR (anonymous search API); file GET with the
@@ -15,16 +16,17 @@ record provenance → delete the raw file. Runs only via sbatch `--account=glab`
 **Source survey:** `/burg/glab/users/pg2328/landbench_inv/sources_p4.md`, `sources_p4b.md`
 
 ## Global Constraints
-- User 2026-12-14: MODIS albedo/LST/snow stored at native 0.05°, subset of fields + raw QC, land only, raw
-  files deleted after extraction. CERES target = `CER_SYN1deg-Day_Terra-Aqua-NOAA20` Edition4B (daily, 1°); no EBAF.
+- User 2026-12-14 (supersedes native 0.05°): "use a lot less data"; gridded targets aggregated at download to the
+  0.25° ERA5 land grid; albedo BIWEEKLY 2D, LST and snow native daily; MCD43C3 SHORTWAVE only (BSA, WSA).
+- User 2026-12-16: per 0.25° cell store the GOOD-QC MEAN + COUNT of pixels used; no good pixel = missing (no fill);
+  raw QC bits not kept. Raw files deleted after extraction. CERES target = `CER_SYN1deg-Day_Terra-Aqua-NOAA20` Edition4B (daily, 1°); no EBAF.
 - Collections (CMR, verified 2026-12-14): MCD43C3 061 (C2532068039-LPCLOUD), MOD11C1 061 (C2565788888-LPCLOUD),
   MYD11C1 061 (C2565794038-LPCLOUD), MOD10C1 61 (C3044686669-NSIDC_CPRD), MYD10C1 61 (C3091262825-NSIDC_CPRD),
   OCO2_L2_Lite_SIF 11r (C2248652649-GES_DISC), CER_SYN1deg-Day_Terra-Aqua-NOAA20 Edition4B. Period 2000-01-01..2023-12-31
   clipped to each product's start.
-- Values stored as served (integer codes + the product's scale/offset/fill recorded in attrs); QC stored raw.
-  No gap filling, no QC masking at this stage (masking is P2).
+- Means stored in the product's own integer codes + scale/offset/fill (attrs); no gap filling ever.
 - Credentials: only via `~/.netrc` (mode 600). A test asserts no credential string or `.netrc` content is written.
-- Quota: after the first full year of each MODIS product, stop and report measured bytes/year before the rest.
+- Quota: after the first full year of each product, stop and report measured bytes/year before the rest.
 - Every new .py gets a direct test (mocked HTTP + a tiny synthetic HDF/NetCDF fixture). No python on the login node.
 - Reviews: codex AND GLM on every task and every fix round. Detail choices: author+GLM+codex majority.
 
@@ -55,6 +57,20 @@ record provenance → delete the raw file. Runs only via sbatch `--account=glab`
 - V4 duplicate granules for one day (a, unanimous): raise, listing both titles, granule IDs and production timestamps;
   repeated search records of one granule ID are not duplicates.
 
+## Voted aggregation choices (author / GLM / codex, 2026-12-16; supersede V1 0.05° subset and V2 MODIS field lists)
+- A1 MCD43C3 good = Albedo_Quality <= 1 (b/b/b). Fields: Albedo_BSA_shortwave, Albedo_WSA_shortwave (each: mean, count).
+- A2 M[OY]D11C1 good = QC bits0-1 in {00,01} AND bits6-7 (LST error) == 00 i.e. <= 1 K (author b, codex b, GLM c).
+  Fields: LST_Day_CMG with QC_Day, LST_Night_CMG with QC_Night (each: mean, count).
+- A3 M[OY]D10C1 good = Snow_Spatial_QA <= 1 AND Day_CMG_Clear_Index >= 80 (a/a/a); valid snow value 0..100 only.
+  Field: Day_CMG_Snow_Cover (mean, count).
+- A4 pixel → 0.25° cell by pixel CENTRE, exact ties → north/east cell, integer index arithmetic (b/b/b). Only cells in
+  the ERA5 store's land set kept (same cell order as the ERA5 store).
+- A5 albedo biweekly = SAMPLE the daily MCD43C3 granule of the period's middle day; periods 14 days fixed from
+  2000-01-01, middle day = start + 7 (b/b/b); period with no granule → status 2.
+- A6 means stored int16 in the product's own scale/offset, rounded half away from zero; count uint16 (a/a/a).
+- A7 CERES SYN1deg-Day kept at native 1°, only 1° cells overlapping any ERA5 land cell (a/a/a; = V1 CERES rule).
+- A8 any count >= 1 reports a value; count stored for scorer thresholds (a/a/a).
+
 ## Review Focus
 1. Earthdata redirect/auth failure returns an HTML login page with HTTP 200 → detected, never parsed as HDF.
 2. Granule absent for a day (known MODIS outages) → `day_status` 2, listed, never zero-filled.
@@ -72,6 +88,11 @@ record provenance → delete the raw file. Runs only via sbatch `--account=glab`
 ---
 
 ### Task 1: shared Earthdata helpers + MODIS CMG stores (MCD43C3, MOD/MYD11C1, MOD/MYD10C1)
+**Status 2026-12-16:** helpers + native 0.05° stores done (fd661d1ace..e9a207e53a), unreviewed. REWORK (Task 1b):
+replace the 0.05° subset by A1-A8 aggregation; store `(time, cell)` over the ERA5 land cells, chunks as V3 (1 time step per chunk);
+tests add: QC masks per product (bit patterns), centre/tie
+assignment on a straddling row and the dateline, mean rounding half away from zero, count, zero-good → fill,
+biweekly middle-day selection. Then codex + GLM review on fd661d1ace..HEAD.
 **Files:** `scripts/data/landbench/download/earthdata.py` (CMR granule search, authenticated fetch via `_common.fetch`
 with netrc session), `scripts/data/landbench/download/modis_cmg.py`, `scripts/cluster/landbench/earthdata.sbatch`,
 test `tests/land/unit/landbench/test_earthdata.py`.
