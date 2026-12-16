@@ -834,6 +834,38 @@ def test_ceres_granule_must_cover_the_target_day(ce, cesyn):
         ce.read_fields(p, "2003-07-02")
 
 
+@pytest.mark.parametrize("bt,et,ok", [("00:00:00.500000", "23:59:59.999999", False),
+                                      ("00:00:00.000000", "23:59:59junk", False),
+                                      ("00:00:00", "23:59:59.25", True), ("00:00:00.000000", "23:59:59", True)])
+def test_ceres_coverage_times_strict(ce, tmp_path, bt, et, ok):
+    p = _ceres_file(tmp_path / "c.nc", day="2003-07-02", bt=bt)
+    with netCDF4.Dataset(p, "a") as d:
+        d.setncattr("coremetadata", d.getncattr("coremetadata").replace("23:59:59.999999", et))
+    if ok:
+        assert len(ce.read_fields(p, "2003-07-02")) == 8
+    else:
+        with pytest.raises(ValueError, match="not the UTC day"):
+            ce.read_fields(p, "2003-07-02")
+
+
+def test_ceres_wrong_day_first_granule_publishes_nothing(ce, cesyn):
+    cesyn["cov"]["2003-07-01"] = "2003-06-30"
+    with pytest.raises(ValueError, match="not the UTC day 2003-07-01"):
+        ce.run(cesyn["store"], "2003-07-01", "2003-07-01", session=object())
+    assert not cesyn["store"].exists() and list(cesyn["store"].with_name("ceres.zarr.raw").iterdir()) == []
+
+
+def test_publish_cleans_temp_on_construction_failure(ed, tmp_path, monkeypatch):
+    coords = {"lat": np.array([1.0]), "lon": np.array([2.0]), "cell_index": np.array([3])}
+
+    def boom(*a, **k):
+        raise RuntimeError("injected")
+    monkeypatch.setattr(zarr.Group, "create_array", boom)
+    with pytest.raises(RuntimeError, match="injected"):
+        ed.publish_store(tmp_path / "s.zarr", ["2003-07-01"], coords, {}, {"x": ("f4", 0.0, {})})
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_ceres_requires_float32(ce, tmp_path):
     with pytest.raises(ValueError, match="adj_clr_lw_dn dtype .*f8 is not float32"):
         ce.read_fields(_ceres_file(tmp_path / "f8.nc", dtype=">f8"))

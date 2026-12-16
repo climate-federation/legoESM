@@ -265,19 +265,20 @@ def publish_store(path, times, coords: dict, attrs: dict, arrays: dict) -> bool:
     tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), **{k: ("cell", v) for k, v in coords.items()}})
     tmpl.attrs.update({**attrs, "day_status": DAY_STATUS_NOTE, "git_sha": git_sha(), "created_utc": utcnow()})
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-    tmpl.to_zarr(tmp, mode="w-", consolidated=False)
-    g = zarr.open_group(tmp)
-    for name, (dtype, fill, at) in arrays.items():
-        g.create_array(name, shape=(len(times), n), chunks=(1, n), dtype=dtype, fill_value=fill,
-                       dimension_names=("time", "cell"), attributes=at)
-    g.create_array("day_status", shape=(len(times),), chunks=(1,), dtype="u1", fill_value=0, dimension_names=("time",))
     try:
+        tmpl.to_zarr(tmp, mode="w-", consolidated=False)
+        g = zarr.open_group(tmp)
+        for name, (dtype, fill, at) in arrays.items():
+            g.create_array(name, shape=(len(times), n), chunks=(1, n), dtype=dtype, fill_value=fill,
+                           dimension_names=("time", "cell"), attributes=at)
+        g.create_array("day_status", shape=(len(times),), chunks=(1,), dtype="u1", fill_value=0,
+                       dimension_names=("time",))
         os.rename(tmp, path)
         return True
-    except OSError:
+    except BaseException as e:  # any failure: the temp store never survives
         shutil.rmtree(tmp, ignore_errors=True)
-        if path.exists():
-            return False
+        if isinstance(e, OSError) and path.exists():
+            return False  # another job published path first
         raise
 
 

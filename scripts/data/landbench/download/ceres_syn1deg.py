@@ -70,13 +70,14 @@ def coverage(d) -> dict:
 def read_fields(path, day=None) -> dict:
     """name -> ((180, 360) native-endian float32 at the Surface level, verbatim attrs); raises if a field, its dims,
     its dtype (float32 required) or the 1 deg grid (lat 89.5..-89.5, lon -179.5..179.5) differ, or (day given) the
-    granule's own coverage is not that UTC day (begin day 00:00:00, end day 23:59:59)."""
+    granule's own coverage is not that UTC day (begin exactly day 00:00:00[.000...], end day 23:59:59[.ddd...])."""
     with netCDF4.Dataset(path) as d:
         d.set_auto_maskandscale(False)
         if day is not None:
             c = coverage(d)
-            if not (c["RANGEBEGINNINGDATE"] == c["RANGEENDINGDATE"] == day and
-                    c["RANGEBEGINNINGTIME"].startswith("00:00:00") and c["RANGEENDINGTIME"].startswith("23:59:59")):
+            if not (c["RANGEBEGINNINGDATE"] == c["RANGEENDINGDATE"] == day
+                    and re.fullmatch(r"00:00:00(\.0*)?", c["RANGEBEGINNINGTIME"])
+                    and re.fullmatch(r"23:59:59(\.\d*)?", c["RANGEENDINGTIME"])):
                 raise ValueError(f"{path}: granule covers {c}, not the UTC day {day}")
         if not (np.array_equal(d["latitude"][:], 89.5 - np.arange(NLAT))
                 and np.array_equal(d["longitude"][:], -179.5 + np.arange(NLON))):
