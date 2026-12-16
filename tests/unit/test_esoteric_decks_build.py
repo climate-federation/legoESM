@@ -109,7 +109,19 @@ def ridge_start_sha(tmp_path):
                          ("q_v", a.tracers["q_v"]))}
 
 
-def test_flat_deck_start_is_bitwise_unchanged(tmp_path):
+@pytest.fixture
+def _restore_precision():
+    """setup() sets the global precision policy; restore it (as test_geography)."""
+    from legoesm.core import precision
+    pol, ovr = precision.get_policy(), precision.get_module_overrides()
+    yield
+    precision.set_policy(pol)
+    precision.clear_module_overrides()
+    for mod, roles in ovr.items():
+        precision.set_module_override(mod, **{r: d for r, d in roles.items() if d is not None})
+
+
+def test_flat_deck_start_is_bitwise_unchanged(tmp_path, _restore_precision):
     assert ridge_start_sha(tmp_path) == _RIDGE_START_SHA
 
 
