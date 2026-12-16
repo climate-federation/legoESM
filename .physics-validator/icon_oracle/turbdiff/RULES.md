@@ -153,8 +153,8 @@ Majority keeps all eight; nothing reverted:
 - T6 a/a/a: stage 3a = turbdiff hard form, bitwise; 3b = RULE 5 smoothing with the three
   tests per switch; then vertdiff; then wiring (W1).
 
-Stage 3a review round 1 (GLM SHIP; codex FIX, 6 findings) -> fix votes X1-X6, author/GLM
-a/a/a on all (author/GLM/codex):
+Stage 3a review round 1 (GLM SHIP; codex FIX, 6 findings) -> fix votes X1-X6, a/a/a on
+all (author/GLM/codex):
 - X1: turbdiff raises unless nprv = ntur = 0 with one tke time level (ICON's only callers,
   mo_nwp_turbdiff_interface.f90:595 and mo_nwp_phy_init.f90:1672/1819, pass nprv = nzprv,
   ntur = 1, ntim = 1); the init call's ntim copy loop is gone.
@@ -168,6 +168,15 @@ a/a/a on all (author/GLM/codex):
 - X5: each banked call also runs with edr = len_scale = None; every other output must be
   byte-identical and both must come back None.
 - X6: the module docstring states the bitwise claim holds at ICON_TURB_HARD_LIMIT.
+
+Stage 3a review round 2 (GLM SHIP with F1; codex FIX, 2 findings) -> votes Y1-Y3 (author/GLM/codex):
+Y1 a/a/a, Y2 a/a/a, Y3 a/a/b (codex: "would reject the cited ICON calls"; refuted: Fortran
+nprv = ntur = 1 is 0-based index 0 here, which the guard accepts, as the bitwise test shows).
+- Y1: the X5 check requires presence, dtype, shape and bytes of every non-diagnostic output.
+- Y2: turbdiff raises if a step-only input (tkred_sfc*, hdef2, hdiv, ut_sso, vt_sso,
+  tket_hshr) is passed on iini = 1; ICON's init call does not pass them.
+- Y3: turbtran gets the X1 guard (ICON's turbtran callers, mo_nwp_turbtrans_interface.f90
+  :562/:891, pass nprv = nzprv, ntur = 1, ntim = 1).
 
 ## Harness rules (audit record)
 

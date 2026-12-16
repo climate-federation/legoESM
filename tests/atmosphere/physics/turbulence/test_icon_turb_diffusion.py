@@ -89,3 +89,15 @@ def test_unported_time_levels_raise(nprv, ntur, ntim):
                 tke=np.zeros((1, 3, ntim)))
     with pytest.raises(ValueError, match="nprv = ntur = 0 with one tke time level"):
         td.turbdiff(tu.IconTurbConfig(), **rest)
+
+
+def test_init_refuses_step_only_inputs():
+    """ICON's init call does not pass the step-only inputs (vote Y2); checked before any
+    array is read."""
+    sig = inspect.signature(td.turbdiff).parameters
+    rest = {k: None for k, p in sig.items()
+            if p.kind is p.KEYWORD_ONLY and p.default is p.empty}
+    rest.update(iini=1, dt_var=1.0, k1500m=1, nprv=0, ntur=0, tke=np.zeros((1, 3, 1)),
+                tket_hshr=np.zeros((1, 3)))
+    with pytest.raises(ValueError, match="iini = 1 takes no"):
+        td.turbdiff(tu.IconTurbConfig(), **rest)

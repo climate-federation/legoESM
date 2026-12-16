@@ -152,6 +152,9 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     if not lini and any(x is None for x in step_in):
         raise ValueError("turbdiff time step needs tkred_sfc*, hdef2, hdiv, ut_sso, vt_sso, "
                          "tket_hshr")
+    if lini and any(x is not None for x in step_in):   # vote Y2: ICON's init call omits them
+        raise ValueError("turbdiff iini = 1 takes no tkred_sfc*, hdef2, hdiv, ut_sso, vt_sso, "
+                         "tket_hshr")
     cl = tu.closure(cfg)
     ke1 = hhl.shape[1]
     ke = ke1 - 1

@@ -4,6 +4,7 @@ Bitwise needs glibc exp/log/pow and no FMA contraction or quotient reassociation
 comparison runs in a subprocess (``compare_port.py --libm --routine turbtran``) with
 ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'``.
 """
+import inspect
 import json
 import os
 import shutil
@@ -81,3 +82,15 @@ def test_invalid_bank_is_refused(tamper, tmp_path):
     assert len(result) == 1 and result[0].startswith("RESULT turbtran: INVALID"), \
         r.stdout + r.stderr
     assert r.returncode == 11
+
+
+@pytest.mark.parametrize("nprv,ntur,ntim", [(1, 0, 2), (0, 1, 2), (0, 0, 2)])
+def test_unported_time_levels_raise(nprv, ntur, ntim):
+    """ICON's turbtran callers pass nprv = ntur = ntim = 1 only (vote Y3); the check runs
+    before any array is read, so the other arguments can be absent."""
+    sig = inspect.signature(tt.turbtran).parameters
+    rest = {k: None for k, p in sig.items()
+            if p.kind is p.KEYWORD_ONLY and p.default is p.empty}
+    rest.update(iini=0, nprv=nprv, ntur=ntur, tke=np.zeros((1, 3, ntim)))
+    with pytest.raises(ValueError, match="nprv = ntur = 0 with one tke time level"):
+        tt.turbtran(tu.IconTurbConfig(), **rest)

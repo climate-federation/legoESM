@@ -194,7 +194,8 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     """turb_transfer.f90 turbtran on the ported path (module docstring).
 
     Static: ``iini`` (1 = initialisation, 0/-1 = time step), ``nprv``/``ntur`` (0-based
-    time levels of ``tke``), ``ltkeinp``/``igz0inp`` (only the operational False/0).
+    time levels of ``tke``; only nprv = ntur = 0 with one time level, as ICON's callers
+    pass, vote Y3), ``ltkeinp``/``igz0inp`` (only the operational False/0).
     ``tcm``/``tch`` and the 2 m/10 m/flux fields are recomputed (INTENT(OUT) in ICON).
     """
     # read only on branches not ported (V22: l_pat, z0_waves, dt_tke, tketens) / INTENT(OUT)
@@ -202,6 +203,9 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     if iini not in (1, 0, -1) or ltkeinp or igz0inp != 0:
         raise ValueError(f"turbtran port covers iini in (1, 0, -1), ltkeinp=False, igz0inp=0; "
                          f"got iini={iini}, ltkeinp={ltkeinp}, igz0inp={igz0inp}")
+    if nprv != 0 or ntur != 0 or tke.shape[2] != 1:
+        raise ValueError(f"turbtran port covers nprv = ntur = 0 with one tke time level; "
+                         f"got nprv={nprv}, ntur={ntur}, tke shape {tke.shape}")
     cl = tu.closure(cfg)
     sw = tu.switches(cfg)
     ke1 = hhl.shape[1]

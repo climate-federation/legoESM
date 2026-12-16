@@ -147,8 +147,13 @@ def compare_turbdiff(bank, mutant=None):
         bare = fn({**kw, "edr": None, "len_scale": None})._asdict()
         if bare["edr"] is not None or bare["len_scale"] is not None:
             bad.append(f"{c['file']}:edr/len_scale returned when not associated")
-        for k, v in bare.items():
-            if v is not None and np.asarray(v).tobytes() != np.asarray(full[k]).tobytes():
+        for k, v in bare.items():   # vote Y1: presence, dtype, shape and bytes
+            if k in ("edr", "len_scale"):
+                continue
+            w = full[k]
+            if (v is None) != (w is None) or v is not None and (
+                    v.dtype != w.dtype or v.shape != w.shape
+                    or np.asarray(v).tobytes() != np.asarray(w).tobytes()):
                 bad.append(f"{c['file']}:{k} depends on edr/len_scale association")
         # vote X4: banked outputs = port outputs + the explicit passthroughs, both ways
         passthrough = _PASSTHROUGH | ({"tket_hshr"} if lini else set())
