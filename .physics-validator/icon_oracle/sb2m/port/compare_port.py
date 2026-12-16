@@ -108,6 +108,9 @@ def main():
     if a.libm:
         m._exp, m._log, m._pow, m._tanh = (glibc_hook("exp", 1), glibc_hook("log", 1),
                                            glibc_hook("pow", 2), glibc_hook("tanh", 1))
+    import jaxlib
+    print(f"RESULT toolchain: jax {jax.__version__} jaxlib {jaxlib.__version__} python {sys.version.split()[0]} "
+          f"XLA_FLAGS={__import__('os').environ.get('XLA_FLAGS', '')!r} libm_hooks={a.libm}")
     fix = Path(a.fixdir)
     need = ["coefficients", "sk_table", "mcrph_dt30", "mcrph_dt60"] + [
         f"proc_{i}_{n}" for i, n in enumerate(("autoconversionSB", "accretionSB", "rain_selfcollectionSB",

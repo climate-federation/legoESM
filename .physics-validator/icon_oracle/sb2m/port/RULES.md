@@ -88,4 +88,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   dead process). Sub-branches (cells): autoconversion tau cap 15; breakup on 116 / off 30 /
   factor cap 1.05 46; evaporation mue6 D<=1.1 mm 37 / >1.1 mm 27; activation sub-floor updraft 7,
   updraft above table 8, vapour-limited 7, bottom-level exemption 1, zf>z0 6, N_c clamp in an
-  inactive cell 15; ninact relaxation 30. Every sub-branch not listed here is UNCOVERED.
+  inactive cell 15; ninact relaxation 30; autoconversion tau eps-floor (no rain) 55; evaporation
+  no-op arms: rain in supersaturated air 71, rain with qc >= q_crit 11. Comparison is on uint64
+  bit patterns (signed zeros included); the bitwise claim is for the hooked lane on the toolchain
+  the job prints (`RESULT toolchain`). Every sub-branch not listed here is UNCOVERED.
