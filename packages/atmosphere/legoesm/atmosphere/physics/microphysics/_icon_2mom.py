@@ -56,14 +56,14 @@ __physics_contract__ = {
     },
     "outputs": {
         "tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
-        "qnr": "1/kg", "ninact": "1/kg", "prec_r": "kg/m^2/s",
+        "qnr": "1/kg", "ninact": "1/kg", "prec_r": "kg/m^2/s", "rain_flux_now": "kg/m^2/s",
     },
     "sign_convention": (
         "level 0 = model top, z up; prec_r >= 0 is the rain mass flux out of the lowest "
         "level. dT = -L_s/c_vd dq_v + (L_v - L_s)/c_vd dq_liq (ICON lconstant_lh, l_cv). "
-        "Column water q_v + q_c + q_r changes only by -prec_r dt / (rho dz) summed."
+        "Column water sum(rho dz (q_v + q_c + q_r)) changes by -0.5 dt (rain_flux_now + prec_r)."
     ),
-    "conserves": ["none"],
+    "conserves": ["moisture"],
     "differentiable": False,
     "reference": "ICON release-2026.10 mo_2mom_mcrph_*.f90 (Seifert & Beheng 2006)",
     "idealized_test": (
@@ -497,7 +497,9 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     ``state``: ``tk, qv, qc, qnc, qr, qnr, ninact, rho, pres, dz`` (ncol, nlev) and
     ``hhl, w`` (ncol, nlev+1), ICON-native units, level 0 = top.  ``c`` =
     :func:`icon_2mom_constants`.  Returns the updated ``tk, qv, qc, qnc, qr, qnr,
-    ninact`` and ``prec_r`` [kg/m^2/s].  Fails (``equinox.error_if``) if any level is at
+    ninact``, ``prec_r`` [kg/m^2/s] (ICON's surface rain rate = the NEW bottom flux F_new) and
+    ``rain_flux_now`` [kg/m^2/s] (the explicit bottom flux F_now).  Column water closes as
+    dW = -0.5 dt (F_now + F_new), not -dt prec_r (ICON's semi-implicit scheme).  Fails (``equinox.error_if``) if any level is at
     or below tmelt or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
     given) is non-zero: those cells need the stage-2 ice processes.
     """
@@ -576,4 +578,6 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     out["ninact"] = out["ninact"] - out["ninact"] * c["inv_tau_inact"] * dt   # qi == 0
     out["qnc"] = jnp.where(out["qc"] < c["post_qc_zero"], 0.0, out["qnc"])
     out["prec_r"] = carry["q_fnew"]
+    # ICON reports only the new bottom flux; the column loses 0.5*dt*(F_now + F_new)
+    out["rain_flux_now"] = carry["q_fnow"]
     return out

@@ -508,7 +508,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -517,7 +518,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -541,19 +543,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
     "line": 1218,
     "name": "implicit_core",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
     "line": 1258,
     "name": "implicit_time",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -562,7 +566,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -580,7 +585,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -589,7 +595,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -631,10 +638,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 217,
     "name": "sedi_vel_rain",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 luse_mu_Dm_rain=F arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -676,10 +684,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 391,
     "name": "diffusivity",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -721,19 +730,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 471,
     "name": "autoconversionsb",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 lturb_enhc=F arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 546,
     "name": "accretionsb",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 lturb_enhc=F arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -757,10 +768,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 749,
     "name": "rain_selfcollectionsb",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -802,10 +814,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 982,
     "name": "rain_evaporation",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 luse_mu_Dm_rain=F, rain_gfak>0 arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1081,10 +1094,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 4812,
     "name": "ccn_activation_sk_4d",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 no prognostic CCN (n_cn absent); bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1120,7 +1134,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1198,19 +1213,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 105,
     "name": "particle_meanmass",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 118,
     "name": "particle_diameter",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1549,10 +1566,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 660,
     "name": "setup_cloud_autoconversion_sb",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 host-side k_au/k_sc; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1801,19 +1819,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 1531,
     "name": "get_otab",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 host-side table; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 1647,
     "name": "equi_table",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 host-side table; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1993,7 +2013,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_prepare.f90",
@@ -2002,7 +2023,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
    }
   ],
   "nwp_turbdiff_turbtran": [

@@ -46,3 +46,19 @@ def test_outside_stage1_domain_raises(over):
         s["qs"] = np.full_like(s["qv"], 1e-6)
     with pytest.raises(Exception, match="stage-1 warm chain"):
         jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
+
+
+@pytest.mark.parametrize("fix", ["mcrph_dt30", "mcrph_dt60"])
+def test_column_water_closure(fix):
+    """dW = -0.5 dt (F_now + F_new) per column (ICON's time-centred outflow), x64.
+    Tolerance 1e-12 of the column water: vote V10 in port/RULES.md."""
+    jax.config.update("jax_enable_x64", True)
+    z = np.load(FIX / f"{fix}.npz")
+    dt = float(z["dt"])
+    o = m.icon_2mom_warm({k[3:]: z[k] for k in z.files if k.startswith("in_")},
+                         m.icon_2mom_constants(), dt)
+    mass = z["in_rho"] * z["in_dz"]
+    w0 = (mass * (z["in_qv"] + z["in_qc"] + z["in_qr"])).sum(1)
+    w1 = (mass * (np.asarray(o["qv"]) + np.asarray(o["qc"]) + np.asarray(o["qr"]))).sum(1)
+    res = w1 - w0 + 0.5 * dt * (np.asarray(o["rain_flux_now"]) + np.asarray(o["prec_r"]))
+    assert np.all(np.abs(res) <= 1e-12 * w0), np.abs(res / w0).max()

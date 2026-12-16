@@ -1,0 +1,85 @@
+# ICON 2-moment Seifert-Beheng port — ForTress translation rules (CLAUDE.md RULE 6)
+
+Oracle: ICON release-2026.10 7de853356c, `mo_2mom_mcrph_driver.f90::two_moment_mcrph` (NWP
+`inwp_gscp = 4` call: `l_cv = .TRUE.`, `ithermo_water = 0`, no nccn/ninpot/qgl/qhl, no TKE),
+`cfg_2mom_default` with `two_moment_mcrph_init(igscp=4)`, `init_satpres_coeffs(1)` (NWP
+namelist default). Compiled gfortran 8.5.0 `-O0 -ffp-contract=off` WITHOUT
+`-fdefault-real-8` (ICON's own build configs never set it, vote V1), glibc 2.28, Xeon Gold
+6226R. Harness: `../oracle_wrapper.f90` (BIND(C)), `../stubs.f90`, `../run_oracle.py`;
+build+fixtures job `scripts/cluster/icon_physics/build_run_sb2m_oracle.sbatch`, banked by job
+11790696 (`../banked/MANIFEST.txt`). Port:
+`packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py` (stage 1: warm chain).
+Bitwise configuration: x64, glibc `exp`/`log`/`pow`/`tanh` via hooks (host callbacks),
+`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
+
+## Rules (Fortran pattern | guard | JAX emission)
+
+Rules R1–R11 and R16 of `../../graupel_1mom/port/RULES.md` are reused unchanged (EXP hook,
+gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operation order, masked
+`IF`, `lax.scan` over levels, 1-based→0-based, subnormal FTZ). Additions:
+
+| id | Fortran pattern | guard (where claimed correct) | JAX emission |
+|---|---|---|---|
+| S1 | default-REAL literal (`0.333333`, `-1./3.`, `114.0137`, `9.292`, `0.1`, prepare's `1.0e-12`) | no `-fdefault-real-8` (ICON build) | `float(np.float32(x))` (`_f32`) |
+| S2 | `LOG`, `TANH`, `x**y` real | real(8), runtime args | `_log`, `_tanh`, `_pow` hooks (glibc in the bitwise run) |
+| S3 | `x**3`, `x**4` | real, integer literal | `x*(x*x)`, `(x*x)*(x*x)` (graupel R4) |
+| S4 | `N_sc**n_f`, `L_wd**2`, `pi/6*rho_w` and other PARAMETER expressions | compile-time folded (MPFR, correctly rounded) | host-side Python float64 in the same order |
+| S5 | per-level `clouds_twomoment(ik_slice k..k)` inside the sedimentation loop `k = kts+1, kte` | `i2mom_solver = 1` | `lax.scan` over 0-based `k = 1..nlev-1`; carry = rain q/n fluxes and speeds; level 0 untouched |
+| S6 | `ccn_activation_sk_4d` uses `cloud%q(i,kp1)` | k ascending, kp1 not yet processed | `qc_kp1` = prepared (post-`prepare_twomoment`) input |
+| S7 | Segal-Khain `otab` literals `42.2e6_wp` | source literal | `float("42.2e6")` parsed, not `42.2*1e6` |
+| S8 | `MIN(FLOOR((x - x(1))*odx) + 1, n-1)` 1-based table index | x clamped into table | `min(floor((x - x[0])*odx), n-2)` 0-based |
+| S9 | c1es..c4les in `mo_granules_phys` | non-Cray build: run-time variables set by `init_satpres_coeffs` | harness calls `init_satpres_coeffs(1)`; port uses the DWD values |
+
+## Evidence (job 11790710, `compare_sb2m_port.sbatch`)
+
+- B (glibc hooks, SSE4_2, algsimp off): coefficients 18/18, SK table 6/6, processes 7/7,
+  whole call dt 30 s and 60 s — `RESULT port-vs-oracle (libm=True): ALL BITWISE`.
+- C (algsimp ON): also ALL BITWISE (no reassociation site in this chain).
+- D mutant (`au_k1 * (1 + 2^-50)`): autoconversion 73 cells and whole call 28 cells not bitwise
+  (rc 4) — the compare can fail.
+- A default path (XLA exp/log/pow/tanh, default ISA): max relative difference 9.1e-15
+  (evaporation), whole call 8.5e-15 — recorded, not a defect.
+- Oracle controls (job 11790696): `iicephase 1 vs 0: 123/123 arrays bitwise` (the ice block
+  is a no-op on warm ice-free columns, so stage 1 is the default configuration's full path
+  there); `-fdefault-real-8` control differs in 25/123 arrays (98/123 bitwise) (S1 is load-bearing).
+- Counterexamples that revised the harness: (1) the first oracle never evaporated
+  (`e_sw = 0`, S9); (2) SK literal construction (S7).
+
+## Votes (author / GLM / codex; majority)
+
+| id | question | votes | result |
+|---|---|---|---|
+| V1 | primary oracle build flags | a/a/a | no `-fdefault-real-8`; r8 build as control |
+| V2 | oracle granularity | a/a/a | whole call + per-routine wrappers |
+| V3 | build dependencies | a/a/a | stub modules + conda netcdf-fortran |
+| V4 | stage-1 scope | a/a/a | warm chain; port raises on cold cells or ice species |
+| V5 | placement before wiring | a/a/a | private `microphysics/_icon_2mom.py`, not dispatched |
+| V6 | fixture columns | a/c/a | 10 synthetic warm columns incl. GLM's q>0/N=0 and activation-only |
+| V7 | match criterion | a/a/a | bitwise x64 under the recipe; default-path ULP gap recorded |
+| V8 | units | a/a/a | ICON-native (specific q kg/kg, specific numbers 1/kg) |
+| V9 | conservation test | a/a/codex pending | diagnostic output `rain_flux_now`; test dW = -0.5 dt (F_now + F_new) |
+| V10 | closure tolerance | a/a/codex pending | per column abs residual <= 1e-12 x column water (x64) |
+| V11 | stage boundary | a/a/codex pending | draft PR with stage 1 hard form; RULE-5 smoothing = stage 2 |
+| V12 | ratchet for SB2001 1/20 | a/a/codex pending | `# coeff-ok:` on the line |
+
+## KNOWN DIFFERENCES / notes
+
+- Default path (no glibc hooks): ≤ 9.1e-15 relative (fixtures).
+- Subnormals: XLA CPU FTZ/DAZ (graupel R16); fixtures contain none.
+- ICON's `prec_r` is the NEW bottom flux only; the semi-implicit scheme removes
+  0.5·(F_now + F_new)·dt from the column. Measured on the fixtures: dW + dt·prec_r leaves
+  0.35 % (dt 30 s) / 0.84 % (dt 60 s) of column water; the port returns F_now as
+  `rain_flux_now` and `test_column_water_closure` checks the time-centred closure (V9/V10).
+  Ported as ICON does (not a port difference).
+
+## UNCOVERED (no fixture reaches it, or not ported)
+
+- Not ported (stage 2+): ice nucleation, all ice/snow/graupel/hail processes and their
+  sedimentation, melting, `qrsflux`/`prec_i,s,g,h` outputs; wiring into `seifert_beheng.py`
+  (needs hail q/N, graupel N, `ninact`, evolved N_c, `w`, `hhl` — user question).
+- Non-default static switches, not ported (port has no switch): `i2mom_solver` 0/2,
+  `luse_mu_Dm_rain`, `lturb_enhc`, prognostic CCN (`n_cn`), `rain_gfak <= 0`,
+  `reduce_evaporation`, TKE present, `l_cv = .FALSE.`, `ithermo_water /= 0`,
+  `itype_satpres_coeffs = 2`, other `ccn_type`/`auto_typ`.
+- Branch coverage of the fixtures is not instrumented; a branch the 10 columns never take
+  is untested, not passing.
