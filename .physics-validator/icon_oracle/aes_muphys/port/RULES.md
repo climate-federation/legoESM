@@ -84,6 +84,12 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
    reaches 1), T, pflx and eflx are blended by `run` separately from the species update:
    pflx = run * flux + (1 - run) * input pflx. Water closes (linearity); internal energy does
    not exactly. Not measured.
+5. Repo saturation adjustment at its smooth defaults (excess and qc-floor sharpness 1e4, the
+   NWP option's values), measured in one cell (280 K, 1000 hPa, no condensate; review round 3):
+   it condenses 2.78e-8 kg/kg cloud water and warms 6.9e-5 K in a sub-saturated cell, so vapour
+   below 2.78e-8 kg/kg ends negative (qv 0 -> -2.78e-8). The default path passes the adjusted
+   state through unclipped, as the merged NWP option does (vote V19); the hard path keeps
+   cloud_mig's MAX(-q/dt) clip. A property of the shared repo function, not changed here.
 
 ## Votes (2026-12-15; author / GLM glm-5.4 / codex low effort)
 
