@@ -20,7 +20,9 @@ import jax.numpy as jnp  # noqa: E402
 
 repo, which, field = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 seeds = [int(x) for x in (sys.argv[4] if len(sys.argv) > 4 else "0").split(",")]
-sys.path.insert(0, str(repo / "tests" / "atmosphere" / "microphysics" / "unit"))
+# REPO selects the kernel too (not PYTHONPATH): its src/ and packages/* go first on sys.path
+sys.path[:0] = [str(repo / "src")] + sorted(str(d) for d in (repo / "packages").iterdir() if d.is_dir()) + [
+    str(repo), str(repo / "tests" / "atmosphere" / "microphysics" / "unit")]
 if which == "aes":
     import test_icon_aes_graupel_smooth as ts  # noqa: E402
     f, shp = ts._relative_fn(ts._cols(field), ts.DEFAULTS)

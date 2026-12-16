@@ -47,12 +47,14 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
 
 - check_grads exemptions, FD step sweep (`port/grad_sweep.py`, round 4): the cotangent projection
   check_grads uses (same RandomState(0) tangent and cotangent), central FD vs the VJP, x64.
-  FD converges to the VJP in every exempted case; check_grads' single eps 1e-7 sits in the O(eps)
-  truncation of the C1 band edges (error falls 10x per decade), so the exemptions stay.
+  FD converges to the VJP in every exempted case. Large eps (1e-2 .. 1e-5, and 1e-7 for AES)
+  cross band edges and are non-monotone; from 1e-8 to 1e-11 the error falls 10x per decade (O(eps)
+  truncation at C1 edges) until round-off. check_grads' single eps 1e-7 therefore cannot certify
+  these fields; AES comparison asserts the convergence instead (vote V23), NWP keeps its exemption.
 
   | eps | AES comparison (56e22f0f0b) | NWP comparison (main 3e01f2fcd4) | NWP presence (main) |
   |---|---|---|---|
-  | VJP | 41.868211730 | 51.443648726 | 29.972753387 |
+  | <t, VJP(c)> (value) | 41.868211730 | 51.443648726 | 29.972753387 |
   | 1e-6 | 2.2e-2 | 1.2e-2 | 3.4 |
   | 1e-7 | 2.2e-1 | 1.2e-3 | 3.4e-1 |
   | 1e-8 | 5.1e-2 | 1.2e-4 | 3.4e-2 |
@@ -61,6 +63,9 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
   | 1e-11 | 4.8e-5 | 2.8e-5 (round-off) | 4.3e-5 |
   | 1e-12 | 6.9e-7 | 2.3e-4 (round-off) | 1.1e-4 (round-off) |
 
+  Three more directions (RandomState seeds 1-3, GLM r4): AES comparison reaches 7.8e-6, 1.1e-4,
+  9.7e-6 at eps 1e-11 (10x per decade from 1e-8); NWP comparison 2.0e-6, 1.3e-5, 7.8e-7 by 1e-9..1e-10
+  (logs port_logs/sweep2_{aes,nwp}_cmp.out). No eps-independent floor in any direction.
   (relative difference |<FD(t), c> - <t, VJP(c)>| / |<t, VJP(c)>|; eps 1e-2..1e-5 cross band
   edges and differ by O(1); logs port_logs/sweep_{aes_cmp,nwp_cmp,nwp_pres}.out)
 
@@ -140,3 +145,4 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
 | V20 | sedimentation run-blend energy: record as known difference, no fix | a | a | a | record |
 | V21 | per-column water closure test tolerance 1e-12, hard and default | a | a | a | 1e-12 |
 | V22 | temperature gradient test at cells on T thresholds (C1 band edge, FD error 10x/decade): accept first-order convergence, no check_grads there | a | b (shift T inside band) | a | a |
+| V23 | comparison-field check_grads replaced by an asserted FD sweep on its own projection: min r <= 1e-3 and >= 5x drops 1e-8 -> 1e-10 | b | b | a | b |

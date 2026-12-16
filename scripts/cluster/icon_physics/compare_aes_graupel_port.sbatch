@@ -30,7 +30,7 @@ echo "node $(hostname) $(lscpu | grep 'Model name' | sed 's/.*: *//') sha $EXPEC
 OUT=$B/port_out/aes_${SLURM_JOB_ID:-manual}; mkdir -p "$OUT"
 FX=$PV/banked/fixtures
 cd "$OUT"
-echo "== A hard + glibc + SSE4_2 + no algsimp"; XLA_FLAGS="$F_B" $PY "$PV/port/compare_port.py" "$FX" --libm --gap-json "$OUT/hard_gap.json" || echo "A rc=$?"
+echo "== A hard + glibc + SSE4_2 + no algsimp"; XLA_FLAGS="$F_B" $PY "$PV/port/compare_port.py" "$FX" --libm --gap-json "$OUT/hard_gap.json" || { echo "A rc=$? (hard form not bitwise or crashed)"; exit 6; }
 echo "== B default widths"; $PY "$PV/port/compare_port.py" "$FX" --widths default --gap-json "$OUT/default_widths_gap.json" || echo "B rc=$?"
 echo "== C mutant"; XLA_FLAGS="$F_B" $PY -c "
 import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')

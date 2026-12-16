@@ -142,11 +142,20 @@ def test_gradients_at_the_default(field):
     bad = fd_bad(f, u, STATE + DIAG, [n if k in STATE + ("pflx",) else shp[0] for k in STATE + DIAG],
                  first_order=edge)
     assert not bad, bad
-    # comparison: check_grads' one-eps VJP projection misses by 22 % at eps 1e-7 (41.87 vs 32.75),
-    # but on the same tangent and cotangent FD converges to the VJP 10x per decade, to 6.9e-7 at
-    # eps 1e-12 (port/grad_sweep.py, table in port/RULES.md): an O(eps) C1-edge truncation, not
-    # a wrong gradient. The NWP port's exemption (vote V12)
-    if not edge and field != "comparison_rel_width":
+    if field == "comparison_rel_width":
+        # check_grads' single eps 1e-7 crosses band edges here (VJP projection off by 22 %), so its
+        # own projection (RandomState(0): tangent, then cotangent) must instead converge to the VJP
+        # over eps 1e-8 .. 1e-11: >= 5x drops to 1e-10 and min <= 1e-3 (vote V23; measured 5.1e-2,
+        # 5.1e-3, 5.1e-4, 4.8e-5, port/grad_sweep.py, table in port/RULES.md)
+        rng = np.random.RandomState(0)
+        y, vjp = jax.vjp(f, u)
+        t = rng.randn(*u.shape)
+        c = rng.randn(*np.shape(y))
+        ip = float(np.dot(t.ravel(), np.asarray(vjp(jnp.asarray(c))[0]).ravel()))
+        r = [abs(float(np.dot(((np.asarray(f(u + e * t)) - np.asarray(f(u - e * t))) / (2 * e)).ravel(),
+                              c.ravel())) - ip) / abs(ip) for e in (1e-8, 1e-9, 1e-10, 1e-11)]
+        assert min(r) <= 1e-3 and r[0] >= 5.0 * r[1] and r[1] >= 5.0 * r[2], r
+    elif not edge:
         check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
