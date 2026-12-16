@@ -57,7 +57,7 @@ def _port(*args):
 def test_hard_limit_is_bitwise_with_the_oracle():
     r = _port()
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "arrays bitwise" in r.stdout and " 0/" not in r.stdout
+    assert "RESULT port: 72/72 arrays bitwise" in r.stdout, r.stdout[-3000:]
 
 
 @pytest.mark.parametrize("mutant", sorted(cp.MUTANTS))
@@ -82,7 +82,8 @@ def test_preset_and_ifs_defaults():
 @pytest.mark.parametrize("dt,want", [(450.0, 1350.0), (600.0, 1200.0), (1800.0, 1800.0)])
 def test_icon_call_interval_rounds_up_to_a_multiple_of_dt(dt, want):
     assert w.wms_call_interval(dt, 1200.0) == want
-    assert w.wms_call_interval(dt) == w.wms_call_interval(dt, 0.0)
+    assert w.wms_call_interval(dt) == 3600.0          # SUGWWMS GTPHYGWWMS (IFS), unchanged
+    assert w.wms_call_interval(3600.0) == 7200.0
 
 
 def test_unknown_launch_flux_mode_raises():
@@ -113,8 +114,9 @@ def test_gap_at_the_default_per_column(field):
         assert any(max(c) > 0.0 for c in GAPS[field].values()), f"{field}: no fixture reaches it"
 
 
-@pytest.mark.parametrize("field", sorted(cp.WIDTHS))
+@pytest.mark.parametrize("field", sorted(cp.WIDTHS) + ["all_default"])
 def test_gradient_at_the_default(field):
+    """One width at its default (largest-gap column), and every width at once."""
     name = max(GAPS[field], key=lambda n: max(GAPS[field][n]))
     z, m = CASES[name]
     col = int(np.argmax(GAPS[field][name]))
@@ -132,7 +134,7 @@ def test_gradient_at_the_default(field):
             return jnp.concatenate([du.ravel(), dv.ravel(), fu.ravel() * 1e3, fv.ravel() * 1e3])
         return jax.jit(f)
 
-    f = fn(dict(cp.HARD, **{field: cp.WIDTHS[field]}))
+    f = fn(cp.WIDTHS if field == "all_default" else dict(cp.HARD, **{field: cp.WIDTHS[field]}))
     args = (a["T"], a["u"], a["v"])
     check_grads(f, args, order=1, modes=["rev"], eps=1e-6, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, *args).shape)

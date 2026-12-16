@@ -23,7 +23,7 @@ else, including the operation order, is identical, so `wms_drag` serves both.
 | G-R3 | `IF (lozpr)` ngauss 1 / 2 / 4 | icpl_gwd_prec > 0 only | NOT PORTED (vote G4); no field selects it |
 | G-R4 | `sugwwms` klaunch from `ppref` (> 45000 Pa rule) | same rule as SUGWWMS 49r1 | `wms_launch_level` on the lane's standard pressures (vote G8) |
 | G-R5 | `0.125_vp*ddt_u_gwd(:,1)` | static | `top_layer_factor` multiply, before the cap (ICON order) |
-| G-R6 | `SIGN(MIN(0.05_vp,ABS(x)),x)` | traced state | `smooth_clamp(x, -cap, cap, 1/(w*cap))`, `w = tendency_cap_rel_width` (0.01, vote G5); w = 0 -> `clip`, bitwise (incl. -0.0) |
+| G-R6 | `SIGN(MIN(0.05_vp,ABS(x)),x)` | traced state | `smooth_max_c1(smooth_min_c1(x, cap, w*cap), -cap, w*cap)`, `w = tendency_cap_rel_width` (0.01, votes G5, G14): exact outside the band, exact zero; w = 0 -> `minimum` / `maximum`, bitwise (incl. -0.0) |
 | G-R7 | `ptstep = tcall_gwd` | dt_gwd rounded up to a multiple of dt when `MOD > 10 dbl_eps` (mo_atm_phy_nwp_config isModulo / roundToNextMultiple) | `wms_call_interval(dt, call_interval_s)`; lane kernel recomputes on that interval (vote G7) |
 | G-R8 | `rd`, `cpd`, `grav` from mo_physical_constants (287.04, 1004.64, 9.80665) | oracle comparison only | passed as `R_d`, `c_pd`, `g` from the oracle's own values; the lane passes the repo's constants (as for ifs_wms) |
 
@@ -62,10 +62,11 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
 | G8 | launch level from the lane's standard pressures | A | A | A | A |
 | G9 | compiled ICON oracle, hard form bitwise in x64; IFS outputs preserved | A | A | A | A |
 
-| G10 | fixtures: four (ptstep, flux) arms incl. a synthetic STRESS arm; superadiabatic layer near 200 hPa in the STRESS group | A | A | CODEX3 | A |
-| G11 | a switch still at zero gap is reported UNCOVERED, not iterated | A | A | CODEX3 | A |
-| G12 | banked fixtures here, gaps json + tests in tests/atmosphere/ | A | A | CODEX3 | A |
-| G13 | STRESS arm launch flux 1.0 -> 4.0 Pa (1.0 Pa left the cap unreached, max 0.0457 m/s2) | A | A | CODEX4 | A |
+| G10 | fixtures: four (ptstep, flux) arms incl. a synthetic STRESS arm; superadiabatic layer near 200 hPa in the STRESS group | A | A | A | A |
+| G11 | a switch still at zero gap is reported UNCOVERED, not iterated | A | A | A | A |
+| G12 | banked fixtures here, gaps json + tests in tests/atmosphere/ | A | A | A | A |
+| G13 | STRESS arm launch flux 1.0 -> 4.0 Pa (1.0 Pa left the cap unreached, max 0.0457 m/s2) | A | A | A | A |
+| G14 | tendency cap form (codex review 1): A keep `smooth_clamp` (logaddexp; zero maps to ~2e-47 m/s2 at the default, ~3e-3 at width 0.5); B the repo's C1 band forms (exact zero, bitwise away from the cap, as the other ICON ports' limiters), gaps re-measured | A | B | B (review 1 recommendation) | B |
 
 G3 detail: the arm deck composes `mcfarlane+icon_wms`, as `amip_ifs49r1.yaml`
 composes `mcfarlane+ifs_wms` (production's orographic member kept).
@@ -86,6 +87,19 @@ composes `mcfarlane+ifs_wms` (production's orographic member kept).
   branches, dr_hook.  Traced-state MAX/MIN (N^2 floor, deposition cap, tendency cap)
   are reached per the nonzero gaps above.
 
+Per-width gaps: switching any one width on also leaves the 49r1 port's shared hard branch
+(`hard` = every width 0: the ZCRT eps fallback of vote V7), so each per-width gap includes
+that fallback; the `all_default` row is the production setting.  The lane kernel still
+requires the cell area for `icon_wms` though ICON's constant launch flux never reads it
+(the MPAS lane supplies it; not changed).
+
 ## Review record
 
-(pending)
+- Round 1 (head 36e9e55eed / 6efc909fdd): GLM FIX: composite of both WMS schemes (already
+  refused; test added), heating from capped tendencies (it is: `wms_heating(du, dv)`),
+  `floor(a/b+1)` (ICON's own form, kept), mutant wording. Codex FIX: deck interval resolves
+  to 1800 s (documented), per-width hard-branch confound (documented; all-default gradient
+  test added), cap form (vote G14), factory test for `icon_wms` / `mcfarlane+icon_wms`
+  (added), exact 72/72 count in the hard test, IFS interval asserted on fixed values,
+  bitwise claim scoped to the fixture kernel. Not changed: ctypes shape checks and the
+  area requirement (LOW).

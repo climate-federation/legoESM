@@ -24,16 +24,20 @@ RULE 5 (vote V7, oracle_audit/ifs_port/wms_ozone/VOTES.md), all widths in
   mean deposited   (sum c dF + eps ZCRT_below)/(sum dF + eps), eps = 1e-12 * launch flux.
 The grid-size factor stays hard (static geometry).
 
-ICON 2026.10 (scheme ``icon_wms``, :func:`icon_wms_config`; votes G1-G13,
+ICON 2026.10 (scheme ``icon_wms``, :func:`icon_wms_config`; votes G1-G14,
 .physics-validator/icon_oracle/gwd_wms/port/RULES.md).  ICON's
 ``mo_gwd_wms.gwdrag_wms`` is this routine with 20 phase speeds from 0.25 m/s,
 a constant launch flux ``tune_gfluxlaun`` = 2.5e-3 Pa (``icpl_gwd_prec = 0``: no
 grid-size factor, no Gaussian), followed by ``mo_nwp_gw_interface``'s top-layer
 x0.125 and ``SIGN(MIN(0.05, ABS(x)), x)`` tendency cap, recomputed every
 ``dt_gwd`` = 1200 s.  With every width 0 the port is bitwise with the compiled
-ICON routine (x64, XLA SSE4_2, no algsimp; 72/72 arrays on 12 fixtures).
-KNOWN DIFFERENCES: (1) the cap is ``smooth_clamp`` of width
-``tendency_cap_rel_width * cap`` (0.01; 0 = ICON's clip), and the four widths
+ICON routine on the oracle's fixture columns (given geopotential, constants and
+ptstep; x64, XLA SSE4_2, no algsimp; 72/72 arrays on 12 fixtures).  The returned
+fluxes are ICON's raw ``pfluxu/v``: after the top factor and the cap the
+tendencies are no longer their divergence (as in ICON).
+KNOWN DIFFERENCES: (1) the cap is the C1 band clamp (``smooth_min_c1`` /
+``smooth_max_c1``, exact outside a band of width ``tendency_cap_rel_width * cap``,
+0.01; 0 = ICON's clip; vote G14), and the four widths
 above apply as for IFS: per-column relative gap at ICON's default arms up to
 6.1e-2 (critical-speed and saturation widths), 0.61 on a synthetic 4 Pa,
 86400 s stress arm, cap alone 2.8e-3 there; (2) frictional heating: ICON
@@ -53,7 +57,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.core.smooth import sigmoid_switch, smooth_clamp, smooth_max, smooth_min
+from legoesm.core.smooth import (sigmoid_switch, smooth_max, smooth_max_c1, smooth_min,
+                                 smooth_min_c1)
 
 __physics_contract__ = {
     "summary": (
@@ -433,11 +438,11 @@ def wms_drag(T, u, v, p_full, p_half, geo_full, lat, pgaw, *, launch_level: int,
     if cfg.top_layer_factor != 1.0:       # ICON mo_nwp_gw_interface:261-262
         dudt = dudt.at[:, 0].set(cfg.top_layer_factor * dudt[:, 0])
         dvdt = dvdt.at[:, 0].set(cfg.top_layer_factor * dvdt[:, 0])
-    if cfg.tendency_cap_m_s2 > 0.0:       # ICON :271-274 SIGN(MIN(cap, ABS(x)), x); vote G5
+    if cfg.tendency_cap_m_s2 > 0.0:       # ICON :271-274 SIGN(MIN(cap, ABS(x)), x); votes G5, G14
         cap = cfg.tendency_cap_m_s2
-        s_cap = _sharp(cfg.tendency_cap_rel_width * cap)
-        dudt = smooth_clamp(dudt, -cap, cap, s_cap)
-        dvdt = smooth_clamp(dvdt, -cap, cap, s_cap)
+        w_cap = cfg.tendency_cap_rel_width * cap   # C1 band: exact outside |x -+ cap| < w/2
+        dudt = smooth_max_c1(smooth_min_c1(dudt, cap, w_cap), -cap, w_cap)
+        dvdt = smooth_max_c1(smooth_min_c1(dvdt, cap, w_cap), -cap, w_cap)
     return dudt, dvdt, flux_u, flux_v
 
 
