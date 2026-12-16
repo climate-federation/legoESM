@@ -168,6 +168,10 @@ def test_deepmip_eocene_ocean_start_survives_the_geography_rebuild(tmp_path, _re
     d = rc.main(["--config", str(REPO / "config/esoteric/deepmip_eocene_5x.yaml"),
                  "--geography", geo, "--output", str(tmp_path / "run"), "--days", "1"],
                 build_only=True)
+    f = d._atm.config
+    site = (f.subgrid_orography_path, f.ozone_file, f.aerosol_file)
+    if not all(Path(p).exists() for p in site):
+        pytest.skip("the Eocene deck's site forcing files are not on this machine")
     d._atm.setup()
     d._init_ocean()
     c, st = d.coupled_cfg, d._ocean_state
