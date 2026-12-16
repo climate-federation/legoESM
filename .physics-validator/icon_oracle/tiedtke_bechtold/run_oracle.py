@@ -52,11 +52,14 @@ def cmd_fixtures(lib, out_dir):
     for arm, (mode, rsltn) in fx.ARMS.items():
         for s, d in sets.items():
             st = o.init(mode, rsltn, d["pmean"], lego if mode == 2 else None)
+            pqsen = o.satur(d["pap"], d["pten"], d["pqen"], ktdia=d["ktdia"], kflag=1)
+            stage = o.cuinin_cubasen(d, pqsen)
             before, res = o.cumastrn(d, fx.PTSPHY)
             np.savez(out_dir / f"{arm}_{s}.npz", state=json.dumps(st), ptsphy=fx.PTSPHY, rsltn=rsltn,
                      mode=mode, **{f"in_{k}": v for k, v in before.items()},
                      **{f"in_{k}": d[k] for k in ("ktdia", "pmean")},
-                     **{f"out_{k}": v for k, v in res.items()})
+                     **{f"out_{k}": v for k, v in res.items()},
+                     pqsen=pqsen, **{f"cb_{k}": v for k, v in stage.items()})
             print(f"{arm} {s}: ldcum={res['ildcum'].tolist()} ktype={res['ktype'].tolist()} "
                   f"kcon=({st['kcon1']},{st['kcon2']}) tau={st['tau']:.4g}")
         o.init(mode, rsltn, sets["L137"]["pmean"], lego if mode == 2 else None)

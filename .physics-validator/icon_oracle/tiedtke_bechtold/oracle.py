@@ -15,7 +15,10 @@ STATE_R = ["rg", "rd", "rv", "rcpd", "retv", "rkappa", "rlvtt", "rlstt", "rlmlt"
            "r3les", "r3ies", "r4les", "r4ies", "r5les", "r5ies", "r5alvcp", "r5alscp", "ralvdcp",
            "ralsdcp", "ralfdcp", "rtwat", "rtice", "rticecu", "rtwat_rtice_r", "rtwat_rticecu_r",
            "tau", "mfcfl", "tau0", "rhebc_land", "rhebc_ocean", "rhebc_land_trop",
-           "rhebc_ocean_trop", "texc", "qexc", "rcucov", "rcucov_trop", "entrorg", "detrpen"]
+           "rhebc_ocean_trop", "texc", "qexc", "rcucov", "rcucov_trop", "entrorg", "detrpen",
+           "entstpc1", "entstpc2", "rdepths", "eiscrit", "rprcon", "entrdd", "rmfdeps",
+           "rmfdeps_ocean", "rmfcmax", "rmfcmin", "rmflic", "rmflia", "rmflmax", "rmfdef",
+           "rcpecons", "rtaumel", "entshalp", "ruvper", "tune_grzdc_offset"]
 FOE = ["foealfa", "foeewm", "foedem", "foeldcpm", "foealfcu", "foeewmcu", "foedemcu",
        "foeldcpmcu", "foelhmcu", "foedelta", "foeldcp", "foeewl", "foeewi"]
 
@@ -60,6 +63,9 @@ class Oracle:
         L.oracle_foe.argtypes = [_I, _PD, _PD]
         L.oracle_satur.argtypes = [_I] * 4 + [_PD] * 4
         L.oracle_cuadjtq.argtypes = [_I] * 4 + [_PD] * 3 + [_PI]
+        L.oracle_cuinin_cubasen.argtypes = ([_I] * 3 + [_PI] * 2 + [_PD] * 2 + [_PD] * 11
+                                            + [_PI] * 2 + [_PD] * 12 + [_PD] * 5 + [_PD]
+                                            + [_PI] * 5 + [_PD])
         L.oracle_cumastrn.argtypes = ([_I] * 3 + [_D] + [_I] * 3
                                       + [_PI if k == "i" else _PD for _, k, _, _ in CU_ARGS])
 
@@ -67,7 +73,7 @@ class Oracle:
         c = np.zeros(10, order="F") if consts is None else np.array(consts, np.float64, order="F")
         pm = np.array(pmean, np.float64, order="F")
         self.lib.oracle_init(mode, rsltn, pm.size, pm, c)
-        r = np.zeros(40, order="F"); ii = np.zeros(8, np.int32, order="F")
+        r = np.zeros(64, order="F"); ii = np.zeros(8, np.int32, order="F")
         self.lib.oracle_get_state(r, ii)
         st = dict(zip(STATE_R, r.tolist()))
         st["kcon1"], st["kcon2"] = int(ii[0]), int(ii[1])
@@ -91,6 +97,36 @@ class Oracle:
         fl = np.array(flag, np.int32, order="F")
         self.lib.oracle_cuadjtq(t.shape[0], t.shape[1], kk, kcall, psp, t, q, fl)
         return t, q
+
+    def cuinin_cubasen(self, fx, pqsen):
+        """CUININ + CUBASEN with CUMASTRN's initial values (mo_cumaster.f90:620-703)."""
+        klon, klev = fx["pten"].shape
+        F = lambda a, dt=np.float64: np.array(a, dt, order="F", copy=True)  # noqa: E731
+        ins = {k: F(fx[k]) for k in ("mtnmask", "fac_entrorg", "pten", "pqen", "puen", "pven",
+                                     "pvervel", "pgeo", "paph", "pgeoh", "pqhfl", "pahfs")}
+        ins["pqsen"] = F(pqsen)
+        il = {k: F(fx[k], np.int32) for k in ("ildland", "ildlake")}
+        z2 = lambda: np.zeros((klon, klev), order="F")  # noqa: E731
+        o = {k: z2() for k in ("ptenh", "pqenh", "pqsenh", "ptu0", "pqu0", "ptd", "pqd", "puu0",
+                               "pvu0", "pud", "pvd", "plu0", "ptu", "pqu", "plu", "puu", "pvu")}
+        o["pwubase"], o["pcape"] = np.zeros(klon, order="F"), np.zeros(klon, order="F")
+        i = {"klwmin": np.zeros(klon, np.int32, order="F"),
+             "klab0": np.zeros((klon, klev), np.int32, order="F"),
+             "klab": np.zeros((klon, klev), np.int32, order="F"),
+             "ildcum": np.zeros(klon, np.int32, order="F"), "kcbot": np.zeros(klon, np.int32, order="F"),
+             "kctop": np.full(klon, klev, np.int32, order="F"), "kdpl": np.zeros(klon, np.int32, order="F")}
+        before = {k: v.copy(order="F") for k, v in ins.items()}
+        self.lib.oracle_cuinin_cubasen(
+            klon, klev, fx["ktdia"], il["ildland"], il["ildlake"], ins["mtnmask"], ins["fac_entrorg"],
+            *[ins[k] for k in ("pten", "pqen", "pqsen", "puen", "pven", "pvervel", "pgeo", "paph",
+                               "pgeoh", "pqhfl", "pahfs")],
+            i["klwmin"], i["klab0"],
+            *[o[k] for k in ("ptenh", "pqenh", "pqsenh", "ptu0", "pqu0", "ptd", "pqd", "puu0",
+                             "pvu0", "pud", "pvd", "plu0", "ptu", "pqu", "plu", "puu", "pvu")],
+            o["pwubase"], i["klab"], i["ildcum"], i["kcbot"], i["kctop"], i["kdpl"], o["pcape"])
+        for k in ins:
+            assert np.array_equal(ins[k], before[k]), f"INTENT(IN) {k} modified"
+        return {**o, **i}
 
     def cumastrn(self, fx, ptsphy, l_lpi=False, l_lfd=False, ltke=True):
         klon, klev = fx["pten"].shape

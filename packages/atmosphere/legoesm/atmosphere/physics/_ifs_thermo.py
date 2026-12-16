@@ -64,6 +64,19 @@ _W_EPCU = _W_REL * QSAT_CAP   # e/p against QSAT_CAP (O(1) ratio)
 RKOOP1 = 2.583           # suphec.F90:253  Koop homogeneous-nucleation fit
 RKOOP2 = 0.48116e-2      # suphec.F90:254  [K-1]
 
+_exp = jnp.exp   # hook: the ICON oracle comparison swaps in glibc exp (XLA's exp is not glibc's)
+
+# --- ICON native constants (ICON 2026.10 mo_cuparameters.f90 sucst / su_yoethf), for the
+# ICON Tiedtke-Bechtold oracle arm N; the production bundle stays lego_thermo() ---
+ICON_RG = 9.80665                       # sucst :rg
+ICON_RA = 6371229.0                     # sucst :ra
+ICON_RNAVO, ICON_RKBOL = 6.0221367e23, 1.380658e-23   # sucst Avogadro, Boltzmann
+ICON_RMD, ICON_RMV = 28.9644, 18.0153   # sucst dry-air / vapour molar masses [g mol-1]
+ICON_RLVTT, ICON_RLSTT = 2.5008e6, 2.8345e6   # sucst latent heats at RTT [J kg-1]
+ICON_RTT = 273.16                       # sucst triple point [K]
+ICON_E0_PA = 611.21                     # su_yoethf r2es = 611.21*rd/rv
+ICON_R3LES, ICON_R4LES = 17.502, 32.19  # su_yoethf liquid Tetens
+
 
 class IFSThermo(NamedTuple):
     """yomcst / yoethf values used by the IFS convection (no defaults: build
@@ -124,6 +137,17 @@ def ifs_thermo(*, RG, RD, RV, RCPD, RLVTT, RLMLT, RTT, RA, R2ES, R3LES, R4LES,
         RTWAT_RTICECU_R=1.0 / (RTWAT - RTICECU))
 
 
+def icon_thermo() -> IFSThermo:
+    """ICON's own convection constants (mo_cuparameters.f90 sucst + su_yoethf), in the
+    Fortran operation order: R = RNAVO*RKBOL, RD = 1000*R/RMD, RV = 1000*R/RMV,
+    RCPD = 3.5*RD, RLMLT = RLSTT - RLVTT, R2ES = 611.21*RD/RV."""
+    r = ICON_RNAVO * ICON_RKBOL
+    rd, rv = 1000.0 * r / ICON_RMD, 1000.0 * r / ICON_RMV
+    return ifs_thermo(RG=ICON_RG, RD=rd, RV=rv, RCPD=3.5 * rd, RLVTT=ICON_RLVTT,
+                      RLMLT=ICON_RLSTT - ICON_RLVTT, RTT=ICON_RTT, RA=ICON_RA,
+                      R2ES=ICON_E0_PA * rd / rv, R3LES=ICON_R3LES, R4LES=ICON_R4LES)
+
+
 def lego_thermo() -> IFSThermo:
     """legoESM constants; liquid Tetens = legoesm.thermo.saturation_vapor_pressure
     (e = E0*exp(A*(T-RTT)/(T-(RTT-B))), R2ES = E0*RD/RV as in suphec)."""
@@ -159,18 +183,18 @@ def foealfcu(th, t, sm=None):
 
 
 def ew_mixed(th, a, t):
-    return th.R2ES * (a * jnp.exp(th.R3LES * (t - th.RTT) / (t - th.R4LES))
-                      + (1.0 - a) * jnp.exp(th.R3IES * (t - th.RTT) / (t - th.R4IES)))
+    return th.R2ES * (a * _exp(th.R3LES * (t - th.RTT) / (t - th.R4LES))
+                      + (1.0 - a) * _exp(th.R3IES * (t - th.RTT) / (t - th.R4IES)))
 
 
 def foeeliq(th, t):
     """fcttre.func.h FOEELIQ: liquid-only Tetens."""
-    return th.R2ES * jnp.exp(th.R3LES * (t - th.RTT) / (t - th.R4LES))
+    return th.R2ES * _exp(th.R3LES * (t - th.RTT) / (t - th.R4LES))
 
 
 def foeeice(th, t):
     """fcttre.func.h FOEEICE: ice-only Tetens."""
-    return th.R2ES * jnp.exp(th.R3IES * (t - th.RTT) / (t - th.R4IES))
+    return th.R2ES * _exp(th.R3IES * (t - th.RTT) / (t - th.R4IES))
 
 
 def foeewm(th, t):
@@ -225,6 +249,16 @@ def satur_qsat(th, t, p, kflag=0):
     return zqs / (1.0 - th.RETV * zqs)
 
 
+def icon_satur_qsat(th, t, p, q):
+    """ICON mo_adjust.f90 SATUR, LPHYLIN = .FALSE., KFLAG = 1 (as CUMASTRN calls it):
+    ZQS = MIN(0.5, FOEEWMCU(T)/P), PQSAT = ZQS / (1 - RETV*PQV).  Unlike OpenIFS
+    (:func:`satur_qsat`) the virtual correction uses the specific humidity Q, not
+    ZQS.  The 0.5 cap is kept hard (vote D8): a safety cap, binding only where the
+    saturation pressure exceeds half the air pressure."""
+    zqs = jnp.minimum(QSAT_CAP, foeewmcu(th, t) / p)
+    return zqs * (1.0 / (1.0 - th.RETV * q))
+
+
 # ---------------------------------------------------------------------------
 # CUADJTQ (LPHYLIN = .FALSE.), one point
 # ---------------------------------------------------------------------------
@@ -252,8 +286,8 @@ def _adj_mixed(th, psp, t, q, sm=None):
         zl = 1.0 / (t - th.R4LES)
         zi = 1.0 / (t - th.R4IES)
         a = foealfcu(th, t, sm)
-        zqsat = th.R2ES * (a * jnp.exp(th.R3LES * (t - th.RTT) * zl)
-                           + (1.0 - a) * jnp.exp(th.R3IES * (t - th.RTT) * zi))
+        zqsat = th.R2ES * (a * _exp(th.R3LES * (t - th.RTT) * zl)
+                           + (1.0 - a) * _exp(th.R3IES * (t - th.RTT) * zi))
         zqsat = cap(zqsat * zqp)
         zcor = 1.0 - th.RETV * zqsat
         zf = a * th.R5ALVCP * zl ** 2 + (1.0 - a) * th.R5ALSCP * zi ** 2
@@ -277,7 +311,7 @@ def _adj_liquid(th, psp, t, q, sm=None):
 
     def cond(t, q, cap):
         zl = 1.0 / (t - th.R4LES)
-        zqsat = cap(th.R2ES * jnp.exp(th.R3LES * (t - th.RTT) * zl) * zqp)
+        zqsat = cap(th.R2ES * _exp(th.R3LES * (t - th.RTT) * zl) * zqp)
         zcor = 1.0 - th.RETV * zqsat
         zf = th.R5ALVCP * zl ** 2
         return (q * zcor ** 2 - zqsat * zcor) / (zcor ** 2 + zqsat * zf)

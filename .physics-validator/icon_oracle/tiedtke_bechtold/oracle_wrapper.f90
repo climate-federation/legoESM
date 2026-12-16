@@ -14,11 +14,14 @@ MODULE icon_tb_oracle
   USE mo_cuparameters, ONLY: sucst, su_yoethf, sucumf, suphli, suvdf, suvdfs, sucldp, &
        & icapdcycl, rg, rd, rv, rcpd, retv, rkappa, rlvtt, rlstt, rlmlt, rtt, &
        & r2es, r3les, r3ies, r4les, r4ies, r5les, r5ies, r5alvcp, r5alscp, ralvdcp, ralsdcp, &
-       & ralfdcp, rtwat, rtber, rtbercu, rtice, rticecu, rtwat_rtice_r, rtwat_rticecu_r
+       & ralfdcp, rtwat, rtber, rtbercu, rtice, rticecu, rtwat_rtice_r, rtwat_rticecu_r, &
+       & rmfdeps, rmfdeps_ocean, rmfcmax, rmfcmin, rmflic, rmflia, rmflmax, rmfdef, rcpecons, &
+       & rtaumel, entshalp, ruvper
   USE mo_cufunctions, ONLY: foealfa, foeewm, foedem, foeldcpm, foealfcu, foeewmcu, foedemcu, &
        & foeldcpmcu, foelhmcu, foedelta, foeldcp, foeewl, foeewi
   USE mo_adjust, ONLY: satur, cuadjtq
   USE mo_cumaster, ONLY: cumastrn
+  USE mo_cuinit, ONLY: cuinin, cubasen
   IMPLICIT NONE
   PRIVATE
   TYPE(t_phy_params), SAVE :: phy
@@ -104,7 +107,7 @@ CONTAINS
 
   ! the constants and phy_params the port must reproduce (order: see oracle.py)
   SUBROUTINE oracle_get_state(r, ii) BIND(C, name='oracle_get_state')
-    REAL(c_double), INTENT(OUT) :: r(40)
+    REAL(c_double), INTENT(OUT) :: r(64)
     INTEGER(c_int), INTENT(OUT) :: ii(8)
     r = 0._wp
     r(1:27) = (/ rg, rd, rv, rcpd, retv, rkappa, rlvtt, rlstt, rlmlt, rtt, r2es, r3les, r3ies, &
@@ -113,6 +116,9 @@ CONTAINS
     r(28:40) = (/ phy%tau, phy%mfcfl, phy%tau0, phy%rhebc_land, phy%rhebc_ocean, &
          & phy%rhebc_land_trop, phy%rhebc_ocean_trop, phy%texc, phy%qexc, phy%rcucov, &
          & phy%rcucov_trop, phy%entrorg, phy%detrpen /)
+    r(41:59) = (/ phy%entstpc1, phy%entstpc2, phy%rdepths, phy%eiscrit, phy%rprcon, phy%entrdd, &
+         & rmfdeps, rmfdeps_ocean, rmfcmax, rmfcmin, rmflic, rmflia, rmflmax, rmfdef, rcpecons, &
+         & rtaumel, entshalp, ruvper, phy%tune_grzdc_offset /)
     ii = 0
     ii(1:2) = (/ phy%kcon1, phy%kcon2 /)
   END SUBROUTINE oracle_get_state
@@ -209,5 +215,47 @@ CONTAINS
     ildcum = MERGE(1, 0, ldcum)
     ktype = iktype; kcbot = ikcbot; kctop = ikctop
   END SUBROUTINE oracle_cumastrn
+
+  ! CUININ then CUBASEN, called as mo_cumaster.f90:710-751 calls them (njkt1/2 = kcon1/2,
+  ! the phy_params of oracle_init).  Every argument array is the caller's; the INOUT ones
+  ! carry CUMASTRN's initial values in (zeros, ictop0 = klev; set by oracle.py).  The
+  ! cuinin outputs are returned separately (copied before CUBASEN overwrites them).
+  SUBROUTINE oracle_cuinin_cubasen(klon, klev, ktdia, ildland, ildlake, mtnmask, fac_entrorg, &
+       & pten, pqen, pqsen, puen, pven, pvervel, pgeo, paph, pgeoh, pqhfl, pahfs, &
+       & klwmin, klab0, ptenh, pqenh, pqsenh, ptu0, pqu0, ptd, pqd, puu0, pvu0, pud, pvd, plu0, &
+       & ptu, pqu, plu, puu, pvu, pwubase, klab, ildcum, kcbot, kctop, kdpl, pcape) &
+       & BIND(C, name='oracle_cuinin_cubasen')
+    INTEGER(c_int), VALUE :: klon, klev, ktdia
+    INTEGER(c_int), INTENT(IN) :: ildland(klon), ildlake(klon)
+    REAL(c_double), INTENT(IN) :: mtnmask(klon), fac_entrorg(klon)
+    REAL(c_double), INTENT(IN) :: pten(klon, klev), pqen(klon, klev), pqsen(klon, klev), &
+         & puen(klon, klev), pven(klon, klev), pvervel(klon, klev), pgeo(klon, klev), &
+         & paph(klon, klev+1), pgeoh(klon, klev+1), pqhfl(klon, klev+1), pahfs(klon, klev+1)
+    INTEGER(c_int), INTENT(INOUT) :: klwmin(klon), klab0(klon, klev), klab(klon, klev), &
+         & ildcum(klon), kcbot(klon), kctop(klon), kdpl(klon)
+    REAL(c_double), INTENT(INOUT) :: ptenh(klon, klev), pqenh(klon, klev), pqsenh(klon, klev), &
+         & ptu0(klon, klev), pqu0(klon, klev), ptd(klon, klev), pqd(klon, klev), &
+         & puu0(klon, klev), pvu0(klon, klev), pud(klon, klev), pvd(klon, klev), plu0(klon, klev), &
+         & ptu(klon, klev), pqu(klon, klev), plu(klon, klev), puu(klon, klev), pvu(klon, klev), &
+         & pwubase(klon), pcape(klon)
+    LOGICAL :: ldland(klon), ldlake(klon), ldcum(klon)
+    INTEGER :: iklwmin(klon), iklab(klon, klev), ikcbot(klon), ikctop(klon), ikdpl(klon)
+    REAL(wp) :: vv650(klon)
+    ldland = ildland /= 0; ldlake = ildlake /= 0; ldcum = ildcum /= 0
+    iklwmin = klwmin; iklab = klab0; ikcbot = kcbot; ikctop = kctop; ikdpl = kdpl
+    vv650 = 0._wp
+    CALL cuinin(1, klon, klon, ktdia, klev, phy%kcon2, pten, pqen, pqsen, puen, pven, &
+         & pvervel, pgeo, paph, iklwmin, iklab, ptenh, pqenh, pqsenh, pgeoh, &
+         & ptu0, pqu0, ptd, pqd, puu0, pvu0, pud, pvd, plu0, .FALSE.)
+    klwmin = iklwmin; klab0 = iklab
+    ptu = ptu0; pqu = pqu0; plu = plu0; puu = puu0; pvu = pvu0
+    CALL cubasen(1, klon, klon, ktdia, klev, phy%kcon1, phy%kcon2, &
+         & phy%entrorg, fac_entrorg, phy%entstpc1, phy%entstpc2, phy%rdepths, &
+         & phy%texc, phy%qexc, phy%lgrayzone_deepconv, phy%itype_parcel_ascent, mtnmask, &
+         & ldland, ldlake, ptenh, pqenh, pgeoh, paph, pqhfl, pahfs, pten, pqen, pqsen, pgeo, &
+         & puen, pven, ptu, pqu, plu, puu, pvu, pwubase, iklab, ldcum, ikcbot, ikctop, ikdpl, &
+         & pcape, vv650, phy%lvv_shallow_deep, .FALSE.)
+    klab = iklab; ildcum = MERGE(1, 0, ldcum); kcbot = ikcbot; kctop = ikctop; kdpl = ikdpl
+  END SUBROUTINE oracle_cuinin_cubasen
 
 END MODULE icon_tb_oracle
