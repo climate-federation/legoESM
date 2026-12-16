@@ -43,7 +43,7 @@ build() {  # build <name> <flags>
   $PY "$PV/make_stubs.py" "$S" "$O/stubs.f90"
   for s in $SRCS; do
     [ "$s" = STUBS ] && s=$O/stubs.f90
-    $FC $flags -cpp -fPIC -ffree-line-length-none -J"$O/mod" -I"$O/mod" -c "$s" -o "$O/obj/$(basename "$s" .f90).o"
+    $FC $flags -cpp -fPIC -ffree-line-length-none -J"$O/mod" -I"$O/mod" -I"$S/include" -c "$s" -o "$O/obj/$(basename "$s" .f90).o"
   done
   $FC $flags -shared -Wl,-Bsymbolic -o "$O/liboracle.so" "$O"/obj/*.o
   echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16) flags='$flags'"
