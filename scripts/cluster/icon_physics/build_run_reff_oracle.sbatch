@@ -63,7 +63,7 @@ build() {  # build <name> <flags>
     -DFS_ENABLE_BACKTRACE_TEST=OFF > "$O/fs_cmake.log"
   $CMAKE --build "$O/fs" -j 2 > "$O/fs_build.log"
   local FSM=$O/fs/src/mod FSL=$O/fs/src/libfortran-support.a
-  local cf="$flags -fPIC -J$O/mod -I$O/mod -I$FSM -I$ICON/src/include"
+  local cf="$flags -ffree-line-length-none -fPIC -J$O/mod -I$O/mod -I$FSM -I$ICON/src/include"  # mo_index_list has 132+ char lines
   $FC $cf -c "$B/ext/iconmath/src/support/mo_math_constants.f90" -o "$O/obj/mo_math_constants.o"
   for s in $SRCS; do
     case $s in
@@ -122,7 +122,7 @@ if [ -f "$PV/port/compare_port.py" ]; then
   cd "$OUT"
   echo "== A hard + glibc + SSE4_2 + no algsimp"
   XLA_FLAGS="$F_B" $PY "$PV/port/compare_port.py" "$FX" --libm --gap-json "$OUT/hard_gap.json" || fail "A port not bitwise"
-  for mut in eps32 pow; do
+  for mut in qcrit pow; do
     echo "== C mutant $mut"
     XLA_FLAGS="$F_B" $PY "$PV/port/compare_port.py" "$FX" --libm --mutant $mut | tail -1 && rc=0 || rc=$?
     case $rc in 4) echo "C $mut rc=4 (not bitwise, expected)";; 0) fail "MUTANT $mut BITWISE: control cannot fail";; *) fail "mutant $mut crashed rc=$rc";; esac
