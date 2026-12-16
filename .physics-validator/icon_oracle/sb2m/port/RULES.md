@@ -24,7 +24,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S2 | `LOG`, `TANH`, `x**y` real | real(8), runtime args | `_log`, `_tanh`, `_pow` hooks (glibc in the bitwise run) |
 | S3 | `x**3`, `x**4` | real, integer literal | `x*(x*x)`, `(x*x)*(x*x)` (graupel R4) |
 | S4 | `N_sc**n_f`, `L_wd**2`, `pi/6*rho_w` and other PARAMETER expressions | compile-time folded (MPFR, correctly rounded) | host-side Python float64 in the same order |
-| S5 | per-level `clouds_twomoment(ik_slice k..k)` inside the sedimentation loop `k = kts+1, kte` | `i2mom_solver = 1` | `lax.scan` over 0-based `k = 1..nlev-1`; carry = rain q/n fluxes and speeds; level 0 untouched |
+| S5 | per-level `clouds_twomoment(ik_slice k..k)` inside the sedimentation loop `k = kts+1, kte` | `i2mom_solver = 1` | `lax.scan` over 0-based `k = 1..nlev-1`; carry = rain q/n fluxes and speeds; level 0 (= ICON `ks`) skips per-level microphysics and sedimentation but gets the entry/exit clips, density conversion and number limits |
 | S6 | `ccn_activation_sk_4d` uses `cloud%q(i,kp1)` | k ascending, kp1 not yet processed | `qc_kp1` = prepared (post-`prepare_twomoment`) input |
 | S7 | Segal-Khain `otab` literals `42.2e6_wp` | source literal | `float("42.2e6")` parsed, not `42.2*1e6` |
 | S8 | `MIN(FLOOR((x - x(1))*odx) + 1, n-1)` 1-based table index | x clamped into table | `min(floor((x - x[0])*odx), n-2)` 0-based |

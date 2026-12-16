@@ -48,9 +48,13 @@ def glibc_hook(name, nargs):
 
 
 def stats(a, b):
-    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    a, b = np.asarray(a), np.asarray(b)
+    if a.dtype != np.float64 or b.dtype != np.float64:
+        return dict(n=a.size, n_not_bitwise=max(a.size, 1), max_abs=float("inf"),
+                    max_rel=float("inf"), first=f"dtype {a.dtype}/{b.dtype}")
     if a.shape != b.shape:
-        return dict(n=-1, n_not_bitwise=-1, max_abs=float("inf"), max_rel=float("inf"))
+        return dict(n=a.size, n_not_bitwise=max(a.size, b.size, 1), max_abs=float("inf"),
+                    max_rel=float("inf"), first="shape")
     ne = a.view(np.int64) != b.view(np.int64)
     d = np.abs(a - b)
     rel = d / np.maximum(np.abs(b), 1e-300)
@@ -105,6 +109,14 @@ def main():
         m._exp, m._log, m._pow, m._tanh = (glibc_hook("exp", 1), glibc_hook("log", 1),
                                            glibc_hook("pow", 2), glibc_hook("tanh", 1))
     fix = Path(a.fixdir)
+    need = ["coefficients", "sk_table", "mcrph_dt30", "mcrph_dt60"] + [
+        f"proc_{i}_{n}" for i, n in enumerate(("autoconversionSB", "accretionSB", "rain_selfcollectionSB",
+                                               "rain_evaporation", "ccn_activation_sk_4d", "set_default_n",
+                                               "sedi_vel_rain"), 1)]
+    missing = [n for n in need if not (fix / f"{n}.npz").exists()]
+    if missing:
+        print(f"RESULT port-vs-oracle: MISSING fixtures {missing}")
+        return MISMATCH_EXIT
     report, bad = {}, 0
     # host-side coefficients and table
     oc = np.load(fix / "coefficients.npz")

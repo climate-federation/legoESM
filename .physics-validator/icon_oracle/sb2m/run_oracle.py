@@ -91,10 +91,11 @@ def _column(nlev, ztop, t_sfc, lapse, p_sfc=100000.0):
 
 def fixture_cases(nlev=30):
     """Synthetic warm ice-free columns (vote V6 + GLM's two extra columns 7, 8; column 10 from
-    GLM review round 2: autoconversion tau cap, activation N_c clamp in an inactive cell, ninact)."""
+    GLM review round 2: autoconversion tau cap, activation N_c clamp in an inactive cell, ninact;
+    column 11 from codex review round 1: activation edge branches)."""
     rng = np.random.default_rng(20261216)
     cols = []
-    for c in range(11):
+    for c in range(12):
         ztop = 5000.0 if c == 9 else 3500.0
         t_sfc, lapse = (310.0, 0.006) if c == 9 else (300.0, 0.0065)
         hhl, tk, pres = _column(nlev, ztop, t_sfc, lapse)
@@ -158,6 +159,16 @@ def fixture_cases(nlev=30):
             d["qnr"] = np.where(cl, 2e3, 0.0)
             d["qv"] = np.where(cl, qsat, d["qv"])
             d["w"][:] = -0.2
+        elif c == 11:  # activation edge branches (codex review): sub-floor updraft, updraft above
+            # the table, vapour-limited nucleation, bottom-level exemption (qc grows downward)
+            d["qnc"] = np.where(lev > 1, 1e6, 0.0)
+            d["qc"] = np.where((lev > 1) & (lev < 25), 2e-4, 0.0)
+            d["qc"][25:] = 1e-4 * (lev[25:] - 24)
+            d["w"][3:10] = 0.05
+            d["w"][10:18] = 7.0
+            d["w"][18:25] = 1.0
+            d["w"][26:] = 1.0
+            d["qv"] = np.where((lev >= 17) & (lev < 24), 1e-9, qsat)
         cols.append(d)
     a = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
     tv = a["tk"] * (1.0 + (constants.R_v / R_D_ICON - 1.0) * a["qv"])
@@ -209,11 +220,18 @@ def cmd_fixtures(args):
 def cmd_compare(args):
     A, B = Path(args.a), Path(args.b)
     tot = bad = 0
-    for fa in sorted(A.glob("*.npz")):
-        za, zb = np.load(fa), np.load(B / fa.name)
-        for k in za.files:
-            if fa.name.startswith(("mcrph", "proc")) and not k.startswith("out_"):
-                continue
+    na, nb = sorted(p.name for p in A.glob("*.npz")), sorted(p.name for p in B.glob("*.npz"))
+    if not na or na != nb:
+        print(f"RESULT compare {A.name} vs {B.name}: FILE SETS DIFFER or empty ({len(na)} vs {len(nb)})")
+        return 4
+    for name in na:
+        fa = A / name
+        za, zb = np.load(fa), np.load(B / name)
+        if sorted(za.files) != sorted(zb.files):
+            print(f"  differs: {name} key sets")
+            bad += 1
+            continue
+        for k in za.files:      # inputs and dt too: both sides must have run the same state
             tot += 1
             x, y = np.asarray(za[k], np.float64), np.asarray(zb[k], np.float64)
             if x.shape != y.shape or not np.array_equal(x.view(np.int64), y.view(np.int64)):

@@ -36,16 +36,22 @@ def _fixture_state(**over):
     return s
 
 
-@pytest.mark.parametrize("over", ["cold", "ice"])
+@pytest.mark.parametrize("over", ["cold", "nan", "ice"])
 def test_outside_stage1_domain_raises(over):
     s = _fixture_state()
-    if over == "cold":
+    if over in ("cold", "nan"):
         s["tk"] = s["tk"].copy()
-        s["tk"][0, -1] = m.constants.T_freeze
+        s["tk"][0, -1] = m.constants.T_freeze if over == "cold" else np.nan
     else:
         s["qs"] = np.full_like(s["qv"], 1e-6)
     with pytest.raises(Exception, match="stage-1 warm chain"):
         jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
+
+
+@pytest.mark.parametrize("key", ["nccn", "ninpot", "qgl", "qhl"])
+def test_unported_icon_fields_raise(key):
+    with pytest.raises(ValueError, match="not ported"):
+        m.icon_2mom_warm(_fixture_state(**{key: np.zeros((1, 1))}), m.icon_2mom_constants(), 30.0)
 
 
 @pytest.mark.parametrize("fix", ["mcrph_dt30", "mcrph_dt60"])

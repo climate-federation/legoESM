@@ -489,27 +489,35 @@ def _clouds_twomoment_level(c, dt, lev, qv, qc, nc, qr, nr):
 
 
 _ICE_KEYS = ("qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh")
+_UNSUPPORTED_KEYS = ("nccn", "ninpot", "qgl", "qhl")
 
 
 def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     """``two_moment_mcrph`` (NWP inwp_gscp=4 default call) on warm, ice-free columns.
 
     ``state``: ``tk, qv, qc, qnc, qr, qnr, ninact, rho, pres, dz`` (ncol, nlev) and
-    ``hhl, w`` (ncol, nlev+1), ICON-native units, level 0 = top.  ``c`` =
+    ``hhl, w`` (ncol, nlev+1), ICON-native units, level 0 = ICON's ``ks`` (NWP passes
+    ``kstart_moist``): pass the column from ``ks`` down.  Level 0 gets the entry/exit clips,
+    density conversions and number limits but no per-level microphysics or sedimentation.  ``c`` =
     :func:`icon_2mom_constants`.  Returns the updated ``tk, qv, qc, qnc, qr, qnr,
     ninact``, ``prec_r`` [kg/m^2/s] (ICON's surface rain rate = the NEW bottom flux F_new) and
     ``rain_flux_now`` [kg/m^2/s] (the explicit bottom flux F_now).  Column water closes as
-    dW = -0.5 dt (F_now + F_new), not -dt prec_r (ICON's semi-implicit scheme).  Fails (``equinox.error_if``) if any level is at
-    or below tmelt or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
+    dW = -0.5 dt (F_now + F_new), not -dt prec_r (ICON's semi-implicit scheme), with W taken
+    after the entry clipping of negative q_r (which, as in ICON, adds water).  Fails (``equinox.error_if``) if any level is at
+    or below tmelt or non-finite, or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
     given) is non-zero: those cells need the stage-2 ice processes.
     """
+    extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
+    if extra:
+        raise ValueError(f"icon_2mom_warm: {extra} change ICON's execution path (prognostic "
+                         "CCN / IN / liquid-on-ice) and are not ported")
     s = {k: jnp.asarray(v) for k, v in state.items()}
-    bad = jnp.any(s["tk"] <= c["tmelt"])
+    bad = jnp.any(~(s["tk"] > c["tmelt"]) | ~jnp.isfinite(s["tk"]))
     for k in _ICE_KEYS:
         if k in s:
             bad = bad | jnp.any(s[k] != 0.0)
-    tk = eqx.error_if(s["tk"], bad, "icon_2mom_warm: a level at or below tmelt or an ice "
-                      "species is present; only the stage-1 warm chain is ported")
+    tk = eqx.error_if(s["tk"], bad, "icon_2mom_warm: a level at or below tmelt (or non-finite) "
+                      "or an ice species is present; only the stage-1 warm chain is ported")
     rho, dz, hhl, w = s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
     qr_in = jnp.where(s["qr"] < 0.0, 0.0, s["qr"])          # driver entry clipping

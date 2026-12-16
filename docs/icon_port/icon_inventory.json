@@ -638,11 +638,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 217,
     "name": "sedi_vel_rain",
-    "ported": true,
-    "oracle_match": true,
+    "ported": false,
+    "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "_icon_2mom.py stage 1 luse_mu_Dm_rain=F arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: luse_mu_Dm_rain=T"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -730,21 +730,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 471,
     "name": "autoconversionsb",
-    "ported": true,
-    "oracle_match": true,
+    "ported": false,
+    "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "_icon_2mom.py stage 1 lturb_enhc=F arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: lturb_enhc=T"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 546,
     "name": "accretionsb",
-    "ported": true,
-    "oracle_match": true,
+    "ported": false,
+    "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "_icon_2mom.py stage 1 lturb_enhc=F arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: lturb_enhc=T"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -814,11 +814,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 982,
     "name": "rain_evaporation",
-    "ported": true,
-    "oracle_match": true,
+    "ported": false,
+    "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "_icon_2mom.py stage 1 luse_mu_Dm_rain=F, rain_gfak>0 arm; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: luse_mu_Dm_rain=T, rain_gfak<=0, reduce_evaporation"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1094,11 +1094,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 4812,
     "name": "ccn_activation_sk_4d",
-    "ported": true,
-    "oracle_match": true,
+    "ported": false,
+    "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "_icon_2mom.py stage 1 no prognostic CCN (n_cn absent); bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: prognostic CCN (n_cn), lincloud_nuc=F"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
