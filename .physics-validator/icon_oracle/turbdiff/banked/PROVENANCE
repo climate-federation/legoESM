@@ -20,3 +20,6 @@ every column had h_atm = 9.375 m < 10 m (the message said >= 10 m).
 stage 2b RULE 5 smoothing: bank unchanged.  At ICON_TURB_HARD_LIMIT the port is still
 RESULT turbtran BITWISE_EQUAL (glibc hooks); smooth-default gaps written by smooth_gaps.py
 to tests/atmosphere/physics/turbulence/icon_turb_transfer_smooth_gaps.json.
+
+review round 2 (R1-R9): bank unchanged; gaps JSON regenerated per output and column (R6)
+by DEV job 11789345; the hard limit is re-checked bitwise by the pinned job on this head.

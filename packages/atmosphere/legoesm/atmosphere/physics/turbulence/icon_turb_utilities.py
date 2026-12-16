@@ -275,7 +275,9 @@ def init_basic_atmo_turb(cfg, cl, tur_len, frm, frh, *, lextinit, k_is_km):
     """
     sw = switches(cfg)
     frm_n = (1.0 - cl.rim) * frm
-    neutral = sw.cgt(frh >= frm_n, frh, frm_n)
+    # a >= b as 1 - step(b - a): exactly 1 on the tie, the hard side (step_rel convention)
+    neutral = sw.le("comparison_rel_width", frh >= frm_n, frm_n - frh,
+                    jnp.abs(frh) + jnp.abs(frm_n))
     fakt = if_(neutral, 1.0 / cl.rim - 1.0, frh / sw.safe(frm - frh, not_(neutral)))
     tkvm = tur_len * (cl.sm_0 - (cl.a_6 + cl.a_3) * fakt)
     tkvh = if_(neutral, tkvm, tur_len * (cl.sh_0 - cl.a_5 * fakt))
@@ -306,8 +308,8 @@ def turb_cloud(cfg, prs, t, qv, rcld):
     qs = zqvap(zpsat_w(t), pdry)
     gam = 1.0 / (1.0 + _LHOCP * zdqsdt(t, qs))
     dq = qv - qs
-    sig_s = jnp.abs(_RSIG_MAX * qs) + jnp.abs(rcld)        # sign-test scales (S3)
-    dq_s = jnp.abs(qv) + jnp.abs(qs)
+    sig_s = jnp.abs(_RSIG_MAX * qs)     # scale of sig <= 0: sig's own cap (vote R1, not S3's sum)
+    dq_s = jnp.abs(qv) + jnp.abs(qs)    # sign-test scale (S3)
     sig = sw.min(_RSIG_MAX * qs, rcld)
     qs = sw.min(qv, sig * zq_max)
     no_sig = sw.le("comparison_rel_width", sig <= 0.0, sig, sig_s)
@@ -315,7 +317,8 @@ def turb_cloud(cfg, prs, t, qv, rcld):
     q = if_(no_sig, if_(dry, -cfg.q_crit, zq_max), dq / sw.safe(sig, not_(no_sig)))
     x = (q + cfg.q_crit) * zq_inv
     sig = sw.min(1.0, sw.pos(fmax(0.0, x), x, (jnp.abs(q) + cfg.q_crit) * zq_inv))
-    clwc = gam * if_(sw.cgt(q >= zq_max, q, zq_max), dq, qs) * (sig * sig)
+    big_q = sw.le("comparison_rel_width", q >= zq_max, zq_max - q, jnp.abs(q) + jnp.abs(zq_max))
+    clwc = gam * if_(big_q, dq, qs) * (sig * sig)
     return sig, clwc
 
 
@@ -405,7 +408,7 @@ def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh,
     sh_s = cl.b_h * a22 - cl.b_m * a12
     sm_s = cl.b_m * a11 - cl.b_h * a21
     cmp = "comparison_rel_width"
-    solved = and_(sw.gt(cmp, fh2 >= 0.0, fh2, fh2_scale),              # imode_stbcorr = 1
+    solved = and_(sw.le(cmp, fh2 >= 0.0, -fh2, fh2_scale),             # imode_stbcorr = 1
                   sw.gt(cmp, det > 0.0, det, jnp.abs(a11 * a22) + jnp.abs(a12 * a21)),
                   sw.gt(cmp, sh_s > 0.0, sh_s, jnp.abs(cl.b_h * a22) + jnp.abs(cl.b_m * a12)),
                   sw.gt(cmp, sm_s > 0.0, sm_s, jnp.abs(cl.b_m * a11) + jnp.abs(cl.b_h * a21)))

@@ -3,8 +3,8 @@
 
 * HARD LIMIT: all widths 0 (``ICON_TURB_HARD_LIMIT``) is the literal hard form, bitwise
   with the compiled oracle (test_icon_turb_transfer.py::test_turbtran_bitwise_vs_oracle).
-* GAP: per banked turbtran call and column, each width field at its default (others 0)
-  and all fields at their defaults vs the hard limit, stored in
+* GAP: per banked turbtran call, output and column (vote R6), each width field at its
+  default (others 0) and all fields at their defaults vs the hard limit, stored in
   icon_turb_transfer_smooth_gaps.json (smooth_gaps.py --write), asserted at rtol 1e-6 /
   atol 1e-12 plus the non-zero pattern.
 * GRADIENT: at the default, ``check_grads`` order 2 on the init call and a time-step
@@ -40,6 +40,9 @@ DEFAULTS = {"limiter_rel_width": 0.01, "positive_part_rel_width": 0.01,
             "comparison_rel_width": 0.01}
 STATE = ("u", "v", "t", "qv", "qc", "tke", "tkvm", "tkvh", "t_g", "qv_s", "ps")
 GRAD_CALLS = ("00_turbtran.npz", "07_turbtran.npz")   # iini 1 and iini 0 (vote G1)
+# On the time-step calls no comparison switch is in its band after R1/R2, so that case puts
+# column 8's (glacier) gz0 inside the band of gz0 < 0.01 and perturbs gz0 too (vote R9).
+GLACIER_IN_BAND = {"gz0": (8, 0.00995)}
 CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-6, "rtol": 1e-3}   # AES graupel test values
 
 
@@ -58,48 +61,57 @@ def test_default_gap_per_column_is_the_recorded_one(field, name):
     c, a = CALLS[name]
     hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
     widths = DEFAULTS if field == "all_default" else sg.one_field(field)
-    gap = sg.column_gap(sg.run(widths, c, a), hard)
-    rec = np.zeros_like(gap)
-    for i, v in GAPS[field][name].items():
-        rec[int(i)] = v
-    np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12)
-    assert np.array_equal(gap > 0.0, rec > 0.0)
+    gaps = sg.column_gaps(sg.run(widths, c, a), hard)
+    assert set(gaps) == set(GAPS[field][name])
+    for k, gap in gaps.items():
+        rec = np.zeros_like(gap)
+        for i, v in GAPS[field][name][k].items():
+            rec[int(i)] = v
+        np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12, err_msg=k)
+        assert np.array_equal(gap > 0.0, rec > 0.0), k
 
 
-def _relative_fn(name, widths):
+def _relative_fn(name, widths, override=None, state=STATE):
     """Every output (flattened, normalised per array by its hard-limit max) as a function
-    of relative perturbations ``x (1 + u)`` of the state inputs."""
+    of relative perturbations ``x (1 + u)`` of the ``state`` inputs; ``override``:
+    {input: (column, value)}."""
     c, a = CALLS[name]
+    a = dict(a, **{k: a[k].at[i].set(v) for k, (i, v) in (override or {}).items()})
     hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
     norm = {k: 1.0 / max(float(np.abs(v).max()), 1e-300) for k, v in hard.items()}
     run = sg.call_fn(it.IconTurbConfig()._replace(**widths), c)
 
     def f(*us):
-        out = run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(STATE, us)}))._asdict()
+        out = run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(state, us)}))._asdict()
         return jnp.concatenate([(out[k] * norm[k]).ravel() for k in sorted(out)])
-    return f, tuple(jnp.zeros_like(a[k]) for k in STATE)
+    return f, tuple(jnp.zeros_like(a[k]) for k in state)
 
 
 @pytest.mark.parametrize("name", GRAD_CALLS)
 @pytest.mark.parametrize("field", ["limiter_rel_width", "comparison_rel_width"])
 def test_gradients_at_the_default(field, name):
-    assert max(GAPS[field][name].values(), default=0.0) > 0.0, \
-        f"{field} has no gap on {name}: gradient test would be vacuous"
-    f, us = _relative_fn(name, DEFAULTS)
+    glacier = field == "comparison_rel_width" and name != "00_turbtran.npz"
+    over, state = (GLACIER_IN_BAND, STATE + ("gz0",)) if glacier else (None, STATE)
+    if not glacier:
+        assert max((v for o in GAPS[field][name].values() for v in o.values()),
+                   default=0.0) > 0.0, f"{field} has no gap on {name}: test would be vacuous"
+    f, us = _relative_fn(name, DEFAULTS, over, state)
     f = jax.jit(f)
     check_grads(f, us, **CHECK)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, *us).shape)
     g = jax.jit(lambda *v: jax.vjp(f, *v)[1](ct))(*us)
-    fh = jax.jit(_relative_fn(name, dict(DEFAULTS, **{field: 0.0}))[0])
+    fh = jax.jit(_relative_fn(name, dict(DEFAULTS, **{field: 0.0}), over, state)[0])
     gh = jax.jit(lambda *v: jax.vjp(fh, *v)[1](ct))(*us)
     assert all(np.isfinite(np.asarray(x)).all() for x in g)
-    assert max(float(jnp.abs(x - y).max()) for x, y in zip(g, gh)) > 0.0, \
-        f"{field}: its smoothing carries no derivative on {name}"
+    gmax = max(float(jnp.abs(x).max()) for x in g)
+    assert max(float(jnp.abs(x - y).max()) for x, y in zip(g, gh)) > 1e-6 * gmax, \
+        f"{field}: its smoothing carries no derivative on {name}"   # vote R7
 
 
-@pytest.mark.parametrize("u10", [17.4, 17.6, 30.0])
+@pytest.mark.parametrize("u10", [17.4, 17.6, 19.0])
 def test_positive_part_gradient_on_alpha0_char(u10):
-    """ured = MAX(0, u10 - 17.5): band 17.5 .. 17.5 + 0.01 (|u10| + 17.5) m/s (vote G2)."""
+    """ured = MAX(0, u10 - 17.5): band 17.5 .. 17.5 + 0.01 (|u10| + 17.5) m/s (vote G2);
+    19 m/s is above it with alpha0 below alpha0_max (vote R8)."""
     cfg = it.IconTurbConfig()._replace(**sg.one_field("positive_part_rel_width"))
     u = jnp.asarray([u10])
     check_grads(lambda x: tt.alpha0_char(cfg, x), (u,), **CHECK)
@@ -108,6 +120,8 @@ def test_positive_part_gradient_on_alpha0_char(u10):
         **it.ICON_TURB_HARD_LIMIT), x).sum())(u)
     assert np.isfinite(np.asarray(d)).all()
     assert (float(jnp.abs(d - dh).max()) > 0.0) == (u10 == 17.6)
+    if u10 > 17.5:
+        assert float(jnp.abs(d).max()) > 0.0
 
 
 def test_eager_vs_jit_parity_at_the_default():
@@ -119,3 +133,29 @@ def test_eager_vs_jit_parity_at_the_default():
     for k in jit_out:
         np.testing.assert_allclose(np.asarray(eager[k]), np.asarray(jit_out[k]),
                                    rtol=1e-9, atol=1e-18, err_msg=k)
+
+
+def test_edge_states_have_finite_gradients():
+    """Review round 2 edge states (votes R3-R5) on a time-step call at the default:
+    column 0 calm at the lowest level, column 1 bone dry (qv_2m = 0), column 2 a 4.5 m
+    lowest layer with a small tkvm at ke, so rat_m clips to prfsecu = 0.5 < 1 - h_top/10
+    and the masked 10 m surface-layer log argument is negative."""
+    c, a = CALLS["07_turbtran.npz"]
+    a = dict(a)
+    a["u"] = a["u"].at[0, -1].set(0.0)
+    a["v"] = a["v"].at[0, -1].set(0.0)
+    for k in ("qv", "qc"):
+        a[k] = a[k].at[1].set(0.0)
+    a["qv_s"] = a["qv_s"].at[1].set(0.0)
+    a["hhl"] = a["hhl"].at[2, -2].set(a["hhl"][2, -1] + 4.5)
+    a["tkvm"] = a["tkvm"].at[2, -2].set(1.0e-3)
+    run = sg.call_fn(it.IconTurbConfig(), c)
+    keys = ("u", "v", "t", "qv", "qc", "qv_s", "t_g", "ps")
+
+    def f(x):
+        out = run(dict(a, **x))._asdict()
+        return sum(jnp.sum(v) for v in out.values())
+    assert np.isfinite(float(jax.jit(f)({k: a[k] for k in keys})))
+    g = jax.jit(jax.grad(f))({k: a[k] for k in keys})
+    bad = [k for k in keys if not np.isfinite(np.asarray(g[k])).all()]
+    assert not bad, bad

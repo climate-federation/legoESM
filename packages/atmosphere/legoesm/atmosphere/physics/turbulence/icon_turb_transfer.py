@@ -10,6 +10,18 @@ NINT(fr_land), l_lake, l_sice, the diag_level search on hhl, MIN/MAX of configur
 geometry: l_scal, fc_min, len_s, z0d) stay exact (S2); the fac == 1 selects of the
 removable singularity stay exact with gradient-safe denominators (S5).
 
+KNOWN DIFFERENCE (RULE 5): at the default widths the port differs from ICON; setting a
+width field to 0 (all three: ``ICON_TURB_HARD_LIMIT``) recovers the reference bitwise.
+Largest measured gap over the 6 banked calls x 10 columns, relative to each output's
+hard-limit max (per column and output in ``icon_turb_transfer_smooth_gaps.json``):
+limiter_rel_width 2.5e-3 (rh_2m; td_2m 2.4e-3, rcld 3.7e-6, fluxes <= 3.4e-8);
+comparison_rel_width 7.5e-4 (rcld, init call only; shfl_s 6.9e-6, momentum fluxes
+4.5e-6, qvfl_s 1.9e-6); positive_part_rel_width round-off only (<= 5.9e-17).  The smooth
+min/max never cross the hard bound (min_rel <= min, max_rel >= max), so rh_2m <= 100 %,
+td_2m <= t_2m and the floors on vel and the surface tkvm/tkvh still hold.  turb_cloud: for dq > 0 the
+smooth form differs from ICON only inside the 1 % band around q = zq_max, where the
+hard form is continuous (rcld = 0 there); the dq < 0 branch is exact.
+
 Ported path (votes V14, V22): ICON's operational call
 (lsrflux = lnsfdia = .TRUE., lrunscm = .FALSE., no edr, ltkeinp = .FALSE., igz0inp = 0,
 iini in {1, 0, -1}) under the default ``turbdiff_config``: imode_vel_min = 2,
@@ -131,6 +143,12 @@ def nint(x):
     return jnp.where(jnp.abs(x - t) >= 0.5, t + jnp.sign(x), t)
 
 
+def _norm(a, b):
+    """SQRT(a**2 + b**2) with a finite reverse gradient (0) at exact calm (vote R3)."""
+    s = a * a + b * b
+    return jnp.where(s > 0.0, jnp.sqrt(jnp.where(s > 0.0, s, 1.0)), 0.0)
+
+
 def alpha0_char(cfg, u10):
     """turb_transfer.f90 alpha0_char (imode_charpar = 2)."""
     sw = tu.switches(cfg)
@@ -199,7 +217,7 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     h_top = hhl[:, k0] - hhl[:, k1]
     h_atm = h_top * _XF
     epr_s = tu.zexner(ps)
-    vel = sw.max(cfg.vel_min, jnp.sqrt(sq(u[:, k0]) + sq(v[:, k0])))
+    vel = sw.max(cfg.vel_min, _norm(u[:, k0], v[:, k0]))
     velmin = sw.max(cfg.vel_min, sw.min(_VELMIN_MAX, fr_land * (t_g / epr_s - t[:, k0] / epr[:, k0])
                                         / tu._log(_VELMIN_LOG_SCALE * h_atm)))
 
@@ -361,9 +379,14 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
                                h_atm, jnp.zeros_like(ps))
     a_10m = _H_10M + z_surf
     fac_m = (rat_m - 1.0) * z_surf / h_top
-    val1 = jnp.where(fac_m == 1.0, _H_10M / a_10m, tu._log(a_10m / (z_surf + fac_m * _H_10M)))
-    val2 = jnp.where(fac_m == 1.0, h_atm / a_atm, tu._log(a_atm / (z_surf + fac_m * h_atm)))
-    fakt = val1 / val2
+    # used only where k_2d == ke: elsewhere the log arguments and val2 are made safe so the
+    # masked branch leaks no NaN gradient (vote R4; static geometry mask)
+    above = k_2d < ke
+    val1 = jnp.where(fac_m == 1.0, _H_10M / a_10m,
+                     tu._log(jnp.where(above, 1.0, a_10m / (z_surf + fac_m * _H_10M))))
+    val2 = jnp.where(fac_m == 1.0, h_atm / a_atm,
+                     tu._log(jnp.where(above, 1.0, a_atm / (z_surf + fac_m * h_atm))))
+    fakt = val1 / jnp.where(above, 1.0, val2)
     u10_sl, v10_sl = u_a * fakt, v_a * fakt
     fakt = 1.0 / (hk1 + z0d)
     wert = (_H_10M + z0d) * fakt
@@ -371,20 +394,22 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     fakt = tu._log(wert) / tu._log(fakt)
     u10_ip = u[:, k0] + fakt * (u[:, kn] - u[:, k0])
     v10_ip = v[:, k0] + fakt * (v[:, kn] - v[:, k0])
-    above = k_2d < ke
     u_10m = jnp.where(above, u10_ip, u10_sl)
     v_10m = jnp.where(above, v10_ip, v10_sl)
 
     patm = prss * qv_2m / (tu._RDV + (1.0 - tu._RDV) * qv_2m)
     fakt = patm / tu.zpsat_w(t_2m)
     rh_2m = 100.0 * sw.min(fakt, 1.0)
-    wert = tu._log(patm / tu._B1)
-    td_2m = sw.min((tu._B2W * tu._TMELT - tu._B4W * wert) / (tu._B2W - wert), t_2m)
+    # patm = 0: ICON's MIN(NaN, t_2m) is t_2m (gfortran NaN rule), kept in smooth mode (R5)
+    wet = patm > 0.0
+    wert = tu._log(jnp.where(wet, patm, 1.0) / tu._B1)
+    td_2m = jnp.where(wet, sw.min((tu._B2W * tu._TMELT - tu._B4W * wert) / (tu._B2W - wert), t_2m),
+                      t_2m)
 
     # --- roughness over water (igz0inp = 0, so always) ---
     vel2 = sq(tke[:, k0, nvor] * 0.5)
     vel2 = tvm * sw.max(cfg.vel_min, jnp.sqrt(sq(vel) + 1.0 * vel2))      # (1 - rsur_sher) = 1
-    fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, jnp.sqrt(sq(u_10m) + sq(v_10m))))
+    fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, _norm(u_10m, v_10m)))
     wert = sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / jnp.sqrt(vel2))
     gz0 = jnp.where(water, jnp.where(l_sice, g_z0_ice, wert), gz0)
 

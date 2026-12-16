@@ -3,10 +3,10 @@
     python smooth_gaps.py BANK_DIR [--write GAPS_JSON]
 
 For each width field of ``IconTurbConfig`` (that field at its default, the others 0)
-and for all fields at their defaults, the per-column gap to the hard limit
-(``ICON_TURB_HARD_LIMIT``) on every banked turbtran call: per output, max over the
-column's elements of |smooth - hard| over the output's max |hard| on that call; the
-column's gap is the max over outputs.  Both sides run here, in the same process and
+and for all fields at their defaults, the gap to the hard limit (``ICON_TURB_HARD_LIMIT``)
+per banked turbtran call, output and column (vote R6): max over the column's elements of
+|smooth - hard| over the output's max |hard| on that call.  Both sides run here, in the
+same process and
 precision, so the gap is the smoothing's alone.  Also the turbtran input mapping
 compare_port.py uses.
 """
@@ -62,14 +62,14 @@ def one_field(field):
     return dict(it.ICON_TURB_HARD_LIMIT, **{field: default_widths()[field]})
 
 
-def column_gap(soft, hard):
-    g = None
+def column_gaps(soft, hard):
+    """{output: per-column gap}."""
+    g = {}
     for k in sorted(hard):
         s, h = soft[k].reshape(soft[k].shape[0], -1), hard[k].reshape(hard[k].shape[0], -1)
         if not np.isfinite(s).all():
             raise FloatingPointError(f"non-finite smooth output in {k}")
-        r = np.abs(s - h).max(axis=1) / max(float(np.abs(h).max()), 1e-300)
-        g = r if g is None else np.maximum(g, r)
+        g[k] = np.abs(s - h).max(axis=1) / max(float(np.abs(h).max()), 1e-300)
     return g
 
 
@@ -79,8 +79,8 @@ def measure(bank, fields=FIELDS + ("all_default",)):
         hard = run(it.ICON_TURB_HARD_LIMIT, c, a)
         for f in fields:
             w = default_widths() if f == "all_default" else one_field(f)
-            g = column_gap(run(w, c, a), hard)
-            out[f][c["file"]] = {str(i): float(v) for i, v in enumerate(g) if v > 0.0}
+            out[f][c["file"]] = {k: {str(i): float(v) for i, v in enumerate(g) if v > 0.0}
+                                 for k, g in column_gaps(run(w, c, a), hard).items()}
     return out
 
 
@@ -90,8 +90,8 @@ def main():
     ap.add_argument("--write")
     a = ap.parse_args()
     gaps = measure(a.bank)
-    print(json.dumps({f: {k: max(v.values(), default=0.0) for k, v in g.items()}
-                      for f, g in gaps.items()}, indent=1))
+    print(json.dumps({f: {k: max((x for o in v.values() for x in o.values()), default=0.0)
+                          for k, v in g.items()} for f, g in gaps.items()}, indent=1))
     if a.write:
         Path(a.write).write_text(json.dumps(gaps, indent=0, sort_keys=True))
     return 0

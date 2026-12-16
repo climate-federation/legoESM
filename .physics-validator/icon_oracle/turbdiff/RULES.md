@@ -50,6 +50,27 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | G1 | smooth-gradient tests for limiter and comparison on the init call (00) and a time-step call (07), all 10 columns, relative perturbation of u, v, t, qv, qc, tke, tkvm, tkvh, t_g, qv_s, ps; check_grads order 2, eps 1e-7, atol 1e-6, rtol 1e-3 (AES graupel values) + VJP differs from that field hard | a/a/a | a |
 | G2 | no positive part sits in its band on the bank, so that field's gradient test is on alpha0_char at u10 = 17.6 m/s (inside MAX(0, u10-17.5)'s band) and 17.4 / 30 m/s (outside) | a/a/a | a |
 | G3 | the 5.9e-17 positive_part gap on 13_turbtran is kept as measured (deterministic, inside the 1e-12 floor), not investigated | a/a/a | a |
+| R1 | turb_cloud sign test sig <= 0 scaled by |rsig_max*qs| (sig's own cap), not S3's |rsig_max*qs| + |rcld|: with rcld >> 0.05 qs the S3 band exceeded sig and blended cloudy states toward sig = 0 (clwc 3.4e-5 vs hard 8.3e-5, probe_smooth_r2.py) | a/a/a | a |
+| R2 | ">=" tests (q >= zq_max, neutral frh >= (1-rim) frm, fh2 >= 0) as 1 - step(b - a): exactly 1 on the tie, band on the false side (step_rel's "ties go to the hard side") | a/a/a | a |
+| R3 | wind norms SQRT(u**2+v**2) double-where: gradient 0 at exact calm, values unchanged | a/a/a | a |
+| R4 | masked 10 m surface-layer logs and val2 made safe where k_2d < ke (static mask) | a/a/a | a |
+| R5 | td_2m where patm = 0 is t_2m (ICON's MIN(NaN, t_2m)), log argument made safe | a/a/a | a |
+| R6 | smooth gaps stored and asserted per field, call, output and column (S8's wording), normalised by the output's max |hard| on the call | a/a/a | a |
+| R7 | "VJP differs from that field hard" requires max|g - g_hard| > 1e-6 max|g| | a/a/a | a |
+| R8 | alpha0_char positive-part points 17.4, 17.6, 19.0 m/s (30 m/s was pinned by alpha0_max) | a/a/a | a |
+| R9 | time-step comparison gradient test: call 07 with column 8 gz0 = 0.00995 m2/s2 (in the glacier band), gz0 also perturbed; after R1/R2 no comparison switch is in band on time-step calls | a/a/a | a |
+
+Review round 2 evidence (probe_smooth_r2.py, compute node): (a) solve_turb_budgets_sfc over 15150
+(fm2, fh2, tls) points: 0 non-finite outputs at the default and at the hard limit (GLM's
+in-band negative discriminant not observed); (b) turb_cloud: after R1/R2 the dq < 0 sweep matches
+the hard form exactly, the dq > 0 sweep differs only inside the 1 % supersaturation band of the
+dry/moist switch, where the hard form is continuous (clwc -> 0 as dq -> 0+): the smoothing gap,
+recorded, not a defect; (c) reverse gradients w.r.t. rcld finite on all six calls.  GLM's claims
+that Switches.safe blends denominators toward 1 inside the band and that zero sign-test scales
+leave undefined gradients are refuted by the code (safe replaces only where the weight is exactly
+0; _unit_ramp's double where).  Non-vacuity of test_edge_states_have_finite_gradients: fails at
+af5c791717 (forward NaN, R5); with R5 only, u/v gradients NaN (R3); with R3+R5 but not R4, u/v
+gradients NaN on the 4.5 m column; passes with all three (throwaway worktree).
 
 Retroactive votes on choices first made without asking (coordinator 2026-12-16;
 (a) keep, (b) alternative). Codex's (b) reasons: U4 keeps prescribed drag from
