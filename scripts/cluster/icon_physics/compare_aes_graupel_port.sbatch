@@ -38,7 +38,7 @@ import compare_port
 from legoesm.atmosphere.physics.microphysics import icon_aes_graupel as ag
 h = compare_port.glibc_hook
 compare_port.glibc_hook = lambda n, k: (lambda x, y: h('exp',1)(y * h('log',1)(x))) if n == 'pow' else h(n, k)
-sys.exit(compare_port.main())" || echo "C rc=$?"
+sys.exit(compare_port.main())" && { echo "C MUTANT BITWISE: the control cannot fail"; exit 3; } || echo "C rc=$? (mutant not bitwise, expected)"
 echo "== E RULE 5 gaps"; $PY "$PV/port/smooth_gaps.py" "$FX" --write "$OUT/icon_aes_graupel_smooth_gaps.json" | tail -40 || echo "E rc=$?"
 echo "== F cloud_mig sequence gap"; $PY "$PV/port/sequence_gap.py" "$FX" --json "$OUT/sequence_gap.json" 2>&1 | grep -E "RESULT|provenance" || echo "F rc=$?"
 echo "== D pytest"

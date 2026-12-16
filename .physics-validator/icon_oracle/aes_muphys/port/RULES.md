@@ -26,12 +26,18 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
 
 ## Evidence
 
-- Hard limit vs oracle (job 11780976, head b49ddad034): `base`, `dt180`, `cia_half`, `subdomain`,
+- Hard limit vs oracle (job 11780976, head b49ddad034; again job 11781917, head 81b379498b): `base`, `dt180`, `cia_half`, `subdomain`,
   `qnc_varying` BITWISE; `icon_input` (real ICON input, 160x70) BITWISE except 4 subnormal-only
   cells. Mutant control (`pow` as `exp(y log x)`): NOT bitwise on every fixture (the compare can fail).
-- Coverage (gcov, job 11774351): every line and branch of `mo_aes_graupel.f90` executed except
-  `graupel_init` / `graupel_finalize` (print-only). `mo_cloud_mig.f90` fully executed.
-  UNCOVERED in `mo_aes_thermo.f90`: `potential_temperature`, `dewpoint_temperature`,
+- Coverage (gcov -b -c, job 11774351; `banked/coverage.txt`, re-parsed in review round 3 because
+  the parser missed gcov -c's `taken 0` lines and had reported no untaken branch). Every line of
+  `mo_aes_graupel.f90` and `mo_cloud_mig.f90` executed except `graupel_init` / `graupel_finalize`
+  (print-only). UNCOVERED branch arms (the fixtures never take them, so the bitwise result does not
+  cover them): mo_aes_graupel.f90:293 (`sink > stot` with `q <= qmin`), :444 (vm CASE DEFAULT),
+  the MIN/MAX arms at :491, :567, :634, :731, :733 (`evap_max` never binds), :823; mo_cloud_mig.f90
+  :227-232 (the `-q/dt` arm of the tendency MAX never binds). The other listed lines (subroutine
+  headers mo_aes_graupel :100-101, :377, mo_cloud_mig :28-49) are gfortran's array-descriptor
+  branches, not source arms. UNCOVERED in `mo_aes_thermo.f90`: `potential_temperature`, `dewpoint_temperature`,
   `specific_humidity`, `dqsatdT`, `dqsatdT_ice`, `vaporization_energy`, `sublimation_energy`
   (never called by graupel_run / cloud_mig; not ported).
 
@@ -72,11 +78,12 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
    change the default created or destroyed water (`port/cell_closure.py`, job 11781822): cell
    up to 3.3e-3 of max total water (synthetic), 1.2e-7 (real input); column 1.2e-3. Hard form
    and, after the change, default: per-column closure <= 1e-12 (test_column_water_closes).
-4. Sedimentation in the presence band (vote V20): where the cumulative presence weight `run`
-   is fractional (from a level whose only hydrometeor is in the presence band, and every level
-   below it that holds no other species) T, pflx and eflx are blended by `run` separately from
-   the species update. Water closes (linearity); internal energy does not exactly, and the
-   pflx diagnostic there is `run` times the flux. Not measured.
+4. Sedimentation in the presence band (vote V20): wherever the cumulative presence weight `run`
+   is fractional (it is 1 - prod(1 - p) over the species' presence weights from kstart down, so
+   it stays fractional below a level with a hydrometeor in the presence band until a weight
+   reaches 1), T, pflx and eflx are blended by `run` separately from the species update:
+   pflx = run * flux + (1 - run) * input pflx. Water closes (linearity); internal energy does
+   not exactly. Not measured.
 
 ## Votes (2026-12-15; author / GLM glm-5.4 / codex low effort)
 

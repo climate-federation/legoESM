@@ -2,7 +2,8 @@
 
 Fixtures: ``.physics-validator/icon_oracle/aes_muphys/banked/fixtures``
 (inputs before / outputs after the oracle call, banked by job 11774351; every
-graupel branch taken, gcov).  The bitwise run is a subprocess with
+graupel line executed, gcov; the branch arms the fixtures never take are listed
+UNCOVERED in port/RULES.md).  The bitwise run is a subprocess with
 ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and
 glibc exp / log / pow hooks, as the NWP port's (port/RULES.md).
 """

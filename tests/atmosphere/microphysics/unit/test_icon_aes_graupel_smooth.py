@@ -64,7 +64,7 @@ def fd_bad(f, u, names, sizes, key=1, first_order=False):
         if scale == 0.0:
             continue
         errs = [np.abs(fd[lo:hi] - ad[lo:hi]).max() / scale for fd in fds]
-        converging = min(errs) <= 1e-2 and any(errs[i] >= 5.0 * errs[i + 1] >= 25.0 * errs[i + 2]
+        converging = not first_order and min(errs) <= 1e-2 and any(errs[i] >= 5.0 * errs[i + 1] >= 25.0 * errs[i + 2]
                                                for i in range(len(errs) - 2))
         linear = False
         if first_order:

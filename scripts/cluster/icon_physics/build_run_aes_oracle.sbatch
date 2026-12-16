@@ -104,7 +104,7 @@ for f in sorted(out.glob("*.f90.gcov")):
         if m:
             src = (int(m.group(2)), m.group(3).strip()); cnt = m.group(1).strip()
             if cnt == "#####": never.append(src)
-        elif src and re.match(r"branch\s+\d+ (never executed|taken 0%)", ln):
+        elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):   # gcov -c prints counts
             untaken.append(src)
     print(f"RESULT coverage {f.name}: {len(never)} source lines never executed, "
           f"{len(set(untaken))} lines with an untaken branch")
