@@ -262,7 +262,7 @@ def icon_2mom_coefficients() -> dict[str, float]:
     """Run-time coefficients of the default configuration (``two_moment_mcrph_init``),
     host-side float64 in Fortran operation order (the oracle exposes the same names)."""
     nu = _CLOUD["nu"]
-    k_au = _KC_AUTOCON / _CLOUD["x_max"] * (1.0 / 20.0) * (nu + 2.0) * (nu + 4.0) / ((nu + 1.0) * (nu + 1.0))
+    k_au = _KC_AUTOCON / _CLOUD["x_max"] * (1.0 / 20.0) * (nu + 2.0) * (nu + 4.0) / ((nu + 1.0) * (nu + 1.0))  # coeff-ok: SB2001 analytic k_au prefactor 1/20 (setup_cloud_autoconversion)
     return dict(
         rain_alfa=_RAIN_ALFA, rain_beta=_RAIN_BETA, rain_gama=_RAIN_GAMA, rain_gfak=_RAIN_GFAK,
         cloud_k_au=k_au, cloud_k_sc=_KC_AUTOCON * (nu + 2.0) / (nu + 1.0),
