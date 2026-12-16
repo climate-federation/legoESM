@@ -25,7 +25,7 @@ DUMP_MOD = """MODULE tb_dump
   PUBLIC :: tbd, oracle_set_dump
   CHARACTER(LEN=1024) :: ddir = ''
   INTERFACE tbd
-    MODULE PROCEDURE tbd_r0, tbd_r1, tbd_r2, tbd_i0, tbd_i1, tbd_i2, tbd_l0, tbd_l1, tbd_l2
+    MODULE PROCEDURE tbd_r0, tbd_r1, tbd_r2, tbd_r3, tbd_i0, tbd_i1, tbd_i2, tbd_l0, tbd_l1, tbd_l2
   END INTERFACE
 CONTAINS
   SUBROUTINE oracle_set_dump(path, n) BIND(C, name='oracle_set_dump')
@@ -59,6 +59,10 @@ CONTAINS
   END SUBROUTINE
   SUBROUTINE tbd_r2(stage, nm, x)
     CHARACTER(*), INTENT(IN) :: stage, nm; REAL(wp), INTENT(IN) :: x(:,:); INTEGER :: u
+    BODY('f8', SHAPE(x))
+  END SUBROUTINE
+  SUBROUTINE tbd_r3(stage, nm, x)
+    CHARACTER(*), INTENT(IN) :: stage, nm; REAL(wp), INTENT(IN) :: x(:,:,:); INTEGER :: u
     BODY('f8', SHAPE(x))
   END SUBROUTINE
   SUBROUTINE tbd_i0(stage, nm, x)
