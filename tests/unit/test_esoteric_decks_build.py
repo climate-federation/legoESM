@@ -121,14 +121,17 @@ def _restore_precision():
     pol, ovr = precision.get_policy(), precision.get_module_overrides()
     x64 = jax.config.read("jax_enable_x64")
     yield
-    jax.config.update("jax_enable_x64", x64)
     precision.set_policy(pol)
     precision.clear_module_overrides()
     for mod, roles in ovr.items():
         precision.set_module_override(mod, **{r: d for r, d in roles.items() if d is not None})
+    jax.config.update("jax_enable_x64", x64)    # last: the policy can set it
 
 
 def test_flat_deck_start_is_bitwise_unchanged(tmp_path, _restore_precision):
+    import jax
+    if jax.default_backend() != "cpu" or not jax.config.read("jax_enable_x64"):
+        pytest.skip("pinned on CPU with JAX_ENABLE_X64=1")
     got = ridge_start_sha(tmp_path)
     if got.pop("mesh") != _RIDGE_MESH_SHA:
         pytest.skip("regenerated MPAS mesh differs from the pinned one on this machine")
