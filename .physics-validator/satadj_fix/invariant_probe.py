@@ -75,3 +75,16 @@ for T0 in (280.0, 300.0):
             row.append((float(f(qv)), float(jax.grad(f)(qv))))
         print(f"  T {T0:.0f} k {k:7.3f}: fp64 q_c {row[0][0]:.3e} grad {row[0][1]:.4e} | "
               f"fp32 q_c {row[1][0]:.3e} grad {row[1][1]:.4e}")
+
+print("(d) worst cloud-gaining cell of (a), fp64 hard: state, adjusted state, residual q_v1 - q_sat(T1)")
+dt = np.float64
+qs_T = np.asarray(saturation_specific_humidity(jnp.asarray(T), jnp.asarray(p)))
+a = [jnp.asarray(x, dt) for x in (T, S * qs_T, q_c, p)]
+Tn, qvn, qcn = (np.asarray(x) for x in saturation_adjustment_gsam(*a, **HARD))
+i = int(np.argmax(qcn - q_c))
+qs1 = float(saturation_specific_humidity(jnp.asarray(Tn[i]), jnp.asarray(p[i])))
+print(f"  T {T[i]:.4f} p {p[i]:.1f} q_v {S[i] * qs_T[i]:.6e} (S {S[i]:.6f}) q_c {q_c[i]:.6e} q_sat(T) {qs_T[i]:.6e}")
+print(f"  T1 {Tn[i]:.4f} q_v1 {qvn[i]:.6e} q_c1 {qcn[i]:.6e} q_sat(T1) {qs1:.6e} residual {qvn[i] - qs1:.3e}")
+Tl = T[i] - FAC * q_c[i]
+for TT in np.linspace(Tl, Tn[i] + 0.5, 6):
+    print(f"   q_sat({TT:.3f}) = {float(saturation_specific_humidity(jnp.asarray(TT), jnp.asarray(p[i]))):.6e}")
