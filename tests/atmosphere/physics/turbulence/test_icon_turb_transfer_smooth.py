@@ -103,6 +103,7 @@ def test_gradients_at_the_default(field, name):
     fh = jax.jit(_relative_fn(name, dict(DEFAULTS, **{field: 0.0}), over, state)[0])
     gh = jax.jit(lambda *v: jax.vjp(fh, *v)[1](ct))(*us)
     assert all(np.isfinite(np.asarray(x)).all() for x in g)
+    assert all(np.isfinite(np.asarray(x)).all() for x in gh)   # vote R12
     gmax = max(float(jnp.abs(x).max()) for x in g)
     assert max(float(jnp.abs(x - y).max()) for x, y in zip(g, gh)) > 1e-6 * gmax, \
         f"{field}: its smoothing carries no derivative on {name}"   # vote R7
@@ -139,7 +140,8 @@ def test_edge_states_have_finite_gradients():
     """Review round 2 edge states (votes R3-R5) on a time-step call at the default:
     column 0 calm at the lowest level, column 1 bone dry (qv_2m = 0), column 2 a 4.5 m
     lowest layer with a small tkvm at ke, so rat_m clips to prfsecu = 0.5 < 1 - h_top/10
-    and the masked 10 m surface-layer log argument is negative."""
+    and the masked 10 m surface-layer log argument is negative.  Gradients w.r.t. every
+    floating-point input (vote R11)."""
     c, a = CALLS["07_turbtran.npz"]
     a = dict(a)
     a["u"] = a["u"].at[0, -1].set(0.0)
@@ -150,7 +152,8 @@ def test_edge_states_have_finite_gradients():
     a["hhl"] = a["hhl"].at[2, -2].set(a["hhl"][2, -1] + 4.5)
     a["tkvm"] = a["tkvm"].at[2, -2].set(1.0e-3)
     run = sg.call_fn(it.IconTurbConfig(), c)
-    keys = ("u", "v", "t", "qv", "qc", "qv_s", "t_g", "ps")
+    keys = tuple(k for k, v in a.items()
+                 if hasattr(v, "dtype") and jnp.issubdtype(v.dtype, jnp.floating))
 
     def f(x):
         out = run(dict(a, **x))._asdict()

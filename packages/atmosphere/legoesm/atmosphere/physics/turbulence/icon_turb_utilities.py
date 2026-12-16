@@ -5,11 +5,14 @@ release-2026.10-public 7de853356c ``turb_utilities.f90`` under the ForTress stra
 rules in its ``RULES.md``.  The callers are ``icon_turb_transfer`` (turbtran) and, later,
 the turbdiff/vertdiff ports.
 
-RULE 5 (votes S1-S8): every MIN/MAX/IF on traced state goes through
+RULE 5 (votes S1-S8): every MIN/MAX/IF on traced state here goes through
 ``icon_switches.Switches`` built from three width fields of :class:`IconTurbConfig`
 (``limiter_rel_width``, ``positive_part_rel_width``, ``comparison_rel_width``, default
-0.01); all three at 0 (:data:`ICON_TURB_HARD_LIMIT`) is the literal hard form, bitwise
-with the oracle.  Selections on configuration or geometry alone stay exact (S2), as does
+0.01); all three at 0 (:data:`ICON_TURB_HARD_LIMIT`) is the literal hard form, bitwise with
+the oracle (on the six banked calls x 10 columns, glibc exp/log/pow hooks, XLA SSE4_2
+without algsimp, gfortran 10.2 -O0 -ffp-contract=off; vote R16).
+The one hard traced IF kept is in ``icon_turb_transfer`` (dew point, vote R13).
+Selections on configuration or geometry alone stay exact (S2), as does
 the Lipschitz ``ABS`` in the surface rcld (S6).  Two-formula selections are blended and
 their singular unselected branch is evaluated through ``Switches.safe`` (S4), so the
 smooth default has finite gradients.

@@ -4,23 +4,28 @@ alpha0_char) under the ForTress strategy (CLAUDE.md RULE 6).  Oracle, votes and 
 ``.physics-validator/icon_oracle/turbdiff`` (``RULES.md``).
 
 RULE 5 (votes S1-S8, see ``icon_turb_utilities``): every MIN/MAX/IF on traced state is
-smooth at the default widths of ``IconTurbConfig``; ``ICON_TURB_HARD_LIMIT`` widths give
-the hard form, bitwise with the oracle.  Static selections (water = fr_land <= 0.5,
+smooth at the default widths of ``IconTurbConfig``, except R5's ``patm > 0`` in the dew
+point, which reproduces gfortran's MIN(NaN, t_2m) = t_2m at exactly qv_2m = 0 (vote R13);
+``ICON_TURB_HARD_LIMIT`` widths give the hard form, bitwise with the oracle (on the six
+banked calls x 10 columns, glibc exp/log/pow hooks, XLA SSE4_2 without algsimp, gfortran
+10.2 -O0 -ffp-contract=off; vote R16).  Static selections (water = fr_land <= 0.5,
 NINT(fr_land), l_lake, l_sice, the diag_level search on hhl, MIN/MAX of configuration and
 geometry: l_scal, fc_min, len_s, z0d) stay exact (S2); the fac == 1 selects of the
 removable singularity stay exact with gradient-safe denominators (S5).
 
 KNOWN DIFFERENCE (RULE 5): at the default widths the port differs from ICON; setting a
-width field to 0 (all three: ``ICON_TURB_HARD_LIMIT``) recovers the reference bitwise.
-Largest measured gap over the 6 banked calls x 10 columns, relative to each output's
-hard-limit max (per column and output in ``icon_turb_transfer_smooth_gaps.json``):
+width field to 0 (all three: ``ICON_TURB_HARD_LIMIT``) recovers the reference (bitwise as
+above).  Largest gap over the 6 banked calls x 10 columns, relative to each output's
+hard-limit max, measured at 00861af6a7; the record, asserted by the tests per column and
+output, is ``icon_turb_transfer_smooth_gaps.json`` (vote R14):
 limiter_rel_width 2.5e-3 (rh_2m; td_2m 2.4e-3, rcld 3.7e-6, fluxes <= 3.4e-8);
 comparison_rel_width 7.5e-4 (rcld, init call only; shfl_s 6.9e-6, momentum fluxes
 4.5e-6, qvfl_s 1.9e-6); positive_part_rel_width round-off only (<= 5.9e-17).  The smooth
 min/max never cross the hard bound (min_rel <= min, max_rel >= max), so rh_2m <= 100 %,
-td_2m <= t_2m and the floors on vel and the surface tkvm/tkvh still hold.  turb_cloud: for dq > 0 the
-smooth form differs from ICON only inside the 1 % band around q = zq_max, where the
-hard form is continuous (rcld = 0 there); the dq < 0 branch is exact.
+td_2m <= t_2m and the floors on vel and the surface tkvm/tkvh still hold.  turb_cloud:
+outside the bands of sig <= 0, dq <= 0 and q >= zq_max (each 1 % relative) the smooth
+form is the hard one; inside them it blends the two branches, including dq < 0 at small
+sig (vote R13).
 
 Ported path (votes V14, V22): ICON's operational call
 (lsrflux = lnsfdia = .TRUE., lrunscm = .FALSE., no edr, ltkeinp = .FALSE., igz0inp = 0,
@@ -144,9 +149,10 @@ def nint(x):
 
 
 def _norm(a, b):
-    """SQRT(a**2 + b**2) with a finite reverse gradient (0) at exact calm (vote R3)."""
+    """SQRT(a**2 + b**2) with a finite reverse gradient (0) at exact calm (vote R3); s,
+    not 0, off the sqrt branch, so 0 stays 0 and NaN stays NaN (vote R10)."""
     s = a * a + b * b
-    return jnp.where(s > 0.0, jnp.sqrt(jnp.where(s > 0.0, s, 1.0)), 0.0)
+    return jnp.where(s > 0.0, jnp.sqrt(jnp.where(s > 0.0, s, 1.0)), s)
 
 
 def alpha0_char(cfg, u10):

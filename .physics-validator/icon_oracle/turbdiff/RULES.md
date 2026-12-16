@@ -58,19 +58,33 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | R6 | smooth gaps stored and asserted per field, call, output and column (S8's wording), normalised by the output's max |hard| on the call | a/a/a | a |
 | R7 | "VJP differs from that field hard" requires max|g - g_hard| > 1e-6 max|g| | a/a/a | a |
 | R8 | alpha0_char positive-part points 17.4, 17.6, 19.0 m/s (30 m/s was pinned by alpha0_max) | a/a/a | a |
+| R10 | _norm returns s off the sqrt branch: exact 0, NaN propagates (codex r3) | a/a/a | a |
+| R11 | edge-state test differentiates every floating-point input of the call | a/a/a | a |
+| R12 | the R7 gradient test also asserts the hard-limit VJP finite | a/a/a | a |
+| R13 | turb_cloud claim = exact outside the three 1 % bands; dew-point patm > 0 named as the one hard traced IF | a/a/a | a |
+| R14 | KNOWN DIFFERENCE numbers labelled as measured at 00861af6a7, the JSON is the record | a/a/a | a |
+| R15 | probe (a) evidence qualified (in-band fh2 not swept), no new sweep | a/a/b | a |
+| R16 | bitwise claims scoped: six calls x 10 columns, glibc hooks, SSE4_2 no algsimp, -O0 -ffp-contract=off | a/a/a | a |
 | R9 | time-step comparison gradient test: call 07 with column 8 gz0 = 0.00995 m2/s2 (in the glacier band), gz0 also perturbed; after R1/R2 no comparison switch is in band on time-step calls | a/a/a | a |
 
 Review round 2 evidence (probe_smooth_r2.py, compute node): (a) solve_turb_budgets_sfc over 15150
 (fm2, fh2, tls) points: 0 non-finite outputs at the default and at the hard limit (GLM's
-in-band negative discriminant not observed); (b) turb_cloud: after R1/R2 the dq < 0 sweep matches
-the hard form exactly, the dq > 0 sweep differs only inside the 1 % supersaturation band of the
-dry/moist switch, where the hard form is continuous (clwc -> 0 as dq -> 0+): the smoothing gap,
-recorded, not a defect; (c) reverse gradients w.r.t. rcld finite on all six calls.  GLM's claims
+in-band negative discriminant not observed; the fh2 >= 0 test itself was never in its band,
+fh2_scale = 2|fh2|, so in-band fh2 is not swept: in-band fh2 < 0 only adds to v1^2, by
+analysis, vote R15); (b) turb_cloud: after R1/R2 the swept points match
+the hard form outside the 1 % bands of sig <= 0, dq <= 0 and q >= zq_max; inside them the
+branches blend (including dq < 0 at small sig, codex round 3), the recorded smoothing gap
+(corrected by vote R13); (c) reverse gradients w.r.t. rcld finite on all six calls.  GLM's claims
 that Switches.safe blends denominators toward 1 inside the band and that zero sign-test scales
 leave undefined gradients are refuted by the code (safe replaces only where the weight is exactly
 0; _unit_ramp's double where).  Non-vacuity of test_edge_states_have_finite_gradients: fails at
 af5c791717 (forward NaN, R5); with R5 only, u/v gradients NaN (R3); with R3+R5 but not R4, u/v
 gradients NaN on the 4.5 m column; passes with all three (throwaway worktree).
+Review round 3 evidence: codex's "R4 still divides by zero with a 5 m lowest layer and rat_m = 0.5"
+is refuted by measurement (job 11790495): call 07 edge columns with a 4.5 m and a 5.0 m lowest
+layer (tkvm forcing rat_m = 0.5) give finite reverse gradients w.r.t. all 30 floating-point
+inputs, hhl and tkvm included; the edge test now covers every such input (R11).
+
 
 Retroactive votes on choices first made without asking (coordinator 2026-12-16;
 (a) keep, (b) alternative). Codex's (b) reasons: U4 keeps prescribed drag from
