@@ -129,3 +129,9 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
   now checks the range and that the sentinel is kept); decay-time variant now asserts each
   convection type detrains and changes the oracle cover; smooth-mode compare keeps the
   boolean-vs-numeric check for every field but `lstratocumulus`. All fixed.
+- Round 4 (head b7b9ed547e): codex FIX (2). Fixed: build directories per job (concurrent
+  jobs shared `_icon_oracle_build/build/cldcov_*`). Not fixed, recorded in the docstring:
+  with the stratocumulus enhancement active (non-default `tune_sc_eis`), `2 - sc_exp < 1` and
+  ICON's own signed power `|zaux|**(2 - sc_exp)` has an infinite slope at `zaux = 0`; the port
+  gives a zero derivative at that point. It is ICON's function, not a switch, so RULE 5's
+  width fields do not cover it; smoothing it would be a new side decision (open).

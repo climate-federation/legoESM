@@ -49,7 +49,7 @@ atm_phy_schemes/mo_cloud_cover.f90 physics_granules/cldcov_koe/mo_cldcov_koe_typ
 physics_granules/cldcov_koe/mo_cldcov_koe.f90 physics_granules/cldcov_koe/mo_cldcov_koe_public.f90"
 
 build() {  # build <name> <flags>
-  local name=$1 flags=$2 O=$B/build/cldcov_$1
+  local name=$1 flags=$2 O=$OUT/build_$1
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   $CMAKE -S "$B/ext/fortran-support" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
     -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$FLAGS_ORACLE" -DCMAKE_C_FLAGS="-O0" \
@@ -75,18 +75,18 @@ build cov "$FLAGS_ORACLE --coverage"
   echo "flags_oracle $FLAGS_ORACLE"; echo "flags_noflag $FLAGS_NOFLAG"
   echo "glibc $(ldd --version | head -1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
-  for n in oracle noflag cov; do echo "lib_$n $(sha256sum "$B/build/cldcov_$n/liboracle.so" | cut -d' ' -f1)"; done
+  for n in oracle noflag cov; do echo "lib_$n $(sha256sum "$OUT/build_$n/liboracle.so" | cut -d' ' -f1)"; done
 } > "$OUT/manifest.txt"
 
 export PYTHONPATH="$WT/src:$(ls -d $WT/packages/*/ | sed 's:/$::' | tr '\n' ':')$WT"
 export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
 for n in oracle noflag cov; do
-  $PY "$PV/run_oracle.py" fixtures "$B/build/cldcov_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n"
+  $PY "$PV/run_oracle.py" fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n"
   tail -1 "$OUT/fix_$n.log"
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_noflag" 2>&1 | tail -3 || fail "oracle vs noflag"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tail -3 || fail "oracle vs cov"
-(cd "$B/build/cldcov_cov/obj" && for f in mo_cldcov_koe mo_cldcov_koe_public mo_cover_cosmo mo_cloud_cover; do
+(cd "$OUT/build_cov/obj" && for f in mo_cldcov_koe mo_cldcov_koe_public mo_cover_cosmo mo_cloud_cover; do
    gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1; cp -f "$f.f90.gcov" "$OUT/" 2>/dev/null || true; done)
 $PY - "$OUT" <<'PYEOF' | tee "$OUT/coverage.txt"
 import re, sys, pathlib

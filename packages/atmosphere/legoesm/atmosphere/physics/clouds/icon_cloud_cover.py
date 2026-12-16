@@ -61,6 +61,10 @@ bitwise on the banked fixtures with the oracle compare's libm hooks and XLA flag
 In the differentiable mode ``cc_tot`` is also passed through a smooth ``min(., 1)``
 (the smooth max overshoots 1 by up to ``limiter_rel_width/4``; vote Y1).  The strict
 absence test ``qc < zeps`` is 1 at an exact tie ``qc == zeps`` in the smooth mode (hard: 0).
+Not a switch, so not smoothed: with the stratocumulus enhancement active (non-default
+``tune_sc_eis``) the exponent ``2 - sc_exp`` of the signed power drops below 1, and ICON's
+own ``|zaux|**(2 - sc_exp)`` has an infinite slope at ``zaux = 0``; the port returns a zero
+derivative at that single point (``Switches.safe``).  At ICON's defaults ``sc_exp = 0``.
 No invariant is claimed: the routines are diagnostic (``qc_sgs`` and the temperature
 tendency of the sub-grid condensation are outputs, not applied here).
 
