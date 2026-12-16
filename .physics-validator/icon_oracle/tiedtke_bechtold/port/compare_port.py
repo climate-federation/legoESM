@@ -21,6 +21,7 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 from legoesm.atmosphere.physics import _ifs_thermo as T  # noqa: E402
+from legoesm.atmosphere.physics.convection import _icon_cuinit as C  # noqa: E402
 from legoesm.core import transcendentals  # noqa: E402
 
 SETS = ("L32", "L137", "STRESS")
@@ -79,23 +80,78 @@ def thermo_stage(fix, mutant):
     return checks
 
 
+ARMS = ("N13", "N40", "L13", "L40")
+CUININ = {"ptenh": "ptenh", "pqenh": "pqenh", "pqsenh": "pqsenh", "klwmin": "klwmin", "ptu": "ptu0",
+          "pqu": "pqu0", "ptd": "ptd", "pqd": "pqd", "puu": "puu0", "pvu": "pvu0", "pud": "pud",
+          "pvd": "pvd", "plu": "plu0", "klab": "klab0"}
+CUBASEN = {"ptu": "ptu", "pqu": "pqu", "plu": "plu", "klab": "klab", "ldcum": "ildcum",
+           "kcbot": "kcbot", "kctop": "kctop", "kdpl": "kdpl", "pwubase": "pwubase", "pcape": "pcape"}
+
+
+def pad(a):
+    """(klon, n) Fortran-1-based -> (klon, n+1) with an unused column 0."""
+    return np.concatenate([np.zeros_like(a[:, :1]), a], axis=1)
+
+
+def cuinit_stage(fix, mutant):
+    """SATUR + CUININ + CUBASEN chained on the port's own outputs, every arm and set."""
+    if mutant == "cubasen_zmix":   # RH offset of the test-parcel mixing 1.3 -> 1.25: must fail
+        C.ZMIX_RH0 = 1.25
+    checks = []
+    for arm in ARMS:
+        th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
+        for s in SETS:
+            c = np.load(fix / f"{arm}_{s}.npz")
+            st = json.loads(str(c["state"]))
+            K = c["in_pten"].shape[1]
+            ktdia, k1, k2 = int(c["in_ktdia"]), st["kcon1"], st["kcon2"]
+            P = {k: jnp.asarray(pad(c[f"in_{k}"])) for k in
+                 ("pten", "pqen", "puen", "pven", "pvervel", "pgeo", "paph", "pgeoh", "pap")}
+            lev = jnp.arange(K + 1)
+            qs = jnp.where(lev >= ktdia, T.icon_satur_qsat(th, P["pten"], P["pap"], P["pqen"]), P["pqen"])
+            checks.append((f"{arm} {s} pqsen", same(qs[:, 1:], c["pqsen"])))
+
+            def col(pten, pqen, pqsen, puen, pven, pvervel, pgeo, paph, pgeoh, qhfl, ahfs, fac, mtn, land, lake):
+                a = C.icon_cuinin(th, K, ktdia, k2, pten, pqen, pqsen, puen, pven, pvervel, pgeo, paph, pgeoh)
+                b = C.icon_cubasen(th, K, ktdia, k1, k2, a["ptenh"], a["pqenh"], pgeoh, paph, qhfl, ahfs,
+                                   pten, pqen, pqsen, a["ptu"], a["pqu"], a["plu"], a["klab"],
+                                   entrorg=st["entrorg"], fac_entrorg=fac, entstpc1=st["entstpc1"],
+                                   entstpc2=st["entstpc2"], rdepths=st["rdepths"], texc=st["texc"],
+                                   qexc=st["qexc"], mtnmask=mtn, ldland=land, ldlake=lake)
+                return a, b
+            a, b = jax.jit(jax.vmap(col))(
+                P["pten"], P["pqen"], qs, P["puen"], P["pven"], P["pvervel"], P["pgeo"], P["paph"],
+                P["pgeoh"], jnp.asarray(c["in_pqhfl"][:, -1]), jnp.asarray(c["in_pahfs"][:, -1]),
+                jnp.asarray(c["in_fac_entrorg"]), jnp.asarray(c["in_mtnmask"]),
+                jnp.asarray(c["in_ildland"] != 0), jnp.asarray(c["in_ildlake"] != 0))
+            for k, o in CUININ.items():
+                v = a[k] if a[k].ndim == 1 else a[k][:, 1:]
+                checks.append((f"{arm} {s} cuinin {k}", same(v, c[f"cb_{o}"])))
+            for k, o in CUBASEN.items():
+                v = b[k] if b[k].ndim == 1 else b[k][:, 1:]
+                checks.append((f"{arm} {s} cubasen {k}", same(v, c[f"cb_{o}"])))
+    return checks
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix", type=Path)
     ap.add_argument("--libm-exp", action="store_true")
-    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs"])
+    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix"])
+    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit"])
     a = ap.parse_args()
     if a.libm_exp:
         T._exp = transcendentals._libm_exp
-    checks = thermo_stage(a.fix, a.mutant)
+        C._pow = transcendentals._libm_pow
+    checks = (thermo_stage if a.stage == "thermo" else cuinit_stage)(a.fix, a.mutant)
     bad = [n for n, ok in checks if not ok]
     for n in bad[:40]:
         print("NOT BITWISE", n)
-    tag = f"libm_exp={a.libm_exp} mutant={a.mutant}"
+    tag = f"stage={a.stage} libm_exp={a.libm_exp} mutant={a.mutant}"
     if a.mutant:
         print(f"RESULT mutant {tag}: {len(bad)}/{len(checks)} arrays differ ({'CAUGHT' if bad else 'NOT CAUGHT'})")
         sys.exit(0 if bad else 1)
-    print(f"RESULT thermo port-vs-oracle {tag}: {len(checks) - len(bad)}/{len(checks)} bitwise"
+    print(f"RESULT {a.stage} port-vs-oracle {tag}: {len(checks) - len(bad)}/{len(checks)} bitwise"
           + (" ALL BITWISE" if not bad else f" (max rel gap {GAP[0]:.3e})"))
     sys.exit(0 if not bad else 1)
 

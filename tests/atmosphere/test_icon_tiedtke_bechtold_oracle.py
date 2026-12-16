@@ -2,7 +2,8 @@
 
 Fixtures: ``.physics-validator/icon_oracle/tiedtke_bechtold/banked/fixtures``
 (job 11790659; oracle, no-flag and --coverage builds bitwise equal, 1868/1868
-arrays).  Stage "thermo": ICON's convection constants (sucst/su_yoethf, arm N; the
+arrays).  Stage "cuinit": CUININ + CUBASEN (:mod:`..convection._icon_cuinit`).
+Stage "thermo": ICON's convection constants (sucst/su_yoethf, arm N; the
 legoESM overwrite, arm L), the mo_cufunctions statement functions, SATUR (KFLAG 1)
 and CUADJTQ KCALL 1/2/3 -- the last two reuse the repo's
 :mod:`legoesm.atmosphere.physics._ifs_thermo` unchanged.  Bitwise needs glibc exp
@@ -38,13 +39,34 @@ def _run(*extra):
 def test_thermo_bitwise_vs_icon_oracle():
     r = _run("--libm-exp")
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE" in r.stdout
+    assert "RESULT thermo port-vs-oracle stage=thermo libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE" in r.stdout
 
 
 def test_thermo_mutant_is_caught():
     """Non-vacuity: SATUR with OpenIFS's virtual correction (ZQS instead of Q) must fail."""
     r = _run("--libm-exp", "--mutant", "satur_openifs")
     assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+def test_cuinin_cubasen_bitwise_vs_icon_oracle():
+    """SATUR -> CUININ -> CUBASEN chained on the port's own outputs, 4 arms x 3 sets."""
+    r = _run("--stage", "cuinit", "--libm-exp")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert "RESULT cuinit port-vs-oracle stage=cuinit libm_exp=True mutant=None: 300/300 bitwise ALL BITWISE" in r.stdout
+
+
+def test_cuinit_mutant_is_caught():
+    """Non-vacuity: test-parcel mixing RH offset 1.3 -> 1.25 must fail."""
+    r = _run("--stage", "cuinit", "--libm-exp", "--mutant", "cubasen_zmix")
+    assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+def test_icon_cubasen_nondefault_switch_raises():
+    from legoesm.atmosphere.physics.convection import _icon_cuinit as C
+    with pytest.raises(ValueError):
+        C._defaults(2, False, False)
+    with pytest.raises(ValueError):
+        C._defaults(1, True, False)
 
 
 @pytest.mark.parametrize("arm,bundle", [("N13", T.icon_thermo), ("L13", T.lego_thermo)])
