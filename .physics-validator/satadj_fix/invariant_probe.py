@@ -51,7 +51,9 @@ def report(tag, T_, qv_, qc_, p_, dt):
             qs0 = np.asarray(saturation_specific_humidity(jnp.asarray(T_, np.float64), jnp.asarray(p_, np.float64)))
             print(f"    gaining cells: T {T_[bad].min():.1f}-{T_[bad].max():.1f} K, p {p_[bad].min():.0f}-"
                   f"{p_[bad].max():.0f} Pa, q_sat(T) {qs0[bad].min():.3e}-{qs0[bad].max():.3e}; "
-                  f"all cells with q_sat(T) < 0.05: {(bad & (qs0 < 0.05)).sum()} gain")
+                  f"all cells with q_sat(T) < 0.05: {(bad & (qs0 < 0.05)).sum()} gain, max "
+                  f"{np.where(qs0 < 0.05, gain, 0).max():.3e} kg/kg "
+                  f"({FAC * np.where(qs0 < 0.05, gain, 0).max():.3e} K)")
 
 
 for dt in (np.float64, np.float32):
