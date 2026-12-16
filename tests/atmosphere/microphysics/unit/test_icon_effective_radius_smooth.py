@@ -54,7 +54,7 @@ EDGE_FIELDS = set()
 # combine's q2 = qcrit tie cell (fixture c_full, the qcrit mutant's witness) sits on the
 # presence band's C1 edge, so check_grads' single central difference (eps 1e-7) carries
 # O(eps) truncation (measured 2.4e-3 rel, job 11794517).  The FD-step sweep (fd_bad,
-# second-order criterion) still has to converge there; only check_grads is skipped
+# error <= 1e-2 and falling >= 5x per decade over three steps) still has to converge there; only check_grads is skipped
 # (BRIEF: "if a single eps fails near band edges, assert an FD-step sweep converges").
 EDGE_CASES = {("presence_width", "combine")}
 
@@ -152,6 +152,9 @@ def test_gradients_at_the_default(field, kind):
     fh = jax.jit(_relative_fn(name, cols, dict(DEFAULTS, **{field: 0.0}))[0])
     gh = np.asarray(jax.jit(lambda v: jax.vjp(fh, v)[1](ct)[0])(u))
     assert np.isfinite(g).all()
+    v = jax.random.normal(jax.random.PRNGKey(1), shp)          # VJP = transpose of the swept JVP
+    jv = np.asarray(jax.jit(lambda w: jax.jvp(f, (u,), (w,))[1])(v))
+    np.testing.assert_allclose(np.vdot(np.asarray(ct), jv), np.vdot(g, np.asarray(v)), rtol=1e-10)
     assert np.abs(g - gh).max() > 0.0, f"{field}: its smoothing carries no derivative on {name} {cols}"
 
 

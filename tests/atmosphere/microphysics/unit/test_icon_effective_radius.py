@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from legoesm import constants
 
 import jax
 
@@ -142,10 +143,15 @@ def test_cloud_properties_option_is_the_port(hard):
                                    base.r_eff_liq, base.r_eff_ice, n_cloud=n_c,
                                    widths=ire.ICON_REFF_HARD_LIMIT if hard else None)
     np.testing.assert_array_equal(icon.r_eff_liq, want[0])
-    np.testing.assert_array_equal(icon.r_eff_ice, want[1])
+    # ice restated in the optics' bulk-density radius convention (vote WR14)
+    cc = build_cloud_config("resolved")
+    np.testing.assert_array_equal(icon.r_eff_ice, want[1] * (constants.rho_ice / cc.rho_cloud_ice))
     np.testing.assert_array_equal(icon.cloud_fraction, base.cloud_fraction)
     assert np.any(np.asarray(icon.r_eff_liq) != np.asarray(base.r_eff_liq))
     assert float(jnp.max(icon.r_eff_liq)) <= ire.ICON_REFF_MAX_QC * (1 + 1e-12)
+    # the RRTMGP ice table reads 2 r rho_cloud_ice / rho_ice: ICON's solid-ice diameter
+    np.testing.assert_allclose(np.asarray(icon.r_eff_ice) * cc.rho_cloud_ice / constants.rho_ice,
+                               np.asarray(want[1]), rtol=1e-15)
     capped = np.asarray(want[2]) < 1.0
     assert capped.any() and np.all(np.asarray(icon.lwp)[capped] < np.asarray(base.lwp)[capped])
     np.testing.assert_array_equal(icon.lwp, base.lwp * want[2])
