@@ -32,7 +32,7 @@ jobs:
         run: python scripts/experiment/install_federation.py --all --extras dev
       - name: Import smoke test
         run: |
-          python -c "import legoesm; print(f'legoESM {legoesm.__version__}')"
+          python -c "import legoesm; from importlib.metadata import version; print(f'legoESM {version(\"legoesm\")}')"
           python -c "from legoesm.config import Config"
           python -c "from legoesm.runtime import detect_hardware"
           python -c "from legoesm.driver.config import ExperimentConfig"
@@ -91,6 +91,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -107,6 +109,8 @@ jobs:
         python-version: ["3.11"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
