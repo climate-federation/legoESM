@@ -48,7 +48,8 @@ def test_wrong_turbtran_is_caught(mutant):
 def test_config_defaults_equal_oracle():
     turb = json.loads((PV / "banked" / "calls" / "calls.json").read_text())["cfg"]["turb"]
     cfg = tu.IconTurbConfig()
-    assert {k: turb[k] for k in cfg._fields} == cfg._asdict()
+    icon = [k for k in cfg._fields if k not in tu.WIDTH_FIELDS]
+    assert {k: turb[k] for k in icon} == {k: getattr(cfg, k) for k in icon}
     assert {k: turb[k] for k in tt.FIXED_SELECTORS} == tt.FIXED_SELECTORS
 
 

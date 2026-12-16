@@ -47,6 +47,9 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | S6 | abs in rcld kept exact (Lipschitz kink, no relative smoothing exists) | a/a/a | a |
 | S7 | nested MIN/MAX pairwise in Fortran operand order (limiter), MAX(0,x) under positive_part | a/a/a | a |
 | S8 | tests mirror the AES graupel smooth tests: hard limit = oracle, per-field + all_default per call/output/column gaps JSON, check_grads order 2 per field at default, eager-vs-jit parity | a/a/a | a |
+| G1 | smooth-gradient tests for limiter and comparison on the init call (00) and a time-step call (07), all 10 columns, relative perturbation of u, v, t, qv, qc, tke, tkvm, tkvh, t_g, qv_s, ps; check_grads order 2, eps 1e-7, atol 1e-6, rtol 1e-3 (AES graupel values) + VJP differs from that field hard | a/a/a | a |
+| G2 | no positive part sits in its band on the bank, so that field's gradient test is on alpha0_char at u10 = 17.6 m/s (inside MAX(0, u10-17.5)'s band) and 17.4 / 30 m/s (outside) | a/a/a | a |
+| G3 | the 5.9e-17 positive_part gap on 13_turbtran is kept as measured (deterministic, inside the 1e-12 floor), not investigated | a/a/a | a |
 
 Retroactive votes on choices first made without asking (coordinator 2026-12-16;
 (a) keep, (b) alternative). Codex's (b) reasons: U4 keeps prescribed drag from

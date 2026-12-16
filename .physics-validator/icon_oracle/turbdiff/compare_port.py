@@ -20,8 +20,8 @@ import sys
 from pathlib import Path
 
 import jax
-import jax.numpy as jnp
 import numpy as np
+import smooth_gaps as sg
 from legoesm.atmosphere.physics.turbulence import icon_turb_transfer as tt
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it
 
@@ -35,11 +35,6 @@ def glibc_hook(name, nargs):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.glibc_hook(name, nargs)
-
-
-TRAN_IN = ("l_pat", "l_hori", "hhl", "fr_land", "rlamh_fac", "gz0", "z0_waves", "sai", "t_g",
-           "qv_s", "ps", "u", "v", "t", "qv", "qc", "epr", "tcm", "tch", "tvm", "tvh", "tfm",
-           "tfh", "tfv", "tkr", "tkvm", "tkvh", "rcld", "tketens")
 
 
 def _verdict(bad, label):
@@ -70,12 +65,12 @@ def compare_turbtran(bank, mutant=None):
     calls = [c for c in manifest["calls"] if c["routine"] == "turbtran"]
     if {c["iini"] for c in calls} != {1, 0, -1}:
         raise InvalidBankError(f"turbtran calls cover iini {sorted({c['iini'] for c in calls})}, "
-                          "need 1, 0 and -1")
+                               "need 1, 0 and -1")
     turb = manifest["cfg"]["turb"]
     wrong = {k: turb.get(k) for k, v in tt.FIXED_SELECTORS.items() if turb.get(k) != v}
     if wrong:
         raise InvalidBankError(f"banked turbdiff_config differs from the ported path: {wrong}")
-    cfg = it.IconTurbConfig()
+    cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT)   # RULE 5 hard limit
     if mutant == "akt":
         cfg = cfg._replace(akt=float(np.nextafter(cfg.akt, np.inf)))
     elif mutant == "rim":
@@ -84,16 +79,8 @@ def compare_turbtran(bank, mutant=None):
     elif mutant is not None:
         raise ValueError(f"unknown turbtran mutant {mutant}")
     bad = []
-    for c in calls:
-        d = np.load(bank / "calls" / c["file"])
-        a = {k: jnp.asarray(d[f"in_{k}"]) for k in TRAN_IN}
-        a["tke"] = jnp.asarray(d["in_tke"])[:, :, None]
-        a["l_lake"] = jnp.asarray(d["in_l_lake"] != 0)
-        a["l_sice"] = jnp.asarray(d["in_l_sice"] != 0)
-        fn = jax.jit(lambda a, dt: tt.turbtran(cfg, iini=c["iini"], dt_tke=dt, nprv=0, ntur=0,
-                                               ltkeinp=bool(c["ltkeinp"]),
-                                               igz0inp=c["igz0inp"], **a))
-        out = fn(a, c["dt_tke"])._asdict()
+    for c, d, a in sg.turbtran_calls(bank):
+        out = jax.jit(sg.call_fn(cfg, c))(a)._asdict()
         out["tke"] = out["tke"][:, :, 0]
         keys = sorted(k[4:] for k in d.files if k.startswith("out_"))
         if set(keys) != set(out):

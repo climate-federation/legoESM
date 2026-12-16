@@ -5,8 +5,16 @@ release-2026.10-public 7de853356c ``turb_utilities.f90`` under the ForTress stra
 rules in its ``RULES.md``.  The callers are ``icon_turb_transfer`` (turbtran) and, later,
 the turbdiff/vertdiff ports.
 
-Hard form only so far (bitwise stage); RULE 5 smoothing of the traced-state switches
-follows.  Only the branches taken by ICON's default ``turbdiff_config`` (the oracle's
+RULE 5 (votes S1-S8): every MIN/MAX/IF on traced state goes through
+``icon_switches.Switches`` built from three width fields of :class:`IconTurbConfig`
+(``limiter_rel_width``, ``positive_part_rel_width``, ``comparison_rel_width``, default
+0.01); all three at 0 (:data:`ICON_TURB_HARD_LIMIT`) is the literal hard form, bitwise
+with the oracle.  Selections on configuration or geometry alone stay exact (S2), as does
+the Lipschitz ``ABS`` in the surface rcld (S6).  Two-formula selections are blended and
+their singular unselected branch is evaluated through ``Switches.safe`` (S4), so the
+smooth default has finite gradients.
+
+Only the branches taken by ICON's default ``turbdiff_config`` (the oracle's
 configuration) are ported (vote V22): ``icldm_tran = itype_wcld = 2``,
 ``imode_stadlim = 2``, ``imode_stbcalc = 1``, ``imode_tran = 0``, ``lcpfluc = lexpcor =
 ltmpcor = .FALSE.``, ``a_stab = 0``, ``lporous = .FALSE.`` (a PARAMETER in ICON).
@@ -25,7 +33,15 @@ are module hooks so the bitwise test can swap in glibc's functions.
 from typing import NamedTuple
 
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax, fmin
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches,
+    and_,
+    fmax,
+    fmin,
+    if_,
+    not_,
+)
+from legoesm.core.smooth import validate_smoothing_width
 
 from legoesm import constants
 
@@ -45,7 +61,7 @@ __physics_contract__ = {
                 "dens": "kg/m^3", "g_tet/g_h2o": "m/s^2 per K / per kg/kg"},
     "sign_convention": "Level arrays; no fluxes here (turbtran's fluxes are positive downward).",
     "conserves": ["none"],
-    "differentiable": False,  # turb_cloud/solve_turb_budgets: NaN gradients until RULE 5 (F5)
+    "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c turb_utilities.f90",
     "idealized_test": (
         "tests/atmosphere/physics/turbulence/test_icon_turb_utilities.py and "
@@ -85,6 +101,9 @@ __param_spec__ = {
             "clc_diag": "ICON default; tiers/bounds voted at wiring (V26)",
             "q_crit": "ICON default; tiers/bounds voted at wiring (V26)",
             "c_scld": "ICON default; tiers/bounds voted at wiring (V26)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
         },
         "params": {},
     },
@@ -157,6 +176,22 @@ class IconTurbConfig(NamedTuple):
     clc_diag: float = 0.5
     q_crit: float = 1.6
     c_scld: float = 1.0
+    # --- RULE 5 smoothing widths (votes S1, S3, S7); 0 = ICON's hard switch ---
+    limiter_rel_width: float = 0.01        # MIN/MAX of traced operands: C1 band width*(|a|+|b|)
+    positive_part_rel_width: float = 0.01  # MAX(0, x): C1 band width*(sum |terms| of x)
+    comparison_rel_width: float = 0.01     # a > b / sign tests: C1 step over width*(|a|+|b|)
+
+
+WIDTH_FIELDS = ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width")
+ICON_TURB_HARD_LIMIT = {k: 0.0 for k in WIDTH_FIELDS}
+
+
+def switches(cfg):
+    """The RULE 5 switches of ``cfg`` (static), widths validated."""
+    w = {k: getattr(cfg, k) for k in WIDTH_FIELDS}
+    for k, v in w.items():
+        validate_smoothing_width(f"IconTurbConfig.{k}", v)
+    return Switches(w)
 
 
 class Closure(NamedTuple):
@@ -238,21 +273,23 @@ def init_basic_atmo_turb(cfg, cl, tur_len, frm, frh, *, lextinit, k_is_km):
 
     Returns (tkvm, tkvh, tke_nvor) at level k.  ``k_is_km``: k == km (MAX with vel_min).
     """
-    neutral = frh >= (1.0 - cl.rim) * frm
-    fakt = jnp.where(neutral, 1.0 / cl.rim - 1.0, frh / (frm - frh))
+    sw = switches(cfg)
+    frm_n = (1.0 - cl.rim) * frm
+    neutral = sw.cgt(frh >= frm_n, frh, frm_n)
+    fakt = if_(neutral, 1.0 / cl.rim - 1.0, frh / sw.safe(frm - frh, not_(neutral)))
     tkvm = tur_len * (cl.sm_0 - (cl.a_6 + cl.a_3) * fakt)
-    tkvh = jnp.where(neutral, tkvm, tur_len * (cl.sh_0 - cl.a_5 * fakt))
+    tkvh = if_(neutral, tkvm, tur_len * (cl.sh_0 - cl.a_5 * fakt))
     val1 = tkvm * frm
     val2 = tkvh * frh
-    wert = fmax(val1 - val2, cl.rim * val1)
+    wert = sw.max(val1 - val2, cl.rim * val1)
     tke = jnp.sqrt(cfg.d_mom * tur_len * wert)
     if k_is_km:
-        tke = fmax(cfg.vel_min, tke)
+        tke = sw.max(cfg.vel_min, tke)
     if lextinit:
         tkvm = tkvm * tke
         tkvh = tkvh * tke
-        tkvm = fmax(CON_M, tkvm)
-        tkvh = fmax(CON_H, tkvh)
+        tkvm = sw.max(CON_M, tkvm)
+        tkvh = sw.max(CON_H, tkvh)
     return tkvm, tkvh, tke
 
 
@@ -261,18 +298,24 @@ def turb_cloud(cfg, prs, t, qv, rcld):
 
     Returns (rcld, clwc): cloud cover and liquid water [kg/kg].
     """
-    zclc0 = fmin(cfg.clc_diag, 1.0 - cfg.epsi)
+    sw = switches(cfg)
+    zclc0 = fmin(cfg.clc_diag, 1.0 - cfg.epsi)            # configuration only (S2)
     zq_max = cfg.q_crit * (1.0 / zclc0 - 1.0)
     zq_inv = 1.0 / (zq_max + cfg.q_crit)
     pdry = (1.0 - qv) / (1.0 + _RVD_M_O * qv) * prs
     qs = zqvap(zpsat_w(t), pdry)
     gam = 1.0 / (1.0 + _LHOCP * zdqsdt(t, qs))
     dq = qv - qs
-    sig = fmin(_RSIG_MAX * qs, rcld)
-    qs = fmin(qv, sig * zq_max)
-    q = jnp.where(sig <= 0.0, jnp.where(dq <= 0.0, -cfg.q_crit, zq_max), dq / sig)
-    sig = fmin(1.0, fmax(0.0, (q + cfg.q_crit) * zq_inv))
-    clwc = gam * jnp.where(q >= zq_max, dq, qs) * (sig * sig)
+    sig_s = jnp.abs(_RSIG_MAX * qs) + jnp.abs(rcld)        # sign-test scales (S3)
+    dq_s = jnp.abs(qv) + jnp.abs(qs)
+    sig = sw.min(_RSIG_MAX * qs, rcld)
+    qs = sw.min(qv, sig * zq_max)
+    no_sig = sw.le("comparison_rel_width", sig <= 0.0, sig, sig_s)
+    dry = sw.le("comparison_rel_width", dq <= 0.0, dq, dq_s)
+    q = if_(no_sig, if_(dry, -cfg.q_crit, zq_max), dq / sw.safe(sig, not_(no_sig)))
+    x = (q + cfg.q_crit) * zq_inv
+    sig = sw.min(1.0, sw.pos(fmax(0.0, x), x, (jnp.abs(q) + cfg.q_crit) * zq_inv))
+    clwc = gam * if_(sw.cgt(q >= zq_max, q, zq_max), dq, qs) * (sig * sig)
     return sig, clwc
 
 
@@ -314,16 +357,19 @@ def adjust_satur_equil_2m(cfg, *, prs, t, qv, rcld):
     return tet_liq + _LHOCP * q_liq, qv - q_liq, exner
 
 
-def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, lsm, lsh, tls,
+def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh, tls,
                            velmin, tke_nvor, exner, qst_t, grd_tet_l, grd_h2o_g, grd_liq):
     """solve_turb_budgets for one level (k_st = k_en = k_sf) as turbtran calls it:
     ltkeinp = F, imode_stke = imode_tran = 0, imode_vel_min = 2 with velmin, lssintact = lupfrclim =
     lpres_edr = lcircterm = F, lactcnv = laddcnv = T, ft2 = fm2, no avt/fcd (tvs_0 =
     tke(:,:,nvor)), CPU (lzacc = F).  ``last_iter``: it_s == it_end.
 
+    ``fh2_scale``: sum of |terms| fh2 is built from (the scale of its sign test, S3).
+
     Returns tke(ntur), lsm, lsh, and, on the last iteration, rcld and the grd vap/tet
     components (vap == h2o_g and tet == tet_l in ICON, so they replace those two).
     """
+    sw = switches(cfg)
     r_b_m = 1.0 / cl.b_m
     a_1, a_2 = cl.a_h, cl.a_m
     gam0 = cfg.stbsecu / cl.d_m + (1.0 - cfg.stbsecu) * cl.b_m / cl.d_4
@@ -339,16 +385,16 @@ def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, lsm, lsh, tls,
     l_frc = tls * cl.d_4 * r_b_m
     val1 = lsm * fm2
     val2 = lsh * fh2
-    frc = fmax(val1 - val2, cfg.frcsecu * cl.rim * val1)
-    tvs_u = jnp.sqrt(l_dis * fmax(frc, 0.0))
+    frc = sw.max(val1 - val2, cfg.frcsecu * cl.rim * val1)
+    frc_p = sw.pos(fmax(frc, 0.0), frc, jnp.abs(val1) + jnp.abs(val2))
+    tvs_u = jnp.sqrt(l_dis * frc_p)
     w1 = cfg.tkesmot
     w2 = 1.0 - cfg.tkesmot
-    q2 = jnp.sqrt(l_frc * fmax(frc, 0.0))
-    tke = fmax(tvs_m, cfg.tkesecu * q2, w1 * tke_nvor + w2 * tvs_u)
+    q2 = jnp.sqrt(l_frc * frc_p)
+    tke = sw.max(sw.max(tvs_m, cfg.tkesecu * q2), w1 * tke_nvor + w2 * tvs_u)
 
     q = tls / tke
     tim2 = q * q
-    stable_branch = fh2 >= 0.0            # imode_stbcorr = 1
     gh = fh2 * tim2
     gm = fm2 * tim2
     a11 = cl.d_1 + (cl.d_5 - cl.d_4) * gh
@@ -358,11 +404,16 @@ def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, lsm, lsh, tls,
     det = a11 * a22 - a12 * a21
     sh_s = cl.b_h * a22 - cl.b_m * a12
     sm_s = cl.b_m * a11 - cl.b_h * a21
-    solved = stable_branch & (det > 0.0) & (sh_s > 0.0) & (sm_s > 0.0)
-    rdet = 1.0 / det
+    cmp = "comparison_rel_width"
+    solved = and_(sw.gt(cmp, fh2 >= 0.0, fh2, fh2_scale),              # imode_stbcorr = 1
+                  sw.gt(cmp, det > 0.0, det, jnp.abs(a11 * a22) + jnp.abs(a12 * a21)),
+                  sw.gt(cmp, sh_s > 0.0, sh_s, jnp.abs(cl.b_h * a22) + jnp.abs(cl.b_m * a12)),
+                  sw.gt(cmp, sm_s > 0.0, sm_s, jnp.abs(cl.b_m * a11) + jnp.abs(cl.b_h * a21)))
+    corr = not_(solved)
+    rdet = 1.0 / sw.safe(det, solved)
     # lcorr = .TRUE. unless the matrix branch solved (MERGE(..., .FALSE., imode_stbcorr==2));
     # alt_gama = (imode_stbcorr == 1 .AND. .NOT.ltkeinp) = .TRUE.
-    gama = fmin(gam0, frc * tim2 / tls)
+    gama = sw.min(gam0, frc * tim2 / tls)
     wert = cl.d_4 * gama
     bb1 = (cl.b_h - wert) * a_1
     bb2 = (cl.b_m - wert) * a_2
@@ -370,17 +421,18 @@ def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, lsm, lsh, tls,
     a5 = cl.d_5 * gama * a_1
     a6 = cl.d_6 * gama * a_2
     v1 = (fm2 * bb2 + (a5 - a3 + bb1) * fh2) / (2.0 * bb1)
-    v2 = v1 + jnp.sqrt(v1 * v1 - (a6 + bb2) * fh2 * fm2 / bb1)
-    fakt = fh2 / (v2 - fh2)
+    v2 = v1 + jnp.sqrt(sw.safe(v1 * v1 - (a6 + bb2) * fh2 * fm2 / bb1, corr))
+    fakt = fh2 / sw.safe(v2 - fh2, corr)
     sh_c = bb1 - a5 * fakt
-    sm_c = sh_c * (bb2 - a6 * fakt) / (bb1 - (a5 - a3) * fakt)
-    sh = jnp.where(solved, sh_s * rdet, sh_c)
-    sm = jnp.where(solved, sm_s * rdet, sm_c)
+    sm_c = sh_c * (bb2 - a6 * fakt) / sw.safe(bb1 - (a5 - a3) * fakt, corr)
+    sh = if_(solved, sh_s * rdet, sh_c)
+    sm = if_(solved, sm_s * rdet, sm_c)
     lsh = tls * sh
     lsm = tls * sm
 
     if not last_iter:
         return tke, lsm, lsh, None, None, None
+    # ABS kept exact (S6: Lipschitz kink, no relative smoothing exists)
     rcld = jnp.sqrt(tls * lsh * cl.d_h) * jnp.abs(exner * qst_t * grd_tet_l - grd_h2o_g)
     grd_vap = grd_h2o_g - grd_liq
     grd_tet = grd_tet_l + grd_liq * _LHOCP / exner

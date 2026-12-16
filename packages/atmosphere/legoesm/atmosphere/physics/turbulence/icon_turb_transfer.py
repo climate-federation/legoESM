@@ -3,7 +3,14 @@ release-2026.10-public 7de853356c ``turb_transfer.f90`` (turbtran, diag_level,
 alpha0_char) under the ForTress strategy (CLAUDE.md RULE 6).  Oracle, votes and rules:
 ``.physics-validator/icon_oracle/turbdiff`` (``RULES.md``).
 
-Hard form, bitwise stage.  Ported path (votes V14, V22): ICON's operational call
+RULE 5 (votes S1-S8, see ``icon_turb_utilities``): every MIN/MAX/IF on traced state is
+smooth at the default widths of ``IconTurbConfig``; ``ICON_TURB_HARD_LIMIT`` widths give
+the hard form, bitwise with the oracle.  Static selections (water = fr_land <= 0.5,
+NINT(fr_land), l_lake, l_sice, the diag_level search on hhl, MIN/MAX of configuration and
+geometry: l_scal, fc_min, len_s, z0d) stay exact (S2); the fac == 1 selects of the
+removable singularity stay exact with gradient-safe denominators (S5).
+
+Ported path (votes V14, V22): ICON's operational call
 (lsrflux = lnsfdia = .TRUE., lrunscm = .FALSE., no edr, ltkeinp = .FALSE., igz0inp = 0,
 iini in {1, 0, -1}) under the default ``turbdiff_config``: imode_vel_min = 2,
 imode_charpar = 2, imode_trancnf = 2, imode_lamdiff = 1, imode_suradap = 0,
@@ -30,7 +37,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax, fmin
+from legoesm.atmosphere.physics.microphysics.icon_switches import and_, fmax, fmin, if_
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as tu
 
 __physics_contract__ = {
@@ -53,7 +60,7 @@ __physics_contract__ = {
         "(into the surface)."
     ),
     "conserves": ["none"],
-    "differentiable": False,  # hard form: masked branches give NaN gradients until RULE 5 (F5)
+    "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c turb_transfer.f90",
     "idealized_test": (
         "tests/atmosphere/physics/turbulence/test_icon_turb_transfer.py -- bitwise vs the "
@@ -126,10 +133,12 @@ def nint(x):
 
 def alpha0_char(cfg, u10):
     """turb_transfer.f90 alpha0_char (imode_charpar = 2)."""
-    ulim = fmin(u10, _ACH_UMAX)
-    ured = fmax(0.0, ulim - _ACH_U2)
-    return fmin(cfg.alpha0_max, fmax(cfg.alpha0, _ACH_A + cfg.alpha0_pert
-                                     + ulim * (_ACH_B + _ACH_C * ulim - _ACH_D * ured)))
+    sw = tu.switches(cfg)
+    ulim = sw.min(u10, _ACH_UMAX)
+    x = ulim - _ACH_U2
+    ured = sw.pos(fmax(0.0, x), x, jnp.abs(ulim) + _ACH_U2)
+    return sw.min(cfg.alpha0_max, sw.max(cfg.alpha0, _ACH_A + cfg.alpha0_pert
+                                         + ulim * (_ACH_B + _ACH_C * ulim - _ACH_D * ured)))
 
 
 def diag_level(zdia, hhl, k_2d, hk, hk1):
@@ -165,6 +174,7 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
         raise ValueError(f"turbtran port covers iini in (1, 0, -1), ltkeinp=False, igz0inp=0; "
                          f"got iini={iini}, ltkeinp={ltkeinp}, igz0inp={igz0inp}")
     cl = tu.closure(cfg)
+    sw = tu.switches(cfg)
     ke1 = hhl.shape[1]
     ke = ke1 - 1
     kn, k0, k1 = ke - 2, ke - 1, ke   # 0-based slots of Fortran ke-1, ke, ke1
@@ -174,7 +184,7 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     lini = iini > 0
     # it_start = 1 (iini = 1) or it_end (iini <= 0); iini = 2 (it_start = 0) is not ported
     nvor = nprv
-    l_scal = fmin(0.5 * l_hori, cfg.tur_len)
+    l_scal = fmin(0.5 * l_hori, cfg.tur_len)                  # geometry/configuration (S2)
     fc_min = sq(cfg.vel_min / fmax(l_hori, cfg.tur_len))
     liqs_s = jnp.zeros_like(ps)               # ilow_def_cond = 2
     if lini:
@@ -189,29 +199,30 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     h_top = hhl[:, k0] - hhl[:, k1]
     h_atm = h_top * _XF
     epr_s = tu.zexner(ps)
-    vel = fmax(cfg.vel_min, jnp.sqrt(sq(u[:, k0]) + sq(v[:, k0])))
-    velmin = fmax(cfg.vel_min, fmin(_VELMIN_MAX, fr_land * (t_g / epr_s - t[:, k0] / epr[:, k0])
-                                    / tu._log(_VELMIN_LOG_SCALE * h_atm)))
+    vel = sw.max(cfg.vel_min, jnp.sqrt(sq(u[:, k0]) + sq(v[:, k0])))
+    velmin = sw.max(cfg.vel_min, sw.min(_VELMIN_MAX, fr_land * (t_g / epr_s - t[:, k0] / epr[:, k0])
+                                        / tu._log(_VELMIN_LOG_SCALE * h_atm)))
 
     tkvm_k0, tkvh_k0 = tkvm[:, k0], tkvh[:, k0]
     tkvm_s, tkvh_s = tkvm[:, k1], tkvh[:, k1]
     tke_nv = tke[:, :, nvor]
     water = fr_land <= 0.5
     if lini:
-        len_s = cfg.akt * fmax(cfg.len_min, h_top / (1.0 + h_top / l_scal))
+        len_s = cfg.akt * fmax(cfg.len_min, h_top / (1.0 + h_top / l_scal))   # geometry (S2)
         edh = 2.0 / (hhl[:, kn] - hhl[:, k1])
         val1 = (u[:, kn] - u[:, k0]) * edh
         val2 = (v[:, kn] - v[:, k0]) * edh
         wert = (t[:, kn] - t[:, k0]) * edh + cl.tet_g
-        frm_s = fmax(sq(val1) + sq(val2), fc_min)
+        frm_s = sw.max(sq(val1) + sq(val2), fc_min)
         frh_s = tu._GRAV * wert / t[:, k0]
         tkvm_k0, tkvh_k0, tke_k0 = tu.init_basic_atmo_turb(cfg, cl, len_s, frm_s, frh_s,
                                                             lextinit=True, k_is_km=False)
         tke_nv = tke_nv.at[:, k0].set(tke_k0)
-        vel2 = fmax(cfg.epsi, tkvm_k0 * jnp.sqrt(frm_s))
+        vel2 = sw.max(cfg.epsi, tkvm_k0 * jnp.sqrt(frm_s))
         vel1 = jnp.sqrt(vel2)
         fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, vel))
-        gz0_sea = jnp.where(l_sice, g_z0_ice, fmax(g_len_min, fakt * vel2 + g_alpha1_con_m / vel1))
+        gz0_sea = jnp.where(l_sice, g_z0_ice,
+                            sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / vel1))
         gz0 = jnp.where(water, gz0_sea, gz0)
         tkr = len_s * vel1
         rat_m = tkr / tkvm_k0
@@ -235,9 +246,10 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     nland = nint(fr_land)
     z_surf = z0m / sai
     val1 = (cfg.rlam_heat * rlamh_fac * (1.0 + (1.0 - nland) * (cfg.rat_sea - 1.0))
-            * jnp.where((gz0 < _GZ0_GLACIER) & (fr_land > 0.5), cfg.rat_glac, 1.0))
-    tkvm_s = fmax(tu.CON_M, tkvm_s)        # imode_lamdiff = 1
-    tkvh_s = fmax(tu.CON_H, tkvh_s)
+            * if_(and_(sw.cgt(gz0 < _GZ0_GLACIER, _GZ0_GLACIER, gz0), fr_land > 0.5),
+                  cfg.rat_glac, 1.0))
+    tkvm_s = sw.max(tu.CON_M, tkvm_s)      # imode_lamdiff = 1
+    tkvh_s = sw.max(tu.CON_H, tkvh_s)
     ren_m = tkvm_s / tu.CON_M
     ren_h = tkvh_s / tu.CON_H
     dz_sg_h = z_surf * val1 * (ren_h / ren_m)
@@ -246,15 +258,19 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     dz_s0_m = 0.0                           # rlam_mom = 0
 
     fakt = z0m / h_top
-    rat_m = fmin(edprfsecu, fmax(cfg.prfsecu, rat_m))
-    rat_h = fmin(edprfsecu, fmax(cfg.prfsecu, rat_h))
+    rat_m = sw.min(edprfsecu, sw.max(cfg.prfsecu, rat_m))
+    rat_h = sw.min(edprfsecu, sw.max(cfg.prfsecu, rat_h))
     fac_m = (rat_m - 1.0) * fakt
     fac_h = (rat_h - 1.0) * fakt
 
-    dz_0a_m = z0m * jnp.where(fac_m == 1.0, (z0m * h_atm) / (a_atm_s * z0m),
-                              tu._log(a_atm_s / (z0m + fac_m * h_atm)) / (1.0 - fac_m))
-    dz_0a_h = z0m * jnp.where(fac_h == 1.0, h_atm / a_atm_s,
-                              tu._log(a_atm_s / (z0m + fac_h * h_atm)) / (1.0 - fac_h))
+    # fac == 1: removable singularity, exact select, denominator made safe (S5)
+    one_m, one_h = fac_m == 1.0, fac_h == 1.0
+    dz_0a_m = z0m * jnp.where(one_m, (z0m * h_atm) / (a_atm_s * z0m),
+                              tu._log(a_atm_s / (z0m + fac_m * h_atm))
+                              / jnp.where(one_m, 1.0, 1.0 - fac_m))
+    dz_0a_h = z0m * jnp.where(one_h, h_atm / a_atm_s,
+                              tu._log(a_atm_s / (z0m + fac_h * h_atm))
+                              / jnp.where(one_h, 1.0, 1.0 - fac_h))
     dz_sa_m = dz_0a_m + dz_s0_m
     dz_sa_h = dz_s0_h + dz_0a_h
     tfm = dz_0a_m / dz_sa_m
@@ -275,12 +291,13 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     val_m = tfm / dz_0a_m
     u_s = u_a * val_m
     v_s = v_a * val_m
-    frm_s = fmax(sq(u_s) + sq(v_s), fc_min)          # itype_sher = 0
+    frm_s = sw.max(sq(u_s) + sq(v_s), fc_min)        # itype_sher = 0
     edh = 1.0 / dz_0a_h
     val_h = tfh * edh
     tet_l_s = (tet_l_a - tet_l_s) * edh
     h2o_s = (h2o_a - h2o_s) * edh
     frh_s = g_tet * tet_l_s + g_vap * h2o_s
+    frh_scale = jnp.abs(g_tet * tet_l_s) + jnp.abs(g_vap * h2o_s)
 
     if lini:                                # it_durch == it_start .AND. lini
         tkvm_s, tkvh_s, tke_s = tu.init_basic_atmo_turb(cfg, cl, len_s, frm_s, frh_s,
@@ -292,7 +309,8 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
         tkvh_s = tkvh_s * wert
 
     tke_tu, tkvm_s, tkvh_s, rcld_b, grd_vap, grd_tet = tu.solve_turb_budgets_sfc(
-        cfg, cl, last_iter=True, fm2=frm_s, fh2=frh_s, lsm=tkvm_s, lsh=tkvh_s, tls=len_s,
+        cfg, cl, last_iter=True, fm2=frm_s, fh2=frh_s, fh2_scale=frh_scale, lsm=tkvm_s,
+        lsh=tkvh_s, tls=len_s,
         velmin=velmin, tke_nvor=tke_nv[:, k1], exner=epr_s, qst_t=qst_t,
         grd_tet_l=tet_l_s, grd_h2o_g=h2o_s, grd_liq=liq_s)
     tke = tke.at[:, :, nvor].set(tke_nv)
@@ -316,13 +334,14 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     vmfl_s = wert * v_s
 
     # --- near-surface diagnostics (lnsfdia, itype_2m_diag = 1) ---
-    z0d = jnp.where(water, z0m, fmin(_H_10M, cfg.z0m_dia))
+    z0d = jnp.where(water, z0m, fmin(_H_10M, cfg.z0m_dia))   # static mask, configuration
     z_surf = z0d
     a_atm = h_atm + z_surf
     a_2m = _H_2M + z_surf
-    fr_sd_h = fmax(0.0, dz_s0_h / z0m + tu._log(z_surf / z0m))
+    x = dz_s0_h / z0m + tu._log(z_surf / z0m)
+    fr_sd_h = sw.pos(fmax(0.0, x), x, jnp.abs(dz_s0_h / z0m) + jnp.abs(tu._log(z_surf / z0m)))
     fac_h = (rat_h - 1.0) * z_surf / h_top
-    fk = 1.0 / (1.0 - fac_h)
+    fk = 1.0 / jnp.where(fac_h == 1.0, 1.0, 1.0 - fac_h)   # S5
     val1 = jnp.where(fac_h == 1.0, fr_sd_h + _H_2M / a_2m,
                      fr_sd_h + tu._log(a_2m / (z_surf + fac_h * _H_2M)) * fk)
     val2 = jnp.where(fac_h == 1.0, fr_sd_h + h_atm / a_atm,
@@ -358,15 +377,15 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
 
     patm = prss * qv_2m / (tu._RDV + (1.0 - tu._RDV) * qv_2m)
     fakt = patm / tu.zpsat_w(t_2m)
-    rh_2m = 100.0 * fmin(fakt, 1.0)
+    rh_2m = 100.0 * sw.min(fakt, 1.0)
     wert = tu._log(patm / tu._B1)
-    td_2m = fmin((tu._B2W * tu._TMELT - tu._B4W * wert) / (tu._B2W - wert), t_2m)
+    td_2m = sw.min((tu._B2W * tu._TMELT - tu._B4W * wert) / (tu._B2W - wert), t_2m)
 
     # --- roughness over water (igz0inp = 0, so always) ---
     vel2 = sq(tke[:, k0, nvor] * 0.5)
-    vel2 = tvm * fmax(cfg.vel_min, jnp.sqrt(sq(vel) + 1.0 * vel2))      # (1 - rsur_sher) = 1
+    vel2 = tvm * sw.max(cfg.vel_min, jnp.sqrt(sq(vel) + 1.0 * vel2))      # (1 - rsur_sher) = 1
     fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, jnp.sqrt(sq(u_10m) + sq(v_10m))))
-    wert = fmax(g_len_min, fakt * vel2 + g_alpha1_con_m / jnp.sqrt(vel2))
+    wert = sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / jnp.sqrt(vel2))
     gz0 = jnp.where(water, jnp.where(l_sice, g_z0_ice, wert), gz0)
 
     tkvm = tkvm.at[:, k0].set(tkvm_k0).at[:, k1].set(tkvm_s)

@@ -16,3 +16,7 @@ alpha0 arm, the glacier rat_glac factor and the 10 m surface-layer arm (gcov tur
 lines 975, 1100, 2012/2034).  Port: RESULT turbtran BITWISE_EQUAL, RESULT pure BITWISE_EQUAL.
 Correction to the stage-2b commit message: the 10 m surface-layer arm was uncovered because
 every column had h_atm = 9.375 m < 10 m (the message said >= 10 m).
+
+stage 2b RULE 5 smoothing: bank unchanged.  At ICON_TURB_HARD_LIMIT the port is still
+RESULT turbtran BITWISE_EQUAL (glibc hooks); smooth-default gaps written by smooth_gaps.py
+to tests/atmosphere/physics/turbulence/icon_turb_transfer_smooth_gaps.json.
