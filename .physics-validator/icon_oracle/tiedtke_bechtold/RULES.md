@@ -44,6 +44,15 @@ D9 unreachable code at the default configuration not ported, listed below — A/
 D10 identical routines marked ported/oracle_match/tested after the oracle compare passes — A/A/A.
 V1 CUASCN LLO3: block always entered (ICON GPU semantics) vs per-column — 2/2/2 (author/GLM/codex).
 V2 CUFLXN KCBOT+1 write: KCBOT <= KLEV-1 documented precondition, no guard — 1/1/1.
+Retroactive (choices made before a vote; author / GLM / codex; majority keeps all):
+V3 ktdia from the fixture's mean full-level heights — keep/keep/keep.
+V4 k700/k950 from each column's own pressure (driver input, port never derives them) — keep/keep/change (shared reference profile).
+V5 trop_mask alternating 0/1 across fixture columns — keep/keep/keep.
+V6 l_lpi = l_lfd = .FALSE., ltkecon = .TRUE., plen/pien split at RTT — keep/keep/keep.
+V7 CUASCN compare uses ICON default rdetrain/rentrain rather than trace values — keep/keep/change (read from trace).
+V8 commit the 7.2 MB trace under banked/trace (ceiling 50 MB before growing it, GLM) — keep/keep/keep.
+V9 ZTENH(KTDIA) = 0 in both: moot, CUMASTRN zeroes ZTENH on 1..KLEV (mo_cumaster :618, T8) — keep/keep/change (mask the slot).
+V10 conserves = ["none"] in the new modules' contracts until the column budget check exists — keep/keep/keep.
 
 ## Evidence
 
