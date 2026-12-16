@@ -39,7 +39,30 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
   headers mo_aes_graupel :100-101, :377, mo_cloud_mig :28-49) are gfortran's array-descriptor
   branches, not source arms. UNCOVERED in `mo_aes_thermo.f90`: `potential_temperature`, `dewpoint_temperature`,
   `specific_humidity`, `dqsatdT`, `dqsatdT_ice`, `vaporization_energy`, `sublimation_energy`
-  (never called by graupel_run / cloud_mig; not ported).
+  (never called by graupel_run / cloud_mig; not ported). Untaken arms in `mo_aes_thermo.f90`:
+  :145 (the `0.0` arm of `qce = MAX(qve + qce - qx, 0)` in `saturation_adjustment`, the
+  adjustment cloud_mig runs; not ported, replaced by the repo adjustment, so no port code
+  depends on it), :253 and :262 (inside `dewpoint_temperature`, never called), :63 (subroutine
+  header, array-descriptor branch).
+
+- check_grads exemptions, FD step sweep (`port/grad_sweep.py`, round 4): the cotangent projection
+  check_grads uses (same RandomState(0) tangent and cotangent), central FD vs the VJP, x64.
+  FD converges to the VJP in every exempted case; check_grads' single eps 1e-7 sits in the O(eps)
+  truncation of the C1 band edges (error falls 10x per decade), so the exemptions stay.
+
+  | eps | AES comparison (56e22f0f0b) | NWP comparison (main 3e01f2fcd4) | NWP presence (main) |
+  |---|---|---|---|
+  | VJP | 41.868211730 | 51.443648726 | 29.972753387 |
+  | 1e-6 | 2.2e-2 | 1.2e-2 | 3.4 |
+  | 1e-7 | 2.2e-1 | 1.2e-3 | 3.4e-1 |
+  | 1e-8 | 5.1e-2 | 1.2e-4 | 3.4e-2 |
+  | 1e-9 | 5.1e-3 | 1.1e-5 | 3.4e-3 |
+  | 1e-10 | 5.1e-4 | 9.8e-7 | 3.4e-4 |
+  | 1e-11 | 4.8e-5 | 2.8e-5 (round-off) | 4.3e-5 |
+  | 1e-12 | 6.9e-7 | 2.3e-4 (round-off) | 1.1e-4 (round-off) |
+
+  (relative difference |<FD(t), c> - <t, VJP(c)>| / |<t, VJP(c)>|; eps 1e-2..1e-5 cross band
+  edges and differ by O(1); logs port_logs/sweep_{aes_cmp,nwp_cmp,nwp_pres}.out)
 
 ## Reuse (user 2026-12-15: no redundancy)
 

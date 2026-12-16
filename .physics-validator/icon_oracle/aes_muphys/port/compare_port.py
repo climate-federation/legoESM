@@ -62,6 +62,9 @@ def run_port(arrays, opts, widths):
     return {k: np.asarray(getattr(out, k)) for k in OUT_KEYS}
 
 
+MISMATCH_EXIT = 4   # a completed comparison that is not bitwise; a crash exits 1 (the mutant control needs 4)
+
+
 def stats(a, b):
     a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
     ne = a.view(np.int64) != b.view(np.int64)
@@ -117,7 +120,7 @@ def main():
         Path(a.gap_json).write_text(json.dumps(report, indent=1))
     print(f"RESULT port-vs-oracle ({a.widths}, libm={a.libm}): {n} fixtures, "
           f"{'ALL BITWISE' if all_ok else 'NOT ALL BITWISE'}")
-    return 0 if (all_ok or a.widths == "default") else 1
+    return 0 if (all_ok or a.widths == "default") else MISMATCH_EXIT
 
 
 if __name__ == "__main__":
