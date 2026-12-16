@@ -26,7 +26,7 @@ from legoesm.timestepping.tridiagonal import thomas_solve  # noqa: E402
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "aes_tmx"
 FIX = PV / "banked"
-N_ARRAYS = 232
+N_ARRAYS = 294
 
 
 def _compare(*flags):

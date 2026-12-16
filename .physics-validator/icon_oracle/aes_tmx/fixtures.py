@@ -35,7 +35,7 @@ def column_grid(rng, ncol, nlev, ztop=30000.0):
                 wgtfacq_c=wq, wgtfacq1_c=wq1, geopot_agl_ic=G_ICON * (zh - zh[:, -1:]))
 
 
-def make(seed=0, ncol=24, nlev=40, dtime=600.0):
+def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5)):
     rng = np.random.default_rng(seed)
     f = column_grid(rng, ncol, nlev)
     z = f["zf"] - f["zh"][:, -1:]
@@ -61,7 +61,7 @@ def make(seed=0, ncol=24, nlev=40, dtime=600.0):
     n2[3] = mp[3] * rng.uniform(0.1, 0.25, nlev + 1)
     n2[4] = mp[4] * rng.uniform(-0.2, 0.2, nlev + 1)
     n2[5] = mp[5] * rng.uniform(0.0, 3.0, nlev + 1)
-    area = 10.0 ** rng.uniform(6.5, 10.5, ncol)                     # ~R2B10 .. R2B4 cell areas
+    area = 10.0 ** rng.uniform(*log10_area, ncol)                   # default ~R2B10 .. R2B4 cell areas
     out = dict(
         f, ncol=ncol, nlev=nlev, dtime=dtime, temp=t, qv=qv, qc=qc, qi=qi, qr=qr, qs=qs, qg=qg,
         pres=pres, rho=rho, temp_virt=tv, mair=rho * f["dz"], mech_prod=mp, bruvais_in=n2, area=area,
@@ -95,4 +95,6 @@ CASES = [
     ("km_const_scaled", dict(seed=5), dict(use_km_const=1, km_const=5.0,
                                            use_scale_turb_energy_flux=1, scale_turb_energy_flux=0.7,
                                            dissipation_factor=0.6)),
+    # ~R2B11 .. R2B13 cells: (dz_ic*area)**0.33333 below max_turb_scale (vote V17)
+    ("fine_grid", dict(seed=6, log10_area=(4.0, 6.5)), {}),
 ]
