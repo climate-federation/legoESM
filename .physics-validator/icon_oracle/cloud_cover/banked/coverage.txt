@@ -1,4 +1,4 @@
-RESULT coverage mo_cldcov_koe.f90.gcov: 0 lines never executed, 24 lines with an untaken branch
+RESULT coverage mo_cldcov_koe.f90.gcov: 0 lines never executed, 22 lines with an untaken branch
   untaken-branch mo_cldcov_koe:86: & pp,                               & !< in:    pressure (")
   untaken-branch mo_cldcov_koe:87: & pgeo, deltaz,                     & !< in:    geopotential above ground, layer thickness
   untaken-branch mo_cldcov_koe:88: & rho,                              & !< in:    density
@@ -16,11 +16,9 @@ RESULT coverage mo_cldcov_koe.f90.gcov: 0 lines never executed, 24 lines with an
   untaken-branch mo_cldcov_koe:105: & lstratocumulus, qx_conv)            !< out:   output for fsd calculation
   untaken-branch mo_cldcov_koe:354: &       .AND. (ktype(jl) == 2 .OR. ktype(jl) == 3 .OR. (peis(jl) < 0.5_wp .AND. ktype(jl) == 0)))
   untaken-branch mo_cldcov_koe:377: thicklay_fac = MIN(tfmax,MAX(0._wp,tune_thicklayfac * (deltaz(jl,jk) - 150._wp))) ! correction for thick model
-  untaken-branch mo_cldcov_koe:390: IF (stratocumulus(jl) .AND. pgeo(jl,jk) * grav_i <= zsc_top(jl) .AND. pgeo(jl,jk) * grav_i > tune_sc_invmin) T
   untaken-branch mo_cldcov_koe:417: IF (shallowcumulus(jl) .AND. cc_turb_liq(jl,jk) < 1.0_wp) THEN
   untaken-branch mo_cldcov_koe:450: box_ice = tune_box_ice * MAX(MIN(SQRT(0.5_wp / rho(jl,jk)),2.0_wp),1.0_wp)
   untaken-branch mo_cldcov_koe:471: qi_turb(jl,jk) = MAX(MIN(qi_mod,zqisat(jl,jk) * cc_turb_ice(jl,jk)), zaux**2 / (4._wp * deltaq))
-  untaken-branch mo_cldcov_koe:496: zaux = 1.0_wp - 0.5_wp * MAX(MIN((850e2_wp - pp(jl,jk)) / (850e2_wp - 300e2_wp), 1.0_wp), 0.0_wp)
   untaken-branch mo_cldcov_koe:507: cc_turb(jl,jk) = min(max(0.0_wp,cc_turb(jl,jk)),1.0_wp)
   untaken-branch mo_cldcov_koe:541: cc_conv(jl,jk) = min(max(0.0_wp,cc_conv(jl,jk)),1.0_wp)
 RESULT coverage mo_cldcov_koe_public.f90.gcov: 0 lines never executed, 0 lines with an untaken branch
@@ -29,7 +27,7 @@ RESULT coverage mo_cloud_cover.f90.gcov: 1 lines never executed, 3 lines with an
   untaken-branch mo_cloud_cover:53: & cc_tot, qv_tot, qc_tot, qi_tot)! out:   cloud output diagnostic
   untaken-branch mo_cloud_cover:99: DO jk = kstart,klev
   never-executed mo_cloud_cover:119: END MODULE mo_cloud_cover
-RESULT coverage mo_cover_cosmo.f90.gcov: 75 lines never executed, 33 lines with an untaken branch
+RESULT coverage mo_cover_cosmo.f90.gcov: 69 lines never executed, 32 lines with an untaken branch
   untaken-branch mo_cover_cosmo:225: IF ( zdtbot > 0.0_ireals .AND. zdttop <= 0.0_ireals ) THEN
   untaken-branch mo_cover_cosmo:230: clc_con(i,k) = MIN ( 1.0_ireals, MAX(0.05_ireals, clc_con(i,k)) )
   untaken-branch mo_cover_cosmo:261: IF     ( icldm_rad == 0 ) THEN
@@ -49,7 +47,6 @@ RESULT coverage mo_cover_cosmo.f90.gcov: 75 lines never executed, 33 lines with 
   untaken-branch mo_cover_cosmo:333: IF ( qi(i,k,nnow) > 0.0_ireals ) THEN
   untaken-branch mo_cover_cosmo:349: ELSEIF ( icldm_rad == 4 .OR. icldm_rad == 3 ) THEN
   untaken-branch mo_cover_cosmo:354: IF (lprog_qi) THEN
-  untaken-branch mo_cover_cosmo:376: ELSE IF(zsigma.GT.0.95_ireals) THEN
   untaken-branch mo_cover_cosmo:441: IF (                    (zclwcs <= 1.0E-10_ireals) .AND. &
   untaken-branch mo_cover_cosmo:466: DO  k = kstart, ke
   untaken-branch mo_cover_cosmo:467: DO  i = istartrad, iendparrad    ! istartpar, iendpar
@@ -97,12 +94,6 @@ RESULT coverage mo_cover_cosmo.f90.gcov: 75 lines never executed, 33 lines with 
   never-executed mo_cover_cosmo:341: zck = clc_con(i,k)
   never-executed mo_cover_cosmo:344: zclc (i,k) = zcs + zck*(1.0_ireals-zcs)
   never-executed mo_cover_cosmo:345: zclwc(i,k) = zclwc(i,k)*(1.0_ireals-zck) + zclwck*zck
-  never-executed mo_cover_cosmo:377: zpio    = ( 1.0E-5_ireals *( p0(i,k  )+pp(i,k  ,nzx) ) )**rdocp
-  never-executed mo_cover_cosmo:378: zpiu    = ( 1.0E-5_ireals *( p0(i,k+1)+pp(i,k+1,nzx) ) )**rdocp
-  never-executed mo_cover_cosmo:379: zpim    = 0.5_ireals*(zpio+zpiu)
-  never-executed mo_cover_cosmo:380: zthvo   = t(i,k  ,nzx)/zpio
-  never-executed mo_cover_cosmo:381: zthvu   = t(i,k+1,nzx)/zpiu
-  never-executed mo_cover_cosmo:382: zdthdz  = zthvo - zthvu + (lh_v*cpdr/zpim)*(qv(i,k,nzx)-qv(i,k+1,nzx))
   never-executed mo_cover_cosmo:466: DO  k = kstart, ke
   never-executed mo_cover_cosmo:467: DO  i = istartrad, iendparrad    ! istartpar, iendpar
   never-executed mo_cover_cosmo:469: zph      = p0(i,k) + pp(i,k,nzx)

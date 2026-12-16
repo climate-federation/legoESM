@@ -52,11 +52,11 @@ at ``q <= floor``; inclusive comparisons ``a <= b`` keep the hard value at the t
 
 KNOWN DIFFERENCE (smooth default vs ICON): measured per fixture column and stored with
 the tests (``tests/atmosphere/clouds/unit/icon_cloud_cover_smooth_gaps.json``, job
-11790734; gap = max |soft - hard| / max |hard| over the fixture array).  Largest per
+11791254; gap = max |soft - hard| / max |hard| over the fixture array).  Largest per
 field on the synthetic fixtures, which put cells inside every band: presence 0.56 (a
-cell with qc + qi just above zcldlim), temperature 0.26 (surface theta jump inside
-0.1 K), comparison 0.031, positive part 0.023, limiter 3.5e-3.  Not measured on real
-ICON input.  :data:`ICON_CLOUD_COVER_HARD_LIMIT` (all five widths 0) recovers ICON
+cell with qi 0.46e-9 above zcldlim: cover 0.44 instead of 1), temperature 0.19 (surface
+theta jump inside 0.1 K), positive part 0.026, comparison 0.019, limiter 4.6e-3.  Not
+measured on real ICON input.  :data:`ICON_CLOUD_COVER_HARD_LIMIT` (all five widths 0) recovers ICON
 bitwise on the banked fixtures with the oracle compare's libm hooks and XLA flags.
 In the differentiable mode ``cc_tot`` is also passed through a smooth ``min(., 1)``
 (the smooth max overshoots 1 by up to ``limiter_rel_width/4``; vote Y1).  The strict
@@ -125,26 +125,25 @@ __physics_contract__ = {
     ),
 }
 
-_TUNE_REASON = "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields"
 __param_spec__ = {
     "IconCloudCoverConfig": {
         "scheme_key": "atm.clouds.IconCloudCoverConfig",
         "excluded": {
-            "tune_box_liq": _TUNE_REASON,
-            "tune_box_liq_asy": _TUNE_REASON,
-            "tune_thicklayfac": _TUNE_REASON,
-            "tune_sgsclifac": _TUNE_REASON,
-            "allow_overcast": _TUNE_REASON,
-            "tune_sc_eis": _TUNE_REASON,
-            "tune_sc_invmin": _TUNE_REASON,
-            "tune_sc_invmax": _TUNE_REASON,
-            "tune_box_ice": _TUNE_REASON,
-            "tune_cu_alfa": _TUNE_REASON,
-            "tune_cu_cdnc": _TUNE_REASON,
-            "tune_tau_shallow": _TUNE_REASON,
-            "tune_tau_mid": _TUNE_REASON,
-            "tune_tau_deep": _TUNE_REASON,
-            "tune_box_liq_sfc_fac": _TUNE_REASON,
+            "tune_box_liq": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_box_liq_asy": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_thicklayfac": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_sgsclifac": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "allow_overcast": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_sc_eis": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_sc_invmin": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_sc_invmax": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_box_ice": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_cu_alfa": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_cu_cdnc": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_tau_shallow": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_tau_mid": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_tau_deep": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
+            "tune_box_liq_sfc_fac": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the ICON graupel ports' tune_* fields",
             "box_liq_sv": "ICON ensemble-perturbation reference value (= unperturbed tune_box_liq), not a tunable",
             "thicklayfac_sv": "ICON ensemble-perturbation reference value, not a tunable",
             "box_liq_asy_sv": "ICON ensemble-perturbation reference value, not a tunable",
@@ -183,6 +182,36 @@ _KOE_T_M25, _KOE_P_M25 = 248.15, 70000.0      # zqisat_m25: -25 C, 700 hPa
 
 # --- cover_cosmo PARAMETERs ---
 _COSMO_ZEPCLC, _COSMO_ZEPH2O, _COSMO_ZCLWCM = 1.0e-8, 1.0e-9, 1.0e-9
+
+# --- cldcov_koe literals (mo_cldcov_koe.f90, ICON 2026.10) ---
+_KOE_DT40 = 40.0                     # zqisat at tmelt - 40 K
+_KOE_CONV_FAC_NUM, _KOE_CONV_FAC_DEN = 0.7, 10000.0   # convective cover factor 0.7/10000
+_KOE_SC_H300, _KOE_SC_H500 = 300.0, 500.0             # stratocumulus exp_lim (500 - zsc_top)/300 [m]
+_KOE_D15 = 15.0
+_KOE_P850, _KOE_P300 = 850e2, 300e2  # ice-cloud za pressure ramp [Pa]
+_KOE_CDNC50 = 50e6                   # shallow-cumulus CDNC ramp offset [m-3]
+_KOE_TFMAX0, _KOE_DQ1_0 = 0.6, 0.8   # tfmax, dq1 base values
+_KOE_EPS_A100, _KOE_EPS_B400, _KOE_EPS_C2500 = 100.0, 400.0, 2500.0  # EPS-perturbation couplings
+_KOE_AGL_PER_M = 1.0e-3              # zagl_lim height factor [1/m]
+_KOE_EIS_FRAC = 0.75                 # stratocumulus EIS threshold fraction
+_KOE_DZ150 = 150.0                   # thick-layer correction offset [m]
+_KOE_RCLD_CAP = 0.1                  # zrcld <= 0.1 qlsat
+_KOE_SC_TFAC, _KOE_SC_DT = 0.1, 15.0  # stratocumulus limit 0.1 (T + 15 - tmelt)
+_KOE_FAC_AUX_CC = 2.5
+_KOE_RHCRIT_ICE = 0.75               # rhcrit_sgsice ramp
+_KOE_SNOW_FRAC = 0.1                 # l_addsnow: 0.1 (qi + qs)
+_KOE_ICE_BOX40 = 40.0
+_KOE_ICE_QFAC = 0.05                 # itype_icecloud_diag 1: qi_turb / (0.05 qisat(-50 C))
+_KOE_SATDEF_MAX, _KOE_SATDEF_FAC = 0.9, 125.0
+_KOE_QCC_CAP = 0.075
+_KOE_QCONV_QV = 0.1                  # convective condensate <= 0.1 qv
+# --- cover_cosmo literals (mo_cover_cosmo.f90) ---
+_COSMO_QI_LO, _COSMO_QI_HI = 1.0e-7, 8.0e-6   # thin-cirrus log ramp
+_COSMO_CLC_CON_MIN = 0.05
+_COSMO_DT_ICE1, _COSMO_DT_ICE2 = 5.0, 25.0     # ice fraction ramp below tmelt [K]
+_COSMO_INV_P0 = 1.0e-5               # Exner reference 1/(1e5 Pa)
+_COSMO_SIG95 = 0.95
+_COSMO_CLWS_FAC, _COSMO_CLWK_MIN = 0.005, 0.0002
 
 
 class IconCloudCoverConfig(NamedTuple):
@@ -268,14 +297,15 @@ def icon_cloud_cover_constants(cfg: IconCloudCoverConfig) -> dict:
     c3les, c3ies, c4les, c4ies = _SATPRES[cfg.itype_satpres]
     c = dict(
         grav=_ICON_GRAV, grav_i=1.0 / _ICON_GRAV, rv=_RV, rdv=_ICON_RDV, one_m_rdv=1.0 - _ICON_RDV,
-        o_m_rdv=1.0 - _ICON_RD / _RV, tmelt=_TMELT, tm40=_TMELT - 40.0, lvocv=_ICON_ALV / _ICON_CVD,
+        o_m_rdv=1.0 - _ICON_RD / _RV, tmelt=_TMELT, tm40=_TMELT - _KOE_DT40, lvocv=_ICON_ALV / _ICON_CVD,
         c1es=_C1ES, c3les=c3les, c3ies=c3ies, c4les=c4les, c4ies=c4ies,
         c5les=c3les * (_TMELT - c4les),
         rdocp=_ICON_RD / _CPD, lhv_cpdr=_ICON_ALV * (1.0 / _CPD),
         uc1=_ICON_UC1, ucl=_ICON_UCL, uc2=_ICON_SQRT3,
-        log_1em7=math.log(1.0e-7), log_8em6_m_log_1em7=math.log(8.0e-6) - math.log(1.0e-7),
-        conv_fac=0.7 / 10000.0, d300=300.0, d15=15.0, d55000=850e2 - 300e2,
-        d_cdnc50=float(cfg.tune_cu_cdnc) - 50e6,
+        log_1em7=math.log(_COSMO_QI_LO), log_8em6_m_log_1em7=math.log(_COSMO_QI_HI) - math.log(_COSMO_QI_LO),
+        conv_fac=_KOE_CONV_FAC_NUM / _KOE_CONV_FAC_DEN, d300=_KOE_SC_H300, d15=_KOE_D15,
+        d55000=_KOE_P850 - _KOE_P300,
+        d_cdnc50=float(cfg.tune_cu_cdnc) - _KOE_CDNC50,
         t_m50=_KOE_T_M50, p_m50=_KOE_P_M50, t_m25=_KOE_T_M25, p_m25=_KOE_P_M25,
         taudecay=(_KOE_TAUDECAY_NONE, float(cfg.tune_tau_deep), float(cfg.tune_tau_shallow),
                   float(cfg.tune_tau_mid)),
@@ -417,28 +447,28 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     zqisat_m50 = _fgqs(c, _fgee(c, c["t_m50"]), 0.0 * c["t_m50"], c["p_m50"])
     zqisat_m25 = _fgqs(c, _fgee(c, c["t_m25"]), 0.0 * c["t_m25"], c["p_m25"])
     rcld_asyfac = 0.0 if cfg.icpl_turb_clc == 1 else 2.0
-    tfmax = 0.6 + 100.0 * (c["tune_thicklayfac"] - c["thicklayfac_sv"])
-    dq1 = 0.8 + 100.0 * (c["tune_box_liq"] - c["box_liq_sv"]) * (c["tune_box_liq_asy"] - c["box_liq_asy_sv"])
-    dq2 = 1.0 + 400.0 * (c["tune_thicklayfac"] - c["thicklayfac_sv"]) * (c["tune_box_liq_asy"] - c["box_liq_asy_sv"])
-    dq3 = 0.25 + 2500.0 * (c["tune_box_liq"] - c["box_liq_sv"]) * (c["tune_thicklayfac"] - c["thicklayfac_sv"])
+    tfmax = _KOE_TFMAX0 + _KOE_EPS_A100 * (c["tune_thicklayfac"] - c["thicklayfac_sv"])
+    dq1 = _KOE_DQ1_0 + _KOE_EPS_A100 * (c["tune_box_liq"] - c["box_liq_sv"]) * (c["tune_box_liq_asy"] - c["box_liq_asy_sv"])
+    dq2 = 1.0 + _KOE_EPS_B400 * (c["tune_thicklayfac"] - c["thicklayfac_sv"]) * (c["tune_box_liq_asy"] - c["box_liq_asy_sv"])
+    dq3 = 0.25 + _KOE_EPS_C2500 * (c["tune_box_liq"] - c["box_liq_sv"]) * (c["tune_thicklayfac"] - c["thicklayfac_sv"])
 
     vap_pres = qv * rho * c["rv"] * tt
     zqlsat = _fgqs(c, _fgew(c, tt), vap_pres, pp)
     zqisat = _fgqs(c, _fgee(c, tt), vap_pres, pp)
     zdqlsat_dT = _dqsdt(c, tt, zqlsat)
-    zagl_lim = c["tune_box_liq_sfc_fac"] * c["box_liq_sv"] * (0.5 + 1.0e-3 * pgeo * c["grav_i"])
+    zagl_lim = c["tune_box_liq_sfc_fac"] * c["box_liq_sv"] * (0.5 + _KOE_AGL_PER_M * pgeo * c["grav_i"])
 
     # stratocumulus / shallow-cumulus column diagnostics (kcinv 1-based; vote V9)
     kc0 = jnp.clip(f.kcinv - 1, 0, nlev - 1)
     pgeo_inv = jnp.take_along_axis(pgeo, kc0[:, None], axis=1)[:, 0]
     zsc_top = jnp.where(f.kcinv < nlev, pgeo_inv * c["grav_i"], 0.0 * pgeo_inv)
     peis = f.peis
-    eis75 = 0.75 * c["tune_sc_eis"] + 0.0 * peis
+    eis75 = _KOE_EIS_FRAC * c["tune_sc_eis"] + 0.0 * peis
     invmin = c["tune_sc_invmin"] + 0.0 * peis
     invmax = c["tune_sc_invmax"] + 0.0 * peis
     stratocumulus = and_(sw.cgt(peis > eis75, peis, eis75), sw.cgt(zsc_top > invmin, zsc_top, invmin),
                          sw.cgt(zsc_top < invmax, invmax, zsc_top))
-    exp_lim = 1.0 + sw.min(0.5 + 0.0 * zsc_top, _pos(sw, (500.0 - zsc_top) / c["d300"], 1.0))
+    exp_lim = 1.0 + sw.min(0.5 + 0.0 * zsc_top, _pos(sw, (_KOE_SC_H500 - zsc_top) / c["d300"], 1.0))
     shallow_on = cfg.tune_cu_alfa > 0.0          # config value, not state
     if shallow_on:
         kt = f.ktype
@@ -453,9 +483,9 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         zaux_sc = jnp.zeros((ncol,), tt.dtype)
 
     # stratiform liquid cloud
-    thicklay_fac = sw.min(tfmax + zero, _pos(sw, c["tune_thicklayfac"] * (f.deltaz - 150.0), 1.0))
+    thicklay_fac = sw.min(tfmax + zero, _pos(sw, c["tune_thicklayfac"] * (f.deltaz - _KOE_DZ150), 1.0))
     zdeltaq = sw.min(c["tune_box_liq"] * (1.0 + 0.5 * thicklay_fac), zagl_lim) * zqlsat
-    zrcld = sw.min(0.1 * zqlsat, 0.5 * (f.rcld[:, :-1] + f.rcld[:, 1:]))
+    zrcld = sw.min(_KOE_RCLD_CAP * zqlsat, 0.5 * (f.rcld[:, :-1] + f.rcld[:, 1:]))
     if cfg.icpl_turb_clc == 1:
         deltaq = sw.max(dq1 * zdeltaq, (4.0 * dq2 + thicklay_fac) * zrcld)
     else:
@@ -467,8 +497,8 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     sc_in = and_(stratocumulus[:, None], sw.le("comparison_rel_width", zh <= top, zh - top, jnp.abs(zh) + jnp.abs(top)),
                  sw.cgt(zh > c["tune_sc_invmin"], zh, c["tune_sc_invmin"] + zero))
     sc_lim = sw.min(sw.min(exp_lim[:, None] + zero,
-                           3.0 / c["tune_sc_eis"] * (peis[:, None] - 0.75 * c["tune_sc_eis"])),
-                    0.1 * (tt + 15.0 - c["tmelt"]))
+                           3.0 / c["tune_sc_eis"] * (peis[:, None] - _KOE_EIS_FRAC * c["tune_sc_eis"])),
+                    _KOE_SC_TFAC * (tt + _KOE_SC_DT - c["tmelt"]))
     sc_exp = if_(sc_in, _pos(sw, sc_lim, 1.0), zero)
 
     qtot = qv + qc
@@ -482,7 +512,7 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     par1 = par1 * c["allow_overcast"]
     zaux = qtot + box_liq_asy * deltaq - zqlsat
     cc_l = _cap1(sw, jnp.copysign(_safe_pow(sw, jnp.abs(zaux) / (par1 * deltaq), 2.0 - sc_exp), zaux))
-    fac_aux = 1.0 + f.fac_ccqc[:, None] * (c["lvocv"] * zdqlsat_dT + thicklay_fac) * _cap1(sw, 2.5 * (1.0 - cc_l))
+    fac_aux = 1.0 + f.fac_ccqc[:, None] * (c["lvocv"] * zdqlsat_dT + thicklay_fac) * _cap1(sw, _KOE_FAC_AUX_CC * (1.0 - cc_l))
     if shallow_on:
         za = (c["tune_cu_alfa"] * (c["tune_cu_cdnc"] - f.cloud_num) / c["tune_cu_cdnc"])[:, None] + zero
         za = if_(_frac_gt(sw, cc_l > _KOE_CC_CU_MODE, cc_l - _KOE_CC_CU_MODE), 3.0 * za, za)
@@ -499,20 +529,20 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         ttend = c["lvocv"] / dtime * (qsgs_new - f.qc_sgs)
 
     # ice cloud
-    rhcrit_sgsice = 1.0 - 0.25 * c["tune_sgsclifac"] * _pos(sw, 0.75 - zqisat / zqlsat, 1.0)
+    rhcrit_sgsice = 1.0 - 0.25 * c["tune_sgsclifac"] * _pos(sw, _KOE_RHCRIT_ICE - zqisat / zqlsat, 1.0)
     fac_aux_i = 1.0 - _cap1(sw, _pos(sw, tt - c["tm40"], c["d15"]) / c["d15"])
     if cfg.itype_icecloud_diag == 2:
         box_ice = c["tune_box_ice"] * sw.max(sw.min(jnp.sqrt(0.5 / rho), 2.0 + zero), 1.0 + zero)
     else:
         box_ice = c["tune_box_ice"] + zero
-    qi_mod = sw.max(qi, 0.1 * (qi + f.qs)) if cfg.l_addsnow else qi
+    qi_mod = sw.max(qi, _KOE_SNOW_FRAC * (qi + f.qs)) if cfg.l_addsnow else qi
     qi_mod = qi_mod + fac_aux_i * _cap1(sw, c["tune_sgsclifac"] * zrcld / (box_ice * zqisat)) * \
         _pos(sw, qv - rhcrit_sgsice * zqisat, zqisat)
     ice_present = sw.pres(qi_mod > c["zcldlim"], qi_mod, c["zcldlim"])
     deltaq_i = box_ice * sw.min(zqisat_m25 + zero, zqisat)
     qisat_grid = sw.max(qv, zqisat)
     sat_ice = sw.cgt(qv + qi_mod - deltaq_i > qisat_grid, qv + qi_mod - deltaq_i, qisat_grid)
-    zaux_i = sw.min(40.0 * box_ice * (qi_mod + _pos(sw, qv - zqisat, zqisat)),
+    zaux_i = sw.min(_KOE_ICE_BOX40 * box_ice * (qi_mod + _pos(sw, qv - zqisat, zqisat)),
                     qv + qi_mod + deltaq_i - qisat_grid)
     cc_i = zaux_i / (2.0 * deltaq_i)
     qi_unsat = if_(_frac_gt(sw, cc_i > 0.0, cc_i),
@@ -528,14 +558,14 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         rad = rho * f.qni * _powi3(f.deltaz)
         zt = jnp.sqrt(sw.safe(rad, rad > 0.0))   # finite adjoint at qni = 0 (weight 0 there)
         cc_a = sw.min(cc_turb_ice, rho * qi_turb * zt)
-        za = 1.0 - 0.5 * _pos_first(sw, _cap1_first(sw, (850e2 - pp) / c["d55000"]), 1.0)
+        za = 1.0 - 0.5 * _pos_first(sw, _cap1_first(sw, (_KOE_P850 - pp) / c["d55000"]), 1.0)
         ok = cc_a > 0.0
         cc_b = _cap1_first(sw, _exp(_log(sw.safe(cc_a / za, ok)) / za))
         if sw.diff:
             cc_b = jnp.where(ok, cc_b, zero)
         cc_turb_ice = if_(thin, cc_b, cc_turb_ice)
     else:
-        cc_turb_ice = sw.min(cc_turb_ice, qi_turb / (0.05 * zqisat_m50))
+        cc_turb_ice = sw.min(cc_turb_ice, qi_turb / (_KOE_ICE_QFAC * zqisat_m50))
 
     cc_turb = sw.max(cc_turb_liq, cc_turb_ice)
     cc_turb = _cap1_first(sw, _pos(sw, cc_turb, 1.0))
@@ -545,14 +575,14 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     # convective cloud
     tfac = f.tfac
     tau = jnp.stack([jnp.asarray(t) for t in c["taudecay"]])[f.ktype][:, None]
-    satdef_fac = 1.0 - sw.min(0.9 + zero, 125.0 * (tfac * (zqlsat - qv) + (1.0 - tfac) * (zqisat - qv)))
+    satdef_fac = 1.0 - sw.min(_KOE_SATDEF_MAX + zero, _KOE_SATDEF_FAC * (tfac * (zqlsat - qv) + (1.0 - tfac) * (zqisat - qv)))
     du = f.pmfude_rate / rho
     cc_conv = du / (du + 1.0 / (tau * satdef_fac))
     cc_conv = (1.0 - zaux_sc[:, None]) * cc_conv + zaux_sc[:, None] * _KOE_CC_CU_MIN
     plu_kp1 = jnp.concatenate([f.plu[:, 1:], f.plu[:, -1:]], axis=1)   # jkp1 = MIN(jk+1, klev)
     qc_conv = cc_conv * plu_kp1 * tfac
     qi_conv = cc_conv * plu_kp1 * (1.0 - tfac)
-    qcc_cap = 0.075 * c["tune_box_liq"] * zqlsat
+    qcc_cap = _KOE_QCC_CAP * c["tune_box_liq"] * zqlsat
     qcc = _pos(sw, sw.min(qcc_cap, (f.rhoc_tend / rho) * tau * (1.0 - 4.0 * (1.0 - qv / zqlsat))), qcc_cap)
     sq_arg = qcc / (c["tune_box_liq"] * zqlsat)
     sq_ok = sq_arg > 0.0
@@ -562,8 +592,8 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     cc_conv = sw.max(cc_conv, sq)
     qc_conv = sw.max(qcc, qc_conv)
     cc_conv = _cap1_first(sw, _pos(sw, cc_conv, 1.0))
-    qc_conv = sw.min(_pos(sw, qc_conv, zqlsat), 0.1 * qv)
-    qi_conv = sw.min(_pos(sw, qi_conv, zqisat), 0.1 * qv)
+    qc_conv = sw.min(_pos(sw, qc_conv, zqlsat), _KOE_QCONV_QV * qv)
+    qi_conv = sw.min(_pos(sw, qi_conv, zqisat), _KOE_QCONV_QV * qv)
 
     reg = _region((ncol, nlev), iv_start, iv_end, k_start)
     colr = (jnp.arange(ncol) >= iv_start) & (jnp.arange(ncol) < iv_end)
@@ -653,7 +683,7 @@ def icon_cover_cosmo(f: CosmoFields, consts, cfg: IconCloudCoverConfig, *, iv_st
     zdttop = t - t_up
     anvil = and_(k == f.kctop[:, None], sw.tgt(zdtbot > 0.0, zdtbot), sw.tle(zdttop <= 0.0, zdttop))
     cc1 = if_(anvil, 2.0 * cc0, cc0)
-    cc1 = sw.min(one, sw.max(0.05 + zero, cc1))
+    cc1 = sw.min(one, sw.max(_COSMO_CLC_CON_MIN + zero, cc1))
     clc_con = jnp.where(in_conv, cc1, zero)
 
     # Section 3.1: saturation specific humidities
@@ -662,27 +692,27 @@ def icon_cover_cosmo(f: CosmoFields, consts, cfg: IconCloudCoverConfig, *, iv_st
     zsw = _fgqv(c, _fgew(c, t), zph)
 
     # Section 3.2, icldm_rad = 3 with lprog_qi
-    zt_ice1 = c["tmelt"] - 5.0
-    zt_ice2 = c["tmelt"] - 25.0
+    zt_ice1 = c["tmelt"] - _COSMO_DT_ICE1
+    zt_ice2 = c["tmelt"] - _COSMO_DT_ICE2
     zsigma = zph / f.ps[:, None]
     zqdw = qv + qc
     zf_ice = 1.0 - _cap1(sw, _pos(sw, (t - zt_ice2) / (zt_ice1 - zt_ice2), 1.0))
     zqdw = zqdw + qi
     zsex = zsw * (1.0 - zf_ice) + zse * zf_ice
 
-    zpio = _pow(1.0e-5 * zph, c["rdocp"])
-    zpiu_s = _pow(1.0e-5 * f.ps, c["rdocp"])[:, None] + zero
+    zpio = _pow(_COSMO_INV_P0 * zph, c["rdocp"])
+    zpiu_s = _pow(_COSMO_INV_P0 * f.ps, c["rdocp"])[:, None] + zero
     zdthdz_sfc = t / zpio - f.t_g[:, None] / zpiu_s
     zpiu_k = jnp.concatenate([zpio[:, 1:], zpio[:, -1:]], axis=1)
     zpim = 0.5 * (zpio + zpiu_k)
     qv_dn = jnp.concatenate([qv[:, 1:], qv[:, -1:]], axis=1)
     zdthdz_k = t / zpio - t_dn / zpiu_k + (c["lhv_cpdr"] / zpim) * (qv - qv_dn)
-    sig95 = sw.cgt(zsigma > 0.95, zsigma, 0.95 + zero)
+    sig95 = sw.cgt(zsigma > _COSMO_SIG95, zsigma, _COSMO_SIG95 + zero)
     # ICON sets zdthdz = 0 where sigma <= 0.95, but only tests it under sigma > 0.95:
     # the unweighted jump keeps the temperature band on the jump itself
     zdthdz = jnp.where(k == nlev, zdthdz_sfc, zdthdz_k)
 
-    zuc = 0.95 - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
+    zuc = _COSMO_SIG95 - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
     zcs = _pos(sw, _cap1(sw, (zqdw / zsex - zuc) / (c["ucl"] - zuc)), 1.0)
     zcs = zcs * zcs
     zcs = if_(and_(sig95, sw.tgt(zdthdz < 0.0, -zdthdz)), zero, zcs)
@@ -691,12 +721,12 @@ def icon_cover_cosmo(f: CosmoFields, consts, cfg: IconCloudCoverConfig, *, iv_st
     qi_pres = sw.pres(qi > 1.0e-7, qi, 1.0e-7)
     clc_sgs = if_(qi_pres, one, zcs)
 
-    zclws = 0.005 * zsex
+    zclws = _COSMO_CLWS_FAC * zsex
     zclwcs = zclws * (1.0 - zf_ice)
     zclics = zclws * zf_ice
     zclwcs = if_(qc_pres, sw.max(zclwcs, 0.5 * qc), zclwcs)
     zclics = if_(qi_pres, sw.max(zclics, 0.5 * qi), zclics)
-    zclwk = sw.max(2.0 * zclws, 0.0002 + zero)
+    zclwk = sw.max(2.0 * zclws, _COSMO_CLWK_MIN + zero)
     zclwck = zclwk * (1.0 - zf_ice)
     zclick = zclwk * zf_ice
     thin = and_(sw.le("presence_width", zclwcs <= 1.0e-10, zclwcs - 1.0e-10, 1.0),   # absence = 1 - presence

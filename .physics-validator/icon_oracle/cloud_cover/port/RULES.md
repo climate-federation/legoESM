@@ -7,7 +7,7 @@ Oracle: ICON release-2026.10-public 7de853356c, `mo_cldcov_koe.f90::cldcov_koe` 
 (cases 0 and 5), with `mo_granules_phys` constants after `init_satpres_coeffs` (itype 1 and 2).
 gfortran 8.5.0 `-O0 -ffp-contract=off -fdefault-real-8`, plus a no-flag control build and a
 `--coverage` build, all three bitwise equal on every banked output (jobs 11790677, 11790698,
-11790734: 142/142 arrays each). Wrapper `../oracle_wrapper.f90`; build and gates
+11790734: 142/142 arrays each; job 11791254 after review round 1: 150/150). Wrapper `../oracle_wrapper.f90`; build and gates
 `scripts/cluster/icon_physics/build_run_cloud_cover_oracle.sbatch`.
 Port: `packages/atmosphere/legoesm/atmosphere/physics/clouds/icon_cloud_cover.py`.
 Bitwise configuration: x64, glibc `exp` / `log` / `pow` via the `_exp` / `_log` / `_pow` hooks,
@@ -34,16 +34,17 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 
 ## Evidence
 
-- Hard limit vs oracle: 20 fixtures (14 cldcov_koe config / call variants, 3 cover_cosmo,
-  3 cloud_cover_simple) BITWISE, jobs 11790677, 11790698, 11790734. Mutant controls `pow`
+- Hard limit vs oracle: 21 fixtures (15 cldcov_koe config / call variants incl. distinct decay
+  times, 3 cover_cosmo, 3 cloud_cover_simple) BITWISE, jobs 11790677, 11790698, 11790734 (20),
+  11791254 (21, banked). Mutant controls `pow`
   (`x**y` as `exp(y log x)`) and `dqsdt` (C1): NOT bitwise, rc 4.
 - Coverage (gcov -b -c, `banked/coverage.txt`): every line of `mo_cldcov_koe.f90` and
   `mo_cldcov_koe_public.f90` executed. UNCOVERED arms (never taken by the fixtures):
   mo_cldcov_koe.f90 :354 (one `ktype` / `peis` arm of the shallow-cumulus regime), :377, :450,
-  :471, :496, :507, :541 (one arm of a MIN/MAX each), :390, :417 (one arm each).
+  :471, :507, :541 (one arm of a MIN/MAX each), :417 (one arm).
   `mo_cover_cosmo.f90`: every `icldm_rad` branch except 3 (not called by ICON NWP, vote V2:
-  lines 261-345, 377-382, 466-528 never executed), the anvil test :225 and the `clc_con` floor
-  :230 one arm each, `kctop` at the column edge (C7). `luse_core` paths (vote V3) not ported.
+  lines 261-345, 466-528 never executed), the anvil test :225, the thin-cirrus test :441 and
+  the stability test :498 one arm each, `kctop` at the column edge (C7). `luse_core` paths (vote V3) not ported.
   Lines listed by gcov for subroutine headers are array-descriptor branches, not source arms.
 
 ## KNOWN DIFFERENCES
@@ -51,12 +52,16 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 1. RULE 5 smooth default vs hard limit, per fixture column, stored in
    `tests/atmosphere/clouds/unit/icon_cloud_cover_smooth_gaps.json` (job 11790734).
    Gap = max over output arrays of max |soft - hard| / max |hard| over the fixture.
-   Largest per field (fixture): presence 0.56 (`simple_*`: the constructed cell qc = qi = 5e-9,
-   whose sum sits in the band above zcldlim), 0.37 (`koe_ice_diag2`); temperature 0.26
-   (`cosmo_*`: the four constructed columns with the surface theta jump inside 0.1 K);
-   comparison 0.031 (`cosmo_*`); positive part 0.023; limiter 3.5e-3. All fields at default:
-   536 columns with a gap, max 0.56. These are fixtures built to put cells inside every band;
-   the size on real ICON input is not measured (no ICON input fixture, vote V7).
+   Largest per field (job 11791254; `smooth_gaps.py` prints the cell): presence 0.56
+   (`simple_gridscale` cc_tot: qc = 0, qi = 1.046e-8, i.e. 0.46e-9 above zcldlim inside the
+   1e-9 band; hard 1, smooth 0.44); temperature 0.19 (`cosmo_*` clc_sgs on a constructed
+   column with the surface theta jump inside 0.1 K); positive part 0.026 (`koe_shallow_cu`
+   qi_tot); comparison 0.019 (`koe_turb_clc2` ttend_clcov); limiter 4.6e-3 (cc_tot 0.9997 vs
+   0.9951). All fields at default: 568 columns with a gap, max 0.56. The fixtures are built
+   to put cells inside every band; the size on real ICON input is not measured (vote V7).
+   In the differentiable mode cc_tot also passes a smooth min with 1 (the smooth max
+   overshot 1 by up to limiter_rel_width/4; vote Y1). The strict absence test `qc < zeps`
+   gives 1 at an exact tie in the smooth mode (hard 0).
    Hard limit recovered by `ICON_CLOUD_COVER_HARD_LIMIT` (all five width fields 0).
 2. Not wired into `compute_cloud_properties`: `cldcov_koe` needs the turbulence scheme's
    saturation-deficit variance `rcld`, convective detrainment / updraft / core fields, EIS,
@@ -89,3 +94,22 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | W6 | `clc_con` zeroed whole | A | A | A | A |
 | X1 | absence tests as 1 - presence band (rule C9) | A | A | A | A |
 | X2 | inclusive comparisons with the `le` step (rule C10) | A | A | A | A |
+| Y1 | differentiable mode: cc_tot through smooth min with 1 | A | A | A | A |
+| Y2 | extra KOE variant with distinct decay times (1200/1800/2400 s) | A | A | A | A |
+| Y3 | document "inputs finite everywhere" (vs safe operands in inactive cells) | A | A | B | A |
+| Y4 | document double-build parity for REAL(vp) outputs | A | A | A | A |
+| Y5 | thin bottom layers in the synthetic grid (vs separate cover_cosmo fixture) | A | A | B | A |
+
+## Review record
+
+- Round 1 (head d0aad9219a): codex FIX (11 findings), GLM FIX (12). Fixed: ice-diag-2 sqrt
+  adjoint at qni = 0; shallow-cumulus inactive arm literal 0; cover_cosmo temperature band on
+  the unweighted jump; cc_tot overshoot (Y1); compare shape / bool / empty checks; non-finite
+  fixtures fail; byte-exact INTENT(IN) incl. cfg; finite hard side in the gaps; omitted-widths
+  test; distinct decay times (Y2); non-bottom sigma > 0.95 arm covered (Y5); docs (Y3, Y4, tie).
+  Rejected with evidence (GLM agreed): pow base never Inf (deltaq >= dq1 tune_box_liq qlsat > 0);
+  fraction sign tests use an absolute 0.01 band (scale 1), not a relative one; zdthdz is a layer
+  theta difference in K; safe() is the identity in hard mode; positive_part_rel(0) = 0 exactly.
+  Into the wiring question: index inputs (kcinv, kctop, ktype) come from state-dependent
+  selections once wired; EIS, inversion index, ground T and CDNC are derivable or config, the
+  missing producers are the turbulence saturation-deficit variance and the convective fields.
