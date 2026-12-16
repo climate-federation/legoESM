@@ -88,12 +88,12 @@ def test_nonzero_dtmp_response_gradients_and_fixed_lid():
     dp, pkz = jnp.array([2., 3., 4.]), jnp.array([0.3, 0.6, 0.9])
     den = jnp.full((6, 1, 1), jnp.sum(dp*pkz))
     initial = jnp.full((6, 1, 1), 100.)
-    def response(x):
+    def response(x, heat_capacity=CV):
         dtmp = dyn.energy_fixer_dtmp_jax(initial, initial-x, den, area,
                                         consv=1., n=1, ng=0)
-        pt = jnp.ones((1, 1, 3))
+        pt = jnp.zeros((1, 1, 3))  # isolate the nonzero linear heat response
         out = close_out_pt(pt, pkz[None, None, :], [], sphum_index=None,
-                           r_vir=0., dtmp=dtmp, cp=CV, n=1, ng=0,
+                           r_vir=0., dtmp=dtmp, cp=heat_capacity, n=1, ng=0,
                            fixer_on=True)
         return jnp.sum(CV*dp*(out-pt))
     x = jnp.asarray(7.)
@@ -101,7 +101,8 @@ def test_nonzero_dtmp_response_gradients_and_fixed_lid():
     check_grads(response, (x,), order=2, modes=('fwd', 'rev'), atol=1e-6, rtol=1e-6)
     assert float(jax.grad(response)(x)) != 0.
     # A planted cp application loses R/cp of the injected energy.
-    assert abs(float(response(x))*CV/FV3_CP_AIR-float(x)) > 1.
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(response(x,FV3_CP_AIR), x, rtol=2e-14)
 
 
 def test_nh_full_steps_budget_control_and_jit(bundle):

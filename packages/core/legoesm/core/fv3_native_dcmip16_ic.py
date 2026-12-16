@@ -370,7 +370,6 @@ def dcmip16_bc_six_face_state(ctx: dict, ak, bk, km: int, *,
     """
     from legoesm.core.fv3_native_dcmip16_bc import GFS_CONSTANTS
     from legoesm.core.fv3_native_state_3d import build_state_3d, field_shape
-    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV, FV3_RDGAS
     from legoesm.grids.fv3_native_metrics import great_circle_dist as _gcd
 
     if constants is None:
