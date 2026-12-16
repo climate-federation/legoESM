@@ -1,18 +1,20 @@
-"""MODIS CMG (0.05 deg) land-only daily stores from NASA Earthdata: MCD43C3 albedo, MOD/MYD11C1 LST, MOD/MYD10C1 snow.
+"""MODIS CMG (0.05 deg) products from NASA Earthdata aggregated at download to the 0.25 deg ERA5 land cells: MCD43C3
+shortwave albedo (biweekly sample), MOD/MYD11C1 LST (daily), MOD/MYD10C1 snow cover (daily).
 
-One zarr store per product: dims (time, cell), one column per kept 0.05 deg cell, 1-day chunks, zarr default codec
-(zstd). Values are the HDF integer codes as served (read with netCDF4 auto mask/scale OFF; no rescale, no QC masking);
-every SDS attribute (scale_factor, add_offset, _FillValue, valid_range, Key, ...) is copied verbatim to the array
-attrs and the array fill_value is the SDS _FillValue. `day_status` (time,) uint8: 0 unwritten, 1 ok, 2 granule absent
-after a complete CMR search (data left at fill, never zero-filled). Per-day provenance JSON (granule id, title, URL,
-sha256, bytes, retrieval time, git sha; or the absent-day search record) in the sibling dir `<store>.provenance/`.
-Write order per day: data -> provenance -> status, then the raw granule (in `<store>.raw/`) is deleted.
-
-Land cells (vote B3, 2026-12-14): a MODIS cell is kept if it overlaps with positive area ANY ERA5 0.25 deg cell with
-land_sea_mask > 0 (the ERA5 store's cell set); ERA5 cell = grid point +- 0.125 deg (polar cells clipped at +-90),
-MODIS row 0 = 90..89.95 N, col 0 = 180..179.95 W, longitudes wrapped.
+One zarr store per product: dims (time, cell), cell = the ERA5 store's land cells in the ERA5 store's order, 1 time step
+per chunk, zarr default codec (zstd). Per value field `F` (plan votes A1-A6, A8, 2026-12-16):
+  F        int16 mean of the GOOD pixels' integer codes in the product's own scale/offset (SDS attrs copied verbatim),
+           rounded half away from zero; the SDS _FillValue where no pixel is good (no gap filling);
+  F_count  uint16 number of good pixels averaged.
+Good pixel = the product's QC rule (PRODUCTS "good") AND value != _FillValue AND inside the SDS valid_range. Raw QC is
+not kept. Pixel -> ERA5 cell by pixel CENTRE, exact ties to the north / east cell, integer index arithmetic (A4);
+pixels whose cell is not an ERA5 land cell are dropped. MCD43C3 (A5): 14-day periods fixed from 2000-01-01, the
+daily granule of the middle day (period start + 7) is sampled; the time coordinate is that middle day.
+`day_status` (time,) uint8: 0 unwritten, 1 ok, 2 granule absent after a complete CMR search (data = fill, count 0).
+Per-step provenance JSON in `<store>.provenance/`. Write order: data -> provenance -> status, then the raw granule
+(in `<store>.raw/`) is deleted.
 Run: modis_cmg.py run --product P [--store S] (--start D --end D | --year Y) [--keep-raw]
-     modis_cmg.py parity --product P --store S --hdf F   (store vs HDF at 3 cells: fill, valid, coastal)
+     modis_cmg.py parity --product P --store S --hdf F   (store vs an independent recompute from the HDF at 3 cells)
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -42,22 +45,33 @@ ERA5_STORE = "/burg/glab/projects/LandBench/raw/era5_land_hourly.zarr"
 STORE_ROOT = "/burg/glab/projects/LandBench/raw/modis_cmg"
 PERIOD = ("2000-01-01", "2023-12-31")
 OK, ABSENT = 1, 2
-CHECKED_ATTRS = ("_FillValue", "scale_factor", "add_offset")  # must be identical across granules
-_LST = ["LST_Day_CMG", "LST_Night_CMG", "QC_Day", "QC_Night", "Day_view_time", "Night_view_time", "Day_view_angl",
-        "Night_view_angl", "Percent_land_in_grid"]
-_SNOW = ["Day_CMG_Snow_Cover", "Day_CMG_Clear_Index", "Day_CMG_Cloud_Obscured", "Snow_Spatial_QA"]
-# Field lists: plan V2 as amended by votes B1/B2 (2026-12-14), names checked on 2003-07 granules.
+CHECKED_ATTRS = ("_FillValue", "scale_factor", "add_offset", "valid_range")  # must be identical across granules
+
+
+def _lst_good(q):
+    """A2: mandatory QA bits 0-1 in {00, 01} and LST error bits 6-7 == 00 (<= 1 K)."""
+    return ((q & 0b11) <= 1) & ((q >> 6) == 0)
+
+
+_LST = {"read": ["LST_Day_CMG", "QC_Day", "LST_Night_CMG", "QC_Night"],
+        "good": {"LST_Day_CMG": lambda f: _lst_good(f["QC_Day"]), "LST_Night_CMG": lambda f: _lst_good(f["QC_Night"])},
+        "note": "A2: good = QC bits0-1 in {00,01} and bits6-7 == 00."}
+_SNOW = {"read": ["Day_CMG_Snow_Cover", "Day_CMG_Clear_Index", "Snow_Spatial_QA"],
+         "good": {"Day_CMG_Snow_Cover": lambda f: (f["Snow_Spatial_QA"] <= 1) & (f["Day_CMG_Clear_Index"] >= 80)
+                  & (f["Day_CMG_Snow_Cover"] <= 100)},
+         "note": "A3: good = Snow_Spatial_QA <= 1 and Day_CMG_Clear_Index >= 80 and snow 0..100."}
+_ALB_GOOD = lambda f: f["Albedo_Quality"] <= 1  # noqa: E731  A1
 PRODUCTS = {
-    "MCD43C3": {"concept": "C2532068039-LPCLOUD",
-                "fields": ["Albedo_BSA_shortwave", "Albedo_BSA_vis", "Albedo_BSA_nir", "Albedo_WSA_shortwave",
-                           "Albedo_WSA_vis", "Albedo_WSA_nir", "Albedo_Quality", "BRDF_Albedo_Uncertainty",
-                           "Percent_Snow", "Percent_Inputs", "Local_Solar_Noon"],
-                "note": "Each value is retrieved from a 16-day window centred on the nominal day (title AYYYYDDD); "
-                        "CMR time_start/time_end give the window."},
-    "MOD11C1": {"concept": "C2565788888-LPCLOUD", "fields": _LST, "note": "QC_Day/QC_Night _FillValue 0 is also a valid QC code."},
-    "MYD11C1": {"concept": "C2565794038-LPCLOUD", "fields": _LST, "note": "QC_Day/QC_Night _FillValue 0 is also a valid QC code."},
-    "MOD10C1": {"concept": "C3044686669-NSIDC_CPRD", "fields": _SNOW, "note": "Special codes (see each array's Key) kept."},
-    "MYD10C1": {"concept": "C3091262825-NSIDC_CPRD", "fields": _SNOW, "note": "Special codes (see each array's Key) kept."},
+    "MCD43C3": {"concept": "C2532068039-LPCLOUD", "biweekly": True,
+                "read": ["Albedo_BSA_shortwave", "Albedo_WSA_shortwave", "Albedo_Quality"],
+                "good": {"Albedo_BSA_shortwave": _ALB_GOOD, "Albedo_WSA_shortwave": _ALB_GOOD},
+                "note": "A1: good = Albedo_Quality <= 1. A5: one daily granule per 14-day period (periods from "
+                        "2000-01-01), the middle day (start + 7) = the time coordinate; each daily value is "
+                        "retrieved from a 16-day window centred on that day (title AYYYYDDD)."},
+    "MOD11C1": {"concept": "C2565788888-LPCLOUD", **_LST},
+    "MYD11C1": {"concept": "C2565794038-LPCLOUD", **_LST},
+    "MOD10C1": {"concept": "C3044686669-NSIDC_CPRD", **_SNOW},
+    "MYD10C1": {"concept": "C3091262825-NSIDC_CPRD", **_SNOW},
 }
 
 
@@ -69,31 +83,57 @@ def title_day(entry) -> str:
     return dt.datetime.strptime(m[1], "%Y%j").strftime("%Y-%m-%d")
 
 
-def _overlap(k, a):
-    """For fine cells k (index units of the coarse grid scaled by 10: fine cell k covers [a*k, a*k + a] tenths) the
-    lowest and highest coarse cell n whose [10n - 5, 10n + 5] overlaps with positive length."""
-    lo = (a * k - 5) // 10 + 1            # smallest n with 10n + 5 > a k
-    hi = -((-(a * k + a + 5)) // 10) - 1  # largest n with 10n - 5 < a k + a
-    return lo, hi
+def time_axis(product, first) -> pd.DatetimeIndex:
+    """Daily first..PERIOD end; biweekly (A5): middle days PERIOD start + 7 + 14 k that are >= first."""
+    if PRODUCTS[product].get("biweekly"):
+        t = pd.date_range(pd.Timestamp(PERIOD[0]) + pd.Timedelta(days=7), PERIOD[1], freq="14D")
+        return t[t >= pd.Timestamp(first)]
+    return pd.date_range(first, PERIOD[1], freq="D")
 
 
-def modis_land_index(era5_land: np.ndarray) -> np.ndarray:
-    """Flat (row * NX + col) MODIS CMG cells overlapping with positive area any True cell of era5_land (721, 1440;
-    row i at lat 90 - 0.25 i, col j at lon 0.25 j, each +- 0.125 deg). One MODIS cell = 0.2 ERA5 cells, i.e. 2
-    tenths: MODIS row r covers ERA5 rows [0.2 r, 0.2 r + 0.2]; col c covers ERA5 lon index [0.2 c - 720, ... + 0.2]."""
-    E = np.asarray(era5_land, bool)
-    if E.shape != ERA5_SHAPE:
-        raise ValueError(f"ERA5 land shape {E.shape} != {ERA5_SHAPE}")
-    lo, hi = _overlap(np.arange(NY), 2)
-    lo, hi = np.clip(lo, 0, ERA5_SHAPE[0] - 1), np.clip(hi, 0, ERA5_SHAPE[0] - 1)  # polar ERA5 rows are half cells
-    R = E[lo] | E[hi]
-    lo, hi = _overlap(np.arange(NX) - 3600, 2)  # lon -180 = ERA5 index -720 = 3600 MODIS cols west of 0
-    M = R[:, lo % ERA5_SHAPE[1]] | R[:, hi % ERA5_SHAPE[1]]
-    return np.flatnonzero(M.ravel())
+def era5_cell_of_pixel() -> np.ndarray:
+    """(NY, NX) flat ERA5 index (i * 1440 + j) of the cell holding each MODIS pixel centre (A4). Units of 0.025 deg:
+    pixel row r centre is 2r + 1 south of 90 N, col c centre is 2c + 1 - NX east of 0 E; ERA5 cell (i, j) spans
+    [10i - 5, 10i + 5] x [10j - 5, 10j + 5]. A centre on a cell edge goes to the north (smaller i) / east (larger j)."""
+    y, x = 2 * np.arange(NY) + 1, 2 * np.arange(NX) + 1 - NX
+    i = -((-(y - 5)) // 10)                # ceil((y - 5) / 10): edge y = 10i + 5 -> north cell i
+    j = ((x + 5) // 10) % ERA5_SHAPE[1]    # floor((x + 5) / 10): edge x = 10j + 5 -> east cell j + 1
+    return i[:, None] * ERA5_SHAPE[1] + j[None, :]
+
+
+def pixel_pos(idx) -> np.ndarray:
+    """Store column of every MODIS pixel (flat row * NX + col), -1 where its cell is not in idx."""
+    lut = np.full(ERA5_SHAPE[0] * ERA5_SHAPE[1], -1, np.int32)
+    lut[idx] = np.arange(len(idx), dtype=np.int32)
+    return lut[era5_cell_of_pixel().ravel()]
+
+
+def aggregate(v, good, pos, n, fill):
+    """Per store cell: (int16 mean of v over good pixels, rounded half away from zero, fill where none; uint16 count)."""
+    m = np.asarray(good).ravel() & (pos >= 0)
+    p, x = pos[m], np.asarray(v).ravel()[m]
+    cnt = np.bincount(p, minlength=n)
+    s = np.bincount(p, weights=x.astype(np.float64), minlength=n).astype(np.int64)  # exact below 2**53
+    k = cnt > 0
+    mean = np.full(n, fill, np.int64)
+    mean[k] = np.sign(s[k]) * ((2 * np.abs(s[k]) + cnt[k]) // (2 * cnt[k]))
+    lim = np.iinfo(np.int16)
+    if mean.min() < lim.min or mean.max() > lim.max or cnt.max(initial=0) > np.iinfo(np.uint16).max:
+        raise ValueError(f"mean {mean.min()}..{mean.max()} or count {cnt.max()} outside int16 / uint16")
+    return mean.astype(np.int16), cnt.astype(np.uint16)
+
+
+def good_mask(fields, f, rule):
+    """QC rule AND value != _FillValue AND inside valid_range (if the SDS has one)."""
+    a, at = fields[f]
+    g = rule({k: v[0] for k, v in fields.items()}) & (a != at["_FillValue"])
+    if "valid_range" in at:
+        g &= (a >= at["valid_range"][0]) & (a <= at["valid_range"][1])
+    return g
 
 
 def era5_land(era5_store=ERA5_STORE):
-    """(721, 1440) bool land grid from the ERA5 store's cell set, after checking its grid registration."""
+    """The ERA5 store's land cell_index (store order) and provenance, after checking its grid registration."""
     g = zarr.open_group(era5_store, mode="r")
     if list(g.attrs["grid_shape"]) != list(ERA5_SHAPE):
         raise ValueError(f"ERA5 grid_shape {g.attrs['grid_shape']} != {ERA5_SHAPE}")
@@ -101,11 +141,9 @@ def era5_land(era5_store=ERA5_STORE):
     i, j = idx // ERA5_SHAPE[1], idx % ERA5_SHAPE[1]
     if not (np.allclose(g["lat"][:], 90 - 0.25 * i) and np.allclose(g["lon"][:], 0.25 * j)):
         raise ValueError("ERA5 store lat/lon are not lat = 90 - 0.25 i, lon = 0.25 j")
-    E = np.zeros(ERA5_SHAPE, bool)
-    E.ravel()[idx] = True
     info = {"era5_store": str(era5_store), "era5_lsm_rule": g.attrs.get("lsm_rule", ""),
             "era5_cell_index_sha256": hashlib.sha256(np.ascontiguousarray(idx).tobytes()).hexdigest()}
-    return E, info
+    return idx, info
 
 
 def _jsonable(v):
@@ -148,46 +186,55 @@ def _hdf4(path) -> None:
             raise ValueError(f"{path}: not an HDF4 file")
 
 
+def _sds(fields) -> dict:
+    """dtype + CHECKED_ATTRS of every SDS read (QC included): one scale/fill/dtype per field across granules."""
+    return {f: {"dtype": str(a.dtype), **{k: at.get(k) for k in CHECKED_ATTRS}} for f, (a, at) in fields.items()}
+
+
 def _check(g, fields) -> None:
-    """Granule dtype and CHECKED_ATTRS must equal the store's (one scale/fill per field)."""
-    for f, (a, at) in fields.items():
-        if np.dtype(g[f].dtype) != a.dtype:
-            raise ValueError(f"{f}: granule dtype {a.dtype} != store {g[f].dtype}")
-        for k in CHECKED_ATTRS:
-            if json.dumps(at.get(k)) != json.dumps(g[f].attrs.get(k)):
-                raise ValueError(f"{f}: granule {k}={at.get(k)!r} != store {g[f].attrs.get(k)!r}")
+    for f, want in g.attrs["source_sds"].items():
+        got = _sds({f: fields[f]})[f]
+        for k in want:
+            if json.dumps(got[k]) != json.dumps(want[k]):
+                raise ValueError(f"{f}: granule {k}={got[k]!r} != store {want[k]!r}")
 
 
 def create_store(path, product, idx, times, fields, extra) -> None:
-    """Empty store (fill data, status 0) built in a temp dir and renamed into place; an existing store must match
-    (cells, time axis, fields, dtypes, CHECKED_ATTRS) or this raises."""
+    """Empty store (fill means, zero counts, status 0) built in a temp dir and renamed into place; an existing store
+    must match (cells, time axis, fields, source SDS dtype/attrs) or this raises."""
     path = pathlib.Path(path)
+    spec = PRODUCTS[product]
     if path.exists():
         g = zarr.open_group(path)
         t = pd.DatetimeIndex(xr.open_zarr(path, consolidated=False).time.values)
         if not (np.array_equal(g["cell_index"][:], idx) and t.equals(pd.DatetimeIndex(times))
-                and g.attrs["fields"] == list(fields)):
+                and g.attrs["fields"] == list(spec["good"])):
             raise ValueError(f"existing store {path} does not match the requested layout")
         _check(g, fields)
         return
-    r, c = idx // NX, idx % NX
-    tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), "lat": ("cell", 89.975 - 0.05 * r),
-                              "lon": ("cell", -179.975 + 0.05 * c), "cell_index": ("cell", idx)})
-    tmpl.attrs.update({"product": product, "concept_id": PRODUCTS[product]["concept"], "fields": list(fields),
-                       "note": PRODUCTS[product]["note"] + " Values are HDF codes as served; attrs copied from the SDS.",
+    tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), "lat": ("cell", 90 - 0.25 * (idx // ERA5_SHAPE[1])),
+                              "lon": ("cell", 0.25 * (idx % ERA5_SHAPE[1])), "cell_index": ("cell", idx)})
+    tmpl.attrs.update({"product": product, "concept_id": spec["concept"], "fields": list(spec["good"]),
+                       "source_sds": _sds(fields),
+                       "note": spec["note"] + " F = int16 mean of good-pixel codes (product scale/offset, rounded half "
+                               "away from zero, _FillValue if F_count == 0); F_count = uint16 good pixels. Good also "
+                               "needs value != _FillValue and inside valid_range.",
                        "day_status": "0 unwritten, 1 ok, 2 granule absent after a complete CMR search (data = fill)",
-                       "land_rule": "MODIS 0.05 deg cell overlapping with positive area any ERA5 0.25 deg cell "
-                                    "(grid point +- 0.125 deg) of the ERA5 store's land cell set",
-                       "cell_index": f"row * {NX} + col, row 0 = 90..89.95 N, col 0 = 180..179.95 W",
+                       "cell_rule": "MODIS 0.05 deg pixel -> ERA5 0.25 deg cell (grid point +- 0.125 deg) holding its "
+                                    "centre, ties to the north/east cell; only the ERA5 store's land cells, its order",
+                       "cell_index": f"ERA5 row * {ERA5_SHAPE[1]} + col, lat = 90 - 0.25 row, lon = 0.25 col",
                        "git_sha": git_sha(), "created_utc": utcnow(), **extra})
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
     tmpl.to_zarr(tmp, mode="w-", consolidated=False)
     g = zarr.open_group(tmp)
-    for f, (a, at) in fields.items():
+    for f in spec["good"]:
+        at = fields[f][1]
         if "_FillValue" not in at:
             raise ValueError(f"{f}: SDS has no _FillValue")
-        g.create_array(f, shape=(len(times), len(idx)), chunks=(1, len(idx)), dtype=a.dtype,
+        g.create_array(f, shape=(len(times), len(idx)), chunks=(1, len(idx)), dtype="i2",
                        fill_value=at["_FillValue"], dimension_names=("time", "cell"), attributes=at)
+        g.create_array(f"{f}_count", shape=(len(times), len(idx)), chunks=(1, len(idx)), dtype="u2", fill_value=0,
+                       dimension_names=("time", "cell"), attributes={"long_name": f"good pixels averaged into {f}"})
     g.create_array("day_status", shape=(len(times),), chunks=(1,), dtype="u1", fill_value=0, dimension_names=("time",))
     try:
         os.rename(tmp, path)
@@ -197,38 +244,41 @@ def create_store(path, product, idx, times, fields, extra) -> None:
 
 
 def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) -> dict:
-    """Fill days [start, end] (YYYY-MM-DD) of `store`; days with status 1 are skipped. Returns {"ok", "absent"} day lists."""
+    """Fill time steps in [start, end] (YYYY-MM-DD) of `store`; steps with status 1 are skipped. Returns {"ok",
+    "absent"} day lists."""
     spec = PRODUCTS[product]
     store = pathlib.Path(store)
     raw_dir, prov_dir = store.with_name(store.name + ".raw"), store.with_name(store.name + ".provenance")
+    if pd.Timestamp(end) > pd.Timestamp(PERIOD[1]):
+        raise ValueError(f"end {end} after {PERIOD[1]}")
     s = session or ed.session()
     gs = ed.cmr_granules(spec["concept"], start, end, session=s, day_of=title_day)
     by = ed.by_day(gs)  # two granules for one day raise here, before any write
     if not store.exists():
-        if not by:
-            raise ValueError(f"no {product} granule in {start}..{end} to initialise {store}")
-        E, info = era5_land(era5_store)
-        g0 = by[min(by)]
-        raw = ed.fetch_granule(g0["url"], raw_dir / g0["url"].rsplit("/", 1)[-1], s, validate=_hdf4)
         first = max(PERIOD[0], ed.collection_start(spec["concept"], session=s))
-        create_store(store, product, modis_land_index(E), pd.date_range(first, PERIOD[1], freq="D"),
-                     read_fields(raw, spec["fields"]), {**info, "collection_start": first})
+        times = time_axis(product, first)
+        days = [d for d in times.strftime("%Y-%m-%d") if d in by]
+        if not days:
+            raise ValueError(f"no {product} granule on a store day in {start}..{end} to initialise {store}")
+        idx, info = era5_land(era5_store)
+        g0 = by[days[0]]  # a store day: processed (and deleted) by the loop below
+        raw = ed.fetch_granule(g0["url"], raw_dir / g0["url"].rsplit("/", 1)[-1], s, validate=_hdf4)
+        create_store(store, product, idx, times, read_fields(raw, spec["read"]), {**info, "collection_start": first})
     g = zarr.open_group(store)
     idx = g["cell_index"][:]
+    n = len(idx)
     t = pd.DatetimeIndex(xr.open_zarr(store, consolidated=False).time.values)
-    pos = t.get_indexer(pd.date_range(max(pd.Timestamp(start), t[0]), end, freq="D"))  # clip to the product start
-    if (pos < 0).any():
-        raise ValueError(f"{start}..{end} outside the store time axis {t[0].date()}..{t[-1].date()}")
-    status, done = g["day_status"], {"ok": [], "absent": []}
+    status, done, pos = g["day_status"], {"ok": [], "absent": []}, None
     prov_dir.mkdir(exist_ok=True)
-    for k in pos:
+    for k in np.flatnonzero((t >= pd.Timestamp(start)) & (t <= pd.Timestamp(end))):
         if status[k] == OK:
             continue
         day = t[k].strftime("%Y-%m-%d")
         gr = by.get(day)
         if gr is None:
-            for f in spec["fields"]:
-                g[f][k] = np.full(len(idx), g[f].fill_value, g[f].dtype)
+            for f in spec["good"]:
+                g[f][k] = np.full(n, g[f].fill_value, np.int16)
+                g[f"{f}_count"][k] = np.zeros(n, np.uint16)
             write_atomic(prov_dir / f"{day}.json", json.dumps({
                 "day": day, "status": "absent", "concept_id": spec["concept"], "cmr_search": [start, end],
                 "cmr_granules_in_search": len(gs), "searched_utc": utcnow(), "git_sha": git_sha()}))
@@ -237,10 +287,13 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
             print(f"ABSENT {product} {day}", flush=True)
             continue
         raw = ed.fetch_granule(gr["url"], raw_dir / gr["url"].rsplit("/", 1)[-1], s, validate=_hdf4)
-        flds = read_fields(raw, spec["fields"])
+        flds = read_fields(raw, spec["read"])
         _check(g, flds)
-        for f, (a, _) in flds.items():
-            g[f][k] = a.ravel()[idx]
+        if pos is None:
+            pos = pixel_pos(idx)
+        for f, rule in spec["good"].items():
+            mean, cnt = aggregate(flds[f][0], good_mask(flds, f, rule), pos, n, g[f].fill_value)
+            g[f][k], g[f"{f}_count"][k] = mean, cnt
         write_atomic(prov_dir / f"{day}.json", json.dumps(file_entry(
             raw, gr["url"], day=day, status="ok", granule_id=gr["id"], title=gr["title"], updated=gr["updated"],
             time_start=gr["time_start"], time_end=gr["time_end"])))
@@ -253,37 +306,46 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
 
 
 def parity(product, store, hdf) -> list[dict]:
-    """Compare every field of the store with the HDF at 3 distinct cells of the granule's day: first cell where the
-    first field is fill, first where it is inside its valid_range (if any), first coastal (an east/west neighbour not
-    kept) cell inside valid_range. Raises on mismatch."""
-    fields = read_fields(hdf, PRODUCTS[product]["fields"])
+    """Recompute mean/count at 3 store cells straight from the HDF (pixel selection by centre coordinates in
+    milli-degrees, float mean rounded half away from zero) and compare with the store: first cell with count 0, first
+    with the maximum count, first with a partial count (by the first field). Raises on mismatch."""
+    spec = PRODUCTS[product]
+    flds = read_fields(hdf, spec["read"])
     g = zarr.open_group(store, mode="r")
     t = pd.DatetimeIndex(xr.open_zarr(store, consolidated=False).time.values)
     k = t.get_loc(pd.Timestamp(title_day({"title": pathlib.Path(hdf).name})))
     if g["day_status"][k] != OK:
         raise ValueError(f"store day {t[k].date()} status {g['day_status'][k]} is not OK")
     idx = g["cell_index"][:]
-    f0, (a0, at0) = next(iter(fields.items()))
-    v0 = a0.ravel()[idx]
-    fill = v0 == at0["_FillValue"]
-    lo, hi = at0.get("valid_range", [v0.min(), v0.max()])
-    good = ~fill & (v0 >= lo) & (v0 <= hi)
-    kept = np.zeros(NY * NX, bool)
-    kept[idx] = True
-    col = idx % NX
-    coast = ~kept[np.where(col == 0, idx + NX - 1, idx - 1)] | ~kept[np.where(col == NX - 1, idx - NX + 1, idx + 1)]
-    picks = {"fill": np.flatnonzero(fill), "valid": np.flatnonzero(good & ~coast), "coastal": np.flatnonzero(good & coast)}
+    f0 = next(iter(spec["good"]))
+    c0 = g[f"{f0}_count"][k]
+    picks = {"empty": c0 == 0, "full": c0 == c0.max(), "partial": (c0 > 0) & (c0 < c0.max())}
+    lat_m = np.rint(1000 * (90 - 0.025 - 0.05 * np.arange(NY))).astype(int)    # pixel centres, milli-degrees
+    lon_m = np.rint(1000 * (-180 + 0.025 + 0.05 * np.arange(NX))).astype(int) % 360000
     rows = []
     for name, cand in picks.items():
-        if not len(cand):
+        if not cand.any():
             raise ValueError(f"no {name} cell for parity")
-        p = int(cand[0])
-        r, c = divmod(int(idx[p]), NX)
-        for f, (a, _) in fields.items():
-            sv, hv = g[f][k, p], a[r, c]
-            rows.append({"cell": name, "row": r, "col": c, "field": f, "store": int(sv), "hdf": int(hv)})
-            if sv != hv:
-                raise ValueError(f"parity {name} ({r},{c}) {f}: store {sv} != hdf {hv}")
+        p = int(np.flatnonzero(cand)[0])
+        i, j = divmod(int(idx[p]), ERA5_SHAPE[1])
+        la, lo = 90000 - 250 * i, 250 * j
+        r = np.flatnonzero((lat_m >= la - 125) & (lat_m < la + 125))   # tie on the north edge -> north cell
+        dl = (lon_m - lo + 180000) % 360000 - 180000
+        c = np.flatnonzero((dl >= -125) & (dl < 125))                  # tie on the east edge -> east cell
+        for f, rule in spec["good"].items():
+            a, at = flds[f]
+            sub = {x: v[0][np.ix_(r, c)] for x, v in flds.items()}
+            ok = rule(sub) & (sub[f] != at["_FillValue"])
+            if "valid_range" in at:
+                ok &= (sub[f] >= at["valid_range"][0]) & (sub[f] <= at["valid_range"][1])
+            vals = sub[f][ok].astype(float)
+            hc = int(ok.sum())
+            hm = int(math.copysign(math.floor(abs(vals.mean()) + 0.5), vals.mean())) if hc else at["_FillValue"]
+            sm, sc = int(g[f][k, p]), int(g[f"{f}_count"][k, p])
+            rows.append({"cell": name, "era5_row": i, "era5_col": j, "field": f, "store_mean": sm, "hdf_mean": hm,
+                         "store_count": sc, "hdf_count": hc})
+            if (sm, sc) != (hm, hc):
+                raise ValueError(f"parity {name} ({i},{j}) {f}: store {(sm, sc)} != hdf {(hm, hc)}")
     return rows
 
 

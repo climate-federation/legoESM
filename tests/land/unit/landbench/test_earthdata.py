@@ -137,6 +137,7 @@ import shutil  # noqa: E402
 
 import netCDF4  # noqa: E402
 import numpy as np  # noqa: E402
+import xarray as xr  # noqa: E402
 import zarr  # noqa: E402
 
 
@@ -148,70 +149,64 @@ def mc(ed):
     return mod
 
 
-def _brute_kept(E, r, c):
-    """Independent degree-interval check: MODIS cell (r, c) overlaps (positive area) an ERA5 land cell."""
-    n, s = 90 - 0.05 * r, 90 - 0.05 * (r + 1)
-    w = -180 + 0.05 * c
-    for i in range(721):
-        lat = 90 - 0.25 * i
-        if min(n, lat + 0.125, 90) - max(s, lat - 0.125, -90) <= 1e-9:
-            continue
-        for j in np.flatnonzero(E[i]):
-            lon = 0.25 * j
-            for sh in (-360, 0, 360):
-                if min(w + 0.05, lon + 0.125 + sh) - max(w, lon - 0.125 + sh) > 1e-9:
-                    return True
-    return False
+def test_qc_masks_bit_patterns(mc):
+    lst = mc.PRODUCTS["MOD11C1"]["good"]["LST_Day_CMG"]
+    q = np.array([0b00, 0b01, 0b10, 0b11, 0b111101, 0b01000000, 0b10000000, 0b11000001], np.uint8)
+    np.testing.assert_array_equal(lst({"QC_Day": q}), [1, 1, 0, 0, 1, 0, 0, 0])  # bits 2-5 ignored
+    alb = mc.PRODUCTS["MCD43C3"]["good"]["Albedo_WSA_shortwave"]
+    np.testing.assert_array_equal(alb({"Albedo_Quality": np.array([0, 1, 2, 5, 255], np.uint8)}), [1, 1, 0, 0, 0])
+    snow = mc.PRODUCTS["MOD10C1"]["good"]["Day_CMG_Snow_Cover"]
+    f = {"Snow_Spatial_QA": np.array([0, 1, 2, 252, 0, 1, 0], np.uint8),
+         "Day_CMG_Clear_Index": np.array([80, 100, 100, 100, 79, 80, 100], np.uint8),
+         "Day_CMG_Snow_Cover": np.array([0, 100, 50, 100, 50, 111, 239], np.uint8)}
+    np.testing.assert_array_equal(snow(f), [1, 1, 0, 0, 0, 0, 0])
 
 
-def _cells(mc, E):
-    kept = set(mc.modis_land_index(E).tolist())
-    return {divmod(k, mc.NX) for k in kept}
+def test_good_mask_drops_fill_and_out_of_range(mc):
+    # LST fill 0 carries QC 0 (= "good" bits): must not be averaged; codes outside valid_range neither
+    at = {"_FillValue": 0, "valid_range": [7500, 65535]}
+    flds = {"LST_Day_CMG": (np.array([0, 7499, 7500, 15000], np.uint16), at), "QC_Day": (np.zeros(4, np.uint8), {})}
+    g = mc.good_mask(flds, "LST_Day_CMG", mc.PRODUCTS["MOD11C1"]["good"]["LST_Day_CMG"])
+    np.testing.assert_array_equal(g, [0, 0, 1, 1])
 
 
-def test_mask_straddling_rows_and_cols(mc):
-    E = np.zeros((721, 1440), bool)
-    E[1, 1] = True  # lat 89.75 (89.625..89.875), lon 0.25 (0.125..0.375)
-    rc = _cells(mc, E)
-    # rows 2 and 7 straddle ERA5 rows (89.875 and 89.625 are MODIS cell centres); cols 3602 and 3607 straddle in lon
-    assert {r for r, _ in rc} == set(range(2, 8)) and {c for _, c in rc} == set(range(3602, 3608))
-    assert len(rc) == 36
+def test_pixel_centre_ties_straddling_row_and_dateline(mc):
+    m = mc.era5_cell_of_pixel()
+    i, j = m // 1440, m % 1440
+    # rows: centre of row 2 (89.875) and row 7 (89.625) sit on ERA5 edges -> north cell
+    np.testing.assert_array_equal(i[:9, 0], [0, 0, 0, 1, 1, 1, 1, 1, 2])
+    assert i[3599, 0] == 720 and i[3598, 0] == 720 and i[3597, 0] == 719  # 3597: -89.875 is a tie -> north
+    # cols: dateline (lon 180 = ERA5 col 720 spans 179.875..180.125); col 2 centre -179.875 and col 7197 centre
+    # 179.875 are ties -> east; col 3602 centre 0.125 and col 3597 centre -0.125 likewise
+    cols = [0, 1, 2, 7196, 7197, 7199, 3596, 3597, 3599, 3600, 3602]
+    np.testing.assert_array_equal(j[0, cols], [720, 720, 721, 719, 720, 720, 1439, 0, 0, 0, 1])
+    n = np.bincount(m.ravel(), minlength=721 * 1440).reshape(721, 1440)
+    assert (n[1:720] == 25).all() and (n[0] == 15).all() and (n[720] == 10).all()
 
 
-def test_mask_dateline_and_pole(mc):
-    E = np.zeros((721, 1440), bool)
-    E[0, 720] = True  # North Pole row (90..89.875), lon 180 (179.875..180.125)
-    rc = _cells(mc, E)
-    assert {r for r, _ in rc} == {0, 1, 2}
-    assert {c for _, c in rc} == {0, 1, 2, 7197, 7198, 7199}
-    E[:] = False
-    E[720, 0] = True  # South Pole, lon 0
-    rc = _cells(mc, E)
-    assert {r for r, _ in rc} == {3597, 3598, 3599} and {c for _, c in rc} == {3597, 3598, 3599, 3600, 3601, 3602}
-
-
-def test_mask_matches_brute_force(mc):
-    rng = np.random.default_rng(1)
-    E = np.zeros((721, 1440), bool)
-    for i, j in zip(rng.integers(0, 721, 40), rng.integers(0, 1440, 40)):
-        E[i, j] = True
-    kept = np.zeros(mc.NY * mc.NX, bool)
-    kept[mc.modis_land_index(E)] = True
-    sample = list(np.flatnonzero(kept)[::7]) + list(rng.integers(0, mc.NY * mc.NX, 300))
-    for k in sample:
-        r, c = divmod(int(k), mc.NX)
-        assert kept[k] == _brute_kept(E, r, c), (r, c)
+def test_mean_rounds_half_away_from_zero_and_counts(mc):
+    groups = [[1, 2], [2, 3], [0, 1], [-1, -2], [-3, -4], [1, 2, 2], [7], [9, 9, 10, 10]]
+    v = np.concatenate([np.array(x) for x in groups] + [np.array([5, 6])])
+    pos = np.concatenate([np.full(len(x), k) for k, x in enumerate(groups)] + [np.array([8, -1])])
+    good = np.ones(len(v), bool)
+    good[-2] = False  # cell 8: its only pixel is not good -> fill, count 0; pixel at pos -1 ignored
+    mean, cnt = mc.aggregate(v, good, pos.astype(np.int32), 9, -999)
+    np.testing.assert_array_equal(mean, [2, 3, 1, -2, -4, 2, 7, 10, -999])
+    np.testing.assert_array_equal(cnt, [2, 2, 2, 2, 2, 3, 1, 4, 0])
+    assert mean.dtype == np.int16 and cnt.dtype == np.uint16
+    with pytest.raises(ValueError, match="int16"):
+        mc.aggregate(np.array([40000]), np.array([True]), np.array([0], np.int32), 1, 0)
 
 
 def test_era5_grid_registration_checked(mc, tmp_path):
     g = zarr.open_group(tmp_path / "e.zarr", mode="w")
     g.attrs["grid_shape"] = [721, 1440]
-    idx = np.array([1441, 5000])
+    idx = np.array([5000, 1441])
     g.create_array("cell_index", data=idx)
     g.create_array("lat", data=90 - 0.25 * (idx // 1440))
     g.create_array("lon", data=0.25 * (idx % 1440))
-    E, info = mc.era5_land(tmp_path / "e.zarr")
-    assert E.sum() == 2 and E[1, 1]
+    got, info = mc.era5_land(tmp_path / "e.zarr")
+    np.testing.assert_array_equal(got, idx)  # store order kept
     g["lon"][:] = 0.25 * (idx % 1440) - 180.0
     with pytest.raises(ValueError, match="lat = 90"):
         mc.era5_land(tmp_path / "e.zarr")
@@ -222,25 +217,41 @@ def test_title_day(mc):
 
 
 # synthetic product on a 4 x 8 grid, NetCDF file read by the same netCDF4 reader (HDF4 cannot be written here)
-_IDX = np.array([1, 5, 10, 11, 12, 30])  # cell 11 has kept E/W neighbours (not coastal)
+_IDX = np.array([1441, 1442, 5000])
+_POS = np.array([-1 if k % 4 == 3 else k % 3 for k in range(32)], np.int32)  # pixel -> store cell, -1 = not land
 _STRUCT = "GROUP=GridStructure\nUpperLeftPointMtrs=(-180000000.000000,90000000.000000)\n" \
           "LowerRightMtrs=(180000000.000000,-90000000.000000)\n"
 
 
-def _granule(path, day_seed, scale=0.02):
+def _write(path, a, q, scale=0.02):
     with netCDF4.Dataset(path, "w") as d:
         d.set_auto_maskandscale(False)  # write raw codes
         d.setncattr("StructMetadata.0", _STRUCT)
-        d.createDimension("y", 4)
-        d.createDimension("x", 8)
-        a = d.createVariable("A", ">u2", ("y", "x"), endian="big", fill_value=0)
-        a.set_auto_maskandscale(False)  # write raw codes (new variables default to auto scaling)
-        a.setncatts({"scale_factor": scale, "add_offset": 0.0, "units": "K"})
-        a[:] = (np.arange(32).reshape(4, 8) + 100 * day_seed).astype("u2")
-        q = d.createVariable("Q", "u1", ("y", "x"), fill_value=255)
-        q.setncatts({"valid_range": np.array([0, 254], "u1")})
-        q[:] = np.full((4, 8), day_seed, "u1")
+        d.createDimension("y", a.shape[0])
+        d.createDimension("x", a.shape[1])
+        v = d.createVariable("A", ">u2", ("y", "x"), endian="big", fill_value=0)
+        v.set_auto_maskandscale(False)  # write raw codes (new variables default to auto scaling)
+        v.setncatts({"scale_factor": scale, "add_offset": 0.0, "units": "K", "valid_range": np.array([1, 60000], "u2")})
+        v[:] = a
+        w = d.createVariable("Q", "u1", ("y", "x"), fill_value=255)
+        w[:] = q
     return path
+
+
+def _day_arrays(seed):
+    a = (np.arange(32) * 7 + 100 * seed).astype("u2").reshape(4, 8)
+    a[0, 1] = 0  # fill with good QC: never averaged
+    return a, ((np.arange(32) + seed) % 3).astype("u1").reshape(4, 8)
+
+
+def _expect(a, q):
+    """Independent per-cell mean (Python floats, half away from zero) and count; fill 0."""
+    m, c = [], []
+    for k in range(3):
+        x = [int(v) for v, qq, p in zip(a.ravel(), q.ravel(), _POS) if p == k and qq <= 1 and v != 0]
+        c.append(len(x))
+        m.append(int(sum(x) / len(x) + 0.5) if x else 0)
+    return m, c
 
 
 @pytest.fixture
@@ -249,13 +260,17 @@ def syn(mc, ed, tmp_path, monkeypatch):
     monkeypatch.setattr(mc, "NX", 8)
     monkeypatch.setattr(mc, "MAGIC", b"\x89HDF")
     monkeypatch.setattr(mc, "PERIOD", ("2003-06-01", "2003-07-31"))
-    monkeypatch.setitem(mc.PRODUCTS, "TST", {"concept": "C9", "fields": ["A", "Q"], "note": "test."})
-    monkeypatch.setattr(mc, "era5_land", lambda p: (None, {"era5_store": "x"}))
-    monkeypatch.setattr(mc, "modis_land_index", lambda E: _IDX)
+    rule = {"A": lambda f: f["Q"] <= 1}
+    monkeypatch.setitem(mc.PRODUCTS, "TST", {"concept": "C9", "read": ["A", "Q"], "good": rule, "note": "test."})
+    monkeypatch.setitem(mc.PRODUCTS, "TSTB", {"concept": "C8", "read": ["A", "Q"], "good": rule, "note": "test.",
+                                              "biweekly": True})
+    st = {"real_pixel_pos": mc.pixel_pos}
+    monkeypatch.setattr(mc, "era5_land", lambda p: (_IDX, {"era5_store": "x"}))
+    monkeypatch.setattr(mc, "pixel_pos", lambda idx: _POS)
     monkeypatch.setattr(mc.ed, "collection_start", lambda c, session=None: "2003-07-01")
     src = tmp_path / "src"
     src.mkdir()
-    st = {"days": ["2003-07-01", "2003-07-02", "2003-07-04"], "scale": {}, "fetched": []}
+    st.update({"days": ["2003-07-01", "2003-07-02", "2003-07-04"], "scale": {}, "fetched": [], "make": None})
 
     def granules(concept, start, end, session=None, day_of=None):
         return [{"title": f"TST.A2003{181 + int(d[-2:]):03d}.061", "url": f"https://h/TST.{d}.hdf", "size_mb": 0.0,
@@ -265,7 +280,8 @@ def syn(mc, ed, tmp_path, monkeypatch):
     def fetch(url, dest, session, validate=None):
         day = url.split("TST.")[1][:10]
         st["fetched"].append(day)
-        f = _granule(src / f"{day}.nc", int(day[-2:]), st["scale"].get(day, 0.02))
+        f = (st["make"] or (lambda p, d: _write(p, *_day_arrays(int(d[-2:])), st["scale"].get(d, 0.02))))(
+            src / f"{day}.nc", day)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(f, dest)
         validate(dest)
@@ -277,19 +293,48 @@ def syn(mc, ed, tmp_path, monkeypatch):
     return st
 
 
-def test_store_values_status_and_absent_day(mc, syn):
+def test_store_means_counts_status_and_absent_day(mc, syn):
     d = mc.run("TST", syn["store"], "2003-07-01", "2003-07-04", session=object())
     assert d == {"ok": ["2003-07-01", "2003-07-02", "2003-07-04"], "absent": ["2003-07-03"]}
     g = zarr.open_group(syn["store"])
     np.testing.assert_array_equal(g["day_status"][:4], [1, 1, 2, 1])
-    assert g["A"].dtype == np.dtype("uint16") and g["A"].attrs["scale_factor"] == 0.02
-    np.testing.assert_array_equal(g["A"][1], (np.arange(32) + 200)[_IDX])  # codes as served, land cells only
-    np.testing.assert_array_equal(g["A"][2], [0] * len(_IDX))  # absent day = fill, not zero-filled data
-    np.testing.assert_array_equal(g["Q"][2], [255] * len(_IDX))
+    assert g["A"].dtype == np.dtype("int16") and g["A_count"].dtype == np.dtype("uint16")
+    assert g["A"].attrs["scale_factor"] == 0.02 and "Q" not in g  # raw QC not stored
+    for k, seed in ((0, 1), (1, 2), (3, 4)):
+        m, c = _expect(*_day_arrays(seed))
+        np.testing.assert_array_equal(g["A"][k], m)
+        np.testing.assert_array_equal(g["A_count"][k], c)
+    np.testing.assert_array_equal(g["A"][2], [0, 0, 0])  # absent day = fill, count 0, not zero-filled data
+    np.testing.assert_array_equal(g["A_count"][2], [0, 0, 0])
     assert (g["day_status"][4:] == 0).all()
     prov = syn["store"].with_name("TST.zarr.provenance")
     assert json.loads((prov / "2003-07-03.json").read_text())["status"] == "absent"
     assert json.loads((prov / "2003-07-01.json").read_text())["granule_id"] == "G2003-07-01"
+
+
+def test_zero_good_pixels_give_fill_and_zero_count(mc, syn):
+    def make(p, d):
+        a, _ = _day_arrays(1)
+        q = np.full((4, 8), 2, "u1")
+        q[0, 0] = 0  # only pixel 0 (cell 0) is good
+        return _write(p, a, q)
+    syn["make"] = make
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    g = zarr.open_group(syn["store"])
+    np.testing.assert_array_equal(g["A"][0], [100, 0, 0])
+    np.testing.assert_array_equal(g["A_count"][0], [1, 0, 0])
+
+
+def test_biweekly_samples_middle_day(mc, syn):
+    # periods from PERIOD start 2003-06-01: middle days 06-08, 06-22, 07-06, 07-20; collection starts 07-01
+    syn["days"] = ["2003-07-05", "2003-07-06", "2003-07-07", "2003-07-21"]
+    d = mc.run("TSTB", syn["store"], "2003-07-01", "2003-07-31", session=object())
+    assert d == {"ok": ["2003-07-06"], "absent": ["2003-07-20"]}
+    assert set(syn["fetched"]) == {"2003-07-06"}  # init + loop fetch the same granule
+    t = xr.open_zarr(syn["store"], consolidated=False).time.values
+    assert [str(x)[:10] for x in t] == ["2003-07-06", "2003-07-20"]
+    m, _ = _expect(*_day_arrays(6))
+    np.testing.assert_array_equal(zarr.open_group(syn["store"])["A"][0], m)
 
 
 def test_raw_deleted_after_commit_kept_on_failure(mc, syn):
@@ -333,23 +378,34 @@ def test_html_or_non_hdf_payload_refused(mc, syn, tmp_path):
 
 
 def test_missing_field_raises(mc, syn, monkeypatch):
-    monkeypatch.setitem(mc.PRODUCTS, "TST", {"concept": "C9", "fields": ["A", "Clear_sky_days"], "note": ""})
+    monkeypatch.setitem(mc.PRODUCTS, "TST", {"concept": "C9", "read": ["A", "Clear_sky_days"],
+                                             "good": {"A": lambda f: f["A"] > 0}, "note": ""})
     with pytest.raises(KeyError, match="Clear_sky_days"):
         mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
 
 
-def test_parity_checks_store_against_granule(mc, syn, tmp_path):
-    mc.run("TST", syn["store"], "2003-07-01", "2003-07-02", keep_raw=True, session=object())
+def test_parity_real_grid_against_granule(mc, syn, tmp_path, monkeypatch):
+    """Full 0.05 deg grid: run (pixel_pos) and parity (independent coordinate selection) must agree."""
+    monkeypatch.setattr(mc, "NY", 3600)
+    monkeypatch.setattr(mc, "NX", 7200)
+    monkeypatch.setattr(mc, "pixel_pos", syn["real_pixel_pos"])
+    cells = np.array([1440 + 720, 2 * 1440 + 3, 400 * 1440 + 100])  # dateline row 1, row 2, mid-lat
+    monkeypatch.setattr(mc, "era5_land", lambda p: (cells, {"era5_store": "x"}))
+    cop = mc.era5_cell_of_pixel()
+    rng = np.random.default_rng(3)
+    a = rng.integers(7500, 20000, (3600, 7200)).astype("u2")
+    q = np.zeros((3600, 7200), "u1")
+    q[cop == cells[2]] = 2                      # empty cell
+    q[(cop == cells[1]) & (rng.random((3600, 7200)) < 0.4)] = 3  # partial cell
+    syn["make"] = lambda p, d: _write(p, a, q)
+    mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", keep_raw=True, session=object())
     hdf = tmp_path / "TST.A2003183.061.nc"  # nominal day 2003-07-02
-    _granule(hdf, 2)
-    with netCDF4.Dataset(hdf, "a") as d:
-        d.set_auto_maskandscale(False)
-        d["A"][0, 1] = 0  # first kept cell becomes fill in the HDF and in the store
-    g = zarr.open_group(syn["store"])
-    g["A"][1, 0] = 0
+    shutil.copy(syn["store"].with_name("TST.zarr.raw") / "TST.2003-07-02.hdf", hdf)
     rows = mc.parity("TST", syn["store"], hdf)
-    assert {(r["cell"], r["row"], r["col"]) for r in rows} == {("fill", 0, 1), ("valid", 1, 3), ("coastal", 0, 5)}
-    g["Q"][1, 1] = 7
+    got = {r["cell"]: (r["era5_row"] * 1440 + r["era5_col"], r["hdf_count"]) for r in rows}
+    assert got["empty"] == (cells[2], 0) and got["full"] == (cells[0], 25) and got["partial"][0] == cells[1]
+    assert 0 < got["partial"][1] < 25
+    zarr.open_group(syn["store"])["A"][1, 0] += 1
     with pytest.raises(ValueError, match="parity"):
         mc.parity("TST", syn["store"], hdf)
 
