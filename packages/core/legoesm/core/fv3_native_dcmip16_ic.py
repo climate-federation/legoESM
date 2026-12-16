@@ -303,6 +303,26 @@ def dcmip16_bc_sphum(ak, bk, agrid_lat, km: int) -> np.ndarray:
     return out
 
 
+def make_nh_delz(delp, pt, ptop):
+    """FV3 ``make_nh`` layer thickness (``init_hydro.F90:147-158``):
+    ``delz = -(rdgas/grav) * pt * dpeln`` down the hydrostatic column whose
+    top interface pressure is ``ptop``, k = 0 at the model top on the last
+    axis.  ``pt`` is the VIRTUAL temperature the oracle holds at that point
+    (``test_cases.F90:6721``).  NumPy float64; any leading shape.
+    """
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV, FV3_RDGAS
+    delp = np.asarray(delp, dtype=np.float64)
+    pt = np.asarray(pt, dtype=np.float64)
+    delz = np.empty_like(delp)
+    pe = np.full(delp.shape[:-1], float(ptop))
+    for k in range(delp.shape[-1]):
+        dp = delp[..., k]
+        dpeln = np.log(pe + dp) - np.log(pe)
+        delz[..., k] = -(FV3_RDGAS / FV3_GRAV) * pt[..., k] * dpeln
+        pe = pe + dp
+    return delz
+
+
 def dcmip16_bc_six_face_state(ctx: dict, ak, bk, km: int, *,
                               hydrostatic: bool = True,
                               do_pert: bool = True,
@@ -388,13 +408,8 @@ def dcmip16_bc_six_face_state(ctx: dict, ak, bk, km: int, *,
         if not hydrostatic:
             # make_nh (init_hydro.F90:147-158): w = 0 (build_state_3d's
             # fill) and delz from the IC's own hydrostatic column
-            pe = np.full((n, n), float(ak[0]))
-            for k in range(km):
-                dp = st[t]["delp"][cs, cs, k]
-                dpeln = np.log(pe + dp) - np.log(pe)
-                st[t]["delz"][:, :, k] = (-(FV3_RDGAS / FV3_GRAV)
-                                          * st[t]["pt"][cs, cs, k] * dpeln)
-                pe = pe + dp
+            st[t]["delz"][:] = make_nh_delz(
+                st[t]["delp"][cs, cs, :], st[t]["pt"][cs, cs, :], ak[0])
         if with_sphum:
             q = np.zeros(field_shape("delp", n, ng, km), dtype=np.float64)
             q[cs, cs, :] = dcmip16_bc_sphum(

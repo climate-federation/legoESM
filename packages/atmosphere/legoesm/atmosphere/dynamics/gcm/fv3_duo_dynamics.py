@@ -905,6 +905,41 @@ class FV3DuoDynamicsModel:
             bundle)
         return self.to_windows(bundle) if self.window_layout else bundle
 
+    def nh_from_hydrostatic_bundle(self, bundle) -> dict:
+        """A hydrostatic six-face bundle (e.g. ``era5_to_fv3_duo_bundle``)
+        as this NH model's IC, by FV3's ``make_nh`` (``init_hydro.F90:
+        147-158``) exactly as :meth:`dcmip16_initial_state` builds it:
+        ``w`` stays zero, ``delz`` comes from the bundle's own hydrostatic
+        column with the VIRTUAL temperature ``pt * (1 + zvir*q)`` (the
+        oracle builds delz before its moist pt division; ``pt`` here is
+        temperature), then this lane's ``p_var_nonhydrostatic`` and NH
+        carry.  The bundle must be built on this model's grid and ak/bk.
+        """
+        from legoesm.core.fv3_native_dcmip16_ic import make_nh_delz
+        cfg = self.config
+        if cfg.hydrostatic:
+            raise ValueError("nh_from_hydrostatic_bundle needs a "
+                             "hydrostatic=False model")
+        if bundle.get("nh") is not None or "delz" in bundle["state"]:
+            raise ValueError("nh_from_hydrostatic_bundle: the bundle is "
+                             "already non-hydrostatic")
+        n, ng = self.grid.n, self.grid.ng
+        ci = slice(ng, ng + n)
+        st = bundle["state"]
+        ptw = np.asarray(st["pt"])[:, ci, ci]
+        if self.zvir != 0.0:
+            ptw = ptw * (1.0 + self.zvir * np.asarray(bundle["q"][0])[:, ci, ci])
+        delz = jnp.asarray(make_nh_delz(np.asarray(st["delp"])[:, ci, ci],
+                                        ptw, self._ak[0]))
+        press = p_var_nonhydrostatic(
+            st["delp"], delz, st["pt"], ptop=self._ptop, akap=FV3_KAPPA,
+            n=n, ng=ng, km=cfg.km)
+        flat_ctx = (self._flat_ctx_jax if self.window_layout is not None
+                    else self._ctx_jax)
+        out = {**bundle, "state": {**st, "delz": delz}, "press": press,
+               "nh": build_nh_carry(flat_ctx, cfg.km, flat_ctx.hs6)}
+        return self.to_windows(out) if self.window_layout else out
+
     @property
     def sixface_halo_tables(self):
         """The six-face ``DuoHaloTables`` this model's exchanges are built

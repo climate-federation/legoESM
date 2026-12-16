@@ -217,3 +217,12 @@ quadrature, cv-response gradients, dead band, default exclusion, JIT/eager,
 mass/momentum identity of the fixer's transfer, and existing refusal tests.
 No NH binary oracle is verified; formula and runtime checks do not certify
 Fortran parity. No numerical results yet.
+
+GPU-deck preparation reuses bench_fv3_duo_era5_nh_3h.py and
+nh_from_hydrostatic_bundle/make_nh_delz from 45cedc8bd4. The latter factors the
+existing DCMIP NH initialisation, preserving its arithmetic; a same-input
+DCMIP conversion identity check covers that reuse. The ERA5 loader itself
+is unchanged. Unsupported optional attribution paths are refused. The
+benchmark requires all three consv choices explicitly and writes resolved
+configs, separate e/lid and H via the fixer's exact integral. This is a
+reviewable candidate, not an approved production configuration or GPU run.

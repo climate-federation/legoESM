@@ -113,6 +113,11 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
     off = FV3DuoDynamicsModel(bundle, base, step_face_batched=True)
     on = FV3DuoDynamicsModel(bundle, replace(base, consv_te=1.), step_face_batched=True)
     start = on.dcmip16_initial_state()
+    hydro = FV3DuoDynamicsModel(bundle, replace(base, hydrostatic=True))
+    converted = on.nh_from_hydrostatic_bundle(hydro.dcmip16_initial_state())
+    for a, b in zip(jax.tree_util.tree_leaves(start), jax.tree_util.tree_leaves(converted)):
+        np.testing.assert_array_equal(a, b)
+
     ci = slice(NG, NG+N)
     area = np.stack([g['area'][ci, ci] for g in bundle.ctx_np['gs6']])
     def budgets(s):

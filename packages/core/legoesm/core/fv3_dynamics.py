@@ -215,7 +215,7 @@ def p_var_hydrostatic(delp, *, ptop, akap, n: int, ng: int, km: int,
 # reduce together anyway.
 
 
-def _ke_column_jax(delpw, u, v, rsin2, cosa_s, *, cp_times, n, ng):
+def ke_column_jax(delpw, u, v, rsin2, cosa_s, *, cp_times, n, ng):
     """``sum_k delp*(<cp term> + 0.25*rsin2*KE)``, the term both
     integrals share (fv_mapz.F90:650-656 and :1145-1150).
 
@@ -256,7 +256,7 @@ def total_energy_2d_hydrostatic_jax(pt, delp, u, v, pe, peln, hs, rsin2,
     phiz_top = hs_w + rev[:, :, :, 0]
     pe_w = pe[:, 1:n + 1, :, 1:n + 1]
     te = (pe_w[:, :, km, :] * hs_w) - (pe_w[:, :, 0, :] * phiz_top)
-    return te + _ke_column_jax(delp[:, ia:ia + n, ia:ia + n, :], u, v,
+    return te + ke_column_jax(delp[:, ia:ia + n, ia:ia + n, :], u, v,
                                rsin2, cosa_s, cp_times=cp * tv, n=n, ng=ng)
 
 
@@ -275,7 +275,7 @@ def fixer_energy_2d_hydrostatic_jax(pt, delp, u, v, pe, peln, hs, rsin2,
     gz = hs_w + jnp.sum(rg * ptw * dpe, axis=3)       # k = 1..km, upward
     pe_w = pe[:, 1:n + 1, :, 1:n + 1]
     te = (pe_w[:, :, km, :] * hs_w) - (pe_w[:, :, 0, :] * gz)
-    return te + _ke_column_jax(delp[:, ia:ia + n, ia:ia + n, :], u, v,
+    return te + ke_column_jax(delp[:, ia:ia + n, ia:ia + n, :], u, v,
                                rsin2, cosa_s, cp_times=cp * ptw, n=n, ng=ng)
 
 
@@ -313,7 +313,7 @@ def total_energy_2d_nonhydrostatic_jax(pt, delp, u, v, delz, w, hs,
     dp = delp[:, ci, ci, :]
     h = hs[:, ci, ci]
     def ke_col(cpt):
-        return _ke_column_jax(dp, u, v, rsin2, cosa_s,
+        return ke_column_jax(dp, u, v, rsin2, cosa_s,
                               cp_times=cpt, n=n, ng=ng)
     e = fv3_nh_column_energy(pt[:, ci, ci, :], dp, delz,
                               w[:, ci, ci, :], h, ke_col, cv=cv, grav=grav)
