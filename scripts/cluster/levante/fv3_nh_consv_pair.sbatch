@@ -17,6 +17,8 @@ set -euo pipefail
 WT=/work/bd1083/b309178/diffESM/legoesm_pg/wt_fv3_consv
 PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
 cd "$WT"
+# git_provenance also runs git without a per-command -c option.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$WT"
 git -c safe.directory='*' diff --exit-code
 git -c safe.directory='*' diff --cached --exit-code
 git -c safe.directory='*' rev-parse HEAD

@@ -663,7 +663,13 @@ def main(argv=None):
 
         ic = jax.tree.map(_put, ic)
     face_sharded = _script("bench/bench_fv3_duo_spmd_scaling.py")._assert_face_sharded
-    sha = git_provenance(Path(__file__)).commit[:12]
+    from legoesm.core import fv3_dynamics as core_dynamics
+
+    prov = git_provenance(core_dynamics.__file__)
+    script_prov = git_provenance(Path(__file__))
+    if not prov.commit or prov.commit != script_prov.commit or prov.dirty:
+        raise SystemExit("benchmark/core provenance is missing, mismatched or dirty")
+    sha = prov.commit
     say(
         f"[CONFIG] sha={sha} {cfg} dt={args.dt} steps={n_steps} "
         f"terrain_filter_iter={args.terrain_filter_iter} "
