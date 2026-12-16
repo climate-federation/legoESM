@@ -56,7 +56,8 @@ CONTAINS
   END SUBROUTINE oracle_cfg
 
   ! turbtran as mo_nwp_turbtrans_interface.f90:548 (ntiles_total==1) when linit=0, and as
-  ! mo_nwp_phy_init.f90:1663 when linit=1 (iini=1, no tkr/rcld difference: both pass them).
+  ! mo_nwp_phy_init.f90:1663 when iini=1 (that call passes ladsshr=.FALSE.; the caller passes
+  ! z0_waves=gz0 there, as ICON does).
   ! hhl(:,1:3), u..epr(:,1:2), tke/tkvm/tkvh/rcld(:,1:3) are the lowest-level slices.
   SUBROUTINE oracle_turbtran(nvec, ivstart, ivend, iini, ltkeinp, igz0inp, dt_tke, &
        l_pat, l_hori, hhl, fr_land, l_lake_i, l_sice_i, rlamh_fac, gz0, z0_waves, sai, urb_isa, &
@@ -78,7 +79,8 @@ CONTAINS
     l_lake = l_lake_i /= 0
     l_sice = l_sice_i /= 0
     CALL turbtran(tdc=tdc, iini=iini, ltkeinp=(ltkeinp /= 0), igz0inp=igz0inp, &
-         lsrflux=.TRUE., lnsfdia=.TRUE., lrunscm=.FALSE., ladsshr=(tdc%rsur_sher > 0._wp), &
+         lsrflux=.TRUE., lnsfdia=.TRUE., lrunscm=.FALSE., &
+         ladsshr=(tdc%rsur_sher > 0._wp .AND. iini /= 1), &
          dt_tke=dt_tke, nprv=1, ntur=1, ntim=1, nvec=nvec, ke=2, ke1=3, kcm=3, iblock=1, &
          ivstart=ivstart, ivend=ivend, l_pat=l_pat, l_hori=l_hori, hhl=hhl, fr_land=fr_land, &
          l_lake=l_lake, l_sice=l_sice, rlamh_fac=rlamh_fac, gz0=gz0, z0_waves=z0_waves, &

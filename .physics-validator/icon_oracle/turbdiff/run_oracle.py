@@ -11,6 +11,9 @@ Sequence = ICON 2026.10's, glue included:
          on the lowest-level slices, and tke(ke1) = 0.5 z_tvs(3)^2 (:1179).
 Between steps the atmospheric state is whatever ICON's INOUT arrays return; pressure,
 density and exner stay fixed (the dynamics' job).
+vertdiff's flux boundary condition (lsfluse = tdc%lsflcnd = T) reads shfl_s/qvfl_s.  In ICON
+nwp_surface runs first and over land those are TERRA's fluxes; here they are turbtran's
+(TERRA is out of scope), so the vertdiff calls certify vertdiff for given fluxes only.
 """
 import argparse
 import json
@@ -22,7 +25,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fixtures as F  # noqa: E402
-from oracle import Oracle  # noqa: E402
+from oracle import SENTINEL_BITS, Oracle  # noqa: E402
 
 NSTEPS = 5
 
@@ -74,6 +77,8 @@ def run(lib, outdir):
         if not init:
             sl["tke"] = np.sqrt(2.0 * sl["tke"])
         inp = {**st, **sl, "tketens": st["tketens"][:, ke:ke + 1]}
+        if init:
+            inp["z0_waves"] = st["gz0"]  # mo_nwp_phy_init.f90:1681
         meta = {"iini": iini, "ltkeinp": 0, "igz0inp": 0, "dt_tke": F.DT}
         out = ora.turbtran(inp, 1, n, iini, False, 0, F.DT)
         bank("turbtran", {k: inp[k] for k in _TRAN_KEYS}, out, meta)
@@ -114,8 +119,7 @@ def run(lib, outdir):
         st.update(out)
         st["tke"] = 0.5 * st["tke"] ** 2
         tran(-1 if step == 0 else 0, False)
-    finite = all(np.isfinite(np.load(outdir / c["file"])[k]).all()
-                 for c in calls for k in np.load(outdir / c["file"]).files)
+    finite = all(_finite(np.load(outdir / c["file"])) for c in calls)
     (outdir / "calls.json").write_text(json.dumps(
         {"k1500m": k1500, "kstart_moist": kmoist, "cfg": cfg, "calls": calls}, indent=1))
     return calls, finite
@@ -128,18 +132,40 @@ _DIFF_KEYS = [k for k, _ in DIFF]
 _VERT_KEYS = [k for k, _ in VERT]
 
 
+def _finite(npz):
+    """every value finite, except ICON-undefined INTENT(OUT) elements (SENTINEL)"""
+    for k in npz.files:
+        x = npz[k]
+        if x.dtype == np.float64:
+            bad = ~np.isfinite(x) & (x.view(np.uint64) != SENTINEL_BITS)
+            if bad.any():
+                return False
+    return True
+
+
 def compare(a, b):
-    bad = []
-    for f in sorted(a.glob("*.npz")):
-        x, y = np.load(f), np.load(b / f.name)
-        for k in x.files:
-            if not np.array_equal(x[k], y[k], equal_nan=True):
-                bad.append(f"{f.name}:{k}")
+    """raw-byte comparison of two banks: same files, same keys, same dtype/shape/bytes,
+    same calls.json; an empty reference bank is a failure"""
+    fa = sorted(p.name for p in a.glob("*.npz"))
+    fb = sorted(p.name for p in b.glob("*.npz"))
+    if not fa:
+        return ["empty reference bank"]
+    bad = [f"file set {sorted(set(fa) ^ set(fb))}"] if fa != fb else []
+    if (a / "calls.json").read_bytes() != (b / "calls.json").read_bytes():
+        bad.append("calls.json")
+    for f in sorted(set(fa) & set(fb)):
+        x, y = np.load(a / f), np.load(b / f)
+        if sorted(x.files) != sorted(y.files):
+            bad.append(f"{f}: key set")
+        for k in sorted(set(x.files) & set(y.files)):
+            u, v = x[k], y[k]
+            if u.dtype != v.dtype or u.shape != v.shape or u.tobytes() != v.tobytes():
+                bad.append(f"{f}:{k}")
     return bad
 
 
 def main():
-    """Exit status: 0 banked (and, with --compare, bitwise equal); 1 mismatch."""
+    """Exit status: 0 ok; 1 comparison mismatch; 2 non-finite banked output."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--lib", help="omit to only compare an existing --out against --compare")
     ap.add_argument("--out", required=True)
@@ -150,6 +176,8 @@ def main():
     if a.lib:
         calls, finite = run(a.lib, out / "calls")
         print(f"[{a.tag}] {len(calls)} calls banked, all finite: {finite}")
+        if not finite:
+            sys.exit(2)
     if a.compare:
         bad = compare(Path(a.compare) / "calls", out / "calls")
         print(f"[{a.tag}] vs {a.compare}: " + ("BITWISE_EQUAL" if not bad else f"DIFFER {bad[:10]}"))

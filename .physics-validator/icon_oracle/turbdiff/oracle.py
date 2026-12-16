@@ -9,28 +9,33 @@ import ctypes as C
 import numpy as np
 
 _D, _I = C.c_double, C.c_int
+SENTINEL_BITS = np.uint64(0x7FF8DEADBEEF0001)  # quiet NaN with a payload no computation yields
+SENTINEL = SENTINEL_BITS.view(np.float64)
 _P = np.ctypeslib.ndpointer(dtype=np.float64, flags="F_CONTIGUOUS")
 _PI = np.ctypeslib.ndpointer(dtype=np.int32, flags="F_CONTIGUOUS")
 
 # argument order after the scalars, as in oracle_wrapper.f90; (name, kind) with kind
-# "in" (checked unchanged), "io" (returned) and "ii" (integer, in)
+# "in" (checked unchanged), "io" (returned), "out" (ICON INTENT(OUT): filled with SENTINEL
+# before the call, returned; a SENTINEL left in the output is an element ICON leaves
+# undefined, a don't-care for the port) and "ii" (integer, in; turbtran's l_lake/l_sice
+# become LOGICAL temporaries in the wrapper, so their INTENT(IN) rests on the compiler)
 TRAN = [("l_pat", "in"), ("l_hori", "in"), ("hhl", "in"), ("fr_land", "in"), ("l_lake", "ii"),
         ("l_sice", "ii"), ("rlamh_fac", "in"), ("gz0", "io"), ("z0_waves", "in"), ("sai", "in"),
         ("urb_isa", "in"), ("t_g", "in"), ("qv_s", "in"), ("ps", "in"), ("u", "in"), ("v", "in"),
-        ("t", "in"), ("qv", "in"), ("qc", "in"), ("epr", "in"), ("tcm", "io"), ("tch", "io"),
+        ("t", "in"), ("qv", "in"), ("qc", "in"), ("epr", "in"), ("tcm", "out"), ("tch", "out"),
         ("tvm", "io"), ("tvh", "io"), ("tfm", "io"), ("tfh", "io"), ("tfv", "io"), ("tkr", "io"),
         ("tke", "io"), ("tkvm", "io"), ("tkvh", "io"), ("rcld", "io"), ("tketens", "in"),
-        ("t_2m", "io"), ("qv_2m", "io"), ("td_2m", "io"), ("rh_2m", "io"), ("u_10m", "io"),
-        ("v_10m", "io"), ("shfl_s", "io"), ("qvfl_s", "io"), ("umfl_s", "io"), ("vmfl_s", "io")]
+        ("t_2m", "out"), ("qv_2m", "out"), ("td_2m", "out"), ("rh_2m", "out"), ("u_10m", "out"),
+        ("v_10m", "out"), ("shfl_s", "io"), ("qvfl_s", "io"), ("umfl_s", "io"), ("vmfl_s", "io")]
 DIFF = [("l_hori", "in"), ("hhl", "in"), ("dp0", "in"), ("gz0", "in"), ("l_pat", "in"),
         ("t_g", "in"), ("qv_s", "in"), ("ps", "in"), ("u", "io"), ("v", "io"), ("w", "in"),
-        ("t", "io"), ("qv", "in"), ("qc", "in"), ("prs", "in"), ("rhoh", "io"), ("rhon", "io"),
+        ("t", "io"), ("qv", "in"), ("qc", "in"), ("prs", "in"), ("rhoh", "io"), ("rhon", "out"),
         ("epr", "io"), ("tvm", "in"), ("tvh", "in"), ("tfm", "io"), ("tfh", "io"), ("tfv", "io"),
         ("tkred_sfc", "in"), ("tkred_sfc_h", "in"), ("tke", "io"), ("tkvm", "io"), ("tkvh", "io"),
         ("tprn", "io"), ("rcld", "io"), ("hdef2", "in"), ("hdiv", "in"), ("dwdx", "in"),
         ("dwdy", "in"), ("trop_mask", "in"), ("innertrop_mask", "in"), ("ut_sso", "in"),
-        ("vt_sso", "in"), ("tket_conv", "in"), ("tket_hshr", "io"), ("tketens", "io"),
-        ("u_tens", "io"), ("v_tens", "io"), ("t_tens", "io"), ("zvari", "io")]
+        ("vt_sso", "in"), ("tket_conv", "in"), ("tket_hshr", "out"), ("tketens", "io"),
+        ("u_tens", "io"), ("v_tens", "io"), ("t_tens", "io"), ("zvari", "out")]
 VERT = [("hhl", "in"), ("t_g", "in"), ("qv_s", "in"), ("ps", "in"), ("u", "io"), ("v", "io"),
         ("t", "io"), ("qv", "io"), ("qc", "io"), ("prs", "in"), ("rhoh", "in"), ("rhon", "io"),
         ("epr", "in"), ("tvm", "io"), ("tvh", "io"), ("tkvm", "io"), ("tkvh", "io"),
@@ -69,12 +74,14 @@ class Oracle:
         for k, kind in spec:
             dt = np.int32 if kind == "ii" else np.float64
             buf[k] = np.array(arrays[k], dtype=dt, order="F", copy=True)
+            if kind == "out":
+                buf[k][...] = SENTINEL
         before = {k: v.copy(order="F") for k, v in buf.items()}
         fn(*scalars, *[buf[k] for k, _ in spec], *extra)
         for k, kind in spec:
-            if kind in ("in", "ii"):
-                assert np.array_equal(buf[k], before[k], equal_nan=True), f"INTENT(IN) {k} modified"
-        return {k: buf[k] for k, kind in spec if kind == "io"}
+            if kind in ("in", "ii") and buf[k].tobytes() != before[k].tobytes():
+                raise RuntimeError(f"INTENT(IN) {k} modified")
+        return {k: buf[k] for k, kind in spec if kind in ("io", "out")}
 
     def turbtran(self, a, ivstart, ivend, iini, ltkeinp, igz0inp, dt_tke):
         nvec = a["t_g"].shape[0]
