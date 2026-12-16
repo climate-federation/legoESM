@@ -30,15 +30,17 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S8 | `MIN(FLOOR((x - x(1))*odx) + 1, n-1)` 1-based table index | x clamped into table | `min(floor((x - x[0])*odx), n-2)` 0-based |
 | S9 | c1es..c4les in `mo_granules_phys` | non-Cray build: run-time variables set by `init_satpres_coeffs` | harness calls `init_satpres_coeffs(1)`; port uses the DWD values |
 
-## Evidence (job 11793922, `compare_sb2m_port.sbatch`, 13 fixture columns)
+## Evidence (job 11794018, `compare_sb2m_port.sbatch`, 13 fixture columns)
 
 - B (glibc hooks, SSE4_2, algsimp off): coefficients 18/18, SK table 6/6, processes 7/7,
   whole call dt 30 s and 60 s — `RESULT port-vs-oracle (libm=True): ALL BITWISE`.
 - C (algsimp ON): also ALL BITWISE on the banked cases (parity there only; the bitwise lane keeps algsimp off).
 - D mutant (`au_k1 * (1 + 2^-50)`): autoconversion (75 cells) and whole call (33/30 cells) not
-  bitwise (rc 4) — the compare can fail; the job gates on B rc 0, D rc 4 and `test_icon_2mom` (13 passed).
+  bitwise (rc 4) — the compare can fail; the job gates on B rc 0, D rc 4 and `test_icon_2mom` (14 passed).
 - A default path (XLA exp/log/pow/tanh, default ISA): max relative difference 1.4e-14
   over processes and whole call — recorded, not a defect.
+- Oracle rebuild job 11794017 (job-private build dir) reproduces the banked fixtures
+  byte-identical (`cmp`).
 - Oracle controls (job 11793915): `iicephase 1 vs 0: 270/270 arrays bitwise` (inputs and outputs) (the ice block
   is a no-op on warm ice-free columns, so stage 1 is the default configuration's full path
   there); `-fdefault-real-8` control differs in 25/270 arrays (245/270 bitwise) (S1 is load-bearing).
