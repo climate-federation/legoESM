@@ -140,3 +140,69 @@ def test_icon_satur_gradient():
     from jax.test_util import check_grads
     check_grads(lambda t, q: T.icon_satur_qsat(th, t, 8.0e4, q), (jnp.float64(285.0), jnp.float64(0.008)),
                 order=1, modes=("rev",))
+
+
+# CUMASTRN end to end: icon_cumastrn chains the ported callees (votes G1-G4, H1-H3).
+EXTRA = PV / "banked" / "extra"
+SETS3 = ("L32", "L137", "STRESS")
+
+
+def _runf(fix, *extra):
+    return subprocess.run([sys.executable, str(COMPARE), str(fix), "--stage", "cumastrn", *extra],
+                          capture_output=True, text=True, env=ENV, timeout=3600)
+
+
+@pytest.mark.parametrize("fix,kind,n", [
+    (FIX, "", 444),            # the 12 banked fixture sets
+    (EXTRA, "_RND", 444),      # G3a: persistent-field arrays started from random values
+    (EXTRA, "_ALONE", 444),    # G3b: every column run alone (KLON = 1)
+    (EXTRA, "_FUZZ0", 444), (EXTRA, "_FUZZ1", 444), (EXTRA, "_FUZZ2", 444)])   # H2
+def test_cumastrn_bitwise_vs_icon_oracle(fix, kind, n):
+    """All CUMASTRN outputs bitwise, 4 arms x 3 sets, plus the H1 invariants."""
+    r = _runf(fix, "--libm-exp", "--sets", ",".join(s + kind for s in SETS3))
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert (f"RESULT cumastrn port-vs-oracle stage=cumastrn libm_exp=True mutant=None: "
+            f"{n}/{n} bitwise ALL BITWISE") in r.stdout
+    assert "RESULT invariants: 84/84 hold" in r.stdout
+
+
+def test_cumastrn_mutant_is_caught():
+    """Non-vacuity: the downdraught stability limit 0.98 -> 0.97 (glue, not a callee)."""
+    r = _runf(FIX, "--libm-exp", "--mutant", "cumastrn_ddlim")
+    assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+def test_cumastrn_xla_transcendentals_known_difference():
+    """KNOWN DIFFERENCE (H3): with XLA's own exp/pow (production; the glibc hooks are
+    test-only) 276/444 arrays are bitwise, max |port - oracle| / max |oracle| 1.001e-12
+    (measured, pin 3fcbf3f9eb)."""
+    r = _runf(FIX)
+    assert ("RESULT cumastrn port-vs-oracle stage=cumastrn libm_exp=False mutant=None: "
+            "276/444 bitwise (max rel gap 1.001e-12)") in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+def test_cumastrn_invariants_can_fail():
+    """Non-vacuity of the H1 invariants: a column violating each one is flagged."""
+    sys.path.insert(0, str(COMPARE.parent))
+    import compare_port as cp
+    K, kt = 10, 2
+    good = dict(ldcum=np.array([True]), kctop=np.array([4]), kcbot=np.array([8]),
+                ktype=np.array([1]), pmfu=np.zeros((1, K + 1)), pmfd=np.zeros((1, K + 1)),
+                pmflxr=np.zeros((1, K + 2)), pmflxs=np.zeros((1, K + 2)), prain=np.zeros(1))
+    p, x = {"kcon2": 3}, {"k700": np.array([5]), "k950": np.array([7])}
+    assert all(ok for _, ok in cp.invariants("t", K, kt, p, x, good))
+    bad = [dict(kctop=np.array([2])), dict(kcbot=np.array([10])), dict(ktype=np.array([0])),
+           dict(pmfu=-np.ones((1, K + 1))), dict(pmfd=np.ones((1, K + 1))),
+           dict(prain=-np.ones(1)), dict(pmflxr=np.full((1, K + 2), np.nan))]
+    for b in bad:
+        assert not all(ok for _, ok in cp.invariants("t", K, kt, p, x, dict(good, **b))), b
+    assert not all(ok for _, ok in cp.invariants("t", K, kt, p, {"k700": np.array([2]),
+                                                                  "k950": np.array([7])}, good))
+
+
+def test_icon_cumastrn_nondefault_switch_raises():
+    from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
+    for kw in (dict(icapdcycl=3), dict(lmfit=True), dict(lmfdd=False), dict(rmfsoltq=0.0),
+               dict(lmfscv=False), dict(lstoch=True), dict(unknown_switch=True)):
+        with pytest.raises(ValueError):
+            M.icon_cumastrn(None, 1, 1, 1.0, {}, {}, **kw)

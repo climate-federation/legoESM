@@ -2847,10 +2847,11 @@
     "file": "src/atm_phy_schemes/mo_cumaster.f90",
     "line": 70,
     "name": "cumastrn",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "convection/_icon_cumastrn.py; chained end to end 444/444 bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 276/444, max rel 1.0e-12 (known difference); non-default static switches raise; hard form only, RULE 5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",

@@ -58,6 +58,13 @@ G1 CUMASTRN glue = one-column icon_cumastrn in new _icon_cumastrn.py, vmapped; n
 G2 INOUT arrays from persistent fields taken as inputs and passed through wherever the Fortran does not write — 1/1/1.
 G3 new fixtures: (a) nonzero random INOUT inputs; (b) LLO3 discriminator (cooled lowest levels, alone vs in-block with a deep column); port must equal in-block bitwise, alone-vs-port gap recorded per case — 1/1/1. GLM flags: escalate to block API if G3b fails; check quiet blocks too.
 G4 end-to-end test: chained icon_cumastrn vs all CUMASTRN outputs bitwise; mutant downdraught limiter 0.98 -> 0.97 (lives in the glue, not a callee) — 1/1/1.
+H1 invariants on the port's CUMASTRN outputs (levels, KTYPE, mass-flux and precipitation signs, finiteness, K700/K950 inside MSEE's range) — 1/1/1.
+H2 fuzz fixtures: 3 fixed-seed draws per arm/set, T + N(0,1 K), q*exp(N(0,0.1)), u,v + N(0,2 m/s), bitwise — 1/1/1.
+H3 XLA exp/pow gap recorded as KNOWN DIFFERENCE, glibc hooks test-only — 1/1/1 (GLM flag: a non-hooked lane pinned to the measured result: done).
+H4 RULE 5 scope = the IFS "partial" precedent (user decision 2026-11-12 for the sibling port) — 1/1/1.
+H5 reuse BechtoldConfig.ifs_hard_switches — 1/1/1.
+H6 smoothing order: glue, then CUASCN/CUBASEN, then CUDESCN/CUFLXN, each with its tests and gap table — 1/1/1.
+H7 budget tolerance = measured hard residual x 10 rounded up to a power of ten — author 1, GLM 1 (flag: absolute floor), codex 2 (same floor); adopted 1 with a roundoff floor (both reviewers).
 
 ## Evidence
 
@@ -70,20 +77,31 @@ G4 end-to-end test: chained icon_cumastrn vs all CUMASTRN outputs bitwise; mutan
   mutants cuascn_detr 163/288, cuddrafn_entr 80/228, cuflxn_wetb 40/240, cutend_rmfsol (RMFSOL 1 -> 0.999) CAUGHT,
   cubasen_zmix 78/300 CAUGHT. Without glibc exp: cudescn 187/228 (max rel 6.2e-15), cuflxn 240/240.
 
+- CUMASTRN end to end (pin 3fcbf3f9eb / efb338adbf, oracle lib 9308a515da699052): 444/444 bitwise
+  (glibc exp/pow) on the 12 sets; random-start sets (G3a, banked/extra *_RND) 444/444, so every
+  array the Fortran leaves untouched passes through; mutant cumastrn_ddlim 32/444 CAUGHT; XLA
+  exp/pow 276/444 bitwise, max rel gap 1.001e-12 (KNOWN DIFFERENCE, H3).
+- LLO3 (G3b): every column of every set run alone (KLON = 1, banked/extra *_ALONE): CUMASTRN
+  outputs equal the in-block ones in 192/192 columns, and the port matches them 444/444; the
+  cooled-departure search (lowest 3 levels -2..-10 K next to a deep column, every non-deep
+  column) found no column whose outputs differ alone vs in block; the instrumented trace-alone
+  run (lib 909a3526d324448a) found 0/192 columns where CUASCN's PTU/PQU/PLU differ alone vs in
+  block.  From the source: CUBASEN writes KLAB = 1 and the reset values (PTENH, PQENH, 0)
+  below the departure level of every deep column it resets (mo_cuinit.f90 :1153-1166), shallow
+  columns depart from the surface test (JKK = KLEV, :1088-1091), and non-convective columns get
+  KDPL = KLEV-1 (:1097), so the reset at JK > KDPL either meets KLAB(JK+1) > 0 or rewrites the
+  values already there: the always-entered block is output-equivalent at the default
+  (PLAUSIBLE as a proof, CONFIRMED on the fixtures).
+
 ## Not covered (UNCOVERED, not "passing")
 
 CUASCN second call (`IF (lmfit)`, lmfit = .FALSE. at the default): not executed in the trace,
-port untested there. CUMASTRN closure glue (KTYPE, ZMFUB/ZMFUB1 closure, CAPE time scale,
-mass-flux rescaling, momentum updraught ZUU/ZVU, LMFUVDIS) not yet ported: next stage.
-SUCUMF (phy_params setup) not ported; the compare reads phy_params from the trace dumps.
+port untested there. SUCUMF (phy_params setup) not ported; the compare reads phy_params from
+the banked oracle state and lmfmid/tune_capethresh from the trace dumps.
 Preconditions taken from ICON's loop bounds, not guarded: KCBOT <= KLEV-1 (V2); KCTOP0 >= 1
 (CUMASTRN passes ICTOP0 = KLEV, mo_cumaster :689; CUASCN :416 resets it to MAX(JK,2) where
 PAPH < 400 hPa in non-convective columns).
-Not distinguished by the fixtures: CUASCN LLO3 per-column vs always-entered (both pass
-288/288). That is output agreement only: whether the differing path (JK > KDPL in a column,
-below the lowest KLAB(JK+1)>0 of any block column, e.g. a block with only mid-level
-convection) is reached is not established, since CUBASEN (mo_cuinit.f90 :1162) may already
-hold the values the reset writes. Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
+Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
 of PENTH/ZSENH; zero pivots in CUBIDIAG; CUFLXN negative-total-flux fixer (see coverage).
 Static settings with no port argument (lmfdd, lmfwetb, lmfglac, icpl_aero_conv, rmfsoltq,
 rmfsoluv) are hard-wired to the default; the wiring stage must reject other values.

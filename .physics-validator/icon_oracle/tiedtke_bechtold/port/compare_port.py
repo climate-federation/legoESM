@@ -363,6 +363,29 @@ def cumastrn_cases(fix, tdir, sets):
                    p, x, outs)
 
 
+INV = []
+
+
+def invariants(name, K, ktdia, p, x, o):
+    """Vote H1: structural invariants of the port's CUMASTRN outputs."""
+    o = {k: np.asarray(v) for k, v in o.items()}
+    ld, kt, kc, kb = o["ldcum"], o["kctop"], o["kcbot"], o["ktype"]
+    k0 = max(ktdia, p["kcon2"])
+    return [
+        (f"{name} inv levels", bool(np.all(~ld | ((ktdia + 1 <= kt) & (kt <= kc) & (kc <= K - 1))))),
+        (f"{name} inv ktype", bool(np.all(~ld | np.isin(kb, (1, 2, 3))))),
+        (f"{name} inv pmfu>=0", bool(np.all(o["pmfu"][:, ktdia:] >= 0.0))),
+        (f"{name} inv pmfd<=0", bool(np.all(o["pmfd"][:, ktdia:] <= 0.0))),
+        (f"{name} inv precip fluxes>=0", bool(np.all(o["pmflxr"][:, ktdia + 1:] >= 0.0)
+                                              and np.all(o["pmflxs"][:, ktdia + 1:] >= 0.0)
+                                              and np.all(o["prain"] >= 0.0))),
+        (f"{name} inv finite", all(bool(np.all(np.isfinite(v))) for v in o.values()
+                                   if v.dtype.kind == "f")),
+        (f"{name} inv k700/k950 in MSEE range",
+         bool(np.all(np.asarray(x["k700"]) >= k0) and np.all(np.asarray(x["k950"]) >= k0))),
+    ]
+
+
 def cumastrn_stage(fix, tdir, mutant, sets=SETS):
     """CUMASTRN chained end to end (every callee the port's own) vs the oracle outputs."""
     if mutant == "cumastrn_ddlim":   # downdraught/updraught stability limit 0.98 -> 0.97
@@ -370,6 +393,7 @@ def cumastrn_stage(fix, tdir, mutant, sets=SETS):
     checks = []
     for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
         o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x)))(x)
+        INV.extend(invariants(name, K, ktdia, p, x, o))
         for k, ref in outs.items():
             v = o[BOOLS.get(k, k)]
             v = np.asarray(v).astype(np.int32) if k in BOOLS else np.asarray(v)
@@ -405,9 +429,14 @@ def main():
     if a.mutant:
         print(f"RESULT mutant {tag}: {len(bad)}/{len(checks)} arrays differ ({'CAUGHT' if bad else 'NOT CAUGHT'})")
         sys.exit(0 if bad else 1)
+    bad_inv = [n for n, ok in INV if not ok]
+    if INV:
+        for n in bad_inv:
+            print("INVARIANT FAILS", n)
+        print(f"RESULT invariants: {len(INV) - len(bad_inv)}/{len(INV)} hold")
     print(f"RESULT {a.stage} port-vs-oracle {tag}: {len(checks) - len(bad)}/{len(checks)} bitwise"
           + (" ALL BITWISE" if not bad else f" (max rel gap {GAP[0]:.3e})"))
-    sys.exit(0 if not bad else 1)
+    sys.exit(0 if not bad and not bad_inv else 1)
 
 
 if __name__ == "__main__":
