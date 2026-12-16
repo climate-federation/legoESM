@@ -3,26 +3,32 @@
 No verified NH consv_te Fortran executable exists in this harness. Analytic
 quadrature tests below are formula checks, not a binary-oracle verdict.
 """
+
 import json
 import os
 from pathlib import Path
 
 import jax
 import jax.numpy as jnp
-from jax.test_util import check_grads
 import numpy as np
 import pytest
-
+from jax.test_util import check_grads
+from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+    FV3DuoConfig,
+    FV3DuoDynamicsModel,
+    duo_sw_deck,
+)
 from legoesm.core import fv3_dynamics as dyn
 from legoesm.core.fv3_mapz import CONSV_MIN, close_out_pt
 from legoesm.core.precision import PrecisionPolicy, set_policy
-from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_RDGAS, FV3_GRAV, FV3_KAPPA
-from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-    FV3DuoConfig, FV3DuoDynamicsModel, duo_sw_deck,
-)
-from tests.atmosphere.hydrostatic.unit.test_fv3_duo_dynamics import (
-    bundle, N, NG, KM, _drop_compiled_graphs,
-)
+from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_GRAV, FV3_KAPPA, FV3_RDGAS
+
+from tests.atmosphere.hydrostatic.unit import test_fv3_duo_dynamics as fixtures
+
+bundle = fixtures.bundle
+_drop_compiled_graphs = fixtures._drop_compiled_graphs
+N, NG, KM = fixtures.N, fixtures.NG, fixtures.KM
+
 
 CV = FV3_CP_AIR - FV3_RDGAS
 
@@ -43,13 +49,28 @@ def _gate(history):
 
 def _columns(model, state, include_lid=True):
     c = model._ctx_jax
-    stack = lambda k: jnp.stack([g[k] for g in c.gs6])
+
+    def stack(k):
+        return jnp.stack([g[k] for g in c.gs6])
+
     hs = jnp.stack(c.hs6)
     return dyn.total_energy_2d_nonhydrostatic_jax(
-        state['pt'], state['delp'], state['u'], state['v'],
-        state['delz'], state['w'], hs, stack('rsin2'), stack('cosa_s'),
-        cv=CV, grav=FV3_GRAV, ptop=model.ptop, n=N, ng=NG,
-        include_lid=include_lid)
+        state["pt"],
+        state["delp"],
+        state["u"],
+        state["v"],
+        state["delz"],
+        state["w"],
+        hs,
+        stack("rsin2"),
+        stack("cosa_s"),
+        cv=CV,
+        grav=FV3_GRAV,
+        ptop=model.ptop,
+        n=N,
+        ng=NG,
+        include_lid=include_lid,
+    )
 
 
 def test_analytic_nh_energy_and_lid():
@@ -60,173 +81,263 @@ def test_analytic_nh_energy_and_lid():
     """
     n, ng = 1, 0
     sh = (6, 1, 1, 3)
-    dp = jnp.broadcast_to(jnp.array([2., 3., 4.]), sh)
-    pt = jnp.full(sh, 7.)
-    dz = jnp.broadcast_to(jnp.array([-1., -2., -3.]), sh)
-    w = jnp.full(sh, 4.)
-    u = jnp.full((6, 1, 2, 3), 2.)
-    v = jnp.full((6, 2, 1, 3), 3.)
-    hs = jnp.full((6, 1, 1), 10.)
-    kw = dict(cv=5., grav=2., ptop=11., n=n, ng=ng)
+    dp = jnp.broadcast_to(jnp.array([2.0, 3.0, 4.0]), sh)
+    pt = jnp.full(sh, 7.0)
+    dz = jnp.broadcast_to(jnp.array([-1.0, -2.0, -3.0]), sh)
+    w = jnp.full(sh, 4.0)
+    u = jnp.full((6, 1, 2, 3), 2.0)
+    v = jnp.full((6, 2, 1, 3), 3.0)
+    hs = jnp.full((6, 1, 1), 10.0)
+    kw = dict(cv=5.0, grav=2.0, ptop=11.0, n=n, ng=ng)
     # Phi interfaces 22,20,16,10 -> layer means 21,18,13.
-    expected = 2*(35+21+8+10) + 3*(35+18+8+10) + 4*(35+13+8+10)
-    args = (pt, dp, u, v, dz, w, hs, hs*0+2, hs*0+0.25)
+    expected = 2 * (35 + 21 + 8 + 10) + 3 * (35 + 18 + 8 + 10) + 4 * (35 + 13 + 8 + 10)
+    args = (pt, dp, u, v, dz, w, hs, hs * 0 + 2, hs * 0 + 0.25)
     e = dyn.total_energy_2d_nonhydrostatic_jax(*args, **kw, include_lid=False)
     h = dyn.total_energy_2d_nonhydrostatic_jax(*args, **kw)
     np.testing.assert_array_equal(e, expected)
-    np.testing.assert_array_equal(h-e, 11*22)
-    np.testing.assert_array_equal(jax.jit(lambda *a: dyn.total_energy_2d_nonhydrostatic_jax(*a, **kw))(*args), h)
+    np.testing.assert_array_equal(h - e, 11 * 22)
+    np.testing.assert_array_equal(
+        jax.jit(lambda *a: dyn.total_energy_2d_nonhydrostatic_jax(*a, **kw))(*args), h
+    )
     # Planted missing-w defect is resolved at a nonzero value.
     bad = dyn.total_energy_2d_nonhydrostatic_jax(
-        pt, dp, u, v, dz, w*0, hs, args[-2], args[-1], **kw)
-    assert np.all(np.asarray(h-bad) == 9*8)
+        pt, dp, u, v, dz, w * 0, hs, args[-2], args[-1], **kw
+    )
+    assert np.all(np.asarray(h - bad) == 9 * 8)
 
 
 def test_nonzero_dtmp_response_gradients_and_fixed_lid():
     """Heating changes only T. H response uses cv, not cp, at fixed delz."""
     area = jnp.ones((6, 1, 1))
-    dp, pkz = jnp.array([2., 3., 4.]), jnp.array([0.3, 0.6, 0.9])
-    den = jnp.full((6, 1, 1), jnp.sum(dp*pkz))
-    initial = jnp.full((6, 1, 1), 100.)
+    dp, pkz = jnp.array([2.0, 3.0, 4.0]), jnp.array([0.3, 0.6, 0.9])
+    den = jnp.full((6, 1, 1), jnp.sum(dp * pkz))
+    initial = jnp.full((6, 1, 1), 100.0)
+
     def response(x, heat_capacity=CV):
-        dtmp = dyn.energy_fixer_dtmp_jax(initial, initial-x, den, area,
-                                        consv=1., n=1, ng=0)
+        dtmp = dyn.energy_fixer_dtmp_jax(initial, initial - x, den, area, consv=1.0, n=1, ng=0)
         pt = jnp.zeros((1, 1, 3))  # isolate the nonzero linear heat response
-        out = close_out_pt(pt, pkz[None, None, :], [], sphum_index=None,
-                           r_vir=0., dtmp=dtmp, cp=heat_capacity, n=1, ng=0,
-                           fixer_on=True)
-        return jnp.sum(CV*dp*(out-pt))
-    x = jnp.asarray(7.)
+        out = close_out_pt(
+            pt,
+            pkz[None, None, :],
+            [],
+            sphum_index=None,
+            r_vir=0.0,
+            dtmp=dtmp,
+            cp=heat_capacity,
+            n=1,
+            ng=0,
+            fixer_on=True,
+        )
+        return jnp.sum(CV * dp * (out - pt))
+
+    x = jnp.asarray(7.0)
     np.testing.assert_allclose(response(x), x, rtol=2e-14)
-    check_grads(response, (x,), order=2, modes=('fwd', 'rev'), atol=1e-6, rtol=1e-6)
-    assert float(jax.grad(response)(x)) != 0.
+    check_grads(response, (x,), order=2, modes=("fwd", "rev"), atol=1e-6, rtol=1e-6)
+    assert float(jax.grad(response)(x)) != 0.0
     # A planted cp application loses R/cp of the injected energy.
     with pytest.raises(AssertionError):
-        np.testing.assert_allclose(response(x,FV3_CP_AIR), x, rtol=2e-14)
+        np.testing.assert_allclose(response(x, FV3_CP_AIR), x, rtol=2e-14)
 
 
 def test_nh_full_steps_budget_control_and_jit(bundle):
     set_policy(PrecisionPolicy.fp64())
-    base = FV3DuoConfig(km=KM, n_split=2, k_split=1, hydrostatic=False,
-                        consv_te=0., consv_te_adiabatic=True,
-                        consv_te_include_lid=True)
+    base = FV3DuoConfig(
+        km=KM,
+        n_split=2,
+        k_split=1,
+        hydrostatic=False,
+        consv_te=0.0,
+        consv_te_adiabatic=True,
+        consv_te_include_lid=True,
+    )
     off = FV3DuoDynamicsModel(bundle, base, step_face_batched=True)
-    on = FV3DuoDynamicsModel(bundle, base._replace(consv_te=1.), step_face_batched=True)
+    on = FV3DuoDynamicsModel(bundle, base._replace(consv_te=1.0), step_face_batched=True)
     start = on.dcmip16_initial_state()
     hydro = FV3DuoDynamicsModel(bundle, base._replace(hydrostatic=True))
     converted = on.nh_from_hydrostatic_bundle(hydro.dcmip16_initial_state())
     for a, b in zip(jax.tree_util.tree_leaves(start), jax.tree_util.tree_leaves(converted)):
         np.testing.assert_array_equal(a, b)
 
-    ci = slice(NG, NG+N)
-    area = np.stack([g['area'][ci, ci] for g in bundle.ctx_np['gs6']])
+    ci = slice(NG, NG + N)
+    area = np.stack([g["area"][ci, ci] for g in bundle.ctx_np["gs6"]])
+
     def budgets(s):
         e = np.asarray(_columns(on, s, False))
         h = np.asarray(_columns(on, s, True))
-        mass = np.asarray(s['delp'])[:, ci, ci].sum(-1)
-        return [float(np.sum(e*area)/FV3_GRAV),
-                float(np.sum((h-e)*area)/FV3_GRAV),
-                float(np.sum(h*area)/FV3_GRAV),
-                float(np.sum(mass*area)/FV3_GRAV)]
+        mass = np.asarray(s["delp"])[:, ci, ci].sum(-1)
+        return [
+            float(np.sum(e * area) / FV3_GRAV),
+            float(np.sum((h - e) * area) / FV3_GRAV),
+            float(np.sum(h * area) / FV3_GRAV),
+            float(np.sum(mass * area) / FV3_GRAV),
+        ]
+
     histories = {}
     one = {}
-    for name, model in [('off', off), ('on', on)]:
+    for name, model in [("off", off), ("on", on)]:
         b = start
-        rows = [budgets(b['state'])]
+        rows = [budgets(b["state"])]
         for step in range(10):
-            b = model.step(b, 60.)
-            rows.append(budgets(b['state']))
+            b = model.step(b, 60.0)
+            rows.append(budgets(b["state"]))
             if step == 0:
                 one[name] = b
         histories[name] = rows
-    out = os.environ.get('FV3_CONSV_RESULTS')
+    out = os.environ.get("FV3_CONSV_RESULTS")
     if out:
-        Path(out).write_text(json.dumps({'columns':['e_J','lid_J','H_J','mass_kg'],
-            'dt_s':60., 'N':N, 'km':KM, 'histories':histories}, indent=2)+'\n')
-    _gate(np.asarray(histories['on'])[:, 2])
+        Path(out).write_text(
+            json.dumps(
+                {
+                    "columns": ["e_J", "lid_J", "H_J", "mass_kg"],
+                    "dt_s": 60.0,
+                    "N": N,
+                    "km": KM,
+                    "histories": histories,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+    _gate(np.asarray(histories["on"])[:, 2])
     with pytest.raises(AssertionError):
-        _gate(np.asarray(histories['off'])[:, 2])
+        _gate(np.asarray(histories["off"])[:, 2])
     # Fixer itself transfers no mass or momentum: same input, only T differs.
-    for k in ('delp', 'u', 'v', 'w', 'delz'):
-        np.testing.assert_array_equal(one['on']['state'][k], one['off']['state'][k])
-    for name in ('on', 'off'):
+    for k in ("delp", "u", "v", "w", "delz"):
+        np.testing.assert_array_equal(one["on"]["state"][k], one["off"]["state"][k])
+    for name in ("on", "off"):
         _gate(np.asarray(histories[name])[:, 3])
-    assert np.max(np.abs(np.asarray(one['on']['state']['pt']-one['off']['state']['pt']))) > 0.
+    assert np.max(np.abs(np.asarray(one["on"]["state"]["pt"] - one["off"]["state"]["pt"]))) > 0.0
     # Adiabatic default must preserve the oracle exclusion; dead band too.
-    for strength in (1., CONSV_MIN, -CONSV_MIN):
-        guard = FV3DuoDynamicsModel(bundle, base._replace(consv_te=strength,
-                                    consv_te_adiabatic=False), step_face_batched=True)
-        guarded = guard.step(start, 60.)
-        for k in start['state']:
-            np.testing.assert_array_equal(guarded['state'][k], one['off']['state'][k])
+    for strength in (1.0, CONSV_MIN, -CONSV_MIN):
+        guard = FV3DuoDynamicsModel(
+            bundle,
+            base._replace(consv_te=strength, consv_te_adiabatic=False),
+            step_face_batched=True,
+        )
+        guarded = guard.step(start, 60.0)
+        for k in start["state"]:
+            np.testing.assert_array_equal(guarded["state"][k], one["off"]["state"][k])
     # Eager composed step versus the public JIT factory (same state/carry).
-    eager = dyn.fv_dynamics_step(on._ctx_jax, start['state'], start['press'],
-        q=start['q'], omga=start['omga'], nh=start['nh'], bdt=60., km=KM,
-        k_split=1, n_split=2, ptop=on.ptop, ak=on.ak, bk=on.bk,
+    eager = dyn.fv_dynamics_step(
+        on._ctx_jax,
+        start["state"],
+        start["press"],
+        q=start["q"],
+        omga=start["omga"],
+        nh=start["nh"],
+        bdt=60.0,
+        km=KM,
+        k_split=1,
+        n_split=2,
+        ptop=on.ptop,
+        ak=on.ak,
+        bk=on.bk,
         akap=FV3_KAPPA,
-        cp_air=FV3_CP_AIR, kord_mt=base.kord_mt, kord_tm=base.kord_tm,
-        kord_tr=base.kord_tr, hydrostatic=False, w_limiter=True,
-        batched=True, consv_te=1., consv_te_adiabatic=True,
+        cp_air=FV3_CP_AIR,
+        kord_mt=base.kord_mt,
+        kord_tm=base.kord_tm,
+        kord_tr=base.kord_tr,
+        hydrostatic=False,
+        w_limiter=True,
+        batched=True,
+        consv_te=1.0,
+        consv_te_adiabatic=True,
         cfg=duo_sw_deck(
-            nord=base.nord, d4_bg=base.d4_bg, vtdm4=base.vtdm4,
+            nord=base.nord,
+            d4_bg=base.d4_bg,
+            vtdm4=base.vtdm4,
             sponge_del2_top_layers=base.sponge_del2_top_layers,
             sponge_del2_top_factor=base.sponge_del2_top_factor,
-            sponge_d2_top=base.sponge_d2_top, d_con=base.d_con))
-    for a,b in zip(jax.tree_util.tree_leaves(eager['state']), jax.tree_util.tree_leaves(one['on']['state'])):
+            sponge_d2_top=base.sponge_d2_top,
+            d_con=base.d_con,
+        ),
+    )
+    for a, b in zip(
+        jax.tree_util.tree_leaves(eager["state"]), jax.tree_util.tree_leaves(one["on"]["state"])
+    ):
         np.testing.assert_allclose(a, b, rtol=5e-12, atol=5e-12)
 
 
 def test_plot_preserves_nonzero_signed_data(tmp_path):
     import importlib.util
-    script = Path(__file__).resolve().parents[2]/'scripts/plot/plot_fv3_nh_consv.py'
-    spec = importlib.util.spec_from_file_location('fv3_consv_plot', script)
+
+    script = Path(__file__).resolve().parents[2] / "scripts/plot/plot_fv3_nh_consv.py"
+    spec = importlib.util.spec_from_file_location("fv3_consv_plot", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    data = {'N':1, 'km':3, 'dt_s':60, 'kind':'synthetic plot control',
-            'histories':{'on':[[10,1,11,2], [9,2,11,2]],
-                         'off':[[10,1,11,2], [8,2,10,2]]}}
-    out = tmp_path/'plot.png'
+    data = {
+        "N": 1,
+        "km": 3,
+        "dt_s": 60,
+        "kind": "synthetic plot control",
+        "histories": {
+            "on": [[10, 1, 11, 2], [9, 2, 11, 2]],
+            "off": [[10, 1, 11, 2], [8, 2, 10, 2]],
+        },
+    }
+    out = tmp_path / "plot.png"
     mod.plot_results(data, out)
     assert out.stat().st_size > 0
 
 
 def test_benchmark_contract_flags_required():
     import importlib.util
-    script = Path(__file__).resolve().parents[2]/'scripts/bench/bench_fv3_duo_era5_nh_3h.py'
-    spec = importlib.util.spec_from_file_location('fv3_consv_bench', script)
+
+    script = Path(__file__).resolve().parents[2] / "scripts/bench/bench_fv3_duo_era5_nh_3h.py"
+    spec = importlib.util.spec_from_file_location("fv3_consv_bench", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     with pytest.raises(SystemExit) as exc:
-        mod.main(['--era5-zarr','unused','--resolution','192','--eta','fv3_l64_gfs',
-                  '--km','64','--dt','150','--k-split','1','--n-split','8',
-                  '--terrain-filter-iter','4'])
+        mod.main(
+            [
+                "--era5-zarr",
+                "unused",
+                "--resolution",
+                "192",
+                "--eta",
+                "fv3_l64_gfs",
+                "--km",
+                "64",
+                "--dt",
+                "150",
+                "--k-split",
+                "1",
+                "--n-split",
+                "8",
+                "--terrain-filter-iter",
+                "4",
+            ]
+        )
     assert exc.value.code == 2  # missing all three explicit consv choices
-    assert mod._finite({'x':jnp.asarray([1., 2.])}, jax)
-    assert not mod._finite({'x':jnp.asarray([1., float('nan')])}, jax)
+    assert mod._finite({"x": jnp.asarray([1.0, 2.0])}, jax)
+    assert not mod._finite({"x": jnp.asarray([1.0, float("nan")])}, jax)
 
 
 def test_pinned_aam_quadrature():
     from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
+
     # Synthetic equatorial columns: r=3, Omega=2, dp=2, A=5, g=5.
-    args = (jnp.zeros((2,3)), jnp.full((2,3),2.), jnp.zeros(2), jnp.full((2,),5.),3.)
-    np.testing.assert_array_equal(aam_column_from_layer_mass(*args,g=5.,omega=2.),108.)
-    changed = aam_column_from_layer_mass(jnp.ones((2,3)),*args[1:],g=5.,omega=2.)
-    np.testing.assert_array_equal(changed,126.)
+    args = (jnp.zeros((2, 3)), jnp.full((2, 3), 2.0), jnp.zeros(2), jnp.full((2,), 5.0), 3.0)
+    np.testing.assert_array_equal(aam_column_from_layer_mass(*args, g=5.0, omega=2.0), 108.0)
+    changed = aam_column_from_layer_mass(jnp.ones((2, 3)), *args[1:], g=5.0, omega=2.0)
+    np.testing.assert_array_equal(changed, 126.0)
 
 
 def test_benchmark_budget_matches_fixer_integral(bundle):
     import importlib.util
+
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
-    script = Path(__file__).resolve().parents[2]/'scripts/bench/bench_fv3_duo_era5_nh_3h.py'
-    spec = importlib.util.spec_from_file_location('fv3_consv_bench', script)
+
+    script = Path(__file__).resolve().parents[2] / "scripts/bench/bench_fv3_duo_era5_nh_3h.py"
+    spec = importlib.util.spec_from_file_location("fv3_consv_bench", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    model = FV3DuoDynamicsModel(bundle,FV3DuoConfig(km=KM,n_split=2,hydrostatic=False))
+    model = FV3DuoDynamicsModel(bundle, FV3DuoConfig(km=KM, n_split=2, hydrostatic=False))
     b = model.dcmip16_initial_state()
-    view = mod.make_view(model,stack_held_suarez_metrics(bundle.ctx_np)[0])
-    got = mod.budgets(model,b,view)
-    ci = slice(NG,NG+N)
-    area = np.stack([g['area'][ci,ci] for g in bundle.ctx_np['gs6']])
-    want = float(np.sum(np.asarray(_columns(model,b['state']))*area)/FV3_GRAV)
-    np.testing.assert_allclose(got['closed_energy'],want,rtol=4*np.finfo(float).eps)
+    view = mod.make_view(model, stack_held_suarez_metrics(bundle.ctx_np)[0])
+    got = mod.budgets(model, b, view)
+    ci = slice(NG, NG + N)
+    area = np.stack([g["area"][ci, ci] for g in bundle.ctx_np["gs6"]])
+    want = float(np.sum(np.asarray(_columns(model, b["state"])) * area) / FV3_GRAV)
+    np.testing.assert_allclose(got["closed_energy"], want, rtol=4 * np.finfo(float).eps)
     assert np.isfinite(list(got.values())).all()
