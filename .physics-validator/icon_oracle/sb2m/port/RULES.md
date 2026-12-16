@@ -57,10 +57,10 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V6 | fixture columns | a/c/a | 10 synthetic warm columns incl. GLM's q>0/N=0 and activation-only |
 | V7 | match criterion | a/a/a | bitwise x64 under the recipe; default-path ULP gap recorded |
 | V8 | units | a/a/a | ICON-native (specific q kg/kg, specific numbers 1/kg) |
-| V9 | conservation test | a/a/codex pending | diagnostic output `rain_flux_now`; test dW = -0.5 dt (F_now + F_new) |
-| V10 | closure tolerance | a/a/codex pending | per column abs residual <= 1e-12 x column water (x64) |
-| V11 | stage boundary | a/a/codex pending | draft PR with stage 1 hard form; RULE-5 smoothing = stage 2 |
-| V12 | ratchet for SB2001 1/20 | a/a/codex pending | `# coeff-ok:` on the line |
+| V9 | conservation test | a/a/a | diagnostic output `rain_flux_now`; test dW = -0.5 dt (F_now + F_new) |
+| V10 | closure tolerance | a/a/a | per column abs residual <= 1e-12 x column water (x64) |
+| V11 | stage boundary | a/a/a | draft PR with stage 1 hard form; RULE-5 smoothing = stage 2 |
+| V12 | ratchet for SB2001 1/20 | a/a/a | `# coeff-ok:` on the line |
 
 ## KNOWN DIFFERENCES / notes
 
