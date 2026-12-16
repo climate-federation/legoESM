@@ -123,7 +123,8 @@ def test_gap_at_the_default_per_column(field):
 @pytest.mark.parametrize("field", sorted(cp.WIDTHS) + ["all_default"])
 def test_gradient_at_the_default(field):
     """One width at its default (largest-gap column), and every width at once."""
-    if field in UNCOVERED:
+    if field in UNCOVERED:                # re-armed if a fixture ever reaches the band
+        assert all(max(c) == 0.0 for c in GAPS[field].values())
         pytest.skip(f"{field}: UNCOVERED by the fixtures (vote G11)")
     name = max(GAPS[field], key=lambda n: max(GAPS[field][n]))
     z, m = CASES[name]
@@ -170,3 +171,27 @@ def test_lane_kernel_recomputes_on_the_icon_interval():
                                  a["lat"], 600.0, cfg, carry, cell_area=jnp.ones(ncol))
         outs.append(np.asarray(o.du_dt))
     assert np.array_equal(outs[0], outs[1]) and not np.array_equal(outs[1], outs[2])
+
+
+def test_lane_heating_uses_the_capped_tendencies():
+    """On the STRESS fixture where ICON's cap binds, the lane kernel (hard widths, one
+    recompute) heats with the capped tendencies it returns (vote G6), not the uncapped."""
+    z, m = CASES["stress_dt86400_f4.0e+00"]
+    a = {k: jnp.asarray(z[f"in_{k}"]) for k in ("T", "u", "v", "p_full", "p_half", "geo_full", "lat")}
+    ncol, nlev = a["T"].shape
+    dt = float(m["ptstep"])
+
+    def lane(cfg):
+        o, _ = w.ifs_wms_gwd(a["u"], a["v"], a["T"], a["p_full"], a["p_half"],
+                             a["geo_full"] / m["g"], None, None, a["lat"], dt, cfg,
+                             w.wms_carry_seed(ncol, nlev, dtype=a["T"].dtype),
+                             cell_area=jnp.ones(ncol), g=m["g"], c_pd=m["c_pd"])
+        return o
+    cfg = cp.config(m, call_interval_s=dt)
+    o, o_raw = lane(cfg), lane(cfg._replace(tendency_cap_m_s2=0.0))
+    du, dT, du_raw = (np.asarray(x) for x in (o.du_dt, o.dT_dt, o_raw.du_dt))
+    hot = np.abs(du_raw) > cfg.tendency_cap_m_s2
+    assert hot.any() and np.all(np.abs(du[hot]) == cfg.tendency_cap_m_s2)
+    np.testing.assert_array_equal(dT, np.asarray(w.wms_heating(a["u"], a["v"], o.du_dt, o.dv_dt, dt,
+                                                               c_pd=m["c_pd"])))
+    assert np.all(dT[hot] != np.asarray(o_raw.dT_dt)[hot])
