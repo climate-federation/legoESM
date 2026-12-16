@@ -46,8 +46,20 @@ Kept hard: ``MIN(1, f)`` of the Louis function (never binds: ``f <= 1`` for
 static mask, no traced state), and the ``SQRT`` of the Louis stability term
 (continuous, not a switch; infinite derivative only at exactly zero shear, V10).
 
-KNOWN DIFFERENCE (smooth default vs ICON): measured per fixture column and stored
-with the tests (``tests/atmosphere/turbulence/unit/icon_tmx_smooth_gaps.json``).
+KNOWN DIFFERENCE (smooth default vs ICON), measured on the 7 banked oracle cases
+(oracle job 11791164), stored per case and column in
+``tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json``.  Largest
+``|default - ICON|``, eddy viscosity as a fraction of the case's max ``|km|``, one
+step of the diffusion composites absolute:
+
+* ``positive_part_rel_width`` (classic arm only): ``km_ic`` 6.2e-4, ``km_c`` 3.3e-4,
+  new temperature 1.1e-2 K, new ``qv`` 2.6e-6 kg/kg;
+* ``limiter_rel_width``: ``km_ic`` 3.1e-4, ``km_c`` 3.1e-4, 1.3e-3 K, 7.8e-7 kg/kg;
+* ``ri_abs_width``: ``km_ic`` 1.0e-4, ``km_c`` 6.4e-5, 2.1e-4 K, 9.4e-9 kg/kg;
+* ``comparison_rel_width``: 0 on the fixtures (no ``fract_ice`` inside ``(0.5, 0.51)``).
+
+The smoothing keeps ``km >= 0`` and the conservation of the implicit solve (it only
+changes the coefficients).
 ``ICON_TMX_HARD_LIMIT`` recovers ICON bitwise on the banked fixtures under the
 oracle compare's glibc ``pow`` hook and XLA CPU flags (``.physics-validator/
 icon_oracle/aes_tmx/RULES.md``).
@@ -91,11 +103,11 @@ __physics_contract__ = {
         "so an upward flux is negative and moistens/warms the column); the CO2 tracer "
         "(itrac 4) uses +flux. No flux through the model top."
     ),
-    "conserves": ["tracer mass (column, given the surface flux)", "energy variable (column)"],
+    "conserves": ["tracer", "energy"],   # column totals change only by the surface flux
     "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_aes/tmx, libiconmath a66ba16b",
     "idealized_test": (
-        "tests/atmosphere/turbulence/unit/test_icon_tmx.py -- bitwise vs the compiled "
+        "tests/atmosphere/physics/turbulence/test_icon_tmx.py -- bitwise vs the compiled "
         "oracle (gfortran -O0, banked fixtures) at the hard limit, RULE 5 stored gaps, "
         "check_grads, column conservation of the implicit solve."
     ),
@@ -118,6 +130,7 @@ __param_spec__ = {
             "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
             "ri_abs_width": "RULE 5 smoothing width (numerics), not trainable",
         },
+        "params": {},
     },
 }
 

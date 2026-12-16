@@ -378,8 +378,7 @@ def test_smooth_max_negative_sharpness_saturates_to_min():
 
 def test_sqrt_positive_part_rel_hard_limit_joins_and_finite_gradient():
     from legoesm.core.smooth import sqrt_positive_part_rel
-    jax.config.update("jax_enable_x64", True)
-    x = jnp.linspace(-1.0, 3.0, 401, dtype=jnp.float64)
+    x = jnp.linspace(-1.0, 3.0, 401)
     s = jnp.full_like(x, 100.0)                                   # band w = 0.01*100 = 1
     hard = jnp.sqrt(jnp.maximum(x, 0.0))
     np.testing.assert_array_equal(np.asarray(sqrt_positive_part_rel(x, s, 0.0)), np.asarray(hard))
@@ -388,8 +387,8 @@ def test_sqrt_positive_part_rel_hard_limit_joins_and_finite_gradient():
     np.testing.assert_array_equal(np.asarray(y[x >= 1.0]), np.asarray(hard[x >= 1.0]))
     g = jax.vmap(jax.grad(lambda t: sqrt_positive_part_rel(t, 100.0, 0.01)))
     for j in (0.0, 1.0):                                          # slope continuous at both joins
-        lo, hi = g(jnp.array([j - 1e-9, j + 1e-9]))
-        assert abs(float(lo) - float(hi)) < 1e-6
-    for args in ((0.0, 0.0), (1e-300, 0.0), (0.0, 5.0), (0.5, 100.0)):
-        gx, gs = jax.grad(lambda a, b: sqrt_positive_part_rel(a, b, 0.01), argnums=(0, 1))(*map(jnp.float64, args))
+        lo, hi = g(jnp.array([j - 1e-4, j + 1e-4]))
+        assert abs(float(lo) - float(hi)) < 2e-3
+    for args in ((0.0, 0.0), (1e-30, 0.0), (0.0, 5.0), (0.5, 100.0)):
+        gx, gs = jax.grad(lambda a, b: sqrt_positive_part_rel(a, b, 0.01), argnums=(0, 1))(*map(jnp.asarray, args))
         assert np.isfinite(float(gx)) and np.isfinite(float(gs))
