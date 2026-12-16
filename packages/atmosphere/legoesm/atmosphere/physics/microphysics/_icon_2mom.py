@@ -201,7 +201,9 @@ def _segal_khain_table():
     ox = [np.array(g) for g in _SK_OX]
     ot = np.zeros((3, 5, 9, 5))
     # source order (r2, wcb, lsigs, ncn) -> (r2, lsigs, ncn, wcb)
-    ot[:, :, 1:, 1:] = (np.array(_SK_OTAB).reshape(3, 4, 5, 8) * 1e6).transpose(0, 2, 3, 1)
+    # source literals are ``42.2e6_wp`` -- parse "42.2e6", not 42.2 * 1e6 (not exact)
+    vals = np.array([float(f"{v!r}e6") for v in _SK_OTAB])
+    ot[:, :, 1:, 1:] = vals.reshape(3, 4, 5, 8).transpose(0, 2, 3, 1)
     grids, odx = [], []
     for og, nn in zip(ox, _SK_N):
         dx = (og[-1] - og[0]) / (nn - 1.0)
