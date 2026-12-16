@@ -137,7 +137,9 @@ def main():
         widths = icc.ICON_CLOUD_COVER_HARD_LIMIT if a.widths == "hard" else None
         res, ref, extra = RUNNERS[m["kind"]](z, m, widths)
         for k in res:
-            if np.shape(res[k]) != np.shape(ref[k]) or np.asarray(res[k]).dtype != np.asarray(ref[k]).dtype:
+            # dtype must match at the hard limit; smooth mode returns the logical output as a weight
+            bad_dtype = a.widths == "hard" and np.asarray(res[k]).dtype != np.asarray(ref[k]).dtype
+            if np.shape(res[k]) != np.shape(ref[k]) or bad_dtype:
                 raise AssertionError(f"{name} {k}: port {np.shape(res[k])} {np.asarray(res[k]).dtype} vs oracle "
                                      f"{np.shape(ref[k])} {np.asarray(ref[k]).dtype}")
         rec = {k: stats(np.asarray(res[k], np.float64), np.asarray(ref[k], np.float64)) for k in res}
