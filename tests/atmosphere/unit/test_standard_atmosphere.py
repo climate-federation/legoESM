@@ -451,12 +451,32 @@ class TestDriverStandardICMPAS:
         assert 5.0 < float(jnp.mean(cwv)) < 40.0
         assert float(jnp.max(jnp.abs(drv.state.u.data))) == 0.0
 
-    def test_refused_over_topography(self, drv):
+    def test_reduces_the_flat_seed_over_topography(self, drv):
+        from legoesm.atmosphere.standard_atmosphere import (
+            StandardAtmosphereConfig, standard_atmosphere_temperature)
         flat = drv.state
-        drv.state = flat._replace(
-            phis=flat.phis.replace(data=jnp.ones_like(flat.phis.data)))
+        p_seed = np.asarray(flat.p_s.data)
+        assert np.all(p_seed == p_seed[0])          # the MPAS seed is flat
+        z = 2000.0 * (1.0 + np.sin(np.asarray(drv.grid.latCell)))   # 0..4000 m
+        phis = constants.g * z
+        drv.state = flat._replace(phis=flat.phis.replace(data=jnp.asarray(phis)))
         try:
-            with pytest.raises(NotImplementedError, match="flat topography"):
+            drv._apply_standard_atmosphere_ic()
+            T_sfc = np.asarray(standard_atmosphere_temperature(
+                jnp.asarray(drv.grid.latCell), jnp.ones((1,)),
+                StandardAtmosphereConfig(T_sfc_equator_K=drv.config.T_init)))[..., 0]
+            np.testing.assert_allclose(
+                np.asarray(drv.state.p_s.data),
+                p_seed * np.exp(-phis / (constants.R_d * T_sfc)), rtol=1e-12)
+        finally:
+            drv.state = flat
+
+    def test_refuses_a_reduced_p_s_the_hybrid_coordinate_cannot_hold(self, drv):
+        flat = drv.state
+        phis = jnp.full_like(flat.phis.data, constants.g * 9000.0)
+        drv.state = flat._replace(phis=flat.phis.replace(data=phis))
+        try:
+            with pytest.raises(ValueError, match="reduced p_s"):
                 drv._apply_standard_atmosphere_ic()
         finally:
             drv.state = flat
