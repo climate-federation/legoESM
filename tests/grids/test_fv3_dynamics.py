@@ -751,7 +751,7 @@ def test_mass_drift_parity_not_conservation(ctx, jctx, eta):
     ({"consv_te": -1.0}, NotImplementedError),   # prescribed-flux branch
     ({"consv_te": 1.0, "zvir": 0.61, "sphum_index": 0},
      NotImplementedError),                       # moist x consv, unscored
-    ({"consv_te": 1.0, "hydrostatic": False}, NotImplementedError),
+    ({"consv_te": 1.0, "hydrostatic": False}, (ValueError, "delz")),
     ({"k_split": 0}, ValueError),
     ({"n_split": 0}, ValueError),
     ({"n_sponge": 2}, (ValueError, NotImplementedError)),

@@ -11,7 +11,7 @@ enforced loudly here and at the component factory rather than assumed:
 * moist coupling is routed ONLY by ``FV3DuoConfig.moist`` (2026-09-24):
   it passes the oracle's ``zvir`` with tracer 0 as specific humidity and
   builds the moist IC; the default deck stays adiabatic (``zvir = 0``,
-  ``dp1`` never formed).  ``consv_te != 0`` is still refused by the core;
+  ``dp1`` never formed).  ``consv_te`` is opt-in (moist and negative arms are refused);
 * f64 is the DEFAULT and certified storage dtype (``storage_dtype``);
   the phase gates enforce dtype UNIFORMITY and ``step`` enforces the
   configured storage dtype at the boundary. fp32/mixed storage is
@@ -213,6 +213,14 @@ class FV3DuoConfig(NamedTuple):
     #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
     #: (dyn_core's n_con = npz arm); both checked at construction.
     d_con: float = 0.0
+    #: Global total-energy correction; production enablement remains an
+    #: owner decision. Negative prescribed-flux and moist arms are refused.
+    consv_te: float = 0.0
+    #: KNOWN DIFFERENCE from non-USE_COND FV3 :985 when True: permit
+    #: heating in dry adiabatic NH. False preserves the reference guard.
+    consv_te_adiabatic: bool = False
+    #: NH target H=e+lid_pV (review 2026-12-16); False is literal FV3 e.
+    consv_te_include_lid: bool = True
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -616,6 +624,9 @@ class FV3DuoDynamicsModel:
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
+            consv_te=config.consv_te,
+            consv_te_adiabatic=config.consv_te_adiabatic,
+            consv_te_include_lid=config.consv_te_include_lid,
             fill=config.fill, omega_diag=config.omega_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),

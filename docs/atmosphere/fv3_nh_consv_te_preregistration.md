@@ -184,3 +184,36 @@ No self-review is counted as independent review. No push, PR or merge.
 UNASKED implemented numerical choices: none. UNVERIFIED: actual NH oracle
 build flags, production integration behavior, numerical tolerances and all
 requested runtime/gradient/budget tests.
+
+## Approved continuation — 2026-12-16 (supersedes source-contract HOLD)
+
+The final section of handoff/review_requests.md records Claude YES / GLM YES
+on (A) an explicit default-False adiabatic-heating switch and (B) targeting
+H with literal e selectable. Owner now directs implementation and CPU tests,
+then a concrete GPU request and STOP. Names chosen for this reviewed API are
+`consv_te_adiabatic` and `consv_te_include_lid`; production consv_te stays 0.
+Selecting adiabatic heating in emulator generation remains the owner's call.
+
+Reuse: promote only `fv3_nh_column_energy` (45cedc8bd4:78-92) into the core;
+retain its formula and reuse the native D-grid KE. No d_con changes imported.
+The benchmark/deck is to be reused narrowly for the request, with source pin
+and differences explicit; no unmerged physics is pulled into this branch.
+
+GLM response caveat: final heating writes only pt. No delz update follows the
+fixer, so the lid is exactly T-independent at that write; the response is
+cv*sum(delp*dT), denominator sum(area*pkz*delp), with fixed post-remap geometry.
+Test this explicitly against the wrong-cp planted response. The next step's
+NH pressure diagnosis recomputes pkz from the updated state as before.
+
+CPU measurement pre-registration: production DCMIP initial state on the
+existing C12 L5 test grid, dt=60 s, k_split=1, n_split=2, both consv arms,
+10 full steps, dry, production damping unchanged. Record e, lid, H and mass
+at all 11 endpoints; heat-on MUST pass H closure, heat-off MUST fail the SAME
+gate. Analytic forward-error envelope gamma(m)=m*eps/(1-m*eps), with
+m=64*km*step, applied to initial magnitude; finite values required. This is
+a proposed conservative rounding envelope, not an empirically tuned bar or
+reviewer-approved numeric tolerance. Include analytic nonzero w/terrain/KE
+quadrature, cv-response gradients, dead band, default exclusion, JIT/eager,
+mass/momentum identity of the fixer's transfer, and existing refusal tests.
+No NH binary oracle is verified; formula and runtime checks do not certify
+Fortran parity. No numerical results yet.

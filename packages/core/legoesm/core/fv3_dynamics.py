@@ -279,6 +279,49 @@ def fixer_energy_2d_hydrostatic_jax(pt, delp, u, v, pe, peln, hs, rsin2,
                                rsin2, cosa_s, cp_times=cp * ptw, n=n, ng=ng)
 
 
+def fv3_nh_column_energy(pt, delp, delz, w, hs, ke_col_fn, *, cv, grav):
+    """FV3 NH e (:1155-1190), compute-window arrays, delp-weighted units.
+
+    Promoted from nh_dycore_conservation_audit.py at 45cedc8bd4:78-92.
+    ``ke_col_fn(cp_times)`` adds the native D-grid kinetic energy and
+    integrates with delp. w is layer-centred; delz is negative upwards.
+    """
+    rise = jnp.cumsum((-grav * delz)[..., ::-1], axis=-1)[..., ::-1]
+    phis_top = hs[..., None] + rise
+    phis_bot = jnp.concatenate([phis_top[..., 1:], hs[..., None]], axis=-1)
+    cp_times = cv * pt + 0.5 * (phis_top + phis_bot) + 0.5 * w * w
+    return ke_col_fn(cp_times)
+
+
+def total_energy_2d_nonhydrostatic_jax(pt, delp, u, v, delz, w, hs,
+                                      rsin2, cosa_s, *, cv, grav, ptop,
+                                      n, ng, include_lid=True):
+    """Native NH H = e + ptop*Phi_top, in delp-weighted units.
+
+    The budget diagnostic and fixer use this SAME definition; physical
+    joules are sum(area*H)/grav. KNOWN DIFFERENCE: FV3 :659-687 and
+    :1155-1190 omit lid pV; ``include_lid=False`` selects literal e for
+    parity. Geometry is held fixed during the final temperature addition:
+    delz (and hence lid pV) does not depend on that addition. Its exact
+    energy response is cv*sum(delp*dT), with no lid-response iteration.
+    All arithmetic here is fp64, including KE and vertical accumulation.
+    """
+    pt, delp, u, v, delz, w, hs, rsin2, cosa_s = (
+        jnp.asarray(x, dtype=jnp.float64)
+        for x in (pt, delp, u, v, delz, w, hs, rsin2, cosa_s))
+    ci = slice(ng, ng + n)
+    dp = delp[:, ci, ci, :]
+    h = hs[:, ci, ci]
+    def ke_col(cpt):
+        return _ke_column_jax(dp, u, v, rsin2, cosa_s,
+                              cp_times=cpt, n=n, ng=ng)
+    e = fv3_nh_column_energy(pt[:, ci, ci, :], dp, delz,
+                              w[:, ci, ci, :], h, ke_col, cv=cv, grav=grav)
+    if include_lid:
+        e = e + ptop * (h - grav * jnp.sum(delz, axis=-1))
+    return e
+
+
 def energy_fixer_zsum0_hydrostatic_jax(pkz, delp, pk, *, ptop, n, ng, km):
     """``zsum0`` (:692-703), face-stacked."""
     ia = ng
@@ -426,6 +469,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      kord_mt: int, kord_tm: int, kord_tr,
                      q, omga=None, nh=None,
                      zvir: float = 0.0, consv_te: float = 0.0,
+                     consv_te_adiabatic: bool = False,
+                     consv_te_include_lid: bool = True,
                      batched: bool = False,
                      sphum_index: int | None = None,
                      n_sponge: int = -1, tau: float = -1.0,
@@ -567,13 +612,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         # is ACCEPTED and leaves dtmp exactly 0, so it is fixer-OFF here
         # rather than an error (codex MINOR, job 9446299). Raising on it
         # was stricter than the oracle.
-        if not hydrostatic:
-            raise NotImplementedError(
-                "consv_te != 0 with non-hydrostatic dynamics is not "
-                "enabled: compute_total_energy and the fixer both take "
-                "their NON-hydrostatic branches (fv_mapz.F90:1155-1190 "
-                "and :659-687), which integrate phiz from delz and carry "
-                "the w**2 term. Only the hydrostatic pair is ported.")
+        if not hydrostatic and not jax.config.x64_enabled:
+            raise ValueError("NH consv_te requires JAX_ENABLE_X64=1")
         if consv_te < 0.0:
             # NEGATIVE consv IS A DIFFERENT PROGRAM, not a sign choice
             # (codex MAJOR, job 9446299). fv_mapz.F90:738-741 treats it
@@ -696,10 +736,6 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     state = dict(state)
     # :355-365  te0_2d, BEFORE the theta conversion below, because
     # compute_total_energy runs at :359 while pt is still TEMPERATURE.
-    # THE SPEC'S INTEGRALS ARE REUSED, not re-written in jnp: they are
-    # pure per-face numpy, run ONCE per step outside any traced loop,
-    # and a second implementation of numerics this repo already has is
-    # exactly what the no-duplicate-numerics rule forbids.
     te0_2d = None
     if abs(consv_te) > _CONSV_MIN:
         _gs = ctx.gs6
@@ -714,10 +750,17 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                          for t in range(nb)])
         qc = (zvir * q[sphum_index][:, ia:ia + n, ia:ia + n, :]
               if zvir != 0.0 else None)
-        te0_2d = total_energy_2d_hydrostatic_jax(
-            state["pt"], state["delp"], state["u"], state["v"],
-            press["pe"], press["peln"], _hs, _rsin2, _cosa_s,
-            qc=qc, cp=cp_air, rg=_FV3_RDGAS, n=n, ng=ng, km=km)
+        if hydrostatic:
+            te0_2d = total_energy_2d_hydrostatic_jax(
+                state["pt"], state["delp"], state["u"], state["v"],
+                press["pe"], press["peln"], _hs, _rsin2, _cosa_s,
+                qc=qc, cp=cp_air, rg=_FV3_RDGAS, n=n, ng=ng, km=km)
+        else:
+            te0_2d = total_energy_2d_nonhydrostatic_jax(
+                state["pt"], state["delp"], state["u"], state["v"],
+                state["delz"], state["w"], _hs, _rsin2, _cosa_s,
+                cv=cp_air - _FV3_RDGAS, grav=_FV3_GRAV, ptop=ptop,
+                n=n, ng=ng, include_lid=consv_te_include_lid)
     # dp1 = zvir*q(i,j,k,sphum) (fv_dynamics.F90:291), formed ONCE from
     # the step-initial q before the k_split loop, exactly as :281-294
     # precedes :451. Sliced to the COMPUTE WINDOW because pkz is
@@ -1019,15 +1062,30 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             # rebuilt from `fs` a few lines above, not the caller's --
             # GLM asked for that in writing, because a stale pe would
             # move dtmp at O(1) relative and pt by ~1e-8, over the gate.
-            te_2d = fixer_energy_2d_hydrostatic_jax(
-                st["pt"], st["delp"], st["u"], st["v"],
-                pr["pe"], pr["peln"], _hs, _rsin2, _cosa_s,
-                cp=cp_air, rg=_FV3_RDGAS, n=n, ng=ng, km=km)
-            zsum0 = energy_fixer_zsum0_hydrostatic_jax(
-                pr["pkz"], st["delp"], pr["pk"], ptop=ptop, n=n, ng=ng,
-                km=km)
+            if hydrostatic:
+                te_2d = fixer_energy_2d_hydrostatic_jax(
+                    st["pt"], st["delp"], st["u"], st["v"],
+                    pr["pe"], pr["peln"], _hs, _rsin2, _cosa_s,
+                    cp=cp_air, rg=_FV3_RDGAS, n=n, ng=ng, km=km)
+                zsum0 = energy_fixer_zsum0_hydrostatic_jax(
+                    pr["pkz"], st["delp"], pr["pk"], ptop=ptop, n=n, ng=ng,
+                    km=km)
+            else:
+                te_2d = total_energy_2d_nonhydrostatic_jax(
+                    st["pt"], st["delp"], st["u"], st["v"],
+                    st["delz"], st["w"], _hs, _rsin2, _cosa_s,
+                    cv=cp_air - _FV3_RDGAS, grav=_FV3_GRAV, ptop=ptop,
+                    n=n, ng=ng, include_lid=consv_te_include_lid)
+                zsum0 = jnp.sum(
+                    pr["pkz"].astype(jnp.float64)
+                    * st["delp"][:, ia:ia+n, ia:ia+n, :].astype(jnp.float64),
+                    axis=-1)
             dtmp = energy_fixer_dtmp_jax(te0_2d, te_2d, zsum0, _area,
                                          consv=consv_te, n=n, ng=ng)
+            # non-USE_COND fv_mapz.F90:985 preserves the adiabatic
+            # exclusion. Explicit opt-in is the reviewed departure.
+            apply_heat = hydrostatic or not adiabatic_flag or consv_te_adiabatic
+            heat_capacity = cp_air if hydrostatic else cp_air - _FV3_RDGAS
             st = dict(st)
             if batched:
                 # Face-batch the energy fixer's close_out_pt (the last
@@ -1040,8 +1098,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 def _close_one(pt_t, pkz_t, q_t):
                     return close_out_pt(
                         pt_t, pkz_t, q_t, sphum_index=sphum_index,
-                        r_vir=zvir, dtmp=dtmp, cp=cp_air, n=n, ng=ng,
-                        fixer_on=True)
+                        r_vir=zvir, dtmp=dtmp, cp=heat_capacity, n=n, ng=ng,
+                        fixer_on=apply_heat)
                 st["pt"] = jax.vmap(_close_one, in_axes=(0, 0, 0))(
                     st["pt"], pr["pkz"], [qq[i] for i in range(nq)])
             else:
@@ -1049,8 +1107,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     close_out_pt(st["pt"][t], pr["pkz"][t],
                                  [qq[i][t] for i in range(nq)],
                                  sphum_index=sphum_index, r_vir=zvir,
-                                 dtmp=dtmp, cp=cp_air, n=n, ng=ng,
-                                 fixer_on=True)
+                                 dtmp=dtmp, cp=heat_capacity, n=n, ng=ng,
+                                 fixer_on=apply_heat)
                     for t in range(nb)])
 
         return (st, pr, qq, om, nhc, nspl, nexc), (ac["stages"], pre_remap)
@@ -1098,7 +1156,9 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               fill: bool = False,
                               trdm2=0.0, lim_fac=1.0, z_tracer: bool = True,
                               inline_q: bool = False, zvir: float = 0.0,
-                              consv_te: float = 0.0, out_shardings=None,
+                              consv_te: float = 0.0,
+                              consv_te_adiabatic: bool = False,
+                              consv_te_include_lid: bool = True, out_shardings=None,
                               batched: bool = False,
                               dp2_seam_blend: bool = True,
                               hydrostatic_logp: bool = False,
@@ -1119,7 +1179,9 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             n_split=n_split, ptop=ptop, ak=ak, bk=bk, akap=akap,
             cp_air=cp_air, kord_mt=kord_mt, kord_tm=kord_tm,
             kord_tr=kord_tr, q=q, omga=omga, nh=nh, zvir=zvir,
-            consv_te=consv_te, sphum_index=sphum_index, n_sponge=n_sponge,
+            consv_te=consv_te, consv_te_adiabatic=consv_te_adiabatic,
+            consv_te_include_lid=consv_te_include_lid,
+            sphum_index=sphum_index, n_sponge=n_sponge,
             tau=tau, hydrostatic=hydrostatic, p_fac=p_fac, a_imp=a_imp,
             use_logp=use_logp, kord_wz=kord_wz, w_limiter=w_limiter,
             w_limiter_heat_return=w_limiter_heat_return,
