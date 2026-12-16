@@ -55,7 +55,7 @@ build() {  # build <name> <flags>
     -DFS_ENABLE_BACKTRACE_TEST=OFF > "$O/fs_cmake.log"
   $CMAKE --build "$O/fs" -j 2 > "$O/fs_build.log"
   local FSM=$O/fs/src/mod FSL=$O/fs/src/libfortran-support.a
-  local cf="$flags -fPIC -J$O/mod -I$O/mod -I$FSM -I$CONDA/include -I$ICON/src/atm_phy_schemes"
+  local cf="$flags -fPIC -J$O/mod -I$O/mod -I$FSM -I$CONDA/include -I$ICON/src/include"
   $FC $cf -c "$B/ext/iconmath/src/support/mo_math_constants.f90" -o "$O/obj/mo_math_constants.o"
   $FC $cf -c "$PV/stubs.f90" -o "$O/obj/stubs.o"
   for s in $SRCS; do
