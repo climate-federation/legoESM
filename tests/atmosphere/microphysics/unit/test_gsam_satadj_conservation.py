@@ -100,20 +100,24 @@ def test_satadj_never_condenses_at_or_below_saturation(kw, dtype):
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("kw", [GSAM_DEFAULT, GSAM_HARD], ids=["smooth", "hard"])
 def test_satadj_exactly_saturated_total_water_gains_no_cloud(kw, dtype):
-    """q_t = q_sat(T_l) exactly (q_sat taken in the dtype), clear and cloudy:
-    the boundary of the invariant above, without its 64-eps margin
+    """q_t = q_sat(T_l) exactly in the dtype (T_l = T - (L_v/c_pd) q_c formed as
+    the adjustment forms it), clear and cloudy (q_c up to 0.1 q_sat(T), so
+    q_v >= 0): the boundary of the invariant above, without its 64-eps margin
     (measured 0 of 20000 cells gain, .physics-validator/satadj_fix/invariant_probe.py)."""
     rng = np.random.default_rng(2)
     n = 4000
     fac = constants.L_v / constants.c_pd
-    T = rng.uniform(200.0, 310.0, n)
-    p = rng.uniform(5.0e3, 1.0e5, n)
-    q_c = np.where(np.arange(n) % 2 == 0, 0.0, rng.uniform(0.0, 1.0e-3, n))
-    q_t = np.asarray(saturation_specific_humidity(jnp.asarray(T - fac * q_c, dtype),
-                                                  jnp.asarray(p, dtype)), np.float64)
-    a = [jnp.asarray(x, dtype) for x in (T, q_t - q_c, q_c, p)]
-    _, qvn, qcn = saturation_adjustment_gsam(*a, **kw)
-    assert np.all(np.asarray(qcn) <= np.asarray(a[2])), "condensed at saturation"
+    T = jnp.asarray(rng.uniform(200.0, 310.0, n), dtype)
+    p = jnp.asarray(rng.uniform(5.0e3, 1.0e5, n), dtype)
+    frac = np.where(np.arange(n) % 2 == 0, 0.0, rng.uniform(0.0, 0.1, n))
+    q_c = jnp.asarray(frac, dtype) * saturation_specific_humidity(T, p)
+    q_t = saturation_specific_humidity(T - fac * q_c, p)
+    q_v = q_t - q_c
+    exact = np.asarray((q_v + q_c == q_t) & (q_v >= 0))
+    assert exact.sum() > n // 2 and np.asarray(q_c > 0)[exact].sum() > n // 4
+    T, q_v, q_c, p = (x[exact] for x in (T, q_v, q_c, p))
+    _, qvn, qcn = saturation_adjustment_gsam(T, q_v, q_c, p, **kw)
+    assert np.all(np.asarray(qcn) <= np.asarray(q_c)), "condensed at saturation"
     assert np.all(np.asarray(qvn) >= 0.0)
 
 
