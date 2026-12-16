@@ -35,7 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.core.smooth import sigmoid_switch, smooth_max, smooth_min
+from legoesm.core.smooth import sigmoid_switch, smooth_clamp, smooth_max, smooth_min
 
 __physics_contract__ = {
     "summary": (
@@ -77,6 +77,11 @@ __param_spec__ = {
             "speed_width_m_s": "numerics: RULE 5 smoothing width (vote V7), 0 = oracle hard form",
             "saturation_rel_width": "numerics: RULE 5 smoothing width (vote V7), 0 = oracle hard form",
             "deposit_rel_width": "numerics: RULE 5 smoothing width (vote V7), 0 = oracle hard form",
+            "c_min_m_s": "numerics: phase-speed grid bound ZCIMIN (IFS 0.5, ICON 0.25), not a closure",
+            "top_layer_factor": "numerics: ICON's top-layer tendency reduction (mo_nwp_gw_interface), not a closure",
+            "tendency_cap_m_s2": "numerics: ICON's tendency limiter (mo_nwp_gw_interface), 0 = none",
+            "tendency_cap_rel_width": "numerics: RULE 5 smoothing width of the tendency cap (vote G5)",
+            "call_interval_s": "numerics: recompute interval (ICON dt_gwd), 0 = SUGWWMS GTPHYGWWMS rule",
         },
         "params": {
             "flux_launch_pa": {
@@ -119,6 +124,17 @@ _RHOUR = 3600.0            # [s] YOMCST RHOUR (exact conversion)
 _CRT_EPS_REL = 1.0e-12     # vote V7: ZCRT fallback eps / launch flux
 _MIN_NORM_WIDTH = 1.0e-8   # floor of a smoothing width / (|a|+|b|) (finite sharpness)
 
+# --- ICON 2026.10 settings (mo_gwd_wms.f90, data_gwd.f90, mo_nwp_gw_interface.f90) ---
+_ICON_N_C = 20             # incdim
+_ICON_C_MIN = 0.25         # zcimin [m/s]
+_ICON_FLUX_LAUNCH = 2.50e-3  # [Pa] tune_gfluxlaun default (mo_nwp_tuning_nml)
+_ICON_TOP_FACTOR = 0.125   # top-layer tendency reduction (mo_nwp_gw_interface:261)
+_ICON_TEND_CAP = 0.05      # [m/s2] |tendency| limiter (mo_nwp_gw_interface:272)
+_ICON_DT_GWD = 1200.0      # [s] dt_gwd default (mo_nwp_phy_nml:204)
+_ICON_MODULO_EPS = 10.0 * np.finfo(np.float64).eps  # isModulo threshold (10 dbl_eps)
+_LAUNCH_FLUX_MODES = ("ifs", "constant")
+WMS_SCHEMES = ("ifs_wms", "icon_wms")   # GWD scheme names served by this module
+
 
 class IFSWMSConfig(NamedTuple):
     # --- launch spectrum (sugwwms.F90) ---
@@ -134,6 +150,26 @@ class IFSWMSConfig(NamedTuple):
     deposit_rel_width: float = 0.01
     # --- lane geometry (set at build time from the vertical coordinate) ---
     launch_level: int = 0      # SUGWWMS NLAUNCHL(1), 1-based; 0 = unset (refused)
+    # --- ICON 2026.10 variant (defaults = IFS 49r1; icon_wms_config() sets ICON's) ---
+    n_phase_speeds: int = _N_C          # INCDIM (ICON incdim 20)
+    c_min_m_s: float = _C_MIN           # ZCIMIN (ICON 0.25)
+    launch_flux_mode: str = "ifs"       # "ifs": grid-size factor + Gaussian; "constant": ICON lozpr = F
+    top_layer_factor: float = 1.0       # ICON 0.125 on the model-top tendency
+    tendency_cap_m_s2: float = 0.0      # ICON 0.05 |du/dt|, |dv/dt| limiter; 0 = none
+    tendency_cap_rel_width: float = 0.01  # RULE 5 width / cap (vote G5); 0 = ICON's hard clip
+    call_interval_s: float = 0.0        # ICON dt_gwd; 0 = SUGWWMS GTPHYGWWMS rule
+
+
+def icon_wms_config(**overrides) -> IFSWMSConfig:
+    """ICON 2026.10 NWP settings (``inwp_gwd = 1``, ``icpl_gwd_prec = 0``):
+    20 phase speeds from 0.25 m/s, constant launch flux ``tune_gfluxlaun``
+    (no grid-size factor, no Gaussian), top-layer tendency x 0.125, tendency
+    cap 0.05 m/s2, recomputed every ``dt_gwd``.  m* = 2000 m, C* = 1, NSLOPE =
+    1, 2p = 2 as IFS (data_gwd.f90 sugwwms)."""
+    return IFSWMSConfig(flux_launch_pa=_ICON_FLUX_LAUNCH, n_phase_speeds=_ICON_N_C,
+                        c_min_m_s=_ICON_C_MIN, launch_flux_mode="constant",
+                        top_layer_factor=_ICON_TOP_FACTOR, tendency_cap_m_s2=_ICON_TEND_CAP,
+                        call_interval_s=_ICON_DT_GWD)._replace(**overrides)
 
 
 def wms_launch_level(stpre) -> int:
@@ -148,23 +184,30 @@ def wms_launch_level(stpre) -> int:
     return lev
 
 
-def wms_call_interval(dt: float) -> float:
-    """SUGWWMS ``GTPHYGWWMS`` [s] (sugwwms.F90:144-156, NCONF = 1)."""
+def wms_call_interval(dt: float, call_interval_s: float = 0.0) -> float:
+    """SUGWWMS ``GTPHYGWWMS`` [s] (sugwwms.F90:144-156, NCONF = 1); with
+    ``call_interval_s > 0`` ICON's ``dt_gwd`` rounded up to the next multiple
+    of ``dt`` when it is not one (mo_atm_phy_nwp_config isModulo /
+    roundToNextMultiple)."""
+    if call_interval_s > 0.0:
+        if math.fmod(call_interval_s, dt) > _ICON_MODULO_EPS:
+            return float(math.floor(call_interval_s / dt + 1)) * dt
+        return float(call_interval_s)
     gt = _RHOUR
     if dt >= _RHOUR:
         gt = 2.0 * dt
     return float(int(gt / dt)) * dt
 
 
-def _spectrum():
+def _spectrum(n_c=_N_C, c_min=_C_MIN):
     """Phase-speed grid ZCI/ZDCI (Scinocca 2003 eqs. 28-30), oracle op order, libm."""
-    xmax, xmin = 1.0 / _C_MIN, 1.0 / _C_MAX
+    xmax, xmin = 1.0 / c_min, 1.0 / _C_MAX
     xran = xmax - xmin
-    dx = xran / float(_N_C - 1)
+    dx = xran / float(n_c - 1)
     x1 = xran / (math.exp(xran / _GAM) - 1.0)
     x2 = xmin - x1
     ci, dci = [], []
-    for inc in range(1, _N_C + 1):
+    for inc in range(1, n_c + 1):
         tx = float(inc - 1) * dx + xmin
         x = x1 * math.exp((tx - xmin) / _GAM) + x2
         c = 1.0 / x
@@ -236,7 +279,11 @@ def wms_drag(T, u, v, p_full, p_half, geo_full, lat, pgaw, *, launch_level: int,
     L = launch_level - 1                      # 0-based ILAUNCH
     hard = all(w == 0.0 for w in (cfg.n2_floor_rel_width, cfg.speed_width_m_s,
                                   cfg.saturation_rel_width, cfg.deposit_rel_width))
-    ci_np, dci_np = _spectrum()
+    if cfg.launch_flux_mode not in _LAUNCH_FLUX_MODES:
+        raise ValueError(f"IFSWMSConfig.launch_flux_mode {cfg.launch_flux_mode!r} unknown; "
+                         f"expected one of {_LAUNCH_FLUX_MODES}")
+    ci_np, dci_np = _spectrum(cfg.n_phase_speeds, cfg.c_min_m_s)
+    n_c = ci_np.shape[0]
     ci, dci = jnp.asarray(ci_np, T.dtype), jnp.asarray(dci_np, T.dtype)
     cosa_np, sina_np, az_fct = _azimuths()
     cosa, sina = jnp.asarray(cosa_np, T.dtype), jnp.asarray(sina_np, T.dtype)
@@ -270,16 +317,19 @@ def wms_drag(T, u, v, p_full, p_half, geo_full, lat, pgaw, *, launch_level: int,
     flux1 = fct[:, L, None] * bvfl4[:, None] * ci[None, :] / (bvfl4[:, None] + cin4[None, :])
     pu_launch = _seqsum(flux1 * dci[None, :], axis=1)
 
-    dxg = jnp.maximum(_DX_MIN, 2.0 * radius * jnp.sqrt(math.pi * jnp.asarray(pgaw)))
-    dxs = 1.0 - jnp.minimum(1.0, jnp.arctan((jnp.maximum(1.0 / dxg, _DXA) - _DXA) / (_DXB - _DXA)))
-    fluxlaun = cfg.flux_launch_pa * dxs
-    latdeg = lat * _RAD_TO_DEG
-    gauss = cfg.gauss_amplitude * jnp.exp((-(latdeg * latdeg))
-                                          / (2.0 * cfg.gauss_halfwidth_deg * cfg.gauss_halfwidth_deg))
-    fluxlaun = (1.0 + gauss) * fluxlaun
+    if cfg.launch_flux_mode == "constant":     # ICON lozpr = F: zfluxlaun = gfluxlaun
+        fluxlaun = jnp.full((ncol,), cfg.flux_launch_pa, T.dtype)
+    else:
+        dxg = jnp.maximum(_DX_MIN, 2.0 * radius * jnp.sqrt(math.pi * jnp.asarray(pgaw)))
+        dxs = 1.0 - jnp.minimum(1.0, jnp.arctan((jnp.maximum(1.0 / dxg, _DXA) - _DXA) / (_DXB - _DXA)))
+        fluxlaun = cfg.flux_launch_pa * dxs
+        latdeg = lat * _RAD_TO_DEG
+        gauss = cfg.gauss_amplitude * jnp.exp((-(latdeg * latdeg))
+                                              / (2.0 * cfg.gauss_halfwidth_deg * cfg.gauss_halfwidth_deg))
+        fluxlaun = (1.0 + gauss) * fluxlaun
     fnorm = fluxlaun / pu_launch
     fct = fnorm[:, None] * fct
-    flux0 = jnp.broadcast_to((fnorm[:, None] * flux1)[:, :, None], (ncol, _N_C, _N_AZI))
+    flux0 = jnp.broadcast_to((fnorm[:, None] * flux1)[:, :, None], (ncol, n_c, _N_AZI))
 
     s_speed = _sharp(cfg.speed_width_m_s)
     crt_eps = 0.0 if hard else _CRT_EPS_REL * fluxlaun[:, None] + _safe_floor(T)
@@ -319,7 +369,7 @@ def wms_drag(T, u, v, p_full, p_half, geo_full, lat, pgaw, *, launch_level: int,
         pu = _seqsum(act * flux * dci[None, :, None], axis=1)
         return (cimin, act, flux, crt), (dfl, crt, pu)
 
-    carry0 = (jnp.full((ncol, _N_AZI), _C_MIN, T.dtype), jnp.ones((ncol, _N_C, _N_AZI), T.dtype),
+    carry0 = (jnp.full((ncol, _N_AZI), cfg.c_min_m_s, T.dtype), jnp.ones((ncol, n_c, _N_AZI), T.dtype),
               flux0, jnp.zeros((ncol, _N_AZI), T.dtype))
     ks = jnp.arange(L - 1, 0, -1)                      # oracle JK = ILAUNCH-1 .. 2
     _, (dfl_s, crt_s, pu_s) = jax.lax.scan(down, carry0, ks)
@@ -362,6 +412,14 @@ def wms_drag(T, u, v, p_full, p_half, geo_full, lat, pgaw, *, launch_level: int,
     lev = jnp.arange(nlev) <= L
     dudt = jnp.where(lev, (flux_u[:, 1:] - flux_u[:, :-1]) * rdp, 0.0)
     dvdt = jnp.where(lev, (flux_v[:, 1:] - flux_v[:, :-1]) * rdp, 0.0)
+    if cfg.top_layer_factor != 1.0:       # ICON mo_nwp_gw_interface:261-262
+        dudt = dudt.at[:, 0].set(cfg.top_layer_factor * dudt[:, 0])
+        dvdt = dvdt.at[:, 0].set(cfg.top_layer_factor * dvdt[:, 0])
+    if cfg.tendency_cap_m_s2 > 0.0:       # ICON :271-274 SIGN(MIN(cap, ABS(x)), x); vote G5
+        cap = cfg.tendency_cap_m_s2
+        s_cap = _sharp(cfg.tendency_cap_rel_width * cap)
+        dudt = smooth_clamp(dudt, -cap, cap, s_cap)
+        dvdt = smooth_clamp(dvdt, -cap, cap, s_cap)
     return dudt, dvdt, flux_u, flux_v
 
 
@@ -414,7 +472,7 @@ def ifs_wms_gwd(u, v, T, p_full, p_half, z_full, z_half, rho, lat, dt,
         raise ValueError("ifs_wms needs the per-column cell area (PGAW, A17); "
                          "this lane does not supply it.")
     ncol, nlev = u.shape
-    gt = wms_call_interval(float(dt))
+    gt = wms_call_interval(float(dt), config.call_interval_s)
     elapsed = spectrum_in[:, nlev, 0]
     pgaw = cell_area / (4.0 * math.pi * radius * radius)
 
