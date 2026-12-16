@@ -13,7 +13,8 @@ lgrayzone_deepconv = lvv_shallow_deep = lvvcouple = lmfdsnow = lconv_cdnc_interp
 One column per call (vmap over columns); arrays 1-based with an unused index 0, full
 levels ``a[1..K]``, half levels ``a[1..K+1]``.  ``x`` is a dict keyed by the Fortran
 argument names; every INOUT array the Fortran does not write keeps its input value
-(vote G2; ICON passes persistent fields there).  Hard form only.
+(vote G2; ICON passes persistent fields there).  ``hard_switches`` selects the exact
+(oracle) or RULE 5 smooth glue switches; the callees are still hard (smoothing next).
 
 Preconditions (as the callee ports): KCBOT <= KLEV-1 and KCTOP0 >= 1 in convecting
 columns; MSEE is defined only on MAX(KTDIA,KCON2)..KLEV, so K700/K950 must lie there
@@ -26,6 +27,7 @@ import jax
 import jax.numpy as jnp
 
 from .. import _ifs_thermo as T
+from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import foealfcu
 from ._icon_cuascn import icon_cuascn
 from ._icon_cudescn import icon_cuddrafn, icon_cudlfsn
@@ -84,6 +86,44 @@ ZDD_TOP = 0.3  # :1844
 ZMFU_EPS = 1.0e-15  # :1986,:1992,:2225
 CONV_GUST_MAX = 30.0  # :488
 
+# --- RULE 5 smooth-window widths (IfsSmooth, hard_switches=False; votes S1-S11):
+# w = 0.01 x the 2nd percentile of |x| (x = distance to the switch point) per quantity
+# class over the ICON oracle fixtures, measured with the IFS port's recorder
+# (scripts/validate/oracle/bechtold_ifs/switch_scales.py, ICON mode); sequential
+# ratio caps use 0.01 x the ratio, an O(1) threshold 0.01 x the threshold. ---
+_W_REL = 0.01
+_S_MF = 1.0  # [kg m-2 s-1] mass flux                          (placeholder: measured below)
+_S_DH = 1.0  # [J/kg] moist static energy excess / MSE difference
+_S_CAPE = 1.0  # [J/kg]
+_S_HEAT = 1.0  # [kg m-1 s-3] ZHEAT
+_S_TIME = 1.0  # [s] adjustment time scale
+_S_VEL = 1.0  # [m/s] updraught velocity, momentum excess
+_S_RATE = 1.0  # [kg m-2 s-1] detrainment-rate consistency
+_S_DDQF = 1.0  # [kg m-2 s-1] downdraught-top moisture flux test
+_S_QLIM = 1.0  # [kg/kg] detrained-condensate limiter: q + flux divergence step
+_S_LUDE = 1.0  # [kg m-2 s-1] detrained condensate
+_W_MF, _W_DH, _W_CAPE, _W_HEAT, _W_TIME, _W_VEL, _W_RATE, _W_DDQF, _W_QLIM, _W_LUDE = (
+    _W_REL * v
+    for v in (_S_MF, _S_DH, _S_CAPE, _S_HEAT, _S_TIME, _S_VEL, _S_RATE, _S_DDQF, _S_QLIM, _S_LUDE)
+)
+_W_SATFR = _W_REL * ZSATFR_CRIT  # O(1) ratio: 0.01 x the threshold
+
+
+def _safe_sqrt(x):
+    """sqrt with a finite derivative at 0 (vote S4); forward value bitwise sqrt(x)."""
+    pos = x > 0.0
+    return jnp.where(pos, jnp.sqrt(jnp.where(pos, x, 1.0)), 0.0)
+
+
+def _seq_cap(sm, on, s, lim, mf):
+    """``s = MIN(s, lim/mf)`` where ``on & mf*s > lim`` (the Fortran's sequential cap);
+    smooth: C1 min with a 0.01 x ratio window wherever ``on & mf > 0``."""
+    if sm.hard:
+        return jnp.where(on & (mf * s > lim), jnp.minimum(s, lim / mf), s)
+    ok = on & (mf > 0.0)
+    r = lim / jnp.where(ok, mf, 1.0)
+    return jnp.where(ok, sm.min(s, r, _W_REL * jnp.abs(r)), s)
+
 
 def _check_defaults(sw, p, x):
     """Static switches, whether passed as keywords or carried in ``p``; SPP is on in the
@@ -123,16 +163,22 @@ def _check_defaults(sw, p, x):
         raise ValueError(f"ICON cumastrn port: non-default static switches not ported: {bad}")
 
 
-def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
+def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=True, **switches):
     """``p``: phy_params/yoecumf/tuning values (kcon1, kcon2, mfcfl, entrorg, detrpen,
     rprcon, lmfmid, entstpc1, entstpc2, rdepths, texc, qexc, tau, rhebc_*, rcucov*,
     eiscrit, entrdd, rmfdeps*, rmfcmin, rmfcmax, rmflic, rmflia, rmflmax, rmfdef,
     rcpecons, rtaumel, entshalp, ruvper, rdetrain, rentrain, capethresh, rcapqadv).
     ``x``: CUMASTRN arguments by name (ldland, ldlake, ldshcv, ldcum as bool).
+    ``hard_switches`` (static bool): True = ICON's exact switches (the oracle form);
+    False = the RULE 5 C1 forms of the glue's value switches (structural level / type /
+    flag switches stay exact either way: KNOWN DIFFERENCE, as the IFS port).
     Returns ``x`` updated with every INOUT/OUT the Fortran writes.  INTENT(OUT) arrays the
     Fortran leaves undefined at the default (MF_BULK, MF_PERTURB, MF_NUM; PDTKE_CON with
     ``ltkecon`` False) come back as passed in: not compared, not a result."""
     _check_defaults(switches, p, x)
+    if not isinstance(hard_switches, bool):
+        raise ValueError(f"hard_switches must be a python bool (static), got {hard_switches!r}")
+    sm = IfsSmooth(hard_switches)
     rg, rcpd, retv, rlvtt, rlstt = th.RG, th.RCPD, th.RETV, th.RLVTT, th.RLSTT
     f = x["pten"].dtype
     lev = jnp.arange(K + 1)
@@ -214,7 +260,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     )
     msee = jnp.where(lev >= k0, msee, jnp.nan)
     m950 = kget(msee, x["k950"])
-    peis = jnp.maximum(kget(msee, x["k700"]) - m950, m950 - msee[K]) / rcpd
+    peis = sm.max(kget(msee, x["k700"]) - m950, m950 - msee[K], _W_DH) / rcpd
 
     # --- cloud type and first closure (:807-902)
     zpbmpt = kget(paph, kcbot) - kget(paph, ictop0)
@@ -224,12 +270,12 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     zdqmin = jnp.maximum(ZDQMIN_FAC * kget(zqenh, ikb), ZDQMIN_FLOOR)
     zqumqe = kget(pqu, ikb) + kget(plu, ikb) - kget(zqenh, ikb)
     zdh = rcpd * (kget(ptu, ikb) - kget(ztenh, ikb)) + rlvtt * zqumqe
-    zdh = rg * jnp.maximum(zdh, ZDH_FAC * zdqmin)
+    zdh = rg * sm.max(zdh, ZDH_FAC * zdqmin, _W_DH)
     shal = ldcum & (ktype == 2) & (zdhpbl > 0.0)
     zmfub = jnp.where(
         ldcum & (ktype == 1),
         (kget(paph, ikb) - kget(paph, ikb - 1)) * p["rmfdef"] / (rg * ptsphy),
-        jnp.where(shal, jnp.minimum(zdhpbl / zdh, 0.5 * zmfmax), 0.0),
+        jnp.where(shal, sm.min(zdhpbl / zdh, 0.5 * zmfmax, _W_MF), 0.0),
     )
     ldcum = ldcum & ~((ktype == 2) & ~(zdhpbl > 0.0))
 
@@ -386,28 +432,32 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     zheat, zcape, zcape2, zdqcv, zsatfr = jax.lax.fori_loop(ktdia, K + 1, cape, (z0,) * 5)
     ztau = (
         (kget(pgeoh, kctop) - kget(pgeoh, kcbot))
-        / ((2.0 + jnp.minimum(ZWMEAN_MAX, pwmean)) * rg)
+        / ((2.0 + sm.min(pwmean, ZWMEAN_MAX, _W_VEL)) * rg)
         * p["tau"]
     )
     zcapdcycl = 0.0
     zcape2 = p["rcapqadv"] * zcape2 + (1.0 - p["rcapqadv"]) * zcape
-    zcapdcycl = jnp.maximum(zcapdcycl, -2.0 * zcape2)
-    zcape = jnp.where(
-        zsatfr <= ZSATFR_CRIT,
-        jnp.minimum(ZCAPE_FAC2 * zcape2, jnp.maximum(ZCAPLIM * zcape, zcape2 - zcapdcycl + zdqcv)),
-        jnp.maximum(ZCAPLIM * zcape, zcape - zcapdcycl),
+    zcapdcycl = sm.max(-2.0 * zcape2, zcapdcycl, _W_CAPE)
+    zcape = sm.sel(
+        sm.le(zsatfr, ZSATFR_CRIT, _W_SATFR),
+        sm.min(
+            ZCAPE_FAC2 * zcape2,
+            sm.max(ZCAPLIM * zcape, zcape2 - zcapdcycl + zdqcv, _W_CAPE),
+            _W_CAPE,
+        ),
+        sm.max(ZCAPLIM * zcape, zcape - zcapdcycl, _W_CAPE),
     )
-    zcape = jnp.maximum(0.0, jnp.minimum(zcape, ZCAPE_MAX))
-    zheat = jnp.maximum(ZHEAT_MIN, zheat)
-    ztau = jnp.maximum(ZTAU_MIN, ztau)
-    deep = jnp.maximum((zcape * zmfub) / (zheat * ztau), ZMFUB1_MIN)
-    zmfub1 = jnp.where(llo1, jnp.minimum(deep, mfmax(kcbot)), zmfub)
+    zcape = sm.pos(sm.min(zcape, ZCAPE_MAX, _W_CAPE), _W_CAPE)
+    zheat = sm.max(zheat, ZHEAT_MIN, _W_HEAT)
+    ztau = sm.max(ztau, ZTAU_MIN, _W_TIME)
+    deep = sm.max((zcape * zmfub) / (zheat * ztau), ZMFUB1_MIN, _W_MF)
+    zmfub1 = jnp.where(llo1, sm.min(deep, mfmax(kcbot), _W_MF), zmfub)
 
     # --- shallow / mid-level closure (:1183-1232)
     ikb = kcbot
-    sm = ldcum & ((ktype == 2) | (ktype == 3))
+    smid = ldcum & ((ktype == 2) | (ktype == 3))
     pd = kget(pmfd, ikb)
-    zeps = jnp.where(pd < 0.0, -pd / jnp.maximum(zmfub, ZMF_EPS), 0.0)
+    zeps = sm.pos(-pd, _W_MF) / jnp.maximum(zmfub, ZMF_EPS)
     zdqmin = jnp.maximum(ZDQMIN_FAC * kget(zqenh, ikb), ZDQMIN_FLOOR)
     zmfmax = mfmax(ikb)
     zqumqe = (
@@ -417,12 +467,12 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
         rcpd * (kget(ptu, ikb) - zeps * kget(ztd, ikb) - (1.0 - zeps) * kget(ztenh, ikb))
         + rlvtt * zqumqe
     )
-    zdh = rg * jnp.maximum(zdh, ZDH_FAC * zdqmin)
-    s2 = sm & (ktype == 2)
+    zdh = rg * sm.max(zdh, ZDH_FAC * zdqmin, _W_DH)
+    s2 = smid & (ktype == 2)
     pos = zdhpbl > 0.0
-    m2 = jnp.minimum(jnp.where(pos, zdhpbl / zdh, 0.0), 0.5 * zmfmax)
-    m3 = jnp.minimum(jnp.maximum(zmfub, zkhfl / kget(pgeoh, ikb)) * (1.0 + zeps), zmfmax)
-    zmfub1 = jnp.where(s2, m2, jnp.where(sm & (ktype == 3), m3, zmfub1))
+    m2 = sm.min(jnp.where(pos, zdhpbl / zdh, 0.0), 0.5 * zmfmax, _W_MF)
+    m3 = sm.min(sm.max(zmfub, zkhfl / kget(pgeoh, ikb), _W_MF) * (1.0 + zeps), zmfmax, _W_MF)
+    zmfub1 = jnp.where(s2, m2, jnp.where(smid & (ktype == 3), m3, zmfub1))
     ldcum = ldcum & ~(s2 & ~pos)
     ktype = jnp.where(s2 & ~pos, 0, ktype).astype(i32)
 
@@ -438,12 +488,14 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     r1 = (lev >= ktdia + 1) & ldcum & (lev >= kctop - 1)
     zdz = (paph[K + 1] - paph[: K + 1]) / (paph[K + 1] - kget(paph, kcbot))
     pmfu = jnp.where(r1 & (lev > kcbot), kget(pmfu, kcbot) * zdz, pmfu)
-    lim = jnp.minimum(
-        p["rmflmax"], (paph[: K + 1] - dn(paph[: K + 1])) * zcons2 * p["rmflic"] + p["rmflia"]
+    lim = sm.min(
+        (paph[: K + 1] - dn(paph[: K + 1])) * zcons2 * p["rmflic"] + p["rmflia"],
+        p["rmflmax"],
+        _W_MF,
     )
 
     def cap(jk, s):
-        return jnp.where(r1[jk] & (pmfu[jk] * s > lim[jk]), jnp.minimum(s, lim[jk] / pmfu[jk]), s)
+        return _seq_cap(sm, r1[jk], s, lim[jk], pmfu[jk])
 
     zmfs = jax.lax.fori_loop(ktdia + 1, K + 1, cap, zmfs)
     on = r1 & (lev <= kcbot)
@@ -539,11 +591,13 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     zmfmx = pmfu * ZDD_LIM
 
     def ddlim(jk, s):
-        return jnp.where(
-            r3[jk] & (pmfd[jk] + zmfmx[jk] + ZDD_LIM_EPS < 0.0),
-            jnp.minimum(s, -zmfmx[jk] / pmfd[jk]),
-            s,
-        )
+        if sm.hard:
+            return jnp.where(
+                r3[jk] & (pmfd[jk] + zmfmx[jk] + ZDD_LIM_EPS < 0.0),
+                jnp.minimum(s, -zmfmx[jk] / pmfd[jk]),
+                s,
+            )
+        return _seq_cap(sm, r3[jk], s, zmfmx[jk], -pmfd[jk])
 
     zmfs = jax.lax.fori_loop(ktdia + 1, K + 1, ddlim, f.type(1.0))
     r4 = (lev >= ktdia + 1) & (zmfs < 1.0) & (lev >= idtop - 1)
@@ -562,15 +616,15 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     r5 = (lev >= ktdia + 1) & (lev <= K - 1)
     od = r5 & llddraf & (lev >= idtop - 1)
     zerate = -pmfd + dn(pmfd) + pmfdde_rate
-    pmfdde_rate = jnp.where(od & (zerate < 0.0), pmfdde_rate - zerate, pmfdde_rate)
+    pmfdde_rate = jnp.where(od, pmfdde_rate + sm.pos(-zerate, _W_RATE), pmfdde_rate)
     ou = r5 & ldcum & (lev >= kctop - 1)
     zerate = pmfu - up(pmfu) + pmfude_rate
-    pmfude_rate = jnp.where(ou & (zerate < 0.0), pmfude_rate - zerate, pmfude_rate)
+    pmfude_rate = jnp.where(ou, pmfude_rate + sm.pos(-zerate, _W_RATE), pmfude_rate)
     zdmfup = jnp.where(ou, pmflxr[1:] + pmflxs[1:] - pmflxr[:-1] - pmflxs[:-1], zdmfup)
     zdmfdp = jnp.where(ou, 0.0, zdmfdp)
     ik = jnp.minimum(idtop + 1, K)
-    tl = llddraf & (kget(zmfdq, idtop) < ZDD_TOP * kget(zmfdq, ik))
-    pmfd = kset(pmfd, idtop, ZDD_TOP * kget(pmfd, ik), tl)  # rmfsoltq /= 0
+    tl = sm.lt(kget(zmfdq, idtop), ZDD_TOP * kget(zmfdq, ik), _W_DDQF)
+    pmfd = kset(pmfd, idtop, sm.sel(tl, ZDD_TOP * kget(pmfd, ik), kget(pmfd, idtop)), llddraf)
 
     # --- detrained-condensate limiter (:1868-1890)
     r6 = lev >= ktdia + 1
@@ -578,8 +632,8 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     zdz = ptsphy * rg / (paph[1:] - paph[:-1])
     zmfa = up(zmfuq) + up(zmfdq) - zmfuq - zmfdq + up(zmful) - zmful + zdmfup
     zmfa = (zmfa - plude) * zdz
-    plude = jnp.where(ol & (pqen + zmfa < 0.0), plude + 2.0 * (pqen + zmfa) / zdz, plude)
-    plude = jnp.where(ol & (plude < 0.0), 0.0, plude)
+    plude = jnp.where(ol, plude - 2.0 * sm.pos(-(pqen + zmfa), _W_QLIM) / zdz, plude)
+    plude = jnp.where(ol, sm.pos(plude, _W_LUDE), plude)
     pmfude_rate = jnp.where(r6 & ~ldcum, 0.0, pmfude_rate)
     pmfdde_rate = jnp.where(r6 & (dn(pmfd) == 0.0), 0.0, pmfdde_rate)
 
@@ -688,9 +742,10 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     r7 = r6 & ldcum & (lev >= kctop - 1)
 
     def uvcap(jk, s):
-        return jnp.where(
-            r7[jk] & (pmfu[jk] > lim[jk]) & (jk >= kctop), jnp.minimum(s, lim[jk] / pmfu[jk]), s
-        )
+        on = r7[jk] & (jk >= kctop)
+        if sm.hard:
+            return jnp.where(on & (pmfu[jk] > lim[jk]), jnp.minimum(s, lim[jk] / pmfu[jk]), s)
+        return _seq_cap(sm, on, s, lim[jk], pmfu[jk])
 
     zmfs = jax.lax.fori_loop(ktdia + 1, K + 1, uvcap, f.type(1.0))
     r8 = (lev >= ktdia) & ldcum & (lev >= kctop - 1)
@@ -708,10 +763,16 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     zud = jnp.where(bl, dn(puen) + kget(zud, kcbot) - kget(puen, kcbot - 1), zud)
     zvd = jnp.where(bl, dn(pven) + kget(zvd, kcbot) - kget(pven, kcbot - 1), zvd)
     rp = r6 & ldcum & (lev >= kctop)
-    zuu = jnp.where(rp, zuu - jnp.minimum(jnp.abs(zuu), p["ruvper"]) * jnp.copysign(1.0, zuu), zuu)
-    zvu = jnp.where(rp, zvu - jnp.minimum(jnp.abs(zvu), p["ruvper"]) * jnp.copysign(1.0, zvu), zvu)
+
+    def uvper(a):  # a - MIN(ABS(a), ruvper) * SIGN(1, a) = a - clip(a, -ruvper, ruvper)
+        if sm.hard:
+            return a - jnp.minimum(jnp.abs(a), p["ruvper"]) * jnp.copysign(1.0, a)
+        return a - sm.max(sm.min(a, p["ruvper"], _W_VEL), -p["ruvper"], _W_VEL)
+
+    zuu = jnp.where(rp, uvper(zuu), zuu)
+    zvu = jnp.where(rp, uvper(zvu), zvu)
     zmaxkined = jnp.maximum(jnp.maximum(zkined[K - 2], zkined[K - 1]), zkined[K])
-    pvddraf = jnp.minimum(jnp.sqrt(2.0 * zmaxkined), CONV_GUST_MAX)
+    pvddraf = jnp.minimum(_safe_sqrt(2.0 * zmaxkined), CONV_GUST_MAX)
     m = icon_cududv(
         th,
         K,
@@ -736,7 +797,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
     od = (lev >= ktdia) & ldcum & (lev >= kctop - 1)
     zdz = paph[1:] - paph[:-1]
     zduten, zdvten = ptenu - ztenu, ptenv - ztenv
-    zuv2 = jnp.sqrt(zduten * zduten + zdvten * zdvten)
+    zuv2 = _safe_sqrt(zduten * zduten + zdvten * zdvten)
 
     def dis(jk, c):
         s12, s22 = c

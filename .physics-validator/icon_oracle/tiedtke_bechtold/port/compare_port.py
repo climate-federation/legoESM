@@ -29,6 +29,7 @@ from legoesm.atmosphere.physics.convection import _icon_cumastrn as M  # noqa: E
 from legoesm.core import transcendentals  # noqa: E402
 
 SETS = ("L32", "L137", "STRESS")
+REPO = Path(__file__).resolve().parents[4]
 FOE = {"foealfa": T.foealfa, "foeewm": T.foeewm, "foedem": T.foedem, "foeldcpm": T.foeldcpm,
        "foealfcu": T.foealfcu, "foeewmcu": T.foeewmcu, "foedemcu": T.foedemcu,
        "foeldcpmcu": T.foeldcpmcu, "foelhmcu": T.foelhmcu, "foeewl": T.foeeliq,
@@ -388,6 +389,36 @@ def invariants(name, K, ktdia, p, x, o):
     ]
 
 
+def cumastrn_gaps(fix, tdir, sets=SETS):
+    """RULE 5 smooth glue (hard_switches=False) vs the oracle: per case and output, max
+    |port - oracle| / max(max |oracle|, 1e-300) (0 where bitwise)."""
+    out = []
+    for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
+        o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x, hard_switches=False)))(x)
+        INV.extend(invariants(name + " smooth", K, ktdia, p, x, o))
+        for k, ref in outs.items():
+            if k in UNDEFINED:
+                continue
+            v = np.asarray(o[BOOLS.get(k, k)])
+            v = (v.astype(np.int32) if k in BOOLS else v)
+            v = v if v.ndim == 1 else v[:, 1:]
+            d = float(np.max(np.abs(v.astype(float) - ref))) if v.size else 0.0
+            out.append((f"{name} {k}", d / max(float(np.max(np.abs(ref))) if ref.size else 0.0, 1e-300)))
+    return out
+
+
+def cumastrn_scales(fix, tdir, sets=SETS):
+    """Per-class smooth-window scales of the glue (vote S2), by the IFS port's recorder."""
+    sys.path.insert(0, str(REPO / "scripts" / "validate" / "oracle" / "bechtold_ifs"))
+    import switch_scales as S
+
+    def run():
+        for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
+            jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x))(x)
+    for c, (v, n) in sorted(S.p2(S.measure(None, run=run, modules=(M,), main=M)).items()):
+        print(f"_S_{c} = {v:.3g}  (n = {n})")
+
+
 def cumastrn_stage(fix, tdir, mutant, sets=SETS):
     """CUMASTRN chained end to end (every callee the port's own) vs the oracle outputs."""
     if mutant == "cumastrn_ddlim":   # downdraught/updraught stability limit 0.98 -> 0.97
@@ -413,10 +444,26 @@ def main():
     ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     ap.add_argument("--sets", default=",".join(SETS), help="cumastrn stage: fixture set names")
+    ap.add_argument("--smooth", choices=["gaps", "scales"], default=None,
+                    help="cumastrn stage, RULE 5: per-case gaps of the smooth glue, or its window scales")
     a = ap.parse_args()
     if a.libm_exp:
         T._exp = transcendentals._libm_exp
         C._pow = transcendentals._libm_pow
+    if a.stage == "cumastrn" and a.smooth == "scales":
+        cumastrn_scales(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
+        print("RESULT scales done")
+        return
+    if a.stage == "cumastrn" and a.smooth == "gaps":
+        g = cumastrn_gaps(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
+        for n, v in g:
+            print(f"GAP {n} {v:.6e}")
+        bad_inv = [n for n, ok in INV if not ok]
+        for n in bad_inv:
+            print("INVARIANT FAILS", n)
+        print(f"RESULT smooth gaps: {len(g)} arrays, max rel gap {max(v for _, v in g):.3e}; "
+              f"invariants {len(INV) - len(bad_inv)}/{len(INV)} hold")
+        sys.exit(0 if not bad_inv else 1)
     if a.stage == "cumastrn":
         checks = cumastrn_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant,
                                 a.sets.split(","))
