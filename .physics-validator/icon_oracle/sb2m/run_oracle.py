@@ -162,7 +162,7 @@ def fixture_cases(nlev=30):
         elif c == 11:  # activation edge branches (codex review): sub-floor updraft, updraft above
             # the table, vapour-limited nucleation, bottom-level exemption (qc grows downward)
             d["qnc"] = np.where(lev > 1, 1e6, 0.0)
-            d["qc"] = np.where((lev > 1) & (lev < 25), 2e-4, 0.0)
+            d["qc"] = np.where((lev > 1) & (lev < 25), 2e-4 + 1e-6 * (24 - lev), 0.0)  # qc/rho grows upward
             d["qc"][25:] = 1e-4 * (lev[25:] - 24)
             d["w"][3:10] = 0.05
             d["w"][10:18] = 7.0
