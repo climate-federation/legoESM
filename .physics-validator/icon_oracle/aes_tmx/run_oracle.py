@@ -105,7 +105,7 @@ def run_case(lib, fx, st):
                                  D(fx["dtime"]), *map(ptr, args), ptr(tend_ta), ptr(new_ta))
     out.update(vdiff_ta_tend=tend_ta, vdiff_ta_new=new_ta)
 
-    heat, dke, tend_e, new_e = z(n, k), z(n, k), F(tend_ta).copy(), z(n, k)   # INOUT: never alias tend_ta
+    heat, dke, tend_e, new_e = z(n, k), z(n, k), np.array(tend_ta, order="F", copy=True), z(n, k)   # INOUT: never alias
     lib.oracle_energy_tendencies(I(n), I(k), D(fx["dtime"]), D(st["dissipation_factor"]),
                                  *map(ptr, [F(fx[nm]) for nm in ("mair", "cvair", "q_snocpymlt", "u", "u_new",
                                                                  "v", "v_new", "temp")]),
