@@ -83,3 +83,8 @@ banked/PROVENANCE; tests run compare_port --mutant c4les and --mutant zbnd_cross
 require exit 10; exact anchors zexner(p0ref)=1, zpsat_w(tmelt)=b1 asserted.  No bank-size
 invariant asserted (GLM 2, second half): the expected-key/shape check plus the mutant
 tests already fail on a trimmed bank only if it loses sensitivity -- recorded, not built.
+
+Round 3: GLM SHIP (optional hardening, NOT built: assert jax/glibc versions in pytest,
+sha256 of pure.npz, anchors on the --libm path too -- open items, each a side decision).
+codex FIX: mutant tests accepted any DIFFER; now each requires exactly
+DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).

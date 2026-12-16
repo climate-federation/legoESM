@@ -30,10 +30,11 @@ def test_pure_helpers_bitwise_vs_oracle():
     assert r.returncode == 0
 
 
-@pytest.mark.parametrize("mutant", ["c4les", "zbnd_cross"])
-def test_wrong_port_is_caught(mutant):
+@pytest.mark.parametrize("mutant, differs", [("c4les", "zpsat_w"), ("zbnd_cross", "zbnd_val")])
+def test_wrong_port_is_caught(mutant, differs):
     r, result = _compare("--mutant", mutant)
-    assert r.returncode == 10 and len(result) == 1 and "DIFFER" in result[0], r.stdout + r.stderr
+    assert result == [f"RESULT pure: DIFFER ['{differs}']"], r.stdout + r.stderr
+    assert r.returncode == 10
 
 
 def test_pure_helpers_exact_anchors():
