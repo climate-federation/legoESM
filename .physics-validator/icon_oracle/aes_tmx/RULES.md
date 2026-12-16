@@ -6,7 +6,7 @@ Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_aes/tmx/mo_tmx_smag
 sha256 per routine, file sha256 pinned; `banked/extract_manifest.txt`), libiconmath
 a66ba16b `mo_math_utilities.F90` (`tdma_solver_vec`), `mo_aes_thermo.f90`. gfortran
 10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8`-free control build and a
-`--coverage` build; all three bitwise equal on every banked output (job 11791164).
+`--coverage` build; all three bitwise equal on every banked output (job 11793892).
 Harness: `oracle_wrapper.f90` (BIND(C) entries), `stubs.f90` (framework types only, no
 arithmetic), `fixtures.py`, `run_oracle.py`, `scripts/cluster/icon_physics/build_run_tmx_oracle.sbatch`.
 Port: `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tmx.py`.
@@ -65,8 +65,8 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 
 ## Evidence
 
-- Oracle builds (job 11791164, worktree 28ae7f377a): oracle, no-flag control and coverage builds
-  BITWISE on all 7 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`,
+- Oracle builds (job 11793892, worktree caf927081a): oracle, no-flag control and coverage builds
+  BITWISE on all 9 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`, `louis_land_off`, `louis_ice_off`,
   `km_const_scaled`, `fine_grid`; 24 columns x 40 levels each). `banked/manifest.txt`.
 - Port vs oracle, hard limit: all arrays BITWISE in eager (op-by-op) execution, with the glibc pow
   hook and with XLA's pow (both gated in CI). Under `jax.jit` only the closure's agreement to

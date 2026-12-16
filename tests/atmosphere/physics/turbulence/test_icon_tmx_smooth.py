@@ -109,7 +109,8 @@ def test_gradient_through_switch(case, field, out):
 def test_gradient_through_km_min_limiter():
     """``MAX(km_min, avg)`` alone (codex review): averages straddling km_min."""
     cfg = DEFAULT
-    km_ic = jnp.asarray(np.linspace(0.0, 4.0 * cfg.km_min, 41)[None, :] * np.array([[1.0], [0.5]]))
+    # averages within +-2 % of km_min: the relative band is +-0.5 % around the crossing
+    km_ic = jnp.asarray(cfg.km_min * (1.0 + np.linspace(-0.02, 0.02, 41))[None, :] * np.array([[1.0], [1.003]]))
     f = lambda k: tmx.eddy_viscosity_to_cell(cfg, k)  # noqa: E731
     hard = lambda k: tmx.eddy_viscosity_to_cell(cfg._replace(limiter_rel_width=0.0), k)  # noqa: E731
     np.testing.assert_array_equal(np.asarray(hard(km_ic)),

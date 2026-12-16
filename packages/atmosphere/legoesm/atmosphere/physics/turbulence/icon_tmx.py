@@ -51,17 +51,20 @@ is taken as 0 instead of ``inf``, ``_sqrt0``, vote V19).
 Requires ``nlev >= 3`` (ICON's quadratic top / surface extrapolation in
 :func:`full_to_half`).
 
-KNOWN DIFFERENCE (smooth default vs ICON), measured on the 7 banked oracle cases
-(oracle job 11791164), stored per case and column in
+KNOWN DIFFERENCE (smooth default vs ICON), measured on the 9 banked oracle cases
+(oracle job 11793892), stored per case and column in
 ``tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json``.  Largest
 ``|default - ICON|``, eddy viscosity as a fraction of the case's max ``|km|``, one
 step of the diffusion composites absolute:
 
-* ``positive_part_rel_width`` (classic arm only): ``km_ic`` 6.2e-4, ``km_c`` 3.3e-4,
-  new temperature 1.1e-2 K, new ``qv`` 2.6e-6 kg/kg;
-* ``limiter_rel_width``: ``km_ic`` 3.1e-4, ``km_c`` 3.1e-4, 1.3e-3 K, 7.8e-7 kg/kg;
+* ``positive_part_rel_width`` (classic term only): ``km_ic`` 1.7e-3, ``km_c`` 1.1e-3,
+  new temperature 1.6e-2 K, new ``qv`` 1.5e-5 kg/kg;
+* ``limiter_rel_width``: ``km_ic`` 3.3e-4, ``km_c`` 3.2e-4, 1.6e-3 K, 7.8e-7 kg/kg;
 * ``ri_abs_width``: ``km_ic`` 1.0e-4, ``km_c`` 6.4e-5, 2.1e-4 K, 9.4e-9 kg/kg;
-* ``comparison_rel_width``: 0 on the fixtures (no ``fract_ice`` inside ``(0.5, 0.51)``).
+* ``comparison_rel_width`` (``use_louis_ice=False`` only, columns with
+  ``0.5 < fract_ice < 0.51``, three placed there on purpose): ``km_ic`` 0.20,
+  ``km_c`` 0.17, 1.6 K, 9.5e-4 kg/kg -- inside the ramp the classic and Louis terms
+  are blended, and they differ by O(1).
 
 The smoothing keeps ``km >= 0`` and the conservation of the implicit solve (it only
 changes the coefficients).
