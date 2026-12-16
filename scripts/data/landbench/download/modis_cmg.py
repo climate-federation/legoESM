@@ -199,18 +199,23 @@ def _check(g, fields) -> None:
                 raise ValueError(f"{f}: granule {k}={got[k]!r} != store {want[k]!r}")
 
 
+def _validate(path, product, idx, times):
+    """Open an existing store; raises unless its product, fields, cell_index and time axis are the requested ones."""
+    g = zarr.open_group(path)
+    t = pd.DatetimeIndex(xr.open_zarr(path, consolidated=False).time.values)
+    if not (g.attrs.get("product") == product and g.attrs.get("fields") == list(PRODUCTS[product]["good"])
+            and np.array_equal(g["cell_index"][:], idx) and t.equals(pd.DatetimeIndex(times))):
+        raise ValueError(f"existing store {path} does not match the requested product / fields / cells / time axis")
+    return g
+
+
 def create_store(path, product, idx, times, fields, extra) -> None:
     """Empty store (fill means, zero counts, status 0) built in a temp dir and renamed into place; an existing store
-    must match (cells, time axis, fields, source SDS dtype/attrs) or this raises."""
+    must match (product, cells, time axis, fields, source SDS dtype/attrs) or this raises."""
     path = pathlib.Path(path)
     spec = PRODUCTS[product]
     if path.exists():
-        g = zarr.open_group(path)
-        t = pd.DatetimeIndex(xr.open_zarr(path, consolidated=False).time.values)
-        if not (np.array_equal(g["cell_index"][:], idx) and t.equals(pd.DatetimeIndex(times))
-                and g.attrs["fields"] == list(spec["good"])):
-            raise ValueError(f"existing store {path} does not match the requested layout")
-        _check(g, fields)
+        _check(_validate(path, product, idx, times), fields)
         return
     tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), "lat": ("cell", 90 - 0.25 * (idx // ERA5_SHAPE[1])),
                               "lon": ("cell", 0.25 * (idx % ERA5_SHAPE[1])), "cell_index": ("cell", idx)})
@@ -251,30 +256,41 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
     raw_dir, prov_dir = store.with_name(store.name + ".raw"), store.with_name(store.name + ".provenance")
     if pd.Timestamp(end) > pd.Timestamp(PERIOD[1]):
         raise ValueError(f"end {end} after {PERIOD[1]}")
-    s = session or ed.session()
-    gs = ed.cmr_granules(spec["concept"], start, end, session=s, day_of=title_day)
+    s = session or ed.session()  # download only; CMR is searched anonymously
+    gs = ed.cmr_granules(spec["concept"], start, end, day_of=title_day)
     by = ed.by_day(gs)  # two granules for one day raise here, before any write
-    if not store.exists():
-        first = max(PERIOD[0], ed.collection_start(spec["concept"], session=s))
+    raw_of = lambda gr: raw_dir / ed.file_name(gr["url"])  # noqa: E731
+    idx, info = era5_land(era5_store)
+    if store.exists():
+        g = _validate(store, product, idx, time_axis(product, zarr.open_group(store).attrs["collection_start"]))
+    else:
+        first = max(PERIOD[0], ed.collection_start(spec["concept"]))
         times = time_axis(product, first)
         days = [d for d in times.strftime("%Y-%m-%d") if d in by]
         if not days:
             raise ValueError(f"no {product} granule on a store day in {start}..{end} to initialise {store}")
-        idx, info = era5_land(era5_store)
         g0 = by[days[0]]  # a store day: processed (and deleted) by the loop below
-        raw = ed.fetch_granule(g0["url"], raw_dir / g0["url"].rsplit("/", 1)[-1], s, validate=_hdf4)
-        create_store(store, product, idx, times, read_fields(raw, spec["read"]), {**info, "collection_start": first})
-    g = zarr.open_group(store)
-    idx = g["cell_index"][:]
+        raw = ed.fetch_granule(g0["url"], raw_of(g0), s, validate=_hdf4)
+        try:
+            create_store(store, product, idx, times, read_fields(raw, spec["read"]),
+                         {**info, "collection_start": first})
+        except Exception:
+            raw.unlink(missing_ok=True)  # never keep an unreadable / mismatching granule in the raw cache
+            raise
+        g = zarr.open_group(store)
     n = len(idx)
     t = pd.DatetimeIndex(xr.open_zarr(store, consolidated=False).time.values)
     status, done, pos = g["day_status"], {"ok": [], "absent": []}, None
     prov_dir.mkdir(exist_ok=True)
     for k in np.flatnonzero((t >= pd.Timestamp(start)) & (t <= pd.Timestamp(end))):
-        if status[k] == OK:
-            continue
         day = t[k].strftime("%Y-%m-%d")
         gr = by.get(day)
+        if status[k] == OK:
+            if gr is not None and not keep_raw:
+                raw_of(gr).unlink(missing_ok=True)  # committed before an interrupted cleanup
+            continue
+        if status[k] == ABSENT:
+            status[k] = 0  # being rewritten: not "absent" until committed again
         if gr is None:
             for f in spec["good"]:
                 g[f][k] = np.full(n, g[f].fill_value, np.int16)
@@ -286,16 +302,20 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
             done["absent"].append(day)
             print(f"ABSENT {product} {day}", flush=True)
             continue
-        raw = ed.fetch_granule(gr["url"], raw_dir / gr["url"].rsplit("/", 1)[-1], s, validate=_hdf4)
-        flds = read_fields(raw, spec["read"])
-        _check(g, flds)
+        raw = ed.fetch_granule(gr["url"], raw_of(gr), s, validate=_hdf4)
+        try:
+            flds = read_fields(raw, spec["read"])
+            _check(g, flds)
+        except Exception:
+            raw.unlink(missing_ok=True)  # never keep an unreadable / mismatching granule in the raw cache
+            raise
         if pos is None:
             pos = pixel_pos(idx)
         for f, rule in spec["good"].items():
             mean, cnt = aggregate(flds[f][0], good_mask(flds, f, rule), pos, n, g[f].fill_value)
             g[f][k], g[f"{f}_count"][k] = mean, cnt
         write_atomic(prov_dir / f"{day}.json", json.dumps(file_entry(
-            raw, gr["url"], day=day, status="ok", granule_id=gr["id"], title=gr["title"], updated=gr["updated"],
+            raw, ed.clean_url(gr["url"]), day=day, status="ok", granule_id=gr["id"], title=gr["title"], updated=gr["updated"],
             time_start=gr["time_start"], time_end=gr["time_end"])))
         status[k] = OK
         if not keep_raw:
@@ -354,8 +374,8 @@ def main(argv=None):
     p.add_argument("cmd", choices=["run", "parity"])
     p.add_argument("--product", required=True, choices=list(PRODUCTS))
     p.add_argument("--store")
-    p.add_argument("--start", default=PERIOD[0])
-    p.add_argument("--end", default=PERIOD[1])
+    p.add_argument("--start")
+    p.add_argument("--end")
     p.add_argument("--year", type=int)
     p.add_argument("--keep-raw", action="store_true")
     p.add_argument("--hdf")
@@ -366,6 +386,8 @@ def main(argv=None):
             print(json.dumps(r))
         print("PARITY OK", flush=True)
         return
+    if bool(a.year) == bool(a.start and a.end) or bool(a.start) != bool(a.end):
+        p.error("run needs --year Y or both --start and --end (no full-period default)")
     s, e = (f"{a.year}-01-01", f"{a.year}-12-31") if a.year else (a.start, a.end)
     d = run(a.product, store, s, e, keep_raw=a.keep_raw)
     print(json.dumps({"product": a.product, "ok": len(d["ok"]), "absent": d["absent"]}), flush=True)

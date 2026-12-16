@@ -71,6 +71,14 @@ record provenance → delete the raw file. Runs only via sbatch `--account=glab`
 - A7 CERES SYN1deg-Day kept at native 1°, only 1° cells overlapping any ERA5 land cell (a/a/a; = V1 CERES rule).
 - A8 any count >= 1 reports a value; count stored for scorer thresholds (a/a/a).
 
+## Voted Task 1b implementation choices B1-B5 (2026-12-16, author/GLM a, codex not polled; B3 codex finding refuted by measurement)
+- B1 good pixel also needs value != SDS _FillValue and inside the SDS valid_range (LST fill 0 carries QC 0).
+- B2 biweekly time coordinate = the sampled middle day; axis = middle days >= collection start and <= 2023-12-31.
+- B3 snow Day_CMG_Clear_Index >= 80 as voted, no <= 100 cap (measured: 0 of 88.7M good-QA snow pixels in 31 days
+  of 2003-07 have Clear_Index > 100).
+- B4 a mean outside int16 or a count outside uint16 raises.
+- B5 Antarctica (Snow_Spatial_QA 252) never yields a snow value under A3.
+
 ## Review Focus
 1. Earthdata redirect/auth failure returns an HTML login page with HTTP 200 → detected, never parsed as HDF.
 2. Granule absent for a day (known MODIS outages) → `day_status` 2, listed, never zero-filled.

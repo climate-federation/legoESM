@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import pathlib
+import subprocess
 import sys
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -28,16 +31,35 @@ def _entry(i, day, title=None):
                       {"rel": "http://esipfed.org/ns/fedsearch/1.1/s3#", "href": f"s3://b/{t}.hdf"}]}
 
 
-def _cmr(pages, hits, calls):
-    """Fake CMR: page k is served for CMR-Search-After token str(k) (no token = page 0); no paging param allowed."""
+def _cmr(pages, hits, calls, hits_seq=None, token=None):
+    """Fake CMR: page k is served for CMR-Search-After token str(k) (no token = page 0); no paging param allowed.
+    hits_seq: CMR-Hits per call (else `hits`); token(k): search-after token returned for page k (else str(k + 1))."""
     def fake(url, params=None, headers_out=None, headers=None, **kw):
         assert "page_num" not in params
         k = int((headers or {}).get("CMR-Search-After", 0))
         calls.append(k)
-        headers_out["CMR-Hits"] = str(hits)
-        headers_out["CMR-Search-After"] = str(k + 1)
+        headers_out["CMR-Hits"] = str(hits_seq.pop(0) if hits_seq else hits)
+        headers_out["CMR-Search-After"] = token(k) if token else str(k + 1)
         return {"feed": {"entry": pages[k] if k < len(pages) else []}}
     return fake
+
+
+def test_cmr_changed_hits_restarts_then_completes(ed, monkeypatch):
+    calls = []
+    pages = [[_entry(1, "2003-07-01")], [_entry(2, "2003-07-02")]]
+    monkeypatch.setattr(ed, "get_json", _cmr(pages, 2, calls, hits_seq=[3, 2, 2, 2]))
+    g = ed.cmr_granules("C1", "2003-07-01", "2003-07-03")
+    assert calls == [0, 1, 0, 1] and [x["day"] for x in g] == ["2003-07-01", "2003-07-02"]
+
+
+def test_cmr_unstable_hits_or_stalled_token_raise(ed, monkeypatch):
+    pages = [[_entry(1, "2003-07-01")], [_entry(2, "2003-07-02")], [_entry(3, "2003-07-03")]]
+    monkeypatch.setattr(ed, "get_json", _cmr(pages, 3, [], hits_seq=[3, 4] * 10))
+    with pytest.raises(ed.FetchError, match="CMR-Hits changed"):
+        ed.cmr_granules("C1", "2003-07-01", "2003-07-03")
+    monkeypatch.setattr(ed, "get_json", _cmr(pages, 3, [], token=lambda k: "1"))  # cursor never advances
+    with pytest.raises(ed.FetchError, match="repeated CMR-Search-After"):
+        ed.cmr_granules("C1", "2003-07-01", "2003-07-03")
 
 
 def test_cmr_reads_every_page(ed, monkeypatch):
@@ -74,9 +96,9 @@ def test_cmr_day_of_and_range_filter(ed, monkeypatch):
 
 
 def test_two_granules_one_day_raise(ed):
-    a, b = _entry(1, "2003-07-01", "A.1"), _entry(2, "2003-07-01", "A.2")
+    a, b = _entry(1, "2003-07-01", "M.A2003182.061.2020150024124"), _entry(2, "2003-07-01", "M.A2003182.061.2021001000000")
     g = [{"title": x["title"], "id": x["id"], "updated": x["updated"], "day": "2003-07-01"} for x in (a, b)]
-    with pytest.raises(ValueError, match=r"A\.1 \(G1-X.*A\.2 \(G2-X"):
+    with pytest.raises(ValueError, match=r"024124 \(G1-X, produced 2020150024124\).*000000 \(G2-X, produced 2021001000000\)"):
         ed.by_day(g)
 
 
@@ -120,15 +142,43 @@ def test_signed_redirect_url_redacted_from_errors(ed, tmp_path):
     assert ei.value.__cause__ is None and ei.value.__suppress_context__
 
 
-def test_session_reads_netrc_for_urs_only(ed, tmp_path, monkeypatch):
-    nrc = tmp_path / "netrc"
-    nrc.write_text("machine urs.earthdata.nasa.gov login someuser password pw-SECRET\n")
-    nrc.chmod(0o600)
-    monkeypatch.setenv("NETRC", str(nrc))
+def _home_netrc(tmp_path, monkeypatch, mode=0o600, pw="pw-SECRET"):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    (home / ".netrc").write_text(f"machine urs.earthdata.nasa.gov login user-XYZ password {pw}\n")
+    (home / ".netrc").chmod(mode)
+    decoy = tmp_path / "decoy_netrc"
+    decoy.write_text("machine urs.earthdata.nasa.gov login decoy password DECOY\n")
+    decoy.chmod(0o600)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NETRC", str(decoy))  # must be ignored
+    return home
+
+
+def test_session_auth_from_home_netrc_for_urs_only(ed, tmp_path, monkeypatch):
+    _home_netrc(tmp_path, monkeypatch)
     s = ed.session()
-    assert s.trust_env
-    assert requests.utils.get_netrc_auth("https://urs.earthdata.nasa.gov/oauth/authorize") == ("someuser", "pw-SECRET")
-    assert requests.utils.get_netrc_auth("https://data.lpdaac.earthdatacloud.nasa.gov/x.hdf") is None
+    assert not s.trust_env and s.auth is None
+    for url, want in (("https://urs.earthdata.nasa.gov/oauth/authorize", True), ("http://urs.earthdata.nasa.gov/x", False),
+                      ("https://data.lpdaac.earthdatacloud.nasa.gov/x.hdf", False), ("https://s3.x/y?sig=1", False)):
+        prep = requests.Request("GET", url, headers={"Authorization": "stale"}).prepare()
+        s.rebuild_auth(prep, None)
+        assert ("Authorization" in prep.headers) == want, url
+        if want:
+            assert prep.headers["Authorization"] == requests.auth._basic_auth_str("user-XYZ", "pw-SECRET")  # not DECOY
+    assert not ed.cmr_session().trust_env
+
+
+def test_session_refuses_netrc_not_0600(ed, tmp_path, monkeypatch):
+    _home_netrc(tmp_path, monkeypatch, mode=0o644)
+    with pytest.raises(PermissionError, match="0600"):
+        ed.session()
+
+
+def test_url_cleaning(ed):
+    u = "https://h/a/MOD11C1.A2003182.061.2020.hdf?X-Amz-Signature=S#f"
+    assert ed.clean_url(u) == "https://h/a/MOD11C1.A2003182.061.2020.hdf"
+    assert ed.file_name(u) == "MOD11C1.A2003182.061.2020.hdf"
 
 
 # ----------------------------------------------------------------------------- modis_cmg.py
@@ -267,16 +317,16 @@ def syn(mc, ed, tmp_path, monkeypatch):
     monkeypatch.setitem(mc.PRODUCTS, "TST", {"concept": "C9", "read": ["A", "Q"], "good": rule, "note": "test."})
     monkeypatch.setitem(mc.PRODUCTS, "TSTB", {"concept": "C8", "read": ["A", "Q"], "good": rule, "note": "test.",
                                               "biweekly": True})
-    st = {"real_pixel_pos": mc.pixel_pos}
+    st = {"real_pixel_pos": mc.pixel_pos, "real_fetch": mc.ed.fetch_granule}
     monkeypatch.setattr(mc, "era5_land", lambda p: (_IDX, {"era5_store": "x"}))
     monkeypatch.setattr(mc, "pixel_pos", lambda idx: _POS)
     monkeypatch.setattr(mc.ed, "collection_start", lambda c, session=None: "2003-07-01")
     src = tmp_path / "src"
     src.mkdir()
-    st.update({"days": ["2003-07-01", "2003-07-02", "2003-07-04"], "scale": {}, "fetched": [], "make": None})
+    st.update({"days": ["2003-07-01", "2003-07-02", "2003-07-04"], "scale": {}, "fetched": [], "make": None, "query": ""})
 
     def granules(concept, start, end, session=None, day_of=None):
-        return [{"title": f"TST.A2003{181 + int(d[-2:]):03d}.061", "url": f"https://h/TST.{d}.hdf", "size_mb": 0.0,
+        return [{"title": f"TST.A2003{181 + int(d[-2:]):03d}.061", "url": f"https://h/TST.{d}.hdf{st['query']}", "size_mb": 0.0,
                  "day": d, "id": f"G{d}", "updated": "u", "time_start": d, "time_end": d}
                 for d in st["days"] if start <= d <= end]
 
@@ -347,8 +397,52 @@ def test_raw_deleted_after_commit_kept_on_failure(mc, syn):
     syn["scale"]["2003-07-02"] = 0.05
     with pytest.raises(ValueError, match="scale_factor"):
         mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", session=object())
-    assert [p.name for p in raw.iterdir()] == ["TST.2003-07-02.hdf"]  # not committed -> raw kept, status 0
+    assert list(raw.iterdir()) == []  # mismatching granule dropped from the raw cache, not reused
     assert zarr.open_group(syn["store"])["day_status"][1] == 0
+
+
+def test_rewrite_of_absent_day_resets_status_first(mc, syn):
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-03", session=object())
+    assert zarr.open_group(syn["store"])["day_status"][2] == 2
+    syn["days"].append("2003-07-03")
+    syn["scale"]["2003-07-03"] = 0.05  # fails mid-rewrite
+    with pytest.raises(ValueError, match="scale_factor"):
+        mc.run("TST", syn["store"], "2003-07-03", "2003-07-03", session=object())
+    assert zarr.open_group(syn["store"])["day_status"][2] == 0
+
+
+def test_resume_deletes_raw_left_after_commit(mc, syn):
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-02", keep_raw=True, session=object())
+    raw = syn["store"].with_name("TST.zarr.raw")
+    assert len(list(raw.iterdir())) == 2
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-02", keep_raw=True, session=object())
+    assert len(list(raw.iterdir())) == 2  # keep_raw honoured
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-02", session=object())
+    assert list(raw.iterdir()) == []
+
+
+def test_resume_validates_store_layout(mc, syn, monkeypatch):
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    with pytest.raises(ValueError, match="does not match"):
+        mc.run("TSTB", syn["store"], "2003-07-01", "2003-07-31", session=object())  # other product / time axis
+    monkeypatch.setattr(mc, "era5_land", lambda p: (_IDX[::-1], {"era5_store": "x"}))
+    with pytest.raises(ValueError, match="does not match"):
+        mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", session=object())  # other cell order
+    assert list(zarr.open_group(syn["store"])["day_status"][:2]) == [1, 0]
+
+
+def test_run_needs_a_year_or_explicit_window(mc):
+    with pytest.raises(SystemExit):
+        mc.main(["run", "--product", "MOD11C1"])
+    with pytest.raises(SystemExit):
+        mc.main(["run", "--product", "MOD11C1", "--start", "2003-01-01"])
+
+
+def test_sbatch_run_requires_year(tmp_path):
+    sb = _DL.parents[3] / "scripts/cluster/landbench/earthdata.sbatch"
+    env = {"PATH": "/usr/bin:/bin", "SLURM_SUBMIT_DIR": str(tmp_path), "SRC": "nosuch", "CMD": "run", "EXTRA": ""}
+    r = subprocess.run(["bash", str(sb)], env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "YEAR" in r.stderr
 
 
 def test_resume_skips_ok_days(mc, syn):
@@ -413,12 +507,51 @@ def test_parity_real_grid_against_granule(mc, syn, tmp_path, monkeypatch):
         mc.parity("TST", syn["store"], hdf)
 
 
-def test_no_credential_in_outputs(mc, syn, tmp_path, monkeypatch, capsys):
-    nrc = tmp_path / "netrc"
-    nrc.write_text("machine urs.earthdata.nasa.gov login user-XYZ password pw-SECRET-42\n")
-    monkeypatch.setenv("NETRC", str(nrc))
-    mc.run("TST", syn["store"], "2003-07-01", "2003-07-04", session=mc.ed.session())
+class _Transport(requests.adapters.BaseAdapter):
+    """Earthdata at the transport: data host -> URS (OAuth, query token) -> signed S3 link -> body (or a reset)."""
+
+    def __init__(self, body, fail=False):
+        super().__init__()
+        self.body, self.fail, self.seen = body, fail, []
+
+    def send(self, request, **kw):
+        host = urlsplit(request.url).hostname
+        self.seen.append((host, "Authorization" in request.headers))
+        r = requests.Response()
+        r.request, r.url, r.headers, body = request, request.url, requests.structures.CaseInsensitiveDict(), b""
+        if host == "h":
+            r.status_code, r.headers["Location"] = 302, "https://urs.earthdata.nasa.gov/oauth/authorize?state=STATE-SECRET"
+        elif host == "urs.earthdata.nasa.gov":
+            r.status_code, r.headers["Location"] = 302, "https://s3.x/TST.hdf?X-Amz-Signature=SIG-SECRET"
+        elif self.fail:
+            raise requests.ConnectionError(f"connection reset for {request.url}")
+        else:
+            r.status_code, body = 200, self.body
+            r.headers.update({"content-type": "application/octet-stream", "content-length": str(len(body))})
+        r.raw = io.BytesIO(body)
+        return r
+
+    def close(self):
+        pass
+
+
+def test_no_credential_or_signed_url_in_outputs(mc, syn, tmp_path, monkeypatch, capsys):
+    home = _home_netrc(tmp_path, monkeypatch, pw="pw-SECRET-42")
+    monkeypatch.setattr(mc.ed, "fetch_granule", syn["real_fetch"])
+    monkeypatch.setattr(sys.modules["_common"].time, "sleep", lambda s: None)
+    syn["query"] = "?token=CMR-SECRET"
+    s = mc.ed.session()
+    tr = _Transport(_write(tmp_path / "body.nc", *_day_arrays(1)).read_bytes())
+    s.mount("https://", tr)
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-03", session=s)
+    assert {h for h, auth in tr.seen if auth} == {"urs.earthdata.nasa.gov"} and ("h", False) in tr.seen
+    tr.fail = True
+    with pytest.raises(mc.ed.FetchError) as ei:
+        mc.run("TST", syn["store"], "2003-07-04", "2003-07-04", session=s)
     out = capsys.readouterr()
-    blobs = [out.out, out.err] + [p.read_bytes().decode("latin-1") for d in tmp_path.iterdir() if d != nrc and d.is_dir()
-                                  for p in d.rglob("*") if p.is_file()]
-    assert not any(x in b for b in blobs for x in ("pw-SECRET-42", "user-XYZ", "netrc"))
+    files = [p for d in tmp_path.iterdir() if d.is_dir() and d != home for p in d.rglob("*")]
+    blobs = [out.out, out.err, str(ei.value), "\n".join(str(p) for p in files)] + \
+        [p.read_bytes().decode("latin-1") for p in files if p.is_file()]
+    assert "OK TST 2003-07-01" in out.out and "s3.x" in str(ei.value)  # the sentinels did reach the code
+    for x in ("pw-SECRET-42", "user-XYZ", "CMR-SECRET", "STATE-SECRET", "SIG-SECRET", "netrc"):
+        assert not any(x in b for b in blobs), x
