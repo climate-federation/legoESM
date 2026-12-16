@@ -232,10 +232,11 @@ def _band_columns(zh, zf, g, rd, cpd, gfr):
                 sig, 20.0, 1.0))
     # calm window edges (speed_width_m_s; v != 0 so ATAN(v/ZU) feels ZU) and total
     # low-level wind < 0.1 m/s (critical level inside the 1-2 stdh layer)
-    def calm(u0):
-        return lambda z: (u0 + 0.0 * z, 0.05 + 0.0 * z)
-    out.append(("window_neg", _column(zh, zf, g, rd, ts, calm(-0.095)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
-    out.append(("window_pos", _column(zh, zf, g, rd, ts, calm(0.095)), 300.0, 0.6, -0.8, sig, 10.0, 1.0))
+    def calm(u0, v0):
+        return lambda z: (u0 + 0.0 * z, v0 + 0.0 * z)
+    out.append(("window_neg", _column(zh, zf, g, rd, ts, calm(-0.095, 0.05)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
+    # |(u, v)| = 0.097 < Gvsec: also the speed-floor arm of MAX(SQRT(ulow**2 + vlow**2), Gvsec)
+    out.append(("window_pos", _column(zh, zf, g, rd, ts, calm(0.095, 0.02)), 300.0, 0.6, -0.8, sig, 10.0, 1.0))
     # shear floor MAX(|dzvpf|, Gvsec) of the Richardson number inside the floor_rel_width
     # band: the wind grows by 1.005 Gvsec per level (westerly, theta = 0: projected = u)
     ke = zf.size

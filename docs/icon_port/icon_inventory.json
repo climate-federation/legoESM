@@ -3249,37 +3249,38 @@
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 110,
     "name": "sso",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported as icon_sso_drag (standalone, not wired; vote S1); sso/sso_setup/gw_stress/gw_profil in one module; hard form bitwise vs compiled oracle; interface x0.125 + ssolim cap not ported (KNOWN DIFFERENCE)"
    },
    {
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 540,
     "name": "sso_setup",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 1108,
     "name": "gw_stress",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 1207,
     "name": "gw_profil",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    }
   ],
   "nwp_gwd_orr_ern_bechtold": [
