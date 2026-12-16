@@ -99,7 +99,7 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | Y3 | document "inputs finite everywhere" (vs safe operands in inactive cells) | A | A | B | A |
 | Y4 | document double-build parity for REAL(vp) outputs | A | A | A | A |
 | Y5 | thin bottom layers in the synthetic grid (vs separate cover_cosmo fixture) | A | A | B | A |
-| Z1 | config raises when tune_cu_alfa > 0 and tune_cu_cdnc <= 50e6 (ICON divides by tune_cu_cdnc - 50e6) | A | A | CODEX_Z1 | A |
+| Z1 | config raises when tune_cu_alfa > 0 and tune_cu_cdnc <= 50e6 (ICON divides by tune_cu_cdnc - 50e6) | A | A | A | A |
 
 ## Review record
 
