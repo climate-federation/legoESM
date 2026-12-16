@@ -2,19 +2,24 @@ File '/burg/glab/users/pg2328/_icon_oracle_build/ext/iconmath/src/support/mo_mat
 Lines executed:4.79% of 376
 Branches executed:7.41% of 324
 Taken at least once:5.56% of 324
+Calls executed:0.00% of 10
 File '/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_aes/tmx/mo_tmx_numerics.f90'
 Lines executed:63.04% of 46
 Branches executed:95.24% of 42
 Taken at least once:66.67% of 42
+Calls executed:25.00% of 4
 File '/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90'
 Lines executed:100.00% of 81
 Branches executed:100.00% of 46
 Taken at least once:76.09% of 46
-File '/burg/glab/users/pg2328/_icon_oracle_build/out/tmx_11793974/extract/tmx_vdf_atmo_x.f90'
+Calls executed:100.00% of 16
+File '/burg/glab/users/pg2328/_icon_oracle_build/out/tmx_11794491/extract/tmx_vdf_atmo_x.f90'
 Lines executed:99.35% of 155
 Branches executed:100.00% of 179
 Taken at least once:71.51% of 179
-File '/burg/glab/users/pg2328/_icon_oracle_build/out/tmx_11793974/extract/tmx_vert_interp_les_x.f90'
+Calls executed:100.00% of 13
+File '/burg/glab/users/pg2328/_icon_oracle_build/out/tmx_11794491/extract/tmx_vert_interp_les_x.f90'
 Lines executed:96.88% of 32
 Branches executed:100.00% of 24
 Taken at least once:79.17% of 24
+Calls executed:100.00% of 5

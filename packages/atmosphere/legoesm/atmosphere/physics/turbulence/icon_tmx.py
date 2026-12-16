@@ -23,8 +23,9 @@ repo's surface code (fixed decision), so ``mo_tmx_surface`` / ``mo_vdf_sfc`` /
 
 Arrays are ``[ncol, nlev]`` (full levels) or ``[ncol, nlev+1]`` (half levels),
 index 0 = model top (ICON's ``jk = 1``).  Every expression keeps the Fortran
-evaluation order, every MIN/MAX gfortran 10.2's operand order and NaN / signed-zero
-rule (``fmax_gf10`` / ``fmin_gf10``, compiled probe, vote V24), every real power ``**`` goes through the ``_pow`` hook
+evaluation order, every MIN/MAX gfortran 10.2's NaN / signed-zero rule
+(``fmax_gf10`` / ``fmin_gf10``, vote V24) with the operand order the compiler emitted at
+that call site (read from the oracle's disassembly, RULES.md T2), every real power ``**`` goes through the ``_pow`` hook
 (gfortran calls glibc ``pow`` for every REAL exponent), and vertical sums run
 level by level as the Fortran loop.
 
@@ -51,7 +52,7 @@ is taken as 0 instead of ``inf``, ``_sqrt0``, vote V19).
 Requires ``nlev >= 3`` (ICON's quadratic top / surface extrapolation in
 :func:`full_to_half`).
 
-KNOWN DIFFERENCE (smooth default vs ICON), measured on the 9 banked oracle cases
+KNOWN DIFFERENCE (smooth default vs ICON), measured on the 9 finite banked oracle cases
 (oracle job 11793892), stored per case and column in
 ``tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json``.  Largest
 ``|default - ICON|``, eddy viscosity as a fraction of the case's max ``|km|``, one
@@ -253,14 +254,15 @@ def stability_term_classic(mech_prod, bruvais, rpr, positive_part_rel_width):
     (vote V11)."""
     x = 0.5 * mech_prod - rpr * bruvais
     if positive_part_rel_width == 0:
-        return _sqrt0(fmax(0.0, x))
+        return _sqrt0(fmax(x, 0.0))     # MAX(0, x) compiles as (x > 0) ? x : 0 (RULES.md T2)
     return sqrt_positive_part_rel(x, jnp.abs(0.5 * mech_prod) + jnp.abs(rpr * bruvais), positive_part_rel_width)
 
 
 def stability_term_louis(sw, mech_prod, bruvais, rpr, louis_b, louis_factor, ri_abs_width):
     """``stability_term_louis``: ``Ri = 2 N2 / MAX(eps, mech_prod)``,
     ``f = MAX(1 - Ri rPr, MIN(1, (1/(1 + b s |Ri|))**4))``, ``SQRT(0.5 mech_prod f)``."""
-    ri = stable_div(2.0 * bruvais, fmax(_EPS_LOUIS, mech_prod))   # no 1/floor**2 in the derivative (fp32)
+    # MAX(eps, mp) compiles as (mp > eps) ? mp : eps (RULES.md T2); stable_div: no 1/floor**2 in the derivative
+    ri = stable_div(2.0 * bruvais, fmax(mech_prod, _EPS_LOUIS))
     louis = fmin(1.0, _pow(1.0 / (1.0 + louis_b * louis_factor * abs_tanh(ri, ri_abs_width)), _LOUIS_EXP))
     return _sqrt0(0.5 * mech_prod * _max(sw, 1.0 - ri * rpr, louis))
 

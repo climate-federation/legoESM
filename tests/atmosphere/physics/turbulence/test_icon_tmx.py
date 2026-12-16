@@ -70,11 +70,16 @@ def test_icon_tmx_mutant_control_differs():
 
 
 def test_nan_signed_zero_cases_reach_the_call_sites():
-    """V27 fixtures are not vacuous: the oracle's km_ic carries NaN (Louis and classic)
-    and a -0 (classic, MAX(0, -0) = -0) in the injected columns."""
+    """V27 fixtures are not vacuous.  Louis column 10 (NaN N2): km_ic NaN, and km_c NaN
+    through MAX(km_min, NaN).  Classic, where gfortran emitted MAX(0, x) as (x > 0) ? x : 0
+    (RULES.md T2): column 11 (x = NaN) gives 0, column 12 (x = -0) gives +0; the
+    source-order rule (a > b) ? a : b would give NaN and -0."""
     louis, classic = (np.load(FIX / f"{c}.npz")["out_km_ic"] for c in ("nan_signed_zero", "nan_signed_zero_classic"))
-    assert np.isnan(louis[10]).any() and np.isnan(classic[11]).any()
-    assert np.signbit(classic[12][classic[12] == 0.0]).any()
+    louis_c = np.load(FIX / "nan_signed_zero.npz")["out_km_c"]
+    assert np.isnan(louis[10]).any() and np.isnan(louis_c[10]).any()
+    assert (classic[11][20:22] == 0.0).all() and not np.signbit(classic[11][20:22]).any()
+    z = classic[12][3:8]
+    assert (z == 0.0).all() and not np.signbit(z).any()
 
 
 def test_icon_tmx_swapped_minmax_control_differs():
@@ -82,7 +87,7 @@ def test_icon_tmx_swapped_minmax_control_differs():
     out = _compare("--libm", "--swap-minmax")
     line = [x for x in out.splitlines() if x.startswith("RESULT")][-1]
     assert " 0 differ" not in line, line
-    assert "nan_signed_zero/km_ic: DIFF" in out and "nan_signed_zero_classic/km_ic: DIFF" in out, out[-4000:]
+    assert "nan_signed_zero/km_c: DIFF" in out and "nan_signed_zero_classic/km_ic: DIFF" in out, out[-4000:]
 
 
 def test_minmax_rule_matches_compiled_gfortran():

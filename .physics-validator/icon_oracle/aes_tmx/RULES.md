@@ -6,7 +6,7 @@ Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_aes/tmx/mo_tmx_smag
 sha256 per routine, file sha256 pinned; `banked/extract_manifest.txt`), libiconmath
 a66ba16b `mo_math_utilities.F90` (`tdma_solver_vec`), `mo_aes_thermo.f90`. gfortran
 10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8` control build and a
-`--coverage` build; all three bitwise equal on every banked output (job 11793974).
+`--coverage` build; all three bitwise equal on every banked output (job 11794491).
 Harness: `oracle_wrapper.f90` (BIND(C) entries), `stubs.f90` (framework types only, no
 arithmetic), `fixtures.py`, `run_oracle.py`, `scripts/cluster/icon_physics/build_run_tmx_oracle.sbatch`.
 Port: `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tmx.py`.
@@ -21,7 +21,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | T1 | `(dzh*area)**0.33333_wp`, `**2._wp`, `**4._wp`, `(p0ref/p)**rd_o_cpd` | real(8), -O0 | `_pow` hook |
-| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0: `(a > b) ? a : b`, `(a < b) ? a : b` (compiled probe `banked/probe_minmax.npz`: NaN, +-0, +-inf, both orders; differs from gfortran 8 on 16 NaN / signed-zero pairs) | `icon_switches.fmax_gf10/fmin_gf10` (hard), `Switches.max` (smooth) (vote V24) |
+| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0 emits one `maxsd`/`minsd` per site, `(p > q) ? p : q` / `(p < q) ? p : q`, but WHICH operand is `p` is the compiler's choice per call site (`banked/minmax_sites.txt`, disassembly): `MAX(eps_louis, mp)` -> `p = mp`; classic `MAX(0, x)` -> `p = x`; `MIN(1, f)`, `MAX(1 - Ri rPr, .)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` -> `p` = first operand. Helpers: compiled probe `banked/probe_minmax.npz` (two-variable MAX/MIN, NaN, +-0, +-inf) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` per site (hard), `Switches.max` (smooth) (V24; site order from the binary, round 3) |
 | T3 | `tdma_solver_vec` (libiconmath) | no pivoting, no clamp | `thomas_solve(..., operation_order="icon_tdma")`: `c'=c/b`, `d'=d/b`, `m=1/(b-c'a)`, `c'=c*m`, `d'=(d-d'a)*m`, back sweep `x=d'-c'x(k+1)` (vote V3) |
 | T4 | vertical loop sum (`compute_internal_energy_vi`) | sequential, top to bottom | Python loop over levels from 0 |
 | T5 | `jk = 2..nlev` loops writing half levels; boundaries copied (`kh(1)=kh(2)`) | Smagorinsky_model, Assign_constant_eddy_viscosity | interior slice + `_pad_ends` |
@@ -65,9 +65,10 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 
 ## Evidence
 
-- Oracle builds (job 11793974, worktree 8a74880f2b; first banked by job 11793892): oracle, no-flag control and coverage builds
-  BITWISE on all 9 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`, `louis_land_off`, `louis_ice_off`,
-  `km_const_scaled`, `fine_grid`; 24 columns x 40 levels each). `banked/manifest.txt`.
+- Oracle builds (job 11794491, worktree 4e6e77906a; first banked by job 11793892): oracle, no-flag control and coverage builds
+  BITWISE on all 11 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`, `louis_land_off`, `louis_ice_off`,
+  `km_const_scaled`, `fine_grid`, `nan_signed_zero`, `nan_signed_zero_classic`; 24 columns x 40 levels each;
+  the nan_* cases are hard-limit only, NaN compared by position). `banked/manifest.txt`.
 - Port vs oracle, hard limit: all arrays BITWISE in eager (op-by-op) execution, with the glibc pow
   hook and with XLA's pow (both gated in CI). Under `jax.jit` only the closure's agreement to
   rtol 1e-13 is tested; bitwise is not claimed for jitted execution. Mutant control (repo normalised Thomas order instead of T3): arrays downstream
@@ -128,6 +129,9 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V22 | gradient tests: `||g - g_hard|| > 1e-6 ||g_hard||` | A | A | A |
 | V23 | nlev >= 3 documented, no new error | A | B | A |
 | V24 | gfortran 10.2 MIN/MAX rule: add `fmax_gf10`/`fmin_gf10` to icon_switches, used by TMX (B) vs rebuild with gfortran 8.5 (A) vs record difference (C) | B | B | B |
+| V25 | CI step for the TMX tests in this PR (A) vs coordinator item (B) | B | B | B |
+| V26 | floor-only stored gap on oracle km_ic (A) vs direct test only (B) vs new fixture (C) | A | A | A |
+| V27 | NaN / signed-zero oracle cases (A) vs helper probe only (B) | A | B | A |
 
 ## Review record
 
@@ -156,3 +160,18 @@ only; gfortran 10.2 MIN/MAX probe compiled and banked -> it differs from the gfo
 `$OUT/build` dirs; `cvair` docstring units; `_mp` marked not ported. Not adopted: band collapse
 of the classic root at mp = 0 / N^2 -> 0- (the |N| kink is physical, gradient finite, rest-state
 test); eps-floor smoothing (V21); an isolated km_c stored-gap arm (covered by the direct km_min test).
+Round 3 (head bd0273591a): GLM SHIP (MED-verify: interior th_ic is linear in `wgtfac_c` in ICON,
+mo_nh_vert_interp_les full2half; confirmed, no change). codex FIX:
+- `sqrt_positive_part_rel` returned 0 for NaN -> NaN in both width modes, test.
+- floor and Louis MAX share `limiter_rel_width` -> floor-only stored gap on the oracle's km_ic
+  (`km_floor`, V26); 1 banked column enters the band (louis_ice_off, 8.8e-7), count pinned.
+- operand order at call sites unobservable on finite fixtures -> `nan_signed_zero(_classic)` cases
+  (V27). COUNTEREXAMPLE: the classic case showed `MAX(0, NaN) = 0` in the oracle while the probe
+  rule gave NaN; the disassembly shows gfortran chose the operand order per site (T2 revised,
+  `banked/minmax_sites.txt`), port repaired at `MAX(0, x)` and `MAX(eps_louis, mp)`; a
+  `--swap-minmax` control must fail. The eps site's order is not observable in any output
+  (a NaN mp also multiplies the root), it follows the binary.
+- build refuses dirty ICON / iconmath trees. Inventory `step_forward_explicit_euler`: codex said it
+  advances the state; refuted, its body is `Compute()` and a `!TBD` comment (note sharpened).
+- GLM LOW not acted on (head moved for codex items): extreme `|1 - Ri rPr|` sweep, fp32 test at
+  N2 = 2e-2 (Ri divides by `MAX(1e-28, mp)` through stable_div; covered by the derivative form).

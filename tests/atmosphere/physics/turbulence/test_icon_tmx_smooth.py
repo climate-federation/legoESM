@@ -34,6 +34,7 @@ _spec.loader.exec_module(sg)
 GAPS = json.loads(Path(__file__).with_name("icon_tmx_smooth_gaps.json").read_text())
 CASES = {name: (fx, st) for name, fx, st in sg.cases(PV / "banked")}
 DEFAULT = tmx.IconTmxConfig()
+KM_FLOOR_COLUMNS = 1        # banked columns entering the km_min band (louis_ice_off, gap 8.8e-7)
 
 
 def test_defaults_and_hard_limit():

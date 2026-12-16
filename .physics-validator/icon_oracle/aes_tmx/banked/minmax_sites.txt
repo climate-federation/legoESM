@@ -1,0 +1,66 @@
+# gfortran 10.2 -O0 oracle objects (job 11794491): every maxsd/minsd with the preceding 6 instructions.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== mo_tmx_smagorinsky.o <__mo_tmx_smagorinsky_MOD_stability_term_louis>:
+      14:	mov    %rcx,-0x40(%rbp)
+      18:	mov    %r8,-0x48(%rbp)
+      1c:	movsd  0x0(%rip),%xmm0        # 24 <__mo_tmx_smagorinsky_MOD_stability_term_louis+0x24>
+			20: R_X86_64_PC32	__mo_tmx_smagorinsky_MOD_eps_louis-0x4
+      24:	mov    -0x28(%rbp),%rax
+      28:	movsd  (%rax),%xmm1
+      2c:	maxsd  %xmm0,%xmm1
+== mo_tmx_smagorinsky.o <__mo_tmx_smagorinsky_MOD_stability_term_louis>:
+			a0: R_X86_64_PC32	.rodata+0x44
+      a4:	movapd %xmm0,%xmm1
+      a8:	movq   %rax,%xmm0
+      ad:	callq  b2 <__mo_tmx_smagorinsky_MOD_stability_term_louis+0xb2>
+			ae: R_X86_64_PLT32	pow-0x4
+      b2:	movsd  -0x50(%rbp),%xmm1
+      b7:	minsd  %xmm0,%xmm1
+== mo_tmx_smagorinsky.o <__mo_tmx_smagorinsky_MOD_stability_term_louis>:
+      bf:	movsd  (%rax),%xmm0
+      c3:	movapd %xmm0,%xmm2
+      c7:	mulsd  -0x8(%rbp),%xmm2
+      cc:	movsd  0x0(%rip),%xmm0        # d4 <__mo_tmx_smagorinsky_MOD_stability_term_louis+0xd4>
+			d0: R_X86_64_PC32	.rodata+0x3c
+      d4:	subsd  %xmm2,%xmm0
+      d8:	maxsd  %xmm1,%xmm0
+== mo_tmx_smagorinsky.o <__mo_tmx_smagorinsky_MOD_stability_term_classic>:
+     13c:	mov    -0x28(%rbp),%rax
+     140:	movsd  (%rax),%xmm3
+     144:	mov    -0x20(%rbp),%rax
+     148:	movsd  (%rax),%xmm2
+     14c:	mulsd  %xmm3,%xmm2
+     150:	subsd  %xmm2,%xmm0
+     154:	maxsd  %xmm1,%xmm0
+== mo_tmx_smagorinsky.o <__mo_tmx_smagorinsky_MOD_compute_mixing_length>:
+			1975: R_X86_64_PC32	.rodata+0x6c
+    1979:	movapd %xmm0,%xmm1
+    197d:	movq   %rdx,%xmm0
+    1982:	callq  1987 <__mo_tmx_smagorinsky_MOD_compute_mixing_length+0x65a>
+			1983: R_X86_64_PLT32	pow-0x4
+    1987:	movsd  -0x1b8(%rbp),%xmm1
+    198f:	minsd  %xmm0,%xmm1
+== tmx_vdf_atmo_x.o <__tmx_vdf_atmo_x_MOD_interpolate_eddy_viscosity2cell>:
+    13ad:	movsd  (%rdx),%xmm1
+    13b1:	addsd  %xmm2,%xmm1
+    13b5:	movapd %xmm1,%xmm2
+    13b9:	movsd  0x0(%rip),%xmm1        # 13c1 <__tmx_vdf_atmo_x_MOD_interpolate_eddy_viscosity2cell+0x1e6>
+			13bd: R_X86_64_PC32	.rodata+0x56c
+    13c1:	mulsd  %xmm2,%xmm1
+    13c5:	maxsd  %xmm1,%xmm0
+== mo_aes_thermo.o <__mo_aes_thermo_MOD_dewpoint_temperature>:
+     559:	movsd  0x0(%rip),%xmm0        # 561 <__mo_aes_thermo_MOD_dewpoint_temperature+0xf5>
+			55d: R_X86_64_PC32	.rodata+0x3c
+     561:	subsd  -0x18(%rbp),%xmm0
+     566:	movapd %xmm0,%xmm3
+     56a:	divsd  %xmm3,%xmm2
+     56e:	movapd %xmm2,%xmm0
+     572:	minsd  %xmm1,%xmm0
+== mo_aes_thermo.o <__mo_aes_thermo_MOD_saturation_adjustment>:
+    1395:	movsd  (%rax,%rdx,8),%xmm0
+    139a:	addsd  %xmm1,%xmm0
+    139e:	movsd  -0x118(%rbp),%xmm2
+    13a6:	movapd %xmm0,%xmm1
+    13aa:	subsd  %xmm2,%xmm1
+    13ae:	pxor   %xmm0,%xmm0
+    13b2:	maxsd  %xmm1,%xmm0
