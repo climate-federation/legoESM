@@ -91,6 +91,17 @@ def test_unknown_launch_flux_mode_raises():
         cp.run(z, m, cp.config(m, launch_flux_mode="bogus"))
 
 
+def test_both_wms_schemes_in_one_composite_are_refused():
+    """ifs_wms and icon_wms share one carry: a composite of both is refused."""
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.integration import get_gwd_fn
+    from legoesm.driver.config import ExperimentConfig
+    with pytest.raises(ValueError, match="at most one stateful"):
+        get_gwd_fn(GravityWaveDragConfig(scheme="ifs_wms+icon_wms"))
+    with pytest.raises(ValueError, match="stateful"):
+        ExperimentConfig(gravity_wave_drag="ifs_wms+icon_wms").validate_strict()
+
+
 @pytest.mark.parametrize("field", sorted(GAPS))
 def test_gap_at_the_default_per_column(field):
     widths = cp.WIDTHS if field == "all_default" else dict(cp.HARD, **{field: cp.WIDTHS[field]})
