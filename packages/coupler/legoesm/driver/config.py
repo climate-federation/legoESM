@@ -2716,11 +2716,13 @@ class ExperimentConfig(NamedTuple):
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
         if not self.column_loop_lane:
-            if {"ifs_wms", "icon_wms"} & set(self.gravity_wave_drag.split("+")):
+            for _wms in ("ifs_wms", "icon_wms"):
+                if _wms not in self.gravity_wave_drag.split("+"):
+                    continue
                 # Worded without the field name: the lane depends on other
                 # flags, so parse_gwd_spec's single-flag probe must not fire.
                 errors.append(
-                    "ifs_wms / icon_wms drag runs only on the MPAS column lane, which "
+                    f"{_wms} drag runs only on the MPAS column lane, which "
                     "carries its retained wind tendencies")
             if self.ifs_methox:
                 errors.append(

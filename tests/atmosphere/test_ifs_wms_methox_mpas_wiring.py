@@ -135,3 +135,5 @@ def test_validate_strict_refuses_ifs_schemes_off_column_lane():
         ExperimentConfig(ifs_methox=True).validate_strict()
     with pytest.raises(ValueError, match="ifs_wms drag runs only"):
         ExperimentConfig(gravity_wave_drag="ifs_wms").validate_strict()
+    with pytest.raises(ValueError, match="icon_wms drag runs only"):
+        ExperimentConfig(gravity_wave_drag="mcfarlane+icon_wms").validate_strict()
