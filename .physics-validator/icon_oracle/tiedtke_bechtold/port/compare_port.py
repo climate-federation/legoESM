@@ -393,11 +393,13 @@ BUD = []
 
 
 def budgets(name, th, K, ktdia, x, o):
-    """Vote S11/H7: per-case column budgets of the port's CUMASTRN, each
-    max_col |residual| / max_col |scale| (fp64).  Water: vapour tendency + detrained
-    condensate (rho tendencies x dz) + surface rain/snow flux.  Enthalpy (liquid-water
-    static energy frame): cp dT + Lv dq - Lf (detrained ice + surface snow), with the
-    column KE tendency u du + v dv added (LMFUVDIS returns it as heat)."""
+    """Votes S11/H7/E1-E3: per-case column budgets of the port's CUMASTRN (fp64).
+    Returns (name, water residual / max column drying, enthalpy residuals per column,
+    max column heating, KE pairing residual / max column dissipation heating).
+    Water: vapour tendency + detrained condensate (rho tendencies x dz) + surface
+    rain/snow flux.  Enthalpy (frame cp dT + Lv dq - Lf (detrained ice + surface snow)):
+    does not close (finding, E2).  KE pairing: column cp x LMFUVDIS heating + column
+    u du + v dv (E3)."""
     a = {k: np.asarray(v) for k, v in o.items()}
     xi = {k: np.asarray(v) for k, v in x.items()}
     g = th.RG
@@ -417,8 +419,9 @@ def budgets(name, th, K, ktdia, x, o):
     heat = np.sum(th.RCPD * dt * dp, 1) / g
     ke = np.sum((xi["puen"][sl] * du + xi["pven"][sl] * dv) * dp, 1) / g
     enth = heat + th.RLVTT * col_q - (th.RLSTT - th.RLVTT) * (ice + snow)
+    dis = np.sum(th.RCPD * w(a["dtdt_uvdis"]) * dp, 1) / g
     r = lambda res, sc: float(np.max(np.abs(res)) / max(np.max(np.abs(sc)), 1e-300))  # noqa: E731
-    return name, r(water, col_q), r(enth, heat), r(enth + ke, heat), r(ke, heat)
+    return name, r(water, col_q), enth, float(np.max(np.abs(heat))), r(dis + ke, dis)
 
 
 def cumastrn_gaps(fix, tdir, sets=SETS):
@@ -437,6 +440,38 @@ def cumastrn_gaps(fix, tdir, sets=SETS):
             v = v if v.ndim == 1 else v[:, 1:]
             d = float(np.max(np.abs(v.astype(float) - ref))) if v.size else 0.0
             out.append((f"{name} {k}", d / max(float(np.max(np.abs(ref))) if ref.size else 0.0, 1e-300)))
+    return out
+
+
+def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
+    """Vote S10, whole glue at the smooth default: reverse-mode gradient of
+    L = sum(ptent) * cp + sum(ptenq) * Lv + sum(ptenu**2 + ptenv**2) w.r.t. (T, q, u, v)
+    finite in every case, nonzero in convecting ones; and a central finite difference of
+    L along a fixed random direction (step eps x the field scale) vs the gradient, rel.
+    error reported per case (the callees are still hard, so a step crossing one of their
+    switches may disagree: reported, not asserted)."""
+    out = []
+    rng = np.random.default_rng(0)
+    for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
+        keys = ("pten", "pqen", "puen", "pven")
+
+        def loss(v, x=x, th=th, K=K, ktdia=ktdia, dt=dt, p=p):
+            o = jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False))(
+                dict(x, **dict(zip(keys, v))))
+            return (jnp.sum(o["ptent"]) * th.RCPD + jnp.sum(o["ptenq"]) * th.RLVTT
+                    + jnp.sum(o["ptenu"] ** 2 + o["ptenv"] ** 2))
+        v0 = tuple(x[k] for k in keys)
+        L, gr = jax.jit(jax.value_and_grad(loss))(v0)
+        fin = all(bool(jnp.all(jnp.isfinite(g))) for g in gr)
+        nz = any(bool(jnp.any(g != 0.0)) for g in gr)
+        d = tuple(jnp.asarray(rng.normal(size=v.shape)) * eps * float(jnp.max(jnp.abs(v)))
+                  for v in v0)
+        fl = jax.jit(loss)
+        fd = (fl(tuple(a + b for a, b in zip(v0, d))) - fl(tuple(a - b for a, b in zip(v0, d)))) / 2.0
+        ad = sum(jnp.sum(g * b) for g, b in zip(gr, d))
+        rel = float(jnp.abs(fd - ad) / jnp.maximum(jnp.abs(ad), 1e-300))
+        conv = bool(np.any(np.asarray(x["ldcum"]))) or bool(np.any(outs["ldcum"]))
+        out.append((name, fin, nz or not conv, rel))
     return out
 
 
@@ -481,7 +516,7 @@ def main():
     ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     ap.add_argument("--sets", default=",".join(SETS), help="cumastrn stage: fixture set names")
-    ap.add_argument("--smooth", choices=["gaps", "scales"], default=None,
+    ap.add_argument("--smooth", choices=["gaps", "scales", "grads"], default=None,
                     help="cumastrn stage, RULE 5: per-case gaps of the smooth glue, or its window scales")
     a = ap.parse_args()
     if a.libm_exp:
@@ -491,12 +526,27 @@ def main():
         cumastrn_scales(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
         print("RESULT scales done")
         return
+    if a.stage == "cumastrn" and a.smooth == "grads":
+        g = cumastrn_grads(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
+        for n, fin, nz, rel in g:
+            print(f"GRAD {n}: finite {fin} nonzero {nz} fd-vs-ad rel {rel:.3e}")
+        ok = all(f and z for _, f, z, _ in g)
+        print(f"RESULT smooth grads: {sum(f and z for _, f, z, _ in g)}/{len(g)} cases finite "
+              f"and nonzero; fd-vs-ad rel <= 1e-3 in {sum(r <= 1e-3 for *_, r in g)}/{len(g)}")
+        sys.exit(0 if ok else 1)
     if a.stage == "cumastrn" and a.smooth == "gaps":
         g = cumastrn_gaps(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
         for n, v in g:
             print(f"GAP {n} {v:.6e}")
-        for b in BUD:
-            print("BUDGET {} {}: water {:.3e} enthalpy {:.3e} enthalpy+KE {:.3e} KE/heat {:.3e}".format(*b))
+        hard = {}
+        for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(a.fix, a.trace or a.fix.parent / "trace",
+                                                                 a.sets.split(",")):
+            o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x)))(x)
+            hard[name] = budgets(name, th, K, ktdia, x, o)
+        for m, n, wr, en, hs, kr in BUD:
+            h = hard[n]
+            print(f"BUDGET {m} {n}: water {wr:.3e} KE-pairing {kr:.3e} enthalpy {np.max(np.abs(en)) / hs:.9e}"
+                  f" |smooth-hard| enthalpy {np.max(np.abs(en - h[2])) / h[3]:.3e}")
         bad_inv = [n for n, ok in INV if not ok]
         for n in bad_inv:
             print("INVARIANT FAILS", n)
@@ -519,8 +569,8 @@ def main():
     if a.mutant:
         print(f"RESULT mutant {tag}: {len(bad)}/{len(checks)} arrays differ ({'CAUGHT' if bad else 'NOT CAUGHT'})")
         sys.exit(0 if bad else 1)
-    for b in BUD:
-        print("BUDGET {} {}: water {:.3e} enthalpy {:.3e} enthalpy+KE {:.3e} KE/heat {:.3e}".format(*b))
+    for m, n, wr, en, hs, kr in BUD:
+        print(f"BUDGET {m} {n}: water {wr:.3e} KE-pairing {kr:.3e} enthalpy {np.max(np.abs(en)) / hs:.9e}")
     bad_inv = [n for n, ok in INV if not ok]
     if INV:
         for n in bad_inv:

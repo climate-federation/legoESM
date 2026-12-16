@@ -819,7 +819,8 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         )
 
     zsum12, zsum22 = jax.lax.fori_loop(ktdia, K + 1, dis, (z0, z0))
-    ptent = jnp.where(od, ptent + zorcpd * zsum12 * zuv2 / jnp.maximum(ZMFU_EPS, zsum22), ptent)
+    dtdt_uvdis = jnp.where(od, zorcpd * zsum12 * zuv2 / jnp.maximum(ZMFU_EPS, zsum22), 0.0)
+    ptent = jnp.where(od, ptent + dtdt_uvdis, ptent)
 
     # --- per-metre detrainment rates, cloud-free updraught values (:2392-2405)
     rr = r6 & ldcum
@@ -863,4 +864,5 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         pcape=pcape,
         pvddraf=pvddraf,
         peis=peis,
+        dtdt_uvdis=dtdt_uvdis,  # diagnostic, not a Fortran argument: LMFUVDIS heating [K/s]
     )
