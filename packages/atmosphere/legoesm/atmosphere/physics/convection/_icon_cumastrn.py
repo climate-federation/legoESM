@@ -1,0 +1,782 @@
+"""ICON Tiedtke-Bechtold driver: CUMASTRN (glue, closures, limiters) over the callee ports.
+
+Port of ICON 2026.10 (7de853356c) ``src/atm_phy_schemes/mo_cumaster.f90::cumastrn`` in
+ICON's default NWP configuration (mo_nwp_phy_nml / mo_cuparameters defaults):
+icapdcycl = 0, lmfit = lmfwstar = .FALSE., lmfdd = lmfdudv = LMFUVDIS = lmfscv = lmfpen
+= .TRUE., rmfsoltq = rmfsoluv = 1, no stochastic/SPP/tracer/MS-GWaM/LPI/LFD paths,
+lgrayzone_deepconv = lvv_shallow_deep = lvvcouple = lmfdsnow = lconv_cdnc_interp =
+.FALSE.; any other value of those static switches raises.  Callees: CUININ/CUBASEN
+(:mod:`._icon_cuinit`), CUASCN (:mod:`._icon_cuascn`), CUDLFSN/CUDDRAFN
+(:mod:`._icon_cudescn`), CUFLXN/CUDTDQN/CUDUDV (:mod:`._icon_cuflxn`); SATUR from
+:mod:`.._ifs_thermo`.
+
+One column per call (vmap over columns); arrays 1-based with an unused index 0, full
+levels ``a[1..K]``, half levels ``a[1..K+1]``.  ``x`` is a dict keyed by the Fortran
+argument names; every INOUT array the Fortran does not write keeps its input value
+(vote G2; ICON passes persistent fields there).  Hard form only.
+
+Preconditions (as the callee ports): KCBOT <= KLEV-1 and KCTOP0 >= 1 in convecting
+columns; MSEE is defined only on MAX(KTDIA,KCON2)..KLEV, so K700/K950 must lie there
+(the port leaves MSEE NaN elsewhere so a violation is visible, not a plausible number).
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+
+from .. import _ifs_thermo as T
+from .._ifs_thermo import foealfcu
+from ._icon_cuascn import icon_cuascn
+from ._icon_cudescn import icon_cuddrafn, icon_cudlfsn
+from ._icon_cuflxn import icon_cudtdqn, icon_cududv, icon_cuflxn
+from ._icon_cuinit import icon_cubasen, icon_cuinin
+from ._ifs_cuascent import kget, kset
+
+__physics_contract__ = {
+    "summary": (
+        "ICON TB deep/shallow/mid-level mass-flux convection driver: updraught base "
+        "and type, CAPE and PBL moisture-convergence closures, mass-flux limiters, "
+        "downdraught, fluxes and implicit T/q/u/v tendencies, detrained condensate; "
+        "one column."
+    ),
+    "inputs": {
+        "T": "K",
+        "q": "kg kg-1",
+        "u/v": "m s-1",
+        "omega": "Pa s-1",
+        "p_full/p_half": "Pa",
+        "geopotential": "m2 s-2",
+        "surface fluxes": "W m-2, kg m-2 s-1 (negative up)",
+    },
+    "outputs": {
+        "T/q/u/v tendencies": "K s-1, kg kg-1 s-1, m s-2",
+        "rho q/l/i tendencies": "kg m-3 s-1",
+        "mass fluxes": "kg m-2 s-1",
+        "rain/snow fluxes": "kg m-2 s-1",
+    },
+    "sign_convention": "mass flux positive upward (updraught), negative (downdraught)",
+    "conserves": ["none"],  # column water/enthalpy budget tests pending (RULE 5 stage)
+    "differentiable": True,
+    "reference": "ICON 2026.10 mo_cumaster.f90 (cumastrn)",
+    "idealized_test": "tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py",
+}
+
+# --- mo_cumaster.f90 fixed numbers (ICON 2026.10) ---
+RVTMP2 = 0.0  # mo_cuparameters :1537  cp,moist neglected
+ZMSEE_LIQ = 5.87  # :782   EIS moist static energy condensate factor
+ZCAPLIM = 0.05  # :547   lgrayzone_deepconv = .FALSE.
+ZDQMIN_FAC = 0.01  # :883,:1191
+ZDQMIN_FLOOR = 1.0e-10  # :883,:1191
+ZDH_FAC = 1.0e5  # :885,:1204
+ZMF_EPS = 1.0e-10  # :1187,:1520
+ZWMEAN_MAX = 15.0  # :1134
+ZSATFR_CRIT = 0.94  # :1160
+ZCAPE_FAC2 = 2.5  # :1162
+ZCAPE_MAX = 5000.0  # :1166
+ZHEAT_MIN = 1.0e-4  # :1167
+ZTAU_MIN = 720.0  # :1168
+ZMFUB1_MIN = 0.001  # :1170
+ZKINEU_CORE = 0.25  # :1647
+ZDD_LIM = 0.98  # :1787  downdraught / updraught stability limit
+ZDD_LIM_EPS = 1.0e-15  # :1788
+ZDD_TOP = 0.3  # :1844
+ZMFU_EPS = 1.0e-15  # :1986,:1992,:2225
+CONV_GUST_MAX = 30.0  # :488
+
+
+def _check_defaults(sw):
+    ok = dict(
+        icapdcycl=0,
+        lmfit=False,
+        lmfwstar=False,
+        lmfdd=True,
+        lmfdudv=True,
+        lmfuvdis=True,
+        lmfscv=True,
+        lmfpen=True,
+        rmfsoltq=1.0,
+        rmfsoluv=1.0,
+        lgrayzone_deepconv=False,
+        lvv_shallow_deep=False,
+        lvvcouple=False,
+        lmfdsnow=False,
+        lconv_cdnc_interp=False,
+        lstoch=False,
+        lspp=False,
+        ltrac=False,
+        llconscheck=False,
+        l_lpi=False,
+        l_lfd=False,
+    )
+    bad = {k: v for k, v in sw.items() if k not in ok or ok[k] != v}
+    if bad:
+        raise ValueError(f"ICON cumastrn port: non-default static switches not ported: {bad}")
+
+
+def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, **switches):
+    """``p``: phy_params/yoecumf/tuning values (kcon1, kcon2, mfcfl, entrorg, detrpen,
+    rprcon, lmfmid, entstpc1, entstpc2, rdepths, texc, qexc, tau, rhebc_*, rcucov*,
+    eiscrit, entrdd, rmfdeps*, rmfcmin, rmfcmax, rmflic, rmflia, rmflmax, rmfdef,
+    rcpecons, rtaumel, entshalp, ruvper, rdetrain, rentrain, capethresh, rcapqadv).
+    ``x``: CUMASTRN arguments by name (ldland, ldlake, ldshcv, ldcum as bool).
+    Returns ``x`` updated with every INOUT/OUT the Fortran writes."""
+    _check_defaults(switches)
+    rg, rcpd, retv, rlvtt, rlstt = th.RG, th.RCPD, th.RETV, th.RLVTT, th.RLSTT
+    f = x["pten"].dtype
+    lev = jnp.arange(K + 1)
+    i32 = jnp.int32
+    zero = jnp.zeros(K + 1, f)
+    dn = lambda a: jnp.concatenate([a[:1], a[:-1]])  # noqa: E731  a(JK-1)
+    up = lambda a: jnp.concatenate([a[1:], a[-1:]])  # noqa: E731  a(JK+1)
+    zcons2 = p["mfcfl"] / (rg * ptsphy)
+    zcons = 1.0 / (rg * ptsphy)
+    zorcpd = 1.0 / rcpd
+    pten, pqen, puen, pven = x["pten"], x["pqen"], x["puen"], x["pven"]
+    pap, paph, pgeo, pgeoh = x["pap"], x["paph"], x["pgeo"], x["pgeoh"]
+    ldland, ldlake = x["ldland"], x["ldlake"]
+    ptent, ptenq, ptenu, ptenv = x["ptent"], x["ptenq"], x["ptenu"], x["ptenv"]
+    mfmax = lambda k: (kget(paph, k) - kget(paph, k - 1)) * zcons2 * p["rmflic"] + p["rmflia"]  # noqa: E731
+
+    # --- SATUR, CUININ, CUBASEN (:600-748)
+    pqsen = jnp.where(lev >= ktdia, T.icon_satur_qsat(th, pten, pap, pqen), pqen)
+    a = icon_cuinin(
+        th, K, ktdia, p["kcon2"], pten, pqen, pqsen, puen, pven, x["pvervel"], pgeo, paph, pgeoh
+    )
+    wr = lev >= ktdia
+    ptu = jnp.where(wr, a["ptu"], x["ptu"])
+    pqu = jnp.where(wr, a["pqu"], x["pqu"])
+    plu = jnp.where(wr, a["plu"], x["plu"])
+    ztenh, zqenh = a["ptenh"], a["pqenh"]
+    ztd, zqd, zuu, zvu, zud, zvd = a["ptd"], a["pqd"], a["puu"], a["pvu"], a["pud"], a["pvd"]
+    b = icon_cubasen(
+        th,
+        K,
+        ktdia,
+        p["kcon1"],
+        p["kcon2"],
+        ztenh,
+        zqenh,
+        pgeoh,
+        paph,
+        x["pqhfl"][K + 1],
+        x["pahfs"][K + 1],
+        pten,
+        pqen,
+        pqsen,
+        ptu,
+        pqu,
+        plu,
+        a["klab"],
+        entrorg=p["entrorg"],
+        fac_entrorg=x["fac_entrorg"],
+        entstpc1=p["entstpc1"],
+        entstpc2=p["entstpc2"],
+        rdepths=p["rdepths"],
+        texc=p["texc"],
+        qexc=p["qexc"],
+        mtnmask=x["mtnmask"],
+        ldland=ldland,
+        ldlake=ldlake,
+    )
+    ptu, pqu, plu, ilab = b["ptu"], b["pqu"], b["plu"], b["klab"]
+    ldcum, kcbot, ictop0, idpl, pcape = b["ldcum"], b["kcbot"], b["kctop"], b["kdpl"], b["pcape"]
+
+    # --- PBL moisture convergence, EIS (:763-791)
+    zkhfl = -x["pahfs"][K + 1] - rlvtt * x["pqhfl"][K + 1]
+    k0 = max(ktdia, p["kcon2"])
+
+    def pbl(i, s):  # ZDHPBL; ZCAPPBL/ZKHVFL are read only by icapdcycl /= 0 / lmfwstar
+        jk = k0 + i
+        on = ldcum & (jk >= kcbot)
+        return jnp.where(
+            on, s + (rlvtt * ptenq[jk] + rcpd * ptent[jk]) * (paph[jk + 1] - paph[jk]), s
+        )
+
+    zdhpbl = jax.lax.fori_loop(0, max(K + 1 - k0, 0), pbl, f.type(0.0))
+    msee = (
+        pgeo
+        + pten * rcpd * (1.0 + RVTMP2 * pqen)
+        - rlvtt * x["plen"]
+        - rlstt * x["pien"]
+        + rcpd * pten * ZMSEE_LIQ * (pqen + x["plitot"])
+    )
+    msee = jnp.where(lev >= k0, msee, jnp.nan)
+    m950 = kget(msee, x["k950"])
+    peis = jnp.maximum(kget(msee, x["k700"]) - m950, m950 - msee[K]) / rcpd
+
+    # --- cloud type and first closure (:807-902)
+    zpbmpt = kget(paph, kcbot) - kget(paph, ictop0)
+    ktype = jnp.where(ldcum, jnp.where(zpbmpt >= p["rdepths"], 1, 2), 0).astype(i32)
+    ikb = kcbot
+    zmfmax = mfmax(ikb)
+    zdqmin = jnp.maximum(ZDQMIN_FAC * kget(zqenh, ikb), ZDQMIN_FLOOR)
+    zqumqe = kget(pqu, ikb) + kget(plu, ikb) - kget(zqenh, ikb)
+    zdh = rcpd * (kget(ptu, ikb) - kget(ztenh, ikb)) + rlvtt * zqumqe
+    zdh = rg * jnp.maximum(zdh, ZDH_FAC * zdqmin)
+    shal = ldcum & (ktype == 2) & (zdhpbl > 0.0)
+    zmfub = jnp.where(
+        ldcum & (ktype == 1),
+        (kget(paph, ikb) - kget(paph, ikb - 1)) * p["rmfdef"] / (rg * ptsphy),
+        jnp.where(shal, jnp.minimum(zdhpbl / zdh, 0.5 * zmfmax), 0.0),
+    )
+    ldcum = ldcum & ~((ktype == 2) & ~(zdhpbl > 0.0))
+
+    # --- updraught (:923-984)
+    u = icon_cuascn(
+        th,
+        K,
+        ktdia,
+        ptsphy,
+        p,
+        ztenh,
+        zqenh,
+        pten,
+        pqen,
+        pqsen,
+        x["plitot"],
+        pgeo,
+        pgeoh,
+        pap,
+        paph,
+        x["pvervel"],
+        b["pwubase"],
+        ldland,
+        ldlake,
+        ldcum,
+        ktype,
+        ilab,
+        ptu,
+        pqu,
+        plu,
+        zmfub,
+        pcape,
+        kcbot,
+        ictop0,
+        idpl,
+        x["fac_entrorg"],
+    )
+    ztenh, zqenh, ldcum, ktype = u["ptenh"], u["pqenh"], u["ldcum"], u["ktype"]
+    ptu, pqu, plu, pmfu, zmfub = u["ptu"], u["pqu"], u["plu"], u["pmfu"], u["pmfub"]
+    zlglac, zmfus, zmfuq, zmful, plude = u["plglac"], u["pmfus"], u["pmfuq"], u["pmful"], u["plude"]
+    zdmfup, zdmfen, kcbot, kctop = u["pdmfup"], u["pdmfen"], u["kcbot"], u["kctop"]
+    pmfude_rate, zkineu, pwmean = u["pmfude_rate"], u["pkineu"], u["pwmean"]
+    zpbmpt = kget(paph, kcbot) - kget(paph, kctop)
+    kt = jnp.where((ktype == 1) & (zpbmpt < p["rdepths"]), 2, ktype)
+    kt = jnp.where((kt == 2) & (zpbmpt >= p["rdepths"]), 1, kt)
+    kt = jnp.where(pcape > p["capethresh"], 1, kt)
+    ktype = jnp.where(ldcum, kt, ktype).astype(i32)
+    zrfl = jax.lax.fori_loop(ktdia + 1, K + 1, lambda jk, s: s + zdmfup[jk], zdmfup[1])
+
+    # --- downdraught (:987-1044)
+    wr = lev >= ktdia
+    pmfd = jnp.where(wr, 0.0, x["pmfd"])
+    zmfds = zmfdq = zdmfdp = zdpmel = zero
+    ztenu, ztenv = jnp.where(wr, ptenu, 0.0), jnp.where(wr, ptenv, 0.0)
+    d = icon_cudlfsn(
+        th,
+        K,
+        ktdia,
+        p,
+        kcbot,
+        kctop,
+        ldcum,
+        ztenh,
+        zqenh,
+        pten,
+        pqsen,
+        pgeo,
+        pgeoh,
+        paph,
+        ptu,
+        pqu,
+        zmfub,
+        zrfl,
+        ztd,
+        zqd,
+        pmfd,
+        zmfds,
+        zmfdq,
+        zdmfdp,
+        ldland,
+        ldlake,
+        x["fac_rmfdeps"],
+    )
+    idtop, llddraf = d["kdtop"], d["lddraf"]
+    d = icon_cuddrafn(
+        th,
+        K,
+        ktdia,
+        p,
+        x["k950"],
+        llddraf,
+        ztenh,
+        zqenh,
+        pgeo,
+        pgeoh,
+        paph,
+        d["prfl"],
+        d["ptd"],
+        d["pqd"],
+        pmfu,
+        d["pmfd"],
+        d["pmfds"],
+        d["pmfdq"],
+        d["pdmfdp"],
+    )
+    ztd, zqd, pmfd, zmfds, zmfdq, zdmfdp = (
+        d["ptd"],
+        d["pqd"],
+        d["pmfd"],
+        d["pmfds"],
+        d["pmfdq"],
+        d["pdmfdp"],
+    )
+    pmfdde_rate, zkined = d["pmfdde_rate"], d["pkined"]
+
+    # --- deep closure, CAPE adjustment (:1061-1175), icapdcycl = 0
+    llo1 = ldcum & (ktype == 1)
+
+    def cape(jk, c):
+        zheat, zcape, zcape2, zdqcv, zsatfr = c
+        o3 = llo1 & (jk <= kcbot) & (jk > kctop)
+        zdz = pgeo[jk - 1] - pgeo[jk]
+        zheat = jnp.where(
+            o3,
+            zheat
+            + (
+                (pten[jk - 1] - pten[jk] + zdz * zorcpd) / ztenh[jk]
+                + retv * (pqen[jk - 1] - pqen[jk])
+            )
+            * (rg * (pmfu[jk] + pmfd[jk])),
+            zheat,
+        )
+        zdz = pap[jk] - pap[jk - 1]
+        zcape = jnp.where(
+            o3,
+            zcape
+            + ((ptu[jk] - ztenh[jk]) / ztenh[jk] + retv * (pqu[jk] - zqenh[jk]) - plu[jk]) * zdz,
+            zcape,
+        )
+        t2 = ztenh[jk] - 0.5 * (x["ptenta"][jk] + x["ptenta"][jk - 1]) * ptsphy
+        q2 = zqenh[jk] - 0.5 * (x["ptenqa"][jk] + x["ptenqa"][jk - 1]) * ptsphy
+        zcape2 = jnp.where(
+            o3 & (p["rcapqadv"] > 0.0),
+            zcape2 + ((ptu[jk] - t2) / t2 + retv * (pqu[jk] - q2) - plu[jk]) * zdz,
+            zcape2,
+        )
+        zdz = paph[jk + 1] - paph[jk]
+        rh = pqen[jk] / pqsen[jk]
+        zdqcv = jnp.where(llo1, zdqcv + x["ptenqa"][jk] * zdz * rh, zdqcv)
+        zsatfr = jnp.where(llo1 & (jk >= kctop), zsatfr + rh * zdz, zsatfr)
+        return zheat, zcape, zcape2, zdqcv, zsatfr
+
+    z0 = f.type(0.0)
+    zheat, zcape, zcape2, zdqcv, zsatfr = jax.lax.fori_loop(ktdia, K + 1, cape, (z0,) * 5)
+    ztau = (
+        (kget(pgeoh, kctop) - kget(pgeoh, kcbot))
+        / ((2.0 + jnp.minimum(ZWMEAN_MAX, pwmean)) * rg)
+        * p["tau"]
+    )
+    zcapdcycl = 0.0
+    zcape2 = p["rcapqadv"] * zcape2 + (1.0 - p["rcapqadv"]) * zcape
+    zcapdcycl = jnp.maximum(zcapdcycl, -2.0 * zcape2)
+    zcape = jnp.where(
+        zsatfr <= ZSATFR_CRIT,
+        jnp.minimum(ZCAPE_FAC2 * zcape2, jnp.maximum(ZCAPLIM * zcape, zcape2 - zcapdcycl + zdqcv)),
+        jnp.maximum(ZCAPLIM * zcape, zcape - zcapdcycl),
+    )
+    zcape = jnp.maximum(0.0, jnp.minimum(zcape, ZCAPE_MAX))
+    zheat = jnp.maximum(ZHEAT_MIN, zheat)
+    ztau = jnp.maximum(ZTAU_MIN, ztau)
+    deep = jnp.maximum((zcape * zmfub) / (zheat * ztau), ZMFUB1_MIN)
+    zmfub1 = jnp.where(llo1, jnp.minimum(deep, mfmax(kcbot)), zmfub)
+
+    # --- shallow / mid-level closure (:1183-1232)
+    ikb = kcbot
+    sm = ldcum & ((ktype == 2) | (ktype == 3))
+    pd = kget(pmfd, ikb)
+    zeps = jnp.where(pd < 0.0, -pd / jnp.maximum(zmfub, ZMF_EPS), 0.0)
+    zdqmin = jnp.maximum(ZDQMIN_FAC * kget(zqenh, ikb), ZDQMIN_FLOOR)
+    zmfmax = mfmax(ikb)
+    zqumqe = (
+        kget(pqu, ikb) + kget(plu, ikb) - zeps * kget(zqd, ikb) - (1.0 - zeps) * kget(zqenh, ikb)
+    )
+    zdh = (
+        rcpd * (kget(ptu, ikb) - zeps * kget(ztd, ikb) - (1.0 - zeps) * kget(ztenh, ikb))
+        + rlvtt * zqumqe
+    )
+    zdh = rg * jnp.maximum(zdh, ZDH_FAC * zdqmin)
+    s2 = sm & (ktype == 2)
+    pos = zdhpbl > 0.0
+    m2 = jnp.minimum(jnp.where(pos, zdhpbl / zdh, 0.0), 0.5 * zmfmax)
+    m3 = jnp.minimum(jnp.maximum(zmfub, zkhfl / kget(pgeoh, ikb)) * (1.0 + zeps), zmfmax)
+    zmfub1 = jnp.where(s2, m2, jnp.where(sm & (ktype == 3), m3, zmfub1))
+    ldcum = ldcum & ~(s2 & ~pos)
+    ktype = jnp.where(s2 & ~pos, 0, ktype).astype(i32)
+
+    # --- downdraught rescale (:1516-1529)
+    on = wr & llddraf & ((ktype == 1) | (ktype == 2))
+    zfac = zmfub1 / jnp.maximum(zmfub, ZMF_EPS)
+    pmfd, zmfds, zmfdq, zdmfdp, pmfdde_rate = (
+        jnp.where(on, v * zfac, v) for v in (pmfd, zmfds, zmfdq, zdmfdp, pmfdde_rate)
+    )
+
+    # --- updraught rescale, lmfit = .FALSE. (:1602-1653)
+    zmfs = jnp.where(ldcum, zmfub1 / jnp.maximum(p["rmfcmin"], zmfub), 0.0)
+    r1 = (lev >= ktdia + 1) & ldcum & (lev >= kctop - 1)
+    zdz = (paph[K + 1] - paph[: K + 1]) / (paph[K + 1] - kget(paph, kcbot))
+    pmfu = jnp.where(r1 & (lev > kcbot), kget(pmfu, kcbot) * zdz, pmfu)
+    lim = jnp.minimum(
+        p["rmflmax"], (paph[: K + 1] - dn(paph[: K + 1])) * zcons2 * p["rmflic"] + p["rmflia"]
+    )
+
+    def cap(jk, s):
+        return jnp.where(r1[jk] & (pmfu[jk] * s > lim[jk]), jnp.minimum(s, lim[jk] / pmfu[jk]), s)
+
+    zmfs = jax.lax.fori_loop(ktdia + 1, K + 1, cap, zmfs)
+    on = r1 & (lev <= kcbot)
+    pmfu, zmfus, zmfuq, zmful, zdmfup, zdmfen, plude, pmfude_rate = (
+        jnp.where(on, v * zmfs, v)
+        for v in (pmfu, zmfus, zmfuq, zmful, zdmfup, zdmfen, plude, pmfude_rate)
+    )
+    core = on & (zkineu > ZKINEU_CORE) & (ktype == 2)
+    pcore = jnp.where(
+        core, jnp.maximum(0.0, pmfu / (2.0 * jnp.sqrt(jnp.where(core, zkineu, 1.0)))), x["pcore"]
+    )
+
+    # --- switch-offs (:1668-1693), lmfscv = lmfpen = .TRUE., lvvcouple = .FALSE.
+    off = (ktype == 2) & (kcbot == kctop) & (kcbot >= K - 1)
+    ldcum = ldcum & ~off
+    ktype = jnp.where(off, 0, ktype).astype(i32)
+    ldcum = ldcum & ~((peis > p["eiscrit"]) & (ktype == 2))
+    ldcum = ldcum & ~(~x["ldshcv"] & (ktype == 2) & (idpl == K))
+
+    # --- downdraught top (:1730-1752)
+    idtop = jnp.where(llddraf & (idtop <= kctop), kctop + 1, idtop)
+    r2 = (lev >= ktdia + 1) & llddraf
+    pmfd, zmfds, zmfdq, zdmfdp = (
+        jnp.where(r2 & (lev < idtop), 0.0, v) for v in (pmfd, zmfds, zmfdq, zdmfdp)
+    )
+    pmfdde_rate = jnp.where(r2 & (lev <= idtop), 0.0, pmfdde_rate)
+
+    # --- fluxes (:1755)
+    fl = icon_cuflxn(
+        th,
+        K,
+        ktdia,
+        ptsphy,
+        p,
+        x["trop_mask"],
+        pten,
+        pqen,
+        pqsen,
+        ztenh,
+        zqenh,
+        paph,
+        pap,
+        pgeoh,
+        ldland,
+        ldlake,
+        ldcum,
+        kcbot,
+        kctop,
+        idtop,
+        ktype,
+        llddraf,
+        pmfu,
+        pmfd,
+        zmfus,
+        zmfds,
+        zmfuq,
+        zmfdq,
+        zmful,
+        plude,
+        zdmfup,
+        zdmfdp,
+        zdpmel,
+        zlglac,
+        x["pmflxr"],
+        x["pmflxs"],
+        pmfdde_rate,
+    )
+    pqsen, ktype, llddraf, pmfu, pmfd = (
+        fl["pqsen"],
+        fl["ktype"],
+        fl["lddraf"],
+        fl["pmfu"],
+        fl["pmfd"],
+    )
+    zmfus, zmfds, zmfuq, zmfdq, zmful = (
+        fl["pmfus"],
+        fl["pmfds"],
+        fl["pmfuq"],
+        fl["pmfdq"],
+        fl["pmful"],
+    )
+    plude, zdmfup, zdmfdp, zdpmel, zlglac = (
+        fl["plude"],
+        fl["pdmfup"],
+        fl["pdmfdp"],
+        fl["pdpmel"],
+        fl["plglac"],
+    )
+    pmflxr, pmflxs, prain, pmfdde_rate = fl["pmflxr"], fl["pmflxs"], fl["prain"], fl["pmfdde_rate"]
+
+    # --- downdraught stability limit (:1777-1813)
+    r3 = (lev >= ktdia + 1) & llddraf & (lev >= idtop - 1)
+    zmfmx = pmfu * ZDD_LIM
+
+    def ddlim(jk, s):
+        return jnp.where(
+            r3[jk] & (pmfd[jk] + zmfmx[jk] + ZDD_LIM_EPS < 0.0),
+            jnp.minimum(s, -zmfmx[jk] / pmfd[jk]),
+            s,
+        )
+
+    zmfs = jax.lax.fori_loop(ktdia + 1, K + 1, ddlim, f.type(1.0))
+    r4 = (lev >= ktdia + 1) & (zmfs < 1.0) & (lev >= idtop - 1)
+
+    def ddflx(jk, c):
+        zmfuub, flx = c
+        zmfuub = jnp.where(r4[jk], zmfuub - (1.0 - zmfs) * zdmfdp[jk], zmfuub)
+        return zmfuub, flx.at[jk + 1].set(jnp.where(r4[jk], flx[jk + 1] + zmfuub, flx[jk + 1]))
+
+    _, pmflxr = jax.lax.fori_loop(ktdia + 1, K + 1, ddflx, (f.type(0.0), pmflxr))
+    pmfd, zmfds, zmfdq, pmfdde_rate, zdmfdp = (
+        jnp.where(r4, v * zmfs, v) for v in (pmfd, zmfds, zmfdq, pmfdde_rate, zdmfdp)
+    )
+
+    # --- detrainment-rate and precipitation-flux consistency (:1816-1852)
+    r5 = (lev >= ktdia + 1) & (lev <= K - 1)
+    od = r5 & llddraf & (lev >= idtop - 1)
+    zerate = -pmfd + dn(pmfd) + pmfdde_rate
+    pmfdde_rate = jnp.where(od & (zerate < 0.0), pmfdde_rate - zerate, pmfdde_rate)
+    ou = r5 & ldcum & (lev >= kctop - 1)
+    zerate = pmfu - up(pmfu) + pmfude_rate
+    pmfude_rate = jnp.where(ou & (zerate < 0.0), pmfude_rate - zerate, pmfude_rate)
+    zdmfup = jnp.where(ou, pmflxr[1:] + pmflxs[1:] - pmflxr[:-1] - pmflxs[:-1], zdmfup)
+    zdmfdp = jnp.where(ou, 0.0, zdmfdp)
+    ik = jnp.minimum(idtop + 1, K)
+    tl = llddraf & (kget(zmfdq, idtop) < ZDD_TOP * kget(zmfdq, ik))
+    pmfd = kset(pmfd, idtop, ZDD_TOP * kget(pmfd, ik), tl)  # rmfsoltq /= 0
+
+    # --- detrained-condensate limiter (:1868-1890)
+    r6 = lev >= ktdia + 1
+    ol = r6 & ldcum & (lev >= kctop - 1) & (lev < kcbot)
+    zdz = ptsphy * rg / (paph[1:] - paph[:-1])
+    zmfa = up(zmfuq) + up(zmfdq) - zmfuq - zmfdq + up(zmful) - zmful + zdmfup
+    zmfa = (zmfa - plude) * zdz
+    plude = jnp.where(ol & (pqen + zmfa < 0.0), plude + 2.0 * (pqen + zmfa) / zdz, plude)
+    plude = jnp.where(ol & (plude < 0.0), 0.0, plude)
+    pmfude_rate = jnp.where(r6 & ~ldcum, 0.0, pmfude_rate)
+    pmfdde_rate = jnp.where(r6 & (dn(pmfd) == 0.0), 0.0, pmfdde_rate)
+
+    # --- convective TKE source (:1934-1948)
+    pdtke_con = x["pdtke_con"]
+    if ltkecon:
+        ph = paph[: K + 1]
+        tke = jnp.maximum(
+            0.0,
+            rg
+            * th.RD
+            / ph
+            * ((1.0 + retv * zqenh) * (zmfus + zmfds) / rcpd + retv * ztenh * (zmfuq + zmfdq)),
+        )
+        tke = jnp.where(r6 & ldcum, tke, 0.0)
+        pdtke_con = jnp.concatenate([tke, jnp.zeros(1, f)])
+
+    # --- fluxes from the final mass fluxes, rmfsoltq > 0 (:1970-2008)
+    ztenq_sv = ptenq
+    below = r6 & ldcum & (lev > kcbot)
+    incl = r6 & ldcum & (lev <= kcbot) & (lev >= kctop)
+    gh = pgeoh[: K + 1]
+    zmfa = 1.0 / jnp.maximum(ZMFU_EPS, pmfu)
+    pqu = jnp.where(below, zqenh + zmfuq * zmfa, pqu)
+    ptu = jnp.where(below, ztenh + zmfus * zmfa * zorcpd, ptu)
+    zmfa = 1.0 / jnp.minimum(-ZMFU_EPS, pmfd)
+    bd = below & llddraf
+    zqd = jnp.where(bd, zqenh + zmfdq * zmfa, zqd)
+    ztd = jnp.where(bd, ztenh + zmfds * zmfa * zorcpd, ztd)
+    zmfus = jnp.where(below | incl, pmfu * (rcpd * ptu + gh), zmfus)
+    zmfuq = jnp.where(below | incl, pmfu * pqu, zmfuq)
+    zmfds = jnp.where(bd | incl, pmfd * (rcpd * ztd + gh), zmfds)
+    zmfdq = jnp.where(bd | incl, pmfd * zqd, zmfdq)
+
+    # --- T/q tendencies (:2012)
+    t = icon_cudtdqn(
+        th,
+        K,
+        ktdia,
+        ptsphy,
+        kctop,
+        idtop,
+        ldcum,
+        llddraf,
+        paph,
+        pgeoh,
+        pgeo,
+        pten,
+        ztenh,
+        pqen,
+        zqenh,
+        pqsen,
+        zlglac,
+        plude,
+        pmfu,
+        pmfd,
+        zmfus,
+        zmfds,
+        zmfuq,
+        zmfdq,
+        zmful,
+        zdmfup,
+        zdpmel,
+        ptent,
+        ptenq,
+        zero,
+    )
+    ptent, ptenq = t["ptent"], t["ptenq"]
+
+    # --- momentum transport, lmfdudv (:2029-2234)
+    def uup(i, c):
+        zuu, zvu = c
+        jk = K - 1 - i
+        ik = jk + 1
+        base = ldcum & (jk == kcbot)
+        kb = jnp.where(ktype < 3, idpl, jk)
+        zuu = kset(zuu, jk, kget(puen, kb - 1), base)
+        zvu = kset(zvu, jk, kget(pven, kb - 1), base)
+        o = ldcum & (jk < kcbot) & (jk >= kctop)
+        zfac = jnp.where((ktype == 1) | (ktype == 3), 2.0, 0.0)
+        zfac = jnp.where((ktype == 1) & (jk <= kctop + 2), 3.0, zfac)
+        zerate = pmfu[jk] - pmfu[ik] + (1.0 + zfac) * pmfude_rate[jk]
+        zderate = (1.0 + zfac) * pmfude_rate[jk]
+        zmfa = 1.0 / jnp.maximum(p["rmfcmin"], pmfu[jk])
+        zuu = kset(zuu, jk, (zuu[ik] * pmfu[ik] + zerate * puen[jk] - zderate * zuu[ik]) * zmfa, o)
+        zvu = kset(zvu, jk, (zvu[ik] * pmfu[ik] + zerate * pven[jk] - zderate * zvu[ik]) * zmfa, o)
+        return zuu, zvu
+
+    zuu, zvu = jax.lax.fori_loop(0, max(K - 1 - ktdia, 0), uup, (zuu, zvu))
+
+    def ddn(jk, c):
+        zud, zvd = c
+        ik = jk - 1
+        top = ldcum & (jk == idtop)
+        o = ldcum & (jk > idtop)
+        zerate = -pmfd[jk] + pmfd[ik] + pmfdde_rate[jk]
+        zmfa = 1.0 / jnp.minimum(-p["rmfcmin"], pmfd[jk])
+        nu = (zud[ik] * pmfd[ik] - zerate * puen[ik] + pmfdde_rate[jk] * zud[ik]) * zmfa
+        nv = (zvd[ik] * pmfd[ik] - zerate * pven[ik] + pmfdde_rate[jk] * zvd[ik]) * zmfa
+        zud = zud.at[jk].set(jnp.where(top, 0.5 * (zuu[jk] + puen[ik]), jnp.where(o, nu, zud[jk])))
+        zvd = zvd.at[jk].set(jnp.where(top, 0.5 * (zvu[jk] + pven[ik]), jnp.where(o, nv, zvd[jk])))
+        return zud, zvd
+
+    zud, zvd = jax.lax.fori_loop(ktdia + 2, K + 1, ddn, (zud, zvd))
+    lim = (paph[: K + 1] - dn(paph[: K + 1])) * zcons
+    r7 = r6 & ldcum & (lev >= kctop - 1)
+
+    def uvcap(jk, s):
+        return jnp.where(
+            r7[jk] & (pmfu[jk] > lim[jk]) & (jk >= kctop), jnp.minimum(s, lim[jk] / pmfu[jk]), s
+        )
+
+    zmfs = jax.lax.fori_loop(ktdia + 1, K + 1, uvcap, f.type(1.0))
+    r8 = (lev >= ktdia) & ldcum & (lev >= kctop - 1)
+    zmfuus = jnp.where(lev >= ktdia, jnp.where(r8, pmfu * zmfs, pmfu), 0.0)
+    zmfdus = jnp.where(lev >= ktdia, jnp.where(r8, pmfd * zmfs, pmfd), 0.0)
+    zmfuub = kget(zmfuus, kcbot) * (kget(zuu, kcbot) - kget(puen, kcbot - 1))
+    zmfuvb = kget(zmfuus, kcbot) * (kget(zvu, kcbot) - kget(pven, kcbot - 1))
+    bl = r6 & ldcum & (lev > kcbot)
+    zdz = (paph[K + 1] - paph[: K + 1]) / (paph[K + 1] - kget(paph, kcbot))
+    zdz = jnp.where(ktype == 3, zdz * zdz, zdz)
+    zmfa = 1.0 / jnp.maximum(p["rmfcmin"], zmfuus)
+    zuu = jnp.where(bl, dn(puen) + zmfuub * zdz * zmfa, zuu)
+    zvu = jnp.where(bl, dn(pven) + zmfuvb * zdz * zmfa, zvu)
+    zmfdus = jnp.where(bl, kget(zmfdus, kcbot) * zdz, zmfdus)
+    zud = jnp.where(bl, dn(puen) + kget(zud, kcbot) - kget(puen, kcbot - 1), zud)
+    zvd = jnp.where(bl, dn(pven) + kget(zvd, kcbot) - kget(pven, kcbot - 1), zvd)
+    rp = r6 & ldcum & (lev >= kctop)
+    zuu = jnp.where(rp, zuu - jnp.minimum(jnp.abs(zuu), p["ruvper"]) * jnp.copysign(1.0, zuu), zuu)
+    zvu = jnp.where(rp, zvu - jnp.minimum(jnp.abs(zvu), p["ruvper"]) * jnp.copysign(1.0, zvu), zvu)
+    zmaxkined = jnp.maximum(jnp.maximum(zkined[K - 2], zkined[K - 1]), zkined[K])
+    pvddraf = jnp.minimum(jnp.sqrt(2.0 * zmaxkined), CONV_GUST_MAX)
+    m = icon_cududv(
+        th,
+        K,
+        ktdia,
+        ptsphy,
+        kctop,
+        ldcum,
+        paph,
+        puen,
+        pven,
+        zmfuus,
+        zmfdus,
+        zuu,
+        zud,
+        zvu,
+        zvd,
+        ptenu,
+        ptenv,
+    )
+    ptenu, ptenv = m["ptenu"], m["ptenv"]
+    # kinetic energy dissipation heating, LMFUVDIS (:2191-2232)
+    od = (lev >= ktdia) & ldcum & (lev >= kctop - 1)
+    zdz = paph[1:] - paph[:-1]
+    zduten, zdvten = ptenu - ztenu, ptenv - ztenv
+    zuv2 = jnp.sqrt(zduten * zduten + zdvten * zdvten)
+
+    def dis(jk, c):
+        s12, s22 = c
+        return (
+            jnp.where(od[jk], s12 - (puen[jk] * zduten[jk] + pven[jk] * zdvten[jk]) * zdz[jk], s12),
+            jnp.where(od[jk], s22 + zuv2[jk] * zdz[jk], s22),
+        )
+
+    zsum12, zsum22 = jax.lax.fori_loop(ktdia, K + 1, dis, (z0, z0))
+    ptent = jnp.where(od, ptent + zorcpd * zsum12 * zuv2 / jnp.maximum(ZMFU_EPS, zsum22), ptent)
+
+    # --- per-metre detrainment rates, cloud-free updraught values (:2392-2405)
+    rr = r6 & ldcum
+    zro = rg / (pgeoh[: K + 1] - pgeoh[1:])
+    pmfude_rate = jnp.where(rr, pmfude_rate * zro, pmfude_rate)
+    pmfdde_rate = jnp.where(rr, pmfdde_rate * zro, pmfdde_rate)
+    ab = rr & (lev < kctop)
+    plu = jnp.where(ab, 0.0, plu)
+    ptu = jnp.where(ab, pten, ptu)
+    pqu = jnp.where(ab, pqen, pqu)
+
+    # --- condensate tendencies (:2482-2490)
+    wr = lev >= ktdia
+    rhol = plude * rg / x["zdgeoh"]
+    rhoi = (1.0 - foealfcu(th, pten)) * rhol
+    return dict(
+        x,
+        ptent=ptent,
+        ptenq=ptenq,
+        ptenu=ptenu,
+        ptenv=ptenv,
+        ptenrhoq=jnp.where(wr, (ptenq - ztenq_sv) * (x["zdph"] / x["zdgeoh"]), x["ptenrhoq"]),
+        ptenrhol=jnp.where(wr, rhol - rhoi, x["ptenrhol"]),
+        ptenrhoi=jnp.where(wr, rhoi, x["ptenrhoi"]),
+        ldcum=ldcum,
+        ktype=ktype,
+        kcbot=kcbot,
+        kctop=kctop,
+        pmfu=pmfu,
+        pmfd=pmfd,
+        pmfude_rate=pmfude_rate,
+        pmfdde_rate=pmfdde_rate,
+        ptu=ptu,
+        pqu=pqu,
+        plu=plu,
+        pcore=pcore,
+        pmflxr=pmflxr,
+        pmflxs=pmflxs,
+        prain=prain,
+        pdtke_con=pdtke_con,
+        pcape=pcape,
+        pvddraf=pvddraf,
+        peis=peis,
+    )

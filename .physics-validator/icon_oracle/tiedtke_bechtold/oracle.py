@@ -134,13 +134,16 @@ class Oracle:
             assert np.array_equal(ins[k], before[k]), f"INTENT(IN) {k} modified"
         return {**o, **i}
 
-    def cumastrn(self, fx, ptsphy, l_lpi=False, l_lfd=False, ltke=True):
+    def cumastrn(self, fx, ptsphy, l_lpi=False, l_lfd=False, ltke=True, init=None):
+        """``init``: start values for INTENT(OUT)-in-the-harness arrays (ICON passes
+        persistent fields there); zeros otherwise."""
         klon, klev = fx["pten"].shape
         shp = {"c": (klon,), "l": (klon, klev), "h": (klon, klev + 1)}
         buf = {}
         for name, kind, s, intent in CU_ARGS:
             dt = np.int32 if kind == "i" else np.float64
-            buf[name] = (np.array(fx[name], dt, order="F", copy=True) if intent != "out"
+            src = fx if intent != "out" else (init or {})
+            buf[name] = (np.array(src[name], dt, order="F", copy=True) if name in src
                          else np.zeros(shp[s], dt, order="F"))
             assert buf[name].shape == shp[s], name
         before = {k: v.copy(order="F") for k, v in buf.items()}

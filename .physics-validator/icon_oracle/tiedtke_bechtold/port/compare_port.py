@@ -25,6 +25,7 @@ from legoesm.atmosphere.physics.convection import _icon_cuascn as A  # noqa: E40
 from legoesm.atmosphere.physics.convection import _icon_cudescn as D  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cuflxn as F  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cuinit as C  # noqa: E402
+from legoesm.atmosphere.physics.convection import _icon_cumastrn as M  # noqa: E402
 from legoesm.core import transcendentals  # noqa: E402
 
 SETS = ("L32", "L137", "STRESS")
@@ -332,18 +333,64 @@ def cutend_stage(tdir, state_dir, mutant):
     return checks
 
 
+# oracle_wrapper.f90 set_tuning_defaults: tune_rcapqadv
+RCAPQADV = 0.0
+BOOLS = {"ildland": "ldland", "ildlake": "ldlake", "ildshcv": "ldshcv", "ildcum": "ldcum"}
+
+
+def cumastrn_cases(fix, tdir, sets):
+    """(name, th, K, ktdia, ptsphy, p, x, outs) for every arm and set: CUMASTRN inputs and
+    outputs as banked; phy_params scalars from the state, lmfmid/capethresh from the trace."""
+    for arm in ARMS:
+        th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
+        for s in sets:
+            c = np.load(fix / f"{arm}_{s}.npz")
+            st = json.loads(str(c["state"]))
+            tr = np.load(tdir / f"{arm}_{s.split('_')[0]}_trace.npz")
+            p = dict(st, lmfmid=bool(tr["cuascn_1_pre.phy_params.lmfmid"]), rdetrain=RDETRAIN,
+                     rentrain=RENTRAIN, capethresh=float(tr["cuascn_1_pre.tune_capethresh"]),
+                     rcapqadv=RCAPQADV)
+            x, outs = {}, {}
+            for k in c.files:
+                if k.startswith("in_") and k not in ("in_ktdia", "in_pmean"):
+                    v = c[k]
+                    nm = BOOLS.get(k[3:], k[3:])
+                    v = v != 0 if k[3:] in BOOLS else v
+                    x[nm] = jnp.asarray(pad(v) if v.ndim == 2 else v)
+                elif k.startswith("out_"):
+                    outs[k[4:]] = c[k]
+            yield (f"{arm} {s}", th, c["in_pten"].shape[1], int(c["in_ktdia"]), float(c["ptsphy"]),
+                   p, x, outs)
+
+
+def cumastrn_stage(fix, tdir, mutant, sets=SETS):
+    """CUMASTRN chained end to end (every callee the port's own) vs the oracle outputs."""
+    if mutant == "cumastrn_ddlim":   # downdraught/updraught stability limit 0.98 -> 0.97
+        M.ZDD_LIM = 0.97
+    checks = []
+    for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
+        o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x)))(x)
+        for k, ref in outs.items():
+            v = o[BOOLS.get(k, k)]
+            v = np.asarray(v).astype(np.int32) if k in BOOLS else np.asarray(v)
+            checks.append((f"{name} cumastrn {k}", same(v if v.ndim == 1 else v[:, 1:], ref)))
+    return checks
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix", type=Path)
     ap.add_argument("--libm-exp", action="store_true")
-    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cutend_rmfsol"])
-    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend"])
+    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cutend_rmfsol", "cumastrn_ddlim"])
+    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     a = ap.parse_args()
     if a.libm_exp:
         T._exp = transcendentals._libm_exp
         C._pow = transcendentals._libm_pow
-    if a.stage in ("cuascn", "cudescn", "cuflxn", "cutend"):
+    if a.stage == "cumastrn":
+        checks = cumastrn_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant)
+    elif a.stage in ("cuascn", "cudescn", "cuflxn", "cutend"):
         stage = {"cuascn": cuascn_stage, "cudescn": cudescn_stage, "cuflxn": cuflxn_stage,
                  "cutend": cutend_stage}[a.stage]
         checks = stage(a.trace or a.fix.parent / "trace", a.fix, a.mutant)

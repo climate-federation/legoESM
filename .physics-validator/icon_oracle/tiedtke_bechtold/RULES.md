@@ -54,6 +54,11 @@ V8 commit the 7.2 MB trace under banked/trace (ceiling 50 MB before growing it, 
 V9 ZTENH(KTDIA) = 0 in both: moot, CUMASTRN zeroes ZTENH on 1..KLEV (mo_cumaster :618, T8) — keep/keep/change (mask the slot).
 V10 conserves = ["none"] in the new modules' contracts until the column budget check exists — keep/keep/keep.
 
+G1 CUMASTRN glue = one-column icon_cumastrn in new _icon_cumastrn.py, vmapped; non-default static switches raise (icapdcycl!=0, lmfit, lvv_*, stochastic, SPP, tracers, llconscheck, lmfwstar, lgrayzone, lmfdsnow, cdnc interp, l_lpi/l_lfd, lmfdd/lmfdudv/lmfuvdis/lmfscv/lmfpen off); ltkecon an input flag — 1/1/1.
+G2 INOUT arrays from persistent fields taken as inputs and passed through wherever the Fortran does not write — 1/1/1.
+G3 new fixtures: (a) nonzero random INOUT inputs; (b) LLO3 discriminator (cooled lowest levels, alone vs in-block with a deep column); port must equal in-block bitwise, alone-vs-port gap recorded per case — 1/1/1. GLM flags: escalate to block API if G3b fails; check quiet blocks too.
+G4 end-to-end test: chained icon_cumastrn vs all CUMASTRN outputs bitwise; mutant downdraught limiter 0.98 -> 0.97 (lives in the glue, not a callee) — 1/1/1.
+
 ## Evidence
 
 - thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;
