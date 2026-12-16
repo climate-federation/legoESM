@@ -5,6 +5,8 @@ variant per config switch.  Arrays [ncol, nlev], level 0 = model top, Fortran or
 the way into the oracle.  Deterministic (numpy default_rng(seed))."""
 import numpy as np
 
+from legoesm import constants
+
 NCOL, NLEV = 32, 14
 RD_ICON, G_ICON = 287.04, 9.80665
 
@@ -83,8 +85,14 @@ def cosmo_arrays(seed=1):
     kcbot = np.minimum(kctop + rng.integers(1, 6, n), L).astype(np.int32)
     kctop[3] = -1                                     # kctop <= 0 with ldcum
     ldcum[3] = 1
+    t_g = b["t"][:, -1] + rng.uniform(-4.0, 6.0, n)
+    # columns 4-7: surface theta jump zdthdz_sfc = -off K, inside / at the edge of the
+    # 0.1 K temperature band (approximate: numpy pow, not the oracle's)
+    rdocp = RD_ICON / constants.c_pd
+    for c, off in zip((4, 5, 6, 7), (0.02, 0.05, 0.08, 0.15)):
+        t_g[c] = (b["t"][c, -1] / (1.0e-5 * b["p"][c, -1]) ** rdocp + off) * (1.0e-5 * b["ps"][c]) ** rdocp
     return dict(t=b["t"], ps=b["ps"], pp=b["p"], pgeo=b["pgeo"], qv=b["qv"], qc=b["qc"], qi=b["qi"],
-                rcld=b["rcld"], t_g=b["t"][:, -1] + rng.uniform(-4.0, 6.0, n),
+                rcld=b["rcld"], t_g=t_g,
                 llandmask=(rng.random(n) < 0.5).astype(np.int32), ldcum=ldcum, kcbot=kcbot,
                 kctop=kctop, clc_sgs=np.full((n, L), -1.0), clc_con=np.full((n, L), -2.0),
                 zwv=np.full((n, L), -3.0), zclc=np.full((n, L), -4.0), zclwc=np.full((n, L), -5.0),
