@@ -657,9 +657,8 @@ def main(argv=None):
     if args.plot_dir and rank0:
         import json
         Path(args.plot_dir).mkdir(parents=True, exist_ok=True)
-        from dataclasses import asdict
         with open(Path(args.plot_dir) / 'resolved.json', 'w') as fh:
-            json.dump({'config': asdict(cfg), 'args': vars(args), 'sha': sha,
+            json.dump({'config': cfg._asdict(), 'args': vars(args), 'sha': sha,
                        'benchmark_source': '45cedc8bd4', 'precision': 'fp64'}, fh, indent=2)
         with open(Path(args.plot_dir) / "series.json", "w") as fh:
             json.dump(series, fh)

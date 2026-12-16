@@ -3,7 +3,6 @@
 No verified NH consv_te Fortran executable exists in this harness. Analytic
 quadrature tests below are formula checks, not a binary-oracle verdict.
 """
-from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -111,9 +110,9 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
                         consv_te=0., consv_te_adiabatic=True,
                         consv_te_include_lid=True)
     off = FV3DuoDynamicsModel(bundle, base, step_face_batched=True)
-    on = FV3DuoDynamicsModel(bundle, replace(base, consv_te=1.), step_face_batched=True)
+    on = FV3DuoDynamicsModel(bundle, base._replace(consv_te=1.), step_face_batched=True)
     start = on.dcmip16_initial_state()
-    hydro = FV3DuoDynamicsModel(bundle, replace(base, hydrostatic=True))
+    hydro = FV3DuoDynamicsModel(bundle, base._replace(hydrostatic=True))
     converted = on.nh_from_hydrostatic_bundle(hydro.dcmip16_initial_state())
     for a, b in zip(jax.tree_util.tree_leaves(start), jax.tree_util.tree_leaves(converted)):
         np.testing.assert_array_equal(a, b)
@@ -154,7 +153,7 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
     assert np.max(np.abs(np.asarray(one['on']['state']['pt']-one['off']['state']['pt']))) > 0.
     # Adiabatic default must preserve the oracle exclusion; dead band too.
     for strength in (1., CONSV_MIN, -CONSV_MIN):
-        guard = FV3DuoDynamicsModel(bundle, replace(base, consv_te=strength,
+        guard = FV3DuoDynamicsModel(bundle, base._replace(consv_te=strength,
                                     consv_te_adiabatic=False), step_face_batched=True)
         guarded = guard.step(start, 60.)
         for k in start['state']:

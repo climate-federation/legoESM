@@ -343,13 +343,10 @@ def energy_fixer_dtmp_jax(te0, te, zsum0, area, *, consv, n, ng):
 
 
 def _hs_face_jax(ctx, t: int, n: int, ng: int):
-    """Surface geopotential for face ``t`` as NUMPY, or zeros.
+    """Surface geopotential for one face, retaining traced JAX leaves.
 
-    The energy integrals are the spec lane's and take numpy; every duo
-    deck resolves ``mountain = .F.`` and the parity harness asserts the
-    oracle's phis is identically zero, so this is zeros in practice --
-    written against a real array because the integrals reference ``hs``
-    twice each and a non-zero-orography deck would need it.
+    A missing hs6 means flat terrain; supplied nonzero orography enters
+    both the NH interface geopotential and the lid term.
     """
     hs6 = getattr(ctx, "hs6", None)
     if hs6 is None:

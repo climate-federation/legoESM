@@ -918,16 +918,8 @@ def test_batched_matches_loop_consv_fixer(jctx, eta):
         f"({correction:.3e}); the batched-vs-loop parity above would "
         f"pass vacuously if the fixer were disabled or its dtmp "
         f"mis-paired to zero.")
-    # NOTE (why there is no jit arm here): the consv_te total-energy
-    # fixer is EAGER-ONLY. Its energy integrals (fixer_energy_2d /
-    # _hs_face_jax) np.asarray traced arrays, so the whole consv_te>0
-    # branch raises TracerArrayConversionError under jit -- a
-    # PRE-EXISTING property, unrelated to this face-batching change.
-    # The duo lane's jitted step always runs consv_te=0 (the fixer is
-    # exercised only through the eager fv_dynamics_step spec path), so
-    # the vmapped close_out_pt arm never executes under jit in
-    # production; eager batched-vs-loop parity above is the whole of
-    # its reachable coverage.
+    # Composed JIT/eager energy-fixer parity is also exercised by
+    # tests/grids/test_fv3_nh_consv_te.py on the NH arm.
 
 
 def test_batched_defaults_off(jctx, eta):
