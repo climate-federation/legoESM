@@ -1,0 +1,103 @@
+"""RULE 5 tests of the smoothed ICON sub-grid orography port (votes D5, E1-E8; RULES.md in
+``.physics-validator/icon_oracle/sso_cosmo/port``).
+
+Five width fields of ``IconSSOConfig`` (one per switch family); three tests per field:
+
+* HARD LIMIT: every width 0 is the literal hard form, bitwise vs the compiled oracle in
+  ``test_icon_sso.py::test_hard_form_bitwise_vs_oracle`` (same configuration for all).
+* GAP: per fixture column, that width at its default (others 0) vs the hard limit, default
+  XLA path, x64; per column and output array |smooth - hard| / max|hard| (E7), max over
+  arrays and levels; stored in ``icon_sso_smooth_gaps.json`` (``compare_port.py --gaps``),
+  asserted at rtol 1e-6 / atol 1e-12 plus the zero/non-zero column pattern (E8).  The
+  all-default gap (the production setting) likewise.
+* GRADIENT: ``check_grads`` order 1 (rev) at all-default widths on the column with that
+  field's largest gap (E6), finite ``jax.grad`` on every fixture column, and a non-zero
+  difference between the VJP at the default and with that field hard.
+"""
+import json
+import sys
+from pathlib import Path
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+from jax.test_util import check_grads  # noqa: E402
+
+from legoesm.atmosphere.physics.gravity_wave_drag import icon_sso as isso  # noqa: E402
+from legoesm.grids.topography import SSOFields  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[4]
+PV = ROOT / ".physics-validator" / "icon_oracle" / "sso_cosmo"
+FIX = PV / "banked" / "fixtures"
+sys.path.insert(0, str(PV / "port"))
+import compare_port as cp  # noqa: E402
+
+GAPS = json.loads(Path(__file__).with_name("icon_sso_smooth_gaps.json").read_text())
+CASES = {name: (z, m, c) for name, z, m, c in cp.cases(FIX)}
+FIELDS = sorted(isso.WIDTH_FIELDS)
+
+
+def test_gap_table_covers_every_field_and_case():
+    assert set(GAPS) == set(FIELDS) | {"all_default"}
+    assert all(set(GAPS[f]) == set(CASES) for f in GAPS)
+    assert isso.ICON_SSO_HARD_LIMIT == {k: 0.0 for k in FIELDS}
+
+
+@pytest.mark.parametrize("field", FIELDS + ["all_default"])
+def test_default_gap_per_column_is_the_recorded_one(field):
+    widths = cp.WIDTHS if field == "all_default" else dict(cp.HARD, **{field: cp.WIDTHS[field]})
+    got = cp.column_gaps(FIX, widths)
+    for name in CASES:
+        gap, rec = np.asarray(got[name]), np.asarray(GAPS[field][name])
+        np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12, err_msg=name)
+        assert np.array_equal(gap > 1e-12, rec > 1e-12), name     # pattern above atol (vote F1)
+
+
+def _largest_gap(field):
+    best = max(((v, n, i) for n, col in GAPS[field].items() for i, v in enumerate(col)))
+    assert best[0] > 0.0, f"no fixture column has a {field} gap: gradient test would be vacuous"
+    return best[1], best[2]
+
+
+def _loss(name, i, widths):
+    """Weighted sum of the column's tendencies and surface stress vs (u, v, T)."""
+    z, m, c = CASES[name]
+    cfg = isso.IconSSOConfig(**m["params"], **widths)
+    a = {k: jnp.asarray(z[f"in_{k}"][i:i + 1]) for k in (
+        "p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
+        "sigma", "lat_mask", "sfcfric_fac")}
+    k1, k2 = jax.random.split(jax.random.PRNGKey(7))
+    r1, r2 = (jax.random.normal(k, a["u"].shape) for k in (k1, k2))
+
+    def f(u, v, t):
+        o = isso.icon_sso_drag(
+            a["p_full"], a["p_half"], a["geo_full"], t, u, v,
+            SSOFields(a["std"], a["gamma"], a["theta"], a["sigma"]), geo_sfc=a["geo_sfc"],
+            lat_mask=a["lat_mask"], sfcfric_fac=a["sfcfric_fac"], dt=m["dt"], cfg=cfg,
+            g=c["g"], R_d=c["R_d"], c_pd=c["c_pd"])
+        return (jnp.sum(r1 * o.dudt + r2 * o.dvdt) * m["dt"] + jnp.sum(o.taux_sfc + o.tauy_sfc))
+    return f, (a["u"], a["v"], a["T"])
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_gradients_at_the_default(field):
+    name, i = _largest_gap(field)
+    f, x = _loss(name, i, cp.WIDTHS)
+    check_grads(f, x, order=1, modes=["rev"], eps=1e-6)
+    g_def = jax.grad(f, argnums=(0, 1, 2))(*x)
+    fh, _ = _loss(name, i, dict(cp.WIDTHS, **{field: 0.0}))
+    g_hard = jax.grad(fh, argnums=(0, 1, 2))(*x)
+    assert any(np.any(np.asarray(a) != np.asarray(b)) for a, b in zip(g_def, g_hard)), \
+        f"{field}: smoothing carries no derivative on {name}[{i}]"
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_gradient_finite_on_every_column(name):
+    z = CASES[name][0]
+    for i in range(z["in_T"].shape[0]):
+        f, x = _loss(name, i, cp.WIDTHS)
+        for gk in jax.grad(f, argnums=(0, 1, 2))(*x):
+            assert np.all(np.isfinite(np.asarray(gk))), f"{name}[{i}]"

@@ -227,20 +227,28 @@ def _band_columns(zh, zf, g, rd, cpd, gfr):
         raise RuntimeError("no breaking-top band column found")
     out.append(("crith_band", _column(zh, zf, g, rd, ts, _uniform(found[1])), found[0], 0.5, -0.4,
                 sig, 20.0, 1.0))
-    # calm window edges (speed_width_m_s) and total low-level wind < 0.1 m/s (speed floors,
-    # critical level inside the 1-2 stdh layer)
-    out.append(("window_neg", _column(zh, zf, g, rd, ts, _uniform(-0.095)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
-    out.append(("window_pos", _column(zh, zf, g, rd, ts, _uniform(0.095)), 300.0, 0.6, -0.8, sig, 10.0, 1.0))
-    # critical-level indicator: theta = 0, westerly 10 m/s (d1/dmod = 1), two levels at
-    # 0.095 m/s above 2 stdh -> projected half-level wind 0.095 m/s
+    # calm window edges (speed_width_m_s; v != 0 so ATAN(v/ZU) feels ZU) and total
+    # low-level wind < 0.1 m/s (critical level inside the 1-2 stdh layer)
+    def calm(u0):
+        return lambda z: (u0 + 0.0 * z, 0.05 + 0.0 * z)
+    out.append(("window_neg", _column(zh, zf, g, rd, ts, calm(-0.095)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
+    out.append(("window_pos", _column(zh, zf, g, rd, ts, calm(0.095)), 300.0, 0.6, -0.8, sig, 10.0, 1.0))
+    # speed floors MAX(|.|, Gvsec) inside the floor_rel_width band: |U| = 1.005 Gvsec
+    out.append(("floor_band", _column(zh, zf, g, rd, ts, _uniform(0.1005)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
+    # critical-level indicator: theta = 0, westerly (d1/dmod = 1, projected wind = u);
+    # u falls at 6e-3 1/s (Ri > Rcrit, no full breaking) from 10 m/s at 3 stdh to 0.095 m/s,
+    # then two levels at 0.095 m/s -> projected half-level wind 0.095 m/s above 2 stdh
     std = 300.0
-    lv = _hard_levels(c, std, g, rd, cpd)
-    j0 = lv["mknub"] - 8                                     # Fortran index, above 2 stdh
-    zz = (zf[j0 - 1], zf[j0])
+    z0 = 3.0 * std
+    z1 = z0 + (10.0 - 0.095) / 6e-3
 
-    def crit_wind(z, zz=zz):
-        return (np.where((z == zz[0]) | (z == zz[1]), 0.095, 10.0), 0.0 * z)
+    def crit_wind(z):     # calm layer z1 .. z1 + 800 m, wind returns above it
+        down = np.where(z < z0, 10.0, np.maximum(10.0 - 6e-3 * (z - z0), 0.095))
+        return (np.where(z < z1 + 800.0, down, np.minimum(0.095 + 6e-3 * (z - z1 - 800.0), 20.0)),
+                0.0 * z)
     out.append(("crit_band", _column(zh, zf, g, rd, ts, crit_wind), std, 0.5, 0.0, sig, 45.0, 1.0))
+    if np.count_nonzero(crit_wind(zf)[0] == 0.095) < 2 or z1 > 11000.0:
+        raise RuntimeError("crit_band: fewer than two calm levels below the tropopause")
     # Phillips ratio: gamma 0.502, theta = pi/2, westerly -> MAX(0, 2 - 1/ratio) = 0.008
     out.append(("ratio_band", _column(zh, zf, g, rd, ts, _uniform(3.0)), 400.0, 0.502, math.pi / 2,
                 sig, 45.0, 1.0))
