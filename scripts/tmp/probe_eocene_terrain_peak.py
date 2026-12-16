@@ -56,6 +56,9 @@ def main(deck):
         zmax, f_land, nb[0], nb[1], passes=cfg.topo_smoothing)
 
     print(f"driver terrain max {driver_max:.1f} m (control target)")
+    control = float(np.max(rows[f"cell-mean, smoothing {cfg.topo_smoothing}"]))
+    if abs(control - driver_max) > 0.01:
+        raise SystemExit(f"CONTROL FAILED: probe {control:.3f} m vs driver {driver_max:.3f} m")
     for k, z in rows.items():
         z = np.asarray(z)
         print(f"{k:28s} peak {z.max():8.1f} m  land mean {z[f_land > 0].mean():7.1f} m  "
