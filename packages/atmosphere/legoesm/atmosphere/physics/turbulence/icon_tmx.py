@@ -23,8 +23,8 @@ repo's surface code (fixed decision), so ``mo_tmx_surface`` / ``mo_vdf_sfc`` /
 
 Arrays are ``[ncol, nlev]`` (full levels) or ``[ncol, nlev+1]`` (half levels),
 index 0 = model top (ICON's ``jk = 1``).  Every expression keeps the Fortran
-evaluation order, every MIN/MAX gfortran's operand order and NaN rule
-(:mod:`icon_switches`), every real power ``**`` goes through the ``_pow`` hook
+evaluation order, every MIN/MAX gfortran 10.2's operand order and NaN / signed-zero
+rule (``fmax_gf10`` / ``fmin_gf10``, compiled probe, vote V24), every real power ``**`` goes through the ``_pow`` hook
 (gfortran calls glibc ``pow`` for every REAL exponent), and vertical sums run
 level by level as the Fortran loop.
 
@@ -84,7 +84,9 @@ from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import (
     internal_energy,
     t_from_internal_energy,
 )
-from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, fmax, fmin, if_
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, if_
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10 as fmax
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmin_gf10 as fmin
 from legoesm.core.smooth import abs_tanh, sqrt_positive_part_rel, stable_div, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
@@ -210,6 +212,12 @@ def rturb_prandtl(cfg: IconTmxConfig) -> float:
     return 1.0 / cfg.turb_prandtl
 
 
+def _max(sw, a, b):
+    """Smooth MAX at a non-zero ``limiter_rel_width``, else gfortran 10.2's MAX (the
+    oracle's compiler; ``Switches.max`` carries gfortran 8's NaN rule)."""
+    return fmax(a, b) if sw.w["limiter_rel_width"] == 0 else sw.max(a, b)
+
+
 def _sqrt0(y):
     """ICON's ``SQRT(y)`` with a finite derivative at ``y = 0`` (vote V19): value
     bitwise ``jnp.sqrt`` (``+-0`` kept, NaN and negative arguments as ``SQRT``), the
@@ -254,7 +262,7 @@ def stability_term_louis(sw, mech_prod, bruvais, rpr, louis_b, louis_factor, ri_
     ``f = MAX(1 - Ri rPr, MIN(1, (1/(1 + b s |Ri|))**4))``, ``SQRT(0.5 mech_prod f)``."""
     ri = stable_div(2.0 * bruvais, fmax(_EPS_LOUIS, mech_prod))   # no 1/floor**2 in the derivative (fp32)
     louis = fmin(1.0, _pow(1.0 / (1.0 + louis_b * louis_factor * abs_tanh(ri, ri_abs_width)), _LOUIS_EXP))
-    return _sqrt0(0.5 * mech_prod * sw.max(1.0 - ri * rpr, louis))
+    return _sqrt0(0.5 * mech_prod * _max(sw, 1.0 - ri * rpr, louis))
 
 
 def smagorinsky_model(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice):
@@ -290,7 +298,7 @@ def constant_eddy_viscosity(rho_ic, km_const, rpr):
 
 def eddy_viscosity_to_cell(cfg, km_ic):
     """``interpolate_eddy_viscosity2cell``: ``MAX(km_min, (km(k) + km(k+1)) 0.5)``."""
-    return _switches(cfg).max(cfg.km_min, (km_ic[:, :-1] + km_ic[:, 1:]) * 0.5)
+    return _max(_switches(cfg), cfg.km_min, (km_ic[:, :-1] + km_ic[:, 1:]) * 0.5)
 
 
 def eddy_viscosity_tmx(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice):

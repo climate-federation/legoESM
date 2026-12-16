@@ -20,7 +20,7 @@ import jax.numpy as jnp  # noqa: E402
 
 from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_constants  # noqa: E402
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax, fmin  # noqa: E402
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import icon_tmx as tmx  # noqa: E402
 from legoesm.timestepping.tridiagonal import thomas_solve  # noqa: E402
 
@@ -70,11 +70,12 @@ def test_icon_tmx_mutant_control_differs():
 
 
 def test_minmax_rule_matches_compiled_gfortran():
-    """RULES.md T2: the port's MAX / MIN (icon_switches) against gfortran 10.2 -O0 on
+    """RULES.md T2: the port's MAX / MIN (icon_switches *_gf10) against gfortran 10.2 -O0 on
     NaN, +-0 and +-inf operands in both orders, bitwise (probe_minmax.npz)."""
     z = np.load(FIX / "probe_minmax.npz")
     a, b = jnp.asarray(z["a"]), jnp.asarray(z["b"])
-    for name, f in (("max", fmax), ("min", fmin)):
+    assert tmx.fmax is fmax_gf10 and tmx.fmin is fmin_gf10
+    for name, f in (("max", fmax_gf10), ("min", fmin_gf10)):
         got = np.asarray(f(a, b))
         bad = ~(got.view(np.uint64) == z[name].view(np.uint64))
         assert not bad.any(), (name, z["a"][bad], z["b"][bad], got[bad], z[name][bad])

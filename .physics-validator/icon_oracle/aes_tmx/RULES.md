@@ -21,7 +21,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | T1 | `(dzh*area)**0.33333_wp`, `**2._wp`, `**4._wp`, `(p0ref/p)**rd_o_cpd` | real(8), -O0 | `_pow` hook |
-| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran operand order; NaN/signed-zero rule taken from the gfortran 8 helper, NOT verified for gfortran 10.2 (finite fixtures only; UNCOVERED) | `icon_switches.fmax/fmin` (hard), `Switches.max` (smooth) |
+| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0: `(a > b) ? a : b`, `(a < b) ? a : b` (compiled probe `banked/probe_minmax.npz`: NaN, +-0, +-inf, both orders; differs from gfortran 8 on 16 NaN / signed-zero pairs) | `icon_switches.fmax_gf10/fmin_gf10` (hard), `Switches.max` (smooth) (vote V24) |
 | T3 | `tdma_solver_vec` (libiconmath) | no pivoting, no clamp | `thomas_solve(..., operation_order="icon_tdma")`: `c'=c/b`, `d'=d/b`, `m=1/(b-c'a)`, `c'=c*m`, `d'=(d-d'a)*m`, back sweep `x=d'-c'x(k+1)` (vote V3) |
 | T4 | vertical loop sum (`compute_internal_energy_vi`) | sequential, top to bottom | Python loop over levels from 0 |
 | T5 | `jk = 2..nlev` loops writing half levels; boundaries copied (`kh(1)=kh(2)`) | Smagorinsky_model, Assign_constant_eddy_viscosity | interior slice + `_pad_ends` |
@@ -127,6 +127,7 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V21 | keep `MAX(1e-28, mp)` hard and the relative max_rel band (reviewer requests recorded, not adopted) | A | A | A |
 | V22 | gradient tests: `||g - g_hard|| > 1e-6 ||g_hard||` | A | A | A |
 | V23 | nlev >= 3 documented, no new error | A | B | A |
+| V24 | gfortran 10.2 MIN/MAX rule: add `fmax_gf10`/`fmin_gf10` to icon_switches, used by TMX (B) vs rebuild with gfortran 8.5 (A) vs record difference (C) | B | B | (see log) |
 
 ## Review record
 
