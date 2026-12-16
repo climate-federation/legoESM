@@ -205,7 +205,7 @@ _v("e_ncn102_no2d", 2, "qc", "qc_tot", None, False, hydrometeor=0, grid_scope=0,
    microph_param=100, ncn_param=102)
 
 REFF_VARIANTS = _D
-REFF_INIT_SENTINEL = 0.123   # reff before the call: ICON leaves unmapped cells untouched
+REFF_INIT_SENTINEL = 0.0   # reff before the call: ICON's driver zeroes it ("Clean values"); unmapped cells stay
 
 COMBINE_VARIANTS = [("c_full", dict(k_start=1, k_end=NLEV, is_=1, ie=NCOL)),
                     ("c_part", dict(k_start=2, k_end=NLEV, is_=3, ie=NCOL - 2))]
