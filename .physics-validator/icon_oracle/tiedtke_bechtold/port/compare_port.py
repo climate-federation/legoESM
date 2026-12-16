@@ -365,8 +365,8 @@ def cumastrn_cases(fix, tdir, sets):
 
 
 INV = []
-# INTENT(OUT) left undefined by the Fortran at the default (stochastic convection off)
-UNDEFINED = ("mf_bulk", "mf_perturb", "mf_num")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from run_oracle import UNDEFINED  # noqa: E402  shared with the oracle controls (vote F5)
 
 
 def invariants(name, K, ktdia, p, x, o):

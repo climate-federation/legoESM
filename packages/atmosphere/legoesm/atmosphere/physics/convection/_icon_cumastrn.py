@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.smooth import smooth_min_c1
 
 from .. import _ifs_thermo as T
 from .._ifs_smooth import IfsSmooth
@@ -109,20 +110,24 @@ _W_MF, _W_DH, _W_CAPE, _W_HEAT, _W_TIME, _W_VEL, _W_RATE, _W_DDQF, _W_QLIM, _W_L
 _W_SATFR = _W_REL * ZSATFR_CRIT  # O(1) ratio: 0.01 x the threshold
 
 
-def _safe_sqrt(x):
-    """sqrt with a finite derivative at 0 (vote S4); forward value bitwise sqrt(x)."""
+def _sqrt(sm, x):
+    """Exact sqrt with hard switches (the oracle path, NaN on negative input kept);
+    smooth: finite derivative at 0 (votes S4, F6)."""
+    if sm.hard:
+        return jnp.sqrt(x)
     pos = x > 0.0
     return jnp.where(pos, jnp.sqrt(jnp.where(pos, x, 1.0)), 0.0)
 
 
 def _seq_cap(sm, on, s, lim, mf):
     """``s = MIN(s, lim/mf)`` where ``on & mf*s > lim`` (the Fortran's sequential cap);
-    smooth: C1 min with a 0.01 x ratio window wherever ``on & mf > 0``."""
+    smooth: C1 min with a 0.01 x ratio window wherever ``on & mf > 0``, never above the
+    cap (core.smooth.smooth_min_c1, vote F1; IfsSmooth.min overshoots inside its window)."""
     if sm.hard:
         return jnp.where(on & (mf * s > lim), jnp.minimum(s, lim / mf), s)
     ok = on & (mf > 0.0)
     r = lim / jnp.where(ok, mf, 1.0)
-    return jnp.where(ok, sm.min(s, r, _W_REL * jnp.abs(r)), s)
+    return jnp.where(ok, smooth_min_c1(s, r, _W_REL * jnp.abs(r)), s)
 
 
 def _check_defaults(sw, p, x):
@@ -130,6 +135,8 @@ def _check_defaults(sw, p, x):
     Fortran whenever PERTB is present (mo_cumaster.f90:589)."""
     if "pertb" in x:
         raise ValueError("ICON cumastrn port: SPP (pertb) is not ported")
+    if x.get("lmsgwam", False):
+        raise ValueError("ICON cumastrn port: MS-GWaM (lmsgwam) is not ported")
     ok = dict(
         icapdcycl=0,
         lmfit=False,
@@ -156,9 +163,10 @@ def _check_defaults(sw, p, x):
         lstoch_expl=False,
         lstoch_sde=False,
         lstoch_deep=False,
+        lmsgwam=False,
     )
-    sw = {**{k: v for k, v in p.items() if k in ok}, **sw}
-    bad = {k: v for k, v in sw.items() if k not in ok or ok[k] != v}
+    bad = {k: v for k, v in sw.items() if k not in ok or ok[k] != v}  # keywords
+    bad.update({f"p[{k}]": v for k, v in p.items() if k in ok and ok[k] != v})  # vote F3
     if bad:
         raise ValueError(f"ICON cumastrn port: non-default static switches not ported: {bad}")
 
@@ -772,7 +780,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     zuu = jnp.where(rp, uvper(zuu), zuu)
     zvu = jnp.where(rp, uvper(zvu), zvu)
     zmaxkined = jnp.maximum(jnp.maximum(zkined[K - 2], zkined[K - 1]), zkined[K])
-    pvddraf = jnp.minimum(_safe_sqrt(2.0 * zmaxkined), CONV_GUST_MAX)
+    pvddraf = jnp.minimum(_sqrt(sm, 2.0 * zmaxkined), CONV_GUST_MAX)
     m = icon_cududv(
         th,
         K,
@@ -797,7 +805,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     od = (lev >= ktdia) & ldcum & (lev >= kctop - 1)
     zdz = paph[1:] - paph[:-1]
     zduten, zdvten = ptenu - ztenu, ptenv - ztenv
-    zuv2 = _safe_sqrt(zduten * zduten + zdvten * zdvten)
+    zuv2 = _sqrt(sm, zduten * zduten + zdvten * zdvten)
 
     def dis(jk, c):
         s12, s22 = c

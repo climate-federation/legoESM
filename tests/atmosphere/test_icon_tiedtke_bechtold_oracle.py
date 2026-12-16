@@ -209,14 +209,22 @@ def test_cumastrn_invariants_can_fail():
         assert failing(good, dict(x, **{k: np.array([v])})) == {"k700/k950 in MSEE range"}
 
 
+M_DEFAULT = dict(itype_parcel_ascent=1, lstoch_expl=False, lstoch_deep=False, lmsgwam=False)
+
+
 def test_icon_cumastrn_nondefault_switch_raises():
     from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
     for kw in (dict(icapdcycl=3), dict(lmfit=True), dict(lmfdd=False), dict(rmfsoltq=0.0),
                dict(lmfscv=False), dict(lstoch=True), dict(unknown_switch=True)):
         with pytest.raises(ValueError):
             M.icon_cumastrn(None, 1, 1, 1.0, {}, {}, **kw)
-    for p in (dict(itype_parcel_ascent=2), dict(lstoch_expl=True), dict(lstoch_deep=True)):
+    for p in (dict(itype_parcel_ascent=2), dict(lstoch_expl=True), dict(lstoch_deep=True),
+              dict(lmsgwam=True)):
         with pytest.raises(ValueError):       # carried in the parameter dict
             M.icon_cumastrn(None, 1, 1, 1.0, p, {})
+        with pytest.raises(ValueError):       # a default keyword does not mask it (vote F3)
+            M.icon_cumastrn(None, 1, 1, 1.0, p, {}, **{k: M_DEFAULT[k] for k in p})
+    with pytest.raises(ValueError):           # MS-GWaM switched on in the argument dict
+        M.icon_cumastrn(None, 1, 1, 1.0, {}, {"lmsgwam": True})
     with pytest.raises(ValueError):           # SPP is on whenever PERTB is present
         M.icon_cumastrn(None, 1, 1, 1.0, {}, {"pertb": None})

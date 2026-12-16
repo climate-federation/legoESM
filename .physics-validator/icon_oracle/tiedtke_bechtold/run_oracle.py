@@ -159,8 +159,13 @@ def _bank(path, st, d, before, res, rsltn, mode, **extra):
              **{f"out_{k}": v for k, v in res.items()}, **extra)
 
 
+# INTENT(OUT) the Fortran leaves undefined at the default (stochastic convection off);
+# one list for the oracle controls and port/compare_port.py (vote F5)
+UNDEFINED = ("mf_bulk", "mf_perturb", "mf_num")
+
+
 def _differs(a, b):
-    return [k for k in a if not same(a[k], b[k])]
+    return [k for k in a if k not in UNDEFINED and not same(a[k], b[k])]
 
 
 def cmd_extra(lib, fix_dir, out_dir):
@@ -235,7 +240,8 @@ def cmd_trace_alone(lib, fix_dir, tr_dir, out_dir):
                 t1 = read_dumps(dd)
                 internal[c] = any(not same(t1[f"cuascn_1_post.{k}"][0], tr[f"cuascn_1_post.{k}"][c])
                                   for k in ("ptu", "pqu", "plu"))
-                outdiff[c] = any(not same(v[0], ref[f"out_{k}"][c]) for k, v in res.items())
+                outdiff[c] = any(not same(v[0], ref[f"out_{k}"][c]) for k, v in res.items()
+                                 if k not in UNDEFINED)
             shutil.rmtree(out_dir / "dump", ignore_errors=True)
             bank[f"{arm}_{s}_internal"], bank[f"{arm}_{s}_outdiff"] = internal, outdiff
             n_int += int(internal.sum())
@@ -244,7 +250,8 @@ def cmd_trace_alone(lib, fix_dir, tr_dir, out_dir):
                   f"{np.flatnonzero(internal).tolist()}; CUMASTRN outputs differ in "
                   f"{np.flatnonzero(outdiff).tolist()}")
     np.savez(out_dir / "llo3_alone_paths.npz", **bank)
-    print(f"RESULT trace-alone: {n_int} columns take the LLO3 reset differently alone; "
+    print(f"RESULT trace-alone: {n_int} columns whose post-CUASCN PTU/PQU/PLU differ alone vs in block "
+          "(output equality of the call, the LLO3 gate itself is not instrumented); "
           f"{n_out} columns' CUMASTRN outputs differ alone vs in block")
 
 

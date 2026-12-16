@@ -135,14 +135,16 @@ class Oracle:
         return {**o, **i}
 
     def cumastrn(self, fx, ptsphy, l_lpi=False, l_lfd=False, ltke=True, init=None):
-        """``init``: start values for INTENT(OUT)-in-the-harness arrays (ICON passes
-        persistent fields there); zeros otherwise."""
+        """Arrays labelled 'out' in CU_ARGS (some are persistent Fortran INOUT fields):
+        start value from ``fx`` if present, else ``init``, else zeros (vote F4)."""
         klon, klev = fx["pten"].shape
         shp = {"c": (klon,), "l": (klon, klev), "h": (klon, klev + 1)}
         buf = {}
         for name, kind, s, intent in CU_ARGS:
             dt = np.int32 if kind == "i" else np.float64
             if intent != "out":
+                buf[name] = np.array(fx[name], dt, order="F", copy=True)
+            elif name in fx:
                 buf[name] = np.array(fx[name], dt, order="F", copy=True)
             elif init and name in init:
                 buf[name] = np.array(init[name], dt, order="F", copy=True)
