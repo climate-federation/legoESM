@@ -153,6 +153,7 @@ def test_deepmip_eocene_decks_build(co2, tmp_path):
     assert (f.hcfc22_pptv, f.ccl4_pptv, f.cf4_pptv) == (0.0, 0.02500043, 34.04999924)
     assert (f.cfc11_pptv, f.cfc12_pptv) == (0.0, 0.0)
     assert c.ocean_ic == "deepmip_eocene"
+    assert (a.geography_regrid, a.topo_smoothing) == ("binned_max", 0)
     assert a.gravity_wave_drag == "mcfarlane" and a.mcfarlane_effgw_oro == 0.125
     assert a.subgrid_orography_path.endswith("deepmip_eocene_sso_2deg.nc")
     assert c.ocean_H_max_m == 6100.0 and c.ocean_nlev == 20 and c.ocean_tracer_dt_level_ratio is None

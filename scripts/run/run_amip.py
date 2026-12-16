@@ -2206,9 +2206,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Replaces --topography/--land-mask-file/--surfdata/"
                              "--clm-surfdata-path; needs --geography-regrid.")
     parser.add_argument("--geography-regrid", type=str, default="",
-                        choices=("", "legacy", "binned"),
+                        choices=("", "legacy", "binned", "binned_max"),
                         help="legacy = the --topography + --land-mask-file path "
-                             "(bitwise); binned = land fraction area-binned.")
+                             "(bitwise); binned = land fraction area-binned; "
+                             "binned_max = binned with the cell-max elevation.")
     parser.add_argument("--geography-barrier-width-cells", type=int, default=1,
                         help="Closed barrier width in model cells (odd).")
     parser.add_argument("--land-fraction-source", type=str,

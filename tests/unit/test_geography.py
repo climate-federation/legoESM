@@ -961,3 +961,44 @@ def test_deepmip_eocene_real_file_on_the_mesh(mesh, tmp_path):
     assert 0.25 < land < 0.32           # source: 28.7 % of the sphere is elevation > 0
     d = geo.geography_ocean_depth(mesh, out, H_min=10.0, H_max=6100.0)
     assert d[f < 1.0].max() > 5200.0    # real bathymetry, deeper than the E&M flat floor
+
+
+def _peaks_geography(tmp_path):
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    la, lo = ds["lat"].values[:, None], ds["lon"].values[None, :]
+    z = 300.0 + 3000.0 * np.exp(-((la - 5.0) ** 2 + (lo - 100.0) ** 2) / 60.0)
+    ds["elevation"] = ds["elevation"].where(ds["land_fraction"] == 0.0, z)
+    return _write(ds, tmp_path, "peaks.nc"), float(np.max(np.where(ds["land_fraction"] > 0, z, 0.0)))
+
+
+# geography_terrain(mesh 3, 'binned', 4 passes) on _peaks_geography, hashed at
+# 320a71ec53 (before binned_max) under the same fp32 policy and x64
+_BINNED_PIN = {"phis": "35db4983a0edc5945430c18adec0d257850a4804334920dda23142e183b8f52c",
+               "f_land": "1d119dd34bd9c3ea6e6623b62c494fc6abee1689c2d013d4b76eb8a92faa65d9"}
+
+
+def test_binned_terrain_is_bitwise_unchanged(x64, tmp_path):
+    import hashlib
+    from legoesm.core import precision
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    precision.set_policy(precision.PrecisionPolicy.fp32())
+    precision.clear_module_overrides()
+    p, _ = _peaks_geography(tmp_path)
+    phis, f = geo.geography_terrain(create_voronoi_mesh(3), p, "binned", smoothing_passes=4)
+    got = {k: hashlib.sha256(np.ascontiguousarray(np.asarray(v)).tobytes()).hexdigest()
+           for k, v in (("phis", phis), ("f_land", f))}
+    assert got == _BINNED_PIN
+
+
+def test_binned_max_keeps_the_source_peak(mesh, tmp_path):
+    from legoesm import constants
+    p, peak = _peaks_geography(tmp_path)
+    z_mean, f_mean = (np.asarray(a).ravel() for a in
+                      geo.geography_terrain(mesh, p, "binned", smoothing_passes=0))
+    z_max, f_max = (np.asarray(a).ravel() for a in
+                    geo.geography_terrain(mesh, p, "binned_max", smoothing_passes=0))
+    np.testing.assert_array_equal(f_max, f_mean)        # land fraction stays the mean
+    assert np.max(z_max) / constants.g == pytest.approx(peak, rel=1e-6)
+    assert np.max(z_mean) / constants.g < 0.9 * peak
+    land = f_mean > 0.0
+    assert np.all(z_max[land] >= z_mean[land]) and np.all(z_max[~land] == 0.0)

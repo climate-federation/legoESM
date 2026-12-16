@@ -8,10 +8,12 @@
 #     --out <path> --fine-res-deg 1.0 --block-deg 2.0
 include: em2009_base.yaml
 geography: /burg/glab/users/pg2328/esoteric_logs/geography/deepmip_eocene.nc
-# KNOWN DIFFERENCE (terrain peak): source peak 4093 m; model grid (L5, cell-mean binning +
-#   4 masked-diffusion passes) peaks at 1827 m. Unsmoothed cell mean 2821 m, unsmoothed
-#   cell max 4093 m (probe scripts/tmp/probe_eocene_terrain_peak.py). Method to keep
-#   the 4093 m peak: PENDING USER (2026-12-16). Do NOT launch.
+# Terrain keeps the source's 4093 m peak (user 2026-12-16; method chosen by the coordinator):
+#   cell MAX of the owned source points, no smoothing. Measured on L5 (probe
+#   scripts/tmp/probe_eocene_terrain_peak.py): cell mean + 4 passes 1827 m, cell mean 2821 m,
+#   cell max 4093 m (mean land height 564 m vs 313 m for the cell mean).
+geography_regrid: binned_max
+topo_smoothing: 0
 zm_land_fraction: required             # ZM refuses 'none' with land
 
 # ---- mountain drag ON at the production setting (user 2026-12-16) -----------

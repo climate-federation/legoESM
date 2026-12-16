@@ -23,14 +23,16 @@ refused for now.
 Regrid modes (``ExperimentConfig.geography_regrid``):
   ``legacy`` -- elevation binned + land fraction bilinear: today's
                ``--topography`` + ``--land-mask-file`` path, bitwise;
-  ``binned`` -- land fraction binned area-weighted with the elevation.
+  ``binned`` -- land fraction binned area-weighted with the elevation;
+  ``binned_max`` -- as ``binned``, but each cell's elevation is the MAXIMUM
+               of the source points it owns (keeps the source peaks).
 """
 from __future__ import annotations
 
 import numpy as np
 
 GEOGRAPHY_VERSION = 1
-REGRID_MODES = ("legacy", "binned")
+REGRID_MODES = ("legacy", "binned", "binned_max")
 _REFUSED_VARS = ("ice_sheet_thickness", "lake_fraction")
 # a land map is PCT_NAT_PFT plus these; any of them without PCT_NAT_PFT would
 # be silently replaced by the uniform default, so it is refused (VOTED VC)
@@ -252,7 +254,7 @@ def geography_terrain(grid, path: str, mode: str, *, smoothing_passes: int,
         has_lf = "land_fraction" in ds
         lf_dims = ds["land_fraction"].dims if has_lf else ()
         f_src = None
-        if mode == "binned" and has_lf:
+        if mode in ("binned", "binned_max") and has_lf:
             lat, lon = (np.asarray(ds[c].values, dtype=np.float64) for c in ("lat", "lon"))
             if lf_dims != ("lat", "lon"):
                 raise ValueError("geography_regrid='binned' needs land_fraction on "
@@ -277,8 +279,9 @@ def geography_terrain(grid, path: str, mode: str, *, smoothing_passes: int,
         land_mask_var="land_fraction",
         land_mask_lat_var=lf_dims[0] if has_lf else "",
         land_mask_lon_var=lf_dims[1] if has_lf else "")
-    phis, f_land = load_real_topography(grid, config=cfg, f_land_src=f_src,
-                                        closed_cells=closed)
+    phis, f_land = load_real_topography(
+        grid, config=cfg, f_land_src=f_src, closed_cells=closed,
+        **({"cell_reduce": "max"} if mode == "binned_max" else {}))
     return phis, f_land
 
 
