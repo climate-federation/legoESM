@@ -39,8 +39,14 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
    index can differ by one where the two references straddle 450 hPa.
 3. lozpr branches (precipitation / Gaussian launch flux) not ported (G4).
 4. SPPT perturbation of the tendencies (itype_stoch_phys 2-4) not ported.
-5. RULE 5 smoothing at the default widths: gaps per fixture column in
-   `tests/atmosphere/icon_wms_smooth_gaps.json` (evidence below).
+5. RULE 5 smoothing at the default widths (the four 49r1 widths of vote V7 unchanged,
+   ICON's cap at 0.01 x 0.05 m/s2): per fixture column, max over the six output arrays of
+   |smooth - hard| / max|hard| (`tests/atmosphere/icon_wms_smooth_gaps.json`).  At ICON's
+   default arms (1200 / 3600 s, 2.5e-3 Pa): all widths 6.1e-2 (L137), 4.4e-2 (L32),
+   1.0e-2 (STRESS), from the critical-speed and saturation widths; N^2 floor 8.6e-10,
+   deposition 0 (limiter not binding), cap 0 (not reached).  Synthetic STRESS arm
+   (86400 s, 4 Pa): all 0.61 (speed width), deposition 1.4e-2, cap 2.8e-3.
+   Hard limit (every width 0) = ICON bitwise.
 
 ## Votes (author / GLM / codex -> majority)
 
@@ -56,9 +62,30 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
 | G8 | launch level from the lane's standard pressures | A | A | A | A |
 | G9 | compiled ICON oracle, hard form bitwise in x64; IFS outputs preserved | A | A | A | A |
 
+| G10 | fixtures: four (ptstep, flux) arms incl. a synthetic STRESS arm; superadiabatic layer near 200 hPa in the STRESS group | A | A | CODEX3 | A |
+| G11 | a switch still at zero gap is reported UNCOVERED, not iterated | A | A | CODEX3 | A |
+| G12 | banked fixtures here, gaps json + tests in tests/atmosphere/ | A | A | CODEX3 | A |
+| G13 | STRESS arm launch flux 1.0 -> 4.0 Pa (1.0 Pa left the cap unreached, max 0.0457 m/s2) | A | A | CODEX4 | A |
+
 G3 detail: the arm deck composes `mcfarlane+icon_wms`, as `amip_ifs49r1.yaml`
 composes `mcfarlane+ifs_wms` (production's orographic member kept).
 
-## Evidence
+## Evidence (job 11794635, worktree b6a07c8ad8; banked/manifest.txt)
 
-(pending: build_run_gwd_oracle.sbatch)
+- Oracle vs coverage build: 84/84 output arrays bitwise (12 fixtures x 7 outputs).
+- A, hard port vs oracle (XLA SSE4_2, no algsimp, jit, x64): 72/72 arrays bitwise
+  (raw tendencies, both fluxes, post-processed tendencies), launch level = ICON's klaunch
+  on all 12 fixtures.  No libm hooks needed: the hard path's exp/cos/sin run in CPython's
+  math module (glibc), as in gfortran.
+- C, mutants: `nc` (21 phase speeds) 0/72 bitwise; `cap` (cap removed) 70/72 bitwise
+  (exit 4: the two post-processed tendencies of the STRESS arm differ; 69 oracle cells sit
+  at |0.05|).
+- Coverage (gcov, banked/coverage.txt): every line ICON's settings can reach is executed.
+  UNCOVERED by configuration: nslope -1 / 0 launch spectra, gptwo = 3 saturation,
+  the lozpr branches (ngauss 1 / 2 / 4), sugwwms's icpl_gwd_prec > 0 and ksmax
+  branches, dr_hook.  Traced-state MAX/MIN (N^2 floor, deposition cap, tendency cap)
+  are reached per the nonzero gaps above.
+
+## Review record
+
+(pending)

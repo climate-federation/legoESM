@@ -23,6 +23,24 @@ RULE 5 (vote V7, oracle_audit/ifs_port/wms_ozone/VOTES.md), all widths in
   deposition cap   smooth_min/max, width ``deposit_rel_width * ZDFL``;
   mean deposited   (sum c dF + eps ZCRT_below)/(sum dF + eps), eps = 1e-12 * launch flux.
 The grid-size factor stays hard (static geometry).
+
+ICON 2026.10 (scheme ``icon_wms``, :func:`icon_wms_config`; votes G1-G13,
+.physics-validator/icon_oracle/gwd_wms/port/RULES.md).  ICON's
+``mo_gwd_wms.gwdrag_wms`` is this routine with 20 phase speeds from 0.25 m/s,
+a constant launch flux ``tune_gfluxlaun`` = 2.5e-3 Pa (``icpl_gwd_prec = 0``: no
+grid-size factor, no Gaussian), followed by ``mo_nwp_gw_interface``'s top-layer
+x0.125 and ``SIGN(MIN(0.05, ABS(x)), x)`` tendency cap, recomputed every
+``dt_gwd`` = 1200 s.  With every width 0 the port is bitwise with the compiled
+ICON routine (x64, XLA SSE4_2, no algsimp; 72/72 arrays on 12 fixtures).
+KNOWN DIFFERENCES: (1) the cap is ``smooth_clamp`` of width
+``tendency_cap_rel_width * cap`` (0.01; 0 = ICON's clip), and the four widths
+above apply as for IFS: per-column relative gap at ICON's default arms up to
+6.1e-2 (critical-speed and saturation widths), 0.61 on a synthetic 4 Pa,
+86400 s stress arm, cap alone 2.8e-3 there; (2) frictional heating: ICON
+NWP applies none, the lane kernel keeps the energy-exact heating below
+(vote G6); (3) launch level from the lane's standard pressures, not ICON's
+height-based reference pressure (index may differ by one, vote G8); (4) the
+``lozpr`` precipitation / Gaussian launch-flux options and SPPT are not ported.
 """
 
 from __future__ import annotations
