@@ -138,16 +138,19 @@ SEQUENCE = ["turbtran", "turbdiff"] + ["turbdiff", "vertdiff", "turbtran"] * NST
 
 
 def _undefined_ok(key, x, linit, outs):
-    """elements ICON leaves undefined (measured, job 11785023): level 1 (top half level) of
-    turbdiff's rhon and zvari, tket_hshr outside levels 2:ke, and all of tket_hshr in the
+    """elements ICON leaves undefined (measured, jobs 11785023/11785082): level 1 (top half
+    level) of rhon, component 0 of zvari at level 1, tket_hshr outside levels 2:ke, and all of
+    tket_hshr in the
     init call, which does not pass it; banked inputs of the routine's INTENT(OUT) args
     (outs) are overwritten with sentinels before the call and never read"""
     ok = np.zeros(x.shape, bool)
     io, base = key.split("_", 1)
     if io == "in" and base in outs:
         ok[...] = True
-    elif base in ("rhon", "zvari"):
+    elif base == "rhon":
         ok[:, 0] = True
+    elif base == "zvari":
+        ok[:, 0, 0] = True
     elif base == "tket_hshr":
         ok[:, 0] = ok[:, -1] = True
         ok[...] |= bool(linit)
@@ -158,7 +161,7 @@ def _finite(npz, linit, outs):
     """every value finite, except sentinels where _undefined_ok"""
     for k in npz.files:
         x = npz[k]
-        if x.dtype == np.float64:
+        if np.issubdtype(x.dtype, np.floating):
             bad = ~np.isfinite(x) & ~((x.view(np.uint64) == SENTINEL_BITS) & _undefined_ok(k, x, linit, outs))
             if bad.any():
                 return False
@@ -166,23 +169,31 @@ def _finite(npz, linit, outs):
 
 
 def check_bank(d):
-    """bank complete (the ICON call sequence, each file with its routine's full key set)
-    and finite"""
+    """bank complete (the ICON call sequence, each file with its routine's full key set,
+    float64/int32 arrays with one leading column axis and in/out shapes equal) and finite;
+    any error reading it counts as incomplete"""
     try:
         calls = json.loads((d / "calls.json").read_text())["calls"]
-    except (OSError, ValueError, KeyError):
-        return False
-    if [c["routine"] for c in calls] != SEQUENCE:
-        return False
-    if sorted(c["file"] for c in calls) != sorted(p.name for p in d.glob("*.npz")):
-        return False
-    for c in calls:
-        npz = np.load(d / c["file"])
-        spec = _SPECS[c["routine"]]
-        keys = {f"in_{k}" for k, _ in spec} | {f"out_{k}" for k, kind in spec if kind in ("io", "out")}
-        outs = {k for k, kind in spec if kind == "out"}
-        if set(npz.files) != keys or not _finite(npz, c.get("linit", 0), outs):
+        if [c["routine"] for c in calls] != SEQUENCE:
             return False
+        if sorted(c["file"] for c in calls) != sorted(p.name for p in d.glob("*.npz")):
+            return False
+        for i, c in enumerate(calls):
+            npz = np.load(d / c["file"])
+            spec = _SPECS[c["routine"]]
+            keys = {f"in_{k}" for k, _ in spec} | {f"out_{k}" for k, kind in spec if kind in ("io", "out")}
+            if set(npz.files) != keys:
+                return False
+            for k, kind in spec:
+                x = npz[f"in_{k}"]
+                if x.dtype != (np.int32 if kind == "ii" else np.float64) or x.shape[0] != F.NCOL:
+                    return False
+                if f"out_{k}" in keys and npz[f"out_{k}"].shape != x.shape:
+                    return False
+            if not _finite(npz, int(i == 1), {k for k, kind in spec if kind == "out"}):
+                return False
+    except Exception:  # noqa: BLE001 - a bank that cannot be read is incomplete
+        return False
     return True
 
 

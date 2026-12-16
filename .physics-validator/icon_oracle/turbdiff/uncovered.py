@@ -39,6 +39,8 @@ def main():
     tot = []
     for f in FILES:
         rs, ex, un = runs(d / f"{f}.f90.gcov")
+        if ex == 0:
+            sys.exit(f"{f}: no executable lines parsed")
         print(f"== {f}.f90: {un} of {ex} executable lines UNCOVERED, {len(rs)} runs")
         for a, b, src in rs:
             print(f"  {a}-{b}: {src[:100]}")

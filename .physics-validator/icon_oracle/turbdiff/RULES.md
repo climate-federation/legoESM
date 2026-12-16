@@ -1,0 +1,48 @@
+# ICON COSMO turbulence port: decisions and ForTress rules
+
+Scope: ICON release-2026.10-public (7de853356c), `inwp_turb=icosmo`: `turbtran`,
+`turbdiff`, `vertdiff` and the `turb_utilities` they call. Oracle = the compiled
+Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-exact.
+
+## Votes (author / GLM / codex; majority of three wins)
+
+| id | decision | votes | result |
+|---|---|---|---|
+| V1 | port only default-config arms; non-default static switches raise | a/a/a | a |
+| V2 | replay the full NWP sequence turbtran -> turbdiff -> vertdiff | a/a/a | a |
+| V3 | port the cold-start init path (turbtran iini=1, turbdiff iini=1) | a/a/a | a |
+| V4 | ~6 synthetic regime columns, ~40 levels, init + 5 feedback steps | a/a/a | a |
+| V5 | oracle flags = ICON's (`-O0 -ffp-contract=off`), `-fdefault-real-8` build kept as byte-identical control | a/a/UNAVAILABLE | a |
+| V6 | gfortran 10.2 for this oracle only (8.5 rejects turb_utilities) | a/a/UNAVAILABLE | a |
+| V7 | INTENT(OUT) args filled with a payload-NaN sentinel; sentinel left = ICON-undefined, don't-care | a/a/a | a |
+| V8 | byte-exact compare, file/key/manifest checks, hard failure on non-finite | a/a/a | a |
+| V9 | INTENT(IN) of turbtran's two LOGICAL temporaries rests on the compiler | a/a/a | a |
+| V10 | exit codes 10 = mismatch, 11 = incomplete or non-finite bank | a/a/a | a |
+
+Retroactive votes on choices first made without asking (coordinator 2026-12-16;
+(a) keep, (b) alternative). Codex's (b) reasons: U4 keeps prescribed drag from
+dominating the wind evolution; U7 each reported range then holds only uncovered lines.
+Majority keeps all eight; nothing reverted:
+
+| id | choice kept | (b) | votes | result |
+|---|---|---|---|---|
+| U1 | timestep 180 s | 360 s | a/a/a | a |
+| U2 | grid length 40 km | 13 km | a/a/a | a |
+| U3 | land SSO std. dev. 100 / 30 / 400 m | 200 / 100 / 600 m | a/a/a | a |
+| U4 | SSO wind tendency -2e-4 u/\|U\| m/s^2 below 1500 m, land | -5e-5 | a/a/b | a |
+| U5 | convective TKE source 1e-4 m^2/s^3 below 2 km, tropical column | zero | a/a/a | a |
+| U6 | dynamics-input noise (w, hdef2, hdiv, dwdx, dwdy), seeded | zero | a/a/a | a |
+| U7 | coverage report merges uncovered lines <= 3 apart | no merging | a/a/b | a |
+| U8 | debug flags `-g -fbacktrace -fcheck=all -finit-real=snan -ffpe-trap=invalid,zero,overflow` | add integer/logical init | a/a/a | a |
+
+## Harness rules (audit record)
+
+- H1 `init_satpres_coeffs(1)` before any call, as `mo_atmo_nonhydrostatic.f90:331`.
+  Evidence: without it the coefficients are zero module variables (non-Cray build);
+  found by the sNaN debug build, fluxes 4000 W/m2 before the fix.
+- H2 undefined elements (measured, jobs 11785023/11785082): `rhon` top level,
+  `zvari(:,1,0)`, `tket_hshr` outside 2:ke, all of `tket_hshr` in the init call.
+  Failure condition: a new fixture or arm writing more or fewer elements; the
+  sentinel-plant controls (tcm, zvari top level component 1) guard the mask.
+- H3 certificate scope: each routine call for its banked inputs, not an ICON
+  trajectory; vertdiff reads turbtran's surface fluxes (ICON over land: TERRA's).
