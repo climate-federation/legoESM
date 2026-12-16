@@ -35,7 +35,7 @@ def column_grid(rng, ncol, nlev, ztop=30000.0):
                 wgtfacq_c=wq, wgtfacq1_c=wq1, geopot_agl_ic=G_ICON * (zh - zh[:, -1:]))
 
 
-def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5)):
+def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5), ice_ramp=False):
     rng = np.random.default_rng(seed)
     f = column_grid(rng, ncol, nlev)
     z = f["zf"] - f["zh"][:, -1:]
@@ -77,6 +77,12 @@ def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5)):
     out.update(u=u, v=v, u_new=u * (1.0 - rng.uniform(0.0, 0.05, (ncol, nlev))),
                v_new=v * (1.0 - rng.uniform(0.0, 0.05, (ncol, nlev))),
                cvair=out["mair"] * rng.uniform(700.0, 730.0, (ncol, nlev)), q_snocpymlt=q_snocpymlt)
+    # updated condensates differ from the old ones (vote V20; drawn last)
+    out["qc_new"] = qc * (1.0 + rng.normal(0.0, 1e-3, (ncol, nlev)))
+    out["qi_new"] = qi * (1.0 + rng.normal(0.0, 1e-3, (ncol, nlev)))
+    if ice_ramp:   # three columns inside the fract_ice > 0.5 smoothing ramp, not land (vote V20)
+        out["fract_ice"][6:9] = (0.502, 0.505, 0.509)
+        out["fract_land"][6:9] = 0.2
     return out
 
 
@@ -97,4 +103,7 @@ CASES = [
                                            dissipation_factor=0.6)),
     # ~R2B11 .. R2B13 cells: (dz_ic*area)**0.33333 below max_turb_scale (vote V17)
     ("fine_grid", dict(seed=6, log10_area=(4.0, 6.5)), {}),
+    # the two remaining use_louis_land / use_louis_ice combinations (vote V20)
+    ("louis_land_off", dict(seed=7), dict(use_louis_land=0)),
+    ("louis_ice_off", dict(seed=8, ice_ramp=True), dict(use_louis_ice=0)),
 ]

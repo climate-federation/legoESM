@@ -4510,17 +4510,17 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+    "note": "ported (icon_tmx.diffusion_matrix), bitwise vs compiled oracle for minlvl=1, lhalflvl both (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1906,
     "name": "prepare_diffusion_matrix_mp",
     "ported": true,
-    "oracle_match": true,
+    "oracle_match": false,
     "differentiable": true,
-    "tested": true,
-    "note": "ported (icon_tmx.diffusion_matrix): body identical to _wp (vp = wp without __MIXED_PRECISION); oracle compiled _wp"
+    "tested": false,
+    "note": "same body as _wp under __MIXED_PRECISION (vp=sp); the port's diffusion_matrix covers it in working precision only; the _mp build and its minlvl=2 half-level call (mo_vdf.f90:1722) are not oracle-tested"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",

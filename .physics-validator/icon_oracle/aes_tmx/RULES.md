@@ -21,10 +21,11 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | T1 | `(dzh*area)**0.33333_wp`, `**2._wp`, `**4._wp`, `(p0ref/p)**rd_o_cpd` | real(8), -O0 | `_pow` hook |
-| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran operand order + NaN rule | `icon_switches.fmax/fmin` (hard), `Switches.max` (smooth) |
+| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran operand order; NaN/signed-zero rule taken from the gfortran 8 helper, NOT verified for gfortran 10.2 (finite fixtures only; UNCOVERED) | `icon_switches.fmax/fmin` (hard), `Switches.max` (smooth) |
 | T3 | `tdma_solver_vec` (libiconmath) | no pivoting, no clamp | `thomas_solve(..., operation_order="icon_tdma")`: `c'=c/b`, `d'=d/b`, `m=1/(b-c'a)`, `c'=c*m`, `d'=(d-d'a)*m`, back sweep `x=d'-c'x(k+1)` (vote V3) |
 | T4 | vertical loop sum (`compute_internal_energy_vi`) | sequential, top to bottom | Python loop over levels from 0 |
 | T5 | `jk = 2..nlev` loops writing half levels; boundaries copied (`kh(1)=kh(2)`) | Smagorinsky_model, Assign_constant_eddy_viscosity | interior slice + `_pad_ends` |
+| T9 | `SQRT(y)` of the stability terms | `y >= 0`; `y = 0` at zero shear | `_sqrt0`: value bitwise `jnp.sqrt` (signed zero, NaN kept), derivative 0 instead of `inf` at `y = 0` (vote V19) |
 | T6 | `brunt_vaisala_freq` leaves levels 1, nlevp1 unwritten | oracle wrapper zero-initialises | port returns 0 there (pinned init in both, RULE 6 trap) |
 | T7 | ICON constants | mo_physical_constants / mo_granules_phys | `constants.g_icon`, `R_d_icon`, `p0ref_icon` (turbdiff block, byte-identical, V4); `cpd = constants.c_pd`; `cvd = cpd - rd`, `rd_o_cpd`, `rgrav` folded in Python (same IEEE ops as the PARAMETER folds; bitwise confirmed) |
 | T8 | `compute_internal_energy` | mo_aes_thermo `internal_energy(.., 1, 1)` | repo `icon_aes_graupel.internal_energy` (renamed public; no duplicate, RULE 4) |
@@ -67,8 +68,9 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 - Oracle builds (job 11791164, worktree 28ae7f377a): oracle, no-flag control and coverage builds
   BITWISE on all 7 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`,
   `km_const_scaled`, `fine_grid`; 24 columns x 40 levels each). `banked/manifest.txt`.
-- Port vs oracle, hard limit: 294/294 arrays BITWISE (with the glibc pow hook; also without it on
-  the test nodes). Mutant control (repo normalised Thomas order instead of T3): arrays downstream
+- Port vs oracle, hard limit: all arrays BITWISE in eager (op-by-op) execution, with the glibc pow
+  hook and with XLA's pow (both gated in CI). Under `jax.jit` only the closure's agreement to
+  rtol 1e-13 is tested; bitwise is not claimed for jitted execution. Mutant control (repo normalised Thomas order instead of T3): arrays downstream
   of the implicit solve differ (the compare can fail; asserted in CI).
 - Coverage (`banked/coverage.txt`, gcc 10.2 gcov -b -c): `mo_tmx_smagorinsky` 100 % lines,
   extracted `mo_vdf_atmo` routines 99 %, `mo_nh_vert_interp_les` routines 97 %, `mo_tmx_numerics`
@@ -93,7 +95,7 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 | `MIN(1, f)` | | | never binds (`f <= 1`) |
 | `MAX(1e-28, mp)` | | | safety floor (division) |
 | `MIN(max_turb_scale, .)`, `fract_land > 0.5` | | | grid / static mask, no traced state |
-| `SQRT(0.5 mp f)` | | | continuous, not a switch; infinite slope only at mp = 0 (V10) |
+| `SQRT(0.5 mp f)` | | | continuous, not a switch; `_sqrt0` gives derivative 0 at mp = 0 (V19, supersedes V10) |
 
 Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 (`port/smooth_gaps.py --write`, vote V13).
@@ -120,7 +122,26 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V16 | port Update_energy_tendencies now (transcribed oracle O3, `dissipation_factor` field = ICON default 1.0, appended fixture draws, 0.6 in km_const_scaled) | A | A | A |
 | V17 | add `fine_grid` case (areas 1e4..3e6 m2) so the mixing-length MIN takes both arms | A | A | A |
 | V18 | keep `MIN(max_turb_scale, .)` hard (grid-only inputs) | A | A | A |
+| V19 | masked root `_sqrt0` (value bitwise, derivative 0 at y = 0) for both stability terms + rest-state test (review round 1, both reviewers) | A | A | A |
+| V20 | add `louis_land_off`, `louis_ice_off` (3 columns inside the fract_ice ramp) and perturb `qc_new`, `qi_new` | A | A | A |
+| V21 | keep `MAX(1e-28, mp)` hard and the relative max_rel band (reviewer requests recorded, not adopted) | A | A | A |
+| V22 | gradient tests: `||g - g_hard|| > 1e-6 ||g_hard||` | A | A | A |
+| V23 | nlev >= 3 documented, no new error | A | B | A |
 
 ## Review record
 
-(filled at the end of the dual review)
+Round 1 (head 22f41e5df8): codex FIX, GLM FIX.
+- Both: infinite derivative of the stability roots at zero shear -> V19 (`_sqrt0`) + rest-state test.
+- codex: unused boundary products in the diffusion matrix could carry NaN into gradients -> only the
+  levels ICON reads are multiplied (bitwise unchanged). km_c gradient test toggled two switches ->
+  direct `MAX(km_min, .)` test. Ice comparison had no banked gap, `qc_new`/`qi_new` equal to the
+  old values -> V20. Conservation only at the hard limit -> tracer mass and energy-variable budgets
+  at the smooth default, both solvers, both energy types. Bitwise only with the pow hook -> both
+  modes gated; jit bitwise not claimed. gfortran 10.2 NaN rule -> marked UNCOVERED (T2). `_mp` and
+  minlvl=2 marked not oracle-tested in the inventory. compare_port exits 1 on mismatch/empty bank;
+  mutant test names the implicit-solve outputs that must differ.
+- Not adopted (V21): smoothing the `1e-28` division floor (codex), an absolute minimum band for
+  `max_rel` (GLM): kept per V8/V9; the relative band does collapse to a near-hard kink where both
+  operands are small (Louis crossover at f ~ 1e-3, km near km_min), gradient finite there.
+- GLM LOW items not acted on: multi-step drift of the one-signed smoothing bias (needs a driver
+  lane; stage 2 / wiring); the 1.1e-2 K per-step gap is recorded instead.

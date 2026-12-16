@@ -40,11 +40,16 @@ smooth at the defaults of :class:`IconTmxConfig`, width 0 = ICON's hard form
 * ``ri_abs_width``: ``ABS(Ri)`` in the Louis function (``Ri tanh(Ri/w)``);
 * ``comparison_rel_width``: ``fract_ice > 0.5`` (only with ``use_louis_ice=False``).
 
-Kept hard: ``MIN(1, f)`` of the Louis function (never binds: ``f <= 1`` for
-``b s >= 0``), the ``MAX(1e-28, mech_prod)`` division floor (safety floor), the
+Kept hard: ``MIN(1, q)`` on the Louis quartic ``q = (1 + b s |Ri|)**-4`` (never
+binds: ``q <= 1`` since the smoothed ``|Ri| >= 0``; it is applied before the MAX, as in
+ICON), the ``MAX(1e-28, mech_prod)`` division floor (safety floor), the
 ``MIN(max_turb_scale, .)`` of the mixing length and ``fract_land > 0.5`` (grid /
-static mask, no traced state), and the ``SQRT`` of the Louis stability term
-(continuous, not a switch; infinite derivative only at exactly zero shear, V10).
+static mask, no traced state), and the ``SQRT`` of both stability terms (continuous,
+not a switch; ``km ~ |S|`` has its physical kink at zero shear, where the derivative
+is taken as 0 instead of ``inf``, ``_sqrt0``, vote V19).
+
+Requires ``nlev >= 3`` (ICON's quadratic top / surface extrapolation in
+:func:`full_to_half`).
 
 KNOWN DIFFERENCE (smooth default vs ICON), measured on the 7 banked oracle cases
 (oracle job 11791164), stored per case and column in
@@ -202,6 +207,15 @@ def rturb_prandtl(cfg: IconTmxConfig) -> float:
     return 1.0 / cfg.turb_prandtl
 
 
+def _sqrt0(y):
+    """ICON's ``SQRT(y)`` with a finite derivative at ``y = 0`` (vote V19): value
+    bitwise ``jnp.sqrt`` (``+-0`` kept, NaN and negative arguments as ``SQRT``), the
+    derivative at an exactly-zero argument is 0 instead of ``inf`` (zero shear, where
+    ``km ~ |S|`` has its physical kink)."""
+    zero = y == 0.0
+    return jnp.where(zero, y * 0.0, jnp.sqrt(jnp.where(zero, 1.0, y)))
+
+
 def _pad_ends(x):
     """Half levels 1 and nlev+1 copy their interior neighbours (``Smagorinsky_model``)."""
     return jnp.concatenate([x[:, :1], x, x[:, -1:]], axis=1)
@@ -228,7 +242,7 @@ def stability_term_classic(mech_prod, bruvais, rpr, positive_part_rel_width):
     (vote V11)."""
     x = 0.5 * mech_prod - rpr * bruvais
     if positive_part_rel_width == 0:
-        return jnp.sqrt(fmax(0.0, x))
+        return _sqrt0(fmax(0.0, x))
     return sqrt_positive_part_rel(x, jnp.abs(0.5 * mech_prod) + jnp.abs(rpr * bruvais), positive_part_rel_width)
 
 
@@ -237,7 +251,7 @@ def stability_term_louis(sw, mech_prod, bruvais, rpr, louis_b, louis_factor, ri_
     ``f = MAX(1 - Ri rPr, MIN(1, (1/(1 + b s |Ri|))**4))``, ``SQRT(0.5 mech_prod f)``."""
     ri = 2.0 * bruvais / fmax(_EPS_LOUIS, mech_prod)
     louis = fmin(1.0, _pow(1.0 / (1.0 + louis_b * louis_factor * abs_tanh(ri, ri_abs_width)), _LOUIS_EXP))
-    return jnp.sqrt(0.5 * mech_prod * sw.max(1.0 - ri * rpr, louis))
+    return _sqrt0(0.5 * mech_prod * sw.max(1.0 - ri * rpr, louis))
 
 
 def smagorinsky_model(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice):
@@ -365,12 +379,12 @@ def diffusion_matrix(inv_mair, inv_dz, zk, zprefac=None, lhalflvl=False):
     zmulti = 1.0 if zprefac is None else zprefac
     nlev = inv_mair.shape[1]
     ca, cc = (-1, 0) if lhalflvl else (0, 1)
-    ka, kc = jnp.arange(nlev) + ca, jnp.arange(nlev) + cc
-    a = -(zmulti * zk[:, ka] * inv_dz[:, ka] * inv_mair)
-    c = -(zmulti * zk[:, kc] * inv_dz[:, kc] * inv_mair)
-    zero = jnp.zeros_like(a[:, :1])
-    a = jnp.concatenate([zero, a[:, 1:]], axis=1)
-    c = jnp.concatenate([c[:, :-1], zero], axis=1)
+    ka, kc = jnp.arange(1, nlev) + ca, jnp.arange(nlev - 1) + cc     # only the levels ICON reads
+    a = -(zmulti * zk[:, ka] * inv_dz[:, ka] * inv_mair[:, 1:])
+    c = -(zmulti * zk[:, kc] * inv_dz[:, kc] * inv_mair[:, :-1])
+    zero = jnp.zeros_like(inv_mair[:, :1])
+    a = jnp.concatenate([zero, a], axis=1)
+    c = jnp.concatenate([c, zero], axis=1)
     b = jnp.concatenate([-c[:, :1], -a[:, 1:-1] - c[:, 1:-1], -a[:, -1:]], axis=1)
     return a, b, c
 

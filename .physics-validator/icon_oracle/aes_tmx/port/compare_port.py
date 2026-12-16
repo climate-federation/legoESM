@@ -155,6 +155,8 @@ def main():
         pathlib.Path(a.gap_json).write_text(json.dumps(gaps, indent=1))
     print(f"RESULT port-vs-oracle ({a.widths}, libm={a.libm}, mutant={a.mutant}): {n_tot} arrays, "
           f"{n_tot - n_bad} BITWISE, {n_bad} differ")
+    if n_tot == 0 or (a.widths == "hard" and not a.mutant and n_bad):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

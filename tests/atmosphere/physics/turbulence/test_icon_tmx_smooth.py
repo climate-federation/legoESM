@@ -54,8 +54,8 @@ def test_stored_gaps_per_case():
 
 
 def test_every_switch_has_a_nonzero_gap_somewhere():
-    """Non-vacuity of the gap table (comparison_rel_width is exercised by its gradient test)."""
-    for field in ("limiter_rel_width", "positive_part_rel_width", "ri_abs_width"):
+    """Non-vacuity of the gap table: every width field moves some banked output."""
+    for field in tmx.TMX_WIDTH_FIELDS:
         assert any(max(GAPS[c][field]["km_ic"] + GAPS[c][field]["km_c"]) > 0 for c in GAPS), field
 
 
@@ -89,7 +89,6 @@ def _km_fn(case, cfg, cols, out):
     ("classic", "positive_part_rel_width", "km_ic"),
     ("louis_land_ice_off", "positive_part_rel_width", "km_ic"),
     ("default", "limiter_rel_width", "km_ic"),
-    ("default", "limiter_rel_width", "km_c"),
     ("default", "ri_abs_width", "km_ic"),
 ])
 def test_gradient_through_switch(case, field, out):
@@ -104,7 +103,22 @@ def test_gradient_through_switch(case, field, out):
     f_hard, _ = _km_fn(case, cfg._replace(**{field: 0.0}), cols, out)
     g_hard = jax.vjp(f_hard, u0)[1](ct)[0]
     assert np.isfinite(np.asarray(g)).all()
-    assert not np.allclose(np.asarray(g), np.asarray(g_hard), rtol=1e-6, atol=0.0)
+    assert np.linalg.norm(np.asarray(g - g_hard)) > 1e-6 * np.linalg.norm(np.asarray(g_hard))   # vote V22
+
+
+def test_gradient_through_km_min_limiter():
+    """``MAX(km_min, avg)`` alone (codex review): averages straddling km_min."""
+    cfg = DEFAULT
+    km_ic = jnp.asarray(np.linspace(0.0, 4.0 * cfg.km_min, 41)[None, :] * np.array([[1.0], [0.5]]))
+    f = lambda k: tmx.eddy_viscosity_to_cell(cfg, k)  # noqa: E731
+    hard = lambda k: tmx.eddy_viscosity_to_cell(cfg._replace(limiter_rel_width=0.0), k)  # noqa: E731
+    np.testing.assert_array_equal(np.asarray(hard(km_ic)),
+                                  np.maximum(cfg.km_min, (np.asarray(km_ic)[:, :-1] + np.asarray(km_ic)[:, 1:]) * 0.5))
+    assert np.abs(np.asarray(f(km_ic) - hard(km_ic))).max() > 0.0
+    check_grads(f, (km_ic,), order=1, modes=("rev",), eps=1e-9)
+    ct = jnp.ones((2, 40))
+    g, g_hard = jax.vjp(f, km_ic)[1](ct)[0], jax.vjp(hard, km_ic)[1](ct)[0]
+    assert np.linalg.norm(np.asarray(g - g_hard)) > 1e-6 * np.linalg.norm(np.asarray(g_hard))
 
 
 def test_gradient_through_fract_ice_comparison():

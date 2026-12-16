@@ -26,16 +26,21 @@ from legoesm.timestepping.tridiagonal import thomas_solve  # noqa: E402
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "aes_tmx"
 FIX = PV / "banked"
-N_ARRAYS = 294
+N_ARRAYS = 378
 
 
 def _compare(*flags):
     env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp", JAX_ENABLE_X64="1",
                JAX_PLATFORMS="cpu")
-    r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(FIX), "--libm", *flags],
+    r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(FIX), *flags],
                        capture_output=True, text=True, env=env, timeout=1800)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     return r.stdout
+
+
+def _bank(case):
+    z = np.load(FIX / f"{case}.npz")
+    return (lambda k: jnp.asarray(z["in_" + k])), z
 
 
 def test_constants_are_icons():
@@ -45,18 +50,22 @@ def test_constants_are_icons():
     assert tmx._RD_O_CPD == constants.R_d_icon / constants.c_pd and tmx._P0REF == constants.p0ref_icon
 
 
-def test_icon_tmx_oracle_bitwise():
-    """Every routine output on all banked fixtures, bitwise at the hard limit."""
-    out = _compare()
-    assert f"RESULT port-vs-oracle (hard, libm=True, mutant=False): {N_ARRAYS} arrays, {N_ARRAYS} BITWISE, 0 differ" \
-        in out, out[-4000:]
+@pytest.mark.parametrize("libm", [True, False])
+def test_icon_tmx_oracle_bitwise(libm):
+    """Every routine output on all banked fixtures, bitwise at the hard limit (eager), with
+    the glibc pow hook and with XLA's own pow."""
+    out = _compare(*(["--libm"] if libm else []))
+    line = f"RESULT port-vs-oracle (hard, libm={libm}, mutant=False): {N_ARRAYS} arrays, {N_ARRAYS} BITWISE, 0 differ"
+    assert line in out, out[-4000:]
 
 
 def test_icon_tmx_mutant_control_differs():
-    """The compare can fail: ICON's tdma order replaced by the repo's normalised Thomas."""
-    out = _compare("--mutant")
+    """The compare can fail: ICON's tdma order replaced by the repo's normalised Thomas
+    changes the implicit-solve outputs."""
+    out = _compare("--libm", "--mutant")
     line = [x for x in out.splitlines() if x.startswith("RESULT")][-1]
     assert "mutant=True" in line and " 0 differ" not in line, line
+    assert "default/diffuse_1: DIFF" in out and "default/vdiff_ta_new: DIFF" in out, out[-4000:]
 
 
 def test_icon_tdma_order_solves_the_system():
@@ -82,18 +91,67 @@ def test_validate_config_raises(bad):
         tmx.surface_energy_flux(3, 1.0, 1.0, 1.0)
 
 
+def _kh_default(j, z):
+    """kh_ic of the smooth default closure on a banked case."""
+    _, kh = tmx.eddy_viscosity_tmx(tmx.IconTmxConfig(), j("mech_prod"), j("bruvais_in"), jnp.asarray(z["out_rho_ic"]),
+                                   jnp.asarray(z["out_mix_len_sq"]), jnp.asarray(z["out_louis_factor"]),
+                                   j("fract_land"), j("fract_ice"))
+    return kh
+
+
 @pytest.mark.parametrize("solver_type", [1, 2])
 def test_vdiff_tracer_conserves_column_mass(solver_type):
-    """sum(mair (new - old)) = -sfc_flx dt: diffusion moves mass, the surface flux is the only source."""
-    z = np.load(FIX / "default.npz")
-    j = lambda k: jnp.asarray(z["in_" + k])  # noqa: E731
-    kh = jnp.asarray(z["out_kh_ic"])
+    """sum(mair (new - old)) = -sfc_flx dt with the smooth default closure: diffusion
+    moves mass, the surface flux is the only source."""
+    j, z = _bank("default")
+    kh = _kh_default(j, z)
     dt = float(z["in_dtime"])
     for co2 in (False, True):
         _, new = tmx.vdiff_tracer(solver_type, dt, j("mair"), j("inv_dz_ic"), kh, j("evapotrans"), j("qv"), co2_sign=co2)
         dm = np.asarray(jnp.sum(j("mair") * (new - j("qv")), axis=1))
         src = (1.0 if co2 else -1.0) * np.asarray(j("evapotrans")) * dt
         np.testing.assert_allclose(dm, src, rtol=1e-9, atol=1e-12 * float(np.sum(z["in_mair"] * z["in_qv"], 1).max()))
+
+
+@pytest.mark.parametrize("solver_type", [1, 2])
+@pytest.mark.parametrize("energy_type", [1, 2])
+def test_vdiff_temperature_conserves_column_energy(solver_type, energy_type):
+    """With unchanged moisture, sum(mair (E(T_new) - E(T))) = -flux_x dt: the energy
+    variable is diffused conservatively and the surface energy flux is its only source."""
+    j, z = _bank("default")
+    kh = _kh_default(j, z)
+    cfg = tmx.IconTmxConfig(solver_type=solver_type, energy_type=energy_type)
+    dt = float(z["in_dtime"])
+    ghf = jnp.asarray(z["out_ghf"])
+    q = [j(k) for k in ("qr", "qs", "qg", "qv", "qc", "qi")]
+    _, new_ta = tmx.vdiff_temperature(cfg, dt, j("mair"), j("inv_dz_ic"), kh, ghf, j("shfl"), j("ufts"), j("ufvs"),
+                                      *q, *q[3:], j("temp"))
+    e0 = tmx.temp_to_energy(energy_type, j("temp"), ghf, *q)
+    e1 = tmx.temp_to_energy(energy_type, new_ta, ghf, *q)
+    de = np.asarray(jnp.sum(j("mair") * (e1 - e0), axis=1))
+    flux = np.asarray(tmx.surface_energy_flux(energy_type, j("shfl"), j("ufts"), j("ufvs")))
+    scale = float(np.sum(np.asarray(j("mair") * jnp.abs(e0)), axis=1).max())
+    np.testing.assert_allclose(de, -flux * dt, rtol=0.0, atol=1e-12 * scale)
+    assert np.abs(flux * dt).min() > 1e3 * 1e-12 * scale          # the check resolves the flux
+
+
+def test_rest_state_gradients_are_finite():
+    """Zero shear (mp = 0) with stable, neutral and unstable N2: km and its JVP/VJP stay
+    finite at the default and at the hard limit (vote V19)."""
+    j, z = _bank("default")
+    n2 = jnp.stack([jnp.full(41, v) for v in (1e-4, 0.0, -1e-4)])
+    rho_ic, mls = jnp.asarray(z["out_rho_ic"][:3]), jnp.asarray(z["out_mix_len_sq"][:3])
+    lf = jnp.asarray(z["out_louis_factor"][:3])
+    for cfg in (tmx.IconTmxConfig(), tmx.IconTmxConfig(**tmx.ICON_TMX_HARD_LIMIT),
+                tmx.IconTmxConfig(use_louis=False), tmx.IconTmxConfig(use_louis=False, **tmx.ICON_TMX_HARD_LIMIT)):
+        def f(mp, n2):
+            km, _ = tmx.eddy_viscosity_tmx(cfg, mp, n2, rho_ic, mls, lf, j("fract_land")[:3], j("fract_ice")[:3])
+            return tmx.eddy_viscosity_to_cell(cfg, km)
+        mp0 = jnp.zeros((3, 41))
+        out, vjp = jax.vjp(f, mp0, n2)
+        g = vjp(jnp.ones_like(out))
+        _, t = jax.jvp(f, (mp0, n2), (jnp.ones_like(mp0), jnp.ones_like(n2)))
+        assert all(np.isfinite(np.asarray(x)).all() for x in (out, *g, t)), cfg
 
 
 def test_default_jit_parity():
