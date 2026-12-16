@@ -21,6 +21,8 @@ scripts/cluster/icon_physics/build_run_tb_oracle.sbatch).
                          CUASCN's post-call PTU/PQU/PLU differ from the in-block trace (the
                          LLO3 reset path taken differently) and whether CUMASTRN's outputs
                          still equal the in-block ones; banks OUT/llo3_alone_paths.npz.
+  fuzz LIB OUT            (vote H2) per arm/set 3 draws, seed fixed: T + N(0, 1 K),
+                         q * exp(N(0, 0.1)), u, v + N(0, 2 m/s); banks <arm>_<set>_FUZZ<i>.npz.
 Verdict lines start with 'RESULT'.  Bitwise = identical bytes.
 """
 import json
@@ -246,6 +248,27 @@ def cmd_trace_alone(lib, fix_dir, tr_dir, out_dir):
           f"{n_out} columns' CUMASTRN outputs differ alone vs in block")
 
 
+def cmd_fuzz(lib, out_dir):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    o = orc.Oracle(lib)
+    sets = {s: fx.build(s) for s in fx.SETS}
+    lego = fx.lego_consts()
+    rng = np.random.default_rng(20261217)
+    for arm, (mode, rsltn) in fx.ARMS.items():
+        for s, d0 in sets.items():
+            st = o.init(mode, rsltn, d0["pmean"], lego if mode == 2 else None)
+            for i in range(3):
+                d = dict(d0)
+                d["pten"] = d0["pten"] + rng.normal(0.0, 1.0, d0["pten"].shape)
+                d["pqen"] = d0["pqen"] * np.exp(rng.normal(0.0, 0.1, d0["pqen"].shape))
+                d["puen"] = d0["puen"] + rng.normal(0.0, 2.0, d0["puen"].shape)
+                d["pven"] = d0["pven"] + rng.normal(0.0, 2.0, d0["pven"].shape)
+                before, res = o.cumastrn(d, fx.PTSPHY)
+                _bank(out_dir / f"{arm}_{s}_FUZZ{i}.npz", st, d, before, res, rsltn, mode)
+                print(f"{arm} {s} FUZZ{i}: ldcum={res['ildcum'].tolist()} ktype={res['ktype'].tolist()}")
+    print(f"RESULT fuzz fixtures banked: {len(list(out_dir.glob('*FUZZ*.npz')))} files in {out_dir}")
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
     if cmd == "fixtures":
@@ -256,6 +279,8 @@ if __name__ == "__main__":
         sys.exit(0 if cmd_trace(Path(args[0]), Path(args[1]), Path(args[2])) else 1)
     elif cmd == "trace-alone":
         cmd_trace_alone(Path(args[0]), Path(args[1]), Path(args[2]), Path(args[3]))
+    elif cmd == "fuzz":
+        cmd_fuzz(Path(args[0]), Path(args[1]))
     elif cmd == "extra":
         cmd_extra(Path(args[0]), Path(args[1]), Path(args[2]))
     else:
