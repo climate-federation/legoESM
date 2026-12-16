@@ -81,5 +81,9 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   `luse_mu_Dm_rain`, `lturb_enhc`, prognostic CCN (`n_cn`), `rain_gfak <= 0`,
   `reduce_evaporation`, TKE present, `l_cv = .FALSE.`, `ithermo_water /= 0`,
   `itype_satpres_coeffs = 2`, other `ccn_type`/`auto_typ`.
-- Branch coverage of the fixtures is not instrumented; a branch the 10 columns never take
-  is untested, not passing.
+- Branch coverage is not gcov-instrumented. Measured from the banked process fixtures (oracle
+  cells changed): autoconversion 309 values, accretion 212, self-collection 112, evaporation 192,
+  activation 102, set_default_n 47, sedi_vel 216 (`compare_port.py` fails on a dead process);
+  breakup D>0.3 mm 101 / no breakup 30; evaporation mue6 D<=1.1 mm 37 / D>1.1 mm 27;
+  activation zf>z0 6 / zf<=z0 28. UNCOVERED: autoconversion tau cap (tau>0.9, 0 cells), breakup
+  factor cap 1.05, every other sub-branch not listed here.

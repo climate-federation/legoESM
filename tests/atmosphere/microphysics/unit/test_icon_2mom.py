@@ -61,4 +61,6 @@ def test_column_water_closure(fix):
     w0 = (mass * (z["in_qv"] + z["in_qc"] + z["in_qr"])).sum(1)
     w1 = (mass * (np.asarray(o["qv"]) + np.asarray(o["qc"]) + np.asarray(o["qr"]))).sum(1)
     res = w1 - w0 + 0.5 * dt * (np.asarray(o["rain_flux_now"]) + np.asarray(o["prec_r"]))
+    fnow, fnew = np.asarray(o["rain_flux_now"]), np.asarray(o["prec_r"])
+    assert fnew.max() > 0.0 and np.any(fnow != fnew) and np.any(w1 < w0)   # non-vacuous
     assert np.all(np.abs(res) <= 1e-12 * w0), np.abs(res / w0).max()

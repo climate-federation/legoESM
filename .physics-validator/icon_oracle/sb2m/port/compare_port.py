@@ -125,6 +125,9 @@ def main():
     for f in sorted(fix.glob("proc_*.npz")):
         z = np.load(f)
         pid = int(f.name.split("_")[1])
+        live = sum(int((z[f"out_{k}"] != z[f"in_{k}"]).sum()) for k in ("qv", "qc", "qnc", "qr", "qnr", "vn", "vq"))
+        print(f"RESULT liveness {f.stem}: oracle changed {live} values")
+        bad += live == 0                     # a process the fixtures never trigger proves nothing
         res = run_proc(pid, z, c)
         st = {k: stats(res[k], z[f"out_{k}"]) for k in res}
         n = sum(s["n_not_bitwise"] for s in st.values())
