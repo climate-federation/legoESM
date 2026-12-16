@@ -1,0 +1,140 @@
+RESULT coverage mo_cldcov_koe.f90.gcov: 0 lines never executed, 24 lines with an untaken branch
+  untaken-branch mo_cldcov_koe:86: & pp,                               & !< in:    pressure (")
+  untaken-branch mo_cldcov_koe:87: & pgeo, deltaz,                     & !< in:    geopotential above ground, layer thickness
+  untaken-branch mo_cldcov_koe:88: & rho,                              & !< in:    density
+  untaken-branch mo_cldcov_koe:89: & rcld,                             & !< inout: standard deviation of saturation deficit
+  untaken-branch mo_cldcov_koe:91: & ktype,                            & !< in:    convection: bottom, top, type
+  untaken-branch mo_cldcov_koe:95: & pcore,                            & !< in:    convection: updraft core fraction
+  untaken-branch mo_cldcov_koe:96: & peis,                             & !< in:    estimated inversion strength
+  untaken-branch mo_cldcov_koe:97: & rhoc_tend,                        & !< in:    convective rhoc tendency
+  untaken-branch mo_cldcov_koe:98: & kcinv,                            & !< in:    inversion height index
+  untaken-branch mo_cldcov_koe:99: & tfac,                             & !< in:    ratio liquid/(liquid+ice)
+  untaken-branch mo_cldcov_koe:100: & qv, qc, qi, qs, qc_sgs,           & !< inout: prognostic cloud variables
+  untaken-branch mo_cldcov_koe:101: & qni,                              & !< in:    prognostic cloud ice number
+  untaken-branch mo_cldcov_koe:103: & ttend_clcov,                      & !< out:   temperature tendency due to sgs condensation
+  untaken-branch mo_cldcov_koe:104: & cc_tot, qv_tot, qc_tot, qi_tot,   & !< out:   cloud output diagnostic
+  untaken-branch mo_cldcov_koe:105: & lstratocumulus, qx_conv)            !< out:   output for fsd calculation
+  untaken-branch mo_cldcov_koe:354: &       .AND. (ktype(jl) == 2 .OR. ktype(jl) == 3 .OR. (peis(jl) < 0.5_wp .AND. ktype(jl) == 0)))
+  untaken-branch mo_cldcov_koe:377: thicklay_fac = MIN(tfmax,MAX(0._wp,tune_thicklayfac * (deltaz(jl,jk) - 150._wp))) ! correction for thick model
+  untaken-branch mo_cldcov_koe:390: IF (stratocumulus(jl) .AND. pgeo(jl,jk) * grav_i <= zsc_top(jl) .AND. pgeo(jl,jk) * grav_i > tune_sc_invmin) T
+  untaken-branch mo_cldcov_koe:417: IF (shallowcumulus(jl) .AND. cc_turb_liq(jl,jk) < 1.0_wp) THEN
+  untaken-branch mo_cldcov_koe:450: box_ice = tune_box_ice * MAX(MIN(SQRT(0.5_wp / rho(jl,jk)),2.0_wp),1.0_wp)
+  untaken-branch mo_cldcov_koe:471: qi_turb(jl,jk) = MAX(MIN(qi_mod,zqisat(jl,jk) * cc_turb_ice(jl,jk)), zaux**2 / (4._wp * deltaq))
+  untaken-branch mo_cldcov_koe:496: zaux = 1.0_wp - 0.5_wp * MAX(MIN((850e2_wp - pp(jl,jk)) / (850e2_wp - 300e2_wp), 1.0_wp), 0.0_wp)
+  untaken-branch mo_cldcov_koe:507: cc_turb(jl,jk) = min(max(0.0_wp,cc_turb(jl,jk)),1.0_wp)
+  untaken-branch mo_cldcov_koe:541: cc_conv(jl,jk) = min(max(0.0_wp,cc_conv(jl,jk)),1.0_wp)
+RESULT coverage mo_cldcov_koe_public.f90.gcov: 0 lines never executed, 0 lines with an untaken branch
+RESULT coverage mo_cloud_cover.f90.gcov: 1 lines never executed, 3 lines with an untaken branch
+  untaken-branch mo_cloud_cover:51: & qv, qc, qi,                  & ! inout: prognostic cloud variables
+  untaken-branch mo_cloud_cover:53: & cc_tot, qv_tot, qc_tot, qi_tot)! out:   cloud output diagnostic
+  untaken-branch mo_cloud_cover:99: DO jk = kstart,klev
+  never-executed mo_cloud_cover:119: END MODULE mo_cloud_cover
+RESULT coverage mo_cover_cosmo.f90.gcov: 75 lines never executed, 33 lines with an untaken branch
+  untaken-branch mo_cover_cosmo:225: IF ( zdtbot > 0.0_ireals .AND. zdttop <= 0.0_ireals ) THEN
+  untaken-branch mo_cover_cosmo:230: clc_con(i,k) = MIN ( 1.0_ireals, MAX(0.05_ireals, clc_con(i,k)) )
+  untaken-branch mo_cover_cosmo:261: IF     ( icldm_rad == 0 ) THEN
+  untaken-branch mo_cover_cosmo:266: DO  k = kstart, ke
+  untaken-branch mo_cover_cosmo:267: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  untaken-branch mo_cover_cosmo:274: ELSEIF ( icldm_rad == 1 ) THEN
+  untaken-branch mo_cover_cosmo:279: DO  k = kstart, ke
+  untaken-branch mo_cover_cosmo:280: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  untaken-branch mo_cover_cosmo:282: IF (lprog_qi) THEN
+  untaken-branch mo_cover_cosmo:283: IF ( qc(i,k,nzx)+qi(i,k,nnow) > 0.0_ireals ) THEN
+  untaken-branch mo_cover_cosmo:290: IF ( qc(i,k,nzx) > 0.0_ireals ) THEN
+  untaken-branch mo_cover_cosmo:301: ELSEIF (icldm_rad == 2) THEN
+  untaken-branch mo_cover_cosmo:314: DO  k = kstart, ke
+  untaken-branch mo_cover_cosmo:315: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  untaken-branch mo_cover_cosmo:318: IF ( t(i,k,nzx) >= t0_melt )  THEN
+  untaken-branch mo_cover_cosmo:328: IF (lprog_qi) THEN
+  untaken-branch mo_cover_cosmo:333: IF ( qi(i,k,nnow) > 0.0_ireals ) THEN
+  untaken-branch mo_cover_cosmo:349: ELSEIF ( icldm_rad == 4 .OR. icldm_rad == 3 ) THEN
+  untaken-branch mo_cover_cosmo:354: IF (lprog_qi) THEN
+  untaken-branch mo_cover_cosmo:376: ELSE IF(zsigma.GT.0.95_ireals) THEN
+  untaken-branch mo_cover_cosmo:441: IF (                    (zclwcs <= 1.0E-10_ireals) .AND. &
+  untaken-branch mo_cover_cosmo:466: DO  k = kstart, ke
+  untaken-branch mo_cover_cosmo:467: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  untaken-branch mo_cover_cosmo:476: IF(k == ke) THEN
+  untaken-branch mo_cover_cosmo:483: ELSE IF(zsigma.GT.0.95_ireals) THEN
+  untaken-branch mo_cover_cosmo:495: MIN ( 1.0_ireals, (zqdw/zsex-zuc)/(ucl-zuc) ) )**2
+  untaken-branch mo_cover_cosmo:498: IF ( (zsigma > 0.95_ireals) .AND. (zdthdz < 0.0_ireals) ) THEN
+  untaken-branch mo_cover_cosmo:501: IF ( qc(i,k,nzx) > 0.0_ireals ) THEN  ! grid scale clouds
+  untaken-branch mo_cover_cosmo:502: IF ( llandmask(i) .AND. k < ke ) zcs = 1.0_ireals
+  untaken-branch mo_cover_cosmo:513: zclwck = MAX( zclwcs, 0.0002_ireals )
+  untaken-branch mo_cover_cosmo:514: IF ( qc(i,k,nzx) > 0.0_ireals ) THEN  ! grid scale clouds
+  untaken-branch mo_cover_cosmo:515: zclwcs = MAX( zclwcs, 0.5_ireals*qc(i,k,nzx) )
+  untaken-branch mo_cover_cosmo:541: zwv  (i,k) = MIN( MAX(zeph2o,qv(i,k,nzx)), zsw(i,k) )
+  never-executed mo_cover_cosmo:266: DO  k = kstart, ke
+  never-executed mo_cover_cosmo:267: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  never-executed mo_cover_cosmo:268: zclwc(i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:269: zciwc(i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:270: zclc (i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:279: DO  k = kstart, ke
+  never-executed mo_cover_cosmo:280: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  never-executed mo_cover_cosmo:281: zclwc(i,k) = qc(i,k,nzx)
+  never-executed mo_cover_cosmo:282: IF (lprog_qi) THEN
+  never-executed mo_cover_cosmo:283: IF ( qc(i,k,nzx)+qi(i,k,nnow) > 0.0_ireals ) THEN
+  never-executed mo_cover_cosmo:284: zclc(i,k) = 1.0_ireals
+  never-executed mo_cover_cosmo:286: zclc(i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:288: zciwc(i,k) = qi(i,k,nnow)
+  never-executed mo_cover_cosmo:290: IF ( qc(i,k,nzx) > 0.0_ireals ) THEN
+  never-executed mo_cover_cosmo:291: zclc(i,k) = 1.0_ireals
+  never-executed mo_cover_cosmo:293: zclc(i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:295: zciwc(i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:297: clc_sgs(i,k) = zclc(i,k)
+  never-executed mo_cover_cosmo:312: itype_wcld )
+  never-executed mo_cover_cosmo:314: DO  k = kstart, ke
+  never-executed mo_cover_cosmo:315: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  never-executed mo_cover_cosmo:318: IF ( t(i,k,nzx) >= t0_melt )  THEN
+  never-executed mo_cover_cosmo:319: zclwck = zsw(i,k)*zclwfk  !
+  never-executed mo_cover_cosmo:321: zclwck = zse(i,k)*zclwfk
+  never-executed mo_cover_cosmo:325: zcs = zclc(i,k)
+  never-executed mo_cover_cosmo:326: zciwc(i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:328: IF (lprog_qi) THEN
+  never-executed mo_cover_cosmo:333: IF ( qi(i,k,nnow) > 0.0_ireals ) THEN
+  never-executed mo_cover_cosmo:334: zcs = 1.0_ireals
+  never-executed mo_cover_cosmo:336: zciwc(i,k) = qi(i,k,nnow)
+  never-executed mo_cover_cosmo:338: clc_sgs(i,k) = zcs
+  never-executed mo_cover_cosmo:341: zck = clc_con(i,k)
+  never-executed mo_cover_cosmo:344: zclc (i,k) = zcs + zck*(1.0_ireals-zcs)
+  never-executed mo_cover_cosmo:345: zclwc(i,k) = zclwc(i,k)*(1.0_ireals-zck) + zclwck*zck
+  never-executed mo_cover_cosmo:377: zpio    = ( 1.0E-5_ireals *( p0(i,k  )+pp(i,k  ,nzx) ) )**rdocp
+  never-executed mo_cover_cosmo:378: zpiu    = ( 1.0E-5_ireals *( p0(i,k+1)+pp(i,k+1,nzx) ) )**rdocp
+  never-executed mo_cover_cosmo:379: zpim    = 0.5_ireals*(zpio+zpiu)
+  never-executed mo_cover_cosmo:380: zthvo   = t(i,k  ,nzx)/zpio
+  never-executed mo_cover_cosmo:381: zthvu   = t(i,k+1,nzx)/zpiu
+  never-executed mo_cover_cosmo:382: zdthdz  = zthvo - zthvu + (lh_v*cpdr/zpim)*(qv(i,k,nzx)-qv(i,k+1,nzx))
+  never-executed mo_cover_cosmo:466: DO  k = kstart, ke
+  never-executed mo_cover_cosmo:467: DO  i = istartrad, iendparrad    ! istartpar, iendpar
+  never-executed mo_cover_cosmo:469: zph      = p0(i,k) + pp(i,k,nzx)
+  never-executed mo_cover_cosmo:470: zsigma   = zph / ps(i,nzx)
+  never-executed mo_cover_cosmo:471: zdthdz   = 0.0_ireals
+  never-executed mo_cover_cosmo:473: zsex      = zsw(i,k)
+  never-executed mo_cover_cosmo:474: zqdw      = qv(i,k,nzx) + qc(i,k,nzx)
+  never-executed mo_cover_cosmo:476: IF(k == ke) THEN
+  never-executed mo_cover_cosmo:477: zpio    = ( 1.0E-5_ireals *( p0(i,k)+pp(i,k,nzx) ) )**rdocp
+  never-executed mo_cover_cosmo:478: zpiu    = ( 1.0E-5_ireals * ps(i,nzx)  )**rdocp
+  never-executed mo_cover_cosmo:479: zpim    = 0.5_ireals*(zpio+zpiu)
+  never-executed mo_cover_cosmo:480: zthvo   = t  (i,k  ,nzx)/zpio
+  never-executed mo_cover_cosmo:481: zthvu   = t_g(i,    nzx)/zpiu
+  never-executed mo_cover_cosmo:482: zdthdz  = zthvo - zthvu
+  never-executed mo_cover_cosmo:483: ELSE IF(zsigma.GT.0.95_ireals) THEN
+  never-executed mo_cover_cosmo:484: zpio    = ( 1.0E-5_ireals *( p0(i,k  )+pp(i,k  ,nzx) ) )**rdocp
+  never-executed mo_cover_cosmo:485: zpiu    = ( 1.0E-5_ireals *( p0(i,k+1)+pp(i,k+1,nzx) ) )**rdocp
+  never-executed mo_cover_cosmo:486: zpim    = 0.5_ireals*(zpio+zpiu)
+  never-executed mo_cover_cosmo:487: zthvo   = t(i,k  ,nzx)/zpio
+  never-executed mo_cover_cosmo:488: zthvu   = t(i,k+1,nzx)/zpiu
+  never-executed mo_cover_cosmo:489: zdthdz  = zthvo - zthvu + (lh_v*cpdr/zpim)*(qv(i,k,nzx)-qv(i,k+1,nzx))
+  never-executed mo_cover_cosmo:493: zuc     = 0.95_ireals - uc1*zsigma*(1._ireals-zsigma)*(1._ireals+uc2*(zsigma-0.5_ireals))
+  never-executed mo_cover_cosmo:495: MIN ( 1.0_ireals, (zqdw/zsex-zuc)/(ucl-zuc) ) )**2
+  never-executed mo_cover_cosmo:498: IF ( (zsigma > 0.95_ireals) .AND. (zdthdz < 0.0_ireals) ) THEN
+  never-executed mo_cover_cosmo:499: zcs = 0.0_ireals  ! no cloud cover in unstable stratification
+  never-executed mo_cover_cosmo:501: IF ( qc(i,k,nzx) > 0.0_ireals ) THEN  ! grid scale clouds
+  never-executed mo_cover_cosmo:502: IF ( llandmask(i) .AND. k < ke ) zcs = 1.0_ireals
+  never-executed mo_cover_cosmo:506: clc_sgs(i,k) = zcs
+  never-executed mo_cover_cosmo:512: zclwcs = 0.005_ireals*zsw(i,k)
+  never-executed mo_cover_cosmo:513: zclwck = MAX( zclwcs, 0.0002_ireals )
+  never-executed mo_cover_cosmo:514: IF ( qc(i,k,nzx) > 0.0_ireals ) THEN  ! grid scale clouds
+  never-executed mo_cover_cosmo:515: zclwcs = MAX( zclwcs, 0.5_ireals*qc(i,k,nzx) )
+  never-executed mo_cover_cosmo:520: zclwcs*clc_sgs(i,k)*(1.0_ireals-clc_con(i,k))
+  never-executed mo_cover_cosmo:523: zciwc(i,k) = 0.0_ireals
+  never-executed mo_cover_cosmo:528: clc_con(i,k)*( 1.0_ireals - clc_sgs(i,k) )

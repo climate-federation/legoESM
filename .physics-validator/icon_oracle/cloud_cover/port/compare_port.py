@@ -8,7 +8,7 @@
 --widths   hard (default): ICON_CLOUD_COVER_HARD_LIMIT; default: the config's widths
            (RULE 5 gap measurement, no bitwise verdict).
 --mutant   deliberately broken port (control): 'pow' (x**y as exp(y log x)),
-           'dqsdt' (squared denominator as pow(d, 2) via exp/log).
+           'dqsdt' (squared denominator as exp(2 log d); glibc pow(d, 2) is exact, so no control).
 
 The glibc hook and the difference statistics are the AES graupel harness's
 (../../aes_muphys/port/compare_port.py), reused.  Verdict lines start with RESULT;
@@ -109,7 +109,7 @@ def apply_mutant(name):
     elif name == "dqsdt":
         def bad(c, t, zqs):
             d = t - c["c4les"]
-            return c["c5les"] * (1.0 - zqs) * zqs / icc._pow(d, 2.0 + 0.0 * d)
+            return c["c5les"] * (1.0 - zqs) * zqs / icc._exp(2.0 * icc._log(d))
         icc._dqsdt = bad
     elif name:
         raise ValueError(f"unknown mutant {name!r}")

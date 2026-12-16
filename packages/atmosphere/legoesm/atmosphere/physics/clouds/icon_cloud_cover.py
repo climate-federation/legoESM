@@ -446,7 +446,7 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
 
     zh = pgeo * c["grav_i"]
     top = zsc_top[:, None] + zero
-    sc_in = and_(stratocumulus[:, None], sw.cgt(zh <= top, top, zh),
+    sc_in = and_(stratocumulus[:, None], sw.le("comparison_rel_width", zh <= top, zh - top, jnp.abs(zh) + jnp.abs(top)),
                  sw.cgt(zh > c["tune_sc_invmin"], zh, c["tune_sc_invmin"] + zero))
     sc_lim = sw.min(sw.min(exp_lim[:, None] + zero,
                            3.0 / c["tune_sc_eis"] * (peis[:, None] - 0.75 * c["tune_sc_eis"])),
@@ -506,7 +506,7 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         eps = _KOE_ZEPS
         thin = and_(sw.pres(f.qni > eps, f.qni, eps),
                     _frac_gt(sw, cc_turb_ice > eps, cc_turb_ice - eps),
-                    sw.pres(qc < eps, eps + 0.0 * qc, qc))
+                    sw.le("presence_width", qc < eps, qc - eps, 1.0))   # absence = 1 - presence band
         zt = jnp.sqrt(rho * f.qni * _powi3(f.deltaz))
         cc_a = sw.min(cc_turb_ice, rho * qi_turb * zt)
         za = 1.0 - 0.5 * _pos_first(sw, _cap1_first(sw, (850e2 - pp) / c["d55000"]), 1.0)
@@ -673,7 +673,8 @@ def icon_cover_cosmo(f: CosmoFields, consts, cfg: IconCloudCoverConfig, *, iv_st
     zclwk = sw.max(2.0 * zclws, 0.0002 + zero)
     zclwck = zclwk * (1.0 - zf_ice)
     zclick = zclwk * zf_ice
-    thin = and_(sw.pres(zclwcs <= 1.0e-10, 1.0e-10 + zero, zclwcs), sw.pres(zclics > 0.0, zclics, 0.0))
+    thin = and_(sw.le("presence_width", zclwcs <= 1.0e-10, zclwcs - 1.0e-10, 1.0),   # absence = 1 - presence
+                sw.pres(zclics > 0.0, zclics, 0.0))
     lratio = (_log(sw.safe(zclics, zclics > 0.0)) - c["log_1em7"]) / c["log_8em6_m_log_1em7"]
     clc_sgs = if_(thin, clc_sgs * _cap1(sw, _pos(sw, lratio, 1.0)), clc_sgs)
     zclwc = zclwck * clc_con + zclwcs * clc_sgs * (1.0 - clc_con)

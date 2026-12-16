@@ -117,5 +117,6 @@ for mut in pow dqsdt; do
   case $rc in 4) echo "C $mut rc=4 (not bitwise, expected)";; 0) fail "MUTANT $mut BITWISE: control cannot fail";; *) fail "mutant $mut crashed rc=$rc";; esac
 done
 echo "== B default widths"; $PY "$PV/port/compare_port.py" "$FX" --widths default --gap-json "$OUT/default_gap.json" | tail -30 || fail "B crashed"
+echo "== E per-column RULE 5 gaps"; $PY "$PV/port/smooth_gaps.py" "$FX" --write "$OUT/icon_cloud_cover_smooth_gaps.json" || fail "E gaps"
 if [ -s "$OUT/failures.txt" ]; then echo "CLDCOV_JOB_FAILED $OUT"; exit 1; fi
 echo "CLDCOV_JOB_DONE $OUT"
