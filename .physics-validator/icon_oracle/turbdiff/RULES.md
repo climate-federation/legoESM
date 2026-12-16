@@ -110,6 +110,14 @@ Majority keeps all eight; nothing reverted:
   its own surface fluxes in the model.  Deformation, divergence and w-gradients come
   from the dycore.  The scheme is a selectable option; defaults and production configs
   unchanged (any change there = ask the user).
+- W1 (vote 2026-12-16, coordinator/GLM/codex a/a/a; follows from D1, so a vote): turbtran
+  receives the repo surface state (T_sfc, q_sfc, roughness) as input; vertdiff uses the
+  repo's surface fluxes as an explicit lower-boundary flux; turbtran's lowest-level
+  coefficients are used only in the column (TKE lower boundary, 2 m diagnostics) and
+  never to compute a surface flux; the mismatch between turbtran's implied flux and the
+  repo flux is measured on the 10 banked columns and recorded as a KNOWN DIFFERENCE.
+  Rejected (b): drop turbtran from the wired model and diagnose the ke1 TKE boundary from
+  the repo's u* and buoyancy flux (leaves the port test-only, changes ICON's TKE boundary).
 
 ## Harness rules (audit record)
 
