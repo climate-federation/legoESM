@@ -90,11 +90,14 @@ def test_cmr_duplicate_id_substituting_a_missing_one_raises(ed, monkeypatch):
 
 
 def test_cmr_terminal_page_replay_raises(ed, monkeypatch):
-    # page 1 is served again under the same token and the record count reaches CMR-Hits
+    # distinct ids per page; the terminal page (fetched with cursor "1") hands back the same cursor "1", i.e. CMR
+    # would replay it. The record count already equals CMR-Hits there, so only the cursor check can catch it.
+    calls = []
     pages = [[_entry(1, "2003-07-01")], [_entry(2, "2003-07-02")]]
-    monkeypatch.setattr(ed, "get_json", _cmr(pages, 2, [], token=lambda k: "1"))
+    monkeypatch.setattr(ed, "get_json", _cmr(pages, 2, calls, token=lambda k: "1"))
     with pytest.raises(ed.FetchError, match="repeated CMR-Search-After"):
         ed.cmr_granules("C1", "2003-07-01", "2003-07-03")
+    assert calls.count(0) == ed.RETRIES and calls == [0, 1] * ed.RETRIES  # every search restarted from page 0
 
 
 @pytest.mark.parametrize("case,match", [("empty_page", "empty page after 1 of 3"), ("no_token", "no CMR-Search-After"),
@@ -205,6 +208,7 @@ def test_session_auth_from_home_netrc_for_urs_only(ed, tmp_path, monkeypatch):
 @pytest.mark.parametrize("text,err", [
     ("default login user-XYZ password pw-SECRET\n", KeyError),                  # default entry only
     ("machine urs.earthdata.nasa.gov login user-XYZ\n", KeyError),              # empty password
+    ("machine urs.earthdata.nasa.gov password pw-SECRET\n", KeyError),          # empty login
     ("machine urs.earthdata.nasa.gov login user-XYZ password pw-SECRET LEAKTOKEN\n", ValueError)])  # parse error
 def test_session_needs_explicit_urs_entry_and_hides_parser_text(ed, tmp_path, monkeypatch, text, err):
     home = _home_netrc(tmp_path, monkeypatch)
@@ -494,10 +498,18 @@ def test_corrupt_granule_evicted_valid_raw_kept_on_store_failure(mc, syn, monkey
 
 def test_valid_raw_kept_when_store_write_fails(mc, syn, monkeypatch):
     mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
-    monkeypatch.setattr(mc, "aggregate", lambda *a, **k: (_ for _ in ()).throw(OSError("Disk quota exceeded")))
+    orig = zarr.Array.__setitem__
+
+    def full(self, key, value):  # the data array assignment hits the quota
+        if self.path == "A":
+            raise OSError("Disk quota exceeded")
+        return orig(self, key, value)
+    monkeypatch.setattr(zarr.Array, "__setitem__", full)
     with pytest.raises(OSError, match="quota"):
         mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", session=object())
+    monkeypatch.undo()
     assert [p.name for p in syn["store"].with_name("TST.zarr.raw").iterdir()] == ["TST.2003-07-02.hdf"]
+    assert zarr.open_group(syn["store"])["day_status"][1] == 0
 
 
 @pytest.mark.parametrize("change", ["shape", "dtype", "chunks"])
