@@ -72,9 +72,11 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
    change the default created or destroyed water (`port/cell_closure.py`, job 11781822): cell
    up to 3.3e-3 of max total water (synthetic), 1.2e-7 (real input); column 1.2e-3. Hard form
    and, after the change, default: per-column closure <= 1e-12 (test_column_water_closes).
-4. Sedimentation in the presence band (vote V20): at a column's top hydrometeor level the
-   fractional `run` weight blends T, pflx and eflx separately from the species update, so
-   internal energy does not close exactly there (water does, by linearity). Not measured.
+4. Sedimentation in the presence band (vote V20): where the cumulative presence weight `run`
+   is fractional (from a level whose only hydrometeor is in the presence band, and every level
+   below it that holds no other species) T, pflx and eflx are blended by `run` separately from
+   the species update. Water closes (linearity); internal energy does not exactly, and the
+   pflx diagnostic there is `run` times the flux. Not measured.
 
 ## Votes (2026-12-15; author / GLM glm-5.4 / codex low effort)
 

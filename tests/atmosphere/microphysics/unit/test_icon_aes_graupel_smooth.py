@@ -46,8 +46,10 @@ def fd_bad(f, u, names, sizes, key=1, first_order=False):
     error per array normalised by its own max |derivative|; pass when <= 1e-5 at
     some eps, or <= 1e-2 and falling >= 5x per decade over three consecutive eps
     (the NWP criterion, votes V27/V35/V36/V38).  ``first_order``: also pass when
-    the error falls >= 5x at each of the last three eps steps, the O(eps)
-    truncation of central differences at a C1 band edge (vote V22)."""
+    EVERY element's error (on the array's scale) is <= 1e-5 at some eps or falls
+    >= 5x at each of the last three eps steps, the O(eps) truncation of central
+    differences at a C1 band edge (vote V22); per element, so a constant error in
+    one cell cannot hide behind a converging one in another (review round 2)."""
     v = jax.random.normal(jax.random.PRNGKey(key), u.shape)
     ad = np.asarray(jax.jit(lambda u, v: jax.jvp(f, (u,), (v,))[1])(u, v))
     assert sum(sizes) == ad.size
@@ -62,7 +64,11 @@ def fd_bad(f, u, names, sizes, key=1, first_order=False):
         errs = [np.abs(fd[lo:hi] - ad[lo:hi]).max() / scale for fd in fds]
         converging = min(errs) <= 1e-2 and any(errs[i] >= 5.0 * errs[i + 1] >= 25.0 * errs[i + 2]
                                                for i in range(len(errs) - 2))
-        linear = first_order and all(errs[i] >= 5.0 * errs[i + 1] for i in range(len(errs) - 4, len(errs) - 1))
+        linear = False
+        if first_order:
+            e = np.stack([np.abs(fd[lo:hi] - ad[lo:hi]) / scale for fd in fds])
+            drops = np.all(e[1:-1] >= 5.0 * e[2:], axis=0)
+            linear = bool(np.all((e.min(axis=0) <= 1e-5) | drops))
         if not (min(errs) <= 1e-5 or converging or linear):
             bad[name] = errs
     return bad

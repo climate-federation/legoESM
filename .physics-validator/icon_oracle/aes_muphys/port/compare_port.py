@@ -67,7 +67,10 @@ def stats(a, b):
     ne = a.view(np.int64) != b.view(np.int64)
     d = np.abs(a - b)
     rel = d / np.maximum(np.abs(b), 1e-300)
-    ulp = np.abs(a.view(np.int64) - b.view(np.int64))
+    def ordered(x):   # sign-magnitude bits -> ordered ints, as float64 (no int64 overflow; +0 == -0)
+        i = x.view(np.int64)
+        return np.where(i < 0, -(i & np.int64(0x7FFFFFFFFFFFFFFF)), i).astype(np.float64)
+    ulp = np.abs(ordered(a) - ordered(b))
     tiny = np.finfo(np.float64).tiny
     # R16: XLA CPU runs FTZ+DAZ (NWP port/RULES.md); a +0/-0 pair is not a subnormal cell
     sub = ne & (np.abs(a) < tiny) & (np.abs(b) < tiny) & ((a != 0.0) | (b != 0.0))
