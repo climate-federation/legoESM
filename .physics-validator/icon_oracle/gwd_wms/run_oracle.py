@@ -7,8 +7,12 @@ scripts/cluster/icon_physics/build_run_gwd_oracle.sbatch).
 
 Fixture columns: the 24 tier-2 audit columns of the IFS WMS oracle
 (tests/atmosphere/oracle_fixtures/ifs_wms_ozone.npz: L32, L137, STRESS) with their standard
-pressures as ICON's pref, at ptstep 1200 s (ICON dt_gwd) and 3600 s, and launch flux
-2.5e-3 Pa (ICON tune_gfluxlaun) and 2.5e-2 Pa (x10, drives the 0.05 m/s2 tendency cap).
+pressures as ICON's pref, in four (ptstep, launch flux) arms (vote G10): ICON's default
+(1200 s, 2.5e-3 Pa), (3600 s, 2.5e-3), (1200 s, 2.5e-2) and a synthetic STRESS arm
+(86400 s, 1.0 Pa) that drives the 0.05 m/s2 tendency cap and the deposition limiter.
+The STRESS group's columns carry one superadiabatic layer above the launch level
+(T(k) = T(k-1) + 1.5 |geo(k) - geo(k-1)| / cpd at the full level nearest 200 hPa) so
+the N^2 floor is reached.  Synthetic stress, not climate.
 Precipitation is zero (read only behind lozpr, off at icpl_gwd_prec = 0).
 Verdict lines start with RESULT.  Bitwise = identical bytes."""
 import argparse
@@ -21,8 +25,9 @@ import numpy as np
 
 _FIX = Path(__file__).resolve().parents[3] / "tests/atmosphere/oracle_fixtures/ifs_wms_ozone.npz"
 GROUPS = ("L32", "L137", "STRESS")
-PTSTEPS = (1200.0, 3600.0)
-FLUXES = (2.5e-3, 2.5e-2)
+ARMS = ((1200.0, 2.5e-3), (3600.0, 2.5e-3), (1200.0, 2.5e-2), (86400.0, 1.0))
+UNSTABLE_P = 2.0e4      # [Pa] level of the STRESS group's superadiabatic layer
+UNSTABLE_FAC = 1.5      # x the dry-adiabatic dT across it
 GCSTAR = 1.0
 _D, _I = C.c_double, C.c_int
 _PD = np.ctypeslib.ndpointer(dtype=np.float64, flags="F_CONTIGUOUS")
@@ -63,13 +68,17 @@ class Oracle:
         return before, out
 
 
-def fixtures():
+def fixtures(cpd):
     z = np.load(_FIX)
     for g in GROUPS:
-        a = {k: z[f"{g}_{k}"] for k in IN + ("lat",)}
-        for dt in PTSTEPS:
-            for fl in FLUXES:
-                yield f"{g.lower()}_dt{int(dt)}_f{fl:.0e}".replace("-", "m"), a, z[f"{g}_stpre"], dt, fl
+        a = {k: np.array(z[f"{g}_{k}"]) for k in IN + ("lat",)}
+        if g == "STRESS":
+            for c in range(a["T"].shape[0]):
+                k = int(np.argmin(np.abs(a["p_full"][c] - UNSTABLE_P)))
+                a["T"][c, k] = a["T"][c, k - 1] + UNSTABLE_FAC * abs(
+                    a["geo_full"][c, k] - a["geo_full"][c, k - 1]) / cpd
+        for dt, fl in ARMS:
+            yield f"{g.lower()}_dt{int(dt)}_f{fl:.1e}".replace("-", "m"), a, z[f"{g}_stpre"], dt, fl
 
 
 def same(a, b):
@@ -81,7 +90,7 @@ def cmd_fixtures(lib, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     o = Oracle(lib)
     meta, bad, capped = {"constants": o.constants()}, [], 0
-    for name, a, pref, dt, fl in fixtures():
+    for name, a, pref, dt, fl in fixtures(meta["constants"]["c_pd"]):
         before, out = o.gwd(a, pref, dt, fl)
         np.savez_compressed(out_dir / f"{name}.npz", **{f"in_{k}": v for k, v in before.items()},
                             **{f"out_{k}": v for k, v in out.items()})
