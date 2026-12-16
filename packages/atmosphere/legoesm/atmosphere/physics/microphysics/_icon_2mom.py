@@ -504,20 +504,30 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     ``rain_flux_now`` [kg/m^2/s] (the explicit bottom flux F_now).  Column water closes as
     dW = -0.5 dt (F_now + F_new), not -dt prec_r (ICON's semi-implicit scheme), with W taken
     after the entry clipping of negative q_r (which, as in ICON, adds water).  Fails (``equinox.error_if``) if any level is at
-    or below tmelt or non-finite, or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
-    given) is non-zero: those cells need the stage-2 ice processes.
+    or below tmelt, any input is non-finite, rho/pres/dz/dt is not positive, or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
+    given) is non-zero: those cells need the stage-2 ice processes.  Raises ``ValueError`` for
+    inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1).
     """
     extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
     if extra:
         raise ValueError(f"icon_2mom_warm: {extra} change ICON's execution path (prognostic "
                          "CCN / IN / liquid-on-ice) and are not ported")
     s = {k: jnp.asarray(v) for k, v in state.items()}
-    bad = jnp.any(~(s["tk"] > c["tmelt"]) | ~jnp.isfinite(s["tk"]))
+    full, half = s["tk"].shape, (s["tk"].shape[0], s["tk"].shape[1] + 1)
+    for k, v in s.items():
+        want = half if k in ("hhl", "w") else full
+        if v.shape != want or v.dtype != jnp.float64:
+            raise ValueError(f"icon_2mom_warm: {k} must be float64 {want}, got {v.dtype} {v.shape}")
+    bad = jnp.any(~(s["tk"] > c["tmelt"]))
+    for k, v in s.items():
+        bad = bad | jnp.any(~jnp.isfinite(v))
+    for k in ("rho", "pres", "dz"):
+        bad = bad | jnp.any(~(s[k] > 0.0))
     for k in _ICE_KEYS:
         if k in s:
             bad = bad | jnp.any(s[k] != 0.0)
-    tk = eqx.error_if(s["tk"], bad, "icon_2mom_warm: a level at or below tmelt (or non-finite) "
-                      "or an ice species is present; only the stage-1 warm chain is ported")
+    bad = bad | ~(jnp.asarray(dt) > 0.0)
+    tk = s["tk"]
     rho, dz, hhl, w = s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
     qr_in = jnp.where(s["qr"] < 0.0, 0.0, s["qr"])          # driver entry clipping
@@ -588,4 +598,7 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     out["prec_r"] = carry["q_fnew"]
     # ICON reports only the new bottom flux; the column loses 0.5*dt*(F_now + F_new)
     out["rain_flux_now"] = carry["q_fnow"]
-    return out
+    # every returned field carries the domain check (equinox drops checks on unused values)
+    return {k: eqx.error_if(v, bad, "icon_2mom_warm: a level at or below tmelt, a non-finite or "
+                            "non-positive rho/pres/dz/dt, or an ice species is present; only the "
+                            "stage-1 warm chain is ported") for k, v in out.items()}

@@ -31,7 +31,7 @@ C=$PV/port/compare_port.py
 echo "== A default path"; $PY "$C" "$FX" || echo "A rc=$?"
 echo "== B glibc + SSE4_2 + no algsimp"; rcB=0; XLA_FLAGS="$F_B" $PY "$C" "$FX" --libm || rcB=$?; echo "B rc=$rcB"
 echo "== C glibc + SSE4_2, algsimp on"; XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 $PY "$C" "$FX" --libm || echo "C rc=$?"
-echo "== D mutant"; XLA_FLAGS="$F_B" $PY -c "
+echo "== D mutant"; rcD=0; XLA_FLAGS="$F_B" $PY -c "
 import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
 import compare_port
 m = compare_port.m
@@ -40,7 +40,7 @@ def mut(c, dt, rhocld, qc, nc, qr, nr):
     c = dict(c); c['au_k1'] = c['au_k1'] * (1.0 + 2.0**-50)
     return orig(c, dt, rhocld, qc, nc, qr, nr)
 m._autoconversion_sb = mut
-sys.exit(compare_port.main())" || rcD=$?; echo "D rc=${rcD:-0}"
+sys.exit(compare_port.main())" || rcD=$?; echo "D rc=$rcD"
 echo "== E pytest: new test + guardrail ratchets"
 cd "$WT"; rcE=0
 $PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py 2>&1 | tail -5 || rcE=$?
@@ -49,5 +49,5 @@ $PY -m pytest -q -p no:cacheprovider tests/test_no_hardcoded_constants.py tests/
   tests/test_no_inline_physics_coeffs.py tests/test_no_private_cross_imports.py 2>&1 | grep -E "^FAILED|passed|failed" || true
 [ "$rcE" = 0 ] || { echo "GATE FAILED: test_icon_2mom rc=$rcE"; exit 1; }
 [ "$rcB" = 0 ] || { echo "GATE FAILED: bitwise lane B rc=$rcB"; exit 1; }
-[ "${rcD:-0}" = 4 ] || { echo "GATE FAILED: mutant lane D rc=${rcD:-0} (expected 4 = caught)"; exit 1; }
+[ "$rcD" = 4 ] || { echo "GATE FAILED: mutant lane D rc=$rcD (expected 4 = caught)"; exit 1; }
 echo PORT_JOB_DONE

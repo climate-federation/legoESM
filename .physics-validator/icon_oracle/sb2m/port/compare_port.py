@@ -124,8 +124,12 @@ def main():
     # host-side coefficients and table
     oc = np.load(fix / "coefficients.npz")
     pc = m.icon_2mom_coefficients()
-    nb = [k for k in pc if np.float64(pc[k]).view(np.int64) != np.float64(oc[k]).view(np.int64)]
-    print(f"RESULT coefficients: {len(pc) - len(nb)}/{len(pc)} bitwise" + (f" differ {nb}" if nb else ""))
+    need_c = ["rain_alfa", "rain_beta", "rain_gama", "rain_gfak", "cloud_k_au", "cloud_k_sc", "ccn_ncn0",
+              "ccn_lsigs", "ccn_r2", "ccn_etas", "ccn_wcb_min", "ccn_z0", "ccn_z1e", "rain_nu", "rain_mu",
+              "rain_x_min", "rain_x_max", "cloud_x_min"]
+    nb = [k for k in need_c if k not in pc or k not in oc.files or oc[k].dtype != np.float64
+          or oc[k].shape != () or np.float64(pc[k]).view(np.int64) != oc[k].view(np.int64)]
+    print(f"RESULT coefficients: {len(need_c) - len(nb)}/{len(need_c)} bitwise" + (f" differ {nb}" if nb else ""))
     bad += len(nb)
     ot = np.load(fix / "sk_table.npz")
     lt, grids, odx = m._SK_TABLE
@@ -153,6 +157,10 @@ def main():
     fn = jax.jit(m.icon_2mom_warm)
     for f in sorted(fix.glob("mcrph_dt*.npz")):
         z = np.load(f)
+        if float(z["dt"]) != float(f.stem.split("_dt")[1]) or z["in_tk"].size == 0:
+            print(f"RESULT whole call {f.stem}: FIXTURE SCHEMA (dt {float(z['dt'])}, size {z['in_tk'].size})")
+            bad += 1
+            continue
         st_in = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
         res = fn(st_in, c, float(z["dt"]))
         st = {k: stats(np.asarray(res[k]), z[f"out_{k}"]) for k in OUT_MCRPH}

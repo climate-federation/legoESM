@@ -34,7 +34,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 
 - B (glibc hooks, SSE4_2, algsimp off): coefficients 18/18, SK table 6/6, processes 7/7,
   whole call dt 30 s and 60 s — `RESULT port-vs-oracle (libm=True): ALL BITWISE`.
-- C (algsimp ON): also ALL BITWISE (no reassociation site in this chain).
+- C (algsimp ON): also ALL BITWISE on the banked cases (parity there only; the bitwise lane keeps algsimp off).
 - D mutant (`au_k1 * (1 + 2^-50)`): autoconversion and whole call (28 cells) not bitwise
   (rc 4) — the compare can fail; the job gates on B rc 0, D rc 4 and `test_icon_2mom` (10 passed).
 - A default path (XLA exp/log/pow/tanh, default ISA): max relative difference 9.1e-15

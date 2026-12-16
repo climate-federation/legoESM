@@ -30,6 +30,7 @@ def test_icon_2mom_warm_oracle_bitwise():
 
 
 def _fixture_state(**over):
+    jax.config.update("jax_enable_x64", True)     # the stage-1 port is float64-only
     z = np.load(FIX / "mcrph_dt30.npz")
     s = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
     s.update(over)
@@ -48,6 +49,29 @@ def test_outside_stage1_domain_raises(over):
         jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
 
 
+@pytest.mark.parametrize("bad", ["dz", "float32"])
+def test_invalid_geometry_or_dtype_raises(bad):
+    s = _fixture_state()
+    if bad == "dz":
+        s["dz"] = s["dz"].copy()
+        s["dz"][0, 5] = 0.0
+        with pytest.raises(Exception, match="stage-1 warm chain"):
+            jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
+    else:
+        s["tk"] = s["tk"].astype(np.float32)
+        with pytest.raises(ValueError, match="must be float64"):
+            m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0)
+
+
+def test_guard_survives_jitted_single_output():
+    s = _fixture_state()
+    s["tk"] = s["tk"].copy()
+    s["tk"][0, -1] = m.constants.T_freeze
+    f = jax.jit(lambda st, c: m.icon_2mom_warm(st, c, 30.0)["ninact"])
+    with pytest.raises(Exception, match="stage-1 warm chain"):
+        jax.block_until_ready(f(s, m.icon_2mom_constants()))
+
+
 @pytest.mark.parametrize("key", ["nccn", "ninpot", "qgl", "qhl"])
 def test_unported_icon_fields_raise(key):
     with pytest.raises(ValueError, match="not ported"):
@@ -56,7 +80,8 @@ def test_unported_icon_fields_raise(key):
 
 @pytest.mark.parametrize("fix", ["mcrph_dt30", "mcrph_dt60"])
 def test_column_water_closure(fix):
-    """dW = -0.5 dt (F_now + F_new) per column (ICON's time-centred outflow), x64.
+    """dW = -0.5 dt (F_now + F_new) per column (ICON's time-centred outflow), x64, W taken after
+    the entry clipping of negative rain.
     Tolerance 1e-12 of the column water: vote V10 in port/RULES.md."""
     jax.config.update("jax_enable_x64", True)
     z = np.load(FIX / f"{fix}.npz")
@@ -64,9 +89,10 @@ def test_column_water_closure(fix):
     o = m.icon_2mom_warm({k[3:]: z[k] for k in z.files if k.startswith("in_")},
                          m.icon_2mom_constants(), dt)
     mass = z["in_rho"] * z["in_dz"]
-    w0 = (mass * (z["in_qv"] + z["in_qc"] + z["in_qr"])).sum(1)
+    w0 = (mass * (z["in_qv"] + z["in_qc"] + np.maximum(z["in_qr"], 0.0))).sum(1)   # after entry clipping
     w1 = (mass * (np.asarray(o["qv"]) + np.asarray(o["qc"]) + np.asarray(o["qr"]))).sum(1)
     res = w1 - w0 + 0.5 * dt * (np.asarray(o["rain_flux_now"]) + np.asarray(o["prec_r"]))
     fnow, fnew = np.asarray(o["rain_flux_now"]), np.asarray(o["prec_r"])
     assert fnew.max() > 0.0 and np.any(fnow != fnew) and np.any(w1 < w0)   # non-vacuous
+    assert np.any(z["in_qr"] < 0.0)           # the entry clip is exercised (fixture column 12)
     assert np.all(np.abs(res) <= 1e-12 * w0), np.abs(res / w0).max()

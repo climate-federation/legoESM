@@ -768,11 +768,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 749,
     "name": "rain_selfcollectionsb",
-    "ported": true,
-    "oracle_match": true,
+    "ported": false,
+    "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+    "note": "partial: lturb_enhc=F arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON; turbulent arm not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1566,11 +1566,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 660,
     "name": "setup_cloud_autoconversion_sb",
-    "ported": true,
-    "oracle_match": true,
+    "ported": false,
+    "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "_icon_2mom.py stage 1 host-side k_au/k_sc; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+    "note": "partial: mu=1 (cloud_nue1mue1) arm host-side in _icon_2mom.py, k_au/k_sc bitwise vs compiled ICON; mu/=1 arm not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",

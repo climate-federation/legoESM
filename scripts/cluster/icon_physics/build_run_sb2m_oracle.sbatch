@@ -30,6 +30,8 @@ OUT=$S/out/${SLURM_JOB_ID:-manual}
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
 [ -z "$(git -C "$WT" status --porcelain -- "$PV" "$WT/scripts/cluster/icon_physics")" ] || { echo "harness files dirty"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
+[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src has local edits"; exit 2; }
+for d in fortran-support iconmath; do [ -z "$(git -C "$B/ext/$d" status --porcelain --untracked-files=no)" ] || { echo "$d has local edits"; exit 2; }; done
 [ -d "$B/ext/fortran-support" ] || { echo "fortran-support not pinned in $B/ext"; exit 2; }
 mkdir -p "$OUT"; : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }

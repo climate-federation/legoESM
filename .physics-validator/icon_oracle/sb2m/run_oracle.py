@@ -92,10 +92,11 @@ def _column(nlev, ztop, t_sfc, lapse, p_sfc=100000.0):
 def fixture_cases(nlev=30):
     """Synthetic warm ice-free columns (vote V6 + GLM's two extra columns 7, 8; column 10 from
     GLM review round 2: autoconversion tau cap, activation N_c clamp in an inactive cell, ninact;
-    column 11 from codex review round 1: activation edge branches)."""
+    column 11 from codex review round 1: activation edge branches; column 12 from codex round 2:
+    negative rain clipped at entry)."""
     rng = np.random.default_rng(20261216)
     cols = []
-    for c in range(12):
+    for c in range(13):
         ztop = 5000.0 if c == 9 else 3500.0
         t_sfc, lapse = (310.0, 0.006) if c == 9 else (300.0, 0.0065)
         hhl, tk, pres = _column(nlev, ztop, t_sfc, lapse)
@@ -169,6 +170,11 @@ def fixture_cases(nlev=30):
             d["w"][18:25] = 1.0
             d["w"][26:] = 1.0
             d["qv"] = np.where((lev >= 17) & (lev < 24), 1e-9, qsat)
+        elif c == 12:  # negative rain (entry clip) at the top level and at an active level
+            d["qr"] = np.where(lev > 5, 3e-4, 0.0)
+            d["qnr"] = np.where(lev > 5, 1e3, 0.0)
+            d["qr"][0] = -1e-7
+            d["qr"][14] = -2e-7
         cols.append(d)
     a = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
     tv = a["tk"] * (1.0 + (constants.R_v / R_D_ICON - 1.0) * a["qv"])
@@ -227,13 +233,17 @@ def cmd_compare(args):
     for name in na:
         fa = A / name
         za, zb = np.load(fa), np.load(B / name)
-        if sorted(za.files) != sorted(zb.files):
+        if not za.files or sorted(za.files) != sorted(zb.files):
             print(f"  differs: {name} key sets")
             bad += 1
             continue
         for k in za.files:      # inputs and dt too: both sides must have run the same state
             tot += 1
-            x, y = np.asarray(za[k], np.float64), np.asarray(zb[k], np.float64)
+            x, y = np.asarray(za[k]), np.asarray(zb[k])
+            if x.dtype != np.float64 or y.dtype != np.float64:
+                bad += 1
+                print(f"  differs: {name}:{k} dtype {x.dtype}/{y.dtype}")
+                continue
             if x.shape != y.shape or not np.array_equal(x.view(np.int64), y.view(np.int64)):
                 bad += 1
                 msg = (f"max|d|={np.max(np.abs(x - y)):.3e} n={int(np.sum(x != y))}"
