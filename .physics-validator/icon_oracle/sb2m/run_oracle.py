@@ -205,6 +205,16 @@ def cmd_fixtures(args):
     o = Oracle(args.lib, args.iicephase)
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
+    if args.cold:   # positive control for the iicephase switch: seeded ice below freezing
+        base = fixture_cases()
+        base["tk"] = base["tk"] - 40.0
+        base["qi"][:, 10:20] = 1e-5
+        base["qni"][:, 10:20] = 1e5
+        res = o.mcrph(base, 30.0)
+        np.savez(out / "mcrph_cold.npz", dt=30.0, **{f"in_{k}": v for k, v in base.items()},
+                 **{f"out_{k}": res[k] for k in INOUT_2D + PREC + ["qrsflux"]})
+        print(f"RESULT cold control banked in {out} (iicephase={args.iicephase})")
+        return
     np.savez(out / "coefficients.npz", **{k: np.float64(v) for k, v in o.coefficients().items()})
     np.savez(out / "sk_table.npz", **o.sk_table())
     base = fixture_cases()
@@ -261,6 +271,7 @@ def main():
     f.add_argument("lib")
     f.add_argument("outdir")
     f.add_argument("--iicephase", type=int, default=1)
+    f.add_argument("--cold", action="store_true")
     c = sp.add_parser("compare")
     c.add_argument("a")
     c.add_argument("b")

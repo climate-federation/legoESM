@@ -117,3 +117,8 @@ def test_column_water_closure(fix):
     assert fnew.max() > 0.0 and np.any(fnow != fnew) and np.any(w1 < w0)   # non-vacuous
     assert np.any(z["in_qr"] < 0.0)           # the entry clip is exercised (fixture column 12)
     assert np.all(np.abs(res) <= 1e-12 * w0), np.abs(res / w0).max()
+    # against the raw state the entry clip (ICON behaviour) adds exactly the clipped negative rain
+    added = (mass * np.maximum(-z["in_qr"], 0.0)).sum(1)
+    w0_raw = (mass * (z["in_qv"] + z["in_qc"] + z["in_qr"])).sum(1)
+    assert added.max() > 0.0
+    assert np.all(np.abs(w1 - w0_raw + 0.5 * dt * (fnow + fnew) - added) <= 1e-12 * w0)

@@ -375,7 +375,8 @@ def _set_default_n(c, qc, nc, qr, nr):
     """set_default_n for cloud (no prognostic CCN) and rain, density units."""
     nc = jnp.where((qc > 0.0) & (nc < c["defn_eps"]), qc * c["six"] / c["qnc_den"], nc)
     qnr = jnp.where(qr >= c["qnr_min"],
-                    c["qnr_n0"] * _exp(_log(qr * c["six"] / c["qnr_den"]) * c["quarter"]), 0.0)
+                    c["qnr_n0"] * _exp(_log(jnp.where(qr >= c["qnr_min"], qr, 1.0) * c["six"]
+                                            / c["qnr_den"]) * c["quarter"]), 0.0)   # no log(0) in masked cells
     nr = jnp.where((qr > 0.0) & (nr < c["defn_eps"]), qnr, nr)
     return nc, nr
 
