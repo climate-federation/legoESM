@@ -68,7 +68,8 @@ __physics_contract__ = {
     "reference": "ICON release-2026.10-public 7de853356c turb_utilities.f90",
     "idealized_test": (
         "tests/atmosphere/physics/turbulence/test_icon_turb_utilities.py and "
-        "test_icon_turb_transfer.py -- bitwise vs the compiled oracle (gfortran 10.2 -O0) "
+        "test_icon_turb_transfer.py -- bitwise vs the compiled oracle "
+        "(gfortran 10.2 -O0 -ffp-contract=off) "
         "on banked inputs, glibc exp/log/pow hooks, XLA ISA capped at SSE4_2, algsimp off."
     ),
 }

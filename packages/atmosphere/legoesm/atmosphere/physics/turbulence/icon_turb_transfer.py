@@ -13,9 +13,10 @@ NINT(fr_land), l_lake, l_sice, the diag_level search on hhl, MIN/MAX of configur
 geometry: l_scal, fc_min, len_s, z0d) stay exact (S2); the fac == 1 selects of the
 removable singularity stay exact with gradient-safe denominators (S5).
 
-KNOWN DIFFERENCE (RULE 5): at the default widths the port differs from ICON; setting a
-width field to 0 (all three: ``ICON_TURB_HARD_LIMIT``) recovers the reference (bitwise as
-above).  Largest gap over the 6 banked calls x 10 columns, relative to each output's
+KNOWN DIFFERENCE (RULE 5): at the default widths the port differs from ICON; setting all
+three width fields to 0 (``ICON_TURB_HARD_LIMIT``) recovers the reference (bitwise as
+above); setting one to 0 removes only that field's gaps.  Largest gap, per field with the
+other two at 0, over the 6 banked calls x 10 columns, relative to each output's
 hard-limit max, measured at 00861af6a7; the record, asserted by the tests per column and
 output, is ``icon_turb_transfer_smooth_gaps.json`` (vote R14):
 limiter_rel_width 2.5e-3 (rh_2m; td_2m 2.4e-3, rcld 3.7e-6, fluxes <= 3.4e-8);
@@ -25,7 +26,9 @@ min/max never cross the hard bound (min_rel <= min, max_rel >= max), so rh_2m <=
 td_2m <= t_2m and the floors on vel and the surface tkvm/tkvh still hold.  turb_cloud:
 outside the bands of sig <= 0, dq <= 0 and q >= zq_max (each 1 % relative) the smooth
 form is the hard one; inside them it blends the two branches, including dq < 0 at small
-sig (vote R13).
+sig (vote R13).  These are the comparison bands only: the limiter (the caps of sig at
+RSIG_MAX qs and of qs at sig zq_max, the cover's MIN(1, .)) and the positive part of the
+cover add their own 1 % bands, whose gaps are in the limiter and positive-part rows above.
 
 Ported path (votes V14, V22): ICON's operational call
 (lsrflux = lnsfdia = .TRUE., lrunscm = .FALSE., no edr, ltkeinp = .FALSE., igz0inp = 0,
@@ -81,8 +84,8 @@ __physics_contract__ = {
     "reference": "ICON release-2026.10-public 7de853356c turb_transfer.f90",
     "idealized_test": (
         "tests/atmosphere/physics/turbulence/test_icon_turb_transfer.py -- bitwise vs the "
-        "compiled oracle (gfortran 10.2 -O0) on the six banked turbtran calls, glibc "
-        "exp/log/pow hooks, XLA ISA capped at SSE4_2, algsimp off."
+        "compiled oracle (gfortran 10.2 -O0 -ffp-contract=off) on the six banked turbtran "
+        "calls, glibc exp/log/pow hooks, XLA ISA capped at SSE4_2, algsimp off."
     ),
 }
 

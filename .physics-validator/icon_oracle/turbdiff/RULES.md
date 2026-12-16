@@ -58,6 +58,7 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | R6 | smooth gaps stored and asserted per field, call, output and column (S8's wording), normalised by the output's max |hard| on the call | a/a/a | a |
 | R7 | "VJP differs from that field hard" requires max|g - g_hard| > 1e-6 max|g| | a/a/a | a |
 | R8 | alpha0_char positive-part points 17.4, 17.6, 19.0 m/s (30 m/s was pinned by alpha0_max) | a/a/a | a |
+| R9 | time-step comparison gradient test: call 07 with column 8 gz0 = 0.00995 m2/s2 (in the glacier band), gz0 also perturbed; after R1/R2 no comparison switch is in band on time-step calls | a/a/a | a |
 | R10 | _norm returns s off the sqrt branch: exact 0, NaN propagates (codex r3) | a/a/a | a |
 | R11 | edge-state test differentiates every floating-point input of the call | a/a/a | a |
 | R12 | the R7 gradient test also asserts the hard-limit VJP finite | a/a/a | a |
@@ -65,7 +66,6 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | R14 | KNOWN DIFFERENCE numbers labelled as measured at 00861af6a7, the JSON is the record | a/a/a | a |
 | R15 | probe (a) evidence qualified (in-band fh2 not swept), no new sweep | a/a/b | a |
 | R16 | bitwise claims scoped: six calls x 10 columns, glibc hooks, SSE4_2 no algsimp, -O0 -ffp-contract=off | a/a/a | a |
-| R9 | time-step comparison gradient test: call 07 with column 8 gz0 = 0.00995 m2/s2 (in the glacier band), gz0 also perturbed; after R1/R2 no comparison switch is in band on time-step calls | a/a/a | a |
 
 Review round 2 evidence (probe_smooth_r2.py, compute node): (a) solve_turb_budgets_sfc over 15150
 (fm2, fh2, tls) points: 0 non-finite outputs at the default and at the hard limit (GLM's
