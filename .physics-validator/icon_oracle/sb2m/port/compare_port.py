@@ -114,9 +114,12 @@ def main():
     bad += len(nb)
     ot = np.load(fix / "sk_table.npz")
     lt, grids, odx = m._SK_TABLE
-    tb = [stats(lt, ot["ltable"])] + [stats(g, ot[f"x{i + 1}"]) for i, g in enumerate(grids)] + [stats(np.array(odx), ot["odx"])]
-    nt = sum(s["n_not_bitwise"] != 0 for s in tb)
-    print(f"RESULT segal-khain table: {len(tb) - nt}/{len(tb)} arrays bitwise")
+    tb = {"ltable": stats(lt, ot["ltable"]), "odx": stats(np.array(odx), ot["odx"]),
+          **{f"x{i + 1}": stats(g, ot[f"x{i + 1}"]) for i, g in enumerate(grids)}}
+    nt = sum(s["n_not_bitwise"] != 0 for s in tb.values())
+    print(f"RESULT segal-khain table: {len(tb) - nt}/{len(tb)} arrays bitwise"
+          + "".join(f" {k}:{s['n_not_bitwise']} max_rel {s['max_rel']:.3g} first {s['first']}"
+                    for k, s in tb.items() if s["n_not_bitwise"]))
     bad += nt
     c = {k: jnp.asarray(v) for k, v in m.icon_2mom_constants().items()}
     for f in sorted(fix.glob("proc_*.npz")):

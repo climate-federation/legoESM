@@ -17,6 +17,7 @@ MODULE oracle_sb2m
   USE mo_2mom_mcrph_types, ONLY: particle, atmosphere, particle_coeffs
   USE mo_2mom_mcrph_setup, ONLY: cfg_params
   USE mo_2mom_mcrph_util, ONLY: tab
+  USE mo_granules_phys, ONLY: init_satpres_coeffs
   USE mo_2mom_mcrph_processes, ONLY: autoconversionSB, accretionSB, rain_selfcollectionSB, &
        & rain_evaporation, sedi_vel_rain, ccn_activation_sk_4d, set_default_n
   IMPLICIT NONE
@@ -24,6 +25,9 @@ CONTAINS
   INTEGER(C_INT) FUNCTION oracle_init(iicephase) BIND(C, name='oracle_init')
     INTEGER(C_INT), VALUE :: iicephase
     TYPE(t_cfg_2mom) :: cfg
+    ! non-Cray builds keep c1es..c4les as run-time variables set here; ICON calls it at
+    ! physics init with the namelist default itype_satpres_coeffs = 1 (mo_nwp_phy_nml.f90:252)
+    IF (init_satpres_coeffs(1) /= 0) STOP 'init_satpres_coeffs failed'
     cfg = cfg_2mom_default
     cfg%iicephase = iicephase
     CALL two_moment_mcrph_init(igscp=4, msg_level=0, cfg_2mom=cfg)
