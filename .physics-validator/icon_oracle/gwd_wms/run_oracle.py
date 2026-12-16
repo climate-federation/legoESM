@@ -9,7 +9,7 @@ Fixture columns: the 24 tier-2 audit columns of the IFS WMS oracle
 (tests/atmosphere/oracle_fixtures/ifs_wms_ozone.npz: L32, L137, STRESS) with their standard
 pressures as ICON's pref, in four (ptstep, launch flux) arms (vote G10): ICON's default
 (1200 s, 2.5e-3 Pa), (3600 s, 2.5e-3), (1200 s, 2.5e-2) and a synthetic STRESS arm
-(86400 s, 1.0 Pa) that drives the 0.05 m/s2 tendency cap and the deposition limiter.
+(86400 s, 4.0 Pa; votes G10, G13) that drives the 0.05 m/s2 tendency cap and the deposition limiter.
 The STRESS group's columns carry one superadiabatic layer above the launch level
 (T(k) = T(k-1) + 1.5 |geo(k) - geo(k-1)| / cpd at the full level nearest 200 hPa) so
 the N^2 floor is reached.  Synthetic stress, not climate.
@@ -25,7 +25,7 @@ import numpy as np
 
 _FIX = Path(__file__).resolve().parents[3] / "tests/atmosphere/oracle_fixtures/ifs_wms_ozone.npz"
 GROUPS = ("L32", "L137", "STRESS")
-ARMS = ((1200.0, 2.5e-3), (3600.0, 2.5e-3), (1200.0, 2.5e-2), (86400.0, 1.0))
+ARMS = ((1200.0, 2.5e-3), (3600.0, 2.5e-3), (1200.0, 2.5e-2), (86400.0, 4.0))
 UNSTABLE_P = 2.0e4      # [Pa] level of the STRESS group's superadiabatic layer
 UNSTABLE_FAC = 1.5      # x the dry-adiabatic dT across it
 GCSTAR = 1.0
