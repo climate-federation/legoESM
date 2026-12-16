@@ -13,8 +13,8 @@ switch fields and method (icon_switches; test_icon_graupel_smooth.py).
   with that field hard (its smoothing carries derivative).
 Plus eager vs jit parity at the default.
 """
+import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -30,8 +30,10 @@ from legoesm.atmosphere.physics.microphysics import icon_aes_graupel as ag  # no
 
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "aes_muphys"
-sys.path.insert(0, str(PV / "port"))
-import smooth_gaps as sg  # noqa: E402
+# own module name: the NWP tests import their port's smooth_gaps as ``smooth_gaps``
+_spec = importlib.util.spec_from_file_location("aes_smooth_gaps", PV / "port" / "smooth_gaps.py")
+sg = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sg)
 
 GAPS = json.loads(Path(__file__).with_name("icon_aes_graupel_smooth_gaps.json").read_text())
 CASES = {name: (arrays, opts) for name, arrays, opts in sg.cases(PV / "banked" / "fixtures")}

@@ -6,7 +6,6 @@ graupel switches' RULE 5 tests are in test_icon_aes_graupel_smooth.py; the
 KNOWN DIFFERENCE vs ICON's own cloud_mig is measured by port/sequence_gap.py.
 """
 import math
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +26,7 @@ from legoesm.driver.kernel_registry import MICROPHYSICS_REGISTRY, resolve_kernel
 
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "aes_muphys"
-sys.path.insert(0, str(PV / "port"))
-import smooth_gaps as sg  # noqa: E402
+from test_icon_aes_graupel_smooth import sg  # noqa: E402  (the AES port's smooth_gaps)
 
 CASES = {name: (arrays, opts) for name, arrays, opts in sg.cases(PV / "banked" / "fixtures")}
 COLS = list(range(0, 300, 38))[:8]
