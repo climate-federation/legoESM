@@ -389,6 +389,38 @@ def invariants(name, K, ktdia, p, x, o):
     ]
 
 
+BUD = []
+
+
+def budgets(name, th, K, ktdia, x, o):
+    """Vote S11/H7: per-case column budgets of the port's CUMASTRN, each
+    max_col |residual| / max_col |scale| (fp64).  Water: vapour tendency + detrained
+    condensate (rho tendencies x dz) + surface rain/snow flux.  Enthalpy (liquid-water
+    static energy frame): cp dT + Lv dq - Lf (detrained ice + surface snow), with the
+    column KE tendency u du + v dv added (LMFUVDIS returns it as heat)."""
+    a = {k: np.asarray(v) for k, v in o.items()}
+    xi = {k: np.asarray(v) for k, v in x.items()}
+    g = th.RG
+    lv = np.arange(K + 1) >= ktdia
+    sl = (slice(None), slice(1, K + 1))
+    dp = np.diff(xi["paph"][:, 1:], axis=1)
+    dz = xi["zdgeoh"][sl] / g
+    w = lambda f: (f[sl] * lv[1:])  # noqa: E731
+    dq = w(a["ptenq"] - xi["ptenq"])
+    dt = w(a["ptent"] - xi["ptent"])
+    du, dv = w(a["ptenu"] - xi["ptenu"]), w(a["ptenv"] - xi["ptenv"])
+    col_q = np.sum(dq * dp, 1) / g
+    liq = np.sum(w(a["ptenrhol"] - xi["ptenrhol"]) * dz, 1)
+    ice = np.sum(w(a["ptenrhoi"] - xi["ptenrhoi"]) * dz, 1)
+    rain, snow = a["pmflxr"][:, K + 1], a["pmflxs"][:, K + 1]
+    water = col_q + liq + ice + rain + snow
+    heat = np.sum(th.RCPD * dt * dp, 1) / g
+    ke = np.sum((xi["puen"][sl] * du + xi["pven"][sl] * dv) * dp, 1) / g
+    enth = heat + th.RLVTT * col_q - (th.RLSTT - th.RLVTT) * (ice + snow)
+    r = lambda res, sc: float(np.max(np.abs(res)) / max(np.max(np.abs(sc)), 1e-300))  # noqa: E731
+    return name, r(water, col_q), r(enth, heat), r(enth + ke, heat), r(ke, heat)
+
+
 def cumastrn_gaps(fix, tdir, sets=SETS):
     """RULE 5 smooth glue (hard_switches=False) vs the oracle: per case and output, max
     |port - oracle| / max(max |oracle|, 1e-300) (0 where bitwise)."""
@@ -396,6 +428,7 @@ def cumastrn_gaps(fix, tdir, sets=SETS):
     for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
         o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x, hard_switches=False)))(x)
         INV.extend(invariants(name + " smooth", K, ktdia, p, x, o))
+        BUD.append(("smooth",) + budgets(name, th, K, ktdia, x, o))
         for k, ref in outs.items():
             if k in UNDEFINED:
                 continue
@@ -430,6 +463,7 @@ def cumastrn_stage(fix, tdir, mutant, sets=SETS):
     for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
         o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x)))(x)
         INV.extend(invariants(name, K, ktdia, p, x, o))
+        BUD.append(("hard",) + budgets(name, th, K, ktdia, x, o))
         for k, ref in outs.items():
             if k in UNDEFINED:
                 continue
@@ -461,6 +495,8 @@ def main():
         g = cumastrn_gaps(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
         for n, v in g:
             print(f"GAP {n} {v:.6e}")
+        for b in BUD:
+            print("BUDGET {} {}: water {:.3e} enthalpy {:.3e} enthalpy+KE {:.3e} KE/heat {:.3e}".format(*b))
         bad_inv = [n for n, ok in INV if not ok]
         for n in bad_inv:
             print("INVARIANT FAILS", n)
@@ -483,6 +519,8 @@ def main():
     if a.mutant:
         print(f"RESULT mutant {tag}: {len(bad)}/{len(checks)} arrays differ ({'CAUGHT' if bad else 'NOT CAUGHT'})")
         sys.exit(0 if bad else 1)
+    for b in BUD:
+        print("BUDGET {} {}: water {:.3e} enthalpy {:.3e} enthalpy+KE {:.3e} KE/heat {:.3e}".format(*b))
     bad_inv = [n for n, ok in INV if not ok]
     if INV:
         for n in bad_inv:

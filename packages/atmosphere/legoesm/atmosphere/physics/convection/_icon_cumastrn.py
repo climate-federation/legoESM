@@ -129,7 +129,9 @@ def _seq_cap(sm, on, s, lim, mf):
         return jnp.where(on & (mf * s > lim), jnp.minimum(s, lim / mf), s)
     ok = on & (mf > 0.0)
     r = lim / jnp.where(ok, mf, 1.0)
-    return jnp.where(ok, smooth_min_c1(s, r, _W_REL * jnp.abs(r)), s)
+    pos = r > 0.0  # the window is relative to the ratio: min(s, r) = r * min(s/r, 1)
+    rs = jnp.where(pos, r, 1.0)
+    return jnp.where(ok, jnp.where(pos, rs * smooth_min_c1(s / rs, 1.0, _W_REL), 0.0), s)
 
 
 def _check_defaults(sw, p, x):

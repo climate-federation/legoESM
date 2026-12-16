@@ -74,7 +74,7 @@ BechtoldConfig.ifs_hard_switches; S4 safe sqrt at 0; S5/S6 PCORE, TKE source, PV
 hard (diagnostics); S7 PEIS smoothed (DH class); S8 regularising floors hard; S9 structural
 switches hard (KNOWN DIFFERENCE); S10 bitwise tests = hard limit, per-case gap table,
 check_grads per class; S11 water, enthalpy and dissipation-heating-vs-KE budgets.
-F1-F6 codex round-2 fixes (author 1, GLM 1 on all): F1 sequential caps use
+F1-F6 codex round-2 fixes (author 1, GLM 1 on all; codex 1 on all but F2, which it voted 2 = bound-preserving everywhere; majority 1): F1 sequential caps use
 core.smooth.smooth_min_c1 (never above the cap); F2 other sites keep IfsSmooth (overshoot
 <= 4/27 w recorded); F3 keyword and p switches validated independently, lmsgwam rejected;
 F4 'out'-labelled persistent INOUT harness arrays take the fixture value; F5 one shared
