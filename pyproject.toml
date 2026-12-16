@@ -427,7 +427,7 @@ forbidden_modules = [
 # stale entry (coupling removed) or a missed one (coupling added) BOTH fail, so
 # the list can only shrink — a true ratchet toward zero.
 unmatched_ignore_imports_alerting = "error"
-# frozen 2026-12-16 baseline; shrink only; burn-down issue TBD
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
     # core->runtime: intentional FUNCTION-SCOPE deferred imports (CLAUDE.md) to
     # avoid the runtime/__init__ <-> core init cycle — not a real layering break.
@@ -453,7 +453,7 @@ modules = [
     "legoesm.ice",
 ]
 unmatched_ignore_imports_alerting = "error"
-# frozen 2026-12-16 baseline; shrink only; burn-down issue TBD
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
     "legoesm.ice.si3_orca2_state -> legoesm.ocean.eos",
     "legoesm.ice.si3_orca2_state -> legoesm.ocean.fidelity.nemo_recipe",
@@ -500,7 +500,7 @@ forbidden_modules = [
     "legoesm.visualization",
 ]
 unmatched_ignore_imports_alerting = "error"
-# frozen 2026-12-16 baseline; shrink only; burn-down issue TBD
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
     # OPTIONAL FEATURE: SFNO/U-Cast neural dynamical cores + ML physics
     # parameterization. Declared by the legoesm-atmosphere[ml] / legoesm-ocean[ml]
@@ -590,7 +590,7 @@ unmatched_ignore_imports_alerting = "error"
 # deferred/function-scope).  alerting="error" means a stale entry (edge removed)
 # OR a new one BOTH fail, so this list can only shrink toward zero.  Each fix
 # (voronoi_mpi type(model); io re-scope) deletes its lines here.
-# frozen 2026-12-16 baseline; shrink only; burn-down issue TBD
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
     # core->runtime: the same intentional function-scope deferred imports already
     # baselined in contract #1 (runtime/__init__ <-> core init cycle).
