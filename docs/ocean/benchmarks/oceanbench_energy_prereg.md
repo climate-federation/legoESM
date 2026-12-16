@@ -78,3 +78,16 @@ Actual statistical repeats remain a control that can fail. The direct main
 AST test checks terminal return, exact build/forcing arguments, pooled std,
 shuffled sample selection and the same fold_in key used by samples_for.
 No numerical workload was run on the login node. UNASKED detail choices: none.
+
+Scheduling refinement VOTED YES by Codex/Claude/GLM after the original CPU job
+waited in shared/compute without a start estimate: run the SAME CPU pytest
+suite inside the one authorized <=1h GPU allocation, before ocean/model
+computation. Inline JAX_PLATFORMS=cpu, x64, cacheprovider disabled; probe env
+exported only after passing tests, under set -euo pipefail. CPU-validation time
+is charged against the same one-hour total, no extra GPU allocation. The inline
+passing receipt is authoritative; any failure exits before the model probe.
+Only the old PENDING CPU job may be cancelled; a running job is left alone.
+Independent exact launcher reviews: `energy_{claude,glm}_cpu_route_vote.md`.
+This explicitly supersedes the earlier "receipt before GPU submission"
+condition with "receipt before any ocean/model computation"; no model, test
+coverage, statistical cost gate or physics change.
