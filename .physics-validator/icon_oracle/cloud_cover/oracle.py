@@ -59,7 +59,7 @@ class Oracle:
         before = {k: v.copy(order="F") for k, v in buf.items()}
         fn(*scal_head, *[buf[k] for k in names_in], *scal_mid, *[buf[k] for k in names_inout])
         for k in names_in:
-            assert np.array_equal(buf[k], before[k], equal_nan=True), f"INTENT(IN) {k} modified"
+            assert buf[k].tobytes() == before[k].tobytes(), f"INTENT(IN) {k} modified"
         return before, {k: buf[k] for k in names_inout}
 
     def koe(self, arrays, cfg, opts, reinit_values=(0.0, 0.0, 0.0)):
@@ -68,12 +68,14 @@ class Oracle:
         klon, klev = arrays["tt"].shape
         cv = _f([getattr(cfg, k) for k in KOE_CFG] + list(reinit_values))
         ic = _f([int(getattr(cfg, k)) for k in KOE_ICFG], True)
+        cv0, ic0 = cv.tobytes(), ic.tobytes()
         buf = {k: _f(arrays[k], k in KOE_INT) for k in KOE_IN + KOE_INOUT}
         before = {k: v.copy(order="F") for k, v in buf.items()}
         self.lib.oracle_koe(klon, klev, opts["kidia"], opts["kfdia"], opts["kstart"], opts["linit"],
                             opts["reinit"], opts["dtime"], cv, ic, *[buf[k] for k in KOE_IN + KOE_INOUT])
         for k in KOE_IN:
-            assert np.array_equal(buf[k], before[k], equal_nan=True), f"INTENT(IN) {k} modified"
+            assert buf[k].tobytes() == before[k].tobytes(), f"INTENT(IN) {k} modified"
+        assert cv.tobytes() == cv0 and ic.tobytes() == ic0, "INTENT(IN) cfg / icfg modified"
         return before, {k: buf[k] for k in KOE_INOUT}
 
     def cover_cosmo(self, arrays, opts, clc_diag=0.5, q_crit=1.6):

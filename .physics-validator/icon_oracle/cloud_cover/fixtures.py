@@ -23,7 +23,9 @@ def base_columns(seed=0):
     n, L = NCOL, NLEV
     # half-level pressures top -> surface; surface pressure varies per column
     ps = rng.uniform(85000.0, 103000.0, n)
-    eta = np.linspace(0.08, 1.0, L + 1)
+    # two thin bottom layers: the level above the lowest has sigma ~0.955 (cover_cosmo's
+    # non-bottom stability arm, vote Y5)
+    eta = np.concatenate([np.linspace(0.08, 0.94, L - 1), [0.97, 1.0]])
     ph = ps[:, None] * eta[None, :]
     p = 0.5 * (ph[:, :-1] + ph[:, 1:])
     tsfc = rng.uniform(250.0, 305.0, n)
@@ -115,6 +117,7 @@ KOE_VARIANTS = [
     ("koe_perturbed", dict(tune_box_liq=0.06, tune_thicklayfac=0.006, tune_box_liq_asy=3.5,
                            allow_overcast=0.8), {}),
     ("koe_reinit", {}, dict(reinit=1)),
+    ("koe_tau", dict(tune_tau_shallow=1200.0, tune_tau_mid=1800.0, tune_tau_deep=2400.0), {}),
     ("koe_satpres_ifs", dict(itype_satpres=2), dict(itype_satpres=2)),
     ("koe_subdomain", {}, dict(kidia=3, kfdia=NCOL - 2, kstart=4)),
 ]

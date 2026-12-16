@@ -58,6 +58,9 @@ cell with qc + qi just above zcldlim), temperature 0.26 (surface theta jump insi
 0.1 K), comparison 0.031, positive part 0.023, limiter 3.5e-3.  Not measured on real
 ICON input.  :data:`ICON_CLOUD_COVER_HARD_LIMIT` (all five widths 0) recovers ICON
 bitwise on the banked fixtures with the oracle compare's libm hooks and XLA flags.
+In the differentiable mode ``cc_tot`` is also passed through a smooth ``min(., 1)``
+(the smooth max overshoots 1 by up to ``limiter_rel_width/4``; vote Y1).  The strict
+absence test ``qc < zeps`` is 1 at an exact tie ``qc == zeps`` in the smooth mode (hard: 0).
 No invariant is claimed: the routines are diagnostic (``qc_sgs`` and the temperature
 tendency of the sub-grid condensation are outputs, not applied here).
 
@@ -66,6 +69,11 @@ Conventions: arrays ``[ncol, nlev]``, level 0 = model top (ICON ``k = 1``); ``rc
 exclusive (vote W4); integer level indices (``kcinv``, ``kcbot``, ``kctop``) are ICON's
 1-based values.  INTENT(INOUT) outputs come back unchanged outside the computed range
 (vote V12), except ``clc_con`` of :func:`icon_cover_cosmo`, which ICON zeroes whole (W6).
+Every input cell, also outside the computed range, must be finite and physical (the
+whole block is evaluated and masked at the end; zero-filled padding gives NaN adjoints,
+vote Y3).  ``qc_sgs`` / ``ttend_clcov`` stay in the working precision: ICON stores them
+as ``REAL(vp)``, single only in its mixed-precision build; parity is with the default
+double build (vote Y4).
 
 References: ICON NWP documentation, "Cloud Cover KOE scheme"; Doms et al. (2011) COSMO
 documentation part II; ICON 2026.10 sources above.
@@ -440,7 +448,7 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         shallowcumulus = and_(sw.cgt(f.cloud_num < c["tune_cu_cdnc"], cdnc, f.cloud_num),
                               not_(stratocumulus), regime)
         ratio = (c["tune_cu_cdnc"] - f.cloud_num) / c["d_cdnc50"]
-        zaux_sc = if_(shallowcumulus, _pos_first(sw, _cap1_first(sw, ratio), 1.0), 0.0 * ratio)
+        zaux_sc = if_(shallowcumulus, _pos_first(sw, _cap1_first(sw, ratio), 1.0), jnp.zeros_like(ratio))
     else:
         zaux_sc = jnp.zeros((ncol,), tt.dtype)
 
@@ -517,7 +525,8 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         thin = and_(sw.pres(f.qni > eps, f.qni, eps),
                     _frac_gt(sw, cc_turb_ice > eps, cc_turb_ice - eps),
                     sw.le("presence_width", qc < eps, qc - eps, 1.0))   # absence = 1 - presence band
-        zt = jnp.sqrt(rho * f.qni * _powi3(f.deltaz))
+        rad = rho * f.qni * _powi3(f.deltaz)
+        zt = jnp.sqrt(sw.safe(rad, rad > 0.0))   # finite adjoint at qni = 0 (weight 0 there)
         cc_a = sw.min(cc_turb_ice, rho * qi_turb * zt)
         za = 1.0 - 0.5 * _pos_first(sw, _cap1_first(sw, (850e2 - pp) / c["d55000"]), 1.0)
         ok = cc_a > 0.0
@@ -570,9 +579,14 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         out_strat = jnp.where(colr, stratocumulus, old)
     else:
         out_strat = f.lstratocumulus
+    cc_tot = sw.max(cc_turb, cc_conv)
+    if sw.diff:
+        # the smooth max overshoots 1 by up to limiter_rel_width/4 where both are ~1; the
+        # smooth min with 1 stays <= 1 (vote Y1); hard mode keeps ICON's expression
+        cc_tot = sw.min(cc_tot, jnp.ones_like(cc_tot))
     return KoeOutput(
         qc_sgs=put(qsgs_new, f.qc_sgs), ttend_clcov=put(ttend, f.ttend_clcov),
-        cc_tot=put(sw.max(cc_turb, cc_conv), f.cc_tot), qc_tot=put(sw.max(qc_turb, qc_conv), f.qc_tot),
+        cc_tot=put(cc_tot, f.cc_tot), qc_tot=put(sw.max(qc_turb, qc_conv), f.qc_tot),
         qi_tot=put(sw.max(qi_turb, qi_conv), f.qi_tot), qx_conv=out_qx, lstratocumulus=out_strat)
 
 
@@ -664,7 +678,9 @@ def icon_cover_cosmo(f: CosmoFields, consts, cfg: IconCloudCoverConfig, *, iv_st
     qv_dn = jnp.concatenate([qv[:, 1:], qv[:, -1:]], axis=1)
     zdthdz_k = t / zpio - t_dn / zpiu_k + (c["lhv_cpdr"] / zpim) * (qv - qv_dn)
     sig95 = sw.cgt(zsigma > 0.95, zsigma, 0.95 + zero)
-    zdthdz = jnp.where(k == nlev, zdthdz_sfc, if_(sig95, zdthdz_k, zero))
+    # ICON sets zdthdz = 0 where sigma <= 0.95, but only tests it under sigma > 0.95:
+    # the unweighted jump keeps the temperature band on the jump itself
+    zdthdz = jnp.where(k == nlev, zdthdz_sfc, zdthdz_k)
 
     zuc = 0.95 - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
     zcs = _pos(sw, _cap1(sw, (zqdw / zsex - zuc) / (c["ucl"] - zuc)), 1.0)

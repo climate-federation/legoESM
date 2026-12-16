@@ -63,7 +63,7 @@ def cmd_fixtures(lib, out_dir):
         if any(not np.isfinite(z[k]).all() for k in z.files if k.startswith("out_")):
             bad.append(nm)
     print(f"RESULT fixtures {out_dir}: {len(meta)} calls banked; non-finite outputs in: {bad or 'none'}")
-    return 0
+    return 1 if bad else 0
 
 
 def cmd_compare(a, b):

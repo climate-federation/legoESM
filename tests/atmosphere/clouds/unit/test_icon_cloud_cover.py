@@ -48,9 +48,12 @@ def test_fixtures_cover_every_routine_and_switch():
     for m in koe:
         seen |= set(m["config"]) | {k for k, v in m["opts"].items() if v != base[k]}
     for k in ("lsgs_cond", "l_addsnow", "icpl_turb_clc", "itype_icecloud_diag", "loutput_strato",
-              "loutput_qnx", "tune_sc_eis", "tune_cu_alfa", "itype_satpres", "reinit", "linit", "kidia"):
+              "loutput_qnx", "tune_sc_eis", "tune_cu_alfa", "itype_satpres", "reinit", "linit", "kidia",
+              "tune_tau_shallow"):
         assert k in seen, k
     assert {m["opts"]["inwp_cldcover"] for m in META.values() if m["kind"] == "simple"} == {0, 5}
+    taus = META["koe_tau"]["config"]
+    assert len({taus["tune_tau_shallow"], taus["tune_tau_mid"], taus["tune_tau_deep"]}) == 3
 
 
 def test_constants_are_icons():

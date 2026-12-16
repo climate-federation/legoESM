@@ -128,6 +128,8 @@ def main():
     apply_mutant(a.mutant)
     fdir = Path(a.fixture_dir)
     meta = json.loads((fdir / "meta.json").read_text())
+    if not meta:
+        raise SystemExit("empty fixture set")
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"libm={a.libm} widths={a.widths} mutant={a.mutant!r} node {platform.node()}")
@@ -136,6 +138,10 @@ def main():
         z = np.load(fdir / f"{name}.npz")
         widths = icc.ICON_CLOUD_COVER_HARD_LIMIT if a.widths == "hard" else None
         res, ref, extra = RUNNERS[m["kind"]](z, m, widths)
+        for k in res:
+            if np.shape(res[k]) != np.shape(ref[k]) or (np.asarray(ref[k]).dtype == np.bool_) != (np.asarray(res[k]).dtype == np.bool_):
+                raise AssertionError(f"{name} {k}: port {np.shape(res[k])} {np.asarray(res[k]).dtype} vs oracle "
+                                     f"{np.shape(ref[k])} {np.asarray(ref[k]).dtype}")
         rec = {k: stats(np.asarray(res[k], np.float64), np.asarray(ref[k], np.float64)) for k in res}
         ok = all(r["n_not_bitwise"] == r["n_subnormal_only"] for r in rec.values()) and all(extra.values())
         report[name] = dict(rec, **{f"check {k}": v for k, v in extra.items()})

@@ -163,3 +163,15 @@ def test_eager_vs_jit_parity_at_the_default(name):
     with jax.disable_jit():
         eager = np.asarray(f(u))
     np.testing.assert_allclose(eager, np.asarray(jax.jit(f)(u)), rtol=1e-9, atol=1e-18)
+
+
+@pytest.mark.parametrize("name", ["koe_base", "cosmo_base", "simple_gridscale"])
+def test_omitted_widths_are_the_config_defaults(name):
+    """The public kernels with ``widths`` omitted run the config's (smooth) defaults."""
+    z, m = CASES[name]
+    omitted = sg.run_raw(z, m, None)
+    explicit = sg.run(z, m, DEFAULTS)
+    hard = sg.run(z, m, icc.ICON_CLOUD_COVER_HARD_LIMIT)
+    for k in hard:
+        np.testing.assert_array_equal(omitted[k], explicit[k], err_msg=k)
+    assert any(np.any(omitted[k] != hard[k]) for k in hard)
