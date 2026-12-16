@@ -67,7 +67,7 @@ build() {  # build <name> <flags>
   echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16)  flags='$flags'"
 }
 build oracle "-O0 -ffp-contract=off"
-build r8 "-O0 -ffp-contract=off -fdefault-real-8"
+build r8 "-O0 -ffp-contract=off -fdefault-real-8 -fdefault-double-8"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; $FC --version | head -1
   for d in fortran-support iconmath; do echo "$d $(git -C "$B/ext/$d" rev-parse HEAD)"; done
