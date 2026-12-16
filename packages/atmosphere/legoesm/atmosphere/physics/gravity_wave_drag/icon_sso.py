@@ -28,11 +28,12 @@ CPU build at nproma = 1, so columns are independent.
 RULE 5 (votes D4, D5), widths in :class:`IconSSOConfig`, 0 = the oracle's hard form:
   floor_rel_width        every MAX/MIN of a traced value against a floor or another
                          traced value (N^2 >= 1e-12, speed floors 0.1 m/s, projected
-                         wind clamp, Ri >= Rcrit, MAX(znorm, 1e-12), MIN(tau, tau_below),
-                         the envelope-top geopotential floor): ``max_rel``/``min_rel``;
+                         wind clamp, Ri >= Rcrit, MAX(znorm, 1e-12), the envelope-top
+                         geopotential floor): ``max_rel``; MIN(tau, tau_below) one-sided,
+                         exact for tau >= tau_below (vote E1): ``positive_part_rel``;
   positive_part_rel_width  MAX(0, 2 - 1/ratio) (scale 2), MAX(0, 3 stdh - zblock)
                          (scale 3 stdh): ``positive_part_rel``; also the C1 width of
-                         the soft-path square root of the blocking depth profile;
+                         the soft-path square root of the blocking depth profile (E2);
   speed_width_m_s        the |u| < 0.1 m/s window before ATAN(v/u) (blocked flow and
                          per level) and the critical-level indicator (projected wind
                          < 0.1 m/s): one-sided ``step_rel`` bands [m/s];
@@ -68,7 +69,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.core.smooth import (
-    max_rel, min_rel, positive_part_rel, smooth_clamp, sqrt_c1, step_rel,
+    max_rel, positive_part_rel, smooth_clamp, sqrt_c1, step_rel,
     validate_smoothing_width,
 )
 from legoesm.grids.topography import SSOFields
@@ -215,8 +216,12 @@ class _Sw:
     def max(self, a, b):
         return jnp.maximum(a, b) if self.wf == 0 else max_rel(a, b, self.wf)
 
-    def min(self, a, b):
-        return jnp.minimum(a, b) if self.wf == 0 else min_rel(a, b, self.wf)
+    def min_below(self, a, b):
+        """MIN(a, b) one-sided (vote E1): exact for ``a >= b`` (the non-breaking levels,
+        where ``a`` equals ``b`` up to rounding), exact ``a`` below ``b (1 - w)``."""
+        if self.wf == 0:
+            return jnp.minimum(a, b)
+        return b - positive_part_rel(b - a, b, self.wf)
 
     def pos(self, x, scale):
         return jnp.maximum(0.0, x) if self.wp == 0 else positive_part_rel(x, scale, self.wp)
@@ -459,7 +464,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
         zdz2n = qq * qq / ps
         brk = sw.below(zriw, rcrit, rcrit, sw.wc)
         tau = _sel(brk, zn * zdz2n, zn * zdz2)
-        tau = sw.min(tau, below)
+        tau = sw.min_below(tau, below)
         small = sw.below(below, _GTSEC, _GTSEC, sw.wc)
         if small.dtype == jnp.bool_ and kc.dtype == jnp.bool_:
             tau = jnp.where(small | kc, 0.0, tau)

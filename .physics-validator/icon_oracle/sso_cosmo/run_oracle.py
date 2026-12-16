@@ -11,8 +11,9 @@ hydrostatic pressure from a tropopause / stratosphere temperature profile, and p
 SSO fields and winds chosen to reach each branch of sso / sso_setup / gw_stress /
 gw_profil (lo_sso off, blocking, wave breaking, critical levels, calm low-level wind,
 no envelope crossing, low-level breaking, the 20/3600 top-level cap, the minsso_gwd ramp,
-latitude-enhanced drag, surface-friction factor, anisotropy floor).  gcov lists what no
-fixture reaches (UNCOVERED).  Verdict lines start with RESULT.  Bitwise = identical bytes."""
+latitude-enhanced drag, surface-friction factor, anisotropy floor), plus band-landing
+columns (vote E4) whose switch argument a NumPy replica of the hard level search places
+inside each one-sided RULE 5 band.  gcov lists what no fixture reaches (UNCOVERED).  Verdict lines start with RESULT.  Bitwise = identical bytes."""
 import argparse
 import ctypes as C
 import json
@@ -145,6 +146,115 @@ _COLS_B = [
     ("enh_none", _jet(15.0, 2e-3, -3.0), 285.0, (0.0065, 0.0), 300.0, 0.4, -0.3, 0.04, 70.0, 1.0),
     ("reversal_b", lambda z: (8.0 - 0.001 * z, -1.0 + 0.0 * z), 287.5, (0.0065, 0.0), 800.0, 0.5, 0.7, 0.07, -50.0, 1.0),
 ]
+_BAND = 1.005   # mid-band target of the one-sided 1% bands (vote E4)
+
+
+def _hard_levels(c, std, g, rd, cpd):
+    """NumPy replica of sso_setup's static level search and of the per-level Froude
+    integrand at unit wind (|U| = 1), used only to place band-landing fixture columns."""
+    pf, ph, fi, t = c["p_full"], c["p_half"], c["geo_full"], c["T"]
+    ke = t.size
+    J = np.arange(1, ke + 1)
+    hgt = fi / g
+
+    def search(zh):
+        lo1 = hgt > zh
+        tog = (lo1 != np.append(lo1[1:], False)) & (J >= ke // 3)
+        return int(J[tog].min()) if tog.any() else ke
+
+    kknu, kknu2 = min(search(4.0 * std), ke), search(3.0 * std)
+    mknub, mknul = min(search(2.0 * std), ke), search(std)
+    mknul = ke if mknub == ke else mknul
+    mknub = mknub - 1 if mknub == mknul else mknub
+    tsum, dT, zdp = t[1:] + t[:-1], t[1:] - t[:-1], pf[1:] - pf[:-1]
+    prho = 2.0 * ph[1:-1] * (1.0 / rd) / tsum                 # half levels 2..ke
+    pstab = np.maximum(2.0 * (g * g / cpd) / tsum * (1.0 - cpd * prho * dT / zdp), 1e-12)
+    nq = np.sqrt(pstab) / prho
+    dph = ph[1:] - ph[:-1]
+    term = np.full(ke + 1, np.nan)                            # indexed by Fortran j3
+    for j in range(2, ke):
+        term[j] = dph[j - 1] / g * ((nq[j - 1] + nq[j - 2]) / 2.0)
+    return dict(ke=ke, kknu=kknu, kknu2=kknu2, mknub=mknub, mknul=mknul,
+                start=max(min(ke - 2, kknu), kknu2), term=term)
+
+
+def _kkenvh(lv, U, gfr):
+    s = 0.0
+    for j in range(lv["start"], lv["ke"]):
+        s += lv["term"][j] / U
+        if s > gfr:
+            return j
+    return lv["ke"]
+
+
+def _uniform(U):
+    return lambda z: (U + 0.0 * z, 0.0 * z)
+
+
+def _band_columns(zh, zf, g, rd, cpd, gfr):
+    """Columns whose switch argument sits mid-band (vote E4); each returns
+    (name, column dict, std, gamma, theta, sigma, lat_deg, sfcfric)."""
+    out = []
+    ts, sig = 288.0, 0.03
+    # envelope top: Froude integral at level start+2 = 1.005 Gfrcrit (crossing_rel_width)
+    std = 300.0
+    c = _column(zh, zf, g, rd, ts, _uniform(1.0))
+    lv = _hard_levels(c, std, g, rd, cpd)
+    j = lv["start"] + 2
+    U = np.nansum(lv["term"][lv["start"]:j + 1]) / (_BAND * gfr)
+    out.append(("env_band", _column(zh, zf, g, rd, ts, _uniform(U)), std, 0.5, 0.3, sig, 45.0, 1.0))
+    # breaking top: integral above kkenvh = 1.005 * 1.5 at a level above 4 stdh
+    found = None
+    for std in (150.0, 200.0, 300.0, 400.0):
+        lv = _hard_levels(c, std, g, rd, cpd)
+        for U0 in np.geomspace(0.3, 20.0, 60):
+            e = _kkenvh(lv, U0, gfr)
+            tot = 0.0
+            for jc in range(min(e - 1, lv["ke"] - 1), 1, -1):
+                tot += lv["term"][jc]
+                if tot / U0 > 1.5:
+                    break
+            else:
+                continue
+            U = tot / (_BAND * 1.5)
+            nxt = tot - lv["term"][jc]
+            if jc < lv["kknu"] and _kkenvh(lv, U, gfr) == e and nxt / U < 1.5 and U > 0.2:
+                found = (std, U)
+                break
+        if found:
+            break
+    if found is None:
+        raise RuntimeError("no breaking-top band column found")
+    out.append(("crith_band", _column(zh, zf, g, rd, ts, _uniform(found[1])), found[0], 0.5, -0.4,
+                sig, 20.0, 1.0))
+    # calm window edges (speed_width_m_s) and total low-level wind < 0.1 m/s (speed floors,
+    # critical level inside the 1-2 stdh layer)
+    out.append(("window_neg", _column(zh, zf, g, rd, ts, _uniform(-0.095)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
+    out.append(("window_pos", _column(zh, zf, g, rd, ts, _uniform(0.095)), 300.0, 0.6, -0.8, sig, 10.0, 1.0))
+    # critical-level indicator: theta = 0, westerly 10 m/s (d1/dmod = 1), two levels at
+    # 0.095 m/s above 2 stdh -> projected half-level wind 0.095 m/s
+    std = 300.0
+    lv = _hard_levels(c, std, g, rd, cpd)
+    j0 = lv["mknub"] - 8                                     # Fortran index, above 2 stdh
+    zz = (zf[j0 - 1], zf[j0])
+
+    def crit_wind(z, zz=zz):
+        return (np.where((z == zz[0]) | (z == zz[1]), 0.095, 10.0), 0.0 * z)
+    out.append(("crit_band", _column(zh, zf, g, rd, ts, crit_wind), std, 0.5, 0.0, sig, 45.0, 1.0))
+    # Phillips ratio: gamma 0.502, theta = pi/2, westerly -> MAX(0, 2 - 1/ratio) = 0.008
+    out.append(("ratio_band", _column(zh, zf, g, rd, ts, _uniform(3.0)), 400.0, 0.502, math.pi / 2,
+                sig, 45.0, 1.0))
+    # envelope top at 2.985 stdh -> MAX(0, 3 stdh - zblock) = 0.005 * 3 stdh
+    jz = int(np.argmin(np.abs(zf - 600.0))) + 1             # Fortran level near 600 m
+    std = zf[jz - 1] / 2.985
+    lv = _hard_levels(c, std, g, rd, cpd)
+    if lv["start"] != jz - 1:
+        raise RuntimeError(f"zeff band: envelope loop starts at {lv['start']}, not {jz - 1}")
+    U = (lv["term"][jz - 1] + 0.5 * lv["term"][jz]) / gfr
+    out.append(("zeff_band", _column(zh, zf, g, rd, ts, _uniform(U)), std, 0.5, 0.3, sig, 45.0, 1.0))
+    return out
+
+
 FIXTURES = [
     # name, ke, top [m], expo, columns, parameter overrides, dt [s]
     ("l90_default", 90, 75000.0, 1.8, _COLS_A, {}, 1200.0),
@@ -152,22 +262,28 @@ FIXTURES = [
      dict(gkdrag_enh=0.15, grcrit_enh=0.5, minsso_gwd_m=30.0), 360.0),
     ("l90_strong", 90, 75000.0, 1.8, _COLS_A,
      dict(gkdrag=0.75, gkdrag_enh=0.75, gkwake=3.0, gfrcrit=0.8, blockred=2.0), 1200.0),
+    ("l90_bands", 90, 75000.0, 1.8, "bands", {}, 1200.0),
 ]
 
 
 def fixtures(consts):
     from legoesm.atmosphere.physics.gravity_wave_drag.icon_sso import icon_sso_lat_mask
-    g, rd = consts["g"], consts["R_d"]
+    g, rd, cpd = consts["g"], consts["R_d"], consts["c_pd"]
     for name, ke, top, expo, cols, over, dt in FIXTURES:
         zh, zf = _grid(ke, top, expo)
+        prm = dict(ICON_DEFAULT, **over)
+        if cols == "bands":
+            built = _band_columns(zh, zf, g, rd, cpd, prm["gfrcrit"])
+        else:
+            built = [(cn, _column(zh, zf, g, rd, ts, wind, sfc), std, gam, th, sig, lat, fric)
+                     for cn, wind, ts, sfc, std, gam, th, sig, lat, fric in cols]
         rows = []
-        for cname, wind, ts, sfc, std, gam, th, sig, lat, fric in cols:
-            c = _column(zh, zf, g, rd, ts, wind, sfc)
+        for cname, c, std, gam, th, sig, lat, fric in built:
             c.update(geo_sfc=0.0, std=std, gamma=gam, theta=th, sigma=sig,
                      lat_mask=float(icon_sso_lat_mask(np.radians(lat))), sfcfric_fac=fric)
             rows.append(c)
         a = {k: np.array([r[k] for r in rows], dtype=np.float64) for k in IN}
-        yield name, a, dict(ICON_DEFAULT, **over), dt, [c[0] for c in cols]
+        yield name, a, prm, dt, [b[0] for b in built]
 
 
 def same(a, b):
