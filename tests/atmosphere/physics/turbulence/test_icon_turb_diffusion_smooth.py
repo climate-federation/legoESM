@@ -1,0 +1,141 @@
+"""RULE 5 tests of the smoothed ICON turbdiff port (votes S1-S8, U1-U5 in
+``.physics-validator/icon_oracle/turbdiff/RULES.md``), mirroring
+test_icon_turb_transfer_smooth.py.
+
+* HARD LIMIT: all widths 0 is the literal hard form, bitwise with the compiled oracle
+  (test_icon_turb_diffusion.py::test_turbdiff_bitwise_vs_oracle).
+* GAP: per banked turbdiff call, output and column, each width field at its default
+  (others 0) and all fields at their defaults vs the hard limit, stored in
+  icon_turb_diffusion_smooth_gaps.json (smooth_gaps.py --routine turbdiff --write),
+  asserted at rtol 1e-6 / atol 1e-12 plus the non-zero pattern.
+* GRADIENT: at the default, ``check_grads`` order 2 on the init call and a time-step call
+  (relative perturbation of the state inputs) per width field, and the VJP differs from
+  the one with that field hard (its smoothing carries derivative).
+Plus eager vs jit parity at the default and finite gradients on edge states (vote U5).
+"""
+import importlib.util
+import json
+from pathlib import Path
+
+import jax
+import numpy as np
+import pytest
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+from jax.test_util import check_grads  # noqa: E402
+from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[4]
+PV = ROOT / ".physics-validator" / "icon_oracle" / "turbdiff"
+_spec = importlib.util.spec_from_file_location("turb_smooth_gaps", PV / "smooth_gaps.py")
+sg = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sg)
+
+GAPS = json.loads(Path(__file__).with_name("icon_turb_diffusion_smooth_gaps.json").read_text())
+CALLS = {c["file"]: (c, a) for c, _, a in sg.turbdiff_calls(PV / "banked")}
+DEFAULTS = {"limiter_rel_width": 0.01, "positive_part_rel_width": 0.01,
+            "comparison_rel_width": 0.01}
+STATE = ("u", "v", "t", "qv", "qc", "tke", "tkvm", "tkvh", "rcld", "t_g", "qv_s", "ps")
+STEP_STATE = STATE + ("tketens", "hdef2", "hdiv", "ut_sso", "vt_sso")
+GRAD_CALLS = ("01_turbdiff.npz", "05_turbdiff.npz")   # iini 1 and iini 0
+# {field: {call: {input: (column, value)}}}: an input put inside the field's band where
+# the bank has none (as turbtran's R9); filled from the measured gaps
+IN_BAND = {}
+CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-6, "rtol": 1e-3}   # AES graupel test values
+
+
+def test_defaults_and_bank():
+    assert sg.default_widths() == DEFAULTS
+    assert set(DEFAULTS) == set(GAPS) - {"all_default"}
+    assert {c["linit"] for c, _ in CALLS.values()} == {1, 0}
+
+
+@pytest.mark.parametrize("name", sorted(CALLS))
+@pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
+def test_default_gap_per_column_is_the_recorded_one(field, name):
+    c, a = CALLS[name]
+    hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
+    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
+    gaps = sg.column_gaps(sg.run(widths, c, a), hard)
+    assert set(gaps) == set(GAPS[field][name])
+    for k, gap in gaps.items():
+        rec = np.zeros_like(gap)
+        for i, v in GAPS[field][name][k].items():
+            rec[int(i)] = v
+        np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12, err_msg=k)
+        assert np.array_equal(gap > 0.0, rec > 0.0), k
+
+
+def _relative_fn(name, widths, override=None):
+    """Every output (flattened, normalised per array by its hard-limit max) as a function
+    of relative perturbations ``x (1 + u)`` of the state inputs; ``override``:
+    {input: (column, value)}."""
+    c, a = CALLS[name]
+    a = dict(a, **{k: a[k].at[i].set(v) for k, (i, v) in (override or {}).items()})
+    state = STATE if c["linit"] == 1 else STEP_STATE
+    hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
+    norm = {k: 1.0 / max(float(np.abs(v).max()), 1e-300) for k, v in hard.items()}
+    run = sg.diff_fn(it.IconTurbConfig()._replace(**widths), c)
+
+    def f(*us):
+        out = run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(state, us)}))._asdict()
+        return jnp.concatenate([(out[k] * norm[k]).ravel() for k in sorted(norm)])
+    return f, tuple(jnp.zeros_like(a[k]) for k in state)
+
+
+@pytest.mark.parametrize("name", GRAD_CALLS)
+@pytest.mark.parametrize("field", sorted(DEFAULTS))
+def test_gradients_at_the_default(field, name):
+    over = IN_BAND.get(field, {}).get(name)
+    if over is None:
+        assert max((v for o in GAPS[field][name].values() for v in o.values()),
+                   default=0.0) > 0.0, f"{field} has no gap on {name}: test would be vacuous"
+    f, us = _relative_fn(name, DEFAULTS, over)
+    f = jax.jit(f)
+    check_grads(f, us, **CHECK)
+    ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, *us).shape)
+    g = jax.jit(lambda *v: jax.vjp(f, *v)[1](ct))(*us)
+    fh = jax.jit(_relative_fn(name, dict(DEFAULTS, **{field: 0.0}), over)[0])
+    gh = jax.jit(lambda *v: jax.vjp(fh, *v)[1](ct))(*us)
+    assert all(np.isfinite(np.asarray(x)).all() for x in g)
+    assert all(np.isfinite(np.asarray(x)).all() for x in gh)
+    gmax = max(float(jnp.abs(x).max()) for x in g)
+    assert max(float(jnp.abs(x - y).max()) for x, y in zip(g, gh)) > 1e-6 * gmax, \
+        f"{field}: its smoothing carries no derivative on {name}"
+
+
+def test_eager_vs_jit_parity_at_the_default():
+    c, a = CALLS["05_turbdiff.npz"]
+    run = sg.diff_fn(it.IconTurbConfig(), c)
+    jit_out = jax.jit(run)(a)._asdict()
+    with jax.disable_jit():
+        eager = run(a)._asdict()
+    for k, v in jit_out.items():
+        np.testing.assert_allclose(np.asarray(eager[k]), np.asarray(v),
+                                   rtol=1e-9, atol=1e-18, err_msg=k)
+
+
+def test_edge_states_have_finite_gradients():
+    """Edge states on a time-step call at the default (vote U5): column 0 calm at every
+    level with no horizontal deformation or divergence (shear SQRT at 0, U1), column 1
+    clear (rcld 0) and column 2 overcast (rcld 1) (circulation-term SQRT at 0, U1),
+    column 3 with no SSO tendency.  Gradients w.r.t. every floating-point input."""
+    c, a = CALLS["05_turbdiff.npz"]
+    a = dict(a)
+    for k in ("u", "v", "hdef2", "hdiv"):
+        a[k] = a[k].at[0].set(0.0)
+    a["rcld"] = a["rcld"].at[1].set(0.0).at[2].set(1.0)
+    for k in ("ut_sso", "vt_sso"):
+        a[k] = a[k].at[3].set(0.0)
+    run = sg.diff_fn(it.IconTurbConfig(), c)
+    keys = tuple(k for k, v in a.items()
+                 if hasattr(v, "dtype") and jnp.issubdtype(v.dtype, jnp.floating))
+
+    def f(x):
+        out = run(dict(a, **x))._asdict()
+        return sum(jnp.sum(v) for v in out.values() if v is not None)
+    assert np.isfinite(float(jax.jit(f)({k: a[k] for k in keys})))
+    g = jax.jit(jax.grad(f))({k: a[k] for k in keys})
+    bad = [k for k in keys if not np.isfinite(np.asarray(g[k])).all()]
+    assert not bad, bad

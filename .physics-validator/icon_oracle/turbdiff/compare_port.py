@@ -101,9 +101,6 @@ def compare_turbtran(bank, mutant=None):
 # INOUT arguments the ported path leaves unchanged (vote X4)
 _PASSTHROUGH = {"u", "v", "t", "epr", "rhoh", "tfm", "tfh", "tfv", "u_tens", "v_tens",
                 "t_tens", "tprn"}
-_STEP_ONLY = ("tkred_sfc", "tkred_sfc_h", "hdef2", "hdiv", "ut_sso", "vt_sso", "tket_hshr")
-
-
 def compare_turbdiff(bank, mutant=None):
     from oracle import SENTINEL_BITS
     from run_oracle import _undefined_ok
@@ -127,19 +124,10 @@ def compare_turbdiff(bank, mutant=None):
     elif mutant is not None:
         raise ValueError(f"unknown turbdiff mutant {mutant}")
     bad = []
-    for c in calls:
-        d = np.load(bank / "calls" / c["file"])
+    for c, d, kw in sg.turbdiff_calls(bank):
         a = {k[3:]: d[k] for k in d.files if k.startswith("in_")}
-        a["tke"] = a["tke"][:, :, None]
         lini = c["linit"] == 1
-        kw = {k: (None if lini and k in _STEP_ONLY else a[k])
-              for k in ("l_hori", "hhl", "dp0", "gz0", "l_pat", "t_g", "qv_s", "ps", "u", "v",
-                        "t", "qv", "qc", "prs", "rhoh", "rhon", "epr", "tvm", "tvh", "tfm",
-                        "tfh", "tke", "tkvm", "tkvh", "rcld", "tketens", "zvari",
-                        "trop_mask", "innertrop_mask", "edr", "len_scale") + _STEP_ONLY}
-        fn = jax.jit(lambda kw, c=c: td.turbdiff(
-            cfg, iini=c["linit"], dt_var=c["dt"], k1500m=manifest["k1500m"], nprv=0, ntur=0,
-            **kw))
+        fn = jax.jit(sg.diff_fn(cfg, c))
         full = fn(kw)._asdict()
         out = {k: v for k, v in full.items() if v is not None}
         out["tke"] = out["tke"][:, :, 0]

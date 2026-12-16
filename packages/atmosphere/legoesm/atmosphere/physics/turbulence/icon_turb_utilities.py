@@ -45,6 +45,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     if_,
     not_,
 )
+from legoesm.core.bulk_flux import sqrt_zero_subgradient
 from legoesm.core.smooth import validate_smoothing_width
 
 from legoesm import constants
@@ -447,7 +448,8 @@ def solve_turb_budgets(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh, tls
     else:
         dt_tke, fr_tke, tvt = stke
         q1 = l_dis * fr_tke
-        q2 = fmax(0.0, tke_nvor + tvt * dt_tke) + frc * dt_tke
+        x = tke_nvor + tvt * dt_tke
+        q2 = sw.pos(fmax(0.0, x), x, jnp.abs(tke_nvor) + jnp.abs(tvt * dt_tke)) + frc * dt_tke
         tvs_u = q1 * (jnp.sqrt(1.0 + 4.0 * q2 / q1) - 1.0) * 0.5
     w1 = cfg.tkesmot
     w2 = 1.0 - cfg.tkesmot
@@ -502,20 +504,25 @@ def solve_turb_budgets(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh, tls
     return tke, lsm, lsh, rcld, grd_vap, grd_tet
 
 
-def circulation_term(rcld, tls, l_pat, l_hori, fh2, grd0, dens):
+def circulation_term(cfg, rcld, tls, l_pat, l_hori, fh2, grd0, dens):
     """solve_turb_budgets' lcircterm block (levels k_st..k_sf, last iteration): the raw
     circulation term l_coh fh2 that replaces grd(:,:,0) (turbdiff's half-level pressure).
-    ``rcld``: cloud cover before the budget update."""
+    ``rcld``: cloud cover before the budget update.  RULE 5: SQRT with a zero
+    subgradient at fakt = 0 (rcld 0 or 1, vote U1), MAX under the limiter (S7),
+    SIGN(1,f)*MIN(|f|,1) as copysign(1,f) times a limiter MIN (vote U3), ABS exact (S6)."""
+    sw = switches(cfg)
     fakt = 1.0 - 2.0 * jnp.abs(rcld - 0.5)
-    l_coh = fmax(l_pat, jnp.sqrt(fakt * tls * l_hori))
+    l_coh = sw.max(l_pat, sqrt_zero_subgradient(fakt * tls * l_hori))
     fakt = fh2 * grd0 / (dens * (_GRAV * _GRAV))
-    l_coh = l_coh * jnp.copysign(1.0, fakt) * fmin(jnp.abs(fakt), 1.0)
+    l_coh = l_coh * jnp.copysign(1.0, fakt) * sw.min(jnp.abs(fakt), 1.0)
     return l_coh * fh2
 
 
-def dissipation(cfg, cl, tke_nvor, tke_ntur, tls):
-    """solve_turb_budgets' ediss (lpres_edr, no roughness layer), levels k_st..k_sf."""
-    m = fmin(fmin(tke_nvor, tke_ntur), cfg.vel_max)
+def dissipation(cfg, cl, tke, tls):
+    """solve_turb_budgets' ediss (lpres_edr, no roughness layer), levels k_st..k_sf, as
+    MIN(tke, vel_max)**3/(d_m tls): on the ported layout tke(nvor) and tke(ntur) are one
+    array, so ICON's MIN(tke(nvor), tke(ntur), vel_max) is this exactly (vote U2)."""
+    m = switches(cfg).min(tke, cfg.vel_max)
     return m * m * m / (cl.d_m * tls)
 
 

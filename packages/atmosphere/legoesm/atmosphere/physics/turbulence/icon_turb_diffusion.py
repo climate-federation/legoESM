@@ -34,8 +34,9 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax, fmin
+from legoesm.atmosphere.physics.microphysics.icon_switches import and_, fmax, fmin, if_
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as tu
+from legoesm.core.bulk_flux import sqrt_zero_subgradient
 
 __physics_contract__ = {
     "summary": (
@@ -156,6 +157,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         raise ValueError("turbdiff iini = 1 takes no tkred_sfc*, hdef2, hdiv, ut_sso, vt_sso, "
                          "tket_hshr")
     cl = tu.closure(cfg)
+    sw = tu.switches(cfg)
     ke1 = hhl.shape[1]
     ke = ke1 - 1
     kf = slice(1, ke)          # Fortran k = 2..ke
@@ -201,7 +203,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     # --- turbulent length scale (no canopy: kcm = ke1) ---
     lsc_b = gz0 * (1.0 / tu._GRAV)
     lsc = jnp.concatenate([_cumsum_up(dicke, lsc_b), lsc_b[:, None]], axis=1)
-    lsc = cfg.akt * fmax(cfg.len_min, l_scal[:, None] * lsc / (l_scal[:, None] + lsc))
+    lsc = cfg.akt * sw.max(cfg.len_min, l_scal[:, None] * lsc / (l_scal[:, None] + lsc))  # gz0
 
     # --- surface-level gradients, then the vertical gradients k = 2..ke ---
     lay_m = tvm / (tkvm[:, ke] * tfm)
@@ -217,7 +219,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     zu, zv = grad(zu, lay_m), grad(zv, lay_m)
     ztet, zh2o, zliq = grad(ztet, lay_s), grad(zh2o, lay_s), grad(zliq, lay_s)
     frh = jnp.zeros_like(hhl).at[:, kh].set(g_tet[:, kh] * ztet[:, kh] + g_h2o[:, kh] * zh2o[:, kh])
-    frm = jnp.zeros_like(hhl).at[:, kf].set(fmax(sq(zu[:, kf]) + sq(zv[:, kf]), fc_min[:, None]))
+    frm = jnp.zeros_like(hhl).at[:, kf].set(sw.max(sq(zu[:, kf]) + sq(zv[:, kf]), fc_min[:, None]))
     frh_scale = jnp.abs(g_tet * ztet) + jnp.abs(g_h2o * zh2o)
 
     if lini:
@@ -229,7 +231,8 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         tketens = tketens.at[:, kf].set(0.0)
         tke = tke.at[:, 0, 0].set(tke[:, 1, 0])
 
-    xri = tu._exp(_Z2D3 * tu._log(fmax(_XRI_FM2_MIN, frm[:, kf]) / fmax(_XRI_FH2_MIN, frh[:, kf])))
+    xri = tu._exp(_Z2D3 * tu._log(sw.max(_XRI_FM2_MIN, frm[:, kf])
+                                  / sw.max(_XRI_FH2_MIN, frh[:, kf])))
 
     if not lini:
         # separated horizontal shear (imode_shshear = 2)
@@ -237,16 +240,18 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         layr = cfg.a_hshr * cfg.akt * 0.5 * l_hori
         x4i = fmin(1.0, _SHS_HGT_FAC * (hhl[:, kf] - hhl[:, ke:]))
         x4 = (3.0 - 2.0 * x4i) * sq(x4i)
-        hor_scale = (layr[:, None] * fmin(_SHS_XRI_MAX, fmax(_SHS_XRI_MIN, x4 * xri))
-                     / fmax(1.0, _SHS_TKE_FAC * tke[:, kf, nvor]))
+        hor_scale = (layr[:, None] * sw.min(_SHS_XRI_MAX, sw.max(_SHS_XRI_MIN, x4 * xri))
+                     / sw.max(1.0, _SHS_TKE_FAC * tke[:, kf, nvor]))
         w = fakt * hdiv[:, kf]
-        hs = hor_scale * (jnp.sqrt(sq(w) + hdef2[:, kf]) - w)
+        hs = hor_scale * (sqrt_zero_subgradient(sq(w) + hdef2[:, kf]) - w)   # U1
         hs = hs * hs * hs / hor_scale
         tket_hshr = tket_hshr.at[:, kf].set(hs)
         frm = frm.at[:, kf].add(hs / tkvm[:, kf])
         # SSO wake production (imode_tkesso = 1)
         hs = ut_sso * u + vt_sso * v
-        w = fmax(0.0, -tu.zbnd_val(hs[:, 1:], hs[:, :-1], dp0[:, 1:], dp0[:, :-1]))
+        w = -tu.zbnd_val(hs[:, 1:], hs[:, :-1], dp0[:, 1:], dp0[:, :-1])
+        ahs = jnp.abs(hs)   # S3 scale: zbnd_val of the |terms|
+        w = sw.pos(fmax(0.0, w), w, tu.zbnd_val(ahs[:, 1:], ahs[:, :-1], dp0[:, 1:], dp0[:, :-1]))
         frm = frm.at[:, kf].add(w / tkvm[:, kf])
 
     wert = 1.0 / tke[:, kf, nvor]
@@ -254,7 +259,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     tkvm = tkvm.at[:, kf].multiply(wert)
 
     # --- solve_turb_budgets (it_start = it_end = 1: one, last, iteration) ---
-    grd0 = tu.circulation_term(rcld[:, kh], lsc[:, kh], l_pat[:, None], l_hori[:, None],
+    grd0 = tu.circulation_term(cfg, rcld[:, kh], lsc[:, kh], l_pat[:, None], l_hori[:, None],
                                frh[:, kh], prss[:, kh], rhon[:, kh])
     tke_k, lsm, lsh, rcld_k, _, _ = tu.solve_turb_budgets(
         cfg, cl, last_iter=True, fm2=frm[:, kf], fh2=frh[:, kf], fh2_scale=frh_scale[:, kf],
@@ -266,10 +271,9 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     rcld = rcld.at[:, kf].set(rcld_k)
     tke = tke.at[:, kf, ntur].set(tke_k)
     if edr is not None:
-        edr = edr.at[:, kh].set(tu.dissipation(cfg, cl, tke[:, kh, nvor], tke[:, kh, ntur],
-                                              lsc[:, kh]))
+        edr = edr.at[:, kh].set(tu.dissipation(cfg, cl, tke[:, kh, ntur], lsc[:, kh]))
 
-    tkvh = tkvh.at[:, kf].set(fmax(lsh * tke[:, kf, ntur], tu.CON_H))
+    tkvh = tkvh.at[:, kf].set(sw.max(lsh * tke[:, kf, ntur], tu.CON_H))
     tkvm = tkvm.at[:, kf].set(lsm * tke[:, kf, ntur])
     tke = tke.at[:, 0, ntur].set(tke[:, 1, ntur])
 
@@ -278,12 +282,12 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     val2 = fmax(tu.CON_H, cfg.tkhmin)
     if not lini:
         dz = hhl[:, kf] - hhl[:, ke:]
-        smooth = (gz0 < _TKV_GZ0_SMOOTH) & (l_pat > 0.0)
-        fakt1 = jnp.where(smooth[:, None], _TKV_LND_FAC * dz, _TKV_OFS + _TKV_HGT_FAC * dz)
+        smooth = and_(sw.cgt(gz0 < _TKV_GZ0_SMOOTH, _TKV_GZ0_SMOOTH, gz0), l_pat > 0.0)  # U4
+        fakt1 = if_(smooth[:, None], _TKV_LND_FAC * dz, _TKV_OFS + _TKV_HGT_FAC * dz)
         fakt1 = tkred_sfc[:, None] * fakt1
         fakt2 = tkred_sfc_h[:, None] * fakt1
-        val1 = val1 * fmin(_TKV_XRI_MAX, fmax(_TKV_XRI_MIN, fmin(1.0, fakt1) * xri))
-        val2 = val2 * fmin(_TKV_XRI_MAX, fmax(_TKV_XRI_MIN, fmin(1.0, fakt2) * xri))
+        val1 = val1 * sw.min(_TKV_XRI_MAX, sw.max(_TKV_XRI_MIN, sw.min(1.0, fakt1) * xri))
+        val2 = val2 * sw.min(_TKV_XRI_MAX, sw.max(_TKV_XRI_MIN, sw.min(1.0, fakt2) * xri))
         if cfg.tkhmin_strat > 0.0 or cfg.tkmmin_strat > 0.0:
             z = hhl[:, kf]
             fakt = fmin(1.0, _STR_HGT_FAC * fmax(0.0, z - _STR_BASE))
@@ -291,11 +295,11 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
                 1.0, _STR_HGT_FAC * fmax(0.0, _STR_TROP - z))
             x4i = 1.0 - _Z2D3 * innertrop_mask[:, None] * fmin(
                 1.0, _STR_HGT_FAC * fmax(0.0, _STR_INNERTROP - z))
-            fakt = fakt * fmin(x4 * _STR_X4_FAC, fmax(_STR_SQRT_MIN, jnp.sqrt(xri)))
-            val1 = fmax(val1, cfg.tkmmin_strat * fmin(x4, x4i) * fakt)
-            val2 = fmax(val2, cfg.tkhmin_strat * x4 * fakt)
-    tkvm = tkvm.at[:, kf].set(fmax(val1, tkvm[:, kf]))
-    tkvh = tkvh.at[:, kf].set(fmax(val2, tkvh[:, kf]))
+            fakt = fakt * sw.min(x4 * _STR_X4_FAC, sw.max(_STR_SQRT_MIN, jnp.sqrt(xri)))
+            val1 = sw.max(val1, cfg.tkmmin_strat * fmin(x4, x4i) * fakt)   # x4, x4i: S2
+            val2 = sw.max(val2, cfg.tkhmin_strat * x4 * fakt)
+    tkvm = tkvm.at[:, kf].set(sw.max(val1, tkvm[:, kf]))
+    tkvh = tkvh.at[:, kf].set(sw.max(val2, tkvh[:, kf]))
 
     if not lini:
         # --- implicit TKE diffusion with the circulation term (imode_tkediff = 2) ---
@@ -322,8 +326,10 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         upd, eff = tu.calc_impl_vert_diff(disc, expl, impl, invs_mom, invs_fac, cur)
         if len_scale is not None:
             lsc = lsc.at[:, kh].set(eff[:, kh])
+        scale = jnp.abs(sav[:, kf]) + jnp.abs(upd[:, kf]) + jnp.abs(cur[:, kf])   # S3
         upd = sav[:, kf] + upd[:, kf] - cur[:, kf]
-        tketens = tketens.at[:, kf].set((jnp.sqrt(2.0 * fmax(upd, 0.0)) - tk[:, kf]) * fr_tke)
+        upd = sw.pos(fmax(upd, 0.0), upd, scale)
+        tketens = tketens.at[:, kf].set((sqrt_zero_subgradient(2.0 * upd) - tk[:, kf]) * fr_tke)
         tketens = tketens.at[:, ke].set(0.0)
         rcld = rcld.at[:, 0].set(rcld[:, 1])
         rcld = rcld.at[:, 1:ke - 1].set((rcld[:, 1:ke - 1] + rcld[:, 2:ke]) * 0.5)

@@ -1,14 +1,15 @@
-"""RULE 5 gaps of the smoothed ICON turbtran port (votes S1-S8, RULES.md).
+"""RULE 5 gaps of the smoothed ICON turbtran and turbdiff ports (votes S1-S8, U1-U5,
+RULES.md).
 
-    python smooth_gaps.py BANK_DIR [--write GAPS_JSON]
+    python smooth_gaps.py BANK_DIR [--routine turbtran|turbdiff] [--write GAPS_JSON]
 
 For each width field of ``IconTurbConfig`` (that field at its default, the others 0)
 and for all fields at their defaults, the gap to the hard limit (``ICON_TURB_HARD_LIMIT``)
 per banked turbtran call, output and column (vote R6): max over the column's elements of
 |smooth - hard| over the output's max |hard| on that call.  Both sides run here, in the
 same process and
-precision, so the gap is the smoothing's alone.  Also the turbtran input mapping
-compare_port.py uses.
+precision, so the gap is the smoothing's alone.  Also the turbtran and turbdiff input
+mappings compare_port.py uses.
 """
 import argparse
 import json
@@ -18,6 +19,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+from legoesm.atmosphere.physics.turbulence import icon_turb_diffusion as td
 from legoesm.atmosphere.physics.turbulence import icon_turb_transfer as tt
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it
 
@@ -27,6 +29,11 @@ TRAN_IN = ("l_pat", "l_hori", "hhl", "fr_land", "rlamh_fac", "gz0", "z0_waves", 
            "qv_s", "ps", "u", "v", "t", "qv", "qc", "epr", "tcm", "tch", "tvm", "tvh", "tfm",
            "tfh", "tfv", "tkr", "tkvm", "tkvh", "rcld", "tketens")
 FIELDS = it.WIDTH_FIELDS
+DIFF_IN = ("l_hori", "hhl", "dp0", "gz0", "l_pat", "t_g", "qv_s", "ps", "u", "v", "t", "qv",
+           "qc", "prs", "rhoh", "rhon", "epr", "tvm", "tvh", "tfm", "tfh", "tkvm", "tkvh",
+           "rcld", "tketens", "zvari", "trop_mask", "innertrop_mask", "edr", "len_scale")
+DIFF_STEP_ONLY = ("tkred_sfc", "tkred_sfc_h", "hdef2", "hdiv", "ut_sso", "vt_sso",
+                  "tket_hshr")
 
 
 def turbtran_calls(bank):
@@ -43,6 +50,27 @@ def turbtran_calls(bank):
         yield c, d, a
 
 
+def turbdiff_calls(bank):
+    """(manifest entry, banked npz, turbdiff keyword arrays) per banked turbdiff call;
+    the entry carries the manifest's k1500m.  ICON's init call omits the step-only
+    inputs (vote Y2)."""
+    manifest = json.loads((Path(bank) / "calls" / "calls.json").read_text())
+    for c in manifest["calls"]:
+        if c["routine"] != "turbdiff":
+            continue
+        d = np.load(Path(bank) / "calls" / c["file"])
+        keys = DIFF_IN + (() if c["linit"] == 1 else DIFF_STEP_ONLY)
+        a = {k: jnp.asarray(d[f"in_{k}"]) for k in keys}
+        a["tke"] = jnp.asarray(d["in_tke"])[:, :, None]
+        yield dict(c, k1500m=manifest["k1500m"]), d, a
+
+
+def diff_fn(cfg, c):
+    """turbdiff with the call's static options (nprv = ntur = 0: ICON's 1 of 1)."""
+    return lambda a: td.turbdiff(cfg, iini=c["linit"], dt_var=c["dt"], k1500m=c["k1500m"],
+                                 nprv=0, ntur=0, **a)
+
+
 def call_fn(cfg, c):
     """turbtran with the call's static options (nprv = ntur = 0: ICON's 1 of 1)."""
     return lambda a: tt.turbtran(cfg, iini=c["iini"], dt_tke=c["dt_tke"], nprv=0, ntur=0,
@@ -51,7 +79,9 @@ def call_fn(cfg, c):
 
 def run(widths, c, a):
     cfg = it.IconTurbConfig()._replace(**widths)
-    return {k: np.asarray(v) for k, v in jax.jit(call_fn(cfg, c))(a)._asdict().items()}
+    fn = diff_fn if c["routine"] == "turbdiff" else call_fn
+    return {k: np.asarray(v) for k, v in jax.jit(fn(cfg, c))(a)._asdict().items()
+            if v is not None}
 
 
 def default_widths():
@@ -73,9 +103,10 @@ def column_gaps(soft, hard):
     return g
 
 
-def measure(bank, fields=FIELDS + ("all_default",)):
+def measure(bank, fields=FIELDS + ("all_default",), routine="turbtran"):
     out = {f: {} for f in fields}
-    for c, _, a in turbtran_calls(bank):
+    calls = turbdiff_calls if routine == "turbdiff" else turbtran_calls
+    for c, _, a in calls(bank):
         hard = run(it.ICON_TURB_HARD_LIMIT, c, a)
         for f in fields:
             w = default_widths() if f == "all_default" else one_field(f)
@@ -88,8 +119,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("bank")
     ap.add_argument("--write")
+    ap.add_argument("--routine", choices=("turbtran", "turbdiff"), default="turbtran")
     a = ap.parse_args()
-    gaps = measure(a.bank)
+    gaps = measure(a.bank, routine=a.routine)
     print(json.dumps({f: {k: max((x for o in v.values() for x in o.values()), default=0.0)
                           for k, v in g.items()} for f, g in gaps.items()}, indent=1))
     if a.write:
