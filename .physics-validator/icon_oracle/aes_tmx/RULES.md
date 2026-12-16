@@ -143,5 +143,8 @@ Round 1 (head 22f41e5df8): codex FIX, GLM FIX.
 - Not adopted (V21): smoothing the `1e-28` division floor (codex), an absolute minimum band for
   `max_rel` (GLM): kept per V8/V9; the relative band does collapse to a near-hard kink where both
   operands are small (Louis crossover at f ~ 1e-3, km near km_min), gradient finite there.
+Round 2 (head 8400d9dc7e): GLM FIX (HIGH: could the smooth Louis MAX make the root's argument
+negative?). No: `max_rel(a, b) >= max(a, b)` (inside the band `b + u^2/(2w) - a = (d - w/2)^2/(2w)
+>= 0`), and `b` = quartic >= 0; test `test_louis_root_argument_never_negative` added.
 - GLM LOW items not acted on: multi-step drift of the one-signed smoothing bias (needs a driver
   lane; stage 2 / wiring); the 1.1e-2 K per-step gap is recorded instead.

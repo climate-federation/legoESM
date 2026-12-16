@@ -106,6 +106,30 @@ def test_gradient_through_switch(case, field, out):
     assert np.linalg.norm(np.asarray(g - g_hard)) > 1e-6 * np.linalg.norm(np.asarray(g_hard))   # vote V22
 
 
+def test_louis_root_argument_never_negative():
+    """GLM round 2: the smooth Louis MAX must not push the root's argument below 0.
+    max_rel(a, b) >= max(a, b) (inside the band b + u^2/(2w) - a = (d - w/2)^2/(2w) >= 0),
+    so with the quartic b >= 0 the argument stays >= 0; checked at Ri around 1/rPr
+    (a = 1 - Ri rPr crosses 0 and the quartic) for Louis factors 1 .. 1e4."""
+    cfg = DEFAULT
+    rpr = tmx.rturb_prandtl(cfg)
+    mp = jnp.full((3, 2001), 1e-4)
+    ri = (1.0 / rpr) * (1.0 + jnp.linspace(-0.1, 0.1, 2001))
+    n2 = 0.5 * ri * mp
+    sw = tmx._switches(cfg)
+    for s in (1.0, 1e2, 1e4):
+        st = tmx.stability_term_louis(sw, mp, n2, rpr, cfg.louis_constant_b, s, cfg.ri_abs_width)
+        hard = tmx.stability_term_louis(tmx._switches(cfg._replace(**tmx.ICON_TMX_HARD_LIMIT)), mp, n2, rpr,
+                                        cfg.louis_constant_b, s, 0.0)
+        assert np.isfinite(np.asarray(st)).all() and (np.asarray(st) >= np.asarray(hard) - 1e-300).all()
+        if s == 1.0:
+            assert (np.asarray(st) > np.asarray(hard)).any()          # the band is entered
+    a = jnp.linspace(-1.0, 1.0, 4001)
+    for b in (0.0, 1e-17, 1e-3, 0.5):
+        m = tmx._switches(cfg).max(a, jnp.full_like(a, b))
+        assert (np.asarray(m) >= np.maximum(np.asarray(a), b)).all()
+
+
 def test_gradient_through_km_min_limiter():
     """``MAX(km_min, avg)`` alone (codex review): averages straddling km_min."""
     cfg = DEFAULT
