@@ -8,7 +8,8 @@ Stage 2a (this file so far): three pure helpers of ``turb_utilities`` (zbnd_val,
 zpsat_w); ``zqvap``/``zdqsdt`` follow with ``turb_cloud``, their caller.
 Bitwise scope: identical bytes to the gfortran 10.2 -O0 -ffp-contract=off oracle with
 glibc exp/log and XLA capped at SSE4_2 with algsimp off; the default jnp.exp/log path
-is not bitwise (measured: zexner 1.1e-16, zpsat_w 9.1e-13 Pa on the banked inputs).
+is not bitwise (observed once on Ginsburg, not a bound: zexner 1.1e-16, zpsat_w
+9.1e-13 Pa on the banked inputs).
 They contain no traced-state switch, so RULE 5 adds nothing here.  ``_exp``/``_log``
 are module hooks so the bitwise test can swap in glibc's ``exp``/``log``.
 """

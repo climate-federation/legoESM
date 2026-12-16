@@ -258,8 +258,11 @@ def main():
             sys.exit(EXIT_NONFINITE)
         bad = compare(ref, cand)
         rp, cp = Path(a.compare) / "pure.npz", out / "pure.npz"
-        if not rp.exists() or not cp.exists() or set(np.load(rp).files) != set(np.load(cp).files) or any(
-                np.load(rp)[k].tobytes() != np.load(cp)[k].tobytes() for k in np.load(rp).files):
+        want = {f"{io}_{k}" for io, ks in (("in", ("val1", "val2", "dep1", "dep2", "pres", "temp")),
+                                            ("out", ("zbnd_val", "zexner", "zpsat_w"))) for k in ks}
+        if not rp.exists() or not cp.exists() or set(np.load(rp).files) != want or set(np.load(cp).files) != want or any(
+                (np.load(rp)[k].dtype, np.load(rp)[k].shape, np.load(rp)[k].tobytes())
+                != (np.load(cp)[k].dtype, np.load(cp)[k].shape, np.load(cp)[k].tobytes()) for k in want):
             bad.append("pure.npz")
         print(f"[{a.tag}] vs {a.compare}: " + ("BITWISE_EQUAL" if not bad else f"DIFFER {bad[:10]}"))
         sys.exit(EXIT_MISMATCH if bad else 0)

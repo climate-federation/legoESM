@@ -73,3 +73,13 @@ Round 1 on 3516176e4d: GLM FIX, codex FIX.
   (oracle_pure takes separate lengths).  codex "610.78 violates a ratchet": REFUTED, the
   hardcoded-constants ratchet passes on the module.  codex "zqvap/zdqsdt are public":
   CONFIRMED (no default PRIVATE in the module); docstring corrected.
+
+Round 2 on the fix commit: GLM FIX (accepted the refutation; asked for versions in the
+bank, committed port mutants, anchors as asserts, default-path numbers labelled as
+observations), codex FIX (pure.npz compare must require the expected keys and compare
+dtype/shape; compare_port must not subtract mismatched shapes; regenerated bank not shown
+in the diff -> pinned job 11787958 reproduces it byte-for-byte).  All fixed: versions in
+banked/PROVENANCE; tests run compare_port --mutant c4les and --mutant zbnd_cross and
+require exit 10; exact anchors zexner(p0ref)=1, zpsat_w(tmelt)=b1 asserted.  No bank-size
+invariant asserted (GLM 2, second half): the expected-key/shape check plus the mutant
+tests already fail on a trimmed bank only if it loses sensitivity -- recorded, not built.

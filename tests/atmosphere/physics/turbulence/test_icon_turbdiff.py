@@ -10,18 +10,42 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "turbdiff"
 
 
-def test_pure_helpers_bitwise_vs_oracle():
+def _compare(*extra):
     env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
                XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")
-    r = subprocess.run([sys.executable, str(PV / "compare_port.py"), str(PV / "banked"), "--libm"],
+    r = subprocess.run([sys.executable, str(PV / "compare_port.py"), str(PV / "banked"), "--libm", *extra],
                        env=env, capture_output=True, text=True, timeout=600)
-    result = [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT")]
+    return r, [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT")]
+
+
+def test_pure_helpers_bitwise_vs_oracle():
+    r, result = _compare()
     assert result == ["RESULT pure: BITWISE_EQUAL"], r.stdout + r.stderr
     assert r.returncode == 0
+
+
+@pytest.mark.parametrize("mutant", ["c4les", "zbnd_cross"])
+def test_wrong_port_is_caught(mutant):
+    r, result = _compare("--mutant", mutant)
+    assert r.returncode == 10 and len(result) == 1 and "DIFFER" in result[0], r.stdout + r.stderr
+
+
+def test_pure_helpers_exact_anchors():
+    import jax
+    import jax.numpy as jnp
+
+    from legoesm import constants
+    from legoesm.atmosphere.physics.turbulence import icon_turbdiff as it
+
+    jax.config.update("jax_enable_x64", True)
+    assert float(it.zexner(jnp.array(constants.p0ref_icon))) == 1.0
+    assert float(it.zpsat_w(jnp.array(constants.T_freeze))) == it._B1
 
 
 def test_pure_helpers_check_grads():
