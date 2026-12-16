@@ -320,7 +320,9 @@ def cutend_stage(tdir, state_dir, mutant):
             c = [jnp.asarray(pre(k)) for k in sc] + [jnp.asarray(pre("ldcum") != 0)]
             if r == "cudtdqn":
                 c.append(jnp.asarray(pre("llddraf") != 0))
-                need(not np.any(pre("psnde")[:, ktdia:]), "psnde nonzero where read: lmfdsnow path")
+                # CUDTDQN reads PSNDE only where LDCUM and KTDIA+1 <= JK < KLEV (:847-899)
+                need(not np.any(pre("psnde")[pre("ldcum") != 0, ktdia:K - 1]),
+                     "psnde nonzero where read: lmfdsnow path")
                 f = lambda c, a: F.icon_cudtdqn(th, K, ktdia, dt, *c, *a)  # noqa: E731
             else:
                 f = lambda c, a: F.icon_cududv(th, K, ktdia, dt, *c, *a)  # noqa: E731

@@ -75,8 +75,10 @@ Preconditions taken from ICON's loop bounds, not guarded: KCBOT <= KLEV-1 (V2); 
 (CUMASTRN passes ICTOP0 = KLEV, mo_cumaster :689; CUASCN :416 resets it to MAX(JK,2) where
 PAPH < 400 hPa in non-convective columns).
 Not distinguished by the fixtures: CUASCN LLO3 per-column vs always-entered (both pass
-288/288); the differing path (JK > KDPL in a column, at a level below the lowest KLAB(JK+1)>0 of
-any column of the block, e.g. a block with only mid-level convection) is not exercised. Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
+288/288). That is output agreement only: whether the differing path (JK > KDPL in a column,
+below the lowest KLAB(JK+1)>0 of any block column, e.g. a block with only mid-level
+convection) is reached is not established, since CUBASEN (mo_cuinit.f90 :1162) may already
+hold the values the reset writes. Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
 of PENTH/ZSENH; zero pivots in CUBIDIAG; CUFLXN negative-total-flux fixer (see coverage).
 Static settings with no port argument (lmfdd, lmfwetb, lmfglac, icpl_aero_conv, rmfsoltq,
 rmfsoluv) are hard-wired to the default; the wiring stage must reject other values.
