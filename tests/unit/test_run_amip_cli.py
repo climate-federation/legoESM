@@ -7090,3 +7090,20 @@ def test_physics_gradient_refuses_the_lossy_legacy_export():
         parser.parse_args(["--dataset", "analytical"]), parser))
     with pytest.raises(ValueError, match="physics_gradient"):
         cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_minor_halogen_flags_reach_rrtmgp():
+    """--hcfc22/ccl4/cf4-pptv flow to the RRTMGP config; unset = the former
+    present-day constants (240 / 75 / 85 pptv)."""
+    from legoesm.driver.physics_pipeline import rrtmgp_config_from_experiment
+
+    parser = build_arg_parser()
+
+    def rad(argv):
+        r = rrtmgp_config_from_experiment(build_config_from_args(_postprocess_args(
+            parser.parse_args(["--dataset", "analytical", *argv]), parser)))
+        return r.hcfc22_pptv, r.ccl4_pptv, r.cf4_pptv
+
+    assert rad([]) == (240.0, 75.0, 85.0)
+    assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025",
+                "--cf4-pptv", "34.05"]) == (0.0, 0.025, 34.05)

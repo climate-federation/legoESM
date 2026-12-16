@@ -8,6 +8,10 @@
 #     --out <path> --fine-res-deg 1.0 --block-deg 2.0
 include: em2009_base.yaml
 geography: /burg/glab/users/pg2328/esoteric_logs/geography/deepmip_eocene.nc
+# KNOWN DIFFERENCE (terrain peak): source peak 4093 m; model grid (L5, cell-mean binning +
+#   4 masked-diffusion passes) peaks at 1827 m. Unsmoothed cell mean 2821 m, unsmoothed
+#   cell max 4093 m (probe scripts/tmp/probe_eocene_terrain_peak.py). Method to keep
+#   the 4093 m peak: PENDING USER (2026-12-16). Do NOT launch.
 zm_land_fraction: required             # ZM refuses 'none' with land
 
 # ---- mountain drag ON at the production setting (user 2026-12-16) -----------
@@ -21,8 +25,9 @@ subgrid_orography_file: /burg/glab/users/pg2328/esoteric_logs/geography/deepmip_
 ocean_H_max: 6100.0                    # VOTED V3 a/b/b (headroom over 6056 m)
 ocean_nlev: 20                         # VOTED V4 a/a/b (layers stretch)
 ocean_tracer_dt_level_ratio: null      # deep-ocean acceleration OFF (dropped after the soak test)
-ocean_ic: qobs                         # PENDING USER: Phase 2 warm deep-water profile (Sect. 2.4) not
-                                       # chosen yet; qobs keeps present-day cold deep water. Do NOT launch.
+ocean_ic: deepmip_eocene               # Lunt 2026 Sect. 2.4 (user 2026-12-16): 25cos(lat)+15 C at the
+                                       # surface, linear to 17 C at 3 km, 17 C below; S 34.7 psu.
+                                       # Poleward of ~85.4 deg the 15-17 C surface sits on 17 C water.
 
 # ---- pre-industrial forcing (user 2026-12-16) --------------------------------
 co2_ppmv: 1400.0                       # 5 x 280 (Lunt 2026 Sect. 2.2.1, "5 x PI, i.e. 1400 ppmv")
@@ -30,6 +35,9 @@ ch4_ppbv: 800.0                        # Lunt 2026 Table 1 note 2 (piControl CH4
 n2o_ppbv: 273.02105713                 # CMIP6 pre-industrial (Lunt 2017 Sect. 4.2.3): 1850 global annual
                                        # mean of ghg_cmip6_UoM-CMIP-1-2-0_0000-2014.nc (VOTED V7 a/a/a)
 ozone_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/vmro3_input4MIPs_ozone_CMIP_UReading-CCMI-1-0_zonalmean_185001-201412_clim1850-1850.nc
+hcfc22_pptv: 0.0                       # CMIP6 pre-industrial (Lunt 2017 Sect. 4.2.3): 1850 global annual
+ccl4_pptv: 0.02500043                  # means of ghg_cmip6_UoM-CMIP-1-2-0_halogens_0000-2014.nc
+cf4_pptv: 34.04999924                  # (CFC_22, CCl4, CF4)
 aerosol_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/aeropt_macv2sp_sw_b14_tot_1850-2014_MACv1bg_clim1850-1850.nc
 aerosol_ccn_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/aeropt_macv2sp_sw_b14_tot_1850-2014_MACv1bg_clim1850-1850.nc
 # solar: em2009_base 'solar_source: constant' = constants.S_0 = 1361.0 W/m2, modern orbit

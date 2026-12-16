@@ -377,6 +377,7 @@ class RRTMGP:
               config.ice_lw_cap_width,
               config.liquid_optics, config.cam6_liquid_file,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
+              config.hcfc22_pptv, config.ccl4_pptv, config.cf4_pptv,
               x64, getattr(config, "compute_fp32", False))
 
   @staticmethod
@@ -516,11 +517,11 @@ class RRTMGP:
               "o2": _O2_MOLE_FRACTION,
               "n2": _N2_MOLE_FRACTION,
               "co": 1.5e-7,
-              "ccl4": 7.5e-11,
+              "ccl4": config.ccl4_pptv * 1.0e-12,
               "cfc11": 2.2e-10,
               "cfc12": 5.0e-10,
-              "cfc22": 2.4e-10,
-              "cf4": 8.5e-11,
+              "cfc22": config.hcfc22_pptv * 1.0e-12,
+              "cf4": config.cf4_pptv * 1.0e-12,
               "no2": 3.0e-10,
           }
           vmr_lib = LookupVolumeMixingRatio(

@@ -898,6 +898,21 @@ class TestRRTMGP:
         # collide with these — optics_cache_key still differentiates.
         assert RRTMGP._instance_cache_key(base._replace(co2_ppmv=base.co2_ppmv + 1.0)) != base_key
 
+    def test_minor_halogens_configurable_default_unchanged(self):
+        """HCFC-22 / CCl4 / CF4 reach the RRTMGP gas table from the config;
+        the defaults give the former hard-coded mole fractions bit for bit
+        (the table is their only consumer, so present-day runs are unchanged)."""
+        from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+        from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+
+        base = RRTMGPConfig()
+        gm = RRTMGP._build_optics_and_vmr(base)[1].global_means
+        assert (gm["cfc22"], gm["ccl4"], gm["cf4"]) == (2.4e-10, 7.5e-11, 8.5e-11)
+        pi = base._replace(hcfc22_pptv=0.0, ccl4_pptv=0.025, cf4_pptv=34.05)
+        assert RRTMGP._optics_cache_key(pi) != RRTMGP._optics_cache_key(base)
+        gm = RRTMGP._build_optics_and_vmr(pi)[1].global_means
+        assert (gm["cfc22"], gm["ccl4"], gm["cf4"]) == (0.0, 0.025e-12, 34.05e-12)
+
     def test_iter32_cache_key_fix_changes_aerosol_flux(self):
         """End-to-end pin for iter-32 cache-key fix: bumping
         ``RRTMGPConfig.aerosol_ssa`` between two ``rrtmgp_radiation``
