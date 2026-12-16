@@ -152,8 +152,8 @@ _ICON_ALS = 2.8345e6
 _ICON_CPV = 1869.46            # mo_physical_constants cpv (the AES modules use it, not cp_v = 1850)
 _ICON_RCPL = 3.1733            # clw = (rcpl + 1) cpd
 _ICON_CI = 2108.0              # mo_aes_thermo / mo_aes_graupel ci
-# --- mo_aes_thermo.f90 saturation-pressure PARAMETERs ---
-_C1ES, _C3LES, _C3IES, _C4LES, _C4IES = 610.78, 17.269, 21.875, 35.86, 7.66  # satcurve-ok: ICON oracle mo_aes_thermo sat_pres_water/ice coefficients (bitwise port)
+# --- mo_aes_thermo.f90 saturation-pressure PARAMETERs (bitwise ICON oracle curve) ---
+_C1ES, _C3LES, _C3IES, _C4LES, _C4IES = 610.78, 17.269, 21.875, 35.86, 7.66  # satcurve-ok: ICON
 # --- mo_aes_graupel.f90 module PARAMETERs ---
 _RHO_00, _QMIN, _AMS, _BMS, _V0S, _V1S, _M0_ICE, _TX = 1.225, 1.0e-15, 0.069, 2.0, 25.0, 0.5, 1.0e-12, 3339.5
 _TFRZ_HET1_D, _TFRZ_HET2_D, _TFRZ_HOM_D, _TFRZ_RAIN_D = 6.0, 25.0, 37.0, 2.0
