@@ -176,7 +176,8 @@ def fixture_cases(nlev=30):
             d["qr"][0] = -1e-7
             d["qr"][14] = -2e-7
         cols.append(d)
-    a = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
+    # qsat comes back float32 (no x64 here): keep those values, store float64
+    a = {k: np.stack([c[k] for c in cols]).astype(np.float64) for k in cols[0]}
     tv = a["tk"] * (1.0 + (constants.R_v / R_D_ICON - 1.0) * a["qv"])
     a["rho"] = a["pres"] / (R_D_ICON * tv)
     a["dz"] = a["hhl"][:, :-1] - a["hhl"][:, 1:]
