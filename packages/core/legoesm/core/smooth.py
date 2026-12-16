@@ -481,15 +481,16 @@ def sqrt_positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.
     ``sqrt(w) t**2 (2.5 - 1.5 t)``, ``t = x/w``, between (value and slope match at
     both joins).  Square roots are taken on masked arguments only, so the gradient
     is finite everywhere, including ``x = scale = 0``.  ``width = 0`` is the hard
-    form with a zero gradient at ``x <= 0``."""
+    form with a zero gradient at ``x <= 0``.  A NaN ``x`` returns NaN."""
     if width == 0:
-        return sqrt_c1(x, 0.0)
+        return jnp.where(jnp.isnan(x), x, sqrt_c1(x, 0.0))
     wabs = width * scale
     t = _unit_ramp(x, wabs)
     pos_w = wabs > 0.0
     bridge = jnp.sqrt(jnp.where(pos_w, wabs, 1.0)) * t * t * (2.5 - 1.5 * t)
     above = t >= 1.0
-    return jnp.where(above, jnp.sqrt(jnp.where(above & (x > 0.0), x, 1.0)), jnp.where(pos_w, bridge, 0.0))
+    out = jnp.where(above, jnp.sqrt(jnp.where(above & (x > 0.0), x, 1.0)), jnp.where(pos_w, bridge, 0.0))
+    return jnp.where(jnp.isnan(x), x, out)     # NaN propagates, as SQRT(MAX(0, NaN)) at the hard limit
 
 
 def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:

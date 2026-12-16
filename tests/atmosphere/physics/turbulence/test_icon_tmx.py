@@ -27,7 +27,7 @@ from legoesm.timestepping.tridiagonal import thomas_solve  # noqa: E402
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "aes_tmx"
 FIX = PV / "banked"
-N_ARRAYS = 378
+N_ARRAYS = 462
 
 
 def _compare(*flags):
@@ -67,6 +67,22 @@ def test_icon_tmx_mutant_control_differs():
     line = [x for x in out.splitlines() if x.startswith("RESULT")][-1]
     assert "mutant=True" in line and " 0 differ" not in line, line
     assert "default/diffuse_1: DIFF" in out and "default/vdiff_ta_new: DIFF" in out, out[-4000:]
+
+
+def test_nan_signed_zero_cases_reach_the_call_sites():
+    """V27 fixtures are not vacuous: the oracle's km_ic carries NaN (Louis and classic)
+    and a -0 (classic, MAX(0, -0) = -0) in the injected columns."""
+    louis, classic = (np.load(FIX / f"{c}.npz")["out_km_ic"] for c in ("nan_signed_zero", "nan_signed_zero_classic"))
+    assert np.isnan(louis[10]).any() and np.isnan(classic[11]).any()
+    assert np.signbit(classic[12][classic[12] == 0.0]).any()
+
+
+def test_icon_tmx_swapped_minmax_control_differs():
+    """V27: every hard MIN/MAX with swapped operands must fail on the NaN / -0 cases."""
+    out = _compare("--libm", "--swap-minmax")
+    line = [x for x in out.splitlines() if x.startswith("RESULT")][-1]
+    assert " 0 differ" not in line, line
+    assert "nan_signed_zero/km_ic: DIFF" in out and "nan_signed_zero_classic/km_ic: DIFF" in out, out[-4000:]
 
 
 def test_minmax_rule_matches_compiled_gfortran():

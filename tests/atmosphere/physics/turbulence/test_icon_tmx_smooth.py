@@ -53,6 +53,13 @@ def test_stored_gaps_per_case():
                 np.testing.assert_array_equal(g > 0, r > 0, err_msg=f"{case}/{arm}/{k} pattern")
 
 
+def test_km_floor_gap_isolated_and_entered():
+    """V26: the cell floor's own stored gap (oracle km_ic in, Louis cannot contribute) is
+    non-zero in at least one banked column; the count is pinned so thinning coverage shows."""
+    n = sum(int((np.asarray(GAPS[c]["km_floor"]["km_c"]) > 0).sum()) for c in GAPS)
+    assert n == KM_FLOOR_COLUMNS, n
+
+
 def test_every_switch_has_a_nonzero_gap_somewhere():
     """Non-vacuity of the gap table: every width field moves some banked output."""
     for field in tmx.TMX_WIDTH_FIELDS:

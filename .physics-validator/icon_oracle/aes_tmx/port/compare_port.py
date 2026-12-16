@@ -1,13 +1,17 @@
 """JAX port (turbulence/icon_tmx.py) vs the banked compiled-oracle outputs.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python compare_port.py FIXTURE_DIR [--libm] [--widths hard|default] [--mutant] [--gap-json OUT]
+        python compare_port.py FIXTURE_DIR [--libm] [--widths hard|default] [--mutant | --swap-minmax] [--gap-json OUT]
 
 --libm     swap the port's ``_pow`` hook for glibc ``pow`` (host callback)
 --widths   hard = ICON_TMX_HARD_LIMIT (oracle match), default = IconTmxConfig widths (gaps)
 --mutant   control: replace the implicit solve's TDMA order by the repo's default
            normalised Thomas order (must NOT be bitwise, else the compare cannot fail)
-Prints one line per (case, array): BITWISE or the max abs / rel difference.
+--swap-minmax  control: every hard MIN/MAX with its operands swapped (the nan_* cases
+           must then differ: they see the NaN / signed-zero operand order, vote V27)
+Prints one line per (case, array): BITWISE or the max abs / rel difference.  Where the
+oracle has NaN, BITWISE means NaN at the same positions (payloads are not compared) and
+every other element bitwise.
 """
 import argparse
 import ctypes
@@ -114,6 +118,7 @@ def main():
     ap.add_argument("--libm", action="store_true")
     ap.add_argument("--widths", default="hard", choices=("hard", "default"))
     ap.add_argument("--mutant", action="store_true")
+    ap.add_argument("--swap-minmax", action="store_true")
     ap.add_argument("--gap-json")
     a = ap.parse_args()
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
@@ -122,6 +127,10 @@ def main():
     if a.mutant:
         orig = tmx.thomas_solve
         tmx.thomas_solve = lambda *x, operation_order=None: orig(*x)  # noqa: E731
+    if a.swap_minmax:
+        fmax, fmin = tmx.fmax, tmx.fmin
+        tmx.fmax, tmx.fmin = (lambda x, y: fmax(y, x)), (lambda x, y: fmin(y, x))
+        a.mutant = True
     sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
                          cwd=pathlib.Path(__file__).parent).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
@@ -140,7 +149,8 @@ def main():
                 print(f"{f.stem}/{k}: SHAPE {o.shape} vs {p.shape}")
                 n_bad += 1
                 continue
-            if np.array_equal(o.view(np.uint64), p.view(np.uint64)):
+            nan = np.isnan(o)
+            if np.array_equal(nan, np.isnan(p)) and np.array_equal(o[~nan].view(np.uint64), p[~nan].view(np.uint64)):
                 print(f"{f.stem}/{k}: BITWISE")
                 gaps[f.stem][k] = [0.0] * o.shape[0]
                 continue

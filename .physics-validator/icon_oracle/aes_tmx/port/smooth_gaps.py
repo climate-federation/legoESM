@@ -1,7 +1,8 @@
 """RULE 5 gaps of the TMX port: each width field at its default (others 0) and all
 at default, against the hard limit, per banked fixture case and per column
 (max over levels of |default - hard|), for the outputs downstream of every
-switch (vote V13).
+switch (vote V13); plus the cell floor ``MAX(km_min, avg)`` alone on the oracle's
+km_ic (``km_floor``, vote V26).
 
     JAX_ENABLE_X64=1 python smooth_gaps.py FIXTURE_DIR [--write JSON]
 """
@@ -26,7 +27,7 @@ ARMS["all"] = {k: getattr(DEFAULT, k) for k in tmx.TMX_WIDTH_FIELDS}
 
 
 def cases(fixdir):
-    for f in sorted(p for p in pathlib.Path(fixdir).glob("*.npz") if not p.name.startswith("probe_")):
+    for f in sorted(p for p in pathlib.Path(fixdir).glob("*.npz") if not p.name.startswith(("probe_", "nan_"))):
         z = np.load(f)
         yield (f.stem, {k[3:]: z[k] for k in z.files if k.startswith("in_")},
                {k[4:]: z[k] for k in z.files if k.startswith("set_")})
@@ -42,7 +43,18 @@ def gaps(fixdir):
             sm = cp.run_port(fx, hard_cfg._replace(**w))
             out[name][arm] = {k: [float(x) for x in np.abs(np.asarray(sm[k]) - np.asarray(hard[k])).max(axis=1)]
                               for k in OUTPUTS}
+        out[name]["km_floor"] = {"km_c": floor_gap(name, hard_cfg, fixdir)}
     return out
+
+
+def floor_gap(name, hard_cfg, fixdir):
+    """``MAX(km_min, avg)`` alone (vote V26): the cell floor at the default
+    ``limiter_rel_width`` on the ORACLE's km_ic, against the oracle's km_c, per column,
+    so the Louis MAX (same width field) cannot supply this gap."""
+    z = np.load(pathlib.Path(fixdir) / f"{name}.npz")
+    cfg = hard_cfg._replace(limiter_rel_width=DEFAULT.limiter_rel_width)
+    sm = tmx.eddy_viscosity_to_cell(cfg, jax.numpy.asarray(z["out_km_ic"]))
+    return [float(x) for x in np.abs(np.asarray(sm) - z["out_km_c"]).max(axis=1)]
 
 
 def main():

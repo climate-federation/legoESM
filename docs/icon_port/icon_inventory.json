@@ -3900,7 +3900,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic; body only calls process%Compute(), the forward-Euler update is a '!TBD' comment (mo_tmx_numerics.f90:48-49)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",

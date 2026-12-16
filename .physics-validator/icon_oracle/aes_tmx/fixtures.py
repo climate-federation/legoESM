@@ -35,7 +35,7 @@ def column_grid(rng, ncol, nlev, ztop=30000.0):
                 wgtfacq_c=wq, wgtfacq1_c=wq1, geopot_agl_ic=G_ICON * (zh - zh[:, -1:]))
 
 
-def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5), ice_ramp=False):
+def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5), ice_ramp=False, nan_zero=False):
     rng = np.random.default_rng(seed)
     f = column_grid(rng, ncol, nlev)
     z = f["zf"] - f["zh"][:, -1:]
@@ -83,6 +83,11 @@ def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5), ice_ramp
     if ice_ramp:   # three columns inside the fract_ice > 0.5 smoothing ramp, not land (vote V20)
         out["fract_ice"][6:9] = (0.502, 0.505, 0.509)
         out["fract_land"][6:9] = 0.2
+    if nan_zero:   # vote V27: operand order of MIN/MAX on NaN and signed zero, interior half levels
+        out["bruvais_in"][10, 5] = np.nan                  # Louis: MIN(1, f(NaN)); both: MAX(km_min, NaN avg)
+        out["bruvais_in"][11, 20:22] = np.nan              # classic: MAX(0, NaN)
+        out["mech_prod"][12, 3:8] = -0.0                   # classic: x = 0.5 (-0) - rPr (+0) = -0,
+        out["bruvais_in"][12, 3:8] = 0.0                   #   MAX(0, -0) = -0 in gfortran 10.2
     return out
 
 
@@ -106,4 +111,7 @@ CASES = [
     # the two remaining use_louis_land / use_louis_ice combinations (vote V20)
     ("louis_land_off", dict(seed=7), dict(use_louis_land=0)),
     ("louis_ice_off", dict(seed=8, ice_ramp=True), dict(use_louis_ice=0)),
+    # NaN / signed-zero operands at the MIN/MAX call sites (vote V27); hard limit only
+    ("nan_signed_zero", dict(seed=9, nan_zero=True), {}),
+    ("nan_signed_zero_classic", dict(seed=10, nan_zero=True), dict(use_louis=0)),
 ]
