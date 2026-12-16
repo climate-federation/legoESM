@@ -15,20 +15,22 @@ removable singularity stay exact with gradient-safe denominators (S5).
 
 KNOWN DIFFERENCE (RULE 5): at the default widths the port differs from ICON; setting all
 three width fields to 0 (``ICON_TURB_HARD_LIMIT``) recovers the reference (bitwise as
-above); setting one to 0 removes only that field's gaps.  Largest gap, per field with the
-other two at 0, over the 6 banked calls x 10 columns, relative to each output's
+above); setting one to 0 disables only that field's smoothing (gaps of different fields
+can interact, so the all-default row is measured separately in the JSON).  Largest gap,
+per field with the other two at 0, over the 6 banked calls x 10 columns, relative to each output's
 hard-limit max, measured at 00861af6a7; the record, asserted by the tests per column and
 output, is ``icon_turb_transfer_smooth_gaps.json`` (vote R14):
 limiter_rel_width 2.5e-3 (rh_2m; td_2m 2.4e-3, rcld 3.7e-6, fluxes <= 3.4e-8);
 comparison_rel_width 7.5e-4 (rcld, init call only; shfl_s 6.9e-6, momentum fluxes
 4.5e-6, qvfl_s 1.9e-6); positive_part_rel_width round-off only (<= 5.9e-17).  The smooth
 min/max never cross the hard bound (min_rel <= min, max_rel >= max), so rh_2m <= 100 %,
-td_2m <= t_2m and the floors on vel and the surface tkvm/tkvh still hold.  turb_cloud:
-outside the bands of sig <= 0, dq <= 0 and q >= zq_max (each 1 % relative) the smooth
-form is the hard one; inside them it blends the two branches, including dq < 0 at small
-sig (vote R13).  These are the comparison bands only: the limiter (the caps of sig at
-RSIG_MAX qs and of qs at sig zq_max, the cover's MIN(1, .)) and the positive part of the
-cover add their own 1 % bands, whose gaps are in the limiter and positive-part rows above.
+td_2m <= t_2m and the floors on vel and the surface tkvm/tkvh still hold.  turb_cloud,
+with limiter_rel_width = positive_part_rel_width = 0: outside the bands of sig <= 0,
+dq <= 0 and q >= zq_max (each 1 % relative) the smooth form is the hard one; inside them
+it blends the two branches, including dq < 0 at small sig (vote R13).  At their defaults
+the limiter (the caps of sig at RSIG_MAX qs and of qs at sig zq_max, the cover's
+MIN(1, .)) and the cover's positive part change turb_cloud's outputs inside their own
+1 % bands too; those gaps are in the limiter and positive-part rows above.
 
 Ported path (votes V14, V22): ICON's operational call
 (lsrflux = lnsfdia = .TRUE., lrunscm = .FALSE., no edr, ltkeinp = .FALSE., igz0inp = 0,
