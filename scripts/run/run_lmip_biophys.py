@@ -134,6 +134,7 @@ def _args_from_config(cfg, cli_args) -> argparse.Namespace:
     ns = argparse.Namespace(
         output=cli_args.output_dir,
         n_devices=int(getattr(cli_args, "n_devices", 1)),
+        no_pack_land=bool(getattr(cli_args, "no_pack_land", False)),
         grid_type=cfg.grid["type"],
         resolution=int(cfg.grid["resolution"]),
         land_mode=cfg.physics["land_mode"],
@@ -327,6 +328,273 @@ def resolve_lulcc(land_cover_dataset: str, n_cover_years: int, cover_years) -> s
         prov = "" if land_cover_dataset != "clm5" else " [dataset=clm5 but surfdata is transient]"
         return f"transient LULCC ON ({land_cover_dataset}, {n_cover_years} cover years {y0}-{y1}){prov}"
     return f"static cover ({land_cover_dataset})"
+
+
+def _gather_gsd_columns(gsd, idx: np.ndarray):
+    """Subset every per-column field of GlobalSurfaceData to ``idx``."""
+    _ax0 = ("sand_frac", "clay_frac", "organic", "bulk_density",
+            "soil_color", "cell_area")
+    _cover = ("f_land", "f_lake", "f_glacier")
+    _monthly = ("lai_monthly", "sai_monthly", "htop_monthly", "hbot_monthly")
+    upd = {}
+    for fn in _ax0:
+        upd[fn] = np.take(np.asarray(getattr(gsd, fn)), idx, axis=0)
+    for fn in _cover:
+        raw = np.asarray(getattr(gsd, fn))
+        ax = 0 if raw.ndim == 1 else 1
+        upd[fn] = np.take(raw, idx, axis=ax)
+    pft_raw = np.asarray(gsd.pft_frac)
+    pft_ax = 0 if pft_raw.ndim == 2 else 1
+    upd["pft_frac"] = np.take(pft_raw, idx, axis=pft_ax)
+    for fn in _monthly:
+        upd[fn] = np.take(np.asarray(getattr(gsd, fn)), idx, axis=1)
+    return gsd._replace(**upd)
+
+
+def _pad_gsd_columns(gsd, ncol_active: int, n_devices: int, pad_fn):
+    """Repeat-pad every per-column field of GlobalSurfaceData to a multiple of
+    ``n_devices``."""
+    _ax0 = ("sand_frac", "clay_frac", "organic", "bulk_density",
+            "soil_color", "cell_area")
+    _cover = ("f_land", "f_lake", "f_glacier")
+    _monthly = ("lai_monthly", "sai_monthly", "htop_monthly", "hbot_monthly")
+    upd = {}
+    col_pad = 0
+    for fn in _ax0:
+        arr, col_pad, _ = pad_fn(getattr(gsd, fn), ncol_active, n_devices, axis=0)
+        upd[fn] = arr
+    for fn in _cover:
+        raw = getattr(gsd, fn)
+        ax = 0 if getattr(raw, "ndim", 0) == 1 else 1
+        arr, _, _ = pad_fn(raw, ncol_active, n_devices, axis=ax)
+        upd[fn] = arr
+    pft_raw = gsd.pft_frac
+    pft_ax = 0 if getattr(pft_raw, "ndim", 0) == 2 else 1
+    pft_arr, _, _ = pad_fn(pft_raw, ncol_active, n_devices, axis=pft_ax)
+    upd["pft_frac"] = pft_arr
+    for fn in _monthly:
+        arr, _, _ = pad_fn(getattr(gsd, fn), ncol_active, n_devices, axis=1)
+        upd[fn] = arr
+    return gsd._replace(**upd), col_pad
+
+
+def _gather_tree_col(tree, idx: np.ndarray, orig_ncol: int):
+    """Subset every array leaf whose leading axis equals ``orig_ncol``.
+    Returns JAX arrays for JAX/NumPy array leaves so per-column config leaves
+    never slip into static closures unsharded when ``col_pad == 0``."""
+    idx_j = jnp.asarray(idx)
+
+    def _f(x):
+        if hasattr(x, "shape") and getattr(x, "ndim", 0) >= 1 and int(x.shape[0]) == orig_ncol:
+            return jnp.asarray(x)[idx_j]
+        return x
+
+    return jax.tree_util.tree_map(_f, tree)
+
+
+def _scatter_tree_col(base_tree, active_tree, idx: np.ndarray, orig_ncol: int):
+    """Scatter ``active_tree`` back into ``base_tree`` at leading indices ``idx``
+    on host NumPy (consumed directly by ``save_land_restart``, avoiding a
+    redundant device upload)."""
+    def _f(base, act):
+        if hasattr(base, "shape") and getattr(base, "ndim", 0) >= 1 and int(base.shape[0]) == orig_ncol:
+            out = np.array(base, copy=True)
+            out[idx] = np.asarray(act)
+            return out
+        return np.asarray(act) if isinstance(act, jax.Array) else act
+
+    return jax.tree_util.tree_map(_f, base_tree, active_tree)
+
+
+def _updater_leaf_specs(pre):
+    """Explicit per-field PartitionSpecs for CanopyUpdaterInputs / SEBUpdaterInputs.
+
+    Keyed by field name (not array shape) so tiny grids with ``ncol == 12`` or
+    ``17`` can never mis-shard lookup tables or monthly axes.
+    """
+    from jax.sharding import PartitionSpec as P
+
+    _ax0 = frozenset(("soil_color", "glacier_col", "covered", "dom_idx"))
+    _ax1 = frozenset(("lai_monthly", "htop_monthly", "sai_monthly",
+                      "hbot_monthly", "pft_years"))
+    vals = {}
+    for fn in pre._fields:
+        val = getattr(pre, fn)
+        if val is None:
+            vals[fn] = None
+        elif fn in _ax0:
+            vals[fn] = P("col")
+        elif fn in _ax1:
+            vals[fn] = P(None, "col")
+        elif fn == "bare_fb":
+            vals[fn] = jax.tree_util.tree_map(
+                lambda x: None if x is None else (P("col") if getattr(x, "ndim", 0) >= 1 else P()),
+                val,
+                is_leaf=lambda x: x is None,
+            )
+        else:
+            vals[fn] = P()
+    return type(pre)(**vals)
+
+
+def _place_with_specs(tree, specs, mesh):
+    """Device-put every non-None leaf of ``tree`` with its matching PartitionSpec."""
+    from jax.sharding import NamedSharding
+
+    def _put(x, sp):
+        if x is None or sp is None:
+            return x
+        return jax.device_put(jnp.asarray(x), NamedSharding(mesh, sp))
+
+    return jax.tree_util.tree_map(_put, tree, specs, is_leaf=lambda x: x is None)
+
+
+def _build_year_scan_runner(
+    step_body_fn,
+    *,
+    col_mesh,
+    config_step,
+    updater_inputs,
+    lat_rad_step,
+    carbon_state,
+    carbon_phi,
+    state_template,
+    tape_accums_template,
+    revert_count_template,
+    carbon_carry_template,
+    forcing_template,
+    doy_template,
+    year_xs_template,
+    slot_xs_template,
+    ncol_step: int,
+):
+    """Build the compiled year-scan callable.
+
+    When ``col_mesh`` is provided (``--n-devices > 1``), wraps the scan inside
+    explicit ``shard_map`` over the ``"col"`` axis so every device runs its own
+    independent columns with ZERO inter-device collectives (no cross-GPU
+    ``while_loop`` sync or spurious all-gathers).  When ``col_mesh is None``
+    (``--n-devices == 1``), wraps the scan in ``@jax.jit`` so multi-year runs
+    compile once instead of re-tracing every year.
+    """
+    from jax.sharding import PartitionSpec as P
+    from legoesm.parallel.shard_map_compat import shard_map
+
+    def _is_arr_leaf(x):
+        return isinstance(x, (jax.Array, np.ndarray))
+
+    cfg_arr = jax.tree_util.tree_map(
+        lambda x: jnp.asarray(x) if _is_arr_leaf(x) else None, config_step
+    )
+    cfg_static = jax.tree_util.tree_map(
+        lambda x: None if _is_arr_leaf(x) else x, config_step
+    )
+
+    if col_mesh is None:
+        @jax.jit
+        def _run_serial(carry, xs, cfg_a, upd_in, lat_in, cstate_in, cphi_in):
+            cfg_in = jax.tree_util.tree_map(
+                lambda a, s: s if a is None else a,
+                cfg_a, cfg_static, is_leaf=lambda x: x is None,
+            )
+            return jax.lax.scan(
+                lambda c, x: step_body_fn(c, x, cfg_in, upd_in, lat_in, cstate_in, cphi_in),
+                carry, xs,
+            )
+
+        def _runner(carry, xs):
+            return _run_serial(
+                carry, xs, cfg_arr, updater_inputs, lat_rad_step, carbon_state, carbon_phi
+            )
+
+        _runner.jitted = _run_serial
+        _runner.static_args = (cfg_arr, updater_inputs, lat_rad_step, carbon_state, carbon_phi)
+        return _runner
+
+    def _ax0_spec(tree):
+        return jax.tree_util.tree_map(
+            lambda x: (
+                None if x is None else (
+                    P("col")
+                    if (hasattr(x, "shape") and getattr(x, "ndim", 0) >= 1 and int(x.shape[0]) == ncol_step)
+                    else P()
+                )
+            ),
+            tree,
+            is_leaf=lambda x: x is None,
+        )
+
+    def _tape_spec(accums):
+        return {
+            name: {
+                k: (P() if k == "count" else P(None, "col"))
+                for k in acc.keys()
+            }
+            for name, acc in accums.items()
+        }
+
+    carry_specs = (
+        _ax0_spec(state_template),
+        _tape_spec(tape_accums_template),
+        P("col"),
+        _ax0_spec(carbon_carry_template),
+    )
+    xs_specs = (
+        jax.tree_util.tree_map(
+            lambda x: (
+                None if x is None else (
+                    P(None, "col")
+                    if (hasattr(x, "shape") and getattr(x, "ndim", 0) >= 2 and int(x.shape[1]) == ncol_step)
+                    else P()
+                )
+            ),
+            forcing_template,
+            is_leaf=lambda x: x is None,
+        ),
+        P(),
+        P(),
+        jax.tree_util.tree_map(lambda _: P(), slot_xs_template),
+    )
+    cfg_specs = _ax0_spec(cfg_arr)
+    upd_specs = _updater_leaf_specs(updater_inputs)
+    lat_spec = P("col")
+    cstate_specs = _ax0_spec(carbon_state)
+    cphi_spec = None if carbon_phi is None else P("col")
+
+    cfg_arr_sh = _place_with_specs(cfg_arr, cfg_specs, col_mesh)
+    upd_sh = _place_with_specs(updater_inputs, upd_specs, col_mesh)
+    lat_sh = _place_with_specs(lat_rad_step, lat_spec, col_mesh)
+    cstate_sh = _place_with_specs(carbon_state, cstate_specs, col_mesh)
+    cphi_sh = _place_with_specs(carbon_phi, cphi_spec, col_mesh)
+
+    def _sharded_body(carry, xs, cfg_a, upd_in, lat_in, cstate_in, cphi_in):
+        cfg_in = jax.tree_util.tree_map(
+            lambda a, s: s if a is None else a,
+            cfg_a, cfg_static, is_leaf=lambda x: x is None,
+        )
+        return jax.lax.scan(
+            lambda c, x: step_body_fn(c, x, cfg_in, upd_in, lat_in, cstate_in, cphi_in),
+            carry, xs,
+        )
+
+    _run_sharded = jax.jit(
+        shard_map(
+            _sharded_body,
+            mesh=col_mesh,
+            in_specs=(carry_specs, xs_specs, cfg_specs, upd_specs, lat_spec, cstate_specs, cphi_spec),
+            out_specs=(carry_specs, None),
+            check_vma=False,
+        )
+    )
+
+    def _runner(carry, xs):
+        return _run_sharded(carry, xs, cfg_arr_sh, upd_sh, lat_sh, cstate_sh, cphi_sh)
+
+    _runner.jitted = _run_sharded
+    _runner.static_args = (cfg_arr_sh, upd_sh, lat_sh, cstate_sh, cphi_sh)
+    _runner.carry_specs = carry_specs
+    _runner.xs_specs = xs_specs
+    return _runner
 
 
 def _report_eluc(args, gsd) -> None:
@@ -736,110 +1004,6 @@ def run(args) -> int:
             state = init_multilayer_land_state(ncol, config, T_init=288.0)
             state = state._replace(T_soil=jnp.broadcast_to(T0[:, None], state.T_soil.shape))
 
-    # ----- optional multi-device column sharding (--n-devices > 1) -----
-    # Offline land columns are independent, so padding with repeat-column
-    # semantics (no zeros -> no NaN in soil/canopy) and sharding along the
-    # column axis across ``create_column_mesh(n_devices)`` scales linearly with
-    # zero inter-device communication.  n_devices == 1 is byte-identical.
-    n_devices = int(getattr(args, "n_devices", 1))
-    if n_devices < 1:
-        raise ValueError(f"--n-devices must be >= 1, got {n_devices}")
-    ncol_real = ncol
-    col_mesh = None
-    col_pad = 0
-    _state_pmask = None
-    _carbon_pmask = None
-    if n_devices > 1:
-        from legoesm.parallel.column_shard import (
-            create_column_mesh,
-            pad_columns_repeat,
-            pad_columns_repeat_axis,
-            shard_columns_axis,
-            unpad_columns,
-        )
-        local_avail = jax.local_device_count()
-        if n_devices > local_avail:
-            raise ValueError(
-                f"--n-devices={n_devices} exceeds local JAX device count "
-                f"({local_avail}); single-host column sharding requires "
-                f"n_devices <= local_device_count()"
-            )
-        col_mesh = create_column_mesh(n_devices=n_devices)
-        # Pad GlobalSurfaceData field-by-field on its known column axes on host
-        # (make_step_land_params_updater reads pft_frac/soil_color via NumPy).
-        _gsd_ax0 = ("sand_frac", "clay_frac", "organic", "bulk_density",
-                    "soil_color", "cell_area")
-        _gsd_cover_1d2d = ("f_land", "f_lake", "f_glacier")
-        _gsd_monthly = ("lai_monthly", "sai_monthly", "htop_monthly", "hbot_monthly")
-        _gsd_updates = {}
-        for _fn in _gsd_ax0:
-            _arr, col_pad, _ = pad_columns_repeat_axis(
-                getattr(gsd, _fn), ncol_real, n_devices, axis=0
-            )
-            _gsd_updates[_fn] = _arr
-        for _fn in _gsd_cover_1d2d:
-            _raw = getattr(gsd, _fn)
-            _ax = 0 if getattr(_raw, "ndim", 0) == 1 else 1
-            _arr, _, _ = pad_columns_repeat_axis(_raw, ncol_real, n_devices, axis=_ax)
-            _gsd_updates[_fn] = _arr
-        _pft_raw = gsd.pft_frac
-        _pft_ax = 0 if getattr(_pft_raw, "ndim", 0) == 2 else 1
-        _pft_arr, _, _ = pad_columns_repeat_axis(_pft_raw, ncol_real, n_devices, axis=_pft_ax)
-        _gsd_updates["pft_frac"] = _pft_arr
-        for _fn in _gsd_monthly:
-            _arr, _, _ = pad_columns_repeat_axis(
-                getattr(gsd, _fn), ncol_real, n_devices, axis=1
-            )
-            _gsd_updates[_fn] = _arr
-        gsd_step = gsd._replace(**_gsd_updates)
-        config_step, _, _ = pad_columns_repeat(config, ncol_real, n_devices)
-        lat_rad_step, _, _ = pad_columns_repeat(lat_rad, ncol_real, n_devices)
-        lat_rad_step = shard_columns_axis(jnp.asarray(lat_rad_step), col_mesh, axis=0)
-        state, _, _state_pmask = pad_columns_repeat(state, ncol_real, n_devices)
-        ncol_step = ncol_real + col_pad
-        config_step = jax.tree_util.tree_map(
-            lambda x: (
-                shard_columns_axis(jnp.asarray(x), col_mesh, axis=0)
-                if (hasattr(x, "shape") and getattr(x, "ndim", 0) > 0 and int(x.shape[0]) == ncol_step)
-                else x
-            ),
-            config_step,
-        )
-        print(
-            f"[column-shard] sharding {ncol_real} columns across {n_devices} devices "
-            f"(repeat-padded to {ncol_step}, pad={col_pad})"
-        )
-    else:
-        gsd_step = gsd
-        config_step = config
-        lat_rad_step = lat_rad
-        ncol_step = ncol_real
-
-    update_land_params = make_step_land_params_updater(
-        gsd_step, config.surface_scheme, glacier_alb=_glacier_alb,
-        pft_root_params=_pft_root)
-
-    # ----- output tapes (CLM-style history streams; see output_tapes.py) -----
-    if getattr(args, "_cfg_output_tapes", None) is not None:
-        # Config-driven path: build TapeSpec list from the embedded output block.
-        from legoesm.land.output_tapes import TapeSpec
-        tape_specs = [TapeSpec(name=t["name"], freq=t["freq"],
-                                average=t.get("average", "mean"),
-                                vars=tuple(t["vars"]))
-                      for t in args._cfg_output_tapes["tapes"]]
-    else:
-        tape_specs = load_output_config(args.output_config or None)
-    tape_slots = {}                                # (slot_idx, n_slots, slot_times) per tape
-    tape_accums = {}
-    for tape in tape_specs:
-        slot_idx, n_slots, slot_times = build_slot_indices(model_times_s, tape.freq)
-        tape_slots[tape.name] = (jnp.asarray(slot_idx), n_slots, slot_times)
-        tape_accums[tape.name] = init_tape_accumulator(tape, n_slots, ncol_step)
-    print("tapes: " + " | ".join(
-        f"{t.name}(freq={t.freq},avg={t.average},vars={len(t.vars)})" for t in tape_specs))
-
-    _ZEROS = jnp.zeros(ncol_step)                  # slab-mode placeholder for multilayer-only vars
-
     # PRESCRIBED carbon state (fixed leaf carbon -> fixed LAI = C_fol/LCMA).  The
     # Farquhar branch of compute_effective_beta needs BOTH the differland scheme
     # and a non-None carbon state; with the scheme set and the state missing the
@@ -903,40 +1067,128 @@ def run(args) -> int:
                   "soil carbon needs centuries to equilibrate, so seed with "
                   "restart.carbon_ic for anything but a mechanism test")
 
-    if col_mesh is not None:
+    # ----- land-only column packing (skip ~70% ocean cells) -----
+    # Offline land columns are independent; ocean cells (land_fraction <=
+    # land_frac_min) are masked to NaN in every tape and never read by land
+    # cells.  Packing to land_idx cuts GPU compute, memory, and forcing staging
+    # by ~3x while matching unpacked land cells to round-off.  Global-grid
+    # templates are kept so restarts preserve exact global ncol shape, and
+    # restart metadata stamps ``packed_land_columns`` / ``land_frac_min``.
+    land_idx = np.flatnonzero(land)
+    pack_land = (
+        not bool(getattr(args, "no_pack_land", False))
+        and 0 < int(land_idx.size) < ncol
+    )
+    _state_full_template = state
+    _carbon_full_template = _carbon_state
+    _phi_full_template = _carbon_phi
+    if pack_land:
+        ncol_active = int(land_idx.size)
+        gsd_active = _gather_gsd_columns(gsd, land_idx)
+        config_active = _gather_tree_col(config, land_idx, ncol)
+        lat_rad_active = np.asarray(lat_rad)[land_idx]
+        lon_rad_active = np.asarray(lon_rad)[land_idx]
+        state = _gather_tree_col(state, land_idx, ncol)
+        if _carbon_state is not None:
+            _carbon_state = _gather_tree_col(_carbon_state, land_idx, ncol)
+        if _carbon_phi is not None:
+            _carbon_phi = _gather_tree_col(_carbon_phi, land_idx, ncol)
+        print(f"[land-pack] packed {ncol_active}/{ncol} active land columns "
+              f"(skipping {ncol - ncol_active} ocean columns)")
+    else:
+        ncol_active = ncol
+        gsd_active = gsd
+        config_active = config
+        lat_rad_active = lat_rad
+        lon_rad_active = lon_rad
+
+    # ----- optional multi-device column sharding (--n-devices > 1) -----
+    # Offline land columns are independent, so padding with repeat-column
+    # semantics (no zeros -> no NaN in soil/canopy) and sharding along the
+    # column axis via explicit shard_map across ``create_column_mesh(n_devices)``
+    # scales linearly with zero inter-device communication.
+    n_devices = int(getattr(args, "n_devices", 1))
+    if n_devices < 1:
+        raise ValueError(f"--n-devices must be >= 1, got {n_devices}")
+    col_mesh = None
+    col_pad = 0
+    _state_pmask = None
+    _carbon_pmask = None
+    if n_devices > 1:
+        from legoesm.parallel.column_shard import (
+            create_column_mesh,
+            pad_columns_repeat,
+            pad_columns_repeat_axis,
+            shard_columns_axis,
+            unpad_columns,
+        )
+        local_avail = jax.local_device_count()
+        if n_devices > local_avail:
+            raise ValueError(
+                f"--n-devices={n_devices} exceeds local JAX device count "
+                f"({local_avail}); single-host column sharding requires "
+                f"n_devices <= local_device_count()"
+            )
+        col_mesh = create_column_mesh(n_devices=n_devices)
+        gsd_step, col_pad = _pad_gsd_columns(
+            gsd_active, ncol_active, n_devices, pad_columns_repeat_axis
+        )
+        config_step, _, _ = pad_columns_repeat(config_active, ncol_active, n_devices)
+        lat_rad_step, _, _ = pad_columns_repeat(lat_rad_active, ncol_active, n_devices)
+        state, _, _state_pmask = pad_columns_repeat(state, ncol_active, n_devices)
         if _carbon_state is not None:
             _carbon_state, _, _carbon_pmask = pad_columns_repeat(
-                _carbon_state, ncol_real, n_devices
-            )
-            _carbon_state = jax.tree_util.tree_map(
-                lambda x: (
-                    shard_columns_axis(jnp.asarray(x), col_mesh, axis=0)
-                    if (hasattr(x, "shape") and getattr(x, "ndim", 0) > 0 and int(x.shape[0]) == ncol_step)
-                    else x
-                ),
-                _carbon_state,
+                _carbon_state, ncol_active, n_devices
             )
         if _carbon_phi is not None:
             _carbon_phi, _, _ = pad_columns_repeat(
-                _carbon_phi, ncol_real, n_devices
+                _carbon_phi, ncol_active, n_devices
             )
-            _carbon_phi = shard_columns_axis(jnp.asarray(_carbon_phi), col_mesh, axis=0)
+        ncol_step = ncol_active + col_pad
+        ncol_body = ncol_step // n_devices
+        print(
+            f"[column-shard] shard_map over {ncol_active} columns across {n_devices} devices "
+            f"(repeat-padded to {ncol_step}, pad={col_pad}, {ncol_body}/device)"
+        )
+    else:
+        gsd_step = gsd_active
+        config_step = config_active
+        lat_rad_step = jnp.asarray(lat_rad_active)
+        ncol_step = ncol_active
+        ncol_body = ncol_step
+
+    update_land_params = make_step_land_params_updater(
+        gsd_step, config.surface_scheme, glacier_alb=_glacier_alb,
+        pft_root_params=_pft_root)
+    updater_inputs = update_land_params.updater_inputs
+    apply_updater = update_land_params.apply_updater
+
+    # ----- output tapes (CLM-style history streams; see output_tapes.py) -----
+    if getattr(args, "_cfg_output_tapes", None) is not None:
+        # Config-driven path: build TapeSpec list from the embedded output block.
+        from legoesm.land.output_tapes import TapeSpec
+        tape_specs = [TapeSpec(name=t["name"], freq=t["freq"],
+                                average=t.get("average", "mean"),
+                                vars=tuple(t["vars"]))
+                      for t in args._cfg_output_tapes["tapes"]]
+    else:
+        tape_specs = load_output_config(args.output_config or None)
+    tape_slots = {}                                # (slot_idx, n_slots, slot_times) per tape
+    tape_accums = {}
+    for tape in tape_specs:
+        slot_idx, n_slots, slot_times = build_slot_indices(model_times_s, tape.freq)
+        tape_slots[tape.name] = (jnp.asarray(slot_idx), n_slots, slot_times)
+        tape_accums[tape.name] = init_tape_accumulator(tape, n_slots, ncol_step)
+    print("tapes: " + " | ".join(
+        f"{t.name}(freq={t.freq},avg={t.average},vars={len(t.vars)})" for t in tape_specs))
 
     # ----- scan body: (state, tape_accums, revert_count, carbon) -> next. -----
-    def _step_body_with_static(carry, xs, cfg_in, lat_in, cstate_in, cphi_in):
+    def _step_body_with_static(carry, xs, cfg_in, upd_in, lat_in, cstate_in, cphi_in):
         state, accums, revert_count, carbon = carry
         forcing_t, doy_t, year_t, per_tape_slot = xs
-        theta_top_t = (state.theta_soil[:, 0] if is_multilayer else jnp.full(ncol_step, 0.2))
-        land_params_t, lai_diag = update_land_params(theta_top_t, doy_t, year_t)
-        if col_mesh is not None:
-            land_params_t = jax.tree_util.tree_map(
-                lambda x: (
-                    shard_columns_axis(x, col_mesh, axis=0)
-                    if (hasattr(x, "shape") and getattr(x, "ndim", 0) > 0 and int(x.shape[0]) == ncol_step)
-                    else x
-                ),
-                land_params_t,
-            )
+        _zeros_body = jnp.zeros(ncol_body)
+        theta_top_t = (state.theta_soil[:, 0] if is_multilayer else jnp.full(ncol_body, 0.2))
+        land_params_t, lai_diag = apply_updater(upd_in, theta_top_t, doy_t, year_t)
         # Multilayer uses the diagnostics variant (4-tuple) so surface_out.gpp is
         # reachable; slab keeps the 3-tuple.  ``is_multilayer`` is static.
         if is_multilayer:
@@ -953,34 +1205,19 @@ def run(args) -> int:
                 state, forcing_t, cfg_in, U_MIN, dt,
                 lat=lat_in, land_params=land_params_t, doy=doy_t)
             surf_out = None
-        # GPP [gC/m2/day]: the canopy's gross primary production (surface_out.gpp,
-        # gC/m2/s).  None for schemes that don't produce it (simple_seb biophysics)
-        # -> reported as 0.  ET [mm/day]: latent-heat-equivalent evapotranspiration
-        # lhflx / L_v (positive = surface -> atmosphere; over snow this is the
-        # sublimation-equivalent water flux).
         if surf_out is not None and surf_out.gpp is not None:
             gpp_day = surf_out.gpp * _SEC_PER_DAY
         else:
-            gpp_day = _ZEROS
+            gpp_day = _zeros_body
         et_mmday = resp.surface_mass_flux * _SEC_PER_DAY   # the land's own water flux
-        # Transpiration + soil-evaporation split [mm/day]: the canopy's per-component
-        # latent (LE_canopy = sunlit+shaded leaf transpiration, LE_soil = ground
-        # evaporation), converted to a water flux.  None for simple_seb (single skin,
-        # no canopy/soil partition) -> 0.  transp + soil_evap ~ ET (modulo snow
-        # sublimation).  Net radiation [W/m2], positive INTO the surface = absorbed
-        # SW + net LW = sw_down*(1-albedo) + lw_down - lw_up (scheme-agnostic; the
-        # reported albedo/lw_up already reflect the canopy RT).
         if surf_out is not None and surf_out.LE_canopy is not None:
-            # Inverse of the L_v(T) the canopy charged: two_leaf_canopy's lam is
-            # L_v(T_soil_top), the PRE-step top-soil temperature (resp.T_sfc is
-            # the canopy-air temperature, a different number).
             from legoesm.thermo import latent_heat_vaporization as _lv_T
             _L_charge = _lv_T(state.T_soil[:, 0])
             transp = surf_out.LE_canopy / _L_charge * _SEC_PER_DAY
             soil_evap = surf_out.LE_soil / _L_charge * _SEC_PER_DAY
         else:
-            transp = _ZEROS
-            soil_evap = _ZEROS
+            transp = _zeros_body
+            soil_evap = _zeros_body
         rnet = (forcing_t.sw_down * (1.0 - resp.albedo)
                 + forcing_t.lw_down - resp.lw_up)
         # Available variables per step -> selected by each tape's spec.
@@ -1001,32 +1238,17 @@ def run(args) -> int:
             values["theta_soil_top"] = new_state.theta_soil[:, 0]
             values["snow_depth"] = new_state.snow_depth
         else:
-            values["T_soil_top"] = _ZEROS
-            values["theta_soil_top"] = _ZEROS
-            values["snow_depth"] = _ZEROS
-        # --- atomic per-column NaN-revert guard (ported from run_ec_site) ---
-        # Columns are independent, so if a column's state update goes non-finite,
-        # revert THAT column to its previous state (jnp.where): a diverging boreal
-        # cell can no longer poison its own future steps (it holds a finite state
-        # and may recover from a transient), and it never corrupts the run-level
-        # PASS/FAIL.  The reverted step's diagnostics are untrustworthy, so mask
-        # them to NaN; ``reverted`` (0/1) is tape-able as a per-cell failure-rate
-        # map and ``revert_count`` accumulates a per-cell total for the summary.
-        # TWO masks, because the dependency is one-way.  Carbon consumes the
-        # physics (C_fol -> LAI -> conductance), the physics does not consume a
-        # pool within the step, so a diverging litter pool must NOT freeze that
-        # column's soil temperature and moisture as well.  Carbon reverts when
-        # EITHER it or the physics it ate went bad; physics reverts only on its
-        # own.  Within carbon the revert stays all-or-nothing per column —
-        # reverting one pool and not another would break mass closure.
-        reverted = _nonfinite_per_col(new_state, ncol_step)     # (ncol_step,) bool
-        reverted_carbon = (reverted | _nonfinite_per_col(carbon_new, ncol_step)
+            values["T_soil_top"] = _zeros_body
+            values["theta_soil_top"] = _zeros_body
+            values["snow_depth"] = _zeros_body
+        reverted = _nonfinite_per_col(new_state, ncol_body)     # (ncol_body,) bool
+        reverted_carbon = (reverted | _nonfinite_per_col(carbon_new, ncol_body)
                            if _carbon_prognostic else reverted)
         def _revert_with(mask):
             def _f(n, o):
-                if getattr(n, "ndim", 0) < 1 or n.shape[0] != ncol_step:
+                if getattr(n, "ndim", 0) < 1 or n.shape[0] != ncol_body:
                     return n
-                m = mask.reshape((ncol_step,) + (1,) * (n.ndim - 1))
+                m = mask.reshape((ncol_body,) + (1,) * (n.ndim - 1))
                 return jnp.where(m, o, n)
             return _f
         _revert = _revert_with(reverted)
@@ -1037,21 +1259,6 @@ def run(args) -> int:
         revert_count = revert_count + reverted.astype(revert_count.dtype)
         values = {k: jnp.where(reverted, jnp.nan, v) for k, v in values.items()}
         values["reverted"] = reverted.astype(jnp.float64)
-        # Carbon diagnostics come from the POST-revert carry, and are deliberately
-        # NOT NaN-masked like the fluxes above.  Two reasons.  (1) After a revert
-        # the trajectory this run actually reports has dC = 0 for that column, so
-        # NBP = 0 is the CONSISTENT tendency -- it reconciles with the monthly
-        # change in C_total, where NaN would assert "unknown" about a state that
-        # is known.  (2) accumulate_tape_step sums with a plain `.at[].add()`, so
-        # it is NOT NaN-aware: one reverted step would turn that column's whole
-        # averaging window -- and any global mean taken from it -- into NaN.
-        # The `reverted` tape above carries the fraction of the window that was
-        # reverted, which is the honest flag; a zero without that flag would be
-        # the misleading combination, and it is available on every tape.
-        # Differencing is exact for whatever the pools hold (it cannot miss a
-        # sink the way NPP - Rh can), and this driver runs float64, so the
-        # large-stock cancellation that would swamp a float32 difference does
-        # not bite here.
         if _carbon_prognostic:
             _c_tot = _column_carbon(carbon_next)
             values["C_total"] = _c_tot
@@ -1061,10 +1268,10 @@ def run(args) -> int:
                                + carbon_next.C_root + carbon_next.C_wood)
             values["NBP"] = (_c_tot - _column_carbon(carbon)) / dt * _SEC_PER_DAY
         else:
-            values["C_total"] = _ZEROS
-            values["C_soil"] = _ZEROS
-            values["C_veg"] = _ZEROS
-            values["NBP"] = _ZEROS
+            values["C_total"] = _zeros_body
+            values["C_soil"] = _zeros_body
+            values["C_veg"] = _zeros_body
+            values["NBP"] = _zeros_body
         new_accums = {}
         for tape in tape_specs:                    # unrolled at trace time
             new_accums[tape.name] = accumulate_tape_step(
@@ -1128,16 +1335,21 @@ def run(args) -> int:
             # (avoids gathering padded tail or unneeded annual slots).
             ids_j = jnp.asarray(ids)
             acc_sel = {
-                k: (v[ids_j] if k == "count" else v[ids_j, :ncol_real])
+                k: (v[ids_j] if k == "count" else v[ids_j, :ncol_active])
                 for k, v in accums[tape.name].items()
             }
-            finalized = finalize_tape(acc_sel, tape)   # var -> (ids.size, ncol_real)
+            finalized = finalize_tape(acc_sel, tape)   # var -> (ids.size, ncol_active)
             _, _, slot_times = tape_slots[tape.name]
             st = np.asarray(slot_times)[ids]
 
             def pack(arr):
-                arr2 = np.stack([masked(arr[i]) for i in range(ids.size)])
-                return arr2.reshape(ids.size, nlat, nlon) if is_latlon else arr2
+                arr_np = np.asarray(arr, np.float64)
+                if pack_land:
+                    full = np.full((ids.size, ncol), np.nan, dtype=np.float64)
+                    full[:, land_idx] = arr_np
+                else:
+                    full = np.stack([masked(arr_np[i]) for i in range(ids.size)])
+                return full.reshape(ids.size, nlat, nlon) if is_latlon else full
 
             data_vars = {v: (dims, pack(finalized[v])) for v in tape.vars}
             # Emit the per-cell land fraction so analysis can area-weight / mask
@@ -1158,6 +1370,8 @@ def run(args) -> int:
                 "grid_type": args.grid_type, "surface_scheme": args.surface_scheme,
                 "carbon": config.carbon.scheme,
                 "n_devices": n_devices,
+                "packed_land_columns": int(pack_land),
+                "n_land_columns": int(ncol_active),
                 "tape_name": tape.name, "tape_freq": tape.freq, "tape_average": tape.average,
                 "time_units": "days since year_start Jan 1 (noleap)",
                 "year_label": label or "all",
@@ -1181,17 +1395,23 @@ def run(args) -> int:
         # Unpad outside the I/O try-block so a padding/mask bug never gets
         # silently swallowed as "(restart write skipped)".
         cur_state_out = (
-            unpad_columns(cur_state, ncol_real, col_pad, padded_mask=_state_pmask)
+            unpad_columns(cur_state, ncol_active, col_pad, padded_mask=_state_pmask)
             if col_pad > 0 else cur_state
         )
         cur_carbon_out = (
-            unpad_columns(cur_carbon, ncol_real, col_pad, padded_mask=_carbon_pmask)
+            unpad_columns(cur_carbon, ncol_active, col_pad, padded_mask=_carbon_pmask)
             if (col_pad > 0 and cur_carbon is not None) else cur_carbon
         )
         _phi_out = (
-            _carbon_phi[:ncol_real]
+            _carbon_phi[:ncol_active]
             if (col_pad > 0 and _carbon_phi is not None) else _carbon_phi
         )
+        if pack_land:
+            cur_state_out = _scatter_tree_col(_state_full_template, cur_state_out, land_idx, ncol)
+            if cur_carbon_out is not None:
+                cur_carbon_out = _scatter_tree_col(_carbon_full_template, cur_carbon_out, land_idx, ncol)
+            if _phi_out is not None:
+                _phi_out = _scatter_tree_col(_phi_full_template, _phi_out, land_idx, ncol)
         try:
             days_since_start = t_end_s / _SEC_PER_DAY
             year_offset = int(days_since_start // 365)
@@ -1211,6 +1431,9 @@ def run(args) -> int:
                 "year": year_start, "year_end": year_end, "dt": dt,
                 "n_steps": args.n_steps, "start_doy": args.start_doy,
                 "n_devices": n_devices,
+                "packed_land_columns": bool(pack_land),
+                "n_land_columns": int(ncol_active),
+                "land_frac_min": float(args.land_frac_min),
                 "forcing": ("synthetic" if synthetic else "CRU-JRA"),
                 "carbon_prognostic": _carbon_prognostic,
                 "carbon": config.carbon.scheme,
@@ -1233,53 +1456,7 @@ def run(args) -> int:
     steps_done = 0
     revert_count = jnp.zeros(ncol_step)             # per-cell NaN-revert tally
     _carbon_carry = _carbon_state if _carbon_prognostic else None
-
-    def _shard_tree_axis(tree, ax: int, col_len: int):
-        def _put(x):
-            if hasattr(x, "shape") and getattr(x, "ndim", 0) > ax and int(x.shape[ax]) == col_len:
-                return shard_columns_axis(jnp.asarray(x), col_mesh, axis=ax)
-            return x
-        return jax.tree_util.tree_map(_put, tree)
-
-    if col_mesh is not None:
-        state = _shard_tree_axis(state, 0, ncol_step)
-        revert_count = _shard_tree_axis(revert_count, 0, ncol_step)
-        if _carbon_carry is not None:
-            _carbon_carry = _shard_tree_axis(_carbon_carry, 0, ncol_step)
-        tape_accums = _shard_tree_axis(tape_accums, 1, ncol_step)
-        # Partition config_step into sharded JAX-array leaves vs static metadata
-        # so per-column arrays enter jit as explicit sharded arguments instead of
-        # closure constants materialized on host.
-        _cfg_arr = jax.tree_util.tree_map(
-            lambda x: x if isinstance(x, jax.Array) else None, config_step
-        )
-        _cfg_static = jax.tree_util.tree_map(
-            lambda x: None if isinstance(x, jax.Array) else x, config_step
-        )
-
-        @jax.jit
-        def _run_year_scan_jit(carry, xs, cfg_arr, lat_in, cstate_in, cphi_in):
-            cfg_in = jax.tree_util.tree_map(
-                lambda a, s: s if a is None else a,
-                cfg_arr, _cfg_static, is_leaf=lambda x: x is None,
-            )
-            return jax.lax.scan(
-                lambda c, x: _step_body_with_static(
-                    c, x, cfg_in, lat_in, cstate_in, cphi_in
-                ),
-                carry, xs,
-            )
-
-        _run_year_scan = lambda carry, xs: _run_year_scan_jit(
-            carry, xs, _cfg_arr, lat_rad_step, _carbon_state, _carbon_phi
-        )
-    else:
-        _run_year_scan = lambda carry, xs: jax.lax.scan(
-            lambda c, x: _step_body_with_static(
-                c, x, config_step, lat_rad_step, _carbon_state, _carbon_phi
-            ),
-            carry, xs,
-        )
+    _run_year_scan = None
 
     for k, (year, mask) in enumerate(year_masks):
         # Year-local model times: the year's forcing clock resets to 0 at Jan 1.
@@ -1287,16 +1464,14 @@ def run(args) -> int:
         n_step_year = tq_year.size
         tq_local = tq_year - k * _SEC_PER_YEAR
         forcing_year = stage_forcing(
-            lat_rad, lon_rad, tq_local,
+            lat_rad_active, lon_rad_active, tq_local,
             year=year, data_dir=(None if synthetic else args.forcing_dir),
             prefix=args.prefix, suffix=args.suffix,
             k_neighbors=args.k_neighbors, allow_synthetic=allow_syn)
-        if col_mesh is not None:
-            if col_pad > 0:
-                forcing_year, _, _ = pad_columns_repeat_axis(
-                    forcing_year, ncol_real, n_devices, axis=1
-                )
-            forcing_year = _shard_tree_axis(forcing_year, 1, ncol_step)
+        if col_mesh is not None and col_pad > 0:
+            forcing_year, _, _ = pad_columns_repeat_axis(
+                forcing_year, ncol_active, n_devices, axis=1
+            )
         doy_year = jnp.asarray(tq_year / _SEC_PER_DAY)
         # Transient cover: broadcast this chunk's calendar year across its steps as
         # a TRACED scan input (not a Python constant baked into the closure) so
@@ -1305,6 +1480,37 @@ def run(args) -> int:
         year_xs = jnp.full(n_step_year, float(year))
         # Slice each tape's GLOBAL slot indices to just this year's steps.
         slot_year_xs = {name: idx[mask] for name, idx in slot_idx_global.items()}
+        if _run_year_scan is None:
+            _run_year_scan = _build_year_scan_runner(
+                _step_body_with_static,
+                col_mesh=col_mesh,
+                config_step=config_step,
+                updater_inputs=updater_inputs,
+                lat_rad_step=lat_rad_step,
+                carbon_state=_carbon_state,
+                carbon_phi=_carbon_phi,
+                state_template=state,
+                tape_accums_template=tape_accums,
+                revert_count_template=revert_count,
+                carbon_carry_template=_carbon_carry,
+                forcing_template=forcing_year,
+                doy_template=doy_year,
+                year_xs_template=year_xs,
+                slot_xs_template=slot_year_xs,
+                ncol_step=ncol_step,
+            )
+            if col_mesh is not None:
+                (state, tape_accums, revert_count, _carbon_carry) = _place_with_specs(
+                    (state, tape_accums, revert_count, _carbon_carry),
+                    _run_year_scan.carry_specs,
+                    col_mesh,
+                )
+        if col_mesh is not None:
+            (forcing_year, doy_year, year_xs, slot_year_xs) = _place_with_specs(
+                (forcing_year, doy_year, year_xs, slot_year_xs),
+                _run_year_scan.xs_specs,
+                col_mesh,
+            )
         print(f"  year {year} ({n_step_year} steps) ...")
         # Only the PROGNOSTIC pools ride in the carry; in the prescribed lane the
         # carry slot is None (an empty pytree) and the step reads the closure
@@ -1340,39 +1546,40 @@ def run(args) -> int:
     # zeros placeholder — otherwise a slab NaN blow-up would silently PASS.
     # Strip any repeat-padded tail columns before host diagnostics / summaries.
     if col_pad > 0:
-        state_out = unpad_columns(state, ncol_real, col_pad, padded_mask=_state_pmask)
-        rc = np.asarray(revert_count)[:ncol_real]
+        state_out = unpad_columns(state, ncol_active, col_pad, padded_mask=_state_pmask)
+        rc = np.asarray(revert_count)[:ncol_active]
     else:
         state_out = state
         rc = np.asarray(revert_count)
+    land_sel = slice(None) if pack_land else land
     T_final = np.asarray(
         state_out.T_soil[:, 0] if is_multilayer else state_out.T_soil.data).ravel()
-    nan_land = int(np.isnan(T_final[land]).sum())
-    finite = np.all(np.isfinite(T_final[land]))
+    nan_land = int(np.isnan(T_final[land_sel]).sum())
+    finite = np.all(np.isfinite(T_final[land_sel]))
     status = "PASS" if (nan_land == 0 and finite) else "FAIL"
     print(f"land cells: {int(land.sum())} | NaN final T_soil_top over land: {nan_land} -> {status}")
-    if is_multilayer:
+    if is_multilayer and int(land.sum()) > 0:
         def rng(a):
-            return f"[{np.nanmin(a[land]):.2f}, {np.nanmax(a[land]):.2f}]"
+            return f"[{np.nanmin(a[land_sel]):.2f}, {np.nanmax(a[land_sel]):.2f}]"
         print(f"  final T_soil_top {rng(T_final)} K | "
               f"theta_top {rng(np.asarray(state_out.theta_soil[:, 0]))} | "
               f"snow_depth {rng(np.asarray(state_out.snow_depth))} kg/m2")
 
-    # --- NaN-revert diagnostics: how many land cells needed the atomic revert
-    #     guard, and where.  A non-zero count = the physics diverged on those cells
-    #     (boreal/Arctic; see docs/land/boreal_nan_diagnosis_plan.md).  The run
-    #     still finishes with a finite state instead of NaN-poisoning. ---
-    n_reverted_cells = int((rc[land] > 0).sum())
+    n_reverted_cells = int((rc[land_sel] > 0).sum())
     if n_reverted_cells:
         print(f"NaN-revert guard: {n_reverted_cells}/{int(land.sum())} land cells "
-              f"reverted >=1 step | {int(rc[land].sum())} total cell-steps | "
-              f"worst cell {int(rc[land].max())} steps (fluxes masked; tape var "
+              f"reverted >=1 step | {int(rc[land_sel].sum())} total cell-steps | "
+              f"worst cell {int(rc[land_sel].max())} steps (fluxes masked; tape var "
               f"'reverted' = per-cell revert fraction).")
     else:
         print("NaN-revert guard: no land cell required a revert (fully finite).")
     try:
         import xarray as xr
-        rc_map = np.where(land, rc, np.nan)
+        if pack_land:
+            rc_map = np.full(ncol, np.nan, dtype=np.float64)
+            rc_map[land_idx] = rc
+        else:
+            rc_map = np.where(land, rc, np.nan)
         if is_latlon:
             rc_da = xr.DataArray(rc_map.reshape(nlat, nlon), dims=("lat", "lon"),
                                  coords={"lat": lat_1d, "lon": lon_1d})
@@ -1418,7 +1625,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "common per-run change (chained warm starts)")
     ap.add_argument("--n-devices", type=int, default=1,
                     help="number of devices to shard land columns across via "
-                         "create_column_mesh (1 = unsharded default)")
+                         "shard_map on create_column_mesh (1 = unsharded default)")
+    ap.add_argument("--no-pack-land", action="store_true",
+                    help="disable land-only column packing (solve ocean cells too; "
+                         "for A/B timing or parity verification)")
     return ap
 
 
