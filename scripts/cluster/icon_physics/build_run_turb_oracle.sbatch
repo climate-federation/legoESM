@@ -91,11 +91,18 @@ export PYTHONPATH=$WT/src$(for d in "$WT"/packages/*/; do printf ":%s" "${d%/}";
 $PY "$PV/run_oracle.py" --lib "$B/build/turb_oracle/liboracle.so" --out "$OUT" --tag oracle
 $PY "$PV/run_oracle.py" --lib "$B/build/turb_r8/liboracle.so" --out "$OUT/r8" --tag r8 --compare "$OUT"
 $PY "$PV/run_oracle.py" --lib "$B/build/turb_cov/liboracle.so" --out "$OUT/cov" --tag cov
-# mutant control: one ULP on one banked output must make the comparison exit exactly 1
-mkdir -p "$OUT/mutant" && cp -r "$OUT/calls" "$OUT/mutant/calls"
-$PY -c "import numpy as np, sys; f=sys.argv[1]; d=dict(np.load(f)); d['out_shfl_s'][0]=np.nextafter(d['out_shfl_s'][0], np.inf); np.savez(f, **d)" "$OUT/mutant/calls/16_turbtran.npz"
-set +e; $PY "$PV/run_oracle.py" --out "$OUT/mutant" --tag mutant --compare "$OUT"; rc=$?; set -e
-[ "$rc" = 1 ] && echo "mutant control: exit 1 as required" || { echo "mutant control FAILED: exit $rc"; exit 3; }
+# mutant controls: a one-ULP change and a byte-only change (+0.0 -> -0.0) to one banked
+# output must each exit with exactly EXIT_MISMATCH (10); the undefined-element sentinel
+# planted in tcm (which ICON always writes) must exit with exactly EXIT_NONFINITE (11)
+mutant() {  # mutant <name> <file> <key> <python expression on array x> <expected exit>
+  rm -rf "$OUT/mut_$1" && mkdir -p "$OUT/mut_$1" && cp -r "$OUT/calls" "$OUT/mut_$1/calls"
+  $PY -c "import numpy as np, sys; f=sys.argv[1]; d=dict(np.load(f)); x=d['$3']; $4; np.savez(f, **d)" "$OUT/mut_$1/calls/$2"
+  set +e; $PY "$PV/run_oracle.py" --out "$OUT/mut_$1" --tag "mut_$1" --compare "$OUT"; rc=$?; set -e
+  [ "$rc" = "$5" ] && echo "mutant $1: exit $5 as required" || { echo "mutant $1 FAILED: exit $rc"; exit 3; }
+}
+mutant ulp 15_vertdiff.npz out_t_tens 'x[0,-1]=np.nextafter(x[0,-1], np.inf)' 10
+mutant negzero 15_vertdiff.npz out_qc_tens 'i=np.flatnonzero(x.view(np.uint64)==0)[0]; x.flat[i]=-0.0' 10
+mutant sentinel 16_turbtran.npz out_tcm 'x.view(np.uint64)[0]=0x7FF8DEADBEEF0001' 11
 ( cd "$B/build/turb_cov/obj" && for f in turb_transfer turb_diffusion turb_vertdiff turb_utilities; do
     "$GCC/bin/gcov" -b -c -o . "$ICON/src/atm_phy_schemes/$f.f90" > "$OUT/gcov_$f.log" 2>&1; done
   mkdir -p "$OUT/gcov" && cp -f ./*.gcov "$OUT/gcov/" 2>/dev/null || true )

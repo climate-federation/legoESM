@@ -119,10 +119,9 @@ def run(lib, outdir):
         st.update(out)
         st["tke"] = 0.5 * st["tke"] ** 2
         tran(-1 if step == 0 else 0, False)
-    finite = all(_finite(np.load(outdir / c["file"])) for c in calls)
     (outdir / "calls.json").write_text(json.dumps(
         {"k1500m": k1500, "kstart_moist": kmoist, "cfg": cfg, "calls": calls}, indent=1))
-    return calls, finite
+    return calls, check_bank(outdir)
 
 
 from oracle import DIFF, TRAN, VERT  # noqa: E402
@@ -132,15 +131,31 @@ _DIFF_KEYS = [k for k, _ in DIFF]
 _VERT_KEYS = [k for k, _ in VERT]
 
 
+# arrays in which ICON leaves elements undefined (measured, job 11785023: top level of
+# rhon and zvari, tket_hshr outside 2:ke); a sentinel anywhere else is a failure
+UNDEFINED_OK = {"rhon", "zvari", "tket_hshr"}
+EXIT_MISMATCH, EXIT_NONFINITE = 10, 11
+
+
 def _finite(npz):
-    """every value finite, except ICON-undefined INTENT(OUT) elements (SENTINEL)"""
+    """every value finite, except sentinels in the UNDEFINED_OK arrays"""
     for k in npz.files:
         x = npz[k]
         if x.dtype == np.float64:
-            bad = ~np.isfinite(x) & (x.view(np.uint64) != SENTINEL_BITS)
+            bad = ~np.isfinite(x)
+            if k.split("_", 1)[1] in UNDEFINED_OK:
+                bad &= x.view(np.uint64) != SENTINEL_BITS
             if bad.any():
                 return False
     return True
+
+
+def check_bank(d):
+    """bank complete (files == calls.json list) and finite"""
+    listed = sorted(c["file"] for c in json.loads((d / "calls.json").read_text())["calls"])
+    if not listed or listed != sorted(p.name for p in d.glob("*.npz")):
+        return False
+    return all(_finite(np.load(d / f)) for f in listed)
 
 
 def compare(a, b):
@@ -165,7 +180,8 @@ def compare(a, b):
 
 
 def main():
-    """Exit status: 0 ok; 1 comparison mismatch; 2 non-finite banked output."""
+    """Exit status: 0 ok; EXIT_MISMATCH banks differ; EXIT_NONFINITE a bank is incomplete or
+    holds a non-finite value outside UNDEFINED_OK sentinels; anything else is a crash."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--lib", help="omit to only compare an existing --out against --compare")
     ap.add_argument("--out", required=True)
@@ -175,13 +191,17 @@ def main():
     out = Path(a.out)
     if a.lib:
         calls, finite = run(a.lib, out / "calls")
-        print(f"[{a.tag}] {len(calls)} calls banked, all finite: {finite}")
+        print(f"[{a.tag}] {len(calls)} calls banked, complete and finite: {finite}")
         if not finite:
-            sys.exit(2)
+            sys.exit(EXIT_NONFINITE)
     if a.compare:
-        bad = compare(Path(a.compare) / "calls", out / "calls")
+        ref, cand = Path(a.compare) / "calls", out / "calls"
+        if not (check_bank(ref) and check_bank(cand)):
+            print(f"[{a.tag}] bank incomplete or non-finite")
+            sys.exit(EXIT_NONFINITE)
+        bad = compare(ref, cand)
         print(f"[{a.tag}] vs {a.compare}: " + ("BITWISE_EQUAL" if not bad else f"DIFFER {bad[:10]}"))
-        sys.exit(1 if bad else 0)
+        sys.exit(EXIT_MISMATCH if bad else 0)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
 ! BIND(C) entry points for the compiled ICON COSMO turbulence oracle (inwp_turb=icosmo),
 ! called via ctypes.  Scalars by VALUE, arrays as explicit-shape column-major buffers owned
-! by the caller.  Each entry forwards to ICON's own routine with exactly the arguments
-! (present optionals included) of the ICON 2026.10 call site it names; logical arrays and
-! flags travel as integers (nonzero = .TRUE.).
+! by the caller.  Each entry forwards to ICON's own routine with the arguments (present
+! optionals included) of the ICON 2026.10 call site it names, except the OpenACC ones: this
+! is a CPU build, so lacc=.FALSE. is passed and opt_acc_async_queue is omitted.  Logical
+! arrays and flags travel as integers (nonzero = .TRUE.).
 MODULE icon_turb_oracle
   USE, INTRINSIC :: iso_c_binding, ONLY: c_int, c_double
   USE mo_kind, ONLY: wp
