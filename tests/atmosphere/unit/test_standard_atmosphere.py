@@ -457,7 +457,7 @@ class TestDriverStandardICMPAS:
         flat = drv.state
         p_seed = np.asarray(flat.p_s.data)
         assert np.all(p_seed == p_seed[0])          # the MPAS seed is flat
-        z = 2000.0 * (1.0 + np.sin(np.asarray(drv.grid.latCell)))   # 0..4000 m
+        z = 1500.0 * (1.0 + np.sin(np.asarray(drv.grid.latCell)))   # 0..3000 m: above the L8 cutoff
         phis = constants.g * z
         drv.state = flat._replace(phis=flat.phis.replace(data=jnp.asarray(phis)))
         try:
