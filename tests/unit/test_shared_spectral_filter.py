@@ -81,3 +81,24 @@ def test_spectral_nh_has_no_filter_knob():
     assert "spectral_filter_order" not in fields
     assert not hasattr(spectral_nh.SpectralCompressibleEulerModel,
                        "_apply_spectral_filter")
+
+
+@pytest.mark.parametrize("other", [
+    np.array([2.0], dtype=np.float64),
+    np.array([1.0], dtype=np.float32),
+    np.array([[1.0]], dtype=np.float64),
+    np.array([np.nan], dtype=np.float64),
+])
+def test_withdrawal_verifier_rejects_changed_leaves(other):
+    """The parity instrument must reject values, dtype, shape and NaNs."""
+    import runpy
+    from pathlib import Path
+    verifier = runpy.run_path(str(Path(__file__).resolve().parents[2]
+                                 / "scripts/validate/nh_optin_withdrawal_defaults.py"))
+    reference = np.array([1.0], dtype=np.float64)
+    verifier["identical"](reference, reference.copy())
+    with pytest.raises(AssertionError):
+        verifier["identical"](reference, other)
+    verifier["must_fail"](lambda: verifier["identical"](reference, other))
+    with pytest.raises(AssertionError, match="planted violation was accepted"):
+        verifier["must_fail"](lambda: verifier["identical"](reference, reference.copy()))
