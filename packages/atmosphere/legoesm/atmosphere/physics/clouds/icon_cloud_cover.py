@@ -169,7 +169,7 @@ _ICON_CVD = _CPD - _ICON_RD         # PARAMETER cvd = cpd - rd
 _ICON_RDV = _ICON_RD / _RV          # PARAMETER rdv
 _ICON_SQRT3 = 1.7320508075688772935274463415058723   # iconmath mo_math_constants sqrt3
 _ICON_UC1, _ICON_UCL = 0.8, 1.0     # mo_physical_constants uc1, ucl
-_C1ES = 610.78                      # init_satpres_coeffs c1es
+_C1ES = 610.78   # satcurve-ok: ICON init_satpres_coeffs c1es; bitwise vs ICON's own curve (vote V5)
 # (c3les, c3ies, c4les, c4ies) per itype_satpres (1 = DWD/COSMO, ICON default; 2 = IFS)
 _SATPRES = {1: (17.269, 21.875, 35.86, 7.66), 2: (17.502, 22.587, 32.19, -0.7)}
 
@@ -185,7 +185,6 @@ _COSMO_ZEPCLC, _COSMO_ZEPH2O, _COSMO_ZCLWCM = 1.0e-8, 1.0e-9, 1.0e-9
 
 # --- cldcov_koe literals (mo_cldcov_koe.f90, ICON 2026.10) ---
 _KOE_DT40 = 40.0                     # zqisat at tmelt - 40 K
-_KOE_CONV_FAC_NUM, _KOE_CONV_FAC_DEN = 0.7, 10000.0   # convective cover factor 0.7/10000
 _KOE_SC_H300, _KOE_SC_H500 = 300.0, 500.0             # stratocumulus exp_lim (500 - zsc_top)/300 [m]
 _KOE_D15 = 15.0
 _KOE_P850, _KOE_P300 = 850e2, 300e2  # ice-cloud za pressure ramp [Pa]
@@ -208,6 +207,7 @@ _KOE_QCONV_QV = 0.1                  # convective condensate <= 0.1 qv
 # --- cover_cosmo literals (mo_cover_cosmo.f90) ---
 _COSMO_QI_LO, _COSMO_QI_HI = 1.0e-7, 8.0e-6   # thin-cirrus log ramp
 _COSMO_CLC_CON_MIN = 0.05
+_COSMO_CONV_FAC_NUM, _COSMO_CONV_FAC_DEN = 0.7, 10000.0   # convective cover 0.7/10000 (:219)
 _COSMO_DT_ICE1, _COSMO_DT_ICE2 = 5.0, 25.0     # ice fraction ramp below tmelt [K]
 _COSMO_INV_P0 = 1.0e-5               # Exner reference 1/(1e5 Pa)
 _COSMO_SIG95 = 0.95
@@ -286,6 +286,10 @@ def _validate_static(cfg: IconCloudCoverConfig) -> None:
             f"IconCloudCoverConfig.itype_icecloud_diag must be 1 or 2, got {cfg.itype_icecloud_diag!r}")
     if cfg.itype_satpres not in _SATPRES:
         raise ValueError(f"IconCloudCoverConfig.itype_satpres must be 1 or 2, got {cfg.itype_satpres!r}")
+    if cfg.tune_cu_alfa > 0.0 and cfg.tune_cu_cdnc <= _KOE_CDNC50:
+        # ICON divides by (tune_cu_cdnc - 50e6): zero or a sign-flipped ramp (vote Z1)
+        raise ValueError(f"IconCloudCoverConfig.tune_cu_cdnc must exceed {_KOE_CDNC50:g} when "
+                         f"tune_cu_alfa > 0, got {cfg.tune_cu_cdnc!r}")
 
 
 def icon_cloud_cover_constants(cfg: IconCloudCoverConfig) -> dict:
@@ -303,7 +307,7 @@ def icon_cloud_cover_constants(cfg: IconCloudCoverConfig) -> dict:
         rdocp=_ICON_RD / _CPD, lhv_cpdr=_ICON_ALV * (1.0 / _CPD),
         uc1=_ICON_UC1, ucl=_ICON_UCL, uc2=_ICON_SQRT3,
         log_1em7=math.log(_COSMO_QI_LO), log_8em6_m_log_1em7=math.log(_COSMO_QI_HI) - math.log(_COSMO_QI_LO),
-        conv_fac=_KOE_CONV_FAC_NUM / _KOE_CONV_FAC_DEN, d300=_KOE_SC_H300, d15=_KOE_D15,
+        conv_fac=_COSMO_CONV_FAC_NUM / _COSMO_CONV_FAC_DEN, d300=_KOE_SC_H300, d15=_KOE_D15,
         d55000=_KOE_P850 - _KOE_P300,
         d_cdnc50=float(cfg.tune_cu_cdnc) - _KOE_CDNC50,
         t_m50=_KOE_T_M50, p_m50=_KOE_P_M50, t_m25=_KOE_T_M25, p_m25=_KOE_P_M25,

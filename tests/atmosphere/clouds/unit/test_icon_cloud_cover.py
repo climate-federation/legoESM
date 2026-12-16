@@ -52,6 +52,10 @@ def test_fixtures_cover_every_routine_and_switch():
               "tune_tau_shallow"):
         assert k in seen, k
     assert {m["opts"]["inwp_cldcover"] for m in META.values() if m["kind"] == "simple"} == {0, 5}
+    default = icc.IconCloudCoverConfig()
+    for name, m in META.items():          # every variant really changes what it names
+        for k, v in m.get("config", {}).items():
+            assert v != getattr(default, k), (name, k)
     taus = META["koe_tau"]["config"]
     assert len({taus["tune_tau_shallow"], taus["tune_tau_mid"], taus["tune_tau_deep"]}) == 3
 
@@ -77,7 +81,8 @@ def test_config_update_is_cldcov_koe_init():
     assert r._replace(**{k: getattr(a, k) for k in icc.KOE_REINIT_FIELDS}) == a
 
 
-@pytest.mark.parametrize("bad", [dict(icpl_turb_clc=3), dict(itype_icecloud_diag=0), dict(itype_satpres=3)])
+@pytest.mark.parametrize("bad", [dict(icpl_turb_clc=3), dict(itype_icecloud_diag=0), dict(itype_satpres=3),
+                                 dict(tune_cu_alfa=0.5, tune_cu_cdnc=50e6)])
 def test_unknown_switch_raises(bad):
     with pytest.raises(ValueError):
         icc.icon_cloud_cover_constants(icc.IconCloudCoverConfig(**bad))

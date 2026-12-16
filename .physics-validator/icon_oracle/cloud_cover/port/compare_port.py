@@ -67,8 +67,6 @@ def run_koe(z, m, widths):
     res = {k: np.asarray(getattr(out, k)) for k in KOE_OUT}
     ref = {k: z[f"out_{k}"] for k in KOE_OUT if k != "lstratocumulus"}
     ref["lstratocumulus"] = z["out_lstrato"] != 0
-    if res["lstratocumulus"].dtype != np.bool_:
-        ref["lstratocumulus"] = ref["lstratocumulus"].astype(res["lstratocumulus"].dtype)
     extra = {"qv_tot untouched": bool(np.array_equal(z["out_qv_tot"], z["in_qv_tot"]))}
     return res, ref, extra
 
@@ -139,7 +137,7 @@ def main():
         widths = icc.ICON_CLOUD_COVER_HARD_LIMIT if a.widths == "hard" else None
         res, ref, extra = RUNNERS[m["kind"]](z, m, widths)
         for k in res:
-            if np.shape(res[k]) != np.shape(ref[k]) or (np.asarray(ref[k]).dtype == np.bool_) != (np.asarray(res[k]).dtype == np.bool_):
+            if np.shape(res[k]) != np.shape(ref[k]) or np.asarray(res[k]).dtype != np.asarray(ref[k]).dtype:
                 raise AssertionError(f"{name} {k}: port {np.shape(res[k])} {np.asarray(res[k]).dtype} vs oracle "
                                      f"{np.shape(ref[k])} {np.asarray(ref[k]).dtype}")
         rec = {k: stats(np.asarray(res[k], np.float64), np.asarray(ref[k], np.float64)) for k in res}

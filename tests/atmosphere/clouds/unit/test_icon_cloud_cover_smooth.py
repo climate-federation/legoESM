@@ -175,3 +175,46 @@ def test_omitted_widths_are_the_config_defaults(name):
     for k in hard:
         np.testing.assert_array_equal(omitted[k], explicit[k], err_msg=k)
     assert any(np.any(omitted[k] != hard[k]) for k in hard)
+
+
+def test_cc_tot_stays_in_unit_interval_at_the_default():
+    """Every KOE fixture at the default widths: 0 <= cc_tot <= 1 (vote Y1)."""
+    for name, (z, m) in CASES.items():
+        if m["kind"] == "koe":
+            cc = sg.run(z, m, DEFAULTS)["cc_tot"]
+            assert np.all((cc >= 0.0) & (cc <= 1.0)), (name, float(cc.min()), float(cc.max()))
+
+
+@pytest.mark.parametrize("ab", [(0.0, 0.0), (1.0, 1.0), (0.5, 0.5), (1.0, 0.999), (0.0, 1e-300)])
+def test_cc_tot_combination_has_finite_gradients_at_degenerate_points(ab):
+    """smooth min(smooth max(cc_turb, cc_conv), 1): finite derivative where the relative
+    band has zero width (both 0) and on its edges (review round 2)."""
+    from legoesm.atmosphere.physics.microphysics.icon_switches import Switches
+
+    sw = Switches(DEFAULTS)
+
+    def f(a, b):
+        c = sw.max(a, b)
+        return sw.min(c, jnp.ones_like(c))
+    g = jax.grad(f, argnums=(0, 1))(*map(jnp.asarray, ab))
+    assert all(np.isfinite(float(x)) for x in g), g
+    assert float(f(*map(jnp.asarray, ab))) <= 1.0
+
+
+def test_ice_diag2_vjp_finite_at_zero_ice_number():
+    """itype_icecloud_diag 2 at the default: finite VJP w.r.t. qni, rho and deltaz with
+    qni = 0 cells present (the sqrt radicand goes through Switches.safe)."""
+    z, m = CASES["koe_ice_diag2"]
+    cfg = sg.cp.koe_config(m)
+    a = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
+    a["lstratocumulus"] = a.pop("lstrato") != 0
+    assert (a["qni"] == 0.0).any()
+    f0 = icc.KoeFields(**{k: jnp.asarray(a[k]) for k in icc.KoeFields._fields})
+    c = icc.icon_cloud_cover_constants(cfg)
+
+    def loss(qni, rho, dz):
+        o = icc.icon_cldcov_koe(f0._replace(qni=qni, rho=rho, deltaz=dz), c, cfg, linit=False,
+                                dtime=m["opts"]["dtime"])
+        return jnp.sum(o.cc_tot) + jnp.sum(o.qi_tot) / jnp.max(jnp.abs(o.qi_tot))
+    g = jax.grad(loss, argnums=(0, 1, 2))(f0.qni, f0.rho, f0.deltaz)
+    assert all(np.isfinite(np.asarray(x)).all() for x in g)

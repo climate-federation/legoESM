@@ -99,6 +99,7 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | Y3 | document "inputs finite everywhere" (vs safe operands in inactive cells) | A | A | B | A |
 | Y4 | document double-build parity for REAL(vp) outputs | A | A | A | A |
 | Y5 | thin bottom layers in the synthetic grid (vs separate cover_cosmo fixture) | A | A | B | A |
+| Z1 | config raises when tune_cu_alfa > 0 and tune_cu_cdnc <= 50e6 (ICON divides by tune_cu_cdnc - 50e6) | A | A | CODEX_Z1 | A |
 
 ## Review record
 
@@ -113,3 +114,13 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
   Into the wiring question: index inputs (kcinv, kctop, ktype) come from state-dependent
   selections once wired; EIS, inversion index, ground T and CDNC are derivable or config, the
   missing producers are the turbulence saturation-deficit variance and the convective fields.
+- Round 2 (head 01b6a66218): codex FIX (6), GLM FIX (3 blocking). Fixed: Z1 config error;
+  hard compare requires equal dtypes and compares `lstratocumulus` as booleans; tests for
+  variant configs differing from the default, finite VJP w.r.t. qni / rho / deltaz with
+  qni = 0 (ice diag 2), finite gradients of the cc_tot combination at (0,0), (1,1), band
+  edges, cc_tot in [0, 1] on every KOE fixture; convective factor moved to the COSMO block.
+  Rejected: GLM 0/0 in smooth max at a = b = 0 (core.smooth._unit_ramp divides only inside the
+  band, double where; test added); GLM width -> 0 form mismatch (hard mode is the same
+  Switches path with fmax / fmin; the extra min only exists when a width is > 0); codex writes
+  to the wrapper's converted integer / logical copies (they are passed to INTENT(IN) dummies,
+  which gfortran refuses to assign at compile time).
