@@ -911,7 +911,9 @@ class TestRRTMGP:
         assert (gm["cfc11"], gm["cfc12"]) == (2.2e-10, 5.0e-10)
         pi = base._replace(hcfc22_pptv=0.0, ccl4_pptv=0.025, cf4_pptv=34.05,
                            cfc11_pptv=1.5, cfc12_pptv=3.0)
-        assert RRTMGP._optics_cache_key(pi) != RRTMGP._optics_cache_key(base)
+        for gas in ("hcfc22_pptv", "ccl4_pptv", "cf4_pptv", "cfc11_pptv", "cfc12_pptv"):
+            one = base._replace(**{gas: getattr(pi, gas)})
+            assert RRTMGP._optics_cache_key(one) != RRTMGP._optics_cache_key(base), gas
         gm = RRTMGP._build_optics_and_vmr(pi)[1].global_means
         assert gm["cfc22"] == 0.0
         assert (gm["cfc11"], gm["cfc12"]) == pytest.approx((1.5e-12, 3.0e-12), rel=1e-15, abs=0.0)
