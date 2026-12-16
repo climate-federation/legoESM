@@ -168,6 +168,9 @@ def test_good_mask_drops_fill_and_out_of_range(mc):
     flds = {"LST_Day_CMG": (np.array([0, 7499, 7500, 15000], np.uint16), at), "QC_Day": (np.zeros(4, np.uint8), {})}
     g = mc.good_mask(flds, "LST_Day_CMG", mc.PRODUCTS["MOD11C1"]["good"]["LST_Day_CMG"])
     np.testing.assert_array_equal(g, [0, 0, 1, 1])
+    flds["LST_Day_CMG"] = (flds["LST_Day_CMG"][0], {"_FillValue": 0})  # no valid_range: fill still dropped
+    g = mc.good_mask(flds, "LST_Day_CMG", mc.PRODUCTS["MOD11C1"]["good"]["LST_Day_CMG"])
+    np.testing.assert_array_equal(g, [0, 1, 1, 1])
 
 
 def test_pixel_centre_ties_straddling_row_and_dateline(mc):
