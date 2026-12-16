@@ -135,7 +135,7 @@ def compare_mode(a, b):
     for fa in files:
         za, zb = np.load(fa), np.load(b / fa.name)
         for k in za.files:
-            if not np.array_equal(za[k].view(np.uint8), zb[k].view(np.uint8)):
+            if not np.array_equal(np.atleast_1d(za[k]).view(np.uint8), np.atleast_1d(zb[k]).view(np.uint8)):
                 bad += 1
                 print(f"DIFF {fa.stem}/{k}")
     print(f"RESULT compare {'BITWISE' if bad == 0 else f'{bad} arrays differ'}")
