@@ -16,7 +16,7 @@ Saturation: ``mo_granules_phys`` ``fgew`` / ``fgee`` / ``fgqs`` / ``dqsdt`` afte
 in-module like the ICON graupel ports: the repo curves differ from ICON's and the
 oracle comparison is bitwise.
 
-Bitwise translation (``.physics-validator/icon_oracle/cloud_cover/RULES.md``): every IF
+Bitwise translation (``.physics-validator/icon_oracle/cloud_cover/port/RULES.md``): every IF
 is a ``where`` on the same condition; MIN/MAX keep gfortran 8's operand order and NaN
 rule (:mod:`legoesm.atmosphere.physics.microphysics.icon_switches`); every expression
 keeps the Fortran evaluation order; EXP / LOG / real ``**`` go through the ``_exp`` /
@@ -46,10 +46,20 @@ Not smoothed (state-independent selections, vote V9): the integer inputs ``ktype
 config switches.  The traced exponent of ``(|zaux|/(par1 deltaq))**(2 - sc_exp)`` takes
 its base through ``Switches.safe`` in the differentiable mode (forward unchanged, V10).
 
+Absence tests (``q < floor``, ``q <= floor``) are 1 minus the presence band, exactly 1
+at ``q <= floor``; inclusive comparisons ``a <= b`` keep the hard value at the tie
+(``pgeo/g <= zsc_top`` ties exactly at the inversion level; votes X1, X2).
+
 KNOWN DIFFERENCE (smooth default vs ICON): measured per fixture column and stored with
-the tests (``tests/atmosphere/clouds/unit/icon_cloud_cover_smooth_gaps.json``);
-:data:`ICON_CLOUD_COVER_HARD_LIMIT` (all five widths 0) recovers ICON bitwise on the
-banked fixtures with the oracle compare's libm hooks and XLA flags.
+the tests (``tests/atmosphere/clouds/unit/icon_cloud_cover_smooth_gaps.json``, job
+11790734; gap = max |soft - hard| / max |hard| over the fixture array).  Largest per
+field on the synthetic fixtures, which put cells inside every band: presence 0.56 (a
+cell with qc + qi just above zcldlim), temperature 0.26 (surface theta jump inside
+0.1 K), comparison 0.031, positive part 0.023, limiter 3.5e-3.  Not measured on real
+ICON input.  :data:`ICON_CLOUD_COVER_HARD_LIMIT` (all five widths 0) recovers ICON
+bitwise on the banked fixtures with the oracle compare's libm hooks and XLA flags.
+No invariant is claimed: the routines are diagnostic (``qc_sgs`` and the temperature
+tendency of the sub-grid condensation are outputs, not applied here).
 
 Conventions: arrays ``[ncol, nlev]``, level 0 = model top (ICON ``k = 1``); ``rcld`` is
 ``[ncol, nlev+1]`` (half levels); ``iv_start`` / ``k_start`` 0-based, ``iv_end``

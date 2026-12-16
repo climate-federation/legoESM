@@ -3307,55 +3307,61 @@
     "file": "src/atm_phy_schemes/mo_cover_cosmo.f90",
     "line": 63,
     "name": "cover_cosmo",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icldm_rad=3 branch only (the one ICON NWP calls); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cloud_cover.f90",
     "line": 47,
     "name": "cloud_cover_simple",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "cases 0 and 5; oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
     "line": 68,
     "name": "cldcov_koe_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
     "line": 82,
     "name": "cldcov_koe",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
     "line": 37,
     "name": "cldcov_koe_public_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
     "line": 47,
     "name": "cldcov_koe_public",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    }
   ],
   "nwp_effective_radius": [
