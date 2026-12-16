@@ -129,9 +129,9 @@ def _restore_precision():
 
 
 def test_flat_deck_start_is_bitwise_unchanged(tmp_path, _restore_precision):
-    import jax
-    if jax.default_backend() != "cpu" or not jax.config.read("jax_enable_x64"):
-        pytest.skip("pinned on CPU with JAX_ENABLE_X64=1")
+    import os
+    if (os.environ.get("JAX_PLATFORMS"), os.environ.get("JAX_ENABLE_X64")) != ("cpu", "1"):
+        pytest.skip("pinned with JAX_PLATFORMS=cpu JAX_ENABLE_X64=1")
     got = ridge_start_sha(tmp_path)
     if got.pop("mesh") != _RIDGE_MESH_SHA:
         pytest.skip("regenerated MPAS mesh differs from the pinned one on this machine")
