@@ -415,8 +415,11 @@ def cumastrn_scales(fix, tdir, sets=SETS):
     def run():
         for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
             jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x))(x)
-    for c, (v, n) in sorted(S.p2(S.measure(None, run=run, modules=(M,), main=M)).items()):
-        print(f"_S_{c} = {v:.3g}  (n = {n})")
+    samples = S.measure(None, run=run, modules=(M,), main=M)
+    for c, (v, n) in sorted(S.p2(samples).items()):
+        w = getattr(M, "_W_" + c)
+        print(f"_S_{c} = {v:.3g}  (n = {n}); samples inside the current window "
+              f"(|x| < {w:.3g}): {int(np.sum(samples[c] < w))}")
 
 
 def cumastrn_stage(fix, tdir, mutant, sets=SETS):

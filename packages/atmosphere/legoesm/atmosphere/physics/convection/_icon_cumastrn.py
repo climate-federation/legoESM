@@ -91,18 +91,20 @@ CONV_GUST_MAX = 30.0  # :488
 # w = 0.01 x the 2nd percentile of |x| (x = distance to the switch point) per quantity
 # class over the ICON oracle fixtures, measured with the IFS port's recorder
 # (scripts/validate/oracle/bechtold_ifs/switch_scales.py, ICON mode); sequential
-# ratio caps use 0.01 x the ratio, an O(1) threshold 0.01 x the threshold. ---
+# ratio caps use 0.01 x the ratio, an O(1) threshold 0.01 x the threshold.  Measured
+# 2026-12-16, pin 9eb5c8fc2d, 4 arms x 3 sets (compare_port.py --stage cumastrn
+# --smooth scales); values of discarded lanes included, as the IFS port. ---
 _W_REL = 0.01
-_S_MF = 1.0  # [kg m-2 s-1] mass flux                          (placeholder: measured below)
-_S_DH = 1.0  # [J/kg] moist static energy excess / MSE difference
-_S_CAPE = 1.0  # [J/kg]
-_S_HEAT = 1.0  # [kg m-1 s-3] ZHEAT
-_S_TIME = 1.0  # [s] adjustment time scale
-_S_VEL = 1.0  # [m/s] updraught velocity, momentum excess
-_S_RATE = 1.0  # [kg m-2 s-1] detrainment-rate consistency
-_S_DDQF = 1.0  # [kg m-2 s-1] downdraught-top moisture flux test
-_S_QLIM = 1.0  # [kg/kg] detrained-condensate limiter: q + flux divergence step
-_S_LUDE = 1.0  # [kg m-2 s-1] detrained condensate
+_S_MF = 0.00609  # [kg m-2 s-1] mass flux
+_S_DH = 18.9  # [J/kg] moist static energy excess / MSE difference
+_S_CAPE = 17.9  # [J/kg]
+_S_HEAT = 1.0e-4  # [kg m-1 s-3] ZHEAT
+_S_TIME = 66.3  # [s] adjustment time scale
+_S_VEL = 1.59  # [m/s] updraught velocity, momentum excess
+_S_RATE = 4.41e-7  # [kg m-2 s-1] detrainment-rate consistency
+_S_DDQF = 2.1e-6  # [kg m-2 s-1] downdraught-top moisture flux test
+_S_QLIM = 8.77e-7  # [kg/kg] detrained-condensate limiter: q + flux divergence step
+_S_LUDE = 4.61e-11  # [kg m-2 s-1] detrained condensate
 _W_MF, _W_DH, _W_CAPE, _W_HEAT, _W_TIME, _W_VEL, _W_RATE, _W_DDQF, _W_QLIM, _W_LUDE = (
     _W_REL * v
     for v in (_S_MF, _S_DH, _S_CAPE, _S_HEAT, _S_TIME, _S_VEL, _S_RATE, _S_DDQF, _S_QLIM, _S_LUDE)

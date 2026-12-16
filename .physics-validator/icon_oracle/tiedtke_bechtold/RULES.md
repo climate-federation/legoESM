@@ -65,6 +65,20 @@ H4 RULE 5 scope = the IFS "partial" precedent (user decision 2026-11-12 for the 
 H5 reuse BechtoldConfig.ifs_hard_switches — 1/1/1.
 H6 smoothing order: glue, then CUASCN/CUBASEN, then CUDESCN/CUFLXN, each with its tests and gap table — 1/1/1.
 H7 budget tolerance = measured hard residual x 10 rounded up to a power of ten — author 1, GLM 1 (flag: absolute floor), codex 2 (same floor); adopted 1 with a roundoff floor (both reviewers).
+S1-S11 RULE 5 glue smoothing (author 1, GLM 1 on all; codex vote job revoked in the queue, majority 2/3 already):
+S1 smoothed glue sites = the IfsSmooth value switches (zdh floors, shallow/mid closures, ztau
+bounds, CAPE chain and clamps, ZHEAT/ZMFUB1 bounds, ZEPS, sequential caps, rate consistency,
+DD-top test, PLUDE limiter, ruvper clip, PEIS); S2 widths re-measured on the ICON fixtures
+with the IFS recorder; S3 keyword hard_switches=True, host default False via
+BechtoldConfig.ifs_hard_switches; S4 safe sqrt at 0; S5/S6 PCORE, TKE source, PVDDRAF kept
+hard (diagnostics); S7 PEIS smoothed (DH class); S8 regularising floors hard; S9 structural
+switches hard (KNOWN DIFFERENCE); S10 bitwise tests = hard limit, per-case gap table,
+check_grads per class; S11 water, enthalpy and dissipation-heating-vs-KE budgets.
+F1-F6 codex round-2 fixes (author 1, GLM 1 on all): F1 sequential caps use
+core.smooth.smooth_min_c1 (never above the cap); F2 other sites keep IfsSmooth (overshoot
+<= 4/27 w recorded); F3 keyword and p switches validated independently, lmsgwam rejected;
+F4 'out'-labelled persistent INOUT harness arrays take the fixture value; F5 one shared
+UNDEFINED list; F6 exact sqrt with hard switches, safe sqrt only smooth.
 
 ## Evidence
 
