@@ -79,6 +79,13 @@ record provenance → delete the raw file. Runs only via sbatch `--account=glab`
 - B4 a mean outside int16 or a count outside uint16 raises.
 - B5 Antarctica (Snow_Spatial_QA 252) never yields a snow value under A3.
 
+## Voted Task 2 choices C1-C3 (2026-12-16)
+- C1 CERES clear-sky = the `clr` fields only (adj_clr_*; not pristine / allnoaero) (a/a/a). CERES collection
+  CER_SYN1deg-Day_Terra-Aqua-NOAA20 Edition4B = C3880454279-LARC_CLOUD (CMR 2026-12-16, start 2000-03-01).
+- C2 data links ending .met are ignored; still exactly one data link required (author a, GLM a, codex b).
+- C3 OCO-2 day = YYMMDD in the file name (a/a/a). OCO-2 BLOCKED: GES DISC returns 401 after a successful URS
+  login (app not authorized in the Earthdata profile; user action).
+
 ## Review Focus
 1. Earthdata redirect/auth failure returns an HTML login page with HTTP 200 → detected, never parsed as HDF.
 2. Granule absent for a day (known MODIS outages) → `day_status` 2, listed, never zero-filled.

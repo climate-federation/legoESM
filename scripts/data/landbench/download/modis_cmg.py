@@ -20,14 +20,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import math
-import os
 import pathlib
 import re
-import shutil
-import uuid
 
 import netCDF4
 import numpy as np
@@ -36,16 +32,11 @@ import xarray as xr
 import zarr
 
 import earthdata as ed
-from _common import file_entry, git_sha, utcnow, write_atomic
+from earthdata import ERA5_SHAPE, ERA5_STORE, OK, era5_land
 
 NY, NX = 3600, 7200
-ERA5_SHAPE = (721, 1440)
-MAGIC = b"\x0e\x03\x13\x01"  # HDF4
-ERA5_STORE = "/burg/glab/projects/LandBench/raw/era5_land_hourly.zarr"
 STORE_ROOT = "/burg/glab/projects/LandBench/raw/modis_cmg"
 PERIOD = ("2000-01-01", "2023-12-31")
-OK, ABSENT = 1, 2
-CHECKED_ATTRS = ("_FillValue", "scale_factor", "add_offset", "valid_range")  # must be identical across granules
 
 
 def _lst_good(q):
@@ -132,26 +123,6 @@ def good_mask(fields, f, rule):
     return g
 
 
-def era5_land(era5_store=ERA5_STORE):
-    """The ERA5 store's land cell_index (store order) and provenance, after checking its grid registration."""
-    g = zarr.open_group(era5_store, mode="r")
-    if list(g.attrs["grid_shape"]) != list(ERA5_SHAPE):
-        raise ValueError(f"ERA5 grid_shape {g.attrs['grid_shape']} != {ERA5_SHAPE}")
-    idx = g["cell_index"][:]
-    i, j = idx // ERA5_SHAPE[1], idx % ERA5_SHAPE[1]
-    if not (np.allclose(g["lat"][:], 90 - 0.25 * i) and np.allclose(g["lon"][:], 0.25 * j)):
-        raise ValueError("ERA5 store lat/lon are not lat = 90 - 0.25 i, lon = 0.25 j")
-    info = {"era5_store": str(era5_store), "era5_lsm_rule": g.attrs.get("lsm_rule", ""),
-            "era5_cell_index_sha256": hashlib.sha256(np.ascontiguousarray(idx).tobytes()).hexdigest()}
-    return idx, info
-
-
-def _jsonable(v):
-    if isinstance(v, bytes):
-        return v.decode("latin-1")
-    return v.tolist() if hasattr(v, "tolist") else v
-
-
 def _corners(struct: str):
     m = [re.search(rf"{k}=\(([-\d.]+),([-\d.]+)\)", struct) for k in ("UpperLeftPointMtrs", "LowerRightMtrs")]
     if not all(m):
@@ -176,47 +147,16 @@ def read_fields(path, fields) -> dict:
             a = np.asarray(v[:])
             if a.shape != (NY, NX):
                 raise ValueError(f"{path}: {f} shape {a.shape} != {(NY, NX)}")
-            out[f] = (a.astype(a.dtype.newbyteorder("=")), {k: _jsonable(v.getncattr(k)) for k in v.ncattrs()})
+            out[f] = (a.astype(a.dtype.newbyteorder("=")), {k: ed.jsonable(v.getncattr(k)) for k in v.ncattrs()})
     return out
-
-
-def _hdf4(path) -> None:
-    with open(path, "rb") as f:
-        if f.read(4) != MAGIC:
-            raise ValueError(f"{path}: not an HDF4 file")
-
-
-def _sds(fields) -> dict:
-    """dtype + CHECKED_ATTRS of every SDS read (QC included): one scale/fill/dtype per field across granules."""
-    return {f: {"dtype": str(a.dtype), **{k: at.get(k) for k in CHECKED_ATTRS}} for f, (a, at) in fields.items()}
-
-
-def _check(g, fields) -> None:
-    for f, want in g.attrs["source_sds"].items():
-        got = _sds({f: fields[f]})[f]
-        for k in want:
-            if json.dumps(got[k]) != json.dumps(want[k]):
-                raise ValueError(f"{f}: granule {k}={got[k]!r} != store {want[k]!r}")
 
 
 def _validate(path, product, idx, times):
     """Open an existing store; raises unless its product, fields, cell_index, time axis and every data / count /
     status array's shape, dtype and chunks are the requested ones."""
-    g = zarr.open_group(path)
     good = list(PRODUCTS[product]["good"])
-    tv = g["time"]
-    t = pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"time": ("time", tv[:], dict(tv.attrs))})).time.values)
-    if not (g.attrs.get("product") == product and g.attrs.get("fields") == good
-            and np.array_equal(g["cell_index"][:], idx) and t.equals(pd.DatetimeIndex(times))):
-        raise ValueError(f"existing store {path} does not match the requested product / fields / cells / time axis")
-    tc, one = ((len(times), len(idx)), (1, len(idx))), ((len(times),), (1,))
-    want = {**{f: (*tc, "int16") for f in good}, **{f"{f}_count": (*tc, "uint16") for f in good},
-            "day_status": (*one, "uint8")}
-    for name, w in want.items():
-        a = g[name]
-        if (a.shape, a.chunks, str(a.dtype)) != w:
-            raise ValueError(f"existing store {path}: {name} shape/chunks/dtype {(a.shape, a.chunks, str(a.dtype))} != {w}")
-    return g
+    return ed.validate_store(path, times, idx, {"product": product, "fields": good},
+                             {**{f: "int16" for f in good}, **{f"{f}_count": "uint16" for f in good}})
 
 
 def create_store(path, product, idx, times, fields, extra) -> None:
@@ -224,38 +164,26 @@ def create_store(path, product, idx, times, fields, extra) -> None:
     must match (product, cells, time axis, fields, source SDS dtype/attrs) or this raises."""
     path = pathlib.Path(path)
     spec = PRODUCTS[product]
-    if path.exists():
-        _check(_validate(path, product, idx, times), fields)
-        return
-    tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), "lat": ("cell", 90 - 0.25 * (idx // ERA5_SHAPE[1])),
-                              "lon": ("cell", 0.25 * (idx % ERA5_SHAPE[1])), "cell_index": ("cell", idx)})
-    tmpl.attrs.update({"product": product, "concept_id": spec["concept"], "fields": list(spec["good"]),
-                       "source_sds": _sds(fields),
-                       "note": spec["note"] + " F = int16 mean of good-pixel codes (product scale/offset, rounded half "
-                               "away from zero, _FillValue if F_count == 0); F_count = uint16 good pixels. Good also "
-                               "needs value != _FillValue and inside valid_range.",
-                       "day_status": "0 unwritten, 1 ok, 2 granule absent after a complete CMR search (data = fill)",
-                       "cell_rule": "MODIS 0.05 deg pixel -> ERA5 0.25 deg cell (grid point +- 0.125 deg) holding its "
-                                    "centre, ties to the north/east cell; only the ERA5 store's land cells, its order",
-                       "cell_index": f"ERA5 row * {ERA5_SHAPE[1]} + col, lat = 90 - 0.25 row, lon = 0.25 col",
-                       "git_sha": git_sha(), "created_utc": utcnow(), **extra})
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-    tmpl.to_zarr(tmp, mode="w-", consolidated=False)
-    g = zarr.open_group(tmp)
-    for f in spec["good"]:
-        at = fields[f][1]
-        if "_FillValue" not in at:
-            raise ValueError(f"{f}: SDS has no _FillValue")
-        g.create_array(f, shape=(len(times), len(idx)), chunks=(1, len(idx)), dtype="i2",
-                       fill_value=at["_FillValue"], dimension_names=("time", "cell"), attributes=at)
-        g.create_array(f"{f}_count", shape=(len(times), len(idx)), chunks=(1, len(idx)), dtype="u2", fill_value=0,
-                       dimension_names=("time", "cell"), attributes={"long_name": f"good pixels averaged into {f}"})
-    g.create_array("day_status", shape=(len(times),), chunks=(1,), dtype="u1", fill_value=0, dimension_names=("time",))
-    try:
-        os.rename(tmp, path)
-    except OSError:  # a competing job published first: it must match
-        shutil.rmtree(tmp, ignore_errors=True)
-        create_store(path, product, idx, times, fields, extra)
+    if not path.exists():
+        arrays = {}
+        for f in spec["good"]:
+            at = fields[f][1]
+            if "_FillValue" not in at:
+                raise ValueError(f"{f}: SDS has no _FillValue")
+            arrays[f] = ("i2", at["_FillValue"], at)
+            arrays[f"{f}_count"] = ("u2", 0, {"long_name": f"good pixels averaged into {f}"})
+        attrs = {"product": product, "concept_id": spec["concept"], "fields": list(spec["good"]),
+                 "source_sds": ed.sds_record(fields),
+                 "note": spec["note"] + " F = int16 mean of good-pixel codes (product scale/offset, rounded half "
+                         "away from zero, _FillValue if F_count == 0); F_count = uint16 good pixels. Good also "
+                         "needs value != _FillValue and inside valid_range.",
+                 "cell_rule": "MODIS 0.05 deg pixel -> ERA5 0.25 deg cell (grid point +- 0.125 deg) holding its "
+                              "centre, ties to the north/east cell; only the ERA5 store's land cells, its order",
+                 "cell_index": f"ERA5 row * {ERA5_SHAPE[1]} + col, lat = 90 - 0.25 row, lon = 0.25 col", **extra}
+        coords = {"lat": 90 - 0.25 * (idx // ERA5_SHAPE[1]), "lon": 0.25 * (idx % ERA5_SHAPE[1]), "cell_index": idx}
+        if ed.publish_store(path, times, coords, attrs, arrays):
+            return
+    ed.check_sds(_validate(path, product, idx, times), fields)  # existing (or a competing job's) store must match
 
 
 def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) -> dict:
@@ -269,73 +197,38 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
     s = session or ed.session()  # download only; CMR is searched anonymously
     gs = ed.cmr_granules(spec["concept"], start, end, day_of=title_day)
     by = ed.by_day(gs)  # two granules for one day raise here, before any write
-    raw_of = lambda gr: raw_dir / ed.file_name(gr["url"])  # noqa: E731
     idx, info = era5_land(era5_store)
     first = max(PERIOD[0], ed.collection_start(spec["concept"]))
     times = time_axis(product, first)  # expected axis from CMR, never from the store under check
     if store.exists():
         g = _validate(store, product, idx, times)
     else:
-        days = [d for d in times.strftime("%Y-%m-%d") if d in by]
-        if not days:
-            raise ValueError(f"no {product} granule on a store day in {start}..{end} to initialise {store}")
-        g0 = by[days[0]]  # a store day: processed (and deleted) by the loop below
-        raw = ed.fetch_granule(g0["url"], raw_of(g0), s, validate=_hdf4)
-        try:
-            flds = read_fields(raw, spec["read"])
-        except Exception:
-            raw.unlink(missing_ok=True)  # unreadable granule: never kept in the raw cache
-            raise
+        flds = ed.read_first(by, times, start, end, label=product, raw_dir=raw_dir, session=s,
+                             validate=ed.check_hdf4, read=lambda raw: read_fields(raw, spec["read"]))
         create_store(store, product, idx, times, flds, {**info, "collection_start": first})  # failure keeps raw
         g = zarr.open_group(store)
-    n = len(idx)
-    t = pd.DatetimeIndex(xr.open_zarr(store, consolidated=False).time.values)
-    status, done, pos = g["day_status"], {"ok": [], "absent": []}, None
-    prov_dir.mkdir(exist_ok=True)
-    for k in np.flatnonzero((t >= pd.Timestamp(start)) & (t <= pd.Timestamp(end))):
-        day = t[k].strftime("%Y-%m-%d")
-        gr = by.get(day)
-        if status[k] == OK:
-            if not keep_raw:  # cleanup interrupted after commit: the committed file name, from provenance
-                name = json.loads((prov_dir / f"{day}.json").read_text())["file"]
-                if not name or name in (".", "..") or pathlib.PurePath(name).name != name:
-                    raise ValueError(f"provenance {day}: file {name!r} is not a bare file name")
-                (raw_dir / name).unlink(missing_ok=True)
-            continue
-        if status[k] == ABSENT:
-            status[k] = 0  # being rewritten: not "absent" until committed again
-        if gr is None:
-            for f in spec["good"]:
-                g[f][k] = np.full(n, g[f].fill_value, np.int16)
-                g[f"{f}_count"][k] = np.zeros(n, np.uint16)
-            write_atomic(prov_dir / f"{day}.json", json.dumps({
-                "day": day, "status": "absent", "concept_id": spec["concept"], "cmr_search": [start, end],
-                "cmr_granules_in_search": len(gs), "searched_utc": utcnow(), "git_sha": git_sha()}))
-            status[k] = ABSENT
-            done["absent"].append(day)
-            print(f"ABSENT {product} {day}", flush=True)
-            continue
-        raw = ed.fetch_granule(gr["url"], raw_of(gr), s, validate=_hdf4)
-        try:
-            flds = read_fields(raw, spec["read"])
-            _check(g, flds)
-        except Exception:
-            raw.unlink(missing_ok=True)  # unreadable / mismatching granule: never kept in the raw cache
-            raise
-        if pos is None:
-            pos = pixel_pos(idx)
+    n, pos = len(idx), []
+
+    def read(raw):
+        flds = read_fields(raw, spec["read"])
+        ed.check_sds(g, flds)
+        return flds
+
+    def write(k, flds):
+        if not pos:
+            pos.append(pixel_pos(idx))
         for f, rule in spec["good"].items():
-            mean, cnt = aggregate(flds[f][0], good_mask(flds, f, rule), pos, n, g[f].fill_value)
+            mean, cnt = aggregate(flds[f][0], good_mask(flds, f, rule), pos[0], n, g[f].fill_value)
             g[f][k], g[f"{f}_count"][k] = mean, cnt
-        write_atomic(prov_dir / f"{day}.json", json.dumps(file_entry(
-            raw, ed.clean_url(gr["url"]), day=day, status="ok", granule_id=gr["id"], title=gr["title"], updated=gr["updated"],
-            time_start=gr["time_start"], time_end=gr["time_end"])))
-        status[k] = OK
-        if not keep_raw:
-            raw.unlink()
-        done["ok"].append(day)
-        print(f"OK {product} {day} {gr['title']}", flush=True)
-    return done
+
+    def absent(k):
+        for f in spec["good"]:
+            g[f][k] = np.full(n, g[f].fill_value, np.int16)
+            g[f"{f}_count"][k] = np.zeros(n, np.uint16)
+
+    return ed.fill_steps(g, by, start, end, label=product, concept=spec["concept"], n_searched=len(gs),
+                         raw_dir=raw_dir, prov_dir=prov_dir, session=s, validate=ed.check_hdf4, read=read,
+                         write=write, absent=absent, keep_raw=keep_raw)
 
 
 def parity(product, store, hdf) -> list[dict]:

@@ -6,7 +6,7 @@
 #SBATCH -t 72:00:00
 #SBATCH -o /burg/glab/users/pg2328/landbench_inv/earthdata_%x_%A_%a.out
 # Run from a pinned worktree root. Earthdata login comes from ~/.netrc only (never put it here).
-# SRC=modis_cmg, CMD=run|parity, EXTRA="--product P [--store S]". A run covers ONE year: YEAR=Y, or an array
+# SRC=modis_cmg|ceres_syn1deg, CMD=run|parity, EXTRA="--product P [--store S]" (ceres: no --product). A run covers ONE year: YEAR=Y, or an array
 # task N = year 2000+N. There is no full-period default. Per product, years run from its collection start year
 # (MOD10C1, MOD11C1, MCD43C3: 2000; MYD10C1, MYD11C1: 2002; the partial start year is run once) through 2023:
 #   1. size gate = one FULL calendar year, 2003 for every product (all have full 2003 coverage):

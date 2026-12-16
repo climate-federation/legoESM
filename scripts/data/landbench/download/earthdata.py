@@ -2,18 +2,29 @@
 granule download. CMR is searched with an anonymous session (no netrc, no env). The download session reads the
 Earthdata login from ~/.netrc only (mode 0600 required; the NETRC env var is ignored) and sends it only on
 requests to https://urs.earthdata.nasa.gov (a data host redirects there for login); it is never printed or stored.
+Also the (time, cell) zarr store machinery shared by the gridded Earthdata products (modis_cmg, ceres_syn1deg):
+ERA5 land cell set, store create / validate, and the per-day fill loop (status, provenance, write order, raw cache).
 Imported by the sibling download scripts."""
 from __future__ import annotations
 
+import hashlib
+import json
 import netrc
+import os
 import pathlib
 import re
+import shutil
 import stat
+import uuid
 from urllib.parse import urlsplit
 
+import numpy as np
+import pandas as pd
 import requests
+import xarray as xr
+import zarr
 
-from _common import RETRIES, FetchError, fetch, get_json
+from _common import RETRIES, FetchError, fetch, file_entry, get_json, git_sha, utcnow, write_atomic
 
 CMR_GRANULES = "https://cmr.earthdata.nasa.gov/search/granules.json"
 CMR_COLLECTIONS = "https://cmr.earthdata.nasa.gov/search/collections.json"
@@ -84,8 +95,9 @@ def collection_start(concept_id, session=None) -> str:
 
 
 def _data_url(entry) -> str:
+    """The one https data link of a granule; links ending .met (ECS metadata sidecar, e.g. CERES) are ignored."""
     urls = [x["href"] for x in entry.get("links", []) if x.get("rel") == DATA_REL and not x.get("inherited")
-            and x["href"].startswith("https://")]
+            and x["href"].startswith("https://") and not urlsplit(x["href"]).path.endswith(".met")]
     if len(urls) != 1:
         raise FetchError(f"granule {entry.get('title')}: {len(urls)} https data links {[clean_url(u) for u in urls]}")
     return urls[0]
@@ -168,3 +180,159 @@ def fetch_granule(url, dest, session, validate=None, **kw):
         return fetch(url, dest, session=session, validate=validate, **kw)
     except Exception as e:
         raise FetchError(redact(f"{type(e).__name__}: {e}")) from None
+
+
+# ----------------------------------------------------------------------------- (time, cell) stores
+ERA5_SHAPE = (721, 1440)
+ERA5_STORE = "/burg/glab/projects/LandBench/raw/era5_land_hourly.zarr"
+HDF4_MAGIC = b"\x0e\x03\x13\x01"
+OK, ABSENT = 1, 2
+CHECKED_ATTRS = ("_FillValue", "scale_factor", "add_offset", "valid_range")  # must be identical across granules
+DAY_STATUS_NOTE = "0 unwritten, 1 ok, 2 granule absent after a complete CMR search (data = fill)"
+
+
+def era5_land(era5_store=ERA5_STORE):
+    """The ERA5 store's land cell_index (store order) and provenance, after checking its grid registration."""
+    g = zarr.open_group(era5_store, mode="r")
+    if list(g.attrs["grid_shape"]) != list(ERA5_SHAPE):
+        raise ValueError(f"ERA5 grid_shape {g.attrs['grid_shape']} != {ERA5_SHAPE}")
+    idx = g["cell_index"][:]
+    i, j = idx // ERA5_SHAPE[1], idx % ERA5_SHAPE[1]
+    if not (np.allclose(g["lat"][:], 90 - 0.25 * i) and np.allclose(g["lon"][:], 0.25 * j)):
+        raise ValueError("ERA5 store lat/lon are not lat = 90 - 0.25 i, lon = 0.25 j")
+    info = {"era5_store": str(era5_store), "era5_lsm_rule": g.attrs.get("lsm_rule", ""),
+            "era5_cell_index_sha256": hashlib.sha256(np.ascontiguousarray(idx).tobytes()).hexdigest()}
+    return idx, info
+
+
+def check_hdf4(path) -> None:
+    with open(path, "rb") as f:
+        if f.read(4) != HDF4_MAGIC:
+            raise ValueError(f"{path}: not an HDF4 file")
+
+
+def jsonable(v):
+    if isinstance(v, bytes):
+        return v.decode("latin-1")
+    return v.tolist() if hasattr(v, "tolist") else v
+
+
+def sds_record(fields) -> dict:
+    """name -> dtype + CHECKED_ATTRS of every field read ((array, attrs) pairs): one fill/scale/dtype per field."""
+    return {f: {"dtype": str(a.dtype), **{k: at.get(k) for k in CHECKED_ATTRS}} for f, (a, at) in fields.items()}
+
+
+def check_sds(g, fields) -> None:
+    """Granule fields must match the store's recorded source_sds."""
+    for f, want in g.attrs["source_sds"].items():
+        got = sds_record({f: fields[f]})[f]
+        for k in want:
+            if json.dumps(got[k]) != json.dumps(want[k]):
+                raise ValueError(f"{f}: granule {k}={got[k]!r} != store {want[k]!r}")
+
+
+def store_times(g) -> pd.DatetimeIndex:
+    tv = g["time"]
+    return pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"time": ("time", tv[:], dict(tv.attrs))})).time.values)
+
+
+def validate_store(path, times, cells, key_attrs: dict, dtypes: dict):
+    """Open an existing store; raises unless key_attrs, cell_index, the time axis and every (time, cell) array in
+    dtypes plus day_status have the requested shape, 1-step chunks and dtype."""
+    g = zarr.open_group(path)
+    if not (all(g.attrs.get(k) == v for k, v in key_attrs.items()) and np.array_equal(g["cell_index"][:], cells)
+            and store_times(g).equals(pd.DatetimeIndex(times))):
+        raise ValueError(f"existing store {path} does not match the requested product / fields / cells / time axis")
+    tc, one = ((len(times), len(cells)), (1, len(cells))), ((len(times),), (1,))
+    want = {**{f: (*tc, str(np.dtype(d))) for f, d in dtypes.items()}, "day_status": (*one, "uint8")}
+    for name, w in want.items():
+        a = g[name]
+        if (a.shape, a.chunks, str(a.dtype)) != w:
+            raise ValueError(f"existing store {path}: {name} shape/chunks/dtype {(a.shape, a.chunks, str(a.dtype))} != {w}")
+    return g
+
+
+def publish_store(path, times, coords: dict, attrs: dict, arrays: dict) -> bool:
+    """Build an empty (time, cell) store (coords: name -> per-cell array; arrays: name -> (dtype, fill, attrs);
+    1 time step per chunk; day_status 0) in a temp dir and rename it to path. False if another job published first."""
+    path = pathlib.Path(path)
+    n = len(next(iter(coords.values())))
+    tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), **{k: ("cell", v) for k, v in coords.items()}})
+    tmpl.attrs.update({**attrs, "day_status": DAY_STATUS_NOTE, "git_sha": git_sha(), "created_utc": utcnow()})
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+    tmpl.to_zarr(tmp, mode="w-", consolidated=False)
+    g = zarr.open_group(tmp)
+    for name, (dtype, fill, at) in arrays.items():
+        g.create_array(name, shape=(len(times), n), chunks=(1, n), dtype=dtype, fill_value=fill,
+                       dimension_names=("time", "cell"), attributes=at)
+    g.create_array("day_status", shape=(len(times),), chunks=(1,), dtype="u1", fill_value=0, dimension_names=("time",))
+    try:
+        os.rename(tmp, path)
+        return True
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return False
+
+
+def read_first(by, times, start, end, *, label, raw_dir, session, validate, read):
+    """Fetch and read the first granule on a store day, to initialise a store; an unreadable one is evicted (the
+    fill loop later reuses the cached file for that day)."""
+    days = [d for d in pd.DatetimeIndex(times).strftime("%Y-%m-%d") if d in by]
+    if not days:
+        raise ValueError(f"no {label} granule on a store day in {start}..{end} to initialise the store")
+    gr = by[days[0]]
+    raw = fetch_granule(gr["url"], raw_dir / file_name(gr["url"]), session, validate=validate)
+    try:
+        return read(raw)
+    except Exception:
+        raw.unlink(missing_ok=True)
+        raise
+
+
+def fill_steps(g, by, start, end, *, label, concept, n_searched, raw_dir, prov_dir, session, validate, read, write,
+               absent, keep_raw=False) -> dict:
+    """Fill the time steps of store group g inside [start, end]. Status 1 steps are skipped (their leftover raw file,
+    named in their provenance, is deleted unless keep_raw); a status 2 step is set to 0 before it is rewritten.
+    No granule for the day: absent(k) writes fill, provenance records the search, status 2. Else: fetch (validate)
+    -> data = read(raw) (a failure evicts the raw file) -> write(k, data) (a failure keeps it) -> provenance ->
+    status 1 -> raw deleted unless keep_raw. Returns {"ok", "absent"} day lists."""
+    t = store_times(g)
+    status, done = g["day_status"], {"ok": [], "absent": []}
+    prov_dir.mkdir(parents=True, exist_ok=True)
+    for k in np.flatnonzero((t >= pd.Timestamp(start)) & (t <= pd.Timestamp(end))):
+        day = t[k].strftime("%Y-%m-%d")
+        gr = by.get(day)
+        if status[k] == OK:
+            if not keep_raw:  # cleanup interrupted after commit: the committed file name, from provenance
+                name = json.loads((prov_dir / f"{day}.json").read_text())["file"]
+                if not name or name in (".", "..") or pathlib.PurePath(name).name != name:
+                    raise ValueError(f"provenance {day}: file {name!r} is not a bare file name")
+                (raw_dir / name).unlink(missing_ok=True)
+            continue
+        if status[k] == ABSENT:
+            status[k] = 0  # being rewritten: not "absent" until committed again
+        if gr is None:
+            absent(k)
+            write_atomic(prov_dir / f"{day}.json", json.dumps({
+                "day": day, "status": "absent", "concept_id": concept, "cmr_search": [start, end],
+                "cmr_granules_in_search": n_searched, "searched_utc": utcnow(), "git_sha": git_sha()}))
+            status[k] = ABSENT
+            done["absent"].append(day)
+            print(f"ABSENT {label} {day}", flush=True)
+            continue
+        raw = fetch_granule(gr["url"], raw_dir / file_name(gr["url"]), session, validate=validate)
+        try:
+            data = read(raw)
+        except Exception:
+            raw.unlink(missing_ok=True)  # unreadable / mismatching granule: never kept in the raw cache
+            raise
+        write(k, data)
+        write_atomic(prov_dir / f"{day}.json", json.dumps(file_entry(
+            raw, clean_url(gr["url"]), day=day, status="ok", granule_id=gr["id"], title=gr["title"],
+            updated=gr["updated"], time_start=gr["time_start"], time_end=gr["time_end"])))
+        status[k] = OK
+        if not keep_raw:
+            raw.unlink()
+        done["ok"].append(day)
+        print(f"OK {label} {day} {gr['title']}", flush=True)
+    return done

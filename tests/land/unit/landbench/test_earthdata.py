@@ -362,7 +362,7 @@ def _expect(a, q):
 def syn(mc, ed, tmp_path, monkeypatch):
     monkeypatch.setattr(mc, "NY", 4)
     monkeypatch.setattr(mc, "NX", 8)
-    monkeypatch.setattr(mc, "MAGIC", b"\x89HDF")
+    monkeypatch.setattr(mc.ed, "HDF4_MAGIC", b"\x89HDF")
     monkeypatch.setattr(mc, "PERIOD", ("2003-06-01", "2003-07-31"))
     rule = {"A": lambda f: f["Q"] <= 1}
     monkeypatch.setitem(mc.PRODUCTS, "TST", {"concept": "C9", "read": ["A", "Q"], "good": rule, "note": "test."})
@@ -581,7 +581,7 @@ def test_html_or_non_hdf_payload_refused(mc, syn, tmp_path):
     p = tmp_path / "x.hdf"
     p.write_bytes(b"<!DOCTYPE html><html>Earthdata Login</html>")
     with pytest.raises(ValueError, match="not an HDF4"):
-        mc._hdf4(p)
+        mc.ed.check_hdf4(p)
 
 
 def test_missing_field_raises(mc, syn, monkeypatch):
@@ -665,3 +665,146 @@ def test_no_credential_or_signed_url_in_outputs(mc, syn, tmp_path, monkeypatch, 
     assert "OK TST 2003-07-01" in out.out and "s3.x" in str(ei.value)  # the sentinels did reach the code
     for x in ("pw-SECRET-42", "user-XYZ", "CMR-SECRET", "STATE-SECRET", "SIG-SECRET", "netrc"):
         assert not any(x in b for b in blobs), x
+
+
+def test_data_url_ignores_met_but_two_data_links_raise(ed):
+    e = _entry(1, "2003-07-01", "CER_SYN1deg-Day_Terra-Aqua-NOAA20_Edition4B_401412.20030701")
+    e["links"] = [{"rel": ed.DATA_REL, "href": "https://h/d/CER.20030701"},
+                  {"rel": ed.DATA_REL, "href": "https://h/d/CER.20030701.met"}]
+    assert ed._data_url(e) == "https://h/d/CER.20030701"
+    e["links"].append({"rel": ed.DATA_REL, "href": "https://h/d/CER.20030701.nc"})
+    with pytest.raises(ed.FetchError, match="2 https data links"):
+        ed._data_url(e)
+
+
+# ----------------------------------------------------------------------------- ceres_syn1deg.py
+@pytest.fixture(scope="module")
+def ce(ed):
+    spec = importlib.util.spec_from_file_location("ceres_syn1deg", _DL / "ceres_syn1deg.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _brute_ceres(E, r, c):
+    """Degree-interval check: 1 deg cell (r, c) overlaps (positive area) an ERA5 cell set in E."""
+    n, s, w = 90 - r, 89 - r, -180 + c
+    for i, j in zip(*np.nonzero(E)):
+        la, lo = 90 - 0.25 * i, 0.25 * j
+        if min(n, la + 0.125, 90) - max(s, la - 0.125, -90) <= 1e-9:
+            continue
+        if any(min(w + 1, lo + 0.125 + sh) - max(w, lo - 0.125 + sh) > 1e-9 for sh in (-360, 0, 360)):
+            return True
+    return False
+
+
+def test_ceres_land_cells_dateline_poles_straddle(ce):
+    rc = lambda idx: {divmod(int(k), 360) for k in ce.land_cells(np.array(idx))}  # noqa: E731
+    assert rc([720]) == {(0, 0), (0, 359)}                 # North Pole row, lon 180: both sides of the dateline
+    assert rc([720 * 1440]) == {(179, 179), (179, 180)}    # South Pole row, lon 0: both sides of Greenwich
+    assert rc([4 * 1440 + 4]) == {(0, 180), (0, 181), (1, 180), (1, 181)}  # lat 89 / lon 1 straddle 4 cells
+    assert rc([5 * 1440 + 6]) == {(1, 181)}                # interior ERA5 cell: one 1 deg cell
+    rng = np.random.default_rng(2)
+    E = np.zeros((721, 1440), bool)
+    E[rng.integers(0, 721, 30), rng.integers(0, 1440, 30)] = True
+    kept = set(ce.land_cells(np.flatnonzero(E.ravel())).tolist())
+    for k in list(kept) + rng.integers(0, 180 * 360, 200).tolist():
+        assert (k in kept) == _brute_ceres(E, *divmod(int(k), 360)), divmod(int(k), 360)
+
+
+def _ceres_file(path, seed=1, comment="1 = TOA (30 km), 2 = 70mb, 3 = 200mb, 4 = 500mb, 5 = 850mb, 6 = Surface",
+                levels=(1, 2, 3, 4, 5, 6), fill_corner=True):
+    with netCDF4.Dataset(path, "w") as d:
+        d.set_auto_maskandscale(False)
+        for n, k in (("level", 6), ("latitude", 180), ("longitude", 360)):
+            d.createDimension(n, k)
+        lv = d.createVariable("level", "i4", ("level",))
+        lv.comment = comment
+        lv[:] = np.array(levels, "i4")
+        d.createVariable("latitude", "f4", ("latitude",))[:] = 89.5 - np.arange(180)
+        d.createVariable("longitude", "f4", ("longitude",))[:] = -179.5 + np.arange(360)
+        for q, f in enumerate(_CE_FIELDS):
+            v = d.createVariable(f, ">f4", ("level", "latitude", "longitude"), endian="big",
+                                 fill_value=np.float32(3.4028235e38))
+            v.set_auto_maskandscale(False)
+            v.setncatts({"units": "W m-2", "valid_range": np.array([0, 1500], "f4")})
+            a = (np.arange(6)[:, None, None] * 1000 + np.arange(180)[None, :, None] + np.arange(360) / 1000
+                 + q + seed * 0.25).astype("f4")
+            if fill_corner:
+                a[:, 0, 0] = np.float32(3.4028235e38)
+            v[:] = a
+    return path
+
+
+_CE_FIELDS = [f"adj_{s}_{b}_{d}" for s in ("all", "clr") for b in ("sw", "lw") for d in ("up", "dn")]
+
+
+def test_ceres_surface_level_found_by_label(ce, tmp_path):
+    p = _ceres_file(tmp_path / "a.nc", comment="1 = Surface, 2 = 850mb, 3 = 500mb, 4 = 200mb, 5 = 70mb, 6 = TOA")
+    f = ce.read_fields(p)
+    assert f["adj_all_sw_up"][0][5, 7] == np.float32(0 * 1000 + 5 + 7 / 1000 + 0.25)  # level 1 -> position 0
+    p = _ceres_file(tmp_path / "b.nc", levels=(6, 5, 4, 3, 2, 1))  # label 6 = Surface sits at position 0
+    assert ce.read_fields(p)["adj_clr_lw_dn"][0][5, 7] == np.float32(5 + 7 / 1000 + 7 + 0.25)
+    p = _ceres_file(tmp_path / "c.nc", comment="1 = TOA, 2 = 70mb, 3 = 200mb, 4 = 500mb, 5 = 850mb, 6 = Sfc")
+    with pytest.raises(ValueError, match="no unique Surface"):
+        ce.read_fields(p)
+
+
+_CE_ERA5 = np.array([720, 4 * 1440 + 4, 5 * 1440 + 6, 720 * 1440])  # dateline/pole, straddle, interior, S pole
+
+
+@pytest.fixture
+def cesyn(ce, tmp_path, monkeypatch):
+    monkeypatch.setattr(ce.ed, "HDF4_MAGIC", b"\x89HDF")
+    monkeypatch.setattr(ce, "PERIOD", ("2003-06-01", "2003-07-31"))
+    monkeypatch.setattr(ce, "era5_land", lambda p: (_CE_ERA5, {"era5_store": "x"}))
+    monkeypatch.setattr(ce.ed, "collection_start", lambda c: "2003-07-01")
+    st = {"days": ["2003-07-01", "2003-07-02", "2003-07-04"], "fetched": [], "src": tmp_path / "src"}
+    st["src"].mkdir()
+
+    def granules(concept, start, end, session=None, day_of=None):
+        return [{"title": f"CER.{d}", "url": f"https://h/CER.{d}", "size_mb": 0.0, "day": d, "id": f"G{d}",
+                 "updated": "u", "time_start": d, "time_end": d} for d in st["days"] if start <= d <= end]
+
+    def fetch(url, dest, session, validate=None):
+        day = url.rsplit("CER.", 1)[1]
+        st["fetched"].append(day)
+        f = _ceres_file(st["src"] / f"{day}.nc", seed=int(day[-2:]))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, dest)
+        validate(dest)
+        return dest
+    monkeypatch.setattr(ce.ed, "cmr_granules", granules)
+    monkeypatch.setattr(ce.ed, "fetch_granule", fetch)
+    st["store"] = tmp_path / "ceres.zarr"
+    return st
+
+
+def test_ceres_values_absent_day_and_resume(ce, cesyn):
+    d = ce.run(cesyn["store"], "2003-07-01", "2003-07-04", session=object())
+    assert d == {"ok": ["2003-07-01", "2003-07-02", "2003-07-04"], "absent": ["2003-07-03"]}
+    g = zarr.open_group(cesyn["store"])
+    cells = g["cell_index"][:]
+    np.testing.assert_array_equal(cells, ce.land_cells(_CE_ERA5))
+    assert 0 in cells and g["adj_all_sw_up"].dtype == np.float32
+    np.testing.assert_array_equal(g["day_status"][:4], [1, 1, 2, 1])
+    src = netCDF4.Dataset(_ceres_file(cesyn["src"] / "ref.nc", seed=2))
+    for f in _CE_FIELDS:  # values as served at the Surface level (position 5), incl. the unmasked fill at cell 0
+        np.testing.assert_array_equal(g[f][1], np.asarray(src[f][5]).ravel()[cells])
+    src.close()
+    assert g["adj_all_sw_up"][1, 0] == np.float32(3.4028235e38) and g["adj_all_sw_up"].attrs["units"] == "W m-2"
+    assert (g["adj_clr_lw_dn"][2] == np.float32(3.4028235e38)).all()  # absent day = fill
+    cesyn["fetched"].clear()
+    assert ce.run(cesyn["store"], "2003-07-01", "2003-07-04", session=object())["ok"] == []
+    assert cesyn["fetched"] == []  # resume: status 1 days skipped, still-absent day re-checked only
+
+
+def test_ceres_parity(ce, cesyn):
+    ce.run(cesyn["store"], "2003-07-02", "2003-07-02", keep_raw=True, session=object())
+    hdf = cesyn["store"].with_name("ceres.zarr.raw") / "CER.2003-07-02"
+    rows = ce.parity(cesyn["store"], hdf, "2003-07-02")
+    lc = ce.land_cells(_CE_ERA5)
+    assert len(rows) == 3 * 8 and {r["cell"] for r in rows} == {int(lc[0]), int(lc[len(lc) // 2]), int(lc[-1])}
+    zarr.open_group(cesyn["store"])["adj_clr_sw_dn"][1, -1] += 1
+    with pytest.raises(ValueError, match="parity"):
+        ce.parity(cesyn["store"], hdf, "2003-07-02")
