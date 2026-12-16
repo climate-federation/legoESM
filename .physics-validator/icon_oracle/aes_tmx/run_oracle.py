@@ -129,6 +129,11 @@ def fixtures_mode(lib_path, outdir):
         np.savez_compressed(outdir / f"{name}.npz", **arrs)
         bad = [k for k, v in out.items() if not np.all(np.isfinite(v))]
         print(f"case {name}: {len(out)} outputs, non-finite: {bad}")
+    v = np.array([np.nan, 1.0, -1.0, 0.0, -0.0, np.inf, -np.inf])
+    a, b = (F(x.ravel()) for x in np.meshgrid(v, v, indexing="ij"))
+    mx, mn = F(np.zeros(a.size)), F(np.zeros(a.size))
+    lib.oracle_minmax(I(a.size), ptr(a), ptr(b), ptr(mx), ptr(mn))
+    np.savez_compressed(outdir / "probe_minmax.npz", a=a, b=b, max=mx, min=mn)
     print(f"RESULT fixtures {len(fixtures.CASES)} cases written to {outdir}")
 
 

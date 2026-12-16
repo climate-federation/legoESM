@@ -26,7 +26,7 @@ ARMS["all"] = {k: getattr(DEFAULT, k) for k in tmx.TMX_WIDTH_FIELDS}
 
 
 def cases(fixdir):
-    for f in sorted(pathlib.Path(fixdir).glob("*.npz")):
+    for f in sorted(p for p in pathlib.Path(fixdir).glob("*.npz") if not p.name.startswith("probe_")):
         z = np.load(f)
         yield (f.stem, {k[3:]: z[k] for k in z.files if k.startswith("in_")},
                {k[4:]: z[k] for k in z.files if k.startswith("set_")})

@@ -127,7 +127,7 @@ def main():
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"libm={a.libm} widths={a.widths} mutant={a.mutant} node {platform.node()}")
     n_bad, n_tot, gaps = 0, 0, {}
-    for f in sorted(pathlib.Path(a.fixdir).glob("*.npz")):
+    for f in sorted(p for p in pathlib.Path(a.fixdir).glob("*.npz") if not p.name.startswith("probe_")):
         z = np.load(f)
         fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
         st = {k[4:]: z[k] for k in z.files if k.startswith("set_")}

@@ -60,7 +60,7 @@ atm_phy_aes/tmx/mo_tmx_numerics.f90 atm_phy_aes/tmx/mo_tmx_smagorinsky.f90
 @x:tmx_vdf_atmo_x.f90 @x:tmx_vert_interp_les_x.f90"
 
 build() {  # build <name> <flags>
-  local name=$1 flags=$2 O=$B/build/tmx_$1
+  local name=$1 flags=$2 O=$OUT/build/tmx_$1
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   $CMAKE -S "$B/ext/fortran-support" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
     -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$flags" -DCMAKE_C_FLAGS="-O0" \
@@ -91,16 +91,16 @@ build cov "$FLAGS_ORACLE --coverage"
   echo "flags_oracle $FLAGS_ORACLE"; echo "flags_r8 $FLAGS_R8"
   echo "glibc $(ldd --version | head -1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
-  for n in oracle r8 cov; do echo "lib_$n $(sha256sum "$B/build/tmx_$n/liboracle.so" | cut -d' ' -f1)"; done
+  for n in oracle r8 cov; do echo "lib_$n $(sha256sum "$OUT/build/tmx_$n/liboracle.so" | cut -d' ' -f1)"; done
 } > "$OUT/manifest.txt"
 
 for n in oracle r8 cov; do
-  $PY "$PV/run_oracle.py" fixtures "$B/build/tmx_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n exit $?"
+  $PY "$PV/run_oracle.py" fixtures "$OUT/build/tmx_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n exit $?"
   cat "$OUT/fix_$n.log"
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "compare oracle vs r8"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
-(cd "$B/build/tmx_cov/obj" && for f in mo_tmx_smagorinsky mo_tmx_numerics tmx_vdf_atmo_x tmx_vert_interp_les_x mo_math_utilities; do
+(cd "$OUT/build/tmx_cov/obj" && for f in mo_tmx_smagorinsky mo_tmx_numerics tmx_vdf_atmo_x tmx_vert_interp_les_x mo_math_utilities; do
    $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || true; done; cp -f ./*.gcov "$OUT/" 2>/dev/null || true)
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

@@ -344,4 +344,16 @@ CONTAINS
     END DO
   END SUBROUTINE oracle_energy_tendencies
 
+  ! PROBE: gfortran MAX / MIN on NaN and signed-zero operands, both operand orders (RULES.md T2).
+  SUBROUTINE oracle_minmax(n, a, b, mx, mn) BIND(C, name='oracle_minmax')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: a(n), b(n)
+    REAL(c_double), INTENT(OUT) :: mx(n), mn(n)
+    INTEGER :: i
+    DO i = 1, n
+      mx(i) = MAX(a(i), b(i))
+      mn(i) = MIN(a(i), b(i))
+    END DO
+  END SUBROUTINE oracle_minmax
+
 END MODULE icon_tmx_oracle

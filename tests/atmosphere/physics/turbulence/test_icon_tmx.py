@@ -20,6 +20,7 @@ import jax.numpy as jnp  # noqa: E402
 
 from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_constants  # noqa: E402
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax, fmin  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import icon_tmx as tmx  # noqa: E402
 from legoesm.timestepping.tridiagonal import thomas_solve  # noqa: E402
 
@@ -66,6 +67,17 @@ def test_icon_tmx_mutant_control_differs():
     line = [x for x in out.splitlines() if x.startswith("RESULT")][-1]
     assert "mutant=True" in line and " 0 differ" not in line, line
     assert "default/diffuse_1: DIFF" in out and "default/vdiff_ta_new: DIFF" in out, out[-4000:]
+
+
+def test_minmax_rule_matches_compiled_gfortran():
+    """RULES.md T2: the port's MAX / MIN (icon_switches) against gfortran 10.2 -O0 on
+    NaN, +-0 and +-inf operands in both orders, bitwise (probe_minmax.npz)."""
+    z = np.load(FIX / "probe_minmax.npz")
+    a, b = jnp.asarray(z["a"]), jnp.asarray(z["b"])
+    for name, f in (("max", fmax), ("min", fmin)):
+        got = np.asarray(f(a, b))
+        bad = ~(got.view(np.uint64) == z[name].view(np.uint64))
+        assert not bad.any(), (name, z["a"][bad], z["b"][bad], got[bad], z[name][bad])
 
 
 def test_icon_tdma_order_solves_the_system():
@@ -152,6 +164,21 @@ def test_rest_state_gradients_are_finite():
         g = vjp(jnp.ones_like(out))
         _, t = jax.jvp(f, (mp0, n2), (jnp.ones_like(mp0), jnp.ones_like(n2)))
         assert all(np.isfinite(np.asarray(x)).all() for x in (out, *g, t)), cfg
+
+
+def test_louis_zero_shear_float32_derivatives_are_finite():
+    """codex round 2: Ri = 2 N2 / MAX(1e-28, mp) must not form 1/1e-28**2 (overflow in
+    float32) in its derivative; zero and tiny shear, stable / neutral / unstable N2."""
+    cfg = tmx.IconTmxConfig()
+    sw = tmx._switches(cfg)
+    mp = jnp.asarray([[0.0, 0.0, 0.0, 1e-30, 1e-6]], dtype=jnp.float32)
+    n2 = jnp.asarray([[1e-4, 0.0, -1e-4, 1e-4, -1e-4]], dtype=jnp.float32)
+    f = lambda m, n: tmx.stability_term_louis(sw, m, n, tmx.rturb_prandtl(cfg), cfg.louis_constant_b,  # noqa: E731
+                                              jnp.float32(3.0), cfg.ri_abs_width)
+    out, vjp = jax.vjp(f, mp, n2)
+    _, t = jax.jvp(f, (mp, n2), (jnp.ones_like(mp), jnp.ones_like(n2)))
+    assert out.dtype == jnp.float32
+    assert all(np.isfinite(np.asarray(x)).all() for x in (out, *vjp(jnp.ones_like(out)), t))
 
 
 def test_default_jit_parity():

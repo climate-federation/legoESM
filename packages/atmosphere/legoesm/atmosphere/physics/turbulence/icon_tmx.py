@@ -85,7 +85,7 @@ from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import (
     t_from_internal_energy,
 )
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, fmax, fmin, if_
-from legoesm.core.smooth import abs_tanh, sqrt_positive_part_rel, validate_smoothing_width
+from legoesm.core.smooth import abs_tanh, sqrt_positive_part_rel, stable_div, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 __physics_contract__ = {
@@ -252,7 +252,7 @@ def stability_term_classic(mech_prod, bruvais, rpr, positive_part_rel_width):
 def stability_term_louis(sw, mech_prod, bruvais, rpr, louis_b, louis_factor, ri_abs_width):
     """``stability_term_louis``: ``Ri = 2 N2 / MAX(eps, mech_prod)``,
     ``f = MAX(1 - Ri rPr, MIN(1, (1/(1 + b s |Ri|))**4))``, ``SQRT(0.5 mech_prod f)``."""
-    ri = 2.0 * bruvais / fmax(_EPS_LOUIS, mech_prod)
+    ri = stable_div(2.0 * bruvais, fmax(_EPS_LOUIS, mech_prod))   # no 1/floor**2 in the derivative (fp32)
     louis = fmin(1.0, _pow(1.0 / (1.0 + louis_b * louis_factor * abs_tanh(ri, ri_abs_width)), _LOUIS_EXP))
     return _sqrt0(0.5 * mech_prod * sw.max(1.0 - ri * rpr, louis))
 
@@ -433,8 +433,9 @@ def brunt_vaisala(theta_v, wgtfac_c, wgtfacq_c, wgtfacq1_c, inv_ddqz_z_half):
     """``brunt_vaisala_freq``: ``g (thv(k-1) - thv(k)) inv_dz_half / thv_ic`` on the
     interior half levels; ICON does not write the top and surface half levels, they
     are returned as 0."""
-    th_ic = full_to_half(theta_v, wgtfac_c, wgtfacq_c, wgtfacq1_c)
-    n2 = _GRAV * (theta_v[:, :-1] - theta_v[:, 1:]) * inv_ddqz_z_half[:, 1:-1] / th_ic[:, 1:-1]
+    w = wgtfac_c[:, 1:-1]          # interior of full_to_half only: the boundary extrapolation is unused
+    th_ic = w * theta_v[:, 1:] + (1.0 - w) * theta_v[:, :-1]
+    n2 = _GRAV * (theta_v[:, :-1] - theta_v[:, 1:]) * inv_ddqz_z_half[:, 1:-1] / th_ic
     zero = jnp.zeros_like(n2[:, :1])
     return jnp.concatenate([zero, n2, zero], axis=1)
 
@@ -477,7 +478,8 @@ def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, q
 
 def update_energy_tendencies(dtime, dissipation_factor, mair, cvair, q_snocpymlt, u, u_new, v, v_new,
                              state_ta, tend_ta):
-    """``Update_energy_tendencies`` (mo_vdf.f90): kinetic-energy dissipation of the
+    """``Update_energy_tendencies`` (mo_vdf.f90), ``cvair = cv * mair`` [J m-2 K-1] and
+    ``mair`` [kg m-2] as ICON supplies them: kinetic-energy dissipation of the
     wind diffusion, ``0.5 mair f (u^2 - u_new^2 + v^2 - v_new^2) / dt`` [W/m^2], plus
     the snow-on-canopy melt heat ``-q_snocpymlt`` [W/m^2, surface input] in the lowest
     layer, added to the temperature tendency as ``heating / cvair``.  Returns
