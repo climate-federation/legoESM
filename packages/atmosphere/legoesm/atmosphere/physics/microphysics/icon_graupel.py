@@ -1099,12 +1099,10 @@ def icon_graupel_microphysics(
     between satad #1 and graupel and rediagnoses the pressure after satad #1
     (this call passes ``p_full`` unchanged); ICON's moist physics starts at
     ``kstart_moist`` (``htop_moist_proc`` = 22.5 km), this call at the top.
-    At the default widths the adjustment's smooth positivity floor puts
-    2.8e-8 kg/kg of cloud water (and as much negative vapour) into a fully
-    dry cell (measured; ICON's satad leaves it dry; vote R3: recorded, the
-    adjustment is reused unchanged); graupel's ``MAX(0, qv)`` then clips the
-    vapour debt, a net water source (fully dry column: 7.2e-4 kg/m^2 on the
-    first call, then ~7e-7 kg/m^2 per 60 s call, ``port/RULES.md``).  The
+    The adjustment condenses nothing at or below saturation (one-sided
+    smooth forms since 2026-12-16), so a fully dry column stays exactly dry
+    (``port/dry_column_probe.py``: 0 water created over 1000 calls; the
+    softplus forms used before created 9.0e-4 kg/m^2 on the first call).  The
     adjustment's 5000 Pa gate is a sigmoid (``gsam_satadj_p_min_width_pa``):
     half weight at 5000 Pa, fading out below, so the state can leave there
     supersaturated.
