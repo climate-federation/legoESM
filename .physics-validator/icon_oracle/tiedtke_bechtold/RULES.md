@@ -22,10 +22,10 @@ Bitwise configuration: x64, glibc `exp`/`pow` via the `_exp`/`_pow` hooks,
 | T5 | `IF (llgo_on(jl)) ...` column loop with `kidia:kfdia` | one column per call (KLON = 1 via vmap) | `where(mask, new, old)`; masked lanes evaluated on environment values (value-identical) |
 | T6 | `DO jkk=klev,MAX(ktdia,njkt1),-1` / `DO jk=jkk-1,MAX(ktdia,njkt2),-1`, `EXIT` when no column active | `ktdia`, `njkt1/2` static (phy_params) | nested `fori_loop` over the full static range; inactive levels masked (EXIT has no side effect) |
 | T7 | 1-based arrays, half levels `klev+1` | — | padded 1-based arrays, index 0 unused |
-| T8 | locals CUMASTRN never initialises (ZTENH etc. above KTDIA) | oracle passes zero buffers | port returns 0 there (pinned initialisation in both, ForTress trap) |
+| T8 | levels above KTDIA that CUININ/CUBASEN do not write | CUMASTRN zeroes its locals ZTENH/ZQENH/ZQSENH on 1..KLEV (:618-620); PTU/PQU/PLU are CUMASTRN arguments whose values there come from the caller | port returns 0 there; the CUMASTRN glue must pass the caller's PTU/PQU/PLU through (open) |
 | T9 | sequential recurrence `ptenh(jk)` from `ptenh(jk+1)` (CUININ :236) | — | `fori_loop` bottom-up, same rounding of each step |
 | T10 | stale work arrays across departure levels (CUBASEN ZTVU1/ZTVEN1) | — | carried in the loop state, written only where the Fortran writes |
-| T11 | block reductions that only gate work (`ANY(klab(:,jk+1)>0)` in CUASCN LLO3, `MAX(ktdia+1,MINVAL(kctop))` loop start in CUBIDIAG) | the per-column condition inside is at least as strict | per-column condition only; the block reduction is dropped (oracle-confirmed on the 12 trace cases) |
+| T11 | block reductions: `MAX(ktdia+1,MINVAL(kctop))` loop start in CUBIDIAG; `ANY(klab(:,jk+1)>0)` (LLO3) in CUASCN | CUBIDIAG: per-column `jk>=kctop` inside is at least as strict. CUASCN: the below-departure reset is NOT column-gated | CUBIDIAG: per-column condition only. CUASCN: block always entered = ICON _OPENACC semantics, equal to CPU for any block with convection (vote V1) |
 | T12 | non-recurrent level loop reading `a(jk-1)`/`a(jk+1)` of arrays it does not write (CUFLXN, CUDTDQN, CUDUDV) | read array not written earlier in the same loop | vectorised with shifted copies; recurrent loops (rain fall-out, CUBIDIAG) stay `fori_loop` |
 | T13 | output written from stale work values in columns without a downdraught (CUDDRAFN PDMFDE) | CUMASTRN never reads it | not returned (documented in the module docstring) |
 
@@ -42,6 +42,8 @@ D7 bitwise x64 + XLA flags + glibc hooks + mutant control — A/A/A.
 D8 `icon_satur_qsat` in `_ifs_thermo.py`, 0.5 cap hard (binds only where e_s > p/2) — A/A/A.
 D9 unreachable code at the default configuration not ported, listed below — A/A/A.
 D10 identical routines marked ported/oracle_match/tested after the oracle compare passes — A/A/A.
+V1 CUASCN LLO3: block always entered (ICON GPU semantics) vs per-column — 2/2/2 (author/GLM/codex).
+V2 CUFLXN KCBOT+1 write: KCBOT <= KLEV-1 documented precondition, no guard — 1/1/1.
 
 ## Evidence
 
@@ -50,8 +52,8 @@ D10 identical routines marked ported/oracle_match/tested after the oracle compar
 
 - in-situ stages on the oracle's own CUMASTRN inputs (banked/trace, job 11790727, instrumented
   CUMASTRN 444/444 bitwise vs uninstrumented): cuascn 288/288, cudescn (CUDLFSN+CUDDRAFN)
-  228/228, cuflxn 240/240, cutend (CUDTDQN+CUDUDV+CUBIDIAG) 60/60 ALL BITWISE (glibc exp);
-  mutants cuascn_detr 163/288, cuddrafn_entr 80/228, cuflxn_wetb 40/240, cubidiag_eps 60/60,
+  228/228, cuflxn 240/240 (228 port arrays + 12 ITOPM2 = 2 checks; PSNDE not returned, zero where read at the default), cutend (CUDTDQN+CUDUDV+CUBIDIAG) 60/60 ALL BITWISE (glibc exp);
+  mutants cuascn_detr 163/288, cuddrafn_entr 80/228, cuflxn_wetb 40/240, cutend_rmfsol (RMFSOL 1 -> 0.999) CAUGHT,
   cubasen_zmix 78/300 CAUGHT. Without glibc exp: cudescn 187/228 (max rel 6.2e-15), cuflxn 240/240.
 
 ## Not covered (UNCOVERED, not "passing")
@@ -60,6 +62,13 @@ CUASCN second call (`IF (lmfit)`, lmfit = .FALSE. at the default): not executed 
 port untested there. CUMASTRN closure glue (KTYPE, ZMFUB/ZMFUB1 closure, CAPE time scale,
 mass-flux rescaling, momentum updraught ZUU/ZVU, LMFUVDIS) not yet ported: next stage.
 SUCUMF (phy_params setup) not ported; the compare reads phy_params from the trace dumps.
+Preconditions taken from ICON's loop bounds, not guarded: KCBOT <= KLEV-1 (V2); KCTOP0 >= 1
+(CUMASTRN passes ICTOP0 = KLEV, mo_cumaster :689; CUASCN :416 resets it to MAX(JK,2) where
+PAPH < 400 hPa in non-convective columns).
+Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
+of PENTH/ZSENH; zero pivots in CUBIDIAG; CUFLXN negative-total-flux fixer (see coverage).
+Static settings with no port argument (lmfdd, lmfwetb, lmfglac, icpl_aero_conv, rmfsoltq,
+rmfsoluv) are hard-wired to the default; the wiring stage must reject other values.
 
 Not on the default convection call path, not ported: CUADJTQ KCALL 0/4/5 and LPHYLIN
 branches, CUADJTQS (lphylin = .FALSE. in ICON), CUSTRAT/CUBASMCN/CUENTR (call sites commented

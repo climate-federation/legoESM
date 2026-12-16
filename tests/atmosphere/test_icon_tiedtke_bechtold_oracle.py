@@ -63,7 +63,7 @@ def test_cuinit_mutant_is_caught():
 # In-situ stages: each routine on the oracle's own CUMASTRN inputs (trace dumps of
 # banked/trace, job 11790727; instrumented CUMASTRN outputs 444/444 bitwise).
 TRACE_STAGES = [("cuascn", 288, "cuascn_detr"), ("cudescn", 228, "cuddrafn_entr"),
-                ("cuflxn", 240, "cuflxn_wetb"), ("cutend", 60, "cubidiag_eps")]
+                ("cuflxn", 240, "cuflxn_wetb"), ("cutend", 60, "cutend_rmfsol")]
 
 
 @pytest.mark.parametrize("stage,n,mutant", TRACE_STAGES)
@@ -97,11 +97,16 @@ def test_icon_cudescn_cuflxn_nondefault_switch_raises():
 
 
 def test_icon_cubasen_nondefault_switch_raises():
+    """Through the public entry point; every non-default static switch."""
+    import inspect
+
     from legoesm.atmosphere.physics.convection import _icon_cuinit as C
-    with pytest.raises(ValueError):
-        C._defaults(2, False, False)
-    with pytest.raises(ValueError):
-        C._defaults(1, True, False)
+    n = sum(q.kind == q.POSITIONAL_OR_KEYWORD for q in inspect.signature(C.icon_cubasen).parameters.values())
+    kw = dict(entrorg=None, fac_entrorg=None, entstpc1=None, entstpc2=None, rdepths=None, texc=None,
+              qexc=None, mtnmask=None, ldland=None, ldlake=None)
+    for bad in (dict(itype_parcel_ascent=2), dict(lgrayzone_deepconv=True), dict(lvv_shallow_deep=True)):
+        with pytest.raises(ValueError):
+            C.icon_cubasen(*[None] * n, **kw, **bad)
 
 
 @pytest.mark.parametrize("arm,bundle", [("N13", T.icon_thermo), ("L13", T.lego_thermo)])

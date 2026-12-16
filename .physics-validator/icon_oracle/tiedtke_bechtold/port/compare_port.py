@@ -160,6 +160,7 @@ def cuascn_stage(tdir, state_dir, mutant):
     checks = []
     for arm, s, th, tr in trace_cases(tdir):
         st = json.loads(str(np.load(state_dir / f"{arm}_{s}.npz")["state"]))
+        assert "cuascn_1_pre.klev" in tr.files, f"{arm} {s}: CUASCN call 1 missing from trace"
         for call in [c for c in (1, 2) if f"cuascn_{c}_pre.klev" in tr.files]:
             pre = lambda k: tr[f"cuascn_{call}_pre.{k}"]  # noqa: E731
             post = lambda k: tr[f"cuascn_{call}_post.{k}"]  # noqa: E731
@@ -294,8 +295,8 @@ def cuflxn_stage(tdir, state_dir, mutant):
 
 def cutend_stage(tdir, state_dir, mutant):
     """CUDTDQN and CUDUDV (with CUBIDIAG) on the oracle's own inputs, every arm/set."""
-    if mutant == "cubidiag_eps":   # pivot guard 1e-35 -> 1e-3: must fail
-        F.ZBIDIAG_EPS = 1.0e-3
+    if mutant == "cutend_rmfsol":   # implicit-solver weight 1 -> 0.999: must fail
+        F.RMFSOL = 0.999
     checks = []
     for arm, s, th, tr in trace_cases(tdir):
         for r, ar, sc, outs in (
@@ -305,8 +306,7 @@ def cutend_stage(tdir, state_dir, mutant):
                 ("cududv", ("paph", "puen", "pven", "zmfuus", "zmfdus", "zuu", "zud", "zvu", "zvd", "ptenu",
                             "ptenv"), ("kctop",), ("ptenu", "ptenv"))):
             if f"{r}_1_pre.klev" not in tr.files:
-                checks.append((f"{arm} {s} {r} NOT CALLED", False))
-                continue
+                raise SystemExit(f"{arm} {s}: {r} missing from trace")
             pre = lambda k: tr[f"{r}_1_pre.{k}"]  # noqa: E731
             K, ktdia, dt = int(pre("klev")), int(pre("ktdia")), float(pre("ptsphy"))
             a = [jnp.asarray(pad(pre(k))) for k in ar]
@@ -327,7 +327,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix", type=Path)
     ap.add_argument("--libm-exp", action="store_true")
-    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cubidiag_eps"])
+    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cutend_rmfsol"])
     ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     a = ap.parse_args()

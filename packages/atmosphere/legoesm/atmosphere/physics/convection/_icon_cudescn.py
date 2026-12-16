@@ -8,8 +8,8 @@ FAC_RMFDEPS, K950 detrainment below 950 hPa, buoyancy-driven organised entrainme
 it is a separate port; CUADJTQ and FOELHMCU are reused from :mod:`.._ifs_thermo`.
 
 Layout as :mod:`._icon_cuinit`.  Hard form only.  CUDDRAFN's PDMFDE output is not
-returned: CUMASTRN never reads it (and the source writes it from stale work values
-in columns without a downdraught, depending on the other columns of the block).
+returned, for any column: CUMASTRN never reads it (and the source writes it from stale
+work values in columns without a downdraught, depending on the other columns).
 """
 from __future__ import annotations
 

@@ -264,7 +264,8 @@ def icon_cudtdqn(th, K, ktdia, ptsphy, kctop, kdtop, ldcum, lddraf, paph, pgeoh,
                  pqen, pqenh, pqsen, plglac, plude, pmfu, pmfd, pmfus, pmfds, pmfuq, pmfdq, pmful,
                  pdmfup, pdpmel, ptent, ptenq, penth):
     """ICON CUDTDQN (RMFSOLTQ = 1, LEPCLD, not LPHYLIN; PSNDE = 0 as LMFDSNOW is off).
-    PENTH below KTDIA keeps its input (the Fortran zeroes KTDIA..KLEV only).
+    PENTH is INTENT(OUT) and written on KTDIA..KLEV only; below KTDIA the port passes
+    its input through (undefined in the Fortran).
     Returns dict: ptent, ptenq, penth."""
     rg, rcpd, rlmlt = th.RG, th.RCPD, th.RLMLT
     lev = jnp.arange(K + 1)

@@ -11,11 +11,12 @@ is a separate function; CUADJTQ and FOEALFCU are reused from :mod:`.._ifs_thermo
 Layout as :mod:`._icon_cuinit`: one column, 1-based padded arrays (full levels
 ``a[1..K]``, half levels ``a[1..K+1]``), ``ktdia`` static.  Hard form only.
 
-Column coupling: the source enters a level's ascent block once ANY column of the
-NPROMA block has had KLAB(JK+1) > 0 (LLO3).  The only column-visible effect of LLO3
-is the reset of PTU/PQU/PLU below the departure level (JK > KDPL), which binds only
-where the column's own KLAB(JK+1) > 0 already, so the port uses the column's own
-LLO3 (evidence: the 16-column oracle blocks match bitwise).
+Column coupling: on CPU the source enters a level's ascent block once ANY column of
+the NPROMA block has had KLAB(JK+1) > 0 (LLO3); under _OPENACC the block is always
+entered.  Inside, all work is gated per column except the reset of PTU/PQU/PLU below
+the departure level (JK > KDPL), which then hits every column.  The port takes the
+block as always entered (ICON GPU semantics; equal to CPU for any block with
+convection; vote V1 in RULES.md).
 """
 from __future__ import annotations
 
@@ -130,8 +131,7 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
               pmfuq=pmfuq, pmful=pmful, plude=zero, pdmfup=zero, pdmfen=zero, kcbot=kcbot,
               kctop=kctop, pmfude_rate=zero, pkineu=pkineu, zbuo=zero,
               pwmean=jnp.zeros((), f), zdpmean=jnp.zeros((), f), zoentr=jnp.zeros((), f),
-              zluold=jnp.zeros((), f), zpbase=jnp.zeros((), f), zptop0=jnp.zeros((), f),
-              llo3=jnp.bool_(False))
+              zluold=jnp.zeros((), f), zpbase=jnp.zeros((), f), zptop0=jnp.zeros((), f))
 
     def level(i, s):
         jk = K - 1 - i
@@ -168,8 +168,7 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         for nm in ("pmfu", "pmfus", "pmfuq"):
             s[nm] = kset(s[nm], jk + 1, g(nm, jk + 1) * zfac, capm)
         s["pmfub"] = jnp.where(capm, zmfmax, s["pmfub"])
-        s["llo3"] = s["llo3"] | (kl1 > 0)
-        llo3 = s["llo3"]
+        llo3 = True   # LLO3 block always entered (vote V1)
         # turbulent entrainment/detrainment, :657-672
         ik = jnp.maximum(1, s["kcbot"])
         upd = llo3 & s["ldcum"]

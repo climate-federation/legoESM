@@ -2504,7 +2504,7 @@
     "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "convection/_icon_cuascn.py; call 1 on oracle CUMASTRN inputs (trace job 11790727) 288/288 bitwise, mutant cuascn_detr CAUGHT; call 2 (lmfit) not executed at default, UNCOVERED; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuascn.py; call 1 on oracle CUMASTRN inputs (trace job 11790727) 288/288 bitwise; LLO3 block always entered (ICON GPU semantics, vote V1), mutant cuascn_detr CAUGHT; call 2 (lmfit) not executed at default, UNCOVERED; hard form only, RULE 5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
@@ -2591,7 +2591,7 @@
     "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "convection/_icon_cuflxn.py; 240/240 bitwise on oracle CUMASTRN inputs, mutant cuflxn_wetb CAUGHT; lmfdsnow/lconv_cdnc_interp raise; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuflxn.py; 228/228 port arrays bitwise on oracle CUMASTRN inputs (PSNDE not returned, zero at default), mutant cuflxn_wetb CAUGHT; lmfdsnow/lconv_cdnc_interp raise; hard form only, RULE 5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2601,7 +2601,7 @@
     "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "convection/_icon_cuflxn.py; with CUDUDV+CUBIDIAG 60/60 bitwise on oracle CUMASTRN inputs, mutant cubidiag_eps CAUGHT; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuflxn.py; with CUDUDV+CUBIDIAG 60/60 bitwise on oracle CUMASTRN inputs, mutant cutend_rmfsol CAUGHT; hard form only, RULE 5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
