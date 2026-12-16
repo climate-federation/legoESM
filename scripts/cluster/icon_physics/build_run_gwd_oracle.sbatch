@@ -43,6 +43,7 @@ build() {  # build <name> <flags>
   local name=$1 flags=$2 O=$OUT/build_$1
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   local cf="$flags -ffree-line-length-none -fPIC -J$O/mod -I$O/mod -I$ICON/src/include"
+  (cd "$O/obj" && $FC $cf -cpp -c "$B/ext/fortran-support/src/mo_iconlib_kind.F90" -o mo_iconlib_kind.o)
   (cd "$O/obj" && $FC $cf -c "$B/ext/iconmath/src/support/mo_math_constants.f90" -o mo_math_constants.o)
   for s in $SRCS; do
     case $s in
@@ -58,7 +59,7 @@ build oracle "$FLAGS"
 build cov "$FLAGS --coverage"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; $FC --version | head -1
-  echo "iconmath $(git -C "$B/ext/iconmath" rev-parse HEAD)"
+  for d in fortran-support iconmath; do echo "$d $(git -C "$B/ext/$d" rev-parse HEAD)"; done
   echo "flags $FLAGS"; echo "glibc $(ldd --version | head -1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
   for n in oracle cov; do echo "lib_$n $(sha256sum "$OUT/build_$n/liboracle.so" | cut -d' ' -f1)"; done
