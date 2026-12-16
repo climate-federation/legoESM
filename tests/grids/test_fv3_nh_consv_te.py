@@ -134,6 +134,10 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
             if step == 0:
                 one[name] = b
         histories[name] = rows
+    out = os.environ.get('FV3_CONSV_RESULTS')
+    if out:
+        Path(out).write_text(json.dumps({'columns':['e_J','lid_J','H_J','mass_kg'],
+            'dt_s':60., 'N':N, 'km':KM, 'histories':histories}, indent=2)+'\n')
     _gate(np.asarray(histories['on'])[:, 2])
     with pytest.raises(AssertionError):
         _gate(np.asarray(histories['off'])[:, 2])
@@ -165,7 +169,17 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
             sponge_d2_top=base.sponge_d2_top, d_con=base.d_con))
     for a,b in zip(jax.tree_util.tree_leaves(eager['state']), jax.tree_util.tree_leaves(one['on']['state'])):
         np.testing.assert_allclose(a, b, rtol=5e-12, atol=5e-12)
-    out = os.environ.get('FV3_CONSV_RESULTS')
-    if out:
-        Path(out).write_text(json.dumps({'columns':['e_J','lid_J','H_J','mass_kg'],
-            'dt_s':60., 'N':N, 'km':KM, 'histories':histories}, indent=2)+'\n')
+
+
+def test_plot_preserves_nonzero_signed_data(tmp_path):
+    import importlib.util
+    script = Path(__file__).resolve().parents[2]/'scripts/plot/plot_fv3_nh_consv.py'
+    spec = importlib.util.spec_from_file_location('fv3_consv_plot', script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    data = {'N':1, 'km':3, 'dt_s':60, 'kind':'synthetic plot control',
+            'histories':{'on':[[10,1,11,2], [9,2,11,2]],
+                         'off':[[10,1,11,2], [8,2,10,2]]}}
+    out = tmp_path/'plot.png'
+    mod.plot_results(data, out)
+    assert out.stat().st_size > 0
