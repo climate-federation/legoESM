@@ -7102,8 +7102,8 @@ def test_minor_halogen_flags_reach_rrtmgp():
     def rad(argv):
         r = rrtmgp_config_from_experiment(build_config_from_args(_postprocess_args(
             parser.parse_args(["--dataset", "analytical", *argv]), parser)))
-        return r.hcfc22_pptv, r.ccl4_pptv, r.cf4_pptv
+        return r.hcfc22_pptv, r.ccl4_pptv, r.cf4_pptv, r.cfc11_pptv, r.cfc12_pptv
 
-    assert rad([]) == (240.0, 75.0, 85.0)
-    assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025",
-                "--cf4-pptv", "34.05"]) == (0.0, 0.025, 34.05)
+    assert rad([]) == (240.0, 75.0, 85.0, 220.0, 500.0)
+    assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025", "--cf4-pptv", "34.05",
+                "--cfc11-pptv", "1.5", "--cfc12-pptv", "3"]) == (0.0, 0.025, 34.05, 1.5, 3.0)

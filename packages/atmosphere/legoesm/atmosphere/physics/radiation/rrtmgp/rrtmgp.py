@@ -378,6 +378,7 @@ class RRTMGP:
               config.liquid_optics, config.cam6_liquid_file,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
               config.hcfc22_pptv, config.ccl4_pptv, config.cf4_pptv,
+              config.cfc11_pptv, config.cfc12_pptv,
               x64, getattr(config, "compute_fp32", False))
 
   @staticmethod
@@ -518,8 +519,8 @@ class RRTMGP:
               "n2": _N2_MOLE_FRACTION,
               "co": 1.5e-7,
               "ccl4": config.ccl4_pptv * 1.0e-12,
-              "cfc11": 2.2e-10,
-              "cfc12": 5.0e-10,
+              "cfc11": config.cfc11_pptv * 1.0e-12,
+              "cfc12": config.cfc12_pptv * 1.0e-12,
               "cfc22": config.hcfc22_pptv * 1.0e-12,
               "cf4": config.cf4_pptv * 1.0e-12,
               "no2": 3.0e-10,

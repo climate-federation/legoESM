@@ -1000,6 +1000,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hcfc22-pptv", type=float, default=240.0)
     parser.add_argument("--ccl4-pptv", type=float, default=75.0)
     parser.add_argument("--cf4-pptv", type=float, default=85.0)
+    parser.add_argument("--cfc11-pptv", type=float, default=220.0)
+    parser.add_argument("--cfc12-pptv", type=float, default=500.0)
     parser.add_argument("--solar-s0", type=float, default=constants.S_0,
                         help="Total solar irradiance [W/m^2]")
     parser.add_argument("--tau-equator", type=float,
@@ -3587,6 +3589,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         hcfc22_pptv=args.hcfc22_pptv,
         ccl4_pptv=args.ccl4_pptv,
         cf4_pptv=args.cf4_pptv,
+        cfc11_pptv=args.cfc11_pptv,
+        cfc12_pptv=args.cfc12_pptv,
         S_0=args.solar_s0,
         tau_equator=args.tau_equator,
         tau_pole=args.tau_pole,

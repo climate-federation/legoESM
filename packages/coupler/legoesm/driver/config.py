@@ -2572,6 +2572,8 @@ class ExperimentConfig(NamedTuple):
     hcfc22_pptv: float = 240.0
     ccl4_pptv: float = 75.0
     cf4_pptv: float = 85.0
+    cfc11_pptv: float = 220.0
+    cfc12_pptv: float = 500.0
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6277,6 +6279,8 @@ class ExperimentConfig(NamedTuple):
             hcfc22_pptv=amip_cfg.hcfc22_pptv,
             ccl4_pptv=amip_cfg.ccl4_pptv,
             cf4_pptv=amip_cfg.cf4_pptv,
+            cfc11_pptv=amip_cfg.cfc11_pptv,
+            cfc12_pptv=amip_cfg.cfc12_pptv,
             S_0=amip_cfg.S_0,
             ozone_source=amip_cfg.ozone_source,
             ozone_forcing=getattr(amip_cfg, 'ozone_forcing', 'inline'),
@@ -6520,6 +6524,8 @@ class ExperimentConfig(NamedTuple):
             hcfc22_pptv=self.hcfc22_pptv,
             ccl4_pptv=self.ccl4_pptv,
             cf4_pptv=self.cf4_pptv,
+            cfc11_pptv=self.cfc11_pptv,
+            cfc12_pptv=self.cfc12_pptv,
             S_0=self.S_0,
             ozone_source=self.ozone_source,
             ozone_forcing=self.ozone_forcing,

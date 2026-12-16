@@ -4118,6 +4118,8 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         hcfc22_pptv=config.hcfc22_pptv,
         ccl4_pptv=config.ccl4_pptv,
         cf4_pptv=config.cf4_pptv,
+        cfc11_pptv=config.cfc11_pptv,
+        cfc12_pptv=config.cfc12_pptv,
         S_0=config.S_0,
         use_scan=getattr(config, 'rrtmgp_use_scan', None),
         gpoint_batch_size=getattr(config, 'rrtmgp_gpoint_batch_size', 0),

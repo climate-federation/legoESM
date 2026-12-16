@@ -38,6 +38,8 @@ ozone_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/vmro
 hcfc22_pptv: 0.0                       # CMIP6 pre-industrial (Lunt 2017 Sect. 4.2.3): 1850 global annual
 ccl4_pptv: 0.02500043                  # means of ghg_cmip6_UoM-CMIP-1-2-0_halogens_0000-2014.nc
 cf4_pptv: 34.04999924                  # (CFC_22, CCl4, CF4)
+cfc11_pptv: 0.0                        # CMIP6 1850 means of ghg_cmip6_UoM-CMIP-1-2-0_0000-2014.nc
+cfc12_pptv: 0.0                        # (CFC_11, CFC_12; user 2026-12-16)
 aerosol_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/aeropt_macv2sp_sw_b14_tot_1850-2014_MACv1bg_clim1850-1850.nc
 aerosol_ccn_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/aeropt_macv2sp_sw_b14_tot_1850-2014_MACv1bg_clim1850-1850.nc
 # solar: em2009_base 'solar_source: constant' = constants.S_0 = 1361.0 W/m2, modern orbit

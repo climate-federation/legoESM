@@ -151,6 +151,7 @@ def test_deepmip_eocene_decks_build(co2, tmp_path):
     assert f.ozone_file.endswith("_clim1850-1850.nc") and f.aerosol_file.endswith("_clim1850-1850.nc")
     assert f.aerosol_ccn_file == f.aerosol_file
     assert (f.hcfc22_pptv, f.ccl4_pptv, f.cf4_pptv) == (0.0, 0.02500043, 34.04999924)
+    assert (f.cfc11_pptv, f.cfc12_pptv) == (0.0, 0.0)
     assert c.ocean_ic == "deepmip_eocene"
     assert a.gravity_wave_drag == "mcfarlane" and a.mcfarlane_effgw_oro == 0.125
     assert a.subgrid_orography_path.endswith("deepmip_eocene_sso_2deg.nc")

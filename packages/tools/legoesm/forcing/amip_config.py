@@ -246,6 +246,8 @@ class AMIPExperimentConfig(NamedTuple):
     hcfc22_pptv: float = 240.0
     ccl4_pptv: float = 75.0
     cf4_pptv: float = 85.0
+    cfc11_pptv: float = 220.0
+    cfc12_pptv: float = 500.0
 
 
 def config_to_dict(config) -> dict:
