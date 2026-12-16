@@ -98,6 +98,9 @@ def compare_turbtran(bank, mutant=None):
     return _verdict(bad, "turbtran")
 
 
+# INOUT arguments the ported path leaves unchanged (vote X4)
+_PASSTHROUGH = {"u", "v", "t", "epr", "rhoh", "tfm", "tfh", "tfv", "u_tens", "v_tens",
+                "t_tens", "tprn"}
 _STEP_ONLY = ("tkred_sfc", "tkred_sfc_h", "hdef2", "hdiv", "ut_sso", "vt_sso", "tket_hshr")
 
 
@@ -110,10 +113,13 @@ def compare_turbdiff(bank, mutant=None):
         raise InvalidBankError("turbdiff calls must cover iini 1 and 0")
     cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT)   # RULE 5 hard limit
     turb = manifest["cfg"]["turb"]
-    want = {**{k: float(getattr(cfg, k)) for k in cfg._fields if k in turb},
+    want = {**{k: float(getattr(cfg, k)) for k in cfg._fields if k not in it.WIDTH_FIELDS},
             **{k: float(v) for k, v in td.PORTED_PATH.items()},
             **{k: float(v) for k, v in tt.FIXED_SELECTORS.items()}}  # it_end, itype_sher, ...
-    wrong = {k: (turb.get(k), v) for k, v in want.items() if turb.get(k) != v}
+    missing = sorted(set(want) - set(turb))   # vote X3: fail closed on a deleted key
+    if missing:
+        raise InvalidBankError(f"banked turbdiff_config lacks {missing}")
+    wrong = {k: (turb[k], v) for k, v in want.items() if turb[k] != v}
     if wrong:
         raise InvalidBankError(f"banked turbdiff_config != port (bank, port): {wrong}")
     if mutant == "c_diff":
@@ -129,20 +135,30 @@ def compare_turbdiff(bank, mutant=None):
         kw = {k: (None if lini and k in _STEP_ONLY else a[k])
               for k in ("l_hori", "hhl", "dp0", "gz0", "l_pat", "t_g", "qv_s", "ps", "u", "v",
                         "t", "qv", "qc", "prs", "rhoh", "rhon", "epr", "tvm", "tvh", "tfm",
-                        "tfh", "tke", "tkvm", "tkvh", "tprn", "rcld", "tketens", "zvari",
+                        "tfh", "tke", "tkvm", "tkvh", "rcld", "tketens", "zvari",
                         "trop_mask", "innertrop_mask", "edr", "len_scale") + _STEP_ONLY}
         fn = jax.jit(lambda kw, c=c: td.turbdiff(
             cfg, iini=c["linit"], dt_var=c["dt"], k1500m=manifest["k1500m"], nprv=0, ntur=0,
             **kw))
-        out = {k: v for k, v in fn(kw)._asdict().items() if v is not None}
+        full = fn(kw)._asdict()
+        out = {k: v for k, v in full.items() if v is not None}
         out["tke"] = out["tke"][:, :, 0]
+        # vote X5: edr/len_scale not associated changes nothing else, bitwise
+        bare = fn({**kw, "edr": None, "len_scale": None})._asdict()
+        if bare["edr"] is not None or bare["len_scale"] is not None:
+            bad.append(f"{c['file']}:edr/len_scale returned when not associated")
+        for k, v in bare.items():
+            if v is not None and np.asarray(v).tobytes() != np.asarray(full[k]).tobytes():
+                bad.append(f"{c['file']}:{k} depends on edr/len_scale association")
+        # vote X4: banked outputs = port outputs + the explicit passthroughs, both ways
+        passthrough = _PASSTHROUGH | ({"tket_hshr"} if lini else set())
         outs = {k[4:] for k in d.files if k.startswith("out_")}
-        if not set(out) <= outs:
-            extra = sorted(set(out) - outs)
-            raise InvalidBankError(f"{c['file']}: port outputs {extra} not banked")
+        if outs != set(out) | passthrough or set(out) & passthrough:
+            raise InvalidBankError(f"{c['file']}: banked outputs {sorted(outs)} != port "
+                                   f"{sorted(out)} + passthrough {sorted(passthrough)}")
         for k in sorted(outs):
             ref = d[f"out_{k}"]
-            got = np.asarray(out[k] if k in out else a[k][:, :, 0] if k == "tke" else a[k])
+            got = np.asarray(out[k] if k in out else a[k])
             skip = ((ref.view(np.uint64) == SENTINEL_BITS)
                     & _undefined_ok(f"out_{k}", ref, int(lini), set()))
             if got.shape == ref.shape:

@@ -1,6 +1,7 @@
 """ICON turbdiff port (icon_turb_diffusion) vs the compiled ICON oracle (gfortran 10.2 -O0)
 on the six banked turbdiff calls in ``.physics-validator/icon_oracle/turbdiff/banked``
 (subprocess ``compare_port.py --libm --routine turbdiff``, as test_icon_turb_transfer)."""
+import inspect
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from legoesm.atmosphere.physics.turbulence import icon_turb_diffusion as td
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as tu
@@ -38,11 +40,30 @@ def test_wrong_turbdiff_is_caught():
     assert r.returncode == 10
 
 
-def test_mismatched_bank_cfg_is_refused(tmp_path):
-    shutil.copytree(PV / "banked" / "calls", tmp_path / "calls")
-    j = json.loads((tmp_path / "calls" / "calls.json").read_text())
+def _set_c_diff(d):
+    j = json.loads((d / "calls.json").read_text())
     j["cfg"]["turb"]["c_diff"] = 0.3
-    (tmp_path / "calls" / "calls.json").write_text(json.dumps(j))
+    (d / "calls.json").write_text(json.dumps(j))
+
+
+def _drop_vel_min(d):
+    j = json.loads((d / "calls.json").read_text())
+    del j["cfg"]["turb"]["vel_min"]
+    (d / "calls.json").write_text(json.dumps(j))
+
+
+def _drop_tprn(d):
+    f = d / "05_turbdiff.npz"
+    a = dict(np.load(f))
+    del a["out_tprn"]
+    np.savez(f, **a)
+
+
+@pytest.mark.parametrize("tamper", [_set_c_diff, _drop_vel_min, _drop_tprn])
+def test_invalid_bank_is_refused(tamper, tmp_path):
+    """compare_port's validity gates (votes T2, X3, X4) fire: exit 11, not a verdict."""
+    shutil.copytree(PV / "banked" / "calls", tmp_path / "calls")
+    tamper(tmp_path / "calls")
     r, result = _compare(bank=tmp_path)
     assert len(result) == 1 and result[0].startswith("RESULT turbdiff: INVALID"), \
         r.stdout + r.stderr
@@ -54,3 +75,17 @@ def test_mismatched_bank_cfg_is_refused(tmp_path):
 def test_unported_path_raises(field, value):
     with pytest.raises(ValueError, match="turbdiff port covers only"):
         td.check_path(tu.IconTurbConfig()._replace(**{field: value}))
+
+
+
+@pytest.mark.parametrize("nprv,ntur,ntim", [(1, 0, 2), (0, 1, 2), (0, 0, 2)])
+def test_unported_time_levels_raise(nprv, ntur, ntim):
+    """ICON's callers pass nprv = ntur = ntim = 1 only (vote X1); the check runs before
+    any array is read, so the other arguments can be absent."""
+    sig = inspect.signature(td.turbdiff).parameters
+    rest = {k: None for k, p in sig.items()
+            if p.kind is p.KEYWORD_ONLY and p.default is p.empty}
+    rest.update(iini=0, dt_var=1.0, k1500m=1, nprv=nprv, ntur=ntur,
+                tke=np.zeros((1, 3, ntim)))
+    with pytest.raises(ValueError, match="nprv = ntur = 0 with one tke time level"):
+        td.turbdiff(tu.IconTurbConfig(), **rest)

@@ -141,6 +141,22 @@ Majority keeps all eight; nothing reverted:
 - T6 a/a/a: stage 3a = turbdiff hard form, bitwise; 3b = RULE 5 smoothing with the three
   tests per switch; then vertdiff; then wiring (W1).
 
+Stage 3a review round 1 (GLM SHIP; codex FIX, 6 findings) -> fix votes X1-X6, author/GLM
+a/a on all (majority; codex vote: see below):
+- X1: turbdiff raises unless nprv = ntur = 0 with one tke time level (ICON's only callers,
+  mo_nwp_turbdiff_interface.f90:595 and mo_nwp_phy_init.f90:1672/1819, pass nprv = nzprv,
+  ntur = 1, ntim = 1); the init call's ntim copy loop is gone.
+- X2: check_path covers the turbdiff selectors that are IconTurbConfig fields; the
+  turbtran-fixed selectors are hard-coded and checked against the bank by compare_port;
+  STIC outputs (loutbms/loutsso/loutnst) not ported, imode_frcsmot dormant at frcsmot = 0.
+- X3: compare_turbdiff fails closed: every non-width IconTurbConfig field, PORTED_PATH and
+  FIXED_SELECTORS key must be in the dump (deletion test).
+- X4: banked outputs = port outputs + explicit passthrough allowlist (u, v, t, epr, rhoh,
+  tfm, tfh, tfv, u/v/t_tens, tprn; tket_hshr on init), both ways; tprn left the port.
+- X5: each banked call also runs with edr = len_scale = None; every other output must be
+  byte-identical and both must come back None.
+- X6: the module docstring states the bitwise claim holds at ICON_TURB_HARD_LIMIT.
+
 ## Harness rules (audit record)
 
 - H1 `init_satpres_coeffs(1)` before any call, as `mo_atmo_nonhydrostatic.f90:331`.

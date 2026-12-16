@@ -2,8 +2,10 @@
 release-2026.10-public 7de853356c ``turb_diffusion.f90`` under the ForTress strategy
 (CLAUDE.md RULE 6).  Oracle, votes and rules: ``.physics-validator/icon_oracle/turbdiff``
 (``RULES.md``).  Stage 3a: the hard form, bitwise with the compiled oracle on the six
-banked turbdiff calls (vote T6); RULE 5 smoothing of the switches added here is stage 3b,
-so this module is not yet differentiable through them.
+banked turbdiff calls at ``ICON_TURB_HARD_LIMIT`` (vote T6; the default IconTurbConfig
+widths smooth the switches of the shared turbtran kernels, so the default does not match
+bitwise); RULE 5 smoothing of the switches added here is stage 3b, so this module is not
+yet differentiable through them.
 
 Ported path (votes T1, T5b): mo_nwp_turbdiff_interface's call with iini = 1 (the
 initialisation in mo_nwp_phy_init) or 0, ltkeinp = l3dturb = lrunscm = F, lrunsso =
@@ -14,12 +16,18 @@ imode_shshear = 2), SSO wake production (ltkesso, imode_tkesso = 1), TKE diffusi
 (c_diff > 0, imode_tkediff = 2), imode_tkvmini = 2 with the stratospheric minima,
 imode_turb = 1, icldm_turb = 2, frcsmot = 0, itype_sher = 0, imode_adshear = 2,
 imode_tkemini = 1, and ltkecon, ltmpcor, lcpfluc, lexpcor, lcirflx, lsrfshear off.
-Every other selector raises ValueError (:func:`check_path`).
+:func:`check_path` raises ValueError for any other value of the turbdiff selectors that
+are IconTurbConfig fields (``PORTED_PATH``, vote X2).  The selectors turbtran fixes
+(``icon_turb_transfer.FIXED_SELECTORS``: it_end, imode_tkemini, itype_sher, rsur_sher,
+imode_trancnf, imode_suradap, ...) are not config fields: the port hard-codes them, and
+compare_port.py refuses a bank whose dumped values differ.  The STIC outputs (loutbms,
+loutsso, loutnst with tket_buoy/fshr/gshr/sso/nstc) are not ported, and imode_frcsmot is
+dormant at frcsmot = 0.
 
 Arrays are ``(ncol, level)`` with level 0 = Fortran k = 1 (model top); ``tke`` is
-``(ncol, ke1, ntim)`` with static time-level indices ``nprv``/``ntur`` (as turbtran).
-ICON's aliasing is kept: zvari(:,:,0) holds the half-level pressure and then the
-circulation term, tke(:,:,nvor) and tke(:,:,ntur) share storage when nprv == ntur, and
+``(ncol, ke1, 1)``: ICON's callers pass nprv = nzprv = 1, ntur = 1, ntim = 1, the only
+layout ported (vote X1).  ICON's aliasing is kept: zvari(:,:,0) holds the half-level
+pressure and then the circulation term, tke(:,:,nvor) and tke(:,:,ntur) are one array, and
 ``tur_len_scale`` ends as calc_impl_vert_diff's eff_flux at k = 2..ke1 (iini = 0).
 """
 from typing import NamedTuple
@@ -92,13 +100,12 @@ def check_path(cfg):
 
 
 class TurbdiffState(NamedTuple):
-    """turbdiff's INOUT/OUT fields (shapes as the inputs); edr/len_scale are None when
-    not associated (ldiagnose_tke = F)."""
+    """The INOUT/OUT fields turbdiff writes on the ported path (shapes as the inputs);
+    edr/len_scale are None when not associated (ldiagnose_tke = F), tket_hshr on iini = 1."""
 
     tke: jax.Array
     tkvm: jax.Array
     tkvh: jax.Array
-    tprn: jax.Array
     rcld: jax.Array
     rhon: jax.Array
     tketens: jax.Array
@@ -120,21 +127,26 @@ def _cumsum_up(dicke, bottom):
 
 def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_pat, t_g,
              qv_s, ps, u, v, t, qv, qc, prs, rhoh, rhon, epr, tvm, tvh, tfm, tfh, tke,
-             tkvm, tkvh, tprn, rcld, tketens, zvari, trop_mask, innertrop_mask,
+             tkvm, tkvh, rcld, tketens, zvari, trop_mask, innertrop_mask,
              tkred_sfc=None, tkred_sfc_h=None, hdef2=None, hdiv=None, ut_sso=None,
              vt_sso=None, tket_hshr=None, edr=None, len_scale=None):
     """turb_diffusion.f90 turbdiff on the ported path (module docstring).
 
     Static: ``iini`` (1 = initialisation: the step-only inputs tkred_sfc*, hdef2, hdiv,
     ut_sso, vt_sso, tket_hshr are absent there, as in ICON), ``dt_var`` (= dt_tke),
-    ``k1500m`` (implicit weights), ``nprv``/``ntur`` (0-based time levels of ``tke``).
+    ``k1500m`` (implicit weights), ``nprv``/``ntur`` (0-based time levels of ``tke``;
+    only nprv = ntur = 0 with one time level is ported, vote X1).
     ``edr``/``len_scale``: pass arrays to have them computed (associated in ICON); the
     input values are only kept where ICON does not write them.  w, dwdx, dwdy,
-    tket_conv, the tendencies and tfv are read only on branches not ported.
+    tket_conv, tprn, the tendencies and tfv are read or written only on branches not
+    ported (tprn: ltkeadapt, l3dturb).
     """
     check_path(cfg)
     if iini not in (1, 0):
         raise ValueError(f"turbdiff port covers iini in (1, 0); got {iini}")
+    if nprv != 0 or ntur != 0 or tke.shape[2] != 1:
+        raise ValueError(f"turbdiff port covers nprv = ntur = 0 with one tke time level; "
+                         f"got nprv={nprv}, ntur={ntur}, tke shape {tke.shape}")
     lini = iini == 1
     step_in = (tkred_sfc, tkred_sfc_h, hdef2, hdiv, ut_sso, vt_sso, tket_hshr)
     if not lini and any(x is None for x in step_in):
@@ -213,8 +225,6 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         tke = tke.at[:, kf, nvor].set(tke_i)
         tketens = tketens.at[:, kf].set(0.0)
         tke = tke.at[:, 0, 0].set(tke[:, 1, 0])
-        for n in range(1, tke.shape[2]):
-            tke = tke.at[:, :ke, n].set(tke[:, :ke, 0])
 
     xri = tu._exp(_Z2D3 * tu._log(fmax(_XRI_FM2_MIN, frm[:, kf]) / fmax(_XRI_FH2_MIN, frh[:, kf])))
 
@@ -316,6 +326,6 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         rcld = rcld.at[:, 1:ke - 1].set((rcld[:, 1:ke - 1] + rcld[:, 2:ke]) * 0.5)
 
     zvari = jnp.stack([prss, zu, zv, ztet, zh2o, zliq], axis=2)
-    return TurbdiffState(tke=tke, tkvm=tkvm, tkvh=tkvh, tprn=tprn, rcld=rcld, rhon=rhon,
+    return TurbdiffState(tke=tke, tkvm=tkvm, tkvh=tkvh, rcld=rcld, rhon=rhon,
                          tketens=tketens, tket_hshr=tket_hshr, zvari=zvari, edr=edr,
                          len_scale=None if len_scale is None else lsc)
