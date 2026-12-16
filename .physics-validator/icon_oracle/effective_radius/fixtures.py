@@ -82,7 +82,7 @@ def combine_arrays(seed=1):
     reff2[0, 1], q2[0, 1] = 1.0e-5, 1.0e-3          # reff_2 > 1e-5 tie
     reff2[0, 2], q2[0, 2] = 1.0e-4, F32(5e-5)       # q2 > qcrit_reff tie (single-precision literal)
     reff1[0, 3], q1[0, 3], reff2[0, 3], q2[0, 3] = 1.0e-6, 1e-5, 1e-4, 1e-3  # reff_1 > 1e-6 tie
-    q1[0, 4], reff1[0, 4], q2[0, 4], reff2[0, 4] = 0.0, 2e-6, 1e-4, 2e-4    # q/reff below the 1E-6 test
+    q1[0, 4], reff1[0, 4], q2[0, 4], reff2[0, 4] = 0.0, 2e-6, 1e-4, 1e3     # q/reff = 1e-7, below the 1E-6 test
     reff2[0, 5], q2[0, 5] = 1.0e-4, 5e-5            # double 5e-5 > ICON's single-precision qcrit_reff
     # cells inside the RULE 5 bands of the smooth form (gap and gradient tests), both ranges
     for i, k in ((1, 3), (5, 6)):
