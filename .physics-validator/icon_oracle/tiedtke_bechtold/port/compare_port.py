@@ -384,12 +384,14 @@ def main():
     ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cutend_rmfsol", "cumastrn_ddlim"])
     ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
+    ap.add_argument("--sets", default=",".join(SETS), help="cumastrn stage: fixture set names")
     a = ap.parse_args()
     if a.libm_exp:
         T._exp = transcendentals._libm_exp
         C._pow = transcendentals._libm_pow
     if a.stage == "cumastrn":
-        checks = cumastrn_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant)
+        checks = cumastrn_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant,
+                                a.sets.split(","))
     elif a.stage in ("cuascn", "cudescn", "cuflxn", "cutend"):
         stage = {"cuascn": cuascn_stage, "cudescn": cudescn_stage, "cuflxn": cuflxn_stage,
                  "cutend": cutend_stage}[a.stage]

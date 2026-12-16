@@ -17,6 +17,10 @@ scripts/cluster/icon_physics/build_run_tb_oracle.sbatch).
                          alone (KLON = 1), inputs as FIX; <arm>_<set>_LLO3.npz = blocks
                          [deep column, cooled column] (lowest 3 levels cooled by 2..10 K)
                          whose cooled column differs alone vs in block, with its alone result.
+  trace-alone ILIB FIX TRACE OUT  instrumented library, every column alone: per column, whether
+                         CUASCN's post-call PTU/PQU/PLU differ from the in-block trace (the
+                         LLO3 reset path taken differently) and whether CUMASTRN's outputs
+                         still equal the in-block ones; banks OUT/llo3_alone_paths.npz.
 Verdict lines start with 'RESULT'.  Bitwise = identical bytes.
 """
 import json
@@ -206,6 +210,42 @@ def cmd_extra(lib, fix_dir, out_dir):
     print(f"RESULT extra fixtures banked: {len(list(out_dir.glob('*.npz')))} files in {out_dir}")
 
 
+def cmd_trace_alone(lib, fix_dir, tr_dir, out_dir):
+    import shutil
+    out_dir.mkdir(parents=True, exist_ok=True)
+    o = orc.Oracle(lib)
+    sets = {s: fx.build(s) for s in fx.SETS}
+    lego = fx.lego_consts()
+    bank, n_int, n_out = {}, 0, 0
+    for arm, (mode, rsltn) in fx.ARMS.items():
+        for s, d in sets.items():
+            o.init(mode, rsltn, d["pmean"], lego if mode == 2 else None)
+            ref, tr = np.load(fix_dir / f"{arm}_{s}.npz"), np.load(tr_dir / f"{arm}_{s}_trace.npz")
+            n = d["pten"].shape[0]
+            internal, outdiff = np.zeros(n, bool), np.zeros(n, bool)
+            for c in range(n):
+                dd = out_dir / "dump"
+                shutil.rmtree(dd, ignore_errors=True)
+                dd.mkdir()
+                o.set_dump(dd)
+                _, res = o.cumastrn(_cols(d, [c]), fx.PTSPHY)
+                o.set_dump("")
+                t1 = read_dumps(dd)
+                internal[c] = any(not same(t1[f"cuascn_1_post.{k}"][0], tr[f"cuascn_1_post.{k}"][c])
+                                  for k in ("ptu", "pqu", "plu"))
+                outdiff[c] = any(not same(v[0], ref[f"out_{k}"][c]) for k, v in res.items())
+            shutil.rmtree(out_dir / "dump", ignore_errors=True)
+            bank[f"{arm}_{s}_internal"], bank[f"{arm}_{s}_outdiff"] = internal, outdiff
+            n_int += int(internal.sum())
+            n_out += int(outdiff.sum())
+            print(f"{arm} {s}: CUASCN PTU/PQU/PLU alone != in block in columns "
+                  f"{np.flatnonzero(internal).tolist()}; CUMASTRN outputs differ in "
+                  f"{np.flatnonzero(outdiff).tolist()}")
+    np.savez(out_dir / "llo3_alone_paths.npz", **bank)
+    print(f"RESULT trace-alone: {n_int} columns take the LLO3 reset differently alone; "
+          f"{n_out} columns' CUMASTRN outputs differ alone vs in block")
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
     if cmd == "fixtures":
@@ -214,6 +254,8 @@ if __name__ == "__main__":
         sys.exit(0 if cmd_compare(Path(args[0]), Path(args[1])) else 1)
     elif cmd == "trace":
         sys.exit(0 if cmd_trace(Path(args[0]), Path(args[1]), Path(args[2])) else 1)
+    elif cmd == "trace-alone":
+        cmd_trace_alone(Path(args[0]), Path(args[1]), Path(args[2]), Path(args[3]))
     elif cmd == "extra":
         cmd_extra(Path(args[0]), Path(args[1]), Path(args[2]))
     else:
