@@ -2010,10 +2010,11 @@
     "file": "src/atm_phy_schemes/turb_diffusion.f90",
     "line": 273,
     "name": "turbdiff",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); banked path only (votes T1, T5b; edr/tur_len_scale associated or not), other selectors raise; smoothing = stage 3b"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
@@ -2072,7 +2073,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran call variant (k_is_km, lextinit), ltkeinp branches not ported; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran call variant (k_is_km, lextinit), ltkeinp branches not ported; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's init call bitwise"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2082,7 +2083,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran's two call variants only (tran, 2m); turbdiff variant later; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran's two call variants only (tran, 2m); RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's two calls bitwise (smoothing of those = 3b)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2092,7 +2093,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran surface-level call only; turbdiff call later; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran surface-level call only; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff call (imode_stke=1, circulation term, edr) bitwise (smoothing = 3b)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2126,19 +2127,21 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 2683,
     "name": "prep_impl_vert_diff",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); lsflucond=ldynimpwt=lprecondi=F, k_tp=1, k_sf=ke1"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 2858,
     "name": "calc_impl_vert_diff",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); itndcon=0, lsflucond=lprecondi=leff_flux=F"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2153,10 +2156,11 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3225,
     "name": "bound_level_interp",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); depth+auxil present, k=2..ke"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
