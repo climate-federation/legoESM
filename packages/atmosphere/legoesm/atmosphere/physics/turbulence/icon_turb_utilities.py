@@ -45,7 +45,7 @@ __physics_contract__ = {
                 "dens": "kg/m^3", "g_tet/g_h2o": "m/s^2 per K / per kg/kg"},
     "sign_convention": "Level arrays; no fluxes here (turbtran's fluxes are positive downward).",
     "conserves": ["none"],
-    "differentiable": True,
+    "differentiable": False,  # turb_cloud/solve_turb_budgets: NaN gradients until RULE 5 (F5)
     "reference": "ICON release-2026.10-public 7de853356c turb_utilities.f90",
     "idealized_test": (
         "tests/atmosphere/physics/turbulence/test_icon_turb_utilities.py and "

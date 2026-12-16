@@ -13,8 +13,14 @@ icldm_tran = 2, ilow_def_cond = 2, rsur_sher = rlam_mom = ditsmot = 0 (so ladssh
 .FALSE. in ICON.  The CPU branch (diag_level, not diag_level_gpu: vote V19).
 
 Design decision D1 (user): in the model, surface fluxes come from the repo's surface
-code; turbtran's flux and 2 m outputs are computed here for the oracle comparison and
-are not to be consumed when the scheme is wired.
+code; turbtran's flux and 2 m outputs (shfl_s, qvfl_s, umfl_s, vmfl_s, t_2m, qv_2m,
+td_2m, rh_2m) are computed here for the oracle comparison and are not to be consumed
+when the scheme is wired.  OPEN for the wiring stage: the lowest-half-level tke, tkvm,
+tkvh and the transfer coefficients tcm/tch/tvm/tvh are built from turbtran's own t_g/qv_s
+gradients and resistances, so how they are reconciled with the host's fluxes is a design
+question to settle before wiring.  ``tkr`` is written only on an initialisation call
+(iini = 1) and passes through unchanged otherwise, as in ICON (it_end = 1,
+imode_trancnf = 2): a wiring that never issues iini = 1 must supply it.
 
 Inputs are the lowest ``ke`` full levels the caller passes (ICON passes two: ke = 2,
 ke1 = 3), ``(ncol, level)`` with level 0 at the top of the slice (vote V21); ``tke`` is
@@ -47,7 +53,7 @@ __physics_contract__ = {
         "(into the surface)."
     ),
     "conserves": ["none"],
-    "differentiable": True,
+    "differentiable": False,  # hard form: masked branches give NaN gradients until RULE 5 (F5)
     "reference": "ICON release-2026.10-public 7de853356c turb_transfer.f90",
     "idealized_test": (
         "tests/atmosphere/physics/turbulence/test_icon_turb_transfer.py -- bitwise vs the "
@@ -55,6 +61,16 @@ __physics_contract__ = {
         "exp/log/pow hooks, XLA ISA capped at SSE4_2, algsimp off."
     ),
 }
+
+# Selectors and flags the port fixes at ICON's load_turbdiff_config defaults (votes V22, F2);
+# compare_port.py refuses a bank whose dumped turbdiff_config disagrees (logicals as 1/0).
+FIXED_SELECTORS = {
+    "icldm_tran": 2, "ilow_def_cond": 2, "imode_charpar": 2, "imode_lamdiff": 1,
+    "imode_suradap": 0, "imode_tkemini": 1, "imode_tran": 0, "imode_trancnf": 2,
+    "imode_vel_min": 2, "it_end": 1, "itype_2m_diag": 1, "itype_sher": 0, "itype_wcld": 2,
+    "imode_stadlim": 2, "imode_stbcalc": 1, "imode_nsf_wind": 1, "rsur_sher": 0.0,
+    "rlam_mom": 0.0, "ditsmot": 0.0, "a_stab": 0.0, "lcpfluc": 0.0, "lexpcor": 0.0,
+    "ltmpcor": 0.0, "lfreeslip": 0.0}
 
 # --- fixed ICON values on the ported path (turb_transfer.f90 locals) ---
 _H_2M = 2.0                     # [m]
@@ -135,7 +151,7 @@ def diag_level(zdia, hhl, k_2d, hk, hk1):
 
 def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, rlamh_fac,
              gz0, z0_waves, sai, t_g, qv_s, ps, u, v, t, qv, qc, epr, tcm, tch, tvm, tvh,
-             tfm, tfh, tfv, tkr, tke, tkvm, tkvh, rcld, tketens, nprv=0, ntur=0,
+             tfm, tfh, tfv, tkr, tke, tkvm, tkvh, rcld, tketens, nprv, ntur,
              ltkeinp=False, igz0inp=0):
     """turb_transfer.f90 turbtran on the ported path (module docstring).
 
@@ -143,7 +159,8 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     time levels of ``tke``), ``ltkeinp``/``igz0inp`` (only the operational False/0).
     ``tcm``/``tch`` and the 2 m/10 m/flux fields are recomputed (INTENT(OUT) in ICON).
     """
-    del l_pat, z0_waves, tcm, tch  # read only on branches not ported (V22) / INTENT(OUT)
+    # read only on branches not ported (V22: l_pat, z0_waves, dt_tke, tketens) / INTENT(OUT)
+    del l_pat, z0_waves, dt_tke, tketens, tcm, tch
     if iini not in (1, 0, -1) or ltkeinp or igz0inp != 0:
         raise ValueError(f"turbtran port covers iini in (1, 0, -1), ltkeinp=False, igz0inp=0; "
                          f"got iini={iini}, ltkeinp={ltkeinp}, igz0inp={igz0inp}")

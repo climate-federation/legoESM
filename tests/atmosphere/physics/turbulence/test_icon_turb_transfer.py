@@ -6,29 +6,25 @@ comparison runs in a subprocess (``compare_port.py --libm --routine turbtran``) 
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
+from legoesm.atmosphere.physics.turbulence import icon_turb_transfer as tt
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as tu
 
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "turbdiff"
 
-# Selectors the port fixes at ICON's load_turbdiff_config defaults (vote V22).
-FIXED = {"icldm_tran": 2, "ilow_def_cond": 2, "imode_charpar": 2, "imode_lamdiff": 1,
-         "imode_suradap": 0, "imode_tkemini": 1, "imode_tran": 0, "imode_trancnf": 2,
-         "imode_vel_min": 2, "it_end": 1, "itype_2m_diag": 1, "itype_sher": 0, "itype_wcld": 2,
-         "imode_stadlim": 2, "imode_stbcalc": 1, "imode_nsf_wind": 1, "rsur_sher": 0.0,
-         "rlam_mom": 0.0, "ditsmot": 0.0, "a_stab": 0.0, "lcpfluc": 0.0, "lexpcor": 0.0,
-         "ltmpcor": 0.0, "lfreeslip": 0.0}
 
 
-def _compare(*extra):
+def _compare(*extra, bank=PV / "banked"):
     env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
                XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")
-    r = subprocess.run([sys.executable, str(PV / "compare_port.py"), str(PV / "banked"), "--libm",
+    r = subprocess.run([sys.executable, str(PV / "compare_port.py"), str(bank), "--libm",
                         "--routine", "turbtran", *extra],
                        env=env, capture_output=True, text=True, timeout=1200)
     return r, [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT")]
@@ -53,4 +49,34 @@ def test_config_defaults_equal_oracle():
     turb = json.loads((PV / "banked" / "calls" / "calls.json").read_text())["cfg"]["turb"]
     cfg = tu.IconTurbConfig()
     assert {k: turb[k] for k in cfg._fields} == cfg._asdict()
-    assert {k: turb[k] for k in FIXED} == FIXED
+    assert {k: turb[k] for k in tt.FIXED_SELECTORS} == tt.FIXED_SELECTORS
+
+
+def _break_selector(d):
+    j = json.loads((d / "calls.json").read_text())
+    j["cfg"]["turb"]["it_end"] = 2
+    (d / "calls.json").write_text(json.dumps(j))
+
+
+def _drop_init(d):
+    j = json.loads((d / "calls.json").read_text())
+    j["calls"] = [c for c in j["calls"] if not (c["routine"] == "turbtran" and c["iini"] == 1)]
+    (d / "calls.json").write_text(json.dumps(j))
+
+
+def _nan_reference(d):
+    f = d / "00_turbtran.npz"
+    a = dict(np.load(f))
+    a["out_t_2m"][0] = np.nan
+    np.savez(f, **a)
+
+
+@pytest.mark.parametrize("tamper", [_break_selector, _drop_init, _nan_reference])
+def test_invalid_bank_is_refused(tamper, tmp_path):
+    """Each validity gate of compare_port (votes F1, F2) fires: exit 11, not a verdict."""
+    shutil.copytree(PV / "banked" / "calls", tmp_path / "calls")
+    tamper(tmp_path / "calls")
+    r, result = _compare(bank=tmp_path)
+    assert len(result) == 1 and result[0].startswith("RESULT turbtran: INVALID"), \
+        r.stdout + r.stderr
+    assert r.returncode == 11

@@ -9,7 +9,10 @@ the depth weights crossed) that must exit 10 (sensitivity control).
 --mutant akt | rim with --routine turbtran: cfg.akt or the closure's rim +1 ULP (must exit 10).
 --routine turbtran compares icon_turb_transfer.turbtran with every banked turbtran call
 (calls.json order) instead of the pure helpers.
-Prints one RESULT line per bank; exit 0 bitwise equal, 10 any difference.
+Prints one RESULT line per bank; exit 0 bitwise equal, 10 any value difference, 11 an
+invalid bank or comparison (turbtran: reference not finite float64, iini 1/0/-1 not all
+banked, dumped selectors != icon_turb_transfer.FIXED_SELECTORS, port dtype/shape != the
+reference; vote F1/F2), so a mutant reaches exit 10 only through value differences.
 """
 import importlib.util
 import json
@@ -44,12 +47,18 @@ def _verdict(bad, label):
     return bad
 
 
+class InvalidBankError(Exception):
+    """The comparison cannot certify anything (exit 11)."""
+
+
 def _diff(got, ref, name, bad):
     got = np.asarray(got)
+    if ref.dtype != np.float64 or not np.all(np.isfinite(ref)):
+        raise InvalidBankError(f"{name}: reference is {ref.dtype} or not finite")
     if got.dtype != np.float64 or got.shape != ref.shape:
-        print(f"{name}: dtype/shape {got.dtype}{got.shape} != oracle {ref.dtype}{ref.shape}")
-        bad.append(name)
-    elif got.tobytes() != ref.tobytes():
+        raise InvalidBankError(f"{name}: port {got.dtype}{got.shape} "
+                               f"!= oracle {ref.dtype}{ref.shape}")
+    if got.tobytes() != ref.tobytes():
         nb = int(np.sum(got.view(np.uint64) != ref.view(np.uint64)))
         dmax = np.max(np.abs(got - ref))
         print(f"{name}: {nb} elements differ, max |port - oracle| = {dmax:.3e}")
@@ -57,10 +66,15 @@ def _diff(got, ref, name, bad):
 
 
 def compare_turbtran(bank, mutant=None):
-    calls = [c for c in json.loads((bank / "calls" / "calls.json").read_text())["calls"]
-             if c["routine"] == "turbtran"]
-    if not calls:
-        raise RuntimeError("no banked turbtran call")
+    manifest = json.loads((bank / "calls" / "calls.json").read_text())
+    calls = [c for c in manifest["calls"] if c["routine"] == "turbtran"]
+    if {c["iini"] for c in calls} != {1, 0, -1}:
+        raise InvalidBankError(f"turbtran calls cover iini {sorted({c['iini'] for c in calls})}, "
+                          "need 1, 0 and -1")
+    turb = manifest["cfg"]["turb"]
+    wrong = {k: turb.get(k) for k, v in tt.FIXED_SELECTORS.items() if turb.get(k) != v}
+    if wrong:
+        raise InvalidBankError(f"banked turbdiff_config differs from the ported path: {wrong}")
     cfg = it.IconTurbConfig()
     if mutant == "akt":
         cfg = cfg._replace(akt=float(np.nextafter(cfg.akt, np.inf)))
@@ -76,14 +90,15 @@ def compare_turbtran(bank, mutant=None):
         a["tke"] = jnp.asarray(d["in_tke"])[:, :, None]
         a["l_lake"] = jnp.asarray(d["in_l_lake"] != 0)
         a["l_sice"] = jnp.asarray(d["in_l_sice"] != 0)
-        fn = jax.jit(lambda a, dt: tt.turbtran(cfg, iini=c["iini"], dt_tke=dt,
+        fn = jax.jit(lambda a, dt: tt.turbtran(cfg, iini=c["iini"], dt_tke=dt, nprv=0, ntur=0,
                                                ltkeinp=bool(c["ltkeinp"]),
                                                igz0inp=c["igz0inp"], **a))
         out = fn(a, c["dt_tke"])._asdict()
         out["tke"] = out["tke"][:, :, 0]
         keys = sorted(k[4:] for k in d.files if k.startswith("out_"))
         if set(keys) != set(out):
-            raise RuntimeError(f"{c['file']}: bank outputs {keys} != port outputs {sorted(out)}")
+            raise InvalidBankError(f"{c['file']}: bank outputs {keys} "
+                                   f"!= port outputs {sorted(out)}")
         for k in keys:
             _diff(out[k], d[f"out_{k}"], f"{c['file']}:{k}", bad)
     return _verdict(bad, "turbtran")
@@ -97,7 +112,12 @@ def main():
     routine = sys.argv[sys.argv.index("--routine") + 1] if "--routine" in sys.argv else "pure"
     if routine == "turbtran":
         m = sys.argv[sys.argv.index("--mutant") + 1] if "--mutant" in sys.argv else None
-        sys.exit(10 if compare_turbtran(bank, m) else 0)
+        try:
+            bad = compare_turbtran(bank, m)
+        except InvalidBankError as e:
+            print(f"RESULT turbtran: INVALID {e}")
+            sys.exit(11)
+        sys.exit(10 if bad else 0)
     if routine != "pure":
         raise ValueError(f"unknown routine {routine}")
     if "--mutant" in sys.argv:

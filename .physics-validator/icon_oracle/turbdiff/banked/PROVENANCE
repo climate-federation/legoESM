@@ -8,3 +8,11 @@ stage 2b (turbtran): calls/calls.json replaced by job 11788522's copy (DEV rebui
 oracle_setup also dumps the full turbdiff_config as calls.json["cfg"]["turb"]); every
 calls/*.npz and pure.npz byte-identical to the previous bank (cmp). Port vs oracle on the
 6 banked turbtran calls: RESULT turbtran: BITWISE_EQUAL (compare_port.py --libm --routine turbtran).
+
+stage 2b review round 1 (vote F4): fixtures grow to 10 columns (7 lake, 8 glacier, 9 with a
+40 m lowest layer); the whole bank (calls/*, pure.npz) re-banked by DEV job 11788750 (r8
+control bitwise, all 6 bank mutants exit as required).  The oracle now executes the lake
+alpha0 arm, the glacier rat_glac factor and the 10 m surface-layer arm (gcov turb_transfer
+lines 975, 1100, 2012/2034).  Port: RESULT turbtran BITWISE_EQUAL, RESULT pure BITWISE_EQUAL.
+Correction to the stage-2b commit message: the 10 m surface-layer arm was uncovered because
+every column had h_atm = 9.375 m < 10 m (the message said >= 10 m).

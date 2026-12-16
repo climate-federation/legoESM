@@ -34,6 +34,19 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | V24 | gfortran MIN/MAX via icon_switches.fmax/fmin; NINT round-half-away helper | a/a/a | a |
 | V25 | ICON g, alv, con_h, rcpl in legoesm.constants (g_icon, L_v_icon, kappa_h_icon, rcpl_icon); con_m = nu_air; graupel local copies untouched | a/a/a | a |
 | V26 | IconTurbConfig ships `__param_spec__` with all 27 fields excluded ("tiers/bounds pending, voted at wiring"), graupel precedent; PARAM_SPEC_TODO (shrink-only) untouched. Supersedes the PARAM_SPEC_TODO part of V16 | a/a/a | a |
+| F1 | compare_port exits 11 (invalid, not a verdict) on a non-finite or non-float64 reference, turbtran calls not covering iini 1/0/-1, or a port dtype/shape != reference | a/a/a | a |
+| F2 | fixed selectors move to icon_turb_transfer.FIXED_SELECTORS; compare_port exits 11 when calls.json cfg.turb disagrees | a/a/a | a |
+| F3 | turbtran nprv/ntur required keywords (non-OPTIONAL in ICON); dt_tke/tketens/l_pat/z0_waves accepted, unused on the ported path | a/a/a | a |
+| F4 | 3 fixture columns: 7 = column 0 on a lake, 8 = column 4 as a glacier (z0 5e-4 m, 263 K), 9 = column 0 with a 40 m lowest layer (h_atm 20 m); rebank everything | a/a/a | a |
+| F5 | NaN reverse-mode gradients fixed in the RULE 5 stage; __physics_contract__ differentiable False until then | a/a/a | a |
+| S1 | RULE 5 width fields on IconTurbConfig: limiter_rel_width, positive_part_rel_width, comparison_rel_width, default 0.01 | a/a/a | a |
+| S2 | static selections exact: water, nint(fr_land), l_lake, l_sice, k_2d/diag_level, min/max of config+geometry (l_scal, fc_min, len_s, z0d) | a/a/a | a |
+| S3 | sign test x>0 without second operand: scale = sum of |terms| x is built from | a/a/a | a |
+| S4 | two-formula selections on traced state blended with Switches weights (and_), singular unselected branch through Switches.safe | a/a/a | a |
+| S5 | fac==1 equality selects: not a switch, kept exact, gradient-safe double where | a/a/a | a |
+| S6 | abs in rcld kept exact (Lipschitz kink, no relative smoothing exists) | a/a/a | a |
+| S7 | nested MIN/MAX pairwise in Fortran operand order (limiter), MAX(0,x) under positive_part | a/a/a | a |
+| S8 | tests mirror the AES graupel smooth tests: hard limit = oracle, per-field + all_default per call/output/column gaps JSON, check_grads order 2 per field at default, eager-vs-jit parity | a/a/a | a |
 
 Retroactive votes on choices first made without asking (coordinator 2026-12-16;
 (a) keep, (b) alternative). Codex's (b) reasons: U4 keeps prescribed drag from
