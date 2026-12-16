@@ -88,6 +88,7 @@ def make(seed=0, ncol=24, nlev=40, dtime=600.0, log10_area=(6.5, 10.5), ice_ramp
         out["bruvais_in"][11, 20:22] = np.nan              # classic: MAX(0, NaN)
         out["mech_prod"][12, 3:8] = -0.0                   # classic: x = 0.5 (-0) - rPr (+0) = -0,
         out["bruvais_in"][12, 3:8] = 0.0                   #   MAX(0, -0) = -0 in gfortran 10.2
+        out["area"][13] = np.nan                           # MIN(max_turb_scale, NaN) (classic: no Louis factor)
     return out
 
 

@@ -21,7 +21,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | T1 | `(dzh*area)**0.33333_wp`, `**2._wp`, `**4._wp`, `(p0ref/p)**rd_o_cpd` | real(8), -O0 | `_pow` hook |
-| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0 emits one `maxsd`/`minsd` per site, `(p > q) ? p : q` / `(p < q) ? p : q`, but WHICH operand is `p` is the compiler's choice per call site (`banked/minmax_sites.txt`, disassembly): `MAX(eps_louis, mp)` -> `p = mp`; classic `MAX(0, x)` -> `p = x`; `MIN(1, f)`, `MAX(1 - Ri rPr, .)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` -> `p` = first operand. Helpers: compiled probe `banked/probe_minmax.npz` (two-variable MAX/MIN, NaN, +-0, +-inf) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` per site (hard), `Switches.max` (smooth) (V24; site order from the binary, round 3) |
+| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0 emits one `maxsd`/`minsd` per site, `(p > q) ? p : q` / `(p < q) ? p : q`, but WHICH operand is `p` is the compiler's choice per call site (`banked/minmax_sites.txt`, disassembly): `MAX(eps_louis, mp)` -> `p = mp`; classic `MAX(0, x)` -> `p = x`; `MIN(1, f)`, `MAX(1 - Ri rPr, .)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` -> `p` = first operand. Helpers: compiled probe `banked/probe_minmax.npz` (two-variable MAX/MIN, NaN, +-0, +-inf) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` per site (hard), `Switches.max` (smooth) (V24; site order from the binary, round 3). Observability: an input distinguishes the order at `MAX(0, x)`, `MIN(1, f)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` (nan_* cases, one-site `--swap-site` controls must differ); at `MAX(eps_louis, mp)` (a NaN mp also multiplies the root) and `MAX(1 - Ri rPr, q)` (one operand NaN iff both) none can, those controls must stay bitwise |
 | T3 | `tdma_solver_vec` (libiconmath) | no pivoting, no clamp | `thomas_solve(..., operation_order="icon_tdma")`: `c'=c/b`, `d'=d/b`, `m=1/(b-c'a)`, `c'=c*m`, `d'=(d-d'a)*m`, back sweep `x=d'-c'x(k+1)` (vote V3) |
 | T4 | vertical loop sum (`compute_internal_energy_vi`) | sequential, top to bottom | Python loop over levels from 0 |
 | T5 | `jk = 2..nlev` loops writing half levels; boundaries copied (`kh(1)=kh(2)`) | Smagorinsky_model, Assign_constant_eddy_viscosity | interior slice + `_pad_ends` |
@@ -132,6 +132,8 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V25 | CI step for the TMX tests in this PR (A) vs coordinator item (B) | B | B | B |
 | V26 | floor-only stored gap on oracle km_ic (A) vs direct test only (B) vs new fixture (C) | A | A | A |
 | V27 | NaN / signed-zero oracle cases (A) vs helper probe only (B) | A | B | A |
+| V28 | smooth helper keeps NaN propagation although ICON's compiled `MAX(0, NaN)` = 0 (A, KNOWN DIFFERENCE) vs match ICON's 0 (B) | A | A | A |
+| V29 | float32 derivative overflow for 1e-28 < mp < ~1e-21: document + pin (B) vs reformulate the smooth form (A/C) | B | B | (see log) |
 
 ## Review record
 
@@ -175,3 +177,13 @@ mo_nh_vert_interp_les full2half; confirmed, no change). codex FIX:
   advances the state; refuted, its body is `Compute()` and a `!TBD` comment (note sharpened).
 - GLM LOW not acted on (head moved for codex items): extreme `|1 - Ri rPr|` sweep, fp32 test at
   N2 = 2e-2 (Ri divides by `MAX(1e-28, mp)` through stable_div; covered by the derivative form).
+Round 4 (head 0d8b834ca8): codex FIX.
+- float32 `dRi/dmp` overflow just above the 1e-28 floor -> KNOWN LIMITATION in the docstring,
+  window pinned by an fp32 test (V29).
+- `sqrt_positive_part_rel`: `x = 0, scale = inf` gave NaN, a NaN scale gave 0 -> bridge masked to
+  the open band, NaN x or scale surfaces (V28); test. The round-3 rationale "ICON's
+  SQRT(MAX(0, NaN)) is NaN" was refuted by the binary (it is 0): recorded as KNOWN DIFFERENCE (V28).
+- the global swap control could pass while single sites regress -> `--swap-site` per call site;
+  NaN-area classic column added so `MIN(max_turb_scale, .)` is observable; the two sites no input
+  can distinguish are asserted bitwise under their swap.
+- `--widths default` skipped the hard-only nan_* cases; gap JSON refuses non-finite values.

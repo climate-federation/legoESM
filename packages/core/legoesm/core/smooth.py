@@ -481,16 +481,18 @@ def sqrt_positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.
     ``sqrt(w) t**2 (2.5 - 1.5 t)``, ``t = x/w``, between (value and slope match at
     both joins).  Square roots are taken on masked arguments only, so the gradient
     is finite everywhere, including ``x = scale = 0``.  ``width = 0`` is the hard
-    form with a zero gradient at ``x <= 0``.  A NaN ``x`` returns NaN."""
+    form with a zero gradient at ``x <= 0``.  A NaN ``x`` (or, at a non-zero width, a NaN
+    ``scale``) returns NaN (vote V28)."""
     if width == 0:
         return jnp.where(jnp.isnan(x), x, sqrt_c1(x, 0.0))
     wabs = width * scale
     t = _unit_ramp(x, wabs)
-    pos_w = wabs > 0.0
-    bridge = jnp.sqrt(jnp.where(pos_w, wabs, 1.0)) * t * t * (2.5 - 1.5 * t)
     above = t >= 1.0
-    out = jnp.where(above, jnp.sqrt(jnp.where(above & (x > 0.0), x, 1.0)), jnp.where(pos_w, bridge, 0.0))
-    return jnp.where(jnp.isnan(x), x, out)     # NaN propagates, as SQRT(MAX(0, NaN)) at the hard limit
+    mid = (wabs > 0.0) & (t > 0.0) & ~above
+    bridge = jnp.sqrt(jnp.where(mid, wabs, 1.0)) * t * t * (2.5 - 1.5 * t)
+    out = jnp.where(above, jnp.sqrt(jnp.where(above & (x > 0.0), x, 1.0)), jnp.where(mid, bridge, 0.0))
+    bad = jnp.isnan(x) | jnp.isnan(scale)
+    return jnp.where(bad, x + scale, out)      # NaN x or scale surfaces as NaN (vote V28)
 
 
 def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:

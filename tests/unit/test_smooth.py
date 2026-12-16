@@ -395,10 +395,12 @@ def test_sqrt_positive_part_rel_hard_limit_joins_and_finite_gradient():
 
 
 def test_sqrt_positive_part_rel_propagates_nan():
-    """codex TMX round 3: a NaN argument must surface as NaN in both width modes (the hard
-    form SQRT(MAX(0, NaN)) is NaN), never as a silent 0 that switches the mixing off."""
+    """codex TMX rounds 3-4, vote V28: a NaN argument (or NaN scale) surfaces as NaN, never
+    as a silent 0 that switches the mixing off; an infinite scale at x = 0 is 0, not NaN."""
     from legoesm.core.smooth import sqrt_positive_part_rel
     x = jnp.asarray([jnp.nan, 0.5, -1.0])
     for width in (0.0, 0.01):
         y = np.asarray(sqrt_positive_part_rel(x, jnp.asarray([1.0, 100.0, 1.0]), width))
         assert np.isnan(y[0]) and np.isfinite(y[1:]).all(), (width, y)
+    y = np.asarray(sqrt_positive_part_rel(jnp.asarray([0.5, 0.0]), jnp.asarray([jnp.nan, jnp.inf]), 0.01))
+    assert np.isnan(y[0]) and y[1] == 0.0, y

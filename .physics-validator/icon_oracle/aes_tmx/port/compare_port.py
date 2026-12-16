@@ -1,14 +1,15 @@
 """JAX port (turbulence/icon_tmx.py) vs the banked compiled-oracle outputs.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python compare_port.py FIXTURE_DIR [--libm] [--widths hard|default] [--mutant | --swap-minmax] [--gap-json OUT]
+        python compare_port.py FIXTURE_DIR [--libm] [--widths hard|default] [--mutant | --swap-site SITE] [--gap-json OUT]
 
 --libm     swap the port's ``_pow`` hook for glibc ``pow`` (host callback)
 --widths   hard = ICON_TMX_HARD_LIMIT (oracle match), default = IconTmxConfig widths (gaps)
 --mutant   control: replace the implicit solve's TDMA order by the repo's default
            normalised Thomas order (must NOT be bitwise, else the compare cannot fail)
---swap-minmax  control: every hard MIN/MAX with its operands swapped (the nan_* cases
-           must then differ: they see the NaN / signed-zero operand order, vote V27)
+--swap-site  control: ONE hard MIN/MAX call site (SITES) with its operands swapped; the
+           nan_* cases must then differ for every site whose order any input can see
+           (votes V27, round 4)
 Prints one line per (case, array): BITWISE or the max abs / rel difference.  Where the
 oracle has NaN, BITWISE means NaN at the same positions (payloads are not compared) and
 every other element bitwise.
@@ -19,8 +20,10 @@ import ctypes.util
 import json
 import os
 import pathlib
+import inspect
 import platform
 import subprocess
+import textwrap
 
 import jax
 import jax.numpy as jnp
@@ -112,13 +115,35 @@ def run_port(fx, cfg):
     return out
 
 
+# hard MIN/MAX call sites: (port function, exact call text, the same call with operands swapped)
+SITES = {
+    "classic_max0": ("stability_term_classic", "fmax(x, 0.0)", "fmax(0.0, x)"),
+    "louis_eps": ("stability_term_louis", "fmax(mech_prod, _EPS_LOUIS)", "fmax(_EPS_LOUIS, mech_prod)"),
+    "louis_min1": ("stability_term_louis", "fmin(1.0, ", "_swap_fmin(1.0, "),
+    "louis_max": ("stability_term_louis", "_max(sw, 1.0", "_swap_max(sw, 1.0"),
+    "mixlen_min": ("mixing_length_sq", "fmin(max_turb_scale, ", "_swap_fmin(max_turb_scale, "),
+    "km_floor": ("eddy_viscosity_to_cell", "_max(_switches(cfg), ", "_swap_max(_switches(cfg), "),
+}
+
+
+def swap_site(name):
+    """Redefine the one port function holding site ``name`` with that call's operands swapped."""
+    fn, old, new = SITES[name]
+    src = textwrap.dedent(inspect.getsource(getattr(tmx, fn)))
+    assert src.count(old) == 1, (name, src)
+    ns = vars(tmx)
+    ns["_swap_fmin"] = lambda x, y: tmx.fmin(y, x)
+    ns["_swap_max"] = lambda sw, x, y: tmx._max(sw, y, x)
+    exec(compile(src.replace(old, new), f"<swap {name}>", "exec"), ns)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixdir")
     ap.add_argument("--libm", action="store_true")
     ap.add_argument("--widths", default="hard", choices=("hard", "default"))
     ap.add_argument("--mutant", action="store_true")
-    ap.add_argument("--swap-minmax", action="store_true")
+    ap.add_argument("--swap-site", choices=sorted(SITES))
     ap.add_argument("--gap-json")
     a = ap.parse_args()
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
@@ -127,16 +152,16 @@ def main():
     if a.mutant:
         orig = tmx.thomas_solve
         tmx.thomas_solve = lambda *x, operation_order=None: orig(*x)  # noqa: E731
-    if a.swap_minmax:
-        fmax, fmin = tmx.fmax, tmx.fmin
-        tmx.fmax, tmx.fmin = (lambda x, y: fmax(y, x)), (lambda x, y: fmin(y, x))
+    if a.swap_site:
+        swap_site(a.swap_site)
         a.mutant = True
     sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
                          cwd=pathlib.Path(__file__).parent).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"libm={a.libm} widths={a.widths} mutant={a.mutant} node {platform.node()}")
     n_bad, n_tot, gaps = 0, 0, {}
-    for f in sorted(p for p in pathlib.Path(a.fixdir).glob("*.npz") if not p.name.startswith("probe_")):
+    skip = ("probe_",) if a.widths == "hard" else ("probe_", "nan_")     # nan_* cases: hard limit only
+    for f in sorted(p for p in pathlib.Path(a.fixdir).glob("*.npz") if not p.name.startswith(skip)):
         z = np.load(f)
         fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
         st = {k[4:]: z[k] for k in z.files if k.startswith("set_")}
@@ -162,7 +187,8 @@ def main():
             print(f"{f.stem}/{k}: DIFF max_abs {d.max():.3e} max_rel {rel.max():.3e} "
                   f"n_diff {int((d > 0).sum())}/{d.size}")
     if a.gap_json:
-        pathlib.Path(a.gap_json).write_text(json.dumps(gaps, indent=1))
+        assert all(np.isfinite(v).all() for c in gaps.values() for v in c.values()), "non-finite gap"
+        pathlib.Path(a.gap_json).write_text(json.dumps(gaps, indent=1, allow_nan=False))
     print(f"RESULT port-vs-oracle ({a.widths}, libm={a.libm}, mutant={a.mutant}): {n_tot} arrays, "
           f"{n_tot - n_bad} BITWISE, {n_bad} differ")
     if n_tot == 0 or (a.widths == "hard" and not a.mutant and n_bad):

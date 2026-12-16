@@ -73,21 +73,39 @@ def test_nan_signed_zero_cases_reach_the_call_sites():
     """V27 fixtures are not vacuous.  Louis column 10 (NaN N2): km_ic NaN, and km_c NaN
     through MAX(km_min, NaN).  Classic, where gfortran emitted MAX(0, x) as (x > 0) ? x : 0
     (RULES.md T2): column 11 (x = NaN) gives 0, column 12 (x = -0) gives +0; the
-    source-order rule (a > b) ? a : b would give NaN and -0."""
+    source-order rule (a > b) ? a : b would give NaN and -0.  Classic column 13 (NaN
+    area): MIN(max_turb_scale, NaN) = NaN reaches km_ic."""
     louis, classic = (np.load(FIX / f"{c}.npz")["out_km_ic"] for c in ("nan_signed_zero", "nan_signed_zero_classic"))
     louis_c = np.load(FIX / "nan_signed_zero.npz")["out_km_c"]
     assert np.isnan(louis[10]).any() and np.isnan(louis_c[10]).any()
     assert (classic[11][20:22] == 0.0).all() and not np.signbit(classic[11][20:22]).any()
     z = classic[12][3:8]
     assert (z == 0.0).all() and not np.signbit(z).any()
+    assert np.isnan(classic[13]).all()
 
 
-def test_icon_tmx_swapped_minmax_control_differs():
-    """V27: every hard MIN/MAX with swapped operands must fail on the NaN / -0 cases."""
-    out = _compare("--libm", "--swap-minmax")
+# site -> an array that must differ when only that site's operands are swapped; None = no
+# input can tell the two orders apart (RULES.md T2): MAX(eps, mp) with mp = NaN also
+# multiplies the root by NaN, and MAX(1 - Ri rPr, q) has a NaN operand only when both are.
+SITE_WITNESS = {
+    "classic_max0": "nan_signed_zero_classic/km_ic",
+    "louis_eps": None,
+    "louis_min1": "nan_signed_zero/km_ic",
+    "louis_max": None,
+    "mixlen_min": "nan_signed_zero_classic/km_ic",
+    "km_floor": "nan_signed_zero/km_c",
+}
+
+
+@pytest.mark.parametrize("site", sorted(SITE_WITNESS))
+def test_icon_tmx_swapped_site_control(site):
+    """V27 / codex round 4: one call site's operands swapped at a time."""
+    out = _compare("--libm", "--swap-site", site)
     line = [x for x in out.splitlines() if x.startswith("RESULT")][-1]
-    assert " 0 differ" not in line, line
-    assert "nan_signed_zero/km_c: DIFF" in out and "nan_signed_zero_classic/km_ic: DIFF" in out, out[-4000:]
+    if SITE_WITNESS[site] is None:
+        assert " 0 differ" in line, line
+    else:
+        assert f"{SITE_WITNESS[site]}: DIFF" in out, out[-4000:]
 
 
 def test_minmax_rule_matches_compiled_gfortran():
@@ -186,6 +204,20 @@ def test_rest_state_gradients_are_finite():
         g = vjp(jnp.ones_like(out))
         _, t = jax.jvp(f, (mp0, n2), (jnp.ones_like(mp0), jnp.ones_like(n2)))
         assert all(np.isfinite(np.asarray(x)).all() for x in (out, *g, t)), cfg
+
+
+def test_louis_float32_gradient_window_is_pinned():
+    """V29 KNOWN LIMITATION: in float32 the Louis term's derivative overflows just above the
+    1e-28 floor (dRi/dmp = -2 N2 / mp**2) and is finite again from mp ~ 1e-19 up."""
+    cfg = tmx.IconTmxConfig()
+    sw = tmx._switches(cfg)
+    f = lambda m, n: tmx.stability_term_louis(sw, m, n, tmx.rturb_prandtl(cfg), cfg.louis_constant_b,  # noqa: E731
+                                              jnp.float32(3.0), cfg.ri_abs_width)
+    n2 = jnp.full((1, 4), -1e-4, dtype=jnp.float32)
+    mp = jnp.asarray([[2e-28, 1e-19, 1e-10, 1e-4]], dtype=jnp.float32)
+    _, t = jax.jvp(f, (mp, n2), (jnp.ones_like(mp), jnp.zeros_like(n2)))
+    t = np.asarray(t)
+    assert not np.isfinite(t[0, 0]) and np.isfinite(t[0, 1:]).all(), t
 
 
 def test_louis_zero_shear_float32_derivatives_are_finite():

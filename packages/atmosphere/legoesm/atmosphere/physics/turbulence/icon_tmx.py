@@ -69,6 +69,16 @@ step of the diffusion composites absolute:
 
 The smoothing keeps ``km >= 0`` and the conservation of the implicit solve (it only
 changes the coefficients).
+
+KNOWN DIFFERENCE (NaN input, vote V28): ICON's classic ``MAX(0, x)`` is compiled as
+``(x > 0) ? x : 0`` and returns 0 for ``x = NaN`` (mixing off, finite); the hard limit
+follows the binary, the smooth default returns NaN there (a NaN state surfaces).
+
+KNOWN LIMITATION (float32 gradients, vote V29): ``dRi/dmech_prod = -2 N2 / mech_prod**2``
+overflows float32 for ``1e-28 < mech_prod < ~sqrt(2 |N2| / 3.4e38)`` (``~1e-21`` at
+``|N2| = 1e-4``), so JVP / VJP of the Louis term are not finite there; values are,
+and x64 gradients are finite everywhere.  Realistic shear production is ``>= ~1e-10``;
+``mech_prod = 0`` is handled.
 ``ICON_TMX_HARD_LIMIT`` recovers ICON bitwise on the banked fixtures under the
 oracle compare's glibc ``pow`` hook and XLA CPU flags (``.physics-validator/
 icon_oracle/aes_tmx/RULES.md``).
