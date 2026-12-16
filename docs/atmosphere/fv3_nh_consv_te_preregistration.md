@@ -226,3 +226,10 @@ is unchanged. Unsupported optional attribution paths are refused. The
 benchmark requires all three consv choices explicitly and writes resolved
 configs, separate e/lid and H via the fixer's exact integral. This is a
 reviewable candidate, not an approved production configuration or GPU run.
+
+The pinned benchmark also requires aam_column_from_layer_mass. Search with
+explicit path (diagnostics directories are ignored by default rg traversal)
+found the existing _aam_column_pe formula; reuse its 45cedc8bd4 factorisation
+and public export, not a second AAM implementation in the benchmark. Add an
+analytic nonzero-wind control and a real-IC benchmark/core-H identity test.
+This adds no correction or production physics.

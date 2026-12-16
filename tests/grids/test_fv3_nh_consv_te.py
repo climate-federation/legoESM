@@ -202,3 +202,30 @@ def test_benchmark_contract_flags_required():
     assert exc.value.code == 2  # missing all three explicit consv choices
     assert mod._finite({'x':jnp.asarray([1., 2.])}, jax)
     assert not mod._finite({'x':jnp.asarray([1., float('nan')])}, jax)
+
+
+def test_pinned_aam_quadrature():
+    from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
+    # Synthetic equatorial columns: r=3, Omega=2, dp=2, A=5, g=5.
+    args = (jnp.zeros((2,3)), jnp.full((2,3),2.), jnp.zeros(2), jnp.full((2,),5.),3.)
+    np.testing.assert_array_equal(aam_column_from_layer_mass(*args,g=5.,omega=2.),108.)
+    changed = aam_column_from_layer_mass(jnp.ones((2,3)),*args[1:],g=5.,omega=2.)
+    np.testing.assert_array_equal(changed,126.)
+
+
+def test_benchmark_budget_matches_fixer_integral(bundle):
+    import importlib.util
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    script = Path(__file__).resolve().parents[2]/'scripts/bench/bench_fv3_duo_era5_nh_3h.py'
+    spec = importlib.util.spec_from_file_location('fv3_consv_bench', script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    model = FV3DuoDynamicsModel(bundle,FV3DuoConfig(km=KM,n_split=2,hydrostatic=False))
+    b = model.dcmip16_initial_state()
+    view = mod.make_view(model,stack_held_suarez_metrics(bundle.ctx_np)[0])
+    got = mod.budgets(model,b,view)
+    ci = slice(NG,NG+N)
+    area = np.stack([g['area'][ci,ci] for g in bundle.ctx_np['gs6']])
+    want = float(np.sum(np.asarray(_columns(model,b['state']))*area)/FV3_GRAV)
+    np.testing.assert_allclose(got['closed_energy'],want,rtol=4*np.finfo(float).eps)
+    assert np.isfinite(list(got.values())).all()
