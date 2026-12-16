@@ -38,7 +38,7 @@ CONVECTION_LITERALS = (
 MICROPHYSICS_LITERALS = (
     "none", "kessler", "sundqvist", "seifert_beheng",
     "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-    "icon_graupel",
+    "icon_graupel", "icon_aes_graupel",
 )
 TURBULENCE_LITERALS = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",

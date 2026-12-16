@@ -182,8 +182,11 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import (max_rel, min_rel, positive_part_rel, smooth_max_c1, smooth_min_c1,
-                                 step_rel, validate_smoothing_width)
+from legoesm.core.smooth import smooth_max_c1, smooth_min_c1, validate_smoothing_width
+from legoesm.atmosphere.physics.microphysics.icon_switches import (  # noqa: F401  (moved here, names kept)
+    SWITCH_WIDTH_FIELDS, Switches as _Switches, and_ as _and, as_weight as _wt, fmax as _fmax,
+    fmin as _fmin, if_ as _w, is_bool as _is_bool, nonzero as _on, not_ as _not, or_ as _or,
+    switch_widths, weight_dtype as _fdt, min_tie_first as _min_tie_first, clip_q as _clip_q, qsat_rho)
 from legoesm.atmosphere.physics.microphysics._warm_rain import saturation_adjustment_gsam
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState, MicrophysicsOutput
 
@@ -488,20 +491,6 @@ _exp = jnp.exp   # hook: the oracle test swaps in glibc exp (XLA's exp is not gl
 _log = jnp.log
 
 
-def _fmax(a, *rest):
-    """gfortran 8 MAX(a, b, ...): m = a; for each b: IF (b > m .OR. isnan(m)) m = b."""
-    m = a
-    for b in rest:
-        m = jnp.where((b > m) | jnp.isnan(m), b, m)
-    return m
-
-
-def _fmin(a, *rest):
-    """gfortran 8 MIN(a, b, ...): m = a; for each b: IF (b < m .OR. isnan(m)) m = b."""
-    m = a
-    for b in rest:
-        m = jnp.where((b < m) | jnp.isnan(m), b, m)
-    return m
 
 
 def _powi3(x):
@@ -523,127 +512,16 @@ def _poly_n0s(m, ztc, nnr):
 
 
 # --- RULE 5 switches (port/RULES.md D11-D22) ---
-_HARD_FIELDS = ("presence_width", "temperature_width_K", "limiter_rel_width",
-                "positive_part_rel_width", "comparison_rel_width")
+_HARD_FIELDS = SWITCH_WIDTH_FIELDS
 ICON_GRAUPEL_HARD_LIMIT = {k: 0.0 for k in _HARD_FIELDS}
 
 
 def icon_graupel_widths(config: IconGraupelConfig) -> dict[str, float]:
     """The RULE 5 smoothing widths of ``config`` (static kernel argument);
     :data:`ICON_GRAUPEL_HARD_LIMIT` is the oracle's hard form."""
-    out = {k: getattr(config, k) for k in _HARD_FIELDS}
-    for k, v in out.items():
-        validate_smoothing_width(f"IconGraupelConfig.{k}", v)
-    return out
+    return switch_widths(config, "IconGraupelConfig")
 
 
-def _is_bool(c):
-    return jnp.asarray(c).dtype == jnp.bool_
-
-
-def _wt(c, dt=None):
-    """A hard (bool) gate as a weight of dtype ``dt`` (default: JAX's float)."""
-    return jnp.asarray(c, dtype=dt or jnp.result_type(float)) if _is_bool(c) else c
-
-
-def _fdt(cs):
-    """Float dtype of the weights among ``cs`` that bool gates are combined with
-    (float32 state under x64 must not become float64; review round 3, C1, vote V20)."""
-    fl = [c for c in cs if not _is_bool(c)]
-    return jnp.result_type(*fl) if fl else None
-
-
-def _w(c, a, b):
-    """IF: ``where`` on a hard (bool) condition; on a smooth weight the blend
-    ``b + c (a - b)``, exactly ``a`` at ``c >= 1`` and ``b`` at ``c <= 0``."""
-    if c is True:
-        return a
-    if _is_bool(c):
-        return jnp.where(c, a, b)
-    return jnp.where(c >= 1.0, a, jnp.where(c <= 0.0, b, b + c * (a - b)))
-
-
-def _and(*cs):
-    if all(_is_bool(c) for c in cs):
-        out = cs[0]
-        for c in cs[1:]:
-            out = out & c
-        return out
-    dt = _fdt(cs)
-    out = _wt(cs[0], dt)
-    for c in cs[1:]:
-        out = out * _wt(c, dt)
-    return out
-
-
-def _or(a, b):
-    if _is_bool(a) and _is_bool(b):
-        return a | b
-    dt = _fdt((a, b))
-    return 1.0 - (1.0 - _wt(a, dt)) * (1.0 - _wt(b, dt))
-
-
-def _not(c):
-    return ~c if _is_bool(c) else 1.0 - c
-
-
-def _on(c):
-    """Where a condition or weight is not exactly 0."""
-    return c if _is_bool(c) else c > 0.0
-
-
-class _Switches:
-    """Per-field widths (static): width 0 returns the literal hard expression."""
-
-    def __init__(self, widths):
-        self.w = dict(widths)
-        self.diff = any(v != 0 for v in self.w.values())
-
-    def gt(self, field, hard, x, scale):
-        """Weight of ``hard`` = the test ``x > 0``: one-sided C1 step, exactly 0
-        for ``x <= 0`` and 1 above ``width*scale``."""
-        w = self.w[field]
-        return hard if w == 0 else step_rel(x, scale, w)
-
-    def le(self, field, hard, x, scale):
-        """Weight of ``hard`` = the test ``x <= 0`` (exactly 1 there)."""
-        w = self.w[field]
-        return hard if w == 0 else 1.0 - step_rel(x, scale, w)
-
-    def pres(self, hard, q, floor):
-        """Presence ``q > floor``: C1 ramp over ``floor < q < floor + presence_width`` (an
-        absolute band in q's units, user decision 2026-12-15, vote V28)."""
-        return self.gt("presence_width", hard, q - floor, 1.0)
-
-    def tgt(self, hard, x):
-        """Temperature test ``x > 0`` (x in K)."""
-        return self.gt("temperature_width_K", hard, x, 1.0)
-
-    def tle(self, hard, x):
-        return self.le("temperature_width_K", hard, x, 1.0)
-
-    def cgt(self, hard, a, b):
-        """Comparison ``a > b`` (scale |a| + |b|)."""
-        return self.gt("comparison_rel_width", hard, a - b, jnp.abs(a) + jnp.abs(b))
-
-    def min(self, a, b):
-        w = self.w["limiter_rel_width"]
-        return _fmin(a, b) if w == 0 else min_rel(a, b, w)
-
-    def max(self, a, b):
-        w = self.w["limiter_rel_width"]
-        return _fmax(a, b) if w == 0 else max_rel(a, b, w)
-
-    def pos(self, hard, x, scale):
-        """``max(x, 0)`` whose hard form is ``hard`` (operand order kept)."""
-        w = self.w["positive_part_rel_width"]
-        return hard if w == 0 else positive_part_rel(x, scale, w)
-
-    def safe(self, x, ok):
-        """Differentiable mode only (any width > 0): ``x`` where ``ok``, else 1
-        (the result there is multiplied by an exactly-0 weight; keeps log/
-        division gradients finite).  All-hard mode: ``x`` unchanged."""
-        return jnp.where(_on(ok), x, 1.0) if self.diff else x
 
 
 def _rain_n0_multiplier(sw, factor, x):
@@ -679,18 +557,6 @@ def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
     return sw.min(ssdep, sw.pos(_fmax(cap, 0.0), cap, jnp.abs(zsvmax) + jnp.abs(zsvidep)))
 
 
-def _min_tie_first(sw, a, b):
-    """Sedimentation limiter ``MIN(zpk, zza)``.  With limiter smoothing the
-    relative band is empty at ``a == b == 0`` (a species absent with no
-    inflow) and the smooth MIN returned ``b`` with its derivative, so
-    ``zza - MIN`` had derivative 0; there the first operand is kept, gfortran's
-    tie rule (forward identical; vote V19)."""
-    m = sw.min(a, b)
-    if sw.w["limiter_rel_width"] == 0:
-        return m
-    return jnp.where(jnp.abs(a) + jnp.abs(b) == 0.0, a, m)
-
-
 def _cold_warm_dep(l4, t_le_t0, mw, evm, dep_cold, dep_melt, dep_evap):
     """Snow/graupel deposition in ICON's nesting (gscp_graupel.f90:1131-1283):
     IF (qi/qs/qg present) IF (T <= t0) cold ELSE IF (melting) (IF (qv < qsw0) melt
@@ -700,15 +566,6 @@ def _cold_warm_dep(l4, t_le_t0, mw, evm, dep_cold, dep_melt, dep_evap):
     snow/graupel in 4-5 base-fixture cells; review round 3, C3, job 11742145; vote V21)."""
     zero = jnp.zeros_like(dep_cold)
     return _w(l4, _w(t_le_t0, dep_cold, _w(mw, _w(evm, dep_melt, zero), dep_evap)), zero)
-
-
-def _clip_q(sw, hard, x, scale):
-    """``MAX(0, x)`` of an updated mixing ratio.  Differentiable mode: where the
-    band is empty (``scale == 0``, so ``x == 0`` exactly) ``x`` itself, value 0
-    with derivative 1 (vote V14); elsewhere :meth:`_Switches.pos`.  Active with
-    positive-part smoothing (vote V18)."""
-    p = sw.pos(hard, x, scale)
-    return jnp.where(scale == 0.0, x, p) if sw.w["positive_part_rel_width"] > 0 else p
 
 
 def _level(c, opts, sw, carry, x):
@@ -818,7 +675,7 @@ def _level(c, opts, sw, carry, x):
     zimg = 1.0 / (1.0 + zvzg * zdtdh)
     zimi = 1.0 / (1.0 + zvzi * zdtdh)
     zqrk, zqsk, zqgk, zqik = zzar * zimr, zzas * zims, zzag * zimg, zzai * zimi
-    zqvsi = (c["c1es"] * _exp(c["c3ies"] * (tg - t0) / (tg - c["c4ies"]))) / (rhog * c["r_v"] * tg)
+    zqvsi = qsat_rho(_exp, c["c1es"], c["c3ies"], c["c4ies"], t0, c["r_v"], tg, rhog)
     llqr = sw.pres(zqrk > zqmin, zqrk, zqmin)
     llqs = sw.pres(zqsk > zqmin, zqsk, zqmin)
     llqg = sw.pres(zqgk > zqmin, zqgk, zqmin)
@@ -1010,7 +867,7 @@ def _level(c, opts, sw, carry, x):
     sgdep_m = sw.max(-zsgmax, sgdep_w)
     ssmelt_m = sw.pos(_fmax(ssmelt + ssdep_m, 0.0), ssmelt + ssdep_m, jnp.abs(ssmelt) + jnp.abs(ssdep_m))
     sgmelt_m = sw.pos(_fmax(sgmelt + sgdep_m, 0.0), sgmelt + sgdep_m, jnp.abs(sgmelt) + jnp.abs(sgdep_m))
-    zqvsw = (c["c1es"] * _exp(c["c3les"] * (tg - t0) / (tg - c["c4les"]))) / (rhog * c["r_v"] * tg)
+    zqvsw = qsat_rho(_exp, c["c1es"], c["c3les"], c["c4les"], t0, c["r_v"], tg, rhog)
     zqvsidiff_w = qvg - zqvsw
     ssdep_e = sw.max(-zssmax, (c["ssdepe_a"] - ppg * c["ssdepe_b"]) * zqvsidiff_w * zeln8qsk)
     sgdep_e = sw.max(-zsgmax, (c["sgdepe_a"] - ppg * c["sgdepe_b"]) * zqvsidiff_w * zeln6qgk)
