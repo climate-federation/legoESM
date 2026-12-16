@@ -55,6 +55,9 @@ def stats(a, b):
     if a.shape != b.shape:
         return dict(n=a.size, n_not_bitwise=max(a.size, b.size, 1), max_abs=float("inf"),
                     max_rel=float("inf"), first="shape")
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):   # identical NaN bits must not pass
+        return dict(n=a.size, n_not_bitwise=max(a.size, 1), max_abs=float("inf"),
+                    max_rel=float("inf"), first="non-finite")
     ne = a.view(np.int64) != b.view(np.int64)
     d = np.abs(a - b)
     rel = d / np.maximum(np.abs(b), 1e-300)
@@ -128,7 +131,8 @@ def main():
               "ccn_lsigs", "ccn_r2", "ccn_etas", "ccn_wcb_min", "ccn_z0", "ccn_z1e", "rain_nu", "rain_mu",
               "rain_x_min", "rain_x_max", "cloud_x_min"]
     nb = [k for k in need_c if k not in pc or k not in oc.files or oc[k].dtype != np.float64
-          or oc[k].shape != () or np.float64(pc[k]).view(np.int64) != oc[k].view(np.int64)]
+          or oc[k].shape != () or np.asarray(pc[k]).shape != () or np.asarray(pc[k]).dtype != np.float64
+          or np.asarray(pc[k]).view(np.int64) != oc[k].view(np.int64)]
     print(f"RESULT coefficients: {len(need_c) - len(nb)}/{len(need_c)} bitwise" + (f" differ {nb}" if nb else ""))
     bad += len(nb)
     ot = np.load(fix / "sk_table.npz")
@@ -144,6 +148,10 @@ def main():
     for f in sorted(fix.glob("proc_*.npz")):
         z = np.load(f)
         pid = int(f.name.split("_")[1])
+        if not all(np.isfinite(z[k]).all() for k in z.files):
+            print(f"RESULT proc {f.stem}: FIXTURE NON-FINITE")
+            bad += 1
+            continue
         live = sum(int((z[f"out_{k}"] != z[f"in_{k}"]).sum()) for k in ("qv", "qc", "qnc", "qr", "qnr", "vn", "vq"))
         print(f"RESULT liveness {f.stem}: oracle changed {live} values")
         bad += live == 0                     # a process the fixtures never trigger proves nothing
@@ -157,7 +165,8 @@ def main():
     fn = jax.jit(m.icon_2mom_warm)
     for f in sorted(fix.glob("mcrph_dt*.npz")):
         z = np.load(f)
-        if float(z["dt"]) != float(f.stem.split("_dt")[1]) or z["in_tk"].size == 0:
+        if (float(z["dt"]) != float(f.stem.split("_dt")[1]) or z["in_tk"].size == 0
+                or not all(np.isfinite(z[k]).all() for k in z.files)):
             print(f"RESULT whole call {f.stem}: FIXTURE SCHEMA (dt {float(z['dt'])}, size {z['in_tk'].size})")
             bad += 1
             continue

@@ -63,6 +63,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V12 | ratchet for SB2001 1/20 | a/a/a | `# coeff-ok:` on the line |
 | V13 | review fixes: fixture columns 10/11, NaN + unported-field guards, partial tracker flags | author + reviewer (GLM r2 / codex r1) | adopted |
 | V14 | codex r2 fixes: guard on every output, float64/shape/positivity entry checks, negative-rain column 12, fixture/coefficient schema checks, two more partial tracker flags | author + reviewer (codex r2) | adopted |
+| V15 | codex r3 / GLM r5 fixes: dt finite scalar, tk 2-D, non-finite fixtures fail, port coefficient dtype/shape, job-private oracle build dir, whole ICON clone clean + externals at ICON gitlink | author + reviewers (codex r3, GLM r5) | adopted |
 
 ## KNOWN DIFFERENCES / notes
 
@@ -79,6 +80,13 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 - Not ported (stage 2+): ice nucleation, all ice/snow/graupel/hail processes and their
   sedimentation, melting, `qrsflux`/`prec_i,s,g,h` outputs; wiring into `seifert_beheng.py`
   (needs hail q/N, graupel N, `ninact`, evolved N_c, `w`, `hhl` — user question).
+- Negative q_c, N_c, N_r on entry: ICON's driver clips only q_r (and ice) at entry
+  (`mo_2mom_mcrph_driver.f90:306-310`); the port does the same and passes the rest through, but
+  no fixture has them (accepted, not verified).
+- Entry clip of q_r vs the later clips: column 12 checks the net result; removing the entry
+  clip alone should not change the outputs (later clips zero the same cells; codex r3 reading,
+  not measured), so the fixtures
+  cannot tell the two apart. The entry clip only shows in the closure baseline (W after clip).
 - Non-default static switches, not ported (port has no switch): `i2mom_solver` 0/2,
   `luse_mu_Dm_rain`, `lturb_enhc`, prognostic CCN (`n_cn`), `rain_gfak <= 0`,
   `reduce_evaporation`, TKE present, `l_cv = .FALSE.`, `ithermo_water /= 0`,

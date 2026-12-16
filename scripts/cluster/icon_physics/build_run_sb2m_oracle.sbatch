@@ -30,8 +30,11 @@ OUT=$S/out/${SLURM_JOB_ID:-manual}
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
 [ -z "$(git -C "$WT" status --porcelain -- "$PV" "$WT/scripts/cluster/icon_physics")" ] || { echo "harness files dirty"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
-[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src has local edits"; exit 2; }
-for d in fortran-support iconmath; do [ -z "$(git -C "$B/ext/$d" status --porcelain --untracked-files=no)" ] || { echo "$d has local edits"; exit 2; }; done
+[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no)" ] || { echo "ICON clone has local edits"; exit 2; }
+for d in fortran-support iconmath; do   # externals must sit at ICON's gitlink and be clean
+  [ "$(git -C "$B/ext/$d" rev-parse HEAD)" = "$(git -C "$ICON" rev-parse "HEAD:externals/$d")" ] || { echo "$d not at ICON gitlink"; exit 2; }
+  [ -z "$(git -C "$B/ext/$d" status --porcelain --untracked-files=no)" ] || { echo "$d has local edits"; exit 2; }
+done
 [ -d "$B/ext/fortran-support" ] || { echo "fortran-support not pinned in $B/ext"; exit 2; }
 mkdir -p "$OUT"; : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -49,7 +52,7 @@ atm_phy_schemes/mo_2mom_mcrph_processes.f90 atm_phy_schemes/mo_2mom_mcrph_main.f
 atm_phy_schemes/mo_2mom_prepare.f90 atm_phy_schemes/mo_2mom_mcrph_driver.f90"
 
 build() {  # build <name> <flags>
-  local name=$1 flags=$2 O=$S/build/$1
+  local name=$1 flags=$2 O=$OUT/build/$1   # job-private: concurrent jobs cannot swap libraries
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   $CMAKE -S "$B/ext/fortran-support" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
     -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="-O0 -ffp-contract=off" -DCMAKE_C_FLAGS="-O0" \
@@ -75,13 +78,13 @@ build r8 "-O0 -ffp-contract=off -fdefault-real-8 -fdefault-double-8"
   for d in fortran-support iconmath; do echo "$d $(git -C "$B/ext/$d" rev-parse HEAD)"; done
   echo "glibc $(ldd --version | head -1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
-  for n in oracle r8; do echo "lib_$n $(sha256sum "$S/build/$n/liboracle.so" | cut -d' ' -f1)"; done
+  for n in oracle r8; do echo "lib_$n $(sha256sum "$OUT/build/$n/liboracle.so" | cut -d' ' -f1)"; done
 } > "$OUT/manifest.txt"
 
 export PYTHONPATH=$WT/packages/core
-$PY "$PV/run_oracle.py" fixtures "$S/build/oracle/liboracle.so" "$OUT/fix_oracle" || fail "fixtures oracle"
-$PY "$PV/run_oracle.py" fixtures "$S/build/r8/liboracle.so" "$OUT/fix_r8" || fail "fixtures r8"
-$PY "$PV/run_oracle.py" fixtures "$S/build/oracle/liboracle.so" "$OUT/fix_warm0" --iicephase 0 || fail "fixtures iicephase0"
+$PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_oracle" || fail "fixtures oracle"
+$PY "$PV/run_oracle.py" fixtures "$OUT/build/r8/liboracle.so" "$OUT/fix_r8" || fail "fixtures r8"
+$PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_warm0" --iicephase 0 || fail "fixtures iicephase0"
 # r8 vs oracle: recorded (default-real literal effect), not gating
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || true
 # warm-domain control: gating (stage-1 scope rests on it)

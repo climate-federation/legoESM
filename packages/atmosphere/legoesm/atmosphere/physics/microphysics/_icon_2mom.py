@@ -61,7 +61,8 @@ __physics_contract__ = {
     "sign_convention": (
         "level 0 = model top, z up; prec_r >= 0 is the rain mass flux out of the lowest "
         "level. dT = -L_s/c_vd dq_v + (L_v - L_s)/c_vd dq_liq (ICON lconstant_lh, l_cv). "
-        "Column water sum(rho dz (q_v + q_c + q_r)) changes by -0.5 dt (rain_flux_now + prec_r)."
+        "Column water sum(rho dz (q_v + q_c + q_r)), taken after the entry clip of negative q_r "
+        "(which, as in ICON, adds water), changes by -0.5 dt (rain_flux_now + prec_r)."
     ),
     "conserves": ["moisture"],
     "differentiable": False,
@@ -506,13 +507,18 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     after the entry clipping of negative q_r (which, as in ICON, adds water).  Fails (``equinox.error_if``) if any level is at
     or below tmelt, any input is non-finite, rho/pres/dz/dt is not positive, or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
     given) is non-zero: those cells need the stage-2 ice processes.  Raises ``ValueError`` for
-    inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1).
+    inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and for a
+    non-scalar ``dt``.
     """
     extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
     if extra:
         raise ValueError(f"icon_2mom_warm: {extra} change ICON's execution path (prognostic "
                          "CCN / IN / liquid-on-ice) and are not ported")
     s = {k: jnp.asarray(v) for k, v in state.items()}
+    dt = jnp.asarray(dt)
+    if s["tk"].ndim != 2 or dt.ndim != 0:
+        raise ValueError(f"icon_2mom_warm: tk must be (ncol, nlev) and dt a scalar, got "
+                         f"{s['tk'].shape} and {dt.shape}")
     full, half = s["tk"].shape, (s["tk"].shape[0], s["tk"].shape[1] + 1)
     for k, v in s.items():
         want = half if k in ("hhl", "w") else full
@@ -526,7 +532,7 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     for k in _ICE_KEYS:
         if k in s:
             bad = bad | jnp.any(s[k] != 0.0)
-    bad = bad | ~(jnp.asarray(dt) > 0.0)
+    bad = bad | ~(dt > 0.0) | ~jnp.isfinite(dt)
     tk = s["tk"]
     rho, dz, hhl, w = s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape

@@ -63,6 +63,15 @@ def test_invalid_geometry_or_dtype_raises(bad):
             m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0)
 
 
+def test_timestep_must_be_finite_positive_scalar():
+    s = _fixture_state()
+    f = jax.jit(lambda st, c, dt: m.icon_2mom_warm(st, c, dt)["ninact"])
+    with pytest.raises(Exception, match="stage-1 warm chain"):
+        jax.block_until_ready(f(s, m.icon_2mom_constants(), np.inf))
+    with pytest.raises(ValueError, match="dt a scalar"):
+        m.icon_2mom_warm(s, m.icon_2mom_constants(), np.array([30.0, 60.0]))
+
+
 def test_guard_survives_jitted_single_output():
     s = _fixture_state()
     s["tk"] = s["tk"].copy()
