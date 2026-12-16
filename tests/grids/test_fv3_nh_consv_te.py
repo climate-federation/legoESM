@@ -189,6 +189,9 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
             json.dumps(
                 {
                     "columns": ["e_J", "lid_J", "H_J", "mass_kg"],
+                    "job_id": os.environ.get("SLURM_JOB_ID"),
+                    "imported_core": dyn.__file__,
+                    "precision": "fp64",
                     "dt_s": 60.0,
                     "N": N,
                     "km": KM,
