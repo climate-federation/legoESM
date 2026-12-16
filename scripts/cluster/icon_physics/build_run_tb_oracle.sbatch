@@ -49,12 +49,18 @@ build() {  # build <name> <flags>
   echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16) flags='$flags'"
 }
 build oracle "-O0 -ffp-contract=off -fdefault-real-8"
+# instrumented: write-only stage dumps around the CUMASTRN callees (instrument.py)
+$PY "$PV/instrument.py" "$S/atm_phy_schemes/mo_cumaster.f90" "$B/mo_cumaster_instr.f90" "$B/tb_dump.f90"
+SRCS0=$SRCS
+SRCS=$(echo "$SRCS0" | sed "s#$S/atm_phy_schemes/mo_cumaster.f90#$B/tb_dump.f90 $B/mo_cumaster_instr.f90#")
+build instr "-O0 -ffp-contract=off -fdefault-real-8"
+SRCS=$SRCS0
 build noflag "-O0 -ffp-contract=off"
 build cov "-O0 -ffp-contract=off -fdefault-real-8 --coverage"
 export PYTHONPATH=$WT/packages/core
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; $FC --version | head -1
   echo "glibc $(ldd --version | head -1)"; echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
-  for n in oracle noflag cov; do echo "lib_$n $(sha256sum "$B/build/$n/liboracle.so" | cut -d' ' -f1)"; done
+  for n in oracle noflag cov instr; do echo "lib_$n $(sha256sum "$B/build/$n/liboracle.so" | cut -d' ' -f1)"; done
 } > "$OUT/manifest.txt"
 for n in oracle noflag cov; do
   $PY "$PV/run_oracle.py" fixtures "$B/build/$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n"
@@ -62,6 +68,7 @@ for n in oracle noflag cov; do
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_noflag" 2>&1 | tee "$OUT/compare_noflag.log" | tail -20 || fail "compare noflag"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" | tail -5 || fail "compare cov"
+$PY "$PV/run_oracle.py" trace "$B/build/instr/liboracle.so" "$OUT/fix_oracle" "$OUT/trace" 2>&1 | tee "$OUT/trace.log" | tail -3 || fail "trace"
 mkdir -p "$OUT/gcov"; cd "$OUT/gcov"
 for f in mo_cumaster mo_cuinit mo_cuascn mo_cudescn mo_cuflxtends mo_adjust mo_cufunctions mo_cucalclpi mo_cucalclfd; do
   gcov -b -c -o "$B/build/cov/obj" "$S/atm_phy_schemes/$f.f90" > "gcov_$f.log" 2>&1 || true

@@ -7,6 +7,10 @@ scripts/cluster/icon_physics/build_run_tb_oracle.sbatch).
                          on every fixture set, and CUMASTRN on every set (l_lpi/l_lfd off,
                          ltkecon_cmp on).  Banks OUT_DIR/<arm>_thermo.npz, <arm>_<set>.npz.
   compare DIR_A DIR_B    bitwise comparison of every banked array.
+  trace LIB FIX OUT      instrumented library (instrument.py): rerun CUMASTRN on every arm/set,
+                         assert its outputs equal the banked FIX ones bitwise (the dumps are
+                         write-only), bank the stage dumps as OUT/<arm>_<set>_trace.npz
+                         (keys '<routine>_<n>_<pre|post>.<argument>').
 Verdict lines start with 'RESULT'.  Bitwise = identical bytes.
 """
 import json
@@ -88,11 +92,55 @@ def cmd_compare(a_dir, b_dir):
     return bad == 0
 
 
+_DT = {"f8": np.float64, "i4": np.int32, "b4": np.int32}
+
+
+def read_dumps(d):
+    out = {}
+    for ln in (d / "index.txt").read_text().splitlines():
+        stage, nm, typ, *shp = ln.split()
+        a = np.fromfile(d / f"{stage}__{nm}.bin", dtype=_DT[typ])
+        out[f"{stage}.{nm}"] = a.reshape([int(x) for x in shp], order="F") if shp else a[0]
+    return out
+
+
+def cmd_trace(lib, fix_dir, out_dir):
+    import shutil
+    out_dir.mkdir(parents=True, exist_ok=True)
+    o = orc.Oracle(lib)
+    sets = {s: fx.build(s) for s in fx.SETS}
+    lego = fx.lego_consts()
+    n = bad = 0
+    for arm, (mode, rsltn) in fx.ARMS.items():
+        for s, d in sets.items():
+            o.init(mode, rsltn, d["pmean"], lego if mode == 2 else None)
+            dd = out_dir / f"dump_{arm}_{s}"
+            shutil.rmtree(dd, ignore_errors=True)
+            dd.mkdir()
+            o.set_dump(dd)
+            _, res = o.cumastrn(d, fx.PTSPHY)
+            o.set_dump("")
+            ref = np.load(fix_dir / f"{arm}_{s}.npz")
+            for k, v in res.items():
+                n += 1
+                if not same(v, ref[f"out_{k}"]):
+                    bad += 1
+                    print(f"DIFF {arm}_{s}:{k}")
+            tr = read_dumps(dd)
+            np.savez_compressed(out_dir / f"{arm}_{s}_trace.npz", **tr)
+            shutil.rmtree(dd)
+            print(f"{arm} {s}: {len(tr)} dumped arrays")
+    print(f"RESULT trace control: instrumented CUMASTRN outputs {n - bad}/{n} bitwise vs {fix_dir}")
+    return bad == 0
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
     if cmd == "fixtures":
         cmd_fixtures(Path(args[0]), Path(args[1]))
     elif cmd == "compare":
         sys.exit(0 if cmd_compare(Path(args[0]), Path(args[1])) else 1)
+    elif cmd == "trace":
+        sys.exit(0 if cmd_trace(Path(args[0]), Path(args[1]), Path(args[2])) else 1)
     else:
         raise SystemExit(f"unknown subcommand {cmd}")

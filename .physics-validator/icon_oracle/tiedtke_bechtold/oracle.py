@@ -69,6 +69,12 @@ class Oracle:
         L.oracle_cumastrn.argtypes = ([_I] * 3 + [_D] + [_I] * 3
                                       + [_PI if k == "i" else _PD for _, k, _, _ in CU_ARGS])
 
+    def set_dump(self, path):
+        """Stage-dump directory of an instrumented library ('' = off)."""
+        b = str(path).encode()
+        self.lib.oracle_set_dump.argtypes = [C.c_char_p, C.c_int]
+        self.lib.oracle_set_dump(b, len(b))
+
     def init(self, mode, rsltn, pmean, consts=None):
         c = np.zeros(10, order="F") if consts is None else np.array(consts, np.float64, order="F")
         pm = np.array(pmean, np.float64, order="F")
