@@ -3899,25 +3899,28 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
     "line": 62,
     "name": "diffuse_vertical_explicit",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
     "line": 132,
     "name": "diffuse_vertical_implicit",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
@@ -3926,7 +3929,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
@@ -3935,7 +3939,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
@@ -3944,7 +3949,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
@@ -3953,61 +3959,68 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
     "line": 46,
     "name": "smagorinsky_init",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
     "line": 100,
     "name": "compute_mixing_length",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
     "line": 163,
     "name": "compute_scaling_factor_louis",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
     "line": 204,
     "name": "smagorinsky_model",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
     "line": 317,
     "name": "stability_term_classic",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
     "line": 351,
     "name": "stability_term_louis",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4016,7 +4029,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4025,7 +4039,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4034,7 +4049,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4043,7 +4059,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4052,7 +4069,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4061,7 +4079,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4070,7 +4089,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4079,7 +4099,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4088,7 +4109,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4097,7 +4119,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4106,7 +4129,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4115,7 +4139,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4124,7 +4149,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4133,7 +4159,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4142,7 +4169,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4151,7 +4179,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4160,7 +4189,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4169,7 +4199,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal nabla2 term = stage 2 (ICON grid)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4178,7 +4209,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal term = stage 2 (ICON grid)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4187,7 +4219,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4196,7 +4229,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4205,16 +4239,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
     "line": 1931,
     "name": "update_energy_tendencies",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4223,7 +4259,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4232,7 +4269,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4241,7 +4279,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4250,7 +4289,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4259,97 +4299,108 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 627,
     "name": "temp_to_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (icon_tmx.temp_to_energy); oracle via transcribed composite glue (RULES.md O3), callees compiled verbatim"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 687,
     "name": "energy_to_temp",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (icon_tmx.energy_to_temp); oracle via transcribed composite glue (RULES.md O3), callees compiled verbatim"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 746,
     "name": "compute_flux_x",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 809,
     "name": "compute_static_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 844,
     "name": "compute_temp_from_static_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 879,
     "name": "compute_geopotential_height_above_ground",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 917,
     "name": "compute_internal_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 982,
     "name": "compute_temperature_from_internal_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1046,
     "name": "compute_internal_energy_vi",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1111,
     "name": "get_virtual_potential_temperature",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4358,7 +4409,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4367,7 +4419,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4376,7 +4429,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4385,7 +4439,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4394,7 +4449,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4403,7 +4459,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4412,16 +4469,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1655,
     "name": "interpolate_eddy_viscosity2cell",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4430,7 +4489,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4439,34 +4499,38 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "stage 2 - ICON triangular-grid horizontal operator (not ported yet)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1788,
     "name": "prepare_diffusion_matrix_wp",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1906,
     "name": "prepare_diffusion_matrix_mp",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (icon_tmx.diffusion_matrix): body identical to _wp (vp = wp without __MIXED_PRECISION); oracle compiled _wp"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 2013,
     "name": "assign_constant_eddy_viscosity",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
@@ -4475,7 +4539,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
@@ -4484,7 +4549,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
@@ -4493,7 +4559,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - framework (OO construct/init/dispatch, memory); no arithmetic"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4502,7 +4569,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4511,7 +4579,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4520,7 +4589,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4529,7 +4599,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4538,7 +4609,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4547,7 +4619,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4556,7 +4629,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4565,7 +4639,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4574,7 +4649,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4583,7 +4659,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
@@ -4592,7 +4669,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4601,7 +4679,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4610,7 +4689,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4619,7 +4699,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4628,7 +4709,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4637,7 +4719,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4646,7 +4729,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4655,7 +4739,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4664,7 +4749,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
@@ -4673,7 +4759,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
@@ -4682,7 +4769,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
@@ -4691,7 +4779,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
@@ -4700,7 +4789,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not ported - surface tile flux machinery; surface fluxes come from the repo surface/land code (fixed decision)"
    }
   ],
   "aes_cariolle_ozone": [

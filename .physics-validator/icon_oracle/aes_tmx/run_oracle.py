@@ -104,6 +104,13 @@ def run_case(lib, fx, st):
                                  I(st["use_scale_turb_energy_flux"]), D(st["scale_turb_energy_flux"]),
                                  D(fx["dtime"]), *map(ptr, args), ptr(tend_ta), ptr(new_ta))
     out.update(vdiff_ta_tend=tend_ta, vdiff_ta_new=new_ta)
+
+    heat, dke, tend_e, new_e = z(n, k), z(n, k), F(tend_ta), z(n, k)
+    lib.oracle_energy_tendencies(I(n), I(k), D(fx["dtime"]), D(st["dissipation_factor"]),
+                                 *map(ptr, [F(fx[nm]) for nm in ("mair", "cvair", "q_snocpymlt", "u", "u_new",
+                                                                 "v", "v_new", "temp")]),
+                                 ptr(heat), ptr(dke), ptr(tend_e), ptr(new_e))
+    out.update(heating=heat, dissip_ke=dke, energy_tend_ta=tend_e, energy_new_ta=new_e)
     return out
 
 

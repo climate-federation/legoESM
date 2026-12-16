@@ -10,7 +10,8 @@ temperature, surface energy flux) and the two vertical-grid helpers it calls fro
 ``mo_nh_vert_interp_les.f90`` (``vert_intp_full2half_cell_3d``,
 ``brunt_vaisala_freq``).  :func:`vdiff_tracer` and :func:`vdiff_temperature` are the
 VERTICAL parts of ``mo_vdf.f90`` ``Compute_diffusion_hydrometeors`` /
-``Compute_diffusion_temperature``.
+``Compute_diffusion_temperature``; :func:`update_energy_tendencies` is
+``Update_energy_tendencies`` (kinetic-energy dissipation heating).
 
 STAGE 1 SCOPE (vote V7): TMX is a 3D scheme on ICON's triangular grid.  Its shear
 production ``mech_prod`` (velocity-gradient tensor on edges / vertices, RBF
@@ -32,7 +33,8 @@ smooth at the defaults of :class:`IconTmxConfig`, width 0 = ICON's hard form
 (:data:`ICON_TMX_HARD_LIMIT`):
 
 * ``positive_part_rel_width``: the classic stability term ``SQRT(MAX(0, x))``,
-  ``x = 0.5 mech_prod - rPr N2`` (band relative to ``0.5|mech_prod| + rPr|N2|``);
+  ``x = 0.5 mech_prod - rPr N2``, as one C1 bridge ``sqrt_positive_part_rel`` (band
+  relative to ``0.5|mech_prod| + rPr|N2|``, vote V11);
 * ``limiter_rel_width``: the Louis ``MAX(1 - Ri rPr, f(Ri))`` and ``MAX(km_min, .)``
   of the full-level eddy viscosity;
 * ``ri_abs_width``: ``ABS(Ri)`` in the Louis function (``Ri tanh(Ri/w)``);
@@ -63,7 +65,7 @@ from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import (
     t_from_internal_energy,
 )
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, fmax, fmin, if_
-from legoesm.core.smooth import abs_tanh, validate_smoothing_width
+from legoesm.core.smooth import abs_tanh, sqrt_positive_part_rel, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 __physics_contract__ = {
@@ -110,6 +112,7 @@ __param_spec__ = {
             "max_turb_scale": "ICON namelist (aes_vdf_nml max_turb_scale); tiers/bounds pending (stage 1, port only)",
             "turb_prandtl": "ICON namelist (aes_vdf_nml turb_prandtl); tiers/bounds pending (stage 1, port only)",
             "km_min": "ICON namelist floor (aes_vdf_nml km_min), numerics",
+            "dissipation_factor": "ICON namelist (aes_vdf_nml dissipation_factor); energy bookkeeping, not a closure",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable",
             "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
@@ -154,9 +157,10 @@ class IconTmxConfig(NamedTuple):
     max_turb_scale: float = 300.0            # [m]
     turb_prandtl: float = 0.33333333333      # [1]
     km_min: float = 0.001                    # [kg/(m s)]
+    dissipation_factor: float = 1.0          # KE dissipation -> heat [1] (aes_vdf_nml)
     # RULE 5 widths (icon_switches family, vote V9); 0 = ICON (ICON_TMX_HARD_LIMIT)
     limiter_rel_width: float = 0.01          # MAX limiters: C1 band width*(|a|+|b|)
-    positive_part_rel_width: float = 0.01    # MAX(0, x): C1 band width*scale
+    positive_part_rel_width: float = 0.01    # SQRT(MAX(0, x)): C1 band width*scale
     comparison_rel_width: float = 0.01       # fract_ice > 0.5: C1 step over width*(|a|+|b|)
     ri_abs_width: float = 0.01               # ABS(Ri) -> Ri tanh(Ri/w) [1]
 
@@ -205,14 +209,14 @@ def louis_scaling_factor(area):
     return _MEAN_AREA_R2B8 / area
 
 
-def stability_term_classic(sw, mech_prod, bruvais, rpr):
-    """``SQRT(MAX(0, 0.5 mech_prod - rPr N2))``; smooth positive part (RULE 5)."""
+def stability_term_classic(mech_prod, bruvais, rpr, positive_part_rel_width):
+    """``SQRT(MAX(0, x))``, ``x = 0.5 mech_prod - rPr N2``; at a non-zero width the C1
+    :func:`sqrt_positive_part_rel` with the band relative to ``0.5|mech_prod| + rPr|N2|``
+    (vote V11)."""
     x = 0.5 * mech_prod - rpr * bruvais
-    p = sw.pos(fmax(0.0, x), x, jnp.abs(0.5 * mech_prod) + jnp.abs(rpr * bruvais))
-    if not sw.diff:
-        return jnp.sqrt(p)
-    ok = p > 0.0
-    return jnp.where(ok, jnp.sqrt(jnp.where(ok, p, 1.0)), 0.0)
+    if positive_part_rel_width == 0:
+        return jnp.sqrt(fmax(0.0, x))
+    return sqrt_positive_part_rel(x, jnp.abs(0.5 * mech_prod) + jnp.abs(rpr * bruvais), positive_part_rel_width)
 
 
 def stability_term_louis(sw, mech_prod, bruvais, rpr, louis_b, louis_factor, ri_abs_width):
@@ -232,7 +236,7 @@ def smagorinsky_model(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor,
     rpr = rturb_prandtl(cfg)
     mp, n2 = mech_prod[:, 1:-1], bruvais[:, 1:-1]
     if not cfg.use_louis:
-        st = stability_term_classic(sw, mp, n2, rpr)
+        st = stability_term_classic(mp, n2, rpr, cfg.positive_part_rel_width)
     else:
         st = stability_term_louis(sw, mp, n2, rpr, cfg.louis_constant_b, louis_factor[:, None], cfg.ri_abs_width)
         if not (cfg.use_louis_land and cfg.use_louis_ice):
@@ -242,7 +246,7 @@ def smagorinsky_model(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor,
             else:
                 ice = sw.cgt(fract_ice > _FRACT_CUT, fract_ice, _FRACT_CUT)
                 classic = jnp.where(land, 1.0, ice) if sw.diff else land | ice
-            st = if_(classic[:, None], stability_term_classic(sw, mp, n2, rpr), st)
+            st = if_(classic[:, None], stability_term_classic(mp, n2, rpr, cfg.positive_part_rel_width), st)
     km = rho_ic[:, 1:-1] * mix_len_sq[:, 1:-1] * st
     return _pad_ends(km), _pad_ends(km * rpr)
 
@@ -439,3 +443,19 @@ def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, q
     new_energy = energy + tend_e * dtime
     new_ta = energy_to_temp(cfg.energy_type, new_energy, ghf, qr, qs, qg, qv_new, qc_new, qi_new)
     return (new_ta - state_ta) * rdtime, new_ta
+
+
+def update_energy_tendencies(dtime, dissipation_factor, mair, cvair, q_snocpymlt, u, u_new, v, v_new,
+                             state_ta, tend_ta):
+    """``Update_energy_tendencies`` (mo_vdf.f90): kinetic-energy dissipation of the
+    wind diffusion, ``0.5 mair f (u^2 - u_new^2 + v^2 - v_new^2) / dt`` [W/m^2], plus
+    the snow-on-canopy melt heat ``-q_snocpymlt`` [W/m^2, surface input] in the lowest
+    layer, added to the temperature tendency as ``heating / cvair``.  Returns
+    ``(heating, dissip_ke, tend_ta, new_ta)``."""
+    rdtime = 1.0 / dtime
+    dke = 0.5 * mair * dissipation_factor * rdtime * (
+        _pow(u, 2.0) - _pow(u_new, 2.0) + _pow(v, 2.0) - _pow(v_new, 2.0))
+    melt = jnp.concatenate([jnp.zeros_like(dke[:, 1:]), -q_snocpymlt[:, None]], axis=1)
+    heating = melt + dke
+    tend = tend_ta + heating / cvair
+    return heating, dke, tend, state_ta + tend * dtime

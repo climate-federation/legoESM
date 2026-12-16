@@ -312,4 +312,36 @@ CONTAINS
     END DO
   END SUBROUTINE oracle_vdiff_temperature
 
+  ! COMPOSITE: mo_vdf.f90 Update_energy_tendencies (:1931-2025), loop bodies transcribed
+  ! verbatim (the routine takes the full process objects; RULES.md O3).
+  SUBROUTINE oracle_energy_tendencies(ncol, nlev, dtime, dissipation_factor, mair, cvair, q_snocpymlt, &
+       state_u, new_state_u, state_v, new_state_v, state_ta, heating, dissip_kin_energy, tend_ta, &
+       new_state_ta) BIND(C, name='oracle_energy_tendencies')
+    INTEGER(c_int), VALUE :: ncol, nlev
+    REAL(c_double), VALUE :: dtime, dissipation_factor
+    REAL(c_double), INTENT(IN) :: mair(ncol, nlev), cvair(ncol, nlev), q_snocpymlt(ncol), &
+         state_u(ncol, nlev), new_state_u(ncol, nlev), state_v(ncol, nlev), new_state_v(ncol, nlev), &
+         state_ta(ncol, nlev)
+    REAL(c_double), INTENT(INOUT) :: heating(ncol, nlev), dissip_kin_energy(ncol, nlev), &
+         tend_ta(ncol, nlev), new_state_ta(ncol, nlev)
+    REAL(wp) :: rdtime
+    INTEGER :: jc, jk
+    rdtime = 1._wp / dtime                                            ! :1992
+    heating = 0._wp                                                   ! :1995 CALL init(heating)
+    DO jc = 1, ncol                                                   ! :2001-2005
+      heating(jc,nlev) = - q_snocpymlt(jc) ! non-zero only for land
+    END DO
+    DO jk = 1, nlev                                                   ! :2007-2023
+      DO jc = 1, ncol
+        dissip_kin_energy(jc,jk) = 0.5_wp * mair(jc,jk) * dissipation_factor * rdtime  &
+                                      * (   state_u(jc,jk)**2._wp - new_state_u(jc,jk)**2._wp  &
+                                          + state_v(jc,jk)**2._wp - new_state_v(jc,jk)**2._wp  &
+                                        )
+        heating(jc,jk)      = heating(jc,jk) + dissip_kin_energy(jc,jk)
+        tend_ta(jc,jk)      = tend_ta(jc,jk) + heating(jc,jk) / cvair(jc,jk)
+        new_state_ta(jc,jk) = state_ta(jc,jk) + tend_ta(jc,jk) * dtime
+      END DO
+    END DO
+  END SUBROUTINE oracle_energy_tendencies
+
 END MODULE icon_tmx_oracle

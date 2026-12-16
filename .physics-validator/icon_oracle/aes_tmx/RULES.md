@@ -1,0 +1,112 @@
+# ICON AES TMX vertical diffusion port — ForTress rules (CLAUDE.md RULE 6)
+
+Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90`,
+`mo_tmx_numerics.f90` (compiled whole), and VERBATIM extracted routines of
+`mo_vdf_atmo.f90` and `atm_dyn_iconam/mo_nh_vert_interp_les.f90` (`extract.py`: span
+sha256 per routine, file sha256 pinned; `banked/extract_manifest.txt`), libiconmath
+a66ba16b `mo_math_utilities.F90` (`tdma_solver_vec`), `mo_aes_thermo.f90`. gfortran
+10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8`-free control build and a
+`--coverage` build; all three bitwise equal on every banked output (job 11790699).
+Harness: `oracle_wrapper.f90` (BIND(C) entries), `stubs.f90` (framework types only, no
+arithmetic), `fixtures.py`, `run_oracle.py`, `scripts/cluster/icon_physics/build_run_tmx_oracle.sbatch`.
+Port: `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tmx.py`.
+Bitwise configuration: x64, glibc `pow` via the `_pow` hook (the compare also passes
+without it on this node), `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
+
+## Rules
+
+The NWP graupel table (`../graupel_1mom/port/RULES.md`) and AES A1 (`../aes_muphys/port/RULES.md`:
+every REAL exponent is a glibc `pow` call at -O0) apply, plus:
+
+| id | Fortran pattern | guard | JAX emission |
+|---|---|---|---|
+| T1 | `(dzh*area)**0.33333_wp`, `**2._wp`, `**4._wp`, `(p0ref/p)**rd_o_cpd` | real(8), -O0 | `_pow` hook |
+| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran operand order + NaN rule | `icon_switches.fmax/fmin` (hard), `Switches.max` (smooth) |
+| T3 | `tdma_solver_vec` (libiconmath) | no pivoting, no clamp | `thomas_solve(..., operation_order="icon_tdma")`: `c'=c/b`, `d'=d/b`, `m=1/(b-c'a)`, `c'=c*m`, `d'=(d-d'a)*m`, back sweep `x=d'-c'x(k+1)` (vote V3) |
+| T4 | vertical loop sum (`compute_internal_energy_vi`) | sequential, top to bottom | Python loop over levels from 0 |
+| T5 | `jk = 2..nlev` loops writing half levels; boundaries copied (`kh(1)=kh(2)`) | Smagorinsky_model, Assign_constant_eddy_viscosity | interior slice + `_pad_ends` |
+| T6 | `brunt_vaisala_freq` leaves levels 1, nlevp1 unwritten | oracle wrapper zero-initialises | port returns 0 there (pinned init in both, RULE 6 trap) |
+| T7 | ICON constants | mo_physical_constants / mo_granules_phys | `constants.g_icon`, `R_d_icon`, `p0ref_icon` (turbdiff block, byte-identical, V4); `cpd = constants.c_pd`; `cvd = cpd - rd`, `rd_o_cpd`, `rgrav` folded in Python (same IEEE ops as the PARAMETER folds; bitwise confirmed) |
+| T8 | `compute_internal_energy` | mo_aes_thermo `internal_energy(.., 1, 1)` | repo `icon_aes_graupel.internal_energy` (renamed public; no duplicate, RULE 4) |
+| O1 | routines in modules with unbuildable deps (memman, mo_intp) | verbatim span, sha256 checked | `extract.py` |
+| O2 | framework types (`t_patch`, `t_domain`, `t_fld`, `t_vdf_atmo_config`) | no arithmetic | `stubs.f90` |
+| O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) excluded (stage 2) |
+
+## Scope (vote V7)
+
+Ported (stage 1, 26 of 90 inventory routines are column routines; see the inventory note):
+`Smagorinsky_init` (`compute_mixing_length`, `compute_scaling_factor_louis`), `Smagorinsky_model`,
+`stability_term_classic`, `stability_term_louis`, `diffuse_vertical_explicit`,
+`diffuse_vertical_implicit`, `compute_flux_x`, `compute_static_energy`,
+`compute_temp_from_static_energy`, `compute_geopotential_height_above_ground`,
+`compute_internal_energy`, `compute_temperature_from_internal_energy`,
+`compute_internal_energy_vi`, `get_virtual_potential_temperature`,
+`interpolate_eddy_viscosity2cell`, `prepare_diffusion_matrix_wp` / `_mp` (same body),
+`Assign_constant_eddy_viscosity`, `temp_to_energy` / `energy_to_temp` dispatch, plus the
+vertical parts of `Compute_diffusion_hydrometeors` / `Compute_diffusion_temperature`.
+
+Stage 2 (ICON triangular grid, not ported yet): shear production / velocity-gradient tensor
+(`compute_mech_prod`, edge/vertex interpolation, RBF), horizontal diffusion terms, edge-based
+wind diffusion (`Compute_diffusion_hor_wind`, `Compute_diffusion_vert_wind`),
+`mo_tmx_numerics` edge/vertex helpers.
+
+SKIPPED, surface (fixed decision: surface fluxes come from the repo's surface/land code):
+`mo_tmx_surface.f90` (all 12: land/ocean/ice tile bulk fluxes, roughness, tile aggregation —
+none supplies an in-column quantity; TMX consumes only the aggregated surface fluxes, which
+enter the port as `shfl/ufts/ufvs/evapotrans`), `mo_vdf_sfc.f90` (9: the surface process
+wrapper around the same tile fluxes), `mo_vdf_diag_smag.f90` (11: surface-layer diagnostics
+and Louis exchange coefficients for the tiles; the in-column Louis factor of the Smagorinsky
+closure is in `mo_tmx_smagorinsky` and is ported).
+
+NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
+`mo_vdf_sfc_memory`), OO constructors / `Init` / `Compute` dispatch that only move pointers.
+
+## Evidence
+
+- Oracle builds (job 11790699, head 7aed0bc0ed-class harness): oracle, no-flag control and coverage
+  builds BITWISE on all 6 cases (`default`, `dt30`, `explicit_static`, `classic`,
+  `louis_land_ice_off`, `km_const_scaled`; 24 columns x 40 levels each).
+- Port vs oracle, hard limit: 228/228 arrays BITWISE (with and without the glibc pow hook).
+  Mutant control (repo normalised Thomas order instead of T3): 46 arrays differ (the compare can fail).
+- UNCOVERED: see `banked/coverage.txt` (gcov -b -c of the coverage build).
+
+## RULE 5 switches (votes V8-V11, V14)
+
+| switch | form at default | width field | kept hard (why) |
+|---|---|---|---|
+| classic `SQRT(MAX(0, 0.5 mp - rPr N2))` | `sqrt_positive_part_rel` C1 bridge, band `0.01 (0.5|mp| + rPr|N2|)` | `positive_part_rel_width` | |
+| Louis `MAX(1 - Ri rPr, f)` | `max_rel` | `limiter_rel_width` | |
+| `MAX(km_min, avg)` | `max_rel` | `limiter_rel_width` | |
+| `ABS(Ri)` | `Ri tanh(Ri/0.01)` | `ri_abs_width` | |
+| `fract_ice > 0.5` (use_louis_ice off) | C1 step, `comparison_rel_width` | `comparison_rel_width` | |
+| `MIN(1, f)` | | | never binds (`f <= 1`) |
+| `MAX(1e-28, mp)` | | | safety floor (division) |
+| `MIN(max_turb_scale, .)`, `fract_land > 0.5` | | | grid / static mask, no traced state |
+| `SQRT(0.5 mp f)` | | | continuous, not a switch; infinite slope only at mp = 0 (V10) |
+
+Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
+(`port/smooth_gaps.py --write`, vote V13).
+
+## Votes (author / GLM / codex; majority wins)
+
+| id | question | author | GLM | codex |
+|---|---|---|---|---|
+| V1 | new module turbulence/icon_tmx.py | A | A | A |
+| V2 | compile real smagorinsky/numerics/thermo/iconmath + stubs; verbatim extraction for mo_vdf_atmo, mo_nh_vert_interp_les | A | A | A |
+| V3 | `thomas_solve` operation_order "icon_tdma", no clamp | A | A | A |
+| V4 | constants byte-identical to turbdiff block; cpd = c_pd; derived folded in Python | A | A | A |
+| V5 | seeded synthetic fixtures 24x40, dt 30/600, edge cases | A | A | A |
+| V6 | bitwise 0 ULP x64 with XLA flags + glibc pow hook | A | A | A |
+| V7 | stage-1 scope = column routines; horizontal = stage 2; surface skipped | A | A | A |
+| V8 | switches to smooth / keep hard (table above) | A | A | A |
+| V9 | icon_switches field names, 0.01 defaults, + ri_abs_width | A | A | A |
+| V10 | `SQRT(0.5 mp f)` left as ICON; gradient tests away from mp = 0 | A | A | A |
+| V11 | classic term as one C1 bridge `sqrt_positive_part_rel` (B) vs sqrt of smooth positive part (A, kink) | B | B | B |
+| V12 | tests in tests/atmosphere/physics/turbulence/ | A | A | A |
+| V13 | gaps per field + all-default, per case, per column, 5 outputs | A | A | A |
+| V14 | gradient tests: check_grads + VJP differs from hard, FD-sweep fallback | A | A | A |
+| V15 | CI bitwise subprocess + mutant asserted not bitwise | A | A | A |
+
+## Review record
+
+(filled at the end of the dual review)

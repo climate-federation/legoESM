@@ -49,7 +49,7 @@ def config(st, widths):
         km_const=float(st["km_const"]), use_scale_turb_energy_flux=b("use_scale_turb_energy_flux"),
         scale_turb_energy_flux=float(st["scale_turb_energy_flux"]), smag_constant=float(st["smag_constant"]),
         max_turb_scale=float(st["max_turb_scale"]), turb_prandtl=float(st["turb_prandtl"]),
-        km_min=float(st["km_min"]))
+        km_min=float(st["km_min"]), dissipation_factor=float(st["dissipation_factor"]))
     return cfg._replace(**tmx.ICON_TMX_HARD_LIMIT) if widths == "hard" else cfg
 
 
@@ -101,6 +101,10 @@ def run_port(fx, cfg):
                                  J("qr"), J("qs"), J("qg"), J("qv"), J("qc"), J("qi"), J("qv_new"), J("qc_new"),
                                  J("qi_new"), J("temp"))
     out.update(vdiff_ta_tend=t, vdiff_ta_new=s)
+    h, d, te, ne = tmx.update_energy_tendencies(dt, cfg.dissipation_factor, J("mair"), J("cvair"),
+                                                J("q_snocpymlt"), J("u"), J("u_new"), J("v"), J("v_new"),
+                                                J("temp"), t)
+    out.update(heating=h, dissip_ke=d, energy_tend_ta=te, energy_new_ta=ne)
     return out
 
 

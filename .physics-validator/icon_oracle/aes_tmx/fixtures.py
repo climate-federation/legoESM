@@ -62,7 +62,7 @@ def make(seed=0, ncol=24, nlev=40, dtime=600.0):
     n2[4] = mp[4] * rng.uniform(-0.2, 0.2, nlev + 1)
     n2[5] = mp[5] * rng.uniform(0.0, 3.0, nlev + 1)
     area = 10.0 ** rng.uniform(6.5, 10.5, ncol)                     # ~R2B10 .. R2B4 cell areas
-    return dict(
+    out = dict(
         f, ncol=ncol, nlev=nlev, dtime=dtime, temp=t, qv=qv, qc=qc, qi=qi, qr=qr, qs=qs, qg=qg,
         pres=pres, rho=rho, temp_virt=tv, mair=rho * f["dz"], mech_prod=mp, bruvais_in=n2, area=area,
         fract_land=rng.uniform(0.0, 1.0, ncol), fract_ice=np.clip(rng.uniform(0.3, 0.7, ncol), 0.0, 1.0),
@@ -70,6 +70,14 @@ def make(seed=0, ncol=24, nlev=40, dtime=600.0):
         ufvs=rng.uniform(-300.0, 600.0, ncol), evapotrans=rng.uniform(-2.0e-5, 1.0e-4, ncol),
         qv_new=qv * (1.0 + rng.normal(0.0, 1e-3, (ncol, nlev))), qc_new=qc, qi_new=qi,
     )
+    # Update_energy_tendencies inputs (drawn last: the arrays above are unchanged)
+    u = rng.normal(0.0, 10.0, (ncol, nlev))
+    v = rng.normal(0.0, 10.0, (ncol, nlev))
+    q_snocpymlt = np.where(rng.uniform(size=ncol) < 0.5, 0.0, rng.uniform(0.0, 20.0, ncol))
+    out.update(u=u, v=v, u_new=u * (1.0 - rng.uniform(0.0, 0.05, (ncol, nlev))),
+               v_new=v * (1.0 - rng.uniform(0.0, 0.05, (ncol, nlev))),
+               cvair=out["mair"] * rng.uniform(700.0, 730.0, (ncol, nlev)), q_snocpymlt=q_snocpymlt)
+    return out
 
 
 # (name, make() kwargs, scheme settings).  Defaults = ICON's TMX namelist defaults
@@ -77,7 +85,7 @@ def make(seed=0, ncol=24, nlev=40, dtime=600.0):
 DEFAULT = dict(solver_type=2, energy_type=2, use_louis=1, use_louis_land=1, use_louis_ice=1,
                louis_constant_b=4.2, smag_constant=0.23, max_turb_scale=300.0,
                turb_prandtl=0.33333333333, km_min=0.001, use_km_const=0, km_const=1.0,
-               use_scale_turb_energy_flux=0, scale_turb_energy_flux=1.0)
+               use_scale_turb_energy_flux=0, scale_turb_energy_flux=1.0, dissipation_factor=1.0)
 CASES = [
     ("default", dict(seed=0), {}),
     ("dt30", dict(seed=1, dtime=30.0), {}),
@@ -85,5 +93,6 @@ CASES = [
     ("classic", dict(seed=3), dict(use_louis=0)),
     ("louis_land_ice_off", dict(seed=4), dict(use_louis_land=0, use_louis_ice=0)),
     ("km_const_scaled", dict(seed=5), dict(use_km_const=1, km_const=5.0,
-                                           use_scale_turb_energy_flux=1, scale_turb_energy_flux=0.7)),
+                                           use_scale_turb_energy_flux=1, scale_turb_energy_flux=0.7,
+                                           dissipation_factor=0.6)),
 ]

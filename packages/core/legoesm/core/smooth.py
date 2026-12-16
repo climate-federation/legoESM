@@ -474,6 +474,24 @@ def positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array
     return jnp.where(t >= 1.0, x, x * t * (2.0 - t))
 
 
+def sqrt_positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array:
+    """C1 ``sqrt(max(x, 0))`` (RULE 5) with the band relative to ``scale``:
+    :func:`sqrt_c1` with its width ``width*scale`` traced.  Exactly 0 for
+    ``x <= 0``, exactly ``sqrt(x)`` from ``w = width*scale`` on,
+    ``sqrt(w) t**2 (2.5 - 1.5 t)``, ``t = x/w``, between (value and slope match at
+    both joins).  Square roots are taken on masked arguments only, so the gradient
+    is finite everywhere, including ``x = scale = 0``.  ``width = 0`` is the hard
+    form with a zero gradient at ``x <= 0``."""
+    if width == 0:
+        return sqrt_c1(x, 0.0)
+    wabs = width * scale
+    t = _unit_ramp(x, wabs)
+    pos_w = wabs > 0.0
+    bridge = jnp.sqrt(jnp.where(pos_w, wabs, 1.0)) * t * t * (2.5 - 1.5 * t)
+    above = t >= 1.0
+    return jnp.where(above, jnp.sqrt(jnp.where(above & (x > 0.0), x, 1.0)), jnp.where(pos_w, bridge, 0.0))
+
+
 def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:
     """C1 ``max(a, b)`` (RULE 5) with the band ``|a - b| < width*(|a| + |b|)/2``
     relative to the operands (dimensionless static ``width``): exact outside it,
