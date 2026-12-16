@@ -112,12 +112,12 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
    reaches 1), T, pflx and eflx are blended by `run` separately from the species update:
    pflx = run * flux + (1 - run) * input pflx. Water closes (linearity); internal energy does
    not exactly. Not measured.
-5. Repo saturation adjustment at its smooth defaults (excess and qc-floor sharpness 1e4, the
-   NWP option's values), measured in one cell (280 K, 1000 hPa, no condensate; review round 3):
-   it condenses 2.78e-8 kg/kg cloud water and warms 6.9e-5 K in a sub-saturated cell, so vapour
-   below 2.78e-8 kg/kg ends negative (qv 0 -> -2.78e-8). The default path passes the adjusted
-   state through unclipped, as the merged NWP option does (vote V19); the hard path keeps
-   cloud_mig's MAX(-q/dt) clip. A property of the shared repo function, not changed here.
+5. CLOSED 2026-12-16: the repo saturation adjustment condensed 2.78e-8 kg/kg in every
+   sub-saturated cell at its smooth defaults (negative vapour in dry air).  Its excess and floor
+   are now one-sided C1, so it condenses nothing at or below saturation (user: "this should not
+   be possible").  `../../graupel_1mom/port/dry_column_probe.py` on this option: the old code
+   reached min q_v -2.5e-7 and 1.2e-6 kg/m^2 of precipitation from a fully dry column over 1000
+   60 s calls; the new code leaves it exactly dry.
 
 ## Votes (2026-12-15; author / GLM glm-5.4 / codex low effort)
 

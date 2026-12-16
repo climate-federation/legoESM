@@ -489,3 +489,10 @@ the condensate at 1000 hPa); codex 2 the mixed-precision test also compares prec
 codex 3 sequence_gap.py fails on non-finite oracle output too.  GLM nits (linear dry-cell rate,
 0.022 K not a bound) go in the PR body.  Re-review of these fixes (head 90ca6520a2, diff only):
 codex SHIP, GLM SHIP (2026-12-15).
+
+### Shared saturation adjustment fixed (2026-12-16, user: "this should not be possible")
+The repo adjustment's excess and floor are now one-sided C1 (`positive_part_c1`), so it condenses
+nothing at or below saturation.  Supersedes the dry-cell lines above (2.78e-8 kg/kg, R3) and the
+dry-column water source (7.2e-4 kg/m^2): `dry_column_probe.py` (20 levels, 220-300 K, 60 s,
+1000 calls, default widths) gives 9.0e-4 kg/m^2 created at call 1 and 1.6e-3 at call 1000 on the
+old code, exactly 0 on the new; the dry cell alone gives 0.  R3 is closed.
