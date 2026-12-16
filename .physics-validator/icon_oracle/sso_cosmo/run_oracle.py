@@ -1,0 +1,229 @@
+"""ICON 2026.10 sub-grid orography (mo_sso_cosmo) compiled-oracle harness (compute node, via
+scripts/cluster/icon_physics/build_run_sso_oracle.sbatch).
+
+  fixtures LIB OUT_DIR   run every fixture, bank inputs before and outputs after each call
+                         (OUT_DIR/<name>.npz + meta.json)
+  compare DIR_A DIR_B    bitwise comparison of every banked output of two runs
+
+Fixtures (vote D9): deterministic synthetic columns on ICON-like height levels (half-level
+heights top * ((ke - i)/ke)**expo, geopotential above ground = grav * z, pfis = 0),
+hydrostatic pressure from a tropopause / stratosphere temperature profile, and per-column
+SSO fields and winds chosen to reach each branch of sso / sso_setup / gw_stress /
+gw_profil (lo_sso off, blocking, wave breaking, critical levels, calm low-level wind,
+no envelope crossing, low-level breaking, the 20/3600 top-level cap, the minsso_gwd ramp,
+latitude-enhanced drag, surface-friction factor, anisotropy floor).  gcov lists what no
+fixture reaches (UNCOVERED).  Verdict lines start with RESULT.  Bitwise = identical bytes."""
+import argparse
+import ctypes as C
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+_D, _I = C.c_double, C.c_int
+_PD = np.ctypeslib.ndpointer(dtype=np.float64, flags="F_CONTIGUOUS")
+_PI = np.ctypeslib.ndpointer(dtype=np.int32, flags="F_CONTIGUOUS")
+PRM = ("gkdrag", "gkdrag_enh", "gkwake", "grcrit", "grcrit_enh", "gfrcrit", "minsso_m",
+       "minsso_gwd_m", "blockred")
+ICON_DEFAULT = dict(gkdrag=0.075, gkdrag_enh=0.075, gkwake=1.5, grcrit=0.25, grcrit_enh=0.25,
+                    gfrcrit=0.4, minsso_m=10.0, minsso_gwd_m=0.0, blockred=100.0)
+IN = ("p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
+      "sigma", "lat_mask", "sfcfric_fac")
+OUT = ("dudt", "dvdt", "taux_sfc", "tauy_sfc", "pvdis")
+LAT_SWEEP_DEG = (-90.0, -45.0, -30.0, -29.999, -15.0, 0.0, 1e-9, 15.0, 30.0, 30.001, 45.0,
+                 59.999, 60.0, 75.0)
+
+
+def _f(a):
+    return np.array(a, dtype=np.float64, order="F", copy=True)
+
+
+class Oracle:
+    def __init__(self, lib):
+        self.lib = C.CDLL(str(lib))
+        self.lib.oracle_constants.argtypes = [_PD]
+        self.lib.oracle_lat_mask.argtypes = [_I, _PD, _PD]
+        self.lib.oracle_sso.argtypes = ([_I, _I, _PD, _D] + [_PD] * 16 + [_PI] + [_PD] * 5)
+
+    def constants(self):
+        c = _f(np.zeros(3))
+        self.lib.oracle_constants(c)
+        return dict(zip(("g", "R_d", "c_pd"), c.tolist()))
+
+    def lat_mask(self, lat_rad):
+        lat = _f(lat_rad)
+        out = _f(np.full(lat.shape, np.nan))
+        self.lib.oracle_lat_mask(lat.size, lat, out)
+        return out
+
+    def sso(self, a, prm, dt):
+        ncol, ke = a["T"].shape
+        ins = {k: _f(a[k]) for k in IN}
+        before = {k: v.copy() for k, v in ins.items()}
+        gam = ins["gamma"]
+        mk = np.full(ncol, -1, dtype=np.int32, order="F")
+        out = {k: _f(np.full((ncol, ke) if k in ("dudt", "dvdt") else (ncol,), np.nan)) for k in OUT}
+        p = _f([prm[k] for k in PRM])
+        self.lib.oracle_sso(ncol, ke, p, dt, ins["p_full"], ins["p_half"], ins["geo_full"],
+                            ins["T"], ins["u"], ins["v"], ins["geo_sfc"], ins["std"], gam,
+                            ins["theta"], ins["sigma"], ins["lat_mask"], ins["sfcfric_fac"], mk,
+                            *(out[k] for k in OUT))
+        changed = [k for k in ins if k != "gamma" and ins[k].tobytes() != before[k].tobytes()]
+        if changed:
+            raise RuntimeError(f"INTENT(IN) arrays modified by the oracle: {changed}")
+        out["k_envelope"] = mk
+        out["gamma_after"] = gam
+        return before, out
+
+
+# --------------------------------------------------------------------------- fixtures
+def _grid(ke, top_m, expo):
+    i = np.arange(ke + 1, dtype=np.float64)
+    zh = top_m * ((ke - i) / ke) ** expo
+    return zh, 0.5 * (zh[:-1] + zh[1:])
+
+
+def _temp(z, ts, lapse_sfc=0.0065, sfc_depth=0.0):
+    """Tropopause at 11 km, isothermal to 20 km, stratospheric warming, mesospheric cooling;
+    optional super/sub-adiabatic surface layer (lapse_sfc over sfc_depth)."""
+    tt = ts - 0.0065 * 11000.0
+    t = np.where(z < 11000.0, ts - 0.0065 * z, tt)
+    t = np.where(z > 20000.0, tt + 0.001 * (np.minimum(z, 32000.0) - 20000.0)
+                 + 0.0028 * np.clip(z - 32000.0, 0.0, 15000.0)
+                 - 0.0028 * np.clip(z - 51000.0, 0.0, None), t)
+    if sfc_depth > 0.0:
+        t = t + np.where(z < sfc_depth, (lapse_sfc - 0.0065) * (sfc_depth - z), 0.0)
+    return t
+
+
+def _column(zh, zf, g, rd, ts, wind, sfc=(0.0065, 0.0), ps=1.0e5):
+    ke = zf.size
+    t = _temp(zf, ts, *sfc)
+    ph = np.empty(ke + 1)
+    ph[ke] = ps
+    for i in range(ke - 1, -1, -1):
+        ph[i] = ph[i + 1] * math.exp(-g * (zh[i] - zh[i + 1]) / (rd * t[i]))
+    pf = np.exp(0.5 * (np.log(ph[:-1]) + np.log(ph[1:])))
+    u, v = wind(zf)
+    return dict(p_full=pf, p_half=ph, geo_full=g * zf, T=t, u=u, v=v)
+
+
+def _jet(u0, du, v0=0.0, dv=0.0):
+    return lambda z: (u0 + du * np.minimum(z, 12000.0) - 0.5 * du * np.clip(z - 12000.0, 0.0, 20000.0),
+                      v0 + dv * np.minimum(z, 12000.0) + 0.0 * z)
+
+
+def _calm(ulow, v0, z1=1500.0):
+    return lambda z: (np.where(z < z1, ulow, ulow + 0.004 * (z - z1)), v0 + 0.0 * z)
+
+
+# (name, wind, ts, sfc layer, std, gamma, theta, sigma, lat_deg, sfcfric)
+_COLS_A = [
+    ("flat", _jet(10.0, 1e-3), 288.0, (0.0065, 0.0), 5.0, 0.5, 0.2, 0.005, 45.0, 1.0),
+    ("low_std", _jet(8.0, 1e-3, 3.0), 290.0, (0.0065, 0.0), 40.0, 0.6, 0.4, 0.01, 10.0, 1.0),
+    ("westerly", _jet(12.0, 1.5e-3, -2.0, 2e-4), 285.0, (0.0065, 0.0), 250.0, 0.3, -1.0, 0.03, 47.0, 1.0),
+    ("deep_block", _jet(2.0, 2e-4, -1.0), 280.0, (0.0035, 600.0), 700.0, 0.9, 1.3, 0.06, 30.5, 1.0),
+    ("reversal", lambda z: (12.0 - 0.0015 * z, 0.5 + 0.0 * z), 287.5, (0.0065, 0.0), 400.0, 0.5, 0.7, 0.04, -20.0, 1.0),
+    ("calm_pos", _calm(0.03, 2.0), 286.0, (0.0065, 0.0), 300.0, 0.4, 0.1, 0.03, 20.0, 1.0),
+    ("calm_neg", _calm(-0.05, -3.0), 286.0, (0.0065, 0.0), 300.0, 0.7, -0.5, 0.03, -40.0, 1.0),
+    ("shear_unstable", _jet(5.0, 4e-3, 1.0, 1e-3), 300.0, (0.012, 400.0), 150.0, 0.2, 0.9, 0.02, 5.0, 1.0),
+    ("strong_wind", lambda z: (40.0 + 0.0 * z, 5.0 + 0.0 * z), 290.0, (0.0095, 3000.0), 500.0, 0.5, 0.0, 0.05, 55.0, 1.0),
+    ("inversion_calm", _jet(2.0, 5e-4, 1.0), 270.0, (-0.006, 800.0), 600.0, 0.8, -1.2, 0.08, 62.0, 1.0),
+    ("fric_half", _jet(12.0, 1.5e-3, -2.0, 2e-4), 285.0, (0.0065, 0.0), 250.0, 0.3, -1.0, 0.03, 47.0, 0.5),
+    ("tiny_ramp", _jet(6.0, 1e-3), 288.0, (0.0065, 0.0), 10.5, 0.5, 0.3, 1e-5, 0.0, 1.0),
+    ("gamma0", _jet(-7.0, -1e-3, 4.0), 289.0, (0.0065, 0.0), 350.0, 0.0, 2.0, 0.04, -60.0, 1.0),
+    ("northerly", lambda z: (0.5 + 0.0 * z, -15.0 - 1e-3 * np.minimum(z, 12000.0)), 283.0, (0.0065, 0.0), 450.0, 0.6, 1.5, 0.05, 35.0, 2.0),
+]
+_COLS_B = [
+    ("gwd_off", _jet(10.0, 1e-3), 288.0, (0.0065, 0.0), 20.0, 0.5, 0.2, 0.02, 45.0, 1.0),
+    ("ramp", _jet(10.0, 1e-3, 2.0), 288.0, (0.0065, 0.0), 35.0, 0.5, 0.2, 0.02, 15.0, 1.0),
+    ("enh_full", _jet(15.0, 2e-3, -3.0), 285.0, (0.0065, 0.0), 300.0, 0.4, -0.3, 0.04, 15.0, 1.0),
+    ("enh_part", _jet(15.0, 2e-3, -3.0), 285.0, (0.0065, 0.0), 300.0, 0.4, -0.3, 0.04, 40.0, 0.8),
+    ("enh_south", _jet(-9.0, 1e-3, 3.0), 287.5, (0.0065, 0.0), 500.0, 0.7, 0.8, 0.05, -12.0, 1.0),
+    ("enh_none", _jet(15.0, 2e-3, -3.0), 285.0, (0.0065, 0.0), 300.0, 0.4, -0.3, 0.04, 70.0, 1.0),
+    ("reversal_b", lambda z: (8.0 - 0.001 * z, -1.0 + 0.0 * z), 287.5, (0.0065, 0.0), 800.0, 0.5, 0.7, 0.07, -50.0, 1.0),
+]
+FIXTURES = [
+    # name, ke, top [m], expo, columns, parameter overrides, dt [s]
+    ("l90_default", 90, 75000.0, 1.8, _COLS_A, {}, 1200.0),
+    ("l60_enhanced", 60, 30000.0, 1.5, _COLS_B,
+     dict(gkdrag_enh=0.15, grcrit_enh=0.5, minsso_gwd_m=30.0), 360.0),
+    ("l90_strong", 90, 75000.0, 1.8, _COLS_A,
+     dict(gkdrag=0.75, gkdrag_enh=0.75, gkwake=3.0, gfrcrit=0.8, blockred=2.0), 1200.0),
+]
+
+
+def fixtures(consts):
+    from legoesm.atmosphere.physics.gravity_wave_drag.icon_sso import icon_sso_lat_mask
+    g, rd = consts["g"], consts["R_d"]
+    for name, ke, top, expo, cols, over, dt in FIXTURES:
+        zh, zf = _grid(ke, top, expo)
+        rows = []
+        for cname, wind, ts, sfc, std, gam, th, sig, lat, fric in cols:
+            c = _column(zh, zf, g, rd, ts, wind, sfc)
+            c.update(geo_sfc=0.0, std=std, gamma=gam, theta=th, sigma=sig,
+                     lat_mask=float(icon_sso_lat_mask(np.radians(lat))), sfcfric_fac=fric)
+            rows.append(c)
+        a = {k: np.array([r[k] for r in rows], dtype=np.float64) for k in IN}
+        yield name, a, dict(ICON_DEFAULT, **over), dt, [c[0] for c in cols]
+
+
+def same(a, b):
+    a, b = np.asarray(a), np.asarray(b)
+    return a.shape == b.shape and a.dtype == b.dtype and np.ascontiguousarray(a).tobytes() == np.ascontiguousarray(b).tobytes()
+
+
+def cmd_fixtures(lib, out_dir):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    o = Oracle(lib)
+    consts = o.constants()
+    meta, bad = {"constants": consts}, []
+    lat = np.radians(np.array(LAT_SWEEP_DEG))
+    np.savez_compressed(out_dir / "lat_mask.npz", in_lat=lat, out_mask=o.lat_mask(lat))
+    for name, a, prm, dt, cnames in fixtures(consts):
+        before, out = o.sso(a, prm, dt)
+        np.savez_compressed(out_dir / f"{name}.npz", **{f"in_{k}": v for k, v in before.items()},
+                            **{f"out_{k}": v for k, v in out.items()})
+        meta[name] = dict(params=prm, dt=dt, columns=cnames)
+        if not all(np.isfinite(out[k]).all() for k in OUT):
+            bad.append(name)
+        capped = int((np.abs(out["dudt"][:, :3]) == 20.0 / 3600.0).sum())
+        print(f"  {name}: k_envelope {out['k_envelope'].tolist()}; top-level cells at the cap {capped};"
+              f" max|dudt| {np.abs(out['dudt']).max():.3e}")
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=1))
+    print(f"RESULT fixtures {out_dir}: {len(meta) - 1} calls banked; non-finite outputs in: {bad or 'none'}")
+    return 1 if bad else 0
+
+
+def cmd_compare(a, b):
+    bad, n = 0, 0
+    na, nb = sorted(f.name for f in a.glob("*.npz")), sorted(f.name for f in b.glob("*.npz"))
+    if not na or na != nb:
+        print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER or empty")
+        return 1
+    for fa in sorted(a.glob("*.npz")):
+        za, zb = np.load(fa), np.load(b / fa.name)
+        for k in sorted(x for x in za.files if x.startswith("out_")):
+            n += 1
+            if not same(za[k], zb[k]):
+                bad += 1
+                print(f"  {fa.stem} {k}: NOT bitwise")
+    print(f"RESULT compare {a.name} vs {b.name}: {n - bad}/{n} output arrays bitwise equal")
+    return 0 if bad == 0 else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    s = sp.add_parser("fixtures"); s.add_argument("lib"); s.add_argument("out_dir")
+    s = sp.add_parser("compare"); s.add_argument("a"); s.add_argument("b")
+    a = ap.parse_args()
+    if a.cmd == "fixtures":
+        return cmd_fixtures(a.lib, Path(a.out_dir))
+    return cmd_compare(Path(a.a), Path(a.b))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
