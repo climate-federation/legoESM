@@ -21,6 +21,19 @@ Fortran (`oracle_wrapper.f90`, `build_run_turb_oracle.sbatch`), float64, byte-ex
 | V11 | stage-2a helper bank uses points from the V4 test columns (no extra T sweep) | a/a/a | a |
 | V12 | GLM optional hardening (version asserts, pure.npz sha256, libm-path anchors) left unbuilt, open | a/b/a | a |
 | V13 | ICON rd, p0ref in shared constants as `R_d_icon`, `p0ref_icon` | a/a/a | a |
+| V14 | turbtran: port ICON's operational lsrflux=lnsfdia=T path as banked; flux/2 m outputs not consumed by the model (D1) | a/a/a | a |
+| V15 | end-to-end turbtran compare vs the 6 banked calls; per-routine oracle entries only if localisation needs them | a/a/a | a |
+| V16 | config = NamedTuple of the float fields read, defaults checked against an oracle tdc dump; PARAM_SPEC_TODO until wiring | a/a/a | a |
+| V17 | it_start/it_end: module constants at ICON defaults (it_end = 1) | a/a/a | a |
+| V18 | tke keeps the ntim axis with static time-level indices | a/a/a | a |
+| V19 | diag_level_gpu (OpenACC only) not ported | a/a/a | a |
+| V20 | modules mirror ICON files: icon_turb_utilities.py, icon_turb_transfer.py, ... | a/a/a | a |
+| V21 | array layout (ncol, level[, comp]) as banked | a/a/a | a |
+| V22 | port only the branches ICON's default selectors take; selectors are not config fields; others NOT PORTED | a/a/a | a |
+| V23 | diag_level DO WHILE as a fixed-count fori_loop of masked passes | a/a/a | a |
+| V24 | gfortran MIN/MAX via icon_switches.fmax/fmin; NINT round-half-away helper | a/a/a | a |
+| V25 | ICON g, alv, con_h, rcpl in legoesm.constants (g_icon, L_v_icon, kappa_h_icon, rcpl_icon); con_m = nu_air; graupel local copies untouched | a/a/a | a |
+| V26 | IconTurbConfig ships `__param_spec__` with all 27 fields excluded ("tiers/bounds pending, voted at wiring"), graupel precedent; PARAM_SPEC_TODO (shrink-only) untouched. Supersedes the PARAM_SPEC_TODO part of V16 | a/a/a | a |
 
 Retroactive votes on choices first made without asking (coordinator 2026-12-16;
 (a) keep, (b) alternative). Codex's (b) reasons: U4 keeps prescribed drag from

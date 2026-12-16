@@ -19,7 +19,8 @@ PV = ROOT / ".physics-validator" / "icon_oracle" / "turbdiff"
 def _compare(*extra):
     env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
                XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")
-    r = subprocess.run([sys.executable, str(PV / "compare_port.py"), str(PV / "banked"), "--libm", *extra],
+    cmd = [sys.executable, str(PV / "compare_port.py"), str(PV / "banked"), "--libm", *extra]
+    r = subprocess.run(cmd,
                        env=env, capture_output=True, text=True, timeout=600)
     return r, [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT")]
 
@@ -40,9 +41,9 @@ def test_wrong_port_is_caught(mutant, differs):
 def test_pure_helpers_exact_anchors():
     import jax
     import jax.numpy as jnp
+    from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it
 
     from legoesm import constants
-    from legoesm.atmosphere.physics.turbulence import icon_turbdiff as it
 
     jax.config.update("jax_enable_x64", True)
     assert float(it.zexner(jnp.array(constants.p0ref_icon))) == 1.0
@@ -53,9 +54,9 @@ def test_pure_helpers_check_grads():
     import jax
     import jax.numpy as jnp
     from jax.test_util import check_grads
+    from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it
 
     from legoesm import constants
-    from legoesm.atmosphere.physics.turbulence import icon_turbdiff as it
 
     jax.config.update("jax_enable_x64", True)
     t = jnp.array([210.0, constants.T_freeze, 305.0])

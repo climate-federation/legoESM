@@ -262,6 +262,10 @@ ice_growth_thickness_stop_nemo = 3.0  # [m]
 # from R_d; cpd, rv and tmelt equal c_pd, R_v and T_freeze.
 R_d_icon = 287.04               # [J/(kg*K)] rd
 p0ref_icon = 1.0e5              # [Pa] mo_physical_constants.f90:156 p0ref (Exner reference)
+g_icon = 9.80665                # [m/s^2] grav
+L_v_icon = 2.5008e6             # [J/kg] alv
+kappa_h_icon = 2.2e-5           # [m^2/s] mo_physical_constants.f90:109 con_h (scalar conductivity of dry air)
+rcpl_icon = 3.1733              # [-] mo_physical_constants.f90:143 rcpl = cp_d/cp_l - 1
 
 # WRF v4.8.0 Thompson microphysics (phys/module_mp_thompson.F, commit
 # 06d4240ae989cc3e50af412bb472df3d9048783c) carries its OWN thermodynamic

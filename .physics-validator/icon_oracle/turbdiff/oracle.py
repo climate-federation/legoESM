@@ -47,6 +47,10 @@ def _argtypes(spec):
     return [_PI if kind == "ii" else _P for _, kind in spec]
 
 
+# Order of oracle_cfg's vals(5:): IconTurbConfig fields, then selectors the port fixes (V22).
+TURB_CFG = ('akt', 'a_heat', 'a_mom', 'd_heat', 'd_mom', 'epsi', 'frcsecu', 'tkesecu', 'stbsecu', 'prfsecu', 'tkesmot', 'vel_min', 'len_min', 'tur_len', 'rlam_heat', 'rat_lam', 'rat_sea', 'rat_glac', 'alpha0', 'alpha0_max', 'alpha0_pert', 'alpha1', 'z0_ice', 'z0m_dia', 'clc_diag', 'q_crit', 'c_scld', 'icldm_tran', 'ilow_def_cond', 'imode_charpar', 'imode_lamdiff', 'imode_suradap', 'imode_tkemini', 'imode_tran', 'imode_trancnf', 'imode_vel_min', 'it_end', 'itype_2m_diag', 'itype_sher', 'itype_wcld', 'imode_stadlim', 'imode_stbcalc', 'imode_nsf_wind', 'rsur_sher', 'rlam_mom', 'ditsmot', 'a_stab', 'lcpfluc', 'lexpcor', 'ltmpcor', 'lfreeslip')
+
+
 class Oracle:
     def __init__(self, libpath):
         self.lib = C.CDLL(str(libpath))
@@ -64,10 +68,12 @@ class Oracle:
 
     def setup(self, ke, k1500m):
         self.lib.oracle_setup(ke, k1500m)
-        v = np.zeros(4, order="F")
+        v = np.full(4 + len(TURB_CFG), SENTINEL, order="F")
         self.lib.oracle_cfg(v)
+        if not np.isfinite(v).all():
+            raise RuntimeError("oracle_cfg left a value unset")
         return {"rsur_sher": v[0], "lsflcnd": bool(v[1]), "ilow_def_cond": int(v[2]),
-                "z0_ice": v[3]}
+                "z0_ice": v[3], "turb": dict(zip(TURB_CFG, v[4:].tolist()))}
 
     @staticmethod
     def _call(fn, scalars, arrays, spec, extra=()):

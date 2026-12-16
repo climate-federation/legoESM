@@ -3,3 +3,8 @@ pure.npz reproduced byte-for-byte by pinned job 11787958 at c86b2ddb13.
 oracle: GNU Fortran (GCC) 10.2.0, -O0 -ffp-contract=off; ICON 7de853356c
 host: Ginsburg compute node, GNU libc 2.28 (exp/log of oracle and of the --libm port hooks)
 port side: jax 0.9.1, jaxlib 0.9.1, XLA_FLAGS --xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp
+
+stage 2b (turbtran): calls/calls.json replaced by job 11788522's copy (DEV rebuild whose
+oracle_setup also dumps the full turbdiff_config as calls.json["cfg"]["turb"]); every
+calls/*.npz and pure.npz byte-identical to the previous bank (cmp). Port vs oracle on the
+6 banked turbtran calls: RESULT turbtran: BITWISE_EQUAL (compare_port.py --libm --routine turbtran).

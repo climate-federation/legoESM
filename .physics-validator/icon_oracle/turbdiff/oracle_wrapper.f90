@@ -50,11 +50,63 @@ CONTAINS
 
   ! Read back scalar config values the port must use (index list in oracle.py CFG_NAMES).
   SUBROUTINE oracle_cfg(vals) BIND(C, name='oracle_cfg')
-    REAL(c_double), INTENT(OUT) :: vals(4)
+    REAL(c_double), INTENT(OUT) :: vals(55)
     vals(1) = tdc%rsur_sher
     vals(2) = MERGE(1._wp, 0._wp, tdc%lsflcnd)
     vals(3) = REAL(tdc%ilow_def_cond, wp)
     vals(4) = tdc%z0_ice
+    ! the turbtran port's IconTurbConfig fields, then the selectors it fixes (oracle.py TURB_CFG)
+    vals(5) = tdc%akt
+    vals(6) = tdc%a_heat
+    vals(7) = tdc%a_mom
+    vals(8) = tdc%d_heat
+    vals(9) = tdc%d_mom
+    vals(10) = tdc%epsi
+    vals(11) = tdc%frcsecu
+    vals(12) = tdc%tkesecu
+    vals(13) = tdc%stbsecu
+    vals(14) = tdc%prfsecu
+    vals(15) = tdc%tkesmot
+    vals(16) = tdc%vel_min
+    vals(17) = tdc%len_min
+    vals(18) = tdc%tur_len
+    vals(19) = tdc%rlam_heat
+    vals(20) = tdc%rat_lam
+    vals(21) = tdc%rat_sea
+    vals(22) = tdc%rat_glac
+    vals(23) = tdc%alpha0
+    vals(24) = tdc%alpha0_max
+    vals(25) = tdc%alpha0_pert
+    vals(26) = tdc%alpha1
+    vals(27) = tdc%z0_ice
+    vals(28) = tdc%z0m_dia
+    vals(29) = tdc%clc_diag
+    vals(30) = tdc%q_crit
+    vals(31) = tdc%c_scld
+    vals(32) = REAL(tdc%icldm_tran, wp)
+    vals(33) = REAL(tdc%ilow_def_cond, wp)
+    vals(34) = REAL(tdc%imode_charpar, wp)
+    vals(35) = REAL(tdc%imode_lamdiff, wp)
+    vals(36) = REAL(tdc%imode_suradap, wp)
+    vals(37) = REAL(tdc%imode_tkemini, wp)
+    vals(38) = REAL(tdc%imode_tran, wp)
+    vals(39) = REAL(tdc%imode_trancnf, wp)
+    vals(40) = REAL(tdc%imode_vel_min, wp)
+    vals(41) = REAL(tdc%it_end, wp)
+    vals(42) = REAL(tdc%itype_2m_diag, wp)
+    vals(43) = REAL(tdc%itype_sher, wp)
+    vals(44) = REAL(tdc%itype_wcld, wp)
+    vals(45) = REAL(tdc%imode_stadlim, wp)
+    vals(46) = REAL(tdc%imode_stbcalc, wp)
+    vals(47) = REAL(tdc%imode_nsf_wind, wp)
+    vals(48) = tdc%rsur_sher
+    vals(49) = tdc%rlam_mom
+    vals(50) = tdc%ditsmot
+    vals(51) = tdc%a_stab
+    vals(52) = MERGE(1._wp, 0._wp, tdc%lcpfluc)
+    vals(53) = MERGE(1._wp, 0._wp, tdc%lexpcor)
+    vals(54) = MERGE(1._wp, 0._wp, tdc%ltmpcor)
+    vals(55) = MERGE(1._wp, 0._wp, tdc%lfreeslip)
   END SUBROUTINE oracle_cfg
 
   ! turbtran as mo_nwp_turbtrans_interface.f90:548 (ntiles_total==1) when linit=0, and as

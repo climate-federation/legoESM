@@ -2019,19 +2019,21 @@
     "file": "src/atm_phy_schemes/turb_transfer.f90",
     "line": 217,
     "name": "turbtran",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); it_end=1, ltkeinp/igz0inp>0 raise; tfm/tfv identically 1 and tkr unchanged off the init call on this bank"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
     "line": 2225,
     "name": "diag_level",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); 10 m surface-layer branch (k_2d==ke) UNCOVERED, no fixture column has h_atm < 10 m"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
@@ -2046,46 +2048,51 @@
     "file": "src/atm_phy_schemes/turb_transfer.f90",
     "line": 2362,
     "name": "alpha0_char",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); imode_charpar=2 only"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 242,
     "name": "turb_setup",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); closure coefficients only (closure())"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 438,
     "name": "init_basic_atmo_turb",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran call variant (k_is_km, lextinit), ltkeinp branches not ported"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 602,
     "name": "adjust_satur_equil",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran's two call variants only (tran, 2m); turbdiff variant later"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 1045,
     "name": "solve_turb_budgets",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran surface-level call only; turbdiff call later"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2100,10 +2107,11 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 1959,
     "name": "turb_cloud",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); icldtyp=2, imode_stadlim=2"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2193,10 +2201,11 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3404,
     "name": "zqvap",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil/turb_cloud"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2211,10 +2220,11 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3427,
     "name": "zdqsdt",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "stage 2b: hard form, bitwise vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil"
    },
    {
     "file": "src/atm_phy_schemes/turb_vertdiff.f90",
