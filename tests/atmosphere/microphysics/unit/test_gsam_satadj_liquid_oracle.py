@@ -377,8 +377,9 @@ def test_gsam_satadj_default_gradients(field):
 
 def test_gsam_satadj_floor_alone_scales_the_gradient_just_above_saturation():
     """Hard excess, smooth floor: just above saturation the condensation
-    increment x = T1 - T_l is ~1/s, where the smooth floor's slope is
-    sigmoid(s x) < 1 and the hard floor's is 1.  Fails if the floor is hard."""
+    increment x = T1 - T_l is below 1/s, where the smooth floor's slope is
+    t (4 - 3 t), t = s x < 1, and the hard floor's is 1.  Fails if the floor
+    is hard."""
     from legoesm.thermo import saturation_specific_humidity
     s = GSAM_DEFAULT["qc_floor_sharpness"]
     T, p, q_c = jnp.float64(290.0), jnp.float64(9.0e4), jnp.float64(0.0)
@@ -392,8 +393,10 @@ def test_gsam_satadj_floor_alone_scales_the_gradient_just_above_saturation():
     x = q_c_new(q_v, math.inf) * fac
     g_hard = jax.grad(q_c_new)(q_v, math.inf)
     g_smooth = jax.grad(q_c_new)(q_v, s)
-    assert float(g_smooth) == pytest.approx(float(jax.nn.sigmoid(s * x) * g_hard), rel=1e-6)
-    assert float(g_smooth) < 0.6 * float(g_hard)
+    t = float(s * x)
+    assert 0.0 < t < 1.0
+    assert float(g_smooth) == pytest.approx(t * (4.0 - 3.0 * t) * float(g_hard), rel=1e-6)
+    assert float(g_smooth) < 0.99 * float(g_hard)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])

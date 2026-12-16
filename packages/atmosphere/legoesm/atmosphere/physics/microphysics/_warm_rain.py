@@ -13,8 +13,8 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.output import sedimentation_tendency
-from legoesm.core.smooth import (sigmoid_switch, smooth_clamp, smooth_max, smooth_min, smooth_relu,
-                                 smoothstep_quintic)
+from legoesm.core.smooth import (positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
+                                 smooth_min, smoothstep_quintic)
 from legoesm.thermo import (
     latent_heat_fusion,
     latent_heat_sublimation,
@@ -664,19 +664,25 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
     their field is at the hard limit (``math.inf``, ``math.inf``, ``0.0``):
 
     * saturation step (``excess_sharpness`` [-]): ``max(0, q_t - q_s)`` is
-      ``s_q smooth_relu((q_t - q_s)/s_q)``, ``s_q = q_sat(T_l) + 1e-15`` kg/kg
-      (the floor keeps cold fp32 cells finite), and the
-      ``q_t > q_sat`` skip is dropped, so a sub-saturated cell runs the same
-      Newton and condenses ``~q_sat log(1 + exp(-s |S - 1|))/s`` (``S`` the
-      saturation ratio; softplus is > 0, so ``T1 >= T_l``).  A small
-      sharpness condenses in dry air: at 1 a dry 280 K cell reaches negative
-      vapour;
+      ``s_q positive_part_c1((q_t - q_s)/s_q, s)``, ``s_q = q_sat(T_l) + 1e-15``
+      kg/kg (the floor keeps cold fp32 cells finite): exactly 0 at and below
+      saturation, exact above ``S - 1 = 1/s``, below the hard excess between.
+      The ``q_t > q_sat`` skip is dropped; a sub-saturated cell runs the same
+      Newton, which does not move (``f(T_l) = 0``);
     * positivity (``qc_floor_sharpness`` [1/K]): gSAM's ``max(0, T1 - T_l)``
-      is ``smooth_relu``, adding up to ``log 2/qc_floor_sharpness`` K of
-      condensate-equivalent warming (``T = T_l + (L/c_p) q_c`` keeps ``T_l``
-      conserved); with the smooth excess the hard floor never binds (0 of 146k
-      swept cells), but just above saturation (``T1 - T_l ~ 1/s``) the smooth
-      floor scales the gradient by ``sigmoid(s (T1 - T_l))``, which the tests pin;
+      is ``positive_part_c1``: exactly 0 for ``T1 <= T_l``, exact above
+      ``1/qc_floor_sharpness`` K, below between (``T = T_l + (L/c_p) q_c``
+      keeps ``T_l`` conserved); just above saturation (``T1 - T_l < 1/s``) its
+      slope ``t (4 - 3t)``, ``t = s (T1 - T_l)``, scales the gradient, which
+      the tests pin.
+
+    Both forms are one-sided, so no cell at or below liquid saturation
+    (``q_t <= q_sat(T_l)``) gains cloud water: the adjustment there only
+    evaporates existing cloud (to ``q_c = 0``), and never drives vapour
+    negative.  (The softplus forms used until 2026-12-16 condensed
+    ``log 2/(s L_v/c_pd)`` = 2.78e-8 kg/kg in every sub-saturated cell and
+    more within a few ``1/s`` of saturation, so dry air reached negative
+    vapour; user 2026-12-16: "this should not be possible".)
     * on/off threshold (``p_min_width_pa`` [Pa]): the ``p >= 5000 Pa`` gate
       is ``sigmoid((p - 5000)/width)`` weighting the adjusted state.
 
@@ -699,7 +705,7 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
         if hard_excess:
             return jnp.maximum(0.0, q_t - qs)
         scale = qsat1 + _GSAM_SATADJ_SCALE_FLOOR
-        return scale * smooth_relu((q_t - qs) / scale, excess_sharpness)
+        return scale * positive_part_c1((q_t - qs) / scale, excess_sharpness)
 
     sat = (q_t > qsat1) if hard_excess else jnp.ones_like(q_t, dtype=bool)
     if p_min_width_pa == 0.0:
@@ -729,7 +735,7 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
     if hard_excess and math.isinf(qc_floor_sharpness):
         q_c_new = jnp.where(ok, p_weight * jnp.maximum(0.0, tabs1 - tabs) / fac, 0.0)
     else:
-        dT = jnp.where(ok, p_weight, 0.0) * smooth_relu(tabs1 - tabs, qc_floor_sharpness)
+        dT = jnp.where(ok, p_weight, 0.0) * positive_part_c1(tabs1 - tabs, qc_floor_sharpness)
         q_c_new = dT / fac
     # Water and heat move as ONE amount (condensation > 0), applied with
     # opposite signs to q_v and q_c and as L_v/c_pd * amount to T. Forming
