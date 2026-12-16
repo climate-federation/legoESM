@@ -7,6 +7,7 @@ ERA5 land cell set, store create / validate, and the per-day fill loop (status, 
 Imported by the sibling download scripts."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import netrc
@@ -259,7 +260,8 @@ def validate_store(path, times, coords: dict, key_attrs: dict, dtypes: dict):
 def publish_store(path, times, coords: dict, attrs: dict, arrays: dict) -> bool:
     """Build an empty (time, cell) store (coords: name -> per-cell array; arrays: name -> (dtype, fill, attrs);
     1 time step per chunk; day_status 0) in a temp dir and rename it to path. False if the rename failed because
-    another job published path first; any other failure re-raises (the temp dir is removed either way)."""
+    another job published path first (rename errno ENOTEMPTY / EEXIST); any other failure re-raises (the temp dir is
+    removed either way)."""
     path = pathlib.Path(path)
     n = len(next(iter(coords.values())))
     tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), **{k: ("cell", v) for k, v in coords.items()}})
@@ -273,13 +275,15 @@ def publish_store(path, times, coords: dict, attrs: dict, arrays: dict) -> bool:
                            dimension_names=("time", "cell"), attributes=at)
         g.create_array("day_status", shape=(len(times),), chunks=(1,), dtype="u1", fill_value=0,
                        dimension_names=("time",))
-        os.rename(tmp, path)
+        try:
+            os.rename(tmp, path)
+        except OSError as e:
+            if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                return False  # another job published path first (temp removed below)
+            raise
         return True
-    except BaseException as e:  # any failure: the temp store never survives
+    finally:  # any outcome but success: the temp store never survives
         shutil.rmtree(tmp, ignore_errors=True)
-        if isinstance(e, OSError) and path.exists():
-            return False  # another job published path first
-        raise
 
 
 def read_first(by, times, start, end, *, label, raw_dir, session, validate, read):

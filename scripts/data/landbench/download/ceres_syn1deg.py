@@ -76,8 +76,8 @@ def read_fields(path, day=None) -> dict:
         if day is not None:
             c = coverage(d)
             if not (c["RANGEBEGINNINGDATE"] == c["RANGEENDINGDATE"] == day
-                    and re.fullmatch(r"00:00:00(\.0*)?", c["RANGEBEGINNINGTIME"])
-                    and re.fullmatch(r"23:59:59(\.\d*)?", c["RANGEENDINGTIME"])):
+                    and re.fullmatch(r"00:00:00(?:\.0+)?", c["RANGEBEGINNINGTIME"])
+                    and re.fullmatch(r"23:59:59(?:\.[0-9]+)?", c["RANGEENDINGTIME"])):
                 raise ValueError(f"{path}: granule covers {c}, not the UTC day {day}")
         if not (np.array_equal(d["latitude"][:], 89.5 - np.arange(NLAT))
                 and np.array_equal(d["longitude"][:], -179.5 + np.arange(NLON))):

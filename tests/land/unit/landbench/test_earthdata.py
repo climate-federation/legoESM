@@ -1,6 +1,7 @@
 """Unit tests for scripts/data/landbench/download/earthdata.py (mocked CMR / HTTP, no network)."""
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
 import pathlib
@@ -836,6 +837,8 @@ def test_ceres_granule_must_cover_the_target_day(ce, cesyn):
 
 @pytest.mark.parametrize("bt,et,ok", [("00:00:00.500000", "23:59:59.999999", False),
                                       ("00:00:00.000000", "23:59:59junk", False),
+                                      ("00:00:00.000000", "23:59:59.", False), ("00:00:00.", "23:59:59.9", False),
+                                      ("00:00:00", "23:59:59.\u0669\u0669", False),  # Arabic-Indic digits
                                       ("00:00:00", "23:59:59.25", True), ("00:00:00.000000", "23:59:59", True)])
 def test_ceres_coverage_times_strict(ce, tmp_path, bt, et, ok):
     p = _ceres_file(tmp_path / "c.nc", day="2003-07-02", bt=bt)
@@ -858,12 +861,32 @@ def test_ceres_wrong_day_first_granule_publishes_nothing(ce, cesyn):
 def test_publish_cleans_temp_on_construction_failure(ed, tmp_path, monkeypatch):
     coords = {"lat": np.array([1.0]), "lon": np.array([2.0]), "cell_index": np.array([3])}
 
-    def boom(*a, **k):
-        raise RuntimeError("injected")
+    real, seen = zarr.Group.create_array, []
+
+    def boom(self, name, *a, **k):  # fail at publish_store's own data array, after the xarray template is written
+        seen.append(name)
+        if name == "x":
+            raise RuntimeError("injected")
+        return real(self, name, *a, **k)
     monkeypatch.setattr(zarr.Group, "create_array", boom)
     with pytest.raises(RuntimeError, match="injected"):
         ed.publish_store(tmp_path / "s.zarr", ["2003-07-01"], coords, {}, {"x": ("f4", 0.0, {})})
-    assert list(tmp_path.iterdir()) == []
+    assert seen[-1] == "x" and list(tmp_path.iterdir()) == []
+
+
+def test_publish_construction_oserror_reraises_even_if_dest_exists(ed, tmp_path, monkeypatch):
+    coords = {"lat": np.array([1.0]), "lon": np.array([2.0]), "cell_index": np.array([3])}
+    real = zarr.Group.create_array
+
+    def quota(self, name, *a, **k):  # a competitor publishes meanwhile, then our construction hits the quota
+        if name == "x":
+            (tmp_path / "s.zarr").mkdir(exist_ok=True)
+            raise OSError(122, "Disk quota exceeded")
+        return real(self, name, *a, **k)
+    monkeypatch.setattr(zarr.Group, "create_array", quota)
+    with pytest.raises(OSError, match="quota"):
+        ed.publish_store(tmp_path / "s.zarr", ["2003-07-01"], coords, {}, {"x": ("f4", 0.0, {})})
+    assert [p.name for p in tmp_path.iterdir()] == ["s.zarr"]  # temp removed
 
 
 def test_ceres_requires_float32(ce, tmp_path):
@@ -895,7 +918,7 @@ def test_publish_reraises_unless_destination_exists(ed, tmp_path, monkeypatch):
     real = ed.os.rename
 
     def fail(a, b):
-        raise OSError("Disk quota exceeded")
+        raise OSError(122, "Disk quota exceeded")
     monkeypatch.setattr(ed.os, "rename", fail)
     with pytest.raises(OSError, match="quota"):
         ed.publish_store(tmp_path / "s.zarr", times, coords, {}, {"x": ("f4", 0.0, {})})
@@ -903,9 +926,16 @@ def test_publish_reraises_unless_destination_exists(ed, tmp_path, monkeypatch):
 
     def race(a, b):  # another job published first
         (tmp_path / "s.zarr").mkdir()
-        raise OSError("Directory not empty")
+        raise OSError(errno.ENOTEMPTY, "Directory not empty")
     monkeypatch.setattr(ed.os, "rename", race)
     assert ed.publish_store(tmp_path / "s.zarr", times, coords, {}, {"x": ("f4", 0.0, {})}) is False
+
+    def io_err(a, b):  # dest exists, but the rename failed for another reason: not a competitor
+        raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(ed.os, "rename", io_err)
+    with pytest.raises(OSError, match="Input/output"):
+        ed.publish_store(tmp_path / "s.zarr", times, coords, {}, {"x": ("f4", 0.0, {})})
+    assert [p.name for p in tmp_path.iterdir()] == ["s.zarr"]
     monkeypatch.setattr(ed.os, "rename", real)
     with pytest.raises(Exception):
         ed.validate_store(tmp_path / "none.zarr", times, coords, {}, {})
