@@ -90,10 +90,11 @@ def _column(nlev, ztop, t_sfc, lapse, p_sfc=100000.0):
 
 
 def fixture_cases(nlev=30):
-    """Synthetic warm ice-free columns (vote V6 + GLM's two extra columns 7, 8)."""
+    """Synthetic warm ice-free columns (vote V6 + GLM's two extra columns 7, 8; column 10 from
+    GLM review round 2: autoconversion tau cap, activation N_c clamp in an inactive cell, ninact)."""
     rng = np.random.default_rng(20261216)
     cols = []
-    for c in range(10):
+    for c in range(11):
         ztop = 5000.0 if c == 9 else 3500.0
         t_sfc, lapse = (310.0, 0.006) if c == 9 else (300.0, 0.0065)
         hhl, tk, pres = _column(nlev, ztop, t_sfc, lapse)
@@ -149,6 +150,14 @@ def fixture_cases(nlev=30):
             d["qnr"] = np.where(lev > 15, 500.0, 0.0)
             d["qv"] = np.where(lev < 25, qsat, d["qv"])
             d["w"][1:26] = 0.8 + 0.1 * rng.random(25)
+        elif c == 10:  # rain-dominated cloud (tau > 0.9), N_c above Ncn0, w < 0 (no activation)
+            cl = (lev > 8) & (lev < 24)
+            d["qc"] = np.where(cl, 1e-6, 0.0)
+            d["qnc"] = np.where(cl, 5e8, 0.0)
+            d["qr"] = np.where(cl, 5e-4, 0.0)
+            d["qnr"] = np.where(cl, 2e3, 0.0)
+            d["qv"] = np.where(cl, qsat, d["qv"])
+            d["w"][:] = -0.2
         cols.append(d)
     a = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
     tv = a["tk"] * (1.0 + (constants.R_v / R_D_ICON - 1.0) * a["qv"])
@@ -156,6 +165,7 @@ def fixture_cases(nlev=30):
     a["dz"] = a["hhl"][:, :-1] - a["hhl"][:, 1:]
     for k in ["qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh", "ninact"]:
         a[k] = np.zeros_like(a["tk"])
+    a["ninact"][10] = 1e4            # activated-IN number relaxed where qi == 0
     return a
 
 
