@@ -268,7 +268,7 @@ _ICON_RCPL = 3.1733                 # rcpl = cp_d/cp_l - 1 (clw = (rcpl+1)*cpd)
 _ICON_CP_V = 1850.0                 # mo_thdyn_functions cp_v
 _ICON_CI = 2108.0                   # mo_thdyn_functions ci
 _ICON_PI = 3.14159265358979323846264338327950288   # iconmath mo_math_constants pi
-_C1ES = 610.78                      # init_satpres_coeffs c1es
+_C1ES = 610.78                      # init_satpres_coeffs c1es  # satcurve-ok: ICON oracle init_satpres_coeffs (bitwise port)
 # (c3les, c3ies, c4les, c4ies) per itype_satpres (1 = DWD/COSMO, 2 = IFS)
 _SATPRES = {1: (17.269, 21.875, 35.86, 7.66), 2: (17.502, 22.587, 32.19, -0.7)}
 
