@@ -10,7 +10,8 @@ Sequence = ICON 2026.10's, glue included:
          iini = tdc%iinit (-1 on the first step, 0 later; mo_nwp_turbtrans_interface.f90:1303)
          on the lowest-level slices, and tke(ke1) = 0.5 z_tvs(3)^2 (:1179).
 Between steps the atmospheric state is whatever ICON's INOUT arrays return; pressure,
-density and exner stay fixed (the dynamics' job).
+density and exner stay fixed (the dynamics' job), so this certifies each routine call for
+its banked inputs, not an ICON trajectory.
 vertdiff's flux boundary condition (lsfluse = tdc%lsflcnd = T) reads shfl_s/qvfl_s.  In ICON
 nwp_surface runs first and over land those are TERRA's fluxes; here they are turbtran's
 (TERRA is out of scope), so the vertdiff calls certify vertdiff for given fluxes only.
@@ -129,33 +130,60 @@ from oracle import DIFF, TRAN, VERT  # noqa: E402
 _TRAN_KEYS = [k for k, _ in TRAN]
 _DIFF_KEYS = [k for k, _ in DIFF]
 _VERT_KEYS = [k for k, _ in VERT]
+_SPECS = {"turbtran": TRAN, "turbdiff": DIFF, "vertdiff": VERT}
 
 
-# arrays in which ICON leaves elements undefined (measured, job 11785023: top level of
-# rhon and zvari, tket_hshr outside 2:ke); a sentinel anywhere else is a failure
-UNDEFINED_OK = {"rhon", "zvari", "tket_hshr"}
 EXIT_MISMATCH, EXIT_NONFINITE = 10, 11
+SEQUENCE = ["turbtran", "turbdiff"] + ["turbdiff", "vertdiff", "turbtran"] * NSTEPS
 
 
-def _finite(npz):
-    """every value finite, except sentinels in the UNDEFINED_OK arrays"""
+def _undefined_ok(key, x, linit, outs):
+    """elements ICON leaves undefined (measured, job 11785023): level 1 (top half level) of
+    turbdiff's rhon and zvari, tket_hshr outside levels 2:ke, and all of tket_hshr in the
+    init call, which does not pass it; banked inputs of the routine's INTENT(OUT) args
+    (outs) are overwritten with sentinels before the call and never read"""
+    ok = np.zeros(x.shape, bool)
+    io, base = key.split("_", 1)
+    if io == "in" and base in outs:
+        ok[...] = True
+    elif base in ("rhon", "zvari"):
+        ok[:, 0] = True
+    elif base == "tket_hshr":
+        ok[:, 0] = ok[:, -1] = True
+        ok[...] |= bool(linit)
+    return ok
+
+
+def _finite(npz, linit, outs):
+    """every value finite, except sentinels where _undefined_ok"""
     for k in npz.files:
         x = npz[k]
         if x.dtype == np.float64:
-            bad = ~np.isfinite(x)
-            if k.split("_", 1)[1] in UNDEFINED_OK:
-                bad &= x.view(np.uint64) != SENTINEL_BITS
+            bad = ~np.isfinite(x) & ~((x.view(np.uint64) == SENTINEL_BITS) & _undefined_ok(k, x, linit, outs))
             if bad.any():
                 return False
     return True
 
 
 def check_bank(d):
-    """bank complete (files == calls.json list) and finite"""
-    listed = sorted(c["file"] for c in json.loads((d / "calls.json").read_text())["calls"])
-    if not listed or listed != sorted(p.name for p in d.glob("*.npz")):
+    """bank complete (the ICON call sequence, each file with its routine's full key set)
+    and finite"""
+    try:
+        calls = json.loads((d / "calls.json").read_text())["calls"]
+    except (OSError, ValueError, KeyError):
         return False
-    return all(_finite(np.load(d / f)) for f in listed)
+    if [c["routine"] for c in calls] != SEQUENCE:
+        return False
+    if sorted(c["file"] for c in calls) != sorted(p.name for p in d.glob("*.npz")):
+        return False
+    for c in calls:
+        npz = np.load(d / c["file"])
+        spec = _SPECS[c["routine"]]
+        keys = {f"in_{k}" for k, _ in spec} | {f"out_{k}" for k, kind in spec if kind in ("io", "out")}
+        outs = {k for k, kind in spec if kind == "out"}
+        if set(npz.files) != keys or not _finite(npz, c.get("linit", 0), outs):
+            return False
+    return True
 
 
 def compare(a, b):

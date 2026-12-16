@@ -103,7 +103,15 @@ mutant() {  # mutant <name> <file> <key> <python expression on array x> <expecte
 mutant ulp 15_vertdiff.npz out_t_tens 'x[0,-1]=np.nextafter(x[0,-1], np.inf)' 10
 mutant negzero 15_vertdiff.npz out_qc_tens 'i=np.flatnonzero(x.view(np.uint64)==0)[0]; x.flat[i]=-0.0' 10
 mutant sentinel 16_turbtran.npz out_tcm 'x.view(np.uint64)[0]=0x7FF8DEADBEEF0001' 11
+mutant zvari 02_turbdiff.npz out_zvari 'x.view(np.uint64)[0,5,1]=0x7FF8DEADBEEF0001' 11
+# a bank truncated consistently (last call dropped from files and manifest) compared with
+# itself must exit 11
+rm -rf "$OUT/mut_trunc" && mkdir -p "$OUT/mut_trunc" && cp -r "$OUT/calls" "$OUT/mut_trunc/calls"
+$PY -c "import json, sys, pathlib; d=pathlib.Path(sys.argv[1]); j=json.loads((d/'calls.json').read_text()); (d/j['calls'].pop()['file']).unlink(); (d/'calls.json').write_text(json.dumps(j))" "$OUT/mut_trunc/calls"
+set +e; $PY "$PV/run_oracle.py" --out "$OUT/mut_trunc" --tag mut_trunc --compare "$OUT/mut_trunc"; rc=$?; set -e
+[ "$rc" = 11 ] && echo "mutant trunc: exit 11 as required" || { echo "mutant trunc FAILED: exit $rc"; exit 3; }
 ( cd "$B/build/turb_cov/obj" && for f in turb_transfer turb_diffusion turb_vertdiff turb_utilities; do
     "$GCC/bin/gcov" -b -c -o . "$ICON/src/atm_phy_schemes/$f.f90" > "$OUT/gcov_$f.log" 2>&1; done
   mkdir -p "$OUT/gcov" && cp -f ./*.gcov "$OUT/gcov/" 2>/dev/null || true )
+$PY "$PV/uncovered.py" "$OUT/gcov" > "$OUT/UNCOVERED.txt" && tail -5 "$OUT/UNCOVERED.txt"
 echo "DONE $OUT"
