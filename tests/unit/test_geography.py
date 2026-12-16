@@ -101,12 +101,13 @@ def test_ridge_is_closed_at_elevation_zero_and_unbroken(mesh, tmp_path):
     assert np.array_equal(closed, geo.closed_barrier_cells(mesh, owners, 1))
 
 
-def test_barrier_cells_keep_elevation_zero_next_to_mountains(mesh, tmp_path):
+@pytest.mark.parametrize("mode", ["binned", "binned_max"])
+def test_barrier_cells_keep_elevation_zero_next_to_mountains(mesh, tmp_path, mode):
     ds = mg.idealized("ridge", barrier_lon=0.0)
     lon = ds["lon"].values
     near = (np.abs(((lon + 180.0) % 360.0) - 180.0) < 20.0)[None, :]
     ds["elevation"] = ds["elevation"].where(~near, 3000.0)   # mountains around it
-    phis, f = _terrain(mesh, _write(ds, tmp_path, "ridge_mtn.nc"))
+    phis, f = _terrain(mesh, _write(ds, tmp_path, "ridge_mtn.nc"), mode)
     closed = geo.closed_barrier_cells(mesh, geo.barrier_owners(mesh, _ridge_lines()), 1)
     assert np.all(phis[closed] == 0.0) and np.all(f[closed] == 1.0)
     assert phis[~closed].max() > 0.0
@@ -1002,3 +1003,26 @@ def test_binned_max_keeps_the_source_peak(mesh, tmp_path):
     assert np.max(z_mean) / constants.g < 0.9 * peak
     land = f_mean > 0.0
     assert np.all(z_max[land] >= z_mean[land]) and np.all(z_max[~land] == 0.0)
+
+
+def test_binned_max_is_the_cell_max_of_every_cell(mesh, tmp_path):
+    from legoesm import constants
+    from legoesm.grids import topography as T
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    la, lo = ds["lat"].values[:, None], ds["lon"].values[None, :]
+    z = 300.0 + 3000.0 * np.exp(-((la - 5.0) ** 2 + (lo - 100.0) ** 2) / 60.0)
+    z = np.where((la < -20.0) & (lo < 90.0), -500.0, z)          # land below sea level
+    off = (la > 40.0) & (la < 50.0) & (lo > 200.0) & (lo < 220.0)  # high ground marked ocean
+    ds["elevation"] = (("lat", "lon"), np.where(ds["land_fraction"].values > 0.0, z,
+                                                np.where(off, 2000.0, -4000.0)), {"units": "m"})
+    p = _write(ds, tmp_path, "cells.nc")
+    phis, f = (np.asarray(a).ravel() for a in
+               geo.geography_terrain(mesh, p, "binned_max", smoothing_passes=0))
+    la2, lo2 = np.deg2rad(np.meshgrid(ds["lat"].values, ds["lon"].values, indexing="ij"))
+    owner = T.point_owner(la2.ravel(), lo2.ravel(), np.asarray(mesh.grid_lat),
+                          np.asarray(mesh.grid_lon), **T.grid_ownership(mesh))
+    e = ds["elevation"].values.ravel()
+    raw = np.array([e[owner == c].max() for c in range(f.size)])
+    want = np.where(f > 0.0, np.maximum(raw, 0.0), 0.0)
+    assert np.any((f > 0.0) & (raw < 0.0)) and np.any((f == 0.0) & (raw > 0.0))  # both edges hit
+    np.testing.assert_allclose(phis / constants.g, want, rtol=1e-6, atol=1e-3)

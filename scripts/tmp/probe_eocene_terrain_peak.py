@@ -1,7 +1,8 @@
 """Model-grid terrain peak of the DeepMIP Eocene geography under cell-mean vs
 cell-max binning, with and without the deck's masked diffusion.
 
-Control: the cell-mean + deck smoothing row must reproduce the driver's own
+All rows go through the model's terrain product.  Control: the row the deck
+selects (geography_regrid, topo_smoothing) must reproduce the driver's own
 terrain maximum (printed by the driver build in the same run).
 
 Usage (compute node): python scripts/tmp/probe_eocene_terrain_peak.py DECK
@@ -15,8 +16,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.grids.geography import open_geography
-from legoesm.grids.topography import (
-    grid_ownership, grid_terrain_product, masked_diffusion, neighbour_table, point_owner)
+from legoesm.grids.topography import grid_terrain_product
 
 
 def main(deck):
@@ -41,22 +41,14 @@ def main(deck):
     print(f"source peak {elev.max():.1f} m on {elev.shape} grid")
 
     rows = {}
-    for s in (cfg.topo_smoothing, 0):
-        z, f_land = grid_terrain_product(grid, lat, lon, elev, smoothing_passes=s)
-        rows[f"cell-mean, smoothing {s}"] = z
-    owner = point_owner(*np.deg2rad(np.meshgrid(lat, lon, indexing="ij")).reshape(2, -1),
-                        np.asarray(grid.grid_lat), np.asarray(grid.grid_lon),
-                        **grid_ownership(grid))
-    zmax = np.zeros(np.asarray(grid.grid_lat).size)
-    np.maximum.at(zmax, owner, np.maximum(elev, 0.0).ravel())
-    zmax = np.where(f_land > 0.0, zmax, 0.0)
-    rows["cell-max, smoothing 0"] = zmax
-    nb = neighbour_table(grid)
-    rows[f"cell-max, smoothing {cfg.topo_smoothing}"] = masked_diffusion(
-        zmax, f_land, nb[0], nb[1], passes=cfg.topo_smoothing)
-
-    print(f"driver terrain max {driver_max:.1f} m (control target)")
-    control = float(np.max(rows[f"cell-mean, smoothing {cfg.topo_smoothing}"]))
+    for reduce, s in (("mean", 4), ("mean", 0), ("max", 0), ("max", 4)):
+        z, f_land = grid_terrain_product(grid, lat, lon, elev, smoothing_passes=s,
+                                         cell_reduce=reduce)
+        rows[f"cell-{reduce}, smoothing {s}"] = z
+    deck_reduce = "max" if cfg.geography_regrid == "binned_max" else "mean"
+    deck_row = f"cell-{deck_reduce}, smoothing {cfg.topo_smoothing}"
+    print(f"driver terrain max {driver_max:.1f} m (control target: {deck_row})")
+    control = float(np.max(rows[deck_row]))
     if abs(control - driver_max) > 0.01:
         raise SystemExit(f"CONTROL FAILED: probe {control:.3f} m vs driver {driver_max:.3f} m")
     for k, z in rows.items():

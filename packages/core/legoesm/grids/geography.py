@@ -26,6 +26,8 @@ Regrid modes (``ExperimentConfig.geography_regrid``):
   ``binned`` -- land fraction binned area-weighted with the elevation;
   ``binned_max`` -- as ``binned``, but each cell's elevation is the MAXIMUM
                of the source points it owns (keeps the source peaks).
+Lanes that post-process terrain (spectral projection, the duo column filter)
+do so after either binned mode.
 """
 from __future__ import annotations
 
