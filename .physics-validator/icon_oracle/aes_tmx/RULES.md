@@ -5,8 +5,8 @@ Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_aes/tmx/mo_tmx_smag
 `mo_vdf_atmo.f90` and `atm_dyn_iconam/mo_nh_vert_interp_les.f90` (`extract.py`: span
 sha256 per routine, file sha256 pinned; `banked/extract_manifest.txt`), libiconmath
 a66ba16b `mo_math_utilities.F90` (`tdma_solver_vec`), `mo_aes_thermo.f90`. gfortran
-10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8`-free control build and a
-`--coverage` build; all three bitwise equal on every banked output (job 11793892).
+10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8` control build and a
+`--coverage` build; all three bitwise equal on every banked output (job 11793974).
 Harness: `oracle_wrapper.f90` (BIND(C) entries), `stubs.f90` (framework types only, no
 arithmetic), `fixtures.py`, `run_oracle.py`, `scripts/cluster/icon_physics/build_run_tmx_oracle.sbatch`.
 Port: `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tmx.py`.
@@ -65,7 +65,7 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 
 ## Evidence
 
-- Oracle builds (job 11793892, worktree caf927081a): oracle, no-flag control and coverage builds
+- Oracle builds (job 11793974, worktree 8a74880f2b; first banked by job 11793892): oracle, no-flag control and coverage builds
   BITWISE on all 9 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`, `louis_land_off`, `louis_ice_off`,
   `km_const_scaled`, `fine_grid`; 24 columns x 40 levels each). `banked/manifest.txt`.
 - Port vs oracle, hard limit: all arrays BITWISE in eager (op-by-op) execution, with the glibc pow
@@ -127,7 +127,7 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V21 | keep `MAX(1e-28, mp)` hard and the relative max_rel band (reviewer requests recorded, not adopted) | A | A | A |
 | V22 | gradient tests: `||g - g_hard|| > 1e-6 ||g_hard||` | A | A | A |
 | V23 | nlev >= 3 documented, no new error | A | B | A |
-| V24 | gfortran 10.2 MIN/MAX rule: add `fmax_gf10`/`fmin_gf10` to icon_switches, used by TMX (B) vs rebuild with gfortran 8.5 (A) vs record difference (C) | B | B | (see log) |
+| V24 | gfortran 10.2 MIN/MAX rule: add `fmax_gf10`/`fmin_gf10` to icon_switches, used by TMX (B) vs rebuild with gfortran 8.5 (A) vs record difference (C) | B | B | B |
 
 ## Review record
 
@@ -138,7 +138,7 @@ Round 1 (head 22f41e5df8): codex FIX, GLM FIX.
   direct `MAX(km_min, .)` test. Ice comparison had no banked gap, `qc_new`/`qi_new` equal to the
   old values -> V20. Conservation only at the hard limit -> tracer mass and energy-variable budgets
   at the smooth default, both solvers, both energy types. Bitwise only with the pow hook -> both
-  modes gated; jit bitwise not claimed. gfortran 10.2 NaN rule -> marked UNCOVERED (T2). `_mp` and
+  modes gated; jit bitwise not claimed. gfortran 10.2 NaN rule -> marked UNCOVERED (T2; closed in round 2 by the probe, V24). `_mp` and
   minlvl=2 marked not oracle-tested in the inventory. compare_port exits 1 on mismatch/empty bank;
   mutant test names the implicit-solve outputs that must differ.
 - Not adopted (V21): smoothing the `1e-28` division floor (codex), an absolute minimum band for
@@ -149,3 +149,10 @@ negative?). No: `max_rel(a, b) >= max(a, b)` (inside the band `b + u^2/(2w) - a 
 >= 0`), and `b` = quartic >= 0; test `test_louis_root_argument_never_negative` added.
 - GLM LOW items not acted on: multi-step drift of the one-signed smoothing bias (needs a driver
   lane; stage 2 / wiring); the 1.1e-2 K per-step gap is recorded instead.
+Round 2 (head 8400d9dc7e): codex FIX. Fixed (commit "review round 2 fixes"): Ri division via
+`stable_div` (no 1/floor**2 in the fp32 derivative); `brunt_vaisala` computes interior `th_ic`
+only; gfortran 10.2 MIN/MAX probe compiled and banked -> it differs from the gfortran 8 helper on
+16 NaN / signed-zero pairs -> `fmax_gf10`/`fmin_gf10` (V24), T2 now gated bitwise; per-build
+`$OUT/build` dirs; `cvair` docstring units; `_mp` marked not ported. Not adopted: band collapse
+of the classic root at mp = 0 / N^2 -> 0- (the |N| kink is physical, gradient finite, rest-state
+test); eps-floor smoothing (V21); an isolated km_c stored-gap arm (covered by the direct km_min test).
