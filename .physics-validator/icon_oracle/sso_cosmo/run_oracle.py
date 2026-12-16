@@ -218,7 +218,10 @@ def _band_columns(zh, zf, g, rd, cpd, gfr):
                 continue
             U = tot / (_BAND * 1.5)
             nxt = tot - lv["term"][jc]
-            if jc < lv["kknu"] and _kkenvh(lv, U, gfr) == e and nxt / U < 1.5 and U > 0.2:
+            # wave stress on (envelope top below 3 stdh) and >= 2 levels strictly between
+            # kkcrith and kkenvh, so a one-level shift of kkcrith moves the linear profile
+            if (jc < lv["kknu"] and jc <= e - 3 and e > lv["kknu2"] and _kkenvh(lv, U, gfr) == e
+                    and nxt / U < 1.5 and U > 0.2):
                 found = (std, U)
                 break
         if found:
@@ -233,8 +236,13 @@ def _band_columns(zh, zf, g, rd, cpd, gfr):
         return lambda z: (u0 + 0.0 * z, 0.05 + 0.0 * z)
     out.append(("window_neg", _column(zh, zf, g, rd, ts, calm(-0.095)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
     out.append(("window_pos", _column(zh, zf, g, rd, ts, calm(0.095)), 300.0, 0.6, -0.8, sig, 10.0, 1.0))
-    # speed floors MAX(|.|, Gvsec) inside the floor_rel_width band: |U| = 1.005 Gvsec
-    out.append(("floor_band", _column(zh, zf, g, rd, ts, _uniform(0.1005)), 300.0, 0.5, 0.3, sig, 45.0, 1.0))
+    # shear floor MAX(|dzvpf|, Gvsec) of the Richardson number inside the floor_rel_width
+    # band: the wind grows by 1.005 Gvsec per level (westerly, theta = 0: projected = u)
+    ke = zf.size
+
+    def floor_wind(z):
+        return (16.0 + 1.005 * 0.1 * (ke - 1 - np.arange(ke)), 0.0 * z)
+    out.append(("floor_band", _column(zh, zf, g, rd, ts, floor_wind), 300.0, 0.5, 0.0, sig, 45.0, 1.0))
     # critical-level indicator: theta = 0, westerly (d1/dmod = 1, projected wind = u);
     # u falls at 6e-3 1/s (Ri > Rcrit, no full breaking) from 10 m/s at 3 stdh to 0.095 m/s,
     # then two levels at 0.095 m/s -> projected half-level wind 0.095 m/s above 2 stdh
