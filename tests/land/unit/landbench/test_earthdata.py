@@ -888,6 +888,16 @@ def test_publish_construction_oserror_reraises_even_if_dest_exists(ed, tmp_path,
         ed.publish_store(tmp_path / "s.zarr", ["2003-07-01"], coords, {}, {"x": ("f4", 0.0, {})})
     assert [p.name for p in tmp_path.iterdir()] == ["s.zarr"]  # temp removed
 
+    for code in (errno.ENOTEMPTY, errno.EEXIST):  # collision errnos from construction are not a competitor either
+        def collide(self, name, *a, code=code, **k):
+            if name == "x":
+                raise OSError(code, "collision during construction")
+            return real(self, name, *a, **k)
+        monkeypatch.setattr(zarr.Group, "create_array", collide)
+        with pytest.raises(OSError, match="collision during construction"):
+            ed.publish_store(tmp_path / "s.zarr", ["2003-07-01"], coords, {}, {"x": ("f4", 0.0, {})})
+        assert [p.name for p in tmp_path.iterdir()] == ["s.zarr"]  # temp removed
+
 
 def test_ceres_requires_float32(ce, tmp_path):
     with pytest.raises(ValueError, match="adj_clr_lw_dn dtype .*f8 is not float32"):
