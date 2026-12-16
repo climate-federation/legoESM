@@ -86,11 +86,16 @@ build cov "$FLAGS_ORACLE --coverage"
   echo "flags_oracle $FLAGS_ORACLE"; echo "flags_r8 $FLAGS_R8"; echo "glibc $(ldd --version | head -1)"; } > "$OUT/provenance.txt"
 
 cd "$OUT"
-export JAX_ENABLE_X64=1
+export JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu
 export PYTHONPATH=$WT/src$(for d in "$WT"/packages/*/; do printf ":%s" "${d%/}"; done)
 $PY "$PV/run_oracle.py" --lib "$B/build/turb_oracle/liboracle.so" --out "$OUT" --tag oracle
 $PY "$PV/run_oracle.py" --lib "$B/build/turb_r8/liboracle.so" --out "$OUT/r8" --tag r8 --compare "$OUT"
 $PY "$PV/run_oracle.py" --lib "$B/build/turb_cov/liboracle.so" --out "$OUT/cov" --tag cov
+# mutant control: one ULP on one banked output must make the comparison exit exactly 1
+mkdir -p "$OUT/mutant" && cp -r "$OUT/calls" "$OUT/mutant/calls"
+$PY -c "import numpy as np, sys; f=sys.argv[1]; d=dict(np.load(f)); d['out_shfl_s'][0]=np.nextafter(d['out_shfl_s'][0], np.inf); np.savez(f, **d)" "$OUT/mutant/calls/16_turbtran.npz"
+set +e; $PY "$PV/run_oracle.py" --out "$OUT/mutant" --tag mutant --compare "$OUT"; rc=$?; set -e
+[ "$rc" = 1 ] && echo "mutant control: exit 1 as required" || { echo "mutant control FAILED: exit $rc"; exit 3; }
 ( cd "$B/build/turb_cov/obj" && for f in turb_transfer turb_diffusion turb_vertdiff turb_utilities; do
     "$GCC/bin/gcov" -b -c -o . "$ICON/src/atm_phy_schemes/$f.f90" > "$OUT/gcov_$f.log" 2>&1; done
   mkdir -p "$OUT/gcov" && cp -f ./*.gcov "$OUT/gcov/" 2>/dev/null || true )

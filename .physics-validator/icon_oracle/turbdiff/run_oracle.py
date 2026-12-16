@@ -139,18 +139,21 @@ def compare(a, b):
 
 
 def main():
+    """Exit status: 0 banked (and, with --compare, bitwise equal); 1 mismatch."""
     ap = argparse.ArgumentParser()
-    ap.add_argument("--lib", required=True)
+    ap.add_argument("--lib", help="omit to only compare an existing --out against --compare")
     ap.add_argument("--out", required=True)
     ap.add_argument("--tag", required=True)
     ap.add_argument("--compare")
     a = ap.parse_args()
     out = Path(a.out)
-    calls, finite = run(a.lib, out / "calls")
-    print(f"[{a.tag}] {len(calls)} calls banked, all finite: {finite}")
+    if a.lib:
+        calls, finite = run(a.lib, out / "calls")
+        print(f"[{a.tag}] {len(calls)} calls banked, all finite: {finite}")
     if a.compare:
         bad = compare(Path(a.compare) / "calls", out / "calls")
         print(f"[{a.tag}] vs {a.compare}: " + ("BITWISE_EQUAL" if not bad else f"DIFFER {bad[:10]}"))
+        sys.exit(1 if bad else 0)
 
 
 if __name__ == "__main__":
