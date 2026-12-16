@@ -111,16 +111,16 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | H3 | fixture cells inside the combine / set_max bands | A | A | A | A |
 | H4 | gradient tests also on combine_reff and set_max_reff | A | A | A | A |
 | H5 | keep the unused `positive_part_rel_width` field; zero-gap assert | A | A | A | A |
-| WR1 | `CloudConfig.r_eff_scheme` in compute_cloud_properties + ExperimentConfig / CLI / validate_strict plumbing | A | A | CODEX | A |
-| WR2 | droplet number = lane's n_cloud (ICON acdnc branch) else constant cloud_num; no double clc scaling | A | A | CODEX | A |
-| WR3 | q / qtot / clc from the radiative condensate and cloud fraction (grid_scope 0 reads only the total) | A | A | CODEX | A |
-| WR4 | rain / snow / graupel combination not wired (KNOWN DIFFERENCE) | A | A | CODEX | A |
-| WR5 | set_max_reff on radius AND radiative water path | A | A | CODEX | A |
-| WR6 | smooth default; `icon_reff_hard_limit` selects ICON's hard form | A | A | CODEX | A |
-| WR7 | committed arm deck + test that the option equals the direct port call | A | A | CODEX | A |
-| WR8 | available on every lane running compute_cloud_properties; nothing selects it by default | A | A | CODEX | A |
-| WR9 | uncomputed cells (q <= 1e-6) keep the repo radius | A | A | CODEX5 | A |
-| WR10 | `icon_rrtm` (101) not offered (needs land / glacier fractions) | A | A | CODEX5 | A |
+| WR1 | `CloudConfig.r_eff_scheme` in compute_cloud_properties + ExperimentConfig / CLI / validate_strict plumbing | A | A | A | A |
+| WR2 | droplet number = lane's n_cloud (ICON acdnc branch) else constant cloud_num; no double clc scaling | A | A | A | A |
+| WR3 | q / qtot / clc from the radiative condensate and cloud fraction (grid_scope 0 reads only the total) | A | A | A | A |
+| WR4 | rain / snow / graupel combination not wired (KNOWN DIFFERENCE) | A | A | A | A |
+| WR5 | set_max_reff on radius AND radiative water path | A | A | A | A |
+| WR6 | smooth default; `icon_reff_hard_limit` selects ICON's hard form | A | A | A | A |
+| WR7 | committed arm deck + test that the option equals the direct port call | A | A | A | A |
+| WR8 | available on every lane running compute_cloud_properties; nothing selects it by default | A | A | A | A |
+| WR9 | uncomputed cells (q <= 1e-6) keep the repo radius | A | A | A | A |
+| WR10 | `icon_rrtm` (101) not offered (needs land / glacier fractions) | A | A | A | A |
 
 WR2 as implemented: ICON's `ncn_param_incloud` multiplies an IN-CLOUD number by clc to make it
 grid-mean (q is grid-mean); the vote text described the guard the other way round. Applied for

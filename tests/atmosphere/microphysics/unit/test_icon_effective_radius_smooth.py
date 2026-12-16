@@ -50,6 +50,13 @@ UNUSED = {"positive_part_rel_width"}     # no MAX(0, x) in mo_reff_main
 OUTS = {"reff": ("reff", "ncn"), "combine": ("q1", "reff1", "clc"), "set_max": ("q", "reff")}
 # fields whose largest-gap columns hold cells on a C1 band edge (FD first order allowed)
 EDGE_FIELDS = set()
+# (field, kind) whose largest-gap columns hold a cell exactly on a one-sided band edge:
+# combine's q2 = qcrit tie cell (fixture c_full, the qcrit mutant's witness) sits on the
+# presence band's C1 edge, so check_grads' single central difference (eps 1e-7) carries
+# O(eps) truncation (measured 2.4e-3 rel, job 11794517).  The FD-step sweep (fd_bad,
+# second-order criterion) still has to converge there; only check_grads is skipped
+# (BRIEF: "if a single eps fails near band edges, assert an FD-step sweep converges").
+EDGE_CASES = {("presence_width", "combine")}
 
 
 def test_defaults_and_hard_limit():
@@ -138,7 +145,7 @@ def test_gradients_at_the_default(field, kind):
     u = jnp.zeros(shp)
     bad = fd_bad(f, u, outs, [shp[1] * shp[2]] * len(outs), first_order=field in EDGE_FIELDS)
     assert not bad, (name, cols, bad)
-    if field not in EDGE_FIELDS:
+    if field not in EDGE_FIELDS and (field, kind) not in EDGE_CASES:
         check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))

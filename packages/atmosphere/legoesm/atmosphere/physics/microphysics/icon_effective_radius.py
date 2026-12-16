@@ -107,6 +107,7 @@ __physics_contract__ = {
 __param_spec__ = {
     "IconReffConfig": {
         "scheme_key": "atm.microphysics.IconReffConfig",
+        "params": {},
         "excluded": {
             "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote E8, ICON ports' field)",
             "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote E8)",
@@ -133,6 +134,9 @@ _GRAUPEL_AGEO, _GRAUPEL_BGEO, _GRAUPEL_N0 = 169.6, 3.1, 4.0e6
 _FU_C1_NUM, _FU_C1_DEN, _FU_C3_DEN = 3.0, 8.0, 4.0   # SQRT(3 SQRT(3) rhoi/8), SQRT(3)/4
 _FU_SQRT = 3.0
 _GSCP3_BGEO_DEN = 3.0
+# --- mo_reff_main selector codes (microph_param 100 / 101, ncn_param 101 / 102) ---
+_MICROPH_SPHERE, _MICROPH_RRTM = 100, 101   # monodisperse spheres; RRTM (:699)
+_NCN_EXTERNAL, _NCN_CLOUD_NUM_RAD = 101, 102  # acdnc / other field (:1324); cloud_num (:1347)
 _GSCP3_MU, _GSCP3_NU, _GSCP3_XMAX = 5.0, 0.5, 1.0e-7
 _RRTM_QC_RMIN, _RRTM_QC_RMAX = 2.0e-6, 32.0e-6
 _RRTM_QI_C1, _RRTM_QI_C2 = 83.8e-6, 0.216
@@ -319,7 +323,7 @@ def icon_init_reff_calc(hydrometeor: int, grid_scope: int, microph_param: int, *
     if microph_param in (4, 5, 6, 7, 8, 9):
         raise ValueError(f"ICON reff: microph_param {microph_param} needs the Seifert-Beheng "
                          "two-moment coefficients (two_mom_reff_coefficients), not ported")
-    if microph_param not in (1, 2, 3, 100, 101):
+    if microph_param not in (1, 2, 3, _MICROPH_SPHERE, _MICROPH_RRTM):
         raise ValueError(f"ICON reff: microph_param {microph_param!r} not in 1, 2, 3, 100, 101")
     g = icon_graupel_coefficients(graupel_config)
     mu_c = _DSD_UNSET if mu is None else float(mu)
@@ -333,7 +337,7 @@ def icon_init_reff_calc(hydrometeor: int, grid_scope: int, microph_param: int, *
     fac = 1.0 if reff_fac is None else float(reff_fac)
     if dsd not in (0, 1, 2):
         raise ValueError(f"ICON reff: dsd_type {dsd!r} not in 0, 1, 2")
-    if ncnp not in (-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 101, 102):
+    if ncnp not in (-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, _NCN_EXTERNAL, _NCN_CLOUD_NUM_RAD):
         raise ValueError(f"ICON reff: ncn_param {ncnp!r} unknown (calculate_ncn)")
     if (4 <= ncnp <= 7 or ncnp == 9) and not has_ncn3d:
         raise ValueError("ICON reff: ncn_param 4-7/9 needs the 3-D number concentration")
@@ -350,7 +354,7 @@ def icon_init_reff_calc(hydrometeor: int, grid_scope: int, microph_param: int, *
         rc, nc, xm_min, xm_max = _one_mom(hydrometeor, dsd, rp, mu_c, nu_c, xm_min, xm_max, g)
     elif microph_param == 3:
         rc, xm_min, xm_max = _gscp3(dsd, rp, mu_c, nu_c, g)
-    elif microph_param == 101:
+    elif microph_param == _MICROPH_RRTM:
         if hydrometeor == 0:
             rc = _monodisperse_spherical()
             xr_min, xr_max = _RRTM_QC_RMIN, _RRTM_QC_RMAX
@@ -551,7 +555,7 @@ def icon_calculate_ncn(calc: IconReffCalc, consts, weight, *, q, qtot=None, ncn3
             zn0s = _snow_n0(sw, c, t, rho, qq, weight)
             val = (c["ncn_c1"] * _exp(c["ncn_c3"] * _log(zn0s))
                    * _exp(c["ncn_c2"] * _log(sw.safe(rho * qq, weight))))
-    elif p in (4, 5, 6, 7, 8, 9, 101):
+    elif p in (4, 5, 6, 7, 8, 9, _NCN_EXTERNAL):
         if not calc.has_ncn3d or ncn3d is None:
             raise ValueError("ICON reff: a 3-D cloud number field (cdnc/qn) is needed")
         val = ncn3d
@@ -572,7 +576,7 @@ def icon_calculate_reff(calc: IconReffCalc, consts, weight, *, rho, q, qtot=None
     qq = (qtot if calc.has_qtot else q) if gs == 0 else (q if gs == 1 else qtot)
     if calc.ncn_param_incloud == 1 and calc.ncn_param >= 0:
         ncn = if_(weight, ncn * clc, ncn)
-    if calc.microph_param != 101:
+    if calc.microph_param != _MICROPH_RRTM:
         rp = calc.reff_param
         x = (qq / (ncn + c["eps"])) if rp == 11 else (rho * qq / (ncn + c["eps"]))
         x = sw.max(sw.min(x, c["x_max"]), c["x_min"])
@@ -629,7 +633,6 @@ def icon_set_max_reff(q, reff, reff_max, *, iv_start: int = 0, iv_end: int | Non
 ICON_REFF_MAX_QC = 30.0e-6    # reff_max_qc [m], RRTM liquid table maximum
 ICON_REFF_MAX_QI = 99.0e-6    # reff_max_qi [m], ecRad ice maximum
 _NWP_LIQ_NU, _NWP_LIQ_MU = 5.0, 3.0   # cloud-water gamma DSD of icalc_reff 1/2
-_MICROPH_SPHERE, _NCN_EXTERNAL = 100, 101
 
 
 def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_cloud=None,
