@@ -9,8 +9,9 @@ with ``one_mom_reff_coefficients``, ``two_mom_reff_coefficients_for_gscp3`` and
 (``mapping_indices`` / ``mapping_indices_gscp3``: a 0/1 weight instead of index lists),
 :func:`icon_calculate_ncn` (``calculate_ncn`` + ``one_mom_calculate_ncn``),
 :func:`icon_calculate_reff`, :func:`icon_combine_reff`, :func:`icon_set_max_reff`.
-The driver (``mo_nwp_reff_interface``) is not ported: it needs model state the repo does
-not carry; wiring waits for the user.
+ICON's driver (``mo_nwp_reff_interface``) for ``icalc_reff`` 1/2, liquid and ice, is
+:func:`icon_nwp_cloud_reff`, selected in the radiation by ``CloudConfig.r_eff_scheme =
+"icon_nwp"`` (default ``"repo"``, unchanged; votes WR1-WR10).
 
 One-moment parameters (``microphysics_1mom_init``) come from
 :func:`~legoesm.atmosphere.physics.microphysics.icon_graupel.icon_graupel_coefficients`
@@ -622,3 +623,50 @@ def icon_set_max_reff(q, reff, reff_max, *, iv_start: int = 0, iv_end: int | Non
     qn = if_(w, q * reff_max / sw.safe(reff, w), q)
     rn = if_(w, jnp.zeros_like(reff) + reff_max, reff)
     return jnp.where(reg, qn, q), jnp.where(reg, rn, reff)
+
+
+# --- mo_nwp_reff_interface (combine_phases_radiation_reff) ---
+ICON_REFF_MAX_QC = 30.0e-6    # reff_max_qc [m], RRTM liquid table maximum
+ICON_REFF_MAX_QI = 99.0e-6    # reff_max_qi [m], ecRad ice maximum
+_NWP_LIQ_NU, _NWP_LIQ_MU = 5.0, 3.0   # cloud-water gamma DSD of icalc_reff 1/2
+_MICROPH_SPHERE, _NCN_EXTERNAL = 100, 101
+
+
+def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_cloud=None,
+                        n_cloud_in_cloud: bool = False, widths: dict | None = None,
+                        graupel_config: IconGraupelConfig = IconGraupelConfig()):
+    """ICON's radiative radii for ``icalc_reff`` 1/2 (``mo_nwp_reff_interface``):
+    cloud water spherical (gamma, nu = 5, mu = 3; number = ``n_cloud`` as ICON's
+    ``acdnc``, else the constant ``cloud_num``), cloud ice Fu hexagonal with the Cooper
+    number, both grid + sub-grid (``grid_scope`` 0 reads only the total ``q``), then
+    ``set_max_reff`` (30 / 99 um).  Returns ``(r_eff_liq, r_eff_ice, f_liq, f_ice)``,
+    ``f`` = the factor ``set_max_reff`` applies to the radiative water (1 where uncapped).
+
+    Wiring choices (votes WR1-WR10 in the port's RULES.md): ICON's clc scaling of the
+    number (``ncn_param_incloud``) applies to an in-cloud number (``n_cloud_in_cloud`` or
+    the constant ``cloud_num``), not to a grid-mean tracer; cells ICON does not compute
+    (total ``q <= 1e-6``, ICON radius 0) keep ``r_eff_*_in``.  KNOWN DIFFERENCES vs
+    ICON's driver: rain, snow and graupel are not combined into the radiative phases
+    (``icpl_rad_reff`` 1 does), and the uncomputed cells keep the caller's radius."""
+    has_n = n_cloud is not None
+    liq = icon_init_reff_calc(0, 0, _MICROPH_SPHERE, has_qtot=True, has_ncn3d=has_n,
+                              ncn_param=_NCN_EXTERNAL if has_n else 0, dsd_type=2,
+                              nu=_NWP_LIQ_NU, mu=_NWP_LIQ_MU,
+                              reff_param=0, graupel_config=graupel_config)
+    if has_n and not n_cloud_in_cloud:
+        liq = liq._replace(ncn_param_incloud=0)
+    ice = icon_init_reff_calc(1, 0, 2, has_qtot=True, reff_param=1, ncn_param=1,
+                              graupel_config=graupel_config)
+    out = []
+    for calc, q, r_in, r_max in ((liq, q_c, r_eff_liq_in, ICON_REFF_MAX_QC),
+                                 (ice, q_i, r_eff_ice_in, ICON_REFF_MAX_QI)):
+        c = icon_reff_constants(calc, graupel_config)
+        w = icon_reff_mapping(calc, q, q, widths=widths)
+        ncn = icon_calculate_ncn(calc, c, w, q=q, qtot=q, ncn3d=n_cloud if calc is liq else None,
+                                 rho=rho, t=t, widths=widths)
+        r, _ = icon_calculate_reff(calc, c, w, rho=rho, q=q, qtot=q, ncn=ncn,
+                                   reff_in=jnp.zeros_like(q), clc=clc, widths=widths)
+        f, r = icon_set_max_reff(jnp.ones_like(q), r, r_max, widths=widths)
+        out.append((if_(w, r, r_in), if_(w, f, jnp.ones_like(q))))
+    (r_liq, f_liq), (r_ice, f_ice) = out
+    return r_liq, r_ice, f_liq, f_ice

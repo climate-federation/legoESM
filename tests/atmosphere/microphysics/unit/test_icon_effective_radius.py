@@ -108,3 +108,56 @@ def test_unmapped_cells_keep_reff_and_zero_ncn():
         assert np.all(z["out_ncn"][off] == 0.0), n
         np.testing.assert_array_equal(z["out_reff"].reshape(off.shape)[off],
                                       z["in_reff"].reshape(off.shape)[off], err_msg=n)
+
+
+def _column_case():
+    """Two columns x 6 levels with liquid, ice, sub-threshold and capped cells."""
+    t = jnp.array([[220.0, 240.0, 255.0, 265.0, 280.0, 290.0]] * 2)
+    p = jnp.array([[2.0e4, 3.5e4, 5.0e4, 6.5e4, 8.0e4, 9.5e4]] * 2)
+    dp = jnp.full_like(t, 1.5e4)
+    q_v = jnp.full_like(t, 2.0e-3)
+    qc = jnp.array([[0.0, 0.0, 2e-5, 3e-4, 1e-3, 5e-7], [0.0, 1e-7, 4e-6, 2e-3, 3e-3, 0.0]])
+    qi = jnp.array([[5e-6, 2e-5, 1e-4, 1e-6, 0.0, 0.0], [3e-3, 4e-7, 6e-5, 0.0, 0.0, 0.0]])
+    return t, p, q_v, dp, qc, qi
+
+
+@pytest.mark.parametrize("hard", [True, False])
+def test_cloud_properties_option_is_the_port(hard):
+    """CloudConfig r_eff_scheme='icon_nwp' (what amip_production_icon_reff.yaml selects)
+    hands RRTMGP exactly icon_nwp_cloud_reff's radii on the scheme's radiative condensate
+    and cloud fraction; 'repo' is unchanged and an unknown scheme raises."""
+    from legoesm.atmosphere.physics._shared import compute_rho
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    t, p, q_v, dp, qc, qi = _column_case()
+    base = compute_cloud_properties(t, p, q_v, dp, build_cloud_config("resolved"), q_cloud=qc, q_ice=qi)
+    icon = compute_cloud_properties(t, p, q_v, dp, build_cloud_config(
+        "resolved", r_eff_scheme="icon_nwp", icon_reff_hard_limit=hard), q_cloud=qc, q_ice=qi)
+    want = ire.icon_nwp_cloud_reff(t, compute_rho(t, p, q_v), qc, qi, base.cloud_fraction,
+                                   base.r_eff_liq, base.r_eff_ice,
+                                   widths=ire.ICON_REFF_HARD_LIMIT if hard else None)
+    np.testing.assert_array_equal(icon.r_eff_liq, want[0])
+    np.testing.assert_array_equal(icon.r_eff_ice, want[1])
+    np.testing.assert_array_equal(icon.cloud_fraction, base.cloud_fraction)
+    assert np.any(np.asarray(icon.r_eff_liq) != np.asarray(base.r_eff_liq))
+    assert float(jnp.max(icon.r_eff_ice)) <= ire.ICON_REFF_MAX_QI * (1 + 1e-12)
+    capped = np.asarray(want[3]) < 1.0
+    assert capped.any() and np.all(np.asarray(icon.iwp)[capped] < np.asarray(base.iwp)[capped])
+    with pytest.raises(ValueError, match="r_eff_scheme"):
+        compute_cloud_properties(t, p, q_v, dp, build_cloud_config("resolved", r_eff_scheme="bogus"),
+                                 q_cloud=qc, q_ice=qi)
+
+
+def test_cloud_properties_option_gradient_is_finite():
+    """d(sum of radii and paths)/d(qc, qi) through the wired option at the default widths."""
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    t, p, q_v, dp, qc, qi = _column_case()
+    cc = build_cloud_config("resolved", r_eff_scheme="icon_nwp")
+
+    def loss(qc, qi):
+        o = compute_cloud_properties(t, p, q_v, dp, cc, q_cloud=qc, q_ice=qi)
+        return jnp.sum(o.r_eff_liq + o.r_eff_ice) * 1e4 + jnp.sum(o.lwp + o.iwp)
+    g = jax.grad(loss, argnums=(0, 1))(qc, qi)
+    assert all(np.isfinite(np.asarray(x)).all() for x in g)
+    assert any(np.abs(np.asarray(x)).max() > 0.0 for x in g)

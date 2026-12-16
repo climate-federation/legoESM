@@ -74,9 +74,16 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
    measured. Strict tests (`>`) are exactly ICON's at a tie (band on the far side, rules C8-C10);
    the strict absence `q < 1e-6` (grid_scope 2 mapping) is 1 at an exact tie (ICON 0), rule C9.
    Hard limit recovered by `ICON_REFF_HARD_LIMIT` (all five width fields 0).
-2. Not wired: ICON's driver (`mo_nwp_reff_interface`) reads model state the repo's lanes do not
-   carry (cloud droplet number `acdnc`, sub-grid totals `tot_cld`, two-moment numbers); radiation
-   wiring is out of scope. Open user question.
+2. Wiring (`CloudConfig.r_eff_scheme = "icon_nwp"`, `--cloud-r-eff-scheme icon_nwp`, deck
+   `config/amip/amip_production_icon_reff.yaml`; default `"repo"` unchanged; votes WR1-WR10):
+   ICON's `icalc_reff` 1/2 recipe for cloud water and ice on the radiative condensate and cloud
+   fraction `compute_cloud_properties` builds, plus `set_max_reff` on the radiative paths. vs
+   ICON's driver: rain, snow and graupel are NOT combined into the radiative phases (ICON
+   `icpl_rad_reff = 1` does; no rain / graupel input there); cells with total q <= 1e-6 keep the
+   repo radius (ICON: 0, clamped by its optics); the number is the lane's droplet number (ICON:
+   `acdnc`) with ICON's clc scaling only for an in-cloud number, else ICON's constant
+   `cloud_num`. `icalc_reff` 101 (RRTM) and 3 (gscp3) are ported but not wired (101 needs land /
+   glacier fractions, WR10).
 
 ## Votes (2026-12-16; author / GLM glm-5.4 / codex low effort; files in
 `/burg/glab/users/pg2328/_icon_oracle_build/reff_votes/`)
@@ -104,6 +111,22 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | H3 | fixture cells inside the combine / set_max bands | A | A | A | A |
 | H4 | gradient tests also on combine_reff and set_max_reff | A | A | A | A |
 | H5 | keep the unused `positive_part_rel_width` field; zero-gap assert | A | A | A | A |
+| WR1 | `CloudConfig.r_eff_scheme` in compute_cloud_properties + ExperimentConfig / CLI / validate_strict plumbing | A | A | CODEX | A |
+| WR2 | droplet number = lane's n_cloud (ICON acdnc branch) else constant cloud_num; no double clc scaling | A | A | CODEX | A |
+| WR3 | q / qtot / clc from the radiative condensate and cloud fraction (grid_scope 0 reads only the total) | A | A | CODEX | A |
+| WR4 | rain / snow / graupel combination not wired (KNOWN DIFFERENCE) | A | A | CODEX | A |
+| WR5 | set_max_reff on radius AND radiative water path | A | A | CODEX | A |
+| WR6 | smooth default; `icon_reff_hard_limit` selects ICON's hard form | A | A | CODEX | A |
+| WR7 | committed arm deck + test that the option equals the direct port call | A | A | CODEX | A |
+| WR8 | available on every lane running compute_cloud_properties; nothing selects it by default | A | A | CODEX | A |
+| WR9 | uncomputed cells (q <= 1e-6) keep the repo radius | A | A | CODEX5 | A |
+| WR10 | `icon_rrtm` (101) not offered (needs land / glacier fractions) | A | A | CODEX5 | A |
+
+WR2 as implemented: ICON's `ncn_param_incloud` multiplies an IN-CLOUD number by clc to make it
+grid-mean (q is grid-mean); the vote text described the guard the other way round. Applied for
+an in-cloud lane number and for `cloud_num`, skipped for a grid-mean tracer (GLM confirmed in
+vote 5). WR3: with `grid_scope = 0` and a total present ICON reads only the total, so no
+separate tracer is passed.
 
 ## Review record
 
