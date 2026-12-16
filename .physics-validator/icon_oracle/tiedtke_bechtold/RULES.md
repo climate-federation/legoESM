@@ -25,6 +25,9 @@ Bitwise configuration: x64, glibc `exp`/`pow` via the `_exp`/`_pow` hooks,
 | T8 | locals CUMASTRN never initialises (ZTENH etc. above KTDIA) | oracle passes zero buffers | port returns 0 there (pinned initialisation in both, ForTress trap) |
 | T9 | sequential recurrence `ptenh(jk)` from `ptenh(jk+1)` (CUININ :236) | — | `fori_loop` bottom-up, same rounding of each step |
 | T10 | stale work arrays across departure levels (CUBASEN ZTVU1/ZTVEN1) | — | carried in the loop state, written only where the Fortran writes |
+| T11 | block reductions that only gate work (`ANY(klab(:,jk+1)>0)` in CUASCN LLO3, `MAX(ktdia+1,MINVAL(kctop))` loop start in CUBIDIAG) | the per-column condition inside is at least as strict | per-column condition only; the block reduction is dropped (oracle-confirmed on the 12 trace cases) |
+| T12 | non-recurrent level loop reading `a(jk-1)`/`a(jk+1)` of arrays it does not write (CUFLXN, CUDTDQN, CUDUDV) | read array not written earlier in the same loop | vectorised with shifted copies; recurrent loops (rain fall-out, CUBIDIAG) stay `fori_loop` |
+| T13 | output written from stale work values in columns without a downdraught (CUDDRAFN PDMFDE) | CUMASTRN never reads it | not returned (documented in the module docstring) |
 
 ## Votes (2026-12-16; author / GLM glm-5.4 / codex low effort)
 
@@ -45,7 +48,18 @@ D10 identical routines marked ported/oracle_match/tested after the oracle compar
 - thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;
   without glibc exp 82/140 (XLA exp, round-off only); mutant `satur_openifs` CAUGHT (6/140 differ).
 
+- in-situ stages on the oracle's own CUMASTRN inputs (banked/trace, job 11790727, instrumented
+  CUMASTRN 444/444 bitwise vs uninstrumented): cuascn 288/288, cudescn (CUDLFSN+CUDDRAFN)
+  228/228, cuflxn 240/240, cutend (CUDTDQN+CUDUDV+CUBIDIAG) 60/60 ALL BITWISE (glibc exp);
+  mutants cuascn_detr 163/288, cuddrafn_entr 80/228, cuflxn_wetb 40/240, cubidiag_eps 60/60,
+  cubasen_zmix 78/300 CAUGHT. Without glibc exp: cudescn 187/228 (max rel 6.2e-15), cuflxn 240/240.
+
 ## Not covered (UNCOVERED, not "passing")
+
+CUASCN second call (`IF (lmfit)`, lmfit = .FALSE. at the default): not executed in the trace,
+port untested there. CUMASTRN closure glue (KTYPE, ZMFUB/ZMFUB1 closure, CAPE time scale,
+mass-flux rescaling, momentum updraught ZUU/ZVU, LMFUVDIS) not yet ported: next stage.
+SUCUMF (phy_params setup) not ported; the compare reads phy_params from the trace dumps.
 
 Not on the default convection call path, not ported: CUADJTQ KCALL 0/4/5 and LPHYLIN
 branches, CUADJTQS (lphylin = .FALSE. in ICON), CUSTRAT/CUBASMCN/CUENTR (call sites commented

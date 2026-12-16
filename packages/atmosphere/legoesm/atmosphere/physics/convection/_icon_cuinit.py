@@ -26,7 +26,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from .._ifs_thermo import RKAP, cuadjtq, foealfa, foealfcu, foeewm, QSAT_CAP
+from .._ifs_thermo import QSAT_CAP, RKAP, cuadjtq, foealfa, foealfcu, foeewm
 from ._ifs_cuascent import RLMIN, ZMIXL_DEPTH, ZMIXL_DP, ZWS_EXP, ZWS_FAC, ZWS_SCALE, kget, kset
 
 __physics_contract__ = {

@@ -20,7 +20,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-
 from legoesm.atmosphere.physics import _ifs_thermo as T
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +58,42 @@ def test_cuinit_mutant_is_caught():
     """Non-vacuity: test-parcel mixing RH offset 1.3 -> 1.25 must fail."""
     r = _run("--stage", "cuinit", "--libm-exp", "--mutant", "cubasen_zmix")
     assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+# In-situ stages: each routine on the oracle's own CUMASTRN inputs (trace dumps of
+# banked/trace, job 11790727; instrumented CUMASTRN outputs 444/444 bitwise).
+TRACE_STAGES = [("cuascn", 288, "cuascn_detr"), ("cudescn", 228, "cuddrafn_entr"),
+                ("cuflxn", 240, "cuflxn_wetb"), ("cutend", 60, "cubidiag_eps")]
+
+
+@pytest.mark.parametrize("stage,n,mutant", TRACE_STAGES)
+def test_trace_stage_bitwise_vs_icon_oracle(stage, n, mutant):
+    r = _run("--stage", stage, "--libm-exp")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert (f"RESULT {stage} port-vs-oracle stage={stage} libm_exp=True mutant=None: "
+            f"{n}/{n} bitwise ALL BITWISE") in r.stdout
+
+
+@pytest.mark.parametrize("stage,n,mutant", TRACE_STAGES)
+def test_trace_stage_mutant_is_caught(stage, n, mutant):
+    """Non-vacuity: one perturbed fixed number per stage must fail."""
+    r = _run("--stage", stage, "--libm-exp", "--mutant", mutant)
+    assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+def test_icon_cudescn_cuflxn_nondefault_switch_raises():
+    import inspect
+
+    from legoesm.atmosphere.physics.convection import _icon_cudescn as D
+    from legoesm.atmosphere.physics.convection import _icon_cuflxn as F
+
+    def nargs(f):
+        return sum(q.kind == q.POSITIONAL_OR_KEYWORD for q in inspect.signature(f).parameters.values())
+    with pytest.raises(ValueError):
+        D.icon_cudlfsn(*[None] * nargs(D.icon_cudlfsn), lcdnc_interp=True)
+    for kw in ("lmfdsnow", "lcdnc_interp"):
+        with pytest.raises(ValueError):
+            F.icon_cuflxn(*[None] * nargs(F.icon_cuflxn), **{kw: True})
 
 
 def test_icon_cubasen_nondefault_switch_raises():

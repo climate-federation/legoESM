@@ -69,12 +69,12 @@ _exp = jnp.exp   # hook: the ICON oracle comparison swaps in glibc exp (XLA's ex
 # --- ICON native constants (ICON 2026.10 mo_cuparameters.f90 sucst / su_yoethf), for the
 # ICON Tiedtke-Bechtold oracle arm N; the production bundle stays lego_thermo() ---
 ICON_RG = 9.80665                       # sucst :rg
-ICON_RA = 6371229.0                     # sucst :ra
+ICON_RA = 6371229.0  # const-ok: ICON sucst :ra, oracle-arm value (not the model radius)
 ICON_RNAVO, ICON_RKBOL = 6.0221367e23, 1.380658e-23   # sucst Avogadro, Boltzmann
 ICON_RMD, ICON_RMV = 28.9644, 18.0153   # sucst dry-air / vapour molar masses [g mol-1]
 ICON_RLVTT, ICON_RLSTT = 2.5008e6, 2.8345e6   # sucst latent heats at RTT [J kg-1]
 ICON_RTT = 273.16                       # sucst triple point [K]
-ICON_E0_PA = 611.21                     # su_yoethf r2es = 611.21*rd/rv
+ICON_E0_PA = 611.21  # satcurve-ok: su_yoethf r2es = 611.21*rd/rv, ICON oracle-arm constant
 ICON_R3LES, ICON_R4LES = 17.502, 32.19  # su_yoethf liquid Tetens
 
 
@@ -143,7 +143,8 @@ def icon_thermo() -> IFSThermo:
     RCPD = 3.5*RD, RLMLT = RLSTT - RLVTT, R2ES = 611.21*RD/RV."""
     r = ICON_RNAVO * ICON_RKBOL
     rd, rv = 1000.0 * r / ICON_RMD, 1000.0 * r / ICON_RMV
-    return ifs_thermo(RG=ICON_RG, RD=rd, RV=rv, RCPD=3.5 * rd, RLVTT=ICON_RLVTT,
+    return ifs_thermo(RG=ICON_RG, RD=rd, RV=rv, RCPD=3.5 * rd,  # coeff-ok: sucst RCPD = 3.5*RD
+                      RLVTT=ICON_RLVTT,
                       RLMLT=ICON_RLSTT - ICON_RLVTT, RTT=ICON_RTT, RA=ICON_RA,
                       R2ES=ICON_E0_PA * rd / rv, R3LES=ICON_R3LES, R4LES=ICON_R4LES)
 

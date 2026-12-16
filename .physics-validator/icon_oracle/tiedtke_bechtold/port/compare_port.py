@@ -21,6 +21,9 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 from legoesm.atmosphere.physics import _ifs_thermo as T  # noqa: E402
+from legoesm.atmosphere.physics.convection import _icon_cuascn as A  # noqa: E402
+from legoesm.atmosphere.physics.convection import _icon_cudescn as D  # noqa: E402
+from legoesm.atmosphere.physics.convection import _icon_cuflxn as F  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cuinit as C  # noqa: E402
 from legoesm.core import transcendentals  # noqa: E402
 
@@ -133,17 +136,210 @@ def cuinit_stage(fix, mutant):
     return checks
 
 
+# mo_nwp_tuning_config defaults (tune_detrainment_profile, tune_entrainment_profile)
+RDETRAIN, RENTRAIN = (1.0, 0.0), (1.3, 1.0)
+ASCN_OUT = {"ptenh": "ztenh", "pqenh": "zqenh", "ldcum": "ldcum", "ktype": "ktype", "klab": "ilab",
+            "ptu": "ptu", "pqu": "pqu", "plu": "plu", "plrain": "zlrain", "pmfu": "pmfu",
+            "pmfub": "zmfub", "plglac": "zlglac", "pmfus": "zmfus", "pmfuq": "zmfuq",
+            "pmful": "zmful", "plude": "plude", "pdmfup": "zdmfup", "pdmfen": "zdmfen",
+            "kcbot": "kcbot", "kctop": "kctop", "kctop0": "ictop0", "pmfude_rate": "pmfude_rate",
+            "pkineu": "zkineu", "pwmean": "pwmean"}
+
+
+def trace_cases(tdir):
+    for arm in ARMS:
+        th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
+        for s in SETS:
+            yield arm, s, th, np.load(tdir / f"{arm}_{s}_trace.npz")
+
+
+def cuascn_stage(tdir, state_dir, mutant):
+    """Each CUASCN call of CUMASTRN on the oracle's own inputs (trace dumps), every arm/set."""
+    if mutant == "cuascn_detr":   # RH-shaped detrainment offset 1.6 -> 1.5: must fail
+        A.ZDETR_RH = 1.5
+    checks = []
+    for arm, s, th, tr in trace_cases(tdir):
+        st = json.loads(str(np.load(state_dir / f"{arm}_{s}.npz")["state"]))
+        for call in [c for c in (1, 2) if f"cuascn_{c}_pre.klev" in tr.files]:
+            pre = lambda k: tr[f"cuascn_{call}_pre.{k}"]  # noqa: E731
+            post = lambda k: tr[f"cuascn_{call}_post.{k}"]  # noqa: E731
+            K, ktdia = int(pre("klev")), int(pre("ktdia"))
+            p = dict(mfcfl=float(pre("phy_params.mfcfl")), entrorg=float(pre("phy_params.entrorg")),
+                     detrpen=float(pre("phy_params.detrpen")), rprcon=float(pre("phy_params.rprcon")),
+                     lmfmid=bool(pre("phy_params.lmfmid")), rmflic=st["rmflic"], rmflia=st["rmflia"],
+                     rmfcmin=st["rmfcmin"], rmfcmax=st["rmfcmax"], entshalp=st["entshalp"],
+                     rdetrain=RDETRAIN, rentrain=RENTRAIN, capethresh=float(pre("tune_capethresh")))
+            assert not pre("phy_params.lgrayzone_deepconv")
+            arr = {k: jnp.asarray(pad(pre(k))) for k in
+                   ("ztenh", "zqenh", "pten", "pqen", "pqsen", "plitot", "pgeo", "pgeoh", "pap",
+                    "paph", "pvervel", "ptu", "pqu", "plu")}
+            arr["ilab"] = jnp.asarray(pad(pre("ilab")))
+            sc = {k: jnp.asarray(pre(k)) for k in ("zwubase", "zmfub", "pcape", "kcbot", "ictop0",
+                                                   "idpl", "ktype", "fac_entrorg")}
+            for k in ("ldland", "ldlake", "ldcum"):
+                sc[k] = jnp.asarray(pre(k) != 0)
+
+            def col(a, c):
+                return A.icon_cuascn(th, K, ktdia, float(pre("ptsphy")), p, a["ztenh"], a["zqenh"],
+                                     a["pten"], a["pqen"], a["pqsen"], a["plitot"], a["pgeo"],
+                                     a["pgeoh"], a["pap"], a["paph"], a["pvervel"], c["zwubase"],
+                                     c["ldland"], c["ldlake"], c["ldcum"], c["ktype"], a["ilab"],
+                                     a["ptu"], a["pqu"], a["plu"], c["zmfub"], c["pcape"], c["kcbot"],
+                                     c["ictop0"], c["idpl"], c["fac_entrorg"])
+            o = jax.jit(jax.vmap(col))(arr, sc)
+            for k, nm in ASCN_OUT.items():
+                v = o[k] if o[k].ndim == 1 else o[k][:, 1:]
+                checks.append((f"{arm} {s} cuascn{call} {k}", same(v, post(nm))))
+    return checks
+
+
+DLFS_OUT = {"ptd": "ztd", "pqd": "zqd", "pmfd": "pmfd", "pmfds": "zmfds", "pmfdq": "zmfdq",
+            "pdmfdp": "zdmfdp", "prfl": "zrfl", "kdtop": "idtop", "lddraf": "llddraf"}
+DDRAF_OUT = {"ptd": "ztd", "pqd": "zqd", "pmfd": "pmfd", "pmfds": "zmfds", "pmfdq": "zmfdq",
+             "pdmfdp": "zdmfdp", "prfl": "zrfl", "pmfdde_rate": "pmfdde_rate", "pkined": "zkined",
+             "pvbuo": "zvbuo"}
+
+
+def cudescn_stage(tdir, state_dir, mutant):
+    """CUDLFSN and CUDDRAFN on the oracle's own inputs (trace dumps), every arm/set."""
+    if mutant == "cuddrafn_entr":   # downdraught entrainment floor 0.3 -> 0.31: must fail
+        D.ZDD_ENTR_MIN = 0.31
+    checks = []
+    for arm, s, th, tr in trace_cases(tdir):
+        st = json.loads(str(np.load(state_dir / f"{arm}_{s}.npz")["state"]))
+        pre = lambda r, k: tr[f"{r}_1_pre.{k}"]  # noqa: E731
+        post = lambda r, k: tr[f"{r}_1_post.{k}"]  # noqa: E731
+        K, ktdia = int(pre("cudlfsn", "klev")), int(pre("cudlfsn", "ktdia"))
+        assert not pre("cudlfsn", "phy_params.lconv_cdnc_interp")
+        P = lambda r, ks: {k: jnp.asarray(pad(pre(r, k))) for k in ks}  # noqa: E731
+        a = P("cudlfsn", ("ztenh", "zqenh", "pten", "pqsen", "pgeo", "pgeoh", "paph", "ptu", "pqu",
+                          "ztd", "zqd", "pmfd", "zmfds", "zmfdq", "zdmfdp"))
+        c = {k: jnp.asarray(pre("cudlfsn", k)) for k in ("kcbot", "kctop", "zmfub", "zrfl", "fac_rmfdeps")}
+        for k in ("ldcum", "ldland", "ldlake"):
+            c[k] = jnp.asarray(pre("cudlfsn", k) != 0)
+        pd = dict(rmfdeps=st["rmfdeps"], rmfdeps_ocean=st["rmfdeps_ocean"])
+
+        def lfs(a, c):
+            return D.icon_cudlfsn(th, K, ktdia, pd, c["kcbot"], c["kctop"], c["ldcum"], a["ztenh"],
+                                  a["zqenh"], a["pten"], a["pqsen"], a["pgeo"], a["pgeoh"], a["paph"],
+                                  a["ptu"], a["pqu"], c["zmfub"], c["zrfl"], a["ztd"], a["zqd"],
+                                  a["pmfd"], a["zmfds"], a["zmfdq"], a["zdmfdp"], c["ldland"],
+                                  c["ldlake"], c["fac_rmfdeps"])
+        o = jax.jit(jax.vmap(lfs))(a, c)
+        for k, nm in DLFS_OUT.items():
+            v = o[k] if o[k].ndim == 1 else o[k][:, 1:]
+            checks.append((f"{arm} {s} cudlfsn {k}", same(v, post("cudlfsn", nm))))
+        a = P("cuddrafn", ("ztenh", "zqenh", "pgeo", "pgeoh", "paph", "ztd", "zqd", "pmfu", "pmfd",
+                           "zmfds", "zmfdq", "zdmfdp"))
+        c = {k: jnp.asarray(pre("cuddrafn", k)) for k in ("k950", "zrfl")}
+        c["llddraf"] = jnp.asarray(pre("cuddrafn", "llddraf") != 0)
+        pq = dict(entrdd=float(pre("cuddrafn", "phy_params.entrdd")), rmfcmin=st["rmfcmin"])
+
+        def dd(a, c):
+            return D.icon_cuddrafn(th, K, ktdia, pq, c["k950"], c["llddraf"], a["ztenh"], a["zqenh"],
+                                   a["pgeo"], a["pgeoh"], a["paph"], c["zrfl"], a["ztd"], a["zqd"],
+                                   a["pmfu"], a["pmfd"], a["zmfds"], a["zmfdq"], a["zdmfdp"])
+        o = jax.jit(jax.vmap(dd))(a, c)
+        for k, nm in DDRAF_OUT.items():
+            v = o[k] if o[k].ndim == 1 else o[k][:, 1:]
+            checks.append((f"{arm} {s} cuddrafn {k}", same(v, post("cuddrafn", nm))))
+    return checks
+
+
+FLX_OUT = {"pqsen": "pqsen", "ktype": "ktype", "lddraf": "llddraf", "pmfu": "pmfu", "pmfd": "pmfd",
+           "pmfus": "zmfus", "pmfds": "zmfds", "pmfuq": "zmfuq", "pmfdq": "zmfdq", "pmful": "zmful",
+           "plude": "plude", "pdmfup": "zdmfup", "pdmfdp": "zdmfdp", "pdpmel": "zdpmel",
+           "plglac": "zlglac", "pmflxr": "pmflxr", "pmflxs": "pmflxs", "prain": "prain",
+           "pmfdde_rate": "pmfdde_rate"}
+
+
+def cuflxn_stage(tdir, state_dir, mutant):
+    """CUFLXN on the oracle's own inputs (trace dumps), every arm/set."""
+    if mutant == "cuflxn_wetb":   # wet-bulb fit coefficient 40.637 -> 40.0: must fail
+        F.ZTW4 = 40.0
+    checks = []
+    for arm, s, th, tr in trace_cases(tdir):
+        st = json.loads(str(np.load(state_dir / f"{arm}_{s}.npz")["state"]))
+        pre = lambda k: tr[f"cuflxn_1_pre.{k}"]  # noqa: E731
+        post = lambda k: tr[f"cuflxn_1_post.{k}"]  # noqa: E731
+        K, ktdia = int(pre("klev")), int(pre("ktdia"))
+        assert not pre("phy_params.lmfdsnow") and not pre("phy_params.lconv_cdnc_interp")
+        p = {k: float(pre(f"phy_params.{k}")) for k in
+             ("mfcfl", "rhebc_land", "rhebc_ocean", "rcucov", "rhebc_land_trop", "rhebc_ocean_trop",
+              "rcucov_trop")}
+        p.update(rtaumel=st["rtaumel"], rcpecons=st["rcpecons"])
+        AR = ("pten", "pqen", "pqsen", "ztenh", "zqenh", "paph", "pap", "pgeoh", "pmfu", "pmfd", "zmfus",
+              "zmfds", "zmfuq", "zmfdq", "zmful", "plude", "zdmfup", "zdmfdp", "zdpmel", "zlglac",
+              "pmflxr", "pmflxs", "pmfdde_rate")
+        a = {k: jnp.asarray(pad(pre(k))) for k in AR}
+        c = {k: jnp.asarray(pre(k)) for k in ("trop_mask", "kcbot", "kctop", "idtop", "ktype")}
+        for k in ("ldland", "ldlake", "ldcum", "llddraf"):
+            c[k] = jnp.asarray(pre(k) != 0)
+
+        def col(a, c):
+            return F.icon_cuflxn(th, K, ktdia, float(pre("ptsphy")), p, c["trop_mask"], a["pten"],
+                                 a["pqen"], a["pqsen"], a["ztenh"], a["zqenh"], a["paph"], a["pap"],
+                                 a["pgeoh"], c["ldland"], c["ldlake"], c["ldcum"], c["kcbot"],
+                                 c["kctop"], c["idtop"], c["ktype"], c["llddraf"], a["pmfu"], a["pmfd"],
+                                 a["zmfus"], a["zmfds"], a["zmfuq"], a["zmfdq"], a["zmful"], a["plude"],
+                                 a["zdmfup"], a["zdmfdp"], a["zdpmel"], a["zlglac"], a["pmflxr"],
+                                 a["pmflxs"], a["pmfdde_rate"])
+        o = jax.jit(jax.vmap(col))(a, c)
+        for k, nm in FLX_OUT.items():
+            v = o[k] if o[k].ndim == 1 else o[k][:, 1:]
+            checks.append((f"{arm} {s} cuflxn {k}", same(v, post(nm))))
+        checks.append((f"{arm} {s} cuflxn itopm2", int(post("itopm2")) == 2))
+    return checks
+
+
+def cutend_stage(tdir, state_dir, mutant):
+    """CUDTDQN and CUDUDV (with CUBIDIAG) on the oracle's own inputs, every arm/set."""
+    if mutant == "cubidiag_eps":   # pivot guard 1e-35 -> 1e-3: must fail
+        F.ZBIDIAG_EPS = 1.0e-3
+    checks = []
+    for arm, s, th, tr in trace_cases(tdir):
+        for r, ar, sc, outs in (
+                ("cudtdqn", ("paph", "pgeoh", "pgeo", "pten", "ztenh", "pqen", "zqenh", "pqsen", "zlglac",
+                             "plude", "pmfu", "pmfd", "zmfus", "zmfds", "zmfuq", "zmfdq", "zmful", "zdmfup",
+                             "zdpmel", "ptent", "ptenq", "penth"), ("kctop", "idtop"), ("ptent", "ptenq", "penth")),
+                ("cududv", ("paph", "puen", "pven", "zmfuus", "zmfdus", "zuu", "zud", "zvu", "zvd", "ptenu",
+                            "ptenv"), ("kctop",), ("ptenu", "ptenv"))):
+            if f"{r}_1_pre.klev" not in tr.files:
+                checks.append((f"{arm} {s} {r} NOT CALLED", False))
+                continue
+            pre = lambda k: tr[f"{r}_1_pre.{k}"]  # noqa: E731
+            K, ktdia, dt = int(pre("klev")), int(pre("ktdia")), float(pre("ptsphy"))
+            a = [jnp.asarray(pad(pre(k))) for k in ar]
+            c = [jnp.asarray(pre(k)) for k in sc] + [jnp.asarray(pre("ldcum") != 0)]
+            if r == "cudtdqn":
+                c.append(jnp.asarray(pre("llddraf") != 0))
+                assert not np.any(pre("psnde")[:, ktdia:]), "psnde nonzero where read: lmfdsnow path"
+                f = lambda c, a: F.icon_cudtdqn(th, K, ktdia, dt, *c, *a)  # noqa: E731
+            else:
+                f = lambda c, a: F.icon_cududv(th, K, ktdia, dt, *c, *a)  # noqa: E731
+            o = jax.jit(jax.vmap(f))(c, a)
+            for k in outs:
+                checks.append((f"{arm} {s} {r} {k}", same(o[k][:, 1:], tr[f"{r}_1_post.{k}"])))
+    return checks
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix", type=Path)
     ap.add_argument("--libm-exp", action="store_true")
-    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix"])
-    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit"])
+    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cubidiag_eps"])
+    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend"])
+    ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     a = ap.parse_args()
     if a.libm_exp:
         T._exp = transcendentals._libm_exp
         C._pow = transcendentals._libm_pow
-    checks = (thermo_stage if a.stage == "thermo" else cuinit_stage)(a.fix, a.mutant)
+    if a.stage in ("cuascn", "cudescn", "cuflxn", "cutend"):
+        stage = {"cuascn": cuascn_stage, "cudescn": cudescn_stage, "cuflxn": cuflxn_stage,
+                 "cutend": cutend_stage}[a.stage]
+        checks = stage(a.trace or a.fix.parent / "trace", a.fix, a.mutant)
+    else:
+        checks = (thermo_stage if a.stage == "thermo" else cuinit_stage)(a.fix, a.mutant)
     bad = [n for n, ok in checks if not ok]
     for n in bad[:40]:
         print("NOT BITWISE", n)
