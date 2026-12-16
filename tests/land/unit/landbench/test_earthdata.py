@@ -712,10 +712,17 @@ def test_ceres_land_cells_dateline_poles_straddle(ce):
         assert (k in kept) == _brute_ceres(E, *divmod(int(k), 360)), divmod(int(k), 360)
 
 
+_CMD = ("GROUP = RANGEDATETIME\n OBJECT = RANGEBEGINNINGTIME\n NUM_VAL = 1\n VALUE = \"{bt}\"\n END_OBJECT\n"
+        " OBJECT = RANGEENDINGTIME\n NUM_VAL = 1\n VALUE = \"23:59:59.999999\"\n END_OBJECT\n"
+        " OBJECT = RANGEBEGINNINGDATE\n NUM_VAL = 1\n VALUE = \"{day}\"\n END_OBJECT\n"
+        " OBJECT = RANGEENDINGDATE\n NUM_VAL = 1\n VALUE = \"{day}\"\n END_OBJECT\nEND_GROUP\n")
+
+
 def _ceres_file(path, seed=1, comment="1 = TOA (30 km), 2 = 70mb, 3 = 200mb, 4 = 500mb, 5 = 850mb, 6 = Surface",
-                levels=(1, 2, 3, 4, 5, 6), fill_corner=True):
+                levels=(1, 2, 3, 4, 5, 6), fill_corner=True, day="2003-07-01", bt="00:00:00.000000", dtype=">f4"):
     with netCDF4.Dataset(path, "w") as d:
         d.set_auto_maskandscale(False)
+        d.setncattr("coremetadata", _CMD.format(day=day, bt=bt))
         for n, k in (("level", 6), ("latitude", 180), ("longitude", 360)):
             d.createDimension(n, k)
         lv = d.createVariable("level", "i4", ("level",))
@@ -724,8 +731,8 @@ def _ceres_file(path, seed=1, comment="1 = TOA (30 km), 2 = 70mb, 3 = 200mb, 4 =
         d.createVariable("latitude", "f4", ("latitude",))[:] = 89.5 - np.arange(180)
         d.createVariable("longitude", "f4", ("longitude",))[:] = -179.5 + np.arange(360)
         for q, f in enumerate(_CE_FIELDS):
-            v = d.createVariable(f, ">f4", ("level", "latitude", "longitude"), endian="big",
-                                 fill_value=np.float32(3.4028235e38))
+            v = d.createVariable(f, dtype if q == 7 else ">f4", ("level", "latitude", "longitude"), endian="big",
+                                 fill_value=np.dtype(dtype if q == 7 else ">f4").type(3.4028235e38))
             v.set_auto_maskandscale(False)
             v.setncatts({"units": "W m-2", "valid_range": np.array([0, 1500], "f4")})
             a = (np.arange(6)[:, None, None] * 1000 + np.arange(180)[None, :, None] + np.arange(360) / 1000
@@ -759,7 +766,7 @@ def cesyn(ce, tmp_path, monkeypatch):
     monkeypatch.setattr(ce, "PERIOD", ("2003-06-01", "2003-07-31"))
     monkeypatch.setattr(ce, "era5_land", lambda p: (_CE_ERA5, {"era5_store": "x"}))
     monkeypatch.setattr(ce.ed, "collection_start", lambda c: "2003-07-01")
-    st = {"days": ["2003-07-01", "2003-07-02", "2003-07-04"], "fetched": [], "src": tmp_path / "src"}
+    st = {"days": ["2003-07-01", "2003-07-02", "2003-07-04"], "fetched": [], "src": tmp_path / "src", "cov": {}}
     st["src"].mkdir()
 
     def granules(concept, start, end, session=None, day_of=None):
@@ -769,7 +776,7 @@ def cesyn(ce, tmp_path, monkeypatch):
     def fetch(url, dest, session, validate=None):
         day = url.rsplit("CER.", 1)[1]
         st["fetched"].append(day)
-        f = _ceres_file(st["src"] / f"{day}.nc", seed=int(day[-2:]))
+        f = _ceres_file(st["src"] / f"{day}.nc", seed=int(day[-2:]), day=st["cov"].get(day, day))
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(f, dest)
         validate(dest)
@@ -793,6 +800,11 @@ def test_ceres_values_absent_day_and_resume(ce, cesyn):
         np.testing.assert_array_equal(g[f][1], np.asarray(src[f][5]).ravel()[cells])
     src.close()
     assert g["adj_all_sw_up"][1, 0] == np.float32(3.4028235e38) and g["adj_all_sw_up"].attrs["units"] == "W m-2"
+    src = netCDF4.Dataset(cesyn["src"] / "ref.nc")
+    for f in _CE_FIELDS:  # fill and valid_range attrs copied verbatim
+        for a in ("_FillValue", "valid_range"):
+            assert g[f].attrs[a] == np.asarray(src[f].getncattr(a)).tolist(), (f, a)
+    src.close()
     assert (g["adj_clr_lw_dn"][2] == np.float32(3.4028235e38)).all()  # absent day = fill
     cesyn["fetched"].clear()
     assert ce.run(cesyn["store"], "2003-07-01", "2003-07-04", session=object())["ok"] == []
@@ -808,3 +820,68 @@ def test_ceres_parity(ce, cesyn):
     zarr.open_group(cesyn["store"])["adj_clr_sw_dn"][1, -1] += 1
     with pytest.raises(ValueError, match="parity"):
         ce.parity(cesyn["store"], hdf, "2003-07-02")
+
+
+def test_ceres_granule_must_cover_the_target_day(ce, cesyn):
+    ce.run(cesyn["store"], "2003-07-01", "2003-07-01", session=object())
+    cesyn["cov"]["2003-07-02"] = "2003-07-03"  # CMR says 07-02, the file covers 07-03
+    with pytest.raises(ValueError, match="not the UTC day 2003-07-02"):
+        ce.run(cesyn["store"], "2003-07-02", "2003-07-02", session=object())
+    assert list(cesyn["store"].with_name("ceres.zarr.raw").iterdir()) == []  # evicted
+    assert zarr.open_group(cesyn["store"])["day_status"][1] == 0
+    p = _ceres_file(cesyn["src"] / "late.nc", day="2003-07-02", bt="03:00:00.000000")  # partial day
+    with pytest.raises(ValueError, match="not the UTC day"):
+        ce.read_fields(p, "2003-07-02")
+
+
+def test_ceres_requires_float32(ce, tmp_path):
+    with pytest.raises(ValueError, match="adj_clr_lw_dn dtype .*f8 is not float32"):
+        ce.read_fields(_ceres_file(tmp_path / "f8.nc", dtype=">f8"))
+
+
+@pytest.mark.parametrize("coord", ["lat", "lon"])
+def test_ceres_resume_checks_cell_coordinates(ce, cesyn, coord):
+    ce.run(cesyn["store"], "2003-07-01", "2003-07-01", session=object())
+    g = zarr.open_group(cesyn["store"])
+    g[coord][0] = g[coord][0] + 0.5
+    with pytest.raises(ValueError, match="does not match"):
+        ce.run(cesyn["store"], "2003-07-02", "2003-07-02", session=object())
+
+
+@pytest.mark.parametrize("coord", ["lat", "lon"])
+def test_modis_resume_checks_cell_coordinates(mc, syn, coord):
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    g = zarr.open_group(syn["store"])
+    g[coord][0] = g[coord][0] + 0.25
+    with pytest.raises(ValueError, match="does not match"):
+        mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", session=object())
+
+
+def test_publish_reraises_unless_destination_exists(ed, tmp_path, monkeypatch):
+    times = ["2003-07-01"]
+    coords = {"lat": np.array([1.0]), "lon": np.array([2.0]), "cell_index": np.array([3])}
+    real = ed.os.rename
+
+    def fail(a, b):
+        raise OSError("Disk quota exceeded")
+    monkeypatch.setattr(ed.os, "rename", fail)
+    with pytest.raises(OSError, match="quota"):
+        ed.publish_store(tmp_path / "s.zarr", times, coords, {}, {"x": ("f4", 0.0, {})})
+    assert list(tmp_path.iterdir()) == []  # temp dir removed, nothing published
+
+    def race(a, b):  # another job published first
+        (tmp_path / "s.zarr").mkdir()
+        raise OSError("Directory not empty")
+    monkeypatch.setattr(ed.os, "rename", race)
+    assert ed.publish_store(tmp_path / "s.zarr", times, coords, {}, {"x": ("f4", 0.0, {})}) is False
+    monkeypatch.setattr(ed.os, "rename", real)
+    with pytest.raises(Exception):
+        ed.validate_store(tmp_path / "none.zarr", times, coords, {}, {})
+    assert not (tmp_path / "none.zarr").exists()  # r+: never created by validation
+
+
+def test_duplicate_day_without_title_timestamp_reports_cmr_update(ed):
+    g = [{"title": "CER_SYN1deg-Day_Terra-Aqua-NOAA20_Edition4B_401412.20030701", "id": f"G{i}",
+          "updated": f"2025-06-1{i}T00:00:00Z", "day": "2003-07-01"} for i in (1, 2)]
+    with pytest.raises(ValueError, match=r"G1, cmr updated 2025-06-11T00:00:00Z\).*G2, cmr updated 2025-06-12"):
+        ed.by_day(g)

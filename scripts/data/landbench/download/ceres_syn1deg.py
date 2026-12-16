@@ -56,11 +56,28 @@ def surface_index(d) -> int:
     return int(pos[0])
 
 
-def read_fields(path) -> dict:
-    """name -> ((180, 360) native-endian float32 at the Surface level, verbatim attrs); raises if a field, its dims
-    or the 1 deg grid (lat 89.5..-89.5, lon -179.5..179.5) differ."""
+def coverage(d) -> dict:
+    """RANGEBEGINNING/ENDING DATE/TIME from the granule's coremetadata (ECS ODL)."""
+    md, out = d.getncattr("coremetadata"), {}
+    for k in ("RANGEBEGINNINGDATE", "RANGEBEGINNINGTIME", "RANGEENDINGDATE", "RANGEENDINGTIME"):
+        m = re.findall(rf"OBJECT\s*=\s*{k}\s+NUM_VAL\s*=\s*1\s+VALUE\s*=\s*\"([^\"]*)\"", md)
+        if len(m) != 1:
+            raise ValueError(f"coremetadata: {len(m)} {k} values")
+        out[k] = m[0]
+    return out
+
+
+def read_fields(path, day=None) -> dict:
+    """name -> ((180, 360) native-endian float32 at the Surface level, verbatim attrs); raises if a field, its dims,
+    its dtype (float32 required) or the 1 deg grid (lat 89.5..-89.5, lon -179.5..179.5) differ, or (day given) the
+    granule's own coverage is not that UTC day (begin day 00:00:00, end day 23:59:59)."""
     with netCDF4.Dataset(path) as d:
         d.set_auto_maskandscale(False)
+        if day is not None:
+            c = coverage(d)
+            if not (c["RANGEBEGINNINGDATE"] == c["RANGEENDINGDATE"] == day and
+                    c["RANGEBEGINNINGTIME"].startswith("00:00:00") and c["RANGEENDINGTIME"].startswith("23:59:59")):
+                raise ValueError(f"{path}: granule covers {c}, not the UTC day {day}")
         if not (np.array_equal(d["latitude"][:], 89.5 - np.arange(NLAT))
                 and np.array_equal(d["longitude"][:], -179.5 + np.arange(NLON))):
             raise ValueError(f"{path}: grid is not lat 89.5..-89.5, lon -179.5..179.5 at 1 deg")
@@ -73,6 +90,8 @@ def read_fields(path) -> dict:
             if v.dimensions != ("level", "latitude", "longitude"):
                 raise ValueError(f"{path}: {f} dims {v.dimensions}")
             a = np.asarray(v[li])
+            if a.dtype.newbyteorder("=") != np.float32:
+                raise ValueError(f"{path}: {f} dtype {a.dtype} is not float32")
             out[f] = (a.astype(a.dtype.newbyteorder("=")), {k: ed.jsonable(v.getncattr(k)) for k in v.ncattrs()})
     return out
 
@@ -92,6 +111,7 @@ def run(store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) 
     by = ed.by_day(gs)
     era5_idx, info = era5_land(era5_store)
     cells = land_cells(era5_idx)
+    coords = {"lat": 89.5 - cells // NLON, "lon": -179.5 + cells % NLON, "cell_index": cells}
     first = max(PERIOD[0], ed.collection_start(CONCEPT))
     times = _times(first)
     key = {"product": "CER_SYN1deg-Day_Terra-Aqua-NOAA20_Edition4B", "fields": FIELDS}
@@ -107,12 +127,11 @@ def run(store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) 
                               "+- 0.125 deg, polar rows clipped) of the ERA5 store's land cell set (plan A7)",
                  "cell_index": "row * 360 + col, row 0 = 90..89 N (lat 89.5), col 0 = 180..179 W (lon -179.5); "
                                "cells in ascending cell_index"}
-        coords = {"lat": 89.5 - cells // NLON, "lon": -179.5 + cells % NLON, "cell_index": cells}
         ed.publish_store(store, times, coords, attrs, arrays)  # False: a competing job's store, validated below
-    g = ed.validate_store(store, times, cells, key, dtypes)  # every granule is checked against source_sds in read
+    g = ed.validate_store(store, times, coords, key, dtypes)  # every granule is checked against source_sds in read
 
-    def read(raw):
-        flds = read_fields(raw)
+    def read(raw, day):
+        flds = read_fields(raw, day)
         ed.check_sds(g, flds)
         return flds
 

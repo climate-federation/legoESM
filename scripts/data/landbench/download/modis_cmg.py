@@ -151,11 +151,15 @@ def read_fields(path, fields) -> dict:
     return out
 
 
+def _coords(idx):
+    return {"lat": 90 - 0.25 * (idx // ERA5_SHAPE[1]), "lon": 0.25 * (idx % ERA5_SHAPE[1]), "cell_index": idx}
+
+
 def _validate(path, product, idx, times):
     """Open an existing store; raises unless its product, fields, cell_index, time axis and every data / count /
     status array's shape, dtype and chunks are the requested ones."""
     good = list(PRODUCTS[product]["good"])
-    return ed.validate_store(path, times, idx, {"product": product, "fields": good},
+    return ed.validate_store(path, times, _coords(idx), {"product": product, "fields": good},
                              {**{f: "int16" for f in good}, **{f"{f}_count": "uint16" for f in good}})
 
 
@@ -180,8 +184,7 @@ def create_store(path, product, idx, times, fields, extra) -> None:
                  "cell_rule": "MODIS 0.05 deg pixel -> ERA5 0.25 deg cell (grid point +- 0.125 deg) holding its "
                               "centre, ties to the north/east cell; only the ERA5 store's land cells, its order",
                  "cell_index": f"ERA5 row * {ERA5_SHAPE[1]} + col, lat = 90 - 0.25 row, lon = 0.25 col", **extra}
-        coords = {"lat": 90 - 0.25 * (idx // ERA5_SHAPE[1]), "lon": 0.25 * (idx % ERA5_SHAPE[1]), "cell_index": idx}
-        if ed.publish_store(path, times, coords, attrs, arrays):
+        if ed.publish_store(path, times, _coords(idx), attrs, arrays):
             return
     ed.check_sds(_validate(path, product, idx, times), fields)  # existing (or a competing job's) store must match
 
@@ -204,12 +207,12 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
         g = _validate(store, product, idx, times)
     else:
         flds = ed.read_first(by, times, start, end, label=product, raw_dir=raw_dir, session=s,
-                             validate=ed.check_hdf4, read=lambda raw: read_fields(raw, spec["read"]))
+                             validate=ed.check_hdf4, read=lambda raw, day: read_fields(raw, spec["read"]))
         create_store(store, product, idx, times, flds, {**info, "collection_start": first})  # failure keeps raw
         g = zarr.open_group(store)
     n, pos = len(idx), []
 
-    def read(raw):
+    def read(raw, day):
         flds = read_fields(raw, spec["read"])
         ed.check_sds(g, flds)
         return flds

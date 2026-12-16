@@ -159,17 +159,18 @@ def cmr_granules(concept_id, start, end, session=None, sleep=None, day_of=None, 
 
 
 def by_day(granules) -> dict[str, dict]:
-    """day -> granule; two distinct granules on one day raise (titles, ids, production timestamps = the 13-digit
-    title field, '-' if none)."""
-    def prod(t):
-        m = re.search(r"\.(\d{13})(?:\.|$)", t)
-        return m[1] if m else "-"
+    """day -> granule; two distinct granules on one day raise (titles, ids, and a production timestamp: the 13-digit
+    title field ("produced"), else the CMR record's update time ("cmr updated", e.g. CERES: the granules.json entry
+    carries no production time))."""
+    def prod(g):
+        m = re.search(r"\.(\d{13})(?:\.|$)", g["title"])
+        return f"produced {m[1]}" if m else f"cmr updated {g.get('updated')}"
     out = {}
     for g in granules:
         if g["day"] in out:
             o = out[g["day"]]
-            raise ValueError(f"two granules for {g['day']}: {o['title']} ({o['id']}, produced {prod(o['title'])}) and "
-                             f"{g['title']} ({g['id']}, produced {prod(g['title'])})")
+            raise ValueError(f"two granules for {g['day']}: {o['title']} ({o['id']}, {prod(o)}) and "
+                             f"{g['title']} ({g['id']}, {prod(g)})")
         out[g["day"]] = g
     return out
 
@@ -236,11 +237,14 @@ def store_times(g) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"time": ("time", tv[:], dict(tv.attrs))})).time.values)
 
 
-def validate_store(path, times, cells, key_attrs: dict, dtypes: dict):
-    """Open an existing store; raises unless key_attrs, cell_index, the time axis and every (time, cell) array in
-    dtypes plus day_status have the requested shape, 1-step chunks and dtype."""
-    g = zarr.open_group(path)
-    if not (all(g.attrs.get(k) == v for k, v in key_attrs.items()) and np.array_equal(g["cell_index"][:], cells)
+def validate_store(path, times, coords: dict, key_attrs: dict, dtypes: dict):
+    """Open an existing store (r+, never created here); raises unless key_attrs, every per-cell coordinate (coords:
+    name -> expected array, incl. cell_index, lat, lon), the time axis and every (time, cell) array in dtypes plus
+    day_status have the requested shape, 1-step chunks and dtype."""
+    g = zarr.open_group(path, mode="r+")
+    cells = coords["cell_index"]
+    if not (all(g.attrs.get(k) == v for k, v in key_attrs.items())
+            and all(np.array_equal(g[k][:], v) for k, v in coords.items())
             and store_times(g).equals(pd.DatetimeIndex(times))):
         raise ValueError(f"existing store {path} does not match the requested product / fields / cells / time axis")
     tc, one = ((len(times), len(cells)), (1, len(cells))), ((len(times),), (1,))
@@ -254,7 +258,8 @@ def validate_store(path, times, cells, key_attrs: dict, dtypes: dict):
 
 def publish_store(path, times, coords: dict, attrs: dict, arrays: dict) -> bool:
     """Build an empty (time, cell) store (coords: name -> per-cell array; arrays: name -> (dtype, fill, attrs);
-    1 time step per chunk; day_status 0) in a temp dir and rename it to path. False if another job published first."""
+    1 time step per chunk; day_status 0) in a temp dir and rename it to path. False if the rename failed because
+    another job published path first; any other failure re-raises (the temp dir is removed either way)."""
     path = pathlib.Path(path)
     n = len(next(iter(coords.values())))
     tmpl = xr.Dataset(coords={"time": pd.DatetimeIndex(times), **{k: ("cell", v) for k, v in coords.items()}})
@@ -271,19 +276,21 @@ def publish_store(path, times, coords: dict, attrs: dict, arrays: dict) -> bool:
         return True
     except OSError:
         shutil.rmtree(tmp, ignore_errors=True)
-        return False
+        if path.exists():
+            return False
+        raise
 
 
 def read_first(by, times, start, end, *, label, raw_dir, session, validate, read):
-    """Fetch and read the first granule on a store day, to initialise a store; an unreadable one is evicted (the
-    fill loop later reuses the cached file for that day)."""
+    """Fetch and read (read(raw, day)) the first granule on a store day, to initialise a store; an unreadable one is
+    evicted (the fill loop later reuses the cached file for that day)."""
     days = [d for d in pd.DatetimeIndex(times).strftime("%Y-%m-%d") if d in by]
     if not days:
         raise ValueError(f"no {label} granule on a store day in {start}..{end} to initialise the store")
     gr = by[days[0]]
     raw = fetch_granule(gr["url"], raw_dir / file_name(gr["url"]), session, validate=validate)
     try:
-        return read(raw)
+        return read(raw, days[0])
     except Exception:
         raw.unlink(missing_ok=True)
         raise
@@ -294,7 +301,7 @@ def fill_steps(g, by, start, end, *, label, concept, n_searched, raw_dir, prov_d
     """Fill the time steps of store group g inside [start, end]. Status 1 steps are skipped (their leftover raw file,
     named in their provenance, is deleted unless keep_raw); a status 2 step is set to 0 before it is rewritten.
     No granule for the day: absent(k) writes fill, provenance records the search, status 2. Else: fetch (validate)
-    -> data = read(raw) (a failure evicts the raw file) -> write(k, data) (a failure keeps it) -> provenance ->
+    -> data = read(raw, day) (a failure evicts the raw file) -> write(k, data) (a failure keeps it) -> provenance ->
     status 1 -> raw deleted unless keep_raw. Returns {"ok", "absent"} day lists."""
     t = store_times(g)
     status, done = g["day_status"], {"ok": [], "absent": []}
@@ -322,7 +329,7 @@ def fill_steps(g, by, start, end, *, label, concept, n_searched, raw_dir, prov_d
             continue
         raw = fetch_granule(gr["url"], raw_dir / file_name(gr["url"]), session, validate=validate)
         try:
-            data = read(raw)
+            data = read(raw, day)
         except Exception:
             raw.unlink(missing_ok=True)  # unreadable / mismatching granule: never kept in the raw cache
             raise
