@@ -1,0 +1,114 @@
+{
+ "constants": {
+  "g": 9.80665,
+  "R_d": 287.04,
+  "c_pd": 1004.64
+ },
+ "l90_default": {
+  "params": {
+   "gkdrag": 0.075,
+   "gkdrag_enh": 0.075,
+   "gkwake": 1.5,
+   "grcrit": 0.25,
+   "grcrit_enh": 0.25,
+   "gfrcrit": 0.4,
+   "minsso_m": 10.0,
+   "minsso_gwd_m": 0.0,
+   "blockred": 100.0
+  },
+  "dt": 1200.0,
+  "columns": [
+   "flat",
+   "low_std",
+   "westerly",
+   "deep_block",
+   "reversal",
+   "calm_pos",
+   "calm_neg",
+   "shear_unstable",
+   "strong_wind",
+   "inversion_calm",
+   "fric_half",
+   "tiny_ramp",
+   "gamma0",
+   "northerly"
+  ]
+ },
+ "l60_enhanced": {
+  "params": {
+   "gkdrag": 0.075,
+   "gkdrag_enh": 0.15,
+   "gkwake": 1.5,
+   "grcrit": 0.25,
+   "grcrit_enh": 0.5,
+   "gfrcrit": 0.4,
+   "minsso_m": 10.0,
+   "minsso_gwd_m": 30.0,
+   "blockred": 100.0
+  },
+  "dt": 360.0,
+  "columns": [
+   "gwd_off",
+   "ramp",
+   "enh_full",
+   "enh_part",
+   "enh_south",
+   "enh_none",
+   "reversal_b"
+  ]
+ },
+ "l90_strong": {
+  "params": {
+   "gkdrag": 0.75,
+   "gkdrag_enh": 0.75,
+   "gkwake": 3.0,
+   "grcrit": 0.25,
+   "grcrit_enh": 0.25,
+   "gfrcrit": 0.8,
+   "minsso_m": 10.0,
+   "minsso_gwd_m": 0.0,
+   "blockred": 2.0
+  },
+  "dt": 1200.0,
+  "columns": [
+   "flat",
+   "low_std",
+   "westerly",
+   "deep_block",
+   "reversal",
+   "calm_pos",
+   "calm_neg",
+   "shear_unstable",
+   "strong_wind",
+   "inversion_calm",
+   "fric_half",
+   "tiny_ramp",
+   "gamma0",
+   "northerly"
+  ]
+ },
+ "l90_bands": {
+  "params": {
+   "gkdrag": 0.075,
+   "gkdrag_enh": 0.075,
+   "gkwake": 1.5,
+   "grcrit": 0.25,
+   "grcrit_enh": 0.25,
+   "gfrcrit": 0.4,
+   "minsso_m": 10.0,
+   "minsso_gwd_m": 0.0,
+   "blockred": 100.0
+  },
+  "dt": 1200.0,
+  "columns": [
+   "env_band",
+   "crith_band",
+   "window_neg",
+   "window_pos",
+   "floor_band",
+   "crit_band",
+   "ratio_band",
+   "zeff_band"
+  ]
+ }
+}
