@@ -644,6 +644,8 @@ def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_
     number, both grid + sub-grid (``grid_scope`` 0 reads only the total ``q``), then
     ``set_max_reff`` (30 / 99 um).  Returns ``(r_eff_liq, r_eff_ice, f_liq, f_ice)``,
     ``f`` = the factor ``set_max_reff`` applies to the radiative water (1 where uncapped).
+    Units: ``t`` [K], ``rho`` [kg/m3], ``q_c`` / ``q_i`` grid-mean [kg/kg], ``clc``
+    grid-box fraction, ``n_cloud`` [1/m3] (ICON's ``acdnc``), radii [m].
 
     Wiring choices (votes WR1-WR10 in the port's RULES.md): ICON's clc scaling of the
     number (``ncn_param_incloud``) applies to an in-cloud number (``n_cloud_in_cloud`` or
