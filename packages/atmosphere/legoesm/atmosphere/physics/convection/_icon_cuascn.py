@@ -15,8 +15,9 @@ Column coupling: on CPU the source enters a level's ascent block once ANY column
 the NPROMA block has had KLAB(JK+1) > 0 (LLO3); under _OPENACC the block is always
 entered.  Inside, all work is gated per column except the reset of PTU/PQU/PLU below
 the departure level (JK > KDPL), which then hits every column.  The port takes the
-block as always entered (ICON GPU semantics; equal to CPU for any block with
-convection; vote V1 in RULES.md).
+block as always entered (ICON GPU semantics; equal to CPU at every level at or
+above the lowest level where any column of the block has had KLAB(JK+1) > 0; vote V1
+in RULES.md).
 """
 from __future__ import annotations
 

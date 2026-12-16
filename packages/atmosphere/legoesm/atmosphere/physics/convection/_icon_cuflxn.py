@@ -231,7 +231,12 @@ def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pq
 
 
 def _cubidiag(ktdia, kctop, mask, pa, pb, pr):
-    """ICON CUBIDIAG: lower-bidiagonal solve from KCTOP-1 down (mask = LLCUMBAS)."""
+    """ICON CUBIDIAG: lower-bidiagonal solve from KCTOP-1 down (mask = LLCUMBAS).
+
+    The Fortran starts the sweep at MAX(KTDIA+1, MINVAL(KCTOP)) over the block and
+    tests JK >= KCTOP(JL) inside; per column that equals the sweep from KTDIA+1 with
+    the same test, given the KCTOP-1 row is seeded under KTDIA+1 <= KCTOP-1 <= KLEV in
+    both (mo_cuflxtends.f90 cubidiag)."""
     K = pr.shape[0] - 1
     j0 = kctop - 1
     ok0 = (j0 >= ktdia + 1) & (j0 <= K) & kget(mask, j0)
@@ -264,8 +269,8 @@ def icon_cudtdqn(th, K, ktdia, ptsphy, kctop, kdtop, ldcum, lddraf, paph, pgeoh,
                  pqen, pqenh, pqsen, plglac, plude, pmfu, pmfd, pmfus, pmfds, pmfuq, pmfdq, pmful,
                  pdmfup, pdpmel, ptent, ptenq, penth):
     """ICON CUDTDQN (RMFSOLTQ = 1, LEPCLD, not LPHYLIN; PSNDE = 0 as LMFDSNOW is off).
-    PENTH is INTENT(OUT) and written on KTDIA..KLEV only; below KTDIA the port passes
-    its input through (undefined in the Fortran).
+    PENTH is INTENT(OUT) and written on KTDIA..KLEV only; above KTDIA (JK < KTDIA) the
+    port passes its input through (undefined in the Fortran).
     Returns dict: ptent, ptenq, penth."""
     rg, rcpd, rlmlt = th.RG, th.RCPD, th.RLMLT
     lev = jnp.arange(K + 1)

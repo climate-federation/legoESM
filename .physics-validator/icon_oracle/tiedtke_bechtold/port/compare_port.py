@@ -91,6 +91,12 @@ CUBASEN = {"ptu": "ptu", "pqu": "pqu", "plu": "plu", "klab": "klab", "ldcum": "i
            "kcbot": "kcbot", "kctop": "kctop", "kdpl": "kdpl", "pwubase": "pwubase", "pcape": "pcape"}
 
 
+def need(ok, msg="fixture outside the ported configuration"):
+    """Harness precondition that survives python -O."""
+    if not ok:
+        raise SystemExit(msg)
+
+
 def pad(a):
     """(klon, n) Fortran-1-based -> (klon, n+1) with an unused column 0."""
     return np.concatenate([np.zeros_like(a[:, :1]), a], axis=1)
@@ -160,7 +166,8 @@ def cuascn_stage(tdir, state_dir, mutant):
     checks = []
     for arm, s, th, tr in trace_cases(tdir):
         st = json.loads(str(np.load(state_dir / f"{arm}_{s}.npz")["state"]))
-        assert "cuascn_1_pre.klev" in tr.files, f"{arm} {s}: CUASCN call 1 missing from trace"
+        if "cuascn_1_pre.klev" not in tr.files:
+            raise SystemExit(f"{arm} {s}: CUASCN call 1 missing from trace")
         for call in [c for c in (1, 2) if f"cuascn_{c}_pre.klev" in tr.files]:
             pre = lambda k: tr[f"cuascn_{call}_pre.{k}"]  # noqa: E731
             post = lambda k: tr[f"cuascn_{call}_post.{k}"]  # noqa: E731
@@ -170,7 +177,7 @@ def cuascn_stage(tdir, state_dir, mutant):
                      lmfmid=bool(pre("phy_params.lmfmid")), rmflic=st["rmflic"], rmflia=st["rmflia"],
                      rmfcmin=st["rmfcmin"], rmfcmax=st["rmfcmax"], entshalp=st["entshalp"],
                      rdetrain=RDETRAIN, rentrain=RENTRAIN, capethresh=float(pre("tune_capethresh")))
-            assert not pre("phy_params.lgrayzone_deepconv")
+            need(not pre("phy_params.lgrayzone_deepconv"))
             arr = {k: jnp.asarray(pad(pre(k))) for k in
                    ("ztenh", "zqenh", "pten", "pqen", "pqsen", "plitot", "pgeo", "pgeoh", "pap",
                     "paph", "pvervel", "ptu", "pqu", "plu")}
@@ -211,7 +218,7 @@ def cudescn_stage(tdir, state_dir, mutant):
         pre = lambda r, k: tr[f"{r}_1_pre.{k}"]  # noqa: E731
         post = lambda r, k: tr[f"{r}_1_post.{k}"]  # noqa: E731
         K, ktdia = int(pre("cudlfsn", "klev")), int(pre("cudlfsn", "ktdia"))
-        assert not pre("cudlfsn", "phy_params.lconv_cdnc_interp")
+        need(not pre("cudlfsn", "phy_params.lconv_cdnc_interp"))
         P = lambda r, ks: {k: jnp.asarray(pad(pre(r, k))) for k in ks}  # noqa: E731
         a = P("cudlfsn", ("ztenh", "zqenh", "pten", "pqsen", "pgeo", "pgeoh", "paph", "ptu", "pqu",
                           "ztd", "zqd", "pmfd", "zmfds", "zmfdq", "zdmfdp"))
@@ -264,7 +271,7 @@ def cuflxn_stage(tdir, state_dir, mutant):
         pre = lambda k: tr[f"cuflxn_1_pre.{k}"]  # noqa: E731
         post = lambda k: tr[f"cuflxn_1_post.{k}"]  # noqa: E731
         K, ktdia = int(pre("klev")), int(pre("ktdia"))
-        assert not pre("phy_params.lmfdsnow") and not pre("phy_params.lconv_cdnc_interp")
+        need(not pre("phy_params.lmfdsnow") and not pre("phy_params.lconv_cdnc_interp"))
         p = {k: float(pre(f"phy_params.{k}")) for k in
              ("mfcfl", "rhebc_land", "rhebc_ocean", "rcucov", "rhebc_land_trop", "rhebc_ocean_trop",
               "rcucov_trop")}
@@ -313,7 +320,7 @@ def cutend_stage(tdir, state_dir, mutant):
             c = [jnp.asarray(pre(k)) for k in sc] + [jnp.asarray(pre("ldcum") != 0)]
             if r == "cudtdqn":
                 c.append(jnp.asarray(pre("llddraf") != 0))
-                assert not np.any(pre("psnde")[:, ktdia:]), "psnde nonzero where read: lmfdsnow path"
+                need(not np.any(pre("psnde")[:, ktdia:]), "psnde nonzero where read: lmfdsnow path")
                 f = lambda c, a: F.icon_cudtdqn(th, K, ktdia, dt, *c, *a)  # noqa: E731
             else:
                 f = lambda c, a: F.icon_cududv(th, K, ktdia, dt, *c, *a)  # noqa: E731

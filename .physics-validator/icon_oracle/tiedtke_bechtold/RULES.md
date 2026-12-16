@@ -25,7 +25,7 @@ Bitwise configuration: x64, glibc `exp`/`pow` via the `_exp`/`_pow` hooks,
 | T8 | levels above KTDIA that CUININ/CUBASEN do not write | CUMASTRN zeroes its locals ZTENH/ZQENH/ZQSENH on 1..KLEV (:618-620); PTU/PQU/PLU are CUMASTRN arguments whose values there come from the caller | port returns 0 there; the CUMASTRN glue must pass the caller's PTU/PQU/PLU through (open) |
 | T9 | sequential recurrence `ptenh(jk)` from `ptenh(jk+1)` (CUININ :236) | — | `fori_loop` bottom-up, same rounding of each step |
 | T10 | stale work arrays across departure levels (CUBASEN ZTVU1/ZTVEN1) | — | carried in the loop state, written only where the Fortran writes |
-| T11 | block reductions: `MAX(ktdia+1,MINVAL(kctop))` loop start in CUBIDIAG; `ANY(klab(:,jk+1)>0)` (LLO3) in CUASCN | CUBIDIAG: per-column `jk>=kctop` inside is at least as strict. CUASCN: the below-departure reset is NOT column-gated | CUBIDIAG: per-column condition only. CUASCN: block always entered = ICON _OPENACC semantics, equal to CPU for any block with convection (vote V1) |
+| T11 | block reductions: `MAX(ktdia+1,MINVAL(kctop))` loop start in CUBIDIAG; `ANY(klab(:,jk+1)>0)` (LLO3) in CUASCN | CUBIDIAG: per-column `jk>=kctop` inside is at least as strict. CUASCN: the below-departure reset is NOT column-gated | CUBIDIAG: per-column condition only. CUASCN: block always entered = ICON _OPENACC semantics, equal to CPU at every level at or above the lowest level where any block column has had KLAB(JK+1)>0 (vote V1) |
 | T12 | non-recurrent level loop reading `a(jk-1)`/`a(jk+1)` of arrays it does not write (CUFLXN, CUDTDQN, CUDUDV) | read array not written earlier in the same loop | vectorised with shifted copies; recurrent loops (rain fall-out, CUBIDIAG) stay `fori_loop` |
 | T13 | output written from stale work values in columns without a downdraught (CUDDRAFN PDMFDE) | CUMASTRN never reads it | not returned (documented in the module docstring) |
 
@@ -65,7 +65,9 @@ SUCUMF (phy_params setup) not ported; the compare reads phy_params from the trac
 Preconditions taken from ICON's loop bounds, not guarded: KCBOT <= KLEV-1 (V2); KCTOP0 >= 1
 (CUMASTRN passes ICTOP0 = KLEV, mo_cumaster :689; CUASCN :416 resets it to MAX(JK,2) where
 PAPH < 400 hPa in non-convective columns).
-Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
+Not distinguished by the fixtures: CUASCN LLO3 per-column vs always-entered (both pass
+288/288); the differing path (JK > KDPL in a column, at a level below the lowest KLAB(JK+1)>0 of
+any column of the block, e.g. a block with only mid-level convection) is not exercised. Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
 of PENTH/ZSENH; zero pivots in CUBIDIAG; CUFLXN negative-total-flux fixer (see coverage).
 Static settings with no port argument (lmfdd, lmfwetb, lmfglac, icpl_aero_conv, rmfsoltq,
 rmfsoluv) are hard-wired to the default; the wiring stage must reject other values.
