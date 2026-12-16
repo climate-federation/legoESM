@@ -2,7 +2,7 @@
 
     python probe_smooth_r2.py BANK_DIR
 
-(a) solve_turb_budgets_sfc over a (fm2, fh2, tls) sweep: non-finite outputs at the
+(a) solve_turb_budgets over a (fm2, fh2, tls) sweep: non-finite outputs at the
     default widths vs at the hard limit, and how many points sit in the blend band of
     the stability-matrix / correction selection (GLM 1b: sqrt of a negative
     discriminant in the band).
@@ -33,7 +33,7 @@ def sweep_solve():
     for name, w in (("default", {}), ("hard", it.ICON_TURB_HARD_LIMIT)):
         cfg = it.IconTurbConfig()._replace(**w)
         cl = it.closure(cfg)
-        r = it.solve_turb_budgets_sfc(
+        r = it.solve_turb_budgets(
             cfg, cl, last_iter=True, fm2=jnp.asarray(fm), fh2=jnp.asarray(fh),
             fh2_scale=2.0 * jnp.abs(jnp.asarray(fh)), lsm=jnp.asarray(0.5 * ls),
             lsh=jnp.asarray(0.5 * ls), tls=jnp.asarray(ls), velmin=jnp.full(fm.shape, 0.01),

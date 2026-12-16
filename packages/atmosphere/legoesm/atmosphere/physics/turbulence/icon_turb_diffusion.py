@@ -1,0 +1,321 @@
+"""ICON COSMO turbulence ``turbdiff`` (inwp_turb=icosmo): port of ICON
+release-2026.10-public 7de853356c ``turb_diffusion.f90`` under the ForTress strategy
+(CLAUDE.md RULE 6).  Oracle, votes and rules: ``.physics-validator/icon_oracle/turbdiff``
+(``RULES.md``).  Stage 3a: the hard form, bitwise with the compiled oracle on the six
+banked turbdiff calls (vote T6); RULE 5 smoothing of the switches added here is stage 3b,
+so this module is not yet differentiable through them.
+
+Ported path (votes T1, T5b): mo_nwp_turbdiff_interface's call with iini = 1 (the
+initialisation in mo_nwp_phy_init) or 0, ltkeinp = l3dturb = lrunscm = F, lrunsso =
+lruncnv = T, no canopy (c_big/c_sml/r_air absent, kcm = ke1), edr and tur_len_scale
+associated or not (ldiagnose_tke), under the default turbdiff_config: the circulation
+term (pat_len > 0, ltkenst), separated horizontal shear (a_hshr > 0, ltkeshs,
+imode_shshear = 2), SSO wake production (ltkesso, imode_tkesso = 1), TKE diffusion
+(c_diff > 0, imode_tkediff = 2), imode_tkvmini = 2 with the stratospheric minima,
+imode_turb = 1, icldm_turb = 2, frcsmot = 0, itype_sher = 0, imode_adshear = 2,
+imode_tkemini = 1, and ltkecon, ltmpcor, lcpfluc, lexpcor, lcirflx, lsrfshear off.
+Every other selector raises ValueError (:func:`check_path`).
+
+Arrays are ``(ncol, level)`` with level 0 = Fortran k = 1 (model top); ``tke`` is
+``(ncol, ke1, ntim)`` with static time-level indices ``nprv``/``ntur`` (as turbtran).
+ICON's aliasing is kept: zvari(:,:,0) holds the half-level pressure and then the
+circulation term, tke(:,:,nvor) and tke(:,:,ntur) share storage when nprv == ntur, and
+``tur_len_scale`` ends as calc_impl_vert_diff's eff_flux at k = 2..ke1 (iini = 0).
+"""
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax, fmin
+from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as tu
+
+__physics_contract__ = {
+    "summary": (
+        "ICON COSMO turbdiff: prognostic TKE (Mellor-Yamada level 2.5), stability "
+        "functions and the turbulent diffusion coefficients at half levels, with the "
+        "circulation term, separated horizontal shear and SSO wake TKE sources and "
+        "implicit TKE diffusion.  Hard form (stage 3a)."
+    ),
+    "inputs": {"u/v": "m/s", "t": "kf", "qv/qc": "kg/kg", "prs/ps": "Pa", "hhl": "m",
+               "tke": "m/s (sqrt(2 TKE))", "tkvm/tkvh": "m^2/s", "dt_var": "s",
+               "hdef2/hdiv": "1/s^2, 1/s", "ut_sso/vt_sso": "m/s^2"},
+    "outputs": {"tke": "m/s", "tkvm/tkvh": "m^2/s", "tketens": "m/s^2",
+                "rcld": "kg/kg (saturation-deficit std dev, half levels)",
+                "edr": "m^2/s^3", "tket_hshr": "m^2/s^3"},
+    "sign_convention": "Levels top-down (k = 1 top); no surface fluxes computed here.",
+    "conserves": ["none"],
+    "differentiable": False,
+    "reference": "ICON release-2026.10-public 7de853356c turb_diffusion.f90",
+    "idealized_test": (
+        "tests/atmosphere/physics/turbulence/test_icon_turb_diffusion.py -- bitwise vs the "
+        "compiled oracle (gfortran 10.2 -O0 -ffp-contract=off) on the six banked turbdiff "
+        "calls, glibc exp/log/pow hooks, XLA ISA capped at SSE4_2, algsimp off."
+    ),
+}
+
+# --- turbdiff literals (turb_diffusion.f90; vote T4) ---
+_XRI_FM2_MIN = 1.0e-6           # [1/s^2] MAX of fm2 in xri
+_XRI_FH2_MIN = 1.0e-5           # [1/s^2] MAX of fh2 in xri
+_SHS_HGT_FAC = 0.5e-3           # [1/m] height ramp of the shear length scale
+_SHS_XRI_MAX = 5.0              # cap of the shear length-scale factor
+_SHS_XRI_MIN = 0.01             # floor of the shear length-scale factor
+_SHS_TKE_FAC = 0.2              # [s/m] tke damping of the shear length scale
+_TKV_LND_FAC = 4.0e-3           # [1/m] minimal-coefficient height factor, smooth land
+_TKV_OFS = 0.25                 # minimal-coefficient offset, elsewhere
+_TKV_HGT_FAC = 7.5e-3           # [1/m] minimal-coefficient height factor, elsewhere
+_TKV_GZ0_SMOOTH = 0.01          # [m^2/s^2] gz0 below which land counts as smooth
+_TKV_XRI_MAX = 2.5              # cap of the xri factor of the minima
+_TKV_XRI_MIN = 0.01             # floor of the xri factor of the minima
+_STR_HGT_FAC = 2.0e-4           # [1/m] stratospheric ramp
+_STR_BASE = 12500.0             # [m] base of the stratospheric minima
+_STR_TROP = 22500.0             # [m] tropical reduction height
+_STR_INNERTROP = 27500.0        # [m] inner-tropical reduction height
+_STR_X4_FAC = 1.5               # cap factor of the stratospheric xri term
+_STR_SQRT_MIN = 0.25            # floor of SQRT(xri)
+_Z1D3 = 1.0 / 3.0
+_Z2D3 = 2.0 / 3.0
+
+# value each turbdiff selector must have on the ported path (vote T1)
+PORTED_PATH = {
+    "frcsmot": 0.0, "imode_tkesso": 1, "imode_shshear": 2, "imode_tkediff": 2,
+    "imode_tkvmini": 2, "imode_adshear": 2, "imode_turb": 1, "icldm_turb": 2,
+    "ltkesso": True, "ltkecon": False, "ltkeshs": True, "ltkenst": True,
+    "loutshs": True, "lcirflx": False}
+
+
+def check_path(cfg):
+    """Raise ValueError unless ``cfg`` selects the ported turbdiff path (vote T1)."""
+    bad = {k: getattr(cfg, k) for k, v in PORTED_PATH.items() if getattr(cfg, k) != v}
+    if bad or not cfg.pat_len > 0.0 or not cfg.a_hshr > 0.0 or not cfg.c_diff > 0.0:
+        raise ValueError(f"turbdiff port covers only {PORTED_PATH} with pat_len, a_hshr, "
+                         f"c_diff > 0; got {bad or cfg}")
+
+
+class TurbdiffState(NamedTuple):
+    """turbdiff's INOUT/OUT fields (shapes as the inputs); edr/len_scale are None when
+    not associated (ldiagnose_tke = F)."""
+
+    tke: jax.Array
+    tkvm: jax.Array
+    tkvh: jax.Array
+    tprn: jax.Array
+    rcld: jax.Array
+    rhon: jax.Array
+    tketens: jax.Array
+    tket_hshr: jax.Array
+    zvari: jax.Array
+    edr: object
+    len_scale: object
+
+
+def _cumsum_up(dicke, bottom):
+    """len_scale(k) = dicke(k) + len_scale(k+1) for k = ke..1, sequentially."""
+    def step(below, d):
+        v = d + below
+        return v, v
+
+    _, ys = jax.lax.scan(step, bottom, dicke.T, reverse=True)
+    return ys.T
+
+
+def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_pat, t_g,
+             qv_s, ps, u, v, t, qv, qc, prs, rhoh, rhon, epr, tvm, tvh, tfm, tfh, tke,
+             tkvm, tkvh, tprn, rcld, tketens, zvari, trop_mask, innertrop_mask,
+             tkred_sfc=None, tkred_sfc_h=None, hdef2=None, hdiv=None, ut_sso=None,
+             vt_sso=None, tket_hshr=None, edr=None, len_scale=None):
+    """turb_diffusion.f90 turbdiff on the ported path (module docstring).
+
+    Static: ``iini`` (1 = initialisation: the step-only inputs tkred_sfc*, hdef2, hdiv,
+    ut_sso, vt_sso, tket_hshr are absent there, as in ICON), ``dt_var`` (= dt_tke),
+    ``k1500m`` (implicit weights), ``nprv``/``ntur`` (0-based time levels of ``tke``).
+    ``edr``/``len_scale``: pass arrays to have them computed (associated in ICON); the
+    input values are only kept where ICON does not write them.  w, dwdx, dwdy,
+    tket_conv, the tendencies and tfv are read only on branches not ported.
+    """
+    check_path(cfg)
+    if iini not in (1, 0):
+        raise ValueError(f"turbdiff port covers iini in (1, 0); got {iini}")
+    lini = iini == 1
+    step_in = (tkred_sfc, tkred_sfc_h, hdef2, hdiv, ut_sso, vt_sso, tket_hshr)
+    if not lini and any(x is None for x in step_in):
+        raise ValueError("turbdiff time step needs tkred_sfc*, hdef2, hdiv, ut_sso, vt_sso, "
+                         "tket_hshr")
+    cl = tu.closure(cfg)
+    ke1 = hhl.shape[1]
+    ke = ke1 - 1
+    kf = slice(1, ke)          # Fortran k = 2..ke
+    kh = slice(1, ke1)         # Fortran k = 2..ke1
+    sq = lambda x: x * x  # noqa: E731  (gfortran x**2)
+    nvor = nprv
+
+    # --- turb_setup ---
+    fr_tke = 1.0 / dt_var
+    l_scal = fmin(0.5 * l_hori, cfg.tur_len)                  # geometry/configuration
+    fc_min = sq(cfg.vel_min / fmax(l_hori, cfg.tur_len))
+    if lini:
+        rcld = jnp.zeros_like(rcld)
+
+    # --- adjust_satur_equil: full levels 1..ke, then the surface level ke1 (fip = tfh) ---
+    tet_c, h2o_c, liq_c, rcld_c, _, qst_c, gtet_c, gh2o_c = tu.adjust_satur_equil(
+        cfg, prs=prs, t=t, qv=qv, qc=qc, exner=epr, rcld=rcld[:, :ke])
+    exner_s = tu.zexner(ps)
+    tet_s, h2o_s, liq_s, rcld_s, rhon_s, qst_s, gtet_s, gh2o_s = tu.adjust_satur_equil(
+        cfg, prs=ps, t=t_g, qv=qv_s, qc=jnp.zeros_like(ps), exner=exner_s,
+        rcld=rcld[:, ke], up=(tet_c[:, ke - 1], h2o_c[:, ke - 1], tfh))
+
+    # --- half-level values k = 2..ke (bound_level_interp, depth = dp0) ---
+    def col(full, sfc, row0):
+        return jnp.concatenate([row0[:, None], tu.bound_level_interp(full, dp0),
+                                sfc[:, None]], axis=1)
+
+    rcld = col(rcld_c, rcld_s, rcld_c[:, 0])
+    exner = col(epr, exner_s, epr[:, 0])     # zaux(:,1,1) is not read
+    qst_t = col(qst_c, qst_s, qst_c[:, 0])
+    g_tet = col(gtet_c, gtet_s, gtet_c[:, 0])
+    g_h2o = col(gh2o_c, gh2o_s, gh2o_c[:, 0])
+    prss = col(prs, ps, zvari[:, 0, 0])      # zvari(:,1,0) is not written
+    rhon = col(rhoh, rhon_s, rhon[:, 0])
+
+    dicke = hhl[:, :-1] - hhl[:, 1:]
+    zu = jnp.concatenate([u, (u[:, ke - 1] * (1.0 - tfm))[:, None]], axis=1)
+    zv = jnp.concatenate([v, (v[:, ke - 1] * (1.0 - tfm))[:, None]], axis=1)
+    ztet = jnp.concatenate([tet_c, tet_s[:, None]], axis=1)
+    zh2o = jnp.concatenate([h2o_c, h2o_s[:, None]], axis=1)
+    zliq = jnp.concatenate([liq_c, liq_s[:, None]], axis=1)
+
+    # --- turbulent length scale (no canopy: kcm = ke1) ---
+    lsc_b = gz0 * (1.0 / tu._GRAV)
+    lsc = jnp.concatenate([_cumsum_up(dicke, lsc_b), lsc_b[:, None]], axis=1)
+    lsc = cfg.akt * fmax(cfg.len_min, l_scal[:, None] * lsc / (l_scal[:, None] + lsc))
+
+    # --- surface-level gradients, then the vertical gradients k = 2..ke ---
+    lay_m = tvm / (tkvm[:, ke] * tfm)
+    lay_s = tvh / (tkvh[:, ke] * tfh)
+    wert = (hhl[:, :ke - 1] - hhl[:, 2:]) * 0.5
+    hlp = 1.0 / wert
+    disc = jnp.zeros_like(hhl).at[:, kf].set(rhon[:, kf] * wert * fr_tke)
+
+    def grad(z, lay):
+        z = z.at[:, ke].set((z[:, ke - 1] - z[:, ke]) * lay)
+        return z.at[:, kf].set((z[:, :ke - 1] - z[:, kf]) * hlp)
+
+    zu, zv = grad(zu, lay_m), grad(zv, lay_m)
+    ztet, zh2o, zliq = grad(ztet, lay_s), grad(zh2o, lay_s), grad(zliq, lay_s)
+    frh = jnp.zeros_like(hhl).at[:, kh].set(g_tet[:, kh] * ztet[:, kh] + g_h2o[:, kh] * zh2o[:, kh])
+    frm = jnp.zeros_like(hhl).at[:, kf].set(fmax(sq(zu[:, kf]) + sq(zv[:, kf]), fc_min[:, None]))
+    frh_scale = jnp.abs(g_tet * ztet) + jnp.abs(g_h2o * zh2o)
+
+    if lini:
+        tkvm_i, tkvh_i, tke_i = tu.init_basic_atmo_turb(
+            cfg, cl, lsc[:, kf], frm[:, kf], frh[:, kf], lextinit=True, k_is_km=True)
+        tkvm = tkvm.at[:, kf].set(tkvm_i)
+        tkvh = tkvh.at[:, kf].set(tkvh_i)
+        tke = tke.at[:, kf, nvor].set(tke_i)
+        tketens = tketens.at[:, kf].set(0.0)
+        tke = tke.at[:, 0, 0].set(tke[:, 1, 0])
+        for n in range(1, tke.shape[2]):
+            tke = tke.at[:, :ke, n].set(tke[:, :ke, 0])
+
+    xri = tu._exp(_Z2D3 * tu._log(fmax(_XRI_FM2_MIN, frm[:, kf]) / fmax(_XRI_FH2_MIN, frh[:, kf])))
+
+    if not lini:
+        # separated horizontal shear (imode_shshear = 2)
+        fakt = 1.0 / sq(2.0 * cl.sm_0)
+        layr = cfg.a_hshr * cfg.akt * 0.5 * l_hori
+        x4i = fmin(1.0, _SHS_HGT_FAC * (hhl[:, kf] - hhl[:, ke:]))
+        x4 = (3.0 - 2.0 * x4i) * sq(x4i)
+        hor_scale = (layr[:, None] * fmin(_SHS_XRI_MAX, fmax(_SHS_XRI_MIN, x4 * xri))
+                     / fmax(1.0, _SHS_TKE_FAC * tke[:, kf, nvor]))
+        w = fakt * hdiv[:, kf]
+        hs = hor_scale * (jnp.sqrt(sq(w) + hdef2[:, kf]) - w)
+        hs = hs * hs * hs / hor_scale
+        tket_hshr = tket_hshr.at[:, kf].set(hs)
+        frm = frm.at[:, kf].add(hs / tkvm[:, kf])
+        # SSO wake production (imode_tkesso = 1)
+        hs = ut_sso * u + vt_sso * v
+        w = fmax(0.0, -tu.zbnd_val(hs[:, 1:], hs[:, :-1], dp0[:, 1:], dp0[:, :-1]))
+        frm = frm.at[:, kf].add(w / tkvm[:, kf])
+
+    wert = 1.0 / tke[:, kf, nvor]
+    tkvh = tkvh.at[:, kf].multiply(wert)
+    tkvm = tkvm.at[:, kf].multiply(wert)
+
+    # --- solve_turb_budgets (it_start = it_end = 1: one, last, iteration) ---
+    grd0 = tu.circulation_term(rcld[:, kh], lsc[:, kh], l_pat[:, None], l_hori[:, None],
+                               frh[:, kh], prss[:, kh], rhon[:, kh])
+    tke_k, lsm, lsh, rcld_k, _, _ = tu.solve_turb_budgets(
+        cfg, cl, last_iter=True, fm2=frm[:, kf], fh2=frh[:, kf], fh2_scale=frh_scale[:, kf],
+        lsm=tkvm[:, kf], lsh=tkvh[:, kf], tls=lsc[:, kf], velmin=cfg.vel_min,
+        tke_nvor=tke[:, kf, nvor], exner=exner[:, kf], qst_t=qst_t[:, kf],
+        grd_tet_l=ztet[:, kf], grd_h2o_g=zh2o[:, kf], grd_liq=zliq[:, kf],
+        stke=(dt_var, fr_tke, tketens[:, kf]), laddcnv=False)
+    prss = prss.at[:, kh].set(grd0)
+    rcld = rcld.at[:, kf].set(rcld_k)
+    tke = tke.at[:, kf, ntur].set(tke_k)
+    if edr is not None:
+        edr = edr.at[:, kh].set(tu.dissipation(cfg, cl, tke[:, kh, nvor], tke[:, kh, ntur],
+                                              lsc[:, kh]))
+
+    tkvh = tkvh.at[:, kf].set(fmax(lsh * tke[:, kf, ntur], tu.CON_H))
+    tkvm = tkvm.at[:, kf].set(lsm * tke[:, kf, ntur])
+    tke = tke.at[:, 0, ntur].set(tke[:, 1, ntur])
+
+    # --- lower limits of the diffusion coefficients (imode_tkvmini = 2) ---
+    val1 = fmax(tu.CON_M, cfg.tkmmin)
+    val2 = fmax(tu.CON_H, cfg.tkhmin)
+    if not lini:
+        dz = hhl[:, kf] - hhl[:, ke:]
+        smooth = (gz0 < _TKV_GZ0_SMOOTH) & (l_pat > 0.0)
+        fakt1 = jnp.where(smooth[:, None], _TKV_LND_FAC * dz, _TKV_OFS + _TKV_HGT_FAC * dz)
+        fakt1 = tkred_sfc[:, None] * fakt1
+        fakt2 = tkred_sfc_h[:, None] * fakt1
+        val1 = val1 * fmin(_TKV_XRI_MAX, fmax(_TKV_XRI_MIN, fmin(1.0, fakt1) * xri))
+        val2 = val2 * fmin(_TKV_XRI_MAX, fmax(_TKV_XRI_MIN, fmin(1.0, fakt2) * xri))
+        if cfg.tkhmin_strat > 0.0 or cfg.tkmmin_strat > 0.0:
+            z = hhl[:, kf]
+            fakt = fmin(1.0, _STR_HGT_FAC * fmax(0.0, z - _STR_BASE))
+            x4 = 1.0 - _Z1D3 * trop_mask[:, None] * fmin(
+                1.0, _STR_HGT_FAC * fmax(0.0, _STR_TROP - z))
+            x4i = 1.0 - _Z2D3 * innertrop_mask[:, None] * fmin(
+                1.0, _STR_HGT_FAC * fmax(0.0, _STR_INNERTROP - z))
+            fakt = fakt * fmin(x4 * _STR_X4_FAC, fmax(_STR_SQRT_MIN, jnp.sqrt(xri)))
+            val1 = fmax(val1, cfg.tkmmin_strat * fmin(x4, x4i) * fakt)
+            val2 = fmax(val2, cfg.tkhmin_strat * x4 * fakt)
+    tkvm = tkvm.at[:, kf].set(fmax(val1, tkvm[:, kf]))
+    tkvh = tkvh.at[:, kf].set(fmax(val2, tkvh[:, kf]))
+
+    if not lini:
+        # --- implicit TKE diffusion with the circulation term (imode_tkediff = 2) ---
+        c_diff_llim = fmax(cfg.epsi, cfg.c_diff)
+        tk = tke[:, :, ntur]
+        sav = c_diff_llim * lsc * tk
+        expl = jnp.zeros_like(hhl).at[:, 2:].set(
+            rhoh[:, 1:] * 0.5 * (sav[:, 1:ke] + sav[:, 2:]) / (hhl[:, 1:ke] - hhl[:, 2:]))
+        sav = 0.5 * sq(tk)
+        f_h = rhon * tkvh * prss * lsc
+        f_m = (f_h[:, 2:] + f_h[:, 1:ke]) / (lsc[:, 2:] + lsc[:, 1:ke])
+        fakt = cfg.c_diff / c_diff_llim
+
+        def circ(cur_prev, x):
+            fm, ex, s_prev, s = x
+            c = (cur_prev - s_prev) * fakt + fm / ex + s
+            return c, c
+
+        cur = jax.lax.scan(circ, sav[:, 1], (f_m.T, expl[:, 2:].T, sav[:, 1:ke].T,
+                                              sav[:, 2:].T))[1].T
+        cur = jnp.concatenate([sav[:, :2], cur], axis=1)
+        expl, impl, invs_mom, invs_fac = tu.prep_impl_vert_diff(
+            disc, expl, tu.implicit_weights(cfg, ke, k1500m))
+        upd, eff = tu.calc_impl_vert_diff(disc, expl, impl, invs_mom, invs_fac, cur)
+        if len_scale is not None:
+            lsc = lsc.at[:, kh].set(eff[:, kh])
+        upd = sav[:, kf] + upd[:, kf] - cur[:, kf]
+        tketens = tketens.at[:, kf].set((jnp.sqrt(2.0 * fmax(upd, 0.0)) - tk[:, kf]) * fr_tke)
+        tketens = tketens.at[:, ke].set(0.0)
+        rcld = rcld.at[:, 0].set(rcld[:, 1])
+        rcld = rcld.at[:, 1:ke - 1].set((rcld[:, 1:ke - 1] + rcld[:, 2:ke]) * 0.5)
+
+    zvari = jnp.stack([prss, zu, zv, ztet, zh2o, zliq], axis=2)
+    return TurbdiffState(tke=tke, tkvm=tkvm, tkvh=tkvh, tprn=tprn, rcld=rcld, rhon=rhon,
+                         tketens=tketens, tket_hshr=tket_hshr, zvari=zvari, edr=edr,
+                         len_scale=None if len_scale is None else lsc)

@@ -50,7 +50,7 @@ CONTAINS
 
   ! Read back scalar config values the port must use (index list in oracle.py CFG_NAMES).
   SUBROUTINE oracle_cfg(vals) BIND(C, name='oracle_cfg')
-    REAL(c_double), INTENT(OUT) :: vals(55)
+    REAL(c_double), INTENT(OUT) :: vals(79)
     vals(1) = tdc%rsur_sher
     vals(2) = MERGE(1._wp, 0._wp, tdc%lsflcnd)
     vals(3) = REAL(tdc%ilow_def_cond, wp)
@@ -107,6 +107,31 @@ CONTAINS
     vals(53) = MERGE(1._wp, 0._wp, tdc%lexpcor)
     vals(54) = MERGE(1._wp, 0._wp, tdc%ltmpcor)
     vals(55) = MERGE(1._wp, 0._wp, tdc%lfreeslip)
+    ! the turbdiff port's IconTurbConfig fields and path selectors (votes T1, T4)
+    vals(56) = tdc%pat_len
+    vals(57) = tdc%a_hshr
+    vals(58) = tdc%c_diff
+    vals(59) = tdc%tkhmin
+    vals(60) = tdc%tkmmin
+    vals(61) = tdc%tkhmin_strat
+    vals(62) = tdc%tkmmin_strat
+    vals(63) = tdc%impl_s
+    vals(64) = tdc%impl_t
+    vals(65) = tdc%vel_max
+    vals(66) = tdc%frcsmot
+    vals(67) = REAL(tdc%imode_tkesso, wp)
+    vals(68) = REAL(tdc%imode_shshear, wp)
+    vals(69) = REAL(tdc%imode_tkediff, wp)
+    vals(70) = REAL(tdc%imode_tkvmini, wp)
+    vals(71) = REAL(tdc%imode_adshear, wp)
+    vals(72) = REAL(tdc%imode_turb, wp)
+    vals(73) = REAL(tdc%icldm_turb, wp)
+    vals(74) = MERGE(1._wp, 0._wp, tdc%ltkesso)
+    vals(75) = MERGE(1._wp, 0._wp, tdc%ltkecon)
+    vals(76) = MERGE(1._wp, 0._wp, tdc%ltkeshs)
+    vals(77) = MERGE(1._wp, 0._wp, tdc%ltkenst)
+    vals(78) = MERGE(1._wp, 0._wp, tdc%loutshs)
+    vals(79) = MERGE(1._wp, 0._wp, tdc%lcirflx)
   END SUBROUTINE oracle_cfg
 
   ! turbtran as mo_nwp_turbtrans_interface.f90:548 (ntiles_total==1) when linit=0, and as
@@ -153,7 +178,7 @@ CONTAINS
        dt_var, l_hori, hhl, dp0, gz0, l_pat, t_g, qv_s, ps, u, v, w, t, qv, qc, prs, rhoh, &
        rhon, epr, tvm, tvh, tfm, tfh, tfv, tkred_sfc, tkred_sfc_h, tke, tkvm, tkvh, tprn, rcld, &
        hdef2, hdiv, dwdx, dwdy, trop_mask, innertrop_mask, ut_sso, vt_sso, tket_conv, tket_hshr, &
-       tketens, u_tens, v_tens, t_tens, zvari, iflags) BIND(C, name='oracle_turbdiff')
+       tketens, u_tens, v_tens, t_tens, zvari, edr_a, len_a, iflags) BIND(C, name='oracle_turbdiff')
     INTEGER(c_int), VALUE :: nvec, ke, ivstart, ivend, linit, ltkeinp, lrunsso, lruncnv
     REAL(c_double), VALUE :: dt_var
     REAL(c_double), INTENT(IN) :: l_hori(nvec), hhl(nvec,ke+1), dp0(nvec,ke), gz0(nvec), &
@@ -166,11 +191,13 @@ CONTAINS
          tkvm(nvec,ke+1), tkvh(nvec,ke+1), tprn(nvec,ke+1), rcld(nvec,ke+1), &
          tket_hshr(nvec,ke+1), tketens(nvec,ke+1), u_tens(nvec,ke), v_tens(nvec,ke), &
          t_tens(nvec,ke), zvari(nvec,ke+1,0:ndim)
+    ! associated as mo_nwp_turbdiff_interface.f90:367-372 does when ldiagnose_tke (vote T5b)
+    REAL(c_double), INTENT(INOUT), TARGET :: edr_a(nvec,ke+1), len_a(nvec,ke+1)
     INTEGER(c_int), INTENT(OUT) :: iflags(2)
     REAL(wp), POINTER :: edr(:,:), len_scale(:,:)
     LOGICAL :: ldoexpcor, ldocirflx
-    edr => NULL()
-    len_scale => NULL()
+    edr => edr_a
+    len_scale => len_a
     ldoexpcor = .FALSE.
     ldocirflx = .FALSE.
     IF (linit /= 0) THEN

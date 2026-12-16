@@ -312,9 +312,9 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     h2o_a = qv[:, k0] + qc[:, k0]
 
     # adjust_satur_equil at ke1: prs = ps, t = t_g, qv = qv_s, qc = liqs (turb_setup)
-    tet_l_s, h2o_s, liq_s, rcld_s, rhon, qst_t, g_tet, g_vap = tu.adjust_satur_equil_tran(
-        cfg, prs=ps, psf=ps, t=t_g, qv=qv_s, qc=liqs_s, t_up=tet_l_a, qv_up=h2o_a,
-        exner=epr_s, fip=tfh, rcld=rcld[:, k1])
+    tet_l_s, h2o_s, liq_s, rcld_s, rhon, qst_t, g_tet, g_vap = tu.adjust_satur_equil(
+        cfg, prs=ps, t=t_g, qv=qv_s, qc=liqs_s, exner=epr_s, rcld=rcld[:, k1],
+        up=(tet_l_a, h2o_a, tfh))
     rcld = rcld.at[:, k1].set(rcld_s)
 
     val_m = tfm / dz_0a_m
@@ -337,7 +337,7 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
         tkvm_s = tkvm_s * wert
         tkvh_s = tkvh_s * wert
 
-    tke_tu, tkvm_s, tkvh_s, rcld_b, grd_vap, grd_tet = tu.solve_turb_budgets_sfc(
+    tke_tu, tkvm_s, tkvh_s, rcld_b, grd_vap, grd_tet = tu.solve_turb_budgets(
         cfg, cl, last_iter=True, fm2=frm_s, fh2=frh_s, fh2_scale=frh_scale, lsm=tkvm_s,
         lsh=tkvh_s, tls=len_s,
         velmin=velmin, tke_nvor=tke_nv[:, k1], exner=epr_s, qst_t=qst_t,

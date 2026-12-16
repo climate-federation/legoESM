@@ -35,6 +35,7 @@ are module hooks so the bitwise test can swap in glibc's functions.
 """
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches,
@@ -105,6 +106,17 @@ __param_spec__ = {
             "clc_diag": "ICON default; tiers/bounds voted at wiring (V26)",
             "q_crit": "ICON default; tiers/bounds voted at wiring (V26)",
             "c_scld": "ICON default; tiers/bounds voted at wiring (V26)",
+            "pat_len": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "a_hshr": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "c_diff": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "tkhmin": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "tkmmin": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "tkhmin_strat": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "tkmmin_strat": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "impl_s": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "impl_t": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "vel_max": "ICON default; tiers/bounds voted at wiring (V26, T4)",
+            "frcsmot": "selector-like: only 0 is ported (T1)",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
             "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
@@ -180,6 +192,32 @@ class IconTurbConfig(NamedTuple):
     clc_diag: float = 0.5
     q_crit: float = 1.6
     c_scld: float = 1.0
+    # --- turbdiff (mo_turbdiff_config.f90; vote T4) ---
+    pat_len: float = 100.0      # [m] subscale surface-pattern length (circulation term)
+    a_hshr: float = 1.0         # separated horizontal shear production
+    c_diff: float = 0.2         # TKE diffusion (incl. turbulent pressure transport)
+    tkhmin: float = 0.75        # [m^2/s] minimal diffusion coefficient, scalars
+    tkmmin: float = 0.75        # [m^2/s] minimal diffusion coefficient, momentum
+    tkhmin_strat: float = 0.75  # [m^2/s] stratospheric minimum, scalars
+    tkmmin_strat: float = 4.0   # [m^2/s] stratospheric minimum, momentum
+    impl_s: float = 1.2         # implicit weight near the surface
+    impl_t: float = 0.75        # implicit weight near the model top
+    vel_max: float = 30.0       # [m/s] maximal velocity scale (dissipation)
+    frcsmot: float = 0.0        # vertical smoothing of TKE forcing; only 0 is ported (T1)
+    # --- turbdiff selectors and switches: only these values are ported (vote T1) ---
+    imode_tkesso: int = 1
+    imode_shshear: int = 2
+    imode_tkediff: int = 2
+    imode_tkvmini: int = 2
+    imode_adshear: int = 2
+    imode_turb: int = 1
+    icldm_turb: int = 2
+    ltkesso: bool = True
+    ltkecon: bool = False
+    ltkeshs: bool = True
+    ltkenst: bool = True
+    loutshs: bool = True
+    lcirflx: bool = False
     # --- RULE 5 smoothing widths (votes S1, S3, S7); 0 = ICON's hard switch ---
     limiter_rel_width: float = 0.01        # MIN/MAX of traced operands: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01  # MAX(0, x): C1 band width*(sum |terms| of x)
@@ -326,18 +364,23 @@ def turb_cloud(cfg, prs, t, qv, rcld):
     return sig, clwc
 
 
-def adjust_satur_equil_tran(cfg, *, prs, psf, t, qv, qc, t_up, qv_up, exner, fip, rcld):
-    """adjust_satur_equil as turbtran's first call: one level k_st = k_en = ke1,
-    lcalrho=T, lcalepr=F, lcaltdv=T, lpotinp=F, ladjout=F, icldmod=2, fip present,
-    r_cpd present (lcpfluc=F).  ``t_up``/``qv_up``: tet_liq/q_h2o at k-1 (they are
-    already liquid-water conserved there; ICON aliases t with tet_liq and qv with q_h2o).
+def adjust_satur_equil(cfg, *, prs, t, qv, qc, exner, rcld, up=None):
+    """adjust_satur_equil with lcaltdv=T, lpotinp=F, ladjout=F, icldmod=2, qc and r_cpd
+    present (lcpfluc=F, so r_cpd = 1): turbtran's surface-level call and turbdiff's two
+    calls (vote T3).  ``exner`` is given (lcalepr=F) or the caller's zexner(prs)
+    (lcalepr=T); dens is returned whatever lcalrho (callers with lcalrho=F drop it).
+    ``up``: None, or (t_up, qv_up, fip) for the fip blend at k_en, where t_up/qv_up are
+    tet_liq/q_h2o at k_en - 1 (already liquid-water conserved there; ICON aliases t with
+    tet_liq and qv with q_h2o).
 
-    Returns tet_liq, q_h2o, q_liq, rcld, dens, qst_t, g_tet, g_h2o at the level.
+    Returns tet_liq, q_h2o, q_liq, rcld, dens, qst_t, g_tet, g_h2o.
     """
     q_h2o = qv + qc
     tet_liq = t - _LHOCP * qc
-    q_h2o = qv_up * (1.0 - fip) + q_h2o * fip
-    tet_liq = exner * t_up * (1.0 - fip) + tet_liq * fip
+    if up is not None:
+        t_up, qv_up, fip = up
+        q_h2o = qv_up * (1.0 - fip) + q_h2o * fip
+        tet_liq = exner * t_up * (1.0 - fip) + tet_liq * fip
     rcld, q_liq = turb_cloud(cfg, prs, tet_liq, q_h2o, rcld)
     temp = tet_liq + _LHOCP * q_liq
     qvap = q_h2o - q_liq
@@ -364,12 +407,17 @@ def adjust_satur_equil_2m(cfg, *, prs, t, qv, rcld):
     return tet_liq + _LHOCP * q_liq, qv - q_liq, exner
 
 
-def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh, tls,
-                           velmin, tke_nvor, exner, qst_t, grd_tet_l, grd_h2o_g, grd_liq):
-    """solve_turb_budgets for one level (k_st = k_en = k_sf) as turbtran calls it:
-    ltkeinp = F, imode_stke = imode_tran = 0, imode_vel_min = 2 with velmin, lssintact = lupfrclim =
-    lpres_edr = lcircterm = F, lactcnv = laddcnv = T, ft2 = fm2, no avt/fcd (tvs_0 =
-    tke(:,:,nvor)), CPU (lzacc = F).  ``last_iter``: it_s == it_end.
+def solve_turb_budgets(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh, tls,
+                       velmin, tke_nvor, exner, qst_t, grd_tet_l, grd_h2o_g, grd_liq,
+                       stke=None, laddcnv=True):
+    """solve_turb_budgets over levels k_st..k_en (elementwise, any array shape) with
+    ltkeinp = F, lssintact = lupfrclim = F, lactcnv = T, ft2 = fm2, no avt and no
+    roughness layer (lporous = F), CPU (lzacc = F).  ``last_iter``: it_s == it_end.
+    ``velmin``: imode_vel_min = 2 per column, or cfg.vel_min (imode_vel_min = 1).
+    ``stke``: None for imode_stke = 0 (turbtran, imode_tran = 0), or (dt_tke, fr_tke,
+    tvt) for imode_stke = 1 (turbdiff, imode_turb = 1).  ``laddcnv``: turbtran T,
+    turbdiff F (ltmpcor = lcpfluc = F).  The circulation term and the dissipation of the
+    same routine are :func:`circulation_term` and :func:`dissipation` (levels k_st..k_sf).
 
     ``fh2_scale``: sum of |terms| fh2 is built from (the scale of its sign test, S3).
 
@@ -394,7 +442,13 @@ def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh,
     val2 = lsh * fh2
     frc = sw.max(val1 - val2, cfg.frcsecu * cl.rim * val1)
     frc_p = sw.pos(fmax(frc, 0.0), frc, jnp.abs(val1) + jnp.abs(val2))
-    tvs_u = jnp.sqrt(l_dis * frc_p)
+    if stke is None:
+        tvs_u = jnp.sqrt(l_dis * frc_p)
+    else:
+        dt_tke, fr_tke, tvt = stke
+        q1 = l_dis * fr_tke
+        q2 = fmax(0.0, tke_nvor + tvt * dt_tke) + frc * dt_tke
+        tvs_u = q1 * (jnp.sqrt(1.0 + 4.0 * q2 / q1) - 1.0) * 0.5
     w1 = cfg.tkesmot
     w2 = 1.0 - cfg.tkesmot
     q2 = jnp.sqrt(l_frc * frc_p)
@@ -441,6 +495,101 @@ def solve_turb_budgets_sfc(cfg, cl, *, last_iter, fm2, fh2, fh2_scale, lsm, lsh,
         return tke, lsm, lsh, None, None, None
     # ABS kept exact (S6: Lipschitz kink, no relative smoothing exists)
     rcld = jnp.sqrt(tls * lsh * cl.d_h) * jnp.abs(exner * qst_t * grd_tet_l - grd_h2o_g)
+    if not laddcnv:
+        return tke, lsm, lsh, rcld, None, None
     grd_vap = grd_h2o_g - grd_liq
     grd_tet = grd_tet_l + grd_liq * _LHOCP / exner
     return tke, lsm, lsh, rcld, grd_vap, grd_tet
+
+
+def circulation_term(rcld, tls, l_pat, l_hori, fh2, grd0, dens):
+    """solve_turb_budgets' lcircterm block (levels k_st..k_sf, last iteration): the raw
+    circulation term l_coh fh2 that replaces grd(:,:,0) (turbdiff's half-level pressure).
+    ``rcld``: cloud cover before the budget update."""
+    fakt = 1.0 - 2.0 * jnp.abs(rcld - 0.5)
+    l_coh = fmax(l_pat, jnp.sqrt(fakt * tls * l_hori))
+    fakt = fh2 * grd0 / (dens * (_GRAV * _GRAV))
+    l_coh = l_coh * jnp.copysign(1.0, fakt) * fmin(jnp.abs(fakt), 1.0)
+    return l_coh * fh2
+
+
+def dissipation(cfg, cl, tke_nvor, tke_ntur, tls):
+    """solve_turb_budgets' ediss (lpres_edr, no roughness layer), levels k_st..k_sf."""
+    m = fmin(fmin(tke_nvor, tke_ntur), cfg.vel_max)
+    return m * m * m / (cl.d_m * tls)
+
+
+def bound_level_interp(ml, dep):
+    """bound_level_interp with depth and auxil present, k_st = 2, k_en = ke: half-level
+    values at Fortran k = 2..ke (``ml``/``dep``: (ncol, ke) full levels; returns (ncol,
+    ke - 1)).  The descending loop reads ml(k-1) before it is overwritten, so in-place
+    calls (ml aliasing bl) are this same expression."""
+    aux = dep[:, :-1] / (dep[:, :-1] + dep[:, 1:])
+    return ml[:, 1:] * aux + ml[:, :-1] * (1.0 - aux)
+
+
+def implicit_weights(cfg, ke, k1500m):
+    """tdc%impl_weight (mo_nwp_phy_init.f90:1537-1554), Fortran k = 1..ke1."""
+    w = [cfg.impl_t] * k1500m
+    w += [cfg.impl_t + (cfg.impl_s - cfg.impl_t) * (jk - k1500m) / float(ke - k1500m)
+          for jk in range(k1500m + 1, ke + 1)]
+    return jnp.asarray(w + [cfg.impl_s])
+
+
+def _scan_levels(f, init, xs, reverse=False):
+    """lax.scan over the level axis (axis 1) of each array in ``xs``."""
+    _, ys = jax.lax.scan(f, init, tuple(jnp.moveaxis(x, 1, 0) for x in xs), reverse=reverse)
+    return jax.tree.map(lambda y: jnp.moveaxis(y, 0, 1), ys)
+
+
+def prep_impl_vert_diff(disc, expl, impl_weight):
+    """prep_impl_vert_diff with k_tp = 1, k_sf = ke1, lsflucond = ldynimpwt = lprecondi =
+    F.  Arrays (ncol, ke1) indexed p = k - 1; disc is read at p = 1..ke-1, expl at
+    p = 2..ke.  Returns (expl, impl, invs_mom, invs_fac): expl reduced at p = 2..ke-1,
+    impl at p = 2..ke, invs_mom at p = 1..ke-1, invs_fac at p = 2..ke-1 (other slots
+    zero)."""
+    ke = disc.shape[1] - 1
+    impl = jnp.zeros_like(expl).at[:, 2:].set(expl[:, 2:] * impl_weight[2:])
+    expl = expl.at[:, 2:ke].set(expl[:, 2:ke] - impl[:, 2:ke])
+    inv1 = 1.0 / (disc[:, 1] + impl[:, 2])
+
+    def step(inv_prev, x):
+        d, i0, i1 = x
+        fac = inv_prev * i0
+        inv = 1.0 / (d + i1 + i0 * (1.0 - fac))
+        return inv, (inv, fac)
+
+    inv, fac = _scan_levels(step, inv1, (disc[:, 2:ke], impl[:, 2:ke], impl[:, 3:ke + 1]))
+    invs_mom = jnp.zeros_like(disc).at[:, 1].set(inv1).at[:, 2:ke].set(inv)
+    invs_fac = jnp.zeros_like(disc).at[:, 2:ke].set(fac)
+    return expl, impl, invs_mom, invs_fac
+
+
+def calc_impl_vert_diff(disc, expl, impl, invs_mom, invs_fac, cur):
+    """calc_impl_vert_diff with itndcon = 0 (old = rhs = cur), lsflucond = lprecondi = F,
+    leff_flux = F, k_tp = 1, k_sf = ke1; indices as :func:`prep_impl_vert_diff`.
+    Returns (upd, eff): upd at p = 1..ke-1 and the eff_flux ICON leaves in its argument
+    at p = 1..ke (turbdiff's is len_scale)."""
+    ke = disc.shape[1] - 1
+    eff = jnp.zeros_like(cur).at[:, 2:].set(expl[:, 2:] * (cur[:, 2:] - cur[:, 1:ke]))
+    eff = eff.at[:, ke].add(impl[:, ke] * cur[:, ke - 1])
+    e1 = disc[:, 1] * cur[:, 1] + eff[:, 2]
+    eff = eff.at[:, 2:ke].set(disc[:, 2:ke] * cur[:, 2:ke] + eff[:, 3:ke + 1] - eff[:, 2:ke])
+    eff = eff.at[:, 1].set(e1)
+    u1 = eff[:, 1] * invs_mom[:, 1]
+
+    def fwd(u_prev, x):
+        e, i, v = x
+        u = (e + i * u_prev) * v
+        return u, u
+
+    up = _scan_levels(fwd, u1, (eff[:, 2:ke], impl[:, 2:ke], invs_mom[:, 2:ke]))
+    upd = jnp.zeros_like(cur).at[:, 1].set(u1).at[:, 2:ke].set(up)
+
+    def bwd(u_next, x):
+        u, f = x
+        u = u + f * u_next
+        return u, u
+
+    dn = _scan_levels(bwd, upd[:, ke - 1], (upd[:, 1:ke - 1], invs_fac[:, 2:ke]), reverse=True)
+    return upd.at[:, 1:ke - 1].set(dn), eff

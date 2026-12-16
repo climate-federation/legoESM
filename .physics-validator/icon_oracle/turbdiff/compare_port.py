@@ -1,6 +1,6 @@
 """Compare the JAX port (legoesm ... turbulence/icon_turb_utilities.py) with the banked oracle.
 
-    python compare_port.py BANK_DIR [--libm] [--routine pure|turbtran]
+    python compare_port.py BANK_DIR [--libm] [--routine pure|turbtran|turbdiff]
 
 --libm swaps the port's ``_exp``/``_log`` hooks for glibc's (the AES port's glibc_hook);
 run with XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'.
@@ -13,6 +13,12 @@ Prints one RESULT line per bank; exit 0 bitwise equal, 10 any value difference, 
 invalid bank or comparison (turbtran: reference not finite float64, iini 1/0/-1 not all
 banked, dumped selectors != icon_turb_transfer.FIXED_SELECTORS, port dtype/shape != the
 reference; vote F1/F2), so a mutant reaches exit 10 only through value differences.
+--routine turbdiff compares icon_turb_diffusion.turbdiff with every banked turbdiff call;
+exit 11 also when a dumped turbdiff_config value differs from IconTurbConfig or
+PORTED_PATH, or iini 1/0 are not both banked (vote T2).  Banked outputs the port does not
+return must equal its input (ICON left them unchanged); elements ICON leaves undefined
+(run_oracle._undefined_ok sentinels) are not compared.  --mutant c_diff: cfg.c_diff +1 ULP
+(must exit 10).
 """
 import importlib.util
 import json
@@ -22,6 +28,7 @@ from pathlib import Path
 import jax
 import numpy as np
 import smooth_gaps as sg
+from legoesm.atmosphere.physics.turbulence import icon_turb_diffusion as td
 from legoesm.atmosphere.physics.turbulence import icon_turb_transfer as tt
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it
 
@@ -91,6 +98,58 @@ def compare_turbtran(bank, mutant=None):
     return _verdict(bad, "turbtran")
 
 
+_STEP_ONLY = ("tkred_sfc", "tkred_sfc_h", "hdef2", "hdiv", "ut_sso", "vt_sso", "tket_hshr")
+
+
+def compare_turbdiff(bank, mutant=None):
+    from oracle import SENTINEL_BITS
+    from run_oracle import _undefined_ok
+    manifest = json.loads((bank / "calls" / "calls.json").read_text())
+    calls = [c for c in manifest["calls"] if c["routine"] == "turbdiff"]
+    if {c["linit"] for c in calls} != {1, 0}:
+        raise InvalidBankError("turbdiff calls must cover iini 1 and 0")
+    cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT)   # RULE 5 hard limit
+    turb = manifest["cfg"]["turb"]
+    want = {**{k: float(getattr(cfg, k)) for k in cfg._fields if k in turb},
+            **{k: float(v) for k, v in td.PORTED_PATH.items()}}
+    wrong = {k: (turb.get(k), v) for k, v in want.items() if turb.get(k) != v}
+    if wrong:
+        raise InvalidBankError(f"banked turbdiff_config != port (bank, port): {wrong}")
+    if mutant == "c_diff":
+        cfg = cfg._replace(c_diff=float(np.nextafter(cfg.c_diff, np.inf)))
+    elif mutant is not None:
+        raise ValueError(f"unknown turbdiff mutant {mutant}")
+    bad = []
+    for c in calls:
+        d = np.load(bank / "calls" / c["file"])
+        a = {k[3:]: d[k] for k in d.files if k.startswith("in_")}
+        a["tke"] = a["tke"][:, :, None]
+        lini = c["linit"] == 1
+        kw = {k: (None if lini and k in _STEP_ONLY else a[k])
+              for k in ("l_hori", "hhl", "dp0", "gz0", "l_pat", "t_g", "qv_s", "ps", "u", "v",
+                        "t", "qv", "qc", "prs", "rhoh", "rhon", "epr", "tvm", "tvh", "tfm",
+                        "tfh", "tke", "tkvm", "tkvh", "tprn", "rcld", "tketens", "zvari",
+                        "trop_mask", "innertrop_mask", "edr", "len_scale") + _STEP_ONLY}
+        fn = jax.jit(lambda kw, c=c: td.turbdiff(
+            cfg, iini=c["linit"], dt_var=c["dt"], k1500m=manifest["k1500m"], nprv=0, ntur=0,
+            **kw))
+        out = {k: v for k, v in fn(kw)._asdict().items() if v is not None}
+        out["tke"] = out["tke"][:, :, 0]
+        outs = {k[4:] for k in d.files if k.startswith("out_")}
+        if not set(out) <= outs:
+            extra = sorted(set(out) - outs)
+            raise InvalidBankError(f"{c['file']}: port outputs {extra} not banked")
+        for k in sorted(outs):
+            ref = d[f"out_{k}"]
+            got = np.asarray(out[k] if k in out else a[k][:, :, 0] if k == "tke" else a[k])
+            skip = ((ref.view(np.uint64) == SENTINEL_BITS)
+                    & _undefined_ok(f"out_{k}", ref, int(lini), set()))
+            if got.shape == ref.shape:
+                got, ref = np.where(skip, 0.0, got), np.where(skip, 0.0, ref)
+            _diff(got, ref, f"{c['file']}:{k}", bad)
+    return _verdict(bad, "turbdiff")
+
+
 def main():
     bank = Path(sys.argv[1])
     if "--libm" in sys.argv:
@@ -103,6 +162,14 @@ def main():
             bad = compare_turbtran(bank, m)
         except InvalidBankError as e:
             print(f"RESULT turbtran: INVALID {e}")
+            sys.exit(11)
+        sys.exit(10 if bad else 0)
+    if routine == "turbdiff":
+        m = sys.argv[sys.argv.index("--mutant") + 1] if "--mutant" in sys.argv else None
+        try:
+            bad = compare_turbdiff(bank, m)
+        except InvalidBankError as e:
+            print(f"RESULT turbdiff: INVALID {e}")
             sys.exit(11)
         sys.exit(10 if bad else 0)
     if routine != "pure":

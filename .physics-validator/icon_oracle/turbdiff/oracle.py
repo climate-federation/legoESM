@@ -35,7 +35,8 @@ DIFF = [("l_hori", "in"), ("hhl", "in"), ("dp0", "in"), ("gz0", "in"), ("l_pat",
         ("tprn", "io"), ("rcld", "io"), ("hdef2", "in"), ("hdiv", "in"), ("dwdx", "in"),
         ("dwdy", "in"), ("trop_mask", "in"), ("innertrop_mask", "in"), ("ut_sso", "in"),
         ("vt_sso", "in"), ("tket_conv", "in"), ("tket_hshr", "out"), ("tketens", "io"),
-        ("u_tens", "io"), ("v_tens", "io"), ("t_tens", "io"), ("zvari", "out")]
+        ("u_tens", "io"), ("v_tens", "io"), ("t_tens", "io"), ("zvari", "out"),
+        ("edr", "out"), ("len_scale", "out")]
 VERT = [("hhl", "in"), ("t_g", "in"), ("qv_s", "in"), ("ps", "in"), ("u", "io"), ("v", "io"),
         ("t", "io"), ("qv", "io"), ("qc", "io"), ("prs", "in"), ("rhoh", "in"), ("rhon", "io"),
         ("epr", "in"), ("tvm", "io"), ("tvh", "io"), ("tkvm", "io"), ("tkvh", "io"),
@@ -49,6 +50,7 @@ def _argtypes(spec):
 
 # Order of oracle_cfg's vals(5:): IconTurbConfig fields, then selectors the port fixes (V22).
 TURB_CFG = ('akt', 'a_heat', 'a_mom', 'd_heat', 'd_mom', 'epsi', 'frcsecu', 'tkesecu', 'stbsecu', 'prfsecu', 'tkesmot', 'vel_min', 'len_min', 'tur_len', 'rlam_heat', 'rat_lam', 'rat_sea', 'rat_glac', 'alpha0', 'alpha0_max', 'alpha0_pert', 'alpha1', 'z0_ice', 'z0m_dia', 'clc_diag', 'q_crit', 'c_scld', 'icldm_tran', 'ilow_def_cond', 'imode_charpar', 'imode_lamdiff', 'imode_suradap', 'imode_tkemini', 'imode_tran', 'imode_trancnf', 'imode_vel_min', 'it_end', 'itype_2m_diag', 'itype_sher', 'itype_wcld', 'imode_stadlim', 'imode_stbcalc', 'imode_nsf_wind', 'rsur_sher', 'rlam_mom', 'ditsmot', 'a_stab', 'lcpfluc', 'lexpcor', 'ltmpcor', 'lfreeslip')
+TURB_CFG += tuple(['pat_len', 'a_hshr', 'c_diff', 'tkhmin', 'tkmmin', 'tkhmin_strat', 'tkmmin_strat', 'impl_s', 'impl_t', 'vel_max', 'frcsmot', 'imode_tkesso', 'imode_shshear', 'imode_tkediff', 'imode_tkvmini', 'imode_adshear', 'imode_turb', 'icldm_turb', 'ltkesso', 'ltkecon', 'ltkeshs', 'ltkenst', 'loutshs', 'lcirflx'])  # turbdiff (votes T1, T4)
 
 
 class Oracle:

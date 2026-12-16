@@ -56,7 +56,7 @@ def run(lib, outdir):
                                  "qv_2m", "td_2m", "rh_2m", "u_10m", "v_10m", "shfl_s", "qvfl_s",
                                  "umfl_s", "vmfl_s")})
     st.update({k: z2() for k in ("tke", "tkvm", "tkvh", "tprn", "rcld", "rhon", "tketens",
-                                 "tket_hshr")})
+                                 "tket_hshr", "edr", "len_scale")})
     st["zvari"] = np.zeros((n, ke + 1, ora.ndim + 1))
     for k in ("u_tens", "v_tens", "t_tens", "qv_tens", "qc_tens"):
         st[k] = np.zeros((n, ke))
@@ -151,6 +151,8 @@ def _undefined_ok(key, x, linit, outs):
         ok[:, 0] = True
     elif base == "zvari":
         ok[:, 0, 0] = True
+    elif base == "edr":  # written at k_st..k_sf = 2..ke1 (measured, T5b re-bank)
+        ok[:, 0] = True
     elif base == "tket_hshr":
         ok[:, 0] = ok[:, -1] = True
         ok[...] |= bool(linit)
@@ -197,19 +199,26 @@ def check_bank(d):
     return True
 
 
-def compare(a, b):
+def compare(a, b, superset=False):
     """raw-byte comparison of two banks: same files, same keys, same dtype/shape/bytes,
-    same calls.json; an empty reference bank is a failure"""
+    same calls.json; an empty reference bank is a failure.  ``superset``: b may add keys
+    and cfg entries (a re-bank with more outputs, vote T5b); every key and calls.json
+    entry of a must still be in b, byte-identical."""
     fa = sorted(p.name for p in a.glob("*.npz"))
     fb = sorted(p.name for p in b.glob("*.npz"))
     if not fa:
         return ["empty reference bank"]
     bad = [f"file set {sorted(set(fa) ^ set(fb))}"] if fa != fb else []
-    if (a / "calls.json").read_bytes() != (b / "calls.json").read_bytes():
+    if superset:
+        ja, jb = (json.loads((d / "calls.json").read_text()) for d in (a, b))
+        jb["cfg"]["turb"] = {k: v for k, v in jb["cfg"]["turb"].items() if k in ja["cfg"]["turb"]}
+        if ja != jb:
+            bad.append("calls.json")
+    elif (a / "calls.json").read_bytes() != (b / "calls.json").read_bytes():
         bad.append("calls.json")
     for f in sorted(set(fa) & set(fb)):
         x, y = np.load(a / f), np.load(b / f)
-        if sorted(x.files) != sorted(y.files):
+        if not (set(x.files) <= set(y.files) if superset else sorted(x.files) == sorted(y.files)):
             bad.append(f"{f}: key set")
         for k in sorted(set(x.files) & set(y.files)):
             u, v = x[k], y[k]
@@ -243,6 +252,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--tag", required=True)
     ap.add_argument("--compare")
+    ap.add_argument("--superset", action="store_true", help="see compare()")
     a = ap.parse_args()
     out = Path(a.out)
     if a.lib:
@@ -253,10 +263,10 @@ def main():
             sys.exit(EXIT_NONFINITE)
     if a.compare:
         ref, cand = Path(a.compare) / "calls", out / "calls"
-        if not (check_bank(ref) and check_bank(cand)):
+        if not ((a.superset or check_bank(ref)) and check_bank(cand)):
             print(f"[{a.tag}] bank incomplete or non-finite")
             sys.exit(EXIT_NONFINITE)
-        bad = compare(ref, cand)
+        bad = compare(ref, cand, a.superset)
         rp, cp = Path(a.compare) / "pure.npz", out / "pure.npz"
         want = {f"{io}_{k}" for io, ks in (("in", ("val1", "val2", "dep1", "dep2", "pres", "temp")),
                                             ("out", ("zbnd_val", "zexner", "zpsat_w"))) for k in ks}
