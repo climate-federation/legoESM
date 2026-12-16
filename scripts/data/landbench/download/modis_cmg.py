@@ -200,12 +200,22 @@ def _check(g, fields) -> None:
 
 
 def _validate(path, product, idx, times):
-    """Open an existing store; raises unless its product, fields, cell_index and time axis are the requested ones."""
+    """Open an existing store; raises unless its product, fields, cell_index, time axis and every data / count /
+    status array's shape, dtype and chunks are the requested ones."""
     g = zarr.open_group(path)
-    t = pd.DatetimeIndex(xr.open_zarr(path, consolidated=False).time.values)
-    if not (g.attrs.get("product") == product and g.attrs.get("fields") == list(PRODUCTS[product]["good"])
+    good = list(PRODUCTS[product]["good"])
+    tv = g["time"]
+    t = pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"time": ("time", tv[:], dict(tv.attrs))})).time.values)
+    if not (g.attrs.get("product") == product and g.attrs.get("fields") == good
             and np.array_equal(g["cell_index"][:], idx) and t.equals(pd.DatetimeIndex(times))):
         raise ValueError(f"existing store {path} does not match the requested product / fields / cells / time axis")
+    tc, one = ((len(times), len(idx)), (1, len(idx))), ((len(times),), (1,))
+    want = {**{f: (*tc, "int16") for f in good}, **{f"{f}_count": (*tc, "uint16") for f in good},
+            "day_status": (*one, "uint8")}
+    for name, w in want.items():
+        a = g[name]
+        if (a.shape, a.chunks, str(a.dtype)) != w:
+            raise ValueError(f"existing store {path}: {name} shape/chunks/dtype {(a.shape, a.chunks, str(a.dtype))} != {w}")
     return g
 
 
@@ -261,22 +271,22 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
     by = ed.by_day(gs)  # two granules for one day raise here, before any write
     raw_of = lambda gr: raw_dir / ed.file_name(gr["url"])  # noqa: E731
     idx, info = era5_land(era5_store)
+    first = max(PERIOD[0], ed.collection_start(spec["concept"]))
+    times = time_axis(product, first)  # expected axis from CMR, never from the store under check
     if store.exists():
-        g = _validate(store, product, idx, time_axis(product, zarr.open_group(store).attrs["collection_start"]))
+        g = _validate(store, product, idx, times)
     else:
-        first = max(PERIOD[0], ed.collection_start(spec["concept"]))
-        times = time_axis(product, first)
         days = [d for d in times.strftime("%Y-%m-%d") if d in by]
         if not days:
             raise ValueError(f"no {product} granule on a store day in {start}..{end} to initialise {store}")
         g0 = by[days[0]]  # a store day: processed (and deleted) by the loop below
         raw = ed.fetch_granule(g0["url"], raw_of(g0), s, validate=_hdf4)
         try:
-            create_store(store, product, idx, times, read_fields(raw, spec["read"]),
-                         {**info, "collection_start": first})
+            flds = read_fields(raw, spec["read"])
         except Exception:
-            raw.unlink(missing_ok=True)  # never keep an unreadable / mismatching granule in the raw cache
+            raw.unlink(missing_ok=True)  # unreadable granule: never kept in the raw cache
             raise
+        create_store(store, product, idx, times, flds, {**info, "collection_start": first})  # failure keeps raw
         g = zarr.open_group(store)
     n = len(idx)
     t = pd.DatetimeIndex(xr.open_zarr(store, consolidated=False).time.values)
@@ -286,8 +296,11 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
         day = t[k].strftime("%Y-%m-%d")
         gr = by.get(day)
         if status[k] == OK:
-            if gr is not None and not keep_raw:
-                raw_of(gr).unlink(missing_ok=True)  # committed before an interrupted cleanup
+            if not keep_raw:  # cleanup interrupted after commit: the committed file name, from provenance
+                name = json.loads((prov_dir / f"{day}.json").read_text())["file"]
+                if not name or name in (".", "..") or pathlib.PurePath(name).name != name:
+                    raise ValueError(f"provenance {day}: file {name!r} is not a bare file name")
+                (raw_dir / name).unlink(missing_ok=True)
             continue
         if status[k] == ABSENT:
             status[k] = 0  # being rewritten: not "absent" until committed again
@@ -307,7 +320,7 @@ def run(product, store, start, end, keep_raw=False, era5_store=ERA5_STORE, sessi
             flds = read_fields(raw, spec["read"])
             _check(g, flds)
         except Exception:
-            raw.unlink(missing_ok=True)  # never keep an unreadable / mismatching granule in the raw cache
+            raw.unlink(missing_ok=True)  # unreadable / mismatching granule: never kept in the raw cache
             raise
         if pos is None:
             pos = pixel_pos(idx)

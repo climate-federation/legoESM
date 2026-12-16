@@ -38,7 +38,9 @@ def _cmr(pages, hits, calls, hits_seq=None, token=None):
         assert "page_num" not in params
         k = int((headers or {}).get("CMR-Search-After", 0))
         calls.append(k)
-        headers_out["CMR-Hits"] = str(hits_seq.pop(0) if hits_seq else hits)
+        v = hits_seq.pop(0) if hits_seq else hits
+        if v is not None:  # None: header missing
+            headers_out["CMR-Hits"] = str(v)
         headers_out["CMR-Search-After"] = token(k) if token else str(k + 1)
         return {"feed": {"entry": pages[k] if k < len(pages) else []}}
     return fake
@@ -78,11 +80,42 @@ def test_cmr_short_of_hits_raises(ed, monkeypatch):
         ed.cmr_granules("C1", "2003-07-01", "2003-07-03")
 
 
-def test_cmr_repeated_record_of_one_granule_is_not_a_duplicate(ed, monkeypatch):
+def test_cmr_duplicate_id_substituting_a_missing_one_raises(ed, monkeypatch):
     e = _entry(1, "2003-07-01")
-    monkeypatch.setattr(ed, "get_json", _cmr([[e], [e]], 2, []))
-    g = ed.cmr_granules("C1", "2003-07-01", "2003-07-01")
-    assert len(ed.by_day(g)) == 1
+    calls = []
+    monkeypatch.setattr(ed, "get_json", _cmr([[e], [e]], 2, calls))  # distinct tokens, 2 records, 1 unique id
+    with pytest.raises(ed.FetchError, match="1 unique granule ids != 2 hits"):
+        ed.cmr_granules("C1", "2003-07-01", "2003-07-01")
+    assert calls.count(0) == ed.RETRIES  # each attempt restarted the search
+
+
+def test_cmr_terminal_page_replay_raises(ed, monkeypatch):
+    # page 1 is served again under the same token and the record count reaches CMR-Hits
+    pages = [[_entry(1, "2003-07-01")], [_entry(2, "2003-07-02")]]
+    monkeypatch.setattr(ed, "get_json", _cmr(pages, 2, [], token=lambda k: "1"))
+    with pytest.raises(ed.FetchError, match="repeated CMR-Search-After"):
+        ed.cmr_granules("C1", "2003-07-01", "2003-07-03")
+
+
+@pytest.mark.parametrize("case,match", [("empty_page", "empty page after 1 of 3"), ("no_token", "no CMR-Search-After"),
+                                        ("no_hits", "CMR-Hits header None"), ("bad_hits", "CMR-Hits header 'x'")])
+def test_cmr_incomplete_search_restarts_then_raises(ed, monkeypatch, case, match):
+    pages = [[_entry(1, "2003-07-01")], [_entry(2, "2003-07-02")], [_entry(3, "2003-07-03")]]
+    calls = []
+    kw = {"empty_page": dict(pages=pages[:1]), "no_token": dict(token=lambda k: ""),
+          "no_hits": dict(hits_seq=[None] * 9), "bad_hits": dict(hits_seq=["x"] * 9)}[case]
+    monkeypatch.setattr(ed, "get_json", _cmr(kw.pop("pages", pages), 3, calls, **kw))
+    with pytest.raises(ed.FetchError, match=f"no complete search in {ed.RETRIES} attempts .*{match}"):
+        ed.cmr_granules("C1", "2003-07-01", "2003-07-03")
+    assert calls.count(0) == ed.RETRIES
+
+
+def test_data_link_error_strips_quoted_queries(ed):
+    e = _entry(1, "2003-07-01")
+    e["links"].append({"rel": ed.DATA_REL, "href": "https://h/x.hdf?a='q r'&sig=\"SECRET\" tail=TOK"})
+    with pytest.raises(ed.FetchError) as ei:
+        ed._data_url(e)
+    assert "https://h/x.hdf" in str(ei.value) and "SECRET" not in str(ei.value) and "TOK" not in str(ei.value)
 
 
 def test_cmr_day_of_and_range_filter(ed, monkeypatch):
@@ -167,6 +200,20 @@ def test_session_auth_from_home_netrc_for_urs_only(ed, tmp_path, monkeypatch):
         if want:
             assert prep.headers["Authorization"] == requests.auth._basic_auth_str("user-XYZ", "pw-SECRET")  # not DECOY
     assert not ed.cmr_session().trust_env
+
+
+@pytest.mark.parametrize("text,err", [
+    ("default login user-XYZ password pw-SECRET\n", KeyError),                  # default entry only
+    ("machine urs.earthdata.nasa.gov login user-XYZ\n", KeyError),              # empty password
+    ("machine urs.earthdata.nasa.gov login user-XYZ password pw-SECRET LEAKTOKEN\n", ValueError)])  # parse error
+def test_session_needs_explicit_urs_entry_and_hides_parser_text(ed, tmp_path, monkeypatch, text, err):
+    home = _home_netrc(tmp_path, monkeypatch)
+    (home / ".netrc").write_text(text)
+    with pytest.raises(err) as ei:
+        ed.session()
+    msg = str(ei.value)
+    assert not any(x in msg for x in ("LEAKTOKEN", "pw-SECRET", "user-XYZ"))
+    assert ei.value.__cause__ is None and (ei.value.__context__ is None or ei.value.__suppress_context__)
 
 
 def test_session_refuses_netrc_not_0600(ed, tmp_path, monkeypatch):
@@ -401,14 +448,19 @@ def test_raw_deleted_after_commit_kept_on_failure(mc, syn):
     assert zarr.open_group(syn["store"])["day_status"][1] == 0
 
 
-def test_rewrite_of_absent_day_resets_status_first(mc, syn):
+def test_rewrite_of_absent_day_resets_status_first(mc, syn, monkeypatch):
     mc.run("TST", syn["store"], "2003-07-01", "2003-07-03", session=object())
     assert zarr.open_group(syn["store"])["day_status"][2] == 2
     syn["days"].append("2003-07-03")
-    syn["scale"]["2003-07-03"] = 0.05  # fails mid-rewrite
-    with pytest.raises(ValueError, match="scale_factor"):
-        mc.run("TST", syn["store"], "2003-07-03", "2003-07-03", session=object())
-    assert zarr.open_group(syn["store"])["day_status"][2] == 0
+    seen, orig = [], zarr.Array.__setitem__
+
+    def spy(self, key, value):  # status of the step when its first replacement data write starts
+        if self.path in ("A", "A_count") and not seen:
+            seen.append(int(zarr.open_group(syn["store"])["day_status"][2]))
+        return orig(self, key, value)
+    monkeypatch.setattr(zarr.Array, "__setitem__", spy)
+    mc.run("TST", syn["store"], "2003-07-03", "2003-07-03", session=object())
+    assert seen == [0] and zarr.open_group(syn["store"])["day_status"][2] == 1
 
 
 def test_resume_deletes_raw_left_after_commit(mc, syn):
@@ -417,8 +469,54 @@ def test_resume_deletes_raw_left_after_commit(mc, syn):
     assert len(list(raw.iterdir())) == 2
     mc.run("TST", syn["store"], "2003-07-01", "2003-07-02", keep_raw=True, session=object())
     assert len(list(raw.iterdir())) == 2  # keep_raw honoured
+    syn["days"].remove("2003-07-02")  # CMR result changed: the committed day's granule is gone
+    syn["query"] = "?v=2"
     mc.run("TST", syn["store"], "2003-07-01", "2003-07-02", session=object())
-    assert list(raw.iterdir()) == []
+    assert list(raw.iterdir()) == []  # names come from provenance, not the current CMR result
+
+
+def test_corrupt_granule_evicted_valid_raw_kept_on_store_failure(mc, syn, monkeypatch):
+    raw = syn["store"].with_name("TST.zarr.raw")
+    syn["make"] = lambda p, d: (p.write_bytes(b"\x89HDF\r\n\x1a\n" + b"junk" * 10), p)[1]  # magic ok, unreadable
+    with pytest.raises(OSError):
+        mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    assert list(raw.iterdir()) == [] and not syn["store"].exists()
+    syn["make"] = None
+
+    def full(*a, **k):
+        raise OSError("Disk quota exceeded")
+    monkeypatch.setattr(mc, "create_store", full)  # store creation fails: the valid granule stays cached
+    with pytest.raises(OSError, match="quota"):
+        mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    assert [p.name for p in raw.iterdir()] == ["TST.2003-07-01.hdf"]
+    monkeypatch.undo()
+
+
+def test_valid_raw_kept_when_store_write_fails(mc, syn, monkeypatch):
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    monkeypatch.setattr(mc, "aggregate", lambda *a, **k: (_ for _ in ()).throw(OSError("Disk quota exceeded")))
+    with pytest.raises(OSError, match="quota"):
+        mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", session=object())
+    assert [p.name for p in syn["store"].with_name("TST.zarr.raw").iterdir()] == ["TST.2003-07-02.hdf"]
+
+
+@pytest.mark.parametrize("change", ["shape", "dtype", "chunks"])
+def test_resume_checks_array_layout(mc, syn, change):
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    g = zarr.open_group(syn["store"])
+    a = g["A_count"]
+    kw = {"shape": a.shape, "chunks": a.chunks, "dtype": a.dtype}
+    kw[change] = {"shape": (a.shape[0], a.shape[1] + 1), "dtype": np.dtype("uint32"), "chunks": (2, a.shape[1])}[change]
+    g.create_array("A_count", fill_value=0, dimension_names=("time", "cell"), overwrite=True, **kw)
+    with pytest.raises(ValueError, match="A_count shape/chunks/dtype"):
+        mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", session=object())
+
+
+def test_resume_time_axis_from_cmr_not_store(mc, syn, monkeypatch):
+    mc.run("TST", syn["store"], "2003-07-01", "2003-07-01", session=object())
+    monkeypatch.setattr(mc.ed, "collection_start", lambda c, session=None: "2003-07-02")
+    with pytest.raises(ValueError, match="time axis"):
+        mc.run("TST", syn["store"], "2003-07-02", "2003-07-02", session=object())
 
 
 def test_resume_validates_store_layout(mc, syn, monkeypatch):

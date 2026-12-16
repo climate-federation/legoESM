@@ -6,10 +6,14 @@
 #SBATCH -t 72:00:00
 #SBATCH -o /burg/glab/users/pg2328/landbench_inv/earthdata_%x_%A_%a.out
 # Run from a pinned worktree root. Earthdata login comes from ~/.netrc only (never put it here).
-# SRC=modis_cmg, CMD=run|parity, EXTRA="--product MOD11C1 [--store S]". A run covers ONE year: YEAR=Y, or an
-# array task N = year 2000+N. No full-period default: run the first year alone and report its bytes before the rest.
-#   sbatch --export=ALL,SRC=modis_cmg,CMD=run,YEAR=2003,EXTRA="--product MOD10C1" scripts/cluster/landbench/earthdata.sbatch
-#   sbatch --array=1-23%4 --export=ALL,SRC=modis_cmg,CMD=run,EXTRA="--product MOD10C1" ...   (after the size gate)
+# SRC=modis_cmg, CMD=run|parity, EXTRA="--product P [--store S]". A run covers ONE year: YEAR=Y, or an array
+# task N = year 2000+N. There is no full-period default. Per product, years run from its collection start
+# (MOD10C1, MOD11C1, MCD43C3: 2000; MYD10C1, MYD11C1: 2002) through 2023, each year exactly once:
+#   1. first year alone:  sbatch --export=ALL,SRC=modis_cmg,CMD=run,YEAR=2000,EXTRA="--product MOD10C1" scripts/cluster/landbench/earthdata.sbatch
+#   2. report that year's store bytes and check the quota (all streams + raw temp at the array concurrency); stop
+#      here until the size is approved.
+#   3. remaining years:   sbatch --array=1-23%4 --export=ALL,SRC=modis_cmg,CMD=run,EXTRA="--product MOD10C1" ...
+#      (MYD*: YEAR=2002 first, then --array=3-23%4)
 cd "${SLURM_SUBMIT_DIR:?}"
 : "${SRC:?}" "${CMD:?}"
 if [ "$CMD" = run ]; then

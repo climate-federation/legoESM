@@ -39,13 +39,18 @@ class _URSSession(requests.Session):
 
 
 def session() -> requests.Session:
-    """Download session with the URS login from ~/.netrc; raises unless the file is mode 0600 and has the URS entry."""
+    """Download session with the URS login from ~/.netrc; raises unless the file is mode 0600, parses, and has an
+    explicit `machine urs.earthdata.nasa.gov` entry (the `default` entry is not used) with non-empty login and
+    password. Parser messages (which can quote file content) are never passed on."""
     path = pathlib.Path.home() / ".netrc"
     if stat.S_IMODE(path.stat().st_mode) != 0o600:
         raise PermissionError("~/.netrc must be mode 0600")
-    a = netrc.netrc(str(path)).authenticators(URS)
-    if not a:
-        raise KeyError(f"~/.netrc has no machine {URS}")
+    try:
+        a = netrc.netrc(str(path)).hosts.get(URS)
+    except netrc.NetrcParseError:
+        raise ValueError("~/.netrc could not be parsed") from None
+    if not a or not a[0] or not a[2]:
+        raise KeyError(f"~/.netrc has no machine {URS} entry with a login and a password")
     return _URSSession((a[0], a[2]))
 
 
@@ -67,7 +72,7 @@ def file_name(url: str) -> str:
 
 def redact(text: str) -> str:
     """Drop query strings (signed redirect URLs, OAuth codes) from a message."""
-    return re.sub(r"\?[^\s'\"]*", "?<redacted>", str(text))
+    return re.sub(r"\?\S*", "?<redacted>", str(text))  # up to whitespace: quotes inside a query do not stop it
 
 
 def collection_start(concept_id, session=None) -> str:
@@ -82,47 +87,55 @@ def _data_url(entry) -> str:
     urls = [x["href"] for x in entry.get("links", []) if x.get("rel") == DATA_REL and not x.get("inherited")
             and x["href"].startswith("https://")]
     if len(urls) != 1:
-        raise FetchError(redact(f"granule {entry.get('title')}: {len(urls)} https data links {urls}"))
+        raise FetchError(f"granule {entry.get('title')}: {len(urls)} https data links {[clean_url(u) for u in urls]}")
     return urls[0]
+
+
+def _search_once(concept_id, start, end, kw):
+    """One complete CMR-Search-After paged search -> (entries, None), or (None, reason) on any incompleteness."""
+    entries, hits, after, seen = [], None, None, set()
+    while hits is None or len(entries) < hits:
+        h = requests.structures.CaseInsensitiveDict()
+        feed = get_json(CMR_GRANULES, {"collection_concept_id": concept_id, "page_size": PAGE_SIZE,
+                                       "temporal": f"{start}T00:00:00Z,{end}T23:59:59Z", "sort_key": "start_date"},
+                        headers_out=h, headers={"CMR-Search-After": after} if after else None, **kw)["feed"]["entry"]
+        try:
+            n = int(h["CMR-Hits"])
+        except (KeyError, ValueError):
+            return None, f"CMR-Hits header {h.get('CMR-Hits')!r}"
+        if hits is not None and n != hits:
+            return None, f"CMR-Hits changed {hits} -> {n}"
+        hits = n
+        if not feed and len(entries) < hits:
+            return None, f"empty page after {len(entries)} of {hits} hits"
+        entries += feed
+        after = h.get("CMR-Search-After")
+        if after and after in seen:
+            return None, "repeated CMR-Search-After token"
+        seen.add(after)
+        if len(entries) < hits and not after:
+            return None, f"no CMR-Search-After after {len(entries)} of {hits} hits"
+    ids = {e["id"] for e in entries}
+    if len(entries) != hits or len(ids) != hits:
+        return None, f"{len(entries)} records, {len(ids)} unique granule ids != {hits} hits"
+    return entries, None
 
 
 def cmr_granules(concept_id, start, end, session=None, sleep=None, day_of=None, restarts=RETRIES) -> list[dict]:
     """All granules of a collection whose temporal range intersects days [start, end] (YYYY-MM-DD), every page
-    read (CMR-Search-After paging). A CMR-Hits total that changes between pages or a repeated search-after token
-    restarts the search (up to `restarts` times, then FetchError); raises unless the entries equal CMR-Hits. Repeated search records of one
-    granule id are collapsed. Returns dicts (title, url, size_mb, day, id, updated, time_start, time_end), day =
-    day_of(entry) if given (e.g. the nominal day in a MODIS title; MCD43C3 time_start is the start of its 16-day
-    window, not the nominal day) else the date of time_start; days outside [start, end] are dropped. A granule is
-    found only if its temporal range intersects [start, end]."""
+    read (CMR-Search-After paging). Any incompleteness (changed or missing CMR-Hits, a repeated search-after token,
+    an empty page or no token before CMR-Hits records, unique granule ids != CMR-Hits) restarts the search, up to
+    `restarts` searches, then FetchError; a partial list is never returned. Returns dicts (title, url, size_mb, day,
+    id, updated, time_start, time_end), day = day_of(entry) if given (e.g. the nominal day in a MODIS title;
+    MCD43C3 time_start is the start of its 16-day window, not the nominal day) else the date of time_start; days
+    outside [start, end] are dropped. A granule is found only if its temporal range intersects [start, end]."""
     kw = {"session": session or cmr_session()} | ({"sleep": sleep} if sleep else {})
     for _ in range(restarts):
-        entries, hits, after, seen, why = [], None, None, set(), None
-        while hits is None or len(entries) < hits:
-            h = requests.structures.CaseInsensitiveDict()
-            feed = get_json(CMR_GRANULES, {"collection_concept_id": concept_id, "page_size": PAGE_SIZE,
-                                           "temporal": f"{start}T00:00:00Z,{end}T23:59:59Z", "sort_key": "start_date"},
-                            headers_out=h, headers={"CMR-Search-After": after} if after else None, **kw)["feed"]["entry"]
-            n = int(h["CMR-Hits"])
-            if hits is not None and n != hits:
-                why = f"CMR-Hits changed {hits} -> {n}"
-                break
-            hits = n
-            if not feed and len(entries) < hits:
-                raise FetchError(f"CMR {concept_id}: empty page after {len(entries)} of {hits} hits")
-            entries += feed
-            after = h.get("CMR-Search-After")
-            if len(entries) < hits and not after:
-                raise FetchError(f"CMR {concept_id}: no CMR-Search-After after {len(entries)} of {hits} hits")
-            if len(entries) < hits and after in seen:
-                why = "repeated CMR-Search-After token"
-                break
-            seen.add(after)
-        if why is None:
+        entries, why = _search_once(concept_id, start, end, kw)
+        if entries is not None:
             break
     else:
         raise FetchError(f"CMR {concept_id}: no complete search in {restarts} attempts ({why})")
-    if len(entries) != hits:
-        raise FetchError(f"CMR {concept_id}: {len(entries)} entries != {hits} hits")
     out = {}
     for e in entries:
         day = day_of(e) if day_of else e["time_start"][:10]
