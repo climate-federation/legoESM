@@ -50,7 +50,7 @@ build() {  # build <name> <flags>
   local name=$1 flags=$2 O=$S/build/$1
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   $CMAKE -S "$B/ext/fortran-support" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
-    -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$flags" -DCMAKE_C_FLAGS="-O0" \
+    -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="-O0 -ffp-contract=off" -DCMAKE_C_FLAGS="-O0" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF \
     -DFS_ENABLE_BACKTRACE_TEST=OFF > "$O/fs_cmake.log"
   $CMAKE --build "$O/fs" -j 2 > "$O/fs_build.log"

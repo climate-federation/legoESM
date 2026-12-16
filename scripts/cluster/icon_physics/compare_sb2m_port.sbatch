@@ -1,0 +1,48 @@
+#!/bin/bash
+#SBATCH --account=glab
+#SBATCH --partition=short
+#SBATCH --time=01:00:00
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=16G
+#SBATCH --job-name=icon_sb2m_port
+#SBATCH --output=/burg/glab/users/pg2328/_icon_oracle_build/sb2m/logs/port-%j.out
+#
+# Compare the JAX ICON 2-mom warm-chain port with the banked compiled-oracle fixtures
+# (CLAUDE.md RULE 6).  sbatch --export=ALL,EXPECT_SHA=$(git -C <wt> rev-parse HEAD) compare_sb2m_port.sbatch
+#   A  default path (XLA exp/log/pow/tanh, default ISA)   -> gap only
+#   B  glibc hooks + SSE4_2 ISA cap + algsimp off         -> expected bitwise
+#   C  glibc hooks + SSE4_2, algsimp ON (control)         -> shows the compare can fail
+#   D  B with an operation-order mutant (om**3 via pow)   -> must NOT be bitwise
+#   E  pytest: new test + guardrail ratchets
+set -euo pipefail
+F_B="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
+WT=/burg-archive/glab/users/pg2328/_icon_sb2m_wt
+PV=$WT/.physics-validator/icon_oracle/sb2m
+PORT=packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py
+PY=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
+[ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
+[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
+[ -z "$(git -C "$WT" status --porcelain -- "$PV" "$WT/$PORT" "$WT/tests/atmosphere/microphysics/unit")" ] || { echo "port files dirty"; exit 2; }
+export PYTHONPATH="$WT/src:$(ls -d $WT/packages/*/ | sed 's:/$::' | tr '\n' ':')$WT"
+export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
+echo "node $(hostname) $(lscpu | grep 'Model name' | sed 's/.*: *//') sha $EXPECT_SHA $(ldd --version | head -1)"
+FX=$PV/banked/fixtures
+C=$PV/port/compare_port.py
+echo "== A default path"; $PY "$C" "$FX" || echo "A rc=$?"
+echo "== B glibc + SSE4_2 + no algsimp"; XLA_FLAGS="$F_B" $PY "$C" "$FX" --libm || echo "B rc=$?"
+echo "== C glibc + SSE4_2, algsimp on"; XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 $PY "$C" "$FX" --libm || echo "C rc=$?"
+echo "== D mutant"; XLA_FLAGS="$F_B" $PY -c "
+import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
+import compare_port
+m = compare_port.m
+orig = m._autoconversion_sb
+def mut(c, dt, rhocld, qc, nc, qr, nr):
+    c = dict(c); c['au_k1'] = c['au_k1'] * (1.0 + 2.0**-50)
+    return orig(c, dt, rhocld, qc, nc, qr, nr)
+m._autoconversion_sb = mut
+sys.exit(compare_port.main())" || echo "D rc=$?"
+echo "== E pytest: new test + guardrail ratchets"
+cd "$WT" && $PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py \
+  tests/test_no_hardcoded_constants.py tests/test_physics_contracts.py \
+  tests/test_no_inline_physics_coeffs.py tests/test_no_private_cross_imports.py 2>&1 | tail -25
+echo PORT_JOB_DONE
