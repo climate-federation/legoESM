@@ -90,6 +90,7 @@ def test_gradients_at_the_default(field):
     g_def = jax.grad(f, argnums=(0, 1, 2))(*x)
     fh, _ = _loss(name, i, dict(cp.WIDTHS, **{field: 0.0}))
     g_hard = jax.grad(fh, argnums=(0, 1, 2))(*x)
+    assert all(np.isfinite(np.asarray(a)).all() for a in g_def + g_hard)     # vote P2
     assert any(np.any(np.asarray(a) != np.asarray(b)) for a, b in zip(g_def, g_hard)), \
         f"{field}: smoothing carries no derivative on {name}[{i}]"
 

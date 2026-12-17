@@ -115,6 +115,6 @@ for mut in phillips frcrith; do
   case $rc in 4) echo "C $mut rc=4 (not bitwise, expected)";; 0) fail "MUTANT $mut BITWISE: control cannot fail";; *) fail "mutant $mut crashed rc=$rc";; esac
 done
 echo "== E RULE 5 gaps per column"
-$PY "$PV/port/compare_port.py" "$FX" --gaps "$OUT/icon_sso_smooth_gaps.json" || fail "E gaps"
+env -u XLA_FLAGS $PY "$PV/port/compare_port.py" "$FX" --gaps "$OUT/icon_sso_smooth_gaps.json" || fail "E gaps"
 if [ -s "$OUT/failures.txt" ]; then echo "SSO_JOB_FAILED $OUT"; exit 1; fi
 echo "SSO_JOB_DONE $OUT"

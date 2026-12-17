@@ -158,6 +158,9 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | N2 | oracle job requires gcov to succeed and the report to hold executed-line counts | A | A | A | A |
 | N3 | k_envelope compared without a dtype cast (port returns int32 like the oracle) | A | A | A | A |
 | O1 | `--gaps` refuses non-finite gaps (writes nothing, exit 4); test asserts the stored table is finite (codex round 7) | A | A | A | A |
+| P1 | gap generation runs with XLA_FLAGS cleared (codex round 8) | A | A | A | A |
+| P2 | derivative-change test requires both gradients finite | A | A | A | A |
+| P3 | pvdis check requires one value per column | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),

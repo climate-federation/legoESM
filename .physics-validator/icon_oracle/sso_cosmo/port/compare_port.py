@@ -110,7 +110,7 @@ def compare(fix_dir, mutant=None):
             bo += 1
             print(f"  {name} gamma floor: not ICON's in-place MAX(gamma, Gtsec)")
         no += 1
-        if not np.all(z["out_pvdis"] == 0.0):
+        if z["out_pvdis"].shape != z["in_T"].shape[:1] or not np.all(z["out_pvdis"] == 0.0):
             bo += 1
             print(f"  {name} pvdis: not identically 0")
         got = run(z, m, c, HARD)
