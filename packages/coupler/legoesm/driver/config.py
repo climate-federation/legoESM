@@ -554,7 +554,7 @@ class DycoreConfig(NamedTuple):
     # MPAS shared PE core: reference temperature [K] of the surface-pressure del4, which
     # diffuses p_s exp(phis/(R_d T_ref)) so the terrain-balanced state is not diffused
     # (rest-over-terrain wind, 2026-12-17); 0 = raw p_s.  Appended at the tuple END.
-    mpas_ps_del4_t_ref_K: float = 288.0
+    mpas_ps_del4_t_ref_K: float = 300.0
 
 
 class EvaluationConfig(NamedTuple):

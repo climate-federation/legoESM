@@ -579,5 +579,7 @@ def test_ps_del4_is_bitwise_raw_on_flat_terrain():
         assert jnp.array_equal(x.data, y.data)
 
 
-_REST_RATIO = 1.0e-9    # PENDING measurement + vote
-_MASS_RATIO = 1.0e-12   # PENDING measurement + vote
+# Measured 2026-12-17: rest ratio 4.4e-6 (288 K), 3.6e-6 (250 K); mass ratio 7.3e-9 new,
+# 2.7e-8 raw.  Tolerances voted (me/GLM/codex): 1e-4 (a/b/a), 1e-7 (b/b/b).
+_REST_RATIO = 1.0e-4
+_MASS_RATIO = 1.0e-7

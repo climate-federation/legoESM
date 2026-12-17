@@ -306,7 +306,7 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # Reference temperature [K] of the surface-pressure del4: the shared PE core diffuses
     # p_s exp(phis/(R_d T_ref)) (zero for a balanced isothermal state at T_ref at rest);
     # 0 = raw p_s (the form before 2026-12-17).  The legacy body always diffuses raw p_s.
-    ps_del4_t_ref_K: float = 288.0
+    ps_del4_t_ref_K: float = 300.0
 
 
 # ============================================================================
