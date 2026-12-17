@@ -37,10 +37,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python scripts/experiment/install_federation.py --all --extras dev
-          # PIP_CONSTRAINT (env, not -c) also binds the isolated build env of the
-          # mpi4jax sdist; without it the build pulls the newest jax and compiles
-          # FFI handlers the pinned runtime jaxlib rejects (API 0.5 vs 0.3).
-          PIP_CONSTRAINT=requirements_mpi.txt pip install -r requirements_mpi.txt
+          # --build-constraint binds the isolated build env of the mpi4jax sdist
+          # (pip >= 26.2 no longer applies -c/PIP_CONSTRAINT there); without it the
+          # build pulls the newest jax and compiles FFI handlers the pinned runtime
+          # jaxlib rejects (API 0.5 vs 0.3).
+          pip install -r requirements_mpi.txt --build-constraint requirements_mpi.txt
 
       - name: Run MPI Distributed Halo Tests (np=2,3,6)
         env:
