@@ -134,8 +134,15 @@ index and raw-N^2 assertions in run_oracle.py; IFS-worded error messages in the 
   (log /burg/glab/users/pg2328/_icon_oracle_build/gwd_review/codex_r4_out.txt), **GLM SHIP** (MCP reply transcribed to /burg/glab/users/pg2328/_icon_oracle_build/glm_final_review_866f1b9ef7_f344149b98.txt; GLM's
   previous SHIPs: rounds 3 at 2b817d7c21 and the 7f30db191d confirmation). Tests at
   866f1b9ef7: test_icon_wms_oracle.py 22 passed, 1 skipped; contract / param-spec ratchets
-  pass (job 11795124, 272 passed, 1 skipped). Later commits change only this record and the
-  tracker.
+  pass (job 11795124, 272 passed, 1 skipped).
+- Round 5 (head ee1874269c): GLM, asked directly by the coordinator on 7f30db191d..866f1b9ef7,
+  gave FIX: the contract's unqualified "conserves": ["momentum"] does not hold for icon_wms's
+  tendencies against its returned fluxes. ee1874269c qualifies it in sign_convention (the gate
+  admits only a list for "conserves" and rejects extra keys) and names the one skipped test.
+  Diff reviewed: **GLM SHIP** (MCP, no log kept; non-blocking: optionally repeat the caveat at
+  the icon_wms entry point), **codex SHIP** (`/burg/glab/users/pg2328/_icon_oracle_build/gwd_review/codex_r5_out.txt`).
+  Tests at ee1874269c: contracts + icon_wms oracle + param-spec 272 passed, 1 skipped (job
+  11797140). Later commits change only this record.
 
 ## ICON Cariolle ozone (aes_cariolle_ozone): dropped
 
