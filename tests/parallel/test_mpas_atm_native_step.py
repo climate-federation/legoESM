@@ -517,6 +517,28 @@ class TestNativeFullProductionParity:
         assert du > 1e-10, f"{form} and legacy agree: the form gate is vacuous"
 
 
+    def test_balanced_ps_del4_matches_serial_over_terrain(self):
+        """The p_s del4 acts on p_s*exp(phis/(R_d*T_ref)), so it reads phis in the
+        halo: sharded == serial over terrain (the BCW state is flat), and the
+        balanced form moves p_s by more than the parity tolerance (non-vacuous)."""
+        from legoesm import constants
+        _need_multi_device(2)
+        mesh, _, _, model, state0 = _build(moist=False, hybrid=True, vertical_form="as83")
+        lat, lon = jnp.asarray(mesh.latCell), jnp.asarray(mesh.lonCell)
+        phis = constants.g * 3000.0 * jnp.exp(-((lat - 0.5) ** 2 + (lon - 1.5) ** 2) / 0.1)
+        state0 = state0._replace(phis=state0.phis.replace(
+            data=phis.astype(state0.phis.data.dtype)))
+        ref = model.step(state0, _DT)
+        step, _dc = _make_sharded_step(mesh, model, 2)
+        _assert_state_close(step(state0, _DT), ref, moist=False, label="ps_del4 terrain")
+        raw = type(model)(model.mesh, model.sigma_coord,
+                          model.config._replace(ps_del4_t_ref_K=0.0))
+        dps = np.max(np.abs(np.asarray(ref.p_s.data)
+                            - np.asarray(raw.step(state0, _DT).p_s.data)))
+        print(f"\nbalanced vs raw p_s del4, one step: max dp_s {dps:.3e} Pa")
+        assert dps > _TOLS["p_s"]["atol"], dps
+
+
 # ===========================================================================
 # Packed-exchange sentinel routing (the M3d five-field pattern)
 # ===========================================================================

@@ -890,7 +890,8 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             dT = dT + vertical_del4_T_tendency(T, config.nu_vert4_T, w)
         return (du,), dT
 
-    if config.nu_del4_ps > 0 and 0.0 < config.ps_del4_t_ref_K < 100.0:
+    if config.nu_del4_ps > 0 and not (config.ps_del4_t_ref_K == 0.0
+                                      or 100.0 <= config.ps_del4_t_ref_K < float("inf")):
         raise ValueError("ps_del4_t_ref_K must be 0 (raw p_s) or >= 100 K; "
                          f"got {config.ps_del4_t_ref_K!r}")
 
