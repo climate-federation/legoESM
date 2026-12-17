@@ -332,3 +332,17 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
 - Final head 9f97bc5bec: codex SHIP, GLM SHIP (stage 3b + stage 4); job 11798454
   test_icon_turb_vertdiff.py 8 passed; library code unchanged since job 11797868
   (vertdiff/turbdiff/turbtran BITWISE_EQUAL, mutant exit 10).
+
+## Stage 5 (wiring) — authorship and merges (2026-12-17)
+
+- AUTHORSHIP: every commit up to and including 1e62106239 (stages 1-4) is
+  Claude-authored and was reviewed by codex + GLM (records above).  From 2026-12-17
+  (user directive "Use codex as lead - glm and Claude review") codex authors the code,
+  tests and harness; Claude orchestrates, runs jobs, commits and reviews; reviewers on
+  the final head are GLM + Claude.  Votes stay three-way (codex / GLM / Claude).
+- Merges (Claude, no conflicts, git auto-merge only): 8be51bcef6 = origin/
+  feat/icon-physics-small-schemes @ 2076c8a764 (PR #2960, ICON cloud cover + effective
+  radius; f344149b98 + one RULES.md-only commit); 15ee689387 = origin/main @ 65a8e07705
+  (ICON GWD/SSO).  Files changed on both sides, auto-merged: icon_inventory.json (parses),
+  driver/config.py, model_driver.py, param_collector.py, run_amip.py (all compile).  These
+  merges are in the final-head review scope.
