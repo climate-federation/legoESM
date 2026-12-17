@@ -359,7 +359,8 @@ def _with_prescribed_w(phys_state, forcing, t, state):
     return phys_state._replace(dyn_w_ls=jnp.broadcast_to(_w, state.T.data.shape))
 
 
-def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = None):
+def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = None,
+                 *, icon_turb=False):
     """Return a closure ``(state, phys_state, t) -> (tend, phys_state_out)``.
 
     Used by the time-integrator strategies so they all share the same
@@ -449,8 +450,16 @@ def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = Non
                 forcing, t, state)
 
         try:
+            icon_kwargs = {}
+            if icon_turb:
+                from legoesm.atmosphere.physics.turbulence.icon_turb import ICON_TURB_KINEMATICS
+
+                # The SCM prescribes horizontal homogeneity. Its two
+                # horizontal wind derivative fields are identically zero.
+                zero = jnp.zeros_like(state.T.data)
+                icon_kwargs = {"forcing": {ICON_TURB_KINEMATICS: (zero, zero)}}
             tend, phys_out = physics_fn(
-                state, grid, sigma_coord, phys_state=phys_state,
+                state, grid, sigma_coord, phys_state=phys_state, **icon_kwargs,
             )
         finally:
             if hook_armed:
@@ -721,6 +730,7 @@ class SingleColumnModel:
         # never use forcing.
         self._tend_fn = _tendency_fn(
             physics_fn, grid, sigma_coord, forcing=forcing,
+            icon_turb=(physics_config is not None and physics_config.turbulence.scheme == "icon_turb"),
         )
         # WRF MYNN-EDMF cold start (votes M3/N4): the FIRST step runs the
         # physics built with initflag=True, every later step ``physics_fn``
@@ -774,6 +784,11 @@ class SingleColumnModel:
         if forcing is None or forcing.prescribe != "fluxes":
             return
         turb = physics_config.turbulence
+        if turb.scheme == "icon_turb":
+            if not forcing.flux_to_closure:
+                raise ValueError("SCM prescribed fluxes with ICON turbulence require "
+                                 "flux_to_closure=True")
+            return
         if turb.scheme == "none":
             # No closure, so nothing can double-count the column injection --
             # UNLESS the flux was routed to the closure, in which case there
@@ -882,7 +897,7 @@ class SingleColumnModel:
         # the same combinations as the RK paths until a proper coupled
         # AB2 lands (Phase D codex iter-1 medium finding).
         stateful_turb = physics_config.turbulence.scheme in (
-            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu"
+            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu", "icon_turb"
         )
         # Schemes that *read* the previous ``conv_prog_profile`` or
         # ``conv_stoch_state`` — and therefore must not be advanced
@@ -1032,6 +1047,9 @@ class SingleColumnModel:
                              cell_area_m2=cell_area_m2, land_frac=land_frac)
         sigma_coord = create_sigma_coordinate(nlev, sigma_top=sigma_top, dtype=dtype)
 
+        icon_turb = physics_config.turbulence.scheme == "icon_turb"
+        if icon_turb and (q_v_profile is None or q_c_profile is None):
+            raise ValueError("ICON turbulence requires explicit SCM q_v and q_c profiles")
         needs_moist = (
             physics_config.convection.scheme != "none"
             or physics_config.microphysics.scheme != "none"
@@ -1122,10 +1140,18 @@ class SingleColumnModel:
         # prescribed skin (prescribe="T_s").  Prescribed fluxes are the
         # surface exchange already, and a case with no surface forcing has
         # none.
-        _sfc_bulk = ("default" if (forcing is not None
+        _sfc_bulk = ("default" if (not icon_turb and forcing is not None
                                    and forcing.prescribe == "T_s") else None)
         microphysics_fn = None
         _mynn = physics_config.turbulence.scheme == "mynn25"
+        if icon_turb:
+            from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+            from legoesm.grids.protocol import mean_grid_spacing_m
+
+            turbulence = materialize_sub_config(physics_config.turbulence)
+            icon_config = turbulence.icon_turb._replace(l_hori=mean_grid_spacing_m(grid))
+            physics_config = physics_config._replace(
+                turbulence=turbulence._replace(icon_turb=icon_config))
 
         def _build(cfg):
             # mynn25: the every-step build (initflag False) and the
@@ -1151,9 +1177,17 @@ class SingleColumnModel:
             )
         else:
             physics_fn, physics_fn_init = _build(physics_config)
+        icon_turb_initial = None
+        if icon_turb:
+            from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+
+            T_sfc = (forcing.T_s(t0_seconds)
+                     if forcing is not None and forcing.prescribe == "T_s" else None)
+            icon_turb_initial = icon_hydrostatic_initial_inputs(
+                physics_config.turbulence, state, grid, sigma_coord, dt, T_sfc=T_sfc)
         phys_state = init_physics_state(
             ncol=1, nlev=nlev, physics_config=physics_config,
-            dtype=dtype, prng_seed=prng_seed,
+            dtype=dtype, prng_seed=prng_seed, icon_turb_initial=icon_turb_initial,
         )
         return cls(
             physics_fn=physics_fn, state=state, phys_state=phys_state,

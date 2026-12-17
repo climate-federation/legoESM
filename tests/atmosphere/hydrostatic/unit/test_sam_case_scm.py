@@ -45,6 +45,54 @@ requires_bomex = pytest.mark.skipif(
 )
 
 
+@requires_bomex
+def test_icon_turb_bomex_single_column_budget():
+    """BOMEX L64, 60 s, three calls with the surface flux in the solver."""
+    from legoesm.atmosphere.forcing.scm.scm_forcing import compute_forcing_tendencies
+    from legoesm.atmosphere.physics._shared import compute_rho
+    from legoesm.atmosphere.physics.combined import PhysicsConfig
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+
+    case = load_sam_scm_case("bomex", nlev=64, dt=60.)
+    cfg = PhysicsConfig(
+        turbulence=TurbulenceConfig(scheme="icon_turb"),
+        radiation=RadiationConfig(scheme="none"),
+        convection=ConvectionConfig(scheme="none"),
+    )
+    forcing = case.forcing._replace(flux_to_closure=True)
+    scm = case.create_scm(
+        physics_config=cfg, cell_area_m2=1.6e9, land_frac=0., q_c_profile=jnp.zeros(64),
+        forcing=forcing, dtype=jnp.float64,
+    )
+    previous_carry = scm.phys_state.icon_turb_state
+    for _ in range(3):
+        old = scm.state
+        q_v = old.tracers["q_v"].data
+        q_c = old.tracers["q_c"].data
+        p_full = scm.sigma_coord.pressure_at_full(old.p_s.data)
+        mass = scm.sigma_coord.layer_thickness_dp(old.p_s.data) / constants.g
+        rho = compute_rho(old.T.data, p_full, q_v)
+        time = scm.t_seconds
+        large_scale = compute_forcing_tendencies(old, scm.sigma_coord, forcing, time)
+        source = large_scale.tracer_tendencies["q_v"].data
+        evap = rho[..., -1] * forcing.w_qv_s(time)
+        new = scm.step()
+        for leaf in jax.tree.leaves((new, scm.phys_state)):
+            assert bool(jnp.all(jnp.isfinite(leaf)))
+        np.testing.assert_array_equal(new.p_s.data, old.p_s.data)
+        dq = (new.tracers["q_v"].data - q_v) + (new.tracers["q_c"].data - q_c)
+        actual = jnp.sum(mass * dq, axis=-1)
+        expected = scm.dt * (evap + jnp.sum(mass * source, axis=-1))
+        # Updating humidity rounds each stored tracer before the subtraction.
+        # Bound that rounding in the stored column water, even if net E plus
+        # large-scale drying nearly cancels.
+        roundoff = jnp.finfo(q_v.dtype).eps * jnp.sum(mass * (q_v + q_c), axis=-1)
+        np.testing.assert_array_less(jnp.abs(actual - expected), roundoff)
+    assert bool(jnp.any(scm.phys_state.icon_turb_state != previous_carry))
+
+
 # --- dispatch hardening -----------------------------------------------------
 
 def test_unknown_case_raises():

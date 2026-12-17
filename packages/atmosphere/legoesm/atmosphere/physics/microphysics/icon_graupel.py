@@ -481,6 +481,9 @@ def _fixed_constants() -> dict[str, float]:
         sgdepw_b=_SGDEPW_B, ssdepe_a=_SSDEPE_A, ssdepe_b=_SSDEPE_B, sgdepe_a=_SGDEPE_A,
         sgdepe_b=_SGDEPE_B, evap_a=_EVAP_A, evap_b=_EVAP_B, evap_c=_EVAP_C, n0fac_q=_N0FAC_Q,
     )
+    # read by the ICON effective-radius port (get_params_for_reff_coefficients /
+    # get_cloud_number; vote E2 in .physics-validator/icon_oracle/effective_radius/port/RULES.md)
+    f.update(zami=_ZAMI, zbms=_ZBMS, cloud_num=_ICON_CLOUD_NUM)
     f.update({f"mma{i + 1}": v for i, v in enumerate(_MMA)})
     f.update({f"mmb{i + 1}": v for i, v in enumerate(_MMB)})
     return f
@@ -504,7 +507,7 @@ def _powi4(x):
     return x2 * x2
 
 
-def _poly_n0s(m, ztc, nnr):
+def poly_n0s(m, ztc, nnr):
     """gscp_graupel.f90:769-775 Field et al. (2005) moment polynomial, Fortran order."""
     return (m[0] + m[1] * ztc + m[2] * nnr + m[3] * ztc * nnr + m[4] * (ztc * ztc)
             + m[5] * (nnr * nnr) + m[6] * (ztc * ztc) * nnr + m[7] * ztc * (nnr * nnr)
@@ -618,8 +621,8 @@ def _level(c, opts, sw, carry, x):
     else:
         ztc = smooth_max_c1(smooth_min_c1(tg - t0, c["n0s_tc_max"], wt), c["n0s_tc_min"], wt)
     nnr = c["n0s_nnr"]
-    alf = _exp(_poly_n0s([c[f"mma{i}"] for i in range(1, 11)], ztc, nnr) * c["zlog_10"])
-    bet = _poly_n0s([c[f"mmb{i}"] for i in range(1, 11)], ztc, nnr)
+    alf = _exp(poly_n0s([c[f"mma{i}"] for i in range(1, 11)], ztc, nnr) * c["zlog_10"])
+    bet = poly_n0s([c[f"mmb{i}"] for i in range(1, 11)], ztc, nnr)
     m2s = sw.safe(qsg * rhog / c["zams"], llqs)
     m3s = alf * _exp(bet * _log(m2s))
     hlp = c["zn0s1"] * _exp(c["zn0s2"] * ztc)

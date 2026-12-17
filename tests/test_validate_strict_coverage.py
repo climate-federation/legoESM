@@ -54,6 +54,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         # table); membership-checked in validate_strict since the cam_l32 lane.
         "vertical_coord",
         "cloud_scheme",
+        "cloud_r_eff_scheme",  # repo / icon_nwp radii (ICON effective radius port)
         "cloud_diagnostic_condensate_scheme",
         # Cloud-fraction RH saturation curve ("liquid" | "mixed_phase"), the
         # #1521 ice-saturation fix; membership-checked in validate_strict.

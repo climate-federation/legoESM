@@ -221,6 +221,54 @@ def _mpas_setup(n=3, nlev=8):
     return model, state
 
 
+def test_mpas_icon_turbulence_advances_the_seeded_carry():
+    """The real Voronoi factory computes H1 from edge winds and routes vapour and liquid."""
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        icon_hydrostatic_initial_inputs,
+        make_turbulence_physics,
+    )
+    from legoesm.core.field import Field
+
+    model, state = _mpas_setup(n=1, nlev=8)
+    mesh, sigma = model.mesh, model.sigma_coord
+    ncol, nlev = state.T.data.shape
+    land_frac = jnp.zeros(ncol)
+    state = state._replace(tracers={
+        "q_v": Field(data=0.01 * jnp.broadcast_to(sigma.sigma_full, (ncol, nlev)),
+                     name="q_v", units="kg/kg"),
+        "q_c": Field(data=jnp.zeros((ncol, nlev)), name="q_c", units="kg/kg"),
+    })
+    turb = TurbulenceConfig(scheme="icon_turb")
+    cfg = _tke_physics_config()._replace(turbulence=turb)
+    initial = icon_hydrostatic_initial_inputs(turb, state, mesh, sigma, 60.,
+                                               land_frac=land_frac)
+    phys = init_physics_state(ncol, nlev, cfg, icon_turb_initial=initial)
+    step = make_turbulence_physics(turb, "mpas", 60., f_land=land_frac)
+    tendencies, updates = step(state, mesh, sigma, phys_state=phys)
+    assert {"q_v", "q_c"} <= tendencies.tracer_tendencies.keys()
+    assert bool(jnp.all(jnp.isfinite(tendencies.du_dt.data)))
+    assert bool(jnp.all(jnp.isfinite(updates["icon_turb_state"])))
+    assert bool(jnp.any(updates["icon_turb_state"] != phys.icon_turb_state))
+
+
+def test_icon_turbulence_spacing_uses_global_mpas_grid():
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import build_physics_pipeline, mean_grid_spacing_m
+    from legoesm.parallel.voronoi_partition import build_local_mesh, partition_voronoi_mesh
+
+    model, _ = _mpas_setup(n=2, nlev=8)
+    mesh = model.mesh
+    partition = partition_voronoi_mesh(mesh, 4, 0, method="geometric")
+    local_mesh = build_local_mesh(mesh, partition)
+    global_spacing = mean_grid_spacing_m(mesh)
+    assert mean_grid_spacing_m(local_mesh) != global_spacing
+    config = ExperimentConfig(turbulence="icon_turb", radiation="none",
+                              convection="none", microphysics="none")
+    pipe = build_physics_pipeline(local_mesh, model.sigma_coord, config, spacing_grid=mesh)
+    assert pipe.turbulence_config.l_hori == global_spacing
+
+
 def test_latlon_step_threads_seeded_carry():
     """Lat-lon C-grid PE: carry threads through step / step_with_physics
     and advances exactly once per step (issue #413 lift)."""
@@ -655,6 +703,92 @@ def _mpas_driver_cfg(**overrides):
     )
     base.update(overrides)
     return ExperimentConfig(**base)
+
+
+@pytest.mark.usefixtures("allow_version_drift")
+def test_pre_icon_checkpoint_defaults_to_inactive_placeholders(tmp_path):
+    """Resume an old MPAS checkpoint while preserving its existing carry."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.model_driver import ModelDriver
+
+    cfg = _mpas_driver_cfg(turbulence=ExperimentConfig().turbulence)
+    original = ModelDriver(cfg, output_dir=tmp_path / "original")
+    original.setup()
+    assert original.run() == "COMPLETED"
+    checkpoint = sorted((tmp_path / "original").glob("checkpoint_day_*.npz"))[-1]
+    old_checkpoint = tmp_path / "pre_icon.npz"
+    added = {"physstate_icon_turb_state", "physstate_qc_sgs"}
+    with np.load(checkpoint) as saved:
+        assert added.issubset(saved.files)
+        np.savez(old_checkpoint, **{k: saved[k] for k in saved.files if k not in added})
+
+    resumed = ModelDriver(cfg, output_dir=tmp_path / "resumed")
+    resumed.setup()
+    resumed.load_checkpoint(old_checkpoint)
+    assert resumed.run() == "COMPLETED"
+    for name in ("icon_turb_state", "qc_sgs"):
+        actual = getattr(resumed._mpas_phys_state, name)
+        assert actual.shape == (resumed.state.T.data.shape[0], 1, 1)
+        np.testing.assert_array_equal(actual, 0)
+    for name, expected in original._mpas_phys_state._asdict().items():
+        if expected is not None:
+            np.testing.assert_array_equal(getattr(resumed._mpas_phys_state, name), expected)
+
+
+def test_mpas_icon_turbulence_driver_cold_start(tmp_path):
+    from legoesm.driver.model_driver import ModelDriver
+
+    cfg = _mpas_driver_cfg(turbulence="icon_turb", microphysics="sundqvist")
+    cfg = cfg._replace(grid=cfg.grid._replace(nlev=8, resolution=1))
+    driver = ModelDriver(cfg, output_dir=tmp_path)
+    driver.setup()
+    assert driver.run() == "COMPLETED"
+    packed = driver._mpas_phys_state.icon_turb_state
+    assert packed.shape == (driver.state.T.data.shape[0], 8, 9)
+    assert bool(jnp.all(jnp.isfinite(packed)))
+    assert bool(jnp.any(packed[:, 7, 1:-1] != 0))
+    np.testing.assert_array_equal(packed[:, 5:7], 0)
+
+
+def test_spectral_icon_turbulence_checkpoint_roundtrip(tmp_path):
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
+    from legoesm.driver.model_driver import ModelDriver
+
+    dt = 60.
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="gaussian", resolution=8, nlev=8,
+                        vertical_coord="sigma"),
+        dycore=DycoreConfig(discretization="spectral", time_integrator="leapfrog_si",
+                           energy_fixer=False, dt=dt),
+        output=OutputConfig(checkpoint_days=0, diag_days=1),
+        days=2 * dt / 86400, dataset="analytical", precision="fp64",
+        radiation="gray", microphysics="sundqvist", convection="none",
+        turbulence="icon_turb", cloud_scheme="none",
+    )
+    driver = ModelDriver(cfg, output_dir=tmp_path / "first")
+    driver.setup()
+    assert driver.run() == "COMPLETED"
+    expected = driver.model._phys_state.icon_turb_state
+    assert bool(jnp.any(expected[:, 7] != 0))
+    driver.save_checkpoint(2, driver._current_day)
+    checkpoint, = (tmp_path / "first").glob("checkpoint_day_*.npz")
+
+    resumed = ModelDriver(cfg, output_dir=tmp_path / "resumed")
+    resumed.setup()
+    step, _ = resumed.load_checkpoint(checkpoint)
+    assert step == 2
+    np.testing.assert_array_equal(resumed._carry_aux["physstate_icon_turb_state"], expected)
+    # Exercise the cloud field's checkpoint transport with a synthetic
+    # diagnostic. The spectral KOE operator is not involved in this test.
+    qc_sgs = jnp.full((expected.shape[0], cfg.grid.nlev), 1e-5)
+    driver.config = cfg._replace(cloud_scheme="icon_koe")
+    driver.model._phys_state = driver.model._phys_state._replace(qc_sgs=qc_sgs)
+    driver.save_checkpoint(2, driver._current_day + 1.)
+    cloud_checkpoint = max((tmp_path / "first").glob("checkpoint_day_*.npz"))
+    assert cloud_checkpoint != checkpoint
+    resumed.config = driver.config
+    resumed.load_checkpoint(cloud_checkpoint)
+    np.testing.assert_array_equal(resumed._carry_aux["physstate_qc_sgs"], qc_sgs)
 
 
 def test_mpas_load_then_save_without_run_refuses_and_drops_stale(tmp_path):

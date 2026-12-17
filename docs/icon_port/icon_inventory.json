@@ -2010,28 +2010,31 @@
     "file": "src/atm_phy_schemes/turb_diffusion.f90",
     "line": 273,
     "name": "turbdiff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); banked path only (votes T1, T5b; edr/tur_len_scale associated or not), other selectors raise; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6)"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
     "line": 217,
     "name": "turbtran",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); it_end=1, ltkeinp/igz0inp>0 raise; tfm/tfv identically 1 and tkr unchanged off the init call on this bank; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
     "line": 2225,
     "name": "diag_level",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); 10 m surface-layer branch (k_2d==ke) UNCOVERED, no fixture column has h_atm < 10 m; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
@@ -2046,46 +2049,51 @@
     "file": "src/atm_phy_schemes/turb_transfer.f90",
     "line": 2362,
     "name": "alpha0_char",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); imode_charpar=2 only; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 242,
     "name": "turb_setup",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); closure coefficients only (closure()); RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 438,
     "name": "init_basic_atmo_turb",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran call variant (k_is_km, lextinit), ltkeinp branches not ported; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's init call bitwise"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 602,
     "name": "adjust_satur_equil",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran's two call variants only (tran, 2m); RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's two calls bitwise (smoothing of those = 3b)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 1045,
     "name": "solve_turb_budgets",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran surface-level call only; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff call (imode_stke=1, circulation term, edr) bitwise (smoothing = 3b)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2100,37 +2108,41 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 1959,
     "name": "turb_cloud",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); icldtyp=2, imode_stadlim=2; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 2216,
     "name": "vert_grad_diff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2; inlined into vertdiff for its default call (lsfgrduse, igrdcon=0, itndcon=0, no r_air)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 2683,
     "name": "prep_impl_vert_diff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); lsflucond=ldynimpwt=lprecondi=F, k_tp=1, k_sf=ke1; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6); stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2 (k_tp=0, lsflucond T/F)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 2858,
     "name": "calc_impl_vert_diff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); itndcon=0, lsflucond=lprecondi=leff_flux=F; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6); stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2 (k_tp=0, lsflucond T/F)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2145,37 +2157,41 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3225,
     "name": "bound_level_interp",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); depth+auxil present, k=2..ke; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3365,
     "name": "zbnd_val",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3375,
     "name": "zexner",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3385,
     "name": "zpsat_w",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2190,10 +2206,11 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3404,
     "name": "zqvap",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil/turb_cloud; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2208,19 +2225,21 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3427,
     "name": "zdqsdt",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
    },
    {
     "file": "src/atm_phy_schemes/turb_vertdiff.f90",
     "line": 107,
     "name": "vertdiff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2; banked path only (V22): itndcon=0, lsfluse=lsflcnd=T, no expcor/cirflx/tracers/canopy"
    }
   ],
   "nwp_vdiff": [
@@ -3310,55 +3329,61 @@
     "file": "src/atm_phy_schemes/mo_cover_cosmo.f90",
     "line": 63,
     "name": "cover_cosmo",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icldm_rad=3 branch only (the one ICON NWP calls); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cloud_cover.f90",
     "line": 47,
     "name": "cloud_cover_simple",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "cases 0 and 5; oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
     "line": 68,
     "name": "cldcov_koe_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
     "line": 82,
     "name": "cldcov_koe",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
     "line": 37,
     "name": "cldcov_koe_public_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
     "line": 47,
     "name": "cldcov_koe_public",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    }
   ],
   "nwp_effective_radius": [
@@ -3366,127 +3391,141 @@
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 48,
     "name": "one_mom_reff_coefficients",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 198,
     "name": "one_mom_calculate_ncn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 439,
     "name": "two_mom_reff_coefficients_for_gscp3",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 522,
     "name": "init_reff_calc",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 772,
     "name": "reff_coeff_monodisperse_spherical",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 791,
     "name": "mapping_indices",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 922,
     "name": "mapping_indices_gscp3",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1037,
     "name": "calculate_reff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1214,
     "name": "calculate_ncn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1383,
     "name": "combine_reff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1427,
     "name": "set_max_reff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_types.f90",
     "line": 108,
     "name": "t_reff_calc_construct",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_types.f90",
     "line": 130,
     "name": "t_reff_calc_destruct",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_types.f90",
     "line": 150,
     "name": "t_reff_calc_dom_destruct",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
    }
   ],
   "aes_muphys_graupel": [

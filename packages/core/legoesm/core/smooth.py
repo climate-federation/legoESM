@@ -474,6 +474,22 @@ def positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array
     return jnp.where(t >= 1.0, x, x * t * (2.0 - t))
 
 
+def sqrt_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array:
+    """C1 ``sqrt(max(x, 0))`` (RULE 5), :func:`sqrt_c1` with its band set relative to
+    ``scale``: exactly 0 for ``x <= 0``, exactly ``sqrt(x)`` from ``b = width*scale``
+    on, ``sqrt(b) t**2 (2.5 - 1.5 t)`` with ``t = x/b`` between (value and slope match
+    at both joins).  Square roots only of masked positive arguments, so the gradient is
+    finite.  ``width = 0`` is ``jnp.sqrt(jnp.maximum(x, 0))``."""
+    if width == 0:
+        return jnp.sqrt(jnp.maximum(x, 0.0))
+    b = width * scale
+    t = _unit_ramp(x, b)
+    above = t >= 1.0
+    root = jnp.sqrt(jnp.where(above, x, 1.0))
+    bridge = jnp.sqrt(jnp.where(b > 0.0, b, 1.0)) * t * t * (2.5 - 1.5 * t)
+    return jnp.where(above, root, bridge)
+
+
 def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:
     """C1 ``max(a, b)`` (RULE 5) with the band ``|a - b| < width*(|a| + |b|)/2``
     relative to the operands (dimensionless static ``width``): exact outside it,

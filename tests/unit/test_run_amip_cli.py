@@ -23,6 +23,23 @@ from scripts.run.run_amip import (
 )
 
 
+def test_icon_turbulence_selector():
+    from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
+    from legoesm.atmosphere.physics.turbulence.integration import get_turbulence_fn
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--turbulence", "icon_turb"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+    cfg.validate_strict()
+    turbulence = turbulence_config_for(cfg)
+    name, kernel, _ = get_turbulence_fn(turbulence)
+    assert name == cfg.turbulence == "icon_turb"
+    assert kernel is icon_turb_turbulence
+    with pytest.raises(ValueError, match="Unknown turbulence scheme"):
+        get_turbulence_fn(turbulence._replace(scheme="icon_typo"))
+
+
 def test_spectral_scheme_fallback():
     p = build_arg_parser()
     base = ["--grid-type", "gaussian", "--discretization", "spectral",
@@ -3672,6 +3689,36 @@ def test_cloud_saturation_scheme_validate():
     with pytest.raises(ValueError, match="cloud_saturation_scheme"):
         ExperimentConfig(cloud_saturation_scheme="bogus").validate_strict()
     ExperimentConfig(cloud_saturation_scheme="mixed_phase").validate_strict()
+
+
+def test_cloud_r_eff_scheme_round_trips_threads_and_validates():
+    """--cloud-r-eff-scheme / --cloud-icon-reff-hard-limit round-trip into
+    ExperimentConfig and thread into the CloudConfig the radiation path builds;
+    unset = 'repo' (unchanged radii); an unknown scheme fails validate_strict."""
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    from legoesm.driver.config import ExperimentConfig
+    from types import SimpleNamespace
+    from legoesm.driver.model_driver import _standalone_cloud_config
+    from legoesm.driver.physics_pipeline import PhysicsPipeline
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cloud-r-eff-scheme", "icon_nwp",
+        "--cloud-icon-reff-hard-limit"]), parser))
+    assert (cfg.cloud_r_eff_scheme, cfg.cloud_icon_reff_hard_limit) == ("icon_nwp", True)
+    # both radiation lanes: the standalone (MPAS / spectral) builder and the FV
+    # pipeline's (attributes as build_physics_pipeline sets them)
+    pipe = SimpleNamespace(_cloud_r_eff_scheme=cfg.cloud_r_eff_scheme,
+                           _cloud_icon_reff_hard_limit=cfg.cloud_icon_reff_hard_limit)
+    for cc in (_standalone_cloud_config(cfg, "sundqvist"),
+               PhysicsPipeline.resolved_cloud_config(pipe, "sundqvist", False)):
+        assert (cc.r_eff_scheme, cc.icon_reff_hard_limit) == ("icon_nwp", True)
+    d = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert (d.cloud_r_eff_scheme, d.cloud_icon_reff_hard_limit) == ("repo", False)
+    assert build_cloud_config(d.cloud_scheme).r_eff_scheme == "repo"
+    with pytest.raises(ValueError, match="cloud_r_eff_scheme"):
+        ExperimentConfig(cloud_r_eff_scheme="bogus").validate_strict()
+    ExperimentConfig(cloud_r_eff_scheme="icon_nwp").validate_strict()
 
 
 def test_louis_cloudtop_entrainment_efficiency_flows_to_config():

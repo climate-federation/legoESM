@@ -676,7 +676,7 @@ _CLUBB_LITE_WARNED = False  # one stand-in warning per process
 
 VALID_TURBULENCE = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
-    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "none",
+    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "none",
 )
 
 VALID_RADIATION = ("none", "gray", "rrtmgp", "rrtmg", "ecrad_ifs")
@@ -1172,6 +1172,11 @@ class ExperimentConfig(NamedTuple):
     # Zero cover then also removes EXPLICIT ice condensate from the radiative
     # subcolumns, so the model's own cirrus was radiatively invisible there.
     cloud_saturation_scheme: str = "mixed_phase"
+    # Radiative effective radii (CloudConfig.r_eff_scheme): "repo" (default,
+    # unchanged) or "icon_nwp" (ICON mo_reff_main, icalc_reff 1/2);
+    # cloud_icon_reff_hard_limit selects ICON's hard switches.
+    cloud_r_eff_scheme: str = "repo"
+    cloud_icon_reff_hard_limit: bool = False
     #   cloud_p_xr / cloud_alpha_xr — Xu-Randall cloud-fraction sensitivity
     #   knobs; HIGHER p_xr / LOWER alpha_xr => fraction stays fractional as
     #   moisture rises (flattens the overcast runaway).
@@ -3575,6 +3580,12 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 f"cloud_saturation_scheme must be one of {_valid_sat}, "
                 f"got {self.cloud_saturation_scheme!r}"
+            )
+        _valid_reff = ("repo", "icon_nwp")
+        if self.cloud_r_eff_scheme not in _valid_reff:
+            errors.append(
+                f"cloud_r_eff_scheme must be one of {_valid_reff}, "
+                f"got {self.cloud_r_eff_scheme!r}"
             )
         if (self.cloud_partial_coverage_optics != "none"
                 and self.cloud_vertical_overlap_optics != "none"):

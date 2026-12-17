@@ -331,6 +331,11 @@ class PhysicsState(NamedTuple):
     # cold start).  Appended LAST.
     mf_cloudfrac: jnp.ndarray = None
     mf_qc: jnp.ndarray = None
+    # ICON COSMO turbulence carry, packed by turbulence.icon_turb on half
+    # levels. The separate KOE sub-grid liquid history lives on full levels.
+    # Inactive fields are (ncol, 1, 1) zero placeholders.
+    icon_turb_state: jnp.ndarray = None
+    qc_sgs: jnp.ndarray = None
 
 
 # State fields that are run-level INPUTS rather than physics memory.
@@ -367,6 +372,8 @@ def init_physics_state(
     *,
     dtype=None,
     prng_seed: int = 0,
+    icon_turb_initial=None,
+    icon_checkpoint=None,
 ) -> PhysicsState:
     """Create initial physics state with correct shapes and defaults.
 
@@ -388,6 +395,11 @@ def init_physics_state(
         forces every physics step to read/write the persistent state
         at f64 even though the column physics path runs at f32, which
         doubles the GPU bandwidth on the prognostic carry.
+    icon_turb_initial : IconTurbInitialization or None
+        Host column and surface fields for the ICON cold-start calls.
+    icon_checkpoint : dict or None
+        On restart, the persisted ``physstate_*`` payload. ICON schemes
+        require their corresponding full-size leaves in that payload.
 
     Returns
     -------
@@ -504,6 +516,38 @@ def init_physics_state(
     # overwrites it each step and radiation reads it when cloud_scheme="clubb".
     cloud_fraction = jnp.zeros((ncol, nlev), dtype=dtype)
 
+    icon_turb_state = jnp.zeros((ncol, 1, 1), dtype=dtype)
+    qc_sgs = jnp.zeros_like(icon_turb_state)
+    if turb_cfg.scheme == "icon_turb":
+        from legoesm.atmosphere.physics.turbulence.icon_turb import (
+            icon_turb_carry_shape,
+            initialize_icon_turb,
+            require_icon_turb_carry,
+        )
+        from legoesm.atmosphere.physics.turbulence.icon_turb_utilities import IconTurbConfig
+
+        icon_turb_carry_shape(ncol, nlev)
+        if icon_checkpoint is not None:
+            saved = icon_checkpoint.get("physstate_icon_turb_state")
+            icon_turb_state = require_icon_turb_carry(saved, ncol, nlev)
+        else:
+            if icon_turb_initial is None:
+                # V4: require the initial host column and surface.
+                raise ValueError("ICON turbulence cold start requires the initial atmospheric "
+                                 "column and surface state (icon_turb_initial)")
+            icon_cfg = turb_cfg.icon_turb.kernel if turb_cfg.icon_turb is not None else IconTurbConfig()
+            icon_turb_state = initialize_icon_turb(icon_cfg, icon_turb_initial)
+            require_icon_turb_carry(icon_turb_state, ncol, nlev)
+        icon_turb_state = jnp.asarray(icon_turb_state, dtype=dtype)
+    if physics_config.radiation.cloud_scheme == "icon_koe":
+        if turb_cfg.scheme != "icon_turb":
+            raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+        if icon_checkpoint is None:
+            qc_sgs = jnp.zeros((ncol, nlev), dtype=dtype)
+        else:
+            qc_sgs = jnp.asarray(require_icon_qc_sgs(
+                icon_checkpoint.get("physstate_qc_sgs"), ncol, nlev), dtype=dtype)
+
     return _strong_types(PhysicsState(
         tke=tke,
         conv_prog_profile=conv_prog_profile,
@@ -542,6 +586,8 @@ def init_physics_state(
         zc_q_v_prev=_zc_seed(physics_config, (ncol, nlev), dtype),
         zc_p_s_prev=_zc_seed(physics_config, (ncol,), dtype),
         sfclay=_init_sfclay(ncol, physics_config, dtype),
+        icon_turb_state=icon_turb_state,
+        qc_sgs=qc_sgs,
     ))
 
 
@@ -552,6 +598,16 @@ def _strong_types(phys_state):
     return jax.tree_util.tree_map(
         lambda x: jnp.asarray(x, dtype=x.dtype) if getattr(x, "weak_type", False) else x,
         phys_state)
+
+
+def require_icon_qc_sgs(stored, ncol, nlev):
+    """C5: require the KOE liquid history when it is consumed."""
+    if stored is None or stored.shape != (ncol, nlev):
+        raise ValueError(
+            f"cloud_scheme='icon_koe' requires PhysicsState.qc_sgs of shape "
+            f"{(ncol, nlev)}, got {getattr(stored, 'shape', None)}."
+        )
+    return stored
 
 
 def _zc_seed(physics_config, shape, dtype):
@@ -603,6 +659,11 @@ def update_physics_state(phys_state, updates):
     """
     if phys_state is None:
         return None
+    icon_turb_state = updates.get("icon_turb_state", phys_state.icon_turb_state)
+    if "icon_sso" in updates:
+        from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_sso
+
+        icon_turb_state = with_icon_sso(icon_turb_state, *updates["icon_sso"])
     return PhysicsState(
         tke=updates.get("tke", phys_state.tke),
         conv_prog_profile=updates.get(
@@ -686,6 +747,8 @@ def update_physics_state(phys_state, updates):
         five_carry=updates.get("five_carry", phys_state.five_carry),
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),
         mf_qc=updates.get("mf_qc", phys_state.mf_qc),
+        icon_turb_state=icon_turb_state,
+        qc_sgs=updates.get("qc_sgs", phys_state.qc_sgs),
     )
 
 

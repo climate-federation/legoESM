@@ -1,0 +1,259 @@
+"""ICON COSMO host state, cold start and column coupling."""
+
+from types import SimpleNamespace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+
+from legoesm import constants
+from legoesm.atmosphere.physics.combined import PhysicsConfig
+from legoesm.atmosphere.physics.physics_state import init_physics_state, update_physics_state
+from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+from legoesm.atmosphere.physics.turbulence.icon_turb import (
+    IconTurbColumn,
+    IconTurbInitialization,
+    IconTurbSurface,
+    icon_half_level_kinematics,
+    icon_turb_turbulence,
+    initialize_icon_turb,
+    pack_icon_turb_carry,
+    unpack_icon_turb_carry,
+)
+from legoesm.atmosphere.physics.turbulence.icon_turb_utilities import IconTurbConfig
+from legoesm.atmosphere.physics.turbulence.icon_turb_vertdiff import host_vertdiff
+from legoesm.atmosphere.physics.turbulence.integration import (
+    _read_turb_carry,
+    turbulence_carry_field,
+    turbulence_scheme_traits,
+)
+
+
+@pytest.fixture
+def initial_column():
+    z_half = jnp.array([[6000., 4700., 3500., 2400., 1500., 700., 200., 50., 0.]])
+    z_full = 0.5 * (z_half[:, 1:] + z_half[:, :-1])
+    p_half = constants.p_ref * jnp.exp(-z_half / 8500)
+    p_full = constants.p_ref * jnp.exp(-z_full / 8500)
+    temperature = 300. - 0.006 * z_full
+    column = IconTurbColumn(
+        u=5. + 0.001 * z_full, v=1. - 0.0001 * z_full,
+        temperature=temperature, q_v=0.014 * jnp.exp(-z_full / 2000),
+        q_c=jnp.zeros_like(z_full), p_full=p_full, p_half=p_half,
+        z_full=z_full, z_half=z_half, rho=p_full / (constants.R_d * temperature),
+        layer_mass=jnp.diff(p_half, axis=-1) / constants.g,
+    )
+    one = jnp.ones_like(p_half[:, 0])
+    surface = IconTurbSurface(
+        T_sfc=301. * one, q_sfc=0.018 * one, z0=0.001 * one,
+        land_frac=0. * one, sea_ice_frac=0. * one, sai=1.5 * one,
+        l_pat=0. * one, trop_mask=one, innertrop_mask=one,
+    )
+    return IconTurbInitialization(column, surface, 3000. * one, 5, 60.)
+
+
+def test_cold_start_and_carry(initial_column):
+    cfg = PhysicsConfig(turbulence=TurbulenceConfig(scheme="icon_turb"))
+    phys = init_physics_state(1, 8, cfg, icon_turb_initial=initial_column)
+    packed = phys.icon_turb_state
+    assert packed.shape == (1, 8, 9)
+    assert bool(jnp.all(jnp.isfinite(packed)))
+    carry = unpack_icon_turb_carry(packed)
+    assert bool(jnp.all(carry.tke > 0))
+    assert bool(jnp.all(carry.tkvm[:, 1:] > 0))
+    assert bool(jnp.all(carry.tkvh[:, 1:] > 0))
+    assert float(carry.tvm[0]) > 0
+    np.testing.assert_array_equal(packed[:, 4, 8:], 0)
+    np.testing.assert_array_equal(packed[:, 5:], 0)
+
+    # Distinct nonzero values make a swapped row or coefficient slot visible.
+    packed = pack_icon_turb_carry(carry._replace(ut_sso=initial_column.column.u,
+                                                 vt_sso=initial_column.column.v))
+    np.testing.assert_array_equal(packed[:, 5, :-1], initial_column.column.u)
+    np.testing.assert_array_equal(packed[:, 6, :-1], initial_column.column.v)
+    np.testing.assert_array_equal(packed[:, 5:7, -1], 0)
+    np.testing.assert_array_equal(pack_icon_turb_carry(unpack_icon_turb_carry(packed)), packed)
+    updated = update_physics_state(phys, {"icon_turb_state": packed})
+    field = turbulence_carry_field("icon_turb", None)
+    assert turbulence_scheme_traits("icon_turb").carries_energy
+    np.testing.assert_array_equal(_read_turb_carry(updated, field, 1, 8, None, None), packed)
+
+
+@pytest.mark.parametrize("stored", [None, jnp.zeros((1, 1, 1))])
+def test_runtime_refuses_missing_or_placeholder_carry(stored):
+    phys = init_physics_state(1, 8, PhysicsConfig())._replace(icon_turb_state=stored)
+    with pytest.raises(ValueError, match=r"requires PhysicsState.icon_turb_state"):
+        _read_turb_carry(phys, "icon_turb_state", 1, 8, None, None)
+
+
+def test_icon_checkpoint_requires_its_selected_leaves(initial_column):
+    default = PhysicsConfig()
+    with pytest.raises(ValueError, match="requires turbulence='icon_turb'"):
+        init_physics_state(1, 8, default._replace(
+            radiation=default.radiation._replace(cloud_scheme="icon_koe")))
+    cfg = default._replace(turbulence=TurbulenceConfig(scheme="icon_turb"))
+    with pytest.raises(ValueError, match="initial atmospheric"):
+        init_physics_state(1, 8, cfg)
+    with pytest.raises(ValueError, match=r"nlev \+ 1 >= 8"):
+        init_physics_state(1, 6, cfg, icon_turb_initial=initial_column)
+    with pytest.raises(ValueError, match=r"requires PhysicsState.icon_turb_state"):
+        init_physics_state(1, 8, cfg, icon_checkpoint={})
+
+    cfg = cfg._replace(radiation=cfg.radiation._replace(cloud_scheme="icon_koe"))
+    phys = init_physics_state(1, 8, cfg, icon_turb_initial=initial_column)
+    payload = {"physstate_icon_turb_state": phys.icon_turb_state}
+    with pytest.raises(ValueError, match=r"requires PhysicsState.qc_sgs"):
+        init_physics_state(1, 8, cfg, icon_checkpoint=payload)
+    payload["physstate_qc_sgs"] = initial_column.column.q_v
+    restored = init_physics_state(1, 8, cfg, icon_checkpoint=payload)
+    np.testing.assert_array_equal(restored.icon_turb_state, phys.icon_turb_state)
+    np.testing.assert_array_equal(restored.qc_sgs, initial_column.column.q_v)
+
+
+def test_gwd_captures_only_orographic_acceleration(monkeypatch, initial_column):
+    from legoesm.atmosphere.physics.gravity_wave_drag import integration as gwd
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.output import GWDOutput
+
+    col = initial_column.column
+
+    def backend(config):
+        # Distinct nonzero components so forwarding total GWD fails.
+        scale = -2e-4 if config.scheme == "lindzen" else -5e-4
+        output = GWDOutput(
+            col.u * scale, col.v * scale, jnp.zeros_like(col.u), jnp.zeros_like(col.u[:, 0]))
+        return config.scheme, lambda *args, **kwargs: output, None
+
+    monkeypatch.setattr(gwd, "get_gwd_fn", backend)
+    cfg = GravityWaveDragConfig(scheme="lindzen+rayleigh")
+    out, spectrum = gwd._combined_gwd(
+        col.u, col.v, col.temperature, col.p_full, col.p_half, col.z_full, col.z_half,
+        col.rho, jnp.zeros(1), 60., cfg, None)
+    ps = init_physics_state(
+        1, 8, PhysicsConfig(turbulence=TurbulenceConfig(scheme="icon_turb")),
+        icon_turb_initial=initial_column,
+    )
+    old = ps.icon_turb_state
+    updates = gwd._gwd_carry_with_icon_sso(ps, cfg.scheme, out, spectrum)
+    new = update_physics_state(ps, updates).icon_turb_state
+    np.testing.assert_array_equal(new[:, 5, :-1], -2e-4 * col.u)
+    np.testing.assert_array_equal(new[:, 6, :-1], -2e-4 * col.v)
+    np.testing.assert_array_equal(new[:, :5], old[:, :5])
+    np.testing.assert_array_equal(new[:, 7:], old[:, 7:])
+    assert bool(jnp.all(out.du_dt != new[:, 5, :-1]))
+
+
+def _kinematics_sample(cfg, deformation):
+    # Unequal height weights exercise interpolation in height, not an average.
+    z = jnp.array([[3., 1.]])
+    zh = jnp.array([[4., 1.5, 0.]])
+    return icon_half_level_kinematics(cfg, deformation, jnp.array([[4., 2.]]),
+                                      z, zh, jnp.array([3000.]))
+
+
+def test_h3_hard_interpolates_magnitude_then_squares():
+    cfg = IconTurbConfig(positive_part_rel_width=0.)
+    hdef2, hdiv = _kinematics_sample(cfg, jnp.array([[1., 9.]]))
+    np.testing.assert_array_equal(hdef2, [[0., 6.25, 0.]])
+    np.testing.assert_array_equal(hdiv, [[0., 2.5, 0.]])
+
+
+def test_h3_smooth_gap():
+    cfg = IconTurbConfig()
+    band = cfg.positive_part_rel_width * (cfg.vel_min / 3000.) ** 2
+    fractions = jnp.array([[0.25, 0.5], [0., 2.], [2., 3.]])
+    hard = _kinematics_sample(cfg._replace(positive_part_rel_width=0.), band * fractions)[0]
+    smooth = _kinematics_sample(cfg, band * fractions)[0]
+    # Gap divided by band, per column. First column lies inside the bridge.
+    # The second has a zero and an above-band value. The third is all exact.
+    expected = [(0.25 * 0.1328125 + 0.75 * 0.4375) ** 2
+                - (0.25 * np.sqrt(0.25) + 0.75 * np.sqrt(0.5)) ** 2, 0., 0.]
+    np.testing.assert_allclose((smooth - hard)[:, 1] / band, expected, rtol=1e-6, atol=1e-12)
+
+
+def test_h3_smooth_gradient():
+    cfg = IconTurbConfig()
+    band = cfg.positive_part_rel_width * (cfg.vel_min / 3000.) ** 2
+
+    def evaluate(x):
+        return _kinematics_sample(cfg, band * x)[0][0, 1] / band
+
+    deformation = jnp.array([[0.25, 0.5]])
+    check_grads(evaluate, (deformation,), order=2)
+    assert bool(jnp.all(jax.grad(evaluate)(deformation) > 0))
+
+
+@pytest.fixture
+def column_step(initial_column):
+    cfg = IconTurbConfig()
+    col, surface, l_hori, k1500m, dt = initial_column
+    carry = initialize_icon_turb(cfg, initial_column)
+    # The closed QC upper interface is exercised by a gradient spanning it.
+    col = col._replace(q_c=jnp.array([[0., 0.001, 0.0003, 0., 0.001, 0., 0., 0.]]))
+    shflx = jnp.array([15.])
+    evap = jnp.array([6e-5])
+    flux = (jnp.array([-0.08]), jnp.array([0.03]), shflx,
+            jnp.array([147.]), jnp.array([0.25]))
+
+    def step(column, flux=flux, evap=evap):
+        return icon_turb_turbulence(
+            cfg, column, surface, carry, dt=dt, l_hori=l_hori, k1500m=k1500m,
+            kstart_cloud=3, hdef2=jnp.full_like(col.u, 1e-10),
+            hdiv=jnp.full_like(col.u, 1e-6), surface_flux=flux, evap=evap,
+        )
+
+    return col, flux, evap, dt, step
+
+
+def test_icon_column_budgets_and_jit(column_step):
+    col, flux, evap, dt, step = column_step
+    result = step(col)
+    for eager, compiled in zip(jax.tree.leaves(result), jax.tree.leaves(jax.jit(step)(col))):
+        assert bool(jnp.all(jnp.isfinite(eager)))
+        np.testing.assert_allclose(compiled, eager, atol=1e-12, rtol=1e-10)
+
+    out, _ = result
+    mass = col.layer_mass
+    integrate = lambda x: jnp.sum(mass * x, axis=-1)  # noqa: E731
+    np.testing.assert_allclose(integrate(out.dq_v_dt + out.dq_c_dt), evap, rtol=1e-12)
+    np.testing.assert_array_equal(out.dq_c_dt[:, :2], 0)
+    assert bool(jnp.any(out.dq_c_dt[:, 2:] != 0))
+    np.testing.assert_allclose(integrate(out.du_dt), flux[0], rtol=1e-12)
+    np.testing.assert_allclose(integrate(out.dv_dt), flux[1], rtol=1e-12)
+    u_mid = col.u + 0.5 * dt * out.du_dt
+    v_mid = col.v + 0.5 * dt * out.dv_dt
+    energy = (constants.c_pd * out.dT_dt + constants.L_v * out.dq_v_dt
+              + u_mid * out.du_dt + v_mid * out.dv_dt)
+    expected = flux[2] + flux[3] + u_mid[:, -1] * flux[0] + v_mid[:, -1] * flux[1]
+    np.testing.assert_allclose(integrate(energy), expected, rtol=1e-12)
+    assert out.cloud_fraction is None
+    assert out.sdss.shape == col.q_v.shape
+
+
+def test_interior_stress_work_is_mass_weighted(initial_column):
+    col = initial_column.column
+    col = jax.tree.map(lambda x: x[:, :2], col)._replace(
+        p_half=col.p_half[:, :3], z_half=col.z_half[:, :3])
+    ones = jnp.ones_like(col.p_half)
+    diffusion = SimpleNamespace(rhon=ones, tkvm=ones, tkvh=jnp.zeros_like(ones))
+    zero = jnp.zeros_like(col.u[:, 0])
+    out = host_vertdiff(IconTurbConfig(), col, diffusion, initial_column.dt, 1, 1,
+                        shflx=zero, evap=zero, tau_x=zero, tau_y=zero)
+    assert col.layer_mass[0, 0] != col.layer_mass[0, 1]
+    assert out.dT_dt[0, 0] > 0
+    np.testing.assert_array_equal(out.dT_dt[:, 0], out.dT_dt[:, 1])
+
+
+def test_icon_column_second_derivatives(column_step):
+    col, flux, evap, _, step = column_step
+
+    def evaluate(x):
+        changed = col._replace(u=col.u + x[0] * col.z_full / 1000,
+                               temperature=col.temperature + x[1])
+        out, packed = step(changed, flux, evap)
+        return jnp.sum(out.dT_dt) + jnp.sum(out.Km) + jnp.sum(packed[:, 4])
+
+    evaluate = jax.jit(evaluate)
+    check_grads(evaluate, (jnp.zeros(2),), order=2, eps=1e-6, atol=1e-5, rtol=1e-5)
