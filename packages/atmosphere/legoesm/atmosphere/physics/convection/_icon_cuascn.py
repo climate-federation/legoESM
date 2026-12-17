@@ -334,7 +334,9 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         zwu = jnp.minimum(ZWU_MAX, jnp.sqrt(2.0 * jnp.maximum(ZKE_PRC_MIN, g("pkineu", jk + 1))))
         zprcon = zprcdgw / (ZPRC_W * zwu)
         zdt = jnp.minimum(th.RTBERCU - th.RTICECU, jnp.maximum(th.RTBER - g("ptu", jk), 0.0))
-        zcbf = 1.0 + Z_CPRC2 * jnp.sqrt(zdt)
+        # zdt >= 0 (max-clipped): returning zdt where it is not > 0 keeps the forward bytewise
+        # and gives the one-sided derivative 0 instead of 0 * inf = NaN (vote H8)
+        zcbf = 1.0 + Z_CPRC2 * jnp.where(zdt > 0.0, jnp.sqrt(jnp.where(zdt > 0.0, zdt, 1.0)), zdt)
         zzco = zprcon * zcbf
         zlcrit = zdnoprc / zcbf
         zdfi = kget(pgeoh, jk) - kget(pgeoh, jk + 1)

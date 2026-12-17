@@ -328,7 +328,8 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
         dp_cloud = kget(paph, jkb) - kget(paph, jkt)
         # surface departure bookkeeping, :868-916
         lldcum = st["lldcum"] & ~(dp_cloud > rdepths)
-        wub = jnp.sqrt(jnp.maximum(kget(st["zwu2h"], jkb), 0.0))
+        w2 = jnp.maximum(kget(st["zwu2h"], jkb), 0.0)
+        wub = jnp.where(w2 > 0.0, jnp.sqrt(jnp.where(w2 > 0.0, w2, 1.0)), w2)  # vote H8
         cp = surf & (lev >= jkt) & (lev >= ktdia)
         for nm, src in (("klab", "ilab"), ("ptu", "ztu"), ("pqu", "zqu"), ("plu", "zlu")):
             st[nm] = jnp.where(cp, st[src], st[nm])
