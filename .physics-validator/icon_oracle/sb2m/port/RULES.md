@@ -43,8 +43,8 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   fixtures reproduced byte-identical (`cmp`, `RESULT banked stage-1 fixtures reproduced: 11 files
   checked`); iicephase 1 vs 0 `804/804 arrays bitwise equal`; the `-fdefault-real-8` control differs
   in 277 S2 arrays (S1/S12 load-bearing for S2 too). S2 groups banked (`../banked/MANIFEST.txt`).
-- Port job PORTJOB (`compare_sb2m_port.sbatch`): lane B PORTB.
-- Mutant lane F (`gsc_delta_q_ab` moved 1 ulp up): PORTF.
+- Port job 11795201 (`compare_sb2m_port.sbatch`, head db73f571ce): lane B `s2_coefficients: 456/456`, `s2_ints: 18/18`, `s2_gamtab: 45/45`, `s2_estick: 12/12`, `s2_phillips: 3/3 bitwise`, `port-vs-oracle (libm=True): ALL BITWISE`; the S2 groups are also bitwise in lanes A and C (pure host Python, no XLA). Stage-1 lane D still rc 4; pytest 14 passed.
+- Mutant lane F (`gsc_delta_q_ab` moved 1 ulp up): `s2_coefficients: 455/456 bitwise differ [gsc_delta_q_ab(1)]`, F rc=4 (caught).
 - First port run against the fresh oracle output (srun before banking): all five groups bitwise
   at the first attempt (no counterexample; rules S10-S16 were written from the source).
 - Coverage: 456 coefficients (117 of them `missing` by construction), 18 integer switches/sizes,
@@ -55,6 +55,8 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   istick 5 (every piece of the piecewise-linear branch: the table spans -70..10 C) and istick 10.
 
 ## Evidence (job 11795056, `compare_sb2m_port.sbatch`, 13 fixture columns)
+
+- Re-run before S2 (step 0, job 11795165): lane B ALL BITWISE, mutant lane D rc 4, pytest 13 passed.
 
 - B (glibc hooks, SSE4_2, algsimp off): coefficients 18/18, SK table 6/6, processes 7/7,
   whole call dt 30 s and 60 s (oracle changed 1146 values each) — `RESULT port-vs-oracle
