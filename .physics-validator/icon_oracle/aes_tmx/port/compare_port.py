@@ -159,7 +159,7 @@ def main():
                          cwd=pathlib.Path(__file__).parent).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"libm={a.libm} widths={a.widths} mutant={a.mutant} node {platform.node()}")
-    n_bad, n_tot, gaps = 0, 0, {}
+    n_bad, n_tot, gaps, n_schema = 0, 0, {}, 0
     skip = ("probe_",) if a.widths == "hard" else ("probe_", "nan_")     # nan_* cases: hard limit only
     for f in sorted(p for p in pathlib.Path(a.fixdir).glob("*.npz") if not p.name.startswith(skip)):
         z = np.load(f)
@@ -170,13 +170,13 @@ def main():
         banked = {k[4:] for k in z.files if k.startswith("out_")}
         if banked != set(port):
             print(f"{f.stem}: KEYS banked-only {sorted(banked - set(port))} port-only {sorted(set(port) - banked)}")
-            n_bad += 1
-        for k in sorted(port):
+            n_schema += 1
+        for k in sorted(banked & set(port)):
             o, p = z[f"out_{k}"], np.asarray(port[k])
             n_tot += 1
             if o.shape != p.shape or o.dtype != p.dtype:
                 print(f"{f.stem}/{k}: SHAPE/DTYPE {o.shape} {o.dtype} vs {p.shape} {p.dtype}")
-                n_bad += 1
+                n_schema += 1
                 continue
             nan = np.isnan(o)
             if np.array_equal(nan, np.isnan(p)) and np.array_equal(o[~nan].view(np.uint64), p[~nan].view(np.uint64)):
@@ -190,6 +190,9 @@ def main():
             gaps[f.stem][k] = [float(x) for x in col]
             print(f"{f.stem}/{k}: DIFF max_abs {d.max():.3e} max_rel {rel.max():.3e} "
                   f"n_diff {int((d > 0).sum())}/{d.size}")
+    if n_schema:       # schema mismatch fails every mode, before any gap report is written
+        print(f"RESULT SCHEMA MISMATCH: {n_schema}")
+        raise SystemExit(1)
     if a.gap_json:
         assert all(np.isfinite(v).all() for c in gaps.values() for v in c.values()), "non-finite gap"
         pathlib.Path(a.gap_json).write_text(json.dumps(gaps, indent=1, allow_nan=False))

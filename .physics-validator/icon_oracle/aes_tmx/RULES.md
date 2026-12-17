@@ -217,3 +217,9 @@ shapes and dtypes before comparing bytes (job 11795067 builds re-compared: BITWI
 Round 8 (head 67caa414d6): GLM SHIP. codex FIX: widths beyond the C1 ranges re-expose cusps ->
 validate_config bounds (V33) + tests; compare_port now fails on banked/port output-key mismatch and
 dtype mismatch; the build pins and checks fortran-support (f15d8eb5e6, clean) like ICON / iconmath.
+Round 9 (head 12aca77329): GLM SHIP (its NaN / negative width concern is covered by the shared
+`validate_smoothing_width`). codex FIX: kernels now validate their static config themselves
+(`_switches`), test through `eddy_viscosity_to_cell`; mixing length's surface 0/0 at
+smag_constant = 0 keeps ICON's value but no gradient (old code: NaN d/dsmag_constant through the
+interior sum; test); compare_port fails on any output-schema mismatch in every mode before writing
+gaps. Both new tests fail on the round-9 head.

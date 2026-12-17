@@ -153,6 +153,22 @@ def test_validate_config_raises(bad):
         tmx.surface_energy_flux(3, 1.0, 1.0, 1.0)
 
 
+def test_kernels_reject_out_of_range_widths():
+    """codex round 9: the public kernels validate their static config themselves."""
+    km = jnp.ones((2, 5))
+    with pytest.raises(ValueError):
+        tmx.eddy_viscosity_to_cell(tmx.IconTmxConfig(limiter_rel_width=3.0), km)
+
+
+def test_mixing_length_gradient_at_zero_smag_constant():
+    """codex round 9: at smag_constant = 0 the surface level is 0/0 (kept, as ICON); the
+    gradient w.r.t. smag_constant through the interior levels stays finite."""
+    j, _ = _bank("default")
+    f = lambda c: tmx.mixing_length_sq(j("dz_ic"), j("geopot_agl_ic"), j("area"), c, 300.0)[:, 1:-1].sum()  # noqa: E731
+    assert np.isnan(np.asarray(tmx.mixing_length_sq(j("dz_ic"), j("geopot_agl_ic"), j("area"), 0.0, 300.0))[:, -1]).all()
+    assert np.isfinite(float(jax.grad(f)(0.0)))
+
+
 def test_validate_config_width_bounds_inclusive():
     """V33: the C1 bounds themselves are legal where the band edge only touches the cusp."""
     tmx.validate_config(tmx.IconTmxConfig(limiter_rel_width=2.0 - 1e-12, positive_part_rel_width=1.0))

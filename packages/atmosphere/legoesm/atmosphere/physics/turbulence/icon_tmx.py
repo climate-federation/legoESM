@@ -93,6 +93,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from legoesm import constants
@@ -228,6 +229,7 @@ def validate_config(cfg: IconTmxConfig) -> None:
 
 
 def _switches(cfg):
+    validate_config(cfg)          # static: every kernel taking a cfg checks it (codex round 9)
     w = {k: getattr(cfg, k) for k in ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width")}
     return Switches(dict(w, presence_width=0.0, temperature_width_K=0.0))
 
@@ -264,7 +266,12 @@ def mixing_length_sq(dz_ic, geopot_agl_ic, area, smag_constant, max_turb_scale):
     (half levels; ``area`` [ncol])."""
     z_mc = geopot_agl_ic * _RGRAV
     les_filter = smag_constant * fmin(max_turb_scale, _pow(dz_ic * area[:, None], _THIRD_ICON))
-    return _pow(les_filter * z_mc, 2.0) / (_pow(les_filter / _KAPPA, 2.0) + _pow(z_mc, 2.0))
+    num = _pow(les_filter * z_mc, 2.0)
+    den = _pow(les_filter / _KAPPA, 2.0) + _pow(z_mc, 2.0)
+    # den = 0 only where les_filter = z = 0 (surface level at smag_constant = 0): value as
+    # ICON (0/0), no gradient through it (codex round 9)
+    safe = jnp.where(den == 0.0, 1.0, den)
+    return jnp.where(den == 0.0, jax.lax.stop_gradient(num / den), num / safe)
 
 
 def louis_scaling_factor(area):
