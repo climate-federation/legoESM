@@ -47,7 +47,7 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
    deposition 0 (limiter not binding), cap 0 (not reached).  Synthetic STRESS arm
    (86400 s, 4 Pa): all 0.61 (speed width), deposition 1.4e-2, cap 0: UNCOVERED (vote G11).
    The C1 cap (G14) is exact outside |x -+ 0.05| < 2.5e-4 m/s2 and no fixture tendency lands in
-   that band (the 69 capped STRESS cells lie beyond it; job 11794935); the smooth_clamp it
+   that band (the 69 capped cells of the 4 Pa arm lie beyond it; job 11794935); the smooth_clamp it
    replaced measured 2.8e-3 there. Its hard limit is oracle-tested (cap mutant 70/72); its
    gap test stores the zeros, its gradient test is skipped as vacuous.
    Hard limit (every width 0) = ICON bitwise.
@@ -83,8 +83,9 @@ composes `mcfarlane+ifs_wms` (production's orographic member kept).
   on all 12 fixtures.  No libm hooks needed: the hard path's exp/cos/sin run in CPython's
   math module (glibc), as in gfortran.
 - C, mutants: `nc` (21 phase speeds) 0/72 bitwise; `cap` (cap removed) 70/72 bitwise
-  (exit 4: the two post-processed tendencies of the STRESS arm differ; 69 oracle cells sit
-  at |0.05|).
+  (exit 4: two post-processed tendency arrays of the 4 Pa / 86400 s arm differ; 69 oracle
+  cells sit at |0.05|, none in the STRESS column group, whose raw maxima are top-layer and
+  fall to 0.025 after the x0.125).
 - Coverage (gcov, banked/coverage.txt): every line ICON's settings can reach is executed.
   UNCOVERED by configuration: nslope -1 / 0 launch spectra, gptwo = 3 saturation,
   the lozpr branches (ngauss 1 / 2 / 4), sugwwms's icpl_gwd_prec > 0 and ksmax
