@@ -276,3 +276,12 @@ covered in working precision only), 2 vertical parts; smoothed-routine notes now
 V40 confirm round (head d9f71bb320): GLM SHIP. codex FIX, one MED recorded OPEN, not fixed (review cap):
 slope-first scaling in `sign_tanh` can underflow at huge widths (float32 width 1e35, seed 1e35: true
 3.7e-13); widths in use are static ~1e-2, so this is the mirror image of the fixed small-width overflow.
+
+## User decision 2026-12-17 (wiring)
+
+"Dycore 3D shear": the shear production / horizontal deformation TMX consumes comes from each repo
+grid's own operators, as for ICON NWP turbulence, via ONE shared grid-generic helper (cell-centre
+hdef2 + hdiv from existing operators) being built on feat/icon-physics-turbdiff; this port does not
+build its own. Stage 2 (porting ICON's edge-based horizontal terms, `compute_mech_prod`, edge/vertex
+helpers) is NOT needed: the dycore supplies them. TMX wiring and the driver-lane multi-step drift test
+start once that helper lands.
