@@ -65,6 +65,26 @@ _GC_FROZEN = [False]
 _THETA_EDGE_GUARD = 1.0e-3
 
 
+def _log_withheld_cmor_periods(withheld: dict, final_day: float) -> None:
+    """Warn about CMOR months/days left unwritten at run end (#2866): they are
+    incomplete, so they ride the final restart sidecar instead of being written
+    as full-period means."""
+    months = withheld.get("months") or {}
+    days = withheld.get("days") or {}
+    if months:
+        logger.warning(
+            "  CMOR: run ended at day %.4f inside (model year, month) %s "
+            "(samples %s): NOT written as monthly means.  They ride the "
+            "final checkpoint's CMOR sidecar (LOST if no final checkpoint is "
+            "written) — extend the run from that checkpoint to complete "
+            "them.", final_day, list(months), list(months.values()))
+    if days:
+        logger.warning(
+            "  CMOR: run ended at day %.4f inside day(s) (year, doy) %s: NOT "
+            "written as daily means; they ride the final checkpoint's CMOR "
+            "sidecar (LOST if no final checkpoint is written).",
+            final_day, list(days))
+
 
 def _external_forcing_active(
     radiation_ok: bool,
@@ -9439,12 +9459,10 @@ class ModelDriver:
         is fully guarded so a sidecar-write failure can never abort
         checkpointing (a no-op when CMIP output is off).
 
-        Suppressed via ``self._suppress_cmor_sidecar`` for the TERMINAL final
-        checkpoint of a COMPLETED run: ``diagnostics.save`` has already written
-        every bucket to NetCDF (without popping), so a sidecar there would make
-        a run-extending restart re-append the already-written months."""
-        if getattr(self, "_suppress_cmor_sidecar", False):
-            return
+        The TERMINAL checkpoint of a COMPLETED run writes one too: the end-of-
+        run CMOR write pops every period it wrote, so the sidecar holds only
+        the withheld in-progress month/day a run-extending restart needs
+        (#2866)."""
         diag = getattr(self, "diagnostics", None)
         if diag is None:
             return
@@ -12157,40 +12175,35 @@ class ModelDriver:
                 self._feed_mpas_moisture_budget(
                     day, diag, gathered, global_fields=True)
 
-    def _finalize_mpas_cmip(self, final_day: float | None = None) -> None:
+    def _finalize_mpas_cmip(self, final_day: float) -> None:
         """Write the CMOR NetCDF (``Amon`` / ``day`` / ``fx``) from the fed
-        accumulators at a CLEAN MPAS completion.
+        accumulators at a CLEAN MPAS completion ending at ``final_day``.
 
         ``_run_column`` bypasses the shared :meth:`_finalize_run` (whose
         ``diagnostics.save()`` ALSO writes the cube/lat-lon ``timeseries.npz`` +
         snapshots this lean path tracks SEPARATELY in ``_ts`` — calling it here
         would clobber the lightweight timeseries).  So mirror ONLY the
-        CMIP-file finalize of ``save()``.  Wallclock-graceful exits already
-        flush COMPLETED months incrementally and POP them
-        (:meth:`_maybe_wallclock_exit`); this covers the final / standalone
-        clean completion, writing whatever remains (in-progress + not-yet-
-        flushed months, subject to the finalize partial-month guard) — which
-        otherwise left the now-fed accumulators unwritten (empty ``cmor/``).
+        CMIP-file finalize of ``save()``.
 
-        The writers do NOT pop, so this is TERMINAL.  On success it (a) sets
-        ``_suppress_cmor_sidecar`` so a still-to-be-written final checkpoint
-        skips its CMOR sidecar, AND (b) RETIRES (unlinks) the terminal-day
-        sidecar if one was ALREADY written this step — the exact-checkpoint-
-        cadence case, where the in-loop periodic checkpoint wrote the sidecar
-        BEFORE this finalizer runs and the after-loop "final checkpoint" is
-        skipped, so suppression alone (which only blocks a FUTURE write) would
-        leave a stale same-day sidecar that a run-EXTENDING restart would
-        restore and re-append (duplicate ``time`` coords).  Mirrors the intent
-        of :meth:`_finalize_run`.  Rank-0 only; fully guarded (a writer failure
-        must not turn a COMPLETED run into a crash after the science is done —
-        the accumulators/sidecar are left intact for inspection).
+        Only COMPLETE months/days are written, and they are POPPED
+        (:meth:`DiagnosticCollector.finalize_cmip_files`, #2866): a month still
+        in progress at ``final_day`` is withheld (logged), never written as a
+        full monthly mean.  The accumulators then hold exactly the unwritten
+        periods, so the terminal checkpoint's sidecar lets a run-EXTENDING
+        restart carry them forward and write them once.  A same-day sidecar
+        already written by the in-loop periodic checkpoint (exact-cadence
+        completion, where the after-loop final checkpoint is skipped) still
+        holds the written periods, so it is RE-WRITTEN from the drained state.
+        Rank-0 only; fully guarded (a writer failure must not turn a COMPLETED
+        run into a crash after the science is done — the accumulators/sidecar
+        are left intact for inspection).
 
         NOTE: the underlying CMOR writer appends field-by-field and is not
         itself transactional, so a mid-write I/O failure can leave a partially
-        written NetCDF (inherited from the shared ``save()`` path); on such a
-        failure the sidecar is intentionally NOT retired, but a blind retry
-        could still duplicate the already-appended fields — a durable
-        per-write progress record is the follow-up for full crash-safety."""
+        written NetCDF; on such a failure the sidecar is NOT rewritten, but a
+        blind retry could still duplicate the already-appended fields — a
+        durable per-write progress record is the follow-up for full
+        crash-safety."""
         diag = getattr(self, "diagnostics", None)
         if diag is None or getattr(diag, "cf_writer", None) is None:
             return
@@ -12199,20 +12212,14 @@ class ModelDriver:
         if not _is_root:
             return
         try:
-            diag._write_cmip_monthly_files()
-            diag._write_cmip_daily_files()
-            diag._write_cmip_fixed_files()
-            diag.cf_writer.close()
-            # Terminal: block any future sidecar write AND retire a same-day
-            # sidecar already written by the in-loop periodic checkpoint.
-            self._suppress_cmor_sidecar = True
-            if final_day is not None:
-                _out = getattr(self, "_output_dir", None)
-                if _out is not None:
-                    _sc = Path(_out) / (
-                        f"cmor_accum_day_{int(round(final_day)):04d}.npz")
-                    if _sc.exists():
-                        _sc.unlink()
+            withheld = diag.finalize_cmip_files(final_day)
+            _log_withheld_cmor_periods(withheld, final_day)
+            _out = getattr(self, "_output_dir", None)
+            if _out is not None:
+                _sc = Path(_out) / (
+                    f"cmor_accum_day_{int(round(final_day)):04d}.npz")
+                if _sc.exists():
+                    self._save_cmor_accumulator_sidecar(final_day)
         except Exception as exc:  # pragma: no cover - defensive I/O guard
             logger.error(
                 "  MPAS CMOR NetCDF finalize FAILED (accumulators/sidecar left "
@@ -18275,11 +18282,11 @@ class ModelDriver:
                         _ckpt, start_step + step + 1, _ckpt_day)
 
         # Write the CMOR NetCDF from the (now-fed) accumulators on a CLEAN
-        # completion.  MUST run BEFORE the final checkpoint below so its
-        # ``_suppress_cmor_sidecar`` (set on a successful write) reaches a
-        # still-to-be-written final checkpoint; ``final_day`` also lets it
-        # RETIRE a same-day sidecar already written by the last in-loop
-        # periodic checkpoint (exact-checkpoint-cadence completion).  Gated on
+        # completion.  MUST run BEFORE the final checkpoint below: it pops
+        # the written periods, so that checkpoint's sidecar carries only the
+        # withheld in-progress month/day (#2866); it also RE-WRITES a same-day
+        # sidecar already written by the last in-loop periodic checkpoint
+        # (exact-checkpoint-cadence completion).  Gated on
         # the feed being active (serial / 1-rank with CMIP output); a no-op
         # otherwise.
         if _trace_on:
@@ -20674,8 +20681,13 @@ class ModelDriver:
         }
 
     def _finalize_run(self, run_status, t_jit, t_start, n_steps_total,
-                      START_DAY, N_DAYS, checkpoint_interval):
-        """Shared finalization: save diagnostics, results, final checkpoint."""
+                      START_DAY, N_DAYS, checkpoint_interval, *, end_day):
+        """Shared finalization: save diagnostics, results, final checkpoint.
+
+        ``end_day`` is the day actually integrated to
+        (``START_DAY + n_steps_total * DT / 86400``; the step count truncates,
+        so it can fall short of ``START_DAY + N_DAYS``).  It decides which CMOR
+        month/day is still in progress (#2866)."""
         jax.block_until_ready(self._prognostic_wind_leaf())
         total_wall = time.time() - t_start
         logger.info(f"Done: {total_wall:.1f}s wall time, status={run_status}")
@@ -20688,7 +20700,13 @@ class ModelDriver:
         _finalize_err: Exception | None = None
         if _is_root:
             try:
-                self.diagnostics.save(self._output_dir)
+                # A COMPLETED run's end state is restartable, so withhold the
+                # in-progress CMOR month/day for the final sidecar (#2866).
+                _withheld = self.diagnostics.save(
+                    self._output_dir,
+                    final_day=(end_day if run_status == "COMPLETED"
+                               else None))
+                _log_withheld_cmor_periods(_withheld, end_day)
                 self.save_results(run_status, t_jit, total_wall)
                 logger.info(self.diagnostics.print_summary())
             except Exception as e:
@@ -20720,17 +20738,11 @@ class ModelDriver:
             _ckpt = ((getattr(self, "_checkpoint_callback", None)
                       if self._mpi_rank is None else None)
                      or self.save_checkpoint)
-            # A COMPLETED run has NO in-progress month to resume, and
-            # ``diagnostics.save`` above already finalized every bucket to
-            # NetCDF WITHOUT popping — so the terminal checkpoint must carry no
-            # CMOR sidecar, or a run-EXTENDING restart would re-append every
-            # already-written month (duplicate time coords).  The flag rides
-            # through whichever ``_ckpt`` callback writes the sidecar.
-            self._suppress_cmor_sidecar = True
-            try:
-                _ckpt(n_steps_total, START_DAY + N_DAYS)
-            finally:
-                self._suppress_cmor_sidecar = False
+            # ``diagnostics.save`` above wrote and POPPED every complete CMOR
+            # month/day, so the sidecar this checkpoint writes carries only
+            # the withheld in-progress periods: a run-EXTENDING restart
+            # completes them without re-appending written months (#2866).
+            _ckpt(n_steps_total, START_DAY + N_DAYS)
 
         # Issue #275 fix A lifecycle: restore the halo backend captured
         # at activation time so subsequent drivers / tests in the same
@@ -21956,6 +21968,7 @@ class ModelDriver:
         return self._finalize_run(
             run_status, t_jit, t_start,
             n_steps_total, START_DAY, N_DAYS, checkpoint_interval,
+            end_day=START_DAY + n_steps_total * DT / 86400.0,
         )
 
     # ==================================================================
@@ -22532,6 +22545,7 @@ class ModelDriver:
         return self._finalize_run(
             run_status, t_jit, t_start,
             n_steps_total, START_DAY, N_DAYS, checkpoint_interval,
+            end_day=START_DAY + n_steps_total * DT / 86400.0,
         )
 
     def save_results(self, run_status: str, jit_time: float, wall_time: float) -> None:
