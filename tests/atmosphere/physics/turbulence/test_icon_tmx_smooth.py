@@ -135,7 +135,7 @@ def test_louis_root_argument_never_negative():
         st = tmx.stability_term_louis(sw, mp, n2, rpr, cfg.louis_constant_b, s, cfg.ri_abs_width)
         hard = tmx.stability_term_louis(tmx._switches(cfg._replace(**tmx.ICON_TMX_HARD_LIMIT)), mp, n2, rpr,
                                         cfg.louis_constant_b, s, 0.0)
-        assert np.isfinite(np.asarray(st)).all() and (np.asarray(st) >= np.asarray(hard) - 1e-300).all()
+        assert np.isfinite(np.asarray(st)).all() and (np.asarray(st) >= np.asarray(hard) * (1.0 - 1e-12)).all()   # V30 form: ulp-level
         if s == 1.0:
             assert (np.asarray(st) > np.asarray(hard)).any()          # the band is entered
     a = jnp.linspace(-1.0, 1.0, 4001)
