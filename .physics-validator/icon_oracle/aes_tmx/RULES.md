@@ -6,7 +6,7 @@ Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_aes/tmx/mo_tmx_smag
 sha256 per routine, file sha256 pinned; `banked/extract_manifest.txt`), libiconmath
 a66ba16b `mo_math_utilities.F90` (`tdma_solver_vec`), `mo_aes_thermo.f90`. gfortran
 10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8` control build and a
-`--coverage` build; all three bitwise equal on every banked output (job 11794491).
+`--coverage` build; all three bitwise equal on every banked output (job 11794950).
 Harness: `oracle_wrapper.f90` (BIND(C) entries), `stubs.f90` (framework types only, no
 arithmetic), `fixtures.py`, `run_oracle.py`, `scripts/cluster/icon_physics/build_run_tmx_oracle.sbatch`.
 Port: `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tmx.py`.
@@ -65,7 +65,7 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 
 ## Evidence
 
-- Oracle builds (job 11794491, worktree 4e6e77906a; first banked by job 11793892): oracle, no-flag control and coverage builds
+- Oracle builds (job 11794950, worktree 0c854f2a00; first banked by job 11793892): oracle, no-flag control and coverage builds
   BITWISE on all 11 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`, `louis_land_off`, `louis_ice_off`,
   `km_const_scaled`, `fine_grid`, `nan_signed_zero`, `nan_signed_zero_classic`; 24 columns x 40 levels each;
   the nan_* cases are hard-limit only, NaN compared by position). `banked/manifest.txt`.
@@ -133,7 +133,7 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V26 | floor-only stored gap on oracle km_ic (A) vs direct test only (B) vs new fixture (C) | A | A | A |
 | V27 | NaN / signed-zero oracle cases (A) vs helper probe only (B) | A | B | A |
 | V28 | smooth helper keeps NaN propagation although ICON's compiled `MAX(0, NaN)` = 0 (A, KNOWN DIFFERENCE) vs match ICON's 0 (B) | A | A | A |
-| V29 | float32 derivative overflow for 1e-28 < mp < ~1e-21: document + pin (B) vs reformulate the smooth form (A/C) | B | B | (see log) |
+| V29 | float32 derivative overflow for 1e-28 < mp < ~1e-21: document + pin (B) vs reformulate the smooth form (A/C) | B | B | B |
 
 ## Review record
 
