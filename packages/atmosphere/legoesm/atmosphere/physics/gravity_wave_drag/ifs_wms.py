@@ -78,7 +78,8 @@ __physics_contract__ = {
     },
     "sign_convention": (
         "flux positive = upward flux of eastward (northward) momentum; "
-        "dudt = g dflux/dp between the half levels bounding each full level."
+        "dudt = g dflux/dp between the half levels bounding each full level "
+        "(before icon_wms's top-layer factor and cap, which act on dudt only)."
     ),
     "conserves": ["momentum"],
     "differentiable": True,

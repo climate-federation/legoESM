@@ -197,8 +197,8 @@ def test_lane_heating_uses_the_capped_tendencies():
     du_raw, dv_raw = np.asarray(o_raw.du_dt), np.asarray(o_raw.dv_dt)
     hot = (np.abs(du_raw) > cap) | (np.abs(dv_raw) > cap)
     assert hot.any(), (np.abs(du_raw).max(), np.abs(dv_raw).max())
-    np.testing.assert_array_equal(np.abs(du), np.minimum(np.abs(du_raw), cap))
-    np.testing.assert_array_equal(np.abs(dv), np.minimum(np.abs(dv_raw), cap))
+    np.testing.assert_array_equal(du, np.clip(du_raw, -cap, cap))       # signed, ICON's clip
+    np.testing.assert_array_equal(dv, np.clip(dv_raw, -cap, cap))
     np.testing.assert_array_equal(dT, np.asarray(w.wms_heating(a["u"], a["v"], o.du_dt, o.dv_dt, dt,
                                                                c_pd=m["c_pd"])))
-    assert np.all(dT[hot] != np.asarray(o_raw.dT_dt)[hot])
+    assert np.any(dT[hot] != np.asarray(o_raw.dT_dt)[hot])

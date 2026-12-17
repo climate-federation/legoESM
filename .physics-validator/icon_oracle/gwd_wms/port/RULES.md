@@ -89,14 +89,21 @@ composes `mcfarlane+ifs_wms` (production's orographic member kept).
 - Coverage (gcov, banked/coverage.txt): every line ICON's settings can reach is executed.
   UNCOVERED by configuration: nslope -1 / 0 launch spectra, gptwo = 3 saturation,
   the lozpr branches (ngauss 1 / 2 / 4), sugwwms's icpl_gwd_prec > 0 and ksmax
-  branches, dr_hook.  Traced-state MAX/MIN (N^2 floor, deposition cap, tendency cap)
-  are reached per the nonzero gaps above.
+  branches, dr_hook.  Traced-state MAX/MIN: N^2 floor and deposition cap reached per the nonzero gaps above;
+  the tendency cap's hard clip is reached (69 cells), its C1 band is not (UNCOVERED, G11).
 
-Per-width gaps: switching any one width on also leaves the 49r1 port's shared hard branch
-(`hard` = every width 0: the ZCRT eps fallback of vote V7), so each per-width gap includes
-that fallback; the `all_default` row is the production setting.  The lane kernel still
+Per-width gaps: switching any one of the four 49r1 widths on also leaves the port's shared
+hard branch (`hard` = those four widths 0: the ZCRT eps fallback of vote V7), so their
+per-width gaps and gradients are aggregate evidence including that fallback; the `all_default` row is the production setting.  The lane kernel still
 requires the cell area for `icon_wms` though ICON's constant launch flux never reads it
 (the MPAS lane supplies it; not changed).
+
+Recorded, not changed (codex review 2): `tendency_cap_rel_width` is not range-checked; above 2
+the two C1 bands overlap and zero maps off zero (codex estimate, not measured: 1.7e-3 m/s2 at 4; the default 0.01 is
+exact). The factory test checks retention for the standalone schemes only, as for ifs_wms.
+The standalone comparators accept a matching subset (the pytest gate requires 72/72; the job
+gates 84/84 build outputs by log); ctypes `restype` and input-shape checks, the STRESS layer
+index and raw-N^2 assertions in run_oracle.py; IFS-worded error messages in the lane kernel.
 
 ## Review record
 
@@ -108,3 +115,6 @@ requires the cell area for `icon_wms` though ICON's constant launch flux never r
   (added), exact 72/72 count in the hard test, IFS interval asserted on fixed values,
   bitwise claim scoped to the fixture kernel. Not changed: ctypes shape checks and the
   area requirement (LOW).
+- Round 2 (head 2b817d7c21): GLM SHIP (round 3, after the lane heating test). Codex FIX:
+  cap-width range, composite retention, comparator subsets (recorded above); heating test
+  made sign-exact; contract and coverage wording scoped.
