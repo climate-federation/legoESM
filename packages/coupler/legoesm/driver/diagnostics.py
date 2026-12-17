@@ -2603,11 +2603,10 @@ class DiagnosticCollector:
         are emitted (and freed).  The in-progress day is deliberately withheld
         — writing it here and again from the restart segment (which resumes
         inside the same ``(year, doy)``) would create duplicate ``time``
-        coordinates, since ``CFWriter.write_field`` appends blindly.  The one
-        boundary day straddling the exit is therefore a bounded imperfection
-        (its restart-segment mean omits the pre-exit samples), matching the
-        monthly-boundary limitation; a fully lossless chain would require
-        checkpointing the accumulator state.  Guarded on ``cf_writer`` and the
+        coordinates, since ``CFWriter.write_field`` appends blindly.  The
+        withheld samples remain in the accumulator and are carried by
+        :meth:`save_cmor_accumulators` to the restart segment.  Guarded on
+        ``cf_writer`` and the
         daily accumulator (no-op for non-CMOR / daily-off runs)."""
         if self._spatial_daily is None or self.cf_writer is None:
             return

@@ -492,6 +492,61 @@ def test_save_with_final_day_withholds_in_progress_month(tmp_path):
     assert set(diag._spatial_monthly._data_2d) == {(0, 2)}
 
 
+def test_thirty_day_january_carries_every_sample(tmp_path):
+    """B3: 30 January days yield no monthly payload; extension writes 31."""
+    diag = _make_diag(tmp_path)
+    written = _record_writes(diag)
+    for doy in range(1, 31):
+        diag._spatial_monthly.add_2d(
+            doy, 0, {"tas": np.full((_NLAT, _NLON), float(doy))})
+    withheld = diag.save(tmp_path, final_day=30.0)
+    assert written == []
+    assert withheld["months"] == {(0, 1): 30}
+    sidecar = tmp_path / "cmor_accum_day_0030.npz"
+    diag.save_cmor_accumulators(sidecar)
+    resumed = _make_diag(tmp_path / "resume")
+    assert resumed.load_cmor_accumulators(sidecar)
+    total, count = resumed._spatial_monthly._data_2d[(0, 1)]["tas"]
+    assert count == 30
+    np.testing.assert_array_equal(total, np.full((_NLAT, _NLON), 465.0))
+    resumed._spatial_monthly.add_2d(
+        31, 0, {"tas": np.full((_NLAT, _NLON), 31.0)})
+    written = _record_writes(resumed)
+    assert resumed.finalize_cmip_files(31.0)["months"] == {}
+    assert [m for d in written for m in d["months"]] == [(0, 1)]
+    # Input sum 496 = 31 samples * written mean 16; no remaining storage.
+    np.testing.assert_array_equal(
+        written[0]["field_2d_tas"][0] * 31, np.full((_NLAT, _NLON), 496.0))
+
+
+def test_terminal_split_day_preserves_sum_and_count(tmp_path):
+    """An incomplete day crosses the terminal sidecar without sample loss."""
+    diag = _make_diag(tmp_path)
+    written = []
+    diag.cf_writer.write_daily = lambda data, **kw: written.append(data)
+    for value in (2.0, 4.0):
+        diag._spatial_daily.add_2d(
+            1, 0, {"tas": np.full((_NLAT, _NLON), value)})
+    withheld = diag.save(tmp_path, final_day=0.5)
+    assert written == []
+    assert withheld["days"] == {(0, 1): 2}
+    sidecar = tmp_path / "cmor_accum_day_0000.npz"
+    diag.save_cmor_accumulators(sidecar)
+    resumed = _make_diag(tmp_path / "resume")
+    assert resumed.load_cmor_accumulators(sidecar)
+    total, count, _, _ = resumed._spatial_daily._data[(0, 1)]["tas"]
+    assert count == 2
+    np.testing.assert_array_equal(total, np.full((_NLAT, _NLON), 6.0))
+    resumed._spatial_daily.add_2d(
+        1, 0, {"tas": np.full((_NLAT, _NLON), 6.0)})
+    resumed.cf_writer.write_daily = lambda data, **kw: written.append(data)
+    assert resumed.finalize_cmip_files(1.0)["days"] == {}
+    assert [d for payload in written for d in payload["days"]] == [(0, 1)]
+    # Input sum 12 = 3 samples * written mean 4; no remaining storage.
+    np.testing.assert_array_equal(
+        written[0]["field_2d_tas"][0] * 3, np.full((_NLAT, _NLON), 12.0))
+
+
 def test_final_day_across_year_boundary(tmp_path):
     """Months are compared as (year, month): a run ending in February of model
     year 1 writes December of year 0 and January of year 1, withholds only
