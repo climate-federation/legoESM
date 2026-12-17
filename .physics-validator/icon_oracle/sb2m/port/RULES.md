@@ -117,6 +117,24 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V33 | particle_coeffs fields a species never sets (`missing`) | a/a/a | dumped and compared too (all 22 REAL fields of all 6 species); INTEGER `cmu5` only for rain |
 | V34 | banked npz names | a/a/a | `s2_coefficients`, `s2_ints`, `s2_gamtab`, `s2_estick`, `s2_phillips` |
 | V35 | Phillips data file location | a/a/a | `microphysics/data/phillips_nucleation_2010.incf` (precedent `physics/radiation/data/`) |
+| V36 | (step 0, ratify S2) oracle sbatch fails unless stage-1 banked fixtures are reproduced byte-identical | a/a/CX | keep |
+| V37 | (ratify S2) sha256 pin test of the vendored Phillips incf | a/a/CX | keep |
+| V38 | (ratify S2) S2 mutant lane moves `gsc_delta_q_ab` by 1 ulp | a/a/CX | keep (read-path mutants are the per-stage lanes, V50) |
+| V39 | (ratify S2) free-text `note` (job ids, partial scope) on tracker rows | a/a/CX | keep |
+| V40 | (ratify S2) default-REAL literal parser (single rounding to binary32, exact neighbour check) | a/a/CX | keep |
+| V41 | (ratify S2) real `**` INTEGER variable as libgcc `__powidf2` | a/a/CX | keep |
+| V42 | graupel wet-growth D_min table: ICON default path (read off the source, not voted): `luse_dmin_wetgrowth_table = .true.` (PARAMETER, util.f90:75) -> `read_dmin_wetgrowth_table('dmin_wetgrowth_lookup')` in the run dir; ICON's run setup `run/add_required_atmo_non-hydrostatic_files:10` copies `data/dmin_wetgrowth_lookup.nc` (-> `dmin_wetgrowth_graupelhail_cosmo5.nc`, a_geo/b_geo/a_vel/b_vel = graupel's) "for inwp_gscp==4"; hail's parameters fail the file check -> on-the-fly table, read only by shedding (`itype_shedding_gh = 0`: never) | - | port reads the graupel file; oracle runs with the same file |
+| V43 | where the port reads the D_min file | a/a/CX | verbatim copy in `microphysics/data/` + sha256 pin test |
+| V44 | D_min reader | a/a/CX | `scipy.io.netcdf_file` (classic CDF-1) |
+| V45 | oracle cwd for the D_min file | a/a/CX | job-private run dir holding a copy of the release file |
+| V46 | hail D_min table (unread with shedding off) | a/a/CX | not ported, UNCOVERED |
+| V47 | ice-stage fixtures | a/a/CX | new synthetic mixed-phase columns (~12, T 230-285 K, seeded species, varied w / ice supersaturation, threshold edges), per process + whole call at dt 30/60 s |
+| V48 | ice-stage oracle granularity | a/a/CX | per-process BIND(C) wrapper on density-unit arrays of all six species + whole call |
+| V49 | mutant control for S3-S5 | a/a/CX | one lane per stage, one process PARAMETER read in that stage moved by relative 2^-50, must fail |
+| V50 | public kernel | a/a/CX | full `icon_2mom` replaces `icon_2mom_warm` at S5 (no alias), tests updated |
+| V51 | ice coefficients in the traced kernel | a/a/CX | host-side S2 values in the traced constants dict |
+| V52 | stage-1 domain guard | a/a/CX | kept until the whole call with ice is bitwise (S5), then removed |
+| V53 | non-default branches (shedding /= 0, nuc types /= 6, LWF melting gscp=7, ...) | a/a/CX | not ported, UNCOVERED |
 
 ## KNOWN DIFFERENCES / notes
 
