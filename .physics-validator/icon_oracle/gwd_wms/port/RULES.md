@@ -126,3 +126,15 @@ index and raw-N^2 assertions in run_oracle.py; IFS-worded error messages in the 
   made sign-exact; contract and coverage wording scoped.
 - Round 3 (head 7f30db191d): GLM SHIP. Codex FIX: mutant localisation and the job's 84/84
   gate (record corrected, deferred), contract wording (both components), aggregate-gap wording.
+- Round 4 (head 866f1b9ef7, review of the fix diff 7f30db191d..866f1b9ef7): **codex SHIP**
+  (log /burg/glab/users/pg2328/_icon_oracle_build/gwd_review/codex_r4_out.txt), **GLM SHIP** (MCP reply transcribed to /burg/glab/users/pg2328/_icon_oracle_build/glm_final_review_866f1b9ef7_f344149b98.txt; GLM's
+  previous SHIPs: rounds 3 at 2b817d7c21 and the 7f30db191d confirmation). Tests at
+  866f1b9ef7: test_icon_wms_oracle.py 22 passed, 1 skipped; contract / param-spec ratchets
+  pass (job 11795124, 272 passed, 1 skipped). Later commits change only this record and the
+  tracker.
+
+## ICON Cariolle ozone (aes_cariolle_ozone): dropped
+
+User decision 2026-12-17 (via the coordinator): ICON's Cariolle scheme is not ported; the
+repo's IFS Cariolle is used. The 7 tracker entries keep every flag false with the note
+"dropped by user 2026-12-17; repo IFS Cariolle is used".

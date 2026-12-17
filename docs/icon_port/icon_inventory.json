@@ -4713,7 +4713,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4722,7 +4723,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4731,7 +4733,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4740,7 +4743,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4749,7 +4753,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4758,7 +4763,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4767,7 +4773,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    }
   ]
  }
