@@ -9,9 +9,10 @@ value (the 2026-09 coupler defect: ~2 % of evaporation lost at warm SST).
 Scheme-INTERNAL thermodynamics of ported parameterizations (CLUBB, Bechtold,
 CAM6 convection, Morrison/Thompson/P3, ...) keep their oracle's constant by
 decision (user 2026-09-28, choice 5a): each such site carries
-``# latent-ok: <scheme> oracle constant``.  Every other existing site is in the
-shrink-only ``LATENT_BUDGET`` below and is to be migrated; the budget may only
-go DOWN.  ``constants.py`` (definition) and ``thermo.py`` (canonical formulas)
+``# latent-ok: <scheme> oracle constant``.  Numerical changes deferred to #2973
+require exactly ``# latent-ok: deferred #2973`` and count against DEFERRED_BUDGET.
+Other reads count against LATENT_BUDGET. Both budgets may only shrink.
+``constants.py`` (definition) and ``thermo.py`` (canonical formulas)
 are exempt.  Self-tests prove the detector is non-vacuous.
 """
 from __future__ import annotations
@@ -24,13 +25,14 @@ import tokenize
 import pytest
 
 from tests import _ratchet_audit as ra
-from tests._latent_heat_baseline import LATENT_BUDGET
+from tests._latent_heat_baseline import DEFERRED_BUDGET, LATENT_BUDGET
 
 _NAMES = frozenset({"L_v", "L_s", "L_f"})
 # Exact tag with a non-empty reason: ``# latent-ok: <scheme> oracle constant``.
 # Neither ``# latent-ok`` (no reason), ``# latent-okay: x`` nor ``# not-latent-ok: x``
 # exempt a line.
-_EXEMPT_RE = re.compile(r"#\s*latent-ok:\s*\S")
+_EXEMPT_RE = re.compile(r"#\s*latent-ok:\s*(\S.*)")
+_DEFERRED = "deferred #2973"
 _EXEMPT_FILES = {
     ra.canonical_source_path("packages/core/legoesm/constants.py"),
     ra.canonical_source_path("packages/core/legoesm/thermo.py"),
@@ -38,16 +40,23 @@ _EXEMPT_FILES = {
 }
 
 
-def _exempt_lines(src: str) -> set[int]:
-    """Lines whose COMMENT token (never a string literal) matches ``_EXEMPT_RE``."""
-    out: set[int] = set()
-    try:
-        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
-            if tok.type == tokenize.COMMENT and _EXEMPT_RE.match(tok.string):
-                out.add(tok.start[0])
-    except (tokenize.TokenError, IndentationError, SyntaxError):
-        return out   # a tokeniser hiccup must not silently exempt lines
-    return out
+def _latent_tags(src: str) -> tuple[set[int], set[int]]:
+    """Return exempt and deferred lines, ignoring tag-like text in strings."""
+    exempt: set[int] = set()
+    deferred: set[int] = set()
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.type != tokenize.COMMENT:
+            continue
+        match = _EXEMPT_RE.match(tok.string)
+        if not match:
+            continue
+        reason = match.group(1).strip()
+        if "deferred" in reason.lower():
+            if reason != _DEFERRED:
+                continue
+            deferred.add(tok.start[0])
+        exempt.add(tok.start[0])
+    return exempt, deferred
 
 
 def _is_constants_module(node: ast.AST, aliases: set[str]) -> bool:
@@ -58,7 +67,7 @@ def _is_constants_module(node: ast.AST, aliases: set[str]) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == "constants"
 
 
-def bare_latent_heat_sites(src: str) -> list[tuple[int, int]]:
+def _bare_sites(src: str, exempt: set[int]) -> list[tuple[int, int]]:
     """Sorted ``(line, col)`` of every read of ``L_v``/``L_s``/``L_f`` from the
     constants module: ``constants.L_v``, ``<alias>.L_v``, ``legoesm.constants.L_v``
     and a name bound by ``from legoesm.constants import L_v [as x]``; minus reads
@@ -66,7 +75,6 @@ def bare_latent_heat_sites(src: str) -> list[tuple[int, int]]:
     so a second read cannot hide behind a budgeted line.  Raises ``SyntaxError``
     on an unparseable file."""
     tree = ast.parse(src)
-    exempt = _exempt_lines(src)
     aliases = {"constants"}
     bound: set[str] = set()
     for n in ast.walk(tree):
@@ -94,6 +102,11 @@ def bare_latent_heat_sites(src: str) -> list[tuple[int, int]]:
     return sorted(s for s in sites if s[0] not in exempt)
 
 
+def bare_latent_heat_sites(src: str) -> list[tuple[int, int]]:
+    exempt, _ = _latent_tags(src)
+    return _bare_sites(src, exempt)
+
+
 def bare_latent_heat_lines(src: str) -> list[int]:
     """Distinct lines of :func:`bare_latent_heat_sites` (for messages/self-tests)."""
     return sorted({ln for ln, _ in bare_latent_heat_sites(src)})
@@ -107,16 +120,25 @@ def test_discovery_sane() -> None:
 
 
 def test_no_stale_budget_entries() -> None:
-    missing = [rel for rel in LATENT_BUDGET if not (ra.repo_root() / rel).is_file()]
-    assert not missing, f"LATENT_BUDGET names non-existent files: {missing}"
+    audited = {ra.rel(p) for p in _FILES if p.resolve() not in _EXEMPT_FILES}
+    missing = (LATENT_BUDGET.keys() | DEFERRED_BUDGET.keys()) - audited
+    assert not missing, f"Latent budgets name unaudited files: {missing}"
 
 
 @pytest.mark.parametrize("path", _FILES, ids=ra.rel)
 def test_no_new_bare_latent_heat(path) -> None:
     if path.resolve() in _EXEMPT_FILES:
         pytest.skip("definition / canonical / guard file")
-    rel = ra.rel(path)
-    hits = bare_latent_heat_sites(path.read_text())
+    _check_budgets(ra.rel(path), path.read_text())
+
+
+def _check_budgets(rel: str, src: str) -> None:
+    exempt, deferred = _latent_tags(src)
+    cap = DEFERRED_BUDGET.get(rel, 0)
+    assert len(deferred) == cap, (
+        f"{rel}: deferred #2973 lines {sorted(deferred)}, cap {cap}. "
+        "Remove new deferrals or lower a stale cap.")
+    hits = _bare_sites(src, exempt)
     budget = LATENT_BUDGET.get(rel, 0)
     assert len(hits) <= budget, (
         f"{rel} reads a bare latent-heat constant at {len(hits)} site(s) "
@@ -136,7 +158,7 @@ def test_budget_is_tight(path) -> None:
     hits = bare_latent_heat_sites(path.read_text())
     assert len(hits) == LATENT_BUDGET[rel], (
         f"{rel}: {len(hits)} bare site(s) but LATENT_BUDGET says {LATENT_BUDGET[rel]}; "
-        f"lower the entry (or delete it at 0)")
+        f"lower the entry (keep zero entries)")
 
 
 def test_detector_flags_each_constant() -> None:
@@ -182,3 +204,19 @@ def test_near_miss_tags_do_not_exempt(comment) -> None:
 
 def test_detector_flags_star_import_reads() -> None:
     assert bare_latent_heat_lines("from legoesm.constants import *\nq = h / L_v\n") == [2]
+
+@pytest.mark.parametrize("tag", ["", "# latent-ok: deferred", "# latent-ok: deferred #29730",
+                                 "# latent-ok: deferred #2974", "# latent-ok: Deferred #2973"])
+def test_deferred_requires_exact_issue(tag):
+    read = "q = h / constants.L_v"
+    with pytest.raises(AssertionError, match="reads a bare latent-heat"):
+        _check_budgets("copy.py", f"{read}  {tag}")
+    assert bare_latent_heat_lines(f"{read}  # latent-ok: deferred #2973") == []
+
+
+@pytest.mark.parametrize("copies,cap", [(2, 1), (1, 2)])
+def test_deferred_cap_is_tight_in_both_directions(monkeypatch, copies, cap):
+    src = "q = h / constants.L_v  # latent-ok: deferred #2973\n" * copies
+    monkeypatch.setitem(DEFERRED_BUDGET, "copy.py", cap)
+    with pytest.raises(AssertionError, match="deferred #2973 lines"):
+        _check_budgets("copy.py", src)

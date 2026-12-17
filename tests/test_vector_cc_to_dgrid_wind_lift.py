@@ -11,6 +11,14 @@ exit ``dgrid_to_center_vector``).
 
 Compare both operators on the same balanced jet. The scalar lift is a
 negative control for seam noise. The legacy PE caller retired in e137cbf996.
+ModelDriver rejects persistent_dgrid, so its increment lift is unreachable.
+ocean_pe_cdgrid passes masked A-grid winds directly. The lift uses the base
+grid's cell-centre cos_angle/sin_angle for halo rotation. Neither caller
+applies a four-edge mean.
+
+C36, four levels, default halo and fp32 grid storage with JAX x64 enabled
+(SLURM 29832041): vector edge/interior RMS ratios were 5.079345 with centre
+angles and 5.081348 with four-edge angles. Both exceed the 5x guard.
 """
 from __future__ import annotations
 
@@ -87,9 +95,7 @@ def test_vector_lift_vorticity_is_smooth_scalar_is_not():
         f"expected the scalar (u,v) lift to be panel-edge-rough, got {r_scalar:.1f}"
     )
     assert r_vec < 5.0, (
-        f"vector lift relative-vorticity edge roughness {r_vec:.1f} (>5×): the "
-        "cc→D-grid wind lift is no longer rotation-aware — the cube baroclinic "
-        "v-imprint will return.  Use center_to_dgrid_vector, not a scalar "
-        "interp_center_to_corner on stacked (u, v)."
+        f"vector lift relative-vorticity edge roughness {r_vec:.6f} "
+        f"exceeds the guard (expected <5×, scalar control {r_scalar:.6f}×)"
     )
     assert r_vec < r_scalar / 5.0

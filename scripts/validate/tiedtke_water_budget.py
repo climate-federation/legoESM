@@ -118,11 +118,11 @@ def budget(mod, a):
     resid = jnp.sum((o.dq_v_dt + o.dq_c_dt + o.dq_i_dt) * dpg, -1) + o.precip
     scale = jnp.sum(jnp.abs(o.dq_v_dt) * dpg, -1)
     # scheme's own convention (water only, L_f = 0): c_pd T + L_v q_v
-    energy = jnp.sum((C.c_pd * o.dT_dt + C.L_v * o.dq_v_dt) * dpg, -1)  # latent-ok: follow-up: migrate with Tiedtke energy budget
+    energy = jnp.sum((C.c_pd * o.dT_dt + C.L_v * o.dq_v_dt) * dpg, -1)  # latent-ok: deferred #2973
     # host (frozen) convention c_pd T + L_v q_v - L_f q_i: the surface snow
     # leaving the column carries -L_f per kg, so d/dt int h = +L_f snow
-    efroz = (jnp.sum((C.c_pd * h.dT_dt + C.L_v * h.dq_v_dt - C.L_f * h.dq_i_conv_dt) * dpg, -1)  # latent-ok: follow-up: migrate with Tiedtke energy budget
-             - C.L_f * h.precip_frozen_sfc)  # latent-ok: follow-up: migrate with Tiedtke energy budget
+    efroz = (jnp.sum((C.c_pd * h.dT_dt + C.L_v * h.dq_v_dt - C.L_f * h.dq_i_conv_dt) * dpg, -1)  # latent-ok: deferred #2973
+             - C.L_f * h.precip_frozen_sfc)  # latent-ok: deferred #2973
     return {k: np.asarray(v) for k, v in dict(
         resid=resid, scale=scale, precip=o.precip, snow=o.precip_snow,
         ldcum=o.ldcum, energy=energy, efroz=efroz).items()}

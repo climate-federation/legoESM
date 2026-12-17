@@ -80,7 +80,8 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
     differentiable.  Returns ``(q_v_out, T_out)``.
     """
     q_v_out = conservative_positive_clip(q_v_raw, weight, axis=-1)[0]
-    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: deferred #2973
     return q_v_out, T_out
 
 
@@ -119,9 +120,11 @@ def is_borrow_eligible_tracer(name: str) -> bool:
 #: HARD-floor certificate only; the BORROW is h-neutral for every species with
 #: no T change (it conserves each column integral), so it needs none of this.
 _FLOOR_LATENT_COEF = {
-    "q_v": constants.L_v,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    "q_v": constants.L_v,  # latent-ok: deferred #2973
     "q_c": 0.0, "q_r": 0.0,
-    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: deferred #2973
 }
 
 
@@ -244,7 +247,7 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
     has_v = V > 0.0
     V_s = jnp.where(has_v, V, 1.0)
     out["q_v"] = put(tracers["q_v"], qv - vpos * (sum(pay.values()) / V_s))
-    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)  # latent-ok: follow-up: audit floor energy with temperature-dependent latent heat
+    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)  # latent-ok: deferred #2973
     T_data = raw(T)
     dT = vpos / V_s * heat / constants.c_pd
     return out, put(T, T_data + dT.astype(T_data.dtype))

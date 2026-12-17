@@ -3568,7 +3568,7 @@ class TestRunAmipFiniteCheck:
 
         with pytest.raises(SystemExit) as exc_info:
             m.main([
-                "--dataset", "analytical", "--days", "1",
+                "--dataset", "analytical", "--ic", "default", "--days", "1",
                 "--resolution", "16", "--dt", "600",
             ])
         assert exc_info.value.code == 1

@@ -1,8 +1,8 @@
 """Shrink-only baseline for tests/test_no_bare_latent_heat.py (generated 2026-09-28).
 
 Per-file count of bare ``constants.L_v/L_s/L_f`` READS in production code and
-scripts (every read, not every line).  Entries may only decrease; delete an
-entry when its file reaches zero."""
+scripts (every read, not every line).  Entries may only decrease; retain zero
+entries when a file reaches zero."""
 
 LATENT_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/dynamics/crm/rce_diagnostics.py': 3,
@@ -35,13 +35,14 @@ LATENT_BUDGET: dict[str, int] = {
     'packages/core/legoesm/core/bulk_flux.py': 1,
     'packages/coupler/legoesm/coupler/mpas_adapter.py': 1,
     'packages/coupler/legoesm/driver/compiled_segments.py': 1,
+    'packages/coupler/legoesm/driver/model_driver.py': 0,
     'packages/coupler/legoesm/driver/physics_pipeline.py': 3,
     'packages/ice/legoesm/ice/config.py': 1,
     'packages/ice/legoesm/ice/constants_config.py': 2,
     'packages/land/legoesm/land/boundary_data/ec_site.py': 1,
-    'packages/land/legoesm/land/slab_land.py': 1,
+    'packages/land/legoesm/land/slab_land.py': 0,
     'packages/land/legoesm/land/snow_bands.py': 3,
-    'packages/land/legoesm/land/snow_budget.py': 1,
+    'packages/land/legoesm/land/snow_budget.py': 0,
     'packages/ocean/legoesm/ocean/bulk_flux_omip.py': 1,
     'packages/ocean/legoesm/ocean/physics/frazil.py': 1,
     'packages/ocean/legoesm/ocean/physics/ice_shelf.py': 1,
@@ -50,11 +51,13 @@ LATENT_BUDGET: dict[str, int] = {
     'packages/ocean/legoesm/ocean/simple_ocean_mpas.py': 2,
     'scripts/data/build_rcemip1_small_reference.py': 1,
     'scripts/data/fetch_rcemip_reference.py': 1,
+    'scripts/matrix/run_atmosphere_test_matrix.py': 0,
     'scripts/plot/plot_ec_site_canopy_comparison.py': 1,
     'scripts/plot/plot_ec_site_canopy_summary.py': 1,
     'scripts/plot/plot_rce_convection_snapshots.py': 1,
     'scripts/plot/plot_rce_endstate_comparison.py': 1,
     'scripts/run/run_bomex_les.py': 1,
+    'scripts/run/run_dycoms_les.py': 0,
     'scripts/run/run_omip.py': 2,
     'scripts/run/run_rce.py': 2,
     'scripts/run/run_rce_convection_sweep.py': 3,
@@ -76,4 +79,38 @@ LATENT_BUDGET: dict[str, int] = {
     'scripts/validate/validate_amip_run.py': 1,
     'scripts/validate/validate_bomex_new_vs_spectral.py': 1,
     'scripts/validate/validate_convection_physics.py': 6,
+}
+
+# Count comment tags, not reads. Shrink these caps as #2973 is resolved.
+DEFERRED_BUDGET: dict[str, int] = {
+    'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 2,
+    'packages/atmosphere/legoesm/atmosphere/physics/five.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 1,
+    'packages/core/legoesm/core/conservation.py': 4,
+    'packages/coupler/legoesm/driver/functional_rollout.py': 2,
+    'packages/coupler/legoesm/driver/model_driver.py': 2,
+    'packages/land/legoesm/land/carbon/climate_features.py': 1,
+    'packages/land/legoesm/land/multilayer_land.py': 4,
+    'packages/land/legoesm/land/slab_land.py': 2,
+    'packages/land/legoesm/land/snow_budget.py': 1,
+    'packages/land/legoesm/land/snow_column.py': 1,
+    'packages/tools/legoesm/forcing/jra55_do.py': 1,
+    'scripts/plot/plot_les_positivity_water_budget.py': 2,
+    'scripts/run/rce_checkpoint.py': 1,
+    'scripts/plot/plot_rf02_inversion_flux_probe.py': 1,
+    'scripts/run/run_dycoms_les.py': 3,
+    'scripts/run/run_ec_twin.py': 1,
+    'scripts/run/run_rce.py': 1,
+    'scripts/run/run_rce_convection_sweep.py': 1,
+    'scripts/run/run_scm_rce_campaign.py': 2,
+    'scripts/validate/enso_rain_west.py': 1,
+    'scripts/validate/enso_zm_offline.py': 1,
+    'scripts/validate/most_revisit/flux_gradient_sites.py': 1,
+    'scripts/validate/most_revisit/groups.py': 1,
+    'scripts/validate/most_revisit/load_towers_d.py': 2,
+    'scripts/validate/most_revisit/r7.py': 2,
+    'scripts/validate/tiedtke_water_budget.py': 3,
 }

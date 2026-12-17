@@ -1283,7 +1283,8 @@ def _step_multilayer_land_impl(
     # Energy into the surface budget: seasonal-snow + ablation-ice melt CONSUME L_f;
     # rain-on-snow refreezing (gap 6) RELEASES L_f; blowing-snow sublimation (gap 5)
     # consumes L_s.  (Frozen glacier discharge leaves as ice — no fusion.)
-    melt_energy = ((snow_melt + ice_melt - refreeze) * constants.L_f / dt   # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # melt at T_freeze, L_f(T_freeze) == L_f
+    melt_energy = ((snow_melt + ice_melt - refreeze) * constants.L_f / dt   # latent-ok: deferred #2973
                    + blow_subl * _lhs(T_surface))
     G_surface = G_surface - melt_energy
 
@@ -1497,7 +1498,8 @@ def _step_multilayer_land_impl(
         snow_advected_heat = snow_advected_heat + rain_pack * (
             constants.c_pw * (jnp.maximum(forcing.T_lowest, constants.T_freeze)
                               - constants.T_freeze)
-            + constants.L_f)  # latent-ok: pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
+            # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
+            + constants.L_f)  # latent-ok: deferred #2973
         pack = snow_add_mass(pack, 0.0, forcing.T_lowest, rain=rain_pack,
                              T_rain=forcing.T_lowest)
         infil_rain = infil_rain - rain_pack / dt
@@ -1823,7 +1825,8 @@ def _step_multilayer_land_impl(
             Q_solve = compute_apparent_heat_capacity(
                 T_soil, theta, config.hydraulics, config.thermal) * dz * (
                     T_soil_new - T_soil)                               # J/m2
-            W_moved = (constants.rho_water * constants.L_f  # latent-ok: T_freeze reference
+            # T_freeze reference
+            W_moved = (constants.rho_water * constants.L_f  # latent-ok: deferred #2973
                        * dz * (richards_out.theta_new - theta))        # J/m2
             # The pack's drainage leaves it with c_liq (T - T_freeze) + L_f per
             # kg; W_moved books the L_f of what the soil takes in.  The sensible
@@ -1831,7 +1834,8 @@ def _step_multilayer_land_impl(
             # the top soil layer for the share of the surface water the soil
             # accepts; the surface runoff carries its own share away.
             snow_drain_sensible = drainage_heat_to_soil(
-                snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: T_freeze reference
+                # T_freeze reference
+                snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: deferred #2973
                 richards_out.runoff_surface, infil_rain + melt_rate)
             E_target = (soil_layer_enthalpy(T_soil, theta, dz, config.hydraulics,
                                             config.thermal)

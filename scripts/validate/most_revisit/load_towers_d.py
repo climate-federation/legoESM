@@ -72,7 +72,7 @@ def _grid(z, n):
 def sensible_from_sonic(wt_sonic, wq_density, t, p):
     """H and LE in W m-2 from w'Ts' (K m/s) and the water vapour density flux (kg m-2 s-1)."""
     rho = p / (constants.R_d * t)
-    return rho * constants.c_pd * (wt_sonic - SONIC_HUMIDITY_COEFF * t * wq_density / rho), constants.L_v * wq_density  # latent-ok: follow-up: use tower flux temperature for LE conversion
+    return rho * constants.c_pd * (wt_sonic - SONIC_HUMIDITY_COEFF * t * wq_density / rho), constants.L_v * wq_density  # latent-ok: deferred #2973
 
 
 def _card_day(path):
@@ -181,7 +181,7 @@ def load_ascos(path):
                 wts = _half(t, g(f"wts_{c}_cm"), (gill[c] == 0) & gill_mast & ship_ok)[1]
                 h[:, i] = rho[:, i] * constants.c_pd * (wts - SONIC_HUMIDITY_COEFF * t_flux[:, i] * wq)
         le = np.full(h.shape, np.nan)
-        le[:, flux_cm.index(404)] = rho[:, flux_cm.index(404)] * constants.L_v * wq  # latent-ok: follow-up: use tower flux temperature for LE conversion
+        le[:, flux_cm.index(404)] = rho[:, flux_cm.index(404)] * constants.L_v * wq  # latent-ok: deferred #2973
         lat, lon = float(np.nanmedian(g("latitude"))), float(np.nanmedian(g("longitude")))
     n = keys.size
     attrs = dict(site="ascos", latitude=lat, longitude=lon, surface="sea ice floe, summer", canopy_height_m=0.0,

@@ -78,6 +78,7 @@ from legoesm.core.operators_fv_latlon_3d import (
 from legoesm.core.precision import cast_pytree, finalize_to_storage
 from legoesm.core.sponge import sponge_profile
 from legoesm.core.state import HydrostaticState, with_dyn_tendencies
+from legoesm.grids.halo import get_halo_backend
 from legoesm.grids.halo_latlon import (
     pad_halo_latlon_3d,
     pad_with_pole_bc_lat,
@@ -898,7 +899,6 @@ def div4_check_applies(grid) -> bool:
     longitudes).  On an MPI / SPMD band the operators exchange halos and the
     band's ends are not walls, so the check cannot run there."""
     import math
-    from legoesm.grids.halo import get_halo_backend
     lat_v = grid.lat_v
     return (get_halo_backend() == "local"
             and math.isclose(float(lat_v[0]), -0.5 * math.pi, abs_tol=1e-6)

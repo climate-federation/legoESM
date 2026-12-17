@@ -40,7 +40,7 @@ def clean_flux(f, min_ustar):
 def buoyancy_flux(h, le, t, p):
     """w'theta_v' from H, with the moisture term where a latent flux exists."""
     rho = p / (constants.R_d * t)
-    moist = np.where(np.isfinite(le), VIRTUAL_COEFF * t * le / (rho * constants.L_v), 0.0)  # latent-ok: follow-up: use tower flux temperature for LE conversion
+    moist = np.where(np.isfinite(le), VIRTUAL_COEFF * t * le / (rho * constants.L_v), 0.0)  # latent-ok: deferred #2973
     return h / (rho * constants.c_pd) + moist
 
 

@@ -18,7 +18,21 @@ from legoesm.atmosphere.physics._shared import (
 )
 
 from legoesm import constants
+from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.thermo import inverse_poisson_power, poisson_power
+
+
+def test_mpas_sigma_edge_thickness_is_bitwise_identical():
+    """Compare both slices of the same (edge, 1) surface-pressure average."""
+    sigma = create_sigma_coordinate(7, dtype=jnp.float64)
+    for dtype in (jnp.float32, jnp.float64):
+        edge_mean = jnp.array([[91234.56], [100018.92], [76432.13]], dtype=dtype)
+        dsigma = sigma.dsigma.astype(dtype)
+        expected = edge_mean[:, :1] * dsigma[None, :]
+        actual = sigma._replace(dsigma=dsigma).layer_thickness_dp(edge_mean[:, 0])
+        assert actual.dtype == expected.dtype
+        assert actual.shape == expected.shape
+        assert np.asarray(actual).tobytes() == np.asarray(expected).tobytes()
 
 
 def test_raw_poisson_powers_preserve_scheme_exponents():

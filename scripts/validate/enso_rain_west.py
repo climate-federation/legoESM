@@ -236,7 +236,7 @@ def analyze(y_run, ex_y, rw_y, era5_dir):
                   f" | {np.median(per):9.3f} {u}")
     from legoesm import constants
     def pe(d, b):
-        return _bm(d["pr"] - d["lhf"] * 86400 / constants.L_v, lat5, lon5, b, ocean).mean()  # latent-ok: follow-up: evaluate L(T) in enso_rain_west
+        return _bm(d["pr"] - d["lhf"] * 86400 / constants.L_v, lat5, lon5, b, ocean).mean()  # latent-ok: deferred #2973
     for bn, b in (("Nino3.4", _NINO34), ("west 120-160E", _WEST)):
         print(f"  {bn:14s} P-E    {pe(Y, b):9.3f} | {np.mean([pe(E[y], b) for y in yrs]):9.3f} mm/day")
     ew = lambda a: (_bm(a, lat5, lon5, (-5, 5, 240, 280), ocean) - _bm(a, lat5, lon5, _WEST, ocean)).mean()  # noqa: E731

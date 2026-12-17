@@ -298,7 +298,8 @@ def step_land_with_diagnostics(
     # The melt consumes latent heat of fusion, reducing the energy
     # available for warming the soil slab.
     heat_cap = C_soil * d_soil
-    melt_energy = snow_melt * constants.L_f / dt  # W/m2 consumed by melt  # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # Melt at T_freeze uses L_f(T_freeze) == L_f (W/m²).
+    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
     if not config.two_layer_soil:
         dT_dt = (Q_net - melt_energy) / heat_cap
         T_soil_new = T_soil + dt * dT_dt
@@ -672,7 +673,8 @@ def _step_land_canopy(
         T_snow_melt=config.T_snow_melt,
         snow_age_activation_K=config.land_albedo.snow_age_activation_K,
     )
-    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # melt at T_freeze, L_f(T_freeze) == L_f
+    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
 
     # Slab energy balance: net energy into soil = G - melt_energy.
     # NOTE: the canopy already accounts for SW/LW/SH/LE in G; melt is the

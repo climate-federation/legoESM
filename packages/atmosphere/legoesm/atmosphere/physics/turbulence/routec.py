@@ -281,7 +281,7 @@ def _sat_adjust(thl, rt, p, exner, w: RouteCWidths):
     CLUBB's Flatau saturation curve; r_c = C1 positive part of r_t - r_s of
     width ``w.ql`` (0 = max(., 0))."""
     from legoesm.atmosphere.physics.turbulence.clubb import sat_mixrat_liq
-    lv_cp = constants.L_v / constants.c_pd  # latent-ok: follow-up: evaluate L(T) in routec
+    lv_cp = constants.L_v / constants.c_pd  # latent-ok: deferred #2973
     T_l = thl * exner
     sh = _sharp(w.ql)
 

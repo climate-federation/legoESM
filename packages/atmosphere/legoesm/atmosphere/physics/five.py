@@ -376,7 +376,7 @@ def moments_to_host(m_f, fine_scalars, dp_f, G: FiveGrid):
 def clubb_scalars(T, q_v, q_c, p_full):
     """thl and rt of a top-down column as CLUBB defines them (liquid only)."""
     exner = (p_full / constants.p_ref) ** (constants.R_d / constants.c_pd)
-    thl = T / exner - constants.L_v * q_c / (constants.c_pd * exner)  # latent-ok: follow-up: evaluate L(T) in five
+    thl = T / exner - constants.L_v * q_c / (constants.c_pd * exner)  # latent-ok: deferred #2973
     return thl, q_v + q_c
 
 

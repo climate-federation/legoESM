@@ -303,7 +303,8 @@ def latent_enthalpy_correction(lhflx, evap):
     ``shflx``/``lhflx`` (those stay the physical fluxes).  Exactly zero when
     the surface charged the constant.
     """
-    return lhflx - constants.L_v * evap   # latent-ok: moist-enthalpy reference L_v of the atmosphere
+    # moist-enthalpy reference L_v of the atmosphere
+    return lhflx - constants.L_v * evap   # latent-ok: deferred #2973
 
 
 # --- constant-coefficient bulk exchange (ExperimentConfig.C_H / C_E defaults) ---
