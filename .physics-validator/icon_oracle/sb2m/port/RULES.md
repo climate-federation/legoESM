@@ -76,6 +76,9 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V18 | codex r6 fixes: constants must equal ICON default (runtime check), positive control requires identical inputs + finite + tk/q_v change | author + reviewer (codex r6) | adopted |
 | V19 | codex r7 fix: each constant must be a 0-d array of the reference dtype (float32-rounded q_crit compared equal) | author + reviewer (codex r7) | adopted |
 | V20 | codex r8 fix: ice-free guard on magnitude bits (subnormal ice rejected despite XLA DAZ; ±0 accepted) | author + reviewer (codex r8) | adopted |
+| V21 | stage-1 fixture columns 0-12 (incl. review-added 10-12) vs dropping 10-12 | a/a/a | keep all 13 |
+| V22 | cold positive control: -40 K, q_i 1e-5, N_i 1e5 levels 10-19 vs -20 K | a/a/a | keep -40 K |
+| V23 | review-added input guards: keep all vs keep only shape/dtype/dt-scalar/unported-key ValueErrors + warm/ice-free domain check | a/b/b | (b): constants-equal-default (V18/V19), finiteness, rho/pres/dz/dt positivity guards REVERTED (ICON checks none) |
 
 ## KNOWN DIFFERENCES / notes
 
@@ -121,6 +124,4 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 - set_default_n: the q_r >= qnr_min mask is written twice (outer and inner where); hoist it.
 - Closure tolerance 1e-12*W0 has no absolute floor for an all-dry column.
 - switch_live passes on any tk/q_v change; no magnitude threshold, out_* dtype/shape not checked.
-- Constants are compared by dtype as built; icon_2mom_constants() values are not normalised to
-  np.float64 explicitly.
 

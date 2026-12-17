@@ -37,12 +37,12 @@ def _fixture_state(**over):
     return s
 
 
-@pytest.mark.parametrize("over", ["cold", "nan", "ice", "subnormal_ice"])
+@pytest.mark.parametrize("over", ["cold", "ice", "subnormal_ice"])
 def test_outside_stage1_domain_raises(over):
     s = _fixture_state()
-    if over in ("cold", "nan"):
+    if over == "cold":
         s["tk"] = s["tk"].copy()
-        s["tk"][0, -1] = m.constants.T_freeze if over == "cold" else np.nan
+        s["tk"][0, -1] = m.constants.T_freeze
     elif over == "ice":
         s["qs"] = np.full_like(s["qv"], 1e-6)
     else:
@@ -53,47 +53,14 @@ def test_outside_stage1_domain_raises(over):
         jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
 
 
-@pytest.mark.parametrize("bad", ["dz", "float32"])
-def test_invalid_geometry_or_dtype_raises(bad):
+def test_dtype_and_timestep_shape_raise():
     s = _fixture_state()
-    if bad == "dz":
-        s["dz"] = s["dz"].copy()
-        s["dz"][0, 5] = 0.0
-        with pytest.raises(Exception, match="stage-1 warm chain"):
-            jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
-    else:
-        s["tk"] = s["tk"].astype(np.float32)
-        with pytest.raises(ValueError, match="must be float64"):
-            m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0)
-
-
-def test_timestep_must_be_finite_positive_scalar():
-    s = _fixture_state()
-    f = jax.jit(lambda st, c, dt: m.icon_2mom_warm(st, c, dt)["ninact"])
-    with pytest.raises(Exception, match="stage-1 warm chain"):
-        jax.block_until_ready(f(s, m.icon_2mom_constants(), np.inf))
-    with pytest.raises(Exception, match="stage-1 warm chain"):
-        jax.block_until_ready(f(s, m.icon_2mom_constants(), 0.0))
     for bad_dt in (np.array([30.0, 60.0]), np.float32(30.0), True):
         with pytest.raises(ValueError, match="float64 scalar"):
             m.icon_2mom_warm(s, m.icon_2mom_constants(), bad_dt)
-
-
-@pytest.mark.parametrize("key,val", [("rain_gfak", 0.0), ("au_k1", np.nan)])
-def test_non_default_constants_rejected(key, val):
-    c = dict(m.icon_2mom_constants())
-    assert key in c
-    c[key] = val
-    with pytest.raises(Exception, match="stage-1 warm chain"):
-        jax.block_until_ready(m.icon_2mom_warm(_fixture_state(), c, 30.0))
-
-
-def test_float32_rounded_constant_rejected():
-    c = dict(m.icon_2mom_constants())
-    c["q_crit"] = np.float32(c["q_crit"])
-    f = jax.jit(lambda st, cc: m.icon_2mom_warm(st, cc, 30.0)["qc"])
-    with pytest.raises(ValueError, match="q_crit must be a float64 scalar"):
-        f(_fixture_state(), c)
+    s["tk"] = s["tk"].astype(np.float32)
+    with pytest.raises(ValueError, match="must be float64"):
+        m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0)
 
 
 def test_domain_guard_ignores_caller_tmelt():

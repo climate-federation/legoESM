@@ -506,11 +506,11 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     ``rain_flux_now`` [kg/m^2/s] (the explicit bottom flux F_now).  Column water closes as
     dW = -0.5 dt (F_now + F_new), not -dt prec_r (ICON's semi-implicit scheme), with W taken
     after the entry clipping of negative q_r (which, as in ICON, adds water).  Fails (``equinox.error_if``) if any level is at
-    or below tmelt, any input is non-finite, rho/pres/dz/dt is not positive, or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
-    given) is non-zero: those cells need the stage-2 ice processes.  Raises ``ValueError`` for
+    or below tmelt or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
+    given) is non-zero: those cells need the ice processes.  Raises ``ValueError`` for
     inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and for a
-    ``dt`` that is not a float64 scalar.  ``c`` must equal ``icon_2mom_constants()`` (ICON's
-    default configuration; checked at run time, values may be traced).
+    ``dt`` that is not a float64 scalar.  Like ICON, it does not check finiteness, positivity
+    of rho/pres/dz/dt, or that ``c`` holds the default values (vote V23).
     """
     extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
     if extra:
@@ -527,29 +527,12 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
         if v.shape != want or v.dtype != jnp.float64:
             raise ValueError(f"icon_2mom_warm: {k} must be float64 {want}, got {v.dtype} {v.shape}")
     bad = jnp.any(~(s["tk"] > _TMELT))       # fixed ICON tmelt: a caller's c cannot widen the domain
-    for k, v in s.items():
-        bad = bad | jnp.any(~jnp.isfinite(v))
-    for k in ("rho", "pres", "dz"):
-        bad = bad | jnp.any(~(s[k] > 0.0))
     for k in _ICE_KEYS:
         if k in s:
             # magnitude bits, not a float compare: XLA CPU flushes subnormals (DAZ), so a
             # subnormal ice value would compare equal to 0; both signed zeros still pass
             mag = jax.lax.bitcast_convert_type(s[k], jnp.int64) & jnp.int64(0x7FFFFFFFFFFFFFFF)  # coeff-ok: IEEE-754 float64 non-sign mask
             bad = bad | jnp.any(mag != 0)
-    bad = bad | ~(dt > 0.0) | ~jnp.isfinite(dt)
-    # stage 1 = ICON's default configuration only: constants must equal it exactly (traced check,
-    # so a NaN or a value selecting an unported branch, e.g. rain_gfak = 0, fails)
-    ref = icon_2mom_constants()
-    if set(c) != set(ref):
-        raise ValueError(f"icon_2mom_warm: constants keys differ from icon_2mom_constants(): "
-                         f"{sorted(set(c) ^ set(ref))}")
-    for k, v in ref.items():
-        ck, rk = jnp.asarray(c[k]), jnp.asarray(v)
-        if ck.shape != () or ck.dtype != rk.dtype:      # a float32-rounded threshold compares equal
-            raise ValueError(f"icon_2mom_warm: constant {k} must be a {rk.dtype} scalar, "
-                             f"got {ck.dtype} {ck.shape}")
-        bad = bad | (ck != rk)
     tk = s["tk"]
     rho, dz, hhl, w = s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
@@ -622,6 +605,5 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     # ICON reports only the new bottom flux; the column loses 0.5*dt*(F_now + F_new)
     out["rain_flux_now"] = carry["q_fnow"]
     # every returned field carries the domain check (equinox drops checks on unused values)
-    return {k: eqx.error_if(v, bad, "icon_2mom_warm: a level at or below tmelt, a non-finite or "
-                            "non-positive rho/pres/dz/dt, non-default constants, or an ice species is present; only the "
-                            "stage-1 warm chain is ported") for k, v in out.items()}
+    return {k: eqx.error_if(v, bad, "icon_2mom_warm: a level at or below tmelt or an ice species "
+                            "is present; only the stage-1 warm chain is ported") for k, v in out.items()}
