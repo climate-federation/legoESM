@@ -329,3 +329,6 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   a: majority): CC1 the five-call assertion reads the manifest's call sequence, not the
   filename-keyed dict (duplicates fail); CC2 prep docstring separates the weighted range
   (p = t+1..ke+1-m) from the reduced range (p = t+1..ke-1).
+- Final head 9f97bc5bec: codex SHIP, GLM SHIP (stage 3b + stage 4); job 11798454
+  test_icon_turb_vertdiff.py 8 passed; library code unchanged since job 11797868
+  (vertdiff/turbdiff/turbtran BITWISE_EQUAL, mutant exit 10).
