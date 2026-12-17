@@ -296,11 +296,14 @@ class _NoMask:
         return np.full(np.shape(lat_rad), np.nan)
 
 
-def check_inputs(name, z, consts):
+def check_inputs(name, z, meta):
     """Raise unless the banked inputs of fixture ``name`` are the generator's (vote CC1):
     every in_* except in_lat_mask, rtol 1e-12 (any row swap is O(1); last-ulp numpy SIMD
-    differences across CPUs are not)."""
-    a = next(a for n, a, *_ in fixtures(consts, _NoMask()) if n == name)
+    differences across CPUs are not); and its parameters and timestep exactly (DD1)."""
+    a, prm, dt = next((a, p, t) for n, a, p, t, _ in fixtures(meta["constants"], _NoMask())
+                      if n == name)
+    if meta[name]["params"] != prm or meta[name]["dt"] != dt:
+        raise ValueError(f"fixture {name}: parameters/dt are not the generator's")
     bad = [k for k in a if k != "lat_mask" and not np.allclose(
         z[f"in_{k}"], a[k], rtol=1e-12, atol=0.0)]
     if bad:
@@ -392,7 +395,7 @@ def cmd_compare(a, b):
                     check_lat_mask(z)
                 else:
                     check_fixture(fa.stem, dict(z), meta[fa.stem]["columns"])
-                    check_inputs(fa.stem, z, meta["constants"])
+                    check_inputs(fa.stem, z, meta)
         except ValueError as e:
             print(f"RESULT compare {a.name} vs {b.name}: {e}")
             return 1

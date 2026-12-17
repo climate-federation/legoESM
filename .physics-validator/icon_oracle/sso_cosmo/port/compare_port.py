@@ -74,7 +74,7 @@ def cases(fix_dir):
             raise FileNotFoundError(f"fixture {f} listed in meta.json is missing")
         z = dict(np.load(f))
         check_fixture(name, z, meta[name]["columns"])
-        check_inputs(name, z, meta["constants"])
+        check_inputs(name, z, meta)
         yield name, z, meta[name], meta["constants"]
 
 
