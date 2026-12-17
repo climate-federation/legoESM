@@ -15,6 +15,7 @@ import jax.numpy as jnp
 import pytest
 
 from legoesm.land import aridity_theta_init, init_multilayer_land_state
+from legoesm.land.multilayer_land import lift_to_dry_floor
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.richards import dry_floor
 from legoesm.land.soil_hydraulics import theta_from_psi
@@ -162,3 +163,24 @@ def test_float32_state_at_cast_floor_is_accepted():
     below = jnp.nextafter(floor32, jnp.float32(0.0))
     with pytest.raises(ValueError, match="Richards dry floor"):
         init_multilayer_land_state(64, cfg, theta_init=below)
+
+
+def test_integer_zero_initial_water_is_rejected():
+    """An integer seed must not round the floor to zero and pass."""
+    with pytest.raises(ValueError, match="Richards dry floor"):
+        init_multilayer_land_state(3, MultiLayerLandConfig(), theta_init=0)
+
+
+@pytest.mark.skipif(not jax.config.jax_enable_x64, reason="needs float64 seeds")
+@pytest.mark.parametrize("seed_dtype", [jnp.float32, jnp.float64])
+def test_cold_start_lift_is_accepted_in_both_seed_dtypes(seed_dtype):
+    """The driver's cold-start lift (float32 storage) yields a state the init
+    guard accepts, for float32 and float64 seeds alike."""
+    cfg = MultiLayerLandConfig()
+    tr = jnp.asarray(np.random.default_rng(1).uniform(0.02, 0.15, (64, 1)),
+                     dtype=jnp.float64)
+    cfg = cfg._replace(hydraulics=cfg.hydraulics._replace(theta_r=tr))
+    seed = jnp.zeros((64, 1), dtype=seed_dtype)
+    theta = lift_to_dry_floor(seed, cfg.hydraulics, jnp.float32)
+    assert theta.dtype == seed_dtype
+    init_multilayer_land_state(64, cfg, theta_init=theta)

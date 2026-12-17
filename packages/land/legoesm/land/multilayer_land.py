@@ -2554,6 +2554,19 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
+def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):
+    """Raise a cold-start soil-water seed [m3/m3] to the Richards dry floor.
+
+    The floor is cast to the seed's own dtype (at least ``storage_dtype``),
+    the same rule :func:`init_multilayer_land_state` uses to check it, so a
+    float64 seed is never lifted to a rounded-down float32 floor and then
+    refused.
+    """
+    floor = jnp.asarray(dry_floor(hydraulics)[1]).astype(
+        jnp.result_type(theta_seed, storage_dtype))
+    return jnp.maximum(theta_seed, floor)
+
+
 def init_multilayer_land_state(
     ncol: int,
     config: MultiLayerLandConfig,
@@ -2611,8 +2624,11 @@ def init_multilayer_land_state(
     # Compared in the STORED dtype: a float32 state cannot hold the float64
     # floor exactly, and the solver's clamp is a no-op once cast back.
     _, theta_floor = dry_floor(config.hydraulics)
+    # Integer input is promoted to float first, so theta_init=0 cannot round
+    # the floor to zero and pass.
+    theta_cmp = theta_soil.astype(jnp.result_type(theta_soil.dtype, jnp.float32))
     below_floor = jnp.any(
-        theta_soil < jnp.asarray(theta_floor).astype(theta_soil.dtype))
+        theta_cmp < jnp.asarray(theta_floor).astype(theta_cmp.dtype))
     message = (
         "theta_init is below the Richards dry floor [m3/m3]. Supply "
         "theta_init >= dry_floor(config.hydraulics)[1] in every soil cell; "
