@@ -36,7 +36,9 @@ ARMS = {"max_s0": [], "mean_s4": ["--geography-regrid", "binned", "--topo-smooth
         "max_s0_L6": _L6, "max_s0_sigma_nodiff": ["--vertical-coord", "sigma"] + _NODIFF,
         "max_s0_sb81": ["--vertical-form", "sb81_theta"],
         "max_s0_sb81_nodiff": ["--vertical-form", "sb81_theta"] + _NODIFF,
-        "max_s0_nohyper": ["--hyperdiff-scale", "0"], "present_L5": [], "present_L6": _L6}
+        "max_s0_nohyper": ["--hyperdiff-scale", "0"],
+        "max_s0_logmean_nodiff": ["--vertical-form", "as83_logmean"] + _NODIFF,
+        "max_s0_logmean_nohyper": ["--vertical-form", "as83_logmean", "--hyperdiff-scale", "0"], "present_L5": [], "present_L6": _L6}
 # production present-day terrain (amip_production.ginsburg.sh ETOPO + AMIP_LAND_MASK,
 # topo_smoothing default 4), through the driver's own --topography loader
 ETOPO = "/burg-archive/glab/users/ac5006/legoESM/data/amip/etopo_0p25deg.nc"
