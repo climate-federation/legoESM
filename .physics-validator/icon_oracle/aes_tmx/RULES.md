@@ -252,3 +252,8 @@ modes hard / --mutant / default), which fails on the round-13 head in the hard a
 Round 14 (head 5f2d16c319): GLM SHIP. codex FIX: `abs_tanh` (core, also used by the e3sm_cam and
 mcfarlane GWD schemes) saturates to sign(x/w) behind a double where for |x/w| > 20 (V37; value equal
 to rounding, forward-mode regression); run_oracle refuses non-finite outputs outside nan_* (V38).
+FINAL review (head e595594d43, review cap reached): GLM SHIP. codex FIX, one MED, recorded OPEN, not
+fixed: `abs_tanh` float32 forward mode is still NaN at x = 0 when dx/width overflows (e.g. width
+2e-19, tangent 1e21: 0 * inf in the product rule); same class as V34 (float32 forward-mode tangent
+overflow at widths/tangents far from the 0.01 default; reverse mode finite). GLM noted `sign_tanh`
+carries the same pattern (OPEN, not used by TMX).
