@@ -171,6 +171,8 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | W1 | mixed-gravity test compares with the harness's bitwise `same` (codex round 14) | A | A | A | A |
 | X1 | every mixed-dtype case requires float64 for all four outputs (codex round 15) | A | A | A | A |
 | X2 | oracle-vs-coverage compare also requires equal meta.json and bitwise-equal inputs | A | A | A | A |
+| Y1 | every mixed-dtype case compared bitwise with a fully pre-promoted float64 run; tunable value that rounds in float32 (codex round 16) | A | A | A | A |
+| Y2 | compare requires the exact expected in_* keys per archive | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),

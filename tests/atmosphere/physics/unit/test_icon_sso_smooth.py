@@ -171,35 +171,38 @@ def test_stdh_derivative_through_zeff_switch():
 
 @pytest.mark.parametrize("mix", ["lat_mask_f64", "g_f64", "gkwake_f64", "g_f32_cols_f64"])
 def test_float32_state_with_float64_lat_mask(mix):
-    """Mixed input dtypes run in one promoted working dtype (votes V1, T1, U1): float32 state
-    with the module's float64 latitude-mask helper; all-float32 columns with a float64 g or a
-    float64 JAX tunable (output float64); float64 columns with a float32 JAX g equal the run
-    with that g promoted to float64 beforehand, bitwise."""
+    """Mixed input dtypes run in one promoted working dtype (votes V1, T1, U1, X1, Y1): float32
+    state with the module's float64 latitude-mask helper; all-float32 columns with a float64 g
+    or a float64 JAX tunable whose value rounds in float32; float64 columns with a float32 JAX
+    g.  Each equals, bitwise, the run with every input and typed scalar promoted to float64
+    beforehand (so no float32 arithmetic followed by an output upcast can pass)."""
     z, m, c = CASES["l90_default"]
-    f32 = {k: jnp.asarray(z[f"in_{k}"], jnp.float32) for k in (
+    col = {k: jnp.asarray(z[f"in_{k}"], jnp.float32) for k in (
         "p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
         "sigma", "sfcfric_fac")}
-    lm = isso.icon_sso_lat_mask(np.radians(np.linspace(-80.0, 80.0, f32["T"].shape[0])))
+    lm = isso.icon_sso_lat_mask(np.radians(np.linspace(-80.0, 80.0, col["T"].shape[0])))
     kw, prm = {}, dict(m["params"])
     if mix == "g_f64":
         lm, kw = jnp.asarray(lm, jnp.float32), {"g": np.float64(c["g"])}
     elif mix == "gkwake_f64":
-        lm, prm["gkwake"] = jnp.asarray(lm, jnp.float32), jnp.asarray(prm["gkwake"], jnp.float64)
+        lm = jnp.asarray(lm, jnp.float32)
+        prm["gkwake"] = jnp.asarray(prm["gkwake"] + 2.0 ** -30, jnp.float64)  # not a float32
     elif mix == "g_f32_cols_f64":
-        f32 = {k: jnp.asarray(x, jnp.float64) for k, x in f32.items()}
+        col = {k: jnp.asarray(x, jnp.float64) for k, x in col.items()}
         kw = {"g": jnp.asarray(c["g"], jnp.float32)}
-    o = isso.icon_sso_drag(
-        f32["p_full"], f32["p_half"], f32["geo_full"], f32["T"], f32["u"], f32["v"],
-        SSOFields(f32["std"], f32["gamma"], f32["theta"], f32["sigma"]), geo_sfc=f32["geo_sfc"],
-        lat_mask=lm, sfcfric_fac=f32["sfcfric_fac"], dt=m["dt"],
-        cfg=isso.IconSSOConfig(**prm, **cp.WIDTHS), **kw)
+
+    def drag(cl, lmask, prms, kws):
+        return isso.icon_sso_drag(
+            cl["p_full"], cl["p_half"], cl["geo_full"], cl["T"], cl["u"], cl["v"],
+            SSOFields(cl["std"], cl["gamma"], cl["theta"], cl["sigma"]), geo_sfc=cl["geo_sfc"],
+            lat_mask=lmask, sfcfric_fac=cl["sfcfric_fac"], dt=m["dt"],
+            cfg=isso.IconSSOConfig(**prms, **cp.WIDTHS), **kws)
+
+    def up(x):
+        return x if type(x) in (int, float) else jnp.asarray(x, jnp.float64)
+    o = drag(col, lm, prm, kw)
+    ref = drag({k: up(x) for k, x in col.items()}, up(lm), {k: up(x) for k, x in prm.items()},
+               {k: up(x) for k, x in kw.items()})
     assert all(np.isfinite(np.asarray(a)).all() for a in (o.dudt, o.dvdt, o.taux_sfc, o.tauy_sfc))
     assert all(a.dtype == jnp.float64 for a in (o.dudt, o.dvdt, o.taux_sfc, o.tauy_sfc))  # X1
-    if mix == "g_f32_cols_f64":
-        ref = isso.icon_sso_drag(
-            f32["p_full"], f32["p_half"], f32["geo_full"], f32["T"], f32["u"], f32["v"],
-            SSOFields(f32["std"], f32["gamma"], f32["theta"], f32["sigma"]),
-            geo_sfc=f32["geo_sfc"], lat_mask=lm, sfcfric_fac=f32["sfcfric_fac"], dt=m["dt"],
-            cfg=isso.IconSSOConfig(**prm, **cp.WIDTHS),
-            g=jnp.asarray(kw["g"], jnp.float64))
-        assert all(cp.same(np.asarray(a), np.asarray(b)) for a, b in zip(o, ref))   # vote W1
+    assert all(cp.same(np.asarray(a), np.asarray(b)) for a, b in zip(o, ref))   # W1, Y1

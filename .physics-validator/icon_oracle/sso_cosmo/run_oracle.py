@@ -348,9 +348,9 @@ def cmd_compare(a, b):
             if sorted(x for x in z.files if x.startswith("out_")) != ka:
                 print(f"RESULT compare {a.name} vs {b.name}: {fa.stem} output keys != {ka}")
                 return 1
-        ia = sorted(x for x in za.files if x.startswith("in_"))         # same inputs (X2)
-        if ia != sorted(x for x in zb.files if x.startswith("in_")) or not all(
-                same(za[k], zb[k]) for k in ia):
+        ia = ["in_lat"] if fa.stem == "lat_mask" else sorted(f"in_{k}" for k in IN)  # X2, Y2
+        if any(sorted(x for x in z.files if x.startswith("in_")) != ia for z in (za, zb)) or \
+                not all(same(za[k], zb[k]) for k in ia):
             print(f"RESULT compare {a.name} vs {b.name}: {fa.stem} inputs differ")
             return 1
         for k in ka:
