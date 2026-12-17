@@ -754,3 +754,19 @@ def test_forward_gate_matches_actual_loss_closure_with_and_without_tbptt():
         assert bool(checked[1]) and np.isfinite(float(grad.raw)) and float(grad.raw) != 0.
         changed = env["forward_check"](p, dict(x, frc=x["frc"] + .25))
         assert np.asarray(loss).tobytes() != np.asarray(changed[0]).tobytes()
+
+
+def test_energy_losses_propagate_a_nan_member_instead_of_scoring_it_zero():
+    """A blown-up (NaN) member must give a NaN score, never a perfect 0 (plain safe_sqrt maps NaN to 0)."""
+    rng = np.random.default_rng(5)
+    shp = {"T": (4, 6, 3), "S": (4, 6, 3), "u": (4, 7, 3), "v": (5, 6, 3), "eta": (4, 6)}
+    mk = lambda: {k: jnp.asarray(rng.standard_normal(shp[k])) for k in O.FIELDS}
+    nan = {k: jnp.full(shp[k], jnp.nan) for k in O.FIELDS}
+    w = {k: jnp.ones(shp[k]) for k in O.FIELDS}
+    std = {k: 1.0 for k in O.FIELDS}
+    assert np.isnan(float(O.energy_loss([nan, nan], mk(), w, std)))
+    assert np.isnan(float(O.energy_loss([mk(), nan], mk(), w, std)))
+    t = {k: jnp.asarray(rng.standard_normal((O.NLAT, O.NLON))) for k in O.FIELDS}
+    wn = {k: jnp.ones((O.NLAT, O.NLON)) for k in O.FIELDS}
+    bad = {k: jnp.full((O.NLAT, O.NLON), jnp.nan) for k in O.FIELDS}
+    assert np.isnan(float(O.spectra_energy_loss([bad, bad], t, wn)))

@@ -290,7 +290,7 @@ def energy_loss(members, target, w, std, demean_eta=True):
 
     ``members``: list of FIELDS dicts (at least two).  ``demean_eta`` False for fields that
     are not sea level itself (e.g. its window variance)."""
-    from legoesm.core.profile_metrics import safe_sqrt
+    from legoesm.core.profile_metrics import safe_sqrt_nan as safe_sqrt
     ny, nx = target["eta"].shape[:2]
 
     def prep(f):
@@ -359,7 +359,7 @@ def spectra_energy_loss(members, target, w, kmax=60):
     """Energy score of the members' zonal log spectra (surface) against the target's, one
     vector per latitude row spanning the wavenumbers and FIELDS (root-mean-square log10 power
     difference); rows weighted by the mean over FIELDS of their cos(lat) x wet-fraction sums."""
-    from legoesm.core.profile_metrics import safe_sqrt
+    from legoesm.core.profile_metrics import safe_sqrt_nan as safe_sqrt
     sp, tg, rw = [], [], 0.0
     for k in FIELDS:
         pt, rwk = zonal_power(target[k], w[k], kmax)
