@@ -168,22 +168,64 @@ def test_clamp01_endpoints_at_wide_bands(w):
     assert np.all(c[fn <= 0.0] == 0.0) and np.all(c[fn >= 1.0] == 1.0)
 
 
-@pytest.mark.parametrize("w", [0.01, 1.0, 10.0])
+@pytest.mark.parametrize("w", [1e-18, 0.01, 1.0, 10.0])
 def test_tendency_cap_exact_zero_bounded(w):
-    """Soft top-level cap (vote HH1): exact inside its band (0 maps to 0), exactly +-C beyond
-    +-C, bounded at any accepted width; check_grads inside the upper band and a derivative
-    there that differs from the hard cap's."""
+    """Soft top-level cap (votes HH1, HH2): exact inside its band (0 maps to 0), exactly +-C
+    from +-C on with slope 0 there (also when the band is below one ulp of C), bounded at any
+    accepted width; check_grads inside the upper band and a derivative there that differs
+    from the hard cap's."""
     c = isso._TEND_CAP
     x = jnp.linspace(-3.0 * c, 3.0 * c, 6001)
     y = np.asarray(isso._cap(x, c, w))
     xn, we = np.asarray(x), min(w, 1.0)
     assert np.abs(y).max() <= c and float(isso._cap(0.0, c, w)) == 0.0
-    inner = np.abs(xn) <= c * (1.0 - we)
+    inner = np.abs(xn) < c * (1.0 - we)
     assert np.array_equal(y[inner], xn[inner])
     assert np.all(y[xn >= c] == c) and np.all(y[xn <= -c] == -c)
+    dcap = jax.grad(lambda v: isso._cap(v, c, w))
+    assert all(float(dcap(jnp.asarray(s * c))) == 0.0 for s in (1.0, -1.0, 3.0, -3.0))
+    if w < 1e-6:                                    # band below one ulp of C: no interior
+        return
     xb = jnp.asarray(c * (1.0 - 0.5 * we))
     check_grads(lambda v: isso._cap(v, c, w), (xb,), order=1, modes=["rev"], eps=1e-9 * c)
-    assert float(jax.grad(lambda v: isso._cap(v, c, w))(xb)) != 1.0      # hard slope is 1
+    assert float(dcap(xb)) != 1.0                   # hard slope is 1
+
+
+@pytest.mark.parametrize("w", [0.5, 10.0])
+def test_tendency_cap_dispatch_on_strong_column(w):
+    """The production path uses the soft cap (vote HH3): on l90_strong, only that width set,
+    the top three levels equal _cap(hard) (the cap is the last operation there: |hard| < C
+    is the raw tendency, hard = +-C means |raw| >= C, where _cap saturates too), lower
+    levels are bitwise the hard ones, and the band is hit."""
+    z, m, c = CASES["l90_strong"]
+    hard = cp.run(z, m, c, cp.HARD)
+    soft = cp.run(z, m, c, dict(cp.HARD, tendency_cap_rel_width=w))
+    n, cap = isso._N_CAPPED, isso._TEND_CAP
+    for k in ("dudt", "dvdt"):
+        want = np.asarray(jax.jit(lambda h: isso._cap(h, cap, w))(hard[k][:, :n]))
+        np.testing.assert_allclose(soft[k][:, :n], want, rtol=1e-12, atol=0.0, err_msg=k)
+        assert np.array_equal(soft[k][:, n:], hard[k][:, n:]), k
+    assert any(np.any(soft[k] != hard[k]) for k in ("dudt", "dvdt")), "band never hit"
+
+
+def test_tendency_cap_gradient_on_strong_column():
+    """check_grads through the soft cap at width 0.5 (vote HH3; other widths at their
+    defaults, as in test_gradients_at_the_default) on the l90_strong column whose top-level
+    hard tendency lies inside the band (C/2, C), and a gradient that differs from the one
+    with only the cap hard."""
+    z, m, c = CASES["l90_strong"]
+    hard = cp.run(z, m, c, cp.HARD)
+    n, cap = isso._N_CAPPED, isso._TEND_CAP
+    top = np.abs(np.concatenate([hard["dudt"][:, :n], hard["dvdt"][:, :n]], axis=1))
+    band = np.where(((top > 0.5 * cap) & (top < cap)).any(axis=1))[0]
+    assert band.size, "no l90_strong column has a top-level tendency in (C/2, C)"
+    i = int(band[0])
+    f, x = _loss("l90_strong", i, dict(cp.WIDTHS, tendency_cap_rel_width=0.5))
+    check_grads(f, x, order=1, modes=["rev"], eps=1e-6)
+    fh, _ = _loss("l90_strong", i, dict(cp.WIDTHS, tendency_cap_rel_width=0.0))
+    gs, gh = (jax.grad(h, argnums=(0, 1, 2, 3))(*x) for h in (f, fh))
+    assert all(np.isfinite(np.asarray(a)).all() for a in gs)
+    assert any(np.any(np.asarray(a) != np.asarray(b)) for a, b in zip(gs, gh))
 
 
 def test_stdh_derivative_through_zeff_switch():

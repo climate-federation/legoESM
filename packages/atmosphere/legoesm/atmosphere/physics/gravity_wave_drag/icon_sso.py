@@ -273,12 +273,14 @@ def _sel(m, a, b):
 
 def _cap(x, c, w):
     """C1 clamp of ``x`` into [-c, c] by two one-sided positive-part bands (vote HH1): exact
-    ``x`` on [-c(1 - w), c(1 - w)] (so exact 0), exactly +-c beyond +-c, never beyond +-c.
+    ``x`` on (-c(1 - w), c(1 - w)) (so exact 0), exactly +-c from +-c on, never beyond +-c.
     Band min(w, 1) so 0 stays exact at every accepted width."""
     w = min(w, 1.0)
     u = c - positive_part_rel(c - x, c, w)
-    # where: c - (c - x) is not x bitwise; the bands join with matching value and slope
-    return jnp.where(jnp.abs(x) <= c * (1.0 - w), x, positive_part_rel(u + c, c, w) - c)
+    # where: c - (c - x) is not x bitwise; the bands join with matching value and slope.
+    # Strict <: at |x| = c the saturated branch (slope 0) wins even when 1 - w rounds to 1
+    # (vote HH2).
+    return jnp.where(jnp.abs(x) < c * (1.0 - w), x, positive_part_rel(u + c, c, w) - c)
 
 
 def _clamp01(f, w):
