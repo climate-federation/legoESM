@@ -73,7 +73,8 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   whole call bitwise: the mutant reaches only the ice whole call); test_icon_2mom `16 passed`;
   `PORT_JOB_DONE`, sacct COMPLETED 0:0 in 29m46s. Ratchets: the `_icon_2mom.py` physics-contract
   failure (`{**_SPECIES_UNITS}` is not a pure literal) was fixed after the job by inlining
-  the units, so the contract is a pure literal again (see the srun line below); the other five failures are in files this branch does not touch.
+  the units, so the contract is a pure literal again (srun on head 3bb9ee5759: ratchets filtered to `_icon_2mom` / discovery / partition,
+  `28 passed`); the other five failures are in files this branch does not touch.
 
 ## Evidence, stage S4 (collection, riming, conversion, freezing, per call; not wired into `icon_2mom_warm`)
 
