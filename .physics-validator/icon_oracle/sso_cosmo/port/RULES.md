@@ -186,6 +186,7 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | HH1 | soft top-level cap = two one-sided positive-part bands, band min(w, 1) (exact 0, bounded); replaces smooth_clamp (codex round 25) | A | A | A | A |
 | HH2 | `_cap` identity branch strict `<`: saturated slope 0 at +-C even when 1 - w rounds to 1; helper test adds w = 1e-18 with exact-0 gradient at +-C, +-3C (codex round 26) | A | A | A | A |
 | HH3 | production-dispatch tests on l90_strong: top levels = jit(_cap)(hard) at rtol 1e-12 (w = 0.5, 10), lower levels bitwise, band hit; check_grads at cap width 0.5 (others default) on a column with top-level tendency in (C/2, C), gradient differs from cap-hard (codex round 26) | A | A | A | A |
+| HH4 | HH3 width 0.5 never hits the band on l90_strong (unsaturated top-level tendencies <= 0.386 C, job 11796933): both strong-column tests use cap width 0.9, gradient column from (C/10, C), non-empty asserted | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),

@@ -191,7 +191,7 @@ def test_tendency_cap_exact_zero_bounded(w):
     assert float(dcap(xb)) != 1.0                   # hard slope is 1
 
 
-@pytest.mark.parametrize("w", [0.5, 10.0])
+@pytest.mark.parametrize("w", [0.9, 10.0])
 def test_tendency_cap_dispatch_on_strong_column(w):
     """The production path uses the soft cap (vote HH3): on l90_strong, only that width set,
     the top three levels equal _cap(hard) (the cap is the last operation there: |hard| < C
@@ -209,18 +209,18 @@ def test_tendency_cap_dispatch_on_strong_column(w):
 
 
 def test_tendency_cap_gradient_on_strong_column():
-    """check_grads through the soft cap at width 0.5 (vote HH3; other widths at their
-    defaults, as in test_gradients_at_the_default) on the l90_strong column whose top-level
-    hard tendency lies inside the band (C/2, C), and a gradient that differs from the one
-    with only the cap hard."""
+    """check_grads through the soft cap at width 0.9 (votes HH3, HH4; other widths at their
+    defaults, as in test_gradients_at_the_default) on an l90_strong column whose top-level
+    hard tendency lies inside the band (C/10, C) (unsaturated top-level values there reach
+    0.39 C), and a gradient that differs from the one with only the cap hard."""
     z, m, c = CASES["l90_strong"]
     hard = cp.run(z, m, c, cp.HARD)
     n, cap = isso._N_CAPPED, isso._TEND_CAP
     top = np.abs(np.concatenate([hard["dudt"][:, :n], hard["dvdt"][:, :n]], axis=1))
-    band = np.where(((top > 0.5 * cap) & (top < cap)).any(axis=1))[0]
-    assert band.size, "no l90_strong column has a top-level tendency in (C/2, C)"
+    band = np.where(((top > 0.1 * cap) & (top < cap)).any(axis=1))[0]
+    assert band.size, "no l90_strong column has a top-level tendency in (C/10, C)"
     i = int(band[0])
-    f, x = _loss("l90_strong", i, dict(cp.WIDTHS, tendency_cap_rel_width=0.5))
+    f, x = _loss("l90_strong", i, dict(cp.WIDTHS, tendency_cap_rel_width=0.9))
     check_grads(f, x, order=1, modes=["rev"], eps=1e-6)
     fh, _ = _loss("l90_strong", i, dict(cp.WIDTHS, tendency_cap_rel_width=0.0))
     gs, gh = (jax.grad(h, argnums=(0, 1, 2, 3))(*x) for h in (f, fh))
