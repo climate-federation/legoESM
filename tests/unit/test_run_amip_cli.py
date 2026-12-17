@@ -2451,11 +2451,38 @@ def test_config_yaml_builds_and_validates_strict(cfg_file):
     _resolve_land_model(args, parser, argv)
     cfg = build_config_from_args(_postprocess_args(args, parser, argv))
     if cfg_file.name == "amip_icon_tb.yaml":
-        from legoesm.driver.physics_pipeline import _resolve_convection
+        from math import pi, sqrt
 
-        assert _resolve_convection(cfg)[1].ifs_variant == "icon"
-        with pytest.raises(ValueError, match="ifs_cloudsc.*openifs"):
-            cfg.validate_strict()
+        from legoesm import constants
+        from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+        from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+        from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+        from legoesm.driver.physics_pipeline import (
+            _resolve_convection,
+            _resolve_microphysics,
+            convection_config_for,
+            turbulence_config_for,
+        )
+
+        cfg.validate_strict()
+        assert cfg.microphysics == "morrison"
+        assert (cfg.grid.grid_type, cfg.grid.resolution) == ("mpas", 6)
+        n_cells = 10 * 4 ** cfg.grid.resolution + 2
+        expected_dx = sqrt(4 * pi * constants.R_earth ** 2 / n_cells)
+        assert cfg.bechtold_dx_m == pytest.approx(expected_dx, rel=1e-9)
+        assert _resolve_convection(cfg)[1] == BechtoldConfig(
+            use_ifs_ascent=True, ifs_variant="icon", dx_m=cfg.bechtold_dx_m)
+        # The MPAS driver uses the combined bridge. Its Morrison factory
+        # checks that kk2000_cam6 has a CLUBB liquid-partition variance source.
+        physics = PhysicsConfig(
+            convection=convection_config_for(cfg),
+            turbulence=turbulence_config_for(cfg),
+            microphysics=MicrophysicsConfig(
+                scheme=cfg.microphysics, morrison=_resolve_microphysics(cfg)[1]),
+        )
+        assert callable(make_physics(
+            physics, model_type="mpas", dt=cfg.dycore.dt,
+            cld_macmic_num_steps=cfg.cld_macmic_num_steps))
     elif cfg_file.name in _STRICT_FAILING_DECKS:
         with pytest.raises(ValueError, match="Invalid ExperimentConfig"):
             cfg.validate_strict()

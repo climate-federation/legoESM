@@ -16,7 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.constants import p_ref
+from legoesm.constants import g, p_ref
 
 from .._ifs_thermo import lego_thermo
 from ._icon_cumastrn import icon_cumastrn, icon_kcon_levels, icon_sucumf
@@ -100,15 +100,18 @@ def icon_tropics_mask(latitude_deg):
 
 
 def icon_mountain_mask(surface_height, neighbour_heights, grid_mean_resolution):
-    """Raw mask for one cell and its nine neighbours, mo_vertical_grid.f90:605-624."""
+    """Raw mask for one cell, using the actual neighbour count (nine in ICON)."""
+    n = len(neighbour_heights)
+    if n == 0:
+        return 0.0
     zn_avg = zn_sq = 0.0
     zn_min = surface_height
     for height in neighbour_heights:
         zn_avg = zn_avg + height
         zn_sq = zn_sq + height ** 2
         zn_min = min(zn_min, height)
-    zn_avg = zn_avg / 9.0
-    zn_sq = zn_sq / 9.0
+    zn_avg = zn_avg / float(n)
+    zn_sq = zn_sq / float(n)
     zn_rms = np.sqrt(max(0.0, zn_sq - zn_avg ** 2))
     if surface_height - zn_min > 200.0 and surface_height > zn_avg:
         return min(1.0, 1.0e5 * max(0.0, max(zn_rms, surface_height - zn_avg) - 200.0)
@@ -118,11 +121,73 @@ def icon_mountain_mask(surface_height, neighbour_heights, grid_mean_resolution):
 
 def icon_mountain_cell_avg(centre, edge_neighbours):
     """CELL_AVG for the mountain mask (mo_vertical_grid.f90:648-652)."""
+    if len(edge_neighbours) == 0:
+        return centre
     edge_weight = 0.5 / len(edge_neighbours)
     result = centre * 0.5
     for value in edge_neighbours:
         result = result + value * edge_weight
     return result
+
+
+def icon_mountain_mask_columns(surface_height, vertex_neighbours, edge_neighbours,
+                               grid_mean_resolution):
+    """Float64 mask and CELL_AVG over all cells, with ``-1`` for absent neighbours."""
+    height = np.asarray(surface_height, dtype=np.float64)
+    n = np.count_nonzero(vertex_neighbours >= 0, axis=0)
+    zn_avg = np.zeros_like(height)
+    zn_sq = np.zeros_like(height)
+    zn_min = height
+    # Keep Fortran's accumulation order over neighbours. Each iteration
+    # operates on the whole grid.
+    for row in vertex_neighbours:
+        neighbour = np.where(row >= 0, height[row], 0.0)
+        zn_avg += neighbour
+        zn_sq += neighbour ** 2
+        zn_min = np.minimum(zn_min, np.where(row >= 0, neighbour, height))
+    zn_avg /= np.maximum(n, 1)
+    zn_sq /= np.maximum(n, 1)
+    zn_rms = np.sqrt(np.maximum(0.0, zn_sq - zn_avg ** 2))
+    rise = height - zn_avg
+    raw = np.where(
+        (n > 0) & (height - zn_min > 200.0) & (rise > 0.0),
+        np.minimum(1.0, 1.0e5 * np.maximum(0.0, np.maximum(zn_rms, rise) - 200.0)
+                   / grid_mean_resolution ** 2),
+        0.0,
+    )
+    n_edge = np.count_nonzero(edge_neighbours >= 0, axis=0)
+    weight = 0.5 / np.maximum(n_edge, 1)
+    averaged = raw * 0.5
+    for row in edge_neighbours:
+        averaged += np.where(row >= 0, raw[row] * weight, 0.0)
+    return np.where(n_edge > 0, averaged, raw)
+
+
+def build_icon_mountain_mask(grid, phis, grid_mean_resolution):
+    """Build the static ICON mask on a concrete global grid in native order."""
+    from legoesm.grids.topography import cell_neighbour_tables
+
+    shape = np.shape(grid.grid_lat)
+    if phis is None:
+        return np.zeros(shape, dtype=np.float64)
+    height = np.asarray(phis, dtype=np.float64).reshape(shape) / g
+    height = height.reshape(-1)
+    if np.all(height == height[0]):
+        return np.zeros(shape, dtype=np.float64)
+    vertices, edges = cell_neighbour_tables(grid)
+
+    def unique_neighbours(table):
+        # Very small periodic grids can reach the same cell from two offsets.
+        unique = table.copy()
+        own = np.arange(height.size)
+        for i, row in enumerate(table):
+            repeated = (row == own) | np.any(row == table[:i], axis=0)
+            unique[i, repeated] = -1
+        return unique
+
+    mask = icon_mountain_mask_columns(height, unique_neighbours(vertices),
+                                      unique_neighbours(edges), grid_mean_resolution)
+    return mask.reshape(shape)
 
 
 def _check_config(config):

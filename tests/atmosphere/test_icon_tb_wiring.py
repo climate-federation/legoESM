@@ -272,3 +272,354 @@ def test_default_bechtold_bitwise_pin(request):
         assert set(actual.files) == set(expected.files)
         for key in actual.files:
             _bitwise(actual[key], expected[key])
+
+
+@pytest.fixture(scope="module")
+def icon_deck():
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from scripts.run import run_amip
+
+    parser = run_amip.build_arg_parser()
+    defaults = load_yaml_config(str(ROOT / "config/amip/amip_icon_tb.yaml"), parser)
+    parser.set_defaults(**defaults, _config_keys=frozenset(defaults))
+    # Supply the path arguments the production launcher normally provides.
+    # Only the shipped orography is read for this one-step smoke.
+    argv = [
+        "--ic-path", "era5_ic.zarr",
+        "--topography", str(ROOT / "data/bathymetry/etopo_1deg.nc"),
+        "--forcing-path", "sst.nc", "--solar-file", "solar.nc",
+        "--ghg-file", "ghg.nc", "--ozone-file", "ozone.nc",
+        "--aerosol-file", "aerosol.nc",
+    ]
+    args = parser.parse_args(argv)
+    run_amip._resolve_land_model(args, parser, argv)
+    config = run_amip.build_config_from_args(run_amip._postprocess_args(args, parser, argv))
+    config.validate_strict()
+    return config
+
+
+def _terrain(grid):
+    from legoesm.grids.topography import TopographyConfig, load_real_topography
+
+    return load_real_topography(grid, TopographyConfig(
+        source="file", path=str(ROOT / "data/bathymetry/etopo_1deg.nc"),
+        smoothing_passes=0))
+
+
+@pytest.mark.parametrize("grid_type,res", [("latlon", 6), ("cubed_sphere", 3), ("mpas", 0)])
+def test_mountain_mask_grid_matches_scalar(grid_type, res):
+    from legoesm import constants
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.topography import cell_neighbour_tables
+
+    grid = create_grid(grid_type, res)
+    shape = grid.grid_shape_2d
+    vertex, edge = cell_neighbour_tables(grid)
+    v_degree = np.count_nonzero(vertex >= 0, axis=0)
+    e_degree = np.count_nonzero(edge >= 0, axis=0)
+    expected_degrees = {
+        "latlon": ({5, 8}, {3, 4}),
+        "cubed_sphere": ({7, 8}, {4}),
+        "mpas": ({5}, {5}),
+    }
+    assert (set(v_degree), set(e_degree)) == expected_degrees[grid_type]
+
+    random_phis = constants.g * np.random.default_rng(247).uniform(0, 3500, shape)
+    for phis in (random_phis, _terrain(grid)[0]):
+        h = np.asarray(phis, dtype=np.float64).reshape(-1) / constants.g
+        raw = np.array([seam.icon_mountain_mask(own, h[nb[nb >= 0]], DX)
+                        for own, nb in zip(h, vertex.T)])
+        expected = [seam.icon_mountain_cell_avg(own, raw[nb[nb >= 0]])
+                    for own, nb in zip(raw, edge.T)]
+        mask = seam.build_icon_mountain_mask(grid, phis, DX)
+        assert np.ptp(mask) > 0
+        _bitwise(mask, np.asarray(expected).reshape(shape))
+    _bitwise(seam.build_icon_mountain_mask(grid, None, DX), np.zeros(shape))
+
+
+def test_icon_column_mesh_uses_native_triangle_neighbours():
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import build_icon_column_mesh
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.icon_grid import build_icon_grid
+    from legoesm.grids.topography import cell_neighbour_tables
+
+    native = build_icon_grid(create_grid("mpas", 0))
+    grid = build_icon_column_mesh(native, constants.Omega)
+    vertex, edge = cell_neighbour_tables(grid)
+    by_vertex = np.asarray(native.v2c)[np.asarray(native.c2v)]
+    for i, edge_native in enumerate(np.asarray(native.c2e2c)):
+        assert set(edge[:, i]) == set(edge_native)
+        assert set(vertex[:, i]) - {-1} == set(by_vertex[i].flat) - {-1, i}
+
+
+@pytest.fixture
+def icon_fp64():
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+
+    old = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        yield
+    finally:
+        set_policy(old)
+
+
+@pytest.fixture
+def icon_columns(icon_deck, icon_fp64):
+    from legoesm import constants
+    from legoesm.core.field import Field
+    from legoesm.core.state import HydrostaticState
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+
+    # MPAS res0 (12 cells) is the smallest MPAS mesh. Keep CAM L32 and all
+    # scheme selections from the resolved deck.
+    cfg = icon_deck._replace(grid=icon_deck.grid._replace(resolution=0))
+    grid = create_grid(cfg.grid.grid_type, cfg.grid.resolution)
+    sigma = make_cam6_l32_levels()
+    phis, land = _terrain(grid)
+    grid = grid._replace(land_frac=land)
+    s2 = grid.grid_shape_2d
+    s3 = (*s2, sigma.n_levels)
+    p_s = jnp.full(s2, constants.p_ref)
+    z = jnp.linspace(1, 0, sigma.n_levels)
+    T = jnp.broadcast_to(302.0 - 80.0 * z, s3)
+    q_v = jnp.broadcast_to(0.019 * jnp.exp(-5.0 * z), s3)
+    # Distinct nonzero values per species and per cell catch a swap or
+    # erroneous broadcasting/reordering at either call site.
+    q_c = jnp.broadcast_to(1e-6 * (1 + jnp.arange(s2[0])[:, None]), s3)
+    q_i = jnp.broadcast_to(1e-7 * (1 + jnp.arange(s2[0])[:, None]), s3)
+    zero = jnp.zeros(s3)
+    state = HydrostaticState(
+        u=Field(zero), v=Field(zero), T=Field(T),
+        p_s=Field(p_s), phis=Field(jnp.asarray(phis)),
+        tracers={name: Field(value) for name, value in
+                 (("q_v", q_v), ("q_c", q_c), ("q_i", q_i), ("q_r", zero))},
+    )
+    return cfg, grid, sigma, state
+
+
+def _assert_icon_inputs(kwargs, grid, mask, state):
+    expected_lat = jnp.degrees(grid.grid_lat).reshape(-1)
+    assert np.ptp(expected_lat) > 0 and np.ptp(mask) > 0
+    np.testing.assert_array_equal(kwargs["latitude_deg"], expected_lat)
+    np.testing.assert_array_equal(kwargs["mtnmask"], mask.reshape(-1))
+    for name in ("q_c", "q_i"):
+        expected = (state.tracers[name].data if name in state.tracers
+                    else jnp.zeros_like(state.T.data))
+        np.testing.assert_array_equal(kwargs[name], expected)
+
+
+def _spy_icon_seam(monkeypatch):
+    real = seam.icon_faithful_convection
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(seam, "icon_faithful_convection", spy)
+    return calls
+
+
+def _step_pipeline(pipe, grid, cfg, state, **kwargs):
+    T, p_s = state.T.data, state.p_s.data
+    z2 = jnp.zeros_like(p_s)
+    z3 = jnp.zeros_like(T)
+    tr = {k: v.data for k, v in state.tracers.items()}
+    # Synthetic optical depth supplies Morrison's configured CCN input.
+    aerosol_od = jnp.full_like(T, 0.03 / T.shape[-1]).reshape(-1, T.shape[-1])
+    tke = jnp.full_like(aerosol_od, pipe.turbulence_config.tke_min)
+    return pipe.build_step_unified(static_need_rad=False, jit=False)(
+        False, T, p_s, tr["q_v"], tr.get("q_c"), tr["q_r"], None,
+        state.u.data, state.v.data, jnp.full_like(p_s, 303.0), z2,
+        grid.grid_lat, grid.grid_lon, 1.0, 0.0, cfg.dycore.dt,
+        None, None, None, aerosol_od, z3, z2, z2, z2, z2, z2,
+        q_i=tr.get("q_i"), tke=tke,
+        ice_T_skin=jnp.full_like(p_s, pipe.T_ice), **kwargs,
+    )[0]
+
+
+def test_icon_deck_one_pipeline_step(icon_columns, monkeypatch):
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+
+    cfg, grid, sigma, state = icon_columns
+    pipe = build_physics_pipeline(grid, sigma, cfg, phis=state.phis.data)
+    pipe.f_land = grid.land_frac
+    calls = _spy_icon_seam(monkeypatch)
+    heat = jnp.full_like(state.p_s.data, 120.0)
+    out = _step_pipeline(pipe, grid, cfg, state,
+                         sfc_shflx_override=heat, sfc_lhflx_override=heat)
+    assert all(np.all(np.isfinite(a)) for a in jax.tree.leaves(out))
+    [inputs] = calls
+    _assert_icon_inputs(inputs, grid, pipe.icon_mtnmask, state)
+    np.testing.assert_array_equal(inputs["shf_w_m2"], heat)
+    np.testing.assert_array_equal(inputs["lhf_w_m2"], heat)
+
+
+def test_icon_one_hydrostatic_bridge_step(icon_columns, monkeypatch):
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.convection.integration import make_convection_physics
+
+    cfg, grid, sigma, state = icon_columns
+    mask = seam.build_icon_mountain_mask(grid, state.phis.data, cfg.bechtold_dx_m)
+    bridge = make_convection_physics(
+        ConvectionConfig(scheme="bechtold", bechtold=_resolve_convection(cfg)[1]),
+        "mpas", DT, icon_mtnmask=mask,
+    )
+    calls = _spy_icon_seam(monkeypatch)
+    heat = jnp.full_like(state.p_s.data, 120.0)
+    tend, aux = bridge(state, grid, sigma, forcing={"shflx_sfc": heat, "lhflx_sfc": heat})
+    assert all(np.all(np.isfinite(a)) for a in jax.tree.leaves((tend, aux)))
+    [inputs] = calls
+    _assert_icon_inputs(inputs, grid, mask, state)
+    np.testing.assert_array_equal(inputs["shf_w_m2"], heat)
+    np.testing.assert_array_equal(inputs["lhf_w_m2"], heat)
+
+
+def test_hydrostatic_bridge_books_signed_icon_rain_at_the_surface(icon_columns, monkeypatch):
+    from legoesm import constants
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.convection.integration import make_convection_physics
+
+    cfg, grid, sigma, state = icon_columns
+    mass = sigma.layer_thickness_dp(state.p_s.data) / constants.g
+    z = jnp.zeros_like(state.T.data)
+    # An upper layer produces rain and a lower layer evaporates some of it.
+    # Positive-only integration would overcount the surface flux.
+    rain = z.at[:, -2].set(2e-4).at[:, -1].set(-1e-4)
+    cloud = z.at[:, -2].set(3e-5)
+    qv = -(rain + cloud)
+
+    def signed_rain(*args, **kwargs):
+        return ConvectionOutput(
+            dT_dt=z, dq_v_dt=qv / mass, dq_c_conv_dt=cloud / mass,
+            dq_r_conv_dt=rain / mass, cape=z[:, 0], convective_mask=z[:, 0] == 0,
+        ), z
+
+    monkeypatch.setattr(seam, "icon_faithful_convection", signed_rain)
+    bridge = make_convection_physics(
+        ConvectionConfig(scheme="bechtold", bechtold=_resolve_convection(cfg)[1]), "mpas", DT)
+    heat = jnp.full_like(state.p_s.data, 120.0)
+    tend, _ = bridge(state, grid, sigma, forcing={"shflx_sfc": heat, "lhflx_sfc": heat})
+    assert "q_r" not in tend.tracer_tendencies
+    surface_rain = tend.precip_conv_sfc.data
+    assert np.all(surface_rain > 0)
+    dq = tend.tracer_tendencies
+    residual = jnp.sum(mass * (dq["q_v"].data + dq["q_c"].data), axis=-1) + surface_rain
+    np.testing.assert_allclose(residual, 0.0, rtol=0, atol=1e-14)
+
+
+_ICON_INPUTS = {"latitude_deg", "mtnmask", "q_c", "q_i"}
+_BASE_INPUTS = {
+    "T", "q_v", "p_full", "p_half", "u", "v", "dt", "config",
+    "conv_prog_profile", "conv_stoch_state", "prng_key", "moisture_convergence",
+    "land_frac", "shf_w_m2", "lhf_w_m2",
+}
+
+
+def _record_bechtold(calls):
+    def record(**kwargs):
+        calls.append(kwargs)
+        T = kwargs["T"]
+        zero = jnp.zeros_like(T)
+        zcol = jnp.zeros(T.shape[0], dtype=T.dtype)
+        return (ConvectionOutput(dT_dt=zero, dq_v_dt=zero, dq_c_conv_dt=zero,
+                                 cape=zcol, convective_mask=zcol.astype(bool)),
+                kwargs["conv_prog_profile"], kwargs["conv_stoch_state"])
+
+    return record
+
+
+def test_pipeline_books_icon_convective_momentum(icon_columns):
+    from legoesm import constants
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+
+    cfg, grid, sigma, state = icon_columns
+    pipe = build_physics_pipeline(grid, sigma, cfg, phis=state.phis.data)
+    # Prescribed heat supplies the trigger. Isolate the convective wind
+    # increment from drag and turbulent momentum transfer.
+    pipe.turbulence_fn = pipe.gwd_fn = None
+    mass = sigma.layer_thickness_dp(state.p_s.data) / constants.g
+    flux = jnp.zeros_like(state.T.data).at[:, -2].set(0.05).at[:, -1].set(-0.05)
+    du = flux / mass
+    calls = []
+    record = _record_bechtold(calls)
+
+    def transfer_momentum(**kwargs):
+        out, prog, stoch = record(**kwargs)
+        return out._replace(du_dt_conv=du, dv_dt_conv=-du), prog, stoch
+
+    pipe.convection_fn = transfer_momentum
+    heat = jnp.full_like(state.p_s.data, 120.0)
+    out = _step_pipeline(pipe, grid, cfg, state,
+                         sfc_shflx_override=heat, sfc_lhflx_override=heat)
+    assert len(calls) == 1
+    _bitwise(out.du_dt, du)
+    np.testing.assert_array_equal(out.dv_dt, -du)
+    for tendency in (out.du_dt, out.dv_dt):
+        np.testing.assert_allclose(jnp.sum(mass * tendency, axis=-1), 0.0,
+                                   rtol=0, atol=1e-16)
+
+
+@pytest.mark.parametrize(("variant", "flux_source"), [
+    ("icon", "bulk"), ("icon", "tiled"), ("icon", "prescribed"),
+    ("openifs", "bulk"), ("openifs", "tiled"), ("openifs", "prescribed"),
+])
+def test_pipeline_bechtold_call_kwargs(icon_columns, variant, flux_source):
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+
+    cfg, grid, sigma, state = icon_columns
+    cfg = cfg._replace(bechtold_ifs_variant=variant)
+    pipe = build_physics_pipeline(grid, sigma, cfg, phis=state.phis.data)
+    pipe.f_land = grid.land_frac
+    calls = []
+    pipe.convection_fn = _record_bechtold(calls)
+    heat = jnp.full_like(state.p_s.data, 120.0)
+    kwargs = {}
+    if flux_source == "tiled":
+        pipe.surface_tiled = True
+        pipe.f_land = jnp.linspace(0, 1, grid.nCells)
+        kwargs["T_land"] = jnp.full_like(heat, 305.0)
+    elif flux_source == "prescribed":
+        kwargs.update(sfc_shflx_override=heat, sfc_lhflx_override=heat)
+    _step_pipeline(pipe, grid, cfg, state, **kwargs)
+    [passed] = calls
+    assert set(passed) == _BASE_INPUTS | {"dT_dt_rad"} | (
+        _ICON_INPUTS if variant == "icon" else set())
+    if variant == "icon":
+        _assert_icon_inputs(passed, grid, pipe.icon_mtnmask, state)
+    if flux_source == "prescribed":
+        np.testing.assert_array_equal(passed["shf_w_m2"], heat)
+        np.testing.assert_array_equal(passed["lhf_w_m2"], heat)
+    elif flux_source == "tiled":
+        np.testing.assert_array_equal(passed["land_frac"], pipe.f_land)
+        assert np.ptp(passed["shf_w_m2"]) > 0
+    else:
+        assert np.any(passed["lhf_w_m2"] != 0)
+
+
+@pytest.mark.parametrize("variant", ["icon", "openifs"])
+def test_hydrostatic_bechtold_call_kwargs(icon_columns, monkeypatch, variant):
+    from legoesm.atmosphere.physics.convection import integration
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+
+    cfg, grid, sigma, state = icon_columns
+    cfg = cfg._replace(bechtold_ifs_variant=variant)
+    # The bridge supplies zeroes for both absent condensate species.
+    state = state._replace(tracers={"q_v": state.tracers["q_v"]})
+    calls = []
+    monkeypatch.setattr(integration, "bechtold_convection", _record_bechtold(calls))
+    mask = seam.build_icon_mountain_mask(grid, state.phis.data, cfg.bechtold_dx_m)
+    bridge = integration.make_convection_physics(
+        ConvectionConfig(scheme="bechtold", bechtold=_resolve_convection(cfg)[1]),
+        "hydrostatic", DT, icon_mtnmask=mask,
+    )
+    heat = jnp.full_like(state.p_s.data, 120.0)
+    bridge(state, grid, sigma, forcing={"shflx_sfc": heat, "lhflx_sfc": heat})
+    [passed] = calls
+    assert set(passed) == _BASE_INPUTS | {"dT_dt_dyn", "dq_dt_dyn", "col_index"} | (
+        _ICON_INPUTS if variant == "icon" else set())
+    if variant == "icon":
+        _assert_icon_inputs(passed, grid, mask, state)

@@ -394,6 +394,7 @@ def make_convection_physics(
     *,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_mtnmask=None,
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
 
@@ -422,6 +423,10 @@ def make_convection_physics(
         (``dq_c_conv_dt``) and detrained rain/snow (``dq_r_detr_dt``,
         ``dq_s_detr_dt``) are NOT booked into q_c/q_r/q_s (CLOUDSC takes
         them).  A scheme that publishes no ``ifs_cloudsc_conv`` raises.
+    icon_mtnmask : array, optional
+        Build-time ICON mountain mask in the grid's local cell order, from
+        ``build_icon_mountain_mask`` on the global surface geopotential.
+        Omit for flat or absent orography.
 
     Returns
     -------
@@ -439,7 +444,7 @@ def make_convection_physics(
     if model_type in ("hydrostatic", "mpas"):
         return _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
-            defer_to_cloudsc=defer_to_cloudsc)
+            defer_to_cloudsc=defer_to_cloudsc, icon_mtnmask=icon_mtnmask)
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -489,6 +494,7 @@ def _make_hydrostatic_convection(
     dt: float,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_mtnmask=None,
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -504,12 +510,14 @@ def _make_hydrostatic_convection(
     PRs) use the full profile.
     """
     scheme_name, conv_fn, scheme_config = _get_convection_fn(convection_config)
-    if defer_to_cloudsc and scheme_name == "bechtold" and scheme_config.ifs_variant == "icon":
+    icon = scheme_name == "bechtold" and scheme_config.ifs_variant == "icon"
+    if defer_to_cloudsc and icon:
         raise ValueError("microphysics='ifs_cloudsc' requires Bechtold ifs_variant='openifs'")
 
     # Static plumbing traits — single source of truth shared with the
     # unified driver pipeline (see :func:`convection_scheme_traits`).
     _tr = convection_scheme_traits(scheme_name)
+    rain_is_net_flux = _tr.rain_is_net_flux or icon
     is_scalar_prognostic = _tr.is_scalar_prognostic
     is_profile_prognostic = _tr.is_profile_prognostic
     is_cmt_capable = _tr.is_cmt_capable
@@ -834,6 +842,24 @@ def _make_hydrostatic_convection(
                 _dyn_qv_col = (None if _dyn_qv is None
                                else _dyn_qv.reshape(ncol, nlev))
                 _land_frac = land_fraction_for_columns(grid, ncol, scheme_config)
+                icon_inputs = {}
+                if icon:
+                    def condensate_column(name):
+                        tracer = (state.tracers or {}).get(name)
+                        if tracer is None:
+                            return jnp.zeros_like(T_col)
+                        data = tracer.data if isinstance(tracer, Field) else tracer
+                        return data.reshape(ncol, nlev)
+
+                    if _land_frac is None:
+                        _land_frac = jnp.zeros(ncol, dtype=_state_dtype)
+                    icon_inputs = dict(
+                        latitude_deg=jnp.degrees(jnp.asarray(grid.grid_lat)).reshape(ncol),
+                        mtnmask=(jnp.zeros(ncol, dtype=_state_dtype) if icon_mtnmask is None
+                                 else jnp.asarray(icon_mtnmask).reshape(ncol)),
+                        q_c=condensate_column("q_c"),
+                        q_i=condensate_column("q_i"),
+                    )
                 conv_out, prog_new_profile, stoch_new = conv_fn(
                     T=T_col, q_v=q_v_col,
                     p_full=p_full_col, p_half=p_half_col,
@@ -853,6 +879,7 @@ def _make_hydrostatic_convection(
                     # holds its own global ids); None => leaf arange.
                     col_index=(getattr(phys_state, "col_index", None)
                                if phys_state is not None else None),
+                    **icon_inputs,
                 )
                 # Multi-field carry update — return as dict so the
                 # orchestrator can ``update`` both PhysicsState slots.
@@ -1084,7 +1111,7 @@ def _make_hydrostatic_convection(
             # booking it into q_r/q_c would create condensate sinks in layers
             # holding none.  Its column integral IS the surface rain, so it
             # takes the surface route regardless of ``rain_to_surface``.
-            _to_sfc = _to_sfc or _tr.rain_is_net_flux
+            _to_sfc = _to_sfc or rain_is_net_flux
             # #2855: an ADJUSTMENT scheme's (sbm/dca/kuo) column drying is
             # convective PRECIPITATION (the PhysicsPipeline convention), not
             # cloud water.  Booked into q_c it never left the column with
@@ -1183,7 +1210,7 @@ def _make_hydrostatic_convection(
             if _dq_r_conv is not None:
                 _p_conv_diag = _convective_surface_precip(
                     _dq_r_conv.reshape(ncol, nlev), p_half_col,
-                    _tr.rain_is_net_flux)
+                    rain_is_net_flux)
                 if _to_sfc:
                     # Column water removed == this flux (the q_r/q_c hand-off
                     # above is skipped); latent heat already booked by the plume.

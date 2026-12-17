@@ -170,9 +170,8 @@ the melt weight twice (C1, exact at the hard limit), the CUASCN survival test mf
 
 `BechtoldConfig.ifs_variant="icon"` takes the default ICON tuning and runs
 CUMASTRN with `ifs_hard_switches=False` by default. The host supplies latitude
-in degrees and a mountain mask. The grid precompute and the grid-lane feed
-belong to Task B. The voted deck is a configuration-resolution fixture and
-strict validation rejects its inherited CLOUDSC combination.
+in degrees and a mountain mask. Task B supplies those inputs on the run
+lanes and pairs the opt-in deck with Morrison.
 
 KNOWN DIFFERENCES and host mappings:
 
@@ -197,6 +196,58 @@ KNOWN DIFFERENCES and host mappings:
   The combined condensate source comes from PTENRHOL + PTENRHOI and the
   precipitation source from the divergence of PMFLXR + PMFLXS. The host's
   frozen surface flux is PMFLXS(KLEV+1).
+
+## Task B grid and driver wiring (X1–X8)
+
+- The unified physics pipeline passes ICON latitude, mountain mask, cloud
+  liquid and cloud ice through the Bechtold surface-flux call. The prescribed,
+  tiled and bulk flux paths share that call, including full and held radiation
+  steps. The hydrostatic/MPAS bridge passes the same four fields through its
+  convection call, using the bridge's existing surface heat-flux forcing.
+  OpenIFS receives its original keyword arguments. The nonhydrostatic and
+  spectral PE bridges still refuse the faithful ascent through the missing
+  surface heat-flux guard.
+- Build the mask in NumPy float64 from surface geopotential divided by
+  `constants.g` and use `BechtoldConfig.dx_m` for the scale. Scatter the
+  global mask in the same order as the surface fields. Cube MPI uses owned
+  faces, lat-lon MPI uses row bands, and MPAS MPI uses the partition's
+  owned-plus-halo cell order. Both lat-band SPMD step builders slice their
+  own rows from the global mask. Column-mesh sharding uses the existing
+  column layout. Latitude comes from each lane's cell centres. Missing
+  condensate species and absent orography supply zero.
+- The raw mask uses the unique cells in the 3x3 neighbourhood less the centre
+  on lat-lon and cubed sphere (including the flattened structured column
+  views). Lat-lon wraps in longitude and omits neighbours beyond a polar
+  row. Cube edges use the existing face connectivity and cube vertices have
+  three incident cells. The duo column view identifies shared vertices and
+  edges from its grid corners. MPAS uses `cellsOnCell` for both statistics.
+  The ICON-NH triangular column view uses its distinct corners. CELL_AVG
+  gives the centre weight 0.5 and divides the other 0.5 equally across
+  existing edge neighbours.
+- The deck takes input paths from the production launcher. It selects
+  grid-mean Morrison warm rain and diagnostic CLUBB so the unified pipeline
+  can run it with its existing fields. The MPAS combined factory requires
+  KK2000 because diagnostic CLUBB supplies no per-cell variance for
+  `kk2000_cam6`. The builder requires disabling CLUBB liquid exchange in
+  diagnostic mode, and strict validation requires clearing the prognostic-only
+  tunables. The CPU pipeline smoke uses MPAS res0 (12 cells) with the deck's
+  L32 coordinate and holds radiation for the single step.
+
+KNOWN DIFFERENCES
+
+- ICON's triangular stencil uses nine raw neighbours and three edges.
+  The host divides by the actual neighbour count. Regular structured cells
+  have eight raw neighbours and four edges in their interiors. Polar rows
+  and cube vertices use fewer raw neighbours, and MPAS uses its Voronoi
+  cell connectivity. Gaussian column grids use the same row topology as
+  lat-lon.
+- The lat-band SPMD pipeline uses its existing zero land-fraction fallback
+  while reading the terrain mask for each band.
+- The hydrostatic host sends ICON's signed precipitation-flux divergence to
+  the surface using its column integral. The bridge uses the available
+  lagged surface fluxes and the pipeline uses its existing surface-flux
+  source for the current step. The pipeline applies ICON's wind tendencies
+  alongside its kinetic-energy dissipation heating.
 
 ## Evidence
 

@@ -207,6 +207,7 @@ def make_physics(
     cirrus_aerosol=None,
     five=None,
     five_host_coord=None,
+    icon_mtnmask=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
 
@@ -218,6 +219,8 @@ def make_physics(
     ``five``: a :class:`~legoesm.atmosphere.physics.five.FiveConfig`; None or
     ``enabled=False`` (default) returns exactly the function built without it.
     ``five_host_coord``: the host hybrid coordinate FIVE nests its fine grid in.
+    ``icon_mtnmask``: the static mountain mask for the hydrostatic/MPAS
+    convection bridge, in local cell order.
 
     The returned function calls each enabled physics module and sums
     their tendencies.
@@ -444,7 +447,7 @@ def make_physics(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
             cld_macmic_num_steps=cld_macmic_num_steps,
             surface_bulk_coeffs=surface_bulk_coeffs,
-            mynn_initflag=mynn_initflag)
+            mynn_initflag=mynn_initflag, icon_mtnmask=icon_mtnmask)
     elif model_type == "nonhydrostatic":
         fn = _make_nonhydrostatic_combined(config, dt)
     elif model_type == "spectral_pe":
@@ -469,7 +472,7 @@ def make_physics(
             cam6_activation=cam6_activation,
             mynn_initflag=mynn_initflag,
             cirrus_aerosol=cirrus_aerosol,
-            momentum_rows=momentum_rows)
+            momentum_rows=momentum_rows, icon_mtnmask=icon_mtnmask)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -490,14 +493,15 @@ def make_physics(
         fn = _wrap_five(fn, config, five, model_type, dt, column_mesh, need_rad,
                         f_land, land_beta, budget_ledger, physics_cadence,
                         cld_macmic_num_steps, surface_bulk_coeffs,
-                        cam6_activation, mynn_initflag, five_host_coord)
+                        cam6_activation, mynn_initflag, five_host_coord,
+                        icon_mtnmask)
     return fn
 
 
 def _wrap_five(host_fn, config, five, model_type, dt, column_mesh, need_rad,
                f_land, land_beta, budget_ledger, physics_cadence,
                cld_macmic_num_steps, surface_bulk_coeffs, cam6_activation,
-               mynn_initflag, host_coord):
+               mynn_initflag, host_coord, icon_mtnmask):
     """Build the FIVE fine physics beside ``host_fn`` (docs/85 13.24)."""
     from legoesm.atmosphere.physics.convection.integration import make_convection_physics
     from legoesm.atmosphere.physics import five as five_mod
@@ -529,7 +533,8 @@ def _wrap_five(host_fn, config, five, model_type, dt, column_mesh, need_rad,
     if replay is not None:
         defer = (config.convection.scheme == "zhang_mcfarlane")
         zm_fn = make_convection_physics(config.convection, "mpas", dt,
-                                        defer_detrainment=defer)
+                                        defer_detrainment=defer,
+                                        icon_mtnmask=icon_mtnmask)
     fn = five_mod.make_five_physics(host_fn, fine_fn, zm_fn, G, five, config, dt)
     return _attach_lifecycle_hooks(
         fn, [(f, None, None) for f in (host_fn, fine_fn, zm_fn) if f is not None])
@@ -872,7 +877,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                mynn_initflag=None,
                                convection_override=None,
                                cirrus_aerosol=None,
-                               momentum_rows: bool = False) -> Callable:
+                               momentum_rows: bool = False,
+                               icon_mtnmask=None) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``convection_override``: a module used in place of the configured
@@ -1063,7 +1069,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     if config.convection.scheme != "none":
         tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
-            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc)
+            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc,
+            icon_mtnmask=icon_mtnmask)
             if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
     _turb_entry = None
