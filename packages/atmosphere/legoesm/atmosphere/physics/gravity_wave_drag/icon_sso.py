@@ -582,15 +582,22 @@ def icon_sso_drag(p_full, p_half, geo_full, T, u, v, sso: SSOFields, *, geo_sfc,
     if ke < 6:
         raise ValueError(f"icon_sso_drag needs nlev >= 6 (ke/3 >= 2); got {ke}")
     w = icon_sso_widths(cfg)
+    args = (p_full, p_half, geo_full, geo_sfc, T, u, v, sso.std, sso.gamma, sso.theta,
+            sso.sigma, lat_mask, sfcfric_fac)
+    tun = {k: getattr(cfg, k) for k in cfg._fields if k not in WIDTH_FIELDS}
+    # one working dtype, JAX promotion over every number in the arithmetic: column inputs,
+    # scalars and tunables (votes V1, T1, U1). Typed scalars (NumPy / JAX) are cast to it
+    # before any coefficient is formed; Python numbers stay weak and untouched.
+    dtype = jnp.result_type(*args, dt, g, R_d, c_pd, *tun.values())
+
+    def cast(x):
+        return x if type(x) in (int, float) else jnp.asarray(x, dtype)
+    dt, g, R_d, c_pd = map(cast, (dt, g, R_d, c_pd))
+    cfg = cfg._replace(**{k: cast(x) for k, x in tun.items()})
 
     def col(pf, ph, fi, fis, t, uu, vv, sd, ga, th, si, lm, sf):
         return _column(pf, ph, fi, fis, t, uu, vv, sd, ga, th, si, lm, sf, dt, cfg, w,
                        g, R_d, c_pd)
 
-    args = (p_full, p_half, geo_full, geo_sfc, T, u, v, sso.std, sso.gamma, sso.theta,
-            sso.sigma, lat_mask, sfcfric_fac)
-    # one working dtype, JAX promotion over every number that enters the arithmetic: column
-    # inputs, scalars and config values (Python floats are weak and do not promote) (S1, T1)
-    dtype = jnp.result_type(*args, dt, g, R_d, c_pd, *(x for x in cfg if isinstance(x, float)))
     out = jax.vmap(col)(*(jnp.asarray(a, dtype) for a in args))
     return IconSSOOutput(*out)
