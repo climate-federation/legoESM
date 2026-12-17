@@ -37,6 +37,7 @@ ARMS = {"max_s0": [], "mean_s4": ["--geography-regrid", "binned", "--topo-smooth
         "max_s0_sb81": ["--vertical-form", "sb81_theta"],
         "max_s0_sb81_nodiff": ["--vertical-form", "sb81_theta"] + _NODIFF,
         "max_s0_nohyper": ["--hyperdiff-scale", "0"],
+        "max_s0_nops": [], "max_s0_sb81_nops": ["--vertical-form", "sb81_theta"],
         "max_s0_logmean_nodiff": ["--vertical-form", "as83_logmean"] + _NODIFF,
         "max_s0_logmean_nohyper": ["--vertical-form", "as83_logmean", "--hyperdiff-scale", "0"], "present_L5": [], "present_L6": _L6}
 # production present-day terrain (amip_production.ginsburg.sh ETOPO + AMIP_LAND_MASK,
@@ -56,6 +57,10 @@ def main(arm, deck, days):
     a = d._atm
     model, s, mesh = a.model, a.state, a.grid
     dt = float(a.config.dycore.dt)
+    if arm.endswith("_nops"):   # surface-pressure del4 off ONLY (no CLI flag; read at first trace)
+        model.config = model.config._replace(nu_del4_ps=0.0)
+    print(f"ARM {arm}: nu_del4 {model.config.nu_del4:.3e} nu_del4_ps {model.config.nu_del4_ps:.3e} "
+          f"vertical_form {model.config.vertical_form}", flush=True)
     phis = s.phis.data if arm != "flat" else jnp.zeros_like(s.phis.data)
     if arm.startswith("present"):
         from legoesm.grids.topography import TopographyConfig, load_real_topography
