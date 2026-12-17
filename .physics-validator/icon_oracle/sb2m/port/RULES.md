@@ -58,6 +58,9 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   differ, G rc 4; `test_icon_2mom` 14 passed. The guardrail step flagged one inline literal in
   `_s3_constants` (`8.0 * k_b`), moved to module level (`_KHL_VTH_NUM`, same float64 operation);
   the rerun at the fixed head is recorded in the next bullet.
+- Port job 11797800 (head b5f10d808e, after the move): lane B `ALL BITWISE` (B rc 0), D rc 4, F rc 4,
+  G rc 4, `test_icon_2mom` 14 passed, `_icon_2mom.py` clean in all four guardrail ratchets (the 5
+  remaining ratchet failures are in files this branch does not touch). Job COMPLETED 0:0.
 - Liveness (oracle values changed): homhet 365, cloud_freeze 151, vapor_dep_relaxation 581,
   ice_melting 102, snow_melting 173, graupel_melting 164, hail_melting 164, evaporation
   snow/graupel/hail 162 each.

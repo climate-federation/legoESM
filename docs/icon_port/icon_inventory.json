@@ -826,37 +826,41 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 1135,
     "name": "evaporation",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 1209,
     "name": "cloud_freeze",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 1289,
     "name": "ice_nucleation_homhet",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 1558,
     "name": "ice_nucleation_het_philips",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -871,19 +875,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 1791,
     "name": "vapor_dep_relaxation",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 1953,
     "name": "vapor_deposition_generic",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -916,10 +922,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 2337,
     "name": "snow_melting",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -943,10 +950,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 2570,
     "name": "ice_melting",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -970,19 +978,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 3096,
     "name": "graupel_melting",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 3189,
     "name": "hail_melting_simple",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1262,19 +1272,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 166,
     "name": "particle_velocity",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 168,
     "name": "particle_velocity",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1552,19 +1564,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 603,
     "name": "diffusivity",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 618,
     "name": "e_es",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); hard form, not yet called by the kernel (S5), RULE-5 smoothing pending"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
