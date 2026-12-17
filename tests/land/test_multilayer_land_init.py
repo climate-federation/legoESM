@@ -143,3 +143,22 @@ def test_jitted_initialization_rejects_invalid_water_and_preserves_valid_gradien
     # block_until_ready ensures the runtime check has completed before assertion.
     with pytest.raises(Exception, match="theta_init is below the Richards dry floor"):
         init(jnp.array(0.03)).theta_soil.block_until_ready()
+
+
+@pytest.mark.skipif(not jax.config.jax_enable_x64, reason="needs float64 hydraulics")
+def test_float32_state_at_cast_floor_is_accepted():
+    """The production cold start seeds max(seed, floor.astype(float32)); with
+    float64 per-column hydraulics about half those floors round down, and the
+    float32 state must still be accepted."""
+    cfg = MultiLayerLandConfig()
+    tr = jnp.asarray(np.random.default_rng(0).uniform(0.02, 0.15, (64, 1)),
+                     dtype=jnp.float64)
+    cfg = cfg._replace(hydraulics=cfg.hydraulics._replace(theta_r=tr))
+    floor64 = jnp.asarray(dry_floor(cfg.hydraulics)[1])
+    floor32 = floor64.astype(jnp.float32)
+    assert bool(jnp.any(floor32.astype(floor64.dtype) < floor64))
+    st = init_multilayer_land_state(64, cfg, theta_init=floor32)
+    assert st.theta_soil.dtype == jnp.float32
+    below = jnp.nextafter(floor32, jnp.float32(0.0))
+    with pytest.raises(ValueError, match="Richards dry floor"):
+        init_multilayer_land_state(64, cfg, theta_init=below)

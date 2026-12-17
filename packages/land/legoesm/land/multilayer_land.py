@@ -2608,8 +2608,11 @@ def init_multilayer_land_state(
     theta_soil = jnp.broadcast_to(jnp.asarray(theta_init), (ncol, nlayers))
     # The solver cannot retain water below this curve point. Refuse the IC
     # instead of allowing its first floor clamp to create unbudgeted water.
+    # Compared in the STORED dtype: a float32 state cannot hold the float64
+    # floor exactly, and the solver's clamp is a no-op once cast back.
     _, theta_floor = dry_floor(config.hydraulics)
-    below_floor = jnp.any(theta_soil < theta_floor)
+    below_floor = jnp.any(
+        theta_soil < jnp.asarray(theta_floor).astype(theta_soil.dtype))
     message = (
         "theta_init is below the Richards dry floor [m3/m3]. Supply "
         "theta_init >= dry_floor(config.hydraulics)[1] in every soil cell; "
