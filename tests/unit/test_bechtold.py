@@ -3423,11 +3423,13 @@ def test_icon_koe_exposes_smooth_bechtold_plume():
     T, q, pf, ph, u, v = _column()
     carry = jnp.zeros_like(T)
     noise = jnp.zeros(T.shape[0])
-    ordinary, _, _ = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.)
-    out, _, _ = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.,
-                                    icon_koe=True)
-    assert ordinary.icon_koe_convection is None
-    np.testing.assert_array_equal(out.dq_c_conv_dt, ordinary.dq_c_conv_dt)
+    ordinary = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.)
+    out, *updated = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.,
+                                       icon_koe=True)
+    assert ordinary[0].icon_koe_convection is None
+    actual = (out._replace(icon_koe_convection=None), *updated)
+    assert jax.tree.structure(actual) == jax.tree.structure(ordinary)
+    jax.tree.map(np.testing.assert_array_equal, actual, ordinary)
     plume = out.icon_koe_convection
     assert plume.ktype is None
     np.testing.assert_allclose(jnp.sum(plume.class_weights, axis=0), 1., rtol=1e-12)

@@ -66,16 +66,20 @@ def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
     cloud_koe = rad_update_steps is not None
     calls = []
     optics_calls = []
+    rad_profiles = []
     koe_calls = []
+    koe_temperatures = []
     compute_cloud_properties = radiation.compute_cloud_properties
     run_icon_koe = icon_cloud_cover.run_icon_koe
 
     def capture_optics(*args, **kwargs):
         optics_calls.append(kwargs["icon_koe_clouds"])
+        rad_profiles.append((kwargs["T"], kwargs["q_v"]))
         return compute_cloud_properties(*args, **kwargs)
 
-    def capture_koe(*args, **kwargs):
-        result = run_icon_koe(*args, **kwargs)
+    def capture_koe(state, *args, **kwargs):
+        koe_temperatures.append(state.T.data)
+        result = run_icon_koe(state, *args, **kwargs)
         koe_calls.append(result)
         return result
 
@@ -155,12 +159,16 @@ def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
         if cloud_koe:
             tendencies, updated = calls[-1]
             assert len(koe_calls) == step + 1
+            assert bool(jnp.any(koe_temperatures[-1] != old.T.data))
             clouds = koe_calls[-1]
             current_optics = (clouds.cc_tot, clouds.qc_tot, clouds.qi_tot)
             np.testing.assert_array_equal(
                 updated.qc_sgs, jnp.stack((clouds.qc_sgs, *current_optics), axis=1))
             if step % rad_update_steps == 0:
                 assert len(optics_calls) == old_optics_calls + 1
+                rad_T, rad_q_v = rad_profiles[-1]
+                np.testing.assert_array_equal(rad_T, old.T.data.reshape(rad_T.shape))
+                np.testing.assert_array_equal(rad_q_v, q_v.reshape(rad_q_v.shape))
                 expected_optics = (current_optics if rad_update_steps == 1 else
                                    tuple(incoming_clouds[:, i, :] for i in (1, 2, 3)))
                 np.testing.assert_array_equal(optics_calls[-1], expected_optics)

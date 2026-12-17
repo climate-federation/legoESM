@@ -1989,6 +1989,14 @@ def finalize_split_step(carry, lz, statics):
     the single-rank and MPI-owned-face branches from ONE source.  Reads the
     branch outputs off ``lz`` and closure statics off ``statics``."""
     from legoesm.core.conservation import fix_moisture_hydrostatic
+    icon_turb_state = carry.icon_turb_state
+    if icon_turb_state is not None:
+        if lz.phys_icon_turb is not None:
+            icon_turb_state = _match_dtype(lz.phys_icon_turb, icon_turb_state)
+        elif icon_turb_state.shape[1:] != (1, 1):
+            raise ValueError(
+                "This compiled physics step received an active ICON turbulence "
+                "carry but did not return icon_turb_state")
     T_upd = lz.T_upd
     q_v_upd = lz.q_v_upd
     p_s_new = lz.p_s_new
@@ -2184,10 +2192,7 @@ def finalize_split_step(carry, lz, statics):
             _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
                               getattr(carry, _nm))
             for _nm in _SUNDQVIST_CARRY}),
-        icon_turb_state=(None if carry.icon_turb_state is None
-                         else _match_dtype(
-                             lz.phys_icon_turb if lz.phys_icon_turb is not None
-                             else carry.icon_turb_state, carry.icon_turb_state)),
+        icon_turb_state=icon_turb_state,
         qc_sgs=(carry.qc_sgs if lz.phys_qc_sgs is None
                 else _match_dtype(lz.phys_qc_sgs, carry.qc_sgs)),
     )

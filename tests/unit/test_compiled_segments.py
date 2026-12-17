@@ -591,10 +591,46 @@ class TestBuildSegmentFn:
             np.testing.assert_array_equal(result.qc_sgs[:, 1:, :], expected)
             assert bool(jnp.all(jnp.isfinite(result.held_dT_rad)))
         else:
-            result = step(_copy_carry(carry), 2, forcing)
+            result = step(_copy_carry(carry), 2, forcing._replace(
+                sfc_T_override=forcing.sst))
+            overridden = step(_copy_carry(carry), 2, forcing._replace(
+                sfc_T_override=forcing.sst - 10.))
+            jax.tree.map(np.testing.assert_array_equal, result, overridden)
         assert result.icon_turb_state.shape == seed.icon_turb_state.shape
         assert bool(jnp.all(jnp.isfinite(result.icon_turb_state)))
         assert bool(jnp.any(result.icon_turb_state != seed.icon_turb_state))
+
+    def test_split_physics_requires_updated_active_icon_turbulence_carry(self):
+        from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_carry_shape
+
+        state = _make_hydrostatic_state()
+        nlev = 8
+        state = state._replace(**{
+            name: getattr(state, name).replace(
+                data=jnp.broadcast_to(getattr(state, name).data[..., :1],
+                                      state.T.data.shape[:-1] + (nlev,)))
+            for name in ("T", "u", "v")})
+        ncol = state.p_s.data.size
+        zero_3d = jnp.zeros_like(state.T.data)
+        zero_2d = jnp.zeros_like(state.p_s.data)
+        placeholder = pack_carry(
+            state, q_v=jnp.full_like(zero_3d, 0.01), q_c=zero_3d, q_r=zero_3d,
+            icon_turb_state=jnp.zeros((ncol, 1, 1)),
+            held_dT_rad=zero_3d, held_sw_net_sfc=zero_2d, held_lw_net_sfc=zero_2d,
+            held_sw_up_toa=zero_2d, held_lw_up_toa=zero_2d,
+            held_sw_down_toa=zero_2d, step_index=0)
+        step = build_segment_fn(**{
+            **_make_segment_fn_args(),
+            "sigma_full": jnp.linspace(0.1, 1.0, nlev),
+            "dsigma": jnp.full((nlev,), 1.0 / nlev),
+            "fric_decay": jnp.ones(nlev),
+        })
+        result = step(_copy_carry(placeholder), 1, _FORCING)
+        np.testing.assert_array_equal(result.icon_turb_state, placeholder.icon_turb_state)
+        active = placeholder._replace(
+            icon_turb_state=jnp.zeros(icon_turb_carry_shape(ncol, nlev)))
+        with pytest.raises(ValueError, match="active ICON turbulence carry"):
+            step(_copy_carry(active), 1, _FORCING)
 
     def test_energy_consistent_moisture_clip_wiring(self):
         """Issue #323: the opt-in energy-consistent q_v floor compiles and

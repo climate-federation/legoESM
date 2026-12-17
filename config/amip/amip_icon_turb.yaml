@@ -111,6 +111,7 @@ radiation: rrtmg            # rrtmg = the rrtmgp builder alias (true CMIP6 RT)
 # reads the profiles carried from the previous step.
 rad_update_steps: 32
 clouds: icon_koe
+cloud_saturation_scheme: liquid
 microphysics: morrison
 morrison_warm_rain_scheme: kk2000   # explicit: the unset default resolves to
                                     # kk2000_cam6 under morrison_flavor mg,
@@ -143,10 +144,6 @@ bechtold_snow_refill_width_kg_m2_s: 1.0e-8
 # OFF on MPAS when this deck's results were produced; this deck exists so
 # those results reproduce, so it records the behaviour they ran with.
 bechtold_enable_cmt: false
-# NEW BASELINE, 2026-09-13 (owner decision). This moves TWO things at once and
-# is therefore a deliberate re-baselining, not a one-variable arm: the boundary
-# layer changes closure AND gains prognostic sub-grid variance. Nothing here is
-# term-by-term comparable to a Louis-era run; score it against a fresh control.
 turbulence: icon_turb
 # ADOPTED 2026-09-17 (user): the non-orographic member is the E3SM/CAM spectral
 # solver launched with a uniform background spectrum, NOT the bulk "hines"
@@ -194,6 +191,11 @@ orbital_insolation: true    # AMIP-II realistic orbit (Berger 1978): orbital
 # validated exception to the no-silent-clip rule (it is neither silent nor
 # unvalidated).  Whether it stays campaign-permanent is tracked with Pierre.
 hard_saturation_adjustment: true
+
+# Sundqvist tuning retained from the source deck. ICON KOE supplies the optical
+# cloud profiles directly.
+cloud_rh_crit: 0.85            # was the calibrated default 0.77 (commit 3f376730e)
+cloud_q_c_diagnostic: 5.0e-6   # was 3.0e-4 ("thinner cloud" -> lower albedo)
 
 # --- Cloud-optics corrections (#1519) -----------------------------------------
 # WITHOUT these two the radiation solver sees ONE homogeneous overcast column at
@@ -400,6 +402,8 @@ diag_days: 1                # daily diag line (Pierre protocol): a blowup must
                             # be localizable to <1 day — the day-25 NaN autopsy
                             # under diag_days 5 captured only a fully-NaN state
 checkpoint_days: 30
+# The source output settings require offline clt. Use --no-monthly-means and
+# --no-cmip-output for ICON KOE until that diagnostic can read its profiles.
 monthly_means: true
 cmip_output: true
 clear_sky_diag: true

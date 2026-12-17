@@ -527,3 +527,8 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   at sea-ice fraction 0.505: up to 0.088 normalized on the init call, <= 9e-4 on steps),
   Y3 p_s for surface saturation, explicit raises for every unwired icon_koe path (incl.
   offline clt), deck comments.  Planted Y1/Y3 regressions fail their tests.
+- Stage 5g (codex-authored, job 11809039): Claude r2 findings fixed (Z1 radiation on
+  input state, Z2 ICON-only surface override removed, Z3 deck restores 3 lines, CLUBB 2
+  rejected by validation; module-order assert; Tiedtke dp/(g rho) thickness; full-tree
+  no-change tests Tiedtke/Bechtold; compiled raise on missing carry update); findings 3, 8,
+  10 already fixed in 5f.  Regressions for Z1/Z2/Tiedtke/compiled fail on the old code.

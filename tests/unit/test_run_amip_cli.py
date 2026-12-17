@@ -7152,14 +7152,14 @@ def test_icon_koe_cli_round_trip_and_cadence_guard():
 
 
 def test_amip_icon_turb_deck_loads_and_validates():
+    from legoesm.driver.physics_pipeline import turbulence_config_for
     from legoesm.driver.run_config_yaml import load_yaml_config
 
     folder = _repo_root() / "config" / "amip"
     parser = build_arg_parser()
     source = load_yaml_config(str(folder / "amip_sundqvist_l36.yaml"), parser)
     deck = load_yaml_config(str(folder / "amip_icon_turb.yaml"), parser)
-    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press", "cloud_rh_crit",
-               "cloud_q_c_diagnostic", "cloud_saturation_scheme"}
+    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press"}
     assert set(source) - set(deck) == removed
     assert set(deck) - set(source) == set()
     assert {key: value for key, value in deck.items() if value != source[key]} == {
@@ -7171,3 +7171,10 @@ def test_amip_icon_turb_deck_loads_and_validates():
     cfg.validate_strict()
     assert cfg.turbulence == "icon_turb"
     assert cfg.cloud_scheme == "icon_koe"
+    assert turbulence_config_for(cfg).scheme == "icon_turb"
+    with pytest.raises(ValueError, match="clubb_prognostic=True requires turbulence='clubb'"):
+        turbulence_config_for(cfg._replace(clubb_prognostic=source["clubb_prognostic"]))
+    with pytest.raises(ValueError, match="clubb_trop_cloud_top_press is a CLUBB field"):
+        cfg._replace(
+            clubb_trop_cloud_top_press=source["clubb_trop_cloud_top_press"]
+        ).validate_strict()

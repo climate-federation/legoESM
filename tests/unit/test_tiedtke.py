@@ -22,6 +22,8 @@ import numpy as np
 import pytest
 
 from legoesm import constants
+from legoesm.atmosphere.physics._shared import compute_rho
+from legoesm.atmosphere.physics.convection import tiedtke
 from legoesm.atmosphere.physics.convection.tiedtke import (
     tiedtke_convection, tiedtke_wrf,
 )
@@ -255,11 +257,14 @@ def test_budget_corrections_have_finite_gradients(T_top, T_sfc, dtype):
 
 def test_icon_koe_exposes_tiedtke_detrainment_and_updraft_water(case):
     a, land, dt = case
-    ordinary, _ = _adapter(a, dt, land)
-    out, _ = _adapter(a, dt, land, icon_koe=True)
+    ordinary, ordinary_carry = _adapter(a, dt, land)
+    out, carry = _adapter(a, dt, land, icon_koe=True)
     ref = _port(a, dt, land)
     assert ordinary.icon_koe_convection is None
-    np.testing.assert_array_equal(out.dq_c_conv_dt, ordinary.dq_c_conv_dt)
+    expected = (ordinary, ordinary_carry)
+    actual = (out._replace(icon_koe_convection=None), carry)
+    assert jax.tree.structure(actual) == jax.tree.structure(expected)
+    jax.tree.map(np.testing.assert_array_equal, actual, expected)
     plume = out.icon_koe_convection
     assert plume.class_weights is None
     np.testing.assert_array_equal(plume.ktype, jnp.where(ref.ldcum, ref.ktype, 0))
@@ -267,3 +272,27 @@ def test_icon_koe_exposes_tiedtke_detrainment_and_updraft_water(case):
         assert bool(jnp.all(jnp.isfinite(values)))
         assert bool(jnp.any(values > 0.))
         np.testing.assert_array_equal(values[~ref.ldcum], 0.)
+
+
+def test_icon_koe_tiedtke_volume_detrainment_uses_full_layer_thickness(case, monkeypatch):
+    a, land, dt = case
+    ascent = tiedtke._wrf_cuasc
+    mass_rate = jnp.linspace(0.001, 0.002, a["T"].shape[-1])
+
+    def prescribe_detrainment(*args, icon_koe=False):
+        result = ascent(*args, icon_koe=icon_koe)
+        if icon_koe:
+            # Exercise both end layers even when the natural plume misses them.
+            result["mass_detrainment"] = jnp.pad(mass_rate, (1, 0))
+        return result
+
+    monkeypatch.setattr(tiedtke, "_wrf_cuasc", prescribe_detrainment)
+    out, _ = _adapter(a, dt, land, icon_koe=True)
+    dz = jnp.diff(a["p_half"]) / (
+        constants.g * compute_rho(a["T"], a["p_full"], a["q_v"]))
+    active = out.icon_koe_convection.ktype != 0
+    assert bool(jnp.any(active))
+    assert bool(jnp.any(~active))
+    recovered = out.icon_koe_convection.pmfude_rate * dz
+    np.testing.assert_allclose(recovered, jnp.where(active[:, None], mass_rate, 0.),
+                               rtol=1e-12, atol=0.)

@@ -42,6 +42,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.smooth import sigmoid_switch
 from legoesm.thermo import saturation_vapor_pressure
+from legoesm.atmosphere.physics._shared import compute_rho
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
 
 __all__ = ("tiedtke_convection", "tiedtke_wrf", "TiedtkeWRFOutput")
@@ -1056,10 +1057,14 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
         mfub=jnp.where(k1 & ldcum, zmfub, 0.0), ldcum=k1 & ldcum,
         ktype=jnp.where(k1, ktype, a1["ktype"]), kcbot=kcbot - 1, kctop=kctop - 1)
     if icon_koe:
-        # W21: convert the ascent's per-layer mass detrainment to a volume rate.
-        dz = jnp.pad((pgeoh[:-1] - pgeoh[1:]) / g, (0, 1), constant_values=1.)
-        active = (k1 & ldcum) & (a2["mass_detrainment"] != 0.)
-        out["pmfude_rate"] = _sdiv(jnp.where(active, a2["mass_detrainment"], 0.), dz, active)
+        # W21: pressure increases downward. Use the bounding interfaces of
+        # every physical layer to convert mass detrainment to a volume rate.
+        rho = compute_rho(pten[1:], pap[1:], pqen[1:])
+        dz = (paph[2:] - paph[1:-1]) / (g * rho)
+        mass_detrainment = a2["mass_detrainment"][1:]
+        active = (k1 & ldcum) & (mass_detrainment != 0.)
+        rate = _sdiv(jnp.where(active, mass_detrainment, 0.), dz, active)
+        out["pmfude_rate"] = jnp.pad(rate, (1, 0))
         out["plu"] = jnp.where(k1 & ldcum, a2["plu"], 0.)
     return out
 

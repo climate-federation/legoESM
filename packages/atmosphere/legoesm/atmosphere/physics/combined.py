@@ -1016,6 +1016,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # Derivative treatment (gradient.py): never changes a forward value; the
     # default (exact derivative) leaves every module and kernel unwrapped.
     _grad = config.gradient
+    _rad_entry = None
     if config.radiation.scheme != "none":
         tagged_fns.append((
             apply_freeze("radiation", make_radiation_physics(
@@ -1038,6 +1039,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             _ecrad_rad,
             "ecrad_carry" if _ecrad_rad else None,
         ))
+        _rad_entry = tagged_fns[-1]
     # CAM6 books ZM's detrained condensate in the CLUBB host on the post-CLUBB
     # state of every macmic sub-step (clubb_intr.F90:2345-2376): liquid/ice
     # ramp, fusion heating and number source.  Ported on the MPAS/column lane,
@@ -1090,12 +1092,14 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     _host_omega_once = (model_type == "mpas" and _n_macmic >= 2
                         and config.turbulence.scheme == "clubb"
                         and bool(getattr(config.turbulence, "host_omega", False)))
+    _conv_entry = None
     if config.convection.scheme != "none":
         tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
             defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc, icon_koe=_icon_koe)
             if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
+        _conv_entry = tagged_fns[-1]
     _turb_entry = None
     _micro_entry = None
     if config.turbulence.scheme != "none":
@@ -1206,6 +1210,15 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     _has_rad = config.radiation.scheme != "none"
     _non_rad_fns = tagged_fns[1:] if _has_rad else tagged_fns
     _non_rad_groups = _macmic_group[1:] if _has_rad else _macmic_group
+    if _icon_koe:
+        koe_prefix = ((_rad_entry, _turb_entry) if _conv_entry is None
+                      else (_rad_entry, _conv_entry, _turb_entry))
+        if (any(entry is None for entry in koe_prefix)
+                or tuple(tagged_fns[:len(koe_prefix)]) != koe_prefix):
+            raise AssertionError(
+                "ICON KOE requires radiation, optional convection and turbulence "
+                "at the head of the combined physics sequence")
+        koe_source_count = len(koe_prefix) - 1
 
     # --- Per-process budget-ledger row map (#1311 MPAS attribution) --------
     # A list PARALLEL to ``tagged_fns`` giving each module's ledger row.  Kept
@@ -1635,7 +1648,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             carry = require_icon_qc_sgs(
                 getattr(phys_state, "qc_sgs", None), state.p_s.data.size, nlev)
             rad_count = int(need_rad)
-            source_end = rad_count + 1 + (config.convection.scheme != "none")
+            source_end = rad_count + koe_source_count
             source_rows = None if ledger_rows is None else ledger_rows[rad_count:source_end]
             sources = _accumulate(fns[rad_count:source_end], state, grid, sigma_coord,
                                   phys_state, forcing, ledger_rows=source_rows)
@@ -1658,7 +1671,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                           if rad_update_steps > 1 else current_optics)
                 rad_forcing = {**(forcing or {}), "icon_koe_clouds": optics}
                 rad_rows = None if ledger_rows is None else ledger_rows[:1]
-                rad = _accumulate(fns[:1], cloud_state, grid, sigma_coord,
+                rad = _accumulate(fns[:1], state, grid, sigma_coord,
                                   phys_state, rad_forcing, ledger_rows=rad_rows)
                 total = _add_scaled(rad, sources, 1.0)
             if fns[source_end:]:

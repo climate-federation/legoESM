@@ -1202,7 +1202,7 @@ class PhysicsPipeline:
                             dq_v_dt_dyn=None, turb_dq_v_prev=None,
                             evap_sfc_prev=None, mynn_initflag=None,
                             sundqvist_prev=None, pblh_prev=None,
-                            icon_turb_state=None, sfc_T_override=None, qc_sgs=None):
+                            icon_turb_state=None, qc_sgs=None):
         """Convection + microphysics + BL exchange with held radiation.
 
         ``sundqvist_prev`` (microphysics='sundqvist' only): the previous
@@ -1264,8 +1264,6 @@ class PhysicsPipeline:
             sst, sic, self.T_ice if T_ice_skin is None else T_ice_skin)
         if self.f_land is not None and T_land is not None:
             T_sfc = self._blend_land(T_sfc, T_land)
-        if self._turb_energy_field == "icon_turb_state" and sfc_T_override is not None:
-            T_sfc = sfc_T_override
 
         # Soil-moisture evaporation efficiency for the land tile + bucket
         # (None ⇒ beta=1, wet surface; byte-identical to the pre-bucket path).
@@ -3919,7 +3917,6 @@ class PhysicsPipeline:
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
                     icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
-                    sfc_T_override=sfc_T_override,
                     cell_area=cell_area,
                     dq_v_dt_dyn=dq_v_dt_dyn, turb_dq_v_prev=turb_dq_v_prev,
                     evap_sfc_prev=evap_sfc_prev,
@@ -3998,7 +3995,6 @@ class PhysicsPipeline:
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
                     icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
-                    sfc_T_override=sfc_T_override,
                     cell_area=cell_area,
                     dq_v_dt_dyn=dq_v_dt_dyn, turb_dq_v_prev=turb_dq_v_prev,
                     evap_sfc_prev=evap_sfc_prev,
