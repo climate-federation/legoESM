@@ -273,3 +273,6 @@ cotangent by width before sech^2 (float32 cotangent 1e21, width 2e-19 -> inf; tr
 sech^2/width is now formed first (measured: old inf, new 1.8715e27; VJP regression added).
 Inventory recount: 22 routines fully ported (not 23 as written earlier; `prepare_diffusion_matrix_mp` is
 covered in working precision only), 2 vertical parts; smoothed-routine notes now say bitwise at the hard limit.
+V40 confirm round (head d9f71bb320): GLM SHIP. codex FIX, one MED recorded OPEN, not fixed (review cap):
+slope-first scaling in `sign_tanh` can underflow at huge widths (float32 width 1e35, seed 1e35: true
+3.7e-13); widths in use are static ~1e-2, so this is the mirror image of the fixed small-width overflow.
