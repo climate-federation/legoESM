@@ -156,7 +156,11 @@ index and raw-N^2 assertions in run_oracle.py; IFS-worded error messages in the 
   Diff reviewed: **GLM SHIP** (MCP, no log kept; non-blocking: optionally repeat the caveat at
   the icon_wms entry point), **codex SHIP** (`/burg/glab/users/pg2328/_icon_oracle_build/gwd_review/codex_r5_out.txt`).
   Tests at ee1874269c: contracts + icon_wms oracle + param-spec 272 passed, 1 skipped (job
-  11797140). Later commits change only this record.
+  11797140).
+- Round 6 (cap-band fixture, coordinator decision 2026-12-17): fix diff e25608b54c..7a462377cc
+  reviewed once each: **GLM SHIP** (MCP, no log; note: the -0.05 side of the band is not
+  exercised), **codex SHIP** (`/burg/glab/users/pg2328/_icon_oracle_build/gwd_band/codex_review.txt`).
+  Later commits change only this record.
 
 ## ICON Cariolle ozone (aes_cariolle_ozone): dropped
 
