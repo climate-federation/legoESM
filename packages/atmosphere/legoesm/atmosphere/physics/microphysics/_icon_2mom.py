@@ -535,7 +535,7 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
         if k in s:
             # magnitude bits, not a float compare: XLA CPU flushes subnormals (DAZ), so a
             # subnormal ice value would compare equal to 0; both signed zeros still pass
-            mag = jax.lax.bitcast_convert_type(s[k], jnp.int64) & jnp.int64(0x7FFFFFFFFFFFFFFF)
+            mag = jax.lax.bitcast_convert_type(s[k], jnp.int64) & jnp.int64(0x7FFFFFFFFFFFFFFF)  # coeff-ok: IEEE-754 float64 non-sign mask
             bad = bad | jnp.any(mag != 0)
     bad = bad | ~(dt > 0.0) | ~jnp.isfinite(dt)
     # stage 1 = ICON's default configuration only: constants must equal it exactly (traced check,
