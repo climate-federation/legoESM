@@ -4765,8 +4765,10 @@ class ModelDriver:
             )
 
     def warn_default_ic_placeholder(self) -> None:
-        """Issue #2853: announce the ``ic='default'`` isothermal rest start.
-        Warn-only until the owner rules on refusing it."""
+        """Announce the ``ic='default'`` isothermal rest start.
+
+        The AMIP CLI requires an explicit initial-state selection (#2919).
+        """
         logger.warning(
             f"ic='default': the initial atmosphere is isothermal at "
             f"{self.config.T_init} K and at rest (at most a small "
