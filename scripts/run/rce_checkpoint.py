@@ -134,7 +134,7 @@ def load(path, state, reset_condensate: bool = False,
         saved_scheme = d["microphysics"] if "microphysics" in d else None
         same_scheme = (
             saved_scheme is not None and saved_scheme.shape == ()
-            and saved_scheme.dtype.kind == "U" and bool(microphysics)
+            and bool(microphysics)
             and saved_scheme.item() == microphysics
             and d["tracers"].shape == state.tracers.data.shape
         )

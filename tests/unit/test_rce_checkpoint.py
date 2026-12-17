@@ -191,6 +191,9 @@ def test_auto_reset_verified_same_scheme_preserves_every_field(tmp_path, scheme)
 @pytest.mark.parametrize("saved_scheme,target,n_ckpt,n_tmpl", [
     (None, "morrison", 11, 11),  # legacy: equal slots do not prove identity
     ("", "morrison", 11, 11),
+    ("", "", 11, 11),  # matching empty labels still do not establish identity
+    (np.asarray(["morrison"]), "morrison", 11, 11),  # malformed nonscalar tag
+    (b"morrison", "morrison", 11, 11),  # not the scalar Unicode identity written by save
     ("morrison", None, 11, 11),
     ("thompson", "seifert_beheng", 9, 9),  # distinct schemes, same slot count
     ("kessler", "morrison", 3, 11),
