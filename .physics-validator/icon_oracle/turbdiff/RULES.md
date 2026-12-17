@@ -508,3 +508,22 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   fused water 9.1e-13 rel / energy 8.0e-13 W/m2; cadenced (every 2 steps) 1.1e-12 /
   7.4e-13; zero-optics mutant fails on both paths.  Default path byte-equal to the
   015e78f294 fixture (66 arrays).
+- Votes on 5e VOTE-PENDING (Claude / GLM / codex=as implemented): Y1 b/b/a -> b sea-ice
+  tile: smooth weight of sea_ice_frac around ICON's 0.5 threshold (relative width 0.01)
+  blending ice and water branches; Y2 a/a/a linear z0 blend by land fraction; Y3 a/a/a
+  surface saturation humidity at p_s on every host.  OPEN (scope, not choices): KOE on
+  the remaining combined hosts / direct-pipeline ordering, KOE with held physics,
+  subcycled micro/macrophysics or CLOUDSC, offline clt sampling of the KOE carry -- these
+  paths must raise for icon_koe until wired.
+- Claude review round 2 on b6799ad8e8: FIX, 10 findings (3 unvoted side decisions,
+  offline clt silent drop instead of raise, Tiedtke pad thickness, partial no-change tests
+  for convection adapters, compiled hold without raise, stale deck/marker comments).
+  Side-decision votes (Claude / GLM / codex = as implemented b): Z1 a/a/b -> a radiation
+  stays on the input state under icon_koe (KOE alone uses the advanced state); Z2 a/a/b
+  -> a no ICON-only surface-temperature override in the direct pipeline; Z3 a/a/b -> a
+  deck restores every removed line that still validates, removes only rejected ones
+  (listed).
+- Stage 5f (codex-authored, job 11808869): Y1 smooth sea-ice tile (stored per-call gaps
+  at sea-ice fraction 0.505: up to 0.088 normalized on the init call, <= 9e-4 on steps),
+  Y3 p_s for surface saturation, explicit raises for every unwired icon_koe path (incl.
+  offline clt), deck comments.  Planted Y1/Y3 regressions fail their tests.

@@ -44,6 +44,63 @@ GRAD_CALLS = ("00_turbtran.npz", "07_turbtran.npz")   # iini 1 and iini 0 (vote 
 # column 8's (glacier) gz0 inside the band of gz0 < 0.01 and perturbs gz0 too (vote R9).
 GLACIER_IN_BAND = {"gz0": (8, 0.00995)}
 CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-6, "rtol": 1e-3}   # AES graupel test values
+ICE_COLUMN = 6  # The bank's sea-ice column, evaluated inside the Y1 ramp.
+ICE_FRACTION = 0.505
+# Peak output-normalized gap in the ice column, against the logical mask
+# with all other comparisons at the same default widths.
+SEA_ICE_GAPS = {
+    "00_turbtran.npz": 0.08808069241825307,
+    "04_turbtran.npz": 0.0008939221857713277,
+    "07_turbtran.npz": 0.0008936940138037596,
+    "10_turbtran.npz": 0.0008911941918376531,
+    "13_turbtran.npz": 0.0008894484019056273,
+    "16_turbtran.npz": 0.0008890754324730828,
+}
+
+
+@pytest.mark.parametrize("name", GRAD_CALLS)
+def test_sea_ice_hard_limit_matches_logical_mask(name):
+    c, a = CALLS[name]
+    cfg = it.IconTurbConfig(comparison_rel_width=0.0)
+    run = sg.call_fn(cfg, c)
+    for frac in (0.0, 0.5, ICE_FRACTION, 1.0):
+        sic = jnp.where(a["l_sice"], frac, 0.0)
+        reference = run(dict(a, l_sice=sic > 0.5))
+        hard = run(dict(a, l_sice=None, sea_ice_frac=sic))
+        for field, expected, actual in zip(reference._fields, reference, hard):
+            np.testing.assert_array_equal(actual, expected, err_msg=field)
+
+
+@pytest.mark.parametrize("name", sorted(CALLS))
+def test_sea_ice_default_gap_per_case(name):
+    c, a = CALLS[name]
+    np.testing.assert_array_equal(np.flatnonzero(a["l_sice"]), [ICE_COLUMN])
+    sic = jnp.where(a["l_sice"], ICE_FRACTION, 0.0)
+    run = sg.call_fn(it.IconTurbConfig(), c)
+    hard = sg.defined(c, run(a))
+    smooth = sg.defined(c, run(dict(a, l_sice=None, sea_ice_frac=sic)))
+    gaps = sg.column_gaps(smooth, hard)
+    other_cols = np.arange(sic.size) != ICE_COLUMN
+    for field, gap in gaps.items():
+        np.testing.assert_array_equal(gap[other_cols], 0.0, err_msg=field)
+    peak = max(float(gap[ICE_COLUMN]) for gap in gaps.values())
+    np.testing.assert_allclose(peak, SEA_ICE_GAPS[name], rtol=1e-6, atol=1e-12)
+
+
+@pytest.mark.parametrize("name", GRAD_CALLS)
+def test_sea_ice_gradients_through_default_switch(name):
+    c, a = CALLS[name]
+    single = {k: v[ICE_COLUMN:ICE_COLUMN + 1] for k, v in a.items()}
+    run = sg.call_fn(it.IconTurbConfig(), c)
+
+    def roughness(frac):
+        out = run(dict(single, l_sice=None, sea_ice_frac=frac))
+        return out.gz0.sum()
+
+    fraction = jnp.asarray([ICE_FRACTION])
+    check_grads(roughness, (fraction,), **CHECK)
+    derivative = jax.grad(roughness)(fraction)
+    assert bool(jnp.all(jnp.isfinite(derivative) & (derivative != 0.0)))
 
 
 def test_defaults_and_hard_limit():

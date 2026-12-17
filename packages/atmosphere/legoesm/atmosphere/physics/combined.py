@@ -298,16 +298,16 @@ def make_physics(
         optics = config.radiation.cloud_config
         if optics is not None and (optics.scheme != "icon_koe" or optics.cap_floor_on):
             raise ValueError("ICON KOE requires its own cloud optics without a cover floor")
-        if physics_cadence != "off":
-            # VOTE-PENDING: KOE timing with held non-radiative physics.
-            raise ValueError("ICON KOE requires convection and turbulence every step")
+        if physics_cadence != "off" or physics_cadence_steps != 1:
+            raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
         if model_type not in ("hydrostatic", "mpas"):
-            # VOTE-PENDING: order and thread KOE on the other combined hosts.
             raise NotImplementedError(
-                "ICON KOE is wired on the hydrostatic and MPAS combined paths")
-        if cld_macmic_num_steps != 1 or config.microphysics.scheme == "ifs_cloudsc":
-            # VOTE-PENDING: order KOE against subcycled macmic or CLOUDSC.
-            raise ValueError("ICON KOE requires one macmic step and no CLOUDSC")
+                f"cloud_scheme='icon_koe' is unavailable on combined host {model_type!r}; "
+                "use the hydrostatic or MPAS combined path")
+        if cld_macmic_num_steps != 1:
+            raise ValueError("cloud_scheme='icon_koe' requires cld_macmic_num_steps=1")
+        if config.microphysics.scheme == "ifs_cloudsc":
+            raise ValueError("cloud_scheme='icon_koe' cannot run with microphysics='ifs_cloudsc'")
     icon_structured = (config.turbulence.scheme == "icon_turb"
                        and model_type in ("hydrostatic", "spectral_pe"))
     if model_type != "mpas" and (land_beta != 1.0
@@ -504,6 +504,7 @@ def make_physics(
     # mynn25 cold-start build marker (True/False; None for other schemes):
     # loop drivers check it to peel the one initflag step (vote N4).
     fn._mynn_initflag = mynn_initflag
+    fn._runs_icon_koe = config.radiation.cloud_scheme == "icon_koe"
     fn._requires_phys_state = (physics_config_requires_phys_state(config)
                                or physics_cadence != "off")
     if momentum_rows and (model_type != "mpas"
@@ -834,6 +835,9 @@ def held_physics_variant(physics_fn):
     the module chain); carries every hook/marker of the source fn.  Apply any
     outer wrapper (Held-Suarez) to the derived fn separately.
     """
+    if getattr(physics_fn, "_runs_icon_koe", False):
+        raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
+
     def held_physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None):
         cache = getattr(phys_state, "held_physics", None) if phys_state is not None else None
         if cache is None:

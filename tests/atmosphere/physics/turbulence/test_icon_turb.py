@@ -9,7 +9,7 @@ import pytest
 from jax.test_util import check_grads
 
 from legoesm import constants
-from legoesm.atmosphere.physics.combined import PhysicsConfig
+from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
 from legoesm.atmosphere.physics.physics_state import init_physics_state, update_physics_state
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.turbulence.icon_turb import (
@@ -350,6 +350,77 @@ def test_icon_surface_requires_sea_ice_and_land_topography(initial_column):
     result, _ = icon_turb_surface(cfg, grid, surface.T_sfc, surface.q_sfc,
                                  land_frac=jnp.ones(1), forcing=forcing)
     assert float(result.l_pat[0]) > 0.
+
+
+@pytest.mark.parametrize("host", ["hydrostatic", "mpas"])
+def test_icon_surface_saturation_uses_surface_pressure(host, initial_column, monkeypatch):
+    from legoesm.atmosphere.physics.turbulence import icon_turb
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        icon_hydrostatic_initial_inputs,
+        make_turbulence_physics,
+    )
+    from legoesm.core.field import Field
+    from legoesm.thermo import saturation_specific_humidity
+
+    col, surface, l_hori, _, dt = initial_column
+    p_s = col.p_half[:, -1]
+    q_sat = saturation_specific_humidity(surface.T_sfc, p_s)
+    q_sat_lowest = saturation_specific_humidity(surface.T_sfc, col.p_full[:, -1])
+    assert bool(jnp.all(q_sat_lowest > q_sat))
+    coord = SimpleNamespace(
+        n_levels=col.temperature.shape[-1], pressure_at_full=lambda _: col.p_full,
+        pressure_at_half=lambda _: col.p_half, reference_z_half=col.z_half[0],
+    )
+    state = SimpleNamespace(
+        u=Field(col.u, dims=("cell", "level")), v=Field(col.v, dims=("cell", "level")),
+        T=Field(col.temperature, dims=("cell", "level")),
+        p_s=Field(p_s, dims=("cell",)), phis=Field(jnp.zeros_like(p_s), dims=("cell",)),
+        tracers={"q_v": col.q_v, "q_c": col.q_c},
+    )
+    grid = SimpleNamespace(lat=jnp.zeros_like(p_s), grid_area=l_hori ** 2)
+    forcing = {
+        "T_sfc": surface.T_sfc, "sea_ice_frac": surface.sea_ice_frac,
+        icon_turb.ICON_TURB_KINEMATICS: (jnp.zeros_like(col.u), jnp.zeros_like(col.u)),
+    }
+    cfg = TurbulenceConfig(scheme="icon_turb")
+    initial = icon_hydrostatic_initial_inputs(
+        cfg, state, grid, coord, dt, T_sfc=surface.T_sfc,
+        land_frac=surface.land_frac, forcing=forcing)
+    np.testing.assert_array_equal(initial.surface.q_sfc, q_sat)
+    phys = init_physics_state(p_s.size, coord.n_levels, PhysicsConfig(turbulence=cfg),
+                              icon_turb_initial=initial)
+    received = []
+    column_step = icon_turb.icon_turb_column_step
+
+    def capture(config, column, sfc, *args, **kwargs):
+        received.append(sfc.q_sfc)
+        return column_step(config, column, sfc, *args, **kwargs)
+
+    monkeypatch.setattr(icon_turb, "icon_turb_column_step", capture)
+    turbulence = make_turbulence_physics(cfg, host, dt, f_land=surface.land_frac)
+    turbulence(state, grid, coord, phys_state=phys, forcing=forcing)
+    assert len(received) == 1
+    np.testing.assert_array_equal(received[0], q_sat)
+
+
+@pytest.mark.parametrize(("model_type", "kwargs", "micro", "error", "match"), [
+    ("spectral_pe", {}, "none", NotImplementedError, "combined host 'spectral_pe'"),
+    ("mpas", {"physics_cadence": "write"}, "none", ValueError, "hold non-radiative"),
+    ("mpas", {"cld_macmic_num_steps": 2}, "none", ValueError, "cld_macmic_num_steps=1"),
+    ("mpas", {}, "ifs_cloudsc", ValueError, "ifs_cloudsc"),
+])
+def test_icon_koe_refuses_unwired_combined_paths(model_type, kwargs, micro, error, match):
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
+
+    config = PhysicsConfig(
+        turbulence=TurbulenceConfig(scheme="icon_turb"),
+        radiation=RadiationConfig(scheme="rrtmgp", cloud_scheme="icon_koe",
+                                  rrtmgp=RRTMGPConfig(include_clouds=True)),
+        microphysics=MicrophysicsConfig(scheme=micro),
+    )
+    with pytest.raises(error, match=match):
+        make_physics(config, model_type=model_type, dt=60., **kwargs)
 
 
 def test_icon_refuses_stateless_nonhydrostatic_cdgrid():

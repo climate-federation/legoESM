@@ -3742,10 +3742,8 @@ class PhysicsPipeline:
             if pipeline.turbulence_fn is not icon_turb_turbulence:
                 raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
             if static_need_rad is not False and rad_update_steps <= 1:
-                # VOTE-PENDING: which radiative inputs should direct
-                # convection and land use when same-step KOE precedes radiation?
                 raise NotImplementedError(
-                    "Use cadenced radiation for ICON KOE on the direct pipeline. "
+                    "cloud_scheme='icon_koe' requires cadenced radiation on the direct pipeline. "
                     "Same-step KOE is available on the combined physics paths.")
         # turbulence='mynn25': the cold-start build (True) or every other
         # step (False), REQUIRED; any other scheme must not get it (N4/R1).
@@ -6027,6 +6025,14 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
     """
     from legoesm.driver.config import refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
+    cloud_scheme = getattr(config, "cloud_scheme", "none")
+    if cloud_scheme == "icon_koe":
+        if getattr(config, "physics_update_steps", 1) != 1:
+            raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
+        if getattr(config, "cld_macmic_num_steps", 1) != 1:
+            raise ValueError("cloud_scheme='icon_koe' requires cld_macmic_num_steps=1")
+        if config.microphysics == "ifs_cloudsc":
+            raise ValueError("cloud_scheme='icon_koe' cannot run with microphysics='ifs_cloudsc'")
     # Build grid-agnostic column adapter
     adapter = make_adapter(grid)
 
@@ -6225,7 +6231,7 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
         )
     # The radiation scheme config the builder baked into radiation_fn.
     pipeline.radiation_config = radiation_config
-    pipeline._cloud_scheme = getattr(config, 'cloud_scheme', 'none')
+    pipeline._cloud_scheme = cloud_scheme
     # CLUBB sub-grid cloud fraction -> radiation (marine-Sc albedo lever).  Route
     # diagnostic CLUBB's PDF cloud fraction (carried out of physics_step_no_rad on
     # ``PhysicsOutput.cloud_fraction`` and back in to compute_radiation_core) into

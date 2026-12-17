@@ -6454,7 +6454,11 @@ class ModelDriver:
             )
             diag_clubb_config = resolved_clubb_config(
                 turbulence_config_for(self.config))
-        # VOTE-PENDING: choose how offline clt samples the KOE cloud carry.
+        if (_cloud_scheme == "icon_koe"
+                and (self.config.output.monthly_means or self.config.output.cmip_output)):
+            raise NotImplementedError(
+                "Offline total cloud cover (clt) for cloud_scheme='icon_koe' requires "
+                "monthly/CMIP diagnostics to receive the KOE cloud profiles")
         if _cloud_scheme not in ("none", "icon_koe"):
             from legoesm.atmosphere.physics.clouds.config import (
                 build_cloud_config,

@@ -107,8 +107,8 @@ mpas_vert_advection_scheme: van_leer
 
 # --- Atmospheric physics (Bechtold mass-flux convection, directive 2026-07-06)
 radiation: rrtmg            # rrtmg = the rrtmgp builder alias (true CMIP6 RT)
-# X3 requires current KOE clouds at each radiation solve.
-# VOTE-PENDING: confirm the cadence change in this experimental deck.
+# ICON KOE updates cloud profiles each physics step. Cadenced radiation
+# reads the profiles carried from the previous step.
 rad_update_steps: 32
 clouds: icon_koe
 microphysics: morrison

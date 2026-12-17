@@ -1002,8 +1002,7 @@ def icon_hydrostatic_initial_inputs(turbulence_config, state, grid, coord, dt, *
     if T_sfc is None:
         raise ValueError("ICON turbulence cold start requires host surface temperature")
     T_sfc = jnp.broadcast_to(jnp.asarray(T_sfc).reshape(-1), temperature.shape[:1])
-    # VOTE-PENDING: choose a common surface saturation pressure for ICON hosts.
-    q_sfc = saturation_specific_humidity(T_sfc, p_full[:, -1])
+    q_sfc = saturation_specific_humidity(T_sfc, state.p_s.data.reshape(-1))
     surface, l_hori = icon_turb_surface(cfg, grid, T_sfc, q_sfc,
                                        land_frac=land_frac, forcing=forcing)
     column = IconTurbColumn(u.reshape(shape), v.reshape(shape), temperature, q_v, q_c,
@@ -1137,8 +1136,14 @@ def _make_hydrostatic_turbulence(
         rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
         # Surface conditions
-        T_sfc = _resolve_T_sfc(T_col, phys_state)
-        q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
+        if scheme_name == "icon_turb":
+            if forcing is None or forcing.get("T_sfc") is None:
+                raise ValueError("ICON turbulence requires host forcing['T_sfc']")
+            T_sfc = jnp.broadcast_to(jnp.asarray(forcing["T_sfc"]).reshape(-1), (ncol,))
+            q_sfc = saturation_specific_humidity(T_sfc, p_s.reshape(ncol))
+        else:
+            T_sfc = _resolve_T_sfc(T_col, phys_state)
+            q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
         # A per-step prescribed surface flux (a diurnal cycle the run-constant
         # config scalar cannot carry) enters here; identity without one.
         step_config = _resolve_prescribed_surface_fluxes(
@@ -1148,10 +1153,6 @@ def _make_hydrostatic_turbulence(
             from legoesm.grids.cubed_sphere import CubedSphereGrid
             from legoesm.grids.latlon import LatLonGrid
 
-            if forcing is None or forcing.get("T_sfc") is None:
-                raise ValueError("ICON turbulence requires host forcing['T_sfc']")
-            T_sfc = jnp.broadcast_to(jnp.asarray(forcing["T_sfc"]).reshape(-1), (ncol,))
-            q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
             turb_out, tke_out = _run_icon_turbulence(
                 step_config, phys_state, u=u, v=v, temperature=T_col, q_v=q_v_col,
                 q_c=_icon_cloud_liquid(state.tracers, T_col.shape),
@@ -1406,7 +1407,8 @@ def _make_mpas_turbulence(
         # Static switches from the scheme's surface sub-config (the per-step
         # prescribed-flux fold below does not touch these fields).
         _surf = scheme_config.surface
-        q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
+        q_sfc = saturation_specific_humidity(
+            T_sfc, p_s.reshape(nCells) if scheme_name == "icon_turb" else p_full_col[:, -1])
         # The ocean correction is added AFTER the land paths below, on the
         # ocean fraction only, so the land-beta / traced-land humidity keeps
         # today's fresh-water base (codex whole-branch review, P1).
@@ -2558,18 +2560,20 @@ def _make_spectral_pe_turbulence(
         z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
         rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
-        T_sfc = _resolve_T_sfc(T_col, phys_state)
-        q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
+        if scheme_name == "icon_turb":
+            if forcing is None or forcing.get("T_sfc") is None:
+                raise ValueError("ICON turbulence requires host forcing['T_sfc']")
+            T_sfc = jnp.broadcast_to(jnp.asarray(forcing["T_sfc"]).reshape(-1), (ncol,))
+            q_sfc = saturation_specific_humidity(T_sfc, p_s.reshape(ncol))
+        else:
+            T_sfc = _resolve_T_sfc(T_col, phys_state)
+            q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
         # A per-step prescribed surface flux (a diurnal cycle the run-constant
         # config scalar cannot carry) enters here; identity without one.
         step_config = _resolve_prescribed_surface_fluxes(
             scheme_config, phys_state, rho)
 
         if scheme_name == "icon_turb":
-            if forcing is None or forcing.get("T_sfc") is None:
-                raise ValueError("ICON turbulence requires host forcing['T_sfc']")
-            T_sfc = jnp.broadcast_to(jnp.asarray(forcing["T_sfc"]).reshape(-1), (ncol,))
-            q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
             turb_out, tke_out = _run_icon_turbulence(
                 step_config, phys_state, u=u, v=v, temperature=T_col, q_v=q_v_col,
                 q_c=_icon_cloud_liquid(state.tracers, T_col.shape),

@@ -9,9 +9,10 @@ point, which reproduces gfortran's MIN(NaN, t_2m) = t_2m at exactly qv_2m = 0 (v
 ``ICON_TURB_HARD_LIMIT`` widths give the hard form, bitwise with the oracle (on the six
 banked calls x 10 columns, glibc exp/log/pow hooks, XLA SSE4_2 without algsimp, gfortran
 10.2 -O0 -ffp-contract=off; vote R16).  Static selections (water = fr_land <= 0.5,
-NINT(fr_land), l_lake, l_sice, the diag_level search on hhl, MIN/MAX of configuration and
-geometry: l_scal, fc_min, len_s, z0d) stay exact (S2); the fac == 1 selects of the
-removable singularity stay exact with gradient-safe denominators (S5).
+NINT(fr_land), l_lake, the oracle's logical l_sice, the diag_level search on hhl,
+MIN/MAX of configuration and geometry: l_scal, fc_min, len_s, z0d) stay exact (S2).
+The fac == 1 selects of the removable singularity stay exact with gradient-safe
+denominators (S5).
 
 KNOWN DIFFERENCE (RULE 5): at the default widths the port differs from ICON; setting all
 three width fields to 0 (``ICON_TURB_HARD_LIMIT``) recovers the reference (bitwise as
@@ -31,6 +32,14 @@ it blends the two branches, including dq < 0 at small sig (vote R13).  At their 
 the limiter (the caps of sig at RSIG_MAX qs and of qs at sig zq_max, the cover's
 MIN(1, .)) and the cover's positive part change turb_cloud's outputs inside their own
 1 % bands too; those gaps are in the limiter and positive-part rows above.
+
+KNOWN DIFFERENCE (Y1). A fractional ice input blends the two ICON roughness
+branches over the one-sided ``comparison_rel_width`` band above 0.5. Width zero
+recovers ``sea_ice_frac > 0.5``, with ties on the open-water side. With ice fraction
+0.505 in the bank's sea-ice column, the peak output-normalized gap is 0.0881 on
+initialization and 0.000889–0.000894 on runtime calls. The per-call gaps are stored in
+``test_icon_turb_transfer_smooth.py``. The coupled host supplies its own roughness and
+conservative boundary fluxes.
 
 Ported path (votes V14, V22): ICON's operational call
 (lsrflux = lnsfdia = .TRUE., lrunscm = .FALSE., no edr, ltkeinp = .FALSE., igz0inp = 0,
@@ -71,7 +80,7 @@ __physics_contract__ = {
     ),
     "inputs": {"hhl": "m", "u/v": "m/s", "t/t_g": "K", "qv/qc/qv_s": "kg/kg (specific)",
                "ps": "Pa", "epr": "1 (Exner)", "gz0": "m^2/s^2 (g z0)", "tke": "m/s (sqrt(2 TKE))",
-               "fr_land/rlamh_fac/sai": "1", "l_pat/l_hori": "m", "dt_tke": "s"},
+               "fr_land/sea_ice_frac/rlamh_fac/sai": "1", "l_pat/l_hori": "m", "dt_tke": "s"},
     "outputs": {"tcm/tch": "1", "tvm/tvh": "m/s", "tfm/tfh/tfv": "1", "tkr": "1",
                 "tkvm/tkvh": "m^2/s", "t_2m/td_2m": "K", "qv_2m": "kg/kg", "rh_2m": "%",
                 "u_10m/v_10m": "m/s", "shfl_s": "W/m^2", "qvfl_s": "kg/m^2/s",
@@ -190,7 +199,7 @@ def diag_level(zdia, hhl, k_2d, hk, hk1):
 def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, rlamh_fac,
              gz0, z0_waves, sai, t_g, qv_s, ps, u, v, t, qv, qc, epr, tcm, tch, tvm, tvh,
              tfm, tfh, tfv, tkr, tke, tkvm, tkvh, rcld, tketens, nprv, ntur,
-             ltkeinp=False, igz0inp=0, use_host_surface=False):
+             ltkeinp=False, igz0inp=0, use_host_surface=False, sea_ice_frac=None):
     """turb_transfer.f90 turbtran on the ported path (module docstring).
 
     Static: ``iini`` (1 = initialisation, 0/-1 = time step), ``nprv``/``ntur`` (0-based
@@ -201,6 +210,8 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     host roughness throughout and omit all four surface flux calculations.
     Those outputs are None in this static mode. Each compiled mode has its
     own fixed return structure.
+    When supplied, ``sea_ice_frac`` replaces the oracle's logical ``l_sice`` for
+    ICON's ice/open-water roughness selection.
     """
     # read only on branches not ported (V22: l_pat, z0_waves, dt_tke, tketens) / INTENT(OUT)
     del l_pat, z0_waves, dt_tke, tketens, tcm, tch
@@ -212,6 +223,8 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
                          f"got nprv={nprv}, ntur={ntur}, tke shape {tke.shape}")
     cl = tu.closure(cfg)
     sw = tu.switches(cfg)
+    if not use_host_surface and sea_ice_frac is not None:
+        l_sice = sw.cgt(sea_ice_frac > 0.5, sea_ice_frac, 0.5)
     ke1 = hhl.shape[1]
     ke = ke1 - 1
     kn, k0, k1 = ke - 2, ke - 1, ke   # 0-based slots of Fortran ke-1, ke, ke1
@@ -257,10 +270,10 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
         tke_nv = tke_nv.at[:, k0].set(tke_k0)
         vel2 = sw.max(cfg.epsi, tkvm_k0 * jnp.sqrt(frm_s))
         vel1 = jnp.sqrt(vel2)
-        fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, vel))
-        gz0_sea = jnp.where(l_sice, g_z0_ice,
-                            sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / vel1))
         if not use_host_surface:
+            fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, vel))
+            gz0_sea = if_(l_sice, g_z0_ice,
+                          sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / vel1))
             gz0 = jnp.where(water, gz0_sea, gz0)
         tkr = len_s * vel1
         rat_m = tkr / tkvm_k0
@@ -435,7 +448,7 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
         vel2 = tvm * sw.max(cfg.vel_min, jnp.sqrt(sq(vel) + 1.0 * vel2))  # (1 - rsur_sher) = 1
         fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, _norm(u_10m, v_10m)))
         wert = sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / jnp.sqrt(vel2))
-        gz0 = jnp.where(water, jnp.where(l_sice, g_z0_ice, wert), gz0)
+        gz0 = jnp.where(water, if_(l_sice, g_z0_ice, wert), gz0)
 
     tkvm = tkvm.at[:, k0].set(tkvm_k0).at[:, k1].set(tkvm_s)
     tkvh = tkvh.at[:, k0].set(tkvh_k0).at[:, k1].set(tkvh_s)

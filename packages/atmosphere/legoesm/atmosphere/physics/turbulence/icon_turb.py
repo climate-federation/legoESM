@@ -282,7 +282,7 @@ def icon_turb_surface(cfg, grid, T_sfc, q_sfc, *, land_frac=None, forcing=None):
     # V3: use the host surface-config roughness when z0m_land is unavailable.
     z0_land = cfg.surface.z0 if z0 is None else jnp.reshape(z0, (ncol,))
     z0_land = jnp.where(land_frac > 0., z0_land, cfg.surface.z0)
-    # VOTE-PENDING: confirm the fractional land/ocean roughness mapping for ICON.
+    # Y2 area-weights the host roughness by land fraction.
     z0 = (1. - land_frac) * cfg.surface.z0 + land_frac * z0_land
     ice = forcing.get("sea_ice_frac")
     if ice is None:
@@ -344,8 +344,7 @@ def _transfer(cfg, column, surface, carry, dt, l_hori, *, iini):
         cfg, iini=iini, dt_tke=dt, l_pat=surface.l_pat, l_hori=l_hori,
         hhl=column.z_half[:, half_start:], fr_land=surface.land_frac,
         l_lake=jnp.zeros_like(sfc_zeros, dtype=bool),
-        # VOTE-PENDING: choose a RULE 5 transition for prognostic sea ice.
-        l_sice=(surface.land_frac <= 0.5) & (surface.sea_ice_frac > 0),
+        l_sice=None, sea_ice_frac=surface.sea_ice_frac,
         rlamh_fac=sfc_ones, gz0=constants.g * surface.z0,
         z0_waves=sfc_zeros, sai=surface.sai, t_g=surface.T_sfc,
         qv_s=surface.q_sfc, ps=column.p_half[:, -1],
