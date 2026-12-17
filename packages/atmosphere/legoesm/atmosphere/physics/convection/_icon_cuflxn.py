@@ -281,7 +281,7 @@ def icon_cudtdqn(th, K, ktdia, ptsphy, kctop, kdtop, ldcum, lddraf, paph, pgeoh,
     nx = lambda a: jnp.concatenate([a[1:], a[-1:]])   # noqa: E731  a(JK+1)
     rng = (lev >= ktdia + 1) & (lev <= K)
     on = rng & ldcum & (lev >= kctop - 1)
-    zgq = (pqenh - dn(pqen)) / pqsen
+    zgq = (pqenh - dn(pqen)) / jnp.where(on, pqsen, 1.0)  # G4: SATUR leaves pqsen 0 above its range
     zgh = rcpd * pten + pgeo
     zgs = (rcpd * (ptenh - dn(pten)) + pgeoh[:K + 1] - dn(pgeo)) / zgh
     zs = rcpd * (zimp * dn(pten) + zgs * pten) + dn(pgeo) + zgs * pgeo
