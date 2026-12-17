@@ -37,3 +37,12 @@ banked_by_job 11793915 (fix_oracle)
 RESULT compare fix_oracle vs fix_r8: 245/270 arrays bitwise equal
 --- control: iicephase 1 vs 0
 RESULT compare fix_oracle vs fix_warm0: 270/270 arrays bitwise equal
+--- stage S2 (init-time state): s2_coefficients/s2_ints/s2_gamtab/s2_estick/s2_phillips.npz
+banked_by_job 11795193 (fix_oracle), worktree_sha 4c279c8c58eca2bfa0a988af4c6c12413c464a69, node g001
+lib_oracle 0008646ae6e64924dd9c4b0d73faea291e0344e9bf6597149c8cb0e22462ef5e (wrapper gained oracle_s2_*)
+lib_r8 c61f5515ad45f77768ca95a33ba0c0a15605e9583386b2284cb8497979136f0b
+cwd /burg-archive/glab/users/pg2328/_icon_sb2m_wt (dmin_wetgrowth_lookup_*.nc for graupel and hail present there, read by init; not part of S2)
+RESULT banked stage-1 fixtures reproduced: 11 files checked (cmp byte-identical)
+RESULT compare fix_oracle vs fix_warm0: 804/804 arrays bitwise equal
+RESULT compare fix_oracle vs fix_r8: 502/804 arrays bitwise equal (277 of the differing arrays are S2: default-REAL literals load-bearing)
+s2_phillips nonzero entries: afrac_dust 678, afrac_soot 225, afrac_orga 231; s2_coefficients: 117 of 456 values are missing (-HUGE)
