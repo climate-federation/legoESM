@@ -41,6 +41,40 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S19 | `IF` arm nested inside a guard that contradicts it (`cloud_freeze`: `IF (T_c > -30)` inside `IF (T_c < -30)`) | unreachable for every input | not emitted; listed UNCOVERED (dead code) |
 | S20 | constant leading subtree of a run-time expression (`2.0_wp*pi / L_ew * D*n*dt`, `L_wd**2 / (K_T*R_d*T_3**2) + ...`, `grav / cp * w`, `8.0_wp*k_b*T_a/(pi*ma_w)`, `(4.0_wp*pi)/svol*n_i...`) | gfortran front end folds a binary node only when both operands are constants (left-associative parse) | that subtree host-side float64 in source order, passed as one traced constant (extends S4/R6); the remaining nodes in source order in the kernel |
 | S21 | module variable assigned inside the routine on every call (`na_dust = 160.e4_wp`, `na_soot = 30.e6_wp`, `na_orga = 0.e0_wp` for `nuc_typ == 6`) and REAL(wp) module variables never written (`ni_het_max`, `ni_hom_max`) | REAL(wp) declarations, static `nuc_typ = 6` | traced constants with the assigned values (`_NA_*`, `_NI_*`) |
+| S22 | run-time expression whose operands are all init-time values (`x_conv_ii = (D_conv_ii/snow%a_geo)**(1./snow%b_geo)`, `xmax_ice = ((D_rainfrz_ig/rain%a_geo)**(1.0_wp/rain%b_geo))**rain%mu`, `const5 = alpha_spacefilling*rho_w/rho_ice`, `const1 = const0*ptype%ecoll_c`, `ptype%s_vel**2`, `rain_g1/rain_g2`) | values fixed for the run; gfortran evaluates them per call with glibc `pow` and IEEE division in source order | host-side float64 in source order (Python `**` = C `pow` of the same glibc), one traced constant each (vote V71; extends S20) |
+| S23 | equidistant table lookups `estick_ltab_equi`, `incgfct_lower_lookup`, `incgfct_upper_lookup`, `dmin_wg_gr_ltab_equi` | tables from S2 / the D_min file; indices from S8 | clamp with `_fmin`/`_fmax` in source argument order, S8 index `min(floor((x - x(1))*odx), n-2)` (0-based; gamma tables `floor(x*odx)` since x(1) = 0), interpolation in source operation order (`upper`: `igf(n) - igf(iu) - (...)`, then `MAX(., 0.0)`); D_min outer arms: `T >= x2(n2)` -> 0, `T < x2(1)` -> `999.99e0_wp` (REAL(wp)), tetra-linear in the source's p, T, q_w, q_i order |
+| S24 | optional shedding arguments PRESENT and `SELECT CASE (cfg_params%itype_shedding_gh)` with the default 0 | no CASE matches 0 | not emitted; the shedding arms (CASE 1, 2) are UNCOVERED (V29/V53/V66) |
+| S25 | repeated in-place updates of one derived-type field within a cell (`ice%q = ice%q + rime_q`, then `ice%n = ice%n + mult_n`, then `q_i = ice%q(i,k)` for the conversion; locals `n_i, q_i, x_i, d_i` taken before the first arm) | per-cell statement order; arms gated by `IF` on the same cell | functional state dict updated in statement order, each arm masked by its condition; locals captured where the source assigns them |
+| S26 | `read_dmin_wetgrowth_table` + `init_dmin_wg_gr_ltab_equi(ndT = 61)` | graupel file attributes within 1e-3 of graupel's (else ICON regenerates; port raises) | host float64: fill (`|d - fill| < 1e-6` -> `999.99` default REAL, S1), unit conversions in source order, `x2(j) = minT + (j-1)*dx2`, `ju` defaults to 1 and the search `EXIT`s at the first bracketing interval, linear resampling in source order; file dims (nqi, nqw, ntemp, npres) transposed to Fortran order |
+
+## Evidence, stage S4 (collection, riming, conversion, freezing, per call; not wired into `icon_2mom_warm`)
+
+- Oracle job 11797835 (`build_run_sb2m_oracle.sbatch`, head 77dfe4f41a, node g204, job-private run
+  dir with the release `dmin_wetgrowth_lookup.nc`, sha256 94aaa4bd..afc32 in the manifest):
+  `RESULT fixtures banked: 35 npz`; every previously banked file reproduced byte-identical
+  (`26 files checked (cmp byte-identical, s2_* included)`); iicephase 1 vs 0 `1858/1858`; the
+  `-fdefault-real-8` control `1441/1858` (all 16 S4 processes and `s2_dmin` differ: default-REAL
+  literals load-bearing). Banked `proc_21..proc_36` (16 columns x 20 levels, dt 30 s) and
+  `s2_dmin` (`../banked/MANIFEST.txt`).
+- Port job 11797840 (`compare_sb2m_port.sbatch`, head ced0c2597b): lane B every S4 process
+  BITWISE at the first attempt, `s2_dmin: 14/14 bitwise`, all S1-S3 groups unchanged,
+  `ALL BITWISE`, B rc 0. D rc 4, F rc 4, G rc 4; H (`pi4 * (1 + 2^-50)`, S4 processes only)
+  `12 checks not bitwise` = exactly the 12 processes that read pi4 (snow / graupel
+  self-collection, wet-growth conversion and rain freezing do not, and stay BITWISE), H rc 4; `test_icon_2mom` 15 passed; `_icon_2mom*.py` clean in all four guardrail
+  ratchets (5 failures, all in files this branch does not touch). Job COMPLETED 0:0.
+- Coverage (cells, `RESULT coverage`, lane B): ice_selfcoll active 111, N x_conv cap 16;
+  snow_selfcoll 195; graupel_selfcoll wet 90 / dry 75; ppc active sic 153, gic 123, gsc 165,
+  hic 123, hsc 165, q cap sic 3, gic 1, gsc 10, hsc 3; wet growth candidate 16, convert 13;
+  ice_riming cloud core 50, rain core 43, dep-dominated 13, cloud rimed 37, to graupel 13, rain
+  rimed 34, rain warm back 21, rain to graupel 10, rain stays 3; snow_riming cloud core 82, rain
+  core 82, dep-dominated 20, cloud rimed 62, to graupel 24, rain rimed 62, warm back 33, to
+  graupel 24, stays 5; particle cloud riming (graupel, hail) active 106, splinters 14, enhanced
+  melting 46; particle rain riming active 96, splinters 13, enhanced melting 44; rain_freeze
+  small instant 60, small none 106, cold all 9, heterogeneous 53, scale q 14, scale n 12.
+- Liveness (oracle values changed): ice_selfcollection 444, snow_selfcollection 190, ppc ice-snow
+  444, graupel_selfcollection 160, ppc ice-graupel 354, snow-graupel 480, wet-growth conversion 40,
+  ppc ice-hail 354, snow-hail 480, ice_riming 255, snow_riming 454, cloud riming hail/graupel 466,
+  rain riming hail/graupel 358, rain_freeze 503.
 
 ## Evidence, stage S3 (mixed-phase processes, per call; not wired into `icon_2mom_warm`)
 
@@ -180,8 +214,25 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V60 | REAL(4) arithmetic | a/a/UNAVAILABLE | explicit float32 ops (S17), no global dtype switch |
 | V61 | ICON-specific constants | a/a/UNAVAILABLE | module `_ICON_*` constants (ICON granule values, e.g. grav 9.80665), not `legoesm.constants` |
 | V62 | process return | a/a/UNAVAILABLE | tuples in Fortran argument order |
+| V63 | S4 fixtures | a/a/a | S3's 12 columns unchanged + 4 S4 columns (riming-rich 262-272 K; wet growth; rain freezing; warm-side enhanced melting), S4 files only; S3 files stay byte-identical |
+| V64 | riming `dep_rate_ice/snow` inputs | a/a/a | synthetic per-level pattern (0, 1.0, 1e-12, -1e-9) |
+| V65 | oracle ids | a/a/a | `oracle_proc3` ids 21-36 in clouds_twomoment order |
+| V66 | PRIVATE shedding objects | a/a/a | wrapper-local dummy `coll_coeffs_ir_pm` / gamma tables + real `ltabdminwg*` (production PRESENT path; no CASE for 0) |
+| V67 | D_min dump | a/a/a | `np.savez` `s2_dmin.npz`, compared entry by entry |
+| V68 | packaging of the vendored .nc | a/a/a | `.gitignore` exception + hatch artifact + `binary` in `.gitattributes` |
+| V69 | lane-H mutant | a/a/a | `pi4` moved by relative 2^-50 in the S4 processes |
+| V70 | oracle byte-identical gate | a/a/a | cmp loop covers every banked file including `s2_*` |
+| V71 | run-time-but-constant expressions | a/a/a | host-side float64, same libm `pow` / division (S22) |
+| V72 | D_min table build time | a/a/b | at import (`DMIN_WG_GRAUPEL`); codex preferred lazy build |
 
 ## KNOWN DIFFERENCES / notes
+
+- S4 default path (lane A, job 11797840): collection / riming processes <= 9.5e-15 relative;
+  wet-growth conversion q_g 4.3e-12 (one cell, also in lane C); rain_freeze differs in cells where
+  `fr - fr_g` / `fr_g - fr_i` cancel (q_h 2.9e-2, N_h 8e-2 relative, N_r near-zero residues):
+  libm-ulp differences amplified by cancellation, not a branch flip (lane B bitwise, every clip
+  arm 0 cells). Recorded, not a defect.
+- Lane C (algsimp ON) S4: wet-growth conversion 4 cells, rain_freeze 18 cells differ.
 
 - S3 default path (XLA exp/log/pow, default ISA; lane A job 11797776): max relative difference
   4.9e-14 (cloud_freeze q_nc), 2.5e-14 (vapor_dep_relaxation dep rates), 1.7e-14 (homhet q_i),
@@ -215,16 +266,20 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   `in_coeffs` (set only with N_in0 present, gscp=5); `qnc_const` (unused).
 - S2, set per call not at init (stage S3): `na_dust = 160.e4`, `na_soot = 30.e6`, `na_orga = 0`
   are assigned inside `ice_nucleation_homhet` for nuc_typ 6 on every call (processes.f90:1436-1440).
-- OPEN USER QUESTION (data source, not ported, not vendored): the wet-growth D_min table
-  (`init_dmin_wg_gr_ltab_equi`, `mo_2mom_mcrph_dmin_wetgrowth.f90`). ICON production links the
-  shipped `data/dmin_wetgrowth_lookup.nc` for graupel (differs from the on-the-fly generated table
-  by up to ~1e6 in some entries); hail falls back to on-the-fly generation. The oracle jobs read
-  whatever `dmin_wetgrowth_lookup_*.nc` sits in their cwd (job 11795193: the worktree root, which
-  holds two stray generated files, gitignored); stage-1 and S2 outputs do not read the table.
+- RESOLVED (V42-V46, S4): the graupel wet-growth D_min table is the release
+  `dmin_wetgrowth_graupelhail_cosmo5.nc`, vendored verbatim and read by the port; the oracle reads
+  the same file in a job-private run dir. The hail table (generated on the fly by ICON, read only
+  by shedding) is not ported (V46).
+- S4, not ported (static switches in the NWP call): `llim_gr_prod_rain_riming = .TRUE.` (ice /
+  snow riming `grconvflag` from collided densities), graupel/hail shedding (`itype_shedding_gh`
+  1 and 2, S24), the hail D_min table. (`ice_multiplication`, `enhanced_melting`,
+  `luse_dmin_wetgrowth_table` are `.TRUE.` PARAMETERs: no other arm exists in the build.)
+- S4, reached by no fixture cell (0 cells): rain_freeze `j_het < 1e-20` (all-zero arm), its five
+  small-negative clips (q_r, N_r, q_g/N_g, q_h, N_h); ice_selfcoll q cap; snow_selfcoll N cap;
+  ppc hic q cap; wet growth `T < x2(1)` (D_min = 999.99), conv N cap, conv q cap.
 
-- Not ported (S4+): riming, collection, graupel/hail wet growth, rain freezing, conversions,
-  ice-phase sedimentation, `qrsflux`/`prec_i,s,g,h` outputs; the S3 processes are not yet called
-  by the kernel (S5); wiring into `seifert_beheng.py`
+- Not ported (S5+): ice-phase sedimentation, `qrsflux`/`prec_i,s,g,h` outputs; the S3 and S4 processes are not yet
+  called by the kernel (S5); wiring into `seifert_beheng.py`
   (needs hail q/N, graupel N, `ninact`, evolved N_c, `w`, `hhl` — user question).
 - Negative q_c, N_c, N_r on entry: ICON's driver clips only q_r (and ice) at entry
   (`mo_2mom_mcrph_driver.f90:306-310`); the port does the same and passes the rest through, but
