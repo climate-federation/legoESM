@@ -238,6 +238,36 @@ Measured on the bank, then (probe of every Switches.pos site, positive-part widt
 - AA5 a/a/a: a dedicated test forces circulation_term's sqrt argument to 0 (rcld 0 and
   1, l_pat 0) and asserts finite gradients.
 - AA6 a/a/a: every new sqrt site goes through Switches (width 0 gives literal jnp.sqrt).
+- Checks at d70926129c: pinned job 11797763 turbdiff + turbtran BITWISE_EQUAL at the hard
+  limit, gaps re-measured (cb5ede33cf), 83 passed / 2 skipped; non-vacuity job 11797764:
+  AA5's test passes clean (2 passed) and fails with circulation_term's sw.sqrt reverted to
+  jnp.sqrt (2 failed).
+- GLM review of 2c85b8df2f..d70926129c: FIX with 8 findings, then SHIP after rebuttal
+  (all withdrawn: safe_sqrt has no eps clamp; ABS, scale kinks and the U2 layout are
+  settled by S6, S3 and the nprv = ntur = 0 guard; l_pat is external data (S2 class);
+  sqrt(1 + 4 q2/q1) is unchanged ICON code).  Ledger notes it asked for: the shear
+  SQRT(w**2 + hdef2) - w is |w| - w at hdef2 = 0, a Lipschitz kink of ICON's own
+  expression, cited under S6 (no construct of the port); U1's safe_sqrt maps a NaN
+  argument to 0 (NaN > 0 is false), a property of the voted form.
+
+## Stage 4: vertdiff (2026-12-17)
+- Scope by V22: only ICON's default call (itndcon 0, lentire, lsfluse = lsflcnd = T,
+  ldoexpcor = ldocirflx = F, ndtr 0, kcm = ke1, ldynimp = lprecnd = lfreeslip = F,
+  ilow_def_cond 2); the selectors are not arguments (compare_port.py refuses a bank that
+  leaves the path).  vert_grad_diff is inlined for that path; prep/calc_impl_vert_diff
+  (shared with turbdiff's TKE diffusion) gain static k_tp and lsflucond (RULE 4: extended,
+  not copied), turbdiff's call unchanged.  qc reuses the scalar factorisation computed for
+  the whole column at k_tp = kstart_cloud - 1, as ICON (linisetup = lnewvtype = F).
+- No branch of this path depends on traced state, so no RULE 5 width; tests: bitwise,
+  impl_s +1 ULP mutant, kstart_cloud bounds, check_grads order 2 (G1 tolerances), eager vs
+  jit parity.
+- kstart_cloud outside 1..ke raises ValueError: ICON's array bounds (pending vote K1 with
+  the stage-4 review).
+- Job 11797790 at 8053de6677: RESULT vertdiff BITWISE_EQUAL (5 calls), turbdiff and
+  turbtran BITWISE_EQUAL after the solver change, mutant exit 10, vertdiff tests 6
+  passed.  Pre-existing, not this branch: test_no_inline_physics_coeffs fails on
+  packages/ice/legoesm/ice/si3_orca2_state.py (_bisect_tol), a file this branch does not
+  touch.
 
 ## Harness rules (audit record)
 
