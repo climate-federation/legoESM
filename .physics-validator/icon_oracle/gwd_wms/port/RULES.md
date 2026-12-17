@@ -71,11 +71,11 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
 | G11 | a switch still at zero gap is reported UNCOVERED, not iterated | A | A | A | A |
 | G12 | banked fixtures here, gaps json + tests in tests/atmosphere/ | A | A | A | A |
 | G13 | STRESS arm launch flux 1.0 -> 4.0 Pa (1.0 Pa left the cap unreached, max 0.0457 m/s2) | A | A | A | A |
-| G15 | cap-band fixture: one single-column fixture = an existing L137 column at 86400 s, launch flux f* bisected on the hard port (B whole new arm; C scale winds) | A | A | pending | A |
-| G16 | target pre-cap |x| = 0.05 - 1e-4 (inside band, below the cap) (B 0.05; C 0.05 + 1e-4) | A | A | pending | A |
-| G17 | column = the L137 column of 2-4 with the smallest f* (col 3) | A | A | pending | A |
-| G18 | bisection stop |peak - target| < 1e-7 m/s2, bracket [1, 4] Pa, <= 60 halvings | A | A | pending | A |
-| G19 | f* rounded to 6 significant digits, landed value re-measured in band (A full float64) | B | B | pending | B |
+| G15 | cap-band fixture: one single-column fixture = an existing L137 column at 86400 s, launch flux f* bisected on the hard port (B whole new arm; C scale winds) | A | A | A | A |
+| G16 | target pre-cap |x| = 0.05 - 1e-4 (inside band, below the cap) (B 0.05; C 0.05 + 1e-4) | A | A | A | A |
+| G17 | column = the L137 column of 2-4 with the smallest f* (col 3) | A | A | A | A |
+| G18 | bisection stop |peak - target| < 1e-7 m/s2, bracket [1, 4] Pa, <= 60 halvings | A | A | A | A |
+| G19 | f* rounded to 6 significant digits, landed value re-measured in band (A full float64) | B | B | B | B |
 | G14 | tendency cap form (codex review 1): A keep `smooth_clamp` (logaddexp; zero maps to ~2e-47 m/s2 at the default, ~3e-3 at width 0.5); B the repo's C1 band forms (exact zero, bitwise away from the cap, as the other ICON ports' limiters), gaps re-measured | A | B | B (review 1 recommendation) | B |
 
 G3 detail: the arm deck composes `mcfarlane+icon_wms`, as `amip_ifs49r1.yaml`
@@ -87,6 +87,11 @@ Band fixture search: `compare_port.py --band-flux` (job 11797783): columns 0-1 n
 the target (pre-cap ~1e-17); f* 1.3058 / 1.0923 / 1.1627 Pa for columns 2 / 3 / 4; column 3
 at 1.09231 Pa gives 0.049899953510139664 m/s2, and the oracle's banked value is the same
 double.  The 12 earlier fixtures re-ran byte-identical arrays.
+Codex vote log: `/burg/glab/users/pg2328/_icon_oracle_build/gwd_band/codex_vote.txt`.
+Non-vacuity (job 11797803, throwaway worktree at 718a4617cb): the cap replaced by a hard
+`jnp.clip` that ignores its width fails both band tests, the stored gap (line 112) and the
+gradient-differs-from-hard check (line 144). Tests at 718a4617cb (job 11797799): contracts +
+icon_wms oracle + param-spec 273 passed, 0 skipped.
 
 - Oracle vs coverage build: 91/91 output arrays bitwise (13 fixtures x 7 outputs).
 - A, hard port vs oracle (XLA SSE4_2, no algsimp, jit, x64): 78/78 arrays bitwise
