@@ -125,7 +125,37 @@ def parse_args(argv=None):
     p.add_argument("--resume-checkpoint", type=Path, default=None,
                    help="exact resume from a checkpoint.pkl (params, EMA, Adam state, epoch); "
                         "pass the interrupted run's --epochs and other flags unchanged")
+    p.add_argument("--energy-stage2", action="store_true",
+                   help="reviewed energy pilot: clean tree and statistical access gate")
+    p.add_argument("--energy-eval-manifest", type=Path)
+    p.add_argument("--energy-eval-arm", choices=("before", "final", "ema"))
+    p.add_argument("--energy-training-dir", type=Path)
+    p.add_argument("--energy-before-dir", type=Path)
     a = p.parse_args(argv)
+    if a.energy_stage2 or a.energy_eval_arm:
+        conflicts = [k for k, v in os.environ.items()
+                     if k.startswith("OWB_") and v and k != "OWB_WALL_TIMING"]
+        if conflicts or a.curriculum or a.eval_history or a.continue_checkpoint:
+            p.error("energy stage2 excludes other probe/eval/curriculum/continuation modes")
+        if (a.days != 6 or a.stat_spinup_days != 0 or a.stat_window_days != 10
+                or a.stat_members != 4 or a.stat_ic_noise_K != 0.001
+                or a.tbptt_days != 0 or a.seed != 0 or a.dt != 1800
+                or a.forcing != "bulk" or a.gate_grad_samples != 0):
+            p.error("energy pilot requires the preregistered six/ten-day bulk configuration")
+        if a.energy_eval_arm:
+            if (a.energy_stage2 or not a.energy_eval_manifest or not a.energy_training_dir
+                    or a.resume_history or a.resume_checkpoint
+                    or a.epochs != 0 or a.stat_epochs != 0 or a.n_samples != 32
+                    or (a.first_year, a.last_year) != (2018, 2022)
+                    or (a.energy_eval_arm != "before" and not a.energy_before_dir)):
+                p.error("energy eval requires manifest/training dir, 32 held-out dates, no training")
+        elif (a.epochs != 0 or a.stat_epochs != 1 or a.n_samples != 4
+              or (a.first_year, a.last_year) != (1993, 2017)
+              or a.lr != 0.01 or a.warmup != 10 or a.ema_decay != 0.99
+              or not (a.resume_history or a.resume_checkpoint)):
+            p.error("energy stage2 requires the preregistered one-epoch/four-sample pilot")
+    elif any((a.energy_eval_manifest, a.energy_training_dir, a.energy_before_dir)):
+        p.error("energy evaluation paths require --energy-eval-arm")
     if os.environ.get("OWB_ENERGY_PROBE"):
         conflicts = [k for k in os.environ if k.startswith("OWB_")
                      and k not in ("OWB_ENERGY_PROBE", "OWB_WALL_TIMING")
@@ -514,6 +544,142 @@ def first_nonfinite(step, cfg, s, x, day_forcing, spd, days, forcing, O, lat_c, 
 
 
 STAT_TERMS = ("mean", "var", "spec")
+
+
+def energy_digest(value):
+    """Content identity for JSON configuration or an array (shape/dtype included)."""
+    import hashlib
+    if isinstance(value, np.ndarray):
+        value = (str(value.dtype).encode() + str(value.shape).encode()
+                 + np.ascontiguousarray(value).tobytes())
+    elif not isinstance(value, bytes):
+        value = json.dumps(value, sort_keys=True, default=str).encode()
+    return hashlib.sha256(value).hexdigest()
+
+
+def energy_write_json(path, value):
+    """Atomic partial receipts; JSON NaN is deliberately preserved, as in eval.json."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(value, indent=1, default=str))
+    tmp.replace(path)
+
+
+def energy_manifest(path):
+    """Bind the ordered dates to both historical eval artifacts, without resampling."""
+    manifest = json.loads(Path(path).read_text())
+    dates = manifest["dates"]
+    if len(dates) != 32 or len(set(dates)) != 32:
+        raise ValueError("energy evaluation requires exactly 32 distinct dates")
+    for source in manifest["sources"]:
+        data = Path(source["path"]).read_bytes()
+        if energy_digest(data) != source["sha256"]:
+            raise ValueError("historical eval artifact digest changed")
+        if [r["date"] for r in json.loads(data)["per_date"]] != dates:
+            raise ValueError("historical eval dates differ from manifest")
+        for name, digest in source["geometry_sha256"].items():
+            if energy_digest((Path(source["path"]).parent / name).read_bytes()) != digest:
+                raise ValueError("historical eval geometry artifact digest changed")
+    if {s["name"] for s in manifest["sources"]} != {"eval5a", "eval5b"}:
+        raise ValueError("both eval5a and eval5b sources are required")
+    return manifest
+
+
+def state_finiteness(state):
+    """Every array leaf, including unscored prognostic memory, labelled by pytree path."""
+    return {jax.tree_util.keystr(path): jnp.all(jnp.isfinite(leaf))
+            for path, leaf in jax.tree_util.tree_flatten_with_path(state)[0]
+            if hasattr(leaf, "dtype")}
+
+
+def energy_access_gate(vg, params, samples, names, epoch, seed):
+    """All samples must be finite; every named knob must be live before any update.
+
+    Cache ONLY the first shuffled update, at the exact same parameter/sample objects.
+    The other gradients describe the start point and are never used after an update.
+    """
+    from legoesm.training.inert_params import assert_no_inert_over
+    order = np.random.default_rng(seed + 1 + epoch).permutation(len(samples))
+    per, first = [], None
+    for i in order:
+        result = wall_call("statistical_access_gate", lambda: vg(params, samples[i]),
+                           epoch=int(epoch), sample=int(i))
+        (loss, aux), g = result
+        grads = {n: g.raw[j] for j, n in enumerate(names)}
+        bad = gate_failure(loss, grads)
+        if bad or not all(np.all(np.asarray(v)) for v in aux["finite"].values()):
+            raise SystemExit(f"statistical GATE FAILED sample {i}: {bad or 'nonfinite daily state'}")
+        per.append(grads)
+        if first is None:
+            first = (params, samples[i], np.asarray(params.raw).copy(),
+                     np.asarray(samples[i]["key"]).copy(), result)
+    assert_no_inert_over(per)
+    maxima = {n: max(abs(float(g[n])) for g in per) for n in names}
+    print(f"statistical GATE PASSED all {len(samples)} samples: {maxima}", flush=True)
+    return first, maxima
+
+
+def energy_cached_gradient(cache, vg, params, sample):
+    """Consume a gate gradient once, only for the identical first update."""
+    if cache:
+        p0, x0, raw, key, result = cache.pop()
+        if (params is not p0 or sample is not x0
+                or not np.array_equal(np.asarray(params.raw), raw)
+                or not np.array_equal(np.asarray(sample["key"]), key)):
+            raise ValueError("statistical gate cache does not match first update")
+        return result
+    return vg(params, sample)
+
+
+def energy_evaluate(params, samples, dates, deterministic, statistical, build_stat,
+                    scales, protocol, out, before=None):
+    """Terminal held-out lane; retain every date and partial failure atomically."""
+    if before is not None and before["protocol"] != protocol:
+        raise ValueError("energy before/candidate protocol differs (dates/scales/geometry/start)")
+    rows = [{"date": str(d), "status": "UNMEASURED"} for d in dates]
+    receipt = {"status": "UNMEASURED", "protocol": protocol, "per_date": rows}
+    path = Path(out) / "energy_eval.json"
+    energy_write_json(path, receipt)
+    for j, (date, sample) in enumerate(zip(dates, samples)):
+        try:
+            losses, finite6 = deterministic(params, sample)
+            sx = build_stat(j, date)
+            terms, finite10 = statistical(params, sx)
+            raw = {k: float(terms[k]) for k in STAT_TERMS}
+            rows[j] = dict(date=str(date), status="COMPLETE",
+                           deterministic_daily=np.asarray(losses).tolist(),
+                           deterministic_loss=float(np.mean(np.asarray(losses))),
+                           energy_terms=raw,
+                           energy_loss=sum(raw[k] / scales[k] for k in STAT_TERMS) / 3.0,
+                           finite_6d={k: np.asarray(v).tolist() for k, v in finite6.items()},
+                           finite_10d={k: np.asarray(v).tolist() for k, v in finite10.items()})
+            rows[j]["all_fields_finite"] = all(
+                np.all(v) for group in (finite6, finite10) for v in group.values())
+            rows[j]["all_fields_finite"] = bool(rows[j]["all_fields_finite"])
+            print(f"energy eval {date}: {rows[j]}", flush=True)
+        except Exception as exc:
+            rows[j]["error"] = repr(exc)
+            energy_write_json(path, receipt)
+            raise
+        energy_write_json(path, receipt)
+    receipt.update(status="COMPLETE", deterministic_mean=float(np.mean(
+        [r["deterministic_loss"] for r in rows])), energy_mean=float(np.mean(
+        [r["energy_loss"] for r in rows])),
+        no_blowup=all(r["all_fields_finite"] for r in rows))
+    if before is not None:
+        complete = before["status"] == "COMPLETE" and len(before["per_date"]) == len(rows)
+        for metric in ("deterministic", "energy"):
+            b, c = before.get(metric + "_mean", float("nan")), receipt[metric + "_mean"]
+            receipt[metric + "_verdict"] = ("UNMEASURED" if not complete or not
+                (np.isfinite(b) and np.isfinite(c)) else "CONFIRM" if c < b else "REFUTE")
+        receipt["no_blowup_verdict"] = "CONFIRM" if receipt["no_blowup"] else "REFUTE"
+        receipt["joint_verdict"] = ("REFUTE" if not receipt["no_blowup"] else
+            "CONFIRM" if all(receipt[m + "_verdict"] == "CONFIRM"
+                             for m in ("deterministic", "energy")) else
+            "REFUTE" if any(receipt[m + "_verdict"] == "REFUTE"
+                            for m in ("deterministic", "energy")) else "UNMEASURED")
+    energy_write_json(path, receipt)
+    return receipt
 
 
 def save_checkpoint(path, ep, params, ema, opt_state, meta):
@@ -965,6 +1131,17 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
 
 def main(argv=None):
     a = parse_args(argv)
+    energy_mode = a.energy_stage2 or a.energy_eval_arm is not None
+    energy_source = None
+    if energy_mode:
+        commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
+                                check=True, capture_output=True, text=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain"],
+                               check=True, capture_output=True, text=True).stdout
+        print(f"ENERGY_SOURCE SHA={commit} dirty={len(dirty.splitlines())}", flush=True)
+        if dirty:
+            raise SystemExit("energy pilot requires a clean source tree")
+        energy_source = {"commit": commit, "dirty": 0}
     profile_started = time.perf_counter()
     profile_marks = {}
     jax.config.update("jax_enable_x64", True)
@@ -1014,6 +1191,10 @@ def main(argv=None):
         argv_omip += ["--woa-init", "--woa-t", os.environ["OWB_WOA_NC"], "--woa-s", os.environ["OWB_WOA_NC"],
                       "--woa-t-var", "thetao", "--woa-s-var", "so"]
     dates = sample_dates(a.first_year, a.last_year, span, a.n_samples, a.seed)
+    manifest = None
+    if a.energy_eval_arm:
+        manifest = energy_manifest(a.energy_eval_manifest)
+        dates = [np.datetime64(d) for d in manifest["dates"]]
     if os.environ.get("OWB_SAMPLE_DATES"):   # PROBE ONLY: fixed start dates (same date across lengths)
         dates = [np.datetime64(d) for d in os.environ["OWB_SAMPLE_DATES"].split(",")]
     cap, n_gap = O.depth_cap([O.load_day(a.store, d) for d in dates], dz)
@@ -1169,19 +1350,22 @@ def main(argv=None):
         return forward_finite_loss(run_day, state0, params.to_latlon_config(base_cfg),
                                    x, day_inputs(x), O)
 
-    def stat_terms(params, x, which=None):
+    def stat_terms(params, x, which=None, diagnostics=False):
         """Multivariate energy score of an IC-perturbed ensemble's window mean, variance and the
         window mean's zonal spectra vs ORAS5's; the spin-up runs without gradient, the window with it."""
         cfg = params.to_latlon_config(base_cfg)
         S, W = a.stat_spinup_days, a.stat_window_days
         frc = day_inputs_n(x, S + W)
-        means, vars_ = [], []
+        means, vars_, finite_members = [], [], []
         for m in range(a.stat_members):
             noise = jax.random.normal(jax.random.fold_in(x["key"], m), wet3.shape) * a.stat_ic_noise_K
             c = O.set_state_fields(state0, dict(x["ic"], T=x["ic"]["T"] + noise * jnp.asarray(wet3)))
             if S:
-                c = jax.lax.stop_gradient(scan_days(
-                    lambda cc, f: (run_day(cc, cfg, f), None), c, jax.tree.map(lambda v: v[:S], frc))[0])
+                def spin_day(cc, f):
+                    cc = run_day(cc, cfg, f)
+                    return cc, state_finiteness(cc) if diagnostics else None
+                c, spin_finite = scan_days(spin_day, c, jax.tree.map(lambda v: v[:S], frc))
+                c = jax.lax.stop_gradient(c)
 
             @jax.checkpoint
             def day(carry, fk):
@@ -1189,16 +1373,29 @@ def main(argv=None):
                 cc = run_day(truncate(cc, fk[1]), cfg, fk[0])
                 q = O.stats_fields(O.state_fields(cc), x["w"]["eta"])
                 return (cc, {k: s1[k] + q[k] for k in O.FIELDS},
-                        {k: s2[k] + q[k] ** 2 for k in O.FIELDS}), None
+                        {k: s2[k] + q[k] ** 2 for k in O.FIELDS}), (state_finiteness(cc)
+                                                                               if diagnostics else None)
             z = {k: jnp.zeros_like(v) for k, v in O.state_fields(c).items()}
-            (_, s1, s2), _ = scan_days(day, (c, z, z), (jax.tree.map(lambda v: v[S:], frc), jnp.arange(W)))
+            (_, s1, s2), finite = scan_days(day, (c, z, z), (jax.tree.map(lambda v: v[S:], frc), jnp.arange(W)))
+            if diagnostics:
+                finite_members.append({k: jnp.concatenate((spin_finite[k], v)) if S else v
+                                       for k, v in finite.items()})
             mean, var = O.window_stats(s1, s2, W)
             means.append(mean); vars_.append(var)
         std2 = {k: x["std"][k] ** 2 for k in O.FIELDS}
         terms = {"mean": lambda: O.energy_loss(means, x["tmean"], x["w"], x["std"]),
                  "var": lambda: O.energy_loss(vars_, x["tvar"], x["w"], std2, demean_eta=False),
                  "spec": lambda: O.spectra_energy_loss(means, x["tmean"], x["w"])}
-        return {k: terms[k]() for k in (which or STAT_TERMS)}
+        result = {k: terms[k]() for k in (which or STAT_TERMS)}
+        if diagnostics:
+            return result, {k: jnp.stack([f[k] for f in finite_members])
+                            for k in finite_members[0]}
+        return result
+
+    def stat_loss_with_terms(params, x):
+        terms, finite = stat_terms(params, x, diagnostics=True)
+        return (sum(terms[k] / x["scale"][k] for k in STAT_TERMS) / 3.0,
+                {"terms": terms, "finite": finite})
 
     def stat_loss_fn(params, x):
         """Equal thirds of the three terms, each divided by its sample-mean value at the start of
@@ -1229,6 +1426,77 @@ def main(argv=None):
         ep0 = resume_row["epoch"] + 1
         print(f"[{label}] resumed from {a.resume_history} epoch {resume_row['epoch']}: "
               f"{resume_row['params']}", flush=True)
+
+    if a.energy_eval_arm:
+        training = json.loads((a.energy_training_dir / "run_meta.json").read_text())
+        scale_receipt = json.loads((a.energy_training_dir / "energy_scales.json").read_text())
+        scales = scale_receipt["scales"]
+        if training["energy_source"] != energy_source or scale_receipt["source"] != energy_source:
+            raise ValueError("energy evaluation source differs from training/BEFORE scales")
+        if scale_receipt["train_dates"] != training["dates"]:
+            raise ValueError("BEFORE scale training dates differ from training metadata")
+        if not all(np.isfinite(scales[k]) and scales[k] > 0 for k in STAT_TERMS):
+            raise ValueError("invalid BEFORE statistical scales")
+        params = TrainableOceanParams.from_values(training["start_values"], LATLON_DYNAMICS_TRAINABLE)
+        if scale_receipt["start_values"] != training["start_values"]:
+            raise ValueError("statistical scales were not measured at START parameters")
+        if a.energy_eval_arm != "before":
+            ck = load_checkpoint(a.energy_training_dir / "checkpoint.pkl")
+            if ck["epoch"] + 1 != ck["end_epoch"] or ck["stat_scale"] != scales:
+                raise ValueError("incomplete training or checkpoint/BEFORE scales mismatch")
+            raw = ck["raw"] if a.energy_eval_arm == "final" else ck["ema_raw"]
+            params = eqx.tree_at(lambda q: q.raw, params, jnp.asarray(raw))
+        geometry = {k: energy_digest(np.asarray(v)) for k, v in
+                    dict(depth_cap=cap, dz=dz, face_u=fu, face_v=fv, wet3=wet3,
+                         um=um, vm=vm, thickness=zc.h_partial,
+                         lat=lat_c, lon=np.asarray(grid.lon)).items()}
+        for source in manifest["sources"]:
+            old = Path(source["path"]).parent
+            old_faces = np.load(old / "oras5_face_walls.npz")
+            for name, actual, historical in (
+                    ("depth cap", cap, np.load(old / "oras5_depth_cap.npy")),
+                    ("dz", dz, np.loadtxt(old / "dz.txt")),
+                    ("face u", fu, old_faces["face_nlev_u"]),
+                    ("face v", fv, old_faces["face_nlev_v"])):
+                if not np.array_equal(actual, historical):
+                    raise ValueError(f"historical eval geometry differs: {name}")
+        protocol = dict(manifest_sha256=energy_digest(a.energy_eval_manifest.read_bytes()),
+                        dates=[str(d) for d in dates], geometry=geometry, normalizers=std,
+                        start_values=training["start_values"], scales=scales,
+                        scale_receipt_sha256=energy_digest(scale_receipt),
+                        noise_epoch=scale_receipt["noise_epoch"], seed=a.seed,
+                        deterministic_days=a.days, stat_window_days=a.stat_window_days,
+                        members=a.stat_members, noise_K=a.stat_ic_noise_K,
+                        forcing=a.forcing, dt=a.dt, config=energy_digest(str(base_cfg)),
+                        source=energy_source,
+                        historical_normalizers="UNVERIFIED: historical numeric std not saved; "
+                        "recomputed by unchanged six-day pooled IC normalizer")
+        before = (json.loads((a.energy_before_dir / "energy_eval.json").read_text())
+                  if a.energy_eval_arm != "before" else None)
+
+        @jax.jit
+        def deterministic(p, x):
+            cfg = p.to_latlon_config(base_cfg)
+            def day(c, tw):
+                c = run_day(c, cfg, tw[2])
+                return c, (O.l1_loss(O.state_fields(c), tw[0], tw[1], x["std"]),
+                           state_finiteness(c))
+            return scan_days(day, O.set_state_fields(state0, x["ic"]),
+                             (x["tgt"], x["w"], day_inputs(x)))[1]
+
+        def heldout_stat(j, date):
+            return dict(build_stat_sample(O, a.store, date, a.stat_spinup_days,
+                                          a.stat_window_days, wet3, um, vm, base, place),
+                        std=samples[j]["std"],
+                        key=jax.random.fold_in(jax.random.PRNGKey(a.seed * 1000 + j),
+                                               scale_receipt["noise_epoch"]),
+                        frc=forcing_arrays(a, date, a.stat_window_days, lat_rad, lon_rad))
+
+        energy_evaluate(params, samples, dates, deterministic,
+                        jax.jit(lambda p, x: stat_terms(p, x, diagnostics=True)), heldout_stat,
+                        scales, protocol, a.out, before)
+        print(f"ENERGY_EVAL_DONE arm={a.energy_eval_arm}", flush=True)
+        return
 
     if os.environ.get("OWB_ENERGY_PROBE"):
         # Terminal measurement path: identical statistical objective, no updates.
@@ -1515,22 +1783,28 @@ def main(argv=None):
         if bad:
             raise SystemExit(f"[{label}] FD check FAILED (eps {FD_GATE_EPS}, |AD/FD - 1| > 0.02): {bad}")
         raise SystemExit(0)
-    for j, l0, grads, msg in startup_gate_samples(
-            vg, forward_check, params, samples, kn, a.gate_grad_samples, wall_call, dates):
-        x = samples[j]
-        if grads is not None:
-            per.append(grads)
-        if msg:
-            if not np.isfinite(float(l0)):
-                print(f"[{label}] first non-finite forward state: "
-                      f"{first_nonfinite(step, base_cfg, O.set_state_fields(state0, x['ic']), x, day_forcing, spd, a.days, a.forcing, O, lat_c, wet3, state0.T.data, state0.S.data, np.asarray(model.z_coord.h_partial).max(axis=(0, 1)))}",
-                      flush=True)
-            raise SystemExit(f"[{label}] GATE FAILED: sample {j} ({dates[j]}) {msg}")
-    gate = {n: float(max(abs(float(p[n])) for p in per)) for n in kn}
-    print(f"[{label}] gate |grad| max over {len(per)} gradient samples: {gate}; "
-          f"{len(samples) - len(per)} forward-only dates (daily T/S/u/v/eta + loss)", flush=True)
-    assert_no_inert_over(per)
-    print(f"[{label}] GATE PASSED ({time.time() - t0:.0f} s)", flush=True)
+    def deterministic_gate():
+        per = []
+        for j, l0, grads, msg in startup_gate_samples(
+                vg, forward_check, params, samples, kn, a.gate_grad_samples, wall_call, dates):
+            x = samples[j]
+            if grads is not None:
+                per.append(grads)
+            if msg:
+                if not np.isfinite(float(l0)):
+                    print(f"[{label}] first non-finite forward state: "
+                          f"{first_nonfinite(step, base_cfg, O.set_state_fields(state0, x['ic']), x, day_forcing, spd, a.days, a.forcing, O, lat_c, wet3, state0.T.data, state0.S.data, np.asarray(model.z_coord.h_partial).max(axis=(0, 1)))}",
+                          flush=True)
+                raise SystemExit(f"[{label}] GATE FAILED: sample {j} ({dates[j]}) {msg}")
+        gate = {n: float(max(abs(float(p[n])) for p in per)) for n in kn}
+        print(f"[{label}] gate |grad| max over {len(per)} gradient samples: {gate}; "
+              f"{len(samples) - len(per)} forward-only dates (daily T/S/u/v/eta + loss)", flush=True)
+        assert_no_inert_over(per)
+        print(f"[{label}] GATE PASSED ({time.time() - t0:.0f} s)", flush=True)
+        return per, gate
+
+    if not a.energy_stage2:
+        per, gate = deterministic_gate()
 
     steps = (det_epochs + a.stat_epochs) * len(samples)
     opt = create_optimizer(TrainingConfig(lr=a.lr, warmup_steps=min(a.warmup, steps - 1),
@@ -1541,6 +1815,12 @@ def main(argv=None):
         resume_row["ema_params"], LATLON_DYNAMICS_TRAINABLE)
     ck_meta = {"total_steps": steps, "warmup": a.warmup, "lr": a.lr, "seed": a.seed,
                "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn)}
+    energy_start = {n: float(v) for n, v in params.as_dict().items()}
+    if a.energy_stage2:
+        excluded = {"out", "dz_file", "resume_history", "resume_checkpoint"}
+        ck_meta["energy_config"] = {k: str(v) for k, v in vars(a).items() if k not in excluded}
+        ck_meta.update(energy_source=energy_source, normalizers=std,
+                       noise_recipe="fold_in(PRNGKey(seed*1000+sample_index), epoch)")
     if a.curriculum or a.stat_epochs:
         ck_meta.update(curriculum=stages, stat=[a.stat_epochs, a.stat_spinup_days, a.stat_window_days,
                                                 a.stat_members, a.stat_ic_noise_K, "energy"])
@@ -1559,6 +1839,14 @@ def main(argv=None):
         opt_state = jax.tree.map(jnp.asarray, ck["opt_state"])
         ep0, end_epoch = ck["epoch"] + 1, ck["end_epoch"]
         ck_scale = ck.get("stat_scale")
+        if a.energy_stage2:
+            energy_start = ck["energy_start"]
+            if energy_digest((a.out / "energy_scales.json").read_bytes()) != ck["energy_scales_sha256"]:
+                raise ValueError("BEFORE scale receipt changed since checkpoint")
+            for name, ep in (("sample_order", ck["epoch"]), ("next_sample_order", ck["epoch"] + 1)):
+                expected = np.random.default_rng(a.seed + 1 + ep).permutation(len(samples)).tolist()
+                if ck[name] != expected:
+                    raise ValueError(f"checkpoint {name} differs from deterministic sample order")
         # checkpoints written before the curriculum: the run started end_epoch - its epochs
         first_epoch = ck.get("first_epoch", end_epoch - (det_epochs + a.stat_epochs))
         if ck_scale is None and ck["epoch"] + 1 - first_epoch > det_epochs:
@@ -1582,11 +1870,16 @@ def main(argv=None):
         print(f"[{label}] continued from {a.continue_checkpoint} after epoch {ck['epoch']}: Adam "
               f"moments kept, new schedule (and curriculum, if any) over {end_epoch - ep0} epochs",
               flush=True)
+    if a.energy_stage2:
+        per, gate = deterministic_gate()
     hist_path = a.out / "training_history.jsonl"
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                             capture_output=True, text=True).stdout.strip()
     (a.out / "run_meta.json").write_text(json.dumps({
         "label": label, "forcing": a.forcing, "commit": commit, "dates": [str(d) for d in dates],
+        "energy_source": energy_source, "normalizers": std,
+        **({"historical_source_metadata": {k: resume_row[k] for k in
+            ("train_loss", "mae_by_lead") if k in resume_row}} if a.energy_stage2 and resume_row else {}),
         "args": {k: str(v) for k, v in vars(a).items()}, "omip_argv": argv_omip,
         "kpp": dict(kpp._asdict()), "convective_trigger_n2_mode":
             base_cfg.physics.convection.enhanced_diffusion.n2_mode,
@@ -1600,12 +1893,15 @@ def main(argv=None):
         "gate_coverage": {"mode": "all_gradients" if len(per) == len(samples) else "gradient_and_forward",
                           "gradient_sample_indices": list(range(len(per))),
                           "gradient_count": len(per), "forward_only_count": len(samples) - len(per)},
-        "start_values": {n: float(v) for n, v in params.as_dict().items()}},
+        "start_values": energy_start if a.energy_stage2 else
+                        {n: float(v) for n, v in params.as_dict().items()}},
         indent=1, default=str))
     if a.resume_checkpoint is None and a.continue_checkpoint is None:
         hist_path.write_text("")
 
     def on_step(ep, k, i, loss, g):
+        if a.energy_stage2:
+            epoch_terms.append(dict(sample=int(i), **last_terms))
         print(f"[{label}] epoch {ep} step {k} sample {i} ({dates[i]}) loss {float(loss):.6f} "
               f"raw-space grad { {n: float(g.raw[j]) for j, n in enumerate(kn)} }", flush=True)
 
@@ -1614,16 +1910,38 @@ def main(argv=None):
                "params": {n: float(v) for n, v in p_.as_dict().items()},
                "ema_params": {n: float(v) for n, v in e_.as_dict().items()}}
         row["mae_by_lead"] = mae_table(p_, f"epoch {ep}")
+        if a.energy_stage2:
+            row["stat_terms_by_step"] = list(epoch_terms)
+            row["stat_terms_mean"] = {k: float(np.mean([r[k] for r in epoch_terms]))
+                                      for k in STAT_TERMS}
+            epoch_terms.clear()
         with open(hist_path, "a") as fh:
             fh.write(json.dumps(row) + "\n")
         latest["p"] = p_
         save_checkpoint(a.out / "checkpoint.pkl", ep, p_, e_, o_,
                         {**ck_meta, "end_epoch": end_epoch, "first_epoch": first_epoch,
-                         "stat_scale": stat_scale})
+                         "stat_scale": stat_scale,
+                         **({"energy_start": energy_start,
+                             "energy_scales_sha256": energy_digest(
+                                 (a.out / "energy_scales.json").read_bytes()),
+                             "sample_order": np.random.default_rng(
+                                 a.seed + 1 + ep).permutation(len(samples)).tolist(),
+                             "next_sample_order": np.random.default_rng(
+                                 a.seed + 2 + ep).permutation(len(samples)).tolist()}
+                            if a.energy_stage2 else {})})
         print(f"[{label}] epoch {ep} mean loss {mean_loss:.6f} (checkpoint saved)", flush=True)
 
     cache, latest = {}, {"p": params}
     stat_scale = ck_scale
+    gate_cache, last_terms, epoch_terms = [], {}, []
+    statistical_gate_done = False
+    stat_vg = jax.jit(jax.value_and_grad(stat_loss_with_terms, has_aux=True)) if a.energy_stage2 else None
+
+    def training_vg(p, x):
+        (loss, aux), g = energy_cached_gradient(gate_cache, stat_vg, p, x)
+        last_terms.clear()
+        last_terms.update({k: float(v) for k, v in aux["terms"].items()})
+        return loss, g
 
     def scale_terms(xs):
         """Sample-mean value of each statistical term at the current parameters (fixed for the
@@ -1638,7 +1956,7 @@ def main(argv=None):
     def samples_for(ep):
         """This epoch's samples: the curriculum stage's rollout length, then the statistical
         phase; built once per stage (the previous stage's are dropped)."""
-        nonlocal stat_scale
+        nonlocal stat_scale, statistical_gate_done
         if not (a.curriculum or a.stat_epochs):
             return samples
         r = ep - first_epoch
@@ -1670,9 +1988,24 @@ def main(argv=None):
                       flush=True)
             for x in cache[key]:
                 x["scale"] = {k: jnp.asarray(v) for k, v in stat_scale.items()}
+            if a.energy_stage2 and not statistical_gate_done:
+                first, maxima = energy_access_gate(stat_vg, params, cache[key], kn, ep, a.seed)
+                gate_cache.append(first)
+                receipt = dict(scales=stat_scale, start_values=energy_start,
+                               train_dates=[str(d) for d in dates], noise_epoch=first_epoch,
+                               source=energy_source, statistical_gate_abs_grad_max=maxima,
+                               first_update_reuses_gate_gradient=True)
+                scale_path = a.out / "energy_scales.json"
+                if a.resume_checkpoint:
+                    if energy_digest(scale_path.read_bytes()) != ck["energy_scales_sha256"]:
+                        raise ValueError("BEFORE scale receipt changed since checkpoint")
+                else:
+                    energy_write_json(scale_path, receipt)
+                statistical_gate_done = True
         return cache[key]
 
-    params, ema, opt_state = run_epochs(vg, params, ema, opt, opt_state, samples_for,
+    params, ema, opt_state = run_epochs(training_vg if a.energy_stage2 else vg,
+                                        params, ema, opt, opt_state, samples_for,
                                         range(ep0, end_epoch), a.seed, a.ema_decay, on_step, on_epoch)
     # D20 DIAGNOSTIC (not in the loss): ORAS5 vs model, same isotherm_depth on both, scored where
     # ORAS5 crosses 20 C; EMA parameters, every sample and lead day.

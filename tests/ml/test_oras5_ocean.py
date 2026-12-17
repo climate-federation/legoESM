@@ -317,7 +317,7 @@ def test_checkpoint_resume_reproduces_an_uninterrupted_run(tmp_path):
     opt = create_optimizer(TrainingConfig(lr=1e-2, warmup_steps=2, total_steps=6, optimizer="adam",
                                           grad_clip_norm=1.0))
     meta = {"total_steps": 6}
-    pa, ea, _ = T.run_epochs(vg, p0, p0, opt, opt.init(p0), samples, range(2), 0, 0.99)
+    pa, ea, oa = T.run_epochs(vg, p0, p0, opt, opt.init(p0), samples, range(2), 0, 0.99)
 
     def save(ep, loss, p, e, o):
         T.save_checkpoint(tmp_path / "ck.pkl", ep, p, e, o, meta)
@@ -325,11 +325,14 @@ def test_checkpoint_resume_reproduces_an_uninterrupted_run(tmp_path):
     ck = T.load_checkpoint(tmp_path / "ck.pkl")
     p1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["raw"]))
     e1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["ema_raw"]))
-    pb, eb, _ = T.run_epochs(vg, p1, e1, opt, jax.tree.map(jnp.asarray, ck["opt_state"]), samples,
+    pb, eb, ob = T.run_epochs(vg, p1, e1, opt, jax.tree.map(jnp.asarray, ck["opt_state"]), samples,
                              range(ck["epoch"] + 1, 2), 0, 0.99)
     np.testing.assert_allclose(np.asarray(pb.raw), np.asarray(pa.raw), rtol=0, atol=1e-14)
     np.testing.assert_allclose(np.asarray(eb.raw), np.asarray(ea.raw), rtol=0, atol=1e-14)
     assert not np.allclose(np.asarray(pa.raw), np.asarray(p0.raw))   # it trained
+    for left, right in zip(jax.tree.leaves((pa.raw, ea.raw, oa)),
+                           jax.tree.leaves((pb.raw, eb.raw, ob))):
+        np.testing.assert_array_equal(np.asarray(left), np.asarray(right))
 
 
 def test_restart_schedule_keeps_adam_moments_and_resets_the_lr_clock():
@@ -779,3 +782,271 @@ def test_from_values_refuses_a_value_outside_its_range_instead_of_clamping():
     TrainableOceanParams.from_values(row, LATLON_DYNAMICS_TRAINABLE)
     with pytest.raises(ValueError, match="A_h=27222.9"):
         TrainableOceanParams.from_values(dict(row, A_h=27222.9), LATLON_DYNAMICS_TRAINABLE)
+
+
+def test_energy_access_gate_all_samples_nonzero_and_first_update_cache():
+    import jax
+    from types import SimpleNamespace
+    p = SimpleNamespace(raw=jnp.arange(8., dtype=jnp.float64))
+    samples = [dict(key=jax.random.PRNGKey(j), index=j) for j in range(4)]
+    calls = []
+    def vg(params, x):
+        calls.append(x['index'])
+        return ((jnp.array(1.), {'terms': {k:jnp.array(1.) for k in T.STAT_TERMS},
+                                 'finite': {'T.data': jnp.ones((4,10), dtype=bool)}}),
+                SimpleNamespace(raw=jnp.arange(1.,9.)))
+    first, maxima = T.energy_access_gate(vg, p, samples, list('abcdefgh'), 35, 0)
+    order = np.random.default_rng(36).permutation(4).tolist()
+    assert calls == order and maxima == dict(zip('abcdefgh', range(1,9)))
+    cache = [first]
+    result = T.energy_cached_gradient(cache, vg, p, samples[order[0]])
+    assert result is first[-1] and not cache and calls == order
+    T.energy_cached_gradient(cache, vg, p, samples[order[1]])
+    assert calls == order + [order[1]]
+    # Planted different key: reuse must fail even for the same sample object.
+    samples[order[0]]['key'] = jax.random.PRNGKey(999)
+    with pytest.raises(ValueError, match='does not match'):
+        T.energy_cached_gradient([first], vg, p, samples[order[0]])
+
+
+@pytest.mark.parametrize('bad', ['zero', 'nan_gradient', 'nan_loss', 'bad_day'])
+def test_energy_access_gate_refuses_poison_or_inert_knob(bad):
+    import jax
+    from types import SimpleNamespace
+    p = SimpleNamespace(raw=jnp.ones(8))
+    samples = [dict(key=jax.random.PRNGKey(j), index=j) for j in range(4)]
+    def vg(params, x):
+        g = jnp.ones(8)
+        if bad == 'zero':
+            g = g.at[3].set(0.)  # a nonzero baseline knob, then planted inert on ALL samples
+        if bad == 'nan_gradient' and x['index'] == 2:
+            g = g.at[3].set(jnp.nan)
+        finite = jnp.ones((4,10), dtype=bool)
+        if bad == 'bad_day' and x['index'] == 2:
+            finite = finite.at[1,4].set(False)  # day 5 fails, last day stays finite
+        loss = jnp.nan if bad == 'nan_loss' and x['index'] == 2 else jnp.array(1.)
+        return (loss, {'finite': {'T.data': finite}}), SimpleNamespace(raw=g)
+    expected = 'identically-zero gradient:.*d' if bad == 'zero' else 'statistical GATE FAILED'
+    with pytest.raises((ValueError, SystemExit), match=expected):
+        T.energy_access_gate(vg, p, samples, list('abcdefgh'), 35, 0)
+
+
+def test_energy_manifest_binds_both_date_lists_and_geometry(tmp_path):
+    dates = [str(d) for d in np.arange(np.datetime64('2018-01-01'), np.datetime64('2018-02-02'))]
+    sources = []
+    for tag in ('eval5a','eval5b'):
+        folder = tmp_path / tag; folder.mkdir()
+        p = folder / 'eval.json'
+        p.write_text(json.dumps({'per_date':[{'date':d} for d in dates]}))
+        (folder / 'geometry').write_bytes(b'actual geometry')
+        sources.append(dict(name=tag, path=str(p), sha256=T.energy_digest(p.read_bytes()),
+                            geometry_sha256={'geometry':T.energy_digest(b'actual geometry')}))
+    path = tmp_path/'manifest.json'
+    manifest = dict(dates=dates,sources=sources)
+    path.write_text(json.dumps(manifest))
+    assert T.energy_manifest(path)['dates'] == dates
+    p.write_text(json.dumps({'per_date':[{'date':d} for d in reversed(dates)]}))
+    with pytest.raises(ValueError, match='digest changed'):
+        T.energy_manifest(path)
+    sources[-1]['sha256'] = T.energy_digest(p.read_bytes())
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='dates differ'):
+        T.energy_manifest(path)
+    p.write_text(json.dumps({'per_date':[{'date':d} for d in dates]}))
+    sources[-1]['sha256'] = T.energy_digest(p.read_bytes())
+    path.write_text(json.dumps(manifest))
+    (folder/'geometry').write_bytes(b'changed actual geometry')
+    with pytest.raises(ValueError, match='geometry artifact digest changed'):
+        T.energy_manifest(path)
+
+
+def test_energy_eval_keeps_nan_dates_and_transient_unscored_failure(tmp_path):
+    scales = dict(mean=2.,var=4.,spec=8.)
+    protocol = dict(dates=['a','b'],scales=scales,geometry='mesh',start_values={'A_h':120000.})
+    def deterministic(p,x):
+        return jnp.ones(6), {'T.data': jnp.ones(6,dtype=bool)}
+    def statistical(p,x):
+        finite = jnp.ones((4,10),dtype=bool)
+        if x == 1:
+            finite = finite.at[2,4].set(False)
+        return dict(mean=jnp.array(2.),var=jnp.array(4.),spec=jnp.array(8.)), {'memory.data':finite}
+    before = T.energy_evaluate(None,[0,1],['a','b'],deterministic,statistical,
+                               lambda j,d:j,scales,protocol,tmp_path)
+    assert len(before['per_date']) == 2 and before['energy_mean'] == 1.
+    assert before['no_blowup'] is False
+    candidate = T.energy_evaluate(None,[0,1],['a','b'],deterministic,statistical,
+                                  lambda j,d:j,scales,protocol,tmp_path,before)
+    assert candidate['no_blowup_verdict'] == 'REFUTE' and candidate['joint_verdict'] == 'REFUTE'
+    def nan_stat(p,x):
+        terms, finite = statistical(p,x)
+        if x == 1: terms['mean'] = jnp.nan
+        return terms,finite
+    result = T.energy_evaluate(None,[0,1],['a','b'],deterministic,nan_stat,
+                               lambda j,d:j,scales,protocol,tmp_path,before)
+    assert np.isnan(result['energy_mean']) and len(result['per_date']) == 2
+    assert result['per_date'][1]['status'] == 'COMPLETE'
+    assert np.isnan(json.loads((tmp_path/'energy_eval.json').read_text())['per_date'][1]['energy_terms']['mean'])
+    for field in ('dates','scales','geometry','start_values'):
+        with pytest.raises(ValueError, match='protocol differs'):
+            T.energy_evaluate(None,[0,1],['a','b'],deterministic,statistical,
+                              lambda j,d:j,scales,dict(protocol,**{field:'changed'}),tmp_path,before)
+
+
+def test_energy_eval_partial_failure_remains_unmeasured(tmp_path):
+    def deterministic(p,x):
+        if x == 1: raise RuntimeError('planted missing date')
+        return jnp.ones(6), {'T':jnp.ones(6,dtype=bool)}
+    with pytest.raises(RuntimeError,match='planted'):
+        T.energy_evaluate(None,[0,1],['a','b'],deterministic,
+                          lambda p,x: ({k:1. for k in T.STAT_TERMS},{'T':jnp.ones((4,10),dtype=bool)}),
+                          lambda j,d:j,{k:1. for k in T.STAT_TERMS},{},tmp_path)
+    receipt=json.loads((tmp_path/'energy_eval.json').read_text())
+    assert receipt['status']=='UNMEASURED'
+    assert receipt['per_date'][0]['status']=='COMPLETE'
+    assert receipt['per_date'][1]['status']=='UNMEASURED' and 'error' in receipt['per_date'][1]
+
+
+def test_state_finiteness_catches_unscored_memory_at_full_path():
+    from typing import NamedTuple
+    class State(NamedTuple):
+        T: object
+        memory: object
+    state = State(T=jnp.ones(2), memory={'old':jnp.array([1.,jnp.nan])})
+    bits=T.state_finiteness(state)
+    assert bool(bits['.T']) and not bool(bits[".memory['old']"])
+
+
+def test_energy_eval_is_terminal_and_stat_gate_precedes_update():
+    """Inspect the executed main branch, including its terminal return and gate cache."""
+    import ast, inspect
+    tree=ast.parse(inspect.getsource(T.main))
+    branch=next(n for n in ast.walk(tree) if isinstance(n,ast.If)
+                and ast.unparse(n.test)=='a.energy_eval_arm'
+                and any(isinstance(c,ast.Call) and getattr(c.func,'id','')=='energy_evaluate'
+                        for c in ast.walk(n)))
+    assert isinstance(branch.body[-1],ast.Return)
+    provider=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='samples_for')
+    calls=[getattr(n.func,'id','') for n in ast.walk(provider) if isinstance(n,ast.Call)]
+    assert 'energy_access_gate' in calls and 'energy_write_json' in calls
+    body=inspect.getsource(T.main)
+    assert body.index('per, gate = deterministic_gate()',body.index('if a.continue_checkpoint')) < body.index('hist_path =')
+    assert 'training_vg if a.energy_stage2 else vg' in body
+    assert 'energy_cached_gradient' in body
+    assert 'energy_scales_sha256' in body and 'next_sample_order' in body
+
+
+def test_energy_pilot_cli_requires_exact_registered_configuration(monkeypatch):
+    base=['--store','s','--out','o','--forcing','bulk','--days','6','--epochs','0',
+          '--stat-epochs','1','--energy-stage2','--resume-history','h']
+    assert T.parse_args(base).energy_stage2
+    for extra in (['--stat-members','3'],['--n-samples','3'],['--stat-window-days','9'],
+                  ['--gate-grad-samples','1'],['--lr','.02']):
+        with pytest.raises(SystemExit): T.parse_args(base+extra)
+    monkeypatch.setenv('OWB_GRAD_ONLY','1')
+    with pytest.raises(SystemExit): T.parse_args(base)
+
+
+@pytest.mark.parametrize('spinup', [0,2])
+def test_actual_stat_closure_aux_keeps_loss_gradient_and_daily_member_checks(spinup):
+    """Execute main's real scoring closure, with a tiny differentiable day operator."""
+    import ast, inspect
+    import jax
+    import equinox as eqx
+    from types import SimpleNamespace
+    tree=ast.parse(inspect.getsource(T.main))
+    nodes=[n for n in tree.body[0].body if isinstance(n,ast.FunctionDef)
+           and n.name in ('stat_terms','stat_loss_fn','stat_loss_with_terms','day_inputs_n')]
+    class Params(eqx.Module):
+        raw: object
+        def to_latlon_config(self,base): return self.raw[0]
+    fields={k:jnp.arange(8.,dtype=jnp.float64).reshape(2,4,1)/10 for k in O.FIELDS}
+    fields['eta']=fields['eta'][...,0]
+    state=dict(fields,memory=jnp.array(1.))
+    toy=SimpleNamespace(**{k:getattr(O,k) for k in ('FIELDS','stats_fields','window_stats',
+                                                  'energy_loss','spectra_energy_loss')})
+    toy.set_state_fields=lambda state,ic:dict(state,**ic)
+    toy.state_fields=lambda state:{k:state[k] for k in O.FIELDS}
+    a=SimpleNamespace(stat_spinup_days=spinup,stat_window_days=10,stat_members=4,
+                      stat_ic_noise_K=0.001,forcing='none')
+    def run_day(state,cfg,f):
+        return {k:v+cfg if k!='memory' else v for k,v in state.items()}
+    env=dict(vars(T),a=a,O=toy,base_cfg=None,state0=state,wet3=np.ones((2,4,1)),
+             run_day=run_day,truncate=lambda c,k:c)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes,type_ignores=[])),
+                 '<actual stat closures>','exec'),env)
+    x=dict(ic=fields,w={k:jnp.ones_like(v) for k,v in fields.items()},
+           tmean={k:v+.2 for k,v in fields.items()},tvar={k:jnp.ones_like(v)*.02 for k,v in fields.items()},
+           std={k:1. for k in O.FIELDS},scale={k:1. for k in T.STAT_TERMS},key=jax.random.PRNGKey(0))
+    p=Params(jnp.array([.03]))
+    loss,g=jax.jit(jax.value_and_grad(env['stat_loss_fn']))(p,x)
+    (loss_aux,aux),g_aux=jax.jit(jax.value_and_grad(env['stat_loss_with_terms'],has_aux=True))(p,x)
+    np.testing.assert_array_equal(np.asarray(loss),np.asarray(loss_aux))
+    np.testing.assert_array_equal(np.asarray(g.raw),np.asarray(g_aux.raw))
+    assert np.isfinite(np.asarray(g.raw)).all() and np.any(np.asarray(g.raw)!=0)
+    assert aux['finite']["['memory']"].shape==(4,spinup+10)
+    assert np.asarray(aux['finite']["['memory']"]).all()
+    # The unscored memory goes bad only on day 5 then recovers; scores stay finite.
+    def transient(state,cfg,f):
+        result=run_day(state,cfg,f)
+        result['memory']=jnp.where(jnp.abs(result['T'][0,0,0]-.15)<.01,jnp.nan,1.)
+        return result
+    env['run_day']=transient
+    _,finite=env['stat_terms'](p,x,diagnostics=True)
+    assert not np.asarray(finite["['memory']"]).all()
+    assert np.asarray(finite["['memory']"])[:,-1].all()
+
+
+def test_actual_epoch_callback_saves_full_energy_resume_metadata(tmp_path):
+    import ast, inspect
+    from types import SimpleNamespace
+    tree=ast.parse(inspect.getsource(T.main))
+    node=next(n for n in tree.body[0].body if isinstance(n,ast.FunctionDef) and n.name=='on_epoch')
+    (tmp_path/'energy_scales.json').write_text('{"scales":{"mean":2,"var":4,"spec":8}}')
+    p=SimpleNamespace(raw=jnp.arange(8.),as_dict=lambda:{'A_h':120000.})
+    hist=tmp_path/'history.jsonl'
+    env=dict(vars(T),a=SimpleNamespace(energy_stage2=True,out=tmp_path,seed=0),
+             label='bulk',mae_table=lambda *a:{},epoch_terms=[dict(mean=2.,var=4.,spec=8.)]*4,
+             hist_path=hist,latest={},ck_meta=dict(seed=0,normalizers={'T':2.},noise_recipe='fold_in'),
+             stat_scale=dict(mean=2.,var=4.,spec=8.),energy_start={'A_h':120000.},
+             first_epoch=35,end_epoch=36,samples=[None]*4)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),
+                 '<actual epoch callback>','exec'),env)
+    env['on_epoch'](35,1.,p,p,dict(count=jnp.array(4),mu=jnp.arange(8.),nu=jnp.ones(8)))
+    ck=T.load_checkpoint(tmp_path/'checkpoint.pkl')
+    for key in ('raw','ema_raw','opt_state','epoch','stat_scale','sample_order',
+                'next_sample_order','normalizers','noise_recipe','energy_start','energy_scales_sha256'):
+        assert key in ck
+    assert ck['sample_order']==np.random.default_rng(36).permutation(4).tolist()
+    assert ck['next_sample_order']==np.random.default_rng(37).permutation(4).tolist()
+    assert ck['opt_state']['count']==4 and ck['epoch']==35
+    assert json.loads(hist.read_text())['stat_terms_mean']==dict(mean=2.,var=4.,spec=8.)
+    assert ck['energy_scales_sha256']==T.energy_digest((tmp_path/'energy_scales.json').read_bytes())
+    (tmp_path/'energy_scales.json').write_text('planted change')
+    assert ck['energy_scales_sha256']!=T.energy_digest((tmp_path/'energy_scales.json').read_bytes())
+
+
+def test_actual_energy_deterministic_eval_checks_unscored_memory_every_day():
+    import ast, inspect
+    import jax
+    from types import SimpleNamespace
+    tree=ast.parse(inspect.getsource(T.main))
+    node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='deterministic')
+    state={'T':jnp.array(0.),'memory':jnp.array(0.)}
+    toy=SimpleNamespace(set_state_fields=lambda s,ic:dict(s,**ic),
+                        state_fields=lambda s:{'T':s['T']},
+                        l1_loss=lambda f,t,w,std:jnp.abs(f['T']-t['T']))
+    def run_day(s,cfg,f):
+        return {'T':f,'memory':jnp.where(f==5,jnp.nan,0.)}
+    env=dict(vars(T),O=toy,state0=state,base_cfg=None,run_day=run_day,
+             day_inputs=lambda x:jnp.arange(1.,7.))
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),
+                 '<actual energy deterministic eval>','exec'),env)
+    x={'ic':{'T':jnp.array(0.)},'tgt':{'T':jnp.arange(1.,7.)},
+       'w':{'T':jnp.ones(6)},'std':{'T':1.}}
+    # Config conversion is static for this instrument test.
+    @jax.tree_util.register_static
+    class Params:
+        def to_latlon_config(self,cfg): return cfg
+    losses,finite=env['deterministic'](Params(),x)
+    np.testing.assert_array_equal(np.asarray(losses),np.zeros(6))
+    np.testing.assert_array_equal(np.asarray(finite["['memory']"]),[True,True,True,True,False,True])

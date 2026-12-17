@@ -106,3 +106,75 @@ out-of-range values now refused on load; the raw run-5 reference arm is
 dropped and its earlier held-out result (eval5a, job 29701914: 6-day mean
 0.15407 on 31 dates, 2022-10-17 NaN) is cited as historical only, not part of
 the new comparison.
+
+## Stage 2 implementation contract — 2026-12-17, before launch
+
+Scope: `handoff/brief_energy_train_2.md`. The user accepts the approximately
+1.1 GPU-h statistical epoch estimate despite the original 1.0 epoch gate.
+This exception is specific to this approved pilot; no shared cost gate or
+fidelity-bar constant changes. Whole-test allocation remains <=12 GPU-h.
+No training/evaluation jobs have been submitted for stage 2 at this review gate.
+
+Detail votes P-U and refinements: `handoff/review_requests_energy.md`,
+`claude_votes_energy_stage2{,_followup}.md`,
+`glm_votes_energy_stage2_{focused,followup}.md` (all under the external handoff).
+Codex implements; independent Claude + GLM review the exact final diff/launchers.
+Their generated role headings do not override the recorded CLI transport identity.
+
+The existing trainer's opt-in `--energy-stage2` requires the approved bulk,
+fp64, six-day deterministic/four-member ten-day statistical configuration,
+all four training samples and one statistical epoch. All deterministic gates
+remain. Before the first optimizer update, the actual statistical objective
+checks finite loss, every named gradient and daily full-state array finiteness
+on ALL four actual epoch samples. A knob must have an exactly nonzero finite
+gradient on at least one sample, matching the existing no-inert rule. Failed
+gate aborts, names the failure and writes no scales receipt or checkpoint.
+The identical first shuffled gate gradient is reused once, with parameter,
+sample-object and noise-key identity checks; other training gradients use the
+updated parameters. Raw energy terms are auxiliary outputs of the differentiated
+objective, recorded per step and per epoch without extra integrations.
+
+Scales are computed at the amended START parameters on all FOUR TRAIN dates,
+held in memory until the statistical gate passes, then atomically saved before
+updates in `energy_scales.json`. All evaluation arms use these same scales;
+raw terms are saved too. The scale receipt records the four dates, noise epoch,
+start values, source and gradient maxima. The source must be clean (dirty=0)
+before setup and in the log. The epoch checkpoint stores params, full Adam
+state/count, EMA, scales and receipt digest, epoch, current/next sample order,
+normalizers, resolved arguments/source and deterministic noise recipe.
+Resume is at completed-epoch boundaries: replay an interrupted epoch from its
+last full checkpoint, or from the pinned start file if no epoch completed.
+No mid-epoch persistence claim. Resume validates configuration, permutations
+and scale receipt and gates the restored parameters. No automatic retry.
+
+Held-out dates are committed in `scripts/cluster/ocean_wb/energy_eval_manifest.json`:
+exactly the same 32 ordered dates as BOTH historical eval5a and eval5b JSONs,
+with source and archived geometry file SHA256s. Date choice never depends on
+the ten-day span. Evaluation compares current geometry against BOTH archived
+depth caps, face walls and layer thicknesses. The historical numerical pooled
+std was not saved: its exact historical value remains UNVERIFIED. The unchanged
+six-day pooled IC standard-deviation code is reused; all NEW arms must match
+normalizers, geometry, model config, dates, source, start values and scales
+exactly. No new comparison with historical raw-run skill is registered.
+
+Three arms ONLY: amended START/control (A_h=1.2e5), final raw and final EMA.
+`--energy-eval-arm` is terminal and shares the existing trainer's model/score
+closures. It emits six daily deterministic losses and ten-day raw energy terms.
+Noise is `fold_in(PRNGKey(seed*1000 + heldout_date_index), training_first_epoch)`;
+that one recorded epoch is fixed across all three arms. Every state array leaf
+is labelled by pytree path and checked daily for every member, including any
+spinup; unscored state memory is included. Each date is written atomically,
+including NaNs, transient failures and errors. Missing dates stay UNMEASURED,
+never zero. Ordinary means propagate NaN; no nanmean or dropped dates. Any
+candidate nonfinite state REFUTES no-blow-up even if its score is finite.
+The existing strict-lower-both-means/no-blow-up confirmation rule still applies.
+
+Budgeted launcher limits: training 4h, before 2h, final 2h, EMA 2h, sequential
+`afterok`, one A100-80 each (bb1596_gpu/gpu), 32 CPUs, original 240G host request.
+New allocation maximum 10 GPU-h. Earlier resource probes are charged separately
+within <=12; exact accounting is a pre-release requirement. The old probe's
+live 96G override is not applied to these new jobs. No push or submission at
+this stop. CPU tests and planted-violation/revert checks are prepared but
+UNEXECUTED pending release of the pre-sbatch gate; syntax checks are not a
+numerical validation receipt. Physics, conserved exchanges/budgets, solver and
+production defaults are unchanged. Stage-2 scientific outcomes remain UNMEASURED.
