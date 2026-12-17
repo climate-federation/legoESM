@@ -79,7 +79,8 @@ __physics_contract__ = {
     "sign_convention": (
         "flux positive = upward flux of eastward (northward) momentum; "
         "dudt = g dflux/dp between the half levels bounding each full level "
-        "(before icon_wms's top-layer factor and cap, which act on dudt only)."
+        "(raw kernel; icon_wms's top-layer factor and cap then change dudt and dvdt "
+        "but not the returned fluxes, so momentum conservation holds for the raw kernel)."
     ),
     "conserves": ["momentum"],
     "differentiable": True,
