@@ -295,8 +295,9 @@ def test_energy_budget_dissipation_factor():
 
 
 def test_energy_heating_with_moisture_changed_cv():
-    """codex rounds 10-11: ICON converts the heat with cvair of the OLD moisture; measured as an
-    internal-energy increment at the diffused (new) moisture it is heating * cv_new / cv_old."""
+    """codex rounds 10-12 (V35): ICON converts the heat with cvair, a snapshot taken before
+    two-moment microphysics (get_cvair, mo_aes_phy_main), independent of the moisture here; measured
+    as an internal-energy increment at the diffused moisture it is heating * mair * cv_new / cvair."""
     from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import internal_energy
     j, z = _bank("default")
     c = icon_aes_graupel_constants()
@@ -305,16 +306,16 @@ def test_energy_heating_with_moisture_changed_cv():
         ql, qs = qc + z["in_qr"], qi + z["in_qs"] + z["in_qg"]
         return c["cvd"] * (1.0 - qv - ql - qs) + c["cvv"] * qv + c["clw"] * ql + c["ci"] * qs
 
-    cv_old = cv(z["in_qv"], z["in_qc"], z["in_qi"])
+    cvair = z["in_cvair"]                  # independent draw, mair * U(700, 730)
     cv_new = cv(z["in_qv_new"], z["in_qc_new"], z["in_qi_new"])
     dt = float(z["in_dtime"])
     heat, _, _, new_ta = tmx.update_energy_tendencies(
-        dt, 1.0, j("mair"), jnp.asarray(z["in_mair"] * cv_old), j("q_snocpymlt"), j("u"), j("u_new"),
+        dt, 1.0, j("mair"), jnp.asarray(cvair), j("q_snocpymlt"), j("u"), j("u_new"),
         j("v"), j("v_new"), j("temp"), jnp.zeros_like(j("temp")))
     e = lambda t: internal_energy(c, t, z["in_qv_new"], z["in_qc_new"] + z["in_qr"],  # noqa: E731
                                   z["in_qi_new"] + z["in_qs"] + z["in_qg"], 1.0, 1.0)
     du = z["in_mair"] * (np.asarray(e(new_ta)) - np.asarray(e(z["in_temp"]))) / dt
-    np.testing.assert_allclose(du, np.asarray(heat) * cv_new / cv_old, rtol=1e-7, atol=1e-9)
+    np.testing.assert_allclose(du, np.asarray(heat) * z["in_mair"] * cv_new / cvair, rtol=1e-7, atol=1e-9)
     assert not np.allclose(du, np.asarray(heat), rtol=1e-8, atol=0)   # cv did change
 
 
@@ -355,3 +356,5 @@ def test_compare_port_smooth_mode_refuses_matched_non_finite():
     assert cp.column_gap(o, o.copy(), require_finite=False) is None
     assert cp.column_gap(o, o.copy(), require_finite=True) == [np.inf, np.inf]
     assert cp.column_gap(o[:1, :1], o[:1, :1].copy(), require_finite=True) is None
+    src = (PV / "port" / "compare_port.py").read_text()      # V36: finite required except nan_* cases
+    assert 'column_gap(o, p, not f.stem.startswith("nan_"))' in src

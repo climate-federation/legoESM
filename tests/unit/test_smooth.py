@@ -404,3 +404,20 @@ def test_sqrt_positive_part_rel_propagates_nan():
         assert np.isnan(y[0]) and np.isfinite(y[1:]).all(), (width, y)
     y = np.asarray(sqrt_positive_part_rel(jnp.asarray([0.5, 0.0]), jnp.asarray([jnp.nan, jnp.inf]), 0.01))
     assert np.isnan(y[0]) and y[1] == 0.0, y
+
+
+def test_sqrt_positive_part_rel_float32_tangent_window():
+    """V34 (documented float32 limitation): forward mode is correct down to scale 1e-27 with a
+    tangent of 100 (finite side of the dx / w overflow window); reverse mode stays finite and
+    correct inside the window (scale 1e-35)."""
+    from legoesm.core.smooth import sqrt_positive_part_rel
+    f = lambda x, s: sqrt_positive_part_rel(x, s, 0.01)  # noqa: E731
+
+    def true(x, s, dx):
+        t = x / (0.01 * s)
+        return (5.0 * t - 4.5 * t * t) / np.sqrt(0.01 * s) * dx
+
+    _, t = jax.jvp(f, (jnp.float32(5e-30), jnp.float32(1e-27)), (jnp.float32(100.0), jnp.float32(0.0)))
+    np.testing.assert_allclose(float(t), true(5e-30, 1e-27, 100.0), rtol=1e-5)
+    g = jax.grad(f)(jnp.float32(5e-38), jnp.float32(1e-35))
+    np.testing.assert_allclose(float(g), true(5e-38, 1e-35, 1.0), rtol=1e-5)

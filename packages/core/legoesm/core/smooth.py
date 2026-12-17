@@ -482,7 +482,8 @@ def sqrt_positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.
     both joins).  Square roots are taken on masked arguments only, so the gradient
     is finite everywhere, including ``x = scale = 0``.  ``width = 0`` is the hard
     form with a zero gradient at ``x <= 0``.  A NaN ``x`` (or, at a non-zero width, a NaN
-    ``scale``) returns NaN (vote V28)."""
+    ``scale``) returns NaN (vote V28).  float32: the forward-mode tangent forms ``dx / w``
+    and is NaN once that overflows (``w < ~3e-39 |dx|``); reverse mode stays finite (V34)."""
     if width == 0:
         return jnp.where(jnp.isnan(x), x, sqrt_c1(x, 0.0))
     wabs = width * scale

@@ -84,7 +84,9 @@ hard limit (ICON's form), and for ``1e-28 < mech_prod < ~1e-21`` on the quartic 
 x64 there.  ``mech_prod = 0`` is handled.  Also float32 (vote V32): in very stable layers
 ``0.5 mp q`` underflows (e.g. ``mp = 1e-10``, ``N2 = 1e-3``, Louis factor 10: ``q ~ 2e-36``),
 so the Louis root and its derivative are 0 instead of ~1e-23 s-1; the cell viscosity is
-``MAX(km_min, .)`` there anyway.
+``MAX(km_min, .)`` there anyway.  Also float32 (vote V34): the classic bridge's
+forward-mode tangent forms ``dx / (0.01 scale)`` and is NaN once that overflows, i.e.
+``scale = 0.5|mp| + rPr|N2| < ~3e-37 |tangent|`` [s-2]; reverse mode is finite there.
 ``ICON_TMX_HARD_LIMIT`` recovers ICON bitwise on the banked fixtures under the
 oracle compare's glibc ``pow`` hook and XLA CPU flags (``.physics-validator/
 icon_oracle/aes_tmx/RULES.md``).
@@ -132,9 +134,10 @@ __physics_contract__ = {
         "(itrac 4) uses +flux. No flux through the model top."
     ),
     # column totals change only by the surface flux.  Energy: the diffused energy variable is
-    # conserved; the KE-dissipation heat is converted with ICON's cvair (the caller's heat
-    # capacity), so internal energy closes exactly only for dissipation_factor = 1 and an
-    # unchanged cv (moisture diffusion changes cv at O(dq) in the same step, as in ICON); for
+    # conserved; the KE-dissipation heat is converted with ICON's cvair (a snapshot the
+    # caller supplies), so internal energy closes exactly only for dissipation_factor = 1 and
+    # cvair equal to the air's current mair*cv (microphysics and moisture diffusion move cv
+    # at O(dq) after the snapshot, as in ICON); for
     # f < 1, (1 - f) of the diffused kinetic energy leaves the budget, as in ICON (V31)
     "conserves": ["tracer", "energy"],
     "differentiable": True,
@@ -539,8 +542,9 @@ def update_energy_tendencies(dtime, dissipation_factor, mair, cvair, q_snocpymlt
     ``(heating, dissip_ke, tend_ta, new_ta)``.  Only the fraction ``f = dissipation_factor``
     of the kinetic energy the wind diffusion removes becomes heat; ``(1 - f)`` of it leaves
     the column energy budget, as in ICON (vote V31).  The heat is converted with ``cvair``
-    as supplied (ICON's denominator); if moisture diffusion changed the air's cv in the same
-    step, the internal-energy change differs from ``heating`` by ``cv_new / cv``."""
+    as supplied (ICON's denominator, a snapshot taken before two-moment microphysics and this
+    diffusion); measured at the air's current cv the internal-energy change is
+    ``heating * mair * cv / cvair`` (V35)."""
     rdtime = 1.0 / dtime
     dke = 0.5 * mair * dissipation_factor * rdtime * (
         _pow(u, 2.0) - _pow(u_new, 2.0) + _pow(v, 2.0) - _pow(v_new, 2.0))

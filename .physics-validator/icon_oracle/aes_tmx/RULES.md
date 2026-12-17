@@ -139,6 +139,9 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V31 | dissipation_factor < 1: keep ICON's update, document (1-f) KE leaving the budget + closure test (A) vs also return the residual (B) | A | A | A |
 | V32 | float32 underflow of 0.5 mp q in very stable layers: document (B) vs reformulate as product of roots (A) | B | B | B |
 | V33 | width C1 bounds in validate_config: limiter_rel_width < 2, positive_part_rel_width <= 1 (A) vs document only (B) | A | A | A |
+| V34 | float32 forward-mode tangent of the classic bridge NaN once dx/(0.01 scale) overflows (scale < ~3e-37 |dx|; measured x=5e-38, scale=1e-35, dx=100; reverse mode finite): custom_jvp (A) vs document + pin the finite side (B) | B | B | B |
+| V35 | energy test with the fixture's independent cvair (ICON snapshots cvair before two-moment microphysics, mo_aes_phy_main get_cvair) and the increment at the diffused moisture (A) vs cv from the old moisture (B) | A | A | A |
+| V36 | compare_port: finite outputs required on both sides for every non-nan_* case in both modes (A) vs NaN-position matching everywhere (B) | A | A | A |
 
 ## Review record
 
@@ -236,3 +239,7 @@ cv_old / cv_new from the fixture's old / diffused moisture (ICON's formula, repo
 `internal_energy`) and measures the increment as internal energy at the new moisture (the
 round-10 test rescaled by an invented cv); the stored-gap test requires the same arms, outputs
 and column shapes as the table.
+Round 12 (head 6eaae757e5): GLM SHIP. codex FIX: float32 forward-mode overflow of the classic
+bridge in the subnormal-adjacent range (measured; documented + finite side pinned, V34); the energy
+test now uses an independent cvair (ICON's snapshot semantics, V35); hard mode also refuses
+non-finite outputs outside the nan_* cases (V36).

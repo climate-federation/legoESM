@@ -139,8 +139,9 @@ def swap_site(name):
 
 def column_gap(o, p, require_finite):
     """``None`` if ``p`` is bitwise ``o`` (NaN compared by position), else per-column max
-    ``|o - p|``.  ``require_finite`` (smooth mode, finite fixtures only): any non-finite value
-    on either side is an inf gap, never a bitwise match (codex round 11)."""
+    ``|o - p|``.  ``require_finite`` (every case except the designed ``nan_*`` ones, both
+    modes): any non-finite value on either side is an inf gap, never a bitwise match
+    (codex rounds 11-12, V36)."""
     if require_finite and not (np.isfinite(o).all() and np.isfinite(p).all()):
         return [float("inf")] * o.shape[0]
     nan = np.isnan(o)
@@ -191,7 +192,7 @@ def main():
                 print(f"{f.stem}/{k}: SHAPE/DTYPE {o.shape} {o.dtype} vs {p.shape} {p.dtype}")
                 n_schema += 1
                 continue
-            col = column_gap(o, p, a.widths == "default")
+            col = column_gap(o, p, not f.stem.startswith("nan_"))
             if col is None:
                 print(f"{f.stem}/{k}: BITWISE")
                 gaps[f.stem][k] = [0.0] * o.shape[0]
