@@ -10,7 +10,8 @@ test_icon_turb_transfer_smooth.py.
   asserted at rtol 1e-6 / atol 1e-12 plus the non-zero pattern.
 * GRADIENT: at the default, ``check_grads`` order 2 on the init call and a time-step call
   (relative perturbation of the state inputs) per width field, and the VJP differs from
-  the one with that field hard (its smoothing carries derivative).
+  the one with that field hard (its smoothing carries derivative); ``check_grads`` runs
+  un-jitted (vote Z4).
 Plus eager vs jit parity at the default and finite gradients on edge states (vote U5).
 """
 import importlib.util
@@ -41,10 +42,14 @@ DEFAULTS = {"limiter_rel_width": 0.01, "positive_part_rel_width": 0.01,
             "comparison_rel_width": 0.01}
 STATE = ("u", "v", "t", "qv", "qc", "tke", "tkvm", "tkvh", "rcld", "t_g", "qv_s", "ps")
 STEP_STATE = STATE + ("tketens", "hdef2", "hdiv", "ut_sso", "vt_sso")
-GRAD_CALLS = ("01_turbdiff.npz", "05_turbdiff.npz")   # iini 1 and iini 0
-# {field: {call: {input: (column, value)}}}: an input put inside the field's band where
-# the bank has none (as turbtran's R9); filled from the measured gaps
-IN_BAND = {}
+GRAD_CALLS = ("01_turbdiff.npz", "02_turbdiff.npz")   # init and first time step (vote Z5)
+GAP_MIN = 1e-12   # a gap at or below this is round-off, not a switch in its band (Z5)
+# Where a field has no gap on a case (vote Z5): comparison on 02 puts column 8's gz0
+# (l_pat 0.3 > 0) inside the band of tkvmini's gz0 < 0.01, as turbtran's vote R9 does.
+IN_BAND = {"comparison_rel_width": {"02_turbdiff.npz": {"gz0": (8, 0.00995)}}}
+# No positive-part band is reached on the bank's init call (gaps <= 1e-16); covered on
+# 02 and by test_edge_states_have_finite_gradients (vote Z5).
+SKIP = {("positive_part_rel_width", "01_turbdiff.npz")}
 CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-6, "rtol": 1e-3}   # AES graupel test values
 
 
@@ -72,11 +77,11 @@ def test_default_gap_per_column_is_the_recorded_one(field, name):
 
 def _relative_fn(name, widths, override=None):
     """Every output (flattened, normalised per array by its hard-limit max) as a function
-    of relative perturbations ``x (1 + u)`` of the state inputs; ``override``:
-    {input: (column, value)}."""
+    of relative perturbations ``x (1 + u)`` of the state inputs and of the overridden
+    ones; ``override``: {input: (column, value)}."""
     c, a = CALLS[name]
     a = dict(a, **{k: a[k].at[i].set(v) for k, (i, v) in (override or {}).items()})
-    state = STATE if c["linit"] == 1 else STEP_STATE
+    state = (STATE if c["linit"] == 1 else STEP_STATE) + tuple(override or ())
     hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
     norm = {k: 1.0 / max(float(np.abs(v).max()), 1e-300) for k, v in hard.items()}
     run = sg.diff_fn(it.IconTurbConfig()._replace(**widths), c)
@@ -90,13 +95,18 @@ def _relative_fn(name, widths, override=None):
 @pytest.mark.parametrize("name", GRAD_CALLS)
 @pytest.mark.parametrize("field", sorted(DEFAULTS))
 def test_gradients_at_the_default(field, name):
+    if (field, name) in SKIP:
+        pytest.skip("no positive-part band reached on the bank's init call (vote Z5)")
     over = IN_BAND.get(field, {}).get(name)
     if over is None:
         assert max((v for o in GAPS[field][name].values() for v in o.values()),
-                   default=0.0) > 0.0, f"{field} has no gap on {name}: test would be vacuous"
+                   default=0.0) > GAP_MIN, f"{field} has no gap on {name}: test would be vacuous"
     f, us = _relative_fn(name, DEFAULTS, over)
-    f = jax.jit(f)
+    # un-jitted: jaxlib 0.9.1's CPU backend segfaults in the jitted reverse-over-forward
+    # program of a time-step call at the default XLA optimisation (passes at
+    # --xla_backend_optimization_level=0 and eager; vote Z4)
     check_grads(f, us, **CHECK)
+    f = jax.jit(f)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, *us).shape)
     g = jax.jit(lambda *v: jax.vjp(f, *v)[1](ct))(*us)
     fh = jax.jit(_relative_fn(name, dict(DEFAULTS, **{field: 0.0}), over)[0])

@@ -1,11 +1,28 @@
 """ICON COSMO turbulence ``turbdiff`` (inwp_turb=icosmo): port of ICON
 release-2026.10-public 7de853356c ``turb_diffusion.f90`` under the ForTress strategy
 (CLAUDE.md RULE 6).  Oracle, votes and rules: ``.physics-validator/icon_oracle/turbdiff``
-(``RULES.md``).  Stage 3a: the hard form, bitwise with the compiled oracle on the six
-banked turbdiff calls at ``ICON_TURB_HARD_LIMIT`` (vote T6; the default IconTurbConfig
-widths smooth the switches of the shared turbtran kernels, so the default does not match
-bitwise); RULE 5 smoothing of the switches added here is stage 3b, so this module is not
-yet differentiable through them.
+(``RULES.md``).  At ``ICON_TURB_HARD_LIMIT`` (all three width fields 0) the port is the
+literal hard form, bitwise with the compiled oracle on the six banked turbdiff calls; the
+default IconTurbConfig widths (0.01) smooth every traced switch (RULE 5, votes S1-S8,
+U1-U5, Z1-Z3), so the default is differentiable and differs from ICON.
+
+KNOWN DIFFERENCE (RULE 5): largest gap at the default per width field (the other two at
+0), over the 6 banked calls x 10 columns, relative to each output's hard-limit max on the
+call, measured at 58177f597f; the record, asserted per call, output and column by the
+tests, is ``icon_turb_diffusion_smooth_gaps.json`` (the all-default row there too).
+Setting a field to 0 removes that field's gap; all three at 0 recover ICON.
+- comparison_rel_width: rcld 0.56 on the init call only (tkvh 0.34, tkvm 0.33, tke 0.049,
+  zvari 8.3e-3, rhon 2.4e-4, edr 5.6e-6 follow it): the init call zeroes rcld and runs
+  turb_cloud over the whole column, where ICON's cover jumps from 0 to 1 as qv crosses qs;
+  the voted band spans 100-102 % relative humidity, so a level inside it gets a cover
+  between 0 and 1 (vote Z2).  Time-step calls <= 1.1e-16.
+- limiter_rel_width: 2.5e-3 (rcld, init call; tkvh 1.5e-3, tkvm 1.4e-3), <= 2.6e-5 on the
+  time-step calls.
+- positive_part_rel_width: on the first time-step call len_scale 0.046, tke 6.5e-3,
+  tketens 3.2e-3, rcld 5.6e-5; <= 1e-16 on the other calls.
+The smooth MIN/MAX never cross the hard bound (min_rel <= min, max_rel >= max) and the
+smooth positive part lies in [0, MAX(x, 0)], so tkvh >= con_h, tkvm and tkvh stay above
+the tkvmini floors and the updated TKE**2/2 stays >= 0.
 
 Ported path (votes T1, T5b): mo_nwp_turbdiff_interface's call with iini = 1 (the
 initialisation in mo_nwp_phy_init) or 0, ltkeinp = l3dturb = lrunscm = F, lrunsso =
@@ -43,9 +60,9 @@ __physics_contract__ = {
         "ICON COSMO turbdiff: prognostic TKE (Mellor-Yamada level 2.5), stability "
         "functions and the turbulent diffusion coefficients at half levels, with the "
         "circulation term, separated horizontal shear and SSO wake TKE sources and "
-        "implicit TKE diffusion.  Hard form (stage 3a)."
+        "implicit TKE diffusion.  RULE 5 smooth default; hard form at ICON_TURB_HARD_LIMIT."
     ),
-    "inputs": {"u/v": "m/s", "t": "kf", "qv/qc": "kg/kg", "prs/ps": "Pa", "hhl": "m",
+    "inputs": {"u/v": "m/s", "t": "K", "qv/qc": "kg/kg", "prs/ps": "Pa", "hhl": "m",
                "tke": "m/s (sqrt(2 TKE))", "tkvm/tkvh": "m^2/s", "dt_var": "s",
                "hdef2/hdiv": "1/s^2, 1/s", "ut_sso/vt_sso": "m/s^2"},
     "outputs": {"tke": "m/s", "tkvm/tkvh": "m^2/s", "tketens": "m/s^2",
@@ -53,7 +70,7 @@ __physics_contract__ = {
                 "edr": "m^2/s^3", "tket_hshr": "m^2/s^3"},
     "sign_convention": "Levels top-down (k = 1 top); no surface fluxes computed here.",
     "conserves": ["none"],
-    "differentiable": False,
+    "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c turb_diffusion.f90",
     "idealized_test": (
         "tests/atmosphere/physics/turbulence/test_icon_turb_diffusion.py -- bitwise vs the "

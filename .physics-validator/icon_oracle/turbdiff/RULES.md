@@ -178,6 +178,43 @@ nprv = ntur = 1 is 0-based index 0 here, which the guard accepts, as the bitwise
 - Y3: turbtran gets the X1 guard (ICON's turbtran callers, mo_nwp_turbtrans_interface.f90
   :562/:891, pass nprv = nzprv, ntur = 1, ntim = 1).
 
+Stage 3b smoothing votes (2026-12-16, author/GLM/codex). Every other traced MIN/MAX/
+MAX(0,x)/comparison follows S1-S8 (limiter pairwise in Fortran order, positive part with
+the S3 scale, geometry/config MIN/MAX exact, ABS exact):
+- U1 a/a/a: SQRT at a zero argument (tketens' SQRT(2 MAX(upd,0)), the circulation term's
+  SQRT(fakt tls l_hori) at rcld 0 or 1, the shear SQRT(w**2 + hdef2)) is the double-where
+  sqrt (core.profile_metrics.safe_sqrt): same value, derivative 0 at 0, finite at order 2.
+- U2 a/a/a: dissipation MIN(tke(nvor), tke(ntur), vel_max) is MIN(tke, vel_max) on the
+  ported layout (one array), one limiter MIN.
+- U3 a/a/b: circulation term SIGN(1,f)*MIN(|f|,1) = copysign(1,f) * limiter MIN(|f|,1)
+  (codex b: where(f < 0, -m, m) for the -0.0 abs derivative; both forms have derivative 0
+  at exactly f = 0, so the forms agree there).
+- U4 a/a/a: tkvmini's gz0 < 0.01 smoothed with the comparison width (scale |gz0| + 0.01),
+  l_pat > 0 static exact, blended with if_.
+- U5 a/a/a: tests mirror turbtran's (test_icon_turb_diffusion_smooth.py, gaps JSON from
+  `smooth_gaps.py --routine turbdiff`).
+Measured on the bank, then (probe of every Switches.pos site, positive-part width only):
+- Z1 a/a/a: the post-diffusion MAX(sav + upd - cur, 0) takes scale |sav| + |upd - cur|
+  (the increment as one S3 term). With S3's |sav| + |upd| + |cur| (large cancelling
+  cumulative terms) 95-111 of 390 levels sat in the band on every step call and the
+  tketens gap was 6-28 % of max|hard|; after Z1 it is 3e-3 on one call, 0 on the rest.
+- Z2 a/a/a: the init call's rcld gap 0.56 (turb_cloud over the full column with rcld = 0:
+  cover jumps 0 -> 1 as qv crosses qs, the voted comparison band spans 100-102 % RH) is
+  recorded as a KNOWN DIFFERENCE under the existing rule, not narrowed.
+- Z3 a/a/a: eager-vs-jit parity at rtol 1e-9, atol 1e-12 * max|output| per array
+  (tketens cancellation differs by 2.5e-17 on values ~1e-9).
+- Z4 a/a/pending: check_grads runs on the un-jitted function.  jaxlib 0.9.1's CPU backend
+  segfaults (read of address 0x1 inside XLA-generated code) running the jitted
+  reverse-over-forward program of a time-step call at the default XLA optimisation;
+  eager and --xla_backend_optimization_level=0 pass; eigen single-thread,
+  parallel_codegen_split_count=1 and max_isa=SSE4_2 still crash; each derivative program
+  alone runs.  KNOWN ISSUE for jitted second-order (HVP) use on CPU.
+- Z5 a/a/pending: gradient cases are the init call 01 and the first step 02 for every
+  field; a gap counts only above 1e-12 (round-off satisfied the old "> 0" guard);
+  comparison on 02 puts column 8's gz0 at 0.00995 inside the tkvmini gz0 < 0.01 band (as
+  R9); positive_part on 01 is skipped (no positive-part band reached on the bank's init
+  call).
+
 ## Harness rules (audit record)
 
 - H1 `init_satpres_coeffs(1)` before any call, as `mo_atmo_nonhydrostatic.f90:331`.
