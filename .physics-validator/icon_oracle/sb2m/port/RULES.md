@@ -37,6 +37,23 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S15 | PRIVATE module array (`afrac_*`, `INCLUDE 'phillips_nucleation_2010.incf'`, `REAL(sp)` (0:100, 0:100), DATA) | static storage: entries no DATA covers stay 0 | port parses the verbatim incf with S12; the oracle reads the compiled storage via the library's symbol table (V30) |
 | S16 | `x(n-1) = fit(a)`, then `dx = x(n-1)/(n-2)` and the loop `x(i) = (i-1)*dx` over `i = 1..n-1` | source order (`incgfct_lower_lookupcreate`) | the fitted `x(n-1)` is overwritten by `(n-2)*dx` exactly as in Fortran; `x(n) = (n-1)*dx`, `igf(n) = GAMMA(a)` |
 
+## Evidence, stage S2 (init-time state, `_icon_2mom_tables.py`)
+
+- Oracle job 11795193 (`build_run_sb2m_oracle.sbatch`, head 4c279c8c58): the 11 stage-1 banked
+  fixtures reproduced byte-identical (`cmp`, `RESULT banked stage-1 fixtures reproduced: 11 files
+  checked`); iicephase 1 vs 0 `804/804 arrays bitwise equal`; the `-fdefault-real-8` control differs
+  in 277 S2 arrays (S1/S12 load-bearing for S2 too). S2 groups banked (`../banked/MANIFEST.txt`).
+- Port job PORTJOB (`compare_sb2m_port.sbatch`): lane B PORTB.
+- Mutant lane F (`gsc_delta_q_ab` moved 1 ulp up): PORTF.
+- First port run against the fresh oracle output (srun before banking): all five groups bitwise
+  at the first attempt (no counterexample; rules S10-S16 were written from the source).
+- Coverage: 456 coefficients (117 of them `missing` by construction), 18 integer switches/sizes,
+  5 gamma tables (each x, igf 2000; xhr, igfhr 10; 5 scalars), 3 sticking tables (801 + 2 scalars),
+  3 Phillips tables float32 101x101 (1134 nonzero entries). In `gamma_p` both the series and the
+  continued-fraction arms run in every table (banked x < a+1 / x >= a+1: a=6 989/1010, a=9
+  1077/922, a=12 1142/857; rain and graupel share a); in `e_stick` only
+  istick 5 (every piece of the piecewise-linear branch: the table spans -70..10 C) and istick 10.
+
 ## Evidence (job 11795056, `compare_sb2m_port.sbatch`, 13 fixture columns)
 
 - B (glibc hooks, SSE4_2, algsimp off): coefficients 18/18, SK table 6/6, processes 7/7,
@@ -110,6 +127,21 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   Ported as ICON does (not a port difference).
 
 ## UNCOVERED (no fixture reaches it, or not ported)
+
+- S2, not ported (votes V29/V31, scope): graupel/hail shedding coefficients
+  (`setup_particle_coll_pm_type1_bfull`, gshedc/hshedc/gshedr/hshedr) and their 24 gamma tables
+  (`itype_shedding_gh = 0`); `setup_diag_coeffs` (read only by `mo_opt_nwp_diagnostics`);
+  `e_stick` options other than 5 and 10; `set_ccn_cloud_type` other than ccn_type 7; cloud
+  `mu /= 1` autoconversion arm (port raises); mu_Dm_rain_typ /= 1; the `isprint` diagnostics;
+  `in_coeffs` (set only with N_in0 present, gscp=5); `qnc_const` (unused).
+- S2, set per call not at init (stage S3): `na_dust = 160.e4`, `na_soot = 30.e6`, `na_orga = 0`
+  are assigned inside `ice_nucleation_homhet` for nuc_typ 6 on every call (processes.f90:1436-1440).
+- OPEN USER QUESTION (data source, not ported, not vendored): the wet-growth D_min table
+  (`init_dmin_wg_gr_ltab_equi`, `mo_2mom_mcrph_dmin_wetgrowth.f90`). ICON production links the
+  shipped `data/dmin_wetgrowth_lookup.nc` for graupel (differs from the on-the-fly generated table
+  by up to ~1e6 in some entries); hail falls back to on-the-fly generation. The oracle jobs read
+  whatever `dmin_wetgrowth_lookup_*.nc` sits in their cwd (job 11795193: the worktree root, which
+  holds two stray generated files, gitignored); stage-1 and S2 outputs do not read the table.
 
 - Not ported (stage 2+): ice nucleation, all ice/snow/graupel/hail processes and their
   sedimentation, melting, `qrsflux`/`prec_i,s,g,h` outputs; wiring into `seifert_beheng.py`
