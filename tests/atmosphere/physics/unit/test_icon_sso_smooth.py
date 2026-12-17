@@ -186,6 +186,12 @@ def test_tendency_cap_exact_zero_bounded(w):
     assert all(float(dcap(jnp.asarray(s * c))) == 0.0 for s in (1.0, -1.0, 3.0, -3.0))
     if w < 1e-6:                                    # band below one ulp of C: no interior
         return
+    # closed form written here, independent of the helper (vote JJ1): one-sided t (2 - t) band
+    for sgn in (1.0, -1.0):
+        b = (sgn * xn >= c * (1.0 - we)) & (sgn * xn < c)
+        zb = c - sgn * xn[b]
+        tb = zb / (we * c)
+        np.testing.assert_allclose(y[b], sgn * (c - zb * tb * (2.0 - tb)), rtol=1e-12, atol=0.0)
     xb = jnp.asarray(c * (1.0 - 0.5 * we))
     check_grads(lambda v: isso._cap(v, c, w), (xb,), order=1, modes=["rev"], eps=1e-9 * c)
     assert float(dcap(xb)) != 1.0                   # hard slope is 1
@@ -200,12 +206,17 @@ def test_tendency_cap_dispatch_on_strong_column(w):
     z, m, c = CASES["l90_strong"]
     hard = cp.run(z, m, c, cp.HARD)
     soft = cp.run(z, m, c, dict(cp.HARD, tendency_cap_rel_width=w))
-    n, cap = isso._N_CAPPED, isso._TEND_CAP
+    n, cap, we = isso._N_CAPPED, isso._TEND_CAP, min(w, 1.0)
+    hit = False
     for k in ("dudt", "dvdt"):
+        assert np.isfinite(hard[k]).all() and np.isfinite(soft[k]).all(), k   # vote JJ2
         want = np.asarray(jax.jit(lambda h: isso._cap(h, cap, w))(hard[k][:, :n]))
         np.testing.assert_allclose(soft[k][:, :n], want, rtol=1e-12, atol=0.0, err_msg=k)
         assert cp.same(soft[k][:, n:], hard[k][:, n:]), k      # vote II3
-    assert any(np.any(soft[k] != hard[k]) for k in ("dudt", "dvdt")), "band never hit"
+        a = np.abs(hard[k][:, :n])
+        inb = (a > cap * (1.0 - we)) & (a < cap)
+        hit |= bool(np.any(soft[k][:, :n][inb] != hard[k][:, :n][inb]))
+    assert hit, "no top-level entry inside the band changed"
 
 
 def test_tendency_cap_gradient_on_strong_column():

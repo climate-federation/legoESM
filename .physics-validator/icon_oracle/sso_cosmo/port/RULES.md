@@ -190,6 +190,8 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | II1 | strong-column gradient test picks its band column from a run at the differentiated widths with only the cap hard (codex round 27) | A | A | A | A |
 | II2 | both gradients (cap soft, cap hard) asserted finite before the difference check (codex round 27) | A | A | A | A |
 | II3 | lower-level check of the dispatch test uses cp.same (shape, dtype, bytes) (codex round 27) | A | A | A | A |
+| JJ1 | helper test compares both cap bands to a closed form written in the test (t (2 - t), band min(w, 1)) at rtol 1e-12 (codex round 28) | A | A | A | A |
+| JJ2 | dispatch test requires finite hard and soft tendencies and a change at a top-level entry strictly inside the band (codex round 28) | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
