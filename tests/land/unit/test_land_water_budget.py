@@ -197,11 +197,10 @@ class TestTranspirationBudgetClosure(unittest.TestCase):
 
     def test_sink_integrates_to_transpiration(self):
         """The Richards root sink integrated over depth must match E_transp."""
-        from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
-        from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta
-        from legoesm.land.config import MultiLayerLandConfig
+        from legoesm.land.soil_grid import make_soil_grid
+        from legoesm.land.config import MultiLayerLandConfig, biophysics_lmip_two_leaf_setup
 
-        config = MultiLayerLandConfig()
+        config = MultiLayerLandConfig(**biophysics_lmip_two_leaf_setup())
         grid = make_soil_grid(config.soil_grid)
         ncol, nlayers = 4, grid.n_layers
         dz = grid.dz
@@ -235,6 +234,20 @@ class TestTranspirationBudgetClosure(unittest.TestCase):
         weight_norm = weight / jnp.maximum(weight_sum, 1e-20)
         sink = weight_norm * E_pot_transp[:, None] / dz[None, :]
 
+        # Depth is positive down; sink > 0 removes soil water.  Uniform moisture
+        # makes each layer's share the analytic integral of exp(-z/root_depth).
+        # Check allocation independently: total closure alone also accepts the
+        # old, normalised midpoint weights and cannot detect their grid bias.
+        zi = grid.z_interface
+        analytic_share = (jnp.exp(-zi[:-1] / config.root_depth)
+                          - jnp.exp(-zi[1:] / config.root_depth))
+        analytic_share /= 1.0 - jnp.exp(-zi[-1] / config.root_depth)
+        extraction_share = sink * dz[None, :] / E_pot_transp[:, None]
+        for col in range(ncol):
+            for k in range(nlayers):
+                self.assertAlmostEqual(float(extraction_share[col, k]),
+                                       float(analytic_share[k]), places=12)
+
         # Integrate sink * dz over layers — should equal E_pot_transp
         integrated_sink = jnp.sum(sink * dz[None, :], axis=-1)
         for col in range(ncol):
@@ -245,6 +258,15 @@ class TestTranspirationBudgetClosure(unittest.TestCase):
                 msg=f"Col {col}: integrated sink {integrated_sink[col]} "
                     f"!= E_pot_transp {E_pot_transp[col]}",
             )
+
+        residual = rho_w * (E_pot_transp - integrated_sink)
+        # Summing nlayers positive terms permits at most nlayers ulps of the
+        # transpiration flux; use its scale rather than an absolute water leak.
+        roundoff = nlayers * jnp.finfo(sink.dtype).eps * evap_transp
+        self.assertTrue(bool(jnp.all(jnp.abs(residual) <= roundoff)))
+        print(f"production root sink: transpiration={float(evap_transp[0]):.16e} "
+              f"kg/m2/s; max water-budget residual="
+              f"{float(jnp.max(jnp.abs(residual))):.16e} kg/m2/s")
 
     def test_dry_layer_gets_no_extraction(self):
         """A layer at wilting point should receive zero root extraction."""
