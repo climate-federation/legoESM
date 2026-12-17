@@ -277,11 +277,16 @@ def _band_columns(zh, zf, g, rd, cpd, gfr):
         raise RuntimeError(f"zeff band: envelope loop starts at {lv['start']}, not {jz - 1}")
     U = (lv["term"][jz - 1] + 0.5 * lv["term"][jz]) / gfr
     out.append(("zeff_band", _column(zh, zf, g, rd, ts, _uniform(U)), std, 0.5, 0.3, sig, 45.0, 1.0))
+    # default-width tendency cap (vote KK1): the strong_wind inputs with sigma set so the hard
+    # top-level |dudt| = 0.995 cap (mid-band of [0.99 cap, cap)); top-level tendencies are
+    # linear in sigma (0.5543294 cap at sigma 0.05, hard port, jobs 11797765 / 11797779)
+    out.append(("cap_band", _column(zh, zf, g, rd, 290.0, calm(40.0, 5.0), (0.0095, 3000.0)),
+                500.0, 0.5, 0.0, 0.0897481, 55.0, 1.0))
     return out
 
 
 BAND_COLUMNS = ("env_band", "crith_band", "window_neg", "window_pos", "floor_band",
-                "crit_band", "ratio_band", "zeff_band")
+                "crit_band", "ratio_band", "zeff_band", "cap_band")
 
 
 def check_fixture(name, z, columns):

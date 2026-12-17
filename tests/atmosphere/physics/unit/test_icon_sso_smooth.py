@@ -83,9 +83,7 @@ def _loss(name, i, widths):
     return f, (a["u"], a["v"], a["T"], a["std"])
 
 
-# the cap binds on no fixture column at the default width (its gaps are 0); its gradient
-# is tested on the helper inside its band (test_tendency_cap_exact_zero_bounded, vote HH1)
-@pytest.mark.parametrize("field", [f for f in FIELDS if f != "tendency_cap_rel_width"])
+@pytest.mark.parametrize("field", FIELDS)
 def test_gradients_at_the_default(field):
     name, i = _largest_gap(field)
     f, x = _loss(name, i, cp.WIDTHS)
@@ -197,13 +195,15 @@ def test_tendency_cap_exact_zero_bounded(w):
     assert float(dcap(xb)) != 1.0                   # hard slope is 1
 
 
-@pytest.mark.parametrize("w", [0.9, 10.0])
-def test_tendency_cap_dispatch_on_strong_column(w):
-    """The production path uses the soft cap (vote HH3): on l90_strong, only that width set,
-    the top three levels equal _cap(hard) (the cap is the last operation there: |hard| < C
-    is the raw tendency, hard = +-C means |raw| >= C, where _cap saturates too), lower
-    levels are bitwise the hard ones, and the band is hit."""
-    z, m, c = CASES["l90_strong"]
+@pytest.mark.parametrize("case,w", [("l90_strong", 0.9), ("l90_strong", 10.0),
+                                    ("l90_bands", 0.01)])
+def test_tendency_cap_dispatch_on_strong_column(case, w):
+    """The production path uses the soft cap (votes HH3, KK2; l90_bands' cap_band column
+    reaches the default-width band): only that width set, the top three levels equal
+    _cap(hard) (the cap is the last operation there: |hard| < C is the raw tendency,
+    hard = +-C means |raw| >= C, where _cap saturates too), lower levels are bitwise the
+    hard ones, and the band is hit."""
+    z, m, c = CASES[case]
     hard = cp.run(z, m, c, cp.HARD)
     soft = cp.run(z, m, c, dict(cp.HARD, tendency_cap_rel_width=w))
     n, cap, we = isso._N_CAPPED, isso._TEND_CAP, min(w, 1.0)
