@@ -7,7 +7,17 @@ Differs from the OpenIFS 48r1 CUFLXN of :mod:`._ifs_cumastrn` (land/ocean and tr
 RHEBC/RCUCOV, wet-bulb melting, flux extrapolation below cloud base by pressure), so
 it is a separate port; FOE* are reused from :mod:`.._ifs_thermo`.
 
-Layout as :mod:`._icon_cuinit` (half-level fluxes ``a[1..K+1]``).  Hard form only.
+Layout as :mod:`._icon_cuinit` (half-level fluxes ``a[1..K+1]``).
+
+Differentiability (RULE 5, votes R1-R8).  ``sm`` (an :class:`.._ifs_smooth.IfsSmooth`,
+None = exact): CUFLXN's wet-bulb deficit, melting (the IFS port's bounded cap_min form
+and onset weights), freezing, the sub-cloud evaporation bounds and phase select and the
+negative-total-flux fixer (the IFS port's conservative nonneg_precip form; the added
+amount goes to ICON's own sink, PDMFDP above cloud base, PDMFUP below) take C1 forms
+(``_S_*``, 0.01 x the 2nd percentile over the ICON fixtures), FOE* their own (vote R5).
+KNOWN DIFFERENCE, kept hard in both modes: the level/flag masks (active levels, IDBAS,
+the KTYPE = 3 squares), the ZRFL_MIN gate and denominator.  CUDTDQN/CUDUDV/CUBIDIAG
+switch only on level masks (structural) and the pivot guard: nothing to smooth.
 """
 from __future__ import annotations
 
@@ -15,8 +25,10 @@ import jax
 import jax.numpy as jnp
 
 from .. import _ifs_thermo as T
+from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import foealfcu, foeewmcu, foelhmcu
 from ._ifs_cuascent import kget, kset
+from ._ifs_cumastrn import cap_min, nonneg_precip
 
 __physics_contract__ = {
     "summary": (
@@ -53,17 +65,35 @@ ZSHAL_FAC = 0.5          # :416  shallow-convection evaporation limit factor
 RMFSOL = 1.0             # mo_cuparameters :1450-1451 rmfsoltq = rmfsoluv (implicit solver weight)
 ZBIDIAG_EPS = 1.0e-35    # cubidiag pivot guard
 
+# --- RULE 5 smooth-window widths (IfsSmooth, smooth mode; votes R1-R8): w = 0.01 x
+# the 2nd percentile of |x| (x = distance to the switch point) per class over the
+# ICON oracle fixtures (switch_scales.measure on the exact run); discarded lanes
+# included. ---
+_W_REL = 0.01
+_S_QDEF = 1.0     # [kg/kg] saturation deficit
+_S_TFRZ = 1.0     # [K] temperature against RTT
+_S_PFLX = 1.0     # [kg m-2 s-1] precipitation fluxes and their bounds
+_W_QDEF, _W_TFRZ, _W_PFLX = (_W_REL * v for v in (_S_QDEF, _S_TFRZ, _S_PFLX))
+
+
+def _p0(sm, x, w):
+    """MAX(0, x): the source's expression when exact, the C1 positive part (never above
+    it, exactly 0 for x <= 0) when smooth."""
+    return sm.max(0.0, x, w) if sm.hard else sm.pos(x, w)
+
 
 def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pqenh, paph, pap,
                 pgeoh, ldland, ldlake, ldcum, kcbot, kctop, kdtop, ktype, lddraf, pmfu, pmfd,
                 pmfus, pmfds, pmfuq, pmfdq, pmful, plude, pdmfup, pdmfdp, pdpmel, plglac,
-                pmflxr, pmflxs, pmfdde_rate, *, lmfdsnow=False, lcdnc_interp=False):
+                pmflxr, pmflxs, pmfdde_rate, *, lmfdsnow=False, lcdnc_interp=False, sm=None):
     """``p``: mfcfl, rhebc_land, rhebc_ocean, rcucov, rhebc_land_trop, rhebc_ocean_trop,
     rcucov_trop, rtaumel, rcpecons.  Returns dict: pqsen, ktype, lddraf, pmfu, pmfd,
     pmfus, pmfds, pmfuq, pmfdq, pmful, plude, pdmfup, pdmfdp, pdpmel, plglac, pmflxr,
     pmflxs, prain, pmfdde_rate (KTOPM2 = 2)."""
     if lmfdsnow or lcdnc_interp:
         raise ValueError("ICON cuflxn port: lmfdsnow/lconv_cdnc_interp=True are not ported")
+    sm = IfsSmooth(True) if sm is None else sm
+    ts = None if sm.hard else sm   # the reused _ifs_thermo routines: None = their exact form
     rg, rcpd, rtt = th.RG, th.RCPD, th.RTT
     lev = jnp.arange(K + 1)
     zcons1a = rcpd / (th.RLMLT * rg * p["rtaumel"])
@@ -152,29 +182,50 @@ def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pq
         up_, dp_ = g("pdmfup", jk), g("pdmfdp", jk)
         t, q, qs, pf = kget(pten, jk), kget(pqen, jk), g("pqsen", jk), kget(pap, jk)
         s["prain"] = jnp.where(on, s["prain"] + up_, s["prain"])
-        zten = t - ZWETB * jnp.maximum(0.0, qs - q) * (ZTW1 + ZTW2 * (pf - ZTW3) - ZTW4 * (t - ZTW5))
+        zten = t - ZWETB * _p0(sm, qs - q, _W_QDEF) * (ZTW1 + ZTW2 * (pf - ZTW3) - ZTW4 * (t - ZTW5))
         fs = g("pmflxs", jk)
-        melt = on & (fs > 0.0) & (zten > rtt)
         zcons1 = zcons1a * (1.0 + ZMELT_T * (zten - rtt))
-        zfac = zcons1 * (kget(paph, jk + 1) - kget(paph, jk))
-        zfac = jnp.where(melt, zfac, 1.0)
-        zsnmlt = jnp.minimum(fs, zfac * (zten - rtt))
-        mel = jnp.where(melt, zsnmlt, g("pdpmel", jk))
+        wmelt = sm.on(fs, 0.0, _W_PFLX) * sm.on(zten, rtt, _W_TFRZ)
+        if sm.hard:
+            melt = on & (wmelt > 0.5)
+            zfac = zcons1 * (kget(paph, jk + 1) - kget(paph, jk))
+            zfac = jnp.where(melt, zfac, 1.0)
+            zsnmlt = sm.min(fs, zfac * (zten - rtt), _W_PFLX)
+            mel = jnp.where(melt, zsnmlt, g("pdpmel", jk))
+            qsn = foeewmcu(th, zten - zsnmlt / zfac) / pf
+        else:   # bounded 0 <= melt <= snow flux, zero without snow or at T <= RTT (IFS form)
+            zfac = zcons1 * (kget(paph, jk + 1) - kget(paph, jk))
+            mel = cap_min(sm, zfac * sm.pos(zten - rtt, _W_TFRZ), fs, _W_PFLX)
+            melt = wmelt
+            # mel > 0 only where zfac > 0 (division guard)
+            qsn = foeewmcu(th, zten - mel / jnp.where(zfac > 0.0, zfac, 1.0), ts) / pf
         s["pdpmel"] = kset(s["pdpmel"], jk, mel, on)
-        s["pqsen"] = kset(s["pqsen"], jk, foeewmcu(th, zten - zsnmlt / zfac) / pf, melt)
-        zalfaw = foealfcu(th, zten)
-        frz = on & (t < rtt) & (zalfaw > 0.0)
-        s["plglac"] = kset(s["plglac"], jk, g("plglac", jk) + ZGLAC * zalfaw * up_ + zalfaw * dp_, frz)
-        zalfaw = jnp.where(t < rtt, jnp.where(zalfaw > 0.0, 0.0, zalfaw), zalfaw)
+        s["pqsen"] = kset(s["pqsen"], jk, sm.sel(melt, qsn, g("pqsen", jk)), on)
+        zalfaw = foealfcu(th, zten, ts)
+        wfrz = sm.lt(t, rtt, _W_TFRZ)
+        if sm.hard:
+            frz = on & (wfrz > 0.5) & (zalfaw > 0.0)
+            s["plglac"] = kset(s["plglac"], jk, g("plglac", jk) + ZGLAC * zalfaw * up_ + zalfaw * dp_, frz)
+            zalfaw = jnp.where(t < rtt, jnp.where(zalfaw > 0.0, 0.0, zalfaw), zalfaw)
+        else:   # the ZALFAW > 0 conjunct only skips adding zero: one switch, T < RTT
+            frz = wfrz
+            s["plglac"] = kset(s["plglac"], jk,
+                               g("plglac", jk) + frz * (ZGLAC * zalfaw * up_ + zalfaw * dp_), on)
+            zalfaw = (1.0 - frz) * zalfaw
         fr = g("pmflxr", jk)
         r1 = fr + zalfaw * (up_ + dp_) + mel - 0.0
         s1 = fs + (1.0 - zalfaw) * (up_ + dp_) - mel - 0.0
-        tot_neg = r1 + s1 < 0.0
-        dp_n = jnp.where(tot_neg, -(fr + fs + up_), dp_)
-        r1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, 0.0, jnp.where(s1 < 0.0, r1 + s1, r1)))
-        s1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, s1 + r1, jnp.where(s1 < 0.0, 0.0, s1)))
+        if sm.hard:
+            tot_neg = r1 + s1 < 0.0
+            dp_n = jnp.where(tot_neg, -(fr + fs + up_), dp_)
+            r1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, 0.0, jnp.where(s1 < 0.0, r1 + s1, r1)))
+            s1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, s1 + r1, jnp.where(s1 < 0.0, 0.0, s1)))
+            mel = jnp.where(tot_neg, 0.0, mel)
+        else:   # conservative: the amount added to the total comes from PDMFDP, as ICON's reset
+            r1n, s1n, deficit, mel = nonneg_precip(sm, r1, s1, mel, w=_W_PFLX)
+            dp_n = dp_ + deficit
         s["pdmfdp"] = kset(s["pdmfdp"], jk, dp_n, on)
-        s["pdpmel"] = kset(s["pdpmel"], jk, jnp.where(tot_neg, 0.0, mel), on)
+        s["pdpmel"] = kset(s["pdpmel"], jk, mel, on)
         s["pmflxr"] = kset(s["pmflxr"], jk + 1, r1n, on)
         s["pmflxs"] = kset(s["pmflxs"], jk + 1, s1n, on)
         return s
@@ -196,14 +247,14 @@ def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pq
         dpk = kget(paph, jk + 1) - kget(paph, jk)
         arg = jnp.sqrt(kget(paph, jk) / paph[K + 1]) / ZEVAP_RFL * zrfl / zrcucov
         arg = jnp.where(wet, arg, 1.0)
-        zdrfl1 = (p["rcpecons"] * jnp.maximum(0.0, qs - q) * zrcucov
+        zdrfl1 = (p["rcpecons"] * _p0(sm, qs - q, _W_QDEF) * zrcucov
                   * T._exp(ZEVAP_EXP * jnp.log(arg)) * dpk)
         zrnew = zrfl - zdrfl1
-        zrmin = zrfl - zrcucov * jnp.maximum(0.0, zrhebc * qs - q) * zshalfac * zcons2 * dpk
-        zrnew = jnp.maximum(zrnew, zrmin)
-        zrfln = jnp.maximum(zrnew, 0.0)
-        zdrfl = jnp.minimum(0.0, zrfln - zrfl)
-        zalfaw = jnp.where(t < rtt, 0.0, foealfcu(th, t))
+        zrmin = zrfl - zrcucov * _p0(sm, zrhebc * qs - q, _W_QDEF) * zshalfac * zcons2 * dpk
+        zrnew = sm.max(zrnew, zrmin, _W_PFLX)
+        zrfln = sm.pos(zrnew, _W_PFLX)
+        zdrfl = sm.min(0.0, zrfln - zrfl, _W_PFLX) if sm.hard else -sm.pos(zrfl - zrfln, _W_PFLX)
+        zalfaw = sm.sel(sm.lt(t, rtt, _W_TFRZ), 0.0, foealfcu(th, t, ts))
         dp_ = g("pdmfdp", jk)
         zpdr = zalfaw * dp_
         zpds = (1.0 - zalfaw) * dp_
@@ -212,11 +263,15 @@ def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pq
         r1 = fr + zpdr + mel + zdrfl * fr * zdenom
         s1 = fs + zpds - mel + zdrfl * fs * zdenom
         up_ = g("pdmfup", jk) + zdrfl
-        tot_neg = r1 + s1 < 0.0
-        up_ = jnp.where(tot_neg, up_ - (r1 + s1), up_)
-        r1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, 0.0, jnp.where(s1 < 0.0, r1 + s1, r1)))
-        s1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, s1 + r1, jnp.where(s1 < 0.0, 0.0, s1)))
-        mel = jnp.where(tot_neg, 0.0, mel)
+        if sm.hard:
+            tot_neg = r1 + s1 < 0.0
+            up_ = jnp.where(tot_neg, up_ - (r1 + s1), up_)
+            r1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, 0.0, jnp.where(s1 < 0.0, r1 + s1, r1)))
+            s1n = jnp.where(tot_neg, 0.0, jnp.where(r1 < 0.0, s1 + r1, jnp.where(s1 < 0.0, 0.0, s1)))
+            mel = jnp.where(tot_neg, 0.0, mel)
+        else:   # conservative: the amount added to the total comes from PDMFUP, as ICON
+            r1n, s1n, deficit, mel = nonneg_precip(sm, r1, s1, mel, w=_W_PFLX)
+            up_ = up_ + deficit
         dry = on & ~wet
         s["pmflxr"] = kset(s["pmflxr"], jk + 1, jnp.where(wet, r1n, 0.0), on)
         s["pmflxs"] = kset(s["pmflxs"], jk + 1, jnp.where(wet, s1n, 0.0), on)

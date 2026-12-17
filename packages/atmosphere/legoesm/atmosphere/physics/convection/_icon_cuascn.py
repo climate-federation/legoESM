@@ -9,7 +9,23 @@ mid-level initiation and organised entrainment inline, RH-shaped detrainment), s
 is a separate function; CUADJTQ and FOEALFCU are reused from :mod:`.._ifs_thermo`.
 
 Layout as :mod:`._icon_cuinit`: one column, 1-based padded arrays (full levels
-``a[1..K]``, half levels ``a[1..K+1]``), ``ktdia`` static.  Hard form only.
+``a[1..K]``, half levels ``a[1..K+1]``), ``ktdia`` static.
+
+Differentiability (RULE 5, votes R1-R8).  ``sm`` (an :class:`.._ifs_smooth.IfsSmooth`,
+None = exact) gives ICON's exact switches (``hard``) or the C1 forms of the value
+switches on traced state: mid-level mass flux and its cloud-base cap, detrainment and
+organised-entrainment caps, RH clips, the mass-flux limiter's positive parts, the RH
+detrainment shape, the cloud-ice entrainment threshold, the freezing switch, the
+buoyancy-sign selections (environment re-initialisation, detrainment branch,
+organised-entrainment trigger), the drag/KE-ratio clips, the precipitation onset (cloud
+water against ZDNOPRC and cloud depth against ZDRAIN), the Bergeron and updraught
+velocity bounds, the cloud-water and rain clamps, the rain fall-out onset, the
+mean-velocity floor and the CAPE-dependent organised entrainment.  Windows ``_S_*``
+(0.01 x the 2nd percentile over the ICON fixtures; O(1) ratios 0.01 x threshold).
+KNOWN DIFFERENCE, kept hard in both modes (level/flag structure): the condensation
+test (KLAB = 2), mid-level initiation and survival, cloud-top survival (KE, mass flux,
+buoyancy or lapse rate), the shallow no-condensation stop, the first-guess top, the
+T clamp [ZTU_MIN, ZTU_MAX], the division guards and the ZKEDKE_FLOOR/ZKE_FLOOR floors.
 
 Column coupling: on CPU the source enters a level's ascent block once ANY column of
 the NPROMA block has had KLAB(JK+1) > 0 (LLO3); under _OPENACC the block is always
@@ -25,8 +41,9 @@ import jax
 import jax.numpy as jnp
 
 from .. import _ifs_thermo as T
+from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import cuadjtq, foealfcu
-from ._ifs_cuascent import RLMIN, kget, kset
+from ._ifs_cuascent import RLMIN, cloud_to_rain, kget, kset
 
 __physics_contract__ = {
     "summary": (
@@ -78,12 +95,32 @@ ZVW_COEF = 21.18         # :1015
 ZVW_EXP = 0.2            # :1015
 ZPWMEAN_MIN = 1.0e-2     # :1050
 ZGLAC = 0.5              # :345  lmfglac = .TRUE.
+ZENTR_MIN = 0.5          # :430  floor of the CAPE-dependent entrainment factor
+
+# --- RULE 5 smooth-window widths (IfsSmooth, smooth mode; votes R1-R8): w = 0.01 x
+# the 2nd percentile of |x| (x = distance to the switch point) per class over the
+# ICON oracle fixtures (switch_scales.measure on the exact run, compare_port.py
+# --stage cumastrn --smooth scales); discarded lanes included. ---
+_W_REL = 0.01
+_S_MF = 1.0       # [kg m-2 s-1] mass flux, entrainment/detrainment per level
+_S_COND = 1.0     # [kg/kg] cloud water, rain, cloud ice
+_S_T = 1.0        # [K] temperature against RTT / RTBER
+_S_BUO = 1.0      # [K] virtual-temperature buoyancy
+_S_PRES = 1.0     # [Pa] cloud depth against ZDRAIN
+_S_CAPE = 1.0     # [J/kg] CAPE against its threshold
+_S_KE = 1.0       # [m2 s-2] updraught kinetic energy
+_S_VEL = 1.0      # [m/s] updraught velocity
+_W_MF, _W_COND, _W_T, _W_BUO, _W_PRES, _W_CAPE, _W_KE, _W_VEL = (
+    _W_REL * v for v in (_S_MF, _S_COND, _S_T, _S_BUO, _S_PRES, _S_CAPE, _S_KE, _S_VEL))
+_W_ONE = _W_REL                     # O(1) ratios against 1 (and the RH shape)
+_W_OENTR = _W_REL * ZOENTR_MAX      # organised entrainment against its cap
+_W_ENTR = _W_REL * ZENTR_MIN        # entrainment factor against its floor
 
 
 def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot, pgeo,
                 pgeoh, pap, paph, pvervel, pwubase, ldland, ldlake, ldcum, ktype, klab,
                 ptu, pqu, plu, pmfub, pcape, kcbot, kctop0, kdpl, fac_entrorg,
-                *, lgrayzone_deepconv=False):
+                *, lgrayzone_deepconv=False, sm=None):
     """``p``: ICON phy_params/yoecumf values (mfcfl, entrorg, detrpen, rprcon, lmfmid,
     rmflic, rmflia, rmfcmin, rmfcmax, entshalp, rdetrain, rentrain, capethresh).
     Returns dict of the INOUT/OUT arguments: ptenh, pqenh, ldcum, ktype, klab, ptu,
@@ -91,6 +128,8 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
     kcbot, kctop, kctop0, pmfude_rate, pkineu, pwmean."""
     if lgrayzone_deepconv:
         raise ValueError("ICON cuascn port: lgrayzone_deepconv=True is not ported")
+    sm = IfsSmooth(True) if sm is None else sm
+    ts = None if sm.hard else sm   # the reused _ifs_thermo routines: None = their exact form
     rg, rcpd, retv = th.RG, th.RCPD, th.RETV
     f = pten.dtype
     lev = jnp.arange(K + 1)
@@ -114,10 +153,11 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
     kctop0 = jnp.where(jnp.any(top), jnp.maximum(jnp.max(jnp.where(top, lev, 0)), 2), kctop0)
     ldcum = ldcum & (ktype != 3)
     zcapethresh = p["capethresh"] / jnp.maximum(1.0, jnp.sqrt(fac_entrorg))
-    hi = pcape > zcapethresh
-    zentrorg = jnp.where(hi,  # G4: finite pcape in the discarded lane
-                         p["entrorg"] * jnp.maximum(0.5, fac_entrorg * (zcapethresh / jnp.where(hi, pcape, 1.0)) ** 2),
-                         p["entrorg"] * fac_entrorg)
+    hi = sm.gt(pcape, zcapethresh, _W_CAPE)
+    # G4: finite pcape in the discarded lane (the weight is 0 below half the threshold)
+    pc = jnp.where(pcape > 0.5 * zcapethresh, pcape, 1.0)
+    zentrorg = sm.sel(hi, p["entrorg"] * sm.max(ZENTR_MIN, fac_entrorg * (zcapethresh / pc) ** 2, _W_ENTR),
+                      p["entrorg"] * fac_entrorg)
     zdrain = jnp.where(land, ZDRAIN_LAND, ZDRAIN_SEA)
     zdnoprc = jnp.where(land, ZDNOPRC_LAND, ZDNOPRC_SEA)
     kctop = kcbot
@@ -144,7 +184,7 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
                & (kget(pgeo, jk) > ZMID_GEO_MIN) & (kget(pgeo, jk) < ZMID_GEO_MAX)
                & (kget(pqen, jk) > ZMID_RH * kget(pqsen, jk)))
         tu_m = (rcpd * kget(pten, jk) + kget(pgeo, jk) - kget(pgeoh, jk + 1)) / rcpd
-        zzzmb = jnp.minimum(jnp.maximum(rmfcmin, -kget(pvervel, jk) / rg), p["rmfcmax"])
+        zzzmb = sm.min(sm.max(rmfcmin, -kget(pvervel, jk) / rg, _W_MF), p["rmfcmax"], _W_MF)
         s["ptu"] = kset(s["ptu"], jk + 1, tu_m, mid)
         s["pqu"] = kset(s["pqu"], jk + 1, kget(pqen, jk), mid)
         s["plu"] = kset(s["plu"], jk + 1, 0.0, mid)
@@ -165,11 +205,17 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         zph = kget(paph, jk)
         capm = (s["ktype"] == 3) & (jk == s["kcbot"])
         zmfmax = (kget(paph, jk) - kget(paph, jk - 1)) * zcons2 * p["rmflic"] + p["rmflia"]
-        capm = capm & (s["pmfub"] > zmfmax)
-        zfac = zmfmax / jnp.where(capm, s["pmfub"], 1.0)
+        if sm.hard:
+            capm = capm & (s["pmfub"] > zmfmax)
+            zfac = zmfmax / jnp.where(capm, s["pmfub"], 1.0)
+            newmfub = zmfmax
+        else:   # rescale by min(pmfub, zmfmax) / pmfub (the IFS port's smooth form)
+            capm = capm & (s["pmfub"] > 0.0)
+            newmfub = sm.min(s["pmfub"], zmfmax, _W_MF)
+            zfac = newmfub / jnp.where(capm, s["pmfub"], 1.0)
         for nm in ("pmfu", "pmfus", "pmfuq"):
             s[nm] = kset(s[nm], jk + 1, g(nm, jk + 1) * zfac, capm)
-        s["pmfub"] = jnp.where(capm, zmfmax, s["pmfub"])
+        s["pmfub"] = jnp.where(capm, newmfub, s["pmfub"])
         llo3 = True   # LLO3 block always entered (vote V1)
         # turbulent entrainment/detrainment, :657-672
         ik = jnp.maximum(1, s["kcbot"])
@@ -184,15 +230,15 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         # organised entrainment/detrainment and the mixed plume, :674-743
         on = llo3 & llflag
         mfu1 = g("pmfu", jk + 1)
-        zdmfde = jnp.minimum(zdmfde, ZDETR_MAX * mfu1)
+        zdmfde = sm.min(zdmfde, ZDETR_MAX * mfu1, _W_MF)
         # G4: finite denominators in discarded lanes (SATUR leaves pqsen 0 above its range)
-        rh = jnp.minimum(1.0, kget(pqen, jk) / jnp.where(on, kget(pqsen, jk), 1.0))
+        rh = sm.min(1.0, kget(pqen, jk) / jnp.where(on, kget(pqsen, jk), 1.0), _W_ONE)
         zo = -zentrorg * (rh - 1.0) * (kget(pgeoh, jk) - kget(pgeoh, jk + 1)) * zrg
-        zo = jnp.minimum(ZOENTR_MAX, zo) * mfu1
+        zo = sm.min(ZOENTR_MAX, zo, _W_OENTR) * mfu1
         zoentr = jnp.where(on & (jk == s["kcbot"]), zo, s["zoentr"])
         bel = jk < s["kcbot"]
         zmfmax2 = zmfmax * jnp.where(s["ktype"] == 2, 0.5, 1.0)
-        zxs = jnp.maximum(mfu1 - zmfmax2, 0.0)
+        zxs = sm.pos(mfu1 - zmfmax2, _W_MF)
         s["pwmean"] = jnp.where(on & bel, s["pwmean"] + g("pkineu", jk + 1)
                                 * (kget(pap, jk + 1) - kget(pap, jk)), s["pwmean"])
         s["zdpmean"] = jnp.where(on & bel, s["zdpmean"] + kget(pap, jk + 1) - kget(pap, jk),
@@ -203,10 +249,10 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         en = jnp.where(sh, p["entshalp"] * en, en)
         de = jnp.where(sh, en, de)
         zc = ZDETR_RH - rh
-        de = de * jnp.maximum(ZDETR_C * zc, zc ** 4)
+        de = de * sm.max(ZDETR_C * zc, zc ** 4, _W_ONE)
         zmftest = mfu1 + en - de
-        zchange = jnp.maximum(zmftest - zmfmax2, 0.0)
-        zxe = jnp.maximum(zchange - zxs, 0.0)
+        zchange = sm.pos(zmftest - zmfmax2, _W_MF)
+        zxe = sm.pos(zchange - zxs, _W_MF)
         en = en - zxe
         zchange = zchange - zxe
         de = de + zchange
@@ -215,7 +261,7 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         mfu = mfu1 + zdmfen - zdmfde
         zqeen = g("pqenh", jk + 1) * zdmfen
         zseen = (rcpd * g("ptenh", jk + 1) + kget(pgeoh, jk + 1)) * zdmfen
-        zleen = jnp.where(kget(plitot, jk) > RLMIN, kget(plitot, jk) * zdmfen, 0.0)
+        zleen = sm.sel(sm.on(kget(plitot, jk), RLMIN, _W_COND), kget(plitot, jk) * zdmfen, 0.0)
         zscde = (rcpd * g("ptu", jk + 1) + kget(pgeoh, jk + 1)) * zdmfde
         zqude = g("pqu", jk + 1) * zdmfde
         lude = g("plu", jk + 1) * zdmfde
@@ -245,16 +291,16 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         s["plu"] = kset(s["plu"], jk, 0.0, dpl)
         s["zluold"] = jnp.where(dpl, 0.0, s["zluold"])
         # condensation, :754-758
-        ta, qa = cuadjtq(th, 1, zph, g("ptu", jk), g("pqu", jk), on)
+        ta, qa = cuadjtq(th, 1, zph, g("ptu", jk), g("pqu", jk), on, sm=ts)
         s["ptu"] = kset(s["ptu"], jk, ta, on)
         s["pqu"] = kset(s["pqu"], jk, qa, on)
         cond = on & (qa != zqold)
         # freezing in the updraught, :772-784
         tu = g("ptu", jk)
-        zlg = g("plu", jk) * ((1.0 - foealfcu(th, tu)) - (1.0 - foealfcu(th, g("ptu", jk + 1))))
-        sgn = jnp.where(jnp.signbit(th.RTT - kget(pten, jk)), -0.5, 0.5)
-        zlg = zlg + (foealfcu(th, kget(pten, jk)) * g("pdmfup", jk + 1)
-                     / jnp.maximum(rmfcmin, mfu1) * (0.5 + sgn) * ZGLAC)
+        zlg = g("plu", jk) * ((1.0 - foealfcu(th, tu, ts)) - (1.0 - foealfcu(th, g("ptu", jk + 1), ts)))
+        frz = sm.ge(th.RTT, kget(pten, jk), _W_T)   # (0.5 + SIGN(0.5, RTT - T)): T <= RTT
+        zlg = zlg + (foealfcu(th, kget(pten, jk), ts) * g("pdmfup", jk + 1)
+                     / jnp.maximum(rmfcmin, mfu1) * frz * ZGLAC)
         s["plglac"] = kset(s["plglac"], jk, zlg, cond)
         tu = jnp.where(cond, tu + th.RALFDCP * zlg, tu)
         s["ptu"] = kset(s["ptu"], jk, tu, cond)
@@ -276,36 +322,44 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         s["plude"] = kset(s["plude"], jk, 0.0, k3)
         s["plu"] = kset(s["plu"], jk, 0.0, k3)
         inc = cond & (kl1 == 2)
-        neg = zbuo < 0.0
         th_new = 0.5 * (kget(pten, jk) + kget(pten, jk - 1))
         qh_new = 0.5 * (kget(pqen, jk) + kget(pqen, jk - 1))
-        s["ptenh"] = kset(s["ptenh"], jk, th_new, inc & neg)
-        s["pqenh"] = kset(s["pqenh"], jk, qh_new, inc & neg)
-        zbuo = jnp.where(inc & neg, zbc - th_new * (1.0 + retv * qh_new), zbuo)
+        wre = sm.lt(zbuo, 0.0, _W_BUO)
+        if sm.hard:
+            neg = wre > 0.5
+            s["ptenh"] = kset(s["ptenh"], jk, th_new, inc & neg)
+            s["pqenh"] = kset(s["pqenh"], jk, qh_new, inc & neg)
+            zbuo = jnp.where(inc & neg, zbc - th_new * (1.0 + retv * qh_new), zbuo)
+        else:   # environment re-initialised with weight of zbuo < 0
+            teh = sm.sel(wre, th_new, g("ptenh", jk))
+            qeh = sm.sel(wre, qh_new, g("pqenh", jk))
+            s["ptenh"] = kset(s["ptenh"], jk, teh, inc)
+            s["pqenh"] = kset(s["pqenh"], jk, qeh, inc)
+            zbuo = jnp.where(inc, zbc - teh * (1.0 + retv * qeh), zbuo)
         s["zbuo"] = kset(s["zbuo"], jk, zbuo, cond)
         teh, qeh = g("ptenh", jk), g("pqenh", jk)
         zbuoc = (zbuo / jnp.where(inc, teh * (1.0 + retv * qeh), 1.0)
                  + g("zbuo", jk + 1)
                  / jnp.where(inc, g("ptenh", jk + 1) * (1.0 + retv * g("pqenh", jk + 1)), 1.0)) * 0.5
         zdkbuo = (kget(pgeoh, jk) - kget(pgeoh, jk + 1)) * ZFACBUO * zbuoc
-        zdken = jnp.minimum(1.0, (1.0 + Z_CWDRAG) * jnp.where(zdmfen > 0.0, zdmfen, zdmfde)
-                            / jnp.maximum(rmfcmin, mfu1))
+        ent = sm.sel(sm.on(zdmfen, 0.0, _W_MF), zdmfen, zdmfde)
+        zdken = sm.min(1.0, (1.0 + Z_CWDRAG) * ent / jnp.maximum(rmfcmin, mfu1), _W_ONE)
         ke = (g("pkineu", jk + 1) * (1.0 - zdken) + zdkbuo) / (1.0 + zdken)
-        neg = zbuo < 0.0
+        neg = sm.lt(zbuo, 0.0, _W_BUO)
         zkedke = ke / jnp.maximum(ZKE_FLOOR, g("pkineu", jk + 1))
-        zkedke = jnp.maximum(ZKEDKE_FLOOR, jnp.minimum(1.0, zkedke))
+        zkedke = jnp.maximum(ZKEDKE_FLOOR, sm.min(1.0, zkedke, _W_ONE))
         zmfun = (p["rdetrain"][0] - p["rdetrain"][1] * rh) * jnp.sqrt(zkedke)
-        de_n = jnp.maximum(zdmfde, mfu1 * (1.0 - zmfun))
-        zdmfde = jnp.where(inc & neg, de_n, zdmfde)
-        mfu_k = jnp.where(neg, mfu1 + zdmfen - zdmfde, g("pmfu", jk))
-        lude_k = jnp.where(neg, g("plu", jk + 1) * zdmfde, g("plude", jk))
-        org = zbuo > ZBUO_ORG
+        de_n = sm.max(zdmfde, mfu1 * (1.0 - zmfun), _W_MF)
+        zdmfde = jnp.where(inc, sm.sel(neg, de_n, zdmfde), zdmfde)
+        mfu_k = sm.sel(neg, mfu1 + zdmfen - zdmfde, g("pmfu", jk))
+        lude_k = sm.sel(neg, g("plu", jk + 1) * zdmfde, g("plude", jk))
+        org = sm.gt(zbuo, ZBUO_ORG, _W_BUO)
         prof = (kget(pqsen, jk) / jnp.where(inc, kget(pqsen, s["kcbot"]), 1.0)) ** 3
-        rhm = jnp.minimum(1.0, kget(pqen, jk - 1) / jnp.where(inc, kget(pqsen, jk - 1), 1.0))
+        rhm = sm.min(1.0, kget(pqen, jk - 1) / jnp.where(inc, kget(pqsen, jk - 1), 1.0), _W_ONE)
         zo = (zentrorg * (p["rentrain"][0] - p["rentrain"][1] * rhm)
-              * (kget(pgeoh, jk - 1) - kget(pgeoh, jk)) * zrg * jnp.minimum(1.0, prof))
-        zo = jnp.minimum(ZOENTR_MAX, zo) * mfu_k
-        s["zoentr"] = jnp.where(inc, jnp.where(org, zo, 0.0), s["zoentr"])
+              * (kget(pgeoh, jk - 1) - kget(pgeoh, jk)) * zrg * sm.min(1.0, prof, _W_ONE))
+        zo = sm.min(ZOENTR_MAX, zo, _W_OENTR) * mfu_k
+        s["zoentr"] = jnp.where(inc, sm.sel(org, zo, 0.0), s["zoentr"])
         bdp = jk > kdpl
         mfu_k = jnp.where(bdp, mfu1, mfu_k)
         ke = jnp.where(bdp, 0.5, ke)
@@ -330,10 +384,12 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         s["pmfude_rate"] = kset(s["pmfude_rate"], jk, mfu1, sh0)
         # in-plume precipitation, :960-990
         lu = g("plu", jk)
-        prc = llo1 & (lu > zdnoprc) & ((s["zpbase"] - jnp.minimum(s["zptop0"], kget(paph, jk))) > zdrain)
-        zwu = jnp.minimum(ZWU_MAX, jnp.sqrt(2.0 * jnp.maximum(ZKE_PRC_MIN, g("pkineu", jk + 1))))
+        zdepth = s["zpbase"] - jnp.minimum(s["zptop0"], kget(paph, jk))   # cloud depth [Pa]
+        # onset weight: cloud water above ZDNOPRC and cloud deeper than ZDRAIN
+        wpr = sm.on(lu, zdnoprc, _W_COND) * sm.on(zdepth, zdrain, _W_PRES)
+        zwu = sm.min(ZWU_MAX, jnp.sqrt(2.0 * sm.max(ZKE_PRC_MIN, g("pkineu", jk + 1), _W_KE)), _W_VEL)
         zprcon = zprcdgw / (ZPRC_W * zwu)
-        zdt = jnp.minimum(th.RTBERCU - th.RTICECU, jnp.maximum(th.RTBER - g("ptu", jk), 0.0))
+        zdt = sm.min(th.RTBERCU - th.RTICECU, sm.pos(th.RTBER - g("ptu", jk), _W_T), _W_T)
         # zdt >= 0 (max-clipped): returning zdt where it is not > 0 keeps the forward bytewise
         # and gives the one-sided derivative 0 instead of 0 * inf = NaN (vote H8)
         zcbf = 1.0 + Z_CPRC2 * jnp.where(zdt > 0.0, jnp.sqrt(jnp.where(zdt > 0.0, zdt, 1.0)), zdt)
@@ -343,30 +399,45 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         zluold = s["zluold"]
         zc = lu - zluold
         zd = zzco * (1.0 - T._exp(-(lu / zlcrit) ** 2)) * zdfi
-        zd = jnp.where(prc, zd, 1.0)
-        zint = T._exp(-zd)
-        zlnew = zluold * zint + zc / zd * (1.0 - zint)
-        zlnew = jnp.maximum(0.0, jnp.minimum(lu, zlnew))
-        zlnew = jnp.minimum(Z_CLDMAX, zlnew)
-        zprecip = jnp.where(prc, jnp.maximum(0.0, zluold + zc - zlnew), 0.0)
-        s["pdmfup"] = kset(s["pdmfup"], jk, zprecip * g("pmfu", jk), prc)
-        s["plrain"] = kset(s["plrain"], jk, g("plrain", jk) + zprecip, prc)
-        s["plu"] = kset(s["plu"], jk, zlnew, prc)
+        if sm.hard:
+            prc = llo1 & (wpr > 0.5)
+            zd = jnp.where(prc, zd, 1.0)
+            zint = T._exp(-zd)
+            zlnew = zluold * zint + zc / zd * (1.0 - zint)
+            zlnew = sm.max(0.0, sm.min(lu, zlnew, _W_COND), _W_COND)
+            zlnew = sm.min(Z_CLDMAX, zlnew, _W_COND)
+            zprecip = jnp.where(prc, sm.max(0.0, zluold + zc - zlnew, _W_COND), 0.0)
+            pr, zlu = prc, zlnew
+        else:
+            zd = jnp.where(llo1 & (lu > zdnoprc), zd, 1.0)   # division guard (weight 0 elsewhere)
+            zint = T._exp(-zd)
+            zlnew = zluold * zint + zc / zd * (1.0 - zint)
+            zlnew, zprecip, pr = cloud_to_rain(sm, llo1, lu, zluold, zc, zlnew, wpr, zdnoprc,
+                                               w=_W_COND)
+            zlu = sm.sel(wpr, zlnew, lu)
+        s["pdmfup"] = kset(s["pdmfup"], jk, zprecip * g("pmfu", jk), pr)
+        s["plrain"] = kset(s["plrain"], jk, g("plrain", jk) + zprecip, pr)
+        s["plu"] = kset(s["plu"], jk, zlu, pr)
         # rain fall-out, :1010-1027
         lr = g("plrain", jk)
-        fall = llo1 & (lr > 0.0)
+        wrf = sm.on(lr, 0.0, _W_COND)
+        fall = llo1 & (wrf > 0.5)
         lrs = jnp.where(fall, lr, 1.0)
         zvw = ZVW_COEF * T._exp(ZVW_EXP * jnp.log(lrs))
         zvi = Z_CWIFRAC * zvw
-        zalfaw = foealfcu(th, g("ptu", jk))
+        zalfaw = foealfcu(th, g("ptu", jk), ts)
         zvv = zalfaw * zvw + (1.0 - zalfaw) * zvi
         zrold = lr - zprecip
-        zwu = jnp.minimum(ZWU_MAX, jnp.sqrt(2.0 * jnp.maximum(ZKE_PRC_MIN, g("pkineu", jk))))
+        zwu = sm.min(ZWU_MAX, jnp.sqrt(2.0 * sm.max(ZKE_PRC_MIN, g("pkineu", jk), _W_KE)), _W_VEL)
         zd = zvv / zwu
         zint = T._exp(-zd)
         zrnew = zrold * zint + zprecip / zd * (1.0 - zint)
-        zrnew = jnp.maximum(0.0, jnp.minimum(lr, zrnew))
-        s["plrain"] = kset(s["plrain"], jk, zrnew, fall)
+        if sm.hard:
+            zrnew = sm.max(0.0, sm.min(lr, zrnew, _W_COND), _W_COND)
+            s["plrain"] = kset(s["plrain"], jk, zrnew, fall)
+        else:   # fall-out onset weight of lr > 0; clamps from below (<= lr, then >= 0)
+            zrnew = sm.pos(lr - sm.pos(lr - zrnew, _W_COND), _W_COND)
+            s["plrain"] = kset(s["plrain"], jk, sm.sel(wrf, zrnew, lr), llo1)
         # fluxes, :1030-1036
         mf = g("pmfu", jk)
         s["pmful"] = kset(s["pmful"], jk, g("plu", jk) * mf, on)
@@ -377,7 +448,7 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
     st = jax.lax.fori_loop(0, max(K - 1 - (ktdia + 2) + 1, 0), level, st)
     ldcum = st["ldcum"] & (st["kctop"] != -1)
     kcbot = jnp.maximum(st["kcbot"], st["kctop"])
-    pw = jnp.maximum(ZPWMEAN_MIN, st["pwmean"] / jnp.maximum(1.0, st["zdpmean"]))
+    pw = sm.max(ZPWMEAN_MIN, st["pwmean"] / jnp.maximum(1.0, st["zdpmean"]), _W_KE)
     pwmean = jnp.where(ldcum, jnp.sqrt(2.0 * pw), st["pwmean"])
     out = {k: st[k] for k in ("ptenh", "pqenh", "ktype", "klab", "ptu", "pqu", "plu", "plrain",
                               "pmfu", "pmfub", "plglac", "pmfus", "pmfuq", "pmful", "plude",

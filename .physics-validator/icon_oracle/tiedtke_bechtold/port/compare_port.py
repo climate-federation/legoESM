@@ -494,16 +494,20 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6, hard=False):
 
 
 def cumastrn_scales(fix, tdir, sets=SETS):
-    """Per-class smooth-window scales of the glue (vote S2), by the IFS port's recorder."""
+    """Per-class smooth-window scales of the glue (vote S2) and the callees (vote R4), by the
+    IFS port's recorder; callee classes are tagged [module]."""
     sys.path.insert(0, str(REPO / "scripts" / "validate" / "oracle" / "bechtold_ifs"))
     import switch_scales as S
 
     def run():
         for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
             jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x))(x)
-    samples = S.measure(None, run=run, modules=(M,), main=M)
+    mods = {"": M, "[_icon_cuinit]": C, "[_icon_cuascn]": A, "[_icon_cudescn]": D,
+            "[_icon_cuflxn]": F}
+    samples = S.measure(None, run=run, modules=tuple(mods.values()), main=M)
     for c, (v, n) in sorted(S.p2(samples).items()):
-        w = getattr(M, "_W_" + c)
+        base, _, tag = c.partition("[")
+        w = getattr(mods["[" + tag if tag else ""], "_W_" + base)
         print(f"_S_{c} = {v:.3g}  (n = {n}); samples inside the current window "
               f"(|x| < {w:.3g}): {int(np.sum(samples[c] < w))}")
 

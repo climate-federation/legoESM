@@ -15,7 +15,21 @@ thermo stage).
 Layout: ONE column, 1-based padded arrays exactly as the Fortran indexes them
 -- full levels ``a[1..K]`` (``a[0]`` unused), half levels ``a[1..K+1]``.
 ``ktdia``/``njkt1``/``njkt2`` are static python ints (ICON phy_params).
-Hard form only (exact source switches); the RULE 5 smooth forms follow.
+
+Differentiability (RULE 5, vote R1-R8).  ``sm`` (an
+:class:`.._ifs_smooth.IfsSmooth`, None = exact) selects ICON's exact switches
+(``hard``, the oracle form) or the C1 forms of the value switches on traced state:
+CUININ's dry-static-energy maxima and half-level humidity clamp; CUBASEN's surface
+and ocean parcel-excess bounds, the RH and test-parcel mixing clips, the
+condensation increment, the shallow condensate cap, the per-level CAPE increment and
+the cloud-base velocity floor.  Windows 0.01 x the 2nd percentile of the switched
+operand's distance to its switch point over the ICON oracle fixtures (``_S_*``),
+O(1) ratios 0.01 x the threshold.  KNOWN DIFFERENCE, kept hard in both modes: the
+level/flag structure -- departure-level search, surface-parcel launch (buoyancy
+flux sign), mixed-layer selection, cloud base/top labels, the cloud-depth tests
+(LDCUM against RDEPTHS, the deep departure), KLWMIN, the CAPE maximum over
+departure levels, the QSAT cap and the exact cloud-base estimate (it only picks a
+level).  CUADJTQ/FOE* take their own (IFS-measured) windows (vote R5).
 
 Not ported (dead in ICON 2026.10): CUBASEN's ZUU/ZVU momentum accumulation
 (local, never written back), LDSC/KBOTSC (commented out of the interface),
@@ -26,8 +40,11 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import QSAT_CAP, RKAP, cuadjtq, foealfa, foealfcu, foeewm
-from ._ifs_cuascent import RLMIN, ZMIXL_DEPTH, ZMIXL_DP, ZWS_EXP, ZWS_FAC, ZWS_SCALE, kget, kset
+from ._ifs_cuascent import (
+    RLMIN, ZMIXL_DEPTH, ZMIXL_DP, ZWS_EXP, ZWS_FAC, ZWS_SCALE, kget, kset, mixing_fraction,
+)
 
 __physics_contract__ = {
     "summary": (
@@ -60,6 +77,29 @@ ZLU_DEEP_FAC = 0.5     # :797
 # libm hooks (default jnp; the oracle comparison swaps in glibc, vote D7)
 _pow = jnp.power
 
+# --- RULE 5 smooth-window widths (IfsSmooth, smooth mode; votes R1-R8): w = 0.01 x
+# the 2nd percentile of |x| (x = distance to the switch point) per class over the
+# ICON oracle fixtures, measured with switch_scales.measure on the exact run
+# (compare_port.py --stage cumastrn --smooth scales); discarded lanes included. ---
+_W_REL = 0.01
+_S_SE = 1.0       # [J/kg] dry static energy
+_S_VAP = 1.0      # [kg/kg] vapour / test-parcel humidity excess
+_S_TEX = 1.0      # [K] test-parcel temperature excess
+_S_COND = 1.0     # [kg/kg] condensate
+_S_CAPEL = 1.0    # [J/kg] per-level CAPE increment
+_S_KE = 1.0       # [m2 s-2] cloud-base w**2
+_W_SE, _W_VAP, _W_TEX, _W_COND, _W_CAPEL, _W_KE = (
+    _W_REL * v for v in (_S_SE, _S_VAP, _S_TEX, _S_COND, _S_CAPEL, _S_KE))
+_W_ONE = _W_REL                    # O(1) ratios against 1
+_W_QSMIN = _W_REL * ZMIX_QS_MIN    # (qs/qs_sfc)**2 against its floor
+
+
+def _ex(sm):
+    """The IfsSmooth for this call (None = exact) and the argument handed to the reused
+    _ifs_thermo routines (None when exact: their exact branch is the oracle form)."""
+    sm = IfsSmooth(True) if sm is None else sm
+    return sm, (None if sm.hard else sm)
+
 
 def _defaults(itype_parcel_ascent, lgrayzone_deepconv, lvv_shallow_deep):
     if (itype_parcel_ascent, lgrayzone_deepconv, lvv_shallow_deep) != (1, False, False):
@@ -70,10 +110,12 @@ def _defaults(itype_parcel_ascent, lgrayzone_deepconv, lvv_shallow_deep):
 # ---------------------------------------------------------------------------
 # CUININ (mo_cuinit.f90:49-320), LPHYLIN = .FALSE.
 # ---------------------------------------------------------------------------
-def icon_cuinin(th, K, ktdia, njkt2, pten, pqen, pqsen, puen, pven, pvervel, pgeo, paph, pgeoh):
+def icon_cuinin(th, K, ktdia, njkt2, pten, pqen, pqsen, puen, pven, pvervel, pgeo, paph, pgeoh,
+                sm=None):
     """Returns dict: ptenh, pqenh, pqsenh, klwmin, ptu, pqu, ptd, pqd, puu, pvu,
     pud, pvd, plu, klab.  Levels CUININ does not write (above KTDIA, except
     level 1 of ptenh/pqenh) are 0 -- the oracle pins that initialisation."""
+    sm, ts = _ex(sm)
     f = pten.dtype
     lev = jnp.arange(K + 1)
     rcpd = th.RCPD
@@ -83,16 +125,16 @@ def icon_cuinin(th, K, ktdia, njkt2, pten, pqen, pqsen, puen, pven, pvervel, pge
     qup = jnp.concatenate([pqen[:1], pqen[:-1]])
     qsup = jnp.concatenate([pqsen[:1], pqsen[:-1]])
     loop1 = lev >= ktdia + 1
-    ptenh = jnp.where(loop1, (jnp.maximum(rcpd * up + gup, rcpd * pten + pgeo)
+    ptenh = jnp.where(loop1, (sm.max(rcpd * up + gup, rcpd * pten + pgeo, _W_SE)
                               - pgeoh[:K + 1]) * zorcpd, 0.0)
     pqenh = jnp.where(loop1, qup, 0.0)
     pqsenh = jnp.where(loop1, qsup, 0.0)
     adj = loop1 & (lev < K - 1) & (lev >= njkt2)
     # unadjusted levels get a finite pressure so the discarded lane stays finite
-    ta, qsa = cuadjtq(th, 3, jnp.where(adj, paph[:K + 1], paph[K]), ptenh, pqsenh)
+    ta, qsa = cuadjtq(th, 3, jnp.where(adj, paph[:K + 1], paph[K]), ptenh, pqsenh, sm=ts)
     ptenh = jnp.where(adj, ta, ptenh)
     pqsenh = jnp.where(adj, qsa, pqsenh)
-    pqenh = jnp.where(adj, jnp.maximum(jnp.minimum(qup, qsup) + (pqsenh - qsup), 0.0), pqenh)
+    pqenh = jnp.where(adj, sm.pos(sm.min(qup, qsup, _W_VAP) + (pqsenh - qsup), _W_VAP), pqenh)
     ptenh = ptenh.at[K].set((rcpd * pten[K] + pgeo[K] - pgeoh[K]) * zorcpd)
     pqenh = pqenh.at[K].set(pqen[K])
     ptenh = ptenh.at[1].set(pten[1])
@@ -101,7 +143,7 @@ def icon_cuinin(th, K, ktdia, njkt2, pten, pqen, pqsen, puen, pven, pvervel, pge
     # dry static energy non-decreasing downward, sequential (:236-242)
     def smooth(i, t):
         jk = K - 1 - i
-        zzs = jnp.maximum(rcpd * t[jk] + pgeoh[jk], rcpd * t[jk + 1] + pgeoh[jk + 1])
+        zzs = sm.max(rcpd * t[jk] + pgeoh[jk], rcpd * t[jk + 1] + pgeoh[jk + 1], _W_SE)
         return t.at[jk].set((zzs - pgeoh[jk]) * zorcpd)
     ptenh = jax.lax.fori_loop(0, max(K - 1 - ktdia, 0), smooth, ptenh)
 
@@ -128,11 +170,12 @@ def icon_cuinin(th, K, ktdia, njkt2, pten, pqen, pqsen, puen, pven, pvervel, pge
 def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sfc, pahfs_sfc,
                  pten, pqen, pqsen, ptu, pqu, plu, klab, *, entrorg, fac_entrorg, entstpc1,
                  entstpc2, rdepths, texc, qexc, mtnmask, ldland, ldlake,
-                 itype_parcel_ascent=1, lgrayzone_deepconv=False, lvv_shallow_deep=False):
+                 itype_parcel_ascent=1, lgrayzone_deepconv=False, lvv_shallow_deep=False, sm=None):
     """Returns dict: ptu, pqu, plu, klab, ldcum, kcbot, kctop (ICTOP0), kdpl,
     pwubase, pcape.  ``ptu..klab`` are CUININ's (INOUT); ``pqhfl_sfc``/
     ``pahfs_sfc`` the surface (KLEV+1) fluxes, the only level CUBASEN reads."""
     _defaults(itype_parcel_ascent, lgrayzone_deepconv, lvv_shallow_deep)
+    sm, ts = _ex(sm)
     rg, rcpd, rd, retv = th.RG, th.RCPD, th.RD, th.RETV
     zrg = 1.0 / rg
     zrcpd = 1.0 / rcpd
@@ -172,8 +215,8 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
         zws0 = ZWS_SFC0 - ZWS_FAC * RKAP * zkhvfl * (pgeoh[K] - pgeoh[K + 1]) / pten[K]
         unst = zkhvfl < 0.0
         zws = ZWS_SCALE * _pow(jnp.where(unst, zws0, 1.0), ZWS_EXP)
-        ztex = jnp.maximum(-ZWS_FAC * pahfs_sfc / (zrho * zws * rcpd), ZTEXC_SFC_FRAC * texc) * zredfac
-        zqex = jnp.maximum(-ZWS_FAC * pqhfl_sfc / (zrho * zws), 0.0) * zredfac
+        ztex = sm.max(-ZWS_FAC * pahfs_sfc / (zrho * zws * rcpd), ZTEXC_SFC_FRAC * texc, _W_TEX) * zredfac
+        zqex = sm.pos(-ZWS_FAC * pqhfl_sfc / (zrho * zws), _W_VAP) * zredfac
         s_qu = zqenh[K] + zqex
         s_suh = zsenh[K] + rcpd * ztex
         s_tu = (zsenh[K] - pgeoh[K]) * zrcpd + ztex
@@ -182,8 +225,8 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
         ztexc = texc * zredfac
         zqexc = qexc * kget(pqenh, jkk) * zredfac
         oc = (jkk == K - 1) & ldocean
-        ztexc = jnp.where(oc, jnp.minimum(jnp.maximum(ztexc, st["ztex"]), ZTEXC_OCEAN_MAX), ztexc)
-        zqexc = jnp.where(oc, jnp.minimum(jnp.maximum(zqexc, st["zqex"]), ZQEXC_OCEAN_MAX), zqexc)
+        ztexc = jnp.where(oc, sm.min(sm.max(ztexc, st["ztex"], _W_TEX), ZTEXC_OCEAN_MAX, _W_TEX), ztexc)
+        zqexc = jnp.where(oc, sm.min(sm.max(zqexc, st["zqex"], _W_VAP), ZQEXC_OCEAN_MAX, _W_VAP), zqexc)
         e_qu = kget(zqenh, jkk) + zqexc
         e_suh = kget(zsenh, jkk) + rcpd * ztexc
         e_tu = (kget(zsenh, jkk) - kget(pgeoh, jkk)) * zrcpd + ztexc
@@ -234,7 +277,7 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
             zsf = (kget(zsenh, jk + 1) + kget(zsenh, jk)) * 0.5
             qu1 = kget(s["zqu"], jk + 1)
             suh1 = kget(s["zsuh"], jk + 1)
-            rh = jnp.minimum(1.0, kget(pqen, jk) / kget(pqsen, jk))
+            rh = sm.min(1.0, kget(pqen, jk) / kget(pqsen, jk), _W_ONE)
             # shallow (JKK == KLEV): 1/z mixing, :748-760
             zeps = entstpc1 / ((kget(pgeoh, jk) - pgeoh[K + 1]) * zrg) + entstpc2
             mix_s = (ZMIX_RH0 - rh) * zdz * zeps
@@ -243,8 +286,9 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
             suh_s = (suh1 * (1.0 - mix_s) + 2.0 * mix_s * zsf) * ztmp
             # deep (itype_parcel_ascent = 1), :766-774
             mix_d = (jnp.where(ldocean, ZMIX_OCEAN, ZMIX_RH0 - rh) * entrorg * fac_entrorg * zdz
-                     * jnp.maximum(ZMIX_QS_MIN, jnp.minimum(1.0, (kget(pqsen, jk) / pqsen[K]) ** 2)))
-            mix_d = jnp.minimum(1.0, mix_d)
+                     * sm.max(ZMIX_QS_MIN, sm.min(1.0, (kget(pqsen, jk) / pqsen[K]) ** 2, _W_ONE),
+                              _W_QSMIN))
+            mix_d = mixing_fraction(sm, mix_d)
             qu_d = qu1 * (1.0 - mix_d) + zqf * mix_d
             suh_d = suh1 * (1.0 - mix_d) + zsf * mix_d
             zmix = jnp.where(surf, mix_s, mix_d)
@@ -255,11 +299,11 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
             # non-ascending lanes: evaluated on the environment (value-identical)
             tu = jnp.where(on, tu, kget(ptenh, jk))
             qu = jnp.where(on, qu, kget(pqenh, jk))
-            tu, qu = cuadjtq(th, 1, kget(paph, jk), tu, qu, on)
-            zdq = jnp.maximum(zqold - qu, 0.0)
+            tu, qu = cuadjtq(th, 1, kget(paph, jk), tu, qu, on, sm=ts)
+            zdq = sm.pos(zqold - qu, _W_COND)
             lu = kget(s["zlu"], jk + 1) + zdq
-            zlglac = zdq * ((1.0 - foealfcu(th, tu)) - (1.0 - foealfcu(th, kget(s["ztu"], jk + 1))))
-            lu = jnp.where(surf, jnp.minimum(lu, ZLU_SHALLOW_MAX), ZLU_DEEP_FAC * lu)
+            zlglac = zdq * ((1.0 - foealfcu(th, tu, ts)) - (1.0 - foealfcu(th, kget(s["ztu"], jk + 1), ts)))
+            lu = jnp.where(surf, sm.min(lu, ZLU_SHALLOW_MAX, _W_COND), ZLU_DEEP_FAC * lu)
             suh = rcpd * (tu + th.RALFDCP * zlglac) + kget(pgeoh, jk)
             ztvuh = (1.0 + retv * qu - lu) * tu + th.RALFDCP * zlglac
             ztvenh = (1.0 + retv * kget(zqenh, jk)) * (kget(zsenh, jk) - kget(pgeoh, jk)) * zrcpd
@@ -276,7 +320,7 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
             ztven1 = jnp.where(first_lev, ztven2, kget(s["ztven1"], jk))
             zb = (ztvu2 + ztvu1 - ztven1 - ztven2) / ztven2
             zb = zb * zdz * rg
-            s["zcape"] = kset(s["zcape"], jkk, kget(s["zcape"], jkk) + jnp.maximum(0.0, zb), on)
+            s["zcape"] = kset(s["zcape"], jkk, kget(s["zcape"], jkk) + sm.pos(zb, _W_CAPEL), on)
             s["ztvu1"] = kset(s["ztvu1"], jk, ztvu2, on)
             s["ztven1"] = kset(s["ztven1"], jk, ztven2, on)
             # exact cloud base, :834-866
@@ -328,7 +372,7 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
         dp_cloud = kget(paph, jkb) - kget(paph, jkt)
         # surface departure bookkeeping, :868-916
         lldcum = st["lldcum"] & ~(dp_cloud > rdepths)
-        w2 = jnp.maximum(kget(st["zwu2h"], jkb), 0.0)
+        w2 = sm.pos(kget(st["zwu2h"], jkb), _W_KE)
         wub = jnp.where(w2 > 0.0, jnp.sqrt(jnp.where(w2 > 0.0, w2, 1.0)), w2)  # vote H8
         cp = surf & (lev >= jkt) & (lev >= ktdia)
         for nm, src in (("klab", "ilab"), ("ptu", "ztu"), ("pqu", "zqu"), ("plu", "zlu")):

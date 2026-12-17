@@ -14,7 +14,9 @@ One column per call (vmap over columns); arrays 1-based with an unused index 0, 
 levels ``a[1..K]``, half levels ``a[1..K+1]``.  ``x`` is a dict keyed by the Fortran
 argument names; every INOUT array the Fortran does not write keeps its input value
 (vote G2; ICON passes persistent fields there).  ``hard_switches`` selects the exact
-(oracle) or RULE 5 smooth glue switches; the callees are still hard (smoothing next).
+(oracle) or RULE 5 smooth switches of the glue AND every callee (one IfsSmooth passed
+down, vote R3; the callees' smooth sites and kept-hard structure are listed in their
+module docstrings).
 The smooth forms are C1 (second derivatives jump at window edges) and exact outside
 their windows up to the round-off of IfsSmooth's a - (a - b) reconstruction, except the
 downdraught cap, whose 1e-15 regularising gate stays hard (vote G2): where the gate opens,
@@ -231,7 +233,8 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         pqen,
     )
     a = icon_cuinin(
-        th, K, ktdia, p["kcon2"], pten, pqen, pqsen, puen, pven, x["pvervel"], pgeo, paph, pgeoh
+        th, K, ktdia, p["kcon2"], pten, pqen, pqsen, puen, pven, x["pvervel"], pgeo, paph, pgeoh,
+        sm=sm,
     )
     wr = lev >= ktdia
     ptu = jnp.where(wr, a["ptu"], x["ptu"])
@@ -268,6 +271,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         mtnmask=x["mtnmask"],
         ldland=ldland,
         ldlake=ldlake,
+        sm=sm,
     )
     ptu, pqu, plu, ilab = b["ptu"], b["pqu"], b["plu"], b["klab"]
     ldcum, kcbot, ictop0, idpl, pcape = b["ldcum"], b["kcbot"], b["kctop"], b["kdpl"], b["pcape"]
@@ -345,6 +349,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         ictop0,
         idpl,
         x["fac_entrorg"],
+        sm=sm,
     )
     ztenh, zqenh, ldcum, ktype = u["ptenh"], u["pqenh"], u["ldcum"], u["ktype"]
     ptu, pqu, plu, pmfu, zmfub = u["ptu"], u["pqu"], u["plu"], u["pmfu"], u["pmfub"]
@@ -391,6 +396,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         ldland,
         ldlake,
         x["fac_rmfdeps"],
+        sm=sm,
     )
     idtop, llddraf = d["kdtop"], d["lddraf"]
     d = icon_cuddrafn(
@@ -413,6 +419,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         d["pmfds"],
         d["pmfdq"],
         d["pdmfdp"],
+        sm=sm,
     )
     ztd, zqd, pmfd, zmfds, zmfdq, zdmfdp = (
         d["ptd"],
@@ -601,6 +608,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         x["pmflxr"],
         x["pmflxs"],
         pmfdde_rate,
+        sm=sm,
     )
     pqsen, ktype, llddraf, pmfu, pmfd = (
         fl["pqsen"],
