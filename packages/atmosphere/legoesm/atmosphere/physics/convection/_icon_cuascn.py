@@ -185,7 +185,8 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         on = llo3 & llflag
         mfu1 = g("pmfu", jk + 1)
         zdmfde = jnp.minimum(zdmfde, ZDETR_MAX * mfu1)
-        rh = jnp.minimum(1.0, kget(pqen, jk) / kget(pqsen, jk))
+        # G4: finite denominators in discarded lanes (SATUR leaves pqsen 0 above its range)
+        rh = jnp.minimum(1.0, kget(pqen, jk) / jnp.where(on, kget(pqsen, jk), 1.0))
         zo = -zentrorg * (rh - 1.0) * (kget(pgeoh, jk) - kget(pgeoh, jk + 1)) * zrg
         zo = jnp.minimum(ZOENTR_MAX, zo) * mfu1
         zoentr = jnp.where(on & (jk == s["kcbot"]), zo, s["zoentr"])
@@ -283,8 +284,9 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         zbuo = jnp.where(inc & neg, zbc - th_new * (1.0 + retv * qh_new), zbuo)
         s["zbuo"] = kset(s["zbuo"], jk, zbuo, cond)
         teh, qeh = g("ptenh", jk), g("pqenh", jk)
-        zbuoc = (zbuo / (teh * (1.0 + retv * qeh))
-                 + g("zbuo", jk + 1) / (g("ptenh", jk + 1) * (1.0 + retv * g("pqenh", jk + 1)))) * 0.5
+        zbuoc = (zbuo / jnp.where(inc, teh * (1.0 + retv * qeh), 1.0)
+                 + g("zbuo", jk + 1)
+                 / jnp.where(inc, g("ptenh", jk + 1) * (1.0 + retv * g("pqenh", jk + 1)), 1.0)) * 0.5
         zdkbuo = (kget(pgeoh, jk) - kget(pgeoh, jk + 1)) * ZFACBUO * zbuoc
         zdken = jnp.minimum(1.0, (1.0 + Z_CWDRAG) * jnp.where(zdmfen > 0.0, zdmfen, zdmfde)
                             / jnp.maximum(rmfcmin, mfu1))
@@ -298,8 +300,8 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         mfu_k = jnp.where(neg, mfu1 + zdmfen - zdmfde, g("pmfu", jk))
         lude_k = jnp.where(neg, g("plu", jk + 1) * zdmfde, g("plude", jk))
         org = zbuo > ZBUO_ORG
-        prof = (kget(pqsen, jk) / kget(pqsen, s["kcbot"])) ** 3
-        rhm = jnp.minimum(1.0, kget(pqen, jk - 1) / kget(pqsen, jk - 1))
+        prof = (kget(pqsen, jk) / jnp.where(inc, kget(pqsen, s["kcbot"]), 1.0)) ** 3
+        rhm = jnp.minimum(1.0, kget(pqen, jk - 1) / jnp.where(inc, kget(pqsen, jk - 1), 1.0))
         zo = (zentrorg * (p["rentrain"][0] - p["rentrain"][1] * rhm)
               * (kget(pgeoh, jk - 1) - kget(pgeoh, jk)) * zrg * jnp.minimum(1.0, prof))
         zo = jnp.minimum(ZOENTR_MAX, zo) * mfu_k
