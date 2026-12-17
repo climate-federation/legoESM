@@ -7,7 +7,7 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=240G
 #SBATCH --constraint=a100_80
-#SBATCH --time=02:00:00
+#SBATCH --time=03:30:00
 #SBATCH --output=/scratch/b/b381103/oceanwb/logs/%x_%j.out
 set -euo pipefail
 REPO=/scratch/b/b381103/oceanwb/wt_energy
