@@ -268,7 +268,7 @@ _ICON_RCPL = 3.1733                 # rcpl = cp_d/cp_l - 1 (clw = (rcpl+1)*cpd)
 _ICON_CP_V = 1850.0                 # mo_thdyn_functions cp_v
 _ICON_CI = 2108.0                   # mo_thdyn_functions ci
 _ICON_PI = 3.14159265358979323846264338327950288   # iconmath mo_math_constants pi
-_C1ES = 610.78                      # init_satpres_coeffs c1es
+_C1ES = 610.78                      # satcurve-ok: ICON init_satpres_coeffs c1es (oracle)
 # (c3les, c3ies, c4les, c4ies) per itype_satpres (1 = DWD/COSMO, 2 = IFS)
 _SATPRES = {1: (17.269, 21.875, 35.86, 7.66), 2: (17.502, 22.587, 32.19, -0.7)}
 
@@ -481,6 +481,9 @@ def _fixed_constants() -> dict[str, float]:
         sgdepw_b=_SGDEPW_B, ssdepe_a=_SSDEPE_A, ssdepe_b=_SSDEPE_B, sgdepe_a=_SGDEPE_A,
         sgdepe_b=_SGDEPE_B, evap_a=_EVAP_A, evap_b=_EVAP_B, evap_c=_EVAP_C, n0fac_q=_N0FAC_Q,
     )
+    # read by the ICON effective-radius port (get_params_for_reff_coefficients /
+    # get_cloud_number; vote E2 in .physics-validator/icon_oracle/effective_radius/port/RULES.md)
+    f.update(zami=_ZAMI, zbms=_ZBMS, cloud_num=_ICON_CLOUD_NUM)
     f.update({f"mma{i + 1}": v for i, v in enumerate(_MMA)})
     f.update({f"mmb{i + 1}": v for i, v in enumerate(_MMB)})
     return f
@@ -504,7 +507,7 @@ def _powi4(x):
     return x2 * x2
 
 
-def _poly_n0s(m, ztc, nnr):
+def poly_n0s(m, ztc, nnr):
     """gscp_graupel.f90:769-775 Field et al. (2005) moment polynomial, Fortran order."""
     return (m[0] + m[1] * ztc + m[2] * nnr + m[3] * ztc * nnr + m[4] * (ztc * ztc)
             + m[5] * (nnr * nnr) + m[6] * (ztc * ztc) * nnr + m[7] * ztc * (nnr * nnr)
@@ -618,8 +621,8 @@ def _level(c, opts, sw, carry, x):
     else:
         ztc = smooth_max_c1(smooth_min_c1(tg - t0, c["n0s_tc_max"], wt), c["n0s_tc_min"], wt)
     nnr = c["n0s_nnr"]
-    alf = _exp(_poly_n0s([c[f"mma{i}"] for i in range(1, 11)], ztc, nnr) * c["zlog_10"])
-    bet = _poly_n0s([c[f"mmb{i}"] for i in range(1, 11)], ztc, nnr)
+    alf = _exp(poly_n0s([c[f"mma{i}"] for i in range(1, 11)], ztc, nnr) * c["zlog_10"])
+    bet = poly_n0s([c[f"mmb{i}"] for i in range(1, 11)], ztc, nnr)
     m2s = sw.safe(qsg * rhog / c["zams"], llqs)
     m3s = alf * _exp(bet * _log(m2s))
     hlp = c["zn0s1"] * _exp(c["zn0s2"] * ztc)
@@ -1099,12 +1102,10 @@ def icon_graupel_microphysics(
     between satad #1 and graupel and rediagnoses the pressure after satad #1
     (this call passes ``p_full`` unchanged); ICON's moist physics starts at
     ``kstart_moist`` (``htop_moist_proc`` = 22.5 km), this call at the top.
-    At the default widths the adjustment's smooth positivity floor puts
-    2.8e-8 kg/kg of cloud water (and as much negative vapour) into a fully
-    dry cell (measured; ICON's satad leaves it dry; vote R3: recorded, the
-    adjustment is reused unchanged); graupel's ``MAX(0, qv)`` then clips the
-    vapour debt, a net water source (fully dry column: 7.2e-4 kg/m^2 on the
-    first call, then ~7e-7 kg/m^2 per 60 s call, ``port/RULES.md``).  The
+    The adjustment condenses nothing at or below saturation (one-sided
+    smooth forms since 2026-12-16), so a fully dry column stays exactly dry
+    (``port/dry_column_probe.py``: 0 water created over 1000 calls; the
+    softplus forms used before created 9.0e-4 kg/m^2 on the first call).  The
     adjustment's 5000 Pa gate is a sigmoid (``gsam_satadj_p_min_width_pa``):
     half weight at 5000 Pa, fading out below, so the state can leave there
     supersaturated.

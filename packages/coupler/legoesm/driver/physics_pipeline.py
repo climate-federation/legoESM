@@ -393,6 +393,8 @@ class PhysicsPipeline:
         self._cloud_diagnostic_condensate_scheme = None
         self._cloud_adiabatic_lwc_rate = None
         self._cloud_saturation_scheme = None
+        self._cloud_r_eff_scheme = None
+        self._cloud_icon_reff_hard_limit = None
         self._cloud_cover_condensate_q_ref = None
         # Convection scheme name + grid/vertical-coordinate objects for
         # grid-operator-backed convection inputs (moisture convergence,
@@ -3002,6 +3004,8 @@ class PhysicsPipeline:
                 self, "_clubb_cf_override_floor", None),
             saturation_scheme=getattr(
                 self, "_cloud_saturation_scheme", None),
+            r_eff_scheme=getattr(self, "_cloud_r_eff_scheme", None),
+            icon_reff_hard_limit=getattr(self, "_cloud_icon_reff_hard_limit", None),
             cover_condensate_q_ref=getattr(
                 self, "_cloud_cover_condensate_q_ref", None),
             clubb_mf_cloud=getattr(self, "_clubb_mf_cloud", None),
@@ -6177,6 +6181,9 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
         config, 'cloud_clubb_mf_cldfrac_fac', None)
     pipeline._cloud_saturation_scheme = getattr(
         config, 'cloud_saturation_scheme', None)
+    pipeline._cloud_r_eff_scheme = getattr(config, 'cloud_r_eff_scheme', None)
+    pipeline._cloud_icon_reff_hard_limit = getattr(
+        config, 'cloud_icon_reff_hard_limit', None)
     pipeline._cloud_cover_condensate_q_ref = getattr(
         config, 'cloud_cover_condensate_q_ref', None)
     # Marine-Sc albedo lever: blend strength toward diagnostic-CLUBB cf in the BL
