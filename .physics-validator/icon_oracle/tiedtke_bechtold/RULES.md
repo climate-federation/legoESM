@@ -193,9 +193,9 @@ KNOWN DIFFERENCES and host mappings:
   pre-convection tendencies and missing omega is zero.
 - PTENT is delivered as a constant-pressure temperature increment (W17).
   ICON applies cpd/cvd after the call (mo_nwp_conv_interface.f90:191,664).
-  The combined condensate source comes from PTENRHOL + PTENRHOI and the
-  precipitation source from the divergence of PMFLXR + PMFLXS. The host's
-  frozen surface flux is PMFLXS(KLEV+1).
+  PTENRHOL and PTENRHOI feed the existing host liquid and ice tendencies,
+  respectively. The precipitation source comes from the divergence of
+  PMFLXR + PMFLXS. The host's frozen surface flux is PMFLXS(KLEV+1).
 
 ## Task B grid and driver wiring (X1–X8)
 
@@ -270,6 +270,35 @@ KNOWN DIFFERENCES
 
 ## Evidence
 
+- Review of `2b8d4a8862`, F1. On the 24 base fixture columns run through the
+  smooth host setup (legoESM constants, 13 km, 600 s), the column-integrated
+  fusion energy of detrained ice reached 687.24 W/m² against 20,774.05 W/m²
+  of convective heating in STRESS c1. Ice was detrained in 10 columns.
+  Its fusion-energy rate was 1.00–7.82% of heating in those columns. The
+  seam now publishes each phase directly and the smoke budget uses the
+  published ice tendency.
+- F3. A discarded momentum-cap lane with zero updraft mass flux returns a
+  scale of 1 in both modes. Its pressure-cap derivative is NaN in the hard
+  branch and zero through the guarded smooth sequential cap (G4). The hard
+  branch retains the oracle expression.
+- F4. CUDTDQN uses the R5 cold-side liquid-fraction ramp through FOELHMCU
+  (mo_cuflxtends.f90:858,887).
+  In the synthetic two-active-level column in the gradient test, at 0.1 mK
+  below freezing the heating derivative changes from `-8.572e-5` to
+  `-1.826e-6 s^-1`. At freezing it changes from `-2.143e-5` to zero.
+  The implicit-solve masks stay hard as specified in R2. No base fixture
+  temperature enters the 0.0187 K ramp (0/5,172 across four arms). The
+  remeasurement reproduced all 3,264 stored gaps and both enthalpy tables
+  at recorder precision, with 84/84 invariants.
+- F6. `L32_MTN03` and `L32_MTN10` each set the mask on 9 of 16 L32 columns.
+  The g229 rebuild used gfortran 8.5.0, glibc 2.28, ICON `7de853356c`,
+  and oracle library `e8aec167abb9ebef`. Both no-flag and coverage builds
+  agree with the oracle over all 2,980 rebanked arrays. The original 16
+  files retain their array bytes. New CUININ/CUBASEN comparisons are
+  200/200 bitwise and end-to-end CUMASTRN is 272/272 bitwise with 56/56
+  invariants. The mutant that sets zredfac to 1 differs on 74/200 stage
+  arrays (mo_cuinit.f90:721–723,748–750).
+
 - W9 hard-path rerun with the glibc hooks and x64 SSE4.2 flags: 408/408
   CUMASTRN outputs bitwise and 84/84 invariants in each of the base,
   random-start, column-alone, and three fuzz banks. Per-stage reruns:
@@ -343,6 +372,19 @@ CUBASEN dead locals: ZUU/ZVU momentum sums, LDSC/KBOTSC, ZDTVTRIG, LL_LDBASE.
 Non-default static switches raise: itype_parcel_ascent = 2, lgrayzone_deepconv,
 lvv_shallow_deep. Coverage of the reached code: `banked/coverage_summary.txt`
 (mo_adjust 23 % of lines: the unreachable KCALLs and SATUR's kflag 2 path).
+
+## OPEN
+
+- F2. ICON's LMFUVDIS heating compensates the instantaneous wind work. The
+  pipeline's cross-work closure removes the pairwise terms and leaves
+  `0.5 * dt**2 * (du**2 + dv**2)` from convection's own wind update.
+  Integrated with layer mass on the 24 smooth host-setup columns at 600 s,
+  the term is positive in 11 columns and peaks at 16,989.61 J/m² per step
+  (28.32 W/m², 1.69% of the same column's convective heating, L32 c14).
+- F5. The oracle fixtures supply K700 from the 0.7 pressure ratio. The host
+  seam uses ICON's `700 / 1013.25` (mo_nwp_phy_init.f90:219,1395) and finds
+  a level one step higher in 18 of 24 columns. The Fortran and hard port
+  compare with the same banked index.
 
 ## Wiring votes W5-W21 (2026-12-17; author Claude / GLM glm-5.4 / codex low effort: A/A/A on every item)
 

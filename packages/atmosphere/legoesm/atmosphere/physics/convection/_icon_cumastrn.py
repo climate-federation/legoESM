@@ -886,6 +886,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         ptent,
         ptenq,
         zero,
+        sm=sm,
     )
     ptent, ptenq = t["ptent"], t["ptenq"]
 

@@ -14,8 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
-from legoesm.atmosphere.physics._ifs_thermo import foealfcu, lego_thermo
+from legoesm.atmosphere.physics._ifs_thermo import lego_thermo
 from legoesm.atmosphere.physics.convection import _icon_faithful as seam
 from legoesm.atmosphere.physics.convection._icon_cumastrn import (
     icon_cumastrn,
@@ -171,14 +170,14 @@ def test_hard_seam_bitwise_vs_direct_cumastrn(name):
             r = jax.vmap(lambda col: icon_cumastrn(TH, K, 1, DT, p, col))(a)
             return (
                 r["ptent"][:, 1:] - a["ptent"][:, 1:], r["ptenq"][:, 1:] - a["ptenq"][:, 1:],
-                (r["ptenrhol"][:, 1:] + r["ptenrhoi"][:, 1:]) * (dz / dp),
+                r["ptenrhol"][:, 1:] * (dz / dp), r["ptenrhoi"][:, 1:] * (dz / dp),
                 (TH.RG / dp) * jnp.diff(r["pmflxr"][:, 1:] + r["pmflxs"][:, 1:], axis=1),
                 r["pmflxs"][:, -1], r["pcape"], r["ldcum"], r["ptenu"][:, 1:],
                 r["ptenv"][:, 1:], r["pmfu"][:, 1:], r["pmflxr"][:, -1] + r["pmflxs"][:, -1],
             )
 
         expected = jax.jit(reference)(jax.tree.map(lambda a: a[cols], direct), dphi[cols], dp[cols])
-        actual = (y.dT_dt, y.dq_v_dt, y.dq_c_conv_dt, y.dq_r_conv_dt, y.precip_frozen_sfc,
+        actual = (y.dT_dt, y.dq_v_dt, y.dq_c_conv_dt, y.dq_i_conv_dt, y.dq_r_conv_dt, y.precip_frozen_sfc,
                   y.cape, y.convective_mask, y.du_dt_conv, y.dv_dt_conv, mu)
         for a, b in zip(actual, expected[:-1]):
             _bitwise(a[cols], b)
@@ -227,13 +226,12 @@ def test_icon_public_single_column_48_steps(name):
         o, mu, noise = advance(x)
         assert all(np.all(np.isfinite(a)) for a in jax.tree.leaves((o, mu, noise)))
         dry = jnp.sum(mass * o.dq_v_dt, axis=1)
-        cloud = jnp.sum(mass * o.dq_c_conv_dt, axis=1)
+        liquid = jnp.sum(mass * o.dq_c_conv_dt, axis=1)
+        ice = jnp.sum(mass * o.dq_i_conv_dt, axis=1)
         precip = jnp.sum(mass * o.dq_r_conv_dt, axis=1)
-        water = jnp.abs(dry + cloud + precip) / jnp.maximum(jnp.abs(precip), DRY_FLOOR)
+        water = jnp.abs(dry + liquid + ice + precip) / jnp.maximum(jnp.abs(precip), DRY_FLOOR)
         assert np.max(water) <= 1e-10, (name, step, np.asarray(water))
         heat = jnp.sum(mass * TH.RCPD * o.dT_dt, axis=1)
-        ice_fraction = 1 - foealfcu(TH, x["pten"], IfsSmooth(False))
-        ice = jnp.sum(mass * ice_fraction * o.dq_c_conv_dt, axis=1)
         residual = heat + TH.RLVTT * dry - (TH.RLSTT - TH.RLVTT) * (ice + o.precip_frozen_sfc)
         peak_residual = float(jnp.max(jnp.abs(residual)))
         peak_heat = float(jnp.max(jnp.abs(heat)))

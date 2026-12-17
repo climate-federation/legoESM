@@ -16,8 +16,8 @@ negative-total-flux fixer (the IFS port's conservative nonneg_precip form; the a
 amount goes to ICON's own sink, PDMFDP above cloud base, PDMFUP below) take C1 forms
 (``_S_*``, 0.01 x the 2nd percentile over the ICON fixtures), FOE* their own (vote R5).
 KNOWN DIFFERENCE, kept hard in both modes: the level/flag masks (active levels, IDBAS,
-the KTYPE = 3 squares), the ZRFL_MIN gate and denominator.  CUDTDQN/CUDUDV/CUBIDIAG
-switch only on level masks (structural) and the pivot guard: nothing to smooth.
+the KTYPE = 3 squares), the ZRFL_MIN gate and denominator. The implicit-solve masks
+and pivot guard in CUDTDQN/CUDUDV/CUBIDIAG also stay hard.
 """
 from __future__ import annotations
 
@@ -324,10 +324,13 @@ def _implicit(th, K, ktdia, ptsphy, kctop, ldcum, zdp, mf, tend, x0):
 
 def icon_cudtdqn(th, K, ktdia, ptsphy, kctop, kdtop, ldcum, lddraf, paph, pgeoh, pgeo, pten, ptenh,
                  pqen, pqenh, pqsen, plglac, plude, pmfu, pmfd, pmfus, pmfds, pmfuq, pmfdq, pmful,
-                 pdmfup, pdpmel, ptent, ptenq, penth):
+                 pdmfup, pdpmel, ptent, ptenq, penth, *, sm=None):
     """ICON CUDTDQN (RMFSOLTQ = 1, LEPCLD, not LPHYLIN; PSNDE = 0 as LMFDSNOW is off).
     PENTH is INTENT(OUT) and written on KTDIA..KLEV only; above KTDIA (JK < KTDIA) the
     port passes its input through (undefined in the Fortran).
+    KNOWN DIFFERENCE: FOELHMCU uses the C1 cold-side liquid-fraction clip
+    (0.0187 K, R5) in smooth mode. The temperature tendency gaps are banked
+    in smooth_gaps.json. With sm=None or hard switches the clip is exact.
     Returns dict: ptent, ptenq, penth."""
     rg, rcpd, rlmlt = th.RG, th.RCPD, th.RLMLT
     lev = jnp.arange(K + 1)
@@ -348,7 +351,7 @@ def icon_cudtdqn(th, K, ktdia, ptsphy, kctop, kdtop, ldcum, lddraf, paph, pgeoh,
     dd = on & lddraf & (lev >= kdtop)
     zmfds = jnp.where(dd, pmfds - pmfd * zs, pmfds)
     zmfdq = jnp.where(dd, pmfdq - pmfd * zq, pmfdq)
-    zalv = foelhmcu(th, pten)
+    zalv = foelhmcu(th, pten, None if sm is None or sm.hard else sm)
     dtdt = zdp * zorcpd * (nx(zmfus) - zmfus + nx(zmfds) - zmfds
                            + (rlmlt * plglac - rlmlt * pdpmel
                               - zalv * (nx(pmful) - pmful - plude - pdmfup)))

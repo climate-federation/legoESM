@@ -64,7 +64,7 @@ def thermo(o, sets):
 def cmd_fixtures(lib, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     o = orc.Oracle(lib)
-    sets = {s: fx.build(s) for s in fx.SETS}
+    sets = {s: fx.build(s) for s in (*fx.SETS, *fx.MOUNTAIN_SETS)}
     lego = fx.lego_consts()
     for arm, (mode, rsltn) in fx.ARMS.items():
         for s, d in sets.items():
@@ -80,7 +80,7 @@ def cmd_fixtures(lib, out_dir):
             print(f"{arm} {s}: ldcum={res['ildcum'].tolist()} ktype={res['ktype'].tolist()} "
                   f"kcon=({st['kcon1']},{st['kcon2']}) tau={st['tau']:.4g}")
         o.init(mode, rsltn, sets["L137"]["pmean"], lego if mode == 2 else None)
-        np.savez(out_dir / f"{arm}_thermo.npz", **thermo(o, sets))
+        np.savez(out_dir / f"{arm}_thermo.npz", **thermo(o, {s: sets[s] for s in fx.SETS}))
     print(f"RESULT fixtures banked: {len(list(out_dir.glob('*.npz')))} files in {out_dir}")
 
 

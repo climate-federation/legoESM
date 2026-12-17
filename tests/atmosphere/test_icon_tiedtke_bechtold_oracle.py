@@ -60,6 +60,24 @@ def test_cuinit_mutant_is_caught():
     assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
 
 
+MOUNTAIN_SETS = "L32_MTN03,L32_MTN10"
+
+
+@pytest.mark.parametrize("stage,count", [("cuinit", 200), ("cumastrn", 272)])
+def test_mountain_fixtures_bitwise_vs_icon_oracle(stage, count):
+    r = _run("--stage", stage, "--libm-exp", "--sets", MOUNTAIN_SETS)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert (f"RESULT {stage} port-vs-oracle stage={stage} libm_exp=True mutant=None: "
+            f"{count}/{count} bitwise ALL BITWISE") in r.stdout
+
+
+def test_mountain_reduction_mutant_is_caught():
+    r = _run("--stage", "cuinit", "--libm-exp", "--sets", MOUNTAIN_SETS,
+             "--mutant", "cubasen_zredfac")
+    assert r.returncode == 0 and "(CAUGHT)" in r.stdout, r.stdout[-3000:] + r.stderr[-3000:]
+    assert "cubasen pcape" in r.stdout
+
+
 # In-situ stages: each routine on the oracle's own CUMASTRN inputs (trace dumps of
 # banked/trace, job 11790727; instrumented CUMASTRN outputs 444/444 bitwise).
 TRACE_STAGES = [("cuascn", 288, "cuascn_detr"), ("cudescn", 228, "cuddrafn_entr"),
@@ -314,6 +332,42 @@ def test_cumastrn_smooth_gradients():
     assert "RESULT smooth grads: 12/12 cases finite; 12/12 convecting cases nonzero" in r.stdout
 
 
+def test_cudtdqn_smooth_liquid_fraction_check_grads():
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
+    from legoesm.atmosphere.physics.convection._icon_cuflxn import icon_cudtdqn
+
+    with jax.enable_x64(True):
+        th = T.lego_thermo()
+        sm = IfsSmooth(False)
+        paph = jnp.array([0.0, 50_000.0, 65_000.0, 80_000.0, 100_000.0])
+        half_zero = jnp.zeros_like(paph)
+        zero = jnp.zeros(4)
+        q = jnp.full_like(zero, 0.01)
+        # With only a condensate flux through the lowest full level, its
+        # heating depends on temperature through FOELHMCU.
+        pmful = zero.at[3].set(0.01)
+
+        @jax.jit
+        def heating(t):
+            temperature = jnp.full_like(zero, th.RTWAT).at[3].set(t)
+            return icon_cudtdqn(
+                th, 3, 1, 600.0, jnp.int32(2), jnp.int32(2), True, False,
+                paph=paph, pgeoh=half_zero, pgeo=zero, pten=temperature,
+                ptenh=temperature, pqen=q, pqenh=q, pqsen=q, plglac=zero,
+                plude=zero, pmfu=zero, pmfd=zero, pmfus=zero, pmfds=zero,
+                pmfuq=zero, pmfdq=zero, pmful=pmful, pdmfup=zero, pdpmel=zero,
+                ptent=zero, ptenq=zero, penth=zero, sm=sm,
+            )["ptent"][3]
+
+        freezing = jnp.asarray(th.RTWAT)
+        inside_window = freezing - 0.25 * T._W_TCU
+        check_grads(heating, (inside_window,), order=1, eps=1e-5, atol=1e-8, rtol=1e-3)
+        assert jax.grad(heating)(inside_window) < 0
+        np.testing.assert_allclose(jax.grad(heating)(freezing), 0.0, atol=1e-12, rtol=0)
+
+
 def test_cumastrn_smooth_cap_and_sqrt_check_grads():
     """Per-site (vote S10): the smooth sequential cap inside its window and the safe sqrt
     at 0, jax.test_util.check_grads (x64)."""
@@ -404,6 +458,9 @@ WIRED_CALLS = {
     ('foealfcu', 'cuflxn', True): 2,
     ('foealfcu', 'cuinit', True): 2,
     ('foealfcu', 'cumastrn', True): 1,
+    ('foelhmcu', 'cuflxn', False): 1,
+    ('foelhmcu', 'cuflxn', True): 1,
+    ('foelhmcu', 'cudescn', False): 1,
     ('ge', 'cuascn:T'): 1,
     ('gt', 'cuascn:BUO'): 1,
     ('gt', 'cuascn:CAPE'): 1,
@@ -446,7 +503,7 @@ WIRED_CALLS = {
     ('on', 'cudescn:DDEN'): 1,
     ('on', 'cuflxn:PFLX'): 3,
     ('on', 'cuflxn:TFRZ'): 1,
-    ('pos', '?'): 42,
+    ('pos', '?'): 43,
     ('pos', 'cuascn:COND'): 5,
     ('pos', 'cuascn:MF'): 3,
     ('pos', 'cuascn:ONE|cudescn:ONE|cuinit:ONE'): 1,
@@ -470,7 +527,8 @@ def test_cumastrn_smooth_call_sites_wired(monkeypatch):
     """Codex round 4: the per-site tests above exercise the primitives only.  Trace the smooth
     scheme (eval_shape, no compute) and pin the IfsSmooth call counts per class width (glue and
     callees, vote R7c; a width shared by several classes is labelled with all of them) and
-    whether each module's foealfcu gets the smooth phase split (G5): replacing a site's call (e.g. the TIME/VEL/HEAT bounds, which have no fixture
+    whether each module's foealfcu or foelhmcu gets the smooth phase split (G5/R5):
+    replacing a site's call (e.g. the TIME/VEL/HEAT bounds, which have no fixture
     samples in-window) by a hard form changes a count.  A call whose result is discarded is
     not detected: this pins call counts, not data flow."""
     import collections
@@ -504,11 +562,12 @@ def test_cumastrn_smooth_call_sites_wired(monkeypatch):
         setattr(Rec, nm, f)
     monkeypatch.setattr(M, "IfsSmooth", Rec)
     for mn, mod in mods.items():
-        if hasattr(mod, "foealfcu"):
-            def fa(th, t, sm=None, _f=mod.foealfcu, _m=mn):
-                calls[("foealfcu", _m, sm is not None)] += 1
-                return _f(th, t, sm)
-            monkeypatch.setattr(mod, "foealfcu", fa)
+        for name in ("foealfcu", "foelhmcu"):
+            if hasattr(mod, name):
+                def phase(th, t, sm=None, _f=getattr(mod, name), _m=mn, _name=name):
+                    calls[(_name, _m, sm is not None and not sm.hard)] += 1
+                    return _f(th, t, sm)
+                monkeypatch.setattr(mod, name, phase)
     with jax.enable_x64(True):
         name, th, K, ktdia, dt, p, x, _ = next(cp.cumastrn_cases(FIX, PV / "banked" / "trace", ["L32"]))
         jax.eval_shape(jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False)), x)

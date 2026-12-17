@@ -3295,5 +3295,7 @@
   "N40 STRESS pvddraf c2": 2.143493e-16
  },
  "ke_tol": 1e-14,
- "measured_at": "ffb623c462"
+ "measured_at": "ffb623c462",
+ "remeasured_at": "2b8d4a8862 with the F4 worktree fix",
+ "remeasure_note": "F4 applies the R5 cold-side FOELHMCU clip in CUDTDQN. None of the 5172 base fixture temperatures across the four arms lies in the open 0.0187 K transition interval. All 3264 gaps and both enthalpy tables reproduce the stored values at recorder precision."
 }

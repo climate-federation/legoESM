@@ -104,14 +104,14 @@ def pad(a):
     return np.concatenate([np.zeros_like(a[:, :1]), a], axis=1)
 
 
-def cuinit_stage(fix, mutant):
+def cuinit_stage(fix, mutant, sets=SETS):
     """SATUR + CUININ + CUBASEN chained on the port's own outputs, every arm and set."""
     if mutant == "cubasen_zmix":   # RH offset of the test-parcel mixing 1.3 -> 1.25: must fail
         C.ZMIX_RH0 = 1.25
     checks = []
     for arm in ARMS:
         th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
-        for s in SETS:
+        for s in sets:
             c = np.load(fix / f"{arm}_{s}.npz")
             st = json.loads(str(c["state"]))
             K = c["in_pten"].shape[1]
@@ -128,7 +128,10 @@ def cuinit_stage(fix, mutant):
                                    pten, pqen, pqsen, a["ptu"], a["pqu"], a["plu"], a["klab"],
                                    entrorg=st["entrorg"], fac_entrorg=fac, entstpc1=st["entstpc1"],
                                    entstpc2=st["entstpc2"], rdepths=st["rdepths"], texc=st["texc"],
-                                   qexc=st["qexc"], mtnmask=mtn, ldland=land, ldlake=lake)
+                                   qexc=st["qexc"],
+                                   # CUBASEN uses mtnmask solely in zredfac = 1 / (1 + mtnmask).
+                                   mtnmask=0.0 if mutant == "cubasen_zredfac" else mtn,
+                                   ldland=land, ldlake=lake)
                 return a, b
             a, b = jax.jit(jax.vmap(col))(
                 P["pten"], P["pqen"], qs, P["puen"], P["pven"], P["pvervel"], P["pgeo"], P["paph"],
@@ -563,10 +566,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix", type=Path)
     ap.add_argument("--libm-exp", action="store_true")
-    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cutend_rmfsol", "cumastrn_ddlim", "sucumf_zres"])
+    ap.add_argument("--mutant", choices=["satur_openifs", "cubasen_zmix", "cubasen_zredfac",
+                                        "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb",
+                                        "cutend_rmfsol", "cumastrn_ddlim", "sucumf_zres"])
     ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn", "sucumf"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
-    ap.add_argument("--sets", default=",".join(SETS), help="cumastrn stage: fixture set names")
+    ap.add_argument("--sets", default=",".join(SETS), help="cuinit and cumastrn stages: fixture set names")
     ap.add_argument("--smooth", choices=["gaps", "scales", "grads", "grads-hard"], default=None,
                     help="cumastrn stage, RULE 5: per-case gaps of the smooth glue, or its window scales")
     a = ap.parse_args()
@@ -616,8 +621,10 @@ def main():
         stage = {"cuascn": cuascn_stage, "cudescn": cudescn_stage, "cuflxn": cuflxn_stage,
                  "cutend": cutend_stage}[a.stage]
         checks = stage(a.trace or a.fix.parent / "trace", a.fix, a.mutant)
+    elif a.stage == "cuinit":
+        checks = cuinit_stage(a.fix, a.mutant, a.sets.split(","))
     else:
-        checks = (thermo_stage if a.stage == "thermo" else cuinit_stage)(a.fix, a.mutant)
+        checks = thermo_stage(a.fix, a.mutant)
     bad = [n for n, ok in checks if not ok]
     for n in bad[:40]:
         print("NOT BITWISE", n)

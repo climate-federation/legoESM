@@ -10,7 +10,9 @@ numbers going to the oracle and to the port:
   plitot = lit, plen = foealfa(T)*lit (ICON native constants), pien = lit - plen;
   pahfs/pqhfl  zero except level klev+1 = the fixture's ahfs/qhfl (IFS sign, negative
                up, as mo_nwp_conv_interface.f90:300 fills z_shfl/z_qhfl);
-  trop_mask    1 for even column index, 0 for odd; mtnmask 0; ldlake F; LDSHCV T;
+  trop_mask    1 for even column index, 0 for odd; ldlake F; LDSHCV T;
+  mtnmask      0 in the base sets; L32_MTN03 and L32_MTN10 repeat L32 with
+               mountain masks of 0.3 and 1.0 on its land columns;
   fac_entrorg = fac_rmfdeps = 1; pcloudnum 1e8 m-3; cell_area 1e8 m2; iseed 0;
   k650/k950    mo_nwp_phy_init.f90:1366-1386 from the column's height above ground;
   k700         mo_nwp_phy_init.f90:1391-1400 with the column's own p_full as reference;
@@ -26,6 +28,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 IFS_FIX = REPO / "tests" / "atmosphere" / "oracle_fixtures" / "bechtold_ifs.npz"
 SETS = ("L32", "L137", "STRESS")
+MOUNTAIN_SETS = {"L32_MTN03": ("L32", 0.3), "L32_MTN10": ("L32", 1.0)}
 ARMS = {"N13": (1, 13.0e3), "N40": (1, 40.0e3), "L13": (2, 13.0e3), "L40": (2, 40.0e3)}
 PTSPHY = 600.0                 # mo_nwp_phy_nml.f90:201 dt_conv_def
 # mo_physical_constants.f90 / mo_nwp_phy_init.f90 values used only to build inputs
@@ -81,6 +84,7 @@ def level_indices(hag, p_full):
 
 
 def build(set_name):
+    set_name, mountain_mask = MOUNTAIN_SETS.get(set_name, (set_name, 0.0))
     f = np.load(IFS_FIX)
     g = lambda k: np.array(f[f"{set_name}_{k}"], dtype=np.float64)
     T, q = g("T"), g("q")
@@ -99,11 +103,12 @@ def build(set_name):
     z = np.zeros((n, nlev + 1)); pahfs = z.copy(); pqhfl = z.copy()
     pahfs[:, -1], pqhfl[:, -1] = g("ahfs"), g("qhfl")
     one = np.ones(n)
+    land = g("land") > 0.5
     return dict(
         names=np.array(f[f"{set_name}_names"]), klev=nlev, ktdia=ktdia, pmean=pref(zbar),
-        ildland=(g("land") > 0.5).astype(np.int32), ildlake=np.zeros(n, np.int32),
+        ildland=land.astype(np.int32), ildlake=np.zeros(n, np.int32),
         k950=k950, k650=k650, k700=k700, trop_mask=(np.arange(n) % 2 == 0).astype(np.float64),
-        mtnmask=np.zeros(n), pten=T, pqen=q, puen=g("u"), pven=g("v"), plitot=lit,
+        mtnmask=np.where(land, mountain_mask, 0.0), pten=T, pqen=q, puen=g("u"), pven=g("v"), plitot=lit,
         pvervel=g("omega"), plen=plen, pien=lit - plen, shfl_s=g("ahfs"), qhfl_s=g("qhfl"),
         pqhfl=pqhfl, pahfs=pahfs, pap=p_full, paph=p_half, pgeo=pgeo, pgeoh=pgeoh,
         zdph=p_half[:, 1:] - p_half[:, :-1], zdgeoh=pgeoh[:, :-1] - pgeoh[:, 1:],

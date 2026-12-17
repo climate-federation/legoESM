@@ -46,7 +46,9 @@ __physics_contract__ = {
         "dT_dt_other": "K s-1", "dq_dt_other": "kg kg-1 s-1",
     },
     "outputs": {
-        "dT_dt": "K s-1", "dq_v_dt": "kg kg-1 s-1", "dq_c_conv_dt": "kg kg-1 s-1",
+        "dT_dt": "K s-1", "dq_v_dt": "kg kg-1 s-1",
+        "dq_c_conv_dt": "kg kg-1 s-1 (detrained liquid)",
+        "dq_i_conv_dt": "kg kg-1 s-1 (detrained ice)",
         "dq_r_conv_dt": "kg kg-1 s-1", "precip_frozen_sfc": "kg m-2 s-1",
         "du_dt_conv": "m s-2", "dv_dt_conv": "m s-2",
         "cape": "J kg-1", "convective_mask": "1 (bool)", "M_u": "kg m-2 s-1",
@@ -291,11 +293,12 @@ def icon_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     precip_flux = o["pmflxr"][:, 1:] + o["pmflxs"][:, 1:]
     # ICON returns density tendencies for both detrained phases. Convert
     # from per volume to per layer air mass using dz=dphi/g and mass=dp/g.
-    condensate = (o["ptenrhol"][:, 1:] + o["ptenrhoi"][:, 1:]) * (dphi / dp)
+    volume_per_mass = dphi / dp
     out = out_ctor(
         dT_dt=o["ptent"][:, 1:] - ptent,
         dq_v_dt=o["ptenq"][:, 1:] - ptenq,
-        dq_c_conv_dt=condensate,
+        dq_c_conv_dt=o["ptenrhol"][:, 1:] * volume_per_mass,
+        dq_i_conv_dt=o["ptenrhoi"][:, 1:] * volume_per_mass,
         dq_r_conv_dt=(th.RG / dp) * jnp.diff(precip_flux, axis=1),
         precip_frozen_sfc=o["pmflxs"][:, -1],
         cape=o["pcape"],
