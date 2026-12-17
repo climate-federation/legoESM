@@ -114,8 +114,9 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
     kctop0 = jnp.where(jnp.any(top), jnp.maximum(jnp.max(jnp.where(top, lev, 0)), 2), kctop0)
     ldcum = ldcum & (ktype != 3)
     zcapethresh = p["capethresh"] / jnp.maximum(1.0, jnp.sqrt(fac_entrorg))
-    zentrorg = jnp.where(pcape > zcapethresh,
-                         p["entrorg"] * jnp.maximum(0.5, fac_entrorg * (zcapethresh / pcape) ** 2),
+    hi = pcape > zcapethresh
+    zentrorg = jnp.where(hi,  # G4: finite pcape in the discarded lane
+                         p["entrorg"] * jnp.maximum(0.5, fac_entrorg * (zcapethresh / jnp.where(hi, pcape, 1.0)) ** 2),
                          p["entrorg"] * fac_entrorg)
     zdrain = jnp.where(land, ZDRAIN_LAND, ZDRAIN_SEA)
     zdnoprc = jnp.where(land, ZDNOPRC_LAND, ZDNOPRC_SEA)
