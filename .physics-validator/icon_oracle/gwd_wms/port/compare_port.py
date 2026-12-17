@@ -6,6 +6,8 @@ fixtures (run_oracle.py), fp64.
                                               bitwise (the control must fail)
   compare_port.py FIX_DIR --gaps OUT.json     E: RULE 5 gaps, per fixture column, each width at
                                               its default (others 0) and all at default
+  compare_port.py FIX_DIR --band-flux         B: launch flux that puts an L137 column's largest
+                                              pre-cap tendency at BAND_TARGET (votes G15-G19)
 
 Run A/C with XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'
 (no FMA contraction, no algebraic rewrites; the oracle is gfortran -O0 -ffp-contract=off).
@@ -111,12 +113,68 @@ def gaps(fix_dir):
     return g
 
 
+BAND_SRC = "l137_dt86400_f4.0e+00"   # columns 2-4 are the only ones past the cap at 4 Pa
+BAND_TARGET = 0.05 - 1.0e-4          # [m/s2] inside the C1 band, below the cap (vote G16)
+
+
+def band_flux(fix_dir, lo=1.0, hi=4.0, tol=1.0e-7, nmax=60):
+    """Per column, bisect the launch flux so max |pre-cap tendency| (top-layer factor on, cap
+    off, hard form) = BAND_TARGET; G15/G17/G18.  The smallest f*, rounded to 6 significant
+    digits, is re-measured (G19)."""
+    z = dict(np.load(Path(fix_dir) / f"{BAND_SRC}.npz"))
+    meta = json.loads((Path(fix_dir) / "meta.json").read_text())
+    m = dict(meta[BAND_SRC], **meta["constants"])
+    cfg0 = config(m, tendency_cap_m_s2=0.0)
+
+    def peak(col):
+        a = [jnp.asarray(z[f"in_{k}"][col:col + 1]) for k in ("T", "u", "v", "p_full", "p_half",
+                                                               "geo_full", "lat")]
+
+        @jax.jit
+        def f(flux):
+            du, dv, _, _ = wms_drag(*a, jnp.ones_like(a[-1]), launch_level=cfg0.launch_level,
+                                    dt_gw=m["ptstep"], cfg=cfg0._replace(flux_launch_pa=flux),
+                                    g=m["g"], R_d=m["R_d"], c_pd=m["c_pd"])
+            return jnp.maximum(jnp.abs(du).max(), jnp.abs(dv).max())
+        return lambda x: float(f(jnp.float64(x)))
+
+    best = None
+    for col in range(z["in_T"].shape[0]):
+        g = peak(col)
+        a, b = lo, hi
+        if not g(a) < BAND_TARGET < g(b):
+            print(f"  col {col}: no bracket (peak {g(a):.4e} at {a}, {g(b):.4e} at {b})")
+            continue
+        for _ in range(nmax):
+            c = 0.5 * (a + b)
+            v = g(c)
+            if abs(v - BAND_TARGET) < tol:
+                break
+            a, b = (c, b) if v < BAND_TARGET else (a, c)
+        print(f"  col {col}: f* {c!r} peak {v!r}")
+        if best is None or c < best[1]:
+            best = (col, c, g)
+    if best is None:
+        print("RESULT band-flux: no column brackets the target")
+        return 1
+    col, c, g = best
+    fr = float(f"{c:.6g}")
+    v = g(fr)
+    ok = abs(abs(v) - 0.05) < 0.5 * WIDTHS["tendency_cap_rel_width"] * 0.05
+    print(f"RESULT band-flux: {BAND_SRC} col {col} flux {fr!r} peak pre-cap {v!r} "
+          f"({'inside' if ok else 'OUTSIDE'} the default band)")
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix_dir")
     ap.add_argument("--mutant", choices=sorted(MUTANTS))
     ap.add_argument("--gaps")
+    ap.add_argument("--band-flux", action="store_true")
     a = ap.parse_args()
+    if a.band_flux:
+        return band_flux(a.fix_dir)
     if a.gaps:
         g = gaps(a.fix_dir)
         Path(a.gaps).write_text(json.dumps(g, indent=1))
