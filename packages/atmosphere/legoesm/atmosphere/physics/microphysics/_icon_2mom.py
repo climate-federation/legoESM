@@ -145,6 +145,7 @@ _PH_IMM_COL = 99                                          # afrac_*(tt, 99): wat
 _KHL_R0, _KHL_ALPHA_D, _KHL_MW, _KHL_MA = 0.25e-6, 0.5, 18.01528e-3, 28.96e-3
 _KHL_MA_W = _KHL_MW / _ICON_AVO                           # ma_w = M_w / N_avo
 _KHL_SVOL = _KHL_MA_W / _ICON_RHOICE                      # svol = ma_w / rho_ice
+_KHL_VTH_NUM = 8.0 * _ICON_AK                             # 8.0_wp*k_b, leading constant subtree of vth (S20)
 _KHL_SCR_A, _KHL_SCR_B = _t2._f32("2.349"), 1.0 / 259.00  # scr = 2.349 - T*(1/259)
 _KHL_T_HOM = 235.0
 _KHL_CTAU = (0.004, 2.0, 304.4)                           # ctau = T(0.004 T - 2) + 304.4
@@ -335,7 +336,7 @@ def _s3_constants() -> dict[str, float]:
         ph_ttcap=float(_PH_TTMAX - 1), ph_sscap=float(_PH_SSMAX - 1),
         # ice_nucleation_homhet (KHL06)
         scr_a=_KHL_SCR_A, scr_b=_KHL_SCR_B, t_hom=_KHL_T_HOM, khl_r0=_KHL_R0,
-        ri_den=4.0 / 3.0 * pi * _ICON_RHOICE, vth_num=8.0 * _ICON_AK, vth_den=pi * _KHL_MA_W,
+        ri_den=4.0 / 3.0 * pi * _ICON_RHOICE, vth_num=_KHL_VTH_NUM, vth_den=pi * _KHL_MA_W,
         alpha_d=_KHL_ALPHA_D, k_b=_ICON_AK, a1_num=als * grav, a1_den=cp * _RV, grav=grav, cpd=cp,
         a3_num=als * als * _KHL_MW * _KHL_MA_W, m_a=_KHL_MA, svol=_KHL_SVOL,
         rik_fac=(4.0 * pi) / _KHL_SVOL, cool_fac=grav / cp, ctau_a=_KHL_CTAU[0],

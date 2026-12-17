@@ -42,6 +42,34 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S20 | constant leading subtree of a run-time expression (`2.0_wp*pi / L_ew * D*n*dt`, `L_wd**2 / (K_T*R_d*T_3**2) + ...`, `grav / cp * w`, `8.0_wp*k_b*T_a/(pi*ma_w)`, `(4.0_wp*pi)/svol*n_i...`) | gfortran front end folds a binary node only when both operands are constants (left-associative parse) | that subtree host-side float64 in source order, passed as one traced constant (extends S4/R6); the remaining nodes in source order in the kernel |
 | S21 | module variable assigned inside the routine on every call (`na_dust = 160.e4_wp`, `na_soot = 30.e6_wp`, `na_orga = 0.e0_wp` for `nuc_typ == 6`) and REAL(wp) module variables never written (`ni_het_max`, `ni_hom_max`) | REAL(wp) declarations, static `nuc_typ = 6` | traced constants with the assigned values (`_NA_*`, `_NI_*`) |
 
+## Evidence, stage S3 (mixed-phase processes, per call; not wired into `icon_2mom_warm`)
+
+- Oracle job 11797180 (`build_run_sb2m_oracle.sbatch`, head d302fda166, node g007): `RESULT fixtures
+  banked: 19 npz`; stage-1 fixtures reproduced byte-identical (11 files); iicephase 1 vs 0
+  `1204/1204 arrays bitwise equal`; the `-fdefault-real-8` control `866/1204` (S3 differs in procs
+  11, 13, 15-20, not in 12 or 14: S1/S17 default-REAL literals load-bearing in S3). Banked
+  `proc_11..proc_20` (12 columns x 20 levels, dt 30 s; `../banked/MANIFEST.txt`).
+- First port compare on the fresh oracle output (srun 11797186, lane-B recipe): every S3 process
+  BITWISE at the first attempt, `RESULT port-vs-oracle (libm=True): ALL BITWISE` (no counterexample;
+  S17-S21 were written from the source).
+- Port job 11797776 (`compare_sb2m_port.sbatch`, head 0182f3bec5): lane B all ten S3 processes
+  BITWISE, stage-1 processes, S2 groups and whole call dt 30/60 BITWISE, `ALL BITWISE`, B rc 0;
+  D rc 4; F rc 4; G (`c3ies * (1 + 2^-50)`) homhet 3 cells and vapor_dep_relaxation 342 cells
+  differ, G rc 4; `test_icon_2mom` 14 passed. The guardrail step flagged one inline literal in
+  `_s3_constants` (`8.0 * k_b`), moved to module level (`_KHL_VTH_NUM`, same float64 operation);
+  the rerun at the fixed head is recorded in the next bullet.
+- Liveness (oracle values changed): homhet 365, cloud_freeze 151, vapor_dep_relaxation 581,
+  ice_melting 102, snow_melting 173, graupel_melting 164, hail_melting 164, evaporation
+  snow/graupel/hail 162 each.
+- Coverage (cells, `RESULT coverage`, `_branch` recorder, eager): Phillips active 127, deposition 69,
+  immersion 58, xt cap 21, xs cap 45, xs < 1 5, ndiag cap 9; homhet candidate 41, event 27,
+  vapour-limited 26, ni_hom cap 26, w <= w_pre 14, w_pre clamped to 0 6; cloud_freeze rate 19,
+  instant 12, N from mass 7, q cap 13, N cap 12; ice clamp min 26 / max 13; vapor_dep active 158,
+  saturated skip 10, sublimation 22, x_i < eps 59, ice fv floor 56, ice limiter 11, snow fv floor 2;
+  ice_melting to cloud 14 / to rain 12; snow_melting active 66, instant 21, negative 22, q cap 38,
+  N floor 3; graupel/hail melting active 66, negative 22, q cap 29/5; evaporation (snow, graupel,
+  hail) active 66, evaporating 54, q cap 5, N cap 5/0/2.
+
 ## Evidence, stage S2 (init-time state, `_icon_2mom_tables.py`)
 
 - Oracle job 11795193 (`build_run_sb2m_oracle.sbatch`, head 4c279c8c58): the 11 stage-1 banked
@@ -140,9 +168,24 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V51 | ice coefficients in the traced kernel | a/a/CX | host-side S2 values in the traced constants dict |
 | V52 | stage-1 domain guard | a/a/CX | kept until the whole call with ice is bitwise (S5), then removed |
 | V53 | non-default branches (shedding /= 0, nuc types /= 6, LWF melting gscp=7, ...) | a/a/CX | not ported, UNCOVERED |
+| V54 | oracle id 12 | a/a/UNAVAILABLE | `cloud_freeze` plus a verbatim copy of the driver's ice-number clamp (main.f90:569-577) |
+| V55 | S3 fixtures | a/a/UNAVAILABLE | 12 synthetic mixed-phase columns x 20 levels, dt 30 s, as listed in `run_oracle.ice_fixture_cases` |
+| V56 | lane-G mutant | a/a/UNAVAILABLE | `c3ies` moved by relative 2^-50 |
+| V57 | S3 compare mode | a/a/UNAVAILABLE | under `jit`, constants and dt traced |
+| V58 | shared helpers | a/a/UNAVAILABLE | `_e_ws`, `_e_es`, `_diffusivity`, `_diameter`, `_velocity`; stage-1 `_rain_evaporation` refactored onto them (same operations) |
+| V59 | coverage | a/a/UNAVAILABLE | `_branch(name, mask)` no-op hook, recorder swapped in by `compare_port` |
+| V60 | REAL(4) arithmetic | a/a/UNAVAILABLE | explicit float32 ops (S17), no global dtype switch |
+| V61 | ICON-specific constants | a/a/UNAVAILABLE | module `_ICON_*` constants (ICON granule values, e.g. grav 9.80665), not `legoesm.constants` |
+| V62 | process return | a/a/UNAVAILABLE | tuples in Fortran argument order |
 
 ## KNOWN DIFFERENCES / notes
 
+- S3 default path (XLA exp/log/pow, default ISA; lane A job 11797776): max relative difference
+  4.9e-14 (cloud_freeze q_nc), 2.5e-14 (vapor_dep_relaxation dep rates), 1.7e-14 (homhet q_i),
+  <= 1.8e-15 in the melting and evaporation processes; stage-1 processes and whole call <= 1.4e-14.
+  Recorded, not a defect.
+- Lane C (algsimp ON, parity only): one homhet cell differs (q_i 1.6e-14 relative); the bitwise
+  lane keeps algsimp off (stage 1 was ALL BITWISE in C).
 - Default path (no glibc hooks): ≤ 1.4e-14 relative (fixtures).
 - Subnormals: XLA CPU FTZ/DAZ (graupel R16); fixtures contain none.
 - ICON's `prec_r` is the NEW bottom flux only; the semi-implicit scheme removes
@@ -153,6 +196,14 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 
 ## UNCOVERED (no fixture reaches it, or not ported)
 
+- S3, not ported (static switches off in the NWP CASE(4) call, nuc_typ 6): `nuc_typ == 0`
+  (heterogeneous only, no KHL06), `use_hdcp2_het` (`ice_nucleation_het_hdcp2`), `iphillips /= 2010`
+  and nuc_typ 7/8 aerosol sets, `use_prog_in = .TRUE.` (prognostic IN), LWF melting
+  (`particle_melting_lwf`, gscp 7), `rain_freeze_gamlook` and the rest of the ice chain (S4).
+- S3, dead code (S19): the `T_c > -30` arm nested inside `T_c < -30` in `cloud_freeze`.
+- S3 sub-branches reached by no fixture cell (0 cells): Phillips vapour-limited; homhet
+  `mi_hom` floor; vapor_dep_relaxation ice/snow/graupel/hail number floor, graupel/hail fall-speed
+  floor, snow/graupel/hail limiter; graupel evaporation N cap.
 - S2, not ported (votes V29/V31, scope): graupel/hail shedding coefficients
   (`setup_particle_coll_pm_type1_bfull`, gshedc/hshedc/gshedr/hshedr) and their 24 gamma tables
   (`itype_shedding_gh = 0`); `setup_diag_coeffs` (read only by `mo_opt_nwp_diagnostics`);
@@ -168,8 +219,9 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   whatever `dmin_wetgrowth_lookup_*.nc` sits in their cwd (job 11795193: the worktree root, which
   holds two stray generated files, gitignored); stage-1 and S2 outputs do not read the table.
 
-- Not ported (stage 2+): ice nucleation, all ice/snow/graupel/hail processes and their
-  sedimentation, melting, `qrsflux`/`prec_i,s,g,h` outputs; wiring into `seifert_beheng.py`
+- Not ported (S4+): riming, collection, graupel/hail wet growth, rain freezing, conversions,
+  ice-phase sedimentation, `qrsflux`/`prec_i,s,g,h` outputs; the S3 processes are not yet called
+  by the kernel (S5); wiring into `seifert_beheng.py`
   (needs hail q/N, graupel N, `ninact`, evolved N_c, `w`, `hhl` — user question).
 - Negative q_c, N_c, N_r on entry: ICON's driver clips only q_r (and ice) at entry
   (`mo_2mom_mcrph_driver.f90:306-310`); the port does the same and passes the rest through, but
