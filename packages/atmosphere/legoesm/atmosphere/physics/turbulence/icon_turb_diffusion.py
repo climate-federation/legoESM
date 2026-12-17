@@ -36,7 +36,7 @@ import jax
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.microphysics.icon_switches import and_, fmax, fmin, if_
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as tu
-from legoesm.core.bulk_flux import sqrt_zero_subgradient
+from legoesm.core.profile_metrics import safe_sqrt
 
 __physics_contract__ = {
     "summary": (
@@ -243,7 +243,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         hor_scale = (layr[:, None] * sw.min(_SHS_XRI_MAX, sw.max(_SHS_XRI_MIN, x4 * xri))
                      / sw.max(1.0, _SHS_TKE_FAC * tke[:, kf, nvor]))
         w = fakt * hdiv[:, kf]
-        hs = hor_scale * (sqrt_zero_subgradient(sq(w) + hdef2[:, kf]) - w)   # U1
+        hs = hor_scale * (safe_sqrt(sq(w) + hdef2[:, kf]) - w)   # U1
         hs = hs * hs * hs / hor_scale
         tket_hshr = tket_hshr.at[:, kf].set(hs)
         frm = frm.at[:, kf].add(hs / tkvm[:, kf])
@@ -330,7 +330,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         scale = jnp.abs(sav[:, kf]) + jnp.abs(inc)
         upd = sav[:, kf] + upd[:, kf] - cur[:, kf]
         upd = sw.pos(fmax(upd, 0.0), upd, scale)
-        tketens = tketens.at[:, kf].set((sqrt_zero_subgradient(2.0 * upd) - tk[:, kf]) * fr_tke)
+        tketens = tketens.at[:, kf].set((safe_sqrt(2.0 * upd) - tk[:, kf]) * fr_tke)
         tketens = tketens.at[:, ke].set(0.0)
         rcld = rcld.at[:, 0].set(rcld[:, 1])
         rcld = rcld.at[:, 1:ke - 1].set((rcld[:, 1:ke - 1] + rcld[:, 2:ke]) * 0.5)

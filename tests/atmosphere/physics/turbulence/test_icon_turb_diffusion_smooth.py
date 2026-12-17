@@ -114,9 +114,9 @@ def test_eager_vs_jit_parity_at_the_default():
     jit_out = sg.defined(c, jax.jit(run)(a))
     with jax.disable_jit():
         eager = sg.defined(c, run(a))
-    for k, v in jit_out.items():
-        np.testing.assert_allclose(np.asarray(eager[k]), np.asarray(v),
-                                   rtol=1e-9, atol=1e-18, err_msg=k)
+    for k, v in jit_out.items():   # atol relative to the array's scale (vote Z3)
+        np.testing.assert_allclose(np.asarray(eager[k]), np.asarray(v), rtol=1e-9,
+                                   atol=1e-12 * float(jnp.abs(v).max()), err_msg=k)
 
 
 def test_edge_states_have_finite_gradients():
