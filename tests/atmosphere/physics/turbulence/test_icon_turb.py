@@ -17,6 +17,7 @@ from legoesm.atmosphere.physics.turbulence.icon_turb import (
     IconTurbInitialization,
     IconTurbSurface,
     icon_half_level_kinematics,
+    icon_turb_surface,
     icon_turb_turbulence,
     initialize_icon_turb,
     pack_icon_turb_carry,
@@ -226,10 +227,10 @@ def test_icon_column_budgets_and_jit(column_step):
     v_mid = col.v + 0.5 * dt * out.dv_dt
     energy = (constants.c_pd * out.dT_dt + constants.L_v * out.dq_v_dt
               + u_mid * out.du_dt + v_mid * out.dv_dt)
-    expected = flux[2] + flux[3] + u_mid[:, -1] * flux[0] + v_mid[:, -1] * flux[1]
+    expected = flux[2] + flux[3]
     np.testing.assert_allclose(integrate(energy), expected, rtol=1e-12)
     assert out.cloud_fraction is None
-    assert out.sdss.shape == col.q_v.shape
+    assert out.sdss.shape == col.p_half.shape
 
 
 def test_interior_stress_work_is_mass_weighted(initial_column):
@@ -257,3 +258,49 @@ def test_icon_column_second_derivatives(column_step):
 
     evaluate = jax.jit(evaluate)
     check_grads(evaluate, (jnp.zeros(2),), order=2, eps=1e-6, atol=1e-5, rtol=1e-5)
+
+
+def test_surface_stress_work_heats_only_the_lowest_layer(initial_column):
+    col = initial_column.column
+    zero = jnp.zeros_like(col.u[:, 0])
+    diffusion = SimpleNamespace(rhon=jnp.ones_like(col.p_half),
+                                tkvm=jnp.zeros_like(col.p_half),
+                                tkvh=jnp.zeros_like(col.p_half))
+    tau_x = jnp.full_like(zero, -0.08)
+    tau_y = jnp.full_like(zero, 0.03)
+    dt = initial_column.dt
+    out = host_vertdiff(IconTurbConfig(), col, diffusion, dt, 1, 1,
+                        shflx=zero, evap=zero, tau_x=tau_x, tau_y=tau_y)
+    u_mid = col.u[:, -1] + 0.5 * dt * out.du_dt[:, -1]
+    v_mid = col.v[:, -1] + 0.5 * dt * out.dv_dt[:, -1]
+    assert bool(jnp.all(tau_x * u_mid + tau_y * v_mid < 0))
+    np.testing.assert_array_equal(out.dT_dt[:, :-1], 0.)
+    np.testing.assert_allclose(
+        constants.c_pd * col.layer_mass[:, -1] * out.dT_dt[:, -1],
+        -(tau_x * u_mid + tau_y * v_mid), rtol=1e-12)
+
+
+def test_icon_surface_requires_sea_ice_and_land_topography(initial_column):
+    from legoesm.atmosphere.physics.turbulence.icon_turb import IconTurbLaneConfig
+
+    surface = initial_column.surface
+    grid = SimpleNamespace(lat=jnp.zeros(1))
+    cfg = IconTurbLaneConfig(l_hori=3000.)
+    with pytest.raises(ValueError, match="sea_ice_frac"):
+        icon_turb_surface(cfg, grid, surface.T_sfc, surface.q_sfc,
+                          land_frac=jnp.zeros(1))
+    forcing = {"sea_ice_frac": jnp.zeros(1)}
+    with pytest.raises(ValueError, match="subgrid_topo_stddev"):
+        icon_turb_surface(cfg, grid, surface.T_sfc, surface.q_sfc,
+                          land_frac=jnp.ones(1), forcing=forcing)
+    grid.subgrid_topo_stddev = jnp.full(1, 30.)
+    result, _ = icon_turb_surface(cfg, grid, surface.T_sfc, surface.q_sfc,
+                                 land_frac=jnp.ones(1), forcing=forcing)
+    assert float(result.l_pat[0]) > 0.
+
+
+def test_icon_refuses_stateless_nonhydrostatic_cdgrid():
+    from legoesm.atmosphere.physics.turbulence.integration import make_turbulence_physics
+
+    with pytest.raises(NotImplementedError, match="persists PhysicsState"):
+        make_turbulence_physics(TurbulenceConfig(scheme="icon_turb"), "nonhydrostatic")

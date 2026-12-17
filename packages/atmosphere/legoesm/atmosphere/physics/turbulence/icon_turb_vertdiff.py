@@ -161,11 +161,11 @@ def host_vertdiff(cfg, column, diff, dt, k1500m, kstart_cloud, *,
 
     Column integrals of vapour, liquid and momentum change by evaporation,
     zero and the atmospheric surface stress, respectively. The resolved
-    sensible-plus-kinetic energy integral changes by sensible heat and
-    stress work evaluated at the time-centred lowest-level wind. Interior
-    momentum flux work is converted to sensible heat in the two adjacent
-    layers in proportion to their masses. Energy closes for the integrated
-    column. Individual layers exchange energy through their interfaces.
+    sensible-plus-kinetic energy integral changes by the imposed heat flux.
+    Interior stress work heats the adjacent layers in proportion to their
+    masses (V2). Surface stress work at the time-centred lowest-level wind
+    heats the lowest layer (X1). Energy closes for the integrated column.
+    Individual layers exchange energy through their interfaces.
     This budget covers mean-flow diffusion. ICON's separate TKE closure
     has its own production, buoyancy and dissipation terms.
     """
@@ -193,11 +193,11 @@ def host_vertdiff(cfg, column, diff, dt, k1500m, kstart_cloud, *,
     midpoint_u = column.u + 0.5 * dt * du
     midpoint_v = column.v + 0.5 * dt * dv
     face_work = u_flux * jnp.diff(midpoint_u, axis=-1) + v_flux * jnp.diff(midpoint_v, axis=-1)
-    # VOTE-PENDING: the surface heat budget has no receiving term for
-    # bottom stress work (tau_x*u_mid + tau_y*v_mid).
     face_heating_per_mass = face_work / (mass[:, :-1] + mass[:, 1:])
     heating_per_mass = (jnp.pad(face_heating_per_mass, ((0, 0), (1, 0)))
                         + jnp.pad(face_heating_per_mass, ((0, 0), (0, 1))))
+    surface_work = tau_x * midpoint_u[:, -1] + tau_y * midpoint_v[:, -1]
+    heating_per_mass = heating_per_mass.at[:, -1].add(-surface_work / mass[:, -1])
     exner = tu.zexner(column.p_full)
     exner_face = tu.zexner(column.p_half[:, 1:-1])
     # Weight the face theta flux by Exner so sensible heat telescopes in

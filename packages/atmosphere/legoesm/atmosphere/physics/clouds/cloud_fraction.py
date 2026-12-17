@@ -1201,6 +1201,7 @@ def compute_cloud_properties(
     q_snow: jnp.ndarray | None = None,
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
+    icon_koe_clouds=None,
 ) -> CloudProperties:
     """Compute diagnostic cloud fraction and cloud optical properties.
 
@@ -1320,7 +1321,11 @@ def compute_cloud_properties(
     _ast_cam6 = None  # CAM6 stratiform fraction max(alst, aist); cam6_clubb only
     _alst_cam6 = None
     _deepcu_cam6 = None
-    if config.scheme == "xu_randall":
+    if config.scheme == "icon_koe":
+        if icon_koe_clouds is None:
+            raise ValueError("ICON KOE optics require the current fused physics cloud fields")
+        cf, q_cloud, q_ice = icon_koe_clouds
+    elif config.scheme == "xu_randall":
         q_c = jnp.zeros_like(T) if q_cloud is None else q_cloud
         q_i = jnp.zeros_like(T) if q_ice is None else q_ice
         q_condensate = q_c + q_i
@@ -1414,7 +1419,7 @@ def compute_cloud_properties(
         raise ValueError(
             f"Unknown cloud scheme: {config.scheme!r}. "
             f"Valid schemes: 'sundqvist', 'xu_randall', 'resolved', "
-            f"'cam6_clubb'. "
+            f"'cam6_clubb', 'icon_koe'. "
             f"(Use cloud_scheme='none' upstream to skip clouds entirely.)"
         )
 
@@ -1433,7 +1438,7 @@ def compute_cloud_properties(
     # AD-safe: a plain clip, no NaN sentinel — the caller supplies a real
     # fraction; on the first step before turbulence has run it is the zero-init
     # carry, which merely drops the floor for that single step.
-    if cloud_fraction_override is not None and config.scheme != "cam6_clubb":
+    if cloud_fraction_override is not None and config.scheme not in ("cam6_clubb", "icon_koe"):
         _cf_clubb = jnp.clip(cloud_fraction_override, 0.0, 1.0)
         # STRENGTH: partial blend toward CLUBB rather than a full replacement
         # (``strength*CLUBB + (1-strength)*RH``).  Full replacement removed enough

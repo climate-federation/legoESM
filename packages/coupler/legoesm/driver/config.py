@@ -681,7 +681,7 @@ VALID_TURBULENCE = (
 
 VALID_RADIATION = ("none", "gray", "rrtmgp", "rrtmg", "ecrad_ifs")
 
-VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_clubb")
+VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_clubb", "icon_koe")
 
 # ``gravity_wave_drag`` additionally accepts a ``+``-joined COMPOSITION of these
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
@@ -3777,6 +3777,15 @@ class ExperimentConfig(NamedTuple):
                 "(the only cloud-fraction-producing closure); got "
                 f"{self.turbulence!r}."
             )
+        if self.cloud_scheme == "icon_koe":
+            if self.turbulence != "icon_turb":
+                errors.append("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append("cloud_scheme='icon_koe' requires cloud-capable RRTMGP radiation")
+            if self.rad_update_steps != 1:
+                errors.append(
+                    "cloud_scheme='icon_koe' requires the fused physics path "
+                    "(rad_update_steps=1)")
         # CAM6 cloud fraction (cldfrc2m ice stratus + CLUBB liquid + deepcu):
         # the liquid part IS the CLUBB PDF fraction, so it needs the producer
         # and the carry routing; wired on the MPAS combined-physics lane only

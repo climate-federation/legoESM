@@ -7138,3 +7138,37 @@ def test_physics_gradient_refuses_the_lossy_legacy_export():
         parser.parse_args(["--dataset", "analytical"]), parser))
     with pytest.raises(ValueError, match="physics_gradient"):
         cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_icon_koe_cli_round_trip_and_cadence_guard():
+    parser = build_arg_parser()
+    opts = ["--dataset", "analytical", "--turbulence", "icon_turb",
+            "--clouds", "icon_koe", "--radiation", "rrtmgp"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(opts), parser))
+    cfg.validate_strict()
+    assert cfg.cloud_scheme == "icon_koe"
+    assert cfg.turbulence == "icon_turb"
+    with pytest.raises(ValueError, match="requires the fused physics path"):
+        cfg._replace(rad_update_steps=2).validate_strict()
+
+
+def test_amip_icon_turb_deck_loads_and_validates():
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    folder = _repo_root() / "config" / "amip"
+    parser = build_arg_parser()
+    source = load_yaml_config(str(folder / "amip_sundqvist_l36.yaml"), parser)
+    deck = load_yaml_config(str(folder / "amip_icon_turb.yaml"), parser)
+    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press", "cloud_rh_crit",
+               "cloud_q_c_diagnostic", "cloud_saturation_scheme"}
+    assert set(source) - set(deck) == removed
+    assert set(deck) - set(source) == set()
+    assert {key: value for key, value in deck.items() if value != source[key]} == {
+        "turbulence": "icon_turb", "clouds": "icon_koe", "rad_update_steps": 1,
+    }
+    parser.set_defaults(**deck)
+    args = _postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser)
+    cfg = build_config_from_args(args)
+    cfg.validate_strict()
+    assert cfg.turbulence == "icon_turb"
+    assert cfg.cloud_scheme == "icon_koe"

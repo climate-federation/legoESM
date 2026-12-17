@@ -41,13 +41,13 @@ def case():
     return a, land, json.loads(str(f["meta"]))["dt"]
 
 
-def _adapter(a, dt, land_frac):
+def _adapter(a, dt, land_frac, *, icon_koe=False):
     return tiedtke_convection(
         a["T"], a["q_v"], a["p_full"], a["p_half"], a["u"], a["v"], dt,
         geopotential=a["geopotential"], omega=a["omega"],
         dq_v_dt_dyn=a["dq_v_dt_dyn"], dq_v_dt_pbl=a["dq_v_dt_pbl"],
         surface_moisture_flux=a["surface_moisture_flux"],
-        land_frac=land_frac, sigma=a["sigma"])
+        land_frac=land_frac, sigma=a["sigma"], icon_koe=icon_koe)
 
 
 def _port(a, dt, land):
@@ -251,3 +251,19 @@ def test_budget_corrections_have_finite_gradients(T_top, T_sfc, dtype):
     for g in (gT, gq):
         assert np.all(np.isfinite(np.asarray(g)))
     assert np.any(np.asarray(gT) != 0.0)
+
+
+def test_icon_koe_exposes_tiedtke_detrainment_and_updraft_water(case):
+    a, land, dt = case
+    ordinary, _ = _adapter(a, dt, land)
+    out, _ = _adapter(a, dt, land, icon_koe=True)
+    ref = _port(a, dt, land)
+    assert ordinary.icon_koe_convection is None
+    np.testing.assert_array_equal(out.dq_c_conv_dt, ordinary.dq_c_conv_dt)
+    plume = out.icon_koe_convection
+    assert plume.class_weights is None
+    np.testing.assert_array_equal(plume.ktype, jnp.where(ref.ldcum, ref.ktype, 0))
+    for values in (plume.pmfude_rate, plume.plu):
+        assert bool(jnp.all(jnp.isfinite(values)))
+        assert bool(jnp.any(values > 0.))
+        np.testing.assert_array_equal(values[~ref.ldcum], 0.)

@@ -233,6 +233,8 @@ class HydrostaticTendencies(NamedTuple):
     # ICON-NH column lane to move momentum / enthalpy with falling water.
     # None = not reported.  Appended LAST.
     sed_flux_half: Field | None = None
+    # ICON KOE sub-grid condensation heating [K/s], diagnostic only.
+    ttend_clcov: Field | None = None
 
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH

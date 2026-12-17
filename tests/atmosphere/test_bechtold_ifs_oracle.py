@@ -206,9 +206,12 @@ def test_wrapper_matches_openifs(fix):
                            ifs_hard_switches=True, ifs_enthalpy_correction="off"),
             a("shf_up"), a("lhf_up"),
             a("land"), a("dT_adv"), a("dq_adv"), a("dT_other"), a("dq_other"), a("omega"),
-            ConvectionOutput)
+            ConvectionOutput, icon_koe=True)
         o = lambda t: fix[f"L0_{g}_{t}"]
         g_dp = lego_thermo().RG / np.diff(fix[f"{g}_p_half"], axis=1)
+        plume = out.icon_koe_convection
+        np.testing.assert_array_equal(plume.ktype,
+                                      np.where(o("LDCUM") > 0, o("KTYPE"), 0))
         errs = {
             "dT_dt": _err(out.dT_dt, o("PTENT") - fix[f"{g}_dT_other"]),
             "dq_v_dt": _err(out.dq_v_dt, o("PTENQ") - fix[f"{g}_dq_other"]),
@@ -217,6 +220,8 @@ def test_wrapper_matches_openifs(fix):
             "dq_c_dt": _err(out.dq_c_conv_dt, g_dp * o("PLUDE")),
             "cape": _err(out.cape, o("PCAPE")),
             "M_u": _err(mu, o("PMFU")),
+            "plu": _err(plume.plu, o("PLU")),
+            "pmfude_rate": _err(plume.pmfude_rate, o("PMFUDE_RATE")),
         }
         np.testing.assert_array_equal(np.asarray(out.convective_mask), o("LDCUM") > 0)
         print("wrapper", g, {k: f"{v:.2e}" for k, v in errs.items()})

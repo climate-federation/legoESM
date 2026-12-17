@@ -46,27 +46,43 @@ requires_bomex = pytest.mark.skipif(
 
 
 @requires_bomex
-def test_icon_turb_bomex_single_column_budget():
+@pytest.mark.parametrize("cloud_koe", [False, True], ids=["turbulence", "with_koe"])
+def test_icon_turb_bomex_single_column_budget(cloud_koe):
     """BOMEX L64, 60 s, three calls with the surface flux in the solver."""
     from legoesm.atmosphere.forcing.scm.scm_forcing import compute_forcing_tendencies
     from legoesm.atmosphere.physics._shared import compute_rho
     from legoesm.atmosphere.physics.combined import PhysicsConfig
     from legoesm.atmosphere.physics.convection.config import ConvectionConfig
-    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 
     case = load_sam_scm_case("bomex", nlev=64, dt=60.)
     cfg = PhysicsConfig(
         turbulence=TurbulenceConfig(scheme="icon_turb"),
-        radiation=RadiationConfig(scheme="none"),
+        radiation=(RadiationConfig(scheme="rrtmgp", cloud_scheme="icon_koe",
+                                    rrtmgp=RRTMGPConfig(include_clouds=True))
+                   if cloud_koe else RadiationConfig(scheme="none")),
         convection=ConvectionConfig(scheme="none"),
     )
-    forcing = case.forcing._replace(flux_to_closure=True)
+    forcing = case.forcing._replace(flux_to_closure=True, T_s=lambda t: case.surface["sst"])
     scm = case.create_scm(
-        physics_config=cfg, cell_area_m2=1.6e9, land_frac=0., q_c_profile=jnp.zeros(64),
+        physics_config=cfg, cell_area_m2=1.6e9, land_frac=0., sea_ice_frac=0.,
+        q_c_profile=jnp.zeros(64),
         forcing=forcing, dtype=jnp.float64,
     )
     previous_carry = scm.phys_state.icon_turb_state
+    maxima = {}
+    water_residuals = []
+    energy_residuals = []
+    calls = []
+    tend_fn = scm._tend_fn
+
+    def capture(state, physics_state, time):
+        tendencies, updated = tend_fn(state, physics_state, time)
+        calls.append((tendencies, updated))
+        return tendencies, updated
+
+    scm._tend_fn = capture
     for _ in range(3):
         old = scm.state
         q_v = old.tracers["q_v"].data
@@ -90,6 +106,40 @@ def test_icon_turb_bomex_single_column_budget():
         # large-scale drying nearly cancels.
         roundoff = jnp.finfo(q_v.dtype).eps * jnp.sum(mass * (q_v + q_c), axis=-1)
         np.testing.assert_array_less(jnp.abs(actual - expected), roundoff)
+        if cloud_koe:
+            tendencies, updated = calls[-1]
+            assert updated.qc_sgs.shape == (1, 64)
+            assert tendencies.ttend_clcov is not None
+            rates = {
+                "u": tendencies.du_dt.data, "v": tendencies.dv_dt.data,
+                "T": tendencies.dT_dt.data, "p_s": tendencies.dp_s_dt.data,
+                "phis": tendencies.dphis_dt.data,
+                "q_v": tendencies.tracer_tendencies["q_v"].data,
+                "q_c": tendencies.tracer_tendencies["q_c"].data,
+                "ttend_clcov": tendencies.ttend_clcov.data,
+                "qc_sgs": updated.qc_sgs,
+            }
+            for name, values in rates.items():
+                assert bool(jnp.all(jnp.isfinite(values)))
+                maxima[name] = max(maxima.get(name, 0.), float(jnp.max(jnp.abs(values))))
+            du = rates["u"] - large_scale.du_dt.data
+            dv = rates["v"] - large_scale.dv_dt.data
+            dT = rates["T"] - large_scale.dT_dt.data - updated.rad_heating.reshape(q_v.shape)
+            dq_v = rates["q_v"] - source
+            u_mid = old.u.data + 0.5 * scm.dt * du
+            v_mid = old.v.data + 0.5 * scm.dt * dv
+            energy = jnp.sum(mass * (constants.c_pd * dT + constants.L_v * dq_v
+                                    + u_mid * du + v_mid * dv), axis=-1)
+            heat = (rho[..., -1] * constants.c_pd * forcing.w_th_s(time)
+                    + constants.L_v * evap)
+            residual = float(jnp.max(jnp.abs(energy - heat)))
+            energy_residuals.append(residual)
+            water_residuals.append(float(jnp.max(jnp.abs(actual - expected) / jnp.abs(expected))))
+            np.testing.assert_allclose(energy, heat, rtol=1e-12)
+    if cloud_koe:
+        assert bool(jnp.any(scm.phys_state.qc_sgs > 0.))
+        print("BOMEX maxima", maxima, "water relative", water_residuals,
+              "energy W/m²", energy_residuals)
     assert bool(jnp.any(scm.phys_state.icon_turb_state != previous_carry))
 
 

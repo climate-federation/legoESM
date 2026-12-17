@@ -1254,6 +1254,8 @@ class PhysicsPipeline:
         _C_H = self.C_H if C_H is None else C_H
         _C_E = self.C_E if C_E is None else C_E
 
+        if self._cloud_scheme == "icon_koe":
+            raise ValueError("cloud_scheme='icon_koe' requires the fused physics path")
         ad = self.adapter
         nlev = self.sigma_full.shape[0]
         shape_3d = T.shape
@@ -3697,6 +3699,14 @@ class PhysicsPipeline:
             cond for callers that still gate radiation inline.
         """
         pipeline = self
+        if pipeline._cloud_scheme == "icon_koe":
+            if static_need_rad is not True:
+                raise ValueError("cloud_scheme='icon_koe' requires the fused physics path")
+            # VOTE-PENDING: decide which radiative inputs the direct
+            # convection and land fluxes see when KOE runs before radiation.
+            raise NotImplementedError(
+                "ICON KOE is wired on the hydrostatic and MPAS combined paths. "
+                "The direct pipeline currently solves radiation before turbulence.")
         # turbulence='mynn25': the cold-start build (True) or every other
         # step (False), REQUIRED; any other scheme must not get it (N4/R1).
         if _is_mynn_kernel(self.turbulence_fn):

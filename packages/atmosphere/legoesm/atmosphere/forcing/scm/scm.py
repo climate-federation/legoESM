@@ -360,7 +360,7 @@ def _with_prescribed_w(phys_state, forcing, t, state):
 
 
 def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = None,
-                 *, icon_turb=False):
+                 *, icon_turb=False, sea_ice_frac=None):
     """Return a closure ``(state, phys_state, t) -> (tend, phys_state_out)``.
 
     Used by the time-integrator strategies so they all share the same
@@ -457,7 +457,12 @@ def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = Non
                 # The SCM prescribes horizontal homogeneity. Its two
                 # horizontal wind derivative fields are identically zero.
                 zero = jnp.zeros_like(state.T.data)
-                icon_kwargs = {"forcing": {ICON_TURB_KINEMATICS: (zero, zero)}}
+                icon_kwargs = {"forcing": {
+                    ICON_TURB_KINEMATICS: (zero, zero),
+                    "T_sfc": jnp.broadcast_to(jnp.asarray(forcing.T_s(t)).reshape(-1),
+                                              (state.p_s.data.size,)),
+                    "sea_ice_frac": sea_ice_frac,
+                }}
             tend, phys_out = physics_fn(
                 state, grid, sigma_coord, phys_state=phys_state, **icon_kwargs,
             )
@@ -595,6 +600,7 @@ class SingleColumnModel:
         microphysics_fn: Callable | None = None,
         physics_fn_init: Callable | None = None,
         _built_by_create: bool = False,
+        _icon_sea_ice_frac: float | None = None,
     ):
         # Private marker set ONLY by :meth:`create`.  Direct callers
         # leave it ``False``; used below by the
@@ -731,6 +737,7 @@ class SingleColumnModel:
         self._tend_fn = _tendency_fn(
             physics_fn, grid, sigma_coord, forcing=forcing,
             icon_turb=(physics_config is not None and physics_config.turbulence.scheme == "icon_turb"),
+            sea_ice_frac=_icon_sea_ice_frac,
         )
         # WRF MYNN-EDMF cold start (votes M3/N4): the FIRST step runs the
         # physics built with initflag=True, every later step ``physics_fn``
@@ -961,6 +968,7 @@ class SingleColumnModel:
         longitude_deg: float = 0.0,
         cell_area_m2: float | None = None,
         land_frac: float | None = None,
+        sea_ice_frac: float | None = None,
         sigma_top: float = 0.01,
         prng_seed: int = 0,
         dtype=None,
@@ -1182,9 +1190,10 @@ class SingleColumnModel:
             from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
 
             T_sfc = (forcing.T_s(t0_seconds)
-                     if forcing is not None and forcing.prescribe == "T_s" else None)
+                     if forcing is not None and forcing.T_s is not None else None)
             icon_turb_initial = icon_hydrostatic_initial_inputs(
-                physics_config.turbulence, state, grid, sigma_coord, dt, T_sfc=T_sfc)
+                physics_config.turbulence, state, grid, sigma_coord, dt, T_sfc=T_sfc,
+                forcing={"sea_ice_frac": sea_ice_frac})
         phys_state = init_physics_state(
             ncol=1, nlev=nlev, physics_config=physics_config,
             dtype=dtype, prng_seed=prng_seed, icon_turb_initial=icon_turb_initial,
@@ -1198,7 +1207,7 @@ class SingleColumnModel:
             microphysics_substeps=microphysics_substeps,
             microphysics_fn=microphysics_fn,
             physics_fn_init=physics_fn_init,
-            _built_by_create=True,
+            _built_by_create=True, _icon_sea_ice_frac=sea_ice_frac,
         )
 
     def set_time(self, day_of_year: float, seconds_of_day: float) -> None:

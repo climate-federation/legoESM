@@ -4173,8 +4173,8 @@ class ModelDriver:
         # (tau_0 ∝ h_topo²). Attached to the grid pytree so the physics
         # integration's ``_extract_subgrid_topo_stddev`` finds it; without it
         # McFarlane/Lindzen fall back to the scalar ``config.h_topo`` — a
-        # uniform 500 m mountain over ocean columns too. Only loaded when the
-        # active GWD has an orographic member; otherwise the file is unused.
+        # uniform 500 m mountain over ocean columns too. Load for ICON
+        # turbulence or an active orographic GWD member.
         # ``load_subgrid_orography``'s regrid target handles cube (rank-3),
         # structured lat-lon (rank-2) AND unstructured Voronoi (rank-1 cell
         # centres) grids — see ``_target_grid_degrees``.
@@ -4182,7 +4182,8 @@ class ModelDriver:
         if sso_path:
             _oro_members = ("mcfarlane", "lindzen", "e3sm_cam")
             _gwd = str(getattr(self.config, "gravity_wave_drag", "none"))
-            if not any(p in _oro_members for p in _gwd.split("+")):
+            if (self.config.turbulence != "icon_turb"
+                    and not any(p in _oro_members for p in _gwd.split("+"))):
                 logger.warning(
                     "  subgrid_orography_path=%s set but gravity_wave_drag=%r "
                     "has no orographic member (%s) — file NOT loaded",
@@ -6453,7 +6454,9 @@ class ModelDriver:
             )
             diag_clubb_config = resolved_clubb_config(
                 turbulence_config_for(self.config))
-        if _cloud_scheme != "none":
+        # VOTE-PENDING: the offline clt diagnostic needs current KOE output.
+        # The fused call does not carry KOE optics to later diagnostic calls.
+        if _cloud_scheme not in ("none", "icon_koe"):
             from legoesm.atmosphere.physics.clouds.config import (
                 build_cloud_config,
             )
@@ -14876,8 +14879,11 @@ class ModelDriver:
                 "the bulk surface exchange, which needs a prescribed SST/SIC "
                 "source; this run has none. Set surface_bulk_scheme='none' to "
                 "run without surface fluxes.")
-        _sst_forcing = ((cfg.radiation != "none" or _sfc_bulk_coeffs is not None)
+        _sst_forcing = ((cfg.radiation != "none" or _sfc_bulk_coeffs is not None
+                         or cfg.turbulence == "icon_turb")
                         and self.get_sst_sic is not None)
+        if cfg.turbulence == "icon_turb" and not _sst_forcing:
+            raise ValueError("ICON turbulence requires host SST/SIC forcing")
         _sst_day = None            # (nCells,) SST [K] of the last forcing day
         _sic_day = None            # (nCells,) ice fraction of the last forcing day
         _ice_skin_on = bool(getattr(cfg, "ice_skin_prognostic", False))
@@ -15007,10 +15013,11 @@ class ModelDriver:
                 _dst["T_sfc"] = _ts
                 if _ocean_sfc_on:
                     _dst["T_sfc_ocean"] = _ts_o
+                if cfg.turbulence == "icon_turb" or _ice_split_on:
+                    _dst["sea_ice_frac"] = jnp.asarray(_sic).reshape(-1)
                 if _ice_split_on:
                     # The two tiles of that same blend (#2573): the cover,
                     # the prognostic skin READ AT CALL TIME, and the SST.
-                    _dst["sea_ice_frac"] = jnp.asarray(_sic).reshape(-1)
                     _dst["T_sfc_ice"] = self._ice_T_skin.reshape(-1)
                     _dst["T_sfc_water"] = jnp.asarray(_sst).reshape(-1)
 
@@ -16178,8 +16185,8 @@ class ModelDriver:
                 _icon_coord = self.model.pressure_coord(self.state.native)
             _icon_initial = icon_hydrostatic_initial_inputs(
                 phys_cfg.turbulence, self.state, _icon_grid, _icon_coord, DT_PHYS,
-                T_sfc=_ts0 if _sst_forcing else None, land_frac=_f_land_cells,
-                forcing={"sea_ice_frac": _sic0} if _sst_forcing else None,
+                T_sfc=_ts0, land_frac=_f_land_cells,
+                forcing={"sea_ice_frac": _sic0},
             )
         _phys_state = init_physics_state(
             _ncol_phys, _nlev_phys, phys_cfg, dtype=_seed_dtype,
@@ -18852,8 +18859,13 @@ class ModelDriver:
                 radiation=phys_cfg.radiation,     # carries cloud_config
                 **self._forcing_configs(),
             )
+            _icon_land = None
+            if cfg.turbulence == "icon_turb":
+                _icon_land = self._f_land
+                if _icon_land is None and self.physics.run_has_no_land:
+                    _icon_land = jnp.zeros_like(self.grid.grid_lat)
             _combined_fn = make_physics(
-                phys_cfg, model_type="spectral_pe", dt=DT,
+                phys_cfg, model_type="spectral_pe", dt=DT, f_land=_icon_land,
                 surface_bulk_coeffs=(None if _sp_bulk is None
                                      else (*_sp_bulk, True)),
             )
@@ -18889,10 +18901,6 @@ class ModelDriver:
                 _ncol_sp = int(self.grid.n_lat) * int(self.grid.n_lon)
                 _nlev_sp = int(self.sigma.n_levels)
                 _icon_initial = None
-                _icon_land = self._f_land
-                if (cfg.turbulence == "icon_turb" and _icon_land is None
-                        and self.physics.run_has_no_land):
-                    _icon_land = jnp.zeros((_ncol_sp,))
                 if cfg.turbulence == "icon_turb" and start_step == 0:
                     from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
                     from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
@@ -19185,7 +19193,7 @@ class ModelDriver:
                     **_ext_daily,
                 }
                 if cfg.turbulence == "icon_turb":
-                    forcing_data.update(land_frac=_icon_land, sea_ice_frac=sic_step)
+                    forcing_data["sea_ice_frac"] = sic_step
                 if _sp_alb_on:
                     forcing_data["sfc_albedo"] = blended_surface_albedo(
                         sic_step.reshape(-1), _sp_f_land, float(cfg.albedo_ice),

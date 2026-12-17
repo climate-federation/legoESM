@@ -125,6 +125,9 @@ class ConvectionOutput(NamedTuple):
     Tiedtke's ice share of the detrained condensate).  Hosts add it to the
     ``q_i`` species and refuse a state without one.  ``None`` = none."""
 
+    icon_koe_convection: tuple | None = None
+    """Transient W20/W21 plume inputs for ICON KOE."""
+
 
 def split_convective_rain(dq_c_conv_dt, precip_efficiency):
     """Split a convective cloud-water source into rain + suspended cloud.

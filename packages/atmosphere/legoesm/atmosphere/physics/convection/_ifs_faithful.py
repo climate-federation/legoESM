@@ -141,7 +141,7 @@ def _tunables(config):
 
 def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
                             lhf_w_m2, land_frac, dT_dt_adv, dq_dt_adv, dT_dt_other,
-                            dq_dt_other, omega, out_ctor):
+                            dq_dt_other, omega, out_ctor, *, icon_koe=False):
     """Run CUMASTRN on the pipeline's columns.  Returns (ConvectionOutput, M_u)."""
     _check_config(config)
     if shf_w_m2 is None or lhf_w_m2 is None or land_frac is None:
@@ -167,6 +167,12 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
         jnp.asarray(land_frac, T.dtype), ptent, ptenq, zero, zero, z(dT_dt_adv),
         z(dq_dt_adv), tun=_tunables(config))
     g_dp = th.RG / (p_half[:, 1:] - p_half[:, :-1])
+    koe_convection = None
+    if icon_koe:
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeConvection
+
+        ktype = jnp.where(o.ldcum, o.ktype, 0)
+        koe_convection = KoeConvection(ktype, None, o.pmfude_rate, o.plu)
     out = out_ctor(
         dT_dt=o.ptent - ptent,
         dq_v_dt=o.ptenq - ptenq,
@@ -179,6 +185,7 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
         precip_frozen_sfc=o.pmflxs[:, -1],
         dq_r_detr_dt=g_dp * o.psnde[:, 0],
         dq_s_detr_dt=g_dp * o.psnde[:, 1],
+        icon_koe_convection=koe_convection,
         # raw, as CUMASTRN hands them to CLOUDSC (callpar), for a host that
         # runs CLOUDSC (vote A7'); (ncol, k, nlev) -> (ncol, nlev, k)
         ifs_cloudsc_conv=CloudscConvection(

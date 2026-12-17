@@ -218,14 +218,8 @@ def test_orchestrator_returns_conv_prog_profile_shape():
     )
 
 
-def test_default_physics_ignores_inactive_icon_state():
-    """Default physics is bitwise identical with and without the new leaves.
-
-    Non-vacuity: treating the presence of icon_turb_state as a selector and
-    skipping default Smagorinsky changes the nonzero wind tendency below.
-    An unconditional write to either placeholder fails the final checks.
-    """
-    import jax
+def _default_physics_sample():
+    """Inputs shared by the historical fixture and the live regression."""
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init
     from legoesm.atmosphere.physics.combined import make_physics
     from legoesm.core.field import Field
@@ -245,19 +239,45 @@ def test_default_physics_ignores_inactive_icon_state():
     )
     cfg = PhysicsConfig()
     seeded = init_physics_state(state.p_s.data.size, sigma.n_levels, cfg)
-    absent = seeded._replace(icon_turb_state=None, qc_sgs=None)
     physics = make_physics(cfg, model_type="hydrostatic", dt=60.)
-    reference, reference_state = physics(state, grid, sigma, phys_state=absent)
     tendencies, carried = physics(state, grid, sigma, phys_state=seeded)
-    assert bool(jnp.any(reference.du_dt.data != 0))
+    return seeded, tendencies, carried
 
-    # Compare bytes as well as array values, including the sign of zero.
-    def compare(actual, expected):
-        assert actual.shape == expected.shape and actual.dtype == expected.dtype
-        assert np.asarray(actual).tobytes() == np.asarray(expected).tobytes()
 
-    jax.tree.map(compare, tendencies, reference)
-    jax.tree.map(compare, carried._replace(icon_turb_state=None, qc_sgs=None), reference_state)
-    assert carried.icon_turb_state.shape == carried.qc_sgs.shape == (24, 1, 1)
-    compare(carried.icon_turb_state, jnp.zeros_like(seeded.icon_turb_state))
-    compare(carried.qc_sgs, jnp.zeros_like(seeded.qc_sgs))
+def _default_physics_arrays(sample):
+    import jax
+
+    arrays = {}
+    for tag, value in zip(("seed", "tendency", "carry"), sample, strict=True):
+        fields = value._asdict()
+        fields.pop("icon_turb_state", None)
+        fields.pop("qc_sgs", None)
+        for path, leaf in jax.tree_util.tree_flatten_with_path(fields)[0]:
+            arrays[tag + jax.tree_util.keystr(path)] = np.asarray(leaf)
+    return arrays
+
+
+def test_default_physics_matches_pre_icon_bytes():
+    """Compare CPU JAX 0.9.1 x64 outputs banked at 015e78f294.
+
+    Run _default_physics_sample and _default_physics_arrays against that
+    checkout and save the returned arrays with np.savez_compressed.
+    Perturbing default Smagorinsky changes the nonzero wind tendency.
+    """
+    from pathlib import Path
+
+    seeded, tendencies, carried = _default_physics_sample()
+    assert bool(jnp.any(tendencies.du_dt.data != 0))
+    actual = _default_physics_arrays((seeded, tendencies, carried))
+    fixture = Path(__file__).with_name("fixtures") / "default_physics_015e78f294.npz"
+    with np.load(fixture, allow_pickle=False) as expected:
+        assert actual.keys() == set(expected.files)
+        for key, array in actual.items():
+            assert array.shape == expected[key].shape, key
+            assert array.dtype == expected[key].dtype, key
+            assert array.tobytes() == expected[key].tobytes(), key
+
+    for state in (seeded, carried):
+        for placeholder in (state.icon_turb_state, state.qc_sgs):
+            assert placeholder.shape == (24, 1, 1)
+            assert np.asarray(placeholder).tobytes() == np.zeros_like(placeholder).tobytes()

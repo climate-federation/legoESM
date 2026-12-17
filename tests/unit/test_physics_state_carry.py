@@ -241,11 +241,13 @@ def test_mpas_icon_turbulence_advances_the_seeded_carry():
     })
     turb = TurbulenceConfig(scheme="icon_turb")
     cfg = _tke_physics_config()._replace(turbulence=turb)
+    forcing = {"T_sfc": jnp.full(ncol, 300.), "sea_ice_frac": jnp.zeros(ncol)}
     initial = icon_hydrostatic_initial_inputs(turb, state, mesh, sigma, 60.,
-                                               land_frac=land_frac)
+                                               land_frac=land_frac, T_sfc=forcing["T_sfc"],
+                                               forcing=forcing)
     phys = init_physics_state(ncol, nlev, cfg, icon_turb_initial=initial)
     step = make_turbulence_physics(turb, "mpas", 60., f_land=land_frac)
-    tendencies, updates = step(state, mesh, sigma, phys_state=phys)
+    tendencies, updates = step(state, mesh, sigma, phys_state=phys, forcing=forcing)
     assert {"q_v", "q_c"} <= tendencies.tracer_tendencies.keys()
     assert bool(jnp.all(jnp.isfinite(tendencies.du_dt.data)))
     assert bool(jnp.all(jnp.isfinite(updates["icon_turb_state"])))
@@ -1167,3 +1169,35 @@ def test_mpas_legacy_dyn_tendency_checkpoint_entry_is_dropped_on_load(tmp_path):
     assert "physstate_dyn_tendency_T" not in driver_b._carry_aux
     # A real prognostic carry is still restored alongside.
     assert "physstate_tke" in driver_b._carry_aux
+
+
+def test_latlon_icon_turbulence_uses_the_factory_land_mask():
+    from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        icon_hydrostatic_initial_inputs, make_turbulence_physics,
+    )
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    grid = create_latlon_grid(4)
+    sigma = create_sigma_coordinate(8)
+    state = held_suarez_init_latlon(grid, sigma)
+    state = state._replace(tracers={"q_v": jnp.full_like(state.T.data, 0.01),
+                                   "q_c": jnp.zeros_like(state.T.data)})
+    ncol = state.p_s.data.size
+    land = jnp.zeros(ncol)
+    forcing = {"T_sfc": jnp.full(ncol, 301.), "sea_ice_frac": jnp.zeros(ncol)}
+    turb = TurbulenceConfig(scheme="icon_turb")
+    cfg = _tke_physics_config()._replace(turbulence=turb)
+    with pytest.raises(ValueError, match="cold start requires host surface temperature"):
+        icon_hydrostatic_initial_inputs(turb, state, grid, sigma, 60.,
+                                       land_frac=land, forcing=forcing)
+    initial = icon_hydrostatic_initial_inputs(turb, state, grid, sigma, 60.,
+                                              land_frac=land, T_sfc=forcing["T_sfc"],
+                                              forcing=forcing)
+    phys = init_physics_state(ncol, sigma.n_levels, cfg, icon_turb_initial=initial)
+    step = make_turbulence_physics(turb, "hydrostatic", 60., f_land=land)
+    tendencies, updates = step(state, grid, sigma, phys, forcing)
+    assert bool(jnp.all(jnp.isfinite(tendencies.dT_dt.data)))
+    assert bool(jnp.any(updates["icon_turb_state"] != phys.icon_turb_state))

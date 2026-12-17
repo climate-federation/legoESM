@@ -539,7 +539,7 @@ class TestBuildSegmentFn:
         config_turb = turbulence_config_for(config)._replace(icon_turb=pipe.turbulence_config)
         init = icon_hydrostatic_initial_inputs(
             config_turb, state, _GRID, sig, DT, T_sfc=_FORCING.sst,
-            land_frac=_FORCING.sic)
+            land_frac=_FORCING.sic, forcing={"sea_ice_frac": _FORCING.sic})
         seed = init_physics_state(q_v.size // nlev, nlev,
                                   PhysicsConfig(turbulence=config_turb),
                                   icon_turb_initial=init).icon_turb_state

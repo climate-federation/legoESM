@@ -369,6 +369,8 @@ class SegmentCarry(NamedTuple):
     # legacy carry; a seeded carry with physics that publishes no frozen
     # flux refuses at trace time.
     icon_turb_state: jax.Array = None
+    # Reserved for the option-only KOE liquid history. KOE currently runs in
+    # the combined hydrostatic/MPAS host, which advances PhysicsState.qc_sgs.
     qc_sgs: jax.Array = None
 
 

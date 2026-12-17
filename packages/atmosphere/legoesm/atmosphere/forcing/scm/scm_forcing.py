@@ -561,5 +561,5 @@ def add_tendencies(
                 tracers[k] = b_tr[k]
     return HydrostaticTendencies(
         du_dt=du, dT_dt=dT, dp_s_dt=dps, dphis_dt=dphis,
-        dv_dt=dv, tracer_tendencies=tracers,
+        dv_dt=dv, tracer_tendencies=tracers, ttend_clcov=a.ttend_clcov,
     )

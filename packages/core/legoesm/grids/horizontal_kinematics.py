@@ -268,7 +268,7 @@ def _cubed_sphere_cartesian_gradient(wind, east, north, grid):
     dx = gradient_x_3d_core(padded, grid.dx)
     dy = gradient_y_3d_core(padded, grid.dy)
 
-    # VOTE-PENDING: Use the same halo and differences on position to form the oblique-to-tangent Jacobian.
+    # P1: use the same halo and differences for the position Jacobian.
     x_e = jnp.sum(dx[..., -3:] * east, axis=-1)[..., None, None]
     x_n = jnp.sum(dx[..., -3:] * north, axis=-1)[..., None, None]
     y_e = jnp.sum(dy[..., -3:] * east, axis=-1)[..., None, None]
@@ -281,7 +281,7 @@ def _cubed_sphere_cartesian_gradient(wind, east, north, grid):
 
 def _voronoi_cartesian_gradient(wind, mesh):
     fields = wind.reshape(wind.shape[0], 3 * wind.shape[1])
-    # VOTE-PENDING: Subtract the centre value times the Green-Gauss row sum to annihilate constants.
+    # P2: subtract the centre value times the Green-Gauss row sum.
     fields_with_one = jnp.concatenate((fields, jnp.ones_like(fields[:, :1])), axis=-1)
     d_e, d_n = jax.vmap(cell_gradient_voronoi, in_axes=(-1, None), out_axes=-1)(
         fields_with_one, mesh,

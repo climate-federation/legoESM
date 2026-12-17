@@ -13,13 +13,19 @@ setup uses the bare-land and open-water area densities for those tiles.
 The coupled update keeps the conservative flux-divergence increments.
 ICON's host update clips wind tendencies and floors vapour and cloud liquid
 in mo_nwp_turbdiff_interface.f90:971–1019. The face work budget here uses
-midpoint winds and includes the host's signed stress work.
+midpoint winds and returns surface stress work to the lowest layer (X1).
+
+With identical banked surface inputs, the default host bulk law and ICON
+transfer differ by up to 181.834 W/m² sensible heat, 540.814 W/m² latent
+heat, and 0.878022 / 0.263407 Pa in zonal / meridional stress. See
+`probe_host_surface_fluxes.py` (runtime call 07, ten columns).
 """
 
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.standard_atmosphere import (
@@ -239,6 +245,11 @@ def with_icon_turb_kinematics(forcing, phys_state, u, v, grid, *, geographic_win
                                   hdiv.reshape(-1, v.shape[-1]))}
 
 
+def _require_topography_for_land(has_land):
+    if bool(has_land):
+        raise ValueError("ICON turbulence requires host subgrid_topo_stddev over land")
+
+
 def icon_turb_surface(cfg, grid, T_sfc, q_sfc, *, land_frac=None, forcing=None):
     """Prepare ICON's fixed geography and the host's current surface state."""
     forcing = {} if forcing is None else forcing
@@ -256,13 +267,24 @@ def icon_turb_surface(cfg, grid, T_sfc, q_sfc, *, land_frac=None, forcing=None):
     if land_frac is None:
         # V4: require declared surface geography on grids without land fraction.
         raise ValueError("ICON turbulence requires host land fraction")
+    topo = getattr(grid, "subgrid_topo_stddev", None)
+    if topo is None:
+        # V4: ocean-only grids need no terrain field. Validate a traced mask
+        # at execution time, as for the convection aquaplanet guard.
+        if isinstance(land_frac, jax.core.Tracer):
+            jax.debug.callback(_require_topography_for_land, jnp.any(land_frac > 0.))
+        else:
+            _require_topography_for_land(np.any(np.asarray(land_frac) > 0.))
     land_frac = jnp.broadcast_to(jnp.asarray(land_frac).reshape(-1), (ncol,))
     z0 = forcing.get("z0m_land")
     # V3: use the host surface-config roughness when z0m_land is unavailable.
     z0_land = cfg.surface.z0 if z0 is None else jnp.reshape(z0, (ncol,))
     z0_land = jnp.where(land_frac > 0., z0_land, cfg.surface.z0)
     z0 = (1. - land_frac) * cfg.surface.z0 + land_frac * z0_land
-    ice = jnp.broadcast_to(jnp.asarray(forcing.get("sea_ice_frac", 0.)).reshape(-1), (ncol,))
+    ice = forcing.get("sea_ice_frac")
+    if ice is None:
+        raise ValueError("ICON turbulence requires host forcing['sea_ice_frac']")
+    ice = jnp.broadcast_to(jnp.asarray(ice).reshape(-1), (ncol,))
     lat = getattr(grid, "latCell", None)
     if lat is None:
         lat = getattr(grid, "lat2d", None)
@@ -270,7 +292,6 @@ def icon_turb_surface(cfg, grid, T_sfc, q_sfc, *, land_frac=None, forcing=None):
         lat = grid.lat
     lat_deg = jnp.abs(jnp.rad2deg(jnp.reshape(lat, (ncol,))))
 
-    topo = getattr(grid, "subgrid_topo_stddev", None)
     topo = jnp.zeros_like(land_frac) if topo is None else jnp.reshape(topo, (ncol,))
     pattern = _SSO_SCALE_M * jnp.maximum(
         _SSO_PATTERN_FLOOR, (topo - _SSO_OFFSET_M) / _SSO_SCALE_M) ** _SSO_PATTERN_EXP
@@ -446,6 +467,6 @@ def icon_turb_turbulence(cfg, column, surface, carry, *, dt, l_hori,
         shflx=shflx, lhflx=lhflx, evap_sfc=evap, ustar=ustar,
         h_pbl=diagnose_pbl_height(column.temperature, column.q_v, column.u, column.v,
                                  column.p_full, column.z_full - column.z_half[:, -1:]),
-        sdss=diff.rcld[:, :-1],
+        sdss=diff.rcld,
     )
     return output, pack_icon_turb_carry(_with_transfer(history, transfer, -3)).astype(carry.dtype)

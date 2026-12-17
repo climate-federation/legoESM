@@ -114,3 +114,99 @@ def test_cover_cosmo_zeroes_clc_con_outside_the_range():
     assert np.all(out[~sel] == 0.0)
     for k in ("clc_sgs", "zwv", "zclc", "zclwc", "zciwc"):
         np.testing.assert_array_equal(z[f"out_{k}"][~sel], z[f"in_{k}"][~sel])
+
+
+def test_tfac_hard_limit():
+    cold = constants.T_freeze - 38.
+    temperature = cold + jnp.array([-1., 0., 19., 38., 39.])
+    np.testing.assert_array_equal(
+        icc.koe_liquid_fraction(temperature, width=0.), [0., 0., 0.25, 1., 1.])
+
+
+def test_tfac_default_endpoint_gaps():
+    cold = constants.T_freeze - 38.
+    temperature = jnp.array([cold + 0.05, constants.T_freeze - 0.05])
+    hard = icc.koe_liquid_fraction(temperature, width=0.)
+    gap = icc.koe_liquid_fraction(temperature) - hard
+    np.testing.assert_allclose(gap, [-7.574445983379091e-7, 0.0006571373095567],
+                               rtol=1e-6, atol=1e-12)
+
+
+def test_tfac_default_gradient_at_both_endpoints():
+    from jax.test_util import check_grads
+
+    temperature = jnp.array([constants.T_freeze - 37.95, constants.T_freeze - 0.05])
+    f = lambda x: jnp.sum(icc.koe_liquid_fraction(x))
+    assert bool(jnp.all(jax.grad(f)(temperature) > 0.))
+    check_grads(f, (temperature,), order=1, eps=1e-5, atol=1e-9, rtol=1e-6)
+
+
+def test_koe_ice_presence_hard_limit():
+    threshold = icc.IconCloudCoverConfig().zcldlim
+    q_ice = threshold * jnp.array([0.99, 1., 1.005, 1.02])
+    np.testing.assert_array_equal(icc.koe_ice_presence(q_ice, threshold, width=0.),
+                                  [False, False, True, True])
+
+
+def test_koe_ice_presence_default_gap():
+    threshold = icc.IconCloudCoverConfig().zcldlim
+    q_ice = threshold * jnp.array([0.99, 1., 1.005, 1.02])
+    hard = icc.koe_ice_presence(q_ice, threshold, width=0.)
+    gap = icc.koe_ice_presence(q_ice, threshold) - hard
+    np.testing.assert_allclose(gap, [0., 0., -0.5, 0.], rtol=1e-6, atol=1e-12)
+
+
+def test_koe_ice_presence_default_gradient():
+    from jax.test_util import check_grads
+
+    threshold = icc.IconCloudCoverConfig().zcldlim
+    f = lambda x: icc.koe_ice_presence(x * threshold, threshold)
+    x = jnp.asarray(1.005)
+    assert float(jax.grad(f)(x)) > 0.
+    check_grads(f, (x,), order=1, eps=1e-6, atol=1e-4, rtol=1e-6)
+
+
+def test_koe_requires_fused_radiation():
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+
+    config = PhysicsConfig(
+        turbulence=TurbulenceConfig(scheme="icon_turb"),
+        radiation=RadiationConfig(scheme="rrtmgp", cloud_scheme="icon_koe",
+                                  rrtmgp=RRTMGPConfig(include_clouds=True)),
+    )
+    with pytest.raises(ValueError, match="requires the fused physics path"):
+        make_physics(config, need_rad=False)
+    with pytest.raises(ValueError, match="requires turbulence"):
+        make_physics(config._replace(turbulence=TurbulenceConfig()))
+    with pytest.raises(ValueError, match="requires cloud-capable"):
+        make_physics(config._replace(radiation=config.radiation._replace(scheme="gray")))
+
+
+def test_direct_pipeline_rejects_the_unfused_koe_path():
+    from legoesm.driver.physics_pipeline import PhysicsPipeline
+
+    pipeline = object.__new__(PhysicsPipeline)
+    pipeline._cloud_scheme = "icon_koe"
+    with pytest.raises(ValueError, match="requires the fused physics path"):
+        pipeline.build_step_unified(static_need_rad=False)
+
+
+def test_koe_optics_uses_current_cover_and_two_condensates():
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+    from legoesm.atmosphere.physics.clouds.config import CloudConfig
+
+    config = CloudConfig(scheme="icon_koe")
+    T = jnp.full((1, 2), constants.T_freeze)
+    p = jnp.array([[65000., 85000.]])
+    dp = jnp.full_like(p, 20000.)
+    q_v = jnp.full_like(p, 0.003)
+    cc, qc, qi = jnp.array([[[0.25, 0.75]], [[1e-7, 1e-6]], [[2e-7, 3e-6]]])
+    with pytest.raises(ValueError, match="current fused physics"):
+        compute_cloud_properties(T, p, q_v, dp, config)
+    out = compute_cloud_properties(T, p, q_v, dp, config,
+                                   icon_koe_clouds=(cc, qc, qi))
+    np.testing.assert_array_equal(out.cloud_fraction, cc)
+    np.testing.assert_allclose(out.lwp, qc * dp / constants.g, rtol=1e-12, atol=0.)
+    np.testing.assert_allclose(out.iwp, qi * dp / constants.g, rtol=1e-12, atol=0.)

@@ -479,3 +479,21 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   lat-lon land fraction source; NH build-time refusal; pipeline refusal; stale
   VOTE-PENDING comments; unfilled SegmentCarry fields; default test vs pre-change
   commit).  Sent to codex.
+- USER DECISION 2026-12-17 ("Carry 3 profiles"), overrides X3: ICON cloud cover's
+  cc_tot, qc_tot, qi_tot are carried in the option-only cloud-cover field (allocated only
+  under icon_koe) so cadenced radiation reads the most recent ones; other configs bitwise
+  unchanged; checkpoint default; tests on both radiation paths (fused, cadenced).
+- Stage 5d pass (codex-authored, job 11807110; codex X1-X3 picks a/a/a): Claude r1
+  findings A1-A11 resolved (A11: 66 default arrays banked from 015e78f294, byte-equal,
+  wind-tendency mutant fails); X1, X2; fused icon_koe on hydrostatic + MPAS combined
+  paths with Bechtold/Tiedtke plume mappings; deck config/amip/amip_icon_turb.yaml (5
+  scheme-only overrides removed); probe_host_surface_fluxes.py.  BOMEX L64 3x60 s with
+  icon_turb + icon_koe: finite, column water residual 9.1e-13 rel, energy 8.0e-13 W/m2,
+  max qc_sgs 4.2e-5 kg/kg.  Ratchet failures (4 constants, 1 coeffs) reproduce at
+  015e78f294 (pre-existing).
+  KNOWN DIFFERENCE (W1 2026-12-16), ICON turbtran vs host surface law on the 10 banked
+  columns, same surface inputs: max |gap| SH 181.8 W/m2, LH 540.8 W/m2 (column 3: ICON
+  203/604 vs host 21/63), tau_x 0.878 Pa, tau_y 0.263 Pa (column 5); typical columns
+  within 10-40 %.  Table in the probe output / PR body.
+  NOT ACCEPTED: the deck's rad_update_steps 32 -> 1 (a cadence change made to satisfy X3,
+  superseded by the user's "carry 3 profiles"); reverted in 5e.

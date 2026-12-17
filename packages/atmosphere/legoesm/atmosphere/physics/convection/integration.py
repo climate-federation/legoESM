@@ -394,6 +394,7 @@ def make_convection_physics(
     *,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_koe: bool = False,
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
 
@@ -439,7 +440,7 @@ def make_convection_physics(
     if model_type in ("hydrostatic", "mpas"):
         return _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
-            defer_to_cloudsc=defer_to_cloudsc)
+            defer_to_cloudsc=defer_to_cloudsc, icon_koe=icon_koe)
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -489,6 +490,7 @@ def _make_hydrostatic_convection(
     dt: float,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_koe: bool = False,
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -845,6 +847,7 @@ def _make_hydrostatic_convection(
                     land_frac=_land_frac,
                     shf_w_m2=_shf,
                     lhf_w_m2=_lhf,
+                    icon_koe=icon_koe,
                     # GLOBAL column ids for the decomposition-invariant
                     # per-column draw (a lat-band SPMD shard's carry chunk
                     # holds its own global ids); None => leaf arange.
@@ -917,6 +920,7 @@ def _make_hydrostatic_convection(
                     dq_v_dt_pbl=phys_state.turb_tendency_qv.reshape(ncol, nlev),
                     surface_moisture_flux=phys_state.evap_sfc.reshape(ncol),
                     land_frac=land_fraction_for_columns(grid, ncol, scheme_config),
+                    icon_koe=icon_koe,
                     sigma=jnp.broadcast_to(
                         sigma_coord.sigma_full, (ncol, nlev)).astype(_state_dtype),
                 )
@@ -1249,6 +1253,9 @@ def _make_hydrostatic_convection(
                     "together (the CAM6 deepcu consumer refuses one without "
                     f"the other); got mass_flux_up={conv_out.mass_flux_up is not None}, "
                     f"icwmr={conv_out.icwmr is not None}.")
+            if conv_out.icon_koe_convection is not None:
+                conv_prog_out["icon_koe_convection"] = (conv_out.icon_koe_convection,
+                                                      conv_out.dq_c_conv_dt)
             if _defer:
                 conv_prog_out = {**conv_prog_out, "conv_dlf": _dlf_pub}
             if _cloudsc_pub is not None:

@@ -92,6 +92,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.atmosphere.physics._shared import compute_heights_from_sigma, compute_rho
+from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_reference_indices
+from legoesm.core.smooth import positive_part_rel, step_rel, validate_smoothing_width
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS, Switches, and_, fmax, fmin, if_, not_, or_, switch_widths)
 
@@ -153,6 +157,7 @@ __param_spec__ = {
             "box_liq_asy_sv": "ICON ensemble-perturbation reference value, not a tunable",
             "zcldlim": "ICON PARAMETER (mo_atm_phy_nwp_config) cloud presence threshold, not a tunable",
             "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote V6, ICON microphysics ports' field)",
+            "ice_presence_rel_width": "X2 smoothing fraction of the ice threshold in the coupled KOE path",
             "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
@@ -178,6 +183,9 @@ _C1ES = 610.78   # satcurve-ok: ICON init_satpres_coeffs c1es; bitwise vs ICON's
 _SATPRES = {1: (17.269, 21.875, 35.86, 7.66), 2: (17.502, 22.587, 32.19, -0.7)}
 
 # --- cldcov_koe PARAMETERs and literals ---
+_KOE_TFAC_SPAN_K = 38.0              # mo_cufunctions.f90:258-264
+_KOE_ICE_PRESENCE_REL_WIDTH = 0.01   # X2: fraction of the mixing-ratio threshold
+_KOE_CDNC_DEFAULT_M3 = 150.0e6       # W23: ICON default cloud droplet number
 _KOE_CC_CU_MODE, _KOE_CC_CU_MIN = 0.50, 0.10
 _KOE_TAUDECAY_NONE = 1500.0         # taudecay(0) (no convection; avoids division by 0)
 _KOE_ZEPS = float(np.finfo(np.float64).eps)   # EPSILON(1.0_wp)
@@ -255,6 +263,7 @@ class IconCloudCoverConfig(NamedTuple):
     limiter_rel_width: float = 0.01
     positive_part_rel_width: float = 0.01
     comparison_rel_width: float = 0.01
+    ice_presence_rel_width: float = _KOE_ICE_PRESENCE_REL_WIDTH
 
 
 ICON_CLOUD_COVER_HARD_LIMIT = {k: 0.0 for k in SWITCH_WIDTH_FIELDS}
@@ -440,7 +449,8 @@ class KoeOutput(NamedTuple):
 
 def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: bool, dtime,
                     iv_start: int = 0, iv_end: int | None = None, k_start: int = 0,
-                    widths: dict | None = None) -> KoeOutput:
+                    widths: dict | None = None,
+                    ice_presence_rel_width: float | None = None) -> KoeOutput:
     """``mo_cldcov_koe::cldcov_koe``.  ``consts``: :func:`icon_cloud_cover_constants`
     of ``cfg`` (traced); ``cfg`` supplies the static switches; ``widths`` defaults to
     ``cfg``'s; ``dtime`` [s] the calling interval (pass traced for bitwise)."""
@@ -546,10 +556,9 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     qi_mod = sw.max(qi, _KOE_SNOW_FRAC * (qi + f.qs)) if cfg.l_addsnow else qi
     qi_mod = qi_mod + fac_aux_i * _cap1(sw, c["tune_sgsclifac"] * zrcld / (box_ice * zqisat)) * \
         _pos(sw, qv - rhcrit_sgsice * zqisat, zqisat)
-    # VOTE-PENDING: W24 names a 0.01 ice-presence ramp in fraction units.
-    # This ICON switch tests a mixing ratio. The intended switch and the
-    # definition of its fraction need to be specified.
-    ice_present = sw.pres(qi_mod > c["zcldlim"], qi_mod, c["zcldlim"])
+    ice_present = (sw.pres(qi_mod > c["zcldlim"], qi_mod, c["zcldlim"])
+                   if ice_presence_rel_width is None else
+                   koe_ice_presence(qi_mod, c["zcldlim"], ice_presence_rel_width))
     deltaq_i = box_ice * sw.min(zqisat_m25 + zero, zqisat)
     qisat_grid = sw.max(qv, zqisat)
     sat_ice = sw.cgt(qv + qi_mod - deltaq_i > qisat_grid, qv + qi_mod - deltaq_i, qisat_grid)
@@ -629,6 +638,128 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
         qc_sgs=put(qsgs_new, f.qc_sgs), ttend_clcov=put(ttend, f.ttend_clcov),
         cc_tot=put(cc_tot, f.cc_tot), qc_tot=put(sw.max(qc_turb, qc_conv), f.qc_tot),
         qi_tot=put(sw.max(qi_turb, qi_conv), f.qi_tot), qx_conv=out_qx, lstratocumulus=out_strat)
+
+
+def koe_ice_presence(q_ice, threshold, width=_KOE_ICE_PRESENCE_REL_WIDTH):
+    """X2's one-sided C1 ramp starts at the ICON ice threshold."""
+    validate_smoothing_width("KOE ice presence", width)
+    return (q_ice > threshold if width == 0.0
+            else step_rel(q_ice - threshold, threshold, width))
+
+
+def koe_liquid_fraction(temperature, width=IconCloudCoverConfig().temperature_width_K):
+    """W24's quadratic phase partition with 0.1 K C1 endpoint bands."""
+    validate_smoothing_width("KOE liquid fraction", width)
+    above_ice = temperature - (constants.T_freeze - _KOE_TFAC_SPAN_K)
+    if width == 0.0:
+        fraction = jnp.clip(above_ice / _KOE_TFAC_SPAN_K, 0., 1.)
+    else:
+        lower = positive_part_rel(above_ice, 1., width)
+        upper = positive_part_rel(_KOE_TFAC_SPAN_K - lower, 1., width)
+        fraction = 1. - upper / _KOE_TFAC_SPAN_K
+    return fraction ** 2
+
+
+class KoeConvection(NamedTuple):
+    """Transient W20/W21 plume inputs, in KOE type order if weighted."""
+    ktype: jax.Array | None
+    class_weights: jax.Array | None
+    pmfude_rate: jax.Array
+    plu: jax.Array
+
+
+def run_icon_koe(state, coord, sdss, qc_sgs, dt, *, convection=None,
+                 config=IconCloudCoverConfig()):
+    """W20–W26 bridge from current atmospheric fields to KOE cloud optics.
+
+    KNOWN DIFFERENCES
+    - Smooth Bechtold blends KOE outputs with the host's deep/shallow/midlevel
+      weights and CAPE gate. Its detrainment and liquid are from the host plume.
+    - Faithful Bechtold uses the IFS type, detrainment rate and updraft liquid.
+      Tiedtke supplies WRF's type, plume mass detrainment and updraft liquid.
+      Both types are gated by the source's active-convection flag.
+    - Other schemes have no mapped plume and take ICON's no-convection inputs.
+    - Liquid detrainment uses the host liquid source multiplied by air density.
+    - The host has no ICON inversion/EIS diagnosis. Inversion and EIS use
+      ICON's disabled values, and fac_ccqc is unity. Droplet number comes from
+      the lowest level or ICON's prescribed 150e6 m^-3. Ice number is the host
+      tracer or zero.
+    - The W24/X2 endpoint tests measure tfac differences of -7.57445e-7 and
+      +6.57137e-4 at 0.05 K inside the cold and warm ends, respectively.
+      The ice-presence weight differs by -0.5 halfway across its relative
+      band. Zero widths recover the hard forms.
+    - ttend_clcov is diagnostic only. ICON applies that heating. The BOMEX
+      L64, 60 s smoke reaches 2.418e-3 K/s in this diagnostic.
+    """
+    nlev = state.T.data.shape[-1]
+    tt = state.T.data.reshape(-1, nlev)
+    ncol = tt.shape[0]
+    zeros = jnp.zeros_like(tt)
+    ones = jnp.ones_like(tt[:, 0])
+
+    def tracer(name, default):
+        field = (state.tracers or {}).get(name)
+        return default if field is None else getattr(field, "data", field).reshape(tt.shape)
+
+    qv = tracer("q_v", None)
+    qc = tracer("q_c", None)
+    if qv is None or qc is None:
+        raise ValueError("ICON KOE requires host q_v and q_c")
+    pp = coord.pressure_at_full(state.p_s.data).reshape(tt.shape)
+    ph = coord.pressure_at_half(state.p_s.data).reshape(ncol, nlev + 1)
+    zf, zh = compute_heights_from_sigma(tt, ph, q_v=qv)
+    rho = compute_rho(tt, pp, q_v=qv)
+    if hasattr(coord, "column_z_half"):
+        zf, zh = coord.column_z_full, coord.column_z_half
+        rho, _ = coord.column_rho_dz
+    nc = tracer("N_c", None)
+    cloud_num = (_KOE_CDNC_DEFAULT_M3 * ones if nc is None
+                 else rho[:, -1] * nc[:, -1])
+    if sdss.shape != (ncol, nlev + 1):
+        raise ValueError("ICON KOE requires half-level SDSS from ICON turbulence")
+    qc_sgs = require_icon_qc_sgs(qc_sgs, ncol, nlev)
+    ktype = jnp.zeros(ncol, dtype=jnp.int32)
+    rate = plume = rhoc_tend = zeros
+    weights = None
+    if convection is not None:
+        mapping, liquid_source = convection
+        rate, plume = mapping.pmfude_rate, mapping.plu
+        rhoc_tend = rho * liquid_source
+        weights = mapping.class_weights
+        if mapping.ktype is not None:
+            ktype = mapping.ktype
+    fields = KoeFields(
+        tt=tt, pp=pp, pgeo=constants.g * (zf - zh[:, -1:]), deltaz=-jnp.diff(zh),
+        rho=rho, rcld=sdss, cloud_num=cloud_num, ktype=ktype,
+        fac_ccqc=ones, pmfude_rate=rate, plu=plume, peis=jnp.zeros_like(ones),
+        rhoc_tend=rhoc_tend, kcinv=jnp.full_like(ktype, nlev),
+        tfac=koe_liquid_fraction(tt, config.temperature_width_K), qv=qv, qc=qc,
+        qi=tracer("q_i", zeros), qs=tracer("q_s", zeros), qni=tracer("N_i", zeros),
+        qc_sgs=qc_sgs, ttend_clcov=zeros, cc_tot=zeros, qc_tot=zeros, qi_tot=zeros,
+        qx_conv=zeros, lstratocumulus=jnp.zeros(ncol, dtype=bool),
+    )
+    _, kstart = icon_turb_reference_indices(coord)
+    consts = icon_cloud_cover_constants(config)
+
+    def evaluate(types):
+        active = types[:, None] != 0
+        return icon_cldcov_koe(
+            fields._replace(ktype=types, pmfude_rate=jnp.where(active, rate, zeros),
+                            plu=jnp.where(active, plume, zeros),
+                            rhoc_tend=jnp.where(active, rhoc_tend, zeros)),
+            consts, config, linit=False, dtime=dt,
+            k_start=kstart - 1, ice_presence_rel_width=config.ice_presence_rel_width)
+
+    if weights is None:
+        return evaluate(ktype)
+    # Evaluate all KOE class responses in one batched kernel. The type changes
+    # the nonlinear decay and (when configured) shallow-cumulus response.
+    classes = jnp.broadcast_to(jnp.arange(weights.shape[0])[:, None], weights.shape)
+    outputs = jax.vmap(evaluate)(classes)
+    return jax.tree.map(
+        lambda x: jnp.sum(x * weights.reshape(weights.shape + (1,) * (x.ndim - 2)), axis=0),
+        outputs,
+    )
 
 
 class CosmoFields(NamedTuple):

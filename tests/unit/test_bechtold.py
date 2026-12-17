@@ -3417,3 +3417,20 @@ def test_snow_refill_gradient_at_default_width():
     g = float(jax.grad(lambda r: melt1(r, _REFILL_WIDTH))(rh))
     g_hard = float(jax.grad(lambda r: melt1(r, 0.0))(rh))
     assert np.isfinite(g) and g != 0.0 and g != g_hard, (g, g_hard)
+
+
+def test_icon_koe_exposes_smooth_bechtold_plume():
+    T, q, pf, ph, u, v = _column()
+    carry = jnp.zeros_like(T)
+    noise = jnp.zeros(T.shape[0])
+    ordinary, _, _ = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.)
+    out, _, _ = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.,
+                                    icon_koe=True)
+    assert ordinary.icon_koe_convection is None
+    np.testing.assert_array_equal(out.dq_c_conv_dt, ordinary.dq_c_conv_dt)
+    plume = out.icon_koe_convection
+    assert plume.ktype is None
+    np.testing.assert_allclose(jnp.sum(plume.class_weights, axis=0), 1., rtol=1e-12)
+    assert bool(jnp.any(plume.class_weights[1:] > 0.))
+    assert bool(jnp.any(plume.plu > 0.))
+    assert bool(jnp.all(jnp.isfinite(plume.pmfude_rate)))

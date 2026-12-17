@@ -2132,6 +2132,7 @@ def bechtold_convection(
     dT_dt_dyn: jax.Array | None = None,
     dq_dt_dyn: jax.Array | None = None,
     omega: jax.Array | None = None,
+    *, icon_koe=False,
 ) -> tuple[ConvectionOutput, jax.Array, jax.Array]:
     """Bechtold/IFS convection (smooth, differentiable).
 
@@ -2217,7 +2218,7 @@ def bechtold_convection(
                           else dT_dt_dyn + dT_dt_rad)),
             dq_dt_other=dq_dt_dyn,
             omega=omega,
-            out_ctor=ConvectionOutput,
+            out_ctor=ConvectionOutput, icon_koe=icon_koe,
         )
         return out, M_u_new, conv_stoch_state
 
@@ -3316,6 +3317,16 @@ def bechtold_convection(
     convective_mask = jnp.nan_to_num(convective_mask)
     conv_stoch_state_new = jnp.nan_to_num(conv_stoch_state_new)
 
+    koe_convection = None
+    if icon_koe:
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeConvection
+
+        classes = jnp.stack((deep_weight, shallow_weight, midlevel_weight))
+        active_weights = classes * (cape_weight / jnp.sum(classes, axis=0))
+        weights = jnp.concatenate(((1. - cape_weight)[None, :], active_weights), axis=0)
+        koe_convection = KoeConvection(
+            None, weights, dlt_profile * M_u_new * p_gate_qc, plume.q_c_u)
+
     out = ConvectionOutput(
         dT_dt=dT_dt,
         dq_v_dt=dq_v_dt,
@@ -3326,5 +3337,6 @@ def bechtold_convection(
         dv_dt_conv=dv_dt_conv,
         dq_r_conv_dt=dq_r_conv_dt,
         precip_frozen_sfc=jnp.zeros_like(cape_pbl),  # L_v-only: liquid at sfc (F29)
+        icon_koe_convection=koe_convection,
     )
     return out, M_u_new, conv_stoch_state_new
