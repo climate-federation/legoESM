@@ -6,7 +6,8 @@
         callbacks); run with XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'
         and JAX_ENABLE_X64=1 for the bitwise verdict.
 
-Checks: run-time coefficients and the Segal-Khain table (host side), each banked process
+Checks: run-time coefficients and the Segal-Khain table (host side), the stage-S2 init state
+(every coefficient and table entry, ``_icon_2mom_tables``), each banked process
 routine (first-divergence localisation), and the whole two_moment_mcrph call at dt 30 s
 and 60 s.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
 """
@@ -25,6 +26,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 
 from legoesm.atmosphere.physics.microphysics import _icon_2mom as m  # noqa: E402
+from legoesm.atmosphere.physics.microphysics import _icon_2mom_tables as t2  # noqa: E402
 
 MISMATCH_EXIT = 4
 OUT_MCRPH = ["tk", "qv", "qc", "qnc", "qr", "qnr", "ninact", "prec_r"]
@@ -102,6 +104,42 @@ def run_proc(pid, z, c):
     return {k: np.asarray(v) for k, v in o.items()}
 
 
+S2_FILES = ("s2_coefficients", "s2_ints", "s2_gamtab", "s2_estick", "s2_phillips")
+
+
+def s2_port_values():
+    """Stage-S2 host-side values of the port, keyed like the banked oracle npz files."""
+    gam = {f"{t}_{k}": v for t, d in t2.GAMMA_TABLES.items() for k, v in d.items()}
+    est = {f"{t}_{k}": v for t, d in t2.ESTICK_TABLES.items() for k, v in d.items()}
+    return {"s2_coefficients": {k: np.float64(v) for k, v in t2.COEFFICIENTS.items()},
+            "s2_ints": {k: np.int64(v) for k, v in t2.INTS.items()},
+            "s2_gamtab": {k: np.asarray(v, np.float64) for k, v in gam.items()},
+            "s2_estick": {k: np.asarray(v, np.float64) for k, v in est.items()},
+            "s2_phillips": dict(t2.PHILLIPS)}
+
+
+def s2_compare(fix):
+    """Every oracle key compared bit for bit (float64 as uint64, float32 as uint32, int64);
+    a key missing on either side, a dtype or shape difference is a failure (vote V27)."""
+    port, bad = s2_port_values(), 0
+    for name in S2_FILES:
+        z, p = np.load(fix / f"{name}.npz"), port[name]
+        miss = sorted(set(z.files) ^ set(p))
+        diff = []
+        for k in sorted(set(z.files) & set(p)):
+            a, b = np.asarray(p[k]), np.asarray(z[k])
+            u = {np.dtype(np.float64): np.uint64, np.dtype(np.float32): np.uint32,
+                 np.dtype(np.int64): np.uint64}.get(b.dtype)
+            if (u is None or a.dtype != b.dtype or a.shape != b.shape
+                    or not np.array_equal(a.view(u), b.view(u))):
+                n = int(np.sum(a != b)) if a.shape == b.shape else -1
+                diff.append(f"{k}({n})")
+        print(f"RESULT {name}: {len(z.files) - len(diff)}/{len(z.files)} bitwise"
+              + (f" differ {diff[:20]}" if diff else "") + (f" key sets differ {miss[:20]}" if miss else ""))
+        bad += len(diff) + len(miss)
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixdir")
@@ -115,7 +153,7 @@ def main():
     print(f"RESULT toolchain: jax {jax.__version__} jaxlib {jaxlib.__version__} python {sys.version.split()[0]} "
           f"XLA_FLAGS={__import__('os').environ.get('XLA_FLAGS', '')!r} libm_hooks={a.libm}")
     fix = Path(a.fixdir)
-    need = ["coefficients", "sk_table", "mcrph_dt30", "mcrph_dt60"] + [
+    need = ["coefficients", "sk_table", "mcrph_dt30", "mcrph_dt60", *S2_FILES] + [
         f"proc_{i}_{n}" for i, n in enumerate(("autoconversionSB", "accretionSB", "rain_selfcollectionSB",
                                                "rain_evaporation", "ccn_activation_sk_4d", "set_default_n",
                                                "sedi_vel_rain"), 1)]
@@ -145,6 +183,7 @@ def main():
           + "".join(f" {k}:{s['n_not_bitwise']} max_rel {s['max_rel']:.3g} first {s['first']}"
                     for k, s in tb.items() if s["n_not_bitwise"]))
     bad += nt
+    bad += s2_compare(fix)
     c = {k: jnp.asarray(v) for k, v in m.icon_2mom_constants().items()}
     for f in sorted(fix.glob("proc_*.npz")):
         z = np.load(f)

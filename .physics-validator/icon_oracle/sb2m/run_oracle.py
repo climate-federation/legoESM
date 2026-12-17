@@ -11,6 +11,7 @@ votes V4/V6 in port/RULES.md).  Every verdict line starts with RESULT.
 """
 import argparse
 import ctypes as C
+import subprocess
 import sys
 from pathlib import Path
 
@@ -32,6 +33,40 @@ PROC_NAMES = {1: "autoconversionSB", 2: "accretionSB", 3: "rain_selfcollectionSB
               7: "sedi_vel_rain"}
 PROC_IN = ["rho", "rhocorr", "rhocld", "pres", "tk", "w", "hhl"]
 PROC_INOUT = ["qv", "qc", "qnc", "qr", "qnr", "vn", "vq"]
+# ---- stage S2 name lists (same order as oracle_wrapper.f90 oracle_s2_*) ----
+S2_SPECIES = ["cloud", "rain", "ice", "snow", "graupel", "hail"]
+S2_PARTICLE = ["nu", "mu", "x_max", "x_min", "a_geo", "b_geo", "a_vel", "b_vel", "a_ven", "b_ven",
+               "cap", "vsedi_max", "vsedi_min", "ecoll_c", "d_crit_c", "q_crit_c", "s_vel",
+               "lwf_cnorm1", "lwf_cnorm2", "lwf_cnorm3", "lwf_cmelt1", "lwf_cmelt2"]
+S2_PCOEFFS = ["a_f", "b_f", "c_i", "c_z", "coeff_alfa_n", "coeff_alfa_q", "coeff_lambda", "alfa",
+              "beta", "gama", "cmu0", "cmu1", "cmu2", "cmu3", "cmu4", "k_au", "k_sc", "sc_coll_n",
+              "sc_delta_n", "sc_theta_n", "sc_delta_q", "sc_theta_q"]
+S2_COLL1 = ["delta_n_aa", "delta_n_ab", "delta_n_bb", "delta_q_aa", "delta_q_ab", "delta_q_bb",
+            "theta_n_aa", "theta_n_ab", "theta_n_bb", "theta_q_aa", "theta_q_ab", "theta_q_bb"]
+S2_COLL2 = ["delta_n_aa", "delta_n_ab", "delta_n_bb", "delta_q_aa", "delta_q_ab", "delta_q_ba",
+            "delta_q_bb", "theta_n_aa", "theta_n_ab", "theta_n_bb", "theta_q_aa", "theta_q_ab",
+            "theta_q_ba", "theta_q_bb"]
+S2_PAIRS = [("scr", 1), ("srr", 2), ("irr", 2), ("icr", 1), ("hrr", 1), ("grr", 1), ("hcr", 1),
+            ("gcr", 1), ("sic", 1), ("hic", 1), ("gic", 1), ("hsc", 1), ("gsc", 1)]
+S2_COEF_NAMES = (
+    [f"{sp}_{f}" for sp in S2_SPECIES for f in S2_PARTICLE]
+    + [f"{sp}_coeffs_{f}" for sp in S2_SPECIES for f in S2_PCOEFFS]
+    + [f"{pr}_{f}" for pr, t in S2_PAIRS for f in (S2_COLL1 if t == 1 else S2_COLL2)]
+    + [f"ccn_{f}" for f in ("ncn0", "nmin", "lsigs", "r2", "etas", "wcb_min", "z0", "z1e")]
+    + ["rain_gfak", "rain_nm1", "rain_nm2", "rain_nm3", "rain_g1", "rain_g2", "graupel_nm1",
+       "graupel_nm2", "graupel_g1", "graupel_g2"]
+    + [f"cfg_{f}" for f in ("alpha_spacefilling", "in_fact", "melt_g_tune_fac", "melt_h_tune_fac",
+                            "d_conv_ii", "d_rainfrz_ig", "d_rainfrz_gh", "ecoll_gg", "ecoll_gg_wet",
+                            "tcoll_gg_wet", "tmax_gr_rime", "d_shed_gh", "wgt_d_coll_limgrprod",
+                            "wgt_rho_coll_limgrprod")])
+S2_INT_NAMES = ["ice_typ", "nuc_i_typ", "nuc_c_typ", "auto_typ", "rain_coeffs_cmu5",
+                "rain_ltable1_n", "rain_ltable1_nhr", "rain_ltable2_n", "rain_ltable2_nhr",
+                "rain_ltable3_n", "rain_ltable3_nhr", "graupel_ltable1_n", "graupel_ltable1_nhr",
+                "graupel_ltable2_n", "graupel_ltable2_nhr", "estick_ice_iflag", "estick_snow_iflag",
+                "estick_parti_iflag"]
+S2_GAMTABS = ["rain_ltable1", "rain_ltable2", "rain_ltable3", "graupel_ltable1", "graupel_ltable2"]
+S2_ESTICKS = ["ice", "snow", "parti"]
+NLOOKUP, NLOOKUPHR_DUMMY, N_ESTICK = 2000, 10, 801     # mo_2mom_mcrph_util.f90:87-91, :2031
 RHO0, RHO_VEL, RHO_VEL_C = 1.225, 0.4, 0.2     # mo_2mom_mcrph_driver.f90:96-98
 R_D_ICON = 287.04                              # ICON rd (fixture density only)
 G_FIX = 9.80665                                # fixture hydrostatic profile only  # const-ok: fixture
@@ -48,6 +83,11 @@ class Oracle:
         self.lib.oracle_sk_table.argtypes = [_P] * 6
         self.lib.oracle_mcrph.argtypes = [_I, _I, _D] + [_P] * (5 + 15 + 5 + 1)
         self.lib.oracle_proc.argtypes = [_I, _I, _I, _D] + [_P] * 14
+        self.lib.oracle_s2_coefficients.argtypes = [_I, _P]
+        self.lib.oracle_s2_ints.argtypes = [np.ctypeslib.ndpointer(dtype=np.int32)]
+        self.lib.oracle_s2_gamtab.argtypes = [_I, _I, _I] + [_P] * 5
+        self.lib.oracle_s2_estick.argtypes = [_I, _I] + [_P] * 3
+        self.path = Path(lib)
         if self.lib.oracle_init(int(iicephase)) != 0:
             raise RuntimeError("oracle_init failed")
 
@@ -60,6 +100,56 @@ class Oracle:
         out = dict(ltable=np.zeros((3, 5, 129, 11), order="F"), x1=np.zeros(3), x2=np.zeros(5),
                    x3=np.zeros(129), x4=np.zeros(11), odx=np.zeros(4))
         self.lib.oracle_sk_table(*[out[k] for k in ("ltable", "x1", "x2", "x3", "x4", "odx")])
+        return out
+
+    def s2_coefficients(self):
+        c = np.zeros(len(S2_COEF_NAMES), order="F")
+        self.lib.oracle_s2_coefficients(len(S2_COEF_NAMES), c)
+        return {k: np.float64(v) for k, v in zip(S2_COEF_NAMES, c)}
+
+    def s2_ints(self):
+        iv = np.zeros(len(S2_INT_NAMES), dtype=np.int32)
+        self.lib.oracle_s2_ints(iv)
+        return {k: np.int64(v) for k, v in zip(S2_INT_NAMES, iv)}
+
+    def s2_gamtab(self):
+        out = {}
+        for i, t in enumerate(S2_GAMTABS, 1):
+            sc, x, igf = np.zeros(5), np.zeros(NLOOKUP), np.zeros(NLOOKUP)
+            xhr, igfhr = np.zeros(NLOOKUPHR_DUMMY), np.zeros(NLOOKUPHR_DUMMY)
+            self.lib.oracle_s2_gamtab(i, NLOOKUP, NLOOKUPHR_DUMMY, sc, x, xhr, igf, igfhr)
+            out.update({f"{t}_{k}": v for k, v in zip(("a", "dx", "dxhr", "odx", "odxhr"), sc)})
+            out.update({f"{t}_x": x, f"{t}_xhr": xhr, f"{t}_igf": igf, f"{t}_igfhr": igfhr})
+        return out
+
+    def s2_estick(self):
+        out = {}
+        for i, t in enumerate(S2_ESTICKS, 1):
+            sc, x1, lt = np.zeros(2), np.zeros(N_ESTICK), np.zeros(N_ESTICK)
+            self.lib.oracle_s2_estick(i, N_ESTICK, sc, x1, lt)
+            out.update({f"{t}_dx1": sc[0], f"{t}_odx1": sc[1], f"{t}_x1": x1, f"{t}_ltable": lt})
+        return out
+
+    def s2_phillips(self):
+        """afrac_dust/soot/orga are PRIVATE (local symbols): read the compiled storage at
+        (address of an exported .data symbol) - (its nm value) + (afrac nm value) (vote V30)."""
+        syms = {}
+        for line in subprocess.run(["nm", "-S", str(self.path)], capture_output=True, text=True,
+                                   check=True).stdout.splitlines():
+            p = line.split()
+            if len(p) == 4:
+                syms[p[3]] = (int(p[0], 16), int(p[1], 16), p[2])
+        anchor = "__mo_2mom_mcrph_main_MOD_ice_coeffs"
+        if syms[anchor][2] != "D":
+            raise RuntimeError(f"anchor {anchor} not an exported data symbol: {syms[anchor]}")
+        base = C.addressof(C.c_char.in_dll(self.lib, anchor)) - syms[anchor][0]
+        out = {}
+        for k in ("dust", "soot", "orga"):
+            val, size, typ = syms[f"__mo_2mom_mcrph_processes_MOD_afrac_{k}"]
+            if typ not in "dD" or size != 101 * 101 * 4:
+                raise RuntimeError(f"afrac_{k}: unexpected symbol {typ} size {size}")
+            buf = (C.c_float * (101 * 101)).from_address(base + val)
+            out[f"afrac_{k}"] = np.frombuffer(buf, dtype=np.float32).reshape((101, 101), order="F").copy()
         return out
 
     def mcrph(self, a, dt):
@@ -217,6 +307,11 @@ def cmd_fixtures(args):
         return
     np.savez(out / "coefficients.npz", **{k: np.float64(v) for k, v in o.coefficients().items()})
     np.savez(out / "sk_table.npz", **o.sk_table())
+    np.savez(out / "s2_coefficients.npz", **o.s2_coefficients())
+    np.savez(out / "s2_ints.npz", **o.s2_ints())
+    np.savez(out / "s2_gamtab.npz", **o.s2_gamtab())
+    np.savez(out / "s2_estick.npz", **o.s2_estick())
+    np.savez(out / "s2_phillips.npz", **o.s2_phillips())
     base = fixture_cases()
     n = 0
     for dt in (30.0, 60.0):
@@ -251,11 +346,12 @@ def cmd_compare(args):
         for k in za.files:      # inputs and dt too: both sides must have run the same state
             tot += 1
             x, y = np.asarray(za[k]), np.asarray(zb[k])
-            if x.dtype != np.float64 or y.dtype != np.float64:
+            if x.dtype != y.dtype or x.dtype not in (np.float64, np.float32, np.int64):
                 bad += 1
                 print(f"  differs: {name}:{k} dtype {x.dtype}/{y.dtype}")
                 continue
-            if x.shape != y.shape or not np.array_equal(x.view(np.int64), y.view(np.int64)):
+            u = np.uint32 if x.dtype == np.float32 else np.uint64     # bit patterns
+            if x.shape != y.shape or not np.array_equal(x.view(u), y.view(u)):
                 bad += 1
                 msg = (f"max|d|={np.max(np.abs(x - y)):.3e} n={int(np.sum(x != y))}"
                        if x.shape == y.shape else "shape")

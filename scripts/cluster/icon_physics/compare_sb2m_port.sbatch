@@ -13,12 +13,13 @@
 #   B  glibc hooks + SSE4_2 ISA cap + algsimp off         -> expected bitwise
 #   C  glibc hooks + SSE4_2, algsimp ON (control)         -> shows the compare can fail
 #   D  B with an operation-order mutant (om**3 via pow)   -> must NOT be bitwise
+#   F  B with one S2 coefficient moved by 1 ulp (vote V27) -> must NOT be bitwise
 #   E  pytest: new test + guardrail ratchets
 set -euo pipefail
 F_B="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
 WT=/burg-archive/glab/users/pg2328/_icon_sb2m_wt
 PV=$WT/.physics-validator/icon_oracle/sb2m
-PORT=packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py
+PORT=packages/atmosphere/legoesm/atmosphere/physics/microphysics
 PY=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
@@ -41,6 +42,17 @@ def mut(c, dt, rhocld, qc, nc, qr, nr):
     return orig(c, dt, rhocld, qc, nc, qr, nr)
 m._autoconversion_sb = mut
 sys.exit(compare_port.main())" || rcD=$?; echo "D rc=$rcD"
+echo "== F S2 1-ulp mutant"; rcF=0; TMPDIR_F=$(mktemp -d); XLA_FLAGS="$F_B" $PY -c "
+import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
+import numpy as np, compare_port
+orig = compare_port.s2_port_values
+def mut():
+    d = orig(); k = 'gsc_delta_q_ab'
+    d['s2_coefficients'][k] = np.nextafter(d['s2_coefficients'][k], np.inf)
+    return d
+compare_port.s2_port_values = mut
+sys.exit(compare_port.main())" > "$TMPDIR_F/f.log" 2>&1 || rcF=$?
+grep -E "RESULT (s2_coefficients|port-vs)" "$TMPDIR_F/f.log" || true; echo "F rc=$rcF"
 echo "== E pytest: new test + guardrail ratchets"
 cd "$WT"; rcE=0
 $PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py 2>&1 | tail -5 || rcE=$?
@@ -50,4 +62,5 @@ $PY -m pytest -q -p no:cacheprovider tests/test_no_hardcoded_constants.py tests/
 [ "$rcE" = 0 ] || { echo "GATE FAILED: test_icon_2mom rc=$rcE"; exit 1; }
 [ "$rcB" = 0 ] || { echo "GATE FAILED: bitwise lane B rc=$rcB"; exit 1; }
 [ "$rcD" = 4 ] || { echo "GATE FAILED: mutant lane D rc=$rcD (expected 4 = caught)"; exit 1; }
+[ "$rcF" = 4 ] || { echo "GATE FAILED: S2 mutant lane F rc=$rcF (expected 4 = caught)"; exit 1; }
 echo PORT_JOB_DONE

@@ -110,3 +110,14 @@ def test_column_water_closure(fix):
     w0_raw = (mass * (z["in_qv"] + z["in_qc"] + z["in_qr"])).sum(1)
     assert added.max() > 0.0
     assert np.all(np.abs(w1 - w0_raw + 0.5 * dt * (fnow + fnew) - added) <= 1e-12 * w0)
+
+
+def test_phillips_incf_is_icon_verbatim():
+    """The vendored Phillips (2010) tables are ICON's phillips_nucleation_2010.incf byte for
+    byte (release-2026.10, vote V25); the oracle comparison covers the parsed values."""
+    import hashlib
+
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom_tables as t2
+
+    assert hashlib.sha256(t2.PHILLIPS_INCF.read_bytes()).hexdigest() == t2.PHILLIPS_INCF_SHA256
+    assert t2.PHILLIPS_INCF_SHA256 == "c382a54704cc3b768c7657bf5efc5baaf00eb1e7084c1f530bcf369e55c6f5be"

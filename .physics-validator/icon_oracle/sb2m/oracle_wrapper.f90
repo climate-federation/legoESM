@@ -7,16 +7,27 @@
 !                        tke not associated, ks=1.  Arrays (ncol,nlev); hhl, w (ncol,nlev+1).
 !  oracle_proc         : one process routine on density-unit cloud/rain/atmo arrays
 !                        (first-divergence localisation).
+!  oracle_s2_*         : stage S2 init-time state (coefficients, integer switches, incomplete-gamma
+!                        and sticking-efficiency tables) read from ICON's module variables.  The
+!                        PRIVATE Phillips tables afrac_* have no accessor: run_oracle.py reads their
+!                        compiled storage through the library's symbol table (vote V30).
 MODULE oracle_sb2m
   USE ISO_C_BINDING
   USE mo_kind, ONLY: wp
   USE mo_2mom_mcrph_config, ONLY: t_cfg_2mom
   USE mo_2mom_mcrph_config_default, ONLY: cfg_2mom_default
   USE mo_2mom_mcrph_driver, ONLY: two_moment_mcrph, two_moment_mcrph_init
-  USE mo_2mom_mcrph_main, ONLY: init_2mom_scheme, rain_coeffs, cloud_coeffs, ccn_coeffs, rain_gfak
-  USE mo_2mom_mcrph_types, ONLY: particle, atmosphere, particle_coeffs
+  USE mo_2mom_mcrph_main, ONLY: init_2mom_scheme, rain_coeffs, cloud_coeffs, ccn_coeffs, rain_gfak, &
+       & ice_coeffs, snow_coeffs, graupel_coeffs, hail_coeffs, scr_coeffs, srr_coeffs, irr_coeffs, &
+       & icr_coeffs, hrr_coeffs, grr_coeffs, hcr_coeffs, gcr_coeffs, sic_coeffs, hic_coeffs, &
+       & gic_coeffs, hsc_coeffs, gsc_coeffs, rain_ltable1, rain_ltable2, rain_ltable3, &
+       & graupel_ltable1, graupel_ltable2, rain_nm1, rain_nm2, rain_nm3, rain_g1, rain_g2, &
+       & graupel_nm1, graupel_nm2, graupel_g1, graupel_g2
+  USE mo_2mom_mcrph_types, ONLY: particle, atmosphere, particle_coeffs, collection_coeffs, &
+       & rain_riming_coeffs, lookupt_1D, ltab_estick_ice, ltab_estick_snow, ltab_estick_parti
   USE mo_2mom_mcrph_setup, ONLY: cfg_params
-  USE mo_2mom_mcrph_util, ONLY: tab
+  USE mo_2mom_mcrph_util, ONLY: tab, gamlookuptable
+  USE mo_2mom_mcrph_processes, ONLY: ice_typ, nuc_i_typ, nuc_c_typ, auto_typ
   USE mo_granules_phys, ONLY: init_satpres_coeffs
   USE mo_2mom_mcrph_processes, ONLY: autoconversionSB, accretionSB, rain_selfcollectionSB, &
        & rain_evaporation, sedi_vel_rain, ccn_activation_sk_4d, set_default_n
@@ -46,6 +57,125 @@ CONTAINS
          & ccn_coeffs%z0, ccn_coeffs%z1e, rain_coeffs%a_f, rain_coeffs%b_f, &
          & ra%nu, ra%mu, ra%x_min, ra%x_max, cl%x_min /)
   END SUBROUTINE oracle_coefficients
+
+  ! ---- stage S2: every init-time coefficient, fixed order (run_oracle.py S2_COEF_NAMES) ----
+  SUBROUTINE put(c, i, v)
+    REAL(C_DOUBLE), INTENT(INOUT) :: c(:)
+    INTEGER, INTENT(INOUT) :: i
+    REAL(wp), INTENT(IN) :: v(:)
+    c(i+1:i+SIZE(v)) = v
+    i = i + SIZE(v)
+  END SUBROUTINE put
+
+  SUBROUTINE put_particle(c, i, p)      ! 22 REAL fields, declaration order (pointers skipped)
+    REAL(C_DOUBLE), INTENT(INOUT) :: c(:)
+    INTEGER, INTENT(INOUT) :: i
+    TYPE(particle), INTENT(IN) :: p
+    CALL put(c, i, (/ p%nu, p%mu, p%x_max, p%x_min, p%a_geo, p%b_geo, p%a_vel, p%b_vel, p%a_ven, &
+         & p%b_ven, p%cap, p%vsedi_max, p%vsedi_min, p%ecoll_c, p%D_crit_c, p%q_crit_c, p%s_vel, &
+         & p%lwf_cnorm1, p%lwf_cnorm2, p%lwf_cnorm3, p%lwf_cmelt1, p%lwf_cmelt2 /))
+  END SUBROUTINE put_particle
+
+  SUBROUTINE put_pcoeffs(c, i, q)       ! 22 REAL fields, declaration order (INTEGER cmu5 skipped)
+    REAL(C_DOUBLE), INTENT(INOUT) :: c(:)
+    INTEGER, INTENT(INOUT) :: i
+    TYPE(particle_coeffs), INTENT(IN) :: q
+    CALL put(c, i, (/ q%a_f, q%b_f, q%c_i, q%c_z, q%coeff_alfa_n, q%coeff_alfa_q, q%coeff_lambda, &
+         & q%alfa, q%beta, q%gama, q%cmu0, q%cmu1, q%cmu2, q%cmu3, q%cmu4, q%k_au, q%k_sc, &
+         & q%sc_coll_n, q%sc_delta_n, q%sc_theta_n, q%sc_delta_q, q%sc_theta_q /))
+  END SUBROUTINE put_pcoeffs
+
+  SUBROUTINE put_coll1(c, i, q)         ! collection_coeffs, 12 fields
+    REAL(C_DOUBLE), INTENT(INOUT) :: c(:)
+    INTEGER, INTENT(INOUT) :: i
+    TYPE(collection_coeffs), INTENT(IN) :: q
+    CALL put(c, i, (/ q%delta_n_aa, q%delta_n_ab, q%delta_n_bb, q%delta_q_aa, q%delta_q_ab, &
+         & q%delta_q_bb, q%theta_n_aa, q%theta_n_ab, q%theta_n_bb, q%theta_q_aa, q%theta_q_ab, &
+         & q%theta_q_bb /))
+  END SUBROUTINE put_coll1
+
+  SUBROUTINE put_coll2(c, i, q)         ! rain_riming_coeffs, 14 fields
+    REAL(C_DOUBLE), INTENT(INOUT) :: c(:)
+    INTEGER, INTENT(INOUT) :: i
+    TYPE(rain_riming_coeffs), INTENT(IN) :: q
+    CALL put(c, i, (/ q%delta_n_aa, q%delta_n_ab, q%delta_n_bb, q%delta_q_aa, q%delta_q_ab, &
+         & q%delta_q_ba, q%delta_q_bb, q%theta_n_aa, q%theta_n_ab, q%theta_n_bb, q%theta_q_aa, &
+         & q%theta_q_ab, q%theta_q_ba, q%theta_q_bb /))
+  END SUBROUTINE put_coll2
+
+  SUBROUTINE oracle_s2_coefficients(n, c) BIND(C, name='oracle_s2_coefficients')
+    INTEGER(C_INT), VALUE :: n
+    REAL(C_DOUBLE), INTENT(OUT) :: c(n)
+    TYPE(particle) :: cl, ra, ic, sn, gr, ha
+    INTEGER :: i
+    CALL init_2mom_scheme(cl, ra, ic, sn, gr, ha)
+    i = 0
+    CALL put_particle(c, i, cl); CALL put_particle(c, i, ra); CALL put_particle(c, i, ic)
+    CALL put_particle(c, i, sn); CALL put_particle(c, i, gr); CALL put_particle(c, i, ha)
+    CALL put_pcoeffs(c, i, cloud_coeffs); CALL put_pcoeffs(c, i, rain_coeffs)
+    CALL put_pcoeffs(c, i, ice_coeffs); CALL put_pcoeffs(c, i, snow_coeffs)
+    CALL put_pcoeffs(c, i, graupel_coeffs); CALL put_pcoeffs(c, i, hail_coeffs)
+    CALL put_coll1(c, i, scr_coeffs); CALL put_coll2(c, i, srr_coeffs)
+    CALL put_coll2(c, i, irr_coeffs); CALL put_coll1(c, i, icr_coeffs)
+    CALL put_coll1(c, i, hrr_coeffs); CALL put_coll1(c, i, grr_coeffs)
+    CALL put_coll1(c, i, hcr_coeffs); CALL put_coll1(c, i, gcr_coeffs)
+    CALL put_coll1(c, i, sic_coeffs); CALL put_coll1(c, i, hic_coeffs)
+    CALL put_coll1(c, i, gic_coeffs); CALL put_coll1(c, i, hsc_coeffs)
+    CALL put_coll1(c, i, gsc_coeffs)
+    CALL put(c, i, (/ ccn_coeffs%Ncn0, ccn_coeffs%Nmin, ccn_coeffs%lsigs, ccn_coeffs%R2, &
+         & ccn_coeffs%etas, ccn_coeffs%wcb_min, ccn_coeffs%z0, ccn_coeffs%z1e /))
+    CALL put(c, i, (/ rain_gfak, rain_nm1, rain_nm2, rain_nm3, rain_g1, rain_g2, graupel_nm1, &
+         & graupel_nm2, graupel_g1, graupel_g2 /))
+    CALL put(c, i, (/ cfg_params%alpha_spacefilling, cfg_params%in_fact, cfg_params%melt_g_tune_fac, &
+         & cfg_params%melt_h_tune_fac, cfg_params%D_conv_ii, cfg_params%D_rainfrz_ig, &
+         & cfg_params%D_rainfrz_gh, cfg_params%ecoll_gg, cfg_params%ecoll_gg_wet, &
+         & cfg_params%Tcoll_gg_wet, cfg_params%Tmax_gr_rime, cfg_params%D_shed_gh, &
+         & cfg_params%wgt_D_coll_limgrprod, cfg_params%wgt_rho_coll_limgrprod /))
+    IF (i /= n) STOP 'oracle_s2_coefficients: name list length mismatch'
+  END SUBROUTINE oracle_s2_coefficients
+
+  SUBROUTINE oracle_s2_ints(iv) BIND(C, name='oracle_s2_ints')
+    INTEGER(C_INT), INTENT(OUT) :: iv(18)
+    iv = (/ ice_typ, nuc_i_typ, nuc_c_typ, auto_typ, rain_coeffs%cmu5, &
+         & rain_ltable1%n, rain_ltable1%nhr, rain_ltable2%n, rain_ltable2%nhr, &
+         & rain_ltable3%n, rain_ltable3%nhr, graupel_ltable1%n, graupel_ltable1%nhr, &
+         & graupel_ltable2%n, graupel_ltable2%nhr, ltab_estick_ice%iflag, &
+         & ltab_estick_snow%iflag, ltab_estick_parti%iflag /)
+  END SUBROUTINE oracle_s2_ints
+
+  ! incomplete-gamma table id 1..3 rain_ltable1..3, 4..5 graupel_ltable1..2; sizes checked
+  SUBROUTINE oracle_s2_gamtab(id, n, nhr, sc, x, xhr, igf, igfhr) BIND(C, name='oracle_s2_gamtab')
+    INTEGER(C_INT), VALUE :: id, n, nhr
+    REAL(C_DOUBLE), INTENT(OUT) :: sc(5), x(n), xhr(nhr), igf(n), igfhr(nhr)
+    TYPE(gamlookuptable) :: t
+    SELECT CASE (id)
+    CASE (1); t = rain_ltable1
+    CASE (2); t = rain_ltable2
+    CASE (3); t = rain_ltable3
+    CASE (4); t = graupel_ltable1
+    CASE (5); t = graupel_ltable2
+    CASE DEFAULT; STOP 'oracle_s2_gamtab: bad id'
+    END SELECT
+    IF (t%n /= n .OR. t%nhr /= nhr .OR. .NOT. t%is_initialized) STOP 'oracle_s2_gamtab: size'
+    sc = (/ t%a, t%dx, t%dxhr, t%odx, t%odxhr /)
+    x = t%x; xhr = t%xhr; igf = t%igf; igfhr = t%igfhr
+  END SUBROUTINE oracle_s2_gamtab
+
+  ! sticking-efficiency table id 1 ice, 2 snow, 3 inter-categorical
+  SUBROUTINE oracle_s2_estick(id, n, sc, x1, lt) BIND(C, name='oracle_s2_estick')
+    INTEGER(C_INT), VALUE :: id, n
+    REAL(C_DOUBLE), INTENT(OUT) :: sc(2), x1(n), lt(n)
+    TYPE(lookupt_1D) :: t
+    SELECT CASE (id)
+    CASE (1); t = ltab_estick_ice
+    CASE (2); t = ltab_estick_snow
+    CASE (3); t = ltab_estick_parti
+    CASE DEFAULT; STOP 'oracle_s2_estick: bad id'
+    END SELECT
+    IF (t%n1 /= n .OR. .NOT. t%is_initialized) STOP 'oracle_s2_estick: size'
+    sc = (/ t%dx1, t%odx1 /)
+    x1 = t%x1; lt = t%ltable
+  END SUBROUTINE oracle_s2_estick
 
   SUBROUTINE oracle_mcrph(ncol, nlev, dt, dz, hhl, rho, pres, w, qv, qc, qnc, qr, qnr, qi, qni, &
        & qs, qns, qg, qng, qh, qnh, ninact, tk, prec_r, prec_i, prec_s, prec_g, prec_h, qrsflux) &

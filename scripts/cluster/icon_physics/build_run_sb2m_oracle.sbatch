@@ -77,12 +77,19 @@ build r8 "-O0 -ffp-contract=off -fdefault-real-8 -fdefault-double-8"
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; $FC --version | head -1
   for d in fortran-support iconmath; do echo "$d $(git -C "$B/ext/$d" rev-parse HEAD)"; done
   echo "glibc $(ldd --version | head -1)"
+  echo "cwd $(pwd) (two_moment_mcrph_init looks for dmin_wetgrowth_lookup*.nc here): $(ls dmin_wetgrowth_lookup* 2>/dev/null | tr '\n' ' ')"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
   for n in oracle r8; do echo "lib_$n $(sha256sum "$OUT/build/$n/liboracle.so" | cut -d' ' -f1)"; done
 } > "$OUT/manifest.txt"
 
 export PYTHONPATH=$WT/packages/core
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_oracle" || fail "fixtures oracle"
+# stage-1 banked fixtures must be reproduced byte-identical by this build (S2 only adds files)
+for f in "$PV"/banked/fixtures/*.npz; do
+  case "$(basename "$f")" in s2_*) continue;; esac
+  cmp "$f" "$OUT/fix_oracle/$(basename "$f")" || fail "banked $(basename "$f") not reproduced byte-identical"
+done
+echo "RESULT banked stage-1 fixtures reproduced: $(ls "$PV"/banked/fixtures/*.npz | grep -vc '/s2_') files checked"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/r8/liboracle.so" "$OUT/fix_r8" || fail "fixtures r8"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_warm0" --iicephase 0 || fail "fixtures iicephase0"
 # r8 vs oracle: recorded (default-real literal effect), not gating
