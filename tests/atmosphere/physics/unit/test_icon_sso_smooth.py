@@ -166,6 +166,24 @@ def test_clamp01_endpoints_at_wide_bands(w):
     assert np.all(c[fn <= 0.0] == 0.0) and np.all(c[fn >= 1.0] == 1.0)
 
 
+@pytest.mark.parametrize("w", [0.01, 1.0, 10.0])
+def test_tendency_cap_exact_zero_bounded(w):
+    """Soft top-level cap (vote HH1): exact inside its band (0 maps to 0), exactly +-C beyond
+    +-C, bounded at any accepted width; check_grads inside the upper band and a derivative
+    there that differs from the hard cap's."""
+    c = isso._TEND_CAP
+    x = jnp.linspace(-3.0 * c, 3.0 * c, 6001)
+    y = np.asarray(isso._cap(x, c, w))
+    xn, we = np.asarray(x), min(w, 1.0)
+    assert np.abs(y).max() <= c and float(isso._cap(0.0, c, w)) == 0.0
+    inner = np.abs(xn) <= c * (1.0 - we)
+    np.testing.assert_allclose(y[inner], xn[inner], rtol=0, atol=1e-18)
+    assert np.all(y[xn >= c] == c) and np.all(y[xn <= -c] == -c)
+    xb = jnp.asarray(c * (1.0 - 0.5 * we))
+    check_grads(lambda v: isso._cap(v, c, w), (xb,), order=1, modes=["rev"], eps=1e-9 * c)
+    assert float(jax.grad(lambda v: isso._cap(v, c, w))(xb)) != 1.0      # hard slope is 1
+
+
 def test_stdh_derivative_through_zeff_switch():
     """zeff = pp(3 stdh - zblock) (vote V2): derivative w.r.t. stdh alone, (u, v, T) held
     fixed, checked against finite differences and changed by the positive-part width alone."""

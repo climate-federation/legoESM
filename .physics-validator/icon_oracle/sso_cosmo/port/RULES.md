@@ -24,7 +24,7 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 | S6 | sequential sums over levels (blocked-flow wind, blocked-layer N^2 and rho, Froude integrals, `gw_profil` recursion, surface-stress flux) | order matters bitwise | `lax.scan` in the Fortran loop direction (`reverse=True` for upward loops) |
 | S7 | `IF (llo) ZU = x + 2 Gvsec` with `llo = x < Gvsec .AND. x >= -Gvsec` | traced x | `where(window, x + 2 Gvsec, x)`; soft: `x + 2 Gvsec * w` |
 | S8 | integer level index `k` (kkenvh, kkcrith, kcrit) used as `IF (j3 >= k)` and `a(k)` | width 0 | boolean masks and direct gathers (literal); width > 0: monotone soft masks of the crossing quantity, lookups = sums with one-hot weights (mask differences) (vote D4, H1, H2) |
-| S9 | `SIGN(MIN(ABS(x), 20/3600), x)` on `j3 < 4` | width 0 | `copysign(minimum(abs(x), cap), x)`; soft `smooth_clamp` |
+| S9 | `SIGN(MIN(ABS(x), 20/3600), x)` on `j3 < 4` | width 0 | `copysign(minimum(abs(x), cap), x)`; soft `_cap`: two one-sided positive-part bands (vote HH1) |
 | S10 | `MERGE(.TRUE., .FALSE., c)` / `IF (lo_sso)` on fixed fields | state-independent | exact `where` (vote D3: geopot_agl is a fixed metric) |
 | S11 | `ztau2 + (ztau3 - ztau2) * zdelp / zdelpt` | interval empty when zdelpt = 0 | double-`where` guard (vote E3); never binds in the hard form |
 | S12 | INTENT(INOUT) `psso_gamma = MAX(psso_gamma, Gtsec)` | in place | floored copy; the oracle's in-place value checked by the compare (vote D8) |
@@ -183,6 +183,7 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | FF1 | banked lat_mask inputs must equal the oracle sweep lookup bitwise (codex round 23) | A | A | A | A |
 | GG1 | ICON constants pinned (g 9.80665, R_d 287.04, c_pd 1004.64); oracle build and bank meta must equal them (codex round 24) | A | A | A | A |
 | GG2 | `_clamp01` band min(w, 0.5): exact endpoints at every accepted crossing width; no-op for w <= 0.5 | A | A | A | A |
+| HH1 | soft top-level cap = two one-sided positive-part bands, band min(w, 1) (exact 0, bounded); replaces smooth_clamp (codex round 25) | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),

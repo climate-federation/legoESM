@@ -40,7 +40,9 @@ RULE 5 (votes D4, D5), widths in :class:`IconSSOConfig`, 0 = the oracle's hard f
   crossing_rel_width     the envelope top kkenvh (Froude integral > Gfrcrit), the
                          breaking top kkcrith (integral > 1.5), wave-Ri < Rcrit,
                          tau_below < 1e-7: ``step_rel`` relative to the threshold;
-  tendency_cap_rel_width the 20/3600 m/s^2 cap on the top three levels: ``smooth_clamp``.
+  tendency_cap_rel_width the 20/3600 m/s^2 cap on the top three levels: two one-sided
+                         positive-part bands (``_cap``; exact inside, exactly +-cap
+                         outside, band min(w, 1)) (vote HH1).
 The integer levels kkenvh / kkcrith / kcrit become monotone soft level masks of the
 continuous crossing quantity; index lookups are sums with one-hot weights (the
 differences of the mask).  At width 0 the literal integer code runs.
@@ -78,7 +80,6 @@ import numpy as np
 from legoesm.core.smooth import (
     max_rel,
     positive_part_rel,
-    smooth_clamp,
     sqrt_c1,
     step_rel,
     validate_smoothing_width,
@@ -259,7 +260,7 @@ class _Sw:
     def cap(self, x):
         if self.wt == 0:
             return jnp.copysign(jnp.minimum(jnp.abs(x), _TEND_CAP), x)
-        return smooth_clamp(x, -_TEND_CAP, _TEND_CAP, 1.0 / (self.wt * _TEND_CAP))
+        return _cap(x, _TEND_CAP, self.wt)
 
 
 def _sel(m, a, b):
@@ -267,6 +268,15 @@ def _sel(m, a, b):
     if m.dtype == jnp.bool_:
         return jnp.where(m, a, b)
     return m * a + (1.0 - m) * b
+
+
+def _cap(x, c, w):
+    """C1 clamp of ``x`` into [-c, c] by two one-sided positive-part bands (vote HH1): exact
+    ``x`` on [-c(1 - w), c(1 - w)] (so exact 0), exactly +-c beyond +-c, never beyond +-c.
+    Band min(w, 1) so 0 stays exact at every accepted width."""
+    w = min(w, 1.0)
+    u = c - positive_part_rel(c - x, c, w)
+    return positive_part_rel(u + c, c, w) - c
 
 
 def _clamp01(f, w):
