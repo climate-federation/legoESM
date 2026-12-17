@@ -5708,12 +5708,10 @@ class ModelDriver:
         # floor has nothing to repay it with, so a seed below the floor would
         # create that water on the first solve.  Start at the floor instead,
         # read from the hydraulics the solver itself uses.
-        from legoesm.land.richards import dry_floor
+        from legoesm.land.multilayer_land import lift_to_dry_floor
         from legoesm.land.soil_grid import make_soil_grid
-        _theta_floor = jnp.asarray(dry_floor(cfg.hydraulics)[1]).astype(
-            storage_dtype)
         _seed = theta_init
-        theta_init = jnp.maximum(_seed, _theta_floor)
+        theta_init = lift_to_dry_floor(_seed, cfg.hydraulics, storage_dtype)
         _lift = (_np.asarray(theta_init - _seed, dtype=_np.float64)
                  * float(_np.sum(make_soil_grid(cfg.soil_grid).dz))
                  * constants.rho_water)

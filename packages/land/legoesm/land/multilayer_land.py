@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 
@@ -2552,6 +2553,19 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
+def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):
+    """Raise a cold-start soil-water seed [m3/m3] to the Richards dry floor.
+
+    The floor is cast to the seed's own dtype (at least ``storage_dtype``),
+    the same rule :func:`init_multilayer_land_state` uses to check it, so a
+    float64 seed is never lifted to a rounded-down float32 floor and then
+    refused.
+    """
+    floor = jnp.asarray(dry_floor(hydraulics)[1]).astype(
+        jnp.result_type(theta_seed, storage_dtype))
+    return jnp.maximum(theta_seed, floor)
+
+
 def init_multilayer_land_state(
     ncol: int,
     config: MultiLayerLandConfig,
@@ -2571,7 +2585,9 @@ def init_multilayer_land_state(
         Initial uniform soil temperature [K].
     theta_init : float or None
         Initial uniform volumetric water content [m3/m3].
-        If None, uses 0.5 * theta_sat.
+        If None, uses 0.5 * theta_sat. Each cell must be at or above
+        ``dry_floor(config.hydraulics)[1]``; smaller values raise an error
+        rather than silently adding water on the first Richards step.
     TgC_init : float or None
         Initial value of the 30-day air-temperature EMA in [°C].  Only
         consumed by the two-leaf canopy surface scheme.  When ``None``,
@@ -2602,6 +2618,30 @@ def init_multilayer_land_state(
     # broadcast_to (not full) so a PER-COLUMN theta_init (ncol,1) from a spatial
     # theta_sat works; scalar theta_init broadcasts identically.
     theta_soil = jnp.broadcast_to(jnp.asarray(theta_init), (ncol, nlayers))
+    # The solver cannot retain water below this curve point. Refuse the IC
+    # instead of allowing its first floor clamp to create unbudgeted water.
+    # Compared in the STORED dtype: a float32 state cannot hold the float64
+    # floor exactly, and the solver's clamp is a no-op once cast back.
+    _, theta_floor = dry_floor(config.hydraulics)
+    # Integer input is promoted to float first, so theta_init=0 cannot round
+    # the floor to zero and pass.
+    theta_cmp = theta_soil.astype(jnp.result_type(theta_soil.dtype, jnp.float32))
+    below_floor = jnp.any(
+        theta_cmp < jnp.asarray(theta_floor).astype(theta_cmp.dtype))
+    message = (
+        "theta_init is below the Richards dry floor [m3/m3]. Supply "
+        "theta_init >= dry_floor(config.hydraulics)[1] in every soil cell; "
+        "initial water is never adjusted automatically.")
+    try:
+        invalid = bool(below_floor)
+    except jax.errors.TracerBoolConversionError:
+        theta_soil = eqx.error_if(
+            theta_soil, below_floor, message, on_error="raise")
+    else:
+        if invalid:
+            raise ValueError(
+                f"{message} Minimum theta_init={float(jnp.min(theta_soil)):.9g}, "
+                f"maximum required floor={float(jnp.max(theta_floor)):.9g}.")
     psi_soil = psi_from_theta(theta_soil, config.hydraulics)
 
     if TgC_init is not None:
