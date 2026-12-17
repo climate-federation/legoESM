@@ -4784,6 +4784,21 @@ class ModelDriver:
                 "— circulation spins up from the T gradient.", gt,
             )
 
+    def warn_default_ic_placeholder(self) -> None:
+        """Announce the ``ic='default'`` isothermal rest start.
+
+        The AMIP CLI requires an explicit initial-state selection (#2919).
+        """
+        logger.warning(
+            f"ic='default': the initial atmosphere is isothermal at "
+            f"{self.config.T_init} K and at rest (at most a small "
+            f"near-surface perturbation) -- a placeholder, not an Earth-like "
+            f"start (no lapse rate, warm model top; convection may never "
+            f"trigger). For a realistic start use, where the lane supports "
+            f"it, ic='era5' with ic_path, or ic='standard' (lat-lon, "
+            f"cubed-sphere, flat-terrain MPAS). A "
+            f"checkpoint loaded after setup replaces this state.")
+
     def _init_state(self) -> None:
         """Initialize atmospheric state and moisture."""
         from legoesm.diagnostics.column_integrals import column_water_vapor
@@ -4798,6 +4813,7 @@ class ModelDriver:
 
         _col = self._column_model()
         if _col is not None:
+            # column lanes own their ic='default' warning (#2853)
             _col.init_state(self)
             return
 
@@ -4877,6 +4893,12 @@ class ModelDriver:
         # precedence and fully overwrites the state.
         if cfg.ic == "standard":
             self._apply_standard_atmosphere_ic()
+        elif (cfg.ic == "default"
+              and cfg.dycore.discretization != "speedy"):
+            # Issue #2853: every branch above except SPEEDY (and the column
+            # lanes, which returned early) seeds an isothermal T_init rest
+            # state.
+            self.warn_default_ic_placeholder()
 
         # Initialize all tracers via registry
         self.tracers = init_tracers(self.tracer_registry, shape_3d)

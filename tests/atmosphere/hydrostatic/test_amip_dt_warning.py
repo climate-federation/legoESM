@@ -34,7 +34,7 @@ def _run_amip_dryrun(*extra_args):
     env = os.environ.copy()
     env["JAX_PLATFORMS"] = "cpu"
     env["JAX_ENABLE_X64"] = "1"
-    cmd = [sys.executable, str(SCRIPT)] + list(extra_args)
+    cmd = [sys.executable, str(SCRIPT), "--ic", "default"] + list(extra_args)
     return subprocess.run(
         cmd, env=env, capture_output=True, text=True, timeout=60,
     )

@@ -537,6 +537,7 @@ orbit_eccentricity: null
 orbit_obliquity_deg: null
 orbit_long_perihelion_deg: null
 orbit_solver: berger_series
+# AMIP requires explicit IC selection; production starts from reanalysis.
 ic: era5
 dataset: custom
 sst_var: tosbcs

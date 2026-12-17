@@ -832,7 +832,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Initial relative humidity (default 0.7); lower for drier IC")
     parser.add_argument("--ic", type=str, default="default",
                         choices=["default", "standard", "era5"],
-                        help="Initial condition source: 'default' uses a uniform "
+                        help="Select explicitly for AMIP (CLI or config): "
+                             "'default' uses a uniform "
                              "T_init rest state; 'standard' uses a realistic "
                              "constant-lapse-rate atmosphere with an equator-pole "
                              "surface-temperature gradient (Earth-like CWV); "
@@ -4698,6 +4699,10 @@ def main(argv: list[str] | None = None):
     enable_persistent_compile_cache()
 
     parser = build_arg_parser()
+    # AMIP must choose its scientific initial state explicitly. Keep the
+    # shared parser's defaults for non-AMIP config-building tools, but mark
+    # omission here before YAML/CLI resolution (CLI > YAML > unset).
+    parser.set_defaults(ic=None)
 
     # Two-pass parse so a --config file supplies defaults that explicit CLI
     # flags still override (precedence: CLI > config file > parser default).
@@ -4718,6 +4723,13 @@ def main(argv: list[str] | None = None):
         parser.set_defaults(_config_keys=frozenset(_cfg_keys))
 
     args = parser.parse_args(argv)
+    if args.ic is None:
+        parser.error(
+            "AMIP requires an explicit initial-state selection: pass --ic "
+            "era5 with --ic-path, --ic standard, or --ic default for an "
+            "intentional placeholder rest state; alternatively set ic in "
+            "--config. Restart runs also need an explicit setup IC."
+        )
     # Land surface: map --land-model onto the two switches (and refuse the
     # contradictory combination) BEFORE anything reads them.  The returned name
     # is what the run actually resolved to, which is the thing worth logging —
