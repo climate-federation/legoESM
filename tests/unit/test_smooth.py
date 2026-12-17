@@ -421,3 +421,17 @@ def test_sqrt_positive_part_rel_float32_tangent_window():
     np.testing.assert_allclose(float(t), true(5e-30, 1e-27, 100.0), rtol=1e-5)
     g = jax.grad(f)(jnp.float32(5e-38), jnp.float32(1e-35))
     np.testing.assert_allclose(float(g), true(5e-38, 1e-35, 1.0), rtol=1e-5)
+
+
+def test_abs_tanh_float32_forward_mode_saturated():
+    """V37 (codex round 14): at a tiny accepted width, dx/width overflows float32 where
+    sech**2(x/width) = 0; the forward-mode tangent must stay finite (|x|' = sign(x))."""
+    from legoesm.core.smooth import abs_tanh
+    f = lambda x: abs_tanh(x, 2e-19)  # noqa: E731
+    for x in (jnp.float32(0.4), jnp.float32(-0.4)):
+        _, t = jax.jvp(f, (x,), (jnp.float32(1e21),))
+        assert t.dtype == jnp.float32 and t == jnp.sign(x) * jnp.float32(1e21)
+        assert float(jax.grad(f)(x)) == float(jnp.sign(x))
+    assert float(f(jnp.float32(0.4))) == np.float32(0.4)
+    np.testing.assert_allclose(np.asarray(abs_tanh(jnp.asarray(0.3, jnp.float32), 0.01)),
+                               np.float32(0.3) * np.tanh(np.float32(30.0)), rtol=0, atol=0)

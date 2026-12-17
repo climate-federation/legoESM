@@ -142,6 +142,8 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V34 | float32 forward-mode tangent of the classic bridge NaN once dx/(0.01 scale) overflows (scale < ~3e-37 |dx|; measured x=5e-38, scale=1e-35, dx=100; reverse mode finite): custom_jvp (A) vs document + pin the finite side (B) | B | B | B |
 | V35 | energy test with the fixture's independent cvair (ICON snapshots cvair before two-moment microphysics, mo_aes_phy_main get_cvair) and the increment at the diffused moisture (A) vs cv from the old moisture (B) | A | A | A |
 | V36 | compare_port: finite outputs required on both sides for every non-nan_* case in both modes (A) vs NaN-position matching everywhere (B) | A | A | A |
+| V37 | float32 forward-mode NaN of `abs_tanh` at a tiny accepted width (dx/w overflow times sech^2 = 0): double-where saturation at |x/w| > 20 in the core helper (A) vs local to TMX (B) vs document (C) | A | A | A |
+| V38 | run_oracle: non-finite oracle output outside nan_* cases fails before the fixture is written (A) vs log only (B) | A | A | A |
 
 ## Review record
 
@@ -247,3 +249,6 @@ Round 13 (head 03b4aa02a9): GLM SHIP. codex FIX: the non-finite gate now fails e
 finite fixtures, including --mutant / --swap-site (old: hard-mode controls could exit 0 on a NaN);
 the source-text assertion is replaced by a behavioural test (NaN in a copied finite fixture,
 modes hard / --mutant / default), which fails on the round-13 head in the hard and --mutant arms.
+Round 14 (head 5f2d16c319): GLM SHIP. codex FIX: `abs_tanh` (core, also used by the e3sm_cam and
+mcfarlane GWD schemes) saturates to sign(x/w) behind a double where for |x/w| > 20 (V37; value equal
+to rounding, forward-mode regression); run_oracle refuses non-finite outputs outside nan_* (V38).

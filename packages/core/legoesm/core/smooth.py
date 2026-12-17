@@ -322,10 +322,21 @@ def validate_smoothing_width(name: str, w) -> None:
             f"[{lo:.3e}, {1.0 / lo:.3e}]; got {w!r}.")
 
 
+_TANH_SATURATION = 20.0     # tanh(20) rounds to 1 in float32 and float64
+
+
+def _tanh_saturated(y: jax.Array) -> jax.Array:
+    """``tanh(y)`` with ``sign(y)`` for ``|y| > 20`` (equal to rounding) behind a double
+    where, so an overflowed tangent of ``y`` never meets ``sech**2 = 0`` (inf * 0 = NaN in
+    forward mode, vote V37)."""
+    sat = jnp.abs(y) > _TANH_SATURATION
+    return jnp.where(sat, jnp.sign(y), jnp.tanh(jnp.where(sat, 0.0, y)))
+
+
 def abs_tanh(x: jax.Array, width: float) -> jax.Array:
     """``|x|`` as ``x*tanh(x/width)`` (RULE 5): C-infinity, 0 at 0, never above
     ``|x|``, within ``0.28*width`` of it.  ``width = 0`` is ``jnp.abs``."""
-    return jnp.abs(x) if width == 0 else x * jnp.tanh(x / width)
+    return jnp.abs(x) if width == 0 else x * _tanh_saturated(x / width)
 
 
 def sign_tanh(x: jax.Array, width: float) -> jax.Array:

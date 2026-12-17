@@ -123,11 +123,13 @@ def fixtures_mode(lib_path, outdir):
         fx = fixtures.make(**mk)
         st = dict(fixtures.DEFAULT, **over)
         out = run_case(lib, fx, st)
+        bad = [k for k, v in out.items() if not np.all(np.isfinite(v))]
+        if bad and not name.startswith("nan_"):      # V38: only the designed nan_* cases carry NaN
+            raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; no fixture written")
         arrs = {f"in_{k}": np.asarray(v) for k, v in fx.items()}
         arrs.update({f"set_{k}": np.asarray(v) for k, v in st.items()})
         arrs.update({f"out_{k}": np.ascontiguousarray(v) for k, v in out.items()})
         np.savez_compressed(outdir / f"{name}.npz", **arrs)
-        bad = [k for k, v in out.items() if not np.all(np.isfinite(v))]
         print(f"case {name}: {len(out)} outputs, non-finite: {bad}")
     v = np.array([np.nan, 1.0, -1.0, 0.0, -0.0, np.inf, -np.inf])
     a, b = (F(x.ravel()) for x in np.meshgrid(v, v, indexing="ij"))
