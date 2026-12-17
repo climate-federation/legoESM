@@ -52,8 +52,9 @@ export JAX_ENABLE_X64=1
 
 # grid_type discretization resolution extra...
 # No cube row: the retired finite_volume cube is refused (issue #2782).
+# No lat-lon row: --dt-auto refuses lat-lon until its timestep is
+# independently measured (#2820); run that case directly with an explicit --dt.
 CASES=(
-  "latlon       finite_volume 72"
   "gaussian     spectral      47"
   "voronoi      mpas          5  --turbulence none"
 )

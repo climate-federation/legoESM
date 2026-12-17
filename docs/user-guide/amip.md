@@ -166,8 +166,8 @@ CAM6 production configuration above): **RRTMG correlated-k** radiation,
 `legoesm.driver.rce_dt.auto_dt_rce` (T47→150 s, voronoi→300 s).
 Lat-lon has no independently measured ladder: automatic selection is refused
 and no startup timestep advice is given. Supply an explicitly validated `--dt`;
-the examples above require that value in `DT`. The all-grid launcher refuses
-its lat-lon auto-dt case; run that case directly with an explicit `--dt` instead.
+the examples above require that value in `DT`. The all-grid launchers (which use
+`--dt-auto`) carry no lat-lon case; run lat-lon directly with an explicit `--dt`.
 
 ### 2.5° resolution per grid
 

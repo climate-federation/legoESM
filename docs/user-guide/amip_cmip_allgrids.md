@@ -66,8 +66,8 @@ remaining arguments to `run_amip.py`.
   `legoesm.driver.rce_dt.auto_dt_rce`: T47→150 s, voronoi→300 s.
   Lat-lon automatic selection is refused and startup advice is withheld until
   independently measured; supply an explicitly validated `--dt`. The all-grid
-  launcher therefore refuses its lat-lon auto-dt case; run that case directly
-  with an explicit `--dt` instead.
+  launchers therefore carry no lat-lon case; run lat-lon directly with an
+  explicit `--dt`.
 - `--time-integrator auto` (the run_amip default) lets the component factory
   pick each dycore's own integrator (`ssp_rk54_scan` on MPAS). An explicit
   integrator name is forwarded unchanged.
