@@ -135,6 +135,13 @@ def test_icon_tdma_order_solves_the_system():
         np.testing.assert_allclose(m @ x[i], d[i], rtol=1e-12, atol=1e-12)
     one = thomas_solve(*(jnp.asarray(v[:, :1]) for v in (a, b, c, d)), operation_order="icon_tdma")
     np.testing.assert_array_equal(np.asarray(one), d[:, :1] / b[:, :1])
+    # codex round 7: a singleton diagonal broadcast over n rows solves the n-row system
+    bs = np.full((3, 1), 3.0)
+    xs = np.asarray(thomas_solve(*map(jnp.asarray, (a, bs, c, d)), operation_order="icon_tdma"))
+    assert xs.shape == (3, n)
+    for i in range(3):
+        m = np.diag(np.full(n, 3.0)) + np.diag(a[i, 1:], -1) + np.diag(c[i, :-1], 1)
+        np.testing.assert_allclose(m @ xs[i], d[i], rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("bad", [dict(solver_type=3), dict(energy_type=0), dict(limiter_rel_width=-0.1)])

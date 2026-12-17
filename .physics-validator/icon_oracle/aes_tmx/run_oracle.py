@@ -146,7 +146,14 @@ def compare_mode(a, b):
         return False
     for fa in files:
         za, zb = np.load(fa), np.load(b / fa.name)
+        if sorted(za.files) != sorted(zb.files):
+            bad += 1
+            print(f"DIFF {fa.stem}: keys {sorted(set(za.files) ^ set(zb.files))}")
         for k in za.files:
+            if k not in zb.files or za[k].shape != zb[k].shape or za[k].dtype != zb[k].dtype:
+                bad += 1
+                print(f"DIFF {fa.stem}/{k}: missing / shape / dtype")
+                continue
             if not np.array_equal(np.atleast_1d(za[k]).view(np.uint8), np.atleast_1d(zb[k]).view(np.uint8)):
                 bad += 1
                 print(f"DIFF {fa.stem}/{k}")

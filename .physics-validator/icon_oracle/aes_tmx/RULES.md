@@ -208,3 +208,7 @@ unreachable inputs; the near-neutral max_rel blend is the voted smoothing, gap s
 - the V31 closure test discarded the temperature outputs -> asserts cvair dT = heating and the
   returned new temperature.
 - RULES.md said "gated in CI": false (GitHub jobs skip this directory, V25) -> wording corrected.
+Round 7 (head c7b6764a9b): GLM SHIP. codex FIX: `icon_tdma` took the one-row shortcut from b's
+length, not the broadcast system's (a singleton diagonal raised) -> broadcast length + residual
+test (fails on the old code: ValueError); the three-build comparator now requires equal keys,
+shapes and dtypes before comparing bytes (job 11795067 builds re-compared: BITWISE).

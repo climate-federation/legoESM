@@ -278,7 +278,7 @@ def _thomas_solve_impl(
         a_, b_, c_, d_ = (jnp.moveaxis(v, -1, 0)
                           for v in jnp.broadcast_arrays(a, b, c, d))
         cp0, dp0 = c_[0] / b_[0], d_[0] / b_[0]
-        if n == 1:
+        if a_.shape[0] == 1:          # length of the BROADCAST system, not of b
             return jax.lax.convert_element_type(jnp.moveaxis(dp0[None], 0, -1), out_dtype)
 
         def fwd(carry, row):
