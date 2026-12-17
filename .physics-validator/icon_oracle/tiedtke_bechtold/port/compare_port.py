@@ -341,16 +341,16 @@ BOOLS = {"ildland": "ldland", "ildlake": "ldlake", "ildshcv": "ldshcv", "ildcum"
 
 def cumastrn_cases(fix, tdir, sets):
     """(name, th, K, ktdia, ptsphy, p, x, outs) for every arm and set: CUMASTRN inputs and
-    outputs as banked; phy_params scalars from the state, lmfmid/capethresh from the trace."""
+    outputs as banked; the parameters from the ported SUCUMF (vote S5c), checked bitwise
+    against the oracle state and trace first (sucumf_check)."""
     for arm in ARMS:
         th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
         for s in sets:
             c = np.load(fix / f"{arm}_{s}.npz")
-            st = json.loads(str(c["state"]))
             tr = np.load(tdir / f"{arm}_{s.split('_')[0]}_trace.npz")
-            p = dict(st, lmfmid=bool(tr["cuascn_1_pre.phy_params.lmfmid"]), rdetrain=RDETRAIN,
-                     rentrain=RENTRAIN, capethresh=float(tr["cuascn_1_pre.tune_capethresh"]),
-                     rcapqadv=RCAPQADV)
+            p, bad = sucumf_check(th, c, tr)
+            if bad:
+                raise SystemExit(f"SUCUMF port differs from the oracle state on {arm} {s}: {bad}")
             x, outs = {}, {}
             for k in c.files:
                 if k.startswith("in_") and k not in ("in_ktdia", "in_pmean"):
@@ -364,9 +364,38 @@ def cumastrn_cases(fix, tdir, sets):
                    p, x, outs)
 
 
+def sucumf_check(th, c, tr):
+    """Vote S5a: the ported SUCUMF on the fixture's rsltn/pmean vs every SUCUMF scalar of the
+    oracle state (bitwise), lmfmid/capethresh vs the trace and the profiles/rcapqadv vs the
+    wrapper's values.  Returns (port p, list of differing keys)."""
+    st = json.loads(str(c["state"]))
+    p = M.icon_sucumf(float(c["rsltn"]), np.asarray(c["in_pmean"]), th.RG)
+    ref = {k: st[k] for k in STATE_R[STATE_R.index("tau"):] + ["kcon1", "kcon2"]}
+    ref.update(lmfmid=bool(tr["cuascn_1_pre.phy_params.lmfmid"]), rdetrain=RDETRAIN,
+               rentrain=RENTRAIN, capethresh=float(tr["cuascn_1_pre.tune_capethresh"]),
+               rcapqadv=RCAPQADV)
+    same_bits = lambda a, b: (np.asarray(a, np.float64).tobytes() == np.asarray(b, np.float64).tobytes())  # noqa: E731
+    return p, [k for k, v in ref.items() if k not in p or not same_bits(p[k], v)]
+
+
+def sucumf_stage(fix, tdir, mutant):
+    """Vote S5a/b: SUCUMF scalars, every fixture file (4 arms x 3 pmean profiles)."""
+    if mutant == "sucumf_zres":   # 20 km resolution threshold -> 19 km
+        M.ZRES_THRESH = 19.0e3
+    checks = []
+    for arm in ARMS:
+        th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
+        for s in SETS:
+            c = np.load(fix / f"{arm}_{s}.npz")
+            _, bad = sucumf_check(th, c, np.load(tdir / f"{arm}_{s}_trace.npz"))
+            checks.append((f"{arm} {s} sucumf {bad}", not bad))
+    return checks
+
+
 INV = []
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from run_oracle import UNDEFINED  # noqa: E402  shared with the oracle controls (vote F5)
+from oracle import STATE_R  # noqa: E402  the oracle state's names (SUCUMF check)
 
 
 def invariants(name, K, ktdia, p, x, o):
@@ -534,8 +563,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix", type=Path)
     ap.add_argument("--libm-exp", action="store_true")
-    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cutend_rmfsol", "cumastrn_ddlim"])
-    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn"])
+    ap.add_argument("--mutant", default=None, choices=[None, "satur_openifs", "cubasen_zmix", "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb", "cutend_rmfsol", "cumastrn_ddlim", "sucumf_zres"])
+    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn", "sucumf"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     ap.add_argument("--sets", default=",".join(SETS), help="cumastrn stage: fixture set names")
     ap.add_argument("--smooth", choices=["gaps", "scales", "grads", "grads-hard"], default=None,
@@ -578,7 +607,9 @@ def main():
         print(f"RESULT smooth gaps: {len(g)} arrays, max rel gap {max(v for _, v in g):.3e}; "
               f"invariants {len(INV) - len(bad_inv)}/{len(INV)} hold")
         sys.exit(0 if not bad_inv else 1)
-    if a.stage == "cumastrn":
+    if a.stage == "sucumf":
+        checks = sucumf_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant)
+    elif a.stage == "cumastrn":
         checks = cumastrn_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant,
                                 a.sets.split(","))
     elif a.stage in ("cuascn", "cudescn", "cuflxn", "cutend"):

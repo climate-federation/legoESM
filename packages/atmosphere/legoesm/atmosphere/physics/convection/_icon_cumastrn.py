@@ -193,6 +193,104 @@ def _check_defaults(sw, p, x):
         raise ValueError(f"ICON cumastrn port: non-default static switches not ported: {bad}")
 
 
+# --- SUCUMF (mo_cuparameters.f90:1063-1516): ICON namelist defaults of the tune_* values
+# it reads (mo_nwp_tuning_nml.f90:482-591; the values the oracle wrapper sets) ---
+ICON_TUNE_DEFAULTS = dict(
+    entrorg=1.95e-3, rprcon=1.4e-3, rdepths=2.0e4, capethresh=7000.0, rhebc_land=0.75,
+    rhebc_ocean=0.85, rmfdeps_land=0.25, rmfdeps_ocean=0.15, detrainment_profile=(1.0, 0.0),
+    entrainment_profile=(1.3, 1.0), rcucov=0.05, texc=0.125, qexc=1.25e-2, rcapqadv=0.0,
+    rhebc_land_trop=0.70, rhebc_ocean_trop=0.76, rcucov_trop=0.03, eiscrit=1000.0,
+)
+# --- SUCUMF fixed values on its default path (line numbers in mo_cuparameters.f90) ---
+SUCUMF_FIXED = dict(
+    detrpen=0.75e-4,          # :1147
+    entshalp=2.0,             # :1164
+    entstpc1=0.55,            # :1173
+    entstpc2=1.0e-4,          # :1174
+    entrdd=3.0e-4,            # :1182
+    rmfcmax=1.0,              # :1189
+    rmfcmin=1.0e-10,          # :1194
+    rtaumel=5.0 * 3.6e3 * 1.5,  # :1228
+    tau0=1.0,                 # :1333 (icapdcycl < 2)
+    tune_grzdc_offset=0.0,    # :1357
+    rmflic=1.0,               # :1439
+    rmflia=0.0,               # :1440
+    rmflmax=1.75,             # :1441
+    rmfdef=0.1,               # :1442
+    ruvper=0.3,               # :1459
+)
+RCPECONS_G = 5.44e-4      # :1227  RCPECONS = 5.44e-4 / RG
+ZRES_THRESH = 20.0e3      # :1232  [m]
+ZRES_THRESH_TROP = 20.0e3  # :1233  [m]
+ZTRANS_END = 1.0e3        # :1234  [m]
+ZTAU_RES = 120.0e3        # :1311  [m]
+ZTAU_MAX = 3.0            # :1314
+ZTAU_RES_FINE = 10.0e3    # :1320  [m]
+ZTAU_ADD_MAX = 0.25       # :1320
+ZMFCFL_MAX = 2.0          # :1427
+ZMFCFL_RES = 2.5e-5       # :1427  [1/m]
+ZKCON1_P = 350.0e2        # :1474  [Pa]
+ZKCON2_P = 60.0e2         # :1475  [Pa]
+_SUCUMF_FLAGS = ("lshallow_only", "lshallowconv_off", "lgrayzone_deepconv", "lconv_cdnc_interp",
+                 "ldetrain_conv_prec", "lrestune_off", "lmflimiter_off", "lstoch_expl",
+                 "lstoch_sde", "lstoch_deep", "lvvcouple", "lvv_shallow_deep")
+
+
+def icon_sucumf(rsltn_m, pmean, rg, *, icapdcycl=0, itype_parcel_ascent=1, tune=None, **flags):
+    """ICON SUCUMF on its default path (every logical flag .FALSE., icapdcycl = 0, PMEAN
+    present; vote S3: any other value raises), in Fortran operation order with python
+    floats and math.log (glibc, as gfortran; vote S4).  Static setup, not traced state.
+    ``rsltn_m``: grid resolution [m]; ``pmean``: the reference full-level pressure profile
+    [Pa], PMEAN(1:KLEV) as a length-KLEV sequence (top first), giving KCON1/KCON2; ``rg``:
+    gravity of the run's constants (RCPECONS); ``tune``: overrides of ICON_TUNE_DEFAULTS
+    (unknown keys raise).  Returns the ``p`` dict icon_cumastrn reads."""
+    import math
+
+    bad = {k: v for k, v in flags.items() if k not in _SUCUMF_FLAGS or v is not False}
+    if icapdcycl != 0:
+        bad["icapdcycl"] = icapdcycl
+    if itype_parcel_ascent != 1:
+        bad["itype_parcel_ascent"] = itype_parcel_ascent
+    if bad:
+        raise ValueError(f"ICON sucumf port: only the default path is ported, got {bad}")
+    unknown = set(tune or {}) - set(ICON_TUNE_DEFAULTS)
+    if unknown:
+        raise ValueError(f"ICON sucumf port: unknown tune keys {sorted(unknown)}")
+    t = dict(ICON_TUNE_DEFAULTS, **(tune or {}))
+    rsltn = float(rsltn_m)
+    p = dict(SUCUMF_FIXED, rmfdeps=t["rmfdeps_land"], rmfdeps_ocean=t["rmfdeps_ocean"],
+             rdepths=t["rdepths"], rprcon=t["rprcon"], entrorg=t["entrorg"], eiscrit=t["eiscrit"])
+    p["rcpecons"] = RCPECONS_G / rg
+    for sfx, thr in (("", ZRES_THRESH), ("_trop", ZRES_THRESH_TROP)):   # :1236-1281
+        hl, ho, cv = t["rhebc_land" + sfx], t["rhebc_ocean" + sfx], t["rcucov" + sfx]
+        if rsltn < thr:
+            r = math.log(thr / rsltn) / math.log(thr / ZTRANS_END)
+            hl = hl + (1.0 - hl) * math.log(thr / rsltn) / math.log(thr / ZTRANS_END)
+            ho = ho + (1.0 - ho) * math.log(thr / rsltn) / math.log(thr / ZTRANS_END)
+            cv = cv + (1.0 - cv) * (r * r)   # **2: gfortran powi = r * r (rule T3)
+            hl, ho, cv = min(1.0, hl), min(1.0, ho), min(1.0, cv)
+        p["rhebc_land" + sfx], p["rhebc_ocean" + sfx], p["rcucov" + sfx] = hl, ho, cv
+    p["rdetrain"], p["rentrain"] = tuple(t["detrainment_profile"]), tuple(t["entrainment_profile"])
+    zfac = min(1.0, math.log(max(1.0, rsltn / ZTRANS_END)) / math.log(ZRES_THRESH / ZTRANS_END))
+    p["texc"], p["qexc"] = zfac * t["texc"], zfac * t["qexc"]
+    tau = min(ZTAU_MAX, 1.0 + rsltn / ZTAU_RES)
+    if rsltn < ZTAU_RES_FINE:
+        lg = math.log(ZTAU_RES_FINE / rsltn)
+        tau = tau + min(ZTAU_ADD_MAX, lg * lg)
+    p["tau"] = tau
+    p["lmfscv"] = p["lmfmid"] = p["lmfpen"] = True
+    p["mfcfl"] = 2.0 * min(ZMFCFL_MAX, 1.0 + ZMFCFL_RES * rsltn)
+    kcon1 = kcon2 = 2
+    for jlev in range(len(pmean), 1, -1):   # DO jlev = nflevg, 2, -1
+        if pmean[jlev - 1] > ZKCON1_P:
+            kcon1 = jlev
+        if pmean[jlev - 1] > ZKCON2_P:
+            kcon2 = jlev
+    p["kcon1"], p["kcon2"] = kcon1, kcon2
+    p["capethresh"], p["rcapqadv"] = t["capethresh"], t["rcapqadv"]
+    return p
+
+
 def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=True, **switches):
     """``p``: phy_params/yoecumf/tuning values (kcon1, kcon2, mfcfl, entrorg, detrpen,
     rprcon, lmfmid, entstpc1, entstpc2, rdepths, texc, qexc, tau, rhebc_*, rcucov*,
