@@ -436,11 +436,12 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         zheat, zcape, zcape2, zdqcv, zsatfr = c
         o3 = llo1 & (jk <= kcbot) & (jk > kctop)
         zdz = pgeo[jk - 1] - pgeo[jk]
+        th3 = jnp.where(o3, ztenh[jk], 1.0)  # G4: ztenh is 0 above the levels CUININ fills
         zheat = jnp.where(
             o3,
             zheat
             + (
-                (pten[jk - 1] - pten[jk] + zdz * zorcpd) / ztenh[jk]
+                (pten[jk - 1] - pten[jk] + zdz * zorcpd) / th3
                 + retv * (pqen[jk - 1] - pqen[jk])
             )
             * (rg * (pmfu[jk] + pmfd[jk])),
@@ -450,18 +451,18 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         zcape = jnp.where(
             o3,
             zcape
-            + ((ptu[jk] - ztenh[jk]) / ztenh[jk] + retv * (pqu[jk] - zqenh[jk]) - plu[jk]) * zdz,
+            + ((ptu[jk] - ztenh[jk]) / th3 + retv * (pqu[jk] - zqenh[jk]) - plu[jk]) * zdz,
             zcape,
         )
         t2 = ztenh[jk] - 0.5 * (x["ptenta"][jk] + x["ptenta"][jk - 1]) * ptsphy
         q2 = zqenh[jk] - 0.5 * (x["ptenqa"][jk] + x["ptenqa"][jk - 1]) * ptsphy
         zcape2 = jnp.where(
             o3 & (p["rcapqadv"] > 0.0),
-            zcape2 + ((ptu[jk] - t2) / t2 + retv * (pqu[jk] - q2) - plu[jk]) * zdz,
+            zcape2 + ((ptu[jk] - t2) / jnp.where(o3, t2, 1.0) + retv * (pqu[jk] - q2) - plu[jk]) * zdz,
             zcape2,
         )
         zdz = paph[jk + 1] - paph[jk]
-        rh = pqen[jk] / pqsen[jk]
+        rh = pqen[jk] / jnp.where(llo1, pqsen[jk], 1.0)  # G4: SATUR leaves pqsen 0 above its range
         zdqcv = jnp.where(llo1, zdqcv + x["ptenqa"][jk] * zdz * rh, zdqcv)
         zsatfr = jnp.where(llo1 & (jk >= kctop), zsatfr + rh * zdz, zsatfr)
         return zheat, zcape, zcape2, zdqcv, zsatfr
