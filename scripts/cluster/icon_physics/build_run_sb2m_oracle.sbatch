@@ -84,12 +84,12 @@ build r8 "-O0 -ffp-contract=off -fdefault-real-8 -fdefault-double-8"
 
 export PYTHONPATH=$WT/packages/core
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_oracle" || fail "fixtures oracle"
-# stage-1 banked fixtures must be reproduced byte-identical by this build (S2 only adds files)
+# banked per-call fixtures (stage 1 + S3) must be reproduced byte-identical by this build (S2 only adds files)
 for f in "$PV"/banked/fixtures/*.npz; do
   case "$(basename "$f")" in s2_*) continue;; esac
   cmp "$f" "$OUT/fix_oracle/$(basename "$f")" || fail "banked $(basename "$f") not reproduced byte-identical"
 done
-echo "RESULT banked stage-1 fixtures reproduced: $(ls "$PV"/banked/fixtures/*.npz | grep -vc '/s2_') files checked"
+echo "RESULT banked per-call fixtures (stage 1 + S3) reproduced: $(ls "$PV"/banked/fixtures/*.npz | grep -vc '/s2_') files checked"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/r8/liboracle.so" "$OUT/fix_r8" || fail "fixtures r8"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_warm0" --iicephase 0 || fail "fixtures iicephase0"
 # r8 vs oracle: recorded (default-real literal effect), not gating

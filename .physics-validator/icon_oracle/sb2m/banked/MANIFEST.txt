@@ -46,3 +46,11 @@ RESULT banked stage-1 fixtures reproduced: 11 files checked (cmp byte-identical)
 RESULT compare fix_oracle vs fix_warm0: 804/804 arrays bitwise equal
 RESULT compare fix_oracle vs fix_r8: 502/804 arrays bitwise equal (277 of the differing arrays are S2: default-REAL literals load-bearing)
 s2_phillips nonzero entries: afrac_dust 678, afrac_soot 225, afrac_orga 231; s2_coefficients: 117 of 456 values are missing (-HUGE)
+--- stage S3 (mixed-phase processes): proc_11..proc_20 npz, 12 synthetic columns x 20 levels, dt 30 s
+banked_by_job 11797180 (fix_oracle), worktree_sha d302fda166e4cae7b936506289ada9b744cbb8aa, node g007
+lib_oracle 0538b29e5c16d9ddceb4379a6d00f2e83a2f054a2ea9c6b6b2a250dc05b9a873 (wrapper gained oracle_proc3)
+lib_r8 fa11c59f4f598e34ad992b5c902c5b6d861cd49ca3738b7d8cb9cc7ec77752ef
+RESULT banked stage-1 fixtures reproduced: 11 files checked (cmp byte-identical; S2 files included in the loop)
+RESULT compare fix_oracle vs fix_warm0: 1204/1204 arrays bitwise equal
+RESULT compare fix_oracle vs fix_r8: 866/1204 arrays bitwise equal (S3 differs in proc 11, 13, 15-20; 12 and 14 equal: default-REAL literals load-bearing)
+files: proc_11_ice_nucleation_homhet proc_12_cloud_freeze proc_13_vapor_dep_relaxation proc_14_ice_melting proc_15_snow_melting proc_16_graupel_melting proc_17_hail_melting_simple proc_18_evaporation_snow proc_19_evaporation_graupel proc_20_evaporation_hail
