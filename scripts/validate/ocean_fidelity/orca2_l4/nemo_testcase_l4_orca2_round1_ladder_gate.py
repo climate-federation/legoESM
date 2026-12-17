@@ -678,13 +678,12 @@ def chlorophyll_at_step(
 ) -> np.ndarray:
     """Reproduce no-leap cyclic monthly ``fld_read`` interpolation."""
 
-    from netCDF4 import Dataset
+    from legoesm.ocean.forcing.nemo_fld_read import read_netcdf_variable_cached
 
     require(1 <= kt <= 2920, "chlorophyll step must be in 1..2920")
     path = deck_root / "chlorophyll.nc"
     require(path.is_file(), f"missing ORCA2 chlorophyll input: {path}")
-    with Dataset(path) as dataset:
-        source = np.asarray(dataset.variables["CHLA"][:], dtype=np.float64)
+    source = read_netcdf_variable_cached(path, "CHLA", auto_maskandscale=True)
     require(source.shape == (12, 148, 180),
             f"unexpected chlorophyll shape {source.shape}")
     # chlorophyll.nc is the admitted 12-month climatology.  NEMO forms the

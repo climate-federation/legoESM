@@ -1276,6 +1276,14 @@ def _call_radiation_backend(
     _ov = ("none" if cloud_props is None else
            getattr(cloud_config, "cloud_vertical_overlap_optics", "none"))
     _n_sub = 1
+    if radiation_config.rrtmgp.liquid_optics == "cam6_gammadist" and cloud_props is not None:
+        if cloud_props.liq_mu is None:
+            raise ValueError(
+                "rrtmgp liquid_optics='cam6_gammadist' reads MG2's droplet "
+                "shape, which only the CAM6 in-cloud droplet branch of the "
+                "cloud properties provides (cloud scheme cam6_clubb with an "
+                "in-cloud droplet number).")
+        _rad_kwargs["cloud_liq_mu"] = cloud_props.liq_mu
     if _ov == "max_random":
         from legoesm.atmosphere.physics.clouds import subcolumns as _sub
         _n_sub = int(getattr(cloud_config, "cloud_n_subcolumns",
@@ -1306,6 +1314,13 @@ def _call_radiation_backend(
         _rad_kwargs = _sub.expand_kwargs(_rad_kwargs, _n_sub, _ncol)
         _rad_kwargs["cloud_path_liq"] = _lwp
         _rad_kwargs["cloud_path_ice"] = _iwp
+        if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+            # the subcolumn mask m is in the ice path (two_region: in its
+            # scaling): cap the in-cloud depth, then weight by m (a hard mask
+            # gives CAM's min exactly)
+            _rad_kwargs["cloud_ice_weight"] = jnp.reshape(
+                _sub.apply_mask(_mask, jnp.ones_like(cloud_props.iwp)[None]),
+                _iwp.shape)
     elif _ov == "mcica":
         # CAM6 McICA: the same maximum-random generator, but ONE subcolumn per
         # g-point (drawn inside the solver) instead of n full solves.  The
@@ -1332,6 +1347,9 @@ def _call_radiation_backend(
             _rad_kwargs["cloud_path_ice"] = _rad_kwargs["cloud_path_ice"] * _w_cld
             _rad_kwargs["cloud_path_snow"] = cloud_props.icswp * _w_snow
             _rad_kwargs["cloud_snow_weight"] = _w_snow
+            if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+                # the Mitchell cloud-ice LW cap is taken before this weight too
+                _rad_kwargs["cloud_ice_weight"] = _w_cld
             _rad_kwargs["cloud_d_eff_snow"] = cloud_props.des
             _rad_kwargs["snow_optics"] = _snow_optics_table(
                 cloud_config.cam6_snow_optics_file)
