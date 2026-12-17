@@ -54,3 +54,13 @@ RESULT banked stage-1 fixtures reproduced: 11 files checked (cmp byte-identical;
 RESULT compare fix_oracle vs fix_warm0: 1204/1204 arrays bitwise equal
 RESULT compare fix_oracle vs fix_r8: 866/1204 arrays bitwise equal (S3 differs in proc 11, 13, 15-20; 12 and 14 equal: default-REAL literals load-bearing)
 files: proc_11_ice_nucleation_homhet proc_12_cloud_freeze proc_13_vapor_dep_relaxation proc_14_ice_melting proc_15_snow_melting proc_16_graupel_melting proc_17_hail_melting_simple proc_18_evaporation_snow proc_19_evaporation_graupel proc_20_evaporation_hail
+--- stage S4 (collection, riming, wet-growth conversion, rain freezing): proc_21..proc_36 npz, 16 synthetic columns (the 12 S3 columns + 4 S4 columns) x 20 levels, dt 30 s, dep_rate pattern (0, 1, 1e-12, -1e-9) per level; s2_dmin.npz = ltabdminwgg
+banked_by_job 11797835 (fix_oracle), worktree_sha 77dfe4f41ac5eac000eb93838b666b045ef53b71, node g204
+lib_oracle f3bd8b5adb2f2365cda51529152fa27fa04fc7c9a3e5d93d141fb32106ed96ef (wrapper gained ids 21-36 and oracle_dmin*)
+lib_r8 456784ee64b7ef2f2ea17d1dc02edf0dd03123bb686396aea5b360766b054240
+run dir job-private (vote V45): dmin_wetgrowth_lookup.nc = copy of ICON data/dmin_wetgrowth_lookup.nc -> dmin_wetgrowth_graupelhail_cosmo5.nc, sha256 94aaa4bdf9af8588badc881f9078b53cd61416a22861ff8a31dd0f52ec2afc32; hail table generated on the fly (dmin_wetgrowth_lookup_0.1366_0.3333_39.3000_0.1667.nc, unused by S4)
+RESULT banked fixtures reproduced: 26 files checked (cmp byte-identical, s2_* included)
+RESULT compare fix_oracle vs fix_warm0: 1858/1858 arrays bitwise equal
+RESULT compare fix_oracle vs fix_r8: 1441/1858 arrays bitwise equal (all 16 S4 processes and s2_dmin differ: default-REAL literals load-bearing)
+oracle liveness (cells changed in/out): 21 ice_selfcollection 111, 22 snow_selfcollection 190, 23 ppc_ice_snow 148, 24 graupel_selfcollection 160, 25 ppc_ice_graupel 118, 26 ppc_snow_graupel 160, 27 graupel_hail_conv_wet_gamlook qg 7 / qng 13, 28 ppc_ice_hail 118, 29 ppc_snow_hail 160, 30 ice_riming qc 50 / qg 13, 31 snow_riming qc 82 / qg 24, 32 particle_cloud_riming_hail qc 101, 33 particle_rain_riming_hail qr 96, 34 particle_cloud_riming_graupel qc 101, 35 particle_rain_riming_graupel qr 96, 36 rain_freeze_gamlook qr 64
+files: proc_21_ice_selfcollection proc_22_snow_selfcollection proc_23_ppc_ice_snow proc_24_graupel_selfcollection proc_25_ppc_ice_graupel proc_26_ppc_snow_graupel proc_27_graupel_hail_conv_wet_gamlook proc_28_ppc_ice_hail proc_29_ppc_snow_hail proc_30_ice_riming proc_31_snow_riming proc_32_particle_cloud_riming_hail proc_33_particle_rain_riming_hail proc_34_particle_cloud_riming_graupel proc_35_particle_rain_riming_graupel proc_36_rain_freeze_gamlook s2_dmin
