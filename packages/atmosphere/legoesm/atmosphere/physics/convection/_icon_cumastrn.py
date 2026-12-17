@@ -236,13 +236,40 @@ _SUCUMF_FLAGS = ("lshallow_only", "lshallowconv_off", "lgrayzone_deepconv", "lco
                  "lstoch_sde", "lstoch_deep", "lvvcouple", "lvv_shallow_deep")
 
 
+def icon_kcon_levels(p_full, *, static=False):
+    """SUCUMF's descending PMEAN search, using a column's full-level pressure."""
+    def update(jlev, pressure, levels, select):
+        return tuple(select(pressure > threshold, jlev, level)
+                     for threshold, level in zip((ZKCON1_P, ZKCON2_P), levels))
+
+    if static:
+        # SUCUMF's scalar setup predates the per-step column search.
+        def select(test, level, old):
+            return level if test else old
+
+        levels = (2, 2)
+        for jlev in range(len(p_full), 1, -1):
+            levels = update(jlev, p_full[jlev - 1], levels, select)
+        return levels
+
+    p_full = jnp.asarray(p_full)
+    nlev = p_full.shape[-1]
+    initial = jnp.full(p_full.shape[:-1], 2, dtype=jnp.int32)
+    return jax.lax.fori_loop(
+        0, nlev - 1,
+        lambda i, levels: update(nlev - i, p_full[..., nlev - i - 1], levels, jnp.where),
+        (initial, initial),
+    )
+
+
 def icon_sucumf(rsltn_m, pmean, rg, *, icapdcycl=0, itype_parcel_ascent=1, tune=None, **flags):
     """ICON SUCUMF on its default path (every logical flag .FALSE., icapdcycl = 0, PMEAN
     present; vote U3: any other value raises), in Fortran operation order with python
     floats and math.log (glibc, as gfortran; vote U4).  Static setup, not traced state.
     ``rsltn_m``: grid resolution [m]; ``pmean``: the reference full-level pressure profile
     [Pa], PMEAN(1:KLEV) as a length-KLEV sequence (top first), giving KCON1/KCON2; ``rg``:
-    gravity of the run's constants (RCPECONS); ``tune``: overrides of ICON_TUNE_DEFAULTS
+    gravity of the run's constants (RCPECONS). Pass ``pmean=None`` when supplying
+    per-column levels to CUMASTRN. ``tune``: overrides of ICON_TUNE_DEFAULTS
     (unknown keys raise).  Returns the ``p`` dict icon_cumastrn reads."""
     import math
 
@@ -280,13 +307,8 @@ def icon_sucumf(rsltn_m, pmean, rg, *, icapdcycl=0, itype_parcel_ascent=1, tune=
     p["tau"] = tau
     p["lmfscv"] = p["lmfmid"] = p["lmfpen"] = True
     p["mfcfl"] = 2.0 * min(ZMFCFL_MAX, 1.0 + ZMFCFL_RES * rsltn)
-    kcon1 = kcon2 = 2
-    for jlev in range(len(pmean), 1, -1):   # DO jlev = nflevg, 2, -1
-        if pmean[jlev - 1] > ZKCON1_P:
-            kcon1 = jlev
-        if pmean[jlev - 1] > ZKCON2_P:
-            kcon2 = jlev
-    p["kcon1"], p["kcon2"] = kcon1, kcon2
+    if pmean is not None:
+        p["kcon1"], p["kcon2"] = icon_kcon_levels(pmean, static=True)
     p["capethresh"], p["rcapqadv"] = t["capethresh"], t["rcapqadv"]
     return p
 
@@ -376,16 +398,21 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
 
     # --- PBL moisture convergence, EIS (:763-791)
     zkhfl = -x["pahfs"][K + 1] - rlvtt * x["pqhfl"][K + 1]
-    k0 = max(ktdia, p["kcon2"])
+    kcon2 = p["kcon2"]
+    scalar_kcon = isinstance(kcon2, int)
+    k0 = max(ktdia, kcon2) if scalar_kcon else jnp.maximum(ktdia, kcon2)
+    pbl_start = k0 if scalar_kcon else ktdia
 
     def pbl(i, s):  # ZDHPBL; ZCAPPBL/ZKHVFL are read only by icapdcycl /= 0 / lmfwstar
-        jk = k0 + i
+        jk = pbl_start + i
         on = ldcum & (jk >= kcbot)
+        if not scalar_kcon:
+            on = on & (jk >= k0)
         return jnp.where(
             on, s + (rlvtt * ptenq[jk] + rcpd * ptent[jk]) * (paph[jk + 1] - paph[jk]), s
         )
 
-    zdhpbl = jax.lax.fori_loop(0, max(K + 1 - k0, 0), pbl, f.type(0.0))
+    zdhpbl = jax.lax.fori_loop(0, max(K + 1 - pbl_start, 0), pbl, f.type(0.0))
     msee = (
         pgeo
         + pten * rcpd * (1.0 + RVTMP2 * pqen)

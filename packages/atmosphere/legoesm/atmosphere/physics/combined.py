@@ -1039,10 +1039,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 "microphysics='ifs_cloudsc' is wired on the MPAS column lane "
                 f"only; got model_type={model_type!r}.")
         if not (config.convection.scheme == "bechtold"
-                and config.convection.bechtold.use_ifs_ascent):
+                and config.convection.bechtold.use_ifs_ascent
+                and config.convection.bechtold.ifs_variant == "openifs"):
             raise ValueError(
                 "microphysics='ifs_cloudsc' needs convection='bechtold' with "
-                "use_ifs_ascent=True (CLOUDSC reads CUMASTRN's raw fields).")
+                "use_ifs_ascent=True and ifs_variant='openifs' "
+                "(CLOUDSC reads CUMASTRN's raw fields).")
         if _n_macmic != 1:
             raise ValueError(
                 "microphysics='ifs_cloudsc' runs CLOUDSC once per physics "

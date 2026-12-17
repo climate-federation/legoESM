@@ -504,6 +504,9 @@ def _make_hydrostatic_convection(
     PRs) use the full profile.
     """
     scheme_name, conv_fn, scheme_config = _get_convection_fn(convection_config)
+    if defer_to_cloudsc and scheme_name == "bechtold" and scheme_config.ifs_variant == "icon":
+        raise ValueError("microphysics='ifs_cloudsc' requires Bechtold ifs_variant='openifs'")
+
     # Static plumbing traits — single source of truth shared with the
     # unified driver pipeline (see :func:`convection_scheme_traits`).
     _tr = convection_scheme_traits(scheme_name)
@@ -1051,7 +1054,7 @@ def _make_hydrostatic_convection(
                     raise ValueError(
                         "defer_to_cloudsc (microphysics='ifs_cloudsc') needs "
                         "the faithful IFS convection's raw CUMASTRN fields "
-                        "(convection='bechtold' with use_ifs_ascent=True); "
+                        "(convection='bechtold' with use_ifs_ascent=True and ifs_variant='openifs'); "
                         f"scheme {scheme_name!r} publishes none")
                 dq_c_conv_dt = jnp.zeros_like(dq_c_conv_dt)
             # #929 in-updraft rain split: mass-flux schemes (bechtold/tiedtke)

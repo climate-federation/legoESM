@@ -4636,6 +4636,7 @@ def _resolve_convection(config):
             use_ifs_cape_closure=getattr(
                 config, 'bechtold_use_ifs_cape_closure', True),
             use_ifs_ascent=getattr(config, 'bechtold_use_ifs_ascent', False),
+            ifs_variant=getattr(config, 'bechtold_ifs_variant', 'openifs'),
             # IFS Kessler sub-cloud rain evaporation (fallback True =
             # the scheme default since the 2026-07-16 flip).
             use_ifs_subcloud_evap=getattr(

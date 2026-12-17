@@ -2450,7 +2450,13 @@ def test_config_yaml_builds_and_validates_strict(cfg_file):
     args = parser.parse_args(argv)
     _resolve_land_model(args, parser, argv)
     cfg = build_config_from_args(_postprocess_args(args, parser, argv))
-    if cfg_file.name in _STRICT_FAILING_DECKS:
+    if cfg_file.name == "amip_icon_tb.yaml":
+        from legoesm.driver.physics_pipeline import _resolve_convection
+
+        assert _resolve_convection(cfg)[1].ifs_variant == "icon"
+        with pytest.raises(ValueError, match="ifs_cloudsc.*openifs"):
+            cfg.validate_strict()
+    elif cfg_file.name in _STRICT_FAILING_DECKS:
         with pytest.raises(ValueError, match="Invalid ExperimentConfig"):
             cfg.validate_strict()
     else:
@@ -2731,7 +2737,7 @@ _SMOOTH_BECHTOLD_LEAF_PRE2249 = {
     'epsilon_deep': 0.00175, 'epsilon_midlevel': 0.0001,
     'epsilon_shallow': 0.0035, 'ifs_hard_switches': False,
     'ifs_openifs_cloud_top_fixer': False, 'ifs_enthalpy_correction': 'exact',
-    'ifs_shallow_nosupply': 'zero',
+    'ifs_shallow_nosupply': 'zero', 'ifs_variant': 'openifs',
     'ifs_shallow_supply_width_w_m2': 1.0, 'lcl_membership_sharpness': 2.0,
     'mc_normalize_scale': 0.05, 'p_conv_top_pa': 15000.0, 'parcel_dT': 0.5,
     'parcel_dq': 0.001, 'precip_efficiency': 0.8,
@@ -4046,6 +4052,24 @@ def test_bechtold_use_ifs_ascent_round_trips_and_threads():
         cfg = ExperimentConfig(convection="bechtold", bechtold_use_ifs_ascent=flag)
         assert ExperimentConfig.from_amip_config(
             cfg.to_amip_config()).bechtold_use_ifs_ascent is flag
+
+
+def test_bechtold_ifs_variant_round_trips_and_threads():
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import _resolve_convection
+
+    parser = build_arg_parser()
+    common = ["--dataset", "analytical", "--convection", "bechtold",
+              "--bechtold-use-ifs-ascent"]
+    for expected, args in (("openifs", common),
+                           ("icon", [*common, "--bechtold-ifs-variant", "icon"])):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args(args), parser))
+        assert cfg.bechtold_ifs_variant == expected
+        assert cfg.to_amip_config().bechtold_ifs_variant == expected
+        back = ExperimentConfig.from_amip_config(cfg.to_amip_config())
+        assert _resolve_convection(back)[1].ifs_variant == expected
+    with pytest.raises(SystemExit):
+        parser.parse_args([*common, "--bechtold-ifs-variant", "invalid"])
 
 
 def test_bechtold_use_ifs_subcloud_evap_round_trips_and_threads():

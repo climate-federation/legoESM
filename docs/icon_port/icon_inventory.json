@@ -2851,7 +2851,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cumastrn.py; chained end to end 408/408 defined outputs bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 240/408, max rel 1.0e-12 (known difference); non-default static switches raise; glue RULE 5 smooth form (hard_switches=False): per-column gap <= 3.01e-10, whole-scheme gradients finite 12/12; callee smoothing, SUCUMF and BechtoldConfig wiring pending; glue + callees smooth (hard_switches=False): whole-scheme gradients finite 12/12, nonzero 12/12"
+    "note": "convection/_icon_cumastrn.py; chained end to end 408/408 defined outputs bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 240/408, max rel 1.0e-12 (known difference); non-default static switches raise; glue RULE 5 smooth form (hard_switches=False): per-column gap <= 3.01e-10, whole-scheme gradients finite 12/12; glue + callees smooth (hard_switches=False): whole-scheme gradients finite 12/12, nonzero 12/12; opt-in BechtoldConfig.ifs_variant=icon via convection/_icon_faithful.py; setup derivations tested against standalone Fortran (132/132 bitwise), see tiedtke_bechtold/RULES.md W5-W21; grid-lane inputs pending Task B"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3181,7 +3181,7 @@
     "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "convection/_icon_cumastrn.py::icon_sucumf, default path only (non-default flags raise, vote U3); 12/12 fixture files bitwise vs oracle state, mutant sucumf_zres CAUGHT; static setup (python floats), not traced"
+    "note": "convection/_icon_cumastrn.py::icon_sucumf, default path only (non-default flags raise, vote U3); 12/12 fixture files bitwise vs oracle state, mutant sucumf_zres CAUGHT; static tuning in Python floats; shared KCON1/2 search also accepts traced per-step full-level column pressure at the ICON seam (W9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",

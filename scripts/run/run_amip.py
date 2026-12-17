@@ -1893,13 +1893,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--no-bechtold-use-ifs-cape-closure disables a "
                              "config-file default. Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_cape_closure}.")
+    parser.add_argument("--bechtold-ifs-variant", choices=("openifs", "icon"),
+                        default=_EXPERIMENT_DEFAULTS.bechtold_ifs_variant,
+                        help="CUMASTRN implementation for --bechtold-use-ifs-ascent.")
     parser.add_argument("--bechtold-use-ifs-ascent",
                         dest="bechtold_use_ifs_ascent",
                         action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent,
-                        help="Run the IFS convection as CUMASTRN does (the "
-                             "faithful OpenIFS port); only the six run-set "
-                             "Bechtold fields may differ from their defaults. "
+                        help="Run the faithful CUMASTRN port selected by "
+                             "--bechtold-ifs-variant. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
     parser.add_argument("--ifs-methox",
@@ -3913,6 +3915,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_downdraft_detrain_scale_m=args.bechtold_downdraft_detrain_scale_m,
         bechtold_use_ifs_cape_closure=args.bechtold_use_ifs_cape_closure,
         bechtold_use_ifs_ascent=args.bechtold_use_ifs_ascent,
+        bechtold_ifs_variant=args.bechtold_ifs_variant,
         ifs_methox=args.ifs_methox,
         ifs_ozone_chem=args.ifs_ozone_chem,
         bechtold_use_ifs_subcloud_evap=args.bechtold_use_ifs_subcloud_evap,

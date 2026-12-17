@@ -20,7 +20,7 @@ Bitwise configuration: x64, glibc `exp`/`pow` via the `_exp`/`_pow` hooks,
 | T3 | `x**2`, `x**3` integer literal | real(8), -O0 | `x ** 2` / `x ** 3` (lax.integer_pow = gfortran powi expansion; matched in OpenIFS port) |
 | T4 | `MAX/MIN(a,b)` | finite operands (no NaN in fixtures) | `jnp.maximum/minimum` |
 | T5 | `IF (llgo_on(jl)) ...` column loop with `kidia:kfdia` | one column per call (KLON = 1 via vmap) | `where(mask, new, old)`; masked lanes evaluated on environment values (value-identical) |
-| T6 | `DO jkk=klev,MAX(ktdia,njkt1),-1` / `DO jk=jkk-1,MAX(ktdia,njkt2),-1`, `EXIT` when no column active | `ktdia`, `njkt1/2` static (phy_params) | nested `fori_loop` over the full static range; inactive levels masked (EXIT has no side effect) |
+| T6 | `DO jkk=klev,MAX(ktdia,njkt1),-1` / `DO jk=jkk-1,MAX(ktdia,njkt2),-1`, `EXIT` when no column active | `ktdia` static; `njkt1/2` scalar (phy_params) or traced (W9) | scalar setup keeps the original bounds; traced indices use the static `ktdia` range with per-column inactive levels masked (EXIT has no side effect) |
 | T7 | 1-based arrays, half levels `klev+1` | — | padded 1-based arrays, index 0 unused |
 | T8 | levels above KTDIA that CUININ/CUBASEN do not write | CUMASTRN zeroes its locals ZTENH/ZQENH/ZQSENH on 1..KLEV (:618-620); PTU/PQU/PLU are CUMASTRN arguments whose values there come from the caller | port returns 0 there; the CUMASTRN glue must pass the caller's PTU/PQU/PLU through (open) |
 | T9 | sequential recurrence `ptenh(jk)` from `ptenh(jk+1)` (CUININ :236) | — | `fori_loop` bottom-up, same rounding of each step |
@@ -28,6 +28,11 @@ Bitwise configuration: x64, glibc `exp`/`pow` via the `_exp`/`_pow` hooks,
 | T11 | block reductions: `MAX(ktdia+1,MINVAL(kctop))` loop start in CUBIDIAG; `ANY(klab(:,jk+1)>0)` (LLO3) in CUASCN | CUBIDIAG: per-column `jk>=kctop` inside is at least as strict. CUASCN: the below-departure reset is NOT column-gated | CUBIDIAG: per-column condition only. CUASCN: block always entered = ICON _OPENACC semantics, equal to CPU at every level at or above the lowest level where any block column has had KLAB(JK+1)>0 (vote V1) |
 | T12 | non-recurrent level loop reading `a(jk-1)`/`a(jk+1)` of arrays it does not write (CUFLXN, CUDTDQN, CUDUDV) | read array not written earlier in the same loop | vectorised with shifted copies; recurrent loops (rain fall-out, CUBIDIAG) stay `fori_loop` |
 | T13 | output written from stale work values in columns without a downdraught (CUDDRAFN PDMFDE) | CUMASTRN never reads it | not returned (documented in the module docstring) |
+| T14 | `DO jlev=nflevg,2,-1` and strict pressure tests (mo_cuparameters.f90:1471-1476) | reference PMEAN for SUCUMF, full-level column pressure at the seam | descending search returning 1-based KCON1/2, traced int32 at the seam |
+| T15 | K700 updated before the PR400/Exner-based EXIT (mo_nwp_phy_init.f90:217-219,1388-1400) | column full-level pressure substitutes for reference pressure; K800 is independent | descending static loop with a per-column EXIT mask, initialized to KLEV |
+| T16 | K950 updated before the H850 EXIT and clamped to at least 2 (mo_nwp_phy_init.f90:1341,1354-1386) | surface-relative hydrostatic geopotential divided by the run's gravity | descending static loop with a per-column EXIT mask, initialized to KLEV |
+| T17 | ABS(latitude) and the 25 to 30 degree taper (mo_nwp_phy_init.f90:422-431) | supplied latitude already in degrees | exact piecewise static mask |
+| T18 | sequential neighbour sums, mean, RMS, upper-slope test and cap (mo_vertical_grid.f90:605-624), followed by CELL_AVG (:648-652) | nine height neighbours and the voted centre / equal edge coefficients (mo_intp_coeffs.f90:110-119) | static per-cell functions, preserving accumulation order |
 
 ## Votes (2026-12-16; author / GLM glm-5.4 / codex low effort)
 
@@ -161,7 +166,59 @@ both active for RTT < zten <= T < RTT + w/2 (6.5 mK band, mass conserved), the p
 the melt weight twice (C1, exact at the hard limit), the CUASCN survival test mfu_k > 0 stays hard
 (R2, W1).
 
+## Task A seam (W5–W21)
+
+`BechtoldConfig.ifs_variant="icon"` takes the default ICON tuning and runs
+CUMASTRN with `ifs_hard_switches=False` by default. The host supplies latitude
+in degrees and a mountain mask. The grid precompute and the grid-lane feed
+belong to Task B. The voted deck is a configuration-resolution fixture and
+strict validation rejects its inherited CLOUDSC combination.
+
+KNOWN DIFFERENCES and host mappings:
+
+- KTDIA is 1 (W8). ICON uses the first nominal full height below 22500 m
+  (mo_nonhydrostatic_config.f90:122-128, mo_nonhydrostatic_nml.f90:205).
+- KCON1/2 and K700 are per-column, per-step pressure indices (W9–W10), and
+  K950 uses surface-relative hydrostatic height (W11). ICON derives the
+  indices at setup from reference pressure and geometric height. The traced
+  int32 indices are structural and their selections carry no derivative.
+  K650 and PCLOUDNUM are unread at the scheme defaults and omitted.
+- PLEN and PIEN are the supplied q_c and q_i. If absent, the corresponding
+  component is zero (W14). FAC_ENTRORG and FAC_RMFDEPS are 1 with ensemble
+  perturbations off (mo_ensemble_pert_config.f90:1173-1177). LDSHCV is true
+  (mo_nwp_conv_interface.f90:388-390). LDLAND uses fr_land > 0.5
+  (mo_ext_data_init.f90:1229), with the land-tile creation threshold
+  frlnd_thrhld=0.05 in mo_lnd_nwp_nml.f90:234. LDLAKE is false at this seam.
+- PTENT/PTENQ and PTENTA/PTENQA use the existing process-split mapping and
+  upward heat-flux reversal (W18). Vertical diffusion is absent from the
+  pre-convection tendencies and missing omega is zero.
+- PTENT is delivered as a constant-pressure temperature increment (W17).
+  ICON applies cpd/cvd after the call (mo_nwp_conv_interface.f90:191,664).
+  The combined condensate source comes from PTENRHOL + PTENRHOI and the
+  precipitation source from the divergence of PMFLXR + PMFLXS. The host's
+  frozen surface flux is PMFLXS(KLEV+1).
+
 ## Evidence
+
+- W9 hard-path rerun with the glibc hooks and x64 SSE4.2 flags: 408/408
+  CUMASTRN outputs bitwise and 84/84 invariants in each of the base,
+  random-start, column-alone, and three fuzz banks. Per-stage reruns:
+  thermo 140/140, CUININ+CUBASEN 300/300, CUASCN 288/288,
+  CUDESCN 228/228, CUFLXN 240/240, CUTEND 60/60, SUCUMF 12/12.
+  The stored smooth-gap bank has the same Git blob as c20c3cfe5e, and the
+  rerun matches all 3264 gap entries and the 12 case budget checks.
+  Whole-scheme smooth gradients are finite and nonzero in 12/12 cases.
+- Setup oracle (W9–W13): 132/132 bitwise values with gfortran 8.5.0 `-O0
+  -ffp-contract=off` in `setup/setup_oracle.npz`. The bank covers four
+  synthetic pressure/height columns, 24 fixture columns, 11 latitude cases,
+  six raw mountain cases, and three cell averages. H950 changed from
+  540.3130233 to 600 m triggers the planted violation.
+- Hard seam (W17): direct CUMASTRN with scalar KCON bounds agrees bitwise
+  with the traced per-column seam on all 24 L13 fixture columns (10 output
+  fields). Smooth public-path stepping (W20): L32, L137 and STRESS each
+  pass 48 steps at 600 s and the per-column 1e-10 water gate. First-step
+  normalized enthalpy residuals are 1.629304160e-02, 5.723811334e-04, and
+  1.692674510e-02 respectively, below the case bands in the smooth gap bank.
 
 - thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;
   without glibc exp 82/140 (XLA exp, round-off only); mutant `satur_openifs` CAUGHT (6/140 differ).
@@ -216,3 +273,20 @@ CUBASEN dead locals: ZUU/ZVU momentum sums, LDSC/KBOTSC, ZDTVTRIG, LL_LDBASE.
 Non-default static switches raise: itype_parcel_ascent = 2, lgrayzone_deepconv,
 lvv_shallow_deep. Coverage of the reached code: `banked/coverage_summary.txt`
 (mo_adjust 23 % of lines: the unreachable KCALLs and SATUR's kflag 2 path).
+
+## Wiring votes W5-W21 (2026-12-17; author Claude / GLM glm-5.4 / codex low effort: A/A/A on every item)
+
+W5 `BechtoldConfig.ifs_variant` "openifs"|"icon" + driver field, CLI, validate_strict; W6 new seam
+`_icon_faithful.py`; W7 ICON namelist tuning only, other non-default Bechtold fields raise; W8 KTDIA 1;
+W9 KCON1/2 per column from p_full (traced); W10 K700 ICON loop on column p_full; W11 K950 ICON loop on
+surface-relative geopotential height, K650 not computed; W12 tropics mask exact; W13 mountain mask =
+ICON formula on each lane's surface height, vertex neighbours, centre weight 0.5 cell average, computed
+once per grid; W14 PLEN/PIEN = q_c/q_i, absent phase 0; W15 PCLOUDNUM not passed (unread at
+icpl_aero_conv = 0); W16 LDLAND = land_frac > 0.5, LDLAKE false; W17 outputs mirror the IFS seam, cp
+heating, ICON + ifs_cloudsc raises; W18 tendency/omega/flux feed as the IFS seam; W19 deck; W20 48-step
+single-column smoke; W21 default pinned from the merge base. Prompt and replies:
+`_icon_tb_oracle_build/wire/vote11.{txt,out}`.
+
+Authorship (user directive 2026-12-17, codex lead): commits 9ba7ba54fb..c20c3cfe5e (56) are
+Claude-authored (reviewed by codex + GLM as recorded above). From the Task A commit on, code, tests and
+oracle harness are codex-authored; Claude orchestrates and reviews with GLM.

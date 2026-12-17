@@ -1934,10 +1934,9 @@ class ExperimentConfig(NamedTuple):
     # neutral); --no-bechtold-use-ifs-cape-closure restores the legacy
     # surrogate byte-identically.  Mirrors BechtoldConfig.use_ifs_cape_closure.
     bechtold_use_ifs_cape_closure: bool = True
-    # Run the IFS convection as CUMASTRN does (faithful OpenIFS port; the six
-    # run-set fields bechtold_epsilon_deep/delta_deep/rprcon/dnoprc,
-    # epsilon_shallow, cape_qadv_weight reach it, every other Bechtold field
-    # must stay at its default).  Mirrors BechtoldConfig.use_ifs_ascent.
+    # Run the CUMASTRN port selected by bechtold_ifs_variant. The OpenIFS
+    # port reads the six Bechtold run-set levers and ICON uses default
+    # tuning. Mirrors BechtoldConfig.use_ifs_ascent.
     bechtold_use_ifs_ascent: bool = False
     # OpenIFS 49r1 METHOX stratospheric water source (methane oxidation +
     # photolysis, methane_oxidation.py); limit from the run's CH4 (vote M2a).
@@ -2568,6 +2567,8 @@ class ExperimentConfig(NamedTuple):
     clubb_mf_alphturb: float | None = None
     # APPENDED LAST.  CLUBB_SCALAR_FIELDS member (CLUBBParams.C6rtb).
     clubb_c6rtb: float | None = None
+    # Appended to preserve the positional config and checkpoint ABI.
+    bechtold_ifs_variant: str = "openifs"  # openifs | icon
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2680,6 +2681,10 @@ class ExperimentConfig(NamedTuple):
         # liquid only, the ML emulator's layout is generic.
         # ifs_cloudsc takes the detrained precipitation itself, through the
         # CUMASTRN hand-off (vote VC2/A7').
+        if self.bechtold_ifs_variant not in ("openifs", "icon"):
+            errors.append(f"Unknown bechtold_ifs_variant {self.bechtold_ifs_variant!r}")
+        if self.bechtold_ifs_variant == "icon" and not self.bechtold_use_ifs_ascent:
+            errors.append("bechtold_ifs_variant='icon' requires bechtold_use_ifs_ascent=True")
         if (self.convection == "bechtold" and self.bechtold_use_ifs_ascent
                 and self.microphysics not in ("morrison", "thompson",
                                               "ifs_cloudsc")):
@@ -2692,6 +2697,8 @@ class ExperimentConfig(NamedTuple):
         # carries its advected cloud fraction (vote VC16b: the compiled
         # cube/lat-lon and spectral lanes refuse it; follow-up).
         if self.microphysics == "ifs_cloudsc":
+            if self.bechtold_ifs_variant == "icon":
+                errors.append("microphysics='ifs_cloudsc' requires bechtold_ifs_variant='openifs'")
             if not (self.convection == "bechtold"
                     and self.bechtold_use_ifs_ascent):
                 errors.append(
@@ -6380,6 +6387,7 @@ class ExperimentConfig(NamedTuple):
                 amip_cfg, 'bechtold_use_ifs_cape_closure', True),
             bechtold_use_ifs_ascent=getattr(
                 amip_cfg, 'bechtold_use_ifs_ascent', False),
+            bechtold_ifs_variant=getattr(amip_cfg, 'bechtold_ifs_variant', 'openifs'),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
             bechtold_use_ifs_subcloud_evap=getattr(
@@ -6579,6 +6587,7 @@ class ExperimentConfig(NamedTuple):
             bechtold_downdraft_rh_min=self.bechtold_downdraft_rh_min,
             bechtold_use_ifs_cape_closure=self.bechtold_use_ifs_cape_closure,
             bechtold_use_ifs_ascent=self.bechtold_use_ifs_ascent,
+            bechtold_ifs_variant=self.bechtold_ifs_variant,
             ifs_methox=self.ifs_methox,
             ifs_ozone_chem=self.ifs_ozone_chem,
             bechtold_use_ifs_subcloud_evap=self.bechtold_use_ifs_subcloud_evap,

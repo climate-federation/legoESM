@@ -14,7 +14,8 @@ thermo stage).
 
 Layout: ONE column, 1-based padded arrays exactly as the Fortran indexes them
 -- full levels ``a[1..K]`` (``a[0]`` unused), half levels ``a[1..K+1]``.
-``ktdia``/``njkt1``/``njkt2`` are static python ints (ICON phy_params).
+``ktdia`` is static. ``njkt1``/``njkt2`` may be static ICON phy_params or
+traced column indices. The latter use static loop bounds and per-column masks.
 
 Differentiability (RULE 5, vote R1-R8).  ``sm`` (an
 :class:`.._ifs_smooth.IfsSmooth`, None = exact) selects ICON's exact switches
@@ -190,7 +191,8 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
     zero = jnp.zeros(K + 1, f)
     ldocean = ~(ldland | ldlake)
     zredfac = 1.0 / (1.0 + mtnmask)
-    jkt2 = max(ktdia, njkt2)
+    inner_static = isinstance(njkt2, int)
+    jkt2 = max(ktdia, njkt2) if inner_static else ktdia
 
     st = dict(
         ztu=ptu, zqu=pqu, zlu=plu, ilab=klab, zsuh=zero, zwu2h=zero, zbuoh=zero, zcape=zero,
@@ -275,6 +277,8 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
             jk = K - 1 - i2
             s = dict(s)
             on = s["go"] & (jk <= jkk - 1)
+            if not inner_static:
+                on = on & (jk >= njkt2)
             zdz = (kget(pgeoh, jk) - kget(pgeoh, jk + 1)) * zrg
             zqf = (kget(pqenh, jk + 1) + kget(pqenh, jk)) * 0.5
             zsf = (kget(zsenh, jk + 1) + kget(zsenh, jk)) * 0.5
@@ -411,7 +415,13 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
         st["deep"] = jnp.where(el, deep, st["deep"])
         return st
 
-    st = jax.lax.fori_loop(0, K + 1 - max(ktdia, njkt1), outer, st)
+    if isinstance(njkt1, int):
+        st = jax.lax.fori_loop(0, K + 1 - max(ktdia, njkt1), outer, st)
+    else:
+        def masked_outer(i, state):
+            return jax.lax.cond(K - i >= njkt1, lambda s: outer(i, s), lambda s: s, state)
+
+        st = jax.lax.fori_loop(0, K + 1 - ktdia, masked_outer, st)
     pcape = jnp.maximum(0.0, jnp.max(jnp.where(lev >= ktdia, st["zcape"], 0.0)))
     return dict(ptu=st["ptu"], pqu=st["pqu"], plu=st["plu"], klab=st["klab"],
                 ldcum=st["ldcum"], kcbot=st["kcbot"], kctop=st["kctop"], kdpl=st["kdpl"],

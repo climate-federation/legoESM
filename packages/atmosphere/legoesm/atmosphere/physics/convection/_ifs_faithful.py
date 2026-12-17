@@ -82,7 +82,7 @@ _NOSUPPLY_FIELDS = ("ifs_shallow_nosupply", "ifs_shallow_supply_width_w_m2",
 _READ_FIELDS = ("use_ifs_ascent", "dx_m") + _TUNABLES + _NOSUPPLY_FIELDS
 
 
-def _hydrostatic_geopotential(T, q_v, p_half):
+def hydrostatic_geopotential(T, q_v, p_half):
     """Surface-relative hydrostatic geopotential, surface-last.
 
     geo_half[:, nlev] = 0; layer increments R_d*Tv*ln(p_lo/p_hi) are summed
@@ -157,7 +157,7 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     lhf_w_m2 = jnp.asarray(lhf_w_m2, T.dtype)
     zero = jnp.zeros_like(T)
     z = lambda a: zero if a is None else a
-    geo_full, geo_half = _hydrostatic_geopotential(T, q_v, p_half)
+    geo_full, geo_half = hydrostatic_geopotential(T, q_v, p_half)
     ptent, ptenq = z(dT_dt_other), z(dq_dt_other)
     ncol = T.shape[0]
     pgaw = jnp.full((ncol,), (config.dx_m / (2.0 * th.RA)) ** 2 / math.pi, T.dtype)
