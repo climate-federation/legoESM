@@ -57,9 +57,16 @@ def main(argv=None):
     # Apply the pinned runtime's NVIDIA defaults before distributed/PJRT
     # initialization. configure_backend() itself would initialize devices too
     # early for the trainer's distributed initializer.
+    backend_policy_sha256 = None
     if os.environ.get("JAX_PLATFORMS") == "cuda":
-        from legoesm.runtime.backend import NVIDIA_GPU_XLA_FLAGS, set_xla_flags
-        set_xla_flags(NVIDIA_GPU_XLA_FLAGS)
+        # Loading the leaf file avoids runtime/__init__ and its model imports:
+        # the distributed initializer must precede those imports too.
+        backend_path = Path("packages/core/legoesm/runtime/backend.py")
+        policy_spec = importlib.util.spec_from_file_location("profile_backend", backend_path)
+        policy = importlib.util.module_from_spec(policy_spec)
+        policy_spec.loader.exec_module(policy)
+        policy.set_xla_flags(policy.NVIDIA_GPU_XLA_FLAGS)
+        backend_policy_sha256 = hashlib.sha256(backend_path.read_bytes()).hexdigest()
     effective_xla_flags = os.environ.get("XLA_FLAGS", "")
     import jax
     # An empty legoESM cache setting alone cannot disable an inherited JAX
@@ -96,6 +103,7 @@ def main(argv=None):
         precision_policy={k: str(v) for k, v in get_policy()._asdict().items()},
         hardware=[d.device_kind for d in jax.devices()], jax=jax.__version__,
         jaxlib=importlib.metadata.version("jaxlib"),
+        backend_policy_sha256=backend_policy_sha256,
         effective_xla_flags=effective_xla_flags,
         compile_protocol="cold; persistent JIT cache disabled; fresh process",
         persistent_jit_cache_enabled=bool(jax.config.jax_enable_compilation_cache),

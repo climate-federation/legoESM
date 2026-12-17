@@ -346,6 +346,8 @@ classical:
     atm.turb.CLUBBConfig:
       prognostic: true
     atm.micro.MorrisonConfig:
+      # Explicitly retain the v9 classical factory's resolved law.
+      warm_rain_scheme: kk2000
       warm_rain_incloud: true
       nc_from_aerosol: true
       hard_saturation_adjustment: false

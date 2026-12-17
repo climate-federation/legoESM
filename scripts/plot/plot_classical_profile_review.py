@@ -5,6 +5,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import shlex
 
 OKABE_ITO = ["#E69F00", "#56B4E9", "#009E73", "#F0E442",
              "#0072B2", "#D55E00", "#CC79A7", "#999999"]
@@ -19,9 +20,14 @@ def profile_rows(fwd=None, vg=None):
                 # jax.default_backend() is 'gpu' on CUDA, not 'cuda'.
                 raise ValueError("current comparison needs the real 16-GPU profile")
         for key in ("model_sha", "deck_sha256", "grid", "dt", "precision_policy",
-                    "segment_steps", "adjoint_per_segment", "scored_leads"):
+                    "segment_steps", "adjoint_per_segment", "scored_leads",
+                    "jax", "jaxlib", "compile_protocol", "persistent_jit_cache_enabled"):
             if fwd[key] != vg[key]:
                 raise ValueError(f"different profile inputs: {key}")
+        flags = [sorted(token for token in shlex.split(r["effective_xla_flags"])
+                        if not token.startswith("--xla_dump_to=")) for r in (fwd, vg)]
+        if flags[0] != flags[1]:
+            raise ValueError("different profile inputs: effective XLA flags")
     rows = [
         ("VG, 12 model steps (s)", 541, 193,
          None if vg is None else vg["warm_median_s"]),
@@ -55,8 +61,21 @@ def main(argv=None):
 
     fwd, vg, kernels, dycore = map(read, (a.fwd, a.vg, a.kernels, a.dycore))
     setup = read(a.setup)
+    provenance = vg or fwd or setup or dycore
+    if provenance is None:
+        raise ValueError("a stamped current-snapshot artifact is required")
+    stamp = (f"snapshot {provenance['model_sha'][:10]} | "
+             f"{provenance['date_utc'][:10]} UTC")
+    runtime = {name: {key: record[key] for key in (
+        "model_sha", "date_utc", "jax", "jaxlib", "effective_xla_flags",
+        "compile_protocol", "persistent_jit_cache_enabled")}
+        for name, record in (("fwd", fwd), ("vg", vg), ("setup", setup), ("dycore", dycore))
+        if record is not None}
+    png_metadata = {"Description": json.dumps(runtime)}
+    scenes = int("scene" in (vg or fwd or setup or {}))
     rows = profile_rows(fwd, vg)
     a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / "runtime_provenance.json").write_text(json.dumps(runtime, indent=2))
     with (a.out / "profile_comparison.tsv").open("w") as fh:
         writer = csv.writer(fh, delimiter="\t")
         writer.writerow(["metric", "historical_before", "historical_after", "current"])
@@ -83,11 +102,13 @@ def main(argv=None):
         right.text(0.98, 0.83, "Current: UNMEASURED\nInstrument review required",
                    transform=right.transAxes, ha="right", va="top", fontsize=9,
                    bbox=dict(facecolor="white", edgecolor=OKABE_ITO[7]))
-    fig.suptitle("CAM6 profile review — kernel counts are not component seconds", fontsize=11)
+    fig.suptitle(f"CAM6 profile — {stamp}\nn={scenes} scene, "
+                 f"{0 if vg is None else len(vg['warm_s'])} measured warm VG calls; historical n unknown",
+                 fontsize=10)
     fig.text(0.5, 0.01, "Historical values: nrprof/plots/plot_oct_profile.py; no isolated merge speedup claim.",
              ha="center", fontsize=8)
     fig.tight_layout(rect=(0, 0.04, 1, 0.96))
-    fig.savefig(a.out / "profile_review.png", dpi=150)
+    fig.savefig(a.out / "profile_review.png", dpi=150, metadata=png_metadata)
     plt.close(fig)
     components = ["dycore/transforms", "radiation", "CLUBB", "ZM",
                   "MG2/other microphysics", "sedimentation", "GWD", "surface",
@@ -101,6 +122,33 @@ def main(argv=None):
         for c in components:
             writer.writerow([c, *["UNMEASURED" if kernels is None else indexed.get((c, d), 0)
                                    for d in ("fwd", "bwd", "unknown")], "UNMEASURED"])
+    fig, axes = plt.subplots(1, 2, figsize=(12, 6))
+    axes[0].barh(labels[::-1], vals[::-1], color=OKABE_ITO[:5][::-1])
+    axes[0].set_xlabel("Historical backward kernel-launch share (%)")
+    axes[0].set_ylabel("Historical routine (whole schemes differ)")
+    axes[0].set_title("2026-10-08 context; elapsed shares unmeasured", fontsize=9)
+    axes[1].set_xlabel("Static kKernel upper bound (calls / loss execution)")
+    axes[1].set_ylabel("Current component / shared solver")
+    if kernels is None:
+        axes[1].text(0.5, 0.5, "Current component census: UNMEASURED\n"
+                     "Step-time shares: UNMEASURED", ha="center", va="center",
+                     transform=axes[1].transAxes)
+        axes[1].set_yticks([])
+    else:
+        indexed = {(r["component"], r["direction"]): r["kernels"] for r in kernels["rows"]}
+        ordered = components[::-1]
+        left = [0] * len(ordered)
+        for direction, color in zip(("fwd", "bwd", "unknown"), OKABE_ITO[:3]):
+            values = [indexed.get((c, direction), 0) for c in ordered]
+            axes[1].barh(ordered, values, left=left, label=direction, color=color)
+            left = [a + b for a, b in zip(left, values)]
+        axes[1].legend(title="Compiler metadata direction", fontsize=8)
+    axes[1].set_title("Upper bounds exclude FFT/BLAS/communication; not seconds", fontsize=9)
+    fig.suptitle(f"Component evidence — {stamp}\nn={int(kernels is not None)} compiled loss programs; historical sample count unknown",
+                 fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(a.out / "component_comparison.png", dpi=150, metadata=png_metadata)
+    plt.close(fig)
     if dycore is not None:
         if dycore["backend"] != "cpu":
             raise ValueError("dycore CPU figure requires CPU measurements")
@@ -120,9 +168,11 @@ def main(argv=None):
             ax.set_title(title, fontsize=10)
             ax.set_ylabel("CPU ms / call; median and min–max")
         lat, lon, lev = dycore["grid"]
-        fig.suptitle(f"PROVISIONAL dry {lat}×{lon}×{lev} CPU comparison — no CAM6, no GPU extrapolation", fontsize=10)
+        fig.suptitle(f"Dry {lat}×{lon}×{lev} CPU — snapshot {dycore['model_sha'][:10]} | "
+                     f"{dycore['date_utc'][:10]} UTC\nn={dycore['argv']['repeats']} warm calls per kernel; "
+                     "no CAM6 or GPU extrapolation", fontsize=10)
         fig.tight_layout(rect=(0, 0, 1, 0.94))
-        fig.savefig(a.out / "dycore_cpu_review.png", dpi=150)
+        fig.savefig(a.out / "dycore_cpu_review.png", dpi=150, metadata=png_metadata)
         plt.close(fig)
         with (a.out / "dycore_cpu.tsv").open("w") as fh:
             writer = csv.writer(fh, delimiter="\t")
@@ -152,9 +202,12 @@ def main(argv=None):
         ax.set_title(title, fontsize=10)
         for i, v in enumerate(values):
             ax.text(i, v, f"{v:,}", ha="center", va="bottom")
-    fig.suptitle("Sampling proposal — VOTE-PENDING; no training launched", fontsize=10)
+    for ax in axes:
+        ax.set_ylabel("Count (ICs or planned updates)")
+        ax.set_xlabel("Sampling deck")
+    fig.suptitle(f"Sampling proposal — {stamp}\nn=60 proposed windows; VOTE-PENDING", fontsize=10)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
-    fig.savefig(a.out / "thin_deck_proposal.png", dpi=150)
+    fig.savefig(a.out / "thin_deck_proposal.png", dpi=150, metadata=png_metadata)
     plt.close(fig)
     (a.out / "thin_counts.json").write_text(json.dumps(dict(
         ic_per_pass=counts, max_updates=updates, scope="planned production-indexer counts"), indent=2))
@@ -168,9 +221,10 @@ def main(argv=None):
         ax.set_ylabel("candidate scalar parameters (log scale)")
         for i, v in enumerate(values):
             ax.text(i, v * 1.1, f"{v:,}", ha="center", va="bottom")
-        ax.set_title("UNREVIEWED v9 parameter census — before gradient gate", fontsize=10)
+        ax.set_xlabel("Parameter group")
+        ax.set_title(f"v9 parameter census — {stamp}\nn=1 initial parameter tree; before gradient gate", fontsize=9)
         fig.tight_layout()
-        fig.savefig(a.out / "parameter_census.png", dpi=150)
+        fig.savefig(a.out / "parameter_census.png", dpi=150, metadata=png_metadata)
         plt.close(fig)
         if setup.get("status") == "shape_validated":
             keys = ["build_s", "table_warmup_s", "sample_list_s", "first_sample_read_s",
@@ -185,9 +239,10 @@ def main(argv=None):
             ax.set_xlabel("CPU preflight wall seconds (log scale)")
             for i, v in enumerate(vals[::-1]):
                 ax.text(v * 1.05, i, f"{v:.3f}", va="center", fontsize=9)
-            ax.set_title("UNREVIEWED CPU preflight — no model-step or GPU compile timing", fontsize=10)
+            ax.set_ylabel("Preflight phase")
+            ax.set_title(f"CPU preflight — {stamp}\nn=1 scene; no GPU timing", fontsize=10)
             fig.tight_layout()
-            fig.savefig(a.out / "cpu_preflight.png", dpi=150)
+            fig.savefig(a.out / "cpu_preflight.png", dpi=150, metadata=png_metadata)
             plt.close(fig)
     print("PLOTS_COMPLETE", a.out)
 

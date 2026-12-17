@@ -61,6 +61,11 @@ def test_thin_deck_only_changes_sampling_epoch_budget_and_validation_enable():
     decks = root / "config/wb/campaign"
     old = yaml.safe_load((decks / "spectral_t63_cam6_tier3_v9.yaml").read_text())
     thin = yaml.safe_load((decks / "spectral_t63_cam6_tier3_v10_thin_proposal.yaml").read_text())
+    # v9 inherits this pin from make_aimip_classical_spectral_physics;
+    # the proposal names that same law to satisfy deck hygiene.
+    pin = "atm.micro.MorrisonConfig"
+    assert thin["classical"]["param_fixed"][pin]["warm_rain_scheme"] == "kk2000"
+    old["classical"]["param_fixed"][pin]["warm_rain_scheme"] = "kk2000"
     diff = {k for k in old.keys() | thin.keys() if old.get(k) != thin.get(k)}
     assert diff == {"train_windows", "n_val_windows"}
     assert thin["n_epochs"] == 4 and thin["n_val_windows"] == 24
@@ -155,6 +160,26 @@ def test_plot_missing_measurement_is_not_zero_and_cpu_is_not_gpu():
         profile_rows({"backend": "gpu"}, None)
     with pytest.raises(ValueError, match="real 16-GPU"):
         profile_rows({"backend": "cpu", "devices": ["cpu"]}, {})
+
+
+def test_profile_comparison_rejects_runtime_policy_mismatch():
+    base = dict(backend="gpu", devices=list(range(16)), model_sha="model",
+                deck_sha256="deck", grid=[96, 192, 32], dt=1800,
+                precision_policy={"compute": "fp32"}, segment_steps=12,
+                adjoint_per_segment=6, scored_leads=[6], jax="0.10.0",
+                jaxlib="0.10.0", compile_protocol="cold",
+                persistent_jit_cache_enabled=False, warm_median_s=193,
+                effective_xla_flags="--xla_gpu_experimental_enable_fusion_autotuner=false --xla_dump_to=/fwd")
+    for key in ("build_s", "table_warmup_s", "sample_list_s", "first_sample_read_s",
+                "cached_sample_read_s", "placement_s", "shape_trace_s", "lower_s",
+                "compile_s", "first_s"):
+        base[key] = 1.0
+    vg = dict(base, effective_xla_flags=base["effective_xla_flags"].replace("/fwd", "/vg"))
+    assert profile_rows(base, vg)[0][-1] == 193
+    for key, value in (("jaxlib", "0.9.2"), ("persistent_jit_cache_enabled", True),
+                       ("effective_xla_flags", vg["effective_xla_flags"].replace("=false", "=true"))):
+        with pytest.raises(ValueError, match="different profile inputs"):
+            profile_rows(base, dict(vg, **{key: value}))
 
 
 def test_kernel_counter_conditional_uses_largest_branch(kernel_dump):
