@@ -308,7 +308,7 @@ def primitive_equation_tendencies(
     dp_face = ops.to_face(dp)
     ctx: Ctx = dict(T=T, vel=vel, p_s=p_s, p_full=p_full, dp=dp, dp_face=dp_face,
                     L=L, dL=dL, T_face=T_face, pgf_coef=pgf_coef, hybrid=hybrid, sigma_coord=sigma_coord,
-                    Phi=Phi)
+                    Phi=Phi, phis=phis)
     # Each additive term, for budget attribution (unused outputs are dead code under jit).
     terms: Ctx = {"pgf": dvel}
     dvel_in = dvel
@@ -894,7 +894,14 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         if config.nu_del4_ps <= 0:
             return None
         if "dps_del4" not in ctx:
-            del2 = gops.divergence(gops.gradient(ctx["p_s"]))
+            # Diffuse the departure from the terrain-balanced state: p_s exp(phis/(R_d T_ref))
+            # is uniform for an isothermal atmosphere at T_ref at rest, so the del4 leaves
+            # that state alone; raw p_s diffusion drives a spurious flow over steep terrain.
+            # Divergence form keeps the global mass; T_ref = 0 selects raw p_s.
+            ps = ctx["p_s"]
+            if config.ps_del4_t_ref_K > 0.0:
+                ps = ps * jnp.exp(ctx["phis"] / (constants.R_d * config.ps_del4_t_ref_K))
+            del2 = gops.divergence(gops.gradient(ps))
             ctx["dps_del4"] = -config.nu_del4_ps * gops.divergence(s4(gops.gradient(del2)))
         return ctx["dps_del4"]
 
