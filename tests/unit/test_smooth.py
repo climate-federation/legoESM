@@ -445,6 +445,9 @@ def test_abs_and_sign_tanh_float32_forward_mode_no_nan():
     w, dx = 2e-19, jnp.float32(1e21)
     _, t = jax.jvp(lambda x: abs_tanh(x, w), (jnp.float32(0.0),), (dx,))
     assert t == 0.0
+    big = jnp.float32(1e20)                       # x / w itself overflows to inf (GLM review)
+    _, t = jax.jvp(lambda x: abs_tanh(x, w), (big,), (jnp.float32(1.0),))
+    assert t == 1.0 and jax.grad(lambda x: abs_tanh(x, w))(big) == 1.0
     x = jnp.float32(15.0 * w)
     _, t = jax.jvp(lambda v: sign_tanh(v, w), (x,), (dx,))
     np.testing.assert_allclose(float(t), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)

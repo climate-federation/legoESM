@@ -353,7 +353,8 @@ def _abs_tanh_smooth_jvp(width, primals, tangents):
     (x,), (dx,) = primals, tangents
     y = x / width
     t = _tanh_saturated(y)
-    return x * t, (t + y * _sech2_saturated(y)) * dx
+    ym = jnp.where(jnp.abs(y) > _TANH_SATURATION, 0.0, y)    # y = +-inf must not meet sech**2 = 0
+    return x * t, (t + ym * _sech2_saturated(y)) * dx
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(1,))

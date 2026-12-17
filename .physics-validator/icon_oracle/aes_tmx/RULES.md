@@ -265,3 +265,6 @@ default step fails plain AD of x tanh(x/0.01) the same way); custom vs plain-AD 
 2e-16 (order 1) and 4e-14 (order 2). The 112 caller test files: 68 failed vs 64 on the V37 head; the
 4 extra (bechtold SCM swap, ZM oracle column 36, CLUBB surface partials, GWD frozen-module sum) pass
 on both trees when run alone (job 11797875), so they are load-dependent, not this change.
+V40 review (head c0191ac12c): GLM FIX: abs_tanh's tangent formed y * sech^2 with y = x/width = +-inf
+(e.g. float32 x = 1e20, width 2e-19) -> inf * 0; y is now masked beyond saturation (measured: old rule
+NaN, new 1.0; regression added, fwd and rev). Tangents elsewhere unchanged (sech^2 = 0 there).
