@@ -180,10 +180,11 @@ def main():
             # Column-conserving positivity (as BOMEX): a plain clip adds the
             # negative water as a source with no sink (#2786). ``created`` is
             # the rho*dz-weighted water the clip WOULD have added.
-            tr, created = conserving_positive(
-                state.tracers + dt * args.micro_every * dtr, rho_c, g.dz)
+            tr, created, theta = conserving_positive(
+                state.tracers + dt * args.micro_every * dtr, rho_c, g.dz,
+                theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c)
             state = state._replace(
-                theta=state.theta + dt * args.micro_every * dth, tracers=tr)
+                theta=theta, tracers=tr)
             precip = jnp.mean(pr)                 # domain-mean [kg/m²/s]
         else:
             created = jnp.asarray(0.0, state.theta.dtype)

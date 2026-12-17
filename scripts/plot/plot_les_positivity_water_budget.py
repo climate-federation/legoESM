@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 _RUN = Path(__file__).resolve().parents[1] / "run"
-_RUNNERS = {"rico": _RUN / "run_rico_les.py", "dycoms": _RUN / "run_dycoms_les.py"}
+_RUNNERS = {"bomex": _RUN / "run_bomex_les.py", "rico": _RUN / "run_rico_les.py", "dycoms": _RUN / "run_dycoms_les.py"}
 _OKABE = {"clip": "#D55E00", "borrow": "#0072B2"}
 
 
@@ -30,13 +30,14 @@ def run_arm(case, arm, argv, inject_negative=0.0):
     (column, species) pairs with a negative column total, and the largest
     single-column water addition [kg/m2], the domain-mean column water
     before the step [kg/m2], the largest |column-water change| over (column,
-    species) pairs with a non-negative total [kg/m2] and the smallest water
-    value left [kg/kg]; shape (n_calls, 7).
+    columns [kg/m2], the smallest water value left [kg/kg], largest relative
+    column frozen-MSE residual, and largest theta change [K]; shape (n_calls, 9).
 
     ``inject_negative`` [kg/kg] (tests only): before every positivity call the
     vapour of one surface cell is set to ``-inject_negative`` (its column stays
-    vapour-positive), so the borrow is exercised even when a short run produces
-    no undershoot."""
+    vapour-positive), and its entire cloud-liquid column is made negative,
+    so both the borrow and the vapour/latent-heat payment are exercised."""
+    from legoesm import constants
     import jax
     import jax.numpy as jnp
 
@@ -46,9 +47,11 @@ def run_arm(case, arm, argv, inject_negative=0.0):
     shipped = mod.conserving_positive
     rec = []
 
-    def wrapped(tracers, rho_c, dz, n_water=6):
+    def wrapped(tracers, rho_c, dz, n_water=6, *, theta, exner):
         if inject_negative:
             tracers = tracers.at[0, 0, 0, 0].set(-inject_negative)
+            tracers = tracers.at[0, 0, :, 1].set(-inject_negative)
+        theta_before = theta
         q = tracers[..., :n_water]
         w = (rho_c * dz)[None, None, :, None]
         if arm == "clip":
@@ -57,25 +60,32 @@ def run_arm(case, arm, argv, inject_negative=0.0):
                                   axis=-1)
             created = jnp.sum(jnp.clip(-q, 0.0, None) * w)
         elif arm == "borrow":
-            out, created = shipped(tracers, rho_c, dz, n_water)
+            out, created, theta = shipped(tracers, rho_c, dz, n_water, theta=theta, exner=exner)
         else:
             raise ValueError(f"unknown arm {arm!r}")
         ncol = tracers.shape[0] * tracers.shape[1]
         col_added = jnp.sum((out[..., :n_water] - q) * w, axis=2)  # (ny,nx,n_water)
         added = jnp.sum(col_added) / ncol
-        # Residual of the borrow: a species whose column total is negative is
-        # zeroed, creating |total|. Count those (column, species) pairs and
-        # keep the largest single-column addition, summed over species [kg/m2].
+        # Count species totals requiring payment, and retain the largest
+        # residual summed across all water species in a single column.
         neg_total = jnp.sum(q * w, axis=2) < 0
         n_neg = jnp.sum(neg_total)
-        # Per (column, species) closure where the borrow can conserve, and
-        # the smallest water value it leaves.
-        worst_pair = jnp.max(jnp.where(neg_total, 0.0, jnp.abs(col_added)))
+        # Per-column water closure and frozen moist energy closure, including
+        # the vapour/condensate transfer and the returned theta correction.
+        worst_pair = jnp.max(jnp.abs(jnp.sum(col_added, axis=-1)))
+        def energy(q, th):
+            return jnp.sum((constants.c_pd * th * exner + constants.L_v * q[..., 0]
+                            - constants.L_f * jnp.sum(q[..., 3:6], axis=-1))
+                           * (rho_c * dz), axis=-1)
+        e0 = energy(tracers, theta_before)
+        e1 = energy(out, theta)
+        energy_error = jnp.max(jnp.abs((e1 - e0) / e0))
         jax.debug.callback(
             lambda *v: rec.append(tuple(float(x) for x in v)),
             added, created / ncol, n_neg, jnp.max(jnp.sum(col_added, axis=-1)),
-            jnp.sum(q * w) / ncol, worst_pair, jnp.min(out[..., :n_water]))
-        return out, created
+            jnp.sum(q * w) / ncol, worst_pair, jnp.min(out[..., :n_water]),
+            energy_error, jnp.max(jnp.abs(theta - theta_before)))
+        return out, created, theta
 
     mod.conserving_positive = wrapped
     old = sys.argv
@@ -87,16 +97,51 @@ def run_arm(case, arm, argv, inject_negative=0.0):
     if rc not in (0, None):
         raise RuntimeError(f"{case} {arm}: runner returned {rc}")
     jax.effects_barrier()
-    return np.asarray(rec, dtype=np.float64).reshape(-1, 7)
+    return np.asarray(rec, dtype=np.float64).reshape(-1, 9)
+
+
+def plot_closure_log(log, out):
+    """Plot synthetic budget tests and the analytic unpaid-floor baseline."""
+    import re
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    records = re.findall(r"(legacy_)?species=(\d) water_relative=([\deE.+-]+) energy_relative=([\deE.+-]+)",
+                         log.read_text())
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    for ax, col, label in zip(axes, (2, 3), ("Water", "Frozen moist energy")):
+        for legacy, name, color in ((True, "Unpaid floor (analytic)", "#D55E00"),
+                                     (False, "Vapour payment (measured)", "#0072B2")):
+            rows = [r for r in records if bool(r[0]) == legacy]
+            if len(rows) != 5:
+                raise ValueError("need all five species closure results")
+            ax.semilogy([int(r[1]) for r in rows],
+                        [max(float(r[col]), 1e-18) for r in rows], "o-", label=name, color=color)
+        ax.set_xticks(range(1, 6), ["cloud", "rain", "ice", "snow", "graupel"])
+        ax.set_ylabel(f"{label} relative column budget error [1]")
+        ax.set_xlabel("Species with negative column total")
+        ax.legend(fontsize=8)
+    fig.suptitle("LES positivity: synthetic instantaneous repair, 10 columns, x64\n"
+                 "Each case also has a second liquid/ice deficit; exact zero plotted at 1e-18")
+    fig.tight_layout()
+    out.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out / "b6_closure.png", dpi=140)
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--case", choices=sorted(_RUNNERS), action="append", required=True)
+    p.add_argument("--case", choices=sorted(_RUNNERS), action="append")
     p.add_argument("--nx", type=int, default=32)
     p.add_argument("--hours", type=float, default=1.0)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--closure-log", type=Path)
     a = p.parse_args()
+    if a.closure_log:
+        plot_closure_log(a.closure_log, a.out)
+        return 0
+    if not a.case:
+        p.error("--case or --closure-log is required")
     a.out.mkdir(parents=True, exist_ok=True)
 
     import matplotlib
@@ -106,7 +151,7 @@ def main():
     fig, axes = plt.subplots(1, len(a.case), figsize=(6 * len(a.case), 4.2),
                              squeeze=False)
     for ax, case in zip(axes[0], a.case):
-        dt = {"rico": 2.0, "dycoms": 0.5}[case]
+        dt = {"bomex": 1.0, "rico": 2.0, "dycoms": 0.5}[case]
         argv = ["--nx", str(a.nx), "--ny", str(a.nx), "--hours", str(a.hours),
                 "--dt", str(dt), "--record-frames", "0",
                 "--output", str(a.out / f"{case}_run")]
