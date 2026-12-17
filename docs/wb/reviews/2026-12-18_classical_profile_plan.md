@@ -74,3 +74,16 @@ All new detail choices: Claude/GLM VOTE-PENDING, no majority invented.
 Thin revision B itself already has Claude B + GLM B majority; author accepts B.
 Exact test deselect A has Claude A + GLM A + Codex A; retain visible exception
 and the unchanged v9 CI test. Other review findings stay open until measured.
+
+Precision diagnostic implementation: use the existing fp32 persistent-state
+store under its original fp32 policy/sigma and unchanged fresh-record gate,
+then upcast validated input and parameter arrays to fp64; build the model
+under fp64 policy and explicitly disable the radiation fp32 optimization.
+No cache tag aliasing, writes, guard bypass or v9 edit. Report fp32 islands
+from optimized HLO before interpreting primal agreement. Codex YES;
+Claude/GLM VOTE-PENDING. Input hashes must agree across the two fp64 arms.
+Compile-only convection off uses the factory's existing explicit
+`allow_unfilled_families=True` ablation route, never a production escape.
+The off parameter tree legitimately omits convection trainables; report that
+and fusion shifts with the total/static-ZM count changes. Codex YES;
+Claude/GLM VOTE-PENDING. No runtime cost is inferred from this ablation.
