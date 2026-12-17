@@ -40,6 +40,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+import legoesm.atmosphere.physics.microphysics._icon_2mom_tables as _t2  # sibling S2 tables
 
 __physics_contract__ = {
     "summary": (
@@ -125,6 +126,41 @@ _RHO0, _RHO_VEL, _RHO_VEL_C, _RHO_MIN = 1.225, 0.4, 0.2, 1e-6
 _PREP_Q_ZERO = _f32(1.0e-12)     # prepare_twomoment: default-REAL literal 1.0e-12
 _POST_QC_ZERO = 1.0e-12          # driver: 1.0e-12_wp
 _TAU_INACT = 600.0
+
+# --- stage S3 (ice processes): ICON constants (mo_granules_phys / mo_physical_constants) ---
+_ICON_GRAV = 9.80665              # mo_granules_phys grav (legoesm.constants.g differs)
+_ICON_AVO, _ICON_AK = 6.02214179e23, 1.3806504e-23        # Avogadro, Boltzmann
+_ICON_RHOICE, _ICON_DV0 = 916.7, 2.22e-5
+_ICON_ALF = _ICON_ALS - _ICON_ALV                         # PARAMETER alf = als - alv
+_ICON_C3IES, _ICON_C4IES = 21.875, 7.66                   # init_satpres_coeffs(1)
+_E_3 = 6.10780000e2                                       # processes e_3
+# --- mo_2mom_mcrph_processes.f90 PARAMETERs / module variables read by S3 ---
+_T_NUC, _T_NUC_MIN = 268.15, 180.0                        # T_nuc; Phillips lower bound
+_NI_HET_MAX, _NI_HOM_MAX = 100.0e3, 5000.0e3              # REAL(wp) module variables
+_NA_DUST, _NA_SOOT, _NA_ORGA = 160.e4, 30.e6, 0.e0        # set on every call for nuc_typ 6
+_PH_TTMAX, _PH_SSMAX, _PH_TTSTEP, _PH_SSSTEP = 30, 60, 2, 1
+_PH_T0, _PH_SS100 = _t2._f32("274."), _t2._f32("100.")   # default-REAL literals (S1)
+_PH_IMM_COL = 99                                          # afrac_*(tt, 99): water saturation
+# KHL06 homogeneous nucleation (ice_nucleation_homhet PARAMETERs)
+_KHL_R0, _KHL_ALPHA_D, _KHL_MW, _KHL_MA = 0.25e-6, 0.5, 18.01528e-3, 28.96e-3
+_KHL_MA_W = _KHL_MW / _ICON_AVO                           # ma_w = M_w / N_avo
+_KHL_SVOL = _KHL_MA_W / _ICON_RHOICE                      # svol = ma_w / rho_ice
+_KHL_SCR_A, _KHL_SCR_B = _t2._f32("2.349"), 1.0 / 259.00  # scr = 2.349 - T*(1/259)
+_KHL_T_HOM = 235.0
+_KHL_CTAU = (0.004, 2.0, 304.4)                           # ctau = T(0.004 T - 2) + 304.4
+_KHL_KAPPA_9 = 9.0
+# cloud_freeze (Jeffrey and Austin 1997 / Cotton and Field 2001)
+_FRZ_TC_HOM, _FRZ_TC_INST = -30.0, -50.0
+_FRZ_POLY = (-243.4, 14.75, 0.307, 0.00287, 0.0000102)
+_FRZ_JFAC = 1.0e6 / _ICON_RHOH2O                          # 1.0e6_wp/rho_w (folded)
+# melting / evaporation
+_MELT_FH_SNOW = _t2._f32("1.05")                          # snow_melting: default-REAL 1.05
+_MELT_FH_GH = 1.05                                        # graupel/hail: 1.05_wp
+_MELT_SNOW_INST = 10.0
+_DEP_EPS, _DEP_N_FAC = 1.0e-20, 0.5                       # vapor_dep_relaxation
+_ICE_SPECIES = ("ice", "snow", "graupel", "hail")
+_PHILLIPS_DUST, _PHILLIPS_SOOT, _PHILLIPS_ORGA = (_t2.PHILLIPS[f"afrac_{a}"]
+                                                  for a in ("dust", "soot", "orga"))  # REAL(sp)
 
 # get_otab ltable(r2, lsigs, ncn = 2..9, wcb = 2..5) [1e6 m^-3], source order:
 # for r2 in 1..3, for wcb in 2..5, for lsigs in 1..5: 8 values (ncn = 50e6 .. 6400e6).
@@ -274,12 +310,54 @@ def icon_2mom_coefficients() -> dict[str, float]:
     )
 
 
+def _s3_constants() -> dict[str, float]:
+    """Stage-S3 (ice process) constants: S2 coefficients (``_icon_2mom_tables``, bitwise vs the
+    oracle) and the ICON PARAMETERs; folded PARAMETER expressions host-side float64 in source
+    order (rule S4)."""
+    co = _t2.COEFFICIENTS
+    pi, als, grav, cp = _ICON_PI, _ICON_ALS, _ICON_GRAV, _ICON_CPD
+    sp = {}
+    for s in _ICE_SPECIES:
+        for f in ("x_min", "x_max", "a_geo", "b_geo", "a_vel", "b_vel"):
+            sp[f"{s}_{f}"] = co[f"{s}_{f}"]
+        for f in ("a_f", "b_f", "c_i"):
+            sp[f"{s}_{f}"] = co[f"{s}_coeffs_{f}"]
+        sp[f"{s}_af_aven"] = co[f"{s}_coeffs_a_f"] / co[f"{s}_a_ven"]   # run-time division
+    return dict(
+        **sp, c3ies=_ICON_C3IES, c4ies=_ICON_C4IES, rd=_ICON_RD, four_pi=4.0 * pi,
+        als2=als * als, alv=_ICON_ALV, dv0=_ICON_DV0, cloud_c_z=co["cloud_coeffs_c_z"],
+        in_fact=co["cfg_in_fact"], melt_g_tune=co["cfg_melt_g_tune_fac"],
+        melt_h_tune=co["cfg_melt_h_tune_fac"],
+        # ice_nucleation_het_philips (nuc_typ 6)
+        t_nuc=_T_NUC, t_nuc_min=_T_NUC_MIN, ni_het_max=_NI_HET_MAX, ni_hom_max=_NI_HOM_MAX,
+        na_dust=_NA_DUST, na_soot=_NA_SOOT, na_orga=_NA_ORGA, ph_t0=_PH_T0, ph_ss100=_PH_SS100,
+        ph_ttstep=float(_PH_TTSTEP), ph_ssstep=float(_PH_SSSTEP),
+        ph_ttcap=float(_PH_TTMAX - 1), ph_sscap=float(_PH_SSMAX - 1),
+        # ice_nucleation_homhet (KHL06)
+        scr_a=_KHL_SCR_A, scr_b=_KHL_SCR_B, t_hom=_KHL_T_HOM, khl_r0=_KHL_R0,
+        ri_den=4.0 / 3.0 * pi * _ICON_RHOICE, vth_num=8.0 * _ICON_AK, vth_den=pi * _KHL_MA_W,
+        alpha_d=_KHL_ALPHA_D, k_b=_ICON_AK, a1_num=als * grav, a1_den=cp * _RV, grav=grav, cpd=cp,
+        a3_num=als * als * _KHL_MW * _KHL_MA_W, m_a=_KHL_MA, svol=_KHL_SVOL,
+        rik_fac=(4.0 * pi) / _KHL_SVOL, cool_fac=grav / cp, ctau_a=_KHL_CTAU[0],
+        ctau_b=_KHL_CTAU[1], ctau_c=_KHL_CTAU[2], kappa_9=_KHL_KAPPA_9, pi=pi,
+        # cloud_freeze
+        frz_tc_hom=_FRZ_TC_HOM, frz_tc_inst=_FRZ_TC_INST, frz_jfac=_FRZ_JFAC,
+        frz_p0=_FRZ_POLY[0], frz_p1=_FRZ_POLY[1], frz_p2=_FRZ_POLY[2], frz_p3=_FRZ_POLY[3],
+        frz_p4=_FRZ_POLY[4], log_10=math.log(10.0),
+        # melting, evaporation of melting ice, deposition
+        melt_fac=(2.0 * pi) / _ICON_ALF, e3_t3=_E_3 / _TMELT, fh_snow=_MELT_FH_SNOW,
+        fh_gh=_MELT_FH_GH, snow_inst=_MELT_SNOW_INST, con0_h=_ICON_CON0_H,
+        ev_ga=_ICON_ALV * _ICON_ALV / (_ICON_CON0_H * _RV * (_TMELT * _TMELT)),
+        ev_gb=_RV * _TMELT, dep_eps=_DEP_EPS, dep_n_fac=_DEP_N_FAC,
+    )
+
+
 def icon_2mom_constants() -> dict[str, float]:
     """Every scheme constant the kernel reads.  Passed as a (traced) jit argument in the
     bitwise test: XLA folds ``x / literal`` to ``x * (1/literal)`` (graupel rule R6)."""
     co = icon_2mom_coefficients()
     _, grids, odx = _SK_TABLE
-    return dict(
+    return dict(**_s3_constants(),
         q_crit=_Q_CRIT, au_k1=_AU_K1, au_k2=_AU_K2, au_eps=_AU_EPS, au_tau_max=_AU_TAU_MAX,
         k_au=co["cloud_k_au"], k_sc=co["cloud_k_sc"], x_s_i=1.0 / _CLOUD["x_max"],
         ac_kr=_AC_KR, ac_k1=_AC_K1,
@@ -335,6 +413,36 @@ def _meanmass(c, q, n, x_min, x_max):
 def _rain_diameter(c, x):
     """particle_diameter(rain): a_geo * EXP(b_geo*LOG(x))."""
     return c["r_a_geo"] * _exp(c["r_b_geo"] * _log(x))
+
+
+def _diameter(c, sp, x):
+    """particle_diameter: a_geo * EXP(b_geo*LOG(x))."""
+    return c[f"{sp}_a_geo"] * _exp(c[f"{sp}_b_geo"] * _log(x))
+
+
+def _velocity(c, sp, x):
+    """particle_velocity: a_vel * EXP(b_vel*LOG(x))."""
+    return c[f"{sp}_a_vel"] * _exp(c[f"{sp}_b_vel"] * _log(x))
+
+
+def _e_ws(c, tk):
+    """sat_pres_water (ipsat 1): c1es * EXP(c3les*(T - tmelt)/(T - c4les))."""
+    return c["c1es"] * _exp(c["c3les"] * (tk - c["tmelt"]) / (tk - c["c4les"]))
+
+
+def _e_es(c, tk):
+    """sat_pres_ice (ipsat 1): c1es * EXP(c3ies*(T - tmelt)/(T - c4ies))."""
+    return c["c1es"] * _exp(c["c3ies"] * (tk - c["tmelt"]) / (tk - c["c4ies"]))
+
+
+def _diffusivity(c, tk, pres):
+    """processes diffusivity: 8.7602e-5 * EXP(1.81*LOG(T)) / p."""
+    return c["dv_a"] * _exp(c["dv_b"] * _log(tk)) / pres
+
+
+def _branch(name, mask):
+    """Sub-branch coverage hook: a no-op; ``compare_port.py`` swaps in a recorder for an
+    eager coverage run (vote V59).  Never changes a value."""
 
 
 def _ccn_activation(c, lev, qv, qc, nc):
@@ -421,9 +529,9 @@ def _rain_selfcollection_sb(c, dt, rhocorr, qr, nr):
 def _rain_evaporation(c, dt, rhocorr, tk, pres, qv, qc, qr, nr):
     """rain_evaporation (Seifert 2008), luse_mu_Dm_rain = .FALSE., rain_gfak = 1."""
     e_d = qv * c["rv"] * tk
-    e_sw = c["c1es"] * _exp(c["c3les"] * (tk - c["tmelt"]) / (tk - c["c4les"]))
+    e_sw = _e_ws(c, tk)
     s_sw = e_d / e_sw - 1.0
-    d_vtp = c["dv_a"] * _exp(c["dv_b"] * _log(tk)) / pres
+    d_vtp = _diffusivity(c, tk, pres)
     g_d = c["two_pi"] / (c["alv2"] / (c["kt_rv"] * (tk * tk)) + c["rv"] * tk / (d_vtp * e_sw))
     x_r = _meanmass(c, qr, nr, c["r_x_min"], c["r_x_max"])
     d_m = _rain_diameter(c, x_r)
@@ -488,6 +596,300 @@ def _clouds_twomoment_level(c, dt, lev, qv, qc, nc, qr, nr):
     nc = _fmin(_fmax(_fmin(nc, qc / c["c_x_min"]), qc / c["c_x_max"]), c["nc_hard_max"])
     nr = _fmax(_fmin(nr, qr / c["r_x_min"]), qr / c["r_x_max"])
     return qv, qc, nc, qr, nr
+
+
+# ---------------------------------------------------------------------------------------------
+# Stage S3: ice processes of clouds_twomoment (mo_2mom_mcrph_processes.f90), density units,
+# (ncol, nlev) or per-level arrays, Fortran operation order.  Not yet wired into the kernel
+# (stage S5, vote V52).  Rules S17-S21 in port/RULES.md.
+# ---------------------------------------------------------------------------------------------
+def _ice_nucleation_het_philips(c, tk, qv, qc, qi, ni, n_inact):
+    """ice_nucleation_het_philips (iphillips 2010, nuc_typ 6, use_prog_in = .FALSE.).
+    ``xt, xs, ssr`` are default REAL (float32) locals; every mixed-kind operation promotes to
+    float64 exactly where gfortran does (rule S17), the REAL(sp) tables stay float32 (S18)."""
+    f32, f64 = jnp.float32, jnp.float64
+    k32 = lambda k: jnp.asarray(c[k]).astype(f32)               # noqa: E731  exact (f32 values)
+    e_si = _e_es(c, tk)
+    ssi = qv * c["rv"] * tk / e_si
+    act = ((tk < c["t_nuc"]) & (tk > c["t_nuc_min"]) & (ssi > 1.0)
+           & (n_inact < c["ni_het_max"] * c["in_fact"]))
+    xt = (k32("ph_t0") - tk.astype(f32)) / k32("ph_ttstep")
+    xt = _fmin(xt, k32("ph_ttcap"))
+    tt = jnp.where(act, xt, 0.0).astype(jnp.int32)               # INT: truncation; masked index 0
+    axt = jnp.trunc(xt)
+    a = (axt.astype(f64) + 1.0) - xt.astype(f64)                  # (AINT(xt) + 1.0_wp - xt)
+    b = xt - axt                                                  # (xt - AINT(xt)): REAL(4)
+    xs = (k32("ph_ss100") * (ssi - 1.0).astype(f32)) / k32("ph_ssstep")
+    xs = _fmin(xs, k32("ph_sscap"))
+    ss = jnp.maximum(1, jnp.where(act, xs, 0.0).astype(jnp.int32))  # MAX(1, INT(xs)), integer
+    ssr = _fmax(jnp.ones_like(xs), jnp.trunc(xs))                 # MAX(1.0, AINT(xs)): REAL(4)
+    cc = (ssr.astype(f64) + 1.0) - xs.astype(f64)                 # (ssr + 1.0_wp - xs)
+    d = xs - ssr                                                  # (xs - ssr): REAL(4)
+    imm = qc > c["nuc_eps"]
+    _branch("philips.active", act)
+    _branch("philips.immersion", act & imm)
+    _branch("philips.deposition", act & ~imm)
+    _branch("philips.xt_cap", act & (xt == k32("ph_ttcap")))
+    _branch("philips.xs_cap", act & ~imm & (xs == k32("ph_sscap")))
+    _branch("philips.xs_below_1", act & ~imm & (xs < 1.0))
+    infrac = []
+    for tab in (_PHILLIPS_DUST, _PHILLIPS_SOOT, _PHILLIPS_ORGA):
+        t_i = jnp.asarray(tab)
+        im = a * t_i[tt, _PH_IMM_COL].astype(f64) + (b * t_i[tt + 1, _PH_IMM_COL]).astype(f64)
+        de = (a * cc * t_i[tt, ss].astype(f64) + b.astype(f64) * cc * t_i[tt + 1, ss].astype(f64)
+              + a * d.astype(f64) * t_i[tt, ss + 1].astype(f64)
+              + (b * d * t_i[tt + 1, ss + 1]).astype(f64))
+        infrac.append(jnp.where(imm, im, de))
+    ndiag = c["na_dust"] * infrac[0] + c["na_soot"] * infrac[1] + c["na_orga"] * infrac[2]
+    _branch("philips.ndiag_cap", act & (ndiag > c["ni_het_max"]))
+    ndiag = _fmin(ndiag, c["ni_het_max"])
+    nuc_n = _fmax(ndiag * c["in_fact"] - n_inact, 0.0)
+    nuc_q = _fmin(nuc_n * c["ice_x_min"], qv)
+    _branch("philips.vapour_limited", act & (nuc_n * c["ice_x_min"] > qv))
+    nuc_n = nuc_q / c["ice_x_min"]
+    return (jnp.where(act, qv - nuc_q, qv), jnp.where(act, qi + nuc_q, qi),
+            jnp.where(act, ni + nuc_n, ni), jnp.where(act, n_inact + nuc_n, n_inact))
+
+
+def _ice_nucleation_homhet(c, tk, pres, w, qv, qc, qi, ni, n_inact):
+    """ice_nucleation_homhet: Phillips (2010) heterogeneous, then KHL06 homogeneous nucleation
+    (nuc_typ 6: use_homnuc).  ``w`` = atmo%w(i,k), the half level above the cell.
+    Returns (qv, qi, ni, n_inact)."""
+    qv, qi, ni, n_inact = _ice_nucleation_het_philips(c, tk, qv, qc, qi, ni, n_inact)
+    e_si = _e_es(c, tk)
+    ssi = qv * c["rv"] * tk / e_si
+    scr = c["scr_a"] - tk * c["scr_b"]
+    cand = (ssi > scr) & (tk < c["t_hom"]) & (ni < c["ni_hom_max"])
+    x_i = _meanmass(c, qi, ni, c["ice_x_min"], c["ice_x_max"])
+    r_i = _exp(c["third"] * _log(x_i / c["ri_den"]))
+    v_th = jnp.sqrt(c["vth_num"] * tk / c["vth_den"])
+    flux = c["alpha_d"] * v_th / 4.0
+    n_sat = e_si / (c["k_b"] * tk)
+    a1 = c["a1_num"] / (c["a1_den"] * (tk * tk)) - c["grav"] / (c["rd"] * tk)
+    a2 = 1.0 / n_sat
+    a3 = c["a3_num"] / (c["cpd"] * pres * tk * c["m_a"])
+    b1 = flux * c["svol"] * n_sat * (ssi - 1.0)
+    b2 = flux / _diffusivity(c, tk, pres)
+    ri_dot = b1 / (1.0 + b2 * r_i)
+    r_ik = c["rik_fac"] * ni * (r_i * r_i) * ri_dot
+    w_pre = (a2 + a3 * ssi) / (a1 * ssi) * r_ik
+    w_pre = _fmax(w_pre, 0.0)
+    event = cand & (w > w_pre)
+    cool = c["cool_fac"] * w
+    ctau = tk * (c["ctau_a"] * tk - c["ctau_b"]) + c["ctau_c"]
+    tau = 1.0 / (ctau * cool)
+    delta = b2 * c["khl_r0"]
+    phi = a1 * ssi / (a2 + a3 * ssi) * (w - w_pre)
+    opd = 1.0 + delta
+    kappa = 2.0 * b1 * b2 * tau / (opd * opd)
+    sqrtkap = jnp.sqrt(kappa)
+    ren = 3.0 * sqrtkap / (2.0 + jnp.sqrt(1.0 + c["kappa_9"] * kappa / c["pi"]))
+    r_imfc = c["four_pi"] * b1 / (b2 * b2) / c["svol"]
+    r_im = r_imfc / opd * (delta * delta - 1.0 + (1.0 + 0.5 * kappa * (opd * opd)) * ren / sqrtkap)
+    ni_hom = phi / r_im
+    ri_0 = 1.0 + 0.5 * sqrtkap * ren
+    ri_hom = (ri_0 * opd - 1.0) / b2
+    mi_hom = c["ri_den"] * ni_hom * (ri_hom * (ri_hom * ri_hom))
+    _branch("homhet.candidate", cand)
+    _branch("homhet.event", event)
+    _branch("homhet.quenched_w_le_wpre", cand & ~event)
+    _branch("homhet.wpre_clamped_0", cand & ~(w_pre > 0.0))
+    _branch("homhet.mi_hom_floor", event & (mi_hom < c["ice_x_min"]))
+    _branch("homhet.ni_hom_cap", event & (ni_hom > c["ni_hom_max"]))
+    mi_hom = _fmax(mi_hom, c["ice_x_min"])
+    nuc_n = _fmax(_fmin(ni_hom, c["ni_hom_max"]), 0.0)
+    nuc_q = _fmin(nuc_n * mi_hom, qv)
+    _branch("homhet.vapour_limited", event & (nuc_n * mi_hom > qv))
+    return (jnp.where(event, qv - nuc_q, qv), jnp.where(event, qi + nuc_q, qi),
+            jnp.where(event, ni + nuc_n, ni), n_inact)
+
+
+def _cloud_freeze(c, dt, tk, qc, nc, qi, ni):
+    """cloud_freeze, homogeneous freezing of cloud droplets (nuc_c_typ /= 0).  The source's
+    ``T_c > -30`` arm sits inside ``T_c < -30`` and is unreachable: not emitted (rule S19).
+    Returns (qc, nc, qi, ni)."""
+    t_c = tk - c["tmelt"]
+    on = (tk < c["tmelt"]) & (qc > 0.0) & (t_c < c["frz_tc_hom"])
+    inst = t_c < c["frz_tc_inst"]
+    x_c = _meanmass(c, qc, nc, c["c_x_min"], c["c_x_max"])
+    poly = (c["frz_p0"] - c["frz_p1"] * t_c - c["frz_p2"] * (t_c * t_c)
+            - c["frz_p3"] * (t_c * (t_c * t_c)) - c["frz_p4"] * ((t_c * t_c) * (t_c * t_c)))
+    j_hom = c["frz_jfac"] * _exp(poly * c["log_10"])
+    fr_n = j_hom * qc * dt
+    fr_q = j_hom * qc * x_c * dt * c["cloud_c_z"]
+    _branch("cloud_freeze.instant", on & inst)
+    _branch("cloud_freeze.rate", on & ~inst)
+    _branch("cloud_freeze.rate_q_cap", on & ~inst & (fr_q > qc))
+    _branch("cloud_freeze.rate_n_cap", on & ~inst & (fr_n > nc))
+    fr_q = jnp.where(inst, qc, _fmin(fr_q, qc))
+    fr_n = jnp.where(inst, nc, _fmin(fr_n, nc))
+    qc1, nc1 = qc - fr_q, nc - fr_n
+    _branch("cloud_freeze.n_from_mass", on & (fr_q / c["c_x_max"] > fr_n))
+    fr_n = _fmax(fr_n, fr_q / c["c_x_max"])
+    return (jnp.where(on, qc1, qc), jnp.where(on, nc1, nc), jnp.where(on, qi + fr_q, qi),
+            jnp.where(on, ni + fr_n, ni))
+
+
+def _ice_number_clamp(c, qi, ni):
+    """clouds_twomoment after cloud_freeze (main.f90:569-577)."""
+    _branch("ice_clamp.min", ni > qi / c["ice_x_min"])
+    ni = _fmin(ni, qi / c["ice_x_min"])
+    _branch("ice_clamp.max", ni < qi / c["ice_x_max"])
+    return _fmax(ni, qi / c["ice_x_max"])
+
+
+def _vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n):
+    """vapor_deposition_generic: dep_q = 0 where q == 0."""
+    x = _meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"])
+    d = _diameter(c, sp, x)
+    v = _velocity(c, sp, x) * rhocorr
+    f_v = c[f"{sp}_a_f"] + c[f"{sp}_b_f"] * jnp.sqrt(d * v)
+    _branch(f"vapor_dep.{sp}_fv_floor", (q != 0.0) & (c[f"{sp}_af_aven"] > f_v))
+    f_v = _fmax(f_v, c[f"{sp}_af_aven"])
+    return jnp.where(q == 0.0, 0.0, g_i * n * c[f"{sp}_c_i"] * d * f_v * s_si * dt)
+
+
+def _vapor_dep_relaxation(c, dt, tk, pres, rhocorr, qv, qi, ni, qs, ns, qg, ng, qh, nh,
+                          dep_rate_ice, dep_rate_snow):
+    """vapor_dep_relaxation (Morrison et al. relaxation, reduce_sublimation).  Returns
+    (qv, qi, ni, qs, ns, qg, ng, qh, nh, dep_rate_ice, dep_rate_snow)."""
+    cold = tk < c["tmelt"]
+    e_d = qv * c["rv"] * tk
+    e_si = _e_es(c, tk)
+    s_si = jnp.where(cold, e_d / e_si - 1.0, 0.0)
+    d_vtp = _diffusivity(c, tk, pres)
+    g_i = jnp.where(cold, c["four_pi"] / (c["als2"] / (c["kt_rv"] * (tk * tk))
+                                           + c["rv"] * tk / (d_vtp * e_si)), 0.0)
+    qs4, ns4 = (qi, qs, qg, qh), (ni, ns, ng, nh)
+    dep = [_vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n)
+           for sp, q, n in zip(_ICE_SPECIES, qs4, ns4)]
+    zdt = 1.0 / dt
+    qvsidiff = qv - _e_es(c, tk) / (c["rv"] * tk)
+    on = cold & (jnp.abs(qvsidiff) > c["dep_eps"])
+    tau = [zdt / qvsidiff * dq for dq in dep]
+    xi_i = tau[0] + tau[1] + tau[2] + tau[3]
+    xfac = jnp.where(xi_i < c["dep_eps"], 0.0,
+                     qvsidiff / xi_i * (1.0 - _exp(-(dt * xi_i))))
+    dep = [xfac * t for t in tau]
+    sub = qvsidiff < 0.0
+    _branch("vapor_dep.active", on)
+    _branch("vapor_dep.saturated_skip", cold & ~on)
+    _branch("vapor_dep.xi_below_eps", on & (xi_i < c["dep_eps"]))
+    _branch("vapor_dep.sublimation", on & sub)
+    for sp, dq, q in zip(_ICE_SPECIES, dep, qs4):
+        _branch(f"vapor_dep.{sp}_limiter", on & sub & (-q > dq))
+    dep = [jnp.where(sub, _fmax(dq, -q), dq) for dq, q in zip(dep, qs4)]
+    dep_sum = dep[0] + dep[2] + dep[1] + dep[3]                  # ice + graupel + snow + hail
+    xs = [_meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"])
+          for sp, q, n in zip(_ICE_SPECIES, qs4, ns4)]
+    q_new = [q + dq for q, dq in zip(qs4, dep)]
+    n_pre = [n + c["dep_n_fac"] * (_fmin(dq, 0.0) / x) for n, dq, x in zip(ns4, dep, xs)]
+    for sp, n_p in zip(_ICE_SPECIES, n_pre):
+        _branch(f"vapor_dep.{sp}_n_floor", on & (n_p < 0.0))
+    n_new = [_fmax(n_p, 0.0) for n_p in n_pre]
+    sel = lambda new, old: jnp.where(on, new, old)              # noqa: E731
+    return (sel(qv - dep_sum, qv), sel(q_new[0], qi), sel(n_new[0], ni), sel(q_new[1], qs),
+            sel(n_new[1], ns), sel(q_new[2], qg), sel(n_new[2], ng), sel(q_new[3], qh),
+            sel(n_new[3], nh), sel(dep_rate_ice + dep[0], dep_rate_ice),
+            sel(dep_rate_snow + dep[1], dep_rate_snow))
+
+
+def _ice_melting(c, tk, qi, ni, qc, nc, qr, nr):
+    """ice_melting: complete melting above tmelt, into cloud or rain by mean mass.
+    Returns (qi, ni, qc, nc, qr, nr)."""
+    on = (tk > c["tmelt"]) & (qi > 0.0)
+    x_i = _meanmass(c, qi, ni, c["ice_x_min"], c["ice_x_max"])
+    to_rain = x_i > c["c_x_max"]
+    _branch("ice_melting.to_rain", on & to_rain)
+    _branch("ice_melting.to_cloud", on & ~to_rain)
+    r, cl = on & to_rain, on & ~to_rain
+    return (jnp.where(on, 0.0, qi), jnp.where(on, 0.0, ni), jnp.where(cl, qc + qi, qc),
+            jnp.where(cl, nc + ni, nc), jnp.where(r, qr + qi, qr), jnp.where(r, nr + ni, nr))
+
+
+def _melt_rates(c, sp, dt, tk, qv, rhocorr, q, n, fh):
+    """Shared head of snow_melting / graupel_melting / hail_melting_simple: (x, melt_h * fh_q,
+    melt_v * fv_q) in source order."""
+    e_a = qv * c["rv"] * tk
+    x = _meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"])
+    d = _diameter(c, sp, x)
+    v = _velocity(c, sp, x) * rhocorr
+    fv_q = c[f"{sp}_a_f"] + c[f"{sp}_b_f"] * jnp.sqrt(v * d)
+    fh_q = fh * fv_q
+    melt = c["melt_fac"] * d * n * dt
+    melt_h = melt * c["con0_h"] * (tk - c["tmelt"])
+    melt_v = melt * c["dv0"] * c["alv"] / c["rv"] * (e_a / tk - c["e3_t3"])
+    return x, melt_h * fh_q + melt_v * fv_q
+
+
+def _snow_melting(c, dt, tk, qv, rhocorr, qs, ns, qr, nr):
+    """snow_melting.  Returns (qs, ns, qr, nr)."""
+    on = (tk > c["tmelt"]) & (qs > 0.0)
+    x_s, melt_q = _melt_rates(c, "snow", dt, tk, qv, rhocorr, qs, ns, c["fh_snow"])
+    melt_n = _fmin(_fmax((melt_q - qs) / x_s + ns, 0.0), ns)
+    _branch("snow_melting.active", on)
+    _branch("snow_melting.q_cap", on & (melt_q > qs))
+    _branch("snow_melting.negative", on & (melt_q < 0.0))
+    melt_q = _fmin(qs, _fmax(melt_q, 0.0))
+    melt_n = _fmin(ns, _fmax(melt_n, 0.0))
+    inst = tk - c["tmelt"] > c["snow_inst"]
+    _branch("snow_melting.instant", on & inst)
+    melt_q = jnp.where(inst, qs, melt_q)
+    melt_n = jnp.where(inst, ns, melt_n)
+    qs1, ns1 = qs - melt_q, ns - melt_n
+    _branch("snow_melting.n_floor", on & (qs1 / c["snow_x_max"] > ns1))
+    ns1 = _fmax(ns1, qs1 / c["snow_x_max"])
+    return (jnp.where(on, qs1, qs), jnp.where(on, ns1, ns), jnp.where(on, qr + melt_q, qr),
+            jnp.where(on, nr + melt_n, nr))
+
+
+def _melting_simple(c, sp, tune, dt, tk, qv, rhocorr, q, n, qr, nr):
+    """graupel_melting / hail_melting_simple (identical up to species and tuning factor).
+    Returns (q, n, qr, nr)."""
+    on = (tk > c["tmelt"]) & (q > 0.0)
+    x, mq = _melt_rates(c, sp, dt, tk, qv, rhocorr, q, n, c["fh_gh"])
+    melt_q = c[tune] * mq
+    melt_n = _fmin(_fmax((melt_q - q) / x + n, 0.0), n)
+    _branch(f"{sp}_melting.active", on)
+    _branch(f"{sp}_melting.q_cap", on & (melt_q > q))
+    _branch(f"{sp}_melting.negative", on & (melt_q < 0.0))
+    melt_q = _fmax(0.0, _fmin(q, melt_q))
+    melt_n = _fmax(0.0, _fmin(n, melt_n))
+    return (jnp.where(on, q - melt_q, q), jnp.where(on, n - melt_n, n),
+            jnp.where(on, qr + melt_q, qr), jnp.where(on, nr + melt_n, nr))
+
+
+def _graupel_melting(c, dt, tk, qv, rhocorr, qg, ng, qr, nr):
+    """graupel_melting.  Returns (qg, ng, qr, nr)."""
+    return _melting_simple(c, "graupel", "melt_g_tune", dt, tk, qv, rhocorr, qg, ng, qr, nr)
+
+
+def _hail_melting_simple(c, dt, tk, qv, rhocorr, qh, nh, qr, nr):
+    """hail_melting_simple (inwp_gscp /= 7).  Returns (qh, nh, qr, nr)."""
+    return _melting_simple(c, "hail", "melt_h_tune", dt, tk, qv, rhocorr, qh, nh, qr, nr)
+
+
+def _evaporation(c, sp, dt, tk, qv, rhocorr, q, n):
+    """evaporation of melting snow / graupel / hail (reduce_melting).  Returns (qv, q, n)."""
+    on = (q > 0.0) & (tk > c["tmelt"])
+    e_d = qv * c["rv"] * tk
+    e_sw = _e_ws(c, tk)
+    s_sw = e_d / e_sw - 1.0
+    g_d = c["four_pi"] / (c["ev_ga"] + c["ev_gb"] / (c["dv0"] * e_sw))
+    x = _meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"])
+    d = _diameter(c, sp, x)
+    v = _velocity(c, sp, x) * rhocorr
+    f_v = c[f"{sp}_a_f"] + c[f"{sp}_b_f"] * jnp.sqrt(v * d)
+    eva_q = g_d * n * c[f"{sp}_c_i"] * d * f_v * s_sw * dt
+    eva_q = _fmax(-eva_q, 0.0)
+    eva_n = _fmin(eva_q / x, n)
+    _branch(f"evaporation.{sp}_active", on)
+    _branch(f"evaporation.{sp}_evaporating", on & (eva_q > 0.0))
+    _branch(f"evaporation.{sp}_n_cap", on & (eva_q / x > n))
+    _branch(f"evaporation.{sp}_q_cap", on & (eva_q > q))
+    eva_q = _fmin(eva_q, q)
+    return (jnp.where(on, qv + eva_q, qv), jnp.where(on, q - eva_q, q),
+            jnp.where(on, n - eva_n, n))
 
 
 _ICE_KEYS = ("qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh")

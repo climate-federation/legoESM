@@ -7,6 +7,8 @@
 !                        tke not associated, ks=1.  Arrays (ncol,nlev); hhl, w (ncol,nlev+1).
 !  oracle_proc         : one process routine on density-unit cloud/rain/atmo arrays
 !                        (first-divergence localisation).
+!  oracle_proc3        : stage S3 ice process on density-unit arrays of all six species
+!                        (ids 11-20, see the routine).
 !  oracle_s2_*         : stage S2 init-time state (coefficients, integer switches, incomplete-gamma
 !                        and sticking-efficiency tables) read from ICON's module variables.  The
 !                        PRIVATE Phillips tables afrac_* have no accessor: run_oracle.py reads their
@@ -31,6 +33,9 @@ MODULE oracle_sb2m
   USE mo_granules_phys, ONLY: init_satpres_coeffs
   USE mo_2mom_mcrph_processes, ONLY: autoconversionSB, accretionSB, rain_selfcollectionSB, &
        & rain_evaporation, sedi_vel_rain, ccn_activation_sk_4d, set_default_n
+  USE mo_2mom_mcrph_processes, ONLY: ice_nucleation_homhet, cloud_freeze, vapor_dep_relaxation, &
+       & ice_melting, snow_melting, graupel_melting, hail_melting_simple, evaporation
+  USE mo_2mom_mcrph_main, ONLY: qnc_const
   IMPLICIT NONE
 CONTAINS
   INTEGER(C_INT) FUNCTION oracle_init(iicephase) BIND(C, name='oracle_init')
@@ -243,4 +248,59 @@ CONTAINS
       END DO
     END SELECT
   END SUBROUTINE oracle_proc
+
+  ! Stage S3: one ice process on density-unit arrays (q [kg/m3], n [1/m3], qv vapour density),
+  ! rho_v = rhocld for cloud, rhocorr for rain/ice/snow/graupel/hail (prepare_twomoment).
+  !  11 ice_nucleation_homhet (use_prog_in = .FALSE.: NWP CASE(4) passes no ninpot)
+  !  12 cloud_freeze, then the ice-number clamp of clouds_twomoment (main.f90:569-577,
+  !     inline there, copied verbatim below; vote V54)
+  !  13 vapor_dep_relaxation (dep_rate_ice/snow INOUT; clouds_twomoment zeroes them first)
+  !  14 ice_melting  15 snow_melting  16 graupel_melting  17 hail_melting_simple
+  !  18/19/20 evaporation of snow / graupel / hail
+  SUBROUTINE oracle_proc3(id, ncol, nlev, dt, rho, rhocorr, rhocld, pres, tk, w, hhl, qv, &
+       & qc, qnc, qr, qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact, dri, drs) &
+       & BIND(C, name='oracle_proc3')
+    INTEGER(C_INT), VALUE :: id, ncol, nlev
+    REAL(C_DOUBLE), VALUE :: dt
+    REAL(C_DOUBLE), INTENT(IN), TARGET :: rho(ncol,nlev), rhocorr(ncol,nlev), rhocld(ncol,nlev), &
+         & pres(ncol,nlev), tk(ncol,nlev), w(ncol,nlev+1), hhl(ncol,nlev+1)
+    REAL(C_DOUBLE), INTENT(INOUT), TARGET :: qv(ncol,nlev), qc(ncol,nlev), qnc(ncol,nlev), &
+         & qr(ncol,nlev), qnr(ncol,nlev), qi(ncol,nlev), qni(ncol,nlev), qs(ncol,nlev), &
+         & qns(ncol,nlev), qg(ncol,nlev), qng(ncol,nlev), qh(ncol,nlev), qnh(ncol,nlev), &
+         & ninact(ncol,nlev), dri(ncol,nlev), drs(ncol,nlev)
+    TYPE(particle), TARGET :: cl, ra, ic, sn, gr, ha
+    TYPE(atmosphere) :: atmo
+    INTEGER :: ik(4), i, k
+    CALL init_2mom_scheme(cl, ra, ic, sn, gr, ha)
+    cl%q => qc; cl%n => qnc; cl%rho_v => rhocld
+    ra%q => qr; ra%n => qnr; ra%rho_v => rhocorr
+    ic%q => qi; ic%n => qni; ic%rho_v => rhocorr
+    sn%q => qs; sn%n => qns; sn%rho_v => rhocorr
+    gr%q => qg; gr%n => qng; gr%rho_v => rhocorr
+    ha%q => qh; ha%n => qnh; ha%rho_v => rhocorr
+    atmo%w => w; atmo%t => tk; atmo%p => pres; atmo%qv => qv; atmo%rho => rho; atmo%zh => hhl
+    NULLIFY(atmo%tke)
+    ik = (/ 1, ncol, 1, nlev /)
+    SELECT CASE (id)
+    CASE (11); CALL ice_nucleation_homhet(ik, .FALSE., atmo, cl, ic, ninact)
+    CASE (12)
+      CALL cloud_freeze(ik, dt, cloud_coeffs, qnc_const, atmo, cl, ic)
+      DO k = 1, nlev
+        DO i = 1, ncol
+          ic%n(i,k) = MIN(ic%n(i,k), ic%q(i,k)/ic%x_min)
+          ic%n(i,k) = MAX(ic%n(i,k), ic%q(i,k)/ic%x_max)
+        END DO
+      END DO
+    CASE (13); CALL vapor_dep_relaxation(ik, dt, ice_coeffs, snow_coeffs, graupel_coeffs, &
+         & hail_coeffs, atmo, ic, sn, gr, ha, dri, drs)
+    CASE (14); CALL ice_melting(ik, atmo, ic, cl, ra)
+    CASE (15); CALL snow_melting(ik, dt, snow_coeffs, atmo, sn, ra)
+    CASE (16); CALL graupel_melting(ik, dt, graupel_coeffs, atmo, gr, ra)
+    CASE (17); CALL hail_melting_simple(ik, dt, hail_coeffs, atmo, ha, ra)
+    CASE (18); CALL evaporation(ik, dt, atmo, sn, snow_coeffs)
+    CASE (19); CALL evaporation(ik, dt, atmo, gr, graupel_coeffs)
+    CASE (20); CALL evaporation(ik, dt, atmo, ha, hail_coeffs)
+    CASE DEFAULT; STOP 'oracle_proc3: bad id'
+    END SELECT
+  END SUBROUTINE oracle_proc3
 END MODULE oracle_sb2m

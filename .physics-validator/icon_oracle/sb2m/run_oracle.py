@@ -11,6 +11,7 @@ votes V4/V6 in port/RULES.md).  Every verdict line starts with RESULT.
 """
 import argparse
 import ctypes as C
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from legoesm import constants
-from legoesm.thermo import saturation_mixing_ratio
+from legoesm.thermo import saturation_mixing_ratio, saturation_mixing_ratio_ice
 
 COEF_NAMES = ["rain_alfa", "rain_beta", "rain_gama", "rain_cmu0", "rain_cmu1", "rain_cmu2",
               "rain_cmu3", "rain_cmu4", "rain_cmu5", "rain_gfak", "cloud_k_au", "cloud_k_sc",
@@ -33,6 +34,14 @@ PROC_NAMES = {1: "autoconversionSB", 2: "accretionSB", 3: "rain_selfcollectionSB
               7: "sedi_vel_rain"}
 PROC_IN = ["rho", "rhocorr", "rhocld", "pres", "tk", "w", "hhl"]
 PROC_INOUT = ["qv", "qc", "qnc", "qr", "qnr", "vn", "vq"]
+# ---- stage S3 (ice processes, oracle_proc3) ----
+PROC3_NAMES = {11: "ice_nucleation_homhet", 12: "cloud_freeze", 13: "vapor_dep_relaxation",
+               14: "ice_melting", 15: "snow_melting", 16: "graupel_melting",
+               17: "hail_melting_simple", 18: "evaporation_snow", 19: "evaporation_graupel",
+               20: "evaporation_hail"}
+PROC3_INOUT = ["qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh",
+               "ninact", "dep_rate_ice", "dep_rate_snow"]
+ICON_C1ES, ICON_C3IES, ICON_C4IES = 610.78, 21.875, 7.66   # exact-ice-saturation cells only
 # ---- stage S2 name lists (same order as oracle_wrapper.f90 oracle_s2_*) ----
 S2_SPECIES = ["cloud", "rain", "ice", "snow", "graupel", "hail"]
 S2_PARTICLE = ["nu", "mu", "x_max", "x_min", "a_geo", "b_geo", "a_vel", "b_vel", "a_ven", "b_ven",
@@ -83,6 +92,7 @@ class Oracle:
         self.lib.oracle_sk_table.argtypes = [_P] * 6
         self.lib.oracle_mcrph.argtypes = [_I, _I, _D] + [_P] * (5 + 15 + 5 + 1)
         self.lib.oracle_proc.argtypes = [_I, _I, _I, _D] + [_P] * 14
+        self.lib.oracle_proc3.argtypes = [_I, _I, _I, _D] + [_P] * (len(PROC_IN) + len(PROC3_INOUT))
         self.lib.oracle_s2_coefficients.argtypes = [_I, _P]
         self.lib.oracle_s2_ints.argtypes = [np.ctypeslib.ndpointer(dtype=np.int32)]
         self.lib.oracle_s2_gamtab.argtypes = [_I, _I, _I] + [_P] * 5
@@ -160,6 +170,13 @@ class Oracle:
         a["qrsflux"] = np.zeros((ncol, nlev), order="F")
         self.lib.oracle_mcrph(ncol, nlev, dt, *[a[k] for k in ["dz", "hhl", "rho", "pres", "w"]],
                               *[a[k] for k in INOUT_2D], *[a[k] for k in PREC], a["qrsflux"])
+        return a
+
+    def proc3(self, pid, a, dt):
+        a = {k: np.array(v, dtype=np.float64, order="F", copy=True) for k, v in a.items()}
+        ncol, nlev = a["tk"].shape
+        self.lib.oracle_proc3(pid, ncol, nlev, dt, *[a[k] for k in PROC_IN],
+                              *[a[k] for k in PROC3_INOUT])
         return a
 
     def proc(self, pid, a, dt):
@@ -277,6 +294,140 @@ def fixture_cases(nlev=30):
     return a
 
 
+def ice_fixture_cases(nlev=20):
+    """Synthetic mixed-phase columns for the stage-S3 ice processes (vote V55), ICON-native
+    specific units, level 0 at the top.  Every column seeds the arms named in its comment."""
+    tmelt = constants.T_freeze
+    lev = np.arange(nlev)
+    cols, sat_cells = [], []
+
+    def col(t_top, t_bot, p_top, p_bot, z_top):
+        tk = np.linspace(t_top, t_bot, nlev)
+        pres = np.linspace(p_top, p_bot, nlev)
+        d = dict(tk=tk, pres=pres, hhl=np.linspace(z_top, z_top - 4000.0, nlev + 1),
+                 w=np.zeros(nlev + 1))
+        for k in ["qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh",
+                  "ninact"]:
+            d[k] = np.zeros(nlev)
+        return d
+
+    qsi = lambda d: np.asarray(saturation_mixing_ratio_ice(d["tk"], d["pres"]), np.float64)  # noqa: E731
+    qsw = lambda d: np.asarray(saturation_mixing_ratio(d["tk"], d["pres"]), np.float64)      # noqa: E731
+    # 0 cirrus, strong updraft, no ice: Phillips deposition (xt and xs caps), KHL06 event
+    d = col(205.0, 232.0, 20000.0, 30000.0, 12000.0)
+    d["qv"] = 1.7 * qsi(d)
+    d["w"][:] = np.linspace(2.0, 5.0, nlev + 1)
+    cols.append(d)
+    # 1 cirrus with pre-existing ice (w <= w_pre arm), some above ni_hom_max, weak updraft
+    d = col(205.0, 232.0, 20000.0, 30000.0, 12000.0)
+    d["qv"] = 1.7 * qsi(d)
+    d["qi"][:] = 1e-5
+    d["qni"][:] = np.where(lev % 4 == 3, 2e7, np.where(lev % 2 == 0, 1e5, 1e6))
+    d["w"][:] = np.linspace(0.02, 0.5, nlev + 1)
+    cols.append(d)
+    # 2 mixed phase with cloud water: Phillips immersion arm, ice-supersaturated deposition
+    d = col(250.0, 268.0, 50000.0, 70000.0, 7000.0)
+    d["qv"] = qsw(d)
+    d["qc"][:], d["qnc"][:] = 2e-4, 1e8
+    d["qi"][:], d["qni"][:] = 1e-6, 1e4
+    d["qs"][:], d["qns"][:] = 1e-5, 1e3
+    cols.append(d)
+    # 3 no cloud, ssi 1.001 .. 1.75: Phillips deposition arm (xs < 1 floor, xs cap)
+    d = col(250.0, 268.0, 50000.0, 70000.0, 7000.0)
+    d["qv"] = np.linspace(1.001, 1.75, nlev) * qsi(d)
+    cols.append(d)
+    # 4 n_inact above ni_het_max (Phillips skip) on top; exact ice saturation below
+    d = col(240.0, 266.0, 40000.0, 70000.0, 8000.0)
+    d["qv"] = 1.2 * qsi(d)
+    d["ninact"][:10] = 3e5
+    d["qi"][10:], d["qni"][10:] = 1e-6, 1e4
+    d["qs"][10:], d["qns"][10:] = 1e-5, 1e3
+    sat_cells += [(4, k) for k in range(10, nlev)]
+    cols.append(d)
+    # 5 cloud freezing -58 .. -28 C: instant (< -50 C) and rate arms, caps, ice clamps
+    d = col(215.0, 245.0, 25000.0, 45000.0, 10000.0)
+    d["qv"] = qsi(d)
+    d["qc"][:] = np.where(lev % 3 == 0, 1e-9, 1e-4)
+    d["qnc"][:] = np.where(lev % 4 == 1, 1e3, 1e8)
+    d["qi"][:] = np.where(lev % 2 == 0, 1e-12, 1e-4)
+    d["qni"][:] = np.where(lev % 2 == 0, 1e5, 1.0)
+    cols.append(d)
+    # 6 ice-subsaturated, all four ice species: sublimation, MAX(dep, -q), number floor 0
+    d = col(230.0, 270.0, 30000.0, 70000.0, 9000.0)
+    d["qv"] = 0.6 * qsi(d)
+    d["qi"][:] = np.where(lev % 3 == 0, 1e-9, 1e-6)
+    d["qni"][:] = np.where(lev % 3 == 0, 1e9, np.where(lev % 3 == 1, 0.01, 1e4))
+    d["qs"][:], d["qns"][:] = 1e-5, np.where(lev % 2 == 0, 1e3, 1e-4)
+    d["qg"][:], d["qng"][:] = 1e-4, 1e2
+    d["qh"][:], d["qnh"][:] = 1e-3, 10.0
+    cols.append(d)
+    # 7 melting 273.5 .. 290 K: ice -> cloud (small) / rain (large), snow (instant > 10 K), graupel, hail
+    d = col(273.5, 290.0, 60000.0, 95000.0, 4000.0)
+    d["qv"] = 0.95 * qsw(d)
+    d["qi"][:] = np.where(lev < 10, 1e-7, 1e-5)
+    d["qni"][:] = np.where(lev < 10, 1e4, 1e2)
+    d["qs"][:], d["qns"][:] = 1e-4, 1e4
+    d["qg"][:], d["qng"][:] = 1e-3, 1e3
+    d["qh"][:], d["qnh"][:] = 2e-3, 10.0
+    d["qc"][:], d["qnc"][:] = 1e-5, 1e7
+    d["qr"][:], d["qnr"][:] = 1e-4, 1e3
+    cols.append(d)
+    # 8 dry air just above tmelt: negative melting rates (MAX(0, .) floors)
+    d = col(273.16, 276.0, 60000.0, 70000.0, 4000.0)
+    d["qv"] = 0.2 * qsw(d)
+    d["qs"][:], d["qns"][:] = 1e-5, 1e3
+    d["qg"][:], d["qng"][:] = 1e-4, 1e2
+    d["qh"][:], d["qnh"][:] = 1e-3, 10.0
+    cols.append(d)
+    # 9 evaporation of melting snow/graupel/hail: sub/supersaturated, q cap, n cap
+    d = col(274.0, 295.0, 60000.0, 100000.0, 4000.0)
+    d["qv"] = np.where(lev % 2 == 0, 0.5, 1.02) * qsw(d)
+    small = lev % 4 == 0
+    for q, n, qq, nn in (("qs", "qns", 1e-5, 1e3), ("qg", "qng", 1e-4, 1e2), ("qh", "qnh", 1e-3, 10.0)):
+        d[q][:] = np.where(small, 1e-12, qq)
+        d[n][:] = np.where(lev % 4 == 2, 1e-6, nn)
+    cols.append(d)
+    # 10 deep column 200 .. 290 K, everything seeded
+    d = col(200.0, 290.0, 15000.0, 100000.0, 13000.0)
+    d["qv"] = 0.9 * qsw(d)
+    for q, n, qq, nn in (("qc", "qnc", 1e-4, 1e8), ("qr", "qnr", 1e-4, 1e3), ("qi", "qni", 1e-6, 1e5),
+                         ("qs", "qns", 1e-5, 1e3), ("qg", "qng", 1e-4, 1e2), ("qh", "qnh", 1e-3, 10.0)):
+        d[q][:], d[n][:] = qq, nn
+    d["w"][:] = 1.0
+    cols.append(d)
+    # 11 edges: T == tmelt, T_nuc, the homogeneous 235 K bound, 180 K; q = 0 with n > 0, n = 0
+    d = col(260.0, 260.0, 50000.0, 50000.0, 6000.0)
+    d["tk"][:] = [tmelt, tmelt, tmelt, tmelt, 268.15, 268.15, 235.0, 235.0, 180.0, 180.0,
+                  250.0, 250.0, 280.0, 280.0, 230.0, 230.0, 260.0, 260.0, 275.0, 275.0]
+    d["qv"] = 1.3 * qsi(d)
+    for q, n in (("qc", "qnc"), ("qi", "qni"), ("qs", "qns"), ("qg", "qng"), ("qh", "qnh")):
+        d[q][:] = np.where(lev % 2 == 0, 1e-5, 0.0)
+        d[n][:] = np.where(lev % 4 < 2, 1e4, 0.0)
+    d["w"][:] = 3.0
+    cols.append(d)
+    a = {k: np.stack([c[k] for c in cols]).astype(np.float64) for k in cols[0]}
+    tv = a["tk"] * (1.0 + (constants.R_v / R_D_ICON - 1.0) * a["qv"])
+    a["rho"] = a["pres"] / (R_D_ICON * tv)
+    a["dz"] = a["hhl"][:, :-1] - a["hhl"][:, 1:]
+    return a, sat_cells
+
+
+def proc3_inputs(a, sat_cells):
+    """Density-unit inputs of oracle_proc3; ``sat_cells`` get q_v exactly at ICON's ice
+    saturation (vapor_dep_relaxation's |qvsidiff| <= eps arm), computed as ICON does."""
+    p = proc_inputs(a)
+    del p["vn"], p["vq"]
+    for k in ["qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh", "ninact"]:
+        p[k] = a["rho"] * a[k]
+    p["dep_rate_ice"] = np.zeros_like(a["rho"])
+    p["dep_rate_snow"] = np.zeros_like(a["rho"])
+    for i, k in sat_cells:
+        t = float(a["tk"][i, k])
+        e_si = ICON_C1ES * math.exp(ICON_C3IES * (t - constants.T_freeze) / (t - ICON_C4IES))  # satcurve-ok: ICON sat_pres_ice, oracle fixture
+        p["qv"][i, k] = e_si / (constants.R_v * t)
+    return p
+
+
 def proc_inputs(a):
     """Density-unit inputs of the process routines (prepare_twomoment conversion)."""
     rho = a["rho"]
@@ -325,6 +476,13 @@ def cmd_fixtures(args):
         r = o.proc(pid, pin, 30.0)
         np.savez(out / f"proc_{pid}_{name}.npz", dt=30.0, **{f"in_{k}": v for k, v in pin.items()},
                  **{f"out_{k}": r[k] for k in PROC_INOUT})
+        n += 1
+    ice, sat_cells = ice_fixture_cases()
+    pin3 = proc3_inputs(ice, sat_cells)
+    for pid, name in PROC3_NAMES.items():
+        r = o.proc3(pid, pin3, 30.0)
+        np.savez(out / f"proc_{pid}_{name}.npz", dt=30.0, **{f"in_{k}": v for k, v in pin3.items()},
+                 **{f"out_{k}": r[k] for k in PROC3_INOUT})
         n += 1
     print(f"RESULT fixtures banked: {n} npz in {out} (iicephase={args.iicephase})")
 

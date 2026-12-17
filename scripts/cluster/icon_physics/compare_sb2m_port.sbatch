@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --account=glab
 #SBATCH --partition=short
-#SBATCH --time=01:00:00
+#SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=16G
 #SBATCH --job-name=icon_sb2m_port
@@ -14,6 +14,8 @@
 #   C  glibc hooks + SSE4_2, algsimp ON (control)         -> shows the compare can fail
 #   D  B with an operation-order mutant (om**3 via pow)   -> must NOT be bitwise
 #   F  B with one S2 coefficient moved by 1 ulp (vote V27) -> must NOT be bitwise
+#   G  B with c3ies x (1+2^-50) in the S3 ice processes only (vote V56) -> an S3 process
+#      fixture must NOT be bitwise
 #   E  pytest: new test + guardrail ratchets
 set -euo pipefail
 F_B="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
@@ -53,6 +55,18 @@ def mut():
 compare_port.s2_port_values = mut
 sys.exit(compare_port.main())" > "$TMPDIR_F/f.log" 2>&1 || rcF=$?
 grep -E "RESULT (s2_coefficients|port-vs)" "$TMPDIR_F/f.log" || true; echo "F rc=$rcF"
+echo "== G S3 mutant (c3ies x (1+2^-50))"; rcG=0; XLA_FLAGS="$F_B" $PY -c "
+import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
+import compare_port
+orig = compare_port.proc3
+def mut(pid, c, g, dt):
+    c = dict(c); c['c3ies'] = c['c3ies'] * (1.0 + 2.0**-50)
+    return orig(pid, c, g, dt)
+compare_port.proc3 = mut
+compare_port._PROC3_JIT = compare_port.jax.jit(mut, static_argnums=0)
+sys.exit(compare_port.main())" > "$TMPDIR_F/g.log" 2>&1 || rcG=$?
+grep -E "RESULT (proc proc_(1[1-9]|20)_|port-vs)" "$TMPDIR_F/g.log" || true; echo "G rc=$rcG"
+grep -qE "RESULT proc proc_(1[1-9]|20)_.*cells differ" "$TMPDIR_F/g.log" || rcG=99
 echo "== E pytest: new test + guardrail ratchets"
 cd "$WT"; rcE=0
 $PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py 2>&1 | tail -5 || rcE=$?
@@ -63,4 +77,5 @@ $PY -m pytest -q -p no:cacheprovider tests/test_no_hardcoded_constants.py tests/
 [ "$rcB" = 0 ] || { echo "GATE FAILED: bitwise lane B rc=$rcB"; exit 1; }
 [ "$rcD" = 4 ] || { echo "GATE FAILED: mutant lane D rc=$rcD (expected 4 = caught)"; exit 1; }
 [ "$rcF" = 4 ] || { echo "GATE FAILED: S2 mutant lane F rc=$rcF (expected 4 = caught)"; exit 1; }
+[ "$rcG" = 4 ] || { echo "GATE FAILED: S3 mutant lane G rc=$rcG (expected 4 = caught in an S3 process)"; exit 1; }
 echo PORT_JOB_DONE

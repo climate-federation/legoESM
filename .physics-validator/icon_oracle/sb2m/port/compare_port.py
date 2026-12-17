@@ -8,8 +8,8 @@
 
 Checks: run-time coefficients and the Segal-Khain table (host side), the stage-S2 init state
 (every coefficient and table entry, ``_icon_2mom_tables``), each banked process
-routine (first-divergence localisation), and the whole two_moment_mcrph call at dt 30 s
-and 60 s.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
+routine (first-divergence localisation; stage-S3 ice processes ids 11-20 under jit, plus their
+sub-branch coverage counts), and the whole two_moment_mcrph call at dt 30 s and 60 s.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
 """
 import argparse
 import ctypes
@@ -104,6 +104,74 @@ def run_proc(pid, z, c):
     return {k: np.asarray(v) for k, v in o.items()}
 
 
+PROC3_NAMES = {11: "ice_nucleation_homhet", 12: "cloud_freeze", 13: "vapor_dep_relaxation",
+               14: "ice_melting", 15: "snow_melting", 16: "graupel_melting",
+               17: "hail_melting_simple", 18: "evaporation_snow", 19: "evaporation_graupel",
+               20: "evaporation_hail"}
+
+
+def proc3(pid, c, g, dt):
+    """One stage-S3 process of the port on the density fixture (vote V57: run under jit with
+    the constants dict and dt traced).  Returns the updated INOUT arrays."""
+    o = dict(g)
+    w_k = g["w"][:, :-1]                 # atmo%w(i,k): the half level above cell k
+    if pid == 11:
+        o["qv"], o["qi"], o["qni"], o["ninact"] = m._ice_nucleation_homhet(
+            c, g["tk"], g["pres"], w_k, g["qv"], g["qc"], g["qi"], g["qni"], g["ninact"])
+    elif pid == 12:
+        o["qc"], o["qnc"], o["qi"], o["qni"] = m._cloud_freeze(c, dt, g["tk"], g["qc"], g["qnc"],
+                                                               g["qi"], g["qni"])
+        o["qni"] = m._ice_number_clamp(c, o["qi"], o["qni"])
+    elif pid == 13:
+        (o["qv"], o["qi"], o["qni"], o["qs"], o["qns"], o["qg"], o["qng"], o["qh"], o["qnh"],
+         o["dep_rate_ice"], o["dep_rate_snow"]) = m._vapor_dep_relaxation(
+            c, dt, g["tk"], g["pres"], g["rhocorr"], g["qv"], g["qi"], g["qni"], g["qs"], g["qns"],
+            g["qg"], g["qng"], g["qh"], g["qnh"], g["dep_rate_ice"], g["dep_rate_snow"])
+    elif pid == 14:
+        o["qi"], o["qni"], o["qc"], o["qnc"], o["qr"], o["qnr"] = m._ice_melting(
+            c, g["tk"], g["qi"], g["qni"], g["qc"], g["qnc"], g["qr"], g["qnr"])
+    elif pid in (15, 16, 17):
+        q, n = {15: ("qs", "qns"), 16: ("qg", "qng"), 17: ("qh", "qnh")}[pid]
+        fn = {15: m._snow_melting, 16: m._graupel_melting, 17: m._hail_melting_simple}[pid]
+        o[q], o[n], o["qr"], o["qnr"] = fn(c, dt, g["tk"], g["qv"], g["rhocorr"], g[q], g[n],
+                                           g["qr"], g["qnr"])
+    elif pid in (18, 19, 20):
+        sp, q, n = {18: ("snow", "qs", "qns"), 19: ("graupel", "qg", "qng"),
+                    20: ("hail", "qh", "qnh")}[pid]
+        o["qv"], o[q], o[n] = m._evaporation(c, sp, dt, g["tk"], g["qv"], g["rhocorr"], g[q], g[n])
+    else:
+        raise ValueError(f"unknown S3 process id {pid}")
+    return o
+
+
+_PROC3_JIT = jax.jit(proc3, static_argnums=0)
+
+
+def run_proc3(pid, z, c, jit=True):
+    g = {k[3:]: jnp.asarray(z[k]) for k in z.files if k.startswith("in_")}
+    dt = jnp.asarray(float(z["dt"]))
+    o = (_PROC3_JIT if jit else proc3)(pid, c, g, dt)
+    return {k[4:]: np.asarray(o[k[4:]]) for k in z.files if k.startswith("out_")}
+
+
+def s3_coverage(fix, c):
+    """Sub-branch cell counts of the S3 processes (vote V59): the port's ``_branch`` hook
+    recording during an eager run on the banked inputs."""
+    counts = {}
+
+    def rec(name, mask):
+        counts[name] = counts.get(name, 0) + int(np.asarray(mask).sum())
+    orig, m._branch = m._branch, rec
+    try:
+        for pid, name in PROC3_NAMES.items():
+            run_proc3(pid, np.load(fix / f"proc_{pid}_{name}.npz"), c, jit=False)
+    finally:
+        m._branch = orig
+    for k in sorted(counts):
+        print(f"RESULT coverage {k}: {counts[k]} cells")
+    return counts
+
+
 S2_FILES = ("s2_coefficients", "s2_ints", "s2_gamtab", "s2_estick", "s2_phillips")
 
 
@@ -156,7 +224,8 @@ def main():
     need = ["coefficients", "sk_table", "mcrph_dt30", "mcrph_dt60", *S2_FILES] + [
         f"proc_{i}_{n}" for i, n in enumerate(("autoconversionSB", "accretionSB", "rain_selfcollectionSB",
                                                "rain_evaporation", "ccn_activation_sk_4d", "set_default_n",
-                                               "sedi_vel_rain"), 1)]
+                                               "sedi_vel_rain"), 1)] + [
+        f"proc_{i}_{n}" for i, n in PROC3_NAMES.items()]
     missing = [n for n in need if not (fix / f"{n}.npz").exists()]
     if missing:
         print(f"RESULT port-vs-oracle: MISSING fixtures {missing}")
@@ -192,10 +261,10 @@ def main():
             print(f"RESULT proc {f.stem}: FIXTURE NON-FINITE")
             bad += 1
             continue
-        live = sum(int((z[f"out_{k}"] != z[f"in_{k}"]).sum()) for k in ("qv", "qc", "qnc", "qr", "qnr", "vn", "vq"))
+        live = sum(int((z[k] != z[f"in_{k[4:]}"]).sum()) for k in z.files if k.startswith("out_"))
         print(f"RESULT liveness {f.stem}: oracle changed {live} values")
         bad += live == 0                     # a process the fixtures never trigger proves nothing
-        res = run_proc(pid, z, c)
+        res = run_proc3(pid, z, c) if pid in PROC3_NAMES else run_proc(pid, z, c)
         st = {k: stats(res[k], z[f"out_{k}"]) for k in res}
         n = sum(s["n_not_bitwise"] for s in st.values())
         report[f.name] = st
@@ -221,6 +290,7 @@ def main():
         print(f"RESULT whole call {f.stem}: {'BITWISE' if n == 0 else f'{n} cells differ'}"
               + ("" if n == 0 else " " + str({k: (s['n_not_bitwise'], s['max_rel'], s['first']) for k, s in st.items() if s['n_not_bitwise']})))
         bad += n > 0
+    s3_coverage(fix, c)
     if a.json:
         Path(a.json).write_text(json.dumps(report, indent=1))
     print(f"RESULT port-vs-oracle (libm={a.libm}): {'ALL BITWISE' if bad == 0 else f'{bad} checks not bitwise'}")
