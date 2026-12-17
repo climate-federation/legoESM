@@ -587,6 +587,8 @@ def icon_sso_drag(p_full, p_half, geo_full, T, u, v, sso: SSOFields, *, geo_sfc,
         return _column(pf, ph, fi, fis, t, uu, vv, sd, ga, th, si, lm, sf, dt, cfg, w,
                        g, R_d, c_pd)
 
-    out = jax.vmap(col)(p_full, p_half, geo_full, geo_sfc, T, u, v, sso.std, sso.gamma,
-                        sso.theta, sso.sigma, lat_mask, sfcfric_fac)
+    args = (p_full, p_half, geo_full, geo_sfc, T, u, v, sso.std, sso.gamma, sso.theta,
+            sso.sigma, lat_mask, sfcfric_fac)
+    dtype = jnp.result_type(*args)              # one working dtype, JAX promotion (vote S1)
+    out = jax.vmap(col)(*(jnp.asarray(a, dtype) for a in args))
     return IconSSOOutput(*out)

@@ -154,3 +154,32 @@ def test_clamp01_bounded_exact_c1():
     for x, want in ((0.0, 0.0), (w, 1.0), (1.0 - w, 1.0), (1.0, 0.0)):
         for e in (-1e-9, 1e-9):          # slope from both sides of each join
             np.testing.assert_allclose(float(dg(x + e)), want, atol=1e-6)
+
+
+def test_stdh_derivative_through_zeff_switch():
+    """zeff = pp(3 stdh - zblock) (vote S2): derivative w.r.t. stdh alone, (u, v, T) held
+    fixed, checked against finite differences and changed by the positive-part width alone."""
+    name, i = _largest_gap("positive_part_rel_width")
+    f, x = _loss(name, i, cp.WIDTHS)
+    fh, _ = _loss(name, i, dict(cp.WIDTHS, positive_part_rel_width=0.0))
+    fs = lambda s: f(*x[:3], s)                  # noqa: E731
+    check_grads(fs, (x[3],), order=1, modes=["rev"], eps=1e-6)
+    gd = np.asarray(jax.grad(fs)(x[3]))
+    gh = np.asarray(jax.grad(lambda s: fh(*x[:3], s))(x[3]))
+    assert np.isfinite(gd).all() and np.isfinite(gh).all() and np.any(gd != gh)
+
+
+def test_float32_state_with_float64_lat_mask():
+    """Mixed input dtypes run in one promoted working dtype (vote S1): float32 state with the
+    module's float64 latitude-mask helper."""
+    z, m, c = CASES["l90_default"]
+    f32 = {k: jnp.asarray(z[f"in_{k}"], jnp.float32) for k in (
+        "p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
+        "sigma", "sfcfric_fac")}
+    lm = isso.icon_sso_lat_mask(np.radians(np.linspace(-80.0, 80.0, f32["T"].shape[0])))
+    o = isso.icon_sso_drag(
+        f32["p_full"], f32["p_half"], f32["geo_full"], f32["T"], f32["u"], f32["v"],
+        SSOFields(f32["std"], f32["gamma"], f32["theta"], f32["sigma"]), geo_sfc=f32["geo_sfc"],
+        lat_mask=lm, sfcfric_fac=f32["sfcfric_fac"], dt=m["dt"],
+        cfg=isso.IconSSOConfig(**m["params"], **cp.WIDTHS))
+    assert all(np.isfinite(np.asarray(a)).all() for a in (o.dudt, o.dvdt, o.taux_sfc, o.tauy_sfc))
