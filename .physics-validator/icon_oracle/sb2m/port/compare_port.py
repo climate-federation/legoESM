@@ -16,6 +16,7 @@ ldass_lhn = .TRUE. (qrsflux arm), every output, plus sedimentation sub-branch co
 """
 import argparse
 import ctypes
+import functools
 import ctypes.util
 import json
 import sys
@@ -247,7 +248,7 @@ def whole_call_coverage(fix, c):
             for name in ("mcrph_ice_dt30", "mcrph_ice_dt60"):
                 z = np.load(fix / f"{name}.npz")
                 m.icon_2mom({k[3:]: z[k] for k in z.files if k.startswith("in_")}, c,
-                            jnp.asarray(float(z["dt"])))
+                            jnp.asarray(float(z["dt"])), widths=m.ICON_2MOM_HARD_LIMIT)
     finally:
         m._branch = orig
     for k in sorted(counts):
@@ -356,7 +357,9 @@ def main():
         print(f"RESULT proc {f.stem}: {'BITWISE' if n == 0 else f'{n} cells differ'}"
               + ("" if n == 0 else " " + str({k: (s['n_not_bitwise'], s['max_rel'], s['first']) for k, s in st.items() if s['n_not_bitwise']})))
         bad += n > 0
-    fn = jax.jit(m.icon_2mom, static_argnames="ldass_lhn")
+    # the hard limit (every RULE 5 width 0) is ICON's form; the default is smooth (stage S6)
+    fn = {lhn: jax.jit(functools.partial(m.icon_2mom, ldass_lhn=lhn, widths=m.ICON_2MOM_HARD_LIMIT))
+          for lhn in (False, True)}
     for f in (fix / f"{n}.npz" for n in MCRPH_FILES):
         z = np.load(f)
         if (float(z["dt"]) != float(f.stem.split("_dt")[1]) or z["in_tk"].size == 0
@@ -373,7 +376,7 @@ def main():
         bad += live == 0                     # a whole call that does no microphysics proves nothing
         bad += ice and min(prec.values()) == 0    # every species must sediment out of the column
         bad += lhn != (nq > 0)               # qrsflux written only on the LHN arm
-        res = fn(st_in, c, float(z["dt"]), ldass_lhn=lhn)
+        res = fn[lhn](st_in, c, float(z["dt"]))
         st = {k: stats(np.asarray(res[k]), z[f"out_{k}"]) for k in OUT_MCRPH}
         n = sum(s["n_not_bitwise"] for s in st.values())
         report[f.name] = st

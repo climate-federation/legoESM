@@ -260,6 +260,20 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V77 | lane I mutant | a/a/a | snow `coeff_alfa_q` x (1+2^-50) in `_sedi_vel_sphere` |
 | V78 | closure with ice | a/a/a | return `{ice,snow,graupel,hail}_flux_now`; closure test on the ice fixtures at 1e-12 W0 |
 | V79 | ice keys | a/a/a | every ICON state key required (ValueError lists missing keys) |
+| V80 | S6 width placement | a/a/a | `Icon2momConfig` (five fields) + `__param_spec__` excluded entries in `_icon_2mom.py`; `icon_2mom(widths=)` default smooth, `ICON_2MOM_HARD_LIMIT`; S7 decides nesting |
+| V81 | S6 width values | a/a/a | graupel defaults unchanged (1e-9, 0.1 K, 0.01 x3) |
+| V82 | number thresholds | a/a/a | vs small floors (n < defn_eps, n > 0): presence class; vs caps (ni_hom_max, ni_het_max): comparison |
+| V83 | single-term MAX(x,0) / MIN(x,0) | a/a/a | positive part over the absolute presence band (x's units, governed by presence_width); multi-term: positive-part class, scale sum of |terms| |
+| V84 | sign / threshold tests | a/a/a | supersaturation: comparison e_d vs e_sat; diameters, rate vs rate: comparison; rate > 0 / rate vs eps: presence (rate's units); w > 0: comparison scale |w| + wcb_min; KHL w > w_pre: comparison |
+| V85 | table lookups | a/a/a | C0 kept (FLOOR index, piecewise-linear interpolation, location clamps hard = ICON's constant extrapolation): incomplete gamma (incl. the upper form's MAX(.,0) floor), sticking efficiency, D_min, Segal-Khain, Phillips (INT/AINT, caps) |
+| V86 | D_min outer arms | a/a/a | temperature-class blends |
+| V87 | entry / exit clips | a/a/a | entry clip of q_r..q_h: presence-band positive part (closure W0 uses the same clip); exit clips and the clouds_twomoment_implicit clips cannot bind at any width: hard |
+| V88 | arms already C1 at the switch | a/a/a | rain_evaporation mue6 (both arms 1, slope 0 at D_br): hard |
+| V89 | sedimentation | a/a/a | MIN(vsed q, flux_sum) via `min_tie_first`; implicit_time MAX(0, .) via `clip_q`, scale q_impl (|q_sum| + |q|) |
+| V90 | gap metric | a/a/a | per column, max over the 21 outputs of max_k |soft - hard| / max |hard|, 4 whole-call fixtures, one field at default + all_default, JSON, rtol 1e-6 / atol 1e-12 + nonzero pattern |
+| V91 | gradient fixtures | a/a/a | 4 mcrph_ice_dt30 columns with that field's largest gap, relative perturbation of the 15 state inputs; FD convergence + check_grads rev order 1 (FD sweep fallback); VJP differs from the field-hard one |
+| V92 | closure tolerance at the default | a/a/a | 1e-12 x column water, as the hard limit |
+| V93 | closure non-vacuity | a/a/a | dropping the hail F_now term must fail on the ice fixtures |
 
 ## KNOWN DIFFERENCES / notes
 

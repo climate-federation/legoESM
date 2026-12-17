@@ -79,18 +79,23 @@ def test_qrsflux_passthrough_without_lhn():
                   != s["qrsflux"])
 
 
+@pytest.mark.parametrize("hard", [True, False])
 @pytest.mark.parametrize("fix", ["mcrph_dt30", "mcrph_dt60", "mcrph_ice_dt30", "mcrph_ice_dt60"])
-def test_column_water_closure(fix):
+def test_column_water_closure(fix, hard):
     """dW = -0.5 dt sum_species (F_now + F_new) per column (ICON's time-centred outflow), x64, W
     (vapour, cloud and all five precipitating species) taken after the entry clipping of negative
-    q_r / q_i / q_s / q_g / q_h.  Tolerance 1e-12 of the column water: votes V10 / V78."""
+    q_r / q_i / q_s / q_g / q_h (at the default the smooth entry clip, vote V87).  Tolerance 1e-12
+    of the column water at the hard limit and the smooth default: votes V10 / V78 / V92.  Dropping
+    the hail F_now term must break it on the ice fixtures (V93)."""
     jax.config.update("jax_enable_x64", True)
     z = np.load(FIX / f"{fix}.npz")
     dt = float(z["dt"])
+    widths = m.ICON_2MOM_HARD_LIMIT if hard else m.icon_2mom_widths()
     o = m.icon_2mom({k[3:]: z[k] for k in z.files if k.startswith("in_")},
-                    m.icon_2mom_constants(), dt)
+                    m.icon_2mom_constants(), dt, widths=widths)
     mass = z["in_rho"] * z["in_dz"]
-    clip = lambda k, a: a if k in ("qv", "qc") else np.maximum(a, 0.0)   # noqa: E731
+    sw = m.Switches(widths)
+    clip = lambda k, a: a if k in ("qv", "qc") else np.asarray(m._entry_clip(sw, a))   # noqa: E731
     w0 = sum(mass * clip(k, z[f"in_{k}"]) for k in SPECIES_Q).sum(1)       # after entry clipping
     w1 = sum(mass * np.asarray(o[k]) for k in SPECIES_Q).sum(1)
     fnow = sum(np.asarray(o[f"{sp}_flux_now"]) for sp, _, _ in SED)
@@ -101,6 +106,10 @@ def test_column_water_closure(fix):
         assert all(np.asarray(o[p]).max() > 0.0 for _, p, _ in SED)
     assert np.all(np.abs(res) <= 1e-12 * w0), np.abs(res / w0).max()
     if "ice" in fix:
+        no_hail = res - 0.5 * dt * np.asarray(o["hail_flux_now"])
+        assert np.any(np.abs(no_hail) > 1e-12 * w0)       # the check sees a missing species
+        return
+    if not hard:
         return
     assert np.any(z["in_qr"] < 0.0)           # the entry clip is exercised (fixture column 12)
     # against the raw state the entry clip (ICON behaviour) adds exactly the clipped negative rain

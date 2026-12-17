@@ -20,7 +20,9 @@
 #      must NOT be bitwise
 #   I  B with the snow coeff_alfa_q x (1+2^-50) in the S5 sedimentation velocity (vote V77)
 #      -> a whole-call ice fixture must NOT be bitwise
-#   E  pytest: new test + guardrail ratchets
+#   S  smooth default (RULE 5, stage S6): per-column gaps vs the hard limit -> recorded, not gated
+#      here (asserted by test_icon_2mom_smooth.py)
+#   E  pytest: new tests + guardrail ratchets
 set -euo pipefail
 F_B="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
 WT=/burg-archive/glab/users/pg2328/_icon_sb2m_wt
@@ -43,9 +45,9 @@ import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
 import compare_port
 m = compare_port.m
 orig = m._autoconversion_sb
-def mut(c, dt, rhocld, qc, nc, qr, nr):
+def mut(c, dt, rhocld, qc, nc, qr, nr, *a, **kw):
     c = dict(c); c['au_k1'] = c['au_k1'] * (1.0 + 2.0**-50)
-    return orig(c, dt, rhocld, qc, nc, qr, nr)
+    return orig(c, dt, rhocld, qc, nc, qr, nr, *a, **kw)
 m._autoconversion_sb = mut
 sys.exit(compare_port.main())" || rcD=$?; echo "D rc=$rcD"
 echo "== F S2 1-ulp mutant"; rcF=0; TMPDIR_F=$(mktemp -d); XLA_FLAGS="$F_B" $PY -c "
@@ -88,20 +90,23 @@ import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
 import compare_port
 m = compare_port.m
 orig = m._sedi_vel_sphere
-def mut(c, sp, q, n, rhocorr):
+def mut(c, sp, q, n, rhocorr, *a, **kw):
     if sp == 'snow':
         c = dict(c); c['snow_alfa_q'] = c['snow_alfa_q'] * (1.0 + 2.0**-50)
-    return orig(c, sp, q, n, rhocorr)
+    return orig(c, sp, q, n, rhocorr, *a, **kw)
 m._sedi_vel_sphere = mut
 sys.exit(compare_port.main())" > "$TMPDIR_F/i.log" 2>&1 || rcI=$?
 grep -E "RESULT (whole call|port-vs)" "$TMPDIR_F/i.log" || true; echo "I rc=$rcI"
 grep -qE "RESULT whole call mcrph_ice_.*cells differ" "$TMPDIR_F/i.log" || rcI=99
-echo "== E pytest: new test + guardrail ratchets"
+echo "== S smooth-default gaps"; $PY "$PV/port/smooth_gaps.py" "$FX" ${GAPS_OUT:+--write "$GAPS_OUT"} || echo "S rc=$?"
+echo "== E pytest: new tests + guardrail ratchets"
 cd "$WT"; rcE=0
-$PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py 2>&1 | tail -5 || rcE=$?
+$PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py \
+  tests/atmosphere/microphysics/unit/test_icon_2mom_smooth.py 2>&1 | tail -15 || rcE=$?
 # ratchets: recorded, not gated here (pre-existing failures in files this branch does not touch)
 $PY -m pytest -q -p no:cacheprovider tests/test_no_hardcoded_constants.py tests/test_physics_contracts.py \
-  tests/test_no_inline_physics_coeffs.py tests/test_no_private_cross_imports.py 2>&1 | grep -E "^FAILED|passed|failed" || true
+  tests/test_no_inline_physics_coeffs.py tests/test_no_private_cross_imports.py tests/test_param_specs.py \
+  tests/unit/test_param_collector.py 2>&1 | grep -E "^FAILED|passed|failed" || true
 [ "$rcE" = 0 ] || { echo "GATE FAILED: test_icon_2mom rc=$rcE"; exit 1; }
 [ "$rcB" = 0 ] || { echo "GATE FAILED: bitwise lane B rc=$rcB"; exit 1; }
 [ "$rcD" = 4 ] || { echo "GATE FAILED: mutant lane D rc=$rcD (expected 4 = caught)"; exit 1; }
