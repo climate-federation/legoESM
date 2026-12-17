@@ -152,7 +152,7 @@ def test_budget_plot_measures_the_fixed_loader():
     sys.path.insert(0, str(REPO / "scripts" / "plot"))
     import plot_rce_checkpoint_budget as plot
     rows = plot.measure(str(REPO / "scripts" / "run" / "rce_checkpoint.py"))
-    for _, dW, _, W in rows:
+    for _, dW, _, W, _ in rows:
         assert abs(dW) <= RTOL * W
 
 
@@ -165,3 +165,71 @@ def test_evaporation_below_eos_floor_raises(tmp_path):
     path = rce_checkpoint.save(tmp_path, 1, 1.0, src)
     with pytest.raises(ValueError, match="EOS floor"):
         rce_checkpoint.load(path, _state(11)[0], hc=hc, reset_condensate=True)
+
+
+@pytest.mark.parametrize("scheme", ["morrison", "thompson", "seifert_beheng", "fast_sbm"])
+def test_auto_reset_verified_same_scheme_preserves_every_field(tmp_path, scheme):
+    import rce_checkpoint
+    n = _m().microphysics_n_tracers(scheme)
+    src, hc = _state(n)
+    src = _cloudy(src)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, microphysics=scheme)
+    with np.load(path) as d:
+        assert d["microphysics"].shape == ()
+        assert d["microphysics"].item() == scheme
+    out, step, t_s = rce_checkpoint.load(
+        path, _state(n)[0], hc=hc, auto_reset_condensate=True, microphysics=scheme)
+    assert (step, t_s) == (7, 42.0)
+    assert np.any(np.asarray(src.tracers.data[..., 1:6]) > 0)
+    assert np.any(np.asarray(src.tracers.data[..., 6:]) > 0)
+    for field in rce_checkpoint._FIELDS:
+        np.testing.assert_array_equal(getattr(out, field).data,
+                                      getattr(src, field).data)
+    _assert_closes(src, out, hc)
+
+
+@pytest.mark.parametrize("saved_scheme,target,n_ckpt,n_tmpl", [
+    (None, "morrison", 11, 11),  # legacy: equal slots do not prove identity
+    ("", "morrison", 11, 11),
+    ("morrison", None, 11, 11),
+    ("thompson", "seifert_beheng", 9, 9),  # distinct schemes, same slot count
+    ("kessler", "morrison", 3, 11),
+    ("morrison", "morrison", 9, 11),  # matching identity, mismatched layout
+    ("morrison", "morrison", 11, 9),
+])
+def test_auto_reset_unverified_checkpoint_converts_conservatively(
+        tmp_path, saved_scheme, target, n_ckpt, n_tmpl):
+    import rce_checkpoint
+    src, hc = _state(n_ckpt)
+    src = _cloudy(src)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, microphysics=saved_scheme)
+    out, _, _ = rce_checkpoint.load(
+        path, _state(n_tmpl)[0], hc=hc, auto_reset_condensate=True,
+        microphysics=target)
+    assert np.all(np.asarray(out.tracers.data[..., 1:]) == 0)
+    assert float(jnp.max(src.theta_prime.data - out.theta_prime.data)) > 1.0
+    _assert_closes(src, out, hc)
+
+
+def test_explicit_reset_overrides_verified_continuation(tmp_path):
+    import rce_checkpoint
+    src, hc = _state(11)
+    src = _cloudy(src)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, microphysics="morrison")
+    out, _, _ = rce_checkpoint.load(
+        path, _state(11)[0], hc=hc, microphysics="morrison",
+        auto_reset_condensate=True, reset_condensate=True)
+    assert np.all(np.asarray(out.tracers.data[..., 1:]) == 0)
+    _assert_closes(src, out, hc)
+
+
+def test_budget_plot_shows_same_scheme_preservation():
+    sys.path.insert(0, str(REPO / "scripts" / "plot"))
+    import plot_rce_checkpoint_budget as plot
+    rows = plot.measure(str(REPO / "scripts" / "run" / "rce_checkpoint.py"))
+    label, dW, dE, W, dC = rows[-1]
+    assert "verified" in label
+    assert W > 0
+    assert (dW, dE, dC) == (0.0, 0.0, 0.0)
+    # Planted old-policy path resets a nonzero condensate inventory.
+    assert rows[0][4] < -1.0

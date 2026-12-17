@@ -16,12 +16,15 @@ import numpy as np
 _FIELDS = ("u", "v", "w", "theta_prime", "rho_prime", "phis", "tracers")
 
 
-def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3) -> Path:
+def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
+         microphysics: str | None = None) -> Path:
     """Write ``ckpt_<step>.npz`` (and prune to the most recent ``keep_last``)."""
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     arrays = {f: np.asarray(getattr(state, f).data) for f in _FIELDS}
     path = ckpt_dir / f"ckpt_{step:09d}.npz"
+    if microphysics is not None:
+        arrays["microphysics"] = np.asarray(microphysics)
     np.savez(path, step=step, t_s=t_s, **arrays)
     # prune
     existing = sorted(ckpt_dir.glob("ckpt_*.npz"))
@@ -98,9 +101,17 @@ def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep):
 
 
 def load(path, state, reset_condensate: bool = False,
-         seed_numbers: bool = False, hc=None):
+         seed_numbers: bool = False, hc=None, *,
+         auto_reset_condensate: bool = False, microphysics: str | None = None):
     """Restore arrays from ``path`` onto ``state`` (a freshly-built template of the
     SAME shapes/dtype). Returns ``(state, step, t_s)``.
+
+    ``auto_reset_condensate`` preserves a verified continuation: the saved
+    nonempty scheme identity must equal ``microphysics`` and the tracer-array
+    shape must match the template. Otherwise it resets conservatively, including
+    legacy checkpoints without identity. Explicit ``reset_condensate`` always
+    resets, even with matching identity. The driver stamps the actual scheme
+    into each new checkpoint; slot count alone does not establish identity.
 
     Condensate is never deleted: whatever this loader does not carry over
     (``reset_condensate``, or checkpoint slots beyond the template's) is
@@ -119,6 +130,19 @@ def load(path, state, reset_condensate: bool = False,
     thermodynamic state (condensate re-forms within minutes of model time).
     """
     d = np.load(path)
+    if auto_reset_condensate:
+        saved_scheme = d["microphysics"] if "microphysics" in d else None
+        same_scheme = (
+            saved_scheme is not None and saved_scheme.shape == ()
+            and saved_scheme.dtype.kind == "U" and bool(microphysics)
+            and saved_scheme.item() == microphysics
+            and d["tracers"].shape == state.tracers.data.shape
+        )
+        reset_condensate = reset_condensate or not same_scheme
+        print("  rce_checkpoint.load: " + (
+            f"verified {microphysics} continuation; preserving condensate."
+            if same_scheme and not reset_condensate else
+            "resetting condensate to vapour with latent-heat removal."))
     dtype = state.u.data.dtype
     repl = {}
     theta_p = jnp.asarray(d["theta_prime"], dtype=dtype)

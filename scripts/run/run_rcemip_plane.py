@@ -2026,6 +2026,12 @@ def parse_args(argv=None):
                         "(morrison/thompson/p3/seifert_beheng): copying bare "
                         "condensate mass with zero number is inconsistent and "
                         "blows up. The new scheme re-grows condensate in minutes.")
+    p.add_argument("--restart-auto-reset-condensate", action="store_true",
+                   help="On restart, preserve condensate only when checkpoint "
+                        "scheme identity and tracer shape match this run; "
+                        "otherwise return condensate to vapour with latent-heat "
+                        "removal. Legacy checkpoints reset. An explicit "
+                        "--restart-reset-condensate always resets.")
     p.add_argument("--restart-seed-numbers", action="store_true",
                    help="On restart into a double-moment scheme, KEEP the "
                         "single-moment condensate mass (q_c/q_r) so updrafts "
@@ -2337,7 +2343,9 @@ def main():
         else:
             state, _start_step, _t0 = rce_checkpoint.load(
                 _rpath, state, reset_condensate=args.restart_reset_condensate,
-                seed_numbers=args.restart_seed_numbers, hc=hc)
+                seed_numbers=args.restart_seed_numbers, hc=hc,
+                auto_reset_condensate=args.restart_auto_reset_condensate,
+                microphysics=args.microphysics)
             print(f"  RESTART from {_rpath} at step {_start_step} "
                   f"(t={_t0:.0f}s, day {_t0/86400:.2f})")
     if args.vortex_seed_vmax > 0.0:
@@ -2675,7 +2683,8 @@ def main():
                   flush=True)
         if _ckpt_every and (i + 1) % _ckpt_every == 0:
             rce_checkpoint.save(args.output / "checkpoints", i + 1,
-                                (i + 1) * args.dt, state)
+                                (i + 1) * args.dt, state,
+                                microphysics=args.microphysics)
             print(f"  [checkpoint @ step {i+1}, day {(i+1)*args.dt/86400:.2f}]",
                   flush=True)
 

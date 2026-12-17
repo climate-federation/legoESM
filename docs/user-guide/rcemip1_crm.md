@@ -96,18 +96,18 @@ time mean against the published RCEMIP 300 K ranges with
 near-surface T and q_v, cold-point T and height, mid-tropospheric w RMS, peak
 cloud fraction.
 
-The wrapper applies `--restart-reset-condensate` to every **two-moment**
-production scheme. It keys on the production scheme, not on what the spin-up
-ran, so after the default Morrison spin-up it still discards the spun-up
-condensate: the restart returns all of it to water vapour and removes its
-latent heat from the temperature, so water and energy are conserved, and the
-scheme regrows condensate in minutes of simulated time. The flag exists for a
-Kessler checkpoint, whose bare condensate mass with zero number concentration
-is inconsistent and blows a two-moment run up; resuming such a checkpoint into
-a two-moment scheme without `--restart-reset-condensate` or
-`--restart-seed-numbers` is refused. `kessler` and `sundqvist` production legs
-get no flag; from a Morrison checkpoint the ice, snow and graupel they cannot
-carry is returned to vapour the same way.
+The wrapper applies `--restart-auto-reset-condensate` to **two-moment**
+production schemes. New checkpoints store the actual microphysics scheme.
+When that identity and the tracer-array shape match the production run, the
+loader preserves the full spun-up state, including condensate and number
+concentrations. It does not infer identity from the spin-up environment or slot
+count. Legacy checkpoints without scheme identity, cross-scheme checkpoints,
+and layout mismatches retain conservative conversion: condensate returns to
+vapour with its latent heat removed. Water and internal energy are conserved.
+Explicit `--restart-reset-condensate` still forces that conversion even for a
+verified continuation. `kessler` and `sundqvist` production legs get no reset
+flag; ice, snow and graupel beyond their tracer layout return to vapour with
+matching heat removal, as before.
 
 ## Configuration, and the traps
 
