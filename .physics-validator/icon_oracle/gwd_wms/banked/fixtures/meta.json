@@ -53,6 +53,12 @@
   "gcstar": 1.0,
   "klaunch": 93
  },
+ "band_l137c3_dt86400": {
+  "ptstep": 86400.0,
+  "fluxlaun": 1.09231,
+  "gcstar": 1.0,
+  "klaunch": 93
+ },
  "stress_dt1200_f2.5em03": {
   "ptstep": 1200.0,
   "fluxlaun": 0.0025,

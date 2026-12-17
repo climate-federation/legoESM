@@ -45,11 +45,12 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
    default arms (1200 / 3600 s, 2.5e-3 Pa): all widths 6.1e-2 (L137), 4.4e-2 (L32),
    1.0e-2 (STRESS), from the critical-speed and saturation widths; N^2 floor 8.6e-10,
    deposition 0 (limiter not binding), cap 0 (not reached).  Synthetic STRESS arm
-   (86400 s, 4 Pa): all 0.61 (speed width), deposition 1.4e-2, cap 0: UNCOVERED (vote G11).
-   The C1 cap (G14) is exact outside |x -+ 0.05| < 2.5e-4 m/s2 and no fixture tendency lands in
-   that band (the 69 capped cells of the 4 Pa arm lie beyond it; job 11794935); the smooth_clamp it
-   replaced measured 2.8e-3 there. Its hard limit is oracle-tested (cap mutant 70/72); its
-   gap test stores the zeros, its gradient test is skipped as vacuous.
+   (86400 s, 4 Pa): all 0.61 (speed width), deposition 1.4e-2, cap 0 (its 69 capped cells lie
+   beyond the band).  The C1 cap (G14) is exact outside |x -+ 0.05| < 2.5e-4 m/s2; the band
+   fixture (L137 column 3, 86400 s, 1.09231 Pa; votes G15-G19) puts a pre-cap tendency at
+   0.0498999535 m/s2 inside it: cap-width gap 4.5e-4 there (about 2e-5 m/s2), all widths
+   4.5e-2 (job 11797789).  The cap's hard limit is oracle-tested (cap mutant 76/78); its
+   stored gap and check_grads now run on the band column (no skip).
    Hard limit (every width 0) = ICON bitwise.
 
 ## Votes (author / GLM / codex -> majority)
@@ -70,19 +71,29 @@ saturation, deposition cap; vote V7 of the IFS port) are shared unchanged.
 | G11 | a switch still at zero gap is reported UNCOVERED, not iterated | A | A | A | A |
 | G12 | banked fixtures here, gaps json + tests in tests/atmosphere/ | A | A | A | A |
 | G13 | STRESS arm launch flux 1.0 -> 4.0 Pa (1.0 Pa left the cap unreached, max 0.0457 m/s2) | A | A | A | A |
+| G15 | cap-band fixture: one single-column fixture = an existing L137 column at 86400 s, launch flux f* bisected on the hard port (B whole new arm; C scale winds) | A | A | pending | A |
+| G16 | target pre-cap |x| = 0.05 - 1e-4 (inside band, below the cap) (B 0.05; C 0.05 + 1e-4) | A | A | pending | A |
+| G17 | column = the L137 column of 2-4 with the smallest f* (col 3) | A | A | pending | A |
+| G18 | bisection stop |peak - target| < 1e-7 m/s2, bracket [1, 4] Pa, <= 60 halvings | A | A | pending | A |
+| G19 | f* rounded to 6 significant digits, landed value re-measured in band (A full float64) | B | B | pending | B |
 | G14 | tendency cap form (codex review 1): A keep `smooth_clamp` (logaddexp; zero maps to ~2e-47 m/s2 at the default, ~3e-3 at width 0.5); B the repo's C1 band forms (exact zero, bitwise away from the cap, as the other ICON ports' limiters), gaps re-measured | A | B | B (review 1 recommendation) | B |
 
 G3 detail: the arm deck composes `mcfarlane+icon_wms`, as `amip_ifs49r1.yaml`
 composes `mcfarlane+ifs_wms` (production's orographic member kept).
 
-## Evidence (job 11794635, worktree b6a07c8ad8; banked/manifest.txt)
+## Evidence (job 11797789, worktree ff643d4601; banked/manifest.txt)
 
-- Oracle vs coverage build: 84/84 output arrays bitwise (12 fixtures x 7 outputs).
-- A, hard port vs oracle (XLA SSE4_2, no algsimp, jit, x64): 72/72 arrays bitwise
+Band fixture search: `compare_port.py --band-flux` (job 11797783): columns 0-1 never bracket
+the target (pre-cap ~1e-17); f* 1.3058 / 1.0923 / 1.1627 Pa for columns 2 / 3 / 4; column 3
+at 1.09231 Pa gives 0.049899953510139664 m/s2, and the oracle's banked value is the same
+double.  The 12 earlier fixtures re-ran byte-identical arrays.
+
+- Oracle vs coverage build: 91/91 output arrays bitwise (13 fixtures x 7 outputs).
+- A, hard port vs oracle (XLA SSE4_2, no algsimp, jit, x64): 78/78 arrays bitwise
   (raw tendencies, both fluxes, post-processed tendencies), launch level = ICON's klaunch
-  on all 12 fixtures.  No libm hooks needed: the hard path's exp/cos/sin run in CPython's
+  on all 13 fixtures.  No libm hooks needed: the hard path's exp/cos/sin run in CPython's
   math module (glibc), as in gfortran.
-- C, mutants: `nc` (21 phase speeds) 0/72 bitwise; `cap` (cap removed) 70/72 bitwise
+- C, mutants: `nc` (21 phase speeds) 0/78 bitwise; `cap` (cap removed) 76/78 bitwise
   (exit 4: two post-processed tendency arrays of the 4 Pa / 86400 s arm differ; 69 oracle
   cells sit at |0.05|, none in the STRESS column group, whose raw maxima are top-layer and
   fall to 0.025 after the x0.125).
@@ -91,7 +102,7 @@ composes `mcfarlane+ifs_wms` (production's orographic member kept).
   the lozpr branches (ngauss 1 / 2 / 4), sugwwms's icpl_gwd_prec > 0 and ksmax
   branches, dr_hook.  Traced-state MAX/MIN: N^2 floor and deposition cap: nonzero gaps above (aggregate evidence,
   they include the shared ZCRT fallback; no separate activation count);
-  the tendency cap's hard clip is reached (69 cells), its C1 band is not (UNCOVERED, G11).
+  the tendency cap's hard clip is reached (69 cells) and its C1 band by the band fixture.
 
 Per-width gaps: switching any one of the four 49r1 widths on also leaves the port's shared
 hard branch (`hard` = those four widths 0: the ZCRT eps fallback of vote V7), so their
@@ -108,11 +119,9 @@ on exit status; the cap mutant is gated on exit 4, not on WHERE it differs (obse
 post-processed arrays of the 4 Pa arm); no dedicated cap-knee, signed-zero or factor/cap
 order unit test (the 72/72 hard match covers the 69 capped cells and the top layer), and no
 1800 s `ptstep` check through the production composite (the factory test checks 1200 s at
-300 s standalone). These are "no test". Distinct from them, one test EXISTS BUT SKIPS:
-`test_gradient_at_the_default[tendency_cap_rel_width]` asserts the cap's stored gaps are all
-0 and then skips, because no fixture tendency lies in the cap's C1 band (UNCOVERED, G11), so a
-gradient through the band would be vacuous; it is the 1 skip in "22 passed, 1 skipped". Also
-recorded: ctypes `restype` and input-shape checks, the STRESS layer
+300 s standalone). These are "no test". The one test that skipped at 866f1b9ef7-e25608b54c,
+`test_gradient_at_the_default[tendency_cap_rel_width]` (no fixture in the cap's C1 band), now
+runs on the band fixture. Also recorded: ctypes `restype` and input-shape checks, the STRESS layer
 index and raw-N^2 assertions in run_oracle.py; IFS-worded error messages in the lane kernel.
 
 ## Review record
