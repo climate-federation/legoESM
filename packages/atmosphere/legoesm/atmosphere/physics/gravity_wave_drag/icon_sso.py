@@ -297,6 +297,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     zfi = fi_in - fis
     lo_sso = stdh > cfg.minsso_m
     lo_gwd = stdh > jnp.maximum(cfg.minsso_m, cfg.minsso_gwd_m)
+    stdh_div = jnp.where(lo_sso, stdh, 1.0)     # divisor: outputs are masked where not lo_sso
 
     # ---------------- sso_setup ----------------
     gamma = jnp.maximum(gamma, _GTSEC)
@@ -326,7 +327,8 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     zdp = pf - pfm1
     tsum = t + tm1
     dT = t - tm1
-    prho_h = 2.0 * ph[:-1] * zcons1 / tsum
+    ph_top = jnp.where(J == 1, ph[1], ph[:-1])      # finite placeholder when p_half[0] = 0
+    prho_h = 2.0 * ph_top * zcons1 / tsum
     pstab_h = 2.0 * zcons2 / tsum * (1.0 - c_pd * prho_h * dT / zdp)
     pstab_h = sw.max(pstab_h, _GSSEC)
     zsqst = jnp.sqrt(pstab_h)
@@ -344,7 +346,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     den = ph[mknul] - ph[mknub - 1]
     ulow = ulow / den
     vlow = vlow / den
-    znorm = sw.max(jnp.sqrt(ulow * ulow + vlow * vlow), _GVSEC)
+    znorm = sw.max(_sqrt0(ulow * ulow + vlow * vlow), _GVSEC)
     pvph_ke1 = znorm
 
     zu = _zu(ulow, sw.window(ulow))
@@ -373,8 +375,11 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
         K_crit = J <= kcrit                              # "j3 <= kcrit"
     else:
         c_crit = jnp.where(crit_rng, c_crit, 0.0)
-        # 1 - prod_{i >= j} (1 - c_i): a critical level at or below j
-        K_crit = 1.0 - jnp.cumprod((1.0 - c_crit)[::-1])[::-1]
+        # survival applied once (vote I1): at the first profile level (kknu2 - 1) the
+        # product over every critical level at or below it, above it 1 - c_j; MIN(tau,
+        # tau_below) carries the attenuation upward
+        surv = jnp.cumprod((1.0 - c_crit)[::-1])[::-1]
+        K_crit = 1.0 - jnp.where(J == kknu2 - 1, surv, 1.0 - c_crit)
 
     # Brunt-Vaisala frequency and density of the blocked layer (j3 = mi3h .. ke)
     in_stab = (J >= mknub + 1) & (J <= mknul) & (J >= mi3h)
@@ -399,7 +404,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     pri_h = sw.max(pstab_h * (rr * rr), rcrit)
 
     # envelope top kkenvh (cf. Lott-Miller eq. 4.8) and breaking top kkcrith
-    zwind = (ulow * u + vlow * v) / sw.max(jnp.sqrt(ulow * ulow + vlow * vlow), _GVSEC)
+    zwind = (ulow * u + vlow * v) / sw.max(_sqrt0(ulow * ulow + vlow * vlow), _GVSEC)
     zwind = sw.max(jnp.abs(zwind), _GVSEC)
     nq = zsqst / prho_h
     nqp1 = jnp.concatenate([nq[1:], nq[-1:]])         # half level j3 + 1 (j3 <= ke-1)
@@ -454,13 +459,13 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
         zggeenv = sw.max(1.0, jnp.sum(w_env * ((zfi + zfim1) / 2.0)))
         zblock = jnp.sum(w_env * zfi) / g
     zarg = (zggeenv - zggeo) / (zggeo + zgvar)
-    zzdep = _sqrt0(zarg) if sw.wc == 0 else sqrt_c1(zarg, sw.wp)
+    zzdep = _sqrt0(zarg) if sw.wp == 0 else sqrt_c1(zarg, sw.wp)
 
     # ---------------- gw_stress ----------------
     zeff = sw.pos(3.0 * stdh - zblock, 3.0 * stdh)
     zramp = jnp.maximum(0.0, jnp.minimum(1.0, (stdh - cfg.minsso_gwd_m)
                                          / jnp.maximum(_RAMP_MIN, cfg.minsso_gwd_m)))
-    tau_ke1 = (kdrag * prho_ke1 * sigma * (zeff * zeff) * 0.5 / stdh * pvph_ke1 * dmod
+    tau_ke1 = (kdrag * prho_ke1 * sigma * (zeff * zeff) * 0.5 / stdh_div * pvph_ke1 * dmod
                * jnp.sqrt(pstab_ke1) * zramp)
     tau_ke1 = jnp.where(lo_gwd, tau_ke1, 0.0)
 
@@ -506,7 +511,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     else:
         c_crh = jnp.where(in_crh, step_rel(znup - _FR_CRITH, _FR_CRITH, sw.wc), 0.0)
         anyc = c_crh[1]                                  # Fortran level 2
-        G = jnp.where(J > kknu, 1.0, (1.0 - c_crh) * anyc)
+        G = jnp.where(J > kknu, 1.0, anyc - c_crh)       # P(crossing above j) (vote I2)
         G = jnp.where(J == 1, 0.0, G)                    # "j3 > kkcrith"
         w_crh = jnp.concatenate([G[1:], jnp.ones((1,), dtype)]) - G
         lin = G * (1.0 - m_env)
@@ -515,7 +520,12 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     zdelp = ph[:-1] - ph_env
     zdelpt = ph_crh - ph_env
     ok = zdelpt != 0.0                                   # empty interval when 0 (hard)
-    tau_lin = ztau2 + (ztau3 - ztau2) * zdelp / jnp.where(ok, zdelpt, 1.0)
+    if sw.wc == 0:
+        tau_lin = ztau2 + (ztau3 - ztau2) * zdelp / jnp.where(ok, zdelpt, 1.0)
+    else:   # soft endpoints: keep the fraction in [0, 1], C1, exact inside (vote I3)
+        f = zdelp / jnp.where(ok, zdelpt, 1.0)
+        f = f - positive_part_rel(f - 1.0, 1.0, sw.wc) + positive_part_rel(-f, 1.0, sw.wc)
+        tau_lin = ztau2 + (ztau3 - ztau2) * f
     tau_lin = jnp.where(ok, tau_lin, ztau2)
     ptau = jnp.concatenate([_sel(lin, tau_lin, ptau[:-1]), ptau[-1:]])
     ptau = jnp.where(lo_gwd, ptau, 0.0)
@@ -532,8 +542,8 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     zcs = zcs * zcs
     zss = 1.0 - zcs
     zzd1 = zb * zcs + zc * zss
-    zconb = dt * cfg.gkwake * sigma / (2.0 * stdh)
-    zabsv = 0.5 * jnp.sqrt(u * u + v * v)
+    zconb = dt * cfg.gkwake * sigma / (2.0 * stdh_div)
+    zabsv = 0.5 * _sqrt0(u * u + v * v)
     zratio = (zcs + gamma * zss) / (gamma * zcs + zss)
     zbet = sw.pos(2.0 - 1.0 / zratio, 2.0) * zconb * zzdep * zzd1 * zabsv
     zbet = zbet * fac_sfc * jnp.minimum(1.0, cfg.blockred * stdh / (zfi / g))

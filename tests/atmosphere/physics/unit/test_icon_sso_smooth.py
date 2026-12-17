@@ -100,3 +100,34 @@ def test_gradient_finite_on_every_column(name):
         f, x = _loss(name, i, cp.WIDTHS)
         for gk in jax.grad(f, argnums=(0, 1, 2))(*x):
             assert np.all(np.isfinite(np.asarray(gk))), f"{name}[{i}]"
+
+
+@pytest.mark.parametrize("case", ["flat_stdh0", "calm_uv0", "p_top0"])
+def test_gradient_finite_on_degenerate_inputs(case):
+    """Masked branches must not leak NaN into gradients (vote I4): stdh = 0 (flat terrain,
+    0/0 before the lo_sso mask), u = v = 0 (sqrt at 0 in the wind norms), p_half[0] = 0
+    (top placeholder density).  Gradient w.r.t. (u, v, T, p_half), all-default widths and
+    hard form."""
+    z, m, c = CASES["l90_default"]
+    i = m["columns"].index("westerly")
+    a = {k: jnp.asarray(z[f"in_{k}"][i:i + 1]) for k in (
+        "p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
+        "sigma", "lat_mask", "sfcfric_fac")}
+    if case == "flat_stdh0":
+        a.update(std=jnp.zeros_like(a["std"]), sigma=jnp.zeros_like(a["sigma"]))
+    elif case == "calm_uv0":
+        a.update(u=jnp.zeros_like(a["u"]), v=jnp.zeros_like(a["v"]))
+    else:
+        a.update(p_half=a["p_half"].at[:, 0].set(0.0))
+    for widths in (cp.WIDTHS, cp.HARD):
+        cfg = isso.IconSSOConfig(**m["params"], **widths)
+
+        def f(u, v, t, ph, cfg=cfg):
+            o = isso.icon_sso_drag(
+                a["p_full"], ph, a["geo_full"], t, u, v,
+                SSOFields(a["std"], a["gamma"], a["theta"], a["sigma"]), geo_sfc=a["geo_sfc"],
+                lat_mask=a["lat_mask"], sfcfric_fac=a["sfcfric_fac"], dt=m["dt"], cfg=cfg,
+                g=c["g"], R_d=c["R_d"], c_pd=c["c_pd"])
+            return jnp.sum(o.dudt + o.dvdt) * m["dt"] + jnp.sum(o.taux_sfc + o.tauy_sfc)
+        for gk in jax.grad(f, argnums=(0, 1, 2, 3))(a["u"], a["v"], a["T"], a["p_half"]):
+            assert np.all(np.isfinite(np.asarray(gk))), (case, widths is cp.HARD)
