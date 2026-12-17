@@ -157,6 +157,8 @@ def test_deepmip_eocene_decks_build(co2, tmp_path):
     assert a.gravity_wave_drag == "mcfarlane" and a.mcfarlane_effgw_oro == 0.125
     assert a.subgrid_orography_path.endswith("deepmip_eocene_sso_2deg.nc")
     assert c.ocean_H_max_m == 6100.0 and c.ocean_nlev == 20 and c.ocean_tracer_dt_level_ratio is None
+    # the production deck's balanced p_s del4 reaches the Eocene runs, on the shared core
+    assert (a.dycore.mpas_ps_del4_t_ref_K, a.dycore.vertical_form) == (300.0, "as83")
     a.validate_strict()
 
 

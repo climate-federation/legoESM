@@ -676,6 +676,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="mpas_damping_exp_del4",
                         help="spacing exponent of the per-edge del4 / ps del4 / "
                              "ldiv4 damping")
+    parser.add_argument("--mpas-ps-del4-t-ref-k", type=float,
+                        default=_DYCORE_DEFAULTS.mpas_ps_del4_t_ref_K,
+                        dest="mpas_ps_del4_t_ref_K",
+                        help="reference temperature [K] of the MPAS surface-pressure "
+                             "del4: diffuses p_s*exp(phis/(R_d*T_ref)); 0 = raw p_s")
     parser.add_argument("--mpas-vert-advection-scheme",
                         choices=("upwind", "van_leer", "sb", "ppm"),
                         default=_DYCORE_DEFAULTS.mpas_vert_advection_scheme,
@@ -2086,7 +2091,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--microphysics", type=str, default="sundqvist",
                         choices=["none", "kessler", "sundqvist",
                                  "seifert_beheng", "morrison", "thompson",
-                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc"])
+                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc",
+                                 "icon_graupel", "icon_aes_graupel"])
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
@@ -3463,6 +3469,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         mpas_edge_scaled_damping=args.mpas_edge_scaled_damping,
         mpas_damping_exp_del2=args.mpas_damping_exp_del2,
         mpas_damping_exp_del4=args.mpas_damping_exp_del4,
+        mpas_ps_del4_t_ref_K=args.mpas_ps_del4_t_ref_K,
         spectral_sponge_nu_top_m2s=(args.spectral_sponge_nu_top_m2s
                                     if args.spectral_sponge_nu_top_m2s is not None else 0.0),
         tracer_vertical_scheme=args.tracer_vertical_scheme,

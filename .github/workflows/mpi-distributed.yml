@@ -36,7 +36,7 @@ jobs:
         # resolver luck. requirements_mpi.txt supplies pinned mpi4py/mpi4jax.
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python scripts/experiment/install_federation.py --all --extras dev
           pip install -r requirements_mpi.txt
 
       - name: Run MPI Distributed Halo Tests (np=2,3,6)
