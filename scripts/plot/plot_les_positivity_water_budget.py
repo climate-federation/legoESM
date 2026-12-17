@@ -119,12 +119,13 @@ def plot_closure_log(log, out):
             ax.semilogy([int(r[1]) for r in rows],
                         [max(float(r[col]), 1e-18) for r in rows], "o-", label=name, color=color)
         ax.set_xticks(range(1, 6), ["cloud", "rain", "ice", "snow", "graupel"])
-        ax.set_ylabel(f"{label} relative column budget error [1]")
+        ax.set_ylabel("Relative column budget error [1]")
+        ax.set_title(label)
         ax.set_xlabel("Species with negative column total")
         ax.legend(fontsize=8)
     fig.suptitle("LES positivity: synthetic instantaneous repair, 10 columns, x64\n"
-                 "Each case also has a second liquid/ice deficit; exact zero plotted at 1e-18")
-    fig.tight_layout()
+                 "Each case also has a second liquid/ice deficit; exact zero plotted at 1e-18", fontsize=12)
+    fig.tight_layout(rect=(0, 0, 1, 0.88))
     out.mkdir(parents=True, exist_ok=True)
     fig.savefig(out / "b6_closure.png", dpi=140)
 
