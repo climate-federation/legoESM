@@ -283,8 +283,7 @@ FIXTURES = [
 ]
 
 
-def fixtures(consts):
-    from legoesm.atmosphere.physics.gravity_wave_drag.icon_sso import icon_sso_lat_mask
+def fixtures(consts, oracle):
     g, rd, cpd = consts["g"], consts["R_d"], consts["c_pd"]
     for name, ke, top, expo, cols, over, dt in FIXTURES:
         zh, zf = _grid(ke, top, expo)
@@ -297,7 +296,8 @@ def fixtures(consts):
         rows = []
         for cname, c, std, gam, th, sig, lat, fric in built:
             c.update(geo_sfc=0.0, std=std, gamma=gam, theta=th, sigma=sig,
-                     lat_mask=float(icon_sso_lat_mask(np.radians(lat))), sfcfric_fac=fric)
+                     lat_mask=float(oracle.lat_mask(np.radians([lat]))[0]),   # oracle's mask (vote M2)
+                     sfcfric_fac=fric)
             rows.append(c)
         a = {k: np.array([r[k] for r in rows], dtype=np.float64) for k in IN}
         yield name, a, prm, dt, [b[0] for b in built]
@@ -315,7 +315,7 @@ def cmd_fixtures(lib, out_dir):
     meta, bad = {"constants": consts}, []
     lat = np.radians(np.array(LAT_SWEEP_DEG))
     np.savez_compressed(out_dir / "lat_mask.npz", in_lat=lat, out_mask=o.lat_mask(lat))
-    for name, a, prm, dt, cnames in fixtures(consts):
+    for name, a, prm, dt, cnames in fixtures(consts, o):
         before, out = o.sso(a, prm, dt)
         np.savez_compressed(out_dir / f"{name}.npz", **{f"in_{k}": v for k, v in before.items()},
                             **{f"out_{k}": v for k, v in out.items()})
@@ -339,10 +339,12 @@ def cmd_compare(a, b):
         return 1
     for fa in sorted(a.glob("*.npz")):
         za, zb = np.load(fa), np.load(b / fa.name)
-        ka = sorted(x for x in za.files if x.startswith("out_"))
-        if not ka or ka != sorted(x for x in zb.files if x.startswith("out_")):
-            print(f"RESULT compare {a.name} vs {b.name}: {fa.stem} output keys differ or empty")
-            return 1
+        ka = ["out_mask"] if fa.stem == "lat_mask" else sorted(
+            [f"out_{k}" for k in OUT] + ["out_k_envelope", "out_gamma_after"])     # vote M1
+        for z in (za, zb):
+            if sorted(x for x in z.files if x.startswith("out_")) != ka:
+                print(f"RESULT compare {a.name} vs {b.name}: {fa.stem} output keys != {ka}")
+                return 1
         for k in ka:
             n += 1
             if not same(za[k], zb[k]):

@@ -82,8 +82,8 @@ for n in oracle cov; do
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tail -3 || fail "oracle vs cov"
 (cd "$OUT/build_cov/obj" && for f in mo_sso_cosmo; do
-   gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1; command cp -f "$f.f90.gcov" "$OUT/" 2>/dev/null || true; done)
-$PY - "$OUT" <<'PYEOF' | tee "$OUT/coverage.txt"
+   gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1; command cp -f "$f.f90.gcov" "$OUT/"; done) || fail "gcov report"
+$PY - "$OUT" <<'PYEOF' | tee "$OUT/coverage.txt" || fail "coverage report"
 import re, sys, pathlib
 out = pathlib.Path(sys.argv[1])
 for f in sorted(out.glob("*.f90.gcov")):
@@ -101,6 +101,7 @@ for f in sorted(out.glob("*.f90.gcov")):
         print(f"  untaken-branch {f.name.split('.')[0]}:{n}: {t[:110]}")
     for n, t in never:
         print(f"  never-executed {f.name.split('.')[0]}:{n}: {t[:110]}")
+sys.exit(0 if any(out.glob("mo_sso_cosmo.f90.gcov")) else 1)       # vote M3: no report, no pass
 PYEOF
 FX=$OUT/fix_oracle
 cd "$OUT"

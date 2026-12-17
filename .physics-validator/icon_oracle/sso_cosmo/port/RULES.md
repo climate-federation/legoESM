@@ -151,6 +151,9 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | K3 | soft fraction clamp factored as `_clamp01`, unit-tested (bounded, exact inside, C1) | A | A | A | A |
 | L1 | K3 test slope bound corrected 1 -> 4/3 (analytic peak of 4t - 3t^2) + join continuity (codex round 4; the K3 bound was the test's error, not the code's) | A | A | A | A |
 | L2 | oracle-vs-coverage compare requires the full expected file set and equal non-empty output keys | A | A | A | A |
+| M1 | compare requires the exact expected output keys per archive (codex round 5) | A | A | A | A |
+| M2 | fixture `lat_mask` inputs from the Fortran oracle, not the port's helper | A | A | A | A |
+| M3 | oracle job fails without a gcov report for mo_sso_cosmo | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
