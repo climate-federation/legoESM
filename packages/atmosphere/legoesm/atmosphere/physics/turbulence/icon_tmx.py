@@ -81,7 +81,10 @@ into a cancellation of two ``O(Ri)`` terms (float32 JVP 7.2 / VJP 8.0 against 14
 float64 derivative to 1e-3 from ``mech_prod = 1e-10`` up (test).  KNOWN LIMITATION: at the
 hard limit (ICON's form), and for ``1e-28 < mech_prod < ~1e-21`` on the quartic branch
 (``dRi/dmp = -2 N2 / mp**2`` overflows float32), float32 gradients are not reliable; use
-x64 there.  ``mech_prod = 0`` is handled.
+x64 there.  ``mech_prod = 0`` is handled.  Also float32 (vote V32): in very stable layers
+``0.5 mp q`` underflows (e.g. ``mp = 1e-10``, ``N2 = 1e-3``, Louis factor 10: ``q ~ 2e-36``),
+so the Louis root and its derivative are 0 instead of ~1e-23 s-1; the cell viscosity is
+``MAX(km_min, .)`` there anyway.
 ``ICON_TMX_HARD_LIMIT`` recovers ICON bitwise on the banked fixtures under the
 oracle compare's glibc ``pow`` hook and XLA CPU flags (``.physics-validator/
 icon_oracle/aes_tmx/RULES.md``).

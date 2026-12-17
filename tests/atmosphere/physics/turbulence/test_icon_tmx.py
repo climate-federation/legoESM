@@ -246,9 +246,14 @@ def test_energy_budget_dissipation_factor():
         j, z = _bank(case)
         f = float(z["set_dissipation_factor"])
         dt = float(z["in_dtime"])
-        heat, dke, _, _ = tmx.update_energy_tendencies(dt, f, j("mair"), j("cvair"), j("q_snocpymlt"), j("u"),
-                                                       j("u_new"), j("v"), j("v_new"), j("temp"),
-                                                       jnp.zeros_like(j("temp")))
+        tend0 = jnp.asarray(np.random.default_rng(1).normal(0.0, 1e-4, z["in_temp"].shape))
+        heat, dke, tend, new_ta = tmx.update_energy_tendencies(dt, f, j("mair"), j("cvair"), j("q_snocpymlt"),
+                                                               j("u"), j("u_new"), j("v"), j("v_new"), j("temp"),
+                                                               tend0)
+        # the diagnosed heat is what the temperature update deposits: cvair dT/dt = heating
+        np.testing.assert_allclose(z["in_cvair"] * (np.asarray(tend) - np.asarray(tend0)), np.asarray(heat),
+                                   rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(np.asarray(new_ta), z["in_temp"] + np.asarray(tend) * dt, rtol=1e-14)
         ke_loss = (0.5 * z["in_mair"] * (z["in_u"] ** 2 - z["in_u_new"] ** 2 + z["in_v"] ** 2
                                          - z["in_v_new"] ** 2)).sum(axis=1) / dt
         col = np.asarray(heat).sum(axis=1)

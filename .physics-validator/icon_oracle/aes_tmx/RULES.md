@@ -70,9 +70,9 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
   `km_const_scaled`, `fine_grid`, `nan_signed_zero`, `nan_signed_zero_classic`; 24 columns x 40 levels each;
   the nan_* cases are hard-limit only, NaN compared by position). `banked/manifest.txt`.
 - Port vs oracle, hard limit: all arrays BITWISE in eager (op-by-op) execution, with the glibc pow
-  hook and with XLA's pow (both gated in CI). Under `jax.jit` only the closure's agreement to
+  hook and with XLA's pow (both asserted by `tests/atmosphere/physics/turbulence/test_icon_tmx.py`; NOT run by the GitHub CI jobs, which skip this directory: V25, coordinator item). Under `jax.jit` only the closure's agreement to
   rtol 1e-13 is tested; bitwise is not claimed for jitted execution. Mutant control (repo normalised Thomas order instead of T3): arrays downstream
-  of the implicit solve differ (the compare can fail; asserted in CI).
+  of the implicit solve differ (the compare can fail; asserted in the same test file).
 - Coverage (`banked/coverage.txt`, gcc 10.2 gcov -b -c): `mo_tmx_smagorinsky` 100 % lines,
   extracted `mo_vdf_atmo` routines 99 %, `mo_nh_vert_interp_les` routines 97 %, `mo_tmx_numerics`
   63 % (unexecuted = stage-2 edge/vertex helpers and `step_forward_explicit_euler`, not ported).
@@ -119,7 +119,7 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V12 | tests in tests/atmosphere/physics/turbulence/ | A | A | A |
 | V13 | gaps per field + all-default, per case, per column, 5 outputs | A | A | A |
 | V14 | gradient tests: check_grads + VJP differs from hard, FD-sweep fallback | A | A | A |
-| V15 | CI bitwise subprocess + mutant asserted not bitwise | A | A | A |
+| V15 | test-suite bitwise subprocess + mutant asserted not bitwise ("CI" in the original wording; the GitHub jobs do not run it, V25) | A | A | A |
 | V16 | port Update_energy_tendencies now (transcribed oracle O3, `dissipation_factor` field = ICON default 1.0, appended fixture draws, 0.6 in km_const_scaled) | A | A | A |
 | V17 | add `fine_grid` case (areas 1e4..3e6 m2) so the mixing-length MIN takes both arms | A | A | A |
 | V18 | keep `MIN(max_turb_scale, .)` hard (grid-only inputs) | A | A | A |
@@ -136,6 +136,7 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V29 | RETRACTED (premise refuted, see V30): float32 derivative overflow for 1e-28 < mp < ~1e-21: document + pin (B) vs reformulate the smooth form (A/C) | B | B | B |
 | V30 | smooth default: 0.5 mp inside the homogeneous max_rel, convective branch without Ri (A) vs keep ICON form + document (B); measured fp32 JVP 7.2 / VJP 8.0 vs 14.4 at mp = 1e-10 | A | A | A |
 | V31 | dissipation_factor < 1: keep ICON's update, document (1-f) KE leaving the budget + closure test (A) vs also return the residual (B) | A | A | A |
+| V32 | float32 underflow of 0.5 mp q in very stable layers: document (B) vs reformulate as product of roots (A) | B | B | B |
 
 ## Review record
 
@@ -199,3 +200,11 @@ the denominator is MAX(eps, mp) = eps > 0). codex FIX:
 - the V29 fp32 test pinned only forward mode -> measured both modes: gradients are finite but WRONG
   well outside the window (cancellation), V29 retracted; smooth default reformulated (V30), fp32
   vs fp64 derivative test at 1e-3, positive-homogeneity test of the smooth MAX.
+Round 6 (head ef1c1fa94c): GLM SHIP (riders: mp < 0 and mp = 0 with |N2| = inf differ only on
+unreachable inputs; the near-neutral max_rel blend is the voted smoothing, gap stored). codex FIX:
+- fp32 quartic-branch dRi/dmp overflow just above the floor: the window V30 voted to document; not
+  re-opened.
+- fp32 underflow of 0.5 mp q in very stable layers -> documented KNOWN LIMITATION (V32).
+- the V31 closure test discarded the temperature outputs -> asserts cvair dT = heating and the
+  returned new temperature.
+- RULES.md said "gated in CI": false (GitHub jobs skip this directory, V25) -> wording corrected.
