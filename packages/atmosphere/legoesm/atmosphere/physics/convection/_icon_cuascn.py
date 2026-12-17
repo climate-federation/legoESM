@@ -102,14 +102,16 @@ ZENTR_MIN = 0.5          # :430  floor of the CAPE-dependent entrainment factor
 # ICON oracle fixtures (switch_scales.measure on the exact run, compare_port.py
 # --stage cumastrn --smooth scales); discarded lanes included. ---
 _W_REL = 0.01
-_S_MF = 1.0       # [kg m-2 s-1] mass flux, entrainment/detrainment per level
-_S_COND = 1.0     # [kg/kg] cloud water, rain, cloud ice
-_S_T = 1.0        # [K] temperature against RTT / RTBER
-_S_BUO = 1.0      # [K] virtual-temperature buoyancy
-_S_PRES = 1.0     # [Pa] cloud depth against ZDRAIN
-_S_CAPE = 1.0     # [J/kg] CAPE against its threshold
-_S_KE = 1.0       # [m2 s-2] updraught kinetic energy
-_S_VEL = 1.0      # [m/s] updraught velocity
+# _S_*: 2nd percentile of |distance to the switch| over the fixtures, measured
+# by switch_scales.measure (compare_port --smooth scales) at pin 4dd0bc1757 (vote R4)
+_S_MF = 2.87e-3       # [kg m-2 s-1] mass flux, entrainment/detrainment per level
+_S_COND = 1.0e-8     # [kg/kg] cloud water, rain, cloud ice
+_S_T = 1.12        # [K] temperature against RTT / RTBER
+_S_BUO = 0.02      # [K] virtual-temperature buoyancy
+_S_PRES = 2.69e3     # [Pa] cloud depth against ZDRAIN
+_S_CAPE = 6.76e3     # [J/kg] CAPE against its threshold
+_S_KE = 0.1       # [m2 s-2] updraught kinetic energy
+_S_VEL = 10.9      # [m/s] updraught velocity
 _W_MF, _W_COND, _W_T, _W_BUO, _W_PRES, _W_CAPE, _W_KE, _W_VEL = (
     _W_REL * v for v in (_S_MF, _S_COND, _S_T, _S_BUO, _S_PRES, _S_CAPE, _S_KE, _S_VEL))
 _W_ONE = _W_REL                     # O(1) ratios against 1 (and the RH shape)

@@ -70,9 +70,11 @@ ZBIDIAG_EPS = 1.0e-35    # cubidiag pivot guard
 # ICON oracle fixtures (switch_scales.measure on the exact run); discarded lanes
 # included. ---
 _W_REL = 0.01
-_S_QDEF = 1.0     # [kg/kg] saturation deficit
-_S_TFRZ = 1.0     # [K] temperature against RTT
-_S_PFLX = 1.0     # [kg m-2 s-1] precipitation fluxes and their bounds
+# _S_*: 2nd percentile of |distance to the switch| over the fixtures, measured
+# by switch_scales.measure (compare_port --smooth scales) at pin 4dd0bc1757 (vote R4)
+_S_QDEF = 1.58e-6     # [kg/kg] saturation deficit
+_S_TFRZ = 1.29     # [K] temperature against RTT
+_S_PFLX = 1.34e-8     # [kg m-2 s-1] precipitation fluxes and their bounds
 _W_QDEF, _W_TFRZ, _W_PFLX = (_W_REL * v for v in (_S_QDEF, _S_TFRZ, _S_PFLX))
 
 

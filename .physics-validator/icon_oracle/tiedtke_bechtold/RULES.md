@@ -105,6 +105,30 @@ guard uses its full update predicate; call-site wiring test (per-class IfsSmooth
 phase split, traced with eval_shape) so replacing a TIME/VEL/HEAT site's call by a hard form goes red
 (pins call counts, not data flow).
 
+R1-R8 RULE 5 in the callees (2026-12-17; author 1, GLM 1, codex 1 on every item): R1 smoothed sites =
+the value switches of CUININ/CUBASEN (SE/VAP/TEX floors, RH and mixing caps, condensate, CAPE
+increment, cloud-base KE), CUASCN (entrainment caps, organised-entrainment CAPE ramp, mid-level MF
+cap, re-init on negative buoyancy, precipitation onset in condensate AND cloud depth, rain
+fall-out, freezing, KE/velocity floors, detrainment), CUDLFSN/CUDDRAFN (DD entrainment and
+buoyancy, KE floor), CUFLXN (melting, freezing, sub-cloud evaporation, negative-flux fixer); R2
+kept hard = level/flag/type switches (cloud-top level, departure level, DD start level, kctop/kcbot,
+ktype, ldcum, implicit-solve masks in CUDTDQN/CUDUDV): KNOWN DIFFERENCE, as the IFS port; R3 one
+flag: the glue's IfsSmooth passed to every callee, callee default sm=None = exact; R4 per-module
+widths, 0.01 x the 2nd percentile of |distance| over the fixtures (switch_scales.measure), O(1)
+ratios 0.01 x the threshold; R5 reuse _ifs_thermo CUADJTQ/FOE* with their IFS widths; R6 promote
+the IFS helpers cap_min, nonneg_precip, cloud_to_rain (public, width keyword); R7 tests mirror the
+glue's (hard bitwise per stage, per-column gap bank re-measured as smooth_gaps.json, per-class
+check_grads, whole-scheme gradients, call counts extended to the callees; FD vs AD reported, not
+asserted); R8 sm.op in Fortran operand order, `if sm.hard:` verbatim where the smooth form needs a
+different expression.
+
+S1-S6 SUCUMF (author 1, GLM 1, codex 1 on every item): S1 icon_sucumf in _icon_cumastrn.py; S2
+ICON_TUNE_DEFAULTS dict, keyword overrides, unknown keys raise; S3 default path only (every logical
+flag .FALSE., icapdcycl 0, itype_parcel_ascent 1), anything else raises, each flag individually;
+S4 python floats + math.log in Fortran order; S5 bitwise vs the banked oracle state on 12/12
+fixture files + mutant (ZRES_THRESH 19 km, caught 6/12) + compare harness builds p from the port;
+S6 argument rsltn_m.
+
 ## Evidence
 
 - thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;
@@ -140,8 +164,9 @@ phase split, traced with eval_shape) so replacing a TIME/VEL/HEAT site's call by
 ## Not covered (UNCOVERED, not "passing")
 
 CUASCN second call (`IF (lmfit)`, lmfit = .FALSE. at the default): not executed in the trace,
-port untested there. SUCUMF (phy_params setup) not ported; the compare reads phy_params from
-the banked oracle state and lmfmid/tune_capethresh from the trace dumps.
+port untested there. SUCUMF: only its default path is ported (S3); the flag branches
+(lshallow_only, lgrayzone_deepconv, lmflimiter_off, lrestune_off, stochastic, icapdcycl >= 2, ...)
+raise and are UNCOVERED.
 Preconditions taken from ICON's loop bounds, not guarded: KCBOT <= KLEV-1 (V2); KCTOP0 >= 1
 (CUMASTRN passes ICTOP0 = KLEV, mo_cumaster :689; CUASCN :416 resets it to MAX(JK,2) where
 PAPH < 400 hPa in non-convective columns).

@@ -209,6 +209,34 @@ def test_cumastrn_invariants_can_fail():
         assert failing(good, dict(x, **{k: np.array([v])})) == {"k700/k950 in MSEE range"}
 
 
+def test_sucumf_bitwise_vs_icon_oracle():
+    """Votes S5a: the ported SUCUMF (default path) equals every SUCUMF scalar of the oracle
+    state bitwise on all 12 fixture files (4 arms x 3 PMEAN profiles); the end-to-end
+    CUMASTRN tests build their parameters from it (S5c)."""
+    r = _run("--stage", "sucumf")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert ("RESULT sucumf port-vs-oracle stage=sucumf libm_exp=False mutant=None: "
+            "12/12 bitwise ALL BITWISE") in r.stdout
+
+
+def test_sucumf_mutant_is_caught():
+    """S5b non-vacuity: the 20 km resolution threshold moved to 19 km changes the 13 km arms."""
+    r = _run("--stage", "sucumf", "--mutant", "sucumf_zres")
+    assert r.returncode == 0 and "6/12 arrays differ (CAUGHT)" in r.stdout, r.stdout[-3000:]
+
+
+def test_sucumf_nondefault_raises():
+    """S3: only SUCUMF's default path is ported; S2: unknown tune keys raise."""
+    from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
+    pm = np.linspace(1.0e3, 1.0e5, 10)
+    assert M.icon_sucumf(13.0e3, pm, 9.80665, lshallow_only=False)["kcon2"] >= 2
+    for kw in (dict(lshallow_only=True), dict(lmflimiter_off=True), dict(icapdcycl=3),
+               dict(itype_parcel_ascent=2), dict(not_a_flag=False), dict(tune={"entrorgx": 1.0})):
+        with pytest.raises(ValueError):
+            M.icon_sucumf(13.0e3, pm, 9.80665, **kw)
+    assert M.icon_sucumf(13.0e3, pm, 9.80665, tune={"entrorg": 1e-3})["entrorg"] == 1e-3
+
+
 M_DEFAULT = dict(itype_parcel_ascent=1, lstoch_expl=False, lstoch_deep=False, lmsgwam=False)
 
 
@@ -230,9 +258,10 @@ def test_icon_cumastrn_nondefault_switch_raises():
         M.icon_cumastrn(None, 1, 1, 1.0, {}, {"pertb": None})
 
 
-# RULE 5, CUMASTRN glue (votes S1-S11, F1-F6, E1-E3): smooth switches (hard_switches=False).
-# The hard limit is test_cumastrn_bitwise_vs_icon_oracle (hard_switches=True, 408/408).
-SMOOTH = json.loads((PV / "banked" / "smooth_glue_gaps.json").read_text())
+# RULE 5, CUMASTRN glue (votes S1-S11, F1-F6, E1-E3) and callees (votes R1-R8): smooth
+# switches (hard_switches=False, one IfsSmooth passed to every callee).  The hard limit is
+# test_cumastrn_bitwise_vs_icon_oracle (hard_switches=True, 408/408) and the stage tests.
+SMOOTH = json.loads((PV / "banked" / "smooth_gaps.json").read_text())
 
 
 @pytest.fixture(scope="module")
@@ -276,8 +305,9 @@ def test_cumastrn_budgets(smooth_run):
 
 
 def test_cumastrn_smooth_gradients():
-    """Gradient at the smooth default through the whole glue (every float output in the
-    loss): finite in every case, nonzero in every convecting one (callees still hard)."""
+    """Gradient at the smooth default through the whole scheme (every float output in the
+    loss): finite in every case, nonzero in every convecting one (vote R7c; FD vs AD is
+    reported, not asserted: the structural switches stay hard)."""
     r = _runf(FIX, "--libm-exp", "--smooth", "grads")
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert "RESULT smooth grads: 12/12 cases finite; 12/12 convecting cases nonzero" in r.stdout
@@ -308,23 +338,51 @@ def test_cumastrn_smooth_cap_and_sqrt_check_grads():
         assert M._seq_cap(sm, on, jnp.float64(0.5), jnp.float64(1.0), jnp.float64(1.0)) == 0.5
 
 
-# Vote G9: each smoothed glue site's primitive at its class width, inside the window.
-_SITES = [  # (class, form, operands in units of the window w; inside the window)
-    ("MF", "min", (0.5, 0.0)), ("MF", "max", (0.5, 0.0)), ("MF", "pos", (0.5,)),
-    ("DH", "max", (0.5, 0.0)), ("CAPE", "min", (0.5, 0.0)), ("CAPE", "max", (0.5, 0.0)),
-    ("HEAT", "max", (0.5, 0.0)), ("TIME", "max", (0.5, 0.0)), ("VEL", "min", (0.5, 0.0)),
-    ("VEL", "max", (0.5, 0.0)), ("RATE", "pos", (0.5,)), ("DDQF", "lt", (0.0, 0.1)),
-    ("QLIM", "pos", (0.5,)), ("LUDE", "pos", (0.5,)), ("SATFR", "le", (0.0, 0.1))]
+# Votes G9/R7c: each smoothed site's primitive at its class width, inside the window.
+_SITES = [  # (module, class, form, operands in units of the window w; inside the window)
+    ("cumastrn", "MF", "min", (0.5, 0.0)), ("cumastrn", "MF", "max", (0.5, 0.0)),
+    ("cumastrn", "MF", "pos", (0.5,)), ("cumastrn", "DH", "max", (0.5, 0.0)),
+    ("cumastrn", "CAPE", "min", (0.5, 0.0)), ("cumastrn", "CAPE", "max", (0.5, 0.0)),
+    ("cumastrn", "HEAT", "max", (0.5, 0.0)), ("cumastrn", "TIME", "max", (0.5, 0.0)),
+    ("cumastrn", "VEL", "min", (0.5, 0.0)), ("cumastrn", "VEL", "max", (0.5, 0.0)),
+    ("cumastrn", "RATE", "pos", (0.5,)), ("cumastrn", "DDQF", "lt", (0.0, 0.1)),
+    ("cumastrn", "QLIM", "pos", (0.5,)), ("cumastrn", "LUDE", "pos", (0.5,)),
+    ("cumastrn", "SATFR", "le", (0.0, 0.1)),
+    ("cuinit", "SE", "max", (0.5, 0.0)), ("cuinit", "VAP", "min", (0.5, 0.0)),
+    ("cuinit", "VAP", "pos", (0.5,)), ("cuinit", "TEX", "max", (0.5, 0.0)),
+    ("cuinit", "COND", "pos", (0.5,)), ("cuinit", "COND", "min", (0.5, 0.0)),
+    ("cuinit", "CAPEL", "pos", (0.5,)), ("cuinit", "KE", "pos", (0.5,)),
+    ("cuinit", "ONE", "min", (0.5, 0.0)), ("cuinit", "QSMIN", "max", (0.5, 0.0)),
+    ("cuascn", "MF", "min", (0.5, 0.0)), ("cuascn", "MF", "max", (0.5, 0.0)),
+    ("cuascn", "MF", "pos", (0.5,)), ("cuascn", "MF", "on", (0.5, 0.0)),
+    ("cuascn", "COND", "on", (0.5, 0.0)), ("cuascn", "COND", "pos", (0.5,)),
+    ("cuascn", "T", "ge", (0.0, 0.1)), ("cuascn", "T", "min", (0.5, 0.0)),
+    ("cuascn", "BUO", "lt", (0.0, 0.1)), ("cuascn", "BUO", "gt", (0.1, 0.0)),
+    ("cuascn", "PRES", "on", (0.5, 0.0)), ("cuascn", "CAPE", "gt", (0.1, 0.0)),
+    ("cuascn", "KE", "max", (0.5, 0.0)), ("cuascn", "VEL", "min", (0.5, 0.0)),
+    ("cuascn", "ONE", "min", (0.5, 0.0)), ("cuascn", "OENTR", "min", (0.5, 0.0)),
+    ("cuascn", "ENTR", "max", (0.5, 0.0)),
+    ("cudescn", "DDEN", "max", (0.5, 0.0)), ("cudescn", "DDEN", "pos", (0.5,)),
+    ("cudescn", "DDEN", "on", (0.5, 0.0)), ("cudescn", "DDBUO", "pos", (0.5,)),
+    ("cudescn", "KED", "pos", (0.5,)), ("cudescn", "ONE", "min", (0.5, 0.0)),
+    ("cuflxn", "QDEF", "pos", (0.5,)), ("cuflxn", "TFRZ", "on", (0.5, 0.0)),
+    ("cuflxn", "TFRZ", "lt", (0.0, 0.1)), ("cuflxn", "TFRZ", "pos", (0.5,)),
+    ("cuflxn", "PFLX", "pos", (0.5,)), ("cuflxn", "PFLX", "max", (0.5, 0.0)),
+    ("cuflxn", "PFLX", "on", (0.5, 0.0))]
 
 
-@pytest.mark.parametrize("cls,form,ops", _SITES)
-def test_cumastrn_smooth_site_check_grads(cls, form, ops):
+def _icon_mod(name):
+    import importlib
+    return importlib.import_module("legoesm.atmosphere.physics.convection._icon_" + name)
+
+
+@pytest.mark.parametrize("mod,cls,form,ops", _SITES)
+def test_cumastrn_smooth_site_check_grads(mod, cls, form, ops):
     """Finite, nonzero, check_grads-verified derivative through each class's switch."""
     from jax.test_util import check_grads
 
     from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
-    from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
-    w = getattr(M, "_W_" + cls)
+    w = getattr(_icon_mod(mod), "_W_" + cls)
     sm = IfsSmooth(False)
     f = getattr(sm, form)
     with jax.enable_x64(True):
@@ -346,8 +404,9 @@ WIRED_CALLS = {("max", "DH"): 3, ("min", "MF"): 5, ("min", "VEL"): 3, ("max", "C
 
 def test_cumastrn_smooth_call_sites_wired(monkeypatch):
     """Codex round 4: the per-site tests above exercise the primitives only.  Trace the smooth
-    glue (eval_shape, no compute) and pin the IfsSmooth call counts per class width and the G5
-    phase split: replacing a site's call (e.g. the TIME/VEL/HEAT bounds, which have no fixture
+    scheme (eval_shape, no compute) and pin the IfsSmooth call counts per class width (glue and
+    callees, vote R7c; a width shared by several classes is labelled with all of them) and
+    whether each module's foealfcu gets the smooth phase split (G5): replacing a site's call (e.g. the TIME/VEL/HEAT bounds, which have no fixture
     samples in-window) by a hard form changes a count.  A call whose result is discarded is
     not detected: this pins call counts, not data flow."""
     import collections
@@ -362,19 +421,30 @@ def test_cumastrn_smooth_call_sites_wired(monkeypatch):
         spec.loader.exec_module(cp)   # the harness enables x64 globally at import
     finally:
         jax.config.update("jax_enable_x64", x64)
-    cls = {float(getattr(M, n)): n[3:] for n in dir(M) if n.startswith("_W_") and n != "_W_REL"}
+    mods = {n: _icon_mod(n) for n in ("cumastrn", "cuinit", "cuascn", "cudescn", "cuflxn")}
+    lab = collections.defaultdict(set)
+    for mn, mod in mods.items():
+        for n in dir(mod):
+            if n.startswith("_W_") and n != "_W_REL":
+                lab[float(getattr(mod, n))].add(f"{mn}:{n[3:]}")
+    cls = {v: "|".join(sorted(k)) for v, k in lab.items()}
     calls = collections.Counter()
 
     class Rec(IfsSmooth):
         pass
-    for nm in ("min", "max", "pos", "lt", "le"):
-        def f(self, *a, _n=nm):
-            calls[(_n, cls.get(float(a[-1]), "?"))] += 1
-            return getattr(IfsSmooth, _n)(self, *a)
+    for nm in ("min", "max", "pos", "lt", "le", "gt", "ge", "on"):
+        def f(self, *a, _n=nm, **kw):
+            w = a[2] if _n == "on" else a[-1]
+            calls[(_n, cls.get(float(w), "?"))] += 1
+            return getattr(IfsSmooth, _n)(self, *a, **kw)
         setattr(Rec, nm, f)
-    fo = M.foealfcu
     monkeypatch.setattr(M, "IfsSmooth", Rec)
-    monkeypatch.setattr(M, "foealfcu", lambda th, t, sm=None: (calls.update([("foealfcu", sm is not None)]), fo(th, t, sm))[1])
+    for mn, mod in mods.items():
+        if hasattr(mod, "foealfcu"):
+            def fa(th, t, sm=None, _f=mod.foealfcu, _m=mn):
+                calls[("foealfcu", _m, sm is not None)] += 1
+                return _f(th, t, sm)
+            monkeypatch.setattr(mod, "foealfcu", fa)
     with jax.enable_x64(True):
         name, th, K, ktdia, dt, p, x, _ = next(cp.cumastrn_cases(FIX, PV / "banked" / "trace", ["L32"]))
         jax.eval_shape(jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False)), x)

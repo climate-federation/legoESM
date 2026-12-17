@@ -82,12 +82,14 @@ _pow = jnp.power
 # ICON oracle fixtures, measured with switch_scales.measure on the exact run
 # (compare_port.py --stage cumastrn --smooth scales); discarded lanes included. ---
 _W_REL = 0.01
-_S_SE = 1.0       # [J/kg] dry static energy
-_S_VAP = 1.0      # [kg/kg] vapour / test-parcel humidity excess
-_S_TEX = 1.0      # [K] test-parcel temperature excess
-_S_COND = 1.0     # [kg/kg] condensate
-_S_CAPEL = 1.0    # [J/kg] per-level CAPE increment
-_S_KE = 1.0       # [m2 s-2] cloud-base w**2
+# _S_*: 2nd percentile of |distance to the switch| over the fixtures, measured
+# by switch_scales.measure (compare_port --smooth scales) at pin 4dd0bc1757 (vote R4)
+_S_SE = 121.0       # [J/kg] dry static energy
+_S_VAP = 2.13e-6      # [kg/kg] vapour / test-parcel humidity excess
+_S_TEX = 3.43e-3      # [K] test-parcel temperature excess
+_S_COND = 3.13e-7     # [kg/kg] condensate
+_S_CAPEL = 7.06e-3    # [J/kg] per-level CAPE increment
+_S_KE = 0.423       # [m2 s-2] cloud-base w**2
 _W_SE, _W_VAP, _W_TEX, _W_COND, _W_CAPEL, _W_KE = (
     _W_REL * v for v in (_S_SE, _S_VAP, _S_TEX, _S_COND, _S_CAPEL, _S_KE))
 _W_ONE = _W_REL                    # O(1) ratios against 1

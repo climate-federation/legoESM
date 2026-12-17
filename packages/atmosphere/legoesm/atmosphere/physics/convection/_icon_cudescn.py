@@ -62,9 +62,11 @@ ZCONV_GUST_RAIN = 0.0    # :539  conv_gust_rain
 # ICON oracle fixtures (switch_scales.measure on the exact run); discarded lanes
 # included. ---
 _W_REL = 0.01
-_S_DDEN = 1.0     # [kg m-2 s-1] downdraught entrainment against its bounds
-_S_DDBUO = 1.0    # [1] downdraught buoyancy / T
-_S_KED = 1.0      # [m2 s-2] downdraught kinetic energy
+# _S_*: 2nd percentile of |distance to the switch| over the fixtures, measured
+# by switch_scales.measure (compare_port --smooth scales) at pin 4dd0bc1757 (vote R4)
+_S_DDEN = 2.19e-4     # [kg m-2 s-1] downdraught entrainment against its bounds
+_S_DDBUO = 1.56e-4    # [1] downdraught buoyancy / T
+_S_KED = 0.141      # [m2 s-2] downdraught kinetic energy
 _W_DDEN, _W_DDBUO, _W_KED = (_W_REL * v for v in (_S_DDEN, _S_DDBUO, _S_KED))
 _W_ONE = _W_REL                    # O(1) ratio against 1
 
