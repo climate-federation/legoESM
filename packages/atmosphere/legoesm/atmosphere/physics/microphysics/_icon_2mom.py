@@ -533,7 +533,10 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
         bad = bad | jnp.any(~(s[k] > 0.0))
     for k in _ICE_KEYS:
         if k in s:
-            bad = bad | jnp.any(s[k] != 0.0)
+            # magnitude bits, not a float compare: XLA CPU flushes subnormals (DAZ), so a
+            # subnormal ice value would compare equal to 0; both signed zeros still pass
+            mag = jax.lax.bitcast_convert_type(s[k], jnp.int64) & jnp.int64(0x7FFFFFFFFFFFFFFF)
+            bad = bad | jnp.any(mag != 0)
     bad = bad | ~(dt > 0.0) | ~jnp.isfinite(dt)
     # stage 1 = ICON's default configuration only: constants must equal it exactly (traced check,
     # so a NaN or a value selecting an unported branch, e.g. rain_gfak = 0, fails)

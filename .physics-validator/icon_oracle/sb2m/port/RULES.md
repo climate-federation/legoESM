@@ -75,6 +75,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V17 | codex r5 fixes: cold seeded-ice iicephase control (−40 K, q_i 1e-5, N_i 1e5 in levels 10-19), masked log argument in set_default_n, raw-state budget test with the entry-clip addition; NaN-gradient test deferred to stage 2 (V11, port is differentiable False) | author + reviewer (codex r5) | adopted |
 | V18 | codex r6 fixes: constants must equal ICON default (runtime check), positive control requires identical inputs + finite + tk/q_v change | author + reviewer (codex r6) | adopted |
 | V19 | codex r7 fix: each constant must be a 0-d array of the reference dtype (float32-rounded q_crit compared equal) | author + reviewer (codex r7) | adopted |
+| V20 | codex r8 fix: ice-free guard on magnitude bits (subnormal ice rejected despite XLA DAZ; ±0 accepted) | author + reviewer (codex r8) | adopted |
 
 ## KNOWN DIFFERENCES / notes
 

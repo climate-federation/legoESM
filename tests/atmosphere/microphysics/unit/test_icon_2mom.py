@@ -37,14 +37,18 @@ def _fixture_state(**over):
     return s
 
 
-@pytest.mark.parametrize("over", ["cold", "nan", "ice"])
+@pytest.mark.parametrize("over", ["cold", "nan", "ice", "subnormal_ice"])
 def test_outside_stage1_domain_raises(over):
     s = _fixture_state()
     if over in ("cold", "nan"):
         s["tk"] = s["tk"].copy()
         s["tk"][0, -1] = m.constants.T_freeze if over == "cold" else np.nan
-    else:
+    elif over == "ice":
         s["qs"] = np.full_like(s["qv"], 1e-6)
+    else:
+        s["qi"] = np.zeros_like(s["qv"])
+        s["qi"][0, 3] = 1e-310
+        s["qs"] = np.full_like(s["qv"], -0.0)     # signed zero alone must not trip the guard
     with pytest.raises(Exception, match="stage-1 warm chain"):
         jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
 
