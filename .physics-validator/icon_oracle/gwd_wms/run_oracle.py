@@ -13,6 +13,9 @@ pressures as ICON's pref, in four (ptstep, launch flux) arms (vote G10): ICON's 
 The STRESS group's columns carry one superadiabatic layer above the launch level
 (T(k) = T(k-1) + 1.5 |geo(k) - geo(k-1)| / cpd at the full level nearest 200 hPa) so
 the N^2 floor is reached.  Synthetic stress, not climate.
+One extra single-column fixture (BAND; votes G15-G19) puts a pre-cap tendency inside the
+default-width C1 cap band: L137 column 3 at 86400 s with the launch flux found by
+port/compare_port.py --band-flux (job 11797783: peak pre-cap 0.0498999535 m/s2).
 Precipitation is zero (read only behind lozpr, off at icpl_gwd_prec = 0).
 Verdict lines start with RESULT.  Bitwise = identical bytes."""
 import argparse
@@ -26,6 +29,7 @@ import numpy as np
 _FIX = Path(__file__).resolve().parents[3] / "tests/atmosphere/oracle_fixtures/ifs_wms_ozone.npz"
 GROUPS = ("L32", "L137", "STRESS")
 ARMS = ((1200.0, 2.5e-3), (3600.0, 2.5e-3), (1200.0, 2.5e-2), (86400.0, 4.0))
+BAND = ("L137", 3, 86400.0, 1.09231)   # (group, column, ptstep [s], launch flux [Pa])
 UNSTABLE_P = 2.0e4      # [Pa] level of the STRESS group's superadiabatic layer
 UNSTABLE_FAC = 1.5      # x the dry-adiabatic dT across it
 GCSTAR = 1.0
@@ -79,6 +83,10 @@ def fixtures(cpd):
                     a["geo_full"][c, k] - a["geo_full"][c, k - 1]) / cpd
         for dt, fl in ARMS:
             yield f"{g.lower()}_dt{int(dt)}_f{fl:.1e}".replace("-", "m"), a, z[f"{g}_stpre"], dt, fl
+        if g == BAND[0]:
+            c = BAND[1]
+            yield (f"band_{g.lower()}c{c}_dt{int(BAND[2])}", {k: v[c:c + 1] for k, v in a.items()},
+                   z[f"{g}_stpre"], BAND[2], BAND[3])
 
 
 def same(a, b):

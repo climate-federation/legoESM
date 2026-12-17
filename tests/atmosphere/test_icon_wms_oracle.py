@@ -57,7 +57,7 @@ def _port(*args):
 def test_hard_limit_is_bitwise_with_the_oracle():
     r = _port()
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT port: 72/72 arrays bitwise" in r.stdout, r.stdout[-3000:]
+    assert "RESULT port: 78/78 arrays bitwise" in r.stdout, r.stdout[-3000:]
 
 
 @pytest.mark.parametrize("mutant", sorted(cp.MUTANTS))
@@ -103,12 +103,6 @@ def test_both_wms_schemes_in_one_composite_are_refused():
         ExperimentConfig(gravity_wave_drag="ifs_wms+icon_wms").validate_strict()
 
 
-# Vote G11: a width whose band no fixture reaches is UNCOVERED, not iterated.  The C1 cap
-# (G14) is exact outside |x -+ 0.05| < 2.5e-4 m/s2; the 69 capped cells (4 Pa arm) lie beyond
-# that band, so its stored gaps are 0 (job 11794935) and a gradient test there is vacuous.
-UNCOVERED = {"tendency_cap_rel_width"}
-
-
 @pytest.mark.parametrize("field", sorted(GAPS))
 def test_gap_at_the_default_per_column(field):
     widths = cp.WIDTHS if field == "all_default" else dict(cp.HARD, **{field: cp.WIDTHS[field]})
@@ -116,16 +110,13 @@ def test_gap_at_the_default_per_column(field):
     assert set(got) == set(GAPS[field])
     for name, cols in GAPS[field].items():
         np.testing.assert_allclose(got[name], cols, rtol=1e-6, atol=1e-12, err_msg=f"{field} {name}")
-    if field not in UNCOVERED | {"all_default"}:
+    if field != "all_default":
         assert any(max(c) > 0.0 for c in GAPS[field].values()), f"{field}: no fixture reaches it"
 
 
 @pytest.mark.parametrize("field", sorted(cp.WIDTHS) + ["all_default"])
 def test_gradient_at_the_default(field):
     """One width at its default (largest-gap column), and every width at once."""
-    if field in UNCOVERED:                # re-armed if a fixture ever reaches the band
-        assert all(max(c) == 0.0 for c in GAPS[field].values())
-        pytest.skip(f"{field}: UNCOVERED by the fixtures (vote G11)")
     name = max(GAPS[field], key=lambda n: max(GAPS[field][n]))
     z, m = CASES[name]
     col = int(np.argmax(GAPS[field][name]))
