@@ -1941,14 +1941,15 @@ def compute_cloud_properties(
             jnp.maximum(q_i, 0.0), jnp.clip(cf, 0.0, 1.0),
             jnp.broadcast_to(r_eff_liq, T.shape), jnp.broadcast_to(r_eff_ice, T.shape),
             n_cloud=n_cloud, n_cloud_in_cloud=_cam6_rel_liq,
+            # ICON's Fu radius is in solid-ice terms (rhoi = 917, mo_reff_main) and goes
+            # to ecRad unchanged; the RRTMGP ice table here is read at 2 r rho_cloud_ice
+            # / rho_ice (bulk-density radius convention), so ICON's radius is restated
+            # in that convention (the table then reads 2 r_ICON; vote WR14) before it is
+            # blended with the repo radius, which cells ICON does not compute keep.
+            ice_radius_factor=constants.rho_ice / config.rho_cloud_ice,
             widths=ICON_REFF_HARD_LIMIT if config.icon_reff_hard_limit else None)
         lwp = lwp * _f_liq
         iwp = iwp * _f_ice
-        # ICON's Fu radius is in solid-ice terms (rhoi = 917, mo_reff_main) and goes
-        # to ecRad unchanged; the RRTMGP ice table here is read at 2 r rho_cloud_ice
-        # / rho_ice (bulk-density radius convention), so restate it in that
-        # convention: the table then reads 2 r_ICON (vote WR14).
-        r_eff_ice = r_eff_ice * (constants.rho_ice / config.rho_cloud_ice)
 
     # --- Sub-grid cloud-optics inhomogeneity (applied to the radiative paths) -
     # Real clouds are horizontally PATCHY, so a plane-parallel HOMOGENEOUS layer

@@ -139,19 +139,29 @@ def test_cloud_properties_option_is_the_port(hard):
     base = compute_cloud_properties(t, p, q_v, dp, build_cloud_config("resolved"), **kw)
     icon = compute_cloud_properties(t, p, q_v, dp, build_cloud_config(
         "resolved", r_eff_scheme="icon_nwp", icon_reff_hard_limit=hard), **kw)
+    cc = build_cloud_config("resolved")
+    fac = constants.rho_ice / cc.rho_cloud_ice       # vote WR14
     want = ire.icon_nwp_cloud_reff(t, compute_rho(t, p, q_v), qc, qi, base.cloud_fraction,
                                    base.r_eff_liq, base.r_eff_ice, n_cloud=n_c,
+                                   ice_radius_factor=fac,
                                    widths=ire.ICON_REFF_HARD_LIMIT if hard else None)
+    icon_only = ire.icon_nwp_cloud_reff(t, compute_rho(t, p, q_v), qc, qi, base.cloud_fraction,
+                                        base.r_eff_liq, base.r_eff_ice, n_cloud=n_c,
+                                        widths=ire.ICON_REFF_HARD_LIMIT)
     np.testing.assert_array_equal(icon.r_eff_liq, want[0])
-    # ice restated in the optics' bulk-density radius convention (vote WR14)
-    cc = build_cloud_config("resolved")
-    np.testing.assert_array_equal(icon.r_eff_ice, want[1] * (constants.rho_ice / cc.rho_cloud_ice))
+    np.testing.assert_array_equal(icon.r_eff_ice, want[1])
+    # ice ICON computes is restated in the optics' bulk-density convention, so the RRTMGP
+    # table (read at 2 r rho_cloud_ice / rho_ice) sees ICON's diameter; cells ICON does not
+    # compute (q_i <= 1e-6) keep the repo radius exactly (vote WR14)
+    mapped, unmapped = np.asarray(qi > 1.1e-6), np.asarray(qi < 0.9e-6)   # outside the presence band
+    assert mapped.any() and unmapped.any()
+    np.testing.assert_array_equal(np.asarray(icon.r_eff_ice)[unmapped], np.asarray(base.r_eff_ice)[unmapped])
+    if hard:
+        np.testing.assert_allclose(np.asarray(icon.r_eff_ice)[mapped] * cc.rho_cloud_ice / constants.rho_ice,
+                                   np.asarray(icon_only[1])[mapped], rtol=1e-15)
     np.testing.assert_array_equal(icon.cloud_fraction, base.cloud_fraction)
     assert np.any(np.asarray(icon.r_eff_liq) != np.asarray(base.r_eff_liq))
     assert float(jnp.max(icon.r_eff_liq)) <= ire.ICON_REFF_MAX_QC * (1 + 1e-12)
-    # the RRTMGP ice table reads 2 r rho_cloud_ice / rho_ice: ICON's solid-ice diameter
-    np.testing.assert_allclose(np.asarray(icon.r_eff_ice) * cc.rho_cloud_ice / constants.rho_ice,
-                               np.asarray(want[1]), rtol=1e-15)
     capped = np.asarray(want[2]) < 1.0
     assert capped.any() and np.all(np.asarray(icon.lwp)[capped] < np.asarray(base.lwp)[capped])
     np.testing.assert_array_equal(icon.lwp, base.lwp * want[2])

@@ -130,10 +130,10 @@ The graupel ports' tables (`../../graupel_1mom/port/RULES.md` R1-R16,
 | WR8 | available on every lane running compute_cloud_properties; nothing selects it by default | A | A | A | A |
 | WR9 | uncomputed cells (q <= 1e-6) keep the repo radius | A | A | A | A |
 | WR10 | `icon_rrtm` (101) not offered (needs land / glacier fractions) | A | A | A | A |
-| WR11 | wiring input guards stay hard: `max(T, 1)` for rho, `max(q, 0)`, `clip(clc, 0, 1)` (as the surrounding repo code; kinks only where ICON's presence weight is ~0) | A | A | B (smooth: clip kink at cf = 1) | A |
+| WR11 | wiring input guards stay hard: `max(T, 1)` for rho, `max(q, 0)`, `clip(clc, 0, 1)` (as the surrounding repo code; the q kinks sit where ICON's presence weight is ~0; the clc clip is live at clc = 1 in fully cloudy cells, where ICON's in-cloud number scaling reads clc: one-sided derivative there, codex review 2) | A | A | B (smooth: clip kink at cf = 1) | A |
 | WR12 | gradient test (presence_width, combine): the largest-gap column holds a cell at the qcrit tie inside the 1e-9 band, where the smooth form is only C1; single-eps `check_grads` (eps 1e-7, rtol 1e-3) misses by 2.4e-3 rel (O(eps) truncation, job 11794517). Kept: the FD-step sweep of the JVP (error <= 1e-2 and falling >= 5x per decade), the VJP checked as its transpose, finite-gradient and derivative-carried asserts; only `check_grads` skipped there | A | A | A | A |
 | WR13 | CMIP clwvi / clivi feed pins `r_eff_scheme = "repo"` with its other radiative factors (published path = mass, not ICON's capped radiative water); test at the cap, mutant job 11794823 | A | A | A | A |
-| WR14 | ICON's Fu ice radius is solid-ice (rhoi 917, mo_reff_main:163/499) and goes to ecRad unchanged; the repo's RRTMGP table is read at 2 r rho_cloud_ice / rho_ice: restate it as r_ICON rho_ice / rho_cloud_ice in the wiring (table reads 2 r_ICON); B pass unchanged (45 % small at 500); C convention flag through the optics (codex review 1 finding) | A | A | (finding) | A |
+| WR14 | ICON's Fu ice radius is solid-ice (rhoi 917, mo_reff_main:163/499) and goes to ecRad unchanged; the repo's RRTMGP table is read at 2 r rho_cloud_ice / rho_ice: restate ICON's radius as r_ICON rho_ice / rho_cloud_ice before it is blended with the repo radius (`icon_nwp_cloud_reff(ice_radius_factor=)`; uncomputed cells keep the repo radius exactly, codex review 2); B pass unchanged (45 % small at 500); C convention flag through the optics (codex review 1 finding) | A | A | (finding) | A |
 | WR15 | droplet number into ICON = the number after the repo's `n <= 1` 'unspecified' sentinel -> `Nc_default` resolution (what the repo radii read); B the raw lane number (codex review 1) | A | A | B (finding) | A |
 
 WR2 as implemented: ICON's `ncn_param_incloud` multiplies an IN-CLOUD number by clc to make it
@@ -156,3 +156,8 @@ separate tracer is passed.
   wording (corrected: >= 5x per decade, not second order), band / unwired items recorded
   above. Not changed: compare_port's negative-fixture stage check (MEDIUM, harness).
   The option test had never run green: it asserted a capped ice cell that cannot exist (fixed).
+- Round 2 (head 614f9178c2): GLM SHIP. Codex FIX: the WR14 factor also scaled the repo
+  fallback radius (fixed: applied to ICON's radius before the blend; test asserts uncomputed
+  cells keep the repo radius exactly), WR11 live clc = 1 kink (recorded). Not changed: a
+  test through the RRTMGP lookup itself (the conversion there is existing repo code).
+  `cloud_r_eff_scheme` classified EXPECTED_VALIDATED in the validate_strict coverage ratchet.

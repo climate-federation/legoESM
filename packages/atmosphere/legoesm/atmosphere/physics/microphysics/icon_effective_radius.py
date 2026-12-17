@@ -636,7 +636,8 @@ _NWP_LIQ_NU, _NWP_LIQ_MU = 5.0, 3.0   # cloud-water gamma DSD of icalc_reff 1/2
 
 
 def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_cloud=None,
-                        n_cloud_in_cloud: bool = False, widths: dict | None = None,
+                        n_cloud_in_cloud: bool = False, ice_radius_factor: float = 1.0,
+                        widths: dict | None = None,
                         graupel_config: IconGraupelConfig = IconGraupelConfig()):
     """ICON's radiative radii for ``icalc_reff`` 1/2 (``mo_nwp_reff_interface``):
     cloud water spherical (gamma, nu = 5, mu = 3; number = ``n_cloud`` as ICON's
@@ -646,6 +647,8 @@ def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_
     ``f`` = the factor ``set_max_reff`` applies to the radiative water (1 where uncapped).
     Units: ``t`` [K], ``rho`` [kg/m3], ``q_c`` / ``q_i`` grid-mean [kg/kg], ``clc``
     grid-box fraction, ``n_cloud`` [1/m3] (ICON's ``acdnc``), radii [m].
+    ``ice_radius_factor`` multiplies ICON's ice radius before it is blended with
+    ``r_eff_ice_in`` (a caller's radius convention; 1 = ICON's).
 
     Wiring choices (votes WR1-WR10 in the port's RULES.md): ICON's clc scaling of the
     number (``ncn_param_incloud``) applies to an in-cloud number (``n_cloud_in_cloud`` or
@@ -663,8 +666,8 @@ def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_
     ice = icon_init_reff_calc(1, 0, 2, has_qtot=True, reff_param=1, ncn_param=1,
                               graupel_config=graupel_config)
     out = []
-    for calc, q, r_in, r_max in ((liq, q_c, r_eff_liq_in, ICON_REFF_MAX_QC),
-                                 (ice, q_i, r_eff_ice_in, ICON_REFF_MAX_QI)):
+    for calc, q, r_in, r_max, fac in ((liq, q_c, r_eff_liq_in, ICON_REFF_MAX_QC, 1.0),
+                                      (ice, q_i, r_eff_ice_in, ICON_REFF_MAX_QI, ice_radius_factor)):
         c = icon_reff_constants(calc, graupel_config)
         w = icon_reff_mapping(calc, q, q, widths=widths)
         ncn = icon_calculate_ncn(calc, c, w, q=q, qtot=q, ncn3d=n_cloud if calc is liq else None,
@@ -672,6 +675,6 @@ def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_
         r, _ = icon_calculate_reff(calc, c, w, rho=rho, q=q, qtot=q, ncn=ncn,
                                    reff_in=jnp.zeros_like(q), clc=clc, widths=widths)
         f, r = icon_set_max_reff(jnp.ones_like(q), r, r_max, widths=widths)
-        out.append((if_(w, r, r_in), if_(w, f, jnp.ones_like(q))))
+        out.append((if_(w, r if fac == 1.0 else r * fac, r_in), if_(w, f, jnp.ones_like(q))))
     (r_liq, f_liq), (r_ice, f_ice) = out
     return r_liq, r_ice, f_liq, f_ice
