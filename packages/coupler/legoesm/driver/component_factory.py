@@ -334,7 +334,7 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     # lane (FV3DuoConfig nord/d4_bg/sponge_*), so an oracle-deck
     # Held-Suarez run (--fv3-duo-nord 2 --fv3-duo-d4-bg 0.12
     # --fv3-duo-vtdm4 0.12 --fv3-duo-sponge-layers 0) stays launchable for parity debugging.
-    "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
+    "dycore.w_limiter_heat_return", "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
     # vtdm4 (user decision 2026-11-27): None = FV3 rule d4_bg/3; the
     # oracle deck adds --fv3-duo-vtdm4 0.12.
     "dycore.fv3_duo_vtdm4",
@@ -620,6 +620,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         FV3DuoConfig(km=gc.nlev, hydrostatic=True,
                      storage_dtype="float64", moist=moist, eta=eta,
                      fill=config.dycore.fv3_duo_fill,
+                     w_limiter_heat_return=config.dycore.w_limiter_heat_return,
                      nord=config.dycore.fv3_duo_nord,
                      d4_bg=config.dycore.fv3_duo_d4_bg,
                      vtdm4=config.dycore.fv3_duo_vtdm4,
@@ -1194,6 +1195,7 @@ def create_atmosphere_dycore(
             edge_scaled_damping=bool(dc.mpas_edge_scaled_damping),
             damping_exp_del2=float(dc.mpas_damping_exp_del2),
             damping_exp_del4=float(dc.mpas_damping_exp_del4),
+            ps_del4_t_ref_K=float(dc.mpas_ps_del4_t_ref_K),
             vert4_flux_form_tracers=tuple(dc.mpas_vert4_flux_form_tracers),
             vert4_log_form_tracers=tuple(dc.mpas_vert4_log_form_tracers),
             # Mass-conserving tracer positivity clamp (see DycoreConfig).
@@ -1495,6 +1497,7 @@ def create_atmosphere_dycore(
             # on the adiabatic core is the misleading configuration GLM
             # flagged, so the coupling follows the scheme, never a knob.
             moist=(config.microphysics == "kessler"),
+            w_limiter_heat_return=config.dycore.w_limiter_heat_return,
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
             vtdm4=config.dycore.fv3_duo_vtdm4,

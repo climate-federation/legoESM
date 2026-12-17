@@ -148,8 +148,10 @@ def test_latlon_unchanged_terms_match(kind, ppm, damp):
 def test_mpas_unchanged_terms_match(kind, damp):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
     mesh, coord = _mesh(), _coord(kind)
+    # ps_del4_t_ref_K=0: the legacy body diffuses raw p_s, so compare like with like
     extra = dict(nu_del2=1.0e5, nu_del4=1.0e15, nu_del4_ps=1.0e14, K_h=1.0e4,
-                 nu_div4=1.0e15, nu_vert4_T=1e-5, apvm_scale=0.5) if damp else {}
+                 nu_div4=1.0e15, nu_vert4_T=1e-5, apvm_scale=0.5,
+                 ps_del4_t_ref_K=0.0) if damp else {}
     cfg = MPASPrimitiveEquationConfig(**extra)
     old, new = _mpas_pair(_mpas_state(mesh), mesh, coord, cfg)
     same = [("dps", new.dp_s_dt.data, old.dp_s_dt.data),

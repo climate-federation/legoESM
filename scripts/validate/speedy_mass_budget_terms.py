@@ -13,6 +13,10 @@ For each leapfrog step n-1 -> n+1 (pre-filter increment delta = 2 dt * psdt):
   spatial  2 dt int p_s(n) psdt_n dA / M0 with psdt_n the all-at-level-n
            explicit tendency (alph = 0 form): the spatial (truncation) residual
 and the run's max |M/M0 - 1| for dt, dt/2, dt/4 over the same model time.
+The decomposition is of the INTEGRATED n = 0 ln p_s mode
+(``mass_diagnostic_lnps_mean=False``, the pre-2026-12-14 default) whose drift
+it explains; ``default_drift`` records the current default (n = 0 diagnosed
+from the conserved mass: round-off).
 Writes <out>/speedy_mass_budget_terms.json (git SHA + flags).
 """
 from __future__ import annotations
@@ -47,7 +51,7 @@ def _deck():
 
 def decompose(n_steps: int, dt: float):
     grid, sigma, s0 = _deck()
-    cfg = sp.SpeedyDycoreConfig()
+    cfg = _INTEGRATED
     ops = sp.speedy_operators(grid, sigma, cfg)
     area = np.asarray(grid.grid_area)
     syn = lambda x: np.asarray(sh_synthesis(grid, x))  # noqa: E731
@@ -98,9 +102,13 @@ def decompose(n_steps: int, dt: float):
     return rows
 
 
-def drift(n_steps: int, dt: float) -> float:
+#: the n = 0 ln p_s tendency integrated (the mode this probe decomposes)
+_INTEGRATED = sp.SpeedyDycoreConfig(mass_diagnostic_lnps_mean=False)
+
+
+def drift(n_steps: int, dt: float, cfg=_INTEGRATED) -> float:
     grid, sigma, s = _deck()
-    m = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     M0 = float(sp.speedy_global_mass(s, grid))
     out = 0.0
     for _ in range(n_steps):
@@ -118,6 +126,7 @@ def main(argv=None):
     a.out.mkdir(parents=True, exist_ok=True)
     res = dict(terms=decompose(a.steps, a.dt),
                dt_scaling={str(a.dt / f): drift(a.steps * f, a.dt / f) for f in (1, 2, 4)},
+               default_drift=drift(a.steps, a.dt, sp.SpeedyDycoreConfig()),
                argv=dict(steps=a.steps, dt=a.dt, out=str(a.out)))
     try:
         res["git_sha"] = subprocess.check_output(["git", "rev-parse", "HEAD"],
@@ -128,6 +137,7 @@ def main(argv=None):
     for r in res["terms"][:6]:
         print({k: (f"{v:.3e}" if isinstance(v, float) else v) for k, v in r.items()})
     print("dt scaling (max |dM/M| over the same model time):", res["dt_scaling"])
+    print("default (n = 0 from the mass) max |dM/M|:", res["default_drift"])
 
 
 if __name__ == "__main__":
