@@ -29,6 +29,13 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S7 | Segal-Khain `otab` literals `42.2e6_wp` | source literal | `float("42.2e6")` parsed, not `42.2*1e6` |
 | S8 | `MIN(FLOOR((x - x(1))*odx) + 1, n-1)` 1-based table index | x clamped into table | `min(floor((x - x[0])*odx), n-2)` 0-based |
 | S9 | c1es..c4les in `mo_granules_phys` | non-Cray build: run-time variables set by `init_satpres_coeffs` | harness calls `init_satpres_coeffs(1)`; port uses the DWD values |
+| S10 | real `**` INTEGER variable (`moment_gamma` `**n`) | INTEGER(4) exponent, gfortran -O0 (`__builtin_powi` -> libgcc `__powidf2`) | `_powi`: square-and-multiply from r = 1 (n = 2 gives `1*(x*x)` = `x*x`) |
+| S11 | `GAMMA`, `LOG`, `EXP`, real `**` at init (host side) | glibc, run-time arguments | ctypes libm `tgamma` (V24); `math.log` / `math.exp` / float `**` (CPython calls libm `log` / `exp` / `pow`); `x**0.5` stays `pow` (no `sqrt` folding without -funsafe-math) |
+| S12 | default-REAL literal in a PARAMETER structure constructor or DATA statement (`0.333333`, `0.399E-05`) | no `-fdefault-real-8` | `_f32("literal")`: the decimal string rounded once to binary32, round-half-even (exact `Fraction` check of the neighbours, no decimal->double->float double rounding) |
+| S13 | `NINT(0.01*(n-1))` | default-REAL product of a REAL(4) literal and an INTEGER | binary32 product (`np.float32`), then round half away from zero on the exact value (`_nint`) |
+| S14 | `INTENT(OUT)` derived-type dummy with default-initialised components (`init_2mom_sedi_vel`) | gfortran resets those components on entry | every particle_coeffs field starts at `missing` (= `-HUGE(1._wp)`) and only the fields the source sets are overwritten |
+| S15 | PRIVATE module array (`afrac_*`, `INCLUDE 'phillips_nucleation_2010.incf'`, `REAL(sp)` (0:100, 0:100), DATA) | static storage: entries no DATA covers stay 0 | port parses the verbatim incf with S12; the oracle reads the compiled storage via the library's symbol table (V30) |
+| S16 | `x(n-1) = fit(a)`, then `dx = x(n-1)/(n-2)` and the loop `x(i) = (i-1)*dx` over `i = 1..n-1` | source order (`incgfct_lower_lookupcreate`) | the fitted `x(n-1)` is overwritten by `(n-2)*dx` exactly as in Fortran; `x(n) = (n-1)*dx`, `igf(n) = GAMMA(a)` |
 
 ## Evidence (job 11795056, `compare_sb2m_port.sbatch`, 13 fixture columns)
 
@@ -79,6 +86,18 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V21 | stage-1 fixture columns 0-12 (incl. review-added 10-12) vs dropping 10-12 | a/a/a | keep all 13 |
 | V22 | cold positive control: -40 K, q_i 1e-5, N_i 1e5 levels 10-19 vs -20 K | a/a/a | keep -40 K |
 | V23 | review-added input guards: keep all vs keep only shape/dtype/dt-scalar/unported-key ValueErrors + warm/ice-free domain check | a/b/b | (b): constants-equal-default (V18/V19), finiteness, rho/pres/dz/dt positivity guards REVERTED (ICON checks none) |
+| V24 | host-side GAMMA / LOG_GAMMA | a/a/a | ctypes libm `tgamma` / `lgamma` (bitwise); `math.exp/log` and float `**` already call libm |
+| V25 | Phillips tables source | a/a/a | verbatim copy of `phillips_nucleation_2010.incf` into the package (BSD-3 header kept), parsed at import, sha256 pinned to ICON's file (test asserts the pin) |
+| V26 | oracle exposure of S2 state | a/a/a | BIND(C) dump routines per group (coefficient vector with a fixed name list in `run_oracle.py`, each table separately), banked as npz, compared array by array |
+| V27 | S2 acceptance | a/a/a | every coefficient and table entry bitwise (float64 as uint64, float32 as uint32), plus a 1-ulp mutant lane (F) that must fail |
+| V28 | placement of the S2 code | a/a/a | private sibling `microphysics/_icon_2mom_tables.py` (pure NumPy/ctypes, built at import) |
+| V29 | graupel/hail shedding coefficients + their 24 gamma tables (`itype_shedding_gh = 0`) | a/a/a | skipped, UNCOVERED |
+| V30 | oracle access to the PRIVATE `afrac_*` | a/a/a | read the compiled storage: `nm -S` in the job, address = ctypes address of the exported `.data` symbol `__mo_2mom_mcrph_main_MOD_ice_coeffs` - its nm value + the afrac nm value (size 101*101*4 asserted) |
+| V31 | `setup_diag_coeffs` (read only by `mo_opt_nwp_diagnostics`) | a/a/a | skipped, UNCOVERED |
+| V32 | REAL `cfg_params` fields the processes read | a/a/a | in the S2 dump and the port dict (14 fields) |
+| V33 | particle_coeffs fields a species never sets (`missing`) | a/a/a | dumped and compared too (all 22 REAL fields of all 6 species); INTEGER `cmu5` only for rain |
+| V34 | banked npz names | a/a/a | `s2_coefficients`, `s2_ints`, `s2_gamtab`, `s2_estick`, `s2_phillips` |
+| V35 | Phillips data file location | a/a/a | `microphysics/data/phillips_nucleation_2010.incf` (precedent `physics/radiation/data/`) |
 
 ## KNOWN DIFFERENCES / notes
 
