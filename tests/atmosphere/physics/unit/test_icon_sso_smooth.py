@@ -58,7 +58,7 @@ def test_default_gap_per_column_is_the_recorded_one(field):
 
 def _largest_gap(field):
     best = max(((v, n, i) for n, col in GAPS[field].items() for i, v in enumerate(col)))
-    assert best[0] > 0.0, f"no fixture column has a {field} gap: gradient test would be vacuous"
+    assert best[0] > 1e-12, f"no fixture column has a {field} gap above rounding (vote Q1): gradient test would be vacuous"
     return best[1], best[2]
 
 
