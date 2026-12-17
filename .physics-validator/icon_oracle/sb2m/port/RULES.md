@@ -8,7 +8,8 @@ namelist default). Compiled gfortran 8.5.0 `-O0 -ffp-contract=off` WITHOUT
 6226R. Harness: `../oracle_wrapper.f90` (BIND(C)), `../stubs.f90`, `../run_oracle.py`;
 build+fixtures job `scripts/cluster/icon_physics/build_run_sb2m_oracle.sbatch`, banked by job
 11793915 (`../banked/MANIFEST.txt`). Port:
-`packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py` (stage 1: warm chain).
+`packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py` (`icon_2mom`: the whole
+call with ice since S5; stage 1 was the warm chain).
 Bitwise configuration: x64, glibc `exp`/`log`/`pow`/`tanh` via hooks (host callbacks),
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
 
@@ -46,6 +47,33 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S24 | optional shedding arguments PRESENT and `SELECT CASE (cfg_params%itype_shedding_gh)` with the default 0 | no CASE matches 0 | not emitted; the shedding arms (CASE 1, 2) are UNCOVERED (V29/V53/V66) |
 | S25 | repeated in-place updates of one derived-type field within a cell (`ice%q = ice%q + rime_q`, then `ice%n = ice%n + mult_n`, then `q_i = ice%q(i,k)` for the conversion; locals `n_i, q_i, x_i, d_i` taken before the first arm) | per-cell statement order; arms gated by `IF` on the same cell | functional state dict updated in statement order, each arm masked by its condition; locals captured where the source assigns them |
 | S26 | `read_dmin_wetgrowth_table` + `init_dmin_wg_gr_ltab_equi(ndT = 61)` | graupel file attributes within 1e-3 of graupel's (else ICON regenerates; port raises) | host float64: fill (`|d - fill| < 1e-6` -> `999.99` default REAL, S1), unit conversions in source order, `x2(j) = minT + (j-1)*dx2`, `ju` defaults to 1 and the search `EXIT`s at the first bracketing interval, linear resampling in source order; file dims (nqi, nqw, ntemp, npres) transposed to Fortran order |
+| S27 | constant subtree with an intrinsic of constants (`ams * N0s * GAMMA(bms+1.0_wp)`, `amg * N0g * GAMMA(bmg+1.0_wp)`, `1.0_wp/(1.0_wp+bmg)` in `set_qns` / `set_qng`) | gfortran front end folds it (MPFR, each node correctly rounded) | host-side float64 in source order; `GAMMA` = libm `tgamma` (ctypes), which equals the correctly rounded value for these arguments (Gamma(3) = 2 exact; Gamma(4.1): tgamma = mpmath 300-bit rounded value 0x1.b402035328dd6p+2, CPython `math.gamma` is 1 ulp off and is not used) |
+| S28 | `qi / 1e-10` (`set_qni`), default-REAL literal divisor | no `-fdefault-real-8` | `_f32("1e-10")` as a traced divisor (division kept, S1) |
+| S29 | function result from dummy arguments (`set_qnh_expPSD_N0const(q, 750.0_wp, 1.0e6_wp)`: `pi * rhobulk_hail * N0_h`) | not a PARAMETER: evaluated at run time per call in source order | host-side float64 `(pi*750)*1e6` (IEEE, same order); `N0_h * EXP(LOG(q/den)*0.25_wp)` in the kernel, masked log argument where `q < 1e-20` |
+| S30 | `clouds_twomoment_implicit` with all five species: `particle_meanmass` + `sedi_vel_rain` / `sedi_vel_sphere` at level k, `implicit_core` x10 (q, n per species), per-level `clouds_twomoment`, latent heat, `implicit_time` x10, `qrsflux(:,k) = qr+qi+qs+qg+qh` new fluxes | `i2mom_solver = 1`, `lprogmelt = .FALSE.`, `lmicro_impl = .TRUE.` | one `lax.scan` (extends S5): carry = (flux_new, flux_now, vsed_new) for 10 moments, `vsed_new` starts at each species' `vsedi_min`; velocities from the level's state before `implicit_core`; `qrsflux` sum left-associative in source order; LHN arm (`ldass_lhn`, static kwarg) zeroes level 0 (= `kts`) |
+| S31 | driver post loop: `IF (qi(ii,kk) == 0) ninact = ninact - ninact*(1/tau_inact)*dt` | after `post_twomoment` and the final clips, specific units; integer 0 compares as 0.0 (`-0.0` counts as zero) | `jnp.where(out["qi"] == 0.0, ...)` on the clipped specific q_i |
+| S32 | `dep_rate_ice/snow` local to `clouds_twomoment`, zeroed on entry, accumulated by `vapor_dep_relaxation`, read by `ice_riming` / `snow_riming` | per-level call (ik_slice k..k) | zeros per level passed into `_vapor_dep_relaxation`, its returned rates passed to the two riming calls |
+
+## Evidence, stage S5 (whole `two_moment_mcrph` call with ice: `icon_2mom`)
+
+- Oracle job 11797843 (head 7db84f3a0c, node g180, lib_oracle 94d9d63b..): `RESULT fixtures
+  banked: 39 npz`; `RESULT banked fixtures reproduced: 43 files checked (cmp byte-identical,
+  s2_* included)`; warm0 control `1858/1858 arrays bitwise equal` (`--skip mcrph_ice`, V75);
+  `RESULT switch live mcrph_ice_dt30.npz: ... changed {'out_tk': 276, 'out_qv': 262} -> True`
+  (same dt60); r8 control 1527/2026 (every ice whole-call output but qrsflux differs).
+  New fixtures (16 mixed-phase columns x 20 levels, V76): mcrph_ice_dt30/60 (ldass_lhn off),
+  mcrph_ice_lhn_dt30/60 (on); oracle liveness prec_r/i/s/g/h nonzero in 6/11/11/9/9 columns,
+  qrsflux nonzero 257/320 cells on the LHN arm.
+- Port job 11797849 (head 8d5cb108b0, node g202), lane B (glibc hooks, SSE4_2, algsimp off):
+  `RESULT whole call mcrph_dt30/mcrph_dt60/mcrph_ice_dt30/mcrph_ice_dt60/mcrph_ice_lhn_dt30/
+  mcrph_ice_lhn_dt60: BITWISE` (every output: 15 INOUT fields, prec_r/i/s/g/h, qrsflux);
+  `RESULT port-vs-oracle (libm=True): ALL BITWISE` (every S1-S4 per-process fixture and the S2
+  tables included). Lanes A rc 4, C rc 4, D rc 4, F rc 4, G rc 4, H rc 4, I rc 4
+  (snow alfa_q x (1+2^-50): 108 / 137 / 141 / 171 cells differ in mcrph_ice[_lhn]_dt30/60, warm
+  whole call bitwise: the mutant reaches only the ice whole call); test_icon_2mom `16 passed`;
+  `PORT_JOB_DONE`, sacct COMPLETED 0:0 in 29m46s. Ratchets: the `_icon_2mom.py` physics-contract
+  failure (`{**_SPECIES_UNITS}` is not a pure literal) was fixed after the job by inlining
+  the units, so the contract is a pure literal again (see the srun line below); the other five failures are in files this branch does not touch.
 
 ## Evidence, stage S4 (collection, riming, conversion, freezing, per call; not wired into `icon_2mom_warm`)
 
@@ -224,8 +252,23 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V70 | oracle byte-identical gate | a/a/a | cmp loop covers every banked file including `s2_*` |
 | V71 | run-time-but-constant expressions | a/a/a | host-side float64, same libm `pow` / division (S22) |
 | V72 | D_min table build time | a/a/b | at import (`DMIN_WG_GRAUPEL`); codex preferred lazy build |
+| V73 | `ldass_lhn` qrsflux arm | a/a/a | ported behind static kwarg `ldass_lhn=False` (ICON default); optional `qrsflux` input passed through (zeros if absent) |
+| V74 | LHN fixtures | a/a/a | dt 30 and 60 (`mcrph_ice_lhn_dt*`, `oracle_set_lhn`) |
+| V75 | warm0 control with ice fixtures | a/a/a | `--skip mcrph_ice` in the warm0 compare + must-differ switch_live on mcrph_ice_dt30/60 |
+| V76 | ice whole-call columns | a/a/a | the 16 S4 mixed-phase columns, files mcrph_ice_dt30/60 |
+| V77 | lane I mutant | a/a/a | snow `coeff_alfa_q` x (1+2^-50) in `_sedi_vel_sphere` |
+| V78 | closure with ice | a/a/a | return `{ice,snow,graupel,hail}_flux_now`; closure test on the ice fixtures at 1e-12 W0 |
+| V79 | ice keys | a/a/a | every ICON state key required (ValueError lists missing keys) |
 
 ## KNOWN DIFFERENCES / notes
+
+- S5 default path (lane A, job 11797849): whole call with ice <= 5.9e-13 relative on every
+  nonzero output except hail: q_nh / q_h flip between an exact zero and a residue in 2 cells
+  (dt 30: port N_h 2.1e-10 /kg where the oracle has 0; dt 60: the reverse, 2.7e-11 /kg; max N_h
+  in the fixtures 3.8e3 /kg): libm-ulp differences through the rain_freeze / melting
+  cancellations (S4 note below), not a branch flip in lane B (bitwise). Recorded, not a defect.
+- S5 lane C (algsimp ON): whole call with ice 33 (dt 30) / 51 (dt 60) cells differ, warm whole
+  call bitwise.
 
 - S4 default path (lane A, job 11797840): collection / riming processes <= 9.5e-15 relative;
   wet-growth conversion q_g 4.3e-12 (one cell, also in lane C); rain_freeze differs in cells where
@@ -278,9 +321,19 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   small-negative clips (q_r, N_r, q_g/N_g, q_h, N_h); ice_selfcoll q cap; snow_selfcoll N cap;
   ppc hic q cap; wet growth `T < x2(1)` (D_min = 999.99), conv N cap, conv q cap.
 
-- Not ported (S5+): ice-phase sedimentation, `qrsflux`/`prec_i,s,g,h` outputs; the S3 and S4 processes are not yet
-  called by the kernel (S5); wiring into `seifert_beheng.py`
-  (needs hail q/N, graupel N, `ninact`, evolved N_c, `w`, `hhl` — user question).
+- S5, not ported (static switches in the NWP call): `i2mom_solver` 0 (`sedimentation_explicit`)
+  and 2; `lprogmelt` (LWF: `sedi_vel_lwf`, `sedi_icon_*_lwf`, `qgl`/`qhl`, port raises);
+  `lmicro_impl = .FALSE.` (`sedi_icon_*` box/core explicit sedimentation); `check_clouds`;
+  `two_mom_reff_coefficients`; `dtemp`; `n_cn` / `ninpot` prognostic (port raises).
+- S5, reached by no fixture cell (job 11797849 lane B whole-call coverage, 0 cells): implicit_time
+  negative clip for every species; sedi_vel_sphere `vsedi_min` for ice/snow/graupel/hail and
+  `vsedi_max` for ice/graupel/hail (snow vmax 40); set_default_n ice/snow/graupel (hail 2);
+  ice clamp max; evaporation graupel/hail N and q caps; rain_freeze clips except q_h (11) and
+  q_r (2); `het_below_jmin`; snow_melting N floor; vapor_dep number / fall-speed floors and
+  limiters except ice; wet growth `dmin_cold_999` and caps; ice_selfcoll q cap; snow_selfcoll N
+  cap; ppc gic/hic q caps; homhet `mi_hom` floor; Phillips vapour-limited.
+- Not ported: wiring into `seifert_beheng.py` (needs hail q/N, graupel N, `ninact`, evolved N_c,
+  `w`, `hhl` - user question).
 - Negative q_c, N_c, N_r on entry: ICON's driver clips only q_r (and ice) at entry
   (`mo_2mom_mcrph_driver.f90:306-310`); the port does the same and passes the rest through, but
   no fixture has them (accepted, not verified).

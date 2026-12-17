@@ -44,9 +44,6 @@ import numpy as np
 from legoesm import constants
 import legoesm.atmosphere.physics.microphysics._icon_2mom_tables as _t2  # sibling S2 tables
 
-_SPECIES_UNITS = {"tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
-                  "qnr": "1/kg", "qi": "kg/kg", "qni": "1/kg", "qs": "kg/kg", "qns": "1/kg",
-                  "qg": "kg/kg", "qng": "1/kg", "qh": "kg/kg", "qnh": "1/kg", "ninact": "1/kg"}
 __physics_contract__ = {
     "summary": (
         "ICON 2-moment Seifert-Beheng microphysics, whole two_moment_mcrph call (NWP "
@@ -57,9 +54,15 @@ __physics_contract__ = {
         "Seifert (2008) rain evaporation, size limits, semi-implicit sedimentation of all five "
         "precipitating species with per-level microphysics, latent heating at constant volume."
     ),
-    "inputs": {**_SPECIES_UNITS, "rho": "kg/m^3", "pres": "Pa", "dz": "m", "hhl": "m",
+    "inputs": {"tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
+               "qnr": "1/kg", "qi": "kg/kg", "qni": "1/kg", "qs": "kg/kg", "qns": "1/kg",
+               "qg": "kg/kg", "qng": "1/kg", "qh": "kg/kg", "qnh": "1/kg", "ninact": "1/kg",
+               "rho": "kg/m^3", "pres": "Pa", "dz": "m", "hhl": "m",
                "w": "m/s", "dt": "s", "qrsflux": "kg/m^2/s"},
-    "outputs": {**_SPECIES_UNITS, "prec_r": "kg/m^2/s", "prec_i": "kg/m^2/s",
+    "outputs": {"tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
+               "qnr": "1/kg", "qi": "kg/kg", "qni": "1/kg", "qs": "kg/kg", "qns": "1/kg",
+               "qg": "kg/kg", "qng": "1/kg", "qh": "kg/kg", "qnh": "1/kg", "ninact": "1/kg",
+               "prec_r": "kg/m^2/s", "prec_i": "kg/m^2/s",
                 "prec_s": "kg/m^2/s", "prec_g": "kg/m^2/s", "prec_h": "kg/m^2/s",
                 "qrsflux": "kg/m^2/s", "rain_flux_now": "kg/m^2/s", "ice_flux_now": "kg/m^2/s",
                 "snow_flux_now": "kg/m^2/s", "graupel_flux_now": "kg/m^2/s",

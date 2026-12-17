@@ -6,8 +6,10 @@
 Every oracle call works on fresh Fortran-ordered COPIES: INTENT(IN) arrays are banked
 before the call, OUT/INOUT after (ForTress protocol, CLAUDE.md RULE 6).  One process =
 one two_moment_mcrph_init (module state is initialised once, as in ICON).
-Fixtures: synthetic warm (T above freezing everywhere), ice-free columns (stage 1 scope,
-votes V4/V6 in port/RULES.md).  Every verdict line starts with RESULT.
+Fixtures: synthetic warm, ice-free whole-call columns (mcrph_dt*, stage 1, votes V4/V6 in
+port/RULES.md), per-process S2-S4 fixtures, and the whole call with ice on the 16 mixed-phase
+columns (mcrph_ice_dt*, ldass_lhn off; mcrph_ice_lhn_dt*, on; S5 votes V73-V76).  Every verdict
+line starts with RESULT.
 """
 import argparse
 import ctypes as C

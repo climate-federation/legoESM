@@ -505,21 +505,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
     "line": 119,
     "name": "two_moment_mcrph",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "NWP inwp_gscp=4 default call ported as icon_2mom in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6); not ported (static switches off in that call): i2mom_solver 0/2, prognostic nccn/ninpot, qgl/qhl (lprogmelt), dtemp, ithermo_water/=0, l_cv=F"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
     "line": 590,
     "name": "clouds_twomoment_implicit",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "ported (lmicro_impl=T, lprogmelt=F arm) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6); lprogmelt (LWF) arm not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -582,11 +582,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
     "line": 477,
     "name": "clouds_twomoment",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "ported (iicephase=1, nuc_c_typ 7 Segal-Khain, auto_typ 3, inwp_gscp/=7 melting) in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6); not ported: nuc_c_typ 0/<6, auto_typ 1/2/4, LWF melting (gscp 7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -649,10 +649,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 269,
     "name": "sedi_vel_sphere",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported in _icon_2mom.py (S5, ice/snow/graupel/hail); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1155,11 +1156,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 5294,
     "name": "set_default_n",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "ported (no n_cn) in _icon_2mom.py (stage 1 cloud/rain, S5 ice/snow/graupel/hail); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6); n_cn present arm not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -2006,46 +2007,51 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2202,
     "name": "set_qnc",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n (stage 1); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2214,
     "name": "set_qni",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2226,
     "name": "set_qnr",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n (stage 1); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2242,
     "name": "set_qns",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2260,
     "name": "set_qng",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -2060,30 +2066,31 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2293,
     "name": "set_qnh_exppsd_n0const",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5, called with 750, 1e6 as set_default_n does); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_prepare.f90",
     "line": 19,
     "name": "prepare_twomoment",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "ported (no nccn/ninpot/qgl/qhl) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_prepare.f90",
     "line": 196,
     "name": "post_twomoment",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "ported (no nccn/ninpot/qgl/qhl) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending (S6)"
    }
   ],
   "nwp_turbdiff_turbtran": [
