@@ -36,7 +36,7 @@ jobs:
           python -c "from legoesm.config import Config"
           python -c "from legoesm.runtime import detect_hardware"
           python -c "from legoesm.driver.config import ExperimentConfig"
-          python -c "from legoesm.io.restart import save_restart, load_restart"
+          python -c "from legoesm.driver.restart import save_restart, load_restart"
           python -c "import legoesm.coupler"
           python -c "import legoesm.ocean"
           python -c "import legoesm.ml"
