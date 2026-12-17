@@ -8,7 +8,7 @@ U1-U5, Z1-Z6, AA1-AA6), so the default is differentiable and differs from ICON.
 
 KNOWN DIFFERENCE (RULE 5): largest gap at the default per width field (the other two at
 0), over the 6 banked calls x 10 columns, relative to each output's hard-limit max on the
-call, measured at 58177f597f; the record, asserted per call, output and column by the
+call, measured at d70926129c (job 11797763); the record, asserted per call, output and column by the
 tests, is ``icon_turb_diffusion_smooth_gaps.json`` (the all-default row there too).
 Setting a field to 0 removes that field's gap; all three at 0 recover ICON.
 - comparison_rel_width: rcld 0.56 on the init call only (tkvh 0.34, tkvm 0.33, tke 0.049,
