@@ -40,7 +40,9 @@ def test_hard_form_bitwise_vs_oracle():
     line = [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT port")]
     assert r.returncode == 0 and line, r.stdout[-3000:] + r.stderr[-3000:]
     got, tot = line[-1].split(":")[1].split()[0].split("/")
-    assert got == tot and int(tot) == 7 * len(CASES) + 1, line[-1]   # 7 arrays per call + lat mask
+    assert got == tot and int(tot) == 5 * len(CASES) + 1, line[-1]   # 5 outputs per call + lat mask
+    ok, n = line[-1].rsplit(" ", 1)[1].split("/")
+    assert ok == n and int(n) == 2 * len(CASES), line[-1]             # gamma floor, pvdis == 0
 
 
 @pytest.mark.parametrize("mutant", ["phillips", "frcrith"])

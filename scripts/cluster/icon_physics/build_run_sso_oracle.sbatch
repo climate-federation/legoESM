@@ -38,6 +38,11 @@ SRCS="shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90
 physics_granules/common/mo_granules_phys.f90 shared/mo_physical_constants.f90
 atm_phy_nwp/mo_nwp_parameters.f90 SHIM:mo_exception SHIM:mo_fortran_tools
 atm_phy_schemes/mo_sso_cosmo.f90"
+for s in $SRCS; do   # compiled ICON sources must equal the pinned commit
+  case $s in SHIM:*) ;; *) git -C "$ICON" diff --quiet HEAD -- "src/$s" || { echo "ICON source modified: $s"; exit 2; } ;; esac
+done
+git -C "$B/ext/fortran-support" diff --quiet HEAD -- src/mo_iconlib_kind.F90 || { echo "fortran-support modified"; exit 2; }
+git -C "$B/ext/iconmath" diff --quiet HEAD -- src/support/mo_math_constants.f90 || { echo "iconmath modified"; exit 2; }
 
 build() {  # build <name> <flags>
   local name=$1 flags=$2 O=$OUT/build_$1

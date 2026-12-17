@@ -522,9 +522,9 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     ok = zdelpt != 0.0                                   # empty interval when 0 (hard)
     if sw.wc == 0:
         tau_lin = ztau2 + (ztau3 - ztau2) * zdelp / jnp.where(ok, zdelpt, 1.0)
-    else:   # soft endpoints: keep the fraction in [0, 1], C1, exact inside (vote I3)
-        f = zdelp / jnp.where(ok, zdelpt, 1.0)
-        f = f - positive_part_rel(f - 1.0, 1.0, sw.wc) + positive_part_rel(-f, 1.0, sw.wc)
+    else:   # soft endpoints: fraction kept in [0, 1], C1, exact on [w, 1 - w] (votes I3, J1)
+        f = positive_part_rel(zdelp / jnp.where(ok, zdelpt, 1.0), 1.0, sw.wc)
+        f = 1.0 - positive_part_rel(1.0 - f, 1.0, sw.wc)
         tau_lin = ztau2 + (ztau3 - ztau2) * f
     tau_lin = jnp.where(ok, tau_lin, ztau2)
     ptau = jnp.concatenate([_sel(lin, tau_lin, ptau[:-1]), ptau[-1:]])

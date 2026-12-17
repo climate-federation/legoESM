@@ -143,6 +143,9 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | I4 | forward-identical NaN-gradient guards (stdh 0, calm wind, p_half[0] 0) + tests | A | A | A | A |
 | I5 | blocking-depth sqrt switched by positive_part_rel_width | A | A | A | A |
 | I6 | calm-window ZU crossing 0 in the soft band: no change, recorded | A | A | B | A |
+| J1 | I3 refined: f_c = 1 - pp(1 - pp(f)) (in [0, 1], exact on [w, 1 - w]; codex round 2) | A | A | A | A |
+| J2 | comparator iterates meta.json fixtures, fails on a missing file, reports port and oracle-side counts | A | A | A | A |
+| J3 | oracle build fails if the compiled ICON / support sources differ from their pinned commits | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),

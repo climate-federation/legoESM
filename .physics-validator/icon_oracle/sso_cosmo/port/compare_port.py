@@ -61,9 +61,11 @@ def install_glibc():
 def cases(fix_dir):
     fix_dir = Path(fix_dir)
     meta = json.loads((fix_dir / "meta.json").read_text())
-    for f in sorted(fix_dir.glob("*.npz")):
-        if f.stem in meta:
-            yield f.stem, dict(np.load(f)), meta[f.stem], meta["constants"]
+    for name in sorted(k for k in meta if k != "constants"):
+        f = fix_dir / f"{name}.npz"
+        if not f.exists():
+            raise FileNotFoundError(f"fixture {f} listed in meta.json is missing")
+        yield name, dict(np.load(f)), meta[name], meta["constants"]
 
 
 def run(z, m, c, widths):
@@ -96,14 +98,15 @@ def compare(fix_dir, mutant=None):
     if not same(np.ascontiguousarray(got), np.ascontiguousarray(lm["out_mask"])):
         bad += 1
         print(f"  lat_mask: NOT bitwise ({got} vs {lm['out_mask']})")
+    no = bo = 0                       # oracle-side checks (not port outputs)
     for name, z, m, c in cases(fix_dir):
-        n += 1
+        no += 1
         if not same(np.maximum(z["in_gamma"], isso._GTSEC), z["out_gamma_after"]):
-            bad += 1
+            bo += 1
             print(f"  {name} gamma floor: not ICON's in-place MAX(gamma, Gtsec)")
-        n += 1
+        no += 1
         if not np.all(z["out_pvdis"] == 0.0):
-            bad += 1
+            bo += 1
             print(f"  {name} pvdis: not identically 0")
         got = run(z, m, c, HARD)
         for k, v in got.items():
@@ -118,8 +121,9 @@ def compare(fix_dir, mutant=None):
                       f"{d.max() / max(np.abs(ref).max(), 1e-300):.3e}, columns "
                       f"{[m['columns'][i] for i in cols]})")
     tag = "" if mutant is None else " mutant " + mutant
-    print(f"RESULT port{tag}: {n - bad}/{n} arrays bitwise")
-    return 0 if bad == 0 else MISMATCH_EXIT
+    print(f"RESULT port{tag}: {n - bad}/{n} port outputs bitwise; "
+          f"oracle-side checks {no - bo}/{no}")
+    return 0 if bad == 0 and bo == 0 else MISMATCH_EXIT
 
 
 def column_gaps(fix_dir, widths):
