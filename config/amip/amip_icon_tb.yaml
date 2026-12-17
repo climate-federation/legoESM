@@ -17,15 +17,3 @@ zm_capelmt: null                    # CAPE threshold override requires Zhang-McF
 zm_detrain_phase_width_K: null       # Detrainment phase ramp requires Zhang-McFarlane.
 zm_detrain_number_width_kgkg_s: null # Detrainment number ramp requires Zhang-McFarlane.
 zm_trigger_width_J_kg: null          # Trigger ramp requires Zhang-McFarlane.
-
-morrison_warm_rain_incloud: false     # The unified pipeline lacks the same-step CLUBB cloud fraction and MG2 snow-number carry.
-morrison_warm_rain_scheme: kk2000     # kk2000_cam6 requires per-cell variance from prognostic CLUBB's liquid partition.
-clubb_prognostic: false              # The unified pipeline has no CLUBB moments carry.
-clubb_liquid_partition: false        # CLUBB's liquid exchange requires prognostic CLUBB.
-clubb_c14: null                      # Third-moment coefficient requires prognostic CLUBB.
-clubb_c8: null                       # Pressure-term coefficient requires prognostic CLUBB.
-clubb_c11: null                      # Skewness damping coefficient requires prognostic CLUBB.
-clubb_c11b: null                     # Skewness damping coefficient requires prognostic CLUBB.
-clubb_gamma_coefb: null              # Second PDF width coefficient requires prognostic CLUBB.
-clubb_c_k10: null                    # Moment diffusion coefficient requires prognostic CLUBB.
-clubb_c6rtb: null                    # Moisture flux coefficient requires prognostic CLUBB.

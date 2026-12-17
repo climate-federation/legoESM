@@ -214,7 +214,8 @@ KNOWN DIFFERENCES and host mappings:
   owned-plus-halo cell order. Both lat-band SPMD step builders slice their
   own rows from the global mask. Column-mesh sharding uses the existing
   column layout. Latitude comes from each lane's cell centres. Missing
-  condensate species and absent orography supply zero.
+  condensate species supply zero. ICON requires explicit terrain at build
+  or a precomputed mask at the call site. Flat runs pass explicit zero phis.
 - The raw mask uses the unique cells in the 3x3 neighbourhood less the centre
   on lat-lon and cubed sphere (including the flattened structured column
   views). Lat-lon wraps in longitude and omits neighbours beyond a polar
@@ -224,14 +225,15 @@ KNOWN DIFFERENCES and host mappings:
   The ICON-NH triangular column view uses its distinct corners. CELL_AVG
   gives the centre weight 0.5 and divides the other 0.5 equally across
   existing edge neighbours.
-- The deck takes input paths from the production launcher. It selects
-  grid-mean Morrison warm rain and diagnostic CLUBB so the unified pipeline
-  can run it with its existing fields. The MPAS combined factory requires
-  KK2000 because diagnostic CLUBB supplies no per-cell variance for
-  `kk2000_cam6`. The builder requires disabling CLUBB liquid exchange in
-  diagnostic mode, and strict validation requires clearing the prognostic-only
-  tunables. The CPU pipeline smoke uses MPAS res0 (12 cells) with the deck's
-  L32 coordinate and holds radiation for the single step.
+- The deck inherits the production launcher inputs and the production
+  physics, including prognostic CLUBB with liquid exchange and in-cloud
+  `kk2000_cam6` Morrison warm rain. It changes the convection selection and
+  clears the ZM-only rows. The MPAS combined CPU smoke uses res0 (12 cells)
+  and the deck's L32 coordinate, with held radiation and synthetic boundary
+  forcing. The unified-pipeline smoke makes local diagnostic CLUBB and
+  grid-mean KK2000 overrides because that lane lacks the prognostic CLUBB
+  moments, same-step cloud fraction and MG2 snow-number support it needs
+  for the production combination.
 
 KNOWN DIFFERENCES
 
@@ -241,13 +243,30 @@ KNOWN DIFFERENCES
   and cube vertices use fewer raw neighbours, and MPAS uses its Voronoi
   cell connectivity. Gaussian column grids use the same row topology as
   lat-lon.
+- The raw mask scales with `1/dx²` (`mo_vertical_grid.f90:620`). At the
+  deck's res6 mean spacing of 111.6 km, reaching one requires
+  `max(zn_rms, z - zn_avg) - 200 m >= dx²/1e5`, about 124.5 km of excess
+  relief. This keeps the mask near zero at res6 in both implementations.
+  The production mask maximum and mean were not measured because the
+  launcher's ETOPO 2022 file was unavailable on the test node.
 - The lat-band SPMD pipeline uses its existing zero land-fraction fallback
   while reading the terrain mask for each band.
 - The hydrostatic host sends ICON's signed precipitation-flux divergence to
   the surface using its column integral. The bridge uses the available
   lagged surface fluxes and the pipeline uses its existing surface-flux
-  source for the current step. The pipeline applies ICON's wind tendencies
-  alongside its kinetic-energy dissipation heating.
+  source for the current step.
+- The production MPAS dycore applies its energy fixer after dynamics, before
+  operator-split physics. After physics it fixes the global dry-mass integral,
+  corrects the energy change from that pressure adjustment, and applies the
+  conservative water-tracer clamp with energy-consistent clipping. The
+  unified pipeline applies the wind-tendency cross-work heating (#2846)
+  after summing physics tendencies. These host adjustments alter the budget
+  relative to the ICON scheme's own enthalpy residual. The MPAS combined
+  route does not use the unified pipeline's cross-work term.
+- ICON returns wind tendencies with `LMFUVDIS` kinetic-energy dissipation
+  heating already in its temperature tendency. The unified pipeline applies
+  the ICON wind tendencies and continues to omit the OpenIFS wind tendencies.
+  The hydrostatic/MPAS bridge uses its existing CMT routing for both variants.
 
 ## Evidence
 

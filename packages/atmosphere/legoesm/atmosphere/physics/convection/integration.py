@@ -426,7 +426,7 @@ def make_convection_physics(
     icon_mtnmask : array, optional
         Build-time ICON mountain mask in the grid's local cell order, from
         ``build_icon_mountain_mask`` on the global surface geopotential.
-        Omit for flat or absent orography.
+        Required for ICON, including a zero mask for explicitly flat terrain.
 
     Returns
     -------
@@ -513,6 +513,8 @@ def _make_hydrostatic_convection(
     icon = scheme_name == "bechtold" and scheme_config.ifs_variant == "icon"
     if defer_to_cloudsc and icon:
         raise ValueError("microphysics='ifs_cloudsc' requires Bechtold ifs_variant='openifs'")
+    if icon and icon_mtnmask is None:
+        raise ValueError("ICON convection requires icon_mtnmask built from explicit phis.")
 
     # Static plumbing traits — single source of truth shared with the
     # unified driver pipeline (see :func:`convection_scheme_traits`).
@@ -855,8 +857,7 @@ def _make_hydrostatic_convection(
                         _land_frac = jnp.zeros(ncol, dtype=_state_dtype)
                     icon_inputs = dict(
                         latitude_deg=jnp.degrees(jnp.asarray(grid.grid_lat)).reshape(ncol),
-                        mtnmask=(jnp.zeros(ncol, dtype=_state_dtype) if icon_mtnmask is None
-                                 else jnp.asarray(icon_mtnmask).reshape(ncol)),
+                        mtnmask=jnp.asarray(icon_mtnmask).reshape(ncol),
                         q_c=condensate_column("q_c"),
                         q_i=condensate_column("q_i"),
                     )

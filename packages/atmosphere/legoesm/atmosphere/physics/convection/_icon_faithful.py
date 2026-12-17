@@ -9,6 +9,19 @@ or ice is zero. Lakes use the ocean branch until lake masks are supplied.
 Temperature tendencies stay at constant pressure. ICON's cp-to-cv conversion
 belongs to its dycore. Pre-convection tendencies and flux signs follow the
 OpenIFS seam, including its gap for vertical diffusion.
+
+The raw mountain mask scales with 1/dx² (mo_vertical_grid.f90:620). At the
+deck's res6 spacing of 111.6 km, reaching one requires
+max(zn_rms, z - zn_avg) - 200 m >= dx²/1e5, about 124.5 km. The formula
+therefore keeps the res6 mask near zero. The production maximum and mean
+were not measured because the launcher's ETOPO 2022 file was unavailable.
+The host budget includes adjustments beyond the scheme enthalpy residual.
+Production MPAS applies its energy fixer after dynamics, then dry-mass
+fixing with its energy correction and conservative water-tracer clipping
+after physics. The unified pipeline applies process-split cross-work heating
+(#2846) after summing wind tendencies. The pipeline applies ICON's du/dv
+with LMFUVDIS heating already in dT and continues to omit OpenIFS du/dv.
+The hydrostatic/MPAS bridge uses its existing CMT routing for both variants.
 """
 from __future__ import annotations
 
@@ -165,11 +178,14 @@ def icon_mountain_mask_columns(surface_height, vertex_neighbours, edge_neighbour
 
 def build_icon_mountain_mask(grid, phis, grid_mean_resolution):
     """Build the static ICON mask on a concrete global grid in native order."""
+    if phis is None:
+        raise ValueError(
+            "ICON mountain mask requires explicit surface geopotential phis. "
+            "Pass zero phis for flat terrain."
+        )
     from legoesm.grids.topography import cell_neighbour_tables
 
     shape = np.shape(grid.grid_lat)
-    if phis is None:
-        return np.zeros(shape, dtype=np.float64)
     height = np.asarray(phis, dtype=np.float64).reshape(shape) / g
     height = height.reshape(-1)
     if np.all(height == height[0]):

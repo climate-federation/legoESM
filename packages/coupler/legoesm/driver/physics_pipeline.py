@@ -1614,10 +1614,14 @@ class PhysicsPipeline:
                         land_frac=_land_c)
                 if _icon:
                     mask = self.icon_mtnmask if icon_mtnmask is None else icon_mtnmask
+                    if mask is None:
+                        raise ValueError(
+                            "ICON convection requires an explicit mountain mask. "
+                            "Build with phis (zero for flat terrain) or supply icon_mtnmask."
+                        )
                     _icon_inputs = dict(
                         latitude_deg=jnp.degrees(lat_col),
-                        mtnmask=(jnp.zeros_like(lat_col) if mask is None
-                                 else ad.flatten_2d(jnp.asarray(mask))),
+                        mtnmask=ad.flatten_2d(jnp.asarray(mask)),
                         q_c=(jnp.zeros_like(T_col) if q_c is None else ad.flatten_3d(q_c)),
                         q_i=(jnp.zeros_like(T_col) if q_i is None else ad.flatten_3d(q_i)),
                     )
@@ -5942,6 +5946,7 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, phis=None)
         Static surface geopotential on ``grid``. ICON convection builds its
         mountain mask from this global field. Partitioned drivers can
         assign the globally computed, local slice to ``pipeline.icon_mtnmask``.
+        ICON requires one of these inputs before stepping.
 
     Returns
     -------

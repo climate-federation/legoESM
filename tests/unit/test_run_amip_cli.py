@@ -2453,10 +2453,14 @@ def test_config_yaml_builds_and_validates_strict(cfg_file):
     if cfg_file.name == "amip_icon_tb.yaml":
         from math import pi, sqrt
 
+        import numpy as np
+
         from legoesm import constants
         from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
         from legoesm.atmosphere.physics.convection.config import BechtoldConfig
         from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+        from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+        from legoesm.driver.model_driver import _standalone_cloud_config
         from legoesm.driver.physics_pipeline import (
             _resolve_convection,
             _resolve_microphysics,
@@ -2472,6 +2476,15 @@ def test_config_yaml_builds_and_validates_strict(cfg_file):
         assert cfg.bechtold_dx_m == pytest.approx(expected_dx, rel=1e-9)
         assert _resolve_convection(cfg)[1] == BechtoldConfig(
             use_ifs_ascent=True, ifs_variant="icon", dx_m=cfg.bechtold_dx_m)
+        production = load_yaml_config(str(cfg_file.with_name("amip_production.yaml")), parser)
+        changed = {name for name in keys.keys() | production.keys()
+                   if keys.get(name) != production.get(name)}
+        assert changed == {
+            "convection", "bechtold_use_ifs_ascent", "bechtold_ifs_variant", "bechtold_dx_m",
+            "zm_c0_lnd", "zm_c0_ocn", "zm_ke", "zm_dmpdz", "zm_tau", "zm_capelmt",
+            "zm_detrain_phase_width_K", "zm_detrain_number_width_kgkg_s",
+            "zm_trigger_width_J_kg",
+        }
         # The MPAS driver uses the combined bridge. Its Morrison factory
         # checks that kk2000_cam6 has a CLUBB liquid-partition variance source.
         physics = PhysicsConfig(
@@ -2479,10 +2492,13 @@ def test_config_yaml_builds_and_validates_strict(cfg_file):
             turbulence=turbulence_config_for(cfg),
             microphysics=MicrophysicsConfig(
                 scheme=cfg.microphysics, morrison=_resolve_microphysics(cfg)[1]),
+            radiation=RadiationConfig(cloud_config=_standalone_cloud_config(
+                cfg, cfg.cloud_scheme, allow_convective_cloud=True)),
         )
         assert callable(make_physics(
             physics, model_type="mpas", dt=cfg.dycore.dt,
-            cld_macmic_num_steps=cfg.cld_macmic_num_steps))
+            cld_macmic_num_steps=cfg.cld_macmic_num_steps,
+            icon_mtnmask=np.zeros(n_cells)))
     elif cfg_file.name in _STRICT_FAILING_DECKS:
         with pytest.raises(ValueError, match="Invalid ExperimentConfig"):
             cfg.validate_strict()
