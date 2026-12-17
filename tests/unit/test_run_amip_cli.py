@@ -4527,7 +4527,8 @@ def test_hard_saturation_adjustment_requires_a_guarded_scheme():
     parser = build_arg_parser()
     assert set(HARD_SAT_GUARD_EXEMPT) == {"sdm", "fast_sbm", "none", "kessler",
                                           "seifert_beheng", "thompson",
-                                          "ifs_cloudsc", "sundqvist"}
+                                          "ifs_cloudsc", "sundqvist",
+                                          "icon_graupel", "icon_aes_graupel"}
     for micro in sorted(HARD_SAT_GUARD_EXEMPT):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args([
             "--dataset", "analytical", "--microphysics", micro,
@@ -4924,6 +4925,15 @@ def test_fv3_duo_windows_flags_round_trip_and_validate():
     assert cfg.dycore.fv3_duo_windows == 2
     assert cfg.dycore.fv3_duo_window_pad == 5
     cfg.validate_strict()
+
+
+def test_w_limiter_heat_return_cli_and_production():
+    assert _fv3_duo_cfg([]).dycore.w_limiter_heat_return is True
+    assert _fv3_duo_cfg(["--no-w-limiter-heat-return"]).dycore.w_limiter_heat_return is False
+    assert _fv3_duo_cfg(["--w-limiter-heat-return"]).dycore.w_limiter_heat_return is True
+    for name in ("amip_production_fv3duo_c24.yaml", "amip_production_fv3duo_c48.yaml"):
+        fields = _resolved_deck_fields(_repo_root()/"config"/"amip"/name)
+        assert fields["dycore.w_limiter_heat_return"] is True
 
 
 def test_fv3_duo_fill_flag_round_trips_and_validates():
@@ -5576,6 +5586,7 @@ _DUO_DECK_OWN_ROWS = frozenset({
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top", "dycore.fv3_duo_nord",
     "dycore.fv3_duo_d4_bg", "dycore.fv3_duo_fill",
+    "dycore.w_limiter_heat_return",  # #2857: production explicitly selects True
     "dycore.mpas_sponge_del2_top_layers", "dycore.mpas_sponge_del2_top_factor",
     "dycore.mpas_div_damp4_scale", "dycore.mpas_vert_advection_scheme",
     "mpas_qv_smooth_del4_m4s",
@@ -7080,3 +7091,20 @@ def test_physics_gradient_refuses_the_lossy_legacy_export():
         parser.parse_args(["--dataset", "analytical"]), parser))
     with pytest.raises(ValueError, match="physics_gradient"):
         cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_minor_halogen_flags_reach_rrtmgp():
+    """--hcfc22/ccl4/cf4-pptv flow to the RRTMGP config; unset = the former
+    present-day constants (240 / 75 / 85 pptv)."""
+    from legoesm.driver.physics_pipeline import rrtmgp_config_from_experiment
+
+    parser = build_arg_parser()
+
+    def rad(argv):
+        r = rrtmgp_config_from_experiment(build_config_from_args(_postprocess_args(
+            parser.parse_args(["--dataset", "analytical", *argv]), parser)))
+        return r.hcfc22_pptv, r.ccl4_pptv, r.cf4_pptv, r.cfc11_pptv, r.cfc12_pptv
+
+    assert rad([]) == (240.0, 75.0, 85.0, 220.0, 500.0)
+    assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025", "--cf4-pptv", "34.05",
+                "--cfc11-pptv", "1.5", "--cfc12-pptv", "3"]) == (0.0, 0.025, 34.05, 1.5, 3.0)

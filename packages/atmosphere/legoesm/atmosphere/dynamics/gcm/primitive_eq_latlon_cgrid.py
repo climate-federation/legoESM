@@ -774,6 +774,28 @@ def latlon_frictional_heating(u, v, du, dv, grid, *, lat_pad=None):
     return -dK / jnp.asarray(constants.c_pd, dK.dtype)
 
 
+def polar_band_limit_heat(H, dp, grid, polar_mask):
+    """Polar-filter projection of a heating ``H`` [K/s or K] that keeps
+    each latitude row's layer heat (issue #2819):
+
+        P(H) = F(H) + sum_i dp_i (H_i - F(H)_i) / sum_i dp_i,
+
+    ``F`` the polar filter, sums along longitude per row and level (the cell
+    area is constant along a row).  The correction is a zonal (k = 0)
+    constant, so ``P(H)`` has no power above the row's cutoff, and
+    ``sum_i dp_i P(H)_i = sum_i dp_i H_i`` exactly, also where ``dp`` varies
+    zonally (terrain).  Plain ``F(H)`` loses ``sum dp (H - F(H))`` there;
+    ``F(dp H) / dp`` keeps the sum but re-injects power above the cutoff.
+    The zonal means go through :func:`fourier_filter_3d` with a k = 0 mask,
+    so a longitude-split run reuses the filter's own gather."""
+    F = fourier_filter_3d(H, grid, polar_mask)
+    m0 = jnp.zeros_like(polar_mask).at[:, 0].set(1)
+
+    def zonal_mean(x):
+        return fourier_filter_3d(x, grid, m0)
+    return F + zonal_mean(dp * (H - F)) / zonal_mean(dp)
+
+
 def frictional_heating_active(config) -> bool:
     """Static: frictional heating on AND some momentum damping active."""
     return bool(config.frictional_heating) and (
@@ -1832,6 +1854,19 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                      if _heat else self.config)
         _lat_pad = geom_pads[0] if geom_pads is not None else None
 
+        def _layer_dp(p_s):
+            if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+                return dp_from_hybrid(sigma_coord, p_s)
+            return p_s[..., jnp.newaxis] * sigma_coord.dsigma.astype(p_s.dtype)
+
+        def _band_limit(H, p_s):
+            # #2819: the heat must not bypass the polar filter (every other
+            # T tendency is filtered, so nothing would damp its power above
+            # the cutoff); projected keeping each row's layer heat.
+            if polar_mask is None:
+                return H
+            return polar_band_limit_heat(H, _layer_dp(p_s), grid, polar_mask)
+
         def tendency_aux(s):
             """``(tendency, aux)``; aux = (D_u, D_v, H) [m/s^2, K/s], the
             delivered damping increment and its heat (``None`` if off)."""
@@ -1926,9 +1961,9 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
 
             aux = None
             if _heat:
-                H = latlon_frictional_heating(
+                H = _band_limit(latlon_frictional_heating(
                     s.u, s.v, D_u, D_v, grid,
-                    lat_pad=_lat_pad).astype(dT.dtype)
+                    lat_pad=_lat_pad), s.p_s).astype(dT.dtype)
                 dT = dT + H
                 aux = (D_u.astype(du.dtype), D_v.astype(dv.dtype), H)
             return CGridLatLonHydrostaticState(
@@ -2039,10 +2074,13 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # kernels).  Pinned by
             # test_latlon_frictional_heating.py::test_fp32_storage_loss_bound.
             aD_u, aD_v, aH = heat_acc
-            dT_W = latlon_frictional_heating(
+            # under the polar filter the step's total heat is P(dT_W) on the
+            # end-of-step dp (aH is already projected): band-limited, and
+            # each row's layer heat is the trapezoidal work exactly (#2819)
+            dT_W = _band_limit(latlon_frictional_heating(
                 0.5 * (state_c.u + state_new.u),
                 0.5 * (state_c.v + state_new.v),
-                aD_u, aD_v, grid, lat_pad=_lat_pad)
+                aD_u, aD_v, grid, lat_pad=_lat_pad), state_new.p_s)
             state_new = state_new._replace(
                 T=state_new.T + (dT_W - aH).astype(state_new.T.dtype))
 
@@ -2142,31 +2180,76 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
     # Public API — matches the driver contract
     # ------------------------------------------------------------------
 
-    def lift_wind_increment(self, du_cell, dv_cell, *, grid=None,
-                            polar_mask=None, polar_mask_v=None,
-                            own_polar_masks: bool = False):
-        """Cell-centre wind increments -> u/v face increments.
+    def lift_wind_increment(self, du_cell, dv_cell, u_face, v_face, p_s, *,
+                            u_cell=None, v_cell=None, grid=None,
+                            sigma_coord=None, polar_mask=None,
+                            polar_mask_v=None, own_polar_masks: bool = False,
+                            pole_v_bc_masks=None):
+        """Cell-centre physics wind INCREMENTS [m/s] -> walled u/v face
+        increments + the per-cell heating [K] that closes energy (#2862).
 
-        The interpolators the RK coupling uses, then the polar Fourier filter
-        the dycore applies to its own physics increments when the filter is
-        on.  ``grid`` defaults to the model's; ``own_polar_masks`` takes the
-        model's own filter masks (``None`` masks = no filter).  Linear in the increments.  The caller re-walls ``v``
-        at the poles (this returns the lifted increment unwalled).
+        Momentum: mass-weighted, ``du_f = avg(du dp) / avg(dp)`` with the
+        face mass ``avg(dp)`` the continuity equation uses, so the face
+        column momentum ``sum_k dp_f du_f`` is the mean of the two cells'
+        column momenta (exactly zero for a column-conserving scheme).  The
+        polar Fourier filter (when on) acts on the face momentum
+        ``avg(du dp)``: its mask is level-independent and it keeps the zonal
+        mean, so the level sum and the row total survive filtering.  Pole v
+        faces: numerator and mass both copy the edge row (finite ratio),
+        then the wall zeroes them (zero face length: no momentum/energy).
+
+        Energy: the schemes close their heating against the CELL kinetic
+        energy ``(u_c^2 + v_c^2)/2`` of the winds they saw (``u_cell`` /
+        ``v_cell``, default the face-to-cell view of ``u_face`` /
+        ``v_face``); the core carries the TRiSK face KE.  The returned
+        ``dT = -(dK_face - dK_cell) / c_pd`` (both exact finite-step
+        differences; the face one through :func:`latlon_frictional_heating`
+        with the trapezoidal wind) makes ``c_pd dT_phys + c_pd dT +
+        dK_face = 0`` per cell and level for any layer mass.
+
+        ``grid`` / ``sigma_coord`` default to the model's;
+        ``own_polar_masks`` takes the model's filter masks (``None`` masks =
+        no filter); ``pole_v_bc_masks`` as :meth:`wall_v`.
         """
         grid = self.grid if grid is None else grid
+        sigma_coord = self.sigma_coord if sigma_coord is None else sigma_coord
         if own_polar_masks:
             if polar_mask is not None or polar_mask_v is not None:
                 raise ValueError("pass explicit polar masks OR "
                                  "own_polar_masks=True, not both")
             polar_mask, polar_mask_v = self._polar_mask, self._polar_mask_v
-        du = interp_cell_to_uface(du_cell)
-        dv = interp_cell_to_vface_halo(dv_cell)
+        if u_cell is None:
+            u_cell, v_cell = face_to_cell_winds(u_face, v_face)
+        dp = sigma_coord.layer_thickness_dp(p_s).astype(du_cell.dtype)
+        m_u = interp_cell_to_uface(du_cell * dp)
+        m_v = interp_cell_to_vface_halo(dv_cell * dp)
         if polar_mask is not None:
-            du_int = fourier_filter_3d(du[:, :-1, :], grid, polar_mask)
-            du_closure = pad_lon_cgrid(du_int, halo=1)[:, -1:, :]
-            du = jnp.concatenate([du_int, du_closure], axis=1)
-            dv = fourier_filter_3d(dv, grid, polar_mask_v)
-        return du, dv
+            m_int = fourier_filter_3d(m_u[:, :-1, :], grid, polar_mask)
+            m_u = jnp.concatenate(
+                [m_int, pad_lon_cgrid(m_int, halo=1)[:, -1:, :]], axis=1)
+            m_v = fourier_filter_3d(m_v, grid, polar_mask_v)
+        du = m_u / interp_cell_to_uface(dp)
+        dv = self.wall_v(m_v / interp_cell_to_vface_halo(dp), pole_v_bc_masks)
+        if is_tripolar(grid) or reads_stored_vface_metric(grid):
+            # KNOWN NON-CONSERVING PATH (#2862, vote D7 author B / codex A /
+            # GLM B): the TRiSK face-KE metrics exist for regular lat-lon
+            # geometry only, so on tripolar / stored-v-face-metric grids the
+            # momentum lift is mass-weighted but no heating closes the face
+            # KE (the pre-fix energy gap remains there).
+            import warnings
+            warnings.warn(
+                "lift_wind_increment: tripolar / stored-v-face-metric grid -- "
+                "physics wind increments are lifted WITHOUT the face-KE "
+                "heating, so energy is not closed against the face kinetic "
+                "energy (#2862)", stacklevel=2)
+            return du, dv, jnp.zeros_like(du_cell)
+        u0, v0 = u_face.astype(du.dtype), v_face.astype(dv.dtype)
+        dT_face = latlon_frictional_heating(
+            u0 + 0.5 * du, v0 + 0.5 * dv, du, dv, grid)
+        dK_cell = ((u_cell + 0.5 * du_cell) * du_cell
+                   + (v_cell + 0.5 * dv_cell) * dv_cell)
+        dT = dT_face + dK_cell / jnp.asarray(constants.c_pd, dK_cell.dtype)
+        return du, dv, dT
 
     def wall_v(self, v, pole_v_bc_masks=None):
         """Re-impose the pole wall on face ``v`` (the same rule
@@ -2210,9 +2293,12 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # PhysicsTendencies.dv_dt is Optional (state.py); du_dt is not
         dv_phys = dt * (phys_tend.dv_dt.data if phys_tend.dv_dt is not None
                         else jnp.zeros_like(du_phys))
-        du, dv = self.lift_wind_increment(
-            du_phys, dv_phys, grid=grid, polar_mask=polar_mask,
-            polar_mask_v=polar_mask_v)
+        # mass-weighted lift + the face-KE heating that closes energy
+        # (#2862); the heating is added after the dT filter below
+        du, dv, dT_lift = self.lift_wind_increment(
+            du_phys, dv_phys, state.u, state.v, state.p_s, grid=grid,
+            sigma_coord=sigma_coord, polar_mask=polar_mask,
+            polar_mask_v=polar_mask_v, pole_v_bc_masks=pole_v_bc_masks)
         tt = phys_tend.tracer_tendencies
         dq_dt = ({k: f.data for k, f in tt.items() if k in state.tracers}
                  if (tt is not None and state.tracers) else {})
@@ -2224,7 +2310,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # lifted equatorial dt), and filtering the water increment
             # would remove a different mass than the scheme's diagnosed
             # precipitation at the polar rows (codex 2026-09-28)
-        T_new = state.T + dT
+        T_new = state.T + dT + dT_lift.astype(dT.dtype)
         u_new = state.u + du
         v_new = state.v + dv
         p_s_new = state.p_s

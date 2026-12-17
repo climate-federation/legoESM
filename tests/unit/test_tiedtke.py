@@ -62,8 +62,11 @@ def test_adapter_maps_port_outputs_exactly(case):
     out, mfu = _adapter(a, dt, jnp.asarray(land, jnp.float64))
     ref = _port(a, dt, land)
     assert int(np.asarray(ref.ldcum).sum()) >= 10
+    # dT_dt adds the fusion heat of the detrained ice and surface snow (#2850)
+    dT_ref = (ref.dT_dt + (constants.L_f / constants.c_pd) * ref.dq_i_dt
+              + ref.dT_dt_snow_fusion)
     for ours, theirs in (
-            (out.dT_dt, ref.dT_dt), (out.dq_v_dt, ref.dq_v_dt),
+            (out.dT_dt, dT_ref), (out.dq_v_dt, ref.dq_v_dt),
             (out.dq_c_conv_dt, ref.dq_c_dt), (out.dq_i_conv_dt, ref.dq_i_dt),
             (out.du_dt_conv, ref.du_dt), (out.dv_dt_conv, ref.dv_dt),
             (out.precip_frozen_sfc, ref.precip_snow), (mfu, ref.mfu)):
@@ -79,11 +82,11 @@ def test_land_weight_changes_answer_and_none_is_ocean(case):
     a, land, dt = case
     ocean = np.zeros_like(land)
     out_none, _ = _adapter(a, dt, None)
-    np.testing.assert_array_equal(np.asarray(out_none.dT_dt),
-                                  np.asarray(_port(a, dt, ocean).dT_dt))
+    np.testing.assert_array_equal(np.asarray(out_none.dq_v_dt),
+                                  np.asarray(_port(a, dt, ocean).dq_v_dt))
     out_land, _ = _adapter(a, dt, jnp.ones(land.shape, jnp.float64))
-    np.testing.assert_array_equal(np.asarray(out_land.dT_dt),
-                                  np.asarray(_port(a, dt, ~ocean).dT_dt))
+    np.testing.assert_array_equal(np.asarray(out_land.dq_v_dt),
+                                  np.asarray(_port(a, dt, ~ocean).dq_v_dt))
     assert not np.array_equal(np.asarray(out_land.dT_dt),
                               np.asarray(out_none.dT_dt))
 
@@ -123,3 +126,128 @@ def test_adapter_gradient_wrt_land_fraction_finite(case):
 
     g = jax.grad(loss)(jnp.full(land.shape, 0.5, jnp.float64))
     assert np.all(np.isfinite(np.asarray(g)))
+
+
+# ---------------------------------------------------------------------------
+# RULE 0 column budgets (#2850), x64
+# ---------------------------------------------------------------------------
+_NLEV, _SIGMA_TOP, _DT = 30, 0.02, 600.0
+
+
+def _moist_columns(T_top, T_sfc=300.0):
+    """The #2850 report's 32 moist tropical columns (fp64 sigma levels,
+    low-level moisture convergence 3e-8 kg/kg/s, surface exchange 3e-5)."""
+    from legoesm.atmosphere.physics._shared import compute_heights_from_sigma
+    from legoesm.grids.vertical import create_sigma_coordinate
+    sig = create_sigma_coordinate(_NLEV, sigma_top=_SIGMA_TOP, dtype=jnp.float64)
+    rng = np.random.default_rng(0)
+    n, s3 = 32, (4, 8, _NLEV)
+    Tp = T_sfc - (T_sfc - T_top) * np.linspace(0, 1, _NLEV)[::-1]
+    T = np.broadcast_to(Tp, s3) + rng.normal(0, 0.3, s3)
+    qp = 18e-3 * np.exp(-3 * np.linspace(0, 1, _NLEV)[::-1])
+    q = np.broadcast_to(qp, s3) * (1 + 0.05 * rng.normal(0, 1, s3))
+    T, q = (jnp.asarray(x.reshape(n, _NLEV)) for x in (T, q))
+    ps = jnp.full(n, 1.0e5)
+    ph = jnp.asarray(sig.sigma_half)[None] * ps[:, None]
+    z, _ = compute_heights_from_sigma(T, ph, q)
+    z0 = jnp.zeros((n, _NLEV))
+    a = dict(T=T, q_v=q, u=z0, v=z0,
+             p_full=jnp.asarray(sig.sigma_full)[None] * ps[:, None], p_half=ph,
+             geopotential=constants.g * z, omega=z0,
+             dq_v_dt_dyn=jnp.where(jnp.arange(_NLEV) >= _NLEV - 4, 3.0e-8, 0.0)
+             * jnp.ones((n, 1)),
+             dq_v_dt_pbl=z0, surface_moisture_flux=jnp.full(n, 3.0e-5),
+             sigma=jnp.broadcast_to(jnp.asarray(sig.sigma_full), (n, _NLEV)))
+    return a, (ph[:, 1:] - ph[:, :-1]) / constants.g
+
+
+def test_water_closes_where_downdraft_outevaporates_the_updraft():
+    """Weak convection (240 K top): active columns whose downdraft evaporates
+    more than the updraft rains out.  WRF clips that negative surface flux and
+    created up to 4.6e-5 kg/m2/s (7e-2 of int|dq_v| dp/g); the port now takes
+    the deficit out of the downdraft evaporation, so int(dq_v + dq_c + dq_i)
+    dp/g + precip = 0 to round-off in every column."""
+    a, dpg = _moist_columns(240.0)
+    o = tiedtke_wrf(**a, land=jnp.zeros(32), dt=_DT)
+    ld, P = np.asarray(o.ldcum), np.asarray(o.precip)
+    assert (ld & (P == 0.0)).sum() >= 5     # the clip binds in these columns
+    resid, scale = _water_resid(o, dpg)
+    assert np.all(np.abs(resid) <= 1e-12 * np.maximum(scale, 1e-30)), (
+        np.max(np.abs(resid) / np.maximum(scale, 1e-30)))
+    assert np.all(P >= 0.0)
+
+
+def _water_resid(o, dpg):
+    resid = np.asarray(jnp.sum((o.dq_v_dt + o.dq_c_dt + o.dq_i_dt) * dpg, -1)
+                       + o.precip)
+    return resid, np.asarray(jnp.sum(jnp.abs(o.dq_v_dt) * dpg, -1))
+
+
+def test_water_closes_with_surface_rain_and_snow(monkeypatch):
+    """Sub-cloud evaporation shared over rain AND snow: WRF shares the snow
+    over the already-reduced rain + snow, losing less precipitation than the
+    tendencies evaporated.  No fixture column brings both to the surface (the
+    port melts all snow at tmelt + 2 K), so the melt threshold is lifted out
+    of reach to make every deep column mixed."""
+    import legoesm.atmosphere.physics.convection.tiedtke as tmod
+    monkeypatch.setattr(tmod, "_WRF_MELT_DT", 1.0e3)
+    a, dpg = _moist_columns(200.0)
+    o = tmod.tiedtke_wrf(**a, land=jnp.zeros(32), dt=_DT)
+    P, S = np.asarray(o.precip), np.asarray(o.precip_snow)
+    assert ((S > 0.0) & (P - S > 0.0)).sum() >= 10     # mixed columns
+    resid, scale = _water_resid(o, dpg)
+    assert np.all(np.abs(resid) <= 1e-12 * np.maximum(scale, 1e-30)), (
+        np.max(np.abs(resid) / np.maximum(scale, 1e-30)))
+
+
+@pytest.mark.parametrize("T_sfc,min_snow", [(300.0, None), (272.0, 1.0e-3)])
+def test_frozen_moist_enthalpy_closes_with_detrained_ice(T_sfc, min_snow):
+    """Deep convection (200 K top) detrains ice into the host's frozen q_i.
+    In the host convention h = c_pd T + L_v q_v - L_f q_i, with the surface
+    snow leaving at -L_f per kg, int(c_pd dT + L_v dq_v - L_f dq_i) dp/g -
+    L_f snow = 0.  Without the adapter's fusion heat it is -L_f int dq_i dp/g
+    (283 W/m2 in the report); without the snow's it is -L_f snow (2.4 kW/m2
+    on the cold columns)."""
+    a, dpg = _moist_columns(200.0, T_sfc)
+    out, _ = tiedtke_convection(
+        a["T"], a["q_v"], a["p_full"], a["p_half"], a["u"], a["v"], _DT,
+        geopotential=a["geopotential"], omega=a["omega"],
+        dq_v_dt_dyn=a["dq_v_dt_dyn"], dq_v_dt_pbl=a["dq_v_dt_pbl"],
+        surface_moisture_flux=a["surface_moisture_flux"], land_frac=None,
+        sigma=a["sigma"])
+    snow = np.asarray(out.precip_frozen_sfc)
+    if min_snow is None:          # warm surface: all snow melts aloft
+        np.testing.assert_array_equal(snow, 0.0)
+    else:                         # cold surface: snow reaches the ground
+        assert snow.min() > min_snow
+    ice = np.asarray(jnp.sum(out.dq_i_conv_dt * dpg, -1))
+    assert ice.max() * constants.L_f > 100.0     # > 100 W/m2 of fusion heat
+    dH = np.asarray(jnp.sum((constants.c_pd * out.dT_dt
+                             + constants.L_v * out.dq_v_dt
+                             - constants.L_f * out.dq_i_conv_dt) * dpg, -1)
+                    - constants.L_f * out.precip_frozen_sfc)
+    scale = np.asarray(jnp.sum(jnp.abs(constants.c_pd * out.dT_dt) * dpg, -1))
+    assert np.all(np.abs(dH) <= 1e-12 * scale), np.max(np.abs(dH) / scale)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("T_top,T_sfc", [(240.0, 300.0), (200.0, 272.0)])
+def test_budget_corrections_have_finite_gradients(T_top, T_sfc, dtype):
+    """The clip-deficit correction (240 K top, clip binds) and the snow fusion
+    heat (272 K surface) carry finite, non-zero gradients, fp32 included."""
+    a, _ = _moist_columns(T_top, T_sfc)
+    a = {k: v.astype(dtype) for k, v in a.items()}
+
+    def loss(T, q):
+        out, _ = tiedtke_convection(
+            T, q, a["p_full"], a["p_half"], a["u"], a["v"], _DT,
+            geopotential=a["geopotential"], omega=a["omega"],
+            dq_v_dt_dyn=a["dq_v_dt_dyn"], dq_v_dt_pbl=a["dq_v_dt_pbl"],
+            surface_moisture_flux=a["surface_moisture_flux"], land_frac=None,
+            sigma=a["sigma"])
+        return jnp.sum(out.dT_dt) + 1.0e3 * jnp.sum(out.dq_v_dt)
+
+    gT, gq = jax.grad(loss, argnums=(0, 1))(a["T"], a["q_v"])
+    for g in (gT, gq):
+        assert np.all(np.isfinite(np.asarray(g)))
+    assert np.any(np.asarray(gT) != 0.0)
