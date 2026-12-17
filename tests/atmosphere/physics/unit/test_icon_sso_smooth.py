@@ -101,7 +101,7 @@ def test_gradient_finite_on_every_column(name):
     z = CASES[name][0]
     for i in range(z["in_T"].shape[0]):
         f, x = _loss(name, i, cp.WIDTHS)
-        for gk in jax.grad(f, argnums=(0, 1, 2))(*x):
+        for gk in jax.grad(f, argnums=(0, 1, 2, 3))(*x):
             assert np.all(np.isfinite(np.asarray(gk))), f"{name}[{i}]"
 
 
