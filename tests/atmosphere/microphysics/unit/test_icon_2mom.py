@@ -1,4 +1,5 @@
-"""ICON 2-moment Seifert-Beheng warm-chain port vs the compiled ICON oracle (gfortran -O0).
+"""ICON 2-moment Seifert-Beheng port (whole two_moment_mcrph call) vs the compiled ICON oracle
+(gfortran -O0).
 
 Fixtures: ``.physics-validator/icon_oracle/sb2m/banked/fixtures`` (inputs before / outputs
 after the oracle calls; see ``banked/MANIFEST.txt``).  Bitwise needs glibc ``exp`` / ``log``
@@ -21,93 +22,90 @@ PV = ROOT / ".physics-validator" / "icon_oracle" / "sb2m"
 FIX = PV / "banked" / "fixtures"
 
 
-def test_icon_2mom_warm_oracle_bitwise():
+SPECIES_Q = ("qv", "qc", "qr", "qi", "qs", "qg", "qh")
+SED = (("rain", "prec_r", "qr"), ("ice", "prec_i", "qi"), ("snow", "prec_s", "qs"),
+       ("graupel", "prec_g", "qg"), ("hail", "prec_h", "qh"))
+
+
+def test_icon_2mom_oracle_bitwise():
     env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp",
                JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(FIX), "--libm"],
-                       env=env, capture_output=True, text=True, timeout=1800)
+                       env=env, capture_output=True, text=True, timeout=3000)
     assert r.returncode == 0 and "ALL BITWISE" in r.stdout, r.stdout[-4000:] + r.stderr[-2000:]
 
 
-def _fixture_state(**over):
-    jax.config.update("jax_enable_x64", True)     # the stage-1 port is float64-only
-    z = np.load(FIX / "mcrph_dt30.npz")
+def _fixture_state(fix="mcrph_dt30", **over):
+    jax.config.update("jax_enable_x64", True)     # the port is float64-only
+    z = np.load(FIX / f"{fix}.npz")
     s = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
     s.update(over)
     return s
-
-
-@pytest.mark.parametrize("over", ["cold", "ice", "subnormal_ice"])
-def test_outside_stage1_domain_raises(over):
-    s = _fixture_state()
-    if over == "cold":
-        s["tk"] = s["tk"].copy()
-        s["tk"][0, -1] = m.constants.T_freeze
-    elif over == "ice":
-        s["qs"] = np.full_like(s["qv"], 1e-6)
-    else:
-        s["qi"] = np.zeros_like(s["qv"])
-        s["qi"][0, 3] = 1e-310
-        s["qs"] = np.full_like(s["qv"], -0.0)     # signed zero alone must not trip the guard
-    with pytest.raises(Exception, match="stage-1 warm chain"):
-        jax.block_until_ready(m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0))
 
 
 def test_dtype_and_timestep_shape_raise():
     s = _fixture_state()
     for bad_dt in (np.array([30.0, 60.0]), np.float32(30.0), True):
         with pytest.raises(ValueError, match="float64 scalar"):
-            m.icon_2mom_warm(s, m.icon_2mom_constants(), bad_dt)
+            m.icon_2mom(s, m.icon_2mom_constants(), bad_dt)
     s["tk"] = s["tk"].astype(np.float32)
     with pytest.raises(ValueError, match="must be float64"):
-        m.icon_2mom_warm(s, m.icon_2mom_constants(), 30.0)
-
-
-def test_domain_guard_ignores_caller_tmelt():
-    s = _fixture_state()
-    s["tk"] = s["tk"].copy()
-    s["tk"][0, -1] = m.constants.T_freeze - 5.0
-    c = dict(m.icon_2mom_constants(), tmelt=200.0)
-    with pytest.raises(Exception, match="stage-1 warm chain"):
-        jax.block_until_ready(m.icon_2mom_warm(s, c, 30.0))
-
-
-def test_guard_survives_jitted_single_output():
-    s = _fixture_state()
-    s["tk"] = s["tk"].copy()
-    s["tk"][0, -1] = m.constants.T_freeze
-    f = jax.jit(lambda st, c: m.icon_2mom_warm(st, c, 30.0)["ninact"])
-    with pytest.raises(Exception, match="stage-1 warm chain"):
-        jax.block_until_ready(f(s, m.icon_2mom_constants()))
+        m.icon_2mom(s, m.icon_2mom_constants(), 30.0)
 
 
 @pytest.mark.parametrize("key", ["nccn", "ninpot", "qgl", "qhl"])
 def test_unported_icon_fields_raise(key):
     with pytest.raises(ValueError, match="not ported"):
-        m.icon_2mom_warm(_fixture_state(**{key: np.zeros((1, 1))}), m.icon_2mom_constants(), 30.0)
+        m.icon_2mom(_fixture_state(**{key: np.zeros((1, 1))}), m.icon_2mom_constants(), 30.0)
 
 
-@pytest.mark.parametrize("fix", ["mcrph_dt30", "mcrph_dt60"])
+@pytest.mark.parametrize("key", ["qnh", "ninact", "w"])
+def test_missing_state_key_raises(key):
+    """Every ICON argument is required (vote V79)."""
+    s = _fixture_state()
+    del s[key]
+    with pytest.raises(ValueError, match=f"missing state keys \\['{key}'\\]"):
+        m.icon_2mom(s, m.icon_2mom_constants(), 30.0)
+
+
+def test_qrsflux_passthrough_without_lhn():
+    """ldass_lhn = .FALSE. (ICON default) leaves the INOUT qrsflux untouched (vote V73); the LHN
+    arm itself is checked bitwise against mcrph_ice_lhn_dt*.npz by the oracle comparison."""
+    s = _fixture_state("mcrph_ice_dt30")
+    s["qrsflux"] = np.linspace(-1.0, 1.0, s["tk"].size).reshape(s["tk"].shape)
+    o = m.icon_2mom(s, m.icon_2mom_constants(), 30.0)
+    assert np.array_equal(np.asarray(o["qrsflux"]), s["qrsflux"])
+    assert np.any(np.asarray(m.icon_2mom(s, m.icon_2mom_constants(), 30.0, ldass_lhn=True)["qrsflux"])
+                  != s["qrsflux"])
+
+
+@pytest.mark.parametrize("fix", ["mcrph_dt30", "mcrph_dt60", "mcrph_ice_dt30", "mcrph_ice_dt60"])
 def test_column_water_closure(fix):
-    """dW = -0.5 dt (F_now + F_new) per column (ICON's time-centred outflow), x64, W taken after
-    the entry clipping of negative rain.
-    Tolerance 1e-12 of the column water: vote V10 in port/RULES.md."""
+    """dW = -0.5 dt sum_species (F_now + F_new) per column (ICON's time-centred outflow), x64, W
+    (vapour, cloud and all five precipitating species) taken after the entry clipping of negative
+    q_r / q_i / q_s / q_g / q_h.  Tolerance 1e-12 of the column water: votes V10 / V78."""
     jax.config.update("jax_enable_x64", True)
     z = np.load(FIX / f"{fix}.npz")
     dt = float(z["dt"])
-    o = m.icon_2mom_warm({k[3:]: z[k] for k in z.files if k.startswith("in_")},
-                         m.icon_2mom_constants(), dt)
+    o = m.icon_2mom({k[3:]: z[k] for k in z.files if k.startswith("in_")},
+                    m.icon_2mom_constants(), dt)
     mass = z["in_rho"] * z["in_dz"]
-    w0 = (mass * (z["in_qv"] + z["in_qc"] + np.maximum(z["in_qr"], 0.0))).sum(1)   # after entry clipping
-    w1 = (mass * (np.asarray(o["qv"]) + np.asarray(o["qc"]) + np.asarray(o["qr"]))).sum(1)
-    res = w1 - w0 + 0.5 * dt * (np.asarray(o["rain_flux_now"]) + np.asarray(o["prec_r"]))
-    fnow, fnew = np.asarray(o["rain_flux_now"]), np.asarray(o["prec_r"])
+    clip = lambda k, a: a if k in ("qv", "qc") else np.maximum(a, 0.0)   # noqa: E731
+    w0 = sum(mass * clip(k, z[f"in_{k}"]) for k in SPECIES_Q).sum(1)       # after entry clipping
+    w1 = sum(mass * np.asarray(o[k]) for k in SPECIES_Q).sum(1)
+    fnow = sum(np.asarray(o[f"{sp}_flux_now"]) for sp, _, _ in SED)
+    fnew = sum(np.asarray(o[p]) for _, p, _ in SED)
+    res = w1 - w0 + 0.5 * dt * (fnow + fnew)
     assert fnew.max() > 0.0 and np.any(fnow != fnew) and np.any(w1 < w0)   # non-vacuous
-    assert np.any(z["in_qr"] < 0.0)           # the entry clip is exercised (fixture column 12)
+    if "ice" in fix:                          # every species sediments out of some column
+        assert all(np.asarray(o[p]).max() > 0.0 for _, p, _ in SED)
     assert np.all(np.abs(res) <= 1e-12 * w0), np.abs(res / w0).max()
+    if "ice" in fix:
+        return
+    assert np.any(z["in_qr"] < 0.0)           # the entry clip is exercised (fixture column 12)
     # against the raw state the entry clip (ICON behaviour) adds exactly the clipped negative rain
     added = (mass * np.maximum(-z["in_qr"], 0.0)).sum(1)
-    w0_raw = (mass * (z["in_qv"] + z["in_qc"] + z["in_qr"])).sum(1)
+    w0_raw = sum(mass * z[f"in_{k}"] for k in SPECIES_Q).sum(1)
     assert added.max() > 0.0
     assert np.all(np.abs(w1 - w0_raw + 0.5 * dt * (fnow + fnew) - added) <= 1e-12 * w0)
 

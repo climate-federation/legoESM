@@ -1,4 +1,4 @@
-"""Compare the JAX ICON 2-moment warm-chain port with the banked compiled-oracle fixtures.
+"""Compare the JAX ICON 2-moment port with the banked compiled-oracle fixtures.
 
     python compare_port.py FIXTURE_DIR [--libm] [--json OUT]
 
@@ -10,7 +10,9 @@ Checks: run-time coefficients and the Segal-Khain table (host side), the stage-S
 (every coefficient and table entry, ``_icon_2mom_tables``), each banked process
 routine (first-divergence localisation; stage-S3 ice processes ids 11-20 and stage-S4
 collection / riming / conversion / freezing ids 21-36 under jit, plus their sub-branch coverage
-counts; the S2 groups include the graupel wet-growth D_min table ``s2_dmin``), and the whole two_moment_mcrph call at dt 30 s and 60 s.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
+counts; the S2 groups include the graupel wet-growth D_min table ``s2_dmin``), and the whole two_moment_mcrph call
+at dt 30 s and 60 s: warm columns (stage 1), mixed-phase columns with ice (stage S5) and the same with
+ldass_lhn = .TRUE. (qrsflux arm), every output, plus sedimentation sub-branch coverage of the whole call.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
 """
 import argparse
 import ctypes
@@ -30,7 +32,10 @@ from legoesm.atmosphere.physics.microphysics import _icon_2mom as m  # noqa: E40
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_tables as t2  # noqa: E402
 
 MISMATCH_EXIT = 4
-OUT_MCRPH = ["tk", "qv", "qc", "qnc", "qr", "qnr", "ninact", "prec_r"]
+OUT_MCRPH = ["qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh",
+             "ninact", "tk", "prec_r", "prec_i", "prec_s", "prec_g", "prec_h", "qrsflux"]
+MCRPH_FILES = ["mcrph_dt30", "mcrph_dt60", "mcrph_ice_dt30", "mcrph_ice_dt60", "mcrph_ice_lhn_dt30",
+               "mcrph_ice_lhn_dt60"]
 
 
 def glibc_hook(name, nargs):
@@ -228,6 +233,28 @@ def s3_coverage(fix, c):
     return counts
 
 
+def whole_call_coverage(fix, c):
+    """Sub-branch cell counts of the whole call with ice (sedimentation, set_default_n and every
+    process inside the level loop), eager with ``jax.disable_jit`` so ``lax.scan`` runs level by
+    level and the recorder sees concrete masks."""
+    counts = {}
+
+    def rec(name, mask):
+        counts[name] = counts.get(name, 0) + int(np.asarray(mask).sum())
+    orig, m._branch = m._branch, rec
+    try:
+        with jax.disable_jit():
+            for name in ("mcrph_ice_dt30", "mcrph_ice_dt60"):
+                z = np.load(fix / f"{name}.npz")
+                m.icon_2mom({k[3:]: z[k] for k in z.files if k.startswith("in_")}, c,
+                            jnp.asarray(float(z["dt"])))
+    finally:
+        m._branch = orig
+    for k in sorted(counts):
+        print(f"RESULT coverage whole-call {k}: {counts[k]} cells")
+    return counts
+
+
 S2_FILES = ("s2_coefficients", "s2_ints", "s2_gamtab", "s2_estick", "s2_phillips", "s2_dmin")
 
 
@@ -279,7 +306,7 @@ def main():
     print(f"RESULT toolchain: jax {jax.__version__} jaxlib {jaxlib.__version__} python {sys.version.split()[0]} "
           f"XLA_FLAGS={__import__('os').environ.get('XLA_FLAGS', '')!r} libm_hooks={a.libm}")
     fix = Path(a.fixdir)
-    need = ["coefficients", "sk_table", "mcrph_dt30", "mcrph_dt60", *S2_FILES] + [
+    need = ["coefficients", "sk_table", *MCRPH_FILES, *S2_FILES] + [
         f"proc_{i}_{n}" for i, n in enumerate(("autoconversionSB", "accretionSB", "rain_selfcollectionSB",
                                                "rain_evaporation", "ccn_activation_sk_4d", "set_default_n",
                                                "sedi_vel_rain"), 1)] + [
@@ -329,8 +356,8 @@ def main():
         print(f"RESULT proc {f.stem}: {'BITWISE' if n == 0 else f'{n} cells differ'}"
               + ("" if n == 0 else " " + str({k: (s['n_not_bitwise'], s['max_rel'], s['first']) for k, s in st.items() if s['n_not_bitwise']})))
         bad += n > 0
-    fn = jax.jit(m.icon_2mom_warm)
-    for f in sorted(fix.glob("mcrph_dt*.npz")):
+    fn = jax.jit(m.icon_2mom, static_argnames="ldass_lhn")
+    for f in (fix / f"{n}.npz" for n in MCRPH_FILES):
         z = np.load(f)
         if (float(z["dt"]) != float(f.stem.split("_dt")[1]) or z["in_tk"].size == 0
                 or not all(np.isfinite(z[k]).all() for k in z.files)):
@@ -338,10 +365,15 @@ def main():
             bad += 1
             continue
         st_in = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
-        live = sum(int((z[f"out_{k}"] != z[f"in_{k}"]).sum()) for k in ("qv", "qc", "qnc", "qr", "qnr", "tk"))
-        print(f"RESULT liveness {f.stem}: oracle changed {live} values")
+        live = sum(int((z[f"out_{k}"] != z[f"in_{k}"]).sum()) for k in OUT_MCRPH if f"in_{k}" in z.files)
+        ice, lhn = "_ice" in f.stem, "_lhn" in f.stem
+        prec = {k: int((z[f"out_{k}"] != 0.0).sum()) for k in ("prec_r", "prec_i", "prec_s", "prec_g", "prec_h")}
+        nq = int((z["out_qrsflux"] != 0.0).sum())
+        print(f"RESULT liveness {f.stem}: oracle changed {live} values; nonzero {prec}; qrsflux nonzero {nq}")
         bad += live == 0                     # a whole call that does no microphysics proves nothing
-        res = fn(st_in, c, float(z["dt"]))
+        bad += ice and min(prec.values()) == 0    # every species must sediment out of the column
+        bad += lhn != (nq > 0)               # qrsflux written only on the LHN arm
+        res = fn(st_in, c, float(z["dt"]), ldass_lhn=lhn)
         st = {k: stats(np.asarray(res[k]), z[f"out_{k}"]) for k in OUT_MCRPH}
         n = sum(s["n_not_bitwise"] for s in st.values())
         report[f.name] = st
@@ -349,6 +381,7 @@ def main():
               + ("" if n == 0 else " " + str({k: (s['n_not_bitwise'], s['max_rel'], s['first']) for k, s in st.items() if s['n_not_bitwise']})))
         bad += n > 0
     s3_coverage(fix, c)
+    whole_call_coverage(fix, c)
     if a.json:
         Path(a.json).write_text(json.dumps(report, indent=1))
     print(f"RESULT port-vs-oracle (libm={a.libm}): {'ALL BITWISE' if bad == 0 else f'{bad} checks not bitwise'}")

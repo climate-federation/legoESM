@@ -7,7 +7,7 @@
 #SBATCH --job-name=icon_sb2m_port
 #SBATCH --output=/burg/glab/users/pg2328/_icon_oracle_build/sb2m/logs/port-%j.out
 #
-# Compare the JAX ICON 2-mom warm-chain port with the banked compiled-oracle fixtures
+# Compare the JAX ICON 2-mom port with the banked compiled-oracle fixtures
 # (CLAUDE.md RULE 6).  sbatch --export=ALL,EXPECT_SHA=$(git -C <wt> rev-parse HEAD) compare_sb2m_port.sbatch
 #   A  default path (XLA exp/log/pow/tanh, default ISA)   -> gap only
 #   B  glibc hooks + SSE4_2 ISA cap + algsimp off         -> expected bitwise
@@ -18,6 +18,8 @@
 #      fixture must NOT be bitwise
 #   H  B with pi4 x (1+2^-50) in the S4 processes only (vote V69) -> an S4 process fixture
 #      must NOT be bitwise
+#   I  B with the snow coeff_alfa_q x (1+2^-50) in the S5 sedimentation velocity (vote V77)
+#      -> a whole-call ice fixture must NOT be bitwise
 #   E  pytest: new test + guardrail ratchets
 set -euo pipefail
 F_B="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
@@ -81,6 +83,19 @@ compare_port._PROC4_JIT = compare_port.jax.jit(mut, static_argnums=0)
 sys.exit(compare_port.main())" > "$TMPDIR_F/h.log" 2>&1 || rcH=$?
 grep -E "RESULT (proc proc_(2[1-9]|3[0-6])_|port-vs)" "$TMPDIR_F/h.log" || true; echo "H rc=$rcH"
 grep -qE "RESULT proc proc_(2[1-9]|3[0-6])_.*cells differ" "$TMPDIR_F/h.log" || rcH=99
+echo "== I S5 mutant (snow alfa_q x (1+2^-50))"; rcI=0; XLA_FLAGS="$F_B" $PY -c "
+import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
+import compare_port
+m = compare_port.m
+orig = m._sedi_vel_sphere
+def mut(c, sp, q, n, rhocorr):
+    if sp == 'snow':
+        c = dict(c); c['snow_alfa_q'] = c['snow_alfa_q'] * (1.0 + 2.0**-50)
+    return orig(c, sp, q, n, rhocorr)
+m._sedi_vel_sphere = mut
+sys.exit(compare_port.main())" > "$TMPDIR_F/i.log" 2>&1 || rcI=$?
+grep -E "RESULT (whole call|port-vs)" "$TMPDIR_F/i.log" || true; echo "I rc=$rcI"
+grep -qE "RESULT whole call mcrph_ice_.*cells differ" "$TMPDIR_F/i.log" || rcI=99
 echo "== E pytest: new test + guardrail ratchets"
 cd "$WT"; rcE=0
 $PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py 2>&1 | tail -5 || rcE=$?
@@ -93,4 +108,5 @@ $PY -m pytest -q -p no:cacheprovider tests/test_no_hardcoded_constants.py tests/
 [ "$rcF" = 4 ] || { echo "GATE FAILED: S2 mutant lane F rc=$rcF (expected 4 = caught)"; exit 1; }
 [ "$rcG" = 4 ] || { echo "GATE FAILED: S3 mutant lane G rc=$rcG (expected 4 = caught in an S3 process)"; exit 1; }
 [ "$rcH" = 4 ] || { echo "GATE FAILED: S4 mutant lane H rc=$rcH (expected 4 = caught in an S4 process)"; exit 1; }
+[ "$rcI" = 4 ] || { echo "GATE FAILED: S5 mutant lane I rc=$rcI (expected 4 = caught in a whole-call ice fixture)"; exit 1; }
 echo PORT_JOB_DONE

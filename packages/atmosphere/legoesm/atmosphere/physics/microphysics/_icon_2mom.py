@@ -1,40 +1,42 @@
-"""ICON two-moment (Seifert-Beheng) microphysics -- stage 1: the warm chain.
+"""ICON two-moment (Seifert-Beheng) microphysics: the whole ``two_moment_mcrph`` call.
 
 Port of ICON release-2026.10 ``mo_2mom_mcrph_driver.f90::two_moment_mcrph`` as the NWP
 ``inwp_gscp = 4`` call runs it (``mo_nwp_gscp_interface.f90:568``: ``l_cv = .TRUE.``,
 ``ithermo_water = 0``, no prognostic CCN / IN / liquid-on-ice, no TKE), with the
 default configuration ``cfg_2mom_default`` (``i2mom_solver = 1`` semi-implicit
-sedimentation with per-level microphysics; ``cloud_type = 2673``: Segal-Khain CCN
-activation ``ccn_activation_sk_4d`` with ``ccn_type = 7``, SB2001 warm rain).
-
-STAGE 1 SCOPE (votes V4/V5 in ``.physics-validator/icon_oracle/sb2m/port/RULES.md``):
-everything the default configuration executes on WARM (T > tmelt at every level),
-ICE-FREE columns -- the ``iicephase = 1`` ice block is a no-op there (oracle control:
-``iicephase = 1`` vs ``0`` bitwise on the fixtures).  :func:`icon_2mom_warm` refuses
-any other column (``equinox.error_if``).  The ice / snow / graupel / hail processes and
-the wiring into ``seifert_beheng.py`` wait on a user decision: ICON's state carries
-hail (q_h, N_h), graupel number and activated-IN number (``ninact``), which the repo's
-``HydrometeorState`` does not.
+sedimentation of rain, ice, snow, graupel and hail with per-level ``clouds_twomoment``;
+``cloud_type = 2673``: Segal-Khain CCN activation ``ccn_activation_sk_4d`` with
+``ccn_type = 7``, Phillips (2010) + KHL06 ice nucleation, SB2001 warm rain;
+``iicephase = 1``: cloud freezing, vapour deposition, ice/snow/graupel/hail collection,
+graupel -> hail wet-growth conversion, riming with Hallett-Mossop splinters and enhanced
+melting, rain freezing, melting and evaporation of melting ice; no shedding,
+``itype_shedding_gh = 0``).  :func:`icon_2mom` is the kernel; the init-time state
+(particle types, coefficients, lookup tables) is ``_icon_2mom_tables`` (stage S2).
+Not wired into ``seifert_beheng.py`` (votes V4/V5 in
+``.physics-validator/icon_oracle/sb2m/port/RULES.md``): ICON's state carries hail (q_h,
+N_h), graupel number and activated-IN number (``ninact``), which the repo's
+``HydrometeorState`` does not -- a user decision.
 
 Units are ICON-native (vote V8): specific contents [kg/kg] and specific numbers [1/kg]
 in and out, densities inside (``prepare_twomoment`` / ``post_twomoment``).  Arrays are
 ``(ncol, nlev)`` with level 0 at the TOP (ICON order); ``hhl`` and ``w`` are on half
 levels ``(ncol, nlev + 1)``.
 
-Hard form (stage 1): matches the compiled ICON bitwise in x64 under the oracle recipe
-(glibc ``exp`` / ``log`` / ``pow`` / ``tanh`` hooks, XLA ISA capped at SSE4_2, algsimp off;
-``port/RULES.md``).  The RULE 5 smoothing of the traced-state switches is the next stage;
-until then the contract says ``differentiable: False``.
+Hard form: matches the compiled ICON bitwise in x64 under the oracle recipe (glibc
+``exp`` / ``log`` / ``pow`` / ``tanh`` hooks, XLA ISA capped at SSE4_2, algsimp off;
+``port/RULES.md``), every process, the sedimentation and the whole call.  The RULE 5
+smoothing of the traced-state switches is stage S6; until then the contract says
+``differentiable: False``.
 
 References: Seifert & Beheng (2001, Atmos. Res.; 2006, Meteorol. Atmos. Phys.);
-Seifert (2008, J. Atmos. Sci.); Segal & Khain (2006, JGR).
+Seifert (2008, J. Atmos. Sci.); Segal & Khain (2006, JGR); Phillips et al. (2008, 2010,
+J. Atmos. Sci.); Kaercher, Hendricks & Lohmann (2006, JGR).
 """
 
 from __future__ import annotations
 
 import math
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -42,35 +44,39 @@ import numpy as np
 from legoesm import constants
 import legoesm.atmosphere.physics.microphysics._icon_2mom_tables as _t2  # sibling S2 tables
 
+_SPECIES_UNITS = {"tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
+                  "qnr": "1/kg", "qi": "kg/kg", "qni": "1/kg", "qs": "kg/kg", "qns": "1/kg",
+                  "qg": "kg/kg", "qng": "1/kg", "qh": "kg/kg", "qnh": "1/kg", "ninact": "1/kg"}
 __physics_contract__ = {
     "summary": (
-        "ICON 2-moment Seifert-Beheng microphysics, stage 1 warm chain (NWP inwp_gscp=4 "
-        "default config on warm ice-free columns): Segal-Khain CCN activation, default "
-        "numbers, SB2001 autoconversion/accretion/rain self-collection+breakup, Seifert "
-        "(2008) rain evaporation, size limits, semi-implicit rain sedimentation with "
-        "per-level microphysics, latent heating at constant volume."
+        "ICON 2-moment Seifert-Beheng microphysics, whole two_moment_mcrph call (NWP "
+        "inwp_gscp=4 default config): Segal-Khain CCN activation, default numbers, Phillips "
+        "(2010) + KHL06 ice nucleation, cloud freezing, vapour deposition, ice/snow/graupel/hail "
+        "collection, wet-growth graupel->hail conversion, riming (Hallett-Mossop, enhanced "
+        "melting), rain freezing, melting, evaporation of melting ice, SB2001 warm rain, "
+        "Seifert (2008) rain evaporation, size limits, semi-implicit sedimentation of all five "
+        "precipitating species with per-level microphysics, latent heating at constant volume."
     ),
-    "inputs": {
-        "tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
-        "qnr": "1/kg", "ninact": "1/kg", "rho": "kg/m^3", "pres": "Pa", "dz": "m",
-        "hhl": "m", "w": "m/s", "dt": "s",
-    },
-    "outputs": {
-        "tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
-        "qnr": "1/kg", "ninact": "1/kg", "prec_r": "kg/m^2/s", "rain_flux_now": "kg/m^2/s",
-    },
+    "inputs": {**_SPECIES_UNITS, "rho": "kg/m^3", "pres": "Pa", "dz": "m", "hhl": "m",
+               "w": "m/s", "dt": "s", "qrsflux": "kg/m^2/s"},
+    "outputs": {**_SPECIES_UNITS, "prec_r": "kg/m^2/s", "prec_i": "kg/m^2/s",
+                "prec_s": "kg/m^2/s", "prec_g": "kg/m^2/s", "prec_h": "kg/m^2/s",
+                "qrsflux": "kg/m^2/s", "rain_flux_now": "kg/m^2/s", "ice_flux_now": "kg/m^2/s",
+                "snow_flux_now": "kg/m^2/s", "graupel_flux_now": "kg/m^2/s",
+                "hail_flux_now": "kg/m^2/s"},
     "sign_convention": (
-        "level 0 = model top, z up; prec_r >= 0 is the rain mass flux out of the lowest "
-        "level. dT = -L_s/c_vd dq_v + (L_v - L_s)/c_vd dq_liq (ICON lconstant_lh, l_cv). "
-        "Column water sum(rho dz (q_v + q_c + q_r)), taken after the entry clip of negative q_r "
-        "(which, as in ICON, adds water), changes by -0.5 dt (rain_flux_now + prec_r)."
+        "level 0 = model top, z up; prec_x >= 0 is the mass flux of species x out of the "
+        "lowest level. dT = -L_s/c_vd dq_v + (L_v - L_s)/c_vd dq_liq, q_liq = q_c + q_r (ICON "
+        "lconstant_lh, l_cv). Column water sum(rho dz (q_v + q_c + q_r + q_i + q_s + q_g + q_h)), "
+        "taken after the entry clip of negative q_r/q_i/q_s/q_g/q_h (which, as in ICON, adds "
+        "water), changes by -0.5 dt sum_x (x_flux_now + prec_x)."
     ),
     "conserves": ["moisture"],
     "differentiable": False,
     "reference": "ICON release-2026.10 mo_2mom_mcrph_*.f90 (Seifert & Beheng 2006)",
     "idealized_test": (
-        "tests/atmosphere/microphysics/unit/test_icon_2mom.py -- warm columns against the "
-        "compiled ICON oracle (banked fixtures), bitwise in x64."
+        "tests/atmosphere/microphysics/unit/test_icon_2mom.py -- warm and mixed-phase columns "
+        "against the compiled ICON oracle (banked fixtures), bitwise in x64; column water closure."
     ),
 }
 
@@ -87,7 +93,6 @@ _ICON_RD = 287.04
 _ICON_CPD = constants.c_pd
 _ICON_ALV = 2.5008e6
 _ICON_ALS = 2.8345e6
-_ICON_CON_M = 1.50e-5             # nu_l, kinematic viscosity of air
 _ICON_CON0_H = 2.40e-2            # K_t, heat conductivity of air
 _ICON_RHOH2O = 1000.0
 _ICON_C1ES, _ICON_C3LES, _ICON_C4LES = 610.78, 17.269, 35.86
@@ -95,16 +100,10 @@ _RV = constants.R_v
 _TMELT = constants.T_freeze
 _ICON_RCVD = 1.0 / (_ICON_CPD - _ICON_RD)
 
-# --- particle types (mo_2mom_mcrph_main.f90: cloud_nue1mue1, rainSBB; default-REAL
-# literals rounded to float32 as an ICON build stores them, rule R-LIT) ---
-_CLOUD = dict(nu=_f32(1.0), mu=_f32(1.0), x_max=2.60e-10, x_min=4.20e-15, a_geo=1.24e-1,
-              b_geo=_f32(0.333333))
-_RAIN = dict(nu=_f32(1.0), mu=_f32(0.333333), x_max=6.50e-5, x_min=2.60e-10, a_geo=1.24e-1,
-             b_geo=_f32(0.333333), a_ven=_f32(0.78), b_ven=_f32(0.308), vsedi_min=_f32(0.1))
-_RAIN_ALFA, _RAIN_BETA, _RAIN_GAMA = _f32(9.292), _f32(9.623), 6.222e2   # rainSBBcoeffs
-_RAIN_GFAK = 1.0                  # mu_Dm_rain_typ = 1
-_N_SC, _N_F = 0.710, 0.333        # mo_2mom_mcrph_setup.f90:58-59
-_KC_AUTOCON = 9.44e9              # setup_cloud_autoconversion_sb (Long kernel)
+# particle types, particle_coeffs, CCN coefficients: the S2 init state (_icon_2mom_tables,
+# bitwise vs the oracle); stage 1's literal copies were removed at S5
+_CO = _t2.COEFFICIENTS
+_SEDI_SPECIES = ("ice", "snow", "graupel", "hail")    # sedi_vel_sphere (rain: sedi_vel_rain)
 
 # --- process PARAMETERs (mo_2mom_mcrph_processes.f90) ---
 _Q_CRIT = 1.0e-9
@@ -178,6 +177,11 @@ _WG_QW_MIN, _WG_D_FAC = 1e-3, 10.0                         # graupel_hail_conv_w
 _DMIN_COLD = 999.99                                        # dmin_wg_gr_ltab_equi: 999.99e0_wp
 _S4_COLL_PAIRS = ("sic", "gic", "gsc", "hic", "hsc", "icr", "scr", "hcr", "gcr", "hrr", "grr",
                   "irr", "srr")
+# --- stage S5: set_default_n for the ice species (mo_2mom_mcrph_util.f90 set_qn*) ---
+_QNI_DIV = _t2._f32("1e-10")                               # set_qni: qi / 1e-10 (default REAL)
+_QNS = (800.0e3, 0.038, 2.0)                               # set_qns N0s, ams, bms
+_QNG = (4000.0e3, 169.6, 3.1)                              # set_qng N0g, amg, bmg
+_QNH = (750.0, 1.0e6)                                      # set_default_n: set_qnh_expPSD_N0const(q, 750, 1e6)
 _GAMMA_TABLES = ("rain_ltable1", "rain_ltable2", "rain_ltable3", "graupel_ltable1",
                  "graupel_ltable2")
 
@@ -302,7 +306,7 @@ def _sk_fixed_axes(table):
     ``MIN(MAX(x, x(1)), x(n))``, ``MIN(FLOOR((loc - x(1))*odx) + 1, n - 1)``, ``loc - x(iu)``."""
     _, grids, odx = table
     ij, dl = [], []
-    for val, g, o in ((_CCN["r2"], grids[0], odx[0]), (_CCN["lsigs"], grids[1], odx[1])):
+    for val, g, o in ((_CO["ccn_r2"], grids[0], odx[0]), (_CO["ccn_lsigs"], grids[1], odx[1])):
         loc = min(max(val, g[0]), g[-1])
         i = min(int(math.floor((loc - g[0]) * o)), len(g) - 2)
         ij.append(i)
@@ -317,15 +321,14 @@ _SK_IJ, _SK_DL = _sk_fixed_axes(_SK_TABLE)
 def icon_2mom_coefficients() -> dict[str, float]:
     """Run-time coefficients of the default configuration (``two_moment_mcrph_init``),
     host-side float64 in Fortran operation order (the oracle exposes the same names)."""
-    nu = _CLOUD["nu"]
-    k_au = _KC_AUTOCON / _CLOUD["x_max"] * (1.0 / 20.0) * (nu + 2.0) * (nu + 4.0) / ((nu + 1.0) * (nu + 1.0))  # coeff-ok: SB2001 analytic k_au prefactor 1/20 (setup_cloud_autoconversion)
+    co = _CO
     return dict(
-        rain_alfa=_RAIN_ALFA, rain_beta=_RAIN_BETA, rain_gama=_RAIN_GAMA, rain_gfak=_RAIN_GFAK,
-        cloud_k_au=k_au, cloud_k_sc=_KC_AUTOCON * (nu + 2.0) / (nu + 1.0),
-        ccn_ncn0=_CCN["ncn0"], ccn_lsigs=_CCN["lsigs"], ccn_r2=_CCN["r2"], ccn_etas=_CCN["etas"],
-        ccn_wcb_min=_CCN["wcb_min"], ccn_z0=_CCN["z0"], ccn_z1e=_CCN["z1e"],
-        rain_nu=_RAIN["nu"], rain_mu=_RAIN["mu"], rain_x_min=_RAIN["x_min"],
-        rain_x_max=_RAIN["x_max"], cloud_x_min=_CLOUD["x_min"],
+        rain_alfa=co["rain_coeffs_alfa"], rain_beta=co["rain_coeffs_beta"],
+        rain_gama=co["rain_coeffs_gama"], rain_gfak=co["rain_gfak"],
+        cloud_k_au=co["cloud_coeffs_k_au"], cloud_k_sc=co["cloud_coeffs_k_sc"],
+        **{f"ccn_{k}": co[f"ccn_{k}"] for k in ("ncn0", "lsigs", "r2", "etas", "wcb_min", "z0", "z1e")},
+        rain_nu=co["rain_nu"], rain_mu=co["rain_mu"], rain_x_min=co["rain_x_min"],
+        rain_x_max=co["rain_x_max"], cloud_x_min=co["cloud_x_min"],
     )
 
 
@@ -428,33 +431,52 @@ def _s4_constants() -> dict[str, float]:
     )
 
 
+def _s5_constants() -> dict[str, float]:
+    """Stage-S5 constants: sedimentation coefficients of ice / snow / graupel / hail (S2) and the
+    set_default_n PARAMETERs of mo_2mom_mcrph_util.f90 (set_qni / set_qns / set_qng /
+    set_qnh_expPSD_N0const), constant subtrees folded host-side in source order (rules S4, S27)."""
+    co, out = _CO, {}
+    for sp in _SEDI_SPECIES:
+        out.update({f"{sp}_vsedi_min": co[f"{sp}_vsedi_min"], f"{sp}_vsedi_max": co[f"{sp}_vsedi_max"],
+                    f"{sp}_coeff_lambda": co[f"{sp}_coeffs_coeff_lambda"],
+                    f"{sp}_alfa_n": co[f"{sp}_coeffs_coeff_alfa_n"],
+                    f"{sp}_alfa_q": co[f"{sp}_coeffs_coeff_alfa_q"]})
+    (n0s, ams, bms), (n0g, amg, bmg), (rho_h, n0h) = _QNS, _QNG, _QNH
+    return dict(
+        **out, qni_div=_QNI_DIV,
+        qns_n0=n0s, qns_den=ams * n0s * _t2._gamma(bms + 1.0), qns_exp=1.0 / (1.0 + bms),
+        qng_n0=n0g, qng_den=amg * n0g * _t2._gamma(bmg + 1.0), qng_exp=1.0 / (1.0 + bmg),
+        qnh_n0=n0h, qnh_den=_ICON_PI * rho_h * n0h,
+    )
+
+
 def icon_2mom_constants() -> dict[str, float]:
     """Every scheme constant the kernel reads.  Passed as a (traced) jit argument in the
     bitwise test: XLA folds ``x / literal`` to ``x * (1/literal)`` (graupel rule R6)."""
-    co = icon_2mom_coefficients()
+    co, p = icon_2mom_coefficients(), _CO
     _, grids, odx = _SK_TABLE
-    return dict(**_s3_constants(), **_s4_constants(),
+    return dict(**_s3_constants(), **_s4_constants(), **_s5_constants(),
         q_crit=_Q_CRIT, au_k1=_AU_K1, au_k2=_AU_K2, au_eps=_AU_EPS, au_tau_max=_AU_TAU_MAX,
-        k_au=co["cloud_k_au"], k_sc=co["cloud_k_sc"], x_s_i=1.0 / _CLOUD["x_max"],
+        k_au=co["cloud_k_au"], k_sc=co["cloud_k_sc"], x_s_i=1.0 / p["cloud_x_max"],
         ac_kr=_AC_KR, ac_k1=_AC_K1,
         sc_dbr=_SC_DBR, sc_krr=_SC_KRR, sc_kbr=_SC_KBR, sc_dmin=_SC_DMIN, sc_brmax=_SC_BRMAX,
         rv=_RV, c1es=_ICON_C1ES, c3les=_ICON_C3LES, c4les=_ICON_C4LES, tmelt=_TMELT,
         dv_a=_EV_DV_A, dv_b=_EV_DV_B, two_pi=2.0 * _ICON_PI, alv2=_ICON_ALV * _ICON_ALV,
-        kt_rv=_ICON_CON0_H * _RV, nu_l=_ICON_CON_M, pi6_rhow=(_ICON_PI / 6.0) * _ICON_RHOH2O,
-        third=1.0 / 3.0, mue=(_RAIN["nu"] + 1.0) / _RAIN["b_geo"] - 1.0,
-        rain_a_ven=_RAIN["a_ven"], rain_b_ven_nsc=_RAIN["b_ven"] * _N_SC ** _N_F,
+        kt_rv=_ICON_CON0_H * _RV, nu_l=_t2._NU_L, pi6_rhow=(_ICON_PI / 6.0) * _ICON_RHOH2O,
+        third=1.0 / 3.0, mue=(p["rain_nu"] + 1.0) / p["rain_b_geo"] - 1.0,
+        rain_a_ven=p["rain_a_ven"], rain_b_ven_nsc=p["rain_b_ven"] * _t2._NSC_NF_SQRT_NUL[0],
         g0=_EV_GFAK[0], g1=_EV_GFAK[1], g2=_EV_GFAK[2], g3=_EV_GFAK[3], g4=_EV_GFAK[4],
-        alfa=_RAIN_ALFA, beta=_RAIN_BETA, gama=_RAIN_GAMA, rain_gfak=_RAIN_GFAK,
+        alfa=co["rain_alfa"], beta=co["rain_beta"], gama=co["rain_gama"], rain_gfak=co["rain_gfak"],
         ev_dbr=_EV_DBR, m6a=_EV_MUE6[0], m6b=_EV_MUE6[1], m6c=_EV_MUE6[2], m6d=_EV_MUE6[3],
-        m6e=_EV_MUE6[4], sedi_third=_f32(-1.0 / 3.0), vsedi_min=_RAIN["vsedi_min"],
-        c_x_min=_CLOUD["x_min"], c_x_max=_CLOUD["x_max"],
-        r_x_min=_RAIN["x_min"], r_x_max=_RAIN["x_max"], r_a_geo=_RAIN["a_geo"],
-        r_b_geo=_RAIN["b_geo"], mm_eps=1e-20, defn_eps=_DEFN_EPS,
+        m6e=_EV_MUE6[4], sedi_third=_f32(-1.0 / 3.0), vsedi_min=p["rain_vsedi_min"],
+        c_x_min=p["cloud_x_min"], c_x_max=p["cloud_x_max"],
+        r_x_min=p["rain_x_min"], r_x_max=p["rain_x_max"], r_a_geo=p["rain_a_geo"],
+        r_b_geo=p["rain_b_geo"], mm_eps=1e-20, defn_eps=_DEFN_EPS,
         qnc_den=_ICON_PI * _ICON_RHOH2O * math.exp(math.log(_SET_QNC_DMEAN) * 3.0),
         qnr_den=_ICON_PI * _ICON_RHOH2O * _SET_QNR_N0 * math.gamma(4.0), qnr_n0=_SET_QNR_N0,
         qnr_min=_SET_QNR_MIN, six=6.0, quarter=0.25, nc_hard_max=_NC_HARD_MAX,
-        ccn_ncn0=_CCN["ncn0"], ccn_etas=_CCN["etas"], ccn_wcb_min=_CCN["wcb_min"],
-        ccn_z0=_CCN["z0"], ccn_z1e=_CCN["z1e"], nuc_eps=_NUC_EPS,
+        ccn_ncn0=co["ccn_ncn0"], ccn_etas=co["ccn_etas"], ccn_wcb_min=co["ccn_wcb_min"],
+        ccn_z0=co["ccn_z0"], ccn_z1e=co["ccn_z1e"], nuc_eps=_NUC_EPS,
         sk_o1=odx[0], sk_o2=odx[1], sk_o3=odx[2], sk_o4=odx[3], sk_dr2=_SK_DL[0],
         sk_dls=_SK_DL[1], sk_x3_lo=grids[2][0], sk_x3_hi=grids[2][-1], sk_x4_lo=grids[3][0],
         sk_x4_hi=grids[3][-1],
@@ -643,10 +665,11 @@ def _sedi_vel_rain(c, qr, nr, rhocorr):
     return jnp.where(on, vn * rhocorr, 0.0), jnp.where(on, vq * rhocorr, 0.0)
 
 
-def _implicit_core(q, vsed_new, vsed_now, flux_new, flux_now, rdzdt):
+def _implicit_core(q, vsed_new, vsed_now, flux_new, flux_now, rdzdt, name="rain"):
     """mo_2mom_mcrph_driver.f90 implicit_core."""
     vsed_new = 0.5 * (vsed_now + vsed_new)
     flux_sum = flux_new + flux_now
+    _branch(f"sedi.{name}_flux_cap", vsed_now * q > flux_sum)
     flux_now = _fmax(_fmin(vsed_now * q, flux_sum), 0.0)
     q_sum = q + rdzdt * (flux_sum - flux_now)
     q_impl = 1.0 / (1.0 + vsed_new * rdzdt)
@@ -654,30 +677,108 @@ def _implicit_core(q, vsed_new, vsed_now, flux_new, flux_now, rdzdt):
     return q_star, q_sum - q_star, q_impl, vsed_new, flux_now
 
 
-def _implicit_time(q, q_sum, q_impl, vsed_new, vsed_now):
+def _implicit_time(q, q_sum, q_impl, vsed_new, vsed_now, name="rain"):
     """mo_2mom_mcrph_driver.f90 implicit_time: (q, flux_new, vsed_new)."""
+    _branch(f"sedi.{name}_neg_clip", q_impl * (q_sum + q) < 0.0)
     q = _fmax(0.0, q_impl * (q_sum + q))
     return q, q * vsed_new, vsed_now
 
 
-def _clouds_twomoment_level(c, dt, lev, qv, qc, nc, qr, nr):
-    """clouds_twomoment on one level, warm ice-free cells (ice block = no-op)."""
-    qv, qc, nc = _ccn_activation(c, lev, qv, qc, nc)
-    nc, nr = _set_default_n(c, qc, nc, qr, nr)
-    nc = _fmin(_fmax(nc, qc / c["c_x_max"]), qc / c["c_x_min"])
-    qc, nc, qr, nr = _autoconversion_sb(c, dt, lev["rhocld"], qc, nc, qr, nr)
-    qc, nc, qr = _accretion_sb(c, dt, qc, nc, qr)
-    nr = _rain_selfcollection_sb(c, dt, lev["rhocorr"], qr, nr)
-    qv, qr, nr = _rain_evaporation(c, dt, lev["rhocorr"], lev["tk"], lev["pres"], qv, qc, qr, nr)
-    nc = _fmin(_fmax(_fmin(nc, qc / c["c_x_min"]), qc / c["c_x_max"]), c["nc_hard_max"])
-    nr = _fmax(_fmin(nr, qr / c["r_x_min"]), qr / c["r_x_max"])
-    return qv, qc, nc, qr, nr
+def _set_default_n_ice(c, qi, ni, qs, ns, qg, ng, qh, nh):
+    """set_default_n for ice (set_qni), snow (set_qns), graupel (set_qng) and hail
+    (set_qnh_expPSD_N0const(q, 750, 1e6)), density units; masked log arguments as in
+    :func:`_set_default_n`.  Returns (ni, ns, ng, nh)."""
+    def pdf(q, n0, den, ex):          # N0 * EXP(LOG(q/den)*ex) if q >= 1e-20 else 0
+        ok = q >= c["qnr_min"]
+        return jnp.where(ok, n0 * _exp(_log(jnp.where(ok, q, 1.0) / den) * ex), 0.0)
+    fire = lambda q, n: (q > 0.0) & (n < c["defn_eps"])          # noqa: E731
+    for sp, q, n in (("ice", qi, ni), ("snow", qs, ns), ("graupel", qg, ng), ("hail", qh, nh)):
+        _branch(f"set_default_n.{sp}", fire(q, n))
+    ni = jnp.where(fire(qi, ni), qi / c["qni_div"], ni)
+    ns = jnp.where(fire(qs, ns), pdf(qs, c["qns_n0"], c["qns_den"], c["qns_exp"]), ns)
+    ng = jnp.where(fire(qg, ng), pdf(qg, c["qng_n0"], c["qng_den"], c["qng_exp"]), ng)
+    nh = jnp.where(fire(qh, nh), pdf(qh, c["qnh_n0"], c["qnh_den"], c["quarter"]), nh)
+    return ni, ns, ng, nh
+
+
+def _number_limits(c, sp, q, n):
+    """clouds_twomoment / prepare_twomoment size limits: MIN(n, q/x_min), MAX(n, q/x_max)."""
+    return _fmax(_fmin(n, q / c[f"{sp}_x_min"]), q / c[f"{sp}_x_max"])
+
+
+def _clouds_twomoment_level(c, dt, lev, s):
+    """clouds_twomoment (mo_2mom_mcrph_main.f90:477-757) on one level, ``iicephase = 1``,
+    nuc_c_typ 7 (Segal-Khain), auto_typ 3 (SB2001), NWP inwp_gscp = 4 (simple graupel / hail
+    melting), in the source's call order.  ``s``: density-unit species dict (qv, qc, qnc, qr,
+    qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact); returns the updated dict (rule S25)."""
+    s = dict(s)
+    tk, pres, rc, rl = lev["tk"], lev["pres"], lev["rhocorr"], lev["rhocld"]
+    zero = jnp.zeros_like(tk)                                    # dep_rate_ice/snow = 0
+    s["qv"], s["qc"], s["qnc"] = _ccn_activation(c, lev, s["qv"], s["qc"], s["qnc"])
+    s["qnc"], s["qnr"] = _set_default_n(c, s["qc"], s["qnc"], s["qr"], s["qnr"])
+    s["qni"], s["qns"], s["qng"], s["qnh"] = _set_default_n_ice(
+        c, s["qi"], s["qni"], s["qs"], s["qns"], s["qg"], s["qng"], s["qh"], s["qnh"])
+    s["qnc"] = _fmin(_fmax(s["qnc"], s["qc"] / c["c_x_max"]), s["qc"] / c["c_x_min"])
+    # --- ice block (iicephase = 1), main.f90:567-681 ---
+    s["qv"], s["qi"], s["qni"], s["ninact"] = _ice_nucleation_homhet(
+        c, tk, pres, lev["w_hi"], s["qv"], s["qc"], s["qi"], s["qni"], s["ninact"])
+    s["qc"], s["qnc"], s["qi"], s["qni"] = _cloud_freeze(c, dt, tk, s["qc"], s["qnc"], s["qi"], s["qni"])
+    s["qni"] = _ice_number_clamp(c, s["qi"], s["qni"])
+    (s["qv"], s["qi"], s["qni"], s["qs"], s["qns"], s["qg"], s["qng"], s["qh"], s["qnh"], dri,
+     drs) = _vapor_dep_relaxation(c, dt, tk, pres, rc, s["qv"], s["qi"], s["qni"], s["qs"],
+                                  s["qns"], s["qg"], s["qng"], s["qh"], s["qnh"], zero, zero)
+    s["qi"], s["qni"], s["qs"], s["qns"] = _ice_selfcollection(c, dt, tk, rc, s["qi"], s["qni"],
+                                                               s["qs"], s["qns"])
+    s["qns"] = _snow_selfcollection(c, dt, tk, rc, s["qs"], s["qns"])
+
+    def ppc(cs, ps, pair, qa, na, qp):
+        s[qa], s[na], s[qp] = _particle_particle_collection(c, cs, ps, pair, dt, tk, rc, s[qa],
+                                                             s[na], s[qp], s["qn" + qp[1]])
+    ppc("ice", "snow", "sic", "qi", "qni", "qs")
+    s["qng"] = _graupel_selfcollection(c, dt, tk, rc, s["qg"], s["qng"])
+    ppc("ice", "graupel", "gic", "qi", "qni", "qg")
+    ppc("snow", "graupel", "gsc", "qs", "qns", "qg")
+    s["qg"], s["qng"], s["qh"], s["qnh"] = _graupel_hail_conv_wet(
+        c, tk, pres, s["qc"], s["qr"], s["qi"], s["qs"], s["qg"], s["qng"], s["qh"], s["qnh"])
+    ppc("ice", "hail", "hic", "qi", "qni", "qh")
+    ppc("snow", "hail", "hsc", "qs", "qns", "qh")
+    rim = ("qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng")
+    for sp, dr in (("ice", dri), ("snow", drs)):
+        out = _ice_snow_riming(c, sp, dt, tk, rl, rc, dr, *(s[k] for k in rim))
+        s.update(zip(rim, out))
+    for sp, q, n in (("hail", "qh", "qnh"), ("graupel", "qg", "qng")):
+        ck = (q, n, "qc", "qnc", "qr", "qnr", "qi", "qni")
+        s.update(zip(ck, _particle_cloud_riming(c, sp, sp[0] + "cr", dt, tk, rl, rc, *(s[k] for k in ck))))
+        rk = (q, n, "qr", "qnr", "qi", "qni")
+        s.update(zip(rk, _particle_rain_riming(c, sp, sp[0] + "rr", dt, tk, rc, *(s[k] for k in rk))))
+    fk = ("qr", "qnr", "qi", "qni", "qg", "qng", "qh", "qnh")
+    s.update(zip(fk, _rain_freeze(c, dt, tk, *(s[k] for k in fk))))
+    mk = ("qi", "qni", "qc", "qnc", "qr", "qnr")
+    s.update(zip(mk, _ice_melting(c, tk, *(s[k] for k in mk))))
+    for fn, q, n in ((_snow_melting, "qs", "qns"), (_graupel_melting, "qg", "qng"),
+                     (_hail_melting_simple, "qh", "qnh")):
+        s[q], s[n], s["qr"], s["qnr"] = fn(c, dt, tk, s["qv"], rc, s[q], s[n], s["qr"], s["qnr"])
+    for sp, q, n in (("snow", "qs", "qns"), ("graupel", "qg", "qng"), ("hail", "qh", "qnh")):
+        s["qv"], s[q], s[n] = _evaporation(c, sp, dt, tk, s["qv"], rc, s[q], s[n])
+    # --- warm rain (auto_typ 3), rain evaporation ---
+    s["qc"], s["qnc"], s["qr"], s["qnr"] = _autoconversion_sb(c, dt, rl, s["qc"], s["qnc"],
+                                                              s["qr"], s["qnr"])
+    s["qc"], s["qnc"], s["qr"] = _accretion_sb(c, dt, s["qc"], s["qnc"], s["qr"])
+    s["qnr"] = _rain_selfcollection_sb(c, dt, rc, s["qr"], s["qnr"])
+    s["qv"], s["qr"], s["qnr"] = _rain_evaporation(c, dt, rc, tk, pres, s["qv"], s["qc"], s["qr"],
+                                                   s["qnr"])
+    # --- size limits for all hydrometeors ---
+    s["qnc"] = _fmin(_fmax(_fmin(s["qnc"], s["qc"] / c["c_x_min"]), s["qc"] / c["c_x_max"]),
+                     c["nc_hard_max"])
+    for sp, q, n in _SPECIES_QN:
+        s[n] = _number_limits(c, sp, s[q], s[n])
+    return s
 
 
 # ---------------------------------------------------------------------------------------------
 # Stage S3: ice processes of clouds_twomoment (mo_2mom_mcrph_processes.f90), density units,
-# (ncol, nlev) or per-level arrays, Fortran operation order.  Not yet wired into the kernel
-# (stage S5, vote V52).  Rules S17-S21 in port/RULES.md.
+# (ncol, nlev) or per-level arrays, Fortran operation order.  Called by
+# :func:`_clouds_twomoment_level` (stage S5).  Rules S17-S21 in port/RULES.md.
 # ---------------------------------------------------------------------------------------------
 def _ice_nucleation_het_philips(c, tk, qv, qc, qi, ni, n_inact):
     """ice_nucleation_het_philips (iphillips 2010, nuc_typ 6, use_prog_in = .FALSE.).
@@ -971,7 +1072,7 @@ def _evaporation(c, sp, dt, tk, qv, rhocorr, q, n):
 # ---------------------------------------------------------------------------------------------
 # Stage S4: collection, riming, graupel -> hail conversion, rain freezing
 # (mo_2mom_mcrph_processes.f90, clouds_twomoment order main.f90:600-655), density units,
-# Fortran operation order.  Not yet wired into the kernel (stage S5).  Rules S22-S25.
+# Fortran operation order.  Called by :func:`_clouds_twomoment_level` (S5).  Rules S22-S25.
 # ---------------------------------------------------------------------------------------------
 def _table_index(xt, lo, odx, n):
     """S8: 0-based MIN(FLOOR((xt - x(1))*odx) + 1, n-1) - 1."""
@@ -1450,70 +1551,95 @@ def _rain_freeze(c, dt, tk, qr, nr, qi, ni, qg, ng, qh, nh):
                                                  (qr, nr, qi, ni, qg, ng, qh, nh)))
 
 
-_ICE_KEYS = ("qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh")
+# ---------------------------------------------------------------------------------------------
+# Stage S5: sedimentation of all species and the whole two_moment_mcrph call (i2mom_solver = 1)
+# ---------------------------------------------------------------------------------------------
+_SPECIES_QN = (("rain", "qr", "qnr"), ("ice", "qi", "qni"), ("snow", "qs", "qns"),
+               ("graupel", "qg", "qng"), ("hail", "qh", "qnh"))
+_STATE_KEYS = ("tk", "qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh",
+               "qnh", "ninact", "rho", "pres", "dz", "hhl", "w")
+_SPECIES_KEYS = ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh",
+                 "ninact")
 _UNSUPPORTED_KEYS = ("nccn", "ninpot", "qgl", "qhl")
+_PREC = dict(rain="prec_r", ice="prec_i", snow="prec_s", graupel="prec_g", hail="prec_h")
 
 
-def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
-    """``two_moment_mcrph`` (NWP inwp_gscp=4 default call) on warm, ice-free columns.
+def _sedi_vel_sphere(c, sp, q, n, rhocorr):
+    """Driver particle_meanmass + sedi_vel_sphere (ice, snow, graupel, hail).  Returns (vn, vq)."""
+    x = _meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"])
+    lam = _exp(c[f"{sp}_b_vel"] * _log(c[f"{sp}_coeff_lambda"] * x))
+    v_n = c[f"{sp}_alfa_n"] * lam
+    v_q = c[f"{sp}_alfa_q"] * lam
+    on = q > c["q_crit"]
+    _branch(f"sedi.{sp}_active", on)
+    _branch(f"sedi.{sp}_vmin", on & ((v_n < c[f"{sp}_vsedi_min"]) | (v_q < c[f"{sp}_vsedi_min"])))
+    _branch(f"sedi.{sp}_vmax", on & ((v_n > c[f"{sp}_vsedi_max"]) | (v_q > c[f"{sp}_vsedi_max"])))
+    v_n = _fmax(v_n, c[f"{sp}_vsedi_min"])
+    v_q = _fmax(v_q, c[f"{sp}_vsedi_min"])
+    v_n = _fmin(v_n, c[f"{sp}_vsedi_max"])
+    v_q = _fmin(v_q, c[f"{sp}_vsedi_max"])
+    return jnp.where(on, v_n * rhocorr, 0.0), jnp.where(on, v_q * rhocorr, 0.0)
 
-    ``state``: ``tk, qv, qc, qnc, qr, qnr, ninact, rho, pres, dz`` (ncol, nlev) and
-    ``hhl, w`` (ncol, nlev+1), ICON-native units, level 0 = ICON's ``ks`` (NWP passes
-    ``kstart_moist``): pass the column from ``ks`` down.  Level 0 gets the entry/exit clips,
-    density conversions and number limits but no per-level microphysics or sedimentation.  ``c`` =
-    :func:`icon_2mom_constants`.  Returns the updated ``tk, qv, qc, qnc, qr, qnr,
-    ninact``, ``prec_r`` [kg/m^2/s] (ICON's surface rain rate = the NEW bottom flux F_new) and
-    ``rain_flux_now`` [kg/m^2/s] (the explicit bottom flux F_now).  Column water closes as
-    dW = -0.5 dt (F_now + F_new), not -dt prec_r (ICON's semi-implicit scheme), with W taken
-    after the entry clipping of negative q_r (which, as in ICON, adds water).  Fails (``equinox.error_if``) if any level is at
-    or below tmelt or any ice species (``qi, qni, qs, qns, qg, qng, qh, qnh`` keys, when
-    given) is non-zero: those cells need the ice processes.  Raises ``ValueError`` for
-    inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and for a
-    ``dt`` that is not a float64 scalar.  Like ICON, it does not check finiteness, positivity
-    of rho/pres/dz/dt, or that ``c`` holds the default values (vote V23).
+
+def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False) -> dict:
+    """``two_moment_mcrph`` (ICON release-2026.10, NWP inwp_gscp = 4 default call).
+
+    ``state``: ``tk, qv, qc, qnc, qr, qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact, rho, pres,
+    dz`` (ncol, nlev) and ``hhl, w`` (ncol, nlev+1), ICON-native units (specific contents
+    [kg/kg], specific numbers [1/kg]), level 0 = ICON's ``ks`` (NWP passes ``kstart_moist``):
+    pass the column from ``ks`` down.  Optional ``qrsflux`` (ncol, nlev): ICON's INOUT latent-heat
+    nudging flux, returned unchanged unless ``ldass_lhn`` (static, ICON namelist default
+    ``.FALSE.``; zeros when not given).  Level 0 gets the entry/exit clips, density conversions
+    and number limits but no per-level microphysics or sedimentation (ICON assumes nothing
+    there).  ``c`` = :func:`icon_2mom_constants`.
+
+    Returns the updated state fields, ``prec_r, prec_i, prec_s, prec_g, prec_h`` [kg/m^2/s]
+    (ICON's surface rates = the NEW bottom fluxes F_new), ``qrsflux`` and the explicit bottom
+    fluxes ``rain_flux_now, ice_flux_now, snow_flux_now, graupel_flux_now, hail_flux_now``
+    (F_now).  Column water closes as dW = -0.5 dt sum_species (F_now + F_new) (ICON's
+    semi-implicit scheme), with W taken after the entry clipping of negative q_r, q_i, q_s,
+    q_g, q_h (which, as in ICON, adds water).  Raises ``ValueError`` for a missing state key,
+    the prognostic-CCN / IN / liquid-on-ice keys ICON's NWP call does not pass, inputs that are
+    not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and a ``dt`` that is not a float64
+    scalar.  Like ICON, it does not check finiteness, positivity of rho/pres/dz/dt, or that
+    ``c`` holds the default values (vote V23).
     """
     extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
     if extra:
-        raise ValueError(f"icon_2mom_warm: {extra} change ICON's execution path (prognostic "
+        raise ValueError(f"icon_2mom: {extra} change ICON's execution path (prognostic "
                          "CCN / IN / liquid-on-ice) and are not ported")
+    missing = [k for k in _STATE_KEYS if k not in state]
+    if missing:
+        raise ValueError(f"icon_2mom: missing state keys {missing}")
     s = {k: jnp.asarray(v) for k, v in state.items()}
     dt = jnp.asarray(dt)
     if s["tk"].ndim != 2 or dt.ndim != 0 or dt.dtype != jnp.float64:
-        raise ValueError(f"icon_2mom_warm: tk must be (ncol, nlev) and dt a float64 scalar, got "
+        raise ValueError(f"icon_2mom: tk must be (ncol, nlev) and dt a float64 scalar, got "
                          f"{s['tk'].shape} and {dt.dtype} {dt.shape}")
     full, half = s["tk"].shape, (s["tk"].shape[0], s["tk"].shape[1] + 1)
     for k, v in s.items():
         want = half if k in ("hhl", "w") else full
         if v.shape != want or v.dtype != jnp.float64:
-            raise ValueError(f"icon_2mom_warm: {k} must be float64 {want}, got {v.dtype} {v.shape}")
-    bad = jnp.any(~(s["tk"] > _TMELT))       # fixed ICON tmelt: a caller's c cannot widen the domain
-    for k in _ICE_KEYS:
-        if k in s:
-            # magnitude bits, not a float compare: XLA CPU flushes subnormals (DAZ), so a
-            # subnormal ice value would compare equal to 0; both signed zeros still pass
-            mag = jax.lax.bitcast_convert_type(s[k], jnp.int64) & jnp.int64(0x7FFFFFFFFFFFFFFF)  # coeff-ok: IEEE-754 float64 non-sign mask
-            bad = bad | jnp.any(mag != 0)
-    tk = s["tk"]
-    rho, dz, hhl, w = s["rho"], s["dz"], s["hhl"], s["w"]
+            raise ValueError(f"icon_2mom: {k} must be float64 {want}, got {v.dtype} {v.shape}")
+    tk, rho, dz, hhl, w = s["tk"], s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
-    qr_in = jnp.where(s["qr"] < 0.0, 0.0, s["qr"])          # driver entry clipping
+    for k in ("qr", "qi", "qs", "qg", "qh"):                      # driver entry clipping
+        s[k] = jnp.where(s[k] < 0.0, 0.0, s[k])
     rho_r = 1.0 / rho
     hlp = _log(_fmax(rho, c["rho_min"]) / c["rho0"])
     rhocorr = _exp(-c["rho_vel"] * hlp)
     rhocld = _exp(-c["rho_vel_c"] * hlp)
-    # prepare_twomoment: densities, rain number limits, zero numbers for q <= 1e-12 (f32)
-    qnc = rho * s["qnc"]
-    qnr = rho * s["qnr"]
-    qv = rho * s["qv"]
-    qc = rho * s["qc"]
-    qr = rho * qr_in
-    ninact = rho * s["ninact"]
-    qnr = _fmax(_fmin(qnr, qr / c["r_x_min"]), qr / c["r_x_max"])
-    qnc = jnp.where(qc <= c["prep_q_zero"], 0.0, qnc)
-    qnr = jnp.where(qr <= c["prep_q_zero"], 0.0, qnr)
+    # prepare_twomoment: densities, number limits, zero numbers for q <= 1e-12 (default REAL)
+    d = {k: rho * s[k] for k in _SPECIES_KEYS}
+    for sp, q, n in _SPECIES_QN:
+        d[n] = _number_limits(c, sp, d[q], d[n])
+    for q, n in (("qc", "qnc"),) + tuple((q, n) for _, q, n in _SPECIES_QN):
+        d[n] = jnp.where(d[q] <= c["prep_q_zero"], 0.0, d[n])
     # clouds_twomoment_implicit clipping (density arrays)
-    qr = jnp.where(qr < 0.0, 0.0, qr)
-    qnr = jnp.where(qnr < 0.0, 0.0, qnr)
+    for _, q, n in _SPECIES_QN:
+        d[q] = jnp.where(d[q] < 0.0, 0.0, d[q])
+    for _, q, n in _SPECIES_QN:
+        d[n] = jnp.where(d[n] < 0.0, 0.0, d[n])
     rdzdt = 0.5 * (1.0 / dz) * dt
     # per-level inputs for 0-based k = 1 .. nlev-1 (ICON kts+1 .. kte; level 0 untouched)
     ks = jnp.arange(1, nlev)
@@ -1522,31 +1648,39 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
     lev_in = dict(
         tk=T(tk[:, 1:]), pres=T(s["pres"][:, 1:]), rho=T(rho[:, 1:]), rho_r=T(rho_r[:, 1:]),
         rhocorr=T(rhocorr[:, 1:]), rhocld=T(rhocld[:, 1:]), rdzdt=T(rdzdt[:, 1:]),
-        qc_kp1=T(qc[:, kp1]), rho_kp1=T(rho[:, kp1]), w_lo=T(w[:, 2:nlev + 1]),
-        zh_hi=T(hhl[:, 1:nlev]), zh_lo=T(hhl[:, 2:nlev + 1]),
+        qc_kp1=T(d["qc"][:, kp1]), rho_kp1=T(rho[:, kp1]), w_lo=T(w[:, 2:nlev + 1]),
+        w_hi=T(w[:, 1:nlev]), zh_hi=T(hhl[:, 1:nlev]), zh_lo=T(hhl[:, 2:nlev + 1]),
         is_bottom=jnp.broadcast_to((ks == nlev - 1)[:, None], (nlev - 1, ncol)),
-        qv=T(qv[:, 1:]), qc=T(qc[:, 1:]), qnc=T(qnc[:, 1:]), qr=T(qr[:, 1:]), qnr=T(qnr[:, 1:]),
-    )
+        **{k: T(d[k][:, 1:]) for k in _SPECIES_KEYS})
     z = jnp.zeros(ncol, tk.dtype)
-    vmin = z + c["vsedi_min"]
-    carry0 = dict(q_fnew=z, q_fnow=z, q_vnew=vmin, n_fnew=z, n_fnow=z, n_vnew=vmin)
+    vmin = dict(rain=c["vsedi_min"], **{sp: c[f"{sp}_vsedi_min"] for sp in _SEDI_SPECIES})
+    carry0 = {f"{k}_{f}": (z + vmin[sp] if f == "vnew" else z)
+              for sp, q, n in _SPECIES_QN for k in (q, n) for f in ("fnew", "fnow", "vnew")}
 
     def step(cr, lev):
-        vn_now, vq_now = _sedi_vel_rain(c, lev["qr"], lev["qnr"], lev["rhocorr"])
-        qr_s, qr_sum, qr_impl, q_vnew, q_fnow = _implicit_core(
-            lev["qr"], cr["q_vnew"], vq_now, cr["q_fnew"], cr["q_fnow"], lev["rdzdt"])
-        nr_s, nr_sum, nr_impl, n_vnew, n_fnow = _implicit_core(
-            lev["qnr"], cr["n_vnew"], vn_now, cr["n_fnew"], cr["n_fnow"], lev["rdzdt"])
-        qv_old, ql_old = lev["qv"], lev["qc"] + qr_s
-        qv1, qc1, nc1, qr1, nr1 = _clouds_twomoment_level(c, dt, lev, lev["qv"], lev["qc"],
-                                                          lev["qnc"], qr_s, nr_s)
-        tk1 = (lev["tk"] - c["convice"] * lev["rho_r"] * (qv1 - qv_old)
-               + c["convliq"] * lev["rho_r"] * (qr1 + qc1 - ql_old))
-        qr2, q_fnew, q_vnew = _implicit_time(qr1, qr_sum, qr_impl, q_vnew, vq_now)
-        nr2, n_fnew, n_vnew = _implicit_time(nr1, nr_sum, nr_impl, n_vnew, vn_now)
-        return (dict(q_fnew=q_fnew, q_fnow=q_fnow, q_vnew=q_vnew, n_fnew=n_fnew,
-                     n_fnow=n_fnow, n_vnew=n_vnew),
-                dict(tk=tk1, qv=qv1, qc=qc1, qnc=nc1, qr=qr2, qnr=nr2))
+        cr = dict(cr)
+        st = {k: lev[k] for k in _SPECIES_KEYS}
+        vel = {}
+        for sp, q, n in _SPECIES_QN:            # sedi_vel_rain / sedi_vel_sphere: (vn, vq)
+            vel[n], vel[q] = (_sedi_vel_rain(c, st[q], st[n], lev["rhocorr"]) if sp == "rain" else
+                              _sedi_vel_sphere(c, sp, st[q], st[n], lev["rhocorr"]))
+        impl = {}
+        for sp, q, n in _SPECIES_QN:
+            for k in (q, n):
+                st[k], qsum, qimpl, cr[f"{k}_vnew"], cr[f"{k}_fnow"] = _implicit_core(
+                    st[k], cr[f"{k}_vnew"], vel[k], cr[f"{k}_fnew"], cr[f"{k}_fnow"],
+                    lev["rdzdt"], name=f"{sp}.{k}")
+                impl[k] = (qsum, qimpl)
+        qv_old, ql_old = st["qv"], st["qc"] + st["qr"]
+        st = _clouds_twomoment_level(c, dt, lev, st)
+        tk1 = (lev["tk"] - c["convice"] * lev["rho_r"] * (st["qv"] - qv_old)
+               + c["convliq"] * lev["rho_r"] * (st["qr"] + st["qc"] - ql_old))
+        for sp, q, n in _SPECIES_QN:
+            for k in (q, n):
+                st[k], cr[f"{k}_fnew"], cr[f"{k}_vnew"] = _implicit_time(
+                    st[k], *impl[k], cr[f"{k}_vnew"], vel[k], name=f"{sp}.{k}")
+        flux = (((cr["qr_fnew"] + cr["qi_fnew"]) + cr["qs_fnew"]) + cr["qg_fnew"]) + cr["qh_fnew"]
+        return cr, dict(st, tk=tk1, qrsflux=flux)
 
     carry, lv = jax.lax.scan(step, carry0, lev_in)
 
@@ -1554,16 +1688,21 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
         return jnp.concatenate([top[:, :1], lv[k].T], axis=1)
 
     # post_twomoment (multiply by 1/rho) and the driver's final clips / relaxations
-    out = dict(tk=cat(tk, "tk"), qv=rho_r * cat(qv, "qv"), qc=rho_r * cat(qc, "qc"),
-               qnc=rho_r * cat(qnc, "qnc"), qr=rho_r * cat(qr, "qr"),
-               qnr=rho_r * cat(qnr, "qnr"), ninact=rho_r * ninact)
-    out["qr"] = jnp.where(out["qr"] < 0.0, 0.0, out["qr"])
-    out["qnr"] = jnp.where(out["qnr"] < 0.0, 0.0, out["qnr"])
-    out["ninact"] = out["ninact"] - out["ninact"] * c["inv_tau_inact"] * dt   # qi == 0
+    out = {k: rho_r * cat(d[k], k) for k in _SPECIES_KEYS}
+    out["tk"] = cat(tk, "tk")
+    for _, q, n in _SPECIES_QN:
+        out[q] = jnp.where(out[q] < 0.0, 0.0, out[q])
+    for _, q, n in _SPECIES_QN:
+        out[n] = jnp.where(out[n] < 0.0, 0.0, out[n])
+    out["ninact"] = jnp.where(out["qi"] == 0.0,
+                              out["ninact"] - out["ninact"] * c["inv_tau_inact"] * dt, out["ninact"])
     out["qnc"] = jnp.where(out["qc"] < c["post_qc_zero"], 0.0, out["qnc"])
-    out["prec_r"] = carry["q_fnew"]
-    # ICON reports only the new bottom flux; the column loses 0.5*dt*(F_now + F_new)
-    out["rain_flux_now"] = carry["q_fnow"]
-    # every returned field carries the domain check (equinox drops checks on unused values)
-    return {k: eqx.error_if(v, bad, "icon_2mom_warm: a level at or below tmelt or an ice species "
-                            "is present; only the stage-1 warm chain is ported") for k, v in out.items()}
+    for sp, q, _ in _SPECIES_QN:
+        out[_PREC[sp]] = carry[f"{q}_fnew"]
+        # ICON reports only the new bottom flux; the column loses 0.5*dt*(F_now + F_new)
+        out[f"{sp}_flux_now"] = carry[f"{q}_fnow"]
+    if ldass_lhn:   # qrsflux zeroed on all levels, then set on kts+1 .. kte
+        out["qrsflux"] = cat(jnp.zeros_like(tk), "qrsflux")
+    else:
+        out["qrsflux"] = s.get("qrsflux", jnp.zeros_like(tk))
+    return out

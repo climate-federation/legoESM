@@ -64,3 +64,12 @@ RESULT compare fix_oracle vs fix_warm0: 1858/1858 arrays bitwise equal
 RESULT compare fix_oracle vs fix_r8: 1441/1858 arrays bitwise equal (all 16 S4 processes and s2_dmin differ: default-REAL literals load-bearing)
 oracle liveness (cells changed in/out): 21 ice_selfcollection 111, 22 snow_selfcollection 190, 23 ppc_ice_snow 148, 24 graupel_selfcollection 160, 25 ppc_ice_graupel 118, 26 ppc_snow_graupel 160, 27 graupel_hail_conv_wet_gamlook qg 7 / qng 13, 28 ppc_ice_hail 118, 29 ppc_snow_hail 160, 30 ice_riming qc 50 / qg 13, 31 snow_riming qc 82 / qg 24, 32 particle_cloud_riming_hail qc 101, 33 particle_rain_riming_hail qr 96, 34 particle_cloud_riming_graupel qc 101, 35 particle_rain_riming_graupel qr 96, 36 rain_freeze_gamlook qr 64
 files: proc_21_ice_selfcollection proc_22_snow_selfcollection proc_23_ppc_ice_snow proc_24_graupel_selfcollection proc_25_ppc_ice_graupel proc_26_ppc_snow_graupel proc_27_graupel_hail_conv_wet_gamlook proc_28_ppc_ice_hail proc_29_ppc_snow_hail proc_30_ice_riming proc_31_snow_riming proc_32_particle_cloud_riming_hail proc_33_particle_rain_riming_hail proc_34_particle_cloud_riming_graupel proc_35_particle_rain_riming_graupel proc_36_rain_freeze_gamlook s2_dmin
+--- stage S5 (whole two_moment_mcrph call with ice): mcrph_ice_dt30/60 (ldass_lhn .FALSE., qrsflux untouched) and mcrph_ice_lhn_dt30/60 (ldass_lhn .TRUE., oracle_set_lhn), the 16 mixed-phase columns of ice_fixture_cases(s4=True) x 20 levels (votes V73-V76)
+banked_by_job 11797843 (fix_oracle), worktree_sha 7db84f3a0cc6e75a70ff646bca6f1db57a89f900, node g180
+lib_oracle 94d9d63bf9773f161822b5f32ce047dcadaa45453ce6ebb45b38cdb5483c2db6 (wrapper gained oracle_set_lhn)
+lib_r8 f1a1572abccbd9efa77dbdc7c0fc06da94eeba49555c228b8086d49e03631924
+RESULT banked fixtures reproduced: 43 files checked (cmp byte-identical, s2_* included)
+RESULT compare fix_oracle vs fix_warm0: 1858/1858 arrays bitwise equal (--skip mcrph_ice, V75)
+RESULT switch live mcrph_ice_dt30.npz: inputs identical True, finite True, changed {'out_tk': 276, 'out_qv': 262} -> True (same for dt60)
+RESULT compare fix_oracle vs fix_r8: 1527/2026 arrays bitwise equal (every mcrph_ice output except qrsflux differs: default-REAL literals load-bearing)
+oracle liveness: nonzero bottom fluxes prec_r/i/s/g/h 6/11/11/9/9 of 16 columns (all four files); qrsflux nonzero 257/320 cells on the LHN arm, 0 otherwise; the LHN files equal the default files in every other array
