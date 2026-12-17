@@ -515,6 +515,7 @@ def test_validate_strict_refuses_bad_settings():
                        ({"mpas_fct_smoothing_width": 8.0}, "sqrt(5)-1"),
                        ({"mpas_fct_upwind_width_ms": float("nan")}, "mpas_fct_upwind_width_ms"),
                        ({"mpas_damping_exp_del4": -1.0}, "mpas_damping_exp_del4"),
+                       ({"mpas_ps_del4_t_ref_K": -1.0}, "mpas_ps_del4_t_ref_K"),
                        ({"mpas_kh_pressure_surfaces": True, "vertical_form": "legacy"},
                         "shared PE core only")):
         errs = _errors(prod._replace(dycore=d._replace(**repl))) - _errors(prod)
@@ -528,10 +529,55 @@ def test_cli_flags_round_trip():
         "--mpas-tracer-horizontal-scheme", "flux_fct", "--mpas-fct-smoothing-width", "0",
         "--mpas-fct-upwind-width-ms", "0.01",
         "--mpas-kh-pressure-surfaces", "--mpas-edge-scaled-damping",
-        "--mpas-damping-exp-del2", "1.5", "--mpas-damping-exp-del4", "3.0"]))
+        "--mpas-damping-exp-del2", "1.5", "--mpas-damping-exp-del4", "3.0",
+        "--mpas-ps-del4-t-ref-k", "275"]))
+    assert cfg.dycore.mpas_ps_del4_t_ref_K == 275.0
     d = cfg.dycore
     assert d.mpas_fct_upwind_width_ms == 0.01
     assert (d.mpas_tracer_horizontal_scheme, d.mpas_fct_smoothing_width,
             d.mpas_kh_pressure_surfaces, d.mpas_edge_scaled_damping,
             d.mpas_damping_exp_del2, d.mpas_damping_exp_del4) == (
         "flux_fct", 0.0, True, True, 1.5, 3.0)
+
+
+# ------------------------------------------------- surface-pressure del4 at rest
+def _rest(t0, terrain_m=2000.0):
+    s = _state(terrain_m=terrain_m, tracers=False)
+    return s._replace(u=s.u.replace(data=jnp.zeros_like(s.u.data)),
+                      T=s.T.replace(data=jnp.full_like(s.T.data, t0)),
+                      p_s=s.p_s.replace(data=1.0e5 * jnp.exp(
+                          -s.phis.data / (constants.R_d * t0))))
+
+
+def test_ps_del4_leaves_the_balanced_state_at_t_ref():
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    raw = _tend(cfg._replace(ps_del4_t_ref_K=0.0), _rest(288.0)).dp_s_dt.data
+    new = _tend(cfg._replace(ps_del4_t_ref_K=288.0), _rest(288.0)).dp_s_dt.data
+    assert float(jnp.abs(raw).max()) > 1.0e-3             # raw p_s diffusion moves it
+    assert float(jnp.abs(new).max()) < _REST_RATIO * float(jnp.abs(raw).max())
+
+
+def test_ps_del4_keeps_the_global_mass():
+    s = _state(tracers=False)
+    s = s._replace(u=s.u.replace(data=jnp.zeros_like(s.u.data)))
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    d = _tend(cfg._replace(ps_del4_t_ref_K=288.0), s).dp_s_dt.data
+    a = jnp.asarray(MESH.areaCell)
+    assert float(jnp.abs(jnp.sum(a * d))) < _MASS_RATIO * float(jnp.sum(a * jnp.abs(d)))
+
+
+def test_ps_del4_is_bitwise_raw_on_flat_terrain():
+    s = _state(terrain_m=0.0)
+    rng = np.random.default_rng(3)
+    s = s._replace(p_s=s.p_s.replace(
+        data=s.p_s.data + jnp.asarray(500.0 * rng.standard_normal(MESH.nCells))))
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    a = _tend(cfg._replace(ps_del4_t_ref_K=0.0), s)
+    b = _tend(cfg._replace(ps_del4_t_ref_K=288.0), s)
+    assert float(jnp.abs(a.dp_s_dt.data).max()) > 0.0
+    for x, y in ((a.du_dt, b.du_dt), (a.dT_dt, b.dT_dt), (a.dp_s_dt, b.dp_s_dt)):
+        assert jnp.array_equal(x.data, y.data)
+
+
+_REST_RATIO = 1.0e-9    # PENDING measurement + vote
+_MASS_RATIO = 1.0e-12   # PENDING measurement + vote
