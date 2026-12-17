@@ -28,7 +28,8 @@ from legoesm.atmosphere.physics.gravity_wave_drag import icon_sso as isso  # noq
 from legoesm.grids.topography import SSOFields  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from run_oracle import FIXTURES, check_fixture, check_lat_mask  # noqa: E402  (K2, AA1, BB1)
+from run_oracle import (  # noqa: E402  generator's sets (K2, AA1, BB1, CC1)
+    FIXTURES, check_fixture, check_inputs, check_lat_mask)
 
 MISMATCH_EXIT = 4
 WIDTHS = {k: getattr(isso.IconSSOConfig(), k) for k in isso.WIDTH_FIELDS}
@@ -73,6 +74,7 @@ def cases(fix_dir):
             raise FileNotFoundError(f"fixture {f} listed in meta.json is missing")
         z = dict(np.load(f))
         check_fixture(name, z, meta[name]["columns"])
+        check_inputs(name, z, meta["constants"])
         yield name, z, meta[name], meta["constants"]
 
 

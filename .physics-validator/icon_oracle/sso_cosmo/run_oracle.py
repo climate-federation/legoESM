@@ -288,6 +288,25 @@ def check_fixture(name, z, columns):
         raise ValueError(f"fixture {name}: columns/shapes differ from the generator {bad}")
 
 
+class _NoMask:
+    """Stand-in oracle for regenerating inputs offline: the mask is the oracle's, not checked."""
+
+    @staticmethod
+    def lat_mask(lat_rad):
+        return np.full(np.shape(lat_rad), np.nan)
+
+
+def check_inputs(name, z, consts):
+    """Raise unless the banked inputs of fixture ``name`` are the generator's (vote CC1):
+    every in_* except in_lat_mask, rtol 1e-12 (any row swap is O(1); last-ulp numpy SIMD
+    differences across CPUs are not)."""
+    a = next(a for n, a, *_ in fixtures(consts, _NoMask()) if n == name)
+    bad = [k for k in a if k != "lat_mask" and not np.allclose(
+        z[f"in_{k}"], a[k], rtol=1e-12, atol=0.0)]
+    if bad:
+        raise ValueError(f"fixture {name}: banked inputs are not the generator's {bad}")
+
+
 def check_lat_mask(z):
     """Raise unless the latitude archive holds the full LAT_SWEEP_DEG sweep (AA1, BB2)."""
     want = np.radians(np.array(LAT_SWEEP_DEG))
@@ -373,6 +392,7 @@ def cmd_compare(a, b):
                     check_lat_mask(z)
                 else:
                     check_fixture(fa.stem, dict(z), meta[fa.stem]["columns"])
+                    check_inputs(fa.stem, z, meta["constants"])
         except ValueError as e:
             print(f"RESULT compare {a.name} vs {b.name}: {e}")
             return 1
