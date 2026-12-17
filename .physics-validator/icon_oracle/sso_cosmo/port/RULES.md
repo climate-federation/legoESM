@@ -212,6 +212,8 @@ Review loop stopped by the coordinator after codex round 29 (2026-12-17). Logs i
   80ce1e06f2): SHIP.
 - codex, round 29 on a571e2bbc0: FIX, one MEDIUM finding (open, below). Every earlier codex
   finding was fixed through a recorded vote (I1 .. JJ2).
+- cap_band fix (votes KK1, KK2; coordinator decision closing codex 29), diff 76c40b9bde..3bfaed1c69
+  reviewed once each: codex SHIP (`codex_review_kk.txt`), GLM SHIP (`glm_review_kk.txt`).
 
 Open findings (not fixed; no wrong number, vacuous test or broken contract shown):
 
