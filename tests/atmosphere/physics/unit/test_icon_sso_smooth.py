@@ -63,7 +63,8 @@ def _largest_gap(field):
 
 
 def _loss(name, i, widths):
-    """Weighted sum of the column's tendencies and surface stress vs (u, v, T)."""
+    """Weighted sum of the column's tendencies and surface stress vs (u, v, T, stdh); stdh
+    is the argument of the zeff switch (vote R1)."""
     z, m, c = CASES[name]
     cfg = isso.IconSSOConfig(**m["params"], **widths)
     a = {k: jnp.asarray(z[f"in_{k}"][i:i + 1]) for k in (
@@ -72,14 +73,14 @@ def _loss(name, i, widths):
     k1, k2 = jax.random.split(jax.random.PRNGKey(7))
     r1, r2 = (jax.random.normal(k, a["u"].shape) for k in (k1, k2))
 
-    def f(u, v, t):
+    def f(u, v, t, std):
         o = isso.icon_sso_drag(
             a["p_full"], a["p_half"], a["geo_full"], t, u, v,
-            SSOFields(a["std"], a["gamma"], a["theta"], a["sigma"]), geo_sfc=a["geo_sfc"],
+            SSOFields(std, a["gamma"], a["theta"], a["sigma"]), geo_sfc=a["geo_sfc"],
             lat_mask=a["lat_mask"], sfcfric_fac=a["sfcfric_fac"], dt=m["dt"], cfg=cfg,
             g=c["g"], R_d=c["R_d"], c_pd=c["c_pd"])
         return (jnp.sum(r1 * o.dudt + r2 * o.dvdt) * m["dt"] + jnp.sum(o.taux_sfc + o.tauy_sfc))
-    return f, (a["u"], a["v"], a["T"])
+    return f, (a["u"], a["v"], a["T"], a["std"])
 
 
 @pytest.mark.parametrize("field", FIELDS)
@@ -87,9 +88,9 @@ def test_gradients_at_the_default(field):
     name, i = _largest_gap(field)
     f, x = _loss(name, i, cp.WIDTHS)
     check_grads(f, x, order=1, modes=["rev"], eps=1e-6)
-    g_def = jax.grad(f, argnums=(0, 1, 2))(*x)
+    g_def = jax.grad(f, argnums=(0, 1, 2, 3))(*x)
     fh, _ = _loss(name, i, dict(cp.WIDTHS, **{field: 0.0}))
-    g_hard = jax.grad(fh, argnums=(0, 1, 2))(*x)
+    g_hard = jax.grad(fh, argnums=(0, 1, 2, 3))(*x)
     assert all(np.isfinite(np.asarray(a)).all() for a in g_def + g_hard)     # vote P2
     assert any(np.any(np.asarray(a) != np.asarray(b)) for a, b in zip(g_def, g_hard)), \
         f"{field}: smoothing carries no derivative on {name}[{i}]"

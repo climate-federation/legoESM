@@ -162,6 +162,7 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | P2 | derivative-change test requires both gradients finite | A | A | A | A |
 | P3 | pvdis check requires one value per column | A | A | A | A |
 | Q1 | gradient-test column must have a gap above the 1e-12 floor (codex round 9; smallest field max today 2.3e-9) | A | A | A | A |
+| R1 | gradient tests also differentiate w.r.t. stdh (argument of the zeff switch; codex round 10) | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
