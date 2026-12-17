@@ -272,6 +272,29 @@ def _band_columns(zh, zf, g, rd, cpd, gfr):
     return out
 
 
+BAND_COLUMNS = ("env_band", "crith_band", "window_neg", "window_pos", "floor_band",
+                "crit_band", "ratio_band", "zeff_band")
+
+
+def check_fixture(name, z, columns):
+    """Raise unless fixture ``name`` holds the generator's columns and level count (BB1)."""
+    f = next(f for f in FIXTURES if f[0] == name)
+    want = list(BAND_COLUMNS) if f[4] == "bands" else [c[0] for c in f[4]]
+    ncol, ke = len(want), f[1]
+    two_d = {"in_p_full", "in_geo_full", "in_T", "in_u", "in_v", "out_dudt", "out_dvdt"}
+    bad = [k for k, v in z.items() if k.startswith(("in_", "out_")) and v.shape != (
+        (ncol, ke + 1) if k == "in_p_half" else (ncol, ke) if k in two_d else (ncol,))]
+    if list(columns) != want or bad:
+        raise ValueError(f"fixture {name}: columns/shapes differ from the generator {bad}")
+
+
+def check_lat_mask(z):
+    """Raise unless the latitude archive holds the full LAT_SWEEP_DEG sweep (AA1, BB2)."""
+    want = np.radians(np.array(LAT_SWEEP_DEG))
+    if not same(z["in_lat"], want) or z["out_mask"].shape != want.shape:
+        raise ValueError("lat_mask.npz does not hold the full LAT_SWEEP_DEG sweep")
+
+
 FIXTURES = [
     # name, ke, top [m], expo, columns, parameter overrides, dt [s]
     ("l90_default", 90, 75000.0, 1.8, _COLS_A, {}, 1200.0),
@@ -300,6 +323,7 @@ def fixtures(consts, oracle):
                      sfcfric_fac=fric)
             rows.append(c)
         a = {k: np.array([r[k] for r in rows], dtype=np.float64) for k in IN}
+        assert cols != "bands" or tuple(b[0] for b in built) == BAND_COLUMNS
         yield name, a, prm, dt, [b[0] for b in built]
 
 
@@ -340,8 +364,18 @@ def cmd_compare(a, b):
     if json.loads((a / "meta.json").read_text()) != json.loads((b / "meta.json").read_text()):
         print(f"RESULT compare {a.name} vs {b.name}: meta.json (constants/params) differ")  # X2
         return 1
+    meta = json.loads((a / "meta.json").read_text())
     for fa in sorted(a.glob("*.npz")):
         za, zb = np.load(fa), np.load(b / fa.name)
+        try:
+            for z in (za, zb):                                   # BB1, BB2: full sets
+                if fa.stem == "lat_mask":
+                    check_lat_mask(z)
+                else:
+                    check_fixture(fa.stem, dict(z), meta[fa.stem]["columns"])
+        except ValueError as e:
+            print(f"RESULT compare {a.name} vs {b.name}: {e}")
+            return 1
         ka = ["out_mask"] if fa.stem == "lat_mask" else sorted(
             [f"out_{k}" for k in OUT] + ["out_k_envelope", "out_gamma_after"])     # vote M1
         for z in (za, zb):

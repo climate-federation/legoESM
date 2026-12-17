@@ -28,7 +28,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag import icon_sso as isso  # noq
 from legoesm.grids.topography import SSOFields  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from run_oracle import FIXTURES, LAT_SWEEP_DEG  # noqa: E402  generator's sets (K2, AA1)
+from run_oracle import FIXTURES, check_fixture, check_lat_mask  # noqa: E402  (K2, AA1, BB1)
 
 MISMATCH_EXIT = 4
 WIDTHS = {k: getattr(isso.IconSSOConfig(), k) for k in isso.WIDTH_FIELDS}
@@ -71,7 +71,9 @@ def cases(fix_dir):
         f = fix_dir / f"{name}.npz"
         if not f.exists():
             raise FileNotFoundError(f"fixture {f} listed in meta.json is missing")
-        yield name, dict(np.load(f)), meta[name], meta["constants"]
+        z = dict(np.load(f))
+        check_fixture(name, z, meta[name]["columns"])
+        yield name, z, meta[name], meta["constants"]
 
 
 def run(z, m, c, widths):
@@ -99,9 +101,7 @@ def same(a, b):
 def compare(fix_dir, mutant=None):
     n = bad = 0
     lm = np.load(Path(fix_dir) / "lat_mask.npz")
-    want_lat = np.radians(np.array(LAT_SWEEP_DEG))
-    if not same(lm["in_lat"], want_lat) or lm["out_mask"].shape != want_lat.shape:
-        raise ValueError("lat_mask.npz does not hold the full LAT_SWEEP_DEG sweep")
+    check_lat_mask(lm)
     got = isso.icon_sso_lat_mask(lm["in_lat"])
     n += 1
     if not same(np.ascontiguousarray(got), np.ascontiguousarray(lm["out_mask"])):
