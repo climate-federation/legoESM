@@ -169,17 +169,21 @@ def test_stdh_derivative_through_zeff_switch():
     assert np.isfinite(gd).all() and np.isfinite(gh).all() and np.any(gd != gh)
 
 
-def test_float32_state_with_float64_lat_mask():
-    """Mixed input dtypes run in one promoted working dtype (vote S1): float32 state with the
-    module's float64 latitude-mask helper."""
+@pytest.mark.parametrize("mix", ["lat_mask_f64", "g_f64"])
+def test_float32_state_with_float64_lat_mask(mix):
+    """Mixed input dtypes run in one promoted working dtype (votes S1, T1): float32 state with
+    the module's float64 latitude-mask helper, or all-float32 columns with a float64 g."""
     z, m, c = CASES["l90_default"]
     f32 = {k: jnp.asarray(z[f"in_{k}"], jnp.float32) for k in (
         "p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
         "sigma", "sfcfric_fac")}
     lm = isso.icon_sso_lat_mask(np.radians(np.linspace(-80.0, 80.0, f32["T"].shape[0])))
+    kw = {}
+    if mix == "g_f64":
+        lm, kw = jnp.asarray(lm, jnp.float32), {"g": np.float64(c["g"])}
     o = isso.icon_sso_drag(
         f32["p_full"], f32["p_half"], f32["geo_full"], f32["T"], f32["u"], f32["v"],
         SSOFields(f32["std"], f32["gamma"], f32["theta"], f32["sigma"]), geo_sfc=f32["geo_sfc"],
         lat_mask=lm, sfcfric_fac=f32["sfcfric_fac"], dt=m["dt"],
-        cfg=isso.IconSSOConfig(**m["params"], **cp.WIDTHS))
+        cfg=isso.IconSSOConfig(**m["params"], **cp.WIDTHS), **kw)
     assert all(np.isfinite(np.asarray(a)).all() for a in (o.dudt, o.dvdt, o.taux_sfc, o.tauy_sfc))

@@ -165,6 +165,8 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | R1 | gradient tests also differentiate w.r.t. stdh (argument of the zeff switch; codex round 10) | A | A | A | A |
 | S1 | inputs cast to one working dtype, jnp.result_type of all float inputs (codex round 11: float32 state + float64 mask broke a scan) | A | A | A | A |
 | S2 | dedicated stdh-only gradient test through the zeff switch | A | A | A | A |
+| T1 | working dtype also promotes over dt, g, R_d, c_pd and config floats (codex round 12: float64 g with float32 columns) | A | A | A | A |
+| T2 | stop_gradient(zeff) control: the stdh-only test must fail with zeff detached (measured, no code change) | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
