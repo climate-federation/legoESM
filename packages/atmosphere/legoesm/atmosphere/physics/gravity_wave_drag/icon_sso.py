@@ -51,9 +51,10 @@ KNOWN DIFFERENCES (hard form = oracle bitwise; see RULES.md):
   1. Smoothing at the default widths (all 0.01, production setting): max over
      tendencies and surface stress of |smooth - hard| / max|hard| per column is
      <= 3.3e-16 on the 14 ICON-default columns, 7e-21 on the 7 enhanced-drag L60
-     columns, 2.3e-9 on the strong-drag columns (top-level tendency cap), and up to
-     0.88 on the 8 band-landing columns, whose switch arguments sit mid-band by
-     construction (calm-window edge 0.88, Froude crossing 0.86, Phillips ratio 0.36,
+     columns, 1.2e-15 on the strong-drag columns (rounding; the tendency cap is
+     exact inside its band), and up to 0.88 on the 8 band-landing columns, whose
+     switch arguments sit mid-band by construction (calm-window edge 0.88,
+     Froude crossing 0.86, Phillips ratio 0.36,
      zeff 0.44, Ri shear floor 1.5e-4, critical level 3.4e-8).  Per column in
      ``tests/atmosphere/physics/unit/icon_sso_smooth_gaps.json``; every width at 0
      recovers the oracle bitwise.  The one-sided MIN(tau, tau_below) keeps the

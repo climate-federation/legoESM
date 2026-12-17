@@ -29,7 +29,7 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 | S11 | `ztau2 + (ztau3 - ztau2) * zdelp / zdelpt` | interval empty when zdelpt = 0 | double-`where` guard (vote E3); never binds in the hard form |
 | S12 | INTENT(INOUT) `psso_gamma = MAX(psso_gamma, Gtsec)` | in place | floored copy; the oracle's in-place value checked by the compare (vote D8) |
 
-## Evidence (job 11796292, worktree ccf9b48001, `banked/manifest.txt`)
+## Evidence (job 11796644, worktree e1619c50ef, `banked/manifest.txt`)
 
 - Oracle vs coverage build: 29/29 output arrays bitwise (4 fixtures x 7 outputs + lat mask).
 - Hard form (every width 0) vs oracle: 21/21 port outputs BITWISE (`dudt`, `dvdt`, `taux_sfc`,
@@ -70,8 +70,8 @@ side when fixtures change).
 | positive_part_rel_width | 0 / 0 / 0 | Phillips ratio 0.36, zeff 0.44 |
 | speed_width_m_s | 0 / 0 / 0 | calm window 0.88 and 0.067, critical level 3.4e-8 |
 | crossing_rel_width | 0 / 0 / 9.2e-16 (rounding) | envelope top 0.86, Ri shear floor column 1.5e-5 |
-| tendency_cap_rel_width | 0 / 0 / 2.3e-9 | 0 |
-| all default (production) | 3.3e-16 / 6.6e-21 / 2.3e-9 | 0.88 |
+| tendency_cap_rel_width | 0 / 0 / 0 (exact inside band, vote HH1) | 0 |
+| all default (production) | 3.3e-16 / 6.6e-21 / 1.2e-15 | 0.88 |
 
 Before vote E1 the symmetric `min_rel` on MIN(tau, tau_below) shrank the stress ~0.25 % per
 non-breaking level (tau equals tau_below there) and gave 0.36 on ICON-default columns; the
@@ -161,7 +161,7 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | P1 | gap generation runs with XLA_FLAGS cleared (codex round 8) | A | A | A | A |
 | P2 | derivative-change test requires both gradients finite | A | A | A | A |
 | P3 | pvdis check requires one value per column | A | A | A | A |
-| Q1 | gradient-test column must have a gap above the 1e-12 floor (codex round 9; smallest field max today 2.3e-9) | A | A | A | A |
+| Q1 | gradient-test column must have a gap above the 1e-12 floor (codex round 9; smallest field max today 1.4e-4; tendency cap gap 0 since HH1, its gradient tested on the helper) | A | A | A | A |
 | R1 | gradient tests also differentiate w.r.t. stdh (argument of the zeff switch; codex round 10) | A | A | A | A |
 | V1 | inputs cast to one working dtype, jnp.result_type of all float inputs (codex round 11: float32 state + float64 mask broke a scan) | A | A | A | A |
 | V2 | dedicated stdh-only gradient test through the zeff switch | A | A | A | A |
