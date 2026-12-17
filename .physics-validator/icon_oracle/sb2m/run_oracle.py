@@ -41,6 +41,14 @@ PROC3_NAMES = {11: "ice_nucleation_homhet", 12: "cloud_freeze", 13: "vapor_dep_r
                20: "evaporation_hail"}
 PROC3_INOUT = ["qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh",
                "ninact", "dep_rate_ice", "dep_rate_snow"]
+# ---- stage S4 (collection, riming, conversion, rain freezing; oracle_proc3 ids 21-36, vote V65) ----
+PROC4_NAMES = {21: "ice_selfcollection", 22: "snow_selfcollection", 23: "ppc_ice_snow",
+               24: "graupel_selfcollection", 25: "ppc_ice_graupel", 26: "ppc_snow_graupel",
+               27: "graupel_hail_conv_wet_gamlook", 28: "ppc_ice_hail", 29: "ppc_snow_hail",
+               30: "ice_riming", 31: "snow_riming", 32: "particle_cloud_riming_hail",
+               33: "particle_rain_riming_hail", 34: "particle_cloud_riming_graupel",
+               35: "particle_rain_riming_graupel", 36: "rain_freeze_gamlook"}
+DEP_RATE_PATTERN = (0.0, 1.0, 1e-12, -1e-9)    # S4 dep_rate_ice/snow inputs by level % 4 (V64)
 ICON_C1ES, ICON_C3IES, ICON_C4IES = 610.78, 21.875, 7.66   # exact-ice-saturation cells only
 # ---- stage S2 name lists (same order as oracle_wrapper.f90 oracle_s2_*) ----
 S2_SPECIES = ["cloud", "rain", "ice", "snow", "graupel", "hail"]
@@ -97,6 +105,8 @@ class Oracle:
         self.lib.oracle_s2_ints.argtypes = [np.ctypeslib.ndpointer(dtype=np.int32)]
         self.lib.oracle_s2_gamtab.argtypes = [_I, _I, _I] + [_P] * 5
         self.lib.oracle_s2_estick.argtypes = [_I, _I] + [_P] * 3
+        self.lib.oracle_dmin_sizes.argtypes = [np.ctypeslib.ndpointer(dtype=np.int32)]
+        self.lib.oracle_dmin.argtypes = [_I] * 4 + [_P] * 6
         self.path = Path(lib)
         if self.lib.oracle_init(int(iicephase)) != 0:
             raise RuntimeError("oracle_init failed")
@@ -138,6 +148,20 @@ class Oracle:
             sc, x1, lt = np.zeros(2), np.zeros(N_ESTICK), np.zeros(N_ESTICK)
             self.lib.oracle_s2_estick(i, N_ESTICK, sc, x1, lt)
             out.update({f"{t}_dx1": sc[0], f"{t}_odx1": sc[1], f"{t}_x1": x1, f"{t}_ltable": lt})
+        return out
+
+    def s2_dmin(self):
+        """ltabdminwgg (graupel wet-growth D_min table) as init built it from the cwd file."""
+        nn = np.zeros(4, dtype=np.int32)
+        self.lib.oracle_dmin_sizes(nn)
+        n = [int(v) for v in nn]
+        sc, xs = np.zeros(8), [np.zeros(k) for k in n]
+        lt = np.zeros(n, order="F")
+        self.lib.oracle_dmin(*n, sc, *xs, lt)
+        out = {f"{k}{i}": sc[j] for j, (k, i) in enumerate(
+            [("dx", i) for i in range(1, 5)] + [("odx", i) for i in range(1, 5)])}
+        out.update({f"x{i + 1}": x for i, x in enumerate(xs)})
+        out.update(n=np.asarray(n, np.int64), ltable=np.ascontiguousarray(lt))
         return out
 
     def s2_phillips(self):
@@ -294,9 +318,10 @@ def fixture_cases(nlev=30):
     return a
 
 
-def ice_fixture_cases(nlev=20):
+def ice_fixture_cases(nlev=20, s4=False):
     """Synthetic mixed-phase columns for the stage-S3 ice processes (vote V55), ICON-native
-    specific units, level 0 at the top.  Every column seeds the arms named in its comment."""
+    specific units, level 0 at the top.  Every column seeds the arms named in its comment.
+    ``s4``: append the four stage-S4 columns 12-15 (vote V63; S3 files keep columns 0-11)."""
     tmelt = constants.T_freeze
     lev = np.arange(nlev)
     cols, sat_cells = [], []
@@ -405,6 +430,45 @@ def ice_fixture_cases(nlev=20):
         d[n][:] = np.where(lev % 4 < 2, 1e4, 0.0)
     d["w"][:] = 3.0
     cols.append(d)
+    if s4:
+        # 12 riming-rich mixed phase 262..272 K (Hallett-Mossop 265-270 K, Tmax_gr_rime 270.16 K):
+        # cloud + rain + all four ice species; small ice (no conversion) on odd levels
+        d = col(262.0, 272.0, 55000.0, 75000.0, 5000.0)
+        d["qv"] = qsw(d)
+        d["qc"][:], d["qnc"][:] = 3e-4, 1e8
+        d["qr"][:], d["qnr"][:] = 5e-4, 2e3
+        d["qi"][:], d["qni"][:] = np.where(lev % 2 == 0, 5e-5, 2e-6), 5e3
+        d["qs"][:], d["qns"][:] = 2e-4, 1e4
+        d["qg"][:], d["qng"][:] = 1e-3, 1e3
+        d["qh"][:], d["qnh"][:] = 2e-3, 50.0
+        cols.append(d)
+        # 13 graupel wet growth -25..-0.5 C: q_c + q_r above 1e-3 kg/m3 except every 5th level,
+        # large and small graupel
+        d = col(248.15, 272.65, 50000.0, 90000.0, 5000.0)
+        d["qv"] = qsw(d)
+        d["qc"][:], d["qnc"][:] = np.where(lev % 5 == 4, 1e-4, 2e-3), 2e8
+        d["qr"][:], d["qnr"][:] = np.where(lev % 5 == 4, 0.0, 3e-3), 5e3
+        d["qg"][:], d["qng"][:] = 5e-3, np.where(lev % 2 == 0, 1e2, 1e4)
+        d["qi"][:], d["qni"][:] = 1e-5, 1e4
+        d["qs"][:], d["qns"][:] = 1e-4, 1e4
+        d["qh"][:], d["qnh"][:] = 1e-3, 10.0
+        cols.append(d)
+        # 14 rain freezing 225..272 K: rain below q_crit_fr (even levels) / large drops / small drops
+        d = col(225.0, 272.0, 30000.0, 80000.0, 9000.0)
+        d["qv"] = 0.9 * qsw(d)
+        d["qr"][:] = np.where(lev % 2 == 0, 5e-7, np.where(lev % 4 == 1, 1e-3, 2e-4))
+        d["qnr"][:] = np.where(lev % 4 == 1, 100.0, 5e4)
+        cols.append(d)
+        # 15 riming above freezing 273.5..281 K: enhanced melting, ice-rain riming T >= T_3 arm
+        d = col(273.5, 281.0, 70000.0, 95000.0, 3000.0)
+        d["qv"] = 0.98 * qsw(d)
+        d["qc"][:], d["qnc"][:] = 3e-4, 1e8
+        d["qr"][:], d["qnr"][:] = 1e-3, 3e3
+        d["qi"][:], d["qni"][:] = 3e-5, 3e3
+        d["qs"][:], d["qns"][:] = 3e-4, 1e4
+        d["qg"][:], d["qng"][:] = 2e-3, 500.0
+        d["qh"][:], d["qnh"][:] = 3e-3, 30.0
+        cols.append(d)
     a = {k: np.stack([c[k] for c in cols]).astype(np.float64) for k in cols[0]}
     tv = a["tk"] * (1.0 + (constants.R_v / R_D_ICON - 1.0) * a["qv"])
     a["rho"] = a["pres"] / (R_D_ICON * tv)
@@ -463,6 +527,7 @@ def cmd_fixtures(args):
     np.savez(out / "s2_gamtab.npz", **o.s2_gamtab())
     np.savez(out / "s2_estick.npz", **o.s2_estick())
     np.savez(out / "s2_phillips.npz", **o.s2_phillips())
+    np.savez(out / "s2_dmin.npz", **o.s2_dmin())
     base = fixture_cases()
     n = 0
     for dt in (30.0, 60.0):
@@ -482,6 +547,16 @@ def cmd_fixtures(args):
     for pid, name in PROC3_NAMES.items():
         r = o.proc3(pid, pin3, 30.0)
         np.savez(out / f"proc_{pid}_{name}.npz", dt=30.0, **{f"in_{k}": v for k, v in pin3.items()},
+                 **{f"out_{k}": r[k] for k in PROC3_INOUT})
+        n += 1
+    ice4, sat4 = ice_fixture_cases(s4=True)
+    pin4 = proc3_inputs(ice4, sat4)
+    pat = np.asarray(DEP_RATE_PATTERN)[np.arange(pin4["tk"].shape[1]) % len(DEP_RATE_PATTERN)]
+    pin4["dep_rate_ice"] = np.broadcast_to(pat, pin4["tk"].shape).copy()
+    pin4["dep_rate_snow"] = pin4["dep_rate_ice"].copy()
+    for pid, name in PROC4_NAMES.items():
+        r = o.proc3(pid, pin4, 30.0)
+        np.savez(out / f"proc_{pid}_{name}.npz", dt=30.0, **{f"in_{k}": v for k, v in pin4.items()},
                  **{f"out_{k}": r[k] for k in PROC3_INOUT})
         n += 1
     print(f"RESULT fixtures banked: {n} npz in {out} (iicephase={args.iicephase})")

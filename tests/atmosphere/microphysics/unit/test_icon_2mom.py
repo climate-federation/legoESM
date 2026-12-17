@@ -121,3 +121,16 @@ def test_phillips_incf_is_icon_verbatim():
 
     assert hashlib.sha256(t2.PHILLIPS_INCF.read_bytes()).hexdigest() == t2.PHILLIPS_INCF_SHA256
     assert t2.PHILLIPS_INCF_SHA256 == "c382a54704cc3b768c7657bf5efc5baaf00eb1e7084c1f530bcf369e55c6f5be"
+
+
+def test_dmin_wetgrowth_nc_is_icon_verbatim():
+    """The vendored graupel wet-growth D_min table is ICON's release
+    dmin_wetgrowth_graupelhail_cosmo5.nc byte for byte (votes V42-V45); the oracle comparison
+    (group s2_dmin) covers the resampled ltabdminwgg."""
+    import hashlib
+
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom_tables as t2
+
+    assert hashlib.sha256(t2.DMIN_NC.read_bytes()).hexdigest() == t2.DMIN_NC_SHA256
+    assert t2.DMIN_NC_SHA256 == "94aaa4bdf9af8588badc881f9078b53cd61416a22861ff8a31dd0f52ec2afc32"
+    assert t2.DMIN_WG_GRAUPEL["ltable"].shape == (8, 61, 48, 48)

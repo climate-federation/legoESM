@@ -9,6 +9,8 @@
 !                        (first-divergence localisation).
 !  oracle_proc3        : stage S3 ice process on density-unit arrays of all six species
 !                        (ids 11-20, see the routine).
+!  oracle_dmin_*       : the graupel wet-growth D_min table ltabdminwgg as two_moment_mcrph_init
+!                        built it from the dmin_wetgrowth_lookup.nc in the cwd (S4).
 !  oracle_s2_*         : stage S2 init-time state (coefficients, integer switches, incomplete-gamma
 !                        and sticking-efficiency tables) read from ICON's module variables.  The
 !                        PRIVATE Phillips tables afrac_* have no accessor: run_oracle.py reads their
@@ -36,6 +38,10 @@ MODULE oracle_sb2m
   USE mo_2mom_mcrph_processes, ONLY: ice_nucleation_homhet, cloud_freeze, vapor_dep_relaxation, &
        & ice_melting, snow_melting, graupel_melting, hail_melting_simple, evaporation
   USE mo_2mom_mcrph_main, ONLY: qnc_const
+  USE mo_2mom_mcrph_processes, ONLY: ice_selfcollection, snow_selfcollection, &
+       & particle_particle_collection, graupel_selfcollection, graupel_hail_conv_wet_gamlook, &
+       & ice_riming, snow_riming, particle_cloud_riming, particle_rain_riming, rain_freeze_gamlook
+  USE mo_2mom_mcrph_types, ONLY: coll_coeffs_ir_pm, ltabdminwgg, ltabdminwgh
   IMPLICIT NONE
 CONTAINS
   INTEGER(C_INT) FUNCTION oracle_init(iicephase) BIND(C, name='oracle_init')
@@ -257,6 +263,7 @@ CONTAINS
   !  13 vapor_dep_relaxation (dep_rate_ice/snow INOUT; clouds_twomoment zeroes them first)
   !  14 ice_melting  15 snow_melting  16 graupel_melting  17 hail_melting_simple
   !  18/19/20 evaporation of snow / graupel / hail
+  ! Stage S4 (ids 21-36, clouds_twomoment order; see the S4 block of the SELECT).
   SUBROUTINE oracle_proc3(id, ncol, nlev, dt, rho, rhocorr, rhocld, pres, tk, w, hhl, qv, &
        & qc, qnc, qr, qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact, dri, drs) &
        & BIND(C, name='oracle_proc3')
@@ -271,6 +278,8 @@ CONTAINS
     TYPE(particle), TARGET :: cl, ra, ic, sn, gr, ha
     TYPE(atmosphere) :: atmo
     INTEGER :: ik(4), i, k
+    TYPE(coll_coeffs_ir_pm) :: shc
+    TYPE(gamlookuptable) :: g1, g2, g3, g4, g5, g6
     CALL init_2mom_scheme(cl, ra, ic, sn, gr, ha)
     cl%q => qc; cl%n => qnc; cl%rho_v => rhocld
     ra%q => qr; ra%n => qnr; ra%rho_v => rhocorr
@@ -300,7 +309,51 @@ CONTAINS
     CASE (18); CALL evaporation(ik, dt, atmo, sn, snow_coeffs)
     CASE (19); CALL evaporation(ik, dt, atmo, gr, graupel_coeffs)
     CASE (20); CALL evaporation(ik, dt, atmo, ha, hail_coeffs)
+    ! ---- stage S4, clouds_twomoment call order (main.f90:600-655) ----
+    CASE (21); CALL ice_selfcollection(ik, dt, atmo, ic, sn, ice_coeffs, ltab_estick_ice)
+    CASE (22); CALL snow_selfcollection(ik, dt, atmo, sn, snow_coeffs, ltab_estick_snow)
+    CASE (23); CALL particle_particle_collection(ik, dt, atmo, ic, sn, sic_coeffs, ltab_estick_parti)
+    CASE (24); CALL graupel_selfcollection(ik, dt, atmo, gr, graupel_coeffs)
+    CASE (25); CALL particle_particle_collection(ik, dt, atmo, ic, gr, gic_coeffs, ltab_estick_parti)
+    CASE (26); CALL particle_particle_collection(ik, dt, atmo, sn, gr, gsc_coeffs, ltab_estick_parti)
+    CASE (27); CALL graupel_hail_conv_wet_gamlook(ik, graupel_ltable1, graupel_ltable2, &
+         & graupel_nm1, graupel_nm2, graupel_g1, graupel_g2, ltabdminwgg, atmo, gr, cl, ra, ic, sn, ha)
+    CASE (28); CALL particle_particle_collection(ik, dt, atmo, ic, ha, hic_coeffs, ltab_estick_parti)
+    CASE (29); CALL particle_particle_collection(ik, dt, atmo, sn, ha, hsc_coeffs, ltab_estick_parti)
+    CASE (30); CALL ice_riming(ik, dt, icr_coeffs, irr_coeffs, atmo, ic, cl, ra, gr, dri)
+    CASE (31); CALL snow_riming(ik, dt, scr_coeffs, srr_coeffs, atmo, sn, cl, ra, ic, gr, drs)
+    ! the optional shedding arguments are PRESENT in clouds_twomoment (shedding_enabled = .TRUE.);
+    ! ICON's own shedding objects are PRIVATE to mo_2mom_mcrph_main, so wrapper-local ones are
+    ! passed (vote V66): itype_shedding_gh = 0 matches no CASE and none of them is read.
+    CASE (32); CALL particle_cloud_riming(ik, dt, atmo, ha, hcr_coeffs, cl, ra, ic, shc, sn, &
+         & ltabdminwgh, g1, g2, g3, g4, g5, g6)
+    CASE (33); CALL particle_rain_riming(ik, dt, atmo, ha, hrr_coeffs, ra, ic, shc, cl, sn, &
+         & ltabdminwgh, g1, g2, g3, g4, g5, g6)
+    CASE (34); CALL particle_cloud_riming(ik, dt, atmo, gr, gcr_coeffs, cl, ra, ic, shc, sn, &
+         & ltabdminwgg, g1, g2, g3, g4, g5, g6)
+    CASE (35); CALL particle_rain_riming(ik, dt, atmo, gr, grr_coeffs, ra, ic, shc, cl, sn, &
+         & ltabdminwgg, g1, g2, g3, g4, g5, g6)
+    CASE (36); CALL rain_freeze_gamlook(ik, dt, rain_ltable1, rain_ltable2, rain_ltable3, &
+         & rain_nm1, rain_nm2, rain_nm3, rain_g1, rain_g2, rain_coeffs, atmo, ra, ic, sn, gr, ha)
     CASE DEFAULT; STOP 'oracle_proc3: bad id'
     END SELECT
   END SUBROUTINE oracle_proc3
+
+  ! ---- graupel wet-growth D_min table (ltabdminwgg), S4 ----
+  SUBROUTINE oracle_dmin_sizes(nn) BIND(C, name='oracle_dmin_sizes')
+    INTEGER(C_INT), INTENT(OUT) :: nn(4)
+    IF (.NOT. ltabdminwgg%is_initialized) STOP 'oracle_dmin_sizes: table not initialised'
+    nn = (/ ltabdminwgg%n1, ltabdminwgg%n2, ltabdminwgg%n3, ltabdminwgg%n4 /)
+  END SUBROUTINE oracle_dmin_sizes
+
+  SUBROUTINE oracle_dmin(n1, n2, n3, n4, sc, x1, x2, x3, x4, lt) BIND(C, name='oracle_dmin')
+    INTEGER(C_INT), VALUE :: n1, n2, n3, n4
+    REAL(C_DOUBLE), INTENT(OUT) :: sc(8), x1(n1), x2(n2), x3(n3), x4(n4), lt(n1,n2,n3,n4)
+    IF (ltabdminwgg%n1 /= n1 .OR. ltabdminwgg%n2 /= n2 .OR. ltabdminwgg%n3 /= n3 .OR. &
+         & ltabdminwgg%n4 /= n4) STOP 'oracle_dmin: size'
+    sc = (/ ltabdminwgg%dx1, ltabdminwgg%dx2, ltabdminwgg%dx3, ltabdminwgg%dx4, &
+         & ltabdminwgg%odx1, ltabdminwgg%odx2, ltabdminwgg%odx3, ltabdminwgg%odx4 /)
+    x1 = ltabdminwgg%x1; x2 = ltabdminwgg%x2; x3 = ltabdminwgg%x3; x4 = ltabdminwgg%x4
+    lt = ltabdminwgg%ltable
+  END SUBROUTINE oracle_dmin
 END MODULE oracle_sb2m

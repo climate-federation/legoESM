@@ -74,22 +74,27 @@ build() {  # build <name> <flags>
 build oracle "-O0 -ffp-contract=off"
 build r8 "-O0 -ffp-contract=off -fdefault-real-8 -fdefault-double-8"
 
+# job-private run dir holding ICON's release D_min file under the name init reads (votes V42/V45);
+# hail fails the file's attribute check and ICON generates + writes its own table here (unused,
+# itype_shedding_gh = 0, V46)
+RUN=$OUT/run; mkdir -p "$RUN"; cp -L "$ICON/data/dmin_wetgrowth_lookup.nc" "$RUN/dmin_wetgrowth_lookup.nc"
+cd "$RUN"
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; $FC --version | head -1
   for d in fortran-support iconmath; do echo "$d $(git -C "$B/ext/$d" rev-parse HEAD)"; done
   echo "glibc $(ldd --version | head -1)"
-  echo "cwd $(pwd) (two_moment_mcrph_init looks for dmin_wetgrowth_lookup*.nc here): $(ls dmin_wetgrowth_lookup* 2>/dev/null | tr '\n' ' ')"
+  echo "run dir $RUN (two_moment_mcrph_init reads dmin_wetgrowth_lookup.nc here, vote V45): copy of $ICON/data/dmin_wetgrowth_lookup.nc -> $(readlink "$ICON/data/dmin_wetgrowth_lookup.nc") sha256 $(sha256sum "$RUN/dmin_wetgrowth_lookup.nc" | cut -d' ' -f1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
   for n in oracle r8; do echo "lib_$n $(sha256sum "$OUT/build/$n/liboracle.so" | cut -d' ' -f1)"; done
 } > "$OUT/manifest.txt"
 
 export PYTHONPATH=$WT/packages/core
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_oracle" || fail "fixtures oracle"
-# banked per-call fixtures (stage 1 + S3) must be reproduced byte-identical by this build (S2 only adds files)
+# every banked fixture (stage 1, S2 groups, S3, S4) must be reproduced byte-identical by this build (V70)
 for f in "$PV"/banked/fixtures/*.npz; do
-  case "$(basename "$f")" in s2_*) continue;; esac
   cmp "$f" "$OUT/fix_oracle/$(basename "$f")" || fail "banked $(basename "$f") not reproduced byte-identical"
 done
-echo "RESULT banked per-call fixtures (stage 1 + S3) reproduced: $(ls "$PV"/banked/fixtures/*.npz | grep -vc '/s2_') files checked"
+echo "RESULT banked fixtures reproduced: $(ls "$PV"/banked/fixtures/*.npz | wc -l) files checked (cmp byte-identical, s2_* included)"
+echo "run dir after the fixtures: $(ls "$RUN" | tr '\n' ' ')" | tee -a "$OUT/manifest.txt"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/r8/liboracle.so" "$OUT/fix_r8" || fail "fixtures r8"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_warm0" --iicephase 0 || fail "fixtures iicephase0"
 # r8 vs oracle: recorded (default-real literal effect), not gating

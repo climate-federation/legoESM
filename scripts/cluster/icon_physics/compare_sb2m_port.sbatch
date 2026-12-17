@@ -16,6 +16,8 @@
 #   F  B with one S2 coefficient moved by 1 ulp (vote V27) -> must NOT be bitwise
 #   G  B with c3ies x (1+2^-50) in the S3 ice processes only (vote V56) -> an S3 process
 #      fixture must NOT be bitwise
+#   H  B with pi4 x (1+2^-50) in the S4 processes only (vote V69) -> an S4 process fixture
+#      must NOT be bitwise
 #   E  pytest: new test + guardrail ratchets
 set -euo pipefail
 F_B="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
@@ -67,6 +69,18 @@ compare_port._PROC3_JIT = compare_port.jax.jit(mut, static_argnums=0)
 sys.exit(compare_port.main())" > "$TMPDIR_F/g.log" 2>&1 || rcG=$?
 grep -E "RESULT (proc proc_(1[1-9]|20)_|port-vs)" "$TMPDIR_F/g.log" || true; echo "G rc=$rcG"
 grep -qE "RESULT proc proc_(1[1-9]|20)_.*cells differ" "$TMPDIR_F/g.log" || rcG=99
+echo "== H S4 mutant (pi4 x (1+2^-50))"; rcH=0; XLA_FLAGS="$F_B" $PY -c "
+import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
+import compare_port
+orig = compare_port.proc4
+def mut(pid, c, g, dt):
+    c = dict(c); c['pi4'] = c['pi4'] * (1.0 + 2.0**-50)
+    return orig(pid, c, g, dt)
+compare_port.proc4 = mut
+compare_port._PROC4_JIT = compare_port.jax.jit(mut, static_argnums=0)
+sys.exit(compare_port.main())" > "$TMPDIR_F/h.log" 2>&1 || rcH=$?
+grep -E "RESULT (proc proc_(2[1-9]|3[0-6])_|port-vs)" "$TMPDIR_F/h.log" || true; echo "H rc=$rcH"
+grep -qE "RESULT proc proc_(2[1-9]|3[0-6])_.*cells differ" "$TMPDIR_F/h.log" || rcH=99
 echo "== E pytest: new test + guardrail ratchets"
 cd "$WT"; rcE=0
 $PY -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py 2>&1 | tail -5 || rcE=$?
@@ -78,4 +92,5 @@ $PY -m pytest -q -p no:cacheprovider tests/test_no_hardcoded_constants.py tests/
 [ "$rcD" = 4 ] || { echo "GATE FAILED: mutant lane D rc=$rcD (expected 4 = caught)"; exit 1; }
 [ "$rcF" = 4 ] || { echo "GATE FAILED: S2 mutant lane F rc=$rcF (expected 4 = caught)"; exit 1; }
 [ "$rcG" = 4 ] || { echo "GATE FAILED: S3 mutant lane G rc=$rcG (expected 4 = caught in an S3 process)"; exit 1; }
+[ "$rcH" = 4 ] || { echo "GATE FAILED: S4 mutant lane H rc=$rcH (expected 4 = caught in an S4 process)"; exit 1; }
 echo PORT_JOB_DONE

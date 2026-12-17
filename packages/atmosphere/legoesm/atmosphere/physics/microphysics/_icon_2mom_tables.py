@@ -22,7 +22,9 @@ Fortran operation order (``.physics-validator/icon_oracle/sb2m/port/RULES.md``):
 
 Not ported (``port/RULES.md`` UNCOVERED): the shedding coefficients and their 24 tables
 (``itype_shedding_gh = 0``, vote V29), ``setup_diag_coeffs`` (read by no 2-moment process,
-vote V31), the wet-growth D_min table (data-source question).
+vote V31), the hail wet-growth D_min table (read by shedding only, V46).
+The graupel wet-growth D_min table (``DMIN_WG_GRAUPEL``) is built from ICON's release
+``dmin_wetgrowth_graupelhail_cosmo5.nc`` (verbatim copy in ``data/``, votes V42-V45).
 
 Bitwise against the compiled ICON (gfortran 8.5 -O0, no -fdefault-real-8) on glibc:
 ``GAMMA`` = libm ``tgamma`` via ctypes (vote V24); ``EXP`` / ``LOG`` / real ``**`` are
@@ -434,6 +436,63 @@ def phillips_tables(path: Path = PHILLIPS_INCF) -> dict[str, np.ndarray]:
     return {f"afrac_{k}": v for k, v in out.items()}
 
 
+# --- graupel wet-growth D_min table (mo_2mom_mcrph_util.f90:1028-1442), vote V42-V46 ---
+# ICON's default (luse_dmin_wetgrowth_table = .true.) reads dmin_wetgrowth_lookup.nc from the run
+# dir, which ICON's run setup links to data/dmin_wetgrowth_graupelhail_cosmo5.nc (copied verbatim
+# into data/); init_dmin_wg_gr_ltab_equi(..., ndT = 61, ...) (driver.f90:1337) resamples it.
+DMIN_NC = Path(__file__).resolve().parent / "data" / "dmin_wetgrowth_graupelhail_cosmo5.nc"
+DMIN_NC_SHA256 = "94aaa4bdf9af8588badc881f9078b53cd61416a22861ff8a31dd0f52ec2afc32"
+_DMIN_NDT = 61
+_DMIN_ATTR_TOL = 1e-3                    # read_dmin_wetgrowth_table: ABS(nc_x - parti%x) > 1e-3_wp
+_DMIN_FILL_TOL = 1e-6                    # WHERE (ABS(dmin - fillval) < 1e-6_wp)
+_DMIN_FILL = _f32("999.99")              # ... dmin = 999.99 (default-REAL literal, S1)
+_DMIN_HPA, _DMIN_G, _DMIN_MM = 100.0, 0.001, 0.001   # hPa -> Pa, g/m3 -> kg/m3, mm -> m
+
+
+def dmin_wetgrowth_table(path: Path = DMIN_NC, ndt: int = _DMIN_NDT) -> dict:
+    """ltabdminwgg as init_dmin_wg_gr_ltab_equi builds it from the graupel file: grids x1 (p),
+    x2 (T, equidistant, ndt), x3 (q_w), x4 (q_i), dx*/odx*, ltable[i, j, k, l] = Fortran
+    ltable(i+1, j+1, k+1, l+1), host float64 in Fortran operation order.  Only the file's
+    graupel case is ported: a file whose attributes fail ICON's check raises (ICON would fall back
+    to an on-the-fly table, not ported, V46)."""
+    from scipy.io import netcdf_file
+    with netcdf_file(str(path), "r", mmap=False) as f:
+        gp = PARTICLES["graupel"]
+        for att in ("a_geo", "b_geo", "a_vel", "b_vel"):
+            if abs(float(f._attributes[att]) - gp[att]) > _DMIN_ATTR_TOL:
+                raise ValueError(f"{path}: {att} is not graupel's (ICON would regenerate the table)")
+        v = f.variables
+        x1, tvec, x3, x4 = (np.array(v[k].data, dtype=np.float64) for k in ("p", "T", "qw", "qi"))
+        # file dims (nqi, nqw, ntemp, npres), C order = Fortran (npres, ntemp, nqw, nqi)
+        dmin = np.array(v["Dmin_wetgrowth_table"].data, dtype=np.float64).transpose(3, 2, 1, 0)
+        fill = float(v["Dmin_wetgrowth_table"]._attributes["_FillValue"])
+    dmin = np.where(np.abs(dmin - fill) < _DMIN_FILL_TOL, _DMIN_FILL, dmin)
+    x1 = x1 * _DMIN_HPA
+    tvec = tvec + _T3
+    x3 = x3 * _DMIN_G
+    x4 = x4 * _DMIN_G
+    dmin = dmin * _DMIN_MM
+    min_t, max_t, nt = float(tvec[0]), float(tvec[-1]), tvec.size
+    dx1 = float(x1[1] - x1[0])
+    dx2 = (max_t - min_t) / (ndt - 1.0)
+    dx3 = float(x3[1] - x3[0])
+    dx4 = float(x4[1] - x4[0])
+    x2 = np.array([min_t + (j - 1) * dx2 for j in range(1, ndt + 1)])
+    lt = np.empty((x1.size, ndt, x3.size, x4.size))
+    for j in range(ndt):
+        ju = 0                                   # ju = 1 unless an interval brackets x2(j)
+        for ii in range(nt - 1):
+            if tvec[ii] <= x2[j] <= tvec[ii + 1]:
+                ju = ii
+                break
+        jo = ju + 1
+        lt[:, j, :, :] = (dmin[:, ju, :, :] + (dmin[:, jo, :, :] - dmin[:, ju, :, :])
+                          / (tvec[jo] - tvec[ju]) * (x2[j] - tvec[ju]))
+    return dict(n=np.array([x1.size, ndt, x3.size, x4.size], np.int64), x1=x1, x2=x2, x3=x3, x4=x4,
+                dx1=dx1, dx2=dx2, dx3=dx3, dx4=dx4, odx1=1.0 / dx1, odx2=1.0 / dx2,
+                odx3=1.0 / dx3, odx4=1.0 / dx4, ltable=lt)
+
+
 # --- assembled at import ---
 _PC = _particle_coeffs()
 _P = PARTICLES
@@ -447,6 +506,7 @@ ESTICK_TABLES = {"ice": init_estick_ltab_equi(_CFG["iice_stick"]),
                  "snow": init_estick_ltab_equi(_CFG["isnow_stick"]),
                  "parti": init_estick_ltab_equi(_CFG["iparti_stick"])}
 PHILLIPS = phillips_tables()
+DMIN_WG_GRAUPEL = dmin_wetgrowth_table()
 
 COEFFICIENTS: dict[str, float] = {
     **{f"{sp}_{f}": _P[sp][f] for sp in _P for f in PARTICLE_FIELDS},

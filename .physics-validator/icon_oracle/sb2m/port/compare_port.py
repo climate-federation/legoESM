@@ -8,8 +8,9 @@
 
 Checks: run-time coefficients and the Segal-Khain table (host side), the stage-S2 init state
 (every coefficient and table entry, ``_icon_2mom_tables``), each banked process
-routine (first-divergence localisation; stage-S3 ice processes ids 11-20 under jit, plus their
-sub-branch coverage counts), and the whole two_moment_mcrph call at dt 30 s and 60 s.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
+routine (first-divergence localisation; stage-S3 ice processes ids 11-20 and stage-S4
+collection / riming / conversion / freezing ids 21-36 under jit, plus their sub-branch coverage
+counts; the S2 groups include the graupel wet-growth D_min table ``s2_dmin``), and the whole two_moment_mcrph call at dt 30 s and 60 s.  Every verdict line starts with RESULT; exit 4 = completed but not bitwise.
 """
 import argparse
 import ctypes
@@ -144,13 +145,68 @@ def proc3(pid, c, g, dt):
     return o
 
 
+PROC4_NAMES = {21: "ice_selfcollection", 22: "snow_selfcollection", 23: "ppc_ice_snow",
+               24: "graupel_selfcollection", 25: "ppc_ice_graupel", 26: "ppc_snow_graupel",
+               27: "graupel_hail_conv_wet_gamlook", 28: "ppc_ice_hail", 29: "ppc_snow_hail",
+               30: "ice_riming", 31: "snow_riming", 32: "particle_cloud_riming_hail",
+               33: "particle_rain_riming_hail", 34: "particle_cloud_riming_graupel",
+               35: "particle_rain_riming_graupel", 36: "rain_freeze_gamlook"}
+_PPC = {23: ("ice", "snow", "sic", "qi", "qni", "qs"), 25: ("ice", "graupel", "gic", "qi", "qni", "qg"),
+        26: ("snow", "graupel", "gsc", "qs", "qns", "qg"), 28: ("ice", "hail", "hic", "qi", "qni", "qh"),
+        29: ("snow", "hail", "hsc", "qs", "qns", "qh")}
+_PNUM = {"qi": "qni", "qs": "qns", "qg": "qng", "qh": "qnh"}
+
+
+def proc4(pid, c, g, dt):
+    """One stage-S4 process of the port on the density fixture (same mode as S3, V57)."""
+    o = dict(g)
+    tk, rc, rl = g["tk"], g["rhocorr"], g["rhocld"]
+    if pid == 21:
+        o["qi"], o["qni"], o["qs"], o["qns"] = m._ice_selfcollection(c, dt, tk, rc, g["qi"], g["qni"],
+                                                                     g["qs"], g["qns"])
+    elif pid == 22:
+        o["qns"] = m._snow_selfcollection(c, dt, tk, rc, g["qs"], g["qns"])
+    elif pid in _PPC:
+        cs, ps, pair, qc_, nc_, qp_ = _PPC[pid]
+        o[qc_], o[nc_], o[qp_] = m._particle_particle_collection(
+            c, cs, ps, pair, dt, tk, rc, g[qc_], g[nc_], g[qp_], g[_PNUM[qp_]])
+    elif pid == 24:
+        o["qng"] = m._graupel_selfcollection(c, dt, tk, rc, g["qg"], g["qng"])
+    elif pid == 27:
+        o["qg"], o["qng"], o["qh"], o["qnh"] = m._graupel_hail_conv_wet(
+            c, tk, g["pres"], g["qc"], g["qr"], g["qi"], g["qs"], g["qg"], g["qng"], g["qh"], g["qnh"])
+    elif pid in (30, 31):
+        sp, dr = ("ice", "dep_rate_ice") if pid == 30 else ("snow", "dep_rate_snow")
+        (o["qc"], o["qnc"], o["qr"], o["qnr"], o["qi"], o["qni"], o["qs"], o["qns"], o["qg"],
+         o["qng"]) = m._ice_snow_riming(c, sp, dt, tk, rl, rc, g[dr], g["qc"], g["qnc"], g["qr"],
+                                        g["qnr"], g["qi"], g["qni"], g["qs"], g["qns"], g["qg"], g["qng"])
+    elif pid in (32, 34):
+        sp, pair, q, n = ("hail", "hcr", "qh", "qnh") if pid == 32 else ("graupel", "gcr", "qg", "qng")
+        (o[q], o[n], o["qc"], o["qnc"], o["qr"], o["qnr"], o["qi"], o["qni"]) = m._particle_cloud_riming(
+            c, sp, pair, dt, tk, rl, rc, g[q], g[n], g["qc"], g["qnc"], g["qr"], g["qnr"], g["qi"], g["qni"])
+    elif pid in (33, 35):
+        sp, pair, q, n = ("hail", "hrr", "qh", "qnh") if pid == 33 else ("graupel", "grr", "qg", "qng")
+        o[q], o[n], o["qr"], o["qnr"], o["qi"], o["qni"] = m._particle_rain_riming(
+            c, sp, pair, dt, tk, rc, g[q], g[n], g["qr"], g["qnr"], g["qi"], g["qni"])
+    elif pid == 36:
+        (o["qr"], o["qnr"], o["qi"], o["qni"], o["qg"], o["qng"], o["qh"], o["qnh"]) = m._rain_freeze(
+            c, dt, tk, g["qr"], g["qnr"], g["qi"], g["qni"], g["qg"], g["qng"], g["qh"], g["qnh"])
+    else:
+        raise ValueError(f"unknown S4 process id {pid}")
+    return o
+
+
 _PROC3_JIT = jax.jit(proc3, static_argnums=0)
+_PROC4_JIT = jax.jit(proc4, static_argnums=0)
 
 
 def run_proc3(pid, z, c, jit=True):
     g = {k[3:]: jnp.asarray(z[k]) for k in z.files if k.startswith("in_")}
     dt = jnp.asarray(float(z["dt"]))
-    o = (_PROC3_JIT if jit else proc3)(pid, c, g, dt)
+    if pid in PROC4_NAMES:
+        o = (_PROC4_JIT if jit else proc4)(pid, c, g, dt)
+    else:
+        o = (_PROC3_JIT if jit else proc3)(pid, c, g, dt)
     return {k[4:]: np.asarray(o[k[4:]]) for k in z.files if k.startswith("out_")}
 
 
@@ -163,7 +219,7 @@ def s3_coverage(fix, c):
         counts[name] = counts.get(name, 0) + int(np.asarray(mask).sum())
     orig, m._branch = m._branch, rec
     try:
-        for pid, name in PROC3_NAMES.items():
+        for pid, name in {**PROC3_NAMES, **PROC4_NAMES}.items():
             run_proc3(pid, np.load(fix / f"proc_{pid}_{name}.npz"), c, jit=False)
     finally:
         m._branch = orig
@@ -172,7 +228,7 @@ def s3_coverage(fix, c):
     return counts
 
 
-S2_FILES = ("s2_coefficients", "s2_ints", "s2_gamtab", "s2_estick", "s2_phillips")
+S2_FILES = ("s2_coefficients", "s2_ints", "s2_gamtab", "s2_estick", "s2_phillips", "s2_dmin")
 
 
 def s2_port_values():
@@ -183,7 +239,9 @@ def s2_port_values():
             "s2_ints": {k: np.int64(v) for k, v in t2.INTS.items()},
             "s2_gamtab": {k: np.asarray(v, np.float64) for k, v in gam.items()},
             "s2_estick": {k: np.asarray(v, np.float64) for k, v in est.items()},
-            "s2_phillips": dict(t2.PHILLIPS)}
+            "s2_phillips": dict(t2.PHILLIPS),
+            "s2_dmin": {k: (np.asarray(v) if isinstance(v, np.ndarray) else np.float64(v))
+                        for k, v in t2.DMIN_WG_GRAUPEL.items()}}
 
 
 def s2_compare(fix):
@@ -225,7 +283,7 @@ def main():
         f"proc_{i}_{n}" for i, n in enumerate(("autoconversionSB", "accretionSB", "rain_selfcollectionSB",
                                                "rain_evaporation", "ccn_activation_sk_4d", "set_default_n",
                                                "sedi_vel_rain"), 1)] + [
-        f"proc_{i}_{n}" for i, n in PROC3_NAMES.items()]
+        f"proc_{i}_{n}" for i, n in {**PROC3_NAMES, **PROC4_NAMES}.items()]
     missing = [n for n in need if not (fix / f"{n}.npz").exists()]
     if missing:
         print(f"RESULT port-vs-oracle: MISSING fixtures {missing}")
@@ -264,7 +322,7 @@ def main():
         live = sum(int((z[k] != z[f"in_{k[4:]}"]).sum()) for k in z.files if k.startswith("out_"))
         print(f"RESULT liveness {f.stem}: oracle changed {live} values")
         bad += live == 0                     # a process the fixtures never trigger proves nothing
-        res = run_proc3(pid, z, c) if pid in PROC3_NAMES else run_proc(pid, z, c)
+        res = run_proc3(pid, z, c) if pid in PROC3_NAMES or pid in PROC4_NAMES else run_proc(pid, z, c)
         st = {k: stats(res[k], z[f"out_{k}"]) for k in res}
         n = sum(s["n_not_bitwise"] for s in st.values())
         report[f.name] = st
