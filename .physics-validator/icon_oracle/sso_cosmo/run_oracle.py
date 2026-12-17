@@ -314,8 +314,9 @@ def check_inputs(name, z, meta, lat):
                       if n == name)
     if meta[name]["params"] != prm or meta[name]["dt"] != dt:
         raise ValueError(f"fixture {name}: parameters/dt are not the generator's")
-    bad = [k for k in a if not np.allclose(
-        z[f"in_{k}"], a[k], rtol=1e-12, atol=0.0)]
+    bad = [k for k in a if not (                 # masks are oracle copies: bitwise (FF1)
+        same(z[f"in_{k}"], a[k]) if k == "lat_mask" else np.allclose(
+            z[f"in_{k}"], a[k], rtol=1e-12, atol=0.0))]
     if bad:
         raise ValueError(f"fixture {name}: banked inputs are not the generator's {bad}")
 
