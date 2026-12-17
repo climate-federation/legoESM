@@ -548,16 +548,20 @@ def _scan_levels(f, init, xs, reverse=False):
     return jax.tree.map(lambda y: jnp.moveaxis(y, 0, 1), ys)
 
 
-def prep_impl_vert_diff(disc, expl, impl_weight):
-    """prep_impl_vert_diff with k_tp = 1, k_sf = ke1, lsflucond = ldynimpwt = lprecondi =
-    F.  Arrays (ncol, ke1) indexed p = k - 1; disc is read at p = 1..ke-1, expl at
-    p = 2..ke.  Returns (expl, impl, invs_mom, invs_fac): expl reduced at p = 2..ke-1,
-    impl at p = 2..ke, invs_mom at p = 1..ke-1, invs_fac at p = 2..ke-1 (other slots
-    zero)."""
+def prep_impl_vert_diff(disc, expl, impl_weight, k_tp=1, lsflucond=False):
+    """prep_impl_vert_diff with k_sf = ke1, ldynimpwt = lprecondi = F; ``k_tp`` (Fortran)
+    and ``lsflucond`` static.  Arrays (ncol, ke1) indexed p = k - 1, so t = k_tp is the
+    p of the top level k_tp + 1; disc is read at p = t..ke-1, expl at p = t+1..ke.
+    Returns (expl, impl, invs_mom, invs_fac): expl reduced at p = t+1..ke-1, impl at
+    p = t+1..ke+1-m (m = 2 for a surface-flux condition, else 1), invs_mom at p = t..ke-1,
+    invs_fac at p = t+1..ke-1 (other slots zero)."""
     ke = disc.shape[1] - 1
-    impl = jnp.zeros_like(expl).at[:, 2:].set(expl[:, 2:] * impl_weight[2:])
-    expl = expl.at[:, 2:ke].set(expl[:, 2:ke] - impl[:, 2:ke])
-    inv1 = 1.0 / (disc[:, 1] + impl[:, 2])
+    t = k_tp
+    m = 2 if lsflucond else 1
+    hi = ke + 2 - m
+    impl = jnp.zeros_like(expl).at[:, t + 1:hi].set(expl[:, t + 1:hi] * impl_weight[t + 1:hi])
+    expl = expl.at[:, t + 1:ke].set(expl[:, t + 1:ke] - impl[:, t + 1:ke])
+    inv1 = 1.0 / (disc[:, t] + impl[:, t + 1])
 
     def step(inv_prev, x):
         d, i0, i1 = x
@@ -565,37 +569,45 @@ def prep_impl_vert_diff(disc, expl, impl_weight):
         inv = 1.0 / (d + i1 + i0 * (1.0 - fac))
         return inv, (inv, fac)
 
-    inv, fac = _scan_levels(step, inv1, (disc[:, 2:ke], impl[:, 2:ke], impl[:, 3:ke + 1]))
-    invs_mom = jnp.zeros_like(disc).at[:, 1].set(inv1).at[:, 2:ke].set(inv)
-    invs_fac = jnp.zeros_like(disc).at[:, 2:ke].set(fac)
+    n = ke + 1 - m
+    inv, fac = _scan_levels(step, inv1, (disc[:, t + 1:n], impl[:, t + 1:n], impl[:, t + 2:n + 1]))
+    invs_mom = jnp.zeros_like(disc).at[:, t].set(inv1).at[:, t + 1:n].set(inv)
+    invs_fac = jnp.zeros_like(disc).at[:, t + 1:n].set(fac)
+    if lsflucond:   # Fortran k = k_sf - 1 without the k_sf coupling
+        f = invs_mom[:, ke - 2] * impl[:, ke - 1]
+        invs_fac = invs_fac.at[:, ke - 1].set(f)
+        invs_mom = invs_mom.at[:, ke - 1].set(1.0 / (disc[:, ke - 1] + impl[:, ke - 1] * (1.0 - f)))
     return expl, impl, invs_mom, invs_fac
 
 
-def calc_impl_vert_diff(disc, expl, impl, invs_mom, invs_fac, cur):
-    """calc_impl_vert_diff with itndcon = 0 (old = rhs = cur), lsflucond = lprecondi = F,
-    leff_flux = F, k_tp = 1, k_sf = ke1; indices as :func:`prep_impl_vert_diff`.
-    Returns (upd, eff): upd at p = 1..ke-1 and the eff_flux ICON leaves in its argument
-    at p = 1..ke (turbdiff's is len_scale)."""
+def calc_impl_vert_diff(disc, expl, impl, invs_mom, invs_fac, cur, k_tp=1, lsflucond=False):
+    """calc_impl_vert_diff with itndcon = 0 (old = rhs = cur), lprecondi = leff_flux = F,
+    k_sf = ke1; ``k_tp``/``lsflucond`` and indices as :func:`prep_impl_vert_diff`.
+    Returns (upd, eff): upd at p = t..ke-1 and the eff_flux ICON leaves in its argument at
+    p = t..ke (zero below t, where ICON leaves the argument unchanged)."""
     ke = disc.shape[1] - 1
-    eff = jnp.zeros_like(cur).at[:, 2:].set(expl[:, 2:] * (cur[:, 2:] - cur[:, 1:ke]))
-    eff = eff.at[:, ke].add(impl[:, ke] * cur[:, ke - 1])
-    e1 = disc[:, 1] * cur[:, 1] + eff[:, 2]
-    eff = eff.at[:, 2:ke].set(disc[:, 2:ke] * cur[:, 2:ke] + eff[:, 3:ke + 1] - eff[:, 2:ke])
-    eff = eff.at[:, 1].set(e1)
-    u1 = eff[:, 1] * invs_mom[:, 1]
+    t = k_tp
+    eff = jnp.zeros_like(cur).at[:, t + 1:].set(expl[:, t + 1:] * (cur[:, t + 1:] - cur[:, t:ke]))
+    if not lsflucond:
+        eff = eff.at[:, ke].add(impl[:, ke] * cur[:, ke - 1])
+    e1 = disc[:, t] * cur[:, t] + eff[:, t + 1]
+    eff = eff.at[:, t + 1:ke].set(disc[:, t + 1:ke] * cur[:, t + 1:ke] + eff[:, t + 2:ke + 1]
+                                  - eff[:, t + 1:ke])
+    eff = eff.at[:, t].set(e1)
+    u1 = eff[:, t] * invs_mom[:, t]
 
     def fwd(u_prev, x):
         e, i, v = x
         u = (e + i * u_prev) * v
         return u, u
 
-    up = _scan_levels(fwd, u1, (eff[:, 2:ke], impl[:, 2:ke], invs_mom[:, 2:ke]))
-    upd = jnp.zeros_like(cur).at[:, 1].set(u1).at[:, 2:ke].set(up)
+    up = _scan_levels(fwd, u1, (eff[:, t + 1:ke], impl[:, t + 1:ke], invs_mom[:, t + 1:ke]))
+    upd = jnp.zeros_like(cur).at[:, t].set(u1).at[:, t + 1:ke].set(up)
 
     def bwd(u_next, x):
         u, f = x
         u = u + f * u_next
         return u, u
 
-    dn = _scan_levels(bwd, upd[:, ke - 1], (upd[:, 1:ke - 1], invs_fac[:, 2:ke]), reverse=True)
-    return upd.at[:, 1:ke - 1].set(dn), eff
+    dn = _scan_levels(bwd, upd[:, ke - 1], (upd[:, t:ke - 1], invs_fac[:, t + 1:ke]), reverse=True)
+    return upd.at[:, t:ke - 1].set(dn), eff

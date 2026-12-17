@@ -1,6 +1,6 @@
 """Compare the JAX port (legoesm ... turbulence/icon_turb_utilities.py) with the banked oracle.
 
-    python compare_port.py BANK_DIR [--libm] [--routine pure|turbtran|turbdiff]
+    python compare_port.py BANK_DIR [--libm] [--routine pure|turbtran|turbdiff|vertdiff]
 
 --libm swaps the port's ``_exp``/``_log`` hooks for glibc's (the AES port's glibc_hook);
 run with XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'.
@@ -19,6 +19,10 @@ PORTED_PATH, or iini 1/0 are not both banked (vote T2).  Banked outputs the port
 return must equal its input (ICON left them unchanged); elements ICON leaves undefined
 (run_oracle._undefined_ok sentinels) are not compared.  --mutant c_diff: cfg.c_diff +1 ULP
 (must exit 10).
+--routine vertdiff compares icon_turb_vertdiff.vertdiff with every banked vertdiff call;
+exit 11 also when the banked config leaves the ported path (impl_s/impl_t, lexpcor,
+lcirflx, lfreeslip, lsflcnd, ilow_def_cond, ldoexpcor/ldocirflx per call).  --mutant
+impl_s: cfg.impl_s +1 ULP (must exit 10).
 """
 import importlib.util
 import json
@@ -160,6 +164,50 @@ def compare_turbdiff(bank, mutant=None):
     return _verdict(bad, "turbdiff")
 
 
+# INOUT arguments vertdiff leaves unchanged on the ported path (lsfluse = lsflcnd = T)
+_VERT_PASSTHROUGH = {"u", "v", "t", "qv", "qc", "tvm", "tvh", "tkvm", "tkvh", "shfl_s",
+                     "qvfl_s"}
+
+
+def compare_vertdiff(bank, mutant=None):
+    from oracle import SENTINEL_BITS
+    from run_oracle import _undefined_ok
+    manifest = json.loads((bank / "calls" / "calls.json").read_text())
+    cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT)
+    turb = manifest["cfg"]["turb"]
+    want = {"impl_s": cfg.impl_s, "impl_t": cfg.impl_t, "lexpcor": 0.0, "lcirflx": 0.0,
+            "lfreeslip": 0.0}
+    wrong = {k: (turb.get(k), v) for k, v in want.items() if turb.get(k) != v}
+    if wrong or manifest["cfg"]["lsflcnd"] is not True or manifest["cfg"]["ilow_def_cond"] != 2:
+        raise InvalidBankError(f"banked config != ported vertdiff path: {wrong}, lsflcnd "
+                               f"{manifest['cfg']['lsflcnd']}, ilow_def_cond "
+                               f"{manifest['cfg']['ilow_def_cond']}")
+    if mutant == "impl_s":
+        cfg = cfg._replace(impl_s=float(np.nextafter(cfg.impl_s, np.inf)))
+    elif mutant is not None:
+        raise ValueError(f"unknown vertdiff mutant {mutant}")
+    bad, n = [], 0
+    for c, d, a in sg.vertdiff_calls(bank):
+        n += 1
+        if c["ldoexpcor"] or c["ldocirflx"]:
+            raise InvalidBankError(f"{c['file']}: ldoexpcor/ldocirflx set")
+        out = jax.jit(sg.vert_fn(cfg, c))(a)._asdict()
+        outs = {k[4:] for k in d.files if k.startswith("out_")}
+        if outs != set(out) | _VERT_PASSTHROUGH or set(out) & _VERT_PASSTHROUGH:
+            raise InvalidBankError(f"{c['file']}: banked outputs {sorted(outs)} != port "
+                                   f"{sorted(out)} + passthrough {sorted(_VERT_PASSTHROUGH)}")
+        for k in sorted(outs):
+            ref = d[f"out_{k}"]
+            got = np.asarray(out[k] if k in out else a[k])
+            skip = (ref.view(np.uint64) == SENTINEL_BITS) & _undefined_ok(f"out_{k}", ref, 0, set())
+            if got.shape == ref.shape:
+                got, ref = np.where(skip, 0.0, got), np.where(skip, 0.0, ref)
+            _diff(got, ref, f"{c['file']}:{k}", bad)
+    if n == 0:
+        raise InvalidBankError("no vertdiff call banked")
+    return _verdict(bad, "vertdiff")
+
+
 def main():
     bank = Path(sys.argv[1])
     if "--libm" in sys.argv:
@@ -180,6 +228,14 @@ def main():
             bad = compare_turbdiff(bank, m)
         except InvalidBankError as e:
             print(f"RESULT turbdiff: INVALID {e}")
+            sys.exit(11)
+        sys.exit(10 if bad else 0)
+    if routine == "vertdiff":
+        m = sys.argv[sys.argv.index("--mutant") + 1] if "--mutant" in sys.argv else None
+        try:
+            bad = compare_vertdiff(bank, m)
+        except InvalidBankError as e:
+            print(f"RESULT vertdiff: INVALID {e}")
             sys.exit(11)
         sys.exit(10 if bad else 0)
     if routine != "pure":

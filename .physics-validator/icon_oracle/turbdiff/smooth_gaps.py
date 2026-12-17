@@ -22,6 +22,7 @@ import numpy as np
 from legoesm.atmosphere.physics.turbulence import icon_turb_diffusion as td
 from legoesm.atmosphere.physics.turbulence import icon_turb_transfer as tt
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it
+from legoesm.atmosphere.physics.turbulence import icon_turb_vertdiff as tv
 
 jax.config.update("jax_enable_x64", True)
 
@@ -63,6 +64,24 @@ def turbdiff_calls(bank):
         a = {k: jnp.asarray(d[f"in_{k}"]) for k in keys}
         a["tke"] = jnp.asarray(d["in_tke"])[:, :, None]
         yield dict(c, k1500m=manifest["k1500m"]), d, a
+
+
+def vertdiff_calls(bank):
+    """(manifest entry with k1500m, banked npz, vertdiff keyword arrays) per banked
+    vertdiff call; ``prs`` is banked but not read on the ported path."""
+    manifest = json.loads((Path(bank) / "calls" / "calls.json").read_text())
+    for c in manifest["calls"]:
+        if c["routine"] != "vertdiff":
+            continue
+        d = np.load(Path(bank) / "calls" / c["file"])
+        a = {k[3:]: jnp.asarray(d[k]) for k in d.files if k.startswith("in_") and k != "in_prs"}
+        yield dict(c, k1500m=manifest["k1500m"]), d, a
+
+
+def vert_fn(cfg, c):
+    """vertdiff with the call's static options."""
+    return lambda a: tv.vertdiff(cfg, dt_var=c["dt"], k1500m=c["k1500m"],
+                                 kstart_cloud=c["kstart_cloud"], **a)
 
 
 def diff_fn(cfg, c):
