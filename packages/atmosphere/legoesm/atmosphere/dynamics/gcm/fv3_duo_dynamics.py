@@ -84,7 +84,8 @@ class FV3DuoConfig(NamedTuple):
     Defaults are the pinned oracle deck's resolved namelist
     (``full_step_oracle_parity.py``: k_split=1, n_split=8,
     kord_mt=9, kord_tm=-9, kord_tr=9). ``km`` must match ``eta``
-    (analytic: 5/10; cam6_l32: 32; fv3_l40: 40); a mismatch raises in
+    (analytic: 5/10; cam6_l32: 32; fv3_l40: 40; fv3_l64_gfs: 64); a mismatch
+    raises in
     :func:`duo_eta_table`, not at construction.
     """
     km: int = 5
@@ -124,6 +125,9 @@ class FV3DuoConfig(NamedTuple):
     #: Fortran-certified -- rung 4 gates it (rest states, DCMIP16 km=32).
     #: "fv3_l40": source-default FV3 L40 (fv_eta.F90:413-417,759-760);
     #: ptop=5000 Pa, standard var_hi/UKMO hybrid, km must be 40.
+    #: "fv3_l64_gfs": FV3's tabulated GFS L64 (fv_eta.F90 case (64),
+    #: npz_type 'gfs'; fv_eta.h a64gfs/b64gfs), ptop=20 Pa (0.2 hPa), km
+    #: must be 64; the high-top table that reaches ERA5's 1 hPa level.
     #: "dcmip2012_l30": DCMIP 2012 transport grid (App. F.3), km must be
     #: 30; explicitly selected by the DCMIP transport rows only.
     #: "dcmip2012_gw31_l10": DCMIP 2012 test 3-1 grid (App. F.3, constant-N
@@ -307,6 +311,9 @@ def duo_eta_table(eta: str, km: int):
     ``"fv3_l40"``: exact default FV3 km40 data, see
     ``legoesm.core.fv3_native_eta`` (Zenodo 8327578, archive md5
     25b2f54c0a807275e1c4edf4aa41a197; tools/fv_eta.F90:413-417,759-760).
+    ``"fv3_l64_gfs"``: exact FV3 km64 ``npz_type='gfs'`` data (same
+    archive; tools/fv_eta.F90 ``case (64)``, tools/fv_eta.h
+    ``a64gfs``/``b64gfs``), lid at 20 Pa, 24 pure-pressure interfaces.
     ``"analytic"``: :func:`set_eta_analytic` (km in {5, 10}, raises
     otherwise).  ``"cam6_l32"``: the CAM6 L32 interface table, km == 32;
     the top 15 interfaces are pure pressure (bk exactly 0.0, so
@@ -331,6 +338,14 @@ def duo_eta_table(eta: str, km: int):
             raise ValueError(f"FV3DuoConfig(eta='fv3_l40') is the 40-level table; got km={km}")
         ak = np.asarray(FV3_L40_AK, dtype=np.float64)
         bk = np.asarray(FV3_L40_BK, dtype=np.float64)
+        return ak, bk, float(ak[0])
+    if eta == "fv3_l64_gfs":
+        from legoesm.core.fv3_native_eta import FV3_L64_GFS_AK, FV3_L64_GFS_BK
+        if km != 64:
+            raise ValueError(
+                f"FV3DuoConfig(eta='fv3_l64_gfs') is the 64-level table; got km={km}")
+        ak = np.asarray(FV3_L64_GFS_AK, dtype=np.float64)
+        bk = np.asarray(FV3_L64_GFS_BK, dtype=np.float64)
         return ak, bk, float(ak[0])
     if eta == "analytic":
         ak, bk, ptop, _ks = set_eta_analytic(km)
@@ -376,7 +391,8 @@ def duo_eta_table(eta: str, km: int):
         return fv3_sigma_eta_table(np.asarray(sig.sigma_half, dtype=np.float64))
     raise ValueError(
         f"FV3DuoConfig.eta={eta!r}: expected 'analytic', 'cam6_l32', "
-        f"'fv3_l40', 'dcmip2012_l30', 'dcmip2012_gw31_l10' or 'sigma'")
+        f"'fv3_l40', 'fv3_l64_gfs', 'dcmip2012_l30', 'dcmip2012_gw31_l10' "
+        f"or 'sigma'")
 
 
 def lon_modulated_tracer(sphum, agrid_lon, n: int, ng: int, iq: int):
