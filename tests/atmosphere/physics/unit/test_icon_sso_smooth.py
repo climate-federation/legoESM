@@ -204,17 +204,18 @@ def test_tendency_cap_dispatch_on_strong_column(w):
     for k in ("dudt", "dvdt"):
         want = np.asarray(jax.jit(lambda h: isso._cap(h, cap, w))(hard[k][:, :n]))
         np.testing.assert_allclose(soft[k][:, :n], want, rtol=1e-12, atol=0.0, err_msg=k)
-        assert np.array_equal(soft[k][:, n:], hard[k][:, n:]), k
+        assert cp.same(soft[k][:, n:], hard[k][:, n:]), k      # vote II3
     assert any(np.any(soft[k] != hard[k]) for k in ("dudt", "dvdt")), "band never hit"
 
 
 def test_tendency_cap_gradient_on_strong_column():
     """check_grads through the soft cap at width 0.9 (votes HH3, HH4; other widths at their
     defaults, as in test_gradients_at_the_default) on an l90_strong column whose top-level
-    hard tendency lies inside the band (C/10, C) (unsaturated top-level values there reach
-    0.39 C), and a gradient that differs from the one with only the cap hard."""
+    tendency, at those widths with only the cap hard (vote II1), lies inside the band
+    (C/10, C) (unsaturated top-level values there reach 0.39 C), and a gradient that
+    differs from the one with only the cap hard (both finite, vote II2)."""
     z, m, c = CASES["l90_strong"]
-    hard = cp.run(z, m, c, cp.HARD)
+    hard = cp.run(z, m, c, dict(cp.WIDTHS, tendency_cap_rel_width=0.0))
     n, cap = isso._N_CAPPED, isso._TEND_CAP
     top = np.abs(np.concatenate([hard["dudt"][:, :n], hard["dvdt"][:, :n]], axis=1))
     band = np.where(((top > 0.1 * cap) & (top < cap)).any(axis=1))[0]
@@ -224,7 +225,7 @@ def test_tendency_cap_gradient_on_strong_column():
     check_grads(f, x, order=1, modes=["rev"], eps=1e-6)
     fh, _ = _loss("l90_strong", i, dict(cp.WIDTHS, tendency_cap_rel_width=0.0))
     gs, gh = (jax.grad(h, argnums=(0, 1, 2, 3))(*x) for h in (f, fh))
-    assert all(np.isfinite(np.asarray(a)).all() for a in gs)
+    assert all(np.isfinite(np.asarray(a)).all() for a in gs + gh)
     assert any(np.any(np.asarray(a) != np.asarray(b)) for a, b in zip(gs, gh))
 
 
