@@ -27,7 +27,8 @@ _spec.loader.exec_module(sg)
 
 # raw banked inputs: the ICON-undefined sentinels (rhon top level, zvari(:,1,0)) stay in,
 # and the gradient test checks they never reach a value or a derivative (vote BB3)
-CALLS = {c["file"]: (c, a) for c, _, a in sg.vertdiff_calls(PV / "banked")}
+CALL_LIST = [(c, a) for c, _, a in sg.vertdiff_calls(PV / "banked")]
+CALLS = {c["file"]: (c, a) for c, a in CALL_LIST}
 SENTINEL = {"rhon": (slice(None), 0), "zvari": (slice(None), 0, 0)}
 STATE = ("u", "v", "t", "qv", "qc", "tkvm", "tkvh", "tvm", "tvh", "t_g", "qv_s", "ps",
          "shfl_s", "qvfl_s", "rhoh", "epr")
@@ -44,7 +45,8 @@ def _compare(*extra):
 
 
 def test_bank_holds_the_five_calls_with_sentinels_only_where_icon_leaves_them():
-    assert sorted(CALLS) == [f"{i:02d}_vertdiff.npz" for i in (3, 6, 9, 12, 15)]   # BB1
+    assert [c["file"] for c, _ in CALL_LIST] == [f"{i:02d}_vertdiff.npz"
+                                                 for i in (3, 6, 9, 12, 15)]   # BB1, CC1
     for _, a in CALLS.values():
         for k, v in a.items():
             bad = ~jnp.isfinite(v)

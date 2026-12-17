@@ -552,8 +552,9 @@ def prep_impl_vert_diff(disc, expl, impl_weight, k_tp=1, lsflucond=False):
     """prep_impl_vert_diff with k_sf = ke1, ldynimpwt = lprecondi = F; ``k_tp`` (Fortran)
     and ``lsflucond`` static.  Arrays (ncol, ke1) indexed p = k - 1, so t = k_tp is the
     p of the top level k_tp + 1; m = 2 for a surface-flux condition, else 1.  disc is read
-    at p = t..ke-1 and expl at p = t+1..ke+1-m (expl at p = ke, the whole surface
-    momentum, is returned unreduced for the solve).  Returns (expl, impl, invs_mom,
+    at p = t..ke-1; expl is weighted into impl at p = t+1..ke+1-m and reduced by it at
+    p = t+1..ke-1 (expl at p = ke, the whole surface momentum, is returned unreduced for
+    the solve).  Returns (expl, impl, invs_mom,
     invs_fac): expl reduced at p = t+1..ke-1, impl at p = t+1..ke+1-m, invs_mom at
     p = t..ke-1, invs_fac at p = t+1..ke-1 (other slots zero).  A flux condition needs two
     levels below the top (ICON reads an unset inverse otherwise)."""

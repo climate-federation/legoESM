@@ -325,3 +325,7 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   - BB5 a/a/a: prep docstring read ranges per boundary condition.
   - BB6 a/a/a: vertdiff docstring: reads no width field; bitwise measured at the banked
     configuration (no claim for every IconTurbConfig).
+- codex re-review of cfffa36c13..f27a356ef8: FIX, 2 findings, both taken (author a, codex
+  a: majority): CC1 the five-call assertion reads the manifest's call sequence, not the
+  filename-keyed dict (duplicates fail); CC2 prep docstring separates the weighted range
+  (p = t+1..ke+1-m) from the reduced range (p = t+1..ke-1).
