@@ -333,15 +333,50 @@ def _tanh_saturated(y: jax.Array) -> jax.Array:
     return jnp.where(sat, jnp.sign(y), jnp.tanh(jnp.where(sat, 0.0, y)))
 
 
+def _sech2_saturated(y: jax.Array) -> jax.Array:
+    """``sech(y)**2`` as ``1/cosh(y)**2`` on the masked ``y``, 0 where ``|y| > 20``
+    (consistent with :func:`_tanh_saturated`)."""
+    sat = jnp.abs(y) > _TANH_SATURATION
+    c = jnp.cosh(jnp.where(sat, 0.0, y))
+    return jnp.where(sat, 0.0, 1.0 / (c * c))
+
+
+# The tangents below never form dx / width: in float32 that overflows at small widths and
+# met a zero factor (x = 0, or sech**2 rounded to 0) as inf * 0 = NaN (vote V40).
+@functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
+def _abs_tanh_smooth(x, width):
+    return x * _tanh_saturated(x / width)
+
+
+@_abs_tanh_smooth.defjvp
+def _abs_tanh_smooth_jvp(width, primals, tangents):
+    (x,), (dx,) = primals, tangents
+    y = x / width
+    t = _tanh_saturated(y)
+    return x * t, (t + y * _sech2_saturated(y)) * dx
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
+def _sign_tanh_smooth(x, width):
+    return _tanh_saturated(x / width)
+
+
+@_sign_tanh_smooth.defjvp
+def _sign_tanh_smooth_jvp(width, primals, tangents):
+    (x,), (dx,) = primals, tangents
+    y = x / width
+    return _tanh_saturated(y), (_sech2_saturated(y) * dx) / width
+
+
 def abs_tanh(x: jax.Array, width: float) -> jax.Array:
     """``|x|`` as ``x*tanh(x/width)`` (RULE 5): C-infinity, 0 at 0, never above
     ``|x|``, within ``0.28*width`` of it.  ``width = 0`` is ``jnp.abs``."""
-    return jnp.abs(x) if width == 0 else x * _tanh_saturated(x / width)
+    return jnp.abs(x) if width == 0 else _abs_tanh_smooth(x, width)
 
 
 def sign_tanh(x: jax.Array, width: float) -> jax.Array:
     """``sign(x)`` as ``tanh(x/width)`` (RULE 5).  ``width = 0`` is ``jnp.sign``."""
-    return jnp.sign(x) if width == 0 else jnp.tanh(x / width)
+    return jnp.sign(x) if width == 0 else _sign_tanh_smooth(x, width)
 
 
 def zero_at_or_below(x: jax.Array, floor: float, width: float) -> jax.Array:

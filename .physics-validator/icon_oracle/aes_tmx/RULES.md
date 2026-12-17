@@ -144,6 +144,8 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V36 | compare_port: finite outputs required on both sides for every non-nan_* case in both modes (A) vs NaN-position matching everywhere (B) | A | A | A |
 | V37 | float32 forward-mode NaN of `abs_tanh` at a tiny accepted width (dx/w overflow times sech^2 = 0): double-where saturation at |x/w| > 20 in the core helper (A) vs local to TMX (B) vs document (C) | A | A | A |
 | V38 | run_oracle: non-finite oracle output outside nan_* cases fails before the fixture is written (A) vs log only (B) | A | A | A |
+| V39 | CI for the ICON port tests: step for TMX in this PR (A) vs one separate PR adding a single job for all ICON port suites after a GitHub-runner bitwise portability check (B) vs non-bitwise TMX tests only (C); supersedes V25 | B | B | B |
+| V40 | float32 forward-mode NaN of `abs_tanh` at x = 0 and of `sign_tanh` where tanh rounds to +-1 (dx/width overflow times a zero factor): custom_jvp with tangents (tanh y + y sech^2 y) dx and sech^2(y) dx / width, sech^2 = 1/cosh^2 on the masked y (A) vs document (B) | A | A | A |
 
 ## Review record
 
@@ -257,3 +259,9 @@ fixed: `abs_tanh` float32 forward mode is still NaN at x = 0 when dx/width overf
 2e-19, tangent 1e21: 0 * inf in the product rule); same class as V34 (float32 forward-mode tangent
 overflow at widths/tangents far from the 0.01 default; reverse mode finite). GLM noted `sign_tanh`
 carries the same pattern (OPEN, not used by TMX).
+Post-cap (coordinator, V40): `abs_tanh` / `sign_tanh` get custom JVPs that never form dx / width;
+regression test (NaN on the V37 forms, measured) and check_grads order 2 (x64, eps 1e-6: the
+default step fails plain AD of x tanh(x/0.01) the same way); custom vs plain-AD derivatives agree to
+2e-16 (order 1) and 4e-14 (order 2). The 112 caller test files: 68 failed vs 64 on the V37 head; the
+4 extra (bechtold SCM swap, ZM oracle column 36, CLUBB surface partials, GWD frozen-module sum) pass
+on both trees when run alone (job 11797875), so they are load-dependent, not this change.

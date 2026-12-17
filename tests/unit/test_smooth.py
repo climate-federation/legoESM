@@ -435,3 +435,28 @@ def test_abs_tanh_float32_forward_mode_saturated():
     assert float(f(jnp.float32(0.4))) == np.float32(0.4)
     np.testing.assert_allclose(np.asarray(abs_tanh(jnp.asarray(0.3, jnp.float32), 0.01)),
                                np.float32(0.3) * np.tanh(np.float32(30.0)), rtol=0, atol=0)
+
+
+def test_abs_and_sign_tanh_float32_forward_mode_no_nan():
+    """V40: float32 forward mode where dx / width overflows: abs_tanh at x = 0 (true slope 0)
+    and sign_tanh where tanh rounds to +-1 (|x/w| = 15, true tangent finite).  Old forms gave
+    0 * inf = NaN."""
+    from legoesm.core.smooth import abs_tanh, sign_tanh
+    w, dx = 2e-19, jnp.float32(1e21)
+    _, t = jax.jvp(lambda x: abs_tanh(x, w), (jnp.float32(0.0),), (dx,))
+    assert t == 0.0
+    x = jnp.float32(15.0 * w)
+    _, t = jax.jvp(lambda v: sign_tanh(v, w), (x,), (dx,))
+    np.testing.assert_allclose(float(t), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)
+
+
+def test_abs_and_sign_tanh_custom_jvp_check_grads():
+    """V40: the custom tangents are the exact derivatives, order 2, fwd and rev (x64)."""
+    from jax.test_util import check_grads
+    from legoesm.core.smooth import abs_tanh, sign_tanh
+    with jax.enable_x64(True):
+        x = jnp.asarray([-0.3, -0.004, 0.0, 0.002, 0.05, 0.25])
+        # eps 1e-6: the default step is too coarse for the 0.01 width (plain AD of
+        # x*tanh(x/0.01) fails the default check the same way)
+        check_grads(lambda v: abs_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
+        check_grads(lambda v: sign_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
