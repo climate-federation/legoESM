@@ -75,7 +75,7 @@ __physics_contract__ = {
     # does not close at ICON's default (no enthalpy fixer): 0.4-1.9 % of column heating
     # on the fixtures, a finding pinned in the tests (vote E2)
     "conserves": ["moisture"],
-    "differentiable": False,  # glue smooth (hard_switches=False); callees still hard
+    "differentiable": True,  # hard_switches=False: glue and callees smooth (RULE 5, votes R1-R8)
     "reference": "ICON 2026.10 mo_cumaster.f90 (cumastrn)",
     "idealized_test": "tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py",
 }

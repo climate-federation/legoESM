@@ -27,6 +27,18 @@ test (KLAB = 2), mid-level initiation and survival, cloud-top survival (KE, mass
 buoyancy or lapse rate), the shallow no-condensation stop, the first-guess top, the
 T clamp [ZTU_MIN, ZTU_MAX], the division guards and the ZKEDKE_FLOOR/ZKE_FLOOR floors.
 
+KNOWN DIFFERENCE at the smooth default (votes W1-W2; banked/smooth_gaps.json, per column, pin
+99abe78791): every smooth-vs-oracle gap above 1e-3 comes from this module's MF class (CONFIRMED
+by making one class hard at a time).  (a) The detrainment bound de_n = sm.max(zdmfde,
+mfu1*(1 - zmfun)) sits up to ~w/4 above the hard max near a tie, so mfu1 + zdmfen - zdmfde can
+reach <= 0 and the hard survival test ends the cloud: three marginal clouds per arm lose
+convection (L32 c12, ktype 3; L137 c1, a one-level shallow cloud; L137 c3, ktype 3 with
+kctop = kcbot), gap 1.0 on their ldcum/ktype/tendencies, and the test-parcel PTU/PQU of
+non-convecting L32 c5/c6/c11 move by up to 0.61 of max |PTU|.  (b) Another MF-class site
+(positive part or select, not de_n) changes two convecting columns' tendencies by 15-28 % of
+the case maximum (L32 c10, STRESS c1).  ``hard=True`` recovers ICON bitwise.  Water still
+closes to <= 1e-10 in both modes.
+
 Column coupling: on CPU the source enters a level's ascent block once ANY column of
 the NPROMA block has had KLAB(JK+1) > 0 (LLO3); under _OPENACC the block is always
 entered.  Inside, all work is gated per column except the reset of PTU/PQU/PLU below

@@ -287,8 +287,8 @@ def test_cumastrn_smooth_gap_per_column(smooth_run):
 def test_cumastrn_budgets(smooth_run):
     """Column water closes (<= 1e-10 of max column drying, E1) and the LMFUVDIS heating
     cancels the column KE tendency (E3) in both modes; enthalpy in the frame
-    cp dT + Lv dq - Lf (ice + snow) does NOT close (finding, E2): the hard residual is
-    pinned per case and the smooth form moves it by <= 1e-6 of max column heating."""
+    cp dT + Lv dq - Lf (ice + snow) does NOT close (finding, E2): the hard residual and the
+    smooth-minus-hard change of it (vote W2) are pinned per case."""
     rows = [ln.split() for ln in smooth_run.splitlines() if ln.startswith("BUDGET ")]
     cases = [" ".join(r[2:4]).rstrip(":") for r in rows]
     assert sorted(cases) == sorted(SMOOTH["enthalpy_hard"]), cases   # one row per case
@@ -301,7 +301,8 @@ def test_cumastrn_budgets(smooth_run):
         assert ke <= SMOOTH["ke_tol"] and hke <= SMOOTH["ke_tol"], r
         want = SMOOTH["enthalpy_hard"][case]
         assert abs(henth - want) <= 1e-6 * want, (case, henth, want)
-        assert dsh <= 1e-6, (case, dsh)
+        want = SMOOTH["enthalpy_smooth_minus_hard"][case]
+        assert abs(dsh - want) <= max(1e-6 * want, 1e-12), (case, dsh, want)
 
 
 def test_cumastrn_smooth_gradients():

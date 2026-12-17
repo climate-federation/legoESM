@@ -483,8 +483,8 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6, hard=False):
     L = sum over every float output (GLUE_FLOATS) of its sum / its max |value| w.r.t.
     (T, q, u, v), finite in every case, nonzero in convecting ones; and a central finite difference of
     L along a fixed random relative direction (step eps x |field|) vs the gradient, rel.
-    error reported per case (the callees are still hard, so a step crossing one of their
-    switches may disagree: reported, not asserted)."""
+    error reported per case (the structural level/flag switches stay hard, so a step crossing one of them
+    may disagree: reported, not asserted)."""
     out = []
     rng = np.random.default_rng(0)
     for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):

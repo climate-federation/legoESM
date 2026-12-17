@@ -129,6 +129,19 @@ S4 python floats + math.log in Fortran order; S5 bitwise vs the banked oracle st
 fixture files + mutant (ZRES_THRESH 19 km, caught 6/12) + compare harness builds p from the port;
 S6 argument rsltn_m.
 
+W1-W4 after measuring the callee widths (author 1, GLM 1, codex 1 on every item): W1 the smooth
+CUASCN detrainment max de_n = sm.max(zdmfde, mfu1*(1-zmfun)) sits above the hard max near a tie
+and ends three marginal clouds per arm (ldcum/ktype flip, L32 c12 and L137 c1/c3, localised by
+making one class / one IfsSmooth method hard at a time, flip_probe.py) and moves the test-parcel
+PTU/PQU of non-convecting columns L32 c5/c6/c11: kept, gap 1.0 stored per column as a KNOWN
+DIFFERENCE; W2 the smooth-minus-hard enthalpy residual pinned per case (1e-6 rel, 1e-12 abs) in
+banked/smooth_gaps.json, replacing the glue-era <= 1e-6 bound; W3 the reviewed glue widths kept
+(re-measured at 99abe78791: MF 0.0268 vs stored 0.00609, no hard-mode samples for RATE/QLIM/LUDE
+since G1 made those sites smooth-only): OPEN; W4 ratified: the organised-entrainment CAPE guard
+pc = where(pcape > 0.5 capethresh, pcape, 1), the zdken select in the MF (CUASCN) / DDEN
+(CUDDRAFN) class, the pwmean floor in the KE class, the one-sided cloud-depth onset sm.on, and
+-pos(-x) / pos(x) for min(x, 0) / max(0, x).
+
 ## Evidence
 
 - thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;
