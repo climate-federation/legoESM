@@ -276,6 +276,8 @@ _WG_QW_MIN, _WG_D_FAC = 1e-3, 10.0                         # graupel_hail_conv_w
 _DMIN_COLD = 999.99                                        # dmin_wg_gr_ltab_equi: 999.99e0_wp
 _S4_COLL_PAIRS = ("sic", "gic", "gsc", "hic", "hsc", "icr", "scr", "hcr", "gcr", "hrr", "grr",
                   "irr", "srr")
+_PAIR_FIELDS = tuple(f"{coef}_{arm}_{term}" for coef in ("delta", "theta")
+                     for arm in ("n", "q") for term in ("aa", "ab", "bb"))
 # --- stage S5: set_default_n for the ice species (mo_2mom_mcrph_util.f90 set_qn*) ---
 _QNI_DIV = _t2._f32("1e-10")                               # set_qni: qi / 1e-10 (default REAL)
 _QNS = (800.0e3, 0.038, 2.0)                               # set_qns N0s, ams, bms
@@ -607,6 +609,20 @@ def _meanmass(c, q, n, x_min, x_max, sw=_HARD):
     return sw.min(sw.max(q / (n + c["mm_eps"]), x_min), x_max)
 
 
+def _batch_coefficients(c, prefixes, fields):
+    """Give the shared kernel one coefficient per species or pair, in state precision."""
+    return {
+        f"batch_{field}": jnp.stack([jnp.asarray(c[f"{prefix}_{field}"], jnp.float64)
+                                     for prefix in prefixes])
+        for field in fields
+    }
+
+
+def _can_batch_species(c, sw):
+    # Keep the original evaluation for mixed hard/smooth switches and column overrides.
+    return all(sw.w.values()) and all(getattr(value, "ndim", 0) == 0 for value in c.values())
+
+
 def _rain_diameter(c, x):
     """particle_diameter(rain): a_geo * EXP(b_geo*LOG(x))."""
     return c["r_a_geo"] * _exp(c["r_b_geo"] * _log(x))
@@ -818,12 +834,24 @@ def _number_limits(c, sp, q, n, sw=_HARD):
     return sw.max(sw.min(n, q / c[f"{sp}_x_min"]), q / c[f"{sp}_x_max"])
 
 
+def _limit_numbers_batched(c, state, sw):
+    """Apply both number limits to all precipitating species in one array call."""
+    species, q_keys, n_keys = zip(*_SPECIES_QN)
+    q = jnp.stack([state[k] for k in q_keys])
+    n = jnp.stack([state[k] for k in n_keys])
+    batch = _batch_coefficients(c, species, ("x_min", "x_max"))
+    shape = (len(species),) + (1,) * (q.ndim - 1)
+    limits = _number_limits({k: v.reshape(shape) for k, v in batch.items()}, "batch", q, n, sw)
+    state.update(zip(n_keys, limits))
+
+
 def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD):
     """clouds_twomoment (mo_2mom_mcrph_main.f90:477-757) on one level, ``iicephase = 1``,
     nuc_c_typ 7 (Segal-Khain), auto_typ 3 (SB2001), NWP inwp_gscp = 4 (simple graupel / hail
     melting), in the source's call order.  ``s``: density-unit species dict (qv, qc, qnc, qr,
     qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact); returns the updated dict (rule S25)."""
     s = dict(s)
+    batch_species = _can_batch_species(c, sw)
     tk, pres, rc, rl = lev["tk"], lev["pres"], lev["rhocorr"], lev["rhocld"]
     zero = jnp.zeros_like(tk)                                    # dep_rate_ice/snow = 0
     s["qv"], s["qc"], s["qnc"] = _ccn_activation(c, lev, s["qv"], s["qc"], s["qnc"], sw)
@@ -846,23 +874,79 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD):
     def ppc(cs, ps, pair, qa, na, qp):
         s[qa], s[na], s[qp] = _particle_particle_collection(c, cs, ps, pair, dt, tk, rc, s[qa],
                                                              s[na], s[qp], s["qn" + qp[1]], sw)
+
+    def ppc_ice_snow(ps, pairs, qp):
+        # Ice changes the collector mass seen by the subsequent snow collection.
+        q_keys, n_keys = ("qi", "qs"), ("qni", "qns")
+        batch = _batch_coefficients(c, ("ice", "snow"), (
+            "x_min", "x_max", "a_geo", "b_geo", "a_vel", "b_vel", "svel2"))
+        pair_batch = _batch_coefficients(c, pairs, _PAIR_FIELDS)
+        n_p = s["qn" + qp[1]]
+
+        def collect(q_p, inputs):
+            q, n, coefficients, pair = inputs
+            q, n, q_p = _particle_particle_collection(
+                c | coefficients | pair, "batch", ps, "batch", dt, tk, rc, q, n, q_p, n_p, sw)
+            return q_p, (q, n)
+
+        s[qp], (q_new, n_new) = jax.lax.scan(
+            collect, s[qp], (jnp.stack([s[k] for k in q_keys]), jnp.stack([s[k] for k in n_keys]),
+                             batch, pair_batch))
+        s.update(zip(q_keys, q_new))
+        s.update(zip(n_keys, n_new))
+
     ppc("ice", "snow", "sic", "qi", "qni", "qs")
     s["qng"] = _graupel_selfcollection(c, dt, tk, rc, s["qg"], s["qng"], sw)
-    ppc("ice", "graupel", "gic", "qi", "qni", "qg")
-    ppc("snow", "graupel", "gsc", "qs", "qns", "qg")
+    if batch_species:
+        ppc_ice_snow("graupel", ("gic", "gsc"), "qg")
+    else:
+        ppc("ice", "graupel", "gic", "qi", "qni", "qg")
+        ppc("snow", "graupel", "gsc", "qs", "qns", "qg")
     s["qg"], s["qng"], s["qh"], s["qnh"] = _graupel_hail_conv_wet(
         c, tk, pres, s["qc"], s["qr"], s["qi"], s["qs"], s["qg"], s["qng"], s["qh"], s["qnh"], sw)
-    ppc("ice", "hail", "hic", "qi", "qni", "qh")
-    ppc("snow", "hail", "hsc", "qs", "qns", "qh")
+    if batch_species:
+        ppc_ice_snow("hail", ("hic", "hsc"), "qh")
+    else:
+        ppc("ice", "hail", "hic", "qi", "qni", "qh")
+        ppc("snow", "hail", "hsc", "qs", "qns", "qh")
     rim = ("qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng")
     for sp, dr in (("ice", dri), ("snow", drs)):
         out = _ice_snow_riming(c, sp, dt, tk, rl, rc, dr, *(s[k] for k in rim), sw=sw)
         s.update(zip(rim, out))
-    for sp, q, n in (("hail", "qh", "qnh"), ("graupel", "qg", "qng")):
-        ck = (q, n, "qc", "qnc", "qr", "qnr", "qi", "qni")
-        s.update(zip(ck, _particle_cloud_riming(c, sp, sp[0] + "cr", dt, tk, rl, rc, *(s[k] for k in ck), sw=sw)))
-        rk = (q, n, "qr", "qnr", "qi", "qni")
-        s.update(zip(rk, _particle_rain_riming(c, sp, sp[0] + "rr", dt, tk, rc, *(s[k] for k in rk), sw=sw)))
+    if batch_species:
+        species = ("hail", "graupel")
+        q_keys, n_keys = ("qh", "qg"), ("qnh", "qng")
+        shared = ("qc", "qnc", "qr", "qnr", "qi", "qni")
+        batch = _batch_coefficients(c, species, (
+            "x_min", "x_max", "a_geo", "b_geo", "a_vel", "b_vel",
+            "q_crit_c", "d_crit_c", "ecoll_c", "rime_c1"))
+        cloud_batch = _batch_coefficients(c, ("hcr", "gcr"), _PAIR_FIELDS)
+        rain_fields = tuple(f for f in _PAIR_FIELDS if f not in ("delta_q_aa", "theta_q_aa"))
+        rain_batch = _batch_coefficients(c, ("hrr", "grr"), rain_fields)
+
+        def rime(carry, inputs):
+            qp, np_, coeffs, cloud, rain = inputs
+            cb = c | coeffs
+            qp, np_, qc, nc, qr, nr, qi, ni = _particle_cloud_riming(
+                cb | cloud, "batch", "batch", dt, tk, rl, rc, qp, np_, *carry, sw=sw)
+            qp, np_, qr, nr, qi, ni = _particle_rain_riming(
+                cb | rain, "batch", "batch", dt, tk, rc, qp, np_, qr, nr, qi, ni, sw=sw)
+            return (qc, nc, qr, nr, qi, ni), (qp, np_)
+
+        # Carry the collectors' shared reservoirs in the original hail-then-graupel order.
+        carry, (q_new, n_new) = jax.lax.scan(
+            rime, tuple(s[k] for k in shared),
+            (jnp.stack([s[k] for k in q_keys]), jnp.stack([s[k] for k in n_keys]),
+             batch, cloud_batch, rain_batch))
+        s.update(zip(shared, carry))
+        s.update(zip(q_keys, q_new))
+        s.update(zip(n_keys, n_new))
+    else:
+        for sp, q, n in (("hail", "qh", "qnh"), ("graupel", "qg", "qng")):
+            ck = (q, n, "qc", "qnc", "qr", "qnr", "qi", "qni")
+            s.update(zip(ck, _particle_cloud_riming(c, sp, sp[0] + "cr", dt, tk, rl, rc, *(s[k] for k in ck), sw=sw)))
+            rk = (q, n, "qr", "qnr", "qi", "qni")
+            s.update(zip(rk, _particle_rain_riming(c, sp, sp[0] + "rr", dt, tk, rc, *(s[k] for k in rk), sw=sw)))
     fk = ("qr", "qnr", "qi", "qni", "qg", "qng", "qh", "qnh")
     s.update(zip(fk, _rain_freeze(c, dt, tk, *(s[k] for k in fk), sw=sw)))
     mk = ("qi", "qni", "qc", "qnc", "qr", "qnr")
@@ -870,8 +954,25 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD):
     for fn, q, n in ((_snow_melting, "qs", "qns"), (_graupel_melting, "qg", "qng"),
                      (_hail_melting_simple, "qh", "qnh")):
         s[q], s[n], s["qr"], s["qnr"] = fn(c, dt, tk, s["qv"], rc, s[q], s[n], s["qr"], s["qnr"], sw)
-    for sp, q, n in (("snow", "qs", "qns"), ("graupel", "qg", "qng"), ("hail", "qh", "qnh")):
-        s["qv"], s[q], s[n] = _evaporation(c, sp, dt, tk, s["qv"], rc, s[q], s[n], sw)
+    if batch_species:
+        q_keys, n_keys = ("qs", "qg", "qh"), ("qns", "qng", "qnh")
+        batch = _batch_coefficients(c, ("snow", "graupel", "hail"), (
+            "x_min", "x_max", "a_geo", "b_geo", "a_vel", "b_vel", "a_f", "b_f", "c_i"))
+
+        def evaporate(qv, inputs):
+            q, n, coeffs = inputs
+            qv, q, n = _evaporation(c | coeffs, "batch", dt, tk, qv, rc, q, n, sw)
+            return qv, (q, n)
+
+        # Each species reads the vapor updated by its predecessor.
+        s["qv"], (q_new, n_new) = jax.lax.scan(
+            evaporate, s["qv"], (jnp.stack([s[k] for k in q_keys]),
+                                 jnp.stack([s[k] for k in n_keys]), batch))
+        s.update(zip(q_keys, q_new))
+        s.update(zip(n_keys, n_new))
+    else:
+        for sp, q, n in (("snow", "qs", "qns"), ("graupel", "qg", "qng"), ("hail", "qh", "qnh")):
+            s["qv"], s[q], s[n] = _evaporation(c, sp, dt, tk, s["qv"], rc, s[q], s[n], sw)
     # --- warm rain (auto_typ 3), rain evaporation ---
     s["qc"], s["qnc"], s["qr"], s["qnr"] = _autoconversion_sb(c, dt, rl, s["qc"], s["qnc"],
                                                               s["qr"], s["qnr"], sw)
@@ -882,8 +983,11 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD):
     # --- size limits for all hydrometeors ---
     s["qnc"] = sw.min(sw.max(sw.min(s["qnc"], s["qc"] / c["c_x_min"]), s["qc"] / c["c_x_max"]),
                        c["nc_hard_max"])
-    for sp, q, n in _SPECIES_QN:
-        s[n] = _number_limits(c, sp, s[q], s[n], sw)
+    if batch_species:
+        _limit_numbers_batched(c, s, sw)
+    else:
+        for sp, q, n in _SPECIES_QN:
+            s[n] = _number_limits(c, sp, s[q], s[n], sw)
     return s
 
 
@@ -1043,8 +1147,11 @@ def _ice_number_clamp(c, qi, ni, sw=_HARD):
     return sw.max(ni, qi / c["ice_x_max"])
 
 
-def _vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n, sw=_HARD):
-    """vapor_deposition_generic: dep_q = 0 where q == 0 (presence class)."""
+def _vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n, sw=_HARD, *, return_mass=False):
+    """vapor_deposition_generic: dep_q = 0 where q == 0 (presence class).
+
+    Smooth relaxation also requests the mean mass for its number sink.
+    """
     x = _meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"], sw)
     d = _diameter(c, sp, x)
     v = _velocity(c, sp, x) * rhocorr
@@ -1052,6 +1159,8 @@ def _vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n, sw=_HARD):
     _branch(f"vapor_dep.{sp}_fv_floor", (q != 0.0) & (c[f"{sp}_af_aven"] > f_v))
     f_v = sw.max(f_v, c[f"{sp}_af_aven"])
     rate = g_i * n * c[f"{sp}_c_i"] * d * f_v * s_si * dt
+    if sw.diff and return_mass:
+        return if_(sw.pres(q != 0.0, q, 0.0), rate, 0.0), x
     return jnp.where(q == 0.0, 0.0, rate) if not sw.diff else if_(sw.pres(q != 0.0, q, 0.0), rate, 0.0)
 
 
@@ -1070,8 +1179,16 @@ def _vapor_dep_relaxation(c, dt, tk, pres, rhocorr, qv, qi, ni, qs, ns, qg, ng, 
     g_i = if_(cold, c["four_pi"] / (c["als2"] / (c["kt_rv"] * (tk * tk))
                                     + c["rv"] * tk / (d_vtp * e_si)), 0.0)
     qs4, ns4 = (qi, qs, qg, qh), (ni, ns, ng, nh)
-    dep = [_vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n, sw)
-           for sp, q, n in zip(_ICE_SPECIES, qs4, ns4)]
+    reuse_mass = all(sw.w.values())
+    if reuse_mass:
+        # The deposition rate and its number sink use the same mean masses.
+        dep, xs = zip(*(
+            _vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n, sw, return_mass=True)
+            for sp, q, n in zip(_ICE_SPECIES, qs4, ns4)
+        ))
+    else:
+        dep = [_vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n, sw)
+               for sp, q, n in zip(_ICE_SPECIES, qs4, ns4)]
     zdt = 1.0 / dt
     qsat_i = _e_es(c, tk) / (c["rv"] * tk)
     qvsidiff = qv - qsat_i
@@ -1094,8 +1211,9 @@ def _vapor_dep_relaxation(c, dt, tk, pres, rhocorr, qv, qi, ni, qs, ns, qg, ng, 
         _branch(f"vapor_dep.{sp}_limiter", hon & hsub & (-q > dq))
     dep = [if_(sub, sw.max(dq, -q), dq) for dq, q in zip(dep, qs4)]
     dep_sum = dep[0] + dep[2] + dep[1] + dep[3]                  # ice + graupel + snow + hail
-    xs = [_meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"], sw)
-          for sp, q, n in zip(_ICE_SPECIES, qs4, ns4)]
+    if not reuse_mass:
+        xs = [_meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"], sw)
+              for sp, q, n in zip(_ICE_SPECIES, qs4, ns4)]
     q_new = [q + dq for q, dq in zip(qs4, dep)]
     sink = [c["dep_n_fac"] * (_neg0(sw, dq) / x) for dq, x in zip(dep, xs)]
     n_pre = [n + sk for n, sk in zip(ns4, sink)]
@@ -1831,6 +1949,7 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
             raise ValueError(f"icon_2mom: {k} must be float64 {want}, got {v.dtype} {v.shape}")
     tk, rho, dz, hhl, w = s["tk"], s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
+    batch_species = _can_batch_species(c, sw)
     for k in ("qr", "qi", "qs", "qg", "qh"):                      # driver entry clipping
         s[k] = _entry_clip(sw, s[k])
     rho_r = 1.0 / rho
@@ -1839,8 +1958,11 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     rhocld = _exp(-c["rho_vel_c"] * hlp)
     # prepare_twomoment: densities, number limits, zero numbers for q <= 1e-12 (default REAL)
     d = {k: rho * s[k] for k in _SPECIES_KEYS}
-    for sp, q, n in _SPECIES_QN:
-        d[n] = _number_limits(c, sp, d[q], d[n], sw)
+    if batch_species:
+        _limit_numbers_batched(c, d, sw)
+    else:
+        for sp, q, n in _SPECIES_QN:
+            d[n] = _number_limits(c, sp, d[q], d[n], sw)
     for q, n in (("qc", "qnc"),) + tuple((q, n) for _, q, n in _SPECIES_QN):
         d[n] = if_(_lt(sw, d[q] <= c["prep_q_zero"], d[q], c["prep_q_zero"]), 0.0, d[n])
     # clouds_twomoment_implicit clipping (density arrays): cannot bind (q >= 0 after the entry
@@ -1865,14 +1987,27 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     vmin = dict(rain=c["vsedi_min"], **{sp: c[f"{sp}_vsedi_min"] for sp in _SEDI_SPECIES})
     carry0 = {f"{k}_{f}": (z + vmin[sp] if f == "vnew" else z)
               for sp, q, n in _SPECIES_QN for k in (q, n) for f in ("fnew", "fnow", "vnew")}
+    if batch_species:
+        sphere_species = _SPECIES_QN[1:]
+        fields = ("x_min", "x_max", "b_vel", "coeff_lambda", "alfa_n", "alfa_q", "vsedi_min", "vsedi_max")
+        batch = _batch_coefficients(c, tuple(sp for sp, _, _ in sphere_species), fields)
+        sedi_c = c | {key: val[:, None] for key, val in batch.items()}
 
     def step(cr, lev):
         cr = dict(cr)
         st = {k: lev[k] for k in _SPECIES_KEYS}
         vel = {}
-        for sp, q, n in _SPECIES_QN:            # sedi_vel_rain / sedi_vel_sphere: (vn, vq)
-            vel[n], vel[q] = (_sedi_vel_rain(c, st[q], st[n], lev["rhocorr"], sw) if sp == "rain" else
-                              _sedi_vel_sphere(c, sp, st[q], st[n], lev["rhocorr"], sw))
+        if batch_species:
+            q4 = jnp.stack([st[q] for _, q, _ in sphere_species])
+            n4 = jnp.stack([st[n] for _, _, n in sphere_species])
+            vel["qnr"], vel["qr"] = _sedi_vel_rain(c, st["qr"], st["qnr"], lev["rhocorr"], sw)
+            vn, vq = _sedi_vel_sphere(sedi_c, "batch", q4, n4, lev["rhocorr"], sw)
+            for (_, q, n), v_n, v_q in zip(sphere_species, vn, vq):
+                vel[n], vel[q] = v_n, v_q
+        else:
+            for sp, q, n in _SPECIES_QN:            # sedi_vel_rain / sedi_vel_sphere: (vn, vq)
+                vel[n], vel[q] = (_sedi_vel_rain(c, st[q], st[n], lev["rhocorr"], sw) if sp == "rain" else
+                                  _sedi_vel_sphere(c, sp, st[q], st[n], lev["rhocorr"], sw))
         impl = {}
         for sp, q, n in _SPECIES_QN:
             for k in (q, n):
