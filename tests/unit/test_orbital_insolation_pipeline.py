@@ -141,7 +141,7 @@ def test_rrtmgp_sw_flux_tracks_per_step_irradiance(monkeypatch):
                         classmethod(lambda cls, cfg: _FakeSolver()))
 
     cfg = ExperimentConfig(radiation="rrtmgp", diurnal_cycle=True)
-    rad_fn = _build_rrtmgp_radiation_fn(cfg)
+    rad_fn, _ = _build_rrtmgp_radiation_fn(cfg)   # (step fn, provenance)
 
     ncol, nlev = 2, 2
     T = jnp.full((ncol, nlev), 260.0)

@@ -689,6 +689,7 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cam6_snow_in_rad=getattr(cfg, "cloud_cam6_snow_in_rad", None),
         cam6_snow_optics_file=getattr(cfg, "cloud_cam6_snow_optics_file", None),
         cam6_rad_specified_nc=getattr(cfg, "cloud_cam6_rad_specified_nc", None),
+        cam6_rad_prognostic_nc=getattr(cfg, "cloud_cam6_rad_prognostic_nc", None),
         cam6_rad_gate_log_width=getattr(cfg, "cloud_cam6_rad_gate_log_width", None),
         cap_floor_on=getattr(cfg, "cloud_cap_floor_on", None),
         cap_floor_lat_deg=getattr(cfg, "cloud_cap_floor_lat_deg", None),
@@ -3978,6 +3979,17 @@ class ModelDriver:
         self._grid_lat = self.grid.grid_lat
         self._grid_lon = self.grid.grid_lon
 
+    def _spectral_truncated_terrain(self, phis):
+        """``phis`` (float64) round-tripped through the spectral lane's
+        truncation: the field its dynamics feel (on the native Gaussian grid
+        for the column lane, flattened back to the mesh's row-major columns)."""
+        from legoesm.grids.gaussian import sh_analysis, sh_synthesis
+        _sg = getattr(self, "_latlon_native_grid", None) or self.grid
+        return sh_synthesis(_sg, sh_analysis(
+            _sg, jnp.reshape(jnp.asarray(phis, jnp.float64),
+                             (_sg.n_lat, _sg.n_lon)))
+        ).reshape(jnp.shape(phis))
+
     def _create_topography(self) -> None:
         """Load or generate topography and land-sea mask."""
         from legoesm.grids.topography import (
@@ -3998,6 +4010,12 @@ class ModelDriver:
         elif topo == "gaussian":
             z_s = gaussian_mountain(self.grid)
             self._phis_data = phis_from_topography(z_s)
+            if self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
+                # the truncated field, as for a file product below (#2765:
+                # the untruncated bell missed the state's terrain by 1197
+                # m2/s2 at T10 and every restart was refused); dtype kept
+                self._phis_data = self._spectral_truncated_terrain(
+                    self._phis_data).astype(self._phis_data.dtype)
             # An idealized mountain is a DYNAMICAL forcing, not a statement
             # about the surface, so this case is all ocean unless a real mask
             # is named below.  Deriving f_land from the elevation here labelled
@@ -4067,12 +4085,8 @@ class ModelDriver:
                 # round-tripped so the carry's own truncation is idempotent
                 # (the spectral column lane: on the native Gaussian grid,
                 # flattened back to the mesh's row-major columns)
-                from legoesm.grids.gaussian import sh_analysis, sh_synthesis
-                _sg = getattr(self, "_latlon_native_grid", None) or self.grid
-                self._phis_data = sh_synthesis(_sg, sh_analysis(
-                    _sg, jnp.reshape(jnp.asarray(self._phis_data, jnp.float64),
-                                     (_sg.n_lat, _sg.n_lon)))
-                ).reshape(jnp.shape(self._phis_data))
+                self._phis_data = self._spectral_truncated_terrain(
+                    self._phis_data)
             self._phis_data = self._phis_data.astype(_sd)
             self._f_land = self._f_land.astype(_sd)
             if self._voronoi_layout is not None:
@@ -6708,6 +6722,10 @@ class ModelDriver:
                             return None
                         return gather_field_latlon(arr, self._layout)
 
+                    # Zonal bands need GLOBAL areas next to the gathered
+                    # lat_deg_grid; the registered weights are this band's.
+                    if self.diagnostics._area_w is not None:
+                        kwargs['cell_area'] = _g(self.diagnostics._area_w)
                     u_g = _g(state.u.data)
                     v_g = _g(state.v.data)
                     T_g = _g(state.T.data)
@@ -8280,7 +8298,7 @@ class ModelDriver:
             return st
         return st
 
-    def _add_cc_wind_increment(self, du_cc, dv_cc, dt):
+    def _add_cc_wind_increment(self, du_cc, dv_cc, dt, p_s_phys):
         """Add an operator-split CELL-CENTRE wind tendency to ``self.state``.
 
         On the D lane the increment is lifted to the corners with the SAME
@@ -8292,14 +8310,20 @@ class ModelDriver:
         projected back, which is where the eddy damping lived.
         """
         if self._persistent_cgrid_active():
-            # The dycore's own physics-increment lift (interpolators + polar
-            # filter), then the pole wall on v.
-            du_f, dv_f = self.model.lift_wind_increment(
-                du_cc, dv_cc, own_polar_masks=True)
-            v_f = self.model.wall_v(self.state.v_f.data + dt * dv_f)
-            self.state = self.state._replace(
-                u_f=self.state.u_f.replace(data=self.state.u_f.data + dt * du_f),
-                v_f=self.state.v_f.replace(data=v_f),
+            # The dycore's own physics-increment lift (mass-weighted, polar
+            # filter, pole wall) and the heating that closes energy against
+            # the carried face KE (#2862).  Layer masses from ``p_s_phys``,
+            # the surface pressure the physics saw (the moisture update has
+            # since moved ``self.state.p_s``).
+            st = self.state
+            du_f, dv_f, dT = self.model.lift_wind_increment(
+                dt * du_cc, dt * dv_cc, st.u_f.data, st.v_f.data,
+                p_s_phys, own_polar_masks=True)
+            v_f = self.model.wall_v(st.v_f.data + dv_f)
+            self.state = st._replace(
+                u_f=st.u_f.replace(data=st.u_f.data + du_f),
+                v_f=st.v_f.replace(data=v_f),
+                T=st.T.replace(data=(st.T.data + dT).astype(st.T.data.dtype)),
             )
             return
         if not self._persistent_dgrid_active():
@@ -11844,6 +11868,7 @@ class ModelDriver:
             p_s=state.p_s.data,
             **_o3_kw,
             lat_deg=lat_deg,
+            cell_area=np.asarray(self.grid.areaCell),
             **_cam6_carry,
             q_v=q_v,
             q_c=q_c,
@@ -22231,6 +22256,7 @@ class ModelDriver:
         # (incl. the opt-in #323 energy-consistent q_v floor), sat-adjust
         # rain-out and the smoother tail all move p_s; the warm-up keeps its
         # historical absence of the moisture fixer.
+        _p_s_phys = self.state.p_s.data      # the mass the physics saw
         new_T, _ = self._per_step_moisture_update(
             phys_out, new_T, DT, dsigma, sat_adjust=(MICROPHYSICS == "none"),
             hyperdiffusion_3d=hyperdiffusion_3d)
@@ -22244,7 +22270,8 @@ class ModelDriver:
         if hasattr(phys_out, 'du_dt') and phys_out.du_dt is not None:
             # Cell-centre tendency; on the persistent-D lane it is lifted to
             # the corners before it is added (#1028).
-            self._add_cc_wind_increment(phys_out.du_dt, phys_out.dv_dt, DT)
+            self._add_cc_wind_increment(
+                phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
         self._scale_winds(self._fric_decay)
 
         jax.block_until_ready(self._prognostic_wind_leaf())
@@ -22400,6 +22427,7 @@ class ModelDriver:
             # double-moment fields), floors (incl. the opt-in #323 energy-
             # consistent q_v floor), sat-adjust rain-out, moisture fixer and
             # smoother tail all move p_s; the dry mass is untouched.
+            _p_s_phys = self.state.p_s.data  # the mass the physics saw
             new_T, precip_ls = self._per_step_moisture_update(
                 phys_out, new_T, DT, dsigma,
                 sat_adjust=(MICROPHYSICS == "none"),
@@ -22415,7 +22443,8 @@ class ModelDriver:
             if hasattr(phys_out, 'du_dt') and phys_out.du_dt is not None:
                 # Cell-centre tendency; lifted to the corners first on the
                 # persistent-D lane (#1028).
-                self._add_cc_wind_increment(phys_out.du_dt, phys_out.dv_dt, DT)
+                self._add_cc_wind_increment(
+                    phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
 
             # Rayleigh friction
             self._scale_winds(self._fric_decay)

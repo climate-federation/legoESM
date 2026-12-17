@@ -904,6 +904,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-mitchell-ice-file", default="")
+    parser.add_argument("--rrtmgp-ice-optics", choices=("rrtmgp", "cam6_mitchell"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_optics,
+                        help="Cloud-ice optics table: 'rrtmgp' (RRTMGP's own, "
+                             "medium roughness) or 'cam6_mitchell' (CAM6's "
+                             "Mitchell table; needs --rrtmgp-mitchell-ice-file).")
+    parser.add_argument("--rrtmgp-liquid-optics", choices=("rrtmgp", "cam6_gammadist"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_liquid_optics,
+                        help="Cloud-liquid optics table: 'rrtmgp' (RRTMGP's own) "
+                             "or 'cam6_gammadist' (CAM6's gamma-distribution "
+                             "table; needs --rrtmgp-cam6-liquid-file).")
+    parser.add_argument("--rrtmgp-cam6-liquid-file",
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_cam6_liquid_file,
+                        help="Path to CAM6 F_nwvl200_mu20_lam50_res64_t298_c080428.nc "
+                             "(sha256-pinned).")
+    parser.add_argument("--rrtmgp-ice-lw-cap-width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_lw_cap_width,
+                        help="Smoothing width of CAM's cap of 50 on the Mitchell "
+                             "cloud-ice LW absorption depth (0 = CAM's hard min).")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -1641,6 +1660,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "prognostic number) the radiation uses MG2's "
                              "Nc_0 in cloud, as CAM6 micro_mg_nccons, not the "
                              "N_c tracer. Default off.")
+    parser.add_argument("--cloud-cam6-rad-prognostic-nc",
+                        dest="cloud_cam6_rad_prognostic_nc",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help="With the prognostic droplet number the radiation "
+                             "takes CAM6's droplet and ice radii from N_c in "
+                             "cloud over max(ast, mincld). Default off.")
     parser.add_argument("--cloud-cam6-rad-gate-log-width",
                         dest="cloud_cam6_rad_gate_log_width", type=float,
                         default=None,
@@ -1700,6 +1725,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "FV3DuoColumnModel; physics runs on (nCells, nlev) columns "
               "unchanged. Six faces, fp64, hydrostatic; checkpoints/ERA5 IC "
               "not yet (M4/M5)."))
+    parser.add_argument(
+        "--w-limiter-heat-return", action=argparse.BooleanOptionalAction,
+        default=True, help="Return FV3 NH remap limiter KE as column heat (#2857).")
     parser.add_argument(
         "--fv3-duo-fill", action="store_true", default=False,
         help=("fv3_duo: FV3's own tracer positivity in the vertical remap "
@@ -2053,7 +2081,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--microphysics", type=str, default="sundqvist",
                         choices=["none", "kessler", "sundqvist",
                                  "seifert_beheng", "morrison", "thompson",
-                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc"])
+                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc",
+                                 "icon_graupel", "icon_aes_graupel"])
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
@@ -3391,6 +3420,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         fv3_duo_window_pad=args.fv3_duo_window_pad,
         column_lane=args.column_lane,
         fv3_duo_fill=args.fv3_duo_fill,
+        w_limiter_heat_return=args.w_limiter_heat_return,
         fv3_duo_nord=args.fv3_duo_nord,
         fv3_duo_d4_bg=args.fv3_duo_d4_bg,
         fv3_duo_vtdm4=args.fv3_duo_vtdm4,
@@ -3537,6 +3567,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
+        rrtmgp_ice_optics=args.rrtmgp_ice_optics,
+        rrtmgp_mitchell_ice_file=args.rrtmgp_mitchell_ice_file,
+        rrtmgp_ice_lw_cap_width=args.rrtmgp_ice_lw_cap_width,
+        rrtmgp_liquid_optics=args.rrtmgp_liquid_optics,
+        rrtmgp_cam6_liquid_file=args.rrtmgp_cam6_liquid_file,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,
         orbit_year=args.orbit_year,
@@ -3638,6 +3673,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_cam6_snow_in_rad=args.cloud_cam6_snow_in_rad,
         cloud_cam6_snow_optics_file=args.cloud_cam6_snow_optics_file,
         cloud_cam6_rad_specified_nc=args.cloud_cam6_rad_specified_nc,
+        cloud_cam6_rad_prognostic_nc=args.cloud_cam6_rad_prognostic_nc,
         cloud_cam6_rad_gate_log_width=args.cloud_cam6_rad_gate_log_width,
         cloud_cap_floor_on=args.cloud_cap_floor_on,
         cloud_cap_floor_lat_deg=args.cloud_cap_floor_lat_deg,
