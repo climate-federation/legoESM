@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import warnings
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,41 @@ TPU_XLA_FLAGS = {
     "xla_tpu_enable_latency_hiding_scheduler": "true",
 }
 
+# Oldest jaxlib verified to know the flag below; XLA aborts (LOG(FATAL)) on an
+# unknown XLA_FLAGS entry, so older jaxlib does not get it.
+_FUSION_AUTOTUNER_FLAG_MIN_JAXLIB = (0, 9, 2)
+
+
+def installed_jaxlib_version() -> str | None:
+    """Installed jaxlib version from package metadata (does not import JAX)."""
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version("jaxlib")
+    except PackageNotFoundError:
+        return None
+
+
+def repeatable_reduction_flags(jaxlib_version: str | None) -> dict[str, str]:
+    """XLA's fusion autotuner TIMES two emitters for each reduction fusion
+    (native vs Triton block-level) and keeps the faster; they sum in different
+    orders, so timing noise decides the last bit of the result (#2867).
+    Measured on one A100 (jaxlib 0.9.2): a fp64 (10242, 16) row sum compiled
+    fresh 8 times gave 2 distinct results (5 native, 3 Triton); with the
+    autotuner off 8/8 native.  The AMIP lane's daily forcing precompute (eager
+    row sums, compiled afresh by each launch) hit it, so identical launches
+    split at step 1.  GEMM autotuning is untouched."""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)(.*)", jaxlib_version or "")
+    if m is None:
+        return {}
+    release = tuple(int(g) for g in m.groups()[:3])
+    # a pre-release (rc/a/b/dev) of the minimum sorts BELOW it
+    pre = bool(re.match(r"\.?(rc|a|b|dev)", m.group(4)))
+    if release < _FUSION_AUTOTUNER_FLAG_MIN_JAXLIB or (
+            pre and release == _FUSION_AUTOTUNER_FLAG_MIN_JAXLIB):
+        return {}
+    return {"xla_gpu_experimental_enable_fusion_autotuner": "false"}
+
+
 NVIDIA_GPU_XLA_FLAGS = {
     "xla_gpu_cudnn_gemm_fusion_level": "3",
     # Overlap compute with collective communication (halo exchange, allreduce).
@@ -126,6 +162,8 @@ NVIDIA_GPU_XLA_FLAGS = {
     # shards"); disabling it is a no-op at <=1 shard.  A launcher that sets
     # --xla_gpu_shard_autotuning explicitly still wins (set_xla_flags dedups).
     "xla_gpu_shard_autotuning": "false",
+    # Bit-repeatable launches (#2867): see repeatable_reduction_flags.
+    **repeatable_reduction_flags(installed_jaxlib_version()),
     # CUDA Graphs / command buffers — XLA can capture sequences of
     # kernel launches and replay them as a single command buffer, which
     # eliminates the ~5-10μs per-launch overhead that dominates
