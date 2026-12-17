@@ -361,7 +361,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
                                               sav[:, 2:].T))[1].T
         cur = jnp.concatenate([sav[:, :2], cur], axis=1)
         expl, impl, invs_mom, invs_fac = tu.prep_impl_vert_diff(
-            disc, expl, tu.implicit_weights(cfg, ke, k1500m))
+            disc, expl, tu.implicit_weights(cfg, ke, k1500m).astype(disc.dtype))
         upd, eff = tu.calc_impl_vert_diff(disc, expl, impl, invs_mom, invs_fac, cur)
         if len_scale is not None:
             lsc = lsc.at[:, kh].set(eff[:, kh])

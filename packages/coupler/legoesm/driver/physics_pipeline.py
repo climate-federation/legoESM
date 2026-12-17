@@ -3649,6 +3649,12 @@ class PhysicsPipeline:
             cond for callers that still gate radiation inline.
         """
         pipeline = self
+        if self._turb_energy_field == "icon_turb_state":
+            # VOTE-PENDING: keep the direct pipeline closed until it threads the ICON fields.
+            raise NotImplementedError(
+                "turbulence='icon_turb' needs a carry-aware factory. The direct "
+                "physics pipeline does not yet advance its ICON carry."
+            )
         # turbulence='mynn25': the cold-start build (True) or every other
         # step (False), REQUIRED; any other scheme must not get it (N4/R1).
         if _is_mynn_kernel(self.turbulence_fn):

@@ -873,6 +873,7 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
         precip_accum = carry.precip_accum + precip_step * dt + _sat_rain
 
         carry = SegmentCarry(
+            icon_turb_state=None, qc_sgs=None,
             u=u_upd, v=v_upd, T=T_upd,
             p_s=p_s_new, phis=carry.phis,
             q_v=q_v_upd, q_c=q_c_upd, q_r=q_r_upd,

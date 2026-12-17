@@ -20,6 +20,7 @@ that contract:
 from __future__ import annotations
 
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.atmosphere.physics.combined import PhysicsConfig
@@ -215,3 +216,48 @@ def test_orchestrator_returns_conv_prog_profile_shape():
         "mass_flux bridge must pack the scalar at [:, -1] with zeros "
         "aloft after the schema migration"
     )
+
+
+def test_default_physics_ignores_inactive_icon_state():
+    """Default physics is bitwise identical with and without the new leaves.
+
+    Non-vacuity: treating the presence of icon_turb_state as a selector and
+    skipping default Smagorinsky changes the nonzero wind tendency below.
+    An unconditional write to either placeholder fails the final checks.
+    """
+    import jax
+    from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init
+    from legoesm.atmosphere.physics.combined import make_physics
+    from legoesm.core.field import Field
+    from legoesm.grids.cubed_sphere import create_cubed_sphere
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    grid = create_cubed_sphere(2)
+    sigma = create_sigma_coordinate(8)
+    state = held_suarez_init(grid, sigma)
+    temperature = state.T.data
+    state = state._replace(
+        u=state.u.replace(data=jnp.broadcast_to(12. * (1. - sigma.sigma_full), temperature.shape)),
+        tracers={
+            "q_v": Field(data=jnp.broadcast_to(0.012 * sigma.sigma_full, temperature.shape),
+                         name="q_v", dims=state.T.dims, units="kg/kg"),
+        },
+    )
+    cfg = PhysicsConfig()
+    seeded = init_physics_state(state.p_s.data.size, sigma.n_levels, cfg)
+    absent = seeded._replace(icon_turb_state=None, qc_sgs=None)
+    physics = make_physics(cfg, model_type="hydrostatic", dt=60.)
+    reference, reference_state = physics(state, grid, sigma, phys_state=absent)
+    tendencies, carried = physics(state, grid, sigma, phys_state=seeded)
+    assert bool(jnp.any(reference.du_dt.data != 0))
+
+    # Compare bytes as well as array values, including the sign of zero.
+    def compare(actual, expected):
+        assert actual.shape == expected.shape and actual.dtype == expected.dtype
+        assert np.asarray(actual).tobytes() == np.asarray(expected).tobytes()
+
+    jax.tree.map(compare, tendencies, reference)
+    jax.tree.map(compare, carried._replace(icon_turb_state=None, qc_sgs=None), reference_state)
+    assert carried.icon_turb_state.shape == carried.qc_sgs.shape == (24, 1, 1)
+    compare(carried.icon_turb_state, jnp.zeros_like(seeded.icon_turb_state))
+    compare(carried.qc_sgs, jnp.zeros_like(seeded.qc_sgs))

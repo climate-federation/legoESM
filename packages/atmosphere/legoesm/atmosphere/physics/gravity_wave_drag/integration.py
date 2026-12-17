@@ -308,7 +308,7 @@ def _combined_gwd(
     ``mcfarlane`` part only; its tracer tendencies are returned in ``dq_dt``.
     """
     parts = config.scheme.split("+")
-    du = dv = dT = eps = dq = None
+    du = dv = dT = eps = dq = sso = None
     spectrum_out = spectrum_in
     for part in parts:
         # Per-part single-scheme dispatch reuses get_gwd_fn (which raises on an
@@ -338,6 +338,9 @@ def _combined_gwd(
                 u, v, T, p_full, p_half, z_full, z_half, rho, lat, dt,
                 sub_cfg,
             )
+        source_sso = _orographic_acceleration(part, out)
+        if source_sso is not None:
+            sso = source_sso if sso is None else (sso[0] + source_sso[0], sso[1] + source_sso[1])
         du = out.du_dt if du is None else du + out.du_dt
         dv = out.dv_dt if dv is None else dv + out.dv_dt
         dT = out.dT_dt if dT is None else dT + out.dT_dt
@@ -346,8 +349,24 @@ def _combined_gwd(
             dq = dict(out.dq_dt) if dq is None else {
                 k: dq.get(k, 0.0) + out.dq_dt.get(k, 0.0)
                 for k in set(dq) | set(out.dq_dt)}
-    return (GWDOutput(du_dt=du, dv_dt=dv, dT_dt=dT, eps_gwd=eps, dq_dt=dq),
+    return (GWDOutput(du_dt=du, dv_dt=dv, dT_dt=dT, eps_gwd=eps, dq_dt=dq, sso=sso),
             spectrum_out)
+
+
+def _orographic_acceleration(scheme, output):
+    if scheme in _GWD_OROGRAPHIC_PARTS:
+        return output.du_dt, output.dv_dt
+    return getattr(output, "sso", None)
+
+
+def _gwd_carry_with_icon_sso(phys_state, scheme, output, spectrum):
+    packed = getattr(phys_state, "icon_turb_state", None)
+    if packed is None or packed.shape[1] == 1:
+        return spectrum
+    sso = _orographic_acceleration(scheme, output)
+    if sso is None:
+        sso = (jnp.zeros_like(output.du_dt), jnp.zeros_like(output.dv_dt))
+    return {"icon_sso": sso} if spectrum is None else {"gwd_spectrum": spectrum, "icon_sso": sso}
 
 
 def _combined_spec_in(config, phys_state, ncol):
@@ -682,7 +701,8 @@ def _make_hydrostatic_gwd(
             dphis_dt=Field(data=jnp.zeros(shape_2d, dtype=_ps_dtype), name="dphis_dt_gwd", dims=dims_2d, units="m^2/s^3"),
             tracer_tendencies=_gwd_tracer_tendencies(gwd_out, _tracers),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         _ml_model_cache[0] = None
@@ -981,7 +1001,8 @@ def _make_mpas_gwd(
             dphis_dt=state.phis.replace(data=zero_ps, name="dphis_dt_gwd"),
             tracer_tendencies=_gwd_tracer_tendencies(gwd_out, state.tracers),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         return None
@@ -1169,7 +1190,8 @@ def _make_nonhydrostatic_gwd(
             dphis_dt=Field(data=jnp.zeros(shape_2d, dtype=_phis_dtype), name="dphis_dt_gwd", dims=dims_2d, units="m^2/s^3"),
             dtracers_dt=Field(data=jnp.zeros_like(tracers), name="dtracers_dt_gwd", dims=dims_tr, units="1/s"),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         _ml_model_cache[0] = None
@@ -1346,7 +1368,8 @@ def _make_spectral_pe_gwd(
             phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
             tracers=_gwd_tracer_tendencies(gwd_out, _tracers),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         _ml_model_cache[0] = None

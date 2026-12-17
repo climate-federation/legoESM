@@ -14286,8 +14286,17 @@ class ModelDriver:
         _land_lapse_K_m = (
             float(getattr(cfg, "land_lapse_K_per_km", 0.0)) * 1.0e-3)
         _f_land_cells = None
+        if cfg.turbulence == "icon_turb" and self._voronoi_layout is not None:
+            # VOTE-PENDING: refuse partitioned ICON turbulence until it receives the global mean cell area.
+            raise NotImplementedError(
+                "ICON turbulence on partitioned MPAS needs global mean cell area "
+                "for the turbulence length scale."
+            )
         if self._f_land is not None:
             _f_land_cells = jnp.asarray(self._f_land).reshape(-1)
+        elif (cfg.turbulence == "icon_turb"
+              and getattr(self.physics, "run_has_no_land", False)):
+            _f_land_cells = jnp.zeros_like(self.state.p_s.data).reshape(-1)
         if _land_beta != 1.0 or _land_lapse_K_m > 0.0:
             # Under MPI self._f_land is the RANK-LOCAL (owned+halo) field; an
             # ocean-only rank must not falsely abort a run whose GLOBAL mask
@@ -14501,7 +14510,8 @@ class ModelDriver:
                                 column_mesh=_column_mesh, need_rad=need_rad,
                                 f_land=(_f_land_cells
                                         if (_land_beta != 1.0
-                                            or _land_beta_soil_on)
+                                            or _land_beta_soil_on
+                                            or _cfg.turbulence.scheme == "icon_turb")
                                         else None),
                                 land_beta=_land_beta,
                                 budget_ledger=_budget_ledger_on,
@@ -16132,8 +16142,23 @@ class ModelDriver:
             if gwd_carries_spectrum(phys_cfg.gravity_wave_drag.scheme)
             else _get_policy().storage
         )
+        _icon_initial = None
+        if phys_cfg.turbulence.scheme == "icon_turb" and start_step == 0:
+            from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+
+            _icon_grid = self.model.mesh if self.state.v is not None else self.grid
+            _icon_coord = self.model.sigma_coord
+            if hasattr(self.model, "pressure_coord"):
+                _icon_coord = self.model.pressure_coord(self.state.native)
+            _icon_initial = icon_hydrostatic_initial_inputs(
+                phys_cfg.turbulence, self.state, _icon_grid, _icon_coord, DT_PHYS,
+                T_sfc=_ts0 if _sst_forcing else None, land_frac=_f_land_cells,
+                forcing={"sea_ice_frac": _sic0} if _sst_forcing else None,
+            )
         _phys_state = init_physics_state(
             _ncol_phys, _nlev_phys, phys_cfg, dtype=_seed_dtype,
+            icon_turb_initial=_icon_initial,
+            icon_checkpoint=(self._carry_aux or {}) if start_step > 0 else None,
         )
         # MPAS cell-partition MPI (codex round-9 HIGH): the seed above uses
         # rank-LOCAL ncol, so ``col_index`` would be ``arange(local)`` on
@@ -16219,6 +16244,10 @@ class ModelDriver:
             # existed).  Any OTHER missing field is still a partial/corrupted
             # carry and must fail loudly (issue #405/#413).
             _NEW_OPTIONAL_PS_FIELDS = frozenset({
+                # C4/C5: older checkpoints omit the inactive ICON placeholders.
+                # Active ICON carries are required by init_physics_state above.
+                "icon_turb_state",
+                "qc_sgs",
                 "aerosol_number",
                 # conv_precip (2026-07-24): the Slingo-1987-inspired surrogate lag carry; zero-seed
                 # is the correct pre-feature state (no convective cloud was
@@ -18831,8 +18860,19 @@ class ModelDriver:
                 )
                 _ncol_sp = int(self.grid.n_lat) * int(self.grid.n_lon)
                 _nlev_sp = int(self.sigma.n_levels)
+                _icon_initial = None
+                if phys_cfg.turbulence.scheme == "icon_turb" and start_step == 0:
+                    from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
+                    from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+
+                    _icon_initial = icon_hydrostatic_initial_inputs(
+                        phys_cfg.turbulence,
+                        grid_view_state(self.state, self.grid, self.sigma),
+                        self.grid, self.sigma, DT, land_frac=self._f_land,
+                    )
                 _spectral_phys_state = init_physics_state(
-                    _ncol_sp, _nlev_sp, phys_cfg)
+                    _ncol_sp, _nlev_sp, phys_cfg, icon_turb_initial=_icon_initial,
+                    icon_checkpoint={} if start_step > 0 else None)
                 # NOTE (restart, codex): a fresh seed each RUN is correct, but
                 # the spectral checkpoint path does not yet persist/restore the
                 # ``physstate_*`` carry (unlike _run_column #413), so a RESTARTED

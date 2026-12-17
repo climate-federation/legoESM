@@ -243,9 +243,13 @@ class LatLonCGridColumnModel:
                             ps_in = ps_in._replace(
                                 dyn_tendency_T=self.columns_of(ps_in.dyn_tendency_T),
                                 dyn_tendency_qv=self.columns_of(ps_in.dyn_tendency_qv))
+                        from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+                        physics_forcing = with_icon_turb_kinematics(
+                            fo, ps_in, hs.u.data, hs.v.data, grid)
                         pr = physics_fn(self._hs_to_columns(hs), self.mesh,
                                         self.sigma_coord, phys_state=ps_in,
-                                        forcing=fo)
+                                        forcing=physics_forcing)
                         tend, out = ((pr[0], pr[1]) if type(pr) is tuple
                                      else (pr, ps_in))
                         box["tend"], box["out"] = tend, out

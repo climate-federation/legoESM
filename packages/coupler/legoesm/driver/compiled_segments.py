@@ -368,6 +368,8 @@ class SegmentCarry(NamedTuple):
     # has such a consumer (the driver seeds zeros then) => byte-identical
     # legacy carry; a seeded carry with physics that publishes no frozen
     # flux refuses at trace time.
+    icon_turb_state: jax.Array = None
+    qc_sgs: jax.Array = None
 
 
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
@@ -392,7 +394,8 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
                ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
-               zc_q_v_prev=None, zc_p_s_prev=None):
+               zc_q_v_prev=None, zc_p_s_prev=None,
+               icon_turb_state=None, qc_sgs=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -574,6 +577,9 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                      else _promote(zc_q_v_prev, storage)),
         zc_p_s_prev=(None if zc_p_s_prev is None
                      else _promote(zc_p_s_prev, storage)),
+        icon_turb_state=(None if icon_turb_state is None
+                         else _promote(icon_turb_state, storage)),
+        qc_sgs=None if qc_sgs is None else _promote(qc_sgs, storage),
     )
 
 
@@ -2173,6 +2179,8 @@ def finalize_split_step(carry, lz, statics):
             _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
                               getattr(carry, _nm))
             for _nm in _SUNDQVIST_CARRY}),
+        icon_turb_state=carry.icon_turb_state,
+        qc_sgs=carry.qc_sgs,
     )
     return new_carry
 

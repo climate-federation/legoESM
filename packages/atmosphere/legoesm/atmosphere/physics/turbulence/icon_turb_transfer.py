@@ -190,13 +190,15 @@ def diag_level(zdia, hhl, k_2d, hk, hk1):
 def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, rlamh_fac,
              gz0, z0_waves, sai, t_g, qv_s, ps, u, v, t, qv, qc, epr, tcm, tch, tvm, tvh,
              tfm, tfh, tfv, tkr, tke, tkvm, tkvh, rcld, tketens, nprv, ntur,
-             ltkeinp=False, igz0inp=0):
+             ltkeinp=False, igz0inp=0, use_host_surface=False):
     """turb_transfer.f90 turbtran on the ported path (module docstring).
 
     Static: ``iini`` (1 = initialisation, 0/-1 = time step), ``nprv``/``ntur`` (0-based
     time levels of ``tke``; only nprv = ntur = 0 with one time level, as ICON's callers
     pass, vote Y3), ``ltkeinp``/``igz0inp`` (only the operational False/0).
     ``tcm``/``tch`` and the 2 m/10 m/flux fields are recomputed (INTENT(OUT) in ICON).
+    ``use_host_surface`` selects the coupled boundary (D1/W1/W5): retain
+    host roughness throughout and omit all four surface flux calculations.
     """
     # read only on branches not ported (V22: l_pat, z0_waves, dt_tke, tketens) / INTENT(OUT)
     del l_pat, z0_waves, dt_tke, tketens, tcm, tch
@@ -256,7 +258,8 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
         fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, vel))
         gz0_sea = jnp.where(l_sice, g_z0_ice,
                             sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / vel1))
-        gz0 = jnp.where(water, gz0_sea, gz0)
+        if not use_host_surface:
+            gz0 = jnp.where(water, gz0_sea, gz0)
         tkr = len_s * vel1
         rat_m = tkr / tkvm_k0
         rat_h = (tkr * cl.sh_0) / (tkvh_k0 * cl.sm_0)
@@ -359,12 +362,15 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     tcm = tvm * fakt
     tch = tvh * fakt
 
-    wert = rhon * tkvh_s
-    shfl_s = tu._CPD * wert * tet_l_s * epr_s
-    qvfl_s = wert * h2o_s
-    wert = rhon * tkvm_s
-    umfl_s = wert * u_s
-    vmfl_s = wert * v_s
+    if use_host_surface:
+        shfl_s = qvfl_s = umfl_s = vmfl_s = None
+    else:
+        wert = rhon * tkvh_s
+        shfl_s = tu._CPD * wert * tet_l_s * epr_s
+        qvfl_s = wert * h2o_s
+        wert = rhon * tkvm_s
+        umfl_s = wert * u_s
+        vmfl_s = wert * v_s
 
     # --- near-surface diagnostics (lnsfdia, itype_2m_diag = 1) ---
     z0d = jnp.where(water, z0m, fmin(_H_10M, cfg.z0m_dia))   # static mask, configuration
@@ -422,11 +428,12 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
                       t_2m)
 
     # --- roughness over water (igz0inp = 0, so always) ---
-    vel2 = sq(tke[:, k0, nvor] * 0.5)
-    vel2 = tvm * sw.max(cfg.vel_min, jnp.sqrt(sq(vel) + 1.0 * vel2))      # (1 - rsur_sher) = 1
-    fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, _norm(u_10m, v_10m)))
-    wert = sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / jnp.sqrt(vel2))
-    gz0 = jnp.where(water, jnp.where(l_sice, g_z0_ice, wert), gz0)
+    if not use_host_surface:
+        vel2 = sq(tke[:, k0, nvor] * 0.5)
+        vel2 = tvm * sw.max(cfg.vel_min, jnp.sqrt(sq(vel) + 1.0 * vel2))  # (1 - rsur_sher) = 1
+        fakt = jnp.where(l_lake, _ALPHA0_NONCHAR, alpha0_char(cfg, _norm(u_10m, v_10m)))
+        wert = sw.max(g_len_min, fakt * vel2 + g_alpha1_con_m / jnp.sqrt(vel2))
+        gz0 = jnp.where(water, jnp.where(l_sice, g_z0_ice, wert), gz0)
 
     tkvm = tkvm.at[:, k0].set(tkvm_k0).at[:, k1].set(tkvm_s)
     tkvh = tkvh.at[:, k0].set(tkvh_k0).at[:, k1].set(tkvh_s)

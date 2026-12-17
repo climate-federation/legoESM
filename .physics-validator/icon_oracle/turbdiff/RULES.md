@@ -442,3 +442,23 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
 - P1 a/a/a: cubed-sphere oblique-to-tangent Jacobian from the same halo + differences
   applied to the cell-centre position vector.  P2 a/a/a: Voronoi gradient G(f) -
   f_centre*G(1) (constants annihilated).
+- USER DECISION 2026-12-17 ("Carry it"): the TKE tendency (ICON ddt_tke, nlev+1 levels)
+  is row 7 of the option-only ICON turbulence field: zero at cold start, then what
+  turbdiff returns.  Any further carried quantity = a new user question.
+- Stage 5b first pass (codex-authored, job 11805660): carry field (8 rows incl. ddt_tke) +
+  qc_sgs field, `turbulence/icon_turb.py` column kernel (turbdiff -> vertdiff ->
+  turbtran, repo fluxes/stress as vertdiff bottom flux, restricted QC solve), dispatch,
+  carry-aware factories and column-lane hosts, SSO capture, checkpoint default, default
+  bitwise test, BOMEX L64 SCM smoke (3 steps).  Codex's targeted runs: all listed files
+  pass (e.g. test_icon_turb.py 9 passed; turbtran/turbdiff/vertdiff oracle tests 18 + 21
+  passed).  Remaining: direct PhysicsPipeline/compiled segment, KOE coupling, deck,
+  W1(12-16) ten-column flux mismatch.
+  Votes on its VOTE-PENDING (Claude / GLM / codex): V1 a/a/a H3 smooth-sqrt width scaled
+  by ICON's shear floor (default effect -3.3e-14 s^-2 on the manufactured case); V2 b/b/a
+  -> b interior stress-work heating split mass-weighted between adjacent layers; V3 a/a/a
+  hosts without land inputs: bare-land SAI and host roughness; V4 a/a/a missing geography
+  or cold-start inputs raise; V5 a/a/a icon_turb raises on paths not yet wired (direct
+  pipeline, partitioned MPAS without global area); V6 a/a/a no ICON clip/floor after
+  vertdiff (conservative increments; KNOWN DIFFERENCE).  GLM follow-ups recorded: global
+  mean area at grid build so V5 can lift; check surface stress work is credited to the
+  host surface energy budget; document column-total (not per-layer) energy closure.
