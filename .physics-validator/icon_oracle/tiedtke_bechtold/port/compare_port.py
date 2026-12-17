@@ -453,7 +453,7 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
     """Votes S10/G9, whole glue at the smooth default: reverse-mode gradient of
     L = sum over every float output (GLUE_FLOATS) of its sum / its max |value| w.r.t.
     (T, q, u, v), finite in every case, nonzero in convecting ones; and a central finite difference of
-    L along a fixed random direction (step eps x the field scale) vs the gradient, rel.
+    L along a fixed random relative direction (step eps x |field|) vs the gradient, rel.
     error reported per case (the callees are still hard, so a step crossing one of their
     switches may disagree: reported, not asserted)."""
     out = []
@@ -476,8 +476,14 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
         # model levels 1..K only: index 0 is the 1-based padding, not a model variable
         fin = all(bool(jnp.all(jnp.isfinite(g[:, 1:]))) for g in gr)
         nz = any(bool(jnp.any(g[:, 1:] != 0.0)) for g in gr)
-        d = tuple((jnp.asarray(rng.normal(size=v.shape)) * eps * float(jnp.max(jnp.abs(v))))
-                  .at[:, 0].set(0.0) for v in v0)
+        if not fin:   # localise: which outputs carry a non-finite gradient
+            for k in GLUE_FLOATS:
+                gk = jax.jit(jax.grad(lambda v, k=k: jnp.sum(run(v)[k])))(v0)
+                bad = [kk for kk, g in zip(keys, gk) if not bool(jnp.all(jnp.isfinite(g[:, 1:])))]
+                if bad:
+                    print(f"GRAD-NONFINITE {name} d {k} / d {bad}")
+        # relative perturbation (q stays positive); padding index 0 untouched
+        d = tuple((v * jnp.asarray(rng.normal(size=v.shape)) * eps).at[:, 0].set(0.0) for v in v0)
         fl = jax.jit(loss)
         fd = (fl(tuple(a + b for a, b in zip(v0, d))) - fl(tuple(a - b for a, b in zip(v0, d)))) / 2.0
         ad = sum(jnp.sum(g[:, 1:] * b[:, 1:]) for g, b in zip(gr, d))
