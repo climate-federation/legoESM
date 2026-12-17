@@ -516,6 +516,9 @@ def test_validate_strict_refuses_bad_settings():
                        ({"mpas_fct_upwind_width_ms": float("nan")}, "mpas_fct_upwind_width_ms"),
                        ({"mpas_damping_exp_del4": -1.0}, "mpas_damping_exp_del4"),
                        ({"mpas_ps_del4_t_ref_K": -1.0}, "mpas_ps_del4_t_ref_K"),
+                       ({"mpas_ps_del4_t_ref_K": 30.0}, ">= 100 K"),
+                       ({"mpas_ps_del4_t_ref_K": 0.0, "vertical_form": "legacy"},
+                        "shared PE core only"),
                        ({"mpas_kh_pressure_surfaces": True, "vertical_form": "legacy"},
                         "shared PE core only")):
         errs = _errors(prod._replace(dycore=d._replace(**repl))) - _errors(prod)
@@ -574,8 +577,10 @@ def test_ps_del4_is_bitwise_raw_on_flat_terrain():
     cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
     a = _tend(cfg._replace(ps_del4_t_ref_K=0.0), s)
     b = _tend(cfg._replace(ps_del4_t_ref_K=288.0), s)
-    assert float(jnp.abs(a.dp_s_dt.data).max()) > 0.0
-    for x, y in ((a.du_dt, b.du_dt), (a.dT_dt, b.dT_dt), (a.dp_s_dt, b.dp_s_dt)):
+    off = _tend(cfg._replace(nu_del4_ps=0.0), s)
+    assert not jnp.array_equal(a.dp_s_dt.data, off.dp_s_dt.data)     # the filter acts
+    for x, y in ((a.du_dt, b.du_dt), (a.dT_dt, b.dT_dt), (a.dp_s_dt, b.dp_s_dt),
+                 (a.tracer_tendencies["q_v"], b.tracer_tendencies["q_v"])):
         assert jnp.array_equal(x.data, y.data)
 
 
