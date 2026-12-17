@@ -4687,19 +4687,34 @@ class ModelDriver:
         #     standard surface temperature, p_s = p0*exp(-phis/(R_d*T_sfc)),
         #     as a relative correction (exact no-op where phis == 0).
         phis = self.state.phis.data
-        if gt == "mpas" and bool(jnp.any(phis != 0)):
-            # The MPAS seed p_s is deliberately FLAT (see _init_state), so the
-            # relative correction below, which assumes a seed reduced against
-            # T_init, does not apply.
-            raise NotImplementedError(
-                "ic='standard' on grid_type='mpas' requires flat topography "
-                "(phis == 0 everywhere): the MPAS seed surface pressure is not "
-                "reduced over terrain. Use ic='default' or 'era5'."
-            )
         p_s_old = self.state.p_s.data
-        p_s_new = p_s_old * jnp.exp(
-            -phis / constants.R_d * (1.0 / T_sfc_std - 1.0 / cfg.T_init)
-        )
+        if gt == "mpas":
+            # The MPAS seed p_s is deliberately FLAT (see _init_state), so it
+            # gets the WHOLE reduction, p_s = p_seed*exp(-phis/(R_d*T_sfc)) --
+            # the state the other grids reach via seed + relative correction
+            # (exact no-op where phis == 0).  The moisture init below reads
+            # this p_s, so the seed-p_s leak of
+            # docs/dev-notes/mpas_seed_ps_reduction_nan_2026-07-23.md (ERA5 q_v
+            # not re-attached, fixed since) does not arise here.
+            p_s_new = p_s_old * jnp.exp(-phis / (constants.R_d * T_sfc_std))
+            # The setup check reduces against T_init and runs only for
+            # vertical_coord='hybrid'; the actual p_s is lower where T_sfc_std
+            # < T_init, and table coordinates (cam_l32) carry A/B too, so check
+            # it here for any coordinate with A/B (VOTED V2 a/a/a).  Global
+            # minimum, so every rank raises (or not) together.
+            p_min = float(jnp.min(p_s_new))
+            if getattr(self, "_voronoi_layout", None) is not None:
+                from mpi4py import MPI as _MPI
+                p_min = _MPI.COMM_WORLD.allreduce(p_min, op=_MPI.MIN)
+            from legoesm.grids.vertical import assert_hybrid_valid_for_surface_pressure
+            assert_hybrid_valid_for_surface_pressure(
+                self.sigma, p_min,
+                context=f"ic='standard' on mpas {cfg.grid.resolution}, "
+                        f"{cfg.grid.nlev} levels ({cfg.grid.vertical_coord}), reduced p_s")
+        else:
+            p_s_new = p_s_old * jnp.exp(
+                -phis / constants.R_d * (1.0 / T_sfc_std - 1.0 / cfg.T_init)
+            )
         self.state = self.state._replace(
             p_s=self.state.p_s.replace(data=p_s_new.astype(p_s_old.dtype)),
         )

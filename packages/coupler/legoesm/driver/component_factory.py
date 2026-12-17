@@ -1195,6 +1195,7 @@ def create_atmosphere_dycore(
             edge_scaled_damping=bool(dc.mpas_edge_scaled_damping),
             damping_exp_del2=float(dc.mpas_damping_exp_del2),
             damping_exp_del4=float(dc.mpas_damping_exp_del4),
+            ps_del4_t_ref_K=float(dc.mpas_ps_del4_t_ref_K),
             vert4_flux_form_tracers=tuple(dc.mpas_vert4_flux_form_tracers),
             vert4_log_form_tracers=tuple(dc.mpas_vert4_log_form_tracers),
             # Mass-conserving tracer positivity clamp (see DycoreConfig).

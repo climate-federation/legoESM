@@ -551,6 +551,10 @@ class DycoreConfig(NamedTuple):
     # carries its own SpectralPEConfig.frictional_heating, default on).
     # Appended at the tuple END (positional ABI).
     latlon_frictional_heating: bool = True
+    # MPAS shared PE core: reference temperature [K] of the surface-pressure del4, which
+    # diffuses p_s exp(phis/(R_d T_ref)) so the terrain-balanced state is not diffused
+    # (rest-over-terrain wind, 2026-12-17); 0 = raw p_s.  Appended at the tuple END.
+    mpas_ps_del4_t_ref_K: float = 300.0
 
 
 class EvaluationConfig(NamedTuple):
@@ -683,7 +687,8 @@ VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_club
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
 VALID_GWD = (
     "rayleigh", "lindzen", "mcfarlane", "hines",
-    "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "none",
+    "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "icon_wms",
+    "none",
 )
 
 def parse_gwd_spec(value: str) -> str:
@@ -1531,7 +1536,7 @@ class ExperimentConfig(NamedTuple):
     # snow-albedo feedback SOTA AMIP land has.  Requires an active land tile.
     # Off (default) ⇒ static vegetation albedo (byte-identical legacy path).
     snow_albedo_feedback: bool = False
-    gravity_wave_drag: str = "none"    # rayleigh, lindzen, mcfarlane, hines, prognostic_spectral, e3sm_cam, ml_emulator, ifs_wms, none
+    gravity_wave_drag: str = "none"    # rayleigh, lindzen, mcfarlane, hines, prognostic_spectral, e3sm_cam, ml_emulator, ifs_wms, icon_wms, none
 
     # Conservation
     fix_moisture: bool = False
@@ -2720,11 +2725,13 @@ class ExperimentConfig(NamedTuple):
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
         if not self.column_loop_lane:
-            if "ifs_wms" in self.gravity_wave_drag.split("+"):
+            for _wms in ("ifs_wms", "icon_wms"):
+                if _wms not in self.gravity_wave_drag.split("+"):
+                    continue
                 # Worded without the field name: the lane depends on other
                 # flags, so parse_gwd_spec's single-flag probe must not fire.
                 errors.append(
-                    "ifs_wms drag runs only on the MPAS column lane, which "
+                    f"{_wms} drag runs only on the MPAS column lane, which "
                     "carries its retained wind tendencies")
             if self.ifs_methox:
                 errors.append(
@@ -5177,7 +5184,8 @@ class ExperimentConfig(NamedTuple):
             errors.append("dycore.mpas_fct_smoothing_width must be <= sqrt(5)-1 "
                           f"(limiter factors stay >= 0); got {_fw!r}.")
         for _ek in ("mpas_fct_smoothing_width", "mpas_fct_upwind_width_ms",
-                    "mpas_damping_exp_del2", "mpas_damping_exp_del4"):
+                    "mpas_damping_exp_del2", "mpas_damping_exp_del4",
+                    "mpas_ps_del4_t_ref_K"):
             _ev = getattr(d, _ek)
             if (isinstance(_ev, bool) or not isinstance(_ev, (int, float))
                     or not (math.isfinite(_ev) and _ev >= 0.0)):
@@ -5186,7 +5194,14 @@ class ExperimentConfig(NamedTuple):
             ("mpas_tracer_horizontal_scheme='flux_fct'",
              d.mpas_tracer_horizontal_scheme == "flux_fct"),
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
-            ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping))) if on]
+            ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping)),
+            ("mpas_ps_del4_t_ref_K != default",
+             d.mpas_ps_del4_t_ref_K != DycoreConfig._field_defaults["mpas_ps_del4_t_ref_K"]))
+            if on]
+        _tr = d.mpas_ps_del4_t_ref_K
+        if isinstance(_tr, (int, float)) and not isinstance(_tr, bool) and 0.0 < _tr < 100.0:
+            errors.append("dycore.mpas_ps_del4_t_ref_K must be 0 (raw p_s) or >= 100 K; "
+                          f"got {_tr!r}.")
         if _terrain and (d.discretization != "mpas" or d.model_type != "hydrostatic"
                          or _run_vf == "legacy"):
             errors.append(
@@ -5945,7 +5960,7 @@ class ExperimentConfig(NamedTuple):
         # module the composite path does not carry and are NOT composable.
         _composable_stateless = ("rayleigh", "lindzen", "mcfarlane", "hines",
                                  "e3sm_cam")
-        _composable_stateful = ("prognostic_spectral", "ifs_wms")
+        _composable_stateful = ("prognostic_spectral", "ifs_wms", "icon_wms")
         _composable = _composable_stateless + _composable_stateful
         _gwd_parts = self.gravity_wave_drag.split("+")
         if len(_gwd_parts) > 1:

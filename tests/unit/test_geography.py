@@ -880,3 +880,84 @@ def test_terrain_is_bitwise_the_pre_geography_loader(x64, tmp_path):
                     geo.geography_terrain(grid, gp, "legacy", smoothing_passes=4)):
             assert (sha(out[0]), sha(out[1])) == (_MAIN_TERRAIN_SHA[(name, "phis")],
                                                   _MAIN_TERRAIN_SHA[(name, "fland")])
+
+
+_DEEPMIP = Path("/burg-archive/glab/users/pg2328/data/deepmip_eocene/"
+                "deepmip2-eocene-paleogeography_20260624.nc")
+
+
+def _src_elev(lat, lon):
+    """Distinct per row and column: land where -90 <= lon < 0."""
+    return np.where((lon[None, :] >= -90.0) & (lon[None, :] < 0.0), 500.0 + lat[:, None],
+                    -1000.0 + lon[None, :] + 3.0 * lat[:, None])
+
+
+def _fake_deepmip(tmp_path, seam_equal=True, listed=True):
+    """A 1-deg node grid in the DeepMIP layout (-180..180, duplicated seam),
+    latitudes DESCENDING so the row reorder is exercised."""
+    import hashlib
+
+    import xarray as xr
+    lat = np.arange(90.0, -91.0, -1.0)
+    lon = np.arange(-180.0, 181.0, 1.0)
+    t = _src_elev(lat, lon).astype(np.float32)
+    t[:, -1] = t[:, 0] if seam_equal else t[:, 0] + 1.0
+    p = tmp_path / "topo.nc"
+    xr.Dataset({"topo": (("lat", "lon"), t, {"units": "m"})},
+               coords={"lat": lat, "lon": lon}).to_netcdf(p)
+    h = hashlib.sha256(p.read_bytes()).hexdigest() if listed else "0" * 64
+    (tmp_path / "MANIFEST.txt").write_text(f"Source: test\nsha256:\n{h}  topo.nc\n")
+    return p
+
+
+def _sha(p):
+    import hashlib
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def test_deepmip_eocene_moves_the_seam_and_keeps_every_value(tmp_path):
+    p = _fake_deepmip(tmp_path)
+    ds = mg.deepmip_eocene(p, expected_sha256=_sha(p))
+    lat, lon = ds["lat"].values, ds["lon"].values
+    assert lon.size == 360 and lon[0] == 0.0 and lon[-1] == 359.0
+    assert lat[0] == -90.0 and lat[-1] == 90.0
+    el = ds["elevation"].values
+    assert el.dtype == np.float64 and ds["elevation"].attrs["units"] == "m"
+    src_lon = np.where(lon >= 180.0, lon - 360.0, lon)
+    np.testing.assert_array_equal(el, _src_elev(lat, src_lon).astype(np.float32))
+    assert "land_fraction" not in ds and ds.attrs["shape"] == "deepmip_eocene"
+    out = _write(ds, tmp_path, "g.nc")
+    geo.open_geography(out).close()
+    assert geo.geography_has_land(out)
+
+
+@pytest.mark.parametrize("kw, msg", [({"listed": False}, "sha256"),
+                                     ({"seam_equal": False}, "identical")])
+def test_deepmip_eocene_refuses(tmp_path, kw, msg):
+    p = _fake_deepmip(tmp_path, **kw)
+    with pytest.raises(ValueError, match=msg):
+        mg.deepmip_eocene(p, expected_sha256=_sha(p))
+
+
+def test_deepmip_eocene_refuses_another_listed_file(tmp_path):
+    with pytest.raises(ValueError, match="51 Ma"):
+        mg.deepmip_eocene(_fake_deepmip(tmp_path))      # listed, but not the pinned file
+
+
+def test_deepmip_eocene_refuses_without_manifest(tmp_path):
+    p = _fake_deepmip(tmp_path)
+    (tmp_path / "MANIFEST.txt").unlink()
+    with pytest.raises(ValueError, match="MANIFEST"):
+        mg.deepmip_eocene(p, expected_sha256=_sha(p))
+
+
+@pytest.mark.skipif(not _DEEPMIP.is_file(), reason="DeepMIP file not staged here")
+def test_deepmip_eocene_real_file_on_the_mesh(mesh, tmp_path):
+    out = str(tmp_path / "eocene.nc")
+    assert mg.main(["deepmip_eocene", "--elevation-file", str(_DEEPMIP), "-o", out]) == 0
+    _, f = _terrain(mesh, out)
+    area = np.asarray(mesh.areaCell, dtype=np.float64).ravel()
+    land = float(np.sum(f * area) / area.sum())
+    assert 0.25 < land < 0.32           # source: 28.7 % of the sphere is elevation > 0
+    d = geo.geography_ocean_depth(mesh, out, H_min=10.0, H_max=6100.0)
+    assert d[f < 1.0].max() > 5200.0    # real bathymetry, deeper than the E&M flat floor
