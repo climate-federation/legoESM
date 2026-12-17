@@ -1002,6 +1002,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--co2-ppmv", type=float, default=415.0)
     parser.add_argument("--ch4-ppbv", type=float, default=1900.0)
     parser.add_argument("--n2o-ppbv", type=float, default=332.0)
+    parser.add_argument("--hcfc22-pptv", type=float, default=240.0)
+    parser.add_argument("--ccl4-pptv", type=float, default=75.0)
+    parser.add_argument("--cf4-pptv", type=float, default=85.0)
+    parser.add_argument("--cfc11-pptv", type=float, default=220.0)
+    parser.add_argument("--cfc12-pptv", type=float, default=500.0)
     parser.add_argument("--solar-s0", type=float, default=constants.S_0,
                         help="Total solar irradiance [W/m^2]")
     parser.add_argument("--tau-equator", type=float,
@@ -2207,9 +2212,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Replaces --topography/--land-mask-file/--surfdata/"
                              "--clm-surfdata-path; needs --geography-regrid.")
     parser.add_argument("--geography-regrid", type=str, default="",
-                        choices=("", "legacy", "binned"),
+                        choices=("", "legacy", "binned", "binned_max"),
                         help="legacy = the --topography + --land-mask-file path "
-                             "(bitwise); binned = land fraction area-binned.")
+                             "(bitwise); binned = land fraction area-binned; "
+                             "binned_max = binned with the cell-max elevation.")
     parser.add_argument("--geography-barrier-width-cells", type=int, default=1,
                         help="Closed barrier width in model cells (odd).")
     parser.add_argument("--land-fraction-source", type=str,
@@ -3588,6 +3594,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         co2_ppmv=args.co2_ppmv,
         ch4_ppbv=args.ch4_ppbv,
         n2o_ppbv=args.n2o_ppbv,
+        hcfc22_pptv=args.hcfc22_pptv,
+        ccl4_pptv=args.ccl4_pptv,
+        cf4_pptv=args.cf4_pptv,
+        cfc11_pptv=args.cfc11_pptv,
+        cfc12_pptv=args.cfc12_pptv,
         S_0=args.solar_s0,
         tau_equator=args.tau_equator,
         tau_pole=args.tau_pole,

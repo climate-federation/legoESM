@@ -2573,6 +2573,12 @@ class ExperimentConfig(NamedTuple):
     clubb_mf_alphturb: float | None = None
     # APPENDED LAST.  CLUBB_SCALAR_FIELDS member (CLUBBParams.C6rtb).
     clubb_c6rtb: float | None = None
+    # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
+    hcfc22_pptv: float = 240.0
+    ccl4_pptv: float = 75.0
+    cf4_pptv: float = 85.0
+    cfc11_pptv: float = 220.0
+    cfc12_pptv: float = 500.0
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6285,6 +6291,11 @@ class ExperimentConfig(NamedTuple):
             co2_ppmv=amip_cfg.co2_ppmv,
             ch4_ppbv=amip_cfg.ch4_ppbv,
             n2o_ppbv=amip_cfg.n2o_ppbv,
+            hcfc22_pptv=amip_cfg.hcfc22_pptv,
+            ccl4_pptv=amip_cfg.ccl4_pptv,
+            cf4_pptv=amip_cfg.cf4_pptv,
+            cfc11_pptv=amip_cfg.cfc11_pptv,
+            cfc12_pptv=amip_cfg.cfc12_pptv,
             S_0=amip_cfg.S_0,
             ozone_source=amip_cfg.ozone_source,
             ozone_forcing=getattr(amip_cfg, 'ozone_forcing', 'inline'),
@@ -6525,6 +6536,11 @@ class ExperimentConfig(NamedTuple):
             co2_ppmv=self.co2_ppmv,
             ch4_ppbv=self.ch4_ppbv,
             n2o_ppbv=self.n2o_ppbv,
+            hcfc22_pptv=self.hcfc22_pptv,
+            ccl4_pptv=self.ccl4_pptv,
+            cf4_pptv=self.cf4_pptv,
+            cfc11_pptv=self.cfc11_pptv,
+            cfc12_pptv=self.cfc12_pptv,
             S_0=self.S_0,
             ozone_source=self.ozone_source,
             ozone_forcing=self.ozone_forcing,
