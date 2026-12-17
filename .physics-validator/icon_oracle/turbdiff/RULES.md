@@ -226,6 +226,19 @@ Measured on the bank, then (probe of every Switches.pos site, positive-part widt
   the inline tkvmini block became ``tkv_minimum`` (hard limit still bitwise) with its own
   gradient test at gz0 below / inside / above the band, floors binding.
 
+### Stage 3b review fixes (codex review of 2c85b8df2f..8f288cdf38, votes author/GLM/codex)
+- AA1 a/a/a: the SSO positive-part scale is |ut_sso*u| + |vt_sso*v| (S3: the |terms| of
+  hs), not |hs|, which collapsed the band to zero width where hs crosses zero.
+- AA2 a/a/a: tketens takes ``sqrt_rel`` (C1 root of the positive part, core.smooth)
+  instead of sqrt of a smoothed positive part, which kept a kink at the TKE cutoff.
+- AA3 a/b/a: gradient tests stay per field (the width field is shared by all its sites);
+  no per-site hard overrides. Limitation recorded: a site whose band the bank never
+  reaches is covered only by its own unit test.
+- AA4 a/a/a: the gap mask drops only ICON-undefined elements that are non-finite.
+- AA5 a/a/a: a dedicated test forces circulation_term's sqrt argument to 0 (rcld 0 and
+  1, l_pat 0) and asserts finite gradients.
+- AA6 a/a/a: every new sqrt site goes through Switches (width 0 gives literal jnp.sqrt).
+
 ## Harness rules (audit record)
 
 - H1 `init_satpres_coeffs(1)` before any call, as `mo_atmo_nonhydrostatic.f90:331`.

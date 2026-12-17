@@ -4,7 +4,7 @@ release-2026.10-public 7de853356c ``turb_diffusion.f90`` under the ForTress stra
 (``RULES.md``).  At ``ICON_TURB_HARD_LIMIT`` (all three width fields 0) the port is the
 literal hard form, bitwise with the compiled oracle on the six banked turbdiff calls; the
 default IconTurbConfig widths (0.01) smooth every traced switch (RULE 5, votes S1-S8,
-U1-U5, Z1-Z3), so the default is differentiable and differs from ICON.
+U1-U5, Z1-Z6, AA1-AA6), so the default is differentiable and differs from ICON.
 
 KNOWN DIFFERENCE (RULE 5): largest gap at the default per width field (the other two at
 0), over the 6 banked calls x 10 columns, relative to each output's hard-limit max on the
@@ -63,7 +63,6 @@ import jax
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.microphysics.icon_switches import and_, fmax, fmin, if_
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as tu
-from legoesm.core.profile_metrics import safe_sqrt
 
 __physics_contract__ = {
     "summary": (
@@ -259,7 +258,7 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     # --- turbulent length scale (no canopy: kcm = ke1) ---
     lsc_b = gz0 * (1.0 / tu._GRAV)
     lsc = jnp.concatenate([_cumsum_up(dicke, lsc_b), lsc_b[:, None]], axis=1)
-    lsc = cfg.akt * sw.max(cfg.len_min, l_scal[:, None] * lsc / (l_scal[:, None] + lsc))  # gz0
+    lsc = cfg.akt * sw.max(cfg.len_min, l_scal[:, None] * lsc / (l_scal[:, None] + lsc))
 
     # --- surface-level gradients, then the vertical gradients k = 2..ke ---
     lay_m = tvm / (tkvm[:, ke] * tfm)
@@ -299,14 +298,14 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         hor_scale = (layr[:, None] * sw.min(_SHS_XRI_MAX, sw.max(_SHS_XRI_MIN, x4 * xri))
                      / sw.max(1.0, _SHS_TKE_FAC * tke[:, kf, nvor]))
         w = fakt * hdiv[:, kf]
-        hs = hor_scale * (safe_sqrt(sq(w) + hdef2[:, kf]) - w)   # U1
+        hs = hor_scale * (sw.sqrt(sq(w) + hdef2[:, kf]) - w)   # U1, AA6
         hs = hs * hs * hs / hor_scale
         tket_hshr = tket_hshr.at[:, kf].set(hs)
         frm = frm.at[:, kf].add(hs / tkvm[:, kf])
         # SSO wake production (imode_tkesso = 1)
         hs = ut_sso * u + vt_sso * v
         w = -tu.zbnd_val(hs[:, 1:], hs[:, :-1], dp0[:, 1:], dp0[:, :-1])
-        ahs = jnp.abs(hs)   # S3 scale: zbnd_val of the |terms|
+        ahs = jnp.abs(ut_sso * u) + jnp.abs(vt_sso * v)   # S3: the |terms| of hs (AA1)
         w = sw.pos(fmax(0.0, w), w, tu.zbnd_val(ahs[:, 1:], ahs[:, :-1], dp0[:, 1:], dp0[:, :-1]))
         frm = frm.at[:, kf].add(w / tkvm[:, kf])
 
@@ -369,8 +368,8 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         inc = upd[:, kf] - cur[:, kf]   # the diffusion increment: one term of the scale (Z1)
         scale = jnp.abs(sav[:, kf]) + jnp.abs(inc)
         upd = sav[:, kf] + upd[:, kf] - cur[:, kf]
-        upd = sw.pos(fmax(upd, 0.0), upd, scale)
-        tketens = tketens.at[:, kf].set((safe_sqrt(2.0 * upd) - tk[:, kf]) * fr_tke)
+        q = sw.sqrt_pos(jnp.sqrt(2.0 * fmax(upd, 0.0)), 2.0 * upd, 2.0 * scale)   # AA2
+        tketens = tketens.at[:, kf].set((q - tk[:, kf]) * fr_tke)
         tketens = tketens.at[:, ke].set(0.0)
         rcld = rcld.at[:, 0].set(rcld[:, 1])
         rcld = rcld.at[:, 1:ke - 1].set((rcld[:, 1:ke - 1] + rcld[:, 2:ke]) * 0.5)

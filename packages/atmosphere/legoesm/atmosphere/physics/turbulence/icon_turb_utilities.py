@@ -45,7 +45,6 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     if_,
     not_,
 )
-from legoesm.core.profile_metrics import safe_sqrt
 from legoesm.core.smooth import validate_smoothing_width
 
 from legoesm import constants
@@ -512,7 +511,7 @@ def circulation_term(cfg, rcld, tls, l_pat, l_hori, fh2, grd0, dens):
     SIGN(1,f)*MIN(|f|,1) as copysign(1,f) times a limiter MIN (vote U3), ABS exact (S6)."""
     sw = switches(cfg)
     fakt = 1.0 - 2.0 * jnp.abs(rcld - 0.5)
-    l_coh = sw.max(l_pat, safe_sqrt(fakt * tls * l_hori))
+    l_coh = sw.max(l_pat, sw.sqrt(fakt * tls * l_hori))
     fakt = fh2 * grd0 / (dens * (_GRAV * _GRAV))
     l_coh = l_coh * jnp.copysign(1.0, fakt) * sw.min(jnp.abs(fakt), 1.0)
     return l_coh * fh2

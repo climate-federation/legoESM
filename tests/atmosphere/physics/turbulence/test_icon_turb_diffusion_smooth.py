@@ -115,6 +115,18 @@ def test_gradients_at_the_default(field, name):
         f"{field}: its smoothing carries no derivative on {name}"
 
 
+@pytest.mark.parametrize("rcld", [0.0, 1.0])
+def test_circulation_term_gradient_at_clear_and_overcast(rcld):
+    """circulation_term's SQRT(fakt tls l_hori) at fakt = 1 - 2|rcld - 0.5| = 0 exactly,
+    with l_pat = 0 so the MAX picks that SQRT: finite gradient w.r.t. every input at the
+    default widths (votes U1, AA5)."""
+    x = tuple(jnp.asarray([v]) for v in (rcld, 50.0, 0.0, 2.0e4, 1.0e-4, 10.0, 1.2))
+    assert float(1.0 - 2.0 * jnp.abs(x[0] - 0.5)[0]) == 0.0
+    g = jax.grad(lambda *a: it.circulation_term(it.IconTurbConfig(), *a).sum(),
+                 argnums=tuple(range(7)))(*x)
+    assert all(np.isfinite(np.asarray(v)).all() for v in g)
+
+
 @pytest.mark.parametrize("gz0", [0.0095, 0.00995, 0.0105])
 def test_tkvmini_gz0_switch_gradient(gz0):
     """tkvmini's MERGE on gz0 < 0.01 .AND. l_pat > 0 (vote U4) with the floors binding
@@ -149,9 +161,10 @@ def test_eager_vs_jit_parity_at_the_default():
 
 def test_edge_states_have_finite_gradients():
     """Edge states on a time-step call at the default (vote U5): column 0 calm at every
-    level with no horizontal deformation or divergence (shear SQRT at 0, U1), column 1
-    clear (rcld 0) and column 2 overcast (rcld 1) (circulation-term SQRT at 0, U1),
-    column 3 with no SSO tendency.  Gradients w.r.t. every floating-point input."""
+    level with no horizontal deformation or divergence (shear SQRT at 0, U1), columns 1
+    and 2 with input cover 0 and 1 (re-diagnosed before the circulation term, whose SQRT
+    at 0 is tested directly below, vote AA5), column 3 with no SSO tendency.  Gradients
+    w.r.t. every floating-point input."""
     c, a = CALLS["05_turbdiff.npz"]
     a = dict(a)
     for k in ("u", "v", "hdef2", "hdiv"):

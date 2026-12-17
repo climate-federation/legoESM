@@ -78,16 +78,16 @@ def call_fn(cfg, c):
 
 
 def defined(c, out):
-    """The outputs (namedtuple) as a dict without None; on turbdiff the elements ICON leaves
-    undefined (the banked inputs' sentinels, passed through; run_oracle._undefined_ok, as
-    compare_port masks them) set to 0."""
+    """The outputs (namedtuple) as a dict without None; on turbdiff the non-finite elements
+    at indices ICON leaves undefined (the banked inputs' sentinels, passed through;
+    run_oracle._undefined_ok) set to 0; finite values there are kept (vote AA4)."""
     out = {k: v for k, v in out._asdict().items() if v is not None}
     if c["routine"] != "turbdiff":
         return out
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from run_oracle import _undefined_ok
-    return {k: jnp.where(_undefined_ok(f"out_{k}", v, c["linit"], set()), 0.0, v)
-            for k, v in out.items()}
+    return {k: jnp.where(_undefined_ok(f"out_{k}", v, c["linit"], set()) & ~jnp.isfinite(v),
+                         0.0, v) for k, v in out.items()}
 
 
 def run(widths, c, a):
