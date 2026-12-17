@@ -83,3 +83,76 @@ def test_tracer_dt_ratio_flag_defaults_unset_and_refuses_other_lanes(tmp_path):
     with pytest.raises(SystemExit, match="MPAS dynamic ocean only"):
         rc.main(["--ocean-tracer-dt-level-ratio", "1", "2", "--ocean", "slab",
                  "--output", str(tmp_path / "run"), "--days", "1"], build_only=True)
+
+
+# sha256 of the Ridge deck's atmosphere start (p_s, T, q_v) built by the code
+# BEFORE ic='standard' learned MPAS terrain (5aa12a42a0): the flat-ground path
+# must stay bitwise identical.  A regenerated mesh is not bitwise portable
+# across machines, so the pin holds only on the mesh it was taken on.
+_RIDGE_MESH_SHA = "675118e5bc1fa9a0787f6edb7f0ff1663cc453a820d95fa203329b6cd9263f25"
+_RIDGE_START_SHA = {
+    "p_s": "d873abffbd3e8986a6df5f22b3f5499628b8edd430d9dfdc90115c5a3a352094",
+    "T": "36a7425e242c37ff43deff4b3ec23845c68f53cfe929f40423d1f97861e998e0",
+    "q_v": "538763adb8c90c4765c321096b2868cc6f728117e0f1269c170e2d01c76a1c6c"}
+
+
+def ridge_start_sha(tmp_path):
+    import hashlib
+    geo = str(tmp_path / "ridge.nc")
+    mg.idealized("ridge", barrier_lon=0.0).to_netcdf(geo)
+    d = rc.main(["--config", str(REPO / "config/esoteric/em2009_ridge.yaml"),
+                 "--geography", geo, "--output", str(tmp_path / "run"), "--days", "1"],
+                build_only=True)
+    d._atm.setup()
+    a = d._atm
+    assert not np.any(np.asarray(a.state.phis.data))     # E&M ridge is flat
+    return {k: hashlib.sha256(np.ascontiguousarray(np.asarray(v)).tobytes()).hexdigest()
+            for k, v in (("p_s", a.state.p_s.data), ("T", a.state.T.data),
+                         ("q_v", a.tracers["q_v"]),
+                         ("mesh", np.stack([np.asarray(a.grid.latCell),
+                                            np.asarray(a.grid.lonCell)])))}
+
+
+@pytest.fixture
+def _restore_precision():
+    """setup() sets the global precision policy; restore it (as test_geography)."""
+    import jax
+    from legoesm.core import precision
+    pol, ovr = precision.get_policy(), precision.get_module_overrides()
+    x64 = jax.config.read("jax_enable_x64")
+    yield
+    precision.set_policy(pol)
+    precision.clear_module_overrides()
+    for mod, roles in ovr.items():
+        precision.set_module_override(mod, **{r: d for r, d in roles.items() if d is not None})
+    jax.config.update("jax_enable_x64", x64)    # last: the policy can set it
+
+
+def test_flat_deck_start_is_bitwise_unchanged(tmp_path, _restore_precision):
+    import os
+    if (os.environ.get("JAX_PLATFORMS"), os.environ.get("JAX_ENABLE_X64")) != ("cpu", "1"):
+        pytest.skip("pinned with JAX_PLATFORMS=cpu JAX_ENABLE_X64=1")
+    got = ridge_start_sha(tmp_path)
+    if got.pop("mesh") != _RIDGE_MESH_SHA:
+        pytest.skip("regenerated MPAS mesh differs from the pinned one on this machine")
+    assert got == _RIDGE_START_SHA
+
+
+@pytest.mark.parametrize("co2", [1400.0, 280.0])
+def test_deepmip_eocene_decks_build(co2, tmp_path):
+    deck = REPO / "config" / "esoteric" / f"deepmip_eocene_{int(co2 // 280)}x.yaml"
+    geo = str(tmp_path / "box.nc")
+    mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0)).to_netcdf(geo)
+    d = rc.main(["--config", str(deck), "--geography", geo, "--output",
+                 str(tmp_path / "run"), "--days", "1"], build_only=True)
+    a, c = d._atm.config, d.coupled_cfg
+    f = a
+    assert (f.co2_ppmv, f.ch4_ppbv, f.n2o_ppbv) == (co2, 800.0, 273.02105713)
+    assert f.ozone_file.endswith("_clim1850-1850.nc") and f.aerosol_file.endswith("_clim1850-1850.nc")
+    assert f.aerosol_ccn_file == f.aerosol_file
+    assert a.gravity_wave_drag == "mcfarlane" and a.mcfarlane_effgw_oro == 0.125
+    assert a.subgrid_orography_path.endswith("deepmip_eocene_sso_2deg.nc")
+    assert c.ocean_H_max_m == 6100.0 and c.ocean_nlev == 20 and c.ocean_tracer_dt_level_ratio is None
+    # the production deck's balanced p_s del4 reaches the Eocene runs, on the shared core
+    assert (a.dycore.mpas_ps_del4_t_ref_K, a.dycore.vertical_form) == (300.0, "as83")
+    a.validate_strict()
