@@ -42,6 +42,7 @@ FIELDS = sorted(isso.WIDTH_FIELDS)
 def test_gap_table_covers_every_field_and_case():
     assert set(GAPS) == set(FIELDS) | {"all_default"}
     assert all(set(GAPS[f]) == set(CASES) for f in GAPS)
+    assert all(np.isfinite(c).all() for f in GAPS for c in GAPS[f].values())
     assert isso.ICON_SSO_HARD_LIMIT == {k: 0.0 for k in FIELDS}
 
 

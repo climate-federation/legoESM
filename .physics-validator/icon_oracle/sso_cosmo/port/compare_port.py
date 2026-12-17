@@ -159,6 +159,9 @@ def main():
     a = ap.parse_args()
     if a.gaps:
         g = gaps(a.fix_dir)
+        if not all(np.isfinite(c).all() for v in g.values() for c in v.values()):
+            print("RESULT gap: NON-FINITE gaps, nothing written")       # vote O1
+            return MISMATCH_EXIT
         Path(a.gaps).write_text(json.dumps(g, indent=1))
         for k, v in g.items():
             print(f"RESULT gap {k}: max {max(max(c) for c in v.values()):.3e} over "
