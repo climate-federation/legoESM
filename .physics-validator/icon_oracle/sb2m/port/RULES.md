@@ -114,3 +114,13 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
   no-op arms: rain in supersaturated air 71, rain with qc >= q_crit 11. Comparison is on uint64
   bit patterns (signed zeros included); the bitwise claim is for the hooked lane on the toolchain
   the job prints (`RESULT toolchain`). Every sub-branch not listed here is UNCOVERED.
+
+## Open review nits (non-blocking, codex r9 / GLM r8-r11 on 9a54d8b2; both SHIP)
+
+- The subnormal-ice test also supplies q_s = -0.0, so it does not prove -0.0 alone is accepted.
+- set_default_n: the q_r >= qnr_min mask is written twice (outer and inner where); hoist it.
+- Closure tolerance 1e-12*W0 has no absolute floor for an all-dry column.
+- switch_live passes on any tk/q_v change; no magnitude threshold, out_* dtype/shape not checked.
+- Constants are compared by dtype as built; icon_2mom_constants() values are not normalised to
+  np.float64 explicitly.
+
