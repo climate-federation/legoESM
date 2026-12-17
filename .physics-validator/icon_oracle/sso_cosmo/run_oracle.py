@@ -333,12 +333,17 @@ def cmd_fixtures(lib, out_dir):
 def cmd_compare(a, b):
     bad, n = 0, 0
     na, nb = sorted(f.name for f in a.glob("*.npz")), sorted(f.name for f in b.glob("*.npz"))
-    if not na or na != nb:
-        print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER or empty")
+    want = sorted([f"{f[0]}.npz" for f in FIXTURES] + ["lat_mask.npz"])
+    if na != want or nb != want:                          # vote L2: the full expected set
+        print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER from {want}")
         return 1
     for fa in sorted(a.glob("*.npz")):
         za, zb = np.load(fa), np.load(b / fa.name)
-        for k in sorted(x for x in za.files if x.startswith("out_")):
+        ka = sorted(x for x in za.files if x.startswith("out_"))
+        if not ka or ka != sorted(x for x in zb.files if x.startswith("out_")):
+            print(f"RESULT compare {a.name} vs {b.name}: {fa.stem} output keys differ or empty")
+            return 1
+        for k in ka:
             n += 1
             if not same(za[k], zb[k]):
                 bad += 1

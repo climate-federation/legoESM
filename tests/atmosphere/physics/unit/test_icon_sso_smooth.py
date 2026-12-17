@@ -134,8 +134,9 @@ def test_gradient_finite_on_degenerate_inputs(case):
 
 
 def test_clamp01_bounded_exact_c1():
-    """Soft linear-segment fraction clamp (votes J1, K3): within [0, 1] everywhere, exact on
-    [w, 1 - w], 0 / 1 outside, finite derivative across both bands."""
+    """Soft linear-segment fraction clamp (votes J1, K3, L1): within [0, 1] everywhere, exact
+    on [w, 1 - w], 0 / 1 outside; derivative finite, in [0, 4/3] (the cubic's slope 4t - 3t^2
+    peaks at t = 2/3) and continuous at the four joins."""
     w = cp.WIDTHS["crossing_rel_width"]
     f = jnp.linspace(-2.0, 3.0, 50001)
     c = np.asarray(isso._clamp01(f, w))
@@ -145,4 +146,8 @@ def test_clamp01_bounded_exact_c1():
     np.testing.assert_allclose(c[inner], fn[inner], rtol=0, atol=1e-15)
     assert np.all(c[fn <= 0.0] == 0.0) and np.all(c[fn >= 1.0] == 1.0)
     d = np.asarray(jax.vmap(jax.grad(lambda x: isso._clamp01(x, w)))(f))
-    assert np.all(np.isfinite(d)) and d.min() >= 0.0 and d.max() <= 1.0 + 1e-12
+    assert np.all(np.isfinite(d)) and d.min() >= 0.0 and d.max() <= 4.0 / 3.0 + 1e-12
+    dg = jax.grad(lambda x: isso._clamp01(x, w))
+    for x, want in ((0.0, 0.0), (w, 1.0), (1.0 - w, 1.0), (1.0, 0.0)):
+        for e in (-1e-9, 1e-9):          # slope from both sides of each join
+            np.testing.assert_allclose(float(dg(x + e)), want, atol=1e-6)
