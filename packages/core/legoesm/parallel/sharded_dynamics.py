@@ -3559,6 +3559,27 @@ def _build_ragged_halo_schedule(partitions, cell_owner, n_dev, cells_per,
             "n_pairs": len(comm_pairs)}
 
 
+def _ragged_halo_fill_entity(owned, send_idx, in_off, send_sz, out_off,
+                             recv_sz, recv_pos, max_l):
+    """Fill (owned + halo) local buffer for ONE entity class via a single
+    ``jax.lax.ragged_all_to_all``.
+
+    Runs INSIDE ``shard_map``. ``owned`` has shape ``(n_owned, W)``; the
+    schedule slices carry a leading axis of size 1 (``P("device")``).
+    Padded staging rows scatter to row ``max_l`` (garbage slot) and are
+    trimmed on return.
+    """
+    n_owned = owned.shape[0]
+    local = jnp.pad(owned, ((0, max_l + 1 - n_owned), (0, 0)))
+    send = owned[send_idx[0]]
+    stag = jnp.zeros((recv_pos.shape[1], owned.shape[1]), owned.dtype)
+    recv = jax.lax.ragged_all_to_all(
+        send, stag, in_off[0], send_sz[0], out_off[0],
+        recv_sz[0], axis_name="device")
+    local = local.at[recv_pos[0]].set(recv)
+    return local[:max_l]
+
+
 def _ragged_halo_fill(cell_pack, u_shard, ragged_sl, max_lc, max_le):
     """Fill (owned + halo) local buffers via ONE ragged_all_to_all per
     entity class (cells, edges) — the grouped-P2P replacement for the
@@ -3577,28 +3598,13 @@ def _ragged_halo_fill(cell_pack, u_shard, ragged_sl, max_lc, max_le):
      e_send_idx, e_in_off, e_send_sz, e_out_off, e_recv_sz,
      e_recv_pos) = ragged_sl
 
-    cells_per = cell_pack.shape[0]
-    edges_per = u_shard.shape[0]
-    cell_local = jnp.pad(cell_pack, ((0, max_lc + 1 - cells_per), (0, 0)))
-    u_local = jnp.pad(u_shard, ((0, max_le + 1 - edges_per), (0, 0)))
-
-    send_c = cell_pack[c_send_idx[0]]
-    stag_c = jnp.zeros((c_recv_pos.shape[1], cell_pack.shape[1]),
-                       cell_pack.dtype)
-    recv_c = jax.lax.ragged_all_to_all(
-        send_c, stag_c, c_in_off[0], c_send_sz[0], c_out_off[0],
-        c_recv_sz[0], axis_name="device")
-    cell_local = cell_local.at[c_recv_pos[0]].set(recv_c)
-
-    send_e = u_shard[e_send_idx[0]]
-    stag_e = jnp.zeros((e_recv_pos.shape[1], u_shard.shape[1]),
-                       u_shard.dtype)
-    recv_e = jax.lax.ragged_all_to_all(
-        send_e, stag_e, e_in_off[0], e_send_sz[0], e_out_off[0],
-        e_recv_sz[0], axis_name="device")
-    u_local = u_local.at[e_recv_pos[0]].set(recv_e)
-
-    return cell_local[:max_lc], u_local[:max_le]
+    cell_local = _ragged_halo_fill_entity(
+        cell_pack, c_send_idx, c_in_off, c_send_sz, c_out_off, c_recv_sz,
+        c_recv_pos, max_lc)
+    u_local = _ragged_halo_fill_entity(
+        u_shard, e_send_idx, e_in_off, e_send_sz, e_out_off, e_recv_sz,
+        e_recv_pos, max_le)
+    return cell_local, u_local
 
 
 def _assert_sharded_ps_carry_f64(p_s_dtype):
@@ -4898,3 +4904,6 @@ def check_sharding(state, config: DeviceConfig, verbose: bool = False) -> dict:
 build_voronoi_partition_infra = _build_voronoi_partition_infra
 build_ppermute_schedule = _build_ppermute_schedule
 ppermute_halo_fill = _ppermute_halo_fill
+resolve_ragged_halo = _resolve_ragged_halo
+build_ragged_halo_schedule = _build_ragged_halo_schedule
+ragged_halo_fill_entity = _ragged_halo_fill_entity

@@ -145,6 +145,27 @@ def apply_pcg_overrides(config, args):
     return resolve_barotropic_pcg_defaults(config._replace(**over))
 
 
+def _budget_totals(state, area_cell, z_coord, min_water_column_m: float):
+    """Global (ocean_area, eta_volume, heat_content, salt_content) via a pure
+    jitted reduction — multicontroller-safe on sharded P('device') arrays.
+    Reuses ``ocean.vertical.compute_layer_thickness`` so z* and partial-cell
+    coordinates and ``config.min_water_column_m`` match the model exactly."""
+    import jax.numpy as jnp
+    from legoesm.ocean.vertical import compute_layer_thickness
+
+    mask = state.land_mask.data
+    w_area = area_cell * mask
+    ocean_area = jnp.maximum(jnp.sum(w_area), 1e-30)
+    eta_vol = jnp.sum(state.eta.data * w_area)
+    h_k = compute_layer_thickness(
+        state.eta.data, state.H_bathy.data, z_coord,
+        min_water_column_m=min_water_column_m,
+    ) * mask[:, None]
+    heat = jnp.sum(jnp.sum(h_k * state.T.data, axis=1) * w_area)
+    salt = jnp.sum(jnp.sum(h_k * state.S.data, axis=1) * w_area)
+    return ocean_area, eta_vol, heat, salt
+
+
 def main() -> int:
     args = build_parser().parse_args()
 
@@ -202,6 +223,7 @@ def main() -> int:
     setup_s = time.perf_counter() - t0
 
     if nd > 1:
+        from legoesm.parallel.voronoi_spmd_ocean import shard_cell_array_spmd
         layout = build_mpas_ocean_spmd_layout(
             mesh, nd, n_cells_real=n_real,
             tracer_advection=str(config.tracer_advection), nlev=args.nlev,
@@ -210,7 +232,10 @@ def main() -> int:
         spmd_step = make_sharded_mpas_ocean_step(model, layout,
                                                  land_mask=state.land_mask.data)
         state = shard_state_mpas_ocean_spmd(state, layout)
+        area_sh = shard_cell_array_spmd(mesh.areaCell, layout, axis=0)
         rounds = len(layout.ppermute_perms)
+        halo_transport = str(layout.halo_transport)
+        complete_rings = int(layout.complete_cell_rings)
         fill_cap = spmd_step.land_fill_band_capacity
         cells_per = int(layout.cells_per)
         # The sharded geometry stacks cross the timing helper's jit as an
@@ -222,15 +247,23 @@ def main() -> int:
             return spmd_step(st, args.dt, aux=aux)
     else:
         rounds, cells_per, aux = 0, n_cells_orig, None
+        halo_transport, complete_rings = "none", None
         fill_cap = config.land_fill_band_capacity
+        area_sh = mesh.areaCell
 
         def advance(st, aux=None):   # timed_scan_blocks calls 1-arg when aux is None
             return model.step(st, args.dt)
+
+    min_wc = float(config.min_water_column_m)
+    budget_fn = jax.jit(
+        lambda st, area: _budget_totals(st, area, z_coord, min_wc))
 
     try:
         t0 = time.perf_counter()
         jax.block_until_ready(jax.tree.leaves(advance(state, aux)))
         compile_ms = (time.perf_counter() - t0) * 1e3
+        b0_area, b0_vol, b0_heat, b0_salt = [
+            float(x) for x in budget_fn(state, area_sh)]
         # Trace the FUSED BLOCKS the receipt times, not a hand-rolled replay:
         # a Python-dispatched replay carries dispatch gaps the enclosing scan
         # does not have, so its kernel/collective/gap shares could not budget
@@ -259,7 +292,7 @@ def main() -> int:
                     for _src, _dst in _perm if _src == _rk]
             _pl.Path(args.profile_dir).mkdir(parents=True, exist_ok=True)
             with open(f"{args.profile_dir}/partner_map.json", "w") as _f:
-                _json.dump({"n_rounds": rounds, "ranks": _pm}, _f)
+                _json.dump({"halo_transport": halo_transport, "n_rounds": rounds, "ranks": _pm}, _f)
         state, t = timed_scan_blocks(
             advance, state, block_steps=args.block_steps, n_blocks=args.blocks,
             probe_steps=args.probe_steps, sync_label="ocean_mpas_spmd_bench",
@@ -267,6 +300,11 @@ def main() -> int:
         # jitted global reduction -> replicated scalar (fully addressable) over
         # EVERY prognostic leaf, not a host fetch of one sharded field.
         finite = state_all_finite(state)
+        b1_area, b1_vol, b1_heat, b1_salt = [
+            float(x) for x in budget_fn(state, area_sh)]
+        volume_drift_m = abs(b1_vol / b1_area - b0_vol / b0_area)
+        heat_rel_drift = abs(b1_heat - b0_heat) / max(abs(b0_heat), 1e-30)
+        salt_rel_drift = abs(b1_salt - b0_salt) / max(abs(b0_salt), 1e-30)
     finally:
         if nd > 1:
             disarm_mpas_ocean_spmd()
@@ -285,7 +323,12 @@ def main() -> int:
         multicontroller=bool(args.multicontroller),
         compile_ms=round(compile_ms, 1), setup_s=round(setup_s, 1),
         steady_median_ms=round(med, 4), finite_ok=finite, valid=finite,
+        volume_drift_m=volume_drift_m,
+        heat_rel_drift=heat_rel_drift,
+        salt_rel_drift=salt_rel_drift,
         cells=total_cells, ppermute_rounds=rounds,
+        halo_transport=halo_transport,
+        complete_cell_rings=complete_rings,
         cells_per_device=cells_per,                 # padded shard size
         cells_per_device_real=n_cells_orig // nd,
         **{k: t[k] for k in ("block_ms", "parallel_block_ms",
@@ -302,6 +345,12 @@ def main() -> int:
         cells_per_rank=total_cells // max(jax.process_count(), 1),
         scaling_kind=args.mode,
         extra={"cells_per_device": cells_per, "ppermute_rounds": rounds,
+               "halo_transport": halo_transport,
+               "ragged_halo_env": os.environ.get("LEGOESM_MPAS_RAGGED_HALO", ""),
+               "complete_cell_rings": complete_rings,
+               "volume_drift_m": volume_drift_m,
+               "heat_rel_drift": heat_rel_drift,
+               "salt_rel_drift": salt_rel_drift,
                "block_steps": args.block_steps, "blocks": args.blocks,
                "target_cells_per_device": (args.cells_per_device
                                            if args.mode == "weak" else None),
@@ -337,7 +386,7 @@ def main() -> int:
             fh.write(json.dumps(rec) + "\n")
         print(f"ocean-mpas SPMD L{subdivision} nlev={args.nlev} nd={nd} "
               f"{precision} {jax.default_backend()}: {med:.3f} ms/step "
-              f"(rounds={rounds}, finite={finite})", flush=True)
+              f"(transport={halo_transport}, rounds={rounds}, finite={finite})", flush=True)
     return 0 if finite else 3
 
 

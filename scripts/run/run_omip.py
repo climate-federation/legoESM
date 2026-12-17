@@ -7444,7 +7444,8 @@ def run_omip_single(grid_type: str, args) -> dict:
                 print(f"  SPMD ({_lane}): MPAS owned-block sharded step over "
                       f"{_nd} devices across {jax.process_count()} process(es) "
                       f"({jax.default_backend()}); cells/device={_layout.cells_per}, "
-                      f"local incl. halo={_layout.max_lc}, ppermute rounds="
+                      f"local incl. halo={_layout.max_lc}, halo_transport="
+                      f"{_layout.halo_transport}, ppermute rounds="
                       f"{len(_layout.ppermute_perms)}, land-fill band capacity="
                       f"{spmd_step.land_fill_band_capacity}.")
         elif jax.process_index() == 0:
