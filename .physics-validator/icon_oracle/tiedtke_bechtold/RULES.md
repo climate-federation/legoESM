@@ -84,7 +84,7 @@ had 1e-11, GLM and codex 1e-10: 1e-10); E2 enthalpy does not close in the frame 
 Lf (detrained ice + surface snow): recorded as a finding, hard residual pinned per case (1e-6
 rel), |smooth - hard| <= 1e-6 of max column heating — 1/1/1; E3 LMFUVDIS heating returned as a
 diagnostic (dtdt_uvdis) and paired against the column KE tendency to round-off — 1/1/1.
-G1-G9 codex round-3 fixes (author 1, GLM 1 on all; codex vote job queued): G1 hard branch =
+G1-G9 codex round-3 fixes (author 1, GLM 1, codex 1 on all): G1 hard branch =
 original expressions verbatim, operand order restored; G2 DD-cap 1e-15 gate hard in both modes;
 G3 smooth cap: q = s/r only where s <= 2r, exact s / r outside the window; G4 finite operands in
 discarded lanes before divisions; G5 foealfcu phase split smooth in smooth mode; G6 any lmsgwam
