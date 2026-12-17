@@ -229,3 +229,10 @@ fails identically on merge-base 00adb26c3f, not this port); energy contract narr
 ICON's cvair denominator, so internal energy changes by heating * cv_new / cvair when moisture
 diffusion changed cv (test); smooth-mode compare fails on non-finite gaps without --gap-json;
 `eddy_viscosity_tmx` validates config before the constant-viscosity dispatch (test).
+Round 11 (head 3ef73d2e61): GLM SHIP. codex FIX: compare_port's per-array gap (`column_gap`) treats
+any non-finite value on either side as an inf gap in smooth mode before the bitwise shortcut
+(matched NaN / inf no longer pass; unit test); the moisture-changed-cv energy test now builds
+cv_old / cv_new from the fixture's old / diffused moisture (ICON's formula, repo
+`internal_energy`) and measures the increment as internal energy at the new moisture (the
+round-10 test rescaled by an invented cv); the stored-gap test requires the same arms, outputs
+and column shapes as the table.

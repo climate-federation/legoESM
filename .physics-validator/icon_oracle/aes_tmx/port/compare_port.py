@@ -137,6 +137,19 @@ def swap_site(name):
     exec(compile(src.replace(old, new), f"<swap {name}>", "exec"), ns)
 
 
+def column_gap(o, p, require_finite):
+    """``None`` if ``p`` is bitwise ``o`` (NaN compared by position), else per-column max
+    ``|o - p|``.  ``require_finite`` (smooth mode, finite fixtures only): any non-finite value
+    on either side is an inf gap, never a bitwise match (codex round 11)."""
+    if require_finite and not (np.isfinite(o).all() and np.isfinite(p).all()):
+        return [float("inf")] * o.shape[0]
+    nan = np.isnan(o)
+    if np.array_equal(nan, np.isnan(p)) and np.array_equal(o[~nan].view(np.uint64), p[~nan].view(np.uint64)):
+        return None
+    d = np.abs(o - p)
+    return [float(x) for x in (d.reshape(d.shape[0], -1).max(axis=1) if d.ndim > 1 else d)]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixdir")
@@ -178,16 +191,15 @@ def main():
                 print(f"{f.stem}/{k}: SHAPE/DTYPE {o.shape} {o.dtype} vs {p.shape} {p.dtype}")
                 n_schema += 1
                 continue
-            nan = np.isnan(o)
-            if np.array_equal(nan, np.isnan(p)) and np.array_equal(o[~nan].view(np.uint64), p[~nan].view(np.uint64)):
+            col = column_gap(o, p, a.widths == "default")
+            if col is None:
                 print(f"{f.stem}/{k}: BITWISE")
                 gaps[f.stem][k] = [0.0] * o.shape[0]
                 continue
             n_bad += 1
             d = np.abs(o - p)
             rel = d / np.maximum(np.abs(o), 1e-300)
-            col = d.reshape(d.shape[0], -1).max(axis=1) if d.ndim > 1 else d
-            gaps[f.stem][k] = [float(x) for x in col]
+            gaps[f.stem][k] = col
             print(f"{f.stem}/{k}: DIFF max_abs {d.max():.3e} max_rel {rel.max():.3e} "
                   f"n_diff {int((d > 0).sum())}/{d.size}")
     if n_schema:       # schema mismatch fails every mode, before any gap report is written

@@ -47,9 +47,12 @@ def test_stored_gaps_per_case():
     got = sg.gaps(PV / "banked")
     assert got.keys() == GAPS.keys()
     for case, arms in GAPS.items():
-        for arm, outs in arms.items():
+        assert got[case].keys() == arms.keys(), case            # codex round 11: no arm / output
+        for arm, outs in arms.items():                         # may vanish from the stored table
+            assert got[case][arm].keys() == outs.keys(), f"{case}/{arm}"
             for k, ref in outs.items():
                 g, r = np.asarray(got[case][arm][k]), np.asarray(ref)
+                assert g.shape == r.shape, f"{case}/{arm}/{k}"
                 np.testing.assert_allclose(g, r, rtol=1e-6, atol=1e-12, err_msg=f"{case}/{arm}/{k}")
                 np.testing.assert_array_equal(g > 0, r > 0, err_msg=f"{case}/{arm}/{k} pattern")
 

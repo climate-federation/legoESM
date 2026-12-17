@@ -291,13 +291,31 @@ def test_energy_budget_dissipation_factor():
         col = np.asarray(heat).sum(axis=1)
         np.testing.assert_allclose(col, f * ke_loss - z["in_q_snocpymlt"], rtol=1e-12, atol=1e-9)
         np.testing.assert_allclose(ke_loss - np.asarray(dke).sum(axis=1), (1.0 - f) * ke_loss, rtol=1e-9, atol=1e-9)
-        # codex round 10: heat is converted with the supplied cvair (ICON's denominator); if moisture
-        # diffusion changed cv in the same step, internal energy changes by heating * cv_new / cvair
-        cv_new = z["in_cvair"] * (1.0 + 1e-3)
-        du = cv_new * (np.asarray(tend) - np.asarray(tend0))
-        np.testing.assert_allclose(du, np.asarray(heat) * cv_new / z["in_cvair"], rtol=1e-9, atol=1e-12)
-        assert not np.allclose(du, np.asarray(heat), rtol=1e-6, atol=0)
     assert f == 0.6
+
+
+def test_energy_heating_with_moisture_changed_cv():
+    """codex rounds 10-11: ICON converts the heat with cvair of the OLD moisture; measured as an
+    internal-energy increment at the diffused (new) moisture it is heating * cv_new / cv_old."""
+    from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import internal_energy
+    j, z = _bank("default")
+    c = icon_aes_graupel_constants()
+
+    def cv(qv, qc, qi):
+        ql, qs = qc + z["in_qr"], qi + z["in_qs"] + z["in_qg"]
+        return c["cvd"] * (1.0 - qv - ql - qs) + c["cvv"] * qv + c["clw"] * ql + c["ci"] * qs
+
+    cv_old = cv(z["in_qv"], z["in_qc"], z["in_qi"])
+    cv_new = cv(z["in_qv_new"], z["in_qc_new"], z["in_qi_new"])
+    dt = float(z["in_dtime"])
+    heat, _, _, new_ta = tmx.update_energy_tendencies(
+        dt, 1.0, j("mair"), jnp.asarray(z["in_mair"] * cv_old), j("q_snocpymlt"), j("u"), j("u_new"),
+        j("v"), j("v_new"), j("temp"), jnp.zeros_like(j("temp")))
+    e = lambda t: internal_energy(c, t, z["in_qv_new"], z["in_qc_new"] + z["in_qr"],  # noqa: E731
+                                  z["in_qi_new"] + z["in_qs"] + z["in_qg"], 1.0, 1.0)
+    du = z["in_mair"] * (np.asarray(e(new_ta)) - np.asarray(e(z["in_temp"]))) / dt
+    np.testing.assert_allclose(du, np.asarray(heat) * cv_new / cv_old, rtol=1e-7, atol=1e-9)
+    assert not np.allclose(du, np.asarray(heat), rtol=1e-8, atol=0)   # cv did change
 
 
 def test_louis_zero_shear_float32_derivatives_are_finite():
@@ -325,3 +343,15 @@ def test_default_jit_parity():
     jitted = jax.jit(lambda *a: tmx.eddy_viscosity_tmx(cfg, *a))(*args)
     for e, k in zip(eager, jitted):
         np.testing.assert_allclose(np.asarray(e), np.asarray(k), rtol=1e-13, atol=0.0)
+
+
+def test_compare_port_smooth_mode_refuses_matched_non_finite():
+    """codex round 11: matching NaN / inf on both sides is a bitwise match only in hard mode."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("tmx_compare_port", PV / "port" / "compare_port.py")
+    cp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cp)
+    o = np.array([[1.0, np.nan], [np.inf, 2.0]])
+    assert cp.column_gap(o, o.copy(), require_finite=False) is None
+    assert cp.column_gap(o, o.copy(), require_finite=True) == [np.inf, np.inf]
+    assert cp.column_gap(o[:1, :1], o[:1, :1].copy(), require_finite=True) is None
