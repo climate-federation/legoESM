@@ -17,8 +17,9 @@ argument names; every INOUT array the Fortran does not write keeps its input val
 (oracle) or RULE 5 smooth glue switches; the callees are still hard (smoothing next).
 The smooth forms are C1 (second derivatives jump at window edges) and exact outside
 their windows up to the round-off of IfsSmooth's a - (a - b) reconstruction, except the
-downdraught cap, whose 1e-15 regularising gate stays hard (vote G2): crossing it jumps
-the cap from 1 to inside the smoothing window, by <= w/2 of the scale; the
+downdraught cap, whose 1e-15 regularising gate stays hard (vote G2): crossing it switches
+the cap on with a jump (the cap ratio there is lim / (lim + 1e-15): a jump <= w/2 of the
+scale when lim >> 1e-15, up to the whole scale when lim is of order 1e-15 or less); the
 sequential caps never exceed their cap (smooth_min_c1), the other smoothed bounds may
 by <= 4/27 of their window (vote F2).  Discarded lanes get finite operands before any
 division so smooth gradients stay finite (G4).  Host wiring (BechtoldConfig) pending.

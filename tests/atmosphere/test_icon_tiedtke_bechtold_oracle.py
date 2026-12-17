@@ -346,17 +346,22 @@ WIRED_CALLS = {("max", "DH"): 3, ("min", "MF"): 5, ("min", "VEL"): 3, ("max", "C
 
 def test_cumastrn_smooth_call_sites_wired(monkeypatch):
     """Codex round 4: the per-site tests above exercise the primitives only.  Trace the smooth
-    glue (eval_shape, no compute) and count IfsSmooth calls per class width and the G5 phase
-    split: hardening or disconnecting a site (e.g. the TIME/VEL/HEAT bounds, which have no
-    fixture samples in-window) changes a count."""
+    glue (eval_shape, no compute) and pin the IfsSmooth call counts per class width and the G5
+    phase split: replacing a site's call (e.g. the TIME/VEL/HEAT bounds, which have no fixture
+    samples in-window) by a hard form changes a count.  A call whose result is discarded is
+    not detected: this pins call counts, not data flow."""
     import collections
     import importlib.util
 
     from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
     from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
+    x64 = jax.config.jax_enable_x64
     spec = importlib.util.spec_from_file_location("icon_tb_compare_port", COMPARE)
     cp = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cp)
+    try:
+        spec.loader.exec_module(cp)   # the harness enables x64 globally at import
+    finally:
+        jax.config.update("jax_enable_x64", x64)
     cls = {float(getattr(M, n)): n[3:] for n in dir(M) if n.startswith("_W_") and n != "_W_REL"}
     calls = collections.Counter()
 
@@ -370,8 +375,8 @@ def test_cumastrn_smooth_call_sites_wired(monkeypatch):
     fo = M.foealfcu
     monkeypatch.setattr(M, "IfsSmooth", Rec)
     monkeypatch.setattr(M, "foealfcu", lambda th, t, sm=None: (calls.update([("foealfcu", sm is not None)]), fo(th, t, sm))[1])
-    name, th, K, ktdia, dt, p, x, _ = next(cp.cumastrn_cases(FIX, PV / "banked" / "trace", ["L32"]))
     with jax.enable_x64(True):
+        name, th, K, ktdia, dt, p, x, _ = next(cp.cumastrn_cases(FIX, PV / "banked" / "trace", ["L32"]))
         jax.eval_shape(jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False)), x)
     want = WIRED_CALLS
     assert dict(calls) == want, dict(calls)

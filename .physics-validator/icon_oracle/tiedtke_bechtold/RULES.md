@@ -96,13 +96,14 @@ discarded lanes and exact zeros): TIME, VEL, HEAT 0 -- covered only by the per-s
 H8 sqrt of a max-clipped argument (cuascn zcbf, cuinit wub): where(y > 0, sqrt(where(y > 0, y, 1)), y),
 forward bytewise, finite derivative at y = 0 (0 below the clip, 0.5 at the exact tie through jnp.maximum)
 instead of 0 * inf = NaN; both modes, clipped sites only
-(author 1, GLM 1, codex 1; codex suggested stop_gradient(y) in the zero branch, not adopted: the
-preceding max already zeroes that cotangent). H9 G4 extended to the callees: zero denominators in
+(author 1, GLM 1, codex 1; codex suggested stop_gradient(y) in the zero branch, not adopted: below
+the clip the preceding max zeroes that cotangent, and at the exact tie the derivative is a finite 0.5). H9 G4 extended to the callees: zero denominators in
 discarded lanes (qsat 0 above SATUR's range, kcbot at the surface) replaced by 1 outside a mask that
 contains every mask consuming the result (author 1, GLM 1, codex 1). Localised with a cotangent-tagging
 probe; whole-glue smooth gradients then finite 12/12, nonzero 12/12 (job 11795500). Round 4: the CAPE2
 guard uses its full update predicate; call-site wiring test (per-class IfsSmooth call counts and the G5
-phase split, traced with eval_shape) so hardening or disconnecting a TIME/VEL/HEAT site goes red.
+phase split, traced with eval_shape) so replacing a TIME/VEL/HEAT site's call by a hard form goes red
+(pins call counts, not data flow).
 
 ## Evidence
 
