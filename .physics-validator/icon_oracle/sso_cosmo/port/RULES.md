@@ -29,7 +29,7 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 | S11 | `ztau2 + (ztau3 - ztau2) * zdelp / zdelpt` | interval empty when zdelpt = 0 | double-`where` guard (vote E3); never binds in the hard form |
 | S12 | INTENT(INOUT) `psso_gamma = MAX(psso_gamma, Gtsec)` | in place | floored copy; the oracle's in-place value checked by the compare (vote D8) |
 
-## Evidence (job 11795116, worktree 013e40c74d, `banked/manifest.txt`)
+## Evidence (job 11796292, worktree ccf9b48001, `banked/manifest.txt`)
 
 - Oracle vs coverage build: 29/29 output arrays bitwise (4 fixtures x 7 outputs + lat mask).
 - Hard form (every width 0) vs oracle: 21/21 port outputs BITWISE (`dudt`, `dvdt`, `taux_sfc`,
