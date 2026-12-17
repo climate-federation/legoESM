@@ -131,3 +131,18 @@ def test_gradient_finite_on_degenerate_inputs(case):
             return jnp.sum(o.dudt + o.dvdt) * m["dt"] + jnp.sum(o.taux_sfc + o.tauy_sfc)
         for gk in jax.grad(f, argnums=(0, 1, 2, 3))(a["u"], a["v"], a["T"], a["p_half"]):
             assert np.all(np.isfinite(np.asarray(gk))), (case, widths is cp.HARD)
+
+
+def test_clamp01_bounded_exact_c1():
+    """Soft linear-segment fraction clamp (votes J1, K3): within [0, 1] everywhere, exact on
+    [w, 1 - w], 0 / 1 outside, finite derivative across both bands."""
+    w = cp.WIDTHS["crossing_rel_width"]
+    f = jnp.linspace(-2.0, 3.0, 50001)
+    c = np.asarray(isso._clamp01(f, w))
+    assert c.min() >= 0.0 and c.max() <= 1.0
+    fn = np.asarray(f)
+    inner = (fn >= w) & (fn <= 1.0 - w)
+    np.testing.assert_allclose(c[inner], fn[inner], rtol=0, atol=1e-15)
+    assert np.all(c[fn <= 0.0] == 0.0) and np.all(c[fn >= 1.0] == 1.0)
+    d = np.asarray(jax.vmap(jax.grad(lambda x: isso._clamp01(x, w)))(f))
+    assert np.all(np.isfinite(d)) and d.min() >= 0.0 and d.max() <= 1.0 + 1e-12

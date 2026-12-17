@@ -146,6 +146,9 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | J1 | I3 refined: f_c = 1 - pp(1 - pp(f)) (in [0, 1], exact on [w, 1 - w]; codex round 2) | A | A | A | A |
 | J2 | comparator iterates meta.json fixtures, fails on a missing file, reports port and oracle-side counts | A | A | A | A |
 | J3 | oracle build fails if the compiled ICON / support sources differ from their pinned commits | A | A | A | A |
+| K1 | oracle build checks support checkouts' HEAD equals ICON's gitlinks (codex round 3) | A | A | A | A |
+| K2 | comparator requires meta.json fixture set == run_oracle.FIXTURES | A | A | A | A |
+| K3 | soft fraction clamp factored as `_clamp01`, unit-tested (bounded, exact inside, C1) | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),

@@ -41,6 +41,10 @@ atm_phy_schemes/mo_sso_cosmo.f90"
 for s in $SRCS; do   # compiled ICON sources must equal the pinned commit
   case $s in SHIM:*) ;; *) git -C "$ICON" diff --quiet HEAD -- "src/$s" || { echo "ICON source modified: $s"; exit 2; } ;; esac
 done
+for d in fortran-support iconmath; do   # support checkouts at ICON's pinned gitlinks (vote K1)
+  pin=$(git -C "$ICON" ls-tree HEAD "externals/$d" | awk '$2 == "commit" {print $3}')
+  [ -n "$pin" ] && [ "$(git -C "$B/ext/$d" rev-parse HEAD)" = "$pin" ] || { echo "$d not at ICON gitlink ${pin:-?}"; exit 2; }
+done
 git -C "$B/ext/fortran-support" diff --quiet HEAD -- src/mo_iconlib_kind.F90 || { echo "fortran-support modified"; exit 2; }
 git -C "$B/ext/iconmath" diff --quiet HEAD -- src/support/mo_math_constants.f90 || { echo "iconmath modified"; exit 2; }
 

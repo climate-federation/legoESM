@@ -61,7 +61,12 @@ def install_glibc():
 def cases(fix_dir):
     fix_dir = Path(fix_dir)
     meta = json.loads((fix_dir / "meta.json").read_text())
-    for name in sorted(k for k in meta if k != "constants"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from run_oracle import FIXTURES                      # the generator's fixture set (vote K2)
+    names = sorted(k for k in meta if k != "constants")
+    if names != sorted(f[0] for f in FIXTURES):
+        raise ValueError(f"meta.json fixtures {names} != generator {[f[0] for f in FIXTURES]}")
+    for name in names:
         f = fix_dir / f"{name}.npz"
         if not f.exists():
             raise FileNotFoundError(f"fixture {f} listed in meta.json is missing")

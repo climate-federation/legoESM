@@ -269,6 +269,11 @@ def _sel(m, a, b):
     return m * a + (1.0 - m) * b
 
 
+def _clamp01(f, w):
+    """C1 clamp of ``f`` into [0, 1]: exact on [w, 1 - w], 0 below 0, 1 above 1 (votes J1, K3)."""
+    return 1.0 - positive_part_rel(1.0 - positive_part_rel(f, 1.0, w), 1.0, w)
+
+
 def _zu(x, w):
     """ZU = x + 2 Gvsec inside the calm window, else x (mo_sso_cosmo.f90:879-884)."""
     if w.dtype == jnp.bool_:
@@ -523,9 +528,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     if sw.wc == 0:
         tau_lin = ztau2 + (ztau3 - ztau2) * zdelp / jnp.where(ok, zdelpt, 1.0)
     else:   # soft endpoints: fraction kept in [0, 1], C1, exact on [w, 1 - w] (votes I3, J1)
-        f = positive_part_rel(zdelp / jnp.where(ok, zdelpt, 1.0), 1.0, sw.wc)
-        f = 1.0 - positive_part_rel(1.0 - f, 1.0, sw.wc)
-        tau_lin = ztau2 + (ztau3 - ztau2) * f
+        tau_lin = ztau2 + (ztau3 - ztau2) * _clamp01(zdelp / jnp.where(ok, zdelpt, 1.0), sw.wc)
     tau_lin = jnp.where(ok, tau_lin, ztau2)
     ptau = jnp.concatenate([_sel(lin, tau_lin, ptau[:-1]), ptau[-1:]])
     ptau = jnp.where(lo_gwd, ptau, 0.0)
