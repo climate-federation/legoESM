@@ -23,6 +23,7 @@ References
 from __future__ import annotations
 
 import math
+import warnings
 from functools import partial
 from typing import Literal, NamedTuple
 
@@ -313,6 +314,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    # Reference temperature [K] of the surface-pressure del4: the shared PE core diffuses
+    # p_s exp(phis/(R_d T_ref)) (zero for a balanced isothermal state at T_ref at rest);
+    # 0 = raw p_s (the form before 2026-12-17).  The legacy body always diffuses raw p_s.
+    ps_del4_t_ref_K: float = 300.0
 
 
 # ============================================================================
@@ -1164,6 +1169,15 @@ def mpas_legacy_pe_tendencies(
     # Surface pressure hyperdiffusion: -nu * del2(del2(p_s))
     _dps_del4 = None
     if config.nu_del4_ps > 0:
+        if config.ps_del4_t_ref_K not in (0.0, MPASPrimitiveEquationConfig._field_defaults[
+                "ps_del4_t_ref_K"]):
+            raise ValueError("the legacy MPAS body diffuses raw p_s and ignores "
+                             f"ps_del4_t_ref_K={config.ps_del4_t_ref_K!r}; use the shared "
+                             "PE core (vertical_form != 'legacy') or leave it at its default")
+        if config.ps_del4_t_ref_K > 0.0:
+            warnings.warn("the legacy MPAS body diffuses raw p_s; ps_del4_t_ref_K="
+                          f"{config.ps_del4_t_ref_K!r} acts on the shared PE core only",
+                          stacklevel=2)
         del2_ps = divergence_cell(gradient_edge(p_s, mesh), mesh)
         del4_ps = divergence_cell(gradient_edge(del2_ps, mesh), mesh)
         _dps_del4 = -config.nu_del4_ps * del4_ps

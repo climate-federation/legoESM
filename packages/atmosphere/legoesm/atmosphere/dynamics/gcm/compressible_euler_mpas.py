@@ -110,10 +110,6 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-    # Sponge taper (legoesm.core.sponge.SPONGE_SHAPES): "sin2" (default,
-    # unchanged) or "sam_rational" (SAM damping.f90); same name as
-    # CompressibleEulerConfig.sponge_profile_shape.
-    sponge_profile_shape: str = "sin2"
     # --- OPT-IN, default off (bit-identical); same names / meaning as
     # MPASPrimitiveEquationConfig, applied by the shared
     # ``primitive_eq_mpas.mpas_momentum_dissipation``:
@@ -455,7 +451,6 @@ def mpas_compressible_euler_slow_tendencies(
     sponge = sponge_profile(
         height_coord.z_full, height_coord.H,
         config.sponge_width, config.sponge_coeff,
-        shape=config.sponge_profile_shape,
     )
     du_dt_3d = du_dt_3d - sponge * u_3d
     dtheta_p_dt = dtheta_p_dt - sponge * theta_p
@@ -463,7 +458,6 @@ def mpas_compressible_euler_slow_tendencies(
     sponge_half = sponge_profile(
         height_coord.z_half, height_coord.H,
         config.sponge_width, config.sponge_coeff,
-        shape=config.sponge_profile_shape,
     )
 
     # --- 4. w tendency (slow part: horizontal advection + sponge) ---

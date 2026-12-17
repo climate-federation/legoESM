@@ -59,6 +59,7 @@ cd "$WT"
 # staged CMIP6 forcing, a follow-up).  Same base = the ONLY varied knob is the
 # cf flag (controlled comparison).
 COMMON=(
+  --ic default
   --grid-type latlon
   --discretization latlon_cgrid
   --resolution 24
