@@ -16,12 +16,15 @@ argument names; every INOUT array the Fortran does not write keeps its input val
 (vote G2; ICON passes persistent fields there).  ``hard_switches`` selects the exact
 (oracle) or RULE 5 smooth glue switches; the callees are still hard (smoothing next).
 The smooth forms are C1 (second derivatives jump at window edges) and exact outside
-their windows up to the round-off of IfsSmooth's a - (a - b) reconstruction; the
+their windows up to the round-off of IfsSmooth's a - (a - b) reconstruction, except the
+downdraught cap, whose 1e-15 regularising gate stays hard (vote G2): crossing it jumps
+the cap from 1 to inside the smoothing window, by <= w/2 of the scale; the
 sequential caps never exceed their cap (smooth_min_c1), the other smoothed bounds may
 by <= 4/27 of their window (vote F2).  Discarded lanes get finite operands before any
 division so smooth gradients stay finite (G4).  Host wiring (BechtoldConfig) pending.
 
-Preconditions (as the callee ports): KCBOT <= KLEV-1 and KCTOP0 >= 1 in convecting
+Preconditions (as the callee ports): ZDGEOH != 0 on KTDIA..KLEV (layer thickness);
+KCBOT <= KLEV-1 and KCTOP0 >= 1 in convecting
 columns; MSEE is defined only on MAX(KTDIA,KCON2)..KLEV, so K700/K950 must lie there
 (the port leaves MSEE NaN elsewhere so a violation is visible, not a plausible number).
 """
@@ -446,9 +449,10 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         )
         t2 = ztenh[jk] - 0.5 * (x["ptenta"][jk] + x["ptenta"][jk - 1]) * ptsphy
         q2 = zqenh[jk] - 0.5 * (x["ptenqa"][jk] + x["ptenqa"][jk - 1]) * ptsphy
+        o3q = o3 & (p["rcapqadv"] > 0.0)
         zcape2 = jnp.where(
-            o3 & (p["rcapqadv"] > 0.0),
-            zcape2 + ((ptu[jk] - t2) / jnp.where(o3, t2, 1.0) + retv * (pqu[jk] - q2) - plu[jk]) * zdz,
+            o3q,
+            zcape2 + ((ptu[jk] - t2) / jnp.where(o3q, t2, 1.0) + retv * (pqu[jk] - q2) - plu[jk]) * zdz,
             zcape2,
         )
         zdz = paph[jk + 1] - paph[jk]
