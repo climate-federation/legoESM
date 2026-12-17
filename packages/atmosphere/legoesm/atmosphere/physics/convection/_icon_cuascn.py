@@ -170,7 +170,8 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
     zcapethresh = p["capethresh"] / jnp.maximum(1.0, jnp.sqrt(fac_entrorg))
     hi = sm.gt(pcape, zcapethresh, _W_CAPE)
     # G4: finite pcape where the weight is exactly 0 (below the centred window's lower edge;
-    # the guard switches there, never inside the blend, for zcapethresh >= _W_CAPE / 2)
+    # the guard switches there, never inside the blend, for zcapethresh > _W_CAPE / 2;
+    # zcapethresh <= _W_CAPE / 2 (non-default tune) is OPEN: (zc/pc)**2 unbounded near 0)
     pc = jnp.where(pcape > zcapethresh - 0.5 * _W_CAPE, pcape, 1.0)
     zentrorg = sm.sel(hi, p["entrorg"] * sm.max(ZENTR_MIN, fac_entrorg * (zcapethresh / pc) ** 2, _W_ENTR),
                       p["entrorg"] * fac_entrorg)

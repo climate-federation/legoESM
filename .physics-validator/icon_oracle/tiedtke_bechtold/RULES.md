@@ -153,8 +153,10 @@ changed): nonneg_precip's sdiv phase split could overflow its gradient in fp32 n
 Codex round 2: the organised-entrainment CAPE denominator guard moved from 0.5 zcapethresh to the
 centred window's lower edge zcapethresh - w/2 (weight exactly 0 below it: forward and gradient
 unchanged wherever the weight is non-zero, hard branch unchanged), so it never switches inside
-the blend for zcapethresh >= w/2 = 33.8 J/kg; below that (non-default tune) the window reaches
-pcape <= 0: OPEN.  GLM: melting and freezing
+the blend for zcapethresh > w/2 = 33.8 J/kg; at or below that (non-default tune) the window
+reaches pcape <= 0 and (zc/pc)**2 is unbounded (inf/NaN can reach zentrorg, GLM): OPEN.  Final
+verdicts: GLM SHIP (rounds 2 and 3); codex round 3 FIX on the equality zcapethresh = w/2 only
+(comment corrected to the strict bound, OPEN as above; review rounds exhausted).  GLM: melting and freezing
 both active for RTT < zten <= T < RTT + w/2 (6.5 mK band, mass conserved), the pqsen blend applies
 the melt weight twice (C1, exact at the hard limit), the CUASCN survival test mfu_k > 0 stays hard
 (R2, W1).
