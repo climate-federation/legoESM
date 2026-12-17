@@ -167,8 +167,8 @@ class TrainableOceanParams(eqx.Module):
         # unconstrain clamps silently, so an out-of-range value (e.g. a history
         # saved under older bounds) would load as a different parameter
         bad = [f"{s.constraint.name}={values[s.constraint.name]!r} not in "
-               f"[{s.constraint.lo}, {s.constraint.hi}]" for s in specs
-               if not s.constraint.lo <= values[s.constraint.name] <= s.constraint.hi]
+               f"[{s.constraint.min_val}, {s.constraint.max_val}]" for s in specs
+               if not s.constraint.min_val <= values[s.constraint.name] <= s.constraint.max_val]
         if bad:
             raise ValueError("parameter values outside their trainable range: " + "; ".join(bad))
         raw = jnp.asarray(
