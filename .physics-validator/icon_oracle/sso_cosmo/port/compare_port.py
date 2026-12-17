@@ -117,7 +117,7 @@ def compare(fix_dir, mutant=None):
         for k, v in got.items():
             n += 1
             ref = z[f"out_{k}"]
-            v = np.ascontiguousarray(v.astype(ref.dtype) if k == "k_envelope" else v)
+            v = np.ascontiguousarray(v)          # no cast: dtype is part of the match (vote N3)
             if not same(v, np.ascontiguousarray(ref)):
                 bad += 1
                 d = np.abs(v.astype(np.float64) - ref)

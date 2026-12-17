@@ -82,7 +82,7 @@ for n in oracle cov; do
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tail -3 || fail "oracle vs cov"
 (cd "$OUT/build_cov/obj" && for f in mo_sso_cosmo; do
-   gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1; command cp -f "$f.f90.gcov" "$OUT/"; done) || fail "gcov report"
+   gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 && command cp -f "$f.f90.gcov" "$OUT/"; done) || fail "gcov report"
 $PY - "$OUT" <<'PYEOF' | tee "$OUT/coverage.txt" || fail "coverage report"
 import re, sys, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -101,7 +101,9 @@ for f in sorted(out.glob("*.f90.gcov")):
         print(f"  untaken-branch {f.name.split('.')[0]}:{n}: {t[:110]}")
     for n, t in never:
         print(f"  never-executed {f.name.split('.')[0]}:{n}: {t[:110]}")
-sys.exit(0 if any(out.glob("mo_sso_cosmo.f90.gcov")) else 1)       # vote M3: no report, no pass
+rep = out / "mo_sso_cosmo.f90.gcov"                 # votes M3, N2: report with executed lines
+ok = rep.exists() and any(re.match(r"\s*\d+\*?:\s*\d+:", ln) for ln in rep.read_text().splitlines())
+sys.exit(0 if ok else 1)
 PYEOF
 FX=$OUT/fix_oracle
 cd "$OUT"
