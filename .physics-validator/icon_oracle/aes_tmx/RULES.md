@@ -65,7 +65,8 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 
 ## Evidence
 
-- Oracle builds (job 11795067, worktree 953dfe3875; first banked by job 11793892): oracle, no-flag control and coverage builds
+- Oracle builds (job 11795067, worktree 953dfe3875; re-run job 11795185 at a0b3644e51 with all
+  three source trees pinned and clean: every array bitwise to the bank; first banked by job 11793892): oracle, no-flag control and coverage builds
   BITWISE on all 11 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`, `louis_land_off`, `louis_ice_off`,
   `km_const_scaled`, `fine_grid`, `nan_signed_zero`, `nan_signed_zero_classic`; 24 columns x 40 levels each;
   the nan_* cases are hard-limit only, NaN compared by position). `banked/manifest.txt`.
@@ -137,7 +138,7 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V30 | smooth default: 0.5 mp inside the homogeneous max_rel, convective branch without Ri (A) vs keep ICON form + document (B); measured fp32 JVP 7.2 / VJP 8.0 vs 14.4 at mp = 1e-10 | A | A | A |
 | V31 | dissipation_factor < 1: keep ICON's update, document (1-f) KE leaving the budget + closure test (A) vs also return the residual (B) | A | A | A |
 | V32 | float32 underflow of 0.5 mp q in very stable layers: document (B) vs reformulate as product of roots (A) | B | B | B |
-| V33 | width C1 bounds in validate_config: limiter_rel_width < 2, positive_part_rel_width <= 1 (A) vs document only (B) | A | A | (see log) |
+| V33 | width C1 bounds in validate_config: limiter_rel_width < 2, positive_part_rel_width <= 1 (A) vs document only (B) | A | A | A |
 
 ## Review record
 
