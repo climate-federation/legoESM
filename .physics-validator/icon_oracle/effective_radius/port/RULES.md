@@ -161,3 +161,7 @@ separate tracer is passed.
   cells keep the repo radius exactly), WR11 live clc = 1 kink (recorded). Not changed: a
   test through the RRTMGP lookup itself (the conversion there is existing repo code).
   `cloud_r_eff_scheme` classified EXPECTED_VALIDATED in the validate_strict coverage ratchet.
+- Round 3 (head 2f9323fd22): GLM SHIP. Codex: `fac == 1.0` was a Python test on a value
+  that traces when `rho_cloud_ice` is tuned (fixed: unconditional multiply; jit + grad test
+  through the option). Deferred: an interior-weight blend check at a non-default ice density
+  (no fixture ice cell sits inside the presence band) and a test through the RRTMGP lookup.

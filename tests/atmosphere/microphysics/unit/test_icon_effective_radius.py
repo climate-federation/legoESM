@@ -184,3 +184,19 @@ def test_cloud_properties_option_gradient_is_finite():
     g = jax.grad(loss, argnums=(0, 1))(qc, qi)
     assert all(np.isfinite(np.asarray(x)).all() for x in g)
     assert any(np.abs(np.asarray(x)).max() > 0.0 for x in g)
+
+
+def test_cloud_properties_option_traces_the_ice_density():
+    """rho_cloud_ice is a tunable: the WR14 radius factor must trace (jit and grad)."""
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    t, p, q_v, dp, qc, qi = _column_case()
+    cc = build_cloud_config("resolved", r_eff_scheme="icon_nwp")
+
+    def r_ice(rho_i):
+        o = compute_cloud_properties(t, p, q_v, dp, cc._replace(rho_cloud_ice=rho_i),
+                                     q_cloud=qc, q_ice=qi)
+        return jnp.sum(o.r_eff_ice) * 1e4
+    g = jax.jit(jax.grad(r_ice))(jnp.asarray(cc.rho_cloud_ice))
+    assert np.isfinite(float(g)) and float(g) < 0.0     # r_ICON rho_ice / rho_cloud_ice
+

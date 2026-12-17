@@ -675,6 +675,6 @@ def icon_nwp_cloud_reff(t, rho, q_c, q_i, clc, r_eff_liq_in, r_eff_ice_in, *, n_
         r, _ = icon_calculate_reff(calc, c, w, rho=rho, q=q, qtot=q, ncn=ncn,
                                    reff_in=jnp.zeros_like(q), clc=clc, widths=widths)
         f, r = icon_set_max_reff(jnp.ones_like(q), r, r_max, widths=widths)
-        out.append((if_(w, r if fac == 1.0 else r * fac, r_in), if_(w, f, jnp.ones_like(q))))
+        out.append((if_(w, r * fac, r_in), if_(w, f, jnp.ones_like(q))))   # fac may be traced
     (r_liq, f_liq), (r_ice, f_ice) = out
     return r_liq, r_ice, f_liq, f_ice
