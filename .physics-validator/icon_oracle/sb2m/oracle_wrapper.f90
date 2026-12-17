@@ -2,6 +2,7 @@
 !  oracle_init         : two_moment_mcrph_init(igscp=4) with cfg_2mom_default (iicephase override
 !                        only for the warm-domain control); returns the run-time coefficients.
 !  oracle_mcrph        : ICON's two_moment_mcrph with the NWP inwp_gscp=4 arguments
+!                        (oracle_set_lhn toggles the stub's ldass_lhn for the qrsflux arm)
 !                        (mo_nwp_gscp_interface.f90:568): l_cv=.TRUE., ithermo_water=0
 !                        (namelist default), nccn/ninpot/qgl/qhl/dtemp/cfg_2mom_pert absent,
 !                        tke not associated, ks=1.  Arrays (ncol,nlev); hhl, w (ncol,nlev+1).
@@ -209,6 +210,14 @@ CONTAINS
          & prec_r=prec_r, prec_i=prec_i, prec_s=prec_s, prec_g=prec_g, prec_h=prec_h, &
          & qrsflux=qrsflux, msg_level=0, l_cv=.TRUE., ithermo_water=0)
   END SUBROUTINE oracle_mcrph
+
+  ! mo_run_config%ldass_lhn (stub module variable, ICON namelist default .FALSE.): the only
+  ! switch of the qrsflux arm (votes V73/V74).  1 = .TRUE., else .FALSE.
+  SUBROUTINE oracle_set_lhn(on) BIND(C, name='oracle_set_lhn')
+    USE mo_run_config, ONLY: ldass_lhn
+    INTEGER(C_INT), VALUE :: on
+    ldass_lhn = (on == 1)
+  END SUBROUTINE oracle_set_lhn
 
   ! Segal-Khain equidistant table built by equi_table (3x5x129x11) + grids and 1/dx.
   SUBROUTINE oracle_sk_table(lt, x1, x2, x3, x4, odx) BIND(C, name='oracle_sk_table')

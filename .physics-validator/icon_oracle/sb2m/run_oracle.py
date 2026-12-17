@@ -99,6 +99,7 @@ class Oracle:
         self.lib.oracle_coefficients.argtypes = [_P]
         self.lib.oracle_sk_table.argtypes = [_P] * 6
         self.lib.oracle_mcrph.argtypes = [_I, _I, _D] + [_P] * (5 + 15 + 5 + 1)
+        self.lib.oracle_set_lhn.argtypes = [_I]
         self.lib.oracle_proc.argtypes = [_I, _I, _I, _D] + [_P] * 14
         self.lib.oracle_proc3.argtypes = [_I, _I, _I, _D] + [_P] * (len(PROC_IN) + len(PROC3_INOUT))
         self.lib.oracle_s2_coefficients.argtypes = [_I, _P]
@@ -559,13 +560,26 @@ def cmd_fixtures(args):
         np.savez(out / f"proc_{pid}_{name}.npz", dt=30.0, **{f"in_{k}": v for k, v in pin4.items()},
                  **{f"out_{k}": r[k] for k in PROC3_INOUT})
         n += 1
+    # stage S5: whole call with ice on the 16 mixed-phase columns (vote V76), default
+    # ldass_lhn = .FALSE. (qrsflux untouched), then the LHN arm (votes V73/V74) last
+    for lhn in (0, 1):
+        o.lib.oracle_set_lhn(lhn)
+        for dt in (30.0, 60.0):
+            res = o.mcrph(ice4, dt)
+            np.savez(out / f"mcrph_ice{'_lhn' if lhn else ''}_dt{int(dt)}.npz", dt=dt,
+                     **{f"in_{k}": v for k, v in ice4.items()},
+                     **{f"out_{k}": res[k] for k in INOUT_2D + PREC + ["qrsflux"]})
+            n += 1
+    o.lib.oracle_set_lhn(0)
     print(f"RESULT fixtures banked: {n} npz in {out} (iicephase={args.iicephase})")
 
 
 def cmd_compare(args):
     A, B = Path(args.a), Path(args.b)
     tot = bad = 0
-    na, nb = sorted(p.name for p in A.glob("*.npz")), sorted(p.name for p in B.glob("*.npz"))
+    keep = lambda p: not (args.skip and p.name.startswith(args.skip))   # noqa: E731  (vote V75)
+    na = sorted(p.name for p in A.glob("*.npz") if keep(p))
+    nb = sorted(p.name for p in B.glob("*.npz") if keep(p))
     if not na or na != nb:
         print(f"RESULT compare {A.name} vs {B.name}: FILE SETS DIFFER or empty ({len(na)} vs {len(nb)})")
         return 4
@@ -595,14 +609,14 @@ def cmd_compare(args):
 
 def cmd_switch_live(args):
     """Positive control: same inputs, finite outputs, and the switch moves tk or q_v."""
-    za, zb = np.load(Path(args.a) / "mcrph_cold.npz"), np.load(Path(args.b) / "mcrph_cold.npz")
+    za, zb = np.load(Path(args.a) / args.file), np.load(Path(args.b) / args.file)
     same_in = sorted(za.files) == sorted(zb.files) and all(
         za[k].dtype == np.float64 and np.array_equal(za[k].view(np.int64), zb[k].view(np.int64))
         for k in za.files if k.startswith("in_") or k == "dt")
     finite = all(np.isfinite(z[k]).all() for z in (za, zb) for k in z.files)
     moved = {k: int((za[k] != zb[k]).sum()) for k in ("out_tk", "out_qv")}
     ok = same_in and finite and sum(moved.values()) > 0
-    print(f"RESULT switch live: inputs identical {same_in}, finite {finite}, changed {moved} -> {ok}")
+    print(f"RESULT switch live {args.file}: inputs identical {same_in}, finite {finite}, changed {moved} -> {ok}")
     return 0 if ok else 1
 
 
@@ -617,9 +631,11 @@ def main():
     c = sp.add_parser("compare")
     c.add_argument("a")
     c.add_argument("b")
+    c.add_argument("--skip", default="", help="file-name prefix left out of the comparison")
     v = sp.add_parser("switch_live")
     v.add_argument("a")
     v.add_argument("b")
+    v.add_argument("--file", default="mcrph_cold.npz")
     args = ap.parse_args()
     if args.cmd == "switch_live":
         return cmd_switch_live(args)

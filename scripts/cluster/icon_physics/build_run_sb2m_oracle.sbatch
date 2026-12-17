@@ -13,7 +13,8 @@
 #   oracle : no -fdefault-real-8 (ICON's own build configs never set it; vote V1)
 #   r8     : -fdefault-real-8 control (default-real literals promoted)
 # Fixtures (iicephase=1 default config) on both; iicephase=0 control on the oracle build
-# (warm-domain check: the ice branch must be a no-op on these warm ice-free fixtures).
+# (warm-domain check: the ice branch must be a no-op on the warm ice-free fixtures, and must
+# change the S5 whole-call ice fixtures mcrph_ice_*).
 set -euo pipefail
 WT=/burg-archive/glab/users/pg2328/_icon_sb2m_wt
 ICON=/burg/glab/users/pg2328/icon-model-2026.10
@@ -99,8 +100,13 @@ $PY "$PV/run_oracle.py" fixtures "$OUT/build/r8/liboracle.so" "$OUT/fix_r8" || f
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/fix_warm0" --iicephase 0 || fail "fixtures iicephase0"
 # r8 vs oracle: recorded (default-real literal effect), not gating
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || true
-# warm-domain control: gating (stage-1 scope rests on it)
-$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_warm0" 2>&1 | tee "$OUT/compare_warm0.log" || fail "iicephase 1 vs 0 not bitwise on warm fixtures"
+# warm-domain control: gating (stage-1 scope rests on it); the S5 whole-call ice fixtures
+# mcrph_ice_* legitimately differ and are left out here (vote V75) ...
+$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_warm0" --skip mcrph_ice 2>&1 | tee "$OUT/compare_warm0.log" || fail "iicephase 1 vs 0 not bitwise on warm fixtures"
+# ... and must show the ice block live (same inputs, finite, tk or q_v changed)
+for f in mcrph_ice_dt30.npz mcrph_ice_dt60.npz; do
+  $PY "$PV/run_oracle.py" switch_live "$OUT/fix_oracle" "$OUT/fix_warm0" --file $f | tee -a "$OUT/compare_warm0.log" || fail "iicephase switch inert on $f"
+done
 # positive control: on cold columns with seeded ice the switch must change tk or q_v (same inputs)
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/cold1" --cold || fail "cold iicephase1"
 $PY "$PV/run_oracle.py" fixtures "$OUT/build/oracle/liboracle.so" "$OUT/cold0" --cold --iicephase 0 || fail "cold iicephase0"
