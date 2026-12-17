@@ -105,6 +105,12 @@ def aggregate(v, good, pos, n, fill):
     p, x = pos[m], np.asarray(v).ravel()[m]
     cnt = np.bincount(p, minlength=n)
     s = np.bincount(p, weights=x.astype(np.float64), minlength=n).astype(np.int64)  # exact below 2**53
+    return mean_count(s, cnt, fill)
+
+
+def mean_count(s, cnt, fill):
+    """(int16 mean s / cnt rounded half away from zero, fill where cnt == 0; uint16 cnt); raises outside int16/uint16."""
+    n = len(cnt)
     k = cnt > 0
     mean = np.full(n, fill, np.int64)
     mean[k] = np.sign(s[k]) * ((2 * np.abs(s[k]) + cnt[k]) // (2 * cnt[k]))
