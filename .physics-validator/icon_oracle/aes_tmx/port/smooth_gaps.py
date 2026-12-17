@@ -68,7 +68,12 @@ def main():
         for arm, outs in arms.items():
             print(case, arm, " ".join(f"{k}={max(v):.3e}" for k, v in outs.items()))
     if a.write:
-        pathlib.Path(a.write).write_text(json.dumps(g, indent=1) + "\n")
+        write_gaps(a.write, g)
+
+
+def write_gaps(path, g):
+    """Strict JSON: a NaN / inf gap raises instead of being written (codex round 5)."""
+    pathlib.Path(path).write_text(json.dumps(g, indent=1, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":

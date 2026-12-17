@@ -74,7 +74,8 @@ def test_nan_signed_zero_cases_reach_the_call_sites():
     through MAX(km_min, NaN).  Classic, where gfortran emitted MAX(0, x) as (x > 0) ? x : 0
     (RULES.md T2): column 11 (x = NaN) gives 0, column 12 (x = -0) gives +0; the
     source-order rule (a > b) ? a : b would give NaN and -0.  Classic column 13 (NaN
-    area): MIN(max_turb_scale, NaN) = NaN reaches km_ic."""
+    area): MIN(max_turb_scale, NaN) = NaN reaches km_ic.  Louis column 14 (area 0, N2 = 0):
+    q = NaN, 1 - Ri rPr = 1, mixing length 0: MAX(1, NaN) = NaN gives km_ic NaN, not 0."""
     louis, classic = (np.load(FIX / f"{c}.npz")["out_km_ic"] for c in ("nan_signed_zero", "nan_signed_zero_classic"))
     louis_c = np.load(FIX / "nan_signed_zero.npz")["out_km_c"]
     assert np.isnan(louis[10]).any() and np.isnan(louis_c[10]).any()
@@ -82,16 +83,17 @@ def test_nan_signed_zero_cases_reach_the_call_sites():
     z = classic[12][3:8]
     assert (z == 0.0).all() and not np.signbit(z).any()
     assert np.isnan(classic[13]).all()
+    assert np.isnan(louis[14][10:13]).all()
 
 
 # site -> an array that must differ when only that site's operands are swapped; None = no
-# input can tell the two orders apart (RULES.md T2): MAX(eps, mp) with mp = NaN also
-# multiplies the root by NaN, and MAX(1 - Ri rPr, q) has a NaN operand only when both are.
+# input can tell the two orders apart (RULES.md T2): MAX(eps, mp) differs only for mp = NaN,
+# which also multiplies the root (0.5 mp f), and eps > 0 rules out a signed-zero tie.
 SITE_WITNESS = {
     "classic_max0": "nan_signed_zero_classic/km_ic",
     "louis_eps": None,
     "louis_min1": "nan_signed_zero/km_ic",
-    "louis_max": None,
+    "louis_max": "nan_signed_zero/km_ic",
     "mixlen_min": "nan_signed_zero_classic/km_ic",
     "km_floor": "nan_signed_zero/km_c",
 }
@@ -206,18 +208,53 @@ def test_rest_state_gradients_are_finite():
         assert all(np.isfinite(np.asarray(x)).all() for x in (out, *g, t)), cfg
 
 
-def test_louis_float32_gradient_window_is_pinned():
-    """V29 KNOWN LIMITATION: in float32 the Louis term's derivative overflows just above the
-    1e-28 floor (dRi/dmp = -2 N2 / mp**2) and is finite again from mp ~ 1e-19 up."""
+def test_louis_smooth_float32_gradient_matches_float64():
+    """V30: the smooth default's Louis term differentiates in float32 to 1e-3 of the float64
+    derivative for realistic shear (ICON's form loses a factor ~2 at mp = 1e-10)."""
     cfg = tmx.IconTmxConfig()
     sw = tmx._switches(cfg)
-    f = lambda m, n: tmx.stability_term_louis(sw, m, n, tmx.rturb_prandtl(cfg), cfg.louis_constant_b,  # noqa: E731
-                                              jnp.float32(3.0), cfg.ri_abs_width)
-    n2 = jnp.full((1, 4), -1e-4, dtype=jnp.float32)
-    mp = jnp.asarray([[2e-28, 1e-19, 1e-10, 1e-4]], dtype=jnp.float32)
-    _, t = jax.jvp(f, (mp, n2), (jnp.ones_like(mp), jnp.zeros_like(n2)))
-    t = np.asarray(t)
-    assert not np.isfinite(t[0, 0]) and np.isfinite(t[0, 1:]).all(), t
+    rpr = tmx.rturb_prandtl(cfg)
+
+    def grads(dtype, mp, n2):
+        f = lambda m, n: tmx.stability_term_louis(sw, m, n, rpr, cfg.louis_constant_b,  # noqa: E731
+                                                  jnp.asarray(3.0, dtype), cfg.ri_abs_width)
+        m, n = jnp.asarray(mp, dtype), jnp.asarray(n2, dtype)
+        out, vjp = jax.vjp(f, m, n)
+        _, t = jax.jvp(f, (m, n), (jnp.ones_like(m), jnp.zeros_like(n)))
+        return np.asarray(vjp(jnp.ones_like(out))[0], np.float64), np.asarray(t, np.float64)
+    mp = np.array([[1e-10, 1e-8, 1e-6, 1e-4]] * 2)
+    n2 = np.array([[-1e-4] * 4, [1e-6] * 4])
+    (v32, t32), (v64, t64) = grads(jnp.float32, mp, n2), grads(jnp.float64, mp, n2)
+    np.testing.assert_allclose(t64, v64, rtol=1e-9)
+    np.testing.assert_allclose(v32, v64, rtol=1e-3)
+    np.testing.assert_allclose(t32, t64, rtol=1e-3)
+
+
+def test_switches_max_is_positively_homogeneous():
+    """V30 rests on max_rel(c a, c b) = c max_rel(a, b) for c > 0 (relative band)."""
+    sw = tmx._switches(tmx.IconTmxConfig())
+    a = jnp.linspace(-2.0, 2.0, 801)
+    b = jnp.full_like(a, 0.3)
+    for c in (1e-12, 0.5, 7.0):
+        np.testing.assert_allclose(np.asarray(sw.max(c * a, c * b)), c * np.asarray(sw.max(a, b)), rtol=1e-13, atol=0)
+
+
+def test_energy_budget_dissipation_factor():
+    """V31: heating = f * (kinetic energy the diffusion removed) + canopy melt; the rest,
+    (1 - f) of it, leaves the budget as in ICON.  Banked default (f = 1) and km_const_scaled (f = 0.6)."""
+    for case in ("default", "km_const_scaled"):
+        j, z = _bank(case)
+        f = float(z["set_dissipation_factor"])
+        dt = float(z["in_dtime"])
+        heat, dke, _, _ = tmx.update_energy_tendencies(dt, f, j("mair"), j("cvair"), j("q_snocpymlt"), j("u"),
+                                                       j("u_new"), j("v"), j("v_new"), j("temp"),
+                                                       jnp.zeros_like(j("temp")))
+        ke_loss = (0.5 * z["in_mair"] * (z["in_u"] ** 2 - z["in_u_new"] ** 2 + z["in_v"] ** 2
+                                         - z["in_v_new"] ** 2)).sum(axis=1) / dt
+        col = np.asarray(heat).sum(axis=1)
+        np.testing.assert_allclose(col, f * ke_loss - z["in_q_snocpymlt"], rtol=1e-12, atol=1e-9)
+        np.testing.assert_allclose(ke_loss - np.asarray(dke).sum(axis=1), (1.0 - f) * ke_loss, rtol=1e-9, atol=1e-9)
+    assert f == 0.6
 
 
 def test_louis_zero_shear_float32_derivatives_are_finite():

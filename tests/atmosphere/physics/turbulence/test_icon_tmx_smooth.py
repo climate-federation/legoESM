@@ -61,6 +61,12 @@ def test_km_floor_gap_isolated_and_entered():
     assert n == KM_FLOOR_COLUMNS, n
 
 
+def test_gap_writer_refuses_non_finite(tmp_path):
+    """codex round 5: the committed gap table is written strictly (no NaN / inf tokens)."""
+    with pytest.raises(ValueError):
+        sg.write_gaps(tmp_path / "g.json", {"c": {"all": {"km_ic": [float("nan")]}}})
+
+
 def test_every_switch_has_a_nonzero_gap_somewhere():
     """Non-vacuity of the gap table: every width field moves some banked output."""
     for field in tmx.TMX_WIDTH_FIELDS:

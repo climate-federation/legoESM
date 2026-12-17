@@ -21,7 +21,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | T1 | `(dzh*area)**0.33333_wp`, `**2._wp`, `**4._wp`, `(p0ref/p)**rd_o_cpd` | real(8), -O0 | `_pow` hook |
-| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0 emits one `maxsd`/`minsd` per site, `(p > q) ? p : q` / `(p < q) ? p : q`, but WHICH operand is `p` is the compiler's choice per call site (`banked/minmax_sites.txt`, disassembly): `MAX(eps_louis, mp)` -> `p = mp`; classic `MAX(0, x)` -> `p = x`; `MIN(1, f)`, `MAX(1 - Ri rPr, .)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` -> `p` = first operand. Helpers: compiled probe `banked/probe_minmax.npz` (two-variable MAX/MIN, NaN, +-0, +-inf) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` per site (hard), `Switches.max` (smooth) (V24; site order from the binary, round 3). Observability: an input distinguishes the order at `MAX(0, x)`, `MIN(1, f)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` (nan_* cases, one-site `--swap-site` controls must differ); at `MAX(eps_louis, mp)` (a NaN mp also multiplies the root) and `MAX(1 - Ri rPr, q)` (one operand NaN iff both) none can, those controls must stay bitwise |
+| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0 emits one `maxsd`/`minsd` per site, `(p > q) ? p : q` / `(p < q) ? p : q`, but WHICH operand is `p` is the compiler's choice per call site (`banked/minmax_sites.txt`, disassembly): `MAX(eps_louis, mp)` -> `p = mp`; classic `MAX(0, x)` -> `p = x`; `MIN(1, f)`, `MAX(1 - Ri rPr, .)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` -> `p` = first operand. Helpers: compiled probe `banked/probe_minmax.npz` (two-variable MAX/MIN, NaN, +-0, +-inf) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` per site (hard), `Switches.max` (smooth) (V24; site order from the binary, round 3). Observability: an input distinguishes the order at `MAX(0, x)`, `MIN(1, f)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` and `MAX(1 - Ri rPr, q)` (nan_* cases incl. an area-0 / N2-0 column giving q = NaN with 1 - Ri rPr = 1; one-site `--swap-site` controls must differ); at `MAX(eps_louis, mp)` none can (only mp = NaN differs, which also multiplies the root; eps > 0, no signed-zero tie), its control must stay bitwise (round 4 claimed the Louis MAX unobservable too: refuted by codex round 5) |
 | T3 | `tdma_solver_vec` (libiconmath) | no pivoting, no clamp | `thomas_solve(..., operation_order="icon_tdma")`: `c'=c/b`, `d'=d/b`, `m=1/(b-c'a)`, `c'=c*m`, `d'=(d-d'a)*m`, back sweep `x=d'-c'x(k+1)` (vote V3) |
 | T4 | vertical loop sum (`compute_internal_energy_vi`) | sequential, top to bottom | Python loop over levels from 0 |
 | T5 | `jk = 2..nlev` loops writing half levels; boundaries copied (`kh(1)=kh(2)`) | Smagorinsky_model, Assign_constant_eddy_viscosity | interior slice + `_pad_ends` |
@@ -133,7 +133,9 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V26 | floor-only stored gap on oracle km_ic (A) vs direct test only (B) vs new fixture (C) | A | A | A |
 | V27 | NaN / signed-zero oracle cases (A) vs helper probe only (B) | A | B | A |
 | V28 | smooth helper keeps NaN propagation although ICON's compiled `MAX(0, NaN)` = 0 (A, KNOWN DIFFERENCE) vs match ICON's 0 (B) | A | A | A |
-| V29 | float32 derivative overflow for 1e-28 < mp < ~1e-21: document + pin (B) vs reformulate the smooth form (A/C) | B | B | B |
+| V29 | RETRACTED (premise refuted, see V30): float32 derivative overflow for 1e-28 < mp < ~1e-21: document + pin (B) vs reformulate the smooth form (A/C) | B | B | B |
+| V30 | smooth default: 0.5 mp inside the homogeneous max_rel, convective branch without Ri (A) vs keep ICON form + document (B); measured fp32 JVP 7.2 / VJP 8.0 vs 14.4 at mp = 1e-10 | A | A | (see log) |
+| V31 | dissipation_factor < 1: keep ICON's update, document (1-f) KE leaving the budget + closure test (A) vs also return the residual (B) | A | A | (see log) |
 
 ## Review record
 
@@ -187,3 +189,13 @@ Round 4 (head 0d8b834ca8): codex FIX.
   NaN-area classic column added so `MIN(max_turb_scale, .)` is observable; the two sites no input
   can distinguish are asserted bitwise under their swap.
 - `--widths default` skipped the hard-only nan_* cases; gap JSON refuses non-finite values.
+Round 5 (head c1c97f2e1e): GLM SHIP (its calm-column counterexample Ri = 0/0 does not occur:
+the denominator is MAX(eps, mp) = eps > 0). codex FIX:
+- the Louis `MAX(1 - Ri rPr, q)` IS observable (q = NaN from a NaN / infinite Louis factor with
+  Ri = 0, finite mixing length) -> area-0 / N2-0 column, its swap control must differ; T2 corrected.
+- `smooth_gaps` wrote the committed table without the non-finite guard -> `write_gaps` strict + test.
+- dissipation_factor = 0.6 leaves 40 % of the KE loss outside the heat budget (ICON behaviour) ->
+  contract comment, docstring, closure test (V31).
+- the V29 fp32 test pinned only forward mode -> measured both modes: gradients are finite but WRONG
+  well outside the window (cancellation), V29 retracted; smooth default reformulated (V30), fp32
+  vs fp64 derivative test at 1e-3, positive-homogeneity test of the smooth MAX.

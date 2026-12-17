@@ -74,11 +74,14 @@ KNOWN DIFFERENCE (NaN input, vote V28): ICON's classic ``MAX(0, x)`` is compiled
 ``(x > 0) ? x : 0`` and returns 0 for ``x = NaN`` (mixing off, finite); the hard limit
 follows the binary, the smooth default returns NaN there (a NaN state surfaces).
 
-KNOWN LIMITATION (float32 gradients, vote V29): ``dRi/dmech_prod = -2 N2 / mech_prod**2``
-overflows float32 for ``1e-28 < mech_prod < ~sqrt(2 |N2| / 3.4e38)`` (``~1e-21`` at
-``|N2| = 1e-4``), so JVP / VJP of the Louis term are not finite there; values are,
-and x64 gradients are finite everywhere.  Realistic shear production is ``>= ~1e-10``;
-``mech_prod = 0`` is handled.
+Float32 gradients (votes V29 retracted, V30): ICON's ``0.5 mp (1 - Ri rPr)`` differentiates
+into a cancellation of two ``O(Ri)`` terms (float32 JVP 7.2 / VJP 8.0 against 14.4 at
+``mech_prod = 1e-10``, ``N2 = -1e-4``); the smooth default evaluates the Louis MAX on
+``0.5 mp``-scaled operands instead (identical in exact arithmetic) and matches the
+float64 derivative to 1e-3 from ``mech_prod = 1e-10`` up (test).  KNOWN LIMITATION: at the
+hard limit (ICON's form), and for ``1e-28 < mech_prod < ~1e-21`` on the quartic branch
+(``dRi/dmp = -2 N2 / mp**2`` overflows float32), float32 gradients are not reliable; use
+x64 there.  ``mech_prod = 0`` is handled.
 ``ICON_TMX_HARD_LIMIT`` recovers ICON bitwise on the banked fixtures under the
 oracle compare's glibc ``pow`` hook and XLA CPU flags (``.physics-validator/
 icon_oracle/aes_tmx/RULES.md``).
@@ -124,7 +127,9 @@ __physics_contract__ = {
         "so an upward flux is negative and moistens/warms the column); the CO2 tracer "
         "(itrac 4) uses +flux. No flux through the model top."
     ),
-    "conserves": ["tracer", "energy"],   # column totals change only by the surface flux
+    # column totals change only by the surface flux; energy closes for dissipation_factor = 1
+    # (ICON default), else (1 - f) of the diffused kinetic energy leaves the budget, as in ICON (V31)
+    "conserves": ["tracer", "energy"],
     "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_aes/tmx, libiconmath a66ba16b",
     "idealized_test": (
@@ -274,7 +279,15 @@ def stability_term_louis(sw, mech_prod, bruvais, rpr, louis_b, louis_factor, ri_
     # MAX(eps, mp) compiles as (mp > eps) ? mp : eps (RULES.md T2); stable_div: no 1/floor**2 in the derivative
     ri = stable_div(2.0 * bruvais, fmax(mech_prod, _EPS_LOUIS))
     louis = fmin(1.0, _pow(1.0 / (1.0 + louis_b * louis_factor * abs_tanh(ri, ri_abs_width)), _LOUIS_EXP))
-    return _sqrt0(0.5 * mech_prod * _max(sw, 1.0 - ri * rpr, louis))
+    if sw.w["limiter_rel_width"] == 0:
+        return _sqrt0(0.5 * mech_prod * _max(sw, 1.0 - ri * rpr, louis))
+    # Smooth default (vote V30): 0.5 mp moved inside the positively homogeneous max_rel,
+    # 0.5 mp (1 - Ri rPr) = 0.5 mp - rPr N2 mp / MAX(eps, mp), so the convective branch
+    # carries no Ri and its derivative no 0.5 (1 - Ri rPr) - 0.5 rPr mp dRi/dmp cancellation
+    # (float32 gradients were off by 2x at mp = 1e-10).  Equal to the ICON form in exact
+    # arithmetic; the eps floor stays hard (V21).
+    m = jnp.where(mech_prod > _EPS_LOUIS, 1.0, mech_prod / _EPS_LOUIS)
+    return _sqrt0(sw.max(0.5 * mech_prod - rpr * bruvais * m, 0.5 * mech_prod * louis))
 
 
 def smagorinsky_model(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice):
@@ -503,7 +516,9 @@ def update_energy_tendencies(dtime, dissipation_factor, mair, cvair, q_snocpymlt
     wind diffusion, ``0.5 mair f (u^2 - u_new^2 + v^2 - v_new^2) / dt`` [W/m^2], plus
     the snow-on-canopy melt heat ``-q_snocpymlt`` [W/m^2, surface input] in the lowest
     layer, added to the temperature tendency as ``heating / cvair``.  Returns
-    ``(heating, dissip_ke, tend_ta, new_ta)``."""
+    ``(heating, dissip_ke, tend_ta, new_ta)``.  Only the fraction ``f = dissipation_factor``
+    of the kinetic energy the wind diffusion removes becomes heat; ``(1 - f)`` of it leaves
+    the column energy budget, as in ICON (vote V31)."""
     rdtime = 1.0 / dtime
     dke = 0.5 * mair * dissipation_factor * rdtime * (
         _pow(u, 2.0) - _pow(u_new, 2.0) + _pow(v, 2.0) - _pow(v_new, 2.0))
