@@ -142,6 +142,23 @@ pc = where(pcape > 0.5 capethresh, pcape, 1), the zdken select in the MF (CUASCN
 (CUDDRAFN) class, the pwmean floor in the KE class, the one-sided cloud-depth onset sm.on, and
 -pos(-x) / pos(x) for min(x, 0) / max(0, x).
 
+Final dual review (2026-12-17) of a7a805f0a4..: codex round 1 FIX (6), fixed in ffb623c462: smooth
+rain fall-out fall speed read from lr wherever its weight is non-zero (was 1.0 below the weight's
+midpoint, a jump); Bergeron sqrt(zdt) and cloud-base sqrt(w2) use core.smooth.sqrt_c1 of the raw
+operand in smooth mode (sqrt of a C1 positive part is only C0 at its lower join; the bridge moves
+values by up to ~0.37 sqrt(w)); MAX(0, ZBUOF) operand order in the hard branch; flip_probe 'all'
+is not a glue-only control (reused IFS thermodynamics stays smooth).  OPEN (recorded, not
+changed): nonneg_precip's sdiv phase split could overflow its gradient in fp32 near zero flux
+(reused IFS helper shared with the OpenIFS port, tests are x64; codex round 2 re-raised it).
+Codex round 2: the organised-entrainment CAPE denominator guard moved from 0.5 zcapethresh to the
+centred window's lower edge zcapethresh - w/2 (weight exactly 0 below it: forward and gradient
+unchanged wherever the weight is non-zero, hard branch unchanged), so it never switches inside
+the blend for zcapethresh >= w/2 = 33.8 J/kg; below that (non-default tune) the window reaches
+pcape <= 0: OPEN.  GLM: melting and freezing
+both active for RTT < zten <= T < RTT + w/2 (6.5 mK band, mass conserved), the pqsen blend applies
+the melt weight twice (C1, exact at the hard limit), the CUASCN survival test mfu_k > 0 stays hard
+(R2, W1).
+
 ## Evidence
 
 - thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;

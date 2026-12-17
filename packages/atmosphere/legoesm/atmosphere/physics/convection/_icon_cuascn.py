@@ -27,9 +27,9 @@ test (KLAB = 2), mid-level initiation and survival, cloud-top survival (KE, mass
 buoyancy or lapse rate), the shallow no-condensation stop, the first-guess top, the
 T clamp [ZTU_MIN, ZTU_MAX], the division guards and the ZKEDKE_FLOOR/ZKE_FLOOR floors.
 
-KNOWN DIFFERENCE at the smooth default (votes W1-W2; banked/smooth_gaps.json, per column, pin
-99abe78791): every smooth-vs-oracle gap above 1e-3 comes from this module's MF class (CONFIRMED
-by making one class hard at a time).  (a) The detrainment bound de_n = sm.max(zdmfde,
+KNOWN DIFFERENCE at the smooth default (votes W1-W2; banked/smooth_gaps.json, per column,
+pin ffb623c462): every smooth-vs-oracle gap above 1e-3 comes from this module's MF class
+(CONFIRMED by making one class hard at a time).  (a) The detrainment bound de_n = sm.max(zdmfde,
 mfu1*(1 - zmfun)) sits up to ~w/4 above the hard max near a tie, so mfu1 + zdmfen - zdmfde can
 reach <= 0 and the hard survival test ends the cloud: three marginal clouds per arm lose
 convection (L32 c12, ktype 3; L137 c1, a one-level shallow cloud; L137 c3, ktype 3 with
@@ -169,8 +169,9 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
     ldcum = ldcum & (ktype != 3)
     zcapethresh = p["capethresh"] / jnp.maximum(1.0, jnp.sqrt(fac_entrorg))
     hi = sm.gt(pcape, zcapethresh, _W_CAPE)
-    # G4: finite pcape in the discarded lane (the weight is 0 below half the threshold)
-    pc = jnp.where(pcape > 0.5 * zcapethresh, pcape, 1.0)
+    # G4: finite pcape where the weight is exactly 0 (below the centred window's lower edge;
+    # the guard switches there, never inside the blend, for zcapethresh >= _W_CAPE / 2)
+    pc = jnp.where(pcape > zcapethresh - 0.5 * _W_CAPE, pcape, 1.0)
     zentrorg = sm.sel(hi, p["entrorg"] * sm.max(ZENTR_MIN, fac_entrorg * (zcapethresh / pc) ** 2, _W_ENTR),
                       p["entrorg"] * fac_entrorg)
     zdrain = jnp.where(land, ZDRAIN_LAND, ZDRAIN_SEA)
