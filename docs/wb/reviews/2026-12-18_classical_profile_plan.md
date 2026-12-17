@@ -1,0 +1,76 @@
+# Lead-5 preregistration — HOLD follow-up
+
+Owner authorized profiling only, SLURM account bb1596 (GPU partition maps to
+bb1596_gpu). No training, freezing, push, merge, or changes to v9 or the
+immutable runtime snapshot 7e641f9efd3c853f68369f9ff1f91e1b7ad6f9d8.
+Read handoff 4 including Claude/GLM HOLD and profile4/status.md.
+All results provisional pending their independent review in handoff 5.
+
+Cheapest first: inventory saved records and profiler availability; annotate
+surface resolver; repair plot limits and revise the proposal; CPU controls;
+GPU gradient-scene pilot, runtime trace, precision discriminator; conditional
+runtime attribution and 16-GPU repetitions only when justified by evidence.
+
+## Registered measurements
+
+1. Saved per-array gradient records, or minimal T63 VG rerun if absent:
+   flat zero-based leaf index, keystr path, shape, dtype, finite/nonzero flags,
+   maximum absolute gradient. Repeat January 1, April 1, July 1 2015 at 00 UTC
+   (days 0/90/181), same initialization, 12-step forecast, six-step adjoint.
+   Report exact-zero intersection and scene differences. Never infer globally
+   inert parameters or freeze. Missing cache/data is a failure, not zeros.
+2. One GPU, same program FWD/VG separately, one synchronized unprofiled warmup
+   then exactly one warm CUDA-profiler capture per arm. nsys CUDA trace includes
+   device kernels and runtime API launches; check trace has complete capture
+   and expected boundaries. Report number of kernel executions (including
+   library kernels), top-10 name-group share and top-10 individual invocation
+   share, summed GPU kernel time, capture wall time, kernel duration distribution,
+   FFT/BLAS/communication identifiable shares with unresolved names separate.
+   Few-heavy-kernel discriminator: top-10 name groups >50% of summed kernel
+   duration. This does not by itself prove a launch-latency bottleneck: report
+   kernel busy time versus capture span and profiler overhead explicitly.
+   Static HLO bounds are not runtime counts; no 16-GPU extrapolation.
+   If necessary use a reduced-size diagnostic with explicit grid/step stamps.
+3. GPU fp64 FWD/VG, same scene and inputs, smallest allocation that fits.
+   Absolute primal discrepancy <=1e-12 supports rounding/fusion explanation;
+   larger discrepancy rejects that explanation at this registered bar, subject
+   to an actual full-fp64 audit (hardcoded fp32 islands must be disclosed).
+   Failure to obtain a valid fp64 run triggers owner-authorized one-ulp FWD
+   input sensitivity control. Do not silently relax the threshold.
+4. Compile-only ZM on/off A/B, same settings except convection selection;
+   compare total static HLO kernel upper bound and ZM-attributed bound.
+   Nonzero total-count response with absent off-arm ZM metadata supports
+   attribution visibility; no response or persistent ZM metadata refutes it.
+   Disclose fusion/shared-solver shifts; never label this causal runtime cost.
+   Surface: record resolved selector and actual prescribed-flux path first.
+5. Conditional on few-heavy result: join kernel symbols to optimized-HLO
+   instructions and source metadata, with ambiguous/unmatched weight explicit.
+   Validate by name/coverage reconciliation and planted missing-source control.
+   Single-source fused-kernel ownership biases shares; generic library/solver
+   kernels retain separate ownership. Do not allocate unknown cost by guess.
+6. Set component figure bounds from cumulative stacked values; preserve all
+   components. Controls include a deliberately dominant sedimentation entry.
+7. Thin proposal only: 60 windows with deterministic staggered day of month,
+   240 ICs/pass, unchanged evaluation. Reduced-budget training is expected to
+   undertrain relative to v9. It is not expected to preserve v9 evaluation
+   skill. Preserve other approved proposal settings and production v9 bytes.
+
+For every GPU job >1 GPU-hour, state expected and capped allocated GPU-hours
+before submission, and why existing records/CPU cannot answer. One owned GPU
+allocation at a time; leave others alone; poll owned SLURM jobs every 10–15
+minutes until terminal status and inspect completion markers. CPU jobs may
+run while own GPU job is active. Every result gets an Okabe-Ito figure with
+units and SHA/date/n, raw provenance and tables; artifacts stay in profile5.
+
+## Detail votes
+
+Owner authorized execution now with author vote + VOTE-PENDING. Codex votes:
+reuse T63/stage1/six-step setup when it fits one A100-80; Jan/Apr/Jul scenes;
+one unprofiled warm call and one captured warm call; top-10 grouped and
+individual shares; >50% grouped heavy criterion; deterministic proposal days
+`1 + ((12*year_index + month_index)*11) % 28` (all months valid, broad days);
+data-derived figure upper limit = 1.08 times largest cumulative bar.
+All new detail choices: Claude/GLM VOTE-PENDING, no majority invented.
+Thin revision B itself already has Claude B + GLM B majority; author accepts B.
+Exact test deselect A has Claude A + GLM A + Codex A; retain visible exception
+and the unchanged v9 CI test. Other review findings stay open until measured.
