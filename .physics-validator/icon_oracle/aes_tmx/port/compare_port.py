@@ -167,11 +167,15 @@ def main():
         st = {k[4:]: z[k] for k in z.files if k.startswith("set_")}
         port = run_port(fx, config(st, a.widths))
         gaps[f.stem] = {}
+        banked = {k[4:] for k in z.files if k.startswith("out_")}
+        if banked != set(port):
+            print(f"{f.stem}: KEYS banked-only {sorted(banked - set(port))} port-only {sorted(set(port) - banked)}")
+            n_bad += 1
         for k in sorted(port):
             o, p = z[f"out_{k}"], np.asarray(port[k])
             n_tot += 1
-            if o.shape != p.shape:
-                print(f"{f.stem}/{k}: SHAPE {o.shape} vs {p.shape}")
+            if o.shape != p.shape or o.dtype != p.dtype:
+                print(f"{f.stem}/{k}: SHAPE/DTYPE {o.shape} {o.dtype} vs {p.shape} {p.dtype}")
                 n_bad += 1
                 continue
             nan = np.isnan(o)

@@ -25,6 +25,8 @@ ICON_SHA=7de853356c97db40d9f57105c58e72c3bf822cb0
 B=/burg/glab/users/pg2328/_icon_oracle_build
 IM=$B/ext/iconmath
 IM_SHA=a66ba16b446d4e816613532b14694368d2fc57b7
+FS=$B/ext/fortran-support
+FS_SHA=f15d8eb5e67487363e60f614d5b89b3748c694b2
 PV=$WT/.physics-validator/icon_oracle/aes_tmx
 CONDA=/burg-archive/glab/users/jn2808/.conda/envs/legoesm
 PY=$CONDA/bin/python
@@ -47,6 +49,8 @@ fi
 # compiled bytes must be the pinned commits' bytes, not local edits (codex round 3)
 [ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src dirty"; exit 2; }
 [ -z "$(git -C "$IM" status --porcelain --untracked-files=no)" ] || { echo "iconmath dirty"; exit 2; }
+[ "$(git -C "$FS" rev-parse HEAD)" = "$FS_SHA" ] || { echo "fortran-support not at $FS_SHA"; exit 2; }
+[ -z "$(git -C "$FS" status --porcelain --untracked-files=no)" ] || { echo "fortran-support dirty"; exit 2; }
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }

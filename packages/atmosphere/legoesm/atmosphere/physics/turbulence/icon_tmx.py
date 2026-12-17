@@ -219,6 +219,12 @@ def validate_config(cfg: IconTmxConfig) -> None:
         raise ValueError(f"IconTmxConfig.energy_type must be 1 or 2, got {cfg.energy_type!r}")
     for k in TMX_WIDTH_FIELDS:
         validate_smoothing_width(f"IconTmxConfig.{k}", getattr(cfg, k))
+    # C1 ranges (vote V33): a wider max_rel band contains the |a| cusp at a = 0 (w >= 2); a
+    # wider root bridge contains the |N2| cusp of its scale at mech_prod = 0 (w > 1)
+    if cfg.limiter_rel_width >= 2.0:
+        raise ValueError(f"IconTmxConfig.limiter_rel_width must be < 2, got {cfg.limiter_rel_width!r}")
+    if cfg.positive_part_rel_width > 1.0:
+        raise ValueError(f"IconTmxConfig.positive_part_rel_width must be <= 1, got {cfg.positive_part_rel_width!r}")
 
 
 def _switches(cfg):

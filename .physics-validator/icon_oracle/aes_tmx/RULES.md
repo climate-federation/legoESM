@@ -137,6 +137,7 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V30 | smooth default: 0.5 mp inside the homogeneous max_rel, convective branch without Ri (A) vs keep ICON form + document (B); measured fp32 JVP 7.2 / VJP 8.0 vs 14.4 at mp = 1e-10 | A | A | A |
 | V31 | dissipation_factor < 1: keep ICON's update, document (1-f) KE leaving the budget + closure test (A) vs also return the residual (B) | A | A | A |
 | V32 | float32 underflow of 0.5 mp q in very stable layers: document (B) vs reformulate as product of roots (A) | B | B | B |
+| V33 | width C1 bounds in validate_config: limiter_rel_width < 2, positive_part_rel_width <= 1 (A) vs document only (B) | A | A | (see log) |
 
 ## Review record
 
@@ -212,3 +213,6 @@ Round 7 (head c7b6764a9b): GLM SHIP. codex FIX: `icon_tdma` took the one-row sho
 length, not the broadcast system's (a singleton diagonal raised) -> broadcast length + residual
 test (fails on the old code: ValueError); the three-build comparator now requires equal keys,
 shapes and dtypes before comparing bytes (job 11795067 builds re-compared: BITWISE).
+Round 8 (head 67caa414d6): GLM SHIP. codex FIX: widths beyond the C1 ranges re-expose cusps ->
+validate_config bounds (V33) + tests; compare_port now fails on banked/port output-key mismatch and
+dtype mismatch; the build pins and checks fortran-support (f15d8eb5e6, clean) like ICON / iconmath.

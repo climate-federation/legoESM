@@ -144,12 +144,18 @@ def test_icon_tdma_order_solves_the_system():
         np.testing.assert_allclose(m @ xs[i], d[i], rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize("bad", [dict(solver_type=3), dict(energy_type=0), dict(limiter_rel_width=-0.1)])
+@pytest.mark.parametrize("bad", [dict(solver_type=3), dict(energy_type=0), dict(limiter_rel_width=-0.1),
+                                 dict(limiter_rel_width=2.0), dict(positive_part_rel_width=1.0 + 1e-12)])
 def test_validate_config_raises(bad):
     with pytest.raises(ValueError):
         tmx.validate_config(tmx.IconTmxConfig(**bad))
     with pytest.raises(ValueError):
         tmx.surface_energy_flux(3, 1.0, 1.0, 1.0)
+
+
+def test_validate_config_width_bounds_inclusive():
+    """V33: the C1 bounds themselves are legal where the band edge only touches the cusp."""
+    tmx.validate_config(tmx.IconTmxConfig(limiter_rel_width=2.0 - 1e-12, positive_part_rel_width=1.0))
 
 
 def _kh_default(j, z):
