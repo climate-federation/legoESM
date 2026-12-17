@@ -220,7 +220,7 @@ Measured on the bank, then (probe of every Switches.pos site, positive-part widt
   comparison on 02 puts column 8's gz0 at 0.00995 inside the tkvmini gz0 < 0.01 band (as
   R9); positive_part on 01 is skipped (no positive-part band reached on the bank's init
   call).
-- Z6 a/a/pending (revises Z5's comparison override): with gz0 = 0.00995 in any of the four
+- Z6 a/a/a (revises Z5's comparison override): with gz0 = 0.00995 in any of the four
   l_pat > 0 columns of call 02 the comparison width changes no derivative (5.4e-17: the
   tkvmini floor does not bind where the blend acts), so comparison on 02 is skipped and
   the inline tkvmini block became ``tkv_minimum`` (hard limit still bitwise) with its own
