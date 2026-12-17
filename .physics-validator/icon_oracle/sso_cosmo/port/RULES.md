@@ -29,7 +29,7 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 | S11 | `ztau2 + (ztau3 - ztau2) * zdelp / zdelpt` | interval empty when zdelpt = 0 | double-`where` guard (vote E3); never binds in the hard form |
 | S12 | INTENT(INOUT) `psso_gamma = MAX(psso_gamma, Gtsec)` | in place | floored copy; the oracle's in-place value checked by the compare (vote D8) |
 
-## Evidence (job 11796644, worktree e1619c50ef, `banked/manifest.txt`; re-run 11796815 at 80ce1e06f2, the last code change: same counts, gaps identical)
+## Evidence (job 11797791, worktree 15b22df172, `banked/manifest.txt`)
 
 - Oracle vs coverage build: 29/29 output arrays bitwise (4 fixtures x 7 outputs + lat mask).
 - Hard form (every width 0) vs oracle: 21/21 port outputs BITWISE (`dudt`, `dvdt`, `taux_sfc`,
@@ -42,9 +42,10 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 - Fixtures (`run_oracle.py`, vote D9, E4): `l90_default` (14 columns, ICON namelist defaults,
   dt 1200 s), `l60_enhanced` (7 columns, latitude-enhanced drag, minsso_gwd ramp, dt 360 s),
   `l90_strong` (`_COLS_A` with gkdrag 0.75, gkwake 3, gfrcrit 0.8, blockred 2: the top-level
-  tendency cap binds), `l90_bands` (8 band-landing columns placed by a NumPy replica of the
-  hard level search, vote F3: a placement aid only, checked by the bitwise compare and the
-  per-family gaps).
+  tendency cap binds), `l90_bands` (9 band-landing columns: 8 placed by a NumPy replica of the
+  hard level search, vote F3, and `cap_band`, vote KK1, placed with the hard port (top-level
+  tendencies linear in sigma, hard top abs(dudt) = 0.99500025 cap); placement aids only, checked
+  by the bitwise compare and the per-family gaps).
 - Coverage (gcov -b -c, `banked/coverage.txt`): every line executed except the `ldebug` print
   block (mo_sso_cosmo.f90:500-523, print-only). UNCOVERED branch arms (no fixture takes them;
   the bitwise result does not cover them): :784 / :785 (MIN with Nktopg = ke: kknu, mknub
@@ -70,7 +71,7 @@ side when fixtures change).
 | positive_part_rel_width | 0 / 0 / 0 | Phillips ratio 0.36, zeff 0.44 |
 | speed_width_m_s | 0 / 0 / 0 | calm window 0.88 and 0.067, critical level 3.4e-8 |
 | crossing_rel_width | 0 / 0 / 9.2e-16 (rounding) | envelope top 0.86, Ri shear floor column 1.5e-5 |
-| tendency_cap_rel_width | 0 / 0 / 0 (exact inside band, vote HH1) | 0 |
+| tendency_cap_rel_width | 0 / 0 / 0 (exact inside band, vote HH1) | cap_band 4.5e-4 (vote KK1) |
 | all default (production) | 3.3e-16 / 6.6e-21 / 1.2e-15 | 0.88 |
 
 Before vote E1 the symmetric `min_rel` on MIN(tau, tau_below) shrank the stress ~0.25 % per
@@ -192,6 +193,8 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | II3 | lower-level check of the dispatch test uses cp.same (shape, dtype, bytes) (codex round 27) | A | A | A | A |
 | JJ1 | helper test compares both cap bands to a closed form written in the test (t (2 - t), band min(w, 1)) at rtol 1e-12 (codex round 28) | A | A | A | A |
 | JJ2 | dispatch test requires finite hard and soft tendencies and a change at a top-level entry strictly inside the band (codex round 28) | A | A | A | A |
+| KK1 | default-width cap fixture: `cap_band` appended to `l90_bands` = strong_wind inputs with sigma 0.0897481 (hard top abs(dudt) 0.995 cap, mid-band); B new fixture, C target 0.999 (coordinator decision on codex 29) | A | A | A | A |
+| KK2 | tests: compare covers it, gaps re-banked, cap field back in test_gradients_at_the_default, dispatch case (l90_bands, 0.01), non-vacuity with the cap forced hard | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
@@ -214,7 +217,7 @@ Open findings (not fixed; no wrong number, vacuous test or broken contract shown
 
 | reviewer, round | finding | status |
 |---|---|---|
-| codex 29 (MEDIUM) | no fixture column has an unsaturated top-level tendency inside the DEFAULT cap band (0.01: (0.99 C, C)), so production dispatch of the soft cap is tested at widths 0.9 and 10 only | open: `_Sw.cap` selects on `wt == 0` alone (width-independent); closing it needs a new banked fixture column and an oracle rerun |
+| codex 29 (MEDIUM) | no fixture column has an unsaturated top-level tendency inside the DEFAULT cap band (0.01: (0.99 C, C)), so production dispatch of the soft cap is tested at widths 0.9 and 10 only | CLOSED (coordinator decision, votes KK1, KK2): `cap_band` column in `l90_bands` (gap 4.5e-4), dispatch test at (l90_bands, 0.01), check_grads at the default on it; oracle job 11797791 |
 | GLM 29 (LOW) | JJ1 band mask not asserted non-empty | open: non-empty today (band >= c/100, grid step c/1000) |
 | GLM 28 (MEDIUM) | soft-form evidence is port-internal (no Fortran soft form exists); the cap width plumbing is checked only against `_cap` | open: JJ1 closed form pins `_cap` independently |
 | GLM 28 (LOW) | check_grads tolerance is norm-relative over the whole column loss | open |

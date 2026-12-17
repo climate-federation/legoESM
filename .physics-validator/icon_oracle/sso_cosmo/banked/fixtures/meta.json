@@ -108,7 +108,8 @@
    "floor_band",
    "crit_band",
    "ratio_band",
-   "zeff_band"
+   "zeff_band",
+   "cap_band"
   ]
  }
 }
