@@ -188,3 +188,11 @@ def test_subfloor_positive_species_inventory_is_preserved():
     out, _, _ = conserving_positive(tr, jnp.ones(3), 1.0,
                                     theta=jnp.full(tr.shape[:-1], 290.0), exner=jnp.ones(3))
     np.testing.assert_array_equal(out[..., 1], tr[..., 1])
+
+
+@pytest.mark.parametrize("n_water", [0, 7])
+def test_invalid_water_slot_layout_is_refused(n_water):
+    tr = jnp.zeros((1, 1, 3, 9))
+    with pytest.raises(ValueError, match="requires 1..6 water mass slots"):
+        conserving_positive(tr, jnp.ones(3), 40.0, n_water,
+                             theta=jnp.full(tr.shape[:-1], 290.0), exner=jnp.ones(3))
