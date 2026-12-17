@@ -29,7 +29,7 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 | S11 | `ztau2 + (ztau3 - ztau2) * zdelp / zdelpt` | interval empty when zdelpt = 0 | double-`where` guard (vote E3); never binds in the hard form |
 | S12 | INTENT(INOUT) `psso_gamma = MAX(psso_gamma, Gtsec)` | in place | floored copy; the oracle's in-place value checked by the compare (vote D8) |
 
-## Evidence (job 11795078, worktree e0768d3d2e, `banked/manifest.txt`)
+## Evidence (job 11795116, worktree 013e40c74d, `banked/manifest.txt`)
 
 - Oracle vs coverage build: 29/29 output arrays bitwise (4 fixtures x 7 outputs + lat mask).
 - Hard form (every width 0) vs oracle: 21/21 port outputs BITWISE (`dudt`, `dvdt`, `taux_sfc`,
@@ -37,8 +37,8 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
   (ICON's in-place gamma equals MAX(gamma, 1e-7); `pvdis` identically 0), reported together
   as 29/29 by `compare_port.py`. The bitwise claim holds under the configuration above (x64,
   SSE4_2 without algsimp, glibc hooks, ICON constants).
-- Mutant controls (vote H4): Phillips B coefficient 0.18 -> 0.19: 13/29 bitwise, exit 4;
-  breaking-top threshold 1.5 -> 1.4: 27/29 bitwise, exit 4. The compare can fail.
+- Mutant controls (vote H4): Phillips B coefficient 0.18 -> 0.19: 5/21 port outputs bitwise, exit 4;
+  breaking-top threshold 1.5 -> 1.4: 19/21 port outputs bitwise, exit 4. The compare can fail.
 - Fixtures (`run_oracle.py`, vote D9, E4): `l90_default` (14 columns, ICON namelist defaults,
   dt 1200 s), `l60_enhanced` (7 columns, latitude-enhanced drag, minsso_gwd ramp, dt 360 s),
   `l90_strong` (`_COLS_A` with gkdrag 0.75, gkwake 3, gfrcrit 0.8, blockred 2: the top-level
