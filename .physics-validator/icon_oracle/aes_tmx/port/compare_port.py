@@ -206,8 +206,9 @@ def main():
     if n_schema:       # schema mismatch fails every mode, before any gap report is written
         print(f"RESULT SCHEMA MISMATCH: {n_schema}")
         raise SystemExit(1)
-    if a.widths == "default" and not all(np.isfinite(v).all() for c in gaps.values() for v in c.values()):
-        print("RESULT NON-FINITE GAP")       # smooth mode runs the finite fixtures only: gaps must be finite
+    if any(not np.isfinite(v).all() for case, c in gaps.items() if not case.startswith("nan_")
+           for v in c.values()):
+        print("RESULT NON-FINITE GAP")       # finite fixtures: fails every mode, --mutant / --swap-site too
         raise SystemExit(1)
     if a.gap_json:
         pathlib.Path(a.gap_json).write_text(json.dumps(gaps, indent=1, allow_nan=False))

@@ -243,3 +243,7 @@ Round 12 (head 6eaae757e5): GLM SHIP. codex FIX: float32 forward-mode overflow o
 bridge in the subnormal-adjacent range (measured; documented + finite side pinned, V34); the energy
 test now uses an independent cvair (ICON's snapshot semantics, V35); hard mode also refuses
 non-finite outputs outside the nan_* cases (V36).
+Round 13 (head 03b4aa02a9): GLM SHIP. codex FIX: the non-finite gate now fails every mode for
+finite fixtures, including --mutant / --swap-site (old: hard-mode controls could exit 0 on a NaN);
+the source-text assertion is replaced by a behavioural test (NaN in a copied finite fixture,
+modes hard / --mutant / default), which fails on the round-13 head in the hard and --mutant arms.

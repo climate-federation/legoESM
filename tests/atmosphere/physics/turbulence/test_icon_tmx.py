@@ -356,5 +356,18 @@ def test_compare_port_smooth_mode_refuses_matched_non_finite():
     assert cp.column_gap(o, o.copy(), require_finite=False) is None
     assert cp.column_gap(o, o.copy(), require_finite=True) == [np.inf, np.inf]
     assert cp.column_gap(o[:1, :1], o[:1, :1].copy(), require_finite=True) is None
-    src = (PV / "port" / "compare_port.py").read_text()      # V36: finite required except nan_* cases
-    assert 'column_gap(o, p, not f.stem.startswith("nan_"))' in src
+
+
+@pytest.mark.parametrize("flags", [[], ["--mutant"], ["--widths", "default"]])
+def test_compare_port_fails_on_non_finite_in_finite_fixture(tmp_path, flags):
+    """V36, codex round 13 (behavioural): a NaN in a finite fixture's banked output fails the
+    compare in every mode, including the --mutant control whose mismatches are otherwise allowed."""
+    z = dict(np.load(FIX / "default.npz"))
+    z["out_km_c"] = z["out_km_c"].copy()
+    z["out_km_c"][0, 0] = np.nan
+    np.savez(tmp_path / "default.npz", **z)
+    env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp", JAX_ENABLE_X64="1",
+               JAX_PLATFORMS="cpu")
+    r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(tmp_path), *flags],
+                       capture_output=True, text=True, env=env, timeout=1800)
+    assert r.returncode == 1 and "RESULT NON-FINITE GAP" in r.stdout, r.stdout[-2000:] + r.stderr[-2000:]
