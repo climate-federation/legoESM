@@ -203,17 +203,28 @@ Measured on the bank, then (probe of every Switches.pos site, positive-part widt
   recorded as a KNOWN DIFFERENCE under the existing rule, not narrowed.
 - Z3 a/a/a: eager-vs-jit parity at rtol 1e-9, atol 1e-12 * max|output| per array
   (tketens cancellation differs by 2.5e-17 on values ~1e-9).
-- Z4 a/a/pending: check_grads runs on the un-jitted function.  jaxlib 0.9.1's CPU backend
+- Z4 a/a/a: check_grads runs on the un-jitted function.  jaxlib 0.9.1's CPU backend
   segfaults (read of address 0x1 inside XLA-generated code) running the jitted
   reverse-over-forward program of a time-step call at the default XLA optimisation;
   eager and --xla_backend_optimization_level=0 pass; eigen single-thread,
   parallel_codegen_split_count=1 and max_isa=SSE4_2 still crash; each derivative program
-  alone runs.  KNOWN ISSUE for jitted second-order (HVP) use on CPU.
-- Z5 a/a/pending: gradient cases are the init call 01 and the first step 02 for every
+  alone runs.  KNOWN ISSUE for jitted second-order (HVP) use on CPU.  Bisected further:
+  first order too: jax.vjp(jax.jit(turbdiff)) evaluated outside jit segfaults on time-step
+  call 02 when rcld carries cotangent (any level range; tke, tkvm, tkvh, tketens, edr,
+  len_scale, zvari, rhon, tket_hshr alone and the sum of all outputs run); level 0 passes;
+  turb_cloud, adjust_satur_equil and the rcld smoothing alone pass; turbtran's 13 outputs
+  pass.  jit of the VJP (the tests' R7 form, and the training pattern) runs.  Recorded in
+  the module docstring.
+- Z5 a/a/a: gradient cases are the init call 01 and the first step 02 for every
   field; a gap counts only above 1e-12 (round-off satisfied the old "> 0" guard);
   comparison on 02 puts column 8's gz0 at 0.00995 inside the tkvmini gz0 < 0.01 band (as
   R9); positive_part on 01 is skipped (no positive-part band reached on the bank's init
   call).
+- Z6 a/a/pending (revises Z5's comparison override): with gz0 = 0.00995 in any of the four
+  l_pat > 0 columns of call 02 the comparison width changes no derivative (5.4e-17: the
+  tkvmini floor does not bind where the blend acts), so comparison on 02 is skipped and
+  the inline tkvmini block became ``tkv_minimum`` (hard limit still bitwise) with its own
+  gradient test at gz0 below / inside / above the band, floors binding.
 
 ## Harness rules (audit record)
 

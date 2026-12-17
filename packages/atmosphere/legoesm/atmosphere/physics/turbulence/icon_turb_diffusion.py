@@ -24,6 +24,16 @@ The smooth MIN/MAX never cross the hard bound (min_rel <= min, max_rel >= max) a
 smooth positive part lies in [0, MAX(x, 0)], so tkvh >= con_h, tkvm and tkvh stay above
 the tkvmini floors and the updated TKE**2/2 stays >= 0.
 
+KNOWN ISSUE (jax/jaxlib 0.9.1, CPU, measured on the banked time-step calls): the VJP of
+``jax.jit(turbdiff)`` evaluated outside jit (``jax.vjp(jax.jit(f), ...)`` then the
+pullback) segfaults inside XLA-generated code when the rcld output carries cotangent, and
+so does the jitted reverse-over-forward (second-order) program; both run with
+``--xla_backend_optimization_level=0``, eagerly, or with the VJP itself jitted
+(``jax.jit(lambda x: jax.vjp(f, x)[1](ct))``), and turbtran is not affected.  Each piece
+(turb_cloud, adjust_satur_equil, the rcld smoothing) differentiates alone: an XLA CPU
+optimisation miscompile of the whole program (vote Z4).  Jit the gradient, not only the
+function.
+
 Ported path (votes T1, T5b): mo_nwp_turbdiff_interface's call with iini = 1 (the
 initialisation in mo_nwp_phy_init) or 0, ltkeinp = l3dturb = lrunscm = F, lrunsso =
 lruncnv = T, no canopy (c_big/c_sml/r_air absent, kcm = ke1), edr and tur_len_scale
@@ -141,6 +151,35 @@ def _cumsum_up(dicke, bottom):
 
     _, ys = jax.lax.scan(step, bottom, dicke.T, reverse=True)
     return ys.T
+
+
+def tkv_minimum(cfg, *, lini, hhl, gz0, l_pat, tkred_sfc, tkred_sfc_h, xri, trop_mask,
+                innertrop_mask, tkvm, tkvh):
+    """turbdiff's lower limits of tkvm/tkvh (imode_tkvmini = 2) at Fortran k = 2..ke:
+    ``xri``, ``tkvm``, ``tkvh`` on those levels; returns the limited (tkvm, tkvh).  The
+    MERGE on gz0 < 0.01 .AND. l_pat > 0 is smoothed with the comparison width (vote U4)."""
+    sw = tu.switches(cfg)
+    val1 = fmax(tu.CON_M, cfg.tkmmin)
+    val2 = fmax(tu.CON_H, cfg.tkhmin)
+    if not lini:
+        dz = hhl[:, 1:-1] - hhl[:, -1:]
+        smooth = and_(sw.cgt(gz0 < _TKV_GZ0_SMOOTH, _TKV_GZ0_SMOOTH, gz0), l_pat > 0.0)  # U4
+        fakt1 = if_(smooth[:, None], _TKV_LND_FAC * dz, _TKV_OFS + _TKV_HGT_FAC * dz)
+        fakt1 = tkred_sfc[:, None] * fakt1
+        fakt2 = tkred_sfc_h[:, None] * fakt1
+        val1 = val1 * sw.min(_TKV_XRI_MAX, sw.max(_TKV_XRI_MIN, sw.min(1.0, fakt1) * xri))
+        val2 = val2 * sw.min(_TKV_XRI_MAX, sw.max(_TKV_XRI_MIN, sw.min(1.0, fakt2) * xri))
+        if cfg.tkhmin_strat > 0.0 or cfg.tkmmin_strat > 0.0:
+            z = hhl[:, 1:-1]
+            fakt = fmin(1.0, _STR_HGT_FAC * fmax(0.0, z - _STR_BASE))
+            x4 = 1.0 - _Z1D3 * trop_mask[:, None] * fmin(
+                1.0, _STR_HGT_FAC * fmax(0.0, _STR_TROP - z))
+            x4i = 1.0 - _Z2D3 * innertrop_mask[:, None] * fmin(
+                1.0, _STR_HGT_FAC * fmax(0.0, _STR_INNERTROP - z))
+            fakt = fakt * sw.min(x4 * _STR_X4_FAC, sw.max(_STR_SQRT_MIN, jnp.sqrt(xri)))
+            val1 = sw.max(val1, cfg.tkmmin_strat * fmin(x4, x4i) * fakt)   # x4, x4i: S2
+            val2 = sw.max(val2, cfg.tkhmin_strat * x4 * fakt)
+    return sw.max(val1, tkvm), sw.max(val2, tkvh)
 
 
 def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_pat, t_g,
@@ -295,28 +334,12 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
     tke = tke.at[:, 0, ntur].set(tke[:, 1, ntur])
 
     # --- lower limits of the diffusion coefficients (imode_tkvmini = 2) ---
-    val1 = fmax(tu.CON_M, cfg.tkmmin)
-    val2 = fmax(tu.CON_H, cfg.tkhmin)
-    if not lini:
-        dz = hhl[:, kf] - hhl[:, ke:]
-        smooth = and_(sw.cgt(gz0 < _TKV_GZ0_SMOOTH, _TKV_GZ0_SMOOTH, gz0), l_pat > 0.0)  # U4
-        fakt1 = if_(smooth[:, None], _TKV_LND_FAC * dz, _TKV_OFS + _TKV_HGT_FAC * dz)
-        fakt1 = tkred_sfc[:, None] * fakt1
-        fakt2 = tkred_sfc_h[:, None] * fakt1
-        val1 = val1 * sw.min(_TKV_XRI_MAX, sw.max(_TKV_XRI_MIN, sw.min(1.0, fakt1) * xri))
-        val2 = val2 * sw.min(_TKV_XRI_MAX, sw.max(_TKV_XRI_MIN, sw.min(1.0, fakt2) * xri))
-        if cfg.tkhmin_strat > 0.0 or cfg.tkmmin_strat > 0.0:
-            z = hhl[:, kf]
-            fakt = fmin(1.0, _STR_HGT_FAC * fmax(0.0, z - _STR_BASE))
-            x4 = 1.0 - _Z1D3 * trop_mask[:, None] * fmin(
-                1.0, _STR_HGT_FAC * fmax(0.0, _STR_TROP - z))
-            x4i = 1.0 - _Z2D3 * innertrop_mask[:, None] * fmin(
-                1.0, _STR_HGT_FAC * fmax(0.0, _STR_INNERTROP - z))
-            fakt = fakt * sw.min(x4 * _STR_X4_FAC, sw.max(_STR_SQRT_MIN, jnp.sqrt(xri)))
-            val1 = sw.max(val1, cfg.tkmmin_strat * fmin(x4, x4i) * fakt)   # x4, x4i: S2
-            val2 = sw.max(val2, cfg.tkhmin_strat * x4 * fakt)
-    tkvm = tkvm.at[:, kf].set(sw.max(val1, tkvm[:, kf]))
-    tkvh = tkvh.at[:, kf].set(sw.max(val2, tkvh[:, kf]))
+    tkvm_k, tkvh_k = tkv_minimum(cfg, lini=lini, hhl=hhl, gz0=gz0, l_pat=l_pat,
+                                 tkred_sfc=tkred_sfc, tkred_sfc_h=tkred_sfc_h, xri=xri,
+                                 trop_mask=trop_mask, innertrop_mask=innertrop_mask,
+                                 tkvm=tkvm[:, kf], tkvh=tkvh[:, kf])
+    tkvm = tkvm.at[:, kf].set(tkvm_k)
+    tkvh = tkvh.at[:, kf].set(tkvh_k)
 
     if not lini:
         # --- implicit TKE diffusion with the circulation term (imode_tkediff = 2) ---

@@ -25,6 +25,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 from jax.test_util import check_grads  # noqa: E402
+from legoesm.atmosphere.physics.turbulence import icon_turb_diffusion as td  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as it  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -44,12 +45,12 @@ STATE = ("u", "v", "t", "qv", "qc", "tke", "tkvm", "tkvh", "rcld", "t_g", "qv_s"
 STEP_STATE = STATE + ("tketens", "hdef2", "hdiv", "ut_sso", "vt_sso")
 GRAD_CALLS = ("01_turbdiff.npz", "02_turbdiff.npz")   # init and first time step (vote Z5)
 GAP_MIN = 1e-12   # a gap at or below this is round-off, not a switch in its band (Z5)
-# Where a field has no gap on a case (vote Z5): comparison on 02 puts column 8's gz0
-# (l_pat 0.3 > 0) inside the band of tkvmini's gz0 < 0.01, as turbtran's vote R9 does.
-IN_BAND = {"comparison_rel_width": {"02_turbdiff.npz": {"gz0": (8, 0.00995)}}}
-# No positive-part band is reached on the bank's init call (gaps <= 1e-16); covered on
-# 02 and by test_edge_states_have_finite_gradients (vote Z5).
-SKIP = {("positive_part_rel_width", "01_turbdiff.npz")}
+# Cases where the field has no gap on the bank (votes Z5, Z6): no positive-part band is
+# reached on the init call (covered on 02); no comparison switch carries derivative on the
+# time-step call, not even tkvmini's gz0 < 0.01 with gz0 put inside its band (5e-17 in
+# all four l_pat > 0 columns; covered on 01 and by test_tkvmini_gz0_switch_gradient).
+SKIP = {("positive_part_rel_width", "01_turbdiff.npz"),
+        ("comparison_rel_width", "02_turbdiff.npz")}
 CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-6, "rtol": 1e-3}   # AES graupel test values
 
 
@@ -75,13 +76,11 @@ def test_default_gap_per_column_is_the_recorded_one(field, name):
         assert np.array_equal(gap > 0.0, rec > 0.0), k
 
 
-def _relative_fn(name, widths, override=None):
+def _relative_fn(name, widths):
     """Every output (flattened, normalised per array by its hard-limit max) as a function
-    of relative perturbations ``x (1 + u)`` of the state inputs and of the overridden
-    ones; ``override``: {input: (column, value)}."""
+    of relative perturbations ``x (1 + u)`` of the state inputs."""
     c, a = CALLS[name]
-    a = dict(a, **{k: a[k].at[i].set(v) for k, (i, v) in (override or {}).items()})
-    state = (STATE if c["linit"] == 1 else STEP_STATE) + tuple(override or ())
+    state = STATE if c["linit"] == 1 else STEP_STATE
     hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
     norm = {k: 1.0 / max(float(np.abs(v).max()), 1e-300) for k, v in hard.items()}
     run = sg.diff_fn(it.IconTurbConfig()._replace(**widths), c)
@@ -96,12 +95,10 @@ def _relative_fn(name, widths, override=None):
 @pytest.mark.parametrize("field", sorted(DEFAULTS))
 def test_gradients_at_the_default(field, name):
     if (field, name) in SKIP:
-        pytest.skip("no positive-part band reached on the bank's init call (vote Z5)")
-    over = IN_BAND.get(field, {}).get(name)
-    if over is None:
-        assert max((v for o in GAPS[field][name].values() for v in o.values()),
-                   default=0.0) > GAP_MIN, f"{field} has no gap on {name}: test would be vacuous"
-    f, us = _relative_fn(name, DEFAULTS, over)
+        pytest.skip("the field has no gap and no in-band case on this call (votes Z5, Z6)")
+    assert max((v for o in GAPS[field][name].values() for v in o.values()),
+               default=0.0) > GAP_MIN, f"{field} has no gap on {name}: test would be vacuous"
+    f, us = _relative_fn(name, DEFAULTS)
     # un-jitted: jaxlib 0.9.1's CPU backend segfaults in the jitted reverse-over-forward
     # program of a time-step call at the default XLA optimisation (passes at
     # --xla_backend_optimization_level=0 and eager; vote Z4)
@@ -109,13 +106,34 @@ def test_gradients_at_the_default(field, name):
     f = jax.jit(f)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, *us).shape)
     g = jax.jit(lambda *v: jax.vjp(f, *v)[1](ct))(*us)
-    fh = jax.jit(_relative_fn(name, dict(DEFAULTS, **{field: 0.0}), over)[0])
+    fh = jax.jit(_relative_fn(name, dict(DEFAULTS, **{field: 0.0}))[0])
     gh = jax.jit(lambda *v: jax.vjp(fh, *v)[1](ct))(*us)
     assert all(np.isfinite(np.asarray(x)).all() for x in g)
     assert all(np.isfinite(np.asarray(x)).all() for x in gh)
     gmax = max(float(jnp.abs(x).max()) for x in g)
     assert max(float(jnp.abs(x - y).max()) for x, y in zip(g, gh)) > 1e-6 * gmax, \
         f"{field}: its smoothing carries no derivative on {name}"
+
+
+@pytest.mark.parametrize("gz0", [0.0095, 0.00995, 0.0105])
+def test_tkvmini_gz0_switch_gradient(gz0):
+    """tkvmini's MERGE on gz0 < 0.01 .AND. l_pat > 0 (vote U4) with the floors binding
+    (tkvm, tkvh tiny): band 0.0098 < gz0 < 0.01 (comparison width 0.01, scale |gz0| +
+    0.01); derivative w.r.t. gz0 non-zero exactly inside it, where the hard one is 0
+    (vote Z6, as turbtran's G2)."""
+    cfg = it.IconTurbConfig()._replace(**sg.one_field("comparison_rel_width"))
+    one, two = jnp.ones(1), jnp.ones((1, 2))
+
+    def f(g):
+        return jnp.concatenate(td.tkv_minimum(
+            cfg, lini=False, hhl=jnp.asarray([[30.0, 20.0, 10.0, 0.0]]), gz0=g,
+            l_pat=0.3 * one, tkred_sfc=one, tkred_sfc_h=one, xri=two, trop_mask=0 * one,
+            innertrop_mask=0 * one, tkvm=1e-6 * two, tkvh=1e-6 * two), axis=1)
+    g = jnp.asarray([gz0])
+    check_grads(f, (g,), **CHECK)
+    d = jax.jacfwd(f)(g)
+    assert np.isfinite(np.asarray(d)).all()
+    assert (float(jnp.abs(d).max()) > 0.0) == (gz0 == 0.00995)
 
 
 def test_eager_vs_jit_parity_at_the_default():
