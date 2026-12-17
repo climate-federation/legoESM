@@ -156,6 +156,16 @@ def test_clamp01_bounded_exact_c1():
             np.testing.assert_allclose(float(dg(x + e)), want, atol=1e-6)
 
 
+@pytest.mark.parametrize("w", [0.5, 2.0])
+def test_clamp01_endpoints_at_wide_bands(w):
+    """Endpoints stay exact and the clamp bounded at any accepted width (vote GG2)."""
+    f = jnp.linspace(-2.0, 3.0, 5001)
+    c = np.asarray(isso._clamp01(f, w))
+    fn = np.asarray(f)
+    assert c.min() >= 0.0 and c.max() <= 1.0
+    assert np.all(c[fn <= 0.0] == 0.0) and np.all(c[fn >= 1.0] == 1.0)
+
+
 def test_stdh_derivative_through_zeff_switch():
     """zeff = pp(3 stdh - zblock) (vote V2): derivative w.r.t. stdh alone, (u, v, T) held
     fixed, checked against finite differences and changed by the positive-part width alone."""

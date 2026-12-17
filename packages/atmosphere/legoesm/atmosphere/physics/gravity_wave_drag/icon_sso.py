@@ -270,7 +270,9 @@ def _sel(m, a, b):
 
 
 def _clamp01(f, w):
-    """C1 clamp of ``f`` into [0, 1]: exact on [w, 1 - w], 0 below 0, 1 above 1 (votes J1, K3)."""
+    """C1 clamp of ``f`` into [0, 1]: exact on [w, 1 - w], 0 below 0, 1 above 1 (votes J1, K3).
+    The band is min(w, 0.5) so 0 and 1 stay exact at every accepted width (vote GG2)."""
+    w = min(w, 0.5)
     return 1.0 - positive_part_rel(1.0 - positive_part_rel(f, 1.0, w), 1.0, w)
 
 

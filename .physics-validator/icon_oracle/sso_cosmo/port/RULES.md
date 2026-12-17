@@ -181,6 +181,8 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | DD1 | each fixture's parameters and dt checked exactly against the generator in both comparators (codex round 21) | A | A | A | A |
 | EE1 | every fixture latitude added to the oracle mask sweep; each column's banked mask checked against it in both comparators (codex round 22) | A | A | A | A |
 | FF1 | banked lat_mask inputs must equal the oracle sweep lookup bitwise (codex round 23) | A | A | A | A |
+| GG1 | ICON constants pinned (g 9.80665, R_d 287.04, c_pd 1004.64); oracle build and bank meta must equal them (codex round 24) | A | A | A | A |
+| GG2 | `_clamp01` band min(w, 0.5): exact endpoints at every accepted crossing width; no-op for w <= 0.5 | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),

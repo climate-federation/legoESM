@@ -33,6 +33,10 @@ ICON_DEFAULT = dict(gkdrag=0.075, gkdrag_enh=0.075, gkwake=1.5, grcrit=0.25, grc
 IN = ("p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
       "sigma", "lat_mask", "sfcfric_fac")
 OUT = ("dudt", "dvdt", "taux_sfc", "tauy_sfc", "pvdis")
+# ICON 2026.10 mo_physical_constants as the compiled oracle returns them (vote GG1): the bank's
+# meta constants must equal these, and so must the oracle build's
+ICON_CONSTANTS = {"g": 9.80665, "R_d": 287.04, "c_pd": 1004.64}  # const-ok: pinned ICON oracle constants, not model physics
+
 # every latitude a fixture column uses: the oracle masks them in the sweep archive, and the
 # comparators check each column's banked mask against it (vote EE1)
 FIXTURE_LATS_DEG = (-60.0, -50.0, -40.0, -20.0, -12.0, 0.0, 5.0, 10.0, 15.0, 20.0, 30.5, 35.0,
@@ -312,6 +316,8 @@ def check_inputs(name, z, meta, lat):
     parameters and timestep exactly (DD1)."""
     a, prm, dt = next((a, p, t) for n, a, p, t, _ in fixtures(meta["constants"], _SweepMask(lat))
                       if n == name)
+    if meta["constants"] != ICON_CONSTANTS:
+        raise ValueError(f"bank constants {meta['constants']} != pinned ICON {ICON_CONSTANTS}")
     if meta[name]["params"] != prm or meta[name]["dt"] != dt:
         raise ValueError(f"fixture {name}: parameters/dt are not the generator's")
     bad = [k for k in a if not (                 # masks are oracle copies: bitwise (FF1)
@@ -370,6 +376,8 @@ def cmd_fixtures(lib, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     o = Oracle(lib)
     consts = o.constants()
+    if consts != ICON_CONSTANTS:
+        raise SystemExit(f"oracle constants {consts} != pinned ICON {ICON_CONSTANTS}")
     meta, bad = {"constants": consts}, []
     lat = np.radians(np.array(LAT_SWEEP_DEG))
     np.savez_compressed(out_dir / "lat_mask.npz", in_lat=lat, out_mask=o.lat_mask(lat))
