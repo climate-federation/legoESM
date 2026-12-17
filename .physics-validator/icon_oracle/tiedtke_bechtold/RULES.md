@@ -1,0 +1,218 @@
+# ICON Tiedtke-Bechtold port — ForTress translation rules (CLAUDE.md RULE 6)
+
+Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_schemes/mo_cu*.f90` +
+`mo_adjust.f90` + `mo_cuparameters.f90` (sucst/su_yoethf/sucumf), compiled gfortran 8.5.0
+`-O0 -ffp-contract=off -fdefault-real-8`, glibc 2.28 (`build_run_tb_oracle.sbatch`; stubs
+from `make_stubs.py`; wrapper `oracle_wrapper.f90`; inputs `fixtures.py`). Fixtures banked by
+job 11790659 (`banked/`): oracle, no-flag and `--coverage` builds bitwise equal,
+1868/1868 arrays (`banked/compare_builds.txt`). Port: `_ifs_thermo.py` (icon_thermo,
+icon_satur_qsat, reused FOE*/CUADJTQ) and `convection/_icon_cu*.py`.
+Bitwise configuration: x64, glibc `exp`/`pow` via the `_exp`/`_pow` hooks,
+`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`
+(`port/compare_port.py`, test `tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py`).
+
+## Rules (Fortran pattern | guard | JAX emission)
+
+| id | Fortran pattern | guard | JAX emission |
+|---|---|---|---|
+| T1 | `EXP(x)` in FOE* | real(8) | `_ifs_thermo._exp`; glibc only in the bitwise run |
+| T2 | `x**r` real exponent (`zws**.3333`) | real(8), x > 0 on the taken arm | `_icon_cuinit._pow`; glibc `pow` in the bitwise run |
+| T3 | `x**2`, `x**3` integer literal | real(8), -O0 | `x ** 2` / `x ** 3` (lax.integer_pow = gfortran powi expansion; matched in OpenIFS port) |
+| T4 | `MAX/MIN(a,b)` | finite operands (no NaN in fixtures) | `jnp.maximum/minimum` |
+| T5 | `IF (llgo_on(jl)) ...` column loop with `kidia:kfdia` | one column per call (KLON = 1 via vmap) | `where(mask, new, old)`; masked lanes evaluated on environment values (value-identical) |
+| T6 | `DO jkk=klev,MAX(ktdia,njkt1),-1` / `DO jk=jkk-1,MAX(ktdia,njkt2),-1`, `EXIT` when no column active | `ktdia`, `njkt1/2` static (phy_params) | nested `fori_loop` over the full static range; inactive levels masked (EXIT has no side effect) |
+| T7 | 1-based arrays, half levels `klev+1` | — | padded 1-based arrays, index 0 unused |
+| T8 | levels above KTDIA that CUININ/CUBASEN do not write | CUMASTRN zeroes its locals ZTENH/ZQENH/ZQSENH on 1..KLEV (:618-620); PTU/PQU/PLU are CUMASTRN arguments whose values there come from the caller | port returns 0 there; the CUMASTRN glue must pass the caller's PTU/PQU/PLU through (open) |
+| T9 | sequential recurrence `ptenh(jk)` from `ptenh(jk+1)` (CUININ :236) | — | `fori_loop` bottom-up, same rounding of each step |
+| T10 | stale work arrays across departure levels (CUBASEN ZTVU1/ZTVEN1) | — | carried in the loop state, written only where the Fortran writes |
+| T11 | block reductions: `MAX(ktdia+1,MINVAL(kctop))` loop start in CUBIDIAG; `ANY(klab(:,jk+1)>0)` (LLO3) in CUASCN | CUBIDIAG: per-column `jk>=kctop` inside is at least as strict. CUASCN: the below-departure reset is NOT column-gated | CUBIDIAG: per-column condition only. CUASCN: block always entered = ICON _OPENACC semantics, equal to CPU at every level at or above the lowest level where any block column has had KLAB(JK+1)>0 (vote V1) |
+| T12 | non-recurrent level loop reading `a(jk-1)`/`a(jk+1)` of arrays it does not write (CUFLXN, CUDTDQN, CUDUDV) | read array not written earlier in the same loop | vectorised with shifted copies; recurrent loops (rain fall-out, CUBIDIAG) stay `fori_loop` |
+| T13 | output written from stale work values in columns without a downdraught (CUDDRAFN PDMFDE) | CUMASTRN never reads it | not returned (documented in the module docstring) |
+
+## Votes (2026-12-16; author / GLM glm-5.4 / codex low effort)
+
+D1 placement: new private `convection/_icon_cu*.py`, oracle-identical routines imported; later
+`BechtoldConfig.ifs_variant` at the `_ifs_faithful` seam — A/A/A.
+D2 oracle in `.physics-validator/icon_oracle/tiedtke_bechtold/` + `scripts/cluster/icon_physics/` — A/A/B → A.
+D3 real ICON modules + minimal stubs (STOP if called) — A/A/A.
+D4 ICON namelist defaults, ptsphy 600 s, pmean from ICON's reference profile — A/A/A.
+D5 two constants arms N (native) / L (legoESM) — A/A/A.
+D6 the 24 OpenIFS-fixture columns + ICON-only inputs, rsltn 13 and 40 km — A/A/A.
+D7 bitwise x64 + XLA flags + glibc hooks + mutant control — A/A/A.
+D8 `icon_satur_qsat` in `_ifs_thermo.py`, 0.5 cap hard (binds only where e_s > p/2) — A/A/A.
+D9 unreachable code at the default configuration not ported, listed below — A/A/A.
+D10 identical routines marked ported/oracle_match/tested after the oracle compare passes — A/A/A.
+V1 CUASCN LLO3: block always entered (ICON GPU semantics) vs per-column — 2/2/2 (author/GLM/codex).
+V2 CUFLXN KCBOT+1 write: KCBOT <= KLEV-1 documented precondition, no guard — 1/1/1.
+Retroactive (choices made before a vote; author / GLM / codex; majority keeps all):
+V3 ktdia from the fixture's mean full-level heights — keep/keep/keep.
+V4 k700/k950 from each column's own pressure (driver input, port never derives them) — keep/keep/change (shared reference profile).
+V5 trop_mask alternating 0/1 across fixture columns — keep/keep/keep.
+V6 l_lpi = l_lfd = .FALSE., ltkecon = .TRUE., plen/pien split at RTT — keep/keep/keep.
+V7 CUASCN compare uses ICON default rdetrain/rentrain rather than trace values — keep/keep/change (read from trace).
+V8 commit the 7.2 MB trace under banked/trace (ceiling 50 MB before growing it, GLM) — keep/keep/keep.
+V9 ZTENH(KTDIA) = 0 in both: moot, CUMASTRN zeroes ZTENH on 1..KLEV (mo_cumaster :618, T8) — keep/keep/change (mask the slot).
+V10 conserves = ["none"] in the new modules' contracts until the column budget check exists — keep/keep/keep.
+
+G1 CUMASTRN glue = one-column icon_cumastrn in new _icon_cumastrn.py, vmapped; non-default static switches raise (icapdcycl!=0, lmfit, lvv_*, stochastic, SPP, tracers, llconscheck, lmfwstar, lgrayzone, lmfdsnow, cdnc interp, l_lpi/l_lfd, lmfdd/lmfdudv/lmfuvdis/lmfscv/lmfpen off); ltkecon an input flag — 1/1/1.
+G2 INOUT arrays from persistent fields taken as inputs and passed through wherever the Fortran does not write — 1/1/1.
+G3 new fixtures: (a) nonzero random INOUT inputs; (b) LLO3 discriminator (cooled lowest levels, alone vs in-block with a deep column); port must equal in-block bitwise, alone-vs-port gap recorded per case — 1/1/1. GLM flags: escalate to block API if G3b fails; check quiet blocks too.
+G4 end-to-end test: chained icon_cumastrn vs all CUMASTRN outputs bitwise; mutant downdraught limiter 0.98 -> 0.97 (lives in the glue, not a callee) — 1/1/1.
+H1 invariants on the port's CUMASTRN outputs (levels, KTYPE, mass-flux and precipitation signs, finiteness, K700/K950 inside MSEE's range) — 1/1/1.
+H2 fuzz fixtures: 3 fixed-seed draws per arm/set, T + N(0,1 K), q*exp(N(0,0.1)), u,v + N(0,2 m/s), bitwise — 1/1/1.
+H3 XLA exp/pow gap recorded as KNOWN DIFFERENCE, glibc hooks test-only — 1/1/1 (GLM flag: a non-hooked lane pinned to the measured result and the invariants: done).
+H4 RULE 5 scope = the IFS "partial" precedent (user decision 2026-11-12 for the sibling port) — 1/1/1.
+H5 reuse BechtoldConfig.ifs_hard_switches — 1/1/1.
+H6 smoothing order: glue, then CUASCN/CUBASEN, then CUDESCN/CUFLXN, each with its tests and gap table — 1/1/1.
+H7 budget tolerance = measured hard residual x 10 rounded up to a power of ten — author 1, GLM 1 (flag: absolute floor), codex 2 (same floor); adopted 1 with a roundoff floor (both reviewers).
+S1-S11 RULE 5 glue smoothing (author 1, GLM 1 on all; codex vote job revoked in the queue, majority 2/3 already):
+S1 smoothed glue sites = the IfsSmooth value switches (zdh floors, shallow/mid closures, ztau
+bounds, CAPE chain and clamps, ZHEAT/ZMFUB1 bounds, ZEPS, sequential caps, rate consistency,
+DD-top test, PLUDE limiter, ruvper clip, PEIS); S2 widths re-measured on the ICON fixtures
+with the IFS recorder; S3 keyword hard_switches=True, host default False via
+BechtoldConfig.ifs_hard_switches (host wiring pending: no production caller yet); S4 safe sqrt at 0; S5/S6 PCORE, TKE source, PVDDRAF kept
+hard (diagnostics); S7 PEIS smoothed (DH class); S8 regularising floors hard; S9 structural
+switches hard (KNOWN DIFFERENCE); S10 bitwise tests = hard limit, per-case gap table,
+check_grads per class; S11 water, enthalpy and dissipation-heating-vs-KE budgets.
+F1-F6 codex round-2 fixes (author 1, GLM 1 on all; codex 1 on all but F2, which it voted 2 = bound-preserving everywhere; majority 1): F1 sequential caps use
+core.smooth.smooth_min_c1 (never above the cap); F2 other sites keep IfsSmooth (overshoot
+<= 4/27 w recorded); F3 keyword and p switches validated independently, lmsgwam rejected;
+F4 'out'-labelled persistent INOUT harness arrays take the fixture value; F5 one shared
+UNDEFINED list; F6 exact sqrt with hard switches, safe sqrt only smooth.
+E1-E3 budgets (author/GLM/codex): E1 water <= 1e-10 both modes (10 x 2.7e-12 rounded up; author
+had 1e-11, GLM and codex 1e-10: 1e-10); E2 enthalpy does not close in the frame cp dT + Lv dq -
+Lf (detrained ice + surface snow): recorded as a finding, hard residual pinned per case (1e-6
+rel), |smooth - hard| <= 1e-6 of max column heating — 1/1/1; E3 LMFUVDIS heating returned as a
+diagnostic (dtdt_uvdis) and paired against the column KE tendency to round-off — 1/1/1.
+G1-G9 codex round-3 fixes (author 1, GLM 1, codex 1 on all): G1 hard branch =
+original expressions verbatim, operand order restored; G2 DD-cap 1e-15 gate hard in both modes;
+G3 smooth cap: q = s/r only where s <= 2r, exact s / r outside the window; G4 finite operands in
+discarded lanes before divisions; G5 foealfcu phase split smooth in smooth mode; G6 any lmsgwam
+key in x raises; G7 zmfs < 1 gate dropped in smooth mode; G8 gap table per fixture column; G9
+per-class check_grads of each site's primitive at its width + whole-glue gradients with every
+float output in the loss.  Fixture coverage of the windows (samples with |x| < w, counting
+discarded lanes and exact zeros): TIME, VEL, HEAT 0 -- covered only by the per-site tests.
+
+H8 sqrt of a max-clipped argument (cuascn zcbf, cuinit wub): where(y > 0, sqrt(where(y > 0, y, 1)), y),
+forward bytewise, finite derivative at y = 0 (0 below the clip, 0.5 at the exact tie through jnp.maximum)
+instead of 0 * inf = NaN; both modes, clipped sites only
+(author 1, GLM 1, codex 1; codex suggested stop_gradient(y) in the zero branch, not adopted: below
+the clip the preceding max zeroes that cotangent, and at the exact tie the derivative is a finite 0.5). H9 G4 extended to the callees: zero denominators in
+discarded lanes (qsat 0 above SATUR's range, kcbot at the surface) replaced by 1 outside a mask that
+contains every mask consuming the result (author 1, GLM 1, codex 1). Localised with a cotangent-tagging
+probe; whole-glue smooth gradients then finite 12/12, nonzero 12/12 (job 11795500). Round 4: the CAPE2
+guard uses its full update predicate; call-site wiring test (per-class IfsSmooth call counts and the G5
+phase split, traced with eval_shape) so replacing a TIME/VEL/HEAT site's call by a hard form goes red
+(pins call counts, not data flow).
+
+R1-R8 RULE 5 in the callees (2026-12-17; author 1, GLM 1, codex 1 on every item): R1 smoothed sites =
+the value switches of CUININ/CUBASEN (SE/VAP/TEX floors, RH and mixing caps, condensate, CAPE
+increment, cloud-base KE), CUASCN (entrainment caps, organised-entrainment CAPE ramp, mid-level MF
+cap, re-init on negative buoyancy, precipitation onset in condensate AND cloud depth, rain
+fall-out, freezing, KE/velocity floors, detrainment), CUDLFSN/CUDDRAFN (DD entrainment and
+buoyancy, KE floor), CUFLXN (melting, freezing, sub-cloud evaporation, negative-flux fixer); R2
+kept hard = level/flag/type switches (cloud-top level, departure level, DD start level, kctop/kcbot,
+ktype, ldcum, implicit-solve masks in CUDTDQN/CUDUDV): KNOWN DIFFERENCE, as the IFS port; R3 one
+flag: the glue's IfsSmooth passed to every callee, callee default sm=None = exact; R4 per-module
+widths, 0.01 x the 2nd percentile of |distance| over the fixtures (switch_scales.measure), O(1)
+ratios 0.01 x the threshold; R5 reuse _ifs_thermo CUADJTQ/FOE* with their IFS widths; R6 promote
+the IFS helpers cap_min, nonneg_precip, cloud_to_rain (public, width keyword); R7 tests mirror the
+glue's (hard bitwise per stage, per-column gap bank re-measured as smooth_gaps.json, per-class
+check_grads, whole-scheme gradients, call counts extended to the callees; FD vs AD reported, not
+asserted); R8 sm.op in Fortran operand order, `if sm.hard:` verbatim where the smooth form needs a
+different expression.
+
+U1-U6 SUCUMF (voted as S1-S6 in the prompt and commit 4dd0bc1757) (author 1, GLM 1, codex 1 on every item): U1 icon_sucumf in _icon_cumastrn.py; U2
+ICON_TUNE_DEFAULTS dict, keyword overrides, unknown keys raise; U3 default path only (every logical
+flag .FALSE., icapdcycl 0, itype_parcel_ascent 1), anything else raises, each flag individually;
+U4 python floats + math.log in Fortran order; U5 bitwise vs the banked oracle state on 12/12
+fixture files + mutant (ZRES_THRESH 19 km, caught 6/12) + compare harness builds p from the port;
+U6 argument rsltn_m.
+
+W1-W4 after measuring the callee widths (author 1, GLM 1, codex 1 on every item): W1 the smooth
+CUASCN detrainment max de_n = sm.max(zdmfde, mfu1*(1-zmfun)) sits above the hard max near a tie
+and ends three marginal clouds per arm (ldcum/ktype flip, L32 c12 and L137 c1/c3, localised by
+making one class / one IfsSmooth method hard at a time, flip_probe.py) and moves the test-parcel
+PTU/PQU of non-convecting columns L32 c5/c6/c11: kept, gap 1.0 stored per column as a KNOWN
+DIFFERENCE; W2 the smooth-minus-hard enthalpy residual pinned per case (1e-6 rel, 1e-12 abs) in
+banked/smooth_gaps.json, replacing the glue-era <= 1e-6 bound; W3 the reviewed glue widths kept
+(re-measured at 99abe78791: MF 0.0268 vs stored 0.00609, no hard-mode samples for RATE/QLIM/LUDE
+since G1 made those sites smooth-only): OPEN; W4 ratified: the organised-entrainment CAPE guard
+pc = where(pcape > 0.5 capethresh, pcape, 1), the zdken select in the MF (CUASCN) / DDEN
+(CUDDRAFN) class, the pwmean floor in the KE class, the one-sided cloud-depth onset sm.on, and
+-pos(-x) / pos(x) for min(x, 0) / max(0, x).
+
+Final dual review (2026-12-17) of a7a805f0a4..: codex round 1 FIX (6), fixed in ffb623c462: smooth
+rain fall-out fall speed read from lr wherever its weight is non-zero (was 1.0 below the weight's
+midpoint, a jump); Bergeron sqrt(zdt) and cloud-base sqrt(w2) use core.smooth.sqrt_c1 of the raw
+operand in smooth mode (sqrt of a C1 positive part is only C0 at its lower join; the bridge moves
+values by up to ~0.37 sqrt(w)); MAX(0, ZBUOF) operand order in the hard branch; flip_probe 'all'
+is not a glue-only control (reused IFS thermodynamics stays smooth).  OPEN (recorded, not
+changed): nonneg_precip's sdiv phase split could overflow its gradient in fp32 near zero flux
+(reused IFS helper shared with the OpenIFS port, tests are x64; codex round 2 re-raised it).
+Codex round 2: the organised-entrainment CAPE denominator guard moved from 0.5 zcapethresh to the
+centred window's lower edge zcapethresh - w/2 (weight exactly 0 below it: forward and gradient
+unchanged wherever the weight is non-zero, hard branch unchanged), so it never switches inside
+the blend for zcapethresh > w/2 = 33.8 J/kg; at or below that (non-default tune) the window
+reaches pcape <= 0 and (zc/pc)**2 is unbounded (inf/NaN can reach zentrorg, GLM): OPEN.  Final
+verdicts: GLM SHIP (rounds 2 and 3); codex round 3 FIX on the equality zcapethresh = w/2 only
+(comment corrected to the strict bound, OPEN as above; review rounds exhausted).  GLM: melting and freezing
+both active for RTT < zten <= T < RTT + w/2 (6.5 mK band, mass conserved), the pqsen blend applies
+the melt weight twice (C1, exact at the hard limit), the CUASCN survival test mfu_k > 0 stays hard
+(R2, W1).
+
+## Evidence
+
+- thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;
+  without glibc exp 82/140 (XLA exp, round-off only); mutant `satur_openifs` CAUGHT (6/140 differ).
+
+- in-situ stages on the oracle's own CUMASTRN inputs (banked/trace, job 11790727, instrumented
+  CUMASTRN 444/444 bitwise vs uninstrumented): cuascn 288/288, cudescn (CUDLFSN+CUDDRAFN)
+  228/228, cuflxn 240/240 (228 port arrays + 12 ITOPM2 = 2 checks; PSNDE not returned, zero where read at the default), cutend (CUDTDQN+CUDUDV+CUBIDIAG) 60/60 ALL BITWISE (glibc exp);
+  mutants cuascn_detr 163/288, cuddrafn_entr 80/228, cuflxn_wetb 40/240, cutend_rmfsol (RMFSOL 1 -> 0.999) CAUGHT,
+  cubasen_zmix 78/300 CAUGHT. Without glibc exp: cudescn 187/228 (max rel 6.2e-15), cuflxn 240/240.
+
+- CUMASTRN end to end (pin 3fcbf3f9eb / efb338adbf / dc785aad51, oracle lib 9308a515da699052):
+  every output the Fortran defines (34 per set; MF_BULK/MF_PERTURB/MF_NUM are INTENT(OUT) left
+  undefined with stochastic convection off and are not compared) bitwise with glibc exp/pow:
+  408/408 on the 12 sets, on the random-start sets (G3a, banked/extra *_RND: every INOUT array the
+  Fortran leaves untouched passes through), on the column-alone sets and on 3 x 12 fuzz sets (H2);
+  mutant cumastrn_ddlim CAUGHT; XLA exp/pow 240/408 bitwise, max rel gap 1.001e-12 (KNOWN
+  DIFFERENCE, H3; pinned measurement for this machine and XLA build).
+- LLO3 (G3b): CUMASTRN outputs of every column run alone (KLON = 1) equal the in-block ones in
+  192/192 columns; the cooled-departure search (lowest 3 levels -2..-10 K beside a deep column,
+  every non-deep column) found no column whose outputs differ; the instrumented trace-alone run
+  (lib 909a3526d324448a) found CUASCN's post-call PTU/PQU/PLU equal alone vs in block in 192/192
+  columns (output equality of the call; the per-level gate itself is not instrumented).  Source
+  argument (PLAUSIBLE as a proof): the reset is at JK > KDPL inside CUASCN's ascent loop, which
+  starts at JK = KLEV-1, so columns with KDPL >= KLEV-1 (non-convective, :1097; surface-test
+  shallow, :1088-1091) never take it; below an elevated departure of a deep column CUBASEN has
+  already written KLAB = 1 and exactly the reset values (mo_cuinit.f90 :1153-1166), so LLO3 is
+  already open there; before LLO3 first opens LLFLAG is false across the block, so no other
+  guarded work is skipped.  Always-entered is output-equivalent at the default.
+- PDTKE_CON with ltkecon = .FALSE. is INTENT(OUT) left undefined; the port returns its input
+  there; no oracle run covers ltkecon = .FALSE.
+
+## Not covered (UNCOVERED, not "passing")
+
+CUASCN second call (`IF (lmfit)`, lmfit = .FALSE. at the default): not executed in the trace,
+port untested there. SUCUMF: only its default path is ported (S3); the flag branches
+(lshallow_only, lgrayzone_deepconv, lmflimiter_off, lrestune_off, stochastic, icapdcycl >= 2, ...)
+raise and are UNCOVERED.
+Preconditions taken from ICON's loop bounds, not guarded: KCBOT <= KLEV-1 (V2); KCTOP0 >= 1
+(CUMASTRN passes ICTOP0 = KLEV, mo_cumaster :689; CUASCN :416 resets it to MAX(JK,2) where
+PAPH < 400 hPa in non-convective columns).
+Not reached by the fixtures: CUBASEN elevated mixed layer with JKK-1 < KTDIA; KTDIA > 1 paths
+of PENTH/ZSENH; zero pivots in CUBIDIAG; CUFLXN negative-total-flux fixer (see coverage).
+Static settings with no port argument (lmfdd, lmfwetb, lmfglac, icpl_aero_conv, rmfsoltq,
+rmfsoluv) are hard-wired to the default; the wiring stage must reject other values.
+
+Not on the default convection call path, not ported: CUADJTQ KCALL 0/4/5 and LPHYLIN
+branches, CUADJTQS (lphylin = .FALSE. in ICON), CUSTRAT/CUBASMCN/CUENTR (call sites commented
+out), CUCTRACER (ART/ComIn tracers), compute_msgwam_heating (MS-GWaM), CUANCAPE2 and
+FOEDELTA/FOELDCP/FOE*_V (no caller), mo_cuparameters astronomy/print and other schemes'
+setup (suvdf, suvdfs, sugwd, suphli, sucldp, dr_hook, vdiv/vexp/vrec/vlog).
+CUBASEN dead locals: ZUU/ZVU momentum sums, LDSC/KBOTSC, ZDTVTRIG, LL_LDBASE.
+Non-default static switches raise: itype_parcel_ascent = 2, lgrayzone_deepconv,
+lvv_shallow_deep. Coverage of the reached code: `banked/coverage_summary.txt`
+(mo_adjust 23 % of lines: the unreachable KCALLs and SATUR's kflag 2 path).
