@@ -78,11 +78,16 @@ __physics_contract__ = {
     },
     "sign_convention": (
         "flux positive = upward flux of eastward (northward) momentum; "
-        "dudt = g dflux/dp between the half levels bounding each full level "
-        "(raw kernel; icon_wms's top-layer factor and cap then change dudt and dvdt "
-        "but not the returned fluxes, so momentum conservation holds for the raw kernel)."
+        "dudt = g dflux/dp between the half levels bounding each full level. "
+        "'conserves: momentum' is a property of the kernel: its dudt and dvdt are the "
+        "divergence of the returned fluxes (ifs_wms, top_layer_factor 1, no cap). "
+        "Under icon_wms (top_layer_factor 0.125, tendency_cap_m_s2 0.05) the top-layer "
+        "tendency and the capped cells are changed after the kernel while the returned "
+        "fluxes are not, so there the tendencies no longer close against the reported "
+        "fluxes, as in ICON. The contract schema admits only a list for 'conserves', so "
+        "the qualification is stated here."
     ),
-    "conserves": ["momentum"],
+    "conserves": ["momentum"],  # kernel property; qualified for icon_wms in sign_convention
     "differentiable": True,
     "reference": (
         "Scinocca 2003 (JAS 60); Orr et al. 2010 (J. Climate 23); "

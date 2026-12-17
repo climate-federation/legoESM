@@ -108,7 +108,11 @@ on exit status; the cap mutant is gated on exit 4, not on WHERE it differs (obse
 post-processed arrays of the 4 Pa arm); no dedicated cap-knee, signed-zero or factor/cap
 order unit test (the 72/72 hard match covers the 69 capped cells and the top layer), and no
 1800 s `ptstep` check through the production composite (the factory test checks 1200 s at
-300 s standalone); ctypes `restype` and input-shape checks, the STRESS layer
+300 s standalone). These are "no test". Distinct from them, one test EXISTS BUT SKIPS:
+`test_gradient_at_the_default[tendency_cap_rel_width]` asserts the cap's stored gaps are all
+0 and then skips, because no fixture tendency lies in the cap's C1 band (UNCOVERED, G11), so a
+gradient through the band would be vacuous; it is the 1 skip in "22 passed, 1 skipped". Also
+recorded: ctypes `restype` and input-shape checks, the STRESS layer
 index and raw-N^2 assertions in run_oracle.py; IFS-worded error messages in the lane kernel.
 
 ## Review record
