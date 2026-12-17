@@ -6,28 +6,31 @@
     "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
     "line": 110,
     "name": "make_normalized",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "identity in non-OpenACC build (R14)"
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
     "line": 121,
     "name": "make_normalized",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "identity in non-OpenACC build (R14)"
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
     "line": 132,
     "name": "cloudice",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": true,
+    "note": "Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16)."
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_data.f90",
@@ -141,91 +144,101 @@
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 44,
     "name": "get_cloud_number",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 50,
     "name": "get_mean_crystal_mass",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 56,
     "name": "get_mean_snowdrift_mass",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 62,
     "name": "get_params_for_reff_coefficients",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 77,
     "name": "get_params_for_reff_coefficients_gscp3",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 84,
     "name": "get_params_for_ncn_calculation",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 101,
     "name": "get_params_for_dbz_calculation",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 121,
     "name": "set_terminal_fall_velocity_ice",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 127,
     "name": "get_terminal_fall_velocity_ice",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 133,
     "name": "get_snow_temperature",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
@@ -249,10 +262,11 @@
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 292,
     "name": "cloudice_run",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": true,
+    "note": "Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16)."
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
@@ -280,7 +294,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
+    "note": "not ported: repo saturation adjustment, user decision 2026-12-14"
    },
    {
     "file": "src/atm_phy_schemes/mo_satad.f90",
@@ -290,7 +304,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
+    "note": "not ported: repo saturation adjustment, user decision 2026-12-14"
    }
   ],
   "nwp_2mom_seifert_beheng": [

@@ -32,6 +32,7 @@ from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
 from legoesm.atmosphere.physics.microphysics.fast_sbm.config import FastSBMConfig
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import IconAesGraupelConfig
+from legoesm.atmosphere.physics.microphysics.icon_cloudice import IconCloudiceConfig
 from legoesm.atmosphere.physics.microphysics.icon_graupel import IconGraupelConfig
 from legoesm.atmosphere.physics.microphysics.ifs_cloudsc import IFSCloudscConfig
 from legoesm.atmosphere.physics.microphysics.sdm.config import SDMConfig
@@ -180,6 +181,11 @@ HARD_SAT_GUARD_EXEMPT = {
         "below, so supersaturation can remain there). IconGraupelConfig carries "
         "no guard fields (user "
         "2026-12-15: the repo adjustment, no second one)."
+    ),
+    "icon_cloudice": (
+        "icon_cloudice.py::icon_cloudice_microphysics applies the repository "
+        "saturation_adjustment_gsam before and after cloudice, with the same "
+        "5000 Pa gate caveat as icon_graupel."
     ),
     "icon_aes_graupel": (
         "icon_aes_graupel.py::icon_aes_graupel_microphysics calls "
@@ -1403,7 +1409,7 @@ class MicrophysicsConfig(NamedTuple):
     scheme : str
         Active scheme: "kessler", "sundqvist", "seifert_beheng",
         "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-        "ifs_cloudsc", "icon_graupel", "icon_aes_graupel", or "none".
+        "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_aes_graupel", or "none".
     kessler : KesslerConfig
     sundqvist : SundqvistConfig
     seifert_beheng : SeifertBehengConfig
@@ -1426,6 +1432,8 @@ class MicrophysicsConfig(NamedTuple):
     icon_graupel : IconGraupelConfig
         ICON NWP one-moment graupel (gscp_graupel, release-2026.10) between
         two repo saturation adjustments (icon_graupel_microphysics).
+    icon_cloudice : IconCloudiceConfig
+        ICON NWP one-moment cloud ice between two repository saturation adjustments.
     icon_aes_graupel : IconAesGraupelConfig
         ICON AES muphys one-moment graupel (mo_aes_graupel, release-2026.10)
         between two repo saturation adjustments, as ICON's cloud_mig
@@ -1444,6 +1452,7 @@ class MicrophysicsConfig(NamedTuple):
     ifs_cloudsc: IFSCloudscConfig = IFSCloudscConfig()
     icon_graupel: IconGraupelConfig = IconGraupelConfig()
     icon_aes_graupel: IconAesGraupelConfig = IconAesGraupelConfig()
+    icon_cloudice: IconCloudiceConfig = IconCloudiceConfig()
 
 
 def apply_microphysics_experiment_flags(

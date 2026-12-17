@@ -164,6 +164,10 @@ MICROPHYSICS_REGISTRY: dict[str, _Entry] = {
         "legoesm.atmosphere.physics.microphysics.icon_graupel",
         "icon_graupel_microphysics",
     ),
+    "icon_cloudice": (
+        "legoesm.atmosphere.physics.microphysics.icon_cloudice",
+        "icon_cloudice_microphysics",
+    ),
     # ICON AES muphys one-moment graupel between two repo saturation adjustments.
     "icon_aes_graupel": (
         "legoesm.atmosphere.physics.microphysics.icon_aes_graupel",
