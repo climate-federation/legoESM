@@ -111,7 +111,7 @@ def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pq
     ikb = kcbot
     ik = ikb + 1
     pb = paph[K + 1]
-    zzp = (pb - kget(paph, ik)) / (pb - kget(paph, ikb))
+    zzp = (pb - kget(paph, ik)) / jnp.where(ldcum, pb - kget(paph, ikb), 1.0)  # G4: kset gates on ldcum
     zzp = jnp.where(ktype == 3, zzp * zzp, zzp)
     mu_ik = kget(pmfu, ikb) * zzp
     mus_ik = (kget(pmfus, ikb) - foelhmcu(th, kget(ptenh, ikb)) * kget(pmful, ikb)) * zzp
