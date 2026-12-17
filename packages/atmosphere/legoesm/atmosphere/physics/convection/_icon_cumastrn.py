@@ -528,7 +528,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     # --- updraught rescale, lmfit = .FALSE. (:1602-1653)
     zmfs = jnp.where(ldcum, zmfub1 / jnp.maximum(p["rmfcmin"], zmfub), 0.0)
     r1 = (lev >= ktdia + 1) & ldcum & (lev >= kctop - 1)
-    zdz = (paph[K + 1] - paph[: K + 1]) / (paph[K + 1] - kget(paph, kcbot))
+    zdz = (paph[K + 1] - paph[: K + 1]) / jnp.where(ldcum, paph[K + 1] - kget(paph, kcbot), 1.0)  # G4
     pmfu = jnp.where(r1 & (lev > kcbot), kget(pmfu, kcbot) * zdz, pmfu)
     lim = sm.min(
         p["rmflmax"],
@@ -810,7 +810,7 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     zmfuub = kget(zmfuus, kcbot) * (kget(zuu, kcbot) - kget(puen, kcbot - 1))
     zmfuvb = kget(zmfuus, kcbot) * (kget(zvu, kcbot) - kget(pven, kcbot - 1))
     bl = r6 & ldcum & (lev > kcbot)
-    zdz = (paph[K + 1] - paph[: K + 1]) / (paph[K + 1] - kget(paph, kcbot))
+    zdz = (paph[K + 1] - paph[: K + 1]) / jnp.where(ldcum, paph[K + 1] - kget(paph, kcbot), 1.0)  # G4
     zdz = jnp.where(ktype == 3, zdz * zdz, zdz)
     zmfa = 1.0 / jnp.maximum(p["rmfcmin"], zmfuus)
     zuu = jnp.where(bl, dn(puen) + zmfuub * zdz * zmfa, zuu)
