@@ -1144,6 +1144,14 @@ class SingleColumnModel:
                                    and forcing.prescribe == "T_s") else None)
         microphysics_fn = None
         _mynn = physics_config.turbulence.scheme == "mynn25"
+        if icon_turb:
+            from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+            from legoesm.grids.protocol import mean_grid_spacing_m
+
+            turbulence = materialize_sub_config(physics_config.turbulence)
+            icon_config = turbulence.icon_turb._replace(l_hori=mean_grid_spacing_m(grid))
+            physics_config = physics_config._replace(
+                turbulence=turbulence._replace(icon_turb=icon_config))
 
         def _build(cfg):
             # mynn25: the every-step build (initflag False) and the

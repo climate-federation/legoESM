@@ -163,9 +163,11 @@ def host_vertdiff(cfg, column, diff, dt, k1500m, kstart_cloud, *,
     zero and the atmospheric surface stress, respectively. The resolved
     sensible-plus-kinetic energy integral changes by sensible heat and
     stress work evaluated at the time-centred lowest-level wind. Interior
-    momentum flux work is converted to sensible heat locally. This budget
-    covers mean-flow diffusion. ICON's separate TKE closure has its own
-    production, buoyancy and dissipation terms.
+    momentum flux work is converted to sensible heat in the two adjacent
+    layers in proportion to their masses. Energy closes for the integrated
+    column. Individual layers exchange energy through their interfaces.
+    This budget covers mean-flow diffusion. ICON's separate TKE closure
+    has its own production, buoyancy and dissipation terms.
     """
     nlev = column.u.shape[-1]
     if isinstance(kstart_cloud, int) and not 1 <= kstart_cloud <= nlev:
@@ -187,18 +189,20 @@ def host_vertdiff(cfg, column, diff, dt, k1500m, kstart_cloud, *,
     dq_c, _ = _host_diffuse(column.q_c, mass, qc_conductance, weights, dt, jnp.zeros_like(evap))
 
     # The flux times the jump in midpoint wind is exactly the resolved KE
-    # removed at the face. Share the heat between its two adjacent cells.
-    # VOTE-PENDING: confirm equal sharing of interior stress work between adjacent layers.
+    # removed at the face. Give adjacent layers equal heating per unit mass.
     midpoint_u = column.u + 0.5 * dt * du
     midpoint_v = column.v + 0.5 * dt * dv
     face_work = u_flux * jnp.diff(midpoint_u, axis=-1) + v_flux * jnp.diff(midpoint_v, axis=-1)
-    heating = 0.5 * (jnp.pad(face_work, ((0, 0), (1, 0)))
-                     + jnp.pad(face_work, ((0, 0), (0, 1))))
+    # VOTE-PENDING: the surface heat budget has no receiving term for
+    # bottom stress work (tau_x*u_mid + tau_y*v_mid).
+    face_heating_per_mass = face_work / (mass[:, :-1] + mass[:, 1:])
+    heating_per_mass = (jnp.pad(face_heating_per_mass, ((0, 0), (1, 0)))
+                        + jnp.pad(face_heating_per_mass, ((0, 0), (0, 1))))
     exner = tu.zexner(column.p_full)
     exner_face = tu.zexner(column.p_half[:, 1:-1])
     # Weight the face theta flux by Exner so sensible heat telescopes in
     # the host mass metric, including the bottom SH / (cp * Exner_s) input.
     dtheta, _ = _host_diffuse(column.temperature / exner, mass * exner,
                               scalar * exner_face, weights, dt, shflx / constants.c_pd)
-    dT = exner * dtheta + heating / (mass * constants.c_pd)
+    dT = exner * dtheta + heating_per_mass / constants.c_pd
     return HostVertdiffTendencies(du, dv, dT, dq_v, dq_c)

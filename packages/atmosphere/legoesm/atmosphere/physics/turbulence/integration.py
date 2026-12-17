@@ -2474,7 +2474,7 @@ def _make_spectral_pe_turbulence(
     # The NONHYDROSTATIC lane keeps its own refusal: that driver still drops
     # the state.
 
-    def physics_fn(state, grid, sigma_coord, grid_fields=None, phys_state=None):
+    def physics_fn(state, grid, sigma_coord, grid_fields=None, phys_state=None, forcing=None):
         tke_out = None
 
         # Transform spectral state to grid space (or reuse precomputed fields).
@@ -2560,11 +2560,15 @@ def _make_spectral_pe_turbulence(
             scheme_config, phys_state, rho)
 
         if scheme_name == "icon_turb":
+            if forcing is not None and forcing.get("T_sfc") is not None:
+                T_sfc = jnp.asarray(forcing["T_sfc"]).reshape(ncol)
+                q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
             turb_out, tke_out = _run_icon_turbulence(
                 step_config, phys_state, u=u, v=v, temperature=T_col, q_v=q_v_col,
                 q_c=_icon_cloud_liquid(state.tracers, T_col.shape),
                 p_full=p_full_col, p_half=p_half_col, z_full=z_full, z_half=z_half,
                 rho=rho, T_sfc=T_sfc, q_sfc=q_sfc, grid=grid, coord=sigma_coord, dt=dt,
+                forcing=forcing, land_frac=None if forcing is None else forcing.get("land_frac"),
             )
         elif needs_tke:
             if carry_field == "clubb_moments" and phys_state is None:
@@ -2671,4 +2675,6 @@ def _make_spectral_pe_turbulence(
         return None
 
     physics_fn.reset_state = reset_state
+    if scheme_name == "icon_turb":
+        physics_fn._wants_forcing = True
     return physics_fn

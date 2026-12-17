@@ -1,5 +1,7 @@
 """ICON COSMO host state, cold start and column coupling."""
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -21,6 +23,7 @@ from legoesm.atmosphere.physics.turbulence.icon_turb import (
     unpack_icon_turb_carry,
 )
 from legoesm.atmosphere.physics.turbulence.icon_turb_utilities import IconTurbConfig
+from legoesm.atmosphere.physics.turbulence.icon_turb_vertdiff import host_vertdiff
 from legoesm.atmosphere.physics.turbulence.integration import (
     _read_turb_carry,
     turbulence_carry_field,
@@ -227,6 +230,20 @@ def test_icon_column_budgets_and_jit(column_step):
     np.testing.assert_allclose(integrate(energy), expected, rtol=1e-12)
     assert out.cloud_fraction is None
     assert out.sdss.shape == col.q_v.shape
+
+
+def test_interior_stress_work_is_mass_weighted(initial_column):
+    col = initial_column.column
+    col = jax.tree.map(lambda x: x[:, :2], col)._replace(
+        p_half=col.p_half[:, :3], z_half=col.z_half[:, :3])
+    ones = jnp.ones_like(col.p_half)
+    diffusion = SimpleNamespace(rhon=ones, tkvm=ones, tkvh=jnp.zeros_like(ones))
+    zero = jnp.zeros_like(col.u[:, 0])
+    out = host_vertdiff(IconTurbConfig(), col, diffusion, initial_column.dt, 1, 1,
+                        shflx=zero, evap=zero, tau_x=zero, tau_y=zero)
+    assert col.layer_mass[0, 0] != col.layer_mass[0, 1]
+    assert out.dT_dt[0, 0] > 0
+    np.testing.assert_array_equal(out.dT_dt[:, 0], out.dT_dt[:, 1])
 
 
 def test_icon_column_second_derivatives(column_step):

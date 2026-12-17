@@ -546,6 +546,9 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     qi_mod = sw.max(qi, _KOE_SNOW_FRAC * (qi + f.qs)) if cfg.l_addsnow else qi
     qi_mod = qi_mod + fac_aux_i * _cap1(sw, c["tune_sgsclifac"] * zrcld / (box_ice * zqisat)) * \
         _pos(sw, qv - rhcrit_sgsice * zqisat, zqisat)
+    # VOTE-PENDING: W24 names a 0.01 ice-presence ramp in fraction units.
+    # This ICON switch tests a mixing ratio. The intended switch and the
+    # definition of its fraction need to be specified.
     ice_present = sw.pres(qi_mod > c["zcldlim"], qi_mod, c["zcldlim"])
     deltaq_i = box_ice * sw.min(zqisat_m25 + zero, zqisat)
     qisat_grid = sw.max(qv, zqisat)

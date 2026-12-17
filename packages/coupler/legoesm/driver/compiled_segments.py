@@ -1400,6 +1400,7 @@ class _SplitStepLocals(NamedTuple):
     phys_evap_sfc: object = None
     phys_sundqvist_carry: object = None
     phys_pblh: object = None
+    phys_icon_turb: object = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -1685,7 +1686,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     for _nm in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
         if moist[_nm] is not None:
             _dm_in[_nm] = moist[_nm]
-    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction"):
+    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction", "icon_turb_state"):
         _fld = getattr(carry, _nm)
         if _fld is not None:
             _dm_in[_nm] = _fld
@@ -1945,6 +1946,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         T_land_new=T_land_new, land_ml_new=land_ml_new,
         w_land_new=w_land_new, snow_new=snow_new,
         phys_tke=phys_out.tke, phys_qke=phys_out.qke,
+        phys_icon_turb=phys_out.icon_turb_state,
         phys_gwd=phys_out.gwd_spectrum,
         phys_cloud_fraction=phys_out.cloud_fraction,
         budget_ledger_step=_led_step,
@@ -2179,7 +2181,10 @@ def finalize_split_step(carry, lz, statics):
             _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
                               getattr(carry, _nm))
             for _nm in _SUNDQVIST_CARRY}),
-        icon_turb_state=carry.icon_turb_state,
+        icon_turb_state=(None if carry.icon_turb_state is None
+                         else _match_dtype(
+                             lz.phys_icon_turb if lz.phys_icon_turb is not None
+                             else carry.icon_turb_state, carry.icon_turb_state)),
         qc_sgs=carry.qc_sgs,
     )
     return new_carry
@@ -2731,7 +2736,7 @@ def build_segment_fn(
                 # owned-column layout like conv_prog — passed whole,
                 # by keyword (None fields omitted; legacy wrappers
                 # route unknown keywords through **kwargs unchanged).
-                for _nm in ("tke", "qke", "gwd_spectrum"):
+                for _nm in ("tke", "qke", "gwd_spectrum", "icon_turb_state"):
                     _fld = getattr(carry, _nm)
                     if _fld is not None:
                         _dm_in[_nm] = _fld
@@ -2993,6 +2998,7 @@ def build_segment_fn(
                     T_land_new=T_land_new, land_ml_new=land_ml_new,
                     w_land_new=w_land_new, snow_new=snow_new,
                     phys_tke=phys_out.tke, phys_qke=phys_out.qke,
+                    phys_icon_turb=phys_out.icon_turb_state,
                     phys_gwd=phys_out.gwd_spectrum,
                     phys_cloud_fraction=phys_out.cloud_fraction,
                     ice_T_skin_new=ice_T_skin_new,
@@ -3184,6 +3190,9 @@ def build_segment_fn(
         ``owned_face_ids``; on the single-rank path the whole grid is
         owned.
         """
+        # VOTE-PENDING: W26 needs same-step KOE optics. The unfused radiation
+        # call receives the post-cycle carry only. Adding an optics carry
+        # would need approval, as would selecting fused radiation for KOE.
         # Reconstruct GHG VMR dict from the forcing array + static keys,
         # exactly as ``_make_single_step`` does (keys captured in closure;
         # values dynamic).

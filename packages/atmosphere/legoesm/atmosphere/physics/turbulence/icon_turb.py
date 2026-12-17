@@ -84,6 +84,7 @@ class IconTurbLaneConfig(NamedTuple):
 
     kernel: IconTurbConfig = IconTurbConfig()
     surface: SurfaceLayerConfig = SurfaceLayerConfig()
+    l_hori: float | None = None  # Grid length injected by hosts with a static grid.
 
 
 class IconTurbCarry(NamedTuple):
@@ -242,18 +243,22 @@ def icon_turb_surface(cfg, grid, T_sfc, q_sfc, *, land_frac=None, forcing=None):
     """Prepare ICON's fixed geography and the host's current surface state."""
     forcing = {} if forcing is None else forcing
     ncol = T_sfc.size
-    area = getattr(grid, "grid_area", None)
-    if area is None:
-        raise ValueError("ICON turbulence requires host grid cell area")
-    l_hori = jnp.broadcast_to(jnp.sqrt(jnp.mean(area)), (ncol,))
+    spacing = cfg.l_hori
+    if spacing is None:
+        # Standalone factories can receive their grid only at call time.
+        area = getattr(grid, "grid_area", None)
+        if area is None:
+            raise ValueError("ICON turbulence requires host grid cell area")
+        spacing = jnp.sqrt(jnp.mean(area))
+    l_hori = jnp.broadcast_to(jnp.asarray(spacing), (ncol,))
     if land_frac is None:
         land_frac = getattr(grid, "land_frac", None)
     if land_frac is None:
-        # VOTE-PENDING: require declared surface geography on grids without land fraction.
+        # V4: require declared surface geography on grids without land fraction.
         raise ValueError("ICON turbulence requires host land fraction")
     land_frac = jnp.broadcast_to(jnp.asarray(land_frac).reshape(-1), (ncol,))
     z0 = forcing.get("z0m_land")
-    # VOTE-PENDING: confirm host surface-config roughness until the land solver publishes z0m_land.
+    # V3: use the host surface-config roughness when z0m_land is unavailable.
     z0_land = cfg.surface.z0 if z0 is None else jnp.reshape(z0, (ncol,))
     z0_land = jnp.where(land_frac > 0., z0_land, cfg.surface.z0)
     z0 = (1. - land_frac) * cfg.surface.z0 + land_frac * z0_land
@@ -271,7 +276,7 @@ def icon_turb_surface(cfg, grid, T_sfc, q_sfc, *, land_frac=None, forcing=None):
         _SSO_PATTERN_FLOOR, (topo - _SSO_OFFSET_M) / _SSO_SCALE_M) ** _SSO_PATTERN_EXP
     pattern = jnp.minimum(cfg.kernel.pat_len, pattern)
     l_pat = jnp.where(land_frac > 0.5, (l_hori * pattern) / (l_hori + pattern), 0.)
-    # VOTE-PENDING: confirm bare-land SAI where host ICON plant/urban area inputs are unavailable.
+    # V3: use bare-land SAI where host ICON plant/urban inputs are unavailable.
     sai = land_frac * _SAI_BARE_LAND + (1. - land_frac) * _SAI_WATER
     surface = IconTurbSurface(
         T_sfc, q_sfc, z0, land_frac, ice, sai, l_pat,
@@ -379,7 +384,7 @@ def icon_half_level_kinematics(cfg, hdef2, hdiv, z_full, z_half, l_hori):
     -3.321105639516246e-14 s^-2 at its interior face at the default width.
     Top and bottom scratch slots are unused by turbdiff.
     """
-    # VOTE-PENDING: use ICON's existing turbdiff shear floor as the H3 sqrt smoothing scale.
+    # V1: use ICON's turbdiff shear floor as the H3 sqrt smoothing scale.
     scale = (cfg.vel_min / jnp.maximum(l_hori, cfg.tur_len)) ** 2
     magnitude = sqrt_rel(hdef2, scale[:, None], cfg.positive_part_rel_width)
     weight = (z_full[:, :-1] - z_half[:, 1:-1]) / (z_full[:, :-1] - z_full[:, 1:])

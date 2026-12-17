@@ -532,7 +532,7 @@ def init_physics_state(
             icon_turb_state = require_icon_turb_carry(saved, ncol, nlev)
         else:
             if icon_turb_initial is None:
-                # VOTE-PENDING: require the initial host column and surface on lanes that cannot supply them.
+                # V4: require the initial host column and surface.
                 raise ValueError("ICON turbulence cold start requires the initial atmospheric "
                                  "column and surface state (icon_turb_initial)")
             icon_cfg = turb_cfg.icon_turb.kernel if turb_cfg.icon_turb is not None else IconTurbConfig()

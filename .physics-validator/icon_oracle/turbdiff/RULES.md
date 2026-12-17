@@ -462,3 +462,20 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   vertdiff (conservative increments; KNOWN DIFFERENCE).  GLM follow-ups recorded: global
   mean area at grid build so V5 can lift; check surface stress work is credited to the
   host surface energy budget; document column-total (not per-layer) energy closure.
+- Stage 5c pass (codex-authored, job 11806852): V2 mass-weighted split (equal-split
+  mutant fails the new test), direct PhysicsPipeline + compiled segments carry the ICON
+  field, global-mean l_hori for partitioned MPAS, spectral checkpoint round trip.  KOE,
+  deck, flux mismatch still open.  Ratchets: test_no_hardcoded_constants 4 failed,
+  test_no_inline_physics_coeffs 1 failed (codex: files unchanged since 617c1afd39; to be
+  checked against 015e78f294 in the verification job).
+  Votes (Claude / GLM; codex's pick requested in the next task -- majority already set):
+  X1 a/a: surface stress work tau.u_lowest heats the lowest atmospheric layer (closes
+  within the column, CAM convention); X2 a/a: KOE ice-presence switch gets relative width
+  0.01 x threshold, tfac endpoints 0.1 K; X3 a/a: icon_koe requires the fused physics
+  path and raises on the unfused (cadenced) radiation path (carrying cc_tot/qc_tot/qi_tot
+  would be new state = user question, raised).
+- Claude review round 1 on 617c1afd39: FIX, 11 findings (ice tests import the removed
+  private _strain_rates_latlon; V2; silent sea-ice/sso-stddev/cold-start fallbacks;
+  lat-lon land fraction source; NH build-time refusal; pipeline refusal; stale
+  VOTE-PENDING comments; unfilled SegmentCarry fields; default test vs pre-change
+  commit).  Sent to codex.
