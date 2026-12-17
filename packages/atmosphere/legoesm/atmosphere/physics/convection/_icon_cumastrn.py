@@ -15,6 +15,11 @@ levels ``a[1..K]``, half levels ``a[1..K+1]``.  ``x`` is a dict keyed by the For
 argument names; every INOUT array the Fortran does not write keeps its input value
 (vote G2; ICON passes persistent fields there).  ``hard_switches`` selects the exact
 (oracle) or RULE 5 smooth glue switches; the callees are still hard (smoothing next).
+The smooth forms are C1 (second derivatives jump at window edges) and exact outside
+their windows up to the round-off of IfsSmooth's a - (a - b) reconstruction; the
+sequential caps never exceed their cap (smooth_min_c1), the other smoothed bounds may
+by <= 4/27 of their window (vote F2).  Discarded lanes get finite operands before any
+division so smooth gradients stay finite (G4).  Host wiring (BechtoldConfig) pending.
 
 Preconditions (as the callee ports): KCBOT <= KLEV-1 and KCTOP0 >= 1 in convecting
 columns; MSEE is defined only on MAX(KTDIA,KCON2)..KLEV, so K700/K950 must lie there
@@ -59,8 +64,11 @@ __physics_contract__ = {
         "rain/snow fluxes": "kg m-2 s-1",
     },
     "sign_convention": "mass flux positive upward (updraught), negative (downdraught)",
-    "conserves": ["none"],  # column water/enthalpy budget tests pending (RULE 5 stage)
-    "differentiable": False,  # hard form; RULE 5 smoothing pending
+    # column water closes to round-off in both modes; enthalpy (cp dT + Lv dq - Lf ice)
+    # does not close at ICON's default (no enthalpy fixer): 0.4-1.9 % of column heating
+    # on the fixtures, a finding pinned in the tests (vote E2)
+    "conserves": ["moisture"],
+    "differentiable": False,  # glue smooth (hard_switches=False); callees still hard
     "reference": "ICON 2026.10 mo_cumaster.f90 (cumastrn)",
     "idealized_test": "tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py",
 }
@@ -131,7 +139,10 @@ def _seq_cap(sm, on, s, lim, mf):
     r = lim / jnp.where(ok, mf, 1.0)
     pos = r > 0.0  # the window is relative to the ratio: min(s, r) = r * min(s/r, 1)
     rs = jnp.where(pos, r, 1.0)
-    return jnp.where(ok, jnp.where(pos, rs * smooth_min_c1(s / rs, 1.0, _W_REL), 0.0), s)
+    big = s > 2.0 * rs  # far above the cap: q = 2 (result exactly r), no s/r overflow (G3)
+    q = jnp.where(big, 2.0, s / jnp.where(big, 1.0, rs))
+    val = jnp.where(q <= 1.0 - 0.5 * _W_REL, s, rs * smooth_min_c1(q, 1.0, _W_REL))
+    return jnp.where(ok, jnp.where(pos, val, 0.0), s)
 
 
 def _check_defaults(sw, p, x):
@@ -139,8 +150,8 @@ def _check_defaults(sw, p, x):
     Fortran whenever PERTB is present (mo_cumaster.f90:589)."""
     if "pertb" in x:
         raise ValueError("ICON cumastrn port: SPP (pertb) is not ported")
-    if x.get("lmsgwam", False):
-        raise ValueError("ICON cumastrn port: MS-GWaM (lmsgwam) is not ported")
+    if "lmsgwam" in x:  # a static switch: keyword or p only, never a (traced) x leaf (G6)
+        raise ValueError("ICON cumastrn port: lmsgwam belongs in the keywords or p, not x")
     ok = dict(
         icapdcycl=0,
         lmfit=False,
@@ -208,7 +219,12 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     mfmax = lambda k: (kget(paph, k) - kget(paph, k - 1)) * zcons2 * p["rmflic"] + p["rmflia"]  # noqa: E731
 
     # --- SATUR, CUININ, CUBASEN (:600-748)
-    pqsen = jnp.where(lev >= ktdia, T.icon_satur_qsat(th, pten, pap, pqen), pqen)
+    wr = lev >= ktdia  # discarded lanes (padding included) get finite operands (G4)
+    pqsen = jnp.where(
+        wr,
+        T.icon_satur_qsat(th, jnp.where(wr, pten, pten[K]), jnp.where(wr, pap, pap[K]), pqen),
+        pqen,
+    )
     a = icon_cuinin(
         th, K, ktdia, p["kcon2"], pten, pqen, pqsen, puen, pven, x["pvervel"], pgeo, paph, pgeoh
     )
@@ -444,12 +460,12 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     zheat, zcape, zcape2, zdqcv, zsatfr = jax.lax.fori_loop(ktdia, K + 1, cape, (z0,) * 5)
     ztau = (
         (kget(pgeoh, kctop) - kget(pgeoh, kcbot))
-        / ((2.0 + sm.min(pwmean, ZWMEAN_MAX, _W_VEL)) * rg)
+        / ((2.0 + sm.min(ZWMEAN_MAX, pwmean, _W_VEL)) * rg)
         * p["tau"]
     )
     zcapdcycl = 0.0
     zcape2 = p["rcapqadv"] * zcape2 + (1.0 - p["rcapqadv"]) * zcape
-    zcapdcycl = sm.max(-2.0 * zcape2, zcapdcycl, _W_CAPE)
+    zcapdcycl = sm.max(zcapdcycl, -2.0 * zcape2, _W_CAPE)
     zcape = sm.sel(
         sm.le(zsatfr, ZSATFR_CRIT, _W_SATFR),
         sm.min(
@@ -459,9 +475,9 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
         ),
         sm.max(ZCAPLIM * zcape, zcape - zcapdcycl, _W_CAPE),
     )
-    zcape = sm.pos(sm.min(zcape, ZCAPE_MAX, _W_CAPE), _W_CAPE)
-    zheat = sm.max(zheat, ZHEAT_MIN, _W_HEAT)
-    ztau = sm.max(ztau, ZTAU_MIN, _W_TIME)
+    zcape = sm.max(0.0, sm.min(zcape, ZCAPE_MAX, _W_CAPE), _W_CAPE)
+    zheat = sm.max(ZHEAT_MIN, zheat, _W_HEAT)
+    ztau = sm.max(ZTAU_MIN, ztau, _W_TIME)
     deep = sm.max((zcape * zmfub) / (zheat * ztau), ZMFUB1_MIN, _W_MF)
     zmfub1 = jnp.where(llo1, sm.min(deep, mfmax(kcbot), _W_MF), zmfub)
 
@@ -469,7 +485,10 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     ikb = kcbot
     smid = ldcum & ((ktype == 2) | (ktype == 3))
     pd = kget(pmfd, ikb)
-    zeps = sm.pos(-pd, _W_MF) / jnp.maximum(zmfub, ZMF_EPS)
+    if sm.hard:
+        zeps = jnp.where(pd < 0.0, -pd / jnp.maximum(zmfub, ZMF_EPS), 0.0)
+    else:
+        zeps = sm.pos(-pd, _W_MF) / jnp.maximum(zmfub, ZMF_EPS)
     zdqmin = jnp.maximum(ZDQMIN_FAC * kget(zqenh, ikb), ZDQMIN_FLOOR)
     zmfmax = mfmax(ikb)
     zqumqe = (
@@ -483,7 +502,8 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     s2 = smid & (ktype == 2)
     pos = zdhpbl > 0.0
     m2 = sm.min(jnp.where(pos, zdhpbl / zdh, 0.0), 0.5 * zmfmax, _W_MF)
-    m3 = sm.min(sm.max(zmfub, zkhfl / kget(pgeoh, ikb), _W_MF) * (1.0 + zeps), zmfmax, _W_MF)
+    gb = jnp.where(smid & (ktype == 3), kget(pgeoh, ikb), 1.0)  # G4
+    m3 = sm.min(sm.max(zmfub, zkhfl / gb, _W_MF) * (1.0 + zeps), zmfmax, _W_MF)
     zmfub1 = jnp.where(s2, m2, jnp.where(smid & (ktype == 3), m3, zmfub1))
     ldcum = ldcum & ~(s2 & ~pos)
     ktype = jnp.where(s2 & ~pos, 0, ktype).astype(i32)
@@ -501,8 +521,8 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     zdz = (paph[K + 1] - paph[: K + 1]) / (paph[K + 1] - kget(paph, kcbot))
     pmfu = jnp.where(r1 & (lev > kcbot), kget(pmfu, kcbot) * zdz, pmfu)
     lim = sm.min(
-        (paph[: K + 1] - dn(paph[: K + 1])) * zcons2 * p["rmflic"] + p["rmflia"],
         p["rmflmax"],
+        (paph[: K + 1] - dn(paph[: K + 1])) * zcons2 * p["rmflic"] + p["rmflia"],
         _W_MF,
     )
 
@@ -609,10 +629,14 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
                 jnp.minimum(s, -zmfmx[jk] / pmfd[jk]),
                 s,
             )
-        return _seq_cap(sm, r3[jk], s, zmfmx[jk], -pmfd[jk])
+        # the 1e-15 gate is a regulariser: hard in both modes (G2)
+        on = r3[jk] & (pmfd[jk] + zmfmx[jk] + ZDD_LIM_EPS < 0.0)
+        return _seq_cap(sm, on, s, zmfmx[jk], -pmfd[jk])
 
     zmfs = jax.lax.fori_loop(ktdia + 1, K + 1, ddlim, f.type(1.0))
-    r4 = (lev >= ktdia + 1) & (zmfs < 1.0) & (lev >= idtop - 1)
+    r4 = (lev >= ktdia + 1) & (lev >= idtop - 1)
+    if sm.hard:  # smooth: rescaling by zmfs = 1 is the identity (G7)
+        r4 = r4 & (zmfs < 1.0)
 
     def ddflx(jk, c):
         zmfuub, flx = c
@@ -628,10 +652,16 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     r5 = (lev >= ktdia + 1) & (lev <= K - 1)
     od = r5 & llddraf & (lev >= idtop - 1)
     zerate = -pmfd + dn(pmfd) + pmfdde_rate
-    pmfdde_rate = jnp.where(od, pmfdde_rate + sm.pos(-zerate, _W_RATE), pmfdde_rate)
+    if sm.hard:
+        pmfdde_rate = jnp.where(od & (zerate < 0.0), pmfdde_rate - zerate, pmfdde_rate)
+    else:
+        pmfdde_rate = jnp.where(od, pmfdde_rate + sm.pos(-zerate, _W_RATE), pmfdde_rate)
     ou = r5 & ldcum & (lev >= kctop - 1)
     zerate = pmfu - up(pmfu) + pmfude_rate
-    pmfude_rate = jnp.where(ou, pmfude_rate + sm.pos(-zerate, _W_RATE), pmfude_rate)
+    if sm.hard:
+        pmfude_rate = jnp.where(ou & (zerate < 0.0), pmfude_rate - zerate, pmfude_rate)
+    else:
+        pmfude_rate = jnp.where(ou, pmfude_rate + sm.pos(-zerate, _W_RATE), pmfude_rate)
     zdmfup = jnp.where(ou, pmflxr[1:] + pmflxs[1:] - pmflxr[:-1] - pmflxs[:-1], zdmfup)
     zdmfdp = jnp.where(ou, 0.0, zdmfdp)
     ik = jnp.minimum(idtop + 1, K)
@@ -641,18 +671,22 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     # --- detrained-condensate limiter (:1868-1890)
     r6 = lev >= ktdia + 1
     ol = r6 & ldcum & (lev >= kctop - 1) & (lev < kcbot)
-    zdz = ptsphy * rg / (paph[1:] - paph[:-1])
+    zdz = ptsphy * rg / jnp.where(r6, paph[1:] - paph[:-1], 1.0)  # G4: padding level 0
     zmfa = up(zmfuq) + up(zmfdq) - zmfuq - zmfdq + up(zmful) - zmful + zdmfup
     zmfa = (zmfa - plude) * zdz
-    plude = jnp.where(ol, plude - 2.0 * sm.pos(-(pqen + zmfa), _W_QLIM) / zdz, plude)
-    plude = jnp.where(ol, sm.pos(plude, _W_LUDE), plude)
+    if sm.hard:
+        plude = jnp.where(ol & (pqen + zmfa < 0.0), plude + 2.0 * (pqen + zmfa) / zdz, plude)
+        plude = jnp.where(ol & (plude < 0.0), 0.0, plude)
+    else:
+        plude = jnp.where(ol, plude - 2.0 * sm.pos(-(pqen + zmfa), _W_QLIM) / zdz, plude)
+        plude = jnp.where(ol, sm.pos(plude, _W_LUDE), plude)
     pmfude_rate = jnp.where(r6 & ~ldcum, 0.0, pmfude_rate)
     pmfdde_rate = jnp.where(r6 & (dn(pmfd) == 0.0), 0.0, pmfdde_rate)
 
     # --- convective TKE source (:1934-1948)
     pdtke_con = x["pdtke_con"]
     if ltkecon:
-        ph = paph[: K + 1]
+        ph = jnp.where(r6, paph[: K + 1], 1.0)  # G4: padding level 0
         tke = jnp.maximum(
             0.0,
             rg
@@ -834,15 +868,16 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
 
     # --- condensate tendencies (:2482-2490)
     wr = lev >= ktdia
-    rhol = plude * rg / x["zdgeoh"]
-    rhoi = (1.0 - foealfcu(th, pten)) * rhol
+    dgeoh = jnp.where(wr, x["zdgeoh"], 1.0)  # G4
+    rhol = plude * rg / dgeoh
+    rhoi = (1.0 - foealfcu(th, pten, None if sm.hard else sm)) * rhol  # G5
     return dict(
         x,
         ptent=ptent,
         ptenq=ptenq,
         ptenu=ptenu,
         ptenv=ptenv,
-        ptenrhoq=jnp.where(wr, (ptenq - ztenq_sv) * (x["zdph"] / x["zdgeoh"]), x["ptenrhoq"]),
+        ptenrhoq=jnp.where(wr, (ptenq - ztenq_sv) * (x["zdph"] / dgeoh), x["ptenrhoq"]),
         ptenrhol=jnp.where(wr, rhol - rhoi, x["ptenrhol"]),
         ptenrhoi=jnp.where(wr, rhoi, x["ptenrhoi"]),
         ldcum=ldcum,

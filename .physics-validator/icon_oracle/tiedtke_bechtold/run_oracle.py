@@ -18,8 +18,9 @@ scripts/cluster/icon_physics/build_run_tb_oracle.sbatch).
                          [deep column, cooled column] (lowest 3 levels cooled by 2..10 K)
                          whose cooled column differs alone vs in block, with its alone result.
   trace-alone ILIB FIX TRACE OUT  instrumented library, every column alone: per column, whether
-                         CUASCN's post-call PTU/PQU/PLU differ from the in-block trace (the
-                         LLO3 reset path taken differently) and whether CUMASTRN's outputs
+                         CUASCN's post-call PTU/PQU/PLU differ from the in-block trace (output
+                         equality of the call; the LLO3 gate itself is not instrumented) and
+                         whether CUMASTRN's outputs
                          still equal the in-block ones; banks OUT/llo3_alone_paths.npz.
   fuzz LIB OUT            (vote H2) per arm/set 3 draws, seed fixed: T + N(0, 1 K),
                          q * exp(N(0, 0.1)), u, v + N(0, 2 m/s); banks <arm>_<set>_FUZZ<i>.npz.

@@ -70,7 +70,7 @@ S1 smoothed glue sites = the IfsSmooth value switches (zdh floors, shallow/mid c
 bounds, CAPE chain and clamps, ZHEAT/ZMFUB1 bounds, ZEPS, sequential caps, rate consistency,
 DD-top test, PLUDE limiter, ruvper clip, PEIS); S2 widths re-measured on the ICON fixtures
 with the IFS recorder; S3 keyword hard_switches=True, host default False via
-BechtoldConfig.ifs_hard_switches; S4 safe sqrt at 0; S5/S6 PCORE, TKE source, PVDDRAF kept
+BechtoldConfig.ifs_hard_switches (host wiring pending: no production caller yet); S4 safe sqrt at 0; S5/S6 PCORE, TKE source, PVDDRAF kept
 hard (diagnostics); S7 PEIS smoothed (DH class); S8 regularising floors hard; S9 structural
 switches hard (KNOWN DIFFERENCE); S10 bitwise tests = hard limit, per-case gap table,
 check_grads per class; S11 water, enthalpy and dissipation-heating-vs-KE budgets.
@@ -79,6 +79,19 @@ core.smooth.smooth_min_c1 (never above the cap); F2 other sites keep IfsSmooth (
 <= 4/27 w recorded); F3 keyword and p switches validated independently, lmsgwam rejected;
 F4 'out'-labelled persistent INOUT harness arrays take the fixture value; F5 one shared
 UNDEFINED list; F6 exact sqrt with hard switches, safe sqrt only smooth.
+E1-E3 budgets (author/GLM/codex): E1 water <= 1e-10 both modes (10 x 2.7e-12 rounded up; author
+had 1e-11, GLM and codex 1e-10: 1e-10); E2 enthalpy does not close in the frame cp dT + Lv dq -
+Lf (detrained ice + surface snow): recorded as a finding, hard residual pinned per case (1e-6
+rel), |smooth - hard| <= 1e-6 of max column heating — 1/1/1; E3 LMFUVDIS heating returned as a
+diagnostic (dtdt_uvdis) and paired against the column KE tendency to round-off — 1/1/1.
+G1-G9 codex round-3 fixes (author 1, GLM 1 on all; codex vote job queued): G1 hard branch =
+original expressions verbatim, operand order restored; G2 DD-cap 1e-15 gate hard in both modes;
+G3 smooth cap: q = s/r only where s <= 2r, exact s / r outside the window; G4 finite operands in
+discarded lanes before divisions; G5 foealfcu phase split smooth in smooth mode; G6 any lmsgwam
+key in x raises; G7 zmfs < 1 gate dropped in smooth mode; G8 gap table per fixture column; G9
+per-class check_grads of each site's primitive at its width + whole-glue gradients with every
+float output in the loss.  Fixture coverage of the windows (samples with |x| < w, counting
+discarded lanes and exact zeros): TIME, VEL, HEAT 0 -- covered only by the per-site tests.
 
 ## Evidence
 

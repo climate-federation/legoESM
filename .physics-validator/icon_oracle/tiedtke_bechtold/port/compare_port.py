@@ -425,8 +425,8 @@ def budgets(name, th, K, ktdia, x, o):
 
 
 def cumastrn_gaps(fix, tdir, sets=SETS):
-    """RULE 5 smooth glue (hard_switches=False) vs the oracle: per case and output, max
-    |port - oracle| / max(max |oracle|, 1e-300) (0 where bitwise)."""
+    """RULE 5 smooth glue (hard_switches=False) vs the oracle, per case, output and column
+    (vote G8): max over levels |port - oracle| / max(max |oracle| over the case, 1e-300)."""
     out = []
     for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
         o = jax.jit(jax.vmap(lambda x: M.icon_cumastrn(th, K, ktdia, dt, p, x, hard_switches=False)))(x)
@@ -438,15 +438,21 @@ def cumastrn_gaps(fix, tdir, sets=SETS):
             v = np.asarray(o[BOOLS.get(k, k)])
             v = (v.astype(np.int32) if k in BOOLS else v)
             v = v if v.ndim == 1 else v[:, 1:]
-            d = float(np.max(np.abs(v.astype(float) - ref))) if v.size else 0.0
-            out.append((f"{name} {k}", d / max(float(np.max(np.abs(ref))) if ref.size else 0.0, 1e-300)))
+            sc = max(float(np.max(np.abs(ref))) if ref.size else 0.0, 1e-300)
+            d = np.abs(v.astype(float) - ref).reshape(ref.shape[0], -1).max(axis=1)
+            out.extend((f"{name} {k} c{c}", float(dc) / sc) for c, dc in enumerate(d))
     return out
 
 
+GLUE_FLOATS = ("ptent", "ptenq", "ptenu", "ptenv", "ptenrhoq", "ptenrhol", "ptenrhoi", "pmfu",
+               "pmfd", "pmfude_rate", "pmfdde_rate", "ptu", "pqu", "plu", "pcore", "pmflxr",
+               "pmflxs", "prain", "pdtke_con", "pcape", "pvddraf", "peis", "dtdt_uvdis")
+
+
 def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
-    """Vote S10, whole glue at the smooth default: reverse-mode gradient of
-    L = sum(ptent) * cp + sum(ptenq) * Lv + sum(ptenu**2 + ptenv**2) w.r.t. (T, q, u, v)
-    finite in every case, nonzero in convecting ones; and a central finite difference of
+    """Votes S10/G9, whole glue at the smooth default: reverse-mode gradient of
+    L = sum over every float output (GLUE_FLOATS) of its sum / its max |value| w.r.t.
+    (T, q, u, v), finite in every case, nonzero in convecting ones; and a central finite difference of
     L along a fixed random direction (step eps x the field scale) vs the gradient, rel.
     error reported per case (the callees are still hard, so a step crossing one of their
     switches may disagree: reported, not asserted)."""
@@ -455,11 +461,16 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
     for name, th, K, ktdia, dt, p, x, outs in cumastrn_cases(fix, tdir, sets):
         keys = ("pten", "pqen", "puen", "pven")
 
-        def loss(v, x=x, th=th, K=K, ktdia=ktdia, dt=dt, p=p):
-            o = jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False))(
+        def run(v, x=x, th=th, K=K, ktdia=ktdia, dt=dt, p=p):
+            return jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False))(
                 dict(x, **dict(zip(keys, v))))
-            return (jnp.sum(o["ptent"]) * th.RCPD + jnp.sum(o["ptenq"]) * th.RLVTT
-                    + jnp.sum(o["ptenu"] ** 2 + o["ptenv"] ** 2))
+        o0 = jax.jit(run)(tuple(x[k] for k in keys))
+        # every float output the glue writes, each scaled by its own max (vote G9)
+        wts = {k: 1.0 / max(float(jnp.max(jnp.abs(o0[k]))), 1e-30) for k in GLUE_FLOATS}
+
+        def loss(v, run=run, wts=wts):
+            o = run(v)
+            return sum(jnp.sum(o[k]) * c for k, c in wts.items())
         v0 = tuple(x[k] for k in keys)
         L, gr = jax.jit(jax.value_and_grad(loss))(v0)
         fin = all(bool(jnp.all(jnp.isfinite(g))) for g in gr)
@@ -471,7 +482,7 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
         ad = sum(jnp.sum(g * b) for g, b in zip(gr, d))
         rel = float(jnp.abs(fd - ad) / jnp.maximum(jnp.abs(ad), 1e-300))
         conv = bool(np.any(outs["ildcum"]))
-        out.append((name, fin, nz or not conv, rel))
+        out.append((name, fin, nz, conv, rel))
     return out
 
 
@@ -528,11 +539,12 @@ def main():
         return
     if a.stage == "cumastrn" and a.smooth == "grads":
         g = cumastrn_grads(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
-        for n, fin, nz, rel in g:
-            print(f"GRAD {n}: finite {fin} nonzero {nz} fd-vs-ad rel {rel:.3e}")
-        ok = all(f and z for _, f, z, _ in g)
-        print(f"RESULT smooth grads: {sum(f and z for _, f, z, _ in g)}/{len(g)} cases finite "
-              f"and nonzero; fd-vs-ad rel <= 1e-3 in {sum(r <= 1e-3 for *_, r in g)}/{len(g)}")
+        for n, fin, nz, conv, rel in g:
+            print(f"GRAD {n}: finite {fin} nonzero {nz} convecting {conv} fd-vs-ad rel {rel:.3e}")
+        ok = all(f and (z or not c) for _, f, z, c, _ in g)
+        print(f"RESULT smooth grads: {sum(f for _, f, *_ in g)}/{len(g)} cases finite; "
+              f"{sum(z for _, _, z, c, _ in g if c)}/{sum(c for *_, c, _ in g)} convecting cases nonzero; "
+              f"fd-vs-ad rel <= 1e-3 in {sum(r <= 1e-3 for *_, r in g)}/{len(g)}")
         sys.exit(0 if ok else 1)
     if a.stage == "cumastrn" and a.smooth == "gaps":
         g = cumastrn_gaps(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
