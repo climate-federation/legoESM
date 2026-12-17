@@ -191,10 +191,20 @@ def main(argv=None):
     p.add_argument("hlo", type=Path)
     p.add_argument("sequence", type=Path)
     p.add_argument("metadata", type=Path)
+    p.add_argument("--profile", type=Path, required=True,
+                   help="same-rank profile JSON carrying model, jaxlib and effective flags")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     report = count(a.hlo, a.sequence, a.metadata)
+    profile = json.loads(a.profile.read_text())
+    report["runtime"] = {key: profile[key] for key in (
+        "model_sha", "date_utc", "jax", "jaxlib", "effective_xla_flags",
+        "compile_protocol", "persistent_jit_cache_enabled", "job", "process")}
+    report["profile_path"] = str(a.profile)
+    report["profile_sha256"] = hashlib.sha256(a.profile.read_bytes()).hexdigest()
     report["input_paths"] = [str(x) for x in (a.hlo, a.sequence, a.metadata)]
+    report["input_sha256"] = {str(x): hashlib.sha256(x.read_bytes()).hexdigest()
+                              for x in (a.hlo, a.sequence, a.metadata)}
     report["probe_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     a.out.write_text(json.dumps(report, indent=2))
     print("KERNEL_CENSUS_UPPER_BOUND_COMPLETE", report["kernel_upper_bound"], a.out)

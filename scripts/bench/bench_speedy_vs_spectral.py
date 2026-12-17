@@ -7,6 +7,7 @@ scheme and diffusion; the spectral arm uses v9's SI RK3 / three substeps.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import importlib.metadata
 import json
@@ -99,6 +100,7 @@ def main(argv=None):
     os.sched_setaffinity(0, available[:a.cpu_threads])
     import jax
     import numpy as np
+    jax.config.update("jax_enable_compilation_cache", False)
     if jax.default_backend() != "cpu":
         raise RuntimeError("CPU probe; GPU work needs its own resource preregistration")
     if a.repeats < 1:
@@ -107,6 +109,7 @@ def main(argv=None):
     (grid, sigma, state, carry, spectral_step, speedy_step, startup, loss,
      spectral_cfg, speedy_cfg) = build_case(a.n_max, a.nlev, a.dt, a.deck)
     result = dict(model_sha=a.model_sha,
+                  date_utc=datetime.now(timezone.utc).isoformat(),
                   probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   timing_helper_sha256=hashlib.sha256(
                       Path(sys.modules[measure.__module__].__file__).read_bytes()).hexdigest(),
@@ -114,7 +117,11 @@ def main(argv=None):
                   argv=vars(a) | {"out": str(a.out)},
                   flags={k: os.environ.get(k) for k in (
                       "XLA_FLAGS", "JAX_PLATFORMS", "JAX_ENABLE_X64", "JAX_DISABLE_JIT",
-                      "LEGOESM_JIT_CACHE_DIR", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")},
+                      "LEGOESM_JIT_CACHE_DIR", "JAX_ENABLE_COMPILATION_CACHE",
+                      "JAX_COMPILATION_CACHE_DIR", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")},
+                  effective_xla_flags=os.environ.get("XLA_FLAGS", ""),
+                  compile_protocol="cold; persistent JIT cache disabled; fresh process",
+                  persistent_jit_cache_enabled=bool(jax.config.jax_enable_compilation_cache),
                   model_source=__import__("legoesm.atmosphere.dynamics.gcm.speedy_pe",
                       fromlist=["__file__"]).__file__,
                   setup_s=time.perf_counter() - t0, backend=jax.default_backend(),

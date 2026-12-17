@@ -7,7 +7,9 @@ XLA dumps count launches, not component elapsed times. Dual review pending.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -52,6 +54,17 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.devices < 1 or a.repeats < 1 or a.adjoint_steps < 1:
         p.error("devices, repeats and adjoint-steps must be positive")
+    # Apply the pinned runtime's NVIDIA defaults before distributed/PJRT
+    # initialization. configure_backend() itself would initialize devices too
+    # early for the trainer's distributed initializer.
+    if os.environ.get("JAX_PLATFORMS") == "cuda":
+        from legoesm.runtime.backend import NVIDIA_GPU_XLA_FLAGS, set_xla_flags
+        set_xla_flags(NVIDIA_GPU_XLA_FLAGS)
+    effective_xla_flags = os.environ.get("XLA_FLAGS", "")
+    import jax
+    # An empty legoESM cache setting alone cannot disable an inherited JAX
+    # cache directory. This is a cold-compile measurement in a fresh process.
+    jax.config.update("jax_enable_compilation_cache", False)
     spec = importlib.util.spec_from_file_location(
         "wbtrain", "scripts/run/train_weatherbench_scale.py")
     wb = importlib.util.module_from_spec(spec)
@@ -77,13 +90,24 @@ def main(argv=None):
     report = dict(model_sha=a.model_sha, probe_sha256=hashlib.sha256(
         Path(__file__).read_bytes()).hexdigest(), deck_sha256=hashlib.sha256(
         Path(a.deck).read_bytes()).hexdigest(), argv=vars(a) | {"out": str(a.out)},
+        date_utc=datetime.now(timezone.utc).isoformat(),
         job=os.environ.get("SLURM_JOB_ID"), process=jax.process_index(),
         backend=jax.default_backend(), devices=[str(d) for d in jax.devices()],
         precision_policy={k: str(v) for k, v in get_policy()._asdict().items()},
         hardware=[d.device_kind for d in jax.devices()], jax=jax.__version__,
+        jaxlib=importlib.metadata.version("jaxlib"),
+        effective_xla_flags=effective_xla_flags,
+        compile_protocol="cold; persistent JIT cache disabled; fresh process",
+        persistent_jit_cache_enabled=bool(jax.config.jax_enable_compilation_cache),
         scale_build=sb.__file__, runtime_root=str(Path.cwd()),
         flags={k: os.environ.get(k) for k in (
-            "XLA_FLAGS", "JAX_ENABLE_X64", "LEGOESM_JIT_CACHE_DIR")})
+            "XLA_FLAGS", "JAX_ENABLE_X64", "LEGOESM_JIT_CACHE_DIR",
+            "JAX_ENABLE_COMPILATION_CACHE", "JAX_COMPILATION_CACHE_DIR")})
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    # Sidecar also covers raw HLO dumps and failures before setup completes.
+    runtime_out = a.out.with_name(f"{a.out.stem}_runtime_rank{jax.process_index()}.json")
+    runtime_out.write_text(json.dumps(report, indent=2))
+    print("PROFILE_RUNTIME", json.dumps(report, default=str), flush=True)
     mesh = wb._init_column_mesh(a.devices) if a.devices > 1 else None
     t0 = time.perf_counter()
     _, grid, sigma, params, make_seg, loss_config, dt = sb.build_mode_components(
@@ -113,6 +137,8 @@ def main(argv=None):
                               if hasattr(arr, "head") else 0)
     report["core_scalars"] = report["trainable_scalars"] - report["head_scalars"]
     report["status"] = "setup_only"
+    if os.environ.get("XLA_FLAGS", "") != effective_xla_flags:
+        raise RuntimeError("XLA flags changed after backend initialization")
     a.out.parent.mkdir(parents=True, exist_ok=True)
     setup_out = a.out.with_name(f"{a.out.stem}_setup_rank{jax.process_index()}.json")
     setup_out.write_text(json.dumps(report, indent=2))
