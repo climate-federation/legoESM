@@ -93,7 +93,6 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.physics._shared import compute_heights_from_sigma, compute_rho
-from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
 from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_reference_indices
 from legoesm.core.smooth import positive_part_rel, step_rel, validate_smoothing_width
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
@@ -690,23 +689,36 @@ def run_icon_koe(state, coord, sdss, qc_sgs, dt, *, convection=None,
       band. Zero widths recover the hard forms.
     - ttend_clcov is diagnostic only. ICON applies that heating. The BOMEX
       L64, 60 s smoke reaches 2.418e-3 K/s in this diagnostic.
+    - With L3 radiation cadence, an independent radiation solve samples the
+      KOE profiles in the incoming carry. The profiles are zero until the
+      first KOE diagnosis. Every-step fused radiation uses the new diagnosis.
     """
-    nlev = state.T.data.shape[-1]
-    tt = state.T.data.reshape(-1, nlev)
+    tracers = {name: getattr(field, "data", field)
+               for name, field in (state.tracers or {}).items()}
+    return run_icon_koe_columns(
+        state.T.data, state.p_s.data, tracers, coord, sdss, qc_sgs, dt,
+        convection=convection, config=config)
+
+
+def run_icon_koe_columns(temperature, pressure, tracers, coord, sdss, qc_sgs, dt,
+                         *, convection=None, config=IconCloudCoverConfig()):
+    """Diagnose KOE from the post-convection/turbulence atmospheric columns."""
+    nlev = temperature.shape[-1]
+    tt = temperature.reshape(-1, nlev)
     ncol = tt.shape[0]
     zeros = jnp.zeros_like(tt)
     ones = jnp.ones_like(tt[:, 0])
 
     def tracer(name, default):
-        field = (state.tracers or {}).get(name)
-        return default if field is None else getattr(field, "data", field).reshape(tt.shape)
+        field = (tracers or {}).get(name)
+        return default if field is None else jnp.asarray(field).reshape(tt.shape)
 
     qv = tracer("q_v", None)
     qc = tracer("q_c", None)
     if qv is None or qc is None:
         raise ValueError("ICON KOE requires host q_v and q_c")
-    pp = coord.pressure_at_full(state.p_s.data).reshape(tt.shape)
-    ph = coord.pressure_at_half(state.p_s.data).reshape(ncol, nlev + 1)
+    pp = coord.pressure_at_full(pressure).reshape(tt.shape)
+    ph = coord.pressure_at_half(pressure).reshape(ncol, nlev + 1)
     zf, zh = compute_heights_from_sigma(tt, ph, q_v=qv)
     rho = compute_rho(tt, pp, q_v=qv)
     if hasattr(coord, "column_z_half"):
@@ -717,7 +729,8 @@ def run_icon_koe(state, coord, sdss, qc_sgs, dt, *, convection=None,
                  else rho[:, -1] * nc[:, -1])
     if sdss.shape != (ncol, nlev + 1):
         raise ValueError("ICON KOE requires half-level SDSS from ICON turbulence")
-    qc_sgs = require_icon_qc_sgs(qc_sgs, ncol, nlev)
+    if getattr(qc_sgs, "shape", None) != tt.shape:
+        raise ValueError("ICON KOE requires one qc_sgs profile per column")
     ktype = jnp.zeros(ncol, dtype=jnp.int32)
     rate = plume = rhoc_tend = zeros
     weights = None

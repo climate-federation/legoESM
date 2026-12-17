@@ -121,3 +121,18 @@ def test_flux_condition_prep_needs_two_levels_below_the_top():
     it.prep_impl_vert_diff(z, z, z[0], k_tp=2, lsflucond=True)
     with pytest.raises(ValueError, match="k_tp <= ke - 2"):
         it.prep_impl_vert_diff(z, z, z[0], k_tp=3, lsflucond=True)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_traced_transition_index_uses_oracle_weight_precision(dtype):
+    from legoesm.atmosphere.physics.turbulence.icon_turb_utilities import (
+        IconTurbConfig, implicit_weights,
+    )
+
+    cfg = IconTurbConfig(impl_t=jnp.asarray(0.07, dtype), impl_s=jnp.asarray(0.95, dtype))
+    levels = 8
+    transition = 2
+    traced = jax.jit(lambda k: implicit_weights(cfg, levels, k))(transition)
+    expected = implicit_weights(cfg, levels, transition)
+    assert traced.dtype == expected.dtype
+    np.testing.assert_allclose(traced, expected, rtol=np.finfo(expected.dtype).eps, atol=0.)

@@ -497,3 +497,14 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   within 10-40 %.  Table in the probe output / PR body.
   NOT ACCEPTED: the deck's rad_update_steps 32 -> 1 (a cadence change made to satisfy X3,
   superseded by the user's "carry 3 profiles"); reverted in 5e.
+- Layout votes for the user's "carry 3 profiles" (Claude / GLM; codex's pick in 5e):
+  L1 a/a: the cloud-cover field becomes (ncol, 4, nlev): qc_sgs, cc_tot, qc_tot, qi_tot;
+  L2 a/a: zeros at cold start; L3 a/a: fused radiation uses the current step's KOE output
+  and carries it; cadenced radiation reads the carried profiles.
+- Stage 5e pass (codex-authored, job 11808737; codex L1-L3 picks a/a/a): 4-profile KOE
+  carry (qc_sgs, cc_tot, qc_tot, qi_tot), X3 raise removed, deck rad_update_steps back to
+  32; GLM r1 findings G1-G38 resolved or answered with evidence (fixes: G9, G14, G23-G25,
+  G29, G33, G35-G38; others already fixed or false).  BOMEX L64 3x60 s icon_turb+icon_koe:
+  fused water 9.1e-13 rel / energy 8.0e-13 W/m2; cadenced (every 2 steps) 1.1e-12 /
+  7.4e-13; zero-optics mutant fails on both paths.  Default path byte-equal to the
+  015e78f294 fixture (66 arrays).

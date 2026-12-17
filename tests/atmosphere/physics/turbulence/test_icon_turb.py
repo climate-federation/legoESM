@@ -102,15 +102,34 @@ def test_icon_checkpoint_requires_its_selected_leaves(initial_column):
     with pytest.raises(ValueError, match=r"requires PhysicsState.icon_turb_state"):
         init_physics_state(1, 8, cfg, icon_checkpoint={})
 
-    cfg = cfg._replace(radiation=cfg.radiation._replace(cloud_scheme="icon_koe"))
-    phys = init_physics_state(1, 8, cfg, icon_turb_initial=initial_column)
+    koe = cfg._replace(radiation=cfg.radiation._replace(cloud_scheme="icon_koe"))
+    phys = init_physics_state(1, 8, koe, icon_turb_initial=initial_column)
+    np.testing.assert_array_equal(phys.qc_sgs, np.zeros((1, 4, 8)))
     payload = {"physstate_icon_turb_state": phys.icon_turb_state}
-    with pytest.raises(ValueError, match=r"requires PhysicsState.qc_sgs"):
-        init_physics_state(1, 8, cfg, icon_checkpoint=payload)
-    payload["physstate_qc_sgs"] = initial_column.column.q_v
+
     restored = init_physics_state(1, 8, cfg, icon_checkpoint=payload)
     np.testing.assert_array_equal(restored.icon_turb_state, phys.icon_turb_state)
-    np.testing.assert_array_equal(restored.qc_sgs, initial_column.column.q_v)
+    np.testing.assert_array_equal(restored.qc_sgs, np.zeros((1, 1, 1)))
+
+    with pytest.raises(ValueError, match="missing carry"):
+        init_physics_state(1, 8, koe, icon_checkpoint=payload)
+    for wrong_shape in ((1, 8), (1, 1, 1), (1, 4, 7)):
+        payload["physstate_qc_sgs"] = jnp.ones(wrong_shape)
+        with pytest.raises(ValueError, match="four profiles"):
+            init_physics_state(1, 8, koe, icon_checkpoint=payload)
+        for without_koe in (default, cfg):
+            restored = init_physics_state(1, 8, without_koe, icon_checkpoint=payload)
+            np.testing.assert_array_equal(restored.qc_sgs, np.zeros((1, 1, 1)))
+
+    profiles = jnp.arange(32.).reshape(1, 4, 8)
+    payload["physstate_qc_sgs"] = profiles
+    restored = init_physics_state(1, 8, koe, icon_checkpoint=payload)
+    np.testing.assert_array_equal(restored.icon_turb_state, phys.icon_turb_state)
+    np.testing.assert_array_equal(restored.qc_sgs, profiles)
+    with pytest.raises(ValueError, match=r"PhysicsState.qc_sgs update changed shape"):
+        update_physics_state(restored, {"qc_sgs": profiles[:, 0, :]})
+    with pytest.raises(ValueError, match=r"PhysicsState.icon_turb_state update changed shape"):
+        update_physics_state(restored, {"icon_turb_state": jnp.zeros((1, 1, 1))})
 
 
 def test_gwd_captures_only_orographic_acceleration(monkeypatch, initial_column):
@@ -208,9 +227,24 @@ def column_step(initial_column):
     return col, flux, evap, dt, step
 
 
-def test_icon_column_budgets_and_jit(column_step):
+def test_icon_column_budgets_and_jit(column_step, monkeypatch):
+    from legoesm.atmosphere.physics.turbulence import icon_turb
+
     col, flux, evap, dt, step = column_step
-    result = step(col)
+    turbdiff = icon_turb.turbdiff
+    diagnosis = []
+
+    def capture_diffusion(*args, **kwargs):
+        output = turbdiff(*args, **kwargs)
+        diagnosis.append(output.rcld)
+        return output
+
+    with monkeypatch.context() as patch:
+        patch.setattr(icon_turb, "turbdiff", capture_diffusion)
+        result = step(col)
+    assert len(diagnosis) == 1
+    assert bool(jnp.any(diagnosis[0][:, 1:] != diagnosis[0][:, :-1]))
+    np.testing.assert_array_equal(result[0].sdss, diagnosis[0])
     for eager, compiled in zip(jax.tree.leaves(result), jax.tree.leaves(jax.jit(step)(col))):
         assert bool(jnp.all(jnp.isfinite(eager)))
         np.testing.assert_allclose(compiled, eager, atol=1e-12, rtol=1e-10)
@@ -258,6 +292,25 @@ def test_icon_column_second_derivatives(column_step):
 
     evaluate = jax.jit(evaluate)
     check_grads(evaluate, (jnp.zeros(2),), order=2, eps=1e-6, atol=1e-5, rtol=1e-5)
+
+
+def test_closed_cloud_liquid_solve_second_derivatives(column_step):
+    col, _, _, dt, _ = column_step
+    zero = jnp.zeros_like(col.u[:, 0])
+    one = jnp.ones_like(col.p_half)
+
+    def evaluate(x):
+        column = col._replace(q_c=col.q_c.at[0, 3].add(x[0] * col.q_c[0, 4]))
+        diffusion = SimpleNamespace(rhon=one, tkvm=one, tkvh=one * (1. + x[1]))
+        out = host_vertdiff(IconTurbConfig(), column, diffusion, dt, 1, 3,
+                            shflx=zero, evap=zero, tau_x=zero, tau_y=zero)
+        return out.dq_c_dt[0, 3] * 1e6
+
+    probe = jnp.zeros(2)
+    evaluate = jax.jit(evaluate)
+    assert abs(float(jax.grad(evaluate)(probe)[0])) > 1e-5
+    assert abs(float(jax.hessian(evaluate)(probe)[0, 1])) > 1e-5
+    check_grads(evaluate, (probe,), order=2, eps=1e-6, atol=1e-5, rtol=1e-5)
 
 
 def test_surface_stress_work_heats_only_the_lowest_layer(initial_column):

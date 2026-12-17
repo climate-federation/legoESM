@@ -166,7 +166,7 @@ def test_koe_ice_presence_default_gradient():
     check_grads(f, (x,), order=1, eps=1e-6, atol=1e-4, rtol=1e-6)
 
 
-def test_koe_requires_fused_radiation():
+def test_koe_requires_icon_turbulence_and_cloud_radiation():
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
@@ -176,21 +176,10 @@ def test_koe_requires_fused_radiation():
         radiation=RadiationConfig(scheme="rrtmgp", cloud_scheme="icon_koe",
                                   rrtmgp=RRTMGPConfig(include_clouds=True)),
     )
-    with pytest.raises(ValueError, match="requires the fused physics path"):
-        make_physics(config, need_rad=False)
     with pytest.raises(ValueError, match="requires turbulence"):
         make_physics(config._replace(turbulence=TurbulenceConfig()))
     with pytest.raises(ValueError, match="requires cloud-capable"):
         make_physics(config._replace(radiation=config.radiation._replace(scheme="gray")))
-
-
-def test_direct_pipeline_rejects_the_unfused_koe_path():
-    from legoesm.driver.physics_pipeline import PhysicsPipeline
-
-    pipeline = object.__new__(PhysicsPipeline)
-    pipeline._cloud_scheme = "icon_koe"
-    with pytest.raises(ValueError, match="requires the fused physics path"):
-        pipeline.build_step_unified(static_need_rad=False)
 
 
 def test_koe_optics_uses_current_cover_and_two_condensates():
@@ -203,7 +192,7 @@ def test_koe_optics_uses_current_cover_and_two_condensates():
     dp = jnp.full_like(p, 20000.)
     q_v = jnp.full_like(p, 0.003)
     cc, qc, qi = jnp.array([[[0.25, 0.75]], [[1e-7, 1e-6]], [[2e-7, 3e-6]]])
-    with pytest.raises(ValueError, match="current fused physics"):
+    with pytest.raises(ValueError, match="cc_tot, qc_tot and qi_tot"):
         compute_cloud_properties(T, p, q_v, dp, config)
     out = compute_cloud_properties(T, p, q_v, dp, config,
                                    icon_koe_clouds=(cc, qc, qi))

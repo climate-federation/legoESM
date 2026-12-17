@@ -332,7 +332,8 @@ class PhysicsState(NamedTuple):
     mf_cloudfrac: jnp.ndarray = None
     mf_qc: jnp.ndarray = None
     # ICON COSMO turbulence carry, packed by turbulence.icon_turb on half
-    # levels. The separate KOE sub-grid liquid history lives on full levels.
+    # levels. The KOE field stores (qc_sgs, cc_tot, qc_tot, qi_tot) as four
+    # full-level rows. The field name also identifies its checkpoint key.
     # Inactive fields are (ncol, 1, 1) zero placeholders.
     icon_turb_state: jnp.ndarray = None
     qc_sgs: jnp.ndarray = None
@@ -537,13 +538,13 @@ def init_physics_state(
                                  "column and surface state (icon_turb_initial)")
             icon_cfg = turb_cfg.icon_turb.kernel if turb_cfg.icon_turb is not None else IconTurbConfig()
             icon_turb_state = initialize_icon_turb(icon_cfg, icon_turb_initial)
-            require_icon_turb_carry(icon_turb_state, ncol, nlev)
+            icon_turb_state = require_icon_turb_carry(icon_turb_state, ncol, nlev)
         icon_turb_state = jnp.asarray(icon_turb_state, dtype=dtype)
     if physics_config.radiation.cloud_scheme == "icon_koe":
         if turb_cfg.scheme != "icon_turb":
             raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
         if icon_checkpoint is None:
-            qc_sgs = jnp.zeros((ncol, nlev), dtype=dtype)
+            qc_sgs = jnp.zeros((ncol, 4, nlev), dtype=dtype)
         else:
             qc_sgs = jnp.asarray(require_icon_qc_sgs(
                 icon_checkpoint.get("physstate_qc_sgs"), ncol, nlev), dtype=dtype)
@@ -601,11 +602,14 @@ def _strong_types(phys_state):
 
 
 def require_icon_qc_sgs(stored, ncol, nlev):
-    """C5: require the KOE liquid history when it is consumed."""
-    if stored is None or stored.shape != (ncol, nlev):
+    """Require the L1 KOE carry, including all three radiation profiles."""
+    shape = getattr(stored, "shape", None)
+    if shape != (ncol, 4, nlev):
         raise ValueError(
-            f"cloud_scheme='icon_koe' requires PhysicsState.qc_sgs of shape "
-            f"{(ncol, nlev)}, got {getattr(stored, 'shape', None)}."
+            f"cloud_scheme='icon_koe' requires PhysicsState.qc_sgs with "
+            f"four profiles (qc_sgs, cc_tot, qc_tot, qi_tot) of shape "
+            f"{(ncol, 4, nlev)}, got {shape}. Old checkpoints with a "
+            "missing carry or with only qc_sgs cannot resume ICON KOE."
         )
     return stored
 
@@ -660,6 +664,14 @@ def update_physics_state(phys_state, updates):
     if phys_state is None:
         return None
     icon_turb_state = updates.get("icon_turb_state", phys_state.icon_turb_state)
+    qc_sgs = updates.get("qc_sgs", phys_state.qc_sgs)
+    for name, updated in (("icon_turb_state", icon_turb_state), ("qc_sgs", qc_sgs)):
+        if name in updates:
+            old_shape = getattr(getattr(phys_state, name), "shape", None)
+            new_shape = getattr(updated, "shape", None)
+            if new_shape != old_shape:
+                raise ValueError(f"PhysicsState.{name} update changed shape "
+                                 f"from {old_shape} to {new_shape}")
     if "icon_sso" in updates:
         from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_sso
 
@@ -748,7 +760,7 @@ def update_physics_state(phys_state, updates):
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),
         mf_qc=updates.get("mf_qc", phys_state.mf_qc),
         icon_turb_state=icon_turb_state,
-        qc_sgs=updates.get("qc_sgs", phys_state.qc_sgs),
+        qc_sgs=qc_sgs,
     )
 
 

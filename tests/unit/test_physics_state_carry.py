@@ -719,10 +719,14 @@ def test_pre_icon_checkpoint_defaults_to_inactive_placeholders(tmp_path):
     assert original.run() == "COMPLETED"
     checkpoint = sorted((tmp_path / "original").glob("checkpoint_day_*.npz"))[-1]
     old_checkpoint = tmp_path / "pre_icon.npz"
+    legacy_koe_checkpoint = tmp_path / "legacy_koe.npz"
     added = {"physstate_icon_turb_state", "physstate_qc_sgs"}
     with np.load(checkpoint) as saved:
         assert added.issubset(saved.files)
-        np.savez(old_checkpoint, **{k: saved[k] for k in saved.files if k not in added})
+        payload = {k: saved[k] for k in saved.files if k not in added}
+        np.savez(old_checkpoint, **payload)
+    np.savez(legacy_koe_checkpoint, **payload,
+             physstate_qc_sgs=np.ones(original.state.T.data.shape))
 
     resumed = ModelDriver(cfg, output_dir=tmp_path / "resumed")
     resumed.setup()
@@ -735,6 +739,15 @@ def test_pre_icon_checkpoint_defaults_to_inactive_placeholders(tmp_path):
     for name, expected in original._mpas_phys_state._asdict().items():
         if expected is not None:
             np.testing.assert_array_equal(getattr(resumed._mpas_phys_state, name), expected)
+
+    resumed.load_checkpoint(legacy_koe_checkpoint)
+    assert "physstate_qc_sgs" not in resumed._carry_aux
+    assert resumed.run() == "COMPLETED"
+    np.testing.assert_array_equal(resumed._mpas_phys_state.qc_sgs, 0)
+
+    resumed.config = cfg._replace(turbulence="icon_turb", cloud_scheme="icon_koe")
+    with pytest.raises(ValueError, match="four profiles"):
+        resumed.load_checkpoint(legacy_koe_checkpoint)
 
 
 def test_mpas_icon_turbulence_driver_cold_start(tmp_path):
@@ -782,7 +795,8 @@ def test_spectral_icon_turbulence_checkpoint_roundtrip(tmp_path):
     np.testing.assert_array_equal(resumed._carry_aux["physstate_icon_turb_state"], expected)
     # Exercise the cloud field's checkpoint transport with a synthetic
     # diagnostic. The spectral KOE operator is not involved in this test.
-    qc_sgs = jnp.full((expected.shape[0], cfg.grid.nlev), 1e-5)
+    qc_sgs = jnp.broadcast_to(jnp.arange(1., 5.)[None, :, None] * 1e-5,
+                             (expected.shape[0], 4, cfg.grid.nlev))
     driver.config = cfg._replace(cloud_scheme="icon_koe")
     driver.model._phys_state = driver.model._phys_state._replace(qc_sgs=qc_sgs)
     driver.save_checkpoint(2, driver._current_day + 1.)

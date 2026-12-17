@@ -209,7 +209,9 @@ def _working_column(column, surface, l_hori):
 
 
 def icon_turb_reference_indices(coord):
-    """W9/W10 indices on the dry resting reference geometry, one-based."""
+    """W9/W10 one-based indices on the dry resting reference geometry."""
+    # mo_nwp_phy_init.f90:780–794 and mo_nonhydrostatic_config.f90:123–129
+    # both initialize to 1. Their bottom-up scans keep the topmost match.
     if hasattr(coord, "reference_z_half"):
         z_half = coord.reference_z_half
         z_full = 0.5 * (z_half[:-1] + z_half[1:])
@@ -280,6 +282,7 @@ def icon_turb_surface(cfg, grid, T_sfc, q_sfc, *, land_frac=None, forcing=None):
     # V3: use the host surface-config roughness when z0m_land is unavailable.
     z0_land = cfg.surface.z0 if z0 is None else jnp.reshape(z0, (ncol,))
     z0_land = jnp.where(land_frac > 0., z0_land, cfg.surface.z0)
+    # VOTE-PENDING: confirm the fractional land/ocean roughness mapping for ICON.
     z0 = (1. - land_frac) * cfg.surface.z0 + land_frac * z0_land
     ice = forcing.get("sea_ice_frac")
     if ice is None:
@@ -320,7 +323,8 @@ def icon_turb_column_step(cfg, column, surface, carry, *, dt, l_hori, coord,
                           hdef2, hdiv, surface_flux=None):
     if surface_flux is None:
         surface_flux = icon_host_surface_flux(cfg, column, surface)
-    evap = surface_moisture_flux(cfg.surface, surface_flux[3], surface.T_sfc)
+    _, _, _, lhflx, _ = surface_flux
+    evap = surface_moisture_flux(cfg.surface, lhflx, surface.T_sfc)
     k1500m, kstart_cloud = icon_turb_reference_indices(coord)
     return icon_turb_turbulence(
         cfg.kernel, column, surface, carry, dt=dt, l_hori=l_hori,
@@ -340,6 +344,7 @@ def _transfer(cfg, column, surface, carry, dt, l_hori, *, iini):
         cfg, iini=iini, dt_tke=dt, l_pat=surface.l_pat, l_hori=l_hori,
         hhl=column.z_half[:, half_start:], fr_land=surface.land_frac,
         l_lake=jnp.zeros_like(sfc_zeros, dtype=bool),
+        # VOTE-PENDING: choose a RULE 5 transition for prognostic sea ice.
         l_sice=(surface.land_frac <= 0.5) & (surface.sea_ice_frac > 0),
         rlamh_fac=sfc_ones, gz0=constants.g * surface.z0,
         z0_waves=sfc_zeros, sai=surface.sai, t_g=surface.T_sfc,
@@ -357,6 +362,8 @@ def _transfer(cfg, column, surface, carry, dt, l_hori, *, iini):
 
 
 def _diffusion(cfg, column, surface, carry, dt, l_hori, k1500m, *, iini, **step):
+    # turbdiff overwrites both scratch arrays except for the unused top
+    # pressure and density slots (oracle harness sentinel mask H2).
     return turbdiff(
         cfg, iini=iini, dt_var=dt, k1500m=k1500m, nprv=0, ntur=0,
         l_hori=l_hori, hhl=column.z_half, dp0=jnp.diff(column.p_half, axis=-1),

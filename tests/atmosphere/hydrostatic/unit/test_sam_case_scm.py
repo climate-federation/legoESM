@@ -46,16 +46,58 @@ requires_bomex = pytest.mark.skipif(
 
 
 @requires_bomex
-@pytest.mark.parametrize("cloud_koe", [False, True], ids=["turbulence", "with_koe"])
-def test_icon_turb_bomex_single_column_budget(cloud_koe):
+@pytest.mark.parametrize("rad_update_steps", [
+    pytest.param(None, id="turbulence"),
+    pytest.param(1, id="fused"),
+    pytest.param(2, id="cadenced"),
+])
+def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
     """BOMEX L64, 60 s, three calls with the surface flux in the solver."""
+    from legoesm.atmosphere.forcing.scm import scm as scm_module
     from legoesm.atmosphere.forcing.scm.scm_forcing import compute_forcing_tendencies
     from legoesm.atmosphere.physics._shared import compute_rho
-    from legoesm.atmosphere.physics.combined import PhysicsConfig
+    from legoesm.atmosphere.physics.clouds import icon_cloud_cover
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
     from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.radiation import integration as radiation
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 
+    cloud_koe = rad_update_steps is not None
+    calls = []
+    optics_calls = []
+    koe_calls = []
+    compute_cloud_properties = radiation.compute_cloud_properties
+    run_icon_koe = icon_cloud_cover.run_icon_koe
+
+    def capture_optics(*args, **kwargs):
+        optics_calls.append(kwargs["icon_koe_clouds"])
+        return compute_cloud_properties(*args, **kwargs)
+
+    def capture_koe(*args, **kwargs):
+        result = run_icon_koe(*args, **kwargs)
+        koe_calls.append(result)
+        return result
+
+    def build_cadenced_physics(cfg, **kwargs):
+        full = make_physics(cfg, rad_update_steps=rad_update_steps, **kwargs)
+        held = make_physics(cfg, rad_update_steps=rad_update_steps, need_rad=False, **kwargs)
+
+        def cadence(*args, **call_kwargs):
+            step = full if len(calls) % rad_update_steps == 0 else held
+            return step(*args, **call_kwargs)
+
+        # Both variants share the radiation boundary and calendar hooks.
+        # Only the full variant actually calls the solver.
+        for name in ("set_time", "set_T_sfc_override"):
+            setattr(cadence, name, getattr(full, name))
+        return cadence
+
+    if cloud_koe:
+        monkeypatch.setattr(radiation, "compute_cloud_properties", capture_optics)
+        monkeypatch.setattr(icon_cloud_cover, "run_icon_koe", capture_koe)
+    if rad_update_steps == 2:
+        monkeypatch.setattr(scm_module, "make_physics", build_cadenced_physics)
     case = load_sam_scm_case("bomex", nlev=64, dt=60.)
     cfg = PhysicsConfig(
         turbulence=TurbulenceConfig(scheme="icon_turb"),
@@ -71,10 +113,11 @@ def test_icon_turb_bomex_single_column_budget(cloud_koe):
         forcing=forcing, dtype=jnp.float64,
     )
     previous_carry = scm.phys_state.icon_turb_state
+    if cloud_koe:
+        np.testing.assert_array_equal(scm.phys_state.qc_sgs, np.zeros((1, 4, 64)))
     maxima = {}
     water_residuals = []
     energy_residuals = []
-    calls = []
     tend_fn = scm._tend_fn
 
     def capture(state, physics_state, time):
@@ -83,8 +126,11 @@ def test_icon_turb_bomex_single_column_budget(cloud_koe):
         return tendencies, updated
 
     scm._tend_fn = capture
-    for _ in range(3):
+    for step in range(3):
         old = scm.state
+        incoming_clouds = scm.phys_state.qc_sgs
+        held_heating = scm.phys_state.rad_heating
+        old_optics_calls = len(optics_calls)
         q_v = old.tracers["q_v"].data
         q_c = old.tracers["q_c"].data
         p_full = scm.sigma_coord.pressure_at_full(old.p_s.data)
@@ -108,7 +154,23 @@ def test_icon_turb_bomex_single_column_budget(cloud_koe):
         np.testing.assert_array_less(jnp.abs(actual - expected), roundoff)
         if cloud_koe:
             tendencies, updated = calls[-1]
-            assert updated.qc_sgs.shape == (1, 64)
+            assert len(koe_calls) == step + 1
+            clouds = koe_calls[-1]
+            current_optics = (clouds.cc_tot, clouds.qc_tot, clouds.qi_tot)
+            np.testing.assert_array_equal(
+                updated.qc_sgs, jnp.stack((clouds.qc_sgs, *current_optics), axis=1))
+            if step % rad_update_steps == 0:
+                assert len(optics_calls) == old_optics_calls + 1
+                expected_optics = (current_optics if rad_update_steps == 1 else
+                                   tuple(incoming_clouds[:, i, :] for i in (1, 2, 3)))
+                np.testing.assert_array_equal(optics_calls[-1], expected_optics)
+                if step == 2:
+                    assert bool(jnp.any(expected_optics[1] > 0.))
+                    if rad_update_steps > 1:
+                        assert bool(jnp.any(expected_optics[1] != current_optics[1]))
+            else:
+                assert len(optics_calls) == old_optics_calls
+                np.testing.assert_array_equal(updated.rad_heating, held_heating)
             assert tendencies.ttend_clcov is not None
             rates = {
                 "u": tendencies.du_dt.data, "v": tendencies.dv_dt.data,
@@ -117,7 +179,7 @@ def test_icon_turb_bomex_single_column_budget(cloud_koe):
                 "q_v": tendencies.tracer_tendencies["q_v"].data,
                 "q_c": tendencies.tracer_tendencies["q_c"].data,
                 "ttend_clcov": tendencies.ttend_clcov.data,
-                "qc_sgs": updated.qc_sgs,
+                "qc_sgs": updated.qc_sgs[:, 0, :],
             }
             for name, values in rates.items():
                 assert bool(jnp.all(jnp.isfinite(values)))
@@ -137,9 +199,9 @@ def test_icon_turb_bomex_single_column_budget(cloud_koe):
             water_residuals.append(float(jnp.max(jnp.abs(actual - expected) / jnp.abs(expected))))
             np.testing.assert_allclose(energy, heat, rtol=1e-12)
     if cloud_koe:
-        assert bool(jnp.any(scm.phys_state.qc_sgs > 0.))
-        print("BOMEX maxima", maxima, "water relative", water_residuals,
-              "energy W/m²", energy_residuals)
+        assert bool(jnp.any(scm.phys_state.qc_sgs[:, 0, :] > 0.))
+        print(f"BOMEX cadence {rad_update_steps}", "maxima", maxima,
+              "water relative", water_residuals, "energy W/m²", energy_residuals)
     assert bool(jnp.any(scm.phys_state.icon_turb_state != previous_carry))
 
 

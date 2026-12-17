@@ -341,7 +341,10 @@ def horizontal_deformation_divergence(
         # The transforms need static sizes. Recover the same grid dimensions
         # from array shapes when GaussianGrid is passed as an argument to jit.
         # Triangular SH packing has n_sh = (n_max + 1) * (n_max + 2) / 2.
-        n_max = (isqrt(8 * grid.ms.size + 1) - 3) // 2
+        n_sh = grid.ms.size
+        n_max = (isqrt(8 * n_sh + 1) - 3) // 2
+        if n_sh != (n_max + 1) * (n_max + 2) // 2 or n_sh == 0:
+            raise ValueError(f"Gaussian harmonic count {n_sh} is not triangular")
         grid = grid._replace(n_lat=grid.lat.size, n_lon=grid.lon.size, n_max=n_max)
         d_e, d_n = spectral_gradient_3d(grid, sh_analysis_3d(grid, fields))
         d_e, d_n = d_e.reshape(wind.shape), d_n.reshape(wind.shape)

@@ -199,6 +199,8 @@ def turbtran(cfg, *, iini, dt_tke, l_pat, l_hori, hhl, fr_land, l_lake, l_sice, 
     ``tcm``/``tch`` and the 2 m/10 m/flux fields are recomputed (INTENT(OUT) in ICON).
     ``use_host_surface`` selects the coupled boundary (D1/W1/W5): retain
     host roughness throughout and omit all four surface flux calculations.
+    Those outputs are None in this static mode. Each compiled mode has its
+    own fixed return structure.
     """
     # read only on branches not ported (V22: l_pat, z0_waves, dt_tke, tketens) / INTENT(OUT)
     del l_pat, z0_waves, dt_tke, tketens, tcm, tch

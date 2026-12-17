@@ -511,20 +511,24 @@ class TestBuildSegmentFn:
         assert result.T.shape == shape_3d
         assert result.step_index == 1
 
-    def test_icon_turbulence_advances_through_direct_compiled_pipeline(self):
+    @pytest.mark.parametrize("koe", [False, True], ids=["turbulence", "unfused_koe"])
+    def test_icon_turbulence_advances_through_direct_compiled_pipeline(self, koe, monkeypatch):
         from legoesm.atmosphere.physics.turbulence.integration import (
             icon_hydrostatic_initial_inputs,
         )
         from legoesm.atmosphere.physics.physics_state import init_physics_state
         from legoesm.atmosphere.physics.combined import PhysicsConfig
+        from legoesm.atmosphere.physics.radiation.config import RadiationConfig
         from legoesm.driver.config import ExperimentConfig
         from legoesm.driver.physics_pipeline import build_physics_pipeline, turbulence_config_for
         from legoesm.grids.vertical import create_sigma_coordinate
 
         nlev = 8
         sig = create_sigma_coordinate(nlev)
-        config = ExperimentConfig(turbulence="icon_turb", radiation="none",
-                                  convection="none", microphysics="none")
+        cadence = 2 if koe else 1
+        config = ExperimentConfig(turbulence="icon_turb", radiation="rrtmgp" if koe else "none",
+                                  cloud_scheme="icon_koe" if koe else "none",
+                                  rad_update_steps=cadence, convection="none", microphysics="none")
         pipe = build_physics_pipeline(_GRID, sig, config)
         pipe.run_has_no_land = True
         old = _make_hydrostatic_state()
@@ -534,30 +538,63 @@ class TestBuildSegmentFn:
                                       old.T.data.shape[:-1] + (nlev,)))
             for name in ("T", "u", "v")})
         q_v = jnp.full_like(state.T.data, 0.01)
-        q_c = jnp.zeros_like(q_v)
+        q_c = jnp.full_like(q_v, 1e-5) if koe else jnp.zeros_like(q_v)
         state = state._replace(tracers={"q_v": q_v, "q_c": q_c})
         config_turb = turbulence_config_for(config)._replace(icon_turb=pipe.turbulence_config)
         init = icon_hydrostatic_initial_inputs(
             config_turb, state, _GRID, sig, DT, T_sfc=_FORCING.sst,
             land_frac=_FORCING.sic, forcing={"sea_ice_frac": _FORCING.sic})
-        seed = init_physics_state(q_v.size // nlev, nlev,
-                                  PhysicsConfig(turbulence=config_turb),
-                                  icon_turb_initial=init).icon_turb_state
+        seed = init_physics_state(
+            q_v.size // nlev, nlev,
+            PhysicsConfig(turbulence=config_turb,
+                          radiation=RadiationConfig(cloud_scheme=config.cloud_scheme)),
+            icon_turb_initial=init)
         zero = jnp.zeros_like(state.p_s.data)
         carry = pack_carry(
-            state, q_v, q_c, q_c, icon_turb_state=seed.copy(),
+            state, q_v, q_c, jnp.zeros_like(q_c), icon_turb_state=seed.icon_turb_state.copy(),
+            qc_sgs=seed.qc_sgs.copy() if koe else None,
             held_dT_rad=q_c, held_sw_net_sfc=zero, held_lw_net_sfc=zero,
             held_sw_up_toa=zero, held_lw_up_toa=zero, held_sw_down_toa=zero,
             step_index=0)
+        optics_calls = []
+        if koe:
+            from legoesm.atmosphere.physics.clouds import cloud_fraction
+
+            compute_cloud_properties = cloud_fraction.compute_cloud_properties
+
+            def capture_optics(*args, **kwargs):
+                jax.debug.callback(lambda x: optics_calls.append(np.asarray(x)),
+                                   jnp.stack(kwargs["icon_koe_clouds"], axis=1))
+                return compute_cloud_properties(*args, **kwargs)
+
+            monkeypatch.setattr(cloud_fraction, "compute_cloud_properties", capture_optics)
         step = build_segment_fn(**{
-            **_make_segment_fn_args(), "step_unified": pipe.build_step_unified(),
+            **_make_segment_fn_args(),
+            "step_unified": pipe.build_step_unified(rad_update_steps=cadence),
+            "step_unified_no_rad": (pipe.build_step_unified(static_need_rad=False) if koe else None),
+            "pipeline": pipe, "rad_update_steps": cadence,
             "sigma_full": sig.sigma_full, "dsigma": sig.dsigma,
             "fric_decay": jnp.ones(nlev),
         })
-        result = step(_copy_carry(carry), 2, _FORCING._replace(o3_vmr=jnp.zeros_like(q_v)))
-        assert result.icon_turb_state.shape == seed.shape
+        forcing = _FORCING._replace(
+            o3_vmr=jnp.zeros((q_v.size // nlev, nlev)),
+            aerosol_od=None, aerosol_lw_od=None,
+            solar_weights=jnp.empty(0))
+        if koe:
+            post_physics = step.run_norad_scan(_copy_carry(carry), forcing)
+            expected = np.asarray(post_physics.qc_sgs[:, 1:, :]).copy()
+            assert np.any(expected[:, 1, :] > 0.)
+            result = step.run_rad(post_physics, forcing)
+            jax.effects_barrier()
+            assert len(optics_calls) == 1
+            np.testing.assert_array_equal(optics_calls[0], expected)
+            np.testing.assert_array_equal(result.qc_sgs[:, 1:, :], expected)
+            assert bool(jnp.all(jnp.isfinite(result.held_dT_rad)))
+        else:
+            result = step(_copy_carry(carry), 2, forcing)
+        assert result.icon_turb_state.shape == seed.icon_turb_state.shape
         assert bool(jnp.all(jnp.isfinite(result.icon_turb_state)))
-        assert bool(jnp.any(result.icon_turb_state != seed))
+        assert bool(jnp.any(result.icon_turb_state != seed.icon_turb_state))
 
     def test_energy_consistent_moisture_clip_wiring(self):
         """Issue #323: the opt-in energy-consistent q_v floor compiles and

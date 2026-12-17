@@ -1323,7 +1323,7 @@ def compute_cloud_properties(
     _deepcu_cam6 = None
     if config.scheme == "icon_koe":
         if icon_koe_clouds is None:
-            raise ValueError("ICON KOE optics require the current fused physics cloud fields")
+            raise ValueError("ICON KOE optics require cc_tot, qc_tot and qi_tot profiles")
         cf, q_cloud, q_ice = icon_koe_clouds
     elif config.scheme == "xu_randall":
         q_c = jnp.zeros_like(T) if q_cloud is None else q_cloud

@@ -161,3 +161,10 @@ def test_rejects_unknown_grid():
     wind = jnp.zeros((3, 2))
     with pytest.raises(ValueError, match="unsupported grid_type"):
         horizontal_deformation_divergence(wind, wind, object())
+
+
+def test_gaussian_kinematics_rejects_incomplete_harmonic_packing():
+    grid = create_gaussian_grid(4)
+    wind = jnp.zeros(grid.lat2d.shape + (2,))
+    with pytest.raises(ValueError, match="not triangular"):
+        horizontal_deformation_divergence(wind, wind, grid._replace(ms=grid.ms[:-1]))

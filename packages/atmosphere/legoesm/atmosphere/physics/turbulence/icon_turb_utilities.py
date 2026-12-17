@@ -538,9 +538,11 @@ def implicit_weights(cfg, ke, k1500m):
     """tdc%impl_weight (mo_nwp_phy_init.f90:1537-1554), Fortran k = 1..ke1."""
     if not isinstance(k1500m, int):
         levels = jnp.arange(1, ke + 2)
-        ramp = jnp.maximum(levels - k1500m, 0) / jnp.maximum(ke - k1500m, 1)
-        return jnp.where(levels <= ke, cfg.impl_t + (cfg.impl_s - cfg.impl_t) * ramp,
-                         cfg.impl_s)
+        dtype = jnp.result_type(cfg.impl_t, cfg.impl_s)
+        offset = jnp.maximum(levels - k1500m, 0).astype(dtype)
+        extent = jnp.maximum(ke - k1500m, 1).astype(dtype)
+        weights = cfg.impl_t + (cfg.impl_s - cfg.impl_t) * offset / extent
+        return jnp.where(levels <= ke, weights, cfg.impl_s)
     w = [cfg.impl_t] * k1500m
     w += [cfg.impl_t + (cfg.impl_s - cfg.impl_t) * (jk - k1500m) / float(ke - k1500m)
           for jk in range(k1500m + 1, ke + 1)]

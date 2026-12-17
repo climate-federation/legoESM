@@ -201,7 +201,7 @@ def host_vertdiff(cfg, column, diff, dt, k1500m, kstart_cloud, *,
     exner = tu.zexner(column.p_full)
     exner_face = tu.zexner(column.p_half[:, 1:-1])
     # Weight the face theta flux by Exner so sensible heat telescopes in
-    # the host mass metric, including the bottom SH / (cp * Exner_s) input.
+    # the host mass metric. The Exner-weighted bottom flux is SH / cp.
     dtheta, _ = _host_diffuse(column.temperature / exner, mass * exner,
                               scalar * exner_face, weights, dt, shflx / constants.c_pd)
     dT = exner * dtheta + heating_per_mass / constants.c_pd

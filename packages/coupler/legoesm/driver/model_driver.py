@@ -6454,8 +6454,7 @@ class ModelDriver:
             )
             diag_clubb_config = resolved_clubb_config(
                 turbulence_config_for(self.config))
-        # VOTE-PENDING: the offline clt diagnostic needs current KOE output.
-        # The fused call does not carry KOE optics to later diagnostic calls.
+        # VOTE-PENDING: choose how offline clt samples the KOE cloud carry.
         if _cloud_scheme not in ("none", "icon_koe"):
             from legoesm.atmosphere.physics.clouds.config import (
                 build_cloud_config,
@@ -9687,6 +9686,12 @@ class ModelDriver:
             from legoesm.core.state import HydrostaticState
             from legoesm.core.field import Field
             d = np.load(path)
+            if self.config.cloud_scheme == "icon_koe":
+                from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+                ncol = (self._voronoi_layout.partition.nCells_global
+                        if self._voronoi_layout is not None else self.state.T.data.shape[0])
+                require_icon_qc_sgs(d.get("physstate_qc_sgs"), ncol, self.sigma.n_levels)
             _col = self._fv3_duo_column_model()
             if _col is not None:
                 # fv3_duo COLUMN lane (M5): the file must carry the duo
@@ -10286,6 +10291,8 @@ class ModelDriver:
                     # load; the fresh seed's None is correct (codex r2).
                     if _name in PHYSSTATE_INPUT_FIELDS:
                         continue
+                    if _name == "qc_sgs" and self.config.cloud_scheme != "icon_koe":
+                        continue
                     _val = jnp.asarray(d[_k])
                     if _mpi and _name != "prng_key":
                         if _val.ndim == 3:
@@ -10630,6 +10637,11 @@ class ModelDriver:
             raise ValueError(
                 f"restart: {path.name} was written by a lat-lon run; an SFNO "
                 "run on the Gaussian grid cannot start from a lat-lon state")
+        if self.config.cloud_scheme == "icon_koe":
+            from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+            require_icon_qc_sgs((carry_aux or {}).get("physstate_qc_sgs"),
+                                state.p_s.data.size, state.T.data.shape[-1])
         self.state = state
         self.q_v = q_v
         if q_c is not None:
@@ -14537,6 +14549,7 @@ class ModelDriver:
                                 cirrus_aerosol=_cirrus_setup,
                                 budget_ledger_level_weight=_ledger_weight,
                                 column_mesh=_column_mesh, need_rad=need_rad,
+                                rad_update_steps=cfg.rad_update_steps,
                                 f_land=(_f_land_cells
                                         if (_land_beta != 1.0
                                             or _land_beta_soil_on
@@ -20414,6 +20427,8 @@ class ModelDriver:
         # peeled first step of an uninitialised run (votes M3/N4/R1).
         _mynn = getattr(cfg, "turbulence", "none") == "mynn25"
         _mk = {"mynn_initflag": False} if _mynn else {}
+        if cfg.cloud_scheme == "icon_koe":
+            _mk["rad_update_steps"] = RAD_UPDATE_STEPS
         step_unified = self.physics.build_step_unified(
             static_need_rad=True, **_mk)
         step_unified_no_rad = (
@@ -20625,7 +20640,7 @@ class ModelDriver:
             gwd_carries_spectrum,
         )
         _gwd_prognostic = gwd_carries_spectrum(cfg.gravity_wave_drag)
-        tke = qke = gwd_spectrum = icon_turb_state = None
+        tke = qke = gwd_spectrum = icon_turb_state = qc_sgs = None
         # CLUBB sub-grid cloud-fraction carry (marine-Sc albedo lever): diagnostic
         # CLUBB writes it out of the physics step; the NEXT radiation step reads
         # it.  None (default / feature-off) => step_unified gets None =>
@@ -20640,6 +20655,7 @@ class ModelDriver:
         if (_turb_traits.carries_energy or _gwd_prognostic
                 or getattr(cfg, "use_clubb_cloud_fraction", False)):
             from legoesm.atmosphere.physics.combined import PhysicsConfig
+            from legoesm.atmosphere.physics.radiation.config import RadiationConfig
             from legoesm.atmosphere.physics.turbulence import (
                 TurbulenceConfig,
             )
@@ -20699,6 +20715,7 @@ class ModelDriver:
                     # default launch flux while the kernel expected the
                     # override's shape/amplitude (codex round 1, finding 2).
                     gravity_wave_drag=gwd_config_for(cfg),
+                    radiation=RadiationConfig(cloud_scheme=cfg.cloud_scheme),
                 ),
                 dtype=_seed_dtype,
                 icon_turb_initial=_icon_initial, icon_checkpoint=_icon_checkpoint,
@@ -20738,6 +20755,8 @@ class ModelDriver:
                 qke = _seed_carry("qke", _seed_ps.qke)
             elif _turb_traits.energy_field == "icon_turb_state":
                 icon_turb_state = _seed_ps.icon_turb_state
+                if cfg.cloud_scheme == "icon_koe":
+                    qc_sgs = _seed_ps.qc_sgs
             if _gwd_prognostic:
                 gwd_spectrum = _seed_carry(
                     "gwd_spectrum", _seed_ps.gwd_spectrum,
@@ -20786,7 +20805,7 @@ class ModelDriver:
             "snow": snow,
             "tke": tke,
             "qke": qke,
-            "icon_turb_state": icon_turb_state,
+            "icon_turb_state": icon_turb_state, "qc_sgs": qc_sgs,
             "gwd_spectrum": gwd_spectrum,
             "cloud_fraction": cloud_fraction,
             "o3_vmr": o3_vmr, "aerosol_od": aerosol_od, "ghg_vmr": ghg_vmr,
@@ -20940,8 +20959,10 @@ class ModelDriver:
         # pipeline via an attribute the step reads (e.g. land_ml_params); a jitted
         # step would capture that tracer as a closure constant and leak it across
         # value_and_grad calls.  The step is inlined into run_segment's lax.scan.
+        _cadenced_koe = cfg.cloud_scheme == "icon_koe"
         step_unified = self.physics.build_step_unified(
-            static_need_rad=True, jit=False)
+            static_need_rad=None if _cadenced_koe else True, jit=False,
+            **({"rad_update_steps": ctx["RAD_UPDATE_STEPS"]} if _cadenced_koe else {}))
 
         run_segment = build_segment_fn(
             model=self.model,
@@ -21004,7 +21025,7 @@ class ModelDriver:
             ice_T_skin=ctx["ice_T_skin"],
             land_ml=self._land_ml_state,
             tke=ctx["tke"], qke=ctx["qke"], gwd_spectrum=ctx["gwd_spectrum"],
-            icon_turb_state=ctx["icon_turb_state"],
+            icon_turb_state=ctx["icon_turb_state"], qc_sgs=ctx["qc_sgs"],
             **(
                 {k: self.tracers.get(k)
                  for k in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")}
@@ -21107,6 +21128,7 @@ class ModelDriver:
         phys_tke = ctx["tke"]
         phys_qke = ctx["qke"]
         icon_turb_state = ctx["icon_turb_state"]
+        qc_sgs = ctx["qc_sgs"]
         phys_gwd_spectrum = ctx["gwd_spectrum"]
         phys_cloud_fraction = ctx.get("cloud_fraction")
         o3_vmr = ctx["o3_vmr"]
@@ -21497,7 +21519,7 @@ class ModelDriver:
                 snow=snow,
                 tke=phys_tke,
                 qke=phys_qke,
-                icon_turb_state=icon_turb_state,
+                icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
                 gwd_spectrum=phys_gwd_spectrum,
                 cloud_fraction=phys_cloud_fraction,
                 # Double-moment hydrometeors (None unless the moisture registry +
@@ -21773,6 +21795,9 @@ class ModelDriver:
             if carry.icon_turb_state is not None:
                 icon_turb_state = carry.icon_turb_state
                 self._carry_aux["physstate_icon_turb_state"] = icon_turb_state
+            if carry.qc_sgs is not None:
+                qc_sgs = carry.qc_sgs
+                self._carry_aux["physstate_qc_sgs"] = qc_sgs
             if carry.gwd_spectrum is not None:
                 phys_gwd_spectrum = carry.gwd_spectrum
                 self._carry_aux["gwd_spectrum"] = phys_gwd_spectrum
@@ -22176,6 +22201,7 @@ class ModelDriver:
         phys_tke = ctx["tke"]
         phys_qke = ctx["qke"]
         icon_turb_state = ctx["icon_turb_state"]
+        qc_sgs = ctx["qc_sgs"]
         phys_gwd_spectrum = ctx["gwd_spectrum"]
         # CLUBB sub-grid cloud-fraction carry (marine-Sc albedo lever): diagnostic
         # CLUBB writes it out; the next radiation step reads it.  None => feature
@@ -22191,6 +22217,8 @@ class ModelDriver:
                 kw["qke"] = phys_qke
             if icon_turb_state is not None:
                 kw["icon_turb_state"] = icon_turb_state
+            if qc_sgs is not None:
+                kw["qc_sgs"] = qc_sgs
             if phys_gwd_spectrum is not None:
                 kw["gwd_spectrum"] = phys_gwd_spectrum
             if phys_cloud_fraction is not None:
@@ -22375,6 +22403,9 @@ class ModelDriver:
         if phys_out.icon_turb_state is not None:
             icon_turb_state = phys_out.icon_turb_state
             self._carry_aux["physstate_icon_turb_state"] = icon_turb_state
+        if phys_out.qc_sgs is not None:
+            qc_sgs = phys_out.qc_sgs
+            self._carry_aux["physstate_qc_sgs"] = qc_sgs
         if phys_out.gwd_spectrum is not None:
             phys_gwd_spectrum = phys_out.gwd_spectrum
             self._carry_aux["gwd_spectrum"] = phys_gwd_spectrum
@@ -22546,6 +22577,9 @@ class ModelDriver:
             if phys_out.icon_turb_state is not None:
                 icon_turb_state = phys_out.icon_turb_state
                 self._carry_aux["physstate_icon_turb_state"] = icon_turb_state
+            if phys_out.qc_sgs is not None:
+                qc_sgs = phys_out.qc_sgs
+                self._carry_aux["physstate_qc_sgs"] = qc_sgs
             if phys_out.gwd_spectrum is not None:
                 phys_gwd_spectrum = phys_out.gwd_spectrum
                 self._carry_aux["gwd_spectrum"] = phys_gwd_spectrum

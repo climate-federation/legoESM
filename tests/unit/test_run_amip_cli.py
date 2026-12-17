@@ -7148,8 +7148,7 @@ def test_icon_koe_cli_round_trip_and_cadence_guard():
     cfg.validate_strict()
     assert cfg.cloud_scheme == "icon_koe"
     assert cfg.turbulence == "icon_turb"
-    with pytest.raises(ValueError, match="requires the fused physics path"):
-        cfg._replace(rad_update_steps=2).validate_strict()
+    cfg._replace(rad_update_steps=2).validate_strict()
 
 
 def test_amip_icon_turb_deck_loads_and_validates():
@@ -7164,7 +7163,7 @@ def test_amip_icon_turb_deck_loads_and_validates():
     assert set(source) - set(deck) == removed
     assert set(deck) - set(source) == set()
     assert {key: value for key, value in deck.items() if value != source[key]} == {
-        "turbulence": "icon_turb", "clouds": "icon_koe", "rad_update_steps": 1,
+        "turbulence": "icon_turb", "clouds": "icon_koe",
     }
     parser.set_defaults(**deck)
     args = _postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser)

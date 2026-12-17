@@ -2195,7 +2195,7 @@ def _make_hydrostatic_radiation(
         if radiation_config.cloud_scheme == "icon_koe":
             icon_clouds = None if forcing is None else forcing.get("icon_koe_clouds")
             if icon_clouds is None:
-                raise ValueError("ICON KOE radiation requires the fused physics path")
+                raise ValueError("ICON KOE radiation requires cc_tot, qc_tot and qi_tot profiles")
             if column_mesh is not None:
                 icon_clouds = tuple(shard_columns(x, column_mesh) for x in icon_clouds)
 

@@ -101,3 +101,5 @@ class PhysicsOutput(NamedTuple):
     # unless convection is ``zhang_mcfarlane``.  Appended LAST (positional ABI).
     pblh: jax.Array | None = None
     icon_turb_state: jax.Array | None = None  # Updated packed ICON turbulence.
+    qc_sgs: jax.Array | None = None  # Updated KOE carry in L1 row order.
+    ttend_clcov: jax.Array | None = None  # Diagnostic KOE heating [K/s].

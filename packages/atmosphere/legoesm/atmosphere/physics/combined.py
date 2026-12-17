@@ -81,6 +81,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.integration import (
 )
 from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
+    require_icon_qc_sgs,
     update_physics_state,
 )
 from legoesm.atmosphere.physics.gradient import (
@@ -193,6 +194,7 @@ def make_physics(
     sfc_albedo_override=None,
     sfc_emissivity_override=None,
     need_rad: bool = True,
+    rad_update_steps: int = 1,
     f_land=None,
     land_beta: float = 1.0,
     budget_ledger: bool = False,
@@ -249,6 +251,9 @@ def make_physics(
         ``step % rad_update_steps`` to run radiation on a coarse (e.g.
         1-hour) cadence (CESM/E3SM standard) while every other module runs
         every step.  When radiation is ``scheme="none"`` the flag is inert.
+    rad_update_steps : int, optional
+        With ICON KOE, a cadence greater than one makes radiation read the
+        profiles carried into the call. At one, it reads the current diagnosis.
 
     Returns
     -------
@@ -293,12 +298,13 @@ def make_physics(
         optics = config.radiation.cloud_config
         if optics is not None and (optics.scheme != "icon_koe" or optics.cap_floor_on):
             raise ValueError("ICON KOE requires its own cloud optics without a cover floor")
-        if not need_rad or physics_cadence != "off":
-            raise ValueError("cloud_scheme='icon_koe' requires the fused physics path")
+        if physics_cadence != "off":
+            # VOTE-PENDING: KOE timing with held non-radiative physics.
+            raise ValueError("ICON KOE requires convection and turbulence every step")
         if model_type not in ("hydrostatic", "mpas"):
+            # VOTE-PENDING: order and thread KOE on the other combined hosts.
             raise NotImplementedError(
-                "ICON KOE's fused convection, turbulence and radiation are wired "
-                "on the hydrostatic and MPAS combined paths")
+                "ICON KOE is wired on the hydrostatic and MPAS combined paths")
         if cld_macmic_num_steps != 1 or config.microphysics.scheme == "ifs_cloudsc":
             # VOTE-PENDING: order KOE against subcycled macmic or CLOUDSC.
             raise ValueError("ICON KOE requires one macmic step and no CLOUDSC")
@@ -459,7 +465,8 @@ def make_physics(
                                  "outside the gradient stops)")
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
-            config, dt, column_mesh=column_mesh, need_rad=need_rad, f_land=f_land,
+            config, dt, column_mesh=column_mesh, need_rad=need_rad,
+            rad_update_steps=rad_update_steps, f_land=f_land,
             cld_macmic_num_steps=cld_macmic_num_steps,
             surface_bulk_coeffs=surface_bulk_coeffs,
             mynn_initflag=mynn_initflag)
@@ -477,7 +484,8 @@ def make_physics(
         # MPAS (Voronoi mesh) uses the unified hydrostatic combined path.
         fn = _make_hydrostatic_combined(
             config, dt, model_type="mpas", column_mesh=column_mesh,
-            need_rad=need_rad, f_land=f_land, land_beta=land_beta,
+            need_rad=need_rad, rad_update_steps=rad_update_steps,
+            f_land=f_land, land_beta=land_beta,
             physics_cadence=physics_cadence,
             physics_cadence_steps=physics_cadence_steps,
             cld_macmic_num_steps=cld_macmic_num_steps,
@@ -878,6 +886,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                model_type: str = "hydrostatic",
                                column_mesh=None,
                                need_rad: bool = True,
+                               rad_update_steps: int = 1,
                                f_land=None,
                                land_beta: float = 1.0,
                                budget_ledger: bool = False,
@@ -1618,27 +1627,36 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if _icon_koe:
             from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe
 
-            source_end = 2 + (config.convection.scheme != "none")
-            source_rows = None if ledger_rows is None else ledger_rows[1:source_end]
-            sources = _accumulate(fns[1:source_end], state, grid, sigma_coord,
+            nlev = state.T.data.shape[-1]
+            carry = require_icon_qc_sgs(
+                getattr(phys_state, "qc_sgs", None), state.p_s.data.size, nlev)
+            rad_count = int(need_rad)
+            source_end = rad_count + 1 + (config.convection.scheme != "none")
+            source_rows = None if ledger_rows is None else ledger_rows[rad_count:source_end]
+            sources = _accumulate(fns[rad_count:source_end], state, grid, sigma_coord,
                                   phys_state, forcing, ledger_rows=source_rows)
             cloud_state = _advance_state(state, sources[0], sources[1], sources[2],
                                          sources[3], sources[5], dt)
             updates = sources[6]
             clouds = run_icon_koe(
                 cloud_state, sigma_coord, updates.pop("icon_sdss"),
-                getattr(phys_state, "qc_sgs", None), dt,
+                carry[:, 0, :], dt,
                 convection=updates.pop("icon_koe_convection", None))
-            updates["qc_sgs"] = clouds.qc_sgs.astype(phys_state.qc_sgs.dtype)
+            current_optics = (clouds.cc_tot, clouds.qc_tot, clouds.qi_tot)
+            updates["qc_sgs"] = jnp.stack((clouds.qc_sgs, *current_optics), axis=1).astype(
+                carry.dtype)
             sources[9]["ttend_clcov"] = Field(
                 data=clouds.ttend_clcov.reshape(state.T.data.shape),
                 name="ttend_clcov", dims=state.T.dims, units="K/s")
-            rad_forcing = {**(forcing or {}), "icon_koe_clouds":
-                           (clouds.cc_tot, clouds.qc_tot, clouds.qi_tot)}
-            rad_rows = None if ledger_rows is None else ledger_rows[:1]
-            rad = _accumulate(fns[:1], cloud_state, grid, sigma_coord,
-                              phys_state, rad_forcing, ledger_rows=rad_rows)
-            total = _add_scaled(rad, sources, 1.0)
+            total = sources
+            if need_rad:
+                optics = (tuple(carry[:, i, :] for i in (1, 2, 3))
+                          if rad_update_steps > 1 else current_optics)
+                rad_forcing = {**(forcing or {}), "icon_koe_clouds": optics}
+                rad_rows = None if ledger_rows is None else ledger_rows[:1]
+                rad = _accumulate(fns[:1], cloud_state, grid, sigma_coord,
+                                  phys_state, rad_forcing, ledger_rows=rad_rows)
+                total = _add_scaled(rad, sources, 1.0)
             if fns[source_end:]:
                 tail_rows = None if ledger_rows is None else ledger_rows[source_end:]
                 tail = _accumulate(fns[source_end:], state, grid, sigma_coord,

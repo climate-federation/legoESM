@@ -1202,7 +1202,7 @@ class PhysicsPipeline:
                             dq_v_dt_dyn=None, turb_dq_v_prev=None,
                             evap_sfc_prev=None, mynn_initflag=None,
                             sundqvist_prev=None, pblh_prev=None,
-                            icon_turb_state=None, sfc_T_override=None):
+                            icon_turb_state=None, sfc_T_override=None, qc_sgs=None):
         """Convection + microphysics + BL exchange with held radiation.
 
         ``sundqvist_prev`` (microphysics='sundqvist' only): the previous
@@ -1254,8 +1254,7 @@ class PhysicsPipeline:
         _C_H = self.C_H if C_H is None else C_H
         _C_E = self.C_E if C_E is None else C_E
 
-        if self._cloud_scheme == "icon_koe":
-            raise ValueError("cloud_scheme='icon_koe' requires the fused physics path")
+        icon_koe = self._cloud_scheme == "icon_koe"
         ad = self.adapter
         nlev = self.sigma_full.shape[0]
         shape_3d = T.shape
@@ -1613,6 +1612,8 @@ class PhysicsPipeline:
                         shf_w_m2=_shf_c, lhf_w_m2=_lhf_c,
                         dT_dt_rad=ad.flatten_3d(dT_dt_rad),
                         land_frac=_land_c)
+                if icon_koe:
+                    _extra_conv["icon_koe"] = True
                 conv_out, conv_prog_out, _ = self.convection_fn(
                     T=T_col, q_v=q_v_col,
                     p_full=p_full_col, p_half=p_half_col,
@@ -1664,6 +1665,7 @@ class PhysicsPipeline:
                     sigma=jnp.broadcast_to(
                         self._sigma_coord.sigma_full,
                         (ad.ncol, nlev)).astype(T_col.dtype),
+                    **({"icon_koe": True} if icon_koe else {}),
                 )
             elif _ctr.is_cmt_capable:
                 # Zhang-McFarlane (CAM6): CMT winds, no MC kwarg; the
@@ -2501,6 +2503,28 @@ class PhysicsPipeline:
                 # leg stays individually truthful.)
                 evap_sfc = None
 
+        koe_profiles = ttend_clcov = None
+        if icon_koe:
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe_columns
+            from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+            carry = require_icon_qc_sgs(qc_sgs, ad.ncol, nlev)
+            plume = conv_out.icon_koe_convection
+            qi_koe = q_i
+            if q_i is not None and conv_out.dq_i_conv_dt is not None:
+                qi_koe = q_i + dt * ad.unflatten_3d(conv_out.dq_i_conv_dt)
+            clouds = run_icon_koe_columns(
+                T + dt * (dT_dt_conv + ad.unflatten_3d(turb_out.dT_dt)), p_s,
+                {"q_v": q_v + dt * (dq_v_dt_conv + ad.unflatten_3d(turb_out.dq_v_dt)),
+                 "q_c": q_c + dt * (dq_c_dt_conv + ad.unflatten_3d(turb_out.dq_c_dt)),
+                 "q_i": qi_koe, "q_s": q_s, "N_c": N_c, "N_i": N_i},
+                self._sigma_coord, turb_out.sdss, carry[:, 0, :], dt,
+                convection=None if plume is None else (plume, conv_out.dq_c_conv_dt))
+            koe_profiles = jnp.stack(
+                (clouds.qc_sgs, clouds.cc_tot, clouds.qc_tot, clouds.qi_tot), axis=1
+            ).astype(carry.dtype)
+            ttend_clcov = ad.unflatten_3d(clouds.ttend_clcov)
+
         # --- Budget-ledger capture: turbulence row -------------------------
         # The BL scheme's tendencies INCLUDE its implicit surface-flux bottom
         # BC, so surface evaporation enters the ledger through this row.  On
@@ -2843,6 +2867,7 @@ class PhysicsPipeline:
             qke=_pin_carry_dtype(qke_out, qke),
             gwd_spectrum=_pin_carry_dtype(gwd_spectrum_out, gwd_spectrum),
             icon_turb_state=icon_turb_out,
+            qc_sgs=koe_profiles, ttend_clcov=ttend_clcov,
             w_land=_pin_carry_dtype(w_land_new, w_land),
             snow=_pin_carry_dtype(snow_new, snow),
             land_runoff=land_runoff,
@@ -3103,7 +3128,7 @@ class PhysicsPipeline:
                                conv_precip=None, land_ml=None, w_land=None,
                                snow=None, land_ml_params=None,
                                cloud_fraction=None, conv_precip_frozen=None,
-                               T_ice_skin=None):
+                               T_ice_skin=None, qc_sgs=None):
         """Compute radiation tendencies and fluxes (pure JAX, no I/O).
 
         Returns ``(dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
@@ -3455,6 +3480,12 @@ class PhysicsPipeline:
             )
             _mg2_ice_dcs_m, _mg2_ice_slope_w = mg2_rel_ice_params(
                 self.micro_config)
+            icon_koe_clouds = None
+            if cloud_scheme == "icon_koe":
+                from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+                carry = require_icon_qc_sgs(qc_sgs, ad.ncol, nlev)
+                icon_koe_clouds = tuple(carry[:, i, :] for i in (1, 2, 3))
             cloud_props = compute_cloud_properties(
                 T=T_col, p_full=p_full_col, q_v=q_v_col, dp=dp_col,
                 config=cloud_config, q_cloud=q_c_col, q_ice=q_i_col,
@@ -3466,6 +3497,7 @@ class PhysicsPipeline:
                 # helper and refusal as the MPAS radiation lane).
                 mg2_ice_dcs_m=_mg2_ice_dcs_m,
                 mg2_ice_slope_log_width=_mg2_ice_slope_w,
+                icon_koe_clouds=icon_koe_clouds,
             )
             # ``to_rrtmg_kwargs`` builds the kwargs without
             # ``cloud_fraction`` (commit 4c9591bb, lost in AIMIP-#312
@@ -3634,7 +3666,8 @@ class PhysicsPipeline:
 
     def build_step_unified(self, static_need_rad: bool | None = None,
                            rad_stop_gradient: bool = False,
-                           jit: bool = True, mynn_initflag=None):
+                           jit: bool = True, mynn_initflag=None,
+                           rad_update_steps: int = 1):
         """Build a JIT-compiled unified physics step with radiation sub-cycling.
 
         ``rad_stop_gradient`` (radiation-as-forcing): wrap the radiation core's
@@ -3697,16 +3730,23 @@ class PhysicsPipeline:
             the cond is elided here and only one branch is traced.
             ``None`` (default) preserves the original data-dependent
             cond for callers that still gate radiation inline.
+        rad_update_steps : int, optional
+            ICON KOE uses the incoming profiles on cadenced radiation calls.
+            The direct pipeline can also build the held-only KOE step for a
+            separate radiation refresh.
         """
         pipeline = self
         if pipeline._cloud_scheme == "icon_koe":
-            if static_need_rad is not True:
-                raise ValueError("cloud_scheme='icon_koe' requires the fused physics path")
-            # VOTE-PENDING: decide which radiative inputs the direct
-            # convection and land fluxes see when KOE runs before radiation.
-            raise NotImplementedError(
-                "ICON KOE is wired on the hydrostatic and MPAS combined paths. "
-                "The direct pipeline currently solves radiation before turbulence.")
+            from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
+
+            if pipeline.turbulence_fn is not icon_turb_turbulence:
+                raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+            if static_need_rad is not False and rad_update_steps <= 1:
+                # VOTE-PENDING: which radiative inputs should direct
+                # convection and land use when same-step KOE precedes radiation?
+                raise NotImplementedError(
+                    "Use cadenced radiation for ICON KOE on the direct pipeline. "
+                    "Same-step KOE is available on the combined physics paths.")
         # turbulence='mynn25': the cold-start build (True) or every other
         # step (False), REQUIRED; any other scheme must not get it (N4/R1).
         if _is_mynn_kernel(self.turbulence_fn):
@@ -3756,7 +3796,7 @@ class PhysicsPipeline:
                          cell_area=None, dq_v_dt_dyn=None,
                          turb_dq_v_prev=None, evap_sfc_prev=None,
                          zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None,
-                         zm_pblh_prev=None, icon_turb_state=None):
+                         zm_pblh_prev=None, icon_turb_state=None, qc_sgs=None):
 
             # Sundqvist gscond carry (grid shape); all three or none.
             _zc_in = (zc_T_prev, zc_q_v_prev, zc_p_s_prev)
@@ -3847,6 +3887,7 @@ class PhysicsPipeline:
                         conv_precip=conv_precip, land_ml=land_ml, w_land=w_land,
                         snow=snow, land_ml_params=land_ml_params,
                         cloud_fraction=cloud_fraction,
+                        qc_sgs=qc_sgs,
                         conv_precip_frozen=conv_precip_frozen,
                         T_ice_skin=ice_T_skin,
                     )
@@ -3879,7 +3920,7 @@ class PhysicsPipeline:
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
-                    icon_turb_state=icon_turb_state,
+                    icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
                     sfc_T_override=sfc_T_override,
                     cell_area=cell_area,
                     dq_v_dt_dyn=dq_v_dt_dyn, turb_dq_v_prev=turb_dq_v_prev,
@@ -3906,13 +3947,13 @@ class PhysicsPipeline:
                 _carries = (physics_out.tke, physics_out.qke,
                             physics_out.gwd_spectrum, physics_out.w_land,
                             physics_out.snow, physics_out.cloud_fraction,
-                            physics_out.icon_turb_state)
+                            physics_out.icon_turb_state, physics_out.qc_sgs)
                 physics_out = jax.tree.map(_cast, physics_out)
                 physics_out = physics_out._replace(
                     tke=_carries[0], qke=_carries[1],
                     gwd_spectrum=_carries[2], w_land=_carries[3],
                     snow=_carries[4], cloud_fraction=_carries[5],
-                    icon_turb_state=_carries[6],
+                    icon_turb_state=_carries[6], qc_sgs=_carries[7],
                 )
                 return ((physics_out, new_held, _cast(T_land_new), land_ml_new)
                         + _skin_tail(ice_T_skin, new_held, physics_out, sic,
@@ -3958,7 +3999,7 @@ class PhysicsPipeline:
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
-                    icon_turb_state=icon_turb_state,
+                    icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
                     sfc_T_override=sfc_T_override,
                     cell_area=cell_area,
                     dq_v_dt_dyn=dq_v_dt_dyn, turb_dq_v_prev=turb_dq_v_prev,
@@ -3982,13 +4023,13 @@ class PhysicsPipeline:
                 _carries = (physics_out.tke, physics_out.qke,
                             physics_out.gwd_spectrum, physics_out.w_land,
                             physics_out.snow, physics_out.cloud_fraction,
-                            physics_out.icon_turb_state)
+                            physics_out.icon_turb_state, physics_out.qc_sgs)
                 physics_out = jax.tree.map(_cast, physics_out)
                 physics_out = physics_out._replace(
                     tke=_carries[0], qke=_carries[1],
                     gwd_spectrum=_carries[2], w_land=_carries[3],
                     snow=_carries[4], cloud_fraction=_carries[5],
-                    icon_turb_state=_carries[6],
+                    icon_turb_state=_carries[6], qc_sgs=_carries[7],
                 )
                 # multilayer land state (if any) rides through the no-rad sub-steps
                 # unchanged — it advances only on radiation steps (like the slab).

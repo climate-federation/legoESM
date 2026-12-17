@@ -994,18 +994,20 @@ def icon_hydrostatic_initial_inputs(turbulence_config, state, grid, coord, dt, *
     p_half = coord.pressure_at_half(state.p_s.data).reshape(-1, nlev + 1)
     z_full, z_half = _compute_heights_from_sigma(temperature, p_half, q_v=q_v)
     rho = _compute_rho(temperature, p_full, q_v=q_v)
+    layer_mass = jnp.diff(p_half, axis=-1) / constants.g
     if hasattr(coord, "column_z_half"):
         z_full, z_half = coord.column_z_full, coord.column_z_half
-        rho, _ = coord.column_rho_dz
+        rho, dz = coord.column_rho_dz
+        layer_mass = rho * dz
     if T_sfc is None:
         raise ValueError("ICON turbulence cold start requires host surface temperature")
     T_sfc = jnp.broadcast_to(jnp.asarray(T_sfc).reshape(-1), temperature.shape[:1])
+    # VOTE-PENDING: choose a common surface saturation pressure for ICON hosts.
     q_sfc = saturation_specific_humidity(T_sfc, p_full[:, -1])
     surface, l_hori = icon_turb_surface(cfg, grid, T_sfc, q_sfc,
                                        land_frac=land_frac, forcing=forcing)
     column = IconTurbColumn(u.reshape(shape), v.reshape(shape), temperature, q_v, q_c,
-                           p_full, p_half, z_full, z_half, rho,
-                           jnp.diff(p_half, axis=-1) / constants.g)
+                           p_full, p_half, z_full, z_half, rho, layer_mass)
     k1500m, _ = icon_turb_reference_indices(coord)
     return IconTurbInitialization(column, surface, l_hori, k1500m, dt)
 
@@ -1933,9 +1935,9 @@ def _make_mpas_turbulence(
             else:
                 tracer_tends["q_c"] = turb_out.dq_c_dt.reshape(_qc_raw.shape)
         if scheme_name in ("mynn25", "ifs_vdf", "icon_turb"):
-            # WRF MYNN-EDMF condensate tendencies (vote N6); the lane kwargs
-            # refused a state without q_c, q_i is None without an ice tracer.
-            # IFS VDF: its REPQMI correction moves cloud water to vapour.
+            # These schemes publish condensate exchange once. ICON publishes
+            # liquid diffusion only. MYNN (N6) and IFS VDF (REPQMI) can
+            # also publish ice exchange.
             for _nm, _dq in (("q_c", turb_out.dq_c_dt),
                              ("q_i", turb_out.dq_i_dt)):
                 if _dq is None:

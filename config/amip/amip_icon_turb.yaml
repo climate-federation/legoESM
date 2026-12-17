@@ -109,7 +109,7 @@ mpas_vert_advection_scheme: van_leer
 radiation: rrtmg            # rrtmg = the rrtmgp builder alias (true CMIP6 RT)
 # X3 requires current KOE clouds at each radiation solve.
 # VOTE-PENDING: confirm the cadence change in this experimental deck.
-rad_update_steps: 1
+rad_update_steps: 32
 clouds: icon_koe
 microphysics: morrison
 morrison_warm_rain_scheme: kk2000   # explicit: the unset default resolves to

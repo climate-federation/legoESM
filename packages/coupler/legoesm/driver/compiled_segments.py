@@ -369,8 +369,7 @@ class SegmentCarry(NamedTuple):
     # legacy carry; a seeded carry with physics that publishes no frozen
     # flux refuses at trace time.
     icon_turb_state: jax.Array = None
-    # Reserved for the option-only KOE liquid history. KOE currently runs in
-    # the combined hydrostatic/MPAS host, which advances PhysicsState.qc_sgs.
+    # Option-only KOE carry in L1 row order, as in PhysicsState.qc_sgs.
     qc_sgs: jax.Array = None
 
 
@@ -1403,6 +1402,7 @@ class _SplitStepLocals(NamedTuple):
     phys_sundqvist_carry: object = None
     phys_pblh: object = None
     phys_icon_turb: object = None
+    phys_qc_sgs: object = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -1688,7 +1688,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     for _nm in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
         if moist[_nm] is not None:
             _dm_in[_nm] = moist[_nm]
-    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction", "icon_turb_state"):
+    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction", "icon_turb_state", "qc_sgs"):
         _fld = getattr(carry, _nm)
         if _fld is not None:
             _dm_in[_nm] = _fld
@@ -1949,6 +1949,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         w_land_new=w_land_new, snow_new=snow_new,
         phys_tke=phys_out.tke, phys_qke=phys_out.qke,
         phys_icon_turb=phys_out.icon_turb_state,
+        phys_qc_sgs=phys_out.qc_sgs,
         phys_gwd=phys_out.gwd_spectrum,
         phys_cloud_fraction=phys_out.cloud_fraction,
         budget_ledger_step=_led_step,
@@ -2187,7 +2188,8 @@ def finalize_split_step(carry, lz, statics):
                          else _match_dtype(
                              lz.phys_icon_turb if lz.phys_icon_turb is not None
                              else carry.icon_turb_state, carry.icon_turb_state)),
-        qc_sgs=carry.qc_sgs,
+        qc_sgs=(carry.qc_sgs if lz.phys_qc_sgs is None
+                else _match_dtype(lz.phys_qc_sgs, carry.qc_sgs)),
     )
     return new_carry
 
@@ -2738,7 +2740,7 @@ def build_segment_fn(
                 # owned-column layout like conv_prog — passed whole,
                 # by keyword (None fields omitted; legacy wrappers
                 # route unknown keywords through **kwargs unchanged).
-                for _nm in ("tke", "qke", "gwd_spectrum", "icon_turb_state"):
+                for _nm in ("tke", "qke", "gwd_spectrum", "icon_turb_state", "qc_sgs"):
                     _fld = getattr(carry, _nm)
                     if _fld is not None:
                         _dm_in[_nm] = _fld
@@ -3001,6 +3003,7 @@ def build_segment_fn(
                     w_land_new=w_land_new, snow_new=snow_new,
                     phys_tke=phys_out.tke, phys_qke=phys_out.qke,
                     phys_icon_turb=phys_out.icon_turb_state,
+                    phys_qc_sgs=phys_out.qc_sgs,
                     phys_gwd=phys_out.gwd_spectrum,
                     phys_cloud_fraction=phys_out.cloud_fraction,
                     ice_T_skin_new=ice_T_skin_new,
@@ -3192,9 +3195,8 @@ def build_segment_fn(
         ``owned_face_ids``; on the single-rank path the whole grid is
         owned.
         """
-        # VOTE-PENDING: W26 needs same-step KOE optics. The unfused radiation
-        # call receives the post-cycle carry only. Adding an optics carry
-        # would need approval, as would selecting fused radiation for KOE.
+        koe_inputs = ({"qc_sgs": carry.qc_sgs}
+                      if pipeline._cloud_scheme == "icon_koe" else {})
         # Reconstruct GHG VMR dict from the forcing array + static keys,
         # exactly as ``_make_single_step`` does (keys captured in closure;
         # values dynamic).
@@ -3281,7 +3283,7 @@ def build_segment_fn(
                     ghg_vmr_override=_ghg_vmr_override,
                     q_c=_own(carry.q_c), q_i=_own(carry.q_i),
                     N_c=_own(carry.N_c), N_i=_own(carry.N_i),
-                    cloud_scheme=pipeline._cloud_scheme,
+                    cloud_scheme=pipeline._cloud_scheme, **koe_inputs,
                     u=carry.u[_ofi], v=carry.v[_ofi], dt=_dt,
                     T_land=_T_land_in, land_ml=carry.land_ml,
                     land_ml_params=forcing.land_ml_params,
@@ -3370,7 +3372,7 @@ def build_segment_fn(
                     ghg_vmr_override=_ghg_vmr_override,
                     q_c=carry.q_c, q_i=carry.q_i,
                     N_c=carry.N_c, N_i=carry.N_i,
-                    cloud_scheme=pipeline._cloud_scheme,
+                    cloud_scheme=pipeline._cloud_scheme, **koe_inputs,
                     u=_u_phys, v=_v_phys, dt=_dt,
                     T_land=carry.T_land, land_ml=carry.land_ml,
                     land_ml_params=forcing.land_ml_params,
