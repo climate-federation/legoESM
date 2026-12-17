@@ -33,8 +33,12 @@ ICON_DEFAULT = dict(gkdrag=0.075, gkdrag_enh=0.075, gkwake=1.5, grcrit=0.25, grc
 IN = ("p_full", "p_half", "geo_full", "T", "u", "v", "geo_sfc", "std", "gamma", "theta",
       "sigma", "lat_mask", "sfcfric_fac")
 OUT = ("dudt", "dvdt", "taux_sfc", "tauy_sfc", "pvdis")
+# every latitude a fixture column uses: the oracle masks them in the sweep archive, and the
+# comparators check each column's banked mask against it (vote EE1)
+FIXTURE_LATS_DEG = (-60.0, -50.0, -40.0, -20.0, -12.0, 0.0, 5.0, 10.0, 15.0, 20.0, 30.5, 35.0,
+                    40.0, 45.0, 47.0, 55.0, 62.0, 70.0)
 LAT_SWEEP_DEG = (-90.0, -45.0, -30.0, -29.999, -15.0, 0.0, 1e-9, 15.0, 30.0, 30.001, 45.0,
-                 59.999, 60.0, 75.0)
+                 59.999, 60.0, 75.0) + FIXTURE_LATS_DEG
 
 
 def _f(a):
@@ -288,23 +292,29 @@ def check_fixture(name, z, columns):
         raise ValueError(f"fixture {name}: columns/shapes differ from the generator {bad}")
 
 
-class _NoMask:
-    """Stand-in oracle for regenerating inputs offline: the mask is the oracle's, not checked."""
+class _SweepMask:
+    """Offline stand-in oracle: masks looked up in the banked oracle sweep (exact latitude)."""
 
-    @staticmethod
-    def lat_mask(lat_rad):
-        return np.full(np.shape(lat_rad), np.nan)
+    def __init__(self, lat):
+        self.lat = lat
+
+    def lat_mask(self, lat_rad):
+        i = [np.flatnonzero(self.lat["in_lat"] == x) for x in np.ravel(lat_rad)]
+        if any(j.size == 0 for j in i):
+            raise ValueError("fixture latitude missing from the oracle sweep")
+        return np.array([self.lat["out_mask"][j[0]] for j in i])
 
 
-def check_inputs(name, z, meta):
+def check_inputs(name, z, meta, lat):
     """Raise unless the banked inputs of fixture ``name`` are the generator's (vote CC1):
-    every in_* except in_lat_mask, rtol 1e-12 (any row swap is O(1); last-ulp numpy SIMD
-    differences across CPUs are not); and its parameters and timestep exactly (DD1)."""
-    a, prm, dt = next((a, p, t) for n, a, p, t, _ in fixtures(meta["constants"], _NoMask())
+    every in_*, the latitude mask from the banked oracle sweep ``lat`` (EE1), rtol 1e-12 (any
+    row swap is O(1); last-ulp numpy SIMD differences across CPUs are not); and its
+    parameters and timestep exactly (DD1)."""
+    a, prm, dt = next((a, p, t) for n, a, p, t, _ in fixtures(meta["constants"], _SweepMask(lat))
                       if n == name)
     if meta[name]["params"] != prm or meta[name]["dt"] != dt:
         raise ValueError(f"fixture {name}: parameters/dt are not the generator's")
-    bad = [k for k in a if k != "lat_mask" and not np.allclose(
+    bad = [k for k in a if not np.allclose(
         z[f"in_{k}"], a[k], rtol=1e-12, atol=0.0)]
     if bad:
         raise ValueError(f"fixture {name}: banked inputs are not the generator's {bad}")
@@ -346,6 +356,7 @@ def fixtures(consts, oracle):
             rows.append(c)
         a = {k: np.array([r[k] for r in rows], dtype=np.float64) for k in IN}
         assert cols != "bands" or tuple(b[0] for b in built) == BAND_COLUMNS
+        assert all(b[6] in FIXTURE_LATS_DEG for b in built)
         yield name, a, prm, dt, [b[0] for b in built]
 
 
@@ -395,7 +406,7 @@ def cmd_compare(a, b):
                     check_lat_mask(z)
                 else:
                     check_fixture(fa.stem, dict(z), meta[fa.stem]["columns"])
-                    check_inputs(fa.stem, z, meta)
+                    check_inputs(fa.stem, z, meta, np.load(fa.parent / "lat_mask.npz"))
         except ValueError as e:
             print(f"RESULT compare {a.name} vs {b.name}: {e}")
             return 1
