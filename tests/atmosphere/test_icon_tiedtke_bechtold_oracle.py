@@ -394,7 +394,8 @@ def test_cumastrn_smooth_site_check_grads(mod, cls, form, ops):
         check_grads(fn, args, order=1, modes=("fwd", "rev"), eps=1e-3 * w)
 
 
-# measured at pin cb6742f78a (glue + callees, vote R7c): (IfsSmooth method, "module:class"
+# measured at pin cb6742f78a (glue + callees, vote R7c; the two sqrt sites' pos calls dropped
+# when they moved to sqrt_c1, codex review round 1): (IfsSmooth method, "module:class"
 # of the width, "|"-joined when several classes share a value; "?" = a width of the reused
 # IFS helpers, e.g. foealfcu's phase split or CUADJTQ) -> call sites; ("foealfcu", module,
 # smooth) counts each module's foealfcu calls and whether they get the smooth split (G5)
@@ -449,7 +450,6 @@ WIRED_CALLS = {
     ('pos', 'cuascn:COND'): 5,
     ('pos', 'cuascn:MF'): 3,
     ('pos', 'cuascn:ONE|cudescn:ONE|cuinit:ONE'): 1,
-    ('pos', 'cuascn:T'): 1,
     ('pos', 'cudescn:DDBUO'): 1,
     ('pos', 'cudescn:DDEN'): 1,
     ('pos', 'cudescn:KED'): 1,
@@ -458,7 +458,6 @@ WIRED_CALLS = {
     ('pos', 'cuflxn:TFRZ'): 1,
     ('pos', 'cuinit:CAPEL'): 1,
     ('pos', 'cuinit:COND'): 1,
-    ('pos', 'cuinit:KE'): 1,
     ('pos', 'cuinit:VAP'): 2,
     ('pos', 'cumastrn:LUDE'): 1,
     ('pos', 'cumastrn:MF'): 1,

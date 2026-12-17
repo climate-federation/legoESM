@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.smooth import sqrt_c1
 
 from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import QSAT_CAP, RKAP, cuadjtq, foealfa, foealfcu, foeewm
@@ -322,7 +323,8 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
             ztven1 = jnp.where(first_lev, ztven2, kget(s["ztven1"], jk))
             zb = (ztvu2 + ztvu1 - ztven1 - ztven2) / ztven2
             zb = zb * zdz * rg
-            s["zcape"] = kset(s["zcape"], jkk, kget(s["zcape"], jkk) + sm.pos(zb, _W_CAPEL), on)
+            zbp = sm.max(0.0, zb, _W_CAPEL) if sm.hard else sm.pos(zb, _W_CAPEL)  # MAX(0, ZBUOF)
+            s["zcape"] = kset(s["zcape"], jkk, kget(s["zcape"], jkk) + zbp, on)
             s["ztvu1"] = kset(s["ztvu1"], jk, ztvu2, on)
             s["ztven1"] = kset(s["ztven1"], jk, ztven2, on)
             # exact cloud base, :834-866
@@ -374,8 +376,11 @@ def icon_cubasen(th, K, ktdia, njkt1, njkt2, ptenh, pqenh, pgeoh, paph, pqhfl_sf
         dp_cloud = kget(paph, jkb) - kget(paph, jkt)
         # surface departure bookkeeping, :868-916
         lldcum = st["lldcum"] & ~(dp_cloud > rdepths)
-        w2 = sm.pos(kget(st["zwu2h"], jkb), _W_KE)
-        wub = jnp.where(w2 > 0.0, jnp.sqrt(jnp.where(w2 > 0.0, w2, 1.0)), w2)  # vote H8
+        if sm.hard:
+            w2 = sm.pos(kget(st["zwu2h"], jkb), _W_KE)
+            wub = jnp.where(w2 > 0.0, jnp.sqrt(jnp.where(w2 > 0.0, w2, 1.0)), w2)  # vote H8
+        else:   # sqrt of a C1 positive part is only C0 at its lower join: C1 sqrt of the raw
+            wub = sqrt_c1(kget(st["zwu2h"], jkb), _W_KE)
         cp = surf & (lev >= jkt) & (lev >= ktdia)
         for nm, src in (("klab", "ilab"), ("ptu", "ztu"), ("pqu", "zqu"), ("plu", "zlu")):
             st[nm] = jnp.where(cp, st[src], st[nm])

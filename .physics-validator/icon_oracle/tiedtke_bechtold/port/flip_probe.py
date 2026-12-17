@@ -1,6 +1,7 @@
 """Localise which smoothed callee class flips ldcum vs the oracle (arm N13, sets L32/L137).
-Usage (repo root, x64): flip_probe.py SPEC...  SPEC = 'none' (full smooth), 'all' (every callee
-width 1e-200 ~ hard: glue-alone control), 'mod' or 'mod:CLS' (that module / class ~ hard).
+Usage (repo root, x64): flip_probe.py SPEC...  SPEC = 'none' (full smooth), 'all' (every width of the
+four ICON callee modules 1e-200 ~ hard; the reused IFS thermodynamics stays smooth, so this is
+not a glue-only control), 'mod' or 'mod:CLS' (that module / class ~ hard).
 Prints, per SPEC and case, the columns whose ldcum/ktype differ from the oracle."""
 import importlib.util
 import sys

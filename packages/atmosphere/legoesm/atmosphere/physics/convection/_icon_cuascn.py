@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.smooth import sqrt_c1
 
 from .. import _ifs_thermo as T
 from .._ifs_smooth import IfsSmooth
@@ -403,10 +404,14 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         wpr = sm.on(lu, zdnoprc, _W_COND) * sm.on(zdepth, zdrain, _W_PRES)
         zwu = sm.min(ZWU_MAX, jnp.sqrt(2.0 * sm.max(ZKE_PRC_MIN, g("pkineu", jk + 1), _W_KE)), _W_VEL)
         zprcon = zprcdgw / (ZPRC_W * zwu)
-        zdt = sm.min(th.RTBERCU - th.RTICECU, sm.pos(th.RTBER - g("ptu", jk), _W_T), _W_T)
-        # zdt >= 0 (max-clipped): returning zdt where it is not > 0 keeps the forward bytewise
-        # and gives the one-sided derivative 0 instead of 0 * inf = NaN (vote H8)
-        zcbf = 1.0 + Z_CPRC2 * jnp.where(zdt > 0.0, jnp.sqrt(jnp.where(zdt > 0.0, zdt, 1.0)), zdt)
+        if sm.hard:
+            zdt = sm.min(th.RTBERCU - th.RTICECU, sm.pos(th.RTBER - g("ptu", jk), _W_T), _W_T)
+            # zdt >= 0 (max-clipped): returning zdt where it is not > 0 keeps the forward
+            # bytewise and gives the one-sided derivative 0 instead of 0 * inf = NaN (vote H8)
+            sq = jnp.where(zdt > 0.0, jnp.sqrt(jnp.where(zdt > 0.0, zdt, 1.0)), zdt)
+        else:   # sqrt of a C1 positive part is only C0 at its lower join: C1 sqrt of the raw
+            sq = sqrt_c1(sm.min(th.RTBERCU - th.RTICECU, th.RTBER - g("ptu", jk), _W_T), _W_T)
+        zcbf = 1.0 + Z_CPRC2 * sq
         zzco = zprcon * zcbf
         zlcrit = zdnoprc / zcbf
         zdfi = kget(pgeoh, jk) - kget(pgeoh, jk + 1)
@@ -436,7 +441,8 @@ def icon_cuascn(th, K, ktdia, ptsphy, p, ptenh, pqenh, pten, pqen, pqsen, plitot
         lr = g("plrain", jk)
         wrf = sm.on(lr, 0.0, _W_COND)
         fall = llo1 & (wrf > 0.5)
-        lrs = jnp.where(fall, lr, 1.0)
+        # smooth: the weight wrf is > 0 for every lr > 0, so the fall speed must see lr there
+        lrs = jnp.where(fall if sm.hard else llo1 & (lr > 0.0), lr, 1.0)
         zvw = ZVW_COEF * T._exp(ZVW_EXP * jnp.log(lrs))
         zvi = Z_CWIFRAC * zvw
         zalfaw = foealfcu(th, g("ptu", jk), ts)
