@@ -165,3 +165,7 @@ separate tracer is passed.
   that traces when `rho_cloud_ice` is tuned (fixed: unconditional multiply; jit + grad test
   through the option). Deferred: an interior-weight blend check at a non-default ice density
   (no fixture ice cell sits inside the presence band) and a test through the RRTMGP lookup.
+- Round 4 (head f344149b98, review of the fix diff 2f9323fd22..f344149b98): **codex SHIP**
+  (log /burg/glab/users/pg2328/_icon_oracle_build/reff_review/codex_r4_out.txt), **GLM SHIP** (MCP reply transcribed to /burg/glab/users/pg2328/_icon_oracle_build/glm_final_review_866f1b9ef7_f344149b98.txt; GLM's
+  earlier SHIPs at 614f9178c2 and 2f9323fd22). Tests at f344149b98: 671 passed (job
+  11795124). Later commits change only this record.
