@@ -87,3 +87,13 @@ Compile-only convection off uses the factory's existing explicit
 The off parameter tree legitimately omits convection trainables; report that
 and fusion shifts with the total/static-ZM count changes. Codex YES;
 Claude/GLM VOTE-PENDING. No runtime cost is inferred from this ablation.
+
+Source audit before precision GPU work: the unchanged objective explicitly
+casts forecast fields and loss weights to fp32 in
+`neural_gcm_spectral.py::_spectral_state_loss_components` and normalizes with
+fp32 coefficients. A global fp64 policy therefore does not certify full-fp64
+math. Do not interpret >1e-12 from a policy-only pair as proof of different
+mathematical objectives. The authorized one-ulp FWD fallback will also run;
+if full precision cannot be achieved without changing the objective source,
+record the limitation rather than editing runtime physics or calling the
+policy-only run a full-fp64 comparison.

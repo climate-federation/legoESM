@@ -143,6 +143,13 @@ def main():
     report["planted_missing_source_control"] = dict(removed_matched_s=matched_s,
         informative=matched_s > 0, control="withheld symbol table must remove every HLO attribution")
     profile = json.loads(a.profile.read_text())
+    captures = [s for s in profile.get("scenes", []) if "captured_call_s" in s]
+    if len(captures) != 1:
+        raise ValueError("requires exactly one stamped captured scene")
+    captured = captures[0]
+    report.update(captured_scene=captured["scene"], capture_wall_s=captured["captured_call_s"],
+                  unprofiled_warm_s=captured["warm_s"],
+                  capture_over_warm_ratio=captured["captured_call_s"] / captured["warm_median_s"])
     report.update(model_sha=profile["model_sha"], date_utc=datetime.now(timezone.utc).isoformat(),
                   profile=profile, input_sha256={str(x): hashlib.sha256(x.read_bytes()).hexdigest()
                       for x in (a.database, a.hlo, a.profile, Path(__file__))})
