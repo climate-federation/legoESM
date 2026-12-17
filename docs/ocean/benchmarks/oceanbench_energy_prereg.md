@@ -91,3 +91,18 @@ Independent exact launcher reviews: `energy_{claude,glm}_cpu_route_vote.md`.
 This explicitly supersedes the earlier "receipt before GPU submission"
 condition with "receipt before any ocean/model computation"; no model, test
 coverage, statistical cost gate or physics change.
+
+
+## Amendment 2026-12-17 (before any training update)
+
+The energy probe (jobs 29799537, 29823704) scored exactly 0 because every
+ensemble member went NaN on day 8 of the ten-day window and the score's square
+root mapped NaN to 0 (fixed: NaN now propagates). Single-parameter reset arms
+(29829936-43) put the blow-up on horizontal viscosity alone (run-5 EMA 2.72e4;
+default 2e5 stable); sweep 29830443-45: 4e4 reaches 26 m/s, 6e4 3.2 m/s,
+1e5 <= 1.8 m/s. Votes 3-0 (author, GLM, codex): A_h training range [1e5, 5e5];
+start A_h 1.2e5 with the other seven run-5 EMA values (this is the control);
+out-of-range values now refused on load; the raw run-5 reference arm is
+dropped and its earlier held-out result (eval5a, job 29701914: 6-day mean
+0.15407 on 31 dates, 2022-10-17 NaN) is cited as historical only, not part of
+the new comparison.

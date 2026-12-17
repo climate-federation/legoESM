@@ -77,9 +77,11 @@ GEOMETRIC_TRAINABLE: tuple[OceanParamSpec, ...] = (
 # value the trainer starts from -- NOT the code default, which is 0 (= term off)
 # for B_h, C_smag_lap, K_h, bottom_drag_r and bottom_drag_bg_velocity.
 LATLON_DYNAMICS_TRAINABLE: tuple[OceanParamSpec, ...] = (
-    # Laplacian momentum viscosity [m2/s]; NEMO ORCA1 2e4, Munk layer ~2.7e4 at
-    # 1 deg (lower); upper 2.5x the deck value (judgement)
-    OceanParamSpec(ParamConstraint("A_h", 1e4, 5e5, "sigmoid"),
+    # Laplacian momentum viscosity [m2/s]; upper 2.5x the deck value (judgement).
+    # Lower 1e5 (vote 3-0, 2026-12-17): with the run-5 knobs a 10-day bulk-forced
+    # run goes NaN on day 8 at A_h 2.7e4 (equatorial surface jet 18 m/s on day 7),
+    # peaks at 26 m/s at 4e4 and 3.2 m/s at 6e4, and stays <= 1.8 m/s at 1e5.
+    OceanParamSpec(ParamConstraint("A_h", 1e5, 5e5, "sigmoid"),
                    log_space=True, default=2e5),
     # biharmonic momentum viscosity [m4/s]; Griffies & Hallberg (2000)
     # grid-Reynolds scaling ~1e12-1e13 at 1 deg (upper); lower judgement
@@ -162,6 +164,13 @@ class TrainableOceanParams(eqx.Module):
     @classmethod
     def from_values(cls, values: dict[str, float],
                     specs=GEOMETRIC_TRAINABLE) -> "TrainableOceanParams":
+        # unconstrain clamps silently, so an out-of-range value (e.g. a history
+        # saved under older bounds) would load as a different parameter
+        bad = [f"{s.constraint.name}={values[s.constraint.name]!r} not in "
+               f"[{s.constraint.lo}, {s.constraint.hi}]" for s in specs
+               if not s.constraint.lo <= values[s.constraint.name] <= s.constraint.hi]
+        if bad:
+            raise ValueError("parameter values outside their trainable range: " + "; ".join(bad))
         raw = jnp.asarray(
             [unconstrain(values[s.constraint.name], s) for s in specs],
             dtype=jnp.float64)

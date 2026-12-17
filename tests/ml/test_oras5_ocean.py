@@ -293,7 +293,7 @@ def test_trainer_kpp_flags_reach_the_kpp_config():
 def test_resume_history_round_trips_the_last_row(tmp_path):
     """--resume-history restarts from the last row's physical values exactly."""
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
-    row = {"A_h": 95759.05, "B_h": 2.4386e9, "C_smag_lap": 0.0983, "K_h": 1180.24, "A_v": 3.7077e-4,
+    row = {"A_h": 150759.05, "B_h": 2.4386e9, "C_smag_lap": 0.0983, "K_h": 1180.24, "A_v": 3.7077e-4,
            "K_v": 8.6403e-5, "bottom_drag_r": 3.4737e-3, "bottom_drag_bg_velocity": 0.051359}
     p = TrainableOceanParams.from_values(row, LATLON_DYNAMICS_TRAINABLE)
     for k, v in p.as_dict().items():
@@ -770,3 +770,12 @@ def test_energy_losses_propagate_a_nan_member_instead_of_scoring_it_zero():
     wn = {k: jnp.ones((O.NLAT, O.NLON)) for k in O.FIELDS}
     bad = {k: jnp.full((O.NLAT, O.NLON), jnp.nan) for k in O.FIELDS}
     assert np.isnan(float(O.spectra_energy_loss([bad, bad], t, wn)))
+
+
+def test_from_values_refuses_a_value_outside_its_range_instead_of_clamping():
+    """A history saved under older bounds must not load silently as the clamped edge value."""
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    row = {s.constraint.name: s.default for s in LATLON_DYNAMICS_TRAINABLE}
+    TrainableOceanParams.from_values(row, LATLON_DYNAMICS_TRAINABLE)
+    with pytest.raises(ValueError, match="A_h=27222.9"):
+        TrainableOceanParams.from_values(dict(row, A_h=27222.9), LATLON_DYNAMICS_TRAINABLE)
