@@ -116,3 +116,21 @@ def test_air_mass_still_filtered_and_gradient_finite(form):
 
     g = jax.grad(loss)(state.tracers["q_v"].data)
     assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0
+
+
+def test_balanced_filter_gradient_wrt_surface_pressure():
+    """d(p_s tendency)/d(p_s) flows through the balanced filter on the shared core."""
+    from jax.test_util import check_grads
+    coord = standard_hybrid_levels(10)
+    mesh, state = _state(coord)
+    w = jnp.asarray(np.random.default_rng(1).standard_normal(mesh.nCells))
+
+    def f(ps, nu):
+        s = state._replace(p_s=state.p_s.replace(data=ps))
+        cfg = MPASPrimitiveEquationConfig(fix_mass=False, nu_del4_ps=nu)
+        return jnp.sum(w * mpas_pe_tendencies(s, mesh, coord, cfg,
+                                              vertical_form="as83").dp_s_dt.data)
+
+    ps = state.p_s.data
+    check_grads(lambda p: f(p, NU), (ps,), order=1, modes=("rev",))
+    assert not jnp.allclose(jax.grad(f)(ps, NU), jax.grad(f)(ps, 0.0))
