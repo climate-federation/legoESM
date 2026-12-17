@@ -93,6 +93,14 @@ per-class check_grads of each site's primitive at its width + whole-glue gradien
 float output in the loss.  Fixture coverage of the windows (samples with |x| < w, counting
 discarded lanes and exact zeros): TIME, VEL, HEAT 0 -- covered only by the per-site tests.
 
+H8 sqrt of a max-clipped argument (cuascn zcbf, cuinit wub): where(y > 0, sqrt(where(y > 0, y, 1)), y),
+forward bytewise, one-sided derivative 0 at y = 0 instead of 0 * inf = NaN; both modes, clipped sites only
+(author 1, GLM 1, codex 1; codex suggested stop_gradient(y) in the zero branch, not adopted: the
+preceding max already zeroes that cotangent). H9 G4 extended to the callees: zero denominators in
+discarded lanes (qsat 0 above SATUR's range, kcbot at the surface) replaced by 1 under the exact mask
+that selects the result (author 1, GLM 1, codex 1). Localised with a cotangent-tagging probe; whole-glue
+smooth gradients then finite on L32 4/4 (job 11795500).
+
 ## Evidence
 
 - thermo stage: `RESULT thermo port-vs-oracle libm_exp=True mutant=None: 140/140 bitwise ALL BITWISE`;
