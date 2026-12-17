@@ -45,7 +45,7 @@ from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.snow_budget import update_snow
 from legoesm.land.state import MultiLayerLandState
-from legoesm.land.soil_grid import make_soil_grid
+from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.stomata_utils import compute_effective_beta
 from legoesm.land.richards import dry_floor, solve_richards
 from legoesm.land.soil_hydraulics import psi_from_theta
@@ -224,7 +224,7 @@ def resolve_plant_wilting_point(land_params, config):
 
 
 def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
-                              z_centers, ncol):
+                              z_interface, ncol):
     """Root-zone soil-moisture evaporative efficiency ``beta_soil`` in
     ``[beta_min, 1]`` plus its per-layer pieces.
 
@@ -240,7 +240,9 @@ def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
         w_frac_rz  = clip(sum_layers(root_frac * beta_root), 0, 1)
         beta_soil  = beta_min + (1 - beta_min) * w_frac_rz
 
-    ``root_frac`` is the exponential root density normalised over the column.
+    ``root_frac`` is the exponential root density integrated over each layer
+    between the ``z_interface`` depths and normalised over the column
+    (:func:`~legoesm.land.soil_grid.exponential_root_fraction`).
     ``root_depth``/``theta_wp``/``theta_fc`` may be scalars (config) or
     per-column arrays (``LandSurfaceParams``); both are promoted to ``(ncol,)``.
     Returns ``(beta_soil, root_frac, beta_root, w_frac_rz)``.
@@ -255,8 +257,7 @@ def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
     theta_wp_c   = _to_ncol(theta_wp)
     theta_fc_c   = _to_ncol(theta_fc)
 
-    root_frac = jnp.exp(-z_centers[None, :] / root_depth_c[:, None])
-    root_frac = root_frac / jnp.sum(root_frac, axis=-1, keepdims=True)
+    root_frac = exponential_root_fraction(z_interface, root_depth_c)
     # Delegate the moisture-stress arithmetic (beta_root, beta_soil, and the
     # audit-#6 theta_fc-theta_wp range floor) to the single kernel
     # root_zone_beta_soil so the formula lives in exactly one place; add
@@ -299,7 +300,7 @@ def land_tile_beta_soil(theta_soil, T_soil, config, land_params=None):
     beta_soil, _, _, _ = root_zone_moisture_stress(
         liquid_soil_water(theta_soil, T_soil, config),
         config.beta_min, root_depth, theta_wp, theta_fc,
-        grid.z_node, theta_soil.shape[0])
+        grid.z_interface, theta_soil.shape[0])
     return beta_soil
 
 
@@ -816,7 +817,6 @@ def _step_multilayer_land_impl(
 
     # --- Root distribution and per-layer moisture stress (shared) ---
     theta_r = config.hydraulics.theta_r
-    z_centers = grid.z_node
 
     # ``root_depth``, ``theta_wp``, ``theta_fc`` may be scalars (from the
     # config) or per-column arrays (from ``LandSurfaceParams``).  Handle
@@ -833,8 +833,7 @@ def _step_multilayer_land_impl(
     theta_wp_c   = _to_ncol(theta_wp_plant)
     theta_fc_c   = _to_ncol(theta_fc)
 
-    root_frac = jnp.exp(-z_centers[None, :] / root_depth_c[:, None])
-    root_frac = root_frac / jnp.sum(root_frac, axis=-1, keepdims=True)
+    root_frac = exponential_root_fraction(grid.z_interface, root_depth_c)
 
     # --- Moisture availability from root-zone water content ---
     # Root-zone moisture stress via the shared helper (single source of truth;
