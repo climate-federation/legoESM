@@ -335,7 +335,13 @@ def test_cumastrn_smooth_site_check_grads(cls, form, ops):
         check_grads(fn, args, order=1, modes=("fwd", "rev"), eps=1e-3 * w)
 
 
-WIRED_CALLS = {}  # placeholder, measured below
+# measured at the commit adding the test: (IfsSmooth method, window class) -> call sites;
+# ("pos", "?") is foealfcu's own phase-split width (G5)
+WIRED_CALLS = {("max", "DH"): 3, ("min", "MF"): 5, ("min", "VEL"): 3, ("max", "CAPE"): 4,
+               ("le", "SATFR"): 1, ("min", "CAPE"): 2, ("max", "HEAT"): 1, ("max", "TIME"): 1,
+               ("max", "MF"): 2, ("pos", "MF"): 1, ("pos", "RATE"): 2, ("lt", "DDQF"): 1,
+               ("pos", "QLIM"): 1, ("pos", "LUDE"): 1, ("max", "VEL"): 2, ("foealfcu", True): 1,
+               ("pos", "?"): 1}
 
 
 def test_cumastrn_smooth_call_sites_wired(monkeypatch):
