@@ -590,6 +590,8 @@ def test_ps_del4_refuses_bad_t_ref_at_the_core():
     for bad in (30.0, -300.0, float("nan"), float("inf")):
         with pytest.raises(ValueError, match=">= 100 K"):
             _tend(cfg._replace(ps_del4_t_ref_K=bad), _rest(288.0))
+    with pytest.warns(UserWarning, match="acts on the shared PE core only"):
+        mpas_pe_tendencies(_rest(288.0), MESH, SIGMA, cfg, dt=DT, vertical_form="legacy")
     with pytest.raises(ValueError, match="legacy MPAS body"):
         mpas_pe_tendencies(_rest(288.0), MESH, SIGMA, cfg._replace(ps_del4_t_ref_K=275.0),
                            dt=DT, vertical_form="legacy")

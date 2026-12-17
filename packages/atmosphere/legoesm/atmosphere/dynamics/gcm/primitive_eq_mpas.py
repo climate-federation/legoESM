@@ -23,6 +23,7 @@ References
 from __future__ import annotations
 
 import math
+import warnings
 from functools import partial
 from typing import Literal, NamedTuple
 
@@ -1169,6 +1170,10 @@ def mpas_legacy_pe_tendencies(
             raise ValueError("the legacy MPAS body diffuses raw p_s and ignores "
                              f"ps_del4_t_ref_K={config.ps_del4_t_ref_K!r}; use the shared "
                              "PE core (vertical_form != 'legacy') or leave it at its default")
+        if config.ps_del4_t_ref_K > 0.0:
+            warnings.warn("the legacy MPAS body diffuses raw p_s; ps_del4_t_ref_K="
+                          f"{config.ps_del4_t_ref_K!r} acts on the shared PE core only",
+                          stacklevel=2)
         del2_ps = divergence_cell(gradient_edge(p_s, mesh), mesh)
         del4_ps = divergence_cell(gradient_edge(del2_ps, mesh), mesh)
         _dps_del4 = -config.nu_del4_ps * del4_ps
