@@ -5,7 +5,10 @@ Start: u = 0, tracers 0, isothermal T0, p_s = p_ref*exp(-phis/(R_d*T0)) (the
 exact continuous rest state).  Prints, each model day, the max |edge-normal u|
 over all edges and levels and where it sits (lat, lon, level, edge terrain).
 Arms: 'max_s0' (the deck: binned_max, no smoothing), 'mean_s4' (binned, 4
-passes, pre-binned_max), 'flat' (control: phis = 0, must stay at rest).
+passes, pre-binned_max), 'flat' (control: phis = 0, must stay at rest);
+diagnostics on max_s0: '_nodiff' (every horizontal/vertical damping off),
+'_sigma' (pure sigma levels), '_L6' (production mesh + dt); 'present_L5/L6'
+(production present-day terrain on the deck / production mesh).
 
 Pass/fail, fixed before running (votes me/GLM/codex, 2026-12-16): FAIL if
 max_s0 day-5 max > 1.10 x its day-4 max, or > 2 x mean_s4's day-5 max, or
@@ -24,8 +27,17 @@ import numpy as np
 from legoesm import constants
 
 T0 = 300.0
+_NODIFF = ["--a-h-scale", "0", "--hyperdiff-scale", "0", "--k-h-scale", "0",
+           "--div-damp-scale", "0", "--mpas-div-damp4-scale", "0", "--mpas-nu-vert4-t", "0",
+           "--mpas-sponge-del2-top-layers", "0"]
+_L6 = ["--resolution", "6", "--dt", "112.5"]          # the production MPAS mesh and dt
 ARMS = {"max_s0": [], "mean_s4": ["--geography-regrid", "binned", "--topo-smoothing", "4"],
-        "flat": []}
+        "flat": [], "max_s0_nodiff": _NODIFF, "max_s0_sigma": ["--vertical-coord", "sigma"],
+        "max_s0_L6": _L6, "present_L5": [], "present_L6": _L6}
+# production present-day terrain (amip_production.ginsburg.sh ETOPO + AMIP_LAND_MASK,
+# topo_smoothing default 4), through the driver's own --topography loader
+ETOPO = "/burg-archive/glab/users/ac5006/legoESM/data/amip/etopo_0p25deg.nc"
+SFTLF = "/burg-archive/glab/users/pg2328/legoESM/data/clm/sftlf_clm_1.9x2.5.nc"
 
 
 def main(arm, deck, days):
@@ -40,6 +52,11 @@ def main(arm, deck, days):
     model, s, mesh = a.model, a.state, a.grid
     dt = float(a.config.dycore.dt)
     phis = s.phis.data if arm != "flat" else jnp.zeros_like(s.phis.data)
+    if arm.startswith("present"):
+        from legoesm.grids.topography import TopographyConfig, load_real_topography
+        phis, _ = load_real_topography(mesh, config=TopographyConfig(
+            source="file", path=ETOPO, smoothing_passes=4, land_mask_path=SFTLF))
+        phis = jnp.asarray(phis, dtype=s.phis.data.dtype).reshape(s.phis.data.shape)
     s = s._replace(
         u=s.u.replace(data=jnp.zeros_like(s.u.data)),
         T=s.T.replace(data=jnp.full_like(s.T.data, T0)),
@@ -56,14 +73,14 @@ def main(arm, deck, days):
     per_day = int(round(86400.0 / dt))
     for n in range(1, int(days) * per_day + 1):
         s = model.step(s, dt)
-        if n == 1 or n % per_day == 0:
+        if n in (1, 10, 100, int(round(3600.0 / dt))) or n % per_day == 0:
             u = np.asarray(s.u.data)
             if not np.all(np.isfinite(u)):
                 raise SystemExit(f"NaN/inf in u at step {n}")
             e_ax = 0 if u.shape[0] == lat_e.size else 1
             i = np.unravel_index(np.argmax(np.abs(u)), u.shape)
             e, k = i[e_ax], i[1 - e_ax]
-            print(f"ARM {arm} day {n * dt / 86400:6.3f}: max|u| {np.abs(u).max():.4e} m/s "
+            print(f"ARM {arm} step {n:5d} day {n * dt / 86400:6.3f}: max|u| {np.abs(u).max():.4e} m/s "
                   f"rms {np.sqrt(np.mean(u ** 2)):.3e} at lat {lat_e[e]:6.1f} lon {lon_e[e]:6.1f} "
                   f"level {k} edge terrain {z_edge[e]:6.0f} m", flush=True)
 
