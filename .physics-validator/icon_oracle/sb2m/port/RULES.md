@@ -379,3 +379,54 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 - Closure tolerance 1e-12*W0 has no absolute floor for an all-dry column.
 - switch_live passes on any tk/q_v change; no magnitude threshold, out_* dtype/shape not checked.
 
+
+## Authorship (user 2026-12-17: codex is lead author from here on)
+All 55 commits on this branch from 00adb26c3f to 82085243d0 are Claude-authored (Co-Authored-By
+trailer). Stage commits: S3 d302fda166 0182f3bec5 b5f10d808e e25cad75c1; S4 77dfe4f41a ced0c2597b
+7a8361fad1; S5 7db84f3a0c 8d5cb108b0 3bb9ee5759 ac389cd983; S6 (WIP) 7fab8315c5 82085243d0; votes
+9ffcd05bad bd6626c958.  Later code/test changes: codex-authored, reviewed by GLM + Claude.
+
+## Evidence, stage S6 (WIP at 82085243d0; differentiable still False)
+Hard limit unchanged: job 11802104, lane B ALL BITWISE (rc 0); mutant lanes D/F/G/H/I rc 4;
+lane C the same 33 cells as before S6.
+
+Smooth-default gaps (port/smooth_gaps.py, job 11802104; max over columns of
+max|soft-hard| / fixture max|hard| per output; columns with a gap / all):
+
+| field | mcrph_dt30 | mcrph_dt60 | mcrph_ice_dt30 | mcrph_ice_dt60 |
+|---|---|---|---|---|
+| presence_width 1e-9 | 0.461 (8/13) | 0.462 (7/13) | 0.423 (13/16) | 0.423 (13/16) |
+| temperature_width_K 0.1 | 0 | 0 | 4.81 (6/16) | 0.031 (5/16) |
+| limiter_rel_width 0.01 | 5.0e-3 | 5.0e-3 | 2.6e-3 | 2.7e-3 |
+| positive_part_rel_width 0.01 | 7.9e-17 | 1.6e-16 | 2.7e-6 | 3.7e-16 |
+| comparison_rel_width 0.01 | 0.461 (3/13) | 0.462 (3/13) | 0.146 (5/16) | 0.040 (5/16) |
+| all default | 0.461 | 0.462 | 4.81 | 0.423 |
+
+Width -> 0 convergence (job 11804645, each field x1, 1e-2, 1e-4, 1e-6): temperature, limiter and
+positive_part converge (limiter linearly in the width).  The two non-converging gaps were
+attributed (jobs 11804663, 11804667) and are genuine, not wrong-direction switches:
+- comparison, mcrph_dt30/60 column 8: the CCN-activation growth test qc/rho > qc_kp1/rho_kp1
+  (_ccn_activation) compares two 1e-15 floor values differing by 1 ULP (x = 1.97e-31, scale
+  2e-15): ICON activates 1.7e8 droplets on a rounding coin flip; the smooth test gives weight 3e-16.
+  Converges only below width 1e-16.
+- presence, mcrph_dt30 column 8: none of the presence gt/le sites alone removes it; the absolute
+  1e-9 band of the single-term positive parts (_pos0 / _entry_clip, V83) is wider than the 1e-15
+  cloud values there.  At x1e-6 (band 1e-15) the gap is 3.6e-3.
+- temperature, mcrph_ice_dt30 column 13 level 18: ice 2.1e-3 kept as ice instead of converted to
+  snow (hard qs 2.1e-3, soft qi 2.1e-3); converges (x1e-2 -> 1e-16): a level within 0.1 K of a
+  threshold.
+
+Compile cost (JAX 0.9.1 CPU, x64; HLO lines; one column, size-independent: 1x3, 1x10 and 4x20
+give the same HLO):
+
+| pass | hard limit | smooth default |
+|---|---|---|
+| fwd | 6-11 s (11.4k) | 39-55 s (33.5k) |
+| jvp | 26-59 s (16.7k) | 1250 s (51.7k); 505 s with JAX_DISABLE_MOST_OPTIMIZATIONS; 476 s at --xla_backend_optimization_level=0 |
+| grad | 434 s (32.6k); 256 s with JAX_DISABLE_MOST_OPTIMIZATIONS | > 2400 s with JAX_DISABLE_MOST_OPTIMIZATIONS (timed out) |
+
+The jaxpr scan body grows 9.7k -> 27.5k eqns (fwd) and 15.6k -> 49.0k (jvp) at the default:
+selects/compares/nested jit from the smooth ops (exp count unchanged, no transcendental weights);
+1028 custom_jvp (stable_div) calls under jvp.  Compile time grows ~20x for ~3x graph.
+OPEN (user question): reverse-mode gradients through icon_2mom at the default widths take > 40 min
+to compile, forward-mode ~8-20 min; the RULE 5 gradient tests and any gradient use are blocked.
