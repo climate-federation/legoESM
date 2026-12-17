@@ -122,12 +122,12 @@ check_grads, whole-scheme gradients, call counts extended to the callees; FD vs 
 asserted); R8 sm.op in Fortran operand order, `if sm.hard:` verbatim where the smooth form needs a
 different expression.
 
-S1-S6 SUCUMF (author 1, GLM 1, codex 1 on every item): S1 icon_sucumf in _icon_cumastrn.py; S2
-ICON_TUNE_DEFAULTS dict, keyword overrides, unknown keys raise; S3 default path only (every logical
+U1-U6 SUCUMF (voted as S1-S6 in the prompt and commit 4dd0bc1757) (author 1, GLM 1, codex 1 on every item): U1 icon_sucumf in _icon_cumastrn.py; U2
+ICON_TUNE_DEFAULTS dict, keyword overrides, unknown keys raise; U3 default path only (every logical
 flag .FALSE., icapdcycl 0, itype_parcel_ascent 1), anything else raises, each flag individually;
-S4 python floats + math.log in Fortran order; S5 bitwise vs the banked oracle state on 12/12
+U4 python floats + math.log in Fortran order; U5 bitwise vs the banked oracle state on 12/12
 fixture files + mutant (ZRES_THRESH 19 km, caught 6/12) + compare harness builds p from the port;
-S6 argument rsltn_m.
+U6 argument rsltn_m.
 
 W1-W4 after measuring the callee widths (author 1, GLM 1, codex 1 on every item): W1 the smooth
 CUASCN detrainment max de_n = sm.max(zdmfde, mfu1*(1-zmfun)) sits above the hard max near a tie

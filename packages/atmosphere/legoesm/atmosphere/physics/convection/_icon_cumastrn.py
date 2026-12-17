@@ -238,8 +238,8 @@ _SUCUMF_FLAGS = ("lshallow_only", "lshallowconv_off", "lgrayzone_deepconv", "lco
 
 def icon_sucumf(rsltn_m, pmean, rg, *, icapdcycl=0, itype_parcel_ascent=1, tune=None, **flags):
     """ICON SUCUMF on its default path (every logical flag .FALSE., icapdcycl = 0, PMEAN
-    present; vote S3: any other value raises), in Fortran operation order with python
-    floats and math.log (glibc, as gfortran; vote S4).  Static setup, not traced state.
+    present; vote U3: any other value raises), in Fortran operation order with python
+    floats and math.log (glibc, as gfortran; vote U4).  Static setup, not traced state.
     ``rsltn_m``: grid resolution [m]; ``pmean``: the reference full-level pressure profile
     [Pa], PMEAN(1:KLEV) as a length-KLEV sequence (top first), giving KCON1/KCON2; ``rg``:
     gravity of the run's constants (RCPECONS); ``tune``: overrides of ICON_TUNE_DEFAULTS

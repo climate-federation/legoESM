@@ -2502,9 +2502,9 @@
     "name": "cuascn",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cuascn.py; call 1 on oracle CUMASTRN inputs (trace job 11790727) 288/288 bitwise; LLO3 block always entered (ICON GPU semantics, vote V1), mutant cuascn_detr CAUGHT; call 2 (lmfit) not executed at default, UNCOVERED; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuascn.py; call 1 on oracle CUMASTRN inputs (trace job 11790727) 288/288 bitwise; LLO3 block always entered (ICON GPU semantics, vote V1), mutant cuascn_detr CAUGHT; call 2 (lmfit) not executed at default, UNCOVERED; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json; KNOWN DIFFERENCE: smooth detrainment max ends 3 marginal clouds per arm (W1)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
@@ -2569,9 +2569,9 @@
     "name": "cudlfsn",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cudescn.py; with CUDDRAFN 228/228 bitwise on oracle CUMASTRN inputs, mutant cuddrafn_entr CAUGHT; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cudescn.py; with CUDDRAFN 228/228 bitwise on oracle CUMASTRN inputs, mutant cuddrafn_entr CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cudescn.f90",
@@ -2579,9 +2579,9 @@
     "name": "cuddrafn",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cudescn.py; 228/228 bitwise (with CUDLFSN) on oracle CUMASTRN inputs; PDMFDE (never read by CUMASTRN, stale in no-downdraught columns) not returned; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cudescn.py; 228/228 bitwise (with CUDLFSN) on oracle CUMASTRN inputs; PDMFDE (never read by CUMASTRN, stale in no-downdraught columns) not returned; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2589,9 +2589,9 @@
     "name": "cuflxn",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cuflxn.py; 228/228 port arrays bitwise on oracle CUMASTRN inputs (PSNDE not returned, zero at default), mutant cuflxn_wetb CAUGHT; lmfdsnow/lconv_cdnc_interp raise; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuflxn.py; 228/228 port arrays bitwise on oracle CUMASTRN inputs (PSNDE not returned, zero at default), mutant cuflxn_wetb CAUGHT; lmfdsnow/lconv_cdnc_interp raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2599,9 +2599,9 @@
     "name": "cudtdqn",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cuflxn.py; with CUDUDV+CUBIDIAG 60/60 bitwise on oracle CUMASTRN inputs, mutant cutend_rmfsol CAUGHT; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuflxn.py; with CUDUDV+CUBIDIAG 60/60 bitwise on oracle CUMASTRN inputs, mutant cutend_rmfsol CAUGHT; no traced-value switch, implicit-solve level masks structural (vote R2)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2609,9 +2609,9 @@
     "name": "cududv",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cuflxn.py; 60/60 bitwise (with CUDTDQN+CUBIDIAG) on oracle CUMASTRN inputs; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuflxn.py; 60/60 bitwise (with CUDTDQN+CUBIDIAG) on oracle CUMASTRN inputs; no traced-value switch, implicit-solve level masks structural (vote R2)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2629,9 +2629,9 @@
     "name": "cubidiag",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cuflxn.py::_cubidiag; 60/60 bitwise via CUDTDQN/CUDUDV; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuflxn.py::_cubidiag; 60/60 bitwise via CUDTDQN/CUDUDV; no traced-value switch, implicit-solve level masks structural (vote R2)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2829,9 +2829,9 @@
     "name": "cuinin",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuinit.f90",
@@ -2839,9 +2839,9 @@
     "name": "cubasen",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; non-default itype_parcel_ascent/lgrayzone/lvv_shallow_deep raise; hard form only, RULE 5 smoothing pending"
+    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; non-default itype_parcel_ascent/lgrayzone/lvv_shallow_deep raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cumaster.f90",
@@ -2849,9 +2849,9 @@
     "name": "cumastrn",
     "ported": true,
     "oracle_match": true,
-    "differentiable": false,
+    "differentiable": true,
     "tested": true,
-    "note": "convection/_icon_cumastrn.py; chained end to end 408/408 defined outputs bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 240/408, max rel 1.0e-12 (known difference); non-default static switches raise; glue RULE 5 smooth form (hard_switches=False): per-column gap <= 3.01e-10, whole-scheme gradients finite 12/12; callee smoothing, SUCUMF and BechtoldConfig wiring pending"
+    "note": "convection/_icon_cumastrn.py; chained end to end 408/408 defined outputs bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 240/408, max rel 1.0e-12 (known difference); non-default static switches raise; glue RULE 5 smooth form (hard_switches=False): per-column gap <= 3.01e-10, whole-scheme gradients finite 12/12; callee smoothing, SUCUMF and BechtoldConfig wiring pending; glue + callees smooth (hard_switches=False): whole-scheme gradients finite 12/12, nonzero 12/12"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3177,10 +3177,11 @@
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
     "line": 1063,
     "name": "sucumf",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "convection/_icon_cumastrn.py::icon_sucumf, default path only (non-default flags raise, vote U3); 12/12 fixture files bitwise vs oracle state, mutant sucumf_zres CAUGHT; static setup (python floats), not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",

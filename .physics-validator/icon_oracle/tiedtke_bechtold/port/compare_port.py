@@ -341,7 +341,7 @@ BOOLS = {"ildland": "ldland", "ildlake": "ldlake", "ildshcv": "ldshcv", "ildcum"
 
 def cumastrn_cases(fix, tdir, sets):
     """(name, th, K, ktdia, ptsphy, p, x, outs) for every arm and set: CUMASTRN inputs and
-    outputs as banked; the parameters from the ported SUCUMF (vote S5c), checked bitwise
+    outputs as banked; the parameters from the ported SUCUMF (vote U5c), checked bitwise
     against the oracle state and trace first (sucumf_check)."""
     for arm in ARMS:
         th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
@@ -365,7 +365,7 @@ def cumastrn_cases(fix, tdir, sets):
 
 
 def sucumf_check(th, c, tr):
-    """Vote S5a: the ported SUCUMF on the fixture's rsltn/pmean vs every SUCUMF scalar of the
+    """Vote U5a: the ported SUCUMF on the fixture's rsltn/pmean vs every SUCUMF scalar of the
     oracle state (bitwise), lmfmid/capethresh vs the trace and the profiles/rcapqadv vs the
     wrapper's values.  Returns (port p, list of differing keys)."""
     st = json.loads(str(c["state"]))
@@ -379,7 +379,7 @@ def sucumf_check(th, c, tr):
 
 
 def sucumf_stage(fix, tdir, mutant):
-    """Vote S5a/b: SUCUMF scalars, every fixture file (4 arms x 3 pmean profiles)."""
+    """Vote U5a/b: SUCUMF scalars, every fixture file (4 arms x 3 pmean profiles)."""
     if mutant == "sucumf_zres":   # 20 km resolution threshold -> 19 km
         M.ZRES_THRESH = 19.0e3
     checks = []

@@ -210,9 +210,9 @@ def test_cumastrn_invariants_can_fail():
 
 
 def test_sucumf_bitwise_vs_icon_oracle():
-    """Votes S5a: the ported SUCUMF (default path) equals every SUCUMF scalar of the oracle
+    """Vote U5a: the ported SUCUMF (default path) equals every SUCUMF scalar of the oracle
     state bitwise on all 12 fixture files (4 arms x 3 PMEAN profiles); the end-to-end
-    CUMASTRN tests build their parameters from it (S5c)."""
+    CUMASTRN tests build their parameters from it (U5c)."""
     r = _run("--stage", "sucumf")
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert ("RESULT sucumf port-vs-oracle stage=sucumf libm_exp=False mutant=None: "
@@ -220,13 +220,13 @@ def test_sucumf_bitwise_vs_icon_oracle():
 
 
 def test_sucumf_mutant_is_caught():
-    """S5b non-vacuity: the 20 km resolution threshold moved to 19 km changes the 13 km arms."""
+    """U5b non-vacuity: the 20 km resolution threshold moved to 19 km changes the 13 km arms."""
     r = _run("--stage", "sucumf", "--mutant", "sucumf_zres")
     assert r.returncode == 0 and "6/12 arrays differ (CAUGHT)" in r.stdout, r.stdout[-3000:]
 
 
 def test_sucumf_nondefault_raises():
-    """S3: only SUCUMF's default path is ported; S2: unknown tune keys raise."""
+    """U3: only SUCUMF's default path is ported; U2: unknown tune keys raise."""
     from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
     pm = np.linspace(1.0e3, 1.0e5, 10)
     assert M.icon_sucumf(13.0e3, pm, 9.80665, lshallow_only=False)["kcon2"] >= 2
@@ -394,13 +394,77 @@ def test_cumastrn_smooth_site_check_grads(mod, cls, form, ops):
         check_grads(fn, args, order=1, modes=("fwd", "rev"), eps=1e-3 * w)
 
 
-# measured at the commit adding the test: (IfsSmooth method, window class) -> call sites;
-# ("pos", "?") is foealfcu's own phase-split width (G5)
-WIRED_CALLS = {("max", "DH"): 3, ("min", "MF"): 5, ("min", "VEL"): 3, ("max", "CAPE"): 4,
-               ("le", "SATFR"): 1, ("min", "CAPE"): 2, ("max", "HEAT"): 1, ("max", "TIME"): 1,
-               ("max", "MF"): 2, ("pos", "MF"): 1, ("pos", "RATE"): 2, ("lt", "DDQF"): 1,
-               ("pos", "QLIM"): 1, ("pos", "LUDE"): 1, ("max", "VEL"): 2, ("foealfcu", True): 1,
-               ("pos", "?"): 1}
+# measured at pin cb6742f78a (glue + callees, vote R7c): (IfsSmooth method, "module:class"
+# of the width, "|"-joined when several classes share a value; "?" = a width of the reused
+# IFS helpers, e.g. foealfcu's phase split or CUADJTQ) -> call sites; ("foealfcu", module,
+# smooth) counts each module's foealfcu calls and whether they get the smooth split (G5)
+WIRED_CALLS = {
+    ('foealfcu', 'cuascn', True): 4,
+    ('foealfcu', 'cuflxn', True): 2,
+    ('foealfcu', 'cuinit', True): 2,
+    ('foealfcu', 'cumastrn', True): 1,
+    ('ge', 'cuascn:T'): 1,
+    ('gt', 'cuascn:BUO'): 1,
+    ('gt', 'cuascn:CAPE'): 1,
+    ('le', 'cumastrn:SATFR'): 1,
+    ('lt', 'cuascn:BUO'): 2,
+    ('lt', 'cuflxn:TFRZ'): 2,
+    ('lt', 'cumastrn:DDQF'): 1,
+    ('max', 'cuascn:ENTR'): 1,
+    ('max', 'cuascn:KE'): 3,
+    ('max', 'cuascn:MF'): 2,
+    ('max', 'cuascn:ONE|cudescn:ONE|cuinit:ONE'): 1,
+    ('max', 'cudescn:DDEN'): 2,
+    ('max', 'cuflxn:PFLX'): 1,
+    ('max', 'cuinit:QSMIN'): 1,
+    ('max', 'cuinit:SE'): 2,
+    ('max', 'cuinit:TEX'): 2,
+    ('max', 'cuinit:VAP'): 1,
+    ('max', 'cumastrn:CAPE'): 4,
+    ('max', 'cumastrn:DH'): 3,
+    ('max', 'cumastrn:HEAT'): 1,
+    ('max', 'cumastrn:MF'): 2,
+    ('max', 'cumastrn:TIME'): 1,
+    ('max', 'cumastrn:VEL'): 2,
+    ('min', 'cuascn:ENTR'): 10,
+    ('min', 'cuascn:MF'): 3,
+    ('min', 'cuascn:OENTR'): 2,
+    ('min', 'cuascn:ONE|cudescn:ONE|cuinit:ONE'): 8,
+    ('min', 'cuascn:T'): 1,
+    ('min', 'cuascn:VEL'): 2,
+    ('min', 'cuinit:COND'): 1,
+    ('min', 'cuinit:TEX'): 1,
+    ('min', 'cuinit:VAP'): 2,
+    ('min', 'cumastrn:CAPE'): 2,
+    ('min', 'cumastrn:MF'): 5,
+    ('min', 'cumastrn:VEL'): 3,
+    ('on', '?'): 4,
+    ('on', 'cuascn:COND'): 3,
+    ('on', 'cuascn:MF'): 1,
+    ('on', 'cuascn:PRES'): 1,
+    ('on', 'cudescn:DDEN'): 1,
+    ('on', 'cuflxn:PFLX'): 3,
+    ('on', 'cuflxn:TFRZ'): 1,
+    ('pos', '?'): 42,
+    ('pos', 'cuascn:COND'): 5,
+    ('pos', 'cuascn:MF'): 3,
+    ('pos', 'cuascn:ONE|cudescn:ONE|cuinit:ONE'): 1,
+    ('pos', 'cuascn:T'): 1,
+    ('pos', 'cudescn:DDBUO'): 1,
+    ('pos', 'cudescn:DDEN'): 1,
+    ('pos', 'cudescn:KED'): 1,
+    ('pos', 'cuflxn:PFLX'): 10,
+    ('pos', 'cuflxn:QDEF'): 3,
+    ('pos', 'cuflxn:TFRZ'): 1,
+    ('pos', 'cuinit:CAPEL'): 1,
+    ('pos', 'cuinit:COND'): 1,
+    ('pos', 'cuinit:KE'): 1,
+    ('pos', 'cuinit:VAP'): 2,
+    ('pos', 'cumastrn:LUDE'): 1,
+    ('pos', 'cumastrn:MF'): 1,
+    ('pos', 'cumastrn:QLIM'): 1,
+    ('pos', 'cumastrn:RATE'): 2,
+}
 
 
 def test_cumastrn_smooth_call_sites_wired(monkeypatch):
