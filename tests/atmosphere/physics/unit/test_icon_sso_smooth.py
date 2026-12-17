@@ -169,7 +169,8 @@ def test_stdh_derivative_through_zeff_switch():
     assert np.isfinite(gd).all() and np.isfinite(gh).all() and np.any(gd != gh)
 
 
-@pytest.mark.parametrize("mix", ["lat_mask_f64", "g_f64", "gkwake_f64", "g_f32_cols_f64"])
+@pytest.mark.parametrize("mix", ["lat_mask_f64", "g_f64", "gkwake_f64", "g_f32_cols_f64",
+                                 "gkwake_f32_cols_f64"])
 def test_float32_state_with_float64_lat_mask(mix):
     """Mixed input dtypes run in one promoted working dtype (votes V1, T1, U1, X1, Y1): float32
     state with the module's float64 latitude-mask helper; all-float32 columns with a float64 g
@@ -190,6 +191,9 @@ def test_float32_state_with_float64_lat_mask(mix):
     elif mix == "g_f32_cols_f64":
         col = {k: jnp.asarray(x, jnp.float64) for k, x in col.items()}
         kw = {"g": jnp.asarray(c["g"], jnp.float32)}
+    elif mix == "gkwake_f32_cols_f64":       # float32(1.3) * dt rounds in float32 (vote Z1)
+        col = {k: jnp.asarray(x, jnp.float64) for k, x in col.items()}
+        prm["gkwake"] = jnp.asarray(1.3, jnp.float32)
 
     def drag(cl, lmask, prms, kws):
         return isso.icon_sso_drag(
