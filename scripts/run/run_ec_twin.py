@@ -105,7 +105,7 @@ def build_driver(site: str, pkl_dir: str, out_nc: str) -> int:
         # 30-day trailing mean air T (DifferBESS T_GROWTH window)
         T_GROWTH=d.TA_F.rolling("30D", min_periods=1).mean(),
         NEE=d.NEE_VUT_REF, H=d.H_F_MDS, GPP_DT=d.GPP_DT_VUT_REF, USTAR=d.USTAR,
-        ET=d.LE_F_MDS * 86400.0 / constants.L_v,              # reader: mm/day
+        ET=d.LE_F_MDS * 86400.0 / constants.L_v,  # latent-ok: mm/day, follow-up: evaluate L(T) in run_ec_twin
     )
     for a in ("BSA_vis", "WSA_vis", "BSA_nir", "WSA_nir"):
         v[f"Albedo_{a}"] = _daily(f"{B}/MCD43A3/MCD43A3_{site}.csv",

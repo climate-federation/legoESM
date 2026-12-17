@@ -83,8 +83,25 @@ import hashlib
 import numpy as np
 from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
+from legoesm.core.conservation import (
+    apply_physics_water_mass,
+    apply_water_positivity,
+    conservation_accumulator,
+    dry_surface_pressure,
+    shift_ps_keep_tracer_mass,
+)
 from legoesm.core.field import Field
-from legoesm.parallel.mesh import N_FACES, DeviceConfig
+from legoesm.core.precision import cast_pytree, finalize_to_storage, resolve_dtype
+from legoesm.core.state import MPASHydrostaticState, with_dyn_tendencies
+from legoesm.grids.vertical import create_sigma_coordinate
+from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.parallel.mesh import N_FACES, DeviceConfig, multiprocess_safe_device_put
+from legoesm.parallel.shard_map_compat import shard_map
+from legoesm.timestepping.dispatch import dispatch_integrator
+from legoesm.timestepping.integration import (
+    physics_requires_phys_state,
+    refuse_unthreaded_stateful_physics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +119,6 @@ def _refuse_stateful_physics_unthreaded_wrapper(physics_fn) -> None:
     the shared wrapper-aware predicate so a ``functools.partial`` /
     ``__wrapped__`` wrapper that hides the tag cannot slip through.
     """
-    from legoesm.timestepping.integration import (
-        physics_requires_phys_state,
-    )
     if physics_requires_phys_state(physics_fn):
         raise NotImplementedError(
             "This sharded step wrapper does not thread the PhysicsState "
@@ -232,7 +246,6 @@ def shard_state(
     spec = _make_sharding_spec(config)
     mesh = config.mesh
 
-    from legoesm.parallel.mesh import multiprocess_safe_device_put
 
     def _place(leaf):
         if not isinstance(leaf, (jax.Array, jnp.ndarray)):
@@ -1042,7 +1055,6 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
     pointing to index 0.  Ghost edges have ``dvEdge=0`` (zero flux),
     ``dcEdge=1``, and ``cellsOnEdge=[0,0]``.
     """
-    from legoesm.grids.voronoi import VoronoiMesh
 
     pad_c = target_nCells - mesh.nCells
     pad_e = target_nEdges - mesh.nEdges
@@ -2843,8 +2855,6 @@ def _build_rim_rings_by_dependency(
     coincidental cancellation cannot mark a genuinely halo-dependent entity as
     interior.
     """
-    from legoesm.core.state import MPASHydrostaticState
-    from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.parallel.voronoi_partition import build_local_mesh
 
     n_dev = len(partitions)
@@ -3224,7 +3234,6 @@ def interior_rim_tendency(
     reverse-mode transpose of the scatter is a well-defined gather — no row
     receives two cotangents.
     """
-    from legoesm.core.state import MPASHydrostaticState
     n_oe = u_owned.shape[0]
     n_oc = T_owned.shape[0]
     max_le = u_full.shape[0]
@@ -3615,7 +3624,6 @@ def _assert_sharded_ps_carry_f64(p_s_dtype):
     (accumulate == float64); an fp32/x64-off sharded run correctly keeps
     ``p_s`` float32 and is unaffected.
     """
-    from legoesm.core.precision import resolve_dtype
     if (resolve_dtype(None, "accumulate") == jnp.float64
             and jnp.dtype(p_s_dtype) != jnp.float64):
         raise RuntimeError(
@@ -3753,14 +3761,6 @@ def make_voronoi_sharded_step(
             "on the multi-device SPMD Voronoi step; use the MPI cell-partition "
             "step or energy_fixer=False.")
 
-    from legoesm.core.precision import cast_pytree, finalize_to_storage
-    from legoesm.core.state import MPASHydrostaticState
-    from legoesm.parallel.mesh import multiprocess_safe_device_put
-    from legoesm.parallel.shard_map_compat import shard_map
-    from legoesm.timestepping.dispatch import dispatch_integrator
-    from legoesm.timestepping.integration import (
-        refuse_unthreaded_stateful_physics,
-    )
 
     n_dev = dev_config.n_devices
     voronoi_dims = dev_config.voronoi_dims
@@ -4610,7 +4610,6 @@ def make_voronoi_sharded_step(
             #     cell fields such as latCell). ---
             phys_state_out = phys_state
             if _phys is not None:
-                from legoesm.core.state import with_dyn_tendencies
                 phys_state = with_dyn_tendencies(phys_state, state, state_new, dt)
                 _pr = _phys(state_new, global_mesh, sigma,
                             phys_state=phys_state, forcing=forcing)
@@ -4641,9 +4640,6 @@ def make_voronoi_sharded_step(
                         and _pt.tracer_tendencies is not None):
                     # water tendencies carry their mass (mirrors the
                     # serial _step_jit; shared helper)
-                    from legoesm.core.conservation import (
-                        apply_physics_water_mass,
-                    )
                     _tr_phys, _ps_phys = apply_physics_water_mass(
                         state_new.tracers, _pt.tracer_tendencies,
                         _ps_phys, sigma, dt,
@@ -4675,10 +4671,6 @@ def make_voronoi_sharded_step(
                 # single fused reduction: stacking the two weighted ps
                 # fields lets XLA emit ONE allreduce instead of two
                 # sequentially-dependent ones.
-                from legoesm.core.conservation import (
-                    conservation_accumulator,
-                    dry_surface_pressure,
-                )
                 acc = conservation_accumulator()
                 area_acc = area_arg.astype(acc)
                 # DRY mass (p_s - g*column water), the serial fixer's
@@ -4702,7 +4694,6 @@ def make_voronoi_sharded_step(
                 # the promoted add (iter-11); parity in that corner mode
                 # differs only by the rounding of the correction add.
                 _ps = state_new.p_s.data
-                from legoesm.core.conservation import shift_ps_keep_tracer_mass
                 _ps_new, _tr_new = shift_ps_keep_tracer_mass(
                     _ps, state_new.tracers, sigma, correction)
                 state_new = state_new._replace(
@@ -4720,7 +4711,6 @@ def make_voronoi_sharded_step(
             # condensate; the hard-floor fallback carries the per-species
             # latent-heat T correction incl ice.
             if state_new.tracers is not None:
-                from legoesm.core.conservation import apply_water_positivity
                 _ph = sigma.pressure_at_half(state_new.p_s.data)
                 _dp = jnp.maximum(_ph[..., 1:] - _ph[..., :-1], 0.0)
                 _tr_out, _T_out = apply_water_positivity(

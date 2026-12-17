@@ -139,7 +139,7 @@ def test_cube_ic(M):
     d = M._modon_energy_enstrophy_cube(duo.state, duo)
     _check(d)
     pe = 0.5 * duo.grav * 1e4 ** 2 * float(np.sum(duo.area))
-    ke_ref = _KE0_ANALYTIC * (duo.radius / 6.371e6) ** 2
+    ke_ref = _KE0_ANALYTIC * (duo.radius / 6.371e6) ** 2  # const-ok: analytic quadrature radius
     assert abs((d["energy_total_E"] - pe) / ke_ref - 1.0) < 0.12
 
 

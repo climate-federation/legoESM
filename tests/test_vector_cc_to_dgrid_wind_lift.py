@@ -9,20 +9,13 @@ interior and a relative vorticity ~229× rougher.  The fix routes the lift throu
 the rotation-aware ``center_to_dgrid_vector`` (the inverse of the vector-aware
 exit ``dgrid_to_center_vector``).
 
-These tests fail if a future refactor reverts any PE cc→D-grid VECTOR lift to the
-scalar path: they assert (a) the vector lift yields a near-interior-smooth
-relative vorticity at panel edges for a balanced zonal jet, while the scalar lift
-does not, and (b) the production source no longer scalar-interpolates stacked
-(u, v) in the PE cell-centre conversion paths.
+Compare both operators on the same balanced jet. The scalar lift is a
+negative control for seam noise. The legacy PE caller retired in e137cbf996.
 """
 from __future__ import annotations
 
-import re
-
 import numpy as np
 import pytest
-
-from tests.legoesm_paths import legoesm_source_path
 
 jax = pytest.importorskip("jax")
 jax.config.update("jax_enable_x64", True)
@@ -62,12 +55,11 @@ def _balanced_jet_cc_winds(n: int, nlev: int):
     lat = jnp.asarray(grid.lat)  # (6, n, n)
     u_geo = (30.0 * jnp.cos(lat))[..., None] * jnp.ones((1, 1, 1, nlev))
     v_geo = jnp.zeros_like(u_geo)
-    # Rotate geographic (east, north) → cube cell-centre face-local basis so the
-    # field matches what the model carries (use the cell-centre angles).
-    from legoesm.grids.cubed_sphere_cdgrid import cell_centre_angles_from_4edge
-    ca, sa = cell_centre_angles_from_4edge(cd)
-    ca = ca[..., None]
-    sa = sa[..., None]
+    # pad_halo_vector_4d rotates the inputs back with the base grid's
+    # cell-centre angles. The four-edge mean is a D-grid output diagnostic
+    # and would put a second rotation error into this input fixture.
+    ca = grid.cos_angle[..., None]
+    sa = grid.sin_angle[..., None]
     u_fl = ca * u_geo + sa * v_geo
     v_fl = -sa * u_geo + ca * v_geo
     return cd, u_fl, v_fl

@@ -123,7 +123,7 @@ class GridConfig(NamedTuple):
     # but their ORDER can differ (1,973 of 2,562 level 4 cells moved between a
     # Mac and Snellius), so per-cell inputs built on one machine land on the
     # wrong cells on the other.  When set, the driver loads this file
-    # (scripts/grids/save_mpas_mesh.py) instead of calling create_grid, and
+    # (scripts/data/save_mpas_mesh.py) instead of calling create_grid, and
     # refuses to run unless mpas_mesh_sha256 matches the file's content hash
     # and the file's resolution matches ``resolution``.  "" = regenerate as
     # before (unchanged).
@@ -2738,7 +2738,7 @@ class ExperimentConfig(NamedTuple):
         if _mesh_file and not _mesh_sha:
             errors.append(
                 f"mpas_mesh_file={_mesh_file!r} needs mpas_mesh_sha256 (the "
-                "hash printed by scripts/grids/save_mpas_mesh.py); a run "
+                "hash printed by scripts/data/save_mpas_mesh.py); a run "
                 "never loads an unpinned mesh")
         if _mesh_sha and not _mesh_file:
             errors.append(

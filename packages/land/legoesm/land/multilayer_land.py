@@ -34,20 +34,24 @@ import math
 import jax
 import jax.numpy as jnp
 
-from legoesm import constants
-from legoesm.thermo import (
-    charged_latent_heat, latent_heat_sublimation, saturation_mixing_ratio,
-    saturation_mixing_ratio_ice, surface_latent_heat)
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.surface_energy import surface_radiation_fluxes
-from legoesm.land.carbon.config import CarbonState
 from legoesm.land.carbon.carbon_cycle import step_carbon
+from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.snow_budget import update_snow
-from legoesm.land.state import MultiLayerLandState
-from legoesm.land.soil_grid import make_soil_grid
-from legoesm.land.stomata_utils import compute_effective_beta
 from legoesm.land.richards import dry_floor, solve_richards
+from legoesm.land.snow_budget import update_snow, update_snow_age
+from legoesm.land.snow_column import (
+    SnowColumnState,
+    new_snow_bulk_density,
+    seed_snow_state,
+    snow_add_mass,
+    snow_phase_and_percolate,
+    snow_remap_compact,
+    snow_thermal_props,
+    total_water,
+)
+from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.soil_hydraulics import psi_from_theta
 from legoesm.land.soil_thermal import (
     compute_apparent_heat_capacity,
@@ -63,17 +67,17 @@ from legoesm.land.soil_thermal import (
     solve_snow_soil_thermal,
     solve_soil_thermal,
 )
-from legoesm.land.snow_budget import update_snow_age
-from legoesm.land.snow_column import (
-    SnowColumnState,
-    new_snow_bulk_density,
-    seed_snow_state,
-    snow_add_mass,
-    snow_phase_and_percolate,
-    snow_remap_compact,
-    snow_thermal_props,
-    total_water,
+from legoesm.land.state import MultiLayerLandState
+from legoesm.land.stomata_utils import compute_effective_beta
+from legoesm.thermo import (
+    charged_latent_heat,
+    latent_heat_sublimation,
+    saturation_mixing_ratio,
+    saturation_mixing_ratio_ice,
+    surface_latent_heat,
 )
+
+from legoesm import constants
 
 # Sub-steps of the final soil-thermal solve when soil freeze/thaw is on: at the
 # 1800 s land step a single apparent-heat-capacity step overshoots the 0 C
@@ -91,6 +95,7 @@ FINAL_THERMAL_SUBSTEPS = 6
 FALLBACK_MAX_TOP_SOIL_CHANGE_K = 20.0
 FALLBACK_MAX_FLUX_W_M2 = 1000.0
 from legoesm.core.smooth import min_rel
+from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 from legoesm.land.canopy.config import CLMMLCanopyConfig
 from legoesm.land.canopy.interception import (
     CLM5_CANOPY_WATER,
@@ -101,39 +106,41 @@ from legoesm.land.canopy.interception import (
     max_canopy_water,
     split_wet_evap,
     validate_canopy_snow_config,
-    wetted_fraction as interception_wetted_fraction,
 )
-from legoesm.land.surface_scheme import (
-    SimpleSEBConfig,
-    TwoLeafCanopyConfig,
-    compute_simple_seb_fluxes,
-    compute_two_leaf_canopy_fluxes,
-)
+from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
 from legoesm.land.canopy.radiative_transfer import (
     broadband_albedo,
     canopy_masked_snow_albedo,
     clm5_exposed_area,
     split_sw_components,
 )
-from legoesm.land.soil_albedo import rewet_soil_bands
-from legoesm.land.surface_scheme.two_leaf_canopy import (
-    advance_TgC_ema,
-    compute_prognostic_lai,
-    static_canopy_roughness,
-)
-from legoesm.surface_albedo import land_albedo as compute_land_albedo
-from legoesm.surface_albedo import (
-    dry_soil_brightening,
-    land_vegetation_albedo,
-    snow_albedo,
-    snow_cover_fraction,
-)
+from legoesm.land.canopy.state import CanopyState
 from legoesm.land.snow_bands import (
     band_albedo,
     band_net_radiation,
     band_precip_snow,
     step_snow_bands,
 )
+from legoesm.land.soil_albedo import rewet_soil_bands
+from legoesm.land.surface_scheme import (
+    SimpleSEBConfig,
+    TwoLeafCanopyConfig,
+    compute_simple_seb_fluxes,
+    compute_two_leaf_canopy_fluxes,
+)
+from legoesm.land.surface_scheme.two_leaf_canopy import (
+    advance_TgC_ema,
+    compute_prognostic_lai,
+    static_canopy_roughness,
+)
+from legoesm.surface_albedo import (
+    dry_soil_brightening,
+    land_vegetation_albedo,
+    snow_albedo,
+    snow_cover_fraction,
+)
+from legoesm.surface_albedo import land_albedo as compute_land_albedo
+from legoesm.thermo import latent_heat_sublimation as _lhs
 
 # ln 10: CLM5 writes the ice impedance as a power of ten.
 _LN10 = math.log(10.0)
@@ -1053,7 +1060,6 @@ def _step_multilayer_land_impl(
         #   3. ``canopy_state.t_a10_arr`` (np.ndarray, shape (ncol,)) carries the
         #      10-day running-mean air temperature on the Python host between steps.
         # Lazy import keeps clm_ml_jax optional.
-        from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 
         # Prognostic LAI feedback for CLM-ML — mirrors the two-leaf branch above.
         # When ``CLMMLCanopyConfig.use_prognostic_lai`` is set AND differland
@@ -1277,7 +1283,6 @@ def _step_multilayer_land_impl(
     # Energy into the surface budget: seasonal-snow + ablation-ice melt CONSUME L_f;
     # rain-on-snow refreezing (gap 6) RELEASES L_f; blowing-snow sublimation (gap 5)
     # consumes L_s.  (Frozen glacier discharge leaves as ice — no fusion.)
-    from legoesm.thermo import latent_heat_sublimation as _lhs
     melt_energy = ((snow_melt + ice_melt - refreeze) * constants.L_f / dt   # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
                    + blow_subl * _lhs(T_surface))
     G_surface = G_surface - melt_energy
@@ -2627,7 +2632,6 @@ def init_multilayer_land_state(
     # allocates it lazily on the first call to compute_clm_ml_canopy_fluxes
     # when canopy_state is None.
     if isinstance(config.surface_scheme, CLMMLCanopyConfig):
-        from legoesm.land.canopy.state import CanopyState
         canopy_state = CanopyState(mlcanopy=None)
     else:
         canopy_state = None

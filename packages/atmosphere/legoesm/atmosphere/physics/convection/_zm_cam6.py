@@ -76,6 +76,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.atmosphere.physics._shared import scaled_buoyancy
 from legoesm.core.smooth import smoothstep_cubic
 from legoesm.thermo import (
     saturation_specific_humidity_cam_table,
@@ -841,17 +842,17 @@ def closure(q, t, p, z, s, tp, qs, qu, su, mc, du, mu, md, qd, sd, qhat, shat,
     dtpdt = (tp / (1.0 + rl / cp * (dqsdtp - qstp / tp))
              * (dtbdt[:, None] / t_mx[:, None]
                 + rl / cp * (dqbdt[:, None] / tl_c - qmx / tl_c ** 2 * dtldt[:, None])))
-    dboydt1 = (((dtpdt / tp + 1.0 / (1.0 + _VIRT_1608 * qstp - qmx)
+    rate1 = ((dtpdt / tp + 1.0 / (1.0 + _VIRT_1608 * qstp - qmx)
                  * (_VIRT_1608 * dqsdtp * dtpdt - dqbdt[:, None]))
                 - (dtmdt / t + _VIRT_0608 / (1.0 + _VIRT_0608 * q) * dqmdt))
-               * g * thetavp1 / thetavm)
+    dboydt1 = scaled_buoyancy(thetavp1, thetavm, gravity=g, prefactor=rate1)
     # lcl < k < mx (lines 3764-3775)
     r2 = (K > lcl[:, None]) & (K < mx[:, None]) & (K >= msg1)
     thetavp2 = tp * pi_fac * (1.0 + _VIRT_0608 * qmx)
-    dboydt2 = ((dtbdt[:, None] / t_mx[:, None]
+    rate2 = (dtbdt[:, None] / t_mx[:, None]
                 + _VIRT_0608 / (1.0 + _VIRT_0608 * qmx) * dqbdt[:, None]
                 - dtmdt / t - _VIRT_0608 / (1.0 + _VIRT_0608 * q) * dqmdt)
-               * g * thetavp2 / thetavm)
+    dboydt2 = scaled_buoyancy(thetavp2, thetavm, gravity=g, prefactor=rate2)
     dboydt = jnp.where(r1, dboydt1, jnp.where(r2, dboydt2, 0.0))
     dzf = zf[:, :-1] - zf[:, 1:]
     in_dadt = (K >= lel[:, None]) & (K <= (mx - 1)[:, None])

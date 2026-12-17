@@ -308,7 +308,7 @@ def _apply_atm_surface_flux_tendency(
     friction_heat = -dke - work_sfc                             # [J/m²]
     T_arr = _get_data(atm_state.T)
     dT = (
-        inv_mass * ((shflx + lhflx - constants.L_v * evap + constants.L_v * precip)
+        inv_mass * ((shflx + lhflx - constants.L_v * evap + constants.L_v * precip)  # latent-ok: follow-up: evaluate L(T) in functional_rollout
                     / constants.c_pd) * dt
         + friction_heat / (constants.c_pd * m_low)
     )
@@ -690,7 +690,7 @@ def coupled_total_energy(
     p_half = sigma.pressure_at_half(p_s)
     dp = p_half[..., 1:] - p_half[..., :-1]
     mass = atm_area[..., None] * (dp / constants.g)
-    e_atm = jnp.sum(mass * (constants.c_pd * T + constants.L_v * q_v))
+    e_atm = jnp.sum(mass * (constants.c_pd * T + constants.L_v * q_v))  # latent-ok: follow-up: evaluate L(T) in functional_rollout
     st = carry.atm_state
     if getattr(st, "u_f", None) is not None and getattr(st, "v_f", None) is not None:
         u, v = _get_data(st.u_f), _get_data(st.v_f)

@@ -3054,7 +3054,7 @@ class ModelDriver:
         if sat_adjust:
             q_sat = saturation_mixing_ratio(new_T, lay.pressure_at_full(p_s))
             excess = jnp.maximum(moist["q_v"] - q_sat, 0.0)
-            new_T = new_T + constants.L_v * excess / constants.c_pd
+            new_T = new_T + constants.L_v * excess / constants.c_pd  # latent-ok: follow-up: evaluate L(T) in model_driver
             # The condensed excess rains out WITH its mass [kg/m2/s, +down].
             precip_ls = (jnp.sum(lay.layer_thickness_dp(p_s) * excess, axis=-1)
                          / (constants.g * DT))
@@ -10950,7 +10950,7 @@ class ModelDriver:
                 return _slot(i)
             _atop = _closure_slot(_sfc_diag_slot("rad_absorbed_above_top"))
             _pfz = _closure_slot(_sfc_diag_slot("precip_frozen"))
-            _lfs = None if _pfz is None else constants.L_f * _pfz
+            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: follow-up: evaluate L(T) in model_driver
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001
             if not _partitioned:

@@ -57,6 +57,18 @@ TETENS_A = 17.67       # satcurve-ok: definition site
 TETENS_B_K = 243.5     # satcurve-ok: definition site
 
 
+def poisson_power(value):
+    """Dry Poisson power without changing the caller's pressure units or floor."""
+    exponent = constants.kappa
+    return value ** exponent
+
+
+def inverse_poisson_power(value, *, reciprocal=False):
+    """Raise to ±1/κ. SBM uses the negative exponent directly in its LCL table."""
+    exponent = (-1.0 if reciprocal else 1.0) / constants.kappa
+    return value ** exponent
+
+
 def saturation_vapor_pressure(T: jax.Array) -> jax.Array:
     """Compute saturation vapor pressure using Tetens formula.
 
