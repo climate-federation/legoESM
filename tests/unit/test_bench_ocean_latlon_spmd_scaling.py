@@ -63,6 +63,55 @@ def test_main_single_device_writes_record(tmp_path, monkeypatch):
     assert rec["step_latency_ms"] > 0.0
     assert rec["steady_median_ms"] > 0.0
     assert "per_step_ms" not in rec
+    assert rec["precision"] == "float64"
+    # One north + one south row of eta, using the policy's storage width.
+    assert rec["halo_bytes_per_message"] == 2 * 16 * 8
+
+
+@pytest.mark.parametrize("label,x64,mixed,width", [
+    ("float32", False, "0", 4),
+    ("float64", True, "0", 8),
+    ("mixed", True, "1", 4),
+])
+@pytest.mark.parametrize("body_raises", [False, True])
+def test_main_passes_policy_storage_to_body(
+        monkeypatch, label, x64, mixed, width, body_raises):
+    """The extracted body receives the live policy label/width, even in mixed mode."""
+    from legoesm.core.numerics_mode import current_numerics
+    from legoesm.core.precision import get_policy, set_policy
+
+    mod = _load()
+    old_policy, old_x64 = get_policy(), jax.config.jax_enable_x64
+    old_numerics = current_numerics()
+    monkeypatch.setenv("LEGOESM_OCEAN_MIXED", mixed)
+    monkeypatch.delenv("LEGOESM_NEMO_EXACT", raising=False)
+    monkeypatch.setattr(sys, "argv", [
+        "bench", "--n-lat", "8", "--n-lon", "16", "--nlev", "3",
+        "--n-devices", "1", "--steps", "2"])
+    calls = []
+
+    def body(args, nd, n_lat, _prec_label, _dtype_bytes):
+        calls.append((_prec_label, _dtype_bytes))
+        assert (nd, n_lat, args.n_lon) == (1, 8, 16)
+        assert current_numerics() == (old_numerics or "nemo_fast")
+        assert np.dtype(get_policy().storage).itemsize == width
+        if body_raises:
+            raise RuntimeError("body failed")
+        return 0
+
+    monkeypatch.setattr(mod, "_main_body", body)
+    try:
+        jax.config.update("jax_enable_x64", x64)
+        if body_raises:
+            with pytest.raises(RuntimeError, match="body failed"):
+                mod.main()
+        else:
+            assert mod.main() == 0
+        assert calls == [(label, width)]
+        assert current_numerics() == old_numerics
+    finally:
+        set_policy(old_policy)
+        jax.config.update("jax_enable_x64", old_x64)
 
 
 def test_main_rejects_bad_timing_window(monkeypatch):

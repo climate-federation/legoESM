@@ -350,9 +350,82 @@ coefficient of `-vbar.grad(ln p_s) - Dbar`, the continuity equation as
 written. SPEEDY's behaviour is `SpeedyDycoreConfig(speedy_mean_lnps_invariant=True)`
 (default off).
 
+### Exact mass: the n = 0 coefficient diagnosed from the mass (2026-12-14)
+
+Keeping the n = 0 tendency left an O(dt^2) mass drift (Held-Suarez matrix
+row: 6.76e-8 after 2 d, 7.09e-8 after 12 d; gate deck 1.18e-9; attribution
+under Conservation below). The cause is structural, not a coefficient.
+SPEEDY's leapfrog, semi-implicit trapezoid and RAW filter combine time
+levels of ln p_s LINEARLY (affine combinations of whole fields). The mass
+`M = sum_quad exp(ln p_s) dA` is strictly convex in ln p_s. So a combination
+of levels with equal mass has, in general, a different mass (Jensen). This
+applies to these updates, not to every conceivable linear map. The spatial
+part already conserves to ~1e-19. Imposing the quadrature constraint
+`M(level) = M` fixes the one remaining degree of freedom: the n = 0
+coefficient.
+
+The n = 0 mode has no gradient. No dynamical tendency reads it. It is fixed
+by `M` and the n > 0 modes. The default
+(`mass_diagnostic_lnps_mean=None`, which resolves to on) therefore takes
+`(n > 0 modes of ln p_s, M)` as the prognostic pair:
+
+- The n > 0 modes are integrated exactly as before. They are bit-identical
+  within a step (test `test_mass_diagnostic_n0_changes_only_the_mean_lnps`).
+- `dM/dt = -int div(p_s vbar) dA = 0` holds exactly. With physics, the air
+  source `int S dA` is added by the existing split increment.
+- Every level that is stored or consumed gets its n = 0 coefficient
+  DIAGNOSED from the mass by `speedy_lnps_with_mass`. This covers the
+  startup's half level and x1, and the filtered n and n+1 of each leapfrog
+  step. The coefficient is computed from the n > 0 modes and the mass; the
+  integrated / filtered candidate is never read. The n = 0 tendency is still
+  computed (it is the instantaneous rate that `_dyn_tendency_grid_jit` hands
+  to the physics) but it is never integrated.
+- With a physics air source, both stored levels keep the shared n > 0
+  increment. Both are then diagnosed at the common post-source mass
+  `M_n + dt int S_col dA / sum(dsigma)`. This holds at L7 too (test
+  `test_mass_diagnostic_n0_spatially_varying_air_source`).
+- Round-off: the diagnosis refines once against the mass of its actual
+  synthesis. Without that refinement the first estimate's rounding repeated
+  every step and drifted the mass systematically (2.7e-13 in 12 d); with it,
+  2e-14.
+
+This is SPEEDY's own structure for n = 0. SPEEDY prescribes that mode
+(`psdt(1,1) = 0`) instead of integrating it. The only difference is the
+invariant: the mass instead of int ln p_s. No field is rescaled, and no
+tendency or n > 0 mode is touched.
+
+The modes, and how to select them:
+
+| mode | config | status |
+|---|---|---|
+| n = 0 from the mass | default (`None`), or `True` | current default |
+| integrated n = 0 tendency | `mass_diagnostic_lnps_mean=False` | the previous default, bit-identical to 9f3c1352 (dry and moist, 40 HS steps, every carry leaf) |
+| SPEEDY's zeroed n = 0 | `speedy_mean_lnps_invariant=True` (auto-disables the mass mode; explicit `True` with it is refused) | bit-identical to 9f3c1352 |
+
+The residual is a random walk of the fp64 rounding of the n = 0 coefficient
+(~1e-15 per step). It is quantised by ln p_s in ln(Pa): the coefficient is
+~40, with an ulp of 7e-15.
+
+| run | integrated n = 0 | n = 0 from the mass |
+|---|---|---|
+| matrix HS, 2 d | 6.76e-8 | 2.70e-15 |
+| matrix HS, 12 d | 7.09e-8 | 1.24e-14 |
+| matrix baroclinic / steady, 2 d | | 5.8e-15 / 2.6e-15 |
+| matrix baroclinic / steady, 12 d | | 5.5e-14 / 3.0e-14 |
+| gate deck (rest + 0.1 K, 20 x 2400 s) | 1.18e-9 | 2.9e-15 |
+
+With the air conserved, the tracer mass is conserved too. The column
+residual minus its area mean is removed by the FV Poisson correction (tracer
+section). Only the area-mean residual left through the surface, as a uniform
+flux, and that residual is the dycore's global air error, now round-off. So
+the surface flux vanishes everywhere, not only in the global mean.
+Measured: Held-Suarez, q_v varying in 3D, 10 steps, |d(tracer mass)| <
+1e-13 of it (`test_tracer_budget_closes_with_the_surface_reservoir`,
+default arm). The budget with the reservoir still closes in both modes.
+
 ## Conservation
 
-| quantity | default (n = 0 kept) | faithful flag | attribution |
+| quantity | integrated n = 0 (`mass_diagnostic_lnps_mean=False`, the pre-2026-12-14 default) | faithful flag | attribution |
 |---|---|---|---|
 | mass, HS 30 d | -1.38e-7 | +2.683e-5 | faithful: **CONFIRMED** = the Jensen term of the fixed ln p_s mean (prediction 2.6830e-5); `scripts/validate/speedy_mass_attribution.py` |
 | area-mean ln p_s, HS 30 d | -2.7e-5 | 0 (round-off) | the flag's invariant |
@@ -361,7 +434,7 @@ written. SPEEDY's behaviour is `SpeedyDycoreConfig(speedy_mean_lnps_invariant=Tr
 | matrix quick | HS 1.38e-7, baroclinic 8.6e-9, steady 8.3e-9: all PASS | HS 2.68e-5 FAIL; baroclinic 5.6e-10, steady 3.5e-10 | |
 | mass, HS 1200 d | not rerun | max 5.7e-5, end 3.8e-5 | |
 
-**Why the default does not reach 1e-12 on the gate deck** (measured with
+**Why the integrated n = 0 mode does not reach 1e-12 on the gate deck** (resolved by the default above) (measured with
 `scripts/validate/speedy_mass_budget_terms.py`, per leapfrog step, as a
 fraction of M0):
 
@@ -403,8 +476,8 @@ and no waiver were added.
     _G + "speedy_pe.SpeedyPrimitiveEquationModel":
         Entry(GATED, {"": ("pe_speedy",)}, "speedy",
               reason="SPEEDY dycore (Molteni 2003) with the n = 0 ln p_s "
-                     "tendency kept (mass-conserving continuity, legoESM "
-                     "departure); ln p_s prognostic: mass to O(dt) "
+                     "mode diagnosed from the conserved mass (legoESM "
+                     "departure): mass to round-off "
                      "(docs/speedy_dycore.md)"),
 # DRIVER_ROWS:
     ("hydrostatic", "speedy", "gaussian"):
@@ -441,8 +514,10 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
                      notes="SPEEDY rest atmosphere + 0.1 K noise, T30L8 96x48")
 ```
 
-Measured with the #2750 harness (`integrate` from the branch), legoESM
-default:
+Measured with the #2750 harness (`integrate` from the branch), with the
+then-default integrated n = 0 tendency. These numbers are superseded: the
+default's mass on this deck is now 2.9e-15, and the budget must be re-measured
+before it is applied:
 - solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
 - variant: `T30L8 cfg=7db0ab6f33` (measured at 074f1e6f42+; the digest moves with any code change)
 - mass_rel_max 1.181e-9, energy_rel_max 6.786e-10
@@ -486,7 +561,7 @@ returning zero), so the oracle is dycore-only. Compare vor/div/T/ps after 1,
 
 ## Open items
 
-1. Mass at the gate target (1e-12) needs a different pressure time scheme (kept by decision; budget pending improvement).
+1. ~~Mass at the gate target (1e-12)~~: done, with n = 0 diagnosed from the mass (round-off, see Exact mass). The gate budget below needs re-measuring with the default before it is applied.
 2. ERA5 initial conditions on the SPEEDY lane.
 3. Tracer mass is exact only up to the dycore's air error (C1).
 4. The Fortran oracle above (would also settle the speedy.f90 all-level
