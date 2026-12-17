@@ -346,3 +346,99 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   (ICON GWD/SSO).  Files changed on both sides, auto-merged: icon_inventory.json (parses),
   driver/config.py, model_driver.py, param_collector.py, run_amip.py (all compile).  These
   merges are in the final-head review scope.
+- USER DECISION 2026-12-17 (relayed): carried state = option 1, one new option-only
+  physics-state field (full size only under ICON turbulence, minimal placeholder
+  otherwise; CLUBB-moments precedent) carrying tke, tkvm, tkvh, rcld on nlev+1 levels and
+  tcm, tch, tvm, tvh, tfm, tfh, tfv, tkr.  Other configs bitwise unchanged (test); old
+  checkpoints load with a default (test); every SegmentCarry/state constructor updated.
+- USER DECISION 2026-12-17: hdef2/hdiv from the dycore via ONE shared grid-generic helper
+  from each grid's existing operators (also for ICON AES TMX later).
+
+## Stage 5 votes (Claude / GLM / codex; majority wins)
+
+- H1 a/a/a: move ice/rheology.py `strain_rates` + its per-grid privates into a shared
+  grids module; ice imports from there (call sites updated, no wrapper); new
+  `horizontal_deformation_divergence(u, v, grid)` built on it, over levels.
+- H2 a/a/a: all grids whose lanes have operators (Voronoi, cubed sphere, lat-lon,
+  Gaussian, ICON triangles); unknown grid raises.
+- H3 a/b/b -> b: half levels in ICON's order: smooth sqrt of hdef2, interpolate the
+  magnitude in height, square (hdiv interpolated directly).
+- H4 a/a/a: each grid's existing metric treatment reused unchanged, recorded per grid.
+- H5 a/a/a: lanes whose mesh has no operators (fv3_duo_column, latlon_cgrid_column,
+  spectral_column, icon_nh_column): the host dycore computes hdef2/hdiv with the helper
+  and passes them under one turbulence forcing key; missing key under ICON turbulence
+  raises.
+- H6 a/a/a: per grid, solid-body rotation gives hdef2, hdiv ~ 0, and an analytic field
+  converges at the grid's expected order over 2-3 resolutions.
+- M1 a/a/a: ICON turbulence returns turbdiff's saturation-deficit std-dev (SDSS, ICON
+  rcld after turbdiff) as its own named output; ICON cloud cover reads it; never written
+  to the generic cloud_fraction slot.
+- C1 a/a/a: placeholder (ncol, 1, 1) zeros.
+- C2 a/a/c -> a: one array (ncol, 5, nlev+1): rows 0-3 tke, tkvm, tkvh, rcld; row 4
+  slots 0-7 tcm, tch, tvm, tvh, tfm, tfh, tfv, tkr, rest zero; raise if nlev+1 < 8;
+  pack/unpack helpers with a NamedTuple view.
+- C3 a/a/a: initial values from ICON's cold start (turbtran iini=1 then turbdiff iini=1)
+  on the initial atmospheric state at state-initialisation time.
+- C4 a/a/a: a checkpoint without the leaf loads the placeholder; ICON turbulence with a
+  missing or placeholder-shaped leaf raises (no silent cold start on restart).
+- C5 a/b/a -> a: sub-grid cloud water qc_sgs is its own option-gated field, same
+  placeholder/loader rules.
+- H7 a/a/a (codex's pick = the fix its first 5a pass proposed): codex reports (unverified)
+  that the cubed-sphere and Voronoi strain_rates omit spherical connection terms.  The
+  helper first MEASURES solid-body hdef2 per grid with the existing formulas; where it
+  does not converge to 0 the shared helper adds the missing metric terms for its own
+  output only; the moved strain_rates stays bitwise unchanged for ice; the ice gap is a
+  one-line finding (no ice change without the user).
+- USER DECISION 2026-12-17 Q1: ut_sso/vt_sso = the orographic-drag (SSO) tendency of
+  the PREVIOUS physics step, carried as 2 extra rows of the option-only ICON turbulence
+  field; zero when the SSO scheme is off; other configs bitwise unchanged.
+- USER DECISION 2026-12-17 Q2: ICON cloud-cover convective inputs mapped from the repo's
+  Bechtold/Tiedtke where an equivalent exists (type, updraft water, detrainment), else
+  ICON's no-convection values; each mapping and each missing equivalent recorded as a
+  KNOWN DIFFERENCE; per-field mapping voted.
+- Stage-5b wiring votes (Claude / GLM / codex; full option text with file:line evidence
+  in codex's enumeration, copied to _codex_icon_review/turbwire/enum5b_2.final.txt):
+  W1 a/a/a repo SH and evaporation enter vertdiff as the bottom flux of the implicit solve;
+  W2 a/a/a momentum: zero-flux matrix with the repo stress as bottom RHS (replaces
+  ICON's rho_s*tvm no-slip; KNOWN DIFFERENCE per D1); W3 a/a/a host layer mass,
+  Exner-weighted face heat fluxes, explicit KE-work accounting; W4 a/a/a t_g = T_sfc,
+  qv_s from the lane's solved surface humidity; W5 a/a/a gz0 = g*z0 (z0m_land on land,
+  SurfaceLayerConfig.z0 elsewhere); W6 a/a/a repo land fraction, l_lake False, ice from
+  sea_ice_frac; W7 a/a/a z0_waves 0; W8 a/a/a native heights, dp0 = diff(p_half), epr =
+  zexner(p_full); W9 a/a/a k1500m ICON rule on static reference interfaces; W10 a/a/a
+  kstart_cloud = ICON kstart_moist rule (first reference midpoint below 22500 m), also
+  KOE's start; W11 a/a/a l_hori = sqrt(global mean cell area); W12 a/a/a one physics-call
+  interval for the three kernels and KOE; W13 a/a/a tkred_sfc* = 1; W14 b/b/a -> b
+  turbtran AFTER turbdiff/vertdiff each step (ICON's certified order; coefficients for
+  the next call); W15 a/a/a forcing key "icon_turb_kinematics" = (hdef2, hdiv), full
+  levels; W16 a/a/a SSO tendency captured before GWD summation, carried; W17 a/a/a Km/Kh
+  adjacent-interface averages, repo SH/LH/evap/ustar, diagnose_pbl_height, cloud_fraction
+  None, SDSS separate, dq_c_dt = qc_tens; W18 a/a/a q_v, q_c required, optional species
+  zero when absent; W19 b/a/a -> a QC solve refactored at kstart_cloud-1 with a closed
+  upper flux; W20 a/a/a ktype from Bechtold/Tiedtke gated by ldcum, smooth class weights;
+  W21 a/a/a pmfude_rate/plu from the existing plume quantities; W22 a/a/a rhoc_tend =
+  rho*dq_c_conv_dt (zero for other convection); W23 a/a/a kcinv = nlev, peis 0, fac_ccqc
+  1, cloud_num from lowest-level N_c (else 150e6 m^-3), qni = N_i or 0; W24 a/a/a ICON
+  quadratic tfac, smooth endpoints 0.1 K, ice ramp 0.01; W25 a/a/a ttend_clcov diagnostic
+  only (KNOWN DIFFERENCE: ICON applies it; GLM flags as user-visible); W26 a/a/a KOE once
+  per step, current cc_tot/qc_tot/qi_tot to radiation optics; W27 a/a/a names
+  "icon_turb" / "icon_koe" on --turbulence / --clouds, icon_koe requires icon_turb;
+  W28 a/a/a all four carry-aware factories + column adapters, stateless loops raise;
+  W29 a/a/a deck amip_icon_turb.yaml from amip_sundqvist_l36.yaml, smoke BOMEX L64 60 s.
+- Stage 5a (codex-authored, uncommitted run job 11805617): `grids/horizontal_kinematics.py`
+  holds the moved `strain_rates` (ice bitwise unchanged on cubed sphere, lat-lon, Voronoi;
+  29 ice tests pass) and `horizontal_deformation_divergence`.  Measurement (H7): with the
+  legacy stencils, solid-body hdef2 does NOT converge to 0 on cubed sphere / Voronoi
+  (3.1e-15 -> 3.4e-15 s^-2 at C8-C32; 3.0e-14 -> 3.3e-14 at subdivisions 1-3, 1 m/s);
+  lat-lon converges.  So per H7 the helper differentiates Earth-fixed Cartesian winds with
+  each grid's existing scalar operator and projects onto east/north (connection terms
+  included); lat-lon keeps strain_rates.  Observed orders hdef2/hdiv: cubed 1.97/1.99,
+  lat-lon 1.95/1.99 (tilted axis 1.45/1.25), Voronoi 1.28-1.59/1.03-1.53, ICON
+  0.82-0.95/1.10-1.35, Gaussian spectral.  13 helper tests pass (codex's run).
+  ICE FINDING (not changed, user's call): the sea-ice cubed-sphere and Voronoi strain
+  stencils show spurious deformation under solid-body rotation.
+  Known edge: a one-cell regional cubed-sphere panel gives NaN (as the existing scalar
+  gradients do).
+- P1 a/a/a: cubed-sphere oblique-to-tangent Jacobian from the same halo + differences
+  applied to the cell-centre position vector.  P2 a/a/a: Voronoi gradient G(f) -
+  f_centre*G(1) (constants annihilated).

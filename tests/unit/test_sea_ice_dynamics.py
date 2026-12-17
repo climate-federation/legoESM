@@ -24,11 +24,11 @@ import numpy as np
 import pytest
 
 from legoesm.grids.cubed_sphere import create_cubed_sphere
+from legoesm.grids.horizontal_kinematics import strain_rates
 
 # Rheology
 from legoesm.ice.rheology import (
     ice_strength,
-    strain_rates,
     delta_deformation,
     vp_stress,
     evp_stress_update,

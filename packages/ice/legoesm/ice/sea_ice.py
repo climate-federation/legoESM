@@ -44,6 +44,7 @@ from legoesm.core.bulk_flux import (
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.smooth import max_c1, min_c1
 from legoesm.grids.cubed_sphere import CubedSphereGrid
+from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm.grids.latlon import LatLonCGridGeometry, LatLonGrid
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ice.dynamics import evp_solver, mevp_solver, free_drift_velocity
@@ -74,7 +75,6 @@ from legoesm.ice.config import (
     validate_si3_lane_thermo_config,
     validate_si3_thermo_config,
 )
-from legoesm.ice.rheology import strain_rates
 from legoesm.ice.state import (
     SeaIceState,
     DynamicSeaIceState,

@@ -1385,7 +1385,7 @@ def run_mehlmann_lkf(tc: TestCase, outdir: Path, quick: bool) -> tuple[str, str]
 
         # Compute deformation = sqrt(shear^2 + divergence^2) from velocity
         # Use simple centered differences as an approximation
-        from legoesm.ice.rheology import strain_rates
+        from legoesm.grids.horizontal_kinematics import strain_rates
         eps_11, eps_22, eps_12 = strain_rates(u_ice, v_ice, grid)
         div_rate = eps_11 + eps_22
         shear_rate = jnp.sqrt((eps_11 - eps_22) ** 2 + 4.0 * eps_12 ** 2)
