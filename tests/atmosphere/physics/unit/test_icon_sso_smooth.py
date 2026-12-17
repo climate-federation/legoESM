@@ -203,4 +203,4 @@ def test_float32_state_with_float64_lat_mask(mix):
             geo_sfc=f32["geo_sfc"], lat_mask=lm, sfcfric_fac=f32["sfcfric_fac"], dt=m["dt"],
             cfg=isso.IconSSOConfig(**prm, **cp.WIDTHS),
             g=jnp.asarray(kw["g"], jnp.float64))
-        assert all(np.array_equal(np.asarray(a), np.asarray(b)) for a, b in zip(o, ref))
+        assert all(cp.same(np.asarray(a), np.asarray(b)) for a, b in zip(o, ref))   # vote W1

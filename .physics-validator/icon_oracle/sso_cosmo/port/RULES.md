@@ -168,6 +168,7 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | T1 | working dtype also promotes over dt, g, R_d, c_pd and config floats (codex round 12: float64 g with float32 columns) | A | A | A | A |
 | T2 | stop_gradient(zeff) control: the stdh-only test must fail with zeff detached (measured, no code change) | A | A | A | A |
 | U1 | typed (NumPy/JAX) scalars and tunables cast to the working dtype before coefficients are formed; Python numbers untouched (codex round 13) | A | A | A | A |
+| W1 | mixed-gravity test compares with the harness's bitwise `same` (codex round 14) | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
