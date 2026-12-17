@@ -551,13 +551,17 @@ def _scan_levels(f, init, xs, reverse=False):
 def prep_impl_vert_diff(disc, expl, impl_weight, k_tp=1, lsflucond=False):
     """prep_impl_vert_diff with k_sf = ke1, ldynimpwt = lprecondi = F; ``k_tp`` (Fortran)
     and ``lsflucond`` static.  Arrays (ncol, ke1) indexed p = k - 1, so t = k_tp is the
-    p of the top level k_tp + 1; disc is read at p = t..ke-1, expl at p = t+1..ke.
-    Returns (expl, impl, invs_mom, invs_fac): expl reduced at p = t+1..ke-1, impl at
-    p = t+1..ke+1-m (m = 2 for a surface-flux condition, else 1), invs_mom at p = t..ke-1,
-    invs_fac at p = t+1..ke-1 (other slots zero)."""
+    p of the top level k_tp + 1; m = 2 for a surface-flux condition, else 1.  disc is read
+    at p = t..ke-1 and expl at p = t+1..ke+1-m (expl at p = ke, the whole surface
+    momentum, is returned unreduced for the solve).  Returns (expl, impl, invs_mom,
+    invs_fac): expl reduced at p = t+1..ke-1, impl at p = t+1..ke+1-m, invs_mom at
+    p = t..ke-1, invs_fac at p = t+1..ke-1 (other slots zero).  A flux condition needs two
+    levels below the top (ICON reads an unset inverse otherwise)."""
     ke = disc.shape[1] - 1
     t = k_tp
     m = 2 if lsflucond else 1
+    if lsflucond and t > ke - 2:
+        raise ValueError(f"prep_impl_vert_diff with lsflucond needs k_tp <= ke - 2; got {t}")
     hi = ke + 2 - m
     impl = jnp.zeros_like(expl).at[:, t + 1:hi].set(expl[:, t + 1:hi] * impl_weight[t + 1:hi])
     expl = expl.at[:, t + 1:ke].set(expl[:, t + 1:ke] - impl[:, t + 1:ke])

@@ -17,8 +17,9 @@ with a flux condition, and qc is diffused from ``kstart_cloud`` with the scalar 
 factorised for the whole column (ICON reuses it: linisetup = lnewvtype = F for qc).
 
 No branch on this path depends on traced state (every selector above is static), so
-there is no RULE 5 switch: the port is differentiable as it stands and equals ICON at
-every IconTurbConfig (no width field is read).
+there is no RULE 5 switch: the port is differentiable as it stands and reads no RULE 5
+width field, so the widths do not change it.  Bitwise equality with ICON is measured at
+the banked configuration (the IconTurbConfig defaults, impl_s/impl_t included).
 
 Arrays are ``(ncol, level)`` with level 0 = Fortran k = 1 (model top); ``zvari`` is
 ``(ncol, ke1, 6)`` (ICON's 0:ndim): component m = 1..5 (u, v, T, qv, qc) ends as

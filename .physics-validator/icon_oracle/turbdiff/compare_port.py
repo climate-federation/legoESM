@@ -176,7 +176,7 @@ def compare_vertdiff(bank, mutant=None):
     cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT)
     turb = manifest["cfg"]["turb"]
     want = {"impl_s": cfg.impl_s, "impl_t": cfg.impl_t, "lexpcor": 0.0, "lcirflx": 0.0,
-            "lfreeslip": 0.0}
+            "lfreeslip": 0.0, "ilow_def_cond": 2.0}
     wrong = {k: (turb.get(k), v) for k, v in want.items() if turb.get(k) != v}
     if wrong or manifest["cfg"]["lsflcnd"] is not True or manifest["cfg"]["ilow_def_cond"] != 2:
         raise InvalidBankError(f"banked config != ported vertdiff path: {wrong}, lsflcnd "

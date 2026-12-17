@@ -25,9 +25,10 @@ _spec = importlib.util.spec_from_file_location("turb_smooth_gaps", PV / "smooth_
 sg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sg)
 
-# ICON-undefined banked elements (rhon top level, zvari(:,1,0)) set to 0: never read
-CALLS = {c["file"]: (c, {k: jnp.where(jnp.isfinite(v), v, 0.0) for k, v in a.items()})
-         for c, _, a in sg.vertdiff_calls(PV / "banked")}
+# raw banked inputs: the ICON-undefined sentinels (rhon top level, zvari(:,1,0)) stay in,
+# and the gradient test checks they never reach a value or a derivative (vote BB3)
+CALLS = {c["file"]: (c, a) for c, _, a in sg.vertdiff_calls(PV / "banked")}
+SENTINEL = {"rhon": (slice(None), 0), "zvari": (slice(None), 0, 0)}
 STATE = ("u", "v", "t", "qv", "qc", "tkvm", "tkvh", "tvm", "tvh", "t_g", "qv_s", "ps",
          "shfl_s", "qvfl_s", "rhoh", "epr")
 CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-6, "rtol": 1e-3}   # as the turbdiff tests
@@ -40,6 +41,17 @@ def _compare(*extra):
                         "--libm", "--routine", "vertdiff", *extra],
                        env=env, capture_output=True, text=True, timeout=1200)
     return r, [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT")]
+
+
+def test_bank_holds_the_five_calls_with_sentinels_only_where_icon_leaves_them():
+    assert sorted(CALLS) == [f"{i:02d}_vertdiff.npz" for i in (3, 6, 9, 12, 15)]   # BB1
+    for _, a in CALLS.values():
+        for k, v in a.items():
+            bad = ~jnp.isfinite(v)
+            if k in SENTINEL:
+                assert bool(bad[SENTINEL[k]].all()), k
+                bad = bad.at[SENTINEL[k]].set(False)
+            assert not bool(bad.any()), k
 
 
 def test_vertdiff_bitwise_vs_oracle():
@@ -62,22 +74,28 @@ def test_kstart_cloud_outside_the_column_raises(kstart_cloud):
         sg.vert_fn(it.IconTurbConfig(), dict(c, kstart_cloud=kstart_cloud))(a)
 
 
+def masked(out):
+    """Outputs with the sentinel slots (passed through from the inputs) set to 0."""
+    return {k: v.at[SENTINEL[k]].set(0.0) if k in SENTINEL else v for k, v in out.items()}
+
+
 def _relative_fn(name):
     """Every output (flattened, normalised per array by its max) as a function of
     relative perturbations ``x (1 + u)`` of the state inputs."""
     c, a = CALLS[name]
     run = sg.vert_fn(it.IconTurbConfig(), c)
-    ref = run(a)._asdict()
+    ref = masked(run(a)._asdict())
     norm = {k: 1.0 / max(float(np.abs(v).max()), 1e-300) for k, v in ref.items()}
 
     def f(*us):
-        out = run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(STATE, us)}))._asdict()
+        out = masked(run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(STATE, us)}))._asdict())
         return jnp.concatenate([(out[k] * norm[k]).ravel() for k in sorted(norm)])
     return f, tuple(jnp.zeros_like(a[k]) for k in STATE)
 
 
 def test_gradients_at_the_default():
     f, us = _relative_fn("06_vertdiff.npz")
+    assert np.isfinite(np.asarray(f(*us))).all()
     check_grads(f, us, **CHECK)
     g = jax.jit(jax.grad(lambda *v: f(*v).sum(), argnums=tuple(range(len(us)))))(*us)
     assert all(np.isfinite(np.asarray(x)).all() for x in g)
@@ -88,9 +106,16 @@ def test_gradients_at_the_default():
 def test_eager_vs_jit_parity():
     c, a = CALLS["06_vertdiff.npz"]
     run = sg.vert_fn(it.IconTurbConfig(), c)
-    jit_out = jax.jit(run)(a)._asdict()
+    jit_out = masked(jax.jit(run)(a)._asdict())
     with jax.disable_jit():
-        eager = run(a)._asdict()
+        eager = masked(run(a)._asdict())
     for k, v in jit_out.items():
         np.testing.assert_allclose(np.asarray(eager[k]), np.asarray(v), rtol=1e-9,
                                    atol=1e-12 * float(jnp.abs(v).max()), err_msg=k)
+
+
+def test_flux_condition_prep_needs_two_levels_below_the_top():
+    z = jnp.ones((1, 5))   # ke = 4: k_tp = 2 is the last legal flux-condition top (BB4)
+    it.prep_impl_vert_diff(z, z, z[0], k_tp=2, lsflucond=True)
+    with pytest.raises(ValueError, match="k_tp <= ke - 2"):
+        it.prep_impl_vert_diff(z, z, z[0], k_tp=3, lsflucond=True)

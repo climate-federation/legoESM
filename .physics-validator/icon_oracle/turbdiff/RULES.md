@@ -261,8 +261,8 @@ Measured on the bank, then (probe of every Switches.pos site, positive-part widt
 - No branch of this path depends on traced state, so no RULE 5 width; tests: bitwise,
   impl_s +1 ULP mutant, kstart_cloud bounds, check_grads order 2 (G1 tolerances), eager vs
   jit parity.
-- kstart_cloud outside 1..ke raises ValueError: ICON's array bounds (pending vote K1 with
-  the stage-4 review).
+- K1 a/a/a: kstart_cloud outside 1..ke raises ValueError (ICON's array bounds; JAX would
+  clamp the static slices silently).
 - Job 11797790 at 8053de6677: RESULT vertdiff BITWISE_EQUAL (5 calls), turbdiff and
   turbtran BITWISE_EQUAL after the solver change, mutant exit 10, vertdiff tests 6
   passed.  Pre-existing, not this branch: test_no_inline_physics_coeffs fails on
@@ -313,3 +313,15 @@ Round 3: GLM SHIP (optional hardening, NOT built: assert jax/glibc versions in p
 sha256 of pure.npz, anchors on the --libm path too -- open items, each a side decision).
 codex FIX: mutant tests accepted any DIFFER; now each requires exactly
 DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
+- Stage-4 review: GLM SHIP (its note: the qc factorisation reuse is inside the bitwise net,
+  banked kstart_cloud = 6, and the impl_s mutant moves qc_tens on every call).  codex FIX,
+  6 findings, fixed by votes BB1-BB6 (author/GLM/codex, codex's finding = its vote):
+  - BB1 a/a/a: the test asserts the bank holds exactly the five vertdiff calls.
+  - BB2 a/a/a: ilow_def_cond must be 2 in both cfg and cfg.turb.
+  - BB3 a/a/a: the gradient and parity tests keep the raw sentinels (asserted to be the
+    only non-finite inputs), mask those output slots, perturb only sentinel-free inputs.
+  - BB4 a/a/a: prep_impl_vert_diff with lsflucond raises for k_tp > ke - 2 (ICON reads an
+    unset inverse there); unreachable from vertdiff (k_tp = 0); unit-tested.
+  - BB5 a/a/a: prep docstring read ranges per boundary condition.
+  - BB6 a/a/a: vertdiff docstring: reads no width field; bitwise measured at the banked
+    configuration (no claim for every IconTurbConfig).
