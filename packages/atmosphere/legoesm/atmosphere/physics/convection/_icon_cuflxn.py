@@ -122,7 +122,7 @@ def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pq
     pmful = kset(pmful, ik, 0.0, ldcum)
     ph = paph[:K + 1]
     sub = rng & ldcum & (lev > kcbot + 1)
-    z = (pb - ph) / (pb - kget(paph, ik))
+    z = (pb - ph) / jnp.where(ldcum, pb - kget(paph, ik), 1.0)  # G4: sub gates on ldcum
     z = jnp.where(ktype == 3, z * z, z)
     pmfu = jnp.where(sub, kget(pmfu, ik) * z, pmfu)
     pmfus = jnp.where(sub, kget(pmfus, ik) * z, pmfus)
@@ -131,7 +131,7 @@ def icon_cuflxn(th, K, ktdia, ptsphy, p, trop_mask, pten, pqen, pqsen, ptenh, pq
     ib = idbas
     l2 = rng & lddraf & (lev > ib) & (ib < K)
     c1 = l2 & (ib == kcbot + 1)
-    zd = (pb - ph) / (pb - kget(paph, ib))
+    zd = (pb - ph) / jnp.where(lddraf & (ib < K), pb - kget(paph, ib), 1.0)  # G4: l2 gates on these
     zd = jnp.where(ktype == 3, zd * zd, zd)
     pmfd = jnp.where(c1, kget(pmfd, ib) * zd, pmfd)
     pmfds = jnp.where(c1, kget(pmfds, ib) * zd, pmfds)
