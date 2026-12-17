@@ -585,6 +585,15 @@ def test_ps_del4_is_bitwise_raw_on_flat_terrain():
         assert jnp.array_equal(x.data, y.data)
 
 
+def test_ps_del4_refuses_bad_t_ref_at_the_core():
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    with pytest.raises(ValueError, match=">= 100 K"):
+        _tend(cfg._replace(ps_del4_t_ref_K=30.0), _rest(288.0))
+    with pytest.raises(ValueError, match="legacy MPAS body"):
+        mpas_pe_tendencies(_rest(288.0), MESH, SIGMA, cfg._replace(ps_del4_t_ref_K=275.0),
+                           dt=DT, vertical_form="legacy")
+
+
 # Measured 2026-12-17: rest ratio 4.4e-6 (288 K), 3.6e-6 (250 K); mass ratio 7.3e-9 new,
 # 2.7e-8 raw.  Tolerances voted (me/GLM/codex): 1e-4 (a/b/a), 1e-7 (b/b/b).
 _REST_RATIO = 1.0e-4

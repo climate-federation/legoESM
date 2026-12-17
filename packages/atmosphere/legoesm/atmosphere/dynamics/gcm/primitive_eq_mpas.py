@@ -1164,6 +1164,11 @@ def mpas_legacy_pe_tendencies(
     # Surface pressure hyperdiffusion: -nu * del2(del2(p_s))
     _dps_del4 = None
     if config.nu_del4_ps > 0:
+        if config.ps_del4_t_ref_K not in (0.0, MPASPrimitiveEquationConfig._field_defaults[
+                "ps_del4_t_ref_K"]):
+            raise ValueError("the legacy MPAS body diffuses raw p_s and ignores "
+                             f"ps_del4_t_ref_K={config.ps_del4_t_ref_K!r}; use the shared "
+                             "PE core (vertical_form != 'legacy') or leave it at its default")
         del2_ps = divergence_cell(gradient_edge(p_s, mesh), mesh)
         del4_ps = divergence_cell(gradient_edge(del2_ps, mesh), mesh)
         _dps_del4 = -config.nu_del4_ps * del4_ps
