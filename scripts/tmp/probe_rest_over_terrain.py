@@ -33,7 +33,7 @@ _NODIFF = ["--a-h-scale", "0", "--hyperdiff-scale", "0", "--k-h-scale", "0",
 _L6 = ["--resolution", "6", "--dt", "112.5"]          # the production MPAS mesh and dt
 ARMS = {"max_s0": [], "mean_s4": ["--geography-regrid", "binned", "--topo-smoothing", "4"],
         "flat": [], "max_s0_nodiff": _NODIFF, "max_s0_sigma": ["--vertical-coord", "sigma"],
-        "max_s0_L6": _L6, "present_L5": [], "present_L6": _L6}
+        "max_s0_L6": _L6, "max_s0_sigma_nodiff": ["--vertical-coord", "sigma"] + _NODIFF, "present_L5": [], "present_L6": _L6}
 # production present-day terrain (amip_production.ginsburg.sh ETOPO + AMIP_LAND_MASK,
 # topo_smoothing default 4), through the driver's own --topography loader
 ETOPO = "/burg-archive/glab/users/ac5006/legoESM/data/amip/etopo_0p25deg.nc"
