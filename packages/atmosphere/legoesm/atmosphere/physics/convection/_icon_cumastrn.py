@@ -202,16 +202,6 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     if not isinstance(hard_switches, bool):
         raise ValueError(f"hard_switches must be a python bool (static), got {hard_switches!r}")
     sm = IfsSmooth(hard_switches)
-    if not sm.hard:  # G4: the 1-based padding index 0 gets the bottom value (finite
-        # operands, so no 0 * inf in the reverse pass of the callees); real levels unchanged
-        x = {
-            k: v.at[0].set(v[-1])
-            if getattr(v, "ndim", 0) == 1
-            and v.shape[0] in (K + 1, K + 2)
-            and jnp.issubdtype(v.dtype, jnp.floating)
-            else v
-            for k, v in x.items()
-        }
     rg, rcpd, retv, rlvtt, rlstt = th.RG, th.RCPD, th.RETV, th.RLVTT, th.RLSTT
     f = x["pten"].dtype
     lev = jnp.arange(K + 1)
