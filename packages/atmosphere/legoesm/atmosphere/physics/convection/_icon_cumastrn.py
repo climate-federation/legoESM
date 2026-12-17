@@ -20,7 +20,7 @@ their windows up to the round-off of IfsSmooth's a - (a - b) reconstruction, exc
 downdraught cap, whose 1e-15 regularising gate stays hard (vote G2): where the gate opens,
 the cap ratio is rho = lim / (lim + 1e-15) and the scale s drops from s to about min(s, rho),
 so the jump is <= max(w/2, 1 - rho) of s: <= w/2 once rho >= 1 - w/2 (lim >= ~2e-15/w),
-nearly all of s when lim is of order 1e-15 or less; the
+half of s at lim = 1e-15, all of s as lim / 1e-15 -> 0; the
 sequential caps never exceed their cap (smooth_min_c1), the other smoothed bounds may
 by <= 4/27 of their window (vote F2).  Discarded lanes get finite operands before any
 division so smooth gradients stay finite (G4).  Host wiring (BechtoldConfig) pending.
