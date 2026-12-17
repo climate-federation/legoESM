@@ -98,3 +98,18 @@ Every reported result gets an Okabe-Ito figure and table. Titles identify
 snapshot SHA, run date and sample count; retain missing cells explicitly.
 After tasks 2 and 3, write `handoff/review_requests_4.md` with paths, numbers,
 limitations and votes, then STOP. No full-year training or production defaults.
+
+## Owner-held pre-existing check exception — 2026-12-17
+
+Jobs 29823846 and 29823870 failed only at
+`tests/unit/test_morrison_warm_rain_unset.py::test_every_morrison_deck_names_its_warm_rain_law`,
+which now names only `config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml`.
+Their actual pytest summaries were 1 failed / 1 passed and 1 failed / 25 passed.
+The thin proposal fix worked; v9's missing explicit spelling predates it.
+The owner explicitly requires leaving v9 unchanged and deselecting exactly
+that node in the profile checks. No assertion, other check or model setting
+changes. Reuse profile_cpu.sbatch for the deck/sampling check and full checks;
+resubmit shape only after checks succeed. The all-decks assertion remains an
+unpassed known pre-existing, owner-held check, never reported as passing.
+Choice: A, exact node deselection. Claude vote A (owner relayed); Codex author
+vote A; GLM VOTE-PENDING. Execution authorized now, later independent review.

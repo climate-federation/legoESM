@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reuses profile2 CPU checks, shape preflight and dry dycore comparison.
-# Usage: sbatch profile_cpu.sbatch checks|shape|dycore ABSOLUTE_INSTRUMENT_ROOT ABSOLUTE_OUTPUT_ROOT
+# Usage: sbatch profile_cpu.sbatch deck|checks|shape|dycore ABSOLUTE_INSTRUMENT_ROOT ABSOLUTE_OUTPUT_ROOT
 #SBATCH --account=bb1596
 #SBATCH --partition=compute
 #SBATCH --nodes=1
@@ -10,7 +10,7 @@
 #SBATCH --time=00:30:00
 #SBATCH --output=/scratch/b/b381103/nrprof/profile4/cpu_%j.out
 set -euo pipefail
-MODE=${1:?checks, shape or dycore}
+MODE=${1:?deck, checks, shape or dycore}
 WT=${2:?absolute instrument root}
 OUT=${3:?absolute output root}/$SLURM_JOB_ID
 SNAP=/work/bd1083/b309178/diffESM/legoesm_pg/wbsurface_frozen/cls_7e641f9efd
@@ -22,8 +22,17 @@ export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 OMP_NUM_THREADS=16 OPENBLAS_NUM_THREAD
 export LEGOESM_JIT_CACHE_DIR="" JAX_ENABLE_COMPILATION_CACHE=false PYTHONUNBUFFERED=1
 cd "$WT"
 case "$MODE" in
-  checks)
+  deck)
+    # Owner-held pre-existing v9 omission; retain the sampling-diff check.
     "$PY" -m pytest -q -p no:cacheprovider -o addopts='' \
+      --deselect=tests/unit/test_morrison_warm_rain_unset.py::test_every_morrison_deck_names_its_warm_rain_law \
+      tests/unit/test_morrison_warm_rain_unset.py::test_every_morrison_deck_names_its_warm_rain_law \
+      tests/bench/test_classical_profile_probes.py::test_thin_deck_only_changes_sampling_epoch_budget_and_validation_enable
+    ;;
+  checks)
+    # Exact owner-authorized exception, not a module-wide exclusion.
+    "$PY" -m pytest -q -p no:cacheprovider -o addopts='' \
+      --deselect=tests/unit/test_morrison_warm_rain_unset.py::test_every_morrison_deck_names_its_warm_rain_law \
       tests/unit/test_morrison_warm_rain_unset.py \
       tests/bench/test_classical_profile_probes.py \
       tests/atmosphere/hydrostatic/unit/test_speedy_pe.py::test_jit_and_grad_through_integration \
