@@ -34,8 +34,8 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 - Oracle vs coverage build: 29/29 output arrays bitwise (4 fixtures x 7 outputs + lat mask).
 - Hard form (every width 0) vs oracle: 21/21 port outputs BITWISE (`dudt`, `dvdt`, `taux_sfc`,
   `tauy_sfc`, `k_envelope` per fixture, and the latitude mask), plus 8 oracle-side checks
-  (ICON's in-place gamma equals MAX(gamma, 1e-7); `pvdis` identically 0), reported together
-  as 29/29 by `compare_port.py`. The bitwise claim holds under the configuration above (x64,
+  (ICON's in-place gamma equals MAX(gamma, 1e-7); `pvdis` identically 0): `compare_port.py`
+  prints "21/21 port outputs bitwise; oracle-side checks 8/8". The bitwise claim holds under the configuration above (x64,
   SSE4_2 without algsimp, glibc hooks, ICON constants).
 - Mutant controls (vote H4): Phillips B coefficient 0.18 -> 0.19: 5/21 port outputs bitwise, exit 4;
   breaking-top threshold 1.5 -> 1.4: 19/21 port outputs bitwise, exit 4. The compare can fail.
