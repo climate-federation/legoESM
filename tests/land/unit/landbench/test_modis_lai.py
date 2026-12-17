@@ -130,6 +130,10 @@ def _expect(seeds):
     return m, [len(x) for x in vals.values()]
 
 
+def _title(day, tile, prod="2024001000000"):
+    return f"MOD15A2H.A{dt.date.fromisoformat(day):%Y%j}.{tile}.061.{prod}.hdf"
+
+
 @pytest.fixture
 def syn(ml, tmp_path, monkeypatch):
     st = {"comps": {"2003-07-04": ["h01v01", "h02v01"], "2003-07-12": ["h01v01"], "2003-07-28": ["h01v01"]},
@@ -139,9 +143,14 @@ def syn(ml, tmp_path, monkeypatch):
     monkeypatch.setattr(ml, "era5_land", lambda p: (_IDX, {"era5_store": "x"}))
 
     def granules(concept, start, end, session=None, day_of=None):
-        out = [{"title": f"MOD15A2H.A{d}.{t}.061.x", "url": f"https://h/{d}.{t}.hdf", "day": d, "id": f"G{d}{t}",
-                "updated": "u", "time_start": d, "time_end": d} for d, ts in st["comps"].items() for t in ts]
-        return [g for g in out + st["extra"] if start <= g["day"] <= end]
+        out = list(st["extra"])
+        for d, tiles in st["comps"].items():
+            for t in tiles:
+                name = _title(d, t)
+                out.append({"title": name, "url": f"https://h/{name}", "id": f"G{d}{t}",
+                            "updated": "u", "time_start": d, "time_end": d})
+        parsed = [{**g, "day": day_of(g)} for g in out]
+        return [g for g in parsed if start <= g["day"] <= end]
 
     def fetch(url, dest, session, validate=None):
         st["fetched"].append(dest.name)
@@ -174,7 +183,7 @@ def test_run_period_means_over_all_tiles_absent_period_and_provenance(ml, syn):
     prov = syn["store"].with_name("MOD15A2H.zarr.provenance")
     for k, day in enumerate(["2003-07-09", "2003-07-23", "2003-08-06"]):
         p = json.loads((prov / f"{day}.json").read_text())
-        names = [f"{c}.{t}.hdf" for c in {0: ["2003-07-04"], 1: ["2003-07-12"], 2: ["2003-07-28"]}[k]
+        names = [_title(c, t) for c in {0: ["2003-07-04"], 1: ["2003-07-12"], 2: ["2003-07-28"]}[k]
                  for t in syn["comps"][c]]
         assert sorted(f["file"] for f in p["files"]) == sorted(names)
         seeds = [sum(n.encode()) % 50 for n in names]
@@ -193,13 +202,40 @@ def test_two_composites_in_one_period_and_absent_period(ml, syn):
     d = ml.run(syn["store"], "2003-07-01", "2003-07-31", session=object())
     assert d == {"ok": ["2003-07-09"], "absent": ["2003-07-23"]}
     g = zarr.open_group(syn["store"])
-    names = ["2003-07-04.h01v01.hdf", "2003-07-10.h01v01.hdf"]
+    names = [_title(d, "h01v01") for d in syn["comps"]]
     m, c = _expect([sum(n.encode()) % 50 for n in names])  # same seed rule as the fake reader, not what it read
     np.testing.assert_array_equal(g["Lai_500m"][0], m)
     np.testing.assert_array_equal(g["Lai_500m_count"][0], c)
     np.testing.assert_array_equal(g["Lai_500m"][1], [255] * 3)
     np.testing.assert_array_equal(g["Lai_500m_count"][1], [0] * 3)
     assert list(g["day_status"][:2]) == [1, 2]
+
+
+def test_adjacent_years_assign_boundary_composites_once(ml, syn, monkeypatch):
+    syn["comps"] = dict.fromkeys(["2003-12-19", "2003-12-27", "2004-01-01"], ["h01v01"])
+    monkeypatch.setattr(ml, "PERIOD", ("2000-01-01", "2004-12-31"))
+    monkeypatch.setattr(ml.ed, "collection_start", lambda c: "2003-12-19")
+    monkeypatch.setattr(ml.ed, "session", object)
+    store = syn["store"]
+    prov = store.with_name("MOD15A2H.zarr.provenance")
+    names = [_title(d, "h01v01") for d in ("2003-12-27", "2004-01-01")]
+
+    ml.main(["run", "--store", str(store), "--year", "2003"])
+    p = json.loads((prov / "2003-12-20.json").read_text())
+    assert [f["file"] for f in p["files"]] == [_title("2003-12-19", "h01v01")]
+    assert all(name not in syn["fetched"] for name in names)
+
+    ml.main(["run", "--store", str(store), "--year", "2004"])
+    p = json.loads((prov / "2004-01-03.json").read_text())
+    assert [f["file"] for f in p["files"]] == names
+    assert [syn["fetched"].count(name) for name in names] == [1, 1]
+    g = zarr.open_group(store)
+    assert list(g["day_status"][:]).count(1) == 2
+    k = ml.ed.store_times(g).get_loc("2004-01-03")
+    assert g["day_status"][k] == 1
+    m, c = _expect([sum(n.encode()) % 50 for n in names])
+    np.testing.assert_array_equal(g["Lai_500m"][k], m)
+    np.testing.assert_array_equal(g["Lai_500m_count"][k], c)
 
 
 def test_fpar_field_uses_its_own_values(ml, syn):
@@ -218,13 +254,37 @@ def test_resume_skips_ok_period_and_cleans_leftover_tiles(ml, syn):
     ml.run(syn["store"], "2003-07-01", "2003-07-10", keep_raw=True, session=object())
     raw = syn["store"].with_name("MOD15A2H.zarr.raw")
     assert list(raw.glob("*.hdf"))
+    (raw / _title("2003-07-04", "h02v01")).touch()
     n = len(syn["fetched"])
     ml.run(syn["store"], "2003-07-01", "2003-07-10", session=object())
     assert len(syn["fetched"]) == n and not list(raw.glob("*.hdf"))
 
 
+def test_retry_cleans_tiles_omitted_by_cmr_after_commit(ml, syn, monkeypatch):
+    store = syn["store"]
+    raw = store.with_name("MOD15A2H.zarr.raw")
+    orphan = raw / _title("2003-07-04", "h02v01")
+
+    def fail(*args):
+        raise OSError("interrupted before commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ml, "write_atomic", fail)
+        with pytest.raises(OSError, match="interrupted before commit"):
+            ml.run(store, "2003-07-01", "2003-07-10", session=object())
+    assert orphan.exists() and zarr.open_group(store)["day_status"][0] == 0
+    other_period = raw / _title("2003-07-12", "h01v01")
+    other_period.touch()
+    syn["comps"]["2003-07-04"].remove("h02v01")
+
+    ml.run(store, "2003-07-01", "2003-07-10", session=object())
+    assert zarr.open_group(store)["day_status"][0] == 1
+    assert list(raw.glob("*.hdf")) == [other_period]
+
+
 def test_duplicate_tile_in_a_composite_raises_before_any_write(ml, syn):
-    syn["extra"] = [{"title": "MOD15A2H.A2003-07-04.h01v01.061.y", "url": "https://h/dup.hdf", "day": "2003-07-04",
+    title = _title("2003-07-04", "h01v01", "2024002000000")
+    syn["extra"] = [{"title": title, "url": f"https://h/{title}",
                      "id": "Gdup", "updated": "u", "time_start": "2003-07-04", "time_end": "2003-07-04"}]
     with pytest.raises(ValueError, match="two granules for composite 2003-07-04 tile h01v01"):
         ml.run(syn["store"], "2003-07-01", "2003-07-10", session=object())
@@ -244,6 +304,34 @@ def test_differing_scale_attr_raises(ml, syn, monkeypatch):
     with pytest.raises(ValueError, match="scale_factor"):
         ml.run(syn["store"], "2003-07-01", "2003-07-10", session=object())
     assert zarr.open_group(syn["store"])["day_status"][0] == 0
+
+
+@pytest.mark.parametrize("attr", ["_FillValue", "valid_range"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_missing_required_sds_attr_raises(ml, syn, monkeypatch, attr, existing):
+    store = syn["store"]
+    field = "FparLai_QC"
+    if existing:
+        ml.run(store, "2003-07-01", "2003-07-10", session=object())
+        g = zarr.open_group(store)
+        source_sds = g.attrs["source_sds"]
+        source_sds[field][attr] = None  # A legacy store could record the same missing attribute.
+        g.attrs["source_sds"] = source_sds
+    real = ml.read_tile
+
+    def missing(path):
+        fields, cell = real(path)
+        del fields[field][1][attr]
+        return fields, cell
+
+    monkeypatch.setattr(ml, "read_tile", missing)
+    start, end = ("2003-07-21", "2003-07-25") if existing else ("2003-07-01", "2003-07-10")
+    with pytest.raises(ValueError, match=rf"{field}.*{attr}"):
+        ml.run(store, start, end, session=object())
+    if existing:
+        assert g["day_status"][1] == 0
+    else:
+        assert not store.exists()
 
 
 def test_run_needs_a_year_or_explicit_window(ml):

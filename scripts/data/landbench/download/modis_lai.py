@@ -21,6 +21,7 @@ One step = one period (V5): every tile of its composites is fetched into `<store
 data -> provenance (`<store>.provenance/<middle day>.json`: per composite its tiles as a complete CMR search returned
 them (V6: no fixed tile count expected), every file) -> day_status 1 -> tiles deleted. No composite in the period:
 fill, count 0, day_status 2.
+A given period must have one writer at a time.
 Run: modis_lai.py run (--year Y | --start D --end D) [--store S] [--keep-raw]   (periods whose middle day is in range)
 """
 
@@ -130,8 +131,16 @@ def _validate(path, idx, times):
                              {**{f: "int16" for f in FIELDS}, **{f"{f}_count": "uint16" for f in FIELDS}})
 
 
+def _require_sds_attrs(fields):
+    for f in READ:
+        for attr in ("_FillValue", "valid_range"):
+            if attr not in fields[f][1]:
+                raise ValueError(f"{f}: missing required SDS attribute {attr}")
+
+
 def create_store(path, idx, times, fields, extra) -> None:
     """Empty store published by rename; an existing (or a competing job's) store must match, else raises."""
+    _require_sds_attrs(fields)
     path = pathlib.Path(path)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,9 +163,16 @@ def create_store(path, idx, times, fields, extra) -> None:
     ed.check_sds(_validate(path, idx, times), fields)
 
 
+def _remove_composite_raws(raw_dir, days):
+    for day in days:
+        yyyy_ddd = dt.date.fromisoformat(day).strftime("%Y%j")
+        for raw in raw_dir.glob(f"{PRODUCT}.A{yyyy_ddd}.*.hdf"):
+            raw.unlink(missing_ok=True)
+
+
 def run(store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) -> dict:
     """Fill the periods whose middle day is in [start, end]; status 1 periods are skipped (their leftover tiles,
-    named in provenance, deleted unless keep_raw). Returns {"ok", "absent"} middle-day lists."""
+    identified by file or composite day in provenance, deleted unless keep_raw). Returns {"ok", "absent"} middle-day lists."""
     store = pathlib.Path(store)
     raw_dir, prov_dir = store.with_name(store.name + ".raw"), store.with_name(store.name + ".provenance")
     if pd.Timestamp(end) > pd.Timestamp(PERIOD[1]):
@@ -211,11 +227,13 @@ def run(store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) 
         day = times[k].strftime("%Y-%m-%d")
         if status[k] == OK:
             if not keep_raw:
-                for fe in json.loads((prov_dir / f"{day}.json").read_text())["files"]:
+                provenance = json.loads((prov_dir / f"{day}.json").read_text())
+                for fe in provenance["files"]:
                     name = fe["file"]
                     if not name or name in (".", "..") or pathlib.PurePath(name).name != name:
                         raise ValueError(f"provenance {day}: file {name!r} is not a bare file name")
                     (raw_dir / name).unlink(missing_ok=True)
+                _remove_composite_raws(raw_dir, (c["day"] for c in provenance["composites"]))
             continue
         if status[k] == ABSENT:
             status[k] = 0
@@ -236,6 +254,7 @@ def run(store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) 
         for cday in per[k]:
             for gr in comps[cday]:
                 raw, (flds, cell) = fetch_read(gr)
+                _require_sds_attrs(flds)
                 ed.check_sds(g, flds)
                 cell = cell.ravel()
                 pos = np.where(cell >= 0, lut[np.maximum(cell, 0)], -1)
@@ -257,6 +276,7 @@ def run(store, start, end, keep_raw=False, era5_store=ERA5_STORE, session=None) 
         if not keep_raw:
             for raw in raws:
                 raw.unlink(missing_ok=True)
+            _remove_composite_raws(raw_dir, per[k])
         done["ok"].append(day)
         print(f"OK {PRODUCT} {day} composites {per[k]} tiles {len(files)}", flush=True)
     return done
