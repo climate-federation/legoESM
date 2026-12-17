@@ -276,7 +276,8 @@ def _cap(x, c, w):
     Band min(w, 1) so 0 stays exact at every accepted width."""
     w = min(w, 1.0)
     u = c - positive_part_rel(c - x, c, w)
-    return positive_part_rel(u + c, c, w) - c
+    # where: c - (c - x) is not x bitwise; the bands join with matching value and slope
+    return jnp.where(jnp.abs(x) <= c * (1.0 - w), x, positive_part_rel(u + c, c, w) - c)
 
 
 def _clamp01(f, w):

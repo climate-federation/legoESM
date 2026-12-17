@@ -83,7 +83,9 @@ def _loss(name, i, widths):
     return f, (a["u"], a["v"], a["T"], a["std"])
 
 
-@pytest.mark.parametrize("field", FIELDS)
+# the cap binds on no fixture column at the default width (its gaps are 0); its gradient
+# is tested on the helper inside its band (test_tendency_cap_exact_zero_bounded, vote HH1)
+@pytest.mark.parametrize("field", [f for f in FIELDS if f != "tendency_cap_rel_width"])
 def test_gradients_at_the_default(field):
     name, i = _largest_gap(field)
     f, x = _loss(name, i, cp.WIDTHS)
@@ -177,7 +179,7 @@ def test_tendency_cap_exact_zero_bounded(w):
     xn, we = np.asarray(x), min(w, 1.0)
     assert np.abs(y).max() <= c and float(isso._cap(0.0, c, w)) == 0.0
     inner = np.abs(xn) <= c * (1.0 - we)
-    np.testing.assert_allclose(y[inner], xn[inner], rtol=0, atol=1e-18)
+    assert np.array_equal(y[inner], xn[inner])
     assert np.all(y[xn >= c] == c) and np.all(y[xn <= -c] == -c)
     xb = jnp.asarray(c * (1.0 - 0.5 * we))
     check_grads(lambda v: isso._cap(v, c, w), (xb,), order=1, modes=["rev"], eps=1e-9 * c)
