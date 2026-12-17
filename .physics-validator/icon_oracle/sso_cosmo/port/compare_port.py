@@ -27,6 +27,9 @@ import numpy as np  # noqa: E402
 from legoesm.atmosphere.physics.gravity_wave_drag import icon_sso as isso  # noqa: E402
 from legoesm.grids.topography import SSOFields  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from run_oracle import FIXTURES, LAT_SWEEP_DEG  # noqa: E402  generator's sets (K2, AA1)
+
 MISMATCH_EXIT = 4
 WIDTHS = {k: getattr(isso.IconSSOConfig(), k) for k in isso.WIDTH_FIELDS}
 HARD = dict(isso.ICON_SSO_HARD_LIMIT)
@@ -61,8 +64,6 @@ def install_glibc():
 def cases(fix_dir):
     fix_dir = Path(fix_dir)
     meta = json.loads((fix_dir / "meta.json").read_text())
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from run_oracle import FIXTURES                      # the generator's fixture set (vote K2)
     names = sorted(k for k in meta if k != "constants")
     if names != sorted(f[0] for f in FIXTURES):
         raise ValueError(f"meta.json fixtures {names} != generator {[f[0] for f in FIXTURES]}")
@@ -98,6 +99,9 @@ def same(a, b):
 def compare(fix_dir, mutant=None):
     n = bad = 0
     lm = np.load(Path(fix_dir) / "lat_mask.npz")
+    want_lat = np.radians(np.array(LAT_SWEEP_DEG))
+    if not same(lm["in_lat"], want_lat) or lm["out_mask"].shape != want_lat.shape:
+        raise ValueError("lat_mask.npz does not hold the full LAT_SWEEP_DEG sweep")
     got = isso.icon_sso_lat_mask(lm["in_lat"])
     n += 1
     if not same(np.ascontiguousarray(got), np.ascontiguousarray(lm["out_mask"])):

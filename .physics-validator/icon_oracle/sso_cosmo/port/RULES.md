@@ -174,6 +174,7 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 | Y1 | every mixed-dtype case compared bitwise with a fully pre-promoted float64 run; tunable value that rounds in float32 (codex round 16) | A | A | A | A |
 | Y2 | compare requires the exact expected in_* keys per archive | A | A | A | A |
 | Z1 | float32 JAX gkwake (1.3, product with dt rounds in float32) with float64 columns, bitwise vs pre-promoted (codex round 17) | A | A | A | A |
+| AA1 | comparator requires lat_mask.npz to hold the full LAT_SWEEP_DEG sweep (codex round 18) | A | A | A | A |
 
 I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
 -v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
