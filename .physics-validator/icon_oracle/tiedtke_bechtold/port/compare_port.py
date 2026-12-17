@@ -449,7 +449,7 @@ GLUE_FLOATS = ("ptent", "ptenq", "ptenu", "ptenv", "ptenrhoq", "ptenrhol", "pten
                "pmflxs", "prain", "pdtke_con", "pcape", "pvddraf", "peis", "dtdt_uvdis")
 
 
-def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
+def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6, hard=False):
     """Votes S10/G9, whole glue at the smooth default: reverse-mode gradient of
     L = sum over every float output (GLUE_FLOATS) of its sum / its max |value| w.r.t.
     (T, q, u, v), finite in every case, nonzero in convecting ones; and a central finite difference of
@@ -462,7 +462,7 @@ def cumastrn_grads(fix, tdir, sets=SETS, eps=1e-6):
         keys = ("pten", "pqen", "puen", "pven")
 
         def run(v, x=x, th=th, K=K, ktdia=ktdia, dt=dt, p=p):
-            return jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False))(
+            return jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=hard))(
                 dict(x, **dict(zip(keys, v))))
         o0 = jax.jit(run)(tuple(x[k] for k in keys))
         # every float output the glue writes, each scaled by its own max (vote G9)
@@ -534,7 +534,7 @@ def main():
     ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     ap.add_argument("--sets", default=",".join(SETS), help="cumastrn stage: fixture set names")
-    ap.add_argument("--smooth", choices=["gaps", "scales", "grads"], default=None,
+    ap.add_argument("--smooth", choices=["gaps", "scales", "grads", "grads-hard"], default=None,
                     help="cumastrn stage, RULE 5: per-case gaps of the smooth glue, or its window scales")
     a = ap.parse_args()
     if a.libm_exp:
@@ -544,8 +544,9 @@ def main():
         cumastrn_scales(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
         print("RESULT scales done")
         return
-    if a.stage == "cumastrn" and a.smooth == "grads":
-        g = cumastrn_grads(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
+    if a.stage == "cumastrn" and a.smooth in ("grads", "grads-hard"):
+        g = cumastrn_grads(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","),
+                           hard=a.smooth == "grads-hard")
         for n, fin, nz, conv, rel in g:
             print(f"GRAD {n}: finite {fin} nonzero {nz} convecting {conv} fd-vs-ad rel {rel:.3e}")
         ok = all(f and (z or not c) for _, f, z, c, _ in g)
