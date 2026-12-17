@@ -7,12 +7,20 @@ This proposal is independent of unmeasured GPU performance; no GPU-hours
 estimate for training may be inferred from October's timing.
 
 New file beside v9: `spectral_t63_cam6_tier3_v10_thin_proposal.yaml`.
-v9 is byte-unchanged. The only parsed-key differences are:
+v9 is byte-unchanged. The sampling/validation differences are:
 
 | Field | v9 | Thin proposal | Codex reason |
 |---|---|---|---|
 | train_windows | Full 2015--2019 calendar | First calendar day of each month in each of 2015--2019 | 60 seasonal scenes, no random-date ambiguity, four diurnal ICs per day |
 | n_val_windows | Absent (trainer resolves 0) | 24 | Run the deck's existing held-out validation; a validation block alone does not enable scoring |
+
+The proposal also explicitly spells `warm_rain_scheme: kk2000` under the
+Morrison fixed parameters. This records the existing v9 classical factory
+pin; it does not select the generic mg default or change the warm-rain law.
+The sampling-diff test normalizes that inherited spelling before comparing
+the other keys. The owner holds v9 unchanged, including its pre-existing
+missing explicit spelling; the all-decks naming assertion is therefore a
+known exception in profile checks, not a passed check.
 
 Same train years, 6 h cadence, leads `[6,12,24,72]`, loss and curriculum,
 optimizer, learning rate, 200-step warmup, parameter choices, head/embedding,
