@@ -201,4 +201,21 @@ Registration in `param_collector.SPEC_MODULES` is required by the existing drift
 
 ## Review record
 
-(filled after the dual review on the final head)
+Review loop stopped by the coordinator after codex round 29 (2026-12-17). Logs in
+`/burg/glab/users/pg2328/_icon_oracle_build/sso_votes/` (`codex_review<N>.txt`,
+`glm_review<N>.txt`, `vote_*.txt`, `codex_vote_*.txt`).
+
+- GLM glm-5.4, last review on a571e2bbc0 (tests-only since b97ab54e7d; code since
+  80ce1e06f2): SHIP.
+- codex, round 29 on a571e2bbc0: FIX, one MEDIUM finding (open, below). Every earlier codex
+  finding was fixed through a recorded vote (I1 .. JJ2).
+
+Open findings (not fixed; no wrong number, vacuous test or broken contract shown):
+
+| reviewer, round | finding | status |
+|---|---|---|
+| codex 29 (MEDIUM) | no fixture column has an unsaturated top-level tendency inside the DEFAULT cap band (0.01: (0.99 C, C)), so production dispatch of the soft cap is tested at widths 0.9 and 10 only | open: `_Sw.cap` selects on `wt == 0` alone (width-independent); closing it needs a new banked fixture column and an oracle rerun |
+| GLM 29 (LOW) | JJ1 band mask not asserted non-empty | open: non-empty today (band >= c/100, grid step c/1000) |
+| GLM 28 (MEDIUM) | soft-form evidence is port-internal (no Fortran soft form exists); the cap width plumbing is checked only against `_cap` | open: JJ1 closed form pins `_cap` independently |
+| GLM 28 (LOW) | check_grads tolerance is norm-relative over the whole column loss | open |
+
