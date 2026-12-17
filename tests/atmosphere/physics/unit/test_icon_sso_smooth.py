@@ -194,8 +194,7 @@ def test_float32_state_with_float64_lat_mask(mix):
         lat_mask=lm, sfcfric_fac=f32["sfcfric_fac"], dt=m["dt"],
         cfg=isso.IconSSOConfig(**prm, **cp.WIDTHS), **kw)
     assert all(np.isfinite(np.asarray(a)).all() for a in (o.dudt, o.dvdt, o.taux_sfc, o.tauy_sfc))
-    if mix != "lat_mask_f64":
-        assert o.dudt.dtype == jnp.float64 and o.taux_sfc.dtype == jnp.float64
+    assert all(a.dtype == jnp.float64 for a in (o.dudt, o.dvdt, o.taux_sfc, o.tauy_sfc))  # X1
     if mix == "g_f32_cols_f64":
         ref = isso.icon_sso_drag(
             f32["p_full"], f32["p_half"], f32["geo_full"], f32["T"], f32["u"], f32["v"],

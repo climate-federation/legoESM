@@ -337,6 +337,9 @@ def cmd_compare(a, b):
     if na != want or nb != want:                          # vote L2: the full expected set
         print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER from {want}")
         return 1
+    if json.loads((a / "meta.json").read_text()) != json.loads((b / "meta.json").read_text()):
+        print(f"RESULT compare {a.name} vs {b.name}: meta.json (constants/params) differ")  # X2
+        return 1
     for fa in sorted(a.glob("*.npz")):
         za, zb = np.load(fa), np.load(b / fa.name)
         ka = ["out_mask"] if fa.stem == "lat_mask" else sorted(
@@ -345,6 +348,11 @@ def cmd_compare(a, b):
             if sorted(x for x in z.files if x.startswith("out_")) != ka:
                 print(f"RESULT compare {a.name} vs {b.name}: {fa.stem} output keys != {ka}")
                 return 1
+        ia = sorted(x for x in za.files if x.startswith("in_"))         # same inputs (X2)
+        if ia != sorted(x for x in zb.files if x.startswith("in_")) or not all(
+                same(za[k], zb[k]) for k in ia):
+            print(f"RESULT compare {a.name} vs {b.name}: {fa.stem} inputs differ")
+            return 1
         for k in ka:
             n += 1
             if not same(za[k], zb[k]):
