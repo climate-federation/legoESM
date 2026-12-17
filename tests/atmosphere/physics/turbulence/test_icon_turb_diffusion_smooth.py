@@ -33,7 +33,10 @@ sg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sg)
 
 GAPS = json.loads(Path(__file__).with_name("icon_turb_diffusion_smooth_gaps.json").read_text())
-CALLS = {c["file"]: (c, a) for c, _, a in sg.turbdiff_calls(PV / "banked")}
+# the banked inputs' ICON-undefined elements (sentinels, never read: the hard limit is
+# bitwise with them in) set to 0, so derivatives through them are finite
+CALLS = {c["file"]: (c, {k: jnp.where(jnp.isfinite(v), v, 0.0) for k, v in a.items()})
+         for c, _, a in sg.turbdiff_calls(PV / "banked")}
 DEFAULTS = {"limiter_rel_width": 0.01, "positive_part_rel_width": 0.01,
             "comparison_rel_width": 0.01}
 STATE = ("u", "v", "t", "qv", "qc", "tke", "tkvm", "tkvh", "rcld", "t_g", "qv_s", "ps")
@@ -79,7 +82,7 @@ def _relative_fn(name, widths, override=None):
     run = sg.diff_fn(it.IconTurbConfig()._replace(**widths), c)
 
     def f(*us):
-        out = run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(state, us)}))._asdict()
+        out = sg.defined(c, run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(state, us)})))
         return jnp.concatenate([(out[k] * norm[k]).ravel() for k in sorted(norm)])
     return f, tuple(jnp.zeros_like(a[k]) for k in state)
 
@@ -108,9 +111,9 @@ def test_gradients_at_the_default(field, name):
 def test_eager_vs_jit_parity_at_the_default():
     c, a = CALLS["05_turbdiff.npz"]
     run = sg.diff_fn(it.IconTurbConfig(), c)
-    jit_out = jax.jit(run)(a)._asdict()
+    jit_out = sg.defined(c, jax.jit(run)(a))
     with jax.disable_jit():
-        eager = run(a)._asdict()
+        eager = sg.defined(c, run(a))
     for k, v in jit_out.items():
         np.testing.assert_allclose(np.asarray(eager[k]), np.asarray(v),
                                    rtol=1e-9, atol=1e-18, err_msg=k)
@@ -133,8 +136,7 @@ def test_edge_states_have_finite_gradients():
                  if hasattr(v, "dtype") and jnp.issubdtype(v.dtype, jnp.floating))
 
     def f(x):
-        out = run(dict(a, **x))._asdict()
-        return sum(jnp.sum(v) for v in out.values() if v is not None)
+        return sum(jnp.sum(v) for v in sg.defined(c, run(dict(a, **x))).values())
     assert np.isfinite(float(jax.jit(f)({k: a[k] for k in keys})))
     g = jax.jit(jax.grad(f))({k: a[k] for k in keys})
     bad = [k for k in keys if not np.isfinite(np.asarray(g[k])).all()]

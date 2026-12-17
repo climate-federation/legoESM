@@ -77,20 +77,23 @@ def call_fn(cfg, c):
                                  ltkeinp=bool(c["ltkeinp"]), igz0inp=c["igz0inp"], **a)
 
 
+def defined(c, out):
+    """The outputs (namedtuple) as a dict without None; on turbdiff the elements ICON leaves
+    undefined (the banked inputs' sentinels, passed through; run_oracle._undefined_ok, as
+    compare_port masks them) set to 0."""
+    out = {k: v for k, v in out._asdict().items() if v is not None}
+    if c["routine"] != "turbdiff":
+        return out
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from run_oracle import _undefined_ok
+    return {k: jnp.where(_undefined_ok(f"out_{k}", v, c["linit"], set()), 0.0, v)
+            for k, v in out.items()}
+
+
 def run(widths, c, a):
-    """Outputs as numpy; on turbdiff the elements ICON leaves undefined (the banked inputs'
-    sentinels, passed through; run_oracle._undefined_ok, as compare_port masks them) set
-    to 0."""
     cfg = it.IconTurbConfig()._replace(**widths)
     fn = diff_fn if c["routine"] == "turbdiff" else call_fn
-    out = {k: np.asarray(v) for k, v in jax.jit(fn(cfg, c))(a)._asdict().items()
-           if v is not None}
-    if c["routine"] == "turbdiff":
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from run_oracle import _undefined_ok
-        out = {k: np.where(_undefined_ok(f"out_{k}", v, c["linit"], set()), 0.0, v)
-               for k, v in out.items()}
-    return out
+    return {k: np.asarray(v) for k, v in defined(c, jax.jit(fn(cfg, c))(a)).items()}
 
 
 def default_widths():

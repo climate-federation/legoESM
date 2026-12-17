@@ -326,7 +326,8 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         upd, eff = tu.calc_impl_vert_diff(disc, expl, impl, invs_mom, invs_fac, cur)
         if len_scale is not None:
             lsc = lsc.at[:, kh].set(eff[:, kh])
-        scale = jnp.abs(sav[:, kf]) + jnp.abs(upd[:, kf]) + jnp.abs(cur[:, kf])   # S3
+        inc = upd[:, kf] - cur[:, kf]   # the diffusion increment: one term of the scale (Z1)
+        scale = jnp.abs(sav[:, kf]) + jnp.abs(inc)
         upd = sav[:, kf] + upd[:, kf] - cur[:, kf]
         upd = sw.pos(fmax(upd, 0.0), upd, scale)
         tketens = tketens.at[:, kf].set((sqrt_zero_subgradient(2.0 * upd) - tk[:, kf]) * fr_tke)
