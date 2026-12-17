@@ -35,7 +35,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 
 ## Scope (vote V7)
 
-Ported (stage 1: 23 of the 90 inventory routines fully, 2 vertical parts; inventory notes say which):
+Ported (stage 1: 22 of the 90 inventory routines fully, 2 vertical parts, `prepare_diffusion_matrix_mp` covered in working precision only (its mixed-precision build is not oracle-tested); inventory notes say which):
 `Smagorinsky_init` (`compute_mixing_length`, `compute_scaling_factor_louis`), `Smagorinsky_model`,
 `stability_term_classic`, `stability_term_louis`, `diffuse_vertical_explicit`,
 `diffuse_vertical_implicit`, `compute_flux_x`, `compute_static_energy`,
@@ -268,3 +268,8 @@ on both trees when run alone (job 11797875), so they are load-dependent, not thi
 V40 review (head c0191ac12c): GLM FIX: abs_tanh's tangent formed y * sech^2 with y = x/width = +-inf
 (e.g. float32 x = 1e20, width 2e-19) -> inf * 0; y is now masked beyond saturation (measured: old rule
 NaN, new 1.0; regression added, fwd and rev). Tangents elsewhere unchanged (sech^2 = 0 there).
+V40 review (head c0191ac12c), codex FIX: (1) same as GLM's, fixed above; (2) `sign_tanh`'s VJP divided the
+cotangent by width before sech^2 (float32 cotangent 1e21, width 2e-19 -> inf; true 1.87e27); the slope
+sech^2/width is now formed first (measured: old inf, new 1.8715e27; VJP regression added).
+Inventory recount: 22 routines fully ported (not 23 as written earlier; `prepare_diffusion_matrix_mp` is
+covered in working precision only), 2 vertical parts; smoothed-routine notes now say bitwise at the hard limit.

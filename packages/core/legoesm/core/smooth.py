@@ -366,7 +366,7 @@ def _sign_tanh_smooth(x, width):
 def _sign_tanh_smooth_jvp(width, primals, tangents):
     (x,), (dx,) = primals, tangents
     y = x / width
-    return _tanh_saturated(y), (_sech2_saturated(y) * dx) / width
+    return _tanh_saturated(y), (_sech2_saturated(y) / width) * dx    # slope first: also in the VJP
 
 
 def abs_tanh(x: jax.Array, width: float) -> jax.Array:

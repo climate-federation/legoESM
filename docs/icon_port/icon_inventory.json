@@ -4000,7 +4000,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (positive_part / limiter / ri_abs / comparison), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
@@ -4010,7 +4010,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (positive_part_rel_width), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
@@ -4020,7 +4020,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (limiter_rel_width, ri_abs_width), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
@@ -4480,7 +4480,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (limiter_rel_width (km_min floor)), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",

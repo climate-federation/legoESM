@@ -451,6 +451,8 @@ def test_abs_and_sign_tanh_float32_forward_mode_no_nan():
     x = jnp.float32(15.0 * w)
     _, t = jax.jvp(lambda v: sign_tanh(v, w), (x,), (dx,))
     np.testing.assert_allclose(float(t), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)
+    _, vjp = jax.vjp(lambda v: sign_tanh(v, w), x)        # codex: cotangent / width overflowed
+    np.testing.assert_allclose(float(vjp(dx)[0]), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)
 
 
 def test_abs_and_sign_tanh_custom_jvp_check_grads():
