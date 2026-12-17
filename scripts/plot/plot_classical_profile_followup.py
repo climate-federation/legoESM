@@ -1,0 +1,139 @@
+"""Lead-5 evidence figures. Inputs are explicitly named in a run manifest."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from pathlib import Path
+
+from scripts.plot.plot_classical_profile_review import OKABE_ITO
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("manifest", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    a = p.parse_args()
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+    import yaml
+
+    paths = json.loads(a.manifest.read_text())
+    data = {k: json.loads(Path(v).read_text()) for k, v in paths.items()}
+    base = data.get("vg") or data.get("fwd") or data["setup"]
+    stamp = f"{base['model_sha'][:10]} | {base['date_utc'][:10]} UTC"
+    a.out.mkdir(parents=True, exist_ok=True)
+    metadata = {"Description": json.dumps(paths)}
+
+    def save(fig, filename, title, n):
+        fig.suptitle(f"{title}\n{stamp} | n={n}", fontsize=10)
+        fig.tight_layout(rect=(0, 0, 1, .9))
+        fig.savefig(a.out / filename, dpi=160, metadata=metadata)
+        plt.close(fig)
+
+    if "vg" in data:
+        scenes = data["vg"]["scenes"]
+        zeros = sorted({r["index"] for s in scenes for r in s["gradient_leaves"] if not r["nonzero"]})
+        first = {r["index"]: r for r in scenes[0]["gradient_leaves"]}
+        matrix = [[next(r for r in s["gradient_leaves"] if r["index"] == i)["nonzero"]
+                   for s in scenes] for i in zeros]
+        fig, ax = plt.subplots(figsize=(12, max(4, len(zeros) * .32)))
+        if zeros:
+            from matplotlib.colors import ListedColormap
+            ax.imshow(matrix, aspect="auto", cmap=ListedColormap([OKABE_ITO[7], OKABE_ITO[2]]), vmin=0, vmax=1)
+            ax.set_yticks(range(len(zeros)), [f"{i}: {first[i]['path']}" for i in zeros], fontsize=7)
+            ax.set_xticks(range(len(scenes)), [f"2015 day {s['scene'][1]} 00 UTC" for s in scenes])
+        ax.set_xlabel("Scene (grey = exact zero; green = nonzero gradient)")
+        ax.set_ylabel("Zero-based parameter leaf index and path")
+        save(fig, "zero_gradient_intersection.png", "Observed gradient reachability; no freeze decision", f"{len(scenes)} scenes")
+        with (a.out / "gradient_leaves.tsv").open("w") as fh:
+            writer = csv.writer(fh, delimiter="\t")
+            writer.writerow(["day2015", "index", "path", "finite", "nonzero", "max_abs_raw_gradient"])
+            for scene in scenes:
+                writer.writerows([[scene["scene"][1], r["index"], r["path"], r["finite"], r["nonzero"], r["max_abs"]]
+                                   for r in scene["gradient_leaves"]])
+    traces = [(name, data[name]) for name in ("fwd_trace", "vg_trace") if name in data]
+    if traces:
+        fig, axes = plt.subplots(len(traces), 3, figsize=(15, 4 * len(traces)), squeeze=False)
+        for (name, trace), row in zip(traces, axes):
+            top = trace["kernels"][:10]
+            labels = [r["short_names"][0][:45] for r in top][::-1]
+            row[0].barh(labels, [r["share"] * 100 for r in top][::-1], color=OKABE_ITO[4])
+            row[0].set_xlabel("Share of summed GPU kernel duration (%)")
+            row[0].set_title(f"{name}: {trace['kernel_executions']:,} executions", fontsize=9)
+            vals = trace["kernel_duration_us"]
+            row[1].bar(list(vals), list(vals.values()), color=OKABE_ITO[2])
+            row[1].set_yscale("log")
+            row[1].set_ylabel("Kernel invocation duration (µs, log scale)")
+            row[1].set_title(f"Top-10 names {100*trace['top10_name_share']:.2f}%; individual {100*trace['top10_invocation_share']:.3f}%", fontsize=9)
+            lib = trace["library_name_share"]
+            row[2].barh(list(lib), [x * 100 for x in lib.values()], color=OKABE_ITO[0])
+            row[2].set_xlabel("Name-identified share of kernel duration (%)")
+            row[2].set_title("Other/unresolved is not proven non-library", fontsize=9)
+        save(fig, "kernel_runtime_distribution.png", "Warm single-GPU CUDA capture; runtime executions, not static bounds", f"{len(traces)} one-call captures")
+        fig, axes = plt.subplots(1, len(traces), figsize=(8 * len(traces), 6), squeeze=False)
+        for (name, trace), ax in zip(traces, axes[0]):
+            items = sorted(trace["component_kernel_s"].items(), key=lambda x: x[1])
+            ax.barh([x[0] for x in items], [x[1] for x in items], color=OKABE_ITO[4])
+            ax.set_xlabel("Summed GPU kernel seconds (overlap included)")
+            ax.set_title(f"{name}; union/span={trace['kernel_busy_fraction']:.1%}", fontsize=9)
+        save(fig, "runtime_source_attribution.png", "Biased single-source fused-kernel ownership; ambiguous/unmatched retained", f"{len(traces)} captures")
+    if "fwd" in data:
+        fig, ax = plt.subplots(figsize=(8, 4))
+        labels, values = [], []
+        if "vg" in data:
+            labels.append("production-policy FWD − VG")
+            values.append(abs(data["fwd"]["loss"] - data["vg"]["scenes"][0]["loss"]))
+        if "ulp_loss_delta" in data["fwd"]:
+            labels.append("FWD one-ulp IC sensitivity")
+            values.append(abs(data["fwd"]["ulp_loss_delta"]))
+        if "fp64_fwd" in data and "fp64_vg" in data:
+            labels.append("fp64-policy FWD − VG")
+            values.append(abs(data["fp64_fwd"]["loss"] - data["fp64_vg"]["loss"]))
+        ax.barh(labels, values, color=OKABE_ITO[:len(values)])
+        ax.set_xscale("symlog", linthresh=1e-12)
+        ax.axvline(1e-12, color=OKABE_ITO[5], linestyle="--", label="registered fp64 bar")
+        ax.set_xlabel("Absolute loss difference (dimensionless, symlog)")
+        ax.legend()
+        save(fig, "loss_precision_discriminator.png", "Primal-loss precision/sensitivity discriminator", "1 scene per arm")
+    if "on_census" in data and "off_census" in data:
+        fig, axes = plt.subplots(1, 2, figsize=(9, 4))
+        for ax, label in zip(axes, ("Total", "ZM-attributed")):
+            values = [r["kernel_upper_bound"] if label == "Total" else
+                      sum(v["kernels"] for v in r["rows"] if v["component"] == "ZM")
+                      for r in (data["on_census"], data["off_census"])]
+            ax.bar(["ZM on", "convection off"], values, color=[OKABE_ITO[4], OKABE_ITO[0]])
+            ax.set_ylabel("Static kernel calls / loss execution (upper bound)")
+            ax.set_title(label)
+            ax.set_ylim(0, max(values) * 1.15 if max(values) else 1)
+            for i, v in enumerate(values):
+                ax.text(i, v, f"{v:,}", ha="center", va="bottom")
+        save(fig, "convection_static_ablation.png", "Compile-only ablation includes fusion/tree changes; not runtime cost", "2 compiled VG programs")
+    fig, ax = plt.subplots(figsize=(8, 4))
+    cl = base["resolved_classical"]
+    ax.axis("off")
+    ax.text(.05, .75, f"Resolved bulk scheme: {cl['surface_bulk']}\n"
+            f"ERA5 surface fluxes prescribed: {base['prescribed_surface_fluxes']}\n"
+            "Zero surface-attributed kernels does not establish zero surface cost.",
+            color=OKABE_ITO[4], transform=ax.transAxes)
+    ax.text(.05, .15, "Selector evidence only; component time unit: seconds (UNMEASURED here)", transform=ax.transAxes)
+    save(fig, "surface_resolved_configuration.png", "Surface attribution requires the actual resolved forcing path", "1 resolved config")
+    decks = Path(__file__).resolve().parents[2] / "config/wb/campaign"
+    thin = yaml.safe_load((decks / "spectral_t63_cam6_tier3_v10_thin_proposal.yaml").read_text())
+    fig, ax = plt.subplots(figsize=(10, 4))
+    for i, year in enumerate(range(2015, 2020)):
+        dates = [np.datetime64(f"{y}-01-01") + np.timedelta64(day, "D") for y, day, _ in thin["train_windows"] if y == year]
+        day_of_month = [int(str(d)[-2:]) for d in dates]
+        ax.plot(range(1, 13), day_of_month, "o-", color=OKABE_ITO[i], label=str(year))
+    ax.set_xlabel("Calendar month (1–12)")
+    ax.set_ylabel("Proposed initialization day of month (day)")
+    ax.set_ylim(0, 29)
+    ax.legend(ncol=5)
+    save(fig, "thin_staggered_calendar.png", "Reduced-budget training: expected undertraining; evaluation unchanged", "60 proposed windows; no training")
+    print("FOLLOWUP_FIGURES_COMPLETE", a.out)
+
+
+if __name__ == "__main__":
+    main()

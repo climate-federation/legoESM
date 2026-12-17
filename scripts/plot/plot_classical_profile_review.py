@@ -11,6 +11,10 @@ OKABE_ITO = ["#E69F00", "#56B4E9", "#009E73", "#F0E442",
              "#0072B2", "#D55E00", "#CC79A7", "#999999"]
 
 
+def stacked_upper_limit(totals):
+    return max(totals) * 1.08 if max(totals) else 1
+
+
 def profile_rows(fwd=None, vg=None):
     if fwd is not None or vg is not None:
         if fwd is None or vg is None:
@@ -142,7 +146,7 @@ def main(argv=None):
             values = [indexed.get((c, direction), 0) for c in ordered]
             axes[1].barh(ordered, values, left=left, label=direction, color=color)
             left = [a + b for a, b in zip(left, values)]
-        axes[1].set_xlim(0, max(left) * 1.08 if max(left) else 1)
+        axes[1].set_xlim(0, stacked_upper_limit(left))
         axes[1].legend(title="Compiler metadata direction", fontsize=8)
     axes[1].set_title("Upper bounds exclude FFT/BLAS/communication; not seconds", fontsize=9)
     fig.suptitle(f"Component evidence — {stamp}\nn={int(kernels is not None)} compiled loss programs; historical sample count unknown",

@@ -10,7 +10,7 @@ import yaml
 from scripts.bench.profile_wb_classical import measure, stage_spec, gradient_records
 from scripts.bench.bench_speedy_vs_spectral import build_case
 from scripts.bench.count_wb_kernel_launches import component, count
-from scripts.plot.plot_classical_profile_review import profile_rows
+from scripts.plot.plot_classical_profile_review import profile_rows, stacked_upper_limit
 
 
 def test_production_curriculum_stage_selection():
@@ -140,6 +140,11 @@ def test_cuda_trace_duration_join_overlap_and_missing_source(tmp_path):
         db.execute('DELETE FROM CUPTI_ACTIVITY_KIND_KERNEL')
     with pytest.raises(ValueError, match="nonempty"):
         analyze(dbpath, symbols)
+
+
+def test_stacked_limit_includes_a_planted_dominant_sedimentation_bar():
+    assert stacked_upper_limit([5, 2000000, 3]) > 2000000
+    assert stacked_upper_limit([0, 0]) == 1
 
 
 @pytest.fixture
