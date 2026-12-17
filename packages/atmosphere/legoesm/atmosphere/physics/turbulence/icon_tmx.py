@@ -131,8 +131,11 @@ __physics_contract__ = {
         "so an upward flux is negative and moistens/warms the column); the CO2 tracer "
         "(itrac 4) uses +flux. No flux through the model top."
     ),
-    # column totals change only by the surface flux; energy closes for dissipation_factor = 1
-    # (ICON default), else (1 - f) of the diffused kinetic energy leaves the budget, as in ICON (V31)
+    # column totals change only by the surface flux.  Energy: the diffused energy variable is
+    # conserved; the KE-dissipation heat is converted with ICON's cvair (the caller's heat
+    # capacity), so internal energy closes exactly only for dissipation_factor = 1 and an
+    # unchanged cv (moisture diffusion changes cv at O(dq) in the same step, as in ICON); for
+    # f < 1, (1 - f) of the diffused kinetic energy leaves the budget, as in ICON (V31)
     "conserves": ["tracer", "energy"],
     "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_aes/tmx, libiconmath a66ba16b",
@@ -344,6 +347,7 @@ def eddy_viscosity_to_cell(cfg, km_ic):
 
 def eddy_viscosity_tmx(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice):
     """``Compute_diagnostics`` closure branch: Smagorinsky, or the constant viscosity."""
+    validate_config(cfg)          # both branches (codex round 10)
     if cfg.use_km_const:
         return constant_eddy_viscosity(rho_ic, cfg.km_const, rturb_prandtl(cfg))
     return smagorinsky_model(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice)
@@ -534,7 +538,9 @@ def update_energy_tendencies(dtime, dissipation_factor, mair, cvair, q_snocpymlt
     layer, added to the temperature tendency as ``heating / cvair``.  Returns
     ``(heating, dissip_ke, tend_ta, new_ta)``.  Only the fraction ``f = dissipation_factor``
     of the kinetic energy the wind diffusion removes becomes heat; ``(1 - f)`` of it leaves
-    the column energy budget, as in ICON (vote V31)."""
+    the column energy budget, as in ICON (vote V31).  The heat is converted with ``cvair``
+    as supplied (ICON's denominator); if moisture diffusion changed the air's cv in the same
+    step, the internal-energy change differs from ``heating`` by ``cv_new / cv``."""
     rdtime = 1.0 / dtime
     dke = 0.5 * mair * dissipation_factor * rdtime * (
         _pow(u, 2.0) - _pow(u_new, 2.0) + _pow(v, 2.0) - _pow(v_new, 2.0))

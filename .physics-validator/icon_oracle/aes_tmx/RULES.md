@@ -223,3 +223,9 @@ Round 9 (head 12aca77329): GLM SHIP (its NaN / negative width concern is covered
 smag_constant = 0 keeps ICON's value but no gradient (old code: NaN d/dsmag_constant through the
 interior sum; test); compare_port fails on any output-schema mismatch in every mode before writing
 gaps. Both new tests fail on the round-9 head.
+Round 10 (head 859a9a7f00): GLM SHIP. codex FIX: module registered in `param_collector.SPEC_MODULES`
+(drift test: icon_tmx gone from the diff; the remaining drift, frazil / clubb_mf / five / ifs_vdf,
+fails identically on merge-base 00adb26c3f, not this port); energy contract narrowed: heat uses
+ICON's cvair denominator, so internal energy changes by heating * cv_new / cvair when moisture
+diffusion changed cv (test); smooth-mode compare fails on non-finite gaps without --gap-json;
+`eddy_viscosity_tmx` validates config before the constant-viscosity dispatch (test).

@@ -158,6 +158,9 @@ def test_kernels_reject_out_of_range_widths():
     km = jnp.ones((2, 5))
     with pytest.raises(ValueError):
         tmx.eddy_viscosity_to_cell(tmx.IconTmxConfig(limiter_rel_width=3.0), km)
+    with pytest.raises(ValueError):     # the constant-viscosity branch too (codex round 10)
+        tmx.eddy_viscosity_tmx(tmx.IconTmxConfig(use_km_const=True, positive_part_rel_width=2.0),
+                               km, km, km, km, jnp.ones(2), jnp.zeros(2), jnp.zeros(2))
 
 
 def test_mixing_length_gradient_at_zero_smag_constant():
@@ -288,6 +291,12 @@ def test_energy_budget_dissipation_factor():
         col = np.asarray(heat).sum(axis=1)
         np.testing.assert_allclose(col, f * ke_loss - z["in_q_snocpymlt"], rtol=1e-12, atol=1e-9)
         np.testing.assert_allclose(ke_loss - np.asarray(dke).sum(axis=1), (1.0 - f) * ke_loss, rtol=1e-9, atol=1e-9)
+        # codex round 10: heat is converted with the supplied cvair (ICON's denominator); if moisture
+        # diffusion changed cv in the same step, internal energy changes by heating * cv_new / cvair
+        cv_new = z["in_cvair"] * (1.0 + 1e-3)
+        du = cv_new * (np.asarray(tend) - np.asarray(tend0))
+        np.testing.assert_allclose(du, np.asarray(heat) * cv_new / z["in_cvair"], rtol=1e-9, atol=1e-12)
+        assert not np.allclose(du, np.asarray(heat), rtol=1e-6, atol=0)
     assert f == 0.6
 
 

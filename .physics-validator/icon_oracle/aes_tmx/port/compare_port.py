@@ -193,8 +193,10 @@ def main():
     if n_schema:       # schema mismatch fails every mode, before any gap report is written
         print(f"RESULT SCHEMA MISMATCH: {n_schema}")
         raise SystemExit(1)
+    if a.widths == "default" and not all(np.isfinite(v).all() for c in gaps.values() for v in c.values()):
+        print("RESULT NON-FINITE GAP")       # smooth mode runs the finite fixtures only: gaps must be finite
+        raise SystemExit(1)
     if a.gap_json:
-        assert all(np.isfinite(v).all() for c in gaps.values() for v in c.values()), "non-finite gap"
         pathlib.Path(a.gap_json).write_text(json.dumps(gaps, indent=1, allow_nan=False))
     print(f"RESULT port-vs-oracle ({a.widths}, libm={a.libm}, mutant={a.mutant}): {n_tot} arrays, "
           f"{n_tot - n_bad} BITWISE, {n_bad} differ")
