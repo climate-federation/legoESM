@@ -29,11 +29,14 @@ constants (grav, rd, cpd from `mo_physical_constants`) passed as `g`, `R_d`, `c_
 | S11 | `ztau2 + (ztau3 - ztau2) * zdelp / zdelpt` | interval empty when zdelpt = 0 | double-`where` guard (vote E3); never binds in the hard form |
 | S12 | INTENT(INOUT) `psso_gamma = MAX(psso_gamma, Gtsec)` | in place | floored copy; the oracle's in-place value checked by the compare (vote D8) |
 
-## Evidence (job 11794778, worktree f1e0e0afe8, `banked/manifest.txt`)
+## Evidence (job 11795078, worktree e0768d3d2e, `banked/manifest.txt`)
 
 - Oracle vs coverage build: 29/29 output arrays bitwise (4 fixtures x 7 outputs + lat mask).
-- Hard form (every width 0) vs oracle: 29/29 arrays BITWISE (`dudt`, `dvdt`, `taux_sfc`,
-  `tauy_sfc`, `k_envelope`, the gamma floor, `pvdis == 0`, per fixture; and the latitude mask).
+- Hard form (every width 0) vs oracle: 21/21 port outputs BITWISE (`dudt`, `dvdt`, `taux_sfc`,
+  `tauy_sfc`, `k_envelope` per fixture, and the latitude mask), plus 8 oracle-side checks
+  (ICON's in-place gamma equals MAX(gamma, 1e-7); `pvdis` identically 0), reported together
+  as 29/29 by `compare_port.py`. The bitwise claim holds under the configuration above (x64,
+  SSE4_2 without algsimp, glibc hooks, ICON constants).
 - Mutant controls (vote H4): Phillips B coefficient 0.18 -> 0.19: 13/29 bitwise, exit 4;
   breaking-top threshold 1.5 -> 1.4: 27/29 bitwise, exit 4. The compare can fail.
 - Fixtures (`run_oracle.py`, vote D9, E4): `l90_default` (14 columns, ICON namelist defaults,
@@ -66,7 +69,7 @@ side when fixtures change).
 | floor_rel_width | 3.3e-16 / 2.8e-17 / 1.2e-15 (rounding) | Ri shear floor 1.4e-4 |
 | positive_part_rel_width | 0 / 0 / 0 | Phillips ratio 0.36, zeff 0.44 |
 | speed_width_m_s | 0 / 0 / 0 | calm window 0.88 and 0.067, critical level 3.4e-8 |
-| crossing_rel_width | 0 / 0 / 0 | envelope top 0.86, Ri shear floor column 1.5e-5 |
+| crossing_rel_width | 0 / 0 / 9.2e-16 (rounding) | envelope top 0.86, Ri shear floor column 1.5e-5 |
 | tendency_cap_rel_width | 0 / 0 / 2.3e-9 | 0 |
 | all default (production) | 3.3e-16 / 6.6e-21 / 2.3e-9 | 0.88 |
 
@@ -86,7 +89,8 @@ the model top). The crossing family stays non-vacuous through the envelope-top c
 Tests: `tests/atmosphere/physics/unit/test_icon_sso.py` (bitwise subprocess, mutants, defaults,
 momentum budget, jit parity, flat column, nlev guard) and `test_icon_sso_smooth.py` (gap per
 column per field, `check_grads` order 1 rev eps 1e-6 at all-default widths on each field's
-largest-gap column, VJP default vs that field hard differs, finite gradients on every column).
+largest-gap column, VJP default vs that field hard differs, finite gradients on every column
+and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
 
 ## KNOWN DIFFERENCES
 
@@ -126,12 +130,23 @@ largest-gap column, VJP default vs that field hard differs, finite gradients on 
 | F2 | gradual-shear critical column, coverage note if zero | A | A | A | A |
 | F3 | NumPy placement replica, no own test | A | A | A | A |
 | F4 | VJP-difference check: exact inequality | A | A | B | A |
-| H1 | soft kcrit = 1 - prod(1 - c) | A | A | A | A |
-| H2 | soft kkcrith mask G | A | A | A | A |
+| H1 | soft kcrit = 1 - prod(1 - c) (superseded by I1) | A | A | A | A |
+| H2 | soft kkcrith mask G = (1 - c) anyc (superseded by I2) | A | A | A | A |
 | H3 | one speed width for all calm/critical tests | A | A | A | A |
 | H4 | two mutants (Phillips 0.19, Froude 1.4) | A | A | A | A |
 | H5 | breaking-top zero gap recorded, not iterated | A | A | B | A |
 | H6 | check_grads eps 1e-6 x64, seeded weighted loss | A | A | A | A |
+
+| I1 | critical-level survival applied once (codex review: K compounded per level) | A | A | A | A |
+| I2 | kkcrith mask G = anyc - c (codex review: weight on level 1) | A | A | A | A |
+| I3 | soft linear-segment fraction kept in [0, 1] by one-sided positive parts | A | A | A | A |
+| I4 | forward-identical NaN-gradient guards (stdh 0, calm wind, p_half[0] 0) + tests | A | A | A | A |
+| I5 | blocking-depth sqrt switched by positive_part_rel_width | A | A | A | A |
+| I6 | calm-window ZU crossing 0 in the soft band: no change, recorded | A | A | B | A |
+
+I6 note: atan(v/ZU) feeds only pi-periodic factors (sin^2, sin cos, cos^2); its derivative
+-v/(ZU^2 + v^2) is finite for v != 0; at exactly ZU = 0 autodiff of v/ZU is not finite (codex),
+a measure-zero point inside the soft calm-window band only (the hard form never has |ZU| < 0.1).
 
 Registration in `param_collector.SPEC_MODULES` is required by the existing drift test, not a choice.
 
