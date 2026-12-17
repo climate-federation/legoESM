@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import yaml
 
-from scripts.bench.profile_wb_classical import measure, stage_spec
+from scripts.bench.profile_wb_classical import measure, stage_spec, gradient_records
 from scripts.bench.bench_speedy_vs_spectral import build_case
 from scripts.bench.count_wb_kernel_launches import component, count
 from scripts.plot.plot_classical_profile_review import profile_rows
@@ -72,7 +72,7 @@ def test_thin_deck_only_changes_sampling_epoch_budget_and_validation_enable():
     windows = thin["train_windows"]
     assert len(windows) == 60 and len({tuple(w) for w in windows}) == 60
     for year in range(2015, 2020):
-        expected = [(year, int((np.datetime64(f"{year}-{m:02}-01") -
+        expected = [(year, int((np.datetime64(f"{year}-{m:02}-{1 + ((year - 2015) * 12 + m - 1) * 11 % 28:02}") -
                                np.datetime64(f"{year}-01-01")) /
                               np.timedelta64(1, "D")), 1)
                     for m in range(1, 13)]
@@ -89,6 +89,21 @@ def test_thin_deck_only_changes_sampling_epoch_budget_and_validation_enable():
     assert len(old_idx) == 7292  # Last 12 ICs target the held-out 2020 year.
     assert all(str(times[tg])[:4] != "2020" for _, _, tg in idx)
     assert stage_spec(thin, 4)[1] == 4
+
+
+def test_gradient_records_flat_paths_and_planted_zeros():
+    params = {"a": jnp.ones(2), "nested": {"b": jnp.ones(1)}}
+    grads = {"a": jnp.zeros(2), "nested": {"b": jnp.array([3.])}}
+    rows = gradient_records(params, grads)
+    assert [(r["index"], r["path"], r["nonzero"]) for r in rows] == [
+        (0, "['a']", False), (1, "['nested']['b']", True)]
+    assert rows[1]["max_abs"] == 3.
+    # A missing leaf must fail instead of assigning the next path to it.
+    with pytest.raises(ValueError, match="paths"):
+        gradient_records(params, {"a": grads["a"]})
+    rows = gradient_records(params, {"a": jnp.array([float('nan'), 0.]),
+                                     "nested": grads["nested"]})
+    assert not rows[0]["finite"]
 
 
 @pytest.fixture

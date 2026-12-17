@@ -142,6 +142,7 @@ def main(argv=None):
             values = [indexed.get((c, direction), 0) for c in ordered]
             axes[1].barh(ordered, values, left=left, label=direction, color=color)
             left = [a + b for a, b in zip(left, values)]
+        axes[1].set_xlim(0, max(left) * 1.08 if max(left) else 1)
         axes[1].legend(title="Compiler metadata direction", fontsize=8)
     axes[1].set_title("Upper bounds exclude FFT/BLAS/communication; not seconds", fontsize=9)
     fig.suptitle(f"Component evidence — {stamp}\nn={int(kernels is not None)} compiled loss programs; historical sample count unknown",

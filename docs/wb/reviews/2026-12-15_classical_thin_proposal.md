@@ -11,7 +11,7 @@ v9 is byte-unchanged. The sampling/validation differences are:
 
 | Field | v9 | Thin proposal | Codex reason |
 |---|---|---|---|
-| train_windows | Full 2015--2019 calendar | First calendar day of each month in each of 2015--2019 | 60 seasonal scenes, no random-date ambiguity, four diurnal ICs per day |
+| train_windows | Full 2015--2019 calendar | One staggered calendar day of each month in each of 2015--2019 | 60 seasonal days, four diurnal ICs per day; stagger prevents repeated month-start sampling |
 | n_val_windows | Absent (trainer resolves 0) | 24 | Run the deck's existing held-out validation; a validation block alone does not enable scoring |
 
 The proposal also explicitly spells `warm_rain_scheme: kk2000` under the
@@ -97,3 +97,17 @@ test. Old draft numbers are not the current recommendation.
 UNVERIFIED: actual GPU time at each curriculum stage; full thin-deck cache coverage;
 gradient reachability of the candidate scalars; the head/embedding contribution to convergence;
 plateau-controller implementation. Dual review PENDING. No training launched.
+
+## B-majority revision — 2026-12-18
+
+Claude B + GLM B overturn the author's original month-start A vote; Codex now
+accepts B. This is reduced-budget training. With 240 instead of 7292 ICs/pass
+and 960 instead of 29168 maximum updates, expect undertraining relative to v9.
+The unchanged held-out validation/evaluation defines the same yardstick, not
+a promise of unchanged evaluation skill. No production training approval.
+
+Exact deterministic proposal: for zero-based month index `k=12*(year-2015)+month-1`,
+choose day-of-month `1 + (11*k) % 28`. All dates exist, leap-year day-of-year
+offsets are explicit, 60 distinct windows remain. Codex vote YES to this detail;
+Claude/GLM VOTE-PENDING for the exact rule. The broad B revision already has
+a majority. All other unvoted stop-rule choices remain VOTE-PENDING.

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Profiling only. Cost is stated in preregistration/status before submission.
+# Usage: sbatch ... profile_followup.sbatch scenes|fwd|fp64|ablation WT OUT
+#SBATCH --account=bb1596
+#SBATCH --partition=gpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gpus=1
+#SBATCH --constraint=a100_80
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=128G
+#SBATCH --time=02:00:00
+#SBATCH --output=/scratch/b/b381103/nrprof/profile5/gpu_%j.out
+set -euo pipefail
+ACTION=${1:?scenes, fwd, fp64, ablation}
+WT=${2:?instrument worktree}
+OUT=${3:?output root}/$SLURM_JOB_ID
+SNAP=/work/bd1083/b309178/diffESM/legoesm_pg/wbsurface_frozen/cls_7e641f9efd
+PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
+NSYS=/sw/spack-levante/cuda-13.2.1-7d6sgk/bin/nsys
+mkdir -p "$OUT"
+cd "$SNAP"
+export PYTHONPATH="$(ls -d "$SNAP"/packages/*/ | tr '\n' ':')$SNAP/src:$WT:$SNAP"
+export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+export LEGOESM_JIT_CACHE_DIR="" JAX_ENABLE_COMPILATION_CACHE=false PYTHONUNBUFFERED=1
+export OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1
+export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
+BASE=("$PY" -u "$WT/scripts/bench/profile_wb_classical.py" --model-sha
+  7e641f9efd3c853f68369f9ff1f91e1b7ad6f9d8 --deck
+  config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml --devices 1 --repeats 1)
+sha256sum "$WT/scripts/bench/profile_wb_classical.py" config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml > "$OUT/inputs.sha256"
+case "$ACTION" in
+  scenes)
+    "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+      --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
+      --output="$OUT/vg_trace" "${BASE[@]}" --mode vg --scene-days 0 90 181 \
+      --capture-cuda --out "$OUT/vg.json"
+    ;;
+  fwd)
+    "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+      --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
+      --output="$OUT/fwd_trace" "${BASE[@]}" --mode fwd --capture-cuda \
+      --fwd-ulp --out "$OUT/fwd.json"
+    ;;
+  fp64)
+    "${BASE[@]}" --mode fwd --fp64 --out "$OUT/fp64_fwd.json"
+    "${BASE[@]}" --mode vg --fp64 --out "$OUT/fp64_vg.json"
+    ;;
+  ablation)
+    "${BASE[@]}" --mode vg --compile-only --convection-off --out "$OUT/off.json"
+    ;;
+  *) exit 2 ;;
+esac
+printf 'PROFILE_FOLLOWUP_COMPLETE %s\n' "$ACTION"

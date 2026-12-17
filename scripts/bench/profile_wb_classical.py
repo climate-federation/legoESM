@@ -50,8 +50,21 @@ def main(argv=None):
     p.add_argument("--adjoint-steps", type=int, default=6)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--shape-only", action="store_true")
+    p.add_argument("--compile-only", action="store_true")
+    p.add_argument("--scene-days", type=int, nargs="+", default=[0])
+    p.add_argument("--capture-cuda", action="store_true",
+                   help="CUDA profiler API capture of one warm call, first scene only")
+    p.add_argument("--fp64", action="store_true")
+    p.add_argument("--fwd-ulp", action="store_true",
+                   help="FWD sensitivity: move each floating IC entry one ulp toward +inf")
+    p.add_argument("--convection-off", action="store_true",
+                   help="compile-only ablation using the factory's explicit unfilled-family escape")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
+    if a.convection_off and not a.compile_only:
+        p.error("convection ablation is compile-only")
+    if a.fwd_ulp and a.mode != "fwd":
+        p.error("ulp sensitivity is FWD only")
     if a.devices < 1 or a.repeats < 1 or a.adjoint_steps < 1:
         p.error("devices, repeats and adjoint-steps must be positive")
     # Apply the pinned runtime's NVIDIA defaults before distributed/PJRT
@@ -83,13 +96,26 @@ def main(argv=None):
     import jax.numpy as jnp
     import numpy as np
     import yaml
-    from legoesm.core.precision import get_policy
+    from legoesm.core.precision import get_policy, set_policy, PrecisionPolicy
     from legoesm.training import scale_build as sb
     from evaluations.wb_forecast import diagnose_headline_fields
 
     # Match the production launcher: x64 enabled, policy not overridden.
     # Forcing fp64 here changes sigma construction and the state-cache tag.
     yml = yaml.safe_load(Path(a.deck).read_text())
+    if a.fp64:
+        set_policy(PrecisionPolicy.fp64())
+        # Explicit precision-only diagnostic; production deck remains unchanged.
+        yml["classical"]["rrtmgp_compute_fp32"] = False
+    if a.convection_off:
+        from legoesm.training import aimip_params
+        original_factory = aimip_params.make_aimip_classical_spectral_physics
+
+        def ablation_factory(*args, **kwargs):
+            return original_factory(*args, **kwargs, allow_unfilled_families=True)
+
+        aimip_params.make_aimip_classical_spectral_physics = ablation_factory
+        yml["classical"]["convection"] = "none"
     leads, n_segs = stage_spec(yml, a.stage)
     cfg = wb.build_scale_config_from_args([
         "--config", a.deck, "--mode", "physics", "--training-core", "spectral",
@@ -120,6 +146,8 @@ def main(argv=None):
     t0 = time.perf_counter()
     _, grid, sigma, params, make_seg, loss_config, dt = sb.build_mode_components(
         cfg, yml, column_mesh=mesh)
+    report["resolved_classical"] = yml["classical"]
+    report["prescribed_surface_fluxes"] = yml.get("era5_surface_fluxes", False)
     report["build_s"] = time.perf_counter() - t0
     steps = int(leads[0] * 3600 / dt)
     if a.adjoint_steps > steps:
@@ -134,6 +162,9 @@ def main(argv=None):
     make_seg(params)  # Existing probe's table warmup, outside all traces.
     report["table_warmup_s"] = time.perf_counter() - t0
     arr, static = eqx.partition(params, eqx.is_inexact_array)
+    if a.fp64:
+        arr = jax.tree.map(lambda x: x.astype(jnp.float64)
+                           if eqx.is_inexact_array(x) else x, arr)
     leaves = jax.tree.leaves(arr)
     report["trainable_arrays"] = len(leaves)
     report["trainable_scalars"] = sum(int(np.size(x)) for x in leaves)
@@ -151,11 +182,19 @@ def main(argv=None):
     setup_out = a.out.with_name(f"{a.out.stem}_setup_rank{jax.process_index()}.json")
     setup_out.write_text(json.dumps(report, indent=2))
     print("PROFILE_SETUP_COMPLETE", setup_out, flush=True)
+    # The persistent store is explicitly fp32, with fp32 sigma in its key.
+    # Validate that original store under its own policy, then upcast the
+    # validated scene for the precision diagnostic; never alias cache tags.
+    sample_sigma = sigma
+    if a.fp64:
+        from legoesm.grids.vertical import create_sigma_coordinate
+        sample_sigma = create_sigma_coordinate(sigma.n_levels, dtype=jnp.float32)
+        set_policy(PrecisionPolicy.fp32())
     # One requested training scene; no synthetic substitute or deck mutation.
     # Four ICs of this one-day window are enumerated, sample 0 alone is read.
-    sample_yml = dict(yml, train_windows=[[2015, 0, 1]])
+    sample_yml = dict(yml, train_windows=[[2015, a.scene_days[0], 1]])
     t0 = time.perf_counter()
-    samples = sb.load_era5_samples(cfg, sample_yml, grid, sigma, host_resident=True)
+    samples = sb.load_era5_samples(cfg, sample_yml, grid, sample_sigma, host_resident=True)
     report["sample_list_s"] = time.perf_counter() - t0
     t0 = time.perf_counter()
     sample = samples[0]
@@ -163,7 +202,12 @@ def main(argv=None):
     t0 = time.perf_counter()
     sample = samples[0]
     report["cached_sample_read_s"] = time.perf_counter() - t0
-    report["scene"] = [2015, 0, "00UTC"]
+    if a.fp64:
+        set_policy(PrecisionPolicy.fp64())
+        sample = jax.tree.map(lambda x: x.astype(jnp.float64)
+                             if hasattr(x, "dtype") and np.issubdtype(x.dtype, np.floating)
+                             else x, sample)
+    report["scene"] = [2015, a.scene_days[0], "00UTC"]
     if mesh is None:
         place_sample, place_rep, in_trace_rep = jax.device_put, jax.device_put, lambda x: x
     else:
@@ -172,6 +216,16 @@ def main(argv=None):
     t0 = time.perf_counter()
     sample, arr = jax.block_until_ready((place_sample(sample), place_rep(arr)))
     report["placement_s"] = time.perf_counter() - t0
+    report["sample_leaf_dtypes"] = sorted({str(x.dtype) for x in jax.tree.leaves(sample)
+                                           if hasattr(x, "dtype")})
+    if a.devices == 1:
+        digest = hashlib.sha256()
+        for path, leaf in jax.tree_util.tree_leaves_with_path((arr, sample)):
+            data = np.asarray(leaf)
+            digest.update(jax.tree_util.keystr(path).encode())
+            digest.update(str((data.shape, data.dtype)).encode())
+            digest.update(data.tobytes())
+        report["parameters_and_sample_sha256"] = digest.hexdigest()
     report["shardings"] = sorted({str(x.sharding) for x in jax.tree.leaves(sample)
                                        if hasattr(x, "sharding")})
     sigma_full = jnp.asarray(sigma.sigma_full)
@@ -215,25 +269,78 @@ def main(argv=None):
             f"{a.out.stem}_compiled_rank{jax.process_index()}.json")
         compiled_out.write_text(json.dumps(report, indent=2))
         print("PROFILE_COMPILE_COMPLETE", compiled_out, flush=True)
-        elapsed, result = measure(compiled, (arr, sample), a.repeats + 1)
-        report.update(first_s=elapsed[0], warm_s=elapsed[1:],
-                      warm_median_s=float(np.median(elapsed[1:])))
-        value = result if a.mode == "fwd" else result[0]
-        report["loss"] = float(value)
-        if not np.isfinite(report["loss"]):
-            raise RuntimeError("nonfinite loss; timing not accepted")
-        if a.mode == "vg":
-            # Reduction on device: a global gradient may be non-addressable.
-            grad = jax.tree.leaves(result[1])
-            report["nonfinite_grad_arrays"] = sum(
-                not bool(jnp.all(jnp.isfinite(x))) for x in grad)
-            report["nonzero_grad_arrays"] = sum(bool(jnp.any(x != 0)) for x in grad)
-            if report["nonfinite_grad_arrays"]:
-                raise RuntimeError("nonfinite gradient; timing not accepted")
+        if a.compile_only:
+            print("PROFILE_COMPILE_ONLY_COMPLETE", compiled_out, flush=True)
+            return
+        scenes = []
+        for scene_i, day in enumerate(a.scene_days):
+            if scene_i:
+                samples = sb.load_era5_samples(
+                    cfg, dict(yml, train_windows=[[2015, day, 1]]), grid, sigma,
+                    host_resident=True)
+                sample = jax.block_until_ready(place_sample(samples[0]))
+            elapsed, result = measure(compiled, (arr, sample), a.repeats + 1)
+            scene = dict(scene=[2015, day, "00UTC"], first_s=elapsed[0],
+                         warm_s=elapsed[1:], warm_median_s=float(np.median(elapsed[1:])))
+            if a.capture_cuda and scene_i == 0:
+                import ctypes
+                import glob
+                import sys
+                libs = glob.glob(str(Path(sys.prefix) / "lib/python*/site-packages/nvidia/cuda_runtime/lib/libcudart.so*"))
+                if not libs:
+                    raise RuntimeError("no installed CUDA runtime library for profiler API")
+                cudart = ctypes.CDLL(sorted(libs)[0])
+                if cudart.cudaProfilerStart() != 0:
+                    raise RuntimeError("cudaProfilerStart failed")
+                capture_elapsed, result = measure(compiled, (arr, sample), 1)
+                if cudart.cudaProfilerStop() != 0:
+                    raise RuntimeError("cudaProfilerStop failed")
+                scene["captured_call_s"] = capture_elapsed[0]
+            value = result if a.mode == "fwd" else result[0]
+            scene["loss"] = float(value)
+            if not np.isfinite(scene["loss"]):
+                raise RuntimeError("nonfinite loss; timing not accepted")
+            if a.fwd_ulp:
+                ic, targets, forcing = sample
+                def next_ulp(x):
+                    if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating):
+                        return jnp.nextafter(x, jnp.full_like(x, jnp.inf))
+                    return x
+                perturbed = jax.block_until_ready((jax.tree.map(next_ulp, ic), targets, forcing))
+                ulp_s, ulp_value = measure(compiled, (arr, perturbed), 1)
+                scene.update(ulp_loss=float(ulp_value), ulp_s=ulp_s[0],
+                             ulp_loss_delta=float(ulp_value) - scene["loss"])
+            if a.mode == "vg":
+                scene["gradient_leaves"] = gradient_records(arr, result[1])
+                scene["nonfinite_grad_arrays"] = sum(not r["finite"] for r in scene["gradient_leaves"])
+                scene["nonzero_grad_arrays"] = sum(r["nonzero"] for r in scene["gradient_leaves"])
+                if scene["nonfinite_grad_arrays"]:
+                    raise RuntimeError("nonfinite gradient; timing not accepted")
+            scenes.append(scene)
+            # Keep completed scenes if a later cache/data gate fails.
+            report.update(scene)
+            report["scenes"] = scenes
+            scene_out = a.out.with_name(f"{a.out.stem}_day{day}_rank{jax.process_index()}.json")
+            scene_out.write_text(json.dumps(report, indent=2))
+            print("PROFILE_SCENE_COMPLETE", scene_out, flush=True)
     report["status"] = "shape_validated" if a.shape_only else "complete"
     out = a.out.with_name(f"{a.out.stem}_rank{jax.process_index()}.json")
     out.write_text(json.dumps(report, indent=2))
     print("PROFILE_COMPLETE " + str(out), flush=True)
+
+
+def gradient_records(params, grads):
+    """Flat leaf identity and device reductions; never gather global arrays."""
+    import jax
+    import jax.numpy as jnp
+    p, p_tree = jax.tree_util.tree_flatten_with_path(params)
+    g, g_tree = jax.tree_util.tree_flatten_with_path(grads)
+    if p_tree != g_tree or [x[0] for x in p] != [x[0] for x in g]:
+        raise ValueError("gradient leaf paths differ from parameter paths")
+    return [dict(index=i, path=jax.tree_util.keystr(path), shape=list(x.shape),
+                 dtype=str(x.dtype), finite=bool(jnp.all(jnp.isfinite(x))),
+                 nonzero=bool(jnp.any(x != 0)), max_abs=float(jnp.max(jnp.abs(x))))
+            for i, (path, x) in enumerate(g)]
 
 
 if __name__ == "__main__":
