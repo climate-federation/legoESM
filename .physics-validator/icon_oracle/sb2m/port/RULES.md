@@ -274,6 +274,8 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V91 | gradient fixtures | a/a/a | 4 mcrph_ice_dt30 columns with that field's largest gap, relative perturbation of the 15 state inputs; FD convergence + check_grads rev order 1 (FD sweep fallback); VJP differs from the field-hard one |
 | V92 | closure tolerance at the default | a/a/a | 1e-12 x column water, as the hard limit |
 | V93 | closure non-vacuity | a/a/a | dropping the hail F_now term must fail on the ice fixtures |
+| V94 | D_min file attribute check: raise ValueError on mismatch rather than regenerating like ICON (retro vote; was UNASKED in S4) | a/a/a | keep the raise (file is sha256-pinned; ICON's fallback generator is off the default path). Votes: codex votes/v94_codex.out, GLM, Claude |
+| V95 | tracker rows for the S3 helpers particle_velocity x2, diffusivity, e_es marked ported/oracle_match/tested (retro vote; was UNASKED in S3) | a/a/a | keep them true, with the per-call oracle job note (11797180 / 11797800) |
 
 ## KNOWN DIFFERENCES / notes
 
@@ -413,8 +415,8 @@ attributed (jobs 11804663, 11804667) and are genuine, not wrong-direction switch
   1e-9 band of the single-term positive parts (_pos0 / _entry_clip, V83) is wider than the 1e-15
   cloud values there.  At x1e-6 (band 1e-15) the gap is 3.6e-3.
 - temperature, mcrph_ice_dt30 column 13 level 18: ice 2.1e-3 kept as ice instead of converted to
-  snow (hard qs 2.1e-3, soft qi 2.1e-3); converges (x1e-2 -> 1e-16): a level within 0.1 K of a
-  threshold.
+  snow (hard qs 2.1e-3, soft qi 2.1e-3); converges: 4.81 (x1), 1.45e-16 (x1e-2, x1e-4, x1e-6;
+  job 11804645): a level within 0.1 K of a threshold, not a wrong-direction branch.
 
 Compile cost (JAX 0.9.1 CPU, x64; HLO lines; one column, size-independent: 1x3, 1x10 and 4x20
 give the same HLO):
