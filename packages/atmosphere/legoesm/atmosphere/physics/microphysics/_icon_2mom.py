@@ -24,9 +24,46 @@ levels ``(ncol, nlev + 1)``.
 
 Hard form: matches the compiled ICON bitwise in x64 under the oracle recipe (glibc
 ``exp`` / ``log`` / ``pow`` / ``tanh`` hooks, XLA ISA capped at SSE4_2, algsimp off;
-``port/RULES.md``), every process, the sedimentation and the whole call.  The RULE 5
-smoothing of the traced-state switches is stage S6; until then the contract says
-``differentiable: False``.
+``port/RULES.md``), every process, the sedimentation and the whole call, with
+``widths=ICON_2MOM_HARD_LIMIT``.
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, stage S6, votes V80-V93 in ``port/RULES.md``):
+``icon_2mom_widths(Icon2momConfig())``, the five width fields and values of the ICON graupel
+ports (``icon_switches``; width 0 = the literal hard expression):
+
+* ``presence_width`` (1e-9, absolute, units of the tested quantity): q > floor tests on the
+  density-unit contents (q_crit, nuc_eps, q_crit_c, q_crit_r, q_crit_ii, q_crit_fr, wg_qw_min,
+  0), number floors (n < defn_eps, n > 0; V82), rate tests (rime rates > 0, j_het >= j_min,
+  |qv - qsat_i| > eps, sum tau < eps, D_trenn > 0; V84), the prepare / exit number zeroing and
+  the ninact relaxation (q_i == 0), the single-term MAX(x, 0) / MIN(x, 0) (V83) incl. the
+  driver's entry clip of negative q_r, q_i, q_s, q_g, q_h (V87);
+* ``temperature_width_K`` (0.1 K): every T threshold (T_0, T_nuc, T_nuc_min, T_hom, -30 / -50 C,
+  T_f, tmax_gr_rime, tcoll_gg_wet, snow instant melting, the D_min table's outer arms, V86) and
+  the Hallett-Mossop factor clamps (C1 clamp of T, as the graupel snow-N0 clamp);
+* ``limiter_rel_width`` (0.01): every MIN/MAX between two quantities (mean-mass clamps, size
+  limits, sinks limited by the reservoir, fall-speed bounds); the sedimentation MIN keeps its
+  first operand at the 0 == 0 tie (V89);
+* ``positive_part_rel_width`` (0.01): multi-term MAX(0, a - b) clips, scale |a| + |b|
+  (activation and nucleation numbers, rain terminal velocity, melting rates and numbers,
+  deposition number floors, j_het); implicit_time's MAX(0, .) via ``clip_q`` (exact whenever
+  both terms are >= 0, V89);
+* ``comparison_rel_width`` (0.01): a > b between traced quantities (e_d vs e_sat for every
+  supersaturation sign test, diameters vs critical diameters, dep_rate >= rime rates, ni / ninact
+  vs their caps, ssi vs scr, w > w_pre, w > 0 with scale |w| + wcb_min, x_i > x_c,max).
+
+Kept exact (state-independent, or C0 by vote): grid-geometry selections (bottom level, CCN
+height profile), table lookups (FLOOR index + piecewise-linear interpolation, location clamps,
+the upper incomplete gamma's MAX(., 0) floor: C0, V85), the mue6 switch of rain evaporation (C1
+by construction, V88), and the clouds_twomoment_implicit / exit clips (cannot bind at any width,
+V87).  Smooth gates are one-sided (weight > 0 only where ICON's condition holds, except the
+``q < floor`` complements, whose ramp lies on the present side); complementary arms keep
+weights that sum to the parent's, so column water still closes (test_column_water_closure at
+1e-12 x column water, hard and default).  Differentiable mode also replaces log / division /
+sqrt arguments where their weight is exactly 0 (forward-identical: KHL ssi -> 2, w -> 1;
+qv - qsat_i, sum tau, D_trenn, the large-rain arm of rain_freeze -> 1).
+
+KNOWN DIFFERENCE (smooth default vs ICON; ICON = width 0, bitwise): see the S6 section of
+``port/RULES.md`` and ``tests/atmosphere/microphysics/unit/icon_2mom_smooth_gaps.json``.
 
 References: Seifert & Beheng (2001, Atmos. Res.; 2006, Meteorol. Atmos. Phys.);
 Seifert (2008, J. Atmos. Sci.); Segal & Khain (2006, JGR); Phillips et al. (2008, 2010,
