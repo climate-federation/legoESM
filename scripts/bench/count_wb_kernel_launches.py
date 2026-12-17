@@ -78,6 +78,23 @@ def component(source):
     return "loss/other"
 
 
+def source_for_frame(tables, fid):
+    """Innermost model source in an XLA metadata stack, or explicit unknown."""
+    seen = set()
+    while fid and fid not in seen:
+        seen.add(fid)
+        frame = tables["StackFrames"].get(fid)
+        if not frame:
+            break
+        loc = tables["FileLocations"].get(frame.get("file_location_id"), {})
+        fn = tables["FileNames"].get(loc.get("file_name_id"), "")
+        if "/legoesm/" in fn:
+            return fn.split("/legoesm/")[-1] + ":" + tables["FunctionNames"].get(
+                loc.get("function_name_id"), "?")
+        fid = frame.get("parent_frame_id", 0)
+    return "?"
+
+
 def count(hlo, seq, meta):
     tables, inst, trips = read_hlo(hlo)
     annotations, current = {}, None
@@ -92,21 +109,6 @@ def count(hlo, seq, meta):
             current = None
         if line == "}":
             current = None
-
-    def source(fid):
-        seen = set()
-        while fid and fid not in seen:
-            seen.add(fid)
-            frame = tables["StackFrames"].get(fid)
-            if not frame:
-                break
-            loc = tables["FileLocations"].get(frame.get("file_location_id"), {})
-            fn = tables["FileNames"].get(loc.get("file_name_id"), "")
-            if "/legoesm/" in fn:
-                return fn.split("/legoesm/")[-1] + ":" + tables["FunctionNames"].get(
-                    loc.get("function_name_id"), "?")
-            fid = frame.get("parent_frame_id", 0)
-        return "?"
 
     lines = Path(seq).read_text().splitlines()
     counts, excluded = Counter(), Counter()
@@ -136,7 +138,7 @@ def count(hlo, seq, meta):
             ann = inline[1] if inline else annotations.get(int(m[1]), "?")
             if kind == "kKernel":
                 sf, mode = inst.get(ann, (0, "unknown"))
-                counts[source(sf), mode] += mult
+                counts[source_for_frame(tables, sf), mode] += mult
             elif kind == "kWhile":
                 if ann not in trips:
                     raise ValueError(f"unknown loop trip count: thunk {m[1]}, {ann}")

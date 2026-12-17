@@ -106,6 +106,42 @@ def test_gradient_records_flat_paths_and_planted_zeros():
     assert not rows[0]["finite"]
 
 
+def test_cuda_trace_duration_join_overlap_and_missing_source(tmp_path):
+    import sqlite3
+    from scripts.bench.analyze_wb_cuda_trace import analyze
+    dbpath = tmp_path / "trace.sqlite"
+    with sqlite3.connect(dbpath) as db:
+        db.executescript('''
+        CREATE TABLE StringIds(id INTEGER, value TEXT);
+        INSERT INTO StringIds VALUES(1, 'fusion_1'), (2, 'cufft_radix'),
+          (3, 'mystery'), (4, 'cuLaunchKernel');
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL(start INTEGER, end INTEGER,
+          demangledName INTEGER, shortName INTEGER, deviceId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES(0,100,1,1,0),
+          (50,200,2,2,0), (300,350,3,3,0);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_DRIVER(nameId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_DRIVER VALUES(4), (4), (4);
+        ''')
+    symbols = {"fusion_1": {("atmosphere/physics/turbulence/clubb.py:mix", "fwd")}}
+    r = analyze(dbpath, symbols)
+    assert r["kernel_executions"] == 3
+    assert r["kernel_sum_s"] == pytest.approx(300e-9)
+    assert r["kernel_union_s"] == pytest.approx(250e-9)
+    assert r["kernel_span_s"] == pytest.approx(350e-9)
+    assert r["component_kernel_s"]["CLUBB"] == pytest.approx(100e-9)
+    assert r["library_name_share"]["FFT (name-identified)"] == .5
+    assert sum(r["api_launch_counts"].values()) == 3
+    missing = analyze(dbpath)
+    assert "CLUBB" not in missing["component_kernel_s"]
+    # A partial symbol name must not manufacture ownership.
+    wrong = analyze(dbpath, {"fusion": symbols["fusion_1"]})
+    assert "CLUBB" not in wrong["component_kernel_s"]
+    with sqlite3.connect(dbpath) as db:
+        db.execute('DELETE FROM CUPTI_ACTIVITY_KIND_KERNEL')
+    with pytest.raises(ValueError, match="nonempty"):
+        analyze(dbpath, symbols)
+
+
 @pytest.fixture
 def kernel_dump(tmp_path):
     hlo = tmp_path / "hlo.txt"
