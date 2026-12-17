@@ -122,15 +122,17 @@ def main(argv=None):
         ax.bar(x + 0.2, [r[i] for r in new], 0.4, color="#0072B2",
                label="after fix")
         ax.axhline(0.0, color="k", lw=0.8)
-        ax.set_xticks(x, [p[0] for p in PATHS], fontsize=8)
+        ax.set_xticks(x, ["forced reset\nsame scheme", "truncation\nto Kessler",
+                          "automatic\nverified same scheme"], fontsize=8)
         ax.set_ylabel(f"load minus checkpoint [{unit}]")
     axes[0].set_title("domain water change at restart")
     axes[1].set_title("domain moist internal energy change at restart")
     axes[2].set_title("domain condensate change at restart")
-    axes[0].legend(fontsize=8)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper center",
+               bbox_to_anchor=(0.5, 0.94), ncol=2, fontsize=8)
     fig.suptitle("RCEMIP plane restart loader, SYNTHETIC cloudy state "
                  "(4x4x20 cells, 16 columns, x64; checkpoint t=0, no integration)", fontsize=9)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0, 1, 0.85))
     fig.savefig(a.out, dpi=130)
     print(f"wrote {a.out}")
 
