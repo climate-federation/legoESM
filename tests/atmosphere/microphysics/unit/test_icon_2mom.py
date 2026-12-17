@@ -84,6 +84,14 @@ def test_non_default_constants_rejected(key, val):
         jax.block_until_ready(m.icon_2mom_warm(_fixture_state(), c, 30.0))
 
 
+def test_float32_rounded_constant_rejected():
+    c = dict(m.icon_2mom_constants())
+    c["q_crit"] = np.float32(c["q_crit"])
+    f = jax.jit(lambda st, cc: m.icon_2mom_warm(st, cc, 30.0)["qc"])
+    with pytest.raises(ValueError, match="q_crit must be a float64 scalar"):
+        f(_fixture_state(), c)
+
+
 def test_domain_guard_ignores_caller_tmelt():
     s = _fixture_state()
     s["tk"] = s["tk"].copy()

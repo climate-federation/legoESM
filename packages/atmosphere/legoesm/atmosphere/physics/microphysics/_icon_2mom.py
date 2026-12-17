@@ -542,7 +542,11 @@ def icon_2mom_warm(state: dict, c: dict, dt) -> dict:
         raise ValueError(f"icon_2mom_warm: constants keys differ from icon_2mom_constants(): "
                          f"{sorted(set(c) ^ set(ref))}")
     for k, v in ref.items():
-        bad = bad | (jnp.asarray(c[k]) != v)
+        ck, rk = jnp.asarray(c[k]), jnp.asarray(v)
+        if ck.shape != () or ck.dtype != rk.dtype:      # a float32-rounded threshold compares equal
+            raise ValueError(f"icon_2mom_warm: constant {k} must be a {rk.dtype} scalar, "
+                             f"got {ck.dtype} {ck.shape}")
+        bad = bad | (ck != rk)
     tk = s["tk"]
     rho, dz, hhl, w = s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
