@@ -180,3 +180,11 @@ def test_closure_plot_requires_all_species(plot_mod, tmp_path):
     log.write_text("")
     with pytest.raises(ValueError, match="all five species"):
         plot_mod.plot_closure_log(log, tmp_path)
+
+
+def test_subfloor_positive_species_inventory_is_preserved():
+    """A positive inventory below the old denominator guard is still water."""
+    tr = jnp.zeros((1, 1, 3, 9)).at[..., 0].set(0.01).at[..., 1].set(1e-40)
+    out, _, _ = conserving_positive(tr, jnp.ones(3), 1.0,
+                                    theta=jnp.full(tr.shape[:-1], 290.0), exner=jnp.ones(3))
+    np.testing.assert_array_equal(out[..., 1], tr[..., 1])
