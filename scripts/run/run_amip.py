@@ -369,9 +369,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Override --dt with the empirically-validated cross-grid "
              "stability-ladder value for (grid_type, resolution) from "
              "legoesm.driver.rce_dt.auto_dt_rce (e.g. C36->150 s, "
-             "latlon72->75 s, voronoi->300 s).  The ladder-safe choice "
-             "for long production runs; raises if the resolution is "
-             "past the last measured ladder point.")
+             "voronoi->300 s). Raises for latlon (no independently measured "
+             "ladder; pass an explicit --dt) or resolutions past the last "
+             "measured ladder point.")
     # Issue #273 Phase 3: implicit gravity-wave damping (semi-implicit
     # Helmholtz solve via CG).  Off by default to preserve bit-exact
     # behaviour with the legacy explicit-diffusion path.  Set
@@ -4817,7 +4817,7 @@ def main(argv: list[str] | None = None):
         try:
             _auto = auto_dt_rce(args.grid_type, args.resolution)
         except ValueError:
-            # N > 96 — auto_dt_rce refuses; no comparison possible.
+            # Lat-lon or N > 96: no validated advice to compare against.
             _auto = None
         if _auto is not None and args.dt > 2.0 * _auto:
             print(

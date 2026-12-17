@@ -96,3 +96,38 @@ def test_dt_warning_silent_at_n_gt_96():
         f"AMIP at N>96 should silently skip the dt warning (ladder "
         f"refuses); got:\n{combined}"
     )
+
+
+def test_latlon_explicit_dt_has_no_inherited_advice(monkeypatch, capsys):
+    """Reach config construction with the requested dt and no cube advisory."""
+    from unittest.mock import Mock
+
+    from scripts.run import run_amip
+
+    build = Mock(side_effect=RuntimeError("reached config construction"))
+    monkeypatch.setattr(run_amip, "build_config_from_args", build)
+    with pytest.raises(RuntimeError, match="reached config construction"):
+        run_amip.main([
+            "--grid-type", "latlon", "--discretization", "latlon_cgrid",
+            "--resolution", "48", "--dt", "450", "--days", "0",
+        ])
+    build.assert_called_once()
+    assert build.call_args.args[0].dt == 450.0
+    output = capsys.readouterr()
+    assert "WARNING: --dt" not in output.out + output.err
+
+
+def test_latlon_dt_auto_refuses_before_config_construction(monkeypatch):
+    """Automatic selection cannot replace an explicit dt with cube advice."""
+    from unittest.mock import Mock
+
+    from scripts.run import run_amip
+
+    build = Mock(side_effect=RuntimeError("unexpected config construction"))
+    monkeypatch.setattr(run_amip, "build_config_from_args", build)
+    with pytest.raises(ValueError, match="no independently measured latlon"):
+        run_amip.main([
+            "--grid-type", "latlon", "--discretization", "latlon_cgrid",
+            "--resolution", "48", "--dt", "450", "--dt-auto", "--days", "0",
+        ])
+    build.assert_not_called()
