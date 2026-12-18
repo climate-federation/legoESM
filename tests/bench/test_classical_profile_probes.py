@@ -335,6 +335,17 @@ def test_profile_comparison_rejects_runtime_policy_mismatch():
     with pytest.raises(ValueError, match="selector"):
         convection_ablation_evidence(a, b, on, dict(off, resolved_classical={"convection": "none", "cloud": "none"}))
     assert not convection_ablation_evidence(a, dict(b, rows=a["rows"]), on, off)["attribution_visibility_supported"]
+    from scripts.plot.plot_classical_profile_followup import validate_trace_pair
+    profile = dict(on, trainable_leaf_shapes=["x"], parameters_and_sample_sha256="digest",
+                   fingerprint_scene=on["scene"], sample_leaf_dtypes=["float32"])
+    trace = dict(profile=profile, native_reconciliation=dict(passed=True))
+    validate_trace_pair(trace, trace)
+    for key, value in (("parameters_and_sample_sha256", "wrong"), ("trainable_leaf_shapes", ["y"]),
+                       ("scene", [2015, 90, "00UTC"]), ("grid", [96, 192, 16])):
+        with pytest.raises(ValueError, match="different"):
+            validate_trace_pair(trace, dict(trace, profile=dict(profile, **{key: value})))
+    with pytest.raises(ValueError, match="native reconciliation"):
+        validate_trace_pair(trace, dict(trace, native_reconciliation=dict(passed=False)))
 
 
 def test_kernel_counter_conditional_uses_largest_branch(kernel_dump):

@@ -9,6 +9,19 @@ from pathlib import Path
 from scripts.plot.plot_classical_profile_review import OKABE_ITO, validate_profile_inputs
 
 
+def validate_trace_pair(fwd, vg):
+    profiles = [t["profile"] for t in (fwd, vg)]
+    validate_profile_inputs(*profiles)
+    if any(p["backend"] != "gpu" or len(p["devices"]) != 1 for p in profiles):
+        raise ValueError("runtime pair requires one GPU per arm")
+    for key in ("hardware", "scene", "resolved_classical", "trainable_leaf_shapes",
+                "parameters_and_sample_sha256", "fingerprint_scene", "sample_leaf_dtypes"):
+        if profiles[0][key] != profiles[1][key]:
+            raise ValueError(f"different runtime pair inputs: {key}")
+    if any(not t["native_reconciliation"]["passed"] for t in (fwd, vg)):
+        raise ValueError("runtime pair requires native reconciliation")
+
+
 def convection_ablation_evidence(on, off, on_profile, off_profile):
     validate_profile_inputs(on_profile, off_profile)
     if any(p["backend"] != "gpu" or len(p["devices"]) != 1 for p in (on_profile, off_profile)):
@@ -105,6 +118,11 @@ def main():
                                    for r in scene["gradient_leaves"]])
     traces = [(name, data[name]) for name in ("fwd_trace", "vg_trace") if name in data]
     if traces:
+        if len(traces) == 2:
+            validate_trace_pair(*(t for _, t in traces))
+            (a.out / "runtime_pair_validation.json").write_text(json.dumps(dict(
+                passed=True, inputs={k: paths[k] for k, _ in traces},
+                scope="same one-GPU input program except differentiation; startup diagnostic"), indent=2))
         fig, axes = plt.subplots(len(traces), 3, figsize=(15, 4 * len(traces)), squeeze=False)
         for (name, trace), row in zip(traces, axes):
             top = trace["kernels"][:10]
