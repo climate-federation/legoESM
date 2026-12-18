@@ -142,7 +142,9 @@ def test_native_cdo_chain_conserves_masked_coastal_numerator(tmp_path, monkeypat
                     reason="needs the DKRZ ERA5 pool")
 def test_real_reduced_gaussian_files_build_and_keep_land_integrals(tmp_path):
     """The pool's GRIB is on a reduced Gaussian grid, unlike the synthetic
-    regular fixtures: one real year must build and keep its land integrals."""
+    regular fixtures: one real year must build. Expanding the rows is a
+    sampling step, not an exact remap, so the native land integrals are kept
+    only approximately; the bounds are about five times the measured error."""
     import subprocess
     out = tmp_path / "era5.nc"
     b.main(["--years", "1979-1979", "--out", str(out)])
@@ -161,13 +163,20 @@ def test_real_reduced_gaussian_files_build_and_keep_land_integrals(tmp_path):
     with xr.open_dataset(out, decode_times=False) as ds:
         s = np.sin(np.deg2rad(np.stack([ds.lat - 0.5, ds.lat + 0.5])))
         area = ((s[1] - s[0]) / 2 / ds.lon.size)[:, None] * ds.land_fraction.values
-        assert abs(area.sum() / (mask[0] * w).sum() - 1) < 1e-3
+        land = (mask[0] * w).sum()
+        print("ERA5_LAND_AREA relative error", area.sum() / land - 1)
+        assert abs(area.sum() / land - 1) < 1e-3
         for name in ("ts", "hfss", "hfls", "albedo"):
             raw, _ = native(b._era5_file(*b.SOURCES[name], 1979))
             if name in ("hfss", "hfls"):
                 raw = b.upward_flux_w_m2(raw)
-            want = (raw * mask[0] * w).sum(axis=1) / (mask[0] * w).sum()
-            got = (ds[name].values * area).sum(axis=(1, 2)) / area.sum()
-            print("ERA5_LAND_MEAN", name, "file-native max abs", np.abs(got - want).max(),
-                  "native range", want.min(), want.max())
+            # signed integral over land, per unit of native land area
+            want = (raw * mask[0] * w).sum(axis=1) / land
+            got = (ds[name].values * area).sum(axis=(1, 2)) / land
+            mean = got * land / area.sum()
+            print("ERA5_LAND", name, "integral max abs", np.abs(got - want).max(),
+                  "mean max abs", np.abs(mean - want).max())
             np.testing.assert_allclose(got, want, rtol=1e-3, atol=0.1 if name.startswith("hf") else 0)
+            np.testing.assert_allclose(
+                mean, want, rtol=0,
+                atol={"ts": 5e-3, "albedo": 2e-4, "hfss": 0.1, "hfls": 0.1}[name])
