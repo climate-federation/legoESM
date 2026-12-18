@@ -241,3 +241,21 @@ These are runtime-diagnostic weights, not recalibrated physical normalization
 or a skill/loss-equivalence claim. Reject any other profile length/nonfinite/
 nonpositive value. Re-run fresh-record/shape guard before GPUrelease; same
 1.25expected/2cappedGPUh budget. CodexYES; Claude/GLM VOTE-PENDING.
+
+32-level memory-control retry preregistration (08:08 UTC):16-levelVGcompiled
+with37.56GiB temp but warm loss wasnonfinite, so captureguard rejectedit.
+Do not use it as valid VGtiming or bypass finite checks. Existing source exposes
+a preferable memory control:scale_build.py:1278-1316 passes radiation g-point
+batch size into the classical factory; aimip_params.py:1759-1773 documents
+bounded block activations; rte/two_stream.py:289-307 executes all g-points in
+those blocks. v9 already uses8 (not the library default16). Retry original
+T63/32levels, original32-entry loss profiles/cache/scene, two forecast/twoadjoint
+steps, g-pointbatch2 in BOTH FWD/VG. Keep segment_rematfalse. CPUshape/freshguard
+first,1GPU after priorGPUterminalverified. Expected1.25/capped2GPU-hours stated
+before submission. This modifies radiation accumulation grouping/memory and
+may reassociate floating math; it is a diagnostic program, not productionv9
+component ranking or fp64equivalence. Require finite warm/captured losses and
+gradients, nativecount/ns reconciliation, sameinputpair validation. Preserve
+allfailed/superseded evidence. CodexYES; Claude/GLM VOTE-PENDING. Author missed
+this exposed control before the less suitable16-level attempt; no modelsource
+fix or scheme substitution is authorized or implied.
