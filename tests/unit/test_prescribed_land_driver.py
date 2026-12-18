@@ -391,7 +391,8 @@ def test_radiation_gets_the_area_sum_of_land_ice_and_water_emission(tmp_path, mo
         # the solver runs in float32
         absorbed = 1 - np.asarray(forcing["sfc_albedo"])
         np.testing.assert_allclose(sw_net, absorbed * sw, rtol=2e-6, atol=1e-4)
-        ledger = ledger + 600.0 * (f * (sw_net * (1 - _ALB) / absorbed + e_l * lw)
+        sw_land = np.where(f == 1, sw_net, np.asarray(sw, float) * (1 - _ALB))
+        ledger = ledger + 600.0 * (f * (sw_land + e_l * lw)
                                    - emitted * land / want)
         land_net = land_net + 600.0 * (sw_net + lw_net)
     booked = np.asarray(drv._prescribed_land_budget)[4]
