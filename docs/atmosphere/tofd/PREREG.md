@@ -53,3 +53,26 @@ D7 shared validation requires nonnegative prefactors (zero allowed), positive
 formula denominator scales and nonnegative wind width. D8 retains refreshed
 complete intermediate MPI states (all sorted tracers), enabled path only,
 so subsequent radiation/GWD sees owner-computed post-TOFD inputs.
+
+## B27/B28 completion preregistration — 2026-12-18
+
+Scope: retain production TOFD off (owner-approved B27=2), provide shared
+checksummed staging plus a reproducible build recipe (B28=1). No climate run.
+Reuse the public builder/loader and the existing offline entry point.
+
+The distribution run must produce asset SHA256
+`525f93a717ba618ed1f659f370b2e7b56eceab66ed0449cdc6d869e3a13be327` and mesh
+SHA256 `3cb2681492683e4aa31019a95b04240b52d1c65b111c0fdb94edf0202c3a15f1`.
+Confirm distribution if the shared copy validates and an independent fresh
+build from the pinned source reproduces those hashes. Refute reproducibility
+if either differs; refuse substitution rather than updating the deck's pin.
+Tests must refuse a replaced source and a changed asset with its own valid
+sidecar. Reverting the asset-only implementation must make the CLI integration
+check fail; removing the production off selection must fail the deck check.
+Native budget tests retain their existing roundoff and planted-violation bars.
+
+Review limitations remain explicit: fixed-pressure intermediates versus moist
+host masses, N=1 radiation/GWD sequencing, port versus CAM order, and unmeasured
+coupled-versus-isolated CAM solve. No full-host closure or default promotion is
+claimed. Detail picks are recorded in the requested campaign choices.md for
+Claude + GLM review after author implementation.
