@@ -21,6 +21,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.test_util import check_grads
 
 from legoesm import constants
 import pytest
@@ -1170,6 +1171,378 @@ def test_spectral_multilayer_land_refused():
 
 
 # ---------------------------------------------------------------------------
+# Prescribed land (land_prescribed_channels): the hand-off the driver builds
+# from the climatology file -- T_sfc blended with the file's skin over the
+# land fraction, the file's latent heat + its water hfls / L_v(ts) and, for
+# "ts_fluxes", its sensible heat.  Fluxes positive UPWARD (into the air).
+# ---------------------------------------------------------------------------
+_TS_FILE = 300.0          # prescribed land skin [K] (air at 290 K)
+_SH_FILE = -25.0          # file sensible heat [W/m2], downward (ice-sheet-like)
+_LH_FILE = 60.0           # file latent heat [W/m2], upward
+
+
+def _presc_forcing(ncell, f_land, mode, T_sea=290.0):
+    """What the driver hands the turbulence in ``mode`` (see the run loop)."""
+    from legoesm.thermo import latent_heat_vaporization
+    fl = jnp.asarray(f_land)
+    ts = jnp.full((ncell,), _TS_FILE)
+    f = {"T_sfc": (1.0 - fl) * T_sea + fl * ts}
+    if mode in ("ts_lh", "ts_fluxes"):
+        f["lhflx_land"] = jnp.full((ncell,), _LH_FILE)
+        f["evap_land"] = f["lhflx_land"] / latent_heat_vaporization(ts)
+    if mode == "ts_fluxes":
+        f["shflx_land"] = jnp.full((ncell,), _SH_FILE)
+    return f
+
+
+def _mixed_f_land(ncell):
+    """Cells with f_land exactly 0 (ocean), exactly 1, and in between."""
+    f = np.linspace(0.0, 1.0, ncell)
+    f[::3] = 0.0
+    f[1::3] = 1.0
+    return jnp.asarray(f)
+
+
+@pytest.mark.parametrize("mode", ["ts_lh", "ts_fluxes"])
+def test_prescribed_land_flux_sign_magnitude_and_ocean_scope(
+        mpas_mesh, sigma_coord, state64, mode):
+    """The atmosphere receives the file's flux over the land fraction: the
+    surface flux is (1 - f) * bulk + f * file, with the bulk value of the
+    blended surface; on f = 1 cells it IS the file's (positive up, unscaled);
+    on f = 0 cells nothing changes against a run without the land keys."""
+    from legoesm.thermo import latent_heat_vaporization
+    ncell = state64.T.data.shape[0]
+    f_land = _mixed_f_land(ncell)
+    fl = np.asarray(f_land)
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=f_land)
+    forc = _presc_forcing(ncell, f_land, mode)
+    got, _ = _fluxes(fn(state64, mpas_mesh, sigma_coord, forcing=forc))
+    bulk, _ = _fluxes(fn(state64, mpas_mesh, sigma_coord,
+                         forcing={"T_sfc": forc["T_sfc"]}))
+    ev_file = _LH_FILE / float(latent_heat_vaporization(jnp.asarray(_TS_FILE)))
+    np.testing.assert_allclose(got["lhflx_sfc"],
+                               (1 - fl) * bulk["lhflx_sfc"] + fl * _LH_FILE,
+                               rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(got["evap_sfc"],
+                               (1 - fl) * bulk["evap_sfc"] + fl * ev_file,
+                               rtol=1e-10, atol=1e-16)
+    want_sh = (fl * _SH_FILE + (1 - fl) * bulk["shflx_sfc"]
+               if mode == "ts_fluxes" else bulk["shflx_sfc"])
+    np.testing.assert_allclose(got["shflx_sfc"], want_sh, rtol=1e-10, atol=1e-10)
+    land1 = fl == 1.0
+    np.testing.assert_allclose(got["lhflx_sfc"][land1], _LH_FILE, rtol=1e-12)
+    if mode == "ts_fluxes":
+        np.testing.assert_allclose(got["shflx_sfc"][land1], _SH_FILE, rtol=1e-12)
+        # the bulk value there is far from the file's downward flux, so the
+        # check above discriminates (handed value is the file's, not bulk's)
+        assert (bulk["shflx_sfc"][land1] - _SH_FILE > 10.0).all()
+    ocean = fl == 0.0
+    for k in got:
+        np.testing.assert_allclose(got[k][ocean], bulk[k][ocean], rtol=1e-12,
+                                   atol=0, err_msg=k)
+    # non-vacuous: the land cells really differ from the bulk
+    assert np.abs(got["lhflx_sfc"][land1] - bulk["lhflx_sfc"][land1]).min() > 1.0
+
+
+@pytest.mark.parametrize("mode", ["ts_lh", "ts_fluxes"])
+def test_prescribed_land_column_water_closes_on_the_handed_flux(
+        mpas_mesh, sigma_coord, state64, mode):
+    """Water budget at the surface: the column vapour gain is exactly the
+    surface water flux the boundary layer was handed (round-off), and on
+    pure-land cells that flux is the file's hfls / L_v(ts) -- the latent
+    energy the file prescribes enters as that water, no more, no less."""
+    from legoesm.thermo import latent_heat_vaporization
+    ncell = state64.T.data.shape[0]
+    f_land = _mixed_f_land(ncell)
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=f_land)
+    out = fn(state64, mpas_mesh, sigma_coord,
+             forcing=_presc_forcing(ncell, f_land, mode))
+    fl_, t = _fluxes(out)
+    p_s = jnp.asarray(state64.p_s.data).reshape(-1)
+    m = np.diff(np.asarray(sigma_coord.pressure_at_half(p_s)), axis=-1) / constants.g
+    dW = np.sum(m * np.asarray(t.tracer_tendencies["q_v"]), axis=1)
+    np.testing.assert_allclose(dW, fl_["evap_sfc"], rtol=1e-9, atol=1e-15)
+    land1 = np.asarray(f_land) == 1.0
+    L = float(latent_heat_vaporization(jnp.asarray(_TS_FILE)))
+    np.testing.assert_allclose(fl_["evap_sfc"][land1] * L, _LH_FILE, rtol=1e-12)
+
+
+@pytest.mark.parametrize("mode", ["ts_lh", "ts_fluxes"])
+def test_prescribed_land_gradient_flows(mpas_mesh, sigma_coord, state64, mode):
+    """With the feature on the boundary-layer heating is differentiable in
+    the prescribed skin temperature and the prescribed latent heat (finite,
+    non-zero), and matches finite differences."""
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.2, 0.9, ncell))
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=f_land)
+    base = _presc_forcing(ncell, f_land, mode)
+
+    def loss(ts, lh):
+        f = dict(base, T_sfc=(1.0 - f_land) * 290.0 + f_land * ts,
+                 lhflx_land=lh)
+        out = fn(state64, mpas_mesh, sigma_coord, forcing=f)
+        out = out[0] if isinstance(out, tuple) else out
+        return (jnp.sum(out.dT_dt.data[:, -1] ** 2)
+                + jnp.sum(out.lhflx_sfc.data) * 1e-6)
+
+    args = (jnp.full((ncell,), _TS_FILE), jnp.full((ncell,), _LH_FILE))
+    g = jax.grad(loss, argnums=(0, 1))(*args)
+    for x in g:
+        x = np.asarray(x)
+        assert np.isfinite(x).all() and np.abs(x).max() > 0.0
+    check_grads(loss, args, order=1, modes=["rev"], rtol=1e-5)
+
+
+def test_prescribed_lh_only_refused_with_the_ocean_surface_key(
+        mpas_mesh, sigma_coord, state64):
+    """Latent-only land heat takes the land sensible heat from the bulk call;
+    with T_sfc_ocean that call is on the OCEAN surface -- refused."""
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.full((ncell,), 0.5)
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=f_land)
+    f = dict(_presc_forcing(ncell, f_land, "ts_lh"),
+             T_sfc_ocean=jnp.full((ncell,), 290.0))
+    with pytest.raises(ValueError, match="T_sfc_ocean"):
+        fn(state64, mpas_mesh, sigma_coord, forcing=f)
+
+
+# ---------------------------------------------------------------------------
+# land_prescribed_ice_sheet_bulk_sensible: land-tile-law sensible heat on a
+# static share of the land fraction, the handed-over flux on the rest
+# ---------------------------------------------------------------------------
+_Z0_SNOW = 0.0024      # the config default (CLM5 snow roughness) [m]
+
+
+def _strict_errors(cfg):
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        return [str(e)]
+    return []
+
+
+def _production_tc():
+    tc = TurbulenceConfig(scheme="louis")
+    return tc._replace(louis=tc.louis._replace(
+        surface=tc.louis.surface._replace(bulk_scheme="large_yeager_cesm")))
+
+
+def _land_law_tc(tc, z0):
+    from legoesm.atmosphere.physics.turbulence.surface_layer import (
+        land_tile_surface_cfg)
+    return tc._replace(louis=tc.louis._replace(
+        surface=land_tile_surface_cfg(tc.louis.surface, z0)))
+
+
+def _sheet_keys(w, z0=_Z0_SNOW):
+    return {"shflx_land_bulk_weight": w, "shflx_land_bulk_z0": jnp.asarray(z0),
+            "T_sfc_glacier": jnp.full_like(w, 300.0)}
+
+
+def _bulk_weight_runs(mpas_mesh, sigma_coord, state64, w):
+    """presc: the file's flux on all land; ocean / land: the bulk sensible heat
+    of the run's (ocean) law and of the land-tile law at the snow roughness,
+    each from a latent-only ("ts_lh") run whose ONLY law it is; got: the
+    option."""
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.2, 1.0, ncell))
+    tc = _production_tc()
+    fn = _make_mpas_turbulence(tc, 300.0, f_land=f_land)
+    fn_land = _make_mpas_turbulence(_land_law_tc(tc, _Z0_SNOW), 300.0,
+                                    f_land=f_land)
+    f = _land_forcing(ncell, shflx=-25.0, lhflx=2.0)     # ice-sheet-like
+    run = lambda h, g: _fluxes(h(state64, mpas_mesh, sigma_coord, forcing=g))[0]  # noqa: E731
+    lh_only = {k: v for k, v in f.items() if k != "shflx_land"}   # "ts_lh"
+    return (run(fn, f), run(fn, lh_only), run(fn_land, lh_only),
+            run(fn, dict(f, **_sheet_keys(w))), np.asarray(f_land))
+
+
+def test_ice_sheet_bulk_share_is_the_land_tile_law(mpas_mesh, sigma_coord, state64):
+    """On the weighted share of the land fraction the sensible heat is the
+    fixed-roughness LAND-tile law against the skin temperature -- not the
+    run's ocean law -- and the file's flux on the rest; weight 0 is the file's
+    flux everywhere (only ice-sheet cells change).  Latent heat and water are
+    untouched.  Sign: positive upward throughout."""
+    ncell = state64.T.data.shape[0]
+    for w in (jnp.zeros((ncell,)), jnp.ones((ncell,)),
+              jnp.asarray(np.linspace(0.0, 1.0, ncell))):
+        presc, ocean, land, got, fl = _bulk_weight_runs(
+            mpas_mesh, sigma_coord, state64, w)
+        np.testing.assert_allclose(
+            got["shflx_sfc"],
+            presc["shflx_sfc"] + fl * np.asarray(w) * (land["shflx_sfc"] + 25.0),
+            rtol=1e-11, atol=1e-11)
+        for k in ("lhflx_sfc", "evap_sfc"):
+            np.testing.assert_allclose(got[k], presc[k], rtol=1e-12, atol=1e-14)
+    # w = linspace: not the ocean law's value on that share (non-vacuous).
+    wrong = presc["shflx_sfc"] + fl * np.asarray(w) * (ocean["shflx_sfc"] + 25.0)
+    assert np.abs(got["shflx_sfc"] - wrong)[-1] > 1.0      # f_land = w = 1
+    assert not np.allclose(land["shflx_sfc"], ocean["shflx_sfc"], rtol=1e-3)
+    # w = 0 cells (non-ice-sheet) are exactly the file's flux
+    w0 = np.asarray(jnp.asarray(np.linspace(0.0, 1.0, ncell))) == 0.0
+    np.testing.assert_allclose(got["shflx_sfc"][w0], presc["shflx_sfc"][w0],
+                               rtol=1e-12)
+
+
+def test_ice_sheet_land_law_exchanges_more_than_ocean_law_in_stable_air():
+    """A stable ice-sheet column near ERA5's state (air 1.4 K warmer than the
+    surface, 10 m/s, lowest level 52 m up as on the 32-level AMIP grid): the
+    land-tile law at the snow roughness carries at least twice the downward
+    sensible heat of the CESM open-ocean law (campaign branch, 2026-11-15:
+    -13.0 against -5.3 W/m2).  NOT true in stronger stability under the
+    linear Dyer stable function this law inherits (3.5 K, 6 m/s: -1.1 against
+    -1.8; the non-linear stable functions give -3.3 to -5.7 there)."""
+    from legoesm.atmosphere.physics.turbulence.surface_layer import (
+        land_tile_surface_cfg, surface_fluxes_at_lowest_level)
+    ocean_cfg = _production_tc().louis.surface
+    assert ocean_cfg.z_ref_model_level is True
+    z = jnp.asarray([52.0])
+    args = (jnp.asarray([10.0]), jnp.asarray([0.0]),
+            jnp.asarray([241.4]) - constants.g / constants.c_pd * z,
+            jnp.asarray([3.0e-4]), jnp.asarray([240.0]), jnp.asarray([2.5e-4]),
+            jnp.asarray([0.9]))
+    sh_o = float(surface_fluxes_at_lowest_level(*args, ocean_cfg, z)[2][0])
+    sh_l = float(surface_fluxes_at_lowest_level(
+        *args, land_tile_surface_cfg(ocean_cfg, _Z0_SNOW), z)[2][0])
+    assert sh_o < 0.0 and sh_l < 0.0
+    assert abs(sh_l) >= 2.0 * abs(sh_o), (sh_o, sh_l)
+
+
+def test_ice_sheet_bulk_weight_refused_when_inconsistent(
+        mpas_mesh, sigma_coord, state64):
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.full((ncell,), 0.5)
+    fn = _make_mpas_turbulence(_production_tc(), 300.0, f_land=f_land)
+    w = jnp.ones((ncell,))
+    f = _land_forcing(ncell, shflx=-25.0, lhflx=2.0)
+    lh_only = {k: v for k, v in f.items() if k != "shflx_land"}
+    for g in (dict(lh_only, **_sheet_keys(w)),
+              dict({"T_sfc": jnp.full((ncell,), 300.0)}, **_sheet_keys(w))):
+        with pytest.raises(ValueError, match="shflx_land_bulk_weight"):
+            fn(state64, mpas_mesh, sigma_coord, forcing=g)
+    # The weight without its roughness (no fallback to the ocean law), and
+    # the roughness without the weight.
+    for g in (dict(f, shflx_land_bulk_weight=w),
+              dict(f, shflx_land_bulk_z0=jnp.asarray(_Z0_SNOW)),
+              {"T_sfc": jnp.full((ncell,), 300.0),
+               "shflx_land_bulk_z0": jnp.asarray(_Z0_SNOW)}):
+        with pytest.raises(ValueError, match="shflx_land_bulk_z0"):
+            fn(state64, mpas_mesh, sigma_coord, forcing=g)
+
+
+def test_ice_sheet_bulk_weight_gradient(mpas_mesh, sigma_coord, state64):
+    """The surface sensible heat is differentiable in the handed flux and in
+    the skin temperature through the land-tile-law share (finite, non-zero)."""
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.full((ncell,), 1.0)
+    fn = _make_mpas_turbulence(_production_tc(), 300.0, f_land=f_land)
+    f = dict(_land_forcing(ncell, shflx=-25.0, lhflx=2.0),
+             **_sheet_keys(jnp.full((ncell,), 0.5)))
+
+    def loss(T_skin, sh):
+        out = fn(state64, mpas_mesh, sigma_coord,
+                 forcing=dict(f, T_sfc=T_skin, T_sfc_glacier=T_skin, shflx_land=sh))
+        out = out[0] if isinstance(out, tuple) else out
+        return jnp.sum(out.shflx_sfc.data)
+
+    args = (jnp.full((ncell,), 300.0), jnp.full((ncell,), -25.0))
+    g = jax.grad(loss, argnums=(0, 1))(*args)
+    assert all(np.isfinite(np.asarray(x)).all() for x in g)
+    assert (np.asarray(g[0]) > 0.0).all()                 # warmer skin, more upward heat
+    np.testing.assert_allclose(np.asarray(g[1]), 0.5, rtol=1e-10)
+    check_grads(loss, args, order=1, modes=["rev"], rtol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# validate_strict: the prescribed-land selection
+# ---------------------------------------------------------------------------
+def _presc_cfg(**kw):
+    kw.setdefault("land_prescribed_channels", "ts_fluxes")
+    kw.setdefault("land_prescribed_flux_file", "land_fluxes.nc")
+    kw.setdefault("surfdata_path", "surfdata.nc")
+    kw.setdefault("land_prescribed_z0_m", 0.1)
+    kw.setdefault("land_beta", 0.6)
+    return _mpas_cfg(**kw)
+
+
+def _presc_errs(cfg):
+    return "\n".join(e for e in _strict_errors(cfg) if "prescribed" in e)
+
+
+def test_prescribed_land_default_off_and_accepted_where_valid():
+    from legoesm.driver.config import (
+        ExperimentConfig, resolve_land_prescribed_ice_sheet_bulk_sensible)
+    d = ExperimentConfig()
+    assert d.land_prescribed_channels == "off"
+    assert d.land_prescribed_flux_file == ""
+    assert d.land_prescribed_ice_sheet_bulk_sensible is None
+    assert resolve_land_prescribed_ice_sheet_bulk_sensible(d) is False
+    assert d.land_prescribed_ice_sheet_z0_m == _Z0_SNOW
+    assert _presc_errs(_mpas_cfg()) == ""
+    for mode in ("ts", "ts_lh", "ts_fluxes"):
+        assert _presc_errs(_presc_cfg(land_prescribed_channels=mode)) == "", mode
+
+
+@pytest.mark.parametrize("kw, match", [
+    (dict(land_prescribed_channels="fluxes"), "expected one of"),
+    pytest.param(dict(land_prescribed_channels="ts_lh", ocean_flux_on_ocean_surface=True),
+                 "latent-only", id="latent-only-ocean-anchor"),
+    (dict(land_prescribed_flux_file=""), "needs land_prescribed_flux_file"),
+    (dict(land_prescribed_channels="off"), "silently unread"),
+    (dict(use_multilayer_land=True), "replaces the land model"),
+    (dict(slab_land_active=True), "replaces the land model"),
+    (dict(land_beta_soil=True), "no soil"),
+    (dict(topography="flat"), "needs a land fraction"),
+    (dict(turbulence="ysu"), "takes no injected surface flux"),
+    (dict(land_prescribed_ice_sheet_z0_m=0.0), "positive roughness"),
+    (dict(land_prescribed_ice_sheet_z0_m=float("nan")), "positive roughness"),
+    (dict(land_prescribed_channels="ts_lh",
+          land_prescribed_ice_sheet_bulk_sensible=True), "only land_prescribed"),
+    (dict(land_prescribed_channels="off", land_prescribed_flux_file="",
+          land_prescribed_ice_sheet_bulk_sensible=True), "needs prescribed"),
+])
+def test_prescribed_land_refused_where_invalid(kw, match):
+    assert match in _presc_errs(_presc_cfg(**kw))
+
+
+def test_prescribed_land_refused_off_the_mpas_lane():
+    from legoesm.driver.config import (
+        DycoreConfig, ExperimentConfig, GridConfig)
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="latlon", resolution=4, nlev=8),
+        dycore=DycoreConfig(dt=600.0), topography="elevation.nc",
+        land_prescribed_channels="ts", land_prescribed_flux_file="f.nc")
+    assert "MPAS lane only" in _presc_errs(cfg)
+
+
+def test_prescribed_land_ice_sheet_auto_resolution():
+    """Auto = on exactly with 'ts_fluxes' (the tested campaign setting); the
+    surfdata requirement only binds when it resolves on."""
+    from legoesm.driver.config import (
+        resolve_land_prescribed_ice_sheet_bulk_sensible as res)
+    assert res(_presc_cfg()) is False
+    assert res(_presc_cfg(land_prescribed_ice_sheet_bulk_sensible=True)) is True
+    assert res(_presc_cfg(land_prescribed_channels="ts_lh")) is False
+    assert res(_presc_cfg(land_prescribed_channels="ts")) is False
+    assert res(_presc_cfg(land_prescribed_ice_sheet_bulk_sensible=False)) is False
+    off = _presc_cfg(land_prescribed_ice_sheet_bulk_sensible=False,
+                     surfdata_path="")
+    assert _presc_errs(off) == ""
+
+
+def test_prescribed_land_ice_sheet_needs_the_surfdata_glacier_map():
+    """An empty surfdata_path is refused where the mask is built (setup),
+    before any surface data is touched."""
+    from legoesm.driver.model_driver import ModelDriver
+    with pytest.raises(ValueError, match="glacier map"):
+        ModelDriver._surfdata_glacier_mask(object(), "")
+
+
+# ---------------------------------------------------------------------------
 # Ice / open-water turbulent split (sea_ice_flux_split, #2573)
 # ---------------------------------------------------------------------------
 
@@ -1305,6 +1678,183 @@ def test_ice_split_refusals(mpas_mesh, sigma_coord, state64):
         fn(state64, mpas_mesh, sigma_coord, forcing=no_land)
 
 
+# ---------------------------------------------------------------------------
+# The ice tile's own law (sea_ice_tile_law="tiled", #1320 stage 2)
+# ---------------------------------------------------------------------------
+
+def _louis_surface(**kw):
+    tc = TurbulenceConfig(scheme="louis")
+    return tc._replace(louis=tc.louis._replace(
+        surface=tc.louis.surface._replace(**kw)))
+
+
+def _tiled_law_fn(f_land, law="tiled", ocean_scheme="constant"):
+    return _make_mpas_turbulence(
+        _louis_surface(sea_ice_tile_law=law, bulk_scheme=ocean_scheme),
+        300.0, f_land=f_land)
+
+
+# large_yeager_cesm: the production ocean law, whose charged latent heat
+# differs from the constant ice law's, so a wrong water inverse is caught.
+@pytest.mark.parametrize("ocean_scheme", ["constant", "large_yeager_cesm"])
+def test_ice_tile_law_closure_and_exchanged_flux(mpas_mesh, sigma_coord,
+                                                 state64, ocean_scheme):
+    """RULE 0 with the ice tile on its own law: atmosphere heat and water =
+    land + ice area x exported ice tile + water area x water tile (the water
+    tile unchanged: the ocean-law run at the SST); the ice tile's water is its
+    latent heat over the latent heat ITS law charged; and the ice tile is the
+    tiled surface's ice law (sensible heat and stress equal a run whose whole
+    non-land surface is the ice skin under the one owner's ice config).
+    Fails with the ice law reverted to the ocean law (exported SH differs)."""
+    from legoesm.driver.physics_pipeline import tiled_surface_tile_configs
+    from legoesm.thermo import charged_latent_heat
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    fl, s = np.asarray(f_land), np.asarray(sic)
+    fn = _tiled_law_fn(f_land, ocean_scheme=ocean_scheme)
+    on, t_on = _fluxes(fn(state64, mpas_mesh, sigma_coord,
+                          forcing=_split_forcing(ncell, f_land, sic)))
+    ocean_tc = _louis_surface(bulk_scheme=ocean_scheme)
+    ocean_fn = _make_mpas_turbulence(ocean_tc, 300.0, f_land=f_land)
+    wat, _ = _one_surface(ocean_fn, state64, mpas_mesh, sigma_coord, ncell,
+                          f_land, _T_OCEAN)
+    land = {"shflx_sfc": _SH_LAND, "lhflx_sfc": 90.0,
+            "evap_sfc": 90.0 / constants.L_v}
+    wtile = {k: (v - fl * land[k]) / (1.0 - fl) for k, v in wat.items()}
+    sh_i = np.asarray(t_on.shflx_ice.data)
+    lh_i = np.asarray(t_on.lhflx_ice.data)
+    ev_i = lh_i / np.asarray(charged_latent_heat(
+        "constant", jnp.full((ncell,), _T_ICE)))
+    for k, ice_k in (("shflx_sfc", sh_i), ("lhflx_sfc", lh_i),
+                     ("evap_sfc", ev_i)):
+        resid = (on[k] - fl * land[k] - (1.0 - fl) * s * ice_k
+                 - (1.0 - fl) * (1.0 - s) * wtile[k])
+        np.testing.assert_allclose(resid, 0.0, rtol=0,
+                                   atol=1e-12 * np.abs(on[k]).max(),
+                                   err_msg=k)
+    # The ice law is the one owner's ice config (sensible heat: no humidity).
+    tc = ocean_tc
+    ice_cfg = tiled_surface_tile_configs(tc.louis.surface, None)[1]
+    ice_fn = _make_mpas_turbulence(
+        tc._replace(louis=tc.louis._replace(surface=ice_cfg)), 300.0,
+        f_land=f_land)
+    ice, _ = _one_surface(ice_fn, state64, mpas_mesh, sigma_coord, ncell,
+                          f_land, _T_ICE)
+    np.testing.assert_allclose(
+        sh_i, (ice["shflx_sfc"] - fl * _SH_LAND) / (1.0 - fl),
+        rtol=1e-12, atol=0)
+    # Differs from the ocean law the split shipped with.
+    _, t_oc = _fluxes(ocean_fn(state64, mpas_mesh, sigma_coord,
+                               forcing=_split_forcing(ncell, f_land, sic)))
+    assert not np.allclose(np.asarray(t_oc.lhflx_ice.data), lh_i, rtol=1e-6)
+
+
+@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+def test_ice_tile_law_gradient(mpas_mesh, sigma_coord, state64, law):
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    fn = _tiled_law_fn(f_land, law=law)
+    base = _split_forcing(ncell, f_land, sic)
+
+    def loss(T_ice):
+        out = fn(state64, mpas_mesh, sigma_coord,
+                 forcing=dict(base, T_sfc_ice=T_ice))
+        out = out[0] if isinstance(out, tuple) else out
+        return (jnp.sum(out.dT_dt.data[:, -1] ** 2)
+                + jnp.sum(out.lhflx_ice.data))
+
+    from jax.test_util import check_grads
+    check_grads(loss, (base["T_sfc_ice"],), order=1, modes=["rev"],
+                rtol=1e-5)
+    np.testing.assert_allclose(jax.jit(loss)(base["T_sfc_ice"]),
+                               loss(base["T_sfc_ice"]), rtol=1e-12)
+    g = np.asarray(jax.grad(loss)(base["T_sfc_ice"]))
+    assert np.isfinite(g).all() and np.abs(g).max() > 0
+
+
+@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+def test_ice_tile_law_refusals(mpas_mesh, sigma_coord, state64, law):
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        _tiled_law_fn(f_land, law="cice")
+    fn = _tiled_law_fn(f_land, law=law)
+    with pytest.raises(ValueError, match="silently inert"):
+        fn(state64, mpas_mesh, sigma_coord,
+           forcing=_split_forcing(ncell, f_land, sic, split=False))
+    with pytest.raises(ValueError, match="silently inert"):
+        fn(state64, mpas_mesh, sigma_coord)
+    cfg = _eligible_cfg(sea_ice_tile_law=law)
+    cfg.validate_strict()
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        cfg._replace(sea_ice_flux_split=False).validate_strict()
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        _eligible_cfg(sea_ice_tile_law="cice").validate_strict()
+    if law == "ice_most":
+        for field in ("prescribed_lhflx_w_m2", "prescribed_evap_kg_m2_s"):
+            tc = _louis_surface(sea_ice_tile_law=law, **{field: 10.0})
+            prescribed_fn = _make_mpas_turbulence(tc, 300.0, f_land=f_land)
+            with pytest.raises(ValueError, match="requires computed ice"):
+                prescribed_fn(state64, mpas_mesh, sigma_coord,
+                    forcing=_split_forcing(ncell, f_land, sic))
+    # An override's own "tiled" is the effective law when the experiment is
+    # unstated, and is refused the same way where no ice tile is evaluated.
+    ov = _louis_surface(sea_ice_tile_law=law)
+    with pytest.raises(ValueError, match="sea_ice_tile_law"):
+        _eligible_cfg(turbulence="louis", turbulence_override=ov,
+                      sea_ice_flux_split=False).validate_strict()
+
+
+@pytest.mark.parametrize("mode", ["ts", "ts_lh"])
+@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+def test_ice_tile_law_runs_with_prescribed_land(mpas_mesh, sigma_coord,
+                                                state64, law, mode):
+    """Prescribed land without a file sensible heat also evaluates the ice
+    tile, so its law must act there, not be refused as inert."""
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    f = _split_forcing(ncell, f_land, sic)
+    f["T_sfc_nonland"] = f.pop("T_sfc_ocean")
+    for k in ("shflx_land",) + (("lhflx_land", "evap_land") if mode == "ts" else ()):
+        f.pop(k)
+    f.update(T_sfc_land=jnp.full(ncell, 285.0),
+             prescribed_land_z0_m=jnp.asarray(0.1),
+             prescribed_land_phase_width_K=jnp.asarray(1.0))
+    sh = {}
+    for name in ("ocean", law):
+        out = _tiled_law_fn(f_land, law=name, ocean_scheme="large_yeager_cesm")(
+            state64, mpas_mesh, sigma_coord, forcing=f)
+        sh[name] = np.asarray(_fluxes(out)[1].shflx_ice.data)
+    assert np.isfinite(sh[law]).all()
+    assert not np.allclose(sh[law], sh["ocean"], rtol=1e-3)
+
+
+@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+def test_ice_tile_law_reaches_the_mpas_surface_config(law):
+    """ExperimentConfig.sea_ice_tile_law -> the surface layer the MPAS bridge
+    reads; the default leaves the resolved config untouched."""
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    cfg = _eligible_cfg(sea_ice_tile_law=law)
+    cfg.validate_strict()
+    tc = turbulence_config_for(cfg)
+    assert getattr(tc, tc.scheme).surface.sea_ice_tile_law == law
+    tc0 = turbulence_config_for(_eligible_cfg())
+    assert getattr(tc0, tc0.scheme).surface.sea_ice_tile_law == "ocean"
+    # A turbulence override's own law stands when the experiment says
+    # nothing, and an explicit experiment "ocean" wins over it.
+    ov = _louis_surface(sea_ice_tile_law=law)
+    for selection, want in ((None, law), ("ocean", "ocean"),
+                            (law, law)):
+        tco = turbulence_config_for(_eligible_cfg(
+            turbulence="louis", turbulence_override=ov,
+            sea_ice_tile_law=selection))
+        assert tco.louis.surface.sea_ice_tile_law == want, selection
+
+
 @pytest.mark.parametrize("kw,want", [
     (dict(), True),
     (dict(ocean_flux_on_ocean_surface=False), False),
@@ -1372,3 +1922,200 @@ def test_ice_skin_is_charged_the_exported_ice_tile_flux():
         ice_skin_turbulent_fluxes(sd0, True)
     held = merge_physics_cache(tend, tend._replace(shflx_ice=fld(-7.0)))
     np.testing.assert_array_equal(np.asarray(held.shflx_ice.data), -7.0)
+
+
+def test_prescribed_temperature_requires_explicit_humidity_and_roughness():
+    from legoesm.driver.config import prescribed_land_errors
+    cfg = _presc_cfg(land_prescribed_channels="ts", land_beta=None,
+                     land_prescribed_z0_m=None)
+    errors = prescribed_land_errors(cfg)
+    assert any("explicit land_beta" in e for e in errors)
+    assert any("land_prescribed_z0_m" in e for e in errors)
+    assert not prescribed_land_errors(cfg._replace(land_beta=1.0, land_prescribed_z0_m=0.1))
+    assert any("SST anchor" in e for e in prescribed_land_errors(
+        cfg._replace(radiation="none")))
+
+
+@pytest.mark.parametrize("mode", ["ts", "ts_lh", "ts_fluxes"])
+def test_prescribed_tiles_close_heat_water_and_momentum(
+        mpas_mesh, sigma_coord, state64, mode):
+    state64 = _windy(state64)
+    n = state64.T.data.shape[0]
+    f = jnp.linspace(0.0, 1.0, n)
+    forcing = dict(T_sfc=jnp.full(n, 290.0), T_sfc_land=jnp.full(n, 300.0),
+                   T_sfc_nonland=jnp.full(n, 280.0), prescribed_land_z0_m=jnp.asarray(0.1),
+                   prescribed_land_phase_width_K=jnp.asarray(1.0))
+    if mode != "ts":
+        forcing.update(lhflx_land=jnp.full(n, 60.), evap_land=jnp.full(n, 2.e-5))
+    if mode == "ts_fluxes":
+        forcing.update(shflx_land=jnp.full(n, -25.))
+    def run(frac, extra=None):
+        fn = _make_mpas_turbulence(_production_tc(), 300., f_land=frac, land_beta=.6)
+        return _fluxes(fn(state64, mpas_mesh, sigma_coord,
+                          forcing=dict(forcing, **(extra or {}))))[1]
+    ocean, land, mixed = run(jnp.zeros(n)), run(jnp.ones(n)), run(f)
+    for key in ("shflx_sfc", "lhflx_sfc", "evap_sfc", "taux_sfc", "tauy_sfc"):
+        a, b, got = (np.asarray(getattr(o, key).data) for o in (ocean, land, mixed))
+        np.testing.assert_allclose(got, (1-np.asarray(f))*a + np.asarray(f)*b,
+                                   rtol=1e-10, atol=1e-12)
+    mass = np.diff(np.asarray(sigma_coord.pressure_at_half(state64.p_s.data)), axis=-1) / constants.g
+    water_gain = np.sum(mass * np.asarray(mixed.tracer_tendencies["q_v"]), axis=-1)
+    np.testing.assert_allclose(water_gain, mixed.evap_sfc.data, rtol=1e-9, atol=1e-15)
+    if mode == "ts":
+        # A zero ice/lake handback retains the existing land exchange; it is
+        # not an all-ocean handback when prescribed land computes its fluxes.
+        zero = jnp.zeros(n)
+        hb = run(f, dict(shflx_hb=zero,lhflx_hb=zero,evap_hb=zero,
+            taux_hb=zero,tauy_hb=zero,f_ow=1-f,T_sfc_ocean=forcing["T_sfc_nonland"]))
+        np.testing.assert_allclose(hb.shflx_sfc.data,mixed.shflx_sfc.data,rtol=1e-12)
+        np.testing.assert_allclose(hb.evap_sfc.data,mixed.evap_sfc.data,rtol=1e-12)
+    # The cell-blended skin has no influence on either tile's bulk law.
+    shifted = run(f, {"T_sfc": jnp.full(n, 320.)})
+    np.testing.assert_allclose(mixed.shflx_sfc.data, shifted.shflx_sfc.data, rtol=1e-12)
+    # Column-integrated received water is exactly the injected surface mass.
+    from legoesm.thermo import prescribed_land_latent_heat
+    if mode == "ts":
+        np.testing.assert_allclose(land.lhflx_land.data,
+            land.evap_land.data * prescribed_land_latent_heat(forcing["T_sfc_land"]), rtol=1e-12)
+    # Stress must respond to the explicitly selected LAND roughness.
+    rough = run(jnp.ones(n), {"prescribed_land_z0_m": jnp.asarray(1.0)})
+    assert not np.allclose(land.taux_sfc.data, rough.taux_sfc.data, rtol=1e-6, atol=1e-14)
+
+
+def test_glacier_tile_temperature_is_independent_of_coastal_blend(
+        mpas_mesh, sigma_coord, state64):
+    n = state64.T.data.shape[0]
+    f = _land_forcing(n, shflx=-25., lhflx=2.)
+    f.update(_sheet_keys(jnp.ones(n)))
+    fn = _make_mpas_turbulence(_production_tc(), 300., f_land=jnp.full(n,.4))
+    # Isolate the land increment by subtracting an otherwise-identical
+    # no-replacement call at each blended temperature (ocean flux may change).
+    def increment(temp):
+        g = dict(f, T_sfc=jnp.full(n,temp))
+        a = _fluxes(fn(state64,mpas_mesh,sigma_coord,forcing=g))[0]["shflx_sfc"]
+        b = _fluxes(fn(state64,mpas_mesh,sigma_coord,
+                       forcing=dict(g,shflx_land_bulk_weight=jnp.zeros(n))))[0]["shflx_sfc"]
+        return a-b
+    np.testing.assert_allclose(increment(290.), increment(250.), rtol=1e-10,atol=1e-10)
+
+
+def test_land_canopy_stress_plus_tofd_once(mpas_mesh,sigma_coord,mpas_state):
+    from legoesm.atmosphere.physics.combined import PhysicsConfig,make_physics
+    from legoesm.atmosphere.physics.radiation import RadiationConfig
+    from legoesm.atmosphere.physics.convection import ConvectionConfig
+    from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig
+    from legoesm.atmosphere.physics.tofd import make_tofd_physics
+    st=_windy(mpas_state)
+    # Combined physics uses the production Field-valued tracer contract.
+    st=st._replace(tracers={k:st.T.replace(data=x,name=k,units="kg/kg")
+                           for k,x in st.tracers.items()})
+    ncell=st.T.data.shape[0]
+    grid=mpas_mesh._replace(tofd_sgh30=jnp.full((ncell,),160.))
+    cfg=PhysicsConfig(radiation=RadiationConfig(scheme='none'),convection=ConvectionConfig(scheme='none'),
+        microphysics=MicrophysicsConfig(scheme='none'),turbulence=TurbulenceConfig(scheme='louis'))
+    dt=300.
+    fn=make_physics(cfg,model_type='mpas',dt=dt,f_land=jnp.ones(ncell))
+    forcing=_stress_forcing(ncell,5.)
+    base=fn(st,grid,sigma_coord,forcing=forcing)
+    if type(base) is tuple: base=base[0]
+    post=st._replace(u=st.u.replace(data=st.u.data+dt*base.du_dt.data),
+                     T=st.T.replace(data=st.T.data+dt*base.dT_dt.data))
+    extra=make_tofd_physics(dt)(post,grid,sigma_coord)
+    on=make_physics(cfg._replace(tofd_beljaars=True),model_type='mpas',dt=dt,f_land=jnp.ones(ncell))(
+        st,grid,sigma_coord,forcing=forcing)
+    if type(on) is tuple: on=on[0]
+    np.testing.assert_allclose(on.du_dt.data,base.du_dt.data+extra.du_dt.data,rtol=1e-12,atol=1e-15)
+    assert np.any(np.asarray(extra.du_dt.data)!=0)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(on.du_dt.data,base.du_dt.data+2*extra.du_dt.data,rtol=1e-12,atol=1e-15)
+
+
+@pytest.mark.parametrize("ocean_scheme", ["constant", "large_yeager_cesm"])
+@pytest.mark.parametrize("T_ice", [240.0, 259.0, 271.0])
+def test_ice_most_reference_and_exchange_closure(
+        mpas_mesh, sigma_coord, state64, ocean_scheme, T_ice):
+    """Independent core-law reference plus per-cell heat/water/stress closure.
+
+    Synthetic stable and unstable cells use a nonzero 8 m/s wind. Reverting
+    candidate dispatch, ice humidity, L_s charge, or mass inverse must fail.
+    """
+    from legoesm.core.bulk_flux import compute_most_fluxes, surface_reference_state
+    from legoesm.atmosphere.physics._shared import compute_heights_from_sigma, compute_rho
+    from legoesm.thermo import (
+        latent_heat_sublimation, latent_heat_vaporization,
+        saturation_specific_humidity_ice,
+    )
+    nc, nl = state64.T.data.shape
+    T = jnp.full((nc, nl), 260.0)
+    q = jnp.full((nc, nl), 0.0015)
+    u, v = jnp.full_like(T, 8.0), jnp.zeros_like(T)
+    state = state64._replace(T=state64.T.replace(data=T),
+        u=state64.u.replace(data=u), v=state64.T.replace(data=v),
+        tracers={"q_v": q})
+    fl = jnp.linspace(0.1, 0.9, nc)
+    sic = jnp.linspace(0.8, 0.2, nc)
+    cfg = _louis_surface(bulk_scheme=ocean_scheme).louis.surface
+    forcing = _split_forcing(nc, fl, sic, T_ice=T_ice)
+    fn = _tiled_law_fn(fl, law="ice_most", ocean_scheme=ocean_scheme)
+    actual, tend = _fluxes(fn(state, mpas_mesh, sigma_coord, forcing=forcing))
+    p = sigma_coord.pressure_at_full(state.p_s.data)[:, -1]
+    rho = compute_rho(T[:, -1], p, q_v=q[:, -1])
+    z_full, z_half = compute_heights_from_sigma(
+        T, sigma_coord.pressure_at_half(state.p_s.data), q_v=q)
+    T_ref, z_ref = surface_reference_state(
+        T[:, -1], cfg.z_ref, z_full[:, -1] - z_half[:, -1])
+    Ti = forcing["T_sfc_ice"]
+    qi = saturation_specific_humidity_ice(Ti, state.p_s.data)
+    tx, ty, sh, lh_v, _ = compute_most_fluxes(
+        u[:, -1], v[:, -1], T_ref, q[:, -1], Ti, qi, rho,
+        z_ref=z_ref, z0_init=constants.z0_ice_default,
+        scheme="most", n_iter=cfg.bulk_n_iter,
+        stability_scheme="grachev2007_sheba",
+        unstable_scheme="businger_dyer", gustiness_w_zi=0.0,
+        z0h_z0_ratio=cfg.z0h_z0_ratio)
+    ev = lh_v / latent_heat_vaporization(Ti)
+    lh = latent_heat_sublimation(Ti) * ev
+    np.testing.assert_allclose(tend.shflx_ice.data, sh, rtol=1e-12)
+    np.testing.assert_allclose(tend.lhflx_ice.data, lh, rtol=1e-12)
+    water_fn = _make_mpas_turbulence(
+        _louis_surface(bulk_scheme=ocean_scheme), 300.0, f_land=fl)
+    water, water_t = _one_surface(water_fn, state, mpas_mesh, sigma_coord,
+                                  nc, fl, _T_OCEAN)
+    land = {"shflx_sfc": _SH_LAND, "lhflx_sfc": 90.0,
+            "evap_sfc": 90.0 / constants.L_v}
+    for key, ice in (("shflx_sfc", sh), ("lhflx_sfc", lh), ("evap_sfc", ev)):
+        expected = fl * land[key] + (1.0 - fl) * sic * ice
+        expected += (1.0 - sic) * (water[key] - fl * land[key])
+        residual = actual[key] - expected
+        print("exchange_closure", ocean_scheme, T_ice, key,
+              "max_abs", float(np.max(np.abs(residual))),
+              "relative_scale", float(np.max(np.abs(residual)) / np.max(np.abs(actual[key]))))
+        np.testing.assert_allclose(residual, 0.0, rtol=0,
+                                   atol=1e-12 * np.max(np.abs(actual[key])))
+    # The existing diffusion solver budgets rho*dz, whereas its exported
+    # stress diagnostic uses dp/g. Pin the actually injected momentum under
+    # the solver's own mass weights, and report physical inventory residuals
+    # separately; the theta solver explicitly disclaims enthalpy conservation.
+    from legoesm.atmosphere.physics._shared import compute_layer_dz
+    rho_all = compute_rho(T, sigma_coord.pressure_at_full(state.p_s.data), q_v=q)
+    mass = rho_all * compute_layer_dz(T, sigma_coord.pressure_at_half(state.p_s.data), q_v=q)
+    for key, ice_stress, tendency in (
+            ("taux_sfc", tx, tend.du_dt.data),
+            ("tauy_sfc", ty, tend.dv_dt.data)):
+        water_tendency = water_t.du_dt.data if key == "taux_sfc" else water_t.dv_dt.data
+        expected = sic * ice_stress + (1.0 - sic) * jnp.sum(water_tendency * mass, axis=-1)
+        momentum_in = jnp.sum(tendency * mass, axis=-1)
+        np.testing.assert_allclose(momentum_in, expected, rtol=1e-12, atol=1e-12)
+    assert np.abs(np.asarray(tx)).min() > 0
+    evap_solver = jnp.sum(tend.tracer_tendencies["q_v"] * mass, axis=-1)
+    np.testing.assert_allclose(evap_solver, actual["evap_sfc"], rtol=1e-12, atol=1e-12)
+    dp = jnp.diff(sigma_coord.pressure_at_half(state.p_s.data), axis=-1)
+    evap_in = jnp.sum(tend.tracer_tendencies["q_v"] * dp, axis=-1) / constants.g
+    energy_in = jnp.sum(tend.dT_dt.data * dp, axis=-1) * constants.c_pd / constants.g
+    energy_in += constants.L_v * evap_in
+    # POST-HOC diagnostic of documented pre-existing solver debt, not an
+    # acceptance tolerance or an assertion that physical enthalpy closes.
+    print("physical_inventory_residual", ocean_scheme, T_ice,
+          "water_kg_m2_s", float(jnp.max(jnp.abs(evap_in - actual["evap_sfc"]))),
+          "heat_W_m2", float(jnp.max(jnp.abs(
+              energy_in - actual["shflx_sfc"] - actual["lhflx_sfc"]))))

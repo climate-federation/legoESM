@@ -59,3 +59,78 @@ def test_satadj_moves_water_and_heat_as_one_amount(kw, dtype):
     fac = constants.L_v / constants.c_pd
     np.testing.assert_array_less(np.abs(dT - fac * dqc), 8 * eps * f(T))
     assert np.abs(dqc).max() > 1e-6        # the adjustment actually acted
+
+
+def _subsaturated_states(dtype, n=4000, seed=1):
+    """Cells below liquid saturation of their total water, q_t = S q_sat(T_l)
+    with S in [0, S_max] (S = 0 and S_max included), S_max = 1 - 64 eps of the
+    dtype so the cell stays sub-saturated after the dtype's rounding of T_l and
+    q_sat; half of them cloud-free and half carrying cloud that must evaporate."""
+    rng = np.random.default_rng(seed)
+    fac = constants.L_v / constants.c_pd
+    s_max = 1.0 - 64 * np.finfo(dtype).eps
+    T_l = rng.uniform(200.0, 310.0, n)
+    p = rng.uniform(1.0e3, 1.0e5, n)
+    S = rng.uniform(0.0, s_max, n)
+    S[:4] = (0.0, s_max, min(1.0 - 1e-4, s_max), min(1.0 - 1e-6, s_max))
+    q_t = S * np.asarray(saturation_specific_humidity(jnp.asarray(T_l), jnp.asarray(p)))
+    frac = np.where(np.arange(n) % 2 == 0, 0.0, rng.uniform(0.0, 1.0, n))
+    q_c = frac * q_t
+    T = T_l + fac * q_c
+    return [jnp.asarray(x, dtype) for x in (T, q_t - q_c, q_c, p)]
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("kw", [GSAM_DEFAULT, GSAM_HARD], ids=["smooth", "hard"])
+def test_satadj_never_condenses_at_or_below_saturation(kw, dtype):
+    """User 2026-12-16 ("this should not be possible"): a cell at or below
+    liquid saturation gains no cloud water and keeps non-negative vapour; its
+    existing cloud evaporates completely.  The softplus forms condensed
+    log(2)/(s L_v/c_pd) = 2.78e-8 kg/kg in every such cell (negative vapour in
+    dry air)."""
+    T, q_v, q_c, p = _subsaturated_states(dtype)
+    Tn, qvn, qcn = saturation_adjustment_gsam(T, q_v, q_c, p, **kw)
+    qcn, qvn = np.asarray(qcn), np.asarray(qvn)
+    assert np.all(qcn <= np.asarray(q_c)), "condensed at or below saturation"
+    assert np.all(qvn >= 0.0), "vapour driven negative"
+    gated = np.asarray(p) >= 5.0e3 + 20 * kw["p_min_width_pa"]  # gate fully open
+    assert np.all(qcn[gated] == 0.0), "cloud left at or below saturation"
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("kw", [GSAM_DEFAULT, GSAM_HARD], ids=["smooth", "hard"])
+def test_satadj_exactly_saturated_total_water_gains_no_cloud(kw, dtype):
+    """q_t = q_sat(T_l) exactly in the dtype (T_l = T - (L_v/c_pd) q_c formed as
+    the adjustment forms it), clear and cloudy (q_c up to 0.1 q_sat(T), so
+    q_v >= 0): the boundary of the invariant above, without its 64-eps margin
+    (measured 0 of 20000 cells gain, .physics-validator/satadj_fix/invariant_probe.py)."""
+    rng = np.random.default_rng(2)
+    n = 4000
+    fac = constants.L_v / constants.c_pd
+    T = jnp.asarray(rng.uniform(200.0, 310.0, n), dtype)
+    p = jnp.asarray(rng.uniform(5.0e3, 1.0e5, n), dtype)
+    frac = np.where(np.arange(n) % 2 == 0, 0.0, rng.uniform(0.0, 0.1, n))
+    q_c = jnp.asarray(frac, dtype) * saturation_specific_humidity(T, p)
+    q_t = saturation_specific_humidity(T - fac * q_c, p)
+    q_v = q_t - q_c
+    exact = np.asarray((q_v + q_c == q_t) & (q_v >= 0))
+    assert exact.sum() > n // 2 and np.asarray(q_c > 0)[exact].sum() > n // 4
+    T, q_v, q_c, p = (x[exact] for x in (T, q_v, q_c, p))
+    _, qvn, qcn = saturation_adjustment_gsam(T, q_v, q_c, p, **kw)
+    assert np.all(np.asarray(qcn) <= np.asarray(q_c)), "condensed at saturation"
+    assert np.all(np.asarray(qvn) >= 0.0)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("k", [0.01, 0.5])
+def test_satadj_just_above_saturation_condenses_with_a_gradient(k, dtype):
+    """A clear cell supersaturated by k/s of q_sat (inside the excess band) condenses
+    and has d q_c / d q_v > 0 in fp32 too: the smooth path carries the Newton
+    increment, so an increment below half an ulp of T (k = 0.01 at 280 K) is not
+    rounded away (vote V5; forming tabs1 - tabs gave q_c = 0 and gradient 0 there)."""
+    T, p = jnp.asarray(280.0, dtype), jnp.asarray(1.0e5, dtype)
+    q_v = saturation_specific_humidity(T, p) * (1 + jnp.asarray(k / GSAM_DEFAULT["excess_sharpness"], dtype))
+    f = lambda q: saturation_adjustment_gsam(T, q, jnp.asarray(0.0, dtype), p, **GSAM_DEFAULT)[2]
+    assert float(f(q_v)) > 0.0
+    g = float(jax.grad(f)(q_v))
+    assert np.isfinite(g) and g > 0.0

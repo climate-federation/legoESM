@@ -282,7 +282,7 @@ def test_cube_ocean_model_step_threads_dt_to_biharmonic():
     from legoesm.ocean.state import OceanConfig
     from legoesm.ocean.vertical import create_ocean_z_star
 
-    grid = create_cubed_sphere(8)
+    grid = create_cubed_sphere(8, gnomonic="ed")
     zc = create_ocean_z_star(n_levels=2, H_max=4000.0)
     st = rest_state_ocean(grid, zc, T_water_init_C=18.0, T_deep=2.0, S_uniform=35.0)
     noise = jnp.asarray(np.random.default_rng(4).normal(size=st.T.data.shape))
