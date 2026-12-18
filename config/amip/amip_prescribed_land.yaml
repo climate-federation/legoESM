@@ -61,3 +61,8 @@ sea_ice_flux_split: false
 # Explicit fixed-roughness MOST law for prescribed land (B45).
 land_prescribed_z0_m: 0.1
 land_prescribed_phase_width_K: 1.0
+
+# ---- surface emissivity [-] (as amip_production.yaml) -------------------------
+sfc_emissivity: 0.98        # open water
+emissivity_ice: 0.97
+emissivity_land: 0.95       # also the prescribed land's external energy account

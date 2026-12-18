@@ -15370,8 +15370,10 @@ class ModelDriver:
         # Open-water emissivity; sea ice and land use their own configured
         # values in _write_sfc_anchors and the interactive land blend below.
         _E_sfc_rad = float(phys_cfg.radiation.rrtmgp.sfc_emissivity)
+        _E_land_presc = cfg.emissivity_land
         if _land_presc_on and _rad_scheme == "gray":
-            _E_sfc_rad = float(phys_cfg.radiation.gray.sfc_emissivity)
+            _E_sfc_rad = _E_land_presc = float(
+                phys_cfg.radiation.gray.sfc_emissivity)
         # Only rrtmgp / ecrad_ifs take a per-column emissivity; gray keeps
         # its scalar boundary and is not closed (vote V11b, 2-1).
         _land_rad_bc_on = _land_ml_on and _rad_scheme in ("rrtmgp", "ecrad_ifs")
@@ -17410,10 +17412,15 @@ class ModelDriver:
                     _forcing["T_sfc"] = (
                         (1.0 - _f_land_cells) * _T_sea
                         + _f_land_cells * _land_T_skin)
+                    _T_rad_sea, _eps_sea = (
+                        (_T_sea, _E_sfc_rad) if _rad_scheme == "gray"
+                        else land_radiating_surface(
+                            _sst_day, _sic_day, _E_sfc_rad,
+                            _current_skin(), cfg.emissivity_ice))
                     (_forcing["T_sfc_rad"],
                      _forcing["sfc_emissivity"]) = land_radiating_surface(
-                        _T_sea, _f_land_cells, _E_sfc_rad,
-                        _land_T_skin, jnp.full_like(_land_T_skin, _E_sfc_rad))
+                        _T_rad_sea, _f_land_cells, _eps_sea,
+                        _land_T_skin, _E_land_presc)
                     if _rad_scheme == "gray":
                         # Gray has scalar emissivity. The two prescribed tiles
                         # share it, so its equivalent T alone closes emitted LW.
@@ -17670,7 +17677,7 @@ class ModelDriver:
                               else _albedo_land_static if _albedo_land_static is not None
                               else _forcing.get("sfc_albedo", phys_cfg.radiation.gray.sfc_albedo))
                     _sw_p = _presc_diag("sw_down_sfc") * (1.0 - _alb_p)
-                    _lw_p = _E_sfc_rad * (_presc_diag("lw_down_sfc")
+                    _lw_p = _E_land_presc * (_presc_diag("lw_down_sfc")
                                - constants.sigma_sb * _land_T_skin ** 4)
                     _presc_radiation_held = (_sw_p, _lw_p)
                 if _presc_radiation_held is None:

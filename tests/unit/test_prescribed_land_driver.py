@@ -61,7 +61,7 @@ def _run(tmp_path, monkeypatch, name, **kw):
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=3, nlev=5),
         dycore=DycoreConfig(dt=600.0, discretization="mpas"),
-        dataset="analytical", radiation="gray", turbulence="louis",
+        dataset="analytical", radiation=kw.pop("radiation", "gray"), turbulence="louis",
         topography="synthetic.nc", days=1800.0 / 86400.0,
         use_multilayer_land=False, **kw)
     # Observe the actual Louis kernel call, not the driver's diagnostic copy.
@@ -320,3 +320,27 @@ def test_driver_fp64_water_budget_from_received_kernel(tmp_path, monkeypatch):
     np.testing.assert_allclose(energy_rate_residual,0,atol=1e-12)
     print("DRIVER_FP64_WATER_RESIDUAL_KG_M2_S", water_residual)
     print("DRIVER_FP64_ENERGY_RESIDUAL_W_M2", float(np.max(np.abs(energy_rate_residual))))
+
+
+def test_land_emissivity_is_shared_by_radiation_and_external_ledger(tmp_path, monkeypatch):
+    """Per-column radiation: water and ice emit as in the run without
+    prescribed land, land emits at emissivity_land, and the external reservoir
+    is charged that same emission."""
+    from legoesm import constants
+    eps = dict(sfc_emissivity=0.98, emissivity_ice=0.90, emissivity_land=0.80)
+    drv, on = _run(tmp_path, monkeypatch, "rad_on", radiation="rrtmgp",
+                   land_prescribed_channels="ts_fluxes",
+                   land_prescribed_flux_file=_write_file(tmp_path), **eps)
+    _, off = _run(tmp_path, monkeypatch, "rad_off", radiation="rrtmgp", **eps)
+    f = np.asarray(drv._f_land)
+    for a, b in zip(on, off):
+        np.testing.assert_allclose(a["sfc_emissivity"], b["sfc_emissivity"], rtol=1e-6)
+        np.testing.assert_allclose(a["sfc_emissivity"][f == 1], 0.80, rtol=1e-6)
+        np.testing.assert_allclose(a["T_sfc_rad"][f == 1], _TS, rtol=1e-6)
+        np.testing.assert_allclose(a["T_sfc_rad"][f == 0], b["T_sfc_rad"][f == 0], rtol=1e-6)
+    assert np.ptp(on[0]["sfc_emissivity"][f == 0]) > 0.01   # some sea ice
+    want = sum(600.0 * f * (sw * (1 - _ALB)
+                            + 0.80 * (lw - constants.sigma_sb * _TS ** 4))
+               for sw, lw in drv._test_radiation_received)
+    np.testing.assert_allclose(np.asarray(drv._prescribed_land_budget)[4], want,
+                               rtol=1e-5, atol=1.0)
