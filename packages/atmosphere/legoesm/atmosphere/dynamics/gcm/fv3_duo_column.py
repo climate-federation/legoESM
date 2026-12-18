@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.runtime.environment import phase_timers_enabled
+from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.core.fv3_native_physics_coupling import (

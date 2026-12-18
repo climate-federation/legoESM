@@ -102,7 +102,7 @@ import numpy as np
 from jax.scipy.special import gamma as _gamma
 from jax.scipy.special import gammaln as _gammaln
 
-from legoesm.runtime.environment import cache_root
+from legoesm.core.environment import cache_root
 from legoesm import constants
 from legoesm.thermo import latent_heat_vaporization
 from legoesm.thermo import saturation_specific_humidity as _qsat_liq

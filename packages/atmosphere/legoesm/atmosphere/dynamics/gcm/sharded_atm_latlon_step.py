@@ -32,7 +32,7 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import NamedSharding, PartitionSpec as P
 
-from legoesm.runtime.environment import latlon_packed_exchange_setting
+from legoesm.core.environment import latlon_packed_exchange_setting
 from legoesm.parallel.geometry_consistency import (
     FLAG_ABSENT, assert_flags_agree, assert_schema_agrees, broadcast_checked,
     checked_replicated_put, checked_shard_put,

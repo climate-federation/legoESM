@@ -30,7 +30,7 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
-from legoesm.runtime.environment import latlon_packed_exchange_setting
+from legoesm.core.environment import latlon_packed_exchange_setting
 from legoesm.parallel.shard_map_compat import shard_map
 
 # Reference halo depth for the topology chooser's pole-fold cost model: the

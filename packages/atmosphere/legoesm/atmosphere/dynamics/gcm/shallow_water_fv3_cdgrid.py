@@ -28,7 +28,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from legoesm.runtime.environment import parse_cross_face_halo_env as _parse_cross_face_halo_env
+from legoesm.core.environment import parse_cross_face_halo_env as _parse_cross_face_halo_env
 from legoesm.core.fv3_sw_core import fv3_fb_sw_step
 from legoesm.core.precision import cast_pytree
 # SW state pytrees now live in core (shared with the ocean barotropic solver).

@@ -92,17 +92,17 @@ def _write_tmpl(vt, tmp_path, body: str):
 
 
 def test_complexity_must_match_resolved_model_type(vt, tmp_path):
-    # codex HIGH-1: declares hydrostatic but leaves dynamics at the shallow_water
-    # default -> must be reported FAIL (silent wrong-model otherwise).
+    # The metadata declares nonhydrostatic but the FV3 duo recipe resolves
+    # to hydrostatic. The validator must flag the wrong model.
     saved = vt._DEFAULT_TEMPLATES
     try:
         f = _write_tmpl(vt, tmp_path, (
-            "experiment:\n  tier: tier2\n  complexity: hydrostatic\n  extent: global\n"
+            "experiment:\n  tier: tier2\n  complexity: nonhydrostatic\n  extent: global\n"
             "  maturity: run_tested\n  description: mismatch\n  data: []\n"
             "model:\n  type: atmosphere_only\n"
-            "grid:\n  type: latlon\n  resolution: 36\n  n_levels: 26\n"
+            "grid:\n  type: cubed_sphere\n  resolution: 36\n  n_levels: 26\n"
             "  vertical_coord: hybrid\n"
-            "atmosphere:\n  dynamics: shallow_water\n  discretization: latlon_cgrid\n  dt_seconds: 600\n"
+            "atmosphere:\n  dynamics: hydrostatic\n  discretization: fv3_duo\n  dt_seconds: 600\n"
             "time:\n  duration_hours: 24\n"
         ))
         r = vt.validate_template(f)
@@ -116,13 +116,13 @@ def test_unknown_data_id_rejected(vt, tmp_path):
     saved = vt._DEFAULT_TEMPLATES
     try:
         f = _write_tmpl(vt, tmp_path, (
-            "experiment:\n  tier: tier3\n  complexity: shallow_water\n  extent: global\n"
+            "experiment:\n  tier: tier3\n  complexity: hydrostatic\n  extent: global\n"
             "  maturity: init_only\n  description: bad data id\n"
             "  data: [no_such_dataset_xyz]\n"
             "model:\n  type: atmosphere_only\n"
-            "grid:\n  type: latlon\n  resolution: 48\n  n_levels: 1\n"
+            "grid:\n  type: cubed_sphere\n  resolution: 48\n  n_levels: 26\n"
             "  vertical_coord: sigma\n"
-            "atmosphere:\n  dynamics: shallow_water\n  discretization: latlon_cgrid\n  dt_seconds: 600\n"
+            "atmosphere:\n  dynamics: hydrostatic\n  discretization: fv3_duo\n  dt_seconds: 600\n"
             "time:\n  duration_hours: 24\n"
         ))
         r = vt.validate_template(f)
