@@ -1073,7 +1073,8 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
 
 def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                           sw_cfg=None, entry_ascalar: bool = True, *,
-                          boundary=None, batched: bool = False) -> dict:
+                          boundary=None, batched: bool = False,
+                          return_divergence_damping: bool = False) -> dict:
     """ONE full duo acoustic STAGE CHAIN on all six faces.
 
     Entry exchanges (``dyn_core.F90:432-439`` A-scalars, gated on
@@ -1091,6 +1092,9 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     plus the diagnostics the D-grid tail consumes (``ke``, ``wk``,
     ``divg_d`` and, load-bearing for the external-mode filter,
     ``delpc`` -- ``d_sw5``'s SAVED divergence).
+    ``return_divergence_damping`` additionally returns ``divg_du`` and
+    ``divg_dv`` in circulation units, zero outside the compute edges.
+    The full step converts these to covariant D velocity units.
     """
     require_uniform_float_jax("acoustic_step_sixface",
                      {k: states[k] for k in _STATE_KEYS})
@@ -1143,15 +1147,25 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                        gs, fl, bd, npx, npx, dt=dt,
                        hord_vt=cfg.hord_vt, nord=cfg.nord,
                        dddmp=cfg.dddmp, d2_bg=cfg.d2_bg,
-                       d4_bg=cfg.d4_bg, d_con=0.0)
+                       d4_bg=cfg.d4_bg,
+                       d_con=1.0 if return_divergence_damping else 0.0)
         s6 = d_sw6_duo(u, v, s5["ut"], s5["vt"], s5["ke"], s5["wk"],
                        s5["vortfluxx"], s5["vortfluxy"], gs, fl, bd,
                        npx, npx, nord_v=cfg.nord_v, damp_v=cfg.damp_v,
                        d_con=0.0)
-        return {"delp": a12["delp"], "pt": a12["pt"],
+        out = {"delp": a12["delp"], "pt": a12["pt"],
                 "u": s6["u"], "v": s6["v"],
                 "ke": s5["ke"], "wk": s5["wk"],
                 "divg_d": s5["divg_d"], "delpc": s5["delpc"]}
+        if return_divergence_damping:
+            # Reuse d_sw5's diagnostic-only strips (sw_core:1824-1835).
+            # The wind update consumes their corner-potential differences
+            # in circulation units; only these compute edges are written.
+            out["divg_du"] = jnp.zeros_like(s6["u"]).at[
+                ng:ng + npx - 1, ng:ng + npx].set(s5["ub"][:-1, :])
+            out["divg_dv"] = jnp.zeros_like(s6["v"]).at[
+                ng:ng + npx, ng:ng + npx - 1].set(s5["vb"][:, :-1])
+        return out
     _K12 = ("ut", "vt", "delp", "pt", "uc", "vc", "divg_d", "crx_adv",
             "cry_adv", "xfx_adv", "yfx_adv", "ra_x", "ra_y")
     return _faces(ctx, batched, tail, st["u"], st["v"],
@@ -1164,7 +1178,8 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                                entry_ascalar: bool = True, *,
                                beta: float = 0.0, beta_d: float = 0.0,
                                pg_prev=None, boundary=None,
-                               batched: bool = False) -> dict:
+                               batched: bool = False,
+                               return_divergence_damping: bool = False) -> dict:
     """The complete acoustic step INCLUDING the D-grid tail.
 
     ``acoustic_step_sixface`` -> the ``delp``/``pt`` halo refresh
@@ -1199,6 +1214,14 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     unchanged one_grad_p step.  The cadence lives in
     :func:`advance_duo_outer_step`.
 
+    ``return_divergence_damping`` (STATIC, default False) additionally
+    returns ``divg_du``/``divg_dv``: the actual divergence-damping
+    increment in covariant D velocity units, after the pressure-tail
+    metric conversion and coastal mask, zero outside compute edges.
+    No prognostic update changes. These outputs let a caller evaluate
+    the signed energy change in its own velocity norm without enabling
+    FV3's approximate ``d_con`` heating or vorticity damping.
+
     ``batched`` (STATIC, default ``False`` = the literal face loops):
     every per-face stage runs as one ``jax.vmap`` over the faces
     (:func:`_faces`), so the compiled program carries one copy of each
@@ -1214,7 +1237,8 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
 
     stage = acoustic_step_sixface(ctx, states, dt, sw_cfg=sw_cfg,
                                   entry_ascalar=entry_ascalar,
-                                  boundary=boundary, batched=batched)
+                                  boundary=boundary, batched=batched,
+                                  return_divergence_damping=return_divergence_damping)
     hs6 = ctx.hs6 if boundary is None else boundary.hs6
 
     # --- post-step delp/pt refresh (dyn_core.F90:1336-1337) ----------
@@ -1272,6 +1296,22 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
         u_out = u_out * boundary.dmask_u
         v_out = v_out * boundary.dmask_v
     out = {"delp": delp6, "pt": pt6, "u": u_out, "v": v_out}
+    if return_divergence_damping:
+        def velocity_increment(gs, fl, du, dv):
+            # one_grad_p/grad1_p_update convert circulation to velocity
+            # by rdx/rdy on the compute edges (dyn_core:1531).
+            ui, uj = slice(ng, ng + npx - 1), slice(ng, ng + npx)
+            vi, vj = uj, ui
+            return (jnp.zeros_like(du).at[ui, uj].set(
+                        du[ui, uj] * gs["rdx"][ui, uj]),
+                    jnp.zeros_like(dv).at[vi, vj].set(
+                        dv[vi, vj] * gs["rdy"][vi, vj]))
+        du_damp, dv_damp = _faces(ctx, batched, velocity_increment,
+                                 stage["divg_du"], stage["divg_dv"])
+        if boundary is not None:
+            du_damp = du_damp * boundary.dmask_u
+            dv_damp = dv_damp * boundary.dmask_v
+        out["divg_du"], out["divg_dv"] = du_damp, dv_damp
     if beta > 0.0:
         out["du"], out["dv"] = res[2], res[3]
     return out
@@ -1456,7 +1496,8 @@ def make_dsw12_step_sixface_jit(fn=dsw12_step_sixface):
 def make_acoustic_step_sixface_jit(fn=acoustic_step_sixface):
     """Static: ctx + sw_cfg + entry_ascalar.  ``states``/``dt`` dynamic."""
     return jax.jit(fn, static_argnums=(0, 3, 4),
-                   static_argnames=("sw_cfg", "entry_ascalar", "batched"))
+                   static_argnames=("sw_cfg", "entry_ascalar", "batched",
+                                    "return_divergence_damping"))
 
 
 def make_full_acoustic_step_sixface_jit(fn=full_acoustic_step_sixface):
@@ -1469,6 +1510,7 @@ def make_full_acoustic_step_sixface_jit(fn=full_acoustic_step_sixface):
     """
     return jax.jit(fn, static_argnums=(0, 3, 4, 5),
                    static_argnames=("d_ext", "sw_cfg", "entry_ascalar",
-                                    "beta", "beta_d", "batched"))
+                                    "beta", "beta_d", "batched",
+                                    "return_divergence_damping"))
 
 

@@ -67,6 +67,8 @@ Mapping (codex + author design votes recorded in the introducing commit):
 
 from __future__ import annotations
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -78,7 +80,8 @@ from legoesm.ocean.eos import c_sw
 from legoesm.ocean.vertical import compute_layer_thickness
 
 __all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo",
-           "flush_heat_residual", "round_trip_ke_loss"]
+           "flush_heat_residual", "round_trip_ke_loss",
+           "divergence_damping_ke_loss"]
 
 
 def _unit_xyz(lon, lat):
@@ -367,8 +370,44 @@ def flush_heat_residual(state, z_coord, config, dtype):
         heat_residual=state.heat_residual.replace(data=q_left))
 
 
+def divergence_damping_ke_loss(core, state, out, grid, z_coord, config):
+    """Signed column KE removed by this substep's applied divergence
+    damping [m^3/s^2 per rho_0], in the ocean's grid-aligned 3-D norm.
+
+    Compare the returned winds to the same winds minus the shared core's
+    actual damping increment, at IDENTICAL resulting thickness. Thus no
+    pressure work, mass transport or potential-energy change enters this
+    sink. Positive loss heats the column; local KE gains cool it. Both
+    sides use the same c2l, coast mask, angle and retained baroclinic shear
+    as the ocean update, including non-orthonormal grid-angle factors.
+    """
+    _, _, ue, vn, ca, sa, wet = _depth_mean(
+        state, grid, z_coord, config, core)
+    ua, va = core.to_geo(out["u"], out["v"])
+    ub, vb = core.to_geo(out["u"] - out["divg_du"],
+                         out["v"] - out["divg_dv"])
+
+    def ocean_winds(e, n):
+        de, dn = core.duo_to_lego(e - ue), core.duo_to_lego(n - vn)
+        return ((jnp.asarray(state.u.data, jnp.float64)
+                 + ((ca * de + sa * dn) * wet)[..., None]) * wet[..., None],
+                (jnp.asarray(state.v.data, jnp.float64)
+                 + ((-sa * de + ca * dn) * wet)[..., None]) * wet[..., None])
+    u_after, v_after = ocean_winds(ua, va)
+    u_before, v_before = ocean_winds(ub, vb)
+    H = jnp.asarray(state.H_bathy.data, jnp.float64)
+    eta = (core.duo_to_lego(core.window(out["delp"])) / config.g - H) * wet
+    h = compute_layer_thickness(
+        eta, H, z_coord, min_water_column_m=config.min_water_column_m)
+    # Positive KE_before - KE_after is heat into the same wet column.
+    return 0.5 * jnp.sum(h * (
+        (u_before - u_after) * (u_before + u_after)
+        + (v_before - v_after) * (v_before + v_after)), axis=-1) * wet
+
+
 def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
-                         beta=0.0, beta_d=0.0, pg_prev=None, boundary=None):
+                         beta=0.0, beta_d=0.0, pg_prev=None, boundary=None,
+                         damping_energy):
     """``full_acoustic_step_sixface`` under ``jax.checkpoint``: the forward
     values are the step's own; reverse mode stores only each substep's
     inputs and recomputes the rest, so a gradient through the 30-60
@@ -380,10 +419,14 @@ def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
     from legoesm.core.fv3_duo_stepper import full_acoustic_step_sixface
 
     def f(st, pg, bnd, dt_):
-        return full_acoustic_step_sixface(
+        out = full_acoustic_step_sixface(
             ctx, st, dt_, d_ext=d_ext, sw_cfg=sw_cfg,
             entry_ascalar=entry_ascalar, beta=beta, beta_d=beta_d,
-            pg_prev=pg, boundary=bnd, batched=True)
+            pg_prev=pg, boundary=bnd, batched=True,
+            return_divergence_damping=True)
+        out["damping_heat"] = st["damping_heat"] + damping_energy(out) / c_sw
+        del out["divg_du"], out["divg_dv"]
+        return out
     return jax.checkpoint(f)(states, pg_prev, boundary, dt)
 
 
@@ -400,18 +443,13 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     (:func:`round_trip_ke_loss`, RULE 0 sink) added to ``heat_residual``
     as column heat [K m] (``T`` itself is untouched here).
 
-    KNOWN NON-CONSERVING PATH (RULE 0 defect, recorded, not yet routed):
-    the FV3 background divergence damping inside the acoustic substeps
-    (``barotropic_duo_d4_bg``, default 0.12, ``nord`` 2) removes kinetic
-    energy that does NOT become heat.  Measured on the C12 coastal
-    moving-flow fixture with dt = 0 (so the dynamics add nothing): 0.84 %
-    of the barotropic KE per ocean step is lost unrouted (8.3676e-3 of
-    KE; 7e-16 with ``barotropic_duo_d4_bg = 0``), pinned by
-    ``test_divergence_damping_ke_loss_is_unrouted``.  FV3's own heating
-    path (``d_con``) is not available here (the duo kernels refuse any
-    ``d_con`` above upstream's own switch-on threshold 1e-5, and upstream
-    computes it only with vorticity damping on); routing it needs the shared FV3 core to return the damping
-    increment -- a design item pending with the owner.
+    Each substep also returns its applied divergence-damping increment.
+    Its signed KE loss in the ocean's own 3-D norm is accumulated into the
+    same heat residual, without changing the damping or enabling FV3's
+    heat_source calculation in d_sw6.
+    This replaces the formerly unrouted 0.84 %/step loss on the C12
+    dt=0 coastal fixture. At nonzero dt the comparison holds thickness
+    fixed and isolates damping from pressure work and transport.
     """
     from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
 
@@ -446,11 +484,15 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     u0 = u0 * bnd.dmask_u
     v0 = v0 * bnd.dmask_v
     delp0 = core.pad(g * core.lego_to_duo(h_col))
-    states = {"delp": delp0, "pt": jnp.ones_like(delp0), "u": u0, "v": v0}
+    states = {"delp": delp0, "pt": jnp.ones_like(delp0), "u": u0, "v": v0,
+              "damping_heat": jnp.zeros_like(wet)}
+    step = partial(_rematerialised_step, damping_energy=partial(
+        divergence_damping_ke_loss, core, state, grid=grid,
+        z_coord=z_coord, config=config))
 
     out = advance_duo_outer_step(
         core.ctx, states, dt, int(n_substeps), d_ext=core.d_ext,
-        sw_cfg=core.sw_cfg, step_fn=_rematerialised_step,
+        sw_cfg=core.sw_cfg, step_fn=step,
         beta=core.beta, boundary=bnd, fori=True)
 
     ue1, vn1 = core.to_geo(out["u"], out["v"])
@@ -475,7 +517,7 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     loss = round_trip_ke_loss(core, col, U, V, ue, vn, u0, v0, ca, sa, wet)
     q0 = (jnp.zeros_like(loss) if state.heat_residual is None
           else jnp.asarray(state.heat_residual.data, f64))
-    q_new = q0 + loss / jnp.asarray(c_sw, f64)
+    q_new = q0 + loss / jnp.asarray(c_sw, f64) + out["damping_heat"]
     res = (Field(data=q_new, name="heat_residual",
                  dims=state.eta.dims, units="K m")
            if state.heat_residual is None

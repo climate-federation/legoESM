@@ -216,8 +216,9 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch,
     cells are untouched.  Non-vacuous: without the coast closure in
     ``d_sw1`` (the contravariant-wind mask) the land cells gain ~1e-11 of
     their mass per step and this test fails (measured when introduced).
-    Heat changes by exactly the round-trip KE sink's heating, also with the
-    conservation fixer on (it must keep that heat, not remove it)."""
+    Heat changes by exactly the round-trip plus divergence-damping KE
+    sinks' heating, also with the conservation fixer on (it must keep
+    that heat, not remove it)."""
     grid, z, _ = setup
     st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
     wet = np.asarray(st.land_mask.data)
@@ -237,24 +238,24 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch,
                       + np.sum(np.asarray(s.heat_residual.data) * A)),
                 float(np.sum(np.asarray(s.S.data) * hk * A[..., None])))
 
-    # the round-trip KE sink heats the ocean (RULE 0); record what it adds
+    # Both KE sinks heat the ocean (RULE 0); record what each adds.
     import legoesm.ocean.dynamics.barotropic_duo as bd
     added = []
-    orig = bd.round_trip_ke_loss
-
-    def recorded(*args):
-        loss = orig(*args)
-        jax.debug.callback(lambda x: added.append(float(x)),
-                           jnp.sum(loss * jnp.asarray(A)))
-        return loss
-    monkeypatch.setattr(bd, "round_trip_ke_loss", recorded)
+    for name in ("round_trip_ke_loss", "divergence_damping_ke_loss"):
+        orig = getattr(bd, name)
+        def recorded(*args, _orig=orig, **kwargs):
+            loss = _orig(*args, **kwargs)
+            jax.debug.callback(lambda x: added.append(float(x)),
+                               jnp.sum(loss * jnp.asarray(A)))
+            return loss
+        monkeypatch.setattr(bd, name, recorded)
 
     t0 = totals(st)
     for _ in range(5):
         st = m.step(st, 600.0)
     t1 = totals(st)
     jax.effects_barrier()
-    assert len(added) == 5 and sum(added) > 0.0
+    assert len(added) == 5 * (1 + _CFG.n_barotropic_substeps) and sum(added) > 0.0
     sink_heat = (sum(added) / float(bd.c_sw),)     # rho_0 cancels
     for a, b, d in zip(t0, t1, (0.0,) + sink_heat + (0.0,)):
         assert abs(b - a - d) / abs(a) < 1e-13
@@ -326,9 +327,11 @@ def test_round_trip_sink_heat_with_moving_dynamics(setup):
     measures, rho_0 c_sw sum_k h_k(eta_new) dT = sum h_col/2 d|A|^2."""
     from legoesm.ocean.dynamics.barotropic_duo import (
         _depth_mean, round_trip_ke_loss)
-    grid, z, core = setup
+    grid, z, _ = setup
+    cfg = _CFG._replace(barotropic_duo_d4_bg=0.0)
+    core = DuoBarotropicCore(grid, cfg)
     st = _moving_cold_state(grid, z)
-    out = barotropic_substeps_fv3duo(st, 600.0, 30, grid, z, _CFG, core)
+    out = barotropic_substeps_fv3duo(st, 600.0, 30, grid, z, cfg, core)
     U, V, ue, vn, ca, sa, wet = _depth_mean(st, grid, z, _CFG, core)
     u0, v0 = core.lift(ue, vn)
     bnd = core.boundary(core.lego_to_duo(wet), core.lego_to_duo(
@@ -344,22 +347,24 @@ def test_round_trip_sink_heat_with_moving_dynamics(setup):
     assert abs(h1 - expect) < 1e-10 * expect
 
 
-def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup):
+@pytest.mark.parametrize("damping", [0.0, 0.12])
+def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup, damping):
     """Owner ruling 2026-12-05: the round trip's heating per step (~1e-7 K
-    here, at 0.1 m/s) is below half an fp32 ulp of T = 15 degC, so a plain
+    here, at 0.08 m/s) is below half an fp32 ulp of T = 15 degC, so a plain
     fp32 store would round it away every step.  ``heat_residual`` carries
     it until it registers: over 40 round trips stored in fp32 the
     cumulative heat (T content + residual) matches an x64 run to the fp32
-    rounding of the winds, and some of it has entered T.  Fails if the
+    rounding of the winds, and some of it has entered T. Both the pure
+    round trip and the production divergence-damping path are exercised.  Fails if the
     flush drops the residual (the fp32 heat stays 0)."""
     from legoesm.ocean.dynamics.barotropic_duo import flush_heat_residual
     grid, z, _ = setup
-    cfg = _CFG._replace(barotropic_duo_d4_bg=0.0)
+    cfg = _CFG._replace(barotropic_duo_d4_bg=damping)
     core = DuoBarotropicCore(grid, cfg)
     st0 = _moving_cold_state(grid, z)
     st0 = st0._replace(
-        u=st0.u.replace(data=0.005 * st0.u.data),
-        v=st0.v.replace(data=0.005 * st0.v.data),
+        u=st0.u.replace(data=0.004 * st0.u.data),
+        v=st0.v.replace(data=0.004 * st0.v.data),
         T=st0.T.replace(data=jnp.full_like(st0.T.data, 15.0)))
     f32 = jnp.float32
 
@@ -384,8 +389,11 @@ def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup):
                 st = store32(st)
         _, h1 = _ke_heat(st, grid, z)
         runs[name] = (h1 - h0, st, max(per_step))
-    gain64, _, _ = runs["x64"]
+    gain64, ref64, _ = runs["x64"]
     gain32, st32, q_step = runs["fp32"]
+    ke0, _ = _ke_heat(st0, grid, z)
+    ke64, _ = _ke_heat(ref64, grid, z)
+    assert abs(ke0 - ke64 - gain64) < 1e-4 * (ke0 - ke64)
     col_min = float(jnp.min(jnp.where(st0.land_mask.data > 0,
                                       st0.H_bathy.data, jnp.inf)))
     assert q_step / col_min < 0.5 * float(jnp.finfo(f32).eps) * 15.0 / 2
@@ -465,26 +473,92 @@ def test_integrate_scan_accepts_a_state_without_heat_residual(setup):
     assert float(jnp.max(jnp.abs(final.heat_residual.data))) < 1e-12
 
 
-def test_divergence_damping_ke_loss_is_unrouted(setup):
-    """KNOWN NON-CONSERVING PATH, pinned so any change is visible: at
-    dt = 0 with the production divergence damping (d4_bg = 0.12, nord 2)
-    the duo barotropic loses 8.3675943297e-3 of the KE per ocean step that
-    the round-trip sink does not route to heat (7e-16 with d4_bg = 0, see
-    test_round_trip_ke_loss_becomes_heat).  Routing it to heat needs the
-    shared FV3 core to return the damping increment (owner item)."""
-    grid, z, core = setup
-    assert _CFG.barotropic_duo_d4_bg == 0.12
+@pytest.mark.parametrize("angle_scale", [1.0, 1.001])
+def test_divergence_damping_ke_loss_becomes_heat(setup, angle_scale):
+    """The former 0.84 % unrouted KE now becomes column heat. At dt=0
+    substeps contain only damping, so KE + heat close to round-off,
+    including a non-orthonormal grid angle. The damping-off arm proves
+    that the routed increment belongs to damping, not the round trip."""
+    grid, z, _ = setup
+    grid = grid._replace(cos_angle=angle_scale * grid.cos_angle,
+                         sin_angle=angle_scale * grid.sin_angle)
+    core = DuoBarotropicCore(grid, _CFG)
     st = _moving_cold_state(grid, z)
     out = barotropic_substeps_fv3duo(st, 0.0, 30, grid, z, _CFG, core)
     ke0, _ = _ke_heat(st, grid, z)
     ke1, h1 = _ke_heat(out, grid, z)
-    unrouted = (ke0 - ke1 - h1) / ke0
-    assert abs(unrouted - 8.3675943297e-3) <= 1e-6 * 8.3675943297e-3
+    assert abs(ke0 - ke1 - h1) < 1e-12 * ke0
     cfg_off = _CFG._replace(barotropic_duo_d4_bg=0.0)
     off = barotropic_substeps_fv3duo(
         st, 0.0, 30, grid, z, cfg_off, DuoBarotropicCore(grid, cfg_off))
-    ke1_off, h1_off = _ke_heat(off, grid, z)
-    assert abs((ke0 - ke1_off - h1_off) / ke0) < 1e-12
+    ke_off, h_off = _ke_heat(off, grid, z)
+    assert abs(ke0 - ke_off - h_off) < 1e-12 * ke0
+    assert h1 - h_off > 1e-3 * ke0
+    assert abs(h1 - h_off - (ke_off - ke1)) < 1e-10 * (h1 - h_off)
+    print(f"BUDGET angle={angle_scale} initial_ke={ke0:.17g} "
+          f"damping_ke_loss={ke_off-ke1:.17g} damping_heat={h1-h_off:.17g} "
+          f"closure_fraction={(ke0-ke1-h1)/ke0:.17g}")
+
+
+@pytest.mark.parametrize("dt", [0.0, 60.0])
+def test_one_substep_damping_heat_closes_with_shear_and_coasts(small, dt):
+    """Paired full ocean calls from identical states differ only in
+    damping. For ONE substep it changes winds after mass transport, so
+    eta, mass, salt and PE agree, and the KE difference is exactly heat.
+    Uses non-orthonormal angles, coastal masks and vertical shear."""
+    grid, z, cfg, _ = small
+    grid = grid._replace(cos_angle=1.001 * grid.cos_angle,
+                         sin_angle=1.001 * grid.sin_angle)
+    st = _moving_cold_state(grid, z)
+    shear = jnp.linspace(-0.2, 0.3, st.u.data.shape[-1])
+    st = st._replace(u=st.u.replace(data=st.u.data * (1.0 + shear)))
+    on = barotropic_substeps_fv3duo(
+        st, dt, 1, grid, z, cfg, DuoBarotropicCore(grid, cfg))
+    cfg_off = cfg._replace(barotropic_duo_d4_bg=0.0)
+    off = barotropic_substeps_fv3duo(
+        st, dt, 1, grid, z, cfg_off, DuoBarotropicCore(grid, cfg_off))
+    np.testing.assert_array_equal(on.eta.data, off.eta.data)
+    np.testing.assert_array_equal(on.S.data, off.S.data)
+    k_on, h_on = _ke_heat(on, grid, z)
+    k_off, h_off = _ke_heat(off, grid, z)
+    loss = k_off - k_on
+    from legoesm.ocean.eos import c_sw
+    h = compute_layer_thickness(on.eta.data, on.H_bathy.data, z,
+                                 min_water_column_m=cfg.min_water_column_m)
+    column_loss = 0.5 * jnp.sum(h * (
+        (off.u.data - on.u.data) * (off.u.data + on.u.data)
+        + (off.v.data - on.v.data) * (off.v.data + on.v.data)), axis=-1)
+    column_heat = c_sw * (on.heat_residual.data - off.heat_residual.data)
+    np.testing.assert_allclose(column_heat, column_loss, rtol=0.0,
+                               atol=1e-10 * float(jnp.max(jnp.abs(column_loss))))
+    assert loss > 1e-5 * k_off
+    assert abs(loss - (h_on - h_off)) < 1e-10 * loss
+    print(f"PAIRED dt={dt} damping_ke_loss={loss:.17g} "
+          f"damping_heat={h_on-h_off:.17g} "
+          f"closure_fraction={(loss-h_on+h_off)/loss:.17g}")
+
+
+def test_damping_heat_gradient_matches_finite_difference(small):
+    """The accumulated heat participates in reverse mode through the
+    actual damping and c2l, not just through the round-trip sink."""
+    grid, z, cfg, core = small
+    st = _moving_cold_state(grid, z)
+    area = jnp.asarray(grid.area)
+    cfg_off = cfg._replace(barotropic_duo_d4_bg=0.0)
+    core_off = DuoBarotropicCore(grid, cfg_off)
+    def loss(scale):
+        s = st._replace(u=st.u.replace(data=scale * st.u.data),
+                        v=st.v.replace(data=scale * st.v.data))
+        out = barotropic_substeps_fv3duo(s, 60.0, 2, grid, z, cfg, core)
+        off = barotropic_substeps_fv3duo(s, 60.0, 2, grid, z, cfg_off, core_off)
+        return jnp.sum(area * (out.heat_residual.data
+                               - off.heat_residual.data)) / jnp.sum(area)
+    value_grad = jax.jit(jax.value_and_grad(loss))
+    val, ad = value_grad(1.0)
+    eps = 1e-5
+    fd = (value_grad(1.0 + eps)[0] - value_grad(1.0 - eps)[0]) / (2 * eps)
+    assert float(val) > 0.0 and float(ad) > 0.0
+    assert abs(float(ad - fd)) < 1e-5 * abs(float(fd))
 
 
 def _two_arms(grid, z, cfg, core, st, monkeypatch, fn):
