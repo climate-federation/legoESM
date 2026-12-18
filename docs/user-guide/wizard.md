@@ -151,14 +151,15 @@ backend / bits    cpu / 64
         --forcing-path /data/COBE-SST2.nc
 ```
 
-On the `mpas` grid the resolution is the icosahedral subdivision level (the
-production AMIP deck uses level 6); the prompt's default of 16 is a
-cubed-sphere cells-per-face value, so change it. The cubed-sphere
-`fv3_duo` main lane runs no AMIP physics (full column physics needs
-`dycore.column_lane`, which the wizard does not set), so it is not a usable
-AMIP choice even though the menu offers it. Convection and turbulence stay at
+On the `mpas` grid the resolution is the icosahedral subdivision level; the
+prompt defaults to 6 there (the production AMIP deck's level) and to 16 on the
+other grids. The cubed-sphere and Gaussian grids are not offered: without
+`--column-lane` their dycores do not run the energy fixer, so the run is
+refused at launch. Convection and turbulence stay at
 `run_amip.py`'s defaults (`tiedtke` / `louis`); pass extra flags to change
-them. The Gaussian grid forces 64-bit (spectral transform).
+them. On current `main` the emitted AMIP command still stops at launch on
+`latlon` and `mpas`: `run_amip.py`'s default `tiedtke` convection is refused
+with its default hybrid vertical coordinate (#2781).
 
 ### AIMIP — ML-emulated physics
 
@@ -200,17 +201,18 @@ no-ops). The full case list: `python scripts/matrix/run_ocean_test_matrix.py --l
 objective         simulate
 component         coupled
 preset            slab_richards     (the --preset axis IS the land ladder)
+grid              latlon            (latlon / voronoi)
 resolution / nlev 16 / 20
 days              30
 radiation         gray
 backend / bits    cpu / 64
-→ python scripts/run/run_coupled.py --preset slab_richards --resolution 16 \
-        --nlev 20 --days 30 --radiation gray --output output
+→ python scripts/run/run_coupled.py --preset slab_richards --grid latlon \
+        --resolution 16 --nlev 20 --days 30 --radiation gray --output output
 ```
 
-The emitted command has no `--grid`, so `run_coupled.py` uses its cubed-sphere
-default, which is currently refused at launch (FV3 duo-grid lane: energy fixer
-not wired). Add `--grid latlon|voronoi|gaussian` to `run.sh` (not re-run here).
+The cubed sphere and Gaussian grids are not offered: without `--column-lane`
+their dycores do not run the energy fixer, so the run is refused at launch. On
+`voronoi` the resolution prompt defaults to subdivision level 6.
 
 ### LES / CRM and SCM
 

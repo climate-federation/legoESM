@@ -34,7 +34,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          pip install -r requirements_mpi.txt
+          # --build-constraint binds the isolated build env of the mpi4jax sdist
+          # (pip >= 26.2 no longer applies -c/PIP_CONSTRAINT there); without it the
+          # build pulls the newest jax and compiles FFI handlers the pinned runtime
+          # jaxlib rejects (API 0.5 vs 0.3).
+          pip install -r requirements_mpi.txt --build-constraint requirements_mpi.txt
 
       - name: Run Nightly Long-Run MPI Ocean Conservation
         env:
