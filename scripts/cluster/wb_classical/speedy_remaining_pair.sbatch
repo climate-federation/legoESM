@@ -30,7 +30,8 @@ OUT="$ROOT/$SLURM_JOB_ID"
 mkdir -p "$OUT" "$ROOT/matched_pair"
 SPEEDY_DIR="$ROOT/$PRIMARY"
 if [[ ! -f "$SPEEDY_DIR/speedy_rank0.json" ]]; then
-  if [[ -f "$SPEEDY_DIR/speedy_exitcode.txt" ]]; then
+  STATE=$(sacct -X -n -P -j "$PRIMARY" --format=State | head -n 1 | cut -d '|' -f 1)
+  if [[ -f "$SPEEDY_DIR/speedy_exitcode.txt" && "$STATE" != TIMEOUT ]]; then
     printf 'SPEEDY_MODEL_FAILURE_RETAINED; no repeat of a terminal failed arm\n'
   else
     export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo_speedy --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
