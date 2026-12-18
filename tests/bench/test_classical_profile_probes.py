@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import yaml
 
-from scripts.bench.profile_wb_classical import measure, stage_spec, gradient_records
+from scripts.bench.profile_wb_classical import measure, stage_spec, gradient_records, combine_gradient_scenes
 from scripts.bench.bench_speedy_vs_spectral import build_case
 from scripts.bench.count_wb_kernel_launches import component, count
 from scripts.plot.plot_classical_profile_review import profile_rows, stacked_upper_limit
@@ -145,6 +145,38 @@ def test_cuda_trace_duration_join_overlap_and_missing_source(tmp_path):
 def test_stacked_limit_includes_a_planted_dominant_sedimentation_bar():
     assert stacked_upper_limit([5, 2000000, 3]) > 2000000
     assert stacked_upper_limit([0, 0]) == 1
+
+
+def test_scene_intersection_reconciles_retries_and_rejects_planted_mismatches():
+    import copy
+    metadata = dict(model_sha="m", deck_sha256="d", grid=[2, 4, 3], dt=1,
+                    segment_steps=12, forecast_steps=12, adjoint_per_segment=6,
+                    scored_leads=[6], precision_policy={}, trainable_leaf_shapes=[],
+                    trainable_arrays=2, trainable_scalars=2, jax="j", jaxlib="l",
+                    resolved_classical={}, flags={"XLA_CLIENT_MEM_FRACTION": "0.9"},
+                    effective_xla_flags="--xla_dump_to=/a --other=true")
+    def scene(day, both=False):
+        rows = [dict(index=i, path=f"p{i}", shape=[], dtype="float32",
+                     finite=True, nonzero=(i == 1 and not both)) for i in range(2)]
+        return dict(scene=[2015, day, "00UTC"], gradient_leaves=rows)
+    first = dict(metadata, scenes=[scene(0)])
+    rest = dict(metadata, scenes=[scene(90), scene(181, True)],
+                effective_xla_flags="--other=true --xla_dump_to=/b")
+    result = combine_gradient_scenes([first, rest])
+    assert result["zero_intersection"] == [dict(index=0, path="p0")]
+    assert result["zero_by_scene"]["181"] == [0, 1]
+    with pytest.raises(ValueError, match="missing"):
+        combine_gradient_scenes([first])
+    with pytest.raises(ValueError, match="duplicate"):
+        combine_gradient_scenes([first, first, rest])
+    broken = copy.deepcopy(rest)
+    broken["scenes"][0]["gradient_leaves"][0]["path"] = "wrong"
+    with pytest.raises(ValueError, match="identity"):
+        combine_gradient_scenes([first, broken])
+    broken = copy.deepcopy(rest)
+    broken["flags"]["XLA_CLIENT_MEM_FRACTION"] = "0.75"
+    with pytest.raises(ValueError, match="allocator"):
+        combine_gradient_scenes([first, broken])
 
 
 @pytest.fixture

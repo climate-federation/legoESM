@@ -51,7 +51,14 @@ def main():
         save(fig, "memory_capacity_diagnostics.png", "Physical capacity does not certify allocator fit; no timing comparison", f"{len(memory_records)} compiled programs")
 
     if "vg" in data:
-        scenes = data["vg"]["scenes"]
+        import hashlib
+        from scripts.bench.profile_wb_classical import combine_gradient_scenes
+        inputs = [data[k] for k in ("vg", "vg_extra") if k in data]
+        evidence = combine_gradient_scenes(inputs)
+        evidence["input_sha256"] = {paths[k]: hashlib.sha256(Path(paths[k]).read_bytes()).hexdigest()
+                                    for k in ("vg", "vg_extra") if k in paths}
+        (a.out / "gradient_intersection.json").write_text(json.dumps(evidence, indent=2))
+        scenes = evidence["scenes"]
         zeros = sorted({r["index"] for s in scenes for r in s["gradient_leaves"] if not r["nonzero"]})
         first = {r["index"]: r for r in scenes[0]["gradient_leaves"]}
         matrix = [[next(r for r in s["gradient_leaves"] if r["index"] == i)["nonzero"]

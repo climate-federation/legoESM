@@ -368,5 +368,49 @@ def gradient_records(params, grads):
             for i, (path, x) in enumerate(g)]
 
 
+def combine_gradient_scenes(profiles, expected_days=(0, 90, 181)):
+    """Reconcile completed scenes across retries; no historical identities invented."""
+    import shlex
+    keys = ("model_sha", "deck_sha256", "grid", "dt", "segment_steps",
+            "forecast_steps", "adjoint_per_segment", "scored_leads",
+            "precision_policy", "trainable_leaf_shapes", "trainable_arrays",
+            "trainable_scalars", "jax", "jaxlib", "resolved_classical")
+    base = profiles[0]
+    scenes, layout = {}, None
+    def flags(record):
+        return sorted(t for t in shlex.split(record["effective_xla_flags"])
+                      if not t.startswith("--xla_dump_to="))
+    for profile in profiles:
+        if any(profile[k] != base[k] for k in keys) or flags(profile) != flags(base):
+            raise ValueError("different full-gradient program inputs across scene records")
+        for key in ("XLA_CLIENT_MEM_FRACTION", "XLA_PYTHON_CLIENT_MEM_FRACTION",
+                    "XLA_PYTHON_CLIENT_ALLOCATOR", "XLA_PYTHON_CLIENT_PREALLOCATE"):
+            if profile["flags"].get(key) != base["flags"].get(key):
+                raise ValueError("different allocator protocol across scene records")
+        for scene in profile["scenes"]:
+            ident = tuple(scene["scene"])
+            if ident in scenes:
+                raise ValueError("duplicate gradient scene")
+            rows = scene["gradient_leaves"]
+            current = [(r["index"], r["path"], r["shape"], r["dtype"]) for r in rows]
+            if (len(rows) != base["trainable_arrays"] or
+                    [r["index"] for r in rows] != list(range(len(rows))) or
+                    any(not r["finite"] for r in rows)):
+                raise ValueError("incomplete or nonfinite gradient leaf census")
+            if layout is not None and current != layout:
+                raise ValueError("gradient leaf identity mismatch")
+            layout = current
+            scenes[ident] = scene
+    if set(scenes) != {(2015, day, "00UTC") for day in expected_days}:
+        raise ValueError("missing or unexpected climatic scene")
+    ordered = [scenes[(2015, day, "00UTC")] for day in expected_days]
+    zero_sets = [{r["index"] for r in s["gradient_leaves"] if not r["nonzero"]}
+                 for s in ordered]
+    common = set.intersection(*zero_sets)
+    return dict(scenes=ordered,
+                zero_by_scene={str(day): sorted(z) for day, z in zip(expected_days, zero_sets)},
+                zero_intersection=[dict(index=i, path=layout[i][1]) for i in sorted(common)])
+
+
 if __name__ == "__main__":
     main()
