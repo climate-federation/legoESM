@@ -72,22 +72,30 @@ def main():
             row[2].barh(list(lib), [x * 100 for x in lib.values()], color=OKABE_ITO[0])
             row[2].set_xlabel("Name-identified share of kernel duration (%)")
             row[2].set_title("Other/unresolved is not proven non-library", fontsize=9)
-        save(fig, "kernel_runtime_distribution.png", "Warm single-GPU CUDA capture; runtime executions, not static bounds", f"{len(traces)} one-call captures")
+        program = traces[0][1]["profile"]
+        scope = f"{program['segment_steps']}-step forecast/{program['adjoint_per_segment']}-step adjoint"
+        save(fig, "kernel_runtime_distribution.png", f"Warm single-GPU CUDA capture: {scope}; startup diagnostic", f"{len(traces)} one-call captures")
         fig, axes = plt.subplots(1, len(traces), figsize=(8 * len(traces), 6), squeeze=False)
         for (name, trace), ax in zip(traces, axes[0]):
             items = sorted(trace["component_kernel_s"].items(), key=lambda x: x[1])
             ax.barh([x[0] for x in items], [x[1] for x in items], color=OKABE_ITO[4])
             ax.set_xlabel("Summed GPU kernel seconds (overlap included)")
             ax.set_title(f"{name}; union/span={trace['kernel_busy_fraction']:.1%}", fontsize=9)
-        save(fig, "runtime_source_attribution.png", "Biased single-source fused-kernel ownership; ambiguous/unmatched retained", f"{len(traces)} captures")
+        save(fig, "runtime_source_attribution.png", f"{scope}: biased single-source fused ownership; unknowns retained", f"{len(traces)} captures")
+        with (a.out / "runtime_kernel_sources.tsv").open("w") as fh:
+            writer = csv.writer(fh, delimiter="\t")
+            writer.writerow(["arm", "kernel_name", "instances", "kernel_sum_s", "share", "component", "source"])
+            for name, trace in traces:
+                writer.writerows([[name, r["name"], r["instances"], r["duration_s"], r["share"], r["component"], r["source"]]
+                                  for r in trace["kernels"]])
     if "fwd" in data:
         fig, ax = plt.subplots(figsize=(8, 4))
         labels, values = [], []
-        if "vg" in data:
-            labels.append("production-policy FWD − VG")
-            values.append(abs(data["fwd"]["loss"] - data["vg"]["scenes"][0]["loss"]))
+        if "original_fwd" in data and "original_vg" in data:
+            labels.append("Earlier 16-GPU FWD − VG")
+            values.append(abs(data["original_fwd"]["loss"] - data["original_vg"]["loss"]))
         if "ulp_loss_delta" in data["fwd"]:
-            labels.append("FWD one-ulp IC sensitivity")
+            labels.append("1-GPU FWD one-ulp IC sensitivity")
             values.append(abs(data["fwd"]["ulp_loss_delta"]))
         if "fp64_fwd" in data and "fp64_vg" in data:
             labels.append("fp64-policy FWD − VG")
@@ -97,7 +105,7 @@ def main():
         ax.axvline(1e-12, color=OKABE_ITO[5], linestyle="--", label="registered fp64 bar")
         ax.set_xlabel("Absolute loss difference (dimensionless, symlog)")
         ax.legend()
-        save(fig, "loss_precision_discriminator.png", "Primal-loss precision/sensitivity discriminator", "1 scene per arm")
+        save(fig, "loss_precision_discriminator.png", "Sensitivity is not causal attribution; full-fp64 equivalence UNMEASURED", "1 scene; context uses 16 GPUs, sensitivity uses 1")
     if "on_census" in data and "off_census" in data:
         fig, axes = plt.subplots(1, 2, figsize=(9, 4))
         for ax, label in zip(axes, ("Total", "ZM-attributed")):

@@ -51,6 +51,7 @@ def analyze(database, symbols=None):
         raise ValueError(f"unsupported kernel schema: {sorted(cols)}")
     total_ns = launches = 0
     grouped = Counter()
+    instances = Counter()
     short_names = defaultdict(set)
     durations, intervals, devices = [], [], set()
     for start, end, long_id, short_id, device in db.execute(
@@ -60,6 +61,7 @@ def analyze(database, symbols=None):
         name, short = strings[long_id], strings[short_id]
         duration = end - start
         grouped[name] += duration
+        instances[name] += 1
         short_names[name].add(short)
         total_ns += duration
         launches += 1
@@ -105,7 +107,7 @@ def analyze(database, symbols=None):
             source, direction = "?", "unknown"
         component_ns[owner] += duration
         library_ns[library or "other/unresolved (not proven non-library)"] += duration
-        rows.append(dict(name=name, short_names=sorted(short_names[name]), duration_s=duration / 1e9,
+        rows.append(dict(name=name, instances=instances[name], short_names=sorted(short_names[name]), duration_s=duration / 1e9,
                          share=duration / total_ns, component=owner, source=source,
                          direction=direction, candidate_sources=sorted(matches)))
     if sum(component_ns.values()) != total_ns:
