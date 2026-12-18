@@ -84,14 +84,62 @@ def test_moist_heights_use_the_virtual_temperature():
     grid, m = _grid_metrics()
     q = 0.01
     Tv = float(virtual_temperature(T0, q))
-    col = _columns(_era5(q=q), grid, m, moist=True)
+    slab = _era5(q=q)
+    # Self-consistent moist source: the raw terrain uses T_v as well.
+    slab = slab._replace(p_s=np.full_like(slab.p_s, P0 * np.exp(
+        -PHIS_RAW / (constants.R_d * Tv))))
+    col = _columns(slab, grid, m, moist=True)
     z = np.asarray(m.z_mc)
-    # p_s is moved with the deepest level's T (the lanes' rule), then T_v aloft
-    p_s = P0 * np.exp(-constants.g * np.asarray(m.topography) / (constants.R_d * T0))
+    p_s = P0 * np.exp(-constants.g * np.asarray(m.topography) / (constants.R_d * Tv))
     ref = p_s[:, None] * np.exp(-constants.g * (z - np.asarray(m.topography)[:, None])
                                 / (constants.R_d * Tv))
     np.testing.assert_allclose(col["p"], ref, rtol=1e-12)
     np.testing.assert_allclose(col["q"], q, rtol=1e-12)
+
+
+def test_varying_humidity_surface_pressure_and_inventory_audit():
+    """B29 at the surface with varying q; independently report the full
+    column's known mass/water residuals, not just pressure-level agreement.
+
+    Synthetic constant T_v, q = 0.01 p/P0 on the supplied levels, held at
+    the top as the converter specifies. The analytic pressure-coordinate
+    water integral includes that held extension up to the finite model lid.
+    """
+    import json
+    from legoesm.thermo import virtual_temperature
+    grid, m = _grid_metrics()
+    slab = _era5()
+    q_source = np.broadcast_to(0.01 * PLEV / P0, slab.q.shape).copy()
+    T_source = T0 / np.asarray(virtual_temperature(np.ones_like(q_source), q_source))
+    slab = slab._replace(T=T_source, q=q_source)
+    zs = np.asarray(m.topography)
+    z = np.concatenate([np.asarray(m.z_mc), zs[:, None]], axis=1)
+    col = era5_to_height_columns(slab, grid.cell_lat, grid.cell_lon, zs, z, moist=True)
+    ps = P0 * np.exp(-constants.g * zs / (constants.R_d * T0))
+    # This assertion is the B29 revert control; no conservation tolerance is
+    # relaxed to accommodate the separate discrete-adjustment residual below.
+    np.testing.assert_allclose(col["p"][:, -1], ps, rtol=1e-12)
+    q = col["q"][:, :-1]
+    native = ic.state_from_columns(
+        grid, m, T_v=virtual_temperature(col["T"][:, :-1], q), p=col["p"][:, :-1],
+        vn=edge_normal_tendency(col["u"][:, :-1], col["v"][:, :-1], grid),
+        tracers=jax.numpy.asarray(q[:, :, None]))
+    mass_layer = np.asarray(native.rho * m.ddqz_z_full)
+    mass, water = mass_layer.sum(axis=1), (mass_layer * q).sum(axis=1)
+    pt = P0 * np.exp(-constants.g * np.asarray(m.z_ifc)[:, 0] / (constants.R_d * T0))
+    assert np.all(pt < PLEV[0]) and np.all(ps > PLEV[0])
+    ref_mass = (ps - pt) / constants.g
+    # Integral q dp/g: q is constant above the supplied top, linear in p below.
+    ref_water = (0.01 * PLEV[0] / P0 * (PLEV[0] - pt)
+                 + 0.01 / (2 * P0) * (ps ** 2 - PLEV[0] ** 2)) / constants.g
+    area = np.asarray(grid.cell_area)
+    audit = {"fixture": "constant-Tv-q-linear-pressure", "n_columns": int(ps.size)}
+    for key, residual in (("total_mass_kg_m2", mass - ref_mass),
+                           ("water_kg_m2", water - ref_water),
+                           ("dry_mass_kg_m2", mass - water - (ref_mass - ref_water))):
+        audit[key] = float(np.sum(area * residual) / area.sum())
+        audit[key + "_max_abs"] = float(np.max(np.abs(residual)))
+    print("\nVARYING_Q_IC_BUDGET " + json.dumps(audit, sort_keys=True))
 
 
 def test_levels_keep_their_order_and_the_top_is_held():

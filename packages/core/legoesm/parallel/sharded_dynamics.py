@@ -2357,9 +2357,9 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
     Tuple mode: ``cell_pack`` and ``u_shard`` may instead be tuples of
     arrays sharing the leading row axis; then each field is padded and
     scattered on its own and tuples come back. Same single message per
-    round, same bytes. Packing a whole state into one row-major buffer
-    costs a layout transpose of every field on GPU, which tuple mode
-    avoids.
+    round, same bytes. Tuple mode moves each field's row axis to the last
+    position before gathering/scattering and restores it on return; the
+    physical layout and transpose cost depend on the compiled program.
     """
     import os as _os_ballast
 
@@ -2368,7 +2368,7 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
         raise TypeError("cell_pack and u_shard must both be arrays or both tuples")
     cs = cell_pack if tup else (cell_pack,)
     us = u_shard if tup else (u_shard,)
-    if tup:  # rows on the LAST axis, matching the level-major GPU layout
+    if tup:  # rows on the LAST axis while gathering/scattering
         cs = tuple(jnp.moveaxis(a, 0, -1) for a in cs)
         us = tuple(jnp.moveaxis(a, 0, -1) for a in us)
     ax = -1 if tup else 0

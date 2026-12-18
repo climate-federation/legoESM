@@ -222,7 +222,9 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
     from legoesm.training import era5_to_state as e2s
     from legoesm.thermo import virtual_temperature
+    # B30: approved synthetic humidity and both geographic wind components.
     T0, P0, q = 230.0, 1.0e5, (4e-5 if moist else 0.0)   # ~50 % RH at 230 K: no rain
+    Tv = float(virtual_temperature(T0, q))
     plev = 100.0 * np.array([50, 100, 200, 300, 500, 700, 850, 1000.0])
     lat = np.linspace(-np.pi / 2, np.pi / 2, 61)
     lon = np.linspace(0.0, 2 * np.pi * (1 - 1 / 120), 120)
@@ -232,7 +234,7 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     slab = e2s.ERA5Slice(
         T=np.full(shp, T0), u=np.broadcast_to(10.0 * np.cos(la), shp).copy(),
         v=np.broadcast_to(5.0 * np.cos(la) * np.sin(lo), shp).copy(), q=np.full(shp, q),
-        p_s=np.full(shp[:2], P0 * np.exp(-phis / (constants.R_d * T0))),
+        p_s=np.full(shp[:2], P0 * np.exp(-phis / (constants.R_d * Tv))),
         sst=np.full(shp[:2], T0), phis=np.full(shp[:2], phis), lat=lat, lon=lon,
         plev_Pa=plev)
     seen = {}
@@ -253,8 +255,7 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     assert seen["args"] == ("stub.zarr", drv.config.start_year)
     col = drv.model
     m = col.dyn.metrics
-    Tv = float(virtual_temperature(T0, q))
-    p_s = P0 * np.exp(-constants.g * np.asarray(m.topography) / (constants.R_d * T0))
+    p_s = P0 * np.exp(-constants.g * np.asarray(m.topography) / (constants.R_d * Tv))
 
     def p_of_z(z):
         return p_s[:, None] * np.exp(-constants.g * (z - np.asarray(m.topography)[:, None])
@@ -262,6 +263,28 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
 
     ref = ic.rest_state(col.grid, m, p_of_z=p_of_z, T_of_z=lambda z: np.full_like(z, Tv))
     nat = drv.state.native
+    # Finite-lid IC audit (not a conservation claim): compare the actual
+    # rho*dz inventory and physics p_s with the independent analytic column.
+    # The hydrostatic adjustment/point sampling defects remain open (#2806).
+    import json
+    area = np.asarray(col.grid.cell_area)
+    mass = np.asarray(nat.rho * m.ddqz_z_full).sum(axis=1)
+    p_top = p_of_z(np.asarray(m.z_ifc)[:, :1])[:, 0]
+    target_mass = (p_s - p_top) / constants.g
+    q_native = np.asarray(nat.tracers[:, :, 0]) if moist else np.zeros_like(nat.rho)
+    water = (np.asarray(nat.rho * m.ddqz_z_full) * q_native).sum(axis=1)
+    target_water = q * target_mass
+    residuals = {"total_mass_kg_m2": mass - target_mass,
+                 "water_kg_m2": water - target_water,
+                 "dry_mass_kg_m2": mass - water - (target_mass - target_water),
+                 "surface_pressure_Pa": np.asarray(drv.state.p_s.data) - p_s}
+    audit = {"moist": moist, "n_columns": int(mass.size),
+             "target_mass_kg_m2": float(np.sum(area * target_mass) / area.sum()),
+             "fixture": f"isothermal-{T0}K-P0-{P0}Pa-q-{q}-RES-{RES}-NLEV-{NLEV}"}
+    for key, value in residuals.items():
+        audit[key] = float(np.sum(area * value) / area.sum())
+        audit[key + "_max_abs"] = float(np.max(np.abs(value)))
+    print("\nIC_BUDGET " + json.dumps(audit, sort_keys=True))
     for k in ("rho", "exner"):
         np.testing.assert_allclose(np.asarray(getattr(nat, k)),
                                    np.asarray(getattr(ref, k)), rtol=1e-12, err_msg=k)
@@ -274,6 +297,18 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
         np.asarray(edge_normal_tendency(col_uv["u"], col_uv["v"], col.grid)),
         rtol=1e-12, atol=1e-12)
     assert float(np.abs(np.asarray(nat.vn)).max()) > 1.0
+    # Each nonzero component must arrive independently; a shared regrid
+    # accidentally dropping v cannot pass by supplying the same wrong answer.
+    from legoesm.grids.regridding import compute_latlon_to_voronoi_weights, regrid_scalar
+    weights = compute_latlon_to_voronoi_weights(lat, lon, col.grid.cell_lat, col.grid.cell_lon)
+    for key in ("u", "v"):
+        expected = np.asarray(regrid_scalar(jnp.asarray(getattr(slab, key)), weights))[:, :1]
+        np.testing.assert_allclose(col_uv[key], np.broadcast_to(expected, col_uv[key].shape),
+                                   rtol=1e-12, atol=1e-12)
+        component = edge_normal_tendency(col_uv[key] if key == "u" else np.zeros_like(col_uv[key]),
+                                        col_uv[key] if key == "v" else np.zeros_like(col_uv[key]),
+                                        col.grid)
+        assert float(np.abs(np.asarray(component)).max()) > 1.0
     if moist:
         assert col.moist
         np.testing.assert_allclose(np.asarray(drv.state.tracers["q_v"].data), q, rtol=1e-12)

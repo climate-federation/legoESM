@@ -2055,8 +2055,9 @@ def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
        raw surface geopotential to the column centres ``lat``/``lon`` [rad]
        (the MPAS / FV3-duo route).
     2. p_s moved barometrically from the raw ERA5 terrain to the model's
-       dynamics terrain ``z_s`` [m] with the deepest level's T
-       (:func:`_apply_phis_hydrostatic_adjustment`, the rule of every lane;
+       dynamics terrain ``z_s`` [m] with the deepest level's virtual
+       temperature when moist, dry temperature otherwise (B29, 2026-12-16;
+       :func:`_apply_phis_hydrostatic_adjustment`;
        a zero-filled raw geopotential under real terrain is refused there).
     3. Column nodes: the ERA5 levels strictly above ground (``p < p_s``) plus
        the surface ``(p_s, z_s)``, whose T, q, u, v come from the lanes'
@@ -2066,7 +2067,8 @@ def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
     4. Node heights: the shared hydrostatic geopotential
        (:func:`hydrostatic_geopotential`, exact in ln p per layer) with the
        nodes as half levels and the layer T, q the nodes' mean; dry: q = 0
-       (the dry core's balance has no vapour).
+       (the dry core's balance has no vapour). B31 retains T_v(mean T, mean q),
+       which omits the within-layer T/q covariance in mean endpoint T_v.
     5. Above the top ERA5 level T, q, u, v are held constant and ln p
        continues isothermally at the top node's ``T_v`` -- the lanes'
        hold-constant rule (vote 2026-12-05, author/codex/GLM: B/B/B).
@@ -2094,8 +2096,11 @@ def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
 
     T, q, u, v = rg(era5.T), np.maximum(rg(era5.q), 0.0), rg(era5.u), rg(era5.v)
     z_s = np.asarray(z_s, dtype=np.float64)
+    # z is positive upward: lowering terrain raises p_s. Use the same
+    # moist hydrostatic convention here as in the node heights/extension.
+    T_sfc = virtual_temperature(T[:, -1], q[:, -1]) if moist else T[:, -1]
     _, p_s = _apply_phis_hydrostatic_adjustment(
-        rg(era5.phis), constants.g * z_s, rg(era5.p_s), T[:, -1],
+        rg(era5.phis), constants.g * z_s, rg(era5.p_s), T_sfc,
         sigma=None, is_hybrid=False)
     p_s = np.asarray(p_s, dtype=np.float64)
     plev = np.asarray(era5.plev_Pa, dtype=np.float64)        # ascending

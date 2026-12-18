@@ -1,5 +1,6 @@
-"""Sharded ICON-NH step (icon_nh_spmd) == single-device step on the owned
-rows: perturbed JW wave over a 2 km mountain with two tracers, 3 steps
+"""Sharded ICON-NH step (icon_nh_spmd) is bitwise equal on real owned
+rows to the global step replicated inside the same shard_map: perturbed JW
+wave over a 2 km mountain with two tracers, 3 steps
 (first-step w advection, both Marchuk orders), fp64, virtual CPU devices.
 
 HALO_DEPTH is the measured minimum: one ring less must break parity, so the
@@ -29,7 +30,7 @@ CASE = textwrap.dedent('''
     from legoesm.atmosphere.dynamics.gcm.icon_nh_spmd import ICONShardedStep
     from legoesm.grids.icon_grid import create_icon_grid
 
-    def run_case(level, n_dev, depth, steps=3, dt=900.0):
+    def initial_case(level):
         g = create_icon_grid(level)
         lat, lon = np.asarray(g.cell_lat), np.asarray(g.cell_lon)
         r = np.arccos(np.clip(np.sin(lat) * np.sin(math.pi / 4) + np.cos(lat)
@@ -43,14 +44,9 @@ CASE = textwrap.dedent('''
                                         [:, None], st.rho.shape),
                        jnp.ones_like(st.rho)], axis=2)
         st = st._replace(tracers=q, marchuk_even=jnp.asarray(0.0, st.rho.dtype))
-        model = nh.ICONNonhydrostaticModel(g, m)
-        # Reference: the GLOBAL step, every input replicated, run inside a
-        # shard_map over the SAME devices.  XLA:CPU compiles a multi-device
-        # program differently from a single-device jit: on its own that moves
-        # every field by ~1 ulp (w / ddt_w_adv ~1e-11 relative to their max),
-        # identically to the sharded step (results/icon_gpu/spmd
-        # spmd_compile_probe), so only this reference can be bitwise.
-        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        return g, m, st
+
+    def global_reference(g, m, model, st, mesh):
         leaves, tdef = jax.tree.flatten((g, m, model.lsq_pinv))
         isarr = [hasattr(x, "shape") and x.ndim > 0 for x in leaves]
         arrs = [jnp.asarray(x) for x, f in zip(leaves, isarr) if f]
@@ -64,6 +60,19 @@ CASE = textwrap.dedent('''
         ref_step = jax.jit(shard_map(glob, mesh=mesh, in_specs=(rep, P(), [P()] * len(arrs)),
                                      out_specs=(rep, nh.ICONPrepAdv(P(), P(), P())),
                                      check_vma=False))
+        return ref_step, arrs
+
+    def run_case(level, n_dev, depth, steps=3, dt=900.0):
+        g, m, st = initial_case(level)
+        model = nh.ICONNonhydrostaticModel(g, m)
+        # Reference: the GLOBAL step, every input replicated, run inside a
+        # shard_map over the SAME devices.  XLA:CPU compiles a multi-device
+        # program differently from a single-device jit: on its own that moves
+        # every field by ~1 ulp (w / ddt_w_adv ~1e-11 relative to their max),
+        # identically to the sharded step (results/icon_gpu/spmd
+        # spmd_compile_probe), so only this reference can be bitwise.
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        ref_step, arrs = global_reference(g, m, model, st, mesh)
         sh = ICONShardedStep(model, mesh, depth, allow_shallow=True)
         ref, s = st, sh.shard(st)
         n = {"c": g.n_cells, "e": g.n_edges}
@@ -84,36 +93,97 @@ CASE = textwrap.dedent('''
         return out
 
     def run_grad(level, n_dev, depth, dt=900.0):
-        """d/d(state) of sum(rho * theta_v^2) after one step: sharded vs
-        global (single-device jit).  Max |diff| / max |grad| per input."""
-        g = create_icon_grid(level)
-        m = build_icon_metrics(g, ICONVerticalConfig(
-            num_levels=20, model_top_height=30000.0, flat_height=16000.0,
-            rayleigh_damping_height=22000.0))
-        st = ic.jablonowski_williamson(g, m, perturbed=True)
+        """d/d(state) of sum(rho * (theta_v^2 + sum(q^2))) over terrain:
+        sharded vs replicated global step on the same devices. The public
+        single-device compilation is reported separately. Max relative errors."""
+        g, m, st = initial_case(level)
         model = nh.ICONNonhydrostaticModel(g, m)
-        sh = ICONShardedStep(model, Mesh(np.array(jax.devices()[:n_dev]), ("device",)), depth,
-                             allow_shallow=True)
-        own = jnp.asarray(sh.lay.real["c"][:, :sh.lay.per["c"]].reshape(-1), st.rho.dtype)
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        sh = ICONShardedStep(model, mesh, depth, allow_shallow=True)
+        ref_step, arrs = global_reference(g, m, model, st, mesh)
+        own = sh.real_weights["c"]
+        for k, count in (("c", g.n_cells), ("e", g.n_edges)):
+            weight = sh.real_weights[k]
+            assert float(jnp.sum(weight)) == count
+            assert float(jnp.sum(1.0 - weight)) > 0  # actual padding, both entities
+        assert np.max(m.topography) > 0
+        assert st.tracers.shape[-1] == 2
 
         def loss_ref(s):
             new = model.step(s, dt)
-            return jnp.sum(new.rho * new.theta_v ** 2)
+            return jnp.sum(new.rho * (new.theta_v ** 2 + jnp.sum(new.tracers ** 2, axis=-1)))
 
         def loss_sh(s):
             new, _ = sh.step(s, dt)
-            return jnp.sum(own[:, None] * new.rho * new.theta_v ** 2)
-        ga = jax.grad(loss_ref)(st)
+            return jnp.sum(own[:, None] * new.rho
+                           * (new.theta_v ** 2 + jnp.sum(new.tracers ** 2, axis=-1)))
+        def loss_replicated(s):
+            new, _ = ref_step(s, jnp.asarray(dt, st.rho.dtype), arrs)
+            return jnp.sum(new.rho * (new.theta_v ** 2 + jnp.sum(new.tracers ** 2, axis=-1)))
+        public = jax.grad(loss_ref)(st)
+        ga = jax.grad(loss_replicated)(st)
         gb = sh.unshard(jax.grad(loss_sh)(sh.shard(st)), {"c": g.n_cells, "e": g.n_edges})
         out = {}
-        for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr"):
+        for k in ("vn", "w", "rho", "exner", "theta_v", "exner_pr", "tracers"):
             x, y = np.asarray(getattr(ga, k)), np.asarray(getattr(gb, k))
             out[k] = float(np.max(np.abs(x - y)) / max(np.max(np.abs(x)), 1e-300))
             out["finite_" + k] = bool(np.isfinite(y).all() and np.max(np.abs(x)) > 0)
+            z = np.asarray(getattr(public, k))
+            out["public_" + k] = float(np.max(np.abs(z - x)) / max(np.max(np.abs(x)), 1e-300))
+            if k == "tracers":
+                for iq in range(x.shape[-1]):
+                    out[f"tracer_{iq}"] = float(np.max(np.abs(x[..., iq] - y[..., iq]))
+                        / max(np.max(np.abs(x[..., iq])), 1e-300))
+                    out[f"public_tracer_{iq}"] = float(np.max(np.abs(z[..., iq] - x[..., iq]))
+                        / max(np.max(np.abs(x[..., iq])), 1e-300))
         return out
 
+    def run_fill(level, n_dev, depth):
+        from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
+        g, m, st = initial_case(level)
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        sh = ICONShardedStep(nh.ICONNonhydrostaticModel(g, m), mesh, depth)
+        # Distinct exact sentinels in scalar, profile and tracer-shaped fields.
+        owned = sh.shard(st._replace(
+            rho=jnp.arange(g.n_cells * m.nlev, dtype=st.rho.dtype).reshape(st.rho.shape) + 1,
+            tracers=jnp.arange(g.n_cells * m.nlev * 2, dtype=st.rho.dtype).reshape(st.tracers.shape) + 10000,
+            vn=jnp.arange(g.n_edges * m.nlev, dtype=st.rho.dtype).reshape(st.vn.shape) + 20000))
+        cells = (owned.rho[:, 0], owned.rho, owned.tracers)
+        edges = (owned.vn,)
+        perms = sh.lay.schedule["ppermute_perms"]
+        lc, le = sh.lay.max_l["c"], sh.lay.max_l["e"]
+        def fill(cs, es, sl):
+            c, e = ppermute_halo_fill(cs, es, sl, perms, lc, le)
+            cp = jnp.concatenate([cs[0][:, None], cs[1], cs[2].reshape(cs[2].shape[0], -1)], axis=1)
+            a, b = ppermute_halo_fill(cp, es[0], sl, perms, lc, le)
+            packed = jnp.concatenate([c[0][:, None], c[1], c[2].reshape(lc, -1)], axis=1)
+            return packed, e[0], a, b
+        fn = jax.jit(shard_map(fill, mesh=mesh,
+            in_specs=((P("device"),) * 3, (P("device"),),
+                      jax.tree.map(lambda _: P("device"), sh._halo_args)),
+            out_specs=(P("device"),) * 4, check_vma=False))
+        c, e, a, b = fn(cells, edges, sh._halo_args)
+        assert sh.lay.schedule["n_rounds"] > 0
+        return {"cell_equal": bool(jnp.array_equal(c, a)),
+                "edge_equal": bool(jnp.array_equal(e, b))}
+
+    def run_reject(level, n_dev, depth):
+        g, m, st = initial_case(level)
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        sh = ICONShardedStep(nh.ICONNonhydrostaticModel(g, m), mesh, depth)
+        # Planted negative air mass: accepting it or merely failing to trace
+        # does not prove that the physical runtime guard still executes.
+        bad = st._replace(rho=st.rho.at[0, 0].set(-st.rho[0, 0]))
+        try:
+            jax.block_until_ready(sh.step(sh.shard(bad), 900.0))
+        except Exception as exc:
+            if "ICON tracer transport: inadmissible step" not in str(exc):
+                raise
+            return {"runtime_guard_fired": True}
+        return {"runtime_guard_fired": False}
+
     if __name__ == "__main__":
-        fn = run_grad if sys.argv[1] == "grad" else run_case
+        fn = {"grad": run_grad, "fill": run_fill, "case": run_case, "reject": run_reject}[sys.argv[1]]
         print("RESULT " + json.dumps(fn(*map(json.loads, sys.argv[2:]))))
 ''')
 
@@ -147,10 +217,10 @@ def test_one_ring_less_breaks_parity():
 
 
 def test_gradient_matches_global():
-    r = _run(3, 4, HALO_DEPTH, kind="grad")
+    r = _run(3, 3, HALO_DEPTH, kind="grad")
     assert all(v for k, v in r.items() if k.startswith("finite_")), r
     print("GRAD_REL", json.dumps(r))
-    assert max(v for k, v in r.items() if not k.startswith("finite_")) < GRAD_RTOL, r
+    assert max(v for k, v in r.items() if not k.startswith(("finite_", "public_"))) < GRAD_RTOL, r
 
 
 def test_shallow_halo_and_mpas_debug_switches_refused(monkeypatch):
@@ -164,3 +234,13 @@ def test_shallow_halo_and_mpas_debug_switches_refused(monkeypatch):
     monkeypatch.setenv("LEGOESM_MPAS_HALO_NOCOMM", "1")
     with pytest.raises(ValueError, match="NOCOMM"):
         ICONShardedStep(None, mesh, 3)
+
+
+def test_tuple_and_array_halo_fill_match():
+    r = _run(1, 3, HALO_DEPTH, kind="fill")
+    assert r["cell_equal"] and r["edge_equal"], r
+
+
+def test_runtime_admissibility_guard_still_fires():
+    r = _run(1, 3, HALO_DEPTH, kind="reject")
+    assert r["runtime_guard_fired"], r

@@ -5,8 +5,12 @@ diffusion/transport.
 
 The sharded state holds OWNED rows only, ``(n_dev * per, ...)`` under
 ``P("device")``; :meth:`ICONShardedStep.shard` / :meth:`unshard` convert to and
-from the global :class:`ICONNHState`.  Owned rows match the single-device
-step exactly once the halo is deep enough (the parity test pins the depth).
+from the global :class:`ICONNHState`. Padding copies a real row for valid
+halo arithmetic. Reductions MUST use ``real_weights["c"]`` for cells and
+``real_weights["e"]`` for edges to exclude these copies. Real owned rows
+match the global step replicated inside the same shard_map bitwise once
+the halo is deep enough. Separate single-device compilation is reported
+independently by the gradient diagnostic.
 """
 
 from __future__ import annotations
@@ -69,6 +73,11 @@ class ICONShardedStep:
         self._sharded = [hasattr(o, "shape") and o.ndim > 0 and o.shape[0] in sizes.values()
                          for o in orig]
         dev = NamedSharding(mesh, P(_AX))
+        # State rows include owned padding; these JAX weights are the public
+        # reduction mask (not an area/volume weight). Broadcast over trailing axes.
+        self.real_weights = {
+            k: _put(lay.real[k][:, :lay.per[k]].reshape(-1), dev)
+            for k in "ce"}
         sh_args = [_put(a, dev) for a, s in zip(loc, self._sharded) if s]
         static = [a for a, s in zip(loc, self._sharded) if not s]
         sched = lay.schedule
@@ -132,7 +141,10 @@ class ICONShardedStep:
                            in_specs=(spec, P(), [P(_AX)] * len(self._sh_args),
                                      jax.tree.map(lambda _: P(_AX), self._halo_args),
                                      P(_AX), P(_AX)),
-                           out_specs=(spec, prep_spec))
+                           # Equinox error_if uses pure_callback in its error
+                           # branch, which has no manual-axis type. Match the
+                           # shared MPAS step's VMA setting; runtime guards stay on.
+                           out_specs=(spec, prep_spec), check_vma=False)
             self._fns[key] = jax.jit(fn)
         return self._fns[key](state, jnp.asarray(dt, state.rho.dtype), self._sh_args, self._halo_args,
                               *self._fix)
