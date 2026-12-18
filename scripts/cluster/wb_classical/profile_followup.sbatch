@@ -46,9 +46,10 @@ def rejected(text):
         r'(?:cuda|gpu|trace)(?:\s+trace)?\s+events.{0,80}(?:lost|drop)',
         text,re.I|re.S))
 # A successful process exit does not override a collector's own failure.
-assert not rejected('Generated: accepted_trace.nsys-rep')
-assert rejected('TargetProfilingFailed: Arrow capacity overflow')
-assert rejected('WARNING: CUDA events were dropped')
+if (rejected('Generated: accepted_trace.nsys-rep')
+    or not rejected('TargetProfilingFailed: Arrow capacity overflow')
+    or not rejected('WARNING: CUDA events were dropped')):
+    raise AssertionError('collector planted controls failed')
 log,report=map(Path,sys.argv[1:])
 if rejected(log.read_text()) or not report.is_file() or report.stat().st_size==0:
     raise RuntimeError('collector gate rejected trace; no runtime verdict')
