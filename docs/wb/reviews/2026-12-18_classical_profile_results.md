@@ -71,6 +71,53 @@ Claude/GLM VOTE-PENDING. Tests retained a 5-minute cap; shapes retained 30.
 The first resource-update spelling `16G` was rejected by scontrol; numeric
 16384 MiB succeeded, and no rejected request executed. Other jobs untouched.
 
+## First GPU measurements and collector rejection
+
+One-GPU full VG 29832283 compiled, then failed at its first execution with
+`RESOURCE_EXHAUSTED`: requested 74.52 GiB temporary allocation. Compiled
+memory analysis: temp 80,016,307,832 bytes; arguments 327,918,040 bytes;
+outputs 1,230,208 bytes. No gradients or trace were produced. Allocation
+elapsed 41m23s (0.689722 GPU-hours); this failure is not a zero-gradient result.
+Its valid optimized HLO gives a **static** upper bound 35,849,227 kernel calls
+(CPU census 29834436, completion marker present). It is the one-GPU on arm
+for the pending compile-only convection A/B, not a runtime measurement.
+
+One-GPU full FWD 29832625 completed with application scene/final markers and
+`PROFILE_FOLLOWUP_COMPLETE fwd` despite an nsys importer failure. January 1,
+2015 00 UTC, unchanged full T63/12-step forecast, six-step setting, same
+initial parameter/sample SHA as the failed one-GPU VG:
+`db457719a39106f50ebfc9ed8591104a84aff992e28ee085261f9108f72134b9`.
+
+| Application measurement | Result |
+| --- | ---: |
+| First call (s) | 152.730045707 |
+| One unprofiled warm call (s) | 150.149694157 |
+| Captured call, instrumented (s) | 244.060744989 |
+| Unperturbed primal loss | 14.051291605451894 |
+| One-ulp IC-perturbed loss | 14.054486525635367 |
+| Perturbed minus unperturbed loss | 0.0031949201834731156 |
+
+The perturbation moves every floating IC entry one representable value toward
+positive infinity in its own dtype; targets and forcing stay unchanged. It is
+a simultaneous input sensitivity, not a derivative or a causal decomposition
+of the historical 16-GPU FWD/VG discrepancy. Different GPU layouts also cannot
+be silently treated as a controlled primal-equivalence pair. The unchanged
+loss source has explicit fp32 forecast/weight casts even under fp64 policy;
+a policy-only result cannot establish full-fp64 arithmetic. The owner-approved
+ULP fallback measures appreciable sensitivity but leaves the cause open.
+
+The CUDA range started/ended, but nsys reported `TargetProfilingFailed` and
+an Arrow payload-list capacity overflow. Raw .qdstrm/.nsys-rep remain in the
+job directory; **no runtime count or share from that report is accepted**.
+Scheduler exit 0 does not override the collector's explicit failure.
+Allocated time 34m51s = 0.580833 GPU-hours. A replacement matched one-GPU pair
+uses only two forecast/two adjoint steps, full grid, CUDA-only collection;
+the original target is retained solely to differentiate a runtime scalar.
+That startup trace carries no six-hour skill/full-window/equivalence claim.
+Only our pending replaced trace job 29834430 was cancelled; all other jobs
+were left alone. The full three-scene gradient run remains 12/six steps on
+two GPUs; no leaves are removed or frozen.
+
 Remaining GPU measurements and final handoff are pending. Full-fp64 math,
 the seven leaf identities, multi-scene intersection, runtime launch counts,
 component seconds and the primal mismatch remain UNVERIFIED here.
