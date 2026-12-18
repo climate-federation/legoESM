@@ -59,7 +59,7 @@ def main():
     import matplotlib.pyplot as plt
     colors = ['#0072B2', '#D55E00', '#009E73', '#CC79A7']  # Okabe-Ito
     a.out.mkdir(parents=True, exist_ok=True)
-    stamp = f'{a.sha[:10]} | {datetime.now(timezone.utc).date()}'
+    stamp = f'instrument {a.sha[:10]} | {datetime.now(timezone.utc).date()}'
     inputs = {}
 
     def read(path):
@@ -83,7 +83,8 @@ def main():
         ax.set_ylim(0, max(values)*1.2)
         for i, val in enumerate(values):
             ax.text(i, val, f'{val:,}', ha='center', va='bottom')
-    axes[0].set_title('Production T63: VG retains three initial loops')
+    runtime = arms[0].get('runtime_sha', 'UNSTAMPED')[:10]
+    axes[0].set_title(f'Production T63 ({runtime}): VG retains three initial loops', fontsize=9)
     axes[1].set_title('Counts cannot bound elapsed whole-step gain')
     save(fig, 'production_synthesis_loops.png', 'n=1 compiled module/arm; 2080 iterations/loop')
     for option, name in [(a.budgets, 'manufactured'), (a.cam6_budgets, 'cam6')]:
@@ -100,6 +101,27 @@ def main():
             ax.legend(fontsize=8)
             ax.set_title(data['scope'])
             save(fig, f'{name}_coupled_residuals.png', 'n=1 coupled trajectory')
+        if name == 'cam6':
+            fig, ax = plt.subplots(figsize=(9, 3))
+            ax.axis('off')
+            deficit = data['tracer_sink_deficit_Pa']
+            ax.text(.05, .65, f'Native sink feasibility: {"FAIL" if deficit > 0 else "PASS"}\n'
+                    f'SPEEDY API sink-deficit metric: {deficit:.6g} Pa (API-reported units)',
+                    transform=ax.transAxes, fontsize=12, color=colors[1] if deficit > 0 else colors[2])
+            ax.text(.05, .15, 'Strict native bar: zero. No floor, tolerance, xfail or alternative IC.',
+                    transform=ax.transAxes, fontsize=10)
+            save(fig, 'cam6_native_feasibility.png', 'n=1 synthetic moist startup; species attribution unresolved')
+            if all(k in data for k in ('ad', 'finite_difference', 'ad_fd_relative_error')):
+                fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+                vals = [data['ad'], data['finite_difference']]
+                axes[0].bar(['AD', 'central FD'], vals, color=colors[:2])
+                axes[0].set_ylabel('Derivative of Σ|div_hat|² / temperature-mode increment\n(s⁻² K⁻¹)')
+                axes[1].bar(['relative error'], [data['ad_fd_relative_error']], color=colors[2])
+                axes[1].axhline(1e-5, linestyle='--', color=colors[1], label='existing SPEEDY AD bar')
+                axes[1].set_yscale('symlog', linthresh=1e-16)
+                axes[1].set_ylabel('Absolute relative AD–FD error (dimensionless)')
+                axes[1].legend(fontsize=8)
+                save(fig, 'cam6_coupled_ad_fd.png', 'n=1 direction; FD h=0.001 K, dt=1800 s')
     pair = None
     if a.pair_dir:
         files = [a.pair_dir/f'{arm}_rank0.json' for arm in ('spectral_pe', 'speedy')]

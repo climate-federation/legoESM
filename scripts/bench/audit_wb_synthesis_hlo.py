@@ -55,7 +55,9 @@ def main():
         seq, = d.glob('*.jit_loss_fn.thunk_sequence.txt')
         meta, = d.glob('*.jit_loss_fn.thunk_metadata.txt')
         result['arms'][arm] = audit(hlo, seq, meta)
-        for path in (hlo, seq, meta):
+        profile = a.root/job/f'{arm}_rank0.json'
+        result['arms'][arm]['runtime_sha'] = json.loads(profile.read_text())['model_sha']
+        for path in (hlo, seq, meta, profile):
             result['input_sha256'][str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     a.out.write_text(json.dumps(result, indent=2))
     for arm, row in result['arms'].items():
