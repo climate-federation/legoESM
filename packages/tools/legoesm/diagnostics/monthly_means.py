@@ -24,6 +24,9 @@ import numpy as np
 # change).  A restore rejects any other version so a stale sidecar fails
 # loudly rather than corrupting the restored means.
 _STATE_VERSION = 1
+# MonthlyAccumulator only: v2 stores zonal/profile "counts" as float
+# AREA-weight sums (#2905); a v1 (cell-count) state is refused.
+_ZONAL_STATE_VERSION = 2
 
 
 def _encode_manifest(manifest: dict) -> np.ndarray:
@@ -38,6 +41,27 @@ def _decode_manifest(manifest_obj) -> dict:
     if isinstance(manifest_obj, np.ndarray):
         manifest_obj = manifest_obj.item()
     return json.loads(str(manifest_obj))
+
+
+def _band_weights(lat_flat: np.ndarray, area) -> np.ndarray:
+    """Per-cell weights for the latitude-band means.
+
+    ``area`` (cell area, any consistent unit) makes each band mean an AREA
+    mean, exact on non-equal-area meshes (MPAS ``areaCell``, lat-lon
+    ``grid_area``).  ``None`` gives unit weights, i.e. the plain cell-count
+    mean, exact only for equal-area cells.
+    """
+    if area is None:
+        return np.ones(lat_flat.shape[0])
+    w = np.asarray(area, dtype=np.float64).ravel()
+    if w.shape != lat_flat.shape:
+        raise ValueError(
+            f"MonthlyAccumulator: area shape {np.shape(area)} does not match "
+            f"lat_deg ({lat_flat.shape[0]} cells)")
+    if not np.all(np.isfinite(w)) or np.any(w <= 0.0):
+        raise ValueError(
+            "MonthlyAccumulator: area must be finite and positive")
+    return w
 
 
 class MonthlyAccumulator:
@@ -100,6 +124,7 @@ class MonthlyAccumulator:
         year: int,
         fields: dict[str, np.ndarray],
         lat_deg: np.ndarray,
+        area: np.ndarray | None = None,
     ) -> None:
         """Add 2D fields (on cubed-sphere) to the monthly accumulator.
 
@@ -116,7 +141,12 @@ class MonthlyAccumulator:
             Mapping of field names to 2D arrays, shape (6, n, n) or flat.
         lat_deg : np.ndarray
             Latitude in degrees for each grid point, same shape as fields.
+        area : np.ndarray, optional
+            Cell area, same size as ``lat_deg``: band and global means are
+            then area-weighted.  ``None`` = unit weights (cell-count mean).
         """
+        lat_flat = np.asarray(lat_deg).ravel()
+        w = _band_weights(lat_flat, area)
         key = self._get_key(day_of_year, year)
         self._ensure_bucket(key)
         bucket = self._data[key]
@@ -125,29 +155,29 @@ class MonthlyAccumulator:
         if self._call_counts[key] > self._max_count_ever:
             self._max_count_ever = self._call_counts[key]
 
-        lat_flat = np.asarray(lat_deg).ravel()
         bin_idx = np.digitize(lat_flat, self.lat_edges) - 1
         bin_idx = np.clip(bin_idx, 0, self.n_lat_bins - 1)
 
         for name, field in fields.items():
             vals = np.asarray(field).ravel()
 
-            # Global mean
+            # Global mean (area-weighted when ``area`` is given)
             if name not in scalars:
                 scalars[name] = (0.0, 0)
             s, c = scalars[name]
-            scalars[name] = (s + float(np.mean(vals)), c + 1)
+            scalars[name] = (s + float(np.sum(w * vals) / np.sum(w)), c + 1)
 
             # Zonal mean
             zonal_key = f"zonal_{name}"
             if zonal_key not in bucket:
                 bucket[zonal_key] = (
                     np.zeros(self.n_lat_bins),
-                    np.zeros(self.n_lat_bins, dtype=int),
+                    np.zeros(self.n_lat_bins),
                 )
+            # (weighted sum, weight sum) per band
             zsum, zcount = bucket[zonal_key]
-            np.add.at(zsum, bin_idx, vals)
-            np.add.at(zcount, bin_idx, 1)
+            np.add.at(zsum, bin_idx, w * vals)
+            np.add.at(zcount, bin_idx, w)
 
     def add_3d(
         self,
@@ -155,6 +185,7 @@ class MonthlyAccumulator:
         year: int,
         fields: dict[str, np.ndarray],
         lat_deg: np.ndarray,
+        area: np.ndarray | None = None,
     ) -> None:
         """Add 3D fields for zonal-mean profile accumulation.
 
@@ -164,7 +195,11 @@ class MonthlyAccumulator:
             Mapping of field names to 3D arrays, shape (..., nlev).
         lat_deg : np.ndarray
             Latitude in degrees, shape (...) matching spatial dims.
+        area : np.ndarray, optional
+            Cell area matching ``lat_deg``; ``None`` = unit weights.
         """
+        lat_flat = np.asarray(lat_deg).ravel()
+        w = _band_weights(lat_flat, area)
         key = self._get_key(day_of_year, year)
         self._ensure_bucket(key)
         bucket = self._data[key]
@@ -172,7 +207,6 @@ class MonthlyAccumulator:
         if self._call_counts[key] > self._max_count_ever:
             self._max_count_ever = self._call_counts[key]
 
-        lat_flat = np.asarray(lat_deg).ravel()
         bin_idx = np.digitize(lat_flat, self.lat_edges) - 1
         bin_idx = np.clip(bin_idx, 0, self.n_lat_bins - 1)
 
@@ -187,12 +221,12 @@ class MonthlyAccumulator:
             if profile_key not in bucket:
                 bucket[profile_key] = (
                     np.zeros((self.n_lat_bins, nlev)),
-                    np.zeros(self.n_lat_bins, dtype=int),
+                    np.zeros(self.n_lat_bins),
                 )
             psum, pcount = bucket[profile_key]
             for k in range(nlev):
-                np.add.at(psum[:, k], bin_idx, vals[:, k])
-            np.add.at(pcount, bin_idx, 1)
+                np.add.at(psum[:, k], bin_idx, w * vals[:, k])
+            np.add.at(pcount, bin_idx, w)
 
     def add_scalar(
         self,
@@ -352,8 +386,8 @@ class MonthlyAccumulator:
         The nested ``{(year, month): {field: (sum, count)}}`` structure is
         encoded as a JSON manifest (a 0-d string array under ``"__manifest__"``)
         plus one payload array per ``(bucket, field)`` sum/count, keyed by
-        index.  Reversed exactly by :meth:`set_state` (float64 sums + integer
-        counts preserved bit-for-bit).  Pure numpy — no JAX.
+        index.  Reversed exactly by :meth:`set_state` (float64 sums + float64
+        band weight sums preserved bit-for-bit).  Pure numpy — no JAX.
         """
         arrays: dict[str, np.ndarray] = {}
 
@@ -375,7 +409,7 @@ class MonthlyAccumulator:
                     [int(yr), int(mo), name, _put(ssum), int(scount)]
                 )
         manifest = {
-            "version": _STATE_VERSION,
+            "version": _ZONAL_STATE_VERSION,
             "type": "MonthlyAccumulator",
             "nlev": int(self.nlev),
             "n_lat_bins": int(self.n_lat_bins),
@@ -398,10 +432,16 @@ class MonthlyAccumulator:
         construction-dimension mismatch (``nlev`` / ``n_lat_bins``).
         """
         manifest = _decode_manifest(state["__manifest__"])
-        if manifest.get("version") != _STATE_VERSION:
+        if manifest.get("version") == 1:
+            raise ValueError(
+                "MonthlyAccumulator.set_state: state version 1 holds cell-COUNT "
+                "zonal means; this code area-weights them (#2905), and resuming "
+                "would mix both in the open month. Resume with the code that "
+                "wrote it, or delete the sidecar to drop the partial month.")
+        if manifest.get("version") != _ZONAL_STATE_VERSION:
             raise ValueError(
                 f"MonthlyAccumulator.set_state: unknown state version "
-                f"{manifest.get('version')!r} (expected {_STATE_VERSION})"
+                f"{manifest.get('version')!r} (expected {_ZONAL_STATE_VERSION})"
             )
         saved = (int(manifest["nlev"]), int(manifest["n_lat_bins"]))
         if saved != (self.nlev, self.n_lat_bins):

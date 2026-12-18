@@ -58,7 +58,7 @@ def test_run_amip_two_process_selfspawn_multicontroller(tmp_path):
 
     def build_cmd(rank, port):
         cmd = [
-            sys.executable, str(_RUN_AMIP),
+            sys.executable, str(_RUN_AMIP), "--ic", "default",
             "--grid-type", "latlon", "--resolution", str(N_LAT), "--nlev", "4",
             "--dataset", "analytical",
             "--days", "1", "--dt", "3600",     # 24 steps, CFL-safe on coarse grid

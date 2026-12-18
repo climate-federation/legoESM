@@ -124,9 +124,10 @@ def test_nemo_sco_preconditions_are_checked_on_the_merged_config():
 def test_unknown_flat_override_names_cannot_be_swallowed():
     """If replace_flat ignored unknown names, every flag routed through _ovr
     would be a silent no-op -- the exact failure this whole change is fixing.
-    NamedTuple._replace raises, so pin that it still does."""
+    NamedTuple._replace raises, so pin that it still does (ValueError up to
+    Python 3.12, TypeError from 3.13; both name the unexpected field)."""
     from legoesm.ocean.state import LatLonCGridOceanConfig
-    with pytest.raises(ValueError):
+    with pytest.raises((TypeError, ValueError), match="unexpected field names"):
         LatLonCGridOceanConfig().replace_flat(definitely_not_a_field=1)
 
 

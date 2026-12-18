@@ -27,6 +27,18 @@ from legoesm import constants
 from legoesm.ocean.freshwater import net_freshwater_flux
 
 
+def _with_real_ice_frac(stub):
+    """Bind the driver's REAL sea-ice fraction methods onto a stub self.
+
+    ``_assemble_ocean_forcing`` reads the ice concentration through
+    ``self._ocean_ice_concentration`` -> ``self._slab_open_water_frac``; the
+    stub runs that code, not a stand-in."""
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    for name in ("_ocean_ice_concentration", "_slab_open_water_frac"):
+        setattr(stub, name, types.MethodType(getattr(CoupledESMDriver, name), stub))
+    return stub
+
+
 def _fake_tile(shape, lhflx=50.0):
     """Minimal ocean-tile response with the fields _assemble reads."""
     z = jnp.zeros(shape)
@@ -64,7 +76,8 @@ def _assemble(prev, *, precip=2.0e-5, lhflx=50.0, shape=(3, 4)):
         "legoesm.coupler.coupler.ocean_tile_response",
         return_value=_fake_tile(shape, lhflx=lhflx),
     ):
-        sf, fw = CoupledESMDriver._assemble_ocean_forcing(stub, atm_forcing)
+        sf, fw = CoupledESMDriver._assemble_ocean_forcing(
+                _with_real_ice_frac(stub), atm_forcing)
     evap = jnp.full(shape, lhflx) / constants.L_v
     return fw, atm_forcing.precip_total, evap
 
@@ -173,7 +186,8 @@ class TestOceanEvapUsesTileMassFlux(unittest.TestCase):
         )
         with mock.patch("legoesm.coupler.coupler.ocean_tile_response",
                         return_value=tile):
-            _, fw = CoupledESMDriver._assemble_ocean_forcing(stub, atm_forcing)
+            _, fw = CoupledESMDriver._assemble_ocean_forcing(
+                _with_real_ice_frac(stub), atm_forcing)
         self.assertTrue(jnp.allclose(
             net_freshwater_flux(fw),
             atm_forcing.precip_total - tile.surface_mass_flux,
