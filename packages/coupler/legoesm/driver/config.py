@@ -1642,7 +1642,7 @@ class ExperimentConfig(NamedTuple):
     #                computes the land fluxes against it (land humidity from
     #                the static land_beta).
     #   "ts_lh":     skin temperature + the file's LATENT heat (and its water,
-    #                hfls / L_v(ts)); sensible heat from the bulk law against
+    #                hfls / phase-aware latent heat at ts); sensible heat from the bulk law against
     #                the prescribed skin.
     #   "ts_fluxes": skin temperature + the file's sensible AND latent heat
     #                (the campaign configuration).
@@ -1656,10 +1656,13 @@ class ExperimentConfig(NamedTuple):
     # surfdata_path: Antarctica, Greenland) the land SENSIBLE heat is the
     # fixed-roughness land-tile Monin-Obukhov law against the prescribed skin
     # instead of the file's flux (whose downward ~-25 W/m2 over the ice sheets
-    # is taken from the lowest air whatever its temperature).  None (auto) =
-    # on exactly when the mode is "ts_fluxes", the configuration the campaign
-    # tested it in; True outside "ts_fluxes" is refused.  Static mask.
+    # is taken from the lowest air whatever its temperature).  None = no replacement;
+    # select True explicitly to replace the file; True outside "ts_fluxes" is refused.  Static mask.
     land_prescribed_ice_sheet_bulk_sensible: bool | None = None
+    # Explicit land exchange roughness [m]; no ocean-law fallback.
+    land_prescribed_z0_m: float | None = None
+    # Numerical smoothing width [K] of inferred surface frozen fraction.
+    land_prescribed_phase_width_K: float = 1.0
     # Roughness length [m] of that land-tile law: 0.0024 m = CLM5 snow/glacier
     # momentum roughness (zsno; CLM5 Tech Note sect. 2.5.1).  Read only when
     # the ice-sheet option resolves on.
@@ -2088,7 +2091,7 @@ class ExperimentConfig(NamedTuple):
     # byte-identical.  FV / spectral lanes have a real land tile — these
     # knobs are refused there (validate_strict).
     land_lapse_K_per_km: float = 0.0  # land anchor lapse [K/km]; 0=off, 6.5=ICAO std
-    land_beta: float = 1.0            # land evaporation efficiency [0-1]; 1=wet swamp
+    land_beta: float | None = None            # land evaporation efficiency [0-1]; None=unspecified (1 outside prescribed ts)
     # Phase 2b (#1312): traced per-cell root-zone beta_soil from the
     # interactive multilayer land -> the MPAS turbulence surface humidity
     # (forcing["beta_land"], one-step lag like the skin-T blend).  Replaces
@@ -4518,7 +4521,7 @@ class ExperimentConfig(NamedTuple):
                     "surface anchor, which is only built when radiation != "
                     "'none' — the knob would be silently inert."
                 )
-            if self.land_beta != 1.0 and self.turbulence == "none":
+            if self.land_beta not in (None, 1.0) and self.turbulence == "none":
                 errors.append(
                     "land_beta throttles the turbulence surface "
                     "humidity; turbulence='none' has no surface latent flux "
@@ -4589,7 +4592,7 @@ class ExperimentConfig(NamedTuple):
             # mask overrides it (codex F-B2); the driver's runtime all-zero
             # guard remains authoritative for degenerate mask files.
             if ((self.land_lapse_K_per_km > 0.0
-                 or self.land_beta != 1.0)
+                 or self.land_beta not in (None, 1.0))
                     and self.topography in ("flat", "gaussian")
                     and not (self.land_mask_path or self.geography)):
                 errors.append(
@@ -4599,7 +4602,7 @@ class ExperimentConfig(NamedTuple):
                     "change nothing."
                 )
         else:
-            if self.land_lapse_K_per_km != 0.0 or self.land_beta != 1.0:
+            if self.land_lapse_K_per_km != 0.0 or self.land_beta not in (None, 1.0):
                 errors.append(
                     "land_lapse_K_per_km/land_beta are MPAS-lane "
                     f"knobs; discretization={d.discretization!r} has its own "
@@ -4718,7 +4721,7 @@ class ExperimentConfig(NamedTuple):
                 f"(0=off, 6.5=ICAO standard); got "
                 f"{self.land_lapse_K_per_km!r}."
             )
-        if not (math.isfinite(self.land_beta)
+        if self.land_beta is not None and not (math.isfinite(self.land_beta)
                 and 0.0 <= self.land_beta <= 1.0):
             errors.append(
                 f"land_beta (land evaporation efficiency) must be finite "
@@ -7039,12 +7042,8 @@ LAND_PRESCRIBED_CHANNELS = ("off", "ts", "ts_lh", "ts_fluxes")
 
 
 def resolve_land_prescribed_ice_sheet_bulk_sensible(cfg) -> bool:
-    """The resolved tri-state ``land_prescribed_ice_sheet_bulk_sensible``:
-    None (auto) -> on exactly when the prescribed land hands over the file's
-    sensible heat (channels 'ts_fluxes'); True/False as given."""
-    if cfg.land_prescribed_ice_sheet_bulk_sensible is None:
-        return cfg.land_prescribed_channels == "ts_fluxes"
-    return bool(cfg.land_prescribed_ice_sheet_bulk_sensible)
+    """Ice-sheet replacement is selected only by an explicit True (B48)."""
+    return cfg.land_prescribed_ice_sheet_bulk_sensible is True
 
 
 def prescribed_land_errors(cfg) -> list[str]:
@@ -7073,6 +7072,19 @@ def prescribed_land_errors(cfg) -> list[str]:
                 "land_prescribed_ice_sheet_bulk_sensible=True needs prescribed "
                 "land (land_prescribed_channels='ts_fluxes')")
         return errs
+    if mode == "ts" and cfg.land_beta is None:
+        errs.append("prescribed land ts needs an explicit land_beta")
+    if (cfg.land_prescribed_z0_m is None
+            or not math.isfinite(cfg.land_prescribed_z0_m)
+            or cfg.land_prescribed_z0_m <= 0.0):
+        errs.append("prescribed land needs explicit positive land_prescribed_z0_m [m]")
+    if (not math.isfinite(cfg.land_prescribed_phase_width_K)
+            or cfg.land_prescribed_phase_width_K < 0.0):
+        errs.append("prescribed land phase width must be finite and nonnegative [K]")
+    if cfg.radiation == "none":
+        errs.append("prescribed land needs radiation and an SST anchor")
+    if mode == "ts_lh" and cfg.ocean_flux_on_ocean_surface is True:
+        errs.append("prescribed land latent-only mode refuses T_sfc_ocean (B55)")
     if not cfg.land_prescribed_flux_file:
         errs.append(f"land_prescribed_channels={mode!r} needs "
                     "land_prescribed_flux_file")
@@ -7094,7 +7106,7 @@ def prescribed_land_errors(cfg) -> list[str]:
     if not cfg.land_mask_path and cfg.topography in ("", "flat"):
         errs.append("prescribed land needs a land fraction to blend over "
                     "(land_mask_path or a topography file)")
-    if mode in ("ts_lh", "ts_fluxes"):
+    if mode != "off":
         from legoesm.atmosphere.physics.turbulence.integration import (
             schemes_accepting_surface_flux,
         )

@@ -31,7 +31,8 @@ def _write_file(tmp_path):
     shape = (_MID.size, lat.size, lon.size)
     up = {"units": "W m-2", "positive": "up"}
     ds = xr.Dataset(
-        {"ts": (("time", "lat", "lon"), np.full(shape, _TS), {"units": "K"}),
+        {"land_fraction": (("lat", "lon"), np.full((lat.size, lon.size), 0.4), {"units": "1"}),
+         "ts": (("time", "lat", "lon"), np.full(shape, _TS), {"units": "K"}),
          "hfss": (("time", "lat", "lon"), np.full(shape, _SH), up),
          "hfls": (("time", "lat", "lon"), np.full(shape, _LH), up),
          "albedo": (("time", "lat", "lon"), np.full(shape, _ALB), {"units": "1"})},
@@ -43,33 +44,62 @@ def _write_file(tmp_path):
 
 def _run(tmp_path, monkeypatch, name, **kw):
     """3 steps of the MPAS loop; returns (driver, [forcing dict per step])."""
+    elevation = kw.pop("_elevation_m", 0.)
     def _half_land(self):
         n = self.grid.nCells
-        self._phis_data = jnp.zeros(n)
+        from legoesm import constants
+        self._phis_data = jnp.full(n, elevation * constants.g)
         f = np.zeros(n)
         f[: n // 3] = 1.0
         f[n // 3: n // 2] = 0.5
         self._f_land = jnp.asarray(f)
 
     monkeypatch.setattr(ModelDriver, "_create_topography", _half_land)
+    if kw.get("land_prescribed_channels", "off") != "off":
+        kw.setdefault("land_prescribed_z0_m", 0.1)
+        kw.setdefault("land_beta", 0.6)
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=3, nlev=5),
         dycore=DycoreConfig(dt=600.0, discretization="mpas"),
         dataset="analytical", radiation="gray", turbulence="louis",
         topography="synthetic.nc", days=1800.0 / 86400.0,
         use_multilayer_land=False, **kw)
+    # Observe the actual Louis kernel call, not the driver's diagnostic copy.
+    from functools import wraps
+    from legoesm.atmosphere.physics.turbulence import integration
+    kernel = integration.louis_turbulence
+    received = []
+    @wraps(kernel)
+    def spy_kernel(*args, surface_flux=None, **kwargs):
+        output = kernel(*args, surface_flux=surface_flux, **kwargs)
+        if surface_flux is not None:
+            evap = args[12].surface.prescribed_evap_kg_m2_s
+            from legoesm import constants
+            dw = jnp.sum(output.dq_v_dt * jnp.diff(args[5], axis=-1), axis=-1) / constants.g
+            def record(sh, lh, ev, water):
+                received.append(tuple(np.asarray(x) for x in (sh,lh,ev,water)))
+            jax.debug.callback(record, surface_flux[2], surface_flux[3], evap, dw)
+        return output
+    monkeypatch.setattr(integration, "louis_turbulence", spy_kernel)
     driver = ModelDriver(cfg, output_dir=tmp_path / name)
     driver.setup()
     seen = []
+    radiation_received = []
     step0 = driver.model.step
 
     def _spy(state, dt, *a, forcing=None, **k):
         seen.append({key: np.asarray(v) for key, v in (forcing or {}).items()
                      if hasattr(v, "shape")})
-        return step0(state, dt, *a, forcing=forcing, **k)
+        result = step0(state, dt, *a, forcing=forcing, **k)
+        sd = driver.model._sfc_diag
+        radiation_received.append(tuple(np.asarray(sd[i].data) for i in (8,9)))
+        return result
 
     monkeypatch.setattr(driver.model, "step", _spy)
     assert driver.run() == "COMPLETED"
+    jax.effects_barrier()
+    driver._test_kernel_received = received
+    driver._test_radiation_received = radiation_received
     monkeypatch.undo()
     return driver, seen
 
@@ -101,12 +131,12 @@ def test_atmosphere_receives_the_file_over_land_only(runs):
         np.testing.assert_array_equal(on["T_sfc"][ocean], off["T_sfc"][ocean])
         mixed = f == 0.5
         np.testing.assert_allclose(
-            on["T_sfc"][mixed], 0.5 * off["T_sfc"][mixed] + 0.5 * _TS,
+            on["T_sfc"][mixed], (0.5 * off["T_sfc"][mixed] ** 4 + 0.5 * _TS ** 4) ** 0.25,
             rtol=1e-6)
         # fluxes: the file's values, positive up, unscaled; water = hfls/L_v
-        np.testing.assert_allclose(on["shflx_land"], _SH, rtol=1e-6)
-        np.testing.assert_allclose(on["lhflx_land"], _LH, rtol=1e-6)
-        np.testing.assert_allclose(on["evap_land"] * L, _LH, rtol=1e-6)
+        np.testing.assert_allclose(on["shflx_land"], drv._land_presc.hfss[0], rtol=1e-6)
+        np.testing.assert_allclose(on["lhflx_land"], drv._land_presc.hfls[0], rtol=1e-6)
+        np.testing.assert_allclose(on["evap_land"] * L, on["lhflx_land"], rtol=1e-6)
         assert "shflx_land_bulk_weight" not in on
         for k in ("shflx_land", "lhflx_land", "evap_land"):
             assert k not in off, k
@@ -128,7 +158,7 @@ def test_off_run_has_no_prescribed_state(runs):
     assert getattr(drv_off, "_land_T_skin_last", None) is None
 
 
-def test_ice_sheet_option_auto_on_with_ts_fluxes_marks_only_ice_sheets(
+def test_explicit_ice_sheet_option_marks_only_ice_sheets(
         tmp_path, monkeypatch):
     """Auto under 'ts_fluxes': the run hands the turbulence the glacier mask
     of the surface data (static, every step) with the snow roughness; the
@@ -137,6 +167,7 @@ def test_ice_sheet_option_auto_on_with_ts_fluxes_marks_only_ice_sheets(
     drv, seen = _run(tmp_path, monkeypatch, "sheet",
                      land_prescribed_channels="ts_fluxes",
                      land_prescribed_flux_file=_write_file(tmp_path),
+                     land_prescribed_ice_sheet_bulk_sensible=True,
                      surfdata_path=require_surfdata())
     lat = np.rad2deg(np.asarray(drv.grid.latCell))
     lon = np.rad2deg(np.asarray(drv.grid.lonCell)) % 360.0
@@ -168,13 +199,22 @@ def test_refresh_follows_each_steps_own_day_across_midnight(tmp_path, monkeypatc
     drv, seen = _run(tmp_path, monkeypatch, "midnight",
                      land_prescribed_channels="ts",
                      land_prescribed_flux_file=p2,
-                     start_day=1.0 - dt_day)
+                     start_day=1.0 - dt_day, rad_update_steps=3)
     f = np.asarray(drv._f_land).reshape(-1)
     land = f == 1.0
     want = [float(prescribed_land_at_day(drv._land_presc, d)[0][0]) for d in (0.0, 1.0, 1.0)]
     assert want[0] != want[1]
     for k, fk in enumerate(seen):
         np.testing.assert_allclose(fk["T_sfc"][land], want[k], rtol=1e-6, err_msg=str(k))   # fp32 lane
+    # Only the first step solves radiation. Its land emission must remain
+    # the external exchange throughout the two held steps after midnight.
+    from legoesm import constants
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    sw,lw = drv._test_radiation_received[0]
+    eps = RadiationConfig(scheme="gray").gray.sfc_emissivity
+    expected = f*(sw*(1-_ALB) + eps*(lw-constants.sigma_sb*seen[0]["T_sfc_land"]**4))
+    np.testing.assert_allclose(np.asarray(drv._prescribed_land_budget)[4]/1800.,
+                               expected, rtol=1e-6, atol=1e-10)
 
 
 def test_restart_at_midnight_sees_the_unbroken_runs_channels(tmp_path, monkeypatch):
@@ -199,3 +239,84 @@ def test_restart_at_midnight_sees_the_unbroken_runs_channels(tmp_path, monkeypat
                                   unbroken[1]["T_sfc"][land])
     assert not np.array_equal(unbroken[0]["T_sfc"][land],
                               unbroken[1]["T_sfc"][land])
+
+
+def test_actual_turbulence_receives_remapped_file_and_external_budget(runs):
+    (drv, seen), _ = runs
+    from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
+    keys = MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS
+    f = np.asarray(drv._f_land)
+    assert len(drv._test_kernel_received) == len(seen) == 3
+    for kernel, sent in zip(drv._test_kernel_received, seen):
+        land = f == 1
+        for got, name in zip(kernel[:3], ("shflx_land", "lhflx_land", "evap_land")):
+            np.testing.assert_allclose(got[land], sent[name][land], rtol=1e-6)
+    for key, forcing_key in (("shflx_land", "shflx_land"),
+                             ("lhflx_land", "lhflx_land"), ("evap_land", "evap_land")):
+        got = np.asarray(drv.model._sfc_diag[keys.index(key)].data)
+        np.testing.assert_allclose(got[f > 0], seen[-1][forcing_key][f > 0], rtol=1e-6)
+    b = np.asarray(drv._prescribed_land_budget)
+    np.testing.assert_allclose(b[0], 1800.0 * f * seen[0]["evap_land"], rtol=1e-6)
+    np.testing.assert_allclose(b[5] + b[0] - b[1], 0, atol=1e-6)
+    np.testing.assert_allclose(b[6] + b[2] + b[3] - b[4], 0, atol=0.1)
+    files = list(drv.output_dir.glob("external_prescribed_land_budget*.npz"))
+    assert files
+    with np.load(files[0]) as saved:
+        assert saved["start_step"] == 0
+        assert saved["n_steps"] == 3
+        assert saved["run_status"] == "COMPLETED"
+
+
+def test_elevated_coast_uses_unlapsed_nonland_anchor(tmp_path, monkeypatch):
+    drv, seen = _run(tmp_path, monkeypatch, "coast", land_prescribed_channels="ts_fluxes",
+                     land_prescribed_flux_file=_write_file(tmp_path),
+                     land_lapse_K_per_km=6.5, _elevation_m=2000.)
+    f = np.asarray(drv._f_land)
+    coastal = (f > 0) & (f < 1)
+    for forcing in seen:
+        sea = forcing["T_sfc_nonland"]
+        expected = ((1-f)*sea**4 + f*_TS**4)**.25
+        np.testing.assert_allclose(forcing["T_sfc"][coastal], expected[coastal], rtol=1e-6)
+
+
+def test_driver_fp64_water_budget_from_received_kernel(tmp_path, monkeypatch):
+    path = _write_file(tmp_path)
+    with xr.open_dataset(path, decode_times=False) as ds:
+        data = ds.drop_vars("albedo").load()
+    data["ts"].values[:] = 240.0
+    data.to_netcdf(path)
+    from legoesm.core.precision import get_policy, set_policy
+    policy = get_policy()
+    try:
+        drv, sent = _run(tmp_path, monkeypatch, "fp64_budget", precision="fp64",
+            land_prescribed_channels="ts_fluxes", land_prescribed_flux_file=path)
+    finally:
+        set_policy(policy)
+    from legoesm.thermo import prescribed_land_latent_heat
+    L = float(prescribed_land_latent_heat(jnp.asarray(240.0)))
+    assert len(drv._test_kernel_received) == 3
+    land = np.asarray(drv._f_land) == 1
+    water_residual = 0.0
+    for kernel, forcing in zip(drv._test_kernel_received, sent):
+        np.testing.assert_allclose(kernel[2][land] * L, forcing["lhflx_land"][land], rtol=1e-12)
+        np.testing.assert_allclose(kernel[3], kernel[2], rtol=1e-9, atol=1e-15)
+        water_residual = max(water_residual, float(np.max(np.abs(kernel[3]-kernel[2]))))
+    from legoesm import constants
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    albedo = np.asarray(drv.physics.albedo_land).reshape(-1)
+    f = np.asarray(drv._f_land)
+    eps = RadiationConfig(scheme="gray").gray.sfc_emissivity
+    radiation_integral = sum(600. * f * (sw*(1-albedo)
+        + eps*(lw-constants.sigma_sb*forcing["T_sfc_land"]**4))
+        for (sw,lw),forcing in zip(drv._test_radiation_received,sent))
+    b = np.asarray(drv._prescribed_land_budget)
+    np.testing.assert_allclose(b[4]/1800.,radiation_integral/1800.,atol=1e-10,rtol=1e-12)
+    coast = (f > 0) & (f < 1)
+    sw = drv._test_radiation_received[-1][0]
+    assert np.max(np.abs(sw[coast]*(albedo[coast]-sent[-1]["sfc_albedo"][coast]))) > 0
+    np.testing.assert_allclose(b[5]+b[0]-b[1],0,atol=1e-12)
+    # Accumulated J/m2 -> interval-mean W/m2; retain the fp64 flux bar.
+    energy_rate_residual = (b[6]+b[2]+b[3]-b[4]) / (3*600.)
+    np.testing.assert_allclose(energy_rate_residual,0,atol=1e-12)
+    print("DRIVER_FP64_WATER_RESIDUAL_KG_M2_S", water_residual)
+    print("DRIVER_FP64_ENERGY_RESIDUAL_W_M2", float(np.max(np.abs(energy_rate_residual))))

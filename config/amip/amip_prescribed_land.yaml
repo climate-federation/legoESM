@@ -31,7 +31,7 @@ land_prescribed_flux_file: data/prescribed_land/era5_land_ts_hfss_hfls_alb_clim_
 # Over glacier-dominant columns (Antarctica, Greenland; glacier map of the
 # --surfdata file) the sensible heat comes from the land-tile Monin-Obukhov
 # law at the CLM5 snow roughness against the prescribed skin, not from the
-# file (auto resolves to this under ts_fluxes; named here).
+# file (explicit selection; unspecified no longer auto-enables it).
 land_prescribed_ice_sheet_bulk_sensible: true
 land_prescribed_ice_sheet_z0_m: 0.0024
 
@@ -57,3 +57,7 @@ land_canopy_fallback_from_last_iterate: null
 # model's own stress; neither exists without a land model, so the
 # production row (true) cannot run here.
 sea_ice_flux_split: false
+
+# Explicit fixed-roughness MOST law for prescribed land (B45).
+land_prescribed_z0_m: 0.1
+land_prescribed_phase_width_K: 1.0

@@ -2272,12 +2272,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "'ts_fluxes' = skin temperature + both fluxes. "
                              "The file's albedo, when present, replaces the "
                              "land albedo in every mode.")
+    parser.add_argument("--land-prescribed-z0-m", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_z0_m,
+                        help="Required explicit fixed land MOST roughness [m].")
+    parser.add_argument("--land-prescribed-phase-width-k", type=float,
+                        dest="land_prescribed_phase_width_K",
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_phase_width_K,
+                        help="Frozen-fraction smoothing width [K]; zero selects the hard phase convention.")
     parser.add_argument("--land-prescribed-flux-file", type=str,
                         default=_EXPERIMENT_DEFAULTS.land_prescribed_flux_file,
                         dest="land_prescribed_flux_file",
                         help="NetCDF monthly climatology for "
                              "--land-prescribed-channels: ts [K], hfss/hfls "
-                             "[W m-2, positive up], optional albedo [1] "
+                             "[W m-2, positive up], land_fraction [1], optional albedo [1] "
                              "(scripts/data/build_era5_prescribed_land.py).")
     parser.add_argument("--land-prescribed-ice-sheet-bulk-sensible",
                         action=_BoolOneSpelling, default=None,
@@ -2287,7 +2294,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Greenland) take the sensible heat from the "
                              "land-tile Monin-Obukhov law against the "
                              "prescribed skin instead of the file's flux. "
-                             "Unset = AUTO (on exactly with 'ts_fluxes'); "
+                             "Unset = retain the file's sensible heat; "
                              "--no-... = the file's flux everywhere.")
     parser.add_argument("--land-prescribed-ice-sheet-z0-m", type=float,
                         default=_EXPERIMENT_DEFAULTS.land_prescribed_ice_sheet_z0_m,
@@ -3753,6 +3760,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_snow_tau_days=args.land_snow_tau_days,
         land_prescribed_channels=args.land_prescribed_channels,
         land_prescribed_flux_file=args.land_prescribed_flux_file,
+        land_prescribed_z0_m=args.land_prescribed_z0_m,
+        land_prescribed_phase_width_K=args.land_prescribed_phase_width_K,
         land_prescribed_ice_sheet_bulk_sensible=(
             args.land_prescribed_ice_sheet_bulk_sensible),
         land_prescribed_ice_sheet_z0_m=args.land_prescribed_ice_sheet_z0_m,
@@ -4805,7 +4814,7 @@ def main(argv: list[str] | None = None):
               f"channels={args.land_prescribed_channels}, "
               f"file={args.land_prescribed_flux_file or '<none>'}, "
               f"ice-sheet land-law sensible heat="
-              f"{args.land_prescribed_ice_sheet_bulk_sensible} (None = auto)")
+              f"{args.land_prescribed_ice_sheet_bulk_sensible} (None = off; explicit True selects replacement)")
     # Postprocess FIRST: it resolves the grid/discretization sentinels
     # (``--truncation 21`` alone sets discretization="spectral" only there),
     # and the spectral fallback keys off ``args.discretization == "spectral"``
