@@ -5814,6 +5814,7 @@ class ModelDriver:
                 # already be at or above the floor.  1e-12 absorbs fp64 roundoff
                 # of the floor recomputed at run time.
                 _th_ic = np.asarray(_merged.theta_soil, dtype=np.float64)
+                from legoesm.land.richards import dry_floor
                 _fl_ic = np.asarray(dry_floor(cfg.hydraulics)[1], dtype=np.float64)
                 _gap_ic = np.where((_f_land_ic > 0.0)[:, None],
                                    np.broadcast_to(_fl_ic, _th_ic.shape) - _th_ic,
