@@ -834,7 +834,11 @@ def _remat_module(fn):
     that is not an array (a Python flag, a callable, a string in a forcing
     dict): only array leaves pass through ``jax.checkpoint``, so a module
     that branches in Python on such a leaf still can.  The module markers
-    (``_wants_forcing`` ...) are kept."""
+    (``_wants_forcing`` ...) are kept.  A module that exchanges MPI halos
+    (``_has_mpi_exchange``) is returned as is: JAX refuses a side effect
+    under ``jax.checkpoint`` in reverse mode."""
+    if getattr(fn, "_has_mpi_exchange", False):
+        return fn
     import equinox as eqx
 
     @functools.wraps(fn)

@@ -532,6 +532,51 @@ class TestTOFD:
             np.testing.assert_allclose(getattr(got,key).data[mask],expected[mask],rtol=1e-12,atol=1e-15,
                                        err_msg=f'{n_ranks} ranks {key} native TOFD')
 
+    def test_combined_gradient_matches_serial(self, mesh):
+        """Reverse mode through make_physics at the default module_checkpoint:
+        JAX refuses the drag's MPI exchange under jax.checkpoint."""
+        _skip_if_no_mpi()
+        from legoesm.core.precision import set_policy, PrecisionPolicy
+        from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+        from legoesm.atmosphere.physics.radiation import RadiationConfig
+        from legoesm.atmosphere.physics.convection import ConvectionConfig
+        from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig
+        from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
+        from legoesm.grids.vertical import standard_hybrid_levels
+        from legoesm.parallel.voronoi_partition import partition_cells_geometric, scatter_to_local
+        set_policy(PrecisionPolicy.fp64())
+        mesh = create_voronoi_mesh(subdivision_level=SUBDIVISION_LEVEL, lloyd_iterations=5)
+        rank, n_ranks = _get_mpi_info()
+        sig = standard_hybrid_levels(NLEV)
+        mesh = mesh._replace(tofd_sgh30=80. + 160.*jnp.cos(mesh.latCell)**2)
+        layout = make_voronoi_partition_layout(mesh, rank, n_ranks,
+            cell_owner=partition_cells_geometric(mesh, n_ranks))
+        g0 = baroclinic_wave_init_mpas(mesh, sig, perturbed=True, moist=True)
+        cfg = PhysicsConfig(radiation=RadiationConfig(scheme='none'),
+            convection=ConvectionConfig(scheme='none'), microphysics=MicrophysicsConfig(scheme='none'),
+            turbulence=TurbulenceConfig(scheme='none'), tofd_beljaars=True)
+        assert cfg.module_checkpoint
+
+        def grads(st, m, halo, own_e, own_c):
+            fn = make_physics(cfg, model_type='mpas', dt=1800., surface_bulk_coeffs=None,
+                              tofd_halo_exchange=halo)
+
+            def loss(a):
+                out = fn(st._replace(u=st.u.replace(data=a[0]), T=st.T.replace(data=a[1])), m, sig)
+                out = out[0] if type(out) is tuple else out
+                return (1e6*jnp.sum(own_e[:, None]*out.du_dt.data**2)
+                        + 1e6*jnp.sum(own_c[:, None]*out.dT_dt.data**2))
+            return jax.jit(jax.grad(loss))((st.u.data, st.T.data))
+        own_e, own_c = np.asarray(layout.owned_mask_edges), np.asarray(layout.owned_mask_cells)
+        got = grads(scatter_state_voronoi(g0, layout.partition), layout.local_mesh,
+                    layout.halo_exchange, jnp.asarray(own_e, float), jnp.asarray(own_c, float))
+        ref = grads(g0, mesh, None, jnp.ones(mesh.nEdges), jnp.ones(mesh.nCells))
+        for g, r, entity, own in zip(got, ref, ('edge', 'cell'), (own_e, own_c)):
+            want = np.asarray(scatter_to_local(r, layout.partition, entity))[own]
+            size = np.abs(want).max()
+            assert size > 0
+            np.testing.assert_allclose(np.asarray(g)[own], want, rtol=0, atol=1e-10*size)
+
     @pytest.mark.parametrize('macmic',[1,2])
     def test_production_step_effect_matches_serial(self,mesh,macmic):
         _skip_if_no_mpi()
