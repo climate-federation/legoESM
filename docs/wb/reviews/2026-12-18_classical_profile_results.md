@@ -141,15 +141,16 @@ Resource choice: Codex YES; Claude/GLM VOTE-PENDING. Budget before submission:
 2.5 expected / 4 capped GPU-hours, two GPUs for at most two hours. Only our
 off-job dependency was held/relinked/released to preserve sequential allocations.
 
-## January named-gradient rescore — other scenes pending
+## Named-gradient intersection across January, April and July
 
-The explicit-pool two-GPU run produced `29835104/vg_day0_rank0.json`.
-All 115 gradient arrays finite; 108 nonzero. Its initial parameter/sample
+January is in `29835104/vg_day0_rank0.json`; April/July are in the completed
+`29835880/vg_rank0.json` (61m01s, both scene/final markers).
+Each scene has all 115 gradient arrays finite and 108 nonzero. The January parameter/sample
 fingerprint exactly matches the one-GPU FWD and compiled one-GPU VG. The
 flat indices refer to JAX's zero-based parameter leaf order, verified against
 the gradient treedef and path sequence by the committed probe:
 
-| Flat index | Exactly-zero January gradient leaf |
+| Flat index | Exactly-zero leaf in all three scenes (observed intersection) |
 | ---: | --- |
 | 65 | `.core.schemes.raw_values['atm.turb.CLUBBParams.C1c']` |
 | 80 | `.core.schemes.raw_values['atm.turb.CLUBBParams.C7c']` |
@@ -166,15 +167,56 @@ earlier head layers and embedding. `:166` already supplies a perturbed
 `probe_view` for production reachability assessment; this profiling run uses
 the actual untouched initialization instead. No extra perturbation, optimizer
 update, gate pass or freeze is implied. The source matches the immutable
-snapshot byte-for-byte. The two CLUBB scalars and all other leaves will be
-reported across the requested climates without freezing or selecting them.
+snapshot byte-for-byte. The same seven arrays are zero in all three scenes;
+this establishes an observed intersection, not global inertness. No leaf is
+removed or frozen. The production eight-step gradient gate has not run.
 
 January primal 14.047541470416633; one warm two-GPU VG call 188.514674365 s.
 These are not a controlled comparison with the one-GPU FWD or old 16-GPU
-program difference. April/July completion and the exact-zero intersection
-remain pending. Historical profile4 stored counts, not identities; the table
+program difference. CPU reconciliation `29836889` verified matching model,
+deck, full forecast/adjoint/grid/dtype, device/hardware/pool and leaf identities;
+its planted controls refuse missing/duplicate scenes or protocol/identity
+mismatches. `plots/gradient_intersection.json` records per-scene zero sets,
+intersection and source-file hashes; the PNG shows the exact named cells and
+the TSV retains every leaf. Historical profile4 stored counts, not identities; the table
 is a new rescore, not retroactively recovered historical gradient values.
 
-Remaining GPU measurements and final handoff are pending. Full-fp64 math,
-multi-scene intersection, runtime launch counts,
+## Seasonal data preparation and static convection control
+
+The first explicit-pool run's unchanged coverage guard stopped after January
+because April lacked all 12 needed cache times. It did not lose the completed
+January measurement. CPU job 29835879 prepared/checks 24 April/July analysis
+records in an isolated `profile5/seasonal_cache`, copied the finalized flux
+climatology with 1099 per-file checksums, and passed the original fresh-record
+gate/abstract trace (`SEASONAL_CACHE_READY`, 34m26s). The original shared cache
+was not extended or overwritten; the same correctly generated state tag
+`286b25288d823bca` describes real fresh records, not an alias. The opt-in
+cache-builder training-only flag retains all requested training leads and
+preserves default validation inclusion for ordinary callers. Its selection,
+stale-record, missing-time and immutable-time controls passed. Initial
+expanded checks timed out; their dependents were cancelled without execution.
+A subsequent full check run passed, as recorded below; no failed summary is
+reported as a pass.
+
+The compile-only off arm 29834576 completed with its own markers in 37m25s.
+CPU census 29836064 and validated renderer 29836148 completed. The A/B uses
+one-GPU compiled programs and validates matching scene/hardware/deck/dtype/
+grid/timestep/forecast/adjoint/flags, with only the convection selector changed.
+It is not the historical 16-GPU census.
+
+| Static upper-bound measurement | ZM on | Convection off | Off minus on |
+| --- | ---: | ---: | ---: |
+| Total kernel calls / loss execution | 35,849,227 | 30,373,738 | −5,475,489 |
+| Directly ZM-labeled calls | 279 | 0 | −279 |
+| Candidate arrays | 115 | 105 | −10 |
+
+Metadata visibility responds to the actual ablation. The much larger total
+change includes fusion, shared-code and parameter-tree changes; it does not
+price ZM or validate a component runtime ranking. Library/communication thunks
+remain outside these static bounds. `plots/convection_ablation.json` and
+`convection_static_ablation.png` expose the distinction; runtime seconds are
+not inferred from these counts.
+
+Remaining clean FWD/runtime measurements and final handoff are pending. Full-fp64 math,
+runtime launch counts,
 component seconds and the primal mismatch remain UNVERIFIED here.
