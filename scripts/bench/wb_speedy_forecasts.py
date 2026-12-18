@@ -247,7 +247,7 @@ def run(a):
     report['status'] = 'complete'
     (a.out/'forecast.json').write_text(json.dumps(report, indent=2, allow_nan=False))
     print('WB_SPEEDY_FORECAST_ARM_COMPLETE', a.dycore, flush=True)
-    if any(r['status'] != 'FINITE' for r in report['records']):
+    if any(r['status'] != 'FINITE' or r.get('native_feasibility') is False for r in report['records']):
         raise SystemExit(1)
 
 
@@ -308,24 +308,34 @@ def merge(a):
                 common[field] = mask
             for arm, entry, data in zip(('spectral_pe', 'speedy'), entries, loaded, strict=True):
                 row = dict(entry, dycore=arm, scores=None, common_support_with_other=all(x is not None for x in loaded))
-                if data is not None and all(mask.any() for mask in common.values()):
+                if data is not None:
                     pred = {k: data[f'field_{k}'] for k in FIELDS}
                     verif = {k: case.verif_by_lead[lead]['fields'][k] for k in FIELDS}
                     score = score_forecast(pred, verif, {k: clim[k] for k in FIELDS}, lat, valid=common)
-                    row['scores'] = {k: {m: float(score[k][m]) for m in ('rmse', 'bias')} for k in FIELDS}
-                    assert all(np.isfinite(v) for s in row['scores'].values() for v in s.values())
+                    row['scores'] = {k: ({m: float(score[k][m]) for m in ('rmse', 'bias')}
+                        if common[k].any() and all(np.isfinite(score[k][m]) for m in ('rmse', 'bias'))
+                        else None) for k in FIELDS}
+                    row['field_status'] = {k: ('FINITE' if row['scores'][k] is not None
+                        else 'NO_VALID_CELLS_OR_NONFINITE_SCORE') for k in FIELDS}
+                    if not any(row['scores'][k] is not None for k in FIELDS):
+                        row['status'] = 'NO_VALID_CELLS'
                     weights = np.cos(np.deg2rad(lat))[:, None]*np.ones_like(common['ps'])
                     row['scorable_area_fraction'] = {k: float(np.sum(weights*mask)/np.sum(weights)) for k, mask in common.items()}
-                elif data is not None:
-                    row['status'] = 'NO_VALID_CELLS'
                 rows.append(row)
     aggregate = {}
     for arm in ('spectral_pe', 'speedy'):
         aggregate[arm] = {}
         for lead in LEADS:
             selected = [r for r in rows if r['dycore'] == arm and r['lead'] == lead]
-            valid = [r for r in selected if r['scores'] is not None]
-            aggregate[arm][lead] = dict(n_finite=len(valid), n_total=8,
+            valid = [r for r in selected if r['scores'] is not None
+                     and all(r['scores'][k] is not None for k in FIELDS)]
+            by_field = {}
+            for field in FIELDS:
+                finite = [r for r in selected if r['scores'] is not None and r['scores'][field] is not None]
+                by_field[field] = dict(n_finite=len(finite), n_total=8,
+                    mean_rmse=(float(np.mean([r['scores'][field]['rmse'] for r in finite]))
+                               if len(finite) == 8 else None))
+            aggregate[arm][lead] = dict(n_finite=len(valid), n_total=8, by_field=by_field,
                 all_common_support=all(r['common_support_with_other'] for r in selected),
                 # Never present a mean of survivors as the eight-date result.
                 mean_rmse=({k: float(np.mean([r['scores'][k]['rmse'] for r in valid])) for k in FIELDS}

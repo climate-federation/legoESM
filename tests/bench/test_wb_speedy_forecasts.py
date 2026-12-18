@@ -86,3 +86,22 @@ def test_finite_score_path_and_failed_case_is_not_a_survivor_mean(tmp_path):
     assert result['aggregate']['speedy']['24']['mean_rmse'] is None
     assert len(result['records']) == 48
     assert not result['aggregate']['spectral_pe']['24']['all_common_support']
+
+    # A degenerate pressure-level mask must not erase a valid surface-pressure
+    # score. The existing scorer warns and returns NaN for only that field.
+    for row in (pe, sp):
+        for entry in row['records']:
+            entry['status'] = 'FINITE'
+    for arm, row, value in [('spectral_pe', pe, 2.), ('speedy', sp, 3.)]:
+        path = result_dir/arm/'fields.npz'
+        np.savez_compressed(path,
+            **{f'field_{k}': target*value for k in FIELDS},
+            **{f'valid_{k}': (np.zeros_like(valid) if k == 't850' else valid) for k in FIELDS})
+        for entry in row['records']:
+            entry['fields_sha256'] = sha(path)
+        (result_dir/arm/'forecast.json').write_text(json.dumps(row))
+    with pytest.warns(RuntimeWarning, match='no valid'):
+        merge(args)
+    result = json.loads(args.out.read_text())
+    assert result['aggregate']['speedy']['6']['by_field']['t850']['mean_rmse'] is None
+    assert result['aggregate']['speedy']['6']['by_field']['ps']['mean_rmse'] == pytest.approx(2.)
