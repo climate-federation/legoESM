@@ -15,13 +15,14 @@ def test_synthesis_unique_scatter_value_and_gradient(n_lat, parity_flip):
     ms, ls, P = grid.ms, grid.ls, grid.Pnm
     coeffs = jnp.arange(ms.size * 2, dtype=jnp.float64).reshape(-1, 2) / 100.
     coeffs = coeffs * (1. + 0.3j)
+    diff = np.asarray(ls) - np.asarray(ms)
+    indices = np.stack([((diff + int(parity_flip)) & 1), np.asarray(ms), diff//2], -1)
+    assert np.unique(indices, axis=0).shape[0] == ms.size
 
     def old(c):
         # Exact pre-fix contraction, including its non-unique scatter hint.
         if n_lat % 2 == 0:
             mat, parity, slot = gg._flat_to_sym(P, ms, ls, n, parity_flip=parity_flip)
-            indices = np.stack([np.asarray(parity), np.asarray(ms), np.asarray(slot)], -1)
-            assert np.unique(indices, axis=0).shape[0] == ms.size
             dense = jnp.zeros((2, n+1, n//2+1, 2), dtype=c.dtype)
             dense = dense.at[parity, ms, slot, :].set(c)
             eo = gg._legendre_contract('pmnl,pmnv->plmv', mat, dense, False)

@@ -132,6 +132,11 @@ def test_coupled_budgets_and_energy_residual(case):
                            / w0['q_v'])
     passive_residual = float((w1['passive'] + reservoir['passive'] - w0['passive'])
                              / w0['passive'])
+    print('WB_SPEEDY_BUDGET_RAW', json.dumps(dict(
+        air_change=float(m1-m0), water_change=float(w1['q_v']-w0['q_v']),
+        source=float(expected), water_reservoir=float(reservoir['q_v']),
+        passive_reservoir=float(reservoir['passive']), dry=dry_residual,
+        water=water_residual, passive=passive_residual)), flush=True)
     # Existing SPEEDY round-off bars, not a new physics waiver.
     assert abs(dry_residual) < 1e-13
     assert abs(water_residual) < 1e-13

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Whole-step VG only; no optimizer or training invocation.
+# 2 A100-80 GPUs, expected 3 GPUh, capped 4 GPUh (2 x 2h).
+# WT is an isolated committed runtime WITHOUT the separate transform fix.
+#SBATCH --account=bb1596
+#SBATCH --partition=gpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gpus=2
+#SBATCH --constraint=a100_80
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=192G
+#SBATCH --time=02:00:00
+#SBATCH --job-name=wb6-speedy-pair
+#SBATCH --output=/scratch/b/b381103/nrprof/profile6/pair_%j.out
+set -euo pipefail
+WT=${1:?isolated runtime checkout}
+ROOT=${2:?artifact root}
+SHA=${3:?committed runtime SHA}
+PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
+cd "$WT"
+test "$(git rev-parse HEAD)" = "$SHA"
+test -z "$(git status --porcelain --untracked-files=no)"
+export PYTHONPATH="$(ls -d "$WT"/packages/*/ | tr '\n' ':')$WT/src:$WT"
+export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1
+export XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_CLIENT_MEM_FRACTION=0.9
+unset XLA_PYTHON_CLIENT_MEM_FRACTION
+export LEGOESM_JIT_CACHE_DIR="" JAX_ENABLE_COMPILATION_CACHE=false PYTHONUNBUFFERED=1
+OUT="$ROOT/$SLURM_JOB_ID"
+mkdir -p "$OUT"
+for ARM in spectral_pe speedy; do
+  export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo_$ARM --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
+  "$PY" -u scripts/bench/profile_wb_classical.py \
+    --deck config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml \
+    --model-sha "$SHA" --devices 2 --mode vg --stage 1 --adjoint-steps 6 \
+    --repeats 5 --dycore "$ARM" --out "$OUT/$ARM.json"
+done
+printf 'WB_SPEEDY_MATCHED_PAIR_COMPLETE\n'
