@@ -6,7 +6,25 @@ import csv
 import json
 from pathlib import Path
 
-from scripts.plot.plot_classical_profile_review import OKABE_ITO
+from scripts.plot.plot_classical_profile_review import OKABE_ITO, validate_profile_inputs
+
+
+def convection_ablation_evidence(on, off, on_profile, off_profile):
+    validate_profile_inputs(on_profile, off_profile)
+    if any(p["backend"] != "gpu" or len(p["devices"]) != 1 for p in (on_profile, off_profile)):
+        raise ValueError("convection ablation requires matched one-GPU compiles")
+    if any(on_profile[k] != off_profile[k] for k in ("hardware", "scene")):
+        raise ValueError("different hardware or scene in convection ablation")
+    on_cfg, off_cfg = dict(on_profile["resolved_classical"]), dict(off_profile["resolved_classical"])
+    if on_cfg.pop("convection") != "zhang_mcfarlane" or off_cfg.pop("convection") != "none" or on_cfg != off_cfg:
+        raise ValueError("ablation must change only the convection selector")
+    totals = [c["kernel_upper_bound"] for c in (on, off)]
+    zm = [sum(r["kernels"] for r in c["rows"] if r["component"] == "ZM") for c in (on, off)]
+    return dict(total_on=totals[0], total_off=totals[1], total_delta_off_minus_on=totals[1]-totals[0],
+                zm_on=zm[0], zm_off=zm[1], zm_delta_off_minus_on=zm[1]-zm[0],
+                arrays_on=on_profile["trainable_arrays"], arrays_off=off_profile["trainable_arrays"],
+                attribution_visibility_supported=totals[0] != totals[1] and zm[0] > 0 and zm[1] == 0,
+                scope="static kernel upper bounds; fusion and parameter-tree changes; not runtime cost")
 
 
 def main():
@@ -131,6 +149,10 @@ def main():
         ax.legend()
         save(fig, "loss_precision_discriminator.png", "Sensitivity is not causal attribution; full-fp64 equivalence UNMEASURED", "1 scene; context uses 16 GPUs, sensitivity uses 1")
     if "on_census" in data and "off_census" in data:
+        profiles = [json.loads(Path(data[k]["profile_path"]).read_text())
+                    for k in ("on_census", "off_census")]
+        ablation = convection_ablation_evidence(data["on_census"], data["off_census"], *profiles)
+        (a.out / "convection_ablation.json").write_text(json.dumps(ablation, indent=2))
         fig, axes = plt.subplots(1, 2, figsize=(9, 4))
         for ax, label in zip(axes, ("Total", "ZM-attributed")):
             values = [r["kernel_upper_bound"] if label == "Total" else

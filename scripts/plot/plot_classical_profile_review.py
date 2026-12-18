@@ -15,6 +15,18 @@ def stacked_upper_limit(totals):
     return max(totals) * 1.08 if max(totals) else 1
 
 
+def validate_profile_inputs(fwd, vg):
+    for key in ("model_sha", "deck_sha256", "grid", "dt", "precision_policy",
+                "segment_steps", "adjoint_per_segment", "scored_leads",
+                "jax", "jaxlib", "compile_protocol", "persistent_jit_cache_enabled"):
+        if fwd[key] != vg[key]:
+            raise ValueError(f"different profile inputs: {key}")
+    flags = [sorted(token for token in shlex.split(r["effective_xla_flags"])
+                    if not token.startswith("--xla_dump_to=")) for r in (fwd, vg)]
+    if flags[0] != flags[1]:
+        raise ValueError("different profile inputs: effective XLA flags")
+
+
 def profile_rows(fwd=None, vg=None):
     if fwd is not None or vg is not None:
         if fwd is None or vg is None:
@@ -23,15 +35,7 @@ def profile_rows(fwd=None, vg=None):
             if r["backend"] != "gpu" or len(r["devices"]) != 16:
                 # jax.default_backend() is 'gpu' on CUDA, not 'cuda'.
                 raise ValueError("current comparison needs the real 16-GPU profile")
-        for key in ("model_sha", "deck_sha256", "grid", "dt", "precision_policy",
-                    "segment_steps", "adjoint_per_segment", "scored_leads",
-                    "jax", "jaxlib", "compile_protocol", "persistent_jit_cache_enabled"):
-            if fwd[key] != vg[key]:
-                raise ValueError(f"different profile inputs: {key}")
-        flags = [sorted(token for token in shlex.split(r["effective_xla_flags"])
-                        if not token.startswith("--xla_dump_to=")) for r in (fwd, vg)]
-        if flags[0] != flags[1]:
-            raise ValueError("different profile inputs: effective XLA flags")
+        validate_profile_inputs(fwd, vg)
     rows = [
         ("VG, 12 model steps (s)", 541, 193,
          None if vg is None else vg["warm_median_s"]),

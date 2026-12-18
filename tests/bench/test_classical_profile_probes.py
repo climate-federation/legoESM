@@ -273,6 +273,22 @@ def test_profile_comparison_rejects_runtime_policy_mismatch():
                        ("effective_xla_flags", vg["effective_xla_flags"].replace("=false", "=true"))):
         with pytest.raises(ValueError, match="different profile inputs"):
             profile_rows(base, dict(vg, **{key: value}))
+    from scripts.plot.plot_classical_profile_followup import convection_ablation_evidence
+    on = dict(base, devices=["cuda:0"], hardware=["A100"], scene=[2015, 0, "00UTC"],
+              resolved_classical={"convection": "zhang_mcfarlane", "cloud": "cam6_clubb"},
+              trainable_arrays=115)
+    off = dict(on, resolved_classical={"convection": "none", "cloud": "cam6_clubb"}, trainable_arrays=105)
+    a = dict(kernel_upper_bound=1000, rows=[dict(component="ZM", kernels=10)])
+    b = dict(kernel_upper_bound=900, rows=[])
+    result = convection_ablation_evidence(a, b, on, off)
+    assert result["total_delta_off_minus_on"] == -100
+    assert result["zm_delta_off_minus_on"] == -10
+    assert result["attribution_visibility_supported"]
+    with pytest.raises(ValueError, match="scene"):
+        convection_ablation_evidence(a, b, on, dict(off, scene=[2015, 90, "00UTC"]))
+    with pytest.raises(ValueError, match="selector"):
+        convection_ablation_evidence(a, b, on, dict(off, resolved_classical={"convection": "none", "cloud": "none"}))
+    assert not convection_ablation_evidence(a, dict(b, rows=a["rows"]), on, off)["attribution_visibility_supported"]
 
 
 def test_kernel_counter_conditional_uses_largest_branch(kernel_dump):
