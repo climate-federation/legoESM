@@ -306,3 +306,17 @@ reassociation from different math. Do not claim full-fp64 impossible or the
 active objective forcedfp32 from the withdrawn quote. This correction is in
 the live report/tool wording, not just this commit message. CodexHOLD;
 Claude/GLM VOTE-PENDING. No bar relaxation or new physics change.
+
+Short-arm scheduling amendment (11:35 UTC, before replacement jobs): GPUstill
+PENDINGPriority, CPU29844817 completedallgates. Split FWD/VG into sequential
+1GPUrequests capped30/60min (total<=1.5GPUh, no higher budget). Reuse completed
+CPUpreflight only after verifying its deck/probe hashes, model/grid/scene/status
+and planted wrong-hash/model controls. Each GPUarm still performs unchanged
+fresh-record loading and finite warm/captured loss/gradient gates. No cached
+abstract result replaces those checks. Different physicalcards/nodes may be
+used; same A100-80 hardware type, source flags, pool, code and exact parameter+
+scene digest required before comparison. This adds hardware-clock/cross-job
+noise bias; no unprofiled performance delta claim. Rawrecords retainjobids.
+Join evidence by explicit symlinks, never cache aliases or rewritten records;
+CUPTInative reconciliation and source attribution/figures follow afterbotharms.
+Cancel only replaced ownedpendingcombinedjob. CodexYES; Claude/GLM VOTE-PENDING.

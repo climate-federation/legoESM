@@ -42,7 +42,12 @@ case "$ACTION" in
     "${BASE[@]}" --mode vg --devices 2 --scene-days 0 90 181 "${EXTRA[@]}" --out "$OUT/vg.json"
     ;;
   trace)
-    for arm in fwd vg; do
+    case "${PROFILE_TRACE_ARM:-both}" in
+      both) ARMS=(fwd vg) ;;
+      fwd|vg) ARMS=("$PROFILE_TRACE_ARM") ;;
+      *) printf 'invalid PROFILE_TRACE_ARM\n' >&2; exit 2 ;;
+    esac
+    for arm in "${ARMS[@]}"; do
       set_dump "$arm"
       "$NSYS" profile --trace=cuda --sample=none --cpuctxsw=none \
         --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
