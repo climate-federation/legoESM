@@ -183,6 +183,18 @@ StackFrames
 def test_stacked_limit_includes_a_planted_dominant_sedimentation_bar():
     assert stacked_upper_limit([5, 2000000, 3]) > 2000000
     assert stacked_upper_limit([0, 0]) == 1
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from scripts.plot.plot_classical_profile_review import validate_horizontal_bar_bounds
+    fig, ax = plt.subplots()
+    ax.barh(["other", "sedimentation"], [5, 2000000])
+    ax.set_xlim(0, 1000000)  # Planted clipping must be detected on actual artists.
+    with pytest.raises(ValueError, match="clipped"):
+        validate_horizontal_bar_bounds(ax)
+    ax.set_xlim(0, stacked_upper_limit([5, 2000000]))
+    validate_horizontal_bar_bounds(ax)
+    plt.close(fig)
 
 
 def test_ulp_control_exposes_planted_baseline_drift_and_nonfinite_values():

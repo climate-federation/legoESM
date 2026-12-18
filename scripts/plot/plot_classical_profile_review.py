@@ -15,6 +15,12 @@ def stacked_upper_limit(totals):
     return max(totals) * 1.08 if max(totals) else 1
 
 
+def validate_horizontal_bar_bounds(ax):
+    """Reject real drawn bars extending beyond the displayed numeric axis."""
+    if any(p.get_x() + p.get_width() > ax.get_xlim()[1] for p in ax.patches):
+        raise ValueError("horizontal bar clipped by axis limit")
+
+
 def validate_profile_inputs(fwd, vg):
     for key in ("model_sha", "deck_sha256", "grid", "dt", "precision_policy",
                 "segment_steps", "adjoint_per_segment", "scored_leads",
@@ -153,6 +159,7 @@ def main(argv=None):
             axes[1].barh(ordered, values, left=left, label=direction, color=color)
             left = [a + b for a, b in zip(left, values)]
         axes[1].set_xlim(0, stacked_upper_limit(left))
+        validate_horizontal_bar_bounds(axes[1])
         axes[1].legend(title="Compiler metadata direction", fontsize=8)
     axes[1].set_title("Upper bounds exclude FFT/BLAS/communication; not seconds", fontsize=9)
     taxonomy_note = "; legacy ZM helper labels incomplete" if a.legacy_kernel_taxonomy else ""
