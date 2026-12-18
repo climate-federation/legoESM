@@ -87,7 +87,7 @@ def main():
     arms = [hlo['arms'][k] for k in ('fwd', 'vg')]
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     for ax, key, label in [(axes[0], 'synthesis_loop_count', 'Optimized synthesis while nodes (count)'),
-                           (axes[1], 'synthesis_kernels_with_loop_descendants', 'Attributed synthesis kernels / loss (static schedule)')]:
+                           (axes[1], 'synthesis_kernels_with_loop_descendants', 'Attributed synthesis kernels / loss\n(static branch schedule)')]:
         values = [r[key] if isinstance(r[key], int) else sum(x['kernels'] for x in r[key]) for r in arms]
         ax.bar(['FWD', 'VG'], values, color=colors[:2])
         ax.set_ylabel(label)
@@ -111,7 +111,8 @@ def main():
             ax.set_xlabel('Absolute relative residual (dimensionless; symlog)')
             ax.axvline(1e-13, color=colors[1], linestyle='--', label='mass bar only; no energy waiver')
             ax.legend(fontsize=8)
-            ax.set_title(data['scope'])
+            ax.set_title(data['scope'] + ('\nStored production sigma: fp32; arithmetic: fp64'
+                                          if name == 'production_geometry' else ''), fontsize=10)
             save(fig, f'{name}_coupled_residuals.png', 'n=1 coupled trajectory')
         if name == 'cam6':
             fig, ax = plt.subplots(figsize=(9, 3))
@@ -127,7 +128,9 @@ def main():
                 fig, axes = plt.subplots(1, 2, figsize=(10, 4))
                 vals = [data['ad'], data['finite_difference']]
                 axes[0].bar(['AD', 'central FD'], vals, color=colors[:2])
-                axes[0].set_ylabel('Derivative of Σ|div_hat|² / temperature-mode increment\n(s⁻² K⁻¹)')
+                axes[0].set_ylabel('Derivative of Σ|div_hat|²\nper temperature-mode increment\n(s⁻² K⁻¹)')
+                axes[0].set_title('CAM6 T3/L32 synthetic startup, fp64', fontsize=9)
+                axes[1].set_title('One direction; production T63 VG failed', fontsize=9)
                 axes[1].bar(['relative error'], [data['ad_fd_relative_error']], color=colors[2])
                 axes[1].axhline(1e-5, linestyle='--', color=colors[1], label='existing SPEEDY AD bar')
                 axes[1].set_yscale('symlog', linthresh=1e-16)
@@ -270,7 +273,7 @@ def main():
         for ax in axes:
             ax.set_xticks([0, 1], ['spectral PE', 'SPEEDY'])
             ax.margins(y=.2)
-        axes[0].set_ylabel('Backend cold compile wall time (s; lower excluded)')
+        axes[0].set_ylabel('Backend cold compile wall time [s]\n(lowering excluded)')
         axes[1].set_ylabel('XLA-reported temporary storage (GiB)')
         axes[1].set_title('Backend memory analysis; not observed peak GPU use', fontsize=9)
         save(fig, 'compile_and_temporary_memory.png', 'n≤1 cold executable/arm; 2 A100-80 GPUs, same 90% pool')
@@ -285,7 +288,7 @@ def main():
         table.scale(.85, 1.4)
         ax.set_title(arm + ': forecast set pending', color=colors[1])
     save(fig, 'untrained_forecast_status.png', 'n=0/8 until completed forecast records are supplied; adoption HOLD')
-    (a.out/'evidence.json').write_text(json.dumps(dict(input_sha256=inputs, pair=pair, vg_failure=failure, compiled_protocol_validated=compiled_protocol_validated), indent=2))
+    (a.out/'evidence.json').write_text(json.dumps(dict(plot_probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), input_sha256=inputs, pair=pair, vg_failure=failure, compiled_protocol_validated=compiled_protocol_validated), indent=2))
     print('WB_SPEEDY_FIGURES_COMPLETE', a.out, flush=True)
 
 
