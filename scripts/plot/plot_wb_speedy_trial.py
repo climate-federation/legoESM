@@ -51,6 +51,7 @@ def main():
     p.add_argument('--budgets', type=Path)
     p.add_argument('--cam6-budgets', type=Path)
     p.add_argument('--species-budgets', type=Path)
+    p.add_argument('--production-sigma-budgets', type=Path)
     p.add_argument('--resources', type=Path)
     p.add_argument('--pair-dir', type=Path)
     p.add_argument('--scatter-hint-dir', type=Path)
@@ -91,7 +92,8 @@ def main():
     axes[0].set_title(f'Production T63 ({runtime}): VG retains three initial loops', fontsize=9)
     axes[1].set_title('Total-maximizing branches; no runtime/time bound', fontsize=9)
     save(fig, 'production_synthesis_loops.png', 'n=1 compiled module/arm; 2080 iterations/loop')
-    for option, name in [(a.budgets, 'manufactured'), (a.cam6_budgets, 'cam6')]:
+    for option, name in [(a.budgets, 'manufactured'), (a.cam6_budgets, 'cam6'),
+                         (a.production_sigma_budgets, 'production_geometry')]:
         if option is None or not option.is_file():
             continue
         data = read(option)
@@ -133,8 +135,11 @@ def main():
                 ax.text(.05, .2, 'Derivative units: s⁻² K⁻¹. No zero substituted for a missing result.',
                         transform=ax.transAxes)
                 save(fig, 'cam6_coupled_ad_fd.png', 'n=0 accepted derivative pairs')
-    if a.species_budgets and a.species_budgets.is_file():
-        data = read(a.species_budgets)
+    for path, suffix in [(a.species_budgets, 'fp64_sigma'),
+                         (a.production_sigma_budgets, 'production_sigma32')]:
+        if path is None or not path.is_file():
+            continue
+        data = read(path)
         fig, ax = plt.subplots(figsize=(10, 5))
         budgets = data['tracer_budgets']
         labels = [f"{key} [{data['tracer_units'][key]}]" for key in budgets]
@@ -145,9 +150,9 @@ def main():
         ax.set_xscale('symlog', linthresh=1e-16)
         ax.axvline(1e-13, color=colors[1], linestyle='--', label='unchanged roundoff bar')
         ax.set_xlabel('Absolute relative residual (dimensionless); each species uses its own inventory/source scale')
-        ax.set_title('Actual CAM6: mass and number inventories, including surface reservoir')
+        ax.set_title(f'Actual CAM6: mass and number inventories; {suffix}; includes reservoir')
         ax.legend(fontsize=8)
-        save(fig, 'cam6_all_tracer_budgets.png', f'n={len(budgets)} registry species; one startup')
+        save(fig, f'cam6_all_tracer_budgets_{suffix}.png', f'n={len(budgets)} registry species; one startup')
     if a.resources and a.resources.is_file():
         data = read(a.resources)
         rows = [r for r in data['rows'] if r['allocated_gpu_hours'] > 0]
