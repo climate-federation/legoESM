@@ -108,10 +108,18 @@ def test_surface_pressure_opt_in_is_not_sea_level_pressure():
     verif = cases[0].verif_by_lead[6]['fields']
     np.testing.assert_allclose(verif['ps'], 1e5, rtol=1e-12)
     assert not np.array_equal(verif['ps'], verif['mslp'])
-    diag = diagnose_headline_fields(cases[0].init_state, grid, sigma,
+    # Nonzero terrain makes the MODEL's surface and sea-level pressure
+    # distinct too; a flat-surface model fixture could not catch that swap.
+    import jax.numpy as jnp
+    from legoesm.grids.gaussian import sh_analysis
+    initial = cases[0].init_state
+    elevated = initial._replace(phis_hat=initial.phis_hat.replace(
+        data=sh_analysis(grid, jnp.full((grid.n_lat, grid.n_lon), 1500.*constants.g))))
+    diag = diagnose_headline_fields(elevated, grid, sigma,
                                     include_surface_pressure=True)
     np.testing.assert_allclose(diag.fields['ps'], 1e5, rtol=1e-12)
     assert bool(np.all(diag.valid['ps']))
+    assert not np.array_equal(diag.fields['ps'], diag.fields['mslp'])
     with pytest.raises(AssertionError):
         np.testing.assert_allclose(verif['ps'], verif['mslp'], rtol=1e-12)
     assert np.allclose(v6["wind_speed_10m"], 5.0)          # hypot(3, 4)
