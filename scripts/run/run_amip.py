@@ -2597,6 +2597,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--ocean-flux-on-ocean-surface and the prognostic "
                              "ice skin are on); --no-... = one blended "
                              "surface.")
+    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most"),
+                        default=None, dest="sea_ice_tile_law",
+                        help="MPAS lane, --sea-ice-flux-split on: bulk law of "
+                             "the ice tile (#1320). 'ocean' = the ocean law "
+                             "and humidity on the ice skin too; 'tiled' = the "
+                             "tiled surface's ice law (constant-coefficient "
+                             "scheme, fresh saturation); 'ice_most' = candidate fixed "
+                             "ice roughness MOST/SHEBA with ice saturation and "
+                             "sublimation heat. Unset = the "
+                             "surface layer's own law (ocean).")
     parser.add_argument("--land-params-refresh", "--mpas-land-params-refresh",
                         action=_BoolOneSpelling, default=True,
                         dest="land_params_refresh",
@@ -3788,6 +3798,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_stress_from_land=args.land_stress_from_land,
         ocean_flux_on_ocean_surface=args.ocean_flux_on_ocean_surface,
         sea_ice_flux_split=args.sea_ice_flux_split,
+        sea_ice_tile_law=args.sea_ice_tile_law,
         land_params_refresh=args.land_params_refresh,
         mpas_qv_smooth_del2_m2s=(
             args.mpas_qv_smooth_del2_m2s
