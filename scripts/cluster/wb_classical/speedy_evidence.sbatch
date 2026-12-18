@@ -16,7 +16,8 @@ CONTROLS=${4:?split controls job}
 SCATTER=${5:?scatter proof job}
 PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
 cd "$WT"
-export PYTHONPATH="$WT"
+export PYTHONPATH="$(ls -d "$WT"/packages/*/ | tr '\n' ':')$WT/src:$WT"
+export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
 export MPLCONFIGDIR="$ROOT/matplotlib"
 SHA=$(git rev-parse HEAD)
 "$PY" scripts/bench/audit_wb_synthesis_hlo.py --root /scratch/b/b381103/nrprof/profile4 --out "$ROOT/hlo_final.json"
