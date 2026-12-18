@@ -738,7 +738,7 @@ def height_vertical_paths(out, rows, provenance, record):
     from legoesm.timestepping.split_explicit import SplitExplicitConfig
     nhcfg = nh.MPASCompressibleEulerConfig()
     def native_acoustic_mp(dt):
-        return nh.mpas_acoustic_substeps(ns, None, dt, 1, SplitExplicitConfig(), hc, metric, nhcfg)
+        return nh.mpas_acoustic_substeps(ns, None, dt, 1, SplitExplicitConfig(), hc, metric, nhcfg, mesh)
     drho = jax.jvp(lambda dt: native_acoustic_mp(dt).rho_prime.data,
                    (jnp.array(0.0),), (jnp.array(1.0),))[1]
     dm_nh = drho * hc.dz * metric.jacobian[..., None]
