@@ -281,3 +281,14 @@ warm/capturedloss/gradients and exact native reconciliation; preserve failures.
 CodexYES; Claude/GLM VOTE-PENDING. If current pair succeeds, do not launch an
 unnecessary fallback. No sedimentation solver, loop limit or physics coefficient
 is changed to make the program fit.
+
+Queue/resource amendment (10:29 UTC): ownedCPUpreparation/analysis remain
+PENDINGPriority with no predictedstart aftershared/compute/backfill changes.
+No otherjobs may be changed. Replace pending ownedCPUchain by one1GPUallocation
+that first runs the exact T31data/fresh-record/shape script withJAX_PLATFORMS=cpu,
+then matched GPUFWD/VG, then nativeCPUanalysis/rendering. Expected1.5/capped2.5
+GPU-hours stated before submission; includes idleGPUduring CPUpreparation,
+compilation, traceexport and plotting. Cancel only replaced ownedpendingjobs,
+verify terminal state, preserve rawfailed evidence. Both finite/source/native/
+inputidentity gates unchanged. Analyze oldbatch2FWD separately as an archived
+partial record; never manufacture its missingVG. CodexYES; Claude/GLM VOTE-PENDING.
