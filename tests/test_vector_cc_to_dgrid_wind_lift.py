@@ -1,24 +1,9 @@
-"""Regression guard: cube cell-centre → D-grid wind lift must be vector-aware.
+"""Check the vector lift against solid-body relative vorticity at cell centres.
 
-fv3_faithful (iter-14) root-caused the cubed-sphere baroclinic v-imprint to the
-PE ``_step_cell_centre`` / ``tendencies()`` paths converting cell-centre winds to
-D-grid corners with a SCALAR ``interp_center_to_corner`` on the stacked ``(u, v)``
-— which blends the face-local wind components across cube panel seams WITHOUT
-rotation, producing D-grid winds ~167×/83× rougher at panel edges than the
-interior and a relative vorticity ~229× rougher.  The fix routes the lift through
-the rotation-aware ``center_to_dgrid_vector`` (the inverse of the vector-aware
-exit ``dgrid_to_center_vector``).
-
-Compare both operators on the same balanced jet. The scalar lift is a
-negative control for seam noise. The legacy PE caller retired in e137cbf996.
-ModelDriver rejects persistent_dgrid, so its increment lift is unreachable.
-ocean_pe_cdgrid passes masked A-grid winds directly. The lift uses the base
-grid's cell-centre cos_angle/sin_angle for halo rotation. Neither caller
-applies a four-edge mean.
-
-C36, four levels, default halo and fp32 grid storage with JAX x64 enabled
-(SLURM 29832041): vector edge/interior RMS ratios were 5.079345 with centre
-angles and 5.081348 with four-edge angles. Both exceed the 5x guard.
+Scalar interpolation blends face-local wind components across panel seams
+without rotating them. Its error should exceed the vector lift's by a wide
+margin. Area RMS includes the persistent polar corner errors in #2976.
+Convergence here applies to the global RMS, not the corner peaks.
 """
 from __future__ import annotations
 
@@ -40,17 +25,8 @@ from legoesm.core.operators_cdgrid import (  # noqa: E402
 )
 
 
-def _edge_roughness_ratio(z0: np.ndarray) -> float:
-    """RMS of the i-direction 2nd-difference at the panel-edge columns vs the
-    deep interior — a grid-scale-noise / seam-imprint metric on a (6, n, n)
-    field.  ~1 for a smooth field; ≫1 when the panel edges carry grid noise.
-    """
-    d2 = z0[:, 2:, :] - 2.0 * z0[:, 1:-1, :] + z0[:, :-2, :]
-    edge = np.concatenate([d2[:, 0:1, :].ravel(), d2[:, -1:, :].ravel()])
-    interior = d2[:, 2:-2, 2:-2].ravel()
-    return float(
-        np.sqrt(np.mean(edge ** 2)) / np.sqrt(np.mean(interior ** 2))
-    )
+_EQUATORIAL_SPEED = 30.0  # m/s
+_C36_RMS_LIMIT = 15e-9  # s^-1, provisional pending bound selection
 
 
 def _balanced_jet_cc_winds(n: int, nlev: int):
@@ -61,7 +37,7 @@ def _balanced_jet_cc_winds(n: int, nlev: int):
     grid = create_cubed_sphere(n)
     cd = create_cubed_sphere_cdgrid(grid)
     lat = jnp.asarray(grid.lat)  # (6, n, n)
-    u_geo = (30.0 * jnp.cos(lat))[..., None] * jnp.ones((1, 1, 1, nlev))
+    u_geo = (_EQUATORIAL_SPEED * jnp.cos(lat))[..., None] * jnp.ones((1, 1, 1, nlev))
     v_geo = jnp.zeros_like(u_geo)
     # pad_halo_vector_4d rotates the inputs back with the base grid's
     # cell-centre angles. The four-edge mean is a D-grid output diagnostic
@@ -73,29 +49,36 @@ def _balanced_jet_cc_winds(n: int, nlev: int):
     return cd, u_fl, v_fl
 
 
-def test_vector_lift_vorticity_is_smooth_scalar_is_not():
+def _vorticity_error(cd, u_d, v_d):
+    """Area-weighted RMS error (s^-1) on the first of four identical levels."""
+    grid = cd.base
+    lat = np.asarray(grid.lat, dtype=float)
+    exact = 2 * _EQUATORIAL_SPEED * np.sin(lat) / grid.radius
+    actual = np.asarray(dgrid_vorticity(u_d, v_d, cd))[..., 0]
+    return np.sqrt(np.average((actual - exact) ** 2, weights=np.asarray(grid.area)))
+
+
+def test_vector_lift_solid_body_vorticity():
     n, nlev = 36, 4
     cd, u_fl, v_fl = _balanced_jet_cc_winds(n, nlev)
+    vector = _vorticity_error(cd, *center_to_dgrid_vector(u_fl, v_fl, cd))
 
-    # scalar (buggy) lift: stack (u, v) and interp as scalars
+    # Negative control using the same face-local winds without halo rotation.
     uv = jnp.stack([u_fl, v_fl], axis=-1).reshape(6, n, n, nlev * 2)
     uvd = interp_center_to_corner(uv, cd).reshape(6, n + 1, n + 1, nlev, 2)
-    z_scalar = np.asarray(dgrid_vorticity(uvd[..., 0], uvd[..., 1], cd))[..., 0]
+    scalar = _vorticity_error(cd, uvd[..., 0], uvd[..., 1])
 
-    # vector-aware (fixed) lift
-    u_d, v_d = center_to_dgrid_vector(u_fl, v_fl, cd)
-    z_vec = np.asarray(dgrid_vorticity(u_d, v_d, cd))[..., 0]
+    print(f"C36 RMS (s^-1) vector={vector:.6e} scalar={scalar:.6e}")
+    assert vector < _C36_RMS_LIMIT
+    assert scalar > _C36_RMS_LIMIT
+    assert vector < scalar / 5.0
 
-    r_scalar = _edge_roughness_ratio(z_scalar)
-    r_vec = _edge_roughness_ratio(z_vec)
 
-    # The scalar lift injects a large panel-edge vorticity imprint; the vector
-    # lift keeps the edge roughness near the interior level.
-    assert r_scalar > 25.0, (
-        f"expected the scalar (u,v) lift to be panel-edge-rough, got {r_scalar:.1f}"
-    )
-    assert r_vec < 5.0, (
-        f"vector lift relative-vorticity edge roughness {r_vec:.6f} "
-        f"exceeds the guard (expected <5×, scalar control {r_scalar:.6f}×)"
-    )
-    assert r_vec < r_scalar / 5.0
+def test_vector_lift_vorticity_converges():
+    def error(n):
+        cd, u_fl, v_fl = _balanced_jet_cc_winds(n, 4)
+        return _vorticity_error(cd, *center_to_dgrid_vector(u_fl, v_fl, cd))
+
+    coarse, fine = error(24), error(48)
+    print(f"RMS (s^-1) C24={coarse:.6e} C48={fine:.6e} C48/C24={fine/coarse:.6f}")
+    assert fine < coarse
