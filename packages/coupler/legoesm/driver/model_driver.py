@@ -14252,8 +14252,12 @@ class ModelDriver:
                 # the compiled pipeline already builds with it, this lane used
                 # the radiation-module default (gridaudit 2026-10-09).
                 gray=GrayRadiationConfig(S_0=cfg.S_0),
+                # sfc_emissivity: the run's open-water emissivity, as on the
+                # cube/general lane (#2826); omitting it used the radiation
+                # module's own default (0.98) whatever the config said.
                 rrtmgp=rrtmgp_config_from_experiment(
                     cfg, compute_fp32=_rrtmgp_fp32,
+                    sfc_emissivity=cfg.sfc_emissivity,
                     include_clouds=(_cloud_scheme != "none")),
                 cloud_scheme=_cloud_scheme,
                 # Tuned cloud scalars (rh_crit / q_c_diagnostic / Xu-Randall)
@@ -15117,6 +15121,12 @@ class ModelDriver:
             _anchors_core = jax.jit(_partial(
                 mpas_surface_anchors, f_land=_f_land_cells, lapse_z=_lapse_z,
                 lapse_K_m=_land_lapse_K_m))
+            # The land tile's own anchor: the full lapse correction, not the
+            # cell blend's land-fraction share of it.
+            _land_anchor_core = None if _f_land_cells is None else jax.jit(
+                _partial(mpas_surface_anchors,
+                         f_land=jnp.ones_like(_f_land_cells),
+                         lapse_z=_lapse_z, lapse_K_m=_land_lapse_K_m))
 
             def _current_skin():
                 return self._ice_T_skin if _ice_skin_on else _T_ice
@@ -15145,6 +15155,20 @@ class ModelDriver:
                 # write and the per-step ice-skin re-anchor both come here).
                 _ts, _ts_o = _anchors_core(_sst, _sic, _current_skin())
                 _dst["T_sfc"] = _ts
+                if _rad_scheme in ("rrtmgp", "ecrad_ifs"):
+                    # Sum upward emitted LW, then reconstruct its radiating pair.
+                    # SIC is relative to the non-land area, as in the
+                    # aerodynamic anchors. Land starts at its own anchor.
+                    _Trad, _eps = land_radiating_surface(
+                        jnp.asarray(_sst).reshape(-1),
+                        jnp.asarray(_sic).reshape(-1), cfg.sfc_emissivity,
+                        _current_skin(), cfg.emissivity_ice)
+                    if _f_land_cells is not None:
+                        _Trad, _eps = land_radiating_surface(
+                            _Trad, _f_land_cells, _eps,
+                            _land_anchor_core(_sst, _sic, _current_skin())[0],
+                            cfg.emissivity_land)
+                    _dst["T_sfc_rad"], _dst["sfc_emissivity"] = _Trad, _eps
                 if _ocean_sfc_on:
                     _dst["T_sfc_ocean"] = _ts_o
                 if _land_presc_on:
@@ -15343,10 +15367,8 @@ class ModelDriver:
         # phase-2b follow-up (see the port plan).
         _land_ml_on = (bool(getattr(cfg, "use_multilayer_land", False))
                        and self._land_ml_state is not None)
-        # The emissivity radiation gives every column without a per-column
-        # one (rrtmgp and ecrad_ifs both read it): the sea part of the
-        # radiating-surface blend keeps it, so ocean/ice radiate as before
-        # (vote V12a, 3-0).
+        # Open-water emissivity; sea ice and land use their own configured
+        # values in _write_sfc_anchors and the interactive land blend below.
         _E_sfc_rad = float(phys_cfg.radiation.rrtmgp.sfc_emissivity)
         if _land_presc_on and _rad_scheme == "gray":
             _E_sfc_rad = float(phys_cfg.radiation.gray.sfc_emissivity)
@@ -16826,19 +16848,18 @@ class ModelDriver:
                 _land_T_skin = self._land_T_skin_last = _lw_T
                 _land_albedo_cells = _lw_alb
                 self._land_qsfc_last = _lw_qlast
-                # A checkpoint written before the radiating pair was
-                # persisted: seed it with the held skin T and the radiation's
-                # own emissivity (vote V2a, 3-0) until the first land call.
+                # Legacy checkpoint: use held skin T at the configured land
+                # emissivity until the first land call supplies its pair.
                 _land_Trad_cells = _lw_T if _lw_Trad is None else _lw_Trad
                 _land_emis_cells = (
-                    jnp.full_like(_lw_T, _E_sfc_rad) if _lw_emis is None
+                    jnp.full_like(_lw_T, cfg.emissivity_land) if _lw_emis is None
                     else _lw_emis)
                 if _lw_Trad is None:
                     logger.warning(
                         "  MPAS land window: the checkpoint carries no held "
                         "land radiating pair (written before it was "
                         "persisted); radiation uses the held skin T at the "
-                        "radiation emissivity until the first land call.")
+                        "configured land emissivity until the first land call.")
             # The flux channel exists only with the land beta handoff; its
             # seeds above are replaced by the held solved values when the
             # checkpoint carries them.
@@ -17370,22 +17391,17 @@ class ModelDriver:
                         _forcing["T_sfc"] = (
                             (1.0 - _f_land_cells) * _T_sea
                             + _f_land_cells * _land_T_skin)
-                    # Radiating surface (tier-5 U11-1): the sea part (the
-                    # anchor above, at the radiation's own emissivity, as
-                    # before) blended with the land's radiating pair in
-                    # emission-flux space (land_radiating_surface), so the
-                    # radiation's upward LW is the LW the land balanced its
-                    # energy with.  Before the first land call (cold start): the sea anchor
-                    # at E, exactly today's boundary; the keys are always
-                    # present so the forcing pytree never changes structure.
-                    if _land_rad_bc_on and _land_Trad_cells is None:
-                        _forcing["T_sfc_rad"] = _T_sea
-                        _forcing["sfc_emissivity"] = jnp.full_like(
-                            _T_sea, _E_sfc_rad)
-                    elif _land_rad_bc_on:
+                    # Replace the land contribution with its held solved
+                    # pair; the sea contribution retains water/ice emission.
+                    # The cold start already has the configured static pair
+                    # from _write_sfc_anchors, with a stable forcing pytree.
+                    if _land_rad_bc_on and _land_Trad_cells is not None:
+                        _T_rad_sea, _eps_sea = land_radiating_surface(
+                            _sst_day, _sic_day, _E_sfc_rad,
+                            _current_skin(), cfg.emissivity_ice)
                         (_forcing["T_sfc_rad"],
                          _forcing["sfc_emissivity"]) = land_radiating_surface(
-                            _T_sea, _f_land_cells, _E_sfc_rad,
+                            _T_rad_sea, _f_land_cells, _eps_sea,
                             _land_Trad_cells, _land_emis_cells)
                 elif _land_presc_on and "T_sfc" in _forcing:
                     # Unlapsed ocean/ice anchor: land lapse never enters a coast's
@@ -17502,15 +17518,15 @@ class ModelDriver:
                     _alb_l = (_land_albedo_cells if _land_albedo_cells
                               is not None else _albedo_land_static)
                     # Land radiates with its own pair (tier-5 U11-1); before
-                    # the first land call, the skin T at the radiation's
-                    # emissivity (main's cold-start rule).
+                    # the first land call, the skin T at the configured land
+                    # emissivity, as in _write_sfc_anchors.
                     if _land_Trad_cells is not None:
                         _T_l_hb = _hc(_land_Trad_cells)
                         _eps_l_hb = _hc(_land_emis_cells)
                     else:
                         _T_l_hb = _hc(_land_T_skin if _land_T_skin is not None
                                       else _forcing["T_sfc"])
-                        _eps_l_hb = _hb_eps
+                        _eps_l_hb = cfg.emissivity_land
                     _alb_l_hb = 0.0 if _alb_l is None else _hc(_alb_l)
                     _bnd = handback_surface_boundary(
                         _fl_hb, _fi_hb, _fk_hb, _T_l_hb,

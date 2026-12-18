@@ -1855,7 +1855,7 @@ class CoupledESMDriver:
             surface_temperature_for_lw_boundary,
         )
 
-        # Only correlated-k schemes (RRTMGP/RRTMG) honour the PAIRED dynamic
+        # Correlated-k schemes (RRTMGP/RRTMG/ecRad) honour the PAIRED dynamic
         # (T_rad, eps_grid) surface boundary, so they get the flux-conserving
         # radiative-equivalent temperature + dynamic emissivity.  Gray/none use
         # an idealized black surface (eps=1) and ignore the dynamic emissivity;
@@ -1864,7 +1864,7 @@ class CoupledESMDriver:
         # over-emit by 1/eps_grid, so they keep the area-weighted skin
         # temperature instead.  See physics_pipeline gray radiation_fn.
         _conservative_lw = getattr(
-            self.atm_config, "radiation", "gray") in ("rrtmgp", "rrtmg")
+            self.atm_config, "radiation", "gray") in ("rrtmgp", "rrtmg", "ecrad_ifs")
 
         def _seed_blend(day):
             # Same static blend the atmosphere radiation would use, as

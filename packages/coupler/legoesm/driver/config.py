@@ -473,8 +473,8 @@ class DycoreConfig(NamedTuple):
     # on the lat-lon C-grid dycore on EVERY decomposition (serial, lat-band
     # SPMD, MPI, 2-D tiled), except "legacy" when latlon_vert_advection_scheme
     # is set explicitly (that knob is a legacy-form switch: such configs keep
-    # what they ran before); "legacy" on every other solver (MPAS keeps its
-    # model default).
+    # what they ran before); "as83" on MPAS hydrostatic in every driver lane
+    # (owner decision 2026-12-18, #2977); "legacy" on other solvers.
     # "legacy" is each lane's pre-core tendency, unchanged: TEMPORARY, retired
     # after the A/B; it carries #930 (lat-lon), #1029 (MPAS), the lat-lon 50 K
     # floor and the lat-lon energy leaks (see CGridLatLonPrimitiveEquation-
@@ -561,7 +561,9 @@ class DycoreConfig(NamedTuple):
     # KNOWN DIFFERENCE: tracer tendencies compensate the moved layer mass,
     # but finite-step water residuals and uncompensated column-energy work
     # remain budget debt with fixers off. Older campaign leak numbers do not
-    # measure this base. No production magnitude is established here.
+    # measure this base. A single-checkpoint raw-work sample is documented in
+    # docs/atmosphere/validation/i2977_mpas_auto_as83.md; no climate drift
+    # rate is established by that sample.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_ps_hyperdiff_scale: float = 1.0
     # MPAS top sponge with its OWN base del2 coefficient, as a scale on the

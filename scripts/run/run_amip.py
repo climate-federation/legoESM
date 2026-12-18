@@ -451,7 +451,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Vertical form of the shared hydrostatic PE core on the lat-lon "
              "C-grid and MPAS lanes.  'auto' (default): 'as83' on the lat-lon "
              "dycore on every decomposition ('legacy' when "
-             "--latlon-vert-advection-scheme is set explicitly), 'legacy' "
+             "--latlon-vert-advection-scheme is set explicitly), 'as83' on "
+             "MPAS (hybrid coordinate required), 'legacy' "
              "elsewhere.  'legacy' is each lane's pre-core "
              "tendency, unchanged (temporary; carries #930 on lat-lon, #1029 on "
              "MPAS and the lat-lon 50 K floor; not energy-conserving); 'as83' is "
@@ -3142,6 +3143,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_EXPERIMENT_DEFAULTS.sfc_emissivity)
     parser.add_argument("--emissivity-ice", type=float,
                         default=_EXPERIMENT_DEFAULTS.emissivity_ice)
+    parser.add_argument("--emissivity-land", type=float,
+                        default=_EXPERIMENT_DEFAULTS.emissivity_land,
+                        help="Land longwave emissivity [1] until the "
+                             "interactive land supplies its own")
     parser.add_argument("--k-bl-max-per-day", type=float,
                         default=_EXPERIMENT_DEFAULTS.k_BL_max_per_day)
     parser.add_argument("--k-free-per-day", type=float,
@@ -4048,6 +4053,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_ocean=args.albedo_ocean,
         sfc_emissivity=args.sfc_emissivity,
         emissivity_ice=args.emissivity_ice,
+        emissivity_land=args.emissivity_land,
         k_BL_max_per_day=args.k_bl_max_per_day,
         k_free_per_day=args.k_free_per_day,
         experiment=args.experiment,

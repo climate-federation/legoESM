@@ -1805,6 +1805,7 @@ def test_issue484_new_amip_flags_flow_to_config():
         "--albedo-ocean", "0.08",
         "--sfc-emissivity", "0.96",
         "--emissivity-ice", "0.94",
+        "--emissivity-land", "0.92",
         "--k-bl-max-per-day", "1.5",
         "--k-free-per-day", "0.2",
         "--aerosol-forcing", "external",
@@ -1842,6 +1843,7 @@ def test_issue484_new_amip_flags_flow_to_config():
     assert cfg.albedo_ocean == 0.08
     assert cfg.sfc_emissivity == 0.96
     assert cfg.emissivity_ice == 0.94
+    assert cfg.emissivity_land == 0.92
     assert cfg.k_BL_max_per_day == 1.5
     assert cfg.k_free_per_day == 0.2
     assert cfg.nc_from_aerosol is True
@@ -6924,16 +6926,21 @@ def test_positivity_condensate_from_vapour_flag_flows_to_config():
 
 def test_mpas_vert_ppm_flags_flow_to_config():
     """--mpas-vert-advection-scheme ppm and --mpas-vert-ppm-limiter-sharpness
-    round-trip into DycoreConfig; ppm is accepted on the hybrid lane only and
+    round-trip into DycoreConfig; ppm needs explicit legacy on hybrid and
     the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
     parser = build_arg_parser()
     hyb = ["--dataset", "analytical", "--grid-type", "voronoi",
-           "--discretization", "mpas", "--vertical-coord", "hybrid"]
+           "--discretization", "mpas", "--vertical-coord", "hybrid",
+           "--vertical-form", "legacy"]
     cfg = build_config_from_args(_postprocess_args(parser.parse_args(
         hyb + ["--mpas-vert-advection-scheme", "ppm"]), parser))
     assert cfg.dycore.mpas_vert_advection_scheme == "ppm"
     assert cfg.dycore.mpas_vert_ppm_limiter_sharpness == 1.0e4
     cfg.validate_strict()
+    # Auto now resolves AS83; a legacy-only switch cannot silently override it.
+    auto = cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto"))
+    with pytest.raises(ValueError, match="wired into the MPAS legacy vertical form only"):
+        auto.validate_strict()
     cfg_inf = build_config_from_args(_postprocess_args(parser.parse_args(
         hyb + ["--mpas-vert-advection-scheme", "ppm",
                "--mpas-vert-ppm-limiter-sharpness", "inf"]), parser))
