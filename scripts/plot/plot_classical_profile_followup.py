@@ -156,7 +156,8 @@ def main():
                 ax.text(i + offset, v, f"{v:.3f}", va="bottom", ha="center", fontsize=8)
         ax.set_xticks(x, [name for name, _ in traces])
         ax.set_ylabel("Synchronized elapsed time (s)")
-        ax.set_ylim(0, max(t["capture_wall_s"] for _, t in traces) * 1.2)
+        ax.set_ylim(0, max(float(np.median(t[key])) for _, t in traces
+                          for key in ("unprofiled_warm_s", "capture_wall_s")) * 1.2)
         ax.legend()
         save(fig, "runtime_capture_overhead.png", f"{scope}: profiler intrusion; no unprofiled launch-bound verdict", f"{len(traces)} arms, 1 warm + 1 captured call each")
         fig, axes = plt.subplots(1, len(traces), figsize=(8 * len(traces), 6), squeeze=False)
