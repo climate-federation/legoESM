@@ -274,41 +274,54 @@ def _budgets(out, f, sigma):
             dH, jnp.sum(jnp.abs(constants.c_pd * out.dT_dt) * dp_g, axis=-1))
 
 
-def test_registry_refuses_sundqvist_with_tiedtke():
-    """B17: allocating q_i must not make the unclosed budgets runnable."""
+def test_registry_carries_ice_for_sundqvist_with_tiedtke():
+    """Tiedtke detrains cloud ice, so the pair carries q_i in slot [3]."""
     from legoesm.driver.physics_pipeline import moisture_registry_for
     warm = moisture_registry_for("sundqvist").names
-    with pytest.raises(ValueError, match="budget closure"):
-        moisture_registry_for("sundqvist", convection="tiedtke")
     assert "q_i" not in warm
+    pair = moisture_registry_for("sundqvist", convection="tiedtke").names
+    assert tuple(pair) == (*warm, "q_i")
     for other in ("kain_fritsch", "sbm", None):
         assert moisture_registry_for("sundqvist", convection=other).names == warm
     assert (moisture_registry_for("kessler", convection="tiedtke").names
             == moisture_registry_for("kessler").names)
 
 
-def test_pipeline_refuses_sundqvist_with_tiedtke_before_step():
-    """B17: direct pipeline callers cannot bypass refusal by supplying q_i.
+@pytest.mark.parametrize("T_top", [200.0, 240.0])
+def test_tiedtke_with_sundqvist_closes_water_and_fusion_enthalpy(T_top):
+    """RULE 0, x64: the B17 release condition (#2850, #2911).  Deep convection
+    (200 K top) detrains ice and tests the fusion heat; weak convection (240 K)
+    tests water where the surface rain is clipped.  Before #2935 the worst
+    columns were off by 283 W/m2 and 4.6e-5 kg/m2/s."""
+    grid, sigma, f = _tiedtke_setup(T_top)
+    pair = _tiedtke_pipe(grid, sigma, "tiedtke", "sundqvist")
+    out = _tiedtke_step(pair, f, f["z3"])
+    if T_top == 200.0:
+        assert float(jnp.max(out.dq_i_dt)) > 0.0
+    assert float(jnp.max(out.precip)) > 0.0
+    rw, scale, dH, h_scale = _budgets(out, f, sigma)
+    assert float(jnp.max(jnp.abs(rw)) / jnp.max(scale)) <= 1e-12
+    assert float(jnp.max(jnp.abs(dH)) / jnp.max(h_scale)) <= 1e-12
 
-    The previous deep-only water test discarded its enthalpy residual and
-    could not establish that the combination conserves water and energy.
-    Refuse at build, before either a warm or ice-carrying step can run.
-    """
-    grid, sigma, _ = _tiedtke_setup()
-    with pytest.raises(ValueError, match="budget closure"):
-        _tiedtke_pipe(grid, sigma, "tiedtke", "sundqvist")
+    # With carried condensate Sundqvist alone leaves up to 1.8e-3 W/m2 at cold
+    # tops; convection must add nothing to it.
+    cold = (f["T"] < constants.T_freeze).astype(f["T"].dtype)
+    q_i, q_c = 2e-5 * cold, 2e-5 * (1 - cold)
+    alone = _tiedtke_pipe(grid, sigma, "none", "sundqvist")
+    rw_p, _, dH_p, h_scale = _budgets(_tiedtke_step(pair, f, q_i, q_c=q_c), f, sigma)
+    _, _, dH_s, _ = _budgets(_tiedtke_step(alone, f, q_i, q_c=q_c), f, sigma)
+    assert float(jnp.max(jnp.abs(rw_p)) / jnp.max(scale)) <= 1e-12
+    assert float(jnp.max(jnp.abs(dH_p - dH_s)) / jnp.max(h_scale)) <= 1e-12
 
 
-
-def test_driver_refuses_sundqvist_with_tiedtke(tmp_path):
-    """The production driver's registry call rejects before setup or stepping."""
+def test_driver_carries_ice_for_sundqvist_with_tiedtke(tmp_path):
+    """The production driver passes its convection scheme to the registry."""
     from legoesm.driver.model_driver import ModelDriver
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=4, nlev=NLEV_T),
         radiation="none", convection="tiedtke", microphysics="sundqvist",
         turbulence="none", diurnal_cycle=False)
-    with pytest.raises(ValueError, match="budget closure"):
-        ModelDriver(cfg, output_dir=str(tmp_path))
+    assert "q_i" in ModelDriver(cfg, output_dir=str(tmp_path)).tracer_registry.names
 
 
 def test_sundqvist_carried_ice_closes_water_and_fusion_enthalpy():
