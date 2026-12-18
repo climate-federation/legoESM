@@ -370,7 +370,8 @@ class MonthlyAccumulator:
             save_dict['month_nums'] = month_nums
             # the weight behind every saved mean (area-weight sum per latitude
             # bin, sample count for a scalar), aligned with years / month_nums:
-            # a month split across files recombines as a weighted mean
+            # a month split across files recombines as a weighted mean over the
+            # files with weight > 0 (a mean without data is NaN)
             # (#2900).  Per field because state, flux and profile fields are
             # fed by separate calls, at different days.
             for k in data:
