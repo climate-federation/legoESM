@@ -242,7 +242,7 @@ or a skill/loss-equivalence claim. Reject any other profile length/nonfinite/
 nonpositive value. Re-run fresh-record/shape guard before GPUrelease; same
 1.25expected/2cappedGPUh budget. CodexYES; Claude/GLM VOTE-PENDING.
 
-32-level memory-control retry preregistration (08:08 UTC):16-levelVGcompiled
+32-level memory-control retry preregistration (committed08:04:55 UTC):16-levelVGcompiled
 with37.56GiB temp but warm loss wasnonfinite, so captureguard rejectedit.
 Do not use it as valid VGtiming or bypass finite checks. Existing source exposes
 a preferable memory control:scale_build.py:1278-1316 passes radiation g-point

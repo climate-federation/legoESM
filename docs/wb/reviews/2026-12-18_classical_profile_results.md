@@ -140,15 +140,39 @@ unchanged skill. No training or stop-rule installation. v9 byte-unchanged.
 calendar and budget. Exact v9 naming-test exception A remains approved by
 Claude/GLM/Codex: one test id only, visible deselection, v9 CI untouched.
 
-## Runtime capture and validation — 16-level pair pending
+## Runtime capture and validation — original geometry/batch2 pair pending
 
 One-GPU January FWD startup diagnostic completed in `29835883`: same full
 grid/32 levels, two forecast/two adjoint steps, original six-hour target
 retained only to differentiate the scalar. No skill, full-window, backward
 increment or 16-GPU extrapolation. The 32-level VG later OOMed before its first warm result (74.61GiB allocation);
 job29835883 FAILED1:0 after58m55s. No accepted32-level VGtrace exists.
-A matched16-level pair is queued behind fresh-cache and CPUshape gates,
-retaining the horizontal grid and schemes; do not combine different sizes.
+The 16-level pair29838818 passed cache/shape checks but FAILED at53m57s:
+VG compiled (40,327,471,480 temporary bytes), then warm primal was nonfinite.
+The finite-value guard refused capture. No accepted16-level VGtrace or pair
+verdict exists. Its valid FWD has4,398,478 kernel executions, warm18.571412456s,
+captured27.941687154s; separate figures under plots/startup16. Analysis29838819
+completed FWD native reconciliation then failed the missing-VG guard; renderer
+29838821 was cancelled without execution. Do not combine sizes or censor failure.
+The first 16-level shape gate correctly rejected four 32-entry residual-scale
+profiles (losses.py:662); its GPU dependency never executed. The isolated
+diagnostic deck now uses adjacent-pair arithmetic means for those four
+profiles, with before/after JSON and deck hashes. These are runtime diagnostic
+weights, not recalibrated physical normalization or a skill/equivalence claim.
+CPU29838815 passed all original cache/fresh-record/shape guards (9m42s).
+Its deck SHA is3c8f8963c4cb52fa7dee7d2ec04fe5d9d1a8fd580a0f1606c3a578dc20b4c159.
+Twelve true 16-level records and identical-grid, byte-verified climatology live
+in startup16_cache. Original shared cache and production deck remain unchanged.
+A new matched original32-level/T63 pair29840554 is queued after CPUshape
+29840552. Source audit found the existing radiation g-point batching control:
+scale_build.py:1278-1316, aimip_params.py:1759-1773 and
+radiation/rrtmgp/rte/two_stream.py:289-307. v9 already selects batch8; diagnostic
+batch2 bounds activation buffers while processing every g-point. Geometry,
+loss profiles, cache, scene and physics selectors remain original; botharms
+share the batch2 deck/hash. Accumulation grouping/reassociation and runtime
+change, so no productionbatch8 component ranking or equivalence claim follows.
+Author missed this documented control before the16-level attempt. Preregistered
+7338587f51 before jobs; budget1.25expected/2cappedGPUh. No guard is bypassed.
 Separate HLO directories preserve both programs. CUDA-only Nsight 2025.6.3
 avoids the rejected legacy Arrow payload overflow.
 
@@ -183,12 +207,12 @@ long invocations. Capture overhead1.54996× blocks a quantitative unprofiled
 launch-bound verdict from its43.74% busy/span alone. The16-GPU premise remains
 unverified. Do not treat name-unclassified kernels as proven non-library work.
 
-Corrected summed kernel source seconds: dycore/transforms7.889127865,
-CLUBB2.004980353, ZM1.732727268, MG2/other microphysics1.569177032,
-shared timestepping1.376106056, shared tridiagonal0.530122241,
-radiation0.257312718, sedimentation0.143250546, loss/other0.109921051,
-BLAS0.035774207, FFT0.019751279, GWD0.016466433,
-unattributed0.000980579, unmatched0.000719812.
+Corrected summed kernel source seconds: dycore/transforms 7.889127865,
+CLUBB 2.004980353, ZM 1.732727268, MG2/other microphysics 1.569177032,
+shared timestepping 1.376106056, shared tridiagonal 0.530122241,
+radiation 0.257312718, sedimentation 0.143250546, loss/other 0.109921051,
+BLAS 0.035774207, FFT 0.019751279, GWD 0.016466433,
+unattributed 0.000980579, unmatched 0.000719812.
 These are biased source-labeled kernel-duration sums, not exclusive component
 wall times. Separate32-level figures and source TSV:
 `plots/startup32/kernel_runtime_distribution.png`,
