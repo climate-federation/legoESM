@@ -24,15 +24,18 @@ def render(production_path, synthetic_path, output):
                          textcoords='offset points')
     rows = prod['rows']
     axes[1].plot([r['scale'] for r in rows], [r['energy_W_m2'] for r in rows],
-                 'o-', color='#0072B2', label='AS83, checkpoint')
+                 'o-', color='#0072B2', label='AS83, checkpoint, fixer off')
     axes[1].annotate(f"{rows[-1]['energy_W_m2']:.8g} W/m²",
                      (rows[-1]['scale'], rows[-1]['energy_W_m2']),
                      xytext=(-125, -20), textcoords='offset points')
     step = prod.get('step_scale1_minus_scale0')
+    fixed = prod.get('energy_fixer_step')
     if step is not None:
         axes[1].text(.04, .80,
                      f"Paired {prod['dt_s']:g} s step, scale 1 minus 0\n"
-                     f"ΔE = {step['energy_J_m2']:.6g} J/m²\n"
+                     f"ΔE, fixer off = {step['energy_J_m2']:.6g} J/m²\n"
+                     + (f"ΔE, fixer on = {fixed['on']['scale1_minus_scale0_J_m2']:.2g} J/m²\n"
+                        if fixed else '') +
                      f"Δwater = {step['water_kg_m2']:.3g} kg/m²\n"
                      f"Δdry air = {step['dry_air_kg_m2']:.3g} kg/m²",
                      transform=axes[1].transAxes, va='top', fontsize=9,
@@ -47,7 +50,7 @@ def render(production_path, synthetic_path, output):
         ax.set_xticks([0, .5, 1])
         ax.grid(alpha=.2)
         ax.legend()
-    fig.suptitle('MPAS pressure-filter work, fixers OFF, fp64\n'
+    fig.suptitle('MPAS pressure-filter work, energy fixer off, fp64\n'
                  'Offline sample, not a climate drift estimate; different states and coefficients')
     fig.savefig(output, dpi=160)
     plt.close(fig)

@@ -66,7 +66,7 @@ corner_fill: avg                     # cube-vertex halo fill; inert on MPAS,
                                      # pinned so the run records it
 a_h_scale: 0.375
 mpas_ps_hyperdiff_scale: 1.0  # B20/B21 retained; #2977 measures AS83 work at this coefficient.
-                            # Uncompensated energy work remains debt; no sink added.
+                            # energy_fixer (on below) closes that work globally, as uniform dT.
 mpas_sponge_del2_top_layers: 2       # index-based sponge: 2 layers on L32 span
                                      # 2.3-10.2 hPa (the Sundqvist/L36 deck: 3 layers on
                                      # sigma-36 = 2.0-7.6 hPa).  CAM6 f09 FV has

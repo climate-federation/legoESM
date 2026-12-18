@@ -131,6 +131,57 @@ null and half-scale linearity all pass the preregistered checks. Finite-step
 inventory differences are reported separately; no water drift rate or
 long-run energy trend is inferred from this sample.
 
+### Who pays for this work
+
+The filter runs inside the dynamics window that the production energy fixer
+(`energy_fixer: true`) closes, with the same energy functional. The same
+paired 112.5 s step, with only `energy_fixer` changed:
+
+| Paired step, scale 1 minus 0 | Fixer off | Fixer on |
+|---|---|---|
+| Total energy (J m-2) | +20.2146 | -0.00046 |
+
+With the fixer on, the filter's energy is closed globally and redistributed
+as a uniform temperature change of -2.0e-6 K per step (cooling, because the
+filter adds energy here). It is not returned where the filter acted. With the
+fixer off the work is unpaid.
+
+The whole scale-1 step with the fixer on changes dry energy by +210.11 J m-2.
+That is not filter work: after the fixer, the positivity stage pays negative
+condensate from vapour and releases its latent heat (-210.11 J m-2 of latent
+energy). Dry plus latent energy changes by +0.0006 J m-2 with the fixer on and
+-339.61 J m-2 with it off. The fixer's whole temperature change for that step
+is +3.37e-5 K; the filter accounts for -2.0e-6 K of it.
+
+MPAS paths that run this filter with the fixer off: no committed AMIP, CMIP or
+esoteric deck resolves to it off, and serial and MPI production steps both
+apply it. It is off for `--no-energy-fixer` runs, for the multi-device sharded
+step (which refuses the fixer), and for scripts that build the core's own
+config, whose default is off: `scripts/data/generate_mpas_nmc.py`,
+`scripts/run/mpas_4dvar_single/common.py`,
+`scripts/run/run_baroclinic_wave_benchmark.py`,
+`scripts/bench/{bench_mpas_spmd_scaling,run_levante_gpu_scaling}.py`,
+`scripts/validate/{level_shard_census,mpas_halo_reach_probe}.py`.
+
+### Sign and step-size reconciliation
+
+The work is `-nu <del2 M, del2 p'> / g`, with M the column static-energy weight
+plus terrain potential. Two different fields are correlated, so the sign is
+not constrained.
+
+| Sample (W m-2) | Enthalpy | Kinetic | Terrain | Total |
+|---|---|---|---|---|
+| Day-5 production state | -0.0953 | +0.0007 | +0.2683 | +0.1737 |
+| Synthetic, seed 2832 | +0.0079 | 0 | -0.5339 | -0.5260 |
+
+Over 13 noise seeds the synthetic total ranges from -1.09 to +0.55 (6
+positive, 7 negative), and it vanishes (5e-15) without pressure noise: the
+synthetic sign is one random noise-terrain correlation.
+
+The paired-step rate tends to the instantaneous work as the step shrinks:
+0.17968, 0.17686, 0.17532 and 0.17452 W m-2 at 112.5, 56.25, 28.125 and
+14.0625 s, against 0.17370. The 3.4 % gap at 112.5 s is first-order in dt.
+
 Six planted violations are detected: revert auto resolution, revert the sigma
 refusal, revert auto+PPM refusal, reverse the energy functional's sign, drop
 the tracer mass compensation, and omit plot output. The positive real-state
@@ -141,6 +192,11 @@ Provenance:
 
 - Probe: `scripts/validate/mpas_pressure_filter_budget.py`, SHA256
   `67b67ffe05e1ded905fea7e8baa3870081930475c910b43952210b199eeb265c`.
+  The fixer, term and step-size rows come from the extended probe, SHA256
+  `d6cf4bea21e272dd18a9c5a2d851d05d774e4290f9b6f87abb920044adedfeff`
+  (`production_budget_fixer.json`; same rows for the original quantities).
+  The 13-seed synthetic spread is `synthetic_terms.json`, from
+  `synthetic_terms.py` in the artifact directory.
 - Checkpoint: `cam6_suite60/checkpoint_day_0005.npz`, SHA256
   `b2689c38fc83fae0ad52f6fb2d260ecb9cc36e70d163c95e4a2933980ec2c7b3`.
 - Mesh area/connectivity digest: `8a59c0daca6ab61553100ddb826d184f11ff3ea9715728b8369f5186b2c5aea3`.
@@ -203,6 +259,5 @@ introduced F401 occurs. The two existing unused imports (`TwoLeafCanopyConfig`
 in the factory and `RENAMED_CONFIG_KEYS` in driver config) reproduce under the
 same Ruff selection in the pinned-main worktree (`ruff_origin_main.log`).
 
-Claude and GLM review and the detail-pick votes follow this implementation, as
-specified by the lead brief. Picks are recorded in the external `choices.md`;
-no external review verdict is claimed here. Nothing was pushed, posted or merged.
+Reviewed by Claude and GLM; the fixer, term and step-size additions by codex
+and GLM. Verdicts and votes are in the pull request.

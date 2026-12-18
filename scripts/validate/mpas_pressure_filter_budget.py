@@ -61,6 +61,10 @@ def pressure_filter_budget(state, mesh, coord, cfg, scales=(0.0, 0.5, 1.0)):
         work = jax.jvp(energy, (u, T, ps), (du, dT, dps))[1]
         expected = jnp.sum(weights * (jnp.sum((constants.c_pd * T + ke) * ddp, axis=-1)
                                       + state.phis.data * dps)) / constants.g
+        # The three parts of ``expected``: enthalpy, kinetic, terrain potential.
+        parts = [jnp.sum(weights * x) / constants.g for x in (
+            jnp.sum(constants.c_pd * T * ddp, axis=-1), jnp.sum(ke * ddp, axis=-1),
+            state.phis.data * dps)]
         air = jnp.sum(weights * dps) / constants.g
         gross_air = jnp.sum(weights * jnp.abs(dps)) / constants.g
         water = 0.0
@@ -75,6 +79,8 @@ def pressure_filter_budget(state, mesh, coord, cfg, scales=(0.0, 0.5, 1.0)):
             gross_water += jnp.sum(weights[:, None] * jnp.abs(q * ddp)) / constants.g
             uncompensated += jnp.sum(weights[:, None] * q * ddp) / constants.g
         values = dict(scale=scale, energy_W_m2=float(work), analytic_W_m2=float(expected),
+                      enthalpy_W_m2=float(parts[0]), kinetic_W_m2=float(parts[1]),
+                      terrain_W_m2=float(parts[2]),
                       air_kg_m2_s=float(air), water_kg_m2_s=float(water),
                       dry_air_kg_m2_s=float(air - water), gross_air_kg_m2_s=float(gross_air),
                       gross_water_kg_m2_s=float(gross_water),
@@ -154,17 +160,46 @@ def main():
         air = jnp.sum(weights * pressure) / constants.g
         energy = jnp.sum(weights * dycore_column_energy(
             s.T.data, kinetic_energy_cell_3d(s.u.data, mesh), layer, s.phis.data, pressure))
-        return np.asarray([air - water, water, energy])
+        # Frozen moist part (vapour +L_v, ice -L_f): the positivity stage after
+        # the fixer trades it against c_p*T when vapour refills condensate.
+        latent = sum(coef * jnp.sum(weights[:, None] * s.tracers[k].data * layer) / constants.g
+                     for k, coef in (('q_v', constants.L_v), ('q_i', -constants.L_f),
+                                     ('q_s', -constants.L_f), ('q_g', -constants.L_f))
+                     if k in s.tracers)
+        return np.asarray([air - water, water, energy, latent])
 
     initial = inventory(state)
-    changes = []
-    for scale in (0.0, 1.0):
-        arm = MPASPrimitiveEquationModel(mesh, coord, model.config._replace(
-            nu_del4_ps=scale * production_cfg.nu_del4_ps))
-        out = arm.step(state, cfg.dycore.dt)
-        changes.append(inventory(out) - initial)
+
+    def paired_step(dt, energy_fixer):
+        """Changes over one step for pressure scales 0 and 1, and the states."""
+        outs = [MPASPrimitiveEquationModel(mesh, coord, model.config._replace(
+            energy_fixer=energy_fixer, nu_del4_ps=scale * production_cfg.nu_del4_ps)).step(state, dt)
+            for scale in (0.0, 1.0)]
+        changes = [inventory(out) - initial for out in outs]
+        assert np.all(np.isfinite(changes))
+        return changes, outs
+
+    dt = cfg.dycore.dt
+    changes, outs = paired_step(dt, False)
     delta = changes[1] - changes[0]
-    assert np.all(np.isfinite(delta))
+    fixed, fixed_outs = paired_step(dt, True)
+    # The uniform heating actually applied [K, +warming]: on minus off.
+    applied = [np.asarray(on.T.data - off.T.data) for on, off in zip(fixed_outs, outs)]
+    fixer_dT = [float(x.mean()) for x in applied]
+    assert max(float(np.ptp(x)) for x in applied) < 1e-11  # uniform to T roundoff
+    fixer_census = {
+        name: dict(scale0_step_J_m2=float(c[0][2]), scale1_step_J_m2=float(c[1][2]),
+                   scale1_minus_scale0_J_m2=float(c[1][2] - c[0][2]),
+                   scale1_step_latent_J_m2=float(c[1][3]),
+                   scale1_step_dry_plus_latent_J_m2=float(c[1][2] + c[1][3]))
+        for name, c in (('off', changes), ('on', fixed))}
+    fixer_census['dT_K'] = dict(scale0=fixer_dT[0], scale1=fixer_dT[1],
+                                scale1_minus_scale0=fixer_dT[1] - fixer_dT[0])
+    # The paired rate must approach the instantaneous work as dt shrinks.
+    dt_rates = {dt: float(delta[2]) / dt}
+    for factor in (2, 4, 8):
+        c, _ = paired_step(dt / factor, False)
+        dt_rates[dt / factor] = float(c[1][2] - c[0][2]) * factor / dt
     result = dict(sha=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                   probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   checkpoint=str(checkpoint), checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
@@ -179,7 +214,8 @@ def main():
                       ['git', 'diff', 'HEAD', '--', 'packages', 'src', 'scripts', 'config'])).hexdigest(),
                   resolved_config=production_cfg._asdict(),
                   fixer_overrides=dict(fix_mass=False, energy_fixer=False, anchor_mass_to_initial=False),
-                  dt_s=cfg.dycore.dt, rows=rows,
+                  dt_s=dt, rows=rows, energy_fixer_step=fixer_census,
+                  fixer_off_paired_rate_W_m2_by_dt_s=dt_rates,
                   step_scale1_minus_scale0=dict(dry_air_kg_m2=float(delta[0]),
                       water_kg_m2=float(delta[1]), energy_J_m2=float(delta[2])))
     Path(args.output).write_text(json.dumps(result, indent=2))
