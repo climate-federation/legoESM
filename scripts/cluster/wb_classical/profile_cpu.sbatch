@@ -38,11 +38,12 @@ case "$MODE" in
       tests/atmosphere/hydrostatic/unit/test_speedy_pe.py::test_jit_and_grad_through_integration \
       tests/atmosphere/hydrostatic/unit/test_speedy_pe.py::test_scan_from_state_carry_and_tracer_gradient
     ;;
-  shape|shape64|shapeoff)
+  shape|shape64|shapeoff|shapestart)
     cd "$SNAP"
     EXTRA=()
     if [[ "$MODE" == shape64 ]]; then EXTRA=(--fp64); fi
     if [[ "$MODE" == shapeoff ]]; then EXTRA=(--compile-only --convection-off); fi
+    if [[ "$MODE" == shapestart ]]; then EXTRA=(--adjoint-steps 2 --diagnostic-steps 2); fi
     "$PY" -u "$WT/scripts/bench/profile_wb_classical.py" --model-sha "$SHA" \
       --deck config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml \
       --devices 1 --mode vg --shape-only "${EXTRA[@]}" --out "$OUT/shape.json"
