@@ -14,19 +14,21 @@ model:
   name: "Held-Suarez"
   type: atmosphere_only
 grid:
-  type: cubed_sphere
-  resolution: 36
+  # #2779: moved off the retired cube core (was C36, 7776 cells) to the MPAS
+  # hydrostatic core at icosahedral level 5 (10242 cells, ~240 km), the
+  # resolution the atmosphere test matrix runs held_suarez at on this grid.
+  type: icosahedral
+  resolution: 5
   n_levels: 26
   vertical_coord: hybrid
 atmosphere:
+  discretization: mpas
   dynamics: hydrostatic        # canonical key -> ExperimentConfig.dycore.model_type
   time_integrator: ssp_rk3
-  dt_seconds: 600
+  # #2779: was 600 s on C36; on ico5 the driver's CFL check reduces 600 s to
+  # 240 s, so the step that actually runs is written here.
+  dt_seconds: 240
   hyperdiff_scale: 0.0
-  # Keep the cube winds in D staggering between steps (#1028): the per-step
-  # cell-centre round trip is a measured eddy damper.  Runs on 1/2/3/6
-  # devices (face mesh); sub-face tiling and multi-process refuse it at start.
-  persistent_dgrid: true
 physics:
   forcing: held_suarez
   # Held-Suarez is a DRY benchmark, and HS forcing is ADDITIVE to the physics

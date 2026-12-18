@@ -332,6 +332,42 @@ def constant_bulk_surface_fluxes(T_low, q_low, u_low, v_low, p_low, p_s,
     return shflx, lhflx
 
 
+def implicit_bulk_surface_fluxes(T_low, q_low, u_low, v_low, p_low, p_s,
+                                 T_sfc, C_H, C_E, dp_low, dt, heat_gain=1.0):
+    """:func:`constant_bulk_surface_fluxes` over one linearised backward-Euler
+    step of ``dt`` [s], the interval the lane applies the tendency over: the
+    exchange coefficient frozen at the current state, each flux divided by
+    ``1 + dt * a`` with ``a`` the lowest layer's relaxation rate under the
+    same law.  Sensible heat relaxes the layer toward ``T_sfc`` and vapour
+    toward ``q_sat(T_sfc)`` without crossing at any step; moist, the charged
+    latent heat's enthalpy correction shifts the heat balance point off
+    ``T_sfc``.  ``heat_gain``: the lane's temperature change per unit of the
+    fixed-pressure ``dT`` (``c_pd / c_vd`` where heat goes in at fixed
+    volume); it enters ``a`` only.  ``dt -> 0`` recovers the explicit law.
+    The bound holds per forward application of the tendency over ``dt``
+    (and so for SSP Runge-Kutta stages); a multistep scheme that
+    extrapolates it (the single-column model's Adams-Bashforth 2) can still
+    cross.
+    """
+    from legoesm.thermo import charged_latent_heat
+
+    def law(Ts, ql):
+        return constant_bulk_surface_fluxes(T_low, ql, u_low, v_low, p_low,
+                                            p_s, Ts, C_H, C_E)
+
+    shflx, lhflx = law(T_sfc, q_low)
+    # k = d(flux)/d(driver), exact: the law is linear in T_sfc (sensible) and
+    # q_low (latent) at fixed rho_low.  Differentiating in T_low would fold in
+    # rho(T_low) and let a cooling step cross T_sfc.
+    _, (k_T, _) = jax.jvp(law, (T_sfc, q_low),
+                          (jnp.ones_like(T_sfc), jnp.zeros_like(q_low)))
+    _, (_, k_q) = jax.jvp(law, (T_sfc, q_low),
+                          (jnp.zeros_like(T_sfc), jnp.ones_like(q_low)))
+    a_T = heat_gain * constants.g * k_T / (constants.c_pd * dp_low)
+    a_q = -constants.g * k_q / (charged_latent_heat("constant", T_sfc) * dp_low)
+    return shflx / (1.0 + dt * a_T), lhflx / (1.0 + dt * a_q)
+
+
 def bottom_layer_surface_kick(shflx, lhflx, T_sfc, dp_low, evap=None):
     """Lowest-layer ``(dT/dt [K/s], dq_v/dt [1/s], evap [kg/m2/s])`` from
     surface fluxes (positive up = into the column).  ``evap`` defaults to the

@@ -163,6 +163,15 @@ def _grid_cell_area(grid, dx_min: float) -> float:
     return float(dx_min) ** 2
 
 
+def mpas_sponge_del2_base(grid, dc: DycoreConfig) -> float:
+    """Own base del2 coefficient [m²/s] of the MPAS top sponge: the ``A_h``
+    formula of :func:`compute_diffusion` with ``mpas_sponge_del2_base_scale``
+    in place of ``a_h_scale`` (same operation order, so equal scales give the
+    bit-identical coefficient).  0.0 when the scale is 0 (off)."""
+    return float(compute_diffusion(
+        grid, dc._replace(a_h_scale=dc.mpas_sponge_del2_base_scale)).A_h)
+
+
 def compute_diffusion(grid, dc: DycoreConfig) -> DiffusionCoeffs:
     """Compute physical diffusion coefficients from grid and config.
 
@@ -247,8 +256,11 @@ _SSP_RK54_REAL_AXIS_LIMIT = 5.33
 
 
 def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
-                               grid, dt: float) -> None:
+                               grid, dt: float, *, mpas_del2_top: float = 0.0) -> None:
     """Warn (no clamp) if an explicit diffusion coeff exceeds the stable max.
+
+    ``mpas_del2_top`` includes the resolved sponge multiplier and replacement
+    base, in m2/s; its order-2 advisory uses the same coefficient picker.
 
     Only the lat-lon C-grid clamps its Laplacian A_h; the biharmonic hyperdiff
     and divergence damping reach the cubed-sphere / MPAS finite-volume dycores
@@ -271,6 +283,7 @@ def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
     checks = []
     if solver_name in _EXPLICIT_HYPERDIFF_SOLVERS:
         checks.append(("hyperdiff (biharmonic)", diff.hyperdiff, 4))
+        checks.append(("MPAS top del2 (m2/s)", mpas_del2_top, 2))
     for name, coeff, order in checks:
         coeff_max = adaptive_hyperdiff_coeff(dx_min, dt, order=order, safety=1.0)
         if coeff > coeff_max:
@@ -278,7 +291,9 @@ def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
                 "Diffusion %s=%.3e for solver %s exceeds the max stable "
                 "coefficient %.3e (grid dx_min=%.1f m, dt=%.1f s) by %.1fx; "
                 "the run may go unstable. Reduce hyperdiff_scale/div_damp_scale "
-                "or dt.",
+                "or a_h_scale/mpas_sponge_del2_base_scale/top_factor. "
+                "For scale-derived del2, changing dt alone leaves its "
+                "diffusive CFL unchanged.",
                 name, coeff, solver_name, coeff_max, dx_min, dt,
                 coeff / coeff_max,
             )
@@ -603,7 +618,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
     _scheme_cfg = registry_scheme_config(config)
-    registry = moisture_registry_for(config.microphysics, _scheme_cfg)
+    registry = moisture_registry_for(config.microphysics, _scheme_cfg,
+                                     convection=config.convection)
     validate_microphysics_tracer_slots(
         config.microphysics, registry.n_tracers,
         context="fv3_duo column lane tracer slots",
@@ -771,7 +787,9 @@ def resolve_vertical_form(config: ExperimentConfig) -> str:
       "upwind"), which selects the vertical temperature transport of the
       legacy form only, keeps ``"legacy"``: exactly what such a config ran
       before the default moved (vote 2026-11-29: codex A, author A);
-    * every other solver runs ``"legacy"`` (MPAS keeps its model default)."""
+    * MPAS hydrostatic runs ``"as83"`` on per-step, column and compiled
+      lanes (owner decision 2026-12-18, #2977);
+    * every other solver runs ``"legacy"``."""
     form = config.dycore.vertical_form
     if form != "auto":
         return form
@@ -779,6 +797,8 @@ def resolve_vertical_form(config: ExperimentConfig) -> str:
         solver = driver_solver_name(config)
     except ValueError:   # unsupported grid/core pair: refused by its own gate
         solver = None
+    if solver == "mpas_primitive_equations":
+        return "as83"
     if (solver == "latlon_cgrid_primitive_equations"
             and config.dycore.latlon_vert_advection_scheme == "auto"):
         return "as83"
@@ -895,6 +915,7 @@ def create_atmosphere_dycore(
     fv3_duo_bundle=None,
     latlon_native_grid=None,
     icon_native_grid=None,
+    icon_topography=None,
 ) -> Any:
     """Resolve and instantiate the configured atmosphere dynamical core.
 
@@ -905,6 +926,9 @@ def create_atmosphere_dycore(
     ``latlon_native_grid``: the lat-lon COLUMN lane's native grid (``grid``
     is then its column mesh); the C-grid dycore is built on it and wrapped
     in :class:`LatLonCGridColumnModel`.
+
+    ``icon_topography``: the ICON-NH column lane's dynamics terrain [m] on
+    the ICON triangles (the driver's terrain product); None = flat.
 
     Parameters
     ----------
@@ -979,7 +1003,23 @@ def create_atmosphere_dycore(
     if coeff_grid is None:
         coeff_grid = grid
     diff = compute_diffusion(coeff_grid, dc)
-    warn_if_diffusion_unstable(solver_name, diff, coeff_grid, dc.dt)
+    _sp_base = mpas_sponge_del2_base(coeff_grid, dc) if solver_name == "mpas_primitive_equations" else 0.0
+    _sp_top = 0.0
+    if solver_name == "mpas_primitive_equations":
+        if dc.mpas_sponge_del2_base_scale > 0 and not dc.energy_fixer:
+            raise ValueError("mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
+                             "to return damping energy as heat")
+        _sp_top = ((_sp_base if _sp_base > 0 else diff.A_h)
+                   * dc.mpas_sponge_del2_top_factor
+                   if dc.mpas_sponge_del2_top_layers > 0 else diff.A_h)
+        logger.info(
+            "MPAS del2 sponge: base_scale=%g, resolved base=%g m2/s, top=%g m2/s; "
+            "replacement on %d levels; dx_min=%g m, dt=%g s; "
+            "base = scale * 3e-3 * dx_min^2 / dt (inverse timestep dependence)",
+            dc.mpas_sponge_del2_base_scale, _sp_base if _sp_base > 0 else diff.A_h, _sp_top,
+            dc.mpas_sponge_del2_top_layers, _grid_min_dx(coeff_grid), dc.dt)
+    warn_if_diffusion_unstable(solver_name, diff, coeff_grid, dc.dt,
+                               mpas_del2_top=max(diff.A_h, _sp_top))
 
     logger.info(
         "Atmosphere: model_type=%s, discretization=%s, grid=%s -> %s",
@@ -1211,6 +1251,8 @@ def create_atmosphere_dycore(
             vertical_form=resolve_vertical_form(config),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
+            # The sponge's own base del2 [m2/s] (0 = off, byte-identical).
+            sponge_del2_base=_sp_base,
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
             # vector del2/del4 above damp rotational and divergent modes
             # alike; this one is the piece CAM applies at every level and we
@@ -1311,28 +1353,34 @@ def create_atmosphere_dycore(
         # ICON grid the driver made at grid creation (``grid`` is its column
         # mesh).  The column physics is coupled through ICON's own pressures
         # (ICONColumnModel); moist schemes carry the registry's specific
-        # tracers (moisture in theta_v and rho); terrain and MPI are refused.
+        # tracers (moisture in theta_v and rho); MPI is refused.  The dynamics
+        # terrain is the driver's terrain product on the triangles
+        # (``icon_topography`` [m], decision C), the SLEVE surface.
         if icon_native_grid is None:
             raise ValueError("icon_nh column lane: the driver built no ICON grid "
                              "(grid_type must be 'mpas')")
+        if icon_topography is None and (
+                str(getattr(config, "topography", "flat")) != "flat"
+                or getattr(config, "geography", "")):
+            raise ValueError("icon_nh column lane: topography/geography set but the "
+                             "driver passed no terrain product (icon_topography)")
         _active = []
-        if str(getattr(config, "topography", "flat")) != "flat":
-            _active.append("topography")
         if getattr(config, "held_suarez_forcing", False):
             _active.append("held_suarez_forcing")
         if config.distributed:
             _active.append("distributed")
-        if config.ic != "default":
-            # the lane builds only the isothermal rest IC at T_init
+        if config.ic not in ("default", "era5"):
+            # the lane builds the isothermal rest IC at T_init or the ERA5 IC
             _active.append(f"ic={config.ic!r}")
         _icon_moist_refusals(config)
         if _active:
             raise NotImplementedError(
-                "icon_nh column lane is single device, flat terrain; not wired: "
+                "icon_nh column lane is single device; not wired: "
                 f"{sorted(_active)}")
         from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
         metrics = build_icon_metrics(icon_native_grid,
-                                     ICONVerticalConfig(num_levels=int(nlev)))
+                                     ICONVerticalConfig(num_levels=int(nlev)),
+                                     topography=icon_topography)
         return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
                                sigma, grid, T_init=float(config.T_init))
 

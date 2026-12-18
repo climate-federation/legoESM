@@ -2726,7 +2726,8 @@ class ModelDriver:
         self._persistent_cgrid = False
         self.tracers: dict[str, jax.Array] = {}
         self.tracer_registry: TracerRegistry = moisture_registry_for(
-            config.microphysics, registry_scheme_config(config))
+            config.microphysics, registry_scheme_config(config),
+            convection=getattr(config, "convection", None))
         if getattr(config, "ifs_ozone_chem", False):
             # IFS Cariolle ozone (tracer only), a passenger after the water
             # slots like cloud_fraction_ifs.
@@ -4294,8 +4295,24 @@ class ModelDriver:
         if getattr(self.config, "turbulence", "none") == "ifs_vdf":
             self._attach_ifs_vdf_sigflt(sso_path, _sd)
 
+        if self.config.tofd_beljaars:
+            self._attach_tofd_sgh30()
+
         self._assert_vertical_coordinate_supports_this_orography()
         self._check_zm_land_fraction()
+
+    def _attach_tofd_sgh30(self) -> None:
+        """Validate the global asset, then slice exactly the MPI local cell IDs."""
+        from legoesm.grids.topography import load_tofd_sgh30
+        _target = self._grid_global if self._grid_global is not None else self.grid
+        _sgh = load_tofd_sgh30(_target, self.config.tofd_sgh30_path,
+                                self.config.tofd_sgh30_sha256)
+        if self._voronoi_layout is not None:
+            _sgh = _sgh[self._voronoi_layout.partition.local_cells]
+        self.grid = self.grid._replace(tofd_sgh30=_sgh)
+        if self._voronoi_layout is not None:
+            self._voronoi_layout = self._voronoi_layout._replace(
+                local_mesh=self._voronoi_layout.local_mesh._replace(tofd_sgh30=_sgh))
 
     def _attach_ifs_vdf_sigflt(self, sso_path, dtype) -> None:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
@@ -4416,7 +4433,10 @@ class ModelDriver:
             self.config, self.grid, self.sigma, coeff_grid=coeff_grid,
             fv3_duo_bundle=getattr(self, "_fv3_duo_bundle", None),
             latlon_native_grid=getattr(self, "_latlon_native_grid", None),
-            icon_native_grid=getattr(self, "_icon_native_grid", None))
+            icon_native_grid=getattr(self, "_icon_native_grid", None),
+            icon_topography=(
+                None if getattr(self, "_icon_native_grid", None) is None
+                else np.asarray(self._phis_data, dtype=np.float64) / constants.g))
         from legoesm.driver.component_factory import refuse_unwired_driver_lane
         refuse_unwired_driver_lane(self.model)
         if self._column_model() is not None:
@@ -7009,6 +7029,13 @@ class ModelDriver:
             for name in dataset_path_fields
             if name in config_fields and getattr(self._input_config, name)
         ]
+        if getattr(self._input_config, "tofd_beljaars", False):
+            from legoesm.grids.topography import TOFD_SGH30_METHOD
+            _tofd_data = dataset_provenance_entry(
+                self._input_config.tofd_sgh30_path, dataset_id="tofd_sgh30_path",
+                sha256=self._input_config.tofd_sgh30_sha256)
+            _tofd_data["remap_method"] = TOFD_SGH30_METHOD
+            datasets.append(_tofd_data)
         # Atomic-exclusive create: wins the race against a concurrent start into
         # the same directory.  The winner creates the manifest; everyone else
         # (this run on retry/resume, or a racing process) takes the validate path.
@@ -13141,6 +13168,27 @@ class ModelDriver:
             raise NotImplementedError(
                 "fv3_duo column lane threads no ensemble axis")
 
+    def _era5_height_columns(self, lat, lon, z_s, z_target, *, moist):
+        """The run's ERA5 IC (``ic_path`` at ``start_year``) on a height-based
+        lane's columns: :func:`era5_to_height_columns` (the ICON-NH column
+        lane)."""
+        from legoesm.training.era5_to_state import (
+            era5_to_height_columns, load_era5_ic,
+        )
+        cfg = self.config
+        if not cfg.ic_path:
+            raise ValueError("ic='era5' needs ic_path")
+        col = era5_to_height_columns(
+            load_era5_ic(cfg.ic_path, cfg.start_year,
+                         allow_flat_phis=cfg.era5_allow_flat_phis),
+            lat, lon, z_s, z_target, moist=moist)
+        logger.info(
+            "  ERA5 IC on height levels: %s year %s; %d of %d points above the "
+            "store's top level (held constant); lowest-level p [%.0f, %.0f] Pa",
+            cfg.ic_path, cfg.start_year, col["n_above_top"], col["T"].size,
+            float(np.min(col["p"][:, -1])), float(np.max(col["p"][:, -1])))
+        return col
+
     def _latlon_column_init_state(self, col) -> None:
         """The lat-lon / spectral column lane's fresh IC: the native lane's
         own IC (``_init_state`` on the NATIVE grid with the native-shaped
@@ -13819,6 +13867,11 @@ class ModelDriver:
             raise RuntimeError(
                 f"export_mpas_step: the run loop ended with {status!r} before "
                 "its first step (zero-length run?)")
+        rad = out["phys_cfg"].radiation
+        if rad.scheme == "rrtmgp" and rad.rrtmgp.compute_fp32:
+            logger.warning(
+                "export_mpas_step: fp32 RRTMGP rounding can dominate window "
+                "gradients; use --no-mpas-rrtmgp-fp32 for gradient checks.")
         return out
 
     def _column_daily_forcing_active(self) -> bool:
@@ -14052,7 +14105,7 @@ class ModelDriver:
             "rrtmgp" if cfg.radiation in ("rrtmg", "rrtmgp")
             else cfg.radiation
         )
-        _rrtmgp_fp32 = (_rad_scheme == "rrtmgp")
+        _rrtmgp_fp32 = (_rad_scheme == "rrtmgp") and cfg.mpas_rrtmgp_fp32
         # Cloud-radiation coupling: thread the configured cloud-fraction
         # scheme into RRTMGP (cloud optics from microphysics condensate +
         # number).  ``include_clouds`` must be consistent with the cloud
@@ -14187,14 +14240,20 @@ class ModelDriver:
         from legoesm.driver.orbit import experiment_orbit
         _orbit_params = experiment_orbit(cfg)
         phys_cfg = PhysicsConfig(
+            tofd_beljaars=cfg.tofd_beljaars, tofd=cfg.tofd,
+            module_checkpoint=cfg.physics_module_checkpoint,
             radiation=RadiationConfig(
                 scheme=_rad_scheme if _rad_scheme != "none" else "none",
                 # cfg.S_0 (--solar-s0) is the constant-solar TSI on every lane;
                 # the compiled pipeline already builds with it, this lane used
                 # the radiation-module default (gridaudit 2026-10-09).
                 gray=GrayRadiationConfig(S_0=cfg.S_0),
+                # sfc_emissivity: the run's open-water emissivity, as on the
+                # cube/general lane (#2826); omitting it used the radiation
+                # module's own default (0.98) whatever the config said.
                 rrtmgp=rrtmgp_config_from_experiment(
                     cfg, compute_fp32=_rrtmgp_fp32,
+                    sfc_emissivity=cfg.sfc_emissivity,
                     include_clouds=(_cloud_scheme != "none")),
                 cloud_scheme=_cloud_scheme,
                 # Tuned cloud scalars (rh_crit / q_c_diagnostic / Xu-Randall)
@@ -14468,6 +14527,11 @@ class ModelDriver:
             if (cfg.turbulence == "none" and cfg.surface_bulk_scheme == "constant"
                 and cfg.physics_parameterization == "none")
             else None)
+        # ICON-NH adds the heat at fixed volume: its implicit step needs the
+        # c_pd/c_vd gain (every other lane: 1)
+        _sfc_gain = getattr(self.model, "surface_heat_gain", None)
+        if _sfc_bulk_coeffs is not None and _sfc_gain is not None:
+            _sfc_bulk_coeffs = _sfc_bulk_coeffs + (float(_sfc_gain),)
         if cfg.cld_macmic_num_steps > 1:
             logger.info(
                 f"  CAM macmic sub-cycle: turbulence + microphysics run "
@@ -14510,6 +14574,33 @@ class ModelDriver:
                 f"  CAM6 cirrus nucleation (Liu-Penner, pre-existing ice): prescribed "
                 f"aerosol from {cfg.cirrus_aerosol_file}, top_lev={_cirrus_setup.top_lev}")
 
+        _cam6_rad_aer = None
+        if cfg.cam6_radiation_aerosol_bulk_file or cfg.cam6_radiation_aerosol_strat_file:
+            from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+                Cam6StratAerosolConfig)
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+                Cam6BulkAerosolConfig, open_cam6_radiation_aerosol)
+            _, _cra_lat = self._owned_p_s_and_lat()
+            _cam6_rad_aer = open_cam6_radiation_aerosol(
+                cfg.cam6_radiation_aerosol_physprops_dir,
+                np.asarray(_cra_lat).reshape(-1), np.asarray(self._owned_lon()).reshape(-1),
+                bulk_path=cfg.cam6_radiation_aerosol_bulk_file,
+                strat_path=cfg.cam6_radiation_aerosol_strat_file,
+                strat_cyclic=cfg.cam6_radiation_aerosol_strat_cyclic,
+                strat_config=(None if not cfg.cam6_radiation_aerosol_strat_file else Cam6StratAerosolConfig(
+                    use_chemtrop=cfg.cam6_radiation_aerosol_strat_use_chemtrop,
+                    cut_width_pa=cfg.cam6_radiation_aerosol_strat_cut_width_pa)),
+                delta_scale=cfg.cam6_radiation_aerosol_delta_scale,
+                optics_config=Cam6BulkAerosolConfig(rh_cap_width=cfg.cam6_radiation_aerosol_rh_cap_width))
+            logger.info(
+                "  CAM prescribed aerosol REPLACES the external aerosol in radiation: "
+                f"bulk {cfg.cam6_radiation_aerosol_bulk_file}, stratospheric "
+                f"{cfg.cam6_radiation_aerosol_strat_file} (cyclic "
+                f"{cfg.cam6_radiation_aerosol_strat_cyclic}, use_chemtrop "
+                f"{cfg.cam6_radiation_aerosol_strat_use_chemtrop}), delta_scale "
+                f"{cfg.cam6_radiation_aerosol_delta_scale}")
+        _cam6_rad_held = [None, None]
+
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"
 
         def _build_physics(_cfg, need_rad=True,
@@ -14520,9 +14611,12 @@ class ModelDriver:
             ``mynn_initflag``: turbulence='mynn25' only; True builds the
             peeled cold-start step (votes M3/R3a)."""
             return make_physics(_cfg, model_type="mpas", dt=DT_PHYS,
+                                tofd_halo_exchange=(self._voronoi_layout.halo_exchange
+                                    if self._voronoi_layout is not None else None),
                                 mynn_initflag=mynn_initflag,
                                 cam6_activation=_cam6_act,
                                 cirrus_aerosol=_cirrus_setup,
+                                cam6_radiation_aerosol=_cam6_rad_aer,
                                 budget_ledger_level_weight=_ledger_weight,
                                 column_mesh=_column_mesh, need_rad=need_rad,
                                 f_land=(_f_land_cells
@@ -14967,6 +15061,12 @@ class ModelDriver:
             _anchors_core = jax.jit(_partial(
                 mpas_surface_anchors, f_land=_f_land_cells, lapse_z=_lapse_z,
                 lapse_K_m=_land_lapse_K_m))
+            # The land tile's own anchor: the full lapse correction, not the
+            # cell blend's land-fraction share of it.
+            _land_anchor_core = None if _f_land_cells is None else jax.jit(
+                _partial(mpas_surface_anchors,
+                         f_land=jnp.ones_like(_f_land_cells),
+                         lapse_z=_lapse_z, lapse_K_m=_land_lapse_K_m))
 
             def _current_skin():
                 return self._ice_T_skin if _ice_skin_on else _T_ice
@@ -14995,6 +15095,20 @@ class ModelDriver:
                 # write and the per-step ice-skin re-anchor both come here).
                 _ts, _ts_o = _anchors_core(_sst, _sic, _current_skin())
                 _dst["T_sfc"] = _ts
+                if _rad_scheme in ("rrtmgp", "ecrad_ifs"):
+                    # Sum upward emitted LW, then reconstruct its radiating pair.
+                    # SIC is relative to the non-land area, as in the
+                    # aerodynamic anchors. Land starts at its own anchor.
+                    _Trad, _eps = land_radiating_surface(
+                        jnp.asarray(_sst).reshape(-1),
+                        jnp.asarray(_sic).reshape(-1), cfg.sfc_emissivity,
+                        _current_skin(), cfg.emissivity_ice)
+                    if _f_land_cells is not None:
+                        _Trad, _eps = land_radiating_surface(
+                            _Trad, _f_land_cells, _eps,
+                            _land_anchor_core(_sst, _sic, _current_skin())[0],
+                            cfg.emissivity_land)
+                    _dst["T_sfc_rad"], _dst["sfc_emissivity"] = _Trad, _eps
                 if _ocean_sfc_on:
                     _dst["T_sfc_ocean"] = _ts_o
                 if _ice_split_on:
@@ -15191,10 +15305,8 @@ class ModelDriver:
         # phase-2b follow-up (see the port plan).
         _land_ml_on = (bool(getattr(cfg, "use_multilayer_land", False))
                        and self._land_ml_state is not None)
-        # The emissivity radiation gives every column without a per-column
-        # one (rrtmgp and ecrad_ifs both read it): the sea part of the
-        # radiating-surface blend keeps it, so ocean/ice radiate as before
-        # (vote V12a, 3-0).
+        # Open-water emissivity; sea ice and land use their own configured
+        # values in _write_sfc_anchors and the interactive land blend below.
         _E_sfc_rad = float(phys_cfg.radiation.rrtmgp.sfc_emissivity)
         # Only rrtmgp / ecrad_ifs take a per-column emissivity; gray keeps
         # its scalar boundary and is not closed (vote V11b, 2-1).
@@ -16672,19 +16784,18 @@ class ModelDriver:
                 _land_T_skin = self._land_T_skin_last = _lw_T
                 _land_albedo_cells = _lw_alb
                 self._land_qsfc_last = _lw_qlast
-                # A checkpoint written before the radiating pair was
-                # persisted: seed it with the held skin T and the radiation's
-                # own emissivity (vote V2a, 3-0) until the first land call.
+                # Legacy checkpoint: use held skin T at the configured land
+                # emissivity until the first land call supplies its pair.
                 _land_Trad_cells = _lw_T if _lw_Trad is None else _lw_Trad
                 _land_emis_cells = (
-                    jnp.full_like(_lw_T, _E_sfc_rad) if _lw_emis is None
+                    jnp.full_like(_lw_T, cfg.emissivity_land) if _lw_emis is None
                     else _lw_emis)
                 if _lw_Trad is None:
                     logger.warning(
                         "  MPAS land window: the checkpoint carries no held "
                         "land radiating pair (written before it was "
                         "persisted); radiation uses the held skin T at the "
-                        "radiation emissivity until the first land call.")
+                        "configured land emissivity until the first land call.")
             # The flux channel exists only with the land beta handoff; its
             # seeds above are replaced by the held solved values when the
             # checkpoint carries them.
@@ -16860,7 +16971,8 @@ class ModelDriver:
                     or self._segment_callback is not None
                     or _cam6_act is not None
                     or _cariolle_monthly is not None
-                    or _cirrus_setup is not None):
+                    or _cirrus_setup is not None
+                    or _cam6_rad_aer is not None):
                 # Anchored on the ABSOLUTE step from the run's day-0 origin:
                 # ``START_DAY + step*DT`` rounds differently from the unbroken
                 # run's ``0 + (start_step+step)*DT`` (1 ulp at step 219 of a
@@ -17112,6 +17224,22 @@ class ModelDriver:
                     _cirrus_held, _forcing["cirrus_aerosol"] = cirrus_aerosol_forcing(
                         cfg.cirrus_aerosol_file, _cirrus_setup, _force_day % NOLEAP_ONE_YR,
                         held=_cirrus_held, cells=_cirrus_cells)
+                if _cam6_rad_aer is not None:
+                    # CAM tracer_data: the two bracketing file records held on
+                    # device, reloaded when the bracket moves; model time on the
+                    # noleap calendar (serial axis = 365 * year + day of year).
+                    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (  # noqa: E501
+                        NOLEAP_ONE_YR, bulk_aerosol_forcing, serial_noleap_days,
+                        strat_aerosol_forcing)
+                    if _cam6_rad_aer.bulk_file is not None:
+                        _cam6_rad_held[0], _forcing["cam6_bulk_aerosol"] = bulk_aerosol_forcing(
+                            _cam6_rad_aer.bulk_file, _force_day % NOLEAP_ONE_YR, _cam6_rad_held[0])
+                    if _cam6_rad_aer.strat_file is not None:
+                        _cam6_rad_held[1], _forcing["cam6_strat_aerosol"] = strat_aerosol_forcing(
+                            _cam6_rad_aer.strat_file,
+                            (_force_day % NOLEAP_ONE_YR if _cam6_rad_aer.strat_file.cyclic
+                             else serial_noleap_days(int(cfg.start_year), _force_day)),
+                            _cam6_rad_held[1])
                 # Surface heat fluxes for the convective diurnal-cycle CAPE
                 # subtraction, which is what delays land storms from noon to
                 # late afternoon.  They are the PREVIOUS step's: turbulence
@@ -17146,22 +17274,17 @@ class ModelDriver:
                         _forcing["T_sfc"] = (
                             (1.0 - _f_land_cells) * _T_sea
                             + _f_land_cells * _land_T_skin)
-                    # Radiating surface (tier-5 U11-1): the sea part (the
-                    # anchor above, at the radiation's own emissivity, as
-                    # before) blended with the land's radiating pair in
-                    # emission-flux space (land_radiating_surface), so the
-                    # radiation's upward LW is the LW the land balanced its
-                    # energy with.  Before the first land call (cold start): the sea anchor
-                    # at E, exactly today's boundary; the keys are always
-                    # present so the forcing pytree never changes structure.
-                    if _land_rad_bc_on and _land_Trad_cells is None:
-                        _forcing["T_sfc_rad"] = _T_sea
-                        _forcing["sfc_emissivity"] = jnp.full_like(
-                            _T_sea, _E_sfc_rad)
-                    elif _land_rad_bc_on:
+                    # Replace the land contribution with its held solved
+                    # pair; the sea contribution retains water/ice emission.
+                    # The cold start already has the configured static pair
+                    # from _write_sfc_anchors, with a stable forcing pytree.
+                    if _land_rad_bc_on and _land_Trad_cells is not None:
+                        _T_rad_sea, _eps_sea = land_radiating_surface(
+                            _sst_day, _sic_day, _E_sfc_rad,
+                            _current_skin(), cfg.emissivity_ice)
                         (_forcing["T_sfc_rad"],
                          _forcing["sfc_emissivity"]) = land_radiating_surface(
-                            _T_sea, _f_land_cells, _E_sfc_rad,
+                            _T_rad_sea, _f_land_cells, _eps_sea,
                             _land_Trad_cells, _land_emis_cells)
                 # Interactive land ALBEDO (same one-step lag as the skin T
                 # above): the multilayer tile's end-of-step albedo already
@@ -17243,15 +17366,15 @@ class ModelDriver:
                     _alb_l = (_land_albedo_cells if _land_albedo_cells
                               is not None else _albedo_land_static)
                     # Land radiates with its own pair (tier-5 U11-1); before
-                    # the first land call, the skin T at the radiation's
-                    # emissivity (main's cold-start rule).
+                    # the first land call, the skin T at the configured land
+                    # emissivity, as in _write_sfc_anchors.
                     if _land_Trad_cells is not None:
                         _T_l_hb = _hc(_land_Trad_cells)
                         _eps_l_hb = _hc(_land_emis_cells)
                     else:
                         _T_l_hb = _hc(_land_T_skin if _land_T_skin is not None
                                       else _forcing["T_sfc"])
-                        _eps_l_hb = _hb_eps
+                        _eps_l_hb = cfg.emissivity_land
                     _alb_l_hb = 0.0 if _alb_l is None else _hc(_alb_l)
                     _bnd = handback_surface_boundary(
                         _fl_hb, _fi_hb, _fk_hb, _T_l_hb,
@@ -18620,6 +18743,11 @@ class ModelDriver:
             if (cfg.turbulence == "none" and cfg.surface_bulk_scheme == "constant"
                 and cfg.physics_parameterization == "none")
             else None)
+        # implicit surface exchange over the interval the tendency is applied
+        # (leapfrog: 2 DT, as the spectral implicit hyperdiffusion; the
+        # Euler start-up step then over-damps, never crosses)
+        _sp_bulk_dt = (2.0 * DT if "leapfrog" in str(getattr(
+            self.model.config, "time_integrator", "ssp_rk3")).lower() else DT)
 
         # Precompute spectral transform constants
         _im_over_a = 1j * self.grid.ms.astype(jnp.float64) / a
@@ -18693,14 +18821,15 @@ class ModelDriver:
 
             if _sp_bulk is not None:
                 from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                    bottom_layer_surface_kick, constant_bulk_surface_fluxes)
+                    bottom_layer_surface_kick, implicit_bulk_surface_fluxes)
                 _zero_low = jnp.zeros_like(T_g[..., -1])
-                _shflx, _ = constant_bulk_surface_fluxes(
+                _dp_low = self.sigma.layer_thickness_dp(p_s_g)[..., -1]
+                _shflx, _ = implicit_bulk_surface_fluxes(
                     T_g[..., -1], _zero_low, u_g[..., -1], v_g[..., -1],
-                    p_full[..., -1], p_s_g, T_sfc, *_sp_bulk)
+                    p_full[..., -1], p_s_g, T_sfc, *_sp_bulk, _dp_low,
+                    _sp_bulk_dt)
                 _dT_low, _, _ = bottom_layer_surface_kick(
-                    _shflx, _zero_low, T_sfc,
-                    self.sigma.layer_thickness_dp(p_s_g)[..., -1])
+                    _shflx, _zero_low, T_sfc, _dp_low)
                 dT_dt_rad = dT_dt_rad.at[..., -1].add(_dT_low)
 
             # Rayleigh friction
@@ -18790,6 +18919,7 @@ class ModelDriver:
             from legoesm.driver.orbit import experiment_orbit
             _orbit_params = experiment_orbit(cfg)
             phys_cfg = PhysicsConfig(
+                module_checkpoint=cfg.physics_module_checkpoint,
                 radiation=RadiationConfig(
                     scheme=_rad_scheme,
                     # cfg.S_0: same constant-solar TSI as the compiled lanes.
@@ -18824,7 +18954,7 @@ class ModelDriver:
             _combined_fn = make_physics(
                 phys_cfg, model_type="spectral_pe", dt=DT,
                 surface_bulk_coeffs=(None if _sp_bulk is None
-                                     else (*_sp_bulk, True)),
+                                     else (*_sp_bulk, True, 1.0, _sp_bulk_dt)),
             )
 
             def _amip_physics_fn(state, grid, sigma_coord, forcing_data=None,
@@ -19561,7 +19691,8 @@ class ModelDriver:
         from legoesm.atmosphere.physics.turbulence.integration import (
             make_surface_bulk_physics)
         from legoesm.forcing.surface_utils import blend_surface_temperature
-        bulk = make_surface_bulk_physics(float(cfg.C_H), float(cfg.C_E))
+        bulk = make_surface_bulk_physics(float(cfg.C_H), float(cfg.C_E), True,
+                                         float(cfg.dycore.dt))
         n_lat, n_lon = int(self.grid.n_lat), int(self.grid.n_lon)
 
         def _flat(x):

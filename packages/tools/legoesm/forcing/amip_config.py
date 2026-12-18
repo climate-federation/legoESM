@@ -118,6 +118,10 @@ class AMIPExperimentConfig(NamedTuple):
     # the AMIP round-trip carries it across a restart.
     bechtold_use_ifs_ascent: bool = False
     # OpenIFS 49r1 methane oxidation water source (flat schema, round-trip).
+    tofd_beljaars: bool = False
+    tofd_sgh30_path: str = ""
+    tofd_sgh30_sha256: str = ""
+    tofd: dict | None = None
     ifs_methox: bool = False
     # OpenIFS 49r1 Cariolle ozone tracer (flat schema, round-trip).
     ifs_ozone_chem: bool = False

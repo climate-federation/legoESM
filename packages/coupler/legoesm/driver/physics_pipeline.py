@@ -2083,13 +2083,15 @@ class PhysicsPipeline:
         # bottom-layer T/q kick when no turbulence scheme owns surface
         # exchange.  If turbulence is active, its TurbulenceOutput.shflx /
         # lhflx overrides the bulk values further below.
+        # Implicit over ``dt`` (the interval this tendency is applied over):
+        # sensible heat never carries the lowest layer past T_sfc.
         from legoesm.atmosphere.physics.turbulence.surface_layer import (
-            bottom_layer_surface_kick, constant_bulk_surface_fluxes)
+            bottom_layer_surface_kick, implicit_bulk_surface_fluxes)
         dp_low = self.sigma_coord.layer_thickness_dp(p_s)[..., -1]
-        shflx, lhflx = constant_bulk_surface_fluxes(
+        shflx, lhflx = implicit_bulk_surface_fluxes(
             T[..., -1], q_v[..., -1], u[..., -1], v[..., -1],
             self.sigma_coord.pressure_at_full(p_s)[..., -1], p_s, T_sfc,
-            _C_H, _C_E)
+            _C_H, _C_E, dp_low, dt)
         evap_sfc = None   # the water flux actually applied to the column (set below)
 
         turb_owns_surface = (
@@ -2191,7 +2193,7 @@ class PhysicsPipeline:
         dT_dt = dT_dt_rad + dT_dt_conv + dT_dt_micro
         dq_v_dt = dq_v_dt_conv + dq_v_dt_micro
 
-        # Apply the explicit bottom-level surface kick from the bulk path OR
+        # Apply the bottom-level surface kick from the (implicit) bulk path OR
         # the coupler override — only when NO scheme owns surface exchange
         # (``not turb_owns_surface``); a turbulence scheme instead receives
         # the prescribed flux as its diffusion bottom BC via the config fold
@@ -4126,6 +4128,8 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         gpoint_checkpoint=getattr(config, 'rrtmgp_gpoint_checkpoint', True),
         column_chunk_size=getattr(config, 'rrtmgp_column_chunk_size', 0),
         overhead_layer=bool(getattr(config, 'rrtmgp_overhead_layer', False)),
+        aerosol_delta_scaling=bool(
+            getattr(config, 'rrtmgp_aerosol_delta_scaling', True)),
         mitchell_ice_file=getattr(config, 'rrtmgp_mitchell_ice_file', ''),
         ice_optics=getattr(config, 'rrtmgp_ice_optics', 'rrtmgp'),
         ice_lw_cap_width=float(getattr(config, 'rrtmgp_ice_lw_cap_width', 0.25)),
@@ -4826,14 +4830,26 @@ def required_microphysics_tracer_slots(
         ) from exc
 
 
-def moisture_registry_for(scheme_name: str, scheme_config=None):
+# Convection schemes that detrain cloud ICE (``dq_i_conv_dt``): a warm-trio
+# microphysics then needs the q_i slot to receive it (issue #2781).
+_ICE_DETRAINING_CONVECTION = ("tiedtke",)
+
+
+def moisture_registry_for(scheme_name: str, scheme_config=None,
+                          convection=None):
     """The driver's tracer registry for a microphysics scheme: the
     warm-rain trio unless the scheme needs the ice/number slots, then the
     full nine (ten, + the snow number N_s, for Morrison's CAM6 MG2 mode --
     pass the run's ``scheme_config``, :func:`registry_scheme_config`).  ONE
     selector for the MPAS lane's driver and the fv3_duo
     column model's slot list, so both carry the same names in the same
-    order (the duo's q_<i> is a slot index)."""
+    order (the duo's q_<i> is a slot index).
+
+    ``convection`` (optional): with ``microphysics='sundqvist'`` and an
+    ice-detraining convection scheme (WRF Tiedtke) the registry is the warm
+    trio plus q_i (slot [3], the full layout's prefix) so the detrained ice is
+    carried and Sundqvist condenses / precipitates it (issue #2781); every
+    other combination is unchanged."""
     from legoesm.core.tracers import (
         TracerInfo, TracerRegistry, make_full_moisture_registry,
         make_moisture_registry)
@@ -4849,6 +4865,9 @@ def moisture_registry_for(scheme_name: str, scheme_config=None):
     if need > warm.n_tracers:
         return make_full_moisture_registry(
             snow_number=need > make_full_moisture_registry().n_tracers)
+    if scheme_name == "sundqvist" and convection in _ICE_DETRAINING_CONVECTION:
+        return TracerRegistry(
+            tracers=make_full_moisture_registry().tracers[:warm.n_tracers + 1])
     return warm
 
 
@@ -4978,12 +4997,15 @@ def thread_morrison_scalars(config, scheme, micro_config):
     _sed_spec = getattr(config, "morrison_specified_nc_droplet_sedimentation",
                         _ExpCfg._field_defaults[
                             "morrison_specified_nc_droplet_sedimentation"])
+    _acc_ice = getattr(config, "morrison_mg2_snow_accretes_ice",
+                       _ExpCfg._field_defaults["morrison_mg2_snow_accretes_ice"])
     for _nm, _v in (("morrison_sed_cfl_substeps", _sed_sub),
                     ("morrison_sed_cfl_substeps_strict", _sed_strict),
                     ("morrison_do_graupel", _graupel),
                     ("morrison_warm_rain_incloud", _incloud),
                     ("morrison_prognostic_droplet_number", _prog_nc),
-                    ("morrison_specified_nc_droplet_sedimentation", _sed_spec)):
+                    ("morrison_specified_nc_droplet_sedimentation", _sed_spec),
+                    ("morrison_mg2_snow_accretes_ice", _acc_ice)):
         if not isinstance(_v, bool):
             raise TypeError(f"{_nm} must be a bool, got {_v!r}")
     if not isinstance(_sed_max, int) or isinstance(_sed_max, bool) or _sed_max < 1:
@@ -5010,6 +5032,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
                 else _prog_nc)
     _sed_spec = (None if _sed_spec is _ExpCfg._field_defaults[
         "morrison_specified_nc_droplet_sedimentation"] else _sed_spec)
+    _acc_ice = (None if _acc_ice is _ExpCfg._field_defaults[
+        "morrison_mg2_snow_accretes_ice"] else _acc_ice)
     _cirrus = getattr(config, "morrison_cirrus_nucleation",
                       _ExpCfg._field_defaults["morrison_cirrus_nucleation"])
     _cirrus = (None if _cirrus == _ExpCfg._field_defaults["morrison_cirrus_nucleation"]
@@ -5021,7 +5045,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
     if (not _touched and _flavor is None and _sed_sub is None
             and _sed_strict is None and _sed_max is None and _graupel is None
             and _wrs is None and _incloud is None and _prog_nc is None
-            and _sed_spec is None and _cirrus is None and _relvar is None):
+            and _sed_spec is None and _cirrus is None and _relvar is None
+            and _acc_ice is None):
         return micro_config
     from legoesm.atmosphere.physics.microphysics.config import (
         apply_microphysics_experiment_flags,
@@ -5036,7 +5061,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_prognostic_droplet_number=_prog_nc,
         morrison_specified_nc_droplet_sedimentation=_sed_spec,
         morrison_cirrus_nucleation=_cirrus,
-        morrison_relvar_scheme=_relvar)
+        morrison_relvar_scheme=_relvar,
+        morrison_mg2_snow_accretes_ice=_acc_ice)
 
 
 def _resolve_microphysics(config):
