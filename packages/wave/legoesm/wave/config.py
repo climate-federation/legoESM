@@ -17,10 +17,14 @@ from typing import Literal, NamedTuple
 
 import numpy as np
 
+from legoesm.core.smooth import validate_smoothing_width
+
 __param_spec__ = {
     "WavePhysicsConfig": {
         "scheme_key": "wave.physics",
-        "excluded": {},
+        "excluded": {
+            "sink_limit_width": "numerics: smoothing width of the empty-bin sink limit",
+        },
         "params": {
             "fachfa": {
                 "units": "1", "bounds": (0.0, 1.0), "tunable_tier": 0,
@@ -160,6 +164,9 @@ class WavePhysicsConfig(NamedTuple):
     facvy: float = 1.0
     facth: float = 1.0
     fdg: float = 1.0
+    # Width, in units of the energy a bin holds, of the smooth turn-off of a
+    # sink that empties the bin. 0 is the hard clip of the WADEN reference.
+    sink_limit_width: float = 0.1
     yfirst: bool = True
     checkpoint_level: str = "none"
 
@@ -249,6 +256,9 @@ class WaveConfig(NamedTuple):
             raise ValueError(
                 f"unknown wave parameterization {self.network.parameterization!r}; "
                 "expected 'mlp' or 'none'")
+        validate_smoothing_width("wave.physics.sink_limit_width", self.physics.sink_limit_width)
+        if self.physics.sink_limit_width > 2:
+            raise ValueError("wave.physics.sink_limit_width must be at most 2")
         if self.physics.checkpoint_level not in ("none", "per_step", "per_phase"):
             raise ValueError(
                 f"unknown wave checkpoint_level {self.physics.checkpoint_level!r}; "

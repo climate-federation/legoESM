@@ -103,12 +103,12 @@ def test_simple_stot_integrator_is_si(tiny_config, tiny_state):
     spectra = jnp.ones_like(tiny_state.spectra) * 0.02
     stot = jnp.ones_like(spectra) * 1e-4
     mask = jnp.ones(tiny_state.mask.shape, dtype=bool)
-    out = simple_stot_integrator(spectra, stot, 3600.0, mask)
+    out = simple_stot_integrator(spectra, stot, 3600.0, mask, 0.0)
     np.testing.assert_allclose(
         np.asarray(out), np.asarray(spectra + stot * 3600.0), rtol=1e-6)
     land = jnp.zeros(tiny_state.mask.shape, dtype=bool)
     np.testing.assert_array_equal(
-        np.asarray(simple_stot_integrator(spectra, stot, 3600.0, land)),
+        np.asarray(simple_stot_integrator(spectra, stot, 3600.0, land, 0.0)),
         np.asarray(spectra))
 
 
@@ -291,7 +291,7 @@ def test_audit_clipping_reports_mass(tiny_config, tiny_state):
         gse=WaveGSEConfig(enabled=False))
     env = prepare_env(config, tiny_state.depth)
     mask = jnp.ones(tiny_state.mask.shape, dtype=bool)
-    out, clipped = model_advance(
+    out, audit = model_advance(
         tiny_state.spectra, jnp.zeros_like(tiny_state.spectra),
         tiny_state.depth[..., None, None], env, config, mask,
         jnp.zeros_like(tiny_state.spectra), stot_advance=sink,
@@ -302,7 +302,7 @@ def test_audit_clipping_reports_mass(tiny_config, tiny_state):
     weight = wave_cell_area(env) * env.quadrature_df * env.dth
     expected = jnp.sum(negative * weight, axis=(1, 2, 3, 4))
     np.testing.assert_allclose(
-        np.asarray(clipped), np.asarray(expected), rtol=1e-6)
+        np.asarray(audit["clipping_mass"]), np.asarray(expected), rtol=1e-6)
 
     raw = sink(tiny_state.spectra, None, None, None)
     np.testing.assert_allclose(jnp.sum(out*weight), jnp.sum(raw*weight), rtol=1e-6)

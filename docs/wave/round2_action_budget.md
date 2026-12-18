@@ -51,6 +51,34 @@ Independent reversions of wind, polar closure, projection and coastal remap
 all fail their targeted tests. Initial projection/Stokes fixture API errors
 are withdrawn as evidence; corrected independent reverts provide the results.
 
+## Limited source step
+
+The released source network asks for more than bins hold everywhere. Measured
+with its trained weights on the NeuralSWM demo (Fujian coast, 1-2 January
+2022, ERA5 wind 0-15 m/s, 1 h steps, 48 steps, 981 interior cells, float32):
+every cell overdraws in some frequency at every step. Restarting each hour
+from the analysed sea, the net request is -34 % of the sea's energy per step, and
+the shortfall of the cell-frequency pools is 23 % of the sea's energy.
+
+| Source step, free 48 h rollout | Wave-height RMSE, mean over hours | last hour |
+| --- | --- | --- |
+| repaid by the conserving borrow (d61705df00) | 1.953 m, energy negative | 1.832 m |
+| limit per cell and frequency | 0.730 m | 0.734 m |
+| limit per frequency-direction bin, hard | 0.269 m | 0.278 m |
+| same, smooth, width 0.1 (default) | 0.269 m | 0.278 m |
+| original clip after every step | 0.269 m | 0.278 m |
+| persistence | 0.385 m | 0.562 m |
+
+Each bin now gives at most what it holds. The sampled widths (0, 0.1,
+0.5, 1, 2) change the mean RMSE by about 0.002 m or less. KNOWN DIFFERENCE from WADEN: at the default width a bin
+keeps up to 1.25 % of its energy when the sink is within 5 % of emptying it;
+`wave.physics.sink_limit_width = 0` is the WADEN clip. Sinks beyond that band
+still have zero gradient: the bin is empty either way.
+
+With `audit_clipping=True` the audit reports `source_variance` (applied) and
+`source_unmet_variance` (requested but not available). The transport steps
+keep the conserving borrow.
+
 Final targeted regression: 23 passed; actual coupled integration: 2 passed.
 Latest runs across 34 modules: 953 passed, 1 skipped (optional external
 NeuralSWM reference), and one unrelated inline-coefficient ratchet failure in

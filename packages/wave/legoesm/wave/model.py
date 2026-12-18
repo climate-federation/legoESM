@@ -159,10 +159,10 @@ class WaveModel(eqx.Module):
         # AGAIN.  The re-injection is what keeps an externally supplied edge
         # ring in the output; dropping it (mask-last) silently loses the ring.
         if audit_clipping:
-            integrated, clipped = integrated
+            integrated, audit = integrated
         output = integrated * mask[..., None, None]
         output = apply_boundary_condition(output, boundary_condition, mask, boundary_mask)
-        return (output, clipped) if audit_clipping else output
+        return (output, audit) if audit_clipping else output
 
 
     @eqx.filter_jit
@@ -173,11 +173,11 @@ class WaveModel(eqx.Module):
                             boundary_condition, boundary_mask=boundary_mask,
                             spatial_phase=state.spatial_phase, audit_clipping=audit_clipping)
         if audit_clipping:
-            spectra, clipped = spectra
+            spectra, audit = spectra
         phase = (jnp.asarray(state.spatial_phase)
                  + spatial_event_count(self.config.time)) % 2
         result = state._replace(spectra=spectra, spatial_phase=phase)
-        return (result, {"clipping_mass": clipped}) if audit_clipping else result
+        return (result, audit) if audit_clipping else result
 
 
 def validate_wave_environment(config: WaveConfig, env: WaveEnv) -> None:

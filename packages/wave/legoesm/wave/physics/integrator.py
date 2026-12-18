@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.conservation import conservative_positive_clip
+from legoesm.core.smooth import smooth_max_c1
 from legoesm.wave.config import WaveConfig
 from legoesm.wave.grid import WaveEnv, wave_cell_area
 from legoesm.wave.physics.boundary import (
@@ -140,14 +141,34 @@ def simple_stot_integrator(
     stot: jax.Array,
     dt: float,
     mask: jax.Array,
+    sink_limit_width: float,
 ) -> jax.Array:
-    """Explicit SI source update: ``spectra + stot * dt``.
+    """Explicit SI source update: ``spectra + stot * dt``, sinks limited locally.
+
+    A sink takes at most the energy its own frequency-direction bin holds; a
+    bin already negative loses nothing more. The removal is then smaller, not
+    repaid from elsewhere. The released source network is trained with such a
+    limit (WADEN clips after the source) and asks for far more than bins hold.
+
+    KNOWN DIFFERENCE from WADEN: the clip turns on smoothly (C1) while the
+    requested sink is within ``sink_limit_width / 2`` of the energy held, and
+    leaves at most ``sink_limit_width / 8`` of it in the bin. Everywhere else,
+    and at width 0, the result is the WADEN clip to roundoff. The spectrum
+    stays nonnegative at any width.
 
     The 0.01 unit bridge from the NeuralSWM-trained source belongs to the
     model adapter, not to this kernel (WADEN integrator.py:143).
     """
     update_term = stot * jnp.asarray(dt, dtype=spectra.dtype)
-    updated_spectra = spectra + update_term
+    updated_spectra = jnp.maximum(spectra + update_term, jnp.minimum(spectra, 0))
+    if sink_limit_width != 0:
+        # Work with the fraction kept. Bins too small to divide by (1e-19 in
+        # fp32) stay hard; the step there is below width/8 of that energy.
+        live = (update_term < 0) & (spectra > float(jnp.finfo(spectra.dtype).tiny)**0.5)
+        held = jnp.where(live, spectra, 1)
+        fraction = 1 + jnp.maximum(jnp.where(live, update_term, 0), -2*held)/held
+        updated_spectra = jnp.where(
+            live, held*smooth_max_c1(fraction, 0.0, sink_limit_width), updated_spectra)
     mask_expanded = jnp.expand_dims(jnp.expand_dims(mask.astype(bool), axis=-1), axis=-1)
     mask_expanded = jnp.broadcast_to(mask_expanded, spectra.shape)
     return jnp.where(mask_expanded, updated_spectra, spectra)
@@ -267,17 +288,18 @@ def _phase_source_integration(
     mask: jax.Array,
     boundary_condition: jax.Array,
     stot_advance: StotAdvanceFn,
-    boundary_update_func, apply_boundary_func, project,
+    boundary_update_func, apply_boundary_func, project, tally,
 ) -> jax.Array:
     def _integrate(s: jax.Array) -> jax.Array:
         s = boundary_update_func(s)
         s = apply_boundary_func(s, boundary_condition, mask)
-        s = stot_advance(s, stot, dt=dt_stot, mask=mask)
-        return project(s)
+        advanced = stot_advance(s, stot, dt=dt_stot, mask=mask)
+        source = tally(advanced - s, stot * dt_stot)
+        return (*project(advanced), source)
 
     return jax.lax.cond(
         should_integrate_stot, _integrate,
-        lambda s: (s, project(jnp.zeros_like(s))[1]), spectra)
+        lambda s: (s, project(jnp.zeros_like(s))[1], tally(jnp.zeros_like(s), jnp.zeros_like(s))), spectra)
 
 
 def _phase_gse_averaging(
@@ -418,7 +440,7 @@ def model_advance(
     y_tendency_fn: TendencyFn = y_tendency,
     th_tendency_fn: TendencyFn = theta_tendency,
     k_tendency_fn: TendencyFn = k_tendency,
-    stot_advance: StotAdvanceFn = simple_stot_integrator,
+    stot_advance: Optional[StotAdvanceFn] = None,
     gse_alleviation: Optional[GSEAlleviationFn] = None,
     boundary_mask: Optional[jax.Array] = None,
     spatial_phase=0,
@@ -433,14 +455,24 @@ def model_advance(
     must have run outside JIT before this call; it needs concrete arrays and
     is not repeated here.
 
+    ``stot_advance`` defaults to :func:`simple_stot_integrator` at
+    ``config.physics.sink_limit_width``; a custom one is used as given.
+
     ``spatial_phase`` must be the phase returned by the previous call (or 0
     for a fresh state); it selects which of X/Y runs first.  With
-    ``audit_clipping=True`` the return is ``(spectra, clipping_mass)``.
-    This is the variance the NAIVE clip would create, not actual creation
-    by the conserving projection and not wave action;
-    otherwise it is the spectrum alone.
+    ``audit_clipping=True`` the return is ``(spectra, audit)``, otherwise the
+    spectrum alone. ``audit`` holds area-integrated variance per batch member:
+    ``clipping_mass``, what a naive clip of the negatives met by the
+    projection would create (not actual creation); ``source_variance``, what
+    the source step really added on active cells (negative: removed);
+    ``source_unmet_variance``, ``stot * dt`` minus that. With the default
+    source step it is the sink that bins could not supply (<= 0 up to
+    roundoff); a custom ``stot_advance`` defines its own meaning.
     """
     config.validate()
+    if stot_advance is None:
+        stot_advance = partial(
+            simple_stot_integrator, sink_limit_width=config.physics.sink_limit_width)
     checkpoint_level = config.physics.checkpoint_level
     if checkpoint_level not in _VALID_CHECKPOINT_LEVELS:
         raise ValueError(
@@ -473,6 +505,14 @@ def model_advance(
         if config.grid.boundary_mode == "physical" else update_absorb_boundary)
     audit_dtype = jnp.float64 if audit_clipping and jax.config.x64_enabled else spectra.dtype
     zero_clipping = jnp.zeros((spectra.shape[0],), dtype=audit_dtype)
+    zero_source = jnp.zeros((2, spectra.shape[0]), dtype=audit_dtype)
+
+    def with_audit(value, clipped, source):
+        if not audit_clipping:
+            return value
+        return value, {"clipping_mass": clipped, "source_variance": source[0],
+                       "source_unmet_variance": source[1]}
+
     # WADEN's clipping wet mask includes depth > 0; the caller's mask alone can
     # disagree with it.
     clipping_mask = mask & (depth[..., 0, 0] > 0)
@@ -489,6 +529,13 @@ def model_advance(
             correction = zero_clipping
         return _conserve_spectral_positivity(value, env, clipping_mask), correction
 
+    def tally(applied, requested):
+        if not audit_clipping:
+            return zero_source
+        weight = (wave_cell_area(env)*env.quadrature_df*env.dth*mask[..., None, None]).astype(audit_dtype)
+        return jnp.stack([jnp.sum(x.astype(audit_dtype)*weight, axis=(1,2,3,4))
+                          for x in (applied, requested - applied)])
+
     x_tendency_fn = partial(
         x_tendency_fn, stencil_mode=config.grid.x_stencil,
         boundary_mask=boundary_mask)
@@ -504,7 +551,7 @@ def model_advance(
     )
     num_steps = schedule["num_steps"]
     if num_steps == 0:
-        return (spectra, zero_clipping) if audit_clipping else spectra
+        return with_audit(spectra, zero_clipping, zero_source)
 
     def _spectral_half(spectra_in: jax.Array, step_idx: jax.Array) -> jax.Array:
         return _phase_spectral_half_step(
@@ -539,7 +586,7 @@ def model_advance(
             stot=stot, dt_stot=dt_stot, mask=mask,
             boundary_condition=boundary_condition, stot_advance=stot_advance,
             boundary_update_func=boundary_update_func,
-            apply_boundary_func=apply_boundary_func, project=project,
+            apply_boundary_func=apply_boundary_func, project=project, tally=tally,
         )
 
     if gse_enabled:
@@ -565,24 +612,25 @@ def model_advance(
         _source = jax.checkpoint(_source)
 
     def _step_body(carry, step_idx):
-        s, clipped = carry
+        s, clipped, source = carry
         s, c1 = _spectral_half(s, step_idx)
         s, c2 = _spatial(s, step_idx)
         s, c3 = _gse(s, step_idx)
         s, c4 = _spectral_half(s, step_idx)
-        s, c5 = _source(s, step_idx)
-        return (s,clipped+c1+c2+c3+c4+c5), None
+        s, c5, applied = _source(s, step_idx)
+        return (s,clipped+c1+c2+c3+c4+c5,source+applied), None
 
     if checkpoint_level == CHECKPOINT_PER_STEP:
         _step_body = jax.checkpoint(_step_body)
 
     step_indices = jnp.arange(num_steps, dtype=jnp.int32)
-    (spectra, clipped), _ = jax.lax.scan(_step_body, (spectra,zero_clipping), step_indices)
+    (spectra, clipped, source), _ = jax.lax.scan(
+        _step_body, (spectra,zero_clipping,zero_source), step_indices)
 
     spectra = boundary_update_func(spectra)
     spectra = apply_boundary_func(spectra, boundary_condition, mask)
     spectra, final_clip = project(spectra)
-    return (spectra, clipped+final_clip) if audit_clipping else spectra
+    return with_audit(spectra, clipped+final_clip, source)
 
 
 __all__ = [

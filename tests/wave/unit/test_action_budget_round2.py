@@ -19,11 +19,11 @@ from jax.test_util import check_grads
 from legoesm.coupler.grid_remap import make_latlon_remapper
 from legoesm.coupler.wave_coupling import wave_remap_grid, wave_to_remap
 from legoesm.driver.coupled_esm_driver import CoupledESMDriver
-from legoesm.wave.config import WaveGSEConfig, WaveTimeConfig
+from legoesm.wave.config import WaveGSEConfig, WavePhysicsConfig, WaveTimeConfig
 from legoesm.wave.grid import prepare_env, wave_cell_area
 from legoesm.wave.indices import stokes_drift
 from legoesm.wave.physics.flux import first_order_flux, quickest_flux, theta_flux
-from legoesm.wave.physics.integrator import model_advance
+from legoesm.wave.physics.integrator import model_advance, simple_stot_integrator
 from legoesm.wave.physics.tendencies import y_tendency
 from tests.wave.unit.test_wave_coupling import _RegularGrid, _global_wave_config
 
@@ -116,7 +116,7 @@ def test_projection_conserves_each_frequency_and_excludes_boundaries():
     out, potential = advance(raw, True)
     before, after = _integrals(expected, env), _integrals(out, env)
     _record('projection', before, after)
-    assert float(potential[0]) > 0  # potential naive creation, not actual creation
+    assert float(potential["clipping_mass"][0]) > 0  # potential naive creation, not actual creation
     _assert_closed(before, after)
     w = wave_cell_area(env)*env.dth
     np.testing.assert_allclose(jnp.sum(out*w, axis=(1, 2, 3)),
@@ -317,3 +317,123 @@ def test_borrow_leaves_one_signed_pools_bitwise_unchanged(sign):
     q = jnp.asarray(sign*rng.random((400, 24)), dtype=jnp.float32)
     w = jnp.asarray(1 + rng.random((400, 24)), dtype=jnp.float32)
     np.testing.assert_array_equal(jax.jit(_signed_borrow)(q, w), q)
+
+
+def _source_case(dtype=jnp.float64):
+    cfg, depth, _, s = _case()
+    depth, s = depth.astype(dtype), s.astype(dtype)
+    env = prepare_env(cfg, depth)
+    cfg = cfg._replace(time=cfg.time._replace(dt_y_s=0, dt_stot_s=1))
+    wet = jnp.ones(depth.shape, dtype=bool).at[:, 0, 0].set(False)
+    s = jnp.where(wet[..., None, None], s, 0)
+    # Cell A: directions 0-1 asked for three times their energy, the rest grow.
+    # Cell B: asked for half. Cell C: asked for all of it (inside the smooth band).
+    stot = jnp.zeros_like(s).at[:, 2, 1, :2].set(-3*s[:, 2, 1, :2]).at[:, 2, 1, 2:].set(.5)
+    stot = stot.at[:, 5, 2].set(-.5*s[:, 5, 2]).at[:, 6, 1].set(-s[:, 6, 1])
+    return cfg, depth, env, s, stot, wet
+
+
+def _advance_source(cfg, depth, env, s, stot, wet, **kwargs):
+    return model_advance(s, stot, depth[..., None, None], env, cfg, wet,
+                         jnp.zeros_like(s), **kwargs)
+
+
+@pytest.mark.parametrize('dtype', [jnp.float64, jnp.float32])
+def test_overdrawing_source_stays_local_and_its_true_removal_closes_the_budget(dtype):
+    cfg, depth, env, s, stot, wet = _source_case(dtype)
+    # Two source events: the audit must add both.
+    cfg = cfg._replace(time=cfg.time._replace(dt_global_s=2))
+    out, audit = _advance_source(cfg, depth, env, s, stot, wet, audit_clipping=True)
+    np.testing.assert_array_equal(out[:, 2, 1, :2], 0)
+    # The same cell's growing directions do not pay for the empty ones.
+    np.testing.assert_allclose(out[:, 2, 1, 2:], s[:, 2, 1, 2:] + 1., rtol=1e-6)
+    assert float(jnp.min(out)) >= 0
+    touched = jnp.zeros(depth.shape, dtype=bool).at[:, 2, 1].set(True).at[
+        :, 5, 2].set(True).at[:, 6, 1].set(True)[..., None, None]
+    np.testing.assert_array_equal(jnp.where(touched, 0, out), jnp.where(touched, 0, s))
+    to64 = lambda x: x.astype(jnp.float64)  # noqa: E731
+    before, after, asked = (_integrals(to64(x), env)['variance_m4'] for x in (s, out, 2*stot))
+    roundoff = 64*np.finfo(dtype).eps*before
+    applied, unmet = (float(audit[k][0]) for k in ('source_variance', 'source_unmet_variance'))
+    assert abs(after - before - applied) <= roundoff
+    assert abs(applied + unmet - asked) <= roundoff
+    assert unmet < 0
+    assert float(audit['clipping_mass'][0]) == 0
+
+
+def test_custom_source_changes_on_land_are_not_audited():
+    cfg, depth, env, s, stot, wet = _source_case()
+    _, audit = _advance_source(
+        cfg, depth, env, s, 0*stot, wet, audit_clipping=True,
+        stot_advance=lambda x, *args, **kwargs: x.at[:, 0, 0].set(7.))
+    assert float(audit['source_variance'][0]) == 0
+
+
+def test_sink_takes_nothing_from_an_already_negative_bin():
+    s = jnp.asarray([-.2, -.2, .1, 0.]).reshape(1, 1, 1, 1, 4)
+    stot = jnp.asarray([-1., .5, -1., -1.]).reshape(s.shape)
+    for width in (0., .1):
+        out = simple_stot_integrator(s, stot, 1., jnp.ones((1, 1, 1), dtype=bool), width)
+        np.testing.assert_allclose(out.ravel(), [-.2, .3, 0., 0.], atol=1e-7)
+
+
+# Requested sink / energy held -> fraction kept by the smooth default minus the
+# WADEN clip: (0.05 - |r|)**2 / 0.2 inside |r| = |1 + x| < 0.05, else 0.
+_SINK_GAPS = {.5: 0., -.5: 0., -.95: 0., -.97: .002, -.98: .0045, -1.: .0125,
+              -1.02: .0045, -1.05: 0., -3.: 0., -1e6: 0.}
+
+
+@pytest.mark.parametrize('ratio', _SINK_GAPS)
+def test_sink_limit_hard_form_and_recorded_smooth_gap(ratio):
+    """RULE 5: width 0 is the WADEN clip; the default misses it by a recorded gap."""
+    width = WavePhysicsConfig().sink_limit_width
+    assert width == .1  # the gaps above are for this default
+    s = jnp.full((1, 1, 1, 1, 1), .3)
+    wet = jnp.ones((1, 1, 1), dtype=bool)
+    clip = jnp.maximum(s + ratio*s, 0)
+    np.testing.assert_array_equal(simple_stot_integrator(s, ratio*s, 1., wet, 0.), clip)
+    smooth = simple_stot_integrator(s, ratio*s, 1., wet, width)
+    np.testing.assert_allclose((smooth - clip)/s, _SINK_GAPS[ratio], rtol=1e-6, atol=1e-12)
+
+
+def test_source_gradients_through_the_smooth_limit():
+    cfg, depth, env, s, stot, wet = _source_case()
+    step = lambda a, b: simple_stot_integrator(a, b, 1., wet, .1)  # noqa: E731
+    x = jnp.asarray([-.5, -.98, -1., -1.02, .5])
+    held = jnp.full((1, 1, 1, 1, 5), .3)
+    one = jnp.ones((1, 1, 1), dtype=bool)
+    check_grads(
+        lambda a, b: simple_stot_integrator(a, b, 1., one, .1), (held, x*held),
+        order=1, modes=('fwd', 'rev'), eps=1e-6)
+    grad = jax.grad(lambda b: jnp.sum(step(s, b)**2))(stot)
+    for cell in ((5, 2), (6, 1)):  # partly drained, and drained inside the band
+        assert float(jnp.min(grad[(0, *cell)])) > 0
+    np.testing.assert_array_equal(grad[:, 2, 1, :2], 0)  # far beyond empty
+
+    grads = [jax.grad(lambda b, c=cfg._replace(physics=cfg.physics._replace(checkpoint_level=level)):
+                      jnp.sum(_advance_source(c, depth, env, s, b, wet)**2))(stot)
+             for level in ('none', 'per_phase')]
+    np.testing.assert_allclose(grads[0], grads[1], rtol=1e-12)
+
+    audit = jax.grad(lambda b: _advance_source(
+        cfg, depth, env, s, b, wet, audit_clipping=True)[1]['source_variance'][0])(stot)
+    assert bool(jnp.all(jnp.isfinite(audit))) and float(jnp.min(audit[:, 5, 2])) > 0
+
+
+@pytest.mark.parametrize('held', [0., 1e-30, 1e-18, 1e-6, 1.])
+def test_smooth_sink_fp32_derivatives_stay_finite(held):
+    s = jnp.full((1, 1, 1, 1, 4), held, dtype=jnp.float32)
+    stot = jnp.asarray([-1., -held, -1e-30, 0.], dtype=jnp.float32).reshape(s.shape)
+    wet = jnp.ones((1, 1, 1), dtype=bool)
+    f = lambda a, b: simple_stot_integrator(a, b, 1., wet, .1)  # noqa: E731
+    out, tangent = jax.jvp(f, (s, stot), (jnp.ones_like(s), jnp.ones_like(s)))
+    grads = jax.grad(lambda a, b: jnp.sum(f(a, b)), argnums=(0, 1))(s, stot)
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in (out, tangent, *grads))
+    assert float(jnp.min(out)) >= 0
+
+
+@pytest.mark.parametrize('width', [-.1, 2.5, float('nan')])
+def test_sink_limit_width_is_validated(width):
+    cfg = _case()[0]
+    with pytest.raises(ValueError, match='sink_limit_width'):
+        cfg._replace(physics=cfg.physics._replace(sink_limit_width=width)).validate()

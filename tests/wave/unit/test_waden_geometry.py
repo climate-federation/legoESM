@@ -94,15 +94,14 @@ def test_clipping_audit_detects_planted_sink(tiny_config, tiny_state):
         gse=WaveGSEConfig(enabled=False),
     )
     env = prepare_env(config,tiny_state.depth)
-    # The integrator is SI: N -> -N after one step. Conservation takes
-    # priority when every bin is negative: no nonnegative spectrum can
-    # retain that signed budget. Source/final projections each audit the
-    # potential naive-clip creation; neither actually creates it.
+    # The integrator is SI and asks for N -> -N. Each bin can only give what
+    # it holds, so the sea empties and the audit reports both halves.
     source = -2*tiny_state.spectra/3600
-    spectrum, clipped = model_advance(tiny_state.spectra, source,
+    spectrum, audit = model_advance(tiny_state.spectra, source,
         tiny_state.depth[...,None,None], env, config, tiny_state.mask,
         jnp.zeros_like(tiny_state.spectra), audit_clipping=True)
-    np.testing.assert_allclose(spectrum, -tiny_state.spectra, rtol=2e-6)
-    np.testing.assert_allclose(
-        clipped, 2*spectral_integral(tiny_state.spectra, env, tiny_state.mask),
-        rtol=2e-6)
+    np.testing.assert_array_equal(spectrum, 0)
+    np.testing.assert_array_equal(audit["clipping_mass"], 0)
+    held = spectral_integral(tiny_state.spectra, env, tiny_state.mask)
+    np.testing.assert_allclose(audit["source_variance"], -held, rtol=2e-6)
+    np.testing.assert_allclose(audit["source_unmet_variance"], -held, rtol=2e-6)
