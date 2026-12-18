@@ -106,7 +106,9 @@ def test_coupled_budgets_and_energy_residual(case):
     dt = 1800.
 
     def inventories(st):
-        air = sp.speedy_global_mass(st, grid, cfg)
+        # WB sigma starts at 0.01: only sum(dsigma)=0.99 is modelled.
+        # The unmodelled cap is not storage in this budget (SPEEDY docs).
+        air = sp.speedy_global_mass(st, grid, cfg) * jnp.sum(sigma.dsigma)
         mass = {k: jnp.sum(w * grid.grid_area[..., None]) / cfg.grav
                 for k, w in sp.speedy_tracer_mass(st, grid, sigma.dsigma).items()}
         return air, mass
@@ -119,7 +121,7 @@ def test_coupled_budgets_and_energy_residual(case):
         lag = state if i == 0 else history.prev
         # Same actual source and lag pressure, not a perturbation of zero.
         gain = 1.0 + i * 0.1
-        expected += dt * sp.speedy_global_mass(lag, grid, cfg) * 1e-10 * gain
+        expected += dt * inventories(lag)[0] * 1e-10 * gain
         kw = {} if i == 0 else dict(
             phys_state_in=ps, rad_tendency_in=rad, step_offset=i)
         history, ps, rad = roll(case, history, n=1, return_phys_state=True,

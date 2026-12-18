@@ -11,8 +11,10 @@ from legoesm.grids import gaussian as gg
 @pytest.mark.parametrize('parity_flip', [False, True])
 def test_synthesis_unique_scatter_value_and_gradient(n_lat, parity_flip):
     n = 5
-    grid = gg.create_gaussian_grid(n, n_lat=n_lat)
-    ms, ls, P = grid.ms, grid.ls, grid.Pnm
+    # Public grids require even latitude counts. The odd kernel arm is
+    # exercised with a sliced matrix and the same valid triangular modes.
+    grid = gg.create_gaussian_grid(n, n_lat=10)
+    ms, ls, P = grid.ms, grid.ls, grid.Pnm[:n_lat]
     coeffs = jnp.arange(ms.size * 2, dtype=jnp.float64).reshape(-1, 2) / 100.
     coeffs = coeffs * (1. + 0.3j)
     diff = np.asarray(ls) - np.asarray(ms)

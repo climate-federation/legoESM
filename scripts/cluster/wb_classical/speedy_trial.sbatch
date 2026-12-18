@@ -33,6 +33,6 @@ for ARM in spectral_pe speedy; do
   "$PY" -u scripts/bench/profile_wb_classical.py \
     --deck config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml \
     --model-sha "$SHA" --devices 2 --mode vg --stage 1 --adjoint-steps 6 \
-    --repeats 5 --dycore "$ARM" --out "$OUT/$ARM.json"
+    --repeats 5 --fp64 --dycore "$ARM" --out "$OUT/$ARM.json"
 done
 printf 'WB_SPEEDY_MATCHED_PAIR_COMPLETE\n'

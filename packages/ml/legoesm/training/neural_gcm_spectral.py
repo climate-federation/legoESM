@@ -1256,7 +1256,8 @@ def spectral_rollout(
         from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
         if speedy_context is None:
             raise ValueError("SPEEDY needs precomputed (operators, config)")
-        if rad_physics_fn is None or not hasattr(physics_fn, "with_phys_state"):
+        if (rad_physics_fn is None or not hasattr(physics_fn, "with_phys_state")
+                or not hasattr(physics_fn, "init_phys_state")):
             raise ValueError("WB SPEEDY requires classical stateful split radiation")
         _speedy_ops, _speedy_cfg = speedy_context
         if isinstance(initial_state, sp.SpeedyCarry):

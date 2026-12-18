@@ -42,3 +42,24 @@ gated stateful carry, selector spectral.dycore=spectral_pe|speedy, same
 January scene, fresh process and five warm calls: Codex YES, VOTE-PENDING.
 Budget before any >1GPUh submission is announced separately. All jobs bb1596,
 only owned submissions monitored/altered; wait for terminal outcomes.
+
+## Source-based correction before matched timing
+
+The WB coordinate starts at sigma=0.01 (vertical.py:create_sigma_coordinate),
+so the modelled-air inventory is sum(dsigma) int ps/g = 0.99 int ps/g.
+The first manufactured test incorrectly used the full column as storage,
+and the full-column mass as the water source weight: its 1% source mismatch
+was an instrument defect, not established dycore leakage. Correct BOTH
+storage and source to the modelled domain; retain the 1e-13 bar. No model
+physics changed. Codex YES, VOTE-PENDING. Prior failures remain archived.
+
+Production policy builds fp32 sigma, while SPEEDY requires fp64 midpoint
+geometry. Matched pair will use the probe's existing --fp64 path in BOTH
+arms, same fp64 sigma and unmodified fresh fp32-record gate then upcast.
+RRTMGP compute_fp32 false in BOTH arms; schemes/parameters remain unchanged.
+This is a common precision diagnostic, not a production mixed-precision
+speedup claim. No relaxed SPEEDY midpoint guard, reconstructed sigma32
+geometry or cache alias. Cold processes, two A100-80 GPUs, 90% pool.
+Expected 3/capped 4 allocated GPU-hours for the pair; no other GPU job will
+be altered. Codex YES; Claude/GLM VOTE-PENDING. Do not silently fall back to
+a different grid, window, physics or trainable set if capacity fails.
