@@ -96,6 +96,66 @@ def _cfg(mode="neural_gcm"):
     )
 
 
+def test_speedy_opt_in_factory_keeps_history_between_leads(monkeypatch):
+    """Exercise the WB adapter itself, with cheap stateful coupled physics."""
+    from collections import namedtuple
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    from legoesm.training import aimip_params
+    from legoesm.training.scale_build import build_mode_components
+    set_policy(PrecisionPolicy.fp64())
+    Memory = namedtuple('Memory', 'surface_T_sfc_override steps')
+
+    def factory(*args, **kw):
+        def nonrad(st, g, s):
+            return jax.tree.map(jnp.zeros_like, st)
+
+        def entry(st, g, s, memory):
+            zero = nonrad(st, g, s)
+            tend = zero._replace(T_hat=zero.T_hat.replace(
+                data=zero.T_hat.data.at[0].set(1e-5*(1.+.1*memory.steps))))
+            return tend, memory._replace(steps=memory.steps+1.)
+
+        nonrad.with_phys_state = entry
+        nonrad.init_phys_state = lambda nc, nl: Memory(jnp.zeros(nc), jnp.array(0.))
+
+        def rad(st, g, s, sim_time_seconds=0., **kw):
+            zero = nonrad(st, g, s)
+            return zero._replace(T_hat=zero.T_hat.replace(
+                data=zero.T_hat.data.at[0].set(1e-6*(1.+sim_time_seconds/86400.))))
+        return nonrad, rad
+
+    monkeypatch.setattr(aimip_params, 'make_aimip_classical_spectral_physics', factory)
+    yml = _yml(n_max=3, dycore='speedy')
+    yml['classical']['rad_update_interval_steps'] = 2
+    _, grid, sigma, params, make_seg, _, _ = build_mode_components(_cfg('physics'), yml)
+    seg = make_seg(params)
+    ic = _synthetic_carry(grid, 8)
+    forcing = dict(T_sfc=jnp.full(grid.n_lat*grid.n_lon, 300.),
+                   sic=jnp.zeros(grid.n_lat*grid.n_lon),
+                   land_frac=jnp.zeros((grid.n_lat, grid.n_lon)),
+                   day_of_year=jnp.array(80.), seconds_of_day=jnp.array(21.*3600.))
+    reference = seg.raw(ic, 4, forcing)
+
+    def same(a, b):
+        for field in ('T', 'u', 'v', 'p_s', 'q_v'):
+            np.testing.assert_allclose(getattr(a, field), getattr(b, field), rtol=1e-10, atol=1e-10)
+
+    same(seg.raw_multi(ic, 2, 2, forcing)[1], reference)
+    original = seg._roll
+
+    def broken(st, *args, **kw):
+        if isinstance(st, sp.SpeedyCarry):
+            st = st._replace(prev=st.curr)
+        return original(st, *args, **kw)
+
+    seg._roll = broken
+    with pytest.raises(AssertionError):
+        same(seg.raw_multi(ic, 2, 2, forcing)[1], reference)
+    with pytest.raises(ValueError, match='unknown WB spectral dycore'):
+        build_mode_components(_cfg('physics'), _yml(n_max=3, dycore='speeedy'))
+
+
 def test_spectral_state_to_carry_roundtrip():
     """carry -> spectral -> carry recovers the physical fields (SH round-trip
     on band-limited-ish smooth inputs) and passes tracers through exactly."""
