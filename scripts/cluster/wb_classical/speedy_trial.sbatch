@@ -30,9 +30,20 @@ OUT="$ROOT/$SLURM_JOB_ID"
 mkdir -p "$OUT"
 for ARM in spectral_pe speedy; do
   export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo_$ARM --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
-  "$PY" -u scripts/bench/profile_wb_classical.py \
+  if "$PY" -u scripts/bench/profile_wb_classical.py \
     --deck config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml \
     --model-sha "$SHA" --devices 2 --mode vg --stage 1 --adjoint-steps 6 \
-    --repeats 5 --fp64 --dycore "$ARM" --out "$OUT/$ARM.json"
+    --repeats 5 --fp64 --dycore "$ARM" --out "$OUT/$ARM.json"; then
+    printf '0\n' > "$OUT/${ARM}_exitcode.txt"
+  else
+    CODE=$?
+    printf '%s\n' "$CODE" > "$OUT/${ARM}_exitcode.txt"
+    printf 'WB_SPEEDY_ARM_FAILED %s %s\n' "$ARM" "$CODE"
+  fi
 done
-printf 'WB_SPEEDY_MATCHED_PAIR_COMPLETE\n'
+if [[ $(cat "$OUT/spectral_pe_exitcode.txt") == 0 && $(cat "$OUT/speedy_exitcode.txt") == 0 ]]; then
+  printf 'WB_SPEEDY_MATCHED_PAIR_COMPLETE\n'
+else
+  printf 'WB_SPEEDY_MATCHED_PAIR_FAILED\n'
+  exit 1
+fi
