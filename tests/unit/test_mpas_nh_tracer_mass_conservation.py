@@ -32,9 +32,10 @@ def _setup(n_tracers_q, fp64_geometry=True, **cfg):
         mesh = mesh._replace(**{
             f: getattr(mesh, f).astype(jnp.float64) for f in mesh._fields
             if getattr(getattr(mesh, f), "dtype", None) == jnp.float32})
-    state, hc, tm = dcmip25_tc1_init_mpas(mesh, n_levels=8, params=HILL)
+    state, hc, tm, base = dcmip25_tc1_init_mpas(mesh, n_levels=8, params=HILL)
     cfg = {"n_acoustic_substeps": 6, "fix_mass": False, **cfg}
-    model = MPASCompressibleEulerModel(mesh, hc, tm, MPASCompressibleEulerConfig(**cfg))
+    model = MPASCompressibleEulerModel(mesh, hc, tm, MPASCompressibleEulerConfig(**cfg),
+                                       base_state=base)
     lat = mesh.latCell[:, None]
     lon = mesh.lonCell[:, None]
     z = (jnp.arange(8) + 0.5)[None, :] / 8
@@ -52,7 +53,7 @@ def _varying(lat, lon, z, dtype):
 
 
 def _tracer_mass(model, state):
-    rho = model.height_coord.rho_ref + state.rho_prime.data
+    rho = model._hc_dyn.rho_ref + state.rho_prime.data
     w = (model.mesh.areaCell[:, None] * model.terrain_metric.jacobian[:, None]
          * model.height_coord.dz[None, :] * rho)
     return jnp.sum(w[..., None] * state.tracers.data, axis=(0, 1))

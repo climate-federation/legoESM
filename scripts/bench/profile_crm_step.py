@@ -76,9 +76,7 @@ from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (  # noqa: 
     plane_compressible_euler_slow_tendencies,
     laplacian_vlast,
 )
-from legoesm.atmosphere.dynamics.gcm.compressible_euler import (  # noqa: E402
-    sponge_profile,
-)
+from legoesm.core.sponge import sponge_profile  # noqa: E402
 from legoesm.grids.plane import create_plane_grid  # noqa: E402
 from legoesm.grids.vertical import (  # noqa: E402
     create_stretched_height_coordinate,

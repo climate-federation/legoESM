@@ -16,11 +16,14 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from legoesm.land.boundary_data.step_updater import (
+    CanopyUpdaterInputs,
     apply_canopy_updater,
     make_step_land_params_updater,
     precompute_canopy_updater,
+    slice_canopy_updater,
 )
 from legoesm.land.canopy import CanopyConfig
 
@@ -193,3 +196,187 @@ def test_every_leaf_agrees_on_glacier_bare_and_vegetated_columns():
     np.testing.assert_allclose(float(lp.ALB_VIS[1]), glac[0])
     assert float(lp.LAI[1]) == 0.0
     assert float(lp.LAI[2]) == 0.0
+
+
+def _stationary_edge_columns():
+    """Single-year (nyear == 1) 6-column fixture exercising every cover edge
+    case at once: vegetated forest, exact PFT tie, NaN entry (uncovered gap),
+    sub-epsilon cover (collapsed to bare PFT 0), glacier, and zero cover."""
+    ncol, npft = 6, N_PFT_CLM5
+    pft = np.zeros((1, ncol, npft), dtype=np.float64)
+    pft[0, 0, _BE] = 1.0                       # col 0: vegetated forest
+    pft[0, 1, _BE] = 0.5
+    pft[0, 1, _C4] = 0.5                       # col 1: exact tie -> first idx
+    pft[0, 2, _BE] = 0.6
+    pft[0, 2, _C4] = np.nan                    # col 2: NaN -> uncovered gap
+    pft[0, 3, _C4] = 1e-8                      # col 3: < _ZERO_COVER_EPS -> bare
+    pft[0, 4, _C4] = 1.0                       # col 4: vegetated but glaciated
+    # col 5: all-zero cover -> bare soil
+    lai = np.zeros((12, ncol, npft), dtype=np.float64)
+    months = np.arange(12.0)
+    lai[:, :, _BE] = (1.0 + 4.0 * np.sin(np.pi * (months + 0.5) / 12.0))[:, None]
+    lai[:, :, _C4] = (0.5 + 1.5 * np.sin(np.pi * (months + 0.5) / 12.0))[:, None]
+    sai = 0.1 * lai
+    htop = np.zeros((12, ncol, npft), dtype=np.float64)
+    htop[:, :, _BE] = 24.0
+    htop[:, :, _C4] = 1.2
+    hbot = 0.25 * htop
+    f_land = np.ones((1, ncol), dtype=np.float64)
+    f_land[:, 4] = 0.1
+    f_glac = np.zeros((1, ncol), dtype=np.float64)
+    f_glac[:, 4] = 0.9
+    z = np.zeros((ncol, 4), dtype=np.float64)
+    return GlobalSurfaceData(
+        sand_frac=jnp.asarray(np.full((ncol, 4), 0.4)),
+        clay_frac=jnp.asarray(np.full((ncol, 4), 0.2)),
+        organic=jnp.asarray(z), bulk_density=jnp.asarray(z),
+        soil_color=jnp.asarray(np.array([2, 5, 7, 9, 3, 12])),
+        cell_area=jnp.ones(ncol),
+        years=jnp.asarray(np.array([2015.0])),
+        f_land=jnp.asarray(f_land), f_lake=jnp.zeros((1, ncol)),
+        f_glacier=jnp.asarray(f_glac),
+        pft_frac=jnp.asarray(pft),
+        months=jnp.arange(12.0),
+        lai_monthly=jnp.asarray(lai), sai_monthly=jnp.asarray(sai),
+        htop_monthly=jnp.asarray(htop), hbot_monthly=jnp.asarray(hbot),
+        config=GlobalSurfaceDataConfig(),
+    )
+
+
+@pytest.mark.parametrize("roots", [None, _ROOTS])
+def test_stationary_precompute_extracts_dom_pft_and_matches_3d_bitwise(roots):
+    """For single-year surfdata (nyear == 1), precompute_canopy_updater must
+    resolve dom_idx once during setup and store 2D (12, ncol) dominant-PFT
+    monthly slices with no argmax left in the traced jaxpr — while reproducing
+    the full 3D (12, ncol, npft) path bit-for-bit on every column edge case."""
+    gsd = _stationary_edge_columns()
+    ncol = 6
+    glac = (0.72, 0.52)
+    theta = jnp.asarray([0.28, 0.12, 0.35, 0.05, 0.20, 0.40])
+
+    pre = precompute_canopy_updater(gsd, glacier_alb=glac, pft_root_params=roots)
+    assert pre.dom_idx is not None and pre.dom_idx.shape == (ncol,)
+    assert pre.pft_years is None and pre.years is None
+    for name in ("lai_monthly", "htop_monthly", "sai_monthly", "hbot_monthly"):
+        assert getattr(pre, name).shape == (12, ncol), name
+
+    # Reference: legacy 3D (dom_idx=None) CanopyUpdaterInputs on the same gsd.
+    legacy = CanopyUpdaterInputs(
+        lai_monthly=jnp.asarray(gsd.lai_monthly),
+        htop_monthly=jnp.asarray(gsd.htop_monthly),
+        sai_monthly=jnp.asarray(gsd.sai_monthly),
+        hbot_monthly=jnp.asarray(gsd.hbot_monthly),
+        soil_color=pre.soil_color, glacier_col=pre.glacier_col,
+        covered=pre.covered,
+        pft_years=jnp.asarray(gsd.pft_frac),
+        years=jnp.asarray(np.asarray(gsd.years, dtype=np.float64)),
+        lut_hc=pre.lut_hc, lut_fc4=pre.lut_fc4, lut_vc3=pre.lut_vc3,
+        lut_vc4=pre.lut_vc4, lut_rz0m=pre.lut_rz0m, lut_rd=pre.lut_rd,
+        lut_isveg=pre.lut_isveg, glac_vis=pre.glac_vis, glac_nir=pre.glac_nir,
+        bare_fb=pre.bare_fb,
+        lut_root_depth=pre.lut_root_depth,
+        lut_theta_wp=pre.lut_theta_wp, lut_theta_fc=pre.lut_theta_fc,
+        dom_idx=None,
+    )
+    wrapper = make_step_land_params_updater(
+        gsd, CanopyConfig(), glacier_alb=glac, pft_root_params=roots)
+    assert isinstance(wrapper.canopy_updater_inputs, CanopyUpdaterInputs)
+
+    # No argmax primitive left in the traced stationary updater.
+    jaxpr = jax.make_jaxpr(apply_canopy_updater)(
+        pre, theta, jnp.asarray(200.0), jnp.asarray(2015.0))
+    assert not any("argmax" in eq.primitive.name for eq in jaxpr.jaxpr.eqns)
+
+    # Stationary pytree still crosses @jax.jit as an argument and agrees
+    # bit-for-bit with the 3D reference across dates and years (compare eager
+    # vs eager and jit vs jit so XLA FMA fusion matches on both sides).
+    jitted = jax.jit(apply_canopy_updater)
+    for doy, year in ((15.0, 2015.0), (200.0, 1850.0), (355.0, 2100.0)):
+        d, y = jnp.asarray(doy), jnp.asarray(year)
+        want_eager = apply_canopy_updater(legacy, theta, d, y)
+        _leaves_equal(want_eager, apply_canopy_updater(pre, theta, d, y))
+        _leaves_equal(want_eager, wrapper(theta, d, y))
+        _leaves_equal(jitted(legacy, theta, d, y), jitted(pre, theta, d, y))
+
+    # Exact tie on col 1 picks the smaller PFT index (_BE < _C4).
+    assert int(pre.dom_idx[1]) == min(_BE, _C4)
+    # Sub-epsilon cover on col 3 collapses to bare soil PFT 0.
+    assert int(pre.dom_idx[3]) == 0
+
+
+def test_stationary_fp32_near_tie_matches_legacy_canopy_parameters():
+    # Finite normalized cover. PFT 3 is one fp32 step below PFT 7.
+    # A host NumPy reduction can round the normalized covers to an exact tie.
+    row = jnp.asarray([
+        0.02153262495994568, 0.05632274970412254, 0.03968055173754692,
+        0.2499999850988388, 0.023596271872520447, 0.026175493374466896,
+        0.011908803135156631, 0.25, 0.05408782884478569,
+        0.004202343989163637, 0.05460027605295181, 0.030746206641197205,
+        0.057298511266708374, 0.04818366467952728, 0.05585244297981262,
+        0.0006213475135155022, 0.015190827660262585,
+    ], dtype=jnp.float32)
+    assert row[3] == jnp.nextafter(row[7], jnp.float32(0))
+
+    gsd = _stationary_edge_columns()
+    pft = jnp.broadcast_to(row, gsd.pft_frac.shape)
+    lai = jnp.zeros_like(gsd.lai_monthly).at[:, :, 3].set(2).at[:, :, 7].set(5)
+    gsd = gsd._replace(pft_frac=pft, lai_monthly=lai, htop_monthly=4 * lai)
+    update = make_step_land_params_updater(gsd, CanopyConfig())
+    legacy = update.canopy_updater_inputs._replace(
+        dom_idx=None, pft_years=pft, years=gsd.years, lai_monthly=lai,
+        htop_monthly=gsd.htop_monthly, sai_monthly=gsd.sai_monthly,
+        hbot_monthly=gsd.hbot_monthly,
+    )
+    args = (jnp.full((pft.shape[1],), 0.2),
+            jnp.asarray(180.0), jnp.asarray(2015.0))
+    for current, reference in ((update, apply_canopy_updater),
+                               (jax.jit(update), jax.jit(apply_canopy_updater))):
+        actual, _ = current(*args)
+        expected, _ = reference(legacy, *args)
+        for field in ("pft_dom", "LAI", "hc"):
+            np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+
+
+def test_transient_precompute_preserves_3d_tables():
+    """Multi-year surfdata (nyear > 1) must keep 3D (12, ncol, npft) monthly
+    tables and pft_years so land-cover transitions still flip dom_idx."""
+    gsd = _mixed_columns()
+    pre = precompute_canopy_updater(gsd)
+    assert pre.dom_idx is None
+    assert pre.pft_years is not None and pre.pft_years.shape == (2, 3, N_PFT_CLM5)
+    assert pre.years is not None and pre.years.shape == (2,)
+    assert pre.lai_monthly.shape == (12, 3, N_PFT_CLM5)
+
+
+@pytest.mark.parametrize("stationary", [True, False])
+@pytest.mark.parametrize("idx", [[0, 2], [0, 2, 0, 2]])
+def test_slice_canopy_updater_matches_gather_bitwise(stationary, idx):
+    """slice_canopy_updater on both stationary and transient inputs — including
+    repeated padding slots from shard_land_columns — must match
+    gather_land_columns of the full-grid updater bit-for-bit."""
+    from legoesm.land.multilayer_land import gather_land_columns
+
+    gsd = _stationary_edge_columns() if stationary else _mixed_columns()
+    ncol = int(gsd.soil_color.shape[0])
+    glac = (0.7, 0.55)
+    theta = jnp.linspace(0.05, 0.40, ncol)
+    pre = precompute_canopy_updater(gsd, glacier_alb=glac, pft_root_params=_ROOTS)
+    idx_jnp = jnp.asarray(idx)
+    sliced = slice_canopy_updater(pre, idx_jnp)
+
+    assert sliced.lai_monthly.shape[1] == len(idx)
+    assert sliced.soil_color.shape == (len(idx),)
+    assert sliced.bare_fb.LAI.shape == (len(idx),)
+    if stationary:
+        assert sliced.dom_idx is not None and sliced.dom_idx.shape == (len(idx),)
+    else:
+        assert sliced.pft_years is not None and sliced.pft_years.shape[1] == len(idx)
+
+    for doy, year in ((15.0, 1850.0), (200.0, 2000.0)):
+        d, y = jnp.asarray(doy), jnp.asarray(year)
+        full_lp, full_lai = apply_canopy_updater(pre, theta, d, y)
+        want_lp = gather_land_columns(full_lp, idx_jnp, ncol)
+        want_lai = full_lai[idx_jnp]
+        got_lp, got_lai = apply_canopy_updater(sliced, theta[idx_jnp], d, y)
+        _leaves_equal(want_lp, got_lp)
+        np.testing.assert_array_equal(np.asarray(want_lai), np.asarray(got_lai))
