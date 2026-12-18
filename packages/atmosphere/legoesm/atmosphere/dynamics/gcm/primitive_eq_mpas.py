@@ -308,6 +308,17 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # p_s exp(phis/(R_d T_ref)) (zero for a balanced isothermal state at T_ref at rest);
     # 0 = raw p_s (the form before 2026-12-17).  The legacy body always diffuses raw p_s.
     ps_del4_t_ref_K: float = 300.0
+    # Own base del2 coefficient of the top sponge [m²/s].  0.0 (default) =
+    # the sponge multiplies ``nu_del2`` as before, byte-identical.  > 0: on
+    # the top ``sponge_del2_top_layers`` levels the del2 viscosity is
+    # ``sponge_del2_base * del2_sponge_multiplier`` INSTEAD of
+    # ``nu_del2 * del2_sponge_multiplier``; levels below keep ``nu_del2``
+    # (0 there when the background Laplacian is off).  With
+    # sponge_del2_base == nu_del2 the tendency is identical to the default.
+    # Model steps require energy_fixer=True for a positive base, so the
+    # dynamics window returns its energy loss as heat before physics.
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    sponge_del2_base: float = 0.0
 
 
 # ============================================================================
@@ -626,23 +637,30 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     # ``vector_laplacian_del2_3d`` call (1 div + 1 curl + 1 grad +
     # 1 tangential-curl difference) per RHS evaluation.  Same exploit
     # as Loop 135 for the latlon ocean K_h+K_bih sharing.
-    # sponge off: the plain scalar coefficient (weak-typed, the form the MPAS
-    # CE used before sharing this helper); on: the per-level multiplier.
+    _base = getattr(config, "sponge_del2_base", 0.0)
+    _sponge_own = _base > 0 and config.sponge_del2_top_layers > 0
+    # Keep main's scalar path for shared CE callers with no sponge.
     if config.sponge_del2_top_layers <= 0:
         def _nu2x(x):
             return config.nu_del2 * x
     else:
-        _nu2 = config.nu_del2 * del2_sponge_multiplier(
-            u_3d.shape[-1], config.sponge_del2_top_layers,
+        _nlev = u_3d.shape[-1]
+        _prof = del2_sponge_multiplier(
+            _nlev, config.sponge_del2_top_layers,
             config.sponge_del2_top_factor).astype(u_3d.dtype)
+        _nu2 = config.nu_del2 * _prof
+        if _sponge_own:
+            _nu2 = jnp.where(jnp.arange(_nlev) < config.sponge_del2_top_layers,
+                             _base * _prof, _nu2)
 
         def _nu2x(x):
             return _nu2[None, :] * x
-    if config.nu_del2 > 0 and config.nu_del4 > 0:
+    _del2_on = config.nu_del2 > 0 or _sponge_own
+    if _del2_on and config.nu_del4 > 0:
         _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
         du_dt_3d = du_dt_3d + _nu2x(_s2(_del2_u))
         du_dt_3d = du_dt_3d - config.nu_del4 * _s4(vector_laplacian_del2_3d(_del2_u, mesh))
-    elif config.nu_del2 > 0:
+    elif _del2_on:
         du_dt_3d = du_dt_3d + _nu2x(_s2(vector_laplacian_del2_3d(u_3d, mesh)))
     elif config.nu_del4 > 0:
         du_dt_3d = du_dt_3d + config.nu_del4 * _s4(vector_laplacian_del4_3d(u_3d, mesh))
@@ -1357,6 +1375,9 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             getattr(sigma_coord, "n_levels", 0),
             where="MPASPrimitiveEquationModel")
         self.config = config or MPASPrimitiveEquationConfig()
+        if self.config.sponge_del2_base > 0 and not self.config.energy_fixer:
+            raise ValueError("sponge_del2_base > 0 requires energy_fixer=True "
+                             "to return damping energy as heat")
         # Owner decision 2026-08-16: conserving form always, and any
         # NON-conserving form must announce itself. Static Python at build
         # time (never in traced code).

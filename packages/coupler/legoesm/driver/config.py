@@ -564,6 +564,15 @@ class DycoreConfig(NamedTuple):
     # measure this base. No production magnitude is established here.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_ps_hyperdiff_scale: float = 1.0
+    # MPAS top sponge with its OWN base del2 coefficient, as a scale on the
+    # same formula as a_h_scale (scale * 3e-3 * dx_min**2 / dt).  0.0 = off:
+    # the sponge multiplies the background del2 (a_h_scale), byte-identical.
+    # > 0: the top mpas_sponge_del2_top_layers levels get this base times the
+    # sponge profile instead, so a_h_scale may be 0 (no del2 below the
+    # sponge).  Equal to a_h_scale = the same tendency as the default.
+    # Positive own bases require energy_fixer=True (damping KE returned as heat).
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    mpas_sponge_del2_base_scale: float = 0.0
 
 
 class EvaluationConfig(NamedTuple):
@@ -2513,6 +2522,9 @@ class ExperimentConfig(NamedTuple):
     # sedimentation with the specified droplet number (MG2 nccons=.true.).
     # Needs morrison_warm_rain_incloud and the specified-droplet mode.
     morrison_specified_nc_droplet_sedimentation: bool = False
+    # MorrisonConfig.mg2_snow_accretes_ice: CAM6 MG2 snow collects cloud ice
+    # (prai/nprai), read only in the CAM6 MG2 mode; default = the leaf (on).
+    morrison_mg2_snow_accretes_ice: bool = True
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
@@ -2638,6 +2650,17 @@ class ExperimentConfig(NamedTuple):
     cf4_pptv: float = 85.0
     cfc11_pptv: float = 220.0
     cfc12_pptv: float = 500.0
+    # APPENDED LAST.  ``PhysicsConfig.module_checkpoint``: each physics module
+    # call under ``jax.checkpoint`` on the hydrostatic and MPAS lanes (gradient
+    # memory; forward values unchanged).  False = no module remat: faster
+    # gradients where memory is not the limit.  The spectral lane's physics
+    # builder does not read it.
+    physics_module_checkpoint: bool = True
+    # APPENDED LAST.  MPAS lane only: RRTMGP optics + RTE solve in float32
+    # under x64 (the dycore stays fp64; ~2x faster forward).  The other lanes
+    # solve RRTMGP in the run precision.  False = fp64 radiation, for gradient
+    # runs (fp32 rounding dominates a multi-step gradient).
+    mpas_rrtmgp_fp32: bool = True
 
     # B15/B16 fields appended to preserve existing positional arguments.
     # Delta-scale the SW aerosol optics before mixing (see
@@ -3497,6 +3520,11 @@ class ExperimentConfig(NamedTuple):
                 f"zm_transport_cloud_tracers must be a bool, got "
                 f"{self.zm_transport_cloud_tracers!r}"
             )
+        for _name in ("physics_module_checkpoint", "mpas_rrtmgp_fp32"):
+            if not isinstance(getattr(self, _name), bool):
+                errors.append(
+                    f"{_name} must be a bool, got {getattr(self, _name)!r} "
+                    "(a quoted YAML string is truthy, not a switch)")
         if not isinstance(self.positivity_after_zm, bool):
             errors.append(
                 f"positivity_after_zm must be a bool, got "
@@ -5091,11 +5119,26 @@ class ExperimentConfig(NamedTuple):
                 "dycore.mpas_sponge_del2_top_layers is wired into the hydrostatic MPAS dycore "
                 f"only; on discretization={d.discretization!r}/model_type={d.model_type!r} "
                 "it would be silently inert")
-        if (isinstance(_spl, int) and _spl > 0
+        _spb = d.mpas_sponge_del2_base_scale
+        if not (isinstance(_spb, (int, float)) and not isinstance(_spb, bool)
+                and math.isfinite(_spb) and _spb >= 0.0):
+            errors.append(
+                f"dycore.mpas_sponge_del2_base_scale must be a finite number >= 0 (got {_spb!r})")
+            _spb = 0.0
+        if _spb > 0 and not d.energy_fixer:
+            errors.append(
+                "dycore.mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
+                "to return damping energy as heat")
+        if _spb > 0 and not (isinstance(_spl, int) and _spl > 0):
+            errors.append(
+                f"dycore.mpas_sponge_del2_base_scale={_spb!r} is silently inert without "
+                "mpas_sponge_del2_top_layers > 0")
+        if (isinstance(_spl, int) and _spl > 0 and not _spb > 0
                 and isinstance(d.a_h_scale, (int, float)) and d.a_h_scale <= 0):
             errors.append(
                 "dycore.mpas_sponge_del2_top_layers > 0 is silently inert when "
-                f"a_h_scale={d.a_h_scale!r} turns the del2 viscosity off; use a_h_scale > 0 "
+                f"a_h_scale={d.a_h_scale!r} turns the del2 viscosity off; use a_h_scale > 0, "
+                "give the sponge its own base (mpas_sponge_del2_base_scale > 0), "
                 "or set mpas_sponge_del2_top_layers=0")
         _dd4s = getattr(d, "mpas_div_damp4_scale", 0.0)
         # Consumers: the hydrostatic MPAS dycore and the lat-lon C-grid PE
@@ -5599,7 +5642,8 @@ class ExperimentConfig(NamedTuple):
                 "false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
-                    "morrison_prognostic_droplet_number"):
+                    "morrison_prognostic_droplet_number",
+                    "morrison_mg2_snow_accretes_ice"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")

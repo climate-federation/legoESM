@@ -163,6 +163,15 @@ def _grid_cell_area(grid, dx_min: float) -> float:
     return float(dx_min) ** 2
 
 
+def mpas_sponge_del2_base(grid, dc: DycoreConfig) -> float:
+    """Own base del2 coefficient [m²/s] of the MPAS top sponge: the ``A_h``
+    formula of :func:`compute_diffusion` with ``mpas_sponge_del2_base_scale``
+    in place of ``a_h_scale`` (same operation order, so equal scales give the
+    bit-identical coefficient).  0.0 when the scale is 0 (off)."""
+    return float(compute_diffusion(
+        grid, dc._replace(a_h_scale=dc.mpas_sponge_del2_base_scale)).A_h)
+
+
 def compute_diffusion(grid, dc: DycoreConfig) -> DiffusionCoeffs:
     """Compute physical diffusion coefficients from grid and config.
 
@@ -247,8 +256,11 @@ _SSP_RK54_REAL_AXIS_LIMIT = 5.33
 
 
 def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
-                               grid, dt: float) -> None:
+                               grid, dt: float, *, mpas_del2_top: float = 0.0) -> None:
     """Warn (no clamp) if an explicit diffusion coeff exceeds the stable max.
+
+    ``mpas_del2_top`` includes the resolved sponge multiplier and replacement
+    base, in m2/s; its order-2 advisory uses the same coefficient picker.
 
     Only the lat-lon C-grid clamps its Laplacian A_h; the biharmonic hyperdiff
     and divergence damping reach the cubed-sphere / MPAS finite-volume dycores
@@ -271,6 +283,7 @@ def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
     checks = []
     if solver_name in _EXPLICIT_HYPERDIFF_SOLVERS:
         checks.append(("hyperdiff (biharmonic)", diff.hyperdiff, 4))
+        checks.append(("MPAS top del2 (m2/s)", mpas_del2_top, 2))
     for name, coeff, order in checks:
         coeff_max = adaptive_hyperdiff_coeff(dx_min, dt, order=order, safety=1.0)
         if coeff > coeff_max:
@@ -278,7 +291,9 @@ def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
                 "Diffusion %s=%.3e for solver %s exceeds the max stable "
                 "coefficient %.3e (grid dx_min=%.1f m, dt=%.1f s) by %.1fx; "
                 "the run may go unstable. Reduce hyperdiff_scale/div_damp_scale "
-                "or dt.",
+                "or a_h_scale/mpas_sponge_del2_base_scale/top_factor. "
+                "For scale-derived del2, changing dt alone leaves its "
+                "diffusive CFL unchanged.",
                 name, coeff, solver_name, coeff_max, dx_min, dt,
                 coeff / coeff_max,
             )
@@ -603,7 +618,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
     _scheme_cfg = registry_scheme_config(config)
-    registry = moisture_registry_for(config.microphysics, _scheme_cfg)
+    registry = moisture_registry_for(config.microphysics, _scheme_cfg,
+                                     convection=config.convection)
     validate_microphysics_tracer_slots(
         config.microphysics, registry.n_tracers,
         context="fv3_duo column lane tracer slots",
@@ -979,7 +995,23 @@ def create_atmosphere_dycore(
     if coeff_grid is None:
         coeff_grid = grid
     diff = compute_diffusion(coeff_grid, dc)
-    warn_if_diffusion_unstable(solver_name, diff, coeff_grid, dc.dt)
+    _sp_base = mpas_sponge_del2_base(coeff_grid, dc) if solver_name == "mpas_primitive_equations" else 0.0
+    _sp_top = 0.0
+    if solver_name == "mpas_primitive_equations":
+        if dc.mpas_sponge_del2_base_scale > 0 and not dc.energy_fixer:
+            raise ValueError("mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
+                             "to return damping energy as heat")
+        _sp_top = ((_sp_base if _sp_base > 0 else diff.A_h)
+                   * dc.mpas_sponge_del2_top_factor
+                   if dc.mpas_sponge_del2_top_layers > 0 else diff.A_h)
+        logger.info(
+            "MPAS del2 sponge: base_scale=%g, resolved base=%g m2/s, top=%g m2/s; "
+            "replacement on %d levels; dx_min=%g m, dt=%g s; "
+            "base = scale * 3e-3 * dx_min^2 / dt (inverse timestep dependence)",
+            dc.mpas_sponge_del2_base_scale, _sp_base if _sp_base > 0 else diff.A_h, _sp_top,
+            dc.mpas_sponge_del2_top_layers, _grid_min_dx(coeff_grid), dc.dt)
+    warn_if_diffusion_unstable(solver_name, diff, coeff_grid, dc.dt,
+                               mpas_del2_top=max(diff.A_h, _sp_top))
 
     logger.info(
         "Atmosphere: model_type=%s, discretization=%s, grid=%s -> %s",
@@ -1211,6 +1243,8 @@ def create_atmosphere_dycore(
             vertical_form=resolve_vertical_form(config),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
+            # The sponge's own base del2 [m2/s] (0 = off, byte-identical).
+            sponge_del2_base=_sp_base,
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
             # vector del2/del4 above damp rotational and divergent modes
             # alike; this one is the piece CAM applies at every level and we
