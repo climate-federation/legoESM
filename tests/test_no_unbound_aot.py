@@ -14,6 +14,9 @@ through ``import jax as j``) except ``jax.export.export`` inside one; and every
 import of ``jax.export`` under any alias.  So a saved ``Lowered`` compiled later,
 under another mode, is flagged at its ``.compile()``.
 
+Not flagged: ``.lower(<args>).as_text()`` in one expression, whose result is a
+string, so no program is kept that could run under a later mode.
+
 Not flagged, by construction: a zero-argument ``.lower()``, which the AST
 cannot tell from ``str.lower()`` (its result only runs after a flagged
 ``.compile()``), and dynamic access (``getattr(jax, "export")``,
@@ -85,6 +88,16 @@ def _routable(node: ast.AST, parent: dict[int, ast.AST]) -> bool:
     return isinstance(node, ast.Call)
 
 
+def _text_only(node: ast.AST, parent: dict[int, ast.AST]) -> bool:
+    """``<...>.lower(<args>).as_text(...)``: only the program's text survives."""
+    above = parent.get(id(node))
+    call = parent.get(id(above))
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "lower"
+            and isinstance(above, ast.Attribute) and above.attr == "as_text"
+            and isinstance(call, ast.Call) and call.func is above)
+
+
 def unbound_aot_lines(source: str) -> list[int]:
     """Lines holding an AOT/export use not routed through ``bind_aot(...)``."""
     tree = ast.parse(source)
@@ -102,6 +115,7 @@ def unbound_aot_lines(source: str) -> list[int]:
     return sorted({
         node.lineno for node in ast.walk(tree)
         if _is_aot(node, jax_names)
+        and not _text_only(node, parent)
         and not (id(node) in bound and _routable(node, parent))})
 
 
@@ -162,3 +176,17 @@ def test_scanner_flags_aliases_and_a_saved_lowering(tmp_path) -> None:
         "blob = bind_aot(j.export.deserialize(b))\n"
     )
     assert unbound_aot_lines(planted.read_text()) == [2, 3, 4, 6, 9, 10]
+
+
+def test_scanner_accepts_only_a_lowering_read_as_text(tmp_path) -> None:
+    planted = tmp_path / "planted.py"
+    planted.write_text(
+        "import jax\n"
+        "text = jax.jit(f).lower(x).as_text()\n"
+        "kept = jax.jit(f).lower(x)\n"
+        "late = kept.as_text()\n"
+        "ran = jax.jit(f).lower(x).compile().as_text()\n"
+        "method = jax.jit(f).lower(x).as_text\n"
+        "traced = jax.jit(f).trace(x).lower().as_text()\n"
+    )
+    assert unbound_aot_lines(planted.read_text()) == [3, 5, 6, 7]
