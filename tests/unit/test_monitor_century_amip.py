@@ -57,6 +57,16 @@ def test_restart_after_blowup_does_not_inflate_the_day(tmp_path):
     assert 34.0 not in set(day)              # the inflated value
 
 
+def test_amip_chain_link_logs(tmp_path):
+    """The AMIP chain writes ``run_link*.log`` whose resume line is
+    ``Loading checkpoint: ...``; the absolute day must include it."""
+    (tmp_path / "run_link1.log").write_text(
+        "Loading checkpoint: /x/seed/checkpoint_day_0365.npz\n"
+        + _log([1.0, 2.0]))
+    day = parse_day_lines(tmp_path, pattern="run_link*.log")[:, 0]
+    np.testing.assert_allclose(day, [366.0, 367.0])
+
+
 def test_no_logs_is_empty_not_error(tmp_path):
     assert parse_day_lines(tmp_path).size == 0
     assert main([str(tmp_path)]) == 0
