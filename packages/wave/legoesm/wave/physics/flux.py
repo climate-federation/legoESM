@@ -90,6 +90,24 @@ def get_stencils(
     )
 
 
+def close_polar_faces(minus, plus, latitude, spacing):
+    """Close actual polar faces after ANY latitude flux/limiter path.
+
+    Stencil padding only selects neighbours; it cannot impose a closed
+    physical face. Regional and Cartesian faces remain as supplied. Latitude
+    and spacing use the WaveEnv (1,1,Nlat,1,1) layout. The caller keeps
+    unmodified faces for Cartesian geometry.
+    Positive flux points toward increasing index, so the divergence remains
+    minus - plus; neither external polar face supplies or removes action.
+    """
+    # Coordinate-roundoff allowance, not a physical boundary width.
+    roundoff = 8 * jnp.finfo(latitude.dtype).eps
+    pole = jnp.abs(latitude) + spacing / 2 >= jnp.pi / 2 - roundoff
+    minus = minus.at[:, :, 0].set(jnp.where(pole[:, :, 0], 0, minus[:, :, 0]))
+    plus = plus.at[:, :, -1].set(jnp.where(pole[:, :, -1], 0, plus[:, :, -1]))
+    return minus, plus
+
+
 def first_order_flux(
     N: jax.Array,
     Cg: jax.Array,

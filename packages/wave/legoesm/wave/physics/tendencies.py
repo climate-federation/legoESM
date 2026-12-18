@@ -17,7 +17,7 @@ import jax.numpy as jnp
 from legoesm.wave.config import WavePhysicsConfig
 from legoesm.wave.grid import WaveEnv
 from legoesm.wave.physics.dispersion import calculate_depth_dispersion_derivative
-from legoesm.wave.physics.flux import get_stencils, quickest_flux
+from legoesm.wave.physics.flux import close_polar_faces, get_stencils, quickest_flux
 
 __physics_contract__ = {
     "summary": (
@@ -136,6 +136,13 @@ def y_tendency(
         **({"mode": stencil_mode} if stencil_mode is not None else {}),
         **({"boundary_mask": boundary_mask} if flux_fn is quickest_flux else {}),
     )
+    # y_metric is R on a sphere, 1 on a Cartesian grid. Apply closure after
+    # the supplied flux function, including its land/prescribed-face fallback.
+    closed_minus, closed_plus = close_polar_faces(
+        fln_negy, fln_posy, env.lat, env.dlat)
+    spherical = env.y_metric != 1
+    fln_negy = jnp.where(spherical, closed_minus, fln_negy)
+    fln_posy = jnp.where(spherical, closed_plus, fln_posy)
     return (fln_negy - fln_posy) / _safe_divisor(dygrid, spectra.dtype, eps)
 
 

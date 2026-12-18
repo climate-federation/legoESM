@@ -194,3 +194,72 @@ def test_action_budget_figure_rejects_mismatched_fixtures(tmp_path):
     corrected['projection']['before']['action_m4_s'] = 20.
     with pytest.raises(ValueError, match='different initial action'):
         plot_budget(rows, corrected, tmp_path/'invalid.png')
+
+
+def test_real_shoreline_sink_is_not_borrowed_back():
+    from legoesm.wave.physics.tendencies import x_tendency
+    cfg, depth, env, s = _case()
+    cfg = cfg._replace(time=cfg.time._replace(dt_x_s=1, dt_y_s=0))
+    wet = jnp.ones(depth.shape, dtype=bool).at[:, 2, :].set(False)
+    depth = jnp.where(wet, depth, 0.)
+    # Incident sea-cell velocities survive at dry faces through the existing
+    # WW3 fallback; dry-cell fields themselves are sanitised by the integrator.
+    env = env._replace(group_velocity=jnp.where(wet[..., None, None], env.group_velocity, 0),
+                       wavenum=jnp.where(wet[..., None, None], env.wavenum, 0))
+    s = jnp.where(wet[..., None, None], s, 0)
+    raw = jnp.where(wet[..., None, None],
+                    s+x_tendency(s, 1., env, cfg.physics, land_mask=wet), 0)
+    out = model_advance(s, jnp.zeros_like(s), depth[..., None, None], env, cfg,
+                        wet, jnp.zeros_like(s))
+    initial, expected, actual = _integrals(s, env), _integrals(raw, env), _integrals(out, env)
+    assert expected['action_m4_s'] < initial['action_m4_s']
+    _assert_closed(expected, actual)
+
+
+def test_stokes_remap_gradient_excludes_dry_cells():
+    cfg, depth, env, s = _case()
+    wave_grid = wave_remap_grid(cfg)
+    ocean = _RegularGrid(lon=wave_grid.lon[::2], lat_v=wave_grid.lat_v[::2], n_lat=2, n_lon=4)
+    remap = SimpleNamespace(o2a=make_latlon_remapper(wave_grid, ocean))
+    wet = jnp.zeros(depth.shape, dtype=bool).at[:, ::2, :].set(True)
+    s = jnp.zeros_like(s).at[..., 0, :].set(.01)
+    # Nonzero dry spectra prove exclusion rather than multiplying a zero.
+    def loss(value):
+        stub = SimpleNamespace(_wave_state=SimpleNamespace(
+            spectra=value, mask=wet, depth=depth), _wave_env=env, _wave_ocean_remap=remap)
+        CoupledESMDriver._stage_wave_stokes(stub)
+        return jnp.sum(stub._wave_stokes)
+    gradient = jax.jit(jax.grad(loss))(s)
+    assert bool(jnp.all(jnp.isfinite(gradient)))
+    assert float(jnp.max(jnp.abs(jnp.where(wet[..., None, None], gradient, 0)))) > 0
+    np.testing.assert_array_equal(jnp.where(wet[..., None, None], 0, gradient), 0)
+
+
+def test_projection_signed_pool_is_continuous_through_zero():
+    from legoesm.wave.physics.integrator import _conserve_spectral_positivity
+    _, depth, env, s = _case()
+    wet = jnp.ones(depth.shape, dtype=bool)
+    # Same spatial area, opposite directions: total crosses zero as a single
+    # positive bin changes. Raw-field fallback below zero would jump by O(1).
+    base = jnp.zeros_like(s).at[0, 0, 0, 0, :].set(-1.)
+    def project(delta):
+        return _conserve_spectral_positivity(
+            base.at[0, 0, 0, 1, :].set(1.+delta), env, wet)
+    for delta in (-1.e-6, 0., 1.e-6):
+        out = project(delta)
+        assert float(jnp.max(jnp.abs(out))) < 2.e-6
+        raw = base.at[0, 0, 0, 1, :].set(1.+delta)
+        w = wave_cell_area(env)*env.quadrature_df*env.dth
+        # Absolute roundoff bound uses total variation, since net action is 0.
+        residual = jnp.sum((out-raw)*w)
+        assert abs(float(residual)) <= 64*np.finfo(float).eps*float(jnp.sum(jnp.abs(raw)*w))
+
+
+def test_polar_face_values_are_zero_without_changing_internal_fluxes():
+    from legoesm.wave.physics.flux import close_polar_faces
+    _, _, env, s = _case()
+    minus, plus = close_polar_faces(s, 2*s, env.lat, env.dlat)
+    np.testing.assert_array_equal(minus[:, :, 0], 0)
+    np.testing.assert_array_equal(plus[:, :, -1], 0)
+    np.testing.assert_array_equal(minus[:, :, 1:], s[:, :, 1:])
+    np.testing.assert_array_equal(plus[:, :, :-1], 2*s[:, :, :-1])

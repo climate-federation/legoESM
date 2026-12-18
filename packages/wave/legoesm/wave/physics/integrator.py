@@ -20,6 +20,7 @@ from typing import Callable, Optional
 import jax
 import jax.numpy as jnp
 
+from legoesm.core.conservation import conservative_positive_clip
 from legoesm.wave.config import WaveConfig
 from legoesm.wave.grid import WaveEnv, wave_cell_area
 from legoesm.wave.physics.boundary import (
@@ -48,7 +49,7 @@ __physics_contract__ = {
         "boundary_condition": "edge spectra; zeros = absorbing",
     },
     "outputs": {"spectra": "updated spectrum after one global step"},
-    "sign_convention": "Updates are added to the spectrum; clipped at zero.",
+    "sign_convention": "Updates are added; positivity borrowing preserves each frequency total.",
     "conserves": ["none"],
     "differentiable": True,
     "reference": "WADEN 46aadc7 src/waden/integrator.py; WW3 manual v6.07 §3.3.",
@@ -354,6 +355,44 @@ def prepare_integration_schedule(
     }
 
 
+def _conserve_spectral_positivity(value, env, wet):
+    """Borrow within each batch/frequency's active spatial/direction pool.
+
+    Conserving E separately at each frequency conserves both variance and
+    action E/omega. Prescribed boundaries and land never donate or receive;
+    their source/sink treatment has already run. Reuses the core helper's
+    piecewise differentiable borrow, positive weights and guarded quotient.
+
+    KNOWN DIFFERENCE from naive WADEN clipping: a net-negative pool uses
+    the same borrow on -E and returns a nonpositive spectrum (non-negativity
+    is infeasible without creating action). Subtracting the two borrowed
+    fields is continuous through zero total, unlike retaining raw mixed-sign
+    input only on the negative side. Tiny pools below the core helper's safe
+    rescale threshold retain signed input. Conservation takes priority.
+    """
+    active = wet[..., None, None]
+    q = jnp.where(active, value, 0)
+    # Normalise the area by a common scale: it cancels in the borrow ratio
+    # and keeps fp32 quotient derivatives away from Earth-area overflow.
+    area = wave_cell_area(env).astype(value.dtype)
+    weight = jnp.broadcast_to(area / jnp.mean(area) * env.dth, value.shape)
+    shape = value.shape
+    q = jnp.moveaxis(q, -1, 1).reshape(shape[0], shape[-1], -1)
+    w = jnp.moveaxis(weight, -1, 1).reshape(q.shape)
+    fixed, _ = conservative_positive_clip(q, w)
+    negative, _ = conservative_positive_clip(-q, w)
+    fixed = fixed - negative
+    positive_mass = jnp.sum(jnp.maximum(q, 0)*w, axis=-1, keepdims=True)
+    negative_mass = jnp.sum(jnp.maximum(-q, 0)*w, axis=-1, keepdims=True)
+    # Mirror the helper's tiny-pool exclusion without creating its bounded
+    # degenerate residual. The larger sign pool supplies a safe denominator.
+    eps_eff = max(1e-30, float(jnp.finfo(value.dtype).tiny)**0.5)
+    fixed = jnp.where(jnp.maximum(positive_mass, negative_mass) > eps_eff, fixed, q)
+    fixed = jnp.moveaxis(fixed.reshape(
+        shape[0], shape[-1], *shape[1:-1]), 1, -1)
+    return jnp.where(active, fixed, value)
+
+
 def model_advance(
     spectra: jax.Array,
     stot: jax.Array,
@@ -383,7 +422,9 @@ def model_advance(
 
     ``spatial_phase`` must be the phase returned by the previous call (or 0
     for a fresh state); it selects which of X/Y runs first.  With
-    ``audit_clipping=True`` the return is ``(spectra, clipping_mass)``;
+    ``audit_clipping=True`` the return is ``(spectra, clipping_mass)``.
+    This is the variance the NAIVE clip would create, not actual creation
+    by the conserving projection and not wave action;
     otherwise it is the spectrum alone.
     """
     config.validate()
@@ -433,7 +474,7 @@ def model_advance(
             correction = jnp.sum(negative*weight, axis=(1,2,3,4))
         else:
             correction = zero_clipping
-        return jnp.maximum(value,0), correction
+        return _conserve_spectral_positivity(value, env, clipping_mask), correction
 
     x_tendency_fn = partial(
         x_tendency_fn, stencil_mode=config.grid.x_stencil,

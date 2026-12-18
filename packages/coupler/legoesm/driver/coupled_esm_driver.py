@@ -604,15 +604,19 @@ class CoupledESMDriver:
 
     def _stage_wave_stokes(self):
         """Diagnose Stokes from the current spectrum and send it to the ocean grid."""
-        from legoesm.coupler.grid_remap import remap_field
+        from legoesm.coupler.grid_remap import masked_conservative_mean
         from legoesm.coupler.wave_coupling import wave_to_remap
         from legoesm.wave import stokes_drift
 
         state = self._wave_state
         magnitude = stokes_drift(
             state.spectra, self._wave_env, state.depth)["stokes_magnitude"][0]
-        self._wave_stokes = remap_field(
-            wave_to_remap(magnitude), self._wave_ocean_remap.o2a)
+        # A dry wave cell carries zero drift but must not dilute a coastal
+        # ocean cell's wet mean. No wet overlap retains the remapper's zero.
+        wet = state.mask[0] & (state.depth[0] > 0)
+        self._wave_stokes, _ = masked_conservative_mean(
+            wave_to_remap(magnitude), wave_to_remap(wet),
+            self._wave_ocean_remap.o2a)
 
     def _step_wave(self, sfc_response, atm_forcing):
         """Advance the wave spectrum one coupling step and stage the Stokes drift.

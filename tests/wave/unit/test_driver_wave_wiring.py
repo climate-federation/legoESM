@@ -108,6 +108,7 @@ def test_step_wave_adds_batch_axis_and_returns_ocean_shaped_stokes(
     class _FakeModel:
         def advance(self, state, env, u10, v10):
             seen["shapes"] = (state.spectra.shape, u10.shape, v10.shape)
+            seen["wind"] = (u10, v10)
             return state
 
     class _Stub:
@@ -137,6 +138,10 @@ def test_step_wave_adds_batch_axis_and_returns_ocean_shaped_stokes(
     spectra_shape, u_shape, v_shape = seen["shapes"]
     assert u_shape == (1, n_lon, n_lat)
     assert v_shape == (1, n_lon, n_lat)
+    # Independent reference, checking the wind that actually reaches advance.
+    expected = -jnp.sqrt(0.1/1.2)/0.4*jnp.log(10./1e-4)
+    assert bool(jnp.allclose(seen["wind"][0], expected, rtol=1e-6))
+    assert bool(jnp.all(seen["wind"][1] == 0))
     assert stub._wave_stokes.shape == (n_lat, n_lon)
 
     # Exercise the same seam with the real integrator as well: the fake model

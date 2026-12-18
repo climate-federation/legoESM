@@ -129,7 +129,7 @@ def neutral_wind_10m(
     rho: jax.Array,
     z0: jax.Array,
     *,
-    kappa: float = constants.kappa,
+    kappa: float = constants.kappa_von_karman,
 ) -> tuple[jax.Array, jax.Array]:
     """Neutral 10 m wind from the surface stress and the reported roughness.
 
