@@ -45,7 +45,7 @@ _AMON_2D = (
     "rtmt", "sfcWind", "tas", "tasmax", "tasmin", "tauu", "tauv", "ts",
     "uas", "vas",
 )
-_AMON_3D = ("cli", "clw", "hur", "hus", "ta", "ua", "va", "wap", "zg")
+_AMON_3D = ("cl", "cli", "clw", "hur", "hus", "ta", "ua", "va", "wap", "zg")
 
 
 def _amon_flux_vars():
@@ -480,7 +480,7 @@ def test_day_table_has_no_invented_variables():
 
 def test_known_deviations_are_exactly_these():
     """The documented deviations may not grow silently."""
-    assert tables.ALEVEL_EMITTED_ON_PLEV == ("cli", "clw")
+    assert tables.ALEVEL_EMITTED_ON_PLEV == ("cl", "cli", "clw")
     assert set(tables.UNITS_DEVIATIONS) == {("Omon", "tos"), ("Omon", "tosga"),
                                            ("Oday", "tos")}
     assert set(tables.LEGACY_TABLE_ALIASES) == {"Aday", "Oyr", "SIyr"}
