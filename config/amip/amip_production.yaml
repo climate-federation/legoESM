@@ -148,6 +148,10 @@ cld_macmic_num_steps: 3     # CAM6 namelist_defaults_cam.xml:1254 (mg2 + clubb_s
 # ---- radiation / clouds / microphysics --------------------------------------
 rrtmgp_aerosol_delta_scaling: true  # owner 2026-12-18: on everywhere; absorption invariant
 radiation: rrtmg            # rrtmgp builder (CAM6 uses RRTMG; same k-lineage)
+# Approved B8/B9: matched per-surface LW emission and coupling boundary.
+sfc_emissivity: 0.98        # open water; retain the production value
+emissivity_ice: 0.97        # constants.emissivity_ice
+emissivity_land: 0.95       # constants.emissivity_land; solved land pair thereafter
 rrtmgp_gas_tables: full     # reference RRTMGP tables (LW g256 / SW g224): RFMIP
                             # forcing error <=0.04 W/m2 vs up to 0.24 with the
                             # reduced g128/g112 set (user approval 2026-11-12)
