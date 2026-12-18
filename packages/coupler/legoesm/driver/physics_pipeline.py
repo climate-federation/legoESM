@@ -5223,6 +5223,7 @@ def apply_surface_flux_config(tc, config):
     sss = getattr(config, "surface_stability_scheme", "dyer1974")
     sus = getattr(config, "surface_unstable_scheme", "native")
     zml = getattr(config, "surface_z_ref_model_level", None)
+    sitl = getattr(config, "sea_ice_tile_law", None)
     # RULE 5 surface-flux widths (Large-Yeager #2241, zeta cap, GFS join): only
     # values that differ from the shared default are injected, so a default run
     # keeps the fast path.
@@ -5269,7 +5270,7 @@ def apply_surface_flux_config(tc, config):
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw):
+            and not qsal and not lyw and sitl is None):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5335,6 +5336,11 @@ def apply_surface_flux_config(tc, config):
         surf = surf._replace(unstable_scheme=sus)
     if lyw:
         surf = surf._replace(**lyw)
+    if sitl is not None:
+        # MPAS split's ice-tile law (#1320 stage 2).  None = the experiment
+        # said nothing, so a turbulence override's own value stands; any
+        # stated value (incl. an explicit "ocean") wins.
+        surf = surf._replace(sea_ice_tile_law=sitl)
     return tc._replace(**{tc.scheme: sub._replace(surface=surf)})
 
 
