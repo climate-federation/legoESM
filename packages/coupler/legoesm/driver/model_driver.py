@@ -17732,8 +17732,16 @@ class ModelDriver:
                               else _albedo_land_static if _albedo_land_static is not None
                               else _forcing.get("sfc_albedo", phys_cfg.radiation.gray.sfc_albedo))
                     _sw_p = _presc_diag("sw_down_sfc") * (1.0 - _alb_p)
-                    _lw_p = _E_land_presc * (_presc_diag("lw_down_sfc")
-                               - constants.sigma_sb * _land_T_skin ** 4)
+                    # The solver's surface emission (band Planck tables, not
+                    # exactly sigma T^4), shared by the tiles in proportion to
+                    # eps T^4: their net longwave sums to the solver's own.
+                    _eps_p = _forcing.get("sfc_emissivity", _E_land_presc)
+                    _T_p = _forcing.get("T_sfc_rad", _forcing["T_sfc"])
+                    _emit_p = (_eps_p * _presc_diag("lw_down_sfc")
+                               - _presc_diag("lw_net_sfc"))
+                    _lw_p = _E_land_presc * (
+                        _presc_diag("lw_down_sfc")
+                        - _emit_p / _eps_p * (_land_T_skin / _T_p) ** 4)
                     _presc_radiation_held = (_sw_p, _lw_p)
                 if _presc_radiation_held is None:
                     raise ValueError("prescribed land budget needs an initial radiation solve")

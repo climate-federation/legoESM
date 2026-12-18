@@ -87,17 +87,19 @@ def _run(tmp_path, monkeypatch, name, **kw):
     if sst_sic is not None:
         driver.get_sst_sic = lambda day: sst_sic
     seen = []
-    lw_net_received = []
+    net_received, ice_skin = [], []
     radiation_received = []
     step0 = driver.model.step
 
     def _spy(state, dt, *a, forcing=None, **k):
         seen.append({key: np.asarray(v) for key, v in (forcing or {}).items()
                      if hasattr(v, "shape")})
+        skin = getattr(driver, "_ice_T_skin", None)
+        ice_skin.append(cfg.T_ice if skin is None else np.asarray(skin).reshape(-1))
         result = step0(state, dt, *a, forcing=forcing, **k)
         sd = driver.model._sfc_diag
         radiation_received.append(tuple(np.asarray(sd[i].data) for i in (8,9)))
-        lw_net_received.append(np.asarray(sd[1].data))
+        net_received.append(tuple(np.asarray(sd[i].data) for i in (0, 1)))
         return result
 
     monkeypatch.setattr(driver.model, "step", _spy)
@@ -105,7 +107,7 @@ def _run(tmp_path, monkeypatch, name, **kw):
     jax.effects_barrier()
     driver._test_kernel_received = received
     driver._test_radiation_received = radiation_received
-    driver._test_lw_net_received = lw_net_received
+    driver._test_net_received, driver._test_ice_skin = net_received, ice_skin
     monkeypatch.undo()
     return driver, seen
 
@@ -350,23 +352,34 @@ def test_radiation_gets_the_area_sum_of_land_ice_and_water_emission(tmp_path, mo
         set_policy(policy)
     f, sst, sic = np.asarray(drv._f_land), np.asarray(sst), np.asarray(sic)
     assert f.size == n and len(sent) == 3
-    sb, t_ice = constants.sigma_sb, drv.config.T_ice
-    want = sb * (f * e_l * _TS ** 4 + (1 - f) * (
-        sic * e_i * t_ice ** 4 + (1 - sic) * e_w * sst ** 4))
+    sb = constants.sigma_sb
     eps = f * e_l + (1 - f) * (sic * e_i + (1 - sic) * e_w)
-    ledger = 0.0
-    for forcing, (sw, lw), lw_net in zip(sent, drv._test_radiation_received,
-                                         drv._test_lw_net_received):
+    ledger = land_net = 0.0
+    for forcing, (sw, lw), (sw_net, lw_net), t_ice in zip(
+            sent, drv._test_radiation_received, drv._test_net_received,
+            drv._test_ice_skin):
+        land = f * e_l * sb * _TS ** 4
+        want = land + sb * (1 - f) * (
+            sic * e_i * t_ice ** 4 + (1 - sic) * e_w * sst ** 4)
         np.testing.assert_allclose(forcing["sfc_emissivity"], eps, rtol=1e-12)
         np.testing.assert_allclose(
             eps * sb * forcing["T_sfc_rad"] ** 4, want, rtol=1e-12)
         # what the solver actually emitted: absorbed downwelling minus net
-        gap = (eps * lw - lw_net) / want - 1.0
+        emitted = eps * lw - lw_net
+        gap = emitted / want - 1.0
         print("SOLVER_EMISSION_RELATIVE_GAP", np.abs(gap).max())
         assert np.abs(gap).max() < 1e-3
-        ledger = ledger + 600.0 * f * (sw * (1 - _ALB) + e_l * (lw - sb * _TS ** 4))
-    np.testing.assert_allclose(np.asarray(drv._prescribed_land_budget)[4], ledger,
-                               rtol=1e-10, atol=1e-6)
+        np.testing.assert_allclose(sw_net, (1 - forcing["sfc_albedo"]) * sw,
+                                   rtol=1e-12, atol=1e-10)
+        ledger = ledger + 600.0 * (f * (sw * (1 - _ALB) + e_l * lw)
+                                   - emitted * land / want)
+        land_net = land_net + 600.0 * (sw_net + lw_net)
+    booked = np.asarray(drv._prescribed_land_budget)[4]
+    np.testing.assert_allclose(booked, ledger, rtol=1e-12, atol=1e-7)
+    # an all-land cell: the reservoir gets exactly the solver's net radiation
+    closure = np.abs(booked - land_net)[f == 1].max() / 1800.0
+    print("LAND_RADIATION_CLOSURE_W_M2", closure)
+    assert closure < 1e-10
 
 
 def test_ecrad_ifs_is_refused_with_prescribed_land():
