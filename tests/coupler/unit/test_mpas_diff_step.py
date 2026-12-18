@@ -481,6 +481,9 @@ def test_stack_windows_refusals(two_windows):
     with pytest.raises(ValueError, match="state differs"):
         stack_windows([e0, dict(e1, state=e1["state"]._replace(
             T=e1["state"].T.replace(data=e1["state"].T.data[:-1])))], 3)
+    with pytest.raises(ValueError, match="state differs"):
+        stack_windows([e0, dict(e1, state=e1["state"]._replace(
+            T=e1["state"].T.replace(data=e1["state"].T.data.astype(jnp.float32))))], 3)
     with pytest.raises(ValueError, match="no exports"):
         stack_windows([], 3)
 
@@ -508,6 +511,25 @@ def test_stack_windows_refuses_another_physics_coefficient(two_windows):
         gray=gray._replace(tau_equator=gray.tau_equator * (1.0 + 1e-6))))
     rebuilt = dict(e1, physics_fn=e1["build_physics"](changed))
     with pytest.raises(ValueError, match="export 1 computes a different step"):
+        stack_windows([e0, rebuilt], N_SCHED)
+
+
+def test_stack_windows_refuses_another_derivative_configuration(two_windows, monkeypatch):
+    """The primal digest cannot establish derivative-policy equivalence;
+    check the actual rebuilt closure, not its stale exported config."""
+    e0, e1 = two_windows
+    for key in ("physics_fn", "physics_fn_norad", "physics_fn_held"):
+        assert e0[key].physics_gradient_config == e0["phys_cfg"].gradient
+    cfg = e1["phys_cfg"]
+    changed = cfg._replace(gradient=cfg.gradient._replace(stop_condensate=True))
+    rebuilt = dict(e1, physics_fn=e1["build_physics"](changed))
+    assert rebuilt["phys_cfg"] is cfg
+    assert rebuilt["physics_fn"].physics_gradient_config == changed.gradient
+    # Plant the documented primal-only digest collision, independently of
+    # whether this JAX version also changes incidental lowering text.
+    import legoesm.driver.mpas_diff_step as mds
+    monkeypatch.setattr(mds, "_step_program", lambda *args: "same-primal")
+    with pytest.raises(ValueError, match="different step derivative configuration"):
         stack_windows([e0, rebuilt], N_SCHED)
 
 
@@ -594,12 +616,22 @@ def test_physics_module_checkpoint_switch(runs, tmp_path):
     assert counts[0] > counts[1], counts
     for a, b in zip(_fields(outs[0]), _fields(outs[1])):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    # B36: certify derivatives as well as primal values, across cadence
+    # branches and under both per-step and binomial checkpoint schedules.
+    for kw in ({"checkpoint": True}, {"schedule": "binomial", "checkpoints": 2}):
+        gradients = [jax.jit(jax.grad(segment_loss(e, n_steps=10, **kw)))(s0.T.data)
+                     for e in (exp, off)]
+        scale = float(jnp.max(jnp.abs(gradients[1])))
+        assert scale > 0.0
+        np.testing.assert_allclose(gradients[0], gradients[1], rtol=0.0,
+                                   atol=GRAD_TOL * scale)
 
 
 @pytest.mark.parametrize("fp32", [True, False])
-def test_mpas_rrtmgp_fp32_switch_reaches_the_radiation(tmp_path, fp32):
+def test_mpas_rrtmgp_fp32_switch_reaches_the_radiation(tmp_path, fp32, caplog):
     """mpas_rrtmgp_fp32 selects the RRTMGP solve precision on the MPAS lane
     (default True = fp32; False = fp64 radiation for gradient runs)."""
     exp = _driver(tmp_path, f"rrtmgp_{fp32}", radiation="rrtmgp",
                   mpas_rrtmgp_fp32=fp32).export_mpas_step()
     assert exp["phys_cfg"].radiation.rrtmgp.compute_fp32 is fp32
+    assert ("fp32 RRTMGP rounding can dominate window gradients" in caplog.text) is fp32

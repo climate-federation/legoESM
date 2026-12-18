@@ -13819,6 +13819,11 @@ class ModelDriver:
             raise RuntimeError(
                 f"export_mpas_step: the run loop ended with {status!r} before "
                 "its first step (zero-length run?)")
+        rad = out["phys_cfg"].radiation
+        if rad.scheme == "rrtmgp" and rad.rrtmgp.compute_fp32:
+            logger.warning(
+                "export_mpas_step: fp32 RRTMGP rounding can dominate window "
+                "gradients; use --no-mpas-rrtmgp-fp32 for gradient checks.")
         return out
 
     def _column_daily_forcing_active(self) -> bool:

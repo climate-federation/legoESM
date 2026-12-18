@@ -1887,6 +1887,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     physics_fn = wrap_physics_fn(physics_fn, _grad)
     if physics_cadence == "write":
         physics_fn = _with_physics_cache(physics_fn, physics_cadence_steps)
+    # Host-side batching must compare the policy the closure actually uses,
+    # including after a rebuild with a stale exported PhysicsConfig.
+    physics_fn.physics_gradient_config = _grad
     return physics_fn
 
 

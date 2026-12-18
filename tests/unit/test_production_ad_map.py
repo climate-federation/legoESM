@@ -436,8 +436,19 @@ def test_window_check_holds_each_path_against_its_own_fd(
     g = {k: 2.0 * v * fac ** 2 for k, v in xb.items()}
     if bad_window is not None:
         g["T"] = g["T"].at[bad_window].multiply(1.02)
-    pam.window_check(exps, g, np.asarray(fwd(xb)), 4, {}, [0, 1],
-                     fwd_batch=fwd, h=1e-2)
+    # A deliberately large ulp floor must not hide a resolvable FD error.
+    real_grad_diff = pam.grad_diff
+    def large_floor(got, ref):
+        metrics = real_grad_diff(got, ref)
+        for v in metrics.values():
+            v["norm_rel"] = 1.0
+        return metrics
+    monkeypatch.setattr(pam, "grad_diff", large_floor)
+    verdicts = pam.window_check(exps, g, np.asarray(fwd(xb)), 4, {}, [0, 1],
+                               fwd_batch=fwd, h=1e-2)
+    assert all(v["verdict"] == ("FAIL" if v["window"] == bad_window else "PASS")
+               for v in verdicts)
+    monkeypatch.setattr(pam, "grad_diff", real_grad_diff)
     out = capsys.readouterr().out.splitlines()
     fd = [json.loads(ln[len("FD_CHECK "):]) for ln in out
           if ln.startswith("FD_CHECK ")]
@@ -472,6 +483,14 @@ def test_grad_diff_metrics():
     np.testing.assert_allclose(d["max_rel"], 1.0)
     np.testing.assert_allclose(d["norm_rel"], 1.0 / np.sqrt(2.0))
     np.testing.assert_allclose(d["cos"], 3.0 / (np.sqrt(5.0) * np.sqrt(2.0)))
+    for scale in (1e-200, 1e200):
+        scaled = pam.grad_diff({"a": np.array([1.0, 2.0]) * scale},
+                               {"a": np.ones(2) * scale})["a"]
+        for key in d:
+            np.testing.assert_allclose(scaled[key], d[key], rtol=1e-14)
+    tiny_gap = pam.grad_diff({"a": np.array([1.0, 1e-200])},
+                             {"a": np.array([1.0, 0.0])})["a"]
+    np.testing.assert_allclose(tiny_gap["norm_rel"], 1e-200, rtol=1e-14, atol=0.0)
 
 
 def test_parser_check_windows():
@@ -490,7 +509,7 @@ def test_parser_check_window_ids():
     assert a.check_window_ids == "0,5,7"
 
 
-def test_ulp_draws_bound_the_family_wise_false_fail_rate():
+def test_ulp_draws_use_nominal_rank_test_allocation():
     # #2679 vote: K + 1 = n_tests / 5 %  (2 windows x {T, q_v} -> K = 79)
     assert pam.ulp_draws_for(4) == 79
     assert pam.ulp_draws_for(1) == 19
@@ -527,3 +546,76 @@ def test_one_ulp_seeds_are_distinct_and_reproducible():
         assert len(np.unique(y)) == 2
     z = pam.one_ulp({"q_v": jnp.zeros(8)}, 3)["q_v"]
     assert np.all(np.abs(np.asarray(z)) == np.nextafter(0.0, 1.0))
+
+
+@pytest.mark.parametrize("got, expected, cosine", [
+    ([0.0, 0.0], 0.0, 1.0), ([0.0, 1.0], float("inf"), 0.0),
+])
+def test_grad_diff_zero_reference(got, expected, cosine):
+    import numpy as np
+    d = pam.grad_diff({"a": np.array(got)}, {"a": np.zeros(2)})["a"]
+    for key in ("max_rel", "norm_rel"):
+        assert np.isnan(d[key]) if np.isnan(expected) else d[key] == expected
+    assert np.isnan(d["cos"]) if np.isnan(cosine) else d["cos"] == cosine
+
+
+@pytest.mark.parametrize("ids", [[0, 2], [0, 0, 2]])
+def test_window_check_rejects_forward_loss_error(monkeypatch, capsys, ids):
+    import json
+    import legoesm.driver.mpas_diff_step as mds
+    monkeypatch.setattr(mds, "mpas_segment", lambda e, s, p, n, **kw: (s, p))
+    monkeypatch.setattr(pam, "_with_x", lambda s, x: x)
+    monkeypatch.setattr(pam, "_state_x", lambda s: s)
+    monkeypatch.setattr(pam, "_proj_loss", lambda s: jnp.sum(s["T"] ** 2))
+    exps = [dict(state={"T": jnp.ones(2)}, phys_state=None)] * 3
+    rows = pam.window_check(exps, {"T": jnp.full((3, 2), 2.0)},
+                            [2.0, 2.0, 2.1], 1, {}, ids)
+    assert [r["verdict"] for r in rows] == ["FAIL" if b == 2 else "PASS" for b in ids]
+    assert not rows[-1]["forward_ok"]
+    coverage = next(json.loads(ln.removeprefix("WINDOW_COVERAGE "))
+                    for ln in capsys.readouterr().out.splitlines()
+                    if ln.startswith("WINDOW_COVERAGE "))
+    assert coverage == dict(checked=ids, unchecked=[1], scope="selected_subset")
+
+
+@pytest.mark.parametrize("fds, noise, expected", [
+    ({"1e-2": 2.0, "1e-3": 2.0}, 0.0, "FAIL"),
+    ({"1e-2": 2.0, "1e-3": 2.0}, 1.0, "INCONCLUSIVE"),
+    ({"1e-2": 2.0, "1e-3": 3.0}, 0.0, "INCONCLUSIVE"),
+    ({"1e-3": 2.0}, 0.0, "INCONCLUSIVE"),
+    ({"1e-2": float("nan"), "1e-3": 2.0}, 0.0, "FAIL"),
+])
+def test_fd_resolution_decides_only_consistent_sweeps(fds, noise, expected):
+    row = pam.print_fd_check("batched", 0, "gap", 1.0, 2.0, fds, noise)
+    assert row["fd_status"] == expected
+
+
+
+def test_window_check_fd_below_loss_quantum_is_inconclusive(monkeypatch, capsys):
+    """The correct derivative is four, but adding it to a huge constant
+    hides every FD perturbation. Zero input-ulp response is not zero noise."""
+    import json
+    import numpy as np
+    import legoesm.driver.mpas_diff_step as mds
+    monkeypatch.setattr(mds, "mpas_segment", lambda e, s, p, n, **kw: (s, p))
+    monkeypatch.setattr(pam, "_with_x", lambda s, x: x)
+    monkeypatch.setattr(pam, "_state_x", lambda s: s)
+    monkeypatch.setattr(pam, "_proj_loss", lambda s: 1e20 + jnp.sum(s["T"] ** 2))
+    monkeypatch.setattr(pam, "check_directions",
+                        lambda x: {"T": {"T": jnp.ones_like(x["T"])}})
+    monkeypatch.setattr(pam, "H_SWEEP", (10.0, 1.0, 0.1))
+    xb = {"T": jnp.ones((1, 2))}
+    fwd = jax.vmap(lambda x: 1e20 + jnp.sum(x["T"] ** 2))
+    rows = pam.window_check(
+        [dict(state={"T": xb["T"][0]}, phys_state=None)],
+        {"T": 2.0 * xb["T"]}, np.asarray(fwd(xb)), 1, {}, [0],
+        fwd_batch=fwd, h=1e-2)
+    assert rows[0]["verdict"] == "PASS"
+    checks = [json.loads(line.removeprefix("FD_CHECK "))
+              for line in capsys.readouterr().out.splitlines()
+              if line.startswith("FD_CHECK ")]
+    assert len(checks) == 2
+    for row in checks:
+        assert row["ad"] == 4.0 and set(row["fd"].values()) == {0.0}
+        assert row["fd_status"] == "INCONCLUSIVE"
+        assert min(row["fd_rounding"].values()) > abs(row["ad"])

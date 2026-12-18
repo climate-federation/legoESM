@@ -692,11 +692,35 @@ def grad_diff(got, ref):
     for k in ref:
         r = np.asarray(ref[k], np.float64).ravel()
         g = np.asarray(got[k], np.float64).ravel()
-        d = g - r
-        nr, ng = np.linalg.norm(r), np.linalg.norm(g)
-        out[k] = dict(max_rel=float(np.max(np.abs(d)) / np.max(np.abs(r))),
-                      norm_rel=float(np.linalg.norm(d) / nr),
-                      cos=float(r @ g / (nr * ng)))
+        finite = np.all(np.isfinite(r)) and np.all(np.isfinite(g))
+        if not finite:
+            out[k] = dict(max_rel=float("nan"), norm_rel=float("nan"),
+                          cos=float("nan"))
+            continue
+        mr, mg = np.max(np.abs(r)), np.max(np.abs(g))
+        if mr == 0.0:
+            rel = 0.0 if mg == 0.0 else float("inf")
+            out[k] = dict(max_rel=rel, norm_rel=rel,
+                          cos=1.0 if mg == 0.0 else 0.0)
+        else:
+            # Scale norms so tiny nonzero leaves cannot masquerade as zero.
+            # Keep direct subtraction for close values: normalizing before
+            # subtracting would corrupt the one-ulp sensitivity metric.
+            rs = r / mr
+            nr = np.linalg.norm(rs)
+            common = max(mr, mg)
+            with np.errstate(over="ignore"):
+                delta = g - r
+                delta = (delta / common if np.all(np.isfinite(delta))
+                         else g / common - r / common)
+                ratio = common / mr
+                md = np.max(np.abs(delta))
+                max_rel = float(md * ratio)
+                norm_rel = (float(max_rel * (np.linalg.norm(delta / md) / nr))
+                            if md else 0.0)
+            gs = g / mg if mg else g
+            cos = float(rs @ gs / (nr * np.linalg.norm(gs))) if mg else 0.0
+            out[k] = dict(max_rel=max_rel, norm_rel=norm_rel, cos=cos)
     return out
 
 
@@ -748,21 +772,30 @@ def one_ulp(x, seed=0):
             for j, (k, a) in enumerate(sorted(x.items()))}
 
 
-FAMILY_FALSE_FAIL = 0.05   # #2679 vote: family-wise false-fail rate of the verdict
+FAMILY_FALSE_FAIL = 0.05   # nominal rank-test draw allocation; not a proven error rate
+LOSS_RTOL = 1e-8
+LOSS_ATOL = 1e-12
+FD_RTOL = 1e-5
+FD_ATOL = 1e-10
 
 
 def ulp_draws_for(n_tests):
-    """K one-ulp draws per test so that a rank test at K + 1 = n_tests /
-    FAMILY_FALSE_FAIL keeps the family-wise false-fail rate <= 5 %
-    (Bonferroni over the checked windows x variables)."""
+    """Nominal Bonferroni rank-test draw allocation over checked variables.
+
+    This sets a rounding-floor tolerance; exchangeability with the batching
+    error is unproven, so no family-wise false-failure rate is established.
+    """
     return int(round(n_tests / FAMILY_FALSE_FAIL)) - 1
 
 
-def window_verdict(window, d0, draws):
+def window_verdict(window, d0, draws, *, forward_ok=True, fd_checks=()):
     """#2679 criterion, per variable: the batched-vs-standalone relative L2
     gradient difference ``d0`` against the standalone gradient's own
     response to ``K`` independent one-ulp input perturbations ``draws``
-    (relative L2 each).  PASS iff ``d0 <= max(draws)`` (and finite).
+    (relative L2 each). PASS requires a finite gradient difference within the ulp
+    floor, forward-loss agreement, and no resolved FD contradiction on
+    either path. FD without two consistent sweep estimates is inconclusive.
+    Only the explicitly checked windows are covered.
 
     Rationale: batching may only change floating-point evaluation order, so
     a correct batched gradient should differ from the standalone one no more
@@ -777,10 +810,14 @@ def window_verdict(window, d0, draws):
     for var, d in d0.items():
         ds = np.asarray([x[var] for x in draws], np.float64)
         floor = float(np.max(ds))
-        ok = bool(np.isfinite(d) and np.all(np.isfinite(ds)) and d <= floor)
+        fd_ok = all(c["fd_status"] != "FAIL" for c in fd_checks)
+        ok = bool(np.isfinite(d) and np.all(np.isfinite(ds)) and d <= floor
+                  and forward_ok and fd_ok)
         rows.append(dict(window=window, var=var, batched_vs_alone=float(d),
                          ulp_floor_max=floor, ulp_median=float(np.median(ds)),
-                         ulp_draws=int(ds.size),
+                         ulp_draws=int(ds.size), forward_ok=bool(forward_ok),
+                         loss_rtol=LOSS_RTOL, loss_atol=LOSS_ATOL,
+                         fd_ok=fd_ok, fd_checks=len(fd_checks),
                          verdict="PASS" if ok else "FAIL"))
         print("WINDOW_VERDICT " + json.dumps(rows[-1]), flush=True)
     return rows
@@ -788,13 +825,37 @@ def window_verdict(window, d0, draws):
 
 def print_fd_check(path, window, direction, ad, ad_other, fds, loss_rounding):
     """``loss_rounding``: the path's loss change at one rounding unit in x;
-    over 2h it is the resolution of that step's central difference."""
-    print("FD_CHECK " + json.dumps(dict(
+    at least one representable loss step. Over 2h it sets a nominal FD
+    resolution floor. A signal beneath that floor remains inconclusive."""
+    # A stable pair of the two smallest steps resolves a contradiction only
+    # outside both the observed sweep spread and the measured loss noise.
+    ordered = sorted(((float(h), float(v)) for h, v in fds.items()))
+    finite = (np.isfinite(ad) and np.isfinite(loss_rounding)
+              and all(np.isfinite(v) for _, v in ordered))
+    status = "INCONCLUSIVE"
+    bound = None
+    if not finite:
+        status = "FAIL"
+    elif len(ordered) >= 2:
+        (h0, f0), (h1, f1) = ordered[:2]
+        spread = abs(f0 - f1)
+        tolerance = FD_ATOL + FD_RTOL * max(abs(f0), abs(f1))
+        noise = abs(loss_rounding) / (2.0 * h0)
+        if spread <= tolerance + noise:
+            bound = tolerance + noise + spread
+            if abs(ad - f0) > bound:
+                status = "FAIL"
+            elif noise < max(abs(ad), abs(f0)):
+                status = "PASS"
+    row = dict(
         path=path, window=window, direction=direction, ad=ad,
         ad_other_path=ad_other, fd={h: float(x) for h, x in fds.items()},
         fd_rounding={h: float(loss_rounding) / (2.0 * float(h)) for h in fds},
         fd_over_ad_minus_1={h: (float(x) / ad - 1.0 if ad else float("nan"))
-                            for h, x in fds.items()})), flush=True)
+                            for h, x in fds.items()}, fd_status=status,
+        fd_error_bound=bound, fd_rtol=FD_RTOL, fd_atol=FD_ATOL)
+    print("FD_CHECK " + json.dumps(row), flush=True)
+    return row
 
 
 def gap_concentration(gap, k=10):
@@ -834,21 +895,31 @@ def window_check(exps, g_batch, losses_batch, n, kw, ids, fwd_batch=None,
     from legoesm.driver.mpas_diff_step import mpas_segment
     tm = jax.tree_util.tree_map
     verdicts = []
+    checks = {b: [] for b in ids}
+    print("WINDOW_COVERAGE " + json.dumps(dict(
+        checked=list(ids), unchecked=[b for b in range(len(exps)) if b not in ids],
+        scope="all" if set(ids) == set(range(len(exps))) else "selected_subset")), flush=True)
     if fwd_batch is not None:
         xs = [_state_x(e["state"]) for e in exps]
         dirs = [check_directions(x_) for x_ in xs]
         xb = tm(lambda *t: jnp.stack(t), *xs)
-        noise_b = np.abs(np.asarray(fwd_batch(one_ulp(xb)), np.float64)
-                         - np.asarray(fwd_batch(xb), np.float64))
+        loss_b0 = np.asarray(fwd_batch(xb), np.float64)
+        # A zero response to one-ulp input changes does not imply a loss
+        # precision finer than one representable output step.
+        noise_b = np.maximum(
+            np.abs(np.asarray(fwd_batch(one_ulp(xb)), np.float64) - loss_b0),
+            np.abs(np.spacing(loss_b0)))
         for name in dirs[0]:
             fds = fd_sweep(fwd_batch, xb,
                            tm(lambda *t: jnp.stack(t), *[d[name] for d in dirs]),
                            h)
             for b, d in enumerate(dirs):
-                print_fd_check(
+                check = print_fd_check(
                     "batched", b, name,
                     _tdot({k: v[b] for k, v in g_batch.items()}, d[name]),
                     None, {m: f[b] for m, f in fds.items()}, noise_b[b])
+                if b in checks:
+                    checks[b].append(check)
     for i, b in enumerate(ids):
         e = exps[b]
 
@@ -874,26 +945,32 @@ def window_check(exps, g_batch, losses_batch, n, kw, ids, fwd_batch=None,
         draws = [grad_diff(vg(one_ulp(x, seed))[1], gb)
                  for seed in range(n_draws)]
         row["ulp_vs_alone"] = draws[0]      # seed 0 = x_ulp
-        verdicts += window_verdict(
-            b, {k: v["norm_rel"] for k, v in row["batched_vs_alone"].items()},
-            [{k: v["norm_rel"] for k, v in d.items()} for d in draws])
         if fwd_batch is not None:
             f1 = jax.jit(one)
             row["loss_alone_fwd"] = float(f1(x))
-            noise = abs(float(f1(x_ulp)) - row["loss_alone_fwd"])
+            noise = max(abs(float(f1(x_ulp)) - row["loss_alone_fwd"]),
+                        abs(float(np.spacing(row["loss_alone_fwd"]))))
             todo = dict(dirs[b])
             w = gap_direction(x, gap)
             if w is not None:
                 todo["gap"] = w
             for name, d in todo.items():
-                print_fd_check("alone", b, name, _tdot(gb, d), _tdot(g_b, d),
-                               fd_sweep(f1, x, d, h), noise)
+                checks[b].append(print_fd_check(
+                    "alone", b, name, _tdot(gb, d), _tdot(g_b, d),
+                    fd_sweep(f1, x, d, h), noise))
             if w is not None:
                 wb = {k: jnp.zeros_like(xb[k]).at[b].set(w[k]) for k in w}
                 fds = fd_sweep(fwd_batch, xb, wb, h)
-                print_fd_check("batched", b, "gap", _tdot(g_b, w),
-                               _tdot(gb, w), {m: f[b] for m, f in fds.items()},
-                               noise_b[b])
+                checks[b].append(print_fd_check(
+                    "batched", b, "gap", _tdot(g_b, w), _tdot(gb, w),
+                    {m: f[b] for m, f in fds.items()}, noise_b[b]))
+        forward_ok = bool(np.isfinite(loss) and np.isfinite(losses_batch[b])
+                          and np.isclose(losses_batch[b], float(loss),
+                                         rtol=LOSS_RTOL, atol=LOSS_ATOL))
+        verdicts += window_verdict(
+            b, {k: v["norm_rel"] for k, v in row["batched_vs_alone"].items()},
+            [{k: v["norm_rel"] for k, v in d.items()} for d in draws],
+            forward_ok=forward_ok, fd_checks=checks[b])
         if i == 0:
             x1 = jax.tree_util.tree_map(lambda t: t[None], x)
             g1 = jax.block_until_ready(jax.jit(jax.grad(
@@ -1012,7 +1089,9 @@ def build_parser():
                          "hold both paths against their own central "
                          "differences (--h, --h-sweep); verdict per window "
                          "and variable vs the standalone gradient's one-ulp "
-                         "floor (window_verdict), exit 1 on any FAIL")
+                         "floor, forward-loss agreement, and resolved FD "
+                         "checks; only selected windows are certified; exit "
+                         "1 on any FAIL")
     ap.add_argument("--repeats", type=int, default=3,
                     help="timing stage: steady-state calls timed per window")
     ap.add_argument("--stash-modules", action="store_true",

@@ -177,7 +177,9 @@ def stack_windows(exps, n_steps: int):
     overwritten (the config's fixed CO2 under external GHG forcing) is still
     refused.  It cannot see what only the derivative sees
     (``lax.stop_gradient``, which lowering drops, and values read only by a
-    custom derivative rule) or the inside of a host callback.
+    custom derivative rule) or the inside of a host callback. Explicit
+    PhysicsGradientConfig policies are checked separately via the actual
+    built closures' metadata, including when an export's config is stale.
 
     Refused: an export without forcing, cadence or time-step settings that
     differ between exports, states / forcing whose pytree structure, shapes
@@ -216,6 +218,18 @@ def stack_windows(exps, n_steps: int):
                     "0's in pytree structure, shape or dtype")
     others = [b for b, e in enumerate(exps) if e is not exps[0]]
     if others:
+        # Lowering erases stop_gradient: compare the built policy as well as
+        # the primal program. Held/cached variants preserve these attributes.
+        policies = tuple(getattr(exps[0][key], "physics_gradient_config", None)
+                         for key in _VARIANT_KEYS)
+        for b in others:
+            got = tuple(getattr(exps[b][key], "physics_gradient_config", None)
+                        for key in _VARIANT_KEYS)
+            if got != policies:
+                raise ValueError(
+                    f"stack_windows: export {b} computes a different step "
+                    "derivative configuration; group exports with identical "
+                    "physics gradient policies")
         if in_jax_trace():
             raise ValueError(
                 "stack_windows: call it outside jit/grad/vmap; whether the "

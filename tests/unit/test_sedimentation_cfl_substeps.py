@@ -1003,7 +1003,8 @@ def test_empty_column_batch_returns_empty_outputs():
     assert tend.shape == (0, 20) and sfc.shape == (0,)
 
 
-def test_gradient_stores_one_carry_per_chunk_not_every_substep():
+@pytest.mark.parametrize("remove_checkpoint", [False, True])
+def test_gradient_stores_one_carry_per_chunk_not_every_substep(monkeypatch, remove_checkpoint, request):
     """Reverse mode remats each chunk: the chunk loop stacks only its input
     carry (n_chunks x column arrays), never the sub-steps' residuals up to
     the cap (n_chunks x _SED_CHUNK x ...), which made the cap -- not the
@@ -1019,11 +1020,29 @@ def test_gradient_stores_one_carry_per_chunk_not_every_substep():
     def loss(qq):
         return jnp.sum(sedimentation_tendency(qq, rho, Vt, dz, dt=3000.0,
                                               n_substeps_max=n_max) ** 2)
+    if remove_checkpoint:
+        checkpoint = jax.checkpoint
+        monkeypatch.setattr(jax, "checkpoint", lambda fn, **kwargs: (
+            fn if getattr(fn, "__module__", None) == sedimentation_tendency.__module__
+            else checkpoint(fn, **kwargs)))
+        # Invalidate staging caches so the planted removal reaches nested
+        # jitted kernels, and do not leave their mutated traces cached.
+        jax.clear_caches()
+        request.addfinalizer(jax.clear_caches)
     rows = pam.loop_census(jax.grad(loss), q + 1.0e-6)
     n_chunks = -(-n_max // _SED_CHUNK)
     chunk_loops = [r for r in rows if r["length"] == n_chunks]
     assert chunk_loops
     col_bytes = q.size * q.dtype.itemsize
+    measured, bounds = [], []
     for r in chunk_loops:
         # carry (q, tendency, surface flux) + chunk index; 8x that without remat
-        assert r["stacked_mib"] * 2**20 <= n_chunks * (3 * col_bytes + 8), r
+        measured.append(r["stacked_mib"] * 2**20)
+        bounds.append(n_chunks * (3 * col_bytes + 8))
+
+    print("STORAGE_CONTROL", dict(fixture="Sedimentation / fixture", removed=remove_checkpoint,
+                                  bytes=measured, ceilings=bounds))
+    if remove_checkpoint:
+        assert any(a > b for a, b in zip(measured, bounds)), (measured, bounds)
+    else:
+        assert all(a <= b for a, b in zip(measured, bounds)), (measured, bounds)

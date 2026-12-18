@@ -8,6 +8,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 jax.config.update("jax_enable_x64", True)
 
@@ -53,7 +54,8 @@ def test_bound_is_inert_when_the_cap_does_not_bind():
     np.testing.assert_allclose(np.asarray(sfc), np.asarray(s), rtol=1e-13, atol=0)
 
 
-def test_gradient_stores_one_carry_per_chunk_not_every_substep():
+@pytest.mark.parametrize("remove_checkpoint", [False, True])
+def test_gradient_stores_one_carry_per_chunk_not_every_substep(monkeypatch, remove_checkpoint, request):
     """Reverse mode remats each chunk of sub-steps: the chunk loop stacks only
     its input carry, never every sub-step's residuals up to the cap (that made
     the cap -- 256 by default -- size the production gradient)."""
@@ -74,31 +76,87 @@ def test_gradient_stores_one_carry_per_chunk_not_every_substep():
     def loss(c):
         dq, dn, dqv, sfc, _ = mg2_cloud_fallout(c, n0, f, f, cld, p_half, DT, n_max)
         return jnp.sum(dq ** 2) + jnp.sum(dqv) + jnp.sum(sfc)
+    if remove_checkpoint:
+        checkpoint = jax.checkpoint
+        monkeypatch.setattr(jax, "checkpoint", lambda fn, **kwargs: (
+            fn if getattr(fn, "__module__", None) == mg2_cloud_fallout.__module__
+            else checkpoint(fn, **kwargs)))
+        # Invalidate staging caches so the planted removal reaches nested
+        # jitted kernels, and do not leave their mutated traces cached.
+        jax.clear_caches()
+        request.addfinalizer(jax.clear_caches)
     rows = pam.loop_census(jax.grad(loss), c0)
     n_chunks = n_max // _FALLOUT_CHUNK
     chunk_loops = [r for r in rows if r["length"] == n_chunks]
     assert chunk_loops
     col_bytes = c0.size * c0.dtype.itemsize
+    measured, bounds = [], []
     for r in chunk_loops:
         # carry (c, n, dq, dn, dq_v: column arrays; sfc) + chunk index
-        assert r["stacked_mib"] * 2**20 <= n_chunks * (6 * col_bytes + 8), r
+        measured.append(r["stacked_mib"] * 2**20)
+        bounds.append(n_chunks * (6 * col_bytes + 8))
+
+    print("STORAGE_CONTROL", dict(fixture="MG2 fallout / fixture", removed=remove_checkpoint,
+                                  bytes=measured, ceilings=bounds))
+    if remove_checkpoint:
+        assert any(a > b for a, b in zip(measured, bounds)), (measured, bounds)
+    else:
+        assert all(a <= b for a, b in zip(measured, bounds)), (measured, bounds)
 
 
 def test_remat_chunks_gradient_matches_finite_differences():
     """Chunked remat, also when n_max is not a multiple of the chunk (the
     remainder sub-steps): finite, nonzero gradient that matches FD."""
     from jax.test_util import check_grads
+    from legoesm.atmosphere.physics.microphysics._warm_rain import _FALLOUT_CHUNK
     rng = np.random.default_rng(1)
     p_half = jnp.asarray(np.cumsum(rng.uniform(800.0, 1500.0, (2, 9)), axis=1) + 2.0e4)
     pdel = p_half[:, 1:] - p_half[:, :-1]
     c0 = jnp.asarray(rng.uniform(1.0e-6, 1.0e-4, (2, 8)))
     n0 = jnp.asarray(rng.uniform(1.0e3, 1.0e5, (2, 8)))
-    f = 6.5 * pdel / DT
+    f = 10.5 * pdel / DT
     cld = jnp.asarray(rng.uniform(0.2, 1.0, (2, 8)))
     for n_max in (5, 8, 13):
         def loss(c, n_max=n_max):
             dq, dn, dqv, sfc, _ = mg2_cloud_fallout(c, n0, f, f, cld, p_half, DT, n_max)
             return jnp.sum(dq ** 2) + jnp.sum(dn) * 1e-9 + jnp.sum(dqv) + jnp.sum(sfc)
+        # Independent sequence of single-substep calls: the same shared
+        # physics without the chunk/remainder schedule under test.
+        nsub = min(11, n_max)
+        def reference(c, skip=None):
+            n = n0
+            total = [jnp.zeros_like(c), jnp.zeros_like(n),
+                     jnp.zeros_like(c), jnp.zeros(c.shape[0])]
+            for step in range(nsub):
+                if step == skip:
+                    continue
+                out = mg2_cloud_fallout(c, n, f, f, cld, p_half, DT / nsub, 1)
+                c, n = c + out[0] * DT / nsub, n + out[1] * DT / nsub
+                total = [a + b / nsub for a, b in zip(total, out[:4])]
+            return tuple(total)
+        got = mg2_cloud_fallout(c0, n0, f, f, cld, p_half, DT, n_max)
+        assert np.all(np.asarray(got[4]) == 11)
+        ref = reference(c0)
+        for a, b in zip(got[:4], ref):
+            np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-16)
+        if n_max == 13:
+            first_remainder = n_max - n_max % _FALLOUT_CHUNK
+            assert first_remainder < nsub
+            # Planted violation: dropping that pass must change the map.
+            # This would be inert in the old seven-active-substep fixture.
+            wrong = reference(c0, skip=first_remainder)
+            assert any(not np.allclose(a, b, rtol=1e-12, atol=1e-16)
+                       for a, b in zip(got[:4], wrong))
+        # Pressure increases down the column; sfc is positive out. Cloud plus
+        # evaporated water storage loss must equal the surface export.
+        residual = jnp.sum((got[0] + got[2]) * pdel / constants.g, axis=1) + got[3]
+        np.testing.assert_allclose(residual, 0.0, atol=1e-18)
+        print("FALLOUT_BUDGET", dict(cap=n_max, required=11,
+                                      closure_max_kg_m2_s=float(jnp.max(jnp.abs(residual)))))
+        def reference_loss(c):
+            dq, dn, dqv, sfc = reference(c)
+            return jnp.sum(dq ** 2) + jnp.sum(dn) * 1e-9 + jnp.sum(dqv) + jnp.sum(sfc)
         g = jax.grad(loss)(c0)
+        np.testing.assert_allclose(g, jax.grad(reference_loss)(c0), rtol=1e-12, atol=1e-14)
         assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0
         check_grads(loss, (c0,), order=1, modes=("rev",), eps=1e-9, atol=1e-6, rtol=1e-4)
