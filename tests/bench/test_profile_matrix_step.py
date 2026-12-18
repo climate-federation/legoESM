@@ -33,6 +33,7 @@ def test_inventory_keeps_shapes_and_no_fusion_proxy():
            '  %multiply.1 = f64[2,3] multiply(%a,%b)\n')
     assert list(dot_inventory(hlo)) == ['dot.1']
     assert 'f64[2,3]' in dot_inventory(hlo)['dot.1']
+    assert 'dot.1' in dot_inventory(hlo.replace('%dot.1', 'ROOT %dot.1'))
     assert dot_family('grids/gaussian.py source_line=1710') == 'wind inverse'
 
 

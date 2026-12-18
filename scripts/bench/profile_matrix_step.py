@@ -24,7 +24,7 @@ from analyze_jax_trace_gaps import load_trace, union_us  # noqa: E402
 def dot_inventory(hlo):
     """Keep exact optimized instruction names and full shape/source receipts."""
     return {m.group(1): line.strip() for line in hlo.splitlines()
-            if (m := re.match(r"\s*%([\w.-]+) = .*?\bdot\(", line))}
+            if (m := re.match(r"\s*(?:ROOT )?%([\w.-]+) = .*?\bdot\(", line))}
 
 
 def dot_family(line):
@@ -167,7 +167,10 @@ def main(argv=None):
                    slurm_job=os.environ.get('SLURM_JOB_ID'),
                    cpu_model=Path('/proc/cpuinfo').read_text().split('model name')[1].split('\n')[0],
                    grid=dict(T=args.truncation, nlat=grid.n_lat, nlon=grid.n_lon,
-                             n_sh=grid.n_sh, levels=args.levels),
+                             n_sh=grid.n_sh, levels=args.levels,
+                             radius_m=float(grid.radius), omega_s=float(constants.Omega),
+                             sigma_full=np.asarray(sigma.sigma_full).tolist(),
+                             sigma_half=np.asarray(sigma.sigma_half).tolist()),
                    pe_config=pe_config._asdict(), sfno_config=sfno_config._asdict(),
                    net_config=net_config._asdict(),
                    transform_env={k: os.environ[k] for k in original_env},
