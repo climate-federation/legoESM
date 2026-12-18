@@ -86,7 +86,7 @@ def main():
             from matplotlib.colors import ListedColormap
             ax.imshow(matrix, aspect="auto", cmap=ListedColormap([OKABE_ITO[7], OKABE_ITO[2]]), vmin=0, vmax=1)
             ax.set_yticks(range(len(zeros)), [f"{i}: {first[i]['path']}" for i in zeros], fontsize=7)
-            ax.set_xticks(range(len(scenes)), [f"2015 day {s['scene'][1]} 00 UTC" for s in scenes])
+            ax.set_xticks(range(len(scenes)), [f"{np.datetime64('2015-01-01') + np.timedelta64(s['scene'][1], 'D')} 00 UTC" for s in scenes])
         ax.set_xlabel("Scene (grey = exact zero; green = nonzero gradient)")
         ax.set_ylabel("Zero-based parameter leaf index and path")
         save(fig, "zero_gradient_intersection.png", "Observed gradient reachability; no freeze decision", f"{len(scenes)} scenes")
