@@ -918,6 +918,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-aerosol-delta-scaling", action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
+                        help="Delta-scale the shortwave aerosol optics (grey "
+                             "and volcanic, f = g^2 per component) before "
+                             "mixing with gas and cloud, as the clouds are. "
+                             "CAM6 RRTMG scales the Rayleigh+aerosol mixture "
+                             "instead (known difference).")
     parser.add_argument("--rrtmgp-mitchell-ice-file", default="")
     parser.add_argument("--rrtmgp-ice-optics", choices=("rrtmgp", "cam6_mitchell"),
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_optics,
@@ -2897,6 +2904,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="cirrus_aerosol_file",
                         help="npz of a CAM prescribed MAM3 aerosol climatology mapped "
                              "onto the run's cells, read by cam6_liu_penner.")
+    _cra_help = ("CAM's prescribed aerosol as the radiation solver's aerosol "
+                 "(rrtmgp, MPAS lane; replaces the external aerosol there): ")
+    for _n, _kw in (
+            ("bulk_file", dict(type=str, help=_cra_help + "CAM bulk aerosol climatology file (13 species).")),
+            ("strat_file", dict(type=str, help=_cra_help + "CAM zonal-mean three-mode stratospheric sulfate file.")),
+            ("strat_cyclic", dict(action=argparse.BooleanOptionalAction,
+                                  help=_cra_help + "read the stratospheric file as a cyclic year (else serial).")),
+            ("strat_use_chemtrop", dict(action=argparse.BooleanOptionalAction,
+                                        help=_cra_help + "CAM prescribed_strataero_use_chemtrop.")),
+            ("strat_cut_width_pa", dict(type=float, help=_cra_help + "smooth width of the tropopause cut [Pa]; 0 = CAM.")),
+            ("physprops_dir", dict(type=str, help=_cra_help + "CESM inputdata atm/cam/physprops directory.")),
+            ("delta_scale", dict(action=argparse.BooleanOptionalAction,
+                                 help=_cra_help + "delta-scale the aerosol with CAM's forward-scattering term.")),
+            ("rh_cap_width", dict(type=float, help=_cra_help + "smooth width of CAM's min(q/qs, 1); 0 = CAM."))):
+        parser.add_argument("--cam6-radiation-aerosol-" + _n.replace("_", "-"),
+                            dest="cam6_radiation_aerosol_" + _n,
+                            default=ExperimentConfig._field_defaults["cam6_radiation_aerosol_" + _n], **_kw)
     parser.add_argument("--morrison-flavor", choices=["mg", "sam"],
                         default="mg", dest="morrison_flavor",
                         help="Morrison parameter flavor: 'mg' (E3SM/CESM "
@@ -3609,6 +3633,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_gpoint_checkpoint=args.rrtmgp_gpoint_checkpoint,
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
+        rrtmgp_aerosol_delta_scaling=args.rrtmgp_aerosol_delta_scaling,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
         rrtmgp_ice_optics=args.rrtmgp_ice_optics,
         rrtmgp_mitchell_ice_file=args.rrtmgp_mitchell_ice_file,
@@ -3851,6 +3876,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cam6_aerosol_dir=args.cam6_aerosol_dir,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
+        **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,

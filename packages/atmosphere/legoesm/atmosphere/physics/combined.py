@@ -207,6 +207,7 @@ def make_physics(
     surface_bulk_coeffs="default",
     momentum_rows: bool = False,
     cam6_activation=None,
+    cam6_radiation_aerosol=None,
     mynn_initflag=None,
     cirrus_aerosol=None,
     five=None,
@@ -434,6 +435,8 @@ def make_physics(
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
     if five is not None and five.enabled:
+        if cam6_radiation_aerosol is not None:
+            raise ValueError("FIVE is not built with CAM's prescribed radiation aerosol")
         # Refused before the host build (votes: GLM/Claude refuse, codex allow).
         if config.convection.zhang_mcfarlane.positivity_after_zm:
             raise ValueError("FIVE is not built with positivity_after_zm (the fine "
@@ -451,6 +454,8 @@ def make_physics(
         # stops: its fine-grid carry and condensate would bypass them.
         require_default_gradient(config.gradient, "FIVE (the fine-grid wrapper sits "
                                  "outside the gradient stops)")
+    if cam6_radiation_aerosol is not None and model_type != "mpas":
+        raise ValueError("CAM prescribed aerosol for radiation is wired on the MPAS / column lane only")
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
@@ -481,6 +486,7 @@ def make_physics(
             cam6_activation=cam6_activation,
             mynn_initflag=mynn_initflag,
             tofd_halo_exchange=tofd_halo_exchange,
+            cam6_radiation_aerosol=cam6_radiation_aerosol,
             cirrus_aerosol=cirrus_aerosol,
             momentum_rows=momentum_rows)
     else:
@@ -882,6 +888,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                cld_macmic_num_steps: int = 1,
                                surface_bulk_coeffs=None,
                                cam6_activation=None,
+                               cam6_radiation_aerosol=None,
                                mynn_initflag=None,
                                convection_override=None,
                                cirrus_aerosol=None,
@@ -1012,6 +1019,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     "cloud_fraction_ifs"
                     if config.microphysics.scheme == "ifs_cloudsc" else None),
                 condensate_slots=condensate_mass_slots(config.microphysics.scheme),
+                cam6_radiation_aerosol=cam6_radiation_aerosol,
                 # ecRad: the held-radiation variant runs RADHEATN on the
                 # carry instead of re-adding a held heating (votes L4a/S4a)
                 ecrad_ifs_full_call=need_rad,
