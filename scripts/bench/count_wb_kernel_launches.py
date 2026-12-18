@@ -99,7 +99,7 @@ def source_for_frame(tables, fid):
     return "?"
 
 
-def count(hlo, seq, meta):
+def count(hlo, seq, meta, *, enclosing_loop_source=None):
     tables, inst, trips = read_hlo(hlo)
     annotations, current = {}, None
     for line in Path(meta).read_text().splitlines():
@@ -121,7 +121,7 @@ def count(hlo, seq, meta):
     def indent(s):
         return len(s) - len(s.lstrip())
 
-    def walk(start, end, mult):
+    def walk(start, end, mult, loop_source=None):
         nonlocal conditional_seen
         if mult == 0:
             return
@@ -142,7 +142,7 @@ def count(hlo, seq, meta):
             ann = inline[1] if inline else annotations.get(int(m[1]), "?")
             if kind == "kKernel":
                 sf, mode = inst.get(ann, (0, "unknown"))
-                counts[source_for_frame(tables, sf), mode] += mult
+                counts[loop_source or source_for_frame(tables, sf), mode] += mult
             elif kind == "kWhile":
                 if ann not in trips:
                     raise ValueError(f"unknown loop trip count: thunk {m[1]}, {ann}")
@@ -151,8 +151,10 @@ def count(hlo, seq, meta):
                 if len(bodies) != 1:
                     raise ValueError(f"cannot resolve while condition/body: {ann}")
                 b = bodies[0]
-                walk(i + 1, b, mult * (trips[ann] + 1))
-                walk(b + 1, j, mult * trips[ann])
+                src = source_for_frame(tables, inst.get(ann, (0,))[0])
+                owner = (src if src == enclosing_loop_source else loop_source)
+                walk(i + 1, b, mult * (trips[ann] + 1), owner)
+                walk(b + 1, j, mult * trips[ann], owner)
             elif kind == "kConditional":
                 conditional_seen = True
                 hdrs = [k for k in range(i + 1, j) if re.fullmatch(
@@ -163,7 +165,7 @@ def count(hlo, seq, meta):
                 branches = []
                 for h, stop in zip(hdrs, hdrs[1:] + [j]):
                     old_counts, old_excluded = counts.copy(), excluded.copy()
-                    walk(h + 1, stop, mult)
+                    walk(h + 1, stop, mult, loop_source)
                     branches.append((counts - old_counts, excluded - old_excluded))
                     counts.clear(); counts.update(old_counts)
                     excluded.clear(); excluded.update(old_excluded)
@@ -172,7 +174,7 @@ def count(hlo, seq, meta):
             else:
                 if kind not in ("kCommandBuffer", "kSequential", "kAsyncStart"):
                     excluded[kind] += mult
-                walk(i + 1, j, mult)
+                walk(i + 1, j, mult, loop_source)
             i = j
 
     walk(0, len(lines), 1)

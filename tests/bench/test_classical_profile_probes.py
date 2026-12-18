@@ -296,6 +296,26 @@ def test_kernel_counter_planted_source_omission_is_visible(kernel_dump):
                if r["component"] == "unattributed") == 8
 
 
+def test_kernel_counter_explicit_loop_owner_and_planted_omission(kernel_dump):
+    hlo, seq, meta = kernel_dump
+    text = hlo.read_text().replace(
+        '%loop = () while(),',
+        '%loop = () while(), metadata={stack_frame_id=1},')
+    # Compiler-generated child kernels have no source. Only an explicit
+    # enclosing loop may supply the selected attribution.
+    text = text.replace('stack_frame_id=1}', 'stack_frame_id=99}')
+    text = text.replace('%loop = () while(), metadata={stack_frame_id=99}',
+                        '%loop = () while(), metadata={stack_frame_id=1}')
+    hlo.write_text(text)
+    owner = 'atmosphere/physics/turbulence/clubb.py:mixing_length'
+    r = count(hlo, seq, meta, enclosing_loop_source=owner)
+    assert r['kernel_upper_bound'] == 8
+    assert sum(x['kernels'] for x in r['sources'] if x['source'] == owner) == 7
+    hlo.write_text(text.replace('metadata={stack_frame_id=1}', ''))
+    r = count(hlo, seq, meta, enclosing_loop_source=owner)
+    assert not any(x['source'] == owner for x in r['sources'])
+
+
 def test_kernel_counter_zero_trip_condition_upper_bound(kernel_dump):
     hlo, seq, meta = kernel_dump
     hlo.write_text(hlo.read_text().replace('"n":"3"', '"n":"0"'))

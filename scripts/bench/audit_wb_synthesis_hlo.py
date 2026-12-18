@@ -14,6 +14,9 @@ from scripts.bench.count_wb_kernel_launches import read_hlo, source_for_frame, c
 def audit(hlo, seq, meta):
     tables, inst, trips = read_hlo(hlo)
     census = count(hlo, seq, meta)
+    owner = 'grids/gaussian.py:_synthesis_legendre_gemm'
+    expanded = count(hlo, seq, meta, enclosing_loop_source=owner)
+    assert expanded['kernel_upper_bound'] == census['kernel_upper_bound']
     loops = []
     for line in hlo.read_text().splitlines():
         if ' while(' not in line:
@@ -25,6 +28,9 @@ def audit(hlo, seq, meta):
             loops.append(dict(name=name, trips=trips.get(name), source=source,
                               instruction=line.strip()))
     return dict(synthesis_loops=loops,
+                synthesis_loop_count=len(loops),
+                synthesis_kernels_with_loop_descendants=[
+                    r for r in expanded['sources'] if r['source'] == owner],
                 synthesis_kernels=[r for r in census['sources']
                                    if '_synthesis_legendre_gemm' in r['source']],
                 dycore_kernels=[r for r in census['rows']
@@ -52,6 +58,9 @@ def main():
         for path in (hlo, seq, meta):
             result['input_sha256'][str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     a.out.write_text(json.dumps(result, indent=2))
+    for arm, row in result['arms'].items():
+        print(arm, 'loops', row['synthesis_loop_count'], 'launches',
+              sum(r['kernels'] for r in row['synthesis_kernels_with_loop_descendants']))
     print('SYNTHESIS_HLO_AUDIT_COMPLETE', a.out, flush=True)
 
 
