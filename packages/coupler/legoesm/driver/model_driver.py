@@ -675,6 +675,8 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         clubb_cf_override_floor=getattr(
             cfg, "cloud_clubb_cf_override_floor", None),
         saturation_scheme=getattr(cfg, "cloud_saturation_scheme", None),
+        r_eff_scheme=getattr(cfg, "cloud_r_eff_scheme", None),
+        icon_reff_hard_limit=getattr(cfg, "cloud_icon_reff_hard_limit", None),
         cover_condensate_q_ref=getattr(cfg, "cloud_cover_condensate_q_ref", None),
         clubb_mf_cloud=bool(getattr(cfg, "clubb_mf", False)) or None,
         mf_cldfrac_fac=getattr(cfg, "cloud_clubb_mf_cldfrac_fac", None),

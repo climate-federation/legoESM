@@ -3310,55 +3310,61 @@
     "file": "src/atm_phy_schemes/mo_cover_cosmo.f90",
     "line": 63,
     "name": "cover_cosmo",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icldm_rad=3 branch only (the one ICON NWP calls); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cloud_cover.f90",
     "line": 47,
     "name": "cloud_cover_simple",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "cases 0 and 5; oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
     "line": 68,
     "name": "cldcov_koe_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
     "line": 82,
     "name": "cldcov_koe",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
     "line": 37,
     "name": "cldcov_koe_public_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    },
    {
     "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
     "line": 47,
     "name": "cldcov_koe_public",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
    }
   ],
   "nwp_effective_radius": [
@@ -3366,127 +3372,141 @@
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 48,
     "name": "one_mom_reff_coefficients",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 198,
     "name": "one_mom_calculate_ncn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 439,
     "name": "two_mom_reff_coefficients_for_gscp3",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 522,
     "name": "init_reff_calc",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 772,
     "name": "reff_coeff_monodisperse_spherical",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 791,
     "name": "mapping_indices",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 922,
     "name": "mapping_indices_gscp3",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1037,
     "name": "calculate_reff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1214,
     "name": "calculate_ncn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1383,
     "name": "combine_reff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_main.f90",
     "line": 1427,
     "name": "set_max_reff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_types.f90",
     "line": 108,
     "name": "t_reff_calc_construct",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_types.f90",
     "line": 130,
     "name": "t_reff_calc_destruct",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
    },
    {
     "file": "src/atm_phy_schemes/mo_reff_types.f90",
     "line": 150,
     "name": "t_reff_calc_dom_destruct",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
    }
   ],
   "aes_muphys_graupel": [

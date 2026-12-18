@@ -188,6 +188,9 @@ _TAU_GEOMETRIC_COEFF = 1.5       # 3 Q_ext/4 with Q_ext≈2 (geometric-optics ex
 
 
 
+_R_EFF_SCHEMES = ("repo", "icon_nwp")   # CloudConfig.r_eff_scheme
+
+
 class CloudProperties(NamedTuple):
     """Cloud properties for radiation coupling.
 
@@ -1279,6 +1282,9 @@ def compute_cloud_properties(
     #     blend collapses to ``1.0*q_sat_liq + 0.0*q_sat_ice`` = q_sat_liq
     #     BIT-identically (the ice curve is bounded, never inf/NaN, so the
     #     0.0*x term is exactly 0.0) => warm cloud is unchanged.
+    if config.r_eff_scheme not in _R_EFF_SCHEMES:
+        raise ValueError(f"Unknown CloudConfig.r_eff_scheme {config.r_eff_scheme!r}; "
+                         f"expected one of {_R_EFF_SCHEMES}.")
     if (n_cloud_in_cloud and n_cloud is not None
             and config.scheme not in _IN_CLOUD_NUMBER_SCHEMES):
         raise ValueError(
@@ -1921,6 +1927,29 @@ def compute_cloud_properties(
         r_eff_ice = jnp.broadcast_to(
             jnp.asarray(config.r_eff_ice, dtype=_scalar_dtype), T.shape,
         )
+    if config.r_eff_scheme == "icon_nwp":
+        # ICON NWP radii (mo_nwp_reff_interface, icalc_reff 1/2) on the radiative
+        # condensate and cloud fraction; ICON's set_max_reff lowers the radiative
+        # water where it caps the radius (keeps q / r_eff).  The radii above stay
+        # where ICON computes none (q <= 1e-6 kg/kg).  Number: the lane's n_cloud
+        # (in-cloud when _cam6_rel_liq) else ICON's constant cloud_num.
+        from legoesm.atmosphere.physics._shared import compute_rho
+        from legoesm.atmosphere.physics.microphysics.icon_effective_radius import (
+            ICON_REFF_HARD_LIMIT, icon_nwp_cloud_reff)
+        r_eff_liq, r_eff_ice, _f_liq, _f_ice = icon_nwp_cloud_reff(
+            T, compute_rho(jnp.maximum(T, 1.0), p_full, q_v), jnp.maximum(q_c, 0.0),
+            jnp.maximum(q_i, 0.0), jnp.clip(cf, 0.0, 1.0),
+            jnp.broadcast_to(r_eff_liq, T.shape), jnp.broadcast_to(r_eff_ice, T.shape),
+            n_cloud=n_cloud, n_cloud_in_cloud=_cam6_rel_liq,
+            # ICON's Fu radius is in solid-ice terms (rhoi = 917, mo_reff_main) and goes
+            # to ecRad unchanged; the RRTMGP ice table here is read at 2 r rho_cloud_ice
+            # / rho_ice (bulk-density radius convention), so ICON's radius is restated
+            # in that convention (the table then reads 2 r_ICON; vote WR14) before it is
+            # blended with the repo radius, which cells ICON does not compute keep.
+            ice_radius_factor=constants.rho_ice / config.rho_cloud_ice,
+            widths=ICON_REFF_HARD_LIMIT if config.icon_reff_hard_limit else None)
+        lwp = lwp * _f_liq
+        iwp = iwp * _f_ice
 
     # --- Sub-grid cloud-optics inhomogeneity (applied to the radiative paths) -
     # Real clouds are horizontally PATCHY, so a plane-parallel HOMOGENEOUS layer
