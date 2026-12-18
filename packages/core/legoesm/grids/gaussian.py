@@ -245,6 +245,24 @@ def _analysis_legendre_gemm(
     return coeffs_bym[ms, ls, :]                           # (n_sh, nlev)
 
 
+def _pack_synthesis_coefficients(coeffs, indices, shape):
+    """Injective coefficient packing without a complex scatter primitive.
+
+    XLA's GPU lowering sequentializes complex scatter-set even when its
+    indices are declared unique. Pack the two real components separately;
+    ``lax.complex`` recombines them without any arithmetic or rounding.
+    Callers supply the Gaussian grid's unique triangular mode indices.
+    """
+    if jnp.iscomplexobj(coeffs):
+        re = jnp.zeros(shape, dtype=coeffs.real.dtype).at[indices].set(
+            coeffs.real, unique_indices=True)
+        im = jnp.zeros(shape, dtype=coeffs.imag.dtype).at[indices].set(
+            coeffs.imag, unique_indices=True)
+        return jax.lax.complex(re, im)
+    return jnp.zeros(shape, dtype=coeffs.dtype).at[indices].set(
+        coeffs, unique_indices=True)
+
+
 def _synthesis_legendre_gemm(
     P: jax.Array,
     coeffs: jax.Array,
@@ -267,9 +285,9 @@ def _synthesis_legendre_gemm(
         P_sym, parity, n_slot = _flat_to_sym(
             P, ms, ls, n_max, parity_flip=parity_flip,
         )
-        coeffs_sym = jnp.zeros(
-            (2, n_max + 1, n_slots, nlev), dtype=coeffs.dtype,
-        ).at[parity, ms, n_slot, :].set(coeffs, unique_indices=True)
+        coeffs_sym = _pack_synthesis_coefficients(
+            coeffs, (parity, ms, n_slot, slice(None)),
+            (2, n_max + 1, n_slots, nlev))
         f_eo = _legendre_contract(
             "pmnl,pmnv->plmv", P_sym, coeffs_sym, _sh_gemm_bf16_enabled(),
         )  # (2, n_half, m, nlev)
@@ -279,9 +297,8 @@ def _synthesis_legendre_gemm(
         return jnp.concatenate([f_N, f_S], axis=0)         # (n_lat, n_max+1, nlev)
 
     P_bym = _flat_to_bym(P, ms, ls, n_max)                 # (m, n, lat)
-    coeffs_bym = jnp.zeros(
-        (n_max + 1, n_max + 1, nlev), dtype=coeffs.dtype,
-    ).at[ms, ls, :].set(coeffs, unique_indices=True)        # (m, n, nlev)
+    coeffs_bym = _pack_synthesis_coefficients(
+        coeffs, (ms, ls, slice(None)), (n_max + 1, n_max + 1, nlev))
     return _legendre_contract(
         "mnl,mnv->lmv", P_bym, coeffs_bym, _sh_gemm_bf16_enabled())  # (n_lat,n_max+1,nlev)
 
