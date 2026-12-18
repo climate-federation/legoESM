@@ -188,3 +188,33 @@ completed records with original job provenance; strict identity validation still
 applies. Expected2/capped4 additional GPUh ONLY if the original arm is unfinished;
 no training, physics/default/IC or resource-count/memory change. Codex YES;
 Claude/GLM VOTE-PENDING. Native feasibility HOLD remains, no forecast acceptance.
+
+## Forecast withholding superseded: complete the owner's requested diagnostic
+
+The earlier plan withheld forecasts after native feasibility failed. Stage1
+has NOT established the owner's <1.1x ceiling, so that would leave Stage3
+incomplete. The owner already authorized the matched untrained forecast set.
+Run it as a DIAGNOSTIC, retaining failed native feasibility and blow-ups; no
+adoption/training acceptance is implied. Use the already registered eight2020
+starts spaced1092h, leads6/24/120h, the same frozen25ecaaa503 runtime (without
+transform fix), production precision/config,115-array initialization and a
+single prepared ERA5 case file for both arms. Prescribed forcing/climatologies
+and IC seeding reuse the existing WB case builder. Verify actual timestamps,
+stored sigma and input hashes. No new dynamics/scorer implementation.
+
+Reuse full `_roll` carry through12/36/192-step chunks to snapshot6/24/120h in
+one forecast, keeping native history, physics/radiation and absolute clock.
+Diagnose/regrid with the common WB functions onto1.5deg. Score the requested
+five fields with existing cosine-area RMSE, common valid cells where both arms
+are finite, and report scorable fraction. Mean RMSE is the mean of EIGHT per-date
+RMSEs only when all eight exist; never average survivors as the full result.
+Nonfinite carry/diagnostic/physical extrema is a blow-up; exceptions and input
+mutation are separate failures. Native sink/substep violations remain separate
+failed feasibility. Keep all dates/leads, even if an earlier/other case fails.
+No magnitude cap, floor, clipping, repair or dropped-case imputation.
+
+Expected12/capped16 GPUh for the sequential two-arm forecast allocation
+(2A100-80 GPUs, up to8h,192GiB host request,90%pool), to be stated again before
+submission. CPU case preparation precedes GPU allocation. Codex YES;
+Claude/GLM VOTE-PENDING. This supersedes forecast withholding, not its failed
+native gate or the owner's no-training/no-default-change instruction.
