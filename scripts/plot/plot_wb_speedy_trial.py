@@ -51,6 +51,8 @@ def main():
     p.add_argument('--budgets', type=Path)
     p.add_argument('--cam6-budgets', type=Path)
     p.add_argument('--pair-dir', type=Path)
+    p.add_argument('--scatter-hint-dir', type=Path)
+    p.add_argument('--scatter-split-dir', type=Path)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--sha', required=True)
     a = p.parse_args()
@@ -122,6 +124,30 @@ def main():
                 axes[1].set_ylabel('Absolute relative AD–FD error (dimensionless)')
                 axes[1].legend(fontsize=8)
                 save(fig, 'cam6_coupled_ad_fd.png', 'n=1 direction; FD h=0.001 K, dt=1800 s')
+            elif data.get('ad_fd_status'):
+                fig, ax = plt.subplots(figsize=(9, 3))
+                ax.axis('off')
+                ax.text(.05, .6, data['ad_fd_status'], transform=ax.transAxes)
+                ax.text(.05, .2, 'Derivative units: s⁻² K⁻¹. No zero substituted for a missing result.',
+                        transform=ax.transAxes)
+                save(fig, 'cam6_coupled_ad_fd.png', 'n=0 accepted derivative pairs')
+    if a.scatter_hint_dir and a.scatter_split_dir:
+        series = []
+        for directory in (a.scatter_hint_dir, a.scatter_split_dir):
+            series.append([read(f) for f in sorted(directory.glob('T63_*.json'))])
+        if all(len(x) == 2 for x in series):
+            assert all(r['value_parity'] == r['gradient_parity'] == 'bitwise'
+                       for rows in series for r in rows)
+            fig, ax = plt.subplots(figsize=(9, 4))
+            values = [statistics.mean(r['while_nodes']['old'] for r in series[0]),
+                      statistics.mean(r['while_nodes']['new'] for r in series[0]),
+                      statistics.mean(r['while_nodes']['new'] for r in series[1])]
+            ax.bar(['original complex packing', 'uniqueness hint only\nREFUTED as loop cure',
+                    'separate real/imag packing'], values, color=colors[:3])
+            ax.set_ylim(0, max(values)*1.3)
+            ax.set_ylabel('Optimized while nodes / synthesis call (count)')
+            ax.set_title('T63/L32 GPU: bitwise value and gradient parity in both parities')
+            save(fig, 'isolated_transform_lowering.png', 'n=2 parity variants/implementation; not whole-step timing')
     pair = None
     if a.pair_dir:
         files = [a.pair_dir/f'{arm}_rank0.json' for arm in ('spectral_pe', 'speedy')]
@@ -159,10 +185,21 @@ def main():
         for ax in axes:
             ax.set_xticks([0, 1], ['spectral PE', 'SPEEDY'])
             ax.margins(y=.2)
-        axes[0].set_ylabel('Cold compile wall time (s)')
+        axes[0].set_ylabel('Backend cold compile wall time (s; lower excluded)')
         axes[1].set_ylabel('XLA-reported temporary storage (GiB)')
         axes[1].set_title('Backend memory analysis; not observed peak GPU use', fontsize=9)
         save(fig, 'compile_and_temporary_memory.png', 'n≤1 cold executable/arm; 2 A100-80 GPUs, same 90% pool')
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+    for ax, arm in zip(axes, ('spectral PE', 'SPEEDY')):
+        ax.axis('off')
+        rows = ['T850 [K]', 'Z500 [m]', 'U850 [m/s]', 'q700 [kg/kg]', 'ps [Pa]', 'blow-up status']
+        table = ax.table(cellText=[['UNMEASURED']*3 for _ in rows], rowLabels=rows,
+                         colLabels=['6 h', '24 h', '120 h'], loc='center')
+        table.auto_set_font_size(False)
+        table.set_fontsize(8)
+        table.scale(.85, 1.4)
+        ax.set_title(arm + ': forecast set withheld', color=colors[1])
+    save(fig, 'untrained_forecast_status.png', 'n=0/8 requested starts per arm; native coupled feasibility HOLD')
     (a.out/'evidence.json').write_text(json.dumps(dict(input_sha256=inputs, pair=pair), indent=2))
     print('WB_SPEEDY_FIGURES_COMPLETE', a.out, flush=True)
 
