@@ -220,3 +220,35 @@ not inferred from these counts.
 Remaining clean FWD/runtime measurements and final handoff are pending. Full-fp64 math,
 runtime launch counts,
 component seconds and the primal mismatch remain UNVERIFIED here.
+
+## Clean unprofiled loss control — baseline return failed
+
+Job 29836428 ran the full original January FWD without nsys or CUDA capture,
+then the one-ulp perturbed IC, then the original unperturbed input arguments
+again, using the same compiled executable throughout. The committed helper
+reports finite values and exposes baseline drift rather than assigning it to
+the input perturbation:
+
+| Scalar loss observation | Value |
+| --- | ---: |
+| Unprofiled warm baseline A | 14.048301354804668 |
+| One-ulp perturbed B | 14.046727901129447 |
+| Return to unperturbed arguments A | 14.040506440254688 |
+| B minus first A | −0.0015734536752205486 |
+| Returned A minus first A | −0.0077949145499793815 |
+
+The registered strict baseline-return control **FAILED**. The baseline drift
+is larger than the perturbation contrast, so isolated input sensitivity is
+not established. This return follows an intervening perturbed call; it is not
+a measurement of consecutive unperturbed-call variance. No input-buffer
+post-hash was captured, and the cause is unmeasured. Do not assign it to
+rounding, different equations, command-buffer behavior or mutation without
+a discriminating measurement. The original between-arm loss difference is
+still not an objective-equivalence test. Full-fp64 GPU math remains unmeasured;
+the authorized fallback exposed a failed repeatability control instead.
+
+The renderer accepts sensitivity records only with the explicit unprofiled
+protocol stamp, plots the baseline return drift, and labels the failed control.
+It no longer labels the legacy profiled-baseline contrast as valid input-only
+sensitivity. Targeted checks after this correction: 47 passed, 1 exact
+owner-held deselection (29836418, 118.85s). Startup capture remains pending.
