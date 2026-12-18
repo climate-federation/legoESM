@@ -144,7 +144,7 @@ cld_macmic_num_steps: 3     # CAM6 namelist_defaults_cam.xml:1254 (mg2 + clubb_s
                             # at 600 s inside each physics step (tphysbc macmic)
 
 # ---- radiation / clouds / microphysics --------------------------------------
-rrtmgp_aerosol_delta_scaling: true  # approved B15; component absorption is invariant
+rrtmgp_aerosol_delta_scaling: true  # owner 2026-12-18: on everywhere; absorption invariant
 radiation: rrtmg            # rrtmgp builder (CAM6 uses RRTMG; same k-lineage)
 rrtmgp_gas_tables: full     # reference RRTMGP tables (LW g256 / SW g224): RFMIP
                             # forcing error <=0.04 W/m2 vs up to 0.24 with the

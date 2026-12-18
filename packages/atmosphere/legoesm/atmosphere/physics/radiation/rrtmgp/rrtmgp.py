@@ -467,7 +467,7 @@ class RRTMGP:
           _hashable(config.sfc_albedo_direct),
           # CAM-style overhead layer changes the solved column (nlev+1).
           getattr(config, "overhead_layer", False),
-          getattr(config, "aerosol_delta_scaling", False),
+          getattr(config, "aerosol_delta_scaling", True),
       )
 
   @staticmethod

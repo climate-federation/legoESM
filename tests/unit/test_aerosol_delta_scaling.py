@@ -68,6 +68,14 @@ def _delta(tau, w, g):
 @pytest.mark.parametrize("igpt", [0, 1])
 def test_mixer_delta_scales_each_component(igpt):
     on, off = _mix(True, igpt), _mix(False, igpt)
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rte.two_stream import (
+        _mix_sw_aerosol_and_clip,
+    )
+    default = _mix_sw_aerosol_and_clip(
+        jnp.asarray(igpt), _lib(), _gas(), jnp.full((3,), _TAU_A),
+        _W_A, _G_A, _volc())
+    for key in on:
+        np.testing.assert_array_equal(default[key], on[key])
     parts = [(_TAU_BG, _W_BG, _G_BG), _delta(_TAU_A, _W_A, _G_A),
              _delta(_VOLC_TAU, _VOLC_W[igpt], _VOLC_G[igpt])]
     want = (sum(t for t, _, _ in parts), sum(t * w for t, w, _ in parts),
@@ -143,7 +151,17 @@ def test_solve_closes_budget_and_reflects_less():
 def test_solver_cache_key_carries_flag():
     from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
     from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rte import two_stream
+    import inspect
+    for fn in (two_stream.compute_sw_optical_props_gpt,
+               two_stream._mix_sw_aerosol_and_clip,
+               two_stream.compute_sw_optical_field, two_stream.solve_sw):
+        assert inspect.signature(fn).parameters["aerosol_delta_scaling"].default is True
     key = RRTMGP._instance_cache_key
+    cfg = RRTMGPConfig()
+    legacy = SimpleNamespace(**{k: getattr(cfg, k) for k in cfg._fields
+                                if k != "aerosol_delta_scaling"})
+    assert key(legacy) == key(cfg)
     assert key(RRTMGPConfig(aerosol_delta_scaling=True)) == key(RRTMGPConfig())
     assert key(RRTMGPConfig(aerosol_delta_scaling=False)) != key(RRTMGPConfig())
     assert RRTMGPConfig().aerosol_delta_scaling
@@ -174,23 +192,32 @@ def test_driver_cli_and_validation():
     from scripts.run.run_amip import (
         _postprocess_args, build_arg_parser, build_config_from_args)
     from scripts.run.run_coupled import build_parser as coupled_parser
-    assert rrtmgp_config_from_experiment(ExperimentConfig(
-        radiation="rrtmgp", rrtmgp_aerosol_delta_scaling=True)
-    ).aerosol_delta_scaling is True
-    assert rrtmgp_config_from_experiment(
-        ExperimentConfig(radiation="rrtmgp")).aerosol_delta_scaling is False
-    p = build_arg_parser()
-    off = build_config_from_args(_postprocess_args(
-        p.parse_args(["--dataset", "analytical"]), p))
-    on = build_config_from_args(_postprocess_args(p.parse_args(
-        ["--dataset", "analytical", "--rrtmgp-aerosol-delta-scaling"]), p))
-    assert (off.rrtmgp_aerosol_delta_scaling,
-            on.rrtmgp_aerosol_delta_scaling) == (False, True)
-    assert coupled_parser().parse_args(
-        ["--rrtmgp-aerosol-delta-scaling"]).rrtmgp_aerosol_delta_scaling is True
-    with pytest.raises(ValueError, match="rrtmgp_aerosol_delta_scaling"):
-        ExperimentConfig(radiation="gray",
-                         rrtmgp_aerosol_delta_scaling=True).validate_strict()
+    from legoesm.forcing.amip_config import AMIPExperimentConfig
+    amip = AMIPExperimentConfig()
+    legacy_amip = {k: getattr(amip, k) for k in amip._fields}
+    for flag in (True, False):
+        cfg = ExperimentConfig(radiation="rrtmgp", rrtmgp_aerosol_delta_scaling=flag)
+        assert rrtmgp_config_from_experiment(cfg).aerosol_delta_scaling is flag
+        assert ExperimentConfig.from_amip_config(SimpleNamespace(
+            **legacy_amip, rrtmgp_aerosol_delta_scaling=flag)).rrtmgp_aerosol_delta_scaling is flag
+    cfg = ExperimentConfig(radiation="rrtmgp")
+    assert cfg.rrtmgp_aerosol_delta_scaling is True
+    assert rrtmgp_config_from_experiment(cfg).aerosol_delta_scaling is True
+    # Old config-like callers without the field inherit the same default.
+    legacy = SimpleNamespace(**{k: getattr(cfg, k) for k in cfg._fields
+                                if k != "rrtmgp_aerosol_delta_scaling"})
+    assert rrtmgp_config_from_experiment(legacy).aerosol_delta_scaling is True
+    assert ExperimentConfig.from_amip_config(amip).rrtmgp_aerosol_delta_scaling is True
+    for parser in (build_arg_parser(), coupled_parser()):
+        assert parser.parse_args([]).rrtmgp_aerosol_delta_scaling is True
+        assert parser.parse_args([]).cam6_radiation_aerosol_delta_scale is True
+        for flag, option in ((True, "--rrtmgp-aerosol-delta-scaling"),
+                             (False, "--no-rrtmgp-aerosol-delta-scaling")):
+            args = _postprocess_args(parser.parse_args(["--dataset", "analytical", option]), parser)
+            built = build_config_from_args(args)
+            assert built.rrtmgp_aerosol_delta_scaling is flag
+    # A default solver-specific preference must not invalidate other schemes.
+    ExperimentConfig(radiation="gray").validate_strict()
 
 
 def test_plot_script_reflected_helper():
@@ -251,6 +278,9 @@ def test_production_selects_delta_scaling():
     from legoesm.driver.run_config_yaml import read_yaml_with_includes
     cfg = read_yaml_with_includes(Path(__file__).resolve().parents[2] / 'config/amip/amip_production.yaml')
     assert cfg['rrtmgp_aerosol_delta_scaling'] is True
+    for name in ('amip_ifs49r1.yaml', 'amip_ifs49r1_enthcons.yaml'):
+        ecrad = read_yaml_with_includes(Path(__file__).resolve().parents[2] / 'config/amip' / name)
+        assert ecrad['rrtmgp_aerosol_delta_scaling'] is True
     from scripts.run.run_amip import build_arg_parser
     parser = build_arg_parser()
     parser.set_defaults(rrtmgp_aerosol_delta_scaling=True)

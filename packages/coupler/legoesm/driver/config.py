@@ -2601,7 +2601,7 @@ class ExperimentConfig(NamedTuple):
     # B15/B16 fields appended to preserve existing positional arguments.
     # Delta-scale the SW aerosol optics before mixing (see
     # ``RRTMGPConfig.aerosol_delta_scaling``, issue #2824).  False = off.
-    rrtmgp_aerosol_delta_scaling: bool = False
+    rrtmgp_aerosol_delta_scaling: bool = True
     # CAM's prescribed aerosol as the radiation solver's aerosol (rrtmgp, MPAS
     # lane), REPLACING the external aerosol there (the aerosol-CCN proxy still
     # reads the external one).  Either file switches it on; None = off.
@@ -2621,7 +2621,7 @@ class ExperimentConfig(NamedTuple):
     cam6_radiation_aerosol_strat_use_chemtrop: bool | None = None
     cam6_radiation_aerosol_strat_cut_width_pa: float = 1000.0
     cam6_radiation_aerosol_physprops_dir: str | None = None
-    cam6_radiation_aerosol_delta_scale: bool | None = None
+    cam6_radiation_aerosol_delta_scale: bool | None = True
     cam6_radiation_aerosol_rh_cap_width: float = 0.01
 
     def _liquid_partition_resolved(self) -> bool:
@@ -3871,13 +3871,8 @@ class ExperimentConfig(NamedTuple):
                 "rrtmgp_overhead_layer=True needs radiation rrtmgp/rrtmg; "
                 f"radiation={self.radiation!r} would silently ignore it."
             )
-        if (self.rrtmgp_aerosol_delta_scaling
-                and self.radiation not in ("rrtmgp", "rrtmg")):
-            errors.append(
-                "rrtmgp_aerosol_delta_scaling=True needs radiation "
-                f"rrtmgp/rrtmg; radiation={self.radiation!r} would silently "
-                "ignore it."
-            )
+        # The default aerosol scaling preference applies when RRTMGP runs;
+        # other radiation schemes leave this solver-specific setting dormant.
         # Cross-field: the diagnostic-condensate FLOOR exists only for the
         # sub-grid diagnostic-fraction schemes (sundqvist / xu_randall); 'none'
         # skips clouds and 'resolved' (CRM) excludes the floor.  It is radiatively
@@ -5744,7 +5739,9 @@ class ExperimentConfig(NamedTuple):
                 or self.cam6_radiation_aerosol_strat_use_chemtrop is None):
             errors.append(f"{_cra}strat_file needs {_cra}strat_cyclic and {_cra}strat_use_chemtrop set")
         for _n in ("strat_cyclic", "strat_use_chemtrop", "physprops_dir", "delta_scale"):
-            if getattr(self, _cra + _n) is not None and not _cra_on:
+            if (getattr(self, _cra + _n) is not None
+                    and getattr(self, _cra + _n) != ExperimentConfig._field_defaults[_cra + _n]
+                    and not _cra_on):
                 errors.append(f"{_cra}{_n} is read only with a {_cra}*_file (it would be silently inert)")
         for _n in ("strat_cut_width_pa", "rh_cap_width"):
             _w = getattr(self, _cra + _n)
@@ -6430,7 +6427,7 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_overhead_layer=getattr(
                 amip_cfg, "rrtmgp_overhead_layer", False),
             rrtmgp_aerosol_delta_scaling=getattr(
-                amip_cfg, "rrtmgp_aerosol_delta_scaling", False),
+                amip_cfg, "rrtmgp_aerosol_delta_scaling", True),
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
             rrtmgp_mitchell_ice_file=getattr(amip_cfg, "rrtmgp_mitchell_ice_file", ""),
             rrtmgp_ice_optics=getattr(amip_cfg, "rrtmgp_ice_optics", "rrtmgp"),

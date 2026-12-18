@@ -644,7 +644,7 @@ def compute_sw_optical_props_gpt(
     aerosol_asymmetry_factor: float | Array,
     cloud_snow=None,
     aerosol_volcanic_moments: Array | None = None,
-    aerosol_delta_scaling: bool = False,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Per-g-point shortwave optical properties (optical_depth / ssa / asymmetry).
 
@@ -688,7 +688,7 @@ def _mix_sw_aerosol_and_clip(
     aerosol_single_scattering_albedo: float | Array,
     aerosol_asymmetry_factor: float | Array,
     aerosol_volcanic_moments: Array | None = None,
-    aerosol_delta_scaling: bool = False,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Mix aerosol into one g-point's SW gas(+cloud) optics, then clip ssa/g.
 
@@ -810,7 +810,7 @@ def compute_sw_optical_field(
     aerosol_single_scattering_albedo: float | Array = _AEROSOL_SSA_DEFAULT,
     aerosol_asymmetry_factor: float | Array = _AEROSOL_ASYM_DEFAULT,
     aerosol_volcanic_moments: Array | None = None,
-    aerosol_delta_scaling: bool = False,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Stack per-g-point shortwave optical fields for the 3D MC ray tracer.
 
@@ -934,7 +934,7 @@ def solve_sw(
     clear_sky: bool = False,
     cloud_snow=None,
     aerosol_volcanic_moments: Array | None = None,
-    aerosol_delta_scaling: bool = False,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Solves the two-stream radiative transfer equation for shortwave.
 

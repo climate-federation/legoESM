@@ -235,7 +235,7 @@ class RRTMGPConfig(NamedTuple):
     aerosol_delta_scaling : bool
         Delta-scale each SW aerosol component (grey and volcanic) with
         ``f = g**2`` before mixing, as the cloud optics are.  Keeps the
-        aerosol absorption ``tau*(1-ssa)``.  Default False (no scaling).
+        aerosol absorption ``tau*(1-ssa)``.  Default True; explicit False disables scaling.
     use_scan : bool | None
         Column recurrence implementation inside the two-stream solver.
 

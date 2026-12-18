@@ -21,7 +21,7 @@ P = "cam6_radiation_aerosol_"
 def test_switches_default_off_and_refuse_half_set_configurations():
     from legoesm.driver.config import ExperimentConfig
     d = ExperimentConfig._field_defaults
-    assert d[P + "bulk_file"] is None and d[P + "strat_file"] is None and d[P + "delta_scale"] is None
+    assert d[P + "bulk_file"] is None and d[P + "strat_file"] is None and d[P + "delta_scale"] is True
     from legoesm.driver.config import GridConfig
     on = dict(grid=GridConfig(grid_type="mpas"), radiation="rrtmg", **{P + "bulk_file": "/b.nc", P + "physprops_dir": "/p", P + "delta_scale": False})
     ExperimentConfig(**on).validate_strict()
