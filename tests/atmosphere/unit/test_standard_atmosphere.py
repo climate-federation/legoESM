@@ -6,6 +6,7 @@ water vapour on the lat-lon finite-volume grid — in contrast to the
 uniform-300 K rest state, which gives ~6x too much.
 """
 
+import logging
 import tempfile
 
 import jax
@@ -340,6 +341,25 @@ class TestDriverStandardIC:
         umax = float(jnp.max(jnp.abs(drv.state.u.data)))
         assert 10.0 < umax < 60.0, f"standard-IC jet {umax:.1f} m/s not wired"
 
+    @pytest.mark.parametrize("ic, warns", [("default", True),
+                                           ("standard", False)])
+    def test_default_ic_placeholder_is_announced_2853(self, caplog, ic, warns):
+        """#2853: the isothermal T_init rest start is announced, not silent.
+        Warn-only: the state is still the isothermal seed (no behaviour
+        change)."""
+        with caplog.at_level(logging.WARNING, logger="legoesm.driver"):
+            drv = self._build(ic)
+        msgs = [r.getMessage() for r in caplog.records
+                if r.levelno >= logging.WARNING]
+        hit = [m for m in msgs if m.startswith("ic='default':")]
+        assert len(hit) == int(warns), msgs
+        if warns:
+            assert f"isothermal at {drv.config.T_init} K" in hit[0]
+            # the message is true: every level above the perturbed lowest
+            # one is exactly T_init (state unchanged by the warning)
+            T = drv.state.T.data[..., :-1]
+            assert float(jnp.max(jnp.abs(T - drv.config.T_init))) == 0.0
+
 
 
 
@@ -358,6 +378,17 @@ class TestDriverStandardIC:
         )
         with pytest.raises(ValueError, match="grid_type"):
             cfg.validate_strict()
+
+    def test_standard_accepted_for_mpas(self):
+        from legoesm.driver.config import (
+            ExperimentConfig, GridConfig, DycoreConfig,
+        )
+        cfg = ExperimentConfig(
+            grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+            dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+            ic="standard",
+        )
+        cfg.validate_strict()  # must not raise
 
     def test_standard_accepted_for_latlon(self):
         from legoesm.driver.config import (
@@ -395,3 +426,80 @@ class TestDriverStandardIC:
             d2.state.p_s.data, d2.sigma.dsigma)
         # Uniform-300 K default holds far more column water vapour.
         assert float(jnp.mean(cwv_def)) > 2.0 * float(jnp.mean(cwv_std))
+
+
+class TestDriverStandardICMPAS:
+    """ic='standard' on the MPAS Voronoi grid: T / p_s overlay, winds at rest."""
+
+    @pytest.fixture(scope="class")
+    def drv(self):
+        from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
+        from legoesm.driver.model_driver import ModelDriver
+        cfg = ExperimentConfig(
+            grid=GridConfig(grid_type="mpas", resolution=2, nlev=8,
+                            vertical_coord="hybrid"),
+            dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+            dataset="analytical", radiation="gray", ic="standard",
+            precision="fp64", distributed=False,
+        )
+        from legoesm.core import precision
+        pol, ovr = precision.get_policy(), precision.get_module_overrides()
+        cfg.validate_strict()
+        try:    # setup sets the worker's global policy (fp64), clears overrides
+            d = ModelDriver(cfg, output_dir=tempfile.mkdtemp(prefix="std_ic_mpas_"))
+            d.setup()
+            yield d
+        finally:
+            precision.set_policy(pol)
+            precision.clear_module_overrides()
+            for mod, roles in ovr.items():
+                precision.set_module_override(
+                    mod, **{r: v for r, v in roles.items() if v is not None})
+
+    def test_realistic_t_cwv_and_rest_winds(self, drv):
+        T = np.asarray(drv.state.T.data)                  # (nCells, nlev)
+        lat = np.degrees(np.asarray(drv.grid.latCell))
+        assert T.shape == (lat.size, 8)
+        eq = T[np.abs(lat) < 15.0, -1].mean()
+        pole = T[np.abs(lat) > 70.0, -1].mean()
+        assert eq > pole + 10.0
+        assert eq > 290.0                  # latCell in radians (a degree mixup gives ~283 K)
+        assert np.all(T[:, -1] > T[:, 0])  # index -1 is the lowest level
+        assert T.min() < 230.0
+        cwv = column_water_vapor(drv.tracers["q_v"], drv.state.p_s.data,
+                                 drv.sigma.dsigma)
+        assert 5.0 < float(jnp.mean(cwv)) < 40.0
+        assert float(jnp.max(jnp.abs(drv.state.u.data))) == 0.0
+
+    def test_reduces_the_flat_seed_over_topography(self, drv):
+        from legoesm.atmosphere.standard_atmosphere import (
+            StandardAtmosphereConfig, standard_atmosphere_temperature)
+        flat = drv.state
+        p_seed = np.asarray(flat.p_s.data)
+        assert np.all(p_seed == p_seed[0])          # the MPAS seed is flat
+        z = 1500.0 * (1.0 + np.sin(np.asarray(drv.grid.latCell)))   # 0..3000 m: above the L8 cutoff
+        phis = constants.g * z
+        drv.state = flat._replace(phis=flat.phis.replace(data=jnp.asarray(phis)))
+        try:
+            drv._apply_standard_atmosphere_ic()
+            T_sfc = np.asarray(standard_atmosphere_temperature(
+                jnp.asarray(drv.grid.latCell), jnp.ones((1,)),
+                StandardAtmosphereConfig(T_sfc_equator_K=drv.config.T_init)))[..., 0]
+            np.testing.assert_allclose(
+                np.asarray(drv.state.p_s.data),
+                p_seed * np.exp(-phis / (constants.R_d * T_sfc)), rtol=1e-12)
+        finally:
+            drv.state = flat
+
+    @pytest.mark.parametrize("coord_name", ["hybrid", "cam_l32"])
+    def test_refuses_a_reduced_p_s_the_hybrid_coordinate_cannot_hold(self, drv, coord_name):
+        # the check keys on the coordinate's A/B, not on its config name
+        flat, cfg = drv.state, drv.config
+        phis = jnp.full_like(flat.phis.data, constants.g * 9000.0)
+        drv.state = flat._replace(phis=flat.phis.replace(data=phis))
+        drv.config = cfg._replace(grid=cfg.grid._replace(vertical_coord=coord_name))
+        try:
+            with pytest.raises(ValueError, match="reduced p_s"):
+                drv._apply_standard_atmosphere_ic()
+        finally:
+            drv.state, drv.config = flat, cfg

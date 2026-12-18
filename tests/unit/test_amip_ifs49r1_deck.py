@@ -122,3 +122,35 @@ def test_deck_selects_wms_drag_and_methox():
     assert cfg.gravity_wave_drag == "mcfarlane+ifs_wms"
     assert cfg.ifs_methox is True
     assert cfg.ifs_ozone_chem is True
+
+
+def test_enthcons_deck_differs_from_the_ifs_deck_in_one_row():
+    """config/amip/amip_ifs49r1_enthcons.yaml (#2571): the IFS deck with
+    OpenIFS's own LMFENTHCONS form instead of the exact-closing default;
+    nothing else in the resolved config moves, and the row reaches the scheme."""
+    from legoesm.driver.physics_pipeline import _resolve_convection
+
+    base, enth = _cfg(_IFS), _cfg(_AMIP / "amip_ifs49r1_enthcons.yaml")
+    a, b = _flat(base), _flat(enth)
+    assert {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)} == {
+        "bechtold_ifs_enthalpy_correction"}
+    assert base.bechtold_ifs_enthalpy_correction == "exact"
+    assert _resolve_convection(base)[1].ifs_enthalpy_correction == "exact"
+    assert _resolve_convection(enth)[1].ifs_enthalpy_correction == "openifs"
+
+
+def test_icon_wms_deck_differs_from_production_in_the_drag_row_only():
+    """config/amip/amip_production_icon_wms.yaml (ICON GWD votes G3): production
+    with ICON's WMS settings next to the orographic member; the row reaches the
+    lane factory as the ICON preset."""
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import icon_wms_config
+    from legoesm.atmosphere.physics.gravity_wave_drag.integration import get_gwd_fn
+
+    prod, icon = _cfg(_PROD), _cfg(_AMIP / "amip_production_icon_wms.yaml")
+    a, b = _flat(prod), _flat(icon)
+    assert {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)} == {"gravity_wave_drag"}
+    assert icon.gravity_wave_drag == "mcfarlane+icon_wms"
+    assert _strict_errors(icon) <= _strict_errors(prod)
+    name, _, sub = get_gwd_fn(GravityWaveDragConfig(scheme="icon_wms"))
+    assert name == "icon_wms" and sub == icon_wms_config()

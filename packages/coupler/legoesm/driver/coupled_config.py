@@ -203,6 +203,23 @@ class CoupledConfig(NamedTuple):
     # alone (measured: 15d still drifts -92 K/yr); restoring is the complement.
     ocean_restore_sst_tau_days: float = 0.0   # surface T relaxation [days]
     ocean_restore_sss_tau_days: float = 0.0   # surface S relaxation [days]
+    # Dynamic-ocean vertical mixing (last field: positional calls unchanged).
+    # None = the lane's built-in closure (KPP on MPAS and tripole, constant K
+    # on lat-lon).  "kpp" / "tke" are accepted on the co-located MPAS ocean
+    # only; "tke" = the OMIP MPAS production NEMO ORCA1 zdftke card
+    # (prognostic, Dirichlet surface TKE, nn_mxl=3, eice=3).
+    ocean_vertical_mixing: str | None = None
+    # Lat-band SPMD sharding for the prognostic 3D ocean (ocean_mode=="dynamic").
+    # When True, CoupledESMDriver shards the 3D ocean state
+    # across Mesh(jax.devices(), ("lat",)), steps it via make_sharded_ocean_step,
+    # and gathers ONLY the 2D top layer (SST, u_0, v_0) for surface coupling;
+    # it raises if that is impossible (MPAS ocean, one device, or n_lat not
+    # divisible by the device count).  Default False keeps runs byte-identical.
+    ocean_spmd: bool = False
+    # Depth-dependent tracer time step for the co-located MPAS ocean
+    # (MPASOceanConfig.tracer_dt_level_ratio, MITgcm dTtracerLev): one
+    # ratio per ocean level, None = off.  Appended: positional calls unchanged.
+    ocean_tracer_dt_level_ratio: tuple | None = None
 
     # --- Spectral wave component (optional) ---------------------------------
     # ``wave_mode`` is "off" (default; no wave initialization or stepping) or
@@ -225,9 +242,16 @@ class CoupledConfig(NamedTuple):
     # prescribed Langmuir number. Python callers supply a KPP ocean card;
     # the CLI selects one for the regular lat-lon ocean when requested.
     kpp_langmuir: bool = False
+    kpp_langmuir_scheme: str | None = None  # None preserves the ocean card selection
 
     def validate_strict(self) -> None:
         """Check that the requested wave coupling path is supported."""
+        if self.kpp_langmuir_scheme not in (None, "legacy", "vr12_al"):
+            raise ValueError(f"Unknown kpp_langmuir_scheme {self.kpp_langmuir_scheme!r}")
+        if self.kpp_langmuir_scheme is not None and not self.kpp_langmuir:
+            raise ValueError("kpp_langmuir_scheme requires kpp_langmuir=True")
+        if self.kpp_langmuir and self.ocean_mode != "dynamic":
+            raise ValueError("kpp_langmuir requires ocean_mode='dynamic'")
         if self.wave_mode not in ("off", "active"):
             raise ValueError(
                 "CoupledConfig.wave_mode must be 'off' or 'active'; "

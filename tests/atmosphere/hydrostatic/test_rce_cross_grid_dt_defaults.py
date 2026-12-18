@@ -78,9 +78,11 @@ def test_cubed_sphere_auto_dt():
         auto_dt_rce("cubed_sphere", 192)
 
 
-def test_latlon_auto_dt():
-    assert auto_dt_rce("latlon", 16) == 600.0
-    assert auto_dt_rce("latlon", 32) == 150.0
+@pytest.mark.parametrize("resolution", [16, 24, 25, 32, 48, 49, 72, 73, 96, 97])
+def test_latlon_auto_dt(resolution):
+    """Lat-lon must not inherit cube measurements at any ladder boundary."""
+    with pytest.raises(ValueError, match="no independently measured latlon"):
+        auto_dt_rce("latlon", resolution)
 
 
 def test_gaussian_auto_dt():
@@ -114,12 +116,8 @@ def test_auto_dt_rce_lies_inside_cfl_envelope():
     (the dx_min estimator uses a different formula and the actual
     stability bound is not gravity-wave-CFL-limited).
 
-    Latlon is also excluded: ``auto_dt_rce`` returns the un-clamped
-    ladder value, but ``run_rce.py`` runs a SECOND pole-cell-CFL
-    clamp afterwards (see scripts/run/run_rce.py:229-235) that drops
-    the effective dt below the latlon CFL formula. Measuring the
-    auto-dt ladder against the formula directly is therefore not
-    meaningful for latlon — the effective dt is the clamped value.
+    Latlon is also excluded: no independently measured automatic
+    timestep is available for that grid.
     """
     from legoesm.core.cfl import (
         cfl_max_dt, estimate_min_dx_cubed_sphere,
@@ -173,6 +171,24 @@ def test_print_rce_auto_dt_table_script_runs():
     assert "ladder dt" in result.stdout
     assert "CFL ratio" in result.stdout
     assert "fit ratio" in result.stdout
+
+
+def test_print_rce_auto_dt_table_withholds_latlon_advice():
+    """The real diagnostic must print refusals rather than inherited values."""
+    import subprocess
+    import sys
+
+    from pathlib import Path
+    script = Path(__file__).resolve().parents[3] / "scripts" / "validate" / "print_rce_auto_dt_table.py"
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = [line.split() for line in result.stdout.splitlines()
+            if line.split() and line.split()[0] == "latlon"]
+    assert [row[1] for row in rows] == ["LL16", "LL32"]
+    assert all(row[3] == "REFUSED" for row in rows), result.stdout
 
 
 def test_ladder_matches_empirical_dt_dx2_fit():

@@ -1,5 +1,12 @@
 # Wave–KPP coupling against current main
 
+Historical evidence: the configurations and numbers below describe the archived
+November revision, not this merged head. Main already enables actual buoyancy
+flux and uses the candidate velocity scale. B58 preserves main's legacy
+Langmuir default; new VR12-AL runs must select `langmuir_scheme: vr12_al`.
+The archived A/B default-change attribution does not describe current main.
+
+
 This comparison was refreshed on 2026-11-24 using an unmodified upstream
 main export and the PR implementation containing that same upstream version.
 It evaluates a literature-based prescribed-wave column, separating the

@@ -122,6 +122,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_ice_slope,
     mg2_qi_conservation_ratio,
     div_gated_tangent,
+    mg2_snow_number_limiter,
     mg2_size_dist_liq,
     mg2_inprecip_snow,
     mg2_snow_slope,
@@ -555,6 +556,7 @@ def morrison_microphysics(
             p_min_width_pa=config.gsam_satadj_p_min_width_pa)
         hydrometeors = hydrometeors._replace(q_c=q_c_adj)
         hyd_in = hydrometeors
+        T_sa, q_v_sa = T, q_v
         # then gSAM M2005's sub-saturation small-condensate removal
         # (module_mp_graupel.f90:1453-1488), on the adjusted state.
         T, q_v, hydrometeors = _gsam_small_removal(
@@ -587,6 +589,7 @@ def morrison_microphysics(
     # speeds and the final number re-adjustment.  MG2 has no graupel, no SAM
     # PSMLT/NSUBS/PGSACW and its Cooper-like nucleation does not count snow, so
     # those SAM double-moment pieces stay off in this mode.
+    snow_number_limiter_skipped = None
     mg2_snow = bool(config.warm_rain_incloud) and snow_double_moment
     if qsatfac_ramp is not None and not (
             mg2_snow and jnp.shape(qsatfac_ramp) == T.shape):
@@ -2013,14 +2016,11 @@ def morrison_microphysics(
                      * precip_frac
                      if config.do_snow_aggregation else jnp.zeros_like(q_s))
         _nsrc = dN_i_autoconv + freeze_N_to_snow / jnp.clip(rho, _RHO_FLOOR)
-        _nlim = (-nsagg_mg2 - _nsrc) * dt > jnp.clip(N_s, 0.0)
         # gradient only: no factor derivative where snow is absent (forward
         # unchanged; see div_gated_tangent)
-        nsagg_mg2 = nsagg_mg2 * jnp.where(
-            _nlim,
-            div_gated_tangent(jnp.clip(N_s, 0.0) / dt + _nsrc,
-                              jnp.where(_nlim, -nsagg_mg2, 1.0),
-                              q_s >= MG2_QSMALL) * _MG2_OMSM, 1.0)
+        nsagg_mg2, _nskip = mg2_snow_number_limiter(
+            nsagg_mg2, N_s, _nsrc, dt, _MG2_OMSM, q_s >= MG2_QSMALL)
+        snow_number_limiter_skipped = jnp.sum(_nskip, axis=-1).astype(T.dtype)
     if config.warm_rain_incloud:
         # MG2 limit on rain evaporation + snow and ice sublimation, after every
         # conservation limiter (micro_mg2_0.F90:1805-1850): none of them may
@@ -2993,10 +2993,23 @@ def morrison_microphysics(
     if gsam_satadj:
         # The pre-rate saturation adjustment, as a tendency (enthalpy
         # c_pd*T + L_v*q_v and q_v + q_c conserved by construction).
-        condensation = (hydrometeors.q_c - q_c_in) / dt
-        dT_dt = dT_dt + (T - T_in) / dt
-        dq_v_dt = dq_v_dt + (q_v - q_v_in) / dt
+        # One exchange amount for q_v, q_c and the latent heat, so the water
+        # and energy budgets close in any precision (the state differences
+        # q_v - q_v_in, T - T_in round at the vapour / temperature scale).
+        condensation = (q_c_adj - q_c_in) / dt
+        dT_dt = dT_dt + (constants.L_v / constants.c_pd) * condensation  # latent-ok: matches satadj
+        dq_v_dt = dq_v_dt - condensation
         dq_c_dt = dq_c_dt + condensation
+        # The start-of-call small-condensate removal, relative to the adjusted
+        # state (difference form, as before; its fp32 residual is reported in
+        # the commit, not changed here).
+        dT_dt = dT_dt + (T - T_sa) / dt
+        dq_v_dt = dq_v_dt + (q_v - q_v_sa) / dt
+        _pre_removal_c = (hydrometeors.q_c - q_c_adj) / dt
+        dq_c_dt = dq_c_dt + _pre_removal_c
+        # The published q_c budget lists the preamble removal inside
+        # "condensation" (relative to the input q_c), as before.
+        condensation = condensation + _pre_removal_c
         # The removal's increments (relative to the adjusted state; its T,
         # q_v, q_c parts are already in the two lines above).
         dq_r_dt = dq_r_dt + (hydrometeors.q_r - hyd_in.q_r) / dt
@@ -3058,6 +3071,7 @@ def morrison_microphysics(
         dN_s_dt=dN_s_dt,
         dN_g_dt=dN_g_dt,
         sed_substeps_required=sed_substeps_required,
+        snow_number_limiter_skipped=snow_number_limiter_skipped,
     )
     if getattr(config, "publish_qc_budget", False):
         # APPLIED terms: every sink below already carries ``qc_scale`` (the

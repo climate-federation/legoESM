@@ -1,0 +1,1 @@
+RESULT compare fix_oracle vs fix_noflag: 306/306 output arrays bitwise equal

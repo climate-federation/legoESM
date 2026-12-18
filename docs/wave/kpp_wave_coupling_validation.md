@@ -1,5 +1,12 @@
 # Wave / upstream KPP controlled comparison
 
+Historical evidence: the configurations and numbers below describe the archived
+November revision, not this merged head. Main already enables actual buoyancy
+flux and uses the candidate velocity scale. B58 preserves main's legacy
+Langmuir default; new VR12-AL runs must select `langmuir_scheme: vr12_al`.
+The archived A/B default-change attribution does not describe current main.
+
+
 The Wave contribution extends the existing upstream KPP. This experiment
 separates the original upstream model, a shared numerical correction and
 the explicit wave-dependent VR12-AL feedback. All five columns completed

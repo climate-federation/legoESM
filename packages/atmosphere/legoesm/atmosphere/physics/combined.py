@@ -52,6 +52,7 @@ from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import (
+    condensate_mass_slots, condensate_mass_species,
     MicrophysicsConfig, resolve_warm_rain_scheme)
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig, make_methox_physics
@@ -82,6 +83,16 @@ from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
     update_physics_state,
 )
+from legoesm.atmosphere.physics.gradient import (
+    PhysicsGradientConfig,
+    apply_freeze,
+    apply_freeze_update,
+    gradient_slice,
+    require_default_gradient,
+    require_gradient_targets,
+    validate_physics_gradient,
+    wrap_physics_fn,
+)
 from legoesm.atmosphere.physics._shared import zero_like_tracers
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
@@ -111,11 +122,16 @@ class PhysicsConfig(NamedTuple):
     microphysics : MicrophysicsConfig
         Microphysics configuration (schemes: "kessler", "sundqvist",
         "seifert_beheng", "morrison", "thompson", "p3", "sdm",
-        "fast_sbm", "ml_emulator", "none").
+        "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_aes_graupel",
+        "none").
     gravity_wave_drag : GravityWaveDragConfig
         Gravity wave drag configuration (schemes: "rayleigh", "lindzen",
         "mcfarlane", "hines", "prognostic_spectral", "e3sm_cam",
         "ml_emulator", "none").
+    gradient : PhysicsGradientConfig
+        How the physics is differentiated (frozen modules, gradient stops,
+        kernel backward overrides); never changes forward values.  Default:
+        the exact derivative.  Hydrostatic/MPAS builder only.
     """
     radiation: RadiationConfig = RadiationConfig()
     convection: ConvectionConfig = ConvectionConfig()
@@ -127,6 +143,8 @@ class PhysicsConfig(NamedTuple):
     # OpenIFS 49r1 Cariolle chemistry of the advected o3_ifs tracer (MPAS lane
     # only; tracer only, radiation keeps its own ozone).
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
+    # Derivative treatment of the physics (gradient.py); default = exact.
+    gradient: PhysicsGradientConfig = PhysicsGradientConfig()
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -169,6 +187,7 @@ def _clubb_liquid_partition_on(turbulence_config) -> bool:
 def make_physics(
     config: PhysicsConfig,
     model_type: str = "hydrostatic",
+    *,
     dt: float = 300.0,  # coeff-ok: default physics timestep [s]
     column_mesh=None,
     sfc_albedo_override=None,
@@ -182,6 +201,7 @@ def make_physics(
     physics_cadence_steps: int = 1,
     cld_macmic_num_steps: int = 1,
     surface_bulk_coeffs="default",
+    momentum_rows: bool = False,
     cam6_activation=None,
     mynn_initflag=None,
     cirrus_aerosol=None,
@@ -189,6 +209,11 @@ def make_physics(
     five_host_coord=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
+
+    ``momentum_rows`` (MPAS-type columns only; default False = the same
+    program): every module's per-level wind tendency is also published on
+    the combined tendency as ``momentum_rows`` (one row per budget-ledger
+    process), the unscaled rates a momentum budget needs.
 
     ``five``: a :class:`~legoesm.atmosphere.physics.five.FiveConfig`; None or
     ``enabled=False`` (default) returns exactly the function built without it.
@@ -401,11 +426,19 @@ def make_physics(
         if config.convection.zhang_mcfarlane.positivity_after_zm:
             raise ValueError("FIVE is not built with positivity_after_zm (the fine "
                              "grid replays the host ZM tendency)")
-        if getattr(config.microphysics.morrison, "cirrus_nucleation",
-                   "fixed") != "fixed":
+        # Direct access: a config without the field must fail, not pass as "fixed".
+        if config.microphysics.morrison.cirrus_nucleation != "fixed":
             raise ValueError("FIVE is not built with cirrus_nucleation="
                              f"{config.microphysics.morrison.cirrus_nucleation!r} "
                              "(the cirrus aerosol is on the host levels)")
+    validate_physics_gradient(config.gradient)
+    if model_type not in ("hydrostatic", "mpas"):
+        require_default_gradient(config.gradient, f"model_type={model_type!r}")
+    if five is not None and five.enabled:
+        # FIVE wraps the combined physics from outside, around the gradient
+        # stops: its fine-grid carry and condensate would bypass them.
+        require_default_gradient(config.gradient, "FIVE (the fine-grid wrapper sits "
+                                 "outside the gradient stops)")
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
@@ -435,7 +468,8 @@ def make_physics(
             surface_bulk_coeffs=surface_bulk_coeffs,
             cam6_activation=cam6_activation,
             mynn_initflag=mynn_initflag,
-            cirrus_aerosol=cirrus_aerosol)
+            cirrus_aerosol=cirrus_aerosol,
+            momentum_rows=momentum_rows)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -446,6 +480,12 @@ def make_physics(
     fn._mynn_initflag = mynn_initflag
     fn._requires_phys_state = (physics_config_requires_phys_state(config)
                                or physics_cadence != "off")
+    if momentum_rows and (model_type != "mpas"
+                          or (five is not None and five.enabled)):
+        raise ValueError(
+            "momentum_rows is built for MPAS-type column physics without "
+            f"FIVE; got model_type={model_type!r}, five enabled="
+            f"{bool(five is not None and five.enabled)}")
     if five is not None and five.enabled:
         fn = _wrap_five(fn, config, five, model_type, dt, column_mesh, need_rad,
                         f_land, land_beta, budget_ledger, physics_cadence,
@@ -831,7 +871,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                cam6_activation=None,
                                mynn_initflag=None,
                                convection_override=None,
-                               cirrus_aerosol=None) -> Callable:
+                               cirrus_aerosol=None,
+                               momentum_rows: bool = False) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``convection_override``: a module used in place of the configured
@@ -881,6 +922,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # is byte-identical.  This is the documented feature-gating exception --
     # jnp.where would trace BOTH branches.
     _budget_ledger = bool(budget_ledger)
+    # Same static gating for the per-level momentum rows, which reuse the
+    # ledger's module -> row map.
+    _mom_rows = bool(momentum_rows)
     # Optional (nlev,) per-layer weight restricting every ledger row to a
     # vertical band.  The column ledger cannot see a vertical-REDISTRIBUTION
     # bias: convection's column water row is exactly zero by construction, so a
@@ -937,9 +981,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # radiation and MG2 alike.
     _clubb_cfg = resolved_clubb_config(config.turbulence)
     _ecrad_rad = config.radiation.scheme == "ecrad_ifs"
+    # Derivative treatment (gradient.py): never changes a forward value; the
+    # default (exact derivative) leaves every module and kernel unwrapped.
+    _grad = config.gradient
     if config.radiation.scheme != "none":
         tagged_fns.append((
-            make_radiation_physics(
+            apply_freeze("radiation", make_radiation_physics(
                 config.radiation, model_type, column_mesh=column_mesh,
                 nc_from_aerosol=_nc_from_aerosol,
                 activation_config=_activation_cfg,
@@ -950,10 +997,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 cloud_fraction_tracer=(
                     "cloud_fraction_ifs"
                     if config.microphysics.scheme == "ifs_cloudsc" else None),
+                condensate_slots=condensate_mass_slots(config.microphysics.scheme),
                 # ecRad: the held-radiation variant runs RADHEATN on the
                 # carry instead of re-adding a held heating (votes L4a/S4a)
                 ecrad_ifs_full_call=need_rad,
-            ),
+                gradient=gradient_slice(_grad, "radiation"),
+            ), _grad),
             _ecrad_rad,
             "ecrad_carry" if _ecrad_rad else None,
         ))
@@ -967,6 +1016,16 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     _defer_dlf = (model_type == "mpas" and _n_macmic >= 2
                   and config.convection.scheme == "zhang_mcfarlane"
                   and config.turbulence.scheme == "clubb")
+    require_gradient_targets(
+        _grad,
+        modules={m: getattr(config, m).scheme != "none" for m in (
+            "radiation", "convection", "turbulence", "microphysics", "gravity_wave_drag")},
+        kernels={"morrison": config.microphysics.scheme == "morrison",
+                 "clubb": _clubb_cfg is not None and bool(_clubb_cfg.prognostic)},
+        sites={"cloud_properties": (config.radiation.scheme == "rrtmgp"
+                                    and config.radiation.cloud_scheme != "none"),
+               "zm_detrain_phase": _defer_dlf},
+        complete=True)
     # IFS CLOUDSC (votes VC2-VC30): CUMASTRN's raw detrainment and mass
     # fluxes are THIS step's hand-off to CLOUDSC, so the convection runs
     # first and CLOUDSC once, at the full step, on the post-convection state
@@ -1000,10 +1059,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         and config.turbulence.scheme == "clubb"
                         and bool(getattr(config.turbulence, "host_omega", False)))
     if config.convection.scheme != "none":
-        tagged_fns.append((make_convection_physics(
+        tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
             defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc)
-            if convection_override is None else convection_override,
+            if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
     _turb_entry = None
     _micro_entry = None
@@ -1018,12 +1077,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         _turb_sn, _, _turb_sc = get_turbulence_fn(config.turbulence)
         _turb_field = turbulence_carry_field(_turb_sn, _turb_sc)
         tagged_fns.append((
-            make_turbulence_physics(
+            apply_freeze("turbulence", make_turbulence_physics(
                 config.turbulence, model_type, _dt_sub,
                 f_land=f_land, land_beta=land_beta,
                 zm_config=(config.convection.zhang_mcfarlane
                            if _defer_dlf else None),
-                mynn_initflag=mynn_initflag),
+                mynn_initflag=mynn_initflag,
+                gradient=gradient_slice(_grad, "turbulence")), _grad),
             True,
             _turb_field,
         ))
@@ -1054,7 +1114,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 and resolve_warm_rain_scheme(
                     config.microphysics.morrison) == "kk2000_cam6"),
             cam6_activation=cam6_activation,
-            cirrus_aerosol=cirrus_aerosol)
+            cirrus_aerosol=cirrus_aerosol,
+            gradient=gradient_slice(_grad, "microphysics"))
+        _micro_fn = apply_freeze("microphysics", _micro_fn, _grad)
         # CAM6 droplet activation writes the CLDO carry (cloud_fraction_old),
         # Sundqvist its gscond previous-step carry (zc_*), both as a dict.
         _micro_carry = getattr(_micro_fn, "_writes_phys_state", False)
@@ -1062,7 +1124,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                            "cloud_fraction_old" if _micro_carry else None))
         _micro_entry = tagged_fns[-1]
     if config.gravity_wave_drag.scheme != "none":
-        tagged_fns.append((make_gwd_physics(config.gravity_wave_drag, model_type, dt), True, "gwd_spectrum"))
+        tagged_fns.append((apply_freeze("gravity_wave_drag", make_gwd_physics(
+            config.gravity_wave_drag, model_type, dt), _grad), True, "gwd_spectrum"))
     if config.methox.enabled:
         if model_type != "mpas":
             raise ValueError("ifs_methox runs only on the MPAS column lane; "
@@ -1120,7 +1183,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # GWD maps to ``other_physics``, matching the FV pipeline, where GWD is
     # part of the other_physics residual.
     _ledger_row_of = []
-    if _budget_ledger:
+    if _budget_ledger or _mom_rows:
         from legoesm.diagnostics.process_ledger import (
             ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER, ROW_RADIATION,
             ROW_TURBULENCE,
@@ -1260,8 +1323,24 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "shflx_ow", "lhflx_ow", "evap_ow", "taux_ow",
                         "tauy_ow", "shflx_ice", "lhflx_ice",
                         "taux_sfc", "tauy_sfc", "precip_conv_sfc",
-                        "rad_absorbed_above_top")
+                        "rad_absorbed_above_top", "sed_flux_half")
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
+
+        _mom = None
+        if _mom_rows and ledger_rows is not None:
+            from legoesm.diagnostics.process_ledger import N_LEDGER
+
+            def _uv(t):
+                if t.dv_dt is None:
+                    raise ValueError(
+                        "momentum_rows needs cell winds (u, v); this state "
+                        "carries edge-normal winds (native MPAS)")
+                return jnp.stack([t.du_dt.data, t.dv_dt.data],
+                                 axis=-2)                  # (ncol, 2, nlev)
+            _u0 = _uv(first)
+            _mom = jnp.zeros(_u0.shape[:-2] + (N_LEDGER,) + _u0.shape[-2:],
+                             dtype=_u0.dtype)
+            _mom = _mom.at[..., ledger_rows[0], :, :].add(_u0)
 
         # Per-process ledger: capture each module's row from its OWN complete
         # tendency, before the sum below fuses them.  ``ledger_rows`` is the
@@ -1331,6 +1410,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 _led = _led.at[:, ledger_rows[_i_mod], :].add(
                     _module_ledger_row(t, _bl_ps, _bl_dsigma, _bl_dp)
                     .astype(_led.dtype))
+            if _mom is not None:
+                _mom = _mom.at[..., ledger_rows[_i_mod], :, :].add(_uv(t))
             du_dt = du_dt + t.du_dt.data
             if dv_dt is not None and t.dv_dt is not None:
                 dv_dt = dv_dt + t.dv_dt.data
@@ -1354,6 +1435,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 if sfc_diag_extras[_k] is None:
                     sfc_diag_extras[_k] = getattr(t, _k, None)
 
+        if _mom is not None:
+            # summed like the flux extras across macmic sub-steps
+            # (_add_scaled weights it), attached by name on the tendency
+            sfc_diag_extras["momentum_rows"] = Field(
+                data=_mom, name="momentum_rows",
+                dims=("nCells", "process", "component", "nlev"),
+                units="m/s^2")
         sfc_diag_extras["precip_frozen"] = (
             frozen_accum if frozen_accum is None or frozen_accum is _FROZEN_UNKNOWN
             else Field(data=frozen_accum, name="precip_frozen",
@@ -1393,6 +1481,23 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         return combined._replace(precip=Field(
             data=precip_accum, name="precip",
             dims=first.dp_s_dt.dims, units="kg/m^2/s"))
+
+    def _zero_mom_rows(t):
+        """``t`` with all-zero momentum rows when they are on: every variant
+        of the physics step must publish the same tendency structure (the
+        cadence cache and the column model's running sum need it)."""
+        if not _mom_rows:
+            return t
+        if t.dv_dt is None:
+            raise ValueError(
+                "momentum_rows needs cell winds (u, v); this state carries "
+                "edge-normal winds (native MPAS)")
+        from legoesm.diagnostics.process_ledger import N_LEDGER
+        du = t.du_dt.data
+        z = jnp.zeros(du.shape[:-1] + (N_LEDGER, 2, du.shape[-1]), du.dtype)
+        return t._replace(momentum_rows=Field(
+            data=z, name="momentum_rows",
+            dims=("nCells", "process", "component", "nlev"), units="m/s^2"))
 
     def _attach_sfc_diag_extras(combined, extras):
         """Carry the per-module surface/TOA diagnostic Fields (TOA trio from
@@ -1542,7 +1647,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 _tr_in = {k: f.data for k, f in state_m.tracers.items()}
                 _dp = sigma_coord.layer_thickness_dp(state_m.p_s.data)
                 _tr_out, _T_out, _ = after_convection_positivity(
-                    _tr_in, state_m.T.data, _dp)
+                    _tr_in, state_m.T.data, _dp,
+                    condensate=condensate_mass_species(config.microphysics.scheme))
+                # The borrow belongs to convection: frozen with it, the
+                # correction is a constant for the derivative (forward unchanged).
+                _T_out = apply_freeze_update("convection", _T_out, state_m.T.data, _grad)
+                _tr_out = {k: (apply_freeze_update("convection", v, _tr_in[k], _grad)
+                               if k in _tr_in else v) for k, v in _tr_out.items()}
                 _tr_t = dict(r_pre[5])
                 for _k, _v in _tr_out.items():
                     if _k in _tr_t:
@@ -1641,7 +1752,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                           if phys_state is not None else None)
             if not _non_rad_fns:
                 # Radiation was the only active module: held heating only.
-                zt = _zero_tendencies(state, has_v)
+                zt = _zero_mom_rows(_zero_tendencies(state, has_v))
                 dT = zt.dT_dt.data
                 if cached_rad is not None:
                     # cached_rad is column-shaped (ncol, nlev); restore the
@@ -1653,7 +1764,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
              precip_accum, sfc_diag_extras, _led) = _accumulate_step(
                 _non_rad_fns, _non_rad_groups, state, grid, sigma_coord,
                 phys_state, forcing,
-                ledger_rows=(_non_rad_rows if _budget_ledger else None),
+                ledger_rows=(_non_rad_rows if (_budget_ledger or _mom_rows)
+                             else None),
                 held_rad=cached_rad)
             if cached_rad is not None:
                 # cached_rad is column-shaped (ncol, nlev); restore native layout.
@@ -1694,12 +1806,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
 
         # ---- Full-physics variant (radiation solved this step) ----
         if not tagged_fns:
-            return _zero_tendencies(state, has_v), None
+            return _zero_mom_rows(_zero_tendencies(state, has_v)), None
         (du_dt, dv_dt, dT_dt, dp_s_dt, dphis_dt,
          combined_tracer_tends, phys_updates, first,
          precip_accum, sfc_diag_extras, _led) = _accumulate_step(
             tagged_fns, _macmic_group, state, grid, sigma_coord, phys_state,
-            forcing, ledger_rows=(_ledger_row_of if _budget_ledger else None))
+            forcing, ledger_rows=(_ledger_row_of if (_budget_ledger or _mom_rows)
+                                  else None))
         # Cache the radiative heating contribution for the held sub-cycle
         # steps.  Radiation is tagged_fns[0], so ``first.dT_dt`` is exactly
         # its contribution before any other module is summed.
@@ -1736,6 +1849,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         return combined, phys_state_out
 
     physics_fn = _attach_lifecycle_hooks(physics_fn, tagged_fns)
+    # inside the cadence cache, so the cached tendencies carry the stops too
+    physics_fn = wrap_physics_fn(physics_fn, _grad)
     if physics_cadence == "write":
         physics_fn = _with_physics_cache(physics_fn, physics_cadence_steps)
     return physics_fn

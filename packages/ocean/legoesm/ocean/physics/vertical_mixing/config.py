@@ -177,6 +177,11 @@ __param_spec__ = {
             "crossing_threshold": "numerics: solver/CFL/smoothing parameter",
             "surrogate_width_sigma": "numerics: backward-pass surrogate width (gradients only, never fitted)",
             "surrogate_width_n2": "numerics: backward-pass surrogate width (gradients only, never fitted)",
+            "mo_limit_width_m": "numerics: RULE 5 smoothing width of the Monin-Obukhov depth limit (0 = hard CVMix min)",
+            "mo_stable_width_bf": "numerics: RULE 5 smoothing width of the stable part of -B_f (0 = hard max)",
+            "min_vt2": "numerics: floor/cap (CVMix minVtsqr)",
+            "min_vt2_width": "numerics: solver/CFL/smoothing parameter",
+            "bl_min_depth_width_frac": "numerics: solver/CFL/smoothing parameter",
             "epsilon_lmd": "numerics: floor/cap",
             "gamma_S": "Large 1994 fixed nondim constant",
             "gamma_T": "Large 1994 fixed nondim constant",
@@ -194,6 +199,7 @@ __param_spec__ = {
             "Ri_0": {"units": "1", "bounds": (0.231, 2.1), "tunable_tier": 2, "transform": "sigmoid", "category": "vertical_mixing", "reference": "KPP (Large et al. 1994)", "shape": None},
             "Ri_crit": {"units": "1", "bounds": (0.099, 0.9), "tunable_tier": 2, "transform": "sigmoid", "category": "vertical_mixing", "reference": "KPP (Large et al. 1994)", "shape": None},
             "ustar_speed_ratio": {"units": "1", "bounds": (0.0033, 0.03), "tunable_tier": 2, "transform": "sigmoid", "category": "vertical_mixing", "reference": "KPP u* surface-speed proxy (Large et al. 1994)", "shape": None},
+            "langmuir_coeff": {"units": "1", "bounds": (0.02, 0.3), "tunable_tier": 2, "transform": "sigmoid", "category": "vertical_mixing", "reference": "KPP-Langmuir enhancement C_L (McWilliams & Sullivan 2000; Li et al. 2016 CVMix)", "shape": None},
             "langmuir_number_default": {"units": "1", "bounds": (0.2, 0.6), "tunable_tier": 2, "transform": "sigmoid", "category": "vertical_mixing", "reference": "fully-developed-sea turbulent Langmuir number ~0.3 (Van Roekel et al. 2012)", "shape": None},
         },
     },
@@ -1012,16 +1018,13 @@ class KPPConfig(NamedTuple):
     # (~sqrt(C_d) drag-like closure knob).
     ustar_speed_ratio: float = 0.01
     # --- Langmuir turbulence (KPP-Langmuir wave-enhanced surface mixing) ---
-    # Langmuir circulations (wind + Stokes-drift shear) enhance surface
-    # boundary-layer mixing. VR12-AL: E=sqrt(1+(c1*La_t)^-2+(c2*La_t)^-4)
-    # on BOTH diffusivity and unresolved-shear velocity scales. Van Roekel
-    # et al. (2012), doi:10.1029/2011JC007516; Li et al. (2016), Table 2,
-    # Eq. (12), doi:10.1016/j.ocemod.2015.07.020. Aligned wind/waves,
-    # surface Stokes magnitude; published coefficients, no global retuning.
-    enable_langmuir: bool = False    # opt-in Langmuir enhancement
-    langmuir_c1: float = 3.1         # fixed VR12-AL LES fit
-    langmuir_c2: float = 5.4         # fixed VR12-AL LES fit
-    langmuir_number_default: float = 0.3  # fallback La_t when no Stokes-drift input
+    # Legacy (default): sqrt(1 + C_L/La_t^2), diffusivity only; retains
+    # existing enabled-run physics and saved langmuir_coeff configurations.
+    # Explicit vr12_al: sqrt(1+(c1*La_t)^-2+(c2*La_t)^-4), applied to
+    # diffusivity AND unresolved shear (Li et al. 2016 Table 2 / Eq. 12).
+    enable_langmuir: bool = False
+    langmuir_coeff: float = 0.08
+    langmuir_number_default: float = 0.3  # fallback La_t without Stokes input
     # ``eice``: under-ice attenuation of the KPP turbulent velocity scales
     #   (NEMO nn_eice numbering; mirrors TKEConfig.eice).  Compact sea ice caps
     #   the surface, so the surface-forcing-driven w_m/w_s — and hence BOTH the
@@ -1041,23 +1044,23 @@ class KPPConfig(NamedTuple):
     # cell's own pressure (biased by g^2/c_s^2, about +4e-5 s^-2), kept bit for bit.  User-approved default 2026-11-20 (published form).
     n2_mode: str = "adiabatic"
     # Velocity scale w_s inside the unresolved shear V_t^2 of the bulk Richardson
-    # number.  "column" (default, unchanged behaviour): w_s at each depth d for a
-    # boundary layer of depth h_bl_prev, or of the full column when the caller
-    # passes no h_bl_prev (the lat-lon K-profile path), so the surface-layer cap
-    # d_eff = min(d, epsilon*h) does not act.  "candidate": the CVMix / MOM6 form,
+    # number.  "column" (the old behaviour, kept selectable): w_s at each depth d for
+    # a boundary layer of depth h_bl_prev, or of the full column when the caller
+    # passes no h_bl_prev (no caller in any lane does), so the surface-layer cap
+    # d_eff = min(d, epsilon*h) does not act and wind-driven mixing is scaled with
+    # the whole ocean depth (tropical h_bl 279 m on a coupled aquaplanet day-30
+    # state).  "candidate" (default): the CVMix / MOM6 form,
     # each candidate depth d is its own boundary-layer depth and w_s is taken at
     # sigma = epsilon of it, d_eff = epsilon*d, in stable and unstable forcing
     # (CVMix cvmix_kpp_compute_turbulent_scales_1d_OBL with l_LMD_ws = .false.,
     # its default; MOM6 MOM_CVMix_KPP.F90 KPP_compute_BLD, Vt_layer = 1.0 and
     # OBL_depth = cell-centre depth).
-    vt2_velocity_scale: str = "column"
-    # Surface buoyancy flux in the KPP velocity scales. False (legacy opt-out):
-    # |B_f| below float32 machine epsilon (1.19e-7 m^2/s^3) is replaced by
-    # that floor with the same sign, which covers most tropical fluxes.  True: the actual
-    # flux, with zeta = d_eff kappa B_f / u*^3 written without a division by B_f, as
-    # LMD94 and CVMix (cvmix_kpp_compute_turbulent_scales_1d_OBL) use it.
-    # The Wave contribution proposes enabling this correction by default.
-    # It also applies with Langmuir disabled (the no-wave B control).
+    vt2_velocity_scale: str = "candidate"
+    # Surface buoyancy flux in the KPP velocity scales.  True (default, user decision
+    # 2026-11-26): the actual flux, with zeta = d_eff kappa B_f / u*^3 written without a
+    # division by B_f, as LMD94 and CVMix (cvmix_kpp_compute_turbulent_scales_1d_OBL) use
+    # it.  False (legacy): |B_f| below float32 machine epsilon (1.19e-7 m^2/s^3) is
+    # replaced by that floor with the same sign, which covers most tropical fluxes.
     actual_buoyancy_flux: bool = True
     # Gradient surrogates (docs/88 6.12 (a2)): the boundary-layer base switch (K_bl inside, interior K below
     # sigma = 1) and the convective switch (K_conv where N2 < Ri_conv) keep their exact forward values but
@@ -1067,6 +1070,34 @@ class KPPConfig(NamedTuple):
     surrogate_switches: str = "bl_base,convective"   # which switches get a surrogate (comma list)
     surrogate_width_sigma: float = 0.1     # in sigma = depth / h_bl
     surrogate_width_n2: float = 1.0e-6     # in N2 [s^-2]
+    # Stable-forcing Monin-Obukhov depth limit (LMD94 Sec. 4; CVMix lMonOb, not
+    # Stokes-MOST): under stabilising surface buoyancy forcing the boundary layer
+    # is no deeper than L = u*^3 / (kappa * B_stab), B_stab = max(-B_f, 0).
+    # The min is C1-smoothed over ``mo_limit_width_m`` [m] and the stable part of
+    # -B_f over ``mo_stable_width_bf`` [m^2/s^3] (RULE 5); both 0 give CVMix's
+    # hard limit exactly.  False: no limit (CVMix / MOM6 default .false.).
+    monin_obukhov_limit: bool = True
+    mo_limit_width_m: float = 1.0
+    mo_stable_width_bf: float = 1.0e-10
+    # Boundary-layer structure: "legacy" (top-cell potential-density reference,
+    # centre-depth crossing average, centre K averaged to interfaces) or
+    # "cvmix" (MOM6 surface-layer/local-pressure reference, CVMix (1-eps/2) Ri,
+    # smoothed first-crossing quadratic interpolation, interface K).
+    bld_structure: str = "legacy"
+    # cvmix structure only: CVMix floor V_t^2 >= minVtsqr [m^2/s^2], applied as
+    # a C1 smooth max of this width (0 = CVMix's hard max).  Exact outside
+    # |V_t^2 - min_vt2| >= width/2; at most width/8 above the hard max.
+    min_vt2: float = 1e-10
+    min_vt2_width: float = 1e-11
+    # cvmix structure only: the boundary-layer depth is floored at the top-cell
+    # thickness (MOM6) by a C1 smooth max of this width, as a fraction of that
+    # thickness (0 = MOM6's hard max).
+    bl_min_depth_width_frac: float = 0.01
+
+    # Appended to preserve the positions of existing KPPConfig fields.
+    langmuir_scheme: str = "legacy"  # legacy | vr12_al (static dispatch)
+    langmuir_c1: float = 3.1         # fixed VR12-AL LES fit
+    langmuir_c2: float = 5.4         # fixed VR12-AL LES fit
 
 
 class CATKEConfig(NamedTuple):

@@ -70,7 +70,8 @@ def test_coupled_config_defaults_keep_waves_off():
     assert config.kpp_langmuir is False
 
 
-def test_wave_off_cli_preserves_prescribed_langmuir(tmp_path):
+@pytest.mark.parametrize("scheme", ["legacy", "vr12_al"])
+def test_wave_off_cli_preserves_prescribed_langmuir(tmp_path, scheme):
     import jax.numpy as jnp
 
     from legoesm.ocean.physics.vertical_mixing.kpp import _kpp_langmuir_enhancement
@@ -80,7 +81,7 @@ def test_wave_off_cli_preserves_prescribed_langmuir(tmp_path):
         "--output", str(tmp_path),
     ]
     baseline = run_coupled.main(args, build_only=True)
-    driver = run_coupled.main([*args, "--kpp-langmuir"], build_only=True)
+    driver = run_coupled.main([*args, "--kpp-langmuir", "--kpp-langmuir-scheme", scheme], build_only=True)
     baseline_card = baseline._build_latlon_ocean_config()
     card = driver._build_latlon_ocean_config()
 
@@ -92,11 +93,12 @@ def test_wave_off_cli_preserves_prescribed_langmuir(tmp_path):
     driver._init_wave()
     assert driver._wave_stokes is None
     kpp = card.physics.vertical_mixing.kpp
-    assert kpp.enable_langmuir
+    assert kpp.enable_langmuir and kpp.langmuir_scheme == scheme
     u_star = jnp.array(0.01)
     assert float(_kpp_langmuir_enhancement(u_star, driver._wave_stokes, kpp)) == (
-        pytest.approx(1.51703464, rel=1e-6))
-    assert float(_kpp_langmuir_enhancement(u_star, jnp.zeros_like(u_star), kpp)) == 1
+        pytest.approx(1.51703464 if scheme == "vr12_al" else (1 + 0.08/0.3**2)**0.5, rel=1e-6))
+    calm = float(_kpp_langmuir_enhancement(u_star, jnp.zeros_like(u_star), kpp))
+    assert calm == pytest.approx(1 if scheme == "vr12_al" else (1 + 0.08*1e-4/0.01)**0.5)
 
 
 @pytest.mark.parametrize("neural", [False, True])
@@ -129,3 +131,19 @@ def test_wave_weights_required_only_for_neural_config(tmp_path, capsys, neural):
         assert physics.vertical_mixing.scheme == "kpp"
         assert physics.vertical_mixing.kpp.enable_langmuir is True
         assert physics.surface_forcing.scheme == "none"
+
+
+@pytest.mark.parametrize("mode", ["slab", "two_layer"])
+def test_config_refuses_inert_langmuir(mode):
+    with pytest.raises(ValueError, match="dynamic"):
+        CoupledConfig(ocean_mode=mode, kpp_langmuir=True).validate_strict()
+
+
+def test_config_and_cli_refuse_inert_formula():
+    with pytest.raises(ValueError, match="requires"):
+        CoupledConfig(kpp_langmuir_scheme="vr12_al").validate_strict()
+    with pytest.raises(ValueError, match="Unknown kpp_langmuir_scheme"):
+        CoupledConfig(ocean_mode="dynamic", kpp_langmuir=True,
+                      kpp_langmuir_scheme="typo").validate_strict()
+    with pytest.raises(SystemExit):
+        run_coupled.main(["--kpp-langmuir-scheme", "vr12_al"], build_only=True)

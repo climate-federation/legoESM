@@ -184,7 +184,8 @@ def _worker(args):
         values = np.loadtxt(INPUTS / name, skiprows=1)
         return jnp.asarray(np.interp(zc, -values[:, 0], values[:, 1]), dtype=jnp.float64)
 
-    kpp_cfg = KPPConfig(enable_langmuir=args.label == "C")
+    kpp_cfg = KPPConfig(enable_langmuir=args.label == "C",
+                        **({"langmuir_scheme": cfg["langmuir_scheme"]} if args.label == "C" else {}))
     physics_cfg = OceanPhysicsConfig(
         vertical_mixing=VerticalMixingConfig(scheme="kpp", kpp=kpp_cfg),
         convection=OceanConvectionConfig(scheme="none"),

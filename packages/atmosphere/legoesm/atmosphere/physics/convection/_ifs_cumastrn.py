@@ -7,8 +7,9 @@ cuflxn,cudtdqn,cubidiag,cududv}.F90``; the updraught routines are in
 
 Configuration ported (sucumf.F90 defaults, the deterministic ECMWF physics):
 LMFPEN = LMFSCV = LMFMID = LMFDD = LMFDUDV = LMFDSNOW = LMFWETB = LMFGLAC =
-LSCVLIQ = LMFUVDIS = .TRUE.; LMFENTHCONS = LMFCUCA = LNEWTAU = LMFWSTAR =
-LMFSMOOTH = .FALSE.; RMFSOLTQ = RMFSOLUV = 1, RMFSOLRHS = RMFADVW = 0,
+LSCVLIQ = LMFUVDIS = .TRUE.; LMFCUCA = LNEWTAU = LMFWSTAR = LMFSMOOTH =
+.FALSE.; LMFENTHCONS = .FALSE. by default, .TRUE. selectable (#2571);
+RMFSOLTQ = RMFSOLUV = 1, RMFSOLRHS = RMFADVW = 0,
 RCAPDCYCL = 2, RCAPQADV = 0.8; LDTDKMF = LDMCAPEA = LPHYLIN = .FALSE.;
 SPP off; no chemical tracers (KTRAC = 0); LEPCLD = .TRUE.; PPLRG = PPLDARE
 = 1.  Branches of other switch values are NOT ported.
@@ -45,7 +46,34 @@ rescale ZMFS, momentum limiter); also hard, as division guards / safety
 floors: ZTD_MIN/MAX, ZRFL_MIN and the PLUDE < 0 floor (fires on no fixture
 column; its PLUDE feeds both the humidity tendency and the detrained
 condensate, so it moves no water).  Smoothing them is
-a soft-level rewrite (a new scheme), not done.  Gap of the smooth default
+a soft-level rewrite (a new scheme), not done.
+KNOWN DIFFERENCE, the cloud-top negative-humidity fixer (cumastrn.F90:
+1159-1180, #2594, owner decision 2026-11-24): OpenIFS adds the humidity
+deficit ZFAC to the detrained condensate PLUDE, which drives q MORE negative
+(the humidity tendency carries -PLUDE), and rescales PLUDELI by the updated
+PLUDE, so PLUDELI1+PLUDELI2 falls short of PLUDE by ZFAC**2/PLUDE_new (a column
+energy leak, and a water leak where CLOUDSC reads PLUDELI).  The default
+removes ZFAC from PLUDE and PLUDELI in proportion (water and energy neutral);
+``IfsTunables.openifs_cloud_top_fixer`` = True (BechtoldConfig.
+ifs_openifs_cloud_top_fixer) gives OpenIFS's form.  The fixer fires on no
+oracle fixture column, so the oracle match is the same in both forms.
+Column enthalpy correction LMFENTHCONS (cudtdqn.F90:278-305, #2571),
+``IfsTunables.enthalpy_correction`` (BechtoldConfig.ifs_enthalpy_correction):
+"off" = sucumf (LMFENTHCONS = .FALSE.; the column frozen moist static energy
+stays open by up to -228 W m-2 on the deep oracle columns); "openifs" =
+OpenIFS's form, its 1e-3 regularizer and both fallbacks included (#2715) --
+the two fallbacks (|ZINT| > 0.1, |ZINT2/ZINT| > 2) switch on traced state:
+smooth by default on one-sided windows of 0.01 x the threshold (_W_ENTH_*),
+exact with hard_switches; it leaves up to 4.3e-5 W m-2 on the deep oracle
+columns and the whole residual where a fallback fires.  KNOWN DIFFERENCE
+(owner decision 2026-11-26, option 2): the host default "exact" drops the
+regularizer and both fallbacks and closes the column to round-off for every
+latent sum Z -- OpenIFS's rescaling ZINT2/Z for |Z| >> 0.1 W m-2, handing over
+smoothly to an additive removal near Z = 0 (:func:`enthalpy_exact`; width
+_W_ENTH_EXACT, hard limit ZINT2/Z at hard_switches).  IfsTunables' default is
+"off" (sucumf, for direct oracle calls).  The LSCVFLAG latent-heat swap reads
+the ascent's LSCV weight (hard 0/1 with hard_switches).
+Gap of the smooth default
 against the oracle per fixture column: tests/atmosphere/
 test_bechtold_ifs_oracle.py (``_SWITCH_GAP``).
 """
@@ -199,6 +227,17 @@ _W_MF, _W_DH, _W_HEAT, _W_CAPE, _W_TIME, _W_VEL, _W_GEO, _W_PRES, _W_OMEGA = (
     _W_REL * x for x in (_S_MF, _S_DH, _S_HEAT, _S_CAPE, _S_TIME, _S_VEL,
                          _S_GEO, _S_PRES, _S_OMEGA))
 _W_SATFR = _W_REL * ZSATFR_MAX  # O(1) ratio: 0.01 x |threshold|
+# LMFENTHCONS fallbacks (cudtdqn.F90:300-305), 0.01 x |threshold| (vote #2571 V2)
+ZENTH_MIN = 0.1        # [W m-2] |ZINT| below which no correction (:300)
+ZENTH_REG = 1.0e-3     # [W m-2] denominator regularizer (:301)
+ZENTH_MAX = 2.0        # [1] |correction factor| above which none (:305)
+_W_ENTH_Z = _W_REL * ZENTH_MIN
+_W_ENTH_R = _W_REL * ZENTH_MAX
+# "exact" form (#2571 option 2): below |Z| ~ w the latent-heat rescaling hands
+# over to an additive removal (vote 2026-11-25, author/GLM/codex unanimous:
+# 0.1 W m-2, the scale of OpenIFS's own |Z| <= 0.1 fallback; 0 with hard_switches)
+_W_ENTH_EXACT = 0.1    # [W m-2]
+ENTHALPY_CORRECTION_MODES = ("exact", "openifs", "off")
 # part 3 (fluxes, evaporation, positivity): x = distance to the switch point
 _S_DDEN = 7.87e-7          # [kg m-2 s-1] downdraught entrainment vs its bounds
 _S_DDBUO = 3.44e-3         # [1] downdraught buoyancy / T
@@ -234,6 +273,15 @@ class IfsTunables(NamedTuple):
     # source, this NamedTuple's default); the host passes its run's
     # BechtoldConfig.ifs_hard_switches (default False = the C1 smooth forms).
     hard_switches: bool = True
+    # Cloud-top negative-humidity fixer (cumastrn.F90:1159-1180, #2594).
+    # False = corrected: the deficit is taken out of the detrained condensate
+    # PLUDE.  True = OpenIFS as written (adds it to PLUDE: q more negative).
+    # The host passes BechtoldConfig.ifs_openifs_cloud_top_fixer.
+    openifs_cloud_top_fixer: bool = True
+    # LMFENTHCONS (cudtdqn.F90:278-305, #2571): "off" (sucumf default),
+    # "openifs" (the source's correction), "exact" (closes the column; the
+    # host default).  The host passes BechtoldConfig.ifs_enthalpy_correction.
+    enthalpy_correction: str = "off"
 
 
 SHALLOW_NOSUPPLY_MODES = ("zero", "first_guess")
@@ -727,12 +775,38 @@ def _zdp(th, K, paph):
 
 # ---------------------------------------------------------------------------
 # CUDTDQN (cudtdqn.F90:197-460): RMFSOLTQ = 1, RMFSOLRHS = RMFADVW = 0,
-# LMFENTHCONS = LDTDKMF = LPHYLIN = .FALSE., LEPCLD = .TRUE.
+# LDTDKMF = LPHYLIN = .FALSE., LEPCLD = .TRUE.; LMFENTHCONS = ``enth``.
 # ---------------------------------------------------------------------------
+def enthalpy_exact(zi, zi2, w):
+    """The "exact" correction (#2571, owner decision 2026-11-26 option 2; form
+    voted 2026-11-25, author/GLM/codex unanimous) from the column latent-heat
+    sum Z and ZINT2 = Z minus the surface precipitation enthalpy.  Returns
+    (ZINT, R): the latent group is scaled by (1 - ZINT) and R [W m-2] removed
+    from the column additively.  ZINT = ZINT2 Z/(Z**2 + w**2), R = ZINT2 - ZINT Z,
+    so (1 - ZINT) Z - R = Lv rain + Ls snow at the surface for every Z, Z = 0
+    included.  |Z| >> w: OpenIFS's ZINT2/Z without its 1e-3, R ~ 0; near Z = 0
+    the factor stays bounded (|ZINT| <= |ZINT2|/(2w)).  w = 0 (hard_switches):
+    ZINT2/Z, with R = ZINT2 only at Z = 0."""
+    den = zi * zi + w * w
+    pos = den > 0.0
+    zint = jnp.where(pos, zi2 * zi / jnp.where(pos, den, 1.0), 0.0)
+    return zint, zi2 - zint * zi
+
+
+def enthcons_factor(sm, zint, zint2):
+    """LMFENTHCONS correction factor ZINT (cudtdqn.F90:299-305): ZINT2/(ZINT+1e-3)
+    where |ZINT| > 0.1, else 0, and 0 where that ratio exceeds 2 in magnitude.
+    Both fallbacks one-sided (IfsSmooth.on/off): exact outside their windows."""
+    big = jnp.abs(zint) > ZENTH_MIN   # division guard = the gate's support
+    r = sdiv(zint2, zint + ZENTH_REG, big)
+    return (sm.on(sm.abs(zint, _W_ENTH_Z), ZENTH_MIN, _W_ENTH_Z) * r
+            * sm.off(sm.abs(r, _W_ENTH_R), ZENTH_MAX, _W_ENTH_R, strict=False))
+
+
 def cudtdqn(th, K, dt, kctop, ldcum, lddraf, kdtop, pten, pqen, paph, pgeo,
             pgeoh, ptenh, pqenh, pqsen, plglac, plude, pludeli1, pludeli2, psnde1,
             psnde2, pmfu, pmfd, pmfus, pmfds, pmfuq, pmfdq, pmful, pdmfup, pdpmel,
-            ptent, ptenq):
+            ptent, ptenq, enth="off", lscv=None, pmflxr=None, pmflxs=None, sm=None):
     rcpd = th.RCPD
     lev = jnp.arange(K + 1)
     zorcpd = 1.0 / rcpd
@@ -750,19 +824,44 @@ def cudtdqn(th, K, dt, kctop, ldcum, lddraf, kdtop, pten, pqen, paph, pgeo,
     dd = on & lddraf & (lev >= kdtop)
     zmfds = jnp.where(dd, pmfds - pmfd * zs, pmfds)
     zmfdq = jnp.where(dd, pmfdq - pmfd * zq, pmfdq)
-    # 3.0 tendencies (ZINT = 0: LMFENTHCONS off), :290-380
-    zalv = foelhmcu(th, pten)
+    # 3.0 tendencies, :278-380
+    zalv2 = foelhmcu(th, pten)
+    zalv = zalv2
+    zint, zrem = 0.0, 0.0
+    if enth != "off":
+        # LMFENTHCONS, :285-305: ZALV = RLVTT on liquid-only shallow columns
+        # from KTOPM2 (= 2, set by CUFLXN, cuflxn.F90:238) down; ZALV2 keeps FOELHMCU
+        zalv = jnp.where(lev >= 2, sm.sel(lscv, th.RLVTT, zalv2), zalv2)
+        zmelt = th.RLMLT * (plglac - pdpmel)
+        dmful = _nx(pmful) - pmful
+        # sequential, in the source's level and operand order: the hard gate
+        # |ZINT| > 0.1 then sees the source's rounding
+        zi = jax.lax.fori_loop(2, K, lambda jk, z: z + zmelt[jk] - zalv[jk] * dmful[jk]
+                               + zalv2[jk] * pdmfup[jk],
+                               jnp.zeros((), jnp.result_type(zmelt, zalv, dmful, zalv2, pdmfup)))
+        zi = zi + zmelt[K] + zalv[K] * pmful[K] + zalv2[K] * pdmfup[K]
+        zi2 = zi - th.RLVTT * pmflxr[K + 1] - th.RLSTT * pmflxs[K + 1]
+        if enth == "openifs":
+            zint = enthcons_factor(sm, zi, zi2)
+        else:
+            zint, zrem = enthalpy_exact(zi, zi2, 0.0 if sm.hard else _W_ENTH_EXACT)
     zdtdt = zdp * zorcpd * (_nx(zmfus) - zmfus + _nx(zmfds) - zmfds
                             + (th.RLMLT * (plglac - pdpmel)
-                               - zalv * (_nx(pmful) - pmful) + zalv * pdmfup)
+                               - zalv * (_nx(pmful) - pmful) + zalv2 * pdmfup) * (1.0 - zint)
                             + th.RLVTT * (pludeli1 + psnde1)
                             + th.RLSTT * (pludeli2 + psnde2))
     zdqdt = zdp * (_nx(zmfuq) - zmfuq + _nx(zmfdq) - zmfdq + _nx(pmful) - pmful
                    - plude - pdmfup - psnde1 - psnde2)
     zdtdt = zdtdt.at[K].set(-zdp[K] * zorcpd * (
         zmfus[K] + zmfds[K] + (th.RLMLT * (pdpmel[K] - plglac[K]) - zalv[K] * pmful[K]
-                               - zalv[K] * pdmfup[K])))
+                               - zalv2[K] * pdmfup[K]) * (1.0 - zint)))
     zdqdt = zdqdt.at[K].set(-zdp[K] * (zmfuq[K] + zmfdq[K] + (pmful[K] + pdmfup[K])))
+    if enth == "exact":
+        # the remainder R, uniform per unit mass over the levels CUDTDQN
+        # updates (#2571 vote): the column sum of cp dT dp/g changes by -R
+        zpcl = jnp.sum(jnp.where(on, th.RG / zdp, 0.0))        # their mass x g [Pa]
+        zdtdt = zdtdt - jnp.where(on & (zpcl > 0.0),
+                                  zrem * zorcpd * th.RG / jnp.where(zpcl > 0.0, zpcl, 1.0), 0.0)
     # 3.2 implicit solution, :400-455.  RMFSOLRHS = 0 and ZADVW = 0 make the
     # RHS (ZDTDT + PTENT*0)*PTSPHY + PTEN - 0 = ZDTDT*PTSPHY + PTEN exactly.
     zzp = zdp * dt
@@ -1073,10 +1172,27 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
         zneed = sm.pos(-(pqen + zmfa) / zdzt, _W_LUDE)
         zfacl = _cap_min(sm, zneed, plude, _W_LUDE)
         lim2 = near
-    plude_n = jnp.where(lim2, plude + zfacl, plude)
-    pdiv = lim2 & (plude_n != 0.0)
-    pludeli1 = jnp.where(lim2, pludeli1 + zfacl * sdiv(pludeli1, plude_n, pdiv), pludeli1)
-    pludeli2 = jnp.where(lim2, pludeli2 + zfacl * sdiv(pludeli2, plude_n, pdiv), pludeli2)
+    if tun.openifs_cloud_top_fixer:
+        # OpenIFS :1171-1173 as written: ADDS ZFAC to PLUDE, so the humidity
+        # (tendency -PLUDE) goes more negative, and scales PLUDELI by the
+        # updated PLUDE, so PLUDELI1+PLUDELI2 - PLUDE = -ZFAC**2/PLUDE_new
+        # (energy and, via CLOUDSC's PLUDELI, water leak).  KNOWN DIFFERENCE,
+        # #2594: reachable only through this switch.
+        plude_n = jnp.where(lim2, plude + zfacl, plude)
+        pdiv = lim2 & (plude_n != 0.0)
+        pludeli1 = jnp.where(lim2, pludeli1 + zfacl * sdiv(pludeli1, plude_n, pdiv), pludeli1)
+        pludeli2 = jnp.where(lim2, pludeli2 + zfacl * sdiv(pludeli2, plude_n, pdiv), pludeli2)
+    else:
+        # Corrected (#2594, owner decision 2026-11-24): ZFAC (<= PLUDE) of the
+        # detrained condensate stays vapour -- q + ZMFA rises to 0 (or by
+        # PLUDE*ZDZ when capped) -- and PLUDELI1/2 shrink in proportion, so
+        # PLUDELI1 + PLUDELI2 = PLUDE still holds: water (q + condensate) and
+        # the column frozen moist static energy are unchanged by the fixer.
+        plude_n = jnp.where(lim2, plude - zfacl, plude)
+        pdiv = lim2 & (plude != 0.0)
+        frac = jnp.where(pdiv, sdiv(plude_n, plude, pdiv), 1.0)   # exactly 0 when emptied
+        pludeli1 = pludeli1 * frac
+        pludeli2 = pludeli2 * frac
     negl = near & (plude_n < 0.0)
     plude = jnp.where(negl, 0.0, plude_n)
     pludeli1 = jnp.where(negl, 0.0, pludeli1)
@@ -1102,7 +1218,8 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
     ptent, ptenq, penth = cudtdqn(
         th, K, dt, kctop, ldcum, lddraf, idtop, pten, pqen, paph, pgeo, pgeoh, ztenh,
         zqenh, pqsen_c, zlglac, plude, pludeli1, pludeli2, psnde1, psnde2, pmfu, pmfd,
-        zmfus, zmfds, zmfuq, zmfdq, zmful, zdmfup, zdpmel, ptent, ptenq)
+        zmfus, zmfds, zmfuq, zmfdq, zmful, zdmfup, zdpmel, ptent, ptenq,
+        enth=tun.enthalpy_correction, lscv=a["lscv"], pmflxr=pmflxr, pmflxs=pmflxs, sm=sm)
 
     # 9.0 momentum, LMFDUDV, :1242-1382
     def uu_body(i, c):
@@ -1224,6 +1341,13 @@ def cumastrn(th, dt, pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
     if not isinstance(tun.hard_switches, bool):
         raise ValueError(
             f"hard_switches must be a python bool (static), got {tun.hard_switches!r}.")
+    if not isinstance(tun.openifs_cloud_top_fixer, bool):
+        raise ValueError("openifs_cloud_top_fixer must be a python bool (static), "
+                         f"got {tun.openifs_cloud_top_fixer!r}.")
+    if tun.enthalpy_correction not in ENTHALPY_CORRECTION_MODES:
+        raise ValueError(
+            f"unknown enthalpy_correction={tun.enthalpy_correction!r}; choose one of "
+            f"{ENTHALPY_CORRECTION_MODES}.")
     if not tun.shallow_supply_width_w_m2 >= 0.0:
         raise ValueError(
             "shallow_supply_width_w_m2 must be >= 0 (0 = hard max(ZDHPBL, 0)), "

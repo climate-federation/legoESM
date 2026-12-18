@@ -1,0 +1,15 @@
+worktree_sha 84871591ec0f3af30b0523c5dd05f188177ea113
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+GNU Fortran (GCC) 8.5.0 20210514 (Red Hat 8.5.0-26)
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+iconmath a66ba16b446d4e816613532b14694368d2fc57b7
+probtest 584a6d1df7973dd8a14dbdaa2a3b0a42f428516e
+input_md5 93a317fad7aafd5a286b1bcdf0f474e5
+flags_oracle -O0 -ffp-contract=off -fdefault-real-8
+flags_noflag -O0 -ffp-contract=off
+netcdf_fortran /burg-archive/glab/users/jn2808/.conda/envs/legoesm/lib/libnetcdff.so (driver only)
+glibc ldd (GNU libc) 2.28
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g007
+lib_oracle 00a10c80c3a5dc3d24f3de9a873a902b81c53292796e991bf704eb43e691c259
+lib_traced 5821d958ad8f9255cb2de3f4d12ced5fce298aee119ec2b4ce817954ceb6dc19
+lib_noflag 40a2ef832a4b0b66ddbe36d3defdb0f32d562b91dbd7d4f75b92f3f45187860a

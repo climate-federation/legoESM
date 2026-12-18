@@ -94,6 +94,7 @@ def test_dynamic_ocean_kpp_wave_run(tmp_path, physics_only, monkeypatch):
         ocean_config=_kpp_ocean_config(),
         coupling_dt=600.0, wave_mode="active", wave_config=wave_cfg,
         wave_weights_path="" if physics_only else str(weights_path), kpp_langmuir=True,
+        kpp_langmuir_scheme="legacy" if physics_only else "vr12_al",
     )
     if not physics_only:
         # Exercise the public CLI's ocean card in a full short integration.
@@ -109,6 +110,7 @@ def test_dynamic_ocean_kpp_wave_run(tmp_path, physics_only, monkeypatch):
             "--grid", "latlon", "--ocean", "dynamic",
             "--wave-mode", "active", "--wave-config", str(deck),
             "--wave-weights", str(weights_path), "--kpp-langmuir",
+            "--kpp-langmuir-scheme", "vr12_al",
         ], build_only=True)
         coupled = cli.coupled_cfg._replace(
             coupling_dt=coupled.coupling_dt, ocean_nlev=coupled.ocean_nlev,
@@ -116,6 +118,8 @@ def test_dynamic_ocean_kpp_wave_run(tmp_path, physics_only, monkeypatch):
         )
     driver = CoupledESMDriver(atmosphere, coupled, output_dir=tmp_path / "run")
     driver.setup()
+    assert driver._ocean_model.config.physics.vertical_mixing.kpp.langmuir_scheme == (
+        "legacy" if physics_only else "vr12_al")
     np.testing.assert_array_equal(driver._wave_stokes, np.zeros((8, 16)))
     first_ocean_stokes = []
     advance_ocean = driver._step_ocean

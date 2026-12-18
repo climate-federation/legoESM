@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 
@@ -45,7 +46,7 @@ from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.snow_budget import update_snow
 from legoesm.land.state import MultiLayerLandState
-from legoesm.land.soil_grid import make_soil_grid
+from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.stomata_utils import compute_effective_beta
 from legoesm.land.richards import dry_floor, solve_richards
 from legoesm.land.soil_hydraulics import psi_from_theta
@@ -224,7 +225,7 @@ def resolve_plant_wilting_point(land_params, config):
 
 
 def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
-                              z_centers, ncol):
+                              z_interface, ncol):
     """Root-zone soil-moisture evaporative efficiency ``beta_soil`` in
     ``[beta_min, 1]`` plus its per-layer pieces.
 
@@ -240,7 +241,9 @@ def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
         w_frac_rz  = clip(sum_layers(root_frac * beta_root), 0, 1)
         beta_soil  = beta_min + (1 - beta_min) * w_frac_rz
 
-    ``root_frac`` is the exponential root density normalised over the column.
+    ``root_frac`` is the exponential root density integrated over each layer
+    between the ``z_interface`` depths and normalised over the column
+    (:func:`~legoesm.land.soil_grid.exponential_root_fraction`).
     ``root_depth``/``theta_wp``/``theta_fc`` may be scalars (config) or
     per-column arrays (``LandSurfaceParams``); both are promoted to ``(ncol,)``.
     Returns ``(beta_soil, root_frac, beta_root, w_frac_rz)``.
@@ -255,8 +258,7 @@ def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
     theta_wp_c   = _to_ncol(theta_wp)
     theta_fc_c   = _to_ncol(theta_fc)
 
-    root_frac = jnp.exp(-z_centers[None, :] / root_depth_c[:, None])
-    root_frac = root_frac / jnp.sum(root_frac, axis=-1, keepdims=True)
+    root_frac = exponential_root_fraction(z_interface, root_depth_c)
     # Delegate the moisture-stress arithmetic (beta_root, beta_soil, and the
     # audit-#6 theta_fc-theta_wp range floor) to the single kernel
     # root_zone_beta_soil so the formula lives in exactly one place; add
@@ -299,7 +301,7 @@ def land_tile_beta_soil(theta_soil, T_soil, config, land_params=None):
     beta_soil, _, _, _ = root_zone_moisture_stress(
         liquid_soil_water(theta_soil, T_soil, config),
         config.beta_min, root_depth, theta_wp, theta_fc,
-        grid.z_node, theta_soil.shape[0])
+        grid.z_interface, theta_soil.shape[0])
     return beta_soil
 
 
@@ -816,7 +818,6 @@ def _step_multilayer_land_impl(
 
     # --- Root distribution and per-layer moisture stress (shared) ---
     theta_r = config.hydraulics.theta_r
-    z_centers = grid.z_node
 
     # ``root_depth``, ``theta_wp``, ``theta_fc`` may be scalars (from the
     # config) or per-column arrays (from ``LandSurfaceParams``).  Handle
@@ -833,8 +834,7 @@ def _step_multilayer_land_impl(
     theta_wp_c   = _to_ncol(theta_wp_plant)
     theta_fc_c   = _to_ncol(theta_fc)
 
-    root_frac = jnp.exp(-z_centers[None, :] / root_depth_c[:, None])
-    root_frac = root_frac / jnp.sum(root_frac, axis=-1, keepdims=True)
+    root_frac = exponential_root_fraction(grid.z_interface, root_depth_c)
 
     # --- Moisture availability from root-zone water content ---
     # Root-zone moisture stress via the shared helper (single source of truth;
@@ -1076,13 +1076,14 @@ def _step_multilayer_land_impl(
         # sqrt(u^2 + v^2 + U_min^2) floor the two-leaf arm applies above.
         _wsp_floored = jnp.sqrt(
             forcing.u_lowest ** 2 + forcing.v_lowest ** 2 + U_min ** 2)
-        _wsp_raw = jnp.sqrt(forcing.u_lowest ** 2 + forcing.v_lowest ** 2)
-        _calm = _wsp_raw > 1e-6
+        _wsp_sq = forcing.u_lowest ** 2 + forcing.v_lowest ** 2
+        _calm = _wsp_sq > 1e-12
+        _wsp_raw = jnp.where(_calm, jnp.sqrt(jnp.where(_calm, _wsp_sq, 1.0)), 0.0)
         # Direction-preserving rescale to the floored magnitude; at (near-)calm the
         # direction is undefined, so fall back to (U_min, 0) — a nonzero magnitude
         # (=U_min) with an arbitrary but definite direction, so CLM-ML's
         # sqrt(u^2+v^2) never collapses to 0 the way the raw wind would.
-        _sc = jnp.where(_calm, _wsp_floored / jnp.maximum(_wsp_raw, 1e-6), 0.0)
+        _sc = jnp.where(_calm, _wsp_floored / jnp.where(_calm, _wsp_raw, 1.0), 0.0)
         clmml_forcing = forcing._replace(
             u_lowest=jnp.where(_calm, forcing.u_lowest * _sc, U_min),
             v_lowest=jnp.where(_calm, forcing.v_lowest * _sc, 0.0))
@@ -2552,6 +2553,19 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
+def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):
+    """Raise a cold-start soil-water seed [m3/m3] to the Richards dry floor.
+
+    The floor is cast to the seed's own dtype (at least ``storage_dtype``),
+    the same rule :func:`init_multilayer_land_state` uses to check it, so a
+    float64 seed is never lifted to a rounded-down float32 floor and then
+    refused.
+    """
+    floor = jnp.asarray(dry_floor(hydraulics)[1]).astype(
+        jnp.result_type(theta_seed, storage_dtype))
+    return jnp.maximum(theta_seed, floor)
+
+
 def init_multilayer_land_state(
     ncol: int,
     config: MultiLayerLandConfig,
@@ -2571,7 +2585,9 @@ def init_multilayer_land_state(
         Initial uniform soil temperature [K].
     theta_init : float or None
         Initial uniform volumetric water content [m3/m3].
-        If None, uses 0.5 * theta_sat.
+        If None, uses 0.5 * theta_sat. Each cell must be at or above
+        ``dry_floor(config.hydraulics)[1]``; smaller values raise an error
+        rather than silently adding water on the first Richards step.
     TgC_init : float or None
         Initial value of the 30-day air-temperature EMA in [°C].  Only
         consumed by the two-leaf canopy surface scheme.  When ``None``,
@@ -2602,6 +2618,30 @@ def init_multilayer_land_state(
     # broadcast_to (not full) so a PER-COLUMN theta_init (ncol,1) from a spatial
     # theta_sat works; scalar theta_init broadcasts identically.
     theta_soil = jnp.broadcast_to(jnp.asarray(theta_init), (ncol, nlayers))
+    # The solver cannot retain water below this curve point. Refuse the IC
+    # instead of allowing its first floor clamp to create unbudgeted water.
+    # Compared in the STORED dtype: a float32 state cannot hold the float64
+    # floor exactly, and the solver's clamp is a no-op once cast back.
+    _, theta_floor = dry_floor(config.hydraulics)
+    # Integer input is promoted to float first, so theta_init=0 cannot round
+    # the floor to zero and pass.
+    theta_cmp = theta_soil.astype(jnp.result_type(theta_soil.dtype, jnp.float32))
+    below_floor = jnp.any(
+        theta_cmp < jnp.asarray(theta_floor).astype(theta_cmp.dtype))
+    message = (
+        "theta_init is below the Richards dry floor [m3/m3]. Supply "
+        "theta_init >= dry_floor(config.hydraulics)[1] in every soil cell; "
+        "initial water is never adjusted automatically.")
+    try:
+        invalid = bool(below_floor)
+    except jax.errors.TracerBoolConversionError:
+        theta_soil = eqx.error_if(
+            theta_soil, below_floor, message, on_error="raise")
+    else:
+        if invalid:
+            raise ValueError(
+                f"{message} Minimum theta_init={float(jnp.min(theta_soil)):.9g}, "
+                f"maximum required floor={float(jnp.max(theta_floor)):.9g}.")
     psi_soil = psi_from_theta(theta_soil, config.hydraulics)
 
     if TgC_init is not None:

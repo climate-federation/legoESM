@@ -32,6 +32,11 @@ c_vd = c_pd - R_d               # Specific heat at constant volume [J/(kg*K)] = 
 kappa = R_d / c_pd              # Poisson constant R_d/c_pd (~0.2857)
 p_ref = 1.0e5                   # Reference pressure [Pa] (1000 hPa)
 p_atm_std = 101325.0            # Standard atmosphere [Pa] (1013.25 hPa)
+# ICON reference atmosphere (mo_vertical_grid / icon4py constants.py):
+# T(z) = (T0 - dT) + dT exp(-z/H), surface pressure p_atm_std.
+icon_ref_t0sl_bg = 288.15       # Sea-level temperature of the ICON reference state [K]
+icon_ref_del_t_bg = 75.0        # T(sea level) - asymptotic stratospheric T [K]
+icon_ref_h_scal_bg = 10000.0    # Height scale of the ICON reference state [m]
 
 # ==============================================================================
 # Water Thermodynamics
@@ -153,6 +158,8 @@ T_ref_cam6_activation = 273.0       # [K]  CAM6 ndrop t0 (ndrop.F90:120); NOT T_
 # ports (CESM, CAM, COARE, KPP, NEMO, CLM5) use 0.4; a change needs fixtures
 # regenerated or per-port config.
 kappa_von_karman = 0.4
+# Shared ice momentum roughness (existing SeaIceConfig default); candidate MOST.
+z0_ice_default = 5e-4  # [m]
 lmd94_c_star = 10.0             # C*, KPP nonlocal-flux constant (Large, McWilliams &
                                 # Doney 1994, Rev. Geophys.: value with eq. 19, used in eq. 20)
 nemo_mxl0_z0_m = 0.1            # z0 [m] in the factorisation rn_mxl0 = kappa*z0 of NEMO's
@@ -249,6 +256,7 @@ precip_factor_orca1 = 1.0       # [-] namsbc_blk rn_pfac
 evap_factor_orca1 = 1.0         # [-] namsbc_blk rn_efac
 ice_sw_clear_nemo = 0.18
 ice_sw_cloudy_nemo = 0.35
+ice_cloud_fraction_default_nemo = 0.81  # [-] sbc_phy.F90 pp_cldf
 ice_sw_thin_threshold_nemo = 0.1  # [m]
 ice_sw_thin_inverse_nemo = 10.0   # [m-1]
 ice_ocean_heat_transfer_nemo = 0.0057
@@ -268,6 +276,13 @@ c_p_wrf_thompson = 1004.0        # [J/(kg*K)] :205 Cp (times 1+0.887 q_v in use)
 L_s_wrf_thompson = 2.834e6       # [J/kg] :216 lsub
 L_v0_wrf_thompson = 2.5e6        # [J/kg] :217 lvap0 (lvap = lvap0 + (c_pi - c_pw) T_C)
 epsilon_wrf_thompson = 0.622     # [-] literal in rho (:1234, :1802), RSLF/RSIF, t_dew
+
+# SPEEDY v41 / speedy.f90 (physical_constants.f90) dynamical-core constants;
+# the faithful SPEEDY dycore (atmosphere/dynamics/gcm/speedy_pe.py) uses them.
+R_earth_speedy = 6.371e6         # [m] rearth
+g_speedy = 9.81                  # [m/s^2] grav
+c_p_speedy = 1004.0              # [J/(kg*K)] cp
+kappa_speedy = 2.0 / 7.0         # [-] akap; R = akap * cp = 286.857
 T_flatau_wrf_thompson = 273.16   # [K] Flatau et al. (1992) fit origin in RSLF/RSIF (:5398, :5433)
 
 # ERF super-droplet physics (erf-model/ERF tag 26.09,

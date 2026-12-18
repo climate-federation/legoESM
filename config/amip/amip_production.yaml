@@ -64,6 +64,7 @@ precision: fp64
 corner_fill: avg                     # cube-vertex halo fill; inert on MPAS,
                                      # pinned so the run records it
 a_h_scale: 0.375
+mpas_ps_hyperdiff_scale: 1.0  # B20/B21: retain current term pending fixer-off budgets.
 mpas_sponge_del2_top_layers: 2       # index-based sponge: 2 layers on L32 span
                                      # 2.3-10.2 hPa (the Sundqvist/L36 deck: 3 layers on
                                      # sigma-36 = 2.0-7.6 hPa).  CAM6 f09 FV has
@@ -84,8 +85,13 @@ mpas_vert_advection_scheme: sb       # conservative Simmons-Burridge flux form
                                      # residual 3.8e-2 of the interfacial
                                      # exchange on this L32 table against
                                      # 6.7e-16 conservative.  USER-APPROVED
-                                     # 2026-09-23; the CODE default stays
-                                     # 'upwind' and this deck selects it.
+                                     # 2026-09-23; also the CODE default since
+                                     # 2026-11-28.  NOTE: under vertical_form
+                                     # as83 (above) the selector is inert --
+                                     # the AS83 theta flux, centred SB winds
+                                     # and limited van Leer tracers run
+                                     # regardless; validate_strict refuses
+                                     # 'upwind' here (codex 2026-11-28).
 mpas_vert4_flux_form_tracers: []     # vapour takes the log form below instead
 mpas_vert4_log_form_tracers: [q_v]   # vertical del4 filter on ln(q_v + 1e-7), water-weighted
                                      # mass-conserving flux.  The flux form [q_v] removed 8-10 %/day
@@ -93,6 +99,11 @@ mpas_vert4_log_form_tracers: [q_v]   # vertical del4 filter on ln(q_v + 1e-7), w
                                      # PLAUSIBLE): Feb ClimateEval median RMSE ratio 0.97, 200 hPa
                                      # T RMSE -26..-32 %.  USER-APPROVED 2026-10-15; the CODE
                                      # default moved to this too (same day).
+mpas_ps_del4_t_ref_K: 300.0          # p_s del4 acts on p_s*exp(phis/(R_d*T_ref)), not raw
+                                     # p_s: raw-p_s diffusion drove 33 m/s at rest over 4 km
+                                     # terrain (L5) and 5.7 m/s over present-day terrain at
+                                     # L6. T_ref 300 measured best of 300/288/275 (DCMIP
+                                     # lapse rest probe). USER-APPROVED 2026-12-17.
 mpas_div_damp4_scale: 1.0            # CAM6: fv_div24del2flag=4 selects ldiv4,
                                      # 4th-order DIVERGENCE damping at every
                                      # level (cd_core.F90 tau4 = 0.01/dt times
@@ -317,6 +328,7 @@ convective_cloud: false     # refused by cam6_clubb (deepcu is CAM6's version)
 # Bechtold/IFS settings written explicitly (inert here: convection is ZM).
 bechtold_use_ifs_ascent: false         # faithful OpenIFS chain off
 bechtold_ifs_shallow_nosupply: zero    # no sub-cloud supply -> shallow flux ramps to ~0 (OpenIFS: first_guess)
+bechtold_ifs_enthalpy_correction: exact  # faithful chain only: column frozen MSE closes exactly (#2571; OpenIFS: off)
 # ZM tunables written explicitly (values = the scheme defaults = the CAM6 f09
 # namelist above), so a campaign arm's change is one visible row.
 zm_c0_lnd: 0.0075           # rain conversion over land [1/m]
@@ -370,6 +382,7 @@ clubb_gamma_coef: 0.308
 clubb_gamma_coefb: 0.32
 clubb_beta: 2.4
 clubb_c_k10: 0.5
+clubb_c6rtb: 6.0
 
 # ---- gravity-wave drag ---------------------------------------------------------
 # CAM6 f09 L32 (non-WACCM, nlev < 60) runs OROGRAPHIC drag ONLY: build-namelist
@@ -525,6 +538,7 @@ orbit_eccentricity: null
 orbit_obliquity_deg: null
 orbit_long_perihelion_deg: null
 orbit_solver: berger_series
+# AMIP requires explicit IC selection; production starts from reanalysis.
 ic: era5
 dataset: custom
 sst_var: tosbcs

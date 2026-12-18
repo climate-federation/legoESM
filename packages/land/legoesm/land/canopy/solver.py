@@ -672,7 +672,6 @@ def solve_canopy_closure(
         most_n_iters=config.most_n_iters,
         max_iters=config.max_iters,
         tol=config.tol,
-        adjoint_unconverged=config.fallback_from_last_iterate,
     )
     return solver(initial_state, bundle)[:3]
 
@@ -717,7 +716,6 @@ def solve_canopy_closure_diag(
         most_n_iters=config.most_n_iters,
         max_iters=config.max_iters,
         tol=config.tol,
-        adjoint_unconverged=config.fallback_from_last_iterate,
     )
     return solver(initial_state, bundle)
 
@@ -738,7 +736,11 @@ def _make_implicit_newton_solver(
     tol: float,
     adjoint_unconverged: bool = False,
 ):
-    """Bind the shared implicit root solver to the canopy residual."""
+    """Bind the shared implicit root solver to the canopy residual.
+
+    The physical fallback may use a finite last iterate. That iterate has no
+    root adjoint. The optional override is for diagnostic comparisons only.
+    """
     del tol  # Legacy step tolerance; convergence is the residual contract.
 
     def residual(x, bundle):

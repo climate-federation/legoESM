@@ -107,8 +107,11 @@ def _fct(case, width=1.0e-4, upwind=1.0e-3):
 # relative to max q) at the default.
 _CASES = {"r0": dict(seed=0), "r1": dict(seed=1), "b2": dict(seed=2, band=True),
           "b3": dict(seed=3, band=True)}
-_FCT_GAPS = {"r0": 0.003462604087337507, "r1": 0.003449479153346413,
-             "b2": 0.00689659509245864, "b3": 0.0037763303124857556}
+# Re-measured 2026-11-24 when the bounds moved inside the hard interval
+# (fct_bound_toward; was 3.46e-3 / 3.45e-3 / 6.90e-3 / 3.78e-3 with the
+# outside max_rel/min_rel); undershoots unchanged.
+_FCT_GAPS = {"r0": 0.0017496232018240348, "r1": 2.015681466366885e-05,
+             "b2": 0.0023019717204286485, "b3": 0.0011857150259738985}
 # all from the smooth upwind: the smooth limiter with the hard upwind gives 0.0
 _FCT_UNDERSHOOT = {"r0": -8.097241276928989e-19, "r1": -5.697561895741597e-19,
                    "b2": -1.9647838550013313e-08, "b3": -2.0417052776945792e-08}
@@ -157,14 +160,36 @@ def test_fct_gradient_at_the_default(kw):
 
     assert float(jnp.abs(jax.grad(f, argnums=1)(q, u)).max()) > 0.0
     # the step must stay inside the bands (relative 1e-4 of q ~ 5e-7, upwind
-    # 1e-3 m/s) for the difference quotient to resolve the C1 forms
-    check_grads(f, (q, u), order=1, modes=("fwd", "rev"), eps=1e-11, atol=1e-6, rtol=1e-4)
+    # 1e-3 m/s) for the difference quotient to resolve the C1 forms.  eps
+    # 1e-13 since the inside-the-interval bounds (2026-11-24): their C1 ramp
+    # curves 4x more than max_rel's, and the band case's difference quotient
+    # converges to AD as 3.7e-2, 3.3e-3, 1.0e-4, 6.6e-6 (relative) at eps
+    # 1e-10 ... 1e-13 (measured), i.e. AD is right, 1e-11 was too coarse
+    check_grads(f, (q, u), order=1, modes=("fwd", "rev"), eps=1e-13, atol=1e-6, rtol=1e-4)
     if kw.get("band"):
-        # non-vacuous: the hard limiter's kinks inside the step fail it here
-        # (measured: AD 0.0256 vs difference quotient 0.0336)
+        # non-vacuous at the SAME eps: the hard limiter sits on a kink here
+        # (measured along a random direction: AD 0.0616 vs difference
+        # quotient 0.0463 at every eps 1e-10 ... 1e-13)
         with pytest.raises(AssertionError):
             check_grads(lambda q, u: f(q, u, 0.0, 0.0), (q, u), order=1, modes=("fwd",),
-                        eps=1e-11, atol=1e-6, rtol=1e-4)
+                        eps=1e-13, atol=1e-6, rtol=1e-4)
+
+
+def test_fct_plateau_does_not_creep_at_the_default():
+    """A 0/1 field under a rotational wind, 200 forward-Euler steps at the
+    default widths: stays <= 1 (the smooth bounds are taken inside the hard
+    interval; with the outside max_rel/min_rel it reached 1.0081, measured)."""
+    from legoesm.core.operators_voronoi import edge_normal_velocity_from_streamfunction
+    nl = 4
+    psi = 2e7 * jax.random.normal(jax.random.PRNGKey(0), (MESH.nVertices,))
+    u = edge_normal_velocity_from_streamfunction(psi[:, None] * jnp.ones(nl), MESH)
+    q = jnp.where(jax.random.uniform(jax.random.PRNGKey(5), (MESH.nCells, nl, 1)) > 0.5, 1.0, 0.0)
+    dp, dpe = 2.5e4 * jnp.ones((MESH.nCells, nl)), 2.5e4 * jnp.ones((MESH.nEdges, nl))
+    step = jax.jit(lambda qq: qq + DT * tracer_horizontal_flux_fct(qq, u, dp, dpe, MESH, DT))
+    for _ in range(200):
+        q = step(q)
+    assert float(q.max()) <= 1.0 + 1e-12
+    assert float(q.min()) >= -1e-12          # measured -2.5e-17 (round-off)
 
 
 def test_fct_in_out_sums_bound_the_hard_sums_from_above():
@@ -244,12 +269,15 @@ def test_fct_hard_limit_keeps_the_low_order_bounds():
 @pytest.mark.parametrize("depth,match", [(3, True), (2, False)])
 def test_fct_partition_parity_needs_two_complete_rings(depth, match):
     from legoesm.parallel.voronoi_mpi import make_voronoi_partition_layout
-    # sparse spikes: a halo cell's low-order update is an extremum of its
-    # neighbour's bounds only next to an isolated value (measured: depth 2 off
-    # by 2.8e-4 of the largest tendency at 16 ranks, 0 at 4 and 8)
-    q, u, dp, dpe = _fct_case(6)
-    q = jnp.asarray(1e-2 * (np.random.default_rng(6).random(q.shape) < 0.08))
-    case = (q, u, dp, dpe)
+    # the outer ring's (wrong) low-order update reaches an owned cell through
+    # a neighbour's bounds.  Since the bounds are taken from inside the hard
+    # interval (2026-11-24) the sparse-spike fixture (seed 6, 8 % spikes)
+    # happens to match at depth 2 too (measured; fixture-specific, not a
+    # general property); the band case (slow winds) still needs depth 3
+    # (measured at depth 2, 16 ranks: off by 1.5e-2 / 3.6e-2 / 1.7e-2 /
+    # 7.0e-4 of the largest tendency, seeds 0-3)
+    case = _fct_case(1, band=True)
+    q, u, dp, dpe = case
     glob = _fct(case)
     worst = 0.0
     for rank in range(16):
@@ -378,7 +406,8 @@ def test_edge_damping_scales_follow_density_under_the_cap():
     np.testing.assert_allclose(np.asarray(f4), np.asarray(f2) ** 2, rtol=1e-6)
     with pytest.raises(ValueError, match="damping_ref_stiffness"):
         edge_damping_scales(mesh, cfg._replace(damping_ref_stiffness=0.0))
-    off = _damped(MPASPrimitiveEquationConfig(vertical_form="as83"))
+    # raw p_s: _state's p_s is near the balanced state, where the balanced form is ~0
+    off = _damped(MPASPrimitiveEquationConfig(vertical_form="as83", ps_del4_t_ref_K=0.0))
     on = off._replace(edge_scaled_damping=True,
                       damping_ref_stiffness=cfg.damping_ref_stiffness)
     a, b = (mpas_pe_tendencies(_state(), mesh, SIGMA, c, dt=DT) for c in (off, on))
@@ -487,6 +516,10 @@ def test_validate_strict_refuses_bad_settings():
                        ({"mpas_fct_smoothing_width": 8.0}, "sqrt(5)-1"),
                        ({"mpas_fct_upwind_width_ms": float("nan")}, "mpas_fct_upwind_width_ms"),
                        ({"mpas_damping_exp_del4": -1.0}, "mpas_damping_exp_del4"),
+                       ({"mpas_ps_del4_t_ref_K": -1.0}, "mpas_ps_del4_t_ref_K"),
+                       ({"mpas_ps_del4_t_ref_K": 30.0}, ">= 100 K"),
+                       ({"mpas_ps_del4_t_ref_K": 0.0, "vertical_form": "legacy"},
+                        "shared PE core only"),
                        ({"mpas_kh_pressure_surfaces": True, "vertical_form": "legacy"},
                         "shared PE core only")):
         errs = _errors(prod._replace(dycore=d._replace(**repl))) - _errors(prod)
@@ -500,10 +533,71 @@ def test_cli_flags_round_trip():
         "--mpas-tracer-horizontal-scheme", "flux_fct", "--mpas-fct-smoothing-width", "0",
         "--mpas-fct-upwind-width-ms", "0.01",
         "--mpas-kh-pressure-surfaces", "--mpas-edge-scaled-damping",
-        "--mpas-damping-exp-del2", "1.5", "--mpas-damping-exp-del4", "3.0"]))
+        "--mpas-damping-exp-del2", "1.5", "--mpas-damping-exp-del4", "3.0",
+        "--mpas-ps-del4-t-ref-k", "275"]))
+    assert cfg.dycore.mpas_ps_del4_t_ref_K == 275.0
     d = cfg.dycore
     assert d.mpas_fct_upwind_width_ms == 0.01
     assert (d.mpas_tracer_horizontal_scheme, d.mpas_fct_smoothing_width,
             d.mpas_kh_pressure_surfaces, d.mpas_edge_scaled_damping,
             d.mpas_damping_exp_del2, d.mpas_damping_exp_del4) == (
         "flux_fct", 0.0, True, True, 1.5, 3.0)
+
+
+# ------------------------------------------------- surface-pressure del4 at rest
+def _rest(t0, terrain_m=2000.0):
+    s = _state(terrain_m=terrain_m, tracers=False)
+    return s._replace(u=s.u.replace(data=jnp.zeros_like(s.u.data)),
+                      T=s.T.replace(data=jnp.full_like(s.T.data, t0)),
+                      p_s=s.p_s.replace(data=1.0e5 * jnp.exp(
+                          -s.phis.data / (constants.R_d * t0))))
+
+
+def test_ps_del4_leaves_the_balanced_state_at_t_ref():
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    raw = _tend(cfg._replace(ps_del4_t_ref_K=0.0), _rest(288.0)).dp_s_dt.data
+    new = _tend(cfg._replace(ps_del4_t_ref_K=288.0), _rest(288.0)).dp_s_dt.data
+    assert float(jnp.abs(raw).max()) > 0.0                # raw p_s diffusion moves it
+    assert float(jnp.abs(new).max()) < _REST_RATIO * float(jnp.abs(raw).max())
+
+
+def test_ps_del4_keeps_the_global_mass():
+    s = _state(tracers=False)
+    s = s._replace(u=s.u.replace(data=jnp.zeros_like(s.u.data)))
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    d = _tend(cfg._replace(ps_del4_t_ref_K=288.0), s).dp_s_dt.data
+    a = jnp.asarray(MESH.areaCell)
+    assert float(jnp.abs(jnp.sum(a * d))) < _MASS_RATIO * float(jnp.sum(a * jnp.abs(d)))
+
+
+def test_ps_del4_is_bitwise_raw_on_flat_terrain():
+    s = _state(terrain_m=0.0)
+    rng = np.random.default_rng(3)
+    s = s._replace(p_s=s.p_s.replace(
+        data=s.p_s.data + jnp.asarray(500.0 * rng.standard_normal(MESH.nCells))))
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    a = _tend(cfg._replace(ps_del4_t_ref_K=0.0), s)
+    b = _tend(cfg._replace(ps_del4_t_ref_K=288.0), s)
+    off = _tend(cfg._replace(nu_del4_ps=0.0), s)
+    assert not jnp.array_equal(a.dp_s_dt.data, off.dp_s_dt.data)     # the filter acts
+    for x, y in ((a.du_dt, b.du_dt), (a.dT_dt, b.dT_dt), (a.dp_s_dt, b.dp_s_dt),
+                 (a.tracer_tendencies["q_v"], b.tracer_tendencies["q_v"])):
+        assert jnp.array_equal(x.data, y.data)
+
+
+def test_ps_del4_refuses_bad_t_ref_at_the_core():
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    for bad in (30.0, -300.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match=">= 100 K"):
+            _tend(cfg._replace(ps_del4_t_ref_K=bad), _rest(288.0))
+    with pytest.warns(UserWarning, match="acts on the shared PE core only"):
+        mpas_pe_tendencies(_rest(288.0), MESH, SIGMA, cfg, dt=DT, vertical_form="legacy")
+    with pytest.raises(ValueError, match="legacy MPAS body"):
+        mpas_pe_tendencies(_rest(288.0), MESH, SIGMA, cfg._replace(ps_del4_t_ref_K=275.0),
+                           dt=DT, vertical_form="legacy")
+
+
+# Measured 2026-12-17: rest ratio 4.4e-6 (288 K), 3.6e-6 (250 K); mass ratio 7.3e-9 new,
+# 2.7e-8 raw.  Tolerances voted (me/GLM/codex): 1e-4 (a/b/a), 1e-7 (b/b/b).
+_REST_RATIO = 1.0e-4
+_MASS_RATIO = 1.0e-7

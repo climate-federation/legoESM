@@ -198,9 +198,21 @@ in Li et al. (2016), Table 2 / Eq. (12),
 [doi:10.1016/j.ocemod.2015.07.020](https://doi.org/10.1016/j.ocemod.2015.07.020),
 based on Van Roekel et al. (2012),
 [doi:10.1029/2011JC007516](https://doi.org/10.1029/2011JC007516).
-The published constants 3.1 and 5.4 replace the former `langmuir_coeff` field
-and `--langmuir-coeff` CLI option; these old settings must be removed from
-scripts/configurations rather than interpreted as a VR12 tuning coefficient.
+The owner-approved B58 selection preserves `langmuir_coeff` and
+`--langmuir-coeff`, and keeps `langmuir_scheme="legacy"` by default.
+Existing enabled runs enhance diffusivity only with sqrt(1+C_L/La_t²),
+including their historical Stokes and Langmuir-number floors. Select
+`langmuir_scheme="vr12_al"` explicitly for the published 3.1/5.4 formula
+and its enhancement of unresolved shear in both boundary-layer structures.
+OMIP exposes `--langmuir-scheme vr12_al`; the coupled CLI exposes
+`--kpp-langmuir --kpp-langmuir-scheme vr12_al`. An omitted coupled selector
+preserves the ocean card's setting. Wave off retains the prescribed La_t
+fallback; zero supplied Stokes gives E=1 only for VR12-AL.
+
+This unit does not clear the independent wave-action/energy/momentum,
+coastal-remap, wind-constant, calm-swell-range or under-ice review HOLDs.
+The wave component remains opt-in and is not certified for closed coupled
+budgets by the KPP redistribution tests.
 
 The refreshed comparison against the November 24 main is documented in
 [the current-main Wave/KPP report](kpp_wave_coupling_current_main.md), with

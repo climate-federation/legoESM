@@ -153,7 +153,7 @@ def test_step_wave_adds_batch_axis_and_returns_ocean_shaped_stokes(
     assert bool(jnp.all(jnp.isfinite(stub._wave_stokes)))
 
 
-def _kpp_ocean_config(*, enable_langmuir=False):
+def _kpp_ocean_config(*, enable_langmuir=False, langmuir_scheme="legacy"):
     from legoesm.ocean.physics.combined import OceanPhysicsConfig
     from legoesm.ocean.physics.vertical_mixing.config import (
         KPPConfig, VerticalMixingConfig)
@@ -163,18 +163,22 @@ def _kpp_ocean_config(*, enable_langmuir=False):
     return base._replace(physics=OceanPhysicsConfig(
         vertical_mixing=VerticalMixingConfig(
             scheme="kpp",
-            kpp=KPPConfig(enable_langmuir=enable_langmuir))))
+            kpp=KPPConfig(enable_langmuir=enable_langmuir,
+                          langmuir_scheme=langmuir_scheme, langmuir_coeff=0.12))))
 
 
-def test_kpp_langmuir_switch_enables_it_on_an_existing_kpp_stack():
+@pytest.mark.parametrize("scheme", ["legacy", "vr12_al"])
+def test_kpp_langmuir_switch_enables_it_on_an_existing_kpp_stack(scheme):
     class _Stub:
         coupled_cfg = CoupledConfig(
-            kpp_langmuir=True, ocean_config=_kpp_ocean_config())
+            kpp_langmuir=True, ocean_config=_kpp_ocean_config(langmuir_scheme=scheme))
 
     config = CoupledESMDriver._build_latlon_ocean_config(_Stub())
     assert config.physics is not None
     assert config.physics.vertical_mixing.scheme == "kpp"
     assert config.physics.vertical_mixing.kpp.enable_langmuir is True
+    assert config.physics.vertical_mixing.kpp.langmuir_scheme == scheme
+    assert config.physics.vertical_mixing.kpp.langmuir_coeff == 0.12
 
 
 def test_kpp_langmuir_refuses_a_card_without_a_physics_stack():

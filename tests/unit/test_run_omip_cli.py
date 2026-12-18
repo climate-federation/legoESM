@@ -36,8 +36,26 @@ def test_issue484_new_omip_flags_flow_to_config():
     assert cfg.vertical_mixing.kpp.A_bg == 2e-4
 
 
+def test_kpp_bld_structure_flag_flows_to_config():
+    """--kpp-bld-structure selects KPPConfig.bld_structure (default legacy)."""
+    off = build_config_from_args(parse_args(["--grid", "latlon"]))
+    assert off.vertical_mixing.kpp.bld_structure == "legacy"
+    on = build_config_from_args(parse_args(
+        ["--grid", "latlon", "--kpp-bld-structure", "cvmix", "--kpp-vt2-velocity-scale", "candidate"]))
+    assert (on.vertical_mixing.kpp.bld_structure, on.vertical_mixing.kpp.vt2_velocity_scale) == (
+        "cvmix", "candidate")
+    assert build_config_from_args(parse_args(
+        ["--grid", "latlon", "--kpp-bld-structure", "cvmix"])).vertical_mixing.kpp.bld_structure == "cvmix"
+    with pytest.raises(ValueError, match="requires --kpp-vt2-velocity-scale candidate"):
+        build_config_from_args(parse_args(
+            ["--grid", "latlon", "--kpp-bld-structure", "cvmix", "--kpp-vt2-velocity-scale", "column"]))
+    with pytest.raises(SystemExit):
+        parse_args(["--grid", "latlon", "--kpp-bld-structure", "cvmx"])
+
+
 def test_kpp_cvmix_option_flags_flow_to_config():
-    """KPP options reach the config; actual weak flux remains on by default."""
+    """The KPP options reach KPPConfig; absent flags keep the defaults (candidate
+    V_t^2 scale and the Monin-Obukhov limit on); the old forms stay selectable."""
     cfg = build_config_from_args(parse_args([
         "--grid", "latlon", "--kpp-vt2-velocity-scale", "candidate",
         "--kpp-actual-buoyancy-flux", "--kpp-gradient-surrogates"]))
@@ -45,10 +63,14 @@ def test_kpp_cvmix_option_flags_flow_to_config():
     assert (kpp.vt2_velocity_scale, kpp.actual_buoyancy_flux, kpp.gradient_surrogates) == (
         "candidate", True, True)
     kpp = build_config_from_args(parse_args(["--grid", "latlon"])).vertical_mixing.kpp
-    assert (kpp.vt2_velocity_scale, kpp.actual_buoyancy_flux, kpp.gradient_surrogates) == (
-        "column", True, False)
+    assert (kpp.vt2_velocity_scale, kpp.actual_buoyancy_flux, kpp.gradient_surrogates,
+            kpp.monin_obukhov_limit) == ("candidate", True, False, True)
     kpp = build_config_from_args(parse_args([
-        "--grid", "latlon", "--no-kpp-actual-buoyancy-flux"])).vertical_mixing.kpp
+        "--grid", "latlon", "--kpp-vt2-velocity-scale", "column",
+        "--no-kpp-monin-obukhov-limit"])).vertical_mixing.kpp
+    assert (kpp.vt2_velocity_scale, kpp.monin_obukhov_limit) == ("column", False)
+    kpp = build_config_from_args(parse_args(
+        ["--grid", "latlon", "--no-kpp-actual-buoyancy-flux"])).vertical_mixing.kpp
     assert kpp.actual_buoyancy_flux is False
 
 
@@ -75,9 +97,9 @@ def test_langmuir_flag_flows_to_config():
     assert on.vertical_mixing.kpp.langmuir_number_default == 0.25
 
 
-def test_removed_langmuir_coefficient_is_not_silently_reinterpreted():
-    with pytest.raises(SystemExit):
-        parse_args(["--grid", "latlon", "--langmuir-coeff", "0.12"])
+def test_legacy_langmuir_coefficient_remains_accepted():
+    cfg = build_config_from_args(parse_args(["--grid", "latlon", "--langmuir-coeff", "0.12"]))
+    assert cfg.vertical_mixing.kpp.langmuir_coeff == 0.12
 
 
 def test_default_nlev_is_40_for_climate_fidelity():
@@ -1437,3 +1459,14 @@ def test_run_omip_passes_the_io_rank_to_the_monthly_writer():
     src = inspect.getsource(run_omip.run_omip_single)
     assert ("io_rank=jax.process_index() == 0,\n"
             "            multiproc=jax.process_count() > 1)") in src
+
+
+@pytest.mark.parametrize("scheme", ["legacy", "vr12_al"])
+def test_langmuir_selection_and_saved_coefficient_reach_driver(scheme):
+    kpp = build_config_from_args(parse_args([
+        "--grid", "latlon", "--langmuir", "--langmuir-scheme", scheme,
+        "--langmuir-coeff", "0.12"])).vertical_mixing.kpp
+    assert kpp.enable_langmuir and kpp.langmuir_scheme == scheme
+    assert kpp.langmuir_coeff == 0.12
+    default = build_config_from_args(parse_args(["--grid", "latlon", "--langmuir"]))
+    assert default.vertical_mixing.kpp.langmuir_scheme == "legacy"

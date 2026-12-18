@@ -58,7 +58,7 @@ def _seed(cfg, state, coord):
         cfg, state.T.data.shape[0], coord.n_levels, state.T.data.dtype))
 
 
-@pytest.mark.parametrize("scheme", ["ifs_wms", "mcfarlane+ifs_wms"])
+@pytest.mark.parametrize("scheme", ["ifs_wms", "mcfarlane+ifs_wms", "icon_wms", "mcfarlane+icon_wms"])
 def test_mpas_wms_factory_retains_recomputes_and_reads_area(setup, scheme):
     mesh, coord, state = setup
     cfg = GravityWaveDragConfig(scheme=scheme)
@@ -69,8 +69,11 @@ def test_mpas_wms_factory_retains_recomputes_and_reads_area(setup, scheme):
     assert carry.shape == gwd_int.gwd_carry_shape(cfg, *state.T.data.shape)
     sheared = state._replace(u=state.u.replace(data=state.u.data * 1.2),
                              v=state.v.replace(data=state.v.data * 1.2))
-    n_keep = int(wms_call_interval(DT) / DT) - 1
-    if scheme == "ifs_wms":                       # retained between recomputes
+    icon = "icon_wms" in scheme
+    sub = cfg.icon_wms if icon else cfg.ifs_wms
+    n_keep = int(wms_call_interval(DT, sub.call_interval_s) / DT) - 1
+    assert n_keep == (3 if icon else 11)          # ICON dt_gwd 1200 s / IFS 3600 s at 300 s
+    if "+" not in scheme:                         # retained between recomputes
         for _ in range(n_keep):
             t, carry = fn(sheared, mesh, coord, phys_state=SimpleNamespace(gwd_spectrum=carry))
             np.testing.assert_array_equal(np.asarray(t.du_dt.data), du1)
@@ -79,7 +82,10 @@ def test_mpas_wms_factory_retains_recomputes_and_reads_area(setup, scheme):
     # PGAW only matters on fine grids (49r1 resolution factor, dx < 1/ZDXA)
     fine = mesh._replace(areaCell=jnp.asarray(mesh.areaCell) * 1.0e-6)
     t4, _ = fn(state, fine, coord, phys_state=_seed(cfg, state, coord))
-    assert np.abs(np.asarray(t4.du_dt.data) - du1).max() > 1e-9
+    if icon:                                      # ICON's constant launch flux ignores area
+        np.testing.assert_array_equal(np.asarray(t4.du_dt.data), du1)
+    else:
+        assert np.abs(np.asarray(t4.du_dt.data) - du1).max() > 1e-9
     with pytest.raises(ValueError, match="carry"):
         fn(state, mesh, coord, phys_state=None)
 
@@ -135,3 +141,5 @@ def test_validate_strict_refuses_ifs_schemes_off_column_lane():
         ExperimentConfig(ifs_methox=True).validate_strict()
     with pytest.raises(ValueError, match="ifs_wms drag runs only"):
         ExperimentConfig(gravity_wave_drag="ifs_wms").validate_strict()
+    with pytest.raises(ValueError, match="icon_wms drag runs only"):
+        ExperimentConfig(gravity_wave_drag="mcfarlane+icon_wms").validate_strict()

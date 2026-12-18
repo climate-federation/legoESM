@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import weakref
 import logging
 import os
@@ -289,8 +290,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resolution", type=int, default=16)
     parser.add_argument("--nlev", type=int, default=40)
     parser.add_argument("--vertical-coord", type=str, default="hybrid",
-                        choices=["sigma", "hybrid", "cam_l32"],
-                        help="cam_l32 = CAM6's 32-level hybrid table (nlev must be 32)")
+                        choices=["sigma", "hybrid", "cam_l32", "speedy"],
+                        help="cam_l32 = CAM6's 32-level hybrid table (nlev must be 32); "
+                             "speedy = SPEEDY's sigma tables (nlev 5/7/8, --discretization speedy)")
     parser.add_argument("--p-top", type=float, default=None)
     parser.add_argument("--stretching", type=float, default=None)
     parser.add_argument("--transition-exponent", type=int, default=None,
@@ -354,7 +356,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discretization", type=str, default=None,
                         choices=["centered", "finite_volume", "cgrid",
                                   "latlon_cgrid", "cdgrid", "mpas", "spectral",
-                                  "fv3_duo"])
+                                  "speedy", "fv3_duo"])
     parser.add_argument("--truncation", type=int, default=None,
                         help="Spectral truncation (T21, T42, etc.). Sets grid_type=gaussian.")
 
@@ -367,9 +369,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Override --dt with the empirically-validated cross-grid "
              "stability-ladder value for (grid_type, resolution) from "
              "legoesm.driver.rce_dt.auto_dt_rce (e.g. C36->150 s, "
-             "latlon72->75 s, voronoi->300 s).  The ladder-safe choice "
-             "for long production runs; raises if the resolution is "
-             "past the last measured ladder point.")
+             "voronoi->300 s). Raises for latlon (no independently measured "
+             "ladder; pass an explicit --dt) or resolutions past the last "
+             "measured ladder point.")
     # Issue #273 Phase 3: implicit gravity-wave damping (semi-implicit
     # Helmholtz solve via CG).  Off by default to preserve bit-exact
     # behaviour with the legacy explicit-diffusion path.  Set
@@ -447,10 +449,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--vertical-form", default=_DYCORE_DEFAULTS.vertical_form,
         help="Vertical form of the shared hydrostatic PE core on the lat-lon "
-             "C-grid and MPAS lanes.  'legacy' (default) is each lane's pre-core "
+             "C-grid and MPAS lanes.  'auto' (default): 'as83' on the lat-lon "
+             "dycore on every decomposition ('legacy' when "
+             "--latlon-vert-advection-scheme is set explicitly), 'legacy' "
+             "elsewhere.  'legacy' is each lane's pre-core "
              "tendency, unchanged (temporary; carries #930 on lat-lon, #1029 on "
-             "MPAS and the lat-lon 50 K floor); 'as83' is Arakawa-Suarez 1983 "
-             "(energy-conserving, hybrid only); 'sb81_theta' the SB81 theta form.  "
+             "MPAS and the lat-lon 50 K floor; not energy-conserving); 'as83' is "
+             "Arakawa-Suarez 1983 (energy-conserving; hybrid only on MPAS); "
+             "'sb81_theta' the SB81 theta form.  "
              "Checked against the core's list by validate_strict.",
     )
     # Task #25: JIT compile bloat at production scale.  The inline
@@ -579,14 +585,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "legacy clamp for bit-comparison runs.")
     parser.add_argument("--tracer-vertical-scheme", choices=("sb", "van_leer"),
                         default=_DYCORE_DEFAULTS.tracer_vertical_scheme,
-                        help="Hybrid tracer scheme; omitted = lane default (lat-lon SB, MPAS van Leer). "
-                             "Sigma lanes require omission; MPAS hybrid refuses SB.")
+                        help="Pressure-coordinate tracer scheme; omitted = lane default (lat-lon/spectral SB, MPAS van Leer). "
+                             "Height and FV3 lanes, and MPAS under --mpas-vert-advection-scheme ppm "
+                             "(PPM transports tracers), require omission.")
     parser.add_argument("--tracer-van-leer-width", type=float,
                         default=_DYCORE_DEFAULTS.tracer_van_leer_width,
-                        help="Hybrid van Leer mixing-ratio increment width [kg/kg]; zero = hard faces.")
+                        help="Tracer van Leer mixing-ratio increment width [kg/kg]; zero = hard faces.")
     parser.add_argument("--tracer-van-leer-flux-width", type=float,
                         default=_DYCORE_DEFAULTS.tracer_van_leer_flux_width,
-                        help="Hybrid van Leer mass-flux width [Pa/s]; zero = hard flux split. "
+                        help="Tracer van Leer mass-flux width [Pa/s]; zero = hard flux split. "
                              "Both widths zero recover the old hard operator.")
     parser.add_argument("--positivity-condensate-from-vapour",
                         action=argparse.BooleanOptionalAction,
@@ -626,6 +633,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="mpas_kh_pressure_surfaces",
                         help="MPAS K_h temperature diffusion on pressure surfaces "
                              "(CAM3 leading-term terrain correction)")
+    parser.add_argument("--latlon-ah-pressure-surfaces",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.latlon_ah_pressure_surfaces,
+                        dest="latlon_ah_pressure_surfaces",
+                        help="lat-lon PE: A_h T diffusion partially corrected to "
+                             "pressure surfaces (CAM3 eq. 3.80); default off")
+    parser.add_argument("--latlon-frictional-heating",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.latlon_frictional_heating,
+                        dest="latlon_frictional_heating",
+                        help="lat-lon PE: return the KE removed by the momentum "
+                             "damping as local heat (default on, user decision "
+                             "2026-11-28); --no-latlon-frictional-heating "
+                             "reproduces earlier runs")
+    parser.add_argument("--latlon-vert-advection-scheme",
+                        choices=("auto", "upwind", "sb"),
+                        default=_DYCORE_DEFAULTS.latlon_vert_advection_scheme,
+                        dest="latlon_vert_advection_scheme",
+                        help="lat-lon PE vertical temperature transport: 'auto' "
+                             "(default) = centred Simmons-Burridge on hybrid "
+                             "levels, upwind on sigma (user decision "
+                             "2026-11-26); 'upwind' reproduces earlier runs")
+    parser.add_argument("--spectral-t-damping-pressure-surfaces",
+                        action=argparse.BooleanOptionalAction,
+                        default=_DYCORE_DEFAULTS.spectral_t_damping_pressure_surfaces,
+                        dest="spectral_t_damping_pressure_surfaces",
+                        help="spectral PE: T hyperdiffusion/filter corrected to "
+                             "pressure surfaces (area-mean quadratic); default off")
     parser.add_argument("--mpas-edge-scaled-damping",
                         action=argparse.BooleanOptionalAction,
                         default=_DYCORE_DEFAULTS.mpas_edge_scaled_damping,
@@ -641,12 +676,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="mpas_damping_exp_del4",
                         help="spacing exponent of the per-edge del4 / ps del4 / "
                              "ldiv4 damping")
+    parser.add_argument("--mpas-ps-del4-t-ref-k", type=float,
+                        default=_DYCORE_DEFAULTS.mpas_ps_del4_t_ref_K,
+                        dest="mpas_ps_del4_t_ref_K",
+                        help="reference temperature [K] of the MPAS surface-pressure "
+                             "del4: diffuses p_s*exp(phis/(R_d*T_ref)); 0 = raw p_s")
     parser.add_argument("--mpas-vert-advection-scheme",
                         choices=("upwind", "van_leer", "sb", "ppm"),
                         default=_DYCORE_DEFAULTS.mpas_vert_advection_scheme,
-                        help="Vertical advection scheme on the MPAS sigma lane "
-                             "(theta, tracers, edge winds).  'upwind' (default) "
-                             "is first-order donor cell, whose implicit "
+                        help="Vertical advection scheme on the MPAS lane "
+                             "(theta and edge winds; tracers have their own "
+                             "selector, --tracer-vertical-scheme, except under "
+                             "'ppm').  'sb' (default since 2026-11-28, sigma "
+                             "and hybrid) is the conservative Simmons-Burridge "
+                             "flux form.  "
+                             "'upwind' is first-order donor cell, whose implicit "
                              "diffusion K_sigma=|sigma_dot|*dsigma/2 warms the "
                              "tropical UTLS by +0.822 K/day (measured, 91.4 hPa). "
                              "'van_leer' is the 2nd-order TVD alternative "
@@ -654,7 +698,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "under a Courant condition nu_k+nu_k+1<=1, "
                              "derived for a UNIFORM grid -- measured max "
                              "0.0642 on that run, 15.6x inside it; needs "
-                             "nlev>=4).  Default = bit-identical.")
+                             "nlev>=4; sigma only).  'ppm' is hybrid only.  "
+                             "Under vertical_form as83/as83_logmean (the "
+                             "production deck) the selector is inert: that "
+                             "form's own conservative transport runs, and "
+                             "'upwind' is refused.")
     parser.add_argument("--spectral-sponge-nu-top-m2s", type=float, default=None,
                         dest="spectral_sponge_nu_top_m2s",
                         help="spectral lane CAM-SE top sponge: del2 viscosity [m2/s] "
@@ -677,6 +725,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "coefficient, so treat this as a calibration knob. "
                              "Unlike --div-damp-scale / the del2+del4 viscosities, this "
                              "damps only the curl-free mode and leaves balanced flow alone.")
+    parser.add_argument("--mpas-ps-hyperdiff-scale", type=float, default=None,
+                        dest="mpas_ps_hyperdiff_scale",
+                        help="Multiplier on the MPAS hydrostatic dycore's fourth-order "
+                             "hyperdiffusion of SURFACE PRESSURE only (momentum "
+                             "hyperdiffusion untouched; composes with --hyperdiff-scale). "
+                             "1.0 = unchanged behaviour (default), 0 = term off. The "
+                             "tracer tendencies compensate moved layer mass; finite-step "
+                             "water and energy budgets still require fixer-off checks.")
     parser.add_argument("--energy-fixer",
                         action=argparse.BooleanOptionalAction,
                         default=_DYCORE_DEFAULTS.energy_fixer,
@@ -784,7 +840,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Initial relative humidity (default 0.7); lower for drier IC")
     parser.add_argument("--ic", type=str, default="default",
                         choices=["default", "standard", "era5"],
-                        help="Initial condition source: 'default' uses a uniform "
+                        help="Select explicitly for AMIP (CLI or config): "
+                             "'default' uses a uniform "
                              "T_init rest state; 'standard' uses a realistic "
                              "constant-lapse-rate atmosphere with an equator-pole "
                              "surface-temperature gradient (Earth-like CWV); "
@@ -861,6 +918,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-mitchell-ice-file", default="")
+    parser.add_argument("--rrtmgp-ice-optics", choices=("rrtmgp", "cam6_mitchell"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_optics,
+                        help="Cloud-ice optics table: 'rrtmgp' (RRTMGP's own, "
+                             "medium roughness) or 'cam6_mitchell' (CAM6's "
+                             "Mitchell table; needs --rrtmgp-mitchell-ice-file).")
+    parser.add_argument("--rrtmgp-liquid-optics", choices=("rrtmgp", "cam6_gammadist"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_liquid_optics,
+                        help="Cloud-liquid optics table: 'rrtmgp' (RRTMGP's own) "
+                             "or 'cam6_gammadist' (CAM6's gamma-distribution "
+                             "table; needs --rrtmgp-cam6-liquid-file).")
+    parser.add_argument("--rrtmgp-cam6-liquid-file",
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_cam6_liquid_file,
+                        help="Path to CAM6 F_nwvl200_mu20_lam50_res64_t298_c080428.nc "
+                             "(sha256-pinned).")
+    parser.add_argument("--rrtmgp-ice-lw-cap-width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_lw_cap_width,
+                        help="Smoothing width of CAM's cap of 50 on the Mitchell "
+                             "cloud-ice LW absorption depth (0 = CAM's hard min).")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -935,6 +1011,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--co2-ppmv", type=float, default=415.0)
     parser.add_argument("--ch4-ppbv", type=float, default=1900.0)
     parser.add_argument("--n2o-ppbv", type=float, default=332.0)
+    parser.add_argument("--hcfc22-pptv", type=float, default=240.0)
+    parser.add_argument("--ccl4-pptv", type=float, default=75.0)
+    parser.add_argument("--cf4-pptv", type=float, default=85.0)
+    parser.add_argument("--cfc11-pptv", type=float, default=220.0)
+    parser.add_argument("--cfc12-pptv", type=float, default=500.0)
     parser.add_argument("--solar-s0", type=float, default=constants.S_0,
                         help="Total solar irradiance [W/m^2]")
     parser.add_argument("--tau-equator", type=float,
@@ -1562,6 +1643,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=None,
                         help="CAM6 conv_water_frac_limit (bounds 1e-4..0.1); "
                              "None = 0.01 (CAM6 namelist)")
+    parser.add_argument("--clubb-mf-alphturb", dest="clubb_mf_alphturb",
+                        type=float, default=None,
+                        help="CAM7 CLUBB-MF TKE-enhanced entrainment "
+                             "clubb_mf_alphturb (bounds 0..6); None = 0 (off), "
+                             "CAM7 uses 3. Needs --clubb-mf.")
     parser.add_argument("--cloud-clubb-mf-cldfrac-fac",
                         dest="cloud_clubb_mf_cldfrac_fac", type=float,
                         default=None,
@@ -1593,6 +1679,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "prognostic number) the radiation uses MG2's "
                              "Nc_0 in cloud, as CAM6 micro_mg_nccons, not the "
                              "N_c tracer. Default off.")
+    parser.add_argument("--cloud-cam6-rad-prognostic-nc",
+                        dest="cloud_cam6_rad_prognostic_nc",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help="With the prognostic droplet number the radiation "
+                             "takes CAM6's droplet and ice radii from N_c in "
+                             "cloud over max(ast, mincld). Default off.")
     parser.add_argument("--cloud-cam6-rad-gate-log-width",
                         dest="cloud_cam6_rad_gate_log_width", type=float,
                         default=None,
@@ -1653,6 +1745,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "unchanged. Six faces, fp64, hydrostatic; checkpoints/ERA5 IC "
               "not yet (M4/M5)."))
     parser.add_argument(
+        "--w-limiter-heat-return", action=argparse.BooleanOptionalAction,
+        default=True, help="Return FV3 NH remap limiter KE as column heat (#2857).")
+    parser.add_argument(
         "--fv3-duo-fill", action="store_true", default=False,
         help=("fv3_duo: FV3's own tracer positivity in the vertical remap "
               "(fv_mapz fill -> fillz column borrow). Default off = the "
@@ -1662,13 +1757,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=("fv3_duo: d_sw5 divergence-damping order (1 = del-4, the CAM6 "
               "ldiv4 class and FV3's default; 2 = del-6, the certified "
               "oracle deck). Default 1 = production (decision B2); oracle-"
-              "parity runs pass 2 with --fv3-duo-d4-bg 0.12."))
+              "parity runs pass 2 with --fv3-duo-d4-bg 0.12 "
+              "--fv3-duo-vtdm4 0.12."))
     parser.add_argument(
         "--fv3-duo-d4-bg", type=float, default=0.05,
         help=("fv3_duo: d_sw5 divergence-damping coefficient d4_bg "
               "(sw_core dd8 = (da_min_c*d4_bg)**(nord+1)). Default 0.05 = "
               "MATCHED to MPAS ldiv4 by measurement (decision B2); the "
               "oracle deck is 0.12."))
+    parser.add_argument(
+        "--fv3-duo-vtdm4", type=float, default=None,
+        help=("fv3_duo: vorticity/delp/pt damping coefficient (FV3 vtdm4; "
+              "order nord_v = min(2, nord)). Default None = the FV3 rule "
+              "d4_bg/3 (user decision 2026-11-27); the oracle deck is 0.12."))
     parser.add_argument(
         "--fv3-duo-sponge-layers", type=int, default=2,
         help=("fv3_duo: top-of-model del-2 momentum sponge depth in levels "
@@ -1907,6 +2008,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "RULE 5 smooth forms; the cloud "
                              "levels are exact either way. Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_hard_switches}.")
+    parser.add_argument("--bechtold-ifs-openifs-cloud-top-fixer",
+                        dest="bechtold_ifs_openifs_cloud_top_fixer",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.bechtold_ifs_openifs_cloud_top_fixer,
+                        help="Faithful IFS chain: OpenIFS's cloud-top "
+                             "negative-humidity fixer as written (adds the deficit "
+                             "to the detrained condensate, driving humidity more "
+                             "negative, #2594) instead of the corrected one. "
+                             "Default "
+                             f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_openifs_cloud_top_fixer}.")
+    parser.add_argument("--bechtold-ifs-enthalpy-correction",
+                        dest="bechtold_ifs_enthalpy_correction",
+                        choices=("exact", "openifs", "off"),
+                        default=_EXPERIMENT_DEFAULTS.bechtold_ifs_enthalpy_correction,
+                        help="Faithful IFS chain: CUDTDQN's column enthalpy "
+                             "correction LMFENTHCONS (#2571). 'exact' = the column's "
+                             "latent heating matches the surface rain and snow "
+                             "exactly; 'openifs' = the source's form (1e-3 "
+                             "regularizer, two fallbacks); 'off' = sucumf. Default "
+                             f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_enthalpy_correction}.")
     parser.add_argument("--bechtold-use-ifs-land-rhebc",
                         dest="bechtold_use_ifs_land_rhebc",
                         action=argparse.BooleanOptionalAction,
@@ -1979,7 +2100,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--microphysics", type=str, default="sundqvist",
                         choices=["none", "kessler", "sundqvist",
                                  "seifert_beheng", "morrison", "thompson",
-                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc"])
+                                 "p3", "sdm", "fast_sbm", "ifs_cloudsc",
+                                 "icon_graupel", "icon_aes_graupel"])
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
@@ -2093,6 +2215,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Land-sea-mask NetCDF (CMIP6 sftlf / ERA5 lsm). "
                              "When set, activates the slab-land surface tile "
                              "with the land fraction from this file.")
+    parser.add_argument("--geography", type=str, default="",
+                        help="One geography NetCDF (legoesm.grids.geography): "
+                             "terrain, land fraction, barriers, land surface map. "
+                             "Replaces --topography/--land-mask-file/--surfdata/"
+                             "--clm-surfdata-path; needs --geography-regrid.")
+    parser.add_argument("--geography-regrid", type=str, default="",
+                        choices=("", "legacy", "binned", "binned_max"),
+                        help="legacy = the --topography + --land-mask-file path "
+                             "(bitwise); binned = land fraction area-binned; "
+                             "binned_max = binned with the cell-max elevation.")
+    parser.add_argument("--geography-barrier-width-cells", type=int, default=1,
+                        help="Closed barrier width in model cells (odd).")
     parser.add_argument("--land-fraction-source", type=str,
                         default="topography",
                         choices=("topography", "era5", "zero"),
@@ -2463,6 +2597,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--ocean-flux-on-ocean-surface and the prognostic "
                              "ice skin are on); --no-... = one blended "
                              "surface.")
+    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most"),
+                        default=None, dest="sea_ice_tile_law",
+                        help="MPAS lane, --sea-ice-flux-split on: bulk law of "
+                             "the ice tile (#1320). 'ocean' = the ocean law "
+                             "and humidity on the ice skin too; 'tiled' = the "
+                             "tiled surface's ice law (constant-coefficient "
+                             "scheme, fresh saturation); 'ice_most' = candidate fixed "
+                             "ice roughness MOST/SHEBA with ice saturation and "
+                             "sublimation heat. Unset = the "
+                             "surface layer's own law (ocean).")
     parser.add_argument("--land-params-refresh", "--mpas-land-params-refresh",
                         action=_BoolOneSpelling, default=True,
                         dest="land_params_refresh",
@@ -2943,6 +3087,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Writes segment-mean rates to budget_ledger.npz. "
                              "Single-rank only; default off = byte-identical "
                              "model.")
+    parser.add_argument("--momentum-budget-diag",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        dest="momentum_budget_diag",
+                        help="FV3 duo column lane: window means of the "
+                             "momentum budget terms (dynamics before/after "
+                             "the remap, applied physics, per-process "
+                             "physics rows, hydrostatic omega) written as "
+                             "momdiag_day_NNNN.npz with each checkpoint. "
+                             "Default off = the same model.")
     parser.add_argument("--budget-ledger-sigma-band", nargs=2, type=float,
                         default=None, metavar=("SIGMA_LO", "SIGMA_HI"),
                         dest="budget_ledger_sigma_band",
@@ -3029,6 +3182,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--precision")
     parser.add_argument("--gradient-checkpoint", action="store_true", default=False,
                         help="Enable gradient checkpointing for O(sqrt(N)) AD memory")
+    parser.add_argument("--physics-gradient", type=json.loads, default=None,
+                        dest="physics_gradient", metavar="JSON",
+                        help="How the combined physics is differentiated "
+                             "(PhysicsConfig.gradient), as one JSON/YAML mapping "
+                             "of PhysicsGradientConfig fields: freeze_modules, "
+                             "stop_condensate, stop_carries, stop_sites, "
+                             "kernel_backward ([[kernel, treatment], ...]), "
+                             "param_partials.  Forward values never change. "
+                             "Default: the exact derivative.  Column lane "
+                             "(MPAS grid / --column-lane) only.")
     parser.add_argument("--profile", type=int, default=0, metavar="N_STEPS",
                         help="Profile first N steps with jax.profiler and exit")
     parser.add_argument(
@@ -3060,13 +3223,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "writers. Parity receipt: 2-proc bit-exact vs "
               "single-controller, job 8686550; gate "
               "scripts/validate/validate_driver_cs_spmd_parity.py."))
-    parser.add_argument(
-        "--enable-tiled-dycore", action="store_true", default=False,
-        help=("P4 (cube >6 devices): route the compiled segment's dynamics "
-              "through the sub-face-TILED cube step (make_tiled_cc_step, "
-              "(6,kt,kt) device mesh, n_devices=6*kt^2). Dynamics-only swap "
-              "(physics/fixers untouched); refuses configs outside the tiled "
-              "base-cut envelope. Requires --grid-type cubed_sphere."))
     parser.add_argument(
         "--enable-latlon-spmd", action="store_true", default=False,
         help=("Multi-device lat-BAND SPMD for the lat-lon C-grid dycore (A1). "
@@ -3171,9 +3327,12 @@ def _resolve_land_model(args, parser=None, argv=None):
         # one is a contradiction: the run would have land while its own
         # selector said it did not.  Refuse rather than print a name that is
         # not what the run resolves to.
-        if args.land_model == "none" and getattr(args, "land_mask_file", ""):
-            msg = ("--land-model none conflicts with --land-mask-file "
-                   f"{args.land_mask_file!r}: a land-mask file activates the "
+        _mask_flag = next((f"--{n.replace('_', '-')} {getattr(args, n)!r}"
+                           for n in ("land_mask_file", "geography")
+                           if getattr(args, n, "")), "")
+        if args.land_model == "none" and _mask_flag:
+            msg = (f"--land-model none conflicts with {_mask_flag}: a land-mask "
+                   "or geography file activates the "
                    "land tile by itself, so the run would have a land surface "
                    "while asking for none. Drop one of the two.")
             if parser is not None:
@@ -3192,14 +3351,15 @@ def _resolve_land_model(args, parser=None, argv=None):
     return describe_land_model(
         slab_land_active=args.slab_land_active,
         use_multilayer_land=args.use_multilayer_land,
-        has_land_mask=bool(getattr(args, "land_mask_file", "")))
+        has_land_mask=bool(getattr(args, "land_mask_file", "")
+                           or getattr(args, "geography", "")))
 
 
 DRY_RUN_CONFIG_INPUTS = (
     "ic_path", "forcing_path", "sic_path", "ozone_file", "ghg_file",
     "ecrad_ifs_aerosol_file",
     "solar_file", "aerosol_file", "aerosol_ccn_file", "volcanic_aerosol_file",
-    "topography", "land_mask_path", "albedo_land_path",
+    "topography", "land_mask_path", "geography", "albedo_land_path",
     "subgrid_orography_path", "land_ic_path", "clm_surfdata_path",
     "land_cover_surfdata", "surfdata_path", "e3sm_cam_mfcc_table_path",
     "physics_parameterization_checkpoint", "physics_parameterization_stats",
@@ -3290,8 +3450,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         fv3_duo_window_pad=args.fv3_duo_window_pad,
         column_lane=args.column_lane,
         fv3_duo_fill=args.fv3_duo_fill,
+        w_limiter_heat_return=args.w_limiter_heat_return,
         fv3_duo_nord=args.fv3_duo_nord,
         fv3_duo_d4_bg=args.fv3_duo_d4_bg,
+        fv3_duo_vtdm4=args.fv3_duo_vtdm4,
         fv3_duo_sponge_layers=args.fv3_duo_sponge_layers,
         fv3_duo_sponge_factor=args.fv3_duo_sponge_factor,
         fv3_duo_sponge_d2_top=args.fv3_duo_sponge_d2_top,
@@ -3319,9 +3481,14 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         mpas_fct_smoothing_width=args.mpas_fct_smoothing_width,
         mpas_fct_upwind_width_ms=args.mpas_fct_upwind_width_ms,
         mpas_kh_pressure_surfaces=args.mpas_kh_pressure_surfaces,
+        latlon_ah_pressure_surfaces=args.latlon_ah_pressure_surfaces,
+        latlon_vert_advection_scheme=args.latlon_vert_advection_scheme,
+        latlon_frictional_heating=args.latlon_frictional_heating,
+        spectral_t_damping_pressure_surfaces=args.spectral_t_damping_pressure_surfaces,
         mpas_edge_scaled_damping=args.mpas_edge_scaled_damping,
         mpas_damping_exp_del2=args.mpas_damping_exp_del2,
         mpas_damping_exp_del4=args.mpas_damping_exp_del4,
+        mpas_ps_del4_t_ref_K=args.mpas_ps_del4_t_ref_K,
         spectral_sponge_nu_top_m2s=(args.spectral_sponge_nu_top_m2s
                                     if args.spectral_sponge_nu_top_m2s is not None else 0.0),
         tracer_vertical_scheme=args.tracer_vertical_scheme,
@@ -3333,6 +3500,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
                                      if args.mpas_sponge_del2_top_factor is not None else 1.0),
         mpas_div_damp4_scale=(args.mpas_div_damp4_scale
                               if args.mpas_div_damp4_scale is not None else 0.0),
+        mpas_ps_hyperdiff_scale=(
+            args.mpas_ps_hyperdiff_scale
+            if args.mpas_ps_hyperdiff_scale is not None
+            else _DYCORE_DEFAULTS.mpas_ps_hyperdiff_scale),
         energy_fixer=args.energy_fixer,
         conservation_fixer=args.conservation_fixer,
         fix_mass=args.fix_mass,
@@ -3372,6 +3543,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         budget_ledger=args.budget_ledger,
         budget_ledger_sigma_band=(tuple(args.budget_ledger_sigma_band)
                                   if args.budget_ledger_sigma_band else None),
+        momentum_budget_diag=args.momentum_budget_diag,
         checkpoint_format=args.checkpoint_format,
         restart_buffer_seconds=args.restart_buffer_seconds,
         evaluation=EvaluationConfig(
@@ -3430,6 +3602,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
+        rrtmgp_ice_optics=args.rrtmgp_ice_optics,
+        rrtmgp_mitchell_ice_file=args.rrtmgp_mitchell_ice_file,
+        rrtmgp_ice_lw_cap_width=args.rrtmgp_ice_lw_cap_width,
+        rrtmgp_liquid_optics=args.rrtmgp_liquid_optics,
+        rrtmgp_cam6_liquid_file=args.rrtmgp_cam6_liquid_file,
         diurnal_cycle=args.diurnal_cycle,
         orbital_insolation=args.orbital_insolation,
         orbit_year=args.orbit_year,
@@ -3440,6 +3617,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         co2_ppmv=args.co2_ppmv,
         ch4_ppbv=args.ch4_ppbv,
         n2o_ppbv=args.n2o_ppbv,
+        hcfc22_pptv=args.hcfc22_pptv,
+        ccl4_pptv=args.ccl4_pptv,
+        cf4_pptv=args.cf4_pptv,
+        cfc11_pptv=args.cfc11_pptv,
+        cfc12_pptv=args.cfc12_pptv,
         S_0=args.solar_s0,
         tau_equator=args.tau_equator,
         tau_pole=args.tau_pole,
@@ -3527,9 +3709,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_cam6_conv_water_in_rad=args.cloud_cam6_conv_water_in_rad,
         cloud_cam6_conv_water_frac_limit=args.cloud_cam6_conv_water_frac_limit,
         cloud_clubb_mf_cldfrac_fac=args.cloud_clubb_mf_cldfrac_fac,
+        clubb_mf_alphturb=args.clubb_mf_alphturb,
         cloud_cam6_snow_in_rad=args.cloud_cam6_snow_in_rad,
         cloud_cam6_snow_optics_file=args.cloud_cam6_snow_optics_file,
         cloud_cam6_rad_specified_nc=args.cloud_cam6_rad_specified_nc,
+        cloud_cam6_rad_prognostic_nc=args.cloud_cam6_rad_prognostic_nc,
         cloud_cam6_rad_gate_log_width=args.cloud_cam6_rad_gate_log_width,
         cloud_cap_floor_on=args.cloud_cap_floor_on,
         cloud_cap_floor_lat_deg=args.cloud_cap_floor_lat_deg,
@@ -3560,6 +3744,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         topography=args.topography,
         topo_smoothing=args.topo_smoothing,
         land_mask_path=args.land_mask_file,
+        geography=args.geography,
+        geography_regrid=args.geography_regrid,
+        geography_barrier_width_cells=args.geography_barrier_width_cells,
         land_fraction_source=args.land_fraction_source,
         land_fraction_era5_zarr=args.land_fraction_era5_zarr,
         use_multilayer_land=args.use_multilayer_land,
@@ -3611,6 +3798,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_stress_from_land=args.land_stress_from_land,
         ocean_flux_on_ocean_surface=args.ocean_flux_on_ocean_surface,
         sea_ice_flux_split=args.sea_ice_flux_split,
+        sea_ice_tile_law=args.sea_ice_tile_law,
         land_params_refresh=args.land_params_refresh,
         mpas_qv_smooth_del2_m2s=(
             args.mpas_qv_smooth_del2_m2s
@@ -3779,6 +3967,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_use_ifs_capdcycl=args.bechtold_use_ifs_capdcycl,
         bechtold_ifs_shallow_nosupply=args.bechtold_ifs_shallow_nosupply,
         bechtold_ifs_hard_switches=args.bechtold_ifs_hard_switches,
+        bechtold_ifs_openifs_cloud_top_fixer=args.bechtold_ifs_openifs_cloud_top_fixer,
+        bechtold_ifs_enthalpy_correction=args.bechtold_ifs_enthalpy_correction,
         bechtold_use_ifs_land_rhebc=args.bechtold_use_ifs_land_rhebc,
         bechtold_use_ifs_snow_melt=args.bechtold_use_ifs_snow_melt,
         bechtold_snow_refill_width_kg_m2_s=args.bechtold_snow_refill_width_kg_m2_s,
@@ -3794,10 +3984,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         precision=args.precision,
         land_compute_precision=args.land_compute_precision,
         microphysics_compute_precision=args.microphysics_compute_precision,
+        physics_gradient=args.physics_gradient,
         gradient_checkpoint=args.gradient_checkpoint,
         distributed=args.distributed,
         distributed_mode=args.distributed_mode,
-        enable_tiled_dycore=args.enable_tiled_dycore,
         shard_radiation_columns=args.shard_radiation_columns,
         allow_level_fallback=args.allow_level_fallback,
         ensemble_size=args.ensemble_size,
@@ -4092,20 +4282,21 @@ def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 f"--truncation implies --grid-type gaussian but "
                 f"--grid-type {args.grid_type} was given; drop one of them"
             )
-        if args.discretization not in (None, "spectral"):
+        if args.discretization not in (None, "spectral", "speedy"):
             parser.error(
-                f"--truncation implies --discretization spectral but "
-                f"--discretization {args.discretization} was given; "
+                f"--truncation implies --discretization spectral (or speedy) "
+                f"but --discretization {args.discretization} was given; "
                 "drop one of them"
             )
-    if args.discretization == "spectral" and args.grid_type not in (
+    if args.discretization in ("spectral", "speedy") and args.grid_type not in (
             None, "gaussian"):
         parser.error(
-            f"--discretization spectral implies --grid-type gaussian but "
-            f"--grid-type {args.grid_type} was given; drop one of them"
+            f"--discretization {args.discretization} implies --grid-type "
+            f"gaussian but --grid-type {args.grid_type} was given; drop one of them"
         )
-    if args.discretization == "spectral" or args.truncation is not None:
-        args.discretization = "spectral"
+    if (args.discretization in ("spectral", "speedy")
+            or args.truncation is not None):
+        args.discretization = args.discretization or "spectral"
         args.grid_type = "gaussian"
         if args.truncation is not None:
             args.resolution = args.truncation
@@ -4531,6 +4722,10 @@ def main(argv: list[str] | None = None):
     enable_persistent_compile_cache()
 
     parser = build_arg_parser()
+    # AMIP must choose its scientific initial state explicitly. Keep the
+    # shared parser's defaults for non-AMIP config-building tools, but mark
+    # omission here before YAML/CLI resolution (CLI > YAML > unset).
+    parser.set_defaults(ic=None)
 
     # Two-pass parse so a --config file supplies defaults that explicit CLI
     # flags still override (precedence: CLI > config file > parser default).
@@ -4551,6 +4746,13 @@ def main(argv: list[str] | None = None):
         parser.set_defaults(_config_keys=frozenset(_cfg_keys))
 
     args = parser.parse_args(argv)
+    if args.ic is None:
+        parser.error(
+            "AMIP requires an explicit initial-state selection: pass --ic "
+            "era5 with --ic-path, --ic standard, or --ic default for an "
+            "intentional placeholder rest state; alternatively set ic in "
+            "--config. Restart runs also need an explicit setup IC."
+        )
     # Land surface: map --land-model onto the two switches (and refuse the
     # contradictory combination) BEFORE anything reads them.  The returned name
     # is what the run actually resolved to, which is the thing worth logging —
@@ -4638,7 +4840,7 @@ def main(argv: list[str] | None = None):
         try:
             _auto = auto_dt_rce(args.grid_type, args.resolution)
         except ValueError:
-            # N > 96 — auto_dt_rce refuses; no comparison possible.
+            # Lat-lon or N > 96: no validated advice to compare against.
             _auto = None
         if _auto is not None and args.dt > 2.0 * _auto:
             print(

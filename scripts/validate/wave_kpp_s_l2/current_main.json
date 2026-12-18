@@ -6,6 +6,7 @@
   "input_directory": "data/Idealized_Tests_LF17",
   "case_reference": "doi:10.1175/JPO-D-17-0085.1, Table 1, S-L2; Eq. 4",
   "closure_reference": "doi:10.1016/j.ocemod.2015.07.020, Table 2, VR12-AL; Eq. 12",
+  "langmuir_scheme": "vr12_al",
   "depth_m": 163.84,
   "nlev": 256,
   "dt_s": 60.0,

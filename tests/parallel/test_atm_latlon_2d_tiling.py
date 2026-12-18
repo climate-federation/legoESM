@@ -325,7 +325,7 @@ def _realistic_amplitude_state(model):
     )
 
 
-def _serial_and_tile_tendency(state=None):
+def _serial_and_tile_tendency(state=None, form="legacy", model=None):
     """Serial tendencies and the (2,2)-tile shard_map body's tendencies,
     gathered to global (u as u_left, v as v_lower)."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import cgrid_latlon_pe_tendencies
@@ -338,12 +338,13 @@ def _serial_and_tile_tendency(state=None):
 
     p_lat, p_lon = 2, 2
     mesh = _mesh2d(p_lat, p_lon)
-    model, default_state = _model_and_state()
+    _model, default_state = _model_and_state()
+    model = _model if model is None else model
     state = default_state if state is None else state
     grid, sigma, cfg = model.grid, model.sigma_coord, model.config
 
     du_s, dv_s, dT_s, dps_s, _ = cgrid_latlon_pe_tendencies(
-        state, grid, sigma, cfg, vertical_form="legacy")
+        state, grid, sigma, cfg, vertical_form=form)
     serial = tuple(np.asarray(x) for x in (du_s, dv_s, dT_s, dps_s))
 
     template, afn, stacks, stacks_spec = _build_geometry_stacks_2d(
@@ -355,7 +356,7 @@ def _serial_and_tile_tendency(state=None):
         vf = reconstruct_vface_lower(sl.v, "lat", perm_north)
         uf = reconstruct_uface_left(sl.u, "lon", p_lon)
         du, dv, dT, dps, _ = cgrid_latlon_pe_tendencies(
-            sl._replace(u=uf, v=vf), tg, sigma, cfg, vertical_form="legacy")
+            sl._replace(u=uf, v=vf), tg, sigma, cfg, vertical_form=form)
         return to_uface_left(du), to_vface_lower(dv), dT, dps
 
     sc = shard_state_atm_latlon_2d(state, mesh)
@@ -437,6 +438,28 @@ def test_2d_tendency_realistic_amplitude_cut_gate():
         dT_b, dT_s, rtol=1e-10, atol=1e-10,
         err_msg="realistic-amplitude dT_dt diverged from serial — a cut-face "
                 "metric (fabricated pole, 8.5e-5 here) or PPM cut bug.")
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+@pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+def test_2d_as83_tendency_matches_serial(form, hybrid):
+    """The Arakawa-Suarez plug-ins (TRiSK KE, vertex-PV Coriolis, face
+    metrics, face pairs) on the (2,2) tiling at production amplitude: every
+    cell / face, incl. lat cuts, lon cuts and the wrap seam, equals serial
+    (codex 2026-11-29 HIGH: the auto form must not depend on decomposition)."""
+    model, _ = _model_and_state()
+    if hybrid:
+        from legoesm.grids.vertical import standard_hybrid_levels
+        model = CGridLatLonPrimitiveEquationModel(
+            model.grid, standard_hybrid_levels(NLEV), model.config)
+    state = _realistic_amplitude_state(model)
+    (du_s, dv_s, dT_s, dps_s), (dul_b, dvl_b, dT_b, dps_b), _ = (
+        _serial_and_tile_tendency(state=state, form=form, model=model))
+    for name, a, b in (("du_dt", dul_b, du_s[:, :N_LON]),
+                       ("dv_dt", dvl_b, dv_s[:N_LAT]),
+                       ("dT_dt", dT_b, dT_s), ("dp_s_dt", dps_b, dps_s)):
+        np.testing.assert_allclose(
+            a, b, rtol=1e-10, atol=1e-12 * np.abs(b).max(), err_msg=name)
 
 
 def test_lat_v_interfaces_owned_faces_never_fabricated_poles():
@@ -563,6 +586,27 @@ def test_2d_step_matches_serial_with_seam_checks():
     assert sc.T.sharding.num_devices == 4 and not sc.T.sharding.is_fully_replicated, (
         f"2-D state on {sc.T.sharding.num_devices} devices != 4 — sharding "
         f"collapsed; this gate would be vacuous.")
+
+
+def test_2d_default_form_step_matches_serial_realistic_amplitude():
+    """The PUBLIC (2,2) tiled step of the model default (Arakawa-Suarez) at
+    production amplitude (O(10 m/s), O(1e3 Pa)) equals the serial step: the
+    default form is decomposition-independent through the production entry
+    point, not only at the tendency level."""
+    mesh = _mesh2d(2, 2)
+    model, _ = _model_and_state()
+    assert model.config.vertical_form == "as83"
+    state = _realistic_amplitude_state(model)
+    n_steps = 2
+    serial_out = _serial_steps(model, state, n_steps)
+    step2d = make_sharded_atm_latlon_step_2d(model, mesh)
+    sc = shard_state_atm_latlon_2d(state, mesh)
+    for _ in range(n_steps):
+        sc = step2d(sc, DT)
+    a, b = _fields(gather_state_atm_latlon_2d(sc, mesh)), _fields(serial_out)
+    for f in ("u", "v", "T", "p_s"):
+        np.testing.assert_allclose(a[f], b[f], rtol=1e-10,
+                                   atol=1e-12 * np.abs(b[f]).max(), err_msg=f)
 
 
 def test_2d_state_layout_roundtrip():
@@ -902,14 +946,136 @@ def test_chooser_feasibility_and_errors():
 # dispatch-hardening refusals
 # ==============================================================================
 
+def test_2d_spmd_polar_filter_matches_serial_and_grad():
+    """2-D (2, 2) SPMD tiling with ``use_polar_filter=True`` matches serial
+    to fp64 roundoff on single-step (both shard_geometry modes + p_lon==1),
+    3-step segment, RULE 0 mass conservation (fix_mass=False), exact (T, u, v, p_s)
+    + mask ``jax.grad``, and exception-safe context restoration."""
+    from legoesm.grids.polar_filter import (
+        fourier_filter,
+        fourier_filter_3d,
+        get_polar_filter_lon_gather,
+        set_polar_filter_lon_gather,
+    )
+
+    mesh = _mesh2d(2, 2)
+    serial_model, state = _model_and_state(use_polar_filter=True)
+    spmd_model, _ = _model_and_state(use_polar_filter=True)
+
+    # 1. Single-step parity (shard_geometry=True and False) + p_lon==1
+    out_ser = serial_model.step(state, DT)
+    sc0 = shard_state_atm_latlon_2d(state, mesh)
+    for sg in (True, False):
+        step2d = make_sharded_atm_latlon_step_2d(spmd_model, mesh, shard_geometry=sg)
+        out_2d = gather_state_atm_latlon_2d(step2d(sc0, DT), mesh)
+        assert get_polar_filter_lon_gather() is None
+        for fld in ("u", "v", "T", "p_s"):
+            np.testing.assert_allclose(
+                np.asarray(getattr(out_2d, fld)),
+                np.asarray(getattr(out_ser, fld)),
+                rtol=1e-12, atol=1e-12,
+            )
+
+    mesh_41 = _mesh2d(4, 1)
+    step41 = make_sharded_atm_latlon_step_2d(spmd_model, mesh_41)
+    out_41 = gather_state_atm_latlon_2d(
+        step41(shard_state_atm_latlon_2d(state, mesh_41), DT), mesh_41,
+    )
+    for fld in ("u", "v", "T", "p_s"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(out_41, fld)),
+            np.asarray(getattr(out_ser, fld)),
+            rtol=1e-12, atol=1e-12,
+        )
+
+    # 2. Multi-step segment parity
+    ser_seg = state
+    for _ in range(3):
+        ser_seg = serial_model.step(ser_seg, DT)
+    seg2d = make_sharded_atm_latlon_segment_2d(spmd_model, mesh, 3)
+    sc_seg, _ = seg2d(sc0, DT)
+    out_seg = gather_state_atm_latlon_2d(sc_seg, mesh)
+    assert get_polar_filter_lon_gather() is None
+    for fld in ("u", "v", "T", "p_s"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(out_seg, fld)),
+            np.asarray(getattr(ser_seg, fld)),
+            rtol=1e-11, atol=1e-11,
+        )
+
+    # 3. RULE 0 mass closure with fix_mass=False (uncorrected pressure integral)
+    grid = create_latlon_grid(n_lat=N_LAT, n_lon=N_LON,
+                              radius=constants.R_earth, omega=constants.Omega)
+    sigma = create_sigma_coordinate(n_levels=NLEV)
+    nofix_cfg = CGridLatLonPrimitiveEquationConfig(
+        fix_mass=False, use_polar_filter=True, use_ppm_transport=True,
+    )
+    nofix_ser = CGridLatLonPrimitiveEquationModel(grid, sigma, nofix_cfg)
+    nofix_2d = CGridLatLonPrimitiveEquationModel(grid, sigma, nofix_cfg)
+    out_nf_2d = gather_state_atm_latlon_2d(
+        make_sharded_atm_latlon_step_2d(nofix_2d, mesh)(sc0, DT), mesh,
+    )
+    area = np.asarray(grid.area)
+    m_init = float(np.sum(np.asarray(state.p_s) * area))
+    m_final = float(np.sum(np.asarray(out_nf_2d.p_s) * area))
+    assert abs(m_final - m_init) / m_init < 1e-13
+    np.testing.assert_allclose(
+        np.asarray(out_nf_2d.p_s), np.asarray(nofix_ser.step(state, DT).p_s),
+        rtol=1e-12, atol=1e-12,
+    )
+
+    # 4. End-to-end jax.grad parity w.r.t. (T, u, v, p_s) through 2-D polar-filter FFT
+    step2d = make_sharded_atm_latlon_step_2d(spmd_model, mesh)
+
+    def _loss_serial(T_in, u_left, v_lower, ps_in):
+        u_full = jnp.concatenate([u_left, u_left[:, :1, :]], axis=1)
+        v_full = jnp.concatenate([v_lower, jnp.zeros_like(v_lower[:1])], axis=0)
+        o = serial_model.step(state._replace(T=T_in, u=u_full, v=v_full, p_s=ps_in), DT)
+        return jnp.sum(o.T ** 2) + jnp.sum(o.u[:, :-1] ** 2) + jnp.sum(o.v[:-1] ** 2) + jnp.sum(o.p_s ** 2)
+
+    def _loss_2d(T_s, u_s, v_s, ps_s):
+        o = step2d(sc0._replace(T=T_s, u=u_s, v=v_s, p_s=ps_s), DT)
+        return jnp.sum(o.T ** 2) + jnp.sum(o.u ** 2) + jnp.sum(o.v ** 2) + jnp.sum(o.p_s ** 2)
+
+    g_ser = jax.grad(_loss_serial, argnums=(0, 1, 2, 3))(
+        state.T, state.u[:, :-1], state.v[:-1], state.p_s,
+    )
+    g_2d = jax.grad(_loss_2d, argnums=(0, 1, 2, 3))(sc0.T, sc0.u, sc0.v, sc0.p_s)
+    for gs, g2 in zip(g_ser, g_2d):
+        np.testing.assert_allclose(np.asarray(g2), np.asarray(gs), rtol=1e-10, atol=1e-10)
+    assert get_polar_filter_lon_gather() is None
+
+    # 5. Exact Parseval mask gradient parity (2D and 3D) under self_adjoint_vjp=True
+    rng = np.random.default_rng(11)
+    x2 = jnp.asarray(rng.standard_normal((N_LAT, N_LON)))
+    x3 = jnp.asarray(rng.standard_normal((N_LAT, N_LON, NLEV)))
+    m0 = jnp.asarray(serial_model._polar_mask, dtype=jnp.float64)
+    w2 = jnp.asarray(rng.standard_normal((N_LAT, N_LON)))
+    w3 = jnp.asarray(rng.standard_normal((N_LAT, N_LON, NLEV)))
+    g2_ref = jax.grad(lambda x, m: jnp.sum(fourier_filter(x, grid, m) * w2), argnums=(0, 1))(x2, m0)
+    g3_ref = jax.grad(lambda x, m: jnp.sum(fourier_filter_3d(x, grid, m) * w3), argnums=(0, 1))(x3, m0)
+    set_polar_filter_lon_gather(lambda a: a, lambda a: a, self_adjoint_vjp=True)
+    try:
+        g2_sa = jax.grad(lambda x, m: jnp.sum(fourier_filter(x, grid, m) * w2), argnums=(0, 1))(x2, m0)
+        g3_sa = jax.grad(lambda x, m: jnp.sum(fourier_filter_3d(x, grid, m) * w3), argnums=(0, 1))(x3, m0)
+    finally:
+        set_polar_filter_lon_gather(None, None)
+    for a, b in (*zip(g2_sa, g2_ref), *zip(g3_sa, g3_ref)):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-12, atol=1e-12)
+
+    # 6. Context restoration from a non-empty sentinel context
+    sentinel = (lambda a: a, lambda a: a)
+    set_polar_filter_lon_gather(*sentinel)
+    try:
+        _ = step2d(sc0, DT)
+        assert get_polar_filter_lon_gather() == (sentinel[0], sentinel[1], False)
+    finally:
+        set_polar_filter_lon_gather(None, None)
+
+
 def test_2d_factory_refusals():
     mesh = _mesh2d(2, 2)
     model, state = _model_and_state()
-
-    # Polar filter under a genuine lon split: loud refusal (lon-global FFT).
-    pf_model, _ = _model_and_state(use_polar_filter=True)
-    with pytest.raises(NotImplementedError, match="polar filter|use_polar_filter"):
-        make_sharded_atm_latlon_step_2d(pf_model, mesh)
 
     # anchor_mass_to_initial: shared band refusal applies.
     grid = create_latlon_grid(n_lat=N_LAT, n_lon=N_LON,

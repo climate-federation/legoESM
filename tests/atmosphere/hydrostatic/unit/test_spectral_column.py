@@ -709,6 +709,38 @@ def test_checkpoint_carries_the_coefficients_and_refuses_a_file_without_them(tmp
         drv_d.load_checkpoint(wide)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_run_over_terrain_keeps_phis_hat_static(tmp_path, precision):
+    """#2704: over nonzero terrain the SSP-RK54 stage combinations moved the
+    static ``phis_hat`` by ULPs every step.  After a day of steps the
+    driver's terrain (spectral and grid) must still be the initial bytes,
+    in the state and in the checkpoint it writes, and (#2765) a fresh
+    driver on the same deck restores that checkpoint."""
+    a = tmp_path / "a"
+    a.mkdir()
+    drv = _run_driver(a, days=1.0, checkpoint_days=1,
+                      topography="gaussian", precision=precision)
+    t0, t1 = drv._state_template, drv.state
+    assert np.max(np.abs(np.asarray(t0.native.phis_hat.data))) > 0.0
+    for x0, x1 in ((t0.native.phis_hat.data, t1.native.phis_hat.data),
+                   (t0.phis.data, t1.phis.data)):
+        assert np.asarray(x1).tobytes() == np.asarray(x0).tobytes()
+    ck = np.load(a / "checkpoint_day_0001.npz")
+    # exact values (the file may widen the dtype; widening is exact)
+    assert np.array_equal(ck["spectralcol_phis_hat"],
+                          np.asarray(t0.native.phis_hat.data))
+    # #2765: the terrain product is the truncated field the state carries,
+    # so a fresh driver on the same deck restarts from that checkpoint
+    from legoesm.driver.model_driver import ModelDriver
+    b = tmp_path / "b"
+    b.mkdir()
+    drv_b = ModelDriver(_driver_cfg(b, days=1.0, topography="gaussian",
+                                    precision=precision), output_dir=b)
+    drv_b.setup()
+    drv_b.load_checkpoint(a / "checkpoint_day_0001.npz")
+    _assert_native_equal(drv_b.state.native, drv.state.native)
+
+
 def test_checkpoint_round_trip_keeps_a_pending_T_edit_bitwise(tmp_path):
     """A post-step column T edit the driver made (not yet stepped): the
     checkpoint's coefficients carry it written back and the saved T cells

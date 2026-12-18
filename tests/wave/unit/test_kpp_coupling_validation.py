@@ -49,7 +49,7 @@ def test_wave_spectrum_to_ocean_kpp_gradient(tiny_config, tiny_state):
     def objective(scale):
         magnitude = stokes_drift(spectrum * scale**2, env, depth)["stokes_magnitude"]
         cfg = OceanPhysicsConfig(
-            vertical_mixing=VerticalMixingConfig(scheme="kpp", kpp=KPPConfig(enable_langmuir=True)),
+            vertical_mixing=VerticalMixingConfig(scheme="kpp", kpp=KPPConfig(enable_langmuir=True, langmuir_scheme="vr12_al")),
             convection=OceanConvectionConfig(scheme="none"),
         )
         column = OceanColumnModel.create(
@@ -175,3 +175,35 @@ def test_comparison_config_selects_pinned_baseline_and_is_forwarded(tmp_path, mo
     with pytest.raises(ValueError, match="committed wave_kpp_s_l2"):
         instrument.run_suite(tmp_path / "other", tmp_path / "upstream", plot=False,
                              config_path=tmp_path / "untracked.json")
+
+
+def test_worker_uses_explicit_langmuir_deck(tmp_path, monkeypatch):
+    """Exercise the worker's real spectrum -> SCM -> KPP setup before stepping.
+
+    This is a setup test, not an archived-comparison run: stop at its source
+    manifest boundary. Separate tests above exercise the unmodified gate.
+    """
+    from types import SimpleNamespace
+    from scripts.validate import wave_kpp_coupling as instrument
+    import legoesm.ocean.physics.vertical_mixing.kpp as kpp
+
+    cfg = json.loads((INPUTS / "current_main.json").read_text())
+    cfg.update(nlev=12, depth_m=120.0, duration_s=60.0, save_every_steps=1)
+    path = tmp_path / "setup.json"
+    path.write_text(json.dumps(cfg))
+    seen = []
+    original = kpp._kpp_langmuir_enhancement
+
+    def capture(u_star, u_stokes, config):
+        seen.append((config.langmuir_scheme, config.enable_langmuir, u_stokes is not None))
+        return original(u_star, u_stokes, config)
+
+    def stop_after_setup(*args, **kwargs):
+        raise RuntimeError("setup test stops before integration")
+
+    monkeypatch.setattr(kpp, "_kpp_langmuir_enhancement", capture)
+    monkeypatch.setattr(instrument, "_checked_module_manifest", stop_after_setup)
+    with pytest.raises(RuntimeError, match="setup test stops"):
+        instrument._worker(SimpleNamespace(
+            source_root=str(instrument.ROOT), config=str(path), label="C", amplitude=0.53))
+    assert seen and all(row == ("vr12_al", True, True) for row in seen)

@@ -26,7 +26,7 @@ The wizard needs the optional `questionary` dependency, shipped as the `wizard`
 extra:
 
 ```bash
-pip install -e ".[wizard]"        # or, minimally:  pip install questionary
+uv sync --extra wizard            # in a checkout; or, minimally:  pip install questionary
 ```
 
 Without it, `legoesm wizard` exits with a one-line install hint instead of a
@@ -67,7 +67,7 @@ simulation, **component**). The full axis map:
 | **Objective** | `simulate` (process-based physics) · `train` (an ML emulator on ERA5) |
 | **Component** | `atmosphere` · `coupled` (atmosphere + land/ocean/ice) · `ocean` |
 | **Atmosphere model type** | `global` (idealized / template-driven) · `amip` (prescribed-SST) · `les_crm` (doubly-periodic plane) · `scm` (single column) |
-| **Physics ↔ ML ladder** | process physics → **AIMIP** `classical` / `column_nn` / `sfno_physics` (ML-emulated physics) → `neural_gcm_spectral` (SFNO emulating dycore + physics — "ML everything") |
+| **Physics ↔ ML ladder** | process physics → **AIMIP** `classical` / `column_nn` / `sfno_physics` / `sfno_full` (ML-emulated physics; `sfno_full` emulates the whole atmosphere with no dycore) · `neural_gcm_spectral` (SFNO physics coupled to the spectral dynamical core, trained on ERA5) |
 | **Simulation case** | a `config/templates/` template (shallow water, 3-D idealized, Held–Suarez, …); AMIP; an ocean-matrix case; an LES/CRM or SCM case |
 | **Grid / discretization / integrator** | pruned live to the driver-supported `(model_type, discretization, grid)` triples; integrators gated to what the chosen path accepts |
 | **Coupled preset** | the land-complexity ladder: `aquaplanet` → `slab_simple` → `slab_pft` → `slab_richards` → `slab_carbon` → `full_coupled` |
@@ -116,14 +116,19 @@ objective         simulate
 component         atmosphere
 model type        global
 template          3d_idealized/held_suarez
-discretization    cdgrid
-grid              cubed_sphere
+discretization    fv3_duo / latlon_cgrid / mpas / spectral
+grid              cubed_sphere / latlon / mpas / gaussian (one per discretization)
 integrator        ssp_rk3
-resolution / nlev 16 / 20
 duration          240 h
-backend / bits    cpu / 32
 → legoesm run config.yaml          (config.yaml strict-validated before writing)
 ```
+
+The wizard writes this bundle, but on current `main` the run stops at launch
+on every grid: the `3d_idealized/held_suarez` template sets
+`atmosphere.persistent_dgrid: true`, which the driver now rejects
+("legacy persistent_dgrid is retired"). On the cubed sphere the `fv3_duo`
+main lane additionally needs fp64, 5 or 10 levels and the energy fixer off,
+and runs no physics beyond Held–Suarez forcing or Kessler microphysics alone.
 
 ### AMIP (prescribed observed SST)
 
@@ -133,27 +138,35 @@ component         atmosphere
 model type        amip
 dataset           cobe            (analytical needs no file; cobe/hadisst prompt for the SST path)
 SST file          /data/COBE-SST2.nc
-discretization    cdgrid
-grid              cubed_sphere
+discretization    mpas
+grid              mpas
 integrator        ssp_rk3
+resolution / nlev 6 / 40
 days / dt         30 / 600
 radiation         rrtmgp
 backend / bits    cpu / 64
-→ python scripts/run/run_amip.py --dataset cobe --grid-type cubed_sphere \
-        --discretization cdgrid --resolution 16 --nlev 40 --days 30 --dt 600.0 \
+→ python scripts/run/run_amip.py --dataset cobe --grid-type mpas \
+        --discretization mpas --resolution 6 --nlev 40 --days 30 --dt 600.0 \
         --time-integrator ssp_rk3 --radiation rrtmgp --output output \
         --forcing-path /data/COBE-SST2.nc
 ```
 
-Convection and turbulence stay at `run_amip.py`'s defaults (`tiedtke` / `louis`); pass
-extra flags to change them. The Gaussian grid forces 64-bit (spectral transform).
+On the `mpas` grid the resolution is the icosahedral subdivision level; the
+prompt defaults to 6 there (the production AMIP deck's level) and to 16 on the
+other grids. The cubed-sphere and Gaussian grids are not offered: without
+`--column-lane` their dycores do not run the energy fixer, so the run is
+refused at launch. Convection and turbulence stay at
+`run_amip.py`'s defaults (`tiedtke` / `louis`); pass extra flags to change
+them. On current `main` the emitted AMIP command still stops at launch on
+`latlon` and `mpas`: `run_amip.py`'s default `tiedtke` convection is refused
+with its default hybrid vertical coordinate (#2781).
 
 ### AIMIP — ML-emulated physics
 
 ```
 objective         train
 training mode     aimip
-variant           sfno_physics      (classical / column_nn / sfno_physics)
+variant           sfno_physics      (classical / column_nn / sfno_physics / sfno_full)
 smoke test        yes
 backend           gpu
 → python scripts/run/run_aimip.py \
@@ -188,13 +201,18 @@ no-ops). The full case list: `python scripts/matrix/run_ocean_test_matrix.py --l
 objective         simulate
 component         coupled
 preset            slab_richards     (the --preset axis IS the land ladder)
+grid              latlon            (latlon / voronoi)
 resolution / nlev 16 / 20
 days              30
 radiation         gray
 backend / bits    cpu / 64
-→ python scripts/run/run_coupled.py --preset slab_richards --resolution 16 \
-        --nlev 20 --days 30 --radiation gray --output output
+→ python scripts/run/run_coupled.py --preset slab_richards --grid latlon \
+        --resolution 16 --nlev 20 --days 30 --radiation gray --output output
 ```
+
+The cubed sphere and Gaussian grids are not offered: without `--column-lane`
+their dycores do not run the energy fixer, so the run is refused at launch. On
+`voronoi` the resolution prompt defaults to subdivision level 6.
 
 ### LES / CRM and SCM
 
@@ -240,8 +258,8 @@ script's argument parser (not just the model registries), shell-quote argv via
 
 | Symptom | Cause / fix |
 |---------|-------------|
-| `the wizard needs the 'questionary' package` | `pip install -e ".[wizard]"` |
+| `the wizard needs the 'questionary' package` | `uv sync --extra wizard` or `pip install questionary` |
 | Import crash on Apple Silicon | Prefix `JAX_PLATFORMS=cpu` (Metal has no float64) |
 | `--output-dir … exists and is not empty` | Choose a fresh output directory (the wizard never overwrites a populated dir) |
 | `could not build a launch plan: …` | An inconsistent answer set (e.g. an unsupported discretization/grid pair); the message names the conflict |
-| AMIP `--forcing-path required` at run time | Pick `analytical` SST, or supply the SST file when prompted for `cobe`/`hadisst` |
+| `--dataset 'cobe' needs a prescribed-SST file` | Pick `analytical` SST, or supply the SST file when prompted for `cobe`/`hadisst` (the wizard refuses before writing the bundle) |

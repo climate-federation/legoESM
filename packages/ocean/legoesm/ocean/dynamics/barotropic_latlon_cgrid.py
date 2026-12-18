@@ -2401,6 +2401,16 @@ def _run_substep_loop(
             eta_new = (
                 eta_new + divergence_cgrid(flux_x, flux_y, grid).astype(dtype)
             ) * mask
+            # The damping moves volume, so it must reach the tracers: adding
+            # div(F) to eta is the continuity update of the transport
+            # G = -F/dt_s, booked with this substep's transport weight so
+            # div(Hu_avg) == (eta_old - eta_avg)/dt keeps holding (except where
+            # the eta floor or an open-boundary ring rewrites eta, which book
+            # no transport).  Unbooked, the tracer step saw transports that
+            # disagreed with the new layer thicknesses and uniform tracers drift.
+            if config.barotropic.barotropic_diffusion_book_transport:
+                Hu_sum_new = Hu_sum_new - w_tr_i * (flux_x / dt_s).astype(dtype)
+                Hv_sum_new = Hv_sum_new - w_tr_i * (flux_y / dt_s).astype(dtype)
             if local_subcycle_clamp:
                 eta_new = jnp.maximum(eta_new, eta_floor) * mask
             else:
@@ -2730,14 +2740,42 @@ def _run_substep_loop(
         )
         return finals, trace
     if config.barotropic.differentiable_barotropic:
-        # scan path: pass (averaging, transport) weights as xs per substep
+        # scan path: pass (averaging, transport) weights as xs per substep,
+        # using 2-level sqrt(N) nested checkpointing so 50-960 substeps save
+        # O(sqrt(N)) carries instead of O(N) while staying forward bit-identical.
         def scan_body(carry, wts_i):
             new_carry = substep_body(wts_i, carry)
             return new_carry, None
 
-        finals, _ = jax.lax.scan(
-            scan_body, init_carry, xs=_xs, length=n_loop,
-        )
+        if n_loop <= 3:
+            finals, _ = jax.lax.scan(
+                scan_body, init_carry, xs=_xs, length=n_loop,
+            )
+        else:
+            import math as _math
+            _k = max(2, int(_math.isqrt(n_loop)))
+            _n_outer = n_loop // _k
+            _rem = n_loop - _n_outer * _k
+            _inner_step = jax.checkpoint(scan_body, prevent_cse=False)
+            _xs_main = jax.tree.map(
+                lambda a: a[: _n_outer * _k].reshape((_n_outer, _k) + a.shape[1:]),
+                _xs,
+            )
+
+            def _chunk_body(c, xs_chunk):
+                c_out, _ = jax.lax.scan(_inner_step, c, xs=xs_chunk, length=_k)
+                return c_out, None
+
+            _chunk_body = jax.checkpoint(_chunk_body, prevent_cse=False)
+
+            finals, _ = jax.lax.scan(
+                _chunk_body, init_carry, xs=_xs_main, length=_n_outer,
+            )
+            if _rem > 0:
+                _xs_rem = jax.tree.map(lambda a: a[_n_outer * _k :], _xs)
+                finals, _ = jax.lax.scan(
+                    _inner_step, finals, xs=_xs_rem, length=_rem,
+                )
     else:
         # fori_loop path: index into the filter + transport weights
         def fori_body(i, carry):
@@ -2891,6 +2929,11 @@ def _reconcile_targets(config, *, U_bar_avg, V_bar_avg, Hu_avg, Hv_avg,
       so it is a fidelity gap in the divisor convention, not a path
       difference -- see the F1 note on
       ``BarotropicConfig.barotropic_reconcile_target``.
+      With the split-explicit eta damping on and
+      ``barotropic_diffusion_book_transport`` True, ``Hu_avg`` includes the
+      damping's volume flux (booked so tracers see the transport that moved
+      eta), so this target puts that flux into the depth-mean velocity;
+      ``"velocity_avg"`` does not.
 
     Shared by BOTH barotropic entry points (standard-halo and wide-halo) so
     the dispatch — and the raise on an unknown value — exists once.
