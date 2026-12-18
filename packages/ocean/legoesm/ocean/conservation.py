@@ -232,9 +232,8 @@ def conservation_fixer_core(
         ``where(mask > 0.5, max(eta, floor), eta)``).  Invoked only when
         ``fix_volume`` and ``min_water_column_m is not None``.
 
-    The MPAS-only ``expected_dHeat`` / ``expected_dSalt`` global forcing
-    increments default to ``0.0`` (the structured case), reproducing the
-    original ``heat_old`` / ``salt_old`` targets exactly.
+    ``expected_dHeat`` / ``expected_dSalt`` are global external-forcing
+    increments [K m^3 / PSU m^3]. Zero selects a closed tracer budget.
     """
     mask = state_old.land_mask.data
     _M = "ocean_diagnostics"  # precision module for accumulations
@@ -363,12 +362,17 @@ def ocean_conservation_fixer(
     grid: _GridT,
     z_coord: OceanZStarCoordinate,
     config: _OceanConfigT,
+    expected_dHeat=0.0,
+    expected_dSalt=0.0,
 ) -> _OceanStateT:
     """Apply all ocean conservation fixers simultaneously.
 
     All corrections are computed from the ORIGINAL state_old's layer
     thicknesses to avoid order-dependent bias between volume, heat,
-    and salt fixers.
+    and salt fixers.  ``expected_dHeat`` [K m^3, global] is the heat the
+    step's forcing adds on purpose; the heat fixer keeps it and removes
+    only the drift. ``expected_dSalt`` [PSU m^3, global] likewise preserves
+    the selected scheme's virtual freshwater, real salt and restoring exchange.
     """
     _M = "ocean_diagnostics"  # precision module for accumulations
     mask = state_old.land_mask.data
@@ -388,4 +392,6 @@ def ocean_conservation_fixer(
         weighted_area_acc=weighted_area_acc,
         reduce_fn=ocean_global_sum,
         apply_eta_floor=_structured_eta_floor,
+        expected_dHeat=expected_dHeat,
+        expected_dSalt=expected_dSalt,
     )

@@ -1779,7 +1779,7 @@ def test_coupler_with_3d_ocean_cdgrid():
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     from legoesm.ocean.state import OceanConfig
 
-    grid = create_cubed_sphere(8)
+    grid = create_cubed_sphere(8, gnomonic="ed")
     z_coord = create_ocean_z_star(n_levels=5, H_max=4000.0)
     ocean_state = rest_state_ocean(
         grid, z_coord, T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0,
@@ -1831,7 +1831,7 @@ def test_coupler_with_fv_ocean_tracer_transport():
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     from legoesm.ocean.state import OceanConfig
 
-    grid = create_cubed_sphere(8)
+    grid = create_cubed_sphere(8, gnomonic="ed")
     z_coord = create_ocean_z_star(n_levels=5, H_max=4000.0)
     ocean_state = rest_state_ocean(
         grid, z_coord, T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0,

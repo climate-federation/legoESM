@@ -63,6 +63,12 @@ from legoesm.atmosphere.physics.thermodynamics import (
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.atmosphere.physics.gradient import (
+    apply_stop_site,
+    require_default_gradient,
+    require_factory_scope,
+    require_gradient_targets,
+)
 
 
 # Briegleb (1992) clear-sky ocean-albedo formula constants + ice fallback (fixed).
@@ -983,6 +989,7 @@ def _call_radiation_backend(
     aerosol_od: jnp.ndarray | None = None,
     aerosol_lw_od: jnp.ndarray | None = None,
     aerosol_sw_volc: jnp.ndarray | None = None,
+    aerosol_delta_scaling: bool | None = None,
     solar_spectral_fraction: jnp.ndarray | None = None,
     eccf: float | jnp.ndarray = 1.0,
     tsi: jnp.ndarray | None = None,
@@ -1000,6 +1007,7 @@ def _call_radiation_backend(
     q_snow: jnp.ndarray | None = None,
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
+    gradient=None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -1210,6 +1218,7 @@ def _call_radiation_backend(
             n_snow=n_snow,
             n_cloud_specified=n_cloud_specified,
         )
+        cloud_props = apply_stop_site("cloud_properties", cloud_props, gradient)
         if cloud_config.cap_floor_on:
             from legoesm.atmosphere.physics.clouds.cloud_fraction import apply_cap_cloud_floor
             cloud_props = apply_cap_cloud_floor(cloud_props, lat, p_full, dp, cloud_config)
@@ -1244,6 +1253,8 @@ def _call_radiation_backend(
         solar_spectral_fraction=solar_spectral_fraction,
         **cloud_kwargs,
     )
+    if aerosol_delta_scaling is not None:
+        _rad_kwargs["aerosol_delta_scaling"] = aerosol_delta_scaling
     if aerosol_sw_volc is not None:
         _rad_kwargs["aerosol_volcanic_moments_sw"] = aerosol_sw_volc
     if cloud_config is not None:
@@ -1268,6 +1279,14 @@ def _call_radiation_backend(
     _ov = ("none" if cloud_props is None else
            getattr(cloud_config, "cloud_vertical_overlap_optics", "none"))
     _n_sub = 1
+    if radiation_config.rrtmgp.liquid_optics == "cam6_gammadist" and cloud_props is not None:
+        if cloud_props.liq_mu is None:
+            raise ValueError(
+                "rrtmgp liquid_optics='cam6_gammadist' reads MG2's droplet "
+                "shape, which only the CAM6 in-cloud droplet branch of the "
+                "cloud properties provides (cloud scheme cam6_clubb with an "
+                "in-cloud droplet number).")
+        _rad_kwargs["cloud_liq_mu"] = cloud_props.liq_mu
     if _ov == "max_random":
         from legoesm.atmosphere.physics.clouds import subcolumns as _sub
         _n_sub = int(getattr(cloud_config, "cloud_n_subcolumns",
@@ -1298,6 +1317,13 @@ def _call_radiation_backend(
         _rad_kwargs = _sub.expand_kwargs(_rad_kwargs, _n_sub, _ncol)
         _rad_kwargs["cloud_path_liq"] = _lwp
         _rad_kwargs["cloud_path_ice"] = _iwp
+        if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+            # the subcolumn mask m is in the ice path (two_region: in its
+            # scaling): cap the in-cloud depth, then weight by m (a hard mask
+            # gives CAM's min exactly)
+            _rad_kwargs["cloud_ice_weight"] = jnp.reshape(
+                _sub.apply_mask(_mask, jnp.ones_like(cloud_props.iwp)[None]),
+                _iwp.shape)
     elif _ov == "mcica":
         # CAM6 McICA: the same maximum-random generator, but ONE subcolumn per
         # g-point (drawn inside the solver) instead of n full solves.  The
@@ -1324,6 +1350,9 @@ def _call_radiation_backend(
             _rad_kwargs["cloud_path_ice"] = _rad_kwargs["cloud_path_ice"] * _w_cld
             _rad_kwargs["cloud_path_snow"] = cloud_props.icswp * _w_snow
             _rad_kwargs["cloud_snow_weight"] = _w_snow
+            if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+                # the Mitchell cloud-ice LW cap is taken before this weight too
+                _rad_kwargs["cloud_ice_weight"] = _w_cld
             _rad_kwargs["cloud_d_eff_snow"] = cloud_props.des
             _rad_kwargs["snow_optics"] = _snow_optics_table(
                 cloud_config.cam6_snow_optics_file)
@@ -1460,8 +1489,18 @@ def make_radiation_physics(
     micro_leaf_config=None,
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
+    condensate_slots: tuple | None = None,
+    gradient=None,
+    cam6_radiation_aerosol=None,
 ) -> Callable:
     """Create a physics function for radiation matching a model's signature.
+
+    ``condensate_slots`` (MPAS-NH only): the microphysics scheme's condensate
+    MASS slots (``microphysics.config.condensate_mass_slots``) for the moist
+    EOS the radiation's p and T are formed from; ``None`` = the standard slots.
+    ``cam6_radiation_aerosol`` (``Cam6RadiationAerosol`` or None; RRTMGP on
+    the hydrostatic / MPAS column lanes): CAM's prescribed aerosol replaces
+    the external aerosol in the solver; None = unchanged.
 
     ``ecrad_ifs_full_call`` (``scheme="ecrad_ifs"``, MPAS lane only): whether
     this variant makes the full radiation call (the TSI, gas and ozone inputs
@@ -1493,12 +1532,24 @@ def make_radiation_physics(
         column count = ``6 · n · n`` on the cubed sphere) must be
         divisible by the mesh's device count.  Default ``None``
         preserves single-mesh behavior bit-exact.
+    gradient : PhysicsGradientConfig or None
+        Derivative treatment (``PhysicsConfig.gradient``): the
+        ``cloud_properties`` stop.  hydrostatic/mpas lanes only.
 
     Returns
     -------
     Callable
         Physics function with the correct signature for the model.
     """
+    if model_type not in ("hydrostatic", "mpas"):
+        require_default_gradient(gradient, f"the {model_type!r} radiation lane")
+    elif gradient is not None:
+        # this factory's own target only: the cloud-properties site is reached
+        # by RRTMGP with a cloud scheme
+        require_factory_scope(gradient, "radiation")
+        require_gradient_targets(gradient, modules={}, kernels={}, sites={
+            "cloud_properties": (radiation_config.scheme == "rrtmgp"
+                                 and radiation_config.cloud_scheme != "none")})
     # Cloud-radiation gate consistency — single chokepoint every standalone
     # dycore radiation factory (incl. combined.py / AIMIP spectral_pe) passes
     # through.  See ``_validate_cloud_gate`` for why this is required.
@@ -1610,6 +1661,12 @@ def make_radiation_physics(
             raise ValueError(
                 "radiation scheme 'ecrad_ifs' needs the instantaneous solar "
                 "zenith angle (RadiationConfig.diurnal_cycle=True).")
+    if cam6_radiation_aerosol is not None and (
+            model_type not in ("hydrostatic", "mpas") or radiation_config.scheme != "rrtmgp"):
+        raise ValueError(
+            "CAM prescribed aerosol for radiation is wired for scheme 'rrtmgp' on the "
+            f"hydrostatic and MPAS column lanes only; got scheme={radiation_config.scheme!r}, "
+            f"model_type={model_type!r}.")
     if model_type == "hydrostatic":
         return _make_hydrostatic_radiation(radiation_config, rrtmgp_solver,
                                             ml_ozone_coefs=ml_ozone_coefs,
@@ -1618,7 +1675,9 @@ def make_radiation_physics(
                                             activation_config=activation_config,
                                             use_clubb_cloud_fraction=use_clubb_cloud_fraction,
                                             clubb_config=clubb_config,
-                                            micro_leaf_config=micro_leaf_config)
+                                            micro_leaf_config=micro_leaf_config,
+                                            gradient=gradient,
+                                            cam6_radiation_aerosol=cam6_radiation_aerosol)
     elif model_type == "nonhydrostatic":
         return _make_nonhydrostatic_radiation(radiation_config, rrtmgp_solver,
                                                ml_ozone_coefs=ml_ozone_coefs)
@@ -1627,7 +1686,8 @@ def make_radiation_physics(
                                      ml_ozone_coefs=ml_ozone_coefs)
     elif model_type == "mpas_nh":
         return _make_mpas_nh_radiation(radiation_config, rrtmgp_solver,
-                                       ml_ozone_coefs=ml_ozone_coefs)
+                                       ml_ozone_coefs=ml_ozone_coefs,
+                                       condensate_slots=condensate_slots)
     elif model_type == "spectral_pe":
         return _make_spectral_pe_radiation(
             radiation_config, rrtmgp_solver,
@@ -1647,7 +1707,9 @@ def make_radiation_physics(
                                      clubb_config=clubb_config,
                                      micro_leaf_config=micro_leaf_config,
                                      cloud_fraction_tracer=cloud_fraction_tracer,
-                                     ecrad_ifs_full_call=ecrad_ifs_full_call)
+                                     ecrad_ifs_full_call=ecrad_ifs_full_call,
+                                     gradient=gradient,
+                                     cam6_radiation_aerosol=cam6_radiation_aerosol)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -1686,6 +1748,8 @@ def _make_hydrostatic_radiation(
     micro_leaf_config=None,
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
+    gradient=None,
+    cam6_radiation_aerosol=None,
 ) -> Callable:
     """Create radiation physics_fn for any hydrostatic model.
 
@@ -2075,6 +2139,20 @@ def _make_hydrostatic_radiation(
         # device busy on the radiation hot path.  Sharding propagates
         # through ``_call_radiation_backend`` automatically because the
         # backend kernels are purely functional over the column axis.
+        if cam6_radiation_aerosol is not None:
+            # CAM's prescribed aerosol (bulk tropospheric and/or three-mode
+            # stratospheric) REPLACES the external aerosol in the solver (the
+            # droplet-number proxy above keeps the external one): per solver
+            # band, shortwave as the scattering moments (tau, tau*ssa,
+            # tau*ssa*g) and longwave absorption, from this call's T, p, q.
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (  # noqa: E501
+                cam6_radiation_aerosol_inputs)
+            (_cra_t, _cra_w, _cra_g), _aer_lw_ext = cam6_radiation_aerosol_inputs(
+                cam6_radiation_aerosol, forcing, T_col, p_full_col, p_half_col,
+                q_v_col, lat_col)
+            _aer_ext = None
+            _aer_volc_ext = jnp.stack(
+                [_cra_t, _cra_t * _cra_w, _cra_t * _cra_w * _cra_g], axis=2)
         if column_mesh is not None:
             from legoesm.parallel.column_shard import shard_columns
             n_dev = column_mesh.size
@@ -2169,6 +2247,7 @@ def _make_hydrostatic_radiation(
             aerosol_od=_aer_ext,
             aerosol_lw_od=_aer_lw_ext,
             aerosol_sw_volc=_aer_volc_ext,
+            aerosol_delta_scaling=(False if cam6_radiation_aerosol is not None else None),
             ghg_vmr_override=_ghg_ext,
             cloud_fraction_override=_cf_ovr,
             conv_precip=_conv_precip_col,
@@ -2185,6 +2264,7 @@ def _make_hydrostatic_radiation(
             q_snow=q_snow_col,
             n_snow=n_snow_col,
             n_cloud_specified=_nc_specified,
+            gradient=gradient,
         )
 
         # #843 lean-lane clear-sky second pass: SAME column state and
@@ -2232,6 +2312,7 @@ def _make_hydrostatic_radiation(
                 aerosol_od=_aer_ext,
                 aerosol_lw_od=_aer_lw_ext,
                 aerosol_sw_volc=_aer_volc_ext,
+                aerosol_delta_scaling=(False if cam6_radiation_aerosol is not None else None),
                 ghg_vmr_override=_ghg_ext,
                 cloud_fraction_override=None,
                 conv_precip=None,
@@ -3028,6 +3109,7 @@ def _make_mpas_nh_radiation(
     radiation_config: RadiationConfig,
     rrtmgp_solver=None,
     ml_ozone_coefs=None,
+    condensate_slots=None,
 ) -> Callable:
     """Create radiation physics_fn for the MPAS NH dycore.
 
@@ -3041,6 +3123,9 @@ def _make_mpas_nh_radiation(
     MPASNonHydrostaticTendencies``.
     """
     _refuse_hydrostatic_only_cloud_options(radiation_config, "MPAS non-hydrostatic")
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
+    _slots = ({} if condensate_slots is None
+              else {"condensate_slots": tuple(condensate_slots)})
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
 
@@ -3058,7 +3143,12 @@ def _make_mpas_nh_radiation(
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p, rho_0 + rho_p,
         )
-        p = pressure_from_eos(rho_total, theta_total)
+        # Moist EOS of the MPAS-NH dynamics (theta_m on the dry density,
+        # the scheme's condensate-mass slots): p and T = theta*pi as the PGF
+        # sees them.
+        _moist = moist_theta_factors(theta_total, state.tracers.data, **_slots)
+        p = pressure_from_eos(
+            rho_total, theta_total if _moist is None else theta_total + _moist[0])
         exner = (p / constants.p_ref) ** constants.kappa
         T = theta_total * exner
 

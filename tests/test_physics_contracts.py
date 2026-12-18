@@ -90,6 +90,10 @@ EXCLUDED: frozenset[str] = frozenset(
         "packages/atmosphere/legoesm/atmosphere/physics/clouds/__init__.py",
         "packages/atmosphere/legoesm/atmosphere/physics/clouds/config.py",
         "packages/atmosphere/legoesm/atmosphere/physics/combined.py",
+        # Not a tendency scheme: the derivative treatment of the physics
+        # (gradient stops, frozen modules, kernel backward overrides); forward
+        # values are unchanged by construction.
+        "packages/atmosphere/legoesm/atmosphere/physics/gradient.py",
         "packages/atmosphere/legoesm/atmosphere/physics/convection/__init__.py",
         "packages/atmosphere/legoesm/atmosphere/physics/convection/config.py",
         "packages/atmosphere/legoesm/atmosphere/physics/convection/integration.py",
@@ -115,6 +119,9 @@ EXCLUDED: frozenset[str] = frozenset(
         # _warm_rain = saturation-adjustment / autoconversion / accretion / rain-
         # evap helpers reused by Kessler/SB/Morrison/P3. Like _shared.py.
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/_warm_rain.py",
+        # RULE 5 switch primitives + ICON qsat_rho shared by the two ICON graupel
+        # ports (icon_graupel.py, icon_aes_graupel.py carry the contracts).
+        "packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_switches.py",
         # WRF v4.8.0 Thompson init half (module PARAMETERs, gamma constants and
         # lookup tables); the scheme (thompson_wrf.py) carries the contract.
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/thompson_wrf_tables.py",
@@ -148,6 +155,8 @@ EXCLUDED: frozenset[str] = frozenset(
         # lininterp they and the Mitchell optics use (engine, like cloud_optics.py).
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/cam6_liquid_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/cam_lininterp.py",
+        # CAM6 bulk-aerosol property-file loader + band optics (engine, like cam6_liquid_optics.py).
+        "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/cam6_bulk_aerosol_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/gas_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/lookup_cloud_optics.py",
         "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/lookup_gas_optics_base.py",

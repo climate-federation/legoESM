@@ -170,3 +170,64 @@ def recurrent_op_with_halos(
     output = output.at[:, :, -1].set(init)
 
   return carry, output
+
+
+def affine_scan_with_halos(
+    a: Array,
+    b: Array | None,
+    init: Array,
+    forward: bool = True,
+) -> tuple[Array, Array]:
+  """Parallel $O(\\log N_z)$ prefix scan for linear recurrences with z-halos.
+
+  Computes the exact same recurrence as :func:`recurrent_op_with_halos` for
+  affine steps ``y[k] = a[k] * y[k +/- 1] + b[k]`` (or purely multiplicative
+  ``y[k] = a[k] * y[k +/- 1]`` when ``b is None``), using
+  ``jax.lax.associative_scan`` so GPU/TPU backends evaluate all ``N_z`` layers
+  in ``O(log N_z)`` parallel depth with full reverse-mode ``jax.grad`` support.
+  """
+  halo_width = 1
+  a_int = a[:, :, halo_width:-halo_width]
+  z_axis = a_int.ndim - 1
+
+  if b is None:
+    if forward:
+      prod = jax.lax.associative_scan(
+          lambda left, right: right * left, a_int, axis=z_axis, reverse=False
+      )
+      output = prod * init[:, :, None]
+      carry = output[:, :, -1]
+    else:
+      prod = jax.lax.associative_scan(
+          lambda left, right: right * left, a_int, axis=z_axis, reverse=True
+      )
+      output = prod * init[:, :, None]
+      carry = output[:, :, 0]
+  else:
+    b_int = b[:, :, halo_width:-halo_width]
+    if forward:
+      b_eff = b_int.at[:, :, 0].add(a_int[:, :, 0] * init)
+    else:
+      b_eff = b_int.at[:, :, -1].add(a_int[:, :, -1] * init)
+
+    def _combine(left, right):
+      a_l, b_l = left
+      a_r, b_r = right
+      return a_r * a_l, a_r * b_l + b_r
+
+    _, output = jax.lax.associative_scan(
+        _combine, (a_int, b_eff), axis=z_axis, reverse=not forward
+    )
+    carry = output[:, :, -1] if forward else output[:, :, 0]
+
+  output = jnp.pad(
+      output,
+      ((0, 0), (0, 0), (halo_width, halo_width)),
+      mode='constant',
+      constant_values=0.0,
+  )
+  if forward:
+    output = output.at[:, :, 0].set(init)
+  else:
+    output = output.at[:, :, -1].set(init)
+  return carry, output

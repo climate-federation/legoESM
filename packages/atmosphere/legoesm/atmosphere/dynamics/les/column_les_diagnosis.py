@@ -52,6 +52,7 @@ from legoesm.atmosphere.physics._shared import (
 )
 
 from legoesm import constants
+from legoesm.thermo import virtual_temperature
 
 _METHODS = (
     "eddy_diffusivity", "entrainment", "clubb_coefficient", "prandtl_number",
@@ -346,8 +347,7 @@ def diagnose_entrainment(
     fluxes = resolved_turbulent_fluxes_plane(les_state, height_coord, qv_slot)
     theta_total = height_coord.theta_ref + les_state.theta_prime.data
     q_v = les_state.tracers.data[..., qv_slot]
-    coeff = 1.0 / constants.epsilon - 1.0
-    theta_v = theta_total * (1.0 + coeff * q_v)
+    theta_v = virtual_temperature(theta_total, q_v)
     thetav_mean = jnp.mean(theta_v, axis=(0, 1))                    # (nlev,) top-down
     return entrainment_velocity_from_buoyancy_flux(
         fluxes.w_thetav[::-1], thetav_mean[::-1], fluxes.z_half_interior[::-1]
@@ -504,8 +504,7 @@ def diagnose_c_eps_coefficient(
     # θ_v mean (same ε convention as diagnose_entrainment / compute_cape).
     theta_total = height_coord.theta_ref + les_state.theta_prime.data
     q_v = les_state.tracers.data[..., qv_slot]
-    coeff = 1.0 / constants.epsilon - 1.0
-    thetav_mean = jnp.mean(theta_total * (1.0 + coeff * q_v), axis=(0, 1))
+    thetav_mean = jnp.mean(virtual_temperature(theta_total, q_v), axis=(0, 1))
     # Reverse all to ascending, co-located at the interior interfaces.
     u_asc, v_asc, z_asc = u_mean[::-1], v_mean[::-1], z_full[::-1]
     thetav_asc = thetav_mean[::-1]

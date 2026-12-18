@@ -29,6 +29,7 @@ from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
 from legoesm.core.operators_voronoi import kinetic_energy_cell
 from legoesm.core.precision import resolve_dtype, get_policy
+from legoesm.core.smooth import stable_div
 from legoesm.core.state import ShallowWaterState, HydrostaticState
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.vertical import compute_geopotential
@@ -124,7 +125,7 @@ _FLOOR_LATENT_COEF = {
 }
 
 
-def energy_consistent_water_floor(tracers, T):
+def energy_consistent_water_floor(tracers, T, *, condensate=None):
     """Hard-floor every water tracer to zero, conserving frozen MSE.
 
     The hard-floor, all-species form of the per-cell MSE bookkeeping in
@@ -151,7 +152,11 @@ def energy_consistent_water_floor(tracers, T):
     for name, f in tracers.items():
         data = f.data if hasattr(f, "data") else f
         floored = jnp.maximum(data, 0.0)
-        coef = _FLOOR_LATENT_COEF.get(str(name).removeprefix("trc_"))
+        nm = str(name).removeprefix("trc_")
+        # a slot the scheme does not declare as condensate mass (P3 rime
+        # mass / volume) carries no latent heat of its own
+        coef = (None if condensate is not None and nm != "q_v"
+                and nm not in condensate else _FLOOR_LATENT_COEF.get(nm))
         if coef:  # non-zero coefficient only (liquid/None -> no heat term)
             deficit = floored - data          # = max(-data, 0) >= 0
             dT = dT - (coef * inv_cpd) * deficit
@@ -164,7 +169,7 @@ def energy_consistent_water_floor(tracers, T):
 CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g")
 
 
-def pay_condensate_deficit_from_vapour(tracers, T, dp):
+def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
     """Pay a column's net-negative condensate from the same column's vapour.
 
     The column borrow cannot repay a condensate whose column total is
@@ -201,7 +206,9 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp):
     Ported from I. Di Carlo's ENSO fork (iadicarlo/legoESM-enso e9120c2034,
     0ed16a720d) without its isotope-passenger branch.
 
-    ``dp`` (..., nlev) layer masses.  Returns ``(tracers, T)``.
+    ``dp`` (..., nlev) layer masses.  ``condensate``: the run's condensate
+    MASS species (the microphysics scheme's declaration; default
+    :data:`CONDENSATE_TRACERS`).  Returns ``(tracers, T)``.
     """
     def raw(f):
         return f.data if hasattr(f, "data") else f
@@ -215,14 +222,18 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp):
     qv = raw(tracers["q_v"])
     vpos = jnp.maximum(qv, 0.0)
     V = jnp.sum(vpos * w, axis=-1, keepdims=True)
-    cond = [x for x in CONDENSATE_TRACERS if x in tracers]
+    cond = [x for x in (CONDENSATE_TRACERS if condensate is None else condensate)
+            if x in tracers]
     if not cond:
         return tracers, T
     D = {x: jnp.maximum(-jnp.sum(raw(tracers[x]) * w, axis=-1, keepdims=True), 0.0)
          for x in cond}
     D_tot = sum(D.values())
     has_d = D_tot > 0.0
-    f = jnp.where(has_d, jnp.minimum(1.0, V / jnp.where(has_d, D_tot, 1.0)), 0.0)
+    # every ratio below is <= 1 and goes through stable_div: a debt or negative
+    # mass near 1e-200 squares to 0 in the derivative of a plain divide (NaN)
+    short = D_tot > V
+    f = jnp.where(has_d, jnp.where(short, stable_div(V, jnp.where(short, D_tot, 1.0)), 1.0), 0.0)
     out = dict(tracers)
     pay = {}
     for x in cond:
@@ -232,19 +243,19 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp):
         pay[x] = f * D[x]
         # D_x > 0 implies N_x > 0; guard the division before it happens
         has_n = N > 0.0
-        out[x] = put(tracers[x], q + jnp.where(has_n, pay[x] / jnp.where(has_n, N, 1.0), 0.0) * neg)
+        out[x] = put(tracers[x], q + jnp.where(has_n, stable_div(pay[x], jnp.where(has_n, N, 1.0)), 0.0) * neg)
     has_v = V > 0.0
     V_s = jnp.where(has_v, V, 1.0)
-    out["q_v"] = put(tracers["q_v"], qv - vpos * (sum(pay.values()) / V_s))
+    out["q_v"] = put(tracers["q_v"], qv - vpos * stable_div(sum(pay.values()), V_s))
     heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
     T_data = raw(T)
-    dT = vpos / V_s * heat / constants.c_pd
+    dT = stable_div(vpos, V_s) * heat / constants.c_pd
     return out, put(T, T_data + dT.astype(T_data.dtype))
 
 
 def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                            area, area_ref=None, sum_fn=None,
-                           condensate_from_vapour=True):
+                           condensate_from_vapour=True, condensate=None):
     """Single positivity stage for every atmospheric dycore (MPAS/cube/spectral/
     lat-lon), so the three grids stay bit-equivalent by construction.
 
@@ -277,7 +288,8 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
     Returns ``(tracers_out, T_out)``.
     """
     if condensate_from_vapour and conservative and T is not None:
-        tracers, T = pay_condensate_deficit_from_vapour(tracers, T, dp)
+        tracers, T = pay_condensate_deficit_from_vapour(
+            tracers, T, dp, condensate=condensate)
     if conservative:
         out = {}
         for name in sorted(tracers):
@@ -293,7 +305,7 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                          else clipped)
         return out, T
     if energy_consistent:
-        return energy_consistent_water_floor(tracers, T)
+        return energy_consistent_water_floor(tracers, T, condensate=condensate)
     out = {
         name: (f.replace(data=jnp.maximum(f.data, 0.0))
                if hasattr(f, "replace")
@@ -303,7 +315,7 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
     return out, T
 
 
-def after_convection_positivity(tracers, T, dp):
+def after_convection_positivity(tracers, T, dp, *, condensate=None):
     """Water positivity right after deep convection, inside one physics call.
 
     CAM6 runs ``qneg3`` there (physics_update after convect_deep_tend,
@@ -334,7 +346,9 @@ def after_convection_positivity(tracers, T, dp):
     from legoesm import constants
     data = {k: (f.data if hasattr(f, "data") else f) for k, f in tracers.items()}
     eligible = [k for k in data if is_borrow_eligible_tracer(k)]
-    water = [k for k in eligible if str(k).removeprefix("trc_") in WATER_MASS_SPECIES]
+    water_names = (WATER_MASS_SPECIES if condensate is None
+                   else ("q_v",) + tuple(condensate))
+    water = [k for k in eligible if str(k).removeprefix("trc_") in water_names]
     number = [k for k in eligible if k not in water]
     ncol = dp.shape[0]
 
@@ -348,7 +362,8 @@ def after_convection_positivity(tracers, T, dp):
 
     diag = {"water_cells": _cells(water), "water_deficit_kg_m2": _deficit(water),
             "number_cells": _cells(number), "number_deficit_per_m2": _deficit(number)}
-    tracers, T = pay_condensate_deficit_from_vapour(tracers, T, dp)
+    tracers, T = pay_condensate_deficit_from_vapour(tracers, T, dp,
+                                                    condensate=condensate)
     out = {}
     for name, f in tracers.items():
         x = f.data if hasattr(f, "data") else f
@@ -610,7 +625,7 @@ def _accumulation_dtype():
     return target
 
 
-def conservation_accumulator():
+def conservation_accumulator(ref=None):
     """Accumulator dtype for *budget* sums (mass, energy, tracer).
 
     Distinct from :func:`_accumulation_dtype` — promotes to ``float64``
@@ -623,6 +638,12 @@ def conservation_accumulator():
     precision and lets the "skip per-stage ``zero_mean_tendency`` when
     end-step fixer is on" scaling optimisation be lossless even in
     float32 storage/compute mode.
+
+    When *ref* (a JAX/NumPy array) is provided, float64 capability is
+    checked against *ref*'s dtype and placement device first so that
+    CPU-placed 64-bit computations on hosts whose default backend lacks
+    float64 (e.g., Apple Silicon MPS with CPU spectral fallback) keep
+    their full float64/complex128 accuracy.
 
     Returns f64 whenever x64 is enabled — a higher dtype than fp32 storage. The
     mass fixers KEEP the correction in f64 and add it to ``p_s`` WITHOUT rounding
@@ -646,8 +667,18 @@ def conservation_accumulator():
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
     from legoesm.runtime.backend import supports_float64
-    if jax.config.read("jax_enable_x64") and supports_float64():
-        return jnp.float64
+    if jax.config.read("jax_enable_x64"):
+        if supports_float64():
+            return jnp.float64
+        if ref is not None:
+            dt = getattr(ref, "dtype", None)
+            if isinstance(ref, jax.core.Tracer):
+                if dt in (jnp.float64, jnp.complex128):
+                    return jnp.float64
+            elif getattr(ref, "committed", False):
+                dev = getattr(ref, "device", None)
+                if dev is not None and supports_float64(getattr(dev, "platform", None)):
+                    return jnp.float64
     return _accumulation_dtype()
 
 
@@ -1573,16 +1604,18 @@ class SigmaLayers(NamedTuple):
         return p_s[..., None] * half
 
 
-def global_dry_mass(p_s, tracers, sigma_coord, grid, owned_mask=None):
+def global_dry_mass(p_s, tracers, sigma_coord, grid, owned_mask=None, *,
+                    water_names=WATER_MASS_SPECIES):
     """``∫ dry surface pressure dA`` [Pa m^2] (fp64 accumulator): the
     integral the dry-mass fixers anchor (water species per
     :data:`WATER_MASS_SPECIES`; ``tracers=None`` is a dry run)."""
-    return global_area_sum(dry_surface_pressure(p_s, tracers, sigma_coord),
+    return global_area_sum(dry_surface_pressure(p_s, tracers, sigma_coord,
+                                                water_names=water_names),
                            grid, owned_mask=owned_mask)
 
 
 def fix_ps_dry_mass_target(p_s, tracers, target_dry_mass, grid, sigma_coord,
-                           owned_mask=None):
+                           owned_mask=None, *, water_names=WATER_MASS_SPECIES):
     """Target-anchored DRY-mass fixer on raw arrays: the dry twin of
     :func:`fix_ps_mass_target` (user decision 2026-09-28, the FV3/IFS/CAM
     convention; review 2026-10-10 F13 for the compiled/training lanes).
@@ -1596,7 +1629,7 @@ def fix_ps_dry_mass_target(p_s, tracers, target_dry_mass, grid, sigma_coord,
     :func:`global_area_sum`; the reduction's VJP allreduces the cotangent
     (the correction is broadcast to every cell)."""
     mass_now = global_area_sum(
-        dry_surface_pressure(p_s, tracers, sigma_coord), grid,
+        dry_surface_pressure(p_s, tracers, sigma_coord, water_names=water_names), grid,
         owned_mask=owned_mask, differentiable_broadcast=True)
     correction = (target_dry_mass - mass_now) / _total_area(grid)
     return shift_ps_keep_tracer_mass(p_s, tracers, sigma_coord, correction)

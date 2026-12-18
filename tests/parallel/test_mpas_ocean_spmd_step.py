@@ -333,6 +333,9 @@ def test_refusals():
     )
     with pytest.raises(NotImplementedError, match="use_baroclinic_rho_ref"):
         refuse_unsupported_spmd_config(MPASOceanConfig(use_baroclinic_rho_ref=True))
+    with pytest.raises(NotImplementedError, match="tracer_dt_level_ratio"):
+        refuse_unsupported_spmd_config(
+            MPASOceanConfig(tracer_dt_level_ratio=(1.0, 1.0, 2.0, 4.0)))
     # unprepared (unpadded) mesh is refused before any device work
     mesh = create_voronoi_mesh(1)
     if mesh.nCells % 3:

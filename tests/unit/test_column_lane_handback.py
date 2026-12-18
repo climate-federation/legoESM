@@ -463,6 +463,26 @@ def test_driver_feeds_the_handback_from_the_first_step(tmp_path, monkeypatch):
                          - np.asarray(off.state.T.data))) > 0.0
 
 
+def test_cold_start_handback_emits_land_at_the_configured_emissivity(
+        tmp_path, monkeypatch):
+    """Before the first land call the land tile radiates with the run's land
+    emissivity, not the open-water one."""
+    import legoesm.forcing.surface_utils as su
+    seen, real = [], su.handback_surface_boundary
+
+    def spy(f_land, f_ice, f_lake, T_land, sst, eps, eps_land, *a):
+        seen.append((float(eps), np.asarray(eps_land)))
+        return real(f_land, f_ice, f_lake, T_land, sst, eps, eps_land, *a)
+
+    monkeypatch.setattr(su, "handback_surface_boundary", spy)
+    d = _driver(tmp_path, monkeypatch, sfc_emissivity=0.93,
+                emissivity_land=0.81)
+    cb = _couple(d, _H(int(np.asarray(d.state.p_s.data).size)))
+    assert d.run(segment_callback=cb) == "COMPLETED"
+    assert seen[0][0] == 0.93
+    np.testing.assert_array_equal(seen[0][1], 0.81)
+
+
 def _ocean_driver(tmp_path, monkeypatch, **extra):
     """An all-ocean MPAS column loop with no land model, as the aquaplanet
     geography runs: the land-fraction loader returns zeros."""

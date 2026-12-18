@@ -99,6 +99,14 @@ class RRTMOptics(optics_base.OpticsScheme):
         rrtm_params.shortwave_nc_filepath
     )
     self._gas_all_gpts = None
+    # CAM6 Mitchell cloud-ice table, set by the RRTMGP builder when the run
+    # selects ``ice_optics="cam6_mitchell"``; None = the RRTMGP ice table.
+    self.mitchell_ice = None
+    # smoothing width of its LW absorption-depth cap (0 = CAM's hard min)
+    self.mitchell_lw_cap_width = 0.0
+    # CAM6 gamma-distribution liquid table, set by the RRTMGP builder when the
+    # run selects ``liquid_optics="cam6_gammadist"``; None = the RRTMGP table.
+    self.cam6_liquid = None
     self._sharpness = math.inf   # set by with_all_gpts; inf = hard clips
     # Type narrowing
     assert self.gas_optics_lw is not None
@@ -207,6 +215,9 @@ class RRTMOptics(optics_base.OpticsScheme):
         # LW clouds are absorption-only (RTE-RRTMGP 1scl / CAM6 RRTMG LW).
         absorption_only=is_lw,
         cloud_snow=cloud_snow,
+        mitchell_ice=self.mitchell_ice,
+        cam6_liquid=self.cam6_liquid,
+        mitchell_lw_cap_width=self.mitchell_lw_cap_width,
     )
 
   def cloud_properties_fn(

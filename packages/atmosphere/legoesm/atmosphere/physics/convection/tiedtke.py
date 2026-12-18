@@ -15,6 +15,15 @@ user-approved: the land mask enters as a smooth weight of the land fraction
 switches are kept as in WRF (explicit exception to the smooth-switch rule;
 smoothing is a separate change).
 
+KNOWN DIFFERENCES vs WRF, all for conservation (issue #2850, RULE 0): (1) the
+surface rain/snow flux clip no longer creates water (the deficit comes out of
+the downdraft evaporation), (2) sub-cloud evaporation is shared over rain and
+snow with one total, (3) the host adapter books the fusion heat of the
+detrained ice and of the surface snow, which hosts carry as frozen but the
+water-only oracle never heats.  (1) and (2) are bitwise WRF wherever the clip
+does not bind and either surface flux is zero; (3) leaves the port's own
+``dT_dt`` the oracle's.
+
 References
 ----------
 * Tiedtke, M. (1989). A comprehensive mass flux scheme for cumulus
@@ -58,7 +67,7 @@ __physics_contract__ = {
         "dq_i_conv_dt": "kg/kg/s (detrained ice)",
         "du_dt_conv": "m/s^2", "dv_dt_conv": "m/s^2",
         "dq_r_conv_dt": "kg/kg/s (surface precip placed in the lowest layer)",
-        "precip_frozen_sfc": "kg/m^2/s (surface snow)",
+        "precip_frozen_sfc": "kg/m^2/s (surface snow; its fusion heat is in dT_dt)",
         "conv_prog_profile_new": "kg/m^2/s (updraft mass flux, diagnostic)",
     },
     "sign_convention": (
@@ -66,7 +75,9 @@ __physics_contract__ = {
         "(sum dq_r dp / g) to the oracle's surface precipitation, which leaves "
         "the column (surface route)."
     ),
-    "conserves": ["none"],
+    # column water (v + c + i + surface precip) and, in the host convention,
+    # c_pd T + L_v q_v - L_f q_i with the surface snow at -L_f (#2850)
+    "conserves": ["energy", "moisture"],
     "differentiable": True,
     "reference": "WRF v4.8.0 phys/module_cu_tiedtke.F; Tiedtke (1989); Nordeng (1994)",
     "idealized_test": (
@@ -102,8 +113,14 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
                     sigma, dt)
     dp_bot = p_half[:, -1] - p_half[:, -2]
     dq_r = jnp.zeros_like(T).at[:, -1].set(constants.g * o.precip / dp_bot)
+    # The port is water only (L_f = 0) but hosts carry its detrained ice as
+    # FROZEN q_i and its surface snow as frozen precipitation: book both
+    # fusion heats (#2850, RULE 0), so int(c_pd dT + L_v dq_v - L_f dq_i)
+    # dp/g - L_f * snow closes.
+    dT_dt = (o.dT_dt + (constants.L_f / constants.c_pd) * o.dq_i_dt
+             + o.dT_dt_snow_fusion)
     out = ConvectionOutput(
-        dT_dt=o.dT_dt, dq_v_dt=o.dq_v_dt, dq_c_conv_dt=o.dq_c_dt,
+        dT_dt=dT_dt, dq_v_dt=o.dq_v_dt, dq_c_conv_dt=o.dq_c_dt,
         cape=jnp.zeros_like(o.precip),
         convective_mask=o.ldcum.astype(T.dtype),
         du_dt_conv=o.du_dt, dv_dt_conv=o.dv_dt, dq_r_conv_dt=dq_r,
@@ -135,7 +152,8 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
 # snow-melt rate ``cpd/(alf*g*dt)`` is infinite (all snow melts at the first
 # level warmer than tmelt+2 K) -- which is what the oracle computes with
 # alf = 0.  The ICE phase of stock WRF (L_s, L_f, ice Tetens branch) is NOT
-# ported.
+# ported; the fusion heat of the frozen water handed to the host (detrained
+# ice, surface snow) is booked separately (#2850, see dT_dt_snow_fusion).
 #
 # Column semantics: one oracle call per column (WRF tile of klon = 1), as the
 # audit ran it.  WRF couples the columns of a tile in exactly three places
@@ -215,7 +233,10 @@ class TiedtkeWRFOutput(NamedTuple):
     finds no cloud the oracle returns early and keeps that ascent's type],
     kcbot / kctop [int, (ncol,); 0-based level index, top = 0; meaningful
     only where ldcum], precip_snow [kg/m2/s, (ncol,)] (``pssfc``, the frozen
-    part of ``precip``).
+    part of ``precip``), dT_dt_snow_fusion [K/s] (NOT an oracle field, #2850:
+    the fusion heat L_f * precip_snow the water-only oracle never books,
+    placed on the cold levels that produced the snow; hosts carrying frozen
+    precipitation add it to dT_dt).
     """
     dT_dt: jax.Array
     dq_v_dt: jax.Array
@@ -233,6 +254,7 @@ class TiedtkeWRFOutput(NamedTuple):
     kcbot: jax.Array
     kctop: jax.Array
     precip_snow: jax.Array
+    dT_dt_snow_fusion: jax.Array
 
 
 def _wrf_dlnes_dT(T):
@@ -896,8 +918,28 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
                 jnp.where(on, prfl_n, prfl), jnp.where(on, psfl_n, psfl))
     z0 = jnp.zeros((), pten.dtype)
     prain, prfl, psfl = jax.lax.fori_loop(0, K, fall, (z0, z0, z0))
+    # KNOWN DIFFERENCE vs WRF (#2850, RULE 0).  WRF clips the surface rain and
+    # snow fluxes at zero but cudtdq still books the full downdraft
+    # evaporation zdmfdp, so a column whose downdraft evaporates more than the
+    # updraft rains out CREATES the discarded water (measured up to 4.6e-5
+    # kg/m2/s, 7 % of int|dq_v| dp/g, in weak convection).  The deficit is
+    # removed from the downdraft evaporation (scaled by fdd in [0, 1] on the
+    # levels where it evaporated) in cudtdq only, so sum(srcp) equals the
+    # clipped surface precipitation exactly.  fdd = 1 wherever no clip binds
+    # (WRF bitwise there); the oracle fixture's deficits are ~3e-15.
+    def rcp_floor(x):
+        # 1./max(1e-20, x) with identical values; the floored branch is a
+        # constant so its (overflowing in fp32) 1/x**2 derivative never forms.
+        big = x > _WRF_TINY
+        return jnp.where(big, 1.0 / jnp.where(big, x, 1.0), 1.0 / _WRF_TINY)
+    zdef = (jnp.maximum(prfl, 0.0) - prfl) + (jnp.maximum(psfl, 0.0) - psfl)
     prfl = jnp.maximum(prfl, 0.0)
     psfl = jnp.maximum(psfl, 0.0)
+    evdd = ldcum & (lev >= ktopm2) & (lev >= 1) & (zdmfdp < 0.0)
+    zevdd = -jnp.sum(jnp.where(evdd, zdmfdp, 0.0))
+    has = (zevdd > 0.0) & (zdef > 0.0)       # zdef <= zevdd
+    fdd = jnp.where(has, 1.0 - zdef * rcp_floor(jnp.where(has, zevdd, 1.0)), 1.0)
+    zdmfdp_c = jnp.where(evdd, fdd * zdmfdp, zdmfdp)
 
     def evap(i, f):
         jk = i + 1
@@ -913,13 +955,9 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
         zdrfl = jnp.minimum(0.0, zrfln - zr)
         return (jnp.where(on, zrfln, zps),
                 dmfup.at[jk].set(jnp.where(on, dmfup[jk] + zdrfl, dmfup[jk])))
+    pdmfup_fall = pdmfup          # production that fed the fall loop above
     zpsubcl, pdmfup = jax.lax.fori_loop(0, K, evap, (prfl + psfl, pdmfup))
     zdpevap = zpsubcl - (prfl + psfl)
-    def rcp_floor(x):
-        # 1./max(1e-20, x) with identical values; the floored branch is a
-        # constant so its (overflowing in fp32) 1/x**2 derivative never forms.
-        big = x > _WRF_TINY
-        return jnp.where(big, 1.0 / jnp.where(big, x, 1.0), 1.0 / _WRF_TINY)
     def share(x, tot):
         # x + zdpevap*x*(1/max(1e-20, tot)); for x == 0 the term is exactly 0
         # (and x is piecewise constant there), so it is skipped: identical
@@ -927,8 +965,13 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
         # evaporated and tot ~ 1e-20).
         nz = x != 0.0
         return x + jnp.where(nz, zdpevap * x * rcp_floor(jnp.where(nz, tot, 1.0)), 0.0)
-    prfl = share(prfl, prfl + psfl)
-    psfl = share(psfl, prfl + psfl)
+    # KNOWN DIFFERENCE vs WRF (#2850, RULE 0): WRF updates prfl first and
+    # then shares psfl over the UPDATED prfl + psfl, so a column with both
+    # surface rain and snow loses less precipitation than its tendencies
+    # evaporated.  Both shares use the pre-evaporation total (identical to
+    # WRF wherever either flux is zero).
+    ztot = prfl + psfl
+    prfl, psfl = share(prfl, ztot), share(psfl, ztot)
 
     # ---- 8. cudtdq (lines 2373-2493); alf = 0, als = alv ----
     act = ldcum & (lev >= ktopm2) & (lev >= 1)
@@ -936,16 +979,29 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     rhcoe = jnp.maximum(0.0, (rhk - _WRF_RHC) / (_WRF_RHM - _WRF_RHC))
     pldfd = jnp.maximum(0.0, rhcoe * _WRF_FDBK * plude)
     gdp = g / (paph[1:] - paph[:-1]).at[0].set(1.0)   # level k: g/(paph(k+1)-paph(k))
-    srcp = pdmfup + zdmfdp
+    srcp = pdmfup + zdmfdp_c
     dtdt_in = gdp * rcpd * (nxt(pmfus) - pmfus + nxt(zmfds) - zmfds
                             - alv * (nxt(pmful) - pmful - pldfd - srcp))
     dqdt_in = gdp * (nxt(pmfuq) - pmfuq + nxt(zmfdq) - zmfdq + nxt(pmful) - pmful - pldfd - srcp)
-    dtdt_K = -gdp * rcpd * (pmfus + zmfds - alv * (pmful + pdmfup + zdmfdp + pldfd))
-    dqdt_K = -gdp * (pmfuq + zmfdq + pldfd + (pmful + pdmfup + zdmfdp))
+    dtdt_K = -gdp * rcpd * (pmfus + zmfds - alv * (pmful + pdmfup + zdmfdp_c + pldfd))
+    dqdt_K = -gdp * (pmfuq + zmfdq + pldfd + (pmful + pdmfup + zdmfdp_c))
     isK = lev == K
     ptte = jnp.where(act, jnp.where(isK, dtdt_K, dtdt_in), 0.0)
     pqte = pqte0 + jnp.where(act, jnp.where(isK, dqdt_K, dqdt_in), 0.0)
     pcte = jnp.where(act, gdp * pldfd, 0.0)
+    # Fusion heat of the surface snow (#2850, RULE 0; NOT in the water-only
+    # oracle, published separately so dT_dt stays the oracle's).  Snow only
+    # grows at cold active levels, where the fall loop adds srcp, so the
+    # surface snow psfl is placed on those levels in proportion to their
+    # positive production: column integral exactly L_f * psfl, and
+    # psfl > 0 implies a positive weight sum.
+    wfz = jnp.where(act & (pten <= tmelt), jnp.maximum(pdmfup_fall + zdmfdp, 0.0), 0.0)
+    # psfl <= wsum; the gate and rcp_floor keep fp32 gradients finite when
+    # the snow has fully melted or evaporated over a tiny production
+    wsum = jnp.sum(wfz)
+    hasw = (wsum > 0.0) & (psfl > 0.0)
+    dtdt_snow = jnp.where(hasw, (constants.L_f * rcpd) * gdp * wfz
+                          * (psfl * rcp_floor(jnp.where(hasw, wsum, 1.0))), 0.0)
 
     # ---- 9. cududv (lines 2499-2602) ----
     puen_m = jnp.concatenate([puen[:1], puen[:-1]])
@@ -977,7 +1033,7 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     return dict(
         dT_dt=z(ptte), dq_v_dt=z(pqte - zqq), du_dt=z(pvom), dv_dt=z(pvol),
         dq_c_dt=z(dqc), dq_i_dt=z(dqi), detrained_condensate=z(pcte),
-        precip=z(prfl + psfl), precip_snow=z(psfl), mfu=z(pmfu), mfd=z(pmfd),
+        precip=z(prfl + psfl), precip_snow=z(psfl), dT_dt_snow_fusion=z(dtdt_snow), mfu=z(pmfu), mfd=z(pmfd),
         mfub=jnp.where(k1 & ldcum, zmfub, 0.0), ldcum=k1 & ldcum,
         ktype=jnp.where(k1, ktype, a1["ktype"]), kcbot=kcbot - 1, kctop=kctop - 1)
 

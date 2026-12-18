@@ -898,10 +898,9 @@ def test_archetype_step_diagnostics_use_the_canopy_gpp():
     # GPP would pass the diagnostics check above and fail here.
     from legoesm.land.carbon.carbon_cycle import step_carbon
     from legoesm.land.multilayer_land import root_zone_beta_soil
-    from legoesm.land.soil_grid import make_soil_grid
+    from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
     grid = make_soil_grid(b.config.soil_grid)
-    root_frac = jnp.exp(-grid.z_node[None, :] / b.land_params.root_depth[:, None])
-    root_frac = root_frac / jnp.sum(root_frac, axis=-1, keepdims=True)
+    root_frac = exponential_root_fraction(grid.z_interface, b.land_params.root_depth)
     beta_soil_new, _ = root_zone_beta_soil(
         _st.theta_soil, root_frac, b.land_params.theta_wp,
         b.land_params.theta_fc, b.config.beta_min, spatial=True)

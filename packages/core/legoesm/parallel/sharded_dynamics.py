@@ -1972,16 +1972,29 @@ def _build_ppermute_schedule(partitions, cell_owner, n_dev, cells_per,
         send_edge_idx, recv_edge_pos, halo_cells_per_round,
         halo_edges_per_round.
     """
-    from collections import defaultdict
-
-    import numpy as np
-
     # Steps 1+2+4 (boundary discovery, comm graph, directed send/recv
     # maps) live in the shared helper so the ragged schedule moves
     # EXACTLY the same rows.
     (comm_pairs, cell_send_map, cell_recv_map, edge_send_map,
      edge_recv_map) = _build_halo_send_maps(
         partitions, cell_owner, n_dev, cells_per, edges_per)
+    return ppermute_schedule_from_maps(
+        comm_pairs, cell_send_map, cell_recv_map, edge_send_map,
+        edge_recv_map, n_dev, max_lc, max_le, cell_width, edge_width)
+
+
+def ppermute_schedule_from_maps(comm_pairs, cell_send_map, cell_recv_map,
+                                edge_send_map, edge_recv_map, n_dev, max_lc,
+                                max_le, cell_width: int = 1,
+                                edge_width: int = 1):
+    """Colour the device graph ``comm_pairs`` into ppermute rounds and pad
+    each round's send/recv rows (maps in the ``_build_halo_send_maps``
+    format; any mesh whose local buffers lead with the owned rows can
+    supply them).  Returns the dict documented on
+    ``_build_ppermute_schedule``."""
+    from collections import defaultdict
+
+    import numpy as np
 
     if not comm_pairs:
         return {
@@ -2340,16 +2353,42 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
 
     Returns ``(cell_local, u_local)`` of shapes ``(max_lc, W)`` /
     ``(max_le, nlev)``; ghost tail rows stay zero.
+
+    Tuple mode: ``cell_pack`` and ``u_shard`` may instead be tuples of
+    arrays sharing the leading row axis; then each field is padded and
+    scattered on its own and tuples come back. Same single message per
+    round, same bytes. Tuple mode moves each field's row axis to the last
+    position before gathering/scattering and restores it on return; the
+    physical layout and transpose cost depend on the compiled program.
     """
     import os as _os_ballast
 
-    cells_per = cell_pack.shape[0]
-    edges_per = u_shard.shape[0]
+    tup = isinstance(cell_pack, tuple)
+    if tup != isinstance(u_shard, tuple):
+        raise TypeError("cell_pack and u_shard must both be arrays or both tuples")
+    cs = cell_pack if tup else (cell_pack,)
+    us = u_shard if tup else (u_shard,)
+    if tup:  # rows on the LAST axis while gathering/scattering
+        cs = tuple(jnp.moveaxis(a, 0, -1) for a in cs)
+        us = tuple(jnp.moveaxis(a, 0, -1) for a in us)
+    ax = -1 if tup else 0
+
+    def _pad(a, n):
+        w = [(0, 0)] * a.ndim
+        w[ax] = (0, n + 1 - a.shape[ax])
+        return jnp.pad(a, w)
+
     # +1 garbage slot for padded scatter targets (trimmed at the end):
     # schedule rows are padded to the round's max halo count, and padding
     # entries target position max_lc / max_le.
-    cell_local = jnp.pad(cell_pack, ((0, max_lc + 1 - cells_per), (0, 0)))
-    u_local = jnp.pad(u_shard, ((0, max_le + 1 - edges_per), (0, 0)))
+    cell_local = [_pad(a, max_lc) for a in cs]
+    u_local = [_pad(a, max_le) for a in us]
+
+    def _out():
+        if tup:
+            return (tuple(jnp.moveaxis(a[..., :max_lc], -1, 0) for a in cell_local),
+                    tuple(jnp.moveaxis(a[..., :max_le], -1, 0) for a in u_local))
+        return cell_local[0][:max_lc], u_local[0][:max_le]
 
     ballast = _resolve_halo_ballast(
         _os_ballast.environ.get("LEGOESM_MPAS_HALO_BALLAST", ""))
@@ -2372,13 +2411,14 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
         # at n_devices == 1, so that arm cannot be subtracted from a
         # sharded one. Found by codex review after exactly that
         # subtraction had been reported.
-        return cell_local[:max_lc], u_local[:max_le]
+        return _out()
 
     for r, (sc, rc, se, re) in enumerate(halo_sl):
-        send_c = cell_pack[sc[0]]             # (hc_r, W)
-        send_e = u_shard[se[0]]               # (he_r, nlev)
-        send_c_flat = send_c.ravel()
-        send_packed = jnp.concatenate([send_c_flat, send_e.ravel()])
+        if tup:
+            sends = [a[..., sc[0]] for a in cs] + [a[..., se[0]] for a in us]
+        else:
+            sends = [a[sc[0]] for a in cs] + [a[se[0]] for a in us]
+        send_packed = jnp.concatenate([s.ravel() for s in sends])
         if ballast > 1:
             # MEASUREMENT ONLY: multiply the bytes on the wire by
             # `ballast` while holding the round count, the schedule and
@@ -2411,14 +2451,19 @@ def _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
         else:
             recv_packed = jax.lax.ppermute(
                 send_packed, "device", perm=ppermute_perms[r])
-        split_at = send_c_flat.shape[0]       # static
-        recv_c = recv_packed[:split_at].reshape(send_c.shape)
-        recv_e = recv_packed[split_at:split_at + send_e.size].reshape(
-            send_e.shape)
-        cell_local = cell_local.at[rc[0]].set(recv_c)
-        u_local = u_local.at[re[0]].set(recv_e)
+        i, recv = 0, []
+        for s in sends:                       # static offsets
+            recv.append(recv_packed[i:i + s.size].reshape(s.shape))
+            i += s.size
+        nc = len(cs)
+        if tup:
+            cell_local = [a.at[..., rc[0]].set(v) for a, v in zip(cell_local, recv[:nc])]
+            u_local = [a.at[..., re[0]].set(v) for a, v in zip(u_local, recv[nc:])]
+        else:
+            cell_local = [a.at[rc[0]].set(v) for a, v in zip(cell_local, recv[:nc])]
+            u_local = [a.at[re[0]].set(v) for a, v in zip(u_local, recv[nc:])]
 
-    return cell_local[:max_lc], u_local[:max_le]
+    return _out()
 
 
 #: Canonical decimal integer, no sign / whitespace / underscores /
@@ -4378,6 +4423,9 @@ def make_voronoi_sharded_step(
                 is followed by another evaluation that could read a
                 stale stage (e.g. ssp_rk34 k=2)."""
                 _eval_i["k"] += 1
+                # ``phis`` is static (#2766): SSP-RK stage combinations
+                # move it by ULPs, so every stage sees the input terrain.
+                s = s._replace(phis=local_state.phis)
                 thr, _do_refresh = _wide_mask_ring_bound(
                     _eval_i["k"], _wide_k)
                 if _do_refresh:
@@ -4474,7 +4522,7 @@ def make_voronoi_sharded_step(
     # whether or not the fixer is on.
     _area_for_mass = multiprocess_safe_device_put(
         np.asarray(global_mesh.areaCell), dev_sharding)
-    _total_area = (float(jnp.sum(global_mesh.areaCell.astype(jnp.float64)))
+    _total_area = (float(np.sum(np.asarray(global_mesh.areaCell, dtype=np.float64)))
                    if cfg.fix_mass else 1.0)
 
     # ------------------------------------------------------------------
@@ -4512,6 +4560,7 @@ def make_voronoi_sharded_step(
 
             # Precision parity with the serial ``_step_jit``: integrate
             # in compute precision, store in storage precision.
+            phis_in = state.phis  # static terrain (#2766), input bytes
             state = cast_pytree(state, None, "compute")
             shard_tendency = _get_shard_tendency(tkeys)
 
@@ -4527,8 +4576,10 @@ def make_voronoi_sharded_step(
                 ADVECTION rides under the same tracer keys) so the pytree
                 RK integrator advances moisture mass-consistently with
                 u/T/p_s — mirroring the serial ``dyn_tendency_fn``."""
+                # ``phis`` is static (#2766): SSP-RK stage combinations
+                # move it by ULPs, so every stage reads the input terrain.
                 du, dT, dps, dq = shard_tendency(
-                    s.u.data, s.T.data, s.p_s.data, s.phis.data,
+                    s.u.data, s.T.data, s.p_s.data, state.phis.data,
                     _pack_tracers(s), dt, mesh_arg, halo_arg,
                     *((rim_arg,) if use_overlap else ()),
                 )
@@ -4592,7 +4643,7 @@ def make_voronoi_sharded_step(
             else:
                 state_new = dispatch_integrator(
                     state, dyn_tendency_fn, dt, cfg.time_integrator,
-                )
+                )._replace(phis=state.phis)  # static terrain (#2766)
 
             # --- 2. Operator-split physics (mirrors _step_jit): evaluate
             #     ONCE on the post-dynamics state and apply forward over
@@ -4640,7 +4691,8 @@ def make_voronoi_sharded_step(
                     )
                     _tr_phys, _ps_phys = apply_physics_water_mass(
                         state_new.tracers, _pt.tracer_tendencies,
-                        _ps_phys, sigma, dt)
+                        _ps_phys, sigma, dt,
+                        water_names=("q_v",) + tuple(cfg.condensate_species))
                 state_new = MPASHydrostaticState(
                     u=state_new.u.replace(
                         data=state_new.u.data + dt * _pt.du_dt.data),
@@ -4668,14 +4720,19 @@ def make_voronoi_sharded_step(
                 # single fused reduction: stacking the two weighted ps
                 # fields lets XLA emit ONE allreduce instead of two
                 # sequentially-dependent ones.
-                acc = jnp.float64
+                from legoesm.core.conservation import (
+                    conservation_accumulator,
+                    dry_surface_pressure,
+                )
+                acc = conservation_accumulator()
                 area_acc = area_arg.astype(acc)
                 # DRY mass (p_s - g*column water), the serial fixer's
                 # convention (user decision 2026-09-28)
-                from legoesm.core.conservation import dry_surface_pressure
                 ps_pair = jnp.stack([
-                    dry_surface_pressure(state.p_s.data, state.tracers, sigma).astype(acc),
-                    dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma).astype(acc),
+                    dry_surface_pressure(state.p_s.data, state.tracers, sigma,
+                                         water_names=("q_v",) + tuple(cfg.condensate_species)).astype(acc),
+                    dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma,
+                                         water_names=("q_v",) + tuple(cfg.condensate_species)).astype(acc),
                 ], axis=0) * area_acc[None]
                 masses = jnp.sum(ps_pair, axis=1)  # shape (2,)
                 correction = (masses[0] - masses[1]) / _total_area
@@ -4719,7 +4776,8 @@ def make_voronoi_sharded_step(
                         cfg, "energy_consistent_moisture_clip", False),
                     area=area_arg,
                     condensate_from_vapour=getattr(
-                        cfg, "positivity_condensate_from_vapour", True))
+                        cfg, "positivity_condensate_from_vapour", True),
+                    condensate=cfg.condensate_species)
                 state_new = state_new._replace(
                     tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
@@ -4728,8 +4786,10 @@ def make_voronoi_sharded_step(
         # ``finalize_to_storage`` does, and keeps ``p_s`` at the accumulate
         # dtype (the exact mass correction is load-bearing). No-op wherever
         # storage == accumulate, i.e. every mode except mixed.
+            # #2766: the returned terrain IS the input terrain, bit for bit.
             return (finalize_to_storage(
-                        cast_pytree(state_new, None, "storage")),
+                        cast_pytree(state_new, None, "storage"))._replace(
+                            phis=phis_in),
                     phys_state_out)
 
         return _step
