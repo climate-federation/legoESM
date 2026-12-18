@@ -780,8 +780,8 @@ def test_finalize_writes_cmor_netcdf(mesh, tmp_path):
 
 
 def test_driver_finalize_mpas_cmip(mesh, tmp_path):
-    """`ModelDriver._finalize_mpas_cmip` writes the CMOR NetCDF and marks the
-    terminal sidecar suppressed (mirrors the compiled finalizer)."""
+    """`ModelDriver._finalize_mpas_cmip` writes the CMOR NetCDF for a month
+    completed before the run's final day."""
     pytest.importorskip("netCDF4")
     from legoesm.driver.model_driver import ModelDriver
     dc, sigma_full, _ = _make_collector(mesh, output_dir=str(tmp_path))
@@ -790,32 +790,40 @@ def test_driver_finalize_mpas_cmip(mesh, tmp_path):
         dc.feed_cmip_accumulators_native(
             day=d, T=f["T"], p_s=f["p_s"], lat_deg=f["lat_deg"], precip=f["precip"])
     fake = types.SimpleNamespace(diagnostics=dc, _mpi_rank=None)
-    ModelDriver._finalize_mpas_cmip(fake)
-    assert fake._suppress_cmor_sidecar is True
+    # Day 31.0 is 1 February: January is complete and gets written.
+    ModelDriver._finalize_mpas_cmip(fake, final_day=31.0)
     ncs = list((tmp_path / "cmor").rglob("*.nc"))
     assert ncs and all(p.stat().st_size > 0 for p in ncs)
+    assert any("tas" in p.name for p in ncs)
 
 
-def test_driver_finalize_retires_exact_cadence_sidecar(mesh, tmp_path):
+def test_driver_finalize_rewrites_exact_cadence_sidecar(mesh, tmp_path):
     """Exact-checkpoint-cadence completion: a same-day sidecar already written
-    by the in-loop periodic checkpoint is RETIRED after a successful finalize
-    (else a run-extending restart would restore + re-append it)."""
+    by the in-loop periodic checkpoint is RE-WRITTEN from the drained state, so
+    it carries only the withheld in-progress month (#2866) — never the written
+    one (a run-extending restart would re-append it)."""
     pytest.importorskip("netCDF4")
     from legoesm.driver.model_driver import ModelDriver
     dc, sigma_full, _ = _make_collector(mesh, output_dir=str(tmp_path))
     f = _synthetic_cell_fields(mesh, sigma_full)
-    dc.feed_cmip_accumulators_native(
-        day=25.0, T=f["T"], p_s=f["p_s"], lat_deg=f["lat_deg"], precip=f["precip"])
-    # Simulate the periodic checkpoint's same-day sidecar (day 25 -> 0025).
-    stale = tmp_path / "cmor_accum_day_0025.npz"
+    for d in (25.0, 31.0):                    # 26 January, 1 February
+        dc.feed_cmip_accumulators_native(
+            day=d, T=f["T"], p_s=f["p_s"], lat_deg=f["lat_deg"],
+            precip=f["precip"])
+    # Simulate the periodic checkpoint's same-day sidecar (day 31 -> 0031).
+    stale = tmp_path / "cmor_accum_day_0031.npz"
     dc.save_cmor_accumulators(stale)
-    assert stale.exists()
+    assert {k for k in dc._spatial_monthly._data_2d} == {(0, 1), (0, 2)}
 
     fake = types.SimpleNamespace(
         diagnostics=dc, _mpi_rank=None, _output_dir=tmp_path)
-    ModelDriver._finalize_mpas_cmip(fake, final_day=25.0)
-    assert fake._suppress_cmor_sidecar is True
-    assert not stale.exists(), "terminal sidecar was not retired"
+    fake._save_cmor_accumulator_sidecar = types.MethodType(
+        ModelDriver._save_cmor_accumulator_sidecar, fake)
+    ModelDriver._finalize_mpas_cmip(fake, final_day=31.0)
+    assert stale.exists(), "terminal sidecar must be kept for extension"
+    dc2, _, _ = _make_collector(mesh, output_dir=str(tmp_path / "ext"))
+    assert dc2.load_cmor_accumulators(stale) is True
+    assert set(dc2._spatial_monthly._data_2d) == {(0, 2)}
     ncs = list((tmp_path / "cmor").rglob("*.nc"))
     assert ncs and all(p.stat().st_size > 0 for p in ncs)
 
@@ -826,8 +834,7 @@ def test_driver_finalize_mpas_cmip_noop_without_writer(mesh):
     dc, _, _ = _make_collector(mesh, monthly_means=True, cmip_output=False)
     assert dc.cf_writer is None
     fake = types.SimpleNamespace(diagnostics=dc, _mpi_rank=None)
-    ModelDriver._finalize_mpas_cmip(fake)          # must not raise
-    assert getattr(fake, "_suppress_cmor_sidecar", False) is False
+    ModelDriver._finalize_mpas_cmip(fake, final_day=31.0)   # must not raise
 
 
 def _stub_mpi_bcast(monkeypatch, value):

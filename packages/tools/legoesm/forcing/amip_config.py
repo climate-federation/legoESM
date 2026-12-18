@@ -118,6 +118,10 @@ class AMIPExperimentConfig(NamedTuple):
     # the AMIP round-trip carries it across a restart.
     bechtold_use_ifs_ascent: bool = False
     # OpenIFS 49r1 methane oxidation water source (flat schema, round-trip).
+    tofd_beljaars: bool = False
+    tofd_sgh30_path: str = ""
+    tofd_sgh30_sha256: str = ""
+    tofd: dict | None = None
     ifs_methox: bool = False
     # OpenIFS 49r1 Cariolle ozone tracer (flat schema, round-trip).
     ifs_ozone_chem: bool = False
@@ -242,6 +246,12 @@ class AMIPExperimentConfig(NamedTuple):
     zm_transport_cloud_tracers: bool = True  # ZM convtran of carried cloud/precip tracers (CAM6)
     kain_fritsch_variant: str = "smooth"  # KF: "smooth" (default) | "wrf_kfeta" (opt-in WRF port, #2280)
     positivity_after_zm: bool = False  # column-conserving water borrow right after ZM (where CAM6 runs qneg3)
+    # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
+    hcfc22_pptv: float = 240.0
+    ccl4_pptv: float = 75.0
+    cf4_pptv: float = 85.0
+    cfc11_pptv: float = 220.0
+    cfc12_pptv: float = 500.0
 
 
 def config_to_dict(config) -> dict:

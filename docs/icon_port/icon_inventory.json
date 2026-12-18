@@ -3249,37 +3249,38 @@
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 110,
     "name": "sso",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported as icon_sso_drag (standalone, not wired; vote S1); sso/sso_setup/gw_stress/gw_profil in one module; hard form bitwise vs compiled oracle; interface x0.125 + ssolim cap not ported (KNOWN DIFFERENCE)"
    },
    {
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 540,
     "name": "sso_setup",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 1108,
     "name": "gw_stress",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
     "line": 1207,
     "name": "gw_profil",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    }
   ],
   "nwp_gwd_orr_ern_bechtold": [
@@ -3287,19 +3288,21 @@
     "file": "src/atm_phy_schemes/mo_gwd_wms.f90",
     "line": 57,
     "name": "gwdrag_wms",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_wms option of gravity_wave_drag/ifs_wms.py (wms_drag); bitwise vs compiled ICON incl. mo_nwp_gw_interface post-processing; lozpr / nslope / gptwo branches not reachable at ICON settings, not ported"
    },
    {
     "file": "src/atm_phy_schemes/data_gwd.f90",
     "line": 67,
     "name": "sugwwms",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "launch level = wms_launch_level (same 450 hPa rule) on the lane's standard pressures; namelist values in icon_wms_config"
    }
   ],
   "nwp_cloud_cover": [
@@ -4711,7 +4714,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4720,7 +4724,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4729,7 +4734,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4738,7 +4744,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4747,7 +4754,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4756,7 +4764,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
@@ -4765,7 +4774,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
    }
   ]
  }
