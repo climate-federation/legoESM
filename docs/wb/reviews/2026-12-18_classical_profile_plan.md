@@ -230,3 +230,14 @@ exact native count/ns reconciliation and guarded caller-source controls.
 New pair expected1.25/capped2GPU-hours; any further failure must remain explicit.
 Codex YES; Claude/GLM VOTE-PENDING. This16-level program is runtime diagnosis,
 not full32-level fidelity, gradient reachability or16-GPU timing evidence.
+
+16-level loss-scale correction preregistration (06:48 UTC): CPU shape guard
+rejected32-entry T/u/v/q residual-scale vectors against16levels
+(losses.py:662); no GPUexecuted. In isolated diagnostic deck only, replace
+four positive32-entry profiles by adjacent-pair arithmetic means, yielding16
+entries each. Both arms use the identical resulting deck/hash and retained
+fresh16-level records; original deck and failed shape evidence stay intact.
+These are runtime-diagnostic weights, not recalibrated physical normalization
+or a skill/loss-equivalence claim. Reject any other profile length/nonfinite/
+nonpositive value. Re-run fresh-record/shape guard before GPUrelease; same
+1.25expected/2cappedGPUh budget. CodexYES; Claude/GLM VOTE-PENDING.
