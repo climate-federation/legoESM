@@ -1,7 +1,6 @@
 """Cheap forecast instrument controls; no dynamics or remote data."""
 import copy
 import json
-from pathlib import Path
 import pickle
 from types import SimpleNamespace
 import numpy as np
