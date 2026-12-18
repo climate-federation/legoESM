@@ -6,7 +6,7 @@ experiment:
   extent: global
   maturity: init_only
   description: >
-    Idealized 1-year hydrostatic atmosphere on C48/L26: analytical forcing,
+    Idealized 1-year hydrostatic atmosphere on MPAS ico5/L26: analytical forcing,
     gray radiation, default column physics, no hyperdiffusion.  It does NOT
     read observed SST/sea-ice: the listed amip_sst_sic dataset is staged by
     fetch_data.py but not consumed by the resolved run.
@@ -16,19 +16,21 @@ model:
   name: "hydrostatic_gray_1yr"
   type: atmosphere_only
 grid:
-  type: cubed_sphere
-  resolution: 48
+  # #2779: moved off the retired cube core (was C48, 13824 cells) to the MPAS
+  # hydrostatic core at icosahedral level 5 (10242 cells, ~240 km), the
+  # resolution the atmosphere test matrix runs its amip case at on this grid.
+  type: icosahedral
+  resolution: 5
   n_levels: 26
   vertical_coord: hybrid
 atmosphere:
+  discretization: mpas
   dynamics: hydrostatic        # canonical key -> ExperimentConfig.dycore.model_type
   time_integrator: ssp_rk3
-  dt_seconds: 450
+  # #2779: was 450 s on C48; on ico5 the driver's CFL check reduces 450 s to
+  # 240 s, so the step that actually runs is written here.
+  dt_seconds: 240
   hyperdiff_scale: 0.0
-  # Keep the cube winds in D staggering between steps (#1028): the per-step
-  # cell-centre round trip is a measured eddy damper.  Runs on 1/2/3/6
-  # devices (face mesh); sub-face tiling and multi-process refuse it at start.
-  persistent_dgrid: true
 conservation:
   fix_mass: true
 time:
