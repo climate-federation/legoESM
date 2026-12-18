@@ -1214,6 +1214,8 @@ def _make_jax_step(ctx, jit=False, batched=False):
         # dp2 is a recorded KNOWN DIFFERENCE (fv3_tracer2d), not a port
         # defect this score should report.
         kw.setdefault("dp2_seam_blend", False)
+        # #2857: parity uses FV3 reference, which has no limiter heat return.
+        kw.setdefault("w_limiter_heat_return", False)
         if jit:
             # THE PATH THE MODEL ACTUALLY RUNS. `FV3DuoDynamicsModel` steps
             # through the COMPILED builder, and compilation is not neutral

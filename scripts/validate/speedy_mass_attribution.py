@@ -2,7 +2,7 @@
 
 Runs Held-Suarez T30L8 twice from the same state:
 
-  default    legoESM (n = 0 ln p_s tendency kept: mass-conserving form);
+  default    legoESM (n = 0 ln p_s diagnosed from the conserved mass);
   faithful   ``speedy_mean_lnps_invariant=True`` (SPEEDY zeroes it, so
              int ln p_s -- not the mass -- is invariant),
 
