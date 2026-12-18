@@ -2763,7 +2763,7 @@ def ice_autoconversion_mg2(q_i, N_i, lami, dcs, T, cold_width_K):
 
 def mg2_accrete_cloud_ice_snow(T, rho, q_iic, N_iic, q_sic, lams, n0s, config,
                                cold_width_K, presence_top):
-    """MG2 ``accrete_cloud_ice_snow`` (micro_mg_utils.F90:1356-1414): cloud ice
+    """MG2 ``accrete_cloud_ice_snow`` (micro_mg_utils.F90:1372-1414): cloud ice
     collected by snow, in-cloud ``(prai [kg/kg/s], nprai)``::
 
         rate = pi/4 eii asn rho n0s Gamma(bs+3)/lams^(bs+3)
@@ -2774,19 +2774,28 @@ def mg2_accrete_cloud_ice_snow(T, rho, q_iic, N_iic, q_sic, lams, n0s, config,
     shared with :func:`mg2_snow_self_aggregation`.  ``N_iic`` in whatever
     units the caller wants ``nprai`` in.
 
-    RULE 5 (no hard switch on traced state): the two presence tests are
+    RULE 5 (smooth at the production setting): the two presence tests are
     :func:`mg2_presence` (C2 step, 0 at qsmall, 1 from ``presence_top``; CAM's
     hard test at ``presence_top <= qsmall``), and MG2's ``T <= T_freeze`` is
     the C2 cold step of the other MG2 snow collection
     (:func:`mg2_accrete_cloud_water_snow`), 0 at 0 C and full by
     -``cold_width_K``.  KNOWN DIFFERENCE: the cold step is exactly 0 AT
-    T_freeze at every width, where MG2 collects, and within ``cold_width_K``
-    below 0 C the rate is reduced (2 K in production); ``melt_sharpness ->
-    inf`` recovers MG2 below T_freeze.  The slope ``lams`` is replaced by 1 only
+    T_freeze at every positive width, where MG2 collects, and within
+    ``cold_width_K`` below 0 C the rate is reduced (2 K in production).
+    At T_freeze - (30, 2, 1, 0.2, 0) K the retained fractions are
+    (1, 1, 0.5, 0.00856, 0); the presence factors additionally reduce each
+    rate between qsmall and presence_top (per-case gaps and gradients in
+    test_mg2_snow_accretes_ice.py).  Setting ``cold_width_K=0`` (the
+    ``melt_sharpness=inf`` limit) selects CAM's inclusive T <= T_freeze
+    test, including T_freeze itself.  The slope ``lams`` is replaced by 1 only
     where the snow presence factor is already exactly 0 (a value guard, not a
     switch), so the rate is continuous and finite in value and gradient."""
     on = mg2_presence(q_sic, presence_top) * mg2_presence(q_iic, presence_top)
-    cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
+    # Width selection is static; positive widths keep the differentiable ramp.
+    if cold_width_K == 0.0:
+        cold = jnp.asarray(T <= constants.T_freeze, dtype=T.dtype)
+    else:
+        cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
     ls = jnp.where(q_sic > MG2_QSMALL, lams, 1.0)
     _, asn = mg2_snow_rhof_asn(rho, config)
     bs = config.fall_b_s

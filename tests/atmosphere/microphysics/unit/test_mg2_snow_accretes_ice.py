@@ -1,6 +1,6 @@
 """CAM6 MG2 ``accrete_cloud_ice_snow`` (snow collects cloud ice, prai/nprai;
-micro_mg_utils.F90:1356-1414) on the Morrison lane, CAM6 MG2 mode only
-(``MorrisonConfig.mg2_snow_accretes_ice``, default off).
+micro_mg_utils.F90:1372-1414) on the Morrison lane, CAM6 MG2 mode only
+(``MorrisonConfig.mg2_snow_accretes_ice``, default on).
 
 Ported by hand from the AGU campaign tree (03e30de558, its part A) onto main's
 newer MG2.  The rate is checked against a line-by-line transcription and the
@@ -36,7 +36,7 @@ from tests.atmosphere.microphysics.unit.test_mg2_warm_rain_oracle import (  # no
 ROOT = Path(__file__).resolve().parents[4]
 FX = ROOT / "tests/atmosphere/microphysics/oracle_fixtures"
 J = jnp.asarray
-HW = 1.0e-9                      # cold-step width [K] standing in for MG2's hard T <= tmelt
+HW = 0.0                         # exact inclusive CAM6 T <= tmelt hard arm
 PROD_W = W.RAMP_WIDTH_PER_SHARPNESS / _production_morrison().melt_sharpness
 PROD_TOP = _production_morrison().mg2_presence_ramp_top
 QSMALL = W.MG2_QSMALL
@@ -58,7 +58,7 @@ def _cfg(**kw):
 
 
 def _prai_fortran(t, rho, qiic, niic, qsic, lams, n0s):
-    """accrete_cloud_ice_snow, micro_mg_utils.F90:1356-1414, as written."""
+    """accrete_cloud_ice_snow, micro_mg_utils.F90:1372-1414, as written."""
     prai = np.zeros_like(t)
     nprai = np.zeros_like(t)
     g = math.gamma(3.0 + BS)
@@ -73,11 +73,15 @@ def _prai_fortran(t, rho, qiic, niic, qsic, lams, n0s):
 
 
 # ----------------------------------------------------------------- the rate
-def test_default_off_and_mg_flavour_constants():
+def test_default_on_and_mg_flavour_constants():
     from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
     from legoesm.driver.config import ExperimentConfig
-    assert MorrisonConfig().mg2_snow_accretes_ice is False
-    assert ExperimentConfig._field_defaults["morrison_mg2_snow_accretes_ice"] is False
+    assert MorrisonConfig().mg2_snow_accretes_ice is True
+    assert ExperimentConfig._field_defaults["morrison_mg2_snow_accretes_ice"] is True
+    production = _production_morrison()
+    assert production.mg2_snow_accretes_ice is True
+    print("resolved production snow collects ice:", production.mg2_snow_accretes_ice,
+          "cold width K:", PROD_W, "presence top kg/kg:", PROD_TOP)
     cfg = _cfg()
     assert cfg.snow_aggregation_eii == EII
     assert cfg.fall_a_s == AS and cfg.fall_b_s == BS
@@ -105,6 +109,61 @@ def test_prai_matches_the_fortran_transcription_at_the_hard_limit():
     assert np.all(np.isfinite(got_p)) and np.all(np.isfinite(got_n))
     np.testing.assert_allclose(got_p, want_p, rtol=1e-12, atol=0)
     np.testing.assert_allclose(got_n, want_n, rtol=1e-12, atol=0)
+
+
+def test_hard_limit_includes_freezing_and_presence_thresholds():
+    """CAM6 uses inclusive freezing and cloud-ice thresholds; absent snow is off."""
+    t = J([C.T_freeze, C.T_freeze + 0.1, C.T_freeze - 0.1,
+           C.T_freeze, C.T_freeze, C.T_freeze])
+    qi = J([2e-4, 2e-4, QSMALL, 2e-4, QSMALL, 0.5 * QSMALL])
+    qs = J([3e-4, 3e-4, 3e-4, 0.5 * QSMALL, 3e-4, 3e-4])
+    one = jnp.ones_like(t)
+    args = (0.6 * one, qi, 5e4 * one, qs, 3e3 * one, 4e6 * one)
+    want = _prai_fortran(*(np.asarray(x) for x in (t, *args)))
+    cfg = _cfg()._replace(melt_sharpness=math.inf)
+    width = W.RAMP_WIDTH_PER_SHARPNESS / cfg.melt_sharpness
+    assert width == HW
+
+    def f(temp):
+        return W.mg2_accrete_cloud_ice_snow(temp, *args, cfg, width, HARD_TOP)
+
+    for got in (f(t), jax.jit(f)(t)):
+        for g, w in zip(got, want):
+            np.testing.assert_allclose(g, w, rtol=1e-12, atol=0)
+    assert np.asarray(want[0])[[0, 2, 4]].min() > 0
+
+
+def test_joint_presence_default_gaps_and_gradients():
+    """Both new presence use sites retain their C2 gaps and derivatives."""
+    cfg = _cfg()
+    u = J([0.25, 0.5, 0.75])
+    one = jnp.ones_like(u)
+
+    def rates(ui, us, top):
+        qi = QSMALL + ui * (PROD_TOP - QSMALL)
+        qs = QSMALL + us * (PROD_TOP - QSMALL)
+        return W.mg2_accrete_cloud_ice_snow(
+            (C.T_freeze - 30.0) * one, 0.6 * one, qi, 5e4 * one,
+            qs, 3e3 * one, 4e6 * one, cfg, PROD_W, top)
+
+    # Quintic shares at 1/4, 1/2, 3/4; both ramps act on each rate.
+    kept = np.asarray([0.010715484619140625, 0.25, 0.8036842346191406])
+    hard = rates(u, u, HARD_TOP)
+    soft = rates(u, u, PROD_TOP)
+    for h, s in zip(hard, soft):
+        np.testing.assert_allclose(s / h, kept, rtol=1e-6, atol=1e-12)
+    print("joint presence share kept:", kept.tolist())
+
+    # Normalize tiny mass and number rates to O(1), so FD can resolve them.
+    def normalized(ui, us):
+        p, n = rates(ui, us, PROD_TOP)
+        return jnp.concatenate((p / hard[0], n / hard[1]))
+
+    check_grads(normalized, (u, u), order=2, modes=["rev"],
+                eps=1e-3, atol=1e-6, rtol=1e-3)
+    grads = jax.grad(lambda ui, us: normalized(ui, us).sum(), argnums=(0, 1))(u, u)
+    for g in grads:
+        assert np.all(np.isfinite(g)) and np.all(np.asarray(g) > 0)
 
 
 @pytest.mark.parametrize("name", ["mg2_prognostic_nc_icelim", "mg2_prognostic_nc_frz"])
@@ -149,7 +208,7 @@ def test_prai_smooth_default_gap_and_gradient():
     gap = soft / np.where(hard > 0, hard, 1.0)
     print("cold-step share kept:", [float(x) for x in gap])
     np.testing.assert_allclose(gap, GAP_COLD_STEP, rtol=1e-6, atol=1e-12)
-    assert hard[-1] == 0.0          # KNOWN DIFFERENCE: MG2 collects at exactly T_freeze
+    assert hard[-1] > 0.0           # CAM6 collects at exactly T_freeze; soft is 0
 
     def f(t, qi, qs):
         return W.mg2_accrete_cloud_ice_snow(
@@ -223,7 +282,8 @@ def test_whole_call_moves_ice_to_snow_and_closes_water(smooth):
     base = (M.resolve_morrison_flavor(_production_morrison()._replace(
         warm_rain_scheme="kk2000_cam6")) if smooth else _cfg())
     off = _run(g, base._replace(mg2_snow_accretes_ice=False))
-    on = _run(g, base._replace(mg2_snow_accretes_ice=True))
+    assert base.mg2_snow_accretes_ice is True
+    on = _run(g, base)
     dqi = _col(g, on.dq_i_dt - off.dq_i_dt)
     dqs = _col(g, on.dq_s_dt - off.dq_s_dt)
     dpr = np.asarray(on.precipitation - off.precipitation)
@@ -233,8 +293,14 @@ def test_whole_call_moves_ice_to_snow_and_closes_water(smooth):
     assert dqs.max() > 0 and np.abs(dqv).max() < 0.5 * np.abs(dqi).max()
     assert np.abs(dqi + dqs + dqv + dpr).max() <= 1e-12 * scale   # ... to snow
     assert _col(g, on.dN_i_dt - off.dN_i_dt).max() < 0       # crystals are lost
-    for o in (on, off):
-        assert np.abs(_water(g, o) + np.asarray(o.precipitation)).max() <= 1e-12 * scale
+    print("transfer", "production" if smooth else "hard",
+          "ice kg/m2/s", dqi.tolist(), "snow kg/m2/s", dqs.tolist(),
+          "paired residual kg/m2/s", (dqi + dqs + dqv + dpr).tolist())
+    for label, o in (("on", on), ("off", off)):
+        residual = _water(g, o) + np.asarray(o.precipitation)
+        print("water closure", "production" if smooth else "hard", label,
+              "kg/m2/s", residual.tolist(), "scale kg/m2/s", scale)
+        assert np.abs(residual).max() <= 1e-12 * scale
 
 
 def test_whole_call_gradient_through_the_sink():
@@ -286,16 +352,24 @@ def test_switch_wiring():
         apply_microphysics_experiment_flags(base, "morrison", **{flat: "true"})
     ExperimentConfig(microphysics="morrison", **{flat: True}).validate_strict()
     with pytest.raises(ValueError, match=flat):
-        ExperimentConfig(microphysics="thompson", **{flat: True}).validate_strict()
+        ExperimentConfig(microphysics="thompson", **{flat: False}).validate_strict()
     assert thread_morrison_scalars(ExperimentConfig(microphysics="morrison"),
                                    "morrison", base) is base
     assert getattr(thread_morrison_scalars(
-        ExperimentConfig(microphysics="morrison", **{flat: True}), "morrison", base),
-        leaf) is True
+        ExperimentConfig(microphysics="morrison", **{flat: False}), "morrison", base),
+        leaf) is False
     parser = build_arg_parser()
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    deck = load_yaml_config(ROOT / "config/amip/amip_production.yaml", parser)
+    assert deck[flat] is True
     on = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--microphysics", "morrison",
         "--morrison-mg2-snow-accretes-ice"]), parser))
     assert getattr(on, flat) is True
     assert getattr(build_config_from_args(_postprocess_args(
-        parser.parse_args(["--dataset", "analytical"]), parser)), flat) is False
+        parser.parse_args(["--dataset", "analytical"]), parser)), flat) is True
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--microphysics", "morrison",
+        "--no-morrison-mg2-snow-accretes-ice"]), parser))
+    assert getattr(off, flat) is False
+    assert getattr(thread_morrison_scalars(off, "morrison", base), leaf) is False

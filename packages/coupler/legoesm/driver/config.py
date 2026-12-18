@@ -2455,8 +2455,8 @@ class ExperimentConfig(NamedTuple):
     # Needs morrison_warm_rain_incloud and the specified-droplet mode.
     morrison_specified_nc_droplet_sedimentation: bool = False
     # MorrisonConfig.mg2_snow_accretes_ice: CAM6 MG2 snow collects cloud ice
-    # (prai/nprai), read only in the CAM6 MG2 mode; default = the leaf (off).
-    morrison_mg2_snow_accretes_ice: bool = False
+    # (prai/nprai), read only in the CAM6 MG2 mode; default = the leaf (on).
+    morrison_mg2_snow_accretes_ice: bool = True
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None

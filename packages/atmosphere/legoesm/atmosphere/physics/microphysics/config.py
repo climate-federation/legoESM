@@ -1276,13 +1276,13 @@ class MorrisonConfig(NamedTuple):
     # 0.11): smoothstep width in cloud fraction; 0 = the published hard jump
     # (KNOWN DIFFERENCE in _warm_rain.boutle2014_fsd).
     boutle_overcast_ramp_width: float = 0.01
-    # CAM6 MG2 accrete_cloud_ice_snow (micro_mg_utils.F90:1356-1414,
+    # CAM6 MG2 accrete_cloud_ice_snow (micro_mg_utils.F90:1372-1414,
     # prai/nprai; APPENDED AT THE TUPLE END, positional ABI): snow collects
     # cloud ice (mass to snow, the collected crystals lost), collection
     # efficiency snow_aggregation_eii.  Read ONLY in the CAM6 MG2 mode
-    # (warm_rain_incloud=True with a prognostic snow number).  False (default)
-    # = no such sink (byte-identical); True = MG2.
-    mg2_snow_accretes_ice: bool = False
+    # (warm_rain_incloud=True with a prognostic snow number).  True (default)
+    # = MG2; False explicitly disables this ice-to-snow transfer.
+    mg2_snow_accretes_ice: bool = True
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")

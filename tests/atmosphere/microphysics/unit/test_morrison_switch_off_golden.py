@@ -76,6 +76,6 @@ def test_switch_defaults_off():
         "qsfm_freeze_ramp_K", "cirrus_nucleation", "cirrus_T_width_K", "cirrus_rel_width",
         "relvar_scheme", "boutle_fsd_factor", "boutle_overcast_ramp_width")
     assert MorrisonConfig._field_defaults["relvar_scheme"] == "cam6_clubb"
-    # then the opt-in MG2 snow-collects-ice switch (CAM6 prai/nprai), default off
+    # then MG2 snow-collects-ice (CAM6 prai/nprai), enabled by B25
     assert MorrisonConfig._fields[-1] == "mg2_snow_accretes_ice"
-    assert MorrisonConfig._field_defaults["mg2_snow_accretes_ice"] is False
+    assert MorrisonConfig._field_defaults["mg2_snow_accretes_ice"] is True

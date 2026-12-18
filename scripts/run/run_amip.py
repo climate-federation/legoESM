@@ -2828,7 +2828,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 accrete_cloud_ice_snow: snow collects "
                              "cloud ice (prai/nprai). Read only in the CAM6 MG2 "
                              "mode (in-cloud warm rain + prognostic snow "
-                             "number). Default off = no such sink.")
+                             "number). Default on; --no-morrison-mg2-snow-accretes-ice "
+                             "disables this transfer.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
