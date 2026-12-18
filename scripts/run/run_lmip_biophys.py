@@ -1435,6 +1435,10 @@ def main(argv=None) -> int:
     from legoesm.land.lmip_config import load_config
     cli_args = build_parser().parse_args(argv)
     cfg = load_config(cli_args.config)
+    # Persistent cross-process XLA compile cache (GPU/TPU; CPU-gated off unless
+    # LEGOESM_ALLOW_CPU_COMPILE_CACHE=1; opt-out via LEGOESM_JIT_CACHE_DIR="").
+    from legoesm.runtime.backend import enable_persistent_compile_cache
+    enable_persistent_compile_cache()
     return run(_args_from_config(cfg, cli_args))
 
 

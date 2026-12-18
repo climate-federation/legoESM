@@ -404,6 +404,8 @@ class DycoreConfig(NamedTuple):
     # oracle deck (input.nml fill=.F.); the CAM6 deck sets it True
     # (decision B3, 2026-10-01: every-step repair cadence as on MPAS).
     fv3_duo_fill: bool = False
+    # #2857: FV3 NH limiter local energy closure; False = reference no heat.
+    w_limiter_heat_return: bool = True
     # fv3_duo d_sw5 divergence damping: order (1 = del-4, CAM6 ldiv4 class;
     # 2 = del-6, the oracle deck) and coefficient d4_bg (sw_core.F90:1811).
     # Defaults = the PRODUCTION values, matched to MPAS's ldiv4 by
@@ -2100,6 +2102,18 @@ class ExperimentConfig(NamedTuple):
     # "policy": microphysics follows ``precision``.
     microphysics_compute_precision: str = "policy"
     gradient_checkpoint: bool = False  # wrap scan body with jax.checkpoint for AD
+    # How the combined physics is differentiated (``PhysicsConfig.gradient``,
+    # ``legoesm.atmosphere.physics.gradient.PhysicsGradientConfig``): one
+    # mapping with that NamedTuple's fields (``freeze_modules``,
+    # ``stop_condensate``, ``stop_carries``, ``stop_sites``,
+    # ``kernel_backward`` as ``[[kernel, treatment], ...]``, ``param_partials``),
+    # kept as plain data (JSON-native) and resolved by
+    # ``physics_pipeline.physics_gradient_config_for``.  Never changes a
+    # forward value.  None = the exact derivative (default).  Column lane
+    # (MPAS grid or ``dycore.column_lane``) only; other lanes refuse it.  A
+    # deck that sets the key replaces an included deck's mapping WHOLE (the
+    # include merge is per key, not per field).
+    physics_gradient: dict | None = None
 
     # Reproducibility (Stage A1).  Master RNG seed for the run: every random key
     # descends from this via ``legoesm.runtime.rng.split_keys``, so the run is
@@ -2597,6 +2611,23 @@ class ExperimentConfig(NamedTuple):
             validate_orbit_fields(self)
         except ValueError as exc:
             errors.append(str(exc))
+        if self.physics_gradient is not None:
+            from legoesm.driver.physics_pipeline import physics_gradient_config_for
+            try:
+                _pg = physics_gradient_config_for(self)
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                _idle = [m for m in _pg.freeze_modules if getattr(self, m) == "none"]
+                if _idle:
+                    errors.append(
+                        f"physics_gradient.freeze_modules lists {_idle}, whose scheme "
+                        "is 'none' in this run (nothing to freeze)")
+                if _pg != type(_pg)() and not (d.column_lane or g.grid_type == "mpas"):
+                    errors.append(
+                        "physics_gradient is wired on the column lane only (an MPAS "
+                        "grid or dycore.column_lane); this lane would ignore "
+                        f"{self.physics_gradient!r}")
         if self.geography:
             from legoesm.grids.geography import REGRID_MODES
             if self.geography_regrid not in REGRID_MODES:
@@ -2909,11 +2940,18 @@ class ExperimentConfig(NamedTuple):
                           f"got {d.corner_fill!r}")
         if d.column_lane:
             _native_grid = {"latlon_cgrid": "latlon", "spectral": "gaussian"}
-            if d.discretization not in ("fv3_duo", *_native_grid):
+            if d.discretization not in ("fv3_duo", "icon", *_native_grid):
                 errors.append(
                     "dycore.column_lane: no column adapter for "
                     f"dycore.discretization={d.discretization!r} "
-                    "(fv3_duo, latlon_cgrid, spectral)")
+                    "(fv3_duo, icon, latlon_cgrid, spectral)")
+            if d.discretization == "icon" and (
+                    normalize_grid_type(g.grid_type) != "mpas"
+                    or d.model_type != "nonhydrostatic"):
+                errors.append(
+                    "dycore.column_lane with icon needs grid_type='mpas' and "
+                    f"model_type='nonhydrostatic' (got {g.grid_type!r}, "
+                    f"{d.model_type!r})")
             if d.discretization in _native_grid:
                 _ng = _native_grid[d.discretization]
                 if (g.grid_type != _ng or d.model_type != "hydrostatic"):
@@ -6347,7 +6385,16 @@ class ExperimentConfig(NamedTuple):
 
         Used at serialization boundaries (checkpoint save, legacy config
         export) — not in core runtime paths.
+
+        Refuses a config with ``physics_gradient`` set: the legacy format has
+        no such field, so the conversion would silently return the run to the
+        exact derivative.  (The reverse, ``from_amip_config``, is faithful: a
+        legacy config cannot carry it.)
         """
+        if self.physics_gradient is not None:
+            raise ValueError(
+                "to_amip_config: the legacy AMIP config format cannot carry "
+                f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
         _amip_kwargs = dict(
             resolution=self.grid.resolution,

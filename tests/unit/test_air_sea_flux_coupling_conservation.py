@@ -490,6 +490,11 @@ class TestCoupledDriverWiring:
             _atm=None,                       # radiation not run -> SW fallback
             _grid_remapper=None,
         )
+        # the real sea-ice-fraction channel (no ice state on the stub -> 0)
+        stub._ocean_ice_concentration = (
+            CoupledESMDriver._ocean_ice_concentration.__get__(stub))
+        stub._slab_open_water_frac = (
+            CoupledESMDriver._slab_open_water_frac.__get__(stub))
         atm_forcing = types.SimpleNamespace(
             sw_down=jnp.full(shape, 300.0), lw_down=jnp.full(shape, 350.0),
             precip_total=jnp.full(shape, 1e-5),

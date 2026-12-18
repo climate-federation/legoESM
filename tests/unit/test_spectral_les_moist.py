@@ -487,3 +487,85 @@ def test_adapter_rejects_too_few_slots():
         ref, dz, 5.0)
     with pytest.raises(ValueError, match="tracer slots"):
         micro(jnp.full((2, 2, nz), 300.0), jnp.zeros((2, 2, nz, 3)))
+
+
+def test_thl_qt_transport_probe_conserves_and_transports_conserved_pair():
+    """#2698 probe: with ``thl_gamma`` the core transports theta_l = theta - gamma q_c
+    and q_t = q_v + q_c.  Checks (x64): theta_l's tendency IS the flux-form operator
+    on theta_l, q_t's IS the operator on q_t, and both close the column budget
+    (domain integral = prescribed surface flux, no-flux lid) to round-off."""
+    base = _grid(nz=24)
+    g = sl.make_grid(base.cfg._replace(
+        scalar_advection="weno5", monotone_scalars=True, sgs_buoyancy=False))
+    ny, nx, nz = g.cfg.ny, g.cfg.nx, g.cfg.nz
+    rng = np.random.RandomState(7)
+    u = jnp.asarray(rng.rand(ny, nx, nz))
+    v = jnp.asarray(rng.rand(ny, nx, nz))
+    w = jnp.zeros((ny, nx, nz + 1)).at[..., 1:nz].set(
+        jnp.asarray(rng.rand(ny, nx, nz - 1) - 0.5))
+    u, v, w = sl.project(u, v, w, dt=1.0, g=g)
+    theta = jnp.asarray(300.0 + rng.rand(ny, nx, nz))
+    qv = jnp.asarray(0.008 + 0.002 * rng.rand(ny, nx, nz))
+    qc = jnp.asarray(5e-4 * rng.rand(ny, nx, nz))
+    tracers = jnp.zeros((ny, nx, nz, g.cfg.n_tracers)).at[..., 0].set(
+        qv).at[..., 1].set(qc)
+    gamma = (constants.L_v / constants.c_pd) / jnp.linspace(1.0, 0.9, nz)
+    th_flux, qv_flux = 0.02, 3e-5
+    _, _, _, _, Rth, Rtr = sl.rhs(
+        u, v, w, g, (0.0, 0.0), 0.0, theta=theta, tracers=tracers,
+        sfc_theta_flux=th_flux, sfc_qv_flux=qv_flux, thl_gamma=gamma)
+    nu_t = sl.eddy_viscosity(u, v, w, g)
+    R_thl = Rth - gamma * Rtr[..., 1]
+    R_qt = Rtr[..., 0] + Rtr[..., 1]
+    want_thl = sl.scalar_rhs_monotone(theta - gamma * qc, u, v, w, nu_t, g, th_flux)
+    want_qt = sl.scalar_rhs_monotone(qv + qc, u, v, w, nu_t, g, qv_flux,
+                                     scheme="van_leer")
+    np.testing.assert_allclose(R_thl, want_thl, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(R_qt, want_qt, rtol=0, atol=1e-15)
+    # A discrete streamfunction gives non-uniform w and exactly zero FV
+    # divergence, so the free-stream correction contributes no net source.
+    x = jnp.arange(nx) * g.dx
+    zc = (jnp.arange(nz) + 0.5) * g.dz
+    zf = jnp.arange(nz + 1) * g.dz
+    kx, kz = 2 * jnp.pi / g.cfg.Lx, jnp.pi / g.cfg.Lz
+    us = jnp.broadcast_to(jnp.sin(kx * x)[None, :, None]
+                          * jnp.cos(kz * zc), (ny, nx, nz))
+    vs = jnp.zeros_like(us)
+    ws = jnp.broadcast_to(-jnp.cos(kx * x)[None, :, None]
+                          * jnp.sin(kz * zf) * jnp.sin(kx * g.dx) / g.dx
+                          * g.dz / (2 * jnp.sin(kz * g.dz / 2)),
+                          (ny, nx, nz + 1))
+    ws = ws.at[..., 0].set(0).at[..., -1].set(0)
+    assert float(jnp.max(jnp.abs(ws))) > 0.1
+    assert float(jnp.max(jnp.abs(sl._vanleer_fv_velocity_divergence(
+        us, vs, ws, g)))) < 1e-16
+    _, _, _, _, Rth, Rtr = sl.rhs(
+        us, vs, ws, g, (0.0, 0.0), 0.0, theta=theta, tracers=tracers,
+        sfc_theta_flux=th_flux, sfc_qv_flux=qv_flux, thl_gamma=gamma)
+    for R, flux in ((Rth - gamma * Rtr[..., 1], th_flux),
+                    (Rtr[..., 0] + Rtr[..., 1], qv_flux)):
+        resid = float(jnp.mean(jnp.sum(R, axis=-1) * g.dz)) - flux
+        print(f"conserved-pair budget residual={resid:.17e}")
+        assert abs(resid) < 1e-12 * abs(flux), resid
+
+
+@pytest.mark.parametrize('filter_theta,filter_tracers', [(False, False), (True, False),
+                                                       (True, True)])
+def test_probe_filters_remove_high_mode_and_preserve_means(filter_theta, filter_tracers):
+    g = sl.make_grid(_grid(nx=12, ny=4, nz=4).cfg._replace(
+        spectral_filter=True, monotone_scalars=True,
+        filter_monotone_theta=filter_theta, filter_monotone_scalars=filter_tracers))
+    st = _state(g)
+    x = jnp.arange(g.cfg.nx)
+    high = jnp.cos(2 * jnp.pi * 5 * x / g.cfg.nx)[None, :, None]
+    th = st.theta + 0.1 * high
+    tr = st.tracers.at[..., 0].set(0.01 + 1e-4 * high).at[..., 1].set(1e-3 + 1e-4 * high)
+    _, _, _, th1, tr1 = sl._filt_state(st.u, st.v, st.w, th, tr, g)
+    np.testing.assert_allclose(th1, 300.0 if filter_theta else th, rtol=0, atol=1e-12)
+    for k, mean in ((0, 0.01), (1, 1e-3)):
+        np.testing.assert_allclose(tr1[..., k], mean if filter_tracers else tr[..., k],
+                                   rtol=0, atol=1e-17)
+    np.testing.assert_allclose(jnp.mean(th1, axis=(0, 1)), jnp.mean(th, axis=(0, 1)),
+                               rtol=0, atol=1e-12)
+    np.testing.assert_allclose(jnp.mean(tr1, axis=(0, 1)), jnp.mean(tr, axis=(0, 1)),
+                               rtol=0, atol=1e-17)

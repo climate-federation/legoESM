@@ -216,6 +216,10 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # 2026-06-10); the unknown-scheme raise itself is unchanged.
         ("packages/atmosphere/legoesm/atmosphere/physics/gravity_wave_drag/integration.py", "get_gwd_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/gravity_wave_drag/integration.py", "make_gwd_physics"),
+        # PhysicsConfig.gradient: an unknown backward kernel / treatment (and
+        # module / site / carry) raises at build time on the static config.
+        ("packages/atmosphere/legoesm/atmosphere/physics/gradient.py", "validate_physics_gradient"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/gradient.py", "apply_kernel_backward"),
         # Aerosol -> cloud-droplet activation scheme selector (proxy vs ARG2000);
         # a typo'd scheme must raise, not silently run different activation.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/arg_activation.py", "activated_nc_field"),

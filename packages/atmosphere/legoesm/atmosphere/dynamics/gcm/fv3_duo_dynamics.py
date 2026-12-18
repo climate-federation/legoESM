@@ -143,6 +143,8 @@ class FV3DuoConfig(NamedTuple):
     #: certified parity arms), so the DEFAULT stays False; the CAM6 deck
     #: sets it explicitly (decision B3, 2026-10-01).
     fill: bool = False
+    #: #2857: local signed KE-to-heat return; False recovers FV3 reference.
+    w_limiter_heat_return: bool = True
     #: d_sw5 divergence-damping ORDER and coefficient (sw_core.F90:1811
     #: ``dd8 = (da_min_c*d4_bg)**(nord+1)`` on ``divg_d`` every acoustic
     #: substep): nord=1 is del-4 (CAM6's ldiv4 class, FV3's own default),
@@ -651,8 +653,8 @@ class FV3DuoDynamicsModel:
         self._ptop = float(ptop)
         # The resolved NH deck runs W_LIMITER=T (fv_mapz.F90:368); the core
         # refuses hydrostatic=False without an explicit choice.
-        from legoesm.core.fv3_duo_stepper import sponge_d2_profile
-        sponge_d2_profile(config.km, config.sponge_del2_top_layers,
+        from legoesm.core.sponge import del2_sponge_additive
+        del2_sponge_additive(config.km, config.sponge_del2_top_layers,
                           config.sponge_del2_top_factor, config.sponge_d2_top)
         self._step_fn = make_fv_dynamics_step_jit(
             self._ctx_jax, config.km,
@@ -671,6 +673,7 @@ class FV3DuoDynamicsModel:
             kord_tr=config.kord_tr,
             hydrostatic=config.hydrostatic,
             w_limiter=(None if config.hydrostatic else True),
+            w_limiter_heat_return=config.w_limiter_heat_return,
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),

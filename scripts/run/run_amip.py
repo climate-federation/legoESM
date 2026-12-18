@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import weakref
 import logging
 import os
@@ -1700,6 +1701,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
               "unchanged. Six faces, fp64, hydrostatic; checkpoints/ERA5 IC "
               "not yet (M4/M5)."))
     parser.add_argument(
+        "--w-limiter-heat-return", action=argparse.BooleanOptionalAction,
+        default=True, help="Return FV3 NH remap limiter KE as column heat (#2857).")
+    parser.add_argument(
         "--fv3-duo-fill", action="store_true", default=False,
         help=("fv3_duo: FV3's own tracer positivity in the vertical remap "
               "(fv_mapz fill -> fillz column borrow). Default off = the "
@@ -3122,6 +3126,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--precision")
     parser.add_argument("--gradient-checkpoint", action="store_true", default=False,
                         help="Enable gradient checkpointing for O(sqrt(N)) AD memory")
+    parser.add_argument("--physics-gradient", type=json.loads, default=None,
+                        dest="physics_gradient", metavar="JSON",
+                        help="How the combined physics is differentiated "
+                             "(PhysicsConfig.gradient), as one JSON/YAML mapping "
+                             "of PhysicsGradientConfig fields: freeze_modules, "
+                             "stop_condensate, stop_carries, stop_sites, "
+                             "kernel_backward ([[kernel, treatment], ...]), "
+                             "param_partials.  Forward values never change. "
+                             "Default: the exact derivative.  Column lane "
+                             "(MPAS grid / --column-lane) only.")
     parser.add_argument("--profile", type=int, default=0, metavar="N_STEPS",
                         help="Profile first N steps with jax.profiler and exit")
     parser.add_argument(
@@ -3380,6 +3394,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         fv3_duo_window_pad=args.fv3_duo_window_pad,
         column_lane=args.column_lane,
         fv3_duo_fill=args.fv3_duo_fill,
+        w_limiter_heat_return=args.w_limiter_heat_return,
         fv3_duo_nord=args.fv3_duo_nord,
         fv3_duo_d4_bg=args.fv3_duo_d4_bg,
         fv3_duo_vtdm4=args.fv3_duo_vtdm4,
@@ -3896,6 +3911,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         precision=args.precision,
         land_compute_precision=args.land_compute_precision,
         microphysics_compute_precision=args.microphysics_compute_precision,
+        physics_gradient=args.physics_gradient,
         gradient_checkpoint=args.gradient_checkpoint,
         distributed=args.distributed,
         distributed_mode=args.distributed_mode,

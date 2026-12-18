@@ -43,6 +43,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from legoesm import constants
+from legoesm.thermo import virtual_temperature
 from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
 from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn,
@@ -154,8 +155,7 @@ def make_anelastic_reference(z_c, z_f, p_sfc, theta_prof, qv_prof=None,
     th = jnp.asarray(theta_prof, dtype=dtype)
     qv = (jnp.zeros_like(th) if qv_prof is None
           else jnp.asarray(qv_prof, dtype=dtype))
-    eps_v = 1.0 / constants.epsilon - 1.0
-    th_v = th * (1.0 + eps_v * qv)                       # (nz,)
+    th_v = virtual_temperature(th, qv)                   # (nz,)
 
     kappa = constants.kappa
     exner_sfc = (p_sfc / constants.p_ref) ** kappa

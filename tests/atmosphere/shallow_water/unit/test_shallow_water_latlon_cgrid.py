@@ -183,6 +183,40 @@ class TestMassConservation:
         rel_err = compute_relative_drift([mass_init, mass_final])
         assert rel_err < 1e-6, f"Mass conservation error: {rel_err}"
 
+    @pytest.mark.skipif(not jax.config.jax_enable_x64,
+                        reason="budget closure needs JAX_ENABLE_X64=1")
+    def test_fixer_hits_target_when_correction_drives_cell_negative(self, grid):
+        """#2841: budget ``mass_out - target = 0`` holds even when the
+        uniform correction pushes a cell below zero depth (no clamp
+        creating mass with no sink).  Fails with the clamp restored."""
+        area = grid.area.astype(jnp.float64)
+        h = jnp.full(area.shape, 1000.0, dtype=jnp.float64)
+        h = h.at[area.shape[0] // 2, 0].set(1.0)  # one shallow cell
+        state = CGridLatLonShallowWaterState(
+            h=h,
+            u=jnp.zeros((area.shape[0], area.shape[1] + 1), jnp.float64),
+            v=jnp.zeros((area.shape[0] + 1, area.shape[1]), jnp.float64),
+            h_s=jnp.zeros_like(h),
+        )
+        dt = 60.0
+        free = CGridLatLonShallowWaterModel(
+            grid, CGridLatLonShallowWaterConfig(fix_mass=False))
+        h_new = free.step(state, dt).h.astype(jnp.float64)
+        c = -5.0  # m, uniform correction requested
+        target = jnp.sum(h_new * area) + c * jnp.sum(area)
+        # Precondition: the correction really drives a cell negative.
+        assert float(jnp.min(h_new)) + c < 0.0
+        assert float(target) > 0.0
+
+        model = CGridLatLonShallowWaterModel(
+            grid, CGridLatLonShallowWaterConfig(fix_mass=True))
+        out = model.step(state, dt, target_mass=target)
+        mass_out = jnp.sum(out.h.astype(jnp.float64) * area)
+        rel = abs(float(mass_out - target)) / float(target)
+        assert rel < 1e-12, f"mass fixer budget residual {rel:.3e}"
+        # The negative depth is left visible, not clamped or redistributed.
+        assert float(jnp.min(out.h)) < 0.0
+
 
 # ==============================================================================
 # Stability and error bounds — tightened L2 to 0.01

@@ -21,9 +21,14 @@ from legoesm.grids.vertical import (
     TerrainMetric,
     create_height_coordinate,
     compute_terrain_metric,
+    compute_base_state_3d,
+    BaseState3D,
 )
 from .common import isothermal_theta_ref
 from legoesm import constants
+from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
+    cross_surface_velocity,
+)
 
 
 # Default parameters (same as cubed-sphere TC2)
@@ -98,7 +103,7 @@ def dcmip25_tc2_init_mpas(
     n_levels: int = 48,
     subcase: str = "a",
     params: dict | None = None,
-) -> tuple[MPASNonHydrostaticState, HeightCoordinate, TerrainMetric, VoronoiMesh]:
+) -> tuple[MPASNonHydrostaticState, HeightCoordinate, TerrainMetric, VoronoiMesh, BaseState3D]:
     """Initialize DCMIP-2025 Test Case 2 on MPAS Voronoi mesh.
 
     Parameters
@@ -119,6 +124,8 @@ def dcmip25_tc2_init_mpas(
     terrain_metric : TerrainMetric
     small_mesh : VoronoiMesh
         Mesh with small-Earth scaling applied.
+    base_state : BaseState3D
+        Physical-height base state; theta'=rho'=0 is relative to it.
     """
     p = {**TC2_PARAMS, **(params or {})}
 
@@ -200,4 +207,11 @@ def dcmip25_tc2_init_mpas(
         ),
     )
 
-    return state, height_coord, terrain_metric, small_mesh
+    base_state = compute_base_state_3d(height_coord, terrain_metric, theta_fn)
+    # Ground w is kinematic, u.grad(z_s) (MPAS-A init, "for including terrain").
+    _, w_sfc, _ = cross_surface_velocity(
+        u_data, state.w.data, base_state.rho, terrain_metric.z_half_3d,
+        height_coord.dz, small_mesh)
+    state = state._replace(w=state.w.replace(data=state.w.data.at[:, -1].set(w_sfc)))
+
+    return state, height_coord, terrain_metric, small_mesh, base_state

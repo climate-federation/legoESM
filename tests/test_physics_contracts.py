@@ -90,6 +90,10 @@ EXCLUDED: frozenset[str] = frozenset(
         "packages/atmosphere/legoesm/atmosphere/physics/clouds/__init__.py",
         "packages/atmosphere/legoesm/atmosphere/physics/clouds/config.py",
         "packages/atmosphere/legoesm/atmosphere/physics/combined.py",
+        # Not a tendency scheme: the derivative treatment of the physics
+        # (gradient stops, frozen modules, kernel backward overrides); forward
+        # values are unchanged by construction.
+        "packages/atmosphere/legoesm/atmosphere/physics/gradient.py",
         "packages/atmosphere/legoesm/atmosphere/physics/convection/__init__.py",
         "packages/atmosphere/legoesm/atmosphere/physics/convection/config.py",
         "packages/atmosphere/legoesm/atmosphere/physics/convection/integration.py",

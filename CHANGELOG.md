@@ -38,6 +38,18 @@ All notable changes to legoESM. Format roughly follows
   `--forcing-scale` scales surface forcing amplitude (sensitivity tests /
   cold-start shock reduction). Contributed from the
   legoESM-ocean-runners tripole-OMIP orchestration lane.
+- **physics:** `PhysicsConfig.gradient` (`PhysicsGradientConfig`) selects how
+  the physics is differentiated without changing forward values: modules
+  frozen for the derivative, gradient stops on condensate/number tracers,
+  physics carries and named sites, and per-kernel backward overrides (`exact`,
+  `frozen`) that keep the kernel's exact parameter partials. Default: exact
+  derivative, unchanged behaviour. Run decks select it with one mapping,
+  `physics_gradient:` (`ExperimentConfig.physics_gradient`, CLI
+  `--physics-gradient JSON`), resolved by
+  `physics_pipeline.physics_gradient_config_for` on the column lane (MPAS
+  grid or `dycore.column_lane`; other lanes refuse it);
+  `config/amip/amip_production_dynamics_only_gradient.yaml` freezes all five
+  modules (the dynamics-only derivative).
 
 ### Changed
 

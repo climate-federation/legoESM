@@ -302,7 +302,7 @@ class TestSSPRK54:
 
 class TestRobertAsselinWilliamsFilter:
     """Tests for the Robert-Asselin-Williams (RAW) leapfrog filter
-    (semi_implicit.py:robert_asselin_filter).
+    (time_filters.py:robert_asselin_filter).
 
     Iter-54 fixed a sign-error bug: the prior implementation had both
     filter increments with the SAME sign, producing a slow drift in
@@ -322,7 +322,7 @@ class TestRobertAsselinWilliamsFilter:
         produced sum drift of +d_n every step.  This test asserts the
         sum is preserved — falsifies the buggy version by construction.
         """
-        from legoesm.timestepping.semi_implicit import robert_asselin_filter
+        from legoesm.timestepping.time_filters import robert_asselin_filter
 
         # Pure 2·dt computational mode — exactly what RAW is designed to damp.
         # Force x64 for the precision-sensitive sum check.
@@ -358,7 +358,7 @@ class TestRobertAsselinWilliamsFilter:
         At α = 0.5: |X^n_filtered / X^n| = 1 − γ.  The 2·dt mode is
         damped by exactly γ per step.
         """
-        from legoesm.timestepping.semi_implicit import robert_asselin_filter
+        from legoesm.timestepping.time_filters import robert_asselin_filter
 
         A = 1.0
         state_nm1 = jnp.array([A], dtype=jnp.float64)
@@ -381,7 +381,7 @@ class TestRobertAsselinWilliamsFilter:
     def test_alpha_one_recovers_original_robert_asselin(self):
         """At α = 1 the filter recovers the original Robert-Asselin
         (only X^n is modified; X^{n+1} is unchanged)."""
-        from legoesm.timestepping.semi_implicit import robert_asselin_filter
+        from legoesm.timestepping.time_filters import robert_asselin_filter
 
         state_nm1 = jnp.array([0.5, 1.0])
         state_n = jnp.array([0.6, 1.5])

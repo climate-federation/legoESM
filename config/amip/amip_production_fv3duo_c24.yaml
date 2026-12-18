@@ -44,6 +44,7 @@ fv3_duo_nord: 1
 fv3_duo_d4_bg: 0.05
 # B3 positivity: FV3 fillz in the remap + the MPAS borrow positivity stage every
 #    step on the column lane (mpas_conservative_tracer_clamp, inherited).
+w_limiter_heat_return: true   # #2857: local NH limiter energy closure
 fv3_duo_fill: true
 # The MPAS deck's own dycore rows, replaced by B1/B2/B4/B5 above; each would be
 # refused (or silently inert) on discretization fv3_duo, so they are set OFF

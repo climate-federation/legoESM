@@ -260,7 +260,7 @@ def make_ring_ext_scalar_sixface(tab, stag: str, mesh, *,
     import jax
     import jax.numpy as jnp
     from jax.sharding import PartitionSpec as P
-    from jax.experimental.shard_map import shard_map
+    from legoesm.parallel.shard_map_compat import shard_map
 
     # the *_impl body, NOT the public dispatcher: with tab.ring_comm
     # set, the public name would recurse into this very shard_map
@@ -316,7 +316,7 @@ def make_ring_ext_scalar_sixface(tab, stag: str, mesh, *,
 
     return shard_map(_body, mesh=mesh,
                      in_specs=P(ax_name), out_specs=P(ax_name),
-                     check_rep=False), depth
+                     check_vma=False), depth
 
 
 def make_ring_ext_vector_sixface(tab, grid: str, mesh, *,
@@ -347,7 +347,7 @@ def make_ring_ext_vector_sixface(tab, grid: str, mesh, *,
     import jax
     import jax.numpy as jnp
     from jax.sharding import PartitionSpec as P
-    from jax.experimental.shard_map import shard_map
+    from legoesm.parallel.shard_map_compat import shard_map
 
     # the *_impl bodies, NOT the public dispatchers (recursion guard,
     # same as the scalar ring)
@@ -403,7 +403,7 @@ def make_ring_ext_vector_sixface(tab, grid: str, mesh, *,
     return shard_map(_body, mesh=mesh,
                      in_specs=(P(ax_name), P(ax_name)),
                      out_specs=(P(ax_name), P(ax_name)),
-                     check_rep=False), depth
+                     check_vma=False), depth
 
 
 def _border_mask_rect(m0: int, m1: int, w: int) -> np.ndarray:
@@ -446,7 +446,7 @@ def make_ring_ext_scalar_sixface_allk(tab, stag: str, mesh, *,
     import jax
     import jax.numpy as jnp
     from jax.sharding import PartitionSpec as P
-    from jax.experimental.shard_map import shard_map
+    from legoesm.parallel.shard_map_compat import shard_map
 
     # the *_impl body, NOT the public dispatcher (recursion guard)
     from legoesm.grids.fv3_duo_halos import ext_scalar_sixface_impl
@@ -497,7 +497,7 @@ def make_ring_ext_scalar_sixface_allk(tab, stag: str, mesh, *,
 
     return shard_map(_body, mesh=mesh,
                      in_specs=P(ax_name), out_specs=P(ax_name),
-                     check_rep=False), depth
+                     check_vma=False), depth
 
 
 def make_ring_ext_vector_sixface_allk(tab, grid: str, mesh, *,
@@ -513,7 +513,7 @@ def make_ring_ext_vector_sixface_allk(tab, grid: str, mesh, *,
     import jax
     import jax.numpy as jnp
     from jax.sharding import PartitionSpec as P
-    from jax.experimental.shard_map import shard_map
+    from legoesm.parallel.shard_map_compat import shard_map
 
     # the *_impl bodies, NOT the public dispatchers (recursion guard)
     from legoesm.grids.fv3_duo_halos import (
@@ -570,7 +570,7 @@ def make_ring_ext_vector_sixface_allk(tab, grid: str, mesh, *,
     return shard_map(_body, mesh=mesh,
                      in_specs=(P(ax_name), P(ax_name)),
                      out_specs=(P(ax_name), P(ax_name)),
-                     check_rep=False), depth
+                     check_vma=False), depth
 
 
 # ---------------------------------------------------------------------------
@@ -603,7 +603,7 @@ def make_ring_barrier(tab, kind: str, mesh):
     import jax
     import jax.numpy as jnp
     from jax.sharding import PartitionSpec as P
-    from jax.experimental.shard_map import shard_map
+    from legoesm.parallel.shard_map_compat import shard_map
 
     if kind == "C":
         lay, bl = tab.lay_fx, tab.avg_c
@@ -672,7 +672,7 @@ def make_ring_barrier(tab, kind: str, mesh):
     return shard_map(_body, mesh=mesh,
                      in_specs=(P(ax_name), P(ax_name)),
                      out_specs=(P(ax_name), P(ax_name)),
-                     check_rep=False), w
+                     check_vma=False), w
 
 
 # ---------------------------------------------------------------------------
@@ -1717,7 +1717,7 @@ def make_tiled_from_split(split: DuoTiledSplit, mesh):
     whose blocked shapes disagree (width rides the split, not the
     caller).
     """
-    from jax.experimental.shard_map import shard_map
+    from legoesm.parallel.shard_map_compat import shard_map
 
     _check_tile_mesh(mesh, split.kt, "make_tiled_from_split")
     kt = split.kt
@@ -1730,7 +1730,7 @@ def make_tiled_from_split(split: DuoTiledSplit, mesh):
     sm = shard_map(_body, mesh=mesh,
                    in_specs=(spec,) * nbuf if nbuf > 1 else spec,
                    out_specs=(spec,) * nbuf if nbuf > 1 else spec,
-                   check_rep=False)
+                   check_vma=False)
 
     def fn(*arrs):
         if len(arrs) != nbuf:
@@ -2400,7 +2400,7 @@ def make_tiled_ext_vector_sixface_from_splits(bundle: DuoTiledVectorSplits,
     """
     import jax
     import jax.numpy as jnp
-    from jax.experimental.shard_map import shard_map
+    from legoesm.parallel.shard_map_compat import shard_map
 
     _check_tile_mesh(mesh, bundle.kt,
                      "make_tiled_ext_vector_sixface_from_splits")
@@ -2411,7 +2411,7 @@ def make_tiled_ext_vector_sixface_from_splits(bundle: DuoTiledVectorSplits,
 
     spec = tile_spec()
     sm = shard_map(_body, mesh=mesh, in_specs=(spec, spec),
-                   out_specs=(spec, spec), check_rep=False)
+                   out_specs=(spec, spec), check_vma=False)
 
     def fn(u6, v6):
         _check_blocked_args(

@@ -99,3 +99,26 @@ def test_top_layer_courant_is_limited():
     rain = out[4] * 300.0
     res = np.asarray(w1 - w0 + rain)
     assert np.all(np.abs(res) <= CONSERVE_RTOL * np.asarray(rain)), res
+
+
+@pytest.mark.parametrize("dt", [1200.0, 300.0])
+def test_sed_flux_report_leaves_the_outputs_bitwise(dt):
+    """The half-level flux report (return_sed_flux, read only by the ICON-NH
+    lane) is an extra accumulator: every existing output of the oracle
+    fixture's rainy columns is BITWISE the same with and without it (the
+    non-ICON lanes' Kessler results are unchanged), and the reported flux's
+    bottom face is the surface rain."""
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
+    f = np.load(FIXTURE)
+    args = tuple(jnp.asarray(f[k]) for k in (
+        "col_T", "col_q_v", "col_q_c", "col_q_r", "col_p_full", "col_rho", "col_dz"))
+    a = jax.jit(lambda *x: kessler_step_states(*x, dt, KesslerConfig()))(*args)
+    b = jax.jit(lambda *x: kessler_step_states(*x, dt, KesslerConfig(),
+                                               return_sed_flux=True))(*args)
+    assert len(a) == 6 and len(b) == 7
+    for x, y in zip(a, b[:6]):
+        np.testing.assert_array_equal(np.asarray(x).view(np.int64),
+                                      np.asarray(y).view(np.int64))
+    assert float(jnp.max(a[4])) > 0.0
+    np.testing.assert_allclose(np.asarray(b[6][:, -1]), np.asarray(a[4]), rtol=1e-12)

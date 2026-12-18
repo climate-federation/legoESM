@@ -45,9 +45,9 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
     acoustic_column_kernel,
     semi_implicit_acoustic_column_kernel,
-    sponge_profile,
     precompute_si_tridiag_bands,
 )
+from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2 as _lasd_cs2
 from legoesm.atmosphere.physics.turbulence.vreman import (

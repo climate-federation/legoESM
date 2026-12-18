@@ -231,7 +231,7 @@ def _run_np(ctx, eta, *, hydrostatic, k_split=1, n_split=2, zvir=0.0,
 
 def _run_jax(jctx, eta, *, hydrostatic, k_split=1, n_split=2, zvir=0.0,
              sphum_index=None, q_scale=1.0, batched=False, consv_te=0.0,
-             cfg=None):
+             cfg=None, w_limiter_heat_return=True):
     ak, bk, ptop = eta
     jst = state_3d_to_jax(_state(hydrostatic))
     # Tracer-major, matching this module's contract (nq entries, each
@@ -247,7 +247,8 @@ def _run_jax(jctx, eta, *, hydrostatic, k_split=1, n_split=2, zvir=0.0,
                                  **_common(ptop, ak, bk, hydrostatic,
                                            k_split, n_split),
                                  **_moist(zvir, sphum_index), **_extra,
-                                 cfg=cfg, dp2_seam_blend=False)
+                                 cfg=cfg, dp2_seam_blend=False,
+                                 w_limiter_heat_return=w_limiter_heat_return)
 
 
 def _out_state(got):
@@ -864,10 +865,22 @@ def test_gradient_through_a_whole_step_is_finite(jctx, eta):
 
 
 @pytest.mark.parametrize("hydrostatic", [True, False])
-def test_batched_matches_loop(jctx, eta, hydrostatic):
-    loop = _run_jax(jctx, eta, hydrostatic=hydrostatic, k_split=2)
+@pytest.mark.parametrize("heat_return", [False, True])
+def test_batched_matches_loop(jctx, eta, hydrostatic, heat_return, monkeypatch):
+    real_remap = jdyn.lagrangian_to_eulerian
+    seen = []
+
+    def checked_remap(**kw):
+        assert kw["w_limiter_heat_return"] is heat_return
+        seen.append(heat_return)
+        return real_remap(**kw)
+
+    monkeypatch.setattr(jdyn, "lagrangian_to_eulerian", checked_remap)
+    loop = _run_jax(jctx, eta, hydrostatic=hydrostatic, k_split=2,
+                    w_limiter_heat_return=heat_return)
     bat = _run_jax(jctx, eta, hydrostatic=hydrostatic, k_split=2,
-                   batched=True)
+                   batched=True, w_limiter_heat_return=heat_return)
+    assert len(seen) >= 2  # both execution paths actually reached the remap
     # nsplt/nsplt_exceeded ride along: the tracer arm's schedule is
     # exact arithmetic on exact max-reductions, so it must agree too.
     keys = ["state", "press", "q", "omga", "nsplt",

@@ -901,9 +901,14 @@ class CGridLatLonShallowWaterModel(IntegrationMixin):
             # end-of-step ``cast_pytree(..., "storage")`` rounds back
             # to fp32 once instead of compounding fp32 quantization
             # every step.
+            # No positivity clamp after the correction (#2841): a clamp
+            # would add mass routed to no sink after the total already
+            # matches the target, and is a hard switch on traced state.
+            # Mass (``∫ h dA``) is the conserved quantity; the uniform
+            # correction closes it exactly.  A negative depth here (from
+            # the dynamics, or from a uniform correction larger than a
+            # near-dry cell's depth) is left visible, not hidden.
             h_fixed = state_new.h + correction
-            # Re-clamp after mass correction to prevent negative depth
-            h_fixed = jnp.maximum(h_fixed, 0.0)
             state_new = state_new._replace(h=h_fixed)
 
         # #2704: the returned terrain IS the input terrain, bit for bit

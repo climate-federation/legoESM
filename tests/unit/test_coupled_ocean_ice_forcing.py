@@ -27,6 +27,18 @@ import unittest
 import jax.numpy as jnp
 
 
+def _with_real_ice_frac(stub):
+    """Bind the driver's REAL sea-ice fraction methods onto a stub self.
+
+    ``_assemble_ocean_forcing`` reads the ice concentration through
+    ``self._ocean_ice_concentration`` -> ``self._slab_open_water_frac``; the
+    stub runs that code, not a stand-in."""
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    for name in ("_ocean_ice_concentration", "_slab_open_water_frac"):
+        setattr(stub, name, types.MethodType(getattr(CoupledESMDriver, name), stub))
+    return stub
+
+
 def _fake_tile(shape, *, lhflx=50.0, tau_x=0.0, tau_y=0.0):
     """Minimal ocean-tile response with the fields ``_assemble`` reads."""
     z = jnp.zeros(shape)
@@ -96,7 +108,8 @@ def _assemble(conc, prev, *, precip=2.0e-5, lhflx=50.0, tau_x=0.0, ice_config=No
         "legoesm.coupler.coupler.ocean_tile_response",
         return_value=_fake_tile(shape, lhflx=lhflx, tau_x=tau_x),
     ):
-        return CoupledESMDriver._assemble_ocean_forcing(stub, atm_forcing)
+        return CoupledESMDriver._assemble_ocean_forcing(
+            _with_real_ice_frac(stub), atm_forcing)
 
 
 class TestOceanIceForcing(unittest.TestCase):
@@ -223,7 +236,8 @@ class TestOceanIceForcing(unittest.TestCase):
             "legoesm.coupler.coupler.ocean_tile_response",
             return_value=_fake_tile(shape),
         ):
-            sf, _ = CoupledESMDriver._assemble_ocean_forcing(stub, atm_forcing)
+            sf, _ = CoupledESMDriver._assemble_ocean_forcing(
+                _with_real_ice_frac(stub), atm_forcing)
         q_open = 300.0 * (1.0 - 0.06) + 350.0 - 400.0 - 10.0 - 50.0
         self.assertTrue(bool(jnp.allclose(sf.q_net, q_open, atol=1e-9)))
 

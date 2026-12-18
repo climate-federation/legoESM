@@ -26,6 +26,11 @@ c_vd = c_pd - R_d               # Specific heat at constant volume [J/(kg*K)] = 
 kappa = R_d / c_pd              # Poisson constant R_d/c_pd (~0.2857)
 p_ref = 1.0e5                   # Reference pressure [Pa] (1000 hPa)
 p_atm_std = 101325.0            # Standard atmosphere [Pa] (1013.25 hPa)
+# ICON reference atmosphere (mo_vertical_grid / icon4py constants.py):
+# T(z) = (T0 - dT) + dT exp(-z/H), surface pressure p_atm_std.
+icon_ref_t0sl_bg = 288.15       # Sea-level temperature of the ICON reference state [K]
+icon_ref_del_t_bg = 75.0        # T(sea level) - asymptotic stratospheric T [K]
+icon_ref_h_scal_bg = 10000.0    # Height scale of the ICON reference state [m]
 
 # ==============================================================================
 # Water Thermodynamics
