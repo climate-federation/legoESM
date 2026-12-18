@@ -95,6 +95,16 @@ def _driver(tmpdir, days, **kw):
     return d
 
 
+def test_speedy_default_ic_is_not_announced_as_isothermal_2853(tmp_path, caplog):
+    """#2853: SPEEDY seeds its own lapse-rate rest atmosphere (T_init is not
+    read), so the isothermal-placeholder warning must not fire."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="legoesm.driver"):
+        _driver(tmp_path / "w", 1.0)
+    assert not [r for r in caplog.records
+                if r.getMessage().startswith("ic='default':")]
+
+
 def test_model_driver_runs_speedy(tmp_path):
     """The ModelDriver time loop runs the SPEEDY dycore end to end (gray
     physics through the spectral lane's forcing_data path)."""

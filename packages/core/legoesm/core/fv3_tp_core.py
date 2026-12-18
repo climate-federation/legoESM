@@ -433,11 +433,54 @@ def copy_corners(q, npx: int, npy: int, dir_: int, bounded_domain: bool,
         f"a third value would silently return q unrotated)")
 
 
+def _wet_ppm8_edges(qs, ws):
+    """OCEAN-ONLY, no FV3 counterpart: the hord-8 (``iord == 8``) edge
+    perturbations ``(bl, br)`` of each cell from a WET-ONLY stencil.
+
+    ``qs(k)`` / ``ws(k)`` return the values / wet flags of the neighbour at
+    offset ``k`` (``-2..2``) along the sweep for every cell of the run.  A
+    dry neighbour takes the value of the cell next to it on the wet side
+    (zero-gradient at the wall, the masked-neighbour rule of MOM6's tracer
+    PPM): ``S(+1) = q(c+1)`` if wet else ``q(c)``; ``S(+2) = q(c+2)`` if
+    ``c+1`` and ``c+2`` are wet else ``S(+1)``; symmetric on the left.  The
+    monotone slopes ``dm``, edge values ``al`` and the ``|2 dm|`` limiter
+    are then the kernel's own expressions (tp_core.F90:527-545) in the same
+    operation order, so an all-wet stencil gives bit-identical ``bl``/``br``.
+    """
+    q0 = qs(0)
+    p1 = jnp.where(ws(1), qs(1), q0)
+    p2 = jnp.where(ws(1) & ws(2), qs(2), p1)
+    m1 = jnp.where(ws(-1), qs(-1), q0)
+    m2 = jnp.where(ws(-1) & ws(-2), qs(-2), m1)
+
+    def dmf(qm, qc, qp):
+        xt = 0.25 * (qp - qm)
+        return jnp.copysign(
+            jnp.minimum(
+                jnp.minimum(jnp.abs(xt),
+                            jnp.maximum(jnp.maximum(qm, qc), qp) - qc),
+                qc - jnp.minimum(jnp.minimum(qm, qc), qp)),
+            xt)
+
+    dmm, dm0, dmp = dmf(m2, m1, q0), dmf(m1, q0, p1), dmf(q0, p1, p2)
+    al_l = 0.5 * (m1 + q0) + R3 * (dmm - dm0)
+    al_r = 0.5 * (q0 + p1) + R3 * (dm0 - dmp)
+    xt = 2.0 * dm0
+    bl = -jnp.copysign(jnp.minimum(jnp.abs(xt), jnp.abs(al_l - q0)), xt)
+    br = jnp.copysign(jnp.minimum(jnp.abs(xt), jnp.abs(al_r - q0)), xt)
+    return bl, br
+
+
 def xppm(q, c, iord: int, is_: int, ie: int, isd: int, ied: int,
          jfirst: int, jlast: int, jsd: int, jed: int, npx: int, npy: int,
          dxa, bounded_domain: bool, grid_type: int, lim_fac: float, *,
-         duogrid: bool = False):
+         duogrid: bool = False, wet=None):
     """JAX twin of ``fv3_native_d_sw.xppm`` (tp_core.F90:308-681).
+
+    ``wet`` (default ``None`` = the certified kernel): OCEAN-ONLY 0/1 cell
+    mask shaped like ``q``; ``iord == 8`` only, duo lane only.  Each cell's
+    edge perturbations come from a wet-only stencil
+    (:func:`_wet_ppm8_edges`), so no reconstruction reads a dry cell.
 
     Functional: the NumPy lane writes ``flux`` in place; this twin
     RETURNS it.  Declared Fortran bounds, matching tp_core.F90:313-320
@@ -736,7 +779,19 @@ def xppm(q, c, iord: int, is_: int, ie: int, isd: int, ied: int,
     w_b = _rng(is1, ie1, o_b, n_b, "xppm bl/br mono")
     dq = _nn((n_dq, nj))
 
-    if iord == 8:                                           # :539-545
+    if wet is not None:
+        if iord != 8 or edge_arm:
+            raise ValueError("xppm: the wet-only (ocean) reconstruction is "
+                             "implemented for iord == 8 on the duo lane only")
+        if jnp.shape(wet) != q.shape:
+            raise ValueError(f"xppm: wet must be {q.shape}")
+        wb = jnp.asarray(wet) > 0.5
+        bl_m, br_m = _wet_ppm8_edges(
+            lambda k: q_w(is1 + k, ie1 + k),
+            lambda k: wb[_rng(is1 + k, ie1 + k, isd, n_q, "xppm wet i"), :])
+        bl = bl.at[w_b, :].set(bl_m)
+        br = br.at[w_b, :].set(br_m)
+    elif iord == 8:                                         # :539-545
         xt = 2.0 * dm_w(is1, ie1)
         bl = bl.at[w_b, :].set(-jnp.copysign(
             jnp.minimum(jnp.abs(xt), jnp.abs(al_w(is1, ie1) - q_w(is1, ie1))),
@@ -895,8 +950,11 @@ def xppm(q, c, iord: int, is_: int, ie: int, isd: int, ied: int,
 def yppm(q, c, jord: int, ifirst: int, ilast: int, isd: int, ied: int,
          js: int, je: int, jsd: int, jed: int, npx: int, npy: int, dya,
          bounded_domain: bool, grid_type: int, lim_fac: float, *,
-         duogrid: bool = False):
+         duogrid: bool = False, wet=None):
     """JAX twin of ``fv3_native_d_sw.yppm`` (tp_core.F90:684-1102).
+
+    ``wet``: the OCEAN-ONLY wet-only reconstruction of :func:`xppm`, along
+    j (mask shaped like ``q``; ``jord == 8``, duo lane only).
 
     Functional: RETURNS ``flux``.  Declared Fortran bounds (the oracle
     passes the FULL ``cry``/``dya`` and this routine takes the ``i``
@@ -1180,7 +1238,19 @@ def yppm(q, c, jord: int, ifirst: int, ilast: int, isd: int, ied: int,
     w_b = _rng(js1, je1, o_b, n_b, "yppm bl/br mono")
     dq = _nn((ni, n_dq))
 
-    if jord == 8:                                           # :979-987
+    if wet is not None:
+        if jord != 8 or edge_arm:
+            raise ValueError("yppm: the wet-only (ocean) reconstruction is "
+                             "implemented for jord == 8 on the duo lane only")
+        if jnp.shape(wet) != q.shape:
+            raise ValueError(f"yppm: wet must be {q.shape}")
+        wb = jnp.asarray(wet) > 0.5
+        bl_m, br_m = _wet_ppm8_edges(
+            lambda k: q_w(js1 + k, je1 + k),
+            lambda k: wb[:, _rng(js1 + k, je1 + k, jsd, n_qj, "yppm wet j")])
+        bl = bl.at[:, w_b].set(bl_m)
+        br = br.at[:, w_b].set(br_m)
+    elif jord == 8:                                         # :979-987
         xt = 2.0 * dm_w(js1, je1)
         bl = bl.at[:, w_b].set(-jnp.copysign(
             jnp.minimum(jnp.abs(xt), jnp.abs(al_w(js1, je1) - q_w(js1, je1))),
@@ -1545,8 +1615,12 @@ def fv_tp_2d(q, crx, cry, npx: int, npy: int, hord: int, xfx, yfx, dxa,
              ne_corner: bool, mfx=None, mfy=None, mass=None,
              nord: int | None = None, damp_c: float | None = None,
              damp_smag: float | None = None, damp_km=None, *,
-             duogrid: bool = False):
+             duogrid: bool = False, wet=None):
     """JAX twin of ``fv3_native_d_sw.fv_tp_2d`` (tp_core.F90:80-225).
+
+    ``wet`` (default ``None`` = the certified kernel): OCEAN-ONLY 0/1 cell
+    mask ``(isd:ied, jsd:jed)``, handed (windowed like ``q``) to all four
+    ``xppm``/``yppm`` calls so no PPM reconstruction reads a dry cell.
 
     Functional: RETURNS ``(q, fx, fy)``.  ``q`` is returned because
     ``copy_corners`` mutates its corner ghosts TWICE (dir 2 at
@@ -1604,9 +1678,13 @@ def fv_tp_2d(q, crx, cry, npx: int, npy: int, hord: int, xfx, yfx, dxa,
                          se_corner, nw_corner, ne_corner, duogrid=duogrid)
 
     # :142-143 -- yppm over the FULL i extent (ifirst=isd, ilast=ied).
+    if wet is not None:
+        wet = jnp.asarray(wet)
+        if wet.shape != q.shape:
+            raise ValueError(f"fv_tp_2d: wet must be {q.shape}")
     fy2 = yppm(q, cry, ord_in, isd, ied, isd, ied, js, je, jsd, jed,
                npx, npy, dya, bounded_domain, grid_type, lim_fac,
-               duogrid=duogrid)
+               duogrid=duogrid, wet=wet)
 
     # :145-155 -- fyy over (isd:ied, js:je+1) is the whole array; q_i
     # over (isd:ied, js:je).
@@ -1619,7 +1697,7 @@ def fv_tp_2d(q, crx, cry, npx: int, npy: int, hord: int, xfx, yfx, dxa,
     # matches, so the callee's c(i,j) is crx(i,j) over j = js..je.
     fx = xppm(q_i, crx[:, j_cw], ord_ou, is_, ie, isd, ied, js, je, jsd,
               jed, npx, npy, dxa, bounded_domain, grid_type, lim_fac,
-              duogrid=duogrid)
+              duogrid=duogrid, wet=None if wet is None else wet[:, j_cw])
 
     if not bounded_domain:                                  # :159-161
         q = copy_corners(q, npx, npy, 1, bounded_domain, bd, sw_corner,
@@ -1628,7 +1706,7 @@ def fv_tp_2d(q, crx, cry, npx: int, npy: int, hord: int, xfx, yfx, dxa,
     # :163-164 -- second xppm on the FULL j extent (jfirst=jsd).
     fx2 = xppm(q, crx, ord_in, is_, ie, isd, ied, jsd, jed, jsd, jed,
                npx, npy, dxa, bounded_domain, grid_type, lim_fac,
-               duogrid=duogrid)
+               duogrid=duogrid, wet=wet)
 
     # :166-174 -- fx1 spans is..ie+1 (all of fx2's i extent); q_j spans
     # is..ie.  fx1 is fully written before q_j reads it (two nests).
@@ -1640,7 +1718,7 @@ def fv_tp_2d(q, crx, cry, npx: int, npy: int, hord: int, xfx, yfx, dxa,
     # :176-177
     fy = yppm(q_j, cry, ord_ou, is_, ie, isd, ied, js, je, jsd, jed,
               npx, npy, dya, bounded_domain, grid_type, lim_fac,
-              duogrid=duogrid)
+              duogrid=duogrid, wet=None if wet is None else wet[i_cw, :])
 
     # ---------------- flux averaging (:179-224) -------------------
     fx2_x = fx2[:, j_cw]                       # fx2 over j = js..je

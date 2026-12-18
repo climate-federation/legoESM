@@ -371,6 +371,16 @@ class SurfaceLayerConfig(NamedTuple):
     # unstable smooth-join width (0 = the exact GFS step); bulk_flux constants.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
     gfs_unstable_join_width: float = GFS_UNSTABLE_JOIN_WIDTH
+    # MPAS bridge, sea_ice_flux_split on (#1320 stage 2): the bulk law of the
+    # ICE tile.  "ocean" = this (ocean) law and the non-land humidity law, as
+    # the split shipped (#2610); "tiled" = the tiled surface's ice law
+    # (``physics_pipeline.tiled_surface_tile_configs``: this law with
+    # bulk_scheme="constant", fresh saturation at the ice skin and surface
+    # pressure).  Read only by the MPAS bridge; unknown -> ValueError there.
+    # Set by ExperimentConfig.sea_ice_tile_law.  Appended last.
+    # ice_most: candidate fixed-roughness MOST/SHEBA with ice saturation
+    # and L_s(T). Awaiting observed-exchange validation before adoption.
+    sea_ice_tile_law: str = "ocean"
 
 
 class SmagorinskyConfig(NamedTuple):

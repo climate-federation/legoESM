@@ -11,7 +11,7 @@ enforced loudly here and at the component factory rather than assumed:
 * moist coupling is routed ONLY by ``FV3DuoConfig.moist`` (2026-09-24):
   it passes the oracle's ``zvir`` with tracer 0 as specific humidity and
   builds the moist IC; the default deck stays adiabatic (``zvir = 0``,
-  ``dp1`` never formed).  ``consv_te != 0`` is still refused by the core;
+  ``dp1`` never formed).  ``consv_te`` is opt-in (moist and negative arms are refused);
 * f64 is the DEFAULT and certified storage dtype (``storage_dtype``);
   the phase gates enforce dtype UNIFORMITY and ``step`` enforces the
   configured storage dtype at the boundary. fp32/mixed storage is
@@ -84,7 +84,8 @@ class FV3DuoConfig(NamedTuple):
     Defaults are the pinned oracle deck's resolved namelist
     (``full_step_oracle_parity.py``: k_split=1, n_split=8,
     kord_mt=9, kord_tm=-9, kord_tr=9). ``km`` must match ``eta``
-    (analytic: 5/10; cam6_l32: 32; fv3_l40: 40); a mismatch raises in
+    (analytic: 5/10; cam6_l32: 32; fv3_l40: 40; fv3_l64_gfs: 64); a mismatch
+    raises in
     :func:`duo_eta_table`, not at construction.
     """
     km: int = 5
@@ -124,6 +125,9 @@ class FV3DuoConfig(NamedTuple):
     #: Fortran-certified -- rung 4 gates it (rest states, DCMIP16 km=32).
     #: "fv3_l40": source-default FV3 L40 (fv_eta.F90:413-417,759-760);
     #: ptop=5000 Pa, standard var_hi/UKMO hybrid, km must be 40.
+    #: "fv3_l64_gfs": FV3's tabulated GFS L64 (fv_eta.F90 case (64),
+    #: npz_type 'gfs'; fv_eta.h a64gfs/b64gfs), ptop=20 Pa (0.2 hPa), km
+    #: must be 64; the high-top table that reaches ERA5's 1 hPa level.
     #: "dcmip2012_l30": DCMIP 2012 transport grid (App. F.3), km must be
     #: 30; explicitly selected by the DCMIP transport rows only.
     #: "dcmip2012_gw31_l10": DCMIP 2012 test 3-1 grid (App. F.3, constant-N
@@ -137,6 +141,8 @@ class FV3DuoConfig(NamedTuple):
     #: certified parity arms), so the DEFAULT stays False; the CAM6 deck
     #: sets it explicitly (decision B3, 2026-10-01).
     fill: bool = False
+    #: #2857: local signed KE-to-heat return; False recovers FV3 reference.
+    w_limiter_heat_return: bool = True
     #: d_sw5 divergence-damping ORDER and coefficient (sw_core.F90:1811
     #: ``dd8 = (da_min_c*d4_bg)**(nord+1)`` on ``divg_d`` every acoustic
     #: substep): nord=1 is del-4 (CAM6's ldiv4 class, FV3's own default),
@@ -211,6 +217,15 @@ class FV3DuoConfig(NamedTuple):
     #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
     #: (dyn_core's n_con = npz arm); both checked at construction.
     d_con: float = 0.0
+    #: Global total-energy correction; production enablement remains an
+    #: owner decision. Negative prescribed-flux and moist arms are refused.
+    consv_te: float = 0.0
+    #: KNOWN DIFFERENCE from non-USE_COND FV3 :985 when True: permit
+    #: heating in dry adiabatic NH. False with an active consv_te raises
+    #: there, where FV3 silently skips the heating.
+    consv_te_adiabatic: bool = False
+    #: NH target H=e+lid_pV (review 2026-12-16); False is literal FV3 e.
+    consv_te_include_lid: bool = True
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -297,6 +312,9 @@ def duo_eta_table(eta: str, km: int):
     ``"fv3_l40"``: exact default FV3 km40 data, see
     ``legoesm.core.fv3_native_eta`` (Zenodo 8327578, archive md5
     25b2f54c0a807275e1c4edf4aa41a197; tools/fv_eta.F90:413-417,759-760).
+    ``"fv3_l64_gfs"``: exact FV3 km64 ``npz_type='gfs'`` data (same
+    archive; tools/fv_eta.F90 ``case (64)``, tools/fv_eta.h
+    ``a64gfs``/``b64gfs``), lid at 20 Pa, 24 pure-pressure interfaces.
     ``"analytic"``: :func:`set_eta_analytic` (km in {5, 10}, raises
     otherwise).  ``"cam6_l32"``: the CAM6 L32 interface table, km == 32;
     the top 15 interfaces are pure pressure (bk exactly 0.0, so
@@ -321,6 +339,14 @@ def duo_eta_table(eta: str, km: int):
             raise ValueError(f"FV3DuoConfig(eta='fv3_l40') is the 40-level table; got km={km}")
         ak = np.asarray(FV3_L40_AK, dtype=np.float64)
         bk = np.asarray(FV3_L40_BK, dtype=np.float64)
+        return ak, bk, float(ak[0])
+    if eta == "fv3_l64_gfs":
+        from legoesm.core.fv3_native_eta import FV3_L64_GFS_AK, FV3_L64_GFS_BK
+        if km != 64:
+            raise ValueError(
+                f"FV3DuoConfig(eta='fv3_l64_gfs') is the 64-level table; got km={km}")
+        ak = np.asarray(FV3_L64_GFS_AK, dtype=np.float64)
+        bk = np.asarray(FV3_L64_GFS_BK, dtype=np.float64)
         return ak, bk, float(ak[0])
     if eta == "analytic":
         ak, bk, ptop, _ks = set_eta_analytic(km)
@@ -366,7 +392,8 @@ def duo_eta_table(eta: str, km: int):
         return fv3_sigma_eta_table(np.asarray(sig.sigma_half, dtype=np.float64))
     raise ValueError(
         f"FV3DuoConfig.eta={eta!r}: expected 'analytic', 'cam6_l32', "
-        f"'fv3_l40', 'dcmip2012_l30', 'dcmip2012_gw31_l10' or 'sigma'")
+        f"'fv3_l40', 'fv3_l64_gfs', 'dcmip2012_l30', 'dcmip2012_gw31_l10' "
+        f"or 'sigma'")
 
 
 def lon_modulated_tracer(sphum, agrid_lon, n: int, ng: int, iq: int):
@@ -610,9 +637,13 @@ class FV3DuoDynamicsModel:
             kord_tr=config.kord_tr,
             hydrostatic=config.hydrostatic,
             w_limiter=(None if config.hydrostatic else True),
+            w_limiter_heat_return=config.w_limiter_heat_return,
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
+            consv_te=config.consv_te,
+            consv_te_adiabatic=config.consv_te_adiabatic,
+            consv_te_include_lid=config.consv_te_include_lid,
             fill=config.fill, omega_diag=config.omega_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),
@@ -890,6 +921,42 @@ class FV3DuoDynamicsModel:
                                          jnp.inexact) else a),
             bundle)
         return self.to_windows(bundle) if self.window_layout else bundle
+
+    def nh_from_hydrostatic_bundle(self, bundle) -> dict:
+        """A hydrostatic six-face bundle (e.g. ``era5_to_fv3_duo_bundle``)
+        as this NH model's IC, by FV3's ``make_nh`` (``init_hydro.F90:
+        147-158``) exactly as :meth:`dcmip16_initial_state` builds it:
+        ``w`` is set to zero, ``delz`` comes from the bundle's own hydrostatic
+        column with the VIRTUAL temperature ``pt * (1 + zvir*q)`` (the
+        oracle builds delz before its moist pt division; ``pt`` here is
+        temperature), then this lane's ``p_var_nonhydrostatic`` and NH
+        carry.  The bundle must be built on this model's grid and ak/bk.
+        """
+        from legoesm.core.fv3_native_dcmip16_ic import make_nh_delz
+        cfg = self.config
+        if cfg.hydrostatic:
+            raise ValueError("nh_from_hydrostatic_bundle needs a "
+                             "hydrostatic=False model")
+        if bundle.get("nh") is not None or "delz" in bundle["state"]:
+            raise ValueError("nh_from_hydrostatic_bundle: the bundle is "
+                             "already non-hydrostatic")
+        n, ng = self.grid.n, self.grid.ng
+        ci = slice(ng, ng + n)
+        st = bundle["state"]
+        ptw = np.asarray(st["pt"])[:, ci, ci]
+        if self.zvir != 0.0:
+            ptw = ptw * (1.0 + self.zvir * np.asarray(bundle["q"][0])[:, ci, ci])
+        delz = jnp.asarray(make_nh_delz(np.asarray(st["delp"])[:, ci, ci],
+                                        ptw, self._ak[0]))
+        press = p_var_nonhydrostatic(
+            st["delp"], delz, st["pt"], ptop=self._ptop, akap=FV3_KAPPA,
+            n=n, ng=ng, km=cfg.km)
+        flat_ctx = (self._flat_ctx_jax if self.window_layout is not None
+                    else self._ctx_jax)
+        out = {**bundle, "press": press,
+               "state": {**st, "w": jnp.zeros_like(st["pt"]), "delz": delz},
+               "nh": build_nh_carry(flat_ctx, cfg.km, flat_ctx.hs6)}
+        return self.to_windows(out) if self.window_layout else out
 
     @property
     def sixface_halo_tables(self):

@@ -20,7 +20,6 @@ os.environ.setdefault("JAX_ENABLE_X64", "1")
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 jax.config.update("jax_enable_x64", True)
 
@@ -35,7 +34,7 @@ def _igw(land=False):
     from legoesm.ocean.experiments.inertia_gravity_wave import (
         InertiaGravityWaveConfig, create_initial_conditions)
 
-    grid = create_cubed_sphere(8)
+    grid = create_cubed_sphere(8, gnomonic="ed")
     z = create_ocean_z_star(n_levels=2, H_max=1000.0)
     s = create_initial_conditions("cubed_sphere", grid, z, InertiaGravityWaveConfig())
     if land:
@@ -50,7 +49,7 @@ def _igw(land=False):
     return grid, z, s
 
 
-def _model(grid, z, constant_preserving, staggering="a_grid", rk3=False, K_h=0.0):
+def _model(grid, z, constant_preserving, staggering="fv3_duo", rk3=False, K_h=0.0):
     from legoesm.ocean.state import OceanConfig
     from legoesm.ocean.dynamics.ocean_model import OceanModel
 
@@ -61,7 +60,7 @@ def _model(grid, z, constant_preserving, staggering="a_grid", rk3=False, K_h=0.0
     return OceanModel(grid, z, cfg)
 
 
-def _uniform_drift(constant_preserving, staggering="a_grid", rk3=False, land=False,
+def _uniform_drift(constant_preserving, staggering="fv3_duo", rk3=False, land=False,
                    K_h=0.0):
     """Max |S - 35| over wet cells after 10 steps; land cells hold S = 0."""
     grid, z, s = _igw(land)
@@ -78,8 +77,7 @@ def test_default_on():
     assert OceanConfig().tracer_advection_constant_preserving is True
 
 
-@pytest.mark.parametrize("staggering", ["a_grid", "c_grid"])
-def test_uniform_salinity_stays_uniform(staggering):
+def test_uniform_salinity_stays_uniform(staggering="fv3_duo"):
     assert _uniform_drift(True, staggering) < 1e-12
 
 
