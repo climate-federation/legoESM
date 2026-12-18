@@ -1392,15 +1392,23 @@ def _make_mpas_turbulence(
         # the land solved; a flux is what crosses the boundary.  Momentum and
         # the ocean/ice fraction keep the scheme's own bulk computation.
         _shf_land = (forcing.get("shflx_land") if forcing is not None else None)
+        _presc_tile = forcing is not None and forcing.get("prescribed_land_z0_m") is not None
+        _land_flux = None
+        # Latent heat WITHOUT a sensible heat (prescribed land, channels
+        # "ts_lh"): the land fraction's sensible heat stays the bulk value
+        # against the blended T_sfc, which over land carries the prescribed
+        # skin temperature.
+        _lhf_only = (forcing is not None and _shf_land is None
+                     and forcing.get("lhflx_land") is not None)
         # The coupler's ice/lake handback alone (an all-ocean run: no land
         # model, no land fluxes) enters the same injected-flux branch with
         # zero land terms; the land fraction must then be zero everywhere.
-        _hb_only = (_shf_land is None and forcing is not None
+        _hb_only = (_shf_land is None and not _lhf_only and not _presc_tile and forcing is not None
                     and forcing.get("shflx_hb") is not None)
         # The ice tile's law is evaluated only inside the injected-flux branch
         # with the split forcing; anywhere else it would be silently inert.
         if _ice_tile_law != "ocean" and not (
-                (_shf_land is not None or _hb_only)
+                (_shf_land is not None or _lhf_only or _hb_only or _presc_tile)
                 and forcing.get("sea_ice_frac") is not None):
             raise ValueError(
                 f"sea_ice_tile_law={_ice_tile_law!r} selects the ice tile's "
@@ -1421,11 +1429,11 @@ def _make_mpas_turbulence(
                 "the land's own heat fluxes (forcing['shflx_land']) needs a "
                 "zero land fraction everywhere; this run has land, whose "
                 "share of the surface flux would be dropped.")
-        if _shf_land is not None or _hb_only:
+        if _shf_land is not None or _lhf_only or _hb_only or _presc_tile:
             if f_land is None and not _hb_only:
                 raise ValueError(
-                    "forcing['shflx_land'] requires f_land in the turbulence "
-                    "factory (make_physics f_land=...).")
+                    "forcing['shflx_land'] / ['lhflx_land'] require f_land in "
+                    "the turbulence factory (make_physics f_land=...).")
             if not _accepts_surface_flux:
                 raise ValueError(
                     f"turbulence scheme {scheme_name!r} cannot be handed the "
@@ -1447,7 +1455,7 @@ def _make_mpas_turbulence(
             # supplies.  Same humidity law as the blended path's ocean share.
             # T_sfc/q_sfc handed to the kernel itself stay the blended values:
             # with the flux injected the kernels do not recompute it.
-            _T_oc = forcing.get("T_sfc_ocean")
+            _T_oc = forcing.get("T_sfc_nonland") if _presc_tile else forcing.get("T_sfc_ocean")
 
             def _q_non_land(_T):
                 # The non-land surface humidity law (specific humidity, as
@@ -1576,15 +1584,33 @@ def _make_mpas_turbulence(
                 _us = jnp.sqrt(_mix(_us_i * _us_i, _us_w * _us_w))
                 _ev_bulk = _mix(_ev_ice, _evap_of(_lh_w, _T_wat_t))
                 _ice_flux = (_sh_ice, _lh_ice)
+            # The surface law as the bulk call saw it (before the blended
+            # water flux is pinned into ``step_config`` below).
+            _surface_cfg_bulk = step_config.surface
+            if _presc_tile:
+                from legoesm.atmosphere.physics.turbulence.surface_layer import land_tile_surface_cfg
+                from legoesm.thermo import prescribed_land_latent_heat
+                _T_land = jnp.asarray(forcing["T_sfc_land"], dtype=T_sfc.dtype).reshape(nCells)
+                _q_land = land_beta * saturation_specific_humidity(_T_land, p_s.reshape(nCells))
+                _tx_l, _ty_l, _sh_l, _lh_l, _us_l = surface_fluxes_at_lowest_level(
+                    u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
+                    _T_land, _q_land, rho[:, -1],
+                    land_tile_surface_cfg(_surface_cfg_bulk, forcing["prescribed_land_z0_m"]),
+                    z_full[:, -1] - z_half[:, -1])
+                _ev_l = _lh_l / charged_latent_heat("most", _T_land)
+                _lh_l = _ev_l * prescribed_land_latent_heat(
+                    _T_land, forcing["prescribed_land_phase_width_K"])
+
             if _hb_only:
                 # No land fluxes: zero where there is no land; NaN where a
                 # (traced, unguarded) mask has land, so a dropped land share
                 # surfaces instead of passing as a plausible flux (VOTED).
                 _zero_land = jnp.where(_fl > 0.0, jnp.nan, 0.0).astype(
                     q_sfc.dtype)
-            _lh_land = (_zero_land if _hb_only else jnp.asarray(
-                forcing["lhflx_land"], dtype=q_sfc.dtype).reshape(nCells))
-            if not _hb_only and forcing.get("evap_land") is None:
+            _lh_land = (_lh_l if _presc_tile and forcing.get("lhflx_land") is None
+                        else _zero_land if _hb_only else jnp.asarray(
+                            forcing["lhflx_land"], dtype=q_sfc.dtype).reshape(nCells))
+            if not _hb_only and not _presc_tile and forcing.get("evap_land") is None:
                 raise ValueError(
                     "MPAS land coupling: forcing['lhflx_land'] must come with "
                     "forcing['evap_land'] (the land's own water flux); inverting "
@@ -1595,8 +1621,9 @@ def _make_mpas_turbulence(
             # of the bulk charge,
             # taken BEFORE the heat blend), handed to the kernel as mass.  Land
             # values over pure-ocean cells may be NaN/undefined: masked out.
-            _ev_land = (_zero_land if _hb_only else jnp.asarray(
-                forcing["evap_land"], dtype=q_sfc.dtype).reshape(nCells))
+            _ev_land = (_ev_l if _presc_tile and forcing.get("evap_land") is None
+                        else _zero_land if _hb_only else jnp.asarray(
+                            forcing["evap_land"], dtype=q_sfc.dtype).reshape(nCells))
             _ev_land = jnp.where(_fl > 0.0, _ev_land, 0.0)
             _lh_land = jnp.where(_fl > 0.0, _lh_land, 0.0)   # 0 * NaN would poison the blend
             # Coupled column lane with the atmosphere owning land and open
@@ -1618,14 +1645,67 @@ def _make_mpas_turbulence(
             _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
             step_config = step_config._replace(surface=step_config.surface._replace(
                 prescribed_evap_kg_m2_s=_ev_blend))
-            _sh_land = (_zero_land if _hb_only else jnp.where(
+            if _lhf_only and forcing.get("T_sfc_ocean") is not None:
+                raise ValueError(
+                    "forcing['lhflx_land'] without ['shflx_land'] takes the "
+                    "land sensible heat from the bulk call, which "
+                    "forcing['T_sfc_ocean'] moves onto the ocean surface; the "
+                    "land share would get the ocean's sensible heat.")
+            _sh_land = (_sh_l if _presc_tile and _shf_land is None
+                        else _sh if _lhf_only else _zero_land if _hb_only else jnp.where(
                 _fl > 0.0, jnp.asarray(_shf_land, dtype=q_sfc.dtype).reshape(nCells), 0.0))
+            # Static glacier share of LAND area, evaluated on its own skin
+            # and saturation humidity. Positive heat is upward. The outer
+            # land fraction is applied once below, after this within-land mix.
+            # Missing roughness is refused; there is no ocean-law fallback.
+            _w_sheet = forcing.get("shflx_land_bulk_weight")
+            if _w_sheet is not None:
+                if _lhf_only:
+                    raise ValueError(
+                        "forcing['shflx_land_bulk_weight'] replaces a handed-"
+                        "over land sensible heat (forcing['shflx_land']); "
+                        "without one it would be ignored.")
+                _z0_sheet = forcing.get("shflx_land_bulk_z0")
+                if _z0_sheet is None:
+                    raise ValueError(
+                        "forcing['shflx_land_bulk_weight'] needs "
+                        "forcing['shflx_land_bulk_z0'] (roughness length [m] "
+                        "of the land-tile law used on that share).")
+                from legoesm.atmosphere.physics.turbulence.surface_layer import (
+                    land_tile_surface_cfg,
+                )
+                _w_sheet = jnp.asarray(_w_sheet, dtype=q_sfc.dtype).reshape(nCells)
+                _sh_sheet = surface_fluxes_at_lowest_level(
+                    u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
+                    jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells),
+                    saturation_specific_humidity(
+                        jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells), p_full_col[:, -1]),
+                    rho[:, -1],
+                    land_tile_surface_cfg(
+                        _surface_cfg_bulk,
+                        jnp.asarray(_z0_sheet, dtype=q_sfc.dtype)),
+                    z_full[:, -1] - z_half[:, -1],
+                )[2]
+                _sh_land = _w_sheet * _sh_sheet + (1.0 - _w_sheet) * _sh_land
+            elif forcing.get("shflx_land_bulk_z0") is not None:
+                raise ValueError(
+                    "forcing['shflx_land_bulk_z0'] is only consumed together "
+                    "with forcing['shflx_land_bulk_weight'].")
             _surface_flux = (
                 _tx, _ty,
                 _w_bulk * _sh + _fl * _sh_land + _hb_sh,
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
+            if _presc_tile:
+                # Land and non-land stress each own exactly one area share.
+                _tx_mix = (1.0 - _fl) * _tx + _fl * _tx_l
+                _ty_mix = (1.0 - _fl) * _ty + _fl * _ty_l
+                from legoesm.atmosphere.physics.turbulence.surface_layer import prescribed_into_surface_flux
+                _surface_flux = prescribed_into_surface_flux(
+                    _surface_flux, rho[:, -1], tau_x=_tx_mix, tau_y=_ty_mix)
+                _surface_flux = (*_surface_flux[:4], jnp.where(_fl > 0, _surface_flux[4], _us))
+                _land_flux = (_sh_land, _lh_land, _ev_land, _tx_l, _ty_l)
             # ``forcing["taumag_land"]`` (land_stress_from_land): the land
             # model's stress replaces the bulk (ocean-roughness) stress over the
             # land fraction, with ``taumag_land_valid`` (a land step has
@@ -1674,6 +1754,14 @@ def _make_mpas_turbulence(
                 "forcing['sea_ice_frac'] (sea_ice_flux_split) is only "
                 "consumed together with the land's own heat fluxes "
                 "(forcing['shflx_land']); without them it would be ignored.")
+        elif forcing is not None and (
+                forcing.get("shflx_land_bulk_weight") is not None
+                or forcing.get("shflx_land_bulk_z0") is not None):
+            raise ValueError(
+                "forcing['shflx_land_bulk_weight'] / ['shflx_land_bulk_z0'] "
+                "are only consumed together with the land's own sensible "
+                "heat (forcing['shflx_land']); without it they would be "
+                "ignored.")
         elif forcing is not None and forcing.get("taumag_land") is not None:
             raise ValueError(
                 "forcing['taumag_land'] (land-model surface stress) is only "
@@ -1923,6 +2011,11 @@ def _make_mpas_turbulence(
                 for _k, _v, _u in zip(
                     ("shflx_ow", "lhflx_ow", "evap_ow", "taux_ow", "tauy_ow"),
                     _ow_flux, ("W/m^2", "W/m^2", "kg/m^2/s", "Pa", "Pa"))}),
+            **({} if _land_flux is None else {
+                _k: state.p_s.replace(data=_v.reshape(p_s.shape), name=_k, units=_u)
+                for _k, _v, _u in zip(
+                    ("shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land"), _land_flux,
+                    ("W/m^2", "W/m^2", "kg/m^2/s", "Pa", "Pa"))}),
             **({} if _ice_flux is None else {
                 _k: state.p_s.replace(data=_v.reshape(p_s.shape),
                                       name=f"{_k}_turb", units="W/m^2")

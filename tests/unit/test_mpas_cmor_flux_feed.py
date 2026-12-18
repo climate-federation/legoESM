@@ -189,7 +189,10 @@ def _tend_with_extras():
         tauu_tofd=_f("tauu_tofd",17.), tauv_tofd=_f("tauv_tofd",18.),
         tofd_ke_heat=_f("tofd_ke_heat",19.),tofd_energy_residual=_f("tofd_energy_residual",20.),
         tofd_momentum_u_residual=_f("tofd_momentum_u_residual",21.),
-        tofd_momentum_v_residual=_f("tofd_momentum_v_residual",22.))
+        tofd_momentum_v_residual=_f("tofd_momentum_v_residual",22.),
+        shflx_land=_f("shflx_land", 23.0), lhflx_land=_f("lhflx_land", 24.0),
+        evap_land=_f("evap_land", 25.0), taux_land=_f("taux_land", 26.0),
+        tauy_land=_f("tauy_land", 27.0))
 
 
 # The ONE slot contract both producers build from (core.state).  Spelled out
@@ -224,7 +227,9 @@ _EXTRA_ORDER = ("lw_up_toa", "sw_up_toa", "sw_down_toa",
                 "rad_absorbed_above_top",
                 # slots 26-31: TOFD diagnostics (tofd_beljaars), None when off.
                 "tauu_tofd", "tauv_tofd", "tofd_ke_heat", "tofd_energy_residual",
-                "tofd_momentum_u_residual", "tofd_momentum_v_residual")
+                "tofd_momentum_u_residual", "tofd_momentum_v_residual",
+                # slots 32-36: prescribed-land tile exchange, None when off.
+                "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land")
 
 
 class TestSfcDiagContract:
@@ -283,7 +288,9 @@ class TestSfcDiagContract:
             else getattr(_pt, _k, None)
             for _k in MPAS_SFC_DIAG_EXTRA_KEYS)
         sfc = (_pt.sw_net_sfc, _pt.lw_net_sfc, _pt.precip) + _extras
-        assert len(sfc) == 32
+        assert len(sfc) == 37
+        assert [x.name for x in sfc[32:]] == [
+            "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land"]
         assert sfc[26].name == "tauu_tofd" and sfc[28].name == "tofd_ke_heat"
         assert sfc[10].name == "sw_up_toa_clr"   # rsutcs
         assert sfc[11].name == "lw_up_toa_clr"   # rlutcs
@@ -307,7 +314,7 @@ class TestSfcDiagContract:
         _pt = _tend_with_extras()
         _extras = tuple(getattr(_pt, _k, None) for _k in _EXTRA_ORDER)
         sfc_diag = (_pt.sw_net_sfc, _pt.lw_net_sfc, _pt.precip) + _extras
-        assert len(sfc_diag) == 32
+        assert len(sfc_diag) == 37
         # Consumer (_feed_mpas_cmip_accumulators): slot 3->rlut, 4->rsut,
         # 5->rsdt, 6->hfss, 7->hfls, 10->rsutcs, 11->rlutcs; slots 8/9 are
         # the _marshal_land_forcing downwelling pair.

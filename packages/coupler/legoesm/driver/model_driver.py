@@ -6002,6 +6002,57 @@ class ModelDriver:
                 _rebuilt = _rebuilt._replace(**_carry)
         return _rebuilt
 
+    def _load_prescribed_land(self, path, land_fraction):
+        """Regrid on the global mesh, then slice global cell IDs under MPI.
+
+        Only owned cells supply global land fractions; halos never contribute
+        twice. All ranks participate, including ranks with no owned land.
+        """
+        from legoesm.forcing.prescribed_land import load_prescribed_land
+        _pg = self._surface_data_grid()
+        _pf = np.asarray(land_fraction)
+        _pids = None
+        if self._voronoi_layout is not None:
+            from mpi4py import MPI as _MPI
+            _part = self._voronoi_layout.partition
+            _pids = np.asarray(_part.local_cells)
+            _owned = int(_part.n_owned_cells)
+            _pieces = _MPI.COMM_WORLD.allgather((_pids[:_owned], _pf[:_owned]))
+            _pg = self._grid_global
+            _pf = np.zeros(int(_pg.nCells), dtype=np.float64)
+            for _ids, _vals in _pieces:
+                _pf[_ids] = _vals
+        _pl = load_prescribed_land(
+            path, _pg, land_fraction=_pf)
+        if _pids is not None:
+            _pl = _pl._replace(**{
+                k: getattr(_pl, k)[:, _pids]
+                for k in ("ts", "hfss", "hfls", "albedo")
+                if getattr(_pl, k) is not None})
+        return _pl
+
+    def _surfdata_glacier_mask(self, surfdata_path: str):
+        """(ncol,) 1.0 on glacier-dominant columns of the surface data
+        regridded to the surface-data grid (land.boundary_data.glacier_mask),
+        else 0.0."""
+        if not surfdata_path:
+            raise ValueError(
+                "land_prescribed_ice_sheet_bulk_sensible is explicitly on but surfdata_path is "
+                "empty: the glacier map comes from it.  Pass --surfdata, or "
+                "set the option False.")
+        from legoesm.land.boundary_data import glacier_mask
+        from legoesm.land.global_surface_data import (
+            get_surfdata_preset, load_global_surface_data)
+        gsd = load_global_surface_data(
+            get_surfdata_preset("legoesm_surfdata")._replace(
+                surf_path=surfdata_path),
+            self._surface_data_grid() if self._voronoi_layout is None
+            else self._grid_global)
+        mask = glacier_mask(gsd).astype(np.float64)
+        if self._voronoi_layout is not None:
+            mask = mask[np.asarray(self._voronoi_layout.partition.local_cells)]
+        return jnp.asarray(mask)
+
     def _surfdata_land_albedo(self, surfdata_path: str, lat_albedo):
         """Static land albedo field from harmonized surface data.
 
@@ -7020,6 +7071,7 @@ class ModelDriver:
             "aerosol_ccn_file",
             "volcanic_aerosol_file",
             "land_mask_path",
+            "land_prescribed_flux_file",
             "geography",
             "ic_path",
         )
@@ -14363,7 +14415,7 @@ class ModelDriver:
         # beta throttles the land-fraction surface humidity inside the MPAS
         # turbulence factory (closure const); the lapse adjusts the T_sfc
         # forcing anchor below.  Both default OFF => byte-identical builds.
-        _land_beta = float(getattr(cfg, "land_beta", 1.0))
+        _land_beta = 1.0 if cfg.land_beta is None else float(cfg.land_beta)
         # Phase 2b (#1312): traced per-cell beta_soil replaces the static
         # knob over land; the turbulence factory then needs f_land even when
         # the static knob is at its neutral 1.0.
@@ -14373,6 +14425,66 @@ class ModelDriver:
         _f_land_cells = None
         if self._f_land is not None:
             _f_land_cells = jnp.asarray(self._f_land).reshape(-1)
+        # Prescribed land (atmosphere-only AMIP; land_prescribed_channels):
+        # the file's climatology stands in for the land model on the land
+        # model's own hand-off channels (T_sfc and sfc_albedo blends over the
+        # land fraction, forcing["shflx_land"] / ["lhflx_land"] /
+        # ["evap_land"]).  "off" leaves every path below untouched.
+        _land_presc_mode = cfg.land_prescribed_channels
+        _land_presc_on = _land_presc_mode != "off"
+        # Modes that hand the boundary layer the file's latent heat (and, for
+        # "ts_fluxes", its sensible heat): the turbulence factory then needs
+        # the land fraction, exactly as for the interactive land's handoff.
+        _land_presc_fluxes = _land_presc_mode in ("ts_lh", "ts_fluxes")
+        _land_presc_sh = _land_presc_mode == "ts_fluxes"
+        self._land_presc = None
+        _ice_sheet_bulk_w = None
+        _ice_sheet_bulk_z0 = None
+        if _land_presc_on:
+            from legoesm.driver.config import (
+                resolve_land_prescribed_ice_sheet_bulk_sensible)
+            # Same collective verdict as the land_beta guard below: an
+            # ocean-only rank must not abort a run whose global mask has land.
+            _has_land = (_f_land_cells is not None
+                         and bool(jnp.any(_f_land_cells > 0.0)))
+            if self._voronoi_layout is not None:
+                from mpi4py import MPI as _MPI
+                _has_land = bool(
+                    _MPI.COMM_WORLD.allreduce(_has_land, op=_MPI.LOR))
+            if not _has_land:
+                raise ValueError(
+                    "land_prescribed_channels needs a land fraction to blend "
+                    "the prescribed land over, but none was loaded or it is "
+                    "all-zero globally.")
+            self._land_presc = self._load_prescribed_land(
+                str(cfg.land_prescribed_flux_file), _f_land_cells)
+            logger.info(
+                "  Prescribed land: %s (%d anchors; mode %s: skin temperature%s"
+                "; albedo %s; no land model)",
+                cfg.land_prescribed_flux_file,
+                int(self._land_presc.times_doy.size), _land_presc_mode,
+                {"ts": "; land fluxes from the bulk law against it",
+                 "ts_lh": " + the file's latent heat (sensible heat from the "
+                          "bulk law)",
+                 "ts_fluxes": " + the file's sensible and latent heat",
+                 }[_land_presc_mode],
+                "from the file" if self._land_presc.albedo is not None
+                else "unchanged (the file has none)")
+            if resolve_land_prescribed_ice_sheet_bulk_sensible(cfg):
+                # Static mask of glacier-dominant columns (validate_strict
+                # guarantees 'ts_fluxes'; the helper refuses an empty
+                # surfdata_path).
+                _ice_sheet_bulk_w = self._surfdata_glacier_mask(
+                    str(cfg.surfdata_path)).astype(self.state.p_s.data.dtype)
+                _ice_sheet_bulk_z0 = jnp.asarray(
+                    float(cfg.land_prescribed_ice_sheet_z0_m),
+                    dtype=self.state.p_s.data.dtype)
+                logger.info(
+                    "  Prescribed land: land-tile Monin-Obukhov sensible heat "
+                    "(z0 = %g m) on %d glacier-dominant cells of this rank "
+                    "(the file's flux elsewhere)",
+                    float(cfg.land_prescribed_ice_sheet_z0_m),
+                    int(np.asarray(_ice_sheet_bulk_w).sum()))
         if _land_beta != 1.0 or _land_lapse_K_m > 0.0:
             # Under MPI self._f_land is the RANK-LOCAL (owned+halo) field; an
             # ocean-only rank must not falsely abort a run whose GLOBAL mask
@@ -14621,7 +14733,8 @@ class ModelDriver:
                                 column_mesh=_column_mesh, need_rad=need_rad,
                                 f_land=(_f_land_cells
                                         if (_land_beta != 1.0
-                                            or _land_beta_soil_on)
+                                            or _land_beta_soil_on
+                                            or _land_presc_on)
                                         else None),
                                 land_beta=_land_beta,
                                 budget_ledger=_budget_ledger_on,
@@ -14962,6 +15075,8 @@ class ModelDriver:
                 "run without surface fluxes.")
         _sst_forcing = ((cfg.radiation != "none" or _sfc_bulk_coeffs is not None)
                         and self.get_sst_sic is not None)
+        if _land_presc_on and not _sst_forcing:
+            raise ValueError("prescribed land needs an active SST forcing anchor")
         _sst_day = None            # (nCells,) SST [K] of the last forcing day
         _sic_day = None            # (nCells,) ice fraction of the last forcing day
         _ice_skin_on = bool(getattr(cfg, "ice_skin_prognostic", False))
@@ -15111,6 +15226,8 @@ class ModelDriver:
                     _dst["T_sfc_rad"], _dst["sfc_emissivity"] = _Trad, _eps
                 if _ocean_sfc_on:
                     _dst["T_sfc_ocean"] = _ts_o
+                if _land_presc_on:
+                    _dst["T_sfc_nonland"] = _ts_o
                 if _ice_split_on:
                     # The two tiles of that same blend (#2573): the cover,
                     # the prognostic skin READ AT CALL TIME, and the SST.
@@ -15308,6 +15425,10 @@ class ModelDriver:
         # Open-water emissivity; sea ice and land use their own configured
         # values in _write_sfc_anchors and the interactive land blend below.
         _E_sfc_rad = float(phys_cfg.radiation.rrtmgp.sfc_emissivity)
+        _E_land_presc = cfg.emissivity_land
+        if _land_presc_on and _rad_scheme == "gray":
+            _E_sfc_rad = _E_land_presc = float(
+                phys_cfg.radiation.gray.sfc_emissivity)
         # Only rrtmgp / ecrad_ifs take a per-column emissivity; gray keeps
         # its scalar boundary and is not closed (vote V11b, 2-1).
         _land_rad_bc_on = _land_ml_on and _rad_scheme in ("rrtmgp", "ecrad_ifs")
@@ -16935,7 +17056,60 @@ class ModelDriver:
         # LEGOESM_DIGEST_EVERY_STEPS=N: per-step restart-set digest log
         # (bitwise gate of refactors); off by default
         _DIGEST_EVERY = int(os.environ.get("LEGOESM_DIGEST_EVERY_STEPS", "0"))
+
+        def _presc_land_arrays(_day):
+            """Prescribed-land channels at simulated day ``_day``: (skin T
+            [K], sensible heat or None, latent heat or None [W m-2, positive
+            UPWARD, into the atmosphere], water flux or None [kg m-2 s-1,
+            positive upward = hfls / phase-aware latent heat at ts], albedo or None), host
+            interpolation, then the lane's dtype."""
+            from legoesm.forcing.prescribed_land import prescribed_land_at_day
+            from legoesm.thermo import prescribed_land_latent_heat
+            _ts, _sh, _lh, _alb = prescribed_land_at_day(
+                self._land_presc, float(_day))
+            _dt_ = self.state.p_s.data.dtype
+            _ts = jnp.asarray(_ts, dtype=_dt_)
+            _alb = None if _alb is None else jnp.asarray(_alb, dtype=_dt_)
+            if not _land_presc_fluxes:
+                return _ts, None, None, None, _alb
+            _lh = jnp.asarray(_lh, dtype=_dt_)
+            return (_ts,
+                    jnp.asarray(_sh, dtype=_dt_) if _land_presc_sh else None,
+                    _lh, _lh / prescribed_land_latent_heat(
+                        _ts, cfg.land_prescribed_phase_width_K), _alb)
+
+        self._prescribed_land_budget = None
+        self._prescribed_land_budget_steps = 0
+        _presc_radiation_held = None
+        _land_presc_day = None
+        if _land_presc_on:
+            # Refreshed ONCE PER SIMULATED DAY at the day's start (a monthly
+            # climatology resolves nothing finer; a per-step host refresh
+            # measured 108 vs 61 s/day at 2 deg on the campaign branch), and
+            # seeded here so the very first step already blends it.
+            _land_presc_day = int(np.floor(
+                _DAY_ORIGIN + start_step * DT / 86400.0))
+            (_land_T_skin, _land_shflx_cells, _land_lhflx_cells,
+             _land_evap_cells, _land_albedo_cells) = _presc_land_arrays(
+                float(_land_presc_day))
+            # The published ts / tas read the land skin from here; without it
+            # they fall back to the ocean anchor over land.
+            self._land_T_skin_last = _land_T_skin
+
         for step in range(n_steps_total):
+            if _land_presc_on:
+                # Prescribed land: refresh at the START of the first step of
+                # each new simulated day, from the absolute step (the seed
+                # above is the same rule at start_step), so a restart on any
+                # step sees the same channels as the unbroken run.
+                _presc_day_now = int(np.floor(
+                    _DAY_ORIGIN + (start_step + step) * DT / 86400.0))
+                if _presc_day_now != _land_presc_day:
+                    _land_presc_day = _presc_day_now
+                    (_land_T_skin, _land_shflx_cells, _land_lhflx_cells,
+                     _land_evap_cells, _land_albedo_cells) = _presc_land_arrays(
+                        float(_land_presc_day))
+                    self._land_T_skin_last = _land_T_skin
             if step in _trace_edges:
                 jax.block_until_ready(self.state)
                 if _trace_on:
@@ -17286,13 +17460,42 @@ class ModelDriver:
                          _forcing["sfc_emissivity"]) = land_radiating_surface(
                             _T_rad_sea, _f_land_cells, _eps_sea,
                             _land_Trad_cells, _land_emis_cells)
+                elif _land_presc_on and "T_sfc" in _forcing:
+                    # Unlapsed ocean/ice anchor: land lapse never enters a coast's
+                    # non-land share. Thermal radiation blends emitted energy.
+                    _T_sea = _forcing["T_sfc_nonland"]
+                    _forcing["T_sfc"] = (
+                        (1.0 - _f_land_cells) * _T_sea
+                        + _f_land_cells * _land_T_skin)
+                    _T_rad_sea, _eps_sea = (
+                        (_T_sea, _E_sfc_rad) if _rad_scheme == "gray"
+                        else land_radiating_surface(
+                            _sst_day, _sic_day, _E_sfc_rad,
+                            _current_skin(), cfg.emissivity_ice))
+                    (_forcing["T_sfc_rad"],
+                     _forcing["sfc_emissivity"]) = land_radiating_surface(
+                        _T_rad_sea, _f_land_cells, _eps_sea,
+                        _land_T_skin, _E_land_presc)
+                    if _rad_scheme == "gray":
+                        # Gray has scalar emissivity. The two prescribed tiles
+                        # share it, so its equivalent T alone closes emitted LW.
+                        _forcing["T_sfc"] = _forcing.pop("T_sfc_rad")
+                        _forcing.pop("sfc_emissivity")
+                    _forcing["T_sfc_land"] = _land_T_skin
+                    _forcing["prescribed_land_z0_m"] = jnp.asarray(
+                        cfg.land_prescribed_z0_m, dtype=_land_T_skin.dtype)
+                    _forcing["prescribed_land_phase_width_K"] = jnp.asarray(
+                        cfg.land_prescribed_phase_width_K, dtype=_land_T_skin.dtype)
                 # Interactive land ALBEDO (same one-step lag as the skin T
                 # above): the multilayer tile's end-of-step albedo already
                 # carries the snow brightening and the dry-soil brightening, so
                 # this is how the snow-albedo feedback reaches radiation on
                 # this lane.  Re-blend against the day's ocean/ice albedo so
                 # only the land fraction is replaced.
-                if (_land_ml_on and _land_albedo_cells is not None
+                # Prescribed land: the file's albedo, when it has one, the same
+                # way.
+                if ((_land_ml_on or _land_presc_on)
+                        and _land_albedo_cells is not None
                         and _sea_albedo_day is not None
                         and "sfc_albedo" in _forcing):
                     _forcing["sfc_albedo"] = (
@@ -17310,6 +17513,17 @@ class ModelDriver:
                 # The land's OWN turbulent fluxes -- the actual coupling.
                 if _land_shflx_cells is not None:
                     _forcing["shflx_land"] = _land_shflx_cells
+                    _forcing["lhflx_land"] = _land_lhflx_cells
+                    _forcing["evap_land"] = _land_evap_cells
+                    if _ice_sheet_bulk_w is not None:
+                        # Prescribed 'ts_fluxes': land-tile-law sensible
+                        # heat on the glacier-dominant cells.
+                        _forcing["shflx_land_bulk_weight"] = _ice_sheet_bulk_w
+                        _forcing["shflx_land_bulk_z0"] = _ice_sheet_bulk_z0
+                        _forcing["T_sfc_glacier"] = _land_T_skin
+                elif _land_lhflx_cells is not None:
+                    # Prescribed 'ts_lh': latent heat and water alone; the
+                    # turbulence keeps its bulk sensible heat over land.
                     _forcing["lhflx_land"] = _land_lhflx_cells
                     _forcing["evap_land"] = _land_evap_cells
                 if _land_taumag_cells is not None:
@@ -17503,6 +17717,50 @@ class ModelDriver:
                         _led_accum = (_ls if _led_accum is None
                                       else _led_accum + _ls)
                         _led_nsteps += 1
+            if _land_presc_on:
+                from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
+                from legoesm.forcing.prescribed_land import prescribed_land_external_budget
+                _sd_p = self.model._sfc_diag
+                _keys_p = MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS
+                def _presc_diag(key):
+                    _value = _sd_p[_keys_p.index(key)]
+                    if _value is None:
+                        raise ValueError(f"prescribed land budget missing {key}")
+                    return jnp.asarray(_value.data).reshape(-1)
+                if _use_rad and _is_phys_step:
+                    _alb_p = (_land_albedo_cells if _land_albedo_cells is not None
+                              else _albedo_land_static if _albedo_land_static is not None
+                              else _forcing.get("sfc_albedo", phys_cfg.radiation.gray.sfc_albedo))
+                    # All-land cells take the (float32) solver's own net; in
+                    # mixed cells the prescribed sea absorbs the remainder.
+                    _sw_p = jnp.where(
+                        _f_land_cells >= 1.0, _presc_diag("sw_net_sfc"),
+                        _presc_diag("sw_down_sfc") * (1.0 - _alb_p))
+                    # The solver's surface emission (band Planck tables, not
+                    # exactly sigma T^4), shared by the tiles in proportion to
+                    # eps T^4: their net longwave sums to the solver's own.
+                    _eps_p = _forcing.get("sfc_emissivity", _E_land_presc)
+                    _T_p = _forcing.get("T_sfc_rad", _forcing["T_sfc"])
+                    _emit_p = (_eps_p * _presc_diag("lw_down_sfc")
+                               - _presc_diag("lw_net_sfc"))
+                    _lw_p = _E_land_presc * (
+                        _presc_diag("lw_down_sfc")
+                        - _emit_p / _eps_p * (_land_T_skin / _T_p) ** 4)
+                    _presc_radiation_held = (_sw_p, _lw_p)
+                if _presc_radiation_held is None:
+                    raise ValueError("prescribed land budget needs an initial radiation solve")
+                # Match the atmosphere's held radiation, even when daily land
+                # temperature/albedo refresh before the next radiation solve.
+                _sw_p, _lw_p = _presc_radiation_held
+                _entry_p = prescribed_land_external_budget(
+                    _f_land_cells, _presc_diag("evap_land"),
+                    _presc_diag("precip"), _presc_diag("shflx_land"),
+                    _presc_diag("lhflx_land"), _sw_p, _lw_p, DT,
+                    tau_x=_presc_diag("taux_land"), tau_y=_presc_diag("tauy_land"))
+                self._prescribed_land_budget = (
+                    _entry_p if self._prescribed_land_budget is None
+                    else self._prescribed_land_budget + _entry_p)
+                self._prescribed_land_budget_steps += 1
             # Prognostic ice skin: advance ONE model step (dt=DT) with the
             # freshly exported surface energy fluxes (sfc_diag slots
             # 0 sw_net, 1 lw_net [W/m^2, +into surface]; 6 shflx, 7 lhflx
@@ -18520,6 +18778,37 @@ class ModelDriver:
                 and (n_steps_total > 0 or not (
                     Path(self._output_dir) / "timeseries.npz").exists())):
             self._save_lightweight_timeseries(_ts, run_status, t_start)
+        if _land_presc_on and self._prescribed_land_budget is not None:
+            from legoesm.io.git_provenance import git_provenance
+            _budget_git = git_provenance(Path(__file__))
+            _suffix = ("" if self._voronoi_layout is None
+                       else f"_rank{self._voronoi_layout.rank}")
+            _owned_p = (len(_f_land_cells) if self._voronoi_layout is None
+                        else self._voronoi_layout.partition.n_owned_cells)
+            _budget_window = f"{start_step:09d}_{start_step + self._prescribed_land_budget_steps:09d}"
+            np.savez(self.output_dir / f"external_prescribed_land_budget_{_budget_window}{_suffix}.npz",
+                     entries=np.asarray(self._prescribed_land_budget)[:, :_owned_p],
+                     names=np.asarray(["E_land", "P_land", "hfss", "hfls", "radiation_down",
+                                       "external_water_gain", "external_energy_gain",
+                                       "external_x_impulse", "external_y_impulse"]),
+                     units=np.asarray(["kg m-2", "kg m-2", "J m-2", "J m-2", "J m-2",
+                                       "kg m-2", "J m-2", "Pa s", "Pa s"]),
+                     cell_area=np.asarray(self.grid.areaCell)[:_owned_p],
+                     source=np.asarray(cfg.land_prescribed_flux_file),
+                     mode=np.asarray(_land_presc_mode),
+                     phase_width_K=np.asarray(cfg.land_prescribed_phase_width_K),
+                     z0_m=np.asarray(cfg.land_prescribed_z0_m),
+                     land_beta=np.asarray(_land_beta),
+                     ice_sheet_bulk_sensible=np.asarray(_ice_sheet_bulk_w is not None),
+                     ice_sheet_z0_m=np.asarray(cfg.land_prescribed_ice_sheet_z0_m),
+                     surfdata_path=np.asarray(cfg.surfdata_path),
+                     start_day=np.asarray(_DAY_ORIGIN + start_step * DT / 86400.),
+                     step_dt_s=np.asarray(DT),
+                     start_step=np.asarray(start_step),
+                     n_steps=np.asarray(self._prescribed_land_budget_steps),
+                     run_status=np.asarray(run_status),
+                     git_commit=np.asarray(_budget_git.commit),
+                     git_dirty=np.asarray(_budget_git.dirty))
         return run_status
 
     # ==================================================================

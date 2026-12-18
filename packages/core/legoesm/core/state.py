@@ -233,6 +233,12 @@ class HydrostaticTendencies(NamedTuple):
     # ICON-NH column lane to move momentum / enthalpy with falling water.
     # None = not reported.  Appended LAST.
     sed_flux_half: Field | None = None
+    # Prescribed land exchange, per unit LAND area, for external accounting.
+    shflx_land: Field | None = None
+    lhflx_land: Field | None = None
+    evap_land: Field | None = None
+    taux_land: Field | None = None
+    tauy_land: Field | None = None
 
     # TOFD explicit solid-Earth sink and native energy-adjoint heat diagnostics.
     tauu_tofd: Field | None = None
@@ -304,6 +310,8 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # CAM old-wind atmospheric-sign diagnostics are NOT exported in this tuple.
     "tauu_tofd", "tauv_tofd", "tofd_ke_heat", "tofd_energy_residual",
     "tofd_momentum_u_residual", "tofd_momentum_v_residual",
+    # slots 32-36: prescribed-land tile exchange, atmospheric sign
+    "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their
