@@ -45,6 +45,10 @@ _MAX_RECORDS = 12
 # Coordinate regularity checks (numerical input tolerances, degrees for atol).
 _COORD_RTOL = 1e-5
 _COORD_ATOL_DEG = 1e-8
+# Each source cell is split n x n before flux deposition: with whole cells a
+# 1-degree file leaves 5 % of the interior land cells of the 40,962-cell mesh
+# without flux (uniform field rms error 39 %; 1.8 % at n = 8).
+_FLUX_SUBCELLS = 8
 
 
 class PrescribedLand(NamedTuple):
@@ -159,18 +163,31 @@ def load_prescribed_land(path: str, grid, *, land_fraction=None) -> PrescribedLa
     lat_r, lon_r = np.deg2rad(lat), np.deg2rad(lon)
     le = np.clip(cell_edges_1d(lat_r), -np.pi / 2, np.pi / 2)
     oe = cell_edges_1d(lon_r)
-    source_area = (constants.R_earth ** 2 * np.diff(np.sin(le))[:, None]
-                   * np.diff(oe)[None, :] * source_land)
     la, lo = np.meshgrid(lat_r, lon_r, indexing="ij")
     src_xyz = latlon_to_xyz(la.ravel(), lo.ravel())
+
+    def split(x):
+        return x.repeat(_FLUX_SUBCELLS, -2).repeat(_FLUX_SUBCELLS, -1)
+
+    def split_edges(e):
+        i = np.arange((e.size - 1) * _FLUX_SUBCELLS + 1) / _FLUX_SUBCELLS
+        return np.interp(i, np.arange(e.size), e)
+
+    le, oe = split_edges(le), split_edges(oe)
+    sub_area = (constants.R_earth ** 2 * np.diff(np.sin(le))[:, None]
+                * np.diff(oe)[None, :] * split(source_land))
+    sub_la, sub_lo = np.meshgrid(0.5 * (le[1:] + le[:-1]),
+                                 0.5 * (oe[1:] + oe[:-1]), indexing="ij")
+    sub_xyz = latlon_to_xyz(sub_la.ravel(), sub_lo.ravel())
     dst_xyz = latlon_to_xyz(np.asarray(grid.grid_lat).ravel(),
                            np.asarray(grid.grid_lon).ravel())
-    weights = source_area_deposition_weights(src_xyz, source_area, dst_xyz, area * f)
+    weights = source_area_deposition_weights(sub_xyz, sub_area, dst_xyz, area * f)
     cols = {}
     for v, arr in fields.items():
         if v in _UPWARD_FLUXES:
             cols[v] = np.asarray(jnp.stack([
-                apply_conservative_regrid(jnp.asarray(a).reshape(-1), weights) for a in arr]))
+                apply_conservative_regrid(jnp.asarray(split(a)).reshape(-1), weights)
+                for a in arr]))
         else:
             # Normalised masked interpolation: bilinear where land is sampled;
             # nearest LAND source only for target points beyond source coverage.

@@ -61,9 +61,11 @@ Zero-land source pixels never enter a land numerator. Fields on fractional
 source pixels are interpreted as values on their land portion; this does not
 reconstruct unavailable subpixel ERA5 tile fluxes. Temperature/albedo use normalised
 land-masked bilinear interpolation; gaps use nearest valid land samples.
-Fluxes use shared source-area deposition weights: each source land integral
-is assigned to its nearest target land centre, then divided by target land
-area. This conserves signed integrals to arithmetic roundoff, independently
+Fluxes use shared source-area deposition weights: each source cell is split
+8 x 8, and each part's land integral is assigned to its nearest target land
+centre, then divided by target land area. Whole source cells are not enough on
+the production mesh, whose spacing matches the 1-degree file: 5 % of interior
+land cells received no flux, and a uniform field had 39 % rms error (1.8 % now). This conserves signed integrals to arithmetic roundoff, independently
 of mismatch between source and target land areas. It is a **first-order point
 catchment approximation**, not exact polygon overlap or a constant-preserving
 interpolant. Uncovered target land catchments receive zero flux. Do not infer

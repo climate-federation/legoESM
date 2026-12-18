@@ -244,6 +244,32 @@ def test_coastal_remap_masks_ocean_and_closes_signed_integrals(tmp_path):
         np.testing.assert_array_equal(arr[:, f == 0], 0)
 
 
+def test_flux_remap_is_locally_uniform_when_spacings_match(tmp_path):
+    """A uniform flux stays uniform when source and mesh spacing are alike
+    (4.5 degrees here, the production ratio): depositing whole source cells
+    leaves some land cells with zero flux and others with several times it."""
+    from legoesm import constants
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    mesh = create_voronoi_mesh(subdivision_level=4, lloyd_iterations=2)
+    lat, lon = np.arange(-87.75, 90.0, 4.5), np.arange(2.25, 360.0, 4.5)
+    shape = (12, lat.size, lon.size)
+    up = {"units": "W m-2", "positive": "up"}
+    dims = ("time", "lat", "lon")
+    path = tmp_path / "coarse.nc"
+    xr.Dataset({"land_fraction": (dims[1:], np.ones(shape[1:]), {"units": "1"}),
+                "ts": (dims, np.full(shape, 280.0), {"units": "K"}),
+                "hfss": (dims, np.full(shape, -20.0), up),
+                "hfls": (dims, np.full(shape, 100.0), up)},
+               coords={"time": _MID, "lat": lat, "lon": lon}).to_netcdf(path)
+    area = np.asarray(mesh.areaCell)
+    pl = _load_prescribed_land(str(path), mesh, land_fraction=np.ones(area.size))
+    for got, flux in ((pl.hfss, -20.0), (pl.hfls, 100.0)):
+        np.testing.assert_allclose(
+            (got * area).sum(axis=1), flux * 4 * np.pi * constants.R_earth ** 2,
+            rtol=1e-12)
+        assert np.abs(got / flux - 1.0).max() < 0.15
+
+
 def test_phase_heat_hard_limit_and_water_energy_closure():
     import jax.numpy as jnp
     from legoesm import constants
