@@ -42,7 +42,8 @@ def test_synthesis_unique_scatter_value_and_gradient(n, n_lat, parity_flip):
 
     old_compiled = jax.jit(old).lower(coeffs).compile()
     new_compiled = jax.jit(new).lower(coeffs).compile()
-    np.testing.assert_array_equal(old_compiled(coeffs), new_compiled(coeffs))
+    old_value, new_value = old_compiled(coeffs), new_compiled(coeffs)
+    np.testing.assert_array_equal(old_value, new_value)
     objective = lambda fn, c: jnp.sum(jnp.abs(fn(c))**2)
     old_grad = jax.jit(jax.grad(lambda c: objective(old, c)))(coeffs)
     new_grad = jax.jit(jax.grad(lambda c: objective(new, c)))(coeffs)
@@ -60,7 +61,9 @@ def test_synthesis_unique_scatter_value_and_gradient(n, n_lat, parity_flip):
         record = dict(n_max=n, n_lat=n_lat, nlev=nlev, parity_flip=parity_flip,
                       backend=jax.default_backend(), devices=[str(d) for d in jax.devices()],
                       while_nodes={arm: hlo.count(' while(') for arm, hlo in texts.items()},
-                      value_parity='bitwise', gradient_parity='bitwise',
+                      value_parity='array_equal', gradient_parity='array_equal',
+                      byte_value_parity=np.asarray(old_value).tobytes() == np.asarray(new_value).tobytes(),
+                      byte_gradient_parity=np.asarray(old_grad).tobytes() == np.asarray(new_grad).tobytes(),
                       probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                       date_utc=datetime.now(timezone.utc).isoformat(), job=os.environ.get('SLURM_JOB_ID'))
         (out/f'{stem}.json').write_text(json.dumps(record, indent=2))

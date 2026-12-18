@@ -136,7 +136,8 @@ def main():
         for directory in (a.scatter_hint_dir, a.scatter_split_dir):
             series.append([read(f) for f in sorted(directory.glob('T63_*.json'))])
         if all(len(x) == 2 for x in series):
-            assert all(r['value_parity'] == r['gradient_parity'] == 'bitwise'
+            assert all(r['value_parity'] == r['gradient_parity'] and
+                       r['value_parity'] in ('array_equal', 'bitwise')
                        for rows in series for r in rows)
             fig, ax = plt.subplots(figsize=(9, 4))
             values = [statistics.mean(r['while_nodes']['old'] for r in series[0]),
@@ -146,7 +147,7 @@ def main():
                     'separate real/imag packing'], values, color=colors[:3])
             ax.set_ylim(0, max(values)*1.3)
             ax.set_ylabel('Optimized while nodes / synthesis call (count)')
-            ax.set_title('T63/L32 GPU: bitwise value and gradient parity in both parities')
+            ax.set_title('T63/L32 GPU: exact value and gradient parity in both parities')
             save(fig, 'isolated_transform_lowering.png', 'n=2 parity variants/implementation; not whole-step timing')
     pair = None
     if a.pair_dir:
