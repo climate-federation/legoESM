@@ -87,9 +87,16 @@ def main():
             ax.imshow(matrix, aspect="auto", cmap=ListedColormap([OKABE_ITO[7], OKABE_ITO[2]]), vmin=0, vmax=1)
             ax.set_yticks(range(len(zeros)), [f"{i}: {first[i]['path']}" for i in zeros], fontsize=7)
             ax.set_xticks(range(len(scenes)), [f"{np.datetime64('2015-01-01') + np.timedelta64(s['scene'][1], 'D')} 00 UTC" for s in scenes])
+            for row, values in enumerate(matrix):
+                for col, value in enumerate(values):
+                    ax.text(col, row, "NZ" if value else "0", ha="center", va="center", fontsize=9)
+            ax.set_xticks(np.arange(-.5, len(scenes), 1), minor=True)
+            ax.set_yticks(np.arange(-.5, len(zeros), 1), minor=True)
+            ax.grid(which="minor", color="white", linewidth=1)
+            ax.tick_params(which="minor", length=0)
         ax.set_xlabel("Scene (grey = exact zero; green = nonzero gradient)")
         ax.set_ylabel("Zero-based parameter leaf index and path")
-        save(fig, "zero_gradient_intersection.png", "Observed gradient reachability; no freeze decision", f"{len(scenes)} scenes")
+        save(fig, "zero_gradient_intersection.png", f"Observed exact-zero arrays ({len(zeros)} of {data['vg']['trainable_arrays']} shown); no freeze decision", f"{len(scenes)} scenes")
         with (a.out / "gradient_leaves.tsv").open("w") as fh:
             writer = csv.writer(fh, delimiter="\t")
             writer.writerow(["day2015", "index", "path", "finite", "nonzero", "max_abs_raw_gradient"])
