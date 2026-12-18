@@ -275,6 +275,41 @@ Guarantees and measured results (Held-Suarez T30L8, tracers q_v =
 
 ## ModelDriver integration
 
+### WB classical spectral trial (2026-12-18; opt-in, review pending)
+
+The WB builder accepts `spectral.dycore: speedy` (`spectral_pe` remains the
+default; unknown names raise). It reuses `speedy_startup` and
+`speedy_leapfrog_step` inside the existing stateful split-radiation rollout.
+The returned pure `SpeedyCarry`, physics state, radiation cache and step
+offset are threaded through multi-lead segments and truncated-adjoint cuts.
+There is no second SPEEDY implementation or optimizer invocation in the trial.
+
+Known differences in this trial are explicit:
+
+- The WB grid and L32 midpoint sigma coordinate are retained, not SPEEDY's
+  5/7/8-level tables. WB starts at sigma=0.01; modelled air is
+  `sum(dsigma) int ps/g = 0.99 int ps/g`. Budget source weights cover the same
+  domain. The full-column pressure diagnostic is not its storage inventory.
+- Common legoESM R, kappa, g, radius and rotation follow the existing
+  `bench_speedy_vs_spectral` configuration, rather than SPEEDY's constants.
+- Native SPEEDY del8 diffusion, top-level del2/drag, orographic temperature
+  correction and RAW filtering replace spectral PE's configured del4,
+  exponential filter, positivity pass and SI RK3 with three substeps. No
+  equivalent coefficients are silently chosen; they are different schemes.
+- SPEEDY physics is evaluated once per step at n-1 (at level0 for startup),
+  rather than at spectral PE's RK stages. The CAM6 factory, scheme selectors,
+  parameters, carried physics memory, forcing and radiation cadence are shared.
+- The paired whole-step probe uses its existing full-fp64 path in BOTH arms,
+  including radiation, with the original validated fp32 ERA5 records upcast.
+  This avoids replacing or relaxing the fp64 midpoint requirement to accept
+  production-policy fp32 geometry; it is not a production mixed-precision
+  timing claim. v9 and all defaults are unchanged.
+
+`docs/wb/reviews/2026-12-18_speedy_trial_plan.md` preregisters the trial.
+Do not infer production suitability from the selectable API: conservation,
+energy residual, whole-step timing and forecast evidence require their own
+measurements and independent review.
+
 `dycore.discretization="speedy"` with `grid.vertical_coord="speedy"` (nlev 5,
 7 or 8; `validate_strict` requires the pair) runs through the driver's
 spectral lane (`_run_spectral`).

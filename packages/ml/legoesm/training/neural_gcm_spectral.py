@@ -1242,11 +1242,21 @@ def spectral_rollout(
         and cached radiation tendency continues the step index, radiation
         cadence and clock, so two chained segments equal one rollout.
         ``return_rad_tendency`` appends the cached tendency to the return.
+    dycore, speedy_context
+        Explicit WB classical opt-in: ``spectral_pe`` (unchanged default) or
+        ``speedy`` with precomputed ``(SpeedyOperators, SpeedyDycoreConfig)``.
+        SPEEDY consumes/returns a pure ``SpeedyCarry`` in place of the state;
+        a fresh spectral state starts its leapfrog history. A chained caller
+        must pass that WHOLE carry, physics state, radiation cache and clock.
+        Physics runs once at SPEEDY's lag level. Native SPEEDY diffusion/RAW
+        replace the spectral PE integrator and post-step filters; CAM6
+        callables, forcing and radiation cadence are shared unchanged.
 
     Returns
     -------
-    SpectralHydrostaticState
-        State after n_steps * dt seconds.
+    SpectralHydrostaticState or SpeedyCarry
+        State/history after n_steps * dt seconds, with requested physics and
+        radiation outputs appended under the existing return flags.
     """
     integrator_name = pe_config.time_integrator
     if dycore not in ("spectral_pe", "speedy"):

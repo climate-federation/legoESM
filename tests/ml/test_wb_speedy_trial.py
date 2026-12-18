@@ -13,7 +13,7 @@ import pytest
 from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
 from legoesm.core.precision import PrecisionPolicy, set_policy
-from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis, sh_synthesis
+from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis, sh_synthesis, sh_synthesis_3d
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.training.neural_gcm_spectral import spectral_rollout
 
@@ -117,11 +117,20 @@ def test_coupled_budgets_and_energy_residual(case):
     history = state
     ps = rad = None
     expected = 0.
+    energy_source = 0.
     for i in range(3):
         lag = state if i == 0 else history.prev
         # Same actual source and lag pressure, not a perturbation of zero.
         gain = 1.0 + i * 0.1
         expected += dt * inventories(lag)[0] * 1e-10 * gain
+        ps_lag = jnp.exp(sh_synthesis(grid, lag.lnps_hat.data))
+        temp_lag = sh_synthesis_3d(grid, lag.T_hat.data)
+        heating = 1e-5*gain + 1e-6*(1.+(i//2)*2.*dt/86400.)
+        # Dry proxy: imposed sensible heating plus enthalpy of added water
+        # at its source levels. No latent/moist energy budget is implied.
+        power = ps_lag[..., None]*sigma.dsigma*(cfg.rgas/cfg.akap)*(
+            heating + temp_lag*1e-10*gain)
+        energy_source += dt*jnp.sum(power*grid.grid_area[..., None])/cfg.grav
         kw = {} if i == 0 else dict(
             phys_state_in=ps, rad_tendency_in=rad, step_offset=i)
         history, ps, rad = roll(case, history, n=1, return_phys_state=True,
@@ -156,6 +165,9 @@ def test_coupled_budgets_and_energy_residual(case):
                   passive_mass_residual_relative=passive_residual,
                   dry_energy_change_J=float(e1-e0),
                   dry_energy_change_relative=float((e1-e0)/e0),
+                  dry_proxy_energy_source_J=float(energy_source),
+                  dry_proxy_energy_residual_J=float(e1-e0-energy_source),
+                  dry_proxy_energy_residual_relative=float((e1-e0-energy_source)/e0),
                   scope='manufactured nonzero coupled physics; not CAM6 closure')
     if os.environ.get('WB_TRIAL_TEST_JSON'):
         from pathlib import Path
