@@ -34,3 +34,24 @@ unit test; CLI driver executes all cases and exports strict finite JSON.
 Budget: no prognostic/flux changes by observation; baseline arrays must agree
 with uninstrumented call to oracle test tolerance. Counterfactual outputs are
 not a production budget or proposed physics change.
+
+## Controlled perturbation — registered after baseline, before its run
+
+Baseline artifact: D/depth_baseline/cloud_depth.json, probe SHA 4397f0e283 +
+recorded source hash. At CAM L32 the trigger depth is 28206.857860088418 Pa
+(type 1); CUASCN retains base=20 but moves top=13 to 18, yielding
+11553.104615211516 Pa before reclassification (type 1 at ascent exit).
+Final type is 2. At sigma L32 initial depth=22159.375 Pa and post-ascent
+depth=18993.75 Pa; the top moves 5 to 6 at unchanged base=12.
+These observations identify the post-ascent depth comparison as the binding
+condition, rather than a shallow CUBASEN departure.
+
+One controlled counterfactual on CAM L32: in the diagnostic process only,
+change master RDEPTHS from 20000 to 10000 Pa. CUBASEN and CUASCN retain their
+own 20000 Pa constants and all inputs/host config stay identical. The initial
+master comparison still passes; only the post-ascent comparison changes value.
+CONFIRM if trigger type, ascent-entry active/type, ascent-exit base/top/type
+remain identical and final/wrapper type changes 2 -> 1. REFUTE if those upstream
+values change, final type stays 2, or input/config hashes differ. This is a
+causal diagnosis of classification only, not a proposal to change the split
+or an explanation of all grid-dependent parcel evolution.
