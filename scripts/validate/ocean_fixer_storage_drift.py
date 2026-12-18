@@ -141,13 +141,14 @@ def plot(a):
         for f in files:
             d = np.load(f)
             mode, err = str(d["mode"]), d["err"]
-            n = len(err)
+            n = len(d["series"]) - 1
             x = np.arange(1, n + 1)
             wm2 = constants.rho_ocean * constants.c_sw / (float(d["area"]) * float(d["dt"]))
             gm2 = constants.rho_ocean / float(d["area"])          # psu m^3 -> g salt / m^2
             for j, scale in enumerate((wm2, gm2)):
                 kw = dict(color=colour[mode], ls=ls, lw=1.5, label=f"{tag}, {mode}")
-                ax[0, j].plot(x, err[:, j] * scale, **kw)
+                if len(err):            # no calls with the fixer off
+                    ax[0, j].plot(x, err[:, j] * scale, **kw)
                 ser = d["series"][:, j] + (d["series"][:, 2] if j == 0 else 0.0)
                 ax[1, j].plot(x, np.abs(ser[1:] - ser[0]) * scale, **kw)
     ax[0, 0].set(title="Heat: error of each fixer call", ylabel="W m$^{-2}$ (ocean mean)")

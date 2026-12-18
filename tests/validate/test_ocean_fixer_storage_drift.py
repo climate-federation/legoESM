@@ -25,3 +25,12 @@ def test_sign_stats_separate_a_bias_from_noise():
     assert bias["same_sign"] == 1.0 and bias["coherence"] == 1.0
     assert noise["same_sign"] == 0.5 and noise["coherence"] == 0.0
     assert bias["rms"] == noise["rms"] == 2.0
+
+
+def test_plot_accepts_a_run_without_fixer_calls(tmp_path):
+    series = np.arange(12.0).reshape(3, 4)
+    for name, err in (("on", np.ones((2, 3))), ("off", np.empty((0, 3)))):
+        np.savez(tmp_path / name, err=err, series=series, area=1.0, dt=600.0, mode="mixed")
+    probe.main(["plot", "--main", str(tmp_path / "off.npz"), "--fix", str(tmp_path / "on.npz"),
+                "--out", str(tmp_path / "f.png")])
+    assert (tmp_path / "f.png").stat().st_size > 0
