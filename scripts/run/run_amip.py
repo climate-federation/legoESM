@@ -725,6 +725,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "coefficient, so treat this as a calibration knob. "
                              "Unlike --div-damp-scale / the del2+del4 viscosities, this "
                              "damps only the curl-free mode and leaves balanced flow alone.")
+    parser.add_argument("--mpas-ps-hyperdiff-scale", type=float, default=None,
+                        dest="mpas_ps_hyperdiff_scale",
+                        help="Multiplier on the MPAS hydrostatic dycore's fourth-order "
+                             "hyperdiffusion of SURFACE PRESSURE only (momentum "
+                             "hyperdiffusion untouched; composes with --hyperdiff-scale). "
+                             "1.0 = unchanged behaviour (default), 0 = term off. The "
+                             "tracer tendencies compensate moved layer mass; finite-step "
+                             "water and energy budgets still require fixer-off checks.")
     parser.add_argument("--energy-fixer",
                         action=argparse.BooleanOptionalAction,
                         default=_DYCORE_DEFAULTS.energy_fixer,
@@ -2597,6 +2605,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--ocean-flux-on-ocean-surface and the prognostic "
                              "ice skin are on); --no-... = one blended "
                              "surface.")
+    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most"),
+                        default=None, dest="sea_ice_tile_law",
+                        help="MPAS lane, --sea-ice-flux-split on: bulk law of "
+                             "the ice tile (#1320). 'ocean' = the ocean law "
+                             "and humidity on the ice skin too; 'tiled' = the "
+                             "tiled surface's ice law (constant-coefficient "
+                             "scheme, fresh saturation); 'ice_most' = candidate fixed "
+                             "ice roughness MOST/SHEBA with ice saturation and "
+                             "sublimation heat. Unset = the "
+                             "surface layer's own law (ocean).")
     parser.add_argument("--land-params-refresh", "--mpas-land-params-refresh",
                         action=_BoolOneSpelling, default=True,
                         dest="land_params_refresh",
@@ -3490,6 +3508,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
                                      if args.mpas_sponge_del2_top_factor is not None else 1.0),
         mpas_div_damp4_scale=(args.mpas_div_damp4_scale
                               if args.mpas_div_damp4_scale is not None else 0.0),
+        mpas_ps_hyperdiff_scale=(
+            args.mpas_ps_hyperdiff_scale
+            if args.mpas_ps_hyperdiff_scale is not None
+            else _DYCORE_DEFAULTS.mpas_ps_hyperdiff_scale),
         energy_fixer=args.energy_fixer,
         conservation_fixer=args.conservation_fixer,
         fix_mass=args.fix_mass,
@@ -3788,6 +3810,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_stress_from_land=args.land_stress_from_land,
         ocean_flux_on_ocean_surface=args.ocean_flux_on_ocean_surface,
         sea_ice_flux_split=args.sea_ice_flux_split,
+        sea_ice_tile_law=args.sea_ice_tile_law,
         land_params_refresh=args.land_params_refresh,
         mpas_qv_smooth_del2_m2s=(
             args.mpas_qv_smooth_del2_m2s

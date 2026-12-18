@@ -65,6 +65,11 @@ Review dispositions (PR #2828, 2026-12-11):
   closes at those masses; this does not certify moist full-host closure.
   The moist-host residual magnitude remains **UNMEASURED**; the earlier order
   estimate is not a measurement and is not an acceptance result.
+* Heat convention: the returned heat is `work / c_pd`, the dry heat capacity
+  the shared `ke_dissipation_heating` uses, so the budget closes in
+  `c_pd T + KE`. In a budget with a moist heat capacity `c_p(q)` the same `dT`
+  carries `c_p(q)/c_pd` times the kinetic energy removed. That excess is
+  **UNMEASURED** here and blocks turning the drag on by default.
 * At macmic N=1, enabling TOFD also moves radiation/GWD from the parallel
   start state onto the sequential post-macmic/TOFD state. An N=1 on/off pair
   therefore does not isolate drag. The sequencing test covers N=1 and N=2;
