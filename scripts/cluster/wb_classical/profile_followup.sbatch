@@ -55,6 +55,8 @@ if rejected(log.read_text()) or not report.is_file() or report.stat().st_size==0
     raise RuntimeError('collector gate rejected trace; no runtime verdict')
 print('PROFILE_COLLECTOR_GATE_COMPLETE',hashlib.sha256(log.read_bytes()).hexdigest(),flush=True)
 PY
+  # The collector and application have independent completion conditions.
+  test -s "$OUT/${arm}_rank0.json"
 }
 case "$ACTION" in
   gradients)
