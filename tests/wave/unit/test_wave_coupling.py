@@ -8,7 +8,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm import constants
 from legoesm.coupler.grid_remap import make_latlon_remapper, remap_field
 from legoesm.coupler.wave_coupling import (
     neutral_wind_10m,
@@ -36,7 +35,7 @@ def test_neutral_wind_matches_log_profile():
     z0 = jnp.asarray([[1e-4, 1e-4]])
     u10, v10 = neutral_wind_10m(tau_x, tau_y, rho, z0)
     speed = np.sqrt(0.1 / 1.2)
-    expected = speed / constants.kappa * np.log(10.0 / 1e-4)
+    expected = speed / 0.4 * np.log(10.0 / 1e-4)
     assert np.isclose(float(np.asarray(u10)[0, 0]), -expected, rtol=1e-5)
     assert np.isclose(float(np.asarray(u10)[0, 1]), 0.0, atol=1e-6)
     assert np.isclose(float(np.asarray(v10)[0, 1]), -expected, rtol=1e-5)
