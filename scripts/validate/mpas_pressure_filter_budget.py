@@ -163,8 +163,8 @@ def main():
         # Frozen moist part (vapour +L_v, ice -L_f): the positivity stage after
         # the fixer trades it against c_p*T when vapour refills condensate.
         latent = sum(coef * jnp.sum(weights[:, None] * s.tracers[k].data * layer) / constants.g
-                     for k, coef in (('q_v', constants.L_v), ('q_i', -constants.L_f),
-                                     ('q_s', -constants.L_f), ('q_g', -constants.L_f))
+                     for k, coef in (('q_v', constants.L_v), ('q_i', -constants.L_f),  # latent-ok: same constant reference L as core.conservation's positivity stage
+                                     ('q_s', -constants.L_f), ('q_g', -constants.L_f))  # latent-ok: same constant reference L as core.conservation's positivity stage
                      if k in s.tracers)
         return np.asarray([air - water, water, energy, latent])
 
