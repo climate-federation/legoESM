@@ -269,7 +269,7 @@ def _synthesis_legendre_gemm(
         )
         coeffs_sym = jnp.zeros(
             (2, n_max + 1, n_slots, nlev), dtype=coeffs.dtype,
-        ).at[parity, ms, n_slot, :].set(coeffs)
+        ).at[parity, ms, n_slot, :].set(coeffs, unique_indices=True)
         f_eo = _legendre_contract(
             "pmnl,pmnv->plmv", P_sym, coeffs_sym, _sh_gemm_bf16_enabled(),
         )  # (2, n_half, m, nlev)
@@ -281,7 +281,7 @@ def _synthesis_legendre_gemm(
     P_bym = _flat_to_bym(P, ms, ls, n_max)                 # (m, n, lat)
     coeffs_bym = jnp.zeros(
         (n_max + 1, n_max + 1, nlev), dtype=coeffs.dtype,
-    ).at[ms, ls, :].set(coeffs)                            # (m, n, nlev)
+    ).at[ms, ls, :].set(coeffs, unique_indices=True)        # (m, n, nlev)
     return _legendre_contract(
         "mnl,mnv->lmv", P_bym, coeffs_bym, _sh_gemm_bf16_enabled())  # (n_lat,n_max+1,nlev)
 
