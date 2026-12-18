@@ -318,7 +318,7 @@ def test_kernel_counter_explicit_loop_owner_and_planted_omission(kernel_dump):
 
 def test_speedy_matched_vg_identity_and_planted_failures():
     import copy
-    from scripts.plot.plot_wb_speedy_trial import validate_vg_pair
+    from scripts.plot.plot_wb_speedy_trial import validate_vg_pair, validate_vg_protocol
     keys = ('model_sha', 'deck_sha256', 'probe_sha256', 'parameters_and_sample_sha256',
             'grid', 'dt', 'segment_steps', 'adjoint_per_segment', 'scored_leads',
             'forecast_steps', 'precision_policy', 'hardware', 'devices',
@@ -333,6 +333,13 @@ def test_speedy_matched_vg_identity_and_planted_failures():
     b.update(resolved_dycore='speedy', warm_s=[2., 2.5, 3., 3.5, 4.],
              effective_xla_flags='--xla_dump_to=/b')
     assert validate_vg_pair(a, b)['whole_step_speedup'] == 2.
+    assert validate_vg_protocol(a | {'status': 'compiled'}, b | {'status': 'compiled'})
+    # Compiled metadata can establish protocol identity despite rejected
+    # gradients, but it cannot compare an arm/file against itself.
+    with pytest.raises(ValueError, match='distinct'):
+        validate_vg_protocol(a, copy.deepcopy(a))
+    with pytest.raises(ValueError, match='VG'):
+        validate_vg_protocol(a, b | {'argv': {'mode': 'fwd', 'fp64': True}})
     for key, bad in [('parameters_and_sample_sha256', 'wrong'),
                      ('hardware', 'different'), ('resolved_dycore', 'spectral_pe'),
                      ('warm_s', [2.]), ('gradient_leaves', [{'finite': False}]),

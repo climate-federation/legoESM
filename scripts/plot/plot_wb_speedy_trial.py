@@ -12,6 +12,10 @@ import statistics
 
 
 def validate_vg_protocol(a, b):
+    if (a['resolved_dycore'] != 'spectral_pe' or b['resolved_dycore'] != 'speedy'
+            or a['argv']['mode'] != 'vg' or b['argv']['mode'] != 'vg'
+            or a['argv']['fp64'] != b['argv']['fp64']):
+        raise ValueError('protocol requires distinct spectral_pe/speedy VG arms under the same policy')
     keys = ('model_sha', 'deck_sha256', 'probe_sha256', 'parameters_and_sample_sha256',
             'grid', 'dt', 'segment_steps', 'adjoint_per_segment', 'scored_leads',
             'forecast_steps', 'precision_policy', 'hardware', 'devices',
@@ -34,7 +38,7 @@ def validate_vg_pair(a, b):
     for name, row in [('spectral_pe', a), ('speedy', b)]:
         if (row['status'] != 'complete' or row['argv']['mode'] != 'vg'
                 or row['resolved_dycore'] != name or row['argv']['fp64'] != a['argv']['fp64']):
-            raise ValueError('pair requires distinct completed same-precision VG arms')
+            raise ValueError('pair requires distinct completed same-policy VG arms')
         if len(row['warm_s']) < 5 or not all(math.isfinite(x) and x > 0 for x in row['warm_s']):
             raise ValueError('pair requires at least five finite warm calls')
         grad = row['gradient_leaves']
