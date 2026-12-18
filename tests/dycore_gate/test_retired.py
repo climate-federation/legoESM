@@ -107,7 +107,9 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # identities/configs remain independently gated by test_factory_products.
 # Main 74fd0eda09 (2026-12-18, #2832): nu_del4_ps is multiplied by the new
 # mpas_ps_hyperdiff_scale, 1.0 by default; no other factory change.
-FROZEN_DRIVER_FACTORY_SOURCE = "37c894214c809cdd"
+# Main f8e60a3771 (2026-12-18, #2911): the FV3 column model passes
+# convection=config.convection to moisture_registry_for; no other change.
+FROZEN_DRIVER_FACTORY_SOURCE = "087a4b22bedd0e16"
 
 
 def driver_factory_source_hash() -> str:

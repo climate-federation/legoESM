@@ -90,10 +90,10 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         (3.1e-08, 1.6e-08)),
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
-        "C12L8 cfg=6c65bc04df"),
+        "C12L8 cfg=726f84fe48"),
     "ocean_latlon": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=8c1f2dc6ba"),
+        "36x72L8 cfg=3cef3cc19c"),
     # re-bound 2026-12-13 (main 7092460cda: shared (T,S) vertical-mixing
     # factorization); mass/heat-salt drifts identical to all 17 digits
     "ocean_mpas": (1e-13, 1e-13,
@@ -309,8 +309,8 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
     "nh_mpas": ("ico4L20 cfg=f1739246c9", "ico4L20 cfg=32f3d4255f"),
     "nh_plane": ("20x4x20 cfg=6bf2563fc1", "20x4x20 cfg=eff04ad080"),
     "nh_spectral": ("T21L20 cfg=33cf1a518e", "T21L20 cfg=699db8abb9"),
-    "ocean_cubed_sphere": ("C12L8 cfg=fbc066568f", "C12L8 cfg=6c65bc04df"),
-    "ocean_latlon": ("36x72L8 cfg=8289804014", "36x72L8 cfg=8c1f2dc6ba"),
+    "ocean_cubed_sphere": ("C12L8 cfg=fbc066568f", "C12L8 cfg=726f84fe48"),
+    "ocean_latlon": ("36x72L8 cfg=8289804014", "36x72L8 cfg=3cef3cc19c"),
     "ocean_mpas": ("ico3L8 cfg=83cbb92cb3", "ico3L8 cfg=8ad440c4f5"),
     "ocean_spectral": ("T21L8 aquaplanet cfg=019a58a251", "T21L8 aquaplanet cfg=245be681d3"),
     "pe_cubed_sphere": ("hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e4709d1ba5", "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e"),

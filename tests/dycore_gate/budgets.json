@@ -226,7 +226,7 @@
     "mass_rel_max": 2.5179149588727045e-08,
     "energy_rel_max": 2.5213374258474525e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=6c65bc04df"
+    "variant": "C12L8 cfg=726f84fe48"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
   },
@@ -248,7 +248,7 @@
     "mass_rel_max": 3.335583731358568e-15,
     "energy_rel_max": 1.2676005438452983e-14,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=8c1f2dc6ba"
+    "variant": "36x72L8 cfg=3cef3cc19c"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
   },
