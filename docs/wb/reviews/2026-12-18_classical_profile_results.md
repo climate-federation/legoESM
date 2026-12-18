@@ -118,6 +118,25 @@ Only our pending replaced trace job 29834430 was cancelled; all other jobs
 were left alone. The full three-scene gradient run remains 12/six steps on
 two GPUs; no leaves are removed or frozen.
 
+Two-GPU default-pool 29834429 also reached compilation but GPU0 failed to
+allocate a 58.40 GiB temp buffer; GPU1 stayed in a clique rendezvous waiting
+for it. Temp 62,705,614,336 bytes, arguments 183,411,160 bytes, outputs
+1,230,208 bytes. Querying only that allocation through srun showed 81920 MiB
+physical memory on each GPU, with 9005 MiB used on GPU0 and 61657 MiB on GPU1.
+Only this failed/stuck allocation was cancelled, terminal elapsed 53m46s.
+No gradient or timing verdict comes from it. Its compiler artifact is retained.
+
+The replacement full two-GPU run explicitly sets the installed allocator's
+`XLA_CLIENT_MEM_FRACTION=0.9`, removes the deprecated alias, and retains
+`XLA_PYTHON_CLIENT_PREALLOCATE=false`. Runtime sidecar 29835104 confirms it.
+Measured setup footprint plus required temp fits this pool and the physical
+devices; execution is still required to establish fit. Pool selection changes
+the compiler memory budget and may change rematerialization, so no isolated
+performance comparison to the failed default-pool compilation is made.
+Resource choice: Codex YES; Claude/GLM VOTE-PENDING. Budget before submission:
+2.5 expected / 4 capped GPU-hours, two GPUs for at most two hours. Only our
+off-job dependency was held/relinked/released to preserve sequential allocations.
+
 Remaining GPU measurements and final handoff are pending. Full-fp64 math,
 the seven leaf identities, multi-scene intersection, runtime launch counts,
 component seconds and the primal mismatch remain UNVERIFIED here.
