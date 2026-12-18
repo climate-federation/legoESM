@@ -42,7 +42,7 @@ def validate_vg_pair(a, b):
                           n=len(row['warm_s']), loss=row['loss'],
                           memory_bytes=row['executable_memory_bytes'])
     return dict(arms=rows, whole_step_speedup=rows['spectral_pe']['median_s']/rows['speedy']['median_s'],
-                scope='T63/L32 same-precision VG; exact sigma arrays and shared CAM6 configuration')
+                scope='T63/L32 same production precision policy; native SPEEDY fp64; exact sigma arrays and shared CAM6 configuration')
 
 
 def main():
@@ -78,7 +78,7 @@ def main():
     arms = [hlo['arms'][k] for k in ('fwd', 'vg')]
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     for ax, key, label in [(axes[0], 'synthesis_loop_count', 'Optimized synthesis while nodes (count)'),
-                           (axes[1], 'synthesis_kernels_with_loop_descendants', 'Static synthesis kernels / loss (upper bound)')]:
+                           (axes[1], 'synthesis_kernels_with_loop_descendants', 'Attributed synthesis kernels / loss (static schedule)')]:
         values = [r[key] if isinstance(r[key], int) else sum(x['kernels'] for x in r[key]) for r in arms]
         ax.bar(['FWD', 'VG'], values, color=colors[:2])
         ax.set_ylabel(label)
@@ -87,7 +87,7 @@ def main():
             ax.text(i, val, f'{val:,}', ha='center', va='bottom')
     runtime = arms[0].get('runtime_sha', 'UNSTAMPED')[:10]
     axes[0].set_title(f'Production T63 ({runtime}): VG retains three initial loops', fontsize=9)
-    axes[1].set_title('Counts cannot bound elapsed whole-step gain')
+    axes[1].set_title('Total-maximizing branches; no runtime/time bound', fontsize=9)
     save(fig, 'production_synthesis_loops.png', 'n=1 compiled module/arm; 2080 iterations/loop')
     for option, name in [(a.budgets, 'manufactured'), (a.cam6_budgets, 'cam6')]:
         if option is None or not option.is_file():

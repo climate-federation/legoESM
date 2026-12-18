@@ -27,7 +27,8 @@ def audit(hlo, seq, meta):
         if '_synthesis_legendre_gemm' in source:
             loops.append(dict(name=name, trips=trips.get(name), source=source,
                               instruction=line.strip()))
-    return dict(synthesis_loops=loops,
+    return dict(synthesis_count_scope='Attribution along total-kernel-maximizing conditional branches; not an independently maximized source bound or measured runtime count.',
+                synthesis_loops=loops,
                 synthesis_loop_count=len(loops),
                 synthesis_kernels_with_loop_descendants=[
                     r for r in expanded['sources'] if r['source'] == owner],

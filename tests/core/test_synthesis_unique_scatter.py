@@ -6,6 +6,7 @@ import pytest
 import os
 import json
 import hashlib
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -65,6 +66,9 @@ def test_synthesis_unique_scatter_value_and_gradient(n, n_lat, parity_flip):
                       byte_value_parity=np.asarray(old_value).tobytes() == np.asarray(new_value).tobytes(),
                       byte_gradient_parity=np.asarray(old_grad).tobytes() == np.asarray(new_grad).tobytes(),
                       probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                      gaussian_sha256=hashlib.sha256(Path(gg.__file__).read_bytes()).hexdigest(),
+                      gaussian_path=str(Path(gg.__file__).resolve()),
+                      runtime_sha=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                       date_utc=datetime.now(timezone.utc).isoformat(), job=os.environ.get('SLURM_JOB_ID'))
         (out/f'{stem}.json').write_text(json.dumps(record, indent=2))
         print('SYNTHESIS_PARITY_AND_LOWERING', json.dumps(record), flush=True)
