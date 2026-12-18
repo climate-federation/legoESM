@@ -234,6 +234,11 @@ def conservation_fixer_core(
 
     ``expected_dHeat`` / ``expected_dSalt`` are global external-forcing
     increments [K m^3 / PSU m^3]. Zero selects a closed tracer budget.
+
+    Corrected fields come back in the dtype of ``state_old``, the one the model
+    stores: a step that ran wider hands in float64 ``state_new``, and rounding
+    it after the fixer would undo the closure.  T is the exception when the
+    state carries ``heat_residual``, which keeps that rounding exactly.
     """
     mask = state_old.land_mask.data
     _M = "ocean_diagnostics"  # precision module for accumulations
@@ -264,7 +269,7 @@ def conservation_fixer_core(
         )
         vol_old, vol_new, ocean_area = reduce_fn(vol_terms)
         eta_correction = (vol_old - vol_new) / jnp.maximum(ocean_area, 1.0)
-        eta_corrected = (eta_new_acc + eta_correction * mask).astype(eta_corrected.dtype)
+        eta_corrected = (eta_new_acc + eta_correction * mask).astype(state_old.eta.data.dtype)
         # Closed before the floor: the floor's volume source stays as it was.
         eta_corrected = close_uniform_correction(
             eta_corrected, eta_new_acc, vol_old - vol_new, weighted_area_acc,
@@ -309,7 +314,11 @@ def conservation_fixer_core(
         T_correction = (heat_expected - heat_new) / jnp.maximum(ocean_vol, 1.0)
         # One rounding to storage, of the exact sum, so no cell misses its
         # correction by more than half an ulp (the closure bound needs it).
-        T_corrected = (T_new_acc + T_correction * mask[..., jnp.newaxis]).astype(T_corrected.dtype)
+        # With a heat_residual slot T keeps its working width: the step's flush
+        # rounds it and banks the exact remainder, better than one cell quantum.
+        T_dtype = (state_old if getattr(state_new, "heat_residual", None) is None
+                   else state_new).T.data.dtype
+        T_corrected = (T_new_acc + T_correction * mask[..., jnp.newaxis]).astype(T_dtype)
         T_corrected = close_uniform_correction(
             T_corrected, T_new_acc, heat_expected - heat_new,
             h_k_fix_acc * weighted_area_acc[..., None], reduce_fn,
@@ -336,7 +345,7 @@ def conservation_fixer_core(
         S_correction = (salt_expected - salt_new) / jnp.maximum(ocean_vol, 1.0)
         # One rounding to storage, of the exact sum, so no cell misses its
         # correction by more than half an ulp (the closure bound needs it).
-        S_corrected = (S_new_acc + S_correction * mask[..., jnp.newaxis]).astype(S_corrected.dtype)
+        S_corrected = (S_new_acc + S_correction * mask[..., jnp.newaxis]).astype(state_old.S.data.dtype)
         S_corrected = close_uniform_correction(
             S_corrected, S_new_acc, salt_expected - salt_new,
             h_k_fix_acc * weighted_area_acc[..., None], reduce_fn,

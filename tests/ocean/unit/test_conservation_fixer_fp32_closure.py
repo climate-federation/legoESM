@@ -16,6 +16,7 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.ocean import conservation
 from legoesm.ocean.conservation import ocean_conservation_fixer
+from legoesm.ocean.dynamics.ocean_model import OceanModel
 from legoesm.ocean.init import rest_state_ocean
 from legoesm.ocean.state import OceanConfig
 from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
@@ -146,3 +147,48 @@ def test_closure_bumps_tiny_values():
         lambda v: v)
     gained = float(np.sum(np.asarray(out, np.float64) - np.asarray(x, np.float64)))
     assert abs(gained - 16 * q) <= q
+
+
+def test_model_step_stores_closed_salt_and_volume(policy):
+    """The full cube step, whose S and eta reach the fixer in float64: the
+    STORED fp32 state must keep global salt and volume on every step.  Fails if
+    the fixer closes in the step's working dtype and the store rounds after it."""
+    policy("mixed")
+    grid = create_cubed_sphere(12, gnomonic="ed", dtype=jnp.float64)
+    z = create_ocean_z_star(8, H_max=4000.0)
+    cfg = OceanConfig(barotropic_staggering="fv3_duo", n_barotropic_substeps=30,
+                      use_conservation_fixer=True)
+    st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
+    wave = jnp.cos(grid.lat) ** 2 * jnp.sin(3 * grid.lon) * st.land_mask.data
+    st = st._replace(S=st.S.replace(data=st.S.data + 0.3 * wave[..., None]),
+                     T=st.T.replace(data=st.T.data + 2.0 * wave[..., None]),
+                     eta=st.eta.replace(data=0.1 * wave))
+    st = jax.tree.map(lambda x: x.astype(jnp.float32) if isinstance(x, jax.Array)
+                      and jnp.issubdtype(x.dtype, jnp.floating) else x, st)
+    model = OceanModel(grid, z, cfg)
+    area = np.asarray(grid.area, np.float64) * np.asarray(st.land_mask.data, np.float64)
+    for _ in range(5):
+        new = model.step(st, 600.0)
+        assert new.S.data.dtype == new.eta.data.dtype == jnp.float32
+        err, q_max, _ = _budget(grid, z, cfg, st, new, new, "S")
+        eta0, eta1 = (np.asarray(s.eta.data) for s in (st, new))
+        dvol = np.sum(area * (eta1.astype(np.float64) - eta0.astype(np.float64)))
+        q_vol = np.max(area * np.spacing(np.abs(eta1)).astype(np.float64))
+        assert abs(err) <= 2.0 * q_max, (err, q_max)
+        assert abs(dvol) <= 2.0 * q_vol, (dvol, q_vol)
+        st = new
+    assert np.max(np.abs(np.asarray(st.u.data))) > 0
+
+
+def test_wide_heat_is_rounded_only_without_a_residual_slot(policy):
+    """float64 T from a wide step: left wide when ``heat_residual`` will bank
+    the rounding, closed in the stored fp32 when nothing else would."""
+    policy("mixed")
+    grid, z, cfg, st, new = _case(jnp.float32)
+    wide = new._replace(T=new.T.replace(data=new.T.data.astype(jnp.float64) + 1e-9))
+    assert ocean_conservation_fixer(wide, st, grid, z, cfg).T.data.dtype == jnp.float64
+    bare_old, bare_new = st._replace(heat_residual=None), wide._replace(heat_residual=None)
+    fx = jax.jit(lambda a, b: ocean_conservation_fixer(a, b, grid, z, cfg))(bare_new, bare_old)
+    assert fx.T.data.dtype == jnp.float32
+    err, q_max, _ = _budget(grid, z, cfg, st, new, fx, "T")
+    assert abs(err) <= 2.0 * q_max, (err, q_max)
