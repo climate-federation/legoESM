@@ -35,6 +35,7 @@ case "$MODE" in
       --deselect=tests/unit/test_morrison_warm_rain_unset.py::test_every_morrison_deck_names_its_warm_rain_law \
       tests/unit/test_morrison_warm_rain_unset.py \
       tests/bench/test_classical_profile_probes.py \
+      tests/ml/test_wb_state_cache.py \
       tests/atmosphere/hydrostatic/unit/test_speedy_pe.py::test_jit_and_grad_through_integration \
       tests/atmosphere/hydrostatic/unit/test_speedy_pe.py::test_scan_from_state_carry_and_tracer_gradient
     ;;
