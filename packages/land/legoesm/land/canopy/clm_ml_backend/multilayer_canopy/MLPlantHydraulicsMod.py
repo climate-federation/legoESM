@@ -174,6 +174,18 @@ def SoilResistance(
     minlwp_SPA = -2.0  # Fortran local parameter (line 95)
     head = denh2o * grav * 1.0e-6  # MPa/m  (Python float)
 
+    # Read the soil column and the layer count at CALL time.  The module-level
+    # ``col`` / ``nlevsoi`` imports bind the values present when this module was
+    # first imported -- the placeholder column (nbedrock = ispval) and
+    # nlevsoi = -1 before ``clm_varpar_init`` -- not the ones the legoESM
+    # interface installs later.  With those, every layer was masked out, uptake
+    # was zero, psis sat at minlwp_SPA and rsoil at lai/1e-30 every step, so the
+    # canopy never felt soil water.  Same fix as MLSoilTemperatureMod.
+    from legoesm.land.canopy.clm_ml_backend.clm_src_main import ColumnType as _coltype
+    from legoesm.land.canopy.clm_ml_backend.clm_src_main import clm_varpar as _varpar
+    col = _coltype.col
+    nlevsoi = _varpar.nlevsoi
+
     root_radius_SPA = MLpftcon.root_radius_SPA
     root_density_SPA = MLpftcon.root_density_SPA
     root_resist_SPA = MLpftcon.root_resist_SPA

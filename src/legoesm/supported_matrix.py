@@ -55,6 +55,11 @@ ATMOSPHERE_MATRIX: tuple[SolverEntry, ...] = (
         "legoesm.atmosphere.dynamics.gcm.spectral_pe",
     ),
     SolverEntry(
+        "atmosphere", "hydrostatic", "speedy_gaussian",
+        "speedy_primitive_equations", "SpeedyPrimitiveEquationModel",
+        "legoesm.atmosphere.dynamics.gcm.speedy_pe",
+    ),
+    SolverEntry(
         "atmosphere", "nonhydrostatic", "spectral_gaussian",
         "spectral_compressible_euler", "SpectralCompressibleEulerModel",
         "legoesm.atmosphere.dynamics.gcm.spectral_nh",
@@ -82,6 +87,12 @@ ATMOSPHERE_MATRIX: tuple[SolverEntry, ...] = (
         "atmosphere", "nonhydrostatic", "mpas",
         "mpas_compressible_euler", "MPASCompressibleEulerModel",
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas",
+    ),
+    # -- ICON nonhydrostatic: triangular C-grid on the icosahedral (SCVT-dual) mesh --
+    SolverEntry(
+        "atmosphere", "nonhydrostatic", "icon",
+        "icon_nh", "ICONNonhydrostaticModel",
+        "legoesm.atmosphere.dynamics.gcm.icon_nh",
     ),
 
     # -- FV3 six-face duo cube (certified fv_dynamics JAX lane) --

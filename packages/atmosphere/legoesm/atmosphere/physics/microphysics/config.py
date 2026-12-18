@@ -27,9 +27,12 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
 from legoesm.atmosphere.physics.microphysics.fast_sbm.config import FastSBMConfig
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import IconAesGraupelConfig
+from legoesm.atmosphere.physics.microphysics.icon_graupel import IconGraupelConfig
 from legoesm.atmosphere.physics.microphysics.ifs_cloudsc import IFSCloudscConfig
 from legoesm.atmosphere.physics.microphysics.sdm.config import SDMConfig
 
@@ -58,6 +61,29 @@ HARD_SAT_GUARD_DEFAULTS = {
     "hard_sat_adjust_threshold": 1.1,
     "hard_sat_max_heating_K": 5.0,
 }
+# Condensate MASS a scheme carries: the standard condensate slots (layout
+# [1]=q_c, [2]=q_r, [3]=q_i, [4]=q_s, [5]=q_g) minus those the scheme declares
+# here as NOT condensate mass.  P3 reuses q_s for the rime mass, which is
+# already part of its total ice q_i, and q_g for the rime VOLUME B_rim
+# [m^3/kg] (WRF P3 qirim / birim; p3.py "Slot reuse").  Read by the dycores'
+# condensate loading and by the water-mass budgets.
+_NOT_CONDENSATE_MASS = {"p3": ("q_s", "q_g")}
+
+
+def condensate_mass_species(scheme: str) -> tuple[str, ...]:
+    """The condensate-mass tracer names of microphysics ``scheme``."""
+    if scheme != "none" and (scheme == "scheme" or scheme not in MicrophysicsConfig._fields):
+        raise ValueError(f"Unknown microphysics scheme {scheme!r}")
+    drop = _NOT_CONDENSATE_MASS.get(scheme, ())
+    return tuple(n for n in CONDENSATE_TRACERS if n not in drop)
+
+
+def condensate_mass_slots(scheme: str) -> tuple[int, ...]:
+    """:func:`condensate_mass_species` as standard-layout slot indices."""
+    return tuple(1 + CONDENSATE_TRACERS.index(n)
+                 for n in condensate_mass_species(scheme))
+
+
 # Schemes carrying the guard (kept sorted; used in the fail-loud messages below
 # and asserted against the factory by the ratchet).
 HARD_SAT_GUARD_SCHEMES = (
@@ -141,6 +167,26 @@ HARD_SAT_GUARD_EXEMPT = {
         "opt-in guard has no gSAM counterpart: setting it raises (oracle port "
         "2026-10-20; the guard fields stay on SeifertBehengConfig at their "
         "standard defaults)."
+    ),
+    "icon_graupel": (
+        "icon_graupel.py::icon_graupel_microphysics calls "
+        "saturation_adjustment_gsam (gSAM's satadj_liquid, a Newton solve onto "
+        "the liquid saturation curve that condenses AND evaporates) after the "
+        "graupel scheme, as ICON's driver runs its own satad after "
+        "graupel_run, so the state never leaves the call super-saturated "
+        "w.r.t. liquid well above the adjustment's 5000 Pa gate at the default "
+        "gate width (a sigmoid of "
+        "width gsam_satadj_p_min_width_pa: half weight at 5000 Pa, fading out "
+        "below, so supersaturation can remain there). IconGraupelConfig carries "
+        "no guard fields (user "
+        "2026-12-15: the repo adjustment, no second one)."
+    ),
+    "icon_aes_graupel": (
+        "icon_aes_graupel.py::icon_aes_graupel_microphysics calls "
+        "saturation_adjustment_gsam after graupel_run, as ICON's cloud_mig runs "
+        "its own saturation_adjustment after it (repo adjustment, user "
+        "2026-12-15; same 5000 Pa gate caveat as icon_graupel). "
+        "IconAesGraupelConfig carries no guard fields."
     ),
     "none": (
         "microphysics='none' has NO scheme function at all -- "
@@ -1357,7 +1403,7 @@ class MicrophysicsConfig(NamedTuple):
     scheme : str
         Active scheme: "kessler", "sundqvist", "seifert_beheng",
         "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-        "ifs_cloudsc", or "none".
+        "ifs_cloudsc", "icon_graupel", "icon_aes_graupel", or "none".
     kessler : KesslerConfig
     sundqvist : SundqvistConfig
     seifert_beheng : SeifertBehengConfig
@@ -1377,6 +1423,13 @@ class MicrophysicsConfig(NamedTuple):
     ifs_cloudsc : IFSCloudscConfig
         OpenIFS 49r1 CLOUDSC (prognostic cloud fraction; MPAS column lane,
         with the faithful IFS convection).
+    icon_graupel : IconGraupelConfig
+        ICON NWP one-moment graupel (gscp_graupel, release-2026.10) between
+        two repo saturation adjustments (icon_graupel_microphysics).
+    icon_aes_graupel : IconAesGraupelConfig
+        ICON AES muphys one-moment graupel (mo_aes_graupel, release-2026.10)
+        between two repo saturation adjustments, as ICON's cloud_mig
+        (icon_aes_graupel_microphysics).
     """
     scheme: str = "none"
     kessler: KesslerConfig = KesslerConfig()
@@ -1389,6 +1442,8 @@ class MicrophysicsConfig(NamedTuple):
     fast_sbm: FastSBMConfig = FastSBMConfig()
     ml_emulator: MicrophysicsMLEmulatorConfig = MicrophysicsMLEmulatorConfig()
     ifs_cloudsc: IFSCloudscConfig = IFSCloudscConfig()
+    icon_graupel: IconGraupelConfig = IconGraupelConfig()
+    icon_aes_graupel: IconAesGraupelConfig = IconAesGraupelConfig()
 
 
 def apply_microphysics_experiment_flags(

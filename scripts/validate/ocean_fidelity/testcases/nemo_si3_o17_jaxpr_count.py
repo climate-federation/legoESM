@@ -90,9 +90,17 @@ O17_NAN_FIX_BE8A843B22 = {
 }
 # Ridging donor loop skipped by lax.cond when no cell donates (+9 over main 7cd08b1ab8,
 # which already counted 142_290 / 36_624 / 9_809 / 27_106 / 68_751 from later edits).
-EXPECTED = {
+RIDGING_SKIP_471CDC89A7 = {
     "recursive_total": 142_299,
     "_thermo_category_loop": 36_624,
+    "si3_ice_thd_do": 9_809,
+    "si3_dyn_orca2": 27_106,
+    "remaining_named_and_inlined": 68_760,
+}
+# NEMO-order Thomas solve with its rows unrolled: +1_901, all in the category loop.
+EXPECTED = {
+    "recursive_total": 144_200,
+    "_thermo_category_loop": 38_525,
     "si3_ice_thd_do": 9_809,
     "si3_dyn_orca2": 27_106,
     "remaining_named_and_inlined": 68_760,

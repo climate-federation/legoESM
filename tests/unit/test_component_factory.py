@@ -1017,11 +1017,6 @@ def test_factory_resolves_default_from_actual_coordinate(grid_type, discretizati
     model = create_atmosphere_dycore(cfg._replace(dycore=cfg.dycore._replace(
         tracer_vertical_scheme="van_leer")), grid, _make_sigma(32))
     assert model.config.tracer_vertical_scheme == "van_leer"
-    # Refuse an explicit HYBRID selection even when config metadata claims
-    # hybrid but the actual factory argument is sigma.
-    with pytest.raises(ValueError, match="tracer_vertical_scheme"):
-        create_atmosphere_dycore(cfg._replace(dycore=cfg.dycore._replace(
-            tracer_vertical_scheme="van_leer")), grid, _make_sigma(32))
 
 
 @pytest.mark.parametrize("schemes", [

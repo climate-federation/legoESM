@@ -431,7 +431,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      n_sponge: int = -1, tau: float = -1.0,
                      hydrostatic: bool = True,
                      p_fac=0.05, a_imp=1.0, use_logp: bool = False,
-                     kord_wz: int = 9, w_limiter=None,
+                     kord_wz: int = 9, w_limiter=None, w_limiter_heat_return: bool = True,
                      cfg: dict | None = None, a2b_ord: int = 4,
                      check_state: bool = False,
                      hord_tr: int = 6, tracer_q_split: int = 0,
@@ -482,8 +482,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
 
     THE RETURNED ``press["pkz"]`` IS DRY, ALWAYS.  The remap writes it
     from the post-remap state with no ``(1+dp1)`` (``fv_mapz.F90:
-    479-481``), and on the moist NH arm the NEXT call overwrites it at
-    ``fv_dynamics.F90:299-322``.  That is exactly what the oracle
+    479-481``), and on EITHER NH arm the NEXT call overwrites it at
+    ``fv_dynamics.F90:295-341``.  That is exactly what the oracle
     exposes between calls, so it is not a divergence -- but a consumer
     that stops BETWEEN steps and assumes "moist run implies moist pkz"
     would be wrong, which is why it is stated here rather than only in
@@ -718,44 +718,31 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             state["pt"], state["delp"], state["u"], state["v"],
             press["pe"], press["peln"], _hs, _rsin2, _cosa_s,
             qc=qc, cp=cp_air, rg=_FV3_RDGAS, n=n, ng=ng, km=km)
-    if zvir != 0.0:
-        # dp1 = zvir*q(i,j,k,sphum) (fv_dynamics.F90:291), formed ONCE
-        # from the step-initial q before the k_split loop, exactly as
-        # :281-294 precedes :451. Sliced to the COMPUTE WINDOW because
-        # pkz is (6, n, n, km) and pt_to_theta_v expects dp1 matching it.
-        dp1_theta = zvir * q[sphum_index][:, ia:ia + n, ia:ia + n, :]
-        if not hydrostatic:
-            # :299-322 is INSIDE fv_dynamics and runs on every call on
-            # BOTH NH arms -- but only the MOIST one is recomputed here.
-            # The dry NH arm still trusts the caller's pkz, which is
-            # covered by the certified dry parity and is deliberately
-            # left alone; do not read this comment as licence to
-            # recompute there (GLM, job 9442483). On the moist arm:
-            # the NH moist arm it OVERWRITES pkz with
-            # exp(kappa*log(rdg*delp*pt*(1.+dp1)/delz)) from the
-            # step-entry state, while pt is still TEMPERATURE. The
-            # caller's pkz -- built dry by p_var_nonhydrostatic, or
-            # carried over from the previous step's remap -- is missing
-            # the virtual factor, so it is recomputed here rather than
-            # trusted. The dry NH lane never enters this branch and
-            # keeps its certified expression untouched.
-            press = dict(press)
-            press["pkz"] = p_var_nonhydrostatic(
-                state["delp"], state["delz"], state["pt"], ptop=ptop,
-                akap=akap, n=n, ng=ng, km=km, dp1=dp1_theta)["pkz"]
-        state["pt"] = pt_to_theta_v(state["pt"], press["pkz"], n=n, ng=ng,
-                                    dp1=dp1_theta)
-    else:
-        # dp1=None is the ORACLE's shape: fv_dynamics.F90:281-294
-        # forms no dp1 at all when zvir = 0, so there is nothing to
-        # multiply by. NOT a rounding argument -- an earlier version
-        # of this comment claimed a zeros array 'rounds twice', which
-        # was true of the OLD association `(1.+dp1)/pkz` and became
-        # FALSE when it was corrected: 1.0+0.0 is exactly 1.0 and
-        # win*1.0 is exact, so zeros is now bit-identical. Measured,
-        # job 9442478. The branch stays because it is the oracle's
-        # structure and skips a whole-field multiply.
-        state["pt"] = pt_to_theta_v(state["pt"], press["pkz"], n=n, ng=ng)
+    # dp1 = zvir*q(i,j,k,sphum) (fv_dynamics.F90:291), formed ONCE from
+    # the step-initial q before the k_split loop, exactly as :281-294
+    # precedes :451. Sliced to the COMPUTE WINDOW because pkz is
+    # (6, n, n, km) and pt_to_theta_v expects dp1 matching it.
+    # dp1=None stands for the oracle's zero factor on the zvir = 0 arm
+    # (:291 forms dp1 = zvir*q = 0 hydrostatic; NH :335 writes dp1 = 0.) and
+    # elides the multiply by (1.+0.), which is exact anyway: a zeros
+    # array is bit-identical (measured job 9442478).
+    dp1_theta = (zvir * q[sphum_index][:, ia:ia + n, ia:ia + n, :]
+                 if zvir != 0.0 else None)
+    if not hydrostatic:
+        # fv_dynamics.F90:295-341: on the NH arm pkz is RECOMPUTED from
+        # the step-entry state (pt still TEMPERATURE) on EVERY call and
+        # on BOTH moist_phys arms -- :314 moist
+        # exp(kappa*log(rdg*delp*pt*(1.+dp1)/delz)), :336 dry
+        # exp(kappa*log(rdg*delp*pt/delz)).  The carried pkz (p_var's,
+        # or the previous call's remap, fv_mapz.F90:481, with a
+        # different association) is never trusted on either arm, so a
+        # moist run with q = 0 is bitwise the dry run.
+        press = dict(press)
+        press["pkz"] = p_var_nonhydrostatic(
+            state["delp"], state["delz"], state["pt"], ptop=ptop,
+            akap=akap, n=n, ng=ng, km=km, dp1=dp1_theta)["pkz"]
+    state["pt"] = pt_to_theta_v(state["pt"], press["pkz"], n=n, ng=ng,
+                                dp1=dp1_theta)
 
     def _n_map(carry, last_step: bool):
         st, pr, qq, om, nhc, nspl, nexc = carry
@@ -929,6 +916,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     adiabatic=adiabatic_flag, consv=consv_te,
                     w=w_t, delz=delz_t, ws=ws_t,
                     kord_wz=kord_wz, w_limiter=w_limiter,
+                    w_limiter_heat_return=w_limiter_heat_return,
                     rdgas=(None if hydrostatic else _FV3_RDGAS),
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
@@ -940,6 +928,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 pr["pe"], pr["peln"], pr["pk"], pr["pkz"],
                 st["delp"], st["pt"], st["u"], st["v"], pr["ps"],
                 list(qq), om, *_nh_ops)
+            # Limiter budgets stay output-only on the raw remap result;
+            # this dynamics carry assembles prognostics only (loop arm too).
             # Assembly mirrors the loop arm KEY-FOR-KEY: vmap stacks
             # every output leaf at axis 0, which is exactly what the
             # loop arm's jnp.stack builds, and the same carry-contract
@@ -976,6 +966,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     delz=(None if hydrostatic else st["delz"][t]),
                     ws=(None if hydrostatic else g["ws"][t]),
                     kord_wz=kord_wz, w_limiter=w_limiter,
+                    w_limiter_heat_return=w_limiter_heat_return,
                     rdgas=(None if hydrostatic else _FV3_RDGAS),
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
@@ -1101,7 +1092,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               sphum_index=None, n_sponge: int = -1,
                               tau: float = -1.0, hydrostatic: bool = True,
                               use_logp: bool = False, kord_wz: int = 9,
-                              w_limiter=None, cfg=None, a2b_ord: int = 4,
+                              w_limiter=None, w_limiter_heat_return: bool = True, cfg=None, a2b_ord: int = 4,
                               check_state: bool = False, hord_tr: int = 6,
                               tracer_q_split: int = 0, nord_tr: int = 0,
                               fill: bool = False,
@@ -1131,6 +1122,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             consv_te=consv_te, sphum_index=sphum_index, n_sponge=n_sponge,
             tau=tau, hydrostatic=hydrostatic, p_fac=p_fac, a_imp=a_imp,
             use_logp=use_logp, kord_wz=kord_wz, w_limiter=w_limiter,
+            w_limiter_heat_return=w_limiter_heat_return,
             cfg=cfg, a2b_ord=a2b_ord, check_state=check_state,
             hord_tr=hord_tr, tracer_q_split=tracer_q_split,
             nord_tr=nord_tr, trdm2=trdm2, lim_fac=lim_fac,

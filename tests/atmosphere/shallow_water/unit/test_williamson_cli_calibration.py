@@ -12,11 +12,12 @@ runner's resolution-scaling helpers.
 These tests pin:
   1. The hyperdiff/div-damp scaling formulas (``cdgrid_hyperdiff_cube``
      / ``cdgrid_div_damp_cube``) so future calibration drifts can't
-     silently regress the CLI.
+     silently regress the calibration.
   2. The flags ``williamson_cli_calibration`` returns
      (``boundary_fix``, ``apply_fortran_xppm_boundary``, ``damp_v``,
      ``nord_v``, ``use_conservation_fixer``).
-  3. The CLI imports and calls the helper.
+  3. The helper stays importable from its module (the ``legoesm test``
+     CLI that called it was removed in #2780).
 """
 
 from __future__ import annotations
@@ -206,15 +207,12 @@ class TestWilliamsonCliCalibration:
 
 class TestCliUsesHelper:
     def test_cli_imports_calibration(self):
-        # Smoke check: importing the CLI test command does not raise,
-        # and the helper symbol is reachable through the CLI's import
-        # path. Guards against accidental removal of the import or a
-        # rename without the test runner's awareness.
+        # Smoke check: the helper symbol is reachable through its
+        # module's import path. Guards against accidental removal or a
+        # rename. (The ``legoesm test`` CLI that once used it was
+        # removed in issue #2780.)
         import legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid as m
         assert hasattr(m, "williamson_cli_calibration")
-        # The CLI's cmd_test imports `williamson_cli_calibration` from
-        # this module; if the name disappears or moves, this assertion
-        # is what fails first.
         from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
             williamson_cli_calibration as imported,
         )

@@ -95,3 +95,8 @@ class PhysicsOutput(NamedTuple):
     # p_s).  None unless microphysics is ``sundqvist``.  Appended LAST
     # (positional ABI).
     sundqvist_carry: dict | None = None
+    # PBL height [m], p_s shape: the turbulence scheme's ``h_pbl`` this step
+    # (CAM pbuf ``pblh``), read LAGGED by Zhang-McFarlane next step (the
+    # caller carries it); the carried value when no turbulence ran.  None
+    # unless convection is ``zhang_mcfarlane``.  Appended LAST (positional ABI).
+    pblh: jax.Array | None = None
