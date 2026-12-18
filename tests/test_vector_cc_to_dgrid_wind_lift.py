@@ -26,7 +26,7 @@ from legoesm.core.operators_cdgrid import (  # noqa: E402
 
 
 _EQUATORIAL_SPEED = 30.0  # m/s
-_C36_RMS_LIMIT = 15e-9  # s^-1, provisional pending bound selection
+_C36_RMS_LIMIT = 15e-9  # s^-1; main 11.45e-9, pre-#2483 48.94e-9 (vote 2026-12-18, 3-0)
 
 
 def _balanced_jet_cc_winds(n: int, nlev: int):
