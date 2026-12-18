@@ -51,9 +51,11 @@ def hlo_symbols(hlo):
     membership, callers = {}, defaultdict(set)
     computation = None
     for line in Path(hlo).read_text().splitlines():
-        header = re.match(r"^%(\S+) .*\{$", line)
+        header = re.match(r"^(?:ENTRY )?%(\S+) .*\{$", line)
         if header:
             computation = header[1]
+        if line == "}":
+            computation = None
         inst = re.match(r"\s*(?:ROOT )?%(\S+) = ", line)
         if not inst:
             continue
