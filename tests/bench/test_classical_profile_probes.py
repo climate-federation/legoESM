@@ -345,13 +345,15 @@ def test_speedy_matched_vg_identity_and_planted_failures():
 
 def test_cam6_control_compare_protocol_and_detach():
     from scripts.validate.wb_speedy_coupled_controls import compare_controls
-    keys = ('probe_sha256', 'input_sha256', 'grid', 'dt', 'jax', 'precision',
+    keys = ('probe_sha256', 'input_sha256', 'model_sha', 'speedy_source_sha256', 'grid', 'dt', 'jax', 'precision',
             'backend', 'eps', 'h')
     ad = dict.fromkeys(keys, 'identical-fixture') | {'ad': 2.}
     fd = dict.fromkeys(keys, 'identical-fixture') | {'finite_difference': 2.000001}
     assert compare_controls(ad, fd)['ad_fd_status'] == 'PASS'
     with pytest.raises(ValueError, match='mismatch'):
         compare_controls(ad, fd | {'input_sha256': 'wrong'})
+    with pytest.raises(ValueError, match='mismatch'):
+        compare_controls(ad, fd | {'model_sha': 'wrong-source'})
     with pytest.raises(ValueError, match='nonzero'):
         compare_controls(ad | {'ad': 0.}, fd)
     with pytest.raises(AssertionError):

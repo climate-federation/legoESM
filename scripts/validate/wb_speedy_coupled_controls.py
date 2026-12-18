@@ -9,6 +9,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import subprocess
 from datetime import datetime, timezone
 import jax
 import jax.numpy as jnp
@@ -134,7 +135,11 @@ def run_control(mode, out):
                 probe_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 grid=[grid.n_lat, grid.n_lon, sigma.n_levels], dt=dt,
                 jax=jax.__version__, precision='fp64; radiation fp64',
-                backend=jax.default_backend())
+                backend=jax.default_backend(),
+                model_sha=subprocess.check_output(
+                    ['git', '-C', str(Path(sp.__file__).parent), 'rev-parse', 'HEAD'],
+                    text=True).strip(),
+                speedy_source_sha256=hashlib.sha256(Path(sp.__file__).read_bytes()).hexdigest())
     digest = hashlib.sha256()
     for path, leaf in jax.tree_util.tree_leaves_with_path((params, state, forcing)):
         data = np.asarray(leaf)
@@ -185,7 +190,22 @@ def run_control(mode, out):
     energy1 = sp.speedy_total_energy(final.curr, grid, sigma, scfg)
     energy_source = ps.budget_energy_source + dt*energy_power(state, cached_rad)
     energy_residual = energy1-energy0-energy_source
-    record = dict(meta, dry_mass_residual_relative=dry_residual,
+    tracer_budgets = {}
+    for key in w0:
+        sink = jnp.sum(final.reservoir[key]*grid.grid_area)/scfg.grav
+        source = ps.budget_sources[key]
+        residual = w1[key]+sink-w0[key]-source
+        # No floor: exactly inactive species require exactly zero residual.
+        # For active/newly generated species, scale by their own inventory
+        # and exchanged source, rather than hiding them under vapor's mass.
+        scale = max(abs(float(x)) for x in (w0[key], w1[key], source, sink))
+        relative = float(residual)/scale if scale else (0. if float(residual) == 0. else float('inf'))
+        tracer_budgets[key] = dict(initial=float(w0[key]), final=float(w1[key]),
+            surface_reservoir=float(sink), source=float(source), residual=float(residual),
+            relative_residual=relative, scale=scale, roundoff_pass=abs(relative) < 1e-13)
+    record = dict(meta, tracer_budgets=tracer_budgets,
+                  all_tracer_roundoff_pass=all(v['roundoff_pass'] for v in tracer_budgets.values()),
+                  dry_mass_residual_relative=dry_residual,
                   vapor_mass_residual_relative=vapor_residual,
                   vapor_physics_source_kg=float(vapor_source),
                   tracer_substeps_needed=float(final.tracer_substeps_needed),
@@ -199,6 +219,7 @@ def run_control(mode, out):
                   scope='v9 CAM6 factory, T3/L32, fp64, one 1800 s startup; synthetic moist IC')
     print('WB_SPEEDY_REAL_CAM6_BUDGET', json.dumps(record), flush=True)
     out.write_text(json.dumps(record, indent=2))
+    assert record['all_tracer_roundoff_pass']
     assert abs(dry_residual) < 1e-13
     assert abs(vapor_residual) < 1e-13
     assert float(vapor_source) != 0
@@ -217,7 +238,7 @@ def run_control(mode, out):
 
 
 def compare_controls(ad, fd):
-    for key in ('probe_sha256', 'input_sha256', 'grid', 'dt', 'jax', 'precision',
+    for key in ('probe_sha256', 'input_sha256', 'model_sha', 'speedy_source_sha256', 'grid', 'dt', 'jax', 'precision',
                 'backend', 'eps', 'h'):
         if key not in ad or key not in fd or ad[key] != fd[key]:
             raise ValueError(f'AD/FD input or protocol mismatch: {key}')

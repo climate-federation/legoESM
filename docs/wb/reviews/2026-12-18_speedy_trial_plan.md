@@ -145,3 +145,18 @@ using the SAME frozen controls checkout and inputs, running only modes without
 an exit record if the allocation expires. Retain the original timeout/failure
 and each process job stamp. Source/protocol comparison remains mandatory.
 Codex YES; Claude/GLM VOTE-PENDING. This does not resolve native feasibility.
+
+## Independent review: all-species accounting and source identity
+
+The independent wiring reviewer found that the actual CAM6 budget only asserted
+dry air and vapor, and portable AD/FD comparison omitted model SHA. Extend the
+manual budget instrument to report independent inventory/source/reservoir and
+residual for EVERY registry species, with its own inventory/source scale and
+unchanged1e-13 bar; exactly inactive species require exactly zero. Do not mask
+number-species errors under vapor. Retain the strict native zero-deficit check.
+A separate CPU-only budget measurement imports the SAME frozenfed3fa1c2a model
+from a newer explicitly named instrument. No physics or IC changes. Add model
+and native-source stamps to future derivative records and plant a wrong-source
+comparison. Existing derivative records remain legacy with externally frozen
+provenance; do not relabel them as newly source-stamped measurements.
+Codex YES; Claude/GLM VOTE-PENDING. Native feasibility HOLD remains.

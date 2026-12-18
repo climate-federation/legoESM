@@ -23,7 +23,9 @@ SHA=$(git rev-parse HEAD)
 "$PY" scripts/bench/audit_wb_synthesis_hlo.py --root /scratch/b/b381103/nrprof/profile4 --out "$ROOT/hlo_final.json"
 # If a derivative compiler fails, its record is absent; the existing comparison
 # probe labels it UNMEASURED and never manufactures a derivative.
-"$PY" scripts/validate/wb_speedy_coupled_controls.py --mode compare \
+# Legacy records predate embedded model stamps; compare with their frozen
+# instrument, retaining external frozen-checkout/job provenance in the report.
+"$PY" "$ROOT/controls_runtime/scripts/validate/wb_speedy_coupled_controls.py" --mode compare \
  --budget "$ROOT/split_$CONTROLS/budget.json" \
  --ad "$ROOT/split_$CONTROLS/ad.json" --fd "$ROOT/split_$CONTROLS/fd.json" \
  --out "$ROOT/split_$CONTROLS/cam6_budgets.json"
