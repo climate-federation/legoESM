@@ -136,17 +136,18 @@ def test_month_split_across_jobs_recombines_by_sample_counts(tmp_path):
     them to the unbroken month's mean, also when state and flux fields are fed
     by separate calls (fluxes at their own day) and a profile is fed too."""
     lat = np.array([-60.0, -20.0, 20.0, 60.0])
+    area = np.array([0.2, 0.7, 0.7, 0.2])  # fractional: integer counts lose it
     tos = {1.0: 280.0, 2.0: 290.0, 3.0: 330.0}
     hfls = {0.5: 10.0, 1.5: 30.0, 2.5: 80.0}
 
     def acc_for(state_days, flux_days, path):
         acc = MonthlyAccumulator(nlev=3, n_lat_bins=4)
         for doy in state_days:
-            acc.add_2d(doy, 1, {"tos": np.full(4, tos[doy])}, lat)
-            acc.add_3d(doy, 1, {"ta": np.full((4, 3), tos[doy])}, lat)
+            acc.add_2d(doy, 1, {"tos": np.full(4, tos[doy])}, lat, area=area)
+            acc.add_3d(doy, 1, {"ta": np.full((4, 3), tos[doy])}, lat, area=area)
             acc.add_scalar(doy, 1, {"gm": tos[doy]})
         for doy in flux_days:
-            acc.add_2d(doy, 1, {"hfls": np.full(4, hfls[doy])}, lat)
+            acc.add_2d(doy, 1, {"hfls": np.full(4, hfls[doy])}, lat, area=area)
         acc.save(path)
         return np.load(path)
 
