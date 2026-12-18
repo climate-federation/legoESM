@@ -263,3 +263,48 @@ def test_polar_face_values_are_zero_without_changing_internal_fluxes():
     np.testing.assert_array_equal(plus[:, :, -1], 0)
     np.testing.assert_array_equal(minus[:, :, 1:], s[:, :, 1:])
     np.testing.assert_array_equal(plus[:, :, :-1], 2*s[:, :, :-1])
+
+
+def test_local_negative_is_repaid_by_its_own_cell():
+    from legoesm.wave.physics.integrator import _conserve_spectral_positivity
+    _, depth, env, s = _case()
+    wet = jnp.ones(depth.shape, dtype=bool)
+    raw = s.at[0, 2, 1, 0].set(-.01)
+    out = _conserve_spectral_positivity(raw, env, wet)
+    elsewhere = jnp.ones(depth.shape, dtype=bool).at[0, 2, 1].set(False)
+    np.testing.assert_array_equal(out[elsewhere], raw[elsewhere])
+    assert float(jnp.min(out)) >= 0
+    _assert_closed(_integrals(raw, env), _integrals(out, env))
+    # A cell that is negative in every direction has to borrow from others.
+    raw = s.at[0, 2, 1].set(-.01)
+    out = _conserve_spectral_positivity(raw, env, wet)
+    assert float(jnp.min(out)) >= 0
+    assert float(jnp.max(jnp.abs(out-raw)[elsewhere])) > 0
+    _assert_closed(_integrals(raw, env), _integrals(out, env))
+
+
+def test_negative_column_has_finite_diagnostics_and_gradients():
+    from legoesm.wave.indices import wave_parameters
+    _, depth, env, s = _case()
+    raw = s.at[0, 2, 1].set(-.01)
+    for diagnose in (lambda x: wave_parameters(x, env), lambda x: stokes_drift(x, env, depth)):
+        fields = diagnose(raw)
+        assert all(bool(jnp.all(jnp.isfinite(f))) for f in fields.values())
+        grad = jax.grad(lambda x: sum(jnp.sum(f) for f in diagnose(x).values()))(raw)
+        assert bool(jnp.all(jnp.isfinite(grad)))
+    assert float(wave_parameters(raw, env)['swh'][0, 2, 1]) == 0
+
+
+@pytest.mark.parametrize('row', [[100., -2.e-19], [-100., 2.e-19], [1.e-20, -1.e-21], [3., -1.]])
+def test_borrow_fp32_derivatives_stay_finite(row):
+    from legoesm.wave.physics.integrator import _signed_borrow
+    q = jnp.asarray([row], dtype=jnp.float32)
+    w = jnp.ones_like(q)
+    out, tangent = jax.jvp(lambda x: _signed_borrow(x, w), (q,), (jnp.ones_like(q),))
+    grad = jax.grad(lambda x: jnp.sum(_signed_borrow(x, w)**2))(q)
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in (out, tangent, grad))
+    np.testing.assert_allclose(jnp.sum(out), jnp.sum(q), rtol=4*np.finfo(np.float32).eps)
+    if row == [3., -1.]:
+        # The total is conserved, so its derivative is the sum of the tangents.
+        # The other rows round onto a clip edge, where JAX splits derivatives.
+        np.testing.assert_allclose(jnp.sum(tangent), 2., rtol=1e-5)

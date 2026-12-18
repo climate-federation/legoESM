@@ -81,7 +81,8 @@ def wave_parameters(spectra: jax.Array, env: WaveEnv) -> dict[str, jax.Array]:
 
     weighted = spectra * df_b * dtheta
     m0 = jnp.sum(weighted, axis=(-2, -1))
-    swh = 4.0 * sqrt_zero_subgradient(m0)
+    # The conserving positivity step can leave a net-negative column.
+    swh = 4.0 * sqrt_zero_subgradient(jnp.maximum(m0, 0.0))
 
     cf = jnp.sum(weighted * cos_t, axis=(-2, -1))
     sf = jnp.sum(weighted * sin_t, axis=(-2, -1))

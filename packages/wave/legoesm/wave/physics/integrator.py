@@ -355,20 +355,40 @@ def prepare_integration_schedule(
     }
 
 
+def _signed_borrow(q, weight):
+    """Trailing-axis positivity borrow that also keeps net-negative totals.
+
+    The pool takes the sign of its total: nonnegative when that is positive,
+    nonpositive when it is negative, continuous through zero. Borrowing on the
+    majority sign only bounds the quotient derivative by 1/mass; borrowing on
+    both signs overflowed fp32 forward mode when the minority was tiny.
+    Pools below the helper's tiny-mass threshold keep their signed input.
+    """
+    sign = jnp.where(jnp.sum(q*weight, axis=-1, keepdims=True) < 0, -1, 1).astype(q.dtype)
+    fixed, _ = conservative_positive_clip(sign*q, weight)
+    mass = jnp.sum(jnp.maximum(sign*q, 0)*weight, axis=-1, keepdims=True)
+    eps_eff = max(1e-30, float(jnp.finfo(q.dtype).tiny)**0.5)
+    return jnp.where(mass > eps_eff, sign*fixed, q)
+
+
 def _conserve_spectral_positivity(value, env, wet):
-    """Borrow within each batch/frequency's active spatial/direction pool.
+    """Borrow at fixed frequency: within each cell first, then between cells.
 
     Conserving E separately at each frequency conserves both variance and
-    action E/omega. Prescribed boundaries and land never donate or receive;
-    their source/sink treatment has already run. Reuses the core helper's
-    piecewise differentiable borrow, positive weights and guarded quotient.
+    action E/omega. A cell whose directional total is positive repays its own
+    negatives, so no other cell changes (beyond a tiny cell's sub-threshold
+    residual). Only what a net-negative cell cannot
+    repay is taken from the batch's active cells, in proportion to their
+    energy. Prescribed boundaries and land never donate or receive; their
+    source/sink treatment has already run.
 
-    KNOWN DIFFERENCE from naive WADEN clipping: a net-negative pool uses
-    the same borrow on -E and returns a nonpositive spectrum (non-negativity
-    is infeasible without creating action). Subtracting the two borrowed
-    fields is continuous through zero total, unlike retaining raw mixed-sign
-    input only on the negative side. Tiny pools below the core helper's safe
-    rescale threshold retain signed input. Conservation takes priority.
+    The second borrow sums over the arrays it is given: a decomposed wave grid
+    would need a global reduction there (the wave model runs unsharded).
+
+    KNOWN DIFFERENCE from naive WADEN clipping: a frequency whose total over
+    all active cells is negative stays nonpositive, because nonnegativity is
+    infeasible without creating action. Pools below the helper's tiny-mass
+    threshold keep their signed input.
     """
     active = wet[..., None, None]
     q = jnp.where(active, value, 0)
@@ -376,21 +396,12 @@ def _conserve_spectral_positivity(value, env, wet):
     # and keeps fp32 quotient derivatives away from Earth-area overflow.
     area = wave_cell_area(env).astype(value.dtype)
     weight = jnp.broadcast_to(area / jnp.mean(area) * env.dth, value.shape)
-    shape = value.shape
-    q = jnp.moveaxis(q, -1, 1).reshape(shape[0], shape[-1], -1)
-    w = jnp.moveaxis(weight, -1, 1).reshape(q.shape)
-    fixed, _ = conservative_positive_clip(q, w)
-    negative, _ = conservative_positive_clip(-q, w)
-    fixed = fixed - negative
-    positive_mass = jnp.sum(jnp.maximum(q, 0)*w, axis=-1, keepdims=True)
-    negative_mass = jnp.sum(jnp.maximum(-q, 0)*w, axis=-1, keepdims=True)
-    # Mirror the helper's tiny-pool exclusion without creating its bounded
-    # degenerate residual. The larger sign pool supplies a safe denominator.
-    eps_eff = max(1e-30, float(jnp.finfo(value.dtype).tiny)**0.5)
-    fixed = jnp.where(jnp.maximum(positive_mass, negative_mass) > eps_eff, fixed, q)
-    fixed = jnp.moveaxis(fixed.reshape(
-        shape[0], shape[-1], *shape[1:-1]), 1, -1)
-    return jnp.where(active, fixed, value)
+    q = jnp.moveaxis(q, -1, 1)
+    w = jnp.moveaxis(weight, -1, 1)
+    fixed = _signed_borrow(q, w)
+    pool = (*q.shape[:2], -1)
+    fixed = _signed_borrow(fixed.reshape(pool), w.reshape(pool)).reshape(q.shape)
+    return jnp.where(active, jnp.moveaxis(fixed, 1, -1), value)
 
 
 def model_advance(

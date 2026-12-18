@@ -12,11 +12,12 @@ Each regression must fail against its separately reverted fix.
 
 Search before build: core/conservation.py has conservative_positive_clip and
 its global wrapper; the former's weighted trailing-axis borrowing is reused
-per batch/frequency. Exclude dry and prescribed boundary cells, retain finite
+per batch/frequency, first over the directions of each cell and then, only
+for cells that cannot repay themselves, over all active cells. Exclude dry and prescribed boundary cells, retain finite
 input/positive weight/safe denominator rules. A net-negative frequency pool
 cannot be both nonnegative and conserved: apply the same borrow to -E and
-return the negative result rather than invent action. Subtract the positive
-and negative borrows to stay continuous through zero pool total. Tiny pools
+return the negative result rather than invent action. Above the tiny-pool
+threshold the result is zero at zero pool total, so it is continuous there. Tiny pools
 retain their signed input. This is a known behaviour difference from WADEN
 clipping. The reused helper is piecewise
 differentiable (max/clip), like the existing projection; no new state threshold
