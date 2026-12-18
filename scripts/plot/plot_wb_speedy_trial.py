@@ -1,0 +1,127 @@
+"""Figures and strict paired-result validation for the owner-authorized trial."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import statistics
+
+
+def validate_vg_pair(a, b):
+    keys = ('model_sha', 'deck_sha256', 'probe_sha256', 'parameters_and_sample_sha256',
+            'grid', 'dt', 'segment_steps', 'adjoint_per_segment', 'scored_leads',
+            'forecast_steps', 'precision_policy', 'hardware', 'devices',
+            'trainable_leaf_shapes', 'resolved_classical', 'scene')
+    for key in keys:
+        if key not in a or key not in b or a[key] != b[key]:
+            raise ValueError(f'paired protocol mismatch: {key}')
+    for key in ('XLA_CLIENT_MEM_FRACTION', 'XLA_PYTHON_CLIENT_PREALLOCATE'):
+        if a['flags'].get(key) != b['flags'].get(key):
+            raise ValueError(f'paired allocator mismatch: {key}')
+    flags = lambda r: re.sub(r'--xla_dump_to=\S+', '', r['effective_xla_flags']).split()
+    if flags(a) != flags(b):
+        raise ValueError('paired XLA flags mismatch')
+    rows = {}
+    for name, row in [('spectral_pe', a), ('speedy', b)]:
+        if (row['status'] != 'complete' or row['argv']['mode'] != 'vg'
+                or row['resolved_dycore'] != name or not row['argv']['fp64']):
+            raise ValueError('pair requires distinct completed common-fp64 VG arms')
+        if len(row['warm_s']) < 5 or not all(math.isfinite(x) and x > 0 for x in row['warm_s']):
+            raise ValueError('pair requires at least five finite warm calls')
+        grad = row['gradient_leaves']
+        if len(grad) != row['trainable_arrays'] or not all(r['finite'] for r in grad):
+            raise ValueError('missing or nonfinite gradients')
+        if not math.isfinite(row['loss']):
+            raise ValueError('nonfinite loss')
+        rows[name] = dict(min_s=min(row['warm_s']), median_s=statistics.median(row['warm_s']),
+                          max_s=max(row['warm_s']), compile_s=row['compile_s'],
+                          n=len(row['warm_s']), loss=row['loss'],
+                          memory_bytes=row['executable_memory_bytes'])
+    return dict(arms=rows, whole_step_speedup=rows['spectral_pe']['median_s']/rows['speedy']['median_s'],
+                scope='T63/L32 common full-fp64 VG; no production mixed-precision extrapolation')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--hlo', type=Path, required=True)
+    p.add_argument('--budgets', type=Path)
+    p.add_argument('--cam6-budgets', type=Path)
+    p.add_argument('--pair-dir', type=Path)
+    p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--sha', required=True)
+    a = p.parse_args()
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    colors = ['#0072B2', '#D55E00', '#009E73', '#CC79A7']  # Okabe-Ito
+    a.out.mkdir(parents=True, exist_ok=True)
+    stamp = f'{a.sha[:10]} | {datetime.now(timezone.utc).date()}'
+    inputs = {}
+
+    def read(path):
+        inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return json.loads(path.read_text())
+
+    def save(fig, name, n):
+        fig.suptitle(f'{stamp} | {n}', fontsize=10)
+        fig.tight_layout(rect=(0, 0, 1, .95))
+        fig.savefig(a.out/name, dpi=160, bbox_inches='tight')
+        plt.close(fig)
+
+    hlo = read(a.hlo)
+    arms = [hlo['arms'][k] for k in ('fwd', 'vg')]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    for ax, key, label in [(axes[0], 'synthesis_loop_count', 'Optimized synthesis while nodes (count)'),
+                           (axes[1], 'synthesis_kernels_with_loop_descendants', 'Static synthesis kernels / loss (upper bound)')]:
+        values = [r[key] if isinstance(r[key], int) else sum(x['kernels'] for x in r[key]) for r in arms]
+        ax.bar(['FWD', 'VG'], values, color=colors[:2])
+        ax.set_ylabel(label)
+        ax.set_ylim(0, max(values)*1.2)
+        for i, val in enumerate(values):
+            ax.text(i, val, f'{val:,}', ha='center', va='bottom')
+    axes[0].set_title('Production T63: VG retains three initial loops')
+    axes[1].set_title('Counts cannot bound elapsed whole-step gain')
+    save(fig, 'production_synthesis_loops.png', 'n=1 compiled module/arm; 2080 iterations/loop')
+    for option, name in [(a.budgets, 'manufactured'), (a.cam6_budgets, 'cam6')]:
+        if option is None or not option.is_file():
+            continue
+        data = read(option)
+        vals = {k: abs(v) for k, v in data.items() if k.endswith('_residual_relative')}
+        if vals:
+            fig, ax = plt.subplots(figsize=(10, 4))
+            ax.barh([k.replace('_', ' ') for k in vals], list(vals.values()), color=colors[:len(vals)])
+            ax.set_xscale('symlog', linthresh=1e-16)
+            ax.set_xlabel('Absolute relative residual (dimensionless; symlog)')
+            ax.axvline(1e-13, color=colors[1], linestyle='--', label='mass bar only; no energy waiver')
+            ax.legend(fontsize=8)
+            ax.set_title(data['scope'])
+            save(fig, f'{name}_coupled_residuals.png', 'n=1 coupled trajectory')
+    pair = None
+    if a.pair_dir:
+        files = [a.pair_dir/f'{arm}_rank0.json' for arm in ('spectral_pe', 'speedy')]
+        fig, ax = plt.subplots(figsize=(9, 4))
+        if all(f.is_file() for f in files):
+            records = [read(f) for f in files]
+            pair = validate_vg_pair(*records)
+            rows = pair['arms']
+            for i, (name, row) in enumerate(rows.items()):
+                ax.errorbar(row['median_s'], i, xerr=[[row['median_s']-row['min_s']],
+                    [row['max_s']-row['median_s']]], fmt='o', color=colors[i], capsize=5)
+            ax.set_yticks([0, 1], ['spectral PE', 'SPEEDY'])
+            ax.set_xlabel('Whole VG warm wall time (s); median and min/max')
+            ax.set_title(f'Whole-step speed-up: {pair["whole_step_speedup"]:.4g}×; common full-fp64')
+        else:
+            ax.axis('off')
+            ax.text(.05, .6, 'Whole-step speed-up UNMEASURED\nMissing completed matched VG pair', transform=ax.transAxes)
+            ax.text(.05, .2, 'Time unit: seconds. Missing results are not zero.', transform=ax.transAxes)
+        save(fig, 'whole_step_vg_pair.png', 'n≥5 warm calls/arm if validated; otherwise n=0 accepted pairs')
+    (a.out/'evidence.json').write_text(json.dumps(dict(input_sha256=inputs, pair=pair), indent=2))
+    print('WB_SPEEDY_FIGURES_COMPLETE', a.out, flush=True)
+
+
+if __name__ == '__main__':
+    main()
