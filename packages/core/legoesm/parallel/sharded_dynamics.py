@@ -4378,6 +4378,9 @@ def make_voronoi_sharded_step(
                 is followed by another evaluation that could read a
                 stale stage (e.g. ssp_rk34 k=2)."""
                 _eval_i["k"] += 1
+                # ``phis`` is static (#2766): SSP-RK stage combinations
+                # move it by ULPs, so every stage sees the input terrain.
+                s = s._replace(phis=local_state.phis)
                 thr, _do_refresh = _wide_mask_ring_bound(
                     _eval_i["k"], _wide_k)
                 if _do_refresh:
@@ -4512,6 +4515,7 @@ def make_voronoi_sharded_step(
 
             # Precision parity with the serial ``_step_jit``: integrate
             # in compute precision, store in storage precision.
+            phis_in = state.phis  # static terrain (#2766), input bytes
             state = cast_pytree(state, None, "compute")
             shard_tendency = _get_shard_tendency(tkeys)
 
@@ -4527,8 +4531,10 @@ def make_voronoi_sharded_step(
                 ADVECTION rides under the same tracer keys) so the pytree
                 RK integrator advances moisture mass-consistently with
                 u/T/p_s — mirroring the serial ``dyn_tendency_fn``."""
+                # ``phis`` is static (#2766): SSP-RK stage combinations
+                # move it by ULPs, so every stage reads the input terrain.
                 du, dT, dps, dq = shard_tendency(
-                    s.u.data, s.T.data, s.p_s.data, s.phis.data,
+                    s.u.data, s.T.data, s.p_s.data, state.phis.data,
                     _pack_tracers(s), dt, mesh_arg, halo_arg,
                     *((rim_arg,) if use_overlap else ()),
                 )
@@ -4592,7 +4598,7 @@ def make_voronoi_sharded_step(
             else:
                 state_new = dispatch_integrator(
                     state, dyn_tendency_fn, dt, cfg.time_integrator,
-                )
+                )._replace(phis=state.phis)  # static terrain (#2766)
 
             # --- 2. Operator-split physics (mirrors _step_jit): evaluate
             #     ONCE on the post-dynamics state and apply forward over
@@ -4735,8 +4741,10 @@ def make_voronoi_sharded_step(
         # ``finalize_to_storage`` does, and keeps ``p_s`` at the accumulate
         # dtype (the exact mass correction is load-bearing). No-op wherever
         # storage == accumulate, i.e. every mode except mixed.
+            # #2766: the returned terrain IS the input terrain, bit for bit.
             return (finalize_to_storage(
-                        cast_pytree(state_new, None, "storage")),
+                        cast_pytree(state_new, None, "storage"))._replace(
+                            phis=phis_in),
                     phys_state_out)
 
         return _step

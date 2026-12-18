@@ -92,8 +92,14 @@ __param_spec__ = {
             "co2_ppmv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
             "ch4_ppbv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
             "n2o_ppbv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "hcfc22_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "ccl4_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "cf4_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "cfc11_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "cfc12_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_ssa": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_g": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "ice_lw_cap_width": "RULE 5 smoothing width of CAM's Mitchell cloud-ice LW absorption cap (0 = CAM hard min); numerics, not a closure",
             # sfc_albedo/sfc_emissivity are also folded into _instance_cache_key
             # via _hashable() (which does float(x)); a traced leaf would fail the
             # hash. The TRAINABLE surface-albedo path is the coupler's legacy-8
@@ -186,12 +192,23 @@ class RRTMGPConfig(NamedTuple):
         Path to LW cloud optics file (empty = jax-rrtmgp default).
     sw_cloud_file : str
         Path to SW cloud optics file (empty = jax-rrtmgp default).
+    ice_optics : str
+        Cloud-ice optics table: "rrtmgp" (the cloud files above, medium
+        roughness; production) or "cam6_mitchell" (CAM6's Mitchell table,
+        ``mitchell_ice_optics``; liquid stays on the RRTMGP table).
+    mitchell_ice_file : str
+        Path to CAM6 ``iceoptics_c080917.nc`` (sha256-pinned); required by
+        ``ice_optics="cam6_mitchell"``, ignored otherwise.
     co2_ppmv : float
         CO2 concentration [ppmv] (default 415.0).
     ch4_ppbv : float
         CH4 concentration [ppbv] (default 1900.0).
     n2o_ppbv : float
         N2O concentration [ppbv] (default 332.0).
+    hcfc22_pptv, ccl4_pptv, cf4_pptv, cfc11_pptv, cfc12_pptv : float
+        HCFC-22 / CCl4 / CF4 / CFC-11 / CFC-12 global means [pptv] (defaults
+        240 / 75 / 85 / 220 / 500,
+        present day).  A GHG file that carries them overrides these.
     sfc_emissivity : float
         Surface emissivity for LW (default 0.98).
     sfc_albedo : float
@@ -326,11 +343,34 @@ class RRTMGPConfig(NamedTuple):
     # ~2 W/m2 SW absorbed above the model top leaves the column budget.
     # False (default) = byte-identical.  Appended last (positional binding).
     overhead_layer: bool = False
+<<<<<<< HEAD
     # Delta-scale the SW aerosol optics (grey and volcanic, f = g**2 per
     # component) before they are mixed with the gas+cloud optics, as the cloud
     # optics already are (issue #2824).  False (default) = no aerosol
     # delta-scaling, the behaviour before the switch existed.  Appended last.
     aerosol_delta_scaling: bool = False
+=======
+    # CAM6 Mitchell cloud-ice optics (see the class docstring); appended last
+    # (positional binding).  "rrtmgp" = production.
+    mitchell_ice_file: str = ""
+    ice_optics: str = "rrtmgp"
+    # Smoothing width of CAM's cap of 50 on the Mitchell CLOUD-ice LW
+    # absorption depth (mitchell_ice_optics.cap_lw_abs_od, RULE 5); 0 = CAM's
+    # hard min.  Read only with ice_optics="cam6_mitchell".
+    ice_lw_cap_width: float = 0.25
+    # Cloud-liquid optics table: "rrtmgp" (RRTMGP's own, on effective radius;
+    # production) or "cam6_gammadist" (CAM6's gamma-distribution table on MG2's
+    # droplet shape and slope; needs ``cam6_liquid_file``, the sha256-pinned
+    # F_nwvl200_mu20_lam50_res64_t298_c080428.nc).  Appended last.
+    liquid_optics: str = "rrtmgp"
+    cam6_liquid_file: str = ""
+    # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
+    hcfc22_pptv: float = 240.0
+    ccl4_pptv: float = 75.0
+    cf4_pptv: float = 85.0
+    cfc11_pptv: float = 220.0
+    cfc12_pptv: float = 500.0
+>>>>>>> origin/main
 
 
 class OzoneProfileConfig(NamedTuple):

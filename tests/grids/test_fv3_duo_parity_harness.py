@@ -265,10 +265,12 @@ def test_batched_arm_dispatch_and_compiled_cache_identity(monkeypatch):
         return {"state": jstate, "press": jpress, "q": jq}
 
     def eager(_ctx, jstate, jpress, *, q, **kw):
+        assert kw["w_limiter_heat_return"] is False
         seen.append(("eager", kw["batched"]))
         return result(jstate, jpress, q)
 
     def builder(_ctx, _km, **kw):
+        assert kw["w_limiter_heat_return"] is False
         seen.append(("jit", kw["batched"]))
         return lambda jstate, jpress, jq, **_dyn: result(jstate, jpress, jq)
 

@@ -346,6 +346,8 @@ class ICONColumnModel:
         # the first physics trace (apply_tendencies)
         nat = isothermal_rest(self.grid, self.dyn.metrics, T0=self.T_init)
         cfg = driver.config
+        if cfg.ic == "default":
+            driver.warn_default_ic_placeholder()
         if (cfg.microphysics != "none" or cfg.convection != "none"
                 or cfg.turbulence != "none"):
             # moist: the dycore carries the registry's tracers (the MPAS lane's

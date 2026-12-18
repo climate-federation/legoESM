@@ -1,0 +1,42 @@
+# RULE 5 stage evidence (ICON graupel). Logs: /burg/glab/users/pg2328/_icon_oracle_build/port_logs
+## job 11735346 (test stage, sha cc8c0012a0, node g221)
+node g221 Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz sha cc8c0012a0aab14696b343b02546796a643f6fa8 stage test
+RESULT port-vs-oracle (13 graupel fixtures, libm_exp=True): ALL BITWISE
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[packages/core/legoesm/grids/vertical.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/atmosphere/test_matrix_cube_duo_dcmip_transport.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/matrix/test_modon_energy_enstrophy.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/unit/test_track1_coupled_spmd_and_ad.py]
+FAILED tests/test_no_inline_physics_coeffs.py::test_no_inline_physics_coefficients[packages/ice/legoesm/ice/si3_orca2_state.py]
+======= 5 failed, 7842 passed, 2 skipped, 1 warning in 907.59s (0:15:07) =======
+(the 5 FAILED are pre-existing ratchet failures in untouched files; all 5 are among the 8 failures of base worktree b70cec108d, job 11732422)
+## job 11733356 (gap measurement, sha 7b10b72d46) -> tests/atmosphere/microphysics/unit/icon_graupel_smooth_gaps.json
+RESULT gap presence_rel_width base: 73 columns > 0, max 1.403e-04
+RESULT gap temperature_width_K base: 111 columns > 0, max 5.804e-01
+RESULT gap limiter_rel_width base: 300 columns > 0, max 4.505e-01
+RESULT gap positive_part_rel_width base: 300 columns > 0, max 1.341e-02
+RESULT gap comparison_rel_width base: 59 columns > 0, max 3.756e-04
+RESULT gap all_default base: 300 columns > 0, max 5.804e-01
+RESULT gap presence_rel_width dt180: 93 columns > 0, max 6.136e-04
+RESULT gap temperature_width_K dt180: 134 columns > 0, max 4.994e-01
+RESULT gap limiter_rel_width dt180: 300 columns > 0, max 6.811e-01
+RESULT gap positive_part_rel_width dt180: 300 columns > 0, max 1.391e-02
+RESULT gap comparison_rel_width dt180: 90 columns > 0, max 2.329e-02
+RESULT gap all_default dt180: 300 columns > 0, max 6.405e-01
+## job 11735347 (non-vacuity mutants, sha cc8c0012a0)
+MUTANT M1_width [gap and temperature and base]: test FAILED (non-vacuous)
+MUTANT M2_partial_limiter [gap and temperature and qc0_qi0]: test FAILED (non-vacuous)
+MUTANT M3_no_coef_grad [end_to_end]: test FAILED (non-vacuous)
+MUTANT M4_hard_fwd_soft_grad [gradients_at_the_default and presence]: test FAILED (non-vacuous)
+## job 11735342 (check_grads order-2 eps sweep, presence columns, all-default)
+grad compile+run 120.39316082000732 finite True max 58.55253956870569
+order2 eps 1e-05: max rel err 5.877e+01
+order2 eps 1e-06: max rel err 6.046e-01
+order2 eps 1e-07: max rel err 2.475e-01
+order2 eps 1e-08: max rel err 2.475e-01
+order2 eps 1e-09: max rel err 2.475e-01
+## job 11734772: order 1 rev passes in 95 s; order 2 at eps 1e-7: VJP-of-VJP -1983.514327 vs FD -2191.739417
+## e2e FD (job 11733356 smoke):
+tests/atmosphere/microphysics/unit/test_icon_graupel_smooth.py .e2e d loss / d zcsg: ad 1.9052486980e-04 fd 1.9052515121e-04
+e2e d loss / d zvz0i: ad 1.5183870625e-03 fd 1.5183867275e-03
+e2e d loss / d icesedi_exp: ad 6.2364660508e-04 fd 6.2364798511e-04
+e2e d loss / d zceff_min: ad 0.0000000000e+00 fd 0.0000000000e+00
