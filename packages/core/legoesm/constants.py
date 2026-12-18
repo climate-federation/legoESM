@@ -152,6 +152,8 @@ T_ref_cam6_activation = 273.0       # [K]  CAM6 ndrop t0 (ndrop.F90:120); NOT T_
 # ports (CESM, CAM, COARE, KPP, NEMO, CLM5) use 0.4; a change needs fixtures
 # regenerated or per-port config.
 kappa_von_karman = 0.4
+# Shared ice momentum roughness (existing SeaIceConfig default); candidate MOST.
+z0_ice_default = 5e-4  # [m]
 lmd94_c_star = 10.0             # C*, KPP nonlocal-flux constant (Large, McWilliams &
                                 # Doney 1994, Rev. Geophys.: value with eq. 19, used in eq. 20)
 nemo_mxl0_z0_m = 0.1            # z0 [m] in the factorisation rn_mxl0 = kappa*z0 of NEMO's

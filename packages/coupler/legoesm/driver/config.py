@@ -555,6 +555,15 @@ class DycoreConfig(NamedTuple):
     # diffuses p_s exp(phis/(R_d T_ref)) so the terrain-balanced state is not diffused
     # (rest-over-terrain wind, 2026-12-17); 0 = raw p_s.  Appended at the tuple END.
     mpas_ps_del4_t_ref_K: float = 300.0
+    # Multiplier on MPAS hydrostatic surface-pressure del4 only; momentum
+    # hyperdiffusion is untouched.  0 disables the term; 1 preserves it
+    # (owner-approved B20, 2026-12-16, pending current-head budget evidence).
+    # KNOWN DIFFERENCE: tracer tendencies compensate the moved layer mass,
+    # but finite-step water residuals and uncompensated column-energy work
+    # remain budget debt with fixers off. Older campaign leak numbers do not
+    # measure this base. No production magnitude is established here.
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    mpas_ps_hyperdiff_scale: float = 1.0
     # MPAS top sponge with its OWN base del2 coefficient, as a scale on the
     # same formula as a_h_scale (scale * 3e-3 * dx_min**2 / dt).  0.0 = off:
     # the sponge multiplies the background del2 (a_h_scale), byte-identical.
@@ -2097,6 +2106,15 @@ class ExperimentConfig(NamedTuple):
     # (``sea_ice_flux_split_eligibility``), resolved at ModelDriver setup;
     # True = required (refused where inert); False = one blended surface.
     sea_ice_flux_split: bool | None = None
+    # MPAS lane, sea_ice_flux_split on (#1320 stage 2): the ice tile's bulk
+    # law.  "ocean" = the ocean law and non-land humidity on the ice skin too
+    # (as #2610 shipped); "tiled" = the tiled surface's ice law (ocean law at
+    # bulk_scheme="constant", fresh saturation at the ice skin), the one owner
+    # ``physics_pipeline.tiled_surface_tile_configs``.  None = unstated: the
+    # surface layer's own value ("ocean") stands. "ice_most" = candidate
+    # fixed ice roughness MOST/SHEBA, ice saturation and sublimation heat;
+    # B2 approved developing/validating this before production adoption.
+    sea_ice_tile_law: str | None = None
     # MPAS lane, interactive multilayer land: rebuild the two-leaf canopy's
     # surface parameters (LAI, canopy height, soil-colour albedo from the top
     # soil layer's wetness) from the surfdata climatology at every land step,
@@ -3106,6 +3124,13 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.mpas_div_damp4_scale must be a finite number >= 0, "
                 f"got {_dd4!r}")
+        # Same reason: this scale multiplies the surface-pressure tendency.
+        _psh = getattr(d, "mpas_ps_hyperdiff_scale", 1.0)
+        if (not isinstance(_psh, (int, float)) or isinstance(_psh, bool)
+                or not math.isfinite(_psh) or _psh < 0):
+            errors.append(
+                "dycore.mpas_ps_hyperdiff_scale must be a finite number >= 0, "
+                f"got {_psh!r}")
         # Dynamical-core axis membership.  Mirror the gate in
         # ``atmosphere.dynamics.resolve_solver_name`` so a typo fails here, at
         # config-validation time, instead of deep in the solver factory at JIT.
@@ -5045,6 +5070,17 @@ class ExperimentConfig(NamedTuple):
                 "and the lat-lon C-grid PE only; on "
                 f"discretization={d.discretization!r}/model_type={d.model_type!r}/"
                 f"grid_type={g.grid_type!r} it would be silently inert")
+        # Only the hydrostatic MPAS dycore has the surface-pressure
+        # hyperdiffusion this scales; 1.0 is the no-change default.
+        _pshs = getattr(d, "mpas_ps_hyperdiff_scale", 1.0)
+        if (isinstance(_pshs, (int, float)) and not isinstance(_pshs, bool)
+                and _pshs != 1.0
+                and (d.discretization != "mpas" or d.model_type != "hydrostatic")):
+            errors.append(
+                "dycore.mpas_ps_hyperdiff_scale is wired into the hydrostatic MPAS "
+                "dycore only; on "
+                f"discretization={d.discretization!r}/model_type={d.model_type!r} "
+                "it would be silently inert")
         # Names must be known per-mass water/number tracers (typo guard; the
         # dycore skips a valid name its state does not carry).  No inertness
         # error: the default is non-empty and, like mpas_nu_vert4_T, simply
@@ -6154,6 +6190,26 @@ class ExperimentConfig(NamedTuple):
                     "sea_ice_flux_split=True separates the ice and open-water "
                     f"turbulent exchange in sea-ice cells, but {_why}. Leave "
                     "it unset (auto) or false.")
+
+        # The EFFECTIVE ice-tile law: the experiment's stated value, else a
+        # turbulence override's own (apply_surface_flux_config's precedence).
+        _sitl = self.sea_ice_tile_law
+        if _sitl is None and self.turbulence_override is not None:
+            _sitl = getattr(getattr(getattr(
+                self.turbulence_override,
+                getattr(self.turbulence_override, "scheme", ""), None),
+                "surface", None), "sea_ice_tile_law", None)
+        if _sitl not in (None, "ocean", "tiled", "ice_most"):
+            errors.append(
+                f"sea_ice_tile_law={_sitl!r}; expected "
+                "'ocean', 'tiled' or 'ice_most'.")
+        elif (_sitl in ("tiled", "ice_most")
+              and not resolve_sea_ice_flux_split(self)):
+            errors.append(
+                f"sea_ice_tile_law={_sitl!r} selects the ice "
+                "tile's bulk law, but sea_ice_flux_split resolves off "
+                f"({sea_ice_flux_split_eligibility(self)[1] or 'set false'}), "
+                "so no ice tile is evaluated; it would be silently inert.")
 
         if self.land_stress_from_land is True:
             _ok, _why = land_stress_eligibility(self)
