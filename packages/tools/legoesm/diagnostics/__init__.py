@@ -1,6 +1,7 @@
 """Online diagnostics for legoESM."""
 
 from legoesm.diagnostics.angular_momentum import (
+    aam_column_from_layer_mass,
     aam_drift_nh,
     aam_drift_pe,
     aam_from_nh_state,

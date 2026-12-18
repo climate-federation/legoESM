@@ -9,10 +9,12 @@ CONV-TRIGGER #83). These checks fail if the wrapper ever loses the seed.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -85,10 +87,10 @@ def test_production_phase_emits_validator_input(source):
     assert "compare_rce_vs_rcemip_sam.py" in source
 
 
-def test_two_moment_restart_resets_condensate(source):
+def test_two_moment_restart_uses_verified_reset_policy(source):
     """Inheriting Kessler condensate mass with zero number concentration is
     inconsistent and blows up double-moment schemes."""
-    assert "--restart-reset-condensate" in source
+    assert "--restart-auto-reset-condensate" in source
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
@@ -122,3 +124,35 @@ def test_unknown_phase_is_rejected():
                        capture_output=True, text=True)
     assert r.returncode == 2, r.stderr
     assert "usage" in r.stderr
+
+
+@pytest.mark.parametrize("scheme,auto_reset", [
+    ("morrison", True), ("thompson", True), ("seifert_beheng", True),
+    ("fast_sbm", True), ("kessler", False), ("sundqvist", False),
+])
+def test_production_restart_policy_reaches_driver(tmp_path, scheme, auto_reset):
+    """Execute the real shell wrapper, capture the expensive driver invocation."""
+    shim = tmp_path / "python-shim"
+    shim.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, sys\n"
+        "if sys.argv[1] == '-c':\n"
+        "    exec(sys.argv[2])\n"
+        "else:\n"
+        "    with open(os.environ['CAPTURE'], 'w') as f:\n"
+        "        json.dump(sys.argv[1:], f)\n")
+    shim.chmod(0o755)
+    capture = tmp_path / "argv.json"
+    checkpoint = tmp_path / "ckpt_000000007.npz"
+    env = {**os.environ, "PY": str(shim), "CAPTURE": str(capture),
+           "CKPT": str(checkpoint), "OUT": str(tmp_path / "out"),
+           "DAYS": "1", "VALIDATE": "0", "DRIVER_FLAGS": "",
+           "SPINUP_MICRO": scheme}
+    r = subprocess.run(["bash", str(DRIVER), "production", scheme],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    argv = json.loads(capture.read_text())
+    assert argv[argv.index("--microphysics") + 1] == scheme
+    assert argv[argv.index("--restart") + 1] == str(checkpoint)
+    assert ("--restart-auto-reset-condensate" in argv) == auto_reset
+    assert "--restart-reset-condensate" not in argv

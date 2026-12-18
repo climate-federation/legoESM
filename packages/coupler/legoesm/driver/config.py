@@ -551,6 +551,19 @@ class DycoreConfig(NamedTuple):
     # carries its own SpectralPEConfig.frictional_heating, default on).
     # Appended at the tuple END (positional ABI).
     latlon_frictional_heating: bool = True
+    # MPAS shared PE core: reference temperature [K] of the surface-pressure del4, which
+    # diffuses p_s exp(phis/(R_d T_ref)) so the terrain-balanced state is not diffused
+    # (rest-over-terrain wind, 2026-12-17); 0 = raw p_s.  Appended at the tuple END.
+    mpas_ps_del4_t_ref_K: float = 300.0
+    # Multiplier on MPAS hydrostatic surface-pressure del4 only; momentum
+    # hyperdiffusion is untouched.  0 disables the term; 1 preserves it
+    # (owner-approved B20, 2026-12-16, pending current-head budget evidence).
+    # KNOWN DIFFERENCE: tracer tendencies compensate the moved layer mass,
+    # but finite-step water residuals and uncompensated column-energy work
+    # remain budget debt with fixers off. Older campaign leak numbers do not
+    # measure this base. No production magnitude is established here.
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    mpas_ps_hyperdiff_scale: float = 1.0
 
 
 class EvaluationConfig(NamedTuple):
@@ -665,7 +678,7 @@ class OutputConfig(NamedTuple):
 VALID_MICROPHYSICS = (
     "none", "kessler", "sundqvist", "seifert_beheng",
     "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-    "ifs_cloudsc",
+    "ifs_cloudsc", "icon_graupel", "icon_aes_graupel",
 )
 
 _CLUBB_LITE_WARNED = False  # one stand-in warning per process
@@ -683,7 +696,8 @@ VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_club
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
 VALID_GWD = (
     "rayleigh", "lindzen", "mcfarlane", "hines",
-    "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "none",
+    "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "icon_wms",
+    "none",
 )
 
 def parse_gwd_spec(value: str) -> str:
@@ -1002,6 +1016,20 @@ class ExperimentConfig(NamedTuple):
     # default) or "full" (LW g256 / SW g224, the reference tables; RFMIP
     # forcing error <=0.04 W/m2 vs up to 0.24).  Production AMIP selects "full".
     rrtmgp_gas_tables: str = "reduced"
+    # Cloud-ice optics table: "rrtmgp" (RRTMGP's own table, medium roughness;
+    # production) or "cam6_mitchell" (CAM6's Mitchell table; needs
+    # ``rrtmgp_mitchell_ice_file``, the sha256-pinned iceoptics_c080917.nc).
+    rrtmgp_ice_optics: str = "rrtmgp"
+    rrtmgp_mitchell_ice_file: str = ""
+    # Cloud-liquid optics table: "rrtmgp" (RRTMGP's own; production) or
+    # "cam6_gammadist" (CAM6's gamma-distribution table on MG2's droplet shape
+    # and slope; needs ``rrtmgp_cam6_liquid_file``, the sha256-pinned
+    # F_nwvl200_mu20_lam50_res64_t298_c080428.nc, and the cam6_clubb cloud
+    # scheme with an in-cloud droplet number).
+    rrtmgp_liquid_optics: str = "rrtmgp"
+    rrtmgp_cam6_liquid_file: str = ""
+    # Smoothing width of CAM's Mitchell cloud-ice LW depth cap (0 = hard min).
+    rrtmgp_ice_lw_cap_width: float = 0.25
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -1194,6 +1222,12 @@ class ExperimentConfig(NamedTuple):
     # feeds and nothing removes.  Needs cloud_scheme='cam6_clubb', Morrison
     # with morrison_prognostic_droplet_number=False and aerosol_ccn off.
     cloud_cam6_rad_specified_nc: bool = False
+    # Radiation radii under the PROGNOSTIC droplet number
+    # (CloudConfig.cam6_rad_prognostic_nc): CAM6's REL and effi from the
+    # grid-mean N_c in cloud over max(ast, mincld).  Needs cloud_scheme=
+    # 'cam6_clubb', Morrison with morrison_prognostic_droplet_number=True and
+    # aerosol_ccn off.  False = the older M2005/Martin radius, as before.
+    cloud_cam6_rad_prognostic_nc: bool = False
     # RULE 5 width (ln space) of the CAM6 convective-water and snow-in-radiation
     # thresholds (CloudConfig.cam6_rad_gate_log_width); None => 0.01, 0 = CAM6's
     # hard switches.
@@ -1506,7 +1540,7 @@ class ExperimentConfig(NamedTuple):
     # snow-albedo feedback SOTA AMIP land has.  Requires an active land tile.
     # Off (default) ⇒ static vegetation albedo (byte-identical legacy path).
     snow_albedo_feedback: bool = False
-    gravity_wave_drag: str = "none"    # rayleigh, lindzen, mcfarlane, hines, prognostic_spectral, e3sm_cam, ml_emulator, ifs_wms, none
+    gravity_wave_drag: str = "none"    # rayleigh, lindzen, mcfarlane, hines, prognostic_spectral, e3sm_cam, ml_emulator, ifs_wms, icon_wms, none
 
     # Conservation
     fix_moisture: bool = False
@@ -2063,6 +2097,15 @@ class ExperimentConfig(NamedTuple):
     # (``sea_ice_flux_split_eligibility``), resolved at ModelDriver setup;
     # True = required (refused where inert); False = one blended surface.
     sea_ice_flux_split: bool | None = None
+    # MPAS lane, sea_ice_flux_split on (#1320 stage 2): the ice tile's bulk
+    # law.  "ocean" = the ocean law and non-land humidity on the ice skin too
+    # (as #2610 shipped); "tiled" = the tiled surface's ice law (ocean law at
+    # bulk_scheme="constant", fresh saturation at the ice skin), the one owner
+    # ``physics_pipeline.tiled_surface_tile_configs``.  None = unstated: the
+    # surface layer's own value ("ocean") stands. "ice_most" = candidate
+    # fixed ice roughness MOST/SHEBA, ice saturation and sublimation heat;
+    # B2 approved developing/validating this before production adoption.
+    sea_ice_tile_law: str | None = None
     # MPAS lane, interactive multilayer land: rebuild the two-leaf canopy's
     # surface parameters (LAI, canopy height, soil-colour albedo from the top
     # soil layer's wetness) from the surfdata climatology at every land step,
@@ -2548,6 +2591,12 @@ class ExperimentConfig(NamedTuple):
     clubb_mf_alphturb: float | None = None
     # APPENDED LAST.  CLUBB_SCALAR_FIELDS member (CLUBBParams.C6rtb).
     clubb_c6rtb: float | None = None
+    # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
+    hcfc22_pptv: float = 240.0
+    ccl4_pptv: float = 75.0
+    cf4_pptv: float = 85.0
+    cfc11_pptv: float = 220.0
+    cfc12_pptv: float = 500.0
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2695,11 +2744,13 @@ class ExperimentConfig(NamedTuple):
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
         if not self.column_loop_lane:
-            if "ifs_wms" in self.gravity_wave_drag.split("+"):
+            for _wms in ("ifs_wms", "icon_wms"):
+                if _wms not in self.gravity_wave_drag.split("+"):
+                    continue
                 # Worded without the field name: the lane depends on other
                 # flags, so parse_gwd_spec's single-flag probe must not fire.
                 errors.append(
-                    "ifs_wms drag runs only on the MPAS column lane, which "
+                    f"{_wms} drag runs only on the MPAS column lane, which "
                     "carries its retained wind tendencies")
             if self.ifs_methox:
                 errors.append(
@@ -3064,6 +3115,13 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.mpas_div_damp4_scale must be a finite number >= 0, "
                 f"got {_dd4!r}")
+        # Same reason: this scale multiplies the surface-pressure tendency.
+        _psh = getattr(d, "mpas_ps_hyperdiff_scale", 1.0)
+        if (not isinstance(_psh, (int, float)) or isinstance(_psh, bool)
+                or not math.isfinite(_psh) or _psh < 0):
+            errors.append(
+                "dycore.mpas_ps_hyperdiff_scale must be a finite number >= 0, "
+                f"got {_psh!r}")
         # Dynamical-core axis membership.  Mirror the gate in
         # ``atmosphere.dynamics.resolve_solver_name`` so a typo fails here, at
         # config-validation time, instead of deep in the solver factory at JIT.
@@ -3579,6 +3637,51 @@ class ExperimentConfig(NamedTuple):
                 f"the rrtmg/rrtmgp radiation; radiation={self.radiation!r} "
                 "would ignore it."
             )
+        _valid_ice_optics = ("rrtmgp", "cam6_mitchell")
+        if self.rrtmgp_ice_optics not in _valid_ice_optics:
+            errors.append(
+                f"rrtmgp_ice_optics must be one of {_valid_ice_optics}, "
+                f"got {self.rrtmgp_ice_optics!r}"
+            )
+        elif self.rrtmgp_ice_optics != "rrtmgp":
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(
+                    f"rrtmgp_ice_optics={self.rrtmgp_ice_optics!r} is read only by "
+                    f"the rrtmg/rrtmgp radiation; radiation={self.radiation!r} "
+                    "would ignore it."
+                )
+            if not self.rrtmgp_mitchell_ice_file:
+                errors.append(
+                    "rrtmgp_ice_optics='cam6_mitchell' needs rrtmgp_mitchell_ice_file"
+                )
+        _valid_liquid_optics = ("rrtmgp", "cam6_gammadist")
+        if self.rrtmgp_liquid_optics not in _valid_liquid_optics:
+            errors.append(
+                f"rrtmgp_liquid_optics must be one of {_valid_liquid_optics}, "
+                f"got {self.rrtmgp_liquid_optics!r}"
+            )
+        elif self.rrtmgp_liquid_optics != "rrtmgp":
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(
+                    f"rrtmgp_liquid_optics={self.rrtmgp_liquid_optics!r} is read "
+                    f"only by the rrtmg/rrtmgp radiation; radiation="
+                    f"{self.radiation!r} would ignore it."
+                )
+            if not self.rrtmgp_cam6_liquid_file:
+                errors.append(
+                    "rrtmgp_liquid_optics='cam6_gammadist' needs "
+                    "rrtmgp_cam6_liquid_file"
+                )
+        if self.rrtmgp_liquid_optics != "rrtmgp" and not (
+                d.discretization == "mpas"
+                and normalize_grid_type(g.grid_type) == "mpas"):
+            errors.append(
+                "rrtmgp_liquid_optics is wired on the native MPAS column "
+                "loop only; this lane would ignore it or fail in the solver.")
+        if not 0.0 <= self.rrtmgp_ice_lw_cap_width <= 10.0:
+            errors.append(
+                "rrtmgp_ice_lw_cap_width must be in [0, 10], got "
+                f"{self.rrtmgp_ice_lw_cap_width!r}")
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
             errors.append(
@@ -4943,6 +5046,17 @@ class ExperimentConfig(NamedTuple):
                 "and the lat-lon C-grid PE only; on "
                 f"discretization={d.discretization!r}/model_type={d.model_type!r}/"
                 f"grid_type={g.grid_type!r} it would be silently inert")
+        # Only the hydrostatic MPAS dycore has the surface-pressure
+        # hyperdiffusion this scales; 1.0 is the no-change default.
+        _pshs = getattr(d, "mpas_ps_hyperdiff_scale", 1.0)
+        if (isinstance(_pshs, (int, float)) and not isinstance(_pshs, bool)
+                and _pshs != 1.0
+                and (d.discretization != "mpas" or d.model_type != "hydrostatic")):
+            errors.append(
+                "dycore.mpas_ps_hyperdiff_scale is wired into the hydrostatic MPAS "
+                "dycore only; on "
+                f"discretization={d.discretization!r}/model_type={d.model_type!r} "
+                "it would be silently inert")
         # Names must be known per-mass water/number tracers (typo guard; the
         # dycore skips a valid name its state does not carry).  No inertness
         # error: the default is non-empty and, like mpas_nu_vert4_T, simply
@@ -5101,7 +5215,8 @@ class ExperimentConfig(NamedTuple):
             errors.append("dycore.mpas_fct_smoothing_width must be <= sqrt(5)-1 "
                           f"(limiter factors stay >= 0); got {_fw!r}.")
         for _ek in ("mpas_fct_smoothing_width", "mpas_fct_upwind_width_ms",
-                    "mpas_damping_exp_del2", "mpas_damping_exp_del4"):
+                    "mpas_damping_exp_del2", "mpas_damping_exp_del4",
+                    "mpas_ps_del4_t_ref_K"):
             _ev = getattr(d, _ek)
             if (isinstance(_ev, bool) or not isinstance(_ev, (int, float))
                     or not (math.isfinite(_ev) and _ev >= 0.0)):
@@ -5110,7 +5225,14 @@ class ExperimentConfig(NamedTuple):
             ("mpas_tracer_horizontal_scheme='flux_fct'",
              d.mpas_tracer_horizontal_scheme == "flux_fct"),
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
-            ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping))) if on]
+            ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping)),
+            ("mpas_ps_del4_t_ref_K != default",
+             d.mpas_ps_del4_t_ref_K != DycoreConfig._field_defaults["mpas_ps_del4_t_ref_K"]))
+            if on]
+        _tr = d.mpas_ps_del4_t_ref_K
+        if isinstance(_tr, (int, float)) and not isinstance(_tr, bool) and 0.0 < _tr < 100.0:
+            errors.append("dycore.mpas_ps_del4_t_ref_K must be 0 (raw p_s) or >= 100 K; "
+                          f"got {_tr!r}.")
         if _terrain and (d.discretization != "mpas" or d.model_type != "hydrostatic"
                          or _run_vf == "legacy"):
             errors.append(
@@ -5450,6 +5572,16 @@ class ExperimentConfig(NamedTuple):
                 "needs cloud_scheme='cam6_clubb', microphysics='morrison', "
                 "morrison_prognostic_droplet_number=False and aerosol_ccn "
                 "(nc_from_aerosol) off.")
+        if self.cloud_cam6_rad_prognostic_nc and (
+                self.cloud_scheme != "cam6_clubb"
+                or self.microphysics != "morrison"
+                or not self.morrison_prognostic_droplet_number
+                or self.nc_from_aerosol):
+            errors.append(
+                "cloud_cam6_rad_prognostic_nc=True is for the prognostic droplet "
+                "number: it needs cloud_scheme='cam6_clubb', microphysics="
+                "'morrison', morrison_prognostic_droplet_number=True and "
+                "aerosol_ccn (nc_from_aerosol) off.")
         if self.clubb_mf_alphturb is not None and not self.clubb_mf:
             errors.append(
                 "clubb_mf_alphturb needs clubb_mf=True (it scales the plume "
@@ -5859,7 +5991,7 @@ class ExperimentConfig(NamedTuple):
         # module the composite path does not carry and are NOT composable.
         _composable_stateless = ("rayleigh", "lindzen", "mcfarlane", "hines",
                                  "e3sm_cam")
-        _composable_stateful = ("prognostic_spectral", "ifs_wms")
+        _composable_stateful = ("prognostic_spectral", "ifs_wms", "icon_wms")
         _composable = _composable_stateless + _composable_stateful
         _gwd_parts = self.gravity_wave_drag.split("+")
         if len(_gwd_parts) > 1:
@@ -6035,6 +6167,26 @@ class ExperimentConfig(NamedTuple):
                     f"turbulent exchange in sea-ice cells, but {_why}. Leave "
                     "it unset (auto) or false.")
 
+        # The EFFECTIVE ice-tile law: the experiment's stated value, else a
+        # turbulence override's own (apply_surface_flux_config's precedence).
+        _sitl = self.sea_ice_tile_law
+        if _sitl is None and self.turbulence_override is not None:
+            _sitl = getattr(getattr(getattr(
+                self.turbulence_override,
+                getattr(self.turbulence_override, "scheme", ""), None),
+                "surface", None), "sea_ice_tile_law", None)
+        if _sitl not in (None, "ocean", "tiled", "ice_most"):
+            errors.append(
+                f"sea_ice_tile_law={_sitl!r}; expected "
+                "'ocean', 'tiled' or 'ice_most'.")
+        elif (_sitl in ("tiled", "ice_most")
+              and not resolve_sea_ice_flux_split(self)):
+            errors.append(
+                f"sea_ice_tile_law={_sitl!r} selects the ice "
+                "tile's bulk law, but sea_ice_flux_split resolves off "
+                f"({sea_ice_flux_split_eligibility(self)[1] or 'set false'}), "
+                "so no ice tile is evaluated; it would be silently inert.")
+
         if self.land_stress_from_land is True:
             _ok, _why = land_stress_eligibility(self)
             if not _ok:
@@ -6195,6 +6347,11 @@ class ExperimentConfig(NamedTuple):
             co2_ppmv=amip_cfg.co2_ppmv,
             ch4_ppbv=amip_cfg.ch4_ppbv,
             n2o_ppbv=amip_cfg.n2o_ppbv,
+            hcfc22_pptv=amip_cfg.hcfc22_pptv,
+            ccl4_pptv=amip_cfg.ccl4_pptv,
+            cf4_pptv=amip_cfg.cf4_pptv,
+            cfc11_pptv=amip_cfg.cfc11_pptv,
+            cfc12_pptv=amip_cfg.cfc12_pptv,
             S_0=amip_cfg.S_0,
             ozone_source=amip_cfg.ozone_source,
             ozone_forcing=getattr(amip_cfg, 'ozone_forcing', 'inline'),
@@ -6215,6 +6372,11 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_overhead_layer=getattr(
                 amip_cfg, "rrtmgp_overhead_layer", False),
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
+            rrtmgp_mitchell_ice_file=getattr(amip_cfg, "rrtmgp_mitchell_ice_file", ""),
+            rrtmgp_ice_optics=getattr(amip_cfg, "rrtmgp_ice_optics", "rrtmgp"),
+            rrtmgp_ice_lw_cap_width=getattr(amip_cfg, "rrtmgp_ice_lw_cap_width", 0.25),
+            rrtmgp_liquid_optics=getattr(amip_cfg, "rrtmgp_liquid_optics", "rrtmgp"),
+            rrtmgp_cam6_liquid_file=getattr(amip_cfg, "rrtmgp_cam6_liquid_file", ""),
             cloud_scheme=amip_cfg.cloud_scheme,
             microphysics=amip_cfg.microphysics,
             convection=getattr(amip_cfg, 'convection', 'sbm'),
@@ -6430,6 +6592,11 @@ class ExperimentConfig(NamedTuple):
             co2_ppmv=self.co2_ppmv,
             ch4_ppbv=self.ch4_ppbv,
             n2o_ppbv=self.n2o_ppbv,
+            hcfc22_pptv=self.hcfc22_pptv,
+            ccl4_pptv=self.ccl4_pptv,
+            cf4_pptv=self.cf4_pptv,
+            cfc11_pptv=self.cfc11_pptv,
+            cfc12_pptv=self.cfc12_pptv,
             S_0=self.S_0,
             ozone_source=self.ozone_source,
             ozone_forcing=self.ozone_forcing,

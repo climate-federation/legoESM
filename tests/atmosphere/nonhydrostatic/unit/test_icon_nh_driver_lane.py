@@ -279,6 +279,17 @@ def test_init_uses_the_configured_temperature(tmp_path):
     assert np.abs(T - 250.0).max() < 2.0, (T.min(), T.max())
 
 
+def test_default_ic_placeholder_is_announced_2853(tmp_path, caplog):
+    """#2853: the column lane's isothermal rest start is announced too (it
+    returns before the gridpoint branches that warn)."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="legoesm.driver"):
+        _driver(tmp_path, T_init=250.0)
+    hit = [r.getMessage() for r in caplog.records
+           if r.getMessage().startswith("ic='default':")]
+    assert len(hit) == 1 and "isothermal at 250.0 K" in hit[0], hit
+
+
 def test_dry_heating_moves_the_exner_perturbation_memory(tmp_path):
     """Physics heating and a driver T edit move ``exner_pr`` with ``exner``
     (icon4py update_exner_theta_v_and_perturbed_exner): ``exner - exner_pr``

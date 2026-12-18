@@ -94,7 +94,7 @@ _SOIL_FC_WP = {"siltloam": (0.33, 0.13), "sandyloam": (0.21, 0.10)}
 #                    flux_tower_site_attributes/<SITE>_*_ReferenceHeight.nc).
 #                    Anchors the Monin-Obukhov surface-layer profile / u* at the
 #                    true tower height rather than a generic 10 m default.
-#   root_depth [m] : root-density e-folding depth (root_frac = exp(-z/root_depth));
+#   root_depth [m] : root-density e-folding depth (root density exp(-z/root_depth), layer-integrated);
 #                    deepened for phreatophytic vegetation that taps deep soil /
 #                    weathered-bedrock water through the dry season (US-Ton blue
 #                    oaks, AU-How savanna).  1.0 m elsewhere.
@@ -596,7 +596,7 @@ def _prognostic_fluxes(d: ECSiteDriver,
     # (T / moisture) evaluation against the driver's shallowest TS/SWC.
     _znode = np.asarray(make_soil_grid(land_config.soil_grid).z_node)
     _i5 = int(np.argmin(np.abs(_znode - 0.05)))
-    _zn = jnp.asarray(_znode)
+    _zi = make_soil_grid(land_config.soil_grid).z_interface
 
     # The CLM-ML multilayer canopy needs the site latitude (host-side CLM solar
     # geometry); the two-leaf canopy takes its radiation straight from the driver.
@@ -668,7 +668,7 @@ def _prognostic_fluxes(d: ECSiteDriver,
                               land_config),
             land_config.beta_min, land_config.root_depth,
             resolve_plant_wilting_point(params_t, land_config),
-            land_config.theta_fc, _zn, 1)[0]
+            land_config.theta_fc, _zi, 1)[0]
         part = dict(le_tr=masked(out.LE_canopy - le_int), le_int=masked(le_int),
                     le_soil=masked(out.lhflx - out.LE_canopy), t_soil0=safe_state.T_soil[:, 0],
                     beta_soil=beta_soil)

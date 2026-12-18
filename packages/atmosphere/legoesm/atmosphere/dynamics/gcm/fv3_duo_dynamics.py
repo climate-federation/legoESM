@@ -11,7 +11,7 @@ enforced loudly here and at the component factory rather than assumed:
 * moist coupling is routed ONLY by ``FV3DuoConfig.moist`` (2026-09-24):
   it passes the oracle's ``zvir`` with tracer 0 as specific humidity and
   builds the moist IC; the default deck stays adiabatic (``zvir = 0``,
-  ``dp1`` never formed).  ``consv_te != 0`` is still refused by the core;
+  ``dp1`` never formed).  ``consv_te`` is opt-in (moist and negative arms are refused);
 * f64 is the DEFAULT and certified storage dtype (``storage_dtype``);
   the phase gates enforce dtype UNIFORMITY and ``step`` enforces the
   configured storage dtype at the boundary. fp32/mixed storage is
@@ -245,6 +245,15 @@ class FV3DuoConfig(NamedTuple):
     #: dyn_core.F90:1795-1796 verbatim, which deposits cp/cv = 1.4 times
     #: the heat it is given; ``"energy"`` deposits exactly that heat.
     d_con_nh_closure: str | None = None
+    #: Global total-energy correction; production enablement remains an
+    #: owner decision. Negative prescribed-flux and moist arms are refused.
+    consv_te: float = 0.0
+    #: KNOWN DIFFERENCE from non-USE_COND FV3 :985 when True: permit
+    #: heating in dry adiabatic NH. False with an active consv_te raises
+    #: there, where FV3 silently skips the heating.
+    consv_te_adiabatic: bool = False
+    #: NH target H=e+lid_pV (review 2026-12-16); False is literal FV3 e.
+    consv_te_include_lid: bool = True
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -677,6 +686,9 @@ class FV3DuoDynamicsModel:
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
+            consv_te=config.consv_te,
+            consv_te_adiabatic=config.consv_te_adiabatic,
+            consv_te_include_lid=config.consv_te_include_lid,
             fill=config.fill, omega_diag=config.omega_diag,
             pre_remap_diag=config.pre_remap_diag,
             hydrostatic_logp=config.hydrostatic_logp,
@@ -960,7 +972,7 @@ class FV3DuoDynamicsModel:
         """A hydrostatic six-face bundle (e.g. ``era5_to_fv3_duo_bundle``)
         as this NH model's IC, by FV3's ``make_nh`` (``init_hydro.F90:
         147-158``) exactly as :meth:`dcmip16_initial_state` builds it:
-        ``w`` stays zero, ``delz`` comes from the bundle's own hydrostatic
+        ``w`` is set to zero, ``delz`` comes from the bundle's own hydrostatic
         column with the VIRTUAL temperature ``pt * (1 + zvir*q)`` (the
         oracle builds delz before its moist pt division; ``pt`` here is
         temperature), then this lane's ``p_var_nonhydrostatic`` and NH
@@ -986,7 +998,8 @@ class FV3DuoDynamicsModel:
             n=n, ng=ng, km=cfg.km)
         flat_ctx = (self._flat_ctx_jax if self.window_layout is not None
                     else self._ctx_jax)
-        out = {**bundle, "state": {**st, "delz": delz}, "press": press,
+        out = {**bundle, "press": press,
+               "state": {**st, "w": jnp.zeros_like(st["pt"]), "delz": delz},
                "nh": build_nh_carry(flat_ctx, cfg.km, flat_ctx.hs6)}
         return self.to_windows(out) if self.window_layout else out
 

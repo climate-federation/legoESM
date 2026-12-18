@@ -227,7 +227,7 @@ __param_spec__ = {
 }
 
 
-from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import IFSWMSConfig
+from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import IFSWMSConfig, icon_wms_config
 
 class RayleighConfig(NamedTuple):
     """Configuration for Rayleigh friction drag.
@@ -1073,7 +1073,7 @@ class GravityWaveDragConfig(NamedTuple):
     scheme : str
         Active GWD scheme: "rayleigh", "lindzen", "mcfarlane",
         "hines", "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms",
-        or "none".
+        "icon_wms", or "none".
     rayleigh : RayleighConfig
         Configuration for Rayleigh friction scheme.
     lindzen : LindzenConfig
@@ -1090,6 +1090,8 @@ class GravityWaveDragConfig(NamedTuple):
         Configuration for ML emulator scheme.
     ifs_wms : IFSWMSConfig
         Configuration for the OpenIFS 49r1 WMS non-orographic scheme.
+    icon_wms : IFSWMSConfig
+        The same scheme with ICON 2026.10's settings (:func:`icon_wms_config`).
     """
     scheme: str = "none"
     rayleigh: RayleighConfig = RayleighConfig()
@@ -1100,3 +1102,4 @@ class GravityWaveDragConfig(NamedTuple):
     e3sm_cam: E3SMCAMConfig = E3SMCAMConfig()
     ml_emulator: GWDMLEmulatorConfig = GWDMLEmulatorConfig()
     ifs_wms: IFSWMSConfig = IFSWMSConfig()
+    icon_wms: IFSWMSConfig = icon_wms_config()

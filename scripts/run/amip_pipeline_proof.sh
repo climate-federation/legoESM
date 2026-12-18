@@ -35,8 +35,9 @@ export JAX_ENABLE_X64=1
 
 # grid_type discretization resolution extra...
 # No cube row: the retired finite_volume cube is refused (issue #2782).
+# No lat-lon row: --dt-auto refuses lat-lon until its timestep is
+# independently measured (#2820); run that case directly with an explicit --dt.
 CASES=(
-  "latlon       finite_volume 72"
   "gaussian     spectral      47"
   "voronoi      mpas          5  --turbulence none"
 )
@@ -78,9 +79,9 @@ for case in "${CASES[@]}"; do
   ((${#PASS[@]})) && EXTRA_ARGS=(--extra "${PASS[@]}")
 
   echo "[30y] launching $GRID/$DISC n=$RES -> $OUT"
-  # --dt-auto picks each grid's ladder-validated stable timestep
-  # (C36->150 s, latlon72->75 s, T47->150 s, voronoi->300 s) so a long
-  # run cannot blow up at the over-large default dt mid-chain.
+  # --dt-auto uses the shared ladder (T47->150 s, voronoi->300 s).
+  # Lat-lon is refused until independently measured; invoke the deck directly
+  # with an explicitly validated --dt for that case instead.
   "$PY" "$DECK" \
     --forcing-dir "$FORCING" --auto-generate \
     --start-year $START_YEAR --end-year $END_YEAR \

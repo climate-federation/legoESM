@@ -1,0 +1,841 @@
+{
+ "arms_total": 248,
+ "arms_covered": 205,
+ "arms_covered_per_variant": {
+  "base": 171,
+  "dt180": 171,
+  "icon_input_graupel_2": 153,
+  "ithermo_water_0": 171,
+  "l_cv_off": 171,
+  "ldass_lhn": 172,
+  "no_diag": 171,
+  "qc0_qi0": 172,
+  "satad_all_subsat": 3,
+  "satad_icon": 6,
+  "satad_maxiter1": 5,
+  "satad_supsat": 6,
+  "satpres_ifs": 171,
+  "subdomain": 171,
+  "tunes": 170,
+  "use3dcdnc": 171,
+  "var_rain_n0": 171,
+  "verbose": 177
+ },
+ "uncovered": [
+  {
+   "chain": 2,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 469,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 8,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 576,
+   "arm": "(no arm taken)",
+   "static_constant": true
+  },
+  {
+   "chain": 13,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 754,
+   "arm": "754: isnow_n0temp == 1",
+   "static_constant": true
+  },
+  {
+   "chain": 13,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 754,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 37,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 997,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 40,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1016,
+   "arm": "1016: iautocon == 0",
+   "static_constant": true
+  },
+  {
+   "chain": 40,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1016,
+   "arm": "(no arm taken)",
+   "static_constant": true
+  },
+  {
+   "chain": 45,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1048,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 50,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1091,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 56,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1141,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 57,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1148,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 58,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1167,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 59,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1172,
+   "arm": "(no arm taken)",
+   "static_constant": false
+  },
+  {
+   "chain": 60,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1173,
+   "arm": "(no arm taken)",
+   "static_constant": true
+  },
+  {
+   "chain": 67,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1233,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 73,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1310,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 78,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1369,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 85,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1398,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 90,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1431,
+   "arm": "1434: lsedi_ice",
+   "static_constant": true
+  },
+  {
+   "chain": 90,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1431,
+   "arm": "ELSE",
+   "static_constant": true
+  },
+  {
+   "chain": 93,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1460,
+   "arm": "1460: qr(iv,k) < 0.0_wp",
+   "static_constant": false
+  },
+  {
+   "chain": 94,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1464,
+   "arm": "1464: qc(iv,k) < 0.0_wp",
+   "static_constant": false
+  },
+  {
+   "chain": 95,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1468,
+   "arm": "1468: qi(iv,k) < 0.0_wp",
+   "static_constant": false
+  },
+  {
+   "chain": 96,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1472,
+   "arm": "1472: qs(iv,k) < 0.0_wp",
+   "static_constant": false
+  },
+  {
+   "chain": 97,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1476,
+   "arm": "1476: qv(iv,k) < 0.0_wp",
+   "static_constant": false
+  },
+  {
+   "chain": 98,
+   "file": "physics_granules/microphys_1mom/gscp_graupel.f90",
+   "if_line": 1480,
+   "arm": "1480: qg(iv,k) < 0.0_wp",
+   "static_constant": false
+  },
+  {
+   "chain": 106,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 302,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 107,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 310,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 108,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 316,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 110,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 318,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 111,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 330,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 112,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 336,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 113,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 342,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 114,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 348,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 115,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 354,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 116,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 360,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 117,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 366,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 119,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 403,
+   "arm": "403: PRESENT(idbg)",
+   "static_constant": false
+  },
+  {
+   "chain": 120,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 404,
+   "arm": "404: idbg > 10",
+   "static_constant": false
+  },
+  {
+   "chain": 120,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 404,
+   "arm": "(no arm taken)",
+   "static_constant": false
+  },
+  {
+   "chain": 121,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 424,
+   "arm": "424: lvariable_rain_n0",
+   "static_constant": false
+  },
+  {
+   "chain": 121,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 424,
+   "arm": "ELSE",
+   "static_constant": false
+  },
+  {
+   "chain": 122,
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "if_line": 434,
+   "arm": "434: igscp == 3",
+   "static_constant": false
+  }
+ ],
+ "counts": {
+  "1": [
+   13,
+   1
+  ],
+  "2": [
+   14,
+   0
+  ],
+  "3": [
+   13,
+   1
+  ],
+  "4": [
+   13,
+   1
+  ],
+  "5": [
+   1,
+   13
+  ],
+  "6": [
+   1,
+   13
+  ],
+  "7": [
+   1,
+   13
+  ],
+  "8": [
+   4056,
+   0
+  ],
+  "9": [
+   211,
+   12
+  ],
+  "10": [
+   12,
+   211
+  ],
+  "11": [
+   3600,
+   53464
+  ],
+  "13": [
+   0,
+   29609,
+   0
+  ],
+  "14": [
+   2622,
+   26987
+  ],
+  "15": [
+   12750,
+   16859
+  ],
+  "12": [
+   29609,
+   27455
+  ],
+  "17": [
+   2511,
+   26853
+  ],
+  "18": [
+   2301,
+   27063
+  ],
+  "16": [
+   29364,
+   27700
+  ],
+  "20": [
+   2466,
+   27654
+  ],
+  "21": [
+   2459,
+   27661
+  ],
+  "19": [
+   30120,
+   26944
+  ],
+  "23": [
+   2440,
+   27081
+  ],
+  "22": [
+   29521,
+   27543
+  ],
+  "24": [
+   4056,
+   53008
+  ],
+  "26": [
+   32788,
+   6404
+  ],
+  "27": [
+   25491,
+   13701
+  ],
+  "28": [
+   23979,
+   15213
+  ],
+  "25": [
+   39192,
+   17872
+  ],
+  "30": [
+   34999,
+   6389
+  ],
+  "29": [
+   41388,
+   15676
+  ],
+  "32": [
+   36122,
+   6730
+  ],
+  "31": [
+   42852,
+   14212
+  ],
+  "34": [
+   41388,
+   3785
+  ],
+  "33": [
+   45173,
+   11891
+  ],
+  "37": [
+   3215,
+   0
+  ],
+  "36": [
+   3215,
+   758
+  ],
+  "35": [
+   3973,
+   53091
+  ],
+  "42": [
+   752,
+   9030
+  ],
+  "41": [
+   9782,
+   9788
+  ],
+  "40": [
+   0,
+   19570,
+   0
+  ],
+  "45": [
+   3729,
+   0
+  ],
+  "44": [
+   3729,
+   12567
+  ],
+  "43": [
+   16296,
+   3274
+  ],
+  "46": [
+   16843,
+   2727
+  ],
+  "48": [
+   10031,
+   647
+  ],
+  "47": [
+   8892,
+   10678
+  ],
+  "39": [
+   19570,
+   9088
+  ],
+  "50": [
+   6586,
+   0
+  ],
+  "49": [
+   6586,
+   22072
+  ],
+  "52": [
+   4424,
+   19273
+  ],
+  "51": [
+   23697,
+   4961
+  ],
+  "38": [
+   28658,
+   28406
+  ],
+  "56": [
+   21538,
+   0
+  ],
+  "57": [
+   21538,
+   0
+  ],
+  "58": [
+   21538,
+   0
+  ],
+  "60": [
+   8206,
+   0
+  ],
+  "59": [
+   8206,
+   13332,
+   0
+  ],
+  "61": [
+   9136,
+   12402
+  ],
+  "55": [
+   21538,
+   12604
+  ],
+  "62": [
+   12934,
+   21208
+  ],
+  "63": [
+   12934,
+   21208
+  ],
+  "64": [
+   19606,
+   14536
+  ],
+  "65": [
+   21538,
+   12604
+  ],
+  "66": [
+   21208,
+   12934
+  ],
+  "67": [
+   13040,
+   0
+  ],
+  "69": [
+   4018,
+   1384
+  ],
+  "68": [
+   5402,
+   7638
+  ],
+  "54": [
+   34142,
+   13040
+  ],
+  "53": [
+   47182,
+   9882
+  ],
+  "73": [
+   9537,
+   0
+  ],
+  "72": [
+   9537,
+   12958
+  ],
+  "71": [
+   22495,
+   4594
+  ],
+  "70": [
+   27089,
+   29975
+  ],
+  "74": [
+   34461,
+   22603
+  ],
+  "76": [
+   30954,
+   20944
+  ],
+  "77": [
+   970,
+   4196
+  ],
+  "75": [
+   51898,
+   5166
+  ],
+  "78": [
+   57064,
+   0
+  ],
+  "80": [
+   33713,
+   19295
+  ],
+  "81": [
+   27287,
+   25721
+  ],
+  "82": [
+   23601,
+   29407
+  ],
+  "83": [
+   33656,
+   19352
+  ],
+  "85": [
+   3300,
+   0
+  ],
+  "84": [
+   3300,
+   49708
+  ],
+  "86": [
+   17355,
+   35653
+  ],
+  "87": [
+   14383,
+   38625
+  ],
+  "88": [
+   13141,
+   39867
+  ],
+  "89": [
+   17329,
+   35679
+  ],
+  "90": [
+   4056,
+   0,
+   0
+  ],
+  "91": [
+   300,
+   3756
+  ],
+  "79": [
+   53008,
+   4056
+  ],
+  "93": [
+   0,
+   3600
+  ],
+  "94": [
+   0,
+   3600
+  ],
+  "95": [
+   0,
+   3600
+  ],
+  "96": [
+   0,
+   3600
+  ],
+  "97": [
+   0,
+   3600
+  ],
+  "98": [
+   0,
+   3600
+  ],
+  "92": [
+   3600,
+   53464
+  ],
+  "99": [
+   13,
+   1
+  ],
+  "100": [
+   13,
+   1
+  ],
+  "101": [
+   1,
+   13
+  ],
+  "102": [
+   3600,
+   10800
+  ],
+  "103": [
+   11046,
+   3354
+  ],
+  "105": [
+   8413,
+   8357
+  ],
+  "104": [
+   3,
+   1
+  ],
+  "106": [
+   14,
+   0
+  ],
+  "107": [
+   14,
+   0
+  ],
+  "110": [
+   13,
+   0
+  ],
+  "109": [
+   13,
+   1
+  ],
+  "108": [
+   14,
+   0
+  ],
+  "111": [
+   14,
+   0
+  ],
+  "112": [
+   14,
+   0
+  ],
+  "113": [
+   14,
+   0
+  ],
+  "114": [
+   14,
+   0
+  ],
+  "115": [
+   14,
+   0
+  ],
+  "116": [
+   14,
+   0
+  ],
+  "117": [
+   14,
+   0
+  ],
+  "118": [
+   13,
+   1
+  ],
+  "121": [
+   0,
+   0
+  ],
+  "120": [
+   0,
+   0
+  ],
+  "119": [
+   0,
+   14
+  ],
+  "122": [
+   0,
+   14
+  ]
+ },
+ "variants": [
+  "base",
+  "dt180",
+  "icon_input_graupel_2",
+  "ithermo_water_0",
+  "l_cv_off",
+  "ldass_lhn",
+  "no_diag",
+  "qc0_qi0",
+  "satad_all_subsat",
+  "satad_icon",
+  "satad_maxiter1",
+  "satad_supsat",
+  "satpres_ifs",
+  "subdomain",
+  "tunes",
+  "use3dcdnc",
+  "var_rain_n0",
+  "verbose"
+ ]
+}

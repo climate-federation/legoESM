@@ -407,7 +407,7 @@ def dcmip16_bc_six_face_state(ctx: dict, ak, bk, km: int, *,
         if not hydrostatic:
             # make_nh (init_hydro.F90:147-158): w = 0 (build_state_3d's
             # fill) and delz from the IC's own hydrostatic column
-            st[t]["delz"][...] = make_nh_delz(
+            st[t]["delz"][:] = make_nh_delz(
                 st[t]["delp"][cs, cs, :], st[t]["pt"][cs, cs, :], ak[0])
         if with_sphum:
             q = np.zeros(field_shape("delp", n, ng, km), dtype=np.float64)

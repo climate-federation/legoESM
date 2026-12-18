@@ -39,6 +39,7 @@ from legoesm.land.canopy.config import (
 )
 from legoesm.land.canopy.sif import SIFConfig, multilayer_canopy_sif
 from legoesm.land.canopy.state import CanopyState
+from legoesm.land.soil_grid import exponential_root_fraction
 from legoesm.land.surface_scheme import SurfaceFluxOutput
 from legoesm.thermo import saturation_specific_humidity
 
@@ -1134,11 +1135,14 @@ def _build_stubs(
                        dtype=jnp.float64)
 
     root_depth = float(land_config.root_depth)
-    z_centers = np.array([float(z) for z in dz_soil], dtype=np.float64).cumsum() - dz_soil / 2
+    z_interface = np.concatenate(
+        [[0.0], np.array([float(z) for z in dz_soil], dtype=np.float64).cumsum()])
 
-    # Root fraction exponential profile (same as legoESM multilayer_land.py)
-    root_frac_np = np.exp(-z_centers / root_depth)
-    root_frac_np = root_frac_np / root_frac_np.sum()
+    # Layer-integrated exponential root profile (same helper as multilayer_land,
+    # #2808); host-side structure, so evaluated concretely under any trace.
+    with jax.ensure_compile_time_eval():
+        root_frac_np = np.array(
+            exponential_root_fraction(z_interface, root_depth), dtype=np.float64)
 
     # Root fraction on the nlevsoi CLM layers: the legoESM layers carry their
     # fractions, the extra CLM layers carry NONE.  Those layers lie below

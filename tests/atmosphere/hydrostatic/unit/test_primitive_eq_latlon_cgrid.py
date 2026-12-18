@@ -1711,6 +1711,108 @@ class TestDivergenceDamping4:
         assert z_off < -2.51 * 10.0, z_off
         assert amp_off > 2.0, amp_off
 
+    def _production_grid(self):
+        g = create_latlon_grid(n_lat=48, radius=constants.R_earth,
+                               omega=constants.Omega, dtype=jnp.float64)
+        assert g.n_lon == 96
+        return g
+
+    def test_spectrum_helper_matches_issue_2820(self):
+        """The construction check's instrument on 96x48, filter from 35.9041
+        deg, scale 1, SSP-RK3 reproduces the independently measured most
+        negative Re(eig*dt) of issue #2820 (-0.669 / -1.073 / -1.784 / -3.751
+        at 450 / 300 / 225 / 150 s) and its amplification (<= 1 stable, 4.511
+        at 150 s)."""
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+            div4_filtered_spectrum)
+        from legoesm.grids.polar_filter import compute_polar_filter_mask
+        g = self._production_grid()
+        for dt, z_ref, amp_ref in ((450.0, -0.669, None), (300.0, -1.073, None),
+                                   (225.0, -1.784, None), (150.0, -3.751, 4.511)):
+            masks = [compute_polar_filter_mask(
+                g, dt=dt, cutoff_lat_deg=35.9041, is_v_face=f) for f in (False, True)]
+            z, amp = div4_filtered_spectrum(g, dt, 1.0, *masks, "ssp_rk3")
+            print("dt %.0f: min Re z %.4f, max|R3| %.6f" % (dt, z, amp))
+            assert z == pytest.approx(z_ref, abs=1e-3), (dt, z)
+            if amp_ref is None:
+                assert amp <= 1.0 + 1e-9, (dt, amp)
+            else:
+                assert amp == pytest.approx(amp_ref, abs=1e-3), (dt, amp)
+
+    def test_refuses_unstable_small_dt(self, sigma):
+        """#2820: on the production deck's grid the damping is stable at
+        450 s but SSP-RK3-unstable at 150 s (the filter passes more
+        wavenumbers at small dt), so the model refuses 150 s with SSP-RK3
+        and accepts 450 s."""
+        g = self._production_grid()
+        cfg = CGridLatLonPrimitiveEquationConfig(
+            nu_div4_scale=1.0, use_polar_filter=True,
+            polar_filter_cutoff_deg=35.9041, time_integrator="ssp_rk3")
+        with pytest.raises(ValueError, match="linearly unstable at dt=150"):
+            CGridLatLonPrimitiveEquationModel(g, sigma, cfg, dt=150.0)
+        CGridLatLonPrimitiveEquationModel(g, sigma, cfg, dt=450.0)
+        # scale 0 adds no refusal
+        CGridLatLonPrimitiveEquationModel(
+            g, sigma, cfg._replace(nu_div4_scale=0.0), dt=150.0)
+
+    def test_fp32_accepts_production_and_refuses_150(self):
+        """With x64 off the check runs in fp32 (nullspace round-off ~5e-6,
+        measured): the production 450 s deck is still accepted and 150 s
+        still refused.  Subprocess: x64 cannot be switched in-process."""
+        import os, subprocess, sys
+        code = (
+            "import jax, pytest\n"
+            "assert not jax.config.jax_enable_x64\n"
+            "from legoesm import constants\n"
+            "from legoesm.grids.latlon import create_latlon_grid\n"
+            "from legoesm.grids.vertical import create_sigma_coordinate\n"
+            "from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import ("
+            "CGridLatLonPrimitiveEquationConfig as C, "
+            "CGridLatLonPrimitiveEquationModel as M)\n"
+            "g = create_latlon_grid(n_lat=48, radius=constants.R_earth)\n"
+            "s = create_sigma_coordinate(n_levels=2)\n"
+            "c = C(nu_div4_scale=1.0, use_polar_filter=True, "
+            "polar_filter_cutoff_deg=35.9041)\n"
+            "M(g, s, c, dt=450.0)\n"
+            "with pytest.raises(ValueError, match='linearly unstable'):\n"
+            "    M(g, s, c, dt=150.0)\n"
+            "print('FP32_OK')\n")
+        env = dict(os.environ, JAX_ENABLE_X64="0")
+        r = subprocess.run([sys.executable, "-c", code], env=env,
+                           capture_output=True, text=True)
+        assert "FP32_OK" in r.stdout, r.stdout + r.stderr
+
+    def test_refuses_nan_amplification(self, sigma, monkeypatch):
+        """A non-finite amplification refuses (NaN fails every comparison)."""
+        from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as pe
+        monkeypatch.setattr(pe, "div4_filtered_spectrum",
+                            lambda *a, **k: (float("nan"), float("nan")))
+        cfg = CGridLatLonPrimitiveEquationConfig(
+            nu_div4_scale=1.0, use_polar_filter=True,
+            polar_filter_cutoff_deg=35.9041)
+        with pytest.raises(ValueError, match="linearly unstable"):
+            CGridLatLonPrimitiveEquationModel(
+                self._production_grid(), sigma, cfg, dt=450.0)
+
+    def test_band_grid_skips_check_with_warning(self, sigma, caplog):
+        """On a latitude band (not pole to pole) the check cannot see the
+        real operator: it is skipped with a warning, not run on band walls."""
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+            div4_check_applies)
+        from legoesm.parallel.latlon_mpi import (
+            make_latlon_band_layout, slice_latlon_grid_to_band)
+        g = self._production_grid()
+        band = slice_latlon_grid_to_band(
+            g, make_latlon_band_layout(0, 2, 48, 96, None),
+            skip_total_area_reduce=True)
+        assert div4_check_applies(g) and not div4_check_applies(band)
+        cfg = CGridLatLonPrimitiveEquationConfig(
+            nu_div4_scale=1.0, use_polar_filter=True,
+            polar_filter_cutoff_deg=35.9041)
+        with caplog.at_level("WARNING"):
+            CGridLatLonPrimitiveEquationModel(band, sigma, cfg, dt=150.0)
+        assert "did NOT run" in caplog.text
+
     def test_filtered_rk3_steps_damp_the_divergence(self, grid, sigma):
         """Through the real step (SSP-RK3, polar filter from 35.9 deg, dt
         450 s), a grid-scale divergent wind decays faster with the damping

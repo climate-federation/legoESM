@@ -4115,12 +4115,22 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         co2_ppmv=config.co2_ppmv,
         ch4_ppbv=config.ch4_ppbv,
         n2o_ppbv=config.n2o_ppbv,
+        hcfc22_pptv=config.hcfc22_pptv,
+        ccl4_pptv=config.ccl4_pptv,
+        cf4_pptv=config.cf4_pptv,
+        cfc11_pptv=config.cfc11_pptv,
+        cfc12_pptv=config.cfc12_pptv,
         S_0=config.S_0,
         use_scan=getattr(config, 'rrtmgp_use_scan', None),
         gpoint_batch_size=getattr(config, 'rrtmgp_gpoint_batch_size', 0),
         gpoint_checkpoint=getattr(config, 'rrtmgp_gpoint_checkpoint', True),
         column_chunk_size=getattr(config, 'rrtmgp_column_chunk_size', 0),
         overhead_layer=bool(getattr(config, 'rrtmgp_overhead_layer', False)),
+        mitchell_ice_file=getattr(config, 'rrtmgp_mitchell_ice_file', ''),
+        ice_optics=getattr(config, 'rrtmgp_ice_optics', 'rrtmgp'),
+        ice_lw_cap_width=float(getattr(config, 'rrtmgp_ice_lw_cap_width', 0.25)),
+        liquid_optics=getattr(config, 'rrtmgp_liquid_optics', 'rrtmgp'),
+        cam6_liquid_file=getattr(config, 'rrtmgp_cam6_liquid_file', ''),
         **lane_fields,
     )
 
@@ -5211,6 +5221,7 @@ def apply_surface_flux_config(tc, config):
     sss = getattr(config, "surface_stability_scheme", "dyer1974")
     sus = getattr(config, "surface_unstable_scheme", "native")
     zml = getattr(config, "surface_z_ref_model_level", None)
+    sitl = getattr(config, "sea_ice_tile_law", None)
     # RULE 5 surface-flux widths (Large-Yeager #2241, zeta cap, GFS join): only
     # values that differ from the shared default are injected, so a default run
     # keeps the fast path.
@@ -5257,7 +5268,7 @@ def apply_surface_flux_config(tc, config):
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw):
+            and not qsal and not lyw and sitl is None):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5323,6 +5334,11 @@ def apply_surface_flux_config(tc, config):
         surf = surf._replace(unstable_scheme=sus)
     if lyw:
         surf = surf._replace(**lyw)
+    if sitl is not None:
+        # MPAS split's ice-tile law (#1320 stage 2).  None = the experiment
+        # said nothing, so a turbulence override's own value stands; any
+        # stated value (incl. an explicit "ocean") wins.
+        surf = surf._replace(sea_ice_tile_law=sitl)
     return tc._replace(**{tc.scheme: sub._replace(surface=surf)})
 
 

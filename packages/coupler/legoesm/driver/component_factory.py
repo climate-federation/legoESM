@@ -1176,7 +1176,9 @@ def create_atmosphere_dycore(
             tracer_vertical_scheme=tracer_scheme,
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
-            nu_del4_ps=diff.hyperdiff,
+            # Surface-pressure hyperdiffusion: the momentum coefficient times
+            # its own scale (1.0 default = the same coefficient as before).
+            nu_del4_ps=diff.hyperdiff * dc.mpas_ps_hyperdiff_scale,
             K_h=diff.K_h_A,
             # conservation_fixer=False overrides fix_mass=True (lat-lon
             # contract; codex 2026-07-12 round 2 — this branch predates
@@ -1195,6 +1197,7 @@ def create_atmosphere_dycore(
             edge_scaled_damping=bool(dc.mpas_edge_scaled_damping),
             damping_exp_del2=float(dc.mpas_damping_exp_del2),
             damping_exp_del4=float(dc.mpas_damping_exp_del4),
+            ps_del4_t_ref_K=float(dc.mpas_ps_del4_t_ref_K),
             vert4_flux_form_tracers=tuple(dc.mpas_vert4_flux_form_tracers),
             vert4_log_form_tracers=tuple(dc.mpas_vert4_log_form_tracers),
             # Mass-conserving tracer positivity clamp (see DycoreConfig).

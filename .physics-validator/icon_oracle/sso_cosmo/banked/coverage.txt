@@ -1,0 +1,54 @@
+RESULT coverage mo_sso_cosmo.f90.gcov: 21 lines never executed, 32 lines with an untaken branch
+  untaken-branch mo_sso_cosmo:112: ppf    , pph    , pfif   , pt       , pu , pv  , pfis     , &
+  untaken-branch mo_sso_cosmo:113: psso_stdh, psso_gamma, psso_theta, psso_sigma, sfcfric_fac, &
+  untaken-branch mo_sso_cosmo:114: pdt    , mkenvh, params, sso_lat_mask, ldebug ,             &
+  untaken-branch mo_sso_cosmo:115: pdu_sso, pdv_sso, pustr_sso, pvstr_sso, pvdis_sso, lacc )
+  untaken-branch mo_sso_cosmo:443: IF(PRESENT(pvdis_sso))THEN
+  untaken-branch mo_sso_cosmo:481: IF(PRESENT(pustr_sso))THEN
+  untaken-branch mo_sso_cosmo:496: IF (ldebug) THEN
+  untaken-branch mo_sso_cosmo:500: DO j1=istart,iend
+  untaken-branch mo_sso_cosmo:501: IF (j1.EQ.55) THEN
+  untaken-branch mo_sso_cosmo:518: DO j1=istart,iend
+  untaken-branch mo_sso_cosmo:519: IF (j1.EQ.55) THEN
+  untaken-branch mo_sso_cosmo:520: DO j3=1,ke
+  untaken-branch mo_sso_cosmo:542: pph ,ppf ,pu ,pv ,pt ,pfi,                       &
+  untaken-branch mo_sso_cosmo:543: psso_stdh, sso_lat_mask, psso_theta, psso_gamma , lo_sso,      &
+  untaken-branch mo_sso_cosmo:544: prho  , pri   , pstab, ptau, pvph , ppsi, pzdep, &
+  untaken-branch mo_sso_cosmo:545: pulow , pvlow , pd1  , pd2 , pdmod,              &
+  untaken-branch mo_sso_cosmo:546: kkcrith, kcrit, kkenvh,kknu,kknu2, lacc)
+  untaken-branch mo_sso_cosmo:784: kknu(j1) =MIN(kknu(j1),Nktopg)
+  untaken-branch mo_sso_cosmo:785: mknub(j1)=MIN(mknub(j1),Nktopg)
+  untaken-branch mo_sso_cosmo:1012: &                          .AND.(kkenvh(j1).EQ.ke))               &
+  untaken-branch mo_sso_cosmo:1043: &                          .AND.(kkcrith(j1).EQ.ke))              &
+  untaken-branch mo_sso_cosmo:1087: &         (pfi(j1,kkenvh(j1))+pfi(j1,kkenvh(j1)-1))/2._wp)
+  untaken-branch mo_sso_cosmo:1088: zggeo  = MAX(pfi(j1,j3),1._wp)
+  untaken-branch mo_sso_cosmo:1089: zgvar  = MAX(psso_stdh(j1)*G,1._wp)
+  untaken-branch mo_sso_cosmo:1110: prho,pstab,pvph,psso_stdh,sso_lat_mask,psso_sigma,pdmod,  &
+  untaken-branch mo_sso_cosmo:1111: lo_sso, pfi,mkenvh,ptau ,lacc )
+  untaken-branch mo_sso_cosmo:1184: zramp = MAX(0._wp, MIN(1._wp, (psso_stdh(j1)-minsso_gwd)/MAX(0.1_wp,minsso_gwd)))
+  untaken-branch mo_sso_cosmo:1209: pph    , prho   , pstab  , pvph     , pri ,   &
+  untaken-branch mo_sso_cosmo:1210: ptau   , pdmod  , psso_sigma, psso_stdh, sso_lat_mask   ,   &
+  untaken-branch mo_sso_cosmo:1211: kkcrith, kcrit, kkenvh, kknu, kknu2 ,         &
+  untaken-branch mo_sso_cosmo:1212: lo_sso , lacc)
+  untaken-branch mo_sso_cosmo:1304: &                 /(4._wp*MAX(psso_stdh(j1),1.0_wp))
+  never-executed mo_sso_cosmo:500: DO j1=istart,iend
+  never-executed mo_sso_cosmo:501: IF (j1.EQ.55) THEN
+  never-executed mo_sso_cosmo:502: PRINT *, ' '
+  never-executed mo_sso_cosmo:503: PRINT *, ' '
+  never-executed mo_sso_cosmo:504: PRINT *, ' Diagnosis SSO scheme j1=55'
+  never-executed mo_sso_cosmo:505: PRINT *, ' '
+  never-executed mo_sso_cosmo:506: PRINT *, ' fis      : ', pfis       (j1)
+  never-executed mo_sso_cosmo:507: PRINT *, ' sso_stdh : ', psso_stdh  (j1)
+  never-executed mo_sso_cosmo:508: PRINT *, ' sso_gamma: ', psso_gamma (j1)
+  never-executed mo_sso_cosmo:509: PRINT *, ' sso_theta: ', psso_theta (j1)
+  never-executed mo_sso_cosmo:510: PRINT *, ' sso_sigma: ', psso_sigma (j1)
+  never-executed mo_sso_cosmo:511: PRINT *, ' '
+  never-executed mo_sso_cosmo:512: PRINT *, '  j3    ph (Pa)     pf (Pa)     u(m/s)    ',  &
+  never-executed mo_sso_cosmo:513: 'v (m/s)     T (K)      fif (m^2/s^2)     du_sso     ',  &
+  never-executed mo_sso_cosmo:514: 'dv_sss     dt_sso'
+  never-executed mo_sso_cosmo:518: DO j1=istart,iend
+  never-executed mo_sso_cosmo:519: IF (j1.EQ.55) THEN
+  never-executed mo_sso_cosmo:520: DO j3=1,ke
+  never-executed mo_sso_cosmo:521: WRITE (*,'(i3, 8E13.6)') j3, pph(j1,j3+1), ppf(j1,j3),  &
+  never-executed mo_sso_cosmo:522: pu(j1,j3), pv(j1,j3), pt(j1,j3), pfif(j1,j3),     &
+  never-executed mo_sso_cosmo:523: pdu_sso(j1,j3), pdv_sso(j1,j3)

@@ -152,6 +152,9 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # to the reduced tables.
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
          "gas_table_files"),
+        # CAM6 cloud ice/liquid selectors must reject unknown table names.
+        ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
+         "_build_optics_and_vmr"),
         # SI3 aEVP lateral boundary: an unknown north_fold / lbc point type
         # must raise, never fall back to the doubly periodic halo.
         ("packages/ice/legoesm/ice/dynamics.py", "_si3_halo"),
@@ -223,6 +226,9 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # Aerosol -> cloud-droplet activation scheme selector (proxy vs ARG2000);
         # a typo'd scheme must raise, not silently run different activation.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/arg_activation.py", "activated_nc_field"),
+        # ICON graupel saturation-pressure coefficient set (1 | 2): an unknown
+        # value must raise (ICON finish()es), never fall back to set 1.
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_graupel.py", "icon_graupel_coefficients"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "_get_microphysics_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "make_microphysics_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py", "morrison_microphysics"),
@@ -231,6 +237,8 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/optics.py", "optics_factory"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "get_turbulence_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "make_turbulence_physics"),
+        # MPAS split ice-tile law selector (#1320 stage 2): a typo must raise.
+        ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "_make_mpas_turbulence"),
         # CLUBB cloud_source selector (native ADG1-PDF vs shared grid-scale saturation;
         # the D9 forced-shared control). A typo must raise, not silently run the PDF cloud.
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py", "diagnose_cloud_and_buoyancy"),

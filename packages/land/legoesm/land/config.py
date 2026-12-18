@@ -223,7 +223,9 @@ class MultiLayerLandConfig(NamedTuple):
     # percolation and rain-on-snow).  Validated in ``step_multilayer_land``.
     snow_scheme: str = "bulk"
     snow_column: SnowColumnConfig = SnowColumnConfig()
-    # Root water uptake
+    # Root water uptake: the exponential density is integrated over each layer
+    # and normalised over the finite soil column in every production path.
+    # Owner-approved B4 (#2929): this is the sole formula, with no legacy mode.
     root_depth: float = 1.0       # Root e-folding depth [m]
     # ``theta_wp`` is the SOIL wilting point [m3/m3] — the moisture reference for
     # the soil column (initial-condition seeding, bare-soil references).  The
@@ -466,6 +468,11 @@ def biophysics_lmip_two_leaf_setup() -> dict:
     2-degree offline CRU-JRA run scored against observed fluxes. This is the
     configuration those parameters BELONG to; running them under another surface
     scheme is the mismatch the selector exists to prevent.
+
+    Root weights now use exact layer integrals (owner-approved B4, #2929).
+    Existing tuned root depths need re-evaluation under this partition, and
+    soil-moisture/carbon restart states need re-spin-up before comparison with
+    runs using midpoint weights; no legacy formula is retained.
 
     Covers the non-spatial MODE choices only, exactly like
     :func:`calibrated_multilayer_setup`. Per-column hydraulics / thermal /

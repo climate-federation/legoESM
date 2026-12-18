@@ -64,6 +64,8 @@ from legoesm.grids.gaussian import sh_analysis_3d
 from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
 from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
 from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_microphysics
+from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_graupel_microphysics
 from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
 from legoesm.atmosphere.physics.microphysics._warm_rain import mg2_absent_gradient_gate
 from legoesm.atmosphere.physics.clouds.cloud_fraction import cam6_ice_stratus_fraction
@@ -138,6 +140,10 @@ def _get_microphysics_fn(config: MicrophysicsConfig):
         return "ml_emulator", ml_microphysics, config.ml_emulator
     elif config.scheme == "ifs_cloudsc":
         return "ifs_cloudsc", ifs_cloudsc_microphysics, config.ifs_cloudsc
+    elif config.scheme == "icon_graupel":
+        return "icon_graupel", icon_graupel_microphysics, config.icon_graupel
+    elif config.scheme == "icon_aes_graupel":
+        return "icon_aes_graupel", icon_aes_graupel_microphysics, config.icon_aes_graupel
     elif config.scheme == "none":
         return "none", None, None
     else:
@@ -1291,6 +1297,8 @@ _PLANE_MIN_TRACER_SLOTS = {
     "fast_sbm": 9,          # q_v,q_c,q_r + N_c,N_r live; ice slots zero
     "ml_emulator": 9,       # generic full layout
     "ifs_cloudsc": 10,      # full nine + cloud_fraction_ifs (q_g, N_* zero)
+    "icon_graupel": 6,      # q_{v,c,r,i,s,g}; writes no number (vote V42 Q10)
+    "icon_aes_graupel": 6,  # q_{v,c,r,i,s,g}; writes no number
     "none": 0,              # no-op
 }
 

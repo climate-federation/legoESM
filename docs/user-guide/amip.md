@@ -116,7 +116,7 @@ itself loads ERA5 on MPAS (the production deck sets `ic: era5`).
 ```bash
 JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py \
     --grid-type latlon --discretization finite_volume \
-    --resolution 72 --days 120 --dt-auto \
+    --resolution 72 --days 120 --dt "${DT:?set an independently validated lat-lon timestep}" \
     --radiation rrtmg --ic era5 --no-aerosol-ccn \
     --output results/amip_era5
 #   --ic era5 with no --ic-path -> public ARCO ERA5 automatically.
@@ -137,7 +137,7 @@ python scripts/data/stage_amip_realdata.py --sst-file /data/tosbcs_input4MIPs_*.
 # 2. One 30-year run with real SST + ERA5 IC:
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python scripts/run/run_amip_smoke_deck.py \
     --grid-type latlon --discretization finite_volume \
-    --resolution 72 --days 10950 --dt-auto \
+    --resolution 72 --days 10950 --dt "${DT:?set an independently validated lat-lon timestep}" \
     --rad-update-steps 18 --diag-days 30 --checkpoint-days 365 \
     --radiation rrtmg --ic era5 --no-aerosol-ccn \
     --sst-file /data/tosbcs_input4MIPs_*_PCMDI-AMIP-1-1-9_gn_*.nc \
@@ -162,9 +162,12 @@ CAM6 production configuration above): **RRTMG correlated-k** radiation,
 **SBM** convection, **Louis** PBL, **McFarlane (orographic)** GWD, with
 **aerosol→CCN** coupling (Andreae 2009) and **zenith-dependent ocean albedo**
 (Briegleb 1992) on the pipeline grids.
-`--dt-auto` picks each grid's timestep from the RCE stability ladder in
-`legoesm.driver.rce_dt.auto_dt_rce` (latlon72→75 s, T47→150 s,
-voronoi→300 s).
+`--dt-auto` uses the RCE stability ladder in
+`legoesm.driver.rce_dt.auto_dt_rce` (T47→150 s, voronoi→300 s).
+Lat-lon has no independently measured ladder: automatic selection is refused
+and no startup timestep advice is given. Supply an explicitly validated `--dt`;
+the examples above require that value in `DT`. The all-grid launchers (which use
+`--dt-auto`) carry no lat-lon case; run lat-lon directly with an explicit `--dt`.
 
 ### 2.5° resolution per grid
 
@@ -486,8 +489,9 @@ For a first run:
 
 - **Grid**: pass `--grid-type` explicitly (see the Dynamics bullet above), or
   start from one of the production decks with `--config`.
-- **Time step**: `--dt-auto` picks the RCE stability-ladder value for the grid
-  and resolution.
+- **Time step**: `--dt-auto` picks the RCE stability-ladder value for supported
+  grids and resolutions. Lat-lon requires an explicitly validated `--dt`;
+  automatic advice is unavailable until independently measured.
 - **Diagnostics**: every 5 days (`--diag-days 5`, the default)
 - **Radiation**: `gray` for fast iteration, `rrtmg` for realistic forcing
 - **Radiation cadence**: every step by default; `--rad-update-steps N` to call
@@ -501,7 +505,7 @@ For a first run:
 --grid-type {cubed_sphere,gaussian,latlon,mpas,voronoi,icosahedral,mpas_voronoi}
                                   Grid (unset resolves to cubed_sphere -> fv3_duo)
 --discretization NAME             Dycore (unset: fv3_duo / mpas / centered per grid)
---dt-auto                         Use the RCE stability-ladder dt instead of --dt
+--dt-auto                         Use the RCE stability-ladder dt (unavailable for lat-lon)
 --resolution INT                  Grid resolution (default: 16)
 --nlev INT                        Number of vertical levels (default: 40)
 --dt FLOAT                        Time step [seconds] (default: 600)

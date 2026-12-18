@@ -76,7 +76,7 @@ from legoesm.land.multilayer_land import (
     step_multilayer_land,
     init_multilayer_land_state,
 )
-from legoesm.land.soil_grid import make_soil_grid
+from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.carbon.spinup import (
     SlowPoolFluxes,
     analytic_slow_pool_equilibrium,
@@ -578,8 +578,7 @@ def semi_analytic_carbon_spinup(state, carbon_state, config, lat_rad, lon_rad,
     import jax
 
     grid = make_soil_grid(config.soil_grid)
-    root_frac = jnp.exp(-grid.z_node / config.root_depth)
-    root_frac = root_frac / jnp.sum(root_frac)
+    root_frac = exponential_root_fraction(grid.z_interface, config.root_depth)
     steps_per_year = int(round(_SECS_PER_DAY * 365.0 / dt))
     dt_days = dt / _SECS_PER_DAY
 

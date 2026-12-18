@@ -29,14 +29,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package
-        run: pip install -e ".[dev]"
+        run: python scripts/experiment/install_federation.py --all --extras dev
       - name: Import smoke test
         run: |
-          python -c "import legoesm; print(f'legoESM {legoesm.__version__}')"
+          python -c "import legoesm; from importlib.metadata import version; print(f'legoESM {version(\"legoesm\")}')"
           python -c "from legoesm.config import Config"
           python -c "from legoesm.runtime import detect_hardware"
           python -c "from legoesm.driver.config import ExperimentConfig"
-          python -c "from legoesm.io.restart import save_restart, load_restart"
+          python -c "from legoesm.driver.restart import save_restart, load_restart"
           python -c "import legoesm.coupler"
           python -c "import legoesm.ocean"
           python -c "import legoesm.ml"
@@ -53,7 +53,7 @@ jobs:
           python-version: "3.11"
       # dev extra (not bare ruff): lint-imports/grimp must be able to import the
       # installed legoesm namespace to walk the dependency graph.
-      - run: pip install -e ".[dev]"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
       # Scope is the WHOLE tree, not just src/legoesm: the federation carve left
       # only 6 modules under src/legoesm, so the old scope linted ~0.6% of the
       # code and never saw the F821s that lived in packages/ and scripts/.
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
       # The federation carve moved these four out of src/legoesm/; the stale
       # paths meant mypy exited "file not found" and `|| true` swallowed it, so
       # this job typechecked NOTHING. mypy itself stays advisory (the tree is
@@ -91,10 +91,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
       - name: Verify all tests collect
         run: python -m pytest --collect-only tests/ 2>&1
 
@@ -107,10 +109,12 @@ jobs:
         python-version: ["3.11"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
       # Deliberately NO JAX_ENABLE_X64 here: the unit tier is fp32-by-default
       # (CLAUDE.md: "finite-volume can float32"); unit tests that need x64
       # self-enable it at module scope (e.g. test_spectral_plane_ops.py,
@@ -150,7 +154,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
       - name: Run top-level tests/test_*.py
         env:
           JAX_ENABLE_X64: "1"
@@ -234,7 +238,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
       - name: Restart roundtrip test
         run: |
           python -m pytest tests/unit/test_cmor_experiments_restart.py \
@@ -250,7 +254,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
       - name: Atmosphere integration smoke
         run: |
           set -o pipefail

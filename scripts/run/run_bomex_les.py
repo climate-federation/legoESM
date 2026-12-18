@@ -782,14 +782,14 @@ def main():
     spf = jnp.where(zf > z_sp, 0.5 * (1.0 - jnp.cos(
         jnp.pi * (zf - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
 
-    def _positive(tr):
+    def _positive(tr, theta):
         if args.positive_mode == "clip":
             q = jnp.clip(tr[..., :6], 0.0, None)
             numbers = jnp.clip(tr[..., 6:], 0.0, None)
             created = jnp.sum(jnp.clip(-tr[..., :6], 0.0, None)
                               * rho_c[None, None, :, None] * g.dz)
-            return jnp.concatenate([q, numbers], axis=-1), created
-        return conserving_positive(tr, rho_c, g.dz)
+            return jnp.concatenate([q, numbers], axis=-1), created, theta
+        return conserving_positive(tr, rho_c, g.dz, theta=theta, exner=ref.exner_c)
 
     def _apply_micro(state, dt):
         created_tot = jnp.asarray(0.0, state.theta.dtype)
@@ -801,9 +801,9 @@ def main():
             # spectral scalar transport undershoots at the moisture inversion;
             # a plain clip would convert those undershoots into spurious water
             # and drive runaway whole-column condensation. Borrow instead.
-            tr, created = _positive(tr)
+            tr, created, theta = _positive(tr, state.theta + dt_sub * dth)
             state = state._replace(
-                theta=state.theta + dt_sub * dth, tracers=tr)
+                theta=theta, tracers=tr)
             created_tot = created_tot + created
         return state, created_tot
 

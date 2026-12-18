@@ -1,0 +1,4782 @@
+{
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "schemes": {
+  "nwp_graupel_1mom": [
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
+    "line": 110,
+    "name": "make_normalized",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
+    "line": 121,
+    "name": "make_normalized",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
+    "line": 132,
+    "name": "cloudice",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_data.f90",
+    "line": 270,
+    "name": "gscp_set_coefficients",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
+    "line": 101,
+    "name": "make_normalized",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
+    "line": 112,
+    "name": "make_normalized",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
+    "line": 123,
+    "name": "graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 168,
+    "name": "make_normalized",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 179,
+    "name": "make_normalized",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 190,
+    "name": "cloudice2mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1781,
+    "name": "het_icenuc_inas_depo",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1813,
+    "name": "effi2mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1833,
+    "name": "estick",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1857,
+    "name": "vice2mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_kessler.f90",
+    "line": 81,
+    "name": "kessler",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 44,
+    "name": "get_cloud_number",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 50,
+    "name": "get_mean_crystal_mass",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 56,
+    "name": "get_mean_snowdrift_mass",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 62,
+    "name": "get_params_for_reff_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 77,
+    "name": "get_params_for_reff_coefficients_gscp3",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 84,
+    "name": "get_params_for_ncn_calculation",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 101,
+    "name": "get_params_for_dbz_calculation",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 121,
+    "name": "set_terminal_fall_velocity_ice",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 127,
+    "name": "get_terminal_fall_velocity_ice",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 133,
+    "name": "get_snow_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 139,
+    "name": "microphysics_1mom_init",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 178,
+    "name": "graupel_run",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 292,
+    "name": "cloudice_run",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 395,
+    "name": "kessler_run",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 477,
+    "name": "cloudice2mom_run",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_satad.f90",
+    "line": 39,
+    "name": "satad_v_3d",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_satad.f90",
+    "line": 248,
+    "name": "satad_v_3d_gpu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
+   }
+  ],
+  "nwp_2mom_seifert_beheng": [
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 89,
+    "name": "dmin_wetgrowth_lookupcreate",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 468,
+    "name": "write_dmin_wetgrowth_table",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 633,
+    "name": "check_nc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 655,
+    "name": "get_filebase_dmin_lut_file",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 706,
+    "name": "dwg_fpi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 753,
+    "name": "vent_v",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 793,
+    "name": "e_colli",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 807,
+    "name": "e_collw",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 821,
+    "name": "vfall_graupel",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 865,
+    "name": "cice",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 905,
+    "name": "cwater",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 943,
+    "name": "diff_vap_air",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 962,
+    "name": "dyn_visc_air",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 983,
+    "name": "esat_i",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1010,
+    "name": "esat_w",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1037,
+    "name": "esat_w_bolton",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1066,
+    "name": "lh_m",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1103,
+    "name": "lh_s",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1142,
+    "name": "lh_e",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1191,
+    "name": "conduct_air",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1214,
+    "name": "conduct_water",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1245,
+    "name": "locate",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1296,
+    "name": "linint",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 119,
+    "name": "two_moment_mcrph",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 590,
+    "name": "clouds_twomoment_implicit",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 954,
+    "name": "sedimentation_explicit",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1157,
+    "name": "check_clouds",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1218,
+    "name": "implicit_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1258,
+    "name": "implicit_time",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1284,
+    "name": "two_moment_mcrph_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1400,
+    "name": "two_mom_reff_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 477,
+    "name": "clouds_twomoment",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 764,
+    "name": "init_2mom_scheme",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 808,
+    "name": "init_2mom_types_base",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 833,
+    "name": "init_2mom_scheme_once",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 1491,
+    "name": "get_diag_coeffs_2mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 1496,
+    "name": "check",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 217,
+    "name": "sedi_vel_rain",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 269,
+    "name": "sedi_vel_sphere",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 303,
+    "name": "sedi_vel_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 360,
+    "name": "init_2mom_sedi_vel",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 373,
+    "name": "d_average_factor",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 391,
+    "name": "diffusivity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 404,
+    "name": "init_onishi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 428,
+    "name": "eddy_dissipation_rate",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 438,
+    "name": "kturb_onishi_au",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 457,
+    "name": "kturb_onishi_ac",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 471,
+    "name": "autoconversionsb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 546,
+    "name": "accretionsb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 612,
+    "name": "autoconversionas",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 687,
+    "name": "accretionas",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 749,
+    "name": "rain_selfcollectionsb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 812,
+    "name": "autoconversionkb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 861,
+    "name": "accretionkb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 901,
+    "name": "autoconversionkk",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 945,
+    "name": "accretionkk",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 982,
+    "name": "rain_evaporation",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1135,
+    "name": "evaporation",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1209,
+    "name": "cloud_freeze",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1289,
+    "name": "ice_nucleation_homhet",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1558,
+    "name": "ice_nucleation_het_philips",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1698,
+    "name": "ice_nucleation_het_hdcp2",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1791,
+    "name": "vapor_dep_relaxation",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1953,
+    "name": "vapor_deposition_generic",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1995,
+    "name": "rain_freeze_gamlook",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2193,
+    "name": "ice_selfcollection",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2272,
+    "name": "snow_selfcollection",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2337,
+    "name": "snow_melting",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2418,
+    "name": "particle_particle_collection",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2516,
+    "name": "graupel_selfcollection",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2570,
+    "name": "ice_melting",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2626,
+    "name": "particle_cloud_riming",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2871,
+    "name": "particle_rain_riming",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3096,
+    "name": "graupel_melting",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3189,
+    "name": "hail_melting_simple",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3265,
+    "name": "particle_melting_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3425,
+    "name": "prepare_melting_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3497,
+    "name": "graupel_hail_conv_wet_gamlook",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3609,
+    "name": "ice_riming",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3877,
+    "name": "snow_riming",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4165,
+    "name": "riming_cloud_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4253,
+    "name": "riming_rain_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4350,
+    "name": "ccn_activation_sk",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4501,
+    "name": "lookuptable",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4651,
+    "name": "ip_ndrop_ncn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4688,
+    "name": "ip_ndrop_wcb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4725,
+    "name": "ccn_activation_hdcp2",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4812,
+    "name": "ccn_activation_sk_4d",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5008,
+    "name": "sedi_icon_rain",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5094,
+    "name": "sedi_icon_sphere",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5181,
+    "name": "sedi_icon_sphere_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5294,
+    "name": "set_default_n",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5377,
+    "name": "sedi_icon_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5484,
+    "name": "sedi_icon_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5576,
+    "name": "sedi_icon_box_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5697,
+    "name": "sedi_icon_box_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5842,
+    "name": "sedi_icon_core_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5971,
+    "name": "sedi_icon_core_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 6071,
+    "name": "sedi_icon_box_core_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 6209,
+    "name": "sedi_icon_box_core_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 105,
+    "name": "particle_meanmass",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 118,
+    "name": "particle_diameter",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 130,
+    "name": "particle_mass",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 143,
+    "name": "particle_normdiameter",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 153,
+    "name": "particle_lwf_idx",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 166,
+    "name": "particle_velocity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 168,
+    "name": "particle_velocity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 182,
+    "name": "rain_mue_dm_relation",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 184,
+    "name": "rain_mue_dm_relation",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 206,
+    "name": "vent_coeff_a",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 218,
+    "name": "vent_coeff_b",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 234,
+    "name": "moment_gamma",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 245,
+    "name": "fracmoment_gamma",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 254,
+    "name": "fracmoment_gamma_explog",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 266,
+    "name": "lambda_gamma",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 280,
+    "name": "coll_delta",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 294,
+    "name": "coll_delta_11",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 302,
+    "name": "coll_delta_22",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 315,
+    "name": "coll_delta_12",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 331,
+    "name": "coll_theta",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 343,
+    "name": "coll_theta_11",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 352,
+    "name": "coll_theta_22",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 361,
+    "name": "coll_theta_12",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 391,
+    "name": "coll_delta_aa_pm_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 405,
+    "name": "coll_delta_ab_pm_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 420,
+    "name": "coll_theta_aa_pm_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 432,
+    "name": "coll_theta_ab_pm_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 446,
+    "name": "coll_delta_aa_pm_bfull_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 461,
+    "name": "coll_delta_bb_pm_bfull_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 477,
+    "name": "coll_delta_ab_pm_bfull_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 494,
+    "name": "coll_theta_aa_pm_bfull_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 507,
+    "name": "coll_theta_bb_pm_bfull_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 524,
+    "name": "coll_theta_ab_pm_bfull_fix",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 545,
+    "name": "momarg_coll",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 568,
+    "name": "momargs_coll_gam",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 585,
+    "name": "d_average_factor",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 603,
+    "name": "diffusivity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 618,
+    "name": "e_es",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 649,
+    "name": "setup_particle_coeffs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 660,
+    "name": "setup_cloud_autoconversion_sb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 685,
+    "name": "setup_ice_selfcollection",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 742,
+    "name": "setup_snow_selfcollection",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 775,
+    "name": "setup_graupel_selfcollection",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 805,
+    "name": "setup_particle_collection_type1",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 826,
+    "name": "setup_particle_collection_type2",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 849,
+    "name": "setup_particle_coll_pm_type1",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 881,
+    "name": "setup_particle_coll_pm_type1_bfull",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 916,
+    "name": "set_ccn_cloud_type",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 1004,
+    "name": "setup_diag_coeffs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 137,
+    "name": "gamma_help_cf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 177,
+    "name": "gamma_help_ser",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 223,
+    "name": "gamma_p",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 247,
+    "name": "gamma_q",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 279,
+    "name": "incgfct_upper",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 294,
+    "name": "incgfct_lower",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 309,
+    "name": "incgfct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 333,
+    "name": "incgfct_lower_lookupcreate",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 448,
+    "name": "incgfct_lower_lookup",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 478,
+    "name": "incgfct_lower_lookup_parabolic",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 604,
+    "name": "incgfct_upper_lookup",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 644,
+    "name": "incgfct_upper_lookup_parabolic",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 772,
+    "name": "init_dmin_wetgrowth",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 878,
+    "name": "dmin_wetgrowth_graupel",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1028,
+    "name": "init_dmin_wg_gr_ltab_equi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1221,
+    "name": "read_dmin_wetgrowth_table",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1426,
+    "name": "check_nc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1445,
+    "name": "dmin_wg_gr_ltab_equi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1531,
+    "name": "get_otab",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1647,
+    "name": "equi_table",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1783,
+    "name": "dmin_wetgrowth_fun",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1835,
+    "name": "dmin_wetgrowth_fun_check",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1870,
+    "name": "dmin_wetgrowth_fit_check",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1890,
+    "name": "e_stick",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2021,
+    "name": "init_estick_ltab_equi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2071,
+    "name": "estick_ltab_equi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2095,
+    "name": "rat2do3",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2114,
+    "name": "dyn_visc_sutherland",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2138,
+    "name": "dv_rasmussen",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2152,
+    "name": "ka_rasmussen",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2167,
+    "name": "lh_evap_rh87",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2185,
+    "name": "lh_melt_rh87",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2202,
+    "name": "set_qnc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2214,
+    "name": "set_qni",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2226,
+    "name": "set_qnr",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2242,
+    "name": "set_qns",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2260,
+    "name": "set_qng",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2278,
+    "name": "set_qnh_dmean",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2293,
+    "name": "set_qnh_exppsd_n0const",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_prepare.f90",
+    "line": 19,
+    "name": "prepare_twomoment",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_prepare.f90",
+    "line": 196,
+    "name": "post_twomoment",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   }
+  ],
+  "nwp_turbdiff_turbtran": [
+   {
+    "file": "src/atm_phy_schemes/turb_diffusion.f90",
+    "line": 273,
+    "name": "turbdiff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 217,
+    "name": "turbtran",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 2225,
+    "name": "diag_level",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 2297,
+    "name": "diag_level_gpu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 2362,
+    "name": "alpha0_char",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 242,
+    "name": "turb_setup",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 438,
+    "name": "init_basic_atmo_turb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 602,
+    "name": "adjust_satur_equil",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 1045,
+    "name": "solve_turb_budgets",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 1861,
+    "name": "turb_stat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 1959,
+    "name": "turb_cloud",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 2216,
+    "name": "vert_grad_diff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 2683,
+    "name": "prep_impl_vert_diff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 2858,
+    "name": "calc_impl_vert_diff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3091,
+    "name": "vert_smooth",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3225,
+    "name": "bound_level_interp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3365,
+    "name": "zbnd_val",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3375,
+    "name": "zexner",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3385,
+    "name": "zpsat_w",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3394,
+    "name": "zqvap_old",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3404,
+    "name": "zqvap",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3417,
+    "name": "zdqsdt_old",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3427,
+    "name": "zdqsdt",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_vertdiff.f90",
+    "line": 107,
+    "name": "vertdiff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   }
+  ],
+  "nwp_vdiff": [
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 109,
+    "name": "vdiff_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 136,
+    "name": "vdiff_cleanup",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 149,
+    "name": "vdiff_down",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 757,
+    "name": "vdiff_surface_flux",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 784,
+    "name": "vdiff_mixed_time_value",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 799,
+    "name": "vdiff_new_time_value",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 831,
+    "name": "vdiff_get_richtmyer_coeff_momentum",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 906,
+    "name": "vdiff_update_boundary",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1019,
+    "name": "vdiff_get_tke",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1072,
+    "name": "vdiff_up",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1216,
+    "name": "init_vdiff_solver",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1302,
+    "name": "cleanup_vdiff_solver",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1320,
+    "name": "matrix_setup_elim",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1698,
+    "name": "rhs_setup",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1957,
+    "name": "rhs_elim",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 2061,
+    "name": "matrix_to_richtmyer_coeff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 2235,
+    "name": "rhs_bksub",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 2265,
+    "name": "vdiff_tendencies",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
+    "line": 64,
+    "name": "atm_exchange_coeff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
+    "line": 580,
+    "name": "sfc_exchange_coeff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
+    "line": 1322,
+    "name": "lookup_error_",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 77,
+    "name": "atm_exchange_coeff3d",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1097,
+    "name": "diffuse_hori_velocity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1306,
+    "name": "diffuse_vert_velocity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1639,
+    "name": "diffuse_scalar",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1795,
+    "name": "stability_function_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1819,
+    "name": "stability_function_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1847,
+    "name": "businger_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1890,
+    "name": "businger_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_vdftofdc.f90",
+    "line": 24,
+    "name": "vdftofdc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   }
+  ],
+  "nwp_tiedtke_bechtold": [
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 53,
+    "name": "cuascn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 1091,
+    "name": "cubasmcn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 1251,
+    "name": "cuentr",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 1395,
+    "name": "custrat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cucalclfd.f90",
+    "line": 24,
+    "name": "cucalclfd",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
+    "line": 25,
+    "name": "cucalclpi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
+    "line": 171,
+    "name": "cucalcmlpi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cudescn.f90",
+    "line": 47,
+    "name": "cudlfsn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cudescn.f90",
+    "line": 396,
+    "name": "cuddrafn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 72,
+    "name": "cuflxn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 579,
+    "name": "cudtdqn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1015,
+    "name": "cududv",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1374,
+    "name": "cuctracer",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1780,
+    "name": "cubidiag",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1917,
+    "name": "compute_msgwam_heating",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 132,
+    "name": "foedelta",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 139,
+    "name": "foeldcp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 146,
+    "name": "foeewl",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 153,
+    "name": "foeewi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 190,
+    "name": "foealfa",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 204,
+    "name": "foeewm",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 213,
+    "name": "foedem",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 221,
+    "name": "foeldcpm",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 258,
+    "name": "foealfcu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 272,
+    "name": "foeewmcu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 285,
+    "name": "foedemcu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 293,
+    "name": "foeldcpmcu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 301,
+    "name": "foelhmcu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 328,
+    "name": "foeles_v",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 335,
+    "name": "foeies_v",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 342,
+    "name": "foeewm_v",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 350,
+    "name": "foeewmcu_v",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 478,
+    "name": "cuancape2",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuinit.f90",
+    "line": 49,
+    "name": "cuinin",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuinit.f90",
+    "line": 323,
+    "name": "cubasen",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cumaster.f90",
+    "line": 70,
+    "name": "cumastrn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 558,
+    "name": "rlv",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 564,
+    "name": "rls",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 570,
+    "name": "rlf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 576,
+    "name": "esw",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 582,
+    "name": "ess",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 588,
+    "name": "es",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 599,
+    "name": "rteta",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 605,
+    "name": "rel",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 611,
+    "name": "rem",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 617,
+    "name": "rrs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 625,
+    "name": "rlls",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 631,
+    "name": "rllls",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 639,
+    "name": "rds",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 645,
+    "name": "ret",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 654,
+    "name": "ndd",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 660,
+    "name": "nmm",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 666,
+    "name": "nccaa",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 672,
+    "name": "naa",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 678,
+    "name": "namd",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 684,
+    "name": "ncth",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 690,
+    "name": "ncent",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 696,
+    "name": "nyearc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 702,
+    "name": "nconstruct_date",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 708,
+    "name": "nzzaa",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 714,
+    "name": "nzzmm",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 720,
+    "name": "rjudat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 730,
+    "name": "rtime",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 763,
+    "name": "phihu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 769,
+    "name": "phimu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 779,
+    "name": "phims",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 785,
+    "name": "phihs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 795,
+    "name": "sucst",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1063,
+    "name": "sucumf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1522,
+    "name": "su_yoethf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1575,
+    "name": "sucldp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1661,
+    "name": "suphli",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1788,
+    "name": "suvdf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1881,
+    "name": "suvdfs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2063,
+    "name": "sugwd",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2246,
+    "name": "dr_hook",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2259,
+    "name": "vdiv",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2270,
+    "name": "vexp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2282,
+    "name": "vrec",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2294,
+    "name": "vlog",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_adjust.f90",
+    "line": 58,
+    "name": "satur",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_adjust.f90",
+    "line": 219,
+    "name": "cuadjtq",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_adjust.f90",
+    "line": 777,
+    "name": "cuadjtqs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   }
+  ],
+  "nwp_sso_lott_miller": [
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 110,
+    "name": "sso",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported as icon_sso_drag (standalone, not wired; vote S1); sso/sso_setup/gw_stress/gw_profil in one module; hard form bitwise vs compiled oracle; interface x0.125 + ssolim cap not ported (KNOWN DIFFERENCE)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 540,
+    "name": "sso_setup",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 1108,
+    "name": "gw_stress",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 1207,
+    "name": "gw_profil",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   }
+  ],
+  "nwp_gwd_orr_ern_bechtold": [
+   {
+    "file": "src/atm_phy_schemes/mo_gwd_wms.f90",
+    "line": 57,
+    "name": "gwdrag_wms",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_wms option of gravity_wave_drag/ifs_wms.py (wms_drag); bitwise vs compiled ICON incl. mo_nwp_gw_interface post-processing; lozpr / nslope / gptwo branches not reachable at ICON settings, not ported"
+   },
+   {
+    "file": "src/atm_phy_schemes/data_gwd.f90",
+    "line": 67,
+    "name": "sugwwms",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "launch level = wms_launch_level (same 450 hPa rule) on the lane's standard pressures; namelist values in icon_wms_config"
+   }
+  ],
+  "nwp_cloud_cover": [
+   {
+    "file": "src/atm_phy_schemes/mo_cover_cosmo.f90",
+    "line": 63,
+    "name": "cover_cosmo",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cloud_cover.f90",
+    "line": 47,
+    "name": "cloud_cover_simple",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
+    "line": 68,
+    "name": "cldcov_koe_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
+    "line": 82,
+    "name": "cldcov_koe",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
+    "line": 37,
+    "name": "cldcov_koe_public_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
+    "line": 47,
+    "name": "cldcov_koe_public",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   }
+  ],
+  "nwp_effective_radius": [
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 48,
+    "name": "one_mom_reff_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 198,
+    "name": "one_mom_calculate_ncn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 439,
+    "name": "two_mom_reff_coefficients_for_gscp3",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 522,
+    "name": "init_reff_calc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 772,
+    "name": "reff_coeff_monodisperse_spherical",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 791,
+    "name": "mapping_indices",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 922,
+    "name": "mapping_indices_gscp3",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1037,
+    "name": "calculate_reff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1214,
+    "name": "calculate_ncn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1383,
+    "name": "combine_reff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1427,
+    "name": "set_max_reff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_types.f90",
+    "line": 108,
+    "name": "t_reff_calc_construct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_types.f90",
+    "line": 130,
+    "name": "t_reff_calc_destruct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_types.f90",
+    "line": 150,
+    "name": "t_reff_calc_dom_destruct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   }
+  ],
+  "aes_muphys_graupel": [
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 89,
+    "name": "graupel_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - print-only no-op"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 94,
+    "name": "graupel_finalize",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - print-only no-op"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 99,
+    "name": "graupel_run",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 377,
+    "name": "precip",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 406,
+    "name": "vm",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 451,
+    "name": "snow_number",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 502,
+    "name": "snow_lambda",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 520,
+    "name": "ice_number",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 537,
+    "name": "ice_mass",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 552,
+    "name": "ice_sticking",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 573,
+    "name": "deposition_factor",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 594,
+    "name": "cloud_to_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 648,
+    "name": "cloud_x_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 663,
+    "name": "cloud_to_snow",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 686,
+    "name": "cloud_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 707,
+    "name": "rain_to_vapor",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 740,
+    "name": "rain_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 782,
+    "name": "deposition_auto_conversion",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 807,
+    "name": "ice_to_snow",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 830,
+    "name": "ice_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 855,
+    "name": "snow_to_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 879,
+    "name": "snow_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 900,
+    "name": "graupel_to_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 924,
+    "name": "ice_deposition_nucleation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 943,
+    "name": "vapor_x_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 973,
+    "name": "vapor_x_snow",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 1028,
+    "name": "vapor_x_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_cloud_mig.f90",
+    "line": 25,
+    "name": "cloud_mig",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported as icon_aes_graupel_microphysics with the repo saturation adjustment (user 2026-12-15); sequence gap vs ICON recorded as KNOWN DIFFERENCE"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 62,
+    "name": "saturation_adjustment",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - replaced by repo saturation adjustment (user 2026-12-15)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 178,
+    "name": "internal_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 202,
+    "name": "t_from_internal_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 226,
+    "name": "potential_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 241,
+    "name": "dewpoint_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 268,
+    "name": "specific_humidity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 285,
+    "name": "sat_pres_water",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 297,
+    "name": "sat_pres_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 309,
+    "name": "qsat_rho",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 321,
+    "name": "qsat_ice_rho",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 333,
+    "name": "dqsatdt_rho",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - replaced by repo saturation adjustment (user 2026-12-15)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 345,
+    "name": "dqsatdt",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 357,
+    "name": "dqsatdt_ice",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 369,
+    "name": "vaporization_energy",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 381,
+    "name": "sublimation_energy",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+   }
+  ],
+  "aes_tmx_vdf": [
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 39,
+    "name": "step_forward_explicit_euler",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 62,
+    "name": "diffuse_vertical_explicit",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 132,
+    "name": "diffuse_vertical_implicit",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 219,
+    "name": "get_normal_velocity_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 240,
+    "name": "get_tangential_velocity_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 262,
+    "name": "vertical_interpolation_scalar_cell",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 284,
+    "name": "vertical_interpolation_scalar_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 46,
+    "name": "smagorinsky_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 100,
+    "name": "compute_mixing_length",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 163,
+    "name": "compute_scaling_factor_louis",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 204,
+    "name": "smagorinsky_model",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 317,
+    "name": "stability_term_classic",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 351,
+    "name": "stability_term_louis",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 50,
+    "name": "update_land",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 260,
+    "name": "update_sea_ice",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 406,
+    "name": "compute_lw_rad_net",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 465,
+    "name": "compute_sw_rad_net",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 537,
+    "name": "compute_sfc_roughness",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 642,
+    "name": "compute_sfc_sat_spec_humidity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 730,
+    "name": "compute_sfc_fluxes",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 874,
+    "name": "compute_energy_fluxes",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 926,
+    "name": "compute_albedo",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 1016,
+    "name": "compute_10m_wind",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 1070,
+    "name": "compute_2m_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 1115,
+    "name": "compute_2m_humidity_and_dewpoint",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 90,
+    "name": "init_vdf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 110,
+    "name": "new_vdf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 182,
+    "name": "compute",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 285,
+    "name": "compute_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 347,
+    "name": "update_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 578,
+    "name": "compute_diffusion_hydrometeors",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 905,
+    "name": "compute_diffusion_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1200,
+    "name": "compute_diffusion_hor_wind",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1594,
+    "name": "compute_diffusion_vert_wind",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1918,
+    "name": "sync_uvml_s",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1931,
+    "name": "update_energy_tendencies",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 113,
+    "name": "t_vdf_atmo_construct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 147,
+    "name": "init_vdf_atmo",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 169,
+    "name": "compute",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 182,
+    "name": "compute_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 480,
+    "name": "update_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 627,
+    "name": "temp_to_energy",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 687,
+    "name": "energy_to_temp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 746,
+    "name": "compute_flux_x",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 809,
+    "name": "compute_static_energy",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 844,
+    "name": "compute_temp_from_static_energy",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 879,
+    "name": "compute_geopotential_height_above_ground",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 917,
+    "name": "compute_internal_energy",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 982,
+    "name": "compute_temperature_from_internal_energy",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1046,
+    "name": "compute_internal_energy_vi",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1111,
+    "name": "get_virtual_potential_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1147,
+    "name": "compute_normal_velocity_edge",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1196,
+    "name": "interpolate_normal_velocity_edge_interface",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1255,
+    "name": "compute_velocity_gradient_tensor",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1417,
+    "name": "compute_shear",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1498,
+    "name": "get_velocity_gradient_tensor_edge",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1550,
+    "name": "get_horizontal_divergence_strain_rate_cell",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1596,
+    "name": "interpolate_rate_of_strain_full2half_edge2cell",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1655,
+    "name": "interpolate_eddy_viscosity2cell",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1699,
+    "name": "interpolate_eddy_viscosity2half_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1740,
+    "name": "interpolate_eddy_viscosity2half_edge",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1788,
+    "name": "prepare_diffusion_matrix_wp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1906,
+    "name": "prepare_diffusion_matrix_mp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 2013,
+    "name": "assign_constant_eddy_viscosity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
+    "line": 219,
+    "name": "build_vdf_atmo_config",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
+    "line": 263,
+    "name": "build_vdf_atmo_inputs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
+    "line": 328,
+    "name": "build_vdf_atmo_diags",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 65,
+    "name": "compute_sfc_density",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 122,
+    "name": "compute_wind_speed",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 189,
+    "name": "compute_atm_potential_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 233,
+    "name": "compute_sfc_potential_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 290,
+    "name": "compute_moist_richardson",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 351,
+    "name": "sfc_exchange_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 457,
+    "name": "compute_sfc_exchange_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 541,
+    "name": "stability_function_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 565,
+    "name": "stability_function_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 593,
+    "name": "businger_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 639,
+    "name": "businger_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 82,
+    "name": "t_vdf_sfc_construct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 112,
+    "name": "init_vdf_sfc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 140,
+    "name": "compute",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 599,
+    "name": "compute_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 960,
+    "name": "update_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1018,
+    "name": "compute_valid_indices",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1084,
+    "name": "begin_averaging",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1089,
+    "name": "end_averaging",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1098,
+    "name": "average_tiles",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
+    "line": 241,
+    "name": "build_vdf_sfc_config",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
+    "line": 277,
+    "name": "build_vdf_sfc_inputs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
+    "line": 350,
+    "name": "build_vdf_sfc_diags",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false
+   }
+  ],
+  "aes_cariolle_ozone": [
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 64,
+    "name": "lcariolle_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 95,
+    "name": "read_fill_array",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 118,
+    "name": "lcariolle_init_o3",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 184,
+    "name": "lcariolle_pres_intp_li",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 249,
+    "name": "lcariolle_lat_intp_li",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 293,
+    "name": "lcariolle_do3dt",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 491,
+    "name": "lcariolle_o3_column",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+   }
+  ]
+ }
+}

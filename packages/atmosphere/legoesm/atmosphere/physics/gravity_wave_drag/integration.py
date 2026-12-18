@@ -53,7 +53,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.prognostic_spectral import (
 )
 from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import e3sm_cam_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import (
-    ifs_wms_gwd, wms_carry_seed, wms_carry_shape,
+    WMS_SCHEMES, ifs_wms_gwd, wms_carry_seed, wms_carry_shape,
 )
 from legoesm.atmosphere.physics.gravity_wave_drag.ml_emulator import (
     ml_gwd,
@@ -85,6 +85,8 @@ def get_gwd_fn(config: GravityWaveDragConfig):
         return "ml_emulator", ml_gwd, config.ml_emulator
     elif config.scheme == "ifs_wms":
         return "ifs_wms", ifs_wms_gwd, config.ifs_wms
+    elif config.scheme == "icon_wms":
+        return "icon_wms", ifs_wms_gwd, config.icon_wms
     elif config.scheme == "none":
         return "none", None, None
     elif "+" in config.scheme:
@@ -121,7 +123,7 @@ def get_gwd_fn(config: GravityWaveDragConfig):
 # composable here (they need extra per-column source fields / a network
 # module the composite signature does not carry).
 _GWD_COMPOSABLE_STATELESS = ("rayleigh", "lindzen", "mcfarlane", "hines", "e3sm_cam")
-_GWD_COMPOSABLE_STATEFUL = ("prognostic_spectral", "ifs_wms")
+_GWD_COMPOSABLE_STATEFUL = ("prognostic_spectral",) + WMS_SCHEMES
 _GWD_COMPOSABLE = _GWD_COMPOSABLE_STATELESS + _GWD_COMPOSABLE_STATEFUL
 # ``e3sm_cam`` sources; any ``+``-set of them is a valid ``E3SMCAMConfig.source``
 # (CAM6 f09: "orographic+frontal+convective").  In a GWD composite the
@@ -165,7 +167,7 @@ def gwd_carry_shape(gwd_cfg, ncol: int, nlev: int) -> tuple:
     """Shape of the GWD carry (``PhysicsState.gwd_spectrum``) for a scheme
     string with a stateful part; ``(ncol, 1, 1)`` placeholder otherwise."""
     parts = gwd_cfg.scheme.split("+")
-    if "ifs_wms" in parts:
+    if any(p in WMS_SCHEMES for p in parts):
         return wms_carry_shape(ncol, nlev)
     if "prognostic_spectral" in parts:
         sc = gwd_cfg.prognostic_spectral
@@ -177,7 +179,7 @@ def gwd_carry_seed(gwd_cfg, ncol: int, nlev: int, dtype=None):
     """Initial GWD carry: launch-flux spectrum (prognostic_spectral), the
     first-step-recompute seed (ifs_wms), zeros otherwise."""
     parts = gwd_cfg.scheme.split("+")
-    if "ifs_wms" in parts:
+    if any(p in WMS_SCHEMES for p in parts):
         return wms_carry_seed(ncol, nlev, dtype=dtype)
     if "prognostic_spectral" in parts:
         return jnp.full(gwd_carry_shape(gwd_cfg, ncol, nlev),
@@ -316,7 +318,7 @@ def _combined_gwd(
             out, spectrum_out = fn(
                 u, v, T, p_full, p_half, z_full, z_half, rho, lat, dt,
                 sub_cfg, spectrum_in,
-                **((wms_kwargs or {}) if part == "ifs_wms" else {}),
+                **((wms_kwargs or {}) if part in WMS_SCHEMES else {}),
             )
         elif part in _GWD_OROGRAPHIC_PARTS:
             out = fn(
@@ -393,9 +395,9 @@ def make_gwd_physics(
     Callable
         Physics function with the correct signature for the model.
     """
-    if "ifs_wms" in gwd_config.scheme.split("+") and model_type != "mpas":
+    if any(p in WMS_SCHEMES for p in gwd_config.scheme.split("+")) and model_type != "mpas":
         raise ValueError(
-            "gravity_wave_drag 'ifs_wms' runs only on the MPAS column lane "
+            f"gravity_wave_drag {gwd_config.scheme!r} (WMS) runs only on the MPAS column lane "
             "(it needs the per-cell area and threads its retained-tendency "
             f"carry there); got model_type={model_type!r}.")
     if model_type == "hydrostatic":
@@ -819,7 +821,7 @@ def _make_mpas_gwd(
     # ``prognostic_spectral`` below).
     is_combined = "+" in scheme_name
     combined_spectrum = is_combined and gwd_carries_spectrum(scheme_name)
-    is_wms = "ifs_wms" in scheme_name.split("+")
+    is_wms = any(p in WMS_SCHEMES for p in scheme_name.split("+"))
     _has_e3sm = bool(e3sm_sources(gwd_config))
     _mfcc = e3sm_mfcc_table(gwd_config)
 
@@ -850,7 +852,7 @@ def _make_mpas_gwd(
                     gwd_config, state.T.data.shape[0],
                     sigma_coord.n_levels):
                 raise ValueError(
-                    "ifs_wms needs its carry (init_physics_state seeds it); got "
+                    f"{scheme_name} needs its carry (init_physics_state seeds it); got "
                     f"{None if spec_in is None else tuple(spec_in.shape)}")
             wcfg = _wms_with_launch_level(scheme_config, sigma_coord)
         if (is_prognostic or is_ml or combined_spectrum) and not is_wms:
@@ -999,7 +1001,8 @@ def _wms_with_launch_level(scheme_config, sigma_coord):
     lev = wms_launch_level(stpre)
     if hasattr(scheme_config, "ifs_wms"):
         return scheme_config._replace(
-            ifs_wms=scheme_config.ifs_wms._replace(launch_level=lev))
+            ifs_wms=scheme_config.ifs_wms._replace(launch_level=lev),
+            icon_wms=scheme_config.icon_wms._replace(launch_level=lev))
     return scheme_config._replace(launch_level=lev)
 
 
