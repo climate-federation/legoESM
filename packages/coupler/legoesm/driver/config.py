@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple, get_type_hints
 
 from legoesm import constants
+from legoesm.atmosphere.physics.tofd import TOFDParameters, validate_tofd_parameters
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
@@ -473,8 +474,8 @@ class DycoreConfig(NamedTuple):
     # on the lat-lon C-grid dycore on EVERY decomposition (serial, lat-band
     # SPMD, MPI, 2-D tiled), except "legacy" when latlon_vert_advection_scheme
     # is set explicitly (that knob is a legacy-form switch: such configs keep
-    # what they ran before); "legacy" on every other solver (MPAS keeps its
-    # model default).
+    # what they ran before); "as83" on MPAS hydrostatic in every driver lane
+    # (owner decision 2026-12-18, #2977); "legacy" on other solvers.
     # "legacy" is each lane's pre-core tendency, unchanged: TEMPORARY, retired
     # after the A/B; it carries #930 (lat-lon), #1029 (MPAS), the lat-lon 50 K
     # floor and the lat-lon energy leaks (see CGridLatLonPrimitiveEquation-
@@ -561,7 +562,9 @@ class DycoreConfig(NamedTuple):
     # KNOWN DIFFERENCE: tracer tendencies compensate the moved layer mass,
     # but finite-step water residuals and uncompensated column-energy work
     # remain budget debt with fixers off. Older campaign leak numbers do not
-    # measure this base. No production magnitude is established here.
+    # measure this base. A single-checkpoint raw-work sample is documented in
+    # docs/atmosphere/validation/i2977_mpas_auto_as83.md; no climate drift
+    # rate is established by that sample.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_ps_hyperdiff_scale: float = 1.0
     # MPAS top sponge with its OWN base del2 coefficient, as a scale on the
@@ -1621,6 +1624,10 @@ class ExperimentConfig(NamedTuple):
     # mountains, ~0 over ocean) instead of the scalar ``McFarlaneConfig.h_topo``
     # = 500 m everywhere.  Empty → scalar fallback (legacy behaviour).
     subgrid_orography_path: str = ""
+    tofd_beljaars: bool = False
+    tofd_sgh30_path: str = ""
+    tofd_sgh30_sha256: str = ""
+    tofd: TOFDParameters = TOFDParameters()
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -2788,6 +2795,30 @@ class ExperimentConfig(NamedTuple):
                               f"{self.geography_barrier_width_cells}")
         elif self.geography_regrid or self.geography_barrier_width_cells != 1:
             errors.append("geography_regrid / geography_barrier_width_cells need geography")
+        if not isinstance(self.tofd_beljaars, bool):
+            errors.append("tofd_beljaars must be bool")
+        if self.tofd_beljaars:
+            if (g.grid_type != "mpas" or d.discretization != "mpas"
+                    or d.model_type != "hydrostatic" or d.column_lane):
+                errors.append("tofd_beljaars requires native hydrostatic MPAS physics")
+            if not self.tofd_sgh30_path or not os.path.isfile(self.tofd_sgh30_path):
+                errors.append("tofd_beljaars requires an existing tofd_sgh30_path")
+            if (len(self.tofd_sgh30_sha256) != 64 or any(
+                    x not in "0123456789abcdef" for x in self.tofd_sgh30_sha256)):
+                errors.append("tofd_beljaars requires tofd_sgh30_sha256")
+            if (self.tofd_sgh30_path and os.path.isfile(self.tofd_sgh30_path)
+                    and len(self.tofd_sgh30_sha256) == 64):
+                from legoesm.grids.topography import load_tofd_sgh30
+                try:
+                    load_tofd_sgh30(None, self.tofd_sgh30_path, self.tofd_sgh30_sha256)
+                except (ValueError, OSError) as exc:
+                    errors.append(f"tofd_sgh30_path: {exc}")
+        if self.tofd_beljaars and self.microphysics == "ifs_cloudsc":
+            errors.append("tofd_beljaars cannot use ifs_cloudsc's prior-state turbulence split")
+        try:
+            validate_tofd_parameters(self.tofd)
+        except ValueError as exc:
+            errors.append(str(exc))
         if (normalize_grid_type(g.grid_type) == "cubed_sphere"
                 and d.discretization != "fv3_duo"):
             errors.append(
@@ -6606,6 +6637,10 @@ class ExperimentConfig(NamedTuple):
                 amip_cfg, 'bechtold_use_ifs_cape_closure', True),
             bechtold_use_ifs_ascent=getattr(
                 amip_cfg, 'bechtold_use_ifs_ascent', False),
+            tofd_beljaars=getattr(amip_cfg, 'tofd_beljaars', False),
+            tofd_sgh30_path=getattr(amip_cfg, 'tofd_sgh30_path', ''),
+            tofd_sgh30_sha256=getattr(amip_cfg, 'tofd_sgh30_sha256', ''),
+            tofd=TOFDParameters(**(getattr(amip_cfg, 'tofd', None) or {})),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
             bechtold_use_ifs_subcloud_evap=getattr(
@@ -6810,6 +6845,10 @@ class ExperimentConfig(NamedTuple):
             bechtold_downdraft_rh_min=self.bechtold_downdraft_rh_min,
             bechtold_use_ifs_cape_closure=self.bechtold_use_ifs_cape_closure,
             bechtold_use_ifs_ascent=self.bechtold_use_ifs_ascent,
+            tofd_beljaars=self.tofd_beljaars,
+            tofd_sgh30_path=self.tofd_sgh30_path,
+            tofd_sgh30_sha256=self.tofd_sgh30_sha256,
+            tofd=self.tofd._asdict(),
             ifs_methox=self.ifs_methox,
             ifs_ozone_chem=self.ifs_ozone_chem,
             bechtold_use_ifs_subcloud_evap=self.bechtold_use_ifs_subcloud_evap,
@@ -6899,6 +6938,7 @@ _SUB_CONFIGS = {
     "grid": GridConfig,
     "dycore": DycoreConfig,
     "output": OutputConfig,
+    "tofd": TOFDParameters,
 }
 
 
@@ -7226,6 +7266,11 @@ def prescribed_land_errors(cfg) -> list[str]:
         errs.append("prescribed land phase width must be finite and nonnegative [K]")
     if cfg.radiation == "none":
         errs.append("prescribed land needs radiation and an SST anchor")
+    if cfg.radiation == "ecrad_ifs":
+        errs.append(
+            "prescribed land refuses radiation='ecrad_ifs': it updates the "
+            "surface fluxes between full radiation calls, and the external "
+            "land energy account has no land share of those updates")
     if mode == "ts_lh" and cfg.ocean_flux_on_ocean_surface is True:
         errs.append("prescribed land latent-only mode refuses T_sfc_ocean (B55)")
     if not cfg.land_prescribed_flux_file:

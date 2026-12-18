@@ -1805,6 +1805,7 @@ def test_issue484_new_amip_flags_flow_to_config():
         "--albedo-ocean", "0.08",
         "--sfc-emissivity", "0.96",
         "--emissivity-ice", "0.94",
+        "--emissivity-land", "0.92",
         "--k-bl-max-per-day", "1.5",
         "--k-free-per-day", "0.2",
         "--aerosol-forcing", "external",
@@ -1842,6 +1843,7 @@ def test_issue484_new_amip_flags_flow_to_config():
     assert cfg.albedo_ocean == 0.08
     assert cfg.sfc_emissivity == 0.96
     assert cfg.emissivity_ice == 0.94
+    assert cfg.emissivity_land == 0.92
     assert cfg.k_BL_max_per_day == 1.5
     assert cfg.k_free_per_day == 0.2
     assert cfg.nc_from_aerosol is True
@@ -2447,7 +2449,7 @@ _STRICT_FAILING_DECKS = {
 
 
 @pytest.mark.parametrize("cfg_file", _amip_config_yamls(), ids=lambda p: p.name)
-def test_config_yaml_builds_and_validates_strict(cfg_file):
+def test_config_yaml_builds_and_validates_strict(cfg_file, tmp_path):
     """Every shipped AMIP deck builds the way run_amip.main() builds it and
     passes validate_strict, so a deck the run would refuse cannot ship.  The
     config/cmip decks are run_coupled decks whose ExperimentConfig is built
@@ -2460,6 +2462,22 @@ def test_config_yaml_builds_and_validates_strict(cfg_file):
     parser.set_defaults(**keys, _config_keys=frozenset(keys))
     argv = _AMIP_DUMMY_PATHS + ["--clm-surfdata-path", "/dummy/surfdata.nc",
                                 "--land-mask-file", "/dummy/lsm.nc"]
+    if keys.get("tofd_beljaars"):
+        # Like the other machine-path overrides above, stage a synthetic input
+        # for this config smoke test. Keep strict checksum/data validation on;
+        # the canonical shared asset is validated by the offline staging lane.
+        import hashlib
+        import xarray as xr
+        from legoesm.grids.topography import TOFD_SGH30_METHOD
+        asset = tmp_path / "sgh30.nc"
+        xr.Dataset({
+            "SGH30": (("nCells",), [10.], {"units": "m"}),
+            "cell_id": (("nCells",), [0]),
+            "latCell": (("nCells",), [0.]),
+            "lonCell": (("nCells",), [0.]),
+        }, attrs={"remap_method": TOFD_SGH30_METHOD}).to_netcdf(asset)
+        argv += ["--tofd-sgh30-file", str(asset), "--tofd-sgh30-sha256",
+                 hashlib.sha256(asset.read_bytes()).hexdigest()]
     args = parser.parse_args(argv)
     _resolve_land_model(args, parser, argv)
     cfg = build_config_from_args(_postprocess_args(args, parser, argv))
@@ -6924,16 +6942,21 @@ def test_positivity_condensate_from_vapour_flag_flows_to_config():
 
 def test_mpas_vert_ppm_flags_flow_to_config():
     """--mpas-vert-advection-scheme ppm and --mpas-vert-ppm-limiter-sharpness
-    round-trip into DycoreConfig; ppm is accepted on the hybrid lane only and
+    round-trip into DycoreConfig; ppm needs explicit legacy on hybrid and
     the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
     parser = build_arg_parser()
     hyb = ["--dataset", "analytical", "--grid-type", "voronoi",
-           "--discretization", "mpas", "--vertical-coord", "hybrid"]
+           "--discretization", "mpas", "--vertical-coord", "hybrid",
+           "--vertical-form", "legacy"]
     cfg = build_config_from_args(_postprocess_args(parser.parse_args(
         hyb + ["--mpas-vert-advection-scheme", "ppm"]), parser))
     assert cfg.dycore.mpas_vert_advection_scheme == "ppm"
     assert cfg.dycore.mpas_vert_ppm_limiter_sharpness == 1.0e4
     cfg.validate_strict()
+    # Auto now resolves AS83; a legacy-only switch cannot silently override it.
+    auto = cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto"))
+    with pytest.raises(ValueError, match="wired into the MPAS legacy vertical form only"):
+        auto.validate_strict()
     cfg_inf = build_config_from_args(_postprocess_args(parser.parse_args(
         hyb + ["--mpas-vert-advection-scheme", "ppm",
                "--mpas-vert-ppm-limiter-sharpness", "inf"]), parser))

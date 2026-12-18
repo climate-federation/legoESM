@@ -72,3 +72,8 @@ land_prescribed_phase_width_K: 1.0
 # docs/land/era5_prescribed_roughness_asset.md.
 # Select the z0m file explicitly when enabling this switch.
 land_prescribed_z0m_from_file: false
+
+# ---- surface emissivity [-] (as amip_production.yaml) -------------------------
+sfc_emissivity: 0.98        # open water
+emissivity_ice: 0.97
+emissivity_land: 0.95       # also the prescribed land's external energy account

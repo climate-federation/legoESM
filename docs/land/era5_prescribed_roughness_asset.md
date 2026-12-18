@@ -13,11 +13,11 @@ On Levante the shared asset directory is:
 /work/bb1596/b381103/diffESM/shared_assets/prescribed_land
 ```
 
-File: `era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg.nc`.
+File: `era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg_v2.nc`.
 SHA-256:
 
 ```
-ac3a4e6af31fdbeb95cc044f134f3780bbad8e961104e785d1727ce4d5a636a0
+ae52fffe9963d33ce8d284681363a1e0ebb8be29c93258ab2c83af3ea50a8566
 ```
 
 The same pin lives in `config/data_catalog.yaml`, dataset
@@ -25,23 +25,25 @@ The same pin lives in `config/data_catalog.yaml`, dataset
 `scripts/experiment/fetch_data.py` verifier honors its `sha256` field.
 There is no public download endpoint. Readers need project filesystem access;
 rebuilders also need access to `/pool/data/ERA5/E5` (DKRZ ERA5).
-The directory's `provenance.json` records all 100 input GRIB hashes, the builder
-hash and Git revision, versions, grid, years and output hash. `cdo_version.txt`
+The directory's `provenance_v2.json` records all input hashes (100 monthly GRIB
+files and the land mask), the builder
+hash and Git revision, versions, grid, years and output hash. `cdo_version_v2.txt`
 records the exact CDO build. The provenance JSON SHA-256 is
-`68ec4b44e42b289aa566638d85fa18b8c79595d83e604f394d4af4e466938e06`.
+`0b87c3a5a2873c846579fcb03fb4cc554add5ade46a8dd45d868099d77ee0a49`.
 Maintain these alongside the asset. Do not overwrite
 the published filename with a rebuild: publish changed bytes under a new
-version, review provenance and update the catalog pin together.
+version (version 1, without `_v2`, holds ocean values and no `land_fraction`;
+the reader refuses it), review provenance and update the catalog pin together.
 
 Stage into a run directory and verify **before** launching:
 
 ```bash
 asset=/work/bb1596/b381103/diffESM/shared_assets/prescribed_land
-name=era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg.nc
+name=era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg_v2.nc
 mkdir -p data/prescribed_land
 cp -n "$asset/$name" "data/prescribed_land/$name"
 printf '%s  %s\n' \
-  ac3a4e6af31fdbeb95cc044f134f3780bbad8e961104e785d1727ce4d5a636a0 \
+  ae52fffe9963d33ce8d284681363a1e0ebb8be29c93258ab2c83af3ea50a8566 \
   "data/prescribed_land/$name" | sha256sum --check --strict
 ```
 
@@ -50,7 +52,7 @@ For the existing prescribed-land deck, explicitly add these run arguments:
 
 ```bash
 --land-prescribed-z0m-from-file \
---land-prescribed-flux-file data/prescribed_land/era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg.nc
+--land-prescribed-flux-file data/prescribed_land/era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg_v2.nc
 ```
 
 ## Rebuild recipe
@@ -62,9 +64,8 @@ Submit the following as a batch script from an installed repository:
 ```bash
 #!/bin/bash
 #SBATCH -A bb1596
-#SBATCH -p gpu
-#SBATCH --gpus=1
-#SBATCH -c 4
+#SBATCH -p compute
+#SBATCH -c 8
 #SBATCH --mem=16G
 #SBATCH -t 00:45:00
 set -euo pipefail
@@ -77,7 +78,9 @@ sha256sum /path/to/new/rebuild.nc
 ```
 
 The builder concatenates monthly means for 1979 through 1998 inclusive,
-regrids by CDO nearest neighbor (`remapnn,r360x180`), then takes `ymonmean`.
+expands the reduced Gaussian rows to the regular N320 grid (`setgridtype,regularnn`),
+multiplies by the ERA5 land mask, remaps conservatively (`remapcon,r360x180`),
+takes `ymonmean` and divides by the remapped land fraction.
 Pool paths are `sf/<kind>/1M/<code>/<prefix>_1M_<year>_<code>.grb`:
 
 | Channel | Kind | Code | Prefix | Conversion |
@@ -87,8 +90,9 @@ Pool paths are `sf/<kind>/1M/<code>/<prefix>_1M_<year>_<code>.grb`:
 | z0m | an | 244 | E5sf00 | m, unchanged |
 | hfss | fc | 146 | E5sf12 | daily accumulation: negate and divide by 86400 s |
 | hfls | fc | 147 | E5sf12 | daily accumulation: negate and divide by 86400 s |
+| land_fraction | an | 172 | `an/IV/172/E5sf00_IV_INVARIANT_172.grb` | dimensionless, unchanged |
 
-`provenance.json` supplies the exact source paths and hashes to check before a
+`provenance_v2.json` supplies the exact source paths and hashes to check before a
 rebuild. Record the rebuilt file's hash, builder revision/hash, all source
 hashes, CDO version output, NumPy and xarray versions; compare with the published
 provenance. A different NetCDF library may produce different bytes even for the
@@ -96,15 +100,16 @@ same values: do not replace the catalog checksum merely to accept that output.
 
 ## Runtime and review boundaries
 
-The host reader loads z0m only when requested. It retains the existing bilinear
+The host reader loads z0m only when requested. It uses land-masked bilinear
 spatial interpolation and linear cyclic monthly interpolation. Positive source
 roughness can become negative under polar extrapolation, so regridded roughness
 must also be finite and positive; invalid data raises before model execution.
 Log-space regridding is not selected by this unit.
 
-The atmosphere uses the fixed-roughness land MOST law and blends its stress
-vector with the non-land bulk stress by land fraction. Heat/water paths are
-unchanged. A nonfinite fresh prescribed stress propagates rather than selecting
+In the prescribed land tile the file value replaces `land_prescribed_z0_m` for
+the stress only; heat and water keep the fixed value. The tile's stress is
+blended with the non-land stress by land fraction, and the external momentum
+account books the same land stress. A nonfinite fresh prescribed stress propagates rather than selecting
 the interactive land model's neutral fallback. Existing wind-direction and
 friction-velocity regularizers are retained, including attenuation in calm wind.
 Mixed-cell tests exercise the vector handoff and the Louis solver's rho*dz
