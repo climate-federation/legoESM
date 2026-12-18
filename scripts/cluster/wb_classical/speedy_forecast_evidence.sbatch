@@ -21,6 +21,7 @@ cd "$MODEL"
 export PYTHONPATH="$(ls -d "$MODEL"/packages/*/ | tr '\n' ':')$MODEL/src:$EVALUATION:$MODEL"
 export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1
 export JAX_ENABLE_COMPILATION_CACHE=false LEGOESM_JIT_CACHE_DIR="" MPLCONFIGDIR="$ROOT/matplotlib"
+sha256sum --check "$EVALUATION/source_sha256.txt"
 "$PY" "$PROBE" --mode merge --cases "$ROOT/forecast_cases_$PREP" \
  --results "$ROOT/forecasts_$FORECAST" --out "$ROOT/forecasts_summary.json"
 cd "$INSTRUMENT"

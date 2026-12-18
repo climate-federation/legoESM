@@ -34,6 +34,7 @@ printf 'WB_FORECAST_EVALUATION_SNAPSHOT %s\n' "$EVALUATION"
 OUT="$ROOT/forecasts_$SLURM_JOB_ID"
 mkdir -p "$OUT"
 for ARM in spectral_pe speedy; do
+  sha256sum --check "$EVALUATION/source_sha256.txt" || exit 1
   "$PY" -u "$PROBE" --mode run \
     --cases "$ROOT/forecast_cases_$PREP" --dycore "$ARM" --out "$OUT/$ARM"
   printf '%s\n' "$?" > "$OUT/${ARM}_exitcode.txt"
