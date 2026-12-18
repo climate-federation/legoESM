@@ -1175,11 +1175,11 @@ def _make_mpas_turbulence(
     # static selector validated here on the static config.
     _ice_tile_law = getattr(getattr(scheme_config, "surface", None),
                             "sea_ice_tile_law", "ocean")
-    if _ice_tile_law not in ("ocean", "tiled"):
+    if _ice_tile_law not in ("ocean", "tiled", "ice_most"):
         raise ValueError(
             "Unknown ice-tile bulk-law scheme "
             f"SurfaceLayerConfig.sea_ice_tile_law={_ice_tile_law!r}; "
-            "expected one of ('ocean', 'tiled').")
+            "expected one of ('ocean', 'tiled', 'ice_most').")
     # Static feature gate (build-time closure constant, not traced): with it off
     # the liquid exchange below is absent from the trace entirely.
     _liquid_partition = (bool(turbulence_config.liquid_partition)
@@ -1530,11 +1530,43 @@ def _make_mpas_turbulence(
                         bulk_scheme="constant")
                     _q_ice_t = saturation_specific_humidity(
                         _T_ice_t, p_s.reshape(nCells))
+                elif _ice_tile_law == "ice_most":
+                    # Candidate, not a production recommendation (#2933 B2).
+                    # Reuse the fixed-roughness solver and SHEBA stable fit;
+                    # ocean roughness/Charnock and saline humidity do not
+                    # describe an ice surface. The shared ice default is the
+                    # existing SeaIceConfig roughness, not a new calibration.
+                    from legoesm.thermo import saturation_specific_humidity_ice
+                    if (step_config.surface.prescribed_lhflx_w_m2 is not None
+                            or step_config.surface.prescribed_evap_kg_m2_s is not None):
+                        raise ValueError(
+                            "ice_most requires computed ice heat/water fluxes; "
+                            "a prescribed latent or water flux has no ice phase "
+                            "contract for the sublimation conversion")
+                    _ice_cfg = step_config.surface._replace(
+                        bulk_scheme="most", z0=constants.z0_ice_default,
+                        stability_scheme="grachev2007_sheba",
+                        unstable_scheme="businger_dyer", gustiness_w_zi=0.0,
+                        thermo_convention="legoesm")
+                    _q_ice_t = saturation_specific_humidity_ice(
+                        _T_ice_t, p_s.reshape(nCells))
                 else:
                     _ice_cfg = step_config.surface
                     _q_ice_t = _q_non_land(_T_ice_t)
                 _tx_i, _ty_i, _sh_ice, _lh_ice, _us_i = _bulk(
                     _T_ice_t, _q_ice_t, _ice_cfg)
+                if _ice_tile_law == "ice_most":
+                    # The MOST call charged L_v(T); retain its exact water
+                    # flux, charging the ice reservoir L_s(T) instead. The
+                    # atmosphere's existing latent_enthalpy_correction books
+                    # L_s E - L_v_ref E into the heat boundary condition.
+                    # Interior theta diffusion retains its documented energy debt.
+                    from legoesm.thermo import latent_heat_sublimation
+                    _L_ice = latent_heat_sublimation(_T_ice_t)
+                    _ev_ice = _evap_of(_lh_ice, _T_ice_t, _ice_cfg.bulk_scheme)
+                    _lh_ice = _L_ice * _ev_ice
+                else:
+                    _ev_ice = _evap_of(_lh_ice, _T_ice_t, _ice_cfg.bulk_scheme)
                 _tx_w, _ty_w, _sh_w, _lh_w, _us_w = _bulk(
                     _T_wat_t, _q_non_land(_T_wat_t))
                 _mix = lambda _i, _w: _sic_c * _i + (1.0 - _sic_c) * _w  # noqa: E731
@@ -1542,9 +1574,7 @@ def _make_mpas_turbulence(
                 _sh, _lh = _mix(_sh_ice, _sh_w), _mix(_lh_ice, _lh_w)
                 # u* from the cover-weighted stress (u*^2 ~ stress / rho).
                 _us = jnp.sqrt(_mix(_us_i * _us_i, _us_w * _us_w))
-                _ev_bulk = _mix(_evap_of(_lh_ice, _T_ice_t,
-                                         _ice_cfg.bulk_scheme),
-                                _evap_of(_lh_w, _T_wat_t))
+                _ev_bulk = _mix(_ev_ice, _evap_of(_lh_w, _T_wat_t))
                 _ice_flux = (_sh_ice, _lh_ice)
             if _hb_only:
                 # No land fluxes: zero where there is no land; NaN where a

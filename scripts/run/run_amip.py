@@ -2589,13 +2589,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--ocean-flux-on-ocean-surface and the prognostic "
                              "ice skin are on); --no-... = one blended "
                              "surface.")
-    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled"),
+    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most"),
                         default=None, dest="sea_ice_tile_law",
                         help="MPAS lane, --sea-ice-flux-split on: bulk law of "
                              "the ice tile (#1320). 'ocean' = the ocean law "
                              "and humidity on the ice skin too; 'tiled' = the "
                              "tiled surface's ice law (constant-coefficient "
-                             "scheme, fresh saturation). Unset = the "
+                             "scheme, fresh saturation); 'ice_most' = candidate fixed "
+                             "ice roughness MOST/SHEBA with ice saturation and "
+                             "sublimation heat. Unset = the "
                              "surface layer's own law (ocean).")
     parser.add_argument("--land-params-refresh", "--mpas-land-params-refresh",
                         action=_BoolOneSpelling, default=True,

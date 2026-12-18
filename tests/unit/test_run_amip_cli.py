@@ -1149,7 +1149,7 @@ def test_sea_ice_tile_law_flag_flows_to_config():
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
     assert cfg_default.sea_ice_tile_law == ExperimentConfig().sea_ice_tile_law
-    for want in ("ocean", "tiled"):
+    for want in ("ocean", "tiled", "ice_most"):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args([
             "--dataset", "analytical", "--sea-ice-tile-law", want]), parser))
         assert cfg.sea_ice_tile_law == want

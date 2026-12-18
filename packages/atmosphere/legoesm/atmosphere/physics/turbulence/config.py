@@ -378,6 +378,8 @@ class SurfaceLayerConfig(NamedTuple):
     # bulk_scheme="constant", fresh saturation at the ice skin and surface
     # pressure).  Read only by the MPAS bridge; unknown -> ValueError there.
     # Set by ExperimentConfig.sea_ice_tile_law.  Appended last.
+    # ice_most: candidate fixed-roughness MOST/SHEBA with ice saturation
+    # and L_s(T). Awaiting observed-exchange validation before adoption.
     sea_ice_tile_law: str = "ocean"
 
 

@@ -2093,7 +2093,9 @@ class ExperimentConfig(NamedTuple):
     # (as #2610 shipped); "tiled" = the tiled surface's ice law (ocean law at
     # bulk_scheme="constant", fresh saturation at the ice skin), the one owner
     # ``physics_pipeline.tiled_surface_tile_configs``.  None = unstated: the
-    # surface layer's own value ("ocean") stands.  Default pending user.
+    # surface layer's own value ("ocean") stands. "ice_most" = candidate
+    # fixed ice roughness MOST/SHEBA, ice saturation and sublimation heat;
+    # B2 approved developing/validating this before production adoption.
     sea_ice_tile_law: str | None = None
     # MPAS lane, interactive multilayer land: rebuild the two-leaf canopy's
     # surface parameters (LAI, canopy height, soil-colour albedo from the top
@@ -6146,11 +6148,11 @@ class ExperimentConfig(NamedTuple):
                 self.turbulence_override,
                 getattr(self.turbulence_override, "scheme", ""), None),
                 "surface", None), "sea_ice_tile_law", None)
-        if _sitl not in (None, "ocean", "tiled"):
+        if _sitl not in (None, "ocean", "tiled", "ice_most"):
             errors.append(
                 f"sea_ice_tile_law={_sitl!r}; expected "
-                "'ocean' or 'tiled'.")
-        elif (_sitl == "tiled"
+                "'ocean', 'tiled' or 'ice_most'.")
+        elif (_sitl in ("tiled", "ice_most")
               and not resolve_sea_ice_flux_split(self)):
             errors.append(
                 f"sea_ice_tile_law={_sitl!r} selects the ice "
