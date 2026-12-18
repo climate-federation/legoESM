@@ -95,16 +95,20 @@ initial parameter/sample SHA as the failed one-GPU VG:
 | Captured call, instrumented (s) | 244.060744989 |
 | Unperturbed primal loss | 14.051291605451894 |
 | One-ulp IC-perturbed loss | 14.054486525635367 |
-| Perturbed minus unperturbed loss | 0.0031949201834731156 |
+| Legacy mixed-protocol contrast (not input-only) | 0.0031949201834731156 |
 
 The perturbation moves every floating IC entry one representable value toward
-positive infinity in its own dtype; targets and forcing stay unchanged. It is
-a simultaneous input sensitivity, not a derivative or a causal decomposition
-of the historical 16-GPU FWD/VG discrepancy. Different GPU layouts also cannot
+positive infinity in its own dtype; targets and forcing stay unchanged. This
+first record mixes a captured baseline and an unprofiled perturbation, so it
+is **not accepted as an input-only sensitivity**. The renderer no longer labels
+legacy records as valid sensitivity, and the probe refuses that flag pairing.
+Different GPU layouts also cannot
 be silently treated as a controlled primal-equivalence pair. The unchanged
 loss source has explicit fp32 forecast/weight casts even under fp64 policy;
 a policy-only result cannot establish full-fp64 arithmetic. The owner-approved
-ULP fallback measures appreciable sensitivity but leaves the cause open.
+fallback is being rerun fully unprofiled with an identical baseline repeat;
+baseline drift will withhold causal input attribution. Full equivalence remains
+unmeasured, regardless of the legacy mixed-protocol contrast.
 
 The CUDA range started/ended, but nsys reported `TargetProfilingFailed` and
 an Arrow payload-list capacity overflow. Raw .qdstrm/.nsys-rep remain in the

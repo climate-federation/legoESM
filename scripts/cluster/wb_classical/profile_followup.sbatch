@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Profiling only. Cost is stated in preregistration/status before submission.
-# Usage: sbatch ... profile_followup.sbatch scenes|gradients|trace|fwd|fp64|ablation WT OUT
+# Usage: sbatch ... profile_followup.sbatch scenes|gradients|trace|fwd|sensitivity|fp64|ablation WT OUT
 #SBATCH --account=bb1596
 #SBATCH --partition=gpu
 #SBATCH --nodes=1
@@ -12,7 +12,7 @@
 #SBATCH --time=02:00:00
 #SBATCH --output=/scratch/b/b381103/nrprof/profile5/gpu_%j.out
 set -euo pipefail
-ACTION=${1:?scenes, gradients, trace, fwd, fp64, ablation}
+ACTION=${1:?scenes, gradients, trace, fwd, sensitivity, fp64, ablation}
 WT=${2:?instrument worktree}
 OUT=${3:?output root}/$SLURM_JOB_ID
 EXTRA=("${@:4}")
