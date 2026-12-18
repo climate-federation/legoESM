@@ -53,6 +53,52 @@ def test_production_deck_pins_mpas_emissivity():
     assert d["sfc_emissivity"] == 0.98
     assert d["emissivity_ice"] == constants.emissivity_ice
     assert d["emissivity_land"] == constants.emissivity_land
+    # The keys must also survive the run script's own loader and config builder.
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from scripts.run import run_amip
+    parser = run_amip.build_arg_parser()
+    parser.set_defaults(**load_yaml_config(
+        str(_REPO / "config" / "amip" / "amip_production.yaml"), parser))
+    cfg = run_amip.build_config_from_args(parser.parse_args([]))
+    assert (cfg.sfc_emissivity, cfg.emissivity_ice, cfg.emissivity_land) == (
+        0.98, constants.emissivity_ice, constants.emissivity_land)
+
+
+def test_mixed_elevated_cell_emits_land_at_its_full_lapse_anchor(
+        tmp_path, monkeypatch):
+    """The land tile of a part-land cell is cooled by the whole lapse
+    correction; the sea tile by none of it."""
+    from legoesm import constants
+    from tests.unit import test_mpas_multilayer_land_port as lp
+    lp._patch_land_loaders(monkeypatch)
+    z, lapse = 2000.0, 6.5
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8,
+                        vertical_coord="hybrid"),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=0),
+        days=1.0, start_day=0.0, dataset="analytical", radiation="rrtmgp",
+        convection="none", turbulence="none", microphysics="none",
+        cloud_scheme="none", use_multilayer_land=False,
+        land_mask_path="synthetic.nc", land_lapse_K_per_km=lapse,
+        precision="fp64", distributed=False,
+    )
+    d = ModelDriver(cfg, output_dir=str(tmp_path / "lapse"))
+    d.setup()
+    n = d.state.T.data.shape[0]
+    f, sst = jnp.full(n, 0.5), jnp.full(n, 290.0)
+    d._f_land = f
+    d.physics.albedo_land = jnp.full(n, 0.2)
+    d.state = d.state._replace(phis=d.state.phis.replace(
+        data=jnp.full(n, z * constants.g)))
+    d.get_sst_sic = lambda day: (sst, jnp.zeros(n))
+    forcing = d.export_mpas_step()["forcing"]
+    emit = (forcing["sfc_emissivity"] * constants.sigma_sb
+            * forcing["T_sfc_rad"] ** 4)
+    expected = constants.sigma_sb * (
+        0.5 * cfg.sfc_emissivity * sst ** 4
+        + 0.5 * cfg.emissivity_land * (sst - lapse * z / 1000.0) ** 4)
+    np.testing.assert_allclose(emit, expected, rtol=1e-12)
 
 
 @pytest.mark.parametrize("scheme", ["rrtmgp", "ecrad_ifs"])

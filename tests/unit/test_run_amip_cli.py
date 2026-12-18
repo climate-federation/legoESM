@@ -1792,6 +1792,7 @@ def test_issue484_new_amip_flags_flow_to_config():
         "--albedo-ocean", "0.08",
         "--sfc-emissivity", "0.96",
         "--emissivity-ice", "0.94",
+        "--emissivity-land", "0.92",
         "--k-bl-max-per-day", "1.5",
         "--k-free-per-day", "0.2",
         "--aerosol-forcing", "external",
@@ -1829,6 +1830,7 @@ def test_issue484_new_amip_flags_flow_to_config():
     assert cfg.albedo_ocean == 0.08
     assert cfg.sfc_emissivity == 0.96
     assert cfg.emissivity_ice == 0.94
+    assert cfg.emissivity_land == 0.92
     assert cfg.k_BL_max_per_day == 1.5
     assert cfg.k_free_per_day == 0.2
     assert cfg.nc_from_aerosol is True

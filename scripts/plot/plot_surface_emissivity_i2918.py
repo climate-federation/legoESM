@@ -23,7 +23,8 @@ for offset, key, label, colour in (
 ax.set_ylabel("Emitted longwave (W m$^{-2}$)")
 ax.set_title("Synthetic column boundary • 2026-12-18 • 4 surface cases\n"
              "Instantaneous test fixtures; no simulated date window")
-ax.legend(fontsize=9)
+ax.set_ylim(0., 1.35 * max(values["before"]))  # room for the legend
+ax.legend(fontsize=8, ncols=3, loc="upper center", columnspacing=1.0)
 for key, label, colour in (("before", "Before", "#D55E00"),
                            ("after", "After", "#0072B2")):
     residual.plot(x, np.asarray(values[key])-values["expected"],
