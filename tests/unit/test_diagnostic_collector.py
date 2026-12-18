@@ -275,6 +275,54 @@ class TestCollectTLowMean:
         np.testing.assert_allclose(tas_mean - tas_inst, offset, rtol=1e-6)
 
 
+    @pytest.mark.parametrize("via_kwarg", [False, True])
+    def test_zonal_monthly_bands_are_area_weighted(self, via_kwarg):
+        """#2905: collect() weights the zonal monthly bands AND the global
+        scalars by the cell areas -- the registered ones, or the ``cell_area``
+        kwarg the lat-lon MPI driver passes (registered = a band's areas, a
+        shape the gathered fields do not match).  West half T_low=290 K with
+        area 3, east half 280 K with area 1: area mean 287.5 K (cell-count
+        mean 285 K)."""
+        import jax.numpy as jnp
+        from legoesm.core.field import Field
+        from legoesm.core.state import HydrostaticState
+
+        coll = self._make_collector()
+        s3 = (self._NLAT, self._NLON, self._NLEV)
+        s2 = (self._NLAT, self._NLON)
+        west = np.arange(self._NLON) < self._NLON // 2
+        T = np.full(s3, 280.0)
+        T[:, west, :] = 290.0
+        area = np.where(west[None, :], 3.0, 1.0) * np.ones(s2)
+        coll.set_area_weights(area[:1] if via_kwarg else area)
+        state = HydrostaticState(
+            u=Field(jnp.zeros(s3), name="u", dims=("lat", "lon", "level"), units="m/s"),
+            v=Field(jnp.zeros(s3), name="v", dims=("lat", "lon", "level"), units="m/s"),
+            T=Field(jnp.asarray(T), name="T", dims=("lat", "lon", "level"), units="K"),
+            p_s=Field(jnp.full(s2, 101325.0), name="p_s", dims=("lat", "lon"), units="Pa"),
+            phis=Field(jnp.zeros(s2), name="phis", dims=("lat", "lon"), units="m2/s2"),
+        )
+        lat_deg = np.broadcast_to(np.linspace(-87.5, 87.5, self._NLAT)[:, None], s2)
+        z = jnp.zeros(s2)
+        coll.collect(
+            elapsed_day=5.0, day=5.0, state=state,
+            q_v=jnp.full(s3, 0.005), q_c=jnp.zeros(s3), q_r=jnp.zeros(s3),
+            sst=jnp.full(s2, 290.0), sic=z, precip_total=z,
+            sw_up_toa=z, lw_up_toa=z, sw_net_sfc=z, lw_net_sfc=z,
+            sw_down_toa=z, T_ice=271.35, lat_deg_grid=lat_deg,
+            cell_area=area if via_kwarg else None,
+        )
+        out = coll.monthly_accum.finalize(min_sample_fraction=0)
+        np.testing.assert_allclose(out["scalar_T_low"][0], 287.5, rtol=1e-12)
+        zt = out["zonal_T_low"][0]
+        zt = zt[np.isfinite(zt)]
+        assert zt.size == self._NLAT
+        np.testing.assert_allclose(zt, 287.5, rtol=1e-12)
+        np.testing.assert_allclose(
+            out["profile_T"][0][np.isfinite(out["profile_T"][0])], 287.5,
+            rtol=1e-12)
+
+
 class _Field:
     def __init__(self, arr):
         import jax.numpy as _jnp
@@ -403,3 +451,47 @@ class TestCmipLonAlignment:
         coll._cmip_nlon = 71  # force odd
         with pytest.raises(ValueError, match="even"):
             coll._roll_to_cmip_lon(np.zeros((36, 71)))
+
+
+def test_latlon_mpi_gather_passes_global_cell_area(monkeypatch):
+    """#2905: under lat-lon band MPI ``collect()`` sees GATHERED global
+    fields and latitudes, so the zonal bands need the gathered global areas,
+    not the rank's registered band areas (size mismatch -> collect raises)."""
+    import types
+    import jax.numpy as jnp
+    import legoesm.parallel.latlon_mpi as lm
+    from legoesm.core.field import Field
+    from legoesm.driver.model_driver import ModelDriver
+
+    # Fake 2-rank gather: this band stacked on a copy of itself.
+    monkeypatch.setattr(lm, "gather_field_latlon",
+                        lambda a, layout: jnp.concatenate([a, a], axis=0))
+    band = (3, 4)
+    seen = {}
+
+    def _collect(**kw):
+        seen.update(kw)
+        return {}
+
+    def _f(shape):
+        return Field(jnp.ones(shape), name="x", dims=("lat", "lon"), units="1")
+
+    state = types.SimpleNamespace(u=_f(band), v=_f(band), T=_f(band),
+                                  p_s=_f(band), phis=_f(band))
+    fake = types.SimpleNamespace(
+        config=types.SimpleNamespace(
+            output=types.SimpleNamespace(diagnostics_perf_mode="never",
+                                         cmip_output=False),
+            grid=types.SimpleNamespace(grid_type="latlon")),
+        _layout=object(), _owned_face_ids=None,
+        _device_config=types.SimpleNamespace(is_distributed=True),
+        _is_spmd_multiprocess=lambda: False, _mpi_rank=0, state=state,
+        diagnostics=types.SimpleNamespace(
+            _area_w=jnp.arange(1.0, 13.0).reshape(band), collect=_collect),
+    )
+    ModelDriver._sync_and_collect_diagnostics(
+        fake, state=state, lat_deg_grid=jnp.zeros(band))
+    assert seen["lat_deg_grid"].shape == (6, 4)
+    np.testing.assert_array_equal(
+        np.asarray(seen["cell_area"]),
+        np.concatenate([np.arange(1.0, 13.0).reshape(band)] * 2))
