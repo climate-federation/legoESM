@@ -1,0 +1,44 @@
+JAX 0.9.1; jaxlib 0.9.1; NumPy 2.4.3
+RESULT oracle banked: 16 columns
+RESULT oracle coverage control bitwise: 16 columns
+RESULT lines vdiff_diag: 186/186
+RESULT lines vdiff_solver: 480/486
+RESULT lines mo_convect_tables: 111/409
+RESULT lines mo_thdyn_functions: 11/45
+RESULT atm_exchange_coeff max ULP = 0, differing bits = 0
+RESULT vdiff_down max ULP = 0, differing bits = 0
+RESULT matrix_setup_elim max ULP = 0, differing bits = 0
+RESULT rhs_setup max ULP = 0, differing bits = 0
+RESULT rhs_elim max ULP = 0, differing bits = 0
+RESULT matrix_to_richtmyer_coeff max ULP = 0, differing bits = 0
+RESULT vdiff_get_richtmyer_coeff_momentum max ULP = 0, differing bits = 0
+RESULT vdiff_surface_flux max ULP = 0, differing bits = 0
+RESULT vdiff_update_boundary max ULP = 0, differing bits = 0
+RESULT rhs_bksub max ULP = 0, differing bits = 0
+RESULT vdiff_tendencies max ULP = 0, differing bits = 0
+RESULT vdiff_up max ULP = 0, differing bits = 0
+RESULT vdiff_get_tke max ULP = 0, differing bits = 0
+RESULT vdiff_mixed_time_value max ULP = 0, differing bits = 0
+RESULT vdiff_new_time_value max ULP = 0, differing bits = 0
+RESULT hard limit PASS (16 columns)
+RESULT vdiff_up max ULP = 9584804069831, differing bits = 102
+RESULT mutant FAIL (1 columns)
+RESULT mutant comparison exit status = 4 (expected)
+RESULT smooth gap cases = 16
+RESULT VDIFF test suite: 58 passed (hard, mutant, smooth gaps, gradients, JIT and budgets)
+RESULT conservation: 28 hard/smooth budgets passed; largest residual/bound = 0.0679
+============================= 10 passed in 17.38s ==============================
+Requested eight-worker suite:
+FAILED tests/test_no_inline_physics_coeffs.py::test_no_inline_physics_coefficients[packages/ice/legoesm/ice/si3_orca2_state.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[packages/core/legoesm/grids/vertical.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/atmosphere/test_matrix_cube_duo_dcmip_transport.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/matrix/test_modon_energy_enstrophy.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/unit/test_track1_coupled_spmd_and_ad.py]
+======= 5 failed, 7901 passed, 2 skipped, 1 warning in 225.64s (0:03:45) =======
+The five flagged source files were checked byte-identical to origin/main.
+1319cdd2d9e08392ea688c210e0dc49d93bc6efcd07d60631c4f75f1c2798ab6  packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_vdiff.py
+f9a01dcd4ce3334a07bcca7deed86af73830061dceb5c3108ad5150794d6fcd2  packages/atmosphere/legoesm/atmosphere/physics/_shared.py
+119d9ed32015f5d956b73b089ac3138aa0268f2ecfc5dececeaeb21174bcc96b  packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_switches.py
+77feed95b893e4c125949e565061bb2ff9aaabc6db6341375e810b5c880c124e  tests/atmosphere/physics/turbulence/test_icon_vdiff.py
+6887b26787147201832375d2a4e0a8c0cf886e85f5ead5c2a75433a30bf2b581  tests/atmosphere/physics/turbulence/test_icon_vdiff_smooth.py
+176b8a00c3fc4e36b2087b5d778a38b164183319c2ec0ecc46f297e465ffb6bc  tests/atmosphere/physics/turbulence/icon_vdiff_smooth_gaps.json

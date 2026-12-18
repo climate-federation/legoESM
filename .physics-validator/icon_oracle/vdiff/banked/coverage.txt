@@ -1,0 +1,110 @@
+gcov -b -c, gfortran 10.2.0, instrumented oracle checked byte-for-byte against the bank.
+Source IF arms below. Branch counts can include generated descriptor and boolean branches.
+  mo_turb_vdiff_diag.f90:224: IF (iforcing == iaes) THEN [branch  0 taken 218 (fallthrough), branch  1 taken 201]
+  mo_turb_vdiff_diag.f90:255: IF (iforcing == iaes) THEN [branch  0 taken 218 (fallthrough), branch  1 taken 201]
+  mo_turb_vdiff_diag.f90:260: IF (ptm1(jl,jk) >= tmelt) THEN [branch  0 taken 108 (fallthrough), branch  1 taken 93]
+  mo_turb_vdiff_diag.f90:383: IF ( isrfc_type == 1 ) THEN [branch  0 taken 2 (fallthrough), branch  1 taken 14]
+  mo_turb_vdiff_diag.f90:413: IF( (pcptgz(jl,klevm1).GT.pcptgz(jl,klev)).AND.(ihpbld(jl).LT.ihpblc(jl))) THEN [branch  0 taken 7 (fallthrough), branch  1 taken 9]
+  mo_turb_vdiff_diag.f90:460: IF(zri.GT.0._wp) THEN [branch  0 taken 260 (fallthrough), branch  1 taken 143]
+  mo_turb_vdiff_diag.f90:472: IF(zri.GT.0._wp) THEN [branch  0 taken 260 (fallthrough), branch  1 taken 143]
+  mo_turb_vdiff_diag.f90:503: IF(pghf(jl,jk).LE.0.5_wp*phdtcbl(jl)) THEN [branch  0 taken 61 (fallthrough), branch  1 taken 342]
+  mo_turb_vdiff_diag.f90:506: ELSE IF (pghf(jl,jk).LE.phdtcbl(jl)) THEN [branch  0 taken 34 (fallthrough), branch  1 taken 308]
+  mo_turb_vdiff_diag.f90:513: IF (zri.LT.0._wp) THEN [branch  0 taken 94 (fallthrough), branch  1 taken 309]
+  mo_turb_vdiff_diag.f90:530: IF (zri.GT.0._wp) THEN [branch  0 taken 260 (fallthrough), branch  1 taken 143]
+  mo_turb_vdiff_diag.f90:537: IF (zktest.LE.1._wp) THEN [branch  0 taken 9 (fallthrough), branch  1 taken 394]
+RESULT lines vdiff_diag: 186/186
+  mo_turb_vdiff.f90:812: IF (PRESENT(scaled)) THEN [branch  0 taken 419 (fallthrough), branch  1 taken 419]
+  mo_turb_vdiff.f90:818: IF (lscaled) THEN [branch  0 taken 419 (fallthrough), branch  1 taken 419]
+  mo_turb_vdiff.f90:974: IF (PRESENT(uflx)) THEN [branch  0 taken 15 (fallthrough), branch  1 taken 1]
+  mo_turb_vdiff.f90:995: IF (PRESENT(vflx)) THEN [branch  0 taken 15 (fallthrough), branch  1 taken 1]
+  mo_turb_vdiff.f90:1060: IF(ri > 0._wp) THEN [branch  0 taken 260 (fallthrough), branch  1 taken 159]
+  mo_turb_vdiff.f90:1233: IF((7 + khydromet) > iqv ) & [branch  0 taken 0 (fallthrough), branch  1 taken 16]
+  mo_turb_vdiff.f90:1236: IF(ktrac > 0)  THEN [branch  0 taken 14 (fallthrough), branch  1 taken 2]
+  mo_turb_vdiff.f90:1248: IF (ist/=SUCCESS) CALL finish(TRIM(thismodule),& [branch  0 taken 0 (fallthrough), branch  1 taken 16]
+  mo_turb_vdiff.f90:1267: IF (ist/=SUCCESS) CALL finish(TRIM(thismodule),& [branch  0 taken 0 (fallthrough), branch  1 taken 16]
+  mo_turb_vdiff.f90:1280: IF (ktrac>0) matrix_idx(nvar_vdiff-ktrac+1:nvar_vdiff) = 2 [branch  0 taken 14 (fallthrough), branch  1 taken 2, branch  2 taken 28 (fallthrough), branch  3 taken 14]
+  mo_turb_vdiff.f90:1289: IF (ist/=SUCCESS) CALL finish(TRIM(thismodule),& [branch  0 taken 0 (fallthrough), branch  1 taken 16]
+  mo_turb_vdiff.f90:1308: IF (ist/=SUCCESS) CALL finish('cleanup_vdiff_solver','Deallocation failed') [branch  0 taken 0 (fallthrough), branch  1 taken 16]
+  mo_turb_vdiff.f90:1424: IF ( isrfc_type == 1 ) THEN [branch  0 taken 2 (fallthrough), branch  1 taken 14]
+  mo_turb_vdiff.f90:1478: IF ( isrfc_type == 1 ) THEN [branch  0 taken 2 (fallthrough), branch  1 taken 14]
+  mo_turb_vdiff.f90:1868: IF (ktrac>0) THEN [branch  0 taken 14 (fallthrough), branch  1 taken 2]
+  mo_turb_vdiff.f90:2018: IF (jvar==iu.OR.jvar==iv.OR.jvar==ih.OR.jvar==iqv ) THEN [branch  0 taken 64 (fallthrough), branch  1 taken 108]
+  mo_turb_vdiff.f90:2097: IF (ljsb .AND. idx_lnd<=ksfc_type) THEN [branch  0 taken 4 (fallthrough), branch  1 taken 12]
+  mo_turb_vdiff.f90:2114: IF ( isrfc_type == 1) THEN ! 1 = fixed surface heat fluxes [branch  0 taken 2 (fallthrough), branch  1 taken 14]
+  mo_turb_vdiff.f90:2158: IF ( isrfc_type == 1 ) THEN [branch  0 taken 2 (fallthrough), branch  1 taken 14]
+  mo_turb_vdiff.f90:2400: IF( vdiff_config%turb == VDIFF_TURB_3DSMAGORINSKY ) THEN [branch  0 taken 0 (fallthrough), branch  1 taken 32]
+  mo_turb_vdiff.f90:2403: IF(ztest.NE.0._wp) THEN [branch  0 taken 0 (fallthrough), branch  1 taken 32]
+  mo_turb_vdiff.f90:2531: IF (idx_wtr<=ksfc_type) THEN  ! water surface exists in the simulation [branch  0 taken 30 (fallthrough), branch  1 taken 2]
+  mo_turb_vdiff.f90:2541: IF (pfrc(jl, idx_wtr) > 0._wp) THEN [branch  0 taken 28 (fallthrough), branch  1 taken 2]
+RESULT lines vdiff_solver: 480/486
+  mo_convect_tables.f90:174: IF ((ztt-tmelt) > 0.0_wp) THEN [branch  0 taken 126852 (fallthrough), branch  1 taken 223151]
+  mo_convect_tables.f90:384: IF (PRESENT(uc)) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:423: IF (PRESENT(uc)) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:480: IF (PRESENT(ua))   ua(jl) = d + x*(c + x*bxa) [branch  0 taken 218 (fallthrough), branch  1 taken 0]
+  mo_convect_tables.f90:481: IF (PRESENT(dua)) dua(jl) = 20._wp*(c + x*(3._wp*bxa - b)) [branch  0 taken 0 (fallthrough), branch  1 taken 218]
+  mo_convect_tables.f90:521: IF (PRESENT(ua))   ua(jl) = d + x*(c + x*bxa) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:522: IF (PRESENT(dua)) dua(jl) = 20._wp*(c + x*(3._wp*bxa - b)) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:559: IF (PRESENT(ua) .AND. .NOT. PRESENT(dua)) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:585: ELSE IF (PRESENT(ua) .AND. PRESENT(dua)) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:650: IF (nphase == 0) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:658: ELSE IF (nphase == size) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:696: IF (nphase == 0) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:700: IF (PRESENT(dua)) CALL fetch_ua(size,idx,tlucuawd,dua) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:702: ELSE IF (nphase == size) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:706: IF (PRESENT(dua)) CALL fetch_ua(size,idx,tlucuad,dua) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:723: IF (PRESENT(dua)) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:754: IF (PRESENT(dua)) CALL fetch_ua(size,idx,tlucuad,dua) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:780: IF (PRESENT(dua)) CALL fetch_ua(size,idx,tlucuawd,dua) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:826: IF (PRESENT(extend_upper_limit)) lextend_upper_limit = extend_upper_limit [branch  0 taken 218 (fallthrough), branch  1 taken 0]
+  mo_convect_tables.f90:828: IF (PRESENT(xi)) THEN [branch  0 taken 0 (fallthrough), branch  1 taken 218]
+  mo_convect_tables.f90:838: IF (lextend_upper_limit .AND. ztt >= ztmax .AND. ztt < 20._wp * tmax_extended) & [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:871: IF (lextend_upper_limit .AND. ztt >= ztmax .AND. ztt < 20._wp * tmax_extended) & [branch  0 taken 1 (fallthrough), branch  1 taken 217]
+  mo_convect_tables.f90:884: IF (zinbounds == 0._wp) THEN [branch  0 taken 0 (fallthrough), branch  1 taken 218]
+  mo_convect_tables.f90:888: IF ( PRESENT(kblock) .AND. PRESENT(kblock_size) .AND. PRESENT(klev) ) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:947: IF (PRESENT(xi)) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:992: IF (ANY(zinbounds(:) == 0._wp)) CALL lookuperror(name) [branch  0 never executed, branch  1 never executed, branch  2 never executed, branch  3 never executed, branch  4 never executed, branch  5 never executed]
+  mo_convect_tables.f90:1036: IF (zinbounds == 0._wp) CALL lookuperror(name) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1088: IF (zinbounds == 0.0_wp) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1090: IF ( PRESENT(error_reporter) ) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1097: IF ( ztt <= ztmin .OR. ztt >= ztmax ) THEN [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1147: IF (ANY(zinbounds(:) == 0._wp)) CALL lookuperror(name) [branch  0 never executed, branch  1 never executed, branch  2 never executed, branch  3 never executed, branch  4 never executed, branch  5 never executed]
+  mo_convect_tables.f90:1150: IF (PRESENT(dua)) CALL fetch_ua(kidx,idx,tlucuad,dua) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1194: IF (zinbounds == 0._wp) CALL lookuperror(name) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1237: IF (zinbounds == 0._wp) CALL lookuperror(name) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1240: IF (PRESENT(duaw)) CALL fetch_ua(size,idx,tlucuaw,duaw) [branch  0 never executed, branch  1 never executed]
+  mo_convect_tables.f90:1298: IF (lookupoverflow) CALL lookuperror ('compute_qsat') [branch  0 never executed, branch  1 never executed]
+RESULT lines mo_convect_tables: 111/409
+RESULT lines mo_thdyn_functions: 11/45
+Fixture hits, counted from banked outputs and geometry:
+  stable10: Ri(+/0/-) 9/0/0, CBL(lower/upper) 0/0, lmix cap 0, TTE min 0, variance min 0, CBL=0 m
+    shear-floor=3, coriolis-floor=1, dynamic-height-cap=1, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=4
+  stable47: Ri(+/0/-) 46/0/0, CBL(lower/upper) 0/0, lmix cap 0, TTE min 0, variance min 2, CBL=0 m
+    shear-floor=15, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=21, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  unstable10: Ri(+/0/-) 6/0/3, CBL(lower/upper) 2/1, lmix cap 1, TTE min 0, variance min 2, CBL=1252.53 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=3, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  unstable47: Ri(+/0/-) 32/0/14, CBL(lower/upper) 11/6, lmix cap 1, TTE min 0, variance min 10, CBL=1253.06 m
+    shear-floor=15, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=1, temperature-below-freezing=14, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  neutral10: Ri(+/0/-) 2/7/0, CBL(lower/upper) 0/0, lmix cap 5, TTE min 0, variance min 0, CBL=0 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=10, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  neutral47: Ri(+/0/-) 3/42/1, CBL(lower/upper) 0/0, lmix cap 32, TTE min 0, variance min 3, CBL=0 m
+    shear-floor=15, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=47
+  cloudy10: Ri(+/0/-) 5/0/4, CBL(lower/upper) 2/1, lmix cap 2, TTE min 0, variance min 2, CBL=1252.53 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=3, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  cloudy47: Ri(+/0/-) 26/0/20, CBL(lower/upper) 11/6, lmix cap 7, TTE min 0, variance min 11, CBL=1253.06 m
+    shear-floor=15, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=1, temperature-below-freezing=14, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  fixed10: Ri(+/0/-) 6/0/3, CBL(lower/upper) 2/1, lmix cap 1, TTE min 0, variance min 2, CBL=1252.53 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=3, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  fixed47: Ri(+/0/-) 32/0/14, CBL(lower/upper) 11/6, lmix cap 1, TTE min 0, variance min 10, CBL=1253.06 m
+    shear-floor=15, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=1, temperature-below-freezing=14, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  floor10: Ri(+/0/-) 9/0/0, CBL(lower/upper) 0/0, lmix cap 0, TTE min 9, variance min 0, CBL=0 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=4, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  floor_max10: Ri(+/0/-) 9/0/0, CBL(lower/upper) 0/0, lmix cap 0, TTE min 1, variance min 0, CBL=0 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=4, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  bands47: Ri(+/0/-) 27/0/19, CBL(lower/upper) 11/6, lmix cap 16, TTE min 0, variance min 10, CBL=1271.03 m
+    shear-floor=15, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=14, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  bands10: Ri(+/0/-) 6/0/3, CBL(lower/upper) 1/1, lmix cap 2, TTE min 0, variance min 2, CBL=1053.13 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=1, new-variance-floor=0, temperature-below-freezing=3, relative-wind-floor=1, viscous-cap=0, roughness-floor=0
+  height47: Ri(+/0/-) 33/0/13, CBL(lower/upper) 10/6, lmix cap 2, TTE min 0, variance min 12, CBL=1133.08 m
+    shear-floor=15, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=11, relative-wind-floor=0, viscous-cap=0, roughness-floor=0
+  extended10: Ri(+/0/-) 9/0/0, CBL(lower/upper) 0/0, lmix cap 0, TTE min 0, variance min 2, CBL=0 m
+    shear-floor=3, coriolis-floor=0, dynamic-height-cap=0, old-TTE-floor=0, new-variance-floor=0, temperature-below-freezing=2, relative-wind-floor=0, viscous-cap=1, roughness-floor=0
