@@ -488,9 +488,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
 
     NH KNOWN DIFFERENCES (source-contract review 2026-12-16):
     ``consv_te_include_lid=True`` targets H=e+ptop*Phi_top; False targets
-    the literal FV3 e. ``consv_te_adiabatic=False`` preserves non-USE_COND
-    FV3's adiabatic exclusion (:985); True explicitly permits dry NH
-    heating. The final addition uses cv and holds delz/w/delp/winds fixed.
+    the literal FV3 e. Non-USE_COND FV3 silently skips the heating when
+    adiabatic (:985); here an active ``consv_te`` on a dry NH run raises
+    unless ``consv_te_adiabatic=True`` explicitly permits that heating. The final addition uses cv and holds delz/w/delp/winds fixed.
     Reductions use fp64 XLA sum trees, deterministic for a fixed layout;
     they do not claim FV3 BITWISE_EFP_SUM or cross-layout bitwise identity.
 
@@ -649,6 +649,12 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 "likely to be wrong. Build a moist consv_te deck "
                 "(build_consv_te_oracle.sbatch on the moist deck) "
                 "first.")
+        if not hydrostatic and not consv_te_adiabatic:
+            raise ValueError(
+                f"consv_te={consv_te} on a dry non-hydrostatic run needs "
+                f"consv_te_adiabatic=True: FV3 skips the heating when "
+                f"adiabatic (fv_mapz.F90:985), so the energy correction "
+                f"would be computed and silently discarded.")
         if getattr(ctx, "gs6", None) is None:
             raise ValueError(
                 "consv_te != 0 needs ctx.gs6: the energy integrals are "

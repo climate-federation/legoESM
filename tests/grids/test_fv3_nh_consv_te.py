@@ -210,8 +210,14 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
     for name in ("on", "off"):
         _gate(np.asarray(histories[name])[:, 3])
     assert np.max(np.abs(np.asarray(one["on"]["state"]["pt"] - one["off"]["state"]["pt"]))) > 0.0
-    # Adiabatic default must preserve the oracle exclusion; dead band too.
-    for strength in (1.0, CONSV_MIN, -CONSV_MIN):
+    # An active fixer without the opt-in would correct nothing, so it raises.
+    silent = FV3DuoDynamicsModel(
+        bundle, base._replace(consv_te=1.0, consv_te_adiabatic=False), step_face_batched=True
+    )
+    with pytest.raises(ValueError, match="consv_te_adiabatic=True"):
+        silent.step(start, 60.0)
+    # The dead band is fixer-off, with or without the opt-in.
+    for strength in (CONSV_MIN, -CONSV_MIN):
         guard = FV3DuoDynamicsModel(
             bundle,
             base._replace(consv_te=strength, consv_te_adiabatic=False),

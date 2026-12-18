@@ -221,7 +221,8 @@ class FV3DuoConfig(NamedTuple):
     #: owner decision. Negative prescribed-flux and moist arms are refused.
     consv_te: float = 0.0
     #: KNOWN DIFFERENCE from non-USE_COND FV3 :985 when True: permit
-    #: heating in dry adiabatic NH. False preserves the reference guard.
+    #: heating in dry adiabatic NH. False with an active consv_te raises
+    #: there, where FV3 silently skips the heating.
     consv_te_adiabatic: bool = False
     #: NH target H=e+lid_pV (review 2026-12-16); False is literal FV3 e.
     consv_te_include_lid: bool = True
