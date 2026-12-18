@@ -1,0 +1,716 @@
+{
+ "base": {
+  "t": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qv": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qc": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qi": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qr": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qs": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qg": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pflx": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prr_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pri_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prs_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prg_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pre_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  }
+ },
+ "dt180": {
+  "t": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qv": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qc": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qi": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qr": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qs": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qg": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pflx": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prr_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pri_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prs_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prg_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pre_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  }
+ },
+ "cia_half": {
+  "t": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qv": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qc": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qi": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qr": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qs": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qg": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pflx": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prr_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pri_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prs_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prg_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pre_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  }
+ },
+ "subdomain": {
+  "t": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qv": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qc": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qi": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qr": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qs": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qg": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pflx": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prr_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pri_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prs_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prg_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pre_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  }
+ },
+ "qnc_varying": {
+  "t": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qv": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qc": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qi": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qr": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qs": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qg": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pflx": {
+   "n": 3600,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prr_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pri_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prs_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prg_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pre_gsp": {
+   "n": 300,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  }
+ },
+ "icon_input": {
+  "t": {
+   "n": 11200,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qv": {
+   "n": 11200,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qc": {
+   "n": 11200,
+   "n_not_bitwise": 4,
+   "n_subnormal_only": 4,
+   "max_abs": 5.4e-323,
+   "max_rel": 5.434722104253712e-23,
+   "max_ulp": 11,
+   "nan_mismatch": 0
+  },
+  "qi": {
+   "n": 11200,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qr": {
+   "n": 11200,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qs": {
+   "n": 11200,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "qg": {
+   "n": 11200,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pflx": {
+   "n": 11200,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prr_gsp": {
+   "n": 160,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pri_gsp": {
+   "n": 160,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prs_gsp": {
+   "n": 160,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "prg_gsp": {
+   "n": 160,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  },
+  "pre_gsp": {
+   "n": 160,
+   "n_not_bitwise": 0,
+   "n_subnormal_only": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "max_ulp": 0,
+   "nan_mismatch": 0
+  }
+ }
+}

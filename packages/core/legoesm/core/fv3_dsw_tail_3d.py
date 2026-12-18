@@ -182,8 +182,8 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     deck = _TAIL_DECK if cfg is None else cfg
     # decision B1: per-level additive del-2 sponge coefficient (static
     # floats; exactly 0.0 below the sponge; layers = 0 -> all zero, OFF)
-    from legoesm.core.fv3_duo_stepper import sponge_d2_profile
-    d2k = sponge_d2_profile(km, deck.sponge_del2_top_layers,
+    from legoesm.core.sponge import del2_sponge_additive
+    d2k = del2_sponge_additive(km, deck.sponge_del2_top_layers,
                             deck.sponge_del2_top_factor, deck.sponge_d2_top)
     sponge_on = bool(deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0)
     if not isinstance(deck, SWConfig):

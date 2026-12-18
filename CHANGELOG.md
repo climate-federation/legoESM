@@ -38,6 +38,56 @@ All notable changes to legoESM. Format roughly follows
   `--forcing-scale` scales surface forcing amplitude (sensitivity tests /
   cold-start shock reduction). Contributed from the
   legoESM-ocean-runners tripole-OMIP orchestration lane.
+- **physics:** `PhysicsConfig.gradient` (`PhysicsGradientConfig`) selects how
+  the physics is differentiated without changing forward values: modules
+  frozen for the derivative, gradient stops on condensate/number tracers,
+  physics carries and named sites, and per-kernel backward overrides (`exact`,
+  `frozen`) that keep the kernel's exact parameter partials. Default: exact
+  derivative, unchanged behaviour. Run decks select it with one mapping,
+  `physics_gradient:` (`ExperimentConfig.physics_gradient`, CLI
+  `--physics-gradient JSON`), resolved by
+  `physics_pipeline.physics_gradient_config_for` on the column lane (MPAS
+  grid or `dycore.column_lane`; other lanes refuse it);
+  `config/amip/amip_production_dynamics_only_gradient.yaml` freezes all five
+  modules (the dynamics-only derivative).
+
+### Changed
+
+- **License: MIT.** legoESM is now released under the MIT License, replacing
+  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
+  The root package metadata now matches the component packages, which already
+  declared MIT. Bundled third-party code keeps its own license.
+- **Tridiagonal and banded solves are forward-differentiable (`jax.jvp`,
+  `jacfwd`).** `thomas_solve`, `diffusion_thomas_solve`, `pcr_solve_batched`
+  and `thomas_solve_shared` (`legoesm.timestepping.tridiagonal`) and
+  `lapack_band_solve` (`legoesm.timestepping.banded`) were reverse-only
+  `custom_vjp`s; each is now a `jax.lax.custom_linear_solve` whose `solve` is
+  the existing sweep (forward values bit-identical) and whose
+  `transpose_solve` is the same sweep on the transposed bands (what the VJP
+  rules did). Forward, reverse and higher-order derivatives all come from that
+  one rule, the derivative of the ideal solve, so tangent-linear runs no longer
+  need to swap in the undecorated primal. Reverse gradients are bit-identical
+  to the old VJPs when bands and right-hand side share a dtype (under jit the
+  shared and diffusion solves can differ by 1 ulp); with mixed dtypes they
+  move at most at the narrow dtype's rounding (the band cotangents now use the
+  unrounded solution). Reverse mode saves the same residuals as
+  before (the `matvec` is rematerialised). Their backward is now traced with
+  the forward, under the forward's numerics mode (the `numerics_mode` known
+  hole no longer applies to them), and a float32 second derivative at a
+  near-singular Thomas pivot (1e-30) is finite (NaN since #1736). The band
+  solve's
+  skip-free elimination (`_finite_or_skipping`), which existed only to make
+  its VJP rule differentiable, is removed; its reverse pass now runs two band
+  solves instead of four. `test_advection_grad_underflow.py::
+  test_model_rollout_grads_finite_f32`, held for the missing JVP, passes.
+
+### Removed
+
+- **`legoesm test` and `legoesm benchmark` CLI subcommands (#2780).** Both
+  drove the retired legacy cubed-sphere core and had been left as stubs that
+  always raised `ValueError`; argparse now rejects them (exit code 2). For
+  shallow-water test cases use
+  `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
 
 ### Fixed
 

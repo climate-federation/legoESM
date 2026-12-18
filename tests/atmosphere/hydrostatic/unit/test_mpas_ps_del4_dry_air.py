@@ -51,10 +51,10 @@ def _dB(coord, ps):
     return jax.jvp(coord.layer_thickness_dp, (ps,), (jnp.ones_like(ps),))[1]
 
 
-def _tracer_mass_rates(state, mesh, coord, nu):
+def _tracer_mass_rates(state, mesh, coord, nu, form="legacy"):
     """Global d/dt of sum(area*q*dp) per tracer, and its gross del4 scale."""
     cfg = MPASPrimitiveEquationConfig(fix_mass=False, nu_del4_ps=nu)
-    t = mpas_pe_tendencies(state, mesh, coord, cfg, vertical_form="legacy")
+    t = mpas_pe_tendencies(state, mesh, coord, cfg, vertical_form=form)
     ps = state.p_s.data
     dp = coord.layer_thickness_dp(ps)
     dB = _dB(coord, ps)
@@ -66,19 +66,25 @@ def _tracer_mass_rates(state, mesh, coord, nu):
     return out, t
 
 
-@pytest.mark.parametrize("coord_fn", [lambda: standard_hybrid_levels(10),
-                                      lambda: create_sigma_coordinate(10)],
-                         ids=["hybrid", "sigma"])
-def test_ps_del4_leaves_tracer_mass_unchanged(coord_fn):
+@pytest.mark.parametrize("coord_fn,form", [(lambda: standard_hybrid_levels(10), "legacy"),
+                                           (lambda: create_sigma_coordinate(10), "legacy"),
+                                           (lambda: standard_hybrid_levels(10), "as83")],
+                         ids=["hybrid", "sigma", "hybrid-as83"])
+def test_ps_del4_leaves_tracer_mass_unchanged(coord_fn, form):
+    # as83: the shared core, whose p_s del4 acts on the terrain-balanced p_s (default T_ref)
     coord = coord_fn()
     mesh, state = _state(coord)
-    r0, _ = _tracer_mass_rates(state, mesh, coord, 0.0)
-    r1, t1 = _tracer_mass_rates(state, mesh, coord, NU)
-    _, t0 = _tracer_mass_rates(state, mesh, coord, 0.0)
+    r0, _ = _tracer_mass_rates(state, mesh, coord, 0.0, form)
+    r1, t1 = _tracer_mass_rates(state, mesh, coord, NU, form)
+    _, t0 = _tracer_mass_rates(state, mesh, coord, 0.0, form)
     ps = state.p_s.data
     dB = _dB(coord, ps)
     dps_del4 = t1.dp_s_dt.data - t0.dp_s_dt.data
     area = jnp.asarray(mesh.areaCell)[:, None]
+    assert float(jnp.max(jnp.abs(state.phis.data))) > 0.0        # over terrain
+    # the filter moves air between cells and creates none
+    a1 = jnp.asarray(mesh.areaCell)
+    assert abs(float(jnp.sum(a1 * dps_del4))) <= 1e-12 * float(jnp.sum(a1 * jnp.abs(dps_del4)))
     for k, f in state.tracers.items():
         gross = float(jnp.sum(area * jnp.abs(f.data * dB * dps_del4[:, None])))
         assert gross > 0.0, k                       # control: the filter acts
@@ -92,11 +98,12 @@ def test_ps_del4_leaves_tracer_mass_unchanged(coord_fn):
         assert bool(jnp.all(jnp.abs(local) <= 1e-12 * jnp.max(scale))), k
 
 
-def test_air_mass_still_filtered_and_gradient_finite():
+@pytest.mark.parametrize("form", ["legacy", "as83"])
+def test_air_mass_still_filtered_and_gradient_finite(form):
     coord = standard_hybrid_levels(10)
     mesh, state = _state(coord)
-    _, t0 = _tracer_mass_rates(state, mesh, coord, 0.0)
-    _, t1 = _tracer_mass_rates(state, mesh, coord, NU)
+    _, t0 = _tracer_mass_rates(state, mesh, coord, 0.0, form)
+    _, t1 = _tracer_mass_rates(state, mesh, coord, NU, form)
     # the p_s filter itself is unchanged by the fix and still acts
     assert float(jnp.max(jnp.abs(t1.dp_s_dt.data - t0.dp_s_dt.data))) > 0.0
 
@@ -104,8 +111,26 @@ def test_air_mass_still_filtered_and_gradient_finite():
         s = state._replace(tracers={**state.tracers,
                                     "q_v": state.tracers["q_v"].replace(data=qv)})
         cfg = MPASPrimitiveEquationConfig(fix_mass=False, nu_del4_ps=NU)
-        return jnp.sum(mpas_pe_tendencies(s, mesh, coord, cfg, vertical_form="legacy")
+        return jnp.sum(mpas_pe_tendencies(s, mesh, coord, cfg, vertical_form=form)
                        .tracer_tendencies["q_v"].data ** 2)
 
     g = jax.grad(loss)(state.tracers["q_v"].data)
     assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0
+
+
+def test_balanced_filter_gradient_wrt_surface_pressure():
+    """d(p_s tendency)/d(p_s) flows through the balanced filter on the shared core."""
+    from jax.test_util import check_grads
+    coord = standard_hybrid_levels(10)
+    mesh, state = _state(coord)
+    w = jnp.asarray(np.random.default_rng(1).standard_normal(mesh.nCells))
+
+    def f(ps, nu):
+        s = state._replace(p_s=state.p_s.replace(data=ps))
+        cfg = MPASPrimitiveEquationConfig(fix_mass=False, nu_del4_ps=nu)
+        return jnp.sum(w * mpas_pe_tendencies(s, mesh, coord, cfg,
+                                              vertical_form="as83").dp_s_dt.data)
+
+    ps = state.p_s.data
+    check_grads(lambda p: f(p, NU), (ps,), order=1, modes=("rev",))
+    assert not jnp.allclose(jax.grad(f)(ps, NU), jax.grad(f)(ps, 0.0))

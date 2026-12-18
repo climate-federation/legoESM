@@ -13,8 +13,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
-    MPASPrimitiveEquationConfig, sponge_del2_profile)
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
+from legoesm.core.sponge import del2_sponge_multiplier
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -23,16 +23,16 @@ from run_amip import build_arg_parser, build_config_from_args  # noqa: E402
 
 
 def test_profile_off_state_is_exact_ones_and_ramp_is_geometric():
-    assert np.array_equal(np.asarray(sponge_del2_profile(30, 0, 1.0)), np.ones(30))
-    assert np.array_equal(np.asarray(sponge_del2_profile(30, 3, 1.0)), np.ones(30))
-    prof = np.asarray(sponge_del2_profile(30, 3, 8.0))
+    assert np.array_equal(np.asarray(del2_sponge_multiplier(30, 0, 1.0)), np.ones(30))
+    assert np.array_equal(np.asarray(del2_sponge_multiplier(30, 3, 1.0)), np.ones(30))
+    prof = np.asarray(del2_sponge_multiplier(30, 3, 8.0))
     np.testing.assert_allclose(prof[:4], [8.0, 4.0, 2.0, 1.0], rtol=1e-12)
     assert np.array_equal(prof[3:], np.ones(27))
     assert MPASPrimitiveEquationConfig().sponge_del2_top_layers == 0
     assert MPASPrimitiveEquationConfig().sponge_del2_top_factor == 1.0
-    jit_prof = jax.jit(lambda f: sponge_del2_profile(30, 3, f))(8.0)
+    jit_prof = jax.jit(lambda f: del2_sponge_multiplier(30, 3, f))(8.0)
     np.testing.assert_allclose(np.asarray(jit_prof), prof, rtol=1e-14)
-    g = jax.grad(lambda f: sponge_del2_profile(30, 3, f).sum())(8.0)
+    g = jax.grad(lambda f: del2_sponge_multiplier(30, 3, f).sum())(8.0)
     assert np.isfinite(g) and g != 0.0
 
 

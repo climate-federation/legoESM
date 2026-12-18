@@ -19,6 +19,7 @@ from __future__ import annotations
 import ctypes
 import functools
 import math
+import os
 
 import jax
 import jax.numpy as jnp
@@ -325,8 +326,35 @@ def nemo_fld_time_interpolate(
     return fnow, after_weight, before_weight
 
 
+@functools.lru_cache(maxsize=8)
+def _read_netcdf_variable(path, variable, auto_maskandscale, mtime_ns, size, inode):
+    import netCDF4  # noqa: N813
+
+    with netCDF4.Dataset(path, "r") as ds:
+        ds.set_auto_maskandscale(auto_maskandscale)
+        values = np.asarray(ds.variables[variable][:], dtype=np.float64)
+    values.setflags(write=False)
+    return values
+
+
+def read_netcdf_variable_cached(path, variable: str, *, auto_maskandscale: bool) -> np.ndarray:
+    """One whole NetCDF variable as a read-only float64 array.
+
+    Decoded once per file, variable and mask mode.  ``np.asarray`` keeps the raw
+    values of a masked read, exactly as the per-record reads it replaces.  The cache
+    key is the resolved path plus its mtime, size and inode, so a replaced file is
+    re-read; an in-place rewrite within one timestamp tick is not seen, so deck files
+    are treated as immutable.
+    """
+    resolved = os.path.realpath(path)
+    stat = os.stat(resolved)
+    return _read_netcdf_variable(resolved, variable, bool(auto_maskandscale),
+                                 stat.st_mtime_ns, stat.st_size, stat.st_ino)
+
+
 __all__ = (
     "decode_source_indices",
+    "read_netcdf_variable_cached",
     "nemo_fld_time_interp",
     "nemo_fld_interp",
     "nemo_fld_model_time",

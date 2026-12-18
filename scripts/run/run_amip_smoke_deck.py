@@ -188,8 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dt-auto", action="store_true", default=False,
                         help="Use the cross-grid stability-ladder dt for "
                              "(grid, resolution) instead of --dt "
-                             "(forwarded to run_amip; ladder-safe for "
-                             "long production runs).")
+                             "(forwarded to run_amip; unavailable for latlon "
+                             "until independently measured, use --dt).")
     parser.add_argument("--diag-days", type=int, default=5)
     parser.add_argument("--checkpoint-days", type=int, default=0)
 

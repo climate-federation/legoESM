@@ -27,6 +27,7 @@ import pytest
 from jax.test_util import check_grads
 
 from legoesm import constants
+from legoesm.land.richards import dry_floor
 from legoesm.land.canopy.interception import (
     CLM5_CANOPY_WATER, CanopySnowConfig, canopy_cold_weight, canopy_snow_fraction,
     canopy_snow_step, split_wet_evap, wetted_fraction)
@@ -402,7 +403,8 @@ def test_canopy_sublimation_not_split_onto_dry_bare_soil():
     whole wet-leaf demand it can supply (reserved before the bare-soil / root
     partition), not the share that partition would give the canopy."""
     cfg = _cfg(True)
-    st = init_multilayer_land_state(_N, cfg, T_init=262.0, theta_init=0.03)
+    st = init_multilayer_land_state(
+        _N, cfg, T_init=262.0, theta_init=dry_floor(cfg.hydraulics)[1])
     st = st._replace(W_canopy_snow=jnp.asarray([10.0, 10.0, 0.0]))
     f = _forcing((258.0,) * _N)._replace(precip_total=jnp.zeros(_N),
                                          precip_snow=jnp.zeros(_N),
@@ -475,13 +477,14 @@ def test_warm_leaves_draw_liquid_first_then_the_reserved_snow():
     the liquid)."""
     from legoesm.land.canopy.interception import InterceptionConfig
     cfg = _cfg(True)._replace(interception=InterceptionConfig())
-    st = init_multilayer_land_state(_N, cfg, T_init=275.0, theta_init=0.03)
+    st = init_multilayer_land_state(
+        _N, cfg, T_init=275.0, theta_init=dry_floor(cfg.hydraulics)[1])
     st = st._replace(W_canopy_snow=jnp.asarray([10.0, 10.0, 0.0]),
                      W_canopy=jnp.asarray([0.003, 0.003, 0.0]))
     f = _forcing((276.0,) * _N)._replace(precip_total=jnp.zeros(_N),
                                          precip_snow=jnp.zeros(_N),
                                          u_lowest=jnp.zeros(_N), v_lowest=jnp.zeros(_N))
-    s2, _, _, so = step_multilayer_land_with_diagnostics(
+    s2, r, _, so = step_multilayer_land_with_diagnostics(
         st, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=_params())
     dt = 1800.0
     L_v = np.asarray(latent_heat_vaporization(st.T_soil[:, 0]))
@@ -491,6 +494,19 @@ def test_warm_leaves_draw_liquid_first_then_the_reserved_snow():
     assert dem[0] > 0.006                         # demand well above the liquid store
     np.testing.assert_allclose(liq[0], 0.003, rtol=0.05)  # liquid first, emptied
     np.testing.assert_allclose(liq[0] + snow_e[0], dem[0], rtol=0.05)
+
+    assert int(np.asarray(so.n_held).sum()) == 0
+    dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
+    storage_change = (
+        jnp.sum(dz * (s2.theta_soil - st.theta_soil), -1) * constants.rho_water
+        + (s2.surface_water - st.surface_water) * constants.rho_water
+        + s2.snow_depth - st.snow_depth
+        + s2.W_canopy - st.W_canopy
+        + s2.W_canopy_snow - st.W_canopy_snow)
+    residual = ((f.precip_total - r.surface_mass_flux
+                 - s2.runoff_surface - s2.runoff_subsurface) * dt - storage_change)
+    print("i2943 water residual [kg/m2]:", np.asarray(residual))
+    np.testing.assert_allclose(np.asarray(residual), 0.0, rtol=0.0, atol=1e-9)
 
 
 def test_reserved_snow_is_not_counted_in_the_root_partition(monkeypatch):
