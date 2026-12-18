@@ -268,6 +268,9 @@ __param_spec__ = {
             "wrf_closure_ainc_tol_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_closure_dfda_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_closure_dabe_width_jkg": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_omg_upwind_width_pas": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_pef_clip_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_pefcbh_cap_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "cloud_depth_min": "trigger: fixed shallow/deep cloud-depth split (not sigmoid-tunable, fix via config)",
             "cloud_depth_sharpness": "numerics: sigmoid sharpness on the deep/shallow blend",
             "cloud_top_detrainment_fraction": "fixed KF-Eta cloud-top detrainment-level fraction (structural detrainment profile, not a tunable closure rate)",
@@ -1070,6 +1073,9 @@ class KainFritschConfig(NamedTuple):
     wrf_closure_ainc_tol_width: float = 1.0e-5
     wrf_closure_dfda_width: float = 0.01
     wrf_closure_dabe_width_jkg: float = 1.0
+    wrf_omg_upwind_width_pas: float = 1.0e-3
+    wrf_pef_clip_width: float = 0.02
+    wrf_pefcbh_cap_width: float = 0.02
 
 
 class EmanuelConfig(NamedTuple):
@@ -1617,10 +1623,14 @@ class BechtoldConfig(NamedTuple):
     # (cumastrn.F90:1171 adds it, driving q more negative).  KNOWN DIFFERENCE
     # in _ifs_cumastrn.cumastrn_column.
     ifs_openifs_cloud_top_fixer: bool = False
-    # Faithful chain only (#2571, user decision 2026-11-26: an option):
-    # OpenIFS's column enthalpy-conservation correction LMFENTHCONS
-    # (cudtdqn.F90:278-305).  False (default) = off, as sucumf.
-    ifs_enthalpy_conservation: bool = False
+    # Faithful chain only (#2571, owner decision 2026-11-26, option 2):
+    # CUDTDQN's column enthalpy correction LMFENTHCONS (cudtdqn.F90:278-305).
+    # "exact" (default) = the column latent heating equals Lv x surface rain +
+    # Ls x surface snow exactly (frozen moist static energy closes); "openifs"
+    # = the source's form (1e-3 regularizer, two fallbacks); "off" = sucumf
+    # (up to -228 W m-2 open on deep columns).  KNOWN DIFFERENCE in
+    # _ifs_cumastrn.cudtdqn.
+    ifs_enthalpy_correction: str = "exact"
     # IFS RCAPDCYCL=2 diurnal-cycle CAPE correction (cumastrn.F90:780-833;
     # see bechtold._ifs_capdcycl): subtracts the sub-cloud CAPE production
     # over a BL timescale so land deep convection peaks late afternoon.

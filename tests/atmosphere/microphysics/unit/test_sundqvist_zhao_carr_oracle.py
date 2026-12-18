@@ -154,6 +154,13 @@ def test_whole_call_matches_zhao_carr(run):
     ch = dict(np.load(CHAIN))
     np.testing.assert_array_equal(ch["names"], fx["names"])
     np.testing.assert_array_equal(ch[f"chain_{run}_params"], fx[f"run_{run}"])
+    # The chain oracle ran on ITS copy of the columns; the model below runs on
+    # the precpd fixture's.  They must be the same columns (a one-sided rebuild
+    # broke this test after #2454): rebuild both fixtures together.
+    for k in ("T", "q_v", "q_c", "p_half", "p_full"):
+        np.testing.assert_array_equal(
+            ch[f"col_{k}"], fx[f"col_{k}"], strict=True,
+            err_msg=f"col_{k}: rebuild both fixtures together")
     idx, dt, g, dz, out = _whole_call(fx, run)
     p = f"chain_{run}_"
     T, qv, qc = (fx[f"col_{k}"][idx] for k in ("T", "q_v", "q_c"))

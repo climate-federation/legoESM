@@ -557,9 +557,14 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
                                rtol=1e-12, atol=1e-14)
 
 
-# T29: native spectral projection of continuity-paired tracer mass.
+# T29 (main #2641/#2682) guarantees, ported to the J-weighted tracer
+# encoding (tracers_hat = J*rho*q): full-step inventory, a uniform tracer
+# staying uniform over terrain, the acoustic mass-flux export, entry-point
+# parity and gradients.  Main's paired-mass internals (TracerMassHooks
+# dispatch, RK-blend/recovery spies) are not used by this encoding.
 def t29_spectral_fixture(semi_implicit, *, nonflat=False):
-    """Existing rough seed1 state on the census grid, with positive packed q."""
+    """Existing rough seed1 state on the census grid, with positive packed q,
+    encoded as the J-weighted tracer density J*rho*q."""
     from tests.unit.test_spectral_dealiasing import TestAliasingStabilityNH
     from legoesm.atmosphere.dynamics.gcm.spectral_nh import dcmip25_tc2_init_spectral
 
@@ -568,14 +573,9 @@ def t29_spectral_fixture(semi_implicit, *, nonflat=False):
     state = TestAliasingStabilityNH()._rough_nh_state(grid, hc, n_tracers=1, seed=1)
     q = sh_synthesis_3d(grid, state.tracers_hat.data[..., 0]) + 0.01
     assert np.all(np.asarray(q) > 0)
-    q_hat = sh_analysis_3d(grid, q)
     w = jnp.broadcast_to(
         jnp.sin(jnp.linspace(0, jnp.pi, 11)).at[-1].set(0.0),
         (grid.n_lat, grid.n_lon, 11),
-    )
-    state = state._replace(
-        tracers_hat=state.tracers_hat.replace(data=jnp.stack([q_hat, 2 * q_hat], axis=-1)),
-        w_hat=state.w_hat.replace(data=sh_analysis_3d(grid, w)),
     )
     metric = (dcmip25_tc2_init_spectral(grid, n_levels=10, subcase="a")[2]
               if nonflat else compute_terrain_metric(jnp.zeros_like(grid.grid_area), hc))
@@ -583,6 +583,10 @@ def t29_spectral_fixture(semi_implicit, *, nonflat=False):
     assert np.isfinite(jac).all() and np.all(jac > 0)
     if nonflat:
         assert np.max(np.abs(jac - 1)) > 1e-12 and np.ptp(jac) > 1e-12
+    state = state._replace(
+        w_hat=state.w_hat.replace(data=sh_analysis_3d(grid, w)),
+    )
+    state = t29_with_mixing_ratio(grid, hc, metric, state, jnp.stack([q, 2 * q], axis=-1))
     cfg = SpectralNHConfig(
         g=constants.g, hyperdiff_coeff=0.0, hyperdiff_order=2,
         sponge_coeff=0.0, sponge_width=10000.0, n_acoustic_substeps=6,
@@ -598,14 +602,25 @@ def t29_spectral_fixture(semi_implicit, *, nonflat=False):
     return model, state
 
 
+def t29_with_mixing_ratio(grid, hc, metric, state, q):
+    """Encode grid mixing ratios q (n_lat, n_lon, nlev, n_tr) as J*rho*q."""
+    jrho = (metric.jacobian[..., None] * hc.rho_ref
+            + sh_synthesis_3d(grid, state.jrho_prime_hat.data))
+    nlat, nlon, nz, nt = q.shape
+    jrq = (jrho[..., None] * q).reshape(nlat, nlon, nz * nt)
+    return state._replace(tracers_hat=state.tracers_hat.replace(
+        data=sh_analysis_3d(grid, jrq).reshape(grid.n_sh, nz, nt)))
+
+
 def t29_spectral_grid_state(model, state):
-    """Actual represented density and packed mixing ratios, also used by census."""
+    """Actual represented density and mixing ratios q = (J rho q)/(J rho)."""
     nsh, nz, nt = state.tracers_hat.data.shape
-    q = sh_synthesis_3d(model.grid, state.tracers_hat.data.reshape(nsh, nz * nt))
-    q = q.reshape(model.grid.n_lat, model.grid.n_lon, nz, nt)
+    jrq = sh_synthesis_3d(model.grid, state.tracers_hat.data.reshape(nsh, nz * nt))
+    jrq = jrq.reshape(model.grid.n_lat, model.grid.n_lon, nz, nt)
+    jac = model.terrain_metric.jacobian[..., None]
     rho = model.height_coord.rho_ref + sh_synthesis_3d(
-        model.grid, state.jrho_prime_hat.data) / model.terrain_metric.jacobian[..., None]
-    return rho, q
+        model.grid, state.jrho_prime_hat.data) / jac
+    return rho, jrq / (jac * rho)[..., None]
 
 
 class TestT29SpectralMass:
@@ -620,60 +635,6 @@ class TestT29SpectralMass:
             set_policy(previous)
 
     @pytest.mark.parametrize("semi_implicit", [False, True])
-    @pytest.mark.parametrize("metric_kind", ["flat", "TC2a", "one_ulp"])
-    @pytest.mark.parametrize("empty", [False, True])
-    def test_static_geometry_dispatch(self, semi_implicit, metric_kind, empty, monkeypatch):
-        """Pin geometry flag and tracer-presence dispatch; plant alias misrouting."""
-        from legoesm.atmosphere.dynamics.gcm import spectral_nh as sn
-        from legoesm.timestepping.split_explicit import SplitExplicitConfig
-
-        model, state = t29_spectral_fixture(semi_implicit, nonflat=metric_kind == "TC2a")
-        if metric_kind == "one_ulp":
-            jac = np.array(model.terrain_metric.jacobian, copy=True)
-            assert jac.dtype == np.dtype("float64")
-            assert np.all(jac == 1.0)
-            jac.flat[0] = np.nextafter(jac.flat[0], np.float64(2.0))
-            assert jac.flat[0] != 1.0
-            metric = model.terrain_metric._replace(jacobian=jnp.asarray(jac))
-            # This metric tests selection only: no numerical integration.
-            model = SpectralCompressibleEulerModel(
-                model.grid, model.height_coord, metric, model.config)
-        assert type(model._flat_tracer_metric) is bool
-        assert model._flat_tracer_metric is (metric_kind == "flat")
-        if empty:
-            state = state._replace(tracers_hat=state.tracers_hat.replace(
-                data=state.tracers_hat.data[..., :0]))
-        expected = not empty
-        calls = []
-
-        def observe(*args, **kwargs):
-            calls.append(kwargs.get("tracer_mass") is not None)
-            return args[0]
-
-        monkeypatch.setattr(sn, "split_explicit_step", observe)
-        cfg = SplitExplicitConfig(n_substeps=model.config.n_acoustic_substeps)
-
-        for compiled in (False, True):
-            def check_dispatch():
-                calls.clear()
-                step = lambda s: model._split_step(s, 1.0, cfg)
-                if compiled:
-                    # Fresh trace for each check, including the planted spy.
-                    step = jax.jit(step)
-                step(state)
-                assert calls == [expected]
-
-            check_dispatch()
-            with monkeypatch.context() as control:
-                def inverted(*args, **kwargs):
-                    calls.append(kwargs.get("tracer_mass") is None)
-                    return args[0]
-
-                control.setattr(sn, "split_explicit_step", inverted)
-                with pytest.raises(AssertionError):
-                    check_dispatch()
-
-    @pytest.mark.parametrize("semi_implicit", [False, True])
     @pytest.mark.parametrize("nonflat", [False, True])
     def test_full_step_inventory_and_constant(self, semi_implicit, nonflat):
         # Reversion selects this node only: no new production-helper import.
@@ -686,14 +647,14 @@ class TestT29SpectralMass:
         rho1, q1 = t29_spectral_grid_state(model, final)
         row = global_inventory_budget(volume, rho0, q0, rho1, q1, np.zeros(2))
         assert row["verdicts"] == ["CONSERVES", "CONSERVES"], row
-        q_const = sh_analysis_3d(grid, jnp.full(q0.shape[:-1], 0.01))
-        constant = state._replace(tracers_hat=state.tracers_hat.replace(
-            data=jnp.stack([q_const, q_const], axis=-1)))
+        constant = t29_with_mixing_ratio(
+            grid, hc, metric, state, jnp.full(q0.shape, 0.01))
         rc0, qc0 = t29_spectral_grid_state(model, constant)
+        np.testing.assert_allclose(qc0, 0.01, rtol=0, atol=1e-12)
         constant1 = model.step(constant, 1.0)
         rc1, qc1 = t29_spectral_grid_state(model, constant1)
-        # J*rho' prognostic (#2682): a uniform tracer stays uniform on
-        # terrain too (was 9.6e-7 per step with rho' prognostic).
+        # J*rho' and J*rho*q advanced by the same operators: a uniform
+        # tracer stays uniform on terrain too.
         drift = np.max(np.abs(np.asarray(qc1) - 0.01), axis=(0, 1, 2)) / 0.01
         print("spectral constant drift", nonflat, semi_implicit, drift.tolist())
         np.testing.assert_allclose(qc1, 0.01, rtol=0, atol=1e-12)
@@ -716,7 +677,7 @@ class TestT29SpectralMass:
         def project(a):
             return np.asarray(sh_synthesis_3d(grid, sh_analysis_3d(grid, a)))
 
-        for f, outside_span in ((np.asarray(rho), False), (np.asarray(mass[..., 0]), True)):
+        for f, outside_span in ((np.asarray(rho), False), (np.asarray(mass[..., 0] ** 2), True)):
             pf = project(f)
             if outside_span:
                 assert np.max(np.abs(f - pf)) > 1e-12
@@ -751,121 +712,90 @@ class TestT29SpectralMass:
         assert np.max(np.abs(np.asarray(flux[..., 1:-1]))) > 0
 
     @pytest.mark.parametrize("semi_implicit", [False, True])
-    def test_stage_blend_and_recovery_budgets(self, semi_implicit, monkeypatch):
-        from legoesm.atmosphere.dynamics.gcm import spectral_nh as sn
-        from legoesm.timestepping import split_explicit as se
-        model, state = t29_spectral_fixture(semi_implicit)
-        weight = np.asarray(model.grid.grid_area[..., None, None] * model.height_coord.dz[:, None])
-        jac = np.asarray(model.terrain_metric.jacobian)[..., None, None]
-        observations = {"stage": [], "blend": [], "recovery": []}
-
-        def mass_grid(mhat):
-            nsh, nz, nt = mhat.shape
-            return np.asarray(sh_synthesis_3d(model.grid, mhat.reshape(nsh, nz * nt))).reshape(
-                model.grid.n_lat, model.grid.n_lon, nz, nt)
-
-        def integral(mhat):
-            return np.sum(weight * mass_grid(mhat), axis=(0, 1, 2))
-
-        rho, q = t29_spectral_grid_state(model, state)
-        norm = np.sum(weight * np.abs(jac * np.asarray(rho)[..., None] * np.asarray(q)), axis=(0, 1, 2))
-        assert np.all(norm > 0)
-
-        def close(a, b):
-            assert np.all(np.abs(a - b) / norm <= 1e-12), (a - b) / norm
-
-        def rho_grid(s):
-            return model.height_coord.rho_ref + sh_synthesis_3d(
-                model.grid, s.jrho_prime_hat.data) / model.terrain_metric.jacobian[..., None]
-
-        def reset(carry):
-            np.testing.assert_array_equal(carry[0].tracers_hat.data, 0.0)
-
-        context = {}
-
-        def recovery(q_grid):
-            before = integral(context["mass"])
-            after = np.sum(weight * jac * np.asarray(context["rho"])[..., None]
-                           * np.asarray(q_grid), axis=(0, 1, 2))
-            close(before, after)
-            observations["recovery"].append((before, after))
-
-        original_step = se.split_explicit_step
-        original_blend = se._blend
+    @pytest.mark.parametrize("nonflat", [False, True])
+    @pytest.mark.parametrize("plant", [False, True])
+    def test_every_stage_conserves_inventory(self, semi_implicit, nonflat, plant,
+                                             monkeypatch):
+        """Per RK stage (not only end of step): the slow tracer / J*rho'
+        tendencies have zero global integral, and every acoustic update keeps
+        the tracer and dry inventories.  The generic SSP-RK3 blends are linear
+        in these leaves, so stage conservation implies blend conservation.
+        ``plant`` corrupts one acoustic output by 1e-10 of the inventory and
+        must be caught (non-vacuity)."""
+        model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
         original_build = model._build_se_functions
-        original_faces = sn.tracer_vertical_face_value
+        rows = {"slow": [], "acoustic": []}
 
-        def build(*, paired=False):
-            slow, acoustic = original_build(paired=paired)
+        def tracer_integral_rate(tend):
+            # The tendency's global integral, same quadrature as the mass.
+            return np.asarray(model.compute_tracer_mass(tend))
+
+        def build(physics_fn=None):
+            slow, acoustic = original_build(physics_fn)
 
             def observed_slow(s):
-                recovery(mass_grid(s.tracers_hat.data))
-                return slow(s)
+                tend = slow(s)
+                inv = np.asarray(model.compute_tracer_mass(s))
+                rate = tracer_integral_rate(tend)
+                drate = float(model.compute_dry_mass(tend)) - float(
+                    model.compute_dry_mass(tend._replace(
+                        jrho_prime_hat=tend.jrho_prime_hat.replace(
+                            data=jnp.zeros_like(tend.jrho_prime_hat.data)))))
+                rows["slow"].append((rate / inv, drate / float(model.compute_dry_mass(s)),
+                                     float(jnp.max(jnp.abs(tend.tracers_hat.data)))))
+                return tend
 
             def observed_acoustic(s, *args):
-                recovery(mass_grid(s.tracers_hat.data))
-                return acoustic(s, *args)
+                out = acoustic(s, *args)
+                if plant and not rows["acoustic"]:
+                    bump = 1e-10 * np.asarray(model.compute_tracer_mass(s))
+                    vol = float(jnp.sum(model.grid.grid_area) * jnp.sum(model.height_coord.dz))
+                    out = out._replace(tracers_hat=out.tracers_hat.replace(
+                        data=out.tracers_hat.data.at[0, :, :].add(
+                            jnp.sqrt(4 * jnp.pi) * bump / vol)))
+                rows["acoustic"].append((
+                    np.asarray(model.compute_tracer_mass(out))
+                    / np.asarray(model.compute_tracer_mass(s)) - 1.0,
+                    float(model.compute_dry_mass(out)) / float(model.compute_dry_mass(s)) - 1.0,
+                    float(jnp.max(jnp.abs(out.tracers_hat.data - s.tracers_hat.data)))))
+                return out
 
             return observed_slow, observed_acoustic
 
-        def faces(q, *args):
-            recovery(q)
-            return original_faces(q, *args)
+        from legoesm.timestepping import split_explicit as se
+        original_blend = se._blend
+        blends = []
 
-        def step(carry, slow, acoustic, dt, cfg, tracer_mass=None):
-            assert cfg.outer_integrator == "ssp_rk3"
-            assert tracer_mass.mass is not None and tracer_mass.with_mass is not None
-
-            def observed_slow(current):
-                context.update(mass=current[1], rho=rho_grid(current[0]))
-                return slow(current)
-
-            def observed_acoustic(current, tendency, dt_s, n_sub, config):
-                rho_base = rho_grid(current[0]) - dt_s * n_sub * sh_synthesis_3d(
-                    model.grid, tendency[0].jrho_prime_hat.data
-                ) / model.terrain_metric.jacobian[..., None]
-                context.update(mass=current[1], rho=rho_base)
-                return acoustic(current, tendency, dt_s, n_sub, config)
-
-            def finish(base, eval_state, state_slow, acoustic_out, slow_tend, dt_eff):
-                context.update(mass=eval_state[1], rho=rho_grid(eval_state[0]))
-                out = tracer_mass.finish_stage(
-                    base, eval_state, state_slow, acoustic_out, slow_tend, dt_eff)
-                before, after = integral(base[1]), integral(out[1])
-                close(before, after)
-                reset(out)
-                observations["stage"].append((before, after, np.asarray(out[1])))
-                return out
-
-            out = original_step(carry, observed_slow, observed_acoustic, dt, cfg,
-                                tracer_mass=tracer_mass._replace(finish_stage=finish))
-            context.update(mass=out[1], rho=rho_grid(out[0]))
+        def blend(x, y, a, b, tracer_mass, increment=False):
+            out = original_blend(x, y, a, b, tracer_mass, increment)
+            assert tracer_mass is None            # generic linear blend
+            for leaf in ("jrho_prime_hat", "tracers_hat"):
+                np.testing.assert_allclose(
+                    getattr(out, leaf).data,
+                    a * getattr(x, leaf).data + b * getattr(y, leaf).data,
+                    rtol=0, atol=1e-15 * float(jnp.max(jnp.abs(getattr(x, leaf).data))))
+            blends.append((a, b))
             return out
 
-        def blend(a, b, wa, wb, tracer_mass, increment=False):
-            out = original_blend(a, b, wa, wb, tracer_mass, increment)
-            before, after = wa * integral(a[1]) + wb * integral(b[1]), integral(out[1])
-            close(before, after)
-            # Pin independent coefficients, not only their cancelling integral.
-            np.testing.assert_array_equal(out[1], wa * a[1] + wb * b[1])
-            reset(out)
-            observations["blend"].append((before, after, np.asarray(out[1])))
-            return out
-
-        monkeypatch.setattr(sn, "split_explicit_step", step)
-        monkeypatch.setattr(se, "_blend", blend)
         monkeypatch.setattr(model, "_build_se_functions", build)
-        monkeypatch.setattr(sn, "tracer_vertical_face_value", faces)
+        monkeypatch.setattr(se, "_blend", blend)
         with jax.disable_jit():
-            final = model.step(state, 1.0)
-        recovery(t29_spectral_grid_state(model, final)[1])
-        assert len(observations["stage"]) == 3
-        assert len(observations["blend"]) == 2
-        # Three slow, three acoustic-base, three evaluation-face recoveries,
-        # and one final recovery. T29's old helper captured faces in slow.
-        assert len(observations["recovery"]) == 10
-        for kind, rows in observations.items():
-            print("T30 spectral", semi_implicit, kind, [(a.tolist(), b.tolist()) for a, b, *_ in rows])
+            model.step(state, 1.0)
+        assert blends == [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)], blends
+        assert len(rows["slow"]) == 3 and len(rows["acoustic"]) == 3
+        for tr_rate, dry_rate, size in rows["slow"]:
+            assert size > 0                           # tracers really advected
+            assert np.all(np.abs(tr_rate) < 1e-13), tr_rate
+            assert abs(dry_rate) < 1e-13, dry_rate
+        bad = [np.max(np.abs(tr)) for tr, _, _ in rows["acoustic"]]
+        for (tr, dry, size) in rows["acoustic"]:
+            assert size > 0                           # vertical transport acted
+            assert abs(dry) < 1e-13, dry
+        if plant:
+            assert bad[0] > 1e-11, bad
+            assert max(bad[1:]) < 1e-13, bad
+        else:
+            assert max(bad) < 1e-13, bad
 
     @pytest.mark.parametrize("semi_implicit", [False, True])
     @pytest.mark.parametrize("nonflat", [False, True])

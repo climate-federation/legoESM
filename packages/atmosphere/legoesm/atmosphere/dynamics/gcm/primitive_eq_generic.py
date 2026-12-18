@@ -81,6 +81,7 @@ from legoesm.grids.vertical import (
     pressure_from_hybrid,
     pressure_from_sigma,
     sb81_full_level_ln_p,
+    sigma_as_hybrid,
     vertical_advection,
     vertical_advection_hybrid,
     vertical_advection_hybrid_sb,
@@ -89,6 +90,7 @@ from legoesm.grids.vertical import (
 )
 
 from legoesm import constants
+from legoesm.thermo import density_temperature
 
 Edge = tuple[jax.Array, ...]
 Ctx = dict[str, Any]
@@ -120,9 +122,28 @@ class PEOperators(NamedTuple):
 VERTICAL_FORMS = ("as83", "as83_logmean", "sb81_theta", "legacy")
 
 
+def resolve_latlon_vertical_form(config: Any) -> str:
+    """The lat-lon config's concrete vertical form: ``"auto"`` -> ``"as83"``,
+    or ``"legacy"`` when ``config.vert_advection_scheme`` is set explicitly
+    (it selects the legacy / sb81_theta vertical T transport only, so such a
+    config keeps the form it ran before the default moved; vote 2026-11-29,
+    codex A, author A -- the driver's ``resolve_vertical_form`` rule).  Any
+    other value is returned unchanged."""
+    form = config.vertical_form
+    if form != "auto":
+        return form
+    return "as83" if config.vert_advection_scheme == "auto" else "legacy"
+
+
 def _resolve_form(vertical_form: str | None, config: Any) -> str:
-    """An explicit ``vertical_form`` wins; ``None`` means the config's own."""
+    """An explicit ``vertical_form`` wins; ``None`` means the config's own
+    (``"auto"`` resolved by :func:`resolve_latlon_vertical_form`)."""
     form = config.vertical_form if vertical_form is None else vertical_form
+    if form == "auto":   # lat-lon only (the MPAS config has no "auto")
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+            CGridLatLonPrimitiveEquationConfig)
+        if isinstance(config, CGridLatLonPrimitiveEquationConfig):
+            form = resolve_latlon_vertical_form(config._replace(vertical_form="auto"))
     _check_vertical_form(form)
     return form
 
@@ -149,12 +170,78 @@ def vertical_momentum_advection(vel: jax.Array, vv_face: jax.Array, ps_face: jax
     return vertical_advection(vel, vv_face, sigma_coord, scheme=scheme)
 
 
+def theta_form_vertical_conversion(f, vert_vel, p_s, coord, hybrid, scheme):
+    """The conversion part ``kappa f F / p`` of the theta-form vertical
+    temperature transport (``vertical_advection_theta[_hybrid]``, which holds
+    ``-F df/dp + kappa f F/p``), as that operator applied to ``f`` minus the
+    plain vertical advection it wraps (same scheme, same lane).  Used on
+    ``f = T_v - T`` so the vertical omega-alpha conversion carries ``T_v``.
+    ``vert_vel``: the interface mass flux (hybrid) or sigma-dot (sigma)."""
+    if hybrid:
+        sb = scheme == "sb"
+        adv = vertical_advection_hybrid_sb if sb else vertical_advection_hybrid
+        return (vertical_advection_theta_hybrid(f, vert_vel, p_s, coord, conservative=sb)
+                - adv(f, vert_vel, p_s, coord))
+    if scheme == "sb":
+        plain = vertical_advection_hybrid_sb(f, p_s[..., None] * vert_vel, p_s,
+                                             sigma_as_hybrid(coord))
+    else:
+        plain = vertical_advection(f, vert_vel, coord, scheme=scheme)
+    return vertical_advection_theta(f, vert_vel, p_s, coord, scheme=scheme) - plain
+
+
+def _tracer_array(t):
+    from legoesm.core.field import Field
+    return t.data if isinstance(t, Field) else t
+
+
+def moist_density_temperature(T: jax.Array, tracers: Any, condensate=None) -> jax.Array:
+    """The temperature the hydrostatics, PGF and omega-alpha conversion use:
+    the density temperature ``T_rho = T (1 + (R_v/R_d - 1) q_v - q_cond)``
+    (``legoesm.thermo.density_temperature``) with ``q_v`` and the condensate
+    ``q_cond`` = sum of the condensate-MASS species the state carries
+    (``condensate``: the microphysics scheme's declaration, default
+    ``CONDENSATE_TRACERS``), all
+    mass fractions of the moist air (``p_s`` is the total surface pressure:
+    exact); an absent species is zero.  Returns ``T`` itself (the same array)
+    when the state carries no water species at all: the dry path bit for
+    bit; all water zero is exact too."""
+    from legoesm.core.conservation import CONDENSATE_TRACERS
+    if condensate is None:
+        condensate = CONDENSATE_TRACERS
+    if not tracers or not any(nm in tracers for nm in ("q_v",) + tuple(condensate)):
+        return T
+    q_v = (jnp.asarray(_tracer_array(tracers["q_v"]), dtype=T.dtype)
+           if "q_v" in tracers else 0.0)
+    q_c = 0.0
+    for nm in condensate:
+        if nm in tracers:
+            q_c = q_c + jnp.asarray(_tracer_array(tracers[nm]), dtype=T.dtype)
+    return density_temperature(T, q_v, q_c)
+
+
 def primitive_equation_tendencies(
     T: jax.Array, vel: Edge, p_s: jax.Array, phis: jax.Array,
-    sigma_coord: Any, ops: PEOperators,
+    sigma_coord: Any, ops: PEOperators, tracers: Any = None, condensate=None,
 ) -> tuple[Edge, jax.Array, jax.Array, Any, Ctx]:
     """``(dvel, dT, dp_s, tracer_tends, ctx)`` for any grid; ``vel`` is a tuple of
-    face families with the level axis last."""
+    face families with the level axis last.
+
+    Moisture enters buoyancy (user rule; CAM-EUL/CAM-FV, Collins et al. 2004
+    sec. 3.1, with the condensate loading of the user rule): with the water
+    mass fractions in ``tracers`` (``p_s`` total) the hydrostatic geopotential,
+    the PGF and the omega-alpha conversion use the density temperature
+    ``T_v = T (1 + (R_v/R_d - 1) q_v - q_cond)`` (:func:`moist_density_temperature`;
+    as83: ``theta_v = T_v/pi`` in the hydrostatic relation and the PGF), with
+    the DRY ``c_p``.  The
+    transported variable stays ``T`` (``theta``).  On the Arakawa-Suarez form
+    the moist conversion is added as the ``delta = theta_v - theta`` part of
+    each AS83 energy pair -- horizontal ``div(X pi_bar) - pi div(X)``,
+    ``X = F_f delta_f`` (summation by parts against the face PGF), the
+    interface ``F delta_{k+1/2} (pi_{k+1} - pi_k)`` split at the interface
+    Exner ``P_{k+1/2}`` between the two layers, and ``delta dpi/dp_s dp_s/dt`` -- so the semi-discrete energy
+    ``sum (c_pd T + K) dp/g + phis p_s/g`` stays conserved to round-off.
+    No ``q_v`` tracer is the dry path bit for bit."""
     R_d, kappa = constants.R_d, constants.kappa
     hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     _check_vertical_form(ops.vertical_form)
@@ -165,8 +252,13 @@ def primitive_equation_tendencies(
     if as83 and not hybrid:
         raise ValueError("the Arakawa-Suarez vertical form needs a hybrid coordinate; "
                          "use vertical_form=\"sb81_theta\" on sigma")
+    vert_scheme = ops.vert_scheme
+    if vert_scheme == "auto":   # the lat-lon default, resolved on the coordinate
+        vert_scheme = resolve_latlon_vert_scheme(vert_scheme, ops.vertical_form, hybrid)
     gops = ops.grid_ops
     p_s = jnp.clip(p_s, ops.p_floor, ops.p_ceil)
+    Tv = moist_density_temperature(T, tracers, condensate)
+    moist = Tv is not T
     if hybrid:
         p_full = pressure_from_hybrid(sigma_coord, p_s)
         dp = dp_from_hybrid(sigma_coord, p_s)
@@ -174,15 +266,20 @@ def primitive_equation_tendencies(
             P_half, pi, dpi_dps = as83_layer_exner(sigma_coord, p_s)
             theta = T / pi
             theta_half = as83_interface_theta(theta, P_half, pi)
-            Phi = as83_geopotential(theta, theta_half, P_half, pi, phis)
+            if moist:
+                theta_v = Tv / pi
+                theta_v_half = as83_interface_theta(theta_v, P_half, pi)
+            else:
+                theta_v, theta_v_half = theta, theta_half
+            Phi = as83_geopotential(theta_v, theta_v_half, P_half, pi, phis)
             L = pi
         else:
-            Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
+            Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
             L = sb81_full_level_ln_p(sigma_coord, p_s)            # (..., nlev)
     else:
         p_full = pressure_from_sigma(sigma_coord.sigma_full, p_s)
         dp = p_s[..., None] * sigma_coord.dsigma.astype(p_s.dtype)
-        Phi = compute_geopotential(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
         L = jnp.log(p_s)[..., None]                           # (..., 1)
     nlev = T.shape[-1]
 
@@ -193,21 +290,25 @@ def primitive_equation_tendencies(
     dL = tuple(g[..., nlev:] for g in grads)
     T_face = ops.to_face(T)
     if as83:
-        if ops.vertical_form == "as83_logmean":
-            theta_f = tuple(
-                as83_logmean_face_weight(p1, p2) * (t1 - t2) + t2
-                for (t1, t2), (p1, p2) in zip(ops.face_pairs(theta), ops.face_pairs(pi)))
-        else:
-            theta_f = ops.to_face(theta)
-    # PGF coefficient on faces: R_d T_f (ln p form) or c_p theta_f (Exner form)
-    pgf_coef = (tuple(constants.c_pd * f for f in theta_f) if as83
-                else tuple(R_d * f for f in T_face))
+        def _face_theta(th):
+            if ops.vertical_form == "as83_logmean":
+                return tuple(
+                    as83_logmean_face_weight(p1, p2) * (t1 - t2) + t2
+                    for (t1, t2), (p1, p2) in zip(ops.face_pairs(th), ops.face_pairs(pi)))
+            return ops.to_face(th)
+        theta_f = _face_theta(theta)
+        theta_v_f = _face_theta(theta_v) if moist else theta_f
+    # PGF coefficient on faces: R_d T_v,f (ln p form) or c_p theta_v,f (Exner
+    # form); T_v = T and theta_v = theta on the dry path (same arrays).
+    Tv_face = ops.to_face(Tv) if moist else T_face
+    pgf_coef = (tuple(constants.c_pd * f for f in theta_v_f) if as83
+                else tuple(R_d * f for f in Tv_face))
     dvel = tuple(-(db + c * dl) for db, c, dl in zip(dB, pgf_coef, dL))
 
     dp_face = ops.to_face(dp)
     ctx: Ctx = dict(T=T, vel=vel, p_s=p_s, p_full=p_full, dp=dp, dp_face=dp_face,
                     L=L, dL=dL, T_face=T_face, pgf_coef=pgf_coef, hybrid=hybrid, sigma_coord=sigma_coord,
-                    Phi=Phi)
+                    Phi=Phi, phis=phis)
     # Each additive term, for budget attribution (unused outputs are dead code under jit).
     terms: Ctx = {"pgf": dvel}
     dvel_in = dvel
@@ -222,19 +323,28 @@ def primitive_equation_tendencies(
         dps = -D[..., 0] / sigma_coord.B_range
         vv = compute_mass_flux_from_cumsum(cumsum, D, sigma_coord)
         vert_T = None if as83 else vertical_advection_theta_hybrid(
-            T, vv, p_s, sigma_coord, conservative=(ops.vert_scheme == "sb"))
+            T, vv, p_s, sigma_coord, conservative=(vert_scheme == "sb"))
         omega_ps = sigma_coord.B_full * dps[..., None]
     else:
         dps = -D[..., 0] / (1.0 - sigma_coord.sigma_half[0])
         vv = compute_sigma_dot_from_cumsum(cumsum, D, p_s, sigma_coord)
-        vert_T = vertical_advection_theta(T, vv, p_s, sigma_coord, scheme=ops.vert_scheme)
+        vert_T = vertical_advection_theta(T, vv, p_s, sigma_coord, scheme=vert_scheme)
         omega_ps = sigma_coord.sigma_full * dps[..., None]
     ctx.update(div_dp=div_dp, vert_vel=vv, dps_raw=dps)
 
-    vv_face = ops.to_face(vv)
     ps_face = tuple(f[..., 0] for f in ops.to_face(p_s[..., None]))
+    mom_coord, mom_hybrid = sigma_coord, hybrid
+    if not hybrid and vert_scheme == "sb":
+        # sigma + 'sb' (MPAS; sigma IS hybrid with A = 0): the hybrid lane's
+        # upwind face-wind operator on the A = 0 view, face-averaged interface
+        # mass flux p_s * sigma_dot -- the legacy lane's routing.
+        mom_coord, mom_hybrid = sigma_as_hybrid(sigma_coord), True
+        vv_face = ops.to_face(p_s[..., None] * vv)
+    else:
+        vv_face = ops.to_face(vv)
     terms["vert_mom"] = tuple(
-        vertical_momentum_advection(v, vf, pf, sigma_coord, hybrid, ops.vert_scheme, centred=as83)
+        vertical_momentum_advection(v, vf, pf, mom_coord, mom_hybrid, vert_scheme,
+                                    centred=as83)
         for v, vf, pf in zip(vel, vv_face, ps_face))
     dvel = tuple(d + a for d, a in zip(dvel, terms["vert_mom"]))
 
@@ -246,13 +356,38 @@ def primitive_equation_tendencies(
         vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
         conv_ps = theta * dpi_dps * dps[..., None]
         conv_vgl = jnp.zeros_like(T)
+        if moist:
+            # The delta = theta_v - theta part of each AS83 energy pair (the
+            # PGF and Phi above carry theta_v): c_p sum dp * (these) equals
+            # the extra PGF / geopotential work exactly.
+            X = tuple(v * d * (tv - t) for v, d, tv, t in
+                      zip(vel, dp_face, theta_v_f, theta_f))
+            pi_f = ops.to_face(pi)
+            conv_vgl = (gops.divergence(*(x * pf for x, pf in zip(X, pi_f)))
+                        - pi * gops.divergence(*X)) / dp
+            # interface work F delta_{k+1/2} (pi_{k+1} - pi_k), split at the
+            # interface Exner P_{k+1/2} (the AS83 interface-theta weights):
+            # layer k takes (P_{k+1/2} - pi_k), layer k+1 (pi_{k+1} - P_{k+1/2})
+            Fd = vv[..., 1:-1] * (theta_v_half - theta_half)
+            P_in = P_half[..., 1:-1]
+            pad = ((0, 0),) * (Fd.ndim - 1)
+            conv_vgl = conv_vgl + (
+                jnp.pad(Fd * (P_in - pi[..., :-1]), (*pad, (0, 1)))
+                + jnp.pad(Fd * (pi[..., 1:] - P_in), (*pad, (1, 0)))) / dp
+            conv_ps = conv_ps + (theta_v - theta) * dpi_dps * dps[..., None]
     else:
         if ops.horizontal_T is None:
             horiz_T = -gops.divergence(*(tf * v for tf, v in zip(T_face, vel))) + T * div_u
         else:
             horiz_T = ops.horizontal_T(ctx)
-        conv_ps = kappa * T * omega_ps / (p_full + _P_EPS)
-        conv_vgl = kappa * T * ops.v_dot_grad_L(ctx)
+        conv_ps = kappa * Tv * omega_ps / (p_full + _P_EPS)
+        conv_vgl = kappa * Tv * ops.v_dot_grad_L(ctx)
+        if moist:
+            # vert_T (theta form) holds kappa T F/p; add kappa (T_v - T) F/p as
+            # the same theta-form operator minus its plain advection, on delta.
+            conv_vert = theta_form_vertical_conversion(
+                Tv - T, vv, p_s, sigma_coord, hybrid, vert_scheme)
+            conv_vgl = conv_vgl + conv_vert
     dT = horiz_T + vert_T + (conv_ps + conv_vgl)
     terms.update(horiz_T=horiz_T, vert_T=vert_T, conv_ps=conv_ps, conv_vgl=conv_vgl,
                  dps=dps)
@@ -272,8 +407,31 @@ def latlon_face_metrics(grid: Any, gops: Any) -> tuple[jax.Array, ...]:
     """``(l_u, d_u, l_v, d_v)``: face length and centre distance of the u faces
     ``(n_lat,)`` and v faces ``(n_lat+1,)``, read off the divergence and gradient
     operators themselves so ``A_f = l_f d_f`` is exactly their summation-by-parts
-    weight.  Pole v faces have ``l_v = d_v = 0``."""
-    nj, ni = grid.n_lat, grid.n_lon
+    weight.  Pole v faces have ``l_v = d_v = 0``.
+
+    On a regular lat-lon geometry the metrics are the operators' own closed
+    forms (:func:`primitive_eq_latlon_cgrid.latlon_face_metrics_local`),
+    evaluated in the widest float (fp64 under x64, as the probe below
+    effectively was on an fp32 grid): the SAME expressions on every
+    decomposition (a band cut gets its true metric through the backend-aware
+    pad), so serial and lat-band / tiled / MPI runs agree to round-off (vote
+    2026-11-29: codex closed forms everywhere; author agreed after a serial
+    probe vs band closed-form pair disagreed by 1e-7 rel near the poles).
+    The probe remains for tripolar / stored-metric grids, serial only."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        latlon_face_metrics_local)
+    from legoesm.grids.halo import get_halo_backend
+    from legoesm.grids.operators_latlon_cgrid import (
+        is_tripolar,
+        reads_stored_vface_metric,
+    )
+    if not (is_tripolar(grid) or reads_stored_vface_metric(grid)):
+        return latlon_face_metrics_local(grid, dtype=jnp.result_type(float))
+    if get_halo_backend() != "local":
+        raise NotImplementedError(
+            "latlon_face_metrics: tripolar / stored-metric grids are serial only "
+            "(the probe metrics are not band-aware)")
+    nj, ni = jnp.shape(grid.area)[:2]   # static even when the grid is traced
     area = jnp.asarray(grid.area)[:, 0]
     col = jnp.broadcast_to(jnp.arange(ni + 1.0), (nj, ni + 1))
     l_u = area * gops.divergence(col, jnp.zeros((nj + 1, ni)))[:, 0]
@@ -286,12 +444,127 @@ def latlon_face_metrics(grid: Any, gops: Any) -> tuple[jax.Array, ...]:
     return l_u, d_u, l_v, d_v
 
 
+def latlon_trisk_kinetic_energy(u, v, A_u, A_v, area):
+    """Cell kinetic energy ``K_c = sum_f A_f u_f^2 / (4 A_c)`` (the TRiSK /
+    Arakawa-Lamb form) from C-grid face winds ``u (n_lat, n_lon+1[, nlev])``,
+    ``v (n_lat+1, n_lon[, nlev])``; ``A_u (n_lat,)``, ``A_v (n_lat+1,)`` the
+    face summation-by-parts weights (``latlon_face_metrics``, pole v faces
+    0) and ``area (n_lat, n_lon)`` the cell areas.  ``sum_c A_c h_c K_c`` is
+    ``sum_f A_f hbar_f u_f^2 / 2`` with ``hbar_f`` the mean of the two cells
+    sharing the face (the Arakawa-Lamb face-weighted energy; conserved only
+    when the momentum and mass discretizations are compatible with it)."""
+    # Metrics are built in the default float (fp64 under x64): cast to the
+    # wind dtype so an fp32 state stays fp32 (no-op for fp64 states).
+    ex = (None,) * (u.ndim - 1)
+    A_u_, A_v_ = A_u.astype(u.dtype), A_v.astype(u.dtype)
+    ku = A_u_[(slice(None),) + ex] * (u[:, :-1] ** 2 + u[:, 1:] ** 2)
+    kv = (A_v_[(slice(-1),) + ex] * v[:-1] ** 2
+          + A_v_[(slice(1, None),) + ex] * v[1:] ** 2)
+    a = area.astype(u.dtype)[(Ellipsis,) + (None,) * (u.ndim - 2)]
+    return (ku + kv) / (4.0 * a)
+
+
+def latlon_energy_vorticity_flux(grid: Any, gops: Any = None) -> Callable:
+    """Energy-neutral lat-lon C-grid vorticity (PV-flux) term (Sadourny 1975
+    energy form, Arakawa & Lamb 1981 eq. 3.5 on the C grid).
+
+    Returns ``cor(u, v, h_u, h_v, h) -> (cor_u, cor_v)`` with ``u (n_lat,
+    n_lon+1, ...)``, ``v (n_lat+1, n_lon, ...)``, the face thicknesses ``h_u``,
+    ``h_v`` (the ones the centred mass flux uses) and the cell thickness ``h``
+    (``(n_lat, n_lon, ...)``; any trailing axes, e.g. levels).  Vertex PV
+    ``Q = (zeta + f) / h_vertex`` multiplies the face mass transports
+    ``U = l_u h_u u``, ``V = l_v h_v v``::
+
+        cor_u = (1 / 4 d_u) sum Q V,   cor_v = -(1 / 4 d_v) sum Q U
+
+    over the four (face, vertex) pairs.  Each (u-face, vertex, v-face) triple
+    enters ``cor_u`` and ``cor_v`` with opposite sign and the summation-by-
+    parts weights ``A_f = l_f d_f`` (:func:`latlon_face_metrics`), so
+    ``sum_f A_f hbar_f u_f cor_f = 0`` for ANY state (no kinetic-energy work).
+    Pole v faces have zero length (``V = 0``) and their tendency is removed by
+    the wall, so the pole-vertex PV never enters.  Decomposition-aware: every
+    cross-row / cross-column access goes through the backend-aware pads
+    (lat-band MPI sendrecv / SPMD ppermute at cuts, the lon ring under a 2-D
+    split, the pole constants only at PHYSICAL poles), the face metrics are
+    band-local (:func:`latlon_face_metrics`) and the planetary vorticity is
+    the legacy Coriolis' own band-aware
+    ``latlon_vertex_planetary_vorticity``; serial is bit-identical to the
+    pre-band form.
+
+    The neutrality holds for ANY vertex PV; ``h_vertex`` is the plain mean of
+    the four cells (measured, W2 72x144 day 1: the TRiSK kite-area weighting
+    lowers the alpha = 0 error 5.3e-5 -> 3.1e-5 but raises alpha = 45 / 90 deg
+    2.3e-4 -> 2.5e-4 / 6.9e-5 -> 7.7e-5, so the as83 core's mean is kept)."""
+    if gops is None:
+        from legoesm.grids.operator_adapters import latlon_sw_grid_operators
+        gops = latlon_sw_grid_operators(grid)
+    from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
+        latlon_vertex_planetary_vorticity,
+    )
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+    from legoesm.grids.operators_latlon_cgrid import (
+        interp_cell_to_uface,
+        interp_cell_to_vface_halo,
+        pad_lon_cgrid,
+    )
+    l_u, d_u, l_v, d_v = latlon_face_metrics(grid, gops)
+    inv_dv = jnp.where(d_v > 0, 1.0 / jnp.where(d_v > 0, d_v, 1.0), 0.0)
+    f_row, f_2d = latlon_vertex_planetary_vorticity(grid)
+    f_vert = f_row[:, None] if f_2d is None else f_2d    # (n_lat+1, 1 | n_lon+1)
+
+    def cor(u, v, h_u, h_v, h):
+        ex = (None,) * (u.ndim - 2)               # trailing (level) axes
+        col = (slice(None), None) + ex            # (n,) -> (n, 1, ...)
+        dt_ = u.dtype  # metrics -> wind dtype (no-op for fp64 states)
+        U = l_u.astype(dt_)[col] * h_u * u
+        V = l_v.astype(dt_)[col] * h_v * v
+        zeta = gops.vorticity(u, v)                               # (n_lat+1, n_lon+1, ...)
+        hx = interp_cell_to_uface(h)                              # (n_lat, n_lon+1, ...)
+        hv = interp_cell_to_vface_halo(hx)                        # (n_lat+1, n_lon+1, ...)
+        Q = (zeta + f_vert.astype(dt_)[(Ellipsis,) + ex]) / hv
+        Vp = pad_lon_cgrid(V, halo=1)                             # west / east v cells
+        sV = Vp[:, :-1] + Vp[:, 1:]                               # (n_lat+1, n_lon+1, ...)
+        cor_u = (Q[:-1] * sV[:-1] + Q[1:] * sV[1:]) / (4.0 * d_u.astype(dt_)[col])
+        Up = pad_with_pole_bc_lat(U, halo=1, south_value=0.0, north_value=0.0)
+        sU = Up[:-1] + Up[1:]                                     # (n_lat+1, n_lon+1, ...)
+        cor_v = -(Q[:, :-1] * sU[:, :-1] + Q[:, 1:] * sU[:, 1:]) * (inv_dv.astype(dt_)[col] / 4.0)
+        return cor_u, cor_v
+
+    return cor
+
+
 def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = None, *,
-                        vertical_form: str | None = None) -> PEOperators:
+                        vertical_form: str | None = None,
+                        sigma_lane: Any = None) -> PEOperators:
     """Lat-lon C-grid plug-ins (fields ``(n_lat, n_lon(+1), nlev)``).  The
     Arakawa-Suarez forms use the TRiSK-form kinetic energy and the
-    energy-neutral Coriolis term; ``"sb81_theta"`` keeps the current ones."""
+    energy-neutral Coriolis term; ``"sb81_theta"`` keeps the current ones.
+
+    ``sigma_lane``: the run's own :class:`SigmaCoordinate` when the core
+    integrates its ``A = 0`` hybrid view (the Arakawa-Suarez forms on sigma).
+    The dissipation and the tracer transport then keep the SIGMA lane's
+    operators exactly as the other forms select them (the sigma upwind tracer
+    scheme with ``sigma_dot = F / p_s``, the sigma damping), on the same layer
+    masses ``sigma * p_s``; only the dry dynamics run on the view."""
     vertical_form = _resolve_form(vertical_form, config)
+    if not vertical_form == "sb81_theta":
+        from legoesm.grids.halo_latlon import (get_meridionally_flat,
+                                               get_meridionally_periodic)
+        from legoesm.grids.operators_latlon_cgrid import (
+            is_tripolar, reads_stored_vface_metric)
+        if is_tripolar(grid) or reads_stored_vface_metric(grid):
+            raise ValueError(
+                f"vertical_form={vertical_form!r}: the Arakawa-Suarez lat-lon "
+                "plug-ins need the regular lat-lon face metrics (1-D in "
+                "latitude); a tripolar / stored 2-D metric grid takes "
+                "vertical_form='legacy' or 'sb81_theta'.")
+        if get_meridionally_periodic() or get_meridionally_flat():
+            raise ValueError(
+                f"vertical_form={vertical_form!r}: the Arakawa-Suarez lat-lon "
+                "plug-ins (vertex-PV Coriolis, pole-terminated face metrics) "
+                "assume pole walls; a meridionally periodic / flat topology "
+                "takes vertical_form='legacy' or 'sb81_theta'.")
+    _check_latlon_vert_scheme(config.vert_advection_scheme, vertical_form, None)
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         latlon_dissipation,
         latlon_pole_bc,
@@ -299,8 +572,7 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
     )
     from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
         absolute_vorticity_coriolis,
-        latlon_coriolis_is_rotated,
-        latlon_vertex_coriolis,
+        latlon_cell_ke,
     )
     from legoesm.core.conservation import zero_mean_tendency
     from legoesm.core.operators_fv_latlon_3d import cgrid_fv_scalar_advection_latlon_3d
@@ -308,22 +580,27 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
         cell_winds_cgrid,
         interp_cell_to_uface,
         interp_cell_to_vface_halo,
-        kinetic_energy_cgrid,
+        pad_lon_cgrid,
     )
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat, zero_polar_lat_ends
 
     gops_ll = latlon_sw_grid_operators(grid)
-    ni = grid.n_lon
-    west = (jnp.arange(ni + 1) - 1) % ni      # cell west of u face i (periodic)
-    east = jnp.arange(ni + 1) % ni            # cell east of u face i
 
     def to_face(f):
         return (interp_cell_to_uface(f), interp_cell_to_vface_halo(f))
 
     def face_pairs(f):
-        # pole v faces pair a row with itself; their v tendency is zeroed by the wall
-        rows = jnp.arange(grid.n_lat + 1)
-        south, north = jnp.clip(rows - 1, 0, grid.n_lat - 1), jnp.clip(rows, 0, grid.n_lat - 1)
-        return ((f[:, west], f[:, east]), (f[south], f[north]))
+        # (west, east) cells of each u face via the lon pad (ring under a 2-D
+        # split); (south, north) cells of each v face via the backend-aware lat
+        # pad (neighbour rows at a band cut), a PHYSICAL pole face pairing its
+        # row with itself (its v tendency is zeroed by the wall).
+        fx = pad_lon_cgrid(f, halo=1)
+        fy = pad_with_pole_bc_lat(f, halo=1, south_value=0.0, north_value=0.0)
+        edge = jnp.concatenate([f[:1], jnp.zeros_like(fy[1:-2]), f[-1:]], axis=0)
+        keep = zero_polar_lat_ends(jnp.ones_like(fy[:-1]))   # 0 at physical poles
+        south = keep * fy[:-1] + (1.0 - keep) * edge
+        north = keep * fy[1:] + (1.0 - keep) * edge
+        return ((fx[:, :-1], fx[:, 1:]), (south, north))
 
     def vorticity_term_current(ctx, dvel):
         cor_u, cor_v = absolute_vorticity_coriolis(ctx["vel"][0], ctx["vel"][1], grid)
@@ -332,46 +609,29 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
     l_u, d_u, l_v, d_v = latlon_face_metrics(grid, gops_ll)
     A_u, A_v = l_u * d_u, l_v * d_v
     area = jnp.asarray(grid.area)
-    inv_dv = jnp.where(d_v > 0, 1.0 / jnp.where(d_v > 0, d_v, 1.0), 0.0)
-    lat = jnp.asarray(grid.lat)
-    two_omega = 2.0 * grid.omega
-    f_vert = jnp.pad(two_omega * jnp.sin(0.5 * (lat[:-1] + lat[1:])), (1, 1),
-                     constant_values=(-two_omega, two_omega))     # (n_lat+1,)
-    f_vert = f_vert[:, None]                                        # (n_lat+1, 1)
-    if latlon_coriolis_is_rotated(grid):
-        f_vert = latlon_vertex_coriolis(grid)                       # (n_lat+1, n_lon+1)
+    energy_cor = latlon_energy_vorticity_flux(grid, gops_ll)
 
     def kinetic_energy_dual(vel):
         """K_c = sum_f A_f u_f^2 / (4 A_c) (the TRiSK form)."""
-        u, v = vel
-        ku = A_u[:, None, None] * (u[:, :-1] ** 2 + u[:, 1:] ** 2)
-        kv = A_v[:-1, None, None] * v[:-1] ** 2 + A_v[1:, None, None] * v[1:] ** 2
-        return (ku + kv) / (4.0 * area[..., None])
+        return latlon_trisk_kinetic_energy(vel[0], vel[1], A_u, A_v, area)
 
     def vorticity_term_energy(ctx, dvel):
-        """Vertex-PV Coriolis on mass transports U = l dp u, V = l dp v:
-        cor_u = (1/4 d_u) sum Q V, cor_v = -(1/4 d_v) sum Q U over the four
-        (face, vertex) pairs -> zero kinetic-energy work for any state."""
-        u, v = ctx["vel"]
-        dp_u, dp_v = ctx["dp_face"]
-        dp = ctx["dp"]
-        U = l_u[:, None, None] * dp_u * u
-        V = l_v[:, None, None] * dp_v * v
-        zeta = gops_ll.vorticity(u, v)                            # (n_lat+1, n_lon+1, nlev)
-        dpx = 0.5 * (dp[:, west] + dp[:, east])                   # (n_lat, n_lon+1, nlev)
-        dpv = jnp.concatenate([dpx[:1], 0.5 * (dpx[:-1] + dpx[1:]), dpx[-1:]], axis=0)
-        Q = (zeta + f_vert[..., None]) / dpv
-        sV = V[:, west] + V[:, east]                              # (n_lat+1, n_lon+1, nlev)
-        cor_u = (Q[:-1] * sV[:-1] + Q[1:] * sV[1:]) / (4.0 * d_u[:, None, None])
-        Up = jnp.pad(U, ((1, 1), (0, 0), (0, 0)))
-        sU = Up[:-1] + Up[1:]                                     # (n_lat+1, n_lon+1, nlev)
-        cor_v = -(Q[:, :-1] * sU[:, :-1] + Q[:, 1:] * sU[:, 1:]) * (inv_dv[:, None, None] / 4.0)
+        """Vertex-PV Coriolis on the layer mass transports
+        (:func:`latlon_energy_vorticity_flux`): zero kinetic-energy work."""
+        cor_u, cor_v = energy_cor(*ctx["vel"], *ctx["dp_face"], ctx["dp"])
         return (dvel[0] + cor_u, dvel[1] + cor_v)
 
     as83 = vertical_form != "sb81_theta"
-    vorticity_term = vorticity_term_energy if as83 else vorticity_term_current
+    _vort = vorticity_term_energy if as83 else vorticity_term_current
+
+    def vorticity_term(ctx, dvel):
+        # The coordinate is known only here: the lat-lon lane keeps refusing
+        # "sb" on sigma (the shared core would now run it, as the ico lane does).
+        _check_latlon_vert_scheme(config.vert_advection_scheme, vertical_form,
+                                  ctx["hybrid"])
+        return _vort(ctx, dvel)
     kinetic_energy = (kinetic_energy_dual if as83
-                      else (lambda vel: kinetic_energy_cgrid(vel[0], vel[1])))
+                      else (lambda vel: latlon_cell_ke(*cell_winds_cgrid(*vel), vel[1], grid)))
 
     def v_dot_grad_L(ctx):
         u_c, v_c = cell_winds_cgrid(*ctx["vel"])
@@ -384,17 +644,26 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
         def horizontal_T(ctx):
             return cgrid_fv_scalar_advection_latlon_3d(ctx["T"], *ctx["vel"], grid)
 
+    def lane(ctx):
+        """(coordinate, hybrid, vertical velocity) of the run's own lane."""
+        if sigma_lane is None:
+            return ctx["sigma_coord"], ctx["hybrid"], ctx["vert_vel"]
+        # sigma: sigma_dot = F / p_s exactly (F = p_s sigma_dot for B = sigma)
+        return sigma_lane, False, ctx["vert_vel"] / ctx["p_s"][..., None]
+
     def dissipation(ctx, dvel, dT):
+        coord, hybrid, _ = lane(ctx)
         du, dv, dT = latlon_dissipation(
             dvel[0], dvel[1], dT, *ctx["vel"], ctx["T"], ctx["p_s"], grid,
-            ctx["sigma_coord"], config, dt, ctx["hybrid"])
+            coord, config, dt, hybrid)
         return (du, dv), dT
 
     def tracer_fn(ctx):
         u_c, v_c = cell_winds_cgrid(*ctx["vel"])
+        coord, hybrid, vv = lane(ctx)
         return latlon_tracer_tendencies(
             tracers, *ctx["vel"], u_c, v_c, *ctx["dp_face"], ctx["div_dp"], ctx["dp"],
-            ctx["vert_vel"], ctx["p_s"], grid, ctx["sigma_coord"], config, ctx["hybrid"])
+            vv, ctx["p_s"], grid, coord, config, hybrid)
 
     def ps_post(ctx, dps):
         if config.zero_mean_ps_tendency and not config.fix_mass:
@@ -407,8 +676,52 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
     return PEOperators(
         gops_ll, to_face, kinetic_energy,
         vorticity_term, v_dot_grad_L, horizontal_T, dissipation, tracer_fn,
-        ps_post, boundary, "upwind", config.p_floor, config.p_ceil,
-        vertical_form, face_pairs)
+        ps_post, boundary, config.vert_advection_scheme, config.p_floor,
+        config.p_ceil, vertical_form, face_pairs)
+
+
+#: Lat-lon ``vert_advection_scheme`` values.  "auto" (the default) resolves per
+#: coordinate in :func:`resolve_latlon_vert_scheme`.
+LATLON_VERT_SCHEMES = ("auto", "upwind", "sb")
+#: Vertical forms whose hybrid temperature transport the field selects (the
+#: Arakawa-Suarez forms carry their own centred transport and ignore it).
+_LATLON_SB_FORMS = ("legacy", "sb81_theta")
+
+
+def _check_latlon_vert_scheme(scheme: str, vertical_form: str,
+                              hybrid: bool | None) -> None:
+    """Static guard of the lat-lon ``vert_advection_scheme``: "auto" and
+    "upwind" anywhere; "sb" only where it acts (the ``legacy`` and
+    ``sb81_theta`` forms on a hybrid coordinate) -- the Arakawa-Suarez forms
+    and the sigma lane would run it inert.  ``hybrid=None`` (the operator
+    factory, which does not see the coordinate) checks the form only; on sigma
+    the shared core's ``vertical_advection`` itself refuses "sb"."""
+    if scheme not in LATLON_VERT_SCHEMES:
+        raise ValueError(f"unknown lat-lon vert_advection_scheme {scheme!r}; "
+                         f"expected one of {LATLON_VERT_SCHEMES}")
+    if scheme == "sb" and (vertical_form not in _LATLON_SB_FORMS
+                           or hybrid is False):
+        raise ValueError("lat-lon vert_advection_scheme='sb' acts only in "
+                         f"vertical_form in {_LATLON_SB_FORMS} on a hybrid "
+                         f"coordinate; got vertical_form={vertical_form!r}, "
+                         f"hybrid={hybrid}")
+
+
+def resolve_latlon_vert_scheme(scheme: str, vertical_form: str,
+                               hybrid: bool) -> str:
+    """The concrete lat-lon vertical temperature transport ("upwind" | "sb").
+
+    "auto" (the default; user decision 2026-11-26) is the centred
+    Simmons-Burridge (1981) form, "sb", on a hybrid coordinate in the
+    ``legacy`` and ``sb81_theta`` forms -- the ico lane's hybrid setting and
+    CAM-EUL's -- and "upwind" elsewhere: sigma (as on the ico lane; no
+    centred sigma transport is wired on lat-lon) and the Arakawa-Suarez forms,
+    where the field is inert.  Explicit "upwind" reproduces the pre-decision
+    first-order donor cell; explicit values are validated, never rewritten."""
+    _check_latlon_vert_scheme(scheme, vertical_form, hybrid)
+    if scheme != "auto":
+        return scheme
+    return "sb" if hybrid and vertical_form in _LATLON_SB_FORMS else "upwind"
 
 
 def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
@@ -416,11 +729,14 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                                geom_pads: Any = None, dt: Any = None):
     """Lat-lon C-grid PE tendencies ``(du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends)``.
 
-    ``"legacy"`` runs the lane's pre-core body unchanged (geometry pads and the
-    packed exchange included).  The other forms ignore ``geom_pads`` (the pads
-    are value-identical to the in-operator ones) and refuse the packed
-    exchange; the Arakawa-Suarez forms also refuse the lat-band SPMD / MPI
-    lanes (their face metrics and vertex PV are not band-aware)."""
+    ``"legacy"`` runs the lane's pre-core body (geometry pads and the packed
+    exchange included), unchanged except for the hybrid vertical T transport,
+    which ``config.vert_advection_scheme`` selects ("auto" -> centred SB on
+    hybrid since the user decision of 2026-11-26).  The other forms ignore ``geom_pads`` (the pads
+    are value-identical to the in-operator ones) and refuse the opt-in packed
+    exchange; every form runs on the serial, lat-band SPMD / MPI and 2-D
+    tiled lanes (the Arakawa-Suarez face metrics and vertex PV are
+    band-aware, :func:`latlon_energy_vorticity_flux`)."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig,
         latlon_legacy_pe_tendencies,
@@ -428,20 +744,47 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
     if config is None:
         config = CGridLatLonPrimitiveEquationConfig()
     vertical_form = _resolve_form(vertical_form, config)
+    if vertical_form.startswith("as83") and config.vert_advection_scheme == "upwind":
+        raise ValueError(
+            f"vert_advection_scheme='upwind' selects the legacy / sb81_theta "
+            f"vertical T transport; vertical_form={vertical_form!r} carries its "
+            "own centred transport, so it would be inert (leave the scheme at "
+            "'auto', or vertical_form='auto' keeps 'legacy' for it)")
+    if vertical_form.startswith("as83") and not isinstance(
+            sigma_coord, HybridSigmaPressureCoordinate):
+        # Sigma IS the hybrid coordinate with A = 0, B = sigma (a field-for-
+        # field view, sigma_as_hybrid): the Arakawa-Suarez form runs on it
+        # unchanged, keeping the layer masses sigma * p_s the physics, tracers
+        # and fixers use.  Its lid p_top = sigma_top p_s moves (AS83 take a
+        # constant p_T), so the discrete energy identity closes with the lid
+        # work of the overlying air as an explicit boundary term,
+        # dE/dt = sum area * grids.vertical.as83_lid_energy_flux, to round-off
+        # (vote 2026-11-29 on fixed-lid vs moving-lid-with-accounting: codex
+        # C, author C -- a fixed lid would split the top-layer mass between
+        # dynamics and physics).
+        from legoesm.grids.vertical import sigma_as_hybrid
+        sigma_lane, sigma_coord = sigma_coord, sigma_as_hybrid(sigma_coord)
+    else:
+        sigma_lane = None
+    _scheme = resolve_latlon_vert_scheme(
+        config.vert_advection_scheme, vertical_form,
+        isinstance(sigma_coord, HybridSigmaPressureCoordinate))
+    if _scheme != config.vert_advection_scheme:
+        config = config._replace(vert_advection_scheme=_scheme)
     if vertical_form == "legacy":
         return latlon_legacy_pe_tendencies(state, grid, sigma_coord, config,
                                            geom_pads=geom_pads, dt=dt)
-    from legoesm.grids.halo import get_halo_backend
     from legoesm.parallel.latlon_spmd import packed_exchange_mesh
     if packed_exchange_mesh() is not None:
         raise ValueError(f"vertical_form={vertical_form!r} does not run the packed "
-                         "lat-lon exchange (LEGOESM_LATLON_PACKED_EXCHANGE=1)")
-    if vertical_form != "sb81_theta" and get_halo_backend() != "local":
-        raise ValueError(f"vertical_form={vertical_form!r} is not band-aware: the "
-                         "lat-band SPMD / MPI lanes take 'legacy' or 'sb81_theta'")
-    ops = latlon_pe_operators(grid, config, state.tracers, dt, vertical_form=vertical_form)
+                         "lat-lon exchange (LEGOESM_LATLON_PACKED_EXCHANGE=1, a "
+                         "legacy-body optimisation): set vertical_form='legacy' "
+                         "(DycoreConfig / --vertical-form) or unset the variable")
+    ops = latlon_pe_operators(grid, config, state.tracers, dt, vertical_form=vertical_form,
+                              sigma_lane=sigma_lane)
     (du, dv), dT, dps, tt, _ = primitive_equation_tendencies(
-        state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops)
+        state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops,
+        tracers=state.tracers, condensate=config.condensate_species)
     return du, dv, dT, dps, tt
 
 
@@ -494,8 +837,6 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         if hybrid and scheme not in ("upwind", "sb"):
             raise ValueError(f"vert_advection_scheme={scheme!r} is sigma-only; "
                              "the hybrid lane takes 'upwind' or 'sb'.")
-        if not hybrid and scheme == "sb":
-            raise ValueError("vert_advection_scheme='sb' is hybrid-only.")
 
     def vorticity_term(ctx, dvel):
         check_scheme(ctx["hybrid"])
@@ -549,11 +890,23 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             dT = dT + vertical_del4_T_tendency(T, config.nu_vert4_T, w)
         return (du,), dT
 
+    if config.nu_del4_ps > 0 and not (config.ps_del4_t_ref_K == 0.0
+                                      or 100.0 <= config.ps_del4_t_ref_K < float("inf")):
+        raise ValueError("ps_del4_t_ref_K must be 0 (raw p_s) or >= 100 K; "
+                         f"got {config.ps_del4_t_ref_K!r}")
+
     def ps_del4(ctx):
         if config.nu_del4_ps <= 0:
             return None
         if "dps_del4" not in ctx:
-            del2 = gops.divergence(gops.gradient(ctx["p_s"]))
+            # Diffuse the departure from the terrain-balanced state: p_s exp(phis/(R_d T_ref))
+            # is uniform for an isothermal atmosphere at T_ref at rest, so the del4 leaves
+            # that state alone; raw p_s diffusion drives a spurious flow over steep terrain.
+            # Divergence form keeps the global mass; T_ref = 0 selects raw p_s.
+            ps = ctx["p_s"]
+            if config.ps_del4_t_ref_K > 0.0:
+                ps = ps * jnp.exp(ctx["phis"] / (constants.R_d * config.ps_del4_t_ref_K))
+            del2 = gops.divergence(gops.gradient(ps))
             ctx["dps_del4"] = -config.nu_del4_ps * gops.divergence(s4(gops.gradient(del2)))
         return ctx["dps_del4"]
 
@@ -608,7 +961,8 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
     ops = mpas_pe_operators(mesh, config, state.tracers, dt, vertical_form=vertical_form,
                             fence_pv_flux=fence_pv_flux)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
-        state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops)
+        state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
+        tracers=state.tracers, condensate=config.condensate_species)
     return MPASHydrostaticTendencies(
         du_dt=Field(data=du, name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=dT, name="dT_dt", dims=("nCells", "nlev"), units="K/s"),

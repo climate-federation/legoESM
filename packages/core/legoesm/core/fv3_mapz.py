@@ -12,7 +12,9 @@ that tree while writing this module (``grep -n '^ *subroutine'``):
 rezone :1412-1451, the ``kord > 7`` dispatch :1406/:1500/:1708, and the
 module parameters :43-45/:51-52.
 
-**The NumPy lane is the specification.**  This module is certified
+**The NumPy lane is the specification**, except for the default local
+limiter heat return (KNOWN DIFFERENCE #2857 below). The NumPy twin
+retains reference no-heat behavior.  This module is certified
 AGAINST it, never against the Fortran directly (one authority per hop).
 Every constant is IMPORTED from the NumPy twin rather than retyped.
 
@@ -118,6 +120,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
+from legoesm.core.conservation import conservation_accumulator
 from legoesm.core.fv3_native_mapz import (
     CONSV_MIN,
     R3,
@@ -1227,6 +1230,13 @@ class LagrangianToEulerianOut(NamedTuple):
     ``q`` is a tuple of tracer arrays (possibly empty).  ``w`` and
     ``delz`` are ``None`` on the hydrostatic lane, exactly as they are
     unused there.
+
+    ``w_limiter_energy`` is signed removed KE per area, INCLUDING the
+    separately attributed ``w_limiter_escape_energy`` (do not add them).
+    ``w_limiter_energy_residual`` is heat actually stored at the limiter
+    boundary minus that removed KE. Escape momentum is positive upward
+    momentum discarded per area; heat cannot restore it. Budgets cover
+    interior columns only, shape (n, n), with no area aggregation.
     """
     pe: jnp.ndarray
     peln: jnp.ndarray
@@ -1241,6 +1251,12 @@ class LagrangianToEulerianOut(NamedTuple):
     omga: jnp.ndarray
     w: jnp.ndarray
     delz: jnp.ndarray
+    # Output-only column budgets, J/m² (momentum: kg m/s/m²), or None
+    # when heat return is statically disabled / the limiter is not used.
+    w_limiter_energy: jnp.ndarray | None = None
+    w_limiter_energy_residual: jnp.ndarray | None = None
+    w_limiter_escape_momentum: jnp.ndarray | None = None
+    w_limiter_escape_energy: jnp.ndarray | None = None
 
 
 def _ikj_cols(a):
@@ -1270,7 +1286,7 @@ def _cols_ij(x, nj: int, ni: int):
     return x.reshape(nj, ni).T
 
 
-def _w_limiter_column(w2, d2, km: int):
+def _w_limiter_column(w2, d2, km: int, *, return_pre_escape=False):
     """fv_mapz.F90:368-418 -- the momentum-conserving w clamp.
 
     TWO ORDERED ``lax.scan``s, one per pass direction, and NOT a bulk
@@ -1291,7 +1307,9 @@ def _w_limiter_column(w2, d2, km: int):
     namelist ``W_MAX=75`` is ``flagstruct%w_max``, a DIFFERENT variable
     this routine never reads.
 
-    ``w2``/``d2`` are 0-based ``(im, km)``.  Returns the clamped ``w``.
+    ``w2``/``d2`` are 0-based ``(im, km)``. Returns the clamped ``w``;
+    static ``return_pre_escape=True`` also returns the top velocity before
+    the escape valve, from these same scans (never a second limiter run).
     """
 
     def _spill(wk, dk):
@@ -1326,9 +1344,10 @@ def _w_limiter_column(w2, d2, km: int):
 
     # :408-416 -- top escape valve at 2x the bounds; the momentum spilled
     # past it is DISCARDED (documented oracle intent, not a bug).
-    return w_new.at[:, 0].set(
+    limited = w_new.at[:, 0].set(
         jnp.minimum(jnp.maximum(w_new[:, 0], 2.0 * W_MIN_MAPZ),
                     2.0 * W_MAX_MAPZ))
+    return (limited, w_top) if return_pre_escape else limited
 
 
 def _omega_interp(mid, pe0_old, pe3_om, om_in, km: int):
@@ -1448,7 +1467,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                            last_step=True,
                            hydrostatic=True, adiabatic=True, consv=0.0,
                            w=None, delz=None, ws=None, kord_wz=9,
-                           w_limiter=False, rdgas=None, grav=None,
+                           w_limiter=False, w_limiter_heat_return=True, rdgas=None, grav=None,
                            fill=False, do_sat_adj=False, do_inline_mp=False,
                            do_adiabatic_init=False, defer_close=False):
     """``Lagrangian_to_Eulerian`` for ONE face (fv_mapz.F90:62-1080).
@@ -1496,6 +1515,18 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
     remap the winds against a stale ring and the error will look like a
     boundary-row physics defect.
 
+    KNOWN DIFFERENCE vs FV3 (#2857): with ``w_limiter_heat_return=True``
+    (default), return the signed limiter KE change as uniform physical-T
+    heat within its source column, using dry cv=cp-rdgas even for virtual
+    moisture. False is the static reference/no-heat path. The limiter's
+    existing kinks, spill ordering and momentum sink are unchanged. #2857
+    reports C384 L64/24 h: 2.56e12 J removed (5.8e-8 W/m²), C192: zero;
+    these are inherited issue measurements, not new trajectory differences.
+    Its top escape never fired; firing losses are not bounded by that run.
+    Output-only budgets record the escape momentum/KE and stored-minus-KE
+    energy residual. fp32 heat can round away; no reservoir or promotion is
+    introduced. This lane has no MOIST_CAPPA / moist-cv switch.
+
     ``pt`` enters as virtual POTENTIAL temperature and leaves as ``T``
     (``last_step``) or back as ``theta_v`` (``:994-1002``).
     """
@@ -1532,7 +1563,8 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                          f"tracers")
     for kt in kords_tr:
         ppm_profile_is_unported(kt)
-    if r_vir != 0.0 and last_step:
+    if r_vir != 0.0 and (last_step or (not hydrostatic and w_limiter
+                                              and w_limiter_heat_return)):
         # :975 divides by (1 + r_vir*q(...,sphum)) using the EXPLICIT
         # `sphum` DUMMY ARGUMENT declared at :80 -- guessing tracer 0
         # would silently divide by the wrong species.
@@ -1563,7 +1595,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                 f"fv_mapz.F90:975 uses the explicit sphum argument, and "
                 f"assuming tracer 0 divides by the wrong species. Got "
                 f"{_si_in!r}.")
-        if not hydrostatic and adiabatic:
+        if last_step and not hydrostatic and adiabatic:
             # fv_mapz.F90:985 -- on the NON-hydrostatic arm the closing
             # T_v -> T conversion sits inside `if (.not. adiabatic)`, so
             # with adiabatic=.true. the oracle does NOT convert at all
@@ -1695,6 +1727,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
             q_out.append(unpad1(q2))
 
     ww = None
+    limiter_energy = limiter_residual = escape_momentum = escape_energy = None
     if not hydrostatic:
         # :347-355 -- w in LINEAR p; kord_wz=9 selects iv=-2, whose bottom
         # BC is the D-stage surface velocity ws.
@@ -1705,7 +1738,36 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
         dzw = unpad1(map1_ppm(pe1, pad1(dzw), pe2, km, km, 1, abs_kord_tm))
         dzw = -dzw * delp_w                                  # :361-365
         if w_limiter:                                        # :368-418
-            ww = _w_limiter_column(ww, delp_w, km)
+            if w_limiter_heat_return:
+                wb = ww
+                ww, w_pre_escape = _w_limiter_column(
+                    wb, delp_w, km, return_pre_escape=True)
+                # Positive D is KE removed (w positive upward); add exactly
+                # that signed energy to internal energy in this column.
+                loss = jnp.sum(0.5 * delp_w * (wb - ww) * (wb + ww), axis=1)
+                cv = cp - rdgas
+                dT = loss / (cv * jnp.sum(delp_w, axis=1))
+                factor = (1.0 if r_vir == 0.0 else
+                          1.0 + r_vir * q_out[int(sphum_index)])
+                before_heat = ptw
+                ptw = ptw + factor * dT[:, None]
+                # Budget arithmetic may promote, prognostic arithmetic must
+                # retain the uniform input dtype, including strict fp32.
+                acc = conservation_accumulator(ptw)
+                dp_acc = delp_w.astype(acc)
+                wb_acc, wa_acc = wb.astype(acc), ww.astype(acc)
+                D = jnp.sum(0.5 * dp_acc * (wb_acc - wa_acc)
+                            * (wb_acc + wa_acc), axis=1)
+                stored = jnp.sum(dp_acc * cv * (
+                    (ptw.astype(acc) - before_heat.astype(acc)) / factor), axis=1)
+                limiter_energy = D / grav
+                limiter_residual = (stored - D) / grav
+                top_b, top_a = w_pre_escape.astype(acc), wa_acc[:, 0]
+                escape_momentum = dp_acc[:, 0] * (top_b - top_a) / grav
+                escape_energy = (0.5 * dp_acc[:, 0] * (top_b - top_a)
+                                 * (top_b + top_a) / grav)
+            else:
+                ww = _w_limiter_column(ww, delp_w, km)
 
     pk_w = unpad1(pk2)                                       # :424-428
     omw = None
@@ -1802,7 +1864,15 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
 
     return LagrangianToEulerianOut(
         pe=pe_o, peln=peln_o, pk=pk_o, pkz=pkz_o, delp=delp_o, pt=pt_o,
-        u=u_o, v=v_o, ps=ps_o, q=q_o, omga=omga_o, w=w_o, delz=delz_o)
+        u=u_o, v=v_o, ps=ps_o, q=q_o, omga=omga_o, w=w_o, delz=delz_o,
+        w_limiter_energy=(None if limiter_energy is None else
+                          _cols_ij(limiter_energy, n, n)),
+        w_limiter_energy_residual=(None if limiter_residual is None else
+                                   _cols_ij(limiter_residual, n, n)),
+        w_limiter_escape_momentum=(None if escape_momentum is None else
+                                   _cols_ij(escape_momentum, n, n)),
+        w_limiter_escape_energy=(None if escape_energy is None else
+                                 _cols_ij(escape_energy, n, n)))
 
 
 # ---------------------------------------------------------------------------
@@ -1879,7 +1949,7 @@ map1_q2_jit = make_map1_q2_jit()
 _L2E_STATIC = (
     "ptop", "akap", "cp", "r_vir", "km", "n", "ng", "kord_mt", "kord_tm",
     "kord_tr", "sphum_index", "last_step", "hydrostatic", "adiabatic",
-    "consv", "kord_wz", "w_limiter", "rdgas", "grav", "fill",
+    "consv", "kord_wz", "w_limiter", "w_limiter_heat_return", "rdgas", "grav", "fill",
     "do_sat_adj", "do_inline_mp", "do_adiabatic_init")
 
 

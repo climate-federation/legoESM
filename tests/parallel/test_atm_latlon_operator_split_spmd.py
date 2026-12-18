@@ -378,3 +378,110 @@ def test_each_band_gets_its_own_cell_areas():
     assert float(np.max(np.abs(q_s - np.asarray(carry.q_v)))) > 0.0
     worst = float(np.max(np.abs(q_b - q_s)))
     assert worst < 1e-11, f"q_v sharded vs serial {worst:.3e} (band areas wrong)"
+
+
+def _trisk_energy(carry, grid, sigma, u_face, v_full):
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        latlon_face_ke_weights)
+    from legoesm.core.conservation import dycore_column_energy
+    A_u, A_v = latlon_face_ke_weights(grid)
+    area = jnp.asarray(grid.area)
+    ke = latlon_trisk_kinetic_energy(jnp.asarray(u_face), jnp.asarray(v_full),
+                                     A_u, A_v, area)
+    p_s = jnp.asarray(carry.p_s)
+    ph = sigma.pressure_at_half(p_s) if hasattr(sigma, "pressure_at_half") \
+        else p_s[..., None] * jnp.asarray(sigma.sigma_half)
+    e = dycore_column_energy(jnp.asarray(carry.T), ke,
+                             ph[..., 1:] - ph[..., :-1],
+                             jnp.asarray(carry.phis), p_s)
+    return float(jnp.sum(area * e))
+
+
+def test_persistent_face_carry_as83_fixer_window_is_decomposition_invariant():
+    """Native face carry (persistent_cgrid) under the default Arakawa-Suarez
+    core with the energy fixer and the dry-mass fixer on (codex merge review
+    MEDIUMs): the step builds and runs on 4 lat bands (the extra cut-face
+    halo exchange of the TRiSK return) and its TRiSK energy change matches
+    serial -- the carry keeps each band's LOWER v faces, and the driver
+    returns the energy of the cut-face copy it drops and of the dry-mass
+    correction in the TRiSK norm.  The state carries a +U/-U face mode (zero
+    cell-centre wind, nonzero TRiSK KE) and a mass deficit so the mass fixer
+    acts."""
+    mesh = _mesh()
+    model, statics, carry, forcing = _build_harness(energy_fixer=True)
+    assert model.config.vertical_form.startswith("as83")
+    rng = np.random.default_rng(7)
+    u_f = 5.0 * rng.standard_normal((N_LAT, N_LON + 1, NLEV))
+    u_f += 3.0 * (-1.0) ** np.arange(N_LON + 1)[None, :, None]
+    u_f[:, -1] = u_f[:, 0]
+    v_low = 5.0 * rng.standard_normal((N_LAT, N_LON, NLEV))
+    v_low[0] = 0.0                                   # south pole wall
+    carry = carry._replace(u=jnp.asarray(u_f), v=jnp.asarray(v_low),
+                           target_mass=carry.target_mass * (1.0 + 1e-4))
+    sigma = model.sigma_coord
+    grid = model.grid
+
+    def full_v(c):
+        v = np.asarray(c.v)
+        return np.concatenate([v, np.zeros_like(v[:1])], 0)
+
+    E0 = _trisk_energy(carry, grid, sigma, carry.u, full_v(carry))
+    step_s = make_sharded_operator_split_step(
+        model, None, statics, fix_mass=True, rad_update_steps=1,
+        start_day=0.0, persistent_cgrid=True)
+    step_b = make_sharded_operator_split_step(
+        model, mesh, statics, fix_mass=True, rad_update_steps=1,
+        start_day=0.0, persistent_cgrid=True)
+    c_s = step_s(carry, forcing)
+    c_b = step_b(shard_operator_split_carry(carry, mesh),
+                 shard_operator_split_forcing(forcing, mesh))
+    rep = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+    c_b = jax.tree.map(lambda x: np.asarray(jax.device_put(x, rep)), c_b)
+    dE_s = _trisk_energy(c_s, grid, sigma, c_s.u, full_v(c_s)) - E0
+    dE_b = _trisk_energy(c_b, grid, sigma, c_b.u, full_v(c_b)) - E0
+    print(f"\ndE serial {dE_s:.6e}  bands {dE_b:.6e}  |E0| {abs(E0):.3e}")
+    assert abs(dE_s) > 0.0
+    # Measured 2026-11-29: |dE_b - dE_s| = 4.8e11 J = 3e-13 |E0|, the same
+    # with and without the cut-copy return (the AS83 band step's two copies
+    # of a cut face agree to ~1e9 J of KE here); it is the FV-PPM cut
+    # residual of T feeding the column physics, not an energy leak.
+    assert abs(dE_b - dE_s) < 1e-11 * abs(E0), (dE_b - dE_s) / E0
+    np.testing.assert_allclose(np.asarray(c_b.T), np.asarray(c_s.T),
+                               rtol=1e-6, atol=1e-6)
+
+
+def test_persistent_face_carry_forwards_the_cut_return(monkeypatch):
+    """Wiring (codex merge review LOW): the driver forwards the
+    ``_native_face_energy_return`` cut deficit to the fixer -- an injected
+    uniform deficit C [J/m^2] warms the step's T by C * area / (c_pd * mass)
+    relative to the uninjected step (serial path, same ``_one_step``)."""
+    import legoesm.driver.sharded_operator_split_step as S
+    model, statics, carry, forcing = _build_harness(energy_fixer=True)
+    rng = np.random.default_rng(7)
+    u_f = 5.0 * rng.standard_normal((N_LAT, N_LON + 1, NLEV))
+    u_f[:, -1] = u_f[:, 0]
+    v_low = 5.0 * rng.standard_normal((N_LAT, N_LON, NLEV))
+    v_low[0] = 0.0
+    carry = carry._replace(u=jnp.asarray(u_f), v=jnp.asarray(v_low))
+
+    def run():
+        step = make_sharded_operator_split_step(
+            model, None, statics, fix_mass=True, rad_update_steps=1,
+            start_day=0.0, persistent_cgrid=True)
+        return np.asarray(step(carry, forcing).T)
+    T_ref = run()
+    C = 1.0e5
+    orig = S._native_face_energy_return
+    monkeypatch.setattr(S, "_native_face_energy_return",
+                        lambda *a: (orig(*a)[0], orig(*a)[1] + C))
+    T_inj = run()
+    area = np.asarray(model.grid.area)
+    ps = np.asarray(carry.p_s)
+    mass = float(np.sum(area * ps)) / constants.g        # sigma: sum dp = p_s
+    want = C * float(np.sum(area)) / (constants.c_pd * mass)
+    # the uniform fixer warming reaches T (downstream column physics / the
+    # saturation adjustment act nonlinearly on a few cells; the mass is the
+    # pre-fix one, ~1 % off): the median cell carries it
+    np.testing.assert_allclose(np.median(T_inj - T_ref), want, rtol=0.02)

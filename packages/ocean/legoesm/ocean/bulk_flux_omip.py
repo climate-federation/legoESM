@@ -959,7 +959,6 @@ class NemoStandaloneK0StepResult(NamedTuple):
 
 class NemoORCA2SI3Card(NamedTuple):
     """Resolved static selectors/fields for the NEMO ORCA2+SI3 recipe."""
-
     ocean: object
     ice: object
     stress_lbc: NemoTStressLbcPlan
@@ -985,6 +984,7 @@ class NemoORCA2SI3Card(NamedTuple):
     precip_factor: object
     evap_factor: object
     nb_iter: int
+    numerics: str | None = None
 
 
 class NemoORCA2SI3Forcing(NamedTuple):
@@ -1956,7 +1956,7 @@ def nemo_orca2_si3_coupled_step(
     next_shortwave_fraction = _nemo_orca2_k0_next_fraqsr_compiled(
         card.ocean.recipe.z_coord,
         get_policy(),
-        None,  # the coupled card is built for no numerics mode
+        card.numerics,
         card.ocean.recipe.model_config.physics.shortwave_penetration,
         state.eta.data,
         ocean_exit.eta.data,

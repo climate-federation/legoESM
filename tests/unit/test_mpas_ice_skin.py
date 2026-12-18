@@ -867,3 +867,153 @@ def test_coupled_marker_keeps_the_auto_skin_off():
         assert d._input_config.ice_skin_prognostic is want
         assert d.config.sea_ice_albedo_scheme == (
             "maykut_untersteiner" if want else "constant")
+
+
+_MPAS_SKIN_CACHE_CHECK = r'''
+import json, sys
+from pathlib import Path
+import numpy as np
+from scipy.io import netcdf_file
+import jax
+jax.config.update("jax_enable_x64", True)
+from legoesm import constants
+from legoesm.driver.config import (
+    DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
+)
+from legoesm.driver.model_driver import ModelDriver
+
+out = Path(sys.argv[1])
+mode = sys.argv[2]
+dt = 600.0
+
+if mode == "fp64_split":
+    lsm_path = out / "lsm.nc"
+    lat = np.linspace(-75.0, 75.0, 8, dtype=np.float64)
+    lon = np.linspace(0.0, 315.0, 8, dtype=np.float64)
+    lsm = np.zeros((8, 8), dtype=np.float64)
+    lsm[3:6, 2:5] = 1.0
+    with netcdf_file(str(lsm_path), "w") as f:
+        f.createDimension("lat", 8)
+        f.createDimension("lon", 8)
+        f.createVariable("lat", "d", ("lat",))[:] = lat
+        f.createVariable("lon", "d", ("lon",))[:] = lon
+        f.createVariable("lsm", "d", ("lat", "lon"))[:] = lsm
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="voronoi", resolution=2, nlev=5,
+                        vertical_coord="sigma"),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="mpas",
+                            dt=dt),
+        output=OutputConfig(output_dir=str(out), diag_days=0,
+                            checkpoint_days=0),
+        days=3 * dt / 86400.0, dataset="analytical", precision="fp64",
+        distributed=False, n_devices=1, radiation="gray", turbulence="clubb",
+        convection="none", microphysics="none", gravity_wave_drag="none",
+        cloud_scheme="none", land_mask_path=str(lsm_path),
+        use_multilayer_land=True, land_beta_soil=True,
+        land_surface_scheme="simple_seb", land_params_refresh=False,
+        ice_skin_prognostic=True, sea_ice_flux_split=True,
+    )
+    d = ModelDriver(cfg, output_dir=str(out))
+    d.setup()
+    status = d.run(compiled=True)
+    skin = d._ice_T_skin
+    print("RESULT " + json.dumps({
+        "status": status,
+        "state_dtype": str(d.state.T.data.dtype),
+        "skin_dtype": str(skin.dtype),
+        "skin_weak_type": bool(skin.aval.weak_type),
+    }))
+elif mode in ("fp32_cold", "fp32_resume_f64"):
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="voronoi", resolution=2, nlev=5,
+                        vertical_coord="sigma"),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="mpas",
+                            dt=dt),
+        output=OutputConfig(output_dir=str(out), diag_days=0,
+                            checkpoint_days=0),
+        days=3 * dt / 86400.0, dataset="analytical", precision="fp32",
+        distributed=False, n_devices=1, radiation="gray", turbulence="none",
+        convection="none", microphysics="none", gravity_wave_drag="none",
+        cloud_scheme="none", ice_skin_prognostic=True,
+    )
+    d = ModelDriver(cfg, output_dir=str(out))
+    d.setup()
+    if mode == "fp32_resume_f64":
+        ncell = int(d.state.T.data.shape[0])
+        d._carry_aux = {
+            "ice_T_skin": np.full(ncell, constants.T_freeze_ocean,
+                                  dtype=np.float64),
+        }
+    status = d.run(compiled=True)
+    skin = d._ice_T_skin
+    print("RESULT " + json.dumps({
+        "status": status,
+        "state_dtype": str(d.state.T.data.dtype),
+        "skin_dtype": str(skin.dtype),
+        "skin_weak_type": bool(skin.aval.weak_type),
+    }))
+'''
+
+
+def _run_skin_cache_probe(tmp_path, mode: str):
+    import json
+    import os
+    import re
+    import subprocess
+    import sys
+    out = tmp_path / mode
+    out.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("SLURM_", "PMI", "PMIX", "OMPI_"))}
+    env.update(
+        JAX_ENABLE_X64="1",
+        JAX_PLATFORMS="cpu",
+        JAX_EXPLAIN_CACHE_MISSES="1",
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", _MPAS_SKIN_CACHE_CHECK, str(out), mode],
+        env=env, capture_output=True, text=True, timeout=600,
+    )
+    combined = r.stdout + "\n" + r.stderr
+    assert r.returncode == 0, combined[-3000:]
+    res = json.loads(r.stdout.split("RESULT ", 1)[1].splitlines()[0])
+
+    def _miss_count(fn_name: str) -> int:
+        # Matches both initial ("never seen function:\n    <fn_name>") and
+        # subsequent ("for <fn_name> defined at") JAX cache-miss messages.
+        pat = (rf"(?:never seen function:\s+{re.escape(fn_name)}\b"
+               rf"|for {re.escape(fn_name)} defined at)")
+        return len(re.findall(pat, combined))
+
+    return res, combined, _miss_count
+
+
+def test_mpas_ice_skin_cold_start_strong_dtype_no_recompile(tmp_path):
+    """Cold-start MPAS ice_T_skin must carry explicit storage dtype
+    (weak_type=False) so _step_jit, mpas_surface_anchors, and advance_ice_skin
+    each record a single tracing cache miss instead of missing again after
+    step 0 promotes a weak-typed seed to strong."""
+    res, log, miss_count = _run_skin_cache_probe(tmp_path, "fp64_split")
+    assert res["status"] == "COMPLETED"
+    assert res["skin_dtype"] == res["state_dtype"] == "float64"
+    assert res["skin_weak_type"] is False
+    assert "weak_type=True" not in log
+    assert miss_count("_step_jit") == 1, log[-3000:]
+    assert miss_count("mpas_surface_anchors") == 1, log[-3000:]
+    assert miss_count("advance_ice_skin") == 1, log[-3000:]
+
+
+@pytest.mark.parametrize("mode", ["fp32_cold", "fp32_resume_f64"])
+def test_mpas_ice_skin_fp32_matches_storage_dtype_no_recompile(tmp_path, mode):
+    """Under JAX_ENABLE_X64=1 with precision='fp32', both cold-start seeding
+    and adopting a staged float64 checkpoint skin from _carry_aux must use the
+    state's float32 storage dtype (weak_type=False) without triggering a step-1
+    tracing cache miss."""
+    res, log, miss_count = _run_skin_cache_probe(tmp_path, mode)
+    assert res["status"] == "COMPLETED"
+    assert res["skin_dtype"] == res["state_dtype"] == "float32"
+    assert res["skin_weak_type"] is False
+    assert "weak_type=True" not in log
+    assert miss_count("_step_jit") == 1, log[-3000:]
+    assert miss_count("mpas_surface_anchors") == 1, log[-3000:]
+    assert miss_count("advance_ice_skin") == 1, log[-3000:]

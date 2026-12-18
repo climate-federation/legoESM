@@ -633,7 +633,8 @@ def test_mpas_config_default_and_dispatch():
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig,
     )
-    assert MPASPrimitiveEquationConfig().vert_advection_scheme == "upwind"
+    # conservative SB is the production default since 2026-11-28
+    assert MPASPrimitiveEquationConfig().vert_advection_scheme == "sb"
     assert (MPASPrimitiveEquationConfig(vert_advection_scheme="van_leer")
             .vert_advection_scheme == "van_leer")
 
@@ -659,7 +660,7 @@ def test_mpas_tendencies_reject_unknown_and_hybrid():
 def test_driver_config_and_validate_strict():
     from legoesm.driver.config import DycoreConfig, ExperimentConfig
 
-    assert DycoreConfig().mpas_vert_advection_scheme == "upwind"
+    assert DycoreConfig().mpas_vert_advection_scheme == "sb"   # default since 2026-11-28
     base = dict(discretization="mpas", model_type="hydrostatic")
     ok = ExperimentConfig(
         dycore=DycoreConfig(mpas_vert_advection_scheme="van_leer", **base),
@@ -802,10 +803,11 @@ def test_mpas_tendencies_default_unchanged_and_van_leer_moves_all_three_paths():
     """End-to-end on a real MPAS state (codex round 1, P2): the earlier
     dispatch test passed ``state=None`` and so only exercised the guard.
 
-    Pins that (a) the DEFAULT config is bit-identical to an explicit "upwind"
-    config through the whole tendency, and (b) selecting "van_leer" changes
-    ALL THREE transported quantities the one selector is documented to
-    cover — theta (dT_dt), the tracers, and the edge winds (du_dt).
+    Pins that (a) the DEFAULT config is bit-identical to an explicit "sb"
+    config (the default since 2026-11-28) through the whole tendency, and (b)
+    selecting "van_leer" changes, relative to "upwind", ALL THREE transported
+    quantities the one selector is documented to cover — theta (dT_dt), the
+    tracers, and the edge winds (du_dt).
     """
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig,
@@ -814,17 +816,20 @@ def test_mpas_tendencies_default_unchanged_and_van_leer_moves_all_three_paths():
     mesh, state = _mpas_state_and_mesh()
     coord = _coord()
     base = MPASPrimitiveEquationConfig()
-    assert base.vert_advection_scheme == "upwind"
+    assert base.vert_advection_scheme == "sb"
     t_def = mpas_pe_tendencies(state, mesh, coord, base, vertical_form="legacy")
-    t_up = mpas_pe_tendencies(
-        state, mesh, coord, base._replace(vert_advection_scheme="upwind"), vertical_form="legacy")
+    t_sb = mpas_pe_tendencies(
+        state, mesh, coord, base._replace(vert_advection_scheme="sb"), vertical_form="legacy")
     t_vl = mpas_pe_tendencies(
         state, mesh, coord, base._replace(vert_advection_scheme="van_leer"), vertical_form="legacy")
 
-    assert jnp.array_equal(t_def.dT_dt.data, t_up.dT_dt.data)
-    assert jnp.array_equal(t_def.du_dt.data, t_up.du_dt.data)
+    assert jnp.array_equal(t_def.dT_dt.data, t_sb.dT_dt.data)
+    assert jnp.array_equal(t_def.du_dt.data, t_sb.du_dt.data)
     assert jnp.array_equal(t_def.tracer_tendencies["q_v"].data,
-                           t_up.tracer_tendencies["q_v"].data)
+                           t_sb.tracer_tendencies["q_v"].data)
+    # van_leer is measured against the first-order upwind option
+    t_def = mpas_pe_tendencies(
+        state, mesh, coord, base._replace(vert_advection_scheme="upwind"), vertical_form="legacy")
 
     for name, a, b in (
             ("dT_dt (theta path)", t_def.dT_dt.data, t_vl.dT_dt.data),

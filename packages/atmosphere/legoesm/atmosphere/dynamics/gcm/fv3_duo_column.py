@@ -114,7 +114,8 @@ class FV3DuoColumnModel:
                  conservative_tracer_clamp: bool = True,
                  energy_consistent_moisture_clip: bool = False,
                  energy_fixer: bool = False,
-                 momentum_budget_diag: bool = False):
+                 momentum_budget_diag: bool = False,
+                 water_mass_slots=None):
         if dyn.window_layout is not None and dyn.window_layout.nb == 6:
             raise NotImplementedError(
                 "FV3DuoColumnModel: kt=1 windows stack like six faces, so a "
@@ -126,6 +127,9 @@ class FV3DuoColumnModel:
                 "hydrostatic pressures (p_var_hydrostatic); NH is not wired")
         self.dyn = dyn
         self.config = dyn.config
+        # tracer slots (< nwat) that are water MASS: the microphysics
+        # scheme's declaration (P3 reuses snow/graupel for rime); None = all
+        self.water_mass_slots = water_mass_slots
         self.grid = dyn.grid
         self.n, self.ng, self.km = dyn.grid.n, dyn.grid.ng, dyn.config.km
         names = tuple(DUO_COLUMN_TRACER_NAMES if tracer_names is None
@@ -652,24 +656,33 @@ class FV3DuoColumnModel:
         :func:`legoesm.core.conservation.energy_fixer_dT`, which restores
         the column energy (``dycore_column_energy``, cell-centre KE of the
         physics-facing A-grid winds, ``dp`` from the hybrid coordinate) of
-        ``bundle_pre``.  Reductions over every column (GSPMD-global)."""
+        ``bundle_pre``.  Reductions over every column (GSPMD-global).
+
+        The per-column deficit ``e_pre - e_post`` is formed BEFORE the
+        global reduction (as ``gridded_energy_fixer_dT`` does): the two
+        global totals agree to ~3e-8, so differencing them amplified one
+        ulp of the layout-dependent reduction order ~3e7x into ``dT``
+        (1e-8 relative per step), which grew a 1e-14 seed to 6.5e-11 of
+        peak in a day (C24 km5 dt 1920: windows vs one device, and a
+        perturbed IC on one device, both; 1.5e-12 without the fixer and
+        with this form)."""
         from legoesm.core.conservation import (
             conservation_accumulator, dycore_column_energy, energy_fixer_dT)
         acc = conservation_accumulator()
         area = jnp.asarray(self.mesh.areaCell, dtype=acc)
 
-        def _sums(cols):
+        def _col(cols):
             ph = self.sigma_coord.pressure_at_half(cols.p_s.data)
             dp = ph[..., 1:] - ph[..., :-1]
             ke = 0.5 * (cols.u.data ** 2 + cols.v.data ** 2)
             e = dycore_column_energy(cols.T.data, ke, dp, cols.phis.data,
                                      cols.p_s.data)
-            m = jnp.sum(dp.astype(acc), axis=-1) / constants.g
-            return jnp.sum(e * area), jnp.sum(m * area)
+            return e, jnp.sum(dp.astype(acc), axis=-1) / constants.g
 
-        e0, _ = _sums(self._view3(bundle_pre)[0])
-        e1, m1 = _sums(cols)
-        dT = energy_fixer_dT(e0, e1, m1)
+        e0, _ = _col(self._view3(bundle_pre)[0])
+        e1, m1 = _col(cols)
+        dT = energy_fixer_dT(jnp.sum((e0 - e1) * area), 0.0,
+                             jnp.sum(m1 * area))
         ci = slice(self.ng, self.ng + self.n)
         st = dict(faces["state"])
         st["pt"] = jnp.asarray(st["pt"]).at[:, ci, ci].add(
@@ -746,7 +759,9 @@ class FV3DuoColumnModel:
             st_in, faces["press"], list(faces["q"]), view,
             self._tab, self._wv6, u_dt_c, v_dt_c, t_dt_c, q_dt_c, dt=dt,
             n=self.n, ng=self.ng, km=self.km, ptop=self.dyn.ptop,
-            akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat)
+            akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat,
+            water_mass=(None if self.water_mass_slots is None else
+                        tuple(i for i in self.water_mass_slots if i < self.nwat)))
         q = self._positivity(st, q)
         new_bundle = self._rejoin(bundle, faces, st, press, q)
         sfc = (getattr(tend, "sw_net_sfc", None),

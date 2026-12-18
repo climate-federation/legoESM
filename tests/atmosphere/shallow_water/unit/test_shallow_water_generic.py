@@ -204,5 +204,8 @@ def test_traced_grid_falls_back_to_free_function_ops(cname, grid, monkeypatch):
     with monkeypatch.context() as m:
         _force_free_function_ops(m)
         eager = gen.cgrid_latlon_sw_tendencies(state, grid, cfg, DT_LL)
+    # 1e-12, not TEND_RTOL: the default energy vorticity term / TRiSK KE use
+    # face metrics derived from the operators (a latitude cumsum + 1/gradient),
+    # which XLA reassociates differently under jit than eagerly (1.3e-13 seen).
     for a, b in zip(traced, eager):
-        assert _rel(a, b) <= TEND_RTOL
+        assert _rel(a, b) <= 1e-12

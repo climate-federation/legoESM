@@ -382,6 +382,45 @@ class TestFV3DuoDynamicsModel:
         assert float(np.abs(np.asarray(out["state"]["w"])).max()) > 0.0
 
 
+    def test_nh_moist_with_zero_water_is_bitwise_the_dry_run(self, bundle):
+        """fv_dynamics.F90:295-341 recomputes the NH ``pkz`` from the
+        step-entry state on EVERY call and on BOTH ``moist_phys`` arms
+        (:314 moist, :336 dry), so with every water species 0 the moist
+        NH run IS the dry NH run -- every carried leaf, bitwise, over
+        several steps.  The old lane recomputed only on the moist arm
+        and let the dry arm trust the carried pkz (p_var's eager build /
+        the previous remap's, fv_mapz.F90:481, different association):
+        delp then differed by ~6e-11 from the first step on."""
+        from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+            FV3DuoConfig,
+            FV3DuoDynamicsModel,
+        )
+        dry = FV3DuoDynamicsModel(
+            bundle, FV3DuoConfig(km=KM, n_split=2, hydrostatic=False,
+                                 moist=False))
+        wet = FV3DuoDynamicsModel(
+            bundle, FV3DuoConfig(km=KM, n_split=2, hydrostatic=False,
+                                 moist=True))
+        # anti-vacuity: the two runs take the dry and the moist arm
+        assert dry.zvir == 0.0 and wet.zvir != 0.0
+        ic = dry.dcmip16_initial_state()
+        ic["q"] = [jnp.zeros_like(x) for x in ic["q"]]
+        sd = sw = ic
+        for step in range(3):
+            sd, sw = dry.step(sd, BDT), wet.step(sw, BDT)
+            pd = jax.tree_util.tree_flatten_with_path(sd)
+            pw = jax.tree_util.tree_flatten_with_path(sw)
+            assert pd[1] == pw[1]
+            for (path, a), (_, b) in zip(pd[0], pw[0]):
+                a, b = np.asarray(a), np.asarray(b)
+                assert a.dtype == b.dtype and a.tobytes() == b.tobytes(), (
+                    f"step {step + 1}: {jax.tree_util.keystr(path)} "
+                    f"moist(q=0) != dry, max|d|="
+                    f"{float(np.abs(a - b).max()):.3e}")
+        # anti-vacuity: the run actually moved
+        assert float(np.abs(np.asarray(sd["state"]["delp"])
+                            - np.asarray(ic["state"]["delp"])).max()) > 0.0
+
     def test_moist_arm_routes_zvir_into_ic_and_step(self, bundle):
         """``moist=True`` = the oracle's zvir with tracer 0 as humidity:
         (1) the IC's pt is the dry IC's pt divided by (1 + zvir*q) on
@@ -393,6 +432,7 @@ class TestFV3DuoDynamicsModel:
             FV3DuoConfig,
             FV3DuoDynamicsModel,
             duo_sw_deck,
+            resolve_pgrad_beta,
         )
         from legoesm.core.fv3_dynamics import make_fv_dynamics_step_jit
         from legoesm.grids.fv3_native_gridstruct import (
@@ -422,7 +462,10 @@ class TestFV3DuoDynamicsModel:
             cfg=duo_sw_deck(**{k: getattr(wet.config, k) for k in (
                 "nord", "d4_bg", "sponge_del2_top_layers",
                 "sponge_del2_top_factor", "sponge_d2_top")}),
-            zvir=wet.zvir, sphum_index=0)
+            zvir=wet.zvir, sphum_index=0,
+            # the model's resolved PG off-centering (production 0.4,
+            # user approved 2026-11-28; FV3DuoConfig.beta)
+            beta=resolve_pgrad_beta(wet.config))
         ref = core(ic_w["state"], ic_w["press"], ic_w["q"], BDT,
                    ic_w["omga"], ic_w["nh"])
         for nm in ("delp", "pt", "u", "v"):
@@ -541,11 +584,17 @@ class TestComponentFactoryDispatch:
         from legoesm.grids.vertical import create_sigma_coordinate
         base = _fv3_duo_config()
         oracle = base._replace(dycore=base.dycore._replace(
-            fv3_duo_nord=2, fv3_duo_d4_bg=0.12, fv3_duo_sponge_layers=0))
+            fv3_duo_nord=2, fv3_duo_d4_bg=0.12, fv3_duo_vtdm4=0.12,
+            fv3_duo_sponge_layers=0))
         oracle.validate_strict()
         model = create_atmosphere_dycore(oracle, create_cubed_sphere(N),
                                          create_sigma_coordinate(KM))
-        assert {k: getattr(model.config, k) for k in ORACLE_DAMPING} == ORACLE_DAMPING
+        # the five DAMPING fields; the driver has no PG-beta knob, so a
+        # driver-built model runs the production beta (0.4, user approved
+        # 2026-11-28), not the oracle deck's 0.0 -- asserted, not hidden
+        damping = {k: v for k, v in ORACLE_DAMPING.items() if k != "beta"}
+        assert {k: getattr(model.config, k) for k in damping} == damping
+        assert model.config.beta is None
         sponge = base._replace(dycore=base.dycore._replace(
             fv3_duo_sponge_layers=1, fv3_duo_sponge_factor=4.0,
             fv3_duo_sponge_d2_top=0.01))
@@ -558,6 +607,18 @@ class TestComponentFactoryDispatch:
             create_atmosphere_dycore(
                 base._replace(dycore=base.dycore._replace(hyperdiff_scale=2.0)),
                 create_cubed_sphere(N), create_sigma_coordinate(KM))
+
+    @pytest.mark.parametrize("enabled", [False, True])
+    def test_limiter_heat_return_reaches_nh_factory(self, enabled):
+        from legoesm.driver.component_factory import create_atmosphere_dycore
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        from legoesm.grids.vertical import create_sigma_coordinate
+        base = _fv3_duo_config(model_type="nonhydrostatic")
+        cfg = base._replace(dycore=base.dycore._replace(
+            w_limiter_heat_return=enabled))
+        model = create_atmosphere_dycore(cfg, create_cubed_sphere(N),
+                                        create_sigma_coordinate(KM))
+        assert model.config.w_limiter_heat_return is enabled
 
     def test_kessler_hydrostatic_constructs(self):
         """hydro + microphysics='kessler' (alone) passes the wall and
@@ -1369,7 +1430,12 @@ def test_wall_default_surface_is_frozen():
 # and is in _FV3_DUO_AUTO_RESOLVED, so it passes only at that value and
 # True is refused (test_auto_fields_pass_at_their_resolved_value_only).
 # Nothing MOVED; the allow-list is unchanged.
-_WALL_SURFACE_SHA256 = "1a2e7c317d6785f2d329d165791faf033fd9f70fd5885917530d5ac00c6796dc"
+# #2857: the inherited literal already fails on baseline 65eb52f294.
+# CPU SLURM checks compare every row: current surface = actual baseline
+# surface + only dycore.w_limiter_heat_return=True. Historical drift is
+# recorded, not re-approved. False is allowed and routed to both model
+# constructors and both remap execution paths.
+_WALL_SURFACE_SHA256 = "e81a2d4dd08200294a648baa72b9a2d64ef8664b6795ef9acad4967ca37c1024"
 
 
 def test_wall_leaf_types_are_scalar():
@@ -1538,3 +1604,38 @@ class TestTerminatorTracers:
         for iq in range(2):
             np.testing.assert_array_equal(np.asarray(ic["q"][iq]),
                                           np.asarray(plain["q"][iq]))
+
+
+def test_hydrostatic_logp_option_reaches_the_step(bundle):
+    """FV3DuoConfig.hydrostatic_logp (Lin 1997 sec. 3 log-p hydrostatic PGF
+    OPTION, user decision 2026-11-27): default False; explicit False routes
+    to the default step bit for bit (legacy identity vs the pre-option code:
+    the cube rest_state_topo matrix row is bit-identical branch vs base);
+    True changes the winds (the flag reaches one_grad_p,
+    not merely stored); NH + the option is refused."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig,
+        FV3DuoDynamicsModel,
+    )
+    assert FV3DuoConfig._field_defaults["hydrostatic_logp"] is False
+    m_def = FV3DuoDynamicsModel(bundle, FV3DuoConfig(km=KM, n_split=2))
+    m_off = FV3DuoDynamicsModel(bundle, FV3DuoConfig(
+        km=KM, n_split=2, hydrostatic_logp=False))
+    m_on = FV3DuoDynamicsModel(bundle, FV3DuoConfig(
+        km=KM, n_split=2, hydrostatic_logp=True))
+    ic = m_def.dcmip16_initial_state()
+    a, b, c = (m.step(ic, BDT) for m in (m_def, m_off, m_on))
+    for k in ("u", "v", "delp", "pt"):
+        assert np.array_equal(np.asarray(a["state"][k]),
+                              np.asarray(b["state"][k]), equal_nan=True), k
+    for k in ("u", "v"):
+        fa, fc = np.asarray(a["state"][k]), np.asarray(c["state"][k])
+        assert np.array_equal(np.isfinite(fa), np.isfinite(fc)), k
+        assert np.isfinite(fc).sum() > 0.5 * fc.size, k
+    du = np.nanmax(np.abs(np.asarray(c["state"]["u"])
+                          - np.asarray(a["state"]["u"])))
+    assert du > 1e-9, du
+    m_nh = FV3DuoDynamicsModel(bundle, FV3DuoConfig(
+        km=KM, n_split=2, hydrostatic=False, hydrostatic_logp=True))
+    with pytest.raises(ValueError, match="hydrostatic_logp"):
+        m_nh.step(m_nh.dcmip16_initial_state(), BDT)

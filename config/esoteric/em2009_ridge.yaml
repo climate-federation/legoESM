@@ -3,3 +3,14 @@
 include: em2009_base.yaml
 geography: /burg/glab/users/pg2328/esoteric_logs/geography/ridge.nc
 zm_land_fraction: required             # ZM refuses 'required' on an all-ocean mask and 'none' with land
+# Deep-ocean tracer acceleration for spin-up (user 2026-12-05; MITgcm
+# dTtracerLev): tracer dt = ocean_dt x ratio per level.  Upper 8 levels
+# (centres <= 792 m) unaccelerated, then 20**((k-7)/12), k = 8..19, to 20x at
+# the bottom (VOTED a/a/a).  Spin-up only: the acceleration itself creates and
+# destroys heat and salt across the ramp; that content goes to the ocean
+# state's explicit sink (accel_heat / accel_salt, RULE 0; the ocean heat
+# budget closes as sum A*(sum_k h*T - accel_heat)).  Its size is read from that
+# sink; the 2-day smoke (PR #2807) gave ON - OFF ocean heat change -78.1 W/m2
+# in levels 16-19, an unisolated bound (arm surface fluxes not compared).
+# Remove this row (or set it to all 1.0) once spun up.
+ocean_tracer_dt_level_ratio: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.2836, 1.6475, 2.1147, 2.7144, 3.4841, 4.4721, 5.7403, 7.3681, 9.4574, 12.1392, 15.5816, 20.0]

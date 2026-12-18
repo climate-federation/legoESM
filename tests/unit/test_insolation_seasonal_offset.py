@@ -109,9 +109,15 @@ def test_every_radiation_scheme_consumes_forcing_day_of_year():
     checked = 0
     for scheme, builder in schemes.items():
         try:
-            rad_fn = builder(ExperimentConfig())
+            rad_fn, _ = builder(ExperimentConfig())   # (step fn, provenance)
         except (FileNotFoundError, OSError) as exc:               # rrtmgp optics data absent
             pytest.skip(f"{scheme} radiation data unavailable: {exc}")
+        if scheme == "ecrad_ifs":
+            # MPAS-column-lane only: the pipeline builder returns a refusal,
+            # not a step fn; pin that it refuses instead of substituting.
+            with pytest.raises(ValueError, match="not wired into the compiled"):
+                rad_fn()
+            continue
         params = set(inspect.signature(rad_fn).parameters)
         assert {"day_of_year", "seconds_of_day"} <= params, (
             f"radiation scheme {scheme!r} step fn must consume day_of_year + seconds_of_day "

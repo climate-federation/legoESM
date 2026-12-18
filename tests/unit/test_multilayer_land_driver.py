@@ -155,19 +155,14 @@ def _small_cfg():
     )
 
 
-#: The canopy schemes need per-plant-type structure parameters, and the driver
-#: refuses to start them without the harmonized surface-data file rather than
-#: fall back to generic constants. It is a large staged input, not part of the
-#: checkout, so the tests that deliberately select a canopy skip without it --
-#: the same pattern tests/unit/test_land_calibrated_physics.py uses.
-_CANOPY_SURFDATA = "data/legoesm_surfdata_c260716.nc"
-
-
 def _canopy_cfg():
-    import os
-    if not os.path.exists(_CANOPY_SURFDATA):
-        pytest.skip("harmonized surfdata not staged in this checkout")
-    return _small_cfg()._replace(surfdata_path=_CANOPY_SURFDATA)
+    """Config for the tests that deliberately select a canopy scheme.
+
+    Never skips: ``_patch_land_loaders`` supplies the per-plant canopy
+    parameters synthetically, so the staged harmonized surfdata file is never
+    read. A file-existence skip here hid a broken CLM-ML setup import (#2732).
+    """
+    return _small_cfg()
 
 def test_setup_wires_multilayer_land(monkeypatch, tmp_path):
     """use_multilayer_land -> pipeline land_ml_* attrs + a seeded MultiLayerLandState."""
