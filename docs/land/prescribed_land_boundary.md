@@ -27,6 +27,7 @@ at `emissivity_land`, used also by the external account.
 The account takes the land's share, in proportion to emissivity times T^4, of the
 emission the radiation solver actually used, so tile net longwave sums to the
 solver's net even where its Planck tables depart from sigma T^4 (up to 4e-4).
+Net shortwave is shared the same way, in proportion to one minus albedo.
 `ecrad_ifs` is refused: it updates surface fluxes between full radiation calls,
 and the account has no land share of those updates.
 
