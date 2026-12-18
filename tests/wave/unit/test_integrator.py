@@ -232,8 +232,12 @@ def test_gse_runs_after_the_spatial_phase(tiny_config, tiny_state):
         spectra, jnp.zeros_like(spectra), tiny_state.depth[..., None, None],
         spatial_env, spatial_config, mask, boundary,
         x_tendency_fn=square_tendency, y_tendency_fn=square_tendency)
-    # The in-scan GSE phase projects to non-negative after averaging.
-    expected = jnp.maximum(gse(spatial, env, mask, 3600.0), 0.0)
+    # Compare combined scheduling to the same phases in two separate calls;
+    # GSE's conserving projection can borrow from positive spectral bins.
+    gse_only = both_config._replace(time=both_config.time._replace(dt_x_s=0))
+    expected = model_advance(
+        spatial, jnp.zeros_like(spatial), tiny_state.depth[..., None, None],
+        env, gse_only, mask, boundary, gse_alleviation=gse)
     np.testing.assert_allclose(
         np.asarray(both), np.asarray(expected), rtol=1e-5, atol=1e-8)
 
@@ -278,7 +282,7 @@ def test_gse_runs_before_a_nonlinear_source(tiny_config, tiny_state):
 def test_audit_clipping_reports_mass(tiny_config, tiny_state):
     def sink(spectra, stot, dt, mask):
         del stot, dt, mask
-        return spectra - 1.0
+        return spectra.at[0, 2, 2, 0, 0].set(-0.001)
 
     config = tiny_config._replace(
         time=WaveTimeConfig(
@@ -294,11 +298,14 @@ def test_audit_clipping_reports_mass(tiny_config, tiny_state):
         audit_clipping=True)
     assert np.all(np.asarray(out) >= 0.0)
     negative = jnp.where(
-        mask[..., None, None], jnp.maximum(1.0 - tiny_state.spectra, 0.0), 0.0)
+        mask[..., None, None], jnp.maximum(-sink(tiny_state.spectra, None, None, None), 0.0), 0.0)
     weight = wave_cell_area(env) * env.quadrature_df * env.dth
     expected = jnp.sum(negative * weight, axis=(1, 2, 3, 4))
     np.testing.assert_allclose(
         np.asarray(clipped), np.asarray(expected), rtol=1e-6)
+
+    raw = sink(tiny_state.spectra, None, None, None)
+    np.testing.assert_allclose(jnp.sum(out*weight), jnp.sum(raw*weight), rtol=1e-6)
 
 
 def test_checkpoint_levels_agree(tiny_config, tiny_state):

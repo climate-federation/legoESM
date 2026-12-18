@@ -107,7 +107,7 @@ def _projection_case():
     def advance(value, audit=False):
         return model_advance(s, jnp.zeros_like(s), depth[..., None, None], env, cfg,
                              wet, boundary, boundary_mask=fixed,
-                             stot_advance=lambda *args: value, audit_clipping=audit)
+                             stot_advance=lambda *args, **kwargs: value, audit_clipping=audit)
     return advance, raw, expected, env, active, fixed, boundary
 
 
@@ -153,7 +153,7 @@ def test_stage_stokes_uses_wet_normalised_coastal_remap():
     cfg, depth, env, s = _case()
     wave_grid = wave_remap_grid(cfg)
     ocean = _RegularGrid(lon=wave_grid.lon[::2], lat_v=wave_grid.lat_v[::2], n_lat=2, n_lon=4)
-    remap = make_latlon_remapper(ocean, wave_grid)
+    remap = SimpleNamespace(o2a=make_latlon_remapper(wave_grid, ocean))
     wet = jnp.zeros(depth.shape, dtype=bool).at[:, ::2, :2].set(True)
     s = jnp.zeros_like(s).at[..., 0, :].set(wet[..., None]*.01)
     state = SimpleNamespace(spectra=s, mask=wet, depth=depth)
@@ -181,3 +181,16 @@ def test_polar_closure_does_not_change_regional_faces():
     minus, plus = quickest_flux(s, speed, spacing, target_dim=2, dt=1.)
     np.testing.assert_allclose(y_tendency(s, 1., env, cfg.physics),
                                (minus-plus)/spacing, rtol=1e-14, atol=1e-15)
+
+
+def test_action_budget_figure_rejects_mismatched_fixtures(tmp_path):
+    from scripts.plot.plot_wave_action_budget import plot_budget
+    rows = {key: {'before': {'action_m4_s': 10.}, 'after': {'action_m4_s': 11.}}
+            for key in ('polar_integrator', 'projection')}
+    corrected = {key: {'before': {'action_m4_s': 10.}, 'after': {'action_m4_s': 10.}}
+                 for key in rows}
+    plot_budget(rows, corrected, tmp_path/'budget.png')
+    assert (tmp_path/'budget.png').stat().st_size > 1000
+    corrected['projection']['before']['action_m4_s'] = 20.
+    with pytest.raises(ValueError, match='different initial action'):
+        plot_budget(rows, corrected, tmp_path/'invalid.png')
