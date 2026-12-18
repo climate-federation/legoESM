@@ -249,6 +249,25 @@ def test_restart_at_midnight_sees_the_unbroken_runs_channels(tmp_path, monkeypat
                               unbroken[1]["T_sfc"][land])
 
 
+def test_roughness_switch_controls_reader_and_step_handoff(tmp_path, monkeypatch):
+    path = _write_file(tmp_path)
+    ds = xr.load_dataset(path, decode_times=False)
+    ds["z0m"] = (ds["ts"].dims, np.full(ds["ts"].shape, 0.12), {"units": "m"})
+    path = str(tmp_path / "roughness.nc")
+    ds.to_netcdf(path)
+    kw = dict(land_prescribed_channels="ts_fluxes", land_prescribed_flux_file=path,
+              land_prescribed_ice_sheet_bulk_sensible=False)
+    off, seen_off = _run(tmp_path, monkeypatch, "roughness_off", **kw)
+    on, seen_on = _run(tmp_path, monkeypatch, "roughness_on",
+                        land_prescribed_z0m_from_file=True, **kw)
+    assert off._land_presc.z0m is None
+    assert on._land_presc.z0m is not None
+    for step in seen_off:
+        assert "z0m_land_presc" not in step
+    for step in seen_on:
+        np.testing.assert_allclose(step["z0m_land_presc"], 0.12, rtol=1e-6)
+
+
 def test_actual_turbulence_receives_remapped_file_and_external_budget(runs):
     (drv, seen), _ = runs
     from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS

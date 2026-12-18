@@ -1683,6 +1683,11 @@ class ExperimentConfig(NamedTuple):
     # momentum roughness (zsno; CLM5 Tech Note sect. 2.5.1).  Read only when
     # the ice-sheet option resolves on.
     land_prescribed_ice_sheet_z0_m: float = 0.0024
+    # Prescribed land 'ts_lh' / 'ts_fluxes': the land tile's surface STRESS
+    # uses the file's momentum roughness ``z0m`` (ERA5 fsr climatology) in
+    # place of the fixed land_prescribed_z0_m.  Momentum only: the tile's heat
+    # and moisture keep the fixed value.  False (default) = fixed roughness.
+    land_prescribed_z0m_from_file: bool = False
     # Land-tile call interval [s]; 0.0 (default) advances the land every
     # host step (legacy).  A positive value calls the tile every
     # round(land_update_seconds/dt) steps with the atmosphere forcing
@@ -7232,6 +7237,14 @@ def prescribed_land_errors(cfg) -> list[str]:
         errs.append(
             "land_prescribed_ice_sheet_z0_m must be a positive roughness "
             f"length [m]; got {cfg.land_prescribed_ice_sheet_z0_m!r}")
+    if not isinstance(cfg.land_prescribed_z0m_from_file, bool):
+        errs.append("land_prescribed_z0m_from_file must be a bool, got "
+                    f"{cfg.land_prescribed_z0m_from_file!r}")
+    elif cfg.land_prescribed_z0m_from_file and mode not in ("ts_lh", "ts_fluxes"):
+        errs.append(
+            "land_prescribed_z0m_from_file=True needs prescribed land fluxes "
+            "(land_prescribed_channels 'ts_lh' or 'ts_fluxes', the land "
+            f"hand-off the land stress is blended into); got {mode!r}")
     if mode == "off":
         if cfg.land_prescribed_flux_file:
             errs.append(
