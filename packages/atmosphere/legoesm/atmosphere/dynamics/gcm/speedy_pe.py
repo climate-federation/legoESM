@@ -324,14 +324,23 @@ def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
     """Precompute SPEEDY's static operators (all fp64)."""
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         raise ValueError("the SPEEDY dycore runs on sigma levels only")
-    hsg = np.asarray(sigma_coord.sigma_half, dtype=np.float64)
-    fsg = np.asarray(sigma_coord.sigma_full, dtype=np.float64)
-    if not np.allclose(fsg, 0.5 * (hsg[1:] + hsg[:-1]), rtol=0, atol=1e-12):
+    # Validate the coordinate in ITS storage dtype before promoting it.
+    # WB stores sigma in fp32: recomputing its rounded midpoints in fp64
+    # tests a different coordinate and rejects otherwise identical levels.
+    # Preserve all input level/thickness values; do not reconstruct geometry.
+    hsg_native = np.asarray(sigma_coord.sigma_half)
+    fsg_native = np.asarray(sigma_coord.sigma_full)
+    dhs_native = np.asarray(sigma_coord.dsigma)
+    if not np.allclose(fsg_native, 0.5 * (hsg_native[1:] + hsg_native[:-1]), rtol=0, atol=1e-12):
         raise ValueError("SPEEDY full levels are the layer midpoints; build "
                          "the coordinate with speedy_sigma_coordinate()")
+    if not np.allclose(dhs_native, np.diff(hsg_native), rtol=0, atol=1e-12):
+        raise ValueError("SPEEDY layer thicknesses must match the sigma interfaces")
+    hsg = hsg_native.astype(np.float64)
+    fsg = fsg_native.astype(np.float64)
     if abs(hsg[-1] - 1.0) > 1e-12 or abs(hsg[0]) > 0.5:
         raise ValueError("SPEEDY sigma half levels must end at 1")
-    dhs = np.diff(hsg)
+    dhs = dhs_native.astype(np.float64)
     kx = fsg.size
     rgas, akap = cfg.rgas, cfg.akap
     tref = np.asarray(speedy_reference_temperature(fsg, cfg))
