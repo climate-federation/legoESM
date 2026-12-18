@@ -194,3 +194,14 @@ ULP flags. Planted baseline-drift/nonfinite controls must fire. New clean
 control expected0.4/capped1 GPU-hour, before startup trace, after remaining
 scenes. Codex YES; Claude/GLM VOTE-PENDING. This does not resolve full-fp64
 math: the authorized fallback remains separate from objective equivalence.
+
+Runtime audit amendment (2026-12-18 06:10 UTC; before corrected rescore):
+source mapping v1 omitted extracted ZM helpers. Active zhang_mcfarlane.py:54,61
+imports _zm_cam6/_zm_dilute; classify convection/_zm_* as ZM. Preserve v1
+artifacts; regenerate v2 static and runtime labels. Total counts must remain
+identical or REFUTE this label-only correction. Exact Nsight native CSV
+execution and nanosecond totals must match the SQLite parser or reject its
+summary; planted count and time mismatches must fail. Compiler-generated
+roots with no source stay unattributed: inspection of their fused bodies and
+canonical deduplicated instructions did not recover model source. No inferred
+caller assignment. Codex YES; Claude/GLM VOTE-PENDING.

@@ -56,6 +56,10 @@ def component(source):
     # Sedimentation owns its leaf routines even when called by MG2/Morrison.
     if "sediment" in s:
         return "sedimentation"
+    # ZM's extracted helpers retain their private module names in XLA stacks.
+    # Verified imports: convection/zhang_mcfarlane.py -> _zm_dilute/_zm_cam6.
+    if "convection/_zm_" in module:
+        return "ZM"
     for token, name in (("radiation", "radiation"), ("clubb", "CLUBB"),
                         ("zhang", "ZM"), ("morrison", "MG2/other microphysics"),
                         ("microphysics", "MG2/other microphysics"),

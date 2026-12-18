@@ -7,6 +7,7 @@ Only exact sanitized HLO instruction symbols match; no substring attribution.
 from __future__ import annotations
 
 import argparse
+import csv
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import hashlib
@@ -14,8 +15,21 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import statistics
 
 from scripts.bench.count_wb_kernel_launches import read_hlo, source_for_frame, component
+
+
+def reconcile_native(report, path):
+    """Independent Nsight report must agree exactly on executions and ns."""
+    lines = Path(path).read_text().splitlines()
+    header = next(i for i, line in enumerate(lines) if line.startswith("Time (%),"))
+    rows = list(csv.DictReader(lines[header:]))
+    executions = sum(int(r["Instances"]) for r in rows)
+    nanoseconds = sum(int(r["Total Time (ns)"]) for r in rows)
+    if executions != report["kernel_executions"] or nanoseconds != round(report["kernel_sum_s"] * 1e9):
+        raise ValueError("native Nsight count/duration reconciliation failed")
+    return dict(executions=executions, nanoseconds=nanoseconds, passed=True)
 
 
 def library_kind(name):
@@ -118,7 +132,7 @@ def analyze(database, symbols=None):
                 top10_name_share=sum(v for _, v in grouped.most_common(10)) / total_ns,
                 top10_invocation_share=sum(durations[-10:]) / total_ns,
                 kernel_duration_us={"min": durations[0] / 1e3,
-                    "median": durations[len(durations) // 2] / 1e3,
+                    "median": statistics.median(durations) / 1e3,
                     "p90": durations[int((len(durations) - 1) * .9)] / 1e3,
                     "p99": durations[int((len(durations) - 1) * .99)] / 1e3,
                     "max": durations[-1] / 1e3}, api_launch_counts=dict(api_counts),
@@ -135,9 +149,11 @@ def main():
     p.add_argument("--hlo", type=Path, required=True)
     p.add_argument("--profile", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--native-csv", type=Path, required=True)
     a = p.parse_args()
     symbols = hlo_symbols(a.hlo)
     report = analyze(a.database, symbols)
+    report["native_reconciliation"] = reconcile_native(report, a.native_csv)
     missing = analyze(a.database, {})
     matched_s = sum(r["duration_s"] for r in report["kernels"] if r["source"] not in ("?", "library symbol"))
     if any(r["source"] not in ("?", "library symbol") for r in missing["kernels"]):
@@ -154,7 +170,8 @@ def main():
                   capture_over_warm_ratio=captured["captured_call_s"] / captured["warm_median_s"])
     report.update(model_sha=profile["model_sha"], date_utc=datetime.now(timezone.utc).isoformat(),
                   profile=profile, input_sha256={str(x): hashlib.sha256(x.read_bytes()).hexdigest()
-                      for x in (a.database, a.hlo, a.profile, Path(__file__))})
+                      for x in (a.database, a.hlo, a.profile, a.native_csv, Path(__file__),
+                                Path(__file__).with_name("count_wb_kernel_launches.py"))})
     a.out.write_text(json.dumps(report, indent=2))
     print("CUDA_TRACE_ANALYSIS_COMPLETE", report["kernel_executions"], a.out, flush=True)
 

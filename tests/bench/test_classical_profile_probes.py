@@ -142,6 +142,16 @@ def test_cuda_trace_duration_join_overlap_and_missing_source(tmp_path):
         analyze(dbpath, symbols)
 
 
+def test_native_trace_reconciliation_rejects_planted_count_and_time_errors(tmp_path):
+    from scripts.bench.analyze_wb_cuda_trace import reconcile_native
+    native = tmp_path / "native.csv"
+    native.write_text("Processing...\nTime (%),Total Time (ns),Instances,Name\n100,300,3,k\n")
+    assert reconcile_native(dict(kernel_executions=3, kernel_sum_s=300e-9), native)["passed"]
+    for count, seconds in ((4, 300e-9), (3, 301e-9)):
+        with pytest.raises(ValueError, match="reconciliation"):
+            reconcile_native(dict(kernel_executions=count, kernel_sum_s=seconds), native)
+
+
 def test_stacked_limit_includes_a_planted_dominant_sedimentation_bar():
     assert stacked_upper_limit([5, 2000000, 3]) > 2000000
     assert stacked_upper_limit([0, 0]) == 1
@@ -323,3 +333,6 @@ def test_shared_solver_source_does_not_claim_dycore_ownership():
     assert component("training/losses.py:surface_field_terms") == "loss/other"
     assert component("atmosphere/physics/surface/surface_fluxes.py:compute_fluxes") == "surface"
     assert component("core/bulk_flux.py:compute_bulk_fluxes") == "surface"
+    assert component("atmosphere/physics/convection/_zm_dilute.py:invert_entropy") == "ZM"
+    assert component("atmosphere/physics/convection/_zm_cam6.py:closure") == "ZM"
+    assert component("training/_zm_unrelated.py:other") == "loss/other"
