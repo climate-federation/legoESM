@@ -218,7 +218,7 @@ def main(argv=None):
     report["placement_s"] = time.perf_counter() - t0
     report["sample_leaf_dtypes"] = sorted({str(x.dtype) for x in jax.tree.leaves(sample)
                                            if hasattr(x, "dtype")})
-    if a.devices == 1:
+    if jax.process_count() == 1:
         digest = hashlib.sha256()
         for path, leaf in jax.tree_util.tree_leaves_with_path((arr, sample)):
             data = np.asarray(leaf)
@@ -226,6 +226,7 @@ def main(argv=None):
             digest.update(str((data.shape, data.dtype)).encode())
             digest.update(data.tobytes())
         report["parameters_and_sample_sha256"] = digest.hexdigest()
+        report["fingerprint_scene"] = report["scene"]
     report["shardings"] = sorted({str(x.sharding) for x in jax.tree.leaves(sample)
                                        if hasattr(x, "sharding")})
     sigma_full = jnp.asarray(sigma.sigma_full)
