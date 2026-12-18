@@ -846,7 +846,8 @@ def main(argv=None):
         say(
             f"[LIMITER] FV3 remap w limiter over {n_steps} steps: acted in {lim['steps']} "
             f"steps, {lim['column_steps']} column-steps; net kinetic energy of w removed "
-            f"{lim['ke_j']:.3e} J = {lim['ke_j'] / cell_s:.2e} W/m2 mean (no heat returned); "
+            f"{lim['ke_j']:.3e} J = {lim['ke_j'] / cell_s:.2e} W/m2 mean "
+            f"({'returned as heat' if cfg.w_limiter_heat_return else 'no heat returned'}); "
             f"vertical momentum removed {lim['mom']:.3e} kg m/s (non-zero only through "
             f"the top escape valve); largest single step {lim['worst'][0]:.3e} J at step "
             f"{lim['worst'][1]} (t = {lim['worst'][1] * args.dt / 3600.0:.2f} h)"
