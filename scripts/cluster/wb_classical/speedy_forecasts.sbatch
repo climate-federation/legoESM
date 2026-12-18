@@ -19,6 +19,7 @@ INSTRUMENT=${2:?evaluation checkout}
 ROOT=${3:?artifacts}
 PREP=${4:?completed preparation job}
 SHA=${5:?frozen runtime SHA}
+PROBE=${6:?verified immutable run probe}
 PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
 cd "$MODEL"
 test "$(git rev-parse HEAD)" = "$SHA" || exit 1
@@ -32,7 +33,7 @@ export XLA_FLAGS="--xla_gpu_autotune_level=0"
 OUT="$ROOT/forecasts_$SLURM_JOB_ID"
 mkdir -p "$OUT"
 for ARM in spectral_pe speedy; do
-  "$PY" -u "$ROOT/forecast_probe_$PREP.py" --mode run \
+  "$PY" -u "$PROBE" --mode run \
     --cases "$ROOT/forecast_cases_$PREP" --dycore "$ARM" --out "$OUT/$ARM"
   printf '%s\n' "$?" > "$OUT/${ARM}_exitcode.txt"
 done
