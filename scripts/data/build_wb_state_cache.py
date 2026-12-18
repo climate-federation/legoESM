@@ -33,10 +33,12 @@ def build_parser():
     g.add_argument("--check", action="store_true")
     g.add_argument("--task", type=int)
     p.add_argument("--n-tasks", type=int, default=1, dest="n_tasks")
+    p.add_argument("--training-only", action="store_true",
+                   help="explicit diagnostic subset: omit validation records, retain all training leads")
     return p
 
 
-def needed_indices(cfg, yml, times):
+def needed_indices(cfg, yml, times, *, include_validation=True):
     """Sorted ERA5 indices of every training sample's and validation init's
     initial condition and supervised leads."""
     import numpy as np
@@ -46,8 +48,10 @@ def needed_indices(cfg, yml, times):
     cadence = int(yml.get("era5_cadence_hours", 6))
     _, stride, offsets = sb.wb_lead_strides(cfg, yml, cadence)
     # Every deck validates (its block or the legacy 2014 protocol).
-    decks = [yml, sb.wb_validation_yaml(
-        yml, int(sb.wb_validation_spec(yml)["n_inits"]))]
+    decks = [yml]
+    if include_validation:
+        decks.append(sb.wb_validation_yaml(
+            yml, int(sb.wb_validation_spec(yml)["n_inits"])))
     out = set()
     for d in decks:
         for _, a, b in sb._training_sample_indices(cfg, d, times, 24 // cadence,
@@ -88,7 +92,7 @@ def main(argv=None):
     flux_ds = ((open_era5_zarr(sst_cfg.flux_zarr) if sst_cfg.flux_zarr else ds)
                if sst_cfg.load_surface_fluxes else None)
     times = np.asarray(ds.time.values, dtype="datetime64[ns]")
-    idx = needed_indices(cfg, yml, times)
+    idx = needed_indices(cfg, yml, times, include_validation=not a.training_only)
 
     def record(i):
         return sb.wb_state_record(int(i), era5_cfg, sst_cfg, ds, cloud_ds,

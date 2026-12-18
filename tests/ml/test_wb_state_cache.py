@@ -230,6 +230,11 @@ def test_builder_needs_train_leads_and_validation_times():
     assert set(range(base15, base15 + 6)) <= set(idx.tolist())     # 4 ICs + 2 leads
     assert {0, 1, 2, 60, 61, 62} <= set(idx.tolist())               # 2014 inits + leads
     assert len(idx) == 6 + 6
+    train_only = mod.needed_indices(cfg, yml, times, include_validation=False)
+    assert set(train_only.tolist()) == set(range(base15, base15 + 6))
+    assert 0 not in train_only  # A real validation time is deliberately omitted.
+    assert not mod.build_parser().parse_args(
+        ["--config", "x", "--mode", "physics", "--init"]).training_only
 
     sparse = {**yml, "loss": {"train_leads_hours": [6, 12, 24]}}
     idx = set(mod.needed_indices(cfg, sparse, times).tolist())

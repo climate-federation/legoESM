@@ -54,6 +54,7 @@ def main(argv=None):
     p.add_argument("--shape-only", action="store_true")
     p.add_argument("--compile-only", action="store_true")
     p.add_argument("--scene-days", type=int, nargs="+", default=[0])
+    p.add_argument("--scene-cache-root", help="isolated diagnostic cache; unchanged fresh-record gate")
     p.add_argument("--capture-cuda", action="store_true",
                    help="CUDA profiler API capture of one warm call, first scene only")
     p.add_argument("--fp64", action="store_true")
@@ -105,6 +106,8 @@ def main(argv=None):
     # Match the production launcher: x64 enabled, policy not overridden.
     # Forcing fp64 here changes sigma construction and the state-cache tag.
     yml = yaml.safe_load(Path(a.deck).read_text())
+    if a.scene_cache_root:
+        yml["state_cache_dir"] = str(Path(a.scene_cache_root).resolve())
     if a.fp64:
         set_policy(PrecisionPolicy.fp64())
         # Explicit precision-only diagnostic; production deck remains unchanged.
@@ -152,6 +155,7 @@ def main(argv=None):
         cfg, yml, column_mesh=mesh)
     report["resolved_classical"] = yml["classical"]
     report["prescribed_surface_fluxes"] = yml.get("era5_surface_fluxes", False)
+    report["resolved_state_cache_root"] = str(sb.wb_state_cache_root(yml))
     report["build_s"] = time.perf_counter() - t0
     steps = int(leads[0] * 3600 / dt)
     if a.diagnostic_steps is not None:

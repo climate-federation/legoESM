@@ -15,6 +15,7 @@ set -euo pipefail
 ACTION=${1:?scenes, gradients, trace, fwd, fp64, ablation}
 WT=${2:?instrument worktree}
 OUT=${3:?output root}/$SLURM_JOB_ID
+EXTRA=("${@:4}")
 SNAP=/work/bd1083/b309178/diffESM/legoesm_pg/wbsurface_frozen/cls_7e641f9efd
 PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
 NSYS=/sw/spack-levante/cuda-13.2.1-7d6sgk/bin/nsys
@@ -38,7 +39,7 @@ case "$ACTION" in
     # capacity remained. Explicit resource-only diagnostic setting, stamped.
     unset XLA_PYTHON_CLIENT_MEM_FRACTION
     export XLA_CLIENT_MEM_FRACTION=0.9
-    "${BASE[@]}" --mode vg --devices 2 --scene-days 0 90 181 --out "$OUT/vg.json"
+    "${BASE[@]}" --mode vg --devices 2 --scene-days 0 90 181 "${EXTRA[@]}" --out "$OUT/vg.json"
     ;;
   trace)
     for arm in fwd vg; do

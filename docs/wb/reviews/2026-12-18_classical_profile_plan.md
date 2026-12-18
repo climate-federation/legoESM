@@ -158,3 +158,24 @@ default-pool compile. Expected 2.5 / capped 4 allocated GPU-hours, stated
 before submission. Existing/CPU records still cannot provide gradient values.
 Codex YES; Claude/GLM VOTE-PENDING. Hold only our pending off job while
 replacing its dependency, then release it; startup trace remains after off.
+
+## Seasonal cache coverage failure — prepare before more GPU work
+
+29835104 successfully scored January, then the unchanged cache guard refused
+April: all 12 needed ERA5 times missing. Do not bypass the guard or freeze.
+Preserve January and rerun only April/July after CPU cache preparation/checks.
+Use an isolated `profile5/seasonal_cache` root, leaving the shared original
+store untouched. Copy the already-finalized flux climatology byte-for-byte
+with file checksums; build fresh state records with the same snapshot's
+existing `wb_state_record`, geometry, fp32 record format and tag generation.
+No cache tag aliasing/renaming, scheme/source/precision change or shared-store
+extension. Runtime root override is explicit and stamped; all original loader
+fresh-record/coverage gates remain active.
+
+Extend the existing cache builder with opt-in `--training-only` so this
+diagnostic prepares only the requested April/July windows and all their
+original leads, not an unrequested validation deck. Default still includes
+validation; planted index-control shows an actual validation time disappears
+only under explicit opt-in. Build/check on CPU, then abstract GPU-program
+shape/data preflight on CPU before submitting remaining full-gradient scenes.
+Codex YES; Claude/GLM VOTE-PENDING for isolated root and exact preparation.
