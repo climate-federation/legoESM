@@ -73,6 +73,9 @@ for both signs of local W; require lid-inclusive global energy closure with
 fixer=1 using the existing _gate fp64 roundoff envelope. Fixer-off and planted
 omitted/reversed heating must fail that SAME gate. Check C-only, D-only and
 both-stage binding through actual full steps; require nonzero binding counts.
+Compare a same-input unforced off-fixer step: the forced off-fixer energy
+must differ beyond the same roundoff gate, so ordinary drift is not the
+only energy error being tested. Report both residuals and their difference.
 Check finite nonzero diagnostic gradients away from the floor boundary, JIT
 parity, fixed mass and momentum under fixer application, and bitwise identity
 of every solver output when diagnostics are enabled on an inactive floor.
