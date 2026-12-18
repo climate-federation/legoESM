@@ -137,6 +137,40 @@ Resource choice: Codex YES; Claude/GLM VOTE-PENDING. Budget before submission:
 2.5 expected / 4 capped GPU-hours, two GPUs for at most two hours. Only our
 off-job dependency was held/relinked/released to preserve sequential allocations.
 
+## January named-gradient rescore — other scenes pending
+
+The explicit-pool two-GPU run produced `29835104/vg_day0_rank0.json`.
+All 115 gradient arrays finite; 108 nonzero. Its initial parameter/sample
+fingerprint exactly matches the one-GPU FWD and compiled one-GPU VG. The
+flat indices refer to JAX's zero-based parameter leaf order, verified against
+the gradient treedef and path sequence by the committed probe:
+
+| Flat index | Exactly-zero January gradient leaf |
+| ---: | --- |
+| 65 | `.core.schemes.raw_values['atm.turb.CLUBBParams.C1c']` |
+| 80 | `.core.schemes.raw_values['atm.turb.CLUBBParams.C7c']` |
+| 108 | `.head.layers[0].weight` |
+| 109 | `.head.layers[0].bias` |
+| 110 | `.head.layers[1].weight` |
+| 111 | `.head.layers[1].bias` |
+| 114 | `.head.pos_embed` |
+
+Five are head/embedding arrays, not physical coefficients. The unchanged
+`near_surface_head.py:75` constructor sets the last layer's weight and bias
+to zero, so its initial output has zero derivatives with respect to the
+earlier head layers and embedding. `:166` already supplies a perturbed
+`probe_view` for production reachability assessment; this profiling run uses
+the actual untouched initialization instead. No extra perturbation, optimizer
+update, gate pass or freeze is implied. The source matches the immutable
+snapshot byte-for-byte. The two CLUBB scalars and all other leaves will be
+reported across the requested climates without freezing or selecting them.
+
+January primal 14.047541470416633; one warm two-GPU VG call 188.514674365 s.
+These are not a controlled comparison with the one-GPU FWD or old 16-GPU
+program difference. April/July completion and the exact-zero intersection
+remain pending. Historical profile4 stored counts, not identities; the table
+is a new rescore, not retroactively recovered historical gradient values.
+
 Remaining GPU measurements and final handoff are pending. Full-fp64 math,
-the seven leaf identities, multi-scene intersection, runtime launch counts,
+multi-scene intersection, runtime launch counts,
 component seconds and the primal mismatch remain UNVERIFIED here.
