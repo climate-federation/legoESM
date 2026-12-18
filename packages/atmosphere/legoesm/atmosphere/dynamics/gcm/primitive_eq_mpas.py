@@ -311,10 +311,12 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # Own base del2 coefficient of the top sponge [m²/s].  0.0 (default) =
     # the sponge multiplies ``nu_del2`` as before, byte-identical.  > 0: on
     # the top ``sponge_del2_top_layers`` levels the del2 viscosity is
-    # ``sponge_del2_base * sponge_del2_profile`` INSTEAD of
-    # ``nu_del2 * sponge_del2_profile``; levels below keep ``nu_del2``
+    # ``sponge_del2_base * del2_sponge_multiplier`` INSTEAD of
+    # ``nu_del2 * del2_sponge_multiplier``; levels below keep ``nu_del2``
     # (0 there when the background Laplacian is off).  With
     # sponge_del2_base == nu_del2 the tendency is identical to the default.
+    # Model steps require energy_fixer=True for a positive base, so the
+    # dynamics window returns its energy loss as heat before physics.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     sponge_del2_base: float = 0.0
 
@@ -1373,6 +1375,9 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             getattr(sigma_coord, "n_levels", 0),
             where="MPASPrimitiveEquationModel")
         self.config = config or MPASPrimitiveEquationConfig()
+        if self.config.sponge_del2_base > 0 and not self.config.energy_fixer:
+            raise ValueError("sponge_del2_base > 0 requires energy_fixer=True "
+                             "to return damping energy as heat")
         # Owner decision 2026-08-16: conserving form always, and any
         # NON-conserving form must announce itself. Static Python at build
         # time (never in traced code).

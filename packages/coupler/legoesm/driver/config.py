@@ -561,6 +561,7 @@ class DycoreConfig(NamedTuple):
     # > 0: the top mpas_sponge_del2_top_layers levels get this base times the
     # sponge profile instead, so a_h_scale may be 0 (no del2 below the
     # sponge).  Equal to a_h_scale = the same tendency as the default.
+    # Positive own bases require energy_fixer=True (damping KE returned as heat).
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_sponge_del2_base_scale: float = 0.0
 
@@ -5010,6 +5011,10 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 f"dycore.mpas_sponge_del2_base_scale must be a finite number >= 0 (got {_spb!r})")
             _spb = 0.0
+        if _spb > 0 and not d.energy_fixer:
+            errors.append(
+                "dycore.mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
+                "to return damping energy as heat")
         if _spb > 0 and not (isinstance(_spl, int) and _spl > 0):
             errors.append(
                 f"dycore.mpas_sponge_del2_base_scale={_spb!r} is silently inert without "

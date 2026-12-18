@@ -111,7 +111,7 @@ def test_tendency_applies_the_profile_only_to_the_top_layers(nu_del4):
 
 # --- the sponge's own base del2 coefficient (sponge_del2_base) -------------
 
-def _tendency_fn():
+def _tendency_fn(vertical_form="legacy"):
     import importlib.util
     import pathlib
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_tendencies
@@ -122,11 +122,15 @@ def _tendency_fn():
     spec.loader.exec_module(helpers)
     nlev = 8
     mesh = helpers._make_mesh(level=2)
-    sig = create_sigma_coordinate(nlev, dtype=jnp.float64)
+    if vertical_form == "as83":
+        from legoesm.grids.vertical import standard_hybrid_levels
+        sig = standard_hybrid_levels(nlev)
+    else:
+        sig = create_sigma_coordinate(nlev, dtype=jnp.float64)
     state = helpers._add_perturbation_hydro(helpers._make_hydrostatic_state(mesh, nlev), mesh, nlev)
 
     def du(cfg):
-        return np.asarray(mpas_pe_tendencies(state, mesh, sig, cfg, vertical_form="legacy").du_dt.data)
+        return np.asarray(mpas_pe_tendencies(state, mesh, sig, cfg, vertical_form=vertical_form).du_dt.data)
     return du
 
 
@@ -134,14 +138,24 @@ _A = 2.01e5          # m2/s, the order of the production a_h_scale=0.375 coeffic
 _SPONGE = dict(sponge_del2_top_layers=2, sponge_del2_top_factor=8.0)
 
 
+@pytest.mark.parametrize("vertical_form", ["legacy", "as83"])
 @pytest.mark.parametrize("nu_del4", [0.0, 1.0e17])
-def test_own_base_off_by_default_and_equal_base_is_bit_identical(nu_del4):
+def test_own_base_off_by_default_and_equal_base_is_bit_identical(nu_del4, vertical_form):
     """Default 0.0 = today's sponge; a base equal to nu_del2 reproduces
     today's momentum tendency bit-for-bit on every level."""
     assert MPASPrimitiveEquationConfig().sponge_del2_base == 0.0
-    du = _tendency_fn()
+    du = _tendency_fn(vertical_form)
     today = MPASPrimitiveEquationConfig(nu_del2=_A, nu_del4=nu_del4, **_SPONGE)
-    assert np.array_equal(du(today), du(today._replace(sponge_del2_base=0.0)))
+    # Pre-PR expression: nu_del2 * 8**(1-k/2) on the first two levels.
+    # Evaluate each scalar coefficient without a sponge, independently of
+    # the new per-level replacement branch; del4 remains unchanged.
+    historical = np.empty_like(du(today))
+    for k in range(historical.shape[-1]):
+        multiplier = 8.0 ** (1.0 - k / 2.0) if k < 2 else 1.0
+        scalar = today._replace(sponge_del2_top_layers=0,
+                                nu_del2=_A * multiplier)
+        historical[:, k] = du(scalar)[:, k]
+    np.testing.assert_array_equal(du(today), historical)
     assert np.array_equal(du(today), du(today._replace(sponge_del2_base=_A)))
     # the field is live: another base changes the top layers only
     other = du(today._replace(sponge_del2_base=2.0 * _A))
@@ -177,6 +191,7 @@ def test_own_base_coefficient_matches_a_h_formula_bitwise():
                       mpas_sponge_del2_base_scale=0.375)
     assert mpas_sponge_del2_base(grid, dc) == compute_diffusion(grid, dc).A_h
     assert mpas_sponge_del2_base(grid, dc._replace(mpas_sponge_del2_base_scale=0.0)) == 0.0
+    assert mpas_sponge_del2_base(grid, dc._replace(dt=dc.dt / 2)) == 2 * compute_diffusion(grid, dc).A_h
 
 
 def test_own_base_validation_and_cli():
@@ -189,6 +204,9 @@ def test_own_base_validation_and_cli():
     for bad in (dict(a_h_scale=0.0),
                 dict(mpas_sponge_del2_base_scale=-1.0),
                 dict(mpas_sponge_del2_base_scale=float("nan")),
+                dict(mpas_sponge_del2_base_scale=float("inf")),
+                dict(mpas_sponge_del2_base_scale=True),
+                dict(mpas_sponge_del2_base_scale=0.375, energy_fixer=False),
                 dict(mpas_sponge_del2_base_scale=0.375, mpas_sponge_del2_top_layers=0)):
         with pytest.raises(ValueError, match="mpas_sponge_del2"):
             ExperimentConfig(dycore=DycoreConfig(**{**mpas, **bad}), grid=grid).validate_strict()
@@ -196,3 +214,49 @@ def test_own_base_validation_and_cli():
     assert build_config_from_args(parser.parse_args([])).dycore.mpas_sponge_del2_base_scale == 0.0
     cfg = build_config_from_args(parser.parse_args(["--mpas-sponge-del2-base-scale", "0.375"]))
     assert cfg.dycore.mpas_sponge_del2_base_scale == 0.375
+
+
+def test_factory_resolves_logs_and_checks_the_effective_top_coefficient(caplog):
+    """Driver wiring must publish physical units and warn on oversized bases."""
+    import logging
+    from legoesm.driver.component_factory import create_atmosphere_dycore, compute_diffusion
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+    mesh = create_grid("mpas", 1, lloyd_iterations=2)
+    sigma = create_sigma_coordinate(8, dtype=jnp.float64)
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=1, nlev=8),
+        dycore=DycoreConfig(discretization="mpas", dt=225.0, a_h_scale=0.0,
+                            mpas_sponge_del2_top_layers=2,
+                            mpas_sponge_del2_top_factor=8.0,
+                            mpas_sponge_del2_base_scale=0.375))
+    with caplog.at_level(logging.INFO):
+        model = create_atmosphere_dycore(cfg, mesh, sigma)
+    expected = compute_diffusion(mesh, cfg.dycore._replace(a_h_scale=0.375)).A_h
+    assert model.config.sponge_del2_base == expected > 0.0
+    assert model.config.nu_del2 == 0.0
+    assert model.config.energy_fixer is True
+    assert "resolved base=" in caplog.text and "m2/s" in caplog.text
+    assert "inverse timestep dependence" in caplog.text
+    assert "max stable" not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        huge = cfg._replace(dycore=cfg.dycore._replace(mpas_sponge_del2_base_scale=100.0))
+        create_atmosphere_dycore(huge, mesh, sigma)
+    assert "MPAS top del2" in caplog.text and "max stable" in caplog.text
+    with pytest.raises(ValueError, match="energy_fixer"):
+        create_atmosphere_dycore(cfg._replace(
+            dycore=cfg.dycore._replace(energy_fixer=False)), mesh, sigma)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationModel
+    with pytest.raises(ValueError, match="energy_fixer"):
+        MPASPrimitiveEquationModel(mesh, sigma, model.config._replace(energy_fixer=False))
+
+
+def test_production_deck_selects_equal_replacement_base():
+    """The committed production selection preserves its previous tendency."""
+    from pathlib import Path
+    from tests.unit.test_run_amip_cli import _resolved_deck_fields
+    deck = Path(__file__).resolve().parents[2] / "config/amip/amip_production_sponge_own_base.yaml"
+    fields = _resolved_deck_fields(deck)
+    assert fields["dycore.mpas_sponge_del2_base_scale"] == fields["dycore.a_h_scale"] == 0.375
+    assert fields["dycore.energy_fixer"] is True
