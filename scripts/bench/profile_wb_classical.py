@@ -374,7 +374,8 @@ def combine_gradient_scenes(profiles, expected_days=(0, 90, 181)):
     keys = ("model_sha", "deck_sha256", "grid", "dt", "segment_steps",
             "forecast_steps", "adjoint_per_segment", "scored_leads",
             "precision_policy", "trainable_leaf_shapes", "trainable_arrays",
-            "trainable_scalars", "jax", "jaxlib", "resolved_classical")
+            "trainable_scalars", "jax", "jaxlib", "resolved_classical",
+            "backend", "devices", "hardware")
     base = profiles[0]
     scenes, layout = {}, None
     def flags(record):

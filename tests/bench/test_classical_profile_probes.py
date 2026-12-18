@@ -153,6 +153,7 @@ def test_scene_intersection_reconciles_retries_and_rejects_planted_mismatches():
                     segment_steps=12, forecast_steps=12, adjoint_per_segment=6,
                     scored_leads=[6], precision_policy={}, trainable_leaf_shapes=[],
                     trainable_arrays=2, trainable_scalars=2, jax="j", jaxlib="l",
+                    backend="gpu", devices=["cuda:0", "cuda:1"], hardware=["A100", "A100"],
                     resolved_classical={}, flags={"XLA_CLIENT_MEM_FRACTION": "0.9"},
                     effective_xla_flags="--xla_dump_to=/a --other=true")
     def scene(day, both=False):
@@ -176,6 +177,10 @@ def test_scene_intersection_reconciles_retries_and_rejects_planted_mismatches():
     broken = copy.deepcopy(rest)
     broken["flags"]["XLA_CLIENT_MEM_FRACTION"] = "0.75"
     with pytest.raises(ValueError, match="allocator"):
+        combine_gradient_scenes([first, broken])
+    broken = copy.deepcopy(rest)
+    broken["devices"] = ["cuda:0"]
+    with pytest.raises(ValueError, match="different"):
         combine_gradient_scenes([first, broken])
 
 
