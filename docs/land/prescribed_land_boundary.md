@@ -65,7 +65,10 @@ Fluxes use shared source-area deposition weights: each source cell is split
 8 x 8, and each part's land integral is assigned to its nearest target land
 centre, then divided by target land area. Whole source cells are not enough on
 the production mesh, whose spacing matches the 1-degree file: 5 % of interior
-land cells received no flux, and a uniform field had 39 % rms error (1.8 % now). This conserves signed integrals to arithmetic roundoff, independently
+land cells received no flux, and a uniform field had 39 % rms error, against
+1.8 % when split (both measured with a CLM land fraction standing in for the
+ERA5 one; the rebuilt file is not measured yet).
+`test_flux_remap_is_locally_uniform_when_spacings_match` guards the local error. This conserves signed integrals to arithmetic roundoff, independently
 of mismatch between source and target land areas. It is a **first-order point
 catchment approximation**, not exact polygon overlap or a constant-preserving
 interpolant. Uncovered target land catchments receive zero flux. Do not infer

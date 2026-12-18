@@ -1408,7 +1408,7 @@ def _make_mpas_turbulence(
         # The ice tile's law is evaluated only inside the injected-flux branch
         # with the split forcing; anywhere else it would be silently inert.
         if _ice_tile_law != "ocean" and not (
-                (_shf_land is not None or _hb_only)
+                (_shf_land is not None or _lhf_only or _hb_only or _presc_tile)
                 and forcing.get("sea_ice_frac") is not None):
             raise ValueError(
                 f"sea_ice_tile_law={_ice_tile_law!r} selects the ice tile's "

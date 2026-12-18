@@ -1808,6 +1808,31 @@ def test_ice_tile_law_refusals(mpas_mesh, sigma_coord, state64, law):
                       sea_ice_flux_split=False).validate_strict()
 
 
+@pytest.mark.parametrize("mode", ["ts", "ts_lh"])
+@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+def test_ice_tile_law_runs_with_prescribed_land(mpas_mesh, sigma_coord,
+                                                state64, law, mode):
+    """Prescribed land without a file sensible heat also evaluates the ice
+    tile, so its law must act there, not be refused as inert."""
+    ncell = state64.T.data.shape[0]
+    f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
+    sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
+    f = _split_forcing(ncell, f_land, sic)
+    f["T_sfc_nonland"] = f.pop("T_sfc_ocean")
+    for k in ("shflx_land",) + (("lhflx_land", "evap_land") if mode == "ts" else ()):
+        f.pop(k)
+    f.update(T_sfc_land=jnp.full(ncell, 285.0),
+             prescribed_land_z0_m=jnp.asarray(0.1),
+             prescribed_land_phase_width_K=jnp.asarray(1.0))
+    sh = {}
+    for name in ("ocean", law):
+        out = _tiled_law_fn(f_land, law=name, ocean_scheme="large_yeager_cesm")(
+            state64, mpas_mesh, sigma_coord, forcing=f)
+        sh[name] = np.asarray(_fluxes(out)[1].shflx_ice.data)
+    assert np.isfinite(sh[law]).all()
+    assert not np.allclose(sh[law], sh["ocean"], rtol=1e-3)
+
+
 @pytest.mark.parametrize("law", ["tiled", "ice_most"])
 def test_ice_tile_law_reaches_the_mpas_surface_config(law):
     """ExperimentConfig.sea_ice_tile_law -> the surface layer the MPAS bridge

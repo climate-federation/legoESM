@@ -47,7 +47,7 @@ _COORD_RTOL = 1e-5
 _COORD_ATOL_DEG = 1e-8
 # Each source cell is split n x n before flux deposition: with whole cells a
 # 1-degree file leaves 5 % of the interior land cells of the 40,962-cell mesh
-# without flux (uniform field rms error 39 %; 1.8 % at n = 8).
+# without flux (uniform field rms error 39 %; 1.8 % at n = 8; CLM land mask).
 _FLUX_SUBCELLS = 8
 
 
