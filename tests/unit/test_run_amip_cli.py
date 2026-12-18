@@ -2449,7 +2449,7 @@ _STRICT_FAILING_DECKS = {
 
 
 @pytest.mark.parametrize("cfg_file", _amip_config_yamls(), ids=lambda p: p.name)
-def test_config_yaml_builds_and_validates_strict(cfg_file):
+def test_config_yaml_builds_and_validates_strict(cfg_file, tmp_path):
     """Every shipped AMIP deck builds the way run_amip.main() builds it and
     passes validate_strict, so a deck the run would refuse cannot ship.  The
     config/cmip decks are run_coupled decks whose ExperimentConfig is built
@@ -2462,6 +2462,22 @@ def test_config_yaml_builds_and_validates_strict(cfg_file):
     parser.set_defaults(**keys, _config_keys=frozenset(keys))
     argv = _AMIP_DUMMY_PATHS + ["--clm-surfdata-path", "/dummy/surfdata.nc",
                                 "--land-mask-file", "/dummy/lsm.nc"]
+    if keys.get("tofd_beljaars"):
+        # Like the other machine-path overrides above, stage a synthetic input
+        # for this config smoke test. Keep strict checksum/data validation on;
+        # the canonical shared asset is validated by the offline staging lane.
+        import hashlib
+        import xarray as xr
+        from legoesm.grids.topography import TOFD_SGH30_METHOD
+        asset = tmp_path / "sgh30.nc"
+        xr.Dataset({
+            "SGH30": (("nCells",), [10.], {"units": "m"}),
+            "cell_id": (("nCells",), [0]),
+            "latCell": (("nCells",), [0.]),
+            "lonCell": (("nCells",), [0.]),
+        }, attrs={"remap_method": TOFD_SGH30_METHOD}).to_netcdf(asset)
+        argv += ["--tofd-sgh30-file", str(asset), "--tofd-sgh30-sha256",
+                 hashlib.sha256(asset.read_bytes()).hexdigest()]
     args = parser.parse_args(argv)
     _resolve_land_model(args, parser, argv)
     cfg = build_config_from_args(_postprocess_args(args, parser, argv))
