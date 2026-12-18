@@ -39,10 +39,10 @@ case "$ACTION" in
   trace)
     for arm in fwd vg; do
       set_dump "$arm"
-      "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+      "$NSYS" profile --trace=cuda --sample=none --cpuctxsw=none \
         --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
         --output="$OUT/${arm}_trace" "${BASE[@]}" --mode "$arm" \
-        --adjoint-steps 2 --capture-cuda --out "$OUT/$arm.json"
+        --adjoint-steps 2 --diagnostic-steps 2 --capture-cuda --out "$OUT/$arm.json"
     done
     ;;
   scenes)

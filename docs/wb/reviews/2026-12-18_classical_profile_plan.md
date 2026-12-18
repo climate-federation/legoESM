@@ -120,3 +120,18 @@ VG or a measurement of the 16-GPU delta. Expected 1.25 GPU-hours / capped 2
 for the pair in one allocation. It cannot answer the full-window zero-leaf
 question. Codex YES; Claude/GLM VOTE-PENDING for exact reduced diagnostic.
 No additional one-GPU full-size allocator gamble; retain measured failure.
+
+Further measured collector failure: the full FWD CUDA range started/ended,
+but nsys import reported `TargetProfilingFailed`, Arrow payload list capacity
+overflow (2,147,483,646 elements). The resulting report is not accepted for
+runtime counts or shares. Application completion/control values are separate.
+Cancel only our still-pending trace-pair job 29834430 and replace it with a
+two-forecast-step/two-adjoint-step startup trace (full T63 grid). Keep the
+original ERA5 target for differentiating a scalar of the same program in both
+arms; explicitly label the shortened forecast/target horizon mismatch and
+withhold skill/loss-equivalence/full-window claims. Collect CUDA only, dropping
+unneeded NVTX payload. Same budget: 1.25 expected / 2 capped GPU-hours, one GPU.
+Full two-GPU gradient scenes remain 12 forecast/six adjoint steps. Codex YES;
+Claude/GLM VOTE-PENDING for exact reduced diagnostic. Save unprofiled warm loss
+and timing before invoking the collector, so another import failure does not
+erase completed application evidence.

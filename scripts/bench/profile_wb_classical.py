@@ -48,6 +48,8 @@ def main(argv=None):
     p.add_argument("--mode", choices=("fwd", "vg"), required=True)
     p.add_argument("--stage", type=int, default=1)
     p.add_argument("--adjoint-steps", type=int, default=6)
+    p.add_argument("--diagnostic-steps", type=int,
+                   help="startup runtime diagnostic only; retain real six-hour target, no skill claim")
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--shape-only", action="store_true")
     p.add_argument("--compile-only", action="store_true")
@@ -150,6 +152,13 @@ def main(argv=None):
     report["prescribed_surface_fluxes"] = yml.get("era5_surface_fluxes", False)
     report["build_s"] = time.perf_counter() - t0
     steps = int(leads[0] * 3600 / dt)
+    if a.diagnostic_steps is not None:
+        if not 1 <= a.diagnostic_steps <= steps:
+            p.error("diagnostic steps must be positive and no longer than the original segment")
+        steps = a.diagnostic_steps
+        report["diagnostic_note"] = (
+            "startup runtime only: shortened forecast against original ERA5 target; "
+            "not a six-hour loss/skill comparison or full-window gradient gate")
     if a.adjoint_steps > steps:
         raise ValueError("adjoint exceeds segment")
     if a.adjoint_steps < yml["classical"]["rad_update_interval_steps"]:
@@ -284,6 +293,15 @@ def main(argv=None):
             scene = dict(scene=[2015, day, "00UTC"], first_s=elapsed[0],
                          warm_s=elapsed[1:], warm_median_s=float(np.median(elapsed[1:])))
             if a.capture_cuda and scene_i == 0:
+                # Preserve unprofiled results before a collector/importer can
+                # block or fail inside cudaProfilerStop.
+                warm_value = result if a.mode == "fwd" else result[0]
+                if not np.isfinite(float(warm_value)):
+                    raise RuntimeError("nonfinite warm loss")
+                scene["unprofiled_warm_loss"] = float(warm_value)
+                warm_out = a.out.with_name(f"{a.out.stem}_warm_rank{jax.process_index()}.json")
+                warm_out.write_text(json.dumps(report | scene | {"status": "unprofiled_warm_complete"}, indent=2))
+                print("PROFILE_WARM_COMPLETE", warm_out, flush=True)
                 import ctypes
                 import glob
                 import sys
