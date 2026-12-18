@@ -343,6 +343,21 @@ def test_speedy_matched_vg_identity_and_planted_failures():
             validate_vg_pair(a, planted)
 
 
+def test_cam6_control_compare_protocol_and_detach():
+    from scripts.validate.wb_speedy_coupled_controls import compare_controls
+    keys = ('probe_sha256', 'input_sha256', 'grid', 'dt', 'jax', 'precision',
+            'backend', 'eps', 'h')
+    ad = dict.fromkeys(keys, 'identical-fixture') | {'ad': 2.}
+    fd = dict.fromkeys(keys, 'identical-fixture') | {'finite_difference': 2.000001}
+    assert compare_controls(ad, fd)['ad_fd_status'] == 'PASS'
+    with pytest.raises(ValueError, match='mismatch'):
+        compare_controls(ad, fd | {'input_sha256': 'wrong'})
+    with pytest.raises(ValueError, match='nonzero'):
+        compare_controls(ad | {'ad': 0.}, fd)
+    with pytest.raises(AssertionError):
+        compare_controls(ad, fd | {'finite_difference': 3.})
+
+
 def test_kernel_counter_zero_trip_condition_upper_bound(kernel_dump):
     hlo, seq, meta = kernel_dump
     hlo.write_text(hlo.read_text().replace('"n":"3"', '"n":"0"'))

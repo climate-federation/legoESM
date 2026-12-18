@@ -296,6 +296,9 @@ Known differences in this trial are explicit:
   correction and RAW filtering replace spectral PE's configured del4,
   exponential filter, positivity pass and SI RK3 with three substeps. No
   equivalent coefficients are silently chosen; they are different schemes.
+- The WB spectral PE resolver pins `dealiasing_fraction=0.667` and masks its
+  high-degree tendencies. Native SPEEDY retains the full triangular band.
+  The nominal grid is the same T63; the active tendency bandwidth differs.
 - SPEEDY physics is evaluated once per step at n-1 (at level0 for startup),
   rather than at spectral PE's RK stages. The CAM6 factory, scheme selectors,
   parameters, carried physics memory, forcing and radiation cadence are shared.
