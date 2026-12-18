@@ -1441,6 +1441,7 @@ def test_ice_tile_law_reaches_the_mpas_surface_config(law):
     reads; the default leaves the resolved config untouched."""
     from legoesm.driver.physics_pipeline import turbulence_config_for
     cfg = _eligible_cfg(sea_ice_tile_law=law)
+    cfg.validate_strict()
     tc = turbulence_config_for(cfg)
     assert getattr(tc, tc.scheme).surface.sea_ice_tile_law == law
     tc0 = turbulence_config_for(_eligible_cfg())
