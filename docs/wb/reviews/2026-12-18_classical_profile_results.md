@@ -140,7 +140,7 @@ unchanged skill. No training or stop-rule installation. v9 byte-unchanged.
 calendar and budget. Exact v9 naming-test exception A remains approved by
 Claude/GLM/Codex: one test id only, visible deselection, v9 CI untouched.
 
-## Runtime capture and validation — original geometry/batch2 pair pending
+## Runtime capture and validation — T31 pair pending
 
 One-GPU January FWD startup diagnostic completed in `29835883`: same full
 grid/32 levels, two forecast/two adjoint steps, original six-hour target
@@ -163,16 +163,31 @@ CPU29838815 passed all original cache/fresh-record/shape guards (9m42s).
 Its deck SHA is3c8f8963c4cb52fa7dee7d2ec04fe5d9d1a8fd580a0f1606c3a578dc20b4c159.
 Twelve true 16-level records and identical-grid, byte-verified climatology live
 in startup16_cache. Original shared cache and production deck remain unchanged.
-A new matched original32-level/T63 pair29840554 is queued after CPUshape
-29840552. Source audit found the existing radiation g-point batching control:
+Original32-level/T63 pair29840554 FAILED1:0 at59m19s: same74.61GiB
+allocation at VGexecution. CPUshape29840552 had passed; it did not certify GPUfit. Source audit found the existing radiation g-point batching control:
 scale_build.py:1278-1316, aimip_params.py:1759-1773 and
 radiation/rrtmgp/rte/two_stream.py:289-307. v9 already selects batch8; diagnostic
 batch2 bounds activation buffers while processing every g-point. Geometry,
 loss profiles, cache, scene and physics selectors remain original; botharms
 share the batch2 deck/hash. Accumulation grouping/reassociation and runtime
 change, so no productionbatch8 component ranking or equivalence claim follows.
-Author missed this documented control before the16-level attempt. Preregistered
+The batch2control did not address this measured peak. Post-hoc saved buffer
+inspection found large arrays explicitly labeled _sedimentation_substepped;
+no exclusive memory total is inferred. Do not retry an unrelated radiation
+knob as a proven memory fix. Author missed the exposed controls before the
+16-level attempt, and their relevance still required measurement. Preregistered
 7338587f51 before jobs; budget1.25expected/2cappedGPUh. No guard is bypassed.
+The next diagnostic reduces horizontal geometry to T31/48x96, retains original
+32levels/normalizers/schemes/all115arrays/gpointbatch8, twoforecast/twoadjoint
+steps. No finalizedT31climatology exists, so botharms explicitly use the
+existing instantaneous ERA5 prescribed-flux path. It is not a productionv9
+climatology fidelity/timing rescore. True T31fresh states are generated in an
+isolated root; no resampled values are disguised under canonical cachetags.
+CPUqueue remainedPriority/no ETA despite resource/partition changes, so three
+ownedpending jobs were cancelled with0execution. Combined1GPU29844612 runs
+CPUdata/cache/shape first, then GPUcapture, then CPUanalysis/rendering; budget
+1.5expected/2.5cappedGPUh stated before submission and includes idleGPUduring
+CPUwork. All gates retained, no otherjobsaltered. Runtimepair currently pending.
 Separate HLO directories preserve both programs. CUDA-only Nsight 2025.6.3
 avoids the rejected legacy Arrow payload overflow.
 
