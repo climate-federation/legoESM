@@ -6,7 +6,8 @@ in force. Preregistration: `2026-12-18_classical_profile_plan.md`.
 Raw evidence and chronological execution ledger:
 `/scratch/b/b381103/nrprof/profile5/` (`status.md`). All numbers below are
 provisional pending independent review; no physics or production v9 changes,
-training, parameter freezes, push or merge. Runtime work is still completing.
+training, parameter freezes, push or merge. Both runtime arms have completed;
+all runtime figures have been refreshed and all65owned jobs are terminal.
 
 ## Seven arrays: observed intersection, no freeze decision
 
@@ -145,7 +146,68 @@ unchanged skill. No training or stop-rule installation. v9 byte-unchanged.
 calendar and budget. Exact v9 naming-test exception A remains approved by
 Claude/GLM/Codex: one test id only, visible deselection, v9 CI untouched.
 
-## Runtime capture and validation — T31 pair pending
+## Runtime capture and validation — accepted T31 startup pair
+
+**Latest paired evidence:** FWD29845856 completed13m45s and VG29845859
+completed47m39s, one A100-80 each (different nodes). Both complete finite warm
+and captured calls, collector-log gates and final application records; native
+Nsight count/time reconciliation passed independently for each arm. Exact
+model/deck/program/scene/precision/flags/hardware/115-leaf shape and
+parameter+sample digest match passed `plots/runtime_pair_validation.json`.
+Digest: c3950b9b2c9fff754a601288f6e3521d056f2a033e54949caf3cedc47cea90d4.
+Preflight identity and collector controls have planted violations. Unknown
+collector warnings were also searched manually; none found. Raw reports,
+SQLite, native CSV, summaries and source-HLO provenance are in29845859;
+its FWD raw evidence symlinks retain the original29845856 job stamps.
+
+This is48×96/32-level T31, original normalizers/schemes/gpointbatch8/all115
+arrays, two forecast/two adjoint steps against the original six-hour target,
+January1 2015 00UTC. It uses instantaneous ERA5 prescribed flux rather than
+v9's climatology because no finalized T31climatology exists. It is an explicit
+reduced runtime diagnostic, not six-hour skill or a production timing rescore.
+
+| One warm captured call per arm | FWD | VG |
+| --- | ---: | ---: |
+| Runtime GPU kernel executions | 1,954,465 | 6,548,592 |
+| Distinct kernel names | 1,232 | 6,855 |
+| Summed kernel time (s, overlap included) | 5.408226959 | 23.165032119 |
+| Kernel interval union / span (s) | 5.407895085 / 11.017342755 | 23.161180419 / 41.895671530 |
+| Top10 names / individual invocations, duration share (%) | 64.4015 / 0.350530 | 27.6631 / 0.117010 |
+| Median / p90 / p99 / maximum invocation (µs) | 2.080 / 3.520 / 12.160 / 3731.985 | 2.208 / 5.184 / 20.672 / 3726.161 |
+| Name-identified FFT / BLAS duration share (%) | 0.223962 / 0.222041 | 0.216430 / 0.180575 |
+| Unprofiled warm / captured wall time (s) | 8.070393661 / 11.022844800 | 36.012780837 / 41.947783303 |
+| CUPTI RUNTIME: cuLaunchKernel calls | 1,477,749 | 2,560,311 |
+| CUPTI RUNTIME: cuGraphLaunch calls | 70,688 | 468,953 |
+
+Runtime kernel executions include graph-replayed kernels. API counts are
+separate namespaces/levels, not additional executions; do not sum them into
+one launch count. Other API names remain in the JSON. No communication-named
+kernels were observed on oneGPU, which cannot measure inter-GPU communication.
+FFT/BLAS shares are name heuristics; the99.55%/99.60% unresolved remainder is
+not proven non-library. Millisecond maxima and sub-percent top10 individual
+shares reject the picture of only a few long invocations carrying the call.
+Millions of microkernels are observed, but profiler intrusion, n=1 per arm,
+cross-node clocks and changed program geometry prevent a quantitative
+unprofiled launch-bound or16-GPU bottleneck verdict. The historical5.5s delta
+remains unresolved; no>=10-call16-GPU retime or isolated backward cost claim.
+
+Validated biased source-duration sums (s) are in
+`plots/runtime_source_attribution.png` and `runtime_kernel_sources.tsv`:
+FWD dycore/transforms1.980724525, ZM1.421486781, CLUBB0.635805733;
+VG CLUBB7.604894107, ZM5.967119674, sharedtimestepping2.810408298,
+MG2other2.777702610, sharedtridiagonal1.822120817, sedimentation0.811482030.
+All smaller components and unknowns remain in the TSV/summary. These are
+single fused-source labels, not exclusive physics costs: for example a source
+rank shift between differentiated and primal programs cannot prove that a
+component's underlying work vanished. Symbols are validated against exact
+optimizedHLO, with explicit enclosing-loop fallback as described below;
+missing-symbol and ambiguous-parent controls withhold attribution. This
+addresses reduced-program runtime attribution only. Production16-GPU component
+wall seconds remain UNMEASURED. Figures also include
+`kernel_runtime_distribution.png` and `runtime_capture_overhead.png`, with
+Okabe-Ito colours, units, sourceSHA/date/n and explicit reduced-program titles.
+
+Earlier full-grid/reduced-level capacity attempts and retained partial traces:
 
 One-GPU January FWD startup diagnostic completed in `29835883`: same full
 grid/32 levels, two forecast/two adjoint steps, original six-hour target
@@ -188,11 +250,15 @@ steps. No finalizedT31climatology exists, so botharms explicitly use the
 existing instantaneous ERA5 prescribed-flux path. It is not a productionv9
 climatology fidelity/timing rescore. True T31fresh states are generated in an
 isolated root; no resampled values are disguised under canonical cachetags.
-CPUqueue remainedPriority/no ETA despite resource/partition changes, so three
-ownedpending jobs were cancelled with0execution. Combined1GPU29844612 runs
-CPUdata/cache/shape first, then GPUcapture, then CPUanalysis/rendering; budget
-1.5expected/2.5cappedGPUh stated before submission and includes idleGPUduring
-CPUwork. All gates retained, no otherjobsaltered. Runtimepair currently pending.
+CPUqueue remainedPriority/no ETA despite resource/partition changes. The
+planned combinedGPU29844612 never started and was cancelled0execution;
+its stated budget was1.5expected/2.5cappedGPUh including CPUwork whileallocated.
+InteractiveCPU29844817 completed genuine cache/shape checks in23m57s.
+The split one-GPU arms29845856/29845859 cap0.5/1.0GPUh, within that budget.
+FWD29845856 completed13m45s, finite application record and collector gates
+passed; CPU29849527 independently exported and reconciled native Nsight
+count/time (1m00s). VG29845859 subsequently completed47m39s; paired evidence is reported above.
+All gates retained, no otherjobsaltered.
 Separate HLO directories preserve both programs. CUDA-only Nsight 2025.6.3
 avoids the rejected legacy Arrow payload overflow.
 
@@ -249,8 +315,10 @@ test; its profiler overhead must be reported before interpreting busy/span.
 
 All measurement/analysis/plot/test compute uses SLURM account bb1596
 (GPU mapping bb1596_gpu). Budgets stated before >1 GPU-hour submissions.
-Only owned jobs touched; GPU scheduler polls every 10–15 minutes until terminal
-status, with completion markers and collector errors checked independently.
+Only owned jobs touched; requested scheduler cadence is10–15minutes until
+terminal status. The ledger records one16m42s late interval and an early9m28s
+query; do not claim perfect cadence. Completion markers and collector errors
+are checked independently.
 Chronological logs preserve a brief 32s overlap caused by an `afterany`/CPU
 timeout dependency race: only the owned startup job was cancelled; revised
 dependencies waited for every live GPU predecessor. Do not claim perfect
@@ -279,9 +347,49 @@ cancelled without execution. Replacement checks passed; no failed run is green.
 Latest checks `29838256`: **49 passed, 1 exact owner-held deselection**,
 70.53s, completed0:0 with CPUcompletion marker. This covers corrected ZM
 helpers, native reconciliation, guarded enclosing-loop source recovery and
-matched-runtime-pair input validation. The subsequent figure title-only change
-is checked by rendering; no additional science change.
+matched-runtime-pair input validation. Subsequent updated-case checks: CPU29845969 passed the FWD/VG mode identity
+case (1pass2.60s), rejecting the same FWD as both arms; CPU29848251 passed
+the actual drawn-bar bounds case (1pass12.76s) and re-rendered context figures.
+These update existing cases, not two additional distinct tests. The bar test
+plants a2M endpoint on a1M axis and then verifies the data-derived limit.
 Tests include synthetic missing/partial symbols, interval overlap, mismatched
 counts/time, scene identity, baseline drift, nonfinite gradients and clipped
 bars. Full production gate and whole-repository suite are not claimed passed.
-Final figures/checksums, job audit and handoff 5 remain to be completed.
+CPU29851128 refreshed all four runtime figure sets and emitted
+`paired_runtime_digest.json` with FINAL_PLOTS_AND_DIGEST_COMPLETE; no new
+measurement. Visual inspection confirms full captions, separated duration
+labels and visible bar endpoints. Historical `runtime_provenance.json` and
+`profile_review.png` remain explicitly profile4 context; the current trace
+summaries/digest and `runtime_pair_validation.json` carry the new pair.
+Final metadata audit `final_owned_jobs.sacct`/`.json`/`.squeue` covers all65
+explicitly registered submissions: no missing accounting, all terminal,
+owned-scoped squeue empty. Last CPUrender29851128 COMPLETED0:0 in23s.
+This final state query followed its explicit completion marker rather than
+waiting for a periodic scheduler poll; runtime waiting cadence exceptions are
+recorded above. Productionv9 SHA256 remains
+b06a0e5ff25fd0eff6843998645cf0c10952e3317929266ca5457c014f6e3043,
+matching the frozen snapshot byte-for-byte. `artifacts.sha256` fingerprints
+small raw records, manifests, figures, tables and instrument/report sources;
+trace/census JSON separately fingerprint large HLO/SQLite analysis inputs.
+Handoff: `/scratch/b/b381103/nrprof/handoff/review_requests_5.md`.
+No push or merge; STOP after that handoff.
+
+
+## Review disposition and votes
+
+Codex verdict: HOLD. Claude/GLM independent review and votes are pending.
+Named-gradient intersection and reduced runtime captures are evidence, not
+permission to freeze or train. The principal unresolved measurements are the
+full-fp64 GPU loss comparison (fallback control failed), the16-GPU5.5s delta
+and production component wall seconds. No math-equivalence, production
+launch-bound or training-readiness verdict is issued.
+
+Author YES; Claude/GLM VOTE-PENDING for each new detail: exact three scenes
+and90%pool; reduced startup/T31/instantaneous-flux trace scope and split-node
+comparison; native reconciliation, exact-symbol/enclosing-loop attribution
+and collector gates; repaired ZM helper taxonomy/A-B interpretation; strict
+failed-control withdrawal; data-derived actual-bar bounds; exact stagger
+`1+(11*k)%28` within the majority-approved B proposal. No pending reviewer
+vote is counted as approval. Earlier resource/shape/retry amendments and
+budgets remain in the committed preregistration and chronological ledger.
+No physics patch or additional experiment is proposed for execution here.
