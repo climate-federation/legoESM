@@ -262,10 +262,11 @@ def test_z0m_refused_when_malformed(tmp_path, kw, match):
 
 @pytest.mark.parametrize("kw", [dict(units="cm"), dict(value=0.0), dict(value=np.nan)])
 def test_unused_z0m_is_not_read_or_validated(tmp_path, kw):
-    path = _with_z0m(_write(tmp_path), **kw)
-    pl = load_prescribed_land(path, _Grid())
+    plain = _write(tmp_path)
+    want = load_prescribed_land(plain, _Grid())
+    pl = load_prescribed_land(_with_z0m(plain, **kw), _Grid())
     assert pl.z0m is None
-    np.testing.assert_allclose(pl.hfss, 20.0)
+    np.testing.assert_array_equal(pl.hfss, want.hfss)
 
 
 def test_positive_source_z0m_can_extrapolate_negative_at_pole(tmp_path):
