@@ -137,12 +137,28 @@ def main():
             row[1].set_title(f"Top-10 names {100*trace['top10_name_share']:.2f}%; individual {100*trace['top10_invocation_share']:.3f}%", fontsize=9)
             lib = trace["library_name_share"]
             row[2].barh(list(lib), [x * 100 for x in lib.values()], color=OKABE_ITO[0])
+            row[2].set_xlim(0, 115)
+            for i, value in enumerate(lib.values()):
+                row[2].text(value * 100 + 1, i, f"{value * 100:.3f}%", va="center", fontsize=8)
             row[2].set_xlabel("Name-identified share of kernel duration (%)")
             row[2].set_title("Other/unresolved is not proven non-library", fontsize=9)
         program = traces[0][1]["profile"]
         scope = (f"{program['grid'][2]} levels; {program['segment_steps']}-step forecast/"
                  f"{program['adjoint_per_segment']}-step adjoint")
         save(fig, "kernel_runtime_distribution.png", f"Warm single-GPU CUDA capture: {scope}; startup diagnostic", f"{len(traces)} one-call captures")
+        fig, ax = plt.subplots(figsize=(8, 4))
+        x = np.arange(len(traces))
+        for offset, key, label, color in ((-.18, "unprofiled_warm_s", "Unprofiled warm", OKABE_ITO[0]),
+                                           (.18, "capture_wall_s", "Nsight captured", OKABE_ITO[4])):
+            values = [float(np.median(t[key])) for _, t in traces]
+            ax.bar(x + offset, values, width=.36, color=color, label=label)
+            for i, v in enumerate(values):
+                ax.text(i + offset, v, f"{v:.3f}", va="bottom", ha="center", fontsize=8)
+        ax.set_xticks(x, [name for name, _ in traces])
+        ax.set_ylabel("Synchronized elapsed time (s)")
+        ax.set_ylim(0, max(t["capture_wall_s"] for _, t in traces) * 1.2)
+        ax.legend()
+        save(fig, "runtime_capture_overhead.png", f"{scope}: profiler intrusion; no unprofiled launch-bound verdict", f"{len(traces)} arms, 1 warm + 1 captured call each")
         fig, axes = plt.subplots(1, len(traces), figsize=(8 * len(traces), 6), squeeze=False)
         for (name, trace), ax in zip(traces, axes[0]):
             items = sorted(trace["component_kernel_s"].items(), key=lambda x: x[1])
