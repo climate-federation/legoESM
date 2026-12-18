@@ -259,3 +259,25 @@ gradients, nativecount/ns reconciliation, sameinputpair validation. Preserve
 allfailed/superseded evidence. CodexYES; Claude/GLM VOTE-PENDING. Author missed
 this exposed control before the less suitable16-level attempt; no modelsource
 fix or scheme substitution is authorized or implied.
+
+Conditional horizontal reduction (09:31 UTC, before new cache/run): batch2
+compile warning retains the same74.46GiB, refuting radiation g-point batching
+as a fix for this peak. Post-hoc inspection of the saved29835883 memory/buffer
+reports shows large f64[32,8,18432,32] arrays explicitly labeled
+_sedimentation_substepped (not a preregistered exclusive memory attribution).
+Do not treat radiation column chunking as a fix for an unmeasured owner.
+Prepare T31/48x96, original32levels/32-entry normalizers, January00UTC, same
+schemes/all115arrays, originalgpointbatch8 and twoforecast/twoadjoint steps.
+No finalized T31 flux climatology exists in the original root. Use the existing
+instantaneous ERA5 prescribed-flux path (era5_flux_climatology:false,
+era5_surface_fluxes:true), NOT resampled data masquerading as a canonical
+climatology. This forcing-path change is diagnostic and blocks extrapolation
+to v9's climatology timing/fidelity; both arms must share it and inputhashes.
+Generate genuine fresh T31 states in isolated startupT31_cache, no cachealiases,
+production edits or guard bypass. CPUdata/fresh-record/shape first, no new GPU
+until current owned allocation is terminal and outcome read. Conditional GPU
+pair would be1.25expected/2cappedGPUh (restate before submission). Require finite
+warm/capturedloss/gradients and exact native reconciliation; preserve failures.
+CodexYES; Claude/GLM VOTE-PENDING. If current pair succeeds, do not launch an
+unnecessary fallback. No sedimentation solver, loop limit or physics coefficient
+is changed to make the program fit.
