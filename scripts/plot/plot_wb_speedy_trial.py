@@ -122,6 +122,25 @@ def main():
             ax.text(.05, .6, 'Whole-step speed-up UNMEASURED\nMissing completed matched VG pair', transform=ax.transAxes)
             ax.text(.05, .2, 'Time unit: seconds. Missing results are not zero.', transform=ax.transAxes)
         save(fig, 'whole_step_vg_pair.png', 'n≥5 warm calls/arm if validated; otherwise n=0 accepted pairs')
+        fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+        for i, arm in enumerate(('spectral_pe', 'speedy')):
+            path = a.pair_dir/f'{arm}_compiled_rank0.json'
+            record = read(path) if path.is_file() else {}
+            temp = (record.get('executable_memory_bytes') or {}).get('temp_size_in_bytes')
+            for ax, val in zip(axes, (record.get('compile_s'), None if temp is None else temp/2**30)):
+                if val is None:
+                    ax.text(i, .05, 'UNMEASURED', ha='center', rotation=90,
+                            transform=ax.get_xaxis_transform())
+                else:
+                    ax.bar(i, val, color=colors[i])
+                    ax.text(i, val, f'{val:.4g}', ha='center', va='bottom')
+        for ax in axes:
+            ax.set_xticks([0, 1], ['spectral PE', 'SPEEDY'])
+            ax.margins(y=.2)
+        axes[0].set_ylabel('Cold compile wall time (s)')
+        axes[1].set_ylabel('XLA-reported temporary storage (GiB)')
+        axes[1].set_title('Backend memory analysis; not observed peak GPU use', fontsize=9)
+        save(fig, 'compile_and_temporary_memory.png', 'n≤1 cold executable/arm; 2 A100-80 GPUs, same 90% pool')
     (a.out/'evidence.json').write_text(json.dumps(dict(input_sha256=inputs, pair=pair), indent=2))
     print('WB_SPEEDY_FIGURES_COMPLETE', a.out, flush=True)
 

@@ -200,6 +200,52 @@ def test_unknown_dycore_raises(case):
                          SpectralPEConfig(), 1800., 1, dycore='speeedy')
 
 
+def test_coupled_dry_budget_rejects_planted_air_source_omission(case, monkeypatch):
+    grid, sigma, cfg, _, initial, _, _ = case
+    original = sp.speedy_physics_air_sources
+
+    def broken(*args):
+        src, air, explicit = original(*args)
+        return src, jnp.zeros_like(air), explicit
+
+    monkeypatch.setattr(sp, 'speedy_physics_air_sources', broken)
+    final = roll(case, initial, n=1).curr
+
+    def dry(st):
+        water = sp.speedy_tracer_mass(st, grid, sigma.dsigma)['q_v']
+        return (sp.speedy_global_mass(st, grid, cfg)*jnp.sum(sigma.dsigma)
+                - jnp.sum(water*grid.grid_area[..., None])/cfg.grav)
+
+    residual = float((dry(final)-dry(initial))/dry(initial))
+    assert abs(residual) > 1e-13  # The omitted water/air exchange is nonzero.
+    with pytest.raises(AssertionError):
+        assert abs(residual) < 1e-13
+
+
+def test_coupled_tracer_budget_rejects_planted_source_omission(case, monkeypatch):
+    grid, sigma, cfg, _, initial, _, _ = case
+    original = sp.speedy_tracer_step
+
+    def broken(start, w0, end, g, ops, config, dt, physics_tend=None, lag=None):
+        if physics_tend is not None:
+            physics_tend = physics_tend._replace(
+                tracers=jax.tree.map(jnp.zeros_like, physics_tend.tracers))
+        return original(start, w0, end, g, ops, config, dt, physics_tend, lag)
+
+    monkeypatch.setattr(sp, 'speedy_tracer_step', broken)
+    final = roll(case, initial, n=1)
+    area = grid.grid_area
+    w0 = sp.speedy_tracer_mass(initial, grid, sigma.dsigma)['q_v']
+    w1 = sp.speedy_tracer_mass(final.curr, grid, sigma.dsigma)['q_v']
+    expected = 1800.*sp.speedy_global_mass(initial, grid, cfg)*jnp.sum(sigma.dsigma)*1e-10
+    residual = float((jnp.sum((w1-w0)*area[..., None])/cfg.grav
+                      + jnp.sum(final.reservoir['q_v']*area)/cfg.grav-expected)
+                     / (jnp.sum(w0*area[..., None])/cfg.grav))
+    assert abs(residual) > 1e-13
+    with pytest.raises(AssertionError):
+        assert abs(residual) < 1e-13
+
+
 def test_real_cam6_coupled_budgets():
     """The unchanged v9 physics factory, on a small grid, with source ledger.
 
