@@ -8,10 +8,7 @@ rerun is authorized and no closure is supported by the different-configuration
 five-year chain. This implements B18 option 3, approved by the owner on
 2026-12-16 (Codex 3 / Claude 3 / GLM 2; majority 3).
 
-This supersedes PR #2909's pending question and recommendation to close.
-The PR body is not edited here: this work unit prohibits pushes and GitHub
-comments. A later authorized publication should replace that question with
-this disposition, rather than asking the already-decided question again.
+This supersedes PR #2909's earlier question and recommendation to close.
 
 ## Evidence boundary
 
@@ -62,7 +59,3 @@ python -m scripts.plot.plot_mpas_thermal_runaway_status YEAR1 LINKS OUT.png \
 Budget/closure: not applicable. This changes log validation, labeling, and
 provenance only; no mass, energy, momentum, state updates, production defaults,
 AD, JIT, or pytree behavior is changed. No new integration is launched.
-
-Detail choices are recorded in the unit's external `choices.md` for the
-subsequent Claude + GLM review required by the lead brief. Those reviews are
-pending; this document does not claim approval or scientific closure.

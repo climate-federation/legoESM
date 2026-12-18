@@ -139,14 +139,14 @@ def main(argv=None) -> int:
     ax[0].axvspan(130, 260, color="0.9", zorder=0,
                   label="original runaway window, days 130-260")
     ax[0].set_ylabel("dp-weighted mean T [K]\n(equal cell weights)")
-    ax[0].legend(fontsize=8, loc="upper right")
+    ax[0].legend(fontsize=8, loc="center right")
     ax[1].plot(day, tmax, color=_BLUE, lw=0.8, label=label)
     ax[1].plot([TWIN_DEATH_DAY], [TWIN_DEATH_TMAX], "X", ms=10, color=_VERM,
                label="Jul-2026 twin: T_max 349 K then NaN, day 165.6")
     ax[1].axvspan(130, 260, color="0.9", zorder=0)
     ax[1].set_ylabel("global max T [K]")
     ax[1].set_xlabel("simulated day (absolute)")
-    ax[1].legend(fontsize=8, loc="upper right")
+    ax[1].legend(fontsize=8, loc="center right")
     fig.suptitle("#1354 July runaway unresolved: different configurations\n"
                  f"days {day.min():.0f}-{day.max():.0f}, n={len(day)} daily "
                  f"log samples (real model output)", fontsize=10)
