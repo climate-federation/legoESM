@@ -295,9 +295,12 @@ def test_tiedtke_with_sundqvist_closes_water_and_fusion_enthalpy(T_top):
     columns were off by 283 W/m2 and 4.6e-5 kg/m2/s."""
     grid, sigma, f = _tiedtke_setup(T_top)
     pair = _tiedtke_pipe(grid, sigma, "tiedtke", "sundqvist")
+    alone = _tiedtke_pipe(grid, sigma, "none", "sundqvist")
     out = _tiedtke_step(pair, f, f["z3"])
     if T_top == 200.0:
         assert float(jnp.max(out.dq_i_dt)) > 0.0
+    # Sundqvist alone is dry here, so the rain (and ice) is Tiedtke's.
+    assert float(jnp.max(_tiedtke_step(alone, f, f["z3"]).precip)) == 0.0
     assert float(jnp.max(out.precip)) > 0.0
     rw, scale, dH, h_scale = _budgets(out, f, sigma)
     assert float(jnp.max(jnp.abs(rw)) / jnp.max(scale)) <= 1e-12
@@ -307,7 +310,6 @@ def test_tiedtke_with_sundqvist_closes_water_and_fusion_enthalpy(T_top):
     # tops; convection must add nothing to it.
     cold = (f["T"] < constants.T_freeze).astype(f["T"].dtype)
     q_i, q_c = 2e-5 * cold, 2e-5 * (1 - cold)
-    alone = _tiedtke_pipe(grid, sigma, "none", "sundqvist")
     rw_p, _, dH_p, h_scale = _budgets(_tiedtke_step(pair, f, q_i, q_c=q_c), f, sigma)
     _, _, dH_s, _ = _budgets(_tiedtke_step(alone, f, q_i, q_c=q_c), f, sigma)
     assert float(jnp.max(jnp.abs(rw_p)) / jnp.max(scale)) <= 1e-12
