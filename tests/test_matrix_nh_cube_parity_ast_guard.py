@@ -61,7 +61,19 @@ def test_duo_sw_uses_case6_winds_and_deck_damping():
         2: 0.12, 5: 0.12, 6: 0.0, 8: 0.12,
     }
     assert "deck = _SW_DECKS[test_num]" in map(ast.unparse, sw.body)
-    assert "'d4_bg': deck['d4_bg']" in ast.unparse(sw)
+    from legoesm.core.fv3_native_duo_stepper import SW_CFG_CASE8
+
+    # Zenodo C48 case 8 uses del-6 divergence damping and no vort damping.
+    # The matrix overrides only d4_bg for each case, including W6's zero.
+    assert (SW_CFG_CASE8["nord"], SW_CFG_CASE8["d2_bg"],
+            SW_CFG_CASE8["dddmp"], SW_CFG_CASE8["damp_v"]) == (2, 0.0, 0.0, 0.0)
+    assert ("sw_cfg = SWConfig.from_mapping({**SW_CFG_CASE8, 'd4_bg': deck['d4_bg']})"
+            in map(ast.unparse, sw.body))
+    advance, = (node for node in ast.walk(sw) if isinstance(node, ast.Call)
+                and _call_target_name(node) == "advance_duo_outer_step")
+    kwargs = {kw.arg: ast.unparse(kw.value) for kw in advance.keywords}
+    assert kwargs["sw_cfg"] == "sw_cfg"
+    assert kwargs["d_ext"] == "0.0"
 
 
 def test_duo_hydro_keeps_dissipative_heating_and_rest_initialization():

@@ -5736,7 +5736,6 @@ class ModelDriver:
             # slab-mode restart raises rather than silently reshaping.
             from legoesm.land.restart import (
                 load_land_restart, merge_land_restart_into_template)
-            from legoesm.land.richards import dry_floor
             # Layer COUNT alone does not identify a soil column: 8 layers over
             # 3 m at growth 1.5 and 8 over 6.375 m at growth 2 both pass the
             # shape check while placing every soil value at a different depth.
