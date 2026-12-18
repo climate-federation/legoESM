@@ -392,7 +392,7 @@ class DuoWindowSpmdComm:
         ``axes`` = explicit horizontal axes for every array (see
         ``_normalize``)."""
         import jax
-        from jax.experimental.shard_map import shard_map
+        from legoesm.parallel.shard_map_compat import shard_map
         lay = self.lay
         spec = self.sharding.spec
         if self.firing_log is not None:          # trace-time census (M8)
@@ -433,7 +433,7 @@ class DuoWindowSpmdComm:
 
         n = len(arrays)
         sm = shard_map(_run, mesh=self.mesh, in_specs=(spec,) * n,
-                       out_specs=(spec,) * n, check_rep=False)
+                       out_specs=(spec,) * n, check_vma=False)
         outs = sm(*[jax.lax.with_sharding_constraint(a, self.sharding)
                     if isinstance(a, jax.core.Tracer) else a
                     for a in arrays])

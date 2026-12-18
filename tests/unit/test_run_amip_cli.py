@@ -3257,8 +3257,8 @@ def test_multicontroller_requires_enable_latlon_spmd(capsys):
     BEFORE any device work (it is only the route-B transport for that lane)."""
     from scripts.run.run_amip import main
     with pytest.raises(SystemExit):
-        main(["--grid-type", "latlon", "--dataset", "analytical",
-              "--multicontroller"])
+        main(["--ic", "default", "--grid-type", "latlon",
+              "--dataset", "analytical", "--multicontroller"])
     assert "requires --enable-latlon-spmd" in capsys.readouterr().err
 
 
@@ -4527,7 +4527,8 @@ def test_hard_saturation_adjustment_requires_a_guarded_scheme():
     parser = build_arg_parser()
     assert set(HARD_SAT_GUARD_EXEMPT) == {"sdm", "fast_sbm", "none", "kessler",
                                           "seifert_beheng", "thompson",
-                                          "ifs_cloudsc", "sundqvist"}
+                                          "ifs_cloudsc", "sundqvist",
+                                          "icon_graupel", "icon_aes_graupel"}
     for micro in sorted(HARD_SAT_GUARD_EXEMPT):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args([
             "--dataset", "analytical", "--microphysics", micro,
@@ -4924,6 +4925,15 @@ def test_fv3_duo_windows_flags_round_trip_and_validate():
     assert cfg.dycore.fv3_duo_windows == 2
     assert cfg.dycore.fv3_duo_window_pad == 5
     cfg.validate_strict()
+
+
+def test_w_limiter_heat_return_cli_and_production():
+    assert _fv3_duo_cfg([]).dycore.w_limiter_heat_return is True
+    assert _fv3_duo_cfg(["--no-w-limiter-heat-return"]).dycore.w_limiter_heat_return is False
+    assert _fv3_duo_cfg(["--w-limiter-heat-return"]).dycore.w_limiter_heat_return is True
+    for name in ("amip_production_fv3duo_c24.yaml", "amip_production_fv3duo_c48.yaml"):
+        fields = _resolved_deck_fields(_repo_root()/"config"/"amip"/name)
+        assert fields["dycore.w_limiter_heat_return"] is True
 
 
 def test_fv3_duo_fill_flag_round_trips_and_validates():
@@ -5576,6 +5586,7 @@ _DUO_DECK_OWN_ROWS = frozenset({
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top", "dycore.fv3_duo_nord",
     "dycore.fv3_duo_d4_bg", "dycore.fv3_duo_fill",
+    "dycore.w_limiter_heat_return",  # #2857: production explicitly selects True
     "dycore.mpas_sponge_del2_top_layers", "dycore.mpas_sponge_del2_top_factor",
     "dycore.mpas_div_damp4_scale", "dycore.mpas_vert_advection_scheme",
     "mpas_qv_smooth_del4_m4s",
@@ -6248,7 +6259,8 @@ def test_production_deck_selects_log_form_vapour_filter():
     assert cfg.dycore.mpas_vert4_flux_form_tracers == ()
 
 
-_DRY_BASE = ["--grid-type", "latlon", "--dataset", "analytical", "--dry-run"]
+_DRY_BASE = ["--ic", "default", "--grid-type", "latlon",
+             "--dataset", "analytical", "--dry-run"]
 
 
 def test_dry_run_reports_missing_input_and_returns_1(tmp_path, capsys):
@@ -6314,7 +6326,8 @@ def test_dry_run_keeps_aimip_spectral_refusal(tmp_path):
     from scripts.run.run_amip import main
     gone = str(tmp_path / "no_such_aimip.eqx")
     with pytest.raises(SystemExit, match="AIMIP-classical forces tiedtke"):
-        main(["--grid-type", "gaussian", "--discretization", "spectral",
+        main(["--ic", "default", "--grid-type", "gaussian",
+              "--discretization", "spectral",
               "--dataset", "analytical", "--dry-run",
               "--aimip-classical-checkpoint", gone])
 
@@ -7012,3 +7025,267 @@ def test_clubb_mf_alphturb_flag_reaches_the_clubb_config():
             ExperimentConfig()._replace(clubb_mf_alphturb=edge, clubb_mf=True).validate_strict()
         except ValueError as e:
             assert "clubb_mf_alphturb" not in str(e)
+
+
+def test_mpas_ps_hyperdiff_scale_cli_round_trip_and_validation():
+    """--mpas-ps-hyperdiff-scale reaches DycoreConfig; the default stays 1.0
+    (unchanged behaviour); non-finite / negative values and a non-default
+    value off the hydrostatic MPAS dycore are refused."""
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+    assert DycoreConfig().mpas_ps_hyperdiff_scale == 1.0
+    parser = build_arg_parser()
+    assert build_config_from_args(
+        parser.parse_args([])).dycore.mpas_ps_hyperdiff_scale == 1.0
+    for text, want in (("0", 0.0), ("0.5", 0.5)):
+        args = parser.parse_args(["--mpas-ps-hyperdiff-scale", text])
+        assert build_config_from_args(args).dycore.mpas_ps_hyperdiff_scale == want
+    grid = GridConfig(grid_type="mpas", vertical_coord="sigma", nlev=36, resolution=6)
+    mpas = dict(discretization="mpas")
+    for ok in (0.0, 0.5, 1.0, 2.0):
+        ExperimentConfig(dycore=DycoreConfig(mpas_ps_hyperdiff_scale=ok, **mpas),
+                         grid=grid).validate_strict()
+    for bad in (-1.0, "1.0", True, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="mpas_ps_hyperdiff_scale"):
+            ExperimentConfig(dycore=DycoreConfig(mpas_ps_hyperdiff_scale=bad, **mpas),
+                             grid=grid).validate_strict()
+    # Silently-inert refusal off the one lane that consumes it; the default
+    # 1.0 is accepted there.
+    for lane in (dict(discretization="cdgrid"),
+                 dict(**mpas, model_type="nonhydrostatic")):
+        with pytest.raises(ValueError, match="mpas_ps_hyperdiff_scale"):
+            ExperimentConfig(dycore=DycoreConfig(mpas_ps_hyperdiff_scale=0.0, **lane),
+                             grid=grid).validate_strict()
+
+    def _own_errors(dc):
+        try:
+            ExperimentConfig(dycore=dc, grid=grid).validate_strict()
+        except ValueError as exc:
+            return [ln for ln in str(exc).splitlines()
+                    if "mpas_ps_hyperdiff_scale" in ln]
+        return []
+    assert _own_errors(DycoreConfig(**mpas, model_type="nonhydrostatic")) == []
+
+
+def test_mpas_ps_hyperdiff_scale_reaches_the_dycore_and_only_surface_pressure():
+    """Production deck -> config -> the dycore the run steps: by default the
+    surface-pressure hyperdiffusion coefficient equals the momentum one (the
+    value before the switch existed); the scale multiplies it alone."""
+    from legoesm.driver.component_factory import (compute_diffusion,
+                                                  create_atmosphere_dycore)
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    deck = _repo_root() / "config" / "amip" / "amip_production.yaml"
+    parser = build_arg_parser()
+    values = load_yaml_config(str(deck), parser)
+    assert values["mpas_ps_hyperdiff_scale"] == 1.0
+    parser.set_defaults(**values)
+    cfg = build_config_from_args(parser.parse_args([]))
+    assert cfg.dycore.mpas_ps_hyperdiff_scale == 1.0    # B20/B21: deck selects the retained setting
+    mesh = create_voronoi_mesh(2, lloyd_iterations=5)
+    nu4 = compute_diffusion(mesh, cfg.dycore).hyperdiff
+    assert nu4 > 0.0                                    # non-vacuous
+
+    def built(scale):
+        c = cfg._replace(dycore=cfg.dycore._replace(mpas_ps_hyperdiff_scale=scale))
+        return create_atmosphere_dycore(c, mesh, make_cam6_l32_levels()).config
+    default = create_atmosphere_dycore(cfg, mesh, make_cam6_l32_levels()).config
+    assert default.nu_del4 == default.nu_del4_ps == nu4
+    off, half = built(0.0), built(0.5)
+    assert off.nu_del4_ps == 0.0 and off.nu_del4 == nu4
+    assert half.nu_del4_ps == pytest.approx(0.5 * nu4, rel=1e-12)
+    assert half.nu_del4 == nu4
+# ------------------------------------------------------------- physics_gradient
+_PG_FULL = {"freeze_modules": ["radiation"], "stop_condensate": True,
+            "stop_carries": ["clubb_moments"], "stop_sites": ["cloud_properties"],
+            "kernel_backward": [["morrison", "frozen"]], "param_partials": False}
+
+
+def _pg_resolved(cfg):
+    from legoesm.driver.physics_pipeline import physics_gradient_config_for
+    return physics_gradient_config_for(cfg)
+
+
+def test_physics_gradient_default_is_the_exact_derivative():
+    from legoesm.atmosphere.physics.gradient import PhysicsGradientConfig
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg.physics_gradient is None
+    assert _pg_resolved(cfg) == PhysicsGradientConfig()
+
+
+def test_physics_gradient_cli_json_flows_to_config_and_round_trips():
+    import json
+
+    from legoesm.atmosphere.physics.gradient import PhysicsGradientConfig
+    from legoesm.driver.config import (
+        experiment_config_from_dict,
+        experiment_config_to_dict,
+    )
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--physics-gradient", json.dumps(_PG_FULL)]), parser))
+    assert cfg.physics_gradient == _PG_FULL          # plain data on the config
+    assert _pg_resolved(cfg) == PhysicsGradientConfig(
+        freeze_modules=("radiation",), stop_condensate=True,
+        stop_carries=("clubb_moments",), stop_sites=("cloud_properties",),
+        kernel_backward=(("morrison", "frozen"),), param_partials=False)
+    # the JSON checkpoint form keeps the mapping as written (lists stay lists)
+    back = experiment_config_from_dict(json.loads(json.dumps(experiment_config_to_dict(cfg))))
+    assert back.physics_gradient == _PG_FULL
+    assert _pg_resolved(back) == _pg_resolved(cfg)
+
+
+def test_physics_gradient_yaml_mapping_flows_to_config(tmp_path):
+    from legoesm.atmosphere.physics.gradient import PhysicsGradientConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    deck = tmp_path / "pg.yaml"
+    deck.write_text("dataset: analytical\n"
+                    "physics_gradient:\n"
+                    "  stop_condensate: true\n"
+                    "  stop_sites: [cloud_properties]\n"
+                    "  kernel_backward: [[clubb, frozen], [morrison, exact]]\n")
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([]), parser))
+    assert _pg_resolved(cfg) == PhysicsGradientConfig(
+        stop_condensate=True, stop_sites=("cloud_properties",),
+        kernel_backward=(("clubb", "frozen"), ("morrison", "exact")))
+
+
+def test_physics_gradient_unknown_names_are_refused():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    with pytest.raises(ValueError, match="unknown key"):
+        _pg_resolved(cfg._replace(physics_gradient={"freeze_module": ["radiation"]}))
+    with pytest.raises(ValueError, match="unknown"):
+        _pg_resolved(cfg._replace(physics_gradient={"freeze_modules": ["rad"]}))
+    with pytest.raises(ValueError, match="mapping"):
+        _pg_resolved(cfg._replace(physics_gradient=["radiation"]))
+    # validate_strict carries the same refusal
+    with pytest.raises(ValueError, match="freeze_modules"):
+        cfg._replace(physics_gradient={"freeze_modules": ["rad"]}).validate_strict()
+
+
+def test_physics_gradient_refused_off_the_column_lane():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))   # default FV lane
+    assert not cfg.dycore.column_lane and cfg.grid.grid_type != "mpas"
+    with pytest.raises(ValueError, match="column lane only"):
+        cfg._replace(physics_gradient={"stop_condensate": True}).validate_strict()
+    # an explicitly default mapping is not a selection and passes the lane check
+    errs = []
+    try:
+        cfg._replace(physics_gradient={"stop_condensate": False}).validate_strict()
+    except ValueError as exc:
+        errs = [e for e in str(exc).splitlines() if "column lane only" in e]
+    assert errs == []
+
+
+def test_physics_gradient_frozen_module_without_a_scheme_is_refused_early():
+    """validate_strict (before IC load / mesh build) refuses a frozen module
+    whose scheme is 'none'; the physics build would refuse it too, but late."""
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--column-lane", "--turbulence", "none",
+        "--physics-gradient", '{"freeze_modules": ["turbulence"]}']), parser))
+    with pytest.raises(ValueError, match="nothing to freeze"):
+        cfg.validate_strict()
+
+
+def test_dynamics_only_gradient_deck_freezes_every_module():
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    parser = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_dynamics_only_gradient.yaml"
+    defaults = load_yaml_config(str(deck), parser)
+    parser.set_defaults(**defaults)
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    assert set(_pg_resolved(cfg).freeze_modules) == {
+        "radiation", "convection", "turbulence", "microphysics", "gravity_wave_drag"}
+    assert cfg.grid.grid_type == "mpas"
+
+
+def test_physics_gradient_refuses_the_lossy_legacy_export():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    with pytest.raises(ValueError, match="physics_gradient"):
+        cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_minor_halogen_flags_reach_rrtmgp():
+    """--hcfc22/ccl4/cf4-pptv flow to the RRTMGP config; unset = the former
+    present-day constants (240 / 75 / 85 pptv)."""
+    from legoesm.driver.physics_pipeline import rrtmgp_config_from_experiment
+
+    parser = build_arg_parser()
+
+    def rad(argv):
+        r = rrtmgp_config_from_experiment(build_config_from_args(_postprocess_args(
+            parser.parse_args(["--dataset", "analytical", *argv]), parser)))
+        return r.hcfc22_pptv, r.ccl4_pptv, r.cf4_pptv, r.cfc11_pptv, r.cfc12_pptv
+
+    assert rad([]) == (240.0, 75.0, 85.0, 220.0, 500.0)
+    assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025", "--cf4-pptv", "34.05",
+                "--cfc11-pptv", "1.5", "--cfc12-pptv", "3"]) == (0.0, 0.025, 34.05, 1.5, 3.0)
+
+
+def test_amip_main_requires_explicit_initial_state(monkeypatch, tmp_path, capsys):
+    """The real entrypoint refuses omission before setup; CLI/YAML choose IC.
+
+    Intentional smoke starts remain available, including restart setup. This
+    test must fail with the production unset sentinel or refusal removed.
+    """
+    from scripts.run import run_amip
+
+    selected = []
+
+    def stop_before_setup(args, parser, argv):
+        selected.append((args.ic, args.ic_path))
+        raise RuntimeError("IC selected before setup")
+
+    monkeypatch.setattr(run_amip, "_resolve_land_model", stop_before_setup)
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("dataset: analytical\n")
+    null_ic = tmp_path / "null.yaml"
+    null_ic.write_text("ic: null\n")
+    # Neither temperature/humidity tweaks, a path alone, nor a checkpoint
+    # chooses the IC that setup seeds before checkpoint restoration.
+    for implicit in ([], ["--t-init", "290"], ["--rh-init", "0.5"],
+                     ["--ic-path", "era5.zarr"],
+                     ["--restart-from", "checkpoint.npz"],
+                     ["--config", str(empty)], ["--config", str(null_ic)]):
+        with pytest.raises(SystemExit) as exc:
+            run_amip.main(implicit)
+        assert exc.value.code == 2
+        assert "requires an explicit initial-state selection" in capsys.readouterr().err
+        assert not selected
+
+    # main(None) is the shell path, not an empty argv supplied by a caller.
+    monkeypatch.setattr(sys, "argv", ["run_amip.py", "--dataset", "analytical"])
+    with pytest.raises(SystemExit) as exc:
+        run_amip.main()
+    assert exc.value.code == 2
+    assert "requires an explicit initial-state selection" in capsys.readouterr().err
+    assert not selected
+
+    base = tmp_path / "base.yaml"
+    base.write_text("ic: standard\n")
+    deck = tmp_path / "deck.yaml"
+    deck.write_text("include: base.yaml\n")
+    production = _repo_root() / "config" / "amip" / "amip_production.yaml"
+    for explicit, want in (
+        (["--ic", "default"], ("default", "")),
+        (["--ic=standard"], ("standard", "")),
+        (["--ic", "era5", "--ic-path", "era5.zarr"], ("era5", "era5.zarr")),
+        (["--restart-from", "checkpoint.npz", "--ic", "default"], ("default", "")),
+        (["--config", str(deck)], ("standard", "")),
+        (["--config", str(production)], ("era5", "")),
+        (["--config", str(deck), "--ic", "default"], ("default", "")),
+    ):
+        with pytest.raises(RuntimeError, match="IC selected before setup"):
+            run_amip.main(explicit)
+        assert selected.pop() == want

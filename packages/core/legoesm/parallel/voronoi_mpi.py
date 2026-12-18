@@ -334,7 +334,7 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
     # would pass through _replace UNSLICED silently — fail loudly so
     # the scatter/gather pair is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
     if set(global_state._fields) != _expected:
         raise ValueError(
             "scatter_state_mpas_ocean: MPASOceanState schema changed "
@@ -357,6 +357,11 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
         # Prognostic TKE carry: cell-centered (nCells, nlev-1); None when the
         # prognostic TKE closure is off (none-safe — slice only when seeded).
         tke=(None if global_state.tke is None else _cell(global_state.tke)),
+        # Depth-dependent tracer step sink carries: per column, None when off.
+        accel_heat=(None if global_state.accel_heat is None
+                    else _cell(global_state.accel_heat)),
+        accel_salt=(None if global_state.accel_salt is None
+                    else _cell(global_state.accel_salt)),
     )
     return new
 
@@ -379,6 +384,10 @@ def gather_state_mpas_ocean(local_state, partition: VoronoiPartition):
         land_mask=_g(local_state.land_mask, "cell"),
         tke=(None if local_state.tke is None
              else _g(local_state.tke, "cell")),
+        accel_heat=(None if local_state.accel_heat is None
+                    else _g(local_state.accel_heat, "cell")),
+        accel_salt=(None if local_state.accel_salt is None
+                    else _g(local_state.accel_salt, "cell")),
     )
 
 
@@ -409,12 +418,14 @@ def exchange_state_mpas_ocean(local_state, layout: VoronoiPartitionLayout):
     # field would silently pass through UNEXCHANGED — fail loudly so the
     # scatter/gather/exchange triple is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
     # ``tke`` (prognostic TKE carry) is deliberately NOT exchanged: the TKE
     # closure is COLUMN-LOCAL (no lateral stencil reads the carry), halo
     # columns are seeded at scatter, and each rank advances its own columns —
     # a halo copy would be dead traffic. Revisit if TKE advection
-    # (advection_scheme != 'none') ever lands on MPAS.
+    # (advection_scheme != 'none') ever lands on MPAS.  ``accel_heat`` /
+    # ``accel_salt`` (the depth-dependent tracer step's sink) are column
+    # sums each rank adds to from its own columns; not exchanged either.
     if set(local_state._fields) != _expected:
         raise ValueError(
             "exchange_state_mpas_ocean: MPASOceanState schema changed "
@@ -680,6 +691,7 @@ def _fix_mass_mpi(
     owned_area: jnp.ndarray,
     total_area: float,
     sigma_coord=None,
+    water_names=None,
 ) -> MPASHydrostaticState:
     """Global DRY-mass fixer: sum only owned cells, allreduce across ranks.
 
@@ -705,12 +717,14 @@ def _fix_mass_mpi(
     # ``mass_old``/``mass_new`` and leave an avoidable dry-mass drift, which
     # under MPI would also break serial parity on fp32 runs.  (With
     # JAX_ENABLE_X64 off, ``float64`` falls back to float32 — same as serial.)
-    acc = jnp.float64
+    from legoesm.core.conservation import conservation_accumulator
+    acc = conservation_accumulator()
     area_acc = owned_area.astype(acc)
     if sigma_coord is not None:
         from legoesm.core.conservation import dry_surface_pressure
-        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord)
-        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord)
+        _w = {} if water_names is None else {"water_names": water_names}
+        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
+        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
     else:
         ps_old, ps_new = state_old.p_s.data, state_new.p_s.data
     local_mass_old = jnp.sum(ps_old.astype(acc) * area_acc)
@@ -979,7 +993,7 @@ def make_voronoi_mpi_step(
     # fp64 area sum to match the fp64 mass-budget numerator in _fix_mass_mpi
     # (the correction is mass_diff/total_area — a fp32 denominator would
     # silently downcast the ratio and break serial parity on fp32 runs).
-    _local_total_area = float(jnp.sum(_owned_area.astype(jnp.float64)))
+    _local_total_area = float(np.sum(np.asarray(_owned_area, dtype=np.float64)))
     try:
         from mpi4py import MPI
         _total_area_global = MPI.COMM_WORLD.allreduce(
@@ -1172,11 +1186,16 @@ def make_voronoi_mpi_step(
         # mixed-precision run's owned cells could diverge from serial beyond
         # the reduction-order residual, and the fp64 mass-fixer correction
         # would otherwise leave p_s in fp64 (carry-dtype instability).
+        phis_in = state.phis  # static terrain (#2704/#2766), input bytes
         state = cast_pytree(state, None, "compute")
+        # ``phis`` is static: SSP-RK stage combinations move a zero-tendency
+        # leaf by ULPs, so every stage sees the step's input terrain and the
+        # integrator's terrain output is dropped (serial #2764 pattern).
         state_new = dispatch_integrator(
-            state, lambda s: _mpi_tendency_fn(s, dt), dt,
+            state,
+            lambda s: _mpi_tendency_fn(s._replace(phis=state.phis), dt), dt,
             config.time_integrator,
-        )
+        )._replace(phis=state.phis)
         if getattr(config, "energy_fixer", False):
             # Dycore energy fixer, mirroring the serial ``_step_jit`` (F15):
             # owned cells + one allreduce-SUM (AD-safe).  The cell KE reads
@@ -1257,7 +1276,8 @@ def make_voronoi_mpi_step(
                 from legoesm.core.conservation import apply_physics_water_mass
                 _tr_phys, _ps_phys = apply_physics_water_mass(
                     state_phys_in.tracers, _pt.tracer_tendencies, _ps_phys,
-                    sigma_coord, dt)
+                    sigma_coord, dt,
+                    water_names=("q_v",) + tuple(config.condensate_species))
             state_new = MPASHydrostaticState(
                 u=state_phys_in.u.replace(
                     data=state_phys_in.u.data + dt * _pt.du_dt.data),
@@ -1283,6 +1303,7 @@ def make_voronoi_mpi_step(
             state_new = _fix_mass_mpi(
                 state_new, state, _owned_area, _total_area_global,
                 sigma_coord=sigma_coord,
+                water_names=("q_v",) + tuple(config.condensate_species),
             )
             if getattr(config, "energy_fixer", False):
                 # The mass fixer sits outside the energy window: return the
@@ -1342,7 +1363,8 @@ def make_voronoi_mpi_step(
                 sum_fn=_mpi_owned_sum,
                 # column local, so identical on every decomposition
                 condensate_from_vapour=getattr(
-                    config, "positivity_condensate_from_vapour", True))
+                    config, "positivity_condensate_from_vapour", True),
+                condensate=config.condensate_species)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
@@ -1371,8 +1393,10 @@ def make_voronoi_mpi_step(
                                      None),
                 layer_dp=sigma_coord.layer_thickness_dp)
 
+        # #2766: the returned terrain IS the input terrain, bit for bit.
         return (finalize_to_storage(
-                    cast_pytree(state_new, None, "storage")),
+                    cast_pytree(state_new, None, "storage"))._replace(
+                        phis=phis_in),
                 phys_state_out, sfc_diag, _led_step)
 
     logger.info(

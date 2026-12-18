@@ -133,7 +133,7 @@ def test_kessler_adapter_returns_tracer_density_tendency(tc3):
     rho = (hcoord.rho_ref + rho_p)[..., None]
     rq = sh_synthesis_3d(g, state.tracers_hat.data.reshape(n_sh, nlev * n_tr)
                          ).reshape(g.n_lat, g.n_lon, nlev, n_tr) / J[..., None, None]
-    _, dq = _make_kessler_nh_grid_fn(hcoord, _DT)(theta_p, rho_p, rq / rho)
+    _, dq = _make_kessler_nh_grid_fn(hcoord, _DT, density="total")(theta_p, rho_p, rq / rho)
     expect = sh_analysis_3d(
         g, (J[..., None, None] * rho * dq).reshape(g.n_lat, g.n_lon, nlev * n_tr)
     ).reshape(n_sh, nlev, n_tr)
@@ -455,3 +455,53 @@ def test_adapter_tracer_budget(tc3):
     gain = float(m_phys[0] - m_dyn[0])
     assert abs(float(m_dyn[0] - m0[0])) < 1e-12 * float(m0[0])
     assert abs(gain / (S * M * _DT) - 1.0) < 1e-6, gain / (S * M * _DT)
+
+
+@pytest.mark.parametrize("density", ["dry", "total"])
+def test_kessler_grid_fn_sees_the_dynamics_moist_eos(tc3, monkeypatch, density):
+    """The matrix Kessler callback (MPAS-NH: dry density; spectral NH: total
+    density) hands Kessler p and T from the dycore's moist EOS, not the dry
+    one; with q_v = 0.014 the dry EOS would sit ~1-3 % low in p."""
+    import legoesm.atmosphere.physics.microphysics.kessler as kmod
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+        compute_exner_perturbation, moist_theta_factors)
+    from scripts.matrix.run_atmosphere_test_matrix import _make_kessler_nh_grid_fn
+
+    _, _, hcoord = tc3
+    nlev = int(hcoord.dz.shape[0])
+    theta_p = jnp.zeros((2, 3, nlev))
+    rho_p = jnp.zeros((2, 3, nlev))
+    tr = jnp.zeros((2, 3, nlev, 3)).at[..., 0].set(0.014)
+    theta = hcoord.theta_ref + theta_p
+    exner = hcoord.exner_ref + compute_exner_perturbation(
+        rho_p, theta_p + moist_theta_factors(theta, tr, density=density)[0], hcoord)
+    dry_exner = hcoord.exner_ref + compute_exner_perturbation(rho_p, theta_p, hcoord)
+    assert float(jnp.min(exner / dry_exner)) > 1.003
+
+    cap = {}
+    real = kmod.kessler_microphysics
+
+    def _spy(T, q_v, hydro, p_full, *a, **k):
+        cap["T"], cap["p"] = T, p_full
+        return real(T, q_v, hydro, p_full, *a, **k)
+
+    monkeypatch.setattr(kmod, "kessler_microphysics", _spy)
+    _make_kessler_nh_grid_fn(hcoord, _DT, density=density)(theta_p, rho_p, tr)
+    np.testing.assert_allclose(np.asarray(cap["T"]).reshape(exner.shape),
+                               np.asarray(theta * exner), rtol=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(cap["p"]).reshape(exner.shape),
+        np.asarray(constants.p_ref * exner ** (constants.c_pd / constants.R_d)),
+        rtol=1e-12)
+
+
+def test_kessler_wrappers_pick_their_core_density(monkeypatch):
+    """MPAS-NH's wrapper reads the dry-density EOS, spectral NH's the total one."""
+    import scripts.matrix.run_atmosphere_test_matrix as m
+    from legoesm.core.state import MPASNonHydrostaticTendencies
+    seen = []
+    monkeypatch.setattr(m, "_make_kessler_nh_grid_fn",
+                        lambda hc, dt, density: seen.append(density))
+    m._make_kessler_nh_physics_fn(None, 1.0, MPASNonHydrostaticTendencies)
+    m._make_kessler_spectral_nh_physics_fn(None, 1.0)
+    assert seen == ["dry", "total"]

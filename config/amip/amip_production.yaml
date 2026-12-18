@@ -64,6 +64,7 @@ precision: fp64
 corner_fill: avg                     # cube-vertex halo fill; inert on MPAS,
                                      # pinned so the run records it
 a_h_scale: 0.375
+mpas_ps_hyperdiff_scale: 1.0  # B20/B21: retain current term pending fixer-off budgets.
 mpas_sponge_del2_top_layers: 2       # index-based sponge: 2 layers on L32 span
                                      # 2.3-10.2 hPa (the Sundqvist/L36 deck: 3 layers on
                                      # sigma-36 = 2.0-7.6 hPa).  CAM6 f09 FV has
@@ -98,6 +99,11 @@ mpas_vert4_log_form_tracers: [q_v]   # vertical del4 filter on ln(q_v + 1e-7), w
                                      # PLAUSIBLE): Feb ClimateEval median RMSE ratio 0.97, 200 hPa
                                      # T RMSE -26..-32 %.  USER-APPROVED 2026-10-15; the CODE
                                      # default moved to this too (same day).
+mpas_ps_del4_t_ref_K: 300.0          # p_s del4 acts on p_s*exp(phis/(R_d*T_ref)), not raw
+                                     # p_s: raw-p_s diffusion drove 33 m/s at rest over 4 km
+                                     # terrain (L5) and 5.7 m/s over present-day terrain at
+                                     # L6. T_ref 300 measured best of 300/288/275 (DCMIP
+                                     # lapse rest probe). USER-APPROVED 2026-12-17.
 mpas_div_damp4_scale: 1.0            # CAM6: fv_div24del2flag=4 selects ldiv4,
                                      # 4th-order DIVERGENCE damping at every
                                      # level (cd_core.F90 tau4 = 0.01/dt times
@@ -532,6 +538,7 @@ orbit_eccentricity: null
 orbit_obliquity_deg: null
 orbit_long_perihelion_deg: null
 orbit_solver: berger_series
+# AMIP requires explicit IC selection; production starts from reanalysis.
 ic: era5
 dataset: custom
 sst_var: tosbcs

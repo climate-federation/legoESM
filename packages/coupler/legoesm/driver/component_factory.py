@@ -45,6 +45,9 @@ _DRIVER_SUPPORTED: dict[tuple[str, str, str], str] = {
     ("shallow_water", "spectral",       "gaussian"):     "spectral_shallow_water",
     ("hydrostatic",   "spectral",       "gaussian"):     "spectral_primitive_equations",
     ("nonhydrostatic","spectral",       "gaussian"):     "spectral_compressible_euler",
+    # SPEEDY dynamical core (Molteni 2003; speedy_pe.py): its own spectral PE
+    # numerics on the Gaussian transforms, SPEEDY sigma levels only.
+    ("hydrostatic",   "speedy",         "gaussian"):     "speedy_primitive_equations",
 
     # --- Lat-lon C-grid ---
     ("shallow_water", "finite_volume",  "latlon"):       "latlon_cgrid_shallow_water",
@@ -61,6 +64,8 @@ _DRIVER_SUPPORTED: dict[tuple[str, str, str], str] = {
     # boundary via driver.config.normalize_grid_type. ---
     ("hydrostatic",   "mpas",           "mpas"):        "mpas_primitive_equations",
     ("nonhydrostatic","mpas",           "mpas"):        "mpas_compressible_euler",
+    # ICON-NH: triangular C-grid on the same icosahedral mesh (its dual).
+    ("nonhydrostatic","icon",           "mpas"):        "icon_nh",
 
     # --- FV3 six-face duo cube (certified fv_dynamics JAX lane) ---
     # ONE solver serves both arms: the certified lane is a single program
@@ -329,7 +334,7 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     # lane (FV3DuoConfig nord/d4_bg/sponge_*), so an oracle-deck
     # Held-Suarez run (--fv3-duo-nord 2 --fv3-duo-d4-bg 0.12
     # --fv3-duo-vtdm4 0.12 --fv3-duo-sponge-layers 0) stays launchable for parity debugging.
-    "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
+    "dycore.w_limiter_heat_return", "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
     # vtdm4 (user decision 2026-11-27): None = FV3 rule d4_bg/3; the
     # oracle deck adds --fv3-duo-vtdm4 0.12.
     "dycore.fv3_duo_vtdm4",
@@ -592,6 +597,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
             "fv3_duo column lane cannot honour: " + "; ".join(refused))
     moist = any(getattr(config, k) != "none"
                 for k in ("microphysics", "convection", "turbulence"))
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_slots)
     from legoesm.driver.physics_pipeline import (
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
@@ -613,6 +620,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         FV3DuoConfig(km=gc.nlev, hydrostatic=True,
                      storage_dtype="float64", moist=moist, eta=eta,
                      fill=config.dycore.fv3_duo_fill,
+                     w_limiter_heat_return=config.dycore.w_limiter_heat_return,
                      nord=config.dycore.fv3_duo_nord,
                      d4_bg=config.dycore.fv3_duo_d4_bg,
                      vtdm4=config.dycore.fv3_duo_vtdm4,
@@ -625,7 +633,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
         energy_fixer=config.dycore.energy_fixer,
-        momentum_budget_diag=config.output.momentum_budget_diag)
+        momentum_budget_diag=config.output.momentum_budget_diag,
+        water_mass_slots=(0,) + condensate_mass_slots(config.microphysics))
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -837,6 +846,47 @@ def warn_if_vapour_floor_creates_water(config: ExperimentConfig,
             "but CREATES the clipped water (%s).", solver_name)
 
 
+def _icon_moist_refusals(config) -> None:
+    """The ICON-NH moist lane moves water between layers only through a
+    scheme's REPORTED sedimentation fluxes (momentum, energy and mass then
+    close; owner decision 2026-12-03, PR 2754).  Refused at build time, by
+    scheme capability (static config, never traced values):
+
+    * convection / turbulence: they move water between layers without
+      reporting those fluxes (the winds would keep that water's momentum);
+    * a microphysics scheme whose driver config does not report them
+      (``conserving_sedimentation`` is the reporting switch; Kessler's is on).
+
+    What remains carries every water species it can make nonzero: the run's
+    tracer registry IS the microphysics scheme's own (``moisture_registry_for``),
+    and convection / turbulence (which could make other species) are refused;
+    the combined physics' structurally-zero entries for the other species
+    are dropped by the lane."""
+    moist = (config.microphysics != "none" or config.convection != "none"
+             or config.turbulence != "none")
+    if not moist:
+        return
+    bad = [f"{k}={getattr(config, k)!r}" for k in ("convection", "turbulence")
+           if getattr(config, k) != "none"]
+    if config.physics_update_steps != 1:
+        # the cadence scales the water tendencies, not the sedimentation
+        # fluxes (vote A: author, codex, GLM)
+        raise NotImplementedError(
+            "icon_nh column lane: physics_update_steps != 1 would apply sedimentation "
+            "fluxes that no longer match the water moved; the moist lane needs 1")
+    if bad:
+        raise NotImplementedError(
+            f"icon_nh column lane: {bad} move water between layers without "
+            "reporting sedimentation fluxes; the moist lane needs them (set to 'none')")
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    scheme = config.microphysics
+    leaf = getattr(MicrophysicsConfig(scheme=scheme), scheme, None)
+    if getattr(leaf, "conserving_sedimentation", False) is not True:
+        raise NotImplementedError(
+            f"icon_nh column lane: microphysics={scheme!r} does not report "
+            "sedimentation fluxes; the moist lane needs them (kessler does)")
+
+
 def create_atmosphere_dycore(
     config: ExperimentConfig,
     grid,
@@ -844,6 +894,7 @@ def create_atmosphere_dycore(
     coeff_grid=None,
     fv3_duo_bundle=None,
     latlon_native_grid=None,
+    icon_native_grid=None,
 ) -> Any:
     """Resolve and instantiate the configured atmosphere dynamical core.
 
@@ -881,6 +932,8 @@ def create_atmosphere_dycore(
         If the (model_type, discretization, grid_type) combination is
         not supported.
     """
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_slots, condensate_mass_species)
     dc = config.dycore
     gc = config.grid
     if dc.column_lane and dc.discretization in ("latlon_cgrid", "spectral"):
@@ -1000,6 +1053,7 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=tracer_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
@@ -1047,6 +1101,26 @@ def create_atmosphere_dycore(
             model = SpectralColumnModel(model)
         return model
 
+    if solver_name == "speedy_primitive_equations":
+        # SPEEDY's own leapfrog / semi-implicit / RAW / diffusion: no
+        # selectable integrator, no legoESM hyperdiffusion, no fixers.
+        _reject_unselectable_time_integrator("the SPEEDY dycore")
+        if dc.fix_mass and dc.conservation_fixer:
+            raise ValueError(
+                "the SPEEDY dycore has no mass fixer (conservation, never "
+                "fixers); set dycore.fix_mass=False")
+        if dc.column_lane:
+            raise ValueError("the SPEEDY dycore has no column lane")
+        _dflt = type(dc)()
+        for _f in ("hyperdiff_scale", "div_damp_scale"):
+            if getattr(dc, _f) != getattr(_dflt, _f):
+                raise ValueError(
+                    f"dycore.{_f} is not read by the SPEEDY dycore (it runs "
+                    f"SPEEDY's own diffusion, SpeedyDycoreConfig)")
+        from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
+            SpeedyPrimitiveEquationModel)
+        return SpeedyPrimitiveEquationModel(grid=grid, sigma_coord=sigma)
+
     if solver_name == "spectral_compressible_euler":
         _reject_unselectable_time_integrator("spectral non-hydrostatic (compressible Euler)")
         from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
@@ -1070,6 +1144,7 @@ def create_atmosphere_dycore(
                 terrain_metric = compute_terrain_metric(z_s, height_coord)
         # conservation_fixer=False overrides fix_mass=True (lat-lon contract).
         nh_cfg = SpectralNHConfig(
+            condensate_slots=condensate_mass_slots(config.microphysics),
             fix_mass=dc.fix_mass and dc.conservation_fixer,
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
         )
@@ -1097,10 +1172,13 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=tracer_scheme,
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
-            nu_del4_ps=diff.hyperdiff,
+            # Surface-pressure hyperdiffusion: the momentum coefficient times
+            # its own scale (1.0 default = the same coefficient as before).
+            nu_del4_ps=diff.hyperdiff * dc.mpas_ps_hyperdiff_scale,
             K_h=diff.K_h_A,
             # conservation_fixer=False overrides fix_mass=True (lat-lon
             # contract; codex 2026-07-12 round 2 — this branch predates
@@ -1119,6 +1197,7 @@ def create_atmosphere_dycore(
             edge_scaled_damping=bool(dc.mpas_edge_scaled_damping),
             damping_exp_del2=float(dc.mpas_damping_exp_del2),
             damping_exp_del4=float(dc.mpas_damping_exp_del4),
+            ps_del4_t_ref_K=float(dc.mpas_ps_del4_t_ref_K),
             vert4_flux_form_tracers=tuple(dc.mpas_vert4_flux_form_tracers),
             vert4_log_form_tracers=tuple(dc.mpas_vert4_log_form_tracers),
             # Mass-conserving tracer positivity clamp (see DycoreConfig).
@@ -1187,6 +1266,7 @@ def create_atmosphere_dycore(
                 terrain_metric = compute_terrain_metric(z_s, height_coord)
         # conservation_fixer=False overrides fix_mass=True (lat-lon contract).
         nh_cfg = MPASCompressibleEulerConfig(
+            condensate_slots=condensate_mass_slots(config.microphysics),
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
             K_h=diff.K_h_A,
@@ -1194,6 +1274,67 @@ def create_atmosphere_dycore(
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
         )
         return MPASCompressibleEulerModel(grid, height_coord, terrain_metric, nh_cfg)
+
+    if solver_name == "icon_nh":
+        _reject_unselectable_time_integrator("ICON non-hydrostatic")
+        if dc.fix_mass and dc.conservation_fixer:
+            # ICON-NH conserves mass to round-off by construction (flux form);
+            # it has no mass fixer, so a requested one is refused, not ignored.
+            raise ValueError(
+                "icon_nh has no mass fixer (mass is conserved to round-off); set "
+                "dycore.fix_mass=False or dycore.conservation_fixer=False")
+        _defaults = type(dc)()
+        _unused = [k for k in ("hyperdiff_scale", "div_damp_scale",
+                               "a_h_scale") if getattr(dc, k) != getattr(_defaults, k)]
+        if dc.energy_fixer:
+            _unused.append("energy_fixer")
+        if _unused:
+            raise ValueError(
+                "icon_nh runs ICON's own diffusion / divergence damping (ICONNHConfig) and "
+                f"has no energy fixer; these dycore settings would be ignored: "
+                f"{sorted(set(_unused))}")
+        from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
+            ICONVerticalConfig, build_icon_metrics)
+        from legoesm.grids.icon_grid import build_icon_grid
+        # The ICON grid is the dual of the MPAS Voronoi mesh the driver built;
+        # vertical grid = ICON sleve_nml defaults with the run's level count;
+        # flat ground (as the MPAS non-hydrostatic branch).
+        nlev = sigma.sigma_full.shape[0] if hasattr(sigma, "sigma_full") else None
+        if nlev is None:
+            raise ValueError("icon_nh needs the run's level count (sigma.sigma_full)")
+        if not dc.column_lane:
+            icon_grid = build_icon_grid(grid)
+            metrics = build_icon_metrics(icon_grid, ICONVerticalConfig(num_levels=int(nlev)))
+            return ICONNonhydrostaticModel(icon_grid, metrics)
+        # ICON-NH COLUMN lane (the driver's nonhydrostatic lane): built on the
+        # ICON grid the driver made at grid creation (``grid`` is its column
+        # mesh).  The column physics is coupled through ICON's own pressures
+        # (ICONColumnModel); moist schemes carry the registry's specific
+        # tracers (moisture in theta_v and rho); terrain and MPI are refused.
+        if icon_native_grid is None:
+            raise ValueError("icon_nh column lane: the driver built no ICON grid "
+                             "(grid_type must be 'mpas')")
+        _active = []
+        if str(getattr(config, "topography", "flat")) != "flat":
+            _active.append("topography")
+        if getattr(config, "held_suarez_forcing", False):
+            _active.append("held_suarez_forcing")
+        if config.distributed:
+            _active.append("distributed")
+        if config.ic != "default":
+            # the lane builds only the isothermal rest IC at T_init
+            _active.append(f"ic={config.ic!r}")
+        _icon_moist_refusals(config)
+        if _active:
+            raise NotImplementedError(
+                "icon_nh column lane is single device, flat terrain; not wired: "
+                f"{sorted(_active)}")
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
+        metrics = build_icon_metrics(icon_native_grid,
+                                     ICONVerticalConfig(num_levels=int(nlev)))
+        return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
+                               sigma, grid, T_init=float(config.T_init))
 
     # ----- FV3 six-face duo cube (certified fv_dynamics JAX lane) -----
     if solver_name == "fv3_duo_primitive_equations":
@@ -1358,6 +1499,7 @@ def create_atmosphere_dycore(
             # on the adiabatic core is the misleading configuration GLM
             # flagged, so the coupling follows the scheme, never a knob.
             moist=(config.microphysics == "kessler"),
+            w_limiter_heat_return=config.dycore.w_limiter_heat_return,
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
             vtdm4=config.dycore.fv3_duo_vtdm4,
@@ -1545,6 +1687,7 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None
                                     else CGridLatLonPrimitiveEquationConfig().tracer_vertical_scheme),
             tracer_van_leer_width=dc.tracer_van_leer_width,
@@ -2046,3 +2189,16 @@ def resolve_model_complexity(level, *, grid_type: str = "cubed_sphere"):
         land_config=rungs.land,
         ice_config=ice_complexity_config(rungs.ice),
     )
+
+
+def refuse_unwired_driver_lane(model) -> None:
+    """Raise for a dycore the factory builds but the ModelDriver experiment loop
+    cannot run (ICON-NH: its state is ICON's, not the MPAS ``Field`` state, and
+    initialization / physics coupling are not wired)."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
+    if isinstance(model, ICONNonhydrostaticModel):
+        raise NotImplementedError(
+            "icon_nh runs in the ModelDriver only on its column lane "
+            "(dycore.column_lane=True; dry dynamics); step ICONNonhydrostaticModel "
+            "directly (see docs/icon_nh.md) or use "
+            "scripts/matrix/run_atmosphere_test_matrix.py --grid icon")

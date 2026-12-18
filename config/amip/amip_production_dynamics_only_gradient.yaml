@@ -1,0 +1,11 @@
+# Production deck differentiated through the dynamical core only: every
+# physics module (radiation, convection, turbulence, microphysics, gravity-wave
+# drag) is a constant for the derivative (PhysicsConfig.gradient.freeze_modules).
+# Forward values are bit-identical to amip_production.yaml; only jax.grad /
+# jax.jvp through the step change.  For adjoint and tangent-linear runs
+# (sensitivity maps, parameter gradients) built from this deck's physics; a
+# forward-only run is unaffected by this key.  A deck including this one that
+# sets physics_gradient replaces the whole mapping below (per-key merge).
+include: amip_production.yaml
+physics_gradient:
+  freeze_modules: [radiation, convection, turbulence, microphysics, gravity_wave_drag]
