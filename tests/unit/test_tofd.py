@@ -425,7 +425,8 @@ def test_order_radiation_gwd_and_radiation_cache(native,monkeypatch,n,held):
     monkeypatch.setattr(combined,'make_radiation_physics',rad_factory)
     monkeypatch.setattr(combined,'make_gwd_physics',gwd_factory)
     cfg=bare_config()._replace(tofd_beljaars=True,radiation=RadiationConfig(scheme='gray'),
-        gravity_wave_drag=GravityWaveDragConfig(scheme='rayleigh'),turbulence=TurbulenceConfig(scheme='louis'))
+        gravity_wave_drag=GravityWaveDragConfig(scheme='rayleigh'),turbulence=TurbulenceConfig(scheme='louis'),
+        module_checkpoint=False)  # the spies read concrete module inputs
     ps=init_physics_state(mesh.nCells,s.T.data.shape[1],cfg)
     ps=ps._replace(rad_heating=jnp.full(s.T.data.shape,.002))
     fn=make_physics(cfg,model_type='mpas',dt=dt,need_rad=not held,cld_macmic_num_steps=n,
