@@ -232,6 +232,10 @@ class RRTMGPConfig(NamedTuple):
         Optional PER-SHORTWAVE-BAND aerosol asymmetry factor (same length /
         semantics as ``aerosol_ssa_bands``). ``None`` (default) => grey aerosol
         at the scalar ``aerosol_g``.
+    aerosol_delta_scaling : bool
+        Delta-scale each SW aerosol component (grey and volcanic) with
+        ``f = g**2`` before mixing, as the cloud optics are.  Keeps the
+        aerosol absorption ``tau*(1-ssa)``.  Default True; explicit False disables scaling.
     use_scan : bool | None
         Column recurrence implementation inside the two-stream solver.
 
@@ -359,6 +363,11 @@ class RRTMGPConfig(NamedTuple):
     cf4_pptv: float = 85.0
     cfc11_pptv: float = 220.0
     cfc12_pptv: float = 500.0
+    # Delta-scale the SW aerosol optics (grey and volcanic, f = g**2 per
+    # component) before they are mixed with the gas+cloud optics, as the cloud
+    # optics already are (issue #2824). Production enabled (ballot B15).
+    # False recovers the legacy unscaled aerosol.
+    aerosol_delta_scaling: bool = True
 
 
 class OzoneProfileConfig(NamedTuple):

@@ -555,6 +555,24 @@ class DycoreConfig(NamedTuple):
     # diffuses p_s exp(phis/(R_d T_ref)) so the terrain-balanced state is not diffused
     # (rest-over-terrain wind, 2026-12-17); 0 = raw p_s.  Appended at the tuple END.
     mpas_ps_del4_t_ref_K: float = 300.0
+    # Multiplier on MPAS hydrostatic surface-pressure del4 only; momentum
+    # hyperdiffusion is untouched.  0 disables the term; 1 preserves it
+    # (owner-approved B20, 2026-12-16, pending current-head budget evidence).
+    # KNOWN DIFFERENCE: tracer tendencies compensate the moved layer mass,
+    # but finite-step water residuals and uncompensated column-energy work
+    # remain budget debt with fixers off. Older campaign leak numbers do not
+    # measure this base. No production magnitude is established here.
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    mpas_ps_hyperdiff_scale: float = 1.0
+    # MPAS top sponge with its OWN base del2 coefficient, as a scale on the
+    # same formula as a_h_scale (scale * 3e-3 * dx_min**2 / dt).  0.0 = off:
+    # the sponge multiplies the background del2 (a_h_scale), byte-identical.
+    # > 0: the top mpas_sponge_del2_top_layers levels get this base times the
+    # sponge profile instead, so a_h_scale may be 0 (no del2 below the
+    # sponge).  Equal to a_h_scale = the same tendency as the default.
+    # Positive own bases require energy_fixer=True (damping KE returned as heat).
+    # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
+    mpas_sponge_del2_base_scale: float = 0.0
 
 
 class EvaluationConfig(NamedTuple):
@@ -2088,6 +2106,15 @@ class ExperimentConfig(NamedTuple):
     # (``sea_ice_flux_split_eligibility``), resolved at ModelDriver setup;
     # True = required (refused where inert); False = one blended surface.
     sea_ice_flux_split: bool | None = None
+    # MPAS lane, sea_ice_flux_split on (#1320 stage 2): the ice tile's bulk
+    # law.  "ocean" = the ocean law and non-land humidity on the ice skin too
+    # (as #2610 shipped); "tiled" = the tiled surface's ice law (ocean law at
+    # bulk_scheme="constant", fresh saturation at the ice skin), the one owner
+    # ``physics_pipeline.tiled_surface_tile_configs``.  None = unstated: the
+    # surface layer's own value ("ocean") stands. "ice_most" = candidate
+    # fixed ice roughness MOST/SHEBA, ice saturation and sublimation heat;
+    # B2 approved developing/validating this before production adoption.
+    sea_ice_tile_law: str | None = None
     # MPAS lane, interactive multilayer land: rebuild the two-leaf canopy's
     # surface parameters (LAI, canopy height, soil-colour albedo from the top
     # soil layer's wetness) from the surfdata climatology at every land step,
@@ -2454,6 +2481,9 @@ class ExperimentConfig(NamedTuple):
     # sedimentation with the specified droplet number (MG2 nccons=.true.).
     # Needs morrison_warm_rain_incloud and the specified-droplet mode.
     morrison_specified_nc_droplet_sedimentation: bool = False
+    # MorrisonConfig.mg2_snow_accretes_ice: CAM6 MG2 snow collects cloud ice
+    # (prai/nprai), read only in the CAM6 MG2 mode; default = the leaf (on).
+    morrison_mg2_snow_accretes_ice: bool = True
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
@@ -2579,6 +2609,32 @@ class ExperimentConfig(NamedTuple):
     cf4_pptv: float = 85.0
     cfc11_pptv: float = 220.0
     cfc12_pptv: float = 500.0
+
+    # B15/B16 fields appended to preserve existing positional arguments.
+    # Delta-scale the SW aerosol optics before mixing (see
+    # ``RRTMGPConfig.aerosol_delta_scaling``, issue #2824).  False = off.
+    rrtmgp_aerosol_delta_scaling: bool = True
+    # CAM's prescribed aerosol as the radiation solver's aerosol (rrtmgp, MPAS
+    # lane), REPLACING the external aerosol there (the aerosol-CCN proxy still
+    # reads the external one).  Either file switches it on; None = off.
+    #   bulk_file: aero_1.9x2.5_L26_2000clim_c091112.nc (13 bulk species,
+    #     per-species CAM optics with humidity growth);
+    #   strat_file: a CAM zonal-mean three-mode stratospheric sulfate file
+    #     (so4mass_a1-3, diamwet_a1-3), read CYCLICAL or SERIAL
+    #     (strat_cyclic), cut at CAM's tropopause rule (strat_use_chemtrop:
+    #     prescribed_strataero_use_chemtrop) with a smooth width [Pa] (0 = CAM);
+    #   physprops_dir: CESM inputdata atm/cam/physprops;
+    #   delta_scale: delta-scale the aerosol with CAM's forward-scattering term
+    #     before the two-stream solve;
+    #   rh_cap_width: smooth width of CAM's min(q/qs, 1) (0 = CAM).
+    cam6_radiation_aerosol_bulk_file: str | None = None
+    cam6_radiation_aerosol_strat_file: str | None = None
+    cam6_radiation_aerosol_strat_cyclic: bool | None = None
+    cam6_radiation_aerosol_strat_use_chemtrop: bool | None = None
+    cam6_radiation_aerosol_strat_cut_width_pa: float = 1000.0
+    cam6_radiation_aerosol_physprops_dir: str | None = None
+    cam6_radiation_aerosol_delta_scale: bool | None = True
+    cam6_radiation_aerosol_rh_cap_width: float = 0.01
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3097,6 +3153,13 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.mpas_div_damp4_scale must be a finite number >= 0, "
                 f"got {_dd4!r}")
+        # Same reason: this scale multiplies the surface-pressure tendency.
+        _psh = getattr(d, "mpas_ps_hyperdiff_scale", 1.0)
+        if (not isinstance(_psh, (int, float)) or isinstance(_psh, bool)
+                or not math.isfinite(_psh) or _psh < 0):
+            errors.append(
+                "dycore.mpas_ps_hyperdiff_scale must be a finite number >= 0, "
+                f"got {_psh!r}")
         # Dynamical-core axis membership.  Mirror the gate in
         # ``atmosphere.dynamics.resolve_solver_name`` so a typo fails here, at
         # config-validation time, instead of deep in the solver factory at JIT.
@@ -3820,6 +3883,8 @@ class ExperimentConfig(NamedTuple):
                 "rrtmgp_overhead_layer=True needs radiation rrtmgp/rrtmg; "
                 f"radiation={self.radiation!r} would silently ignore it."
             )
+        # The default aerosol scaling preference applies when RRTMGP runs;
+        # other radiation schemes leave this solver-specific setting dormant.
         # Cross-field: the diagnostic-condensate FLOOR exists only for the
         # sub-grid diagnostic-fraction schemes (sundqvist / xu_randall); 'none'
         # skips clouds and 'resolved' (CRM) excludes the floor.  It is radiatively
@@ -4996,11 +5061,26 @@ class ExperimentConfig(NamedTuple):
                 "dycore.mpas_sponge_del2_top_layers is wired into the hydrostatic MPAS dycore "
                 f"only; on discretization={d.discretization!r}/model_type={d.model_type!r} "
                 "it would be silently inert")
-        if (isinstance(_spl, int) and _spl > 0
+        _spb = d.mpas_sponge_del2_base_scale
+        if not (isinstance(_spb, (int, float)) and not isinstance(_spb, bool)
+                and math.isfinite(_spb) and _spb >= 0.0):
+            errors.append(
+                f"dycore.mpas_sponge_del2_base_scale must be a finite number >= 0 (got {_spb!r})")
+            _spb = 0.0
+        if _spb > 0 and not d.energy_fixer:
+            errors.append(
+                "dycore.mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
+                "to return damping energy as heat")
+        if _spb > 0 and not (isinstance(_spl, int) and _spl > 0):
+            errors.append(
+                f"dycore.mpas_sponge_del2_base_scale={_spb!r} is silently inert without "
+                "mpas_sponge_del2_top_layers > 0")
+        if (isinstance(_spl, int) and _spl > 0 and not _spb > 0
                 and isinstance(d.a_h_scale, (int, float)) and d.a_h_scale <= 0):
             errors.append(
                 "dycore.mpas_sponge_del2_top_layers > 0 is silently inert when "
-                f"a_h_scale={d.a_h_scale!r} turns the del2 viscosity off; use a_h_scale > 0 "
+                f"a_h_scale={d.a_h_scale!r} turns the del2 viscosity off; use a_h_scale > 0, "
+                "give the sponge its own base (mpas_sponge_del2_base_scale > 0), "
                 "or set mpas_sponge_del2_top_layers=0")
         _dd4s = getattr(d, "mpas_div_damp4_scale", 0.0)
         # Consumers: the hydrostatic MPAS dycore and the lat-lon C-grid PE
@@ -5021,6 +5101,17 @@ class ExperimentConfig(NamedTuple):
                 "and the lat-lon C-grid PE only; on "
                 f"discretization={d.discretization!r}/model_type={d.model_type!r}/"
                 f"grid_type={g.grid_type!r} it would be silently inert")
+        # Only the hydrostatic MPAS dycore has the surface-pressure
+        # hyperdiffusion this scales; 1.0 is the no-change default.
+        _pshs = getattr(d, "mpas_ps_hyperdiff_scale", 1.0)
+        if (isinstance(_pshs, (int, float)) and not isinstance(_pshs, bool)
+                and _pshs != 1.0
+                and (d.discretization != "mpas" or d.model_type != "hydrostatic")):
+            errors.append(
+                "dycore.mpas_ps_hyperdiff_scale is wired into the hydrostatic MPAS "
+                "dycore only; on "
+                f"discretization={d.discretization!r}/model_type={d.model_type!r} "
+                "it would be silently inert")
         # Names must be known per-mass water/number tracers (typo guard; the
         # dycore skips a valid name its state does not carry).  No inertness
         # error: the default is non-empty and, like mpas_nu_vert4_T, simply
@@ -5493,7 +5584,8 @@ class ExperimentConfig(NamedTuple):
                 "false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
-                    "morrison_prognostic_droplet_number"):
+                    "morrison_prognostic_droplet_number",
+                    "morrison_mg2_snow_accretes_ice"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")
@@ -5658,6 +5750,33 @@ class ExperimentConfig(NamedTuple):
         if self.cirrus_aerosol_file and self.morrison_cirrus_nucleation != "cam6_liu_penner":
             errors.append("cirrus_aerosol_file is read only under "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        _cra = "cam6_radiation_aerosol_"
+        _cra_on = bool(self.cam6_radiation_aerosol_bulk_file
+                       or self.cam6_radiation_aerosol_strat_file)
+        if _cra_on:
+            if self.grid.grid_type != "mpas" and not self.dycore.column_lane:
+                errors.append(f"{_cra}*_file is wired on the MPAS / column lane only")
+            if self.radiation not in ("rrtmg", "rrtmgp"):
+                errors.append(f"{_cra}*_file needs radiation rrtmg/rrtmgp, got {self.radiation!r}")
+            if not self.cam6_radiation_aerosol_physprops_dir:
+                errors.append(f"{_cra}*_file needs {_cra}physprops_dir")
+            if self.cam6_radiation_aerosol_delta_scale is None:
+                errors.append(f"{_cra}*_file needs {_cra}delta_scale set (true or false)")
+        if self.cam6_radiation_aerosol_strat_file and (
+                self.cam6_radiation_aerosol_strat_cyclic is None
+                or self.cam6_radiation_aerosol_strat_use_chemtrop is None):
+            errors.append(f"{_cra}strat_file needs {_cra}strat_cyclic and {_cra}strat_use_chemtrop set")
+        for _n in ("strat_cyclic", "strat_use_chemtrop", "physprops_dir", "delta_scale"):
+            if (getattr(self, _cra + _n) is not None
+                    and getattr(self, _cra + _n) != ExperimentConfig._field_defaults[_cra + _n]
+                    and not _cra_on):
+                errors.append(f"{_cra}{_n} is read only with a {_cra}*_file (it would be silently inert)")
+        for _n in ("strat_cut_width_pa", "rh_cap_width"):
+            _w = getattr(self, _cra + _n)
+            if isinstance(_w, bool) or not isinstance(_w, (int, float)) or not math.isfinite(_w) or _w < 0.0:
+                errors.append(f"{_cra}{_n} must be a finite float >= 0 (0 = CAM's hard form), got {_w!r}")
+            elif _w != ExperimentConfig._field_defaults[_cra + _n] and not _cra_on:
+                errors.append(f"{_cra}{_n}={_w} is read only with a {_cra}*_file (it would be silently inert)")
         if (self.morrison_sed_cfl_substeps_strict is True
                 and self.morrison_sed_cfl_substeps is False):
             errors.append(
@@ -6131,6 +6250,26 @@ class ExperimentConfig(NamedTuple):
                     f"turbulent exchange in sea-ice cells, but {_why}. Leave "
                     "it unset (auto) or false.")
 
+        # The EFFECTIVE ice-tile law: the experiment's stated value, else a
+        # turbulence override's own (apply_surface_flux_config's precedence).
+        _sitl = self.sea_ice_tile_law
+        if _sitl is None and self.turbulence_override is not None:
+            _sitl = getattr(getattr(getattr(
+                self.turbulence_override,
+                getattr(self.turbulence_override, "scheme", ""), None),
+                "surface", None), "sea_ice_tile_law", None)
+        if _sitl not in (None, "ocean", "tiled", "ice_most"):
+            errors.append(
+                f"sea_ice_tile_law={_sitl!r}; expected "
+                "'ocean', 'tiled' or 'ice_most'.")
+        elif (_sitl in ("tiled", "ice_most")
+              and not resolve_sea_ice_flux_split(self)):
+            errors.append(
+                f"sea_ice_tile_law={_sitl!r} selects the ice "
+                "tile's bulk law, but sea_ice_flux_split resolves off "
+                f"({sea_ice_flux_split_eligibility(self)[1] or 'set false'}), "
+                "so no ice tile is evaluated; it would be silently inert.")
+
         if self.land_stress_from_land is True:
             _ok, _why = land_stress_eligibility(self)
             if not _ok:
@@ -6315,6 +6454,8 @@ class ExperimentConfig(NamedTuple):
             volcanic_aerosol_lw=getattr(amip_cfg, 'volcanic_aerosol_lw', False),
             rrtmgp_overhead_layer=getattr(
                 amip_cfg, "rrtmgp_overhead_layer", False),
+            rrtmgp_aerosol_delta_scaling=getattr(
+                amip_cfg, "rrtmgp_aerosol_delta_scaling", True),
             rrtmgp_gas_tables=getattr(amip_cfg, "rrtmgp_gas_tables", "reduced"),
             rrtmgp_mitchell_ice_file=getattr(amip_cfg, "rrtmgp_mitchell_ice_file", ""),
             rrtmgp_ice_optics=getattr(amip_cfg, "rrtmgp_ice_optics", "rrtmgp"),

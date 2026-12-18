@@ -1142,6 +1142,19 @@ def test_sea_ice_flux_split_flag_flows_to_config():
         assert cfg.sea_ice_flux_split is want
 
 
+def test_sea_ice_tile_law_flag_flows_to_config():
+    """--sea-ice-tile-law round-trip; unset = the experiment default."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    cfg_default = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_default.sea_ice_tile_law == ExperimentConfig().sea_ice_tile_law
+    for want in ("ocean", "tiled", "ice_most"):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", "--sea-ice-tile-law", want]), parser))
+        assert cfg.sea_ice_tile_law == want
+
+
 def test_land_surface_scheme_validate_strict_rejects_unknown():
     """validate_strict() rejects an unknown surface scheme (dispatch hardening —
     a typo must fail early, not silently fall through in model_driver)."""
@@ -6974,6 +6987,74 @@ def test_clubb_mf_alphturb_flag_reaches_the_clubb_config():
             assert "clubb_mf_alphturb" not in str(e)
 
 
+def test_mpas_ps_hyperdiff_scale_cli_round_trip_and_validation():
+    """--mpas-ps-hyperdiff-scale reaches DycoreConfig; the default stays 1.0
+    (unchanged behaviour); non-finite / negative values and a non-default
+    value off the hydrostatic MPAS dycore are refused."""
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+    assert DycoreConfig().mpas_ps_hyperdiff_scale == 1.0
+    parser = build_arg_parser()
+    assert build_config_from_args(
+        parser.parse_args([])).dycore.mpas_ps_hyperdiff_scale == 1.0
+    for text, want in (("0", 0.0), ("0.5", 0.5)):
+        args = parser.parse_args(["--mpas-ps-hyperdiff-scale", text])
+        assert build_config_from_args(args).dycore.mpas_ps_hyperdiff_scale == want
+    grid = GridConfig(grid_type="mpas", vertical_coord="sigma", nlev=36, resolution=6)
+    mpas = dict(discretization="mpas")
+    for ok in (0.0, 0.5, 1.0, 2.0):
+        ExperimentConfig(dycore=DycoreConfig(mpas_ps_hyperdiff_scale=ok, **mpas),
+                         grid=grid).validate_strict()
+    for bad in (-1.0, "1.0", True, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="mpas_ps_hyperdiff_scale"):
+            ExperimentConfig(dycore=DycoreConfig(mpas_ps_hyperdiff_scale=bad, **mpas),
+                             grid=grid).validate_strict()
+    # Silently-inert refusal off the one lane that consumes it; the default
+    # 1.0 is accepted there.
+    for lane in (dict(discretization="cdgrid"),
+                 dict(**mpas, model_type="nonhydrostatic")):
+        with pytest.raises(ValueError, match="mpas_ps_hyperdiff_scale"):
+            ExperimentConfig(dycore=DycoreConfig(mpas_ps_hyperdiff_scale=0.0, **lane),
+                             grid=grid).validate_strict()
+
+    def _own_errors(dc):
+        try:
+            ExperimentConfig(dycore=dc, grid=grid).validate_strict()
+        except ValueError as exc:
+            return [ln for ln in str(exc).splitlines()
+                    if "mpas_ps_hyperdiff_scale" in ln]
+        return []
+    assert _own_errors(DycoreConfig(**mpas, model_type="nonhydrostatic")) == []
+
+
+def test_mpas_ps_hyperdiff_scale_reaches_the_dycore_and_only_surface_pressure():
+    """Production deck -> config -> the dycore the run steps: by default the
+    surface-pressure hyperdiffusion coefficient equals the momentum one (the
+    value before the switch existed); the scale multiplies it alone."""
+    from legoesm.driver.component_factory import (compute_diffusion,
+                                                  create_atmosphere_dycore)
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    deck = _repo_root() / "config" / "amip" / "amip_production.yaml"
+    parser = build_arg_parser()
+    values = load_yaml_config(str(deck), parser)
+    assert values["mpas_ps_hyperdiff_scale"] == 1.0
+    parser.set_defaults(**values)
+    cfg = build_config_from_args(parser.parse_args([]))
+    assert cfg.dycore.mpas_ps_hyperdiff_scale == 1.0    # B20/B21: deck selects the retained setting
+    mesh = create_voronoi_mesh(2, lloyd_iterations=5)
+    nu4 = compute_diffusion(mesh, cfg.dycore).hyperdiff
+    assert nu4 > 0.0                                    # non-vacuous
+
+    def built(scale):
+        c = cfg._replace(dycore=cfg.dycore._replace(mpas_ps_hyperdiff_scale=scale))
+        return create_atmosphere_dycore(c, mesh, make_cam6_l32_levels()).config
+    default = create_atmosphere_dycore(cfg, mesh, make_cam6_l32_levels()).config
+    assert default.nu_del4 == default.nu_del4_ps == nu4
+    off, half = built(0.0), built(0.5)
+    assert off.nu_del4_ps == 0.0 and off.nu_del4 == nu4
+    assert half.nu_del4_ps == pytest.approx(0.5 * nu4, rel=1e-12)
+    assert half.nu_del4 == nu4
 # ------------------------------------------------------------- physics_gradient
 _PG_FULL = {"freeze_modules": ["radiation"], "stop_condensate": True,
             "stop_carries": ["clubb_moments"], "stop_sites": ["cloud_properties"],
@@ -7093,6 +7174,31 @@ def test_physics_gradient_refuses_the_lossy_legacy_export():
         parser.parse_args(["--dataset", "analytical"]), parser))
     with pytest.raises(ValueError, match="physics_gradient"):
         cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_latlon_default_convection_is_kain_fritsch():
+    """#2781: a lat-lon run nobody picked convection for gets kain_fritsch
+    (Tiedtke, the global default, needs pure sigma); an explicit flag, a
+    config-file key, other grids and argv=None callers are untouched."""
+    from scripts.run.run_amip import LATLON_DEFAULT_CONVECTION
+
+    def conv(argv, pass_argv=True, config_keys=None):
+        p = build_arg_parser()
+        a = p.parse_args(argv)
+        if config_keys is not None:
+            a._config_keys = frozenset(config_keys)
+        return _postprocess_args(a, p, argv if pass_argv else None).convection
+
+    assert LATLON_DEFAULT_CONVECTION == "kain_fritsch"
+    assert conv(["--grid-type", "latlon"]) == "kain_fritsch"
+    assert conv(["--grid-type", "latlon", "--convection", "tiedtke"]) == "tiedtke"
+    assert conv(["--grid-type", "latlon", "--convection=sbm"]) == "sbm"
+    # argparse abbreviations are explicit choices too (codex r1)
+    assert conv(["--grid-type", "latlon", "--convectio", "sbm"]) == "sbm"
+    assert conv(["--grid-type", "latlon", "--convectio=tiedtke"]) == "tiedtke"
+    assert conv(["--grid-type", "latlon"], config_keys={"convection"}) == "tiedtke"
+    assert conv(["--grid-type", "latlon"], pass_argv=False) == "tiedtke"
+    assert conv(["--grid-type", "cubed_sphere"]) == "tiedtke"
 
 
 def test_minor_halogen_flags_reach_rrtmgp():

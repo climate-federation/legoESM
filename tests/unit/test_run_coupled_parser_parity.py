@@ -58,7 +58,7 @@ def test_coupled_defaults_are_pinned_and_differ_from_amip():
     for dest, value in _COUPLED_PARSER_DEFAULTS.items():
         assert getattr(args, dest) == value, dest
         assert amip[dest].default != value, f"{dest}: pin equals run_amip's default"
-    assert coupled["grid_type"].default == "cubed_sphere"
+    assert coupled["grid_type"].default == "latlon"
 
 
 @pytest.mark.parametrize("argv, dest, want", [
