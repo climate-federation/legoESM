@@ -65,7 +65,7 @@ from legoesm.land.canopy.config import CLMMLCanopyConfig
 # Importing the interface does NOT import clm-ml-jax: the backend is imported
 # lazily inside the call, so run_lmip still runs without it installed.
 from legoesm.land.canopy.clm_ml_interface import extract_clm_ml_grid_info
-from legoesm.land.soil_grid import SoilGridConfig
+from legoesm.land.soil_grid import VALID_FILL_DEPTH_BY, SoilGridConfig
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.richards import RichardsConfig
@@ -76,7 +76,7 @@ from legoesm.land.multilayer_land import (
     step_multilayer_land,
     init_multilayer_land_state,
 )
-from legoesm.land.soil_grid import make_soil_grid
+from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.carbon.spinup import (
     SlowPoolFluxes,
     analytic_slow_pool_equilibrium,
@@ -248,6 +248,7 @@ def build_config_from_args(args: argparse.Namespace) -> LMIPRunConfig:
             total_depth=args.soil_depth,
             # Keep the historical LMIP top-layer thickness.
             growth_factor=1.5,
+            fill_depth_by=args.soil_fill_depth_by,
         ),
         hydraulics=SoilHydraulicsConfig(**texture_kwargs),
         thermal=SoilThermalConfig(enable_freeze_thaw=args.freeze_thaw),
@@ -577,8 +578,7 @@ def semi_analytic_carbon_spinup(state, carbon_state, config, lat_rad, lon_rad,
     import jax
 
     grid = make_soil_grid(config.soil_grid)
-    root_frac = jnp.exp(-grid.z_node / config.root_depth)
-    root_frac = root_frac / jnp.sum(root_frac)
+    root_frac = exponential_root_fraction(grid.z_interface, config.root_depth)
     steps_per_year = int(round(_SECS_PER_DAY * 365.0 / dt))
     dt_days = dt / _SECS_PER_DAY
 
@@ -706,6 +706,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Number of soil layers")
     p.add_argument("--soil-depth", type=float, default=3.0,
                    help="Total soil depth [m]")
+    p.add_argument("--soil-fill-depth-by", choices=VALID_FILL_DEPTH_BY, default="dz_top",
+                   help="What --soil-depth solves: the top-layer thickness "
+                        "(dz_top, default) or the layer growth factor.")
     p.add_argument("--freeze-thaw", action="store_true",
                    help="Enable soil-water freeze/thaw (apparent-heat-capacity "
                         "zero-curtain) in the soil thermal solver.")

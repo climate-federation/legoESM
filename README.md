@@ -80,7 +80,7 @@ Check the install:
 python -c "import legoesm, jax; print('jax', jax.__version__, 'backend', jax.default_backend())"
 # -> jax 0.10.0 backend cpu        (the version may differ; "cpu" is expected without a GPU)
 legoesm --help
-# -> usage: legoesm [-h] {run,test,benchmark,reproduce,wizard} ...
+# -> usage: legoesm [-h] {run,reproduce,wizard} ...
 ```
 
 ### 3. Smoke test: a shallow-water run
@@ -97,8 +97,8 @@ summary table shows one `PASS` row for `williamson2` and ends with
 `da9d4a82b2` on 2026-12-03).
 
 The summary is written to `results/atmosphere/summary.json` (change it with
-`--output`). `legoesm test williamson` no longer runs: it drove the retired
-legacy cubed-sphere core and now exits with an error.
+`--output`). The former `legoesm test williamson` command drove the retired legacy
+cubed-sphere core and has been removed.
 
 ### 4. Your first experiment: Held–Suarez, 10 days (≈ 10 min)
 

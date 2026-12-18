@@ -117,6 +117,7 @@ from legoesm.core.operators_fv_latlon import (
 
 from legoesm.grids.halo_latlon import pad_halo_latlon_3d
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 import inspect
 
 
@@ -370,6 +371,10 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # False is the pre-2026-11-28 open budget (byte-identical).  Appended
     # LAST.
     frictional_heating: bool = True
+    # Condensate MASS tracers of the run's microphysics (its declaration,
+    # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
+    # for rime mass / rime volume): the T_rho loading and the water budgets.
+    condensate_species: tuple = CONDENSATE_TRACERS
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -769,11 +774,119 @@ def latlon_frictional_heating(u, v, du, dv, grid, *, lat_pad=None):
     return -dK / jnp.asarray(constants.c_pd, dK.dtype)
 
 
+def polar_band_limit_heat(H, dp, grid, polar_mask):
+    """Polar-filter projection of a heating ``H`` [K/s or K] that keeps
+    each latitude row's layer heat (issue #2819):
+
+        P(H) = F(H) + sum_i dp_i (H_i - F(H)_i) / sum_i dp_i,
+
+    ``F`` the polar filter, sums along longitude per row and level (the cell
+    area is constant along a row).  The correction is a zonal (k = 0)
+    constant, so ``P(H)`` has no power above the row's cutoff, and
+    ``sum_i dp_i P(H)_i = sum_i dp_i H_i`` exactly, also where ``dp`` varies
+    zonally (terrain).  Plain ``F(H)`` loses ``sum dp (H - F(H))`` there;
+    ``F(dp H) / dp`` keeps the sum but re-injects power above the cutoff.
+    The zonal means go through :func:`fourier_filter_3d` with a k = 0 mask,
+    so a longitude-split run reuses the filter's own gather."""
+    F = fourier_filter_3d(H, grid, polar_mask)
+    m0 = jnp.zeros_like(polar_mask).at[:, 0].set(1)
+
+    def zonal_mean(x):
+        return fourier_filter_3d(x, grid, m0)
+    return F + zonal_mean(dp * (H - F)) / zonal_mean(dp)
+
+
 def frictional_heating_active(config) -> bool:
     """Static: frictional heating on AND some momentum damping active."""
     return bool(config.frictional_heating) and (
         config.A_h > 0.0 or config.nu_del4 > 0.0
         or config.nu_div4_scale > 0.0 or config.sponge_coeff > 0.0)
+
+
+def div4_increment(u, v, grid, nu_div4_scale, dt, *, lat_pad=None):
+    """CAM-FV ldiv4 momentum tendency ``-grad(nu_row lap(div(u, v)))``.
+
+    nu_row = nu_div4_scale * CAM_DIV4_RATE * area_row**2 / dt [m^4/s], one
+    value per latitude row.  The one implementation: the tendency and the
+    construction-time stability check (:func:`div4_filtered_spectrum`)
+    both call it.
+    """
+    D = divergence_cgrid(u, v, grid, lat_pad=lat_pad)
+    nu_row = (nu_div4_scale * CAM_DIV4_RATE
+              * grid.area[:, 0] ** 2 / dt).astype(D.dtype)       # (n_lat,)
+    psi = nu_row[:, None, None] * laplacian_cgrid(D, grid)
+    return -gradient_x_cgrid(psi, grid), -gradient_y_cgrid(psi, grid)
+
+
+def div4_filtered_spectrum(grid, dt, nu_div4_scale, mask_u, mask_v,
+                           time_integrator):
+    """Linear stability of the polar-filtered div-4 damping under one RK step.
+
+    Eigenvalues z = dt * eig(F_k B_k) per zonal wavenumber k, with B_k the
+    k-block of :func:`div4_increment` (one level, impulse responses at
+    longitude 0 Fourier-transformed in longitude; interior u faces and
+    interior v faces, poles walled) and F_k the polar-filter masks
+    ``mask_u`` (cell / u rows) and ``mask_v`` (v-face rows), which act on
+    the increment as in the step.  The amplification |R(z)| comes from the
+    model's own integrator (``dispatch_integrator`` on y' = z y, dt = 1),
+    not a re-derived polynomial.
+
+    Returns ``(most negative Re z, max |R(z)|)``; max |R| <= 1 means no
+    mode of the damping grows (the non-divergent nullspace gives exactly 1).
+    A necessary condition only: the advective terms are not included.
+
+    ponytail: dense (n, n, n_lon) impulse response, n = 2 n_lat - 1; ~0.45 GB
+    at n_lat 192.  Truncate to the stencil's few longitudes if a finer
+    lat-lon grid ever runs div-4.
+    """
+    import numpy as np
+
+    n_lat, n_lon = grid.n_lat, grid.n_lon
+    n = 2 * n_lat - 1                     # n_lat u rows + (n_lat-1) v rows
+
+    def incr(x):                          # x: (n, n_lon) -> increment, same shape
+        u = jnp.concatenate([x[:n_lat], x[:n_lat, :1]], axis=1)  # closure col
+        v = jnp.zeros((n_lat + 1, n_lon), x.dtype).at[1:-1].set(x[n_lat:])
+        du, dv = div4_increment(u[..., None], v[..., None], grid,
+                                nu_div4_scale, dt)
+        return jnp.concatenate([du[:, :-1, 0], dv[1:-1, :, 0]], axis=0)
+
+    imp = jnp.zeros((n, n, n_lon)).at[jnp.arange(n), jnp.arange(n), 0].set(1.0)
+    resp = np.asarray(jax.vmap(incr)(imp), dtype=np.float64)   # (in, out, lon)
+    B = np.fft.rfft(resp, axis=-1).transpose(2, 1, 0)          # (k, out, in)
+    mu, mv = np.asarray(mask_u), np.asarray(mask_v)
+    z = np.stack([np.linalg.eigvals(
+        dt * np.concatenate([mu[:, k], mv[1:-1, k]])[:, None] * B[k])
+        for k in range(n_lon // 2 + 1)])
+    z_j = jnp.asarray(z.ravel(), dtype=jnp.complex128
+                      if jax.config.jax_enable_x64 else jnp.complex64)
+    amp = np.abs(np.asarray(dispatch_integrator(
+        jnp.ones_like(z_j), lambda y: z_j * y, 1.0, time_integrator)))
+    return float(z.real.min()), float(amp.max())
+
+
+# Largest SSP/RK amplification the construction check accepts: the
+# non-divergent nullspace gives exactly 1, so only round-off is allowed.
+# Measured nullspace excess (#2820): <= 4.2e-15 with x64, <= 5.1e-6 without
+# (96x48 / 64x32 / 48x24, five integrators).  Votes 2026-12-14, author +
+# GLM + codex unanimous: 1e-9 (x64) and 1e-4 (fp32, 20x margin).
+DIV4_MAX_AMPLIFICATION = 1.0 + 1e-9
+DIV4_MAX_AMPLIFICATION_FP32 = 1.0 + 1e-4
+
+
+def div4_check_applies(grid) -> bool:
+    """True when :func:`div4_filtered_spectrum` sees the real operator: the
+    halo backend is local and ``grid`` spans the globe (poles to poles, all
+    longitudes).  On an MPI / SPMD band the operators exchange halos and the
+    band's ends are not walls, so the check cannot run there."""
+    import math
+    from legoesm.grids.halo import get_halo_backend
+    lat_v = grid.lat_v
+    return (get_halo_backend() == "local"
+            and math.isclose(float(lat_v[0]), -0.5 * math.pi, abs_tol=1e-6)
+            and math.isclose(float(lat_v[-1]), 0.5 * math.pi, abs_tol=1e-6)
+            and math.isclose(grid.n_lon * float(grid.dlon), 2.0 * math.pi,
+                             abs_tol=1e-6))
 
 
 def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
@@ -847,12 +960,10 @@ def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
             raise ValueError(
                 "latlon_legacy_pe_tendencies: nu_div4_scale > 0 "
                 "requires the dt argument (the coefficient is 0.01*area^2/dt).")
-        D = divergence_cgrid(u, v, grid, lat_pad=_lat_pad)
-        nu_row = (config.nu_div4_scale * CAM_DIV4_RATE
-                  * grid.area[:, 0] ** 2 / dt).astype(D.dtype)   # (n_lat,)
-        psi = nu_row[:, None, None] * laplacian_cgrid(D, grid)
-        du_dt = du_dt - gradient_x_cgrid(psi, grid)
-        dv_dt = dv_dt - gradient_y_cgrid(psi, grid)
+        du4, dv4 = div4_increment(u, v, grid, config.nu_div4_scale, dt,
+                                  lat_pad=_lat_pad)
+        du_dt = du_dt + du4
+        dv_dt = dv_dt + dv4
 
     # --- 13b. Top sponge (Rayleigh damping increasing toward the lid, #836) ---
     # Absorb upward-propagating gravity-wave / convective energy that would else
@@ -866,9 +977,7 @@ def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
     # only profile broadcasts over the horizontal (u/v have level as the last
     # axis).  OFF path adds nothing, so production stays bit-for-bit unchanged.
     if config.sponge_coeff > 0.0:
-        from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-            sponge_profile,
-        )
+        from legoesm.core.sponge import sponge_profile
         z_full = -config.sponge_scale_height_m * jnp.log(
             jnp.clip(sigma_coord.sigma_full, 1e-30, None))  # (nlev,), up = large z
         H_top = z_full[0]   # top level has the smallest sigma -> the largest z
@@ -993,11 +1102,19 @@ def latlon_legacy_pe_tendencies(
     else:
         p_full = pressure_from_sigma(sigma_coord.sigma_full, p_s)
 
+    # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
+    # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
+    # advected variable stays T.  No q_v: Tv IS T (the dry path, bitwise).
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        moist_density_temperature)
+    Tv = moist_density_temperature(T, tracers, config.condensate_species)
+    _is_moist = Tv is not T
+
     # --- 2. Geopotential via hydrostatic integration ---
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     # --- 3. KE at cell centres from C-grid face velocities ---
     u_c = _face_to_cell_u(u)
@@ -1148,8 +1265,10 @@ def latlon_legacy_pe_tendencies(
         _T_lat_pad, _u_lat_pad, _dp_lat_pad = pad_with_pole_bc_lat_multi(
             (T, u, dp), halo=1)
 
-    T_u = interp_cell_to_uface(T)
-    T_v = interp_cell_to_vface_halo(T, f_pad=_T_lat_pad)
+    # PGF face temperatures: T_v (the halo pad is T's; a moist T_v pads itself)
+    T_u = interp_cell_to_uface(Tv)
+    T_v = (interp_cell_to_vface_halo(T, f_pad=_T_lat_pad) if not _is_moist
+           else interp_cell_to_vface_halo(Tv))
 
     # Momentum pressure-gradient correction ``-R_d T grad_eta(ln p)``:
     # sigma:  grad_eta(ln p) = grad(ln p_s) — exact.
@@ -1310,7 +1429,7 @@ def latlon_legacy_pe_tendencies(
         # below (shared field).  Default OFF pending the #1029(b) lid
         # treatment — see the config-field comment.
         from legoesm.grids.vertical import sb81_omega_over_p_dyn
-        adiabatic = kappa * T * sb81_omega_over_p_dyn(
+        adiabatic = kappa * Tv * sb81_omega_over_p_dyn(
             _cumsum_dp, sigma_coord, p_s, dp_s_dt=_dp_s_dt_raw)
     else:
         if _hybrid:
@@ -1321,7 +1440,7 @@ def latlon_legacy_pe_tendencies(
         # Tiny epsilon prevents division by zero without suppressing physics
         # at the model top (the old p_floor=100 Pa clamp distorted heating
         # for all levels with p < 100 Pa).
-        adiabatic = kappa * T * omega / (p_full + 1e-10)
+        adiabatic = kappa * Tv * omega / (p_full + 1e-10)
 
     # v · grad_eta(ln p) at cell centres (average face gradients to centres).
     # #1029: the thermodynamic conversion MUST difference the SAME discrete
@@ -1342,7 +1461,7 @@ def latlon_legacy_pe_tendencies(
         dln_dy_cc = _face_to_cell_v(
             jnp.broadcast_to(dln_dy[:, :, jnp.newaxis], v.shape))
         v_dot_grad_lnps = u_c * dln_dx_cc + v_c * dln_dy_cc
-    adiabatic = adiabatic + kappa * T * v_dot_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_dot_grad_lnps
 
     dT_dt = horiz_adv_T + vert_adv_T + adiabatic
     tracer_tends = latlon_tracer_tendencies(
@@ -1442,6 +1561,42 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 f"{self.config.polar_filter_cutoff_deg}): the div-4 damping's "
                 "stability under the polar filter was measured only for a "
                 "filter starting at 35.9041 and 60 deg.")
+        if self.config.nu_div4_scale > 0.0 and not div4_check_applies(grid):
+            # vote 2026-12-14 (#2820, author + codex; GLM: rebuild the
+            # global grid): band-local grids skip the check, loudly.
+            import logging
+            logging.getLogger(__name__).warning(
+                "nu_div4_scale > 0 on a band-local grid / non-local halo "
+                "backend: the div-4 linear stability check did NOT run; "
+                "construct the serial global model once with this dt to "
+                "check it.")
+        elif self.config.nu_div4_scale > 0.0:
+            # #2820: the filter admits more zonal wavenumbers as dt shrinks
+            # (k_cut ~ 1/dt) while dt * nu_row is fixed, so a SMALLER dt can
+            # be unstable (96x48, 35.9 deg, SSP-RK3: stable at 450 s, max|R|
+            # 4.5 at 150 s, NaN in 10 steps).  Check the real filtered
+            # spectrum for this grid, dt, filter and integrator.
+            _m = lambda v_face: compute_polar_filter_mask(
+                grid, dt=dt,
+                max_wave_speed=self.config.polar_filter_max_wave_speed,
+                cutoff_lat_deg=self.config.polar_filter_cutoff_deg,
+                is_v_face=v_face)
+            _zmin, _amp = div4_filtered_spectrum(
+                grid, float(dt), self.config.nu_div4_scale, _m(False),
+                _m(True), self.config.time_integrator)
+            _tol = (DIV4_MAX_AMPLIFICATION if jax.config.jax_enable_x64
+                    else DIV4_MAX_AMPLIFICATION_FP32)
+            if not _amp <= _tol:                 # NaN refuses too
+                raise ValueError(
+                    f"nu_div4_scale={self.config.nu_div4_scale} is linearly "
+                    f"unstable at dt={float(dt)} s with "
+                    f"time_integrator={self.config.time_integrator!r} and the "
+                    f"polar filter from {self.config.polar_filter_cutoff_deg} "
+                    f"deg: most negative Re(eig*dt) {_zmin:.3f}, max "
+                    f"amplification {_amp:.3f} > 1.  Here a smaller dt makes "
+                    "it worse (the filter passes more wavenumbers); use a larger "
+                    "dt, a smaller nu_div4_scale, or an integrator with a "
+                    "longer real-axis stability interval.")
 
         # Stash the constructor ``dt`` so callers downstream (notably
         # ``make_latlon_mpi_step`` rebuilding an MPI-aware model) can
@@ -1518,7 +1673,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         from legoesm.core.conservation import dry_surface_pressure
         acc = conservation_accumulator()
         _grid = self.grid if grid is None else grid
-        ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, self.sigma_coord)
+        ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, self.sigma_coord,
+                                      water_names=("q_v",) + tuple(self.config.condensate_species))
         return jnp.sum(ps_dry.astype(acc) * _grid.area.astype(acc))
 
     def tendencies(self, state: CGridLatLonHydrostaticState):
@@ -1698,6 +1854,19 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                      if _heat else self.config)
         _lat_pad = geom_pads[0] if geom_pads is not None else None
 
+        def _layer_dp(p_s):
+            if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+                return dp_from_hybrid(sigma_coord, p_s)
+            return p_s[..., jnp.newaxis] * sigma_coord.dsigma.astype(p_s.dtype)
+
+        def _band_limit(H, p_s):
+            # #2819: the heat must not bypass the polar filter (every other
+            # T tendency is filtered, so nothing would damp its power above
+            # the cutoff); projected keeping each row's layer heat.
+            if polar_mask is None:
+                return H
+            return polar_band_limit_heat(H, _layer_dp(p_s), grid, polar_mask)
+
         def tendency_aux(s):
             """``(tendency, aux)``; aux = (D_u, D_v, H) [m/s^2, K/s], the
             delivered damping increment and its heat (``None`` if off)."""
@@ -1792,9 +1961,9 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
 
             aux = None
             if _heat:
-                H = latlon_frictional_heating(
+                H = _band_limit(latlon_frictional_heating(
                     s.u, s.v, D_u, D_v, grid,
-                    lat_pad=_lat_pad).astype(dT.dtype)
+                    lat_pad=_lat_pad), s.p_s).astype(dT.dtype)
                 dT = dT + H
                 aux = (D_u.astype(du.dtype), D_v.astype(dv.dtype), H)
             return CGridLatLonHydrostaticState(
@@ -1905,10 +2074,13 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # kernels).  Pinned by
             # test_latlon_frictional_heating.py::test_fp32_storage_loss_bound.
             aD_u, aD_v, aH = heat_acc
-            dT_W = latlon_frictional_heating(
+            # under the polar filter the step's total heat is P(dT_W) on the
+            # end-of-step dp (aH is already projected): band-limited, and
+            # each row's layer heat is the trapezoidal work exactly (#2819)
+            dT_W = _band_limit(latlon_frictional_heating(
                 0.5 * (state_c.u + state_new.u),
                 0.5 * (state_c.v + state_new.v),
-                aD_u, aD_v, grid, lat_pad=_lat_pad)
+                aD_u, aD_v, grid, lat_pad=_lat_pad), state_new.p_s)
             state_new = state_new._replace(
                 T=state_new.T + (dT_W - aH).astype(state_new.T.dtype))
 
@@ -1940,8 +2112,16 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             if _as83 and as83_lid_moves(sigma_coord):
                 # Moving lid (as83 on sigma): the lid work of the window is a
                 # physical exchange, kept by the fixer target (E(pre) + W).
+                # moist: the lid geopotential is that of the T_v column (the
+                # core's hydrostatics), so the window work takes T_v.
+                from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+                    moist_density_temperature as _tv)
                 _lid = as83_lid_window_work(
-                    sigma_coord, _pre[0], _pre[3], state_new.T, state_new.p_s,
+                    sigma_coord,
+                    _tv(_pre[0], state_c.tracers, self.config.condensate_species),
+                    _pre[3],
+                    _tv(state_new.T, state_new.tracers, self.config.condensate_species),
+                    state_new.p_s,
                     state_new.phis)
             _dT_fix = gridded_energy_fixer_dT(
                 _pre, _cc(state_new), grid, sigma_coord, lid_work=_lid, ke=_ke)
@@ -2000,31 +2180,76 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
     # Public API — matches the driver contract
     # ------------------------------------------------------------------
 
-    def lift_wind_increment(self, du_cell, dv_cell, *, grid=None,
-                            polar_mask=None, polar_mask_v=None,
-                            own_polar_masks: bool = False):
-        """Cell-centre wind increments -> u/v face increments.
+    def lift_wind_increment(self, du_cell, dv_cell, u_face, v_face, p_s, *,
+                            u_cell=None, v_cell=None, grid=None,
+                            sigma_coord=None, polar_mask=None,
+                            polar_mask_v=None, own_polar_masks: bool = False,
+                            pole_v_bc_masks=None):
+        """Cell-centre physics wind INCREMENTS [m/s] -> walled u/v face
+        increments + the per-cell heating [K] that closes energy (#2862).
 
-        The interpolators the RK coupling uses, then the polar Fourier filter
-        the dycore applies to its own physics increments when the filter is
-        on.  ``grid`` defaults to the model's; ``own_polar_masks`` takes the
-        model's own filter masks (``None`` masks = no filter).  Linear in the increments.  The caller re-walls ``v``
-        at the poles (this returns the lifted increment unwalled).
+        Momentum: mass-weighted, ``du_f = avg(du dp) / avg(dp)`` with the
+        face mass ``avg(dp)`` the continuity equation uses, so the face
+        column momentum ``sum_k dp_f du_f`` is the mean of the two cells'
+        column momenta (exactly zero for a column-conserving scheme).  The
+        polar Fourier filter (when on) acts on the face momentum
+        ``avg(du dp)``: its mask is level-independent and it keeps the zonal
+        mean, so the level sum and the row total survive filtering.  Pole v
+        faces: numerator and mass both copy the edge row (finite ratio),
+        then the wall zeroes them (zero face length: no momentum/energy).
+
+        Energy: the schemes close their heating against the CELL kinetic
+        energy ``(u_c^2 + v_c^2)/2`` of the winds they saw (``u_cell`` /
+        ``v_cell``, default the face-to-cell view of ``u_face`` /
+        ``v_face``); the core carries the TRiSK face KE.  The returned
+        ``dT = -(dK_face - dK_cell) / c_pd`` (both exact finite-step
+        differences; the face one through :func:`latlon_frictional_heating`
+        with the trapezoidal wind) makes ``c_pd dT_phys + c_pd dT +
+        dK_face = 0`` per cell and level for any layer mass.
+
+        ``grid`` / ``sigma_coord`` default to the model's;
+        ``own_polar_masks`` takes the model's filter masks (``None`` masks =
+        no filter); ``pole_v_bc_masks`` as :meth:`wall_v`.
         """
         grid = self.grid if grid is None else grid
+        sigma_coord = self.sigma_coord if sigma_coord is None else sigma_coord
         if own_polar_masks:
             if polar_mask is not None or polar_mask_v is not None:
                 raise ValueError("pass explicit polar masks OR "
                                  "own_polar_masks=True, not both")
             polar_mask, polar_mask_v = self._polar_mask, self._polar_mask_v
-        du = interp_cell_to_uface(du_cell)
-        dv = interp_cell_to_vface_halo(dv_cell)
+        if u_cell is None:
+            u_cell, v_cell = face_to_cell_winds(u_face, v_face)
+        dp = sigma_coord.layer_thickness_dp(p_s).astype(du_cell.dtype)
+        m_u = interp_cell_to_uface(du_cell * dp)
+        m_v = interp_cell_to_vface_halo(dv_cell * dp)
         if polar_mask is not None:
-            du_int = fourier_filter_3d(du[:, :-1, :], grid, polar_mask)
-            du_closure = pad_lon_cgrid(du_int, halo=1)[:, -1:, :]
-            du = jnp.concatenate([du_int, du_closure], axis=1)
-            dv = fourier_filter_3d(dv, grid, polar_mask_v)
-        return du, dv
+            m_int = fourier_filter_3d(m_u[:, :-1, :], grid, polar_mask)
+            m_u = jnp.concatenate(
+                [m_int, pad_lon_cgrid(m_int, halo=1)[:, -1:, :]], axis=1)
+            m_v = fourier_filter_3d(m_v, grid, polar_mask_v)
+        du = m_u / interp_cell_to_uface(dp)
+        dv = self.wall_v(m_v / interp_cell_to_vface_halo(dp), pole_v_bc_masks)
+        if is_tripolar(grid) or reads_stored_vface_metric(grid):
+            # KNOWN NON-CONSERVING PATH (#2862, vote D7 author B / codex A /
+            # GLM B): the TRiSK face-KE metrics exist for regular lat-lon
+            # geometry only, so on tripolar / stored-v-face-metric grids the
+            # momentum lift is mass-weighted but no heating closes the face
+            # KE (the pre-fix energy gap remains there).
+            import warnings
+            warnings.warn(
+                "lift_wind_increment: tripolar / stored-v-face-metric grid -- "
+                "physics wind increments are lifted WITHOUT the face-KE "
+                "heating, so energy is not closed against the face kinetic "
+                "energy (#2862)", stacklevel=2)
+            return du, dv, jnp.zeros_like(du_cell)
+        u0, v0 = u_face.astype(du.dtype), v_face.astype(dv.dtype)
+        dT_face = latlon_frictional_heating(
+            u0 + 0.5 * du, v0 + 0.5 * dv, du, dv, grid)
+        dK_cell = ((u_cell + 0.5 * du_cell) * du_cell
+                   + (v_cell + 0.5 * dv_cell) * dv_cell)
+        dT = dT_face + dK_cell / jnp.asarray(constants.c_pd, dK_cell.dtype)
+        return du, dv, dT
 
     def wall_v(self, v, pole_v_bc_masks=None):
         """Re-impose the pole wall on face ``v`` (the same rule
@@ -2068,9 +2293,12 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # PhysicsTendencies.dv_dt is Optional (state.py); du_dt is not
         dv_phys = dt * (phys_tend.dv_dt.data if phys_tend.dv_dt is not None
                         else jnp.zeros_like(du_phys))
-        du, dv = self.lift_wind_increment(
-            du_phys, dv_phys, grid=grid, polar_mask=polar_mask,
-            polar_mask_v=polar_mask_v)
+        # mass-weighted lift + the face-KE heating that closes energy
+        # (#2862); the heating is added after the dT filter below
+        du, dv, dT_lift = self.lift_wind_increment(
+            du_phys, dv_phys, state.u, state.v, state.p_s, grid=grid,
+            sigma_coord=sigma_coord, polar_mask=polar_mask,
+            polar_mask_v=polar_mask_v, pole_v_bc_masks=pole_v_bc_masks)
         tt = phys_tend.tracer_tendencies
         dq_dt = ({k: f.data for k, f in tt.items() if k in state.tracers}
                  if (tt is not None and state.tracers) else {})
@@ -2082,7 +2310,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # lifted equatorial dt), and filtering the water increment
             # would remove a different mass than the scheme's diagnosed
             # precipitation at the polar rows (codex 2026-09-28)
-        T_new = state.T + dT
+        T_new = state.T + dT + dT_lift.astype(dT.dtype)
         u_new = state.u + du
         v_new = state.v + dv
         p_s_new = state.p_s
@@ -2094,7 +2322,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # (GLM 2026-09-28: D on dp(p_s+dps) would be silently
             # inconsistent with the scheme's diagnosed precipitation)
             tracers_new, p_s_new = apply_physics_water_mass(
-                state.tracers, dq_dt, state.p_s, sigma_coord, dt)
+                state.tracers, dq_dt, state.p_s, sigma_coord, dt,
+                water_names=("q_v",) + tuple(self.config.condensate_species))
         p_s_new = p_s_new + dps
         v_new = self.wall_v(v_new, pole_v_bc_masks)
         return state._replace(u=u_new, v=v_new, T=T_new, p_s=p_s_new,
@@ -2147,7 +2376,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # column through the physics and the fixer must not refill it
             # (user decision 2026-09-28; the MPAS-lane fixers likewise)
             from legoesm.core.conservation import dry_surface_pressure
-            ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, sigma_coord)
+            ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, sigma_coord,
+                                          water_names=("q_v",) + tuple(self.config.condensate_species))
             if target_mass is not None:
                 # Closure-constant target → only ``mass_new`` is reduced.
                 area = grid.area.astype(acc)
@@ -2160,7 +2390,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # this via ``batch_global_area_sums``).  Under lat-band SPMD
                 # this psum's across the "lat" axis (the global numerator).
                 pre_dry = dry_surface_pressure(
-                    pre_state.p_s, pre_state.tracers or None, sigma_coord)
+                    pre_state.p_s, pre_state.tracers or None, sigma_coord,
+                    water_names=("q_v",) + tuple(self.config.condensate_species))
                 mass_target, mass_new = batch_global_area_sums(
                     [pre_dry, ps_dry], grid,
                 )
@@ -2254,7 +2485,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # partition-independent reference: the GLOBAL mean cell area
                 area_ref=(latlon_decomposition_sum(grid.area)
                           / latlon_decomposition_sum(jnp.ones_like(grid.area))),
-                condensate_from_vapour=self.config.positivity_condensate_from_vapour)
+                condensate_from_vapour=self.config.positivity_condensate_from_vapour,
+                condensate=self.config.condensate_species)
             state = state._replace(tracers=_tr_out, T=_T_out)
 
         # #1675: the mass fixer's accumulate-dtype correction promotes ``p_s``
@@ -2327,7 +2559,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 acc = conservation_accumulator()
                 _tr = ({k: f.data for k, f in state.tracers.items()}
                        if state.tracers else None)
-                _ps_dry = dry_surface_pressure(state.p_s.data, _tr, self.sigma_coord)
+                _ps_dry = dry_surface_pressure(state.p_s.data, _tr, self.sigma_coord,
+                                               water_names=("q_v",) + tuple(self.config.condensate_species))
                 self._target_mass = jnp.sum(
                     _ps_dry.astype(acc) * self.grid.area.astype(acc)
                 )

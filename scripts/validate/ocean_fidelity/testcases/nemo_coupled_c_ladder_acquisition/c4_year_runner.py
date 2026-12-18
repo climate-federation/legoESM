@@ -83,7 +83,14 @@ MATH_CHOICES = c_ladder_scorer.COUPLED_MATH_CHOICES
 class C4InputReader:
     """Materialize one year-clock forcing record at a time from the deck."""
 
-    def __init__(self, reference_root: Path, n_steps: int, forcing_template: Any, card: Any):
+    def __init__(
+        self,
+        reference_root: Path,
+        n_steps: int,
+        forcing_template: Any,
+        card: Any,
+        mapped_core: dict[str, np.ndarray],
+    ):
         from legoesm.ocean.fidelity.nemo_testcase_recipe import (
             build_orca2_damping_for_step,
         )
@@ -93,9 +100,7 @@ class C4InputReader:
         self.forcing_template = forcing_template
         self.card = card
         self._build_sponge = build_orca2_damping_for_step
-        self.mapped_core = year_driver.load_core_window_for_steps(
-            reference_root, coupled_core_manifest(reference_root), n_steps
-        )
+        self.mapped_core = mapped_core
         self.runoff_12 = year_driver._load_monthly_12(
             reference_root / "runoff_core_monthly.nc", "sorunoff"
         )
@@ -1069,26 +1074,14 @@ def _run_c4(
     output_dir: Path,
     *,
     math_mode: str,
+    controls: dict[str, Any],
+    n_steps: int,
+    mapped_core: dict[str, np.ndarray],
     resume: Path | None = None,
     pair_limit: int | None = None,
     profile_only: bool = False,
 ) -> dict[str, Any]:
     """Run the compiled trajectory; full mode writes exactly 12 month checkpoints."""
-
-    jax.config.update("jax_enable_x64", True)
-    reference_root = reference_root.resolve()
-    require(reference_root.is_dir(), f"missing C4 reference deck {reference_root}")
-    controls = resolved_c4_controls(reference_root)
-    if profile_only:
-        require(resume is None, "C4 profile mode does not resume checkpoints")
-        require(type(pair_limit) is int and 1 <= pair_limit <= 4,
-                "C4 profile mode requires --pair-limit in [1, 4]")
-        n_steps = 2 * pair_limit
-    else:
-        require(pair_limit is None, "a verdict-bearing C4 year cannot use --pair-limit")
-        n_steps = controls["nn_itend"]
-        require(n_steps == 2 * TOTAL_PAIRS and n_steps % 2 == 0,
-                f"resolved C4 step count {n_steps} is not {2 * TOTAL_PAIRS}")
 
     carry, seed_forcing, _seed_sponge, card, model = c_ladder_scorer._c2_cold_start(
         reference_root, n_steps=2, math_mode=math_mode
@@ -1159,7 +1152,7 @@ def _run_c4(
             "daily_maps": [],
         }
 
-    inputs = C4InputReader(reference_root, n_steps, seed_forcing[0], card)
+    inputs = C4InputReader(reference_root, n_steps, seed_forcing[0], card, mapped_core)
     first_kt = 2 * start_pair + 1
     first_forcing, first_sponge = inputs.record(first_kt)
     second_forcing, second_sponge = inputs.record(first_kt + 1)
@@ -1318,11 +1311,32 @@ def run_c4(
 ) -> dict[str, Any]:
     """Run C4 under exact CPU, round-344 fast-literal or nemo-fast math."""
 
+    jax.config.update("jax_enable_x64", True)
+    reference_root = reference_root.resolve()
+    require(reference_root.is_dir(), f"missing C4 reference deck {reference_root}")
+    controls = resolved_c4_controls(reference_root)
+    if profile_only:
+        require(resume is None, "C4 profile mode does not resume checkpoints")
+        require(type(pair_limit) is int and 1 <= pair_limit <= 4,
+                "C4 profile mode requires --pair-limit in [1, 4]")
+        n_steps = 2 * pair_limit
+    else:
+        require(pair_limit is None, "a verdict-bearing C4 year cannot use --pair-limit")
+        n_steps = controls["nn_itend"]
+        require(n_steps == 2 * TOTAL_PAIRS and n_steps % 2 == 0,
+                f"resolved C4 step count {n_steps} is not {2 * TOTAL_PAIRS}")
+    # Regrid CORE before the scope: compiled under nemo_fast, XLA:CPU contracts it.
+    mapped_core = year_driver.load_core_window_for_steps(
+        reference_root, coupled_core_manifest(reference_root), n_steps
+    )
     with c_ladder_scorer.coupled_math_scope(math_mode):
         return _run_c4(
             reference_root,
             output_dir,
             math_mode=math_mode,
+            controls=controls,
+            n_steps=n_steps,
+            mapped_core=mapped_core,
             resume=resume,
             pair_limit=pair_limit,
             profile_only=profile_only,

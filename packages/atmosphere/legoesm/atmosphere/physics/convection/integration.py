@@ -1034,11 +1034,8 @@ def _make_hydrostatic_convection(
         # ``detrains_to_cloud=False``) this column-net drying is convective
         # PRECIPITATION, not lingering cloud water — routing it to q_c is what
         # overwhelmed microphysics and drove the coupled cold drift.  The
-        # ``PhysicsPipeline`` (coupled production) path now precipitates it
-        # directly; this standalone dycore-integrated bridge has no surface-
-        # precip accumulator so it RETAINS the q_c route (fine for idealized /
-        # AMIP, where the implied precip simply leaves the prescribed surface;
-        # a convective-precip path here is a tracked follow-up).
+        # ``PhysicsPipeline`` (coupled production) path precipitates it
+        # directly, and so does this bridge since #2855 (``_adj_precip``).
         tracer_tends = None
         _precip_conv = None
         _precip_conv_frozen = None
@@ -1085,6 +1082,19 @@ def _make_hydrostatic_convection(
             # holding none.  Its column integral IS the surface rain, so it
             # takes the surface route regardless of ``rain_to_surface``.
             _to_sfc = _to_sfc or _tr.rain_is_net_flux
+            # #2855: an ADJUSTMENT scheme's (sbm/dca/kuo) column drying is
+            # convective PRECIPITATION (the PhysicsPipeline convention), not
+            # cloud water.  Booked into q_c it never left the column with
+            # microphysics='none' (MPAS ico5 gray deck: ~18 kg/m2 condensate
+            # by day 20).  It now leaves as surface precip (published below);
+            # q_c receives nothing.
+            _adj_precip = not _tr.detrains_to_cloud
+            if _adj_precip:
+                if _dq_r_conv is not None:
+                    raise ValueError(
+                        f"adjustment convection {scheme_name!r} emitted a "
+                        "rain split (dq_r_conv_dt); only mass-flux schemes do")
+                dq_c_conv_dt = jnp.zeros_like(dq_c_conv_dt)
             if _dq_r_conv is not None and not _has_qr and not _to_sfc:
                 dq_c_conv_dt = dq_c_conv_dt + _dq_r_conv.reshape(shape_3d)
             # CAM6: ZM's own physics_update carries no cloud water; the CLUBB
@@ -1194,6 +1204,29 @@ def _make_hydrostatic_convection(
                                      "conv_precip": _p_conv_diag}
                 else:
                     conv_prog_out = {"conv_precip": _p_conv_diag}
+            if _adj_precip:
+                # The column-net vapour sink [kg/m^2/s, +down], UNFLOORED so
+                # it equals exactly the column water the q_v tendency removes
+                # (q_c gets nothing): a net-moistening column (Kuo with
+                # divergence) publishes a negative value instead of creating
+                # water (vote: codex/author B, GLM A; the PhysicsPipeline's
+                # max(.,0) floor does create it).  ENERGY: the condensation
+                # heat is already in dT_dt.
+                _p_adj = -jnp.sum(
+                    dq_v_dt.reshape(ncol, nlev)
+                    * (p_half_col[:, 1:] - p_half_col[:, :-1]),
+                    axis=-1) / constants.g
+                _precip_conv = Field(
+                    data=_p_adj.reshape(shape_2d).astype(_ps_dtype),
+                    name="precip_conv", dims=dims_2d, units="kg/m^2/s")
+                # frozen part within [0, max(P, 0)]: a negative P is not snow
+                _snow = _convective_surface_snow(conv_out,
+                                                 jnp.maximum(_p_adj, 0.0))
+                if _snow is not None:
+                    _precip_conv_frozen = Field(
+                        data=_snow.reshape(shape_2d).astype(_ps_dtype),
+                        name="precip_frozen_conv", dims=dims_2d,
+                        units="kg/m^2/s")
             # Publish the TOTAL convective heating [K/s] (ncol, nlev) into the
             # ``PhysicsState.conv_heating`` lag carry: the E3SM/CAM Beres
             # convective gravity-wave source reads it next step (CAM feeds
