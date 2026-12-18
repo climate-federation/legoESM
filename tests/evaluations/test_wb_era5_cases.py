@@ -93,6 +93,12 @@ def test_headline_mapping():
     assert np.allclose(v6["t850"], _T850_K)
     assert np.allclose(v6["z500"], _Z500_M + 1.0)          # geopotential/g
     assert np.allclose(v12["z500"], _Z500_M + 2.0)         # time index 2
+    assert np.allclose(v6["wind_speed_10m"], 5.0)          # hypot(3, 4)
+    assert np.allclose(v6["u10"], _U10) and np.allclose(v6["v10"], _V10)
+    # every headline key present + all-True valid mask (scorer intersects it).
+    from evaluations.wb_forecast import HEADLINE_FIELD_KEYS
+    assert set(v6) == set(HEADLINE_FIELD_KEYS)
+    assert all(cases[0].verif_by_lead[6]["valid"][k].all() for k in HEADLINE_FIELD_KEYS)
 
 
 def test_surface_pressure_opt_in_is_not_sea_level_pressure():
@@ -122,12 +128,6 @@ def test_surface_pressure_opt_in_is_not_sea_level_pressure():
     assert not np.array_equal(diag.fields['ps'], diag.fields['mslp'])
     with pytest.raises(AssertionError):
         np.testing.assert_allclose(verif['ps'], verif['mslp'], rtol=1e-12)
-    assert np.allclose(v6["wind_speed_10m"], 5.0)          # hypot(3, 4)
-    assert np.allclose(v6["u10"], _U10) and np.allclose(v6["v10"], _V10)
-    # every headline key present + all-True valid mask (scorer intersects it).
-    from evaluations.wb_forecast import HEADLINE_FIELD_KEYS
-    assert set(v6) == set(HEADLINE_FIELD_KEYS)
-    assert all(cases[0].verif_by_lead[6]["valid"][k].all() for k in HEADLINE_FIELD_KEYS)
 
 
 def _ic_leaves(state):
