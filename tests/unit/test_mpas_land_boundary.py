@@ -1844,3 +1844,81 @@ def test_presc_z0m_cli_flag_round_trip():
         ["--dataset", "analytical", "--land-prescribed-z0m-from-file"]), p))
     assert off.land_prescribed_z0m_from_file is False
     assert on.land_prescribed_z0m_from_file is True
+
+
+def test_presc_z0m_mixed_vector_and_solver_budget(
+        mpas_mesh, sigma_coord, state64, monkeypatch):
+    """The computed land law is handed through without a neutral fallback.
+
+    Check both vector components with the Louis solver's rho*dz mass and
+    the host pressure mass dp/g, rather than a lowest-level sign proxy.
+    """
+    from functools import wraps
+    from legoesm.atmosphere.physics.turbulence import integration as integ
+    from legoesm.atmosphere.physics.turbulence import surface_layer as sl
+
+    shape = state64.T.data.shape
+    st = state64._replace(u=state64.T.replace(data=jnp.full(shape, 8.0)),
+                          v=state64.T.replace(data=jnp.full(shape, -6.0)))
+    ncell = shape[0]
+    print("mixed-cell budget columns", ncell, "levels", shape[1])
+    f = np.resize(np.array([0.0, 0.25, 0.5, 1.0]), ncell)
+    calls, kernels = [], []
+    original_surface = sl.surface_fluxes_at_lowest_level
+    original_kernel = integ.louis_turbulence
+
+    @wraps(original_surface)
+    def surface(*args, **kwargs):
+        out = original_surface(*args, **kwargs)
+        if args[7].bulk_scheme == "most" and invalid_land:
+            out = out[:4] + (jnp.full_like(out[4], jnp.nan),)
+        calls.append((args, out))
+        return out
+
+    @wraps(original_kernel)
+    def kernel(*args, **kwargs):
+        kernels.append((args, kwargs["surface_flux"]))
+        return original_kernel(*args, **kwargs)
+
+    monkeypatch.setattr(sl, "surface_fluxes_at_lowest_level", surface)
+    monkeypatch.setattr(integ, "louis_turbulence", kernel)
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=jnp.asarray(f))
+    # One regression: finite closure and invalid-solve propagation must both
+    # hold. Restoring the original fallback fails this test as a whole.
+    for invalid_land in (False, True):
+        calls.clear()
+        kernels.clear()
+        out, _ = fn(st, mpas_mesh, sigma_coord, forcing=dict(
+            _land_forcing(ncell, 40.0, 90.0), z0m_land_presc=jnp.full(ncell, 0.1)))
+        assert len(calls) == 2 and len(kernels) == 1
+        ocean, land = calls
+        args, flux = kernels[0]
+        rho = np.asarray(args[10])
+        mass = rho * np.abs(np.diff(np.asarray(args[7]), axis=1))
+        mag = rho[:, -1] * np.asarray(land[1][4]) ** 2
+        # Same existing smooth direction regularizer; at 10 m/s its relative
+        # attenuation is < 1e-14. Retained for differentiability at zero wind.
+        speed = np.sqrt(8.0 ** 2 + 6.0 ** 2 + 1e-6 ** 2)
+        if invalid_land:
+            for component in flux[:2]:
+                assert np.isnan(np.asarray(component)[f > 0]).all()
+            for got, bulk in zip(flux[:2], ocean[1][:2]):
+                np.testing.assert_array_equal(np.asarray(got)[f == 0], np.asarray(bulk)[f == 0])
+            return
+        want_x = (1 - f) * np.asarray(ocean[1][0]) - f * mag * 8.0 / speed
+        want_y = (1 - f) * np.asarray(ocean[1][1]) + f * mag * 6.0 / speed
+        dp_mass = np.diff(np.asarray(args[5]), axis=1) / constants.g
+        for got, want, tendency in zip(flux[:2], (want_x, want_y),
+                                        (out.du_dt.data, out.dv_dt.data)):
+            np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-14)
+            residual = np.sum(mass * np.asarray(tendency), axis=1) - want
+            print("solver momentum closure max [Pa]", np.max(np.abs(residual)))
+            np.testing.assert_allclose(residual, 0.0, rtol=0, atol=1e-12)
+            pressure_residual = np.sum(dp_mass * np.asarray(tendency), axis=1) - want
+            print("pressure momentum closure max [Pa]", np.max(np.abs(pressure_residual)))
+            np.testing.assert_allclose(pressure_residual, 0.0, rtol=0, atol=1e-12)
+        assert np.all(want_x * 8.0 + want_y * -6.0 < 0.0)
+        # u* is rebuilt from the actual vector, including the owner's tiny floor.
+        expected_us = np.sqrt(np.sqrt(want_x**2 + want_y**2 + 1e-12**2) / rho[:, -1])
+        np.testing.assert_allclose(np.asarray(flux[4])[f > 0], expected_us[f > 0], rtol=1e-12)

@@ -1639,7 +1639,8 @@ def _make_mpas_turbulence(
                         "and forcing['taumag_land'] (land-model stress) both "
                         "claim the land fraction's stress; select one.")
                 from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                    land_stress_into_surface_flux, land_tile_surface_cfg,
+                    blend_land_surface_stress, land_tile_surface_cfg,
+                    prescribed_into_surface_flux,
                 )
                 _z0m_c = jnp.asarray(_z0m_presc, dtype=q_sfc.dtype).reshape(nCells)
                 _has_l = _fl > 0.0
@@ -1651,11 +1652,17 @@ def _make_mpas_turbulence(
                     land_tile_surface_cfg(_surface_cfg_bulk, _z0m_c),
                     z_full[:, -1] - z_half[:, -1],
                 )[4]
-                _surface_flux = land_stress_into_surface_flux(
-                    _surface_flux, rho[:, -1] * _us_l * _us_l,
-                    jnp.ones_like(_has_l), _z0m_c, jnp.zeros_like(_z0m_c),
-                    u_col[:, -1], v_col[:, -1],
-                    z_full[:, -1] - z_half[:, -1], _fl, rho[:, -1])
+                # This is a fresh prescribed solve, not a held land-model
+                # solve: invalid land stresses must propagate, never select
+                # the land model's neutral seed. Ocean fill remains unread.
+                _mag_l = jnp.where(_has_l, rho[:, -1] * _us_l ** 2, 0.0)
+                _tx_l, _ty_l = blend_land_surface_stress(
+                    _surface_flux[0], _surface_flux[1], _mag_l,
+                    u_col[:, -1], v_col[:, -1], _fl)
+                _rebuilt = prescribed_into_surface_flux(
+                    _surface_flux, rho[:, -1], tau_x=_tx_l, tau_y=_ty_l)
+                _surface_flux = _rebuilt[:4] + (
+                    jnp.where(_has_l, _rebuilt[4], _surface_flux[4]),)
             # ``forcing["taumag_land"]`` (land_stress_from_land): the land
             # model's stress replaces the bulk (ocean-roughness) stress over the
             # land fraction, with ``taumag_land_valid`` (a land step has

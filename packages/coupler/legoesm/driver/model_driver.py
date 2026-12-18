@@ -14366,7 +14366,8 @@ class ModelDriver:
                     "the prescribed land over, but none was loaded or it is "
                     "all-zero globally.")
             self._land_presc = load_prescribed_land(
-                str(cfg.land_prescribed_flux_file), self._surface_data_grid())
+                str(cfg.land_prescribed_flux_file), self._surface_data_grid(),
+                load_z0m=cfg.land_prescribed_z0m_from_file)
             if cfg.land_prescribed_z0m_from_file:
                 if self._land_presc.z0m is None:
                     raise ValueError(

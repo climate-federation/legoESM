@@ -40,7 +40,7 @@ def test_build_writes_the_reader_contract_with_fluxes_positive_up(tmp_path, monk
     class _G:
         grid_lat = np.deg2rad(np.array([0.0, 45.0]))
         grid_lon = np.deg2rad(np.array([0.0, 180.0]))
-    pl = load_prescribed_land(str(out), _G())
+    pl = load_prescribed_land(str(out), _G(), load_z0m=True)
     np.testing.assert_allclose(pl.hfls, 80.0)
     np.testing.assert_allclose(pl.albedo, 0.17)
     np.testing.assert_allclose(pl.z0m, 0.12)       # ERA5 fsr -> z0m [m]

@@ -219,7 +219,8 @@ def test_z0m_is_optional_read_and_interpolated(tmp_path):
     assert pl0.z0m is None
     with pytest.raises(ValueError, match="no z0m"):
         prescribed_land_z0m_at_day(pl0, 10.0)
-    pl = load_prescribed_land(_with_z0m(_write(tmp_path, name="z.nc")), _Grid())
+    pl = load_prescribed_land(_with_z0m(_write(tmp_path, name="z.nc")), _Grid(),
+                              load_z0m=True)
     assert pl.z0m.shape == (12, 4)
     np.testing.assert_allclose(prescribed_land_z0m_at_day(pl, _MID[3]),
                                0.05 + 0.03, rtol=1e-12)
@@ -235,4 +236,42 @@ def test_z0m_is_optional_read_and_interpolated(tmp_path):
                                       (dict(value=0.0), "must be > 0")])
 def test_z0m_refused_when_malformed(tmp_path, kw, match):
     with pytest.raises(ValueError, match=match):
-        load_prescribed_land(_with_z0m(_write(tmp_path), **kw), _Grid())
+        load_prescribed_land(_with_z0m(_write(tmp_path), **kw), _Grid(),
+                             load_z0m=True)
+
+
+@pytest.mark.parametrize("kw", [dict(units="cm"), dict(value=0.0), dict(value=np.nan)])
+def test_unused_z0m_is_not_read_or_validated(tmp_path, kw):
+    path = _with_z0m(_write(tmp_path), **kw)
+    pl = load_prescribed_land(path, _Grid())
+    assert pl.z0m is None
+    np.testing.assert_allclose(pl.hfss, 20.0)
+
+
+def test_positive_source_z0m_can_extrapolate_negative_at_pole(tmp_path):
+    path = _with_z0m(_write(tmp_path))
+    ds = xr.load_dataset(path, decode_times=False)
+    ds["z0m"].values[:] = 0.3
+    ds["z0m"].values[:, -1, :] = 0.01
+    out = tmp_path / "pole.nc"
+    ds.to_netcdf(out)
+
+    class Pole:
+        grid_lat = np.deg2rad(np.array([90.0]))
+        grid_lon = np.deg2rad(np.array([10.0]))
+
+    with pytest.raises(ValueError, match="regridded z0m must be finite and > 0"):
+        load_prescribed_land(str(out), Pole(), load_z0m=True)
+
+
+def test_nonfinite_regridded_z0m_is_refused(tmp_path, monkeypatch):
+    import legoesm.forcing.prescribed_land as reader
+    original = reader.regrid_monthly_latlon_to_grid
+
+    def corrupt_roughness(arr, lat, lon, grid):
+        out = original(arr, lat, lon, grid)
+        return np.full_like(out, np.nan) if np.max(arr) < 0.2 else out
+
+    monkeypatch.setattr(reader, "regrid_monthly_latlon_to_grid", corrupt_roughness)
+    with pytest.raises(ValueError, match="regridded z0m must be finite and > 0"):
+        load_prescribed_land(_with_z0m(_write(tmp_path)), _Grid(), load_z0m=True)

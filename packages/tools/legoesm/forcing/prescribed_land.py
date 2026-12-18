@@ -35,7 +35,7 @@ from legoesm.forcing.amip import (
 from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_YEAR
 
 REQUIRED_VARS = ("ts", "hfss", "hfls")
-OPTIONAL_VARS = ("albedo", "z0m")
+OPTIONAL_VARS = ("albedo",)
 # Units the file must declare (the builder writes exactly these).
 _UNITS = {"ts": "K", "hfss": "W m-2", "hfls": "W m-2", "albedo": "1", "z0m": "m"}
 _UPWARD_FLUXES = ("hfss", "hfls")
@@ -53,11 +53,14 @@ class PrescribedLand(NamedTuple):
     z0m: np.ndarray | None = None      # (ntime, ncol) momentum roughness [m], or None
 
 
-def load_prescribed_land(path: str, grid) -> PrescribedLand:
+def load_prescribed_land(path: str, grid, *, load_z0m: bool = False) -> PrescribedLand:
     """Read the climatology file and regrid every record onto ``grid``'s
     columns.  Raises on a missing file, a missing variable, a wrong unit or
     flux sign convention, a time axis that is not a <= 12-record climatology
-    inside one 365-day year, non-finite values, or an albedo outside [0, 1]."""
+    inside one 365-day year, non-finite values, or an albedo outside [0, 1].
+    ``load_z0m`` reads and validates the optional roughness channel, including
+    after bilinear regridding (which can extrapolate near the poles). When
+    false, the channel is ignored, including its units and values."""
     import xarray as xr
 
     if not os.path.isfile(path):
@@ -71,6 +74,8 @@ def load_prescribed_land(path: str, grid) -> PrescribedLand:
             raise KeyError(
                 f"{path}: missing variables {missing}; expected {REQUIRED_VARS}")
         present = REQUIRED_VARS + tuple(v for v in OPTIONAL_VARS if v in ds)
+        if load_z0m and "z0m" in ds:
+            present += ("z0m",)
         for v in present:
             units = str(ds[v].attrs.get("units", ""))
             if units != _UNITS[v]:
@@ -124,6 +129,10 @@ def load_prescribed_land(path: str, grid) -> PrescribedLand:
         raise ValueError(f"{path}: z0m must be > 0 m, got min {z0.min()}")
     cols = {v: regrid_monthly_latlon_to_grid(arr, lat, lon, grid).reshape(
         times.size, -1) for v, arr in fields.items()}
+    z0_cols = cols.get("z0m")
+    if z0_cols is not None and (not np.all(np.isfinite(z0_cols))
+                                or np.any(z0_cols <= 0.0)):
+        raise ValueError(f"{path}: regridded z0m must be finite and > 0 m")
     return PrescribedLand(times_doy=times, ts=cols["ts"], hfss=cols["hfss"],
                           hfls=cols["hfls"], path=path, albedo=cols.get("albedo"),
                           z0m=cols.get("z0m"))
