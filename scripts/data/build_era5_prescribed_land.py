@@ -16,7 +16,7 @@ ERA5 sources (DKRZ /pool/data/ERA5/E5, GRIB, N320 reduced Gaussian):
                       global mean slhf -6.89e6 J m-2 -> -79.7 W m-2 downward =
                       80 W m-2 up).
 Conversion: W m-2 upward = -(J m-2 per day) / 86400.
-Regridding: mask with ERA5 lsm (172) BEFORE cdo remapcon onto r360x180;
+Regridding: expand the reduced Gaussian rows, mask with ERA5 lsm (172) BEFORE cdo remapcon onto r360x180;
 write land_fraction and per-land-area means, never ocean values.
 
 The output is runtime data (data/ is gitignored), not committed.
@@ -44,6 +44,12 @@ SOURCES = {"ts": ("an", 235), "albedo": ("an", 243),
            "hfss": ("fc", 146), "hfls": ("fc", 147)}
 
 
+# ERA5 GRIB is on the reduced Gaussian grid, which cdo remapcon refuses (no cell
+# corners). Nearest-point expansion along each row keeps every value paired with
+# its own land fraction; linear expansion would mix ocean values into coasts.
+_TO_REGULAR = "-setgridtype,regularnn"
+
+
 def _era5_file(kind: str, code: int, year: int) -> Path:
     prefix = "E5sf00" if kind == "an" else "E5sf12"
     return ERA5_ROOT / "sf" / kind / "1M" / str(code) / f"{prefix}_1M_{year}_{code}.grb"
@@ -58,7 +64,7 @@ def _ymonmean(kind: str, code: int, years: range, grid: str, out: Path, *, land_
     cat = out.with_suffix(".cat.grb")
     subprocess.run([CDO, "-s", "cat", *srcs, str(cat)], check=True)
     subprocess.run([CDO, "-s", "-f", "nc4", "-ymonmean", f"-remapcon,{grid}",
-                    "-mul", str(cat), str(land_mask), str(out)], check=True)
+                    "-mul", _TO_REGULAR, str(cat), str(land_mask), str(out)], check=True)
     cat.unlink()
 
 
@@ -112,8 +118,8 @@ def main(argv=None) -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--years", default="1979-1998")
     ap.add_argument("--grid", default="r360x180",
-                    help="cdo target grid (default 1 deg; nearest-neighbour from the "
-                         "land-masked conservative remap from the N320 grid)")
+                    help="cdo target grid (default 1 deg), by land-masked "
+                         "conservative remap from the N320 grid")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     y0, y1 = (int(v) for v in a.years.split("-"))
@@ -125,7 +131,7 @@ def main(argv=None) -> None:
             raise FileNotFoundError(mask_source)
         mask = Path(td) / "land_native.nc"
         mask_target = Path(td) / "land_target.nc"
-        subprocess.run([CDO, "-s", "-f", "nc4", "-seltimestep,1",
+        subprocess.run([CDO, "-s", "-f", "nc4", _TO_REGULAR, "-seltimestep,1",
                         str(mask_source), str(mask)], check=True)
         subprocess.run([CDO, "-s", "-f", "nc4", f"-remapcon,{a.grid}",
                         str(mask), str(mask_target)], check=True)

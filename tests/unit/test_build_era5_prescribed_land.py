@@ -3,6 +3,7 @@ the file contract the prescribed-land reader expects (cdo stubbed out)."""
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import xarray as xr
 
 from scripts.data import build_era5_prescribed_land as b
@@ -100,7 +101,8 @@ def test_ymonmean_masks_native_fields_before_conservative_remap(tmp_path, monkey
     b._ymonmean("an",235,range(1979,1981),"r360x180",out,land_mask=mask)
     command = calls[1]
     assert "-remapcon,r360x180" in command
-    assert command[command.index("-mul")+2] == str(mask)
+    assert command[command.index("-mul")+1:][0] == "-setgridtype,regularnn"
+    assert command[command.index("-mul")+3] == str(mask)
     assert command.index("-remapcon,r360x180") < command.index("-mul")
 
 
@@ -134,3 +136,38 @@ def test_native_cdo_chain_conserves_masked_coastal_numerator(tmp_path, monkeypat
     # area. Check each band's independently integrated numerator.
     np.testing.assert_allclose(2*got.sum(axis=2), np.broadcast_to((temperature*mask).sum(axis=1),(12,4)),
                                rtol=1e-12,atol=1e-10)
+
+
+@pytest.mark.skipif(not b.LAND_MASK_SOURCE.exists() or not b._era5_file("fc", 147, 1979).exists(),
+                    reason="needs the DKRZ ERA5 pool")
+def test_real_reduced_gaussian_files_build_and_keep_land_integrals(tmp_path):
+    """The pool's GRIB is on a reduced Gaussian grid, unlike the synthetic
+    regular fixtures: one real year must build and keep its land integrals."""
+    import subprocess
+    out = tmp_path / "era5.nc"
+    b.main(["--years", "1979-1979", "--out", str(out)])
+
+    def native(path):
+        dst = tmp_path / "native.nc"
+        subprocess.run([b.CDO, "-O", "-s", "-f", "nc4", "-b", "F64", "copy",
+                        str(path), str(dst)], check=True)
+        with xr.open_dataset(dst, decode_times=False) as ds:
+            count = ds["reduced_points"].values
+            v = [x for x in ds.data_vars if ds[x].shape[-1:] == (count.sum(),)][0]
+            return ds[v].values.reshape(-1, count.sum()), count
+
+    mask, count = native(b.LAND_MASK_SOURCE)
+    w = np.repeat(np.polynomial.legendre.leggauss(count.size)[1] / 2 / count, count)
+    with xr.open_dataset(out, decode_times=False) as ds:
+        s = np.sin(np.deg2rad(np.stack([ds.lat - 0.5, ds.lat + 0.5])))
+        area = ((s[1] - s[0]) / 2 / ds.lon.size)[:, None] * ds.land_fraction.values
+        assert abs(area.sum() / (mask[0] * w).sum() - 1) < 1e-3
+        for name in ("ts", "hfss", "hfls", "albedo"):
+            raw, _ = native(b._era5_file(*b.SOURCES[name], 1979))
+            if name in ("hfss", "hfls"):
+                raw = b.upward_flux_w_m2(raw)
+            want = (raw * mask[0] * w).sum(axis=1) / (mask[0] * w).sum()
+            got = (ds[name].values * area).sum(axis=(1, 2)) / area.sum()
+            print("ERA5_LAND_MEAN", name, "file-native max abs", np.abs(got - want).max(),
+                  "native range", want.min(), want.max())
+            np.testing.assert_allclose(got, want, rtol=1e-3, atol=0.1 if name.startswith("hf") else 0)
