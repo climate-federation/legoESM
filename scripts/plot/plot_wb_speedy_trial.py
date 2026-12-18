@@ -15,7 +15,7 @@ def validate_vg_pair(a, b):
     keys = ('model_sha', 'deck_sha256', 'probe_sha256', 'parameters_and_sample_sha256',
             'grid', 'dt', 'segment_steps', 'adjoint_per_segment', 'scored_leads',
             'forecast_steps', 'precision_policy', 'hardware', 'devices',
-            'trainable_leaf_shapes', 'resolved_classical', 'scene')
+            'trainable_leaf_shapes', 'resolved_classical', 'scene', 'sigma_arrays')
     for key in keys:
         if key not in a or key not in b or a[key] != b[key]:
             raise ValueError(f'paired protocol mismatch: {key}')
@@ -28,8 +28,8 @@ def validate_vg_pair(a, b):
     rows = {}
     for name, row in [('spectral_pe', a), ('speedy', b)]:
         if (row['status'] != 'complete' or row['argv']['mode'] != 'vg'
-                or row['resolved_dycore'] != name or not row['argv']['fp64']):
-            raise ValueError('pair requires distinct completed common-fp64 VG arms')
+                or row['resolved_dycore'] != name or row['argv']['fp64'] != a['argv']['fp64']):
+            raise ValueError('pair requires distinct completed same-precision VG arms')
         if len(row['warm_s']) < 5 or not all(math.isfinite(x) and x > 0 for x in row['warm_s']):
             raise ValueError('pair requires at least five finite warm calls')
         grad = row['gradient_leaves']
@@ -42,7 +42,7 @@ def validate_vg_pair(a, b):
                           n=len(row['warm_s']), loss=row['loss'],
                           memory_bytes=row['executable_memory_bytes'])
     return dict(arms=rows, whole_step_speedup=rows['spectral_pe']['median_s']/rows['speedy']['median_s'],
-                scope='T63/L32 common full-fp64 VG; no production mixed-precision extrapolation')
+                scope='T63/L32 same-precision VG; exact sigma arrays and shared CAM6 configuration')
 
 
 def main():
@@ -113,7 +113,7 @@ def main():
                     [row['max_s']-row['median_s']]], fmt='o', color=colors[i], capsize=5)
             ax.set_yticks([0, 1], ['spectral PE', 'SPEEDY'])
             ax.set_xlabel('Whole VG warm wall time (s); median and min/max')
-            ax.set_title(f'Whole-step speed-up: {pair["whole_step_speedup"]:.4g}×; common full-fp64')
+            ax.set_title(f'Whole-step speed-up: {pair["whole_step_speedup"]:.4g}×; matched precision')
         else:
             ax.axis('off')
             ax.text(.05, .6, 'Whole-step speed-up UNMEASURED\nMissing completed matched VG pair', transform=ax.transAxes)

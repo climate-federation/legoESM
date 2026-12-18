@@ -322,7 +322,7 @@ def test_speedy_matched_vg_identity_and_planted_failures():
     keys = ('model_sha', 'deck_sha256', 'probe_sha256', 'parameters_and_sample_sha256',
             'grid', 'dt', 'segment_steps', 'adjoint_per_segment', 'scored_leads',
             'forecast_steps', 'precision_policy', 'hardware', 'devices',
-            'trainable_leaf_shapes', 'resolved_classical', 'scene')
+            'trainable_leaf_shapes', 'resolved_classical', 'scene', 'sigma_arrays')
     a = dict.fromkeys(keys, 'identical-fixture')
     a.update(flags={'XLA_CLIENT_MEM_FRACTION': '0.9'}, effective_xla_flags='--xla_dump_to=/a',
              status='complete', argv={'mode': 'vg', 'fp64': True},

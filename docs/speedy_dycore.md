@@ -299,11 +299,12 @@ Known differences in this trial are explicit:
 - SPEEDY physics is evaluated once per step at n-1 (at level0 for startup),
   rather than at spectral PE's RK stages. The CAM6 factory, scheme selectors,
   parameters, carried physics memory, forcing and radiation cadence are shared.
-- The paired whole-step probe uses its existing full-fp64 path in BOTH arms,
-  including radiation, with the original validated fp32 ERA5 records upcast.
-  This avoids replacing or relaxing the fp64 midpoint requirement to accept
-  production-policy fp32 geometry; it is not a production mixed-precision
-  timing claim. v9 and all defaults are unchanged.
+- The paired whole-step probe retains the production precision policy and
+  validated fp32 ERA5 records in BOTH arms. Operator setup validates the stored
+  sigma midpoint/thickness identities in their native dtype, with the existing
+  1e-12 guard, and then promotes those actual entries exactly to fp64. It does
+  not reconstruct a different coordinate after promotion. Radiation's fp32
+  setting is unchanged; v9 and all defaults are unchanged.
 
 `docs/wb/reviews/2026-12-18_speedy_trial_plan.md` preregisters the trial.
 Do not infer production suitability from the selectable API: conservation,

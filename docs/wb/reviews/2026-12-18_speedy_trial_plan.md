@@ -53,7 +53,7 @@ was an instrument defect, not established dycore leakage. Correct BOTH
 storage and source to the modelled domain; retain the 1e-13 bar. No model
 physics changed. Codex YES, VOTE-PENDING. Prior failures remain archived.
 
-Production policy builds fp32 sigma, while SPEEDY requires fp64 midpoint
+**Superseded before execution:** Production policy builds fp32 sigma, while SPEEDY requires fp64 midpoint
 geometry. Matched pair will use the probe's existing --fp64 path in BOTH
 arms, same fp64 sigma and unmodified fresh fp32-record gate then upcast.
 RRTMGP compute_fp32 false in BOTH arms; schemes/parameters remain unchanged.
@@ -63,3 +63,28 @@ geometry or cache alias. Cold processes, two A100-80 GPUs, 90% pool.
 Expected 3/capped 4 allocated GPU-hours for the pair; no other GPU job will
 be altered. Codex YES; Claude/GLM VOTE-PENDING. Do not silently fall back to
 a different grid, window, physics or trainable set if capacity fails.
+
+## Native-geometry compatibility, before replacing the pending pair
+
+Source inspection identifies the constructor mismatch precisely: it promoted
+the interfaces, recomputed midpoint identities in fp64, and compared those
+NEW values to stored fp32 full levels. Validate midpoint/thickness identities
+in the input dtype using the unchanged 1e-12 guard, then promote the actual
+sigma_half, sigma_full and dsigma arrays without reconstructing any entry.
+Fp64 valid-coordinate behavior is unchanged. Tests compare all three promoted
+arrays exactly and plant real midpoint/thickness violations; the previous
+guard must reject the otherwise valid fp32 L32 input.
+
+Use production precision and unchanged RRTMGP compute_fp32 selection in BOTH
+matched arms, replacing only the still-pending full-fp64 request. Preserve
+same T63/L32, dt1800, six-step adjoint, 12-step forecast, January scene, 115
+arrays, physics config and 90% pool/two A100-80 GPUs. Exact stored sigma
+arrays and resolved dycore config are stamped; constructor promotion is part
+of SPEEDY's fp64 arithmetic, not a geometry replacement. Expected3/capped4
+GPUh unchanged. No pending/running job from another session is altered.
+Codex YES; Claude/GLM VOTE-PENDING. Full-fp64 measurement is not claimed.
+
+The 1% source-duration observation cannot bound this swap for another reason:
+native SPEEDY evaluates the unchanged physics once at n-1 rather than at all
+RK stages. Changing the integrator changes coupled physics cost too. A bar on
+dycore-labelled kernels is not an exclusive bound on the changed work.
