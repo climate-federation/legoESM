@@ -12,7 +12,7 @@ decision (user 2026-09-28, choice 5a): each such site carries
 ``# latent-ok: <scheme> oracle constant``.  Numerical changes deferred to #2973
 require exactly ``# latent-ok: deferred #2973`` and count against DEFERRED_BUDGET.
 Unrecognized tags fail even within a bare budget. Untagged reads count
-against LATENT_BUDGET. Both budgets may only shrink.
+against LATENT_BUDGET. Oracle reads count against ORACLE_BUDGET. All caps may only shrink.
 ``constants.py`` (definition) and ``thermo.py`` (canonical formulas)
 are exempt.  Self-tests prove the detector is non-vacuous.
 """
@@ -26,7 +26,9 @@ import tokenize
 import pytest
 
 from tests import _ratchet_audit as ra
-from tests._latent_heat_baseline import DEFERRED_BUDGET, LATENT_BUDGET, ORACLE_REASONS
+from tests._latent_heat_baseline import (
+    DEFERRED_BUDGET, LATENT_BUDGET, ORACLE_BUDGET, ORACLE_REASONS,
+)
 
 _NAMES = frozenset({"L_v", "L_s", "L_f"})
 # Exact tag with a non-empty reason: ``# latent-ok: <scheme> oracle constant``.
@@ -41,12 +43,11 @@ _EXEMPT_FILES = {
 }
 
 
-def _latent_tags(src: str, rel: str | None = None) -> tuple[set[int], set[int]]:
+def _latent_tags(src: str, rel: str) -> tuple[set[int], set[int]]:
     """Return exempt and deferred lines, ignoring tag-like text in strings."""
     exempt: set[int] = set()
     deferred: set[int] = set()
-    allowed = (ORACLE_REASONS.get(rel, set()) if rel is not None
-               else set().union(*ORACLE_REASONS.values()))
+    allowed = ORACLE_REASONS.get(rel, set())
     for tok in tokenize.generate_tokens(io.StringIO(src).readline):
         if tok.type != tokenize.COMMENT:
             continue
@@ -57,9 +58,7 @@ def _latent_tags(src: str, rel: str | None = None) -> tuple[set[int], set[int]]:
         if reason == _DEFERRED:
             deferred.add(tok.start[0])
         elif reason not in allowed:
-            if rel is not None:
-                raise AssertionError(f"{rel}:{tok.start[0]} invalid latent-ok: {reason}")
-            continue
+            raise AssertionError(f"{rel}:{tok.start[0]} invalid latent-ok: {reason}")
         exempt.add(tok.start[0])
     return exempt, deferred
 
@@ -107,14 +106,14 @@ def _bare_sites(src: str, exempt: set[int]) -> list[tuple[int, int]]:
     return sorted(s for s in sites if s[0] not in exempt)
 
 
-def bare_latent_heat_sites(src: str) -> list[tuple[int, int]]:
-    exempt, _ = _latent_tags(src)
+def bare_latent_heat_sites(src: str, rel: str) -> list[tuple[int, int]]:
+    exempt, _ = _latent_tags(src, rel)
     return _bare_sites(src, exempt)
 
 
-def bare_latent_heat_lines(src: str) -> list[int]:
+def bare_latent_heat_lines(src: str, rel: str) -> list[int]:
     """Distinct lines of :func:`bare_latent_heat_sites` (for messages/self-tests)."""
-    return sorted({ln for ln, _ in bare_latent_heat_sites(src)})
+    return sorted({ln for ln, _ in bare_latent_heat_sites(src, rel)})
 
 
 _FILES = [p for p in ra.discover_py_files() if not ra.rel(p).startswith("tests/")]
@@ -126,6 +125,7 @@ def test_discovery_sane() -> None:
 
 def test_no_stale_budget_entries() -> None:
     audited = {ra.rel(p) for p in _FILES if p.resolve() not in _EXEMPT_FILES}
+    assert ORACLE_BUDGET.keys() == ORACLE_REASONS.keys()
     missing = (LATENT_BUDGET.keys() | DEFERRED_BUDGET.keys() | ORACLE_REASONS.keys()) - audited
     assert not missing, f"Latent budgets name unaudited files: {missing}"
 
@@ -139,7 +139,15 @@ def test_no_new_bare_latent_heat(path) -> None:
 
 def _check_budgets(rel: str, src: str) -> None:
     exempt, deferred = _latent_tags(src, rel)
-    sites = _bare_sites(src, exempt - deferred)
+    sites = _bare_sites(src, set())
+    oracle = exempt - deferred
+    oracle_reads = [site for site in sites if site[0] in oracle]
+    assert oracle == {line for line, _ in oracle_reads}, (
+        f"{rel}: oracle tag without a latent-heat read")
+    cap = ORACLE_BUDGET.get(rel, 0)
+    assert len(oracle_reads) == cap, (
+        f"{rel}: oracle reads {oracle_reads}, cap {cap}. "
+        "Remove new exemptions or lower a stale cap.")
     deferred_reads = [site for site in sites if site[0] in deferred]
     assert deferred == {line for line, _ in deferred_reads}, (
         f"{rel}: deferred #2973 tag without a latent-heat read")
@@ -147,7 +155,7 @@ def _check_budgets(rel: str, src: str) -> None:
     assert len(deferred_reads) == cap, (
         f"{rel}: deferred #2973 reads {deferred_reads}, cap {cap}. "
         "Remove new deferrals or lower a stale cap.")
-    hits = [site for site in sites if site[0] not in deferred]
+    hits = [site for site in sites if site[0] not in exempt]
     budget = LATENT_BUDGET.get(rel, 0)
     assert len(hits) <= budget, (
         f"{rel} reads a bare latent-heat constant at {len(hits)} site(s) "
@@ -164,7 +172,7 @@ def test_budget_is_tight(path) -> None:
     rel = ra.rel(path)
     if rel not in LATENT_BUDGET or path.resolve() in _EXEMPT_FILES:
         pytest.skip("no budget entry")
-    hits = bare_latent_heat_sites(path.read_text())
+    hits = bare_latent_heat_sites(path.read_text(), rel)
     assert len(hits) == LATENT_BUDGET[rel], (
         f"{rel}: {len(hits)} bare site(s) but LATENT_BUDGET says {LATENT_BUDGET[rel]}; "
         f"lower the entry (keep zero entries)")
@@ -172,24 +180,24 @@ def test_budget_is_tight(path) -> None:
 
 def test_detector_flags_each_constant() -> None:
     src = "a = constants.L_v\nb = 2 * constants.L_s\nc = x / constants.L_f\n"
-    assert bare_latent_heat_lines(src) == [1, 2, 3]
+    assert bare_latent_heat_lines(src, "copy.py") == [1, 2, 3]
 
 
 def test_detector_flags_aliased_module() -> None:
-    assert bare_latent_heat_lines("from legoesm import constants as _c\nq = h / _c.L_v\n") == [2]
+    assert bare_latent_heat_lines("from legoesm import constants as _c\nq = h / _c.L_v\n", "copy.py") == [2]
 
 
 def test_detector_flags_from_import_of_the_constant_itself() -> None:
     src = "from legoesm.constants import L_v, L_f as LF\nq = h / L_v\nm = e / LF\n"
-    assert bare_latent_heat_lines(src) == [2, 3]
+    assert bare_latent_heat_lines(src, "copy.py") == [2, 3]
 
 
 def test_detector_flags_dotted_module_chain() -> None:
-    assert bare_latent_heat_lines("import legoesm.constants\nq = h / legoesm.constants.L_s\n") == [2]
+    assert bare_latent_heat_lines("import legoesm.constants\nq = h / legoesm.constants.L_s\n", "copy.py") == [2]
 
 
 def test_detector_counts_every_read_on_a_line() -> None:
-    assert len(bare_latent_heat_sites("x = constants.L_v + constants.L_f\n")) == 2
+    assert len(bare_latent_heat_sites("x = constants.L_v + constants.L_f\n", "copy.py")) == 2
 
 
 
@@ -197,30 +205,31 @@ def test_detector_counts_every_read_on_a_line() -> None:
 def test_detector_ignores_the_canonical_family_and_other_attrs() -> None:
     src = ("from legoesm.thermo import latent_heat_vaporization\n"
            "L = latent_heat_vaporization(T)\ng = constants.g\nx = cfg.L_v\n")
-    assert bare_latent_heat_lines(src) == []
+    assert bare_latent_heat_lines(src, "copy.py") == []
 
 
 def test_inline_exemption_requires_real_comment() -> None:
-    assert bare_latent_heat_lines("q = h / constants.L_v  # latent-ok: CAM6 CLUBB oracle constant\n") == []
-    assert bare_latent_heat_lines("q = h / constants.L_v; s = \"latent-ok: in a string\"\n") == [1]
+    assert bare_latent_heat_lines("q = h / constants.L_v  # latent-ok: CAM6 CLUBB oracle constant\n", "scripts/validate/oracle/clubb_glue/build_inputs.py") == []
+    assert bare_latent_heat_lines("q = h / constants.L_v; s = \"latent-ok: in a string\"\n", "copy.py") == [1]
 
 
-@pytest.mark.parametrize("comment", ["# latent-ok", "# latent-ok:", "# latent-okay: x",
+@pytest.mark.parametrize("comment", ["# latent-ok", "# latent-okay: x",
                                      "# not-latent-ok: x", "# latent heat of the flux"])
 def test_near_miss_tags_do_not_exempt(comment) -> None:
-    assert bare_latent_heat_lines(f"q = h / constants.L_v  {comment}\n") == [1]
+    assert bare_latent_heat_lines(f"q = h / constants.L_v  {comment}\n", "copy.py") == [1]
 
 
 def test_detector_flags_star_import_reads() -> None:
-    assert bare_latent_heat_lines("from legoesm.constants import *\nq = h / L_v\n") == [2]
+    assert bare_latent_heat_lines("from legoesm.constants import *\nq = h / L_v\n", "copy.py") == [2]
 
-@pytest.mark.parametrize("tag", ["", "# latent-ok: deferred", "# latent-ok: deferred #29730",
+@pytest.mark.parametrize("tag", ["", "# ordinary", "# latent-ok:", "# latent-ok: deferred", "# latent-ok: deferred #29730",
                                  "# latent-ok: deferred #2974", "# latent-ok: Deferred #2973"])
 def test_deferred_requires_exact_issue(tag):
     read = "q = h / constants.L_v"
-    with pytest.raises(AssertionError, match="invalid latent-ok" if tag else "reads a bare latent-heat"):
+    expected = "invalid latent-ok" if _EXEMPT_RE.match(tag) else "reads a bare latent-heat"
+    with pytest.raises(AssertionError, match=expected):
         _check_budgets("copy.py", f"{read}  {tag}")
-    assert bare_latent_heat_lines(f"{read}  # latent-ok: deferred #2973") == []
+    assert bare_latent_heat_lines(f"{read}  # latent-ok: deferred #2973", "copy.py") == []
 
 
 @pytest.mark.parametrize("copies,cap", [(2, 1), (1, 2)])
@@ -252,3 +261,11 @@ def test_second_deferred_read_exceeds_cap(monkeypatch):
 def test_stale_deferred_tag_fails():
     with pytest.raises(AssertionError, match="without a latent-heat read"):
         _check_budgets("copy.py", "x = constants.g  # latent-ok: deferred #2973")
+
+
+@pytest.mark.parametrize("expr", ["constants.L_v + constants.L_f", "constants.g"])
+def test_oracle_tag_cannot_hide_extra_reads_or_go_stale(expr):
+    rel = "scripts/validate/oracle/clubb_glue/build_inputs.py"
+    src = f"x = {expr}  # latent-ok: CAM6 CLUBB oracle constant"
+    with pytest.raises(AssertionError, match="oracle"):
+        _check_budgets(rel, src)

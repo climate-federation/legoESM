@@ -553,8 +553,8 @@ def zhao_carr_gscond(
     cpr = cp * constants.R_d                   # [152]
     eps = constants.R_d / constants.R_v
     epsm1 = eps - 1.0
-    el2orc = constants.L_v * constants.L_v / (constants.R_v * cp)   # latent-ok: [154]
-    albycp = constants.L_v / cp                # latent-ok: [155]
+    el2orc = constants.L_v * constants.L_v / (constants.R_v * cp)   # latent-ok: Zhao-Carr zhaocarr_gscond.f:154 (hvap squared)
+    albycp = constants.L_v / cp                # latent-ok: Zhao-Carr zhaocarr_gscond.f:155 (hvap/cp)
     rdt = 1.0 / dt
     u = rh_crit
     us = 1.0

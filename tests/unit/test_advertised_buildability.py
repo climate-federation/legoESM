@@ -96,7 +96,11 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
             with pytest.raises(NotImplementedError, match="bridge"):
                 _resolve_convection(config)
         else:
-            conv_fn, _ = _resolve_convection(config)
+            conv_fn, resolved = _resolve_convection(config)
+            if scheme == "zhang_mcfarlane":
+                from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
+                assert config.convection == "zhang_mcfarlane"
+                assert isinstance(resolved, ZhangMcFarlaneConfig)
             assert callable(conv_fn)
 
     @pytest.mark.parametrize("scheme", MICROPHYSICS_LITERALS)

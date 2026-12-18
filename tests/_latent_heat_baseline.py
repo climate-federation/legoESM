@@ -97,8 +97,6 @@ DEFERRED_BUDGET: dict[str, int] = {
     'packages/land/legoesm/land/slab_land.py': 2,
     'packages/land/legoesm/land/snow_budget.py': 1,
     'packages/land/legoesm/land/snow_column.py': 1,
-    'packages/tools/legoesm/diagnostics/energy_budget.py': 2,
-    'packages/tools/legoesm/diagnostics/process_ledger.py': 4,
     'packages/tools/legoesm/forcing/jra55_do.py': 1,
     'scripts/plot/plot_les_positivity_water_budget.py': 2,
     'scripts/run/rce_checkpoint.py': 2,
@@ -151,7 +149,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py': {
         'MG2 oracle constant (xlf)',
         'Morrison/MG2 oracle constant',
-        'matches satadj',
+        'gSAM microphysics.f90 satadj_liquid (L_v/c_pd)',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/sundqvist.py': {
         'Zhao-Carr oracle constant (hfus)',
@@ -159,11 +157,11 @@ ORACLE_REASONS: dict[str, set[str]] = {
         'Zhao-Carr oracle constant (hvap)',
         'Zhao-Carr oracle constant (hvap+hfus [150])',
         'Zhao-Carr oracle constant (hvap+hfus [210])',
-        '[154]',
-        '[155]',
+        'Zhao-Carr zhaocarr_gscond.f:154 (hvap squared)',
+        'Zhao-Carr zhaocarr_gscond.f:155 (hvap/cp)',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/ml_parameterization.py': {
-        'Zhao-Carr oracle constant (hfus)',
+        'sundqvist.py diagnose_sundqvist_process_rates uses zhaocarr_gscond.f:149-150 (eliv - elwv)',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': {
         'CAM6 clubb_intr energy-fix reference constant',
@@ -188,6 +186,12 @@ ORACLE_REASONS: dict[str, set[str]] = {
     },
     'packages/ice/legoesm/ice/bitz_lipscomb.py': {
         'Bitz-Lipscomb mushy-ice enthalpy at the melting point (oracle thermodynamics)',
+    },
+    'packages/tools/legoesm/diagnostics/process_ledger.py': {
+        'atmosphere moist-enthalpy reference L (constant by convention)',
+    },
+    'packages/tools/legoesm/diagnostics/energy_budget.py': {
+        'atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)',
     },
     'scripts/validate/oracle/bechtold_ifs/make_fixture.py': {
         'IFS oracle constant (audit harness convention)',
@@ -220,7 +224,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
         'Louis oracle constant',
     },
     'scripts/validate/oracle/morrison_mg2_warm_rain/make_fixture.py': {
-        'tier-1 audit column recipe (fixture inputs)',
+        'CAM6 MG2 DYCOMS-II input uses mg2_driver.F90:34 latvap',
     },
     'scripts/validate/oracle/myj/make_fixture.py': {
         'WRF MYJ oracle constant',
@@ -253,4 +257,48 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'scripts/validate/oracle/zm_detrain/make_fixture.py': {
         'CAM6 ZM oracle constant',
     },
+}
+
+# Reviewed reads, including every read on a shared tag line. Shrink only.
+ORACLE_BUDGET: dict[str, int] = {
+    'packages/atmosphere/legoesm/atmosphere/physics/_ifs_thermo.py': 2,
+    'packages/atmosphere/legoesm/atmosphere/physics/convection/bechtold.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/convection/kain_fritsch_wrf.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/convection/zhang_mcfarlane.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/microphysics/_warm_rain.py': 29,
+    'packages/atmosphere/legoesm/atmosphere/physics/microphysics/arg_activation.py': 5,
+    'packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py': 8,
+    'packages/atmosphere/legoesm/atmosphere/physics/microphysics/sundqvist.py': 11,
+    'packages/atmosphere/legoesm/atmosphere/physics/ml_parameterization.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb_mf.py': 2,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/ifs_vdf.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/myj_wrf.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/mynnedmf_wrf.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/sfclayrev_wrf.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/smagorinsky.py': 1,
+    'packages/ice/legoesm/ice/bitz_lipscomb.py': 6,
+    'packages/tools/legoesm/diagnostics/energy_budget.py': 2,
+    'packages/tools/legoesm/diagnostics/process_ledger.py': 4,
+    'scripts/validate/oracle/bechtold_ifs/make_fixture.py': 3,
+    'scripts/validate/oracle/cam6_sequencing/make_fixture.py': 3,
+    'scripts/validate/oracle/clubb_glue/build_inputs.py': 1,
+    'scripts/validate/oracle/clubb_mf/make_fixture.py': 2,
+    'scripts/validate/oracle/emanuel_convect43c/make_fixture.py': 2,
+    'scripts/validate/oracle/ifs_vdf/make_fixture.py': 1,
+    'scripts/validate/oracle/kain_fritsch/make_fixture.py': 3,
+    'scripts/validate/oracle/kessler/make_fixture.py': 1,
+    'scripts/validate/oracle/louis/make_fixture.py': 2,
+    'scripts/validate/oracle/morrison_mg2_warm_rain/make_fixture.py': 1,
+    'scripts/validate/oracle/myj/make_fixture.py': 2,
+    'scripts/validate/oracle/mynn25/make_fixture.py': 3,
+    'scripts/validate/oracle/p3/make_fixture.py': 2,
+    'scripts/validate/oracle/p3/patch_p3.py': 2,
+    'scripts/validate/oracle/sfclayrev/make_fixture.py': 1,
+    'scripts/validate/oracle/smag_wrf_km3/make_fixture.py': 1,
+    'scripts/validate/oracle/sundqvist_zhao_carr/make_fixture.py': 2,
+    'scripts/validate/oracle/sundqvist_zhao_carr_gscond/make_fixture.py': 2,
+    'scripts/validate/oracle/ysu/make_fixture.py': 1,
+    'scripts/validate/oracle/zm_detrain/make_fixture.py': 2,
 }

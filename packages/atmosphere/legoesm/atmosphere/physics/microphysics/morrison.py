@@ -2997,7 +2997,7 @@ def morrison_microphysics(
         # and energy budgets close in any precision (the state differences
         # q_v - q_v_in, T - T_in round at the vapour / temperature scale).
         condensation = (q_c_adj - q_c_in) / dt
-        dT_dt = dT_dt + (constants.L_v / constants.c_pd) * condensation  # latent-ok: matches satadj
+        dT_dt = dT_dt + (constants.L_v / constants.c_pd) * condensation  # latent-ok: gSAM microphysics.f90 satadj_liquid (L_v/c_pd)
         dq_v_dt = dq_v_dt - condensation
         dq_c_dt = dq_c_dt + condensation
         # The start-of-call small-condensate removal, relative to the adjusted

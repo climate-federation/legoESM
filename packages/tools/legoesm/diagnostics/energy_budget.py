@@ -195,9 +195,7 @@ def column_moist_static_energy(
 
     g = jnp.asarray(constants.g, dtype=_acc_e)
     c_p = jnp.asarray(constants.c_pd, dtype=_acc_e)
-    # The atmosphere uses constant moist-enthalpy references. The surface
-    # gap is booked by surface_layer.latent_enthalpy_correction.
-    L_v = jnp.asarray(constants.L_v, dtype=_acc_e)  # latent-ok: deferred #2973
+    L_v = jnp.asarray(constants.L_v, dtype=_acc_e)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
     R_d = jnp.asarray(constants.R_d, dtype=_acc_e)
 
     # Compute geopotential at full levels (hydrostatic, bottom-up)
@@ -276,7 +274,7 @@ def column_moist_static_energy(
     KE = 0.5 * (u ** 2 + v ** 2)
     latent = L_v * q_v
     if q_frozen is not None:
-        L_f = jnp.asarray(constants.L_f, dtype=_acc_e)  # latent-ok: deferred #2973
+        L_f = jnp.asarray(constants.L_f, dtype=_acc_e)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
         latent = latent - L_f * q_frozen.astype(_acc_e)
     integrand = (c_p * T + latent + Phi + KE) * dp / g
 
