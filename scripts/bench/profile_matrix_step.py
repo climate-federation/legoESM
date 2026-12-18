@@ -30,6 +30,9 @@ def dot_inventory(hlo):
 def dot_family(line):
     """Classify by recorded source, refusing to label unknowns as Legendre."""
     if 'grids/gaussian.py' in line:
+        # Source line on the pinned base; retain the full HLO for audit.
+        if 'source_line=1710' in line or 'vordiv_from_uv_exact_3d' in line:
+            return 'wind inverse'
         return 'Legendre'
     if 'spectral_conv.py' in line:
         return 'SFNO spectral mixing'
