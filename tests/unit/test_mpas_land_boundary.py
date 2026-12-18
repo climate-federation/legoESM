@@ -1979,6 +1979,34 @@ def test_presc_z0m_land_stress_follows_the_roughness_heat_untouched(
                                       np.asarray(getattr(o0, k).data))
 
 
+def test_presc_z0m_computed_heat_and_land_skin_stress(
+        mpas_mesh, sigma_coord, state64):
+    """Sensible heat the tile computes itself ('ts_lh') keeps the fixed
+    roughness, and the stress follows the land skin, not the blended one."""
+    st = _windy(state64)
+    ncell = st.T.data.shape[0]
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
+                               f_land=jnp.ones((ncell,)))
+
+    def fluxes(**change):
+        f = dict(_z0m_forcing(ncell), z0m_land_presc=jnp.full(ncell, 0.4))
+        del f["shflx_land"]
+        out = fn(st, mpas_mesh, sigma_coord, forcing=dict(f, **change))
+        out = out[0] if isinstance(out, tuple) else out
+        return (np.asarray(out.shflx_land.data),
+                np.hypot(np.asarray(out.taux_land.data), np.asarray(out.tauy_land.data)))
+
+    heat, stress = fluxes()
+    heat_rough, stress_rough = fluxes(z0m_land_presc=jnp.full(ncell, 1.0))
+    np.testing.assert_array_equal(heat_rough, heat)
+    assert (stress_rough > stress).all()
+    heat_fixed, stress_fixed = fluxes(prescribed_land_z0_m=jnp.asarray(0.2))
+    assert (heat_fixed != heat).all()
+    np.testing.assert_array_equal(stress_fixed, stress)
+    np.testing.assert_array_equal(fluxes(T_sfc=jnp.full(ncell, 285.0))[1], stress)
+    assert (fluxes(T_sfc_land=jnp.full(ncell, 285.0))[1] != stress).any()
+
+
 def test_presc_z0m_gradient(mpas_mesh, sigma_coord, state64):
     # float64 state: on the fp32 fixture the central differences carry fp32
     # noise (AD-FD error grew as eps shrank, 1.3e-4 -> 5.8e-3 for eps 1e-4 ->

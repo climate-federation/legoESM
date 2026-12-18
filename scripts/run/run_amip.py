@@ -2350,8 +2350,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Prescribed land 'ts_lh'/'ts_fluxes': the land "
                              "fraction's surface stress from the land-tile "
                              "Monin-Obukhov law at the file's momentum "
-                             "roughness z0m (ERA5 fsr) instead of the ocean "
-                             "bulk law. Default off.")
+                             "roughness z0m (ERA5 fsr) instead of "
+                             "--land-prescribed-z0-m; heat and water keep "
+                             "that fixed value. Default off.")
     parser.add_argument("--use-multilayer-land", default=False,
                         action=argparse.BooleanOptionalAction,
                         help="Replace the slab land tile with the differentiable "
