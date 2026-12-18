@@ -337,15 +337,18 @@ def test_profile_comparison_rejects_runtime_policy_mismatch():
     assert not convection_ablation_evidence(a, dict(b, rows=a["rows"]), on, off)["attribution_visibility_supported"]
     from scripts.plot.plot_classical_profile_followup import validate_trace_pair
     profile = dict(on, trainable_leaf_shapes=["x"], parameters_and_sample_sha256="digest",
-                   fingerprint_scene=on["scene"], sample_leaf_dtypes=["float32"])
+                   fingerprint_scene=on["scene"], sample_leaf_dtypes=["float32"], argv=dict(mode="fwd"))
     trace = dict(profile=profile, native_reconciliation=dict(passed=True))
-    validate_trace_pair(trace, trace)
+    vg_trace = dict(trace, profile=dict(profile, argv=dict(mode="vg")))
+    validate_trace_pair(trace, vg_trace)
+    with pytest.raises(ValueError, match="distinct FWD and VG"):
+        validate_trace_pair(trace, trace)
     for key, value in (("parameters_and_sample_sha256", "wrong"), ("trainable_leaf_shapes", ["y"]),
                        ("scene", [2015, 90, "00UTC"]), ("grid", [96, 192, 16])):
         with pytest.raises(ValueError, match="different"):
-            validate_trace_pair(trace, dict(trace, profile=dict(profile, **{key: value})))
+            validate_trace_pair(trace, dict(vg_trace, profile=dict(vg_trace["profile"], **{key: value})))
     with pytest.raises(ValueError, match="native reconciliation"):
-        validate_trace_pair(trace, dict(trace, native_reconciliation=dict(passed=False)))
+        validate_trace_pair(trace, dict(vg_trace, native_reconciliation=dict(passed=False)))
 
 
 def test_kernel_counter_conditional_uses_largest_branch(kernel_dump):

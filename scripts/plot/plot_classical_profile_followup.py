@@ -11,6 +11,8 @@ from scripts.plot.plot_classical_profile_review import OKABE_ITO, validate_profi
 
 def validate_trace_pair(fwd, vg):
     profiles = [t["profile"] for t in (fwd, vg)]
+    if [p.get("argv", {}).get("mode") for p in profiles] != ["fwd", "vg"]:
+        raise ValueError("runtime pair requires distinct FWD and VG arms")
     validate_profile_inputs(*profiles)
     if any(p["backend"] != "gpu" or len(p["devices"]) != 1 for p in profiles):
         raise ValueError("runtime pair requires one GPU per arm")
