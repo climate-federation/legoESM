@@ -179,7 +179,25 @@ def compute_tracer_budget(state, z_coord, *, grid_type: str, grid,
     )
 
 
+_KG_PER_G = 1.0e-3  # salinity in g/kg (psu): rho_0 * int S dV is grams of salt
+
+
+def ocean_inventory(state, z_coord, *, grid_type: str, grid, rho_0: float,
+                    c_p: float) -> tuple[float, float, float]:
+    """Global (heat [J], salt [kg], volume [m^3]) of one ocean state.
+
+    The same integrals as :func:`compute_tracer_budget` (heat = rho_0 c_p int T dV,
+    volume = int dV over the free-surface layer thicknesses), with salt in kg:
+    1e-3 rho_0 int S dV for S in g/kg.  ``rho_0`` and ``c_p`` are required so the
+    caller passes the run's own constants.  Used as the ``inventory_fn`` of
+    :func:`legoesm.da.cost_function.model_error_injections`.
+    """
+    b = compute_tracer_budget(state, z_coord, grid_type=grid_type, grid=grid,
+                              rho_0=rho_0, c_p=c_p)
+    return (b.heat_content, _KG_PER_G * b.salt_mass, b.volume)
+
+
 __all__ = [
     "EnergyBudget", "TracerBudget",
-    "compute_energy_budget", "compute_tracer_budget",
+    "compute_energy_budget", "compute_tracer_budget", "ocean_inventory",
 ]

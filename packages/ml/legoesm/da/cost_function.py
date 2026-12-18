@@ -6,6 +6,10 @@ Two cost builders share one rollout core:
 - :func:`build_flux_cost_fn` — BOUNDARY / SURFACE-FLUX inversion: the control
   vector is a time-varying surface forcing; the initial state is fixed and the
   forcing that best fits the observations is recovered.
+- :func:`build_weak_constraint_cost_fn` — WEAK-CONSTRAINT state inversion: the
+  initial state plus one model-error increment per later sub-window;
+  :func:`model_error_injections` reports what those increments inject into the
+  budgets (an explicit source term).
 
 Both are pure functions of the control vector, differentiable by jax.grad, and
 share :func:`_obs_cost_rollout` so the adjoint-memory schedules and all
@@ -23,6 +27,7 @@ from legoesm.da.control_vector import (
     apply_forcing_slice,
     control_to_forcing_series,
     control_to_state,
+    state_to_control,
 )
 from legoesm.training.checkpoint_schedule import (
     VALID_STORAGE,
@@ -61,6 +66,18 @@ def _resolve_and_validate_dispatch(
     # silently drop it.  numbers.Integral covers Python int AND numpy integer
     # scalars (np.int64 from data pipelines); a traced/array time_index is dynamic
     # and skipped here (the trajectory path cannot statically validate it either).
+    if n_steps == 0:
+        # 3D-Var: no model, every observation is valid at the analysis time.  Only
+        # a static integer 0 is accepted; a traced/array time cannot be checked.
+        for _obs in observations:
+            _ti = _obs.time_index
+            if (not isinstance(_ti, numbers.Integral) or isinstance(_ti, bool)
+                    or int(_ti) != 0):
+                raise ValueError(
+                    f"n_steps=0 (3D-Var) requires every observation time_index to be "
+                    f"the static integer 0 (the analysis time); got {_ti!r}"
+                )
+        return checkpoint_schedule
     for _obs in observations:
         _ti = _obs.time_index
         if isinstance(_ti, numbers.Integral) and not (-n_steps <= int(_ti) < n_steps):
@@ -69,6 +86,12 @@ def _resolve_and_validate_dispatch(
                 "expected within [-n_steps, n_steps)"
             )
     return checkpoint_schedule
+
+
+def _obs_misfit(obs, state, dtype):
+    """1/2 (y - H(x))^T R^-1 (y - H(x)) for one observation batch, cast to dtype."""
+    d = obs.values - obs.operator(state)
+    return (0.5 * jnp.sum(d * (d / (obs.errors ** 2)))).astype(dtype)
 
 
 def _obs_cost_rollout(
@@ -91,6 +114,14 @@ def _obs_cost_rollout(
     """
     jo_dtype = J_b.dtype
 
+    if n_steps == 0:
+        # 3D-Var: observations at the analysis (initial) state; the model is
+        # never called, so ``indexed_step`` is not traced (model may be None).
+        J_o = jnp.zeros((), dtype=jo_dtype)
+        for obs in observations:
+            J_o = J_o + _obs_misfit(obs, state_0, jo_dtype)
+        return J_o
+
     if checkpoint_schedule == "binomial":
         # In-loop observation accumulation: the O(n_steps) trajectory is never
         # materialised, so square-root checkpointing applies.
@@ -105,8 +136,7 @@ def _obs_cost_rollout(
                 t = jnp.where(t < 0, t + n_steps, t)
 
                 def _misfit(s, obs=obs):
-                    d = obs.values - obs.operator(s)
-                    return (0.5 * jnp.sum(d * (d / (obs.errors ** 2)))).astype(jo_dtype)
+                    return _obs_misfit(obs, s, jo_dtype)
 
                 def _zero(s):
                     return jnp.zeros((), dtype=jo_dtype)
@@ -153,8 +183,7 @@ def _obs_cost_rollout(
     J_o = jnp.zeros((), dtype=jo_dtype)
     for obs in observations:
         state_t = jax.tree.map(lambda arr: arr[obs.time_index], trajectory)
-        d = obs.values - obs.operator(state_t)
-        J_o = J_o + (0.5 * jnp.sum(d * (d / (obs.errors ** 2)))).astype(jo_dtype)
+        J_o = J_o + _obs_misfit(obs, state_t, jo_dtype)
     return J_o
 
 
@@ -196,10 +225,15 @@ def build_cost_fn(
     J(x) = 1/2 (x - x_b)^T B^{-1} (x - x_b)
           + 1/2 sum_i (y_i - H_i(M_i(x)))^T R_i^{-1} (y_i - H_i(M_i(x)))
 
+    ``n_steps=0`` is 3D-Var: J_o is evaluated on the analysis state itself, the
+    model is never called (``model`` may be None) and every observation must
+    have ``time_index == 0``.  Note the label differs from ``n_steps > 0``, where
+    ``time_index`` t is the state AFTER t + 1 steps (0 is never the initial state).
+
     Parameters
     ----------
-    model : object
-        Model with .step(state, dt) method.
+    model : object or None
+        Model with .step(state, dt) method (unused when ``n_steps == 0``).
     background : jax.Array
         Background state in control space.
     observations : tuple of Observation
@@ -212,7 +246,7 @@ def build_cost_fn(
     dt : float
         Model time step [s].
     n_steps : int
-        Number of time steps in assimilation window.
+        Number of time steps in assimilation window (0 = 3D-Var).
     checkpoint : bool
         Back-compat toggle mapping to ``checkpoint_schedule`` when the latter is
         not given: ``True`` -> ``"uniform"``, ``False`` -> ``"none"``.
@@ -261,7 +295,7 @@ def build_vspace_cost_fn(
     For B = U U^T with U invertible this equals the x-space cost of
     :func:`build_cost_fn` at x = x_b + U v; it needs only ``B.sqrt_multiply``,
     so it is also defined where B^{-1} is not (GEN_BE on MPAS meshes, #1819).
-    Arguments as in :func:`build_cost_fn`.
+    Arguments as in :func:`build_cost_fn`, including ``n_steps=0`` (3D-Var).
     """
     checkpoint_schedule = _resolve_and_validate_dispatch(
         checkpoint, checkpoint_schedule, storage, observations, n_steps
@@ -300,6 +334,153 @@ def build_cost_and_grad_fn(
         storage=storage,
     )
     return jax.value_and_grad(cost_fn)
+
+
+def apply_model_error(state, q_k: jax.Array, control_spec):
+    """Add one weak-constraint model-error increment ``q_k`` (control space) to ``state``.
+
+    The ONE place the increment is applied: the weak-constraint cost and the
+    budget diagnostic :func:`model_error_injections` both call it, so what is
+    optimised and what is reported as injected cannot drift apart."""
+    return control_to_state(state_to_control(state, control_spec) + q_k, control_spec, state)
+
+
+def _subwindow_length(n_steps, n_subwindows) -> int:
+    if not (isinstance(n_subwindows, numbers.Integral) and n_subwindows >= 1):
+        raise ValueError(f"n_subwindows must be an integer >= 1, got {n_subwindows!r}")
+    if not (isinstance(n_steps, numbers.Integral) and n_steps >= 1):
+        raise ValueError(f"weak-constraint 4D-Var needs n_steps >= 1, got {n_steps!r}")
+    if n_steps % n_subwindows:
+        raise ValueError(
+            f"n_steps ({n_steps}) must be a multiple of n_subwindows ({n_subwindows})")
+    return n_steps // n_subwindows
+
+
+def model_error_injections(model, x: jax.Array, control_spec, template_state, dt: float,
+                           n_steps: int, n_subwindows: int, inventory_fn):
+    """Integrated amounts injected by each weak-constraint model-error increment.
+
+    Budget convention: the increments are an EXPLICIT source term, so for the
+    weak-constraint trajectory of control ``x`` (layout as in
+    :func:`build_weak_constraint_cost_fn`)
+
+        in - out - d(storage) + sum_k injected_k = 0
+
+    where ``injected_k = inventory_fn(state after q_k) - inventory_fn(state
+    before q_k)`` at the start of sub-window k.  ``inventory_fn(state)`` returns
+    a tuple of global inventories (e.g. ocean heat [J], salt [kg], volume [m^3]
+    from :func:`legoesm.ocean.budgets.ocean_inventory`).
+
+    Returns ``(per_subwindow, final_state)``: ``per_subwindow`` is a float64
+    array of shape ``(n_subwindows - 1, n_quantities)``, row k - 1 for q_k; the
+    per-cycle (window) total is ``per_subwindow.sum(axis=0)``.  Forward only,
+    not differentiable (host-side inventories).
+    """
+    import numpy as np
+
+    sub_len = _subwindow_length(n_steps, n_subwindows)
+    n_state = control_spec.total_size
+    if x.ndim != 1 or x.shape[0] != n_subwindows * n_state:
+        raise ValueError(
+            f"weak-constraint control has shape {tuple(x.shape)}; expected "
+            f"({n_subwindows * n_state},)")
+    q = x[n_state:].reshape(n_subwindows - 1, n_state)
+
+    def body(s, _):
+        return model.step(s, dt), None
+
+    state = control_to_state(x[:n_state], control_spec, template_state)
+    rows = []
+    for k in range(n_subwindows):
+        if k:
+            before = np.asarray(inventory_fn(state), dtype=np.float64)
+            state = apply_model_error(state, q[k - 1], control_spec)
+            rows.append(np.asarray(inventory_fn(state), dtype=np.float64) - before)
+        state, _ = jax.lax.scan(body, state, None, length=sub_len)
+    n_q = len(inventory_fn(state)) if not rows else rows[0].size
+    per_subwindow = np.stack(rows) if rows else np.zeros((0, n_q))
+    return per_subwindow, state
+
+
+def build_weak_constraint_cost_fn(
+    model,
+    background: jax.Array,
+    observations: tuple,
+    B,
+    Q,
+    control_spec,
+    template_state,
+    dt: float,
+    n_steps: int,
+    n_subwindows: int,
+    checkpoint: bool = True,
+    *,
+    checkpoint_schedule: str | None = None,
+    checkpoints: int | None = None,
+    storage: str = "recompute",
+) -> Callable[[jax.Array], jax.Array]:
+    """Weak-constraint 4D-Var cost: the model is not assumed perfect.
+
+    The window of ``n_steps`` is split into ``n_subwindows`` = K equal sub-windows
+    of L = n_steps / K steps.  The control is ``concat(x0, q_1, ..., q_{K-1})``,
+    each piece in the state control space of ``control_spec``: ``x0`` is the
+    initial state and ``q_k`` a model-error increment added to the state (in
+    control space) at the start of sub-window k, i.e. just before step k * L:
+
+    J = 1/2 (x0 - x_b)^T B^{-1} (x0 - x_b) + 1/2 sum_k q_k^T Q^{-1} q_k
+        + 1/2 sum_i (y_i - H_i(x_i))^T R_i^{-1} (...)
+
+    With every ``q_k = 0`` it equals :func:`build_cost_fn` (strong constraint).
+    Budgets: each ``q_k`` deliberately adds or removes the T/S/eta/momentum it
+    contains; that is the model-error estimate, and it is reported by the
+    control, not hidden.  ``Q`` needs ``.inv_multiply`` (e.g. DiagonalB over one
+    state-sized vector).  ``observations`` and the remaining arguments are as in
+    :func:`build_cost_fn`; ``n_steps`` must be a positive multiple of K.
+    """
+    sub_len = _subwindow_length(n_steps, n_subwindows)
+    n_state = control_spec.total_size
+    background = jnp.asarray(background)
+    if background.ndim != 1 or background.shape[0] != n_state:
+        raise ValueError(
+            f"background has shape {tuple(background.shape)}; expected a 1-D array of "
+            f"size {n_state} (the initial-state part of the control)")
+    checkpoint_schedule = _resolve_and_validate_dispatch(
+        checkpoint, checkpoint_schedule, storage, observations, n_steps
+    )
+
+    def cost_fn(x: jax.Array) -> jax.Array:
+        if x.ndim != 1 or x.shape[0] != n_subwindows * n_state:
+            raise ValueError(
+                f"weak-constraint control has shape {tuple(x.shape)}; expected "
+                f"({n_subwindows * n_state},) = n_subwindows * state control size")
+        x0 = x[:n_state]
+        # Row 0 is a zero increment at step 0, so row k is q_k for k >= 1.
+        q = jnp.concatenate([jnp.zeros((1, n_state), x.dtype),
+                             x[n_state:].reshape(n_subwindows - 1, n_state)])
+        dx = x0 - background
+        J_b = 0.5 * jnp.sum(dx * B.inv_multiply(dx))
+        J_q = 0.5 * jnp.sum(q * jax.vmap(Q.inv_multiply)(q))
+
+        def _add_increment(args):
+            i, s = args
+            return apply_model_error(s, q[i // sub_len], control_spec)
+
+        def indexed_step(i, s):
+            # Only sub-window starts touch the state, so between them (and with
+            # every q_k = 0 at i = 0) the rollout is exactly the strong-constraint one.
+            s = jax.lax.cond((i % sub_len == 0) & (i > 0), _add_increment,
+                             lambda args: args[1], (i, s))
+            return model.step(s, dt)
+
+        state_0 = control_to_state(x0, control_spec, template_state)
+        J_o = _obs_cost_rollout(
+            state_0, indexed_step, observations, n_steps,
+            J_b=J_b, checkpoint_schedule=checkpoint_schedule,
+            checkpoints=checkpoints, storage=storage,
+        )
+        return J_b + J_q + J_o
+
+    return cost_fn
 
 
 def build_flux_cost_fn(
