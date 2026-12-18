@@ -216,3 +216,17 @@ must retain unknown; no shape-based or name-prefix guess. Check planted second
 unknown caller and removed parent metadata. Counts/durations must stay unchanged.
 Codex YES; Claude/GLM VOTE-PENDING. This does not claim exclusive component
 wall time or introduce source recovery into historical static bounds.
+
+Capacity fallback preregistration (06:18 UTC, current VG still compiling):
+rematerializer reports74.46GiB temp for32-level startup, above default pool.
+If execution fails, repeat BOTH warm/captured arms on1GPU with16 sigma levels,
+same96x192 grid/T63, schemes, January00UTC and2forecast/2adjoint steps. Build
+fresh16-level ERA5 records in isolated startup16_cache; finalized climatology
+is identical-grid and copied with byte checks. No cache alias, guard bypass,
+production edit or combining the32-level FWD with16-level VG. Prepare CPU cache
+now to avoid idle time if needed; GPU retry only after current owned allocation
+is terminal and cache/shape gates pass. Same counts/distribution/source outputs,
+exact native count/ns reconciliation and guarded caller-source controls.
+New pair expected1.25/capped2GPU-hours; any further failure must remain explicit.
+Codex YES; Claude/GLM VOTE-PENDING. This16-level program is runtime diagnosis,
+not full32-level fidelity, gradient reachability or16-GPU timing evidence.

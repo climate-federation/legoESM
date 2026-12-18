@@ -47,7 +47,7 @@ case "$ACTION" in
       "$NSYS" profile --trace=cuda --sample=none --cpuctxsw=none \
         --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
         --output="$OUT/${arm}_trace" "${BASE[@]}" --mode "$arm" \
-        --adjoint-steps 2 --diagnostic-steps 2 --capture-cuda --out "$OUT/$arm.json"
+        --adjoint-steps 2 --diagnostic-steps 2 --capture-cuda "${EXTRA[@]}" --out "$OUT/$arm.json"
     done
     ;;
   scenes)
