@@ -467,6 +467,7 @@ class RRTMGP:
           _hashable(config.sfc_albedo_direct),
           # CAM-style overhead layer changes the solved column (nlev+1).
           getattr(config, "overhead_layer", False),
+          getattr(config, "aerosol_delta_scaling", True),
       )
 
   @staticmethod
@@ -652,8 +653,13 @@ class RRTMGP:
       aerosol_volcanic_moments_sw: jnp.ndarray | None = None,
       cloud_liq_mu: jnp.ndarray | None = None,
       cloud_ice_weight: jnp.ndarray | None = None,
+      aerosol_delta_scaling: bool | None = None,
   ):
       """Compute radiation for legoESM column arrays.
+
+      ``aerosol_delta_scaling`` overrides the static config for this call.
+      CAM bulk optics are already species-wise scaled, and pass False here
+      to preserve their forward moment and avoid a second scaling.
 
       This is the canonical entry point for the RRTMGP solver when used
       from legoESM's physics integration layer.  It handles:
@@ -706,7 +712,8 @@ class RRTMGP:
           (ncol, nlev).
       aerosol_absorption_optical_depth_lw : jnp.ndarray | None
           Prescribed longwave aerosol **absorption** optical depth per
-          layer (ncol, nlev) — NOT extinction.  Added to the absorption
+          layer (ncol, nlev), or per solver longwave band
+          (ncol, nlev, n_lw_band) — NOT extinction.  Added to the absorption
           optical depth with ssa=0 (LW scattering neglected; a caller
           holding extinction OD must scale by the absorption fraction
           1−ω first).  ``None`` (default) leaves the longwave solution
@@ -1225,7 +1232,19 @@ class RRTMGP:
           volc_moments_3d = None
 
       # Optional aerosol optical depth (longwave, pure absorber)
-      if aerosol_absorption_optical_depth_lw is not None:
+      if (aerosol_absorption_optical_depth_lw is not None
+              and aerosol_absorption_optical_depth_lw.ndim == 3):
+          # (ncol, nlev, n_lw_band), bands in the SOLVER's longwave order
+          if (aerosol_absorption_optical_depth_lw.shape[-1]
+                  != optics_lib.gas_optics_lw.bnd_lims_wn.shape[0]):
+              raise ValueError(
+                  "per-band aerosol_absorption_optical_depth_lw has "
+                  f"{aerosol_absorption_optical_depth_lw.shape[-1]} bands, the "
+                  f"solver {optics_lib.gas_optics_lw.bnd_lims_wn.shape[0]}")
+          aerosol_od_lw_3d = jnp.clip(jax.vmap(
+              lambda x: _add_halos(x[:, None, ::-1]))(jnp.moveaxis(
+                  aerosol_absorption_optical_depth_lw, -1, 0)), 0.0, None)
+      elif aerosol_absorption_optical_depth_lw is not None:
           aerosol_od_lw_3d = jnp.clip(
               _add_halos(aerosol_absorption_optical_depth_lw[:, None, ::-1]),
               0.0, None,
@@ -1265,6 +1284,9 @@ class RRTMGP:
               aerosol_single_scattering_albedo=aer_ssa,
               aerosol_asymmetry_factor=aer_g,
               aerosol_volcanic_moments=volc_moments_3d,
+              aerosol_delta_scaling=(config.aerosol_delta_scaling
+                                     if aerosol_delta_scaling is None
+                                     else aerosol_delta_scaling),
           )
           # Strip the singleton Y axis + vertical halos, flip back to the
           # legoESM TOA-first convention -> (n_gpt, ncol, nlev).
@@ -1367,6 +1389,9 @@ class RRTMGP:
           aerosol_single_scattering_albedo=aer_ssa,
           aerosol_asymmetry_factor=aer_g,
           aerosol_volcanic_moments=volc_moments_3d,
+          aerosol_delta_scaling=(config.aerosol_delta_scaling
+                                     if aerosol_delta_scaling is None
+                                     else aerosol_delta_scaling),
           solar_fraction_by_gpt=solar_weights,
           use_scan=config.use_scan,
           gpoint_batch_size=getattr(config, "gpoint_batch_size", 0),
