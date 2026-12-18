@@ -134,3 +134,14 @@ Keep the failed feasibility assertion after those measurements so it cannot
 hide their evidence. Source removal and detached AD remain planted failures.
 Forecast set is WITHHELD while the native coupled feasibility gate fails;
 this is an explicit prerequisite failure, not the <1.1x Stage1 shortcut.
+
+## CPU allocation scheduling, after isolated AD completed
+
+29856067's isolated AD completed with a finite nonzero derivative. Its45min
+allocation also includes setup/FD/parity/budget processes; extending the CPU
+allocation to90min was requested but SLURM denied permission. No test timeout,
+tolerance, source or GPU budget is changed. Queue a dependent CPU-only follow-up
+using the SAME frozen controls checkout and inputs, running only modes without
+an exit record if the allocation expires. Retain the original timeout/failure
+and each process job stamp. Source/protocol comparison remains mandatory.
+Codex YES; Claude/GLM VOTE-PENDING. This does not resolve native feasibility.
