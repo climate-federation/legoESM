@@ -5,7 +5,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts' / 'bench'))
-from profile_matrix_step import attribute_trace, dot_inventory, errors  # noqa: E402
+from profile_matrix_step import attribute_trace, dot_family, dot_inventory, errors  # noqa: E402
 
 
 def test_union_share_excludes_wrappers_and_nondot():
@@ -33,6 +33,7 @@ def test_inventory_keeps_shapes_and_no_fusion_proxy():
            '  %multiply.1 = f64[2,3] multiply(%a,%b)\n')
     assert list(dot_inventory(hlo)) == ['dot.1']
     assert 'f64[2,3]' in dot_inventory(hlo)['dot.1']
+    assert dot_family('grids/gaussian.py source_line=1710') == 'wind inverse'
 
 
 def test_accuracy_detects_nonzero_perturbation():
