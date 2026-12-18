@@ -608,6 +608,18 @@ class TestComponentFactoryDispatch:
                 base._replace(dycore=base.dycore._replace(hyperdiff_scale=2.0)),
                 create_cubed_sphere(N), create_sigma_coordinate(KM))
 
+    @pytest.mark.parametrize("enabled", [False, True])
+    def test_limiter_heat_return_reaches_nh_factory(self, enabled):
+        from legoesm.driver.component_factory import create_atmosphere_dycore
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        from legoesm.grids.vertical import create_sigma_coordinate
+        base = _fv3_duo_config(model_type="nonhydrostatic")
+        cfg = base._replace(dycore=base.dycore._replace(
+            w_limiter_heat_return=enabled))
+        model = create_atmosphere_dycore(cfg, create_cubed_sphere(N),
+                                        create_sigma_coordinate(KM))
+        assert model.config.w_limiter_heat_return is enabled
+
     def test_kessler_hydrostatic_constructs(self):
         """hydro + microphysics='kessler' (alone) passes the wall and
         the specific guards: the one routed scheme on this lane."""
@@ -1418,7 +1430,12 @@ def test_wall_default_surface_is_frozen():
 # and is in _FV3_DUO_AUTO_RESOLVED, so it passes only at that value and
 # True is refused (test_auto_fields_pass_at_their_resolved_value_only).
 # Nothing MOVED; the allow-list is unchanged.
-_WALL_SURFACE_SHA256 = "1a2e7c317d6785f2d329d165791faf033fd9f70fd5885917530d5ac00c6796dc"
+# #2857: the inherited literal already fails on baseline 65eb52f294.
+# CPU SLURM checks compare every row: current surface = actual baseline
+# surface + only dycore.w_limiter_heat_return=True. Historical drift is
+# recorded, not re-approved. False is allowed and routed to both model
+# constructors and both remap execution paths.
+_WALL_SURFACE_SHA256 = "e81a2d4dd08200294a648baa72b9a2d64ef8664b6795ef9acad4967ca37c1024"
 
 
 def test_wall_leaf_types_are_scalar():

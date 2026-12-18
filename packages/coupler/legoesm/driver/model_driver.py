@@ -65,6 +65,26 @@ _GC_FROZEN = [False]
 _THETA_EDGE_GUARD = 1.0e-3
 
 
+def _log_withheld_cmor_periods(withheld: dict, final_day: float) -> None:
+    """Warn about CMOR months/days left unwritten at run end (#2866): they are
+    incomplete, so they ride the final restart sidecar instead of being written
+    as full-period means."""
+    months = withheld.get("months") or {}
+    days = withheld.get("days") or {}
+    if months:
+        logger.warning(
+            "  CMOR: run ended at day %.4f inside (model year, month) %s "
+            "(samples %s): NOT written as monthly means.  They ride the "
+            "final checkpoint's CMOR sidecar (LOST if no final checkpoint is "
+            "written) — extend the run from that checkpoint to complete "
+            "them.", final_day, list(months), list(months.values()))
+    if days:
+        logger.warning(
+            "  CMOR: run ended at day %.4f inside day(s) (year, doy) %s: NOT "
+            "written as daily means; they ride the final checkpoint's CMOR "
+            "sidecar (LOST if no final checkpoint is written).",
+            final_day, list(days))
+
 
 def _external_forcing_active(
     radiation_ok: bool,
@@ -669,6 +689,7 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cam6_snow_in_rad=getattr(cfg, "cloud_cam6_snow_in_rad", None),
         cam6_snow_optics_file=getattr(cfg, "cloud_cam6_snow_optics_file", None),
         cam6_rad_specified_nc=getattr(cfg, "cloud_cam6_rad_specified_nc", None),
+        cam6_rad_prognostic_nc=getattr(cfg, "cloud_cam6_rad_prognostic_nc", None),
         cam6_rad_gate_log_width=getattr(cfg, "cloud_cam6_rad_gate_log_width", None),
         cap_floor_on=getattr(cfg, "cloud_cap_floor_on", None),
         cap_floor_lat_deg=getattr(cfg, "cloud_cap_floor_lat_deg", None),
@@ -3958,6 +3979,17 @@ class ModelDriver:
         self._grid_lat = self.grid.grid_lat
         self._grid_lon = self.grid.grid_lon
 
+    def _spectral_truncated_terrain(self, phis):
+        """``phis`` (float64) round-tripped through the spectral lane's
+        truncation: the field its dynamics feel (on the native Gaussian grid
+        for the column lane, flattened back to the mesh's row-major columns)."""
+        from legoesm.grids.gaussian import sh_analysis, sh_synthesis
+        _sg = getattr(self, "_latlon_native_grid", None) or self.grid
+        return sh_synthesis(_sg, sh_analysis(
+            _sg, jnp.reshape(jnp.asarray(phis, jnp.float64),
+                             (_sg.n_lat, _sg.n_lon)))
+        ).reshape(jnp.shape(phis))
+
     def _create_topography(self) -> None:
         """Load or generate topography and land-sea mask."""
         from legoesm.grids.topography import (
@@ -3978,6 +4010,12 @@ class ModelDriver:
         elif topo == "gaussian":
             z_s = gaussian_mountain(self.grid)
             self._phis_data = phis_from_topography(z_s)
+            if self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
+                # the truncated field, as for a file product below (#2765:
+                # the untruncated bell missed the state's terrain by 1197
+                # m2/s2 at T10 and every restart was refused); dtype kept
+                self._phis_data = self._spectral_truncated_terrain(
+                    self._phis_data).astype(self._phis_data.dtype)
             # An idealized mountain is a DYNAMICAL forcing, not a statement
             # about the surface, so this case is all ocean unless a real mask
             # is named below.  Deriving f_land from the elevation here labelled
@@ -4047,12 +4085,8 @@ class ModelDriver:
                 # round-tripped so the carry's own truncation is idempotent
                 # (the spectral column lane: on the native Gaussian grid,
                 # flattened back to the mesh's row-major columns)
-                from legoesm.grids.gaussian import sh_analysis, sh_synthesis
-                _sg = getattr(self, "_latlon_native_grid", None) or self.grid
-                self._phis_data = sh_synthesis(_sg, sh_analysis(
-                    _sg, jnp.reshape(jnp.asarray(self._phis_data, jnp.float64),
-                                     (_sg.n_lat, _sg.n_lon)))
-                ).reshape(jnp.shape(self._phis_data))
+                self._phis_data = self._spectral_truncated_terrain(
+                    self._phis_data)
             self._phis_data = self._phis_data.astype(_sd)
             self._f_land = self._f_land.astype(_sd)
             if self._voronoi_layout is not None:
@@ -4671,19 +4705,34 @@ class ModelDriver:
         #     standard surface temperature, p_s = p0*exp(-phis/(R_d*T_sfc)),
         #     as a relative correction (exact no-op where phis == 0).
         phis = self.state.phis.data
-        if gt == "mpas" and bool(jnp.any(phis != 0)):
-            # The MPAS seed p_s is deliberately FLAT (see _init_state), so the
-            # relative correction below, which assumes a seed reduced against
-            # T_init, does not apply.
-            raise NotImplementedError(
-                "ic='standard' on grid_type='mpas' requires flat topography "
-                "(phis == 0 everywhere): the MPAS seed surface pressure is not "
-                "reduced over terrain. Use ic='default' or 'era5'."
-            )
         p_s_old = self.state.p_s.data
-        p_s_new = p_s_old * jnp.exp(
-            -phis / constants.R_d * (1.0 / T_sfc_std - 1.0 / cfg.T_init)
-        )
+        if gt == "mpas":
+            # The MPAS seed p_s is deliberately FLAT (see _init_state), so it
+            # gets the WHOLE reduction, p_s = p_seed*exp(-phis/(R_d*T_sfc)) --
+            # the state the other grids reach via seed + relative correction
+            # (exact no-op where phis == 0).  The moisture init below reads
+            # this p_s, so the seed-p_s leak of
+            # docs/dev-notes/mpas_seed_ps_reduction_nan_2026-07-23.md (ERA5 q_v
+            # not re-attached, fixed since) does not arise here.
+            p_s_new = p_s_old * jnp.exp(-phis / (constants.R_d * T_sfc_std))
+            # The setup check reduces against T_init and runs only for
+            # vertical_coord='hybrid'; the actual p_s is lower where T_sfc_std
+            # < T_init, and table coordinates (cam_l32) carry A/B too, so check
+            # it here for any coordinate with A/B (VOTED V2 a/a/a).  Global
+            # minimum, so every rank raises (or not) together.
+            p_min = float(jnp.min(p_s_new))
+            if getattr(self, "_voronoi_layout", None) is not None:
+                from mpi4py import MPI as _MPI
+                p_min = _MPI.COMM_WORLD.allreduce(p_min, op=_MPI.MIN)
+            from legoesm.grids.vertical import assert_hybrid_valid_for_surface_pressure
+            assert_hybrid_valid_for_surface_pressure(
+                self.sigma, p_min,
+                context=f"ic='standard' on mpas {cfg.grid.resolution}, "
+                        f"{cfg.grid.nlev} levels ({cfg.grid.vertical_coord}), reduced p_s")
+        else:
+            p_s_new = p_s_old * jnp.exp(
+                -phis / constants.R_d * (1.0 / T_sfc_std - 1.0 / cfg.T_init)
+            )
         self.state = self.state._replace(
             p_s=self.state.p_s.replace(data=p_s_new.astype(p_s_old.dtype)),
         )
@@ -4735,6 +4784,21 @@ class ModelDriver:
                 "— circulation spins up from the T gradient.", gt,
             )
 
+    def warn_default_ic_placeholder(self) -> None:
+        """Announce the ``ic='default'`` isothermal rest start.
+
+        The AMIP CLI requires an explicit initial-state selection (#2919).
+        """
+        logger.warning(
+            f"ic='default': the initial atmosphere is isothermal at "
+            f"{self.config.T_init} K and at rest (at most a small "
+            f"near-surface perturbation) -- a placeholder, not an Earth-like "
+            f"start (no lapse rate, warm model top; convection may never "
+            f"trigger). For a realistic start use, where the lane supports "
+            f"it, ic='era5' with ic_path, or ic='standard' (lat-lon, "
+            f"cubed-sphere, flat-terrain MPAS). A "
+            f"checkpoint loaded after setup replaces this state.")
+
     def _init_state(self) -> None:
         """Initialize atmospheric state and moisture."""
         from legoesm.diagnostics.column_integrals import column_water_vapor
@@ -4749,6 +4813,7 @@ class ModelDriver:
 
         _col = self._column_model()
         if _col is not None:
+            # column lanes own their ic='default' warning (#2853)
             _col.init_state(self)
             return
 
@@ -4828,6 +4893,12 @@ class ModelDriver:
         # precedence and fully overwrites the state.
         if cfg.ic == "standard":
             self._apply_standard_atmosphere_ic()
+        elif (cfg.ic == "default"
+              and cfg.dycore.discretization != "speedy"):
+            # Issue #2853: every branch above except SPEEDY (and the column
+            # lanes, which returned early) seeds an isothermal T_init rest
+            # state.
+            self.warn_default_ic_placeholder()
 
         # Initialize all tracers via registry
         self.tracers = init_tracers(self.tracer_registry, shape_3d)
@@ -5637,12 +5708,10 @@ class ModelDriver:
         # floor has nothing to repay it with, so a seed below the floor would
         # create that water on the first solve.  Start at the floor instead,
         # read from the hydraulics the solver itself uses.
-        from legoesm.land.richards import dry_floor
+        from legoesm.land.multilayer_land import lift_to_dry_floor
         from legoesm.land.soil_grid import make_soil_grid
-        _theta_floor = jnp.asarray(dry_floor(cfg.hydraulics)[1]).astype(
-            storage_dtype)
         _seed = theta_init
-        theta_init = jnp.maximum(_seed, _theta_floor)
+        theta_init = lift_to_dry_floor(_seed, cfg.hydraulics, storage_dtype)
         _lift = (_np.asarray(theta_init - _seed, dtype=_np.float64)
                  * float(_np.sum(make_soil_grid(cfg.soil_grid).dz))
                  * constants.rho_water)
@@ -5745,6 +5814,7 @@ class ModelDriver:
                 # already be at or above the floor.  1e-12 absorbs fp64 roundoff
                 # of the floor recomputed at run time.
                 _th_ic = np.asarray(_merged.theta_soil, dtype=np.float64)
+                from legoesm.land.richards import dry_floor
                 _fl_ic = np.asarray(dry_floor(cfg.hydraulics)[1], dtype=np.float64)
                 _gap_ic = np.where((_f_land_ic > 0.0)[:, None],
                                    np.broadcast_to(_fl_ic, _th_ic.shape) - _th_ic,
@@ -6688,6 +6758,10 @@ class ModelDriver:
                             return None
                         return gather_field_latlon(arr, self._layout)
 
+                    # Zonal bands need GLOBAL areas next to the gathered
+                    # lat_deg_grid; the registered weights are this band's.
+                    if self.diagnostics._area_w is not None:
+                        kwargs['cell_area'] = _g(self.diagnostics._area_w)
                     u_g = _g(state.u.data)
                     v_g = _g(state.v.data)
                     T_g = _g(state.T.data)
@@ -8260,7 +8334,7 @@ class ModelDriver:
             return st
         return st
 
-    def _add_cc_wind_increment(self, du_cc, dv_cc, dt):
+    def _add_cc_wind_increment(self, du_cc, dv_cc, dt, p_s_phys):
         """Add an operator-split CELL-CENTRE wind tendency to ``self.state``.
 
         On the D lane the increment is lifted to the corners with the SAME
@@ -8272,14 +8346,20 @@ class ModelDriver:
         projected back, which is where the eddy damping lived.
         """
         if self._persistent_cgrid_active():
-            # The dycore's own physics-increment lift (interpolators + polar
-            # filter), then the pole wall on v.
-            du_f, dv_f = self.model.lift_wind_increment(
-                du_cc, dv_cc, own_polar_masks=True)
-            v_f = self.model.wall_v(self.state.v_f.data + dt * dv_f)
-            self.state = self.state._replace(
-                u_f=self.state.u_f.replace(data=self.state.u_f.data + dt * du_f),
-                v_f=self.state.v_f.replace(data=v_f),
+            # The dycore's own physics-increment lift (mass-weighted, polar
+            # filter, pole wall) and the heating that closes energy against
+            # the carried face KE (#2862).  Layer masses from ``p_s_phys``,
+            # the surface pressure the physics saw (the moisture update has
+            # since moved ``self.state.p_s``).
+            st = self.state
+            du_f, dv_f, dT = self.model.lift_wind_increment(
+                dt * du_cc, dt * dv_cc, st.u_f.data, st.v_f.data,
+                p_s_phys, own_polar_masks=True)
+            v_f = self.model.wall_v(st.v_f.data + dv_f)
+            self.state = st._replace(
+                u_f=st.u_f.replace(data=st.u_f.data + du_f),
+                v_f=st.v_f.replace(data=v_f),
+                T=st.T.replace(data=(st.T.data + dT).astype(st.T.data.dtype)),
             )
             return
         if not self._persistent_dgrid_active():
@@ -9400,12 +9480,10 @@ class ModelDriver:
         is fully guarded so a sidecar-write failure can never abort
         checkpointing (a no-op when CMIP output is off).
 
-        Suppressed via ``self._suppress_cmor_sidecar`` for the TERMINAL final
-        checkpoint of a COMPLETED run: ``diagnostics.save`` has already written
-        every bucket to NetCDF (without popping), so a sidecar there would make
-        a run-extending restart re-append the already-written months."""
-        if getattr(self, "_suppress_cmor_sidecar", False):
-            return
+        The TERMINAL checkpoint of a COMPLETED run writes one too: the end-of-
+        run CMOR write pops every period it wrote, so the sidecar holds only
+        the withheld in-progress month/day a run-extending restart needs
+        (#2866)."""
         diag = getattr(self, "diagnostics", None)
         if diag is None:
             return
@@ -11826,6 +11904,7 @@ class ModelDriver:
             p_s=state.p_s.data,
             **_o3_kw,
             lat_deg=lat_deg,
+            cell_area=np.asarray(self.grid.areaCell),
             **_cam6_carry,
             q_v=q_v,
             q_c=q_c,
@@ -12117,40 +12196,35 @@ class ModelDriver:
                 self._feed_mpas_moisture_budget(
                     day, diag, gathered, global_fields=True)
 
-    def _finalize_mpas_cmip(self, final_day: float | None = None) -> None:
+    def _finalize_mpas_cmip(self, final_day: float) -> None:
         """Write the CMOR NetCDF (``Amon`` / ``day`` / ``fx``) from the fed
-        accumulators at a CLEAN MPAS completion.
+        accumulators at a CLEAN MPAS completion ending at ``final_day``.
 
         ``_run_column`` bypasses the shared :meth:`_finalize_run` (whose
         ``diagnostics.save()`` ALSO writes the cube/lat-lon ``timeseries.npz`` +
         snapshots this lean path tracks SEPARATELY in ``_ts`` — calling it here
         would clobber the lightweight timeseries).  So mirror ONLY the
-        CMIP-file finalize of ``save()``.  Wallclock-graceful exits already
-        flush COMPLETED months incrementally and POP them
-        (:meth:`_maybe_wallclock_exit`); this covers the final / standalone
-        clean completion, writing whatever remains (in-progress + not-yet-
-        flushed months, subject to the finalize partial-month guard) — which
-        otherwise left the now-fed accumulators unwritten (empty ``cmor/``).
+        CMIP-file finalize of ``save()``.
 
-        The writers do NOT pop, so this is TERMINAL.  On success it (a) sets
-        ``_suppress_cmor_sidecar`` so a still-to-be-written final checkpoint
-        skips its CMOR sidecar, AND (b) RETIRES (unlinks) the terminal-day
-        sidecar if one was ALREADY written this step — the exact-checkpoint-
-        cadence case, where the in-loop periodic checkpoint wrote the sidecar
-        BEFORE this finalizer runs and the after-loop "final checkpoint" is
-        skipped, so suppression alone (which only blocks a FUTURE write) would
-        leave a stale same-day sidecar that a run-EXTENDING restart would
-        restore and re-append (duplicate ``time`` coords).  Mirrors the intent
-        of :meth:`_finalize_run`.  Rank-0 only; fully guarded (a writer failure
-        must not turn a COMPLETED run into a crash after the science is done —
-        the accumulators/sidecar are left intact for inspection).
+        Only COMPLETE months/days are written, and they are POPPED
+        (:meth:`DiagnosticCollector.finalize_cmip_files`, #2866): a month still
+        in progress at ``final_day`` is withheld (logged), never written as a
+        full monthly mean.  The accumulators then hold exactly the unwritten
+        periods, so the terminal checkpoint's sidecar lets a run-EXTENDING
+        restart carry them forward and write them once.  A same-day sidecar
+        already written by the in-loop periodic checkpoint (exact-cadence
+        completion, where the after-loop final checkpoint is skipped) still
+        holds the written periods, so it is RE-WRITTEN from the drained state.
+        Rank-0 only; fully guarded (a writer failure must not turn a COMPLETED
+        run into a crash after the science is done — the accumulators/sidecar
+        are left intact for inspection).
 
         NOTE: the underlying CMOR writer appends field-by-field and is not
         itself transactional, so a mid-write I/O failure can leave a partially
-        written NetCDF (inherited from the shared ``save()`` path); on such a
-        failure the sidecar is intentionally NOT retired, but a blind retry
-        could still duplicate the already-appended fields — a durable
-        per-write progress record is the follow-up for full crash-safety."""
+        written NetCDF; on such a failure the sidecar is NOT rewritten, but a
+        blind retry could still duplicate the already-appended fields — a
+        durable per-write progress record is the follow-up for full
+        crash-safety."""
         diag = getattr(self, "diagnostics", None)
         if diag is None or getattr(diag, "cf_writer", None) is None:
             return
@@ -12159,20 +12233,14 @@ class ModelDriver:
         if not _is_root:
             return
         try:
-            diag._write_cmip_monthly_files()
-            diag._write_cmip_daily_files()
-            diag._write_cmip_fixed_files()
-            diag.cf_writer.close()
-            # Terminal: block any future sidecar write AND retire a same-day
-            # sidecar already written by the in-loop periodic checkpoint.
-            self._suppress_cmor_sidecar = True
-            if final_day is not None:
-                _out = getattr(self, "_output_dir", None)
-                if _out is not None:
-                    _sc = Path(_out) / (
-                        f"cmor_accum_day_{int(round(final_day)):04d}.npz")
-                    if _sc.exists():
-                        _sc.unlink()
+            withheld = diag.finalize_cmip_files(final_day)
+            _log_withheld_cmor_periods(withheld, final_day)
+            _out = getattr(self, "_output_dir", None)
+            if _out is not None:
+                _sc = Path(_out) / (
+                    f"cmor_accum_day_{int(round(final_day)):04d}.npz")
+                if _sc.exists():
+                    self._save_cmor_accumulator_sidecar(final_day)
         except Exception as exc:  # pragma: no cover - defensive I/O guard
             logger.error(
                 "  MPAS CMOR NetCDF finalize FAILED (accumulators/sidecar left "
@@ -18235,11 +18303,11 @@ class ModelDriver:
                         _ckpt, start_step + step + 1, _ckpt_day)
 
         # Write the CMOR NetCDF from the (now-fed) accumulators on a CLEAN
-        # completion.  MUST run BEFORE the final checkpoint below so its
-        # ``_suppress_cmor_sidecar`` (set on a successful write) reaches a
-        # still-to-be-written final checkpoint; ``final_day`` also lets it
-        # RETIRE a same-day sidecar already written by the last in-loop
-        # periodic checkpoint (exact-checkpoint-cadence completion).  Gated on
+        # completion.  MUST run BEFORE the final checkpoint below: it pops
+        # the written periods, so that checkpoint's sidecar carries only the
+        # withheld in-progress month/day (#2866); it also RE-WRITES a same-day
+        # sidecar already written by the last in-loop periodic checkpoint
+        # (exact-checkpoint-cadence completion).  Gated on
         # the feed being active (serial / 1-rank with CMIP output); a no-op
         # otherwise.
         if _trace_on:
@@ -20634,8 +20702,13 @@ class ModelDriver:
         }
 
     def _finalize_run(self, run_status, t_jit, t_start, n_steps_total,
-                      START_DAY, N_DAYS, checkpoint_interval):
-        """Shared finalization: save diagnostics, results, final checkpoint."""
+                      START_DAY, N_DAYS, checkpoint_interval, *, end_day):
+        """Shared finalization: save diagnostics, results, final checkpoint.
+
+        ``end_day`` is the day actually integrated to
+        (``START_DAY + n_steps_total * DT / 86400``; the step count truncates,
+        so it can fall short of ``START_DAY + N_DAYS``).  It decides which CMOR
+        month/day is still in progress (#2866)."""
         jax.block_until_ready(self._prognostic_wind_leaf())
         total_wall = time.time() - t_start
         logger.info(f"Done: {total_wall:.1f}s wall time, status={run_status}")
@@ -20648,7 +20721,13 @@ class ModelDriver:
         _finalize_err: Exception | None = None
         if _is_root:
             try:
-                self.diagnostics.save(self._output_dir)
+                # A COMPLETED run's end state is restartable, so withhold the
+                # in-progress CMOR month/day for the final sidecar (#2866).
+                _withheld = self.diagnostics.save(
+                    self._output_dir,
+                    final_day=(end_day if run_status == "COMPLETED"
+                               else None))
+                _log_withheld_cmor_periods(_withheld, end_day)
                 self.save_results(run_status, t_jit, total_wall)
                 logger.info(self.diagnostics.print_summary())
             except Exception as e:
@@ -20680,17 +20759,11 @@ class ModelDriver:
             _ckpt = ((getattr(self, "_checkpoint_callback", None)
                       if self._mpi_rank is None else None)
                      or self.save_checkpoint)
-            # A COMPLETED run has NO in-progress month to resume, and
-            # ``diagnostics.save`` above already finalized every bucket to
-            # NetCDF WITHOUT popping — so the terminal checkpoint must carry no
-            # CMOR sidecar, or a run-EXTENDING restart would re-append every
-            # already-written month (duplicate time coords).  The flag rides
-            # through whichever ``_ckpt`` callback writes the sidecar.
-            self._suppress_cmor_sidecar = True
-            try:
-                _ckpt(n_steps_total, START_DAY + N_DAYS)
-            finally:
-                self._suppress_cmor_sidecar = False
+            # ``diagnostics.save`` above wrote and POPPED every complete CMOR
+            # month/day, so the sidecar this checkpoint writes carries only
+            # the withheld in-progress periods: a run-EXTENDING restart
+            # completes them without re-appending written months (#2866).
+            _ckpt(n_steps_total, START_DAY + N_DAYS)
 
         # Issue #275 fix A lifecycle: restore the halo backend captured
         # at activation time so subsequent drivers / tests in the same
@@ -21916,6 +21989,7 @@ class ModelDriver:
         return self._finalize_run(
             run_status, t_jit, t_start,
             n_steps_total, START_DAY, N_DAYS, checkpoint_interval,
+            end_day=START_DAY + n_steps_total * DT / 86400.0,
         )
 
     # ==================================================================
@@ -22218,6 +22292,7 @@ class ModelDriver:
         # (incl. the opt-in #323 energy-consistent q_v floor), sat-adjust
         # rain-out and the smoother tail all move p_s; the warm-up keeps its
         # historical absence of the moisture fixer.
+        _p_s_phys = self.state.p_s.data      # the mass the physics saw
         new_T, _ = self._per_step_moisture_update(
             phys_out, new_T, DT, dsigma, sat_adjust=(MICROPHYSICS == "none"),
             hyperdiffusion_3d=hyperdiffusion_3d)
@@ -22231,7 +22306,8 @@ class ModelDriver:
         if hasattr(phys_out, 'du_dt') and phys_out.du_dt is not None:
             # Cell-centre tendency; on the persistent-D lane it is lifted to
             # the corners before it is added (#1028).
-            self._add_cc_wind_increment(phys_out.du_dt, phys_out.dv_dt, DT)
+            self._add_cc_wind_increment(
+                phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
         self._scale_winds(self._fric_decay)
 
         jax.block_until_ready(self._prognostic_wind_leaf())
@@ -22387,6 +22463,7 @@ class ModelDriver:
             # double-moment fields), floors (incl. the opt-in #323 energy-
             # consistent q_v floor), sat-adjust rain-out, moisture fixer and
             # smoother tail all move p_s; the dry mass is untouched.
+            _p_s_phys = self.state.p_s.data  # the mass the physics saw
             new_T, precip_ls = self._per_step_moisture_update(
                 phys_out, new_T, DT, dsigma,
                 sat_adjust=(MICROPHYSICS == "none"),
@@ -22402,7 +22479,8 @@ class ModelDriver:
             if hasattr(phys_out, 'du_dt') and phys_out.du_dt is not None:
                 # Cell-centre tendency; lifted to the corners first on the
                 # persistent-D lane (#1028).
-                self._add_cc_wind_increment(phys_out.du_dt, phys_out.dv_dt, DT)
+                self._add_cc_wind_increment(
+                    phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
 
             # Rayleigh friction
             self._scale_winds(self._fric_decay)
@@ -22488,6 +22566,7 @@ class ModelDriver:
         return self._finalize_run(
             run_status, t_jit, t_start,
             n_steps_total, START_DAY, N_DAYS, checkpoint_interval,
+            end_day=START_DAY + n_steps_total * DT / 86400.0,
         )
 
     def save_results(self, run_status: str, jit_time: float, wall_time: float) -> None:
