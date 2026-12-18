@@ -62,6 +62,8 @@ def main(argv=None):
                    help="FWD sensitivity: move each floating IC entry one ulp toward +inf")
     p.add_argument("--convection-off", action="store_true",
                    help="compile-only ablation using the factory's explicit unfilled-family escape")
+    p.add_argument("--dycore", choices=("spectral_pe", "speedy"),
+                   help="explicit WB dycore trial; absent preserves the deck")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     if a.convection_off and not a.compile_only:
@@ -108,6 +110,8 @@ def main(argv=None):
     # Match the production launcher: x64 enabled, policy not overridden.
     # Forcing fp64 here changes sigma construction and the state-cache tag.
     yml = yaml.safe_load(Path(a.deck).read_text())
+    if a.dycore is not None:
+        yml.setdefault("spectral", {})["dycore"] = a.dycore
     if a.scene_cache_root:
         yml["state_cache_dir"] = str(Path(a.scene_cache_root).resolve())
     if a.fp64:
@@ -156,6 +160,7 @@ def main(argv=None):
     _, grid, sigma, params, make_seg, loss_config, dt = sb.build_mode_components(
         cfg, yml, column_mesh=mesh)
     report["resolved_classical"] = yml["classical"]
+    report["resolved_dycore"] = yml.get("spectral", {}).get("dycore", "spectral_pe")
     report["prescribed_surface_fluxes"] = yml.get("era5_surface_fluxes", False)
     report["resolved_state_cache_root"] = str(sb.wb_state_cache_root(yml))
     report["build_s"] = time.perf_counter() - t0
@@ -299,7 +304,8 @@ def main(argv=None):
                 sample = jax.block_until_ready(place_sample(samples[0]))
             elapsed, result = measure(compiled, (arr, sample), a.repeats + 1)
             scene = dict(scene=[2015, day, "00UTC"], first_s=elapsed[0],
-                         warm_s=elapsed[1:], warm_median_s=float(np.median(elapsed[1:])))
+                         warm_s=elapsed[1:], warm_median_s=float(np.median(elapsed[1:])),
+                         warm_min_s=min(elapsed[1:]), warm_max_s=max(elapsed[1:]))
             if a.capture_cuda and scene_i == 0:
                 # Preserve unprofiled results before a collector/importer can
                 # block or fail inside cudaProfilerStop.

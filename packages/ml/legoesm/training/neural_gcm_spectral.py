@@ -1151,6 +1151,8 @@ def spectral_rollout(
     step_offset: int = 0,
     rad_tendency_in=None,
     return_rad_tendency: bool = False,
+    dycore: str = "spectral_pe",
+    speedy_context=None,
 ) -> SpectralHydrostaticState:
     """Roll out spectral PE + SFNO physics for n_steps using lax.scan.
 
@@ -1247,6 +1249,28 @@ def spectral_rollout(
         State after n_steps * dt seconds.
     """
     integrator_name = pe_config.time_integrator
+    if dycore not in ("spectral_pe", "speedy"):
+        raise ValueError(f"unknown WB spectral dycore {dycore!r}")
+    _speedy = dycore == "speedy"
+    if _speedy:
+        from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+        if speedy_context is None:
+            raise ValueError("SPEEDY needs precomputed (operators, config)")
+        if rad_physics_fn is None or not hasattr(physics_fn, "with_phys_state"):
+            raise ValueError("WB SPEEDY requires classical stateful split radiation")
+        _speedy_ops, _speedy_cfg = speedy_context
+        if isinstance(initial_state, sp.SpeedyCarry):
+            _speedy_initial = initial_state
+            initial_state = initial_state.curr
+        else:
+            # SPEEDY is fp64 throughout, including grid tracer masses.
+            initial_state = jax.tree.map(
+                lambda x: x.astype(jnp.complex128 if jnp.iscomplexobj(x) else jnp.float64)
+                if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.inexact) else x,
+                initial_state)
+            _speedy_initial = sp.speedy_carry(
+                initial_state, initial_state, grid, sigma_coord.dsigma)
+
     # #817: explicit dispatch_integrator, or the semi-implicit SSP-RK3-SI step
     # (precomputed ONCE, outside the scan) when pe_config.semi_implicit.
     _integrate = _make_spectral_integrator(
@@ -1782,6 +1806,10 @@ def spectral_rollout(
 
     def step_fn_gated_stateful(carry, step_idx):
         state, cached_rad_tendency, phys_state = carry
+        if _speedy:
+            speedy_history = state
+            # SPEEDY evaluates physics on its lag level, once per step.
+            state = speedy_history.prev
         if _flux_frames is not None:
             phys_state = _set_flux_slots(phys_state, _flux_at(step_idx))
         # Radiation reads the carry ENTERING the step (lagged, as the
@@ -1796,7 +1824,20 @@ def spectral_rollout(
         # in-integrator physics evaluation has identical inputs, so XLA
         # may CSE the pair; if not, this costs one extra non-rad physics
         # evaluation per step — correctness over compute here.
-        _, phys_state_new = _ps_entry(state, grid, sigma_coord, phys_state)
+        phys_tend, phys_state_new = _ps_entry(state, grid, sigma_coord, phys_state)
+
+        if _speedy:
+            combined_phys = _add_phys_tendencies(phys_tend, new_rad_tendency)
+            new_history = jax.lax.cond(
+                step_idx == 0,
+                lambda _: sp.speedy_startup(
+                    state, grid, sigma_coord, _speedy_ops, _speedy_cfg, dt,
+                    physics_tend=combined_phys),
+                lambda _: sp.speedy_leapfrog_step(
+                    speedy_history, grid, sigma_coord, _speedy_ops, _speedy_cfg, dt,
+                    physics_tend=combined_phys),
+                operand=None)
+            return (new_history, new_rad_tendency, phys_state_new), None
 
         def tendency_fn(s):
             non_rad_phys = _ps_entry(s, grid, sigma_coord, phys_state)[0]
@@ -1923,7 +1964,7 @@ def spectral_rollout(
         rad0 = _init_rad(phys0) if rad_tendency_in is None else rad_tendency_in
         (final_state, final_rad, final_ps), _ = _scan_adjoint_window(
             step_fn_ckpt,
-            (initial_state, rad0, phys0),
+            (_speedy_initial if _speedy else initial_state, rad0, phys0),
             jnp.arange(step_offset, step_offset + n_steps), None, adjoint_steps,
         )
         if return_rad_tendency:

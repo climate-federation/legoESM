@@ -739,7 +739,7 @@ _WB_SPECTRAL_KEYS = frozenset({
     "semi_implicit", "si_T_ref", "si_alpha", "si_substeps", "sponge_sigma",
     "sponge_tau", "spectral_filter_order", "spectral_filter_strength",
     "fix_mass", "anchor_mass_to_initial", "vertical_advection_scheme",
-    "frictional_heating", "segment_remat",
+    "frictional_heating", "segment_remat", "dycore",
 })
 # Exactly the keys the classical / neural_gcm builders read from their
 # nested blocks (#1663 review: these were unvalidated, so a nested typo like
@@ -1055,11 +1055,23 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     )
 
     spec = dict(yml.get("spectral", {}))
+    dycore = spec.get("dycore", "spectral_pe")
+    if dycore not in ("spectral_pe", "speedy"):
+        raise ValueError(f"unknown WB spectral dycore {dycore!r}")
+    if dycore == "speedy" and cfg.mode != "physics":
+        raise ValueError("WB SPEEDY is implemented for classical physics mode only")
     n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
     nlev = int(yml["nlev"])
     grid = create_gaussian_grid(n_max)
     sigma = create_sigma_coordinate(nlev)
     pe_config = _spectral_pe_config(yml)
+    speedy_context = None
+    if dycore == "speedy":
+        from legoesm import constants
+        from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+        speedy_cfg = sp.SpeedyDycoreConfig(
+            rgas=constants.R_d, akap=constants.kappa, grav=constants.g)
+        speedy_context = (sp.speedy_operators(grid, sigma, speedy_cfg), speedy_cfg)
     # Nested recomputation over the multi-lead forecast (owner 2026-11-04:
     # recompute, never truncate): each segment keeps only its entering state
     # and is re-run in the backward pass.  Same gradient, less memory.
@@ -1406,7 +1418,8 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
         def raw(self, ic_carry, n_steps, forcing, adjoint_steps=0):
             final = self._roll(carry_to_spectral_state(ic_carry, grid),
                                n_steps, forcing, adjoint_steps=adjoint_steps)
-            return spectral_state_to_carry(final, grid, sigma)
+            return spectral_state_to_carry(
+                final.curr if dycore == "speedy" else final, grid, sigma)
 
         def raw_multi(self, ic_carry, seg_steps, n_segs, forcing,
                       adjoint_steps=0):
@@ -1472,7 +1485,8 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
                     if _seg_remat:
                         seg = jax.checkpoint(seg, prevent_cse=True)
                     state = seg(state, forcing)
-                out.append(spectral_state_to_carry(state, grid, sigma))
+                out.append(spectral_state_to_carry(
+                    state.curr if dycore == "speedy" else state, grid, sigma))
             return tuple(out)
 
         def raw_two_leg(self, suffix_seg, ic_carry, n_steps, forcing,
@@ -1495,7 +1509,8 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             final = suffix_seg._roll(
                 mid, int(suffix_steps), forcing, phys_state_in=ps,
                 rad_tendency_in=rad, step_offset=k0)
-            return spectral_state_to_carry(final, grid, sigma)
+            return spectral_state_to_carry(
+                final.curr if dycore == "speedy" else final, grid, sigma)
 
         def _roll(self, state0, n_steps, forcing, **kw):
             forcing_base = forcing if uses_forcing else None
@@ -1517,6 +1532,7 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
                 dt, int(n_steps),
                 sponge_factor, spectral_filter,
                 forcing_base=forcing_base,
+                dycore=dycore, speedy_context=speedy_context,
                 **gated, **kw,
             )
 
