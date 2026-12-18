@@ -52,7 +52,7 @@ class ForecastCase(NamedTuple):
 def run_wb_forecast_eval(physics_fn, grid, sigma_coord, pe_config, dt,
                          cases, leads_hours, clim_fields_wb2, *,
                          resolution_deg=None, rollout_fn=None,
-                         field_sink=None, head=None):
+                         field_sink=None, head=None, include_surface_pressure=False):
     """Run the WB2 forecast protocol and return a lead-time scorecard.
 
     Parameters
@@ -140,6 +140,8 @@ def run_wb_forecast_eval(physics_fn, grid, sigma_coord, pe_config, dt,
                 head_kw = dict(head=head, land_frac=case.forcing["land_frac"],
                                seconds_utc=case.forcing["seconds_of_day"]
                                + lead * _SECONDS_PER_HOUR)
+            if include_surface_pressure:
+                head_kw['include_surface_pressure'] = True
             diagnosed = [
                 diagnose_and_regrid(
                     mem, grid, sigma_coord, resolution_deg=resolution_deg,

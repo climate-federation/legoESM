@@ -93,6 +93,27 @@ def test_headline_mapping():
     assert np.allclose(v6["t850"], _T850_K)
     assert np.allclose(v6["z500"], _Z500_M + 1.0)          # geopotential/g
     assert np.allclose(v12["z500"], _Z500_M + 2.0)         # time index 2
+
+
+def test_surface_pressure_opt_in_is_not_sea_level_pressure():
+    from evaluations.wb_forecast import diagnose_headline_fields
+    ds = _synthetic_era5()
+    grid, sigma = _grid_sigma()
+    kw = dict(leads_hours=[6], eval_year=2020, n_inits=1,
+              init_stride_hours=6, resolution_deg=6.0, ds=ds)
+    old = build_forecast_cases(_cfg(), grid, sigma, **kw)
+    cases = build_forecast_cases(_cfg(), grid, sigma,
+                                 include_surface_pressure=True, **kw)
+    assert 'ps' not in old[0].verif_by_lead[6]['fields']
+    verif = cases[0].verif_by_lead[6]['fields']
+    np.testing.assert_allclose(verif['ps'], 1e5, rtol=1e-12)
+    assert not np.array_equal(verif['ps'], verif['mslp'])
+    diag = diagnose_headline_fields(cases[0].init_state, grid, sigma,
+                                    include_surface_pressure=True)
+    np.testing.assert_allclose(diag.fields['ps'], 1e5, rtol=1e-12)
+    assert bool(np.all(diag.valid['ps']))
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(verif['ps'], verif['mslp'], rtol=1e-12)
     assert np.allclose(v6["wind_speed_10m"], 5.0)          # hypot(3, 4)
     assert np.allclose(v6["u10"], _U10) and np.allclose(v6["v10"], _V10)
     # every headline key present + all-True valid mask (scorer intersects it).

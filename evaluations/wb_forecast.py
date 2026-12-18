@@ -89,7 +89,8 @@ class HeadlineDiagnosis(NamedTuple):
 
 
 def diagnose_headline_fields(state, grid, sigma_coord, *, head=None,
-                             land_frac=None, seconds_utc=None) -> HeadlineDiagnosis:
+                             land_frac=None, seconds_utc=None,
+                             include_surface_pressure=False) -> HeadlineDiagnosis:
     """Map a rolled-out ``SpectralHydrostaticState`` to WB2 headline fields.
 
     Returns a :class:`HeadlineDiagnosis` (``.fields`` keyed by
@@ -142,6 +143,9 @@ def diagnose_headline_fields(state, grid, sigma_coord, *, head=None,
     all_valid = jnp.ones(p_s.shape, dtype=bool)
 
     fields, valid = {}, {}
+    if include_surface_pressure:
+        fields['ps'] = p_s
+        valid['ps'] = all_valid
 
     # --- pressure-level headline fields (masked below the surface) ---
     fields["z500"] = geopotential_height_at(T, q, p_s, phis, sigma_coord, _Z500_PA)

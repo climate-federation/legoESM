@@ -99,7 +99,7 @@ def _read_surface_native(ds_t, var):
     return np.asarray(da.values, dtype=np.float64)
 
 
-def _build_verification(ds, time_idx, resolution_deg):
+def _build_verification(ds, time_idx, resolution_deg, *, include_surface_pressure=False):
     """WB2-grid headline verification (fields + all-True valid) at ``time_idx``.
 
     Reads the native ERA5 headline fields, computes ``wind_speed_10m`` as the
@@ -118,11 +118,13 @@ def _build_verification(ds, time_idx, resolution_deg):
         native[key] = field
     for key, var in _SURFACE_KEYS.items():
         native[key] = _read_surface_native(ds_t, var)
+    if include_surface_pressure:
+        native['ps'] = _read_surface_native(ds_t, 'surface_pressure')
     # hypot on the native grid THEN regrid (matches diagnose_headline_fields).
     native["wind_speed_10m"] = np.hypot(native["u10"], native["v10"])
 
     fields_wb2, valid_wb2 = {}, {}
-    for key in HEADLINE_FIELD_KEYS:
+    for key in (*HEADLINE_FIELD_KEYS, *(('ps',) if include_surface_pressure else ())):
         f_wb2, _, _ = regrid_to_wb2(
             native[key], src_lat, src_lon, resolution_deg=resolution_deg)
         fields_wb2[key] = f_wb2
@@ -138,6 +140,7 @@ def build_forecast_cases(
     aerosol=None,
     microphysics="none", cloud_ds=None, flux_climatology=None,
     sea_ice_climatology=None,
+    include_surface_pressure=False,
 ):
     """Build the WB2 forecast-eval cases for one eval year.
 
@@ -272,7 +275,8 @@ def build_forecast_cases(
                     f"{i_verif}) is beyond the ERA5 store (n_times={n_times}); "
                     "shorten --leads or pick earlier inits.")
             fields_wb2, valid_wb2 = _build_verification(
-                ds, i_verif, resolution_deg)
+                ds, i_verif, resolution_deg,
+                include_surface_pressure=include_surface_pressure)
             verif_by_lead[int(lead)] = {"fields": fields_wb2, "valid": valid_wb2}
 
         cases.append(ForecastCase(

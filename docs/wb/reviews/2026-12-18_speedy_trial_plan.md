@@ -88,3 +88,22 @@ The 1% source-duration observation cannot bound this swap for another reason:
 native SPEEDY evaluates the unchanged physics once at n-1 rather than at all
 RK stages. Changing the integrator changes coupled physics cost too. A bar on
 dycore-labelled kernels is not an exclusive bound on the changed work.
+
+## Conditional forecast protocol (registered before any forecast run)
+
+Reuse evaluations.wb_era5_cases and wb_orchestrator, including their common
+1.5-degree grid, cosine-area weights and pressure-level below-ground masks.
+Add only explicit opt-in surface pressure (`ps`, Pa), distinct from MSLP;
+existing headline defaults remain unchanged. Score T850 [K], Z500 [m], U850
+[m/s], q700 [kg/kg], ps [Pa] against ERA5 at6/24/120h for BOTH arms.
+Use v9's eval year2020, eight starts `2020-01-01 + k*1092h`, k=0..7,
+which covers all seasons and lies on the unchanged6h ERA5 cadence. This
+deterministic spacing is a detail vote: Codex YES; Claude/GLM VOTE-PENDING.
+Same freshly initialized115-array model (no optimizer update), source,
+physics/forcing and full rollout for both arms. Common case fingerprints
+must match; no missing or nonfinite case may disappear from the report.
+Each case/lead retains finite/blow-up status; nonfinite carry is a blow-up,
+SPEEDY's sink/substep violations are separate feasibility failures. No new
+physical clipping or blow-up magnitude threshold. Report field extrema too.
+Forecast compute budget is stated before submission, conditional on validated
+controls and a completed matched timing pair. No forecast submitted yet.
