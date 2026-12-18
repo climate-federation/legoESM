@@ -205,3 +205,14 @@ summary; planted count and time mismatches must fail. Compiler-generated
 roots with no source stay unattributed: inspection of their fused bodies and
 canonical deduplicated instructions did not recover model source. No inferred
 caller assignment. Codex YES; Claude/GLM VOTE-PENDING.
+
+Follow-on source recovery amendment (06:16 UTC, before rescore): unknown FWD
+roots input_reduce_fusion.57/loop_add_fusion.263 are in while_body.80.sunk.clone;
+its explicit while.4870 callsite carries stack_frame_id23669. Likewise
+loop_dynamic_update_slice_fusion.293 is in while_body.86.sunk.clone; parent
+while.4872 has stack_frame_id23130. Recover only unique explicit enclosing
+while-body/condition metadata, labeled as such. Any unknown or differing caller
+must retain unknown; no shape-based or name-prefix guess. Check planted second
+unknown caller and removed parent metadata. Counts/durations must stay unchanged.
+Codex YES; Claude/GLM VOTE-PENDING. This does not claim exclusive component
+wall time or introduce source recovery into historical static bounds.

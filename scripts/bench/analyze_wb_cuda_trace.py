@@ -45,9 +45,31 @@ def library_kind(name):
 
 def hlo_symbols(hlo):
     tables, instructions, _ = read_hlo(hlo)
+    # Scatter lowering can remove root/body source metadata while preserving
+    # the enclosing while's original operation stack. Only explicit callers
+    # count: any unknown/disagreeing caller prevents this fallback.
+    membership, callers = {}, defaultdict(set)
+    computation = None
+    for line in Path(hlo).read_text().splitlines():
+        header = re.match(r"^%(\S+) .*\{$", line)
+        if header:
+            computation = header[1]
+        inst = re.match(r"\s*(?:ROOT )?%(\S+) = ", line)
+        if not inst:
+            continue
+        membership[inst[1]] = computation
+        for called in re.findall(r"(?:body|condition)=%([^,\s}]+)", line):
+            frame, direction = instructions[inst[1]]
+            callers[called].add((source_for_frame(tables, frame), direction))
     symbols = defaultdict(set)
     for inst, (frame, direction) in instructions.items():
         source = source_for_frame(tables, frame)
+        parents = callers.get(membership.get(inst), set())
+        if source == "?" and len(parents) == 1:
+            parent_source, parent_direction = next(iter(parents))
+            if parent_source != "?":
+                source = parent_source + " [enclosing while metadata]"
+                direction = parent_direction
         symbol = re.sub(r"[^a-zA-Z0-9_]", "_", inst)
         symbols[symbol].add((source, direction))
     return symbols
@@ -139,6 +161,7 @@ def analyze(database, symbols=None):
                 library_name_share={k: v / total_ns for k, v in library_ns.items()},
                 component_kernel_s={k: v / 1e9 for k, v in component_ns.items()}, kernels=rows,
                 bias="single innermost source of a fused HLO instruction is not exclusive component ownership; "
+                     "missing direct sources use unique explicit enclosing-while metadata when available; "
                      "exact symbols may be compiler-renamed; unknowns retained; library taxonomy is name-based; "
                      "sum of kernel durations is not wall time; one GPU cannot test inter-GPU comm")
 

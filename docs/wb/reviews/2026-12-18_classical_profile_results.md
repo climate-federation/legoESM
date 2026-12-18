@@ -1,156 +1,22 @@
-# Lead-5 profiling follow-up — ACTIVE, independent review pending
+# Lead-5 profiling follow-up — HOLD, independent review pending
 
 Runtime snapshot `7e641f9efd3c853f68369f9ff1f91e1b7ad6f9d8`;
 instrument worktree `wt_wbclassical`. Claude + GLM HOLD from handoff 4 remains
-in force. This file is updated with results only after their completion
-markers are inspected. No training, parameter freeze, push, merge, or v9 edit.
-Preregistration: `2026-12-18_classical_profile_plan.md`.
-Raw evidence root: `/scratch/b/b381103/nrprof/profile5/`.
+in force. Preregistration: `2026-12-18_classical_profile_plan.md`.
+Raw evidence and chronological execution ledger:
+`/scratch/b/b381103/nrprof/profile5/` (`status.md`). All numbers below are
+provisional pending independent review; no physics or production v9 changes,
+training, parameter freezes, push or merge. Runtime work is still completing.
 
-## Completed cheap checks
+## Seven arrays: observed intersection, no freeze decision
 
-Inventory job 29832196 found only aggregate VG finite/nonzero counts in the
-saved profile4 records, together with the parameter path list. No per-leaf
-gradient values were saved, so historical leaf identity cannot be recovered
-by indexing the aggregate count. A new named-leaf VG measurement is necessary.
-nsys 2025.6.3 is installed. No claim that it captures this program yet.
+Saved profile4 records had counts, not per-leaf gradient records. The new
+full T63/32-level, 12-step forecast/six-step adjoint rescore uses January 1,
+April 1 and July 1 2015 at 00 UTC, two A100-80 GPUs, same initialization and
+explicit 90% allocator pool. Every scene has 115 finite gradient arrays,
+108 nonzero. Exact-zero intersection, JAX zero-based flat index → leaf path:
 
-CPU checks 29832209: **28 passed, 1 deselected**, 84.57 s; completion marker
-`PROFILE_CPU_COMPLETE checks`. The sole deselection is the owner-held exact
-all-Morrison-decks naming assertion, unchanged from handoff 4. No global skip,
-test weakening or v9 CI edit. New planted controls cover zero/nonfinite/missing
-gradient leaves, interval overlap and missing/partial HLO symbol attribution,
-and a dominant sedimentation bar beyond a fixed plotting bound.
-
-CPU shape preflights: 29832210 production policy, 29832245 fp64 policy,
-29832246 convection off. All completed 0:0 with `PROFILE_COMPLETE` and
-`PROFILE_CPU_COMPLETE` markers. An abstract trace is not a GPU execution or
-a gradient reachability result. The fp64 preflight has float64/int32 sample
-leaves, float64 parameter/gradient shapes, but explicit objective fp32 islands
-remain; the output dtype alone does not certify full-fp64 arithmetic.
-
-## Surface and static figure correction
-
-The actual resolved production configuration is recorded in
-`29832210/shape_setup_rank0.json`: `surface_bulk=constant`,
-`era5_surface_fluxes=true`, and `era5_flux_climatology=true` in the input deck.
-It does not select COARE3. The snapshot's
-`scale_build.py:1123` resolves the bulk selector, `:1156` removes prescribed
-surface knobs from the trainable set, and `:2672` supplies climatology frames.
-`neural_gcm_spectral.py:1407` initializes their flux override and `:1785`
-resets the physics state's slots each step. Thus a zero surface-attributed
-compiler count does not establish zero surface exchange or zero elapsed cost.
-The three audited source files match the immutable snapshot byte-for-byte.
-
-Context renderer 29832280 completed with `PLOTS_COMPLETE` and
-`RENDER_FINAL_COMPLETE`. `plots/component_comparison.png` now sets its upper
-limit to 1.08 times the largest cumulative component bar. Visual inspection
-confirms the full sedimentation bar is visible. Historical values remain
-launch shares; the static census remains an upper bound, not component time.
-Initial follow-up renderer 29832617 completed with
-`FOLLOWUP_FIGURES_COMPLETE`, creating resolved-surface and calendar figures.
-
-## Thin proposal B revision
-
-Claude B + GLM B majority replaces the original month-start proposal; Codex
-accepts B. Sixty windows now stagger day of month by
-`1 + (11*k) % 28`, `k=12*(year-2015)+month-1`. The exact deterministic rule
-has Codex YES; Claude/GLM VOTE-PENDING. Production-indexer output remains
-240 ICs/pass and 960 maximum updates versus v9 7292 / 29168. This is
-reduced-budget training, expected to undertrain relative to v9; unchanged
-evaluation means the same yardstick, not preserved skill. Proposal only.
-The production deck remains byte-unchanged. Stop-rule choices remain pending.
-
-## Execution and detail votes
-
-All measurements run through SLURM account bb1596 (GPU maps to bb1596_gpu).
-Saturated compute scheduling held CPU jobs; only our pending checks/shapes
-and renderer moved to shared, with 16 GB for preflights and unchanged science.
-Historical MaxRSS was below 6 GB. This resource detail has Codex YES;
-Claude/GLM VOTE-PENDING. Tests retained a 5-minute cap; shapes retained 30.
-The first resource-update spelling `16G` was rejected by scontrol; numeric
-16384 MiB succeeded, and no rejected request executed. Other jobs untouched.
-
-## First GPU measurements and collector rejection
-
-One-GPU full VG 29832283 compiled, then failed at its first execution with
-`RESOURCE_EXHAUSTED`: requested 74.52 GiB temporary allocation. Compiled
-memory analysis: temp 80,016,307,832 bytes; arguments 327,918,040 bytes;
-outputs 1,230,208 bytes. No gradients or trace were produced. Allocation
-elapsed 41m23s (0.689722 GPU-hours); this failure is not a zero-gradient result.
-Its valid optimized HLO gives a **static** upper bound 35,849,227 kernel calls
-(CPU census 29834436, completion marker present). It is the one-GPU on arm
-for the pending compile-only convection A/B, not a runtime measurement.
-
-One-GPU full FWD 29832625 completed with application scene/final markers and
-`PROFILE_FOLLOWUP_COMPLETE fwd` despite an nsys importer failure. January 1,
-2015 00 UTC, unchanged full T63/12-step forecast, six-step setting, same
-initial parameter/sample SHA as the failed one-GPU VG:
-`db457719a39106f50ebfc9ed8591104a84aff992e28ee085261f9108f72134b9`.
-
-| Application measurement | Result |
-| --- | ---: |
-| First call (s) | 152.730045707 |
-| One unprofiled warm call (s) | 150.149694157 |
-| Captured call, instrumented (s) | 244.060744989 |
-| Unperturbed primal loss | 14.051291605451894 |
-| One-ulp IC-perturbed loss | 14.054486525635367 |
-| Legacy mixed-protocol contrast (not input-only) | 0.0031949201834731156 |
-
-The perturbation moves every floating IC entry one representable value toward
-positive infinity in its own dtype; targets and forcing stay unchanged. This
-first record mixes a captured baseline and an unprofiled perturbation, so it
-is **not accepted as an input-only sensitivity**. The renderer no longer labels
-legacy records as valid sensitivity, and the probe refuses that flag pairing.
-Different GPU layouts also cannot
-be silently treated as a controlled primal-equivalence pair. The unchanged
-loss source has explicit fp32 forecast/weight casts even under fp64 policy;
-a policy-only result cannot establish full-fp64 arithmetic. The owner-approved
-fallback is being rerun fully unprofiled with an identical baseline repeat;
-baseline drift will withhold causal input attribution. Full equivalence remains
-unmeasured, regardless of the legacy mixed-protocol contrast.
-
-The CUDA range started/ended, but nsys reported `TargetProfilingFailed` and
-an Arrow payload-list capacity overflow. Raw .qdstrm/.nsys-rep remain in the
-job directory; **no runtime count or share from that report is accepted**.
-Scheduler exit 0 does not override the collector's explicit failure.
-Allocated time 34m51s = 0.580833 GPU-hours. A replacement matched one-GPU pair
-uses only two forecast/two adjoint steps, full grid, CUDA-only collection;
-the original target is retained solely to differentiate a runtime scalar.
-That startup trace carries no six-hour skill/full-window/equivalence claim.
-Only our pending replaced trace job 29834430 was cancelled; all other jobs
-were left alone. The full three-scene gradient run remains 12/six steps on
-two GPUs; no leaves are removed or frozen.
-
-Two-GPU default-pool 29834429 also reached compilation but GPU0 failed to
-allocate a 58.40 GiB temp buffer; GPU1 stayed in a clique rendezvous waiting
-for it. Temp 62,705,614,336 bytes, arguments 183,411,160 bytes, outputs
-1,230,208 bytes. Querying only that allocation through srun showed 81920 MiB
-physical memory on each GPU, with 9005 MiB used on GPU0 and 61657 MiB on GPU1.
-Only this failed/stuck allocation was cancelled, terminal elapsed 53m46s.
-No gradient or timing verdict comes from it. Its compiler artifact is retained.
-
-The replacement full two-GPU run explicitly sets the installed allocator's
-`XLA_CLIENT_MEM_FRACTION=0.9`, removes the deprecated alias, and retains
-`XLA_PYTHON_CLIENT_PREALLOCATE=false`. Runtime sidecar 29835104 confirms it.
-Measured setup footprint plus required temp fits this pool and the physical
-devices; execution is still required to establish fit. Pool selection changes
-the compiler memory budget and may change rematerialization, so no isolated
-performance comparison to the failed default-pool compilation is made.
-Resource choice: Codex YES; Claude/GLM VOTE-PENDING. Budget before submission:
-2.5 expected / 4 capped GPU-hours, two GPUs for at most two hours. Only our
-off-job dependency was held/relinked/released to preserve sequential allocations.
-
-## Named-gradient intersection across January, April and July
-
-January is in `29835104/vg_day0_rank0.json`; April/July are in the completed
-`29835880/vg_rank0.json` (61m01s, both scene/final markers).
-Each scene has all 115 gradient arrays finite and 108 nonzero. The January parameter/sample
-fingerprint exactly matches the one-GPU FWD and compiled one-GPU VG. The
-flat indices refer to JAX's zero-based parameter leaf order, verified against
-the gradient treedef and path sequence by the committed probe:
-
-| Flat index | Exactly-zero leaf in all three scenes (observed intersection) |
+| Index | Leaf path |
 | ---: | --- |
 | 65 | `.core.schemes.raw_values['atm.turb.CLUBBParams.C1c']` |
 | 80 | `.core.schemes.raw_values['atm.turb.CLUBBParams.C7c']` |
@@ -160,95 +26,178 @@ the gradient treedef and path sequence by the committed probe:
 | 111 | `.head.layers[1].bias` |
 | 114 | `.head.pos_embed` |
 
-Five are head/embedding arrays, not physical coefficients. The unchanged
-`near_surface_head.py:75` constructor sets the last layer's weight and bias
-to zero, so its initial output has zero derivatives with respect to the
-earlier head layers and embedding. `:166` already supplies a perturbed
-`probe_view` for production reachability assessment; this profiling run uses
-the actual untouched initialization instead. No extra perturbation, optimizer
-update, gate pass or freeze is implied. The source matches the immutable
-snapshot byte-for-byte. The same seven arrays are zero in all three scenes;
-this establishes an observed intersection, not global inertness. No leaf is
-removed or frozen. The production eight-step gradient gate has not run.
+January: `29835104/vg_day0_rank0.json`. April/July:
+`29835880/vg_rank0.json` (COMPLETED, 61m01s, both scene/final markers).
+January's later cache failure does not invalidate its completed scene record.
+The reconciler checks scene completeness, parameter/gradient leaf identities,
+model/deck/program/grid/precision/device/hardware/pool and flags across retries.
+Its planted missing/duplicate-scene and protocol/identity mismatches must fail.
+`plots/gradient_intersection.json`, `gradient_leaves.tsv` and
+`zero_gradient_intersection.png` retain the sets, all leaves and input hashes.
 
-January primal 14.047541470416633; one warm two-GPU VG call 188.514674365 s.
-These are not a controlled comparison with the one-GPU FWD or old 16-GPU
-program difference. CPU reconciliation `29836889` verified matching model,
-deck, full forecast/adjoint/grid/dtype, device/hardware/pool and leaf identities;
-its planted controls refuse missing/duplicate scenes or protocol/identity
-mismatches. `plots/gradient_intersection.json` records per-scene zero sets,
-intersection and source-file hashes; the PNG shows the exact named cells and
-the TSV retains every leaf. Historical profile4 stored counts, not identities; the table
-is a new rescore, not retroactively recovered historical gradient values.
+The five head/embedding zeros are expected at the actual initialization:
+`packages/ml/legoesm/training/near_surface_head.py:75-77` zeros the final
+layer's weight and bias. Earlier layers/embedding initially have zero output
+derivatives. Its existing `probe_view` at :166 perturbs the last layer for
+production reachability; the trainer uses it at :1777-1779. This profiling
+rescore uses untouched initialization. No optimizer update or production
+eight-step gradient gate was run; neither global inertness nor a freeze follows.
+The two CLUBB coefficients remain owner decisions requiring further reachability
+work. January primal 14.047541470416633 and one warm VG 188.514674365s are not
+a controlled timing comparison with one-GPU FWD or historical 16-GPU programs.
 
-## Seasonal data preparation and static convection control
+## Loss mismatch: fallback control failed, cause unresolved
 
-The first explicit-pool run's unchanged coverage guard stopped after January
-because April lacked all 12 needed cache times. It did not lose the completed
-January measurement. CPU job 29835879 prepared/checks 24 April/July analysis
-records in an isolated `profile5/seasonal_cache`, copied the finalized flux
-climatology with 1099 per-file checksums, and passed the original fresh-record
-gate/abstract trace (`SEASONAL_CACHE_READY`, 34m26s). The original shared cache
-was not extended or overwritten; the same correctly generated state tag
-`286b25288d823bca` describes real fresh records, not an alias. The opt-in
-cache-builder training-only flag retains all requested training leads and
-preserves default validation inclusion for ordinary callers. Its selection,
-stale-record, missing-time and immutable-time controls passed. Initial
-expanded checks timed out; their dependents were cancelled without execution.
-A subsequent full check run passed, as recorded below; no failed summary is
-reported as a pass.
+Full-fp64 GPU math was not run. CPU fp64-policy shape preflight passed, but
+`packages/ml/legoesm/training/neural_gcm_spectral.py:2497,2527,2535` explicitly
+casts forecast/weights to fp32. A policy-only pair cannot distinguish
+reassociation from different equations at 1e-12 without changing runtime math.
+The authorized one-ulp FWD fallback instead ran on GPU, full original January
+program, same compiled executable, no profiler: baseline A, perturbed B,
+return to the original unperturbed input arguments A.
 
-The compile-only off arm 29834576 completed with its own markers in 37m25s.
-CPU census 29836064 and validated renderer 29836148 completed. The A/B uses
-one-GPU compiled programs and validates matching scene/hardware/deck/dtype/
-grid/timestep/forecast/adjoint/flags, with only the convection selector changed.
-It is not the historical 16-GPU census.
-
-| Static upper-bound measurement | ZM on | Convection off | Off minus on |
-| --- | ---: | ---: | ---: |
-| Total kernel calls / loss execution | 35,849,227 | 30,373,738 | −5,475,489 |
-| Directly ZM-labeled calls | 279 | 0 | −279 |
-| Candidate arrays | 115 | 105 | −10 |
-
-Metadata visibility responds to the actual ablation. The much larger total
-change includes fusion, shared-code and parameter-tree changes; it does not
-price ZM or validate a component runtime ranking. Library/communication thunks
-remain outside these static bounds. `plots/convection_ablation.json` and
-`convection_static_ablation.png` expose the distinction; runtime seconds are
-not inferred from these counts.
-
-Remaining clean FWD/runtime measurements and final handoff are pending. Full-fp64 math,
-runtime launch counts,
-component seconds and the primal mismatch remain UNVERIFIED here.
-
-## Clean unprofiled loss control — baseline return failed
-
-Job 29836428 ran the full original January FWD without nsys or CUDA capture,
-then the one-ulp perturbed IC, then the original unperturbed input arguments
-again, using the same compiled executable throughout. The committed helper
-reports finite values and exposes baseline drift rather than assigning it to
-the input perturbation:
-
-| Scalar loss observation | Value |
+| Scalar observation | Loss (dimensionless) |
 | --- | ---: |
-| Unprofiled warm baseline A | 14.048301354804668 |
+| Warm baseline A | 14.048301354804668 |
 | One-ulp perturbed B | 14.046727901129447 |
-| Return to unperturbed arguments A | 14.040506440254688 |
+| Returned baseline A | 14.040506440254688 |
 | B minus first A | −0.0015734536752205486 |
 | Returned A minus first A | −0.0077949145499793815 |
 
-The registered strict baseline-return control **FAILED**. The baseline drift
-is larger than the perturbation contrast, so isolated input sensitivity is
-not established. This return follows an intervening perturbed call; it is not
-a measurement of consecutive unperturbed-call variance. No input-buffer
-post-hash was captured, and the cause is unmeasured. Do not assign it to
-rounding, different equations, command-buffer behavior or mutation without
-a discriminating measurement. The original between-arm loss difference is
-still not an objective-equivalence test. Full-fp64 GPU math remains unmeasured;
-the authorized fallback exposed a failed repeatability control instead.
+Job `29836428` completed (24m29s), all application/fallback markers inspected.
+The registered strict baseline-return control **FAILED**; drift exceeds the
+perturbation contrast. Input-only sensitivity and FWD/VG equivalence are
+withheld. This return follows an intervening perturbed call; it does not
+measure consecutive unperturbed-call variance. No input-buffer post-hash was
+captured. Cause remains unmeasured; do not assign it to rounding, equations,
+command buffers or mutation. `plots/loss_precision_discriminator.png` labels
+the failed control and full-fp64 equivalence UNMEASURED.
 
-The renderer accepts sensitivity records only with the explicit unprofiled
-protocol stamp, plots the baseline return drift, and labels the failed control.
-It no longer labels the legacy profiled-baseline contrast as valid input-only
-sensitivity. Targeted checks after this correction: 47 passed, 1 exact
-owner-held deselection (29836418, 118.85s). Startup capture remains pending.
+Retraction in tool: legacy `29832625` mixed a profiled baseline with an
+unprofiled perturbation. Its +0.0031949201834731156 contrast is withdrawn as
+input-only sensitivity. Raw evidence remains; renderer excludes that protocol,
+and the probe rejects capture plus perturbation. Its failed Nsight importer
+also invalidates runtime counts from that report, regardless of scheduler exit.
+
+## Static convection ablation and corrected source taxonomy
+
+Matched one-GPU VG compiles: on `29832283/vg_compiled_rank0.json`, off
+`29834576/off_compiled_rank0.json` (off is intentionally compile-only).
+The A/B validator requires same January scene/hardware/deck/program/grid/
+precision/flags and only the convection selector changed; factory's existing
+explicit unfilled-family ablation route omits ten convection trainable arrays.
+The on executable later OOMed; its completed HLO remains valid for static work.
+
+| Static upper bound, kernel calls / loss execution | ZM on | Convection off |
+| --- | ---: | ---: |
+| Total | 35,849,227 | 30,373,738 |
+| ZM labels, corrected v2 | 4,566,336 | 0 |
+| Candidate arrays | 115 | 105 |
+
+Total off-minus-on is −5,475,489; corrected ZM label change −4,566,336.
+These are static bounds, not elapsed costs. Fusion, shared-code and tree
+changes prevent treating the difference as exclusive ZM cost. Library and
+communication thunks are outside these bounds. Machine values and validated
+figure: `plots/convection_ablation.json`, `convection_static_ablation.png`.
+
+**Taxonomy correction:** v1 omitted extracted helpers `_zm_dilute`/`_zm_cam6`,
+which active `convection/zhang_mcfarlane.py:54,61` imports. Runtime inspection
+found dilute entropy kernels falsely labeled loss/other. The classifier now
+recognizes `convection/_zm_*`; planted aliases and an unrelated similarly
+named module test the correction. v1's 279 directly labeled calls (and old
+profile4's 567 narrow labels) are superseded as ZM totals, not evidence that
+ZM is absent. Original JSONs retained as `*_census_v1.json`; corrected CPU
+rescore `29838066` preserves both total counts exactly. Historical context
+plots retain their original narrow taxonomy and cannot support ownership
+rankings. No new runtime or physics code is inferred from this relabeling.
+
+## Surface scheme and clipped sedimentation figure
+
+Resolved setup `29832210/shape_setup_rank0.json` says constant bulk,
+ERA5 prescribed surface fluxes and flux climatology active; COARE3 is not
+selected. `scale_build.py:1123,1156,2672` resolves the selector, removes
+prescribed-surface trainables and supplies climatology frames;
+`neural_gcm_spectral.py:1407,1785` initializes/resets their override slots.
+Audited sources match the immutable snapshot. Zero surface-attributed HLO
+does not mean zero exchange or elapsed cost. Figure:
+`plots/surface_resolved_configuration.png`.
+
+`plots/component_comparison.png` now sets its upper bound from 1.08 times
+the largest cumulative data bar. A planted dominant sedimentation bar proves
+the limit must expand; visual inspection confirms no clipping. Historical
+static values remain launch bounds, not component times.
+
+## Thin proposal B: staggered reduced-budget training
+
+Claude B + GLM B majority accepted; Codex accepts B. Proposal only:
+60 windows in 2015–2019, day of month `1 + (11*k) % 28`,
+`k=12*(year-2015)+month-1`. Exact deterministic rule: Codex YES,
+Claude/GLM VOTE-PENDING. Production indexer still gives 240 ICs/pass,
+960 maximum updates versus v9 7292 / 29168. Expected undertraining relative
+to v9 is explicit. Evaluation stays the same yardstick, not a promise of
+unchanged skill. No training or stop-rule installation. v9 byte-unchanged.
+`plots/thin_staggered_calendar.png` and `thin_deck_proposal.png` show the
+calendar and budget. Exact v9 naming-test exception A remains approved by
+Claude/GLM/Codex: one test id only, visible deselection, v9 CI untouched.
+
+## Runtime capture and validation — pending final VG
+
+One-GPU January FWD startup diagnostic completed in `29835883`: same full
+grid/32 levels, two forecast/two adjoint steps, original six-hour target
+retained only to differentiate the scalar. No skill, full-window, backward
+increment or 16-GPU extrapolation. VG is still running in the same allocation.
+Separate HLO directories preserve both programs. CUDA-only Nsight 2025.6.3
+avoids the rejected legacy Arrow payload overflow.
+
+FWD raw report/SQLite/native CSV/summary are under `29835883/`. CPU parser
+reconciles execution count and summed nanoseconds exactly with native Nsight;
+planted count/time mismatches must reject. Mapping uses exact sanitized HLO
+symbols and innermost model source; unknowns remain unknown. Compiler-generated
+roots and their canonical deduplicated bodies can lack source metadata.
+No caller is guessed. Single-source fused labels can hide other components;
+summed kernel time includes overlap and is not component wall time. Library
+shares are name-identified only; one GPU cannot test inter-GPU communication.
+Native reconciliation and missing-source control records accompany summaries.
+
+No 16-GPU >=10-call retime has been run: no decision in this follow-up relies
+on the historical 5.5s delta, which remains unresolved. It is not isolated
+backward cost. The reduced capture is the permitted lower-cost launch premise
+test; its profiler overhead must be reported before interpreting busy/span.
+
+## Resource failures, data isolation and verification
+
+All measurement/analysis/plot/test compute uses SLURM account bb1596
+(GPU mapping bb1596_gpu). Budgets stated before >1 GPU-hour submissions.
+Only owned jobs touched; GPU scheduler polls every 10–15 minutes until terminal
+status, with completion markers and collector errors checked independently.
+Chronological logs preserve a brief 32s overlap caused by an `afterany`/CPU
+timeout dependency race: only the owned startup job was cancelled; revised
+dependencies waited for every live GPU predecessor. Do not claim perfect
+sequential scheduling. Completed SLURM ids expire quickly; rejected expired-id
+submissions created no jobs. Later CPU jobs were submitted after explicitly
+reading completion markers instead of depending on expired ids.
+
+One-GPU full VG `29832283` failed first execution allocating 74.52 GiB temp
+(41m23s). Default-pool two-GPU VG `29834429` failed allocating 58.40 GiB on
+GPU0 while GPU1 waited in a clique; only that failed/stuck allocation was
+cancelled (53m46s). No gradient result comes from either. Queried physical
+capacity 81920 MiB/device; pool size is distinct from physical capacity.
+Explicit 90% pool then completed January and the remaining scenes; changes
+in compiler memory budget/rematerialization forbid an isolated timing claim.
+`plots/memory_capacity_diagnostics.png` records compiled buffer requirements.
+
+January run `29835104` later stopped at unchanged April cache coverage guard.
+CPU `29835879` generated 24 April/July records in isolated `seasonal_cache`,
+passed fresh-record/coverage checks and shape preflight; finalized climatology
+was copied with 1099 per-file matching checksums. Original shared cache is
+unchanged; no tag alias or guard bypass. Opt-in training-only cache-builder
+selection preserves ordinary validation inclusion and has stale/missing/
+selection controls. Initial expanded checks timed out; dependents were
+cancelled without execution. Replacement checks passed; no failed run is green.
+
+Latest pre-runtime-correction checks `29836418`: 47 passed, 1 exact owner-held
+deselection. New source/native-parser changes have a fresh CPU check pending.
+Tests include synthetic missing/partial symbols, interval overlap, mismatched
+counts/time, scene identity, baseline drift, nonfinite gradients and clipped
+bars. Full production gate and whole-repository suite are not claimed passed.
+Final figures/checksums, job audit and handoff 5 remain to be completed.

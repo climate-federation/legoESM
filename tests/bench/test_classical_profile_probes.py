@@ -152,6 +152,34 @@ def test_native_trace_reconciliation_rejects_planted_count_and_time_errors(tmp_p
             reconcile_native(dict(kernel_executions=count, kernel_sum_s=seconds), native)
 
 
+def test_generated_loop_kernel_requires_unique_explicit_caller_source(tmp_path):
+    from scripts.bench.analyze_wb_cuda_trace import hlo_symbols
+    hlo = tmp_path / "loop.hlo"
+    prefix = '''FileNames
+1 "/runtime/legoesm/grids/gaussian.py"
+FunctionNames
+1 "scatter_coefficients"
+FileLocations
+1 file_name_id=1 function_name_id=1
+StackFrames
+1 file_location_id=1
+
+%body (x: s32[]) -> s32[] {
+  ROOT %fusion.1 = s32[] fusion(%x), kind=kLoop
+}
+%caller (x: s32[]) -> s32[] {
+  %while.1 = s32[] while(%x), body=%body, metadata={op_name="scatter" stack_frame_id=1}
+'''
+    hlo.write_text(prefix + '}\n')
+    assert hlo_symbols(hlo)["fusion_1"] == {("grids/gaussian.py:scatter_coefficients [enclosing while metadata]", "fwd")}
+    # A second caller without a source must invalidate attribution.
+    hlo.write_text(prefix + '  %while.2 = s32[] while(%x), body=%body\n}\n')
+    assert hlo_symbols(hlo)["fusion_1"] == {("?", "unknown")}
+    # Losing the sole explicit source must also remove the mapping.
+    hlo.write_text(prefix.replace(' stack_frame_id=1', '') + '}\n')
+    assert hlo_symbols(hlo)["fusion_1"] == {("?", "unknown")}
+
+
 def test_stacked_limit_includes_a_planted_dominant_sedimentation_bar():
     assert stacked_upper_limit([5, 2000000, 3]) > 2000000
     assert stacked_upper_limit([0, 0]) == 1
