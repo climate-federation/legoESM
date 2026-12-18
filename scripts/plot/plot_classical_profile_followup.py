@@ -159,7 +159,7 @@ def main():
                       sum(v["kernels"] for v in r["rows"] if v["component"] == "ZM")
                       for r in (data["on_census"], data["off_census"])]
             ax.bar(["ZM on", "convection off"], values, color=[OKABE_ITO[4], OKABE_ITO[0]])
-            ax.set_ylabel("Static kernel calls / loss execution (upper bound)")
+            ax.set_ylabel("Static kernel calls / loss execution\n(upper bound)")
             ax.set_title(label)
             ax.set_ylim(0, max(values) * 1.15 if max(values) else 1)
             for i, v in enumerate(values):
