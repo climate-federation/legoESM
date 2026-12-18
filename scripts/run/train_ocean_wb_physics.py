@@ -54,6 +54,13 @@ EQ_VISC_TRAIN_ARGV = [f"--A-h-eq-boost={EQ_VISC_TRAIN['A_h_eq_boost']}",
                       f"--A-h-eq-sigma={EQ_VISC_TRAIN['A_h_eq_sigma_deg']}"]
 
 
+def require_eq_visc(config):
+    """Refuse a built model without the equatorial boost the A_h lower bound relies on."""
+    got = {k: getattr(config.lateral_viscosity, k) for k in EQ_VISC_TRAIN}
+    if got != EQ_VISC_TRAIN:
+        raise ValueError(f"model equatorial viscosity {got} is not the trainer's {EQ_VISC_TRAIN}")
+
+
 def wall_call(phase, call, **metadata):
     """Opt-in synchronized wall timestamps; no change to computed values."""
     if not os.environ.get("OWB_WALL_TIMING"):
@@ -1223,9 +1230,8 @@ def main(argv=None):
     argv_omip += ["--face-wall-file", str(wall_file)]
     profile_marks["geometry_and_input_io_s"] = time.perf_counter() - profile_started
     model, state0, grid, z_coord, dt_run = capture_model(argv_omip)
-    eq_visc = {k: getattr(model.config.lateral_viscosity, k) for k in EQ_VISC_TRAIN}
-    if eq_visc != EQ_VISC_TRAIN and not extra:
-        raise ValueError(f"model equatorial viscosity {eq_visc} is not the trainer's {EQ_VISC_TRAIN}")
+    if not extra:
+        require_eq_visc(model.config)
     assert not model.config.use_conservation_fixer, "OceanBench trains with the global fixer off"
     assert float(dt_run) == a.dt, dt_run
     O.check_levels(a.store, z_coord.z_full_ref)

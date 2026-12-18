@@ -291,16 +291,27 @@ def test_trainer_kpp_flags_reach_the_kpp_config():
 
 
 def test_trainer_equatorial_viscosity_reaches_run_omip_and_covers_the_lower_bound():
-    """The low A_h bound is only safe with the equatorial boost: the equator must keep >= 1e5."""
+    """The low A_h bound is only safe with the equatorial boost: about 1e5 at the equator."""
     import ast, inspect, json
+    from legoesm.ocean.state import LatLonCGridOceanConfig
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
     from scripts.run import run_omip
     args = run_omip.parse_args(["--grid", "latlon", *T.EQ_VISC_TRAIN_ARGV])
     assert {"A_h_eq_boost": args.A_h_eq_boost, "A_h_eq_sigma_deg": args.A_h_eq_sigma} == T.EQ_VISC_TRAIN
-    main_names = {n.id for n in ast.walk(ast.parse(inspect.getsource(T.main))) if isinstance(n, ast.Name)}
-    assert "EQ_VISC_TRAIN_ARGV" in main_names
+    tree = ast.parse(inspect.getsource(T.main))
+    argv = next(n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                and getattr(n.targets[0], "id", None) == "argv_omip")
+    assert "EQ_VISC_TRAIN_ARGV" in {e.value.id for e in argv.elts if isinstance(e, ast.Starred)}
+    assert "require_eq_visc" in {getattr(n.func, "id", None) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    cfg = LatLonCGridOceanConfig()
+    T.require_eq_visc(cfg.replace_flat(**T.EQ_VISC_TRAIN))
+    for bad in (cfg, cfg.replace_flat(**{**T.EQ_VISC_TRAIN, "A_h_eq_sigma_deg": 4.0})):
+        with pytest.raises(ValueError, match="equatorial viscosity"):
+            T.require_eq_visc(bad)
     a_h = next(s.constraint for s in LATLON_DYNAMICS_TRAINABLE if s.constraint.name == "A_h")
-    assert a_h.min_val * T.EQ_VISC_TRAIN["A_h_eq_boost"] >= 1e5
+    row = np.cos(np.deg2rad(0.5)) * (1 + (T.EQ_VISC_TRAIN["A_h_eq_boost"] - 1)
+                                     * np.exp(-(0.5 / T.EQ_VISC_TRAIN["A_h_eq_sigma_deg"]) ** 2))
+    assert a_h.min_val * row >= 0.99e5   # the two velocity rows nearest the equator
     start = json.loads((T.REPO / "scripts/cluster/ocean_wb/energy_start_ema.jsonl").read_text())
     for k in ("params", "ema_params"):
         TrainableOceanParams.from_values(start[k], LATLON_DYNAMICS_TRAINABLE)

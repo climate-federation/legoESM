@@ -185,7 +185,7 @@ The user approved energy-score training with horizontal viscosity raised near
 the equator (A_h x (1 + 3 exp(-(lat/5 deg)^2)), existing model option), about
 16 GPU-h including held-out scoring before and after. Votes 3-0 (author, GLM,
 codex): start and lower bound are run-5 EMA (A_h 2.72e4) and 2.5e4, so the
-equator keeps >= 1e5; the boost is a trainer constant, checked on the built
+multiplied value is 1e5 at latitude 0 and 0.99e5 on the rows at 0.5 deg; the boost is a trainer constant, checked on the built
 model; 8 epochs instead of 10, because 10 exceed the 12 h job limit and a
 resume would exceed the approved cost (estimate 10.8 h training + 3.3 h
 scoring). Arms: `before` and `final`; EMA is not scored. Everything else in
