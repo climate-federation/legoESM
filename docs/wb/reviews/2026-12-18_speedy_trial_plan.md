@@ -218,3 +218,13 @@ Expected12/capped16 GPUh for the sequential two-arm forecast allocation
 submission. CPU case preparation precedes GPU allocation. Codex YES;
 Claude/GLM VOTE-PENDING. This supersedes forecast withholding, not its failed
 native gate or the owner's no-training/no-default-change instruction.
+
+Forecast instrument independent review (before GPU measurement): fix the
+shared diagnostic's FOUR-return API, check full physics/radiation/native carry
+finiteness, retain lead-local exceptions, and enforce actual sigma/policy against
+prepared cases. Cheap finite run/score-path, wrong API, source/parameter/pool,
+missing/duplicate/seasonal-case and survivor-average controls precede GPU use.
+The superseded CPU preparation request29859031 was cancelled pending before
+any data run; no source is changed under a running snapshot. Codex YES;
+Claude/GLM VOTE-PENDING. Production VG reported a nonfinite gradient; it is a
+terminal failed arm and is not retimed or repaired for an acceptance claim.

@@ -51,6 +51,28 @@ def base_meta(a):
         date_utc=datetime.now(timezone.utc).isoformat())
 
 
+def precision_record():
+    from legoesm.core.precision import get_policy
+    policy = get_policy()
+    return {key: str(getattr(policy, key)) for key in
+            ('storage', 'compute', 'accumulate', 'control', 'transcendentals')}
+
+
+def sigma_record(sigma):
+    import numpy as np
+    return {key: dict(dtype=str(getattr(sigma, key).dtype), values=np.asarray(getattr(sigma, key)).tolist())
+            for key in ('sigma_half', 'sigma_full', 'dsigma')}
+
+
+def diagnose_snapshot(state, grid, sigma, diagnose):
+    # The shared API returns both data/masks and target coordinates.
+    fields, valid, lat, lon = diagnose(state, grid, sigma, resolution_deg=1.5,
+                                        include_surface_pressure=True)
+    import numpy as np
+    assert all(np.asarray(fields[k]).shape == (len(lat), len(lon)) for k in FIELDS)
+    return fields, valid
+
+
 def prepare(a):
     import jax
     import numpy as np
@@ -96,7 +118,8 @@ def prepare(a):
     path.write_bytes(pickle.dumps(cases, protocol=5))
     meta = base_meta(a) | dict(status='complete', dates=[str(d) for d in dates],
         case_sha256=[tree_sha(c) for c in cases], cases_file_sha256=sha(path),
-        sigma_record_sha256=sha(a.sigma_record), grid=[grid.n_lat, grid.n_lon, sigma.n_levels],
+        sigma_record_sha256=sha(a.sigma_record), sigma_arrays=sigma_record(sigma),
+        precision_policy=precision_record(), grid=[grid.n_lat, grid.n_lon, sigma.n_levels],
         dt=1800., leads=list(LEADS), fields=list(FIELDS), resolution_deg=1.5,
         era5_store=era.zarr_store, n=8)
     (a.out/'cases.json').write_text(json.dumps(meta, indent=2))
@@ -114,6 +137,7 @@ def run(a):
     wb = frontend()
     wb._init_distributed(2)
     import equinox as eqx
+    import jax.numpy as jnp
     import numpy as np
     import yaml
     from legoesm.training import scale_build as sb
@@ -130,6 +154,8 @@ def run(a):
     mesh = wb._init_column_mesh(2)
     _, grid, sigma, params, make_seg, _, dt = sb.build_mode_components(config(wb, a.deck), yml, column_mesh=mesh)
     assert dt == meta['dt'] and [grid.n_lat, grid.n_lon, sigma.n_levels] == meta['grid']
+    assert sigma_record(sigma) == meta['sigma_arrays']
+    assert precision_record() == meta['precision_policy']
     make_seg(params)  # Existing table warmup, outside tracing.
     arr, static = eqx.partition(params, eqx.is_inexact_array)
     assert len(jax.tree.leaves(arr)) == 115
@@ -148,7 +174,7 @@ def run(a):
     def forward(arr_, initial, forcing):
         seg = make_seg(in_trace_rep(eqx.combine(arr_, static)))
         st, ps, rad, offset = initial, None, None, 0
-        snapshots, feasibility = [], []
+        snapshots, feasibility, memory_finite = [], [], []
         for lead in LEADS:
             end = int(lead*3600/dt)
             kw = dict(return_phys_state=True, return_rad_tendency=True)
@@ -158,8 +184,11 @@ def run(a):
             snapshots.append(st.curr if a.dycore == 'speedy' else st)
             if a.dycore == 'speedy':
                 feasibility.append((st.tracer_sink_deficit, st.tracer_substeps_needed))
+            floating = [x for x in jax.tree.leaves((st, ps, rad))
+                        if hasattr(x, 'dtype') and jnp.issubdtype(x.dtype, jnp.inexact)]
+            memory_finite.append(jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in floating])))
             offset = end
-        return tuple(snapshots), tuple(feasibility)
+        return tuple(snapshots), tuple(feasibility), tuple(memory_finite)
 
     compiled = jax.jit(forward)
     for i, case in enumerate(cases):
@@ -169,45 +198,49 @@ def run(a):
         started = time.perf_counter()
         rows = []
         try:
-            states, feasibility = jax.block_until_ready(compiled(arr, initial, forcing))
+            states, feasibility, memory_finite = jax.block_until_ready(compiled(arr, initial, forcing))
             elapsed = time.perf_counter()-started
             after = tree_sha((arr, initial, forcing))
             for j, (lead, state) in enumerate(zip(LEADS, states, strict=True)):
-                row = dict(case=i, date=meta['dates'][i], lead=lead, wall_s=elapsed,
-                           input_unchanged=before == after, status='FINITE')
-                finite = all(np.isfinite(np.asarray(v)).all() for v in jax.tree.leaves(state))
-                if finite:
-                    fields, valid = diagnose_and_regrid(state, grid, sigma, resolution_deg=1.5,
-                                                        include_surface_pressure=True)
-                    finite = all(np.isfinite(np.asarray(fields[k])).all() for k in FIELDS)
+                try:
+                    row = dict(case=i, date=meta['dates'][i], lead=lead, wall_s=elapsed,
+                               input_unchanged=before == after, status='FINITE')
+                    finite = bool(memory_finite[j]) and all(np.isfinite(np.asarray(v)).all() for v in jax.tree.leaves(state))
                     if finite:
-                        filename = f'case{i}_lead{lead}.npz'
-                        np.savez_compressed(a.out/filename,
-                            **{f'field_{k}': np.asarray(fields[k]) for k in FIELDS},
-                            **{f'valid_{k}': np.asarray(valid[k]) for k in FIELDS})
-                        row['fields_file'] = filename
-                        row['fields_sha256'] = sha(a.out/filename)
-                if not finite:
-                    row['status'] = 'BLOW_UP'
-                elif before != after:
-                    row['status'] = 'INPUT_MUTATION'
-                if a.dycore == 'speedy':
-                    deficit, needed = map(float, feasibility[j])
-                    row.update(sink_deficit=deficit if np.isfinite(deficit) else None,
-                               substeps_needed=needed if np.isfinite(needed) else None,
-                               native_feasibility=bool(np.isfinite([deficit, needed]).all() and deficit == 0. and needed <= 8))
-                if finite:
-                    carry = jax.device_get(spectral_state_to_carry(state, grid, sigma))
-                    extremes = {key: [float(np.min(getattr(carry, key))), float(np.max(getattr(carry, key)))]
-                                for key in ('T', 'u', 'v', 'p_s', 'q_v')}
-                    row['extrema'] = {key: [v if np.isfinite(v) else None for v in values]
-                                      for key, values in extremes.items()}
-                    if not all(np.isfinite(v) for values in extremes.values() for v in values):
+                        fields, valid = diagnose_snapshot(state, grid, sigma, diagnose_and_regrid)
+                        finite = all(np.isfinite(np.asarray(fields[k])).all() for k in FIELDS)
+                        if finite:
+                            filename = f'case{i}_lead{lead}.npz'
+                            np.savez_compressed(a.out/filename,
+                                **{f'field_{k}': np.asarray(fields[k]) for k in FIELDS},
+                                **{f'valid_{k}': np.asarray(valid[k]) for k in FIELDS})
+                            row['fields_file'] = filename
+                            row['fields_sha256'] = sha(a.out/filename)
+                    if not finite:
                         row['status'] = 'BLOW_UP'
-                rows.append(row)
+                    elif before != after:
+                        row['status'] = 'INPUT_MUTATION'
+                    if a.dycore == 'speedy':
+                        deficit, needed = map(float, feasibility[j])
+                        row.update(sink_deficit=deficit if np.isfinite(deficit) else None,
+                                   substeps_needed=needed if np.isfinite(needed) else None,
+                                   native_feasibility=bool(np.isfinite([deficit, needed]).all() and deficit == 0. and needed <= 8))
+                    if finite:
+                        carry = jax.device_get(spectral_state_to_carry(state, grid, sigma))
+                        extremes = {key: [float(np.min(getattr(carry, key))), float(np.max(getattr(carry, key)))]
+                                    for key in ('T', 'u', 'v', 'p_s', 'q_v')}
+                        row['extrema'] = {key: [v if np.isfinite(v) else None for v in values]
+                                          for key, values in extremes.items()}
+                        if not all(np.isfinite(v) for values in extremes.values() for v in values):
+                            row['status'] = 'BLOW_UP'
+                    rows.append(row)
+                except Exception as exc:
+                    rows.append(dict(case=i, date=meta['dates'][i], lead=lead,
+                        status='DIAGNOSTIC_FAILURE', error=f'{type(exc).__name__}: {exc}'))
         except Exception as exc:
-            rows = [dict(case=i, date=meta['dates'][i], lead=lead, status='EXECUTION_FAILURE',
-                         error=f'{type(exc).__name__}: {exc}') for lead in LEADS]
+            done = {r['lead'] for r in rows}
+            rows.extend(dict(case=i, date=meta['dates'][i], lead=lead, status='EXECUTION_FAILURE',
+                         error=f'{type(exc).__name__}: {exc}') for lead in LEADS if lead not in done)
         report['records'].extend(rows)
         (a.out/'forecast.json').write_text(json.dumps(report, indent=2, allow_nan=False))
         print('WB_SPEEDY_FORECAST_CASE', a.dycore, i, json.dumps(rows, allow_nan=False), flush=True)
@@ -228,6 +261,12 @@ def validate_pair(pe, sp):
         raise ValueError('incomplete forecast arm')
     if pe['dycore'] != 'spectral_pe' or sp['dycore'] != 'speedy':
         raise ValueError('distinct forecast arms required')
+    protocol = pe['protocol']
+    dates = protocol['dates']
+    if (protocol['n'] != 8 or len(dates) != 8 or len(set(dates)) != 8
+            or {(int(d[5:7])-1)//3 for d in dates} != {0, 1, 2, 3}
+            or protocol['leads'] != list(LEADS) or protocol['fields'] != list(FIELDS)):
+        raise ValueError('forecast requires eight unique seasonal dates and the registered fields/leads')
     expected = {(i, lead) for i in range(8) for lead in LEADS}
     for arm in (pe, sp):
         actual = [(r['case'], r['lead']) for r in arm['records']]
@@ -287,6 +326,7 @@ def merge(a):
             selected = [r for r in rows if r['dycore'] == arm and r['lead'] == lead]
             valid = [r for r in selected if r['scores'] is not None]
             aggregate[arm][lead] = dict(n_finite=len(valid), n_total=8,
+                all_common_support=all(r['common_support_with_other'] for r in selected),
                 # Never present a mean of survivors as the eight-date result.
                 mean_rmse=({k: float(np.mean([r['scores'][k]['rmse'] for r in valid])) for k in FIELDS}
                            if len(valid) == 8 else None))
