@@ -197,6 +197,30 @@ def main():
             ax.text(.05, .6, 'Whole-step speed-up UNMEASURED\nMissing completed matched VG pair', transform=ax.transAxes)
             ax.text(.05, .2, 'Time unit: seconds. Missing results are not zero.', transform=ax.transAxes)
         save(fig, 'whole_step_vg_pair.png', 'n≥5 warm calls/arm if validated; otherwise n=0 accepted pairs')
+        setup_files = [a.pair_dir/f'{arm}_setup_rank0.json' for arm in ('spectral_pe', 'speedy')]
+        if all(f.is_file() for f in setup_files):
+            pe, sp = [read(f)['resolved_dycore_config'] for f in setup_files]
+            fig, ax = plt.subplots(figsize=(11, 4))
+            ax.axis('off')
+            rows = [
+                ['time scheme', f"{pe['time_integrator']}; SI substeps={pe['si_substeps']}",
+                 f"leapfrog; RAW rob={sp['rob']}, wil={sp['wil']}"],
+                ['high-order diffusion', f"del{2*pe['hyperdiff_order']}; {pe['hyperdiff_coeff']:.3g} m⁴/s",
+                 f"del{2*sp['npowhd']}; cutoff times {sp['thd']}/{sp['thdd']} h"],
+                ['top damping', f"sponge tau={pe['sponge_tau']} s",
+                 f"del2={sp['thds']} h; drag={sp['tdrs']} h"],
+                ['spectral post-filter', f"strength={pe['spectral_filter_strength']}; order={pe['spectral_filter_order']}", 'native diffusion + RAW'],
+                ['active tendency band', f"dealiasing fraction={pe['dealiasing_fraction']}", 'full triangular T63'],
+                ['tracer transport', pe['tracer_vertical_scheme'], f"native FV; {sp['tracer_substeps']} substeps"],
+                ['CAM6 call levels', 'RK stage states; same step-initial memory', 'once at lag n−1 (initial at startup)'],
+            ]
+            table = ax.table(cellText=rows, colLabels=['resolved choice / units', 'spectral PE', 'SPEEDY'],
+                             colWidths=[.19, .40, .41], loc='center')
+            table.auto_set_font_size(False)
+            table.set_fontsize(8)
+            table.scale(1, 1.7)
+            ax.set_title('Same stored T63/L32 grid and dt=1800 s; numerical schemes differ', color=colors[0])
+            save(fig, 'resolved_dycore_differences.png', 'n=1 resolved configuration/arm; constants and CAM6 shared')
         fig, axes = plt.subplots(1, 2, figsize=(10, 4))
         for i, arm in enumerate(('spectral_pe', 'speedy')):
             path = a.pair_dir/f'{arm}_compiled_rank0.json'
