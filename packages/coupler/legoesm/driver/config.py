@@ -555,14 +555,13 @@ class DycoreConfig(NamedTuple):
     # diffuses p_s exp(phis/(R_d T_ref)) so the terrain-balanced state is not diffused
     # (rest-over-terrain wind, 2026-12-17); 0 = raw p_s.  Appended at the tuple END.
     mpas_ps_del4_t_ref_K: float = 300.0
-    # Multiplier on the MPAS hydrostatic dycore's fourth-order hyperdiffusion
-    # of SURFACE PRESSURE only (effective nu_del4_ps = hyperdiff coefficient *
-    # this scale; the momentum hyperdiffusion nu_del4 is untouched).  The term
-    # moves air mass between columns without moving tracers: at 1.0 an offline
-    # probe measured 0.071 mm/day of water removed from the global budget, and
-    # exactly zero with the term off (amip_runs/waterleak_1113).  1.0 = the
-    # behaviour before this switch existed, byte-identical, and is KEPT as the
-    # default pending the project owner's decision; 0.0 = term off.
+    # Multiplier on MPAS hydrostatic surface-pressure del4 only; momentum
+    # hyperdiffusion is untouched.  0 disables the term; 1 preserves it
+    # (owner-approved B20, 2026-12-16, pending current-head budget evidence).
+    # KNOWN DIFFERENCE: tracer tendencies compensate the moved layer mass,
+    # but finite-step water residuals and uncompensated column-energy work
+    # remain budget debt with fixers off. Older campaign leak numbers do not
+    # measure this base. No production magnitude is established here.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_ps_hyperdiff_scale: float = 1.0
 

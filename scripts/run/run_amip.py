@@ -731,8 +731,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "hyperdiffusion of SURFACE PRESSURE only (momentum "
                              "hyperdiffusion untouched; composes with --hyperdiff-scale). "
                              "1.0 = unchanged behaviour (default), 0 = term off. The "
-                             "term moves air mass between columns without tracers "
-                             "(0.071 mm/day of water lost at 1.0, measured offline).")
+                             "tracer tendencies compensate moved layer mass; finite-step "
+                             "water and energy budgets still require fixer-off checks.")
     parser.add_argument("--energy-fixer",
                         action=argparse.BooleanOptionalAction,
                         default=_DYCORE_DEFAULTS.energy_fixer,

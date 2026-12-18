@@ -7024,9 +7024,11 @@ def test_mpas_ps_hyperdiff_scale_reaches_the_dycore_and_only_surface_pressure():
     from legoesm.grids.voronoi import create_voronoi_mesh
     deck = _repo_root() / "config" / "amip" / "amip_production.yaml"
     parser = build_arg_parser()
-    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    values = load_yaml_config(str(deck), parser)
+    assert values["mpas_ps_hyperdiff_scale"] == 1.0
+    parser.set_defaults(**values)
     cfg = build_config_from_args(parser.parse_args([]))
-    assert cfg.dycore.mpas_ps_hyperdiff_scale == 1.0    # deck silent -> default
+    assert cfg.dycore.mpas_ps_hyperdiff_scale == 1.0    # B20/B21: deck selects the retained setting
     mesh = create_voronoi_mesh(2, lloyd_iterations=5)
     nu4 = compute_diffusion(mesh, cfg.dycore).hyperdiff
     assert nu4 > 0.0                                    # non-vacuous
