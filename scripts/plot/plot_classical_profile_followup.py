@@ -146,7 +146,7 @@ def main():
         if data["fwd"].get("ulp_protocol") == "unprofiled_baseline_and_perturbation":
             labels.append("1-GPU unprofiled one-ulp contrast")
             values.append(abs(data["fwd"]["ulp_loss_delta"]))
-            labels.append("Unperturbed baseline repeat drift")
+            labels.append("Baseline return drift after perturbation")
             values.append(abs(data["fwd"]["ulp_baseline_repeat_delta"]))
         else:
             ax.text(.98, .03, "Matched unprofiled ULP control: UNMEASURED", ha="right", transform=ax.transAxes, fontsize=8)
@@ -157,8 +157,13 @@ def main():
         ax.set_xscale("symlog", linthresh=1e-12)
         ax.axvline(1e-12, color=OKABE_ITO[5], linestyle="--", label="registered fp64 bar")
         ax.set_xlabel("Absolute loss difference (dimensionless, symlog)")
+        for i, value in enumerate(values):
+            ax.text(value, i, f" {value:.4g}", va="center", fontsize=9)
+        ax.set_xlim(0, max(values) * 4 if max(values) else 1)
         ax.legend()
-        save(fig, "loss_precision_discriminator.png", "Sensitivity is not causal attribution; full-fp64 equivalence UNMEASURED", "1 scene; context uses 16 GPUs, sensitivity uses 1")
+        protocol = data["fwd"].get("ulp_protocol") == "unprofiled_baseline_and_perturbation"
+        result = ("passed" if data["fwd"].get("ulp_repeatability_pass") else "FAILED") if protocol else "UNMEASURED"
+        save(fig, "loss_precision_discriminator.png", f"Unprofiled baseline return control: {result}; full-fp64 equivalence UNMEASURED", "1 scene; context uses 16 GPUs, control uses 1")
     if "on_census" in data and "off_census" in data:
         profiles = [json.loads(Path(data[k]["profile_path"]).read_text())
                     for k in ("on_census", "off_census")]
