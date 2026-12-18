@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import yaml
 
-from scripts.bench.profile_wb_classical import measure, stage_spec, gradient_records, combine_gradient_scenes
+from scripts.bench.profile_wb_classical import measure, stage_spec, gradient_records, combine_gradient_scenes, ulp_evidence
 from scripts.bench.bench_speedy_vs_spectral import build_case
 from scripts.bench.count_wb_kernel_launches import component, count
 from scripts.plot.plot_classical_profile_review import profile_rows, stacked_upper_limit
@@ -145,6 +145,14 @@ def test_cuda_trace_duration_join_overlap_and_missing_source(tmp_path):
 def test_stacked_limit_includes_a_planted_dominant_sedimentation_bar():
     assert stacked_upper_limit([5, 2000000, 3]) > 2000000
     assert stacked_upper_limit([0, 0]) == 1
+
+
+def test_ulp_control_exposes_planted_baseline_drift_and_nonfinite_values():
+    evidence = ulp_evidence(14., 14.125, 14.)
+    assert evidence["ulp_loss_delta"] == .125 and evidence["ulp_repeatability_pass"]
+    assert not ulp_evidence(14., 14.125, 14.25)["ulp_repeatability_pass"]
+    with pytest.raises(ValueError, match="nonfinite"):
+        ulp_evidence(14., float("nan"), 14.)
 
 
 def test_scene_intersection_reconciles_retries_and_rejects_planted_mismatches():

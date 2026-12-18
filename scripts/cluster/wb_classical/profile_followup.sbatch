@@ -60,7 +60,10 @@ case "$ACTION" in
     "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
       --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
       --output="$OUT/fwd_trace" "${BASE[@]}" --mode fwd --capture-cuda \
-      --fwd-ulp --out "$OUT/fwd.json"
+      --out "$OUT/fwd.json"
+    ;;
+  sensitivity)
+    "${BASE[@]}" --mode fwd --fwd-ulp --out "$OUT/fwd.json"
     ;;
   fp64)
     set_dump fp64_fwd

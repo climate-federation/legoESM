@@ -136,9 +136,13 @@ def main():
         if "original_fwd" in data and "original_vg" in data:
             labels.append("Earlier 16-GPU FWD − VG")
             values.append(abs(data["original_fwd"]["loss"] - data["original_vg"]["loss"]))
-        if "ulp_loss_delta" in data["fwd"]:
-            labels.append("1-GPU FWD one-ulp IC sensitivity")
+        if data["fwd"].get("ulp_protocol") == "unprofiled_baseline_and_perturbation":
+            labels.append("1-GPU unprofiled one-ulp contrast")
             values.append(abs(data["fwd"]["ulp_loss_delta"]))
+            labels.append("Unperturbed baseline repeat drift")
+            values.append(abs(data["fwd"]["ulp_baseline_repeat_delta"]))
+        else:
+            ax.text(.98, .03, "Matched unprofiled ULP control: UNMEASURED", ha="right", transform=ax.transAxes, fontsize=8)
         if "fp64_fwd" in data and "fp64_vg" in data:
             labels.append("fp64-policy FWD − VG")
             values.append(abs(data["fp64_fwd"]["loss"] - data["fp64_vg"]["loss"]))

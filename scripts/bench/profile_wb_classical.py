@@ -68,6 +68,8 @@ def main(argv=None):
         p.error("convection ablation is compile-only")
     if a.fwd_ulp and a.mode != "fwd":
         p.error("ulp sensitivity is FWD only")
+    if a.fwd_ulp and a.capture_cuda:
+        p.error("ulp contrast must use unprofiled baseline and perturbation calls")
     if a.devices < 1 or a.repeats < 1 or a.adjoint_steps < 1:
         p.error("devices, repeats and adjoint-steps must be positive")
     # Apply the pinned runtime's NVIDIA defaults before distributed/PJRT
@@ -333,8 +335,9 @@ def main(argv=None):
                     return x
                 perturbed = jax.block_until_ready((jax.tree.map(next_ulp, ic), targets, forcing))
                 ulp_s, ulp_value = measure(compiled, (arr, perturbed), 1)
-                scene.update(ulp_loss=float(ulp_value), ulp_s=ulp_s[0],
-                             ulp_loss_delta=float(ulp_value) - scene["loss"])
+                repeat_s, repeat_value = measure(compiled, (arr, sample), 1)
+                scene.update(ulp_evidence(scene["loss"], float(ulp_value), float(repeat_value)),
+                             ulp_s=ulp_s[0], ulp_baseline_repeat_s=repeat_s[0])
             if a.mode == "vg":
                 scene["gradient_leaves"] = gradient_records(arr, result[1])
                 scene["nonfinite_grad_arrays"] = sum(not r["finite"] for r in scene["gradient_leaves"])
@@ -366,6 +369,19 @@ def gradient_records(params, grads):
                  dtype=str(x.dtype), finite=bool(jnp.all(jnp.isfinite(x))),
                  nonzero=bool(jnp.any(x != 0)), max_abs=float(jnp.max(jnp.abs(x))))
             for i, (path, x) in enumerate(g)]
+
+
+def ulp_evidence(baseline, perturbed, repeated_baseline):
+    """One fixed executable, no profiler: expose baseline drift rather than hide it."""
+    import math
+    if not all(math.isfinite(x) for x in (baseline, perturbed, repeated_baseline)):
+        raise ValueError("nonfinite ULP control value")
+    return dict(ulp_protocol="unprofiled_baseline_and_perturbation",
+                ulp_baseline_loss=baseline, ulp_loss=perturbed,
+                ulp_loss_delta=perturbed-baseline,
+                ulp_baseline_repeat_loss=repeated_baseline,
+                ulp_baseline_repeat_delta=repeated_baseline-baseline,
+                ulp_repeatability_pass=repeated_baseline == baseline)
 
 
 def combine_gradient_scenes(profiles, expected_days=(0, 90, 181)):

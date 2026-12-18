@@ -179,3 +179,18 @@ validation; planted index-control shows an actual validation time disappears
 only under explicit opt-in. Build/check on CPU, then abstract GPU-program
 shape/data preflight on CPU before submitting remaining full-gradient scenes.
 Codex YES; Claude/GLM VOTE-PENDING for isolated root and exact preparation.
+
+## ULP protocol correction before final reporting
+
+The first full FWD record's baseline loss came from its captured call, while
+the perturbation was unprofiled. Its 0.0031949201834731156 difference is not
+accepted as an input-only causal contrast. The renderer must stop labeling
+legacy records as validated input sensitivity. Do not edit the raw record.
+Run the same full one-GPU January FWD without nsys/capture: unprofiled warm
+baseline, one-ulp IC perturbation, then identical unperturbed baseline again.
+Report baseline repeat drift and withhold input-only interpretation if it is
+nonzero; no invented tolerance. The probe refuses simultaneous capture and
+ULP flags. Planted baseline-drift/nonfinite controls must fire. New clean
+control expected0.4/capped1 GPU-hour, before startup trace, after remaining
+scenes. Codex YES; Claude/GLM VOTE-PENDING. This does not resolve full-fp64
+math: the authorized fallback remains separate from objective equivalence.
