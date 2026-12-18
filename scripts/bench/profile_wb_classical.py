@@ -181,7 +181,13 @@ def main(argv=None):
                   scored_leads=list(leads[:n_segs]),
                   forecast_steps=steps * (leads[n_segs - 1] // leads[0]))
     t0 = time.perf_counter()
-    make_seg(params)  # Existing probe's table warmup, outside all traces.
+    warm_seg = make_seg(params)  # Existing table warmup, outside all traces.
+    if hasattr(warm_seg, "dycore_config"):
+        report["resolved_dycore_config"] = warm_seg.dycore_config._asdict()
+    report["sigma_arrays"] = {
+        name: dict(dtype=str(getattr(sigma, name).dtype),
+                   values=np.asarray(getattr(sigma, name)).tolist())
+        for name in ("sigma_half", "sigma_full", "dsigma")}
     report["table_warmup_s"] = time.perf_counter() - t0
     arr, static = eqx.partition(params, eqx.is_inexact_array)
     if a.fp64:

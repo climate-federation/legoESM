@@ -1408,6 +1408,9 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
         eqx.filter_value_and_grad (buffer-donation doctrine)."""
 
         def __init__(self, physics_fn):
+            self.dycore_name = dycore
+            self.dycore_config = (pe_config if dycore == "spectral_pe"
+                                  else speedy_context[1])
             # The classical factory returns (non_rad_fn, rad_fn) under
             # split_rad; every other mode returns one callable.
             if split_rad_interval is not None:
