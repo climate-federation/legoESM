@@ -1142,6 +1142,19 @@ def test_sea_ice_flux_split_flag_flows_to_config():
         assert cfg.sea_ice_flux_split is want
 
 
+def test_sea_ice_tile_law_flag_flows_to_config():
+    """--sea-ice-tile-law round-trip; unset = the experiment default."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    cfg_default = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert cfg_default.sea_ice_tile_law == ExperimentConfig().sea_ice_tile_law
+    for want in ("ocean", "tiled", "ice_most"):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", "--sea-ice-tile-law", want]), parser))
+        assert cfg.sea_ice_tile_law == want
+
+
 def test_land_surface_scheme_validate_strict_rejects_unknown():
     """validate_strict() rejects an unknown surface scheme (dispatch hardening —
     a typo must fail early, not silently fall through in model_driver)."""
