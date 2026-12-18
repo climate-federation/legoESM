@@ -186,3 +186,119 @@ def test_unknown_dycore_raises(case):
     with pytest.raises(ValueError, match='unknown WB spectral dycore'):
         spectral_rollout(case[4], case[5], case[0], case[1],
                          SpectralPEConfig(), 1800., 1, dycore='speeedy')
+
+
+def test_real_cam6_coupled_budgets():
+    """The unchanged v9 physics factory, on a small grid, with source ledger.
+
+    Only the test's PhysicsState is extended with diagnostics; no source is
+    read back by physics or dynamics. All original physics fields pass through.
+    """
+    from collections import namedtuple
+    from pathlib import Path
+    from types import SimpleNamespace
+    import yaml
+    from legoesm import constants
+    from legoesm.core.conservation import WATER_MASS_SPECIES
+    from legoesm.core.field import Field
+    from legoesm.core.tracers import make_full_moisture_registry
+    from legoesm.training.scale_build import build_mode_components
+
+    set_policy(PrecisionPolicy.fp64())
+    yml = yaml.safe_load(Path('config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml').read_text())
+    yml['spectral'] = dict(yml['spectral'], n_max=3, dycore='speedy')
+    yml['classical'] = dict(yml['classical'], rrtmgp_compute_fp32=False)
+    cfg = SimpleNamespace(mode='physics', training_core='spectral', smoke=False,
+                          multi_step_hours=(6, 12))
+    _, grid, sigma, params, make_seg, _, dt = build_mode_components(cfg, yml)
+    seg = make_seg(params)
+    base, radiation = seg._physics_fn, seg._rad_fn
+    scfg = sp.SpeedyDycoreConfig(rgas=constants.R_d, akap=constants.kappa, grav=constants.g)
+    ops = sp.speedy_operators(grid, sigma, scfg)
+    shape = (grid.n_lat, grid.n_lon, sigma.n_levels)
+    state = sp.speedy_rest_state(grid, sigma, cfg=scfg)
+    state = state._replace(tracers={
+        info.name: Field(jnp.broadcast_to(0.005 * sigma.sigma_full**3, shape)
+                         if info.name == 'q_v' else jnp.zeros(shape),
+                         name=info.name, dims=('lat', 'lon', 'level'), units=info.units)
+        for info in make_full_moisture_registry(snow_number=True).tracers})
+    core0 = base.init_phys_state(grid.n_lat*grid.n_lon, sigma.n_levels)
+    cls = type(core0)
+    Ledger = namedtuple('Ledger', (*cls._fields, 'budget_sources', 'budget_calls'))
+    empty = {k: jnp.zeros((), jnp.float64) for k in state.tracers}
+    warm = int(getattr(radiation, '_wants_phys_state_ro', False))
+
+    def wrap(ps):
+        return Ledger(*ps, empty, jnp.zeros((), jnp.int32))
+
+    def unwrap(ps):
+        return cls(*ps[:len(cls._fields)])
+
+    def physics(st, g, s):
+        return base(st, g, s)
+
+    def entry(st, g, s, ps):
+        tend, new = base.with_phys_state(st, g, s, unwrap(ps))
+        sources, _, explicit = sp.speedy_physics_air_sources(tend, st, g, ops)
+        # CAM6's explicit pressure source must remain absent for this ledger;
+        # any future addition must be budgeted, never silently dropped.
+        explicit_norm = jnp.max(jnp.abs(explicit))
+        valid = ps.budget_calls >= warm
+        src = {k: ps.budget_sources[k] + jnp.where(
+            valid, dt*jnp.sum(sources[k]*g.grid_area[..., None])/scfg.grav, 0.)
+               + jnp.where(explicit_norm == 0., 0., jnp.nan)
+               for k in empty}
+        return tend, Ledger(*new, src, ps.budget_calls+1)
+
+    physics.with_phys_state = entry
+    physics.init_phys_state = lambda nc, nl: wrap(base.init_phys_state(nc, nl))
+    if hasattr(base, 'seed_phys_state'):
+        physics.seed_phys_state = lambda st, g, s: wrap(base.seed_phys_state(st, g, s))
+
+    def rad(st, g, s, **kw):
+        if kw.get('phys_state') is not None:
+            kw['phys_state'] = unwrap(kw['phys_state'])
+        return radiation(st, g, s, **kw)
+
+    rad._wants_phys_state_ro = bool(warm)
+    seg._physics_fn, seg._rad_fn = physics, rad
+    ncol = grid.n_lat*grid.n_lon
+    forcing = dict(T_sfc=jnp.full(ncol, 288.), sic=jnp.zeros(ncol),
+                   land_frac=jnp.zeros((grid.n_lat, grid.n_lon)),
+                   day_of_year=jnp.array(1.), seconds_of_day=jnp.array(0.))
+
+    def run(st):
+        return seg._roll(st, 1, forcing, return_phys_state=True, return_rad_tendency=True)
+
+    final, ps, _ = run(state)
+
+    def mass(st):
+        return {k: jnp.sum(w*grid.grid_area[..., None])/scfg.grav for k, w in
+                sp.speedy_tracer_mass(st, grid, sigma.dsigma).items()}
+
+    w0, w1 = mass(state), mass(final.curr)
+    air0 = sp.speedy_global_mass(state, grid, scfg)*jnp.sum(sigma.dsigma)
+    air1 = sp.speedy_global_mass(final.curr, grid, scfg)*jnp.sum(sigma.dsigma)
+    water0 = sum(w0[k] for k in WATER_MASS_SPECIES)
+    water1 = sum(w1[k] for k in WATER_MASS_SPECIES)
+    dry_residual = float(((air1-water1)-(air0-water0))/air0)
+    vapor_source = ps.budget_sources['q_v']
+    reservoir = jnp.sum(final.reservoir['q_v']*grid.grid_area)/scfg.grav
+    vapor_residual = float((w1['q_v']+reservoir-w0['q_v']-vapor_source)/w0['q_v'])
+    record = dict(dry_mass_residual_relative=dry_residual,
+                  vapor_mass_residual_relative=vapor_residual,
+                  vapor_physics_source_kg=float(vapor_source),
+                  tracer_substeps_needed=float(final.tracer_substeps_needed),
+                  tracer_sink_deficit_Pa=float(final.tracer_sink_deficit),
+                  scope='v9 CAM6 factory, T3/L32, fp64, one 1800 s startup; synthetic moist IC')
+    print('WB_SPEEDY_REAL_CAM6_BUDGET', json.dumps(record), flush=True)
+    if os.environ.get('WB_TRIAL_TEST_JSON'):
+        Path(os.environ['WB_TRIAL_TEST_JSON']).with_name('cam6_budgets.json').write_text(
+            json.dumps(record, indent=2))
+    assert abs(dry_residual) < 1e-13
+    assert abs(vapor_residual) < 1e-13
+    assert float(vapor_source) != 0
+    assert final.tracer_sink_deficit == 0.
+    assert final.tracer_substeps_needed <= scfg.tracer_substeps
+    with pytest.raises(AssertionError):
+        assert abs(float((w1['q_v']+reservoir-w0['q_v'])/w0['q_v'])) < 1e-13
