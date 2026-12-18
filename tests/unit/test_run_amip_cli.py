@@ -3257,8 +3257,8 @@ def test_multicontroller_requires_enable_latlon_spmd(capsys):
     BEFORE any device work (it is only the route-B transport for that lane)."""
     from scripts.run.run_amip import main
     with pytest.raises(SystemExit):
-        main(["--grid-type", "latlon", "--dataset", "analytical",
-              "--multicontroller"])
+        main(["--ic", "default", "--grid-type", "latlon",
+              "--dataset", "analytical", "--multicontroller"])
     assert "requires --enable-latlon-spmd" in capsys.readouterr().err
 
 
@@ -4527,7 +4527,8 @@ def test_hard_saturation_adjustment_requires_a_guarded_scheme():
     parser = build_arg_parser()
     assert set(HARD_SAT_GUARD_EXEMPT) == {"sdm", "fast_sbm", "none", "kessler",
                                           "seifert_beheng", "thompson",
-                                          "ifs_cloudsc", "sundqvist"}
+                                          "ifs_cloudsc", "sundqvist",
+                                          "icon_graupel", "icon_aes_graupel"}
     for micro in sorted(HARD_SAT_GUARD_EXEMPT):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args([
             "--dataset", "analytical", "--microphysics", micro,
@@ -4924,6 +4925,15 @@ def test_fv3_duo_windows_flags_round_trip_and_validate():
     assert cfg.dycore.fv3_duo_windows == 2
     assert cfg.dycore.fv3_duo_window_pad == 5
     cfg.validate_strict()
+
+
+def test_w_limiter_heat_return_cli_and_production():
+    assert _fv3_duo_cfg([]).dycore.w_limiter_heat_return is True
+    assert _fv3_duo_cfg(["--no-w-limiter-heat-return"]).dycore.w_limiter_heat_return is False
+    assert _fv3_duo_cfg(["--w-limiter-heat-return"]).dycore.w_limiter_heat_return is True
+    for name in ("amip_production_fv3duo_c24.yaml", "amip_production_fv3duo_c48.yaml"):
+        fields = _resolved_deck_fields(_repo_root()/"config"/"amip"/name)
+        assert fields["dycore.w_limiter_heat_return"] is True
 
 
 def test_fv3_duo_fill_flag_round_trips_and_validates():
@@ -5576,6 +5586,7 @@ _DUO_DECK_OWN_ROWS = frozenset({
     "dycore.fv3_duo_sponge_layers", "dycore.fv3_duo_sponge_factor",
     "dycore.fv3_duo_sponge_d2_top", "dycore.fv3_duo_nord",
     "dycore.fv3_duo_d4_bg", "dycore.fv3_duo_fill",
+    "dycore.w_limiter_heat_return",  # #2857: production explicitly selects True
     "dycore.mpas_sponge_del2_top_layers", "dycore.mpas_sponge_del2_top_factor",
     "dycore.mpas_div_damp4_scale", "dycore.mpas_vert_advection_scheme",
     "mpas_qv_smooth_del4_m4s",
@@ -6248,7 +6259,8 @@ def test_production_deck_selects_log_form_vapour_filter():
     assert cfg.dycore.mpas_vert4_flux_form_tracers == ()
 
 
-_DRY_BASE = ["--grid-type", "latlon", "--dataset", "analytical", "--dry-run"]
+_DRY_BASE = ["--ic", "default", "--grid-type", "latlon",
+             "--dataset", "analytical", "--dry-run"]
 
 
 def test_dry_run_reports_missing_input_and_returns_1(tmp_path, capsys):
@@ -6314,7 +6326,8 @@ def test_dry_run_keeps_aimip_spectral_refusal(tmp_path):
     from scripts.run.run_amip import main
     gone = str(tmp_path / "no_such_aimip.eqx")
     with pytest.raises(SystemExit, match="AIMIP-classical forces tiedtke"):
-        main(["--grid-type", "gaussian", "--discretization", "spectral",
+        main(["--ic", "default", "--grid-type", "gaussian",
+              "--discretization", "spectral",
               "--dataset", "analytical", "--dry-run",
               "--aimip-classical-checkpoint", gone])
 
@@ -7105,3 +7118,78 @@ def test_latlon_default_convection_is_kain_fritsch():
     assert conv(["--grid-type", "latlon"], config_keys={"convection"}) == "tiedtke"
     assert conv(["--grid-type", "latlon"], pass_argv=False) == "tiedtke"
     assert conv(["--grid-type", "cubed_sphere"]) == "tiedtke"
+
+
+def test_minor_halogen_flags_reach_rrtmgp():
+    """--hcfc22/ccl4/cf4-pptv flow to the RRTMGP config; unset = the former
+    present-day constants (240 / 75 / 85 pptv)."""
+    from legoesm.driver.physics_pipeline import rrtmgp_config_from_experiment
+
+    parser = build_arg_parser()
+
+    def rad(argv):
+        r = rrtmgp_config_from_experiment(build_config_from_args(_postprocess_args(
+            parser.parse_args(["--dataset", "analytical", *argv]), parser)))
+        return r.hcfc22_pptv, r.ccl4_pptv, r.cf4_pptv, r.cfc11_pptv, r.cfc12_pptv
+
+    assert rad([]) == (240.0, 75.0, 85.0, 220.0, 500.0)
+    assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025", "--cf4-pptv", "34.05",
+                "--cfc11-pptv", "1.5", "--cfc12-pptv", "3"]) == (0.0, 0.025, 34.05, 1.5, 3.0)
+
+
+def test_amip_main_requires_explicit_initial_state(monkeypatch, tmp_path, capsys):
+    """The real entrypoint refuses omission before setup; CLI/YAML choose IC.
+
+    Intentional smoke starts remain available, including restart setup. This
+    test must fail with the production unset sentinel or refusal removed.
+    """
+    from scripts.run import run_amip
+
+    selected = []
+
+    def stop_before_setup(args, parser, argv):
+        selected.append((args.ic, args.ic_path))
+        raise RuntimeError("IC selected before setup")
+
+    monkeypatch.setattr(run_amip, "_resolve_land_model", stop_before_setup)
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("dataset: analytical\n")
+    null_ic = tmp_path / "null.yaml"
+    null_ic.write_text("ic: null\n")
+    # Neither temperature/humidity tweaks, a path alone, nor a checkpoint
+    # chooses the IC that setup seeds before checkpoint restoration.
+    for implicit in ([], ["--t-init", "290"], ["--rh-init", "0.5"],
+                     ["--ic-path", "era5.zarr"],
+                     ["--restart-from", "checkpoint.npz"],
+                     ["--config", str(empty)], ["--config", str(null_ic)]):
+        with pytest.raises(SystemExit) as exc:
+            run_amip.main(implicit)
+        assert exc.value.code == 2
+        assert "requires an explicit initial-state selection" in capsys.readouterr().err
+        assert not selected
+
+    # main(None) is the shell path, not an empty argv supplied by a caller.
+    monkeypatch.setattr(sys, "argv", ["run_amip.py", "--dataset", "analytical"])
+    with pytest.raises(SystemExit) as exc:
+        run_amip.main()
+    assert exc.value.code == 2
+    assert "requires an explicit initial-state selection" in capsys.readouterr().err
+    assert not selected
+
+    base = tmp_path / "base.yaml"
+    base.write_text("ic: standard\n")
+    deck = tmp_path / "deck.yaml"
+    deck.write_text("include: base.yaml\n")
+    production = _repo_root() / "config" / "amip" / "amip_production.yaml"
+    for explicit, want in (
+        (["--ic", "default"], ("default", "")),
+        (["--ic=standard"], ("standard", "")),
+        (["--ic", "era5", "--ic-path", "era5.zarr"], ("era5", "era5.zarr")),
+        (["--restart-from", "checkpoint.npz", "--ic", "default"], ("default", "")),
+        (["--config", str(deck)], ("standard", "")),
+        (["--config", str(production)], ("era5", "")),
+        (["--config", str(deck), "--ic", "default"], ("default", "")),
+    ):
+        with pytest.raises(RuntimeError, match="IC selected before setup"):
+            run_amip.main(explicit)
+        assert selected.pop() == want

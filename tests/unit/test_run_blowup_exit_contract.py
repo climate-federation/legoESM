@@ -76,6 +76,7 @@ def test_blowup_writes_no_final_checkpoint(tmp_path):
         run_status="BLOWUP at day 515: temperature out of physical bounds",
         t_jit=0.0, t_start=0.0, n_steps_total=630720,
         START_DAY=730.0, N_DAYS=365.0, checkpoint_interval=17280,
+        end_day=1095.0,
     )
     fake.save_checkpoint.assert_not_called()
     assert status.startswith("BLOWUP")            # status propagated intact
@@ -91,6 +92,7 @@ def test_completed_writes_the_final_checkpoint(tmp_path):
         run_status="COMPLETED",
         t_jit=0.0, t_start=0.0, n_steps_total=17280,
         START_DAY=0.0, N_DAYS=10.0, checkpoint_interval=17280,
+        end_day=10.0,
     )
     fake.save_checkpoint.assert_called_once_with(17280, 10.0)  # START_DAY + N_DAYS
 
@@ -102,6 +104,7 @@ def test_disabled_checkpointing_writes_nothing_even_when_completed(tmp_path):
         fake, run_status="COMPLETED",
         t_jit=0.0, t_start=0.0, n_steps_total=100,
         START_DAY=0.0, N_DAYS=1.0, checkpoint_interval=0,
+        end_day=1.0,
     )
     fake.save_checkpoint.assert_not_called()
 
@@ -119,6 +122,7 @@ def test_coupled_final_checkpoint_routes_through_callback(tmp_path):
         fake, run_status="COMPLETED",
         t_jit=0.0, t_start=0.0, n_steps_total=17280,
         START_DAY=0.0, N_DAYS=10.0, checkpoint_interval=17280,
+        end_day=10.0,
     )
     coupled_ckpt.assert_called_once_with(17280, 10.0)
     fake.save_checkpoint.assert_not_called()
@@ -133,6 +137,7 @@ def test_coupled_blowup_writes_no_final_checkpoint_either(tmp_path):
         fake, run_status="BLOWUP at day 515: temperature out of physical bounds",
         t_jit=0.0, t_start=0.0, n_steps_total=630720,
         START_DAY=730.0, N_DAYS=365.0, checkpoint_interval=17280,
+        end_day=1095.0,
     )
     coupled_ckpt.assert_not_called()
     fake.save_checkpoint.assert_not_called()
@@ -150,6 +155,7 @@ def test_coupled_callback_bypassed_under_mpi(tmp_path):
         fake, run_status="COMPLETED",
         t_jit=0.0, t_start=0.0, n_steps_total=17280,
         START_DAY=0.0, N_DAYS=10.0, checkpoint_interval=17280,
+        end_day=10.0,
     )
     coupled_ckpt.assert_not_called()
     fake.save_checkpoint.assert_called_once_with(17280, 10.0)

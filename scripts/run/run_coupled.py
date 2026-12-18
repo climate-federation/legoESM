@@ -1012,10 +1012,12 @@ def build_parser():
     parser.add_argument("--ocean-H-max", type=float, default=5500.0,
                         help="Max ocean depth [m] (--ocean dynamic)")
     parser.add_argument("--ocean-ic", default="rest",
-                        choices=["rest", "woa", "qobs"],
+                        choices=["rest", "woa", "qobs", "deepmip_eocene"],
                         help="3D ocean initial condition (--ocean dynamic): "
                              "'rest' = idealized aquaplanet rest state; 'qobs' = "
-                             "rest with the APE Qobs SST profile (MPAS ocean); 'woa' = "
+                             "rest with the APE Qobs SST profile (MPAS ocean); "
+                             "'deepmip_eocene' = DeepMIP Eocene warm deep ocean "
+                             "(Lunt et al. 2026 Sect. 2.4; MPAS ocean); 'woa' = "
                              "WOA18 reanalysis T/S + WOA-derived continents "
                              "(realistic cold start; f_land co-derived from the "
                              "same ocean mask, land tile enabled)")
@@ -1110,7 +1112,8 @@ def build_parser():
 # bare-scheme compile; the full nlev=20 stack crashes). Warm-rain kessler
 # stays well under the limit and gives the same equator-to-pole SST structure.
 _SPECTRAL_HEAVY_MICRO = frozenset(
-    {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm"})
+    {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm",
+     "icon_graupel", "icon_aes_graupel"})
 
 def resolve_coupled_microphysics(grid: str, microphysics: str | None):
     """Resolve the per-grid microphysics default for a coupled run.
@@ -1345,8 +1348,8 @@ def main(argv=None, *, build_only=False):
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-tracer-dt-level-ratio is wired for the MPAS "
                          "dynamic ocean only (--ocean dynamic --grid voronoi).")
-    if args.ocean != "dynamic" and args.ocean_ic == "qobs":
-        raise SystemExit("--ocean-ic qobs starts the 3-D ocean; it needs --ocean dynamic.")
+    if args.ocean != "dynamic" and args.ocean_ic in ("qobs", "deepmip_eocene"):
+        raise SystemExit(f"--ocean-ic {args.ocean_ic} starts the 3-D ocean; it needs --ocean dynamic.")
     if args.ocean == "dynamic":
         # Prognostic 3D LatLonCGridOceanModel.  Grid configurations:
         #   * SHARED lat-lon (default): the ocean lives on the atmosphere's
@@ -1395,13 +1398,13 @@ def main(argv=None, *, build_only=False):
             # cold start is wired (a WOA cold start on the unstructured mesh —
             # woa_ocean_mask/partial cells — is a follow-up).  ocean_config and
             # ocean_ic='woa' are lat-lon-only.
-            if args.ocean_ic not in ("rest", "qobs"):
+            if args.ocean_ic not in ("rest", "qobs", "deepmip_eocene"):
                 raise SystemExit(
                     "--ocean dynamic --grid voronoi is wired for the stratified "
-                    "rest cold starts only (--ocean-ic rest|qobs); the WOA cold "
+                    "rest cold starts only (--ocean-ic rest|qobs|deepmip_eocene); the WOA cold "
                     "start on the MPAS Voronoi mesh is a follow-up.")
-        elif args.ocean_ic == "qobs":
-            raise SystemExit("--ocean-ic qobs is wired for the MPAS ocean "
+        elif args.ocean_ic in ("qobs", "deepmip_eocene"):
+            raise SystemExit(f"--ocean-ic {args.ocean_ic} is wired for the MPAS ocean "
                              "(--grid voronoi) only.")
         else:
             from legoesm.ocean.state import LatLonCGridOceanConfig

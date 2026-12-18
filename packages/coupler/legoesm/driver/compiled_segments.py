@@ -1872,6 +1872,25 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     else:
         _led_step = None
 
+    # Physics momentum tendencies (turbulence surface stress, GWD, ...): the
+    # same Euler increment the per-step lane adds before Rayleigh friction.
+    # Cell-centre INCREMENTS; ``lift_wind_increment(du, dv, u_face, v_face,
+    # u_cc, v_cc, p_s) -> (du', dv', dT | None)`` maps them onto the carried
+    # staggering (persistent-D cube / C-grid lat-lon), identity otherwise.
+    # The lat-lon C-grid lift returns the heating that closes energy against
+    # the carried face KE (#2862); it is a cell->face representation term,
+    # added after the ledger snapshots (not a scheme row).
+    if phys_out.du_dt is not None:
+        _du = statics.dt * phys_out.du_dt
+        _dv = statics.dt * phys_out.dv_dt
+        if lift_wind_increment is not None:
+            _du, _dv, _dT_lift = lift_wind_increment(
+                _du, _dv, u_new, v_new, u_cc, v_cc, p_s_new)
+            if _dT_lift is not None:
+                T_upd = T_upd + _dT_lift.astype(T_upd.dtype)
+        u_new = u_new + _du
+        v_new = v_new + _dv
+
     # --- Accumulate precipitation ---
     precip_step = phys_out.precip if hasattr(phys_out, 'precip') else jnp.zeros_like(p_s_new)
     precip_accum = carry.precip_accum + precip_step * statics.dt
@@ -1901,17 +1920,6 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # off, so accum stays zero).
     sw_up_toa_clr_accum = carry.sw_up_toa_clr_accum + held_new[6] * statics.dt
     lw_up_toa_clr_accum = carry.lw_up_toa_clr_accum + held_new[7] * statics.dt
-
-    # Physics momentum tendencies (turbulence surface stress, GWD, ...): the
-    # same Euler increment the per-step lane adds before Rayleigh friction.
-    # Cell-centre tendencies; ``lift_wind_increment`` maps them onto the
-    # carried staggering (persistent-D cube lane), identity otherwise.
-    if phys_out.du_dt is not None:
-        _du, _dv = phys_out.du_dt, phys_out.dv_dt
-        if lift_wind_increment is not None:
-            _du, _dv = lift_wind_increment(_du, _dv)
-        u_new = u_new + statics.dt * _du
-        v_new = v_new + statics.dt * _dv
 
     return _SplitStepLocals(
         u_new=u_new, v_new=v_new, p_s_new=p_s_phys,
@@ -2459,13 +2467,13 @@ def build_segment_fn(
     # fixer is strictly stronger (anchored to ``carry.target_mass``).
     _dynamics_model = dycore_without_inner_mass_fixer(model) if fix_mass else model
 
-    def _lift_cgrid_increment(du_cell, dv_cell):
-        # The dycore's own physics-increment lift (interpolators + polar
-        # filter) and pole wall; walling the increment walls the sum because
-        # the carried pole v-faces are already zero.
-        du_f, dv_f = _dynamics_model.lift_wind_increment(
-            du_cell, dv_cell, own_polar_masks=True)
-        return du_f, _dynamics_model.wall_v(dv_f)
+    def _lift_cgrid_increment(du_cell, dv_cell, u_f, v_f, u_c, v_c, p_s):
+        # The dycore's own physics-increment lift (mass-weighted, polar
+        # filter, pole wall, face-KE heating; #2862); walling the increment
+        # walls the sum because the carried pole v-faces are already zero.
+        return _dynamics_model.lift_wind_increment(
+            du_cell, dv_cell, u_f, v_f, p_s, u_cell=u_c, v_cell=v_c,
+            own_polar_masks=True)
 
     def _make_single_step(forcing: SegmentForcing, step_fn=None):
         """Create the scan body closed over a specific forcing pytree.
@@ -2994,8 +3002,8 @@ def build_segment_fn(
                            "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn},
                     u_cc=u_cc, v_cc=v_cc,
                     lift_wind_increment=(
-                        (lambda du, dv: center_to_dgrid_vector(
-                            du, dv, _dynamics_model.cdgrid))
+                        (lambda du, dv, *_: (*center_to_dgrid_vector(
+                            du, dv, _dynamics_model.cdgrid), None))
                         if persistent_dgrid else
                         _lift_cgrid_increment if persistent_cgrid else None))
 
