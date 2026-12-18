@@ -56,6 +56,8 @@ def main(argv=None):
     p.add_argument("--fwd", type=Path)
     p.add_argument("--vg", type=Path)
     p.add_argument("--kernels", type=Path)
+    p.add_argument("--legacy-kernel-taxonomy", action="store_true",
+                   help="visibly qualify old censuses that omit extracted ZM helpers")
     p.add_argument("--dycore", type=Path)
     p.add_argument("--setup", type=Path)
     p.add_argument("--out", type=Path, required=True)
@@ -153,7 +155,8 @@ def main(argv=None):
         axes[1].set_xlim(0, stacked_upper_limit(left))
         axes[1].legend(title="Compiler metadata direction", fontsize=8)
     axes[1].set_title("Upper bounds exclude FFT/BLAS/communication; not seconds", fontsize=9)
-    fig.suptitle(f"Component evidence — {stamp}\nn={int(kernels is not None)} compiled loss programs; historical sample count unknown",
+    taxonomy_note = "; legacy ZM helper labels incomplete" if a.legacy_kernel_taxonomy else ""
+    fig.suptitle(f"Component evidence — {stamp}\nn={int(kernels is not None)} compiled loss programs; historical sample count unknown{taxonomy_note}",
                  fontsize=10)
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     fig.savefig(a.out / "component_comparison.png", dpi=150, metadata=png_metadata)
