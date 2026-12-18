@@ -15,15 +15,16 @@ ROOT=${3:?artifacts}
 PREP=${4:?preparation job}
 FORECAST=${5:?forecast job}
 PROBE=${6:?verified immutable run probe}
+EVALUATION=${7:?frozen evaluation package root}
 PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
 cd "$MODEL"
-export PYTHONPATH="$(ls -d "$MODEL"/packages/*/ | tr '\n' ':')$MODEL/src:$INSTRUMENT:$MODEL"
+export PYTHONPATH="$(ls -d "$MODEL"/packages/*/ | tr '\n' ':')$MODEL/src:$EVALUATION:$MODEL"
 export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1
 export JAX_ENABLE_COMPILATION_CACHE=false LEGOESM_JIT_CACHE_DIR="" MPLCONFIGDIR="$ROOT/matplotlib"
 "$PY" "$PROBE" --mode merge --cases "$ROOT/forecast_cases_$PREP" \
  --results "$ROOT/forecasts_$FORECAST" --out "$ROOT/forecasts_summary.json"
 cd "$INSTRUMENT"
-export PYTHONPATH="$(ls -d "$INSTRUMENT"/packages/*/ | tr '\n' ':')$INSTRUMENT/src:$INSTRUMENT"
+export PYTHONPATH="$(ls -d "$INSTRUMENT"/packages/*/ | tr '\n' ':')$INSTRUMENT/src:$EVALUATION:$INSTRUMENT"
 SHA=$(git rev-parse HEAD)
 "$PY" -m pytest -q -o addopts='' tests/bench/test_classical_profile_probes.py -k speedy_matched_vg
 "$PY" scripts/bench/audit_wb_synthesis_hlo.py --root /scratch/b/b381103/nrprof/profile4 --out "$ROOT/hlo_final.json"

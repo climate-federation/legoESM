@@ -15,7 +15,7 @@
 set -uo pipefail
 ulimit -c 0
 MODEL=${1:?frozen runtime}
-INSTRUMENT=${2:?evaluation checkout}
+EVALUATION=${2:?frozen evaluation package root}
 ROOT=${3:?artifacts}
 PREP=${4:?completed preparation job}
 SHA=${5:?frozen runtime SHA}
@@ -24,12 +24,13 @@ PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
 cd "$MODEL"
 test "$(git rev-parse HEAD)" = "$SHA" || exit 1
 test -z "$(git status --porcelain --untracked-files=no)" || exit 1
-export PYTHONPATH="$(ls -d "$MODEL"/packages/*/ | tr '\n' ':')$MODEL/src:$INSTRUMENT:$MODEL"
+export PYTHONPATH="$(ls -d "$MODEL"/packages/*/ | tr '\n' ':')$MODEL/src:$EVALUATION:$MODEL"
 export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_CLIENT_MEM_FRACTION=0.9
 unset XLA_PYTHON_CLIENT_MEM_FRACTION
 export LEGOESM_JIT_CACHE_DIR="" JAX_ENABLE_COMPILATION_CACHE=false PYTHONUNBUFFERED=1
 export XLA_FLAGS="--xla_gpu_autotune_level=0"
+printf 'WB_FORECAST_EVALUATION_SNAPSHOT %s\n' "$EVALUATION"
 OUT="$ROOT/forecasts_$SLURM_JOB_ID"
 mkdir -p "$OUT"
 for ARM in spectral_pe speedy; do

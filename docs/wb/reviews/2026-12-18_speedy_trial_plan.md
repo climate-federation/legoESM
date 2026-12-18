@@ -249,3 +249,12 @@ codec. Source/input/grid/physics/parameter/pool/clock comparisons remain intact.
 Codex YES; Claude/GLM VOTE-PENDING. Native VG nonfinite-gradient HOLD unchanged.
 Expected12/capped16GPUh for the corrected forecast allocation, restated before
 submission; the failed27s allocation remains in total cost.
+
+The codec evidence review also requires frozen evaluation dependencies over the
+long job. Archive the committed4662eb4e8c `evaluations/` tree, prefer that package
+in BOTH run/merge PYTHONPATHs, and fingerprint its files. `git diff` confirms no
+evaluation-file differences from preparation's1f377b3420 snapshot. Model physics
+stays frozen25ecaaa503; the standalone corrected run probe and evaluation
+snapshot are explicit, immutable inputs. This closes the mutable-instrument
+provenance gap without changing metrics, ICs or the original ERA5 artifact.
+Codex YES; Claude/GLM VOTE-PENDING.
