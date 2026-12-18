@@ -33,6 +33,23 @@ def main():
         fig.savefig(a.out / filename, dpi=160, metadata=metadata)
         plt.close(fig)
 
+    memory_records = [(k, data[k]) for k in ("failed1", "failed2", "vg")
+                      if k in data and "executable_memory_bytes" in data[k]]
+    if memory_records:
+        fig, ax = plt.subplots(figsize=(9, 4))
+        labels = {"failed1": "1 GPU: allocation failed", "failed2": "2 GPUs: pool failed",
+                  "vg": "2 GPUs: explicit 90% pool"}
+        values = [r["executable_memory_bytes"]["temp_size_in_bytes"] / 2**30
+                  for _, r in memory_records]
+        ax.barh([labels[k] for k, _ in memory_records], values, color=OKABE_ITO[:len(values)])
+        ax.axvline(80, color=OKABE_ITO[7], linestyle="--", label="physical device capacity")
+        ax.set_xlim(0, max(80, max(values)) * 1.12)
+        ax.set_xlabel("Required temporary buffer per device (GiB)")
+        for i, value in enumerate(values):
+            ax.text(value + .5, i, f"{value:.2f}", va="center")
+        ax.legend()
+        save(fig, "memory_capacity_diagnostics.png", "Physical capacity does not certify allocator fit; no timing comparison", f"{len(memory_records)} compiled programs")
+
     if "vg" in data:
         scenes = data["vg"]["scenes"]
         zeros = sorted({r["index"] for s in scenes for r in s["gradient_leaves"] if not r["nonzero"]})
