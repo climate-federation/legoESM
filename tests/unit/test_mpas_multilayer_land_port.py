@@ -857,13 +857,14 @@ def test_land_compute_precision_runs_land_in_fp64(monkeypatch, tmp_path,
     T_soil_dtype = d._land_ml_state.T_soil.dtype
     assert d.run() == "COMPLETED"
     assert seen, "land step never traced"
-    if want == jnp.float64:
-        assert all(f == want for f, _ in seen), seen
-    else:
-        # only the first trace: under JAX_ENABLE_X64 an fp32 MPAS run's
-        # atmosphere already turns float64 after step 1, switch or not
-        assert seen[0][0] == jnp.float32, seen
-    assert d._land_ml_state.T_soil.dtype == T_soil_dtype
+    assert all(f == want and s == want for f, s in seen), seen
+    assert d.state.T.data.dtype == jnp.float32
+    assert d._land_ml_state.T_soil.dtype == T_soil_dtype == jnp.float32
+    for path, leaf in jax.tree_util.tree_leaves_with_path(d._land_ml_state):
+        if hasattr(leaf, "dtype") and jnp.issubdtype(leaf.dtype, jnp.floating):
+            assert leaf.dtype == jnp.float32, (
+                f"land_ml{jax.tree_util.keystr(path)}: {leaf.dtype} != float32"
+            )
     assert np.all(np.isfinite(np.asarray(d._land_ml_state.T_soil)))
 
 
@@ -941,3 +942,168 @@ def test_setup_snaps_roundoff_land_fraction_to_one(monkeypatch, tmp_path):
     want = np.resize(np.array([1.0, 1.0, 0.5, 1e-16, 1.0]), f.shape)
     np.testing.assert_array_equal(f, want)
     assert np.all(1.0 - f[f > 0.9] == 0.0)
+
+
+_MPAS_LAND_FP32_CACHE_CHECK = r'''
+import json, sys
+import jax, jax.numpy as jnp, numpy as np
+from legoesm.driver.config import (
+    ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
+)
+from legoesm.driver.model_driver import ModelDriver
+import legoesm.land.clm_surface_map as clm
+import legoesm.grids.topography as topo
+
+def _fake_surface_map(path, lat_deg, lon_deg, *, vg_air_entry_m):
+    n = int(np.asarray(lat_deg).size)
+    pft = np.zeros((n, 17)); pft[:, 0] = 1.0
+    o = np.ones(n)
+    return dict(
+        pft_fractions=jnp.asarray(pft),
+        theta_wp=jnp.asarray(0.12 * o), theta_fc=jnp.asarray(0.30 * o),
+        glacier_frac=jnp.asarray(np.zeros(n)),
+        pct_sand=jnp.asarray(40.0 * o), pct_clay=jnp.asarray(20.0 * o),
+        theta_r=jnp.asarray(0.05 * o), theta_sat=jnp.asarray(0.45 * o),
+        alpha_vg=jnp.asarray(2.0 * o), n_vg=jnp.asarray(1.4 * o),
+        K_sat=jnp.asarray(1.0e-5 * o),
+    )
+
+clm.download_clm_surfdata = lambda *a, **k: "synthetic"
+clm.load_clm_surface = _fake_surface_map
+topo.load_land_fraction = (
+    lambda grid, path, *a, **k: jnp.full(jnp.asarray(grid.grid_lat).shape, 0.5)
+)
+
+out_dir, mode = sys.argv[1], sys.argv[2]
+beta_soil = mode != "policy_nobeta"
+sea_ice_split = True if beta_soil else None
+land_prec = "fp64" if mode == "land64_beta_split" else "policy"
+micro_prec = "fp64" if mode == "micro64_autox64" else "policy"
+
+cfg = ExperimentConfig(
+    grid=GridConfig(grid_type="mpas", resolution=2, nlev=5,
+                    vertical_coord="hybrid"),
+    dycore=DycoreConfig(discretization="mpas", dt=300.0),
+    output=OutputConfig(output_dir=out_dir, diag_days=0, checkpoint_days=0),
+    days=(3 * 300.0 + 1.0) / 86400.0,
+    dataset="analytical",
+    radiation="gray",
+    convection="none",
+    turbulence="clubb",
+    microphysics="kessler",
+    precision="fp32",
+    land_mask_path="synthetic.nc",
+    use_multilayer_land=True,
+    multilayer_n_layers=4,
+    multilayer_soil_depth=2.0,
+    land_surface_scheme="simple_seb",
+    land_params_refresh=False,
+    land_compute_precision=land_prec,
+    microphysics_compute_precision=micro_prec,
+    land_beta_soil=beta_soil,
+    sea_ice_flux_split=sea_ice_split,
+)
+d = ModelDriver(cfg, output_dir=out_dir)
+d.setup()
+if mode == "staged_f64_ckpt":
+    aux = {}
+    for f, v in d._land_ml_state._asdict().items():
+        if v is not None:
+            aux[f"land_ml_{f}"] = np.asarray(v, dtype=np.float64)
+    d._carry_aux = aux
+    d._restore_land_ml_from_carry_aux()
+    ncell = int(d.state.T.data.shape[0])
+    d._carry_aux = {
+        "land_win_n": np.asarray(0, dtype=np.int64),
+        "land_held_T_skin": np.full(ncell, 290.0, dtype=np.float64),
+        "land_held_albedo": np.full(ncell, 0.2, dtype=np.float64),
+        "land_held_qsfc_last": np.full(ncell, 0.005, dtype=np.float64),
+        "land_held_qsfc": np.full(ncell, 0.005, dtype=np.float64),
+        "land_held_shflx": np.zeros(ncell, dtype=np.float64),
+        "land_held_lhflx": np.zeros(ncell, dtype=np.float64),
+        "land_held_evap": np.zeros(ncell, dtype=np.float64),
+        "land_held_beta": np.full(ncell, 0.5, dtype=np.float64),
+    }
+
+def _f64_leaves(tree):
+    return sorted(
+        jax.tree_util.keystr(p)
+        for p, v in jax.tree_util.tree_leaves_with_path(tree)
+        if hasattr(v, "dtype") and str(v.dtype) == "float64"
+    )
+
+init_land_f64 = _f64_leaves(d._land_ml_state)
+status = d.run()
+end_land_f64 = _f64_leaves(d._land_ml_state)
+ps = d.model._phys_state
+print("RESULT " + json.dumps({
+    "status": status,
+    "x64": bool(jax.config.jax_enable_x64),
+    "T_dtype": str(d.state.T.data.dtype),
+    "u_dtype": str(d.state.u.data.dtype),
+    "ps_dtype": str(d.state.p_s.data.dtype),
+    "rad_h_dtype": str(ps.rad_heating.dtype),
+    "pblh_dtype": str(ps.pblh.dtype),
+    "ice_skin_dtype": str(d._ice_T_skin.dtype),
+    "init_land_f64": init_land_f64,
+    "end_land_f64": end_land_f64,
+}))
+'''
+
+
+@pytest.mark.parametrize("mode, env_x64", [
+    ("policy_nobeta", "1"),
+    ("policy_beta_split", "1"),
+    ("land64_beta_split", "1"),
+    ("micro64_autox64", "0"),
+    ("staged_f64_ckpt", "1"),
+])
+def test_mpas_multilayer_land_fp32_storage_dtype_no_recompile(
+    tmp_path, mode, env_x64
+):
+    """Under x64-enabled fp32 MPAS runs (including microphysics_compute_precision='fp64'
+    enabling x64 automatically and staged float64 land checkpoint restores via
+    _carry_aux), multilayer land state, beta_soil, and step outputs must stay
+    in float32 storage dtype so the atmosphere does not promote to float64 and
+    the jitted step/land/surface functions each trace once."""
+    import json
+    import re
+    import subprocess
+    import sys
+
+    out = tmp_path / mode
+    out.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("SLURM_", "PMI", "PMIX", "OMPI_"))}
+    env.update(
+        JAX_ENABLE_X64=env_x64,
+        JAX_PLATFORMS="cpu",
+        JAX_EXPLAIN_CACHE_MISSES="1",
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", _MPAS_LAND_FP32_CACHE_CHECK, str(out), mode],
+        env=env, capture_output=True, text=True, timeout=600,
+    )
+    combined = r.stdout + "\n" + r.stderr
+    assert r.returncode == 0, combined[-3000:]
+    res = json.loads(r.stdout.split("RESULT ", 1)[1].splitlines()[0])
+
+    def _miss_count(fn_name: str) -> int:
+        pat = (rf"(?:never seen function:\s+{re.escape(fn_name)}\b"
+               rf"|for {re.escape(fn_name)} defined at)")
+        return len(re.findall(pat, combined))
+
+    assert res["status"] == "COMPLETED"
+    assert res["x64"] is True
+    assert res["T_dtype"] == "float32"
+    assert res["u_dtype"] == "float32"
+    assert res["ps_dtype"] == "float32"
+    assert res["rad_h_dtype"] == "float32"
+    assert res["pblh_dtype"] == "float32"
+    assert res["ice_skin_dtype"] == "float32"
+    assert res["init_land_f64"] == []
+    assert res["end_land_f64"] == []
+    assert _miss_count("_step_jit") == 1, combined[-3000:]
+    assert _miss_count("_land_step") == 1, combined[-3000:]
+    assert _miss_count("mpas_surface_anchors") == 1, combined[-3000:]
+    assert _miss_count("advance_ice_skin") == 1, combined[-3000:]

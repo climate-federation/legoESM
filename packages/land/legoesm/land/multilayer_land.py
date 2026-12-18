@@ -2572,6 +2572,7 @@ def init_multilayer_land_state(
     T_init: float = 280.0,  # coeff-ok: initial condition (default land skin/soil temperature)
     theta_init: float | None = None,
     TgC_init: float | None = None,
+    dtype=None,
 ) -> MultiLayerLandState:
     """Create initial multi-layer land state.
 
@@ -2596,6 +2597,12 @@ def init_multilayer_land_state(
         instantaneous ``forcing.T_lowest - 273.15``).  Pass a numerical
         value (typically ``T_init - 273.15``) to enable the in-state
         EMA accumulator.
+    dtype : jnp.dtype or None
+        Optional explicit floating-point storage dtype for all state arrays.
+        When ``None`` (default), ``T_soil`` and ``theta_soil`` preserve
+        explicit floating input dtypes (promoting non-floating inputs such as
+        integer Kelvin temperatures to the active default float dtype) and
+        auxiliary zero-initialized fields match ``T_soil.dtype``.
 
     Returns
     -------
@@ -2608,16 +2615,43 @@ def init_multilayer_land_state(
     if theta_init is None:
         theta_init = 0.5 * config.hydraulics.theta_sat
 
+    _dtype = None
+    if dtype is not None:
+        _dtype = jnp.dtype(dtype)
+        if not jnp.issubdtype(_dtype, jnp.floating):
+            raise ValueError(
+                "init_multilayer_land_state dtype must be a floating-point "
+                f"dtype, got {_dtype!r}."
+            )
+    _default_float = jnp.asarray(0.0).dtype
+
     # T_init may be a scalar (uniform column, legacy) or a per-column (ncol,)
     # array (spatial warm start, e.g. lat-varying near-surface air T) — #671.
+    # Promote non-floating inputs (e.g. integer Kelvin T_init=280) to the
+    # active default floating dtype so auxiliary water/snow/TgC stores never
+    # inherit an integer dtype and truncate fractional updates.
     _T = jnp.asarray(T_init)
+    if _dtype is not None:
+        _T = _T.astype(_dtype)
+    elif not jnp.issubdtype(_T.dtype, jnp.floating):
+        _T = _T.astype(_default_float)
+    else:
+        _T = _T.astype(_T.dtype)
     if _T.ndim == 0:
-        T_soil = jnp.full((ncol, nlayers), T_init)
+        T_soil = jnp.full((ncol, nlayers), _T, dtype=_T.dtype)
     else:
         T_soil = jnp.broadcast_to(_T.reshape(ncol, 1), (ncol, nlayers))
+    _state_dtype = T_soil.dtype
     # broadcast_to (not full) so a PER-COLUMN theta_init (ncol,1) from a spatial
     # theta_sat works; scalar theta_init broadcasts identically.
-    theta_soil = jnp.broadcast_to(jnp.asarray(theta_init), (ncol, nlayers))
+    _theta = jnp.asarray(theta_init)
+    if _dtype is not None:
+        _theta = _theta.astype(_dtype)
+    elif not jnp.issubdtype(_theta.dtype, jnp.floating):
+        _theta = _theta.astype(_default_float)
+    else:
+        _theta = _theta.astype(_theta.dtype)
+    theta_soil = jnp.broadcast_to(_theta, (ncol, nlayers))
     # The solver cannot retain water below this curve point. Refuse the IC
     # instead of allowing its first floor clamp to create unbudgeted water.
     # Compared in the STORED dtype: a float32 state cannot hold the float64
@@ -2642,10 +2676,11 @@ def init_multilayer_land_state(
             raise ValueError(
                 f"{message} Minimum theta_init={float(jnp.min(theta_soil)):.9g}, "
                 f"maximum required floor={float(jnp.max(theta_floor)):.9g}.")
-    psi_soil = psi_from_theta(theta_soil, config.hydraulics)
+    psi_soil = psi_from_theta(theta_soil, config.hydraulics).astype(
+        theta_soil.dtype)
 
     if TgC_init is not None:
-        TgC = jnp.full(ncol, TgC_init)
+        TgC = jnp.full(ncol, TgC_init, dtype=_state_dtype)
     else:
         TgC = None
 
@@ -2654,10 +2689,9 @@ def init_multilayer_land_state(
     # soil dtype so the banded fields do not start float32 under a float64 state.
     if config.elev_bands is not None:
         _nb = config.elev_bands.band_dz.shape[-1]
-        _bdt = T_soil.dtype
-        snow_bands = jnp.zeros((ncol, _nb), dtype=_bdt)
-        snow_age_bands = jnp.zeros((ncol, _nb), dtype=_bdt)
-        ice_bands = jnp.zeros((ncol, _nb), dtype=_bdt)
+        snow_bands = jnp.zeros((ncol, _nb), dtype=_state_dtype)
+        snow_age_bands = jnp.zeros((ncol, _nb), dtype=_state_dtype)
+        ice_bands = jnp.zeros((ncol, _nb), dtype=_state_dtype)
     else:
         snow_bands = snow_age_bands = ice_bands = None
 
@@ -2675,27 +2709,29 @@ def init_multilayer_land_state(
         T_soil=T_soil,
         psi_soil=psi_soil,
         theta_soil=theta_soil,
-        runoff_surface=jnp.zeros(ncol),
-        runoff_subsurface=jnp.zeros(ncol),
-        snow_depth=jnp.zeros(ncol),
-        snow_age=jnp.zeros(ncol),
+        runoff_surface=jnp.zeros(ncol, dtype=_state_dtype),
+        runoff_subsurface=jnp.zeros(ncol, dtype=_state_dtype),
+        snow_depth=jnp.zeros(ncol, dtype=_state_dtype),
+        snow_age=jnp.zeros(ncol, dtype=_state_dtype),
         TgC=TgC,
-        surface_water=jnp.zeros(ncol),   # coupled ponding cell (#671)
+        surface_water=jnp.zeros(ncol, dtype=_state_dtype),   # coupled ponding cell (#671)
         snow_bands=snow_bands,
         snow_age_bands=snow_age_bands,
         ice_bands=ice_bands,
         canopy_state=canopy_state,
         # Dry canopy at start; carried only when interception is configured.
-        W_canopy=(jnp.zeros(ncol) if config.interception is not None else None),
+        W_canopy=(jnp.zeros(ncol, dtype=_state_dtype)
+                  if config.interception is not None else None),
         # Empty canopy snow store; carried only when canopy snow is configured.
-        W_canopy_snow=(jnp.zeros(ncol) if config.canopy_snow is not None else None),
+        W_canopy_snow=(jnp.zeros(ncol, dtype=_state_dtype)
+                       if config.canopy_snow is not None else None),
         # Canopy warm-start cache, allocated (as "no converged solution yet")
         # only for the scheme that has a Newton closure to seed.  It must be
         # ALLOCATED here rather than left None and filled on the first step: a
         # ``lax.scan`` carry cannot change pytree structure mid-scan.  All-NaN
         # is the honest sentinel — the canopy tests it with ``isfinite`` and
         # cold-starts every column on the first step, exactly as before.
-        canopy_x=(jnp.full((ncol, 6), jnp.nan, dtype=T_soil.dtype)
+        canopy_x=(jnp.full((ncol, 6), jnp.nan, dtype=_state_dtype)
                   if (isinstance(config.surface_scheme, TwoLeafCanopyConfig)
                       and not isinstance(config.surface_scheme,
                                          CLMMLCanopyConfig)) else None),
