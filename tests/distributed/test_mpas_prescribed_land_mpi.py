@@ -1,8 +1,8 @@
 """Prescribed ERA5 land on the MPAS lane: a live multi-rank run against serial.
 
 Compares what the file decides. Radiation and stress also depend on the
-atmosphere, whose dynamics and start noise differ between serial and MPI runs
-with this feature off too, so they are only required to be finite and nonzero.
+atmosphere, and the placeholder start draws different temperature noise per
+rank (held_suarez_init_mpas), so they are only required to be finite and nonzero.
 
     mpirun -n 2 python -m pytest tests/distributed/test_mpas_prescribed_land_mpi.py
 """
