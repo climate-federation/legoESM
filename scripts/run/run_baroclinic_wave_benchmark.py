@@ -22,12 +22,13 @@ generates:
 
 Supported grids:
   spectral      -- Gaussian grid + spectral PE dycore (default)
-  cubed-sphere  -- Cubed-sphere C-D grid + FV3 PE dycore
   icosahedral   -- MPAS Voronoi mesh + TRiSK PE dycore
+
+The cubed sphere is NOT offered: the legacy cube core this benchmark drove was
+retired (PR 2513) and FV3 duo, the only cube core, is not wired here.
 
 Usage:
     JAX_ENABLE_X64=1 python scripts/run_baroclinic_wave_benchmark.py
-    JAX_ENABLE_X64=1 python scripts/run_baroclinic_wave_benchmark.py --grid cubed-sphere --resolution C48
     JAX_ENABLE_X64=1 python scripts/run_baroclinic_wave_benchmark.py --grid spectral --resolution T42 --dt 600 --days 10
     JAX_ENABLE_X64=1 python scripts/run_baroclinic_wave_benchmark.py --grid icosahedral --resolution 5 --dt 150 --days 10
 
@@ -57,14 +58,12 @@ import matplotlib.pyplot as plt
 # ---------------------------------------------------------------------------
 # legoESM imports
 # ---------------------------------------------------------------------------
-from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.vertical import (
-    SigmaCoordinate,
     create_sigma_coordinate,
     pressure_from_sigma,
 )
 from legoesm.core.field import Field
-from legoesm.core.state import HydrostaticState, FV3HydrostaticState
+from legoesm.core.state import FV3HydrostaticState
 from legoesm.core.operators import global_integral
 from tests.test_cases.baroclinic_wave import P0
 from legoesm.core.cfl import (
@@ -75,7 +74,7 @@ from legoesm.core.cfl import (
 )
 from legoesm import constants
 
-GRID_CHOICES = ("spectral", "cubed-sphere", "icosahedral")
+GRID_CHOICES = ("spectral", "icosahedral")
 
 # iter-219 / iter-212: per-grid recommended ``--scan-steps`` value
 # resolved when the user passes ``--scan-steps auto``.  Module-level so
@@ -84,7 +83,6 @@ GRID_CHOICES = ("spectral", "cubed-sphere", "icosahedral")
 # for the measurement rationale.
 AUTO_SCAN_STEPS = {
     "spectral":     24,   # iter-212: +29..45 % gain (Python-dispatch matters for SH)
-    "cubed-sphere": 24,   # iter-212: +20 % gain
     "icosahedral":  1,    # iter-212: scan=24 → -9 % at I5 (MPAS dycore well-fused)
 }
 
@@ -220,53 +218,6 @@ def regrid_cubed_sphere_to_latlon(
 
 
 # ---------------------------------------------------------------------------
-# Energy diagnostics
-# ---------------------------------------------------------------------------
-
-def compute_total_energy(
-    state: HydrostaticState,
-    grid: CubedSphereGrid,
-    sigma_coord: SigmaCoordinate,
-) -> float:
-    """Compute global total energy (kinetic + internal).
-
-    E = integral over (KE + c_v * T) * dp/g * dA
-
-    For the dry baroclinic wave (no moisture, no topography):
-        KE = 0.5 * (u^2 + v^2)
-        Internal = c_vd * T
-    """
-    g = constants.g
-    c_vd = constants.c_vd
-    area = grid.area  # (6, n, n)
-
-    u = state.u.data
-    v = state.v.data
-    T = state.T.data
-    p_s = state.p_s.data
-    dsigma = sigma_coord.dsigma  # (nlev,)
-
-    # dp = dsigma * p_s for each column
-    dp = p_s[..., None] * dsigma  # (6, n, n, nlev)
-
-    KE = 0.5 * (u ** 2 + v ** 2)
-    energy_density = (KE + c_vd * T) * dp / g  # (6, n, n, nlev)
-
-    # Sum over levels, then area-weighted global sum
-    column_energy = jnp.sum(energy_density, axis=-1)  # (6, n, n)
-    total = jnp.sum(column_energy * area)
-    return float(total)
-
-
-def compute_dry_mass(
-    state: HydrostaticState,
-    grid: CubedSphereGrid,
-) -> float:
-    """Compute global dry air mass = integral(p_s / g * dA)."""
-    return float(jnp.sum(state.p_s.data * grid.area) / constants.g)
-
-
-# ---------------------------------------------------------------------------
 # Main benchmark
 # ---------------------------------------------------------------------------
 
@@ -329,9 +280,9 @@ def main():
     )
     parser.add_argument(
         "--resolution", type=str, default=None,
-        help="Resolution: T<n> for spectral (e.g. T42), C<n> for cubed-sphere "
-             "(e.g. C48), subdivision level for icosahedral (e.g. 5).  "
-             "Defaults: T42 / C48 / 5."
+        help="Resolution: T<n> for spectral (e.g. T42), "
+             "subdivision level for icosahedral (e.g. 5).  "
+             "Defaults: T42 / 5."
     )
     parser.add_argument(
         "--nlev", type=int, default=26,
@@ -339,7 +290,7 @@ def main():
     )
     parser.add_argument(
         "--dt", type=float, default=None,
-        help="Time step in seconds (default: 600 spectral, 450 cubed-sphere, 150 icosahedral)"
+        help="Time step in seconds (default: 600 spectral, 150 icosahedral)"
     )
     parser.add_argument(
         "--days", type=int, default=10,
@@ -361,12 +312,11 @@ def main():
         help="Number of consecutive ``model.step`` calls to fuse inside a "
              "single ``jax.lax.scan`` body (default: 1 = no scanning).  "
              "Pass ``auto`` to use the iter-212 honest per-grid recommendation: "
-             "spectral=24, cubed-sphere=24, icosahedral=1.  "
+             "spectral=24, icosahedral=1.  "
              "Amortises Python+JAX-dispatch overhead per step.  Iter-212 "
              "measurements per grid (1-day BCW, GPU): "
-             "**spectral**: scan=24 → +29-45 % (recommended); "
-             "**cubed-sphere**: scan=24 → +20 % (recommended); "
-             "**icosahedral**: scan=24 → -9 % at I5 (NOT recommended — "
+             "**spectral**: scan=24 → +29-45 %% (recommended); "
+             "**icosahedral**: scan=24 → -9 %% at I5 (NOT recommended — "
              "MPAS dycore is already well-fused, scan adds compile cost "
              "with no offsetting Python-overhead gain).  Diagnostic "
              "samples still fire on every chunk-boundary that crosses "

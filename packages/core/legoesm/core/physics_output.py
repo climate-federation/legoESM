@@ -90,3 +90,13 @@ class PhysicsOutput(NamedTuple):
     # Tiedtke's ``qvpblten`` for the NEXT step (the caller carries it).  None
     # unless convection is ``tiedtke``.  Appended LAST (positional ABI).
     turb_dq_v_dt: jax.Array | None = None
+    # Sundqvist (Zhao-Carr gscond) carry for the NEXT step, grid shape:
+    # ``{"zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}`` (the post-gscond T, q_v,
+    # p_s).  None unless microphysics is ``sundqvist``.  Appended LAST
+    # (positional ABI).
+    sundqvist_carry: dict | None = None
+    # PBL height [m], p_s shape: the turbulence scheme's ``h_pbl`` this step
+    # (CAM pbuf ``pblh``), read LAGGED by Zhang-McFarlane next step (the
+    # caller carries it); the carried value when no turbulence ran.  None
+    # unless convection is ``zhang_mcfarlane``.  Appended LAST (positional ABI).
+    pblh: jax.Array | None = None

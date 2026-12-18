@@ -12,8 +12,9 @@ Prognostic variables (in spectral space):
 
 Equations (vorticity-divergence form, Bourke 1972):
     d(vor)/dt  = -div((vor+f)*v) + curl(vert_adv)
-    d(div)/dt  = curl((vor+f)*v) - lap(K + Phi + R_d*T*lnps) + div(vert_adv)
-    d(T)/dt    = -div(T*v) + T*div(v) - sigma_dot*dT/dsigma + kappa*T*omega/p
+    d(div)/dt  = curl((vor+f)*v) - lap(K + Phi + R_d*T_v*lnps) + div(vert_adv)
+    d(T)/dt    = -div(T*v) + T*div(v) - sigma_dot*dT/dsigma + kappa*T_v*omega/p
+    (T_v = T (1 + (R_v/R_d - 1) q_v), CAM-EUL; Phi integrated with T_v)
     d(lnps)/dt = -integral((div + v·grad(lnps))*dsigma)   [flux form,
                  Hoskins & Simmons 1975; equals -(1/p_s)·integral(div(v·dp))]
 
@@ -38,6 +39,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
+from legoesm.core.sponge import sigma_sponge_taper
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+    moist_density_temperature)
 from legoesm.parallel.metal import place_spectral_grid
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -55,6 +59,10 @@ from legoesm.grids.gaussian import (
     sh_synthesis_H,
     spectral_gradient_3d,
 )
+# Spectral PE's name for the shared exponential filter (one implementation in
+# grids.gaussian, also used by spectral SW / NH); kept under this name because
+# the AIMIP / SFNO / training drivers import it from here.
+from legoesm.grids.gaussian import exponential_spectral_filter as compute_spectral_filter
 from legoesm.core.conservation import (
     apply_physics_water_mass,
     gridded_energy_fixer_dT,
@@ -85,10 +93,11 @@ from legoesm.timestepping.semi_implicit import (
     euler_si_step,
     leapfrog_si_step,
     precompute_si_matrices,
-    robert_asselin_filter,
     ssp_rk3_step_si,
 )
+from legoesm.timestepping.time_filters import robert_asselin_filter
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 
 # Log-surface-pressure clamp bounds [ln Pa].  Pure host constants — use
 # ``math.log`` (not ``jnp.log``) so this module imports without dispatching a
@@ -451,6 +460,10 @@ class SpectralPEConfig(NamedTuple):
     # False (default) is bit-identical to commit 97ddee4056; drivers select it
     # via DycoreConfig.spectral_t_damping_pressure_surfaces.
     T_damping_pressure_surfaces: bool = False
+    # Condensate MASS tracers of the run's microphysics (its declaration,
+    # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
+    # for rime mass / rime volume): the T_rho loading and the water budgets.
+    condensate_species: tuple = CONDENSATE_TRACERS
 
 
 # =============================================================================
@@ -596,7 +609,7 @@ def _tracer_advection_gaussian(
         Tracer tendency ``∂q/∂t`` on grid (no physics added).
     """
     a = grid.radius
-    im_over_a = 1j * grid.ms.astype(jnp.float64) / a
+    im_over_a = 1j * grid.ms.astype(q_grid.dtype) / a
     one_over_a = 1.0 / a
 
     # Horizontal flux ``q·v_h`` with cos-φ weighting absorbed; pair the
@@ -761,10 +774,15 @@ def spectral_pe_tendencies(
         p_full = p_s[..., None] * sigma_coord.sigma_full  # (n_lat, n_lon, nlev)
 
     # --- 4. Geopotential ---
+    # Moisture enters buoyancy (CAM-EUL, with the user rule's condensate
+    # loading): the hydrostatic integral, the PGF and the omega-alpha
+    # conversion use the density temperature T_v = T(1 + 0.608 q_v - q_cond)
+    # (identical array to T for a dry state).  Dry c_p (vote D1).
+    Tv = moist_density_temperature(T, state.tracers, config.condensate_species)
     if _hybrid:
-        Phi = compute_geopotential_hybrid(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential_hybrid(Tv, p_s, sigma_coord, phis)
     else:
-        Phi = compute_geopotential(T, p_s, sigma_coord, phis)
+        Phi = compute_geopotential(Tv, p_s, sigma_coord, phis)
 
     # --- 5. Kinetic energy (pole-safe via oc2 transform) ---
     # KE = (u²+v²)/2 = (u_cos²+v_cos²)/(2·cos²φ).  Computing KE on the
@@ -834,7 +852,7 @@ def spectral_pe_tendencies(
         dp_s_dt_grid = p_s * dlnps_dt_grid
 
     # --- 9. Spectral operators ---
-    im_over_a = 1j * grid.ms.astype(jnp.float64) / a  # (n_sh,)
+    im_over_a = 1j * grid.ms.astype(p_s.dtype) / a  # (n_sh,)
     one_over_a = 1.0 / a
 
     # --- 10. Vorticity fluxes: (zeta+f)*u*cos, (zeta+f)*v*cos ---
@@ -894,11 +912,11 @@ def spectral_pe_tendencies(
         # ∇ln p_s at rest.
         _dlnp_dx, _dlnp_dy = spectral_gradient_3d(
             grid, sh_analysis_3d(grid, sb81_full_level_ln_p(sigma_coord, p_s)))
-        T_prime_pgf = T
+        T_prime_pgf = Tv
         _pgf_dlnps_dx = _dlnp_dx
         _pgf_dlnps_dy = _dlnp_dy
     else:
-        T_prime_pgf = T - T_ref
+        T_prime_pgf = Tv - T_ref
         _pgf_dlnps_dx = dlnps_dx[..., None]
         _pgf_dlnps_dy = dlnps_dy[..., None]
     pgf_Fx_cos = R_d * T_prime_pgf * _pgf_dlnps_dx * cos_lat_3d
@@ -990,14 +1008,17 @@ def spectral_pe_tendencies(
     else:
         omega = _compute_omega_gaussian(sigma_dot, p_s, dp_s_dt_grid, sigma_coord)
     p_adiab = jnp.maximum(p_full, config.p_floor) if config.p_floor > 0 else p_full
-    adiabatic = kappa * T * omega / p_adiab
+    # omega*alpha with the moist specific volume alpha = R_d T_v / p: the
+    # conversion that pairs with the T_v PGF + geopotential (SB81 energy
+    # identity unchanged with T -> T_v in all three; c_p dry, CAM-EUL).
+    adiabatic = kappa * Tv * omega / p_adiab
 
     # Material derivative correction: kappa * T * v . grad_eta(ln p)
     # Sigma reuses the v·∇lnps hoisted to step 7; hybrid uses the SB81 ∇ln p_k.
     v_dot_grad_lnps = v_grad_lnps
     if _hybrid:
         v_dot_grad_lnps = u * _dlnp_dx + v * _dlnp_dy  # same SB81 ∇ln p as the PGF
-    adiabatic = adiabatic + kappa * T * v_dot_grad_lnps
+    adiabatic = adiabatic + kappa * Tv * v_dot_grad_lnps
 
     # Combine the three grid-space contributions to dT/dt before the SH
     # forward transform.  ``sh_analysis_3d`` is linear, so
@@ -1166,9 +1187,8 @@ def spectral_pe_tendencies(
     _phys_dps_lnps_hat = None
     if (physics_tendency is not None and state.tracers is not None
             and physics_tendency.tracers is not None):
-        from legoesm.core.conservation import WATER_MASS_SPECIES
         _D = None
-        for _nm in WATER_MASS_SPECIES:
+        for _nm in ("q_v",) + tuple(config.condensate_species):
             if _nm in physics_tendency.tracers and _nm in state.tracers:
                 _v = physics_tendency.tracers[_nm]
                 _v = _v.data if hasattr(_v, "data") else _v
@@ -1321,47 +1341,18 @@ def spectral_pe_tendencies(
     )
 
 
-def compute_spectral_filter(ls, n_max, order=8, cutoff_fraction=0.65):
-    """Compute an exponential spectral filter.
-
-    Applies exp(-alpha * (n/n_max)^order) where alpha is chosen so that
-    the filter value at n_max equals cutoff_fraction.
-
-    Parameters
-    ----------
-    ls : jax.Array, shape (n_sh,)
-        Total wavenumber for each spectral coefficient.
-    n_max : int
-        Maximum wavenumber.
-    order : int
-        Filter order (higher = sharper cutoff).
-    cutoff_fraction : float
-        Filter value at n=n_max.
-
-    Returns
-    -------
-    filter : jax.Array, shape (n_sh,)
-        Multiplicative filter in [cutoff_fraction, 1].
-    """
-    alpha = -jnp.log(cutoff_fraction)
-    ratio = ls / n_max
-    return jnp.exp(-alpha * ratio**order)
-
-
 def compute_sponge_factor(sigma_full, sponge_sigma, sponge_tau, dt):
     """Compute multiplicative sponge damping factor per level.
 
     Returns exp(-damping_rate * dt) where damping_rate uses a sin² profile
-    ramping from zero at sponge_sigma to 1/sponge_tau at sigma=0.
+    ramping from zero at sponge_sigma to 1/sponge_tau at sigma=0 (the shared
+    :func:`legoesm.core.sponge.sigma_sponge_taper`).
     This is an implicit (unconditionally stable) sponge filter applied
     after each time step.
 
     Returns shape (nlev,) array of damping factors in [0, 1].
     """
-    sponge_arg = jnp.clip(
-        (sponge_sigma - sigma_full) / sponge_sigma, 0.0, 1.0,
-    )
-    damping_rate = jnp.sin(0.5 * jnp.pi * sponge_arg) ** 2 / sponge_tau
+    damping_rate = sigma_sponge_taper(sigma_full, sponge_sigma) / sponge_tau
     return jnp.exp(-damping_rate * dt)
 
 
@@ -1740,8 +1731,9 @@ def global_dry_mass(grid, lnps_hat) -> jnp.ndarray:
     reduction whose whole purpose is to resolve a slow secular drift, and an
     fp32 sum over ~10^4 cells loses exactly the digits being measured.
     """
+    from legoesm.core.conservation import conservation_accumulator
     p_s_grid = jnp.exp(sh_synthesis(grid, lnps_hat))
-    acc = jnp.float64
+    acc = conservation_accumulator(lnps_hat)
     return jnp.sum(p_s_grid.astype(acc) * grid.grid_area.astype(acc))
 
 
@@ -1759,27 +1751,31 @@ def anchor_lnps_to_mass(grid, state, target_mass):
     Differentiable and jit-safe: ``target_mass`` is a traced argument, never
     stored on an object.
     """
+    from legoesm.core.conservation import conservation_accumulator
+    acc = conservation_accumulator(state.lnps_hat.data)
     mass_now = global_dry_mass(grid, state.lnps_hat.data)
-    log_scale = jnp.log(jnp.asarray(target_mass, dtype=jnp.float64) / mass_now)
-    sqrt_4pi = jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=jnp.float64))
+    log_scale = jnp.log(jnp.asarray(target_mass, dtype=acc) / mass_now)
+    sqrt_4pi = jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=acc))
     lnps_hat_new = state.lnps_hat.data.at[0].add(
         (log_scale * sqrt_4pi).astype(state.lnps_hat.data.dtype),
     )
     return state._replace(lnps_hat=state.lnps_hat.replace(data=lnps_hat_new))
 
 
-def spectral_dry_mass(grid, sigma_coord, state) -> jnp.ndarray:
+def spectral_dry_mass(grid, sigma_coord, state, *, water_names=None) -> jnp.ndarray:
     """``∫ dry p_s dA`` [Pa m^2] (fp64) of a spectral state: the coordinate's
     dry surface pressure (``conservation.dry_surface_pressure``) over the
     state's grid-space water tracers; ``∫ p_s dA`` when it carries none."""
-    from legoesm.core.conservation import dry_surface_pressure
-    acc = jnp.float64
+    from legoesm.core.conservation import conservation_accumulator, dry_surface_pressure
+    acc = conservation_accumulator(state.lnps_hat.data)
     p_s = jnp.exp(sh_synthesis(grid, state.lnps_hat.data)).astype(acc)
-    dry = dry_surface_pressure(p_s, state.tracers, sigma_coord)
+    _w = {} if water_names is None else {"water_names": water_names}
+    dry = dry_surface_pressure(p_s, state.tracers, sigma_coord, **_w)
     return jnp.sum(dry * grid.grid_area.astype(acc))
 
 
-def anchor_lnps_to_dry_mass(grid, sigma_coord, state, target_dry_mass):
+def anchor_lnps_to_dry_mass(grid, sigma_coord, state, target_dry_mass, *,
+                            water_names=None):
     """Restore the global DRY mass to ``target_dry_mass`` (review 2026-10-10
     F13 remainder; the dry-mass convention of the other lanes) with one
     multiplicative ``p_s`` factor ``s`` (the same ``lnps_hat[0]`` shift as
@@ -1793,13 +1789,14 @@ def anchor_lnps_to_dry_mass(grid, sigma_coord, state, target_dry_mass):
     drift it removes is the dynamics' ``sum A dp_s/dt``).  No tracers:
     ``s = target / ∫ p_s dA``, identical to :func:`anchor_lnps_to_mass`.
     Differentiable and jit-safe (``target_dry_mass`` traced)."""
-    from legoesm.core.conservation import dry_surface_pressure
-    acc = jnp.float64
+    from legoesm.core.conservation import conservation_accumulator, dry_surface_pressure
+    acc = conservation_accumulator(state.lnps_hat.data)
     area = grid.grid_area.astype(acc)
     p_s = jnp.exp(sh_synthesis(grid, state.lnps_hat.data)).astype(acc)
-    d1 = jnp.sum(dry_surface_pressure(p_s, state.tracers, sigma_coord) * area)
+    _w = {} if water_names is None else {"water_names": water_names}
+    d1 = jnp.sum(dry_surface_pressure(p_s, state.tracers, sigma_coord, **_w) * area)
     d2 = jnp.sum(
-        dry_surface_pressure(2.0 * p_s, state.tracers, sigma_coord) * area)
+        dry_surface_pressure(2.0 * p_s, state.tracers, sigma_coord, **_w) * area)
     scale = 1.0 + (jnp.asarray(target_dry_mass, dtype=acc) - d1) / (d2 - d1)
     sqrt_4pi = jnp.sqrt(jnp.asarray(4.0 * jnp.pi, dtype=acc))
     lnps_hat_new = state.lnps_hat.data.at[0].add(
@@ -2263,6 +2260,18 @@ class SpectralPrimitiveEquationModel:
         if si_data is None:
             si_data = self._si_data
 
+        # ``phis_hat`` is static (#2704): the SSP-RK stage combinations (and
+        # the semi-implicit RK3's) move a zero-tendency leaf by ULPs, so every
+        # stage sees, and the step returns, the input terrain bytes.
+        phis_in = state.phis_hat
+        _tend_fn = tendency_fn
+        if sfc:
+            def tendency_fn(pair):
+                return _tend_fn((pair[0]._replace(phis_hat=phis_in), pair[1]))
+        else:
+            def tendency_fn(s):
+                return _tend_fn(s._replace(phis_hat=phis_in))
+
         # ``sfc`` (#2277): ``tendency_fn`` is the pair closure of
         # ``_make_sfc_tendency_fn``; returns ``(state, surface precip rate)``.
         # The explicit RK integrates the precip as a 2-D accumulator with the
@@ -2301,7 +2310,7 @@ class SpectralPrimitiveEquationModel:
             result = dispatch_integrator(
                 state, tendency_fn, dt, self.config.time_integrator,
             )
-        return result, sfc_rate
+        return result._replace(phis_hat=phis_in), sfc_rate
 
     def _post_step(self, result, target_mass=None):
         """Sponge, spectral filter, 2/3 state truncation, implicit
@@ -2398,7 +2407,8 @@ class SpectralPrimitiveEquationModel:
         # water back as dry air.  Tracers are not re-weighted; the transport
         # fixer pre-subtracts the factor's share of their mass.
         return anchor_lnps_to_dry_mass(
-            self.grid, self.sigma_coord, state, target_mass)
+            self.grid, self.sigma_coord, state, target_mass,
+            water_names=("q_v",) + tuple(self.config.condensate_species))
 
     def _maybe_snapshot_target_mass(self, state) -> None:
         """First-call anchored-mass snapshot, shared by step()/integrate().
@@ -2424,7 +2434,8 @@ class SpectralPrimitiveEquationModel:
     def _compute_initial_mass(self, state):
         """Global DRY mass ``∫ dry p_s dA`` in fp64 (``∫ p_s dA`` for a state
         without tracers): the anchor's target (F13 remainder)."""
-        return spectral_dry_mass(self.grid, self.sigma_coord, state)
+        return spectral_dry_mass(self.grid, self.sigma_coord, state,
+                                 water_names=("q_v",) + tuple(self.config.condensate_species))
 
     def compute_mass(self, state) -> jax.Array:
         """Public alias of ``_compute_initial_mass`` (iter-22).
@@ -2578,7 +2589,8 @@ class SpectralPrimitiveEquationModel:
             # dynamics only: no physics call, no increments (the configured
             # energy fixer above still runs)
             tend, pout = None, phys_state
-            zero = jnp.zeros((), dtype=jnp.float64)
+            from legoesm.core.conservation import conservation_accumulator
+            zero = jnp.zeros((), dtype=conservation_accumulator())
             diag = {"dry_mass_trunc_rel_max": zero,
                     "dry_mass_trunc_rel_mean": zero}
         else:
@@ -2588,7 +2600,8 @@ class SpectralPrimitiveEquationModel:
             tend, pout = (pr[0], pr[1]) if type(pr) is tuple else (pr, phys_state)
             res, diag = apply_grid_physics_increments(
                 res, tend, dt, self.grid, self.sigma_coord,
-                dealias_mask=self._dealias_state)
+                dealias_mask=self._dealias_state,
+                water_names=("q_v",) + tuple(self.config.condensate_species))
         # the lat-lon lane's safety rails after its physics increment:
         # tracer filter + positivity, then the anchored dry-mass fixer
         res = self._post_step_tracers_and_mass(res, target_mass)
@@ -3224,16 +3237,20 @@ def isothermal_rest_state_spectral(
     dims_3d = ("spectral", "level")
     dims_2d = ("spectral",)
 
+    from legoesm.core.conservation import conservation_accumulator
+    _rdt = conservation_accumulator(grid.Pnm)
+    _cdt = jnp.complex128 if _rdt == jnp.float64 else jnp.complex64
+
     # Zero winds -> zero vorticity and divergence
-    vor_hat = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
-    div_hat = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
+    vor_hat = jnp.zeros((n_sh, nlev), dtype=_cdt)
+    div_hat = jnp.zeros((n_sh, nlev), dtype=_cdt)
 
     # Uniform temperature with perturbation at lowest level
-    T_grid = jnp.full((grid.n_lat, grid.n_lon), T_init, dtype=jnp.float64)
+    T_grid = jnp.full((grid.n_lat, grid.n_lon), T_init, dtype=_rdt)
     if perturbation_amplitude != 0.0:
         key = jax.random.PRNGKey(seed)
         noise = jax.random.normal(key, (grid.n_lat, grid.n_lon),
-                                  dtype=jnp.float64)
+                                  dtype=_rdt)
         T_grid_pert = T_grid + perturbation_amplitude * noise
     else:
         T_grid_pert = T_grid
@@ -3247,14 +3264,14 @@ def isothermal_rest_state_spectral(
 
     # Surface pressure (hydrostatic adjustment for topography)
     if phis is not None:
-        phis_grid = jnp.asarray(phis, dtype=jnp.float64)
+        phis_grid = jnp.asarray(phis, dtype=_rdt)
         p_s_grid = p_s_init * jnp.exp(-phis_grid / (constants.R_d * T_init))
         lnps_grid = jnp.log(p_s_grid)
     else:
         lnps_grid = jnp.full(
-            (grid.n_lat, grid.n_lon), jnp.log(p_s_init), dtype=jnp.float64,
+            (grid.n_lat, grid.n_lon), jnp.log(p_s_init), dtype=_rdt,
         )
-        phis_grid = jnp.zeros((grid.n_lat, grid.n_lon), dtype=jnp.float64)
+        phis_grid = jnp.zeros((grid.n_lat, grid.n_lon), dtype=_rdt)
 
     lnps_hat = sh_analysis(grid, lnps_grid)
 
@@ -3372,7 +3389,7 @@ def _select_keep_tangent_jvp(primals, tangents):
 
 def apply_grid_physics_increments(state: SpectralHydrostaticState, tend, dt,
                                   grid: GaussianGrid, sigma_coord, *,
-                                  dealias_mask=None):
+                                  dealias_mask=None, water_names=None):
     """Apply a grid-space physics tendency (``HydrostaticTendencies`` on
     ``(n_lat, n_lon[, nlev])``) to the spectral state as Euler increments
     (design row P4 i):
@@ -3401,7 +3418,9 @@ def apply_grid_physics_increments(state: SpectralHydrostaticState, tend, dt,
     is that per-column dry-mass residual, ``|p_s_eff - p_s_new| / p_s_new``,
     max and area-mean, budgeted by the lane's gate.
     """
-    dt = jnp.asarray(dt, dtype=jnp.float64)
+    from legoesm.core.conservation import conservation_accumulator
+    _acc = conservation_accumulator()
+    dt = jnp.asarray(dt, dtype=_acc)
     dT_hat = sh_analysis_3d(grid, dt * tend.dT_dt.data)
     dvor, ddiv = vordiv_from_uv_3d(grid, dt * tend.du_dt.data, dt * tend.dv_dt.data)
     if dealias_mask is not None:
@@ -3416,12 +3435,13 @@ def apply_grid_physics_increments(state: SpectralHydrostaticState, tend, dt,
     div_hat = state.div_hat.data + ddiv
     lnps_hat = state.lnps_hat.data
     tracers = state.tracers
-    zero = jnp.zeros((), dtype=jnp.float64)
+    zero = jnp.zeros((), dtype=_acc)
     diag = {"dry_mass_trunc_rel_max": zero, "dry_mass_trunc_rel_mean": zero}
     if tracers and tend.tracer_tendencies:
         p_s_old = jnp.exp(sh_synthesis(grid, lnps_hat))
         tracers, p_s_new = apply_physics_water_mass(
-            tracers, tend.tracer_tendencies, p_s_old, sigma_coord, dt)
+            tracers, tend.tracer_tendencies, p_s_old, sigma_coord, dt,
+            **({} if water_names is None else {"water_names": water_names}))
         # columns whose water the physics moved: inside one jit, XLA may
         # evaluate p_s_old in two fusions with different rounding, so a
         # zero water tendency is masked out explicitly (bitwise identity)
@@ -3439,7 +3459,7 @@ def apply_grid_physics_increments(state: SpectralHydrostaticState, tend, dt,
         # re-weighted (an exactly-zero increment leaves the rest bitwise)
         reweight = moved | (sh_synthesis(grid, inc) != 0.0)
         rel = jnp.abs(p_s_eff - p_s_new) / p_s_new
-        w = grid.grid_area.astype(jnp.float64)
+        w = grid.grid_area.astype(_acc)
         diag = {"dry_mass_trunc_rel_max": jnp.max(rel),
                 "dry_mass_trunc_rel_mean": jnp.sum(rel * w) / jnp.sum(w)}
         _, shifted = shift_ps_keep_tracer_mass(

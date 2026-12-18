@@ -1,3 +1,7 @@
+# Derived from ICON4Py (https://github.com/C2SM/icon4py)
+# Copyright (c) 2022-2024, ETH Zurich and MeteoSwiss. All rights reserved.
+# Used under the BSD-3-Clause license; the full notice, conditions and
+# disclaimer are in ICON4PY_LICENSE in this directory.
 """ICON-NH vertical grid (SLEVE) and static metric fields (float64 numpy).
 
 Ports, function by function, of icon4py (C2SM, BSD-3; read-only reference):

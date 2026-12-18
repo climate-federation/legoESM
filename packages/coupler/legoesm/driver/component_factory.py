@@ -45,6 +45,9 @@ _DRIVER_SUPPORTED: dict[tuple[str, str, str], str] = {
     ("shallow_water", "spectral",       "gaussian"):     "spectral_shallow_water",
     ("hydrostatic",   "spectral",       "gaussian"):     "spectral_primitive_equations",
     ("nonhydrostatic","spectral",       "gaussian"):     "spectral_compressible_euler",
+    # SPEEDY dynamical core (Molteni 2003; speedy_pe.py): its own spectral PE
+    # numerics on the Gaussian transforms, SPEEDY sigma levels only.
+    ("hydrostatic",   "speedy",         "gaussian"):     "speedy_primitive_equations",
 
     # --- Lat-lon C-grid ---
     ("shallow_water", "finite_volume",  "latlon"):       "latlon_cgrid_shallow_water",
@@ -331,7 +334,7 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     # lane (FV3DuoConfig nord/d4_bg/sponge_*), so an oracle-deck
     # Held-Suarez run (--fv3-duo-nord 2 --fv3-duo-d4-bg 0.12
     # --fv3-duo-vtdm4 0.12 --fv3-duo-sponge-layers 0) stays launchable for parity debugging.
-    "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
+    "dycore.w_limiter_heat_return", "dycore.fv3_duo_nord", "dycore.fv3_duo_d4_bg",
     # vtdm4 (user decision 2026-11-27): None = FV3 rule d4_bg/3; the
     # oracle deck adds --fv3-duo-vtdm4 0.12.
     "dycore.fv3_duo_vtdm4",
@@ -594,6 +597,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
             "fv3_duo column lane cannot honour: " + "; ".join(refused))
     moist = any(getattr(config, k) != "none"
                 for k in ("microphysics", "convection", "turbulence"))
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_slots)
     from legoesm.driver.physics_pipeline import (
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
@@ -615,6 +620,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         FV3DuoConfig(km=gc.nlev, hydrostatic=True,
                      storage_dtype="float64", moist=moist, eta=eta,
                      fill=config.dycore.fv3_duo_fill,
+                     w_limiter_heat_return=config.dycore.w_limiter_heat_return,
                      nord=config.dycore.fv3_duo_nord,
                      d4_bg=config.dycore.fv3_duo_d4_bg,
                      vtdm4=config.dycore.fv3_duo_vtdm4,
@@ -627,7 +633,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
         energy_fixer=config.dycore.energy_fixer,
-        momentum_budget_diag=config.output.momentum_budget_diag)
+        momentum_budget_diag=config.output.momentum_budget_diag,
+        water_mass_slots=(0,) + condensate_mass_slots(config.microphysics))
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -929,6 +936,8 @@ def create_atmosphere_dycore(
         If the (model_type, discretization, grid_type) combination is
         not supported.
     """
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_slots, condensate_mass_species)
     dc = config.dycore
     gc = config.grid
     if dc.column_lane and dc.discretization in ("latlon_cgrid", "spectral"):
@@ -1048,6 +1057,7 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=tracer_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
@@ -1095,6 +1105,26 @@ def create_atmosphere_dycore(
             model = SpectralColumnModel(model)
         return model
 
+    if solver_name == "speedy_primitive_equations":
+        # SPEEDY's own leapfrog / semi-implicit / RAW / diffusion: no
+        # selectable integrator, no legoESM hyperdiffusion, no fixers.
+        _reject_unselectable_time_integrator("the SPEEDY dycore")
+        if dc.fix_mass and dc.conservation_fixer:
+            raise ValueError(
+                "the SPEEDY dycore has no mass fixer (conservation, never "
+                "fixers); set dycore.fix_mass=False")
+        if dc.column_lane:
+            raise ValueError("the SPEEDY dycore has no column lane")
+        _dflt = type(dc)()
+        for _f in ("hyperdiff_scale", "div_damp_scale"):
+            if getattr(dc, _f) != getattr(_dflt, _f):
+                raise ValueError(
+                    f"dycore.{_f} is not read by the SPEEDY dycore (it runs "
+                    f"SPEEDY's own diffusion, SpeedyDycoreConfig)")
+        from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
+            SpeedyPrimitiveEquationModel)
+        return SpeedyPrimitiveEquationModel(grid=grid, sigma_coord=sigma)
+
     if solver_name == "spectral_compressible_euler":
         _reject_unselectable_time_integrator("spectral non-hydrostatic (compressible Euler)")
         from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
@@ -1118,6 +1148,7 @@ def create_atmosphere_dycore(
                 terrain_metric = compute_terrain_metric(z_s, height_coord)
         # conservation_fixer=False overrides fix_mass=True (lat-lon contract).
         nh_cfg = SpectralNHConfig(
+            condensate_slots=condensate_mass_slots(config.microphysics),
             fix_mass=dc.fix_mass and dc.conservation_fixer,
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
         )
@@ -1145,6 +1176,7 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=tracer_scheme,
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
@@ -1167,6 +1199,7 @@ def create_atmosphere_dycore(
             edge_scaled_damping=bool(dc.mpas_edge_scaled_damping),
             damping_exp_del2=float(dc.mpas_damping_exp_del2),
             damping_exp_del4=float(dc.mpas_damping_exp_del4),
+            ps_del4_t_ref_K=float(dc.mpas_ps_del4_t_ref_K),
             vert4_flux_form_tracers=tuple(dc.mpas_vert4_flux_form_tracers),
             vert4_log_form_tracers=tuple(dc.mpas_vert4_log_form_tracers),
             # Mass-conserving tracer positivity clamp (see DycoreConfig).
@@ -1235,6 +1268,7 @@ def create_atmosphere_dycore(
                 terrain_metric = compute_terrain_metric(z_s, height_coord)
         # conservation_fixer=False overrides fix_mass=True (lat-lon contract).
         nh_cfg = MPASCompressibleEulerConfig(
+            condensate_slots=condensate_mass_slots(config.microphysics),
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
             K_h=diff.K_h_A,
@@ -1473,6 +1507,7 @@ def create_atmosphere_dycore(
             # on the adiabatic core is the misleading configuration GLM
             # flagged, so the coupling follows the scheme, never a knob.
             moist=(config.microphysics == "kessler"),
+            w_limiter_heat_return=config.dycore.w_limiter_heat_return,
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
             vtdm4=config.dycore.fv3_duo_vtdm4,
@@ -1660,6 +1695,7 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
+            condensate_species=condensate_mass_species(config.microphysics),
             tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None
                                     else CGridLatLonPrimitiveEquationConfig().tracer_vertical_scheme),
             tracer_van_leer_width=dc.tracer_van_leer_width,

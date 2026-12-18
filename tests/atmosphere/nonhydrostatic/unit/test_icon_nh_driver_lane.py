@@ -318,7 +318,11 @@ def test_restart_is_bitwise(tmp_path):
               "initial"):
         np.testing.assert_array_equal(np.asarray(getattr(nb, k)),
                                       np.asarray(getattr(nc, k)), err_msg=k)
-    # a foreign (non-ICON) checkpoint is refused
+    # a foreign (non-ICON) checkpoint is refused (the writing run's manifest
+    # beside the edited copies: the reproducibility guard passes, the ICON
+    # checks are what refuse)
+    import shutil
+    shutil.copy(tmp_path / "a" / "run_manifest.json", tmp_path / "run_manifest.json")
     bad = tmp_path / "bad.npz"
     with np.load(ck) as f:
         np.savez(bad, **{k: f[k] for k in f.files if not k.startswith("iconcol_")})
@@ -384,6 +388,17 @@ def test_init_uses_the_configured_temperature(tmp_path):
     drv = _driver(tmp_path, T_init=250.0)
     T = np.asarray(drv.state.T.data)
     assert np.abs(T - 250.0).max() < 2.0, (T.min(), T.max())
+
+
+def test_default_ic_placeholder_is_announced_2853(tmp_path, caplog):
+    """#2853: the column lane's isothermal rest start is announced too (it
+    returns before the gridpoint branches that warn)."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="legoesm.driver"):
+        _driver(tmp_path, T_init=250.0)
+    hit = [r.getMessage() for r in caplog.records
+           if r.getMessage().startswith("ic='default':")]
+    assert len(hit) == 1 and "isothermal at 250.0 K" in hit[0], hit
 
 
 def test_dry_heating_moves_the_exner_perturbation_memory(tmp_path):
@@ -534,6 +549,10 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
         if name == "c":
             dm1, dry1 = _masses(drv.model, drv.state.native)
             assert abs(dry1.sum() / dry0.sum() - 1.0) < 1e-13
+            # the public diagnostic is the DRY mass (water taken out), codex
+            # 2026-12-13: precipitation must not read as dry-air loss
+            np.testing.assert_allclose(float(drv.model.compute_dry_mass(drv.state)),
+                                       dry1.sum(), rtol=1e-13)
             assert abs(dm1.sum() / dm0.sum() - 1.0) > 1e-9      # water moved mass
     b = tmp_path / "b"
     b.mkdir()
@@ -786,3 +805,24 @@ def test_dropped_sedimentation_flux_is_caught(tmp_path):
     P = np.asarray(out.sed_flux_half[:, NLEV // 2, 2])
     assert P.max() > 1e-6
     assert np.abs(np.asarray(led["S"])).max() > 0.5 * DT * P.max()
+
+
+def test_moist_lane_buoyancy_uses_the_shared_density_temperature(monkeypatch):
+    """Reuse rule (#2756): the ICON lane's virtual-temperature factor is the
+    shared ``moist_density_temperature`` (thermo.density_temperature), not a
+    private copy -- equal to it, and it follows the shared symbol."""
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_column as icol
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
+    from legoesm.thermo import density_temperature
+    names = ("q_v", "q_c", "q_r", "foo")
+    rng = np.random.default_rng(1)
+    tr_ = jnp.asarray(rng.uniform(0, 0.02, (5, 4, 4)))
+    want = density_temperature(jnp.ones((5, 4)), tr_[:, :, 0], tr_[:, :, 1] + tr_[:, :, 2])
+    np.testing.assert_allclose(np.asarray(icol.tv_factor(tr_, names)), np.asarray(want),
+                               rtol=1e-15)
+    seen = []
+    real = peg.moist_density_temperature
+    monkeypatch.setattr(peg, "moist_density_temperature",
+                        lambda T, d, *a, **k: seen.append(sorted(d)) or real(T, d, *a, **k))
+    icol.tv_factor(tr_, names)
+    assert seen and "q_v" in seen[0]

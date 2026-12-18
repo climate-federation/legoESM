@@ -77,20 +77,13 @@ def test_unconverged_column_uses_its_last_iterate_and_closes():
     np.testing.assert_allclose(np.asarray(so0.Tf_Sun)[unsolved], 300.0, atol=1e-9)
 
 
-def test_last_iterate_gradient_matches_finite_differences_near_root(monkeypatch):
-    """A column stopped at the cap near its root gets the root's gradient.
-
-    The convergence gate is disabled (rtol = atol = 0) so every column stops
-    at the cap three iterations in, close to its root (residual ~1e-14 of the
-    seed's), as the held columns of a real run do.  d(SH+LE)/d(T_air) by
-    reverse mode matches central differences; with the old zero cotangent for
-    unconverged columns it was ~0.11 of them
-    (scripts/validate/canopy_fallback_gradient_fd.py).
-    """
+def test_cold_fallback_flux_gradient_matches_finite_differences(monkeypatch):
+    """The cold fallback flux uses its own differentiable state."""
     from legoesm.land.canopy import solver as canopy_solver
     monkeypatch.setattr(canopy_solver, "_LM_RTOL", 0.0)
     monkeypatch.setattr(canopy_solver, "_LM_ATOL", 0.0)
-    sch = TwoLeafCanopyConfig(max_iters=3, implicit_ground_flux=False)
+    sch = TwoLeafCanopyConfig(max_iters=3, implicit_ground_flux=False,
+                              fallback_from_last_iterate=False)
     cfg = MultiLayerLandConfig(
         soil_grid=SoilGridConfig(n_layers=10, dz_top=0.025, growth_factor=2.0,
                                  total_depth=3.0),

@@ -561,6 +561,16 @@ def _build_test_matrix() -> list[TestCase]:
         # runner wiring is deferred to M1.b because the existing
         # ``run_held_suarez`` builds grids with default Earth radius.
 
+    # --- SPEEDY dycore (speedy_pe.py): a spectral VARIANT lane, T30 on its
+    # 96x48 Gaussian grid with SPEEDY's own L8 sigma levels (vertical label
+    # "speedy": never compared cross-grid with the L40 rows).  Dry cases only.
+    for case, dur, quick, kw in [
+            ("held_suarez", 200, 30, {}),
+            ("baroclinic", 10, 2, {}),
+            ("baroclinic_steady", 10, 2, {"perturbed": False})]:
+        matrix.append(TestCase("hydrostatic", case, "speedy", "T30", "speedy",
+                               dur, quick, dict(kw)))
+
     # --- Non-hydrostatic: cubed-sphere, icosahedral, and spectral only ---
     # (lat-lon NH dycore does not exist)
     nh_grids = ["cubed_sphere", "icosahedral", "spectral"]
@@ -4638,6 +4648,85 @@ def _hs_persistent_d_enabled() -> bool:
              or "1") in ("1", "true", "yes", "on"))
 
 
+def _speedy_lane(tc: "TestCase"):
+    """The SPEEDY dycore lane: (grid, sigma, dt, model, state, physics_fn,
+    scalar_fn, extract_fn, check_fn) for held_suarez / baroclinic(_steady).
+
+    Held-Suarez runs SPEEDY's own constants and its rest atmosphere + the HS
+    lanes' 1 K lowest-level noise (an isothermal 300 K start is 83 K above
+    SPEEDY's top-level semi-implicit Tref and violates the scheme's stability
+    condition).  The baroclinic rows run the legoESM constants their analytic
+    (Ullrich 2014) state is balanced in (docs/speedy_dycore.md)."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        isothermal_rest_state_spectral, spectral_pe_to_grid)
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    if tc.resolution != "T30" or tc.vertical_coord != "speedy":
+        raise NotImplementedError(f"SPEEDY lane runs T30 L8 only, got {tc}")
+    sigma = sp.speedy_sigma_coordinate(8)
+    dt = sp.SPEEDY_T30_DT
+    if tc.case == "held_suarez":
+        from legoesm.atmosphere.forcing.idealized.held_suarez import (
+            held_suarez_forcing_spectral)
+        grid = sp.create_speedy_grid(30)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+        state = sp.speedy_rest_state(grid, sigma)
+        noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0)
+        state = state._replace(T_hat=state.T_hat.replace(
+            data=state.T_hat.data + noise.T_hat.data))
+        physics_fn = held_suarez_forcing_spectral
+    elif tc.case in ("baroclinic", "baroclinic_steady"):
+        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+        grid = sp.create_speedy_grid(30, radius=constants.R_earth,
+                                     omega=constants.Omega)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma, sp.SpeedyDycoreConfig(
+            rgas=constants.R_d, akap=constants.kappa, grav=constants.g))
+        state = baroclinic_wave_init_spectral(
+            grid, sigma, perturbed=bool(tc.run_kwargs.get("perturbed", True)))
+        physics_fn = None
+    else:
+        raise NotImplementedError(f"{tc.case} has no SPEEDY lane")
+    cp = model.config.rgas / model.config.akap
+    ps0 = np.asarray(spectral_pe_to_grid(state, grid, sigma)["p_s"])
+
+    def step_fn(s, dt_):
+        return model.step(s, dt_, physics_fn=physics_fn)
+
+    def check_fn(s):
+        T = sh_synthesis_3d(grid, s.T_hat.data)
+        f = spectral_pe_to_grid(s, grid, sigma)
+        return (check_finite({"T": T, "vor": f["vor"], "div": f["div"],
+                              "lnps": sh_synthesis_3d(grid, s.lnps_hat.data[:, None]),
+                              "p_s": jnp.exp(sh_synthesis_3d(
+                                  grid, s.lnps_hat.data[:, None]))}),
+                float(jnp.max(jnp.abs(T))))
+
+    def scalar_fn(s, _matched=False):
+        f = spectral_pe_to_grid(s, grid, sigma)
+        ke = 0.5 * (f["u"] ** 2 + f["v"] ** 2)
+        col = (jnp.sum((cp * f["T"] + ke) * sigma.dsigma, -1) * f["p_s"]
+               + f["phis"] * f["p_s"]) / model.config.grav
+        return {
+            "mass": _area_weighted_sum(f["p_s"], grid.grid_area),
+            # SPEEDY's own c_p and g (the lane's constants), sigma layers
+            "total_energy": float(jnp.sum(col * grid.grid_area)),
+            "max_wind": float(jnp.max(jnp.sqrt(f["u"] ** 2 + f["v"] ** 2))),
+            "mean_T": _area_weighted_mean(f["T"], grid.grid_area),
+            "ps_perturbation": float(jnp.max(jnp.abs(f["p_s"] - ps0))),
+        }
+
+    def extract_fn(s):
+        f = spectral_pe_to_grid(s, grid, sigma)
+        u, v = (np.asarray(f[k][..., -1], dtype=np.float64) for k in ("u", "v"))
+        return {"u": u, "v": v, "wind_speed": np.sqrt(u ** 2 + v ** 2),
+                "p_s": np.asarray(f["p_s"], dtype=np.float64),
+                "T_3d": np.asarray(f["T"], dtype=np.float64)}
+
+    return (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+            extract_fn)
+
+
 def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
                     radiation: str = "gray") -> tuple[str, float, str]:
     """Run a Held-Suarez test on the given test case.
@@ -4846,8 +4935,7 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
             # 2026-06 envelope at EVERY resolved level. Verify the real
             # profiles; raise on violation rather than ship a
             # silently-disabled or accidentally-strengthened run.
-            from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-                sponge_profile as _sponge_profile)
+            from legoesm.core.sponge import sponge_profile as _sponge_profile
             # Evaluate the lat-lon profile EXACTLY as the tendency does (codex R4):
             # from the NATIVE (policy-dtype, often fp32) sigma_full via jnp, so the
             # tripwire checks the same numbers the model runs -- not a fp64 re-eval.
@@ -5129,6 +5217,17 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
         lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
         lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
 
+    elif tc.grid_type == "speedy":
+        if radiation != "gray":
+            raise NotImplementedError("the SPEEDY lane runs dry Held-Suarez only")
+        (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+         extract_fn) = _speedy_lane(tc)
+        nlev = sigma.n_levels
+        key_array_fn = lambda s: s.T_hat.data
+        coord_kind = "gaussian"
+        lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
+        lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
+
     else:
         raise NotImplementedError(
             f"Held-Suarez not implemented for grid '{tc.grid_type}'")
@@ -5387,14 +5486,21 @@ def _mpas_pe_energy_fn(mesh, sigma):
 
 
 def _duo_pe_energy_fn(duo):
-    """FV3 duo total energy [J]: FV3's own hydrostatic ``te0_2d``
-    (``compute_total_energy``, fv_mapz.F90:1128-1151, D-grid KE with the
-    rsin2 / cosa corner factors; ``fv3_dynamics.
-    total_energy_2d_hydrostatic_jax``) over the compute-window cell areas,
-    divided by FV3's g.  FV3's form carries the lid term -p_top Phi_top / g
-    the other lanes' enthalpy form (``_pe_total_energy``) leaves out: 0.36 %
-    of E on the DCMIP16 wave (CAM6 L32), so compare cube energy CHANGES, not
-    levels, across grids."""
+    """FV3 duo total energies [J], ``b -> (H, te)``.
+
+    ``H`` (the matrix's ``total_energy``) is the energy a constant-p_top
+    hydrostatic atmosphere conserves, the other grids' form
+    (``_pe_total_energy``): sum_k delp*(cp*T + K_D) + ps*phis, over g, with
+    FV3's D-grid KE norm K_D (rsin2 / cosa corner factors, the KE of
+    ``total_energy_2d_hydrostatic_jax``).  ``te`` is FV3's own
+    ``compute_total_energy`` te0_2d (fv_mapz.F90:1128-1151), which is
+    H - p_top*Phi_top/g: internal + potential + kinetic WITHOUT the work
+    the constant-pressure lid does on the column, so it is not conserved
+    when the column's thickness changes (vote 2026-12-01, codex C /
+    author A: report H, keep te alongside for FV3 comparisons).  The lid
+    term is 0.36 % of E on the DCMIP16 wave (CAM6 L32) and large on the
+    gravity_wave_3_1 10 km lid (p_top ~27 kPa).  Both over the
+    compute-window cell areas."""
     from legoesm.core.fv3_dynamics import total_energy_2d_hydrostatic_jax
     from legoesm.grids.fv3_native_gridstruct import (
         FV3_CP_AIR, FV3_GRAV, FV3_RDGAS)
@@ -5411,13 +5517,23 @@ def _duo_pe_energy_fn(duo):
     hs = (jnp.zeros((6, n + 2 * ng, n + 2 * ng), jnp.float64) if hs6 is None
           else jnp.asarray(np.stack([np.asarray(hs6[t], np.float64)
                                      for t in range(6)])))
+    ptop = float(duo.model.ptop)
 
     def energy(b):
         st, pr = b["state"], b["press"]
         te = total_energy_2d_hydrostatic_jax(
             st["pt"], st["delp"], st["u"], st["v"], pr["pe"], pr["peln"],
             hs, rsin2, cosa_s, cp=FV3_CP_AIR, rg=FV3_RDGAS, n=n, ng=ng, km=km)
-        return float(jnp.sum(te * area) / FV3_GRAV)
+        # te = ps*phis - ptop*Phi_top + sum delp*(cp*T + K_D); H adds the
+        # lid term back, with Phi_top from the same recurrence te uses
+        w = slice(ng, ng + n)
+        dpe = jnp.transpose(pr["peln"][:, :, 1:, :] - pr["peln"][:, :, :-1, :],
+                            (0, 1, 3, 2))
+        phi_top = hs[:, w, w] + jnp.sum(
+            FV3_RDGAS * st["pt"][:, w, w, :] * dpe, axis=3)
+        h = te + ptop * phi_top
+        return (float(jnp.sum(h * area) / FV3_GRAV),
+                float(jnp.sum(te * area) / FV3_GRAV))
     return energy
 
 
@@ -5448,6 +5564,12 @@ def _pe_conservation_note(diag: dict, total_area: float) -> str:
         flux = (e[-1] - e[0]) / (days * 86400.0) / float(total_area)
         out.append(f"energy dE/E/day={(e[-1] - e[0]) / e[0] / days:+.2e} "
                    f"({flux:+.3g} W/m^2)")
+        te = np.asarray(diag.get("total_energy_fv3_te", []), np.float64)
+        if te.size == e.size:
+            # cube: FV3's te0_2d (no lid work), for FV3 comparisons
+            out.append(f"FV3 te0 (lid work excluded) "
+                       f"{(te[-1] - te[0]) / (days * 86400.0) / float(total_area):+.3g}"
+                       f" W/m^2")
         w = np.asarray(diag.get("lid_work", []), dtype=np.float64)
         if w.size == e.size:
             # moving lid (as83 on sigma): the core's budget is dE = lid work
@@ -5552,7 +5674,8 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             u, v = duo.winds(s)
             out = {
                 "mass": _area_weighted_sum(duo.ps(s), duo.area),
-                "total_energy": _duo_energy(s),
+                **dict(zip(("total_energy", "total_energy_fv3_te"),
+                           _duo_energy(s))),
                 "max_wind": float(np.max(np.hypot(u, v))),
                 "ps_perturbation": float(np.max(np.abs(duo.ps(s) - _ps0))),
             }
@@ -5933,6 +6056,16 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
         lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
 
+    elif tc.grid_type == "speedy":
+        (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+         extract_fn) = _speedy_lane(tc)
+        nlev = sigma.n_levels
+        _total_area = float(jnp.sum(jnp.asarray(grid.grid_area, jnp.float64)))
+        key_array_fn = lambda s: s.T_hat.data
+        coord_kind = "gaussian"
+        lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
+        lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
+
     else:
         raise NotImplementedError(
             f"Baroclinic wave not implemented for grid '{tc.grid_type}'")
@@ -5965,6 +6098,8 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
     if _cons_note:
         notes += f", {_cons_note}"
     notes += ", mass fixer " + (
+        "none (SPEEDY lane: n=0 ln p_s diagnosed from the conserved mass, legoESM default)"
+        if tc.grid_type == "speedy" else
         "on (ln p_s core)" if tc.grid_type == "spectral"
         else "none (FV3 flux-form)" if tc.grid_type == "cubed_sphere"
         else "on" if config.fix_mass else "off")
@@ -7201,7 +7336,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
 # ===========================================================================
 
 
-def _make_kessler_nh_grid_fn(height_coord, dt_phys):
+def _make_kessler_nh_grid_fn(height_coord, dt_phys, density):
     """Grid-space Kessler core shared by every NH grid's physics_fn.
 
     Returns ``fn(theta_prime, rho_prime, tracers) -> (dtheta_prime_dt,
@@ -7220,6 +7355,7 @@ def _make_kessler_nh_grid_fn(height_coord, dt_phys):
     """
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         compute_exner_perturbation,
+        moist_theta_factors,
     )
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
@@ -7242,8 +7378,12 @@ def _make_kessler_nh_grid_fn(height_coord, dt_phys):
         theta_total = theta_ref + theta_prime
         rho_total = rho_ref + rho_prime
 
+        # The dycore's moist EOS (density: "dry" = MPAS theta_m on the dry
+        # density, "total" = spectral NH theta_rho): p and T as the PGF sees them.
+        _moist = moist_theta_factors(theta_total, tr, density=density)
         pi_prime = compute_exner_perturbation(
-            rho_prime, theta_prime, height_coord,
+            rho_prime, theta_prime if _moist is None else theta_prime + _moist[0],
+            height_coord,
         )
         exner_total = exner_ref + pi_prime
         T = theta_total * exner_total
@@ -7335,7 +7475,7 @@ def _make_kessler_spectral_nh_physics_fn(height_coord, dt_phys):
     """
     from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
 
-    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys)
+    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys, density="total")
 
     def physics_fn(state, grid, hcoord, tmetric):
         n_sh, nlev, n_tr = state.tracers_hat.data.shape
@@ -7400,7 +7540,7 @@ def _make_kessler_nh_physics_fn(height_coord, dt_phys, tendencies_cls):
     """
     from legoesm.core.field import Field
 
-    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys)
+    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys, density="dry")
     # Cubed-sphere tendencies have dv_dt; MPAS does not
     has_dv = "dv_dt" in tendencies_cls._fields
 
@@ -7467,18 +7607,19 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         if test_case == "tc1":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
                 dcmip25_tc1_init_mpas)
-            state, hcoord, tmetric = dcmip25_tc1_init_mpas(
+            state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
                 mesh, n_levels=nlev)
         elif test_case == "tc2a":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
                 dcmip25_tc2_init_mpas)
-            state, hcoord, tmetric, mesh = dcmip25_tc2_init_mpas(
+            state, hcoord, tmetric, mesh, base_state = dcmip25_tc2_init_mpas(
                 mesh, n_levels=nlev, subcase="a")
         elif test_case == "tc3":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_3_mpas import (
                 dcmip25_tc3_init_mpas)
             state, hcoord, tmetric, mesh = dcmip25_tc3_init_mpas(
                 mesh, n_levels=nlev)
+            base_state = None
         else:
             record(tc, "SKIP", 0.0, f"MPAS NH: unsupported test case {test_case}")
             return "SKIP", 0.0, ""
@@ -7515,7 +7656,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
             # as the cubed-sphere NH config in iter-7).
             fix_mass=True, anchor_mass_to_initial=True)
         model = MPASCompressibleEulerModel(
-            mesh, hcoord, tmetric, nh_config)
+            mesh, hcoord, tmetric, nh_config, base_state=base_state)
 
         lon_cell = np.asarray(mesh.lonCell, dtype=np.float64) * 180 / np.pi
         lat_cell = np.asarray(mesh.latCell, dtype=np.float64) * 180 / np.pi
@@ -9768,7 +9909,8 @@ def build_parser() -> argparse.ArgumentParser:
               "multiple families simultaneously."))
     p.add_argument(
         "--grid", type=str, default="all",
-        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "all", ICON_GRID_TYPE],
+        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "speedy", "all",
+                 ICON_GRID_TYPE],
         help="Run only a specific grid type (default: all; 'icon' = the ICON-NH "
              "lane, which 'all' does not include)")
     p.add_argument(

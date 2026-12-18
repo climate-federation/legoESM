@@ -1,3 +1,7 @@
+# Derived from ICON4Py (https://github.com/C2SM/icon4py)
+# Copyright (c) 2022-2024, ETH Zurich and MeteoSwiss. All rights reserved.
+# Used under the BSD-3-Clause license; the full notice, conditions and
+# disclaimer are in ICON4PY_LICENSE in this directory.
 """ICON triangular C-grid geometry and interpolation coefficients.
 
 ICON (Zaengl et al. 2015, QJRMS 141; Wan et al. 2013, GMD 6) uses the

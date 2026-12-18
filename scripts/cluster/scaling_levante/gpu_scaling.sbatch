@@ -14,6 +14,8 @@
 # the node's GPUs — no MPI, no mpi4jax; plain `legoesm-gpu` env.
 #
 #   ATM   — scripts/bench/run_levante_gpu_scaling.py, cubed-sphere AMIP
+#           [cube REFUSED since #2777: retired core; FV3 duo is benchmarked by
+#           scripts/bench/bench_fv3_duo_spmd_scaling.py]
 #           physics (device subsets 1/2/3 from the 4 allocated; the cube is
 #           face-sharded so 4 is not a valid count — 6 needs 2 nodes, see
 #           gpu_multinode_scaling.sbatch); icosahedral runs any count.
@@ -73,7 +75,10 @@ echo "outdir=$OUTDIR"
 
 rc_all=0
 
-if [ "$RUN_ATM" = "1" ]; then
+if [ "$RUN_ATM" = "1" ] && [ "$ATM_GRID" = "cubed-sphere" ]; then
+    echo "ATM lane REFUSED: cubed-sphere was removed from run_levante_gpu_scaling.py (#2777): the legacy cube core it drove is retired; benchmark FV3 duo with scripts/bench/bench_fv3_duo_spmd_scaling.py. Set ATM_GRID to another grid or RUN_ATM=0." >&2
+    rc_all=1
+elif [ "$RUN_ATM" = "1" ]; then
     echo "=== ATM: $ATM_GRID $ATM_PHYSICS (single-process multi-GPU sweep) ==="
     "$PY" scripts/bench/run_levante_gpu_scaling.py \
         --grid "$ATM_GRID" \

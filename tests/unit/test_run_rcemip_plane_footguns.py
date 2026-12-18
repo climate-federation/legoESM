@@ -168,3 +168,15 @@ def test_negative_hyperdiff_is_rejected(tmp_path):
                        timeout=600, env=_SUBPROC_ENV)
     assert r.returncode != 0
     assert "must be non-negative" in (r.stdout + r.stderr)
+
+
+
+def test_checkpoint_scheme_and_auto_reset_are_wired_through_driver(tmp_path):
+    import numpy as np
+    _run(tmp_path, "--checkpoint-every", "1", steps="1")
+    checkpoint = tmp_path / "out" / "checkpoints" / "ckpt_000000001.npz"
+    with np.load(checkpoint) as d:
+        assert d["microphysics"].item() == "none"
+    out = _run(tmp_path, "--restart", str(checkpoint),
+               "--restart-auto-reset-condensate", steps="1")
+    assert "verified none continuation; preserving condensate" in out

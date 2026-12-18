@@ -686,6 +686,20 @@ def shared_ic_bundle(model, spec) -> dict:
     return {**bundle, "state": st, "press": press}
 
 
+#: FV3 ``d_con`` of the matrix's hydrostatic cube rows (vote 2026-12-01,
+#: codex + author: port FV3's dissipative heating and run it).  The KE the
+#: explicit divergence / vorticity damping and the additive top sponge
+#: remove is returned to ``pt`` by FV3's heating formula (exact to first
+#: order in the damping increments; sw_core.F90 d_sw6 heat_source,
+#: dyn_core.F90:1754-1777), the GFDL production value 1.0.  Measured on
+#: the --quick matrix: gravity_wave_3_1 H = sum delp*(cp*T + K_D) +
+#: ps*phis -0.333 -> -0.039 W/m^2 (FV3 te0_2d -0.334 -> -0.115);
+#: rest_state_topo H +0.057 -> +0.066 (its energy is CREATED by the
+#: dycore at rest; the heating now also returns the damped spurious
+#: wind).  The oracle decks run 0.
+DUO_HYDRO_D_CON = 1.0
+
+
 def build_duo_hydro(n: int, *, perturbed: bool = True,
                     held_suarez: bool = False, km: int = DUO_HYDRO_KM,
                     eta: str = DUO_HYDRO_ETA,
@@ -763,8 +777,10 @@ def build_duo_hydro(n: int, *, perturbed: bool = True,
         **grid_kw)
     if not isinstance(hydrostatic_logp, bool):
         raise TypeError("hydrostatic_logp must be a bool")
+    # d_con = DUO_HYDRO_D_CON: FV3 dissipative heating ON (see the constant)
     cfg = FV3DuoConfig(km=km, eta=eta, hydrostatic=True,
-                       hydrostatic_logp=hydrostatic_logp)
+                       hydrostatic_logp=hydrostatic_logp,
+                       d_con=DUO_HYDRO_D_CON)
     model = FV3DuoDynamicsModel(grid, cfg)
     if spec is not None:
         bundle = shared_ic_bundle(model, spec)
@@ -853,7 +869,7 @@ def build_duo_hydro(n: int, *, perturbed: bool = True,
             f"nord={cfg.nord} d4_bg={cfg.d4_bg} vtdm4="
             f"{'d4_bg/3' if cfg.vtdm4 is None else cfg.vtdm4} (FV3 rules) "
             f"sponge={cfg.sponge_del2_top_layers}"
-            f"L, PG beta={resolve_pgrad_beta(cfg):g}, "
+            f"L, d_con={cfg.d_con:g}, PG beta={resolve_pgrad_beta(cfg):g}, "
             f"n_split={cfg.n_split}, dt={dt:g}s ("
             + ("small-planet step: deck dt_atmos 1920 s / X = 125 rounded "
                "down to divide 3600 s" if gw31 else "deck dt_atmos")

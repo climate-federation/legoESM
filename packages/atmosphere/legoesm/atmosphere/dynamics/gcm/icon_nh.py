@@ -1,3 +1,7 @@
+# Derived from ICON4Py (https://github.com/C2SM/icon4py)
+# Copyright (c) 2022-2024, ETH Zurich and MeteoSwiss. All rights reserved.
+# Used under the BSD-3-Clause license; the full notice, conditions and
+# disclaimer are in ICON4PY_LICENSE in this directory.
 """ICON nonhydrostatic dynamical core (ICON-NH) in pure JAX.
 
 Port of the ICON dynamical core (Zaengl, Reinert, Ripodas & Baldauf 2015,
@@ -744,13 +748,20 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     if tracers is not None:
         # ICON transport: substep-averaged dycore fluxes, air mass before/after
         # the step (diffusion does not change rho), Marchuk order alternating
-        from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import advect_tracers
-        tracers = advect_tracers(tracers, prep, state.rho * m.ddqz_z_full,
-                                 c.rho * m.ddqz_z_full, dt, even, grid, m, lsq_pinv, tracer_cfg)
+        from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import (
+            advect_tracers, guard_inadmissible, inadmissible_transport_step)
+        m_now, m_new = state.rho * m.ddqz_z_full, c.rho * m.ddqz_z_full
+        tracers = advect_tracers(tracers, prep, m_now, m_new, dt, even, grid, m, lsq_pinv,
+                                 tracer_cfg)
+        bad = inadmissible_transport_step(prep, m_now, m_new, dt, even, grid, tracer_cfg)
         even = 1.0 - even
     new = ICONNHState(vn=vn, w=w, rho=c.rho, exner=ex, theta_v=th, exner_pr=c.exner_pr,
                       ddt_w_adv=c.ddt_w_corr, initial=jnp.zeros_like(state.initial),
                       tracers=tracers, marchuk_even=even)
+    if tracers is not None:
+        # the WHOLE step fails, not only the tracers: a caller keeping only
+        # the dynamics must not get an inadmissible step (codex 2026-12-13)
+        new, prep = guard_inadmissible((new, prep), bad, inputs=(state, dt))
     return new, prep
 
 
@@ -785,7 +796,9 @@ class ICONNonhydrostaticModel:
         return self._step(state, jnp.asarray(dt, state.rho.dtype))
 
     def compute_dry_mass(self, state: ICONNHState) -> jax.Array:
-        """Total air mass ``sum(area * dz * rho)`` [kg]."""
+        """Air mass ``sum(area * dz * rho)`` [kg] of the dry core (the dycore
+        does not know which tracers are water; the moist column lane's
+        :meth:`ICONColumnModel.compute_dry_mass` takes them out)."""
         return total_mass(state, self.grid, self.metrics)
 
     def compute_total_energy(self, state: ICONNHState) -> jax.Array:

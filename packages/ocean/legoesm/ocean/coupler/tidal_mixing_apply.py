@@ -14,107 +14,94 @@ with edge fluxes ``F_{k+1/2} = K_{k+1/2} · (T_{k+1} − T_k) / Δz_{k+1/2}``,
 ``Δz_{k+1/2} = 0.5·(h_k + h_{k+1})``.  No-flux at the surface (k=−1/2)
 and at the bottom (k=nlev−1/2).
 
-Stable for any dt because the implicit step diagonalises to a
-positive-definite tridiagonal system per column.  Solved via the
-Thomas algorithm vectorised over the (lat, lon) cells.
-
-The helper runs in NumPy and accepts JAX arrays via ``np.asarray``;
-the returned state is rebuilt with ``jnp.asarray`` so downstream
-JIT-compiled steps see the same dtype-promoted JAX arrays they
-expect.
+Pure-JAX device-resident implementation using the custom-VJP
+:func:`legoesm.timestepping.tridiagonal.thomas_solve` solver on stacked
+``(2, ..., nlev)`` ``(T, S)`` arrays (preserves input sharding, storage
+dtype, and ``Field`` metadata; supports ``jax.jit`` / ``jax.grad`` with
+zero host transfers).
 """
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.field import Field
+from legoesm.timestepping.tridiagonal import thomas_solve
 
 
 def _thomas_solve_columns(a, b, c, d):
-    """Vectorised Thomas algorithm.
+    """Vectorised Thomas algorithm over the trailing axis ``k = 0 … n−1``.
 
-    Solves ``a_k · x_{k-1} + b_k · x_k + c_k · x_{k+1} = d_k`` for each
-    column over the trailing axis ``k = 0 … n−1``.
-
-    Sub-diagonal ``a[..., 0]`` and super-diagonal ``c[..., -1]`` are
-    ignored (top + bottom boundaries).
-
-    Parameters
-    ----------
-    a, b, c, d : ndarray ``(..., n)``
-        Tridiagonal coefficients + RHS.  Shapes must match.
-
-    Returns
-    -------
-    x : ndarray ``(..., n)``
+    Delegates to :func:`legoesm.timestepping.tridiagonal.thomas_solve`
+    (custom-VJP linear solve, JIT/grad-safe, device-resident).
     """
-    n = a.shape[-1]
-    cp = np.zeros_like(a)
-    dp = np.zeros_like(a)
-
-    cp[..., 0] = c[..., 0] / b[..., 0]
-    dp[..., 0] = d[..., 0] / b[..., 0]
-    for k in range(1, n):
-        denom = b[..., k] - a[..., k] * cp[..., k - 1]
-        denom_safe = np.where(np.abs(denom) > 1e-30, denom, 1.0)
-        cp[..., k] = c[..., k] / denom_safe
-        dp[..., k] = (d[..., k] - a[..., k] * dp[..., k - 1]) / denom_safe
-
-    x = np.zeros_like(a)
-    x[..., -1] = dp[..., -1]
-    for k in range(n - 2, -1, -1):
-        x[..., k] = dp[..., k] - cp[..., k] * x[..., k + 1]
-    return x
+    return thomas_solve(
+        jnp.asarray(a), jnp.asarray(b), jnp.asarray(c), jnp.asarray(d)
+    )
 
 
 def _build_tridiag(
-    h: np.ndarray,
-    K_cell: np.ndarray,
+    h: np.ndarray | jnp.ndarray,
+    K_cell: np.ndarray | jnp.ndarray,
     dt: float,
 ):
     """Build (a, b, c) for the implicit Euler tridiagonal mixing system.
 
     ``h`` and ``K_cell`` are cell-centred arrays with shape
-    ``(..., nlev)``.  Returns coefficients with the same shape.
-
-    Sub-diagonal ``a_k`` is the coefficient on ``x_{k-1}`` after
-    rearranging the implicit equation.  ``b`` is the diagonal,
-    ``c`` is the super-diagonal.  Sign convention follows the
-    standard form ``-a x_{k-1} + b x_k - c x_{k+1} = x_k^n``.
+    ``(..., nlev)``.  Returns signed JAX tridiagonal coefficients
+    ``(-a, b, -c)`` matching ``a' x_{k-1} + b' x_k + c' x_{k+1} = d``.
     """
-    nlev = h.shape[-1]
-    # K at layer interfaces: K_{k+1/2} = 0.5 (K_k + K_{k+1}) for
-    # interior interfaces; zero at the top + bottom (no-flux BC).
-    K_int = np.zeros(h.shape[:-1] + (nlev + 1,), dtype=np.float64)
-    K_int[..., 1:-1] = 0.5 * (K_cell[..., :-1] + K_cell[..., 1:])
-    # K_int[..., 0] = 0  (no surface flux)
-    # K_int[..., -1] = 0 (no bottom flux)
+    h_j = jnp.asarray(h)
+    K_j = jnp.asarray(K_cell)
+    work_dtype = jnp.result_type(h_j, K_j, jnp.float32)
+    h_j = h_j.astype(work_dtype)
+    K_j = K_j.astype(work_dtype)
+    nlev = h_j.shape[-1]
 
-    # Centre-to-centre spacing Δz_{k+1/2} = 0.5 (h_k + h_{k+1}).
-    dz_int = np.zeros_like(K_int)
-    dz_int[..., 1:-1] = 0.5 * (h[..., :-1] + h[..., 1:])
-    dz_int = np.where(dz_int > 1e-12, dz_int, 1.0)
+    # K at layer interfaces: K_{k+1/2} = 0.5 (K_k + K_{k+1}) for wet interior
+    # interfaces; zero at top (k=-1/2), bottom (k=nlev-1/2), and any interface
+    # bordering a zero-thickness dry level (no seafloor leakage).
+    wet_lev = h_j > 1e-12
+    wet_int = wet_lev[..., :-1] & wet_lev[..., 1:]
+    K_int = jnp.zeros(h_j.shape[:-1] + (nlev + 1,), dtype=work_dtype)
+    K_int = K_int.at[..., 1:-1].set(
+        jnp.where(wet_int, 0.5 * (K_j[..., :-1] + K_j[..., 1:]), 0.0)
+    )
 
-    a = np.zeros_like(h)
-    c = np.zeros_like(h)
+    dz_int = jnp.zeros_like(K_int)
+    dz_int = dz_int.at[..., 1:-1].set(0.5 * (h_j[..., :-1] + h_j[..., 1:]))
+    dz_int = jnp.where(dz_int > 1e-12, dz_int, 1.0)
 
-    # a_k = dt · K_{k-1/2} / (h_k · Δz_{k-1/2}) — picks K_int[..., k]
-    # c_k = dt · K_{k+1/2} / (h_k · Δz_{k+1/2}) — picks K_int[..., k+1]
-    h_safe = np.where(h > 1e-12, h, 1.0)
+    h_safe = jnp.where(h_j > 1e-12, h_j, 1.0)
     a = dt * K_int[..., :-1] / (h_safe * dz_int[..., :-1])
     c = dt * K_int[..., 1:] / (h_safe * dz_int[..., 1:])
-    # k=0 has no left flux → a_0 should already be zero because
-    # K_int[..., 0] = 0; same for c_{nlev-1}.
-    a[..., 0] = 0.0
-    c[..., -1] = 0.0
+    a = a.at[..., 0].set(0.0)
+    c = c.at[..., -1].set(0.0)
     b = 1.0 + a + c
-
-    # The Thomas form ``a' x_{k-1} + b' x_k + c' x_{k+1} = d``
-    # expects the SIGNED coefficients of the tridiagonal matrix.
-    # Rewriting our ``-a x_{k-1} + b x_k - c x_{k+1} = d``:
     return (-a, b, -c)
+
+
+@jax.jit
+def _tidal_mixing_kernel(T_arr, S_arr, K_arr, h_arr, land_mask, dt):
+    """Device-resident (T, S) tidal vertical-mixing solve (NaN-safe on dry cells)."""
+    T_dtype = T_arr.dtype
+    S_dtype = S_arr.dtype
+    work_dtype = jnp.result_type(T_dtype, S_dtype, K_arr.dtype, h_arr.dtype)
+    wet_col = (land_mask[..., None] != 0.0)
+    wet_cell = wet_col & (h_arr > 1e-12)
+    h_clean = jnp.where(wet_col, h_arr.astype(work_dtype), 0.0)
+    K_clean = jnp.where(wet_col, K_arr.astype(work_dtype), 0.0)
+    a, b, c = _build_tridiag(h_clean, K_clean, dt)
+    T_w = T_arr.astype(work_dtype)
+    S_w = S_arr.astype(work_dtype)
+    # Sanitize dry cells before solve so dry NaNs cannot contaminate forward or AD.
+    T_safe = jnp.where(wet_cell, T_w, 0.0)
+    S_safe = jnp.where(wet_cell, S_w, 0.0)
+    TS_new = thomas_solve(a[None], b[None], c[None], jnp.stack([T_safe, S_safe], axis=0))
+    T_out = jnp.where(wet_cell, TS_new[0], T_w).astype(T_dtype)
+    S_out = jnp.where(wet_cell, TS_new[1], S_w).astype(S_dtype)
+    return T_out, S_out
 
 
 def apply_tidal_mixing_step(
@@ -124,72 +111,29 @@ def apply_tidal_mixing_step(
     h_partial: np.ndarray | jnp.ndarray,
     dt: float,
 ) -> object:
-    """Apply one timestep of tidal vertical mixing to T + S.
+    """Apply one timestep of tidal vertical mixing to T + S (pure JAX).
 
-    GRID-AGNOSTIC. The implicit vertical diffusion is a per-column Thomas solve
-    over the trailing (vertical) axis, and every operation here uses ``...`` /
-    ``axis=-1`` / ``[..., None]`` broadcasting -- so it runs unchanged on a
-    lat-lon C-grid state (``state.T``/``state.S`` shape ``(n_lat, n_lon, nlev)``,
-    ``state.land_mask`` ``(n_lat, n_lon)``) AND on an MPAS state (``(nCells,
-    nlev)`` / ``(nCells,)``). The only requirement is that ``K_tidal``,
-    ``h_partial`` and the state arrays share the same ``(*spatial, nlev)`` shape.
-    Land cells (``land_mask=0``) are masked back to their pre-step values.
-
-    Parameters
-    ----------
-    state : LatLonCGridOceanState or an MPAS ocean state
-    K_tidal : array ``(*spatial, nlev)``
-        Cell-centred tidal diffusivity [m²/s] from
-        :func:`legoesm.ocean.physics.vertical_mixing.tidal.compute_tidal_diffusivity`
-        (itself grid-agnostic).
-    h_partial : array ``(*spatial, nlev)``
-        Layer thickness [m] from
-        :func:`legoesm.ocean.vertical.compute_layer_thickness`.
-    dt : float
-        Time step [s].
-
-    Returns
-    -------
-    new_state
+    GRID-AGNOSTIC. Works on lat-lon C-grid states ``(n_lat, n_lon, nlev)``
+    and MPAS states ``(nCells, nlev)``. Preserves input storage dtypes,
+    Field metadata (via ``Field.replace``), device sharding, and ``jax.grad``.
     """
-    K = np.asarray(K_tidal, dtype=np.float64)
-    h = np.asarray(h_partial, dtype=np.float64)
+    K = jnp.asarray(K_tidal)
+    h = jnp.asarray(h_partial)
     if K.shape != h.shape:
         raise ValueError(
             f"apply_tidal_mixing_step: K_tidal shape {K.shape} must "
             f"equal h_partial shape {h.shape}"
         )
 
-    a, b, c = _build_tridiag(h, K, dt)
-
-    # Preserve the state's storage dtype: the host solve runs in float64 for
-    # accuracy, but returning float64 under JAX_ENABLE_X64=1 would silently
-    # promote the fp32 state arrays and force a retrace of the jitted
-    # ``model.step`` that consumes ``state.T``/``state.S`` downstream.
-    T_dtype = state.T.data.dtype
-    S_dtype = state.S.data.dtype
-    T_arr = np.asarray(state.T.data, dtype=np.float64)
-    S_arr = np.asarray(state.S.data, dtype=np.float64)
-    T_new = _thomas_solve_columns(a, b, c, T_arr)
-    S_new = _thomas_solve_columns(a, b, c, S_arr)
-
-    # Mask out land cells (land_mask=0 → keep pre-step values).
-    land_mask = np.asarray(state.land_mask.data, dtype=np.float64)
-    keep = (land_mask[..., None] == 0.0)
-    T_new = np.where(keep, T_arr, T_new)
-    S_new = np.where(keep, S_arr, S_new)
-
+    T_out, S_out = _tidal_mixing_kernel(
+        jnp.asarray(state.T.data),
+        jnp.asarray(state.S.data),
+        K,
+        h,
+        jnp.asarray(state.land_mask.data),
+        dt,
+    )
     return state._replace(
-        T=Field(
-            jnp.asarray(T_new, dtype=T_dtype),
-            name=state.T.name,
-            dims=state.T.dims,
-            units=state.T.units,
-        ),
-        S=Field(
-            jnp.asarray(S_new, dtype=S_dtype),
-            name=state.S.name,
-            dims=state.S.dims,
-            units=state.S.units,
-        ),
+        T=state.T.replace(data=T_out),
+        S=state.S.replace(data=S_out),
     )

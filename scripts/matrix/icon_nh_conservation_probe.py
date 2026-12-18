@@ -32,6 +32,15 @@ PROBE_TOP = 30000.0
 PROBE_STEPS = 12
 PROBE_DT = 900.0
 
+#: frozen budget of THIS deck (default variant only), enforced by the probe
+#: (status FAIL above it) and by tests/matrix/test_icon_nh_conservation_probe.py.
+#: Mass: round-off.  Energy: the measured reference-ICON drift 1.381e-6
+#: (dissipative_heating off) x1.3 -- a PENDING-IMPROVEMENT budget, NOT the
+#: gate's 1e-8 target for new cores, which this core does not meet (reported
+#: as ``energy_target_met``; see docs/icon_nh.md "Dynamics energy drift").
+PROBE_BUDGET = dict(mass_rel_max=1e-12, energy_rel_max=1.8e-6)
+ENERGY_TARGET = 1e-8
+
 
 def solver_id(obj) -> str:
     """``module.Class`` of the stepped solver (gate convention)."""
@@ -99,6 +108,12 @@ def probe_nh_icon(n_steps: int = PROBE_STEPS, dt: float = PROBE_DT, **variant) -
             finite = False          # latched: max() would keep the last finite value
             dm = de = math.inf
         m_max, e_max = max(m_max, dm), max(e_max, de)
+    within = (m_max <= PROBE_BUDGET["mass_rel_max"]
+              and e_max <= PROBE_BUDGET["energy_rel_max"])
+    # the budget is frozen for the deck: only the default variant over the
+    # full deck is judged against it (shorter runs / variants report only)
+    judged = (not variant and n_steps == PROBE_STEPS and dt == PROBE_DT)
+    ok = finite and changed and (within or not judged)
     return dict(name="nh_icon", solver=solver_id(model),
                 variant=f"icon{PROBE_LEVEL}L{PROBE_NLEV}"
                         + "".join(f" {k}={v}" for k, v in variant.items()),
@@ -106,11 +121,15 @@ def probe_nh_icon(n_steps: int = PROBE_STEPS, dt: float = PROBE_DT, **variant) -
                 mass_rel_end=abs(float(model.compute_dry_mass(state)) / m0 - 1.0),
                 energy_rel_end=abs(float(model.compute_total_energy(state)) / e0 - 1.0),
                 n_steps=n_steps, dt=dt, wall=time.time() - t0,
-                status="OK" if (finite and changed) else "FAIL",
+                status="OK" if ok else "FAIL",
+                budget_judged=judged, within_budget=within, budget=dict(PROBE_BUDGET),
+                energy_target=ENERGY_TARGET, energy_target_met=e_max <= ENERGY_TARGET,
                 state_changed=changed, energy_diagnostic="exact", mass0=m0, energy0=e0)
 
 
 def main(argv=None) -> int:
+    # the first entry is the judged deck (status FAIL above PROBE_BUDGET); the
+    # two variants are attribution runs (no budget)
     out = [probe_nh_icon(),
            probe_nh_icon(apply_diffusion=False),
            probe_nh_icon(apply_diffusion=False, divdamp=False)]

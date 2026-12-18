@@ -168,14 +168,24 @@ column lanes:
   in ICON's `ddt_vn_phy` form (each cell's tendency on the normal in that
   cell's frame, `c_lin_e` weights; exact for a rigid rotation, 1.2e-14),
   heating `c_p dT/dt` is added as internal energy at fixed density
-  (energy-exact), tracer tendencies to the named tracers; the physics'
+  (energy-exact) and `exner_pr` moves with exner (icon4py
+  `update_exner_theta_v_and_perturbed_exner`; before 2026-12-02 the dry path
+  left it, so the next predictor extrapolated the increment), tracer
+  tendencies to the named tracers; the physics'
   `dp_s_dt` is not applied (zero on a dry deck); driver post-step T edits are
   written back keeping T exact;
 * checkpoint: the full native `ICONNHState` (`iconcol_*`, schema
   `iconcol_ckpt_v1`) + a sha256 of the ordered ICON geometry and `z_ifc`; a
   checkpoint without the state or of another grid is refused; restart is bitwise
   (test `test_icon_nh_driver_lane.py::test_restart_is_bitwise`);
-* moist (any of `convection`, `microphysics`, `turbulence` on): the dycore
+* moist: SUPPORTED SET (owner decision 2026-12-03) microphysics whose
+  config reports half-level sedimentation fluxes (`conserving_sedimentation`;
+  Kessler today), `convection="none"`, `turbulence="none"`,
+  `physics_update_steps=1`; everything else moist is refused at build time
+  (`component_factory._icon_moist_refusals`), and water tendencies arriving
+  without `sed_flux_half` raise at trace time; a moist
+  physics result with heating only (no water tendencies, no fluxes) takes the
+  no-flux path (heat at fixed volume with `c_v,moist`, vote V6).  The dycore
   carries the registry's tracers (specific, kg/kg; number concentrations are
   refused by name).  Moisture enters ICON's virtual temperature,
   `T_v = T (1 + (R_v/R_d - 1) q_v - q_cond)` (icon4py
@@ -186,11 +196,12 @@ column lanes:
   `q' = (q + dt dq)/(1 + D)` (exact on a height coordinate: fixed volume);
   precipitation therefore leaves the air and the dry mass `rho (1 - q_t) dz`
   is untouched; tendencies of species not carried are dropped (shared rule).
-  Heat `Q = c_pd dt dT/dt` added at fixed volume with the moist isochoric
-  heat capacity, `T' = T + Q / c_v,moist(q)` (vote V6: codex B, author B
-  after review); driver post-step tracer edits follow the same mass rule
-  (a water edit moves `rho`; unedited cells bitwise); a zero increment leaves
-  the native state bitwise; moist thermodynamics are selected by the run's
+  Every water increment goes through the sedimentation-conserving coupling
+  below (heat with ONE heat capacity c_vd, vote D2);
+  driver post-step tracer edits follow the same mass rule
+  (a water edit moves `rho`); a zero increment leaves the native state
+  bitwise through the smooth ratio form (no equality guard, so gradients
+  survive a zero edit; vote A/A/A); moist thermodynamics are selected by the run's
   physics, never by the tracer list.  Then icon4py's phy2dyn: exner from
   the equation of state at `rho'` and the new `T_v`, `theta_v = T_v/exner`,
   `exner_pr` moved with exner (`update_exner_theta_v_and_perturbed_exner`).
@@ -216,8 +227,11 @@ column lanes:
   * internal + potential energy with ONE heat capacity c_vd for all water
     (simplified thermodynamics: the only form that closes with the physics'
     constant L_v / c_pd heating); falling water's potential energy is heat;
-  * kinetic energy of the realized winds (ICON cell KE): its change net of
-    what the water carries is heat;
+  * kinetic energy `K = K_h + K_w` of the realized state (ICON cell KE of
+    the edge winds plus `(w_top^2 + w_bot^2)/4`, the energy diagnostic's;
+    `w` is not changed by the physics, as in ICON): its change net of what
+    the water carries is heat (the vertical-KE part was missing until
+    2026-12-02; test with |w| up to 8 m/s varying in the vertical);
   * `E = m (c_vd T + L_v q_v + g z + K)` closes per column against the phase
     / external heating, the source / sink terms and the precipitation export
     `F_sfc (c_vd T_b + g z_sfc + K_b)`.
@@ -238,19 +252,19 @@ column lanes:
   path unchanged A/A.  Codex r16-r19 HIGHs fixed (explicit-donor overshoot ->
   implicit; realized-state energy; momentum on the prognostic edge winds;
   transported-T exports); r20: NO HIGH (KE-heat mismatch bounded as above).
-  KNOWN GAP per scheme: microphysics that do not report the fluxes (every
-  scheme but Kessler today) keep the previous behaviour on this lane --
-  winds kept while `rho` changes, no enthalpy transport (measured for the
-  no-flux path: <= 3.3e-6 of column |momentum| per step).  Follow-up:
-  report fluxes from the other single-moment schemes; the MPAS / spectral /
-  FV3 lanes do not read the field (bitwise).  Measured (res 2, 8 levels,
+  Schemes that do not report the fluxes (every one but Kessler today) are
+  REFUSED on this lane (setup + trace time).  Follow-up: report fluxes from
+  the other single-moment schemes and convection.  The MPAS / spectral /
+  FV3 lanes do not read the field; Kessler's other outputs are bitwise the
+  same with the report on (`test_kessler_conserving_sedimentation.py::
+  test_sed_flux_report_leaves_the_outputs_bitwise`).  Measured (res 2, 8 levels,
   Kessler + gray radiation, 1 day): momentum of the moved mass at the cell
   winds, per step at most 3.3e-6 of the column-integrated |momentum|, net
   2.1e-6 over the day.
   Measured (res 2, 8 levels, Kessler + gray radiation, dt 1800 s, 2 days):
   dry mass rel change < 1e-13; restart 1 + 1 day bitwise (incl. tracers).
-  The dry path is bitwise unchanged (6-step dry run vs the previous HEAD).
-* scope: single device; MPI is refused by name.
+  (The dry path changed on 2026-12-02 only through `exner_pr`, above.)
+* scope: single device on the driver column lane; MPI is refused by name.
 * Hydrostatic lanes unchanged: MPAS, spectral-column and lat-lon decks (4
   steps, gray radiation, fp64) end bitwise identical to the pre-change HEAD.
 * MPAS-NH is NOT wired into the driver (it needs its own adapter; not
@@ -322,6 +336,20 @@ documented deviations and nothing else: (1) the per-direction donor bound
 below the second half level), (2) the full-column PPM sweep (icon4py's
 `ppm4gpu` sweeps at most 4 cells and truncates beyond).
 
+## Energy acceptance: enforced per-deck budget, target UNMET
+
+The 1e-8 energy target the gate sets for new cores is NOT met: measured
+max |dE/E| = 1.381e-6 over the probe deck (138x the target).  Until the gate
+(PR #2750) is on main, `scripts/matrix/icon_nh_conservation_probe.py`
+enforces the frozen deck budget itself (`PROBE_BUDGET`: mass 1e-12, energy
+1.8e-6): the judged deck (default variant, 12 x 900 s) is `status: FAIL`
+above it and the script exits non-zero; every result reports
+`energy_target_met` (False today).  `tests/matrix/test_icon_nh_conservation_probe.py`
+runs the FULL deck and asserts the budget, a truthful target verdict
+(`energy_target_met == (drift <= 1e-8)`; measured 1.381e-6 on 2026-12-02)
+and that the verdict can fail (budget below the measurement -> FAIL).  The budget is a recorded PENDING-IMPROVEMENT
+exception, not a pass of the target.
+
 ## Gate entries (to apply when PR #2750 lands)
 
 `tests/dycore_gate/registry.py`:
@@ -356,6 +384,34 @@ splitting alternating every step with the intermediate air mass from the same
 fluxes, so a constant mixing ratio is kept and tracer mass closes to round-off.
 Tracers ride in `ICONNHState.tracers` `(nCells, nlev, ntr)`.
 
+Positivity (legoESM addition, vote 2026-12-02 codex B / author B): after
+the semi-monotone limiter each cell's parabola is scaled about its mean,
+`p~ = q + theta (p - q)`, `theta = min(1, q / (q - p_min))` (Zhang & Shu
+2010; `p_min` the exact minimum of the parabola on the cell), so it is
+non-negative on the cell: every swept fraction draws a non-negative amount,
+nested in the swept length, and q stays >= 0 at any Courant number with
+monotone departure points.  Conservative (cell mean kept) and the identity
+wherever ICON's parabola is already >= 0 (outside the RULE 5 band).  It was
+needed because the smoothed semi-monotone limiter alone undershoots (codex
+counterexample q = [1, 0, 1e-4], downward transfer 0.1 out of the empty
+layer: -2.34e-6; now 0; 4000 random columns with mixed-sign fluxes: min 0,
+-1.6e-5 without).  `vertical_positivity="none"` is ICON.  RULE 5:
+`smooth_min_c1` never exceeds the hard min, so positivity holds at every
+width; recorded gap per fixture column (codex 2.1e-6, smooth 0, spike 0),
+hard limit identity, check_grads (`test_icon_nh_tracers.py`).  ICON
+Fortran's `vflx_limiter_pd` (adjacent-donor flux limiter, option A) was
+rejected: at vertical Courant > 1 (common for the full tracer step near the
+ground) it breaks the free stream.
+
+Marchuk intermediate air mass (vote codex A / author A): icon4py's
+`apply_density_increment` has no guard; positive endpoint masses do not make
+the intermediate mass of the selected order positive.  A non-positive one,
+or a cell whose horizontal AIR outflow over the step reaches the air mass
+the horizontal sweep starts from (horizontal Courant >= 1: the one-cell
+Miura scheme + limiter then loses the free stream; codex r1), FAILS the step (`equinox.error_if` + NaN poison, the repo's strict-path
+pattern) -- codex counterexamples (transfer 2 and exactly 1, both orders)
+tested.
+
 Deviations: the PPM Courant split sweeps the whole column (icon4py: at most 4
 cells, truncating the tracer flux while the air update keeps the full flux);
 downward-donor bound per direction (icon4py's `k - js >= slev` drops valid
@@ -363,8 +419,116 @@ upward donors near the top); the zero-flux face takes the upward branch so the
 derivative at rest is the donor's mixing ratio.  RULE 5: upwind side (width
 `upwind_width`), `min(1, ratio)` of the limiter and the PPM slope / parabola
 limiters (width `limiter_width`, relative); `max(0, outflow)` and the
-flux-sign donor selection are kept exact (continuous).  Positivity is exact at
-width 0.
+flux-sign donor selection are kept exact (continuous).  Positivity: see
+above (every width).  Reference property kept (codex 2026-12-13 vote: author
+A / codex MEDIUM, not changed): the horizontal positive-definite limiter's
+absolute `dbl_eps` in `r_m = min(1, q m / (outflow + dbl_eps))` (icon4py
+`compute_positive_definite_horizontal_multiplicative_flux_factor`, ICON
+`hflx_limiter_pd`) perturbs the free stream when the donor's tracer outflow is not large
+against `dbl_eps` -- its effect grows with the fraction of the donor's air
+mass leaving (horizontal Courant near 1: codex measured a doubled mixing
+ratio at Courant 0.999 and outflow 1e-13 kg m-2); tracer mass still closes
+to round-off.  `limiter_width` is bounded by 1 (ratio band; above 2 the
+smooth min of a ratio >= 0 would go negative).
+
+Strict-path guard (codex 2026-12-13): `guard_inadmissible` puts the
+`error_if` + NaN poison on EVERY floating output of the step (state and
+advection fluxes) and its derivative carries NaN times the tangents of every
+input, so neither a dynamics-only consumer nor `jit(grad(.))` of any output
+can see a rejected step as finite.  The PPM column scale `qscale` is
+differentiated (no `stop_gradient`): the flux is homogeneous of degree 1 in q.
+The positivity bound is `p_min = smooth_min(f_up, f_low) - g`, `g` the convex
+vertex's dip below the lower face (0 when clipped or concave): continuous
+through zero curvature (codex r5).  Known gap (codex r6 MEDIUM, recorded, not
+changed): the hard face minimum inside `g` leaves a derivative kink where the
+faces tie while the convex vertex is active; a C1 replacement must stay a
+LOWER bound on the parabola's minimum (positivity) and none was found that is
+also continuous at zero curvature.  The PPM Courant count and fraction are
+carried apart (codex r6: packed into icon4py's single `z_cfl`, float32 rounded
+the count up and doubled a constant tracer); bitwise icon4py's for
+|Courant| < 1.  Recorded (codex r7 MEDIUM, vote author A /
+RULE 5 precedent): the integer/fractional Courant split keeps ICON's hard
+donor boundaries, so at an integer Courant number the flux is continuous but
+its one-sided derivatives differ (the swept parabola's end value vs the next
+donor's start value); a smoothed cumulative integral would no longer be
+ICON's PPM at any width.  The vertical tracer flux is ANCHORED to the
+air flux through the fractional donor, `q_int F + sum_j (q_j - q_int) m_j / dt`
+over the fully swept donors (icon4py's `(sum_j q_j m_j + swept q_int) / dt`
+in exact arithmetic): a uniform tracer moves exactly with the air flux and a
+fully swept donor enters with its own content (codex r8/r9 float32
+counterexamples: q = 1 -> -1, q = [0, 1, 0] -> -1/3, q = 1 -> 0).
+FLOAT64 WORKING PRECISION (user decision 2026-12-13, ICON `wp` = double for
+tracer transport even in mixed-precision builds): `advect_tracers` promotes
+tracers, fluxes, air masses and dt to `TRANSPORT_DTYPE` (float64), runs the
+whole Marchuk step (PPM / Miura fluxes, swept sums, flux divergences,
+`q m` updates, strict predicate) there, and casts q back to the storage
+dtype once; it refuses to run without JAX x64.  With float64 storage this is
+bitwise the previous path.  In float32 the anchored formula still lost
+drained layers (codex r10: q -> -8, -3, -1, constant 3/8 -> -0.5); all
+r6-r10 counterexamples now keep q >= 0 and a constant tracer through the
+real step with float32 tracer storage.  Known limit: a drained layer's q is
+only as good as the air masses' continuity; a float32-rounded final air
+mass (dycore storage) of a layer keeping ~1 ulp of air is an O(1) relative
+error in q (r9 dt-round-trip case: q = 1 -> 1.5), which the transport does
+not create and cannot remove.
+
+KNOWN LIMIT SHARED WITH ICON / icon4py, and its refusal guard (user decision
+2026-12-13).  The vertical tracer flux is icon4py's
+(`PiecewiseParabolicMethod._compute_numerical_flux` with
+`_compute_ppm4gpu_integer_flux`, ICON `mo_advection_vflux`
+`upwind_vflux_ppm4gpu`): the tracer left in a layer is the difference of
+fluxes of O(donor mass) magnitude, so a layer keeping a few ulps of its air
+gets an O(1) relative error in q at ANY working precision (codex r11, fp64:
+q = [0, f32(0.191), 0], masses [1, 1.0000965595245361, 5], upward fluxes
+[0, 1, 0.016188746318221092, 0], dt = 1.016553282737732 leave 2^-52 of air
+and give q = -0.125; ICON computes the same).  Not fixed here (ICON parity);
+instead the strict path REFUSES the step (same error + NaN poison of state,
+fluxes and gradients as a non-positive air mass) when the selected Marchuk
+intermediate or the final air mass of any layer is below
+`DRAINED_LAYER_RTOL = 1e-12` of its column's mean layer air mass.  A
+refusal, not a fixer: admissible steps are bitwise unchanged (DCMIP 1-1
+transport at widths 0 / 1e-3 and 3 coupled JW steps with tracers,
+array_equal to the previous head).  The strict predicate also rejects
+non-finite trajectory winds and mass fluxes (codex r11: a NaN horizontal
+mass flux made the outflow test false).
+
+Optional positive-definite vertical limiter (user decision 2026-12-13):
+`ICONTracerConfig.positive_definite_limiter` applies ICON's
+`vflx_limiter_pd` (`itype_vlimit = 3`) to the PPM flux through the shared
+`legoesm.core.positive_definite.limit_column_fluxes`
+(docs/positive_definite_limiter.md).  It uses ICON's EXACT `min(1, .)`,
+with no smoothing band (user decision after codex r13: a smoothed min left
+q = 3.4e7 in a drained layer that does not overdraw).  RULE 5 known
+difference: its gradient has a kink where r = 1.  Default OFF, matching
+ICON's namelist default `itype_vlimit = 1` (vote r13 author / codex /
+Inkling A / A / A).
+
+Tested scope with the limiter on:
+- r6-r10 keep q >= 0 in float64 and through the full step with float32
+  tracer storage, in both Marchuk orders.
+- r11 and r12 keep q >= 0 in the float64 vertical step (they gave
+  -0.125 / -3.75e-6 without it).
+- r12 also keeps q >= 0 through the full step in float64, both orders.
+- r11 (2^-52 of air) is refused by the drained-layer guard.
+
+Effect on physical runs, limiter on: they change only where r < 1, near
+zero-tracer cells.  DCMIP 1-1 max diff is 3.4e-21 (PPM width 0) and
+6.8e-21 (1e-3) in tracer 0; JW coupled tracers differ by 5.0e-41, and the
+dynamics are bitwise.  Default off: bitwise unchanged against 3109ccc4c8.  Known limit, shared with ICON: at |Courant| > 1 it
+throttles a uniform tracer (r8: q = 1 -> 0.643).  The refusal guard stays
+(vote r13 A / A / A) and also floors the start-of-step air mass, a divisor
+of the PPM Courant fractions.
+
+Detail votes (author / codex / Inkling 2 Mini; GLM was not reachable from
+this session): refusal threshold 1e-12 of the column mean (A / A / B=1e-10:
+A); fixed float64 transport dtype rather than the precision policy's
+accumulate role (A / A / A); hard error without JAX x64 (A / A / A);
+float32 regression test with float64-built air masses so continuity closes
+(A / A / C=also assert the float32-air-mass error: A).  Recorded (codex r8 MEDIUM, author A): the
+relative band scale `qscale = max|q|` over the column has a derivative kink
+where two levels tie for the maximum (measured jump 5.2e-6 in a remote
+level's derivative); a smooth homogeneous norm would change every smoothing
+band and the recorded RULE 5 gaps.
 
 ## Dissipative heating (legoESM addition, `ICONNHConfig.dissipative_heating`)
 

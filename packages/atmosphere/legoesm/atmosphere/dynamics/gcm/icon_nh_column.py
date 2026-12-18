@@ -71,15 +71,18 @@ def _pressures(nat, m):
 
 def tv_factor(tracers, names):
     """ICON's ``T_v / T = 1 + (R_v/R_d - 1) q_v - sum(condensate)`` (icon4py
-    ``compute_virtual_temperature_and_temperature``; condensate = the water
-    species other than vapour) of a ``(nC, nlev, ntr)`` tracer array."""
-    f = 1.0
-    for i, nm in enumerate(names):
-        if nm == "q_v":
-            f = f + (constants.R_v / constants.R_d - 1.0) * tracers[:, :, i]
-        elif nm in WATER_MASS_SPECIES:
-            f = f - tracers[:, :, i]
-    return f
+    ``compute_virtual_temperature_and_temperature``) of a ``(nC, nlev, ntr)``
+    tracer array, through the repo's SHARED moist-buoyancy path
+    (``primitive_eq_generic.moist_density_temperature`` ->
+    ``thermo.density_temperature``, the density temperature every dycore's
+    hydrostatics / PGF use; #2756) applied to ``T = 1``: one formula and one
+    condensate set for all lanes.  No water species carried: exactly 1."""
+    from . import primitive_eq_generic as peg
+    if not names:
+        return 1.0
+    one = jnp.ones_like(tracers[:, :, 0])
+    return peg.moist_density_temperature(
+        one, {nm: tracers[:, :, i] for i, nm in enumerate(names)})
 
 
 def cv_moist(tracers, names):
@@ -351,6 +354,8 @@ class ICONColumnModel:
         # factory, and a tracer tendency the lane does not carry raises at
         # the first physics trace (apply_tendencies)
         cfg = driver.config
+        if cfg.ic == "default":
+            driver.warn_default_ic_placeholder()
         if (cfg.microphysics != "none" or cfg.convection != "none"
                 or cfg.turbulence != "none"):
             # moist: the dycore carries the registry's tracers (the MPAS lane's
@@ -666,4 +671,11 @@ class ICONColumnModel:
         return h.hexdigest()
 
     def compute_dry_mass(self, state) -> jax.Array:
-        return self.dyn.compute_dry_mass(state.native)
+        """Dry-air mass ``sum(area dz rho (1 - q_water))`` [kg]: the carried
+        water species (specific on total air) taken out, so precipitation is
+        not dry-air loss; on a dry run (no water carried) the air mass."""
+        nat = state.native
+        g, m = self.grid, self.dyn.metrics
+        qw = sum((nat.tracers[:, :, i] for i, nm in enumerate(self.tracer_names)
+                  if nm in WATER_MASS_SPECIES), jnp.zeros_like(nat.rho))
+        return jnp.sum(g.cell_area[:, None] * m.ddqz_z_full * nat.rho * (1.0 - qw))
