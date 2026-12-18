@@ -1311,6 +1311,10 @@ def prognostic_carry_seeds(
     from legoesm.driver.compiled_segments import sundqvist_carry_seeds
     seeds.update(sundqvist_carry_seeds(
         microphysics, jnp.zeros(shape_3d), jnp.zeros(shape_3d[:-1])))
+    # Zhang-McFarlane: lagged PBL height, zeros = CAM's cold start (the
+    # pipeline's ZM refuses without it).
+    from legoesm.driver.compiled_segments import zm_pblh_seeds
+    seeds.update(zm_pblh_seeds(convection, jnp.zeros(shape_3d[:-1])))
 
     return seeds
 

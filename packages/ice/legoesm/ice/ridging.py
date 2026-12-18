@@ -710,9 +710,50 @@ def apply_si3_jpl1_ridging(
     # (:247-262: at_i > epsi10, ice participation > 0 and gross closing > 0 on
     # the entry state), and every listed cell stays in the loop: converged cells
     # carry zero rates (:304-307), which makes their later passes exact no-ops.
-    # A fixed loop plus the per-cell ``listed`` mask is therefore the JAX
-    # equivalent of NEMO's packed list and remains JIT/grad safe.
-    for iteration in range(_SI3_JPL1_MAX_ITERATIONS):
+    # A fixed lax.scan plus the per-cell ``listed`` mask is therefore the JAX
+    # equivalent of NEMO's packed list: arithmetically identical to 19 unrolled
+    # passes, ~19x smaller HLO, and JIT/grad safe.
+    work_dtype = jnp.result_type(
+        area, open_water, ice_volume, snow_volume, age,
+        pond_area, pond_volume, pond_lid_volume,
+        snow_enthalpy, ice_enthalpy, salt_content,
+        divergence, deformation,
+    )
+    area = area.astype(work_dtype)
+    open_water = open_water.astype(work_dtype)
+    ice_volume = ice_volume.astype(work_dtype)
+    snow_volume = snow_volume.astype(work_dtype)
+    age = age.astype(work_dtype)
+    pond_area = pond_area.astype(work_dtype)
+    pond_volume = pond_volume.astype(work_dtype)
+    pond_lid_volume = pond_lid_volume.astype(work_dtype)
+    snow_enthalpy = snow_enthalpy.astype(work_dtype)
+    ice_enthalpy = ice_enthalpy.astype(work_dtype)
+    salt_content = salt_content.astype(work_dtype)
+    snow_loss = snow_loss.astype(work_dtype)
+    snow_enthalpy_loss = snow_enthalpy_loss.astype(work_dtype)
+    pond_loss = pond_loss.astype(work_dtype)
+    pond_lid_loss = pond_lid_loss.astype(work_dtype)
+    divergence = divergence.astype(work_dtype)
+    closing = closing.astype(work_dtype)
+    opening = opening.astype(work_dtype)
+
+    sr = nemo_source_round
+    inverse_astar = _SI3_JPL1_ONE / config.astar
+    exponential_scale = _SI3_JPL1_ONE / (_SI3_JPL1_ONE - jnp.exp(-inverse_astar))
+    g_minus_one = exponential_scale
+    g_one = jnp.exp(-inverse_astar) * exponential_scale
+
+    def _ridging_iter(carry, iteration):
+        (
+            area, open_water, ice_volume, snow_volume, age,
+            pond_area, pond_volume, pond_lid_volume,
+            snow_enthalpy, ice_enthalpy, salt_content,
+            snow_loss, snow_enthalpy_loss, pond_loss, pond_lid_loss,
+            iteration_count, excessive_removal_clamp, open_water_correction,
+            divergence, closing, opening, listed,
+        ) = carry
+
         total_area = open_water + area
         safe_total_area = jnp.where(total_area > _SI3_JPL1_EPSI10, total_area, _SI3_JPL1_ONE)
         inverse_total = jnp.where(
@@ -721,11 +762,7 @@ def apply_si3_jpl1_ridging(
             _SI3_JPL1_ZERO,
         )
         g_open = open_water * inverse_total
-        inverse_astar = _SI3_JPL1_ONE / config.astar
-        exponential_scale = _SI3_JPL1_ONE / (_SI3_JPL1_ONE - jnp.exp(-inverse_astar))
-        g_minus_one = exponential_scale
         g_zero = jnp.exp(-g_open * inverse_astar) * exponential_scale
-        g_one = jnp.exp(-inverse_astar) * exponential_scale
         participation_open = g_minus_one - g_zero
         participation_ice = g_zero - g_one
 
@@ -792,8 +829,11 @@ def apply_si3_jpl1_ridging(
             participation_open * gross + (total_area - open_water) / dt,
             opening,
         )
-        if iteration == 0:
-            listed = work & (participation_ice > _SI3_JPL1_ZERO) & (gross > _SI3_JPL1_ZERO)
+        listed = jnp.where(
+            iteration == 0,
+            work & (participation_ice > _SI3_JPL1_ZERO) & (gross > _SI3_JPL1_ZERO),
+            listed,
+        )
         # rdgrft_shift: the ice ledger runs only where this pass ridges
         # (:661-664 ll_shift), but open water is updated for EVERY listed cell
         # (:651-654), so a deficit cell (ato_i + a_i < 1 on entry) keeps gaining
@@ -816,7 +856,6 @@ def apply_si3_jpl1_ridging(
         # icedyn_rdgrft.F90:697-705,715-720,734-741,779-792,874-890.  Preserve
         # those fp64 statement boundaries under compiled execution: a plain
         # optimization_barrier is not an arithmetic association guard in HLO.
-        sr = nemo_source_round
         ridge_area_removed = sr(sr(ridge_fraction * gross) * dt)
         raft_area_removed = sr(sr(raft_fraction * gross) * dt)
         inverse_area = jnp.where(
@@ -964,6 +1003,38 @@ def apply_si3_jpl1_ridging(
             jnp.maximum(_SI3_JPL1_ZERO, divergence),
             jnp.where(listed, _SI3_JPL1_ZERO, opening),
         )
+
+        next_carry = (
+            area, open_water, ice_volume, snow_volume, age,
+            pond_area, pond_volume, pond_lid_volume,
+            snow_enthalpy, ice_enthalpy, salt_content,
+            snow_loss, snow_enthalpy_loss, pond_loss, pond_lid_loss,
+            iteration_count, excessive_removal_clamp, open_water_correction,
+            divergence, closing, opening, listed,
+        )
+        return next_carry, None
+
+    init_carry = (
+        area, open_water, ice_volume, snow_volume, age,
+        pond_area, pond_volume, pond_lid_volume,
+        snow_enthalpy, ice_enthalpy, salt_content,
+        snow_loss, snow_enthalpy_loss, pond_loss, pond_lid_loss,
+        iteration_count, excessive_removal_clamp, open_water_correction,
+        divergence, closing, opening, listed,
+    )
+    final_carry, _ = jax.lax.scan(
+        _ridging_iter,
+        init_carry,
+        jnp.arange(_SI3_JPL1_MAX_ITERATIONS, dtype=jnp.int32),
+    )
+    (
+        area, open_water, ice_volume, snow_volume, age,
+        pond_area, pond_volume, pond_lid_volume,
+        snow_enthalpy, ice_enthalpy, salt_content,
+        snow_loss, snow_enthalpy_loss, pond_loss, pond_lid_loss,
+        iteration_count, excessive_removal_clamp, open_water_correction,
+        divergence, closing, opening, listed,
+    ) = final_carry
 
     # icedyn_rdgrft.F90:900-903 calls ice_var_roundoff.  Open water is absent
     # from that call, and icevar.F90:871 clips lid volume only in the narrow

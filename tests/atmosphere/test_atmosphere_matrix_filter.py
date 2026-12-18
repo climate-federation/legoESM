@@ -128,7 +128,10 @@ def test_hughes_includes_full_canonical_set(matrix_module):
 def test_all_returns_full_matrix(matrix_module):
     args = SimpleNamespace(only="all", family="all", grid="all", test=None)
     filtered = matrix_module.filter_tests(matrix_module.TEST_MATRIX, args)
-    assert len(filtered) == len(matrix_module.TEST_MATRIX)
+    # every case except the ICON-NH lane, which only ``--grid icon`` selects
+    expected = [t for t in matrix_module.TEST_MATRIX
+                if t.grid_type != matrix_module.ICON_GRID_TYPE]
+    assert len(filtered) == len(expected)
 
 
 # ---------------------------------------------------------------------------

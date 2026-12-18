@@ -203,3 +203,78 @@ def test_rf02_droplet_concentration_actually_drives_its_drizzle(drv):
     assert 3.0 < ratio < 9.0, (
         f"N_c must drive the drizzle: 55 vs 140 cm^-3 gave {ratio:.2f}x, "
         "expected the ~5x of an N_c^-1.79 autoconversion")
+
+
+@pytest.mark.parametrize("flags", [["--budget"], ["--rad-every", "2"],
+                                    ["--micro-every", "2"]])
+def test_lagrangian_refuses_ignored_options(drv, flags):
+    with pytest.raises(SystemExit, match="2"):
+        _args(drv, ["--lagrangian-sdm", *flags])
+
+
+@pytest.mark.parametrize("perturb", ["gaussian", "sam"])
+def test_sdm_initialization_conserves_water_and_enthalpy(drv, perturb):
+    import jax.numpy as jnp
+    from legoesm import constants
+
+    args = _args(drv, ["--case", "rf02", "--nx", "4", "--ny", "4", "--nz", "24",
+                       "--sdm-sd-per-cell", "2", "--perturb", perturb])
+    g, st, ref, _ = drv.build(args, jnp.float64)
+    qt0 = st.tracers[..., :3].sum(-1)
+    h0 = constants.c_pd * ref.exner_c * st.theta + constants.L_v * st.tracers[..., 0]
+    st1, sdm, cfg = drv._initialize_sdm_cloud(args, jnp.float64, g, st, ref)
+    volume = g.dx * g.dy * g.dz
+    water0 = float(jnp.sum(qt0 * ref.rho_c) * volume)
+    water1 = float(drv.total_water_mass(sdm, st1.tracers, g, ref.rho_c))
+    print(f"{perturb} init water residual={water1 - water0:.17e} kg")
+    ql, qr_all = drv.diagnose_liquid_mixing_ratios(
+        sdm, g, ref.rho_c, cfg.r_rain, r_cloud=0.0,
+        assignment=cfg.lagrangian_diagnostic_assignment)
+    np.testing.assert_allclose(st1.tracers[..., 0] + ql + qr_all,
+                               qt0, rtol=0, atol=4e-18)
+    assert abs(water1 - water0) <= 4 * np.spacing(water0)
+    np.testing.assert_allclose(constants.c_pd * ref.exner_c * st1.theta
+                               + constants.L_v * st1.tracers[..., 0], h0,
+                               rtol=0, atol=2e-10)
+    assert float(jnp.min(st1.tracers[..., 0])) > 0
+    # Exercise the actual driver SDM configuration, with transport/forcing off
+    # to isolate its two-way vapor/liquid exchange and sedimentation budget.
+    from legoesm.atmosphere.physics.microphysics.sdm.lagrangian import (
+        apply_lagrangian_sdm_to_les_state,
+    )
+    st1 = st1._replace(u=jnp.zeros_like(st1.u), v=jnp.zeros_like(st1.v),
+                      w=jnp.zeros_like(st1.w))
+    out, sdm1, diag = apply_lagrangian_sdm_to_les_state(st1, sdm, g, ref, 0.1, cfg)
+    water2 = float(drv.total_water_mass(sdm1, out.tracers, g, ref.rho_c))
+    print(f"{perturb} SDM step water residual={water2 - water1:.17e} kg")
+    assert abs(water2 - water1) <= 4 * np.spacing(water1)
+    # Radiation's input must be freshly binned after each particle update.
+    qc, qr = drv.diagnose_liquid_mixing_ratios(
+        sdm1, g, ref.rho_c, cfg.r_rain, r_cloud=cfg.r_cloud,
+        assignment=cfg.lagrangian_diagnostic_assignment)
+    np.testing.assert_array_equal(out.tracers[..., 1], qc)
+    np.testing.assert_array_equal(out.tracers[..., 2], qr)
+    assert float(jnp.max(jnp.abs(qc - st1.tracers[..., 1]))) > 1e-12
+
+
+def test_first_budget_window_closes(drv, monkeypatch, tmp_path):
+    import jax.numpy as jnp
+    frames = []
+
+    def record(*a, **kw):
+        frames.append((np.mean(a[8], axis=(0, 1)),
+                       np.mean(kw["qv3"] + kw["qc3"], axis=(0, 1))))
+
+    monkeypatch.setattr(drv.les_record, "record_frame", record)
+    monkeypatch.setattr(sys, "argv", ["run_dycoms_les.py", "--case", "rf02",
+        "--nx", "4", "--ny", "4", "--nz", "24", "--dt", "0.1",
+        "--hours", str(0.2 / 3600), "--record-frames", "2", "--budget",
+        "--output", str(tmp_path)])
+    assert drv.main() == 0
+    assert len(frames) == 3
+    for i, path in enumerate(sorted((tmp_path / "budget").glob("*.npz"))):
+        with np.load(path) as b:
+            span = float(b["t1_hours"] - b["t0_hours"]) * 3600
+            delta = np.asarray(frames[i + 1]) - np.asarray(frames[i])
+            np.testing.assert_allclose(b["tendency"].sum(0) * span, delta,
+                                       rtol=0, atol=2e-13)

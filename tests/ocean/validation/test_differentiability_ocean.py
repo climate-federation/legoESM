@@ -1,8 +1,14 @@
 #!/usr/bin/env python
 """Test JAX differentiability of maintained ocean discretizations over 10 steps.
 
-For each supported ocean discretization (cdgrid), compute jax.grad through
-10 time steps and verify finite, non-zero gradients.
+For each supported ocean discretization (cdgrid) and both gnomonic cube
+mappings, compute jax.grad through 10 time steps, check it against central
+finite differences at a few cells, and verify finite, non-zero gradients.
+
+The finite-difference check guards the FCT (Zalesak) limiter derivative: on
+a locally uniform tracer its anti-diffusive "room" rounds to exactly zero, and
+differentiating the limiter ratio through that kink used to give gradients
+20-400x the true derivative after one step and NaN after three.
 """
 
 import sys
@@ -23,12 +29,20 @@ N_STEPS = 10
 DT = 600.0
 
 DISCRETIZATIONS = ["cdgrid"]
+GNOMONIC = ["equiangular", "ed"]
+
+# Central-difference check: cells (face, i, j, level) spanning faces and
+# levels, step 0.2 K (fp32 loss ~1e2, so a smaller step is round-off bound;
+# measured fp32 AD-vs-FD relative error <= 0.5 % at this step on the ed grid).
+FD_CELLS = [(0, 0, 0, 0), (1, 3, 4, 1), (4, 7, 0, 2), (5, 2, 6, 4)]
+FD_EPS = 0.2
+FD_RTOL = 0.05
 
 
-@pytest.fixture(scope="module")
-def ocean_setup():
-    """Create grid, z_coord, state, and config once per module."""
-    grid = create_cubed_sphere(N)
+@pytest.fixture(scope="module", params=GNOMONIC)
+def ocean_setup(request):
+    """Create grid, z_coord, state, and config once per gnomonic mapping."""
+    grid = create_cubed_sphere(N, gnomonic=request.param)
     z_coord = create_ocean_z_star(n_levels=5, H_max=5500.0)
     state = rest_state_ocean(grid, z_coord)
     # Add small velocity perturbation so tendencies are non-trivial
@@ -55,7 +69,15 @@ def test_differentiability(disc_name, ocean_setup):
             s = model.step(s, DT)
         return jnp.mean(s.T.data ** 2)
 
-    grads = jax.grad(loss)(state.T.data)
+    T0 = state.T.data
+    grads = jax.grad(loss)(T0)
+    for cell in FD_CELLS:
+        e = jnp.zeros_like(T0).at[cell].set(FD_EPS)
+        fd = (float(loss(T0 + e)) - float(loss(T0 - e))) / (2.0 * FD_EPS)
+        ad = float(grads[cell])
+        assert abs(ad - fd) <= FD_RTOL * abs(fd), (
+            f"{disc_name}: AD gradient {ad:.6g} != finite difference "
+            f"{fd:.6g} at cell {cell}")
     assert jnp.all(jnp.isfinite(grads)), f"{disc_name}: non-finite gradients"
     assert not jnp.allclose(grads, 0.0), f"{disc_name}: gradients are all zero"
 
