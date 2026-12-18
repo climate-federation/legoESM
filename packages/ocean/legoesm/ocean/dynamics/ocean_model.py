@@ -177,32 +177,40 @@ class OceanModel:
             self._physics_fn = make_ocean_physics(
                 self.config.physics,
                 eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear))
-            self._surface_heat_fn = make_ocean_physics(
+            self._surface_tracer_fn = make_ocean_physics(
                 self.config.physics,
                 eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear),
                 surface_only=True)
         else:
             self._physics_fn = None
-            self._surface_heat_fn = None
+            self._surface_tracer_fn = None
 
-    def _surface_heat_gain(self, state, surface_forcing, dt, stages):
-        """Global heat [K m^3] the baroclinic update took from outside:
-        dt * sum_stages(w * sum(area * wet * h_old * dT_surface(stage)))"""
-        if self._surface_heat_fn is None:
-            return 0.0
+    def _surface_tracer_gains(self, state, surface_forcing, dt, stages):
+        """External heat [K m^3] and salt [PSU m^3] at the update's stages.
+
+        Integrate each surface tracer rate against the fixed baroclinic
+        geometry, excluding interior transport/mixing drift. Salt includes
+        virtual freshwater dilution, real salt and restoring as implemented
+        by the selected surface scheme; the cube has no freshwater eta source.
+        """
+        if self._surface_tracer_fn is None:
+            return 0.0, 0.0
         _M = "ocean_diagnostics"
         h_old = cast(compute_layer_thickness(
             state.eta.data, state.H_bathy.data, self.z_coord,
             min_water_column_m=self.config.min_water_column_m),
             _M, "accumulate")
         wa = cast(self.grid.area * state.land_mask.data, _M, "accumulate")
-        gain = 0.0
+        heat_gain = 0.0
+        salt_gain = 0.0
         for st, w in stages:
-            dT = self._surface_heat_fn(
-                st, self.grid, self.z_coord, surface_forcing, dt=dt).dT_dt.data
-            gain = gain + w * jnp.sum(
-                wa[..., None] * h_old * cast(dT, _M, "accumulate"))
-        return ocean_global_sum(dt * gain)
+            tend = self._surface_tracer_fn(
+                st, self.grid, self.z_coord, surface_forcing, dt=dt)
+            heat_gain = heat_gain + w * jnp.sum(
+                wa[..., None] * h_old * cast(tend.dT_dt.data, _M, "accumulate"))
+            salt_gain = salt_gain + w * jnp.sum(
+                wa[..., None] * h_old * cast(tend.dS_dt.data, _M, "accumulate"))
+        return ocean_global_sum(dt * jnp.stack([heat_gain, salt_gain]))
 
     @staticmethod
     def _validate_config(config: OceanConfig) -> None:
@@ -507,13 +515,14 @@ class OceanModel:
         if self.config.use_conservation_fixer:
             # The fixer keeps the heat the ocean takes from outside (surface
             # forcing + penetrating shortwave, as the step applied it) and
-            # removes the rest, i.e. the transport's drift.  Heat only: salt
-            # awaits the owner.
-            expected_dHeat = self._surface_heat_gain(
+            # removes transport drift. Salt uses the same stage quadrature
+            # with the selected scheme's actual freshwater/salt/restoring rate.
+            expected_dHeat, expected_dSalt = self._surface_tracer_gains(
                 state, surface_forcing, dt, rk3_stages)
             state_new = ocean_conservation_fixer(
                 state_new, state, self.grid, self.z_coord, self.config,
                 expected_dHeat=expected_dHeat,
+                expected_dSalt=expected_dSalt,
             )
 
         # --- 5b. Velocity ceiling (STATIC config gate) ---
