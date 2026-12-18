@@ -42,6 +42,15 @@ if (
     tests/evaluations/test_wb_era5_cases.py::test_surface_pressure_opt_in_is_not_sea_level_pressure \
     tests/bench/test_classical_profile_probes.py \
     -k 'coupled_budgets or synthesis_unique or kernel_counter or full_history or ad_finite or unknown_dycore or native_wb or speedy_matched or surface_pressure'
+  SMALL_STATUS=$?
+  # The heavy native-feasibility control moved out of ordinary unit CI.
+  # Keep it in this acceptance gate explicitly, in its own compiler process.
+  "$PY" scripts/validate/wb_speedy_coupled_controls.py --mode budget \
+    --out "$OUT/cam6_budget.json"
+  BUDGET_STATUS=$?
+  printf '%s\n' "$SMALL_STATUS" > "$OUT/small_tests_exitcode.txt"
+  printf '%s\n' "$BUDGET_STATUS" > "$OUT/cam6_budget_exitcode.txt"
+  [[ $SMALL_STATUS == 0 && $BUDGET_STATUS == 0 ]]
 ); then
   CONTROL_STATUS=0
 else
