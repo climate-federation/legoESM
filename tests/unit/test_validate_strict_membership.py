@@ -43,6 +43,7 @@ def test_default_config_passes() -> None:
 # carries all three model types.
 _LANE_FOR_DISCRETIZATION = {
     "spectral": ("gaussian", "hydrostatic"),
+    "speedy": ("gaussian", "hydrostatic"),
     "sfno": ("gaussian", "hydrostatic"),
     "u_cast": ("gaussian", "hydrostatic"),
     "mpas": ("mpas", "hydrostatic"),
@@ -70,8 +71,11 @@ def test_every_canonical_model_type_accepted(model_type: str) -> None:
 @pytest.mark.parametrize("discretization", DISCRETIZATION_OPTIONS)
 def test_every_canonical_discretization_accepted(discretization: str) -> None:
     grid_type, model_type = _LANE_FOR_DISCRETIZATION[discretization]
+    grid = GridConfig(grid_type=grid_type)
+    if discretization == "speedy":
+        grid = grid._replace(vertical_coord="speedy", nlev=8)
     ExperimentConfig(
-        grid=GridConfig(grid_type=grid_type),
+        grid=grid,
         dycore=DycoreConfig(model_type=model_type, discretization=discretization),
     ).validate_strict()
 

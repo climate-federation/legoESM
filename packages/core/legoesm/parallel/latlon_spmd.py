@@ -30,6 +30,7 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
+from legoesm.runtime.environment import latlon_packed_exchange_setting
 from legoesm.parallel.shard_map_compat import shard_map
 
 # Reference halo depth for the topology chooser's pole-fold cost model: the
@@ -1149,8 +1150,7 @@ def packed_exchange_mesh():
     ``("lat", "lon")`` tile mesh return ``None`` so callers keep their
     default (byte-identical) per-exchange pads.
     """
-    import os
-    val = os.environ.get("LEGOESM_LATLON_PACKED_EXCHANGE", "")
+    val = latlon_packed_exchange_setting()
     if val in ("", "0"):
         return None
     if val != "1":

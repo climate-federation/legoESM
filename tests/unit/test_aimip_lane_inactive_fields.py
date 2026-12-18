@@ -69,6 +69,9 @@ def _run_aimip_bundle(monkeypatch):
         carry = types.SimpleNamespace(phis=jnp.zeros((grid.n_lat, grid.n_lon)))
         return [carry], [carry], [0]
     seen = {}
+    import legoesm.training.aimip_spatial as sp
+    monkeypatch.setattr(sp, "era5_land_fraction",
+                        lambda grid: jnp.full((grid.n_lat, grid.n_lon), 0.5))
     monkeypatch.setattr(ngs, "load_training_data", fake_data)
     monkeypatch.setattr(ngs, "_train_spectral_loop",
                         lambda params, *a, **k: seen.update(params=params, kw=k))

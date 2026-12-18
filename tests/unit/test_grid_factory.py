@@ -80,9 +80,9 @@ def test_atmosphere_component_builds_on_a_factory_grid() -> None:
         grid=GridConfig(grid_type="cubed_sphere", resolution=8, nlev=5),
         dycore=DycoreConfig(
             energy_fixer=False,  # explicit opt-out: pins pre-fixer numerics (F15b vote V5)
-            model_type="shallow_water", discretization="centered", dt=300.0
+            model_type="hydrostatic", discretization="fv3_duo", dt=300.0
         ),
-        days=1,
+        days=1, precision="fp64", radiation="none", convection="none",
     )
     sigma = create_sigma_coordinate(5)
     dycore = create_atmosphere_dycore(config, grid, sigma)

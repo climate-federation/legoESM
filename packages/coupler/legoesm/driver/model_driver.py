@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.runtime.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.forcing.time_utils import daily_forcing_bucket, day_to_calendar
@@ -16814,7 +16815,7 @@ class ModelDriver:
         # = dynamics + physics apply, land, everything else = host/diagnostics),
         # each phase blocked to completion -- a measurement instrument (M7 G0:
         # the single-rank CAM6 column lane ran 12.8 s/step), off by default
-        _PHASE_TIMERS = os.environ.get("LEGOESM_PHASE_TIMERS") == "1"
+        _PHASE_TIMERS = phase_timers_enabled()
         _phase_t = {"model.step": 0.0, "land": 0.0, "loop": 0.0,
                     "land_iter_max": 0}
         _phase_n = 0
