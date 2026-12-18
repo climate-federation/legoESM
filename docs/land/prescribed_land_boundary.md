@@ -55,8 +55,12 @@ Regenerate old boundary files. A file must contain static `land_fraction`
 optionally `albedo` [`1`]. Existing exact units, [0,360) longitude, 2–12
 ordered noleap-year records and finite/range checks remain in force.
 
-The builder multiplies native ERA5 fields by native lsm **before** CDO
-`remapcon`, carries the remapped land fraction, and writes per-land-area means.
+The ERA5 files are on the reduced Gaussian N320 grid, which CDO `remapcon`
+refuses. The builder first expands each row to the regular N320 grid with
+`setgridtype,regularnn` (nearest point, so a value stays paired with its own
+land fraction). This is a sampling step, not an exact remap: for 1979 the file
+holds 0.020 % less land area than the native grid. It then multiplies by the
+native lsm **before** CDO `remapcon`, carries the remapped land fraction, and writes per-land-area means.
 Zero-land source pixels never enter a land numerator. Fields on fractional
 source pixels are interpreted as values on their land portion; this does not
 reconstruct unavailable subpixel ERA5 tile fluxes. Temperature/albedo use normalised
@@ -67,7 +71,12 @@ centre, then divided by target land area. Whole source cells are not enough on
 the production mesh, whose spacing matches the 1-degree file: 5 % of interior
 land cells received no flux, and a uniform field had 39 % rms error, against
 1.8 % when split (both measured with a CLM land fraction standing in for the
-ERA5 one; the rebuilt file is not measured yet).
+ERA5 one). With the rebuilt 1979-1998 file itself, none of the 3688 interior
+land cells is without flux in July; against bilinear sampling of the same file the rms
+difference is 0.99 W/m2 (sensible) and 0.88 W/m2 (latent), at most 9.1 W/m2.
+Cells with under 5 % land can receive per-land fluxes far outside the source
+range (up to 2828 W/m2, because the land areas of file and mesh differ there);
+weighted by land fraction this is at most 11 W/m2 of the cell.
 `test_flux_remap_is_locally_uniform_when_spacings_match` guards the local error. This conserves signed integrals to arithmetic roundoff, independently
 of mismatch between source and target land areas. It is a **first-order point
 catchment approximation**, not exact polygon overlap or a constant-preserving
