@@ -11,8 +11,9 @@ mesh's SHA-256 and is refused by the run on any other mesh
 
 ``--resolved-cutoff-dx X`` (#1712) instead writes the RMS of the terrain left
 after a top-hat smooth of diameter X local cell spacings
-(``residual_subgrid_orography_per_cell``): the variance the model's dynamics
-does not resolve, with X = ``EFFECTIVE_RESOLUTION_DX`` (3.5) the reading the
+(``residual_subgrid_orography_per_cell``): a scale-based candidate that can
+include relief already in the model terrain. X = ``EFFECTIVE_RESOLUTION_DX``
+(3.5) is the reading the
 .nc loader's scale check uses.  Unset = the footprint field, as before.
 
 Usage:
@@ -35,6 +36,11 @@ def build(mesh_file, mesh_sha256, source, out, *, var="z", rows_per_chunk=200,
     from legoesm.grids.topography import (
         residual_subgrid_orography_per_cell, subgrid_orography_per_cell)
 
+    out = os.fspath(out)
+    if not out.endswith(".npz"):
+        out += ".npz"  # Match np.savez's filename convention before checking.
+    if os.path.lexists(out):
+        raise FileExistsError(f"refusing existing output: {out}")
     mesh = load_voronoi_mesh(mesh_file, expected_sha256=mesh_sha256)
     ds = xr.open_dataset(source)
     try:
@@ -70,9 +76,12 @@ def build(mesh_file, mesh_sha256, source, out, *, var="z", rows_per_chunk=200,
                           "smooth of the cell means (disc diameter "
                           f"{float(resolved_cutoff_dx):g} local cell spacings)")
         meta["resolved_cutoff_dx"] = float(resolved_cutoff_dx)
-    np.savez(out, sgh=sgh, sgh_footprint=sgh_footprint, mean_elev=mean, n_src=cnt,
-             mesh_sha256=np.asarray(str(mesh_sha256).lower()),
-             metadata=np.asarray(json.dumps(meta, sort_keys=True)))
+    extra = {} if resolved_cutoff_dx is None else {"sgh_footprint": sgh_footprint}
+    # Exclusive creation also closes the race between the preflight and write.
+    with open(out, "xb") as stream:
+        np.savez(stream, sgh=sgh, mean_elev=mean, n_src=cnt,
+                 mesh_sha256=np.asarray(str(mesh_sha256).lower()),
+                 metadata=np.asarray(json.dumps(meta, sort_keys=True)), **extra)
     return sgh, mean, cnt
 
 

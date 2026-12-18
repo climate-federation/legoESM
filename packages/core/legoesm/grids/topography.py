@@ -766,7 +766,11 @@ def subgrid_orography_per_cell(cell_lat_rad, cell_lon_rad, lat_src_deg, lon_src_
 
 def residual_subgrid_orography_per_cell(sgh, mean, cell_lat_rad, cell_lon_rad,
                                         cell_area, cutoff_dx: float):
-    """Per-cell sgh [m] of the terrain the model does NOT resolve (#1712).
+    """Per-cell terrain RMS [m] about a top-hat smooth (#1712).
+
+    This is a scale-based candidate, not the actual model terrain. The model
+    uses its configured terrain product; the dx-to-cutoff band can already be
+    partly represented there. Compare against that product before adoption.
 
     ``sgh``/``mean`` are the footprint std and mean of max(z, 0) from
     :func:`subgrid_orography_per_cell`.  The resolved terrain at cell ``c`` is
@@ -778,9 +782,8 @@ def residual_subgrid_orography_per_cell(sgh, mean, cell_lat_rad, cell_lon_rad,
     ``cutoff_dx`` local cell spacings, the per-cell analogue of the lat-lon
     top-hat in ``prep_subgrid_orography.subgrid_orography_residual_stddev``.
     Returns the RMS of ``h - S_c`` over the footprint,
-    ``sqrt(sgh^2 + (mean - S_c)^2)``: the within-cell variance plus the band
-    between the cell and the cutoff, which the model's grid carries but its
-    dynamics damps.  ``S_c`` is held constant inside the cell (the lat-lon
+    ``sqrt(sgh^2 + (mean - S_c)^2)``: the within-cell variance plus the
+    squared mean-height offset from the chosen smooth.  ``S_c`` is held constant inside the cell (the lat-lon
     version lets it vary across a block).  A disc holding only the cell itself
     is refused (on a hexagonal mesh the first ring sits ~1.07 ``dx_c`` away,
     so a cutoff of about 2.1 or less): the result would equal the footprint
@@ -797,16 +800,23 @@ def residual_subgrid_orography_per_cell(sgh, mean, cell_lat_rad, cell_lon_rad,
     if not (sgh.ndim == 1 and sgh.shape == mean.shape == area.shape
             == np.shape(cell_lat_rad) == np.shape(cell_lon_rad)):
         raise ValueError("sgh, mean, cell_area and cell centres must share one shape")
+    if not (np.all(np.isfinite(sgh)) and np.all(np.isfinite(mean))):
+        raise ValueError("sgh and mean must be finite (no non-finite inputs)")
     xyz = _xyz(cell_lat_rad, cell_lon_rad)
     if not (np.all(np.isfinite(area)) and np.all(area > 0.0)):
         raise ValueError("cell_area must be finite and > 0")
     solid = area * (4.0 * np.pi / np.sum(area))           # [sr], whole mesh
     radius = 0.5 * float(cutoff_dx) * np.sqrt(solid)      # great-circle [rad]
     chord = 2.0 * np.sin(0.5 * np.minimum(radius, np.pi))
+    # A full-sphere disc includes antipodes even if unit-vector roundoff
+    # makes their Euclidean separation slightly greater than two.
+    chord = np.where(radius >= np.pi, np.inf, chord)
     tree = cKDTree(xyz)
     smooth = np.empty_like(mean)
-    for c, nb in enumerate(tree.query_ball_point(xyz, chord)):
-        nb = np.asarray(nb, dtype=np.int64)
+    # One centre per query bounds neighbour storage to O(n_cells), including
+    # whole-sphere cutoffs, rather than materialising an O(n_cells**2) list.
+    for c in range(mean.size):
+        nb = np.asarray(tree.query_ball_point(xyz[c], chord[c]), dtype=np.int64)
         if nb.size < 2:
             raise ValueError(
                 f"cutoff_dx={cutoff_dx!r}: the disc of cell {c} holds only the "
