@@ -50,6 +50,8 @@ def main():
     p.add_argument('--hlo', type=Path, required=True)
     p.add_argument('--budgets', type=Path)
     p.add_argument('--cam6-budgets', type=Path)
+    p.add_argument('--species-budgets', type=Path)
+    p.add_argument('--resources', type=Path)
     p.add_argument('--pair-dir', type=Path)
     p.add_argument('--scatter-hint-dir', type=Path)
     p.add_argument('--scatter-split-dir', type=Path)
@@ -131,6 +133,30 @@ def main():
                 ax.text(.05, .2, 'Derivative units: s⁻² K⁻¹. No zero substituted for a missing result.',
                         transform=ax.transAxes)
                 save(fig, 'cam6_coupled_ad_fd.png', 'n=0 accepted derivative pairs')
+    if a.species_budgets and a.species_budgets.is_file():
+        data = read(a.species_budgets)
+        fig, ax = plt.subplots(figsize=(10, 5))
+        budgets = data['tracer_budgets']
+        labels = [f"{key} [{data['tracer_units'][key]}]" for key in budgets]
+        vals = [abs(row['relative_residual']) for row in budgets.values()]
+        if not all(math.isfinite(v) for v in vals):
+            raise ValueError('nonfinite per-species budget cannot be drawn as zero')
+        ax.barh(labels, vals, color=colors[0])
+        ax.set_xscale('symlog', linthresh=1e-16)
+        ax.axvline(1e-13, color=colors[1], linestyle='--', label='unchanged roundoff bar')
+        ax.set_xlabel('Absolute relative residual (dimensionless); each species uses its own inventory/source scale')
+        ax.set_title('Actual CAM6: mass and number inventories, including surface reservoir')
+        ax.legend(fontsize=8)
+        save(fig, 'cam6_all_tracer_budgets.png', f'n={len(budgets)} registry species; one startup')
+    if a.resources and a.resources.is_file():
+        data = read(a.resources)
+        rows = [r for r in data['rows'] if r['allocated_gpu_hours'] > 0]
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.barh([r['job']+' '+r['state'] for r in rows],
+                [r['allocated_gpu_hours'] for r in rows], color=colors[0])
+        ax.set_xlabel('Allocated GPU-hours (GPU count × elapsed hours; not measured utilization)')
+        ax.set_title(f"Owned trial GPU allocations: {data['allocated_gpu_hours']:.5g} GPU-hours")
+        save(fig, 'allocated_gpu_hours.png', f'n={len(rows)} nonzero GPU allocations; failed/cancelled included')
     if a.scatter_hint_dir and a.scatter_split_dir:
         series = []
         for directory in (a.scatter_hint_dir, a.scatter_split_dir):
