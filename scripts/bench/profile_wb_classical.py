@@ -138,7 +138,9 @@ def main(argv=None):
         scale_build=sb.__file__, runtime_root=str(Path.cwd()),
         flags={k: os.environ.get(k) for k in (
             "XLA_FLAGS", "JAX_ENABLE_X64", "LEGOESM_JIT_CACHE_DIR",
-            "JAX_ENABLE_COMPILATION_CACHE", "JAX_COMPILATION_CACHE_DIR")})
+            "JAX_ENABLE_COMPILATION_CACHE", "JAX_COMPILATION_CACHE_DIR",
+            "XLA_CLIENT_MEM_FRACTION", "XLA_PYTHON_CLIENT_MEM_FRACTION",
+            "XLA_PYTHON_CLIENT_ALLOCATOR", "XLA_PYTHON_CLIENT_PREALLOCATE")})
     a.out.parent.mkdir(parents=True, exist_ok=True)
     # Sidecar also covers raw HLO dumps and failures before setup completes.
     runtime_out = a.out.with_name(f"{a.out.stem}_runtime_rank{jax.process_index()}.json")
