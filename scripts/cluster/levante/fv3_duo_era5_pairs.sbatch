@@ -5,6 +5,7 @@
 #       scripts/cluster/levante/fv3_duo_era5_pairs.sbatch
 # Every setting is required (no defaults): RES ETA KM DT KSPLIT NSPLIT
 # TERRAIN HOURS DCON DCLOSE PLEVS (space-separated hPa) DELTA_T_K (K, 0 = ERA5); LIMIT is the dry-run cap;
+# CONSV_FLAGS, e.g. "--consv-te 1 --consv-te-adiabatic --consv-te-include-lid --w-limiter-heat-return";
 # YEARS (space-separated) keeps only start times in those years.
 #SBATCH --job-name=duo_era5_pairs
 #SBATCH --account=bb1596_gpu
@@ -30,4 +31,5 @@ $PY scripts/data/generate_fv3_duo_era5_pairs.py \
     --out-dir "$OUT" --resolution "$RES" --eta "$ETA" --km "$KM" --dt "$DT" \
     --k-split "$KSPLIT" --n-split "$NSPLIT" --terrain-filter-iter "$TERRAIN" \
     --hours "$HOURS" --d-con "$DCON" --d-con-nh-closure "$DCLOSE" --plevs-hpa $PLEVS \
+    ${CONSV_FLAGS:?set the energy-fixer flags, see the header} \
     --delta-t-k "${DELTA_T_K:?set DELTA_T_K (0 = unshifted ERA5)}"

@@ -79,6 +79,11 @@ def test_generator_refuses_changed_manifest_or_unstamped_policy_before_ingestion
             '--terrain-filter-iter', '4', '--shard', '0', '--n-shards', '1',
             '--dt', '150', '--d-con', '1', '--d-con-nh-closure', 'energy',
             '--hours', '3', '--delta-t-k', '0', '--plevs-hpa', '500']
+    with pytest.raises(SystemExit) as missing:   # no silent energy-fixer choice
+        gen.main(argv)
+    assert missing.value.code == 2 and not out.exists()
+    argv += ['--consv-te', '1', '--consv-te-adiabatic', '--consv-te-include-lid',
+             '--w-limiter-heat-return']
     # The planted dirty-provenance exit occurs after atomic settings publication,
     # but before any ERA5 extraction/model construction/integration.
     with pytest.raises(SystemExit, match='clean checkout'):
@@ -86,6 +91,8 @@ def test_generator_refuses_changed_manifest_or_unstamped_policy_before_ingestion
     settings = json.loads((out / 'settings.json').read_text())
     assert settings['precision_policy'] == 'fp64' and settings['native_storage_dtype'] == 'float64'
     assert settings['manifest_starts'] == ['1940-01-04T00']
+    assert settings['consv_te'] == 1.0 and settings['consv_te_adiabatic'] is True
+    assert settings['consv_te_include_lid'] is True and settings['w_limiter_heat_return'] is True
     original_manifest = manifest.read_text()
     manifest.write_text(original_manifest + '\n')
     with pytest.raises(SystemExit, match='other settings'):

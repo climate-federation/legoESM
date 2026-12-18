@@ -179,6 +179,12 @@ def main(argv=None):
     ap.add_argument("--d-con-nh-closure", choices=("fortran", "energy", "none"),
                     required=True, help="how the heat enters the non-hydrostatic "
                     "temperature; 'none' only with --d-con 0")
+    ap.add_argument("--consv-te", type=float, choices=(0.0, 1.0), required=True,
+                    help="fraction of the step's energy change the global fixer returns")
+    for name, what in (("--consv-te-adiabatic", "let the fixer heat a dry NH run"),
+                       ("--consv-te-include-lid", "fix energy plus the lid's p*V"),
+                       ("--w-limiter-heat-return", "return the w limiter's energy as heat")):
+        ap.add_argument(name, action=argparse.BooleanOptionalAction, required=True, help=what)
     ap.add_argument("--hours", type=float, required=True)
     ap.add_argument("--delta-t-k", type=float, required=True,
                     help="ERA5 temperature shift [K], same at every level, at "
@@ -243,6 +249,9 @@ def main(argv=None):
     common = dict(km=args.km, eta=args.eta, k_split=args.k_split, n_split=args.n_split,
                   d_con=args.d_con,
                   d_con_nh_closure=None if args.d_con == 0.0 else args.d_con_nh_closure)
+    nh = dict(consv_te=args.consv_te, consv_te_adiabatic=args.consv_te_adiabatic,
+              consv_te_include_lid=args.consv_te_include_lid,
+              w_limiter_heat_return=args.w_limiter_heat_return)
     if args.native_budget_audit:
         if args.k_split != 1:
             raise SystemExit('native budget audit currently requires k_split=1')
@@ -270,7 +279,7 @@ def main(argv=None):
         try:
             if dyn is None:              # ERA5's orography is time-invariant
                 grid = probe.make_grid(era5, args.resolution, args.terrain_filter_iter)
-                cfg = FV3DuoConfig(hydrostatic=False, **common)
+                cfg = FV3DuoConfig(hydrostatic=False, **common, **nh)
                 dyn = FV3DuoDynamicsModel(grid, cfg)
                 print(f"[CONFIG] {dyn.config} dt={args.dt}", flush=True)   # resolved
                 col = FV3DuoColumnModel(FV3DuoDynamicsModel(

@@ -33,6 +33,7 @@ nvidia-smi -L
   --era5-zarr "${ERA5_ZARR:-/scratch/b/b381103/sfno_era5_pool/era5_2020-01-01T00.zarr}" \
   --date 2020-01-01T00 --resolution "${RES:-192}" --eta fv3_l64_gfs --km 64 \
   --dt "${DT:-150}" --k-split "${KSPLIT:-1}" --n-split "${NSPLIT:-8}" --terrain-filter-iter 4 --hours "${HOURS:-3}" \
+  ${CONSV_FLAGS:?e.g. --consv-te 1 --consv-te-adiabatic --consv-te-include-lid} \
   ${DAMPING:+--damping "$DAMPING"} ${HYDRO:+--hydrostatic} ${DCON:+--d-con "$DCON"} ${DCLOSE:+--d-con-nh-closure "$DCLOSE"} ${WLIM:+--w-limiter-diag} ${STAGES:+--pre-remap-diag} ${HORD:+--hord-dyn "$HORD"} ${EVERY:+--budget-every "$EVERY"} --plot-dir "$OUT" &
 PID=$!
 # this process's own GPU memory only (another job's GPU must not count)
