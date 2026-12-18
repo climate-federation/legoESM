@@ -228,3 +228,24 @@ The superseded CPU preparation request29859031 was cancelled pending before
 any data run; no source is changed under a running snapshot. Codex YES;
 Claude/GLM VOTE-PENDING. Production VG reported a nonfinite gradient; it is a
 terminal failed arm and is not retimed or repaired for an acceptance claim.
+
+## Real case serialization control, before corrected forecast launch
+
+CPU29859611 completed all eight seasonal cases; model/source/deck/sigma/data
+fingerprints are retained. The first GPU forecast launch29860058 failed in27s
+BEFORE any model step: default pickle restoration tries to assign immutable
+Field slots. Both arms failed identically; these are INSTRUMENT failures, not
+weather blow-ups. No loss/gradient repair or physics change is made.
+
+Decode the existing immutable artifact into temporary plain slot records, then
+restore actual Fields via their PUBLIC constructor, preserving every metadata
+slot and data bit. Do not patch Field.__setattr__, mutate model classes, refetch
+ERA5 or rewrite original data. A real-Field roundtrip must preserve leaf hashes,
+aux metadata and immutability; default loading and planted data change must fail.
+CPU verification compares ALL eight restored payload hashes to the original
+prepared hashes before GPU reuse. Use a new explicitly frozen run/merge probe;
+preparation provenance remains its original SHA, and both arms use the same new
+codec. Source/input/grid/physics/parameter/pool/clock comparisons remain intact.
+Codex YES; Claude/GLM VOTE-PENDING. Native VG nonfinite-gradient HOLD unchanged.
+Expected12/capped16GPUh for the corrected forecast allocation, restated before
+submission; the failed27s allocation remains in total cost.

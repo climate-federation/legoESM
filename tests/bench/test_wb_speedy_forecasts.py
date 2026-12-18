@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scripts.bench.wb_speedy_forecasts import (
-    FIELDS, LEADS, diagnose_snapshot, merge, sha, validate_pair)
+    FIELDS, LEADS, diagnose_snapshot, load_cases, merge, sha, tree_sha, validate_pair)
 
 
 def _arms():
@@ -105,3 +105,21 @@ def test_finite_score_path_and_failed_case_is_not_a_survivor_mean(tmp_path):
     result = json.loads(args.out.read_text())
     assert result['aggregate']['speedy']['6']['by_field']['t850']['mean_rmse'] is None
     assert result['aggregate']['speedy']['6']['by_field']['ps']['mean_rmse'] == pytest.approx(2.)
+
+
+def test_real_immutable_field_codec_preserves_payload_and_every_metadata_slot(tmp_path):
+    from legoesm.core.field import Field
+    original = [dict(T=Field(np.arange(6, dtype=np.float32).reshape(2, 3), name='T',
+        dims=('lat', 'level'), units='K', long_name='temperature', staggering='edge'))]
+    path = tmp_path/'field.pkl'
+    path.write_bytes(pickle.dumps(original, protocol=5))
+    with pytest.raises(AttributeError, match='immutable'):
+        pickle.loads(path.read_bytes())
+    restored = load_cases(path)
+    assert type(restored[0]['T']) is Field
+    assert restored[0]['T'].tree_flatten()[1] == original[0]['T'].tree_flatten()[1]
+    assert tree_sha(restored) == tree_sha(original)
+    with pytest.raises(AttributeError, match='immutable'):
+        restored[0]['T'].data = np.zeros((2, 3))
+    broken = [dict(T=restored[0]['T'].replace(data=restored[0]['T'].data+1.))]
+    assert tree_sha(broken) != tree_sha(original)

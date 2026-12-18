@@ -16,7 +16,52 @@ LEADS = (6, 24, 120)
 
 
 def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def load_cases(path):
+    """Restore Field payloads through the public constructor, without mutation.
+
+    The saved legacy pickle uses slot assignment, which Field intentionally
+    refuses. Decode those slots into temporary plain records, then construct
+    real immutable Fields with every metadata slot preserved.
+    """
+    import jax
+    from legoesm.core.field import Field
+
+    class FieldRecord:
+        __slots__ = Field.__slots__
+
+    class CaseUnpickler(pickle.Unpickler):
+        def find_class(self, module, name):
+            if (module, name) == ('legoesm.core.field', 'Field'):
+                return FieldRecord
+            return super().find_class(module, name)
+
+    with Path(path).open('rb') as stream:
+        raw = CaseUnpickler(stream).load()
+
+    def restore(value):
+        if isinstance(value, FieldRecord):
+            return Field(**{key: getattr(value, key) for key in Field.__slots__})
+        return value
+
+    return jax.tree.map(restore, raw, is_leaf=lambda x: isinstance(x, FieldRecord))
+
+
+def verify_cases(a):
+    meta = json.loads((a.cases/'cases.json').read_text())
+    assert sha(a.cases/'cases.pkl') == meta['cases_file_sha256']
+    cases = load_cases(a.cases/'cases.pkl')
+    assert len(cases) == meta['n'] == 8
+    for case, expected in zip(cases, meta['case_sha256'], strict=True):
+        assert tree_sha(case) == expected
+    result = base_meta(a) | dict(status='complete', n=8,
+        cases_file_sha256=meta['cases_file_sha256'], prep_probe_sha256=meta['probe_sha256'],
+        all_case_payload_hashes_match=True)
+    a.out.write_text(json.dumps(result, indent=2))
+    print('WB_SPEEDY_CASE_CODEC_VERIFIED', json.dumps(result), flush=True)
 
 
 def tree_sha(tree):
@@ -148,7 +193,7 @@ def run(a):
     assert sha(a.cases/'cases.pkl') == meta['cases_file_sha256']
     assert meta['model_sha'] == base_meta(a)['model_sha']
     assert meta['deck_sha256'] == sha(a.deck)
-    cases = pickle.loads((a.cases/'cases.pkl').read_bytes())
+    cases = load_cases(a.cases/'cases.pkl')
     yml = yaml.safe_load(a.deck.read_text())
     yml['spectral'] = dict(yml['spectral'], dycore=a.dycore)
     mesh = wb._init_column_mesh(2)
@@ -282,7 +327,7 @@ def merge(a):
     from evaluations.wb_regrid import wb2_grid
     pe, sp = [json.loads((a.results/arm/'forecast.json').read_text()) for arm in ('spectral_pe', 'speedy')]
     validate_pair(pe, sp)
-    cases = pickle.loads((a.cases/'cases.pkl').read_bytes())
+    cases = load_cases(a.cases/'cases.pkl')
     assert sha(a.cases/'cases.pkl') == pe['protocol']['cases_file_sha256']
     clim = climatology_from_cases(cases)  # Only RMSE/bias reported; no ACC claim.
     lat, _ = wb2_grid(1.5)
@@ -350,7 +395,7 @@ def merge(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--mode', choices=('prepare', 'run', 'merge'), required=True)
+    p.add_argument('--mode', choices=('prepare', 'verify', 'run', 'merge'), required=True)
     p.add_argument('--deck', type=Path, default=Path('config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml'))
     p.add_argument('--sigma-record', type=Path)
     p.add_argument('--cases', type=Path)
@@ -358,7 +403,7 @@ def main():
     p.add_argument('--dycore', choices=('spectral_pe', 'speedy'))
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
-    {'prepare': prepare, 'run': run, 'merge': merge}[a.mode](a)
+    {'prepare': prepare, 'verify': verify_cases, 'run': run, 'merge': merge}[a.mode](a)
 
 
 if __name__ == '__main__':
