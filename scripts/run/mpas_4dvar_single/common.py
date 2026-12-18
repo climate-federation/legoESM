@@ -184,6 +184,10 @@ def cell_state_to_edge_state(state: HydrostaticState, mesh) -> HydrostaticState:
 
 
 def make_grid_sigma_model(model_config: dict):
+    if model_config.get("mpas_ps_hyperdiff_scale", 1.0) != 1.0:
+        raise ValueError(
+            "mpas_ps_hyperdiff_scale != 1 is unsupported by this standalone "
+            "builder; use the shared AMIP factory for scaled pressure diffusion")
     mesh = create_grid(
         "mpas",
         int(model_config["resolution"]),
