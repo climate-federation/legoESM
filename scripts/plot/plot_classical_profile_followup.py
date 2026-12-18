@@ -143,7 +143,8 @@ def main():
             row[2].set_xlabel("Name-identified share of kernel duration (%)")
             row[2].set_title("Other/unresolved is not proven non-library", fontsize=9)
         program = traces[0][1]["profile"]
-        scope = (f"{program['grid'][2]} levels; g-point batch {program['resolved_classical']['rrtmgp_gpoint_batch_size']}; "
+        scope = (f"{program['grid'][0]}×{program['grid'][1]} grid/{program['grid'][2]} levels; "
+                 f"g-point batch {program['resolved_classical']['rrtmgp_gpoint_batch_size']}; "
                  f"{program['segment_steps']}-step forecast/"
                  f"{program['adjoint_per_segment']}-step adjoint")
         save(fig, "kernel_runtime_distribution.png", f"Warm single-GPU CUDA capture: {scope}; startup diagnostic", f"{len(traces)} one-call captures")
