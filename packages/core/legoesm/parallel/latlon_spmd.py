@@ -33,12 +33,12 @@ from jax.sharding import PartitionSpec as P
 from legoesm.parallel.shard_map_compat import shard_map
 
 # Reference halo depth for the topology chooser's pole-fold cost model: the
-# widest production halo (the PPM halo-2 exchange).  The chooser's score is
+# widest production halo (the PPM halo-3 exchange).  The chooser's score is
 # otherwise normalized per unit halo depth; the partner fold's h-quadratic
 # E/W-extension strips are charged at this reference so the constant stays
 # honest without threading the runtime halo through the chooser (see
 # choose_latlon_2d_topology).
-_FOLD_REF_HALO = 2
+_FOLD_REF_HALO = 3
 
 
 def _resolve_halo_nocomm(env_value: str) -> str:
@@ -515,8 +515,9 @@ def partner_pole_fold_window(edge, lon_index, mesh, halo: int, negate: bool):
 
     ``w >= 2*halo`` required (the E/W extension strips must fit the
     neighbour tile); ``min_tile`` in :func:`choose_latlon_2d_topology`
-    already enforces ``w >= 2`` and production halos are ``<= 2``, so the
-    guard only fires on hand-built degenerate meshes.
+    enforces only ``w >= 3`` while the PPM halo is 3, so tiles with
+    ``3 <= w < 6`` take the gather fold (``make_latlon_2d_pad_body``) or are
+    refused by the packed 2-D body.
 
     AD-safe: ``ppermute`` is self-transposing; the window ``take`` is a
     gather with a defined transpose (scatter-add).
@@ -646,7 +647,7 @@ def make_latlon_2d_pad_body(mesh, halo: int = 1, negate: bool = False):
       columns of its lat-EXTENDED block carry its own lat-ghost rows, which
       originate on the receiver's DIAGONAL tile.  No explicit corner message:
       every consumer stencil (vertex circulation, 4-pt Coriolis averages,
-      PPM halo-2 reconstruction) reads corners only through this two-pass
+      PPM halo-3 reconstruction) reads corners only through this two-pass
       composition, matching the serial pad's corner values exactly (both are
       pure data movement — no arithmetic, so bit-equal).
     * poles: the PHYSICAL pole tiles (``axis_index("lat") == 0`` / ``p_lat-1``)
@@ -1310,6 +1311,100 @@ def make_latlon_band_packed_pad_body(mesh, specs):
     return body
 
 
+def exchange_lat_halos_packed(
+    fields,
+    mesh,
+    *,
+    halo: int | tuple[int, ...] = 1,
+    negate: bool | tuple[bool, ...] = False,
+):
+    """Exchange halos for a tuple/list of sharded lat-lon fields in one collective.
+
+    Convenience ``shard_map`` wrapper over :func:`make_latlon_band_packed_pad_body`
+    (1-D ``('lat',)`` mesh) and :func:`make_latlon_2d_packed_pad_body`
+    (2-D ``('lat', 'lon')`` mesh).  Packs all fields sharing a dtype into a single
+    north/south (and east/west on 2-D meshes) ``ppermute`` exchange, cutting
+    per-stage collective latency on multi-GPU / TPU pods while remaining
+    bit-identical to per-field halo padding and reverse-mode ``jax.grad``-safe.
+
+    Parameters
+    ----------
+    fields : Sequence[jax.Array]
+        2-D ``(n_lat, n_lon)`` or 3-D ``(n_lat, n_lon, n_lev)`` sharded arrays.
+    mesh : jax.sharding.Mesh
+        1-D ``('lat',)`` or 2-D ``('lat', 'lon')`` mesh.
+    halo : int or sequence of int, default 1
+        Halo width (broadcast across ``fields`` if scalar).
+    negate : bool or sequence of bool, default False
+        Whether to negate polar-folded rows (True for vector components).
+
+    Returns
+    -------
+    tuple[jax.Array, ...]
+        Halo-padded sharded fields in the same order as ``fields``.
+    """
+    field_tuple = tuple(fields)
+    n_fields = len(field_tuple)
+    if n_fields == 0:
+        return ()
+
+    halos = (int(halo),) * n_fields if isinstance(halo, int) else tuple(int(h) for h in halo)
+    negates = (
+        (bool(negate),) * n_fields
+        if isinstance(negate, bool)
+        else tuple(bool(ng) for ng in negate)
+    )
+    if len(halos) != n_fields or len(negates) != n_fields:
+        raise ValueError(
+            f"halo (len {len(halos)}) and negate (len {len(negates)}) must match "
+            f"len(fields)={n_fields}"
+        )
+
+    specs = tuple(("fold", h, ng) for h, ng in zip(halos, negates))
+    axes = tuple(mesh.axis_names)
+    if axes == ("lat",):
+        body = make_latlon_band_packed_pad_body(mesh, specs)
+        in_specs = tuple(
+            P("lat", *(None,) * (f.ndim - 1)) for f in field_tuple
+        )
+        return shard_map(
+            body,
+            mesh=mesh,
+            in_specs=in_specs,
+            out_specs=in_specs,
+            check_vma=False,
+        )(*field_tuple)
+    if axes == ("lat", "lon"):
+        # Group by (dtype, halo, (n_lat, n_lon)) so mixed dtypes / halo widths
+        # each run in one packed 2-D exchange and restore original field order.
+        groups: dict[tuple, list[int]] = {}
+        for idx, (f, h) in enumerate(zip(field_tuple, halos)):
+            key = (f.dtype, h, f.shape[:2])
+            groups.setdefault(key, []).append(idx)
+        results: list = [None] * n_fields
+        for idxs in groups.values():
+            g_fields = tuple(field_tuple[i] for i in idxs)
+            g_specs = tuple(specs[i] for i in idxs)
+            g_in_specs = tuple(
+                P("lat", "lon", *(None,) * (f.ndim - 2)) for f in g_fields
+            )
+            body = make_latlon_2d_packed_pad_body(mesh, g_specs)
+            g_out = shard_map(
+                body,
+                mesh=mesh,
+                in_specs=g_in_specs,
+                out_specs=g_in_specs,
+                check_vma=False,
+            )(*g_fields)
+            for i, out in zip(idxs, g_out):
+                results[i] = out
+        return tuple(results)
+    raise ValueError(
+        f"exchange_lat_halos_packed requires mesh axes ('lat',) or ('lat', 'lon'), "
+        f"got {axes!r}"
+    )
+
+
 def spmd_pole_end_masks():
     """``(south_mask, north_mask)`` TRACED scalar booleans for the active band
     under the armed lat-band SPMD backend, or ``None`` if SPMD is not active.
@@ -1356,12 +1451,21 @@ def apply_pole_end_masks(field, masks, offset: int = 0):
     applied via ``jnp.where`` so the same compiled body is bit-correct on every
     band (south pole, north pole, or interior cut).
     """
+    # Row-index selects rather than ``.at[row].set`` + a where over the
+    # whole copy: both fuse into the producer instead of costing a pass.
     south_mask, north_mask = masks
     n = field.shape[0]
-    z_south = field.at[offset].set(jnp.zeros_like(field[offset]))
-    out = jnp.where(south_mask, z_south, field)
-    z_north = out.at[n - 1 - offset].set(jnp.zeros_like(out[n - 1 - offset]))
-    out = jnp.where(north_mask, z_north, out)
+    if not 0 <= offset < n:
+        raise ValueError(
+            f"apply_pole_end_masks: offset {offset} outside the {n} rows")
+    if jnp.ndim(south_mask) != 0 or jnp.ndim(north_mask) != 0:
+        raise ValueError(
+            "apply_pole_end_masks: masks must be scalar booleans, got shapes "
+            f"{jnp.shape(south_mask)} and {jnp.shape(north_mask)}")
+    i = jnp.arange(n).reshape((-1,) + (1,) * (field.ndim - 1))
+    zero = jnp.zeros((), field.dtype)
+    out = jnp.where(south_mask & (i == offset), zero, field)
+    out = jnp.where(north_mask & (i == n - 1 - offset), zero, out)
     return out
 
 
@@ -1443,8 +1547,9 @@ def choose_latlon_2d_topology(
     n_lat: int,
     n_lon: int,
     *,
-    min_tile: int = 2,
+    min_tile: int = 3,
     band_preference: float = 1.25,
+    min_band_rows: int | None = None,
 ) -> tuple[int, int]:
     """Choose the ``(p_lat, p_lon)`` factorization of ``n_devices`` for the
     2-D lat-lon SPMD tiling — minimizing the modeled per-tile halo
@@ -1456,7 +1561,7 @@ def choose_latlon_2d_topology(
       * ``p_lat * p_lon == n_devices``;
       * ``n_lat % p_lat == 0`` and ``n_lon % p_lon == 0``;
       * every SPLIT dimension keeps at least ``min_tile`` cells per tile
-        (default 2 — the widest production halo, the PPM ``halo=2``
+        (default 3 — the widest production halo, the PPM ``halo=3``
         exchange, moves edge blocks of that depth in ONE ppermute hop).
 
     Score = the per-tile RECEIVED communication volume of one full halo pad,
@@ -1481,7 +1586,7 @@ def choose_latlon_2d_topology(
           2h-wide E/W extension strips (``2 * h*2h``) plus the antipodal
           ``(h, w+4h)`` block; both folds / 2h -> ``w + 8*_FOLD_REF_HALO``
           with the ``h``-quadratic strip terms charged at the widest
-          production halo (``_FOLD_REF_HALO = 2``, the PPM halo-2
+          production halo (``_FOLD_REF_HALO = 3``, the PPM halo-3
           exchange — the score is otherwise halo-normalized).  NO cap at
           the gather cost: the runtime never falls back to the gather on
           this branch, so capping would undercharge forced-partner
@@ -1527,7 +1632,7 @@ def choose_latlon_2d_topology(
                 # the partner path whenever (even p_lon, w >= 2h), even
                 # where the gather would move fewer bytes (codex r1 #3 —
                 # a min() cap undercharged forced-partner candidates and
-                # could select a worse topology).  h_ref=2 is the widest
+                # could select a worse topology).  h_ref=3 is the widest
                 # production halo; smaller runtime halos cost less.
                 fold = float(w + 8 * _FOLD_REF_HALO)
             else:
@@ -1544,16 +1649,30 @@ def choose_latlon_2d_topology(
             f"p_lat*p_lon == n_devices with n_lat % p_lat == 0, "
             f"n_lon % p_lon == 0, and >= {min_tile} cells per split "
             f"dimension per tile).")
+    import os as _os
+    eff_min_band = min_band_rows
+    if eff_min_band is None and _os.environ.get("LEGOESM_LATLON_AUTO_2D", "") == "1":
+        eff_min_band = 15
+
     band = (n_devices, 1)
     if band in feasible:
-        # The band stays the default production lane WHENEVER feasible
-        # (the M3a contract — sharded_atm_latlon_step's lane routing and
-        # every existing scaling receipt assume it).  With the partner
-        # fold, 2-D candidates are now genuinely competitive at large
-        # n_lon by the model below, but flipping the produced topology is
-        # MEASUREMENT-GATED (M4 doctrine): unlock only with >=16-rank
-        # hardware receipts.  ``band_preference`` is retained for that
-        # future unlock.
+        if eff_min_band is None or (n_lat // n_devices) >= eff_min_band:
+            return band
+        # Thin-band regime (< eff_min_band rows/device): unlock 2-D tiling when
+        # a 2-D factorization achieves thicker latitude strips or beats the
+        # 1-D band's halo volume by ``band_preference``.
+        two_d = [
+            (topo, cost) for topo, cost in feasible.items() if topo != band
+        ]
+        if not two_d:
+            return band
+        best_2d = min(two_d, key=lambda kv: (kv[1], kv[0][1]))
+        if (
+            (n_lat // best_2d[0][0]) >= eff_min_band
+            or best_2d[1] * band_preference <= feasible[band]
+            or (n_lat // best_2d[0][0]) > (n_lat // n_devices)
+        ):
+            return best_2d[0]
         return band
     # Band infeasible: best modeled volume among the 2-D candidates
     # (honest partner/gather fold costs); ties break toward smaller

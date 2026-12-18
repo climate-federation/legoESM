@@ -14,6 +14,7 @@
 
 """Implementation of a radiative transfer solver."""
 
+import functools
 from pathlib import Path
 from typing import TypeAlias
 
@@ -25,6 +26,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.config.radiative_transfer impor
     RRTMOptics as RRTMOpticsConfig,
 )
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import atmospheric_state
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics import cloud_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import constants as optics_constants
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.lookup_volume_mixing_ratio import (
     LookupVolumeMixingRatio,
@@ -103,8 +105,25 @@ def _default_data_path(basename_nc: str) -> str:
 
 _DEFAULT_LW_GAS = _default_data_path("rrtmgp-gas-lw-g128.nc")
 DEFAULT_SW_GAS = _default_data_path("rrtmgp-gas-sw-g112.nc")
-_DEFAULT_LW_CLOUD = _default_data_path("cloudysky_lw.nc")
-_DEFAULT_SW_CLOUD = _default_data_path("cloudysky_sw.nc")
+_DEFAULT_LW_CLOUD = _default_data_path("rrtmgp-clouds-lw-bnd.nc")
+# Gas-optics table sets, selected per run by ``ExperimentConfig.rrtmgp_gas_tables``.
+# "reduced" = the module defaults above (LW g128 / SW g112): (lw, sw) are "" so
+# RRTMGPConfig keeps its defaults and reduced runs stay byte-identical.  "full" =
+# the reference tables (LW g256 / SW g224), content-identical to rrtmgp-data.
+GAS_TABLE_FILES = {
+    "reduced": ("", ""),
+    "full": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
+             _default_data_path("rrtmgp-gas-sw-g224.nc")),
+}
+
+
+def gas_table_files(tables: str) -> tuple[str, str]:
+    """``(lw_gas_file, sw_gas_file)`` for a table set; raises on an unknown one."""
+    if tables not in GAS_TABLE_FILES:
+        raise ValueError(f"unknown RRTMGP radiation gas-table set: rrtmgp_gas_tables "
+                         f"must be one of {tuple(GAS_TABLE_FILES)}, got {tables!r}")
+    return GAS_TABLE_FILES[tables]
+_DEFAULT_SW_CLOUD = _default_data_path("rrtmgp-clouds-sw-bnd.nc")
 
 # Module-level optics cache (shared across RRTMGP instances)
 _legoesm_optics_cache: dict = {}
@@ -122,6 +141,37 @@ def _add_halos(f_3d):
     bottom_halo = 2 * f_3d[:, :, 0:1] - f_3d[:, :, 1:2]
     top_halo = 2 * f_3d[:, :, -1:] - f_3d[:, :, -2:-1]
     return jnp.concatenate([bottom_halo, f_3d, top_halo], axis=2)
+
+
+def cam_interface_temperature(T, p_full, p_half, sfc_temperature):
+    """Longwave level temperatures, CAM6 host recipe (TOA-first).
+
+    Port of CAM cam_cesm2_1_rel_60 ``rrtmg_state.F90`` (rrtmg_state_create,
+    lines 113-119): the top interface takes the top-layer temperature, the
+    surface interface takes the surface temperature, and each interior
+    interface k (between layers k-1 above and k below) is
+
+        tint(k) = t(k) - dy * (t(k) - t(k-1)),
+        dy = (ln pint(k) - ln pmid(k)) / (ln pmid(k-1) - ln pmid(k)).
+
+    CAM's surface value is (lwup/stebol)**0.25; here it is the
+    ``sfc_temperature`` the radiation is handed (equal for a surface whose
+    upward LW is stebol*T**4).
+
+    Args:
+      T: ``(ncol, nlev)`` layer temperature [K], index 0 = model top.
+      p_full: ``(ncol, nlev)`` layer-midpoint pressure [Pa].
+      p_half: ``(ncol, nlev+1)`` interface pressure [Pa].
+      sfc_temperature: ``(ncol,)`` surface temperature [K].
+
+    Returns:
+      ``(ncol, nlev+1)`` interface temperature [K], index 0 = model top.
+    """
+    lnpm = jnp.log(p_full)
+    dy = (jnp.log(p_half[:, 1:-1]) - lnpm[:, 1:]) / (lnpm[:, :-1] - lnpm[:, 1:])
+    t_int = T[:, 1:] - dy * (T[:, 1:] - T[:, :-1])
+    return jnp.concatenate(
+        [T[:, :1], t_int, jnp.reshape(sfc_temperature, (-1, 1))], axis=1)
 
 
 def _standard_o3_profile(p_full):
@@ -323,7 +373,12 @@ class RRTMGP:
       return (config.lw_gas_file, config.sw_gas_file,
               config.lw_cloud_file, config.sw_cloud_file,
               config.include_clouds,
+              config.ice_optics, config.mitchell_ice_file,
+              config.ice_lw_cap_width,
+              config.liquid_optics, config.cam6_liquid_file,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
+              config.hcfc22_pptv, config.ccl4_pptv, config.cf4_pptv,
+              config.cfc11_pptv, config.cfc12_pptv,
               x64, getattr(config, "compute_fp32", False))
 
   @staticmethod
@@ -410,6 +465,8 @@ class RRTMGP:
           _hashable(config.sfc_emissivity),
           _hashable(config.sfc_albedo),
           _hashable(config.sfc_albedo_direct),
+          # CAM-style overhead layer changes the solved column (nlev+1).
+          getattr(config, "overhead_layer", False),
       )
 
   @staticmethod
@@ -426,6 +483,18 @@ class RRTMGP:
       (optics_lib, vmr_lib)
       """
       key = RRTMGP._optics_cache_key(config)
+      if config.ice_optics not in ("rrtmgp", "cam6_mitchell"):
+          raise ValueError(f"unknown RRTMGP cloud ice optics {config.ice_optics!r}: "
+                           "expected 'rrtmgp' or 'cam6_mitchell'")
+      if config.liquid_optics not in ("rrtmgp", "cam6_gammadist"):
+          raise ValueError(f"unknown RRTMGP cloud liquid optics {config.liquid_optics!r}: "
+                           "expected 'rrtmgp' or 'cam6_gammadist'")
+      if config.liquid_optics == "cam6_gammadist" and not config.cam6_liquid_file:
+          raise ValueError("liquid_optics='cam6_gammadist' needs cam6_liquid_file "
+                           "(CAM6 F_nwvl200_mu20_lam50_res64_t298_c080428.nc)")
+      if config.ice_optics == "cam6_mitchell" and not config.mitchell_ice_file:
+          raise ValueError("ice_optics='cam6_mitchell' needs mitchell_ice_file "
+                           "(CAM6 iceoptics_c080917.nc)")
       if key not in _legoesm_optics_cache:
           lw_file = config.lw_gas_file or _DEFAULT_LW_GAS
           sw_file = config.sw_gas_file or DEFAULT_SW_GAS
@@ -449,11 +518,11 @@ class RRTMGP:
               "o2": _O2_MOLE_FRACTION,
               "n2": _N2_MOLE_FRACTION,
               "co": 1.5e-7,
-              "ccl4": 7.5e-11,
-              "cfc11": 2.2e-10,
-              "cfc12": 5.0e-10,
-              "cfc22": 2.4e-10,
-              "cf4": 8.5e-11,
+              "ccl4": config.ccl4_pptv * 1.0e-12,
+              "cfc11": config.cfc11_pptv * 1.0e-12,
+              "cfc12": config.cfc12_pptv * 1.0e-12,
+              "cfc22": config.hcfc22_pptv * 1.0e-12,
+              "cf4": config.cf4_pptv * 1.0e-12,
               "no2": 3.0e-10,
           }
           vmr_lib = LookupVolumeMixingRatio(
@@ -471,13 +540,28 @@ class RRTMGP:
               # fp64).  GATED OFF in production: the MPAS driver sets
               # ``compute_fp32=False`` because the fp32 RTE path still crashes
               # (the shortwave direct-beam recurrence re-promotes the scan carry
-              # to float64) -- see ``_run_mpas`` + PR #343.  Retained inert so a
+              # to float64) -- see ``_run_column`` + PR #343.  Retained inert so a
               # future kernel-wide precision audit can flip the flag.
               # ``_cast_optics_f64_to_f32`` walks the RRTMOptics object + its
               # frozen-dataclass tables by hand (they are NOT registered JAX
               # pytrees, so ``tree_map`` would no-op).
               vmr_lib = _cast_optics_f64_to_f32(vmr_lib)
               optics_lib = _cast_optics_f64_to_f32(optics_lib)
+          if config.ice_optics == "cam6_mitchell" and config.include_clouds:
+              from legoesm.atmosphere.physics.radiation.rrtmgp.optics.mitchell_ice_optics import (
+                  load_mitchell_ice_optics,
+              )
+              optics_lib.mitchell_ice = load_mitchell_ice_optics(
+                  config.mitchell_ice_file,
+                  dtype=optics_lib.gas_optics_lw.kmajor.dtype)
+              optics_lib.mitchell_lw_cap_width = float(config.ice_lw_cap_width)
+          if config.liquid_optics == "cam6_gammadist" and config.include_clouds:
+              from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_liquid_optics import (
+                  load_cam6_liquid_optics,
+              )
+              optics_lib.cam6_liquid = load_cam6_liquid_optics(
+                  config.cam6_liquid_file,
+                  dtype=optics_lib.gas_optics_lw.kmajor.dtype)
           _legoesm_optics_cache[key] = (optics_lib, vmr_lib)
       return _legoesm_optics_cache[key]
 
@@ -555,6 +639,19 @@ class RRTMGP:
       ghg_vmr_override: dict | None = None,
       sw_optical_field_only: bool = False,
       lw_optical_field_only: bool = False,
+      *,
+      mcica_cloud_fraction: jnp.ndarray | None = None,
+      mcica_mask_width: float | None = None,
+      clear_sky: bool = False,
+      o3_top_vmr: jnp.ndarray | None = None,
+      cloud_rho_ice: float | None = None,
+      cloud_path_snow: jnp.ndarray | None = None,
+      cloud_d_eff_snow: jnp.ndarray | None = None,
+      snow_optics=None,
+      cloud_snow_weight: jnp.ndarray | None = None,
+      aerosol_volcanic_moments_sw: jnp.ndarray | None = None,
+      cloud_liq_mu: jnp.ndarray | None = None,
+      cloud_ice_weight: jnp.ndarray | None = None,
   ):
       """Compute radiation for legoESM column arrays.
 
@@ -616,8 +713,49 @@ class RRTMGP:
           byte-identical.
       solar_spectral_fraction : jnp.ndarray | None
           Per-g-point solar source weights (ngpt_sw,).
+      aerosol_volcanic_moments_sw : jnp.ndarray | None
+          Shortwave aerosol with its OWN per-band optics (CMIP6 volcanic
+          sulfate), ``(ncol, nlev, 3, n_bnd_sw)`` per-layer moments
+          ``(tau, tau*ssa, tau*ssa*g)``, bands in ascending wavenumber (the
+          SW gas-optics band order).  Mixed with the grey
+          ``aerosol_optical_depth`` as a second component.  ``None`` = absent.
       ghg_vmr_override : dict | None
           Runtime GHG VMR overrides (e.g. ``{"co2": 4.15e-4}``).
+      mcica_cloud_fraction : jnp.ndarray | None
+          ``(ncol, nlev)`` layer cloud fraction, index 0 = model top.  Given,
+          ``cloud_path_liq/ice`` are IN-CLOUD paths and each g-point solves
+          its own maximum-random subcolumn (McICA).
+      mcica_mask_width : float | None
+          Static smoothing width of the subcolumn mask
+          (``CloudConfig.cloud_subcolumn_mask_width``; 0 = CAM's hard mask).
+          Required with ``mcica_cloud_fraction``.
+      o3_top_vmr : jnp.ndarray | None
+          Column-mean ozone VMR above the model top (ncol,), over
+          ``0 < p < p_half[:, 0]``.  Used only by the transported overhead
+          layer (``config.overhead_layer``); ``None`` => that layer takes the
+          top model layer's ozone.
+      cloud_rho_ice : float | None
+          Bulk ice density [kg/m^3] of the PSD that produced
+          ``cloud_r_eff_ice`` (``CloudConfig.rho_cloud_ice``).  CAM6 uses one
+          ``rhoi`` for the ice PSD and the optics size ``deffi =
+          effi*rhoi/rhows*2`` (micro_mg2_0.F90:2795).  ``None`` => CAM's
+          ``rhoi`` = 500, the value the cloud optics convert from.
+      cloud_path_snow, cloud_d_eff_snow, snow_optics :
+          CAM6 snow in the radiation (radiation.F90:928-1067): snow water
+          path (ncol, nlev) [kg/m^2] on the same footing as the cloud paths
+          (in cloud, with its fraction weight, under McICA), snow effective
+          diameter (ncol, nlev) [micron] (0 = no snow optics) and the
+          Mitchell table (``mitchell_ice_optics.MitchellIceOptics``).  All
+          three or none; they need cloud paths, and are refused with
+          ``cloud_fraction`` scaling or separate LW paths.
+      cloud_snow_weight :
+          (ncol, nlev) fraction weight already in ``cloud_path_snow`` (CAM6
+          cldfsnow/cldfprime), so the LW absorption cap is taken in cloud
+          before it, as CAM does.  ``None`` => 1.
+      cloud_liq_mu : jnp.ndarray | None
+          Shape mu of MG2's droplet size distribution (ncol, nlev) [1], CAM
+          pbuf ``MU``.  Read only with ``liquid_optics="cam6_gammadist"``,
+          which needs it; ``cloud_r_eff_liq`` must then be (mu+3)/(2 lambda).
 
       Returns
       -------
@@ -635,6 +773,15 @@ class RRTMGP:
       # all inputs to match so that table lookups, lax.cond branches, and
       # lax.scan carries have consistent dtypes throughout the solver.
       _table_dtype = self.optics_lib.gas_optics_lw.kmajor.dtype
+      # McICA per-column table shift, seeded like CAM's mcica_subcol_gen
+      # (clouds.subcolumns.cam_seed_shift), taken before the cast to the
+      # table dtype.
+      if mcica_cloud_fraction is None:
+          _mcica_shift = None
+      else:
+          from legoesm.atmosphere.physics.clouds.subcolumns import (
+              cam_seed_shift)
+          _mcica_shift = cam_seed_shift(p_full)
       T = T.astype(_table_dtype)
       p_full = p_full.astype(_table_dtype)
       p_half = p_half.astype(_table_dtype)
@@ -655,6 +802,9 @@ class RRTMGP:
       if aerosol_absorption_optical_depth_lw is not None:
           aerosol_absorption_optical_depth_lw = jnp.asarray(
               aerosol_absorption_optical_depth_lw).astype(_table_dtype)
+      if aerosol_volcanic_moments_sw is not None:
+          aerosol_volcanic_moments_sw = jnp.asarray(
+              aerosol_volcanic_moments_sw).astype(_table_dtype)
       if cloud_path_liq is not None:
           cloud_path_liq = jnp.asarray(cloud_path_liq).astype(_table_dtype)
       if cloud_path_ice is not None:
@@ -667,10 +817,62 @@ class RRTMGP:
               cloud_path_ice_lw).astype(_table_dtype)
       if cloud_r_eff_liq is not None:
           cloud_r_eff_liq = jnp.asarray(cloud_r_eff_liq).astype(_table_dtype)
+      _cam6_liq = config.liquid_optics == "cam6_gammadist" and config.include_clouds
+      # Fraction weight already in cloud_path_ice (CAM cld/cldfprime): scales
+      # the Mitchell cloud-ice LW cap; unread by the RRTMGP ice table.
+      if not (config.ice_optics == "cam6_mitchell" and config.include_clouds):
+          cloud_ice_weight = None
+      elif cloud_ice_weight is not None:
+          cloud_ice_weight = jnp.asarray(cloud_ice_weight).astype(_table_dtype)
+      elif cloud_path_ice is not None:
+          # no weight in the path: 1, carried so McICA can sample it (a mask m
+          # in the path must scale the cap too); exact for every other lane
+          cloud_ice_weight = jnp.ones_like(jnp.asarray(cloud_path_ice), dtype=_table_dtype)
+      if not _cam6_liq:
+          cloud_liq_mu = None
+      elif cloud_path_liq is not None:
+          if cloud_liq_mu is None or cloud_r_eff_liq is None:
+              raise ValueError(
+                  "liquid_optics='cam6_gammadist' needs cloud_liq_mu and "
+                  "cloud_r_eff_liq (MG2's droplet shape and effective radius) "
+                  "with every liquid water path")
+          cloud_liq_mu = jnp.asarray(cloud_liq_mu).astype(_table_dtype)
       if cloud_r_eff_ice is not None:
           cloud_r_eff_ice = jnp.asarray(cloud_r_eff_ice).astype(_table_dtype)
+          if cloud_rho_ice is not None:
+              # The cloud optics read the table at 2 r 500/917 (CAM rhoi =
+              # 500); r*rho/500 makes that 2 r rho/917 for the configured
+              # bulk density (factor exactly 1.0 at rho = 500).
+              cloud_r_eff_ice = cloud_r_eff_ice * jnp.asarray(
+                  cloud_rho_ice / cloud_optics.RHO_ICE_BULK_CAM_MG2,
+                  dtype=_table_dtype)
       if cloud_fraction is not None:
           cloud_fraction = jnp.asarray(cloud_fraction).astype(_table_dtype)
+      if mcica_cloud_fraction is not None:
+          mcica_cloud_fraction = jnp.asarray(
+              mcica_cloud_fraction).astype(_table_dtype)
+      _snow_parts = (cloud_path_snow, cloud_d_eff_snow, snow_optics)
+      if any(x is not None for x in _snow_parts):
+          if any(x is None for x in _snow_parts):
+              raise ValueError(
+                  "snow in the radiation needs cloud_path_snow, "
+                  "cloud_d_eff_snow and snow_optics together")
+          if cloud_path_liq is None and cloud_path_ice is None:
+              raise ValueError("cloud_path_snow needs the cloud paths too")
+          if (cloud_fraction is not None or cloud_path_liq_lw is not None
+                  or cloud_path_ice_lw is not None
+                  or sw_optical_field_only or lw_optical_field_only):
+              raise ValueError(
+                  "cloud_path_snow is wired for in-cloud (McICA) or plain "
+                  "grid-mean paths only, not cloud_fraction scaling, "
+                  "separate LW paths or the optical-field outputs")
+          from legoesm.atmosphere.physics.radiation.rrtmgp.optics import (
+              mitchell_ice_optics as _mio)
+          cloud_path_snow = jnp.asarray(cloud_path_snow).astype(_table_dtype)
+          cloud_d_eff_snow = jnp.asarray(cloud_d_eff_snow).astype(_table_dtype)
+          snow_optics = _mio.cast_table(snow_optics, _table_dtype)
+          cloud_snow_weight = (jnp.ones_like(cloud_path_snow) if cloud_snow_weight is None
+                               else jnp.asarray(cloud_snow_weight).astype(_table_dtype))
       if ghg_vmr_override is not None:
           # Cast every numeric override (array, Python float/int, list)
           # to the working dtype; only floating leaves are retyped so
@@ -686,6 +888,67 @@ class RRTMGP:
       if solar_spectral_fraction is not None:
           solar_spectral_fraction = jnp.asarray(
               solar_spectral_fraction).astype(_table_dtype)
+
+      # --- 0b. CAM-style transported layer ABOVE the model top (opt-in) ---
+      # CAM RRTMG's "extra layer": one layer from p_top up to a 1 Pa lid with
+      # T, q_v of the top model layer, no cloud / aerosol, and the overhead
+      # column-mean ozone, so the beam reaching the model top has already
+      # been depleted by the ozone above it.  Its heating is discarded and
+      # the returned TOA face is the lid (true top).
+      # ponytail: the ~2 W/m2 SW absorbed above the model top LEAVES the
+      # column budget (TOA net - surface net != sum of model-layer heating),
+      # exactly as in CAM.  Not applied to the optics-only (3D MC) paths,
+      # whose per-layer output must stay on the model grid.
+      overhead = (bool(getattr(config, "overhead_layer", False))
+                  and not (sw_optical_field_only or lw_optical_field_only))
+      # LW level temperatures from the model column (CAM6 rrtmg_state).
+      T_lev = cam_interface_temperature(T, p_full, p_half, sfc_temperature)
+      if overhead:
+          # CAM's extra layer (rrtmg_state.F90 L122-136, kk = max(k-1, 1)):
+          # both of its interfaces take tint(1), the top-layer temperature.
+          T_lev = jnp.concatenate([T_lev[:, :1], T_lev], axis=1)
+          p_top = p_half[:, :1]
+          p_lid = jnp.minimum(p_top, 1.0)  # coeff-ok: 1 Pa lid (CAM-like ~0 Pa top)
+
+          def _top(a, k0):
+              return None if a is None else jnp.concatenate([k0, a], axis=1)
+
+          def _zero(a):
+              return None if a is None else _top(a, jnp.zeros_like(a[:, :1]))
+
+          if o3_vmr is None:  # resolve model ozone first: fallback = o3(k0)
+              o3_vmr = _standard_o3_profile(p_full)
+          p_half = _top(p_half, p_lid)
+          p_full = _top(p_full, 0.5 * (p_lid + p_top))
+          T = _top(T, T[:, :1])
+          q_v = _top(q_v, q_v[:, :1])
+          o3_vmr = _top(o3_vmr, o3_vmr[:, :1] if o3_top_vmr is None
+                        else jnp.asarray(o3_top_vmr).astype(
+                            _table_dtype).reshape(ncol, 1))
+          cloud_path_liq, cloud_path_ice = _zero(cloud_path_liq), _zero(cloud_path_ice)
+          cloud_path_snow = _zero(cloud_path_snow)
+          if cloud_d_eff_snow is not None:
+              cloud_d_eff_snow = _top(cloud_d_eff_snow, cloud_d_eff_snow[:, :1])
+              cloud_snow_weight = _top(cloud_snow_weight, cloud_snow_weight[:, :1])
+          cloud_path_liq_lw = _zero(cloud_path_liq_lw)
+          cloud_path_ice_lw = _zero(cloud_path_ice_lw)
+          cloud_fraction = _zero(cloud_fraction)
+          aerosol_optical_depth = _zero(aerosol_optical_depth)
+          aerosol_absorption_optical_depth_lw = _zero(
+              aerosol_absorption_optical_depth_lw)
+          if aerosol_volcanic_moments_sw is not None:
+              aerosol_volcanic_moments_sw = jnp.concatenate(
+                  [jnp.zeros_like(aerosol_volcanic_moments_sw[:, :1]),
+                   aerosol_volcanic_moments_sw], axis=1)
+          if cloud_r_eff_liq is not None:
+              cloud_r_eff_liq = _top(cloud_r_eff_liq, cloud_r_eff_liq[:, :1])
+          if cloud_liq_mu is not None:
+              cloud_liq_mu = _top(cloud_liq_mu, cloud_liq_mu[:, :1])
+          if cloud_ice_weight is not None:
+              cloud_ice_weight = _top(cloud_ice_weight, cloud_ice_weight[:, :1])
+          if cloud_r_eff_ice is not None:
+              cloud_r_eff_ice = _top(cloud_r_eff_ice, cloud_r_eff_ice[:, :1])
+          nlev = nlev + 1
 
       # --- 1. Reshape (ncol, nlev) -> (ncol, 1, nlev+2) with halos ---
       T_3d = _add_halos(T[:, None, ::-1])
@@ -742,6 +1005,11 @@ class RRTMGP:
           dp_3d[:, :, :1], dp_3d, dp_3d[:, :, -1:],
       ], axis=2)
       dp_3d = jnp.clip(dp_3d, 1.0, None)
+      if overhead:
+          # Exact overhead mass p_top - p_lid, NOT the 1 Pa floor: a top at
+          # or below 1 Pa gets a ~massless (not a phantom 1 Pa) layer.
+          dp_3d = dp_3d.at[:, 0, -2].set(
+              jnp.maximum(dp_exact[:, 0], 1.0e-6))  # coeff-ok: div-by-zero guard [Pa]
 
       mol_m_air = (constants.DRY_AIR_MOL_MASS
                    + constants.WATER_MOL_MASS * h2o_vmr)
@@ -799,6 +1067,7 @@ class RRTMGP:
       )
 
       sfc_T_2d = sfc_temperature[:, None]
+      T_lev_3d = T_lev[:, None, ::-1]  # (ncol, 1, nlev+1), surface first
 
       # --- Cloud properties ---
       has_clouds = config.include_clouds and (
@@ -822,6 +1091,14 @@ class RRTMGP:
           cpi_3d = jnp.clip(_add_halos(_cpi[:, None, ::-1]), 0.0, None)
           crl_3d = jnp.clip(_add_halos(_crl[:, None, ::-1]), 1.0e-6, None)
           cri_3d = jnp.clip(_add_halos(_cri[:, None, ::-1]), 1.0e-6, None)
+          if cloud_ice_weight is not None:
+              cri_3d = cloud_optics.IceSize(cri_3d, jnp.clip(
+                  _add_halos(cloud_ice_weight[:, None, ::-1]), 0.0, 1.0))
+          if cloud_liq_mu is not None:
+              # The optics take the pair in the liquid-size argument; the halo
+              # shape is floored at 0 like every other halo-extrapolated field.
+              crl_3d = cloud_optics.LiquidSize(crl_3d, jnp.maximum(
+                  _add_halos(cloud_liq_mu[:, None, ::-1]), 0.0))
           # Separate LONGWAVE water paths (two_column coverage optics): same
           # halo + post-clip treatment as the SW paths; default to the SW
           # paths so every caller not passing them is byte-identical.
@@ -846,6 +1123,70 @@ class RRTMGP:
       else:
           cpl_3d = cpi_3d = crl_3d = cri_3d = cf_3d = None
           cpl_lw_3d = cpi_lw_3d = None
+      # CAM6 snow: same halo + post-clip as the cloud paths (a halo diameter
+      # extrapolated below 0 is clipped to 0 = no snow optics there).
+      cloud_snow = None
+      if has_clouds and cloud_path_snow is not None:
+          cloud_snow = (
+              jnp.clip(_add_halos(cloud_path_snow[:, None, ::-1]), 0.0, None),
+              jnp.clip(_add_halos(cloud_d_eff_snow[:, None, ::-1]), 0.0, None),
+              snow_optics,
+              jnp.clip(_add_halos(cloud_snow_weight[:, None, ::-1]), 0.0, 1.0))
+
+      # McICA (CAM6 mcica_subcol_gen): each g-point sees its own
+      # maximum-random cloud subcolumn.  The paths passed in are IN-CLOUD;
+      # the g-point's mask zeroes its clear cells, then the paths get the
+      # same halo + floor treatment as above.
+      lw_path_fn = sw_path_fn = None
+      if has_clouds and mcica_cloud_fraction is not None:
+          if (cloud_fraction is not None or cloud_path_liq_lw is not None
+                  or cloud_path_ice_lw is not None):
+              raise ValueError(
+                  "mcica_cloud_fraction takes in-cloud paths and its own "
+                  "sampling; it cannot be combined with cloud_fraction "
+                  "optical-depth scaling or separate longwave paths")
+          if sw_optical_field_only or lw_optical_field_only:
+              raise ValueError(
+                  "mcica_cloud_fraction samples clouds per g-point inside the "
+                  "flux solve; the optical-field-only outputs would return "
+                  "unsampled in-cloud optics")
+          from legoesm.atmosphere.physics.clouds.subcolumns import (
+              apply_mask, generate_subcolumns)
+          if mcica_mask_width is None:
+              raise ValueError(
+                  "mcica_cloud_fraction needs mcica_mask_width "
+                  "(CloudConfig.cloud_subcolumn_mask_width; 0 = CAM's hard mask)")
+
+          def _mcica_paths(n_gpt):
+              mask = generate_subcolumns(mcica_cloud_fraction, n_gpt,
+                                         shift=_mcica_shift, width=mcica_mask_width)
+              if overhead:
+                  # the overhead layer is cloud-free; sample the MODEL layers
+                  # only, so each g-point's model-layer subcolumn is the one
+                  # it draws with the layer off (merge of fu/halo with main's
+                  # McICA: mcica_cloud_fraction stays (ncol, nlev))
+                  mask = jnp.concatenate(
+                      [jnp.zeros_like(mask[:, :, :1]), mask], axis=2)
+
+              # snow: its cap weight is sampled with the path (a smooth
+              # mask m gives m w min(p a, 50) = min(m w p a, 50 m w))
+              _sampled = ((_cpl, _cpi) if cloud_snow is None
+                          else (_cpl, _cpi, cloud_path_snow, cloud_snow_weight))
+              # Mitchell cloud-ice cap weight: sampled the same way, LAST
+              # (two_stream._gpoint_ice_size reads it there)
+              if cloud_ice_weight is not None:
+                  _sampled = _sampled + (cloud_ice_weight,)
+
+              def paths(igpt):
+                  m = mask[igpt]
+                  return tuple(
+                      jnp.clip(_add_halos(
+                          apply_mask(m, x)[:, None, ::-1]), 0.0, None)
+                      for x in _sampled)
+              return paths
+
+          lw_path_fn = _mcica_paths(optics_lib.n_gpt_lw)
+          sw_path_fn = _mcica_paths(optics_lib.n_gpt_sw)
 
       # Optional aerosol optical depth (shortwave).  Clip AFTER ``_add_halos``
       # (same fix class as q_v / o3 / cf / cloud paths): linear halo
@@ -863,6 +1204,25 @@ class RRTMGP:
       # Resolved once here and shared by the MC-optics short-circuit and the
       # full SW solve so the per-band selection is defined in exactly one place.
       aer_ssa, aer_g = _resolve_aerosol_sw_optics(config, optics_lib)
+
+      # Per-band aerosol component (volcanic): (ncol, nlev, 3, n_bnd) ->
+      # (3, n_bnd, ncol, 1, nlev+2), the same halo / bottom-first layout as
+      # the grey aerosol OD; the moments are linear in OD, so the linear halo
+      # extrapolation + clip is the treatment the grey OD gets.
+      if aerosol_volcanic_moments_sw is not None:
+          n_bnd = int(optics_lib.gas_optics_sw.n_bnd)
+          if aerosol_volcanic_moments_sw.shape[-2:] != (3, n_bnd):
+              raise ValueError(
+                  "aerosol_volcanic_moments_sw trailing shape "
+                  f"{aerosol_volcanic_moments_sw.shape[-2:]}, expected (3, "
+                  f"{n_bnd}) for this SW gas-optics table.")
+          _nc, _nl = aerosol_volcanic_moments_sw.shape[:2]
+          _vm = jnp.moveaxis(aerosol_volcanic_moments_sw, (2, 3), (0, 1))
+          _vm = _add_halos(_vm[..., ::-1].reshape(3 * n_bnd * _nc, 1, _nl))
+          volc_moments_3d = jnp.clip(
+              _vm.reshape(3, n_bnd, _nc, 1, _nl + 2), 0.0, None)
+      else:
+          volc_moments_3d = None
 
       # Optional aerosol optical depth (longwave, pure absorber)
       if aerosol_absorption_optical_depth_lw is not None:
@@ -890,6 +1250,11 @@ class RRTMGP:
       # Reuses the EXACT state above (no duplicated numerics); returns the
       # per-g-point shortwave optical field instead of solving transport. The
       # default path (sw_optical_field_only=False) is byte-identical.
+      if clear_sky and (sw_optical_field_only or lw_optical_field_only):
+          raise ValueError(
+              "clear_sky adds clear-sky TOA fluxes to the RadiationOutput "
+              "path; the optical-field-only outputs have no fluxes.")
+
       if sw_optical_field_only:
           sw_props = two_stream.compute_sw_optical_field(
               p_3d, T_3d, molecules, optics_lib, vmr_fields,
@@ -899,6 +1264,7 @@ class RRTMGP:
               aerosol_optical_depth=aerosol_od_3d,
               aerosol_single_scattering_albedo=aer_ssa,
               aerosol_asymmetry_factor=aer_g,
+              aerosol_volcanic_moments=volc_moments_3d,
           )
           # Strip the singleton Y axis + vertical halos, flip back to the
           # legoESM TOA-first convention -> (n_gpt, ncol, nlev).
@@ -917,7 +1283,8 @@ class RRTMGP:
           # 3D strip (drop singleton, trim halo, z-reverse to TOA-first), not the
           # 4D _strip used for the per-g-point optics.
           if crl_3d is not None:
-              r_eff_um = crl_3d[:, 0, hw:-hw][:, ::-1] * 1.0e6   # (ncol, nlev)
+              _crl_r = crl_3d.radius if isinstance(crl_3d, cloud_optics.LiquidSize) else crl_3d
+              r_eff_um = _crl_r[:, 0, hw:-hw][:, ::-1] * 1.0e6   # (ncol, nlev)
           else:
               r_eff_um = jnp.full((ncol, nlev), 2.5, dtype=tau_gpt.dtype)  # coeff-ok: microhh Mie LUT lower r_eff bound [um]
           weights = solar_weights
@@ -935,6 +1302,7 @@ class RRTMGP:
       if lw_optical_field_only:
           lw_props = two_stream.compute_lw_optical_field(
               p_3d, T_3d, molecules, optics_lib, sfc_T_2d, vmr_fields,
+              level_temperature=T_lev_3d,
               cloud_r_eff_liq=crl_3d, cloud_path_liq=cpl_lw_3d,
               cloud_r_eff_ice=cri_3d, cloud_path_ice=cpi_lw_3d,
               cloud_fraction=cf_3d,
@@ -966,6 +1334,8 @@ class RRTMGP:
           atmos_state,
           vmr_fields,
           sfc_T_2d,
+          level_temperature=T_lev_3d,
+          **({} if cloud_snow is None else {'cloud_snow': cloud_snow}),
           cloud_r_eff_liq=crl_3d,
           cloud_path_liq=cpl_lw_3d,
           cloud_r_eff_ice=cri_3d,
@@ -976,6 +1346,8 @@ class RRTMGP:
           use_optimal_angle=getattr(config, "use_optimal_angle", False),
           gpoint_batch_size=getattr(config, "gpoint_batch_size", 0),
           gpoint_checkpoint=getattr(config, "gpoint_checkpoint", True),
+          cloud_path_fn=lw_path_fn,
+          clear_sky=clear_sky,
       )
 
       # --- 5. Solve SW ---
@@ -994,10 +1366,14 @@ class RRTMGP:
           aerosol_optical_depth=aerosol_od_3d,
           aerosol_single_scattering_albedo=aer_ssa,
           aerosol_asymmetry_factor=aer_g,
+          aerosol_volcanic_moments=volc_moments_3d,
           solar_fraction_by_gpt=solar_weights,
           use_scan=config.use_scan,
           gpoint_batch_size=getattr(config, "gpoint_batch_size", 0),
           gpoint_checkpoint=getattr(config, "gpoint_checkpoint", True),
+          cloud_path_fn=sw_path_fn,
+          clear_sky=clear_sky,
+          **({} if cloud_snow is None else {'cloud_snow': cloud_snow}),
       )
 
       # --- 6. Compute heating rates using exact layer thickness ---
@@ -1018,6 +1394,26 @@ class RRTMGP:
       lw_hr = lw_hr_3d[:, 0, hw:-hw][:, ::-1]
       sw_hr = sw_hr_3d[:, 0, hw:-hw][:, ::-1]
 
+      if overhead:
+          # Net radiation absorbed in the overhead layer (face 0 = lid, face 1 =
+          # model top, TOA-first after the flip): its heating is discarded
+          # below, so the energy budget books this as an explicit sink.
+          sw_above = (sw_down[:, 0] - sw_up[:, 0]) - (sw_down[:, 1] - sw_up[:, 1])
+          lw_above = (lw_down[:, 0] - lw_up[:, 0]) - (lw_down[:, 1] - lw_up[:, 1])
+      else:
+          sw_above = jnp.zeros_like(sw_down[:, 0])
+          lw_above = jnp.zeros_like(lw_down[:, 0])
+
+      if overhead:
+          # Drop the overhead layer's heating and the model-top face: face 0
+          # stays the TRUE top (lid), so TOA diagnostics see the full column.
+          def _faces(a):
+              return jnp.concatenate([a[:, :1], a[:, 2:]], axis=1)
+
+          lw_up, lw_down = _faces(lw_up), _faces(lw_down)
+          sw_up, sw_down = _faces(sw_up), _faces(sw_down)
+          lw_hr, sw_hr = lw_hr[:, 1:], sw_hr[:, 1:]
+
       return RadiationOutput(
           lw_flux_up=lw_up,
           lw_flux_down=lw_down,
@@ -1026,6 +1422,13 @@ class RRTMGP:
           heating_rate=lw_hr + sw_hr,
           lw_heating_rate=lw_hr,
           sw_heating_rate=sw_hr,
+          # internal index -1 is the TOA face (== *_flux_up[:, 0] above)
+          lw_flux_up_toa_clr=(lw_fluxes['flux_up_clr'][:, 0, -1]
+                              if clear_sky else None),
+          sw_flux_up_toa_clr=(sw_fluxes['flux_up_clr'][:, 0, -1]
+                              if clear_sky else None),
+          sw_absorbed_above_top=sw_above,
+          lw_absorbed_above_top=lw_above,
       )
 
   def solve_columns_chunked(
@@ -1109,7 +1512,10 @@ class RRTMGP:
           raise ValueError(
               f"column_chunk_size {column_chunk_size} must divide ncol "
               f"{ncol} exactly (radiation columns are independent, but the "
-              "lax.map reshape requires equal-size blocks)."
+              "lax.map reshape requires equal-size blocks). Note that ncol "
+              "here is the SOLVER's column count: with max-random overlap "
+              "it is cloud_n_subcolumns * the grid's column count, so a "
+              "block size chosen against the grid alone need not divide it."
           )
       n_block = ncol // column_chunk_size
 
@@ -1169,6 +1575,22 @@ class RRTMGP:
           else:
               static[k] = v
 
+      # Checkpointed per block: lax.map is a scan, so without this the
+      # backward pass keeps every block's radiation activations at once and
+      # the chunking buys compile time but no memory.  With it the backward
+      # recomputes one block at a time, so reverse-mode scratch is bounded by
+      # ``column_chunk_size`` columns instead of ``ncol`` -- the AMIP WB arm
+      # needs it because max-random overlap hands the solver n_sub*ncol
+      # sub-columns (measured 490 GiB of scratch at 8 sub-columns, T63/L32).
+      # Forward-only callers are unaffected (checkpoint is a no-op there) and
+      # the values are unchanged either way.  prevent_cse=False because this
+      # body already runs inside a scan (same reason as the g-point block
+      # loop in rte/two_stream.py).
+      @functools.partial(
+          jax.checkpoint,
+          policy=jax.checkpoint_policies.nothing_saveable,
+          prevent_cse=False,
+      )
       def _one(chunk):
           return self.solve_columns(**chunk, **static)
 

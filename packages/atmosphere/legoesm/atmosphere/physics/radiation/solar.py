@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
@@ -31,11 +32,22 @@ from legoesm import constants
 
 # Earth orbital / calendar constants (fixed).
 _EARTH_OBLIQUITY_DEG = 23.45
-# Day of the vernal equinox in a 365-day no-leap calendar (≈ March 21).
-# The simplified declination crosses zero here; the orbital longitude is
-# measured from this point.
+# Public name: other components that must mirror the circular approximation.
+CIRCULAR_ORBIT_OBLIQUITY_DEG = _EARTH_OBLIQUITY_DEG
+# Day of the vernal equinox in a 365-day no-leap calendar (≈ March 21) for the
+# CIRCULAR-orbit (Cooper) declination, which crosses zero here.
 _SOLSTICE_OFFSET_DAYS = 80.0
+# Calendar day of the vernal equinox for the Berger (1978) ORBITAL longitude,
+# as in CESM2.1 cime5.6.47 share/util/shr_orb_mod.F90 shr_orb_decl
+# (``ve = 80.5_SHR_KIND_R8``, "Calday of vernal equinox, assumes Jan 1 = calday
+# 1"; March 21 at noon).  Calday 1.0 is Jan 1 00Z, the same origin as the
+# ``day_of_year`` this module receives (forcing.time_utils.day_to_calendar).
+_VERNAL_EQUINOX_CALDAY_SHR_ORB = 80.5
 _DAYS_PER_YEAR = 365.0
+# Newton iterations for Kepler's equation from E0 = pi (converges for every
+# e < 1); <= 8 reach 1e-15 at e = 0.9, checked against bisection.
+_KEPLER_NEWTON_ITERS = 12
+_ORBIT_SOLVERS = ("berger_series", "kepler")
 
 # Machine-checked scheme contract (see tests/test_physics_contracts.py).
 __physics_contract__ = {
@@ -84,11 +96,30 @@ class OrbitalParameters(NamedTuple):
     Defaults are the present-day (≈ year 2000) values from
     ``legoesm.constants``.  ``eccentricity = 0`` recovers a circular orbit
     (the AMIP-II realistic insolation uses the present-day ellipse).
+
+    ``solver`` picks how the true solar longitude is obtained:
+    ``"berger_series"`` (CESM ``shr_orb_decl``'s cubic series in e, matched
+    to the compiled oracle; accurate only for small e: 1.1e-7 rad at present
+    day, 0.008 deg at e=0.1, 0.68 deg at e=0.3) or ``"kepler"`` (exact Newton
+    solve of Kepler's equation, valid to high e).  Daily-mean insolation
+    still holds the declination AND the Earth-Sun distance factor fixed over
+    the day, which degrades at high e near perihelion where both change fast
+    (at e=0.9 (a/r)^2 swings by several per cent within the perihelion day).
     """
 
     eccentricity: float = constants.orbital_eccentricity
     obliquity_deg: float = constants.orbital_obliquity_deg
     long_perihelion_deg: float = constants.orbital_long_perihelion_deg
+    solver: str = "berger_series"
+
+
+# The solver is static pytree metadata: an orbit passed as a jit argument keeps
+# its three elements as traced (differentiable) leaves and retraces per solver.
+jax.tree_util.register_pytree_node(
+    OrbitalParameters,
+    lambda o: ((o.eccentricity, o.obliquity_deg, o.long_perihelion_deg), o.solver),
+    lambda solver, leaves: OrbitalParameters(*leaves, solver=solver),
+)
 
 
 def earth_orbit() -> "OrbitalParameters":
@@ -102,16 +133,21 @@ def _orbital_solar_longitude(
     """True solar ecliptic longitude lambda [rad], measured from the
     vernal equinox.
 
-    Berger (1978) eccentricity series: the series COEFFICIENTS match CESM
-    ``shr_orb_mod`` / climlab ``solar_longitude``, while the vernal-equinox
-    calendar day (``_SOLSTICE_OFFSET_DAYS = 80``) follows climlab's convention
-    (CESM/CLM5 document ``d_ve = 80.5`` — a ~½-day calendar offset).  Captures
-    the non-uniform apparent motion of the Sun caused by the elliptical orbit,
-    which the simple ``obliquity·sin`` declination ignores.
+    Berger (1978) eccentricity series and vernal-equinox calendar day
+    (``_VERNAL_EQUINOX_CALDAY_SHR_ORB = 80.5``) as in CESM2.1 ``shr_orb_decl``
+    (cime5.6.47); matched to round-off against the compiled Fortran
+    (tests/atmosphere/test_rad_boundary_oracle.py).  Captures the non-uniform
+    apparent motion of the Sun caused by the elliptical orbit, which the simple
+    ``obliquity·sin`` declination ignores.
     """
+    if orbit.solver == "kepler":
+        return _kepler_solar_longitude(day_of_year, orbit)
+    if orbit.solver != "berger_series":
+        raise ValueError(
+            f"orbit.solver={orbit.solver!r}; expected one of {_ORBIT_SOLVERS}")
     e = orbit.eccentricity
     w = orbit.long_perihelion_deg * constants.DEG_TO_RAD
-    delta_lambda = (day_of_year - _SOLSTICE_OFFSET_DAYS) * (
+    delta_lambda = (day_of_year - _VERNAL_EQUINOX_CALDAY_SHR_ORB) * (
         2.0 * jnp.pi / _DAYS_PER_YEAR
     )
     beta = jnp.sqrt(1.0 - e * e)
@@ -129,6 +165,30 @@ def _orbital_solar_longitude(
         + (13.0 / 12.0) * e ** 3 * jnp.sin(3.0 * (lambda_m - w))  # coeff-ok: Berger 1978 series
     )
     return lam
+
+
+def _kepler_solar_longitude(day_of_year, orbit: OrbitalParameters) -> jnp.ndarray:
+    """Exact true solar longitude [rad]: Kepler's equation by Newton.
+
+    Same calendar anchoring as the series (true longitude 0 at calday 80.5,
+    PMIP4): the mean anomaly at the equinox comes from the true anomaly
+    ``-varpi`` there, then advances uniformly over the 365-day year.
+    """
+    e = orbit.eccentricity
+    w = orbit.long_perihelion_deg * constants.DEG_TO_RAD
+    root_p, root_m = jnp.sqrt(1.0 + e), jnp.sqrt(1.0 - e)
+    e_eq = 2.0 * jnp.arctan2(root_m * jnp.sin(-w / 2.0), root_p * jnp.cos(-w / 2.0))
+    mean_anom = jnp.mod(
+        e_eq - e * jnp.sin(e_eq)
+        + (day_of_year - _VERNAL_EQUINOX_CALDAY_SHR_ORB) * (2.0 * jnp.pi / _DAYS_PER_YEAR),
+        2.0 * jnp.pi)
+    ecc_anom = jnp.full_like(mean_anom, jnp.pi)
+    for _ in range(_KEPLER_NEWTON_ITERS):
+        ecc_anom = ecc_anom - (ecc_anom - e * jnp.sin(ecc_anom) - mean_anom) / (
+            1.0 - e * jnp.cos(ecc_anom))
+    true_anom = 2.0 * jnp.arctan2(root_p * jnp.sin(ecc_anom / 2.0),
+                                  root_m * jnp.cos(ecc_anom / 2.0))
+    return true_anom + w
 
 
 def earth_sun_distance_factor(
@@ -156,11 +216,15 @@ def solar_declination(
 ) -> float:
     """Compute solar declination angle.
 
-    With ``orbit=None`` (default) uses the simplified "Spencer" formula
+    With ``orbit=None`` (default) uses the single-harmonic approximation
     ``delta = obliquity * sin(2*pi * (day_of_year - 80) / 365)``.
 
-    The circular-orbit form above is the Cooper (1969) single-harmonic
-    declination approximation.  With an ``OrbitalParameters`` the realistic
+    This is a Cooper (1969)-type form, but Cooper's phase is ``(284 + n)``, i.e.
+    ``n - 81``, one day from the ``n - 80`` used here; it is not the Spencer
+    (1971) Fourier series. It also differs from the exact circular-orbit
+    declination ``asin(sin(obliquity) sin(lambda))`` (Isca/FMS
+    ``astronomy.f90``) by up to 0.256 deg, which moves daily-mean insolation by
+    up to 5.9 W/m^2 near the polar-night edges (tier-2 oracle audit).  With an ``OrbitalParameters`` the realistic
     Berger (1978) declination ``sin(delta) = sin(obliquity) * sin(lambda)`` is
     used instead, where ``lambda`` is the true solar longitude (the obliquity
     is then taken from the orbit, not the ``obliquity`` argument).
@@ -182,8 +246,9 @@ def solar_declination(
     if orbit is not None:
         eps = orbit.obliquity_deg * constants.DEG_TO_RAD
         lam = _orbital_solar_longitude(day_of_year, orbit)
-        # |sin(eps) sin(lam)| <= sin(23.4 deg) ≈ 0.40, so arcsin is well
-        # inside (-1, 1): no AD-singular clip needed.
+        # |sin(eps) sin(lam)| <= sin(eps): strictly inside (-1, 1) unless the
+        # obliquity is exactly 90 deg, where d(arcsin)/dx is infinite at the
+        # solstice instant (forward value exact).
         return jnp.arcsin(jnp.sin(eps) * jnp.sin(lam))
     obliquity_rad = obliquity * constants.DEG_TO_RAD
     return obliquity_rad * jnp.sin(2.0 * jnp.pi * (day_of_year - _SOLSTICE_OFFSET_DAYS) / _DAYS_PER_YEAR)
@@ -425,8 +490,13 @@ def perpetual_equinox_insolation(
 
         Q(lat) = (S_0 / pi) * cos(lat)   for |lat| < pi/2
 
-    This is the standard forcing for idealized aquaplanet experiments
-    (Frierson et al. 2006).
+    This is the equinox diurnal mean. It is NOT the Frierson et al. (2006)
+    forcing: FHZ06 and Isca's default gray setup use the annual-mean
+    profile ``0.25*S_0*(1 + del_sol*p2)`` with Isca's normalisation
+    ``p2 = (1 - 3*sin(lat)**2)/4`` and ``del_sol = 1.4`` (Isca v1.0
+    ``two_stream_gray_rad.F90`` l.452-454); Isca uses this ``cos(lat)`` form
+    only for its SCHNEIDER_LIU scheme (l.450). The two differ by up to
+    ``0.075*S_0`` (about 102 W/m^2) at the poles.
 
     Parameters
     ----------

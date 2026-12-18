@@ -6,7 +6,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.canopy.config import CanopyConfig, CLMMLCanopyConfig
@@ -146,3 +145,19 @@ def test_g1_nonmedlyn_requires_phydro_at_the_step():
     _, resp, _ = step_multilayer_land(st2, _forcing(2), cfg_ok, U_min=1.0,
                                       dt=1800.0)
     assert np.all(np.isfinite(np.asarray(resp.lhflx)))
+
+
+def test_approved_dry_site_card_routes_without_changing_defaults():
+    """B59 selects the regime-specific card via the real params router."""
+    from pathlib import Path
+    from legoesm.driver.run_config_yaml import apply_params_to_config, load_params_config
+    from legoesm.land.phydro import PHydroConfig
+
+    card = Path(__file__).resolve().parents[3] / "config/lmip/params_phydro_dry_sites.yaml"
+    cfg = _cfg(transpiration_stress="phydro")
+    resolved = apply_params_to_config(cfg, load_params_config(str(card)), driver="run_lmip")
+    assert resolved.phydro.gplant_mol == 1.0e-3
+    assert resolved.phydro.minlwp_mpa == -1.0
+    assert resolved.phydro._replace(gplant_mol=4.0e-3, minlwp_mpa=-2.0) == cfg.phydro
+    assert PHydroConfig().gplant_mol == 4.0e-3
+    assert PHydroConfig().minlwp_mpa == -2.0

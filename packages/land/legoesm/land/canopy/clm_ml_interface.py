@@ -39,12 +39,17 @@ from legoesm.land.canopy.config import (
 )
 from legoesm.land.canopy.sif import SIFConfig, multilayer_canopy_sif
 from legoesm.land.canopy.state import CanopyState
+from legoesm.land.soil_grid import exponential_root_fraction
 from legoesm.land.surface_scheme import SurfaceFluxOutput
 from legoesm.thermo import saturation_specific_humidity
 
 # CLM-ML unfilled array elements carry spval = 1e36; treat anything above this
 # guard (or non-finite) as invalid padding and drop it from the SIF sum.
 _SPVAL_GUARD = 1.0e30
+
+# Air-dry matric potential of the SL14 soil resistance: CLM's sucsat/1e7 mm
+# reference, i.e. -1e7 mm = -1e4 m (Swenson & Lawrence 2014).
+_SL14_AIRDRY_PSI_M = -1.0e4
 
 if TYPE_CHECKING:
     from legoesm.core.coupling_fields import AtmToSurface
@@ -109,6 +114,32 @@ _last_topology_key: tuple | None = None
 # ---------------------------------------------------------------------------
 
 
+def _install_clm_orbit(canopy_config: CLMMLCanopyConfig | None) -> None:
+    """Point CLM's process-global orbit (``clm_varorb``) at the run's orbit.
+
+    Unset (``None`` config or elements) = the year-2001 Berger orbit, the
+    land-only default.  Elements come in the radiation convention (perihelion
+    from the moving vernal equinox, = CESM mvelp + 180).
+    """
+    from legoesm.land.canopy.clm_ml_backend.clm_share.shr_orb_mod import (
+        shr_orb_derived, shr_orb_params,
+    )
+    import legoesm.land.canopy.clm_ml_backend.clm_src_utils.clm_varorb as _varorb
+
+    if canopy_config is None or canopy_config.orbit_eccentricity is None:
+        # shr_orb_params returns (eccen, obliq_deg, mvelp_deg, obliqr, lambm0, mvelpp)
+        eccen, _obliq, _mvelp, obliqr, lambm0, mvelpp = shr_orb_params(2001)  # coeff-ok: non-leap reference year 2001 for CLM orbital parameters epoch
+    else:
+        eccen = float(canopy_config.orbit_eccentricity)
+        obliqr, lambm0, mvelpp = shr_orb_derived(
+            eccen, float(canopy_config.orbit_obliquity_deg),
+            (float(canopy_config.orbit_long_perihelion_deg) - 180.0) % 360.0)
+    _varorb.eccen = float(eccen)
+    _varorb.obliqr = float(obliqr)
+    _varorb.mvelpp = float(mvelpp)
+    _varorb.lambm0 = float(lambm0)
+
+
 def _ensure_clm_initialized() -> None:
     """Call CLM phase-1 initialization exactly once."""
     global _CLM_INITIALIZED
@@ -134,15 +165,7 @@ def _ensure_clm_initialized() -> None:
     # Must match the start_date_ymd=20010101 epoch used in _setup_clm_time so
     # that CLM's shr_orb_cosz gets consistent orbital geometry (year 2000 is
     # a leap year and shifts caldays after Feb 28 by one day).
-    from legoesm.land.canopy.clm_ml_backend.clm_share.shr_orb_mod import shr_orb_params
-    import legoesm.land.canopy.clm_ml_backend.clm_src_utils.clm_varorb as _varorb
-
-    # shr_orb_params returns (eccen, obliq_deg, mvelp_deg, obliqr, lambm0, mvelpp)
-    eccen, _obliq, _mvelp, obliqr, lambm0, mvelpp = shr_orb_params(2001)  # coeff-ok: non-leap reference year 2001 for CLM orbital parameters epoch
-    _varorb.eccen = float(eccen)
-    _varorb.obliqr = float(obliqr)
-    _varorb.mvelpp = float(mvelpp)
-    _varorb.lambm0 = float(lambm0)
+    _install_clm_orbit(None)
 
     _CLM_INITIALIZED = True
 
@@ -577,6 +600,31 @@ def resolve_num_ml_steps(canopy_config: CLMMLCanopyConfig, dt: float) -> int:
     return n_sub
 
 
+def refresh_reference_height(mlcanopy, z_ref):
+    """Refresh a warm canopy's forcing geometry without changing layer counts.
+
+    The backend initializes this geometry only once. Model-level height moves
+    with temperature/pressure, so retain its within-canopy grid and rebuild the
+    uniformly spaced above-canopy layers at each coupling step (as initVertical
+    does). All arrays keep their shapes, including the unused 1-based row zero.
+    """
+    levels = jnp.arange(mlcanopy.zw_profile.shape[1])[None, :]
+    ntop = mlcanopy.ntop_canopy[:, None]
+    ncan = mlcanopy.ncan_canopy[:, None]
+    above = (levels > ntop) & (levels <= ncan)
+    above = above & (jnp.arange(z_ref.shape[0])[:, None] > 0)
+    fraction = (levels - ntop) / jnp.maximum(ncan - ntop, 1)
+    top = mlcanopy.ztop_canopy[:, None]
+    zw = jnp.where(above, top + fraction * (z_ref[:, None] - top),
+                   mlcanopy.zw_profile)
+    dz = mlcanopy.dz_profile.at[:, 1:].set(jnp.where(
+        above[:, 1:], zw[:, 1:] - zw[:, :-1], mlcanopy.dz_profile[:, 1:]))
+    zs = mlcanopy.zs_profile.at[:, 1:].set(jnp.where(
+        above[:, 1:], 0.5 * (zw[:, 1:] + zw[:, :-1]), mlcanopy.zs_profile[:, 1:]))
+    return mlcanopy._replace(zref_forcing=z_ref, zw_profile=zw,
+                             dz_profile=dz, zs_profile=zs)
+
+
 def _setup_clm_topology(
     ncol: int,
     lat_deg: np.ndarray,
@@ -865,10 +913,11 @@ def _compute_virtual_lon_deg(
 def _estimate_beam_fraction(
     sw_down: jnp.ndarray,
     cos_zen: np.ndarray,
+    s0: float = constants.S_0,
 ) -> jnp.ndarray:
     """Estimate direct-beam fraction from clearness index (Erbs et al. 1982).
 
-    Clearness index  kt = SW_down / (S0 * cos_zen)  where S0 = 1361 W/m².
+    Clearness index  kt = SW_down / (S0 * cos_zen)  with S0 the run solar constant.
     Erbs et al. (1982, Solar Energy 28:293-302) give the *diffuse* fraction Id/I:
 
         kt ≤ 0.22:  Id/I = 1 - 0.09*kt
@@ -884,7 +933,11 @@ def _estimate_beam_fraction(
     ``jax.grad`` tape.  ``cos_zen`` is solar geometry (a non-differentiated
     constant); passing a NumPy array is fine — ``jnp`` ops upcast it.
     """
-    S0 = constants.S_0  # solar constant [W/m²]
+    # Known approximation: the TOA reference has no Earth-Sun distance factor
+    # (+-3.4% at present day; meaningless near perihelion/aphelion of a very
+    # eccentric orbit).  Fixing it needs the factor from the coupler on both
+    # the eager and traced paths (open design question, 2026-11-19).
+    S0 = s0  # the run's solar constant [W/m²]
     sw = jnp.asarray(sw_down, dtype=jnp.float64)
     cos_zen_clamped = jnp.maximum(jnp.asarray(cos_zen, dtype=jnp.float64), 0.01)  # coeff-ok: minimum cos_zen floor to avoid division by zero in clearness index
     sw_toa = S0 * cos_zen_clamped
@@ -909,6 +962,7 @@ def _sw_partition(
     f_dir: float = -1.0,
     cos_zen: np.ndarray | None = None,
     f_dir_fallback: float = 0.30,  # coeff-ok: Erbs et al. (1982) overcast-sky beam fraction fallback; prefer CLMMLCanopyConfig.f_dir_noclearness_fallback
+    s0: float = constants.S_0,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Partition total downwelling SW into direct/diffuse × VIS/NIR bands.
 
@@ -952,7 +1006,7 @@ def _sw_partition(
             # Fallback: assume overcast (conservative, no zenith info)
             f_dir_arr = jnp.full_like(sw, f_dir_fallback)
         else:
-            f_dir_arr = _estimate_beam_fraction(sw, cos_zen)
+            f_dir_arr = _estimate_beam_fraction(sw, cos_zen, s0)
     else:
         f_dir_arr = jnp.full_like(sw, float(f_dir))
 
@@ -1005,6 +1059,8 @@ def _build_stubs(
         f_dir=float(canopy_config.f_dir),
         cos_zen=cos_zen,
         f_dir_fallback=float(canopy_config.f_dir_noclearness_fallback),
+        s0=(constants.S_0 if canopy_config.solar_s0 is None
+            else float(canopy_config.solar_s0)),
     )
 
     # shape (np_, numrad+1) = (np_, 3); CLM uses ivis=1, inir=2
@@ -1040,6 +1096,8 @@ def _build_stubs(
     forc_po2 = _pad1(o2_pa)
     forc_solad_col = swskyb_col_jax   # (np_, 3)  direct SW
     forc_solai_grc = swskyd_grc_jax   # (np_, 3)  diffuse SW
+    # CLM MLGetAtmForcing computes thref = tref + lapse_rate*zref itself.
+    # Keep physical T here so that paired correction is applied exactly once.
     forc_t = _pad1(forcing.T_lowest)
     forc_pbot = _pad1(forcing.p_surface)
     forc_lwrad = _pad1(forcing.lw_down)
@@ -1083,21 +1141,25 @@ def _build_stubs(
                        dtype=jnp.float64)
 
     root_depth = float(land_config.root_depth)
-    z_centers = np.array([float(z) for z in dz_soil], dtype=np.float64).cumsum() - dz_soil / 2
+    z_interface = np.concatenate(
+        [[0.0], np.array([float(z) for z in dz_soil], dtype=np.float64).cumsum()])
 
-    # Root fraction exponential profile (same as legoESM multilayer_land.py)
-    root_frac_np = np.exp(-z_centers / root_depth)
-    root_frac_np = root_frac_np / root_frac_np.sum()
+    # Layer-integrated exponential root profile (same helper as multilayer_land,
+    # #2808); host-side structure, so evaluated concretely under any trace.
+    with jax.ensure_compile_time_eval():
+        root_frac_np = np.array(
+            exponential_root_fraction(z_interface, root_depth), dtype=np.float64)
 
-    # Pad root fraction to nlevsoi layers and renormalize so sum == 1.0.
-    # When n_layers < nlevsoi, the deepest legoESM fraction is replicated into
-    # extra CLM layers; without renormalization sum(rootfr) > 1 and btran is
-    # overweighted.
+    # Root fraction on the nlevsoi CLM layers: the legoESM layers carry their
+    # fractions, the extra CLM layers carry NONE.  Those layers lie below
+    # ``nbedrock = n_layers`` and are masked out of root uptake, so a fraction
+    # placed there was simply lost from the uptake calculation (~17% of the roots
+    # at 8 legoESM layers / 20 CLM layers when the deepest fraction was
+    # replicated into them).  Renormalised so the active layers sum to 1.0.
     n_clm_soil = nlevsoi
     rootfr_padded = np.zeros(n_clm_soil, dtype=np.float64)
-    for j in range(n_clm_soil):
-        jl = min(j, n_layers - 1)
-        rootfr_padded[j] = float(root_frac_np[jl])
+    n_act = min(n_layers, n_clm_soil)
+    rootfr_padded[:n_act] = root_frac_np[:n_act]
     rootfr_total = rootfr_padded.sum()
     if rootfr_total > 0:
         rootfr_padded /= rootfr_total  # guarantee sum == 1.0
@@ -1151,16 +1213,41 @@ def _build_stubs(
 
             rootfr_patch = rootfr_patch.at[p, j].set(rootfr_padded[j - 1])
 
-    # ---- Soil evaporative resistance (Sellers-Lockwood formula) ----
-    # The CLM-ML SurfaceResistanceMod uses rs = exp(8.206 - 4.255*Se) [s/m]
-    # where Se = effective saturation.  For a silty clay loam with porosity 0.464
-    # and the default smp = -50000 mm = -0.49 MPa, Se ≈ 0.15, so
-    # rs ≈ exp(8.206 - 4.255*0.15) ≈ exp(7.568) ≈ 1927 s/m.
-    # For saturated soil (smp ≈ 0): rs ≈ exp(8.206 - 4.255) ≈ 52 s/m.
-    # We use 2000 s/m as the default to match the moderate-stress config default,
-    # replacing the previous 100 s/m (matched to saturated soil only).
-    _rs_base = float(canopy_config.soilresis_default_s_m)
-    soilresis_col = jnp.full(np_, _rs_base, dtype=jnp.float64)
+    # ---- Soil evaporative resistance ----
+    # "sl14" (default): CLM5 Swenson & Lawrence (2014) dry surface layer from the
+    # top legoESM layer's water and temperature (vote V26).  The column's own
+    # van Genuchten curve gives porosity and the air-dry water content (theta at
+    # psi = -1e7 mm, CLM's definition); Clapp-Hornberger b (SL14's tortuosity
+    # exponent only) comes from ``soil_hydraulics.b_ch`` (vote V25).  No soil ice
+    # in this lane, so the effective porosity is the porosity.
+    # "fixed": the constant ``soilresis_default_s_m``.
+    _rs_scheme = canopy_config.soil_resistance_scheme
+    if _rs_scheme == "fixed":
+        soilresis_col = jnp.full(np_, float(canopy_config.soilresis_default_s_m),
+                                 dtype=jnp.float64)
+    elif _rs_scheme == "sl14":
+        if soil_hydraulics is None or theta_soil is None:
+            raise ValueError("CLM-ML soil_resistance_scheme 'sl14' needs theta_soil "
+                             "and soil_hydraulics; pass them or select 'fixed'")
+        from legoesm.land.canopy.clm_ml_backend.clm_src_biogeophys.SurfaceResistanceMod import (
+            soil_resistance_sl14)
+        from legoesm.land.canopy.clm_ml_backend.clm_src_main.clm_varcon import denh2o
+        from legoesm.land.soil_hydraulics import theta_from_psi
+        soilresis_col = jnp.zeros(np_, dtype=jnp.float64)
+        for i in range(ncol):
+            hyd = _hydraulics_at(soil_hydraulics, i, 0)
+            dz1 = float(dz_soil[0])
+            t1 = T_soil_all[i, 0] if T_soil_all is not None else T_soil_top[i]
+            _dsl, rs = soil_resistance_sl14(
+                theta_soil[i, 0] * dz1 * denh2o, dz1, hyd.theta_sat, hyd.theta_sat,
+                theta_from_psi(jnp.asarray(_SL14_AIRDRY_PSI_M), hyd), hyd.b_ch, t1,
+                w_liq=float(canopy_config.sl14_liq_floor_width_kg_m2),
+                w_num=float(canopy_config.sl14_deficit_floor_width),
+                w_dsl=float(canopy_config.sl14_dsl_cap_width_mm),
+                w_rs=float(canopy_config.sl14_rs_cap_width_s_m))
+            soilresis_col = soilresis_col.at[i + 1].set(rs)
+    else:
+        raise ValueError(f"unknown CLM-ML soil_resistance_scheme {_rs_scheme!r}")
 
     # ---- Temperature ----
     # t_a10_patch is the 10-day running mean canopy air temperature [K].
@@ -1231,7 +1318,8 @@ def _build_stubs(
         esai_patch = esai_patch.at[p].set(sai_v)
 
     # ---- frictionvel ----
-    forc_hgt_u_patch = jnp.full(np_, float(land_config.z_ref), dtype=jnp.float64)
+    z_ref = land_config.z_ref if forcing.z_lowest is None else forcing.z_lowest
+    forc_hgt_u_patch = _pad1(jnp.broadcast_to(z_ref, forcing.T_lowest.shape))
 
     # ---- Build stub namespaces ----
     atm2lnd = SimpleNamespace(
@@ -1468,8 +1556,10 @@ def _extract_surface_fluxes(
     u = forcing.u_lowest
     v = forcing.v_lowest
     ws = jnp.sqrt(u ** 2 + v ** 2 + 1.0e-6)
-    tau_x = tau_total * u / ws
-    tau_y = tau_total * v / ws
+    # Sign: stress ON THE AIR (opposes the wind), as the ocean bulk and
+    # SimpleSEB stresses it is tile-blended with (#2031).
+    tau_x = -tau_total * u / ws
+    tau_y = -tau_total * v / ws
 
     # Net radiation: absorbed SW + net LW
     # rnet_canopy is the full-column net radiation (canopy + soil).
@@ -1558,6 +1648,12 @@ def _extract_surface_fluxes(
     # L_v-soil routing (which would drain soil water for ground evaporation that
     # should sublimate from the snowpack).
     LE_soil = jnp.stack([mlcanopy.lhsoi_soil[i + 1] for i in range(ncol)])
+    # The latent heat that ground flux was charged [J/kg] (#1875), so the driver
+    # inverts the ground vapour mass with the solve's own value.
+    from legoesm.land.canopy.clm_ml_backend.multilayer_canopy.MLclm_varcon import mmh2o
+    from legoesm.land.canopy.clm_ml_backend.multilayer_canopy.MLSoilFluxesMod import (
+        soil_latent_heat)
+    L_soil = jnp.stack([soil_latent_heat(mlcanopy, i + 1) for i in range(ncol)]) / mmh2o
     LE_canopy = lhflx - LE_soil
 
     return SurfaceFluxOutput(
@@ -1582,6 +1678,7 @@ def _extract_surface_fluxes(
         stflx_veg=stflx_veg,
         LE_canopy=LE_canopy,
         LE_soil=LE_soil,
+        L_soil=L_soil,
     )
 
 
@@ -1683,6 +1780,8 @@ def compute_clm_ml_canopy_fluxes(
     tacclim_col_jax: jnp.ndarray | None = None,
     grid_info: Any | None = None,
     pft_per_col: "np.ndarray | None" = None,
+    ground_snow_weight: jnp.ndarray | None = None,
+    ground_sublimation_heat: jnp.ndarray | None = None,
 ) -> tuple[SurfaceFluxOutput, CanopyState]:
     """Compute canopy fluxes via the CLM-ML-JAX multilayer canopy model.
 
@@ -1742,6 +1841,13 @@ def compute_clm_ml_canopy_fluxes(
         (concrete) warm-start state via :func:`extract_clm_ml_grid_info` and pass
         the same object each step.  ``None`` (single warm step whose state is a
         captured constant) reads the ints off the concrete template.
+    ground_snow_weight, ground_sublimation_heat:
+        Per-column snow weight [0-1] of the ground latent flux and the latent
+        heat of sublimation [J/kg] charged to it inside the ground solve -- a
+        documented legoESM deviation from CLM-ML, which charges its ground at
+        LatVap(tref) (#1875; ``MLSoilFluxesMod.soil_latent_heat``).  ``None``
+        weight = 0, the original CLM-ML charge.  The charge actually used is
+        returned as ``SurfaceFluxOutput.L_soil``.
 
     Returns
     -------
@@ -1760,6 +1866,7 @@ def compute_clm_ml_canopy_fluxes(
 
     # ---- Phase-1 CLM initialization (once) ----
     _ensure_clm_initialized()
+    _install_clm_orbit(canopy_config)
 
     # Lazy imports of CLM-ML-JAX entry point
     from legoesm.land.canopy.clm_ml_backend.multilayer_canopy.MLCanopyFluxesMod import MLCanopyFluxes
@@ -2193,6 +2300,23 @@ def compute_clm_ml_canopy_fluxes(
         mlcanopy = _init_mlcanopy(ncol, stubs, canopy_config)
     else:
         mlcanopy = canopy_state.mlcanopy
+        if forcing.z_lowest is not None:
+            mlcanopy = refresh_reference_height(
+                mlcanopy, stubs["frictionvel"].forc_hgt_u_patch)
+    # Ground latent heat over snow (patch i + 1 = column i), set every step so a
+    # carried state never keeps a stale weight.
+    if (ground_snow_weight is None) != (ground_sublimation_heat is None):
+        raise ValueError(
+            "compute_clm_ml_canopy_fluxes: ground_snow_weight and "
+            "ground_sublimation_heat must be given together")
+    _w_snow = (jnp.zeros(ncol, mlcanopy.snowfrac_soil.dtype) if ground_snow_weight is None
+               else jnp.asarray(ground_snow_weight, mlcanopy.snowfrac_soil.dtype))
+    mlcanopy = mlcanopy._replace(
+        snowfrac_soil=mlcanopy.snowfrac_soil.at[1:ncol + 1].set(_w_snow))
+    if ground_snow_weight is not None:
+        from legoesm.land.canopy.clm_ml_backend.multilayer_canopy.MLclm_varcon import mmh2o
+        mlcanopy = mlcanopy._replace(lsub_soil=mlcanopy.lsub_soil.at[1:ncol + 1].set(
+            jnp.asarray(ground_sublimation_heat, mlcanopy.lsub_soil.dtype) * mmh2o))
 
     # ---- Decomposition bounds ----
     bounds = bounds_type(begg=1, endg=ncol, begl=1, endl=ncol,
@@ -2233,6 +2357,9 @@ def compute_clm_ml_canopy_fluxes(
     # Process-global like the turbulence tables; "medlyn" activates the traced
     # vcmaxpft_jax injection path below.
     _apply_stomatal_model(canopy_config)
+    # Dew-limit smoothing width, process-global like gs_type (read at trace time).
+    import legoesm.land.canopy.clm_ml_backend.multilayer_canopy.MLclm_varctl as _ml_ctl
+    _ml_ctl.dew_limit_smoothing_mol = float(canopy_config.dew_limit_smoothing_mol)
 
     # ---- Build GridInfo for the traceable (jax.jit / jax.grad) path ----
     # Structural ints must be concrete Python ints extracted BEFORE tracing (int()

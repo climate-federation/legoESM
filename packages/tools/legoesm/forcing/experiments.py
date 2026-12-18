@@ -492,7 +492,7 @@ def create_experiment_config(
     # Auto-select a valid discretization for the chosen grid_type
     # when the user hasn't explicitly overridden it.
     _GRID_DEFAULT_DISCRETIZATION = {
-        "cubed_sphere": "cdgrid",
+        "cubed_sphere": "fv3_duo",
         "latlon": "latlon_cgrid",
         "gaussian": "spectral",
         "mpas": "mpas",
@@ -517,6 +517,10 @@ def create_experiment_config(
         if gt in _GRID_DEFAULT_MODEL:
             dycore_ov["model_type"] = _GRID_DEFAULT_MODEL[gt]
 
+    # The dycore energy fixer (F15/F15b) runs on every grid among these
+    # templates but the spectral (gaussian) one; there the template records
+    # the open sink explicitly.  A caller may still override it.
+    dycore_ov.setdefault("energy_fixer", grid.grid_type != "gaussian")
     dycore = DycoreConfig(**{**DycoreConfig()._asdict(), **dycore_ov})
     output = OutputConfig(**{**OutputConfig()._asdict(), **output_ov})
 

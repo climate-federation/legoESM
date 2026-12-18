@@ -41,9 +41,23 @@ from legoesm.grids.conservative_regrid import (
 
 
 def _is_regular_latlon(grid) -> bool:
-    """True if ``grid`` exposes the regular lat-lon geometry the remap needs."""
+    """True if ``grid`` exposes the regular lat-lon geometry the remap needs.
+
+    "Regular lat-lon" here means the raw 1-D :class:`LatLonGrid`, NOT a C-grid
+    geometry.  ``lat_v`` used to separate the two on its own, and stopped when
+    ``LatLonCGridGeometry`` gained an optional ``lat_v`` of its own: every
+    geometry then answered ``hasattr`` True, including a TRIPOLE built by
+    folding a regular one (``create_synthetic_tripole``), which silently broke
+    the mutual exclusion with :func:`_is_tripole` documented below and sent a
+    tripolar ocean through the separable remap -- measured, 1300 weight pairs
+    against the curvilinear generator's 1216.  ``lat_T`` is the discriminator
+    that does not rot the same way: it is the 2-D centre array EVERY C-grid
+    geometry carries and the raw grid never does, so this restores the exact
+    prior answer for all three cases (raw grid True, regular geometry False,
+    tripole False) instead of merely patching the tripole one."""
     return (
-        hasattr(grid, "lat_v")
+        getattr(grid, "lat_v", None) is not None
+        and not hasattr(grid, "lat_T")
         and hasattr(grid, "lon")
         and hasattr(grid, "n_lat")
         and hasattr(grid, "n_lon")
@@ -77,9 +91,10 @@ def _is_tripole(grid) -> bool:
     """True if ``grid`` is a curvilinear tripole C-grid with an ACTIVE bipolar
     fold (duck-typed: a :class:`LatLonCGridGeometry` whose ``fold.is_active``).
 
-    A tripole grid carries 2-D centres (``lat_T``/``lon_T``) but NOT the 1-D
-    ``lat_v`` of a regular grid, so ``_is_regular_latlon`` is False for it; the
-    two detectors are mutually exclusive.  The active-fold gate means a regular
+    A tripole grid carries 2-D centres (``lat_T``/``lon_T``) but no 1-D
+    ``lat_v`` ARRAY (the optional field stays ``None``), so
+    ``_is_regular_latlon`` is False for it; the two detectors are mutually
+    exclusive.  The active-fold gate means a regular
     lat-lon C-grid geometry (``fold.is_active = False``) is NOT treated as
     tripole — it stays on the separable regular-lat-lon remap path."""
     fold = getattr(grid, "fold", None)
@@ -233,6 +248,35 @@ class GridRemapper(NamedTuple):
     a2o: ConservativeRegridWeights | None
     o2a: ConservativeRegridWeights | None
     identity: bool
+    # True for the exact one-to-one map between a column mesh and the lat-lon
+    # grid it ravels: the same cells in another shape (weights 1.0).
+    reshape: bool = False
+
+
+def _is_column_ravel_of(atm_grid, ocean_grid) -> bool:
+    """True iff ``atm_grid`` is a :class:`ColumnMesh` whose cells are exactly
+    ``ocean_grid``'s lat-lon cells raveled row-major (latitude rows, longitude
+    fastest): centres and areas equal element by element."""
+    from legoesm.grids.column_mesh import ColumnMesh
+    if not (isinstance(atm_grid, ColumnMesh) and _is_regular_latlon(ocean_grid)):
+        return False
+    shp = (int(ocean_grid.n_lat), int(ocean_grid.n_lon))
+    if int(atm_grid.nCells) != shp[0] * shp[1]:
+        return False
+    return all(np.array_equal(np.asarray(c), np.asarray(g, dtype=np.asarray(c).dtype)
+                              .reshape(-1))
+               for c, g in ((atm_grid.latCell, ocean_grid.lat2d),
+                            (atm_grid.lonCell, ocean_grid.lon2d),
+                            (atm_grid.areaCell, ocean_grid.grid_area)))
+
+
+def _ravel_weights(src_shape, dst_shape) -> ConservativeRegridWeights:
+    """Cell k of the source is cell k of the destination (weight 1.0)."""
+    n = int(np.prod(src_shape))
+    idx = jnp.arange(n, dtype=jnp.int32)
+    return ConservativeRegridWeights(
+        src_idx_flat=idx, dst_idx_flat=idx, weights=jnp.ones(n),
+        src_shape=tuple(src_shape), dst_shape=tuple(dst_shape), n_dst_cells=n)
 
 
 def _grids_equivalent(a, b) -> bool:
@@ -271,6 +315,14 @@ def make_grid_remapper(atm_grid, ocean_grid, *, ocean_wet=None) -> GridRemapper:
     """
     if _grids_equivalent(atm_grid, ocean_grid):
         return GridRemapper(a2o=None, o2a=None, identity=True)
+    # Column lane: the atmosphere's columns ARE the ocean's lat-lon cells,
+    # raveled; the map is a reshape, exact in both directions.
+    if _is_column_ravel_of(atm_grid, ocean_grid):
+        ncol = (int(atm_grid.nCells),)
+        shp = (int(ocean_grid.n_lat), int(ocean_grid.n_lon))
+        return GridRemapper(a2o=_ravel_weights(ncol, shp),
+                            o2a=_ravel_weights(shp, ncol),
+                            identity=False, reshape=True)
     if _is_regular_latlon(atm_grid) and _is_regular_latlon(ocean_grid):
         return GridRemapper(
             a2o=make_latlon_remapper(atm_grid, ocean_grid),
@@ -368,7 +420,7 @@ def attach_wet_masks(remapper, atm_grid, ocean_grid, ocean_wet):
     (shared-grid) remapper -> returned UNCHANGED (byte-identical single-grid run;
     the traced apply stays a pure ``segment_sum`` in every case).
     """
-    if remapper is None or remapper.identity:
+    if remapper is None or remapper.identity or remapper.reshape:
         return remapper
     if ocean_wet is None:
         return remapper
@@ -402,6 +454,223 @@ def remap_field(field, weights: ConservativeRegridWeights | None):
     if weights is None:
         return field
     return apply_conservative_regrid(field, weights)
+
+
+def build_band_regrid_weights(
+    weights: ConservativeRegridWeights | None,
+    n_bands: int,
+) -> tuple[ConservativeRegridWeights, ...] | None:
+    """Partition 2-D destination ``weights`` into ``n_bands`` equal latitude bands.
+
+    Returns ``None`` when ``weights is None`` (identity coupling).
+    """
+    if weights is None:
+        return None
+    from legoesm.grids.conservative_regrid import slice_regrid_weights_dst_rows
+
+    n_b = int(n_bands)
+    if n_b < 1:
+        raise ValueError(f"n_bands must be >= 1, got {n_bands!r}")
+    if len(weights.dst_shape) != 2:
+        raise ValueError(
+            "build_band_regrid_weights requires 2-D destination weights, got "
+            f"dst_shape={weights.dst_shape!r}"
+        )
+    n_dst_lat = int(weights.dst_shape[0])
+    if n_dst_lat % n_b != 0:
+        raise ValueError(
+            f"n_dst_lat ({n_dst_lat}) must be divisible by n_bands ({n_b})"
+        )
+    rows = n_dst_lat // n_b
+    return tuple(
+        slice_regrid_weights_dst_rows(weights, b * rows, (b + 1) * rows)
+        for b in range(n_b)
+    )
+
+
+@jax.tree_util.register_pytree_node_class
+class ShardedRegridWeights1D:
+    """Pre-sharded 1-D lat-band conservative regrid weights (safe as ``jax.jit`` arg).
+
+    Only the three sharded device arrays are pytree children; grid shapes and
+    cell counts are static aux_data so passing this object into ``jax.jit``
+    never traces integer metadata.
+    """
+
+    def __init__(
+        self,
+        src_idx_sh: jax.Array,
+        dst_idx_sh: jax.Array,
+        w_sh: jax.Array,
+        src_shape: tuple[int, ...],
+        band_dst_shape: tuple[int, int],
+        n_dst_cells_band: int,
+    ):
+        self.src_idx_sh = src_idx_sh
+        self.dst_idx_sh = dst_idx_sh
+        self.w_sh = w_sh
+        self.src_shape = tuple(int(s) for s in src_shape)
+        self.band_dst_shape = (int(band_dst_shape[0]), int(band_dst_shape[1]))
+        self.n_dst_cells_band = int(n_dst_cells_band)
+
+    def tree_flatten(self):
+        return (
+            (self.src_idx_sh, self.dst_idx_sh, self.w_sh),
+            (self.src_shape, self.band_dst_shape, self.n_dst_cells_band),
+        )
+
+    @classmethod
+    def tree_unflatten(cls, aux_data, children):
+        src_idx_sh, dst_idx_sh, w_sh = children
+        src_shape, band_dst_shape, n_dst_cells_band = aux_data
+        return cls(
+            src_idx_sh, dst_idx_sh, w_sh,
+            src_shape, band_dst_shape, n_dst_cells_band,
+        )
+
+
+def prepare_sharded_regrid_weights(
+    weights: ConservativeRegridWeights,
+    mesh,
+) -> ShardedRegridWeights1D:
+    """Pre-shard 1-D lat-band weights onto ``mesh`` outside ``jax.jit`` / ``jax.grad``."""
+    if len(mesh.axis_names) != 1:
+        raise ValueError(
+            "prepare_sharded_regrid_weights requires a 1-D latitude mesh, got "
+            f"axis_names={mesh.axis_names!r}"
+        )
+    from jax.sharding import NamedSharding, PartitionSpec as P
+    from legoesm.parallel.geometry_consistency import addressable_shard_put
+    from legoesm.runtime.backend import supports_float64
+
+    axis = mesh.axis_names[0]
+    n_bands = int(mesh.devices.size)
+    band_weights = build_band_regrid_weights(weights, n_bands)
+    assert band_weights is not None
+
+    band_dst_shape = band_weights[0].dst_shape
+    n_dst_cells_band = int(band_weights[0].n_dst_cells)
+    max_nnz = max(1, max(int(bw.weights.shape[0]) for bw in band_weights))
+    w_dtype = jnp.float64 if supports_float64() else jnp.float32
+
+    src_pad = np.zeros((n_bands, max_nnz), dtype=np.int32)
+    dst_pad = np.full((n_bands, max_nnz), n_dst_cells_band, dtype=np.int32)
+    w_pad = np.zeros((n_bands, max_nnz), dtype=np.float64)
+    for b, bw in enumerate(band_weights):
+        k = int(bw.weights.shape[0])
+        if k > 0:
+            src_pad[b, :k] = np.asarray(bw.src_idx_flat, dtype=np.int32)
+            dst_pad[b, :k] = np.asarray(bw.dst_idx_flat, dtype=np.int32)
+            w_pad[b, :k] = np.asarray(bw.weights, dtype=np.float64)
+
+    sh_band = NamedSharding(mesh, P(axis, None))
+    return ShardedRegridWeights1D(
+        src_idx_sh=addressable_shard_put(jnp.asarray(src_pad, dtype=jnp.int32), sh_band),
+        dst_idx_sh=addressable_shard_put(jnp.asarray(dst_pad, dtype=jnp.int32), sh_band),
+        w_sh=addressable_shard_put(jnp.asarray(w_pad, dtype=w_dtype), sh_band),
+        src_shape=tuple(weights.src_shape),
+        band_dst_shape=(int(band_dst_shape[0]), int(band_dst_shape[1])),
+        n_dst_cells_band=n_dst_cells_band,
+    )
+
+
+def remap_field_sharded(
+    field,
+    weights: ConservativeRegridWeights | ShardedRegridWeights1D | None,
+    mesh,
+    *,
+    src_is_sharded: bool | None = None,
+):
+    """Apply conservative remap producing a destination-band sharded ``P(..., 'lat', None)`` array.
+
+    Partitions ``weights`` by destination latitude band on ``mesh`` (1-D ``('lat',)``
+    mesh) so each device evaluates ``segment_sum`` ONLY on its own destination
+    latitude rows without materializing the full global destination grid.
+    Padding entries target an out-of-band dummy segment ``n_dst_cells_band``
+    that is sliced away, keeping both forward values and reverse-mode
+    ``jax.grad`` bit-identical to :func:`remap_field`.
+
+    For multi-host ``jax.jit`` / ``jax.grad`` paths, call
+    :func:`prepare_sharded_regrid_weights` once outside the trace and pass the
+    returned :class:`ShardedRegridWeights1D` here.
+    """
+    if weights is None or mesh is None:
+        return remap_field(field, weights)
+    if len(mesh.axis_names) != 1:
+        raise ValueError(
+            "remap_field_sharded requires a 1-D latitude mesh, got "
+            f"axis_names={mesh.axis_names!r}"
+        )
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    axis = mesh.axis_names[0]
+    n_bands = int(mesh.devices.size)
+    sw = (
+        weights
+        if isinstance(weights, ShardedRegridWeights1D)
+        else prepare_sharded_regrid_weights(weights, mesh)
+    )
+
+    nd = len(sw.src_shape)
+    if tuple(field.shape[-nd:]) != tuple(sw.src_shape):
+        raise ValueError(
+            f"field trailing shape {field.shape[-nd:]} does not match "
+            f"weights.src_shape {sw.src_shape}"
+        )
+
+    leading = field.shape[:-nd]
+    divisible_lat = nd == 2 and int(sw.src_shape[0]) % n_bands == 0
+    if src_is_sharded is None:
+        sh = getattr(field, "sharding", None)
+        if isinstance(sh, NamedSharding):
+            spec = tuple(sh.spec)
+            src_is_lat_sharded = (
+                divisible_lat and len(spec) >= 2 and spec[-2] == axis
+            )
+        else:
+            src_is_lat_sharded = divisible_lat
+    else:
+        src_is_lat_sharded = bool(src_is_sharded) and divisible_lat
+
+    if src_is_lat_sharded:
+        in_field_spec = P(*([None] * len(leading)), axis, None)
+    else:
+        in_field_spec = P(*([None] * field.ndim))
+    out_spec = P(*([None] * len(leading)), axis, None)
+
+    def _apply_one_2d(src_2d, s_idx, d_idx, w_loc):
+        src_flat = src_2d.reshape(-1)
+        contrib = src_flat[s_idx] * w_loc
+        seg = jax.ops.segment_sum(
+            contrib, d_idx, num_segments=sw.n_dst_cells_band + 1,
+        )[:sw.n_dst_cells_band]
+        return seg.reshape(sw.band_dst_shape)
+
+    def _band_body(f_part, s_idx_b, d_idx_b, w_b):
+        if src_is_lat_sharded:
+            f_full = jax.lax.all_gather(
+                f_part, axis, axis=len(leading), tiled=True,
+            )
+        else:
+            f_full = f_part
+        s_idx = s_idx_b[0]
+        d_idx = d_idx_b[0]
+        w_loc = w_b[0]
+        if len(leading) == 0:
+            return _apply_one_2d(f_full, s_idx, d_idx, w_loc)
+        flat = f_full.reshape((-1,) + tuple(sw.src_shape))
+        out = jax.vmap(_apply_one_2d, in_axes=(0, None, None, None))(
+            flat, s_idx, d_idx, w_loc,
+        )
+        return out.reshape(leading + tuple(sw.band_dst_shape))
+
+    return jax.shard_map(
+        _band_body,
+        mesh=mesh,
+        in_specs=(in_field_spec, P(axis, None), P(axis, None), P(axis, None)),
+        out_specs=out_spec,
+        check_vma=False,
+    )(field, sw.src_idx_sh, sw.dst_idx_sh, sw.w_sh)
 
 
 def remap_surface_fields(obj, weights: ConservativeRegridWeights | None):
@@ -477,13 +746,17 @@ def rotate_tpoint_currents_to_geographic(u_c, v_c, cos_alpha_u, sin_alpha_u):
     # unit (cosα, sinα) so averaging unit vectors does not shrink the rotation.
     cos_T = 0.5 * (cos_a_u[:, :-1] + cos_a_u[:, 1:])
     sin_T = 0.5 * (sin_a_u[:, :-1] + sin_a_u[:, 1:])
-    norm = jnp.sqrt(cos_T * cos_T + sin_T * sin_T)
-    norm = jnp.where(norm > 1e-12, norm, 1.0)   # safety floor (degenerate cell)
+    norm_sq = cos_T * cos_T + sin_T * sin_T
+    valid_norm = norm_sq > 1e-24
+    norm = jnp.where(valid_norm, jnp.sqrt(jnp.where(valid_norm, norm_sq, 1.0)), 1.0)
     cos_T = cos_T / norm
     sin_T = sin_T / norm
     u_east = u_c * cos_T - v_c * sin_T
     v_north = u_c * sin_T + v_c * cos_T
     return u_east, v_north
+
+
+_NN_CHUNK_ELEMS = 2 ** 26   # dot products per chunk (~0.5 GB float64)
 
 
 def nearest_column_map(
@@ -518,4 +791,12 @@ def nearest_column_map(
                          np.cos(lat) * np.sin(lon),
                          np.sin(lat)], axis=-1)
 
-    return np.argmax(unit(dst_lat, dst_lon) @ unit(src_lat, src_lon).T, axis=1)
+    # Chunked over targets: the dense (n_dst, n_src) product is ~52 GB for an
+    # ERA5 N320 source onto the res-6 mesh.  Row chunks give the identical argmax.
+    src_t = unit(src_lat, src_lon).T
+    dst = unit(dst_lat, dst_lon)
+    step = max(1, _NN_CHUNK_ELEMS // max(src_t.shape[1], 1))
+    return np.concatenate(
+        [np.argmax(dst[i:i + step] @ src_t, axis=1)
+         for i in range(0, dst.shape[0], step)]
+        or [np.zeros(0, dtype=np.intp)])

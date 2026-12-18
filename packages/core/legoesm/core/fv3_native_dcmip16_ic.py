@@ -74,7 +74,8 @@ def _newton_march(p_target, lat, z_start, c: DCMIP16Constants):
 
 
 def _edge_winds(corner_lonlat, pair_shift, shape, ak, bk, km,
-                c: DCMIP16Constants, do_pert, great_circle_dist):
+                c: DCMIP16Constants, do_pert, great_circle_dist,
+                use_dcmip2016_perturbation=False):
     """The u- and v-point loops, which are identical except for the stencil.
 
     ``pair_shift`` selects which corner pair spans the edge: ``(1, 0)`` gives
@@ -117,7 +118,8 @@ def _edge_winds(corner_lonlat, pair_shift, shape, ak, bk, km,
                 uu = float(uwind(0.5 * (z + z0), pt_e, lat_e, c))
                 if do_pert:                      # :6656 / :6703
                     uu += float(uwind_pert(0.5 * (z + z0), lat_e, lon_e,
-                                           c, great_circle_dist))
+                                           c, great_circle_dist,
+                                           use_dcmip2016_perturbation=use_dcmip2016_perturbation))
                 out[i, j, k] = proj * uu         # :6659 / :6706
                 gz, peln = z, pl
     return out
@@ -125,7 +127,7 @@ def _edge_winds(corner_lonlat, pair_shift, shape, ak, bk, km,
 
 def dcmip16_bc_face(grid_corner_lonlat, agrid_lonlat, ak, bk, km, *,
                     constants: DCMIP16Constants, do_pert: bool,
-                    great_circle_dist) -> dict:
+                    great_circle_dist, use_dcmip2016_perturbation: bool = False) -> dict:
     """Build ``ps``, ``delp``, ``pt``, ``u``, ``v`` for ONE face.
 
     ``grid_corner_lonlat`` is ``(ni+1, nj+1, 2)`` cell CORNERS (radians,
@@ -135,6 +137,9 @@ def dcmip16_bc_face(grid_corner_lonlat, agrid_lonlat, ak, bk, km, *,
     compute window and fill halos separately.
 
     ``do_pert=True`` is test_case = -13; ``False`` is -12.
+    ``use_dcmip2016_perturbation`` -- see :func:`fv3_native_dcmip16_bc.uwind_pert`
+    (False: the FV3 oracle; True: the DCMIP-2016 document's Eqs. 14-15,
+    truncated at R_p and above z_p).
     """
     c = constants
     ak = np.asarray(ak, dtype=np.float64)
@@ -179,9 +184,9 @@ def dcmip16_bc_face(grid_corner_lonlat, agrid_lonlat, ak, bk, km, *,
 
     # --- D-grid winds: :6620-6712 --------------------------------------
     u = _edge_winds(corners, (1, 0), (ni, nj + 1), ak, bk, km, c, do_pert,
-                    great_circle_dist)
+                    great_circle_dist, use_dcmip2016_perturbation)
     v = _edge_winds(corners, (0, 1), (ni + 1, nj), ak, bk, km, c, do_pert,
-                    great_circle_dist)
+                    great_circle_dist, use_dcmip2016_perturbation)
 
     return {"ps": ps, "delp": delp, "pt": pt, "gz": gz, "u": u, "v": v}
 
@@ -192,6 +197,53 @@ QT_BC = 1.0e-12          # qt   -- stratospheric background
 PTROP_BC_PA = 1.0e4      # ptrop
 PW_BC_PA = 34000.0       # pW   -- vertical moisture decay pressure
 PHIW_BC_RAD = 2.0 * np.pi / 9.0   # phiW -- meridional moisture width
+
+
+# --- DCMIP16 terminator toy-chemistry IC (test_cases.F90:4136-4205) ---
+# Filled by the oracle's cold start whenever the field_table lists
+# tracers named cl and cl2 (:6746-6750).  The REACTION lives in fv_phys
+# (:4155 "you will have to change it both here and in fv_phys") and never
+# runs on an adiabatic deck, so on it cl/cl2 are passive, longitude-
+# dependent, nonzero passengers with Cl + 2 Cl2 = qcly exactly.
+TERM_QCLY = 4.0e-6            # :4157
+TERM_LC = 5.0 * np.pi / 3.0   # :4158
+TERM_THC = np.pi / 9.0        # :4159
+TERM_K2 = 1.0                 # :4160
+
+
+def dcmip16_terminator_cl_cl2(agrid_lon, agrid_lat):
+    """``(cl, cl2)`` on cell centres, one level -- the oracle copies
+    level 1 to every level (:4174-4180).  Radians in, mixing ratio out."""
+    lon = np.asarray(agrid_lon, dtype=np.float64)
+    lat = np.asarray(agrid_lat, dtype=np.float64)
+    k1 = np.maximum(0.0, np.sin(lat) * np.sin(TERM_THC)
+                    + np.cos(lat) * np.cos(TERM_THC) * np.cos(lon - TERM_LC))
+    r = k1 / TERM_K2 * 0.25
+    d = np.sqrt(r * r + 2.0 * r * TERM_QCLY)
+    cl = d - r
+    cl2 = 0.5 * (TERM_QCLY - cl)
+    return cl, cl2
+
+
+def dcmip16_terminator_six_face(ctx: dict, km: int) -> list:
+    """Six ``[cl, cl2]`` padded ``(m_a, m_a, km)`` arrays, compute window
+    filled, halos zero (the caller's convention for every tracer)."""
+    from legoesm.core.fv3_native_state_3d import field_shape
+    n, ng = int(ctx["n"]), int(ctx["ng"])
+    cs = slice(ng, ng + n)
+    out = []
+    for t in range(6):
+        gs = ctx["gs6"][t]
+        cl, cl2 = dcmip16_terminator_cl_cl2(
+            np.asarray(gs["agrid_lon"])[cs, cs],
+            np.asarray(gs["agrid_lat"])[cs, cs])
+        pair = []
+        for f in (cl, cl2):
+            q = np.zeros(field_shape("delp", n, ng, km), dtype=np.float64)
+            q[cs, cs, :] = f[:, :, None]
+            pair.append(q)
+        out.append(pair)
+    return out
 
 
 def dcmip16_bc_sphum(ak, bk, agrid_lat, km: int) -> np.ndarray:
@@ -254,6 +306,7 @@ def dcmip16_bc_sphum(ak, bk, agrid_lat, km: int) -> np.ndarray:
 def dcmip16_bc_six_face_state(ctx: dict, ak, bk, km: int, *,
                               hydrostatic: bool = True,
                               do_pert: bool = True,
+                              use_dcmip2016_perturbation: bool = False,
                               constants: DCMIP16Constants | None = None,
                               with_sphum: bool = True,
                               zvir: float = 0.0):
@@ -326,7 +379,8 @@ def dcmip16_bc_six_face_state(ctx: dict, ak, bk, km: int, *,
         ce = np.stack([np.asarray(gs["agrid_lon"])[cs, cs],
                        np.asarray(gs["agrid_lat"])[cs, cs]], -1)
         o = dcmip16_bc_face(co, ce, ak, bk, km, do_pert=do_pert,
-                            constants=constants, great_circle_dist=gcdr)
+                            constants=constants, great_circle_dist=gcdr,
+                            use_dcmip2016_perturbation=use_dcmip2016_perturbation)
         st[t]["delp"][cs, cs, :] = o["delp"]
         st[t]["pt"][cs, cs, :] = o["pt"]
         st[t]["u"][cs, cc, :] = o["u"]

@@ -19,20 +19,28 @@ the first version:
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-_MOD = (Path(__file__).resolve().parents[2]
-        / "scripts" / "validate" / "ocean_fidelity" / "compare_three_way_nemo.py")
+# Normally the scorer in this repo.  C3W_MODULE points the whole module at a
+# MUTATED COPY instead, which is how the non-vacuity stage of
+# scripts/cluster/omip_nemo/_oracle_record_gate_tests.sbatch proves that
+# test_the_scorer_actually_calls_the_gate really does fail when the call it
+# claims to pin is deleted.
+_VALIDATE = Path(__file__).resolve().parents[2] / "scripts" / "validate"
+_MOD = (Path(os.environ["C3W_MODULE"]) if os.environ.get("C3W_MODULE")
+        else _VALIDATE / "ocean_fidelity" / "compare_three_way_nemo.py")
 
 
 def _load():
     # The module inserts scripts/validate on sys.path at import time so it can
     # reuse the NEMO scorecard's regridder; load it by path for the same reason.
-    sys.path.insert(0, str(_MOD.parents[1]))
+    # That path is always the REPO's, even when the module itself is a copy.
+    sys.path.insert(0, str(_VALIDATE))
     spec = importlib.util.spec_from_file_location("compare_three_way_nemo", _MOD)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -327,3 +335,281 @@ def test_zonal_gate_uses_pre_dropout_availability_not_the_scored_mask():
     assert "avail = avail_row" in src
     assert "_MIN_ZONAL_CELLS_FLOOR" in src
     assert "avail_row" in inspect.signature(m._plot3).parameters
+
+
+# --------------------------------------------------------------------------
+# --also-mask: three grids scored on ONE cell set
+# --------------------------------------------------------------------------
+def test_build_ocean_mask_takes_any_number_of_sources():
+    """A fourth (mask-only) source that is land at a cell must drop it, exactly
+    as a scored source would -- the generic reduction --also-mask relies on."""
+    tgt_lat = np.array([0.0])
+    tgt_lon = np.array([90.0])
+    coverage = np.ones((1, 1), dtype=bool)
+    three_wet = [_one_degree_source(180.0) for _ in range(3)]
+    assert m.build_ocean_mask(coverage, three_wet, tgt_lat, tgt_lon, "nearest").any()
+    four = three_wet + [_one_degree_source(50.0)]      # extra source: land at 90E
+    assert not m.build_ocean_mask(coverage, four, tgt_lat, tgt_lon, "nearest").any()
+
+
+def test_main_intersects_also_mask_sources_into_both_footprints():
+    """REGRESSION TRIPWIRE: --also-mask must reach BOTH the SST/SSS common mask
+    (coverage AND the nearest-wet classification) and the MLD footprint;
+    a snapshot that only narrowed one of them would leave the pair runs on
+    different cell sets for the other field."""
+    import inspect
+    src = inspect.getsource(m.main)
+    assert "build_ocean_mask(coverage, (T, M, N, *X)" in src
+    assert "for _, ocX in sstX:\n        coverage &= ocX > 0.5" in src
+    assert "for x, mx in zip(X, mldX_raw):" in src
+    assert "mld_ok &= ocXm > 0.5" in src
+    # and a mask-only source without MLD geometry is refused, not skipped
+    # the message names the field the selected mode needs (window means vs snapshot)
+    assert "FATAL: an --also-mask snapshot lacks " in src
+    assert "mld_mean (run it with --mld-accumulate)" in src
+    assert 'else "z_center_ref/H_bathy")\n                         + ", so the MLD footprint cannot be shared"' in src
+
+
+# --------------------------------------------------------------------------
+# node_cloud_extrapolation — exposure of a land-free source at the coast
+# --------------------------------------------------------------------------
+def test_node_cloud_check_is_none_for_a_source_that_carries_land():
+    src = _one_degree_source(180.0)             # half its cells are land
+    scored = np.ones((1, 4), dtype=bool)
+    assert m.node_cloud_extrapolation(src, scored, np.array([0.0]),
+                                      np.array([10.0, 20.0, 30.0, 40.0])) is None
+
+
+def test_node_cloud_check_measures_distance_to_the_nearest_node():
+    """Nodes every 1 deg along the equator from 0 to 90E (spacing ~111 km).
+    A scored cell at 95E is 5 deg (~556 km) from the last node: farther than
+    2x the spacing, so it must be counted as 'far'; a cell at 10.5E is not."""
+    lon = np.arange(0.0, 90.5, 1.0)
+    src = {"lat": np.zeros_like(lon), "lon": lon, "mask": np.ones_like(lon)}
+    tgt_lat = np.array([0.0])
+    tgt_lon = np.array([10.5, 95.0])
+    chk = m.node_cloud_extrapolation(src, np.ones((1, 2), dtype=bool), tgt_lat, tgt_lon)
+    assert abs(chk["median_node_spacing_km"] - 111.2) < 1.0
+    assert abs(chk["nearest_node_max_km"] - 5 * 111.2) < 2.0
+    assert chk["n_far"] == 1 and chk["n_scored"] == 2
+
+
+def test_main_runs_the_node_cloud_check_on_both_scored_slots():
+    import inspect
+    src = inspect.getsource(m.main)
+    assert "for lab, src in ((lab_a, T), (lab_b, M)):" in src
+    assert "node_cloud_extrapolation(src, ocean, tgt_lat, tgt_lon)" in src
+
+
+# --------------------------------------------------------------------------
+# snapshot_day — the day every snapshot must agree on
+# --------------------------------------------------------------------------
+def test_snapshot_day_prefers_the_time_stamp_over_the_file_name(tmp_path):
+    p = tmp_path / "snapshot_day0025.npz"
+    np.savez(p, time_days=np.asarray(30.0), T=np.zeros(1))
+    assert m.snapshot_day(p) == 30.0                    # stamp wins
+    q = tmp_path / "snapshot_day0025_nostamp.npz"
+    np.savez(q, T=np.zeros(1))
+    assert m.snapshot_day(q) is None                    # name pattern broken -> unknown
+    np.savez(tmp_path / "snapshot_day0015.npz", T=np.zeros(1))
+    assert m.snapshot_day(tmp_path / "snapshot_day0015.npz") == 15.0
+    assert m.snapshot_day(tmp_path / "snapshot_final.npz") is None   # absent file, no day
+
+
+def test_main_rejects_mixed_days_and_honours_expect_day():
+    import inspect
+    src = inspect.getsource(m.main)
+    assert "snap_days = {str(pth): snapshot_day(pth) for pth in (a.tripole, a.mpas, *a.also_mask)}" in src
+    assert "snapshots are from different days" in src
+    assert "not the expected day" in src
+
+
+# --------------------------------------------------------------------------
+# per-field finiteness must include the mask-only sources (codex, HIGH)
+# --------------------------------------------------------------------------
+def test_finite_gate_and_digest_include_mask_only_sources():
+    """Behavioural: the exact reduction main applies, on planted NaNs.  A NaN
+    carried by a mask-only source on a covered cell must drop that cell from
+    the scored set, and the digest must change with it -- otherwise two pair
+    runs could 'share' a mask while scoring different cells."""
+    import hashlib
+    Tg = np.ones((2, 3)); Mg = np.ones((2, 3)); Ng = np.ones((2, 3))
+    ar = np.ones((2, 3))
+    xf = np.ones((2, 3)); xf[1, 2] = np.nan            # mask-only source NaN
+    finite3 = np.isfinite(Tg) & np.isfinite(Mg) & np.isfinite(Ng)
+    for f in [xf]:
+        finite3 &= np.isfinite(f)
+    ar2 = np.where(finite3, ar, 0.0)
+    assert int((ar2 > 0).sum()) == 5
+    d_with = hashlib.sha1(np.ascontiguousarray(ar2 > 0).tobytes()).hexdigest()
+    d_without = hashlib.sha1(np.ascontiguousarray(ar > 0).tobytes()).hexdigest()
+    assert d_with != d_without
+    import inspect
+    src = inspect.getsource(m.main)
+    assert "for xf in xs:\n            finite3 &= np.isfinite(xf)" in src
+    assert 'report.setdefault("scored_mask_sha1", {})[name]' in src
+
+
+# --------------------------------------------------------------------------
+# _manifest_summary — the caveat must travel for BOTH manifest layouts
+# --------------------------------------------------------------------------
+def _write_manifest(dirpath, payload):
+    import json
+    dirpath.mkdir(parents=True, exist_ok=True)
+    (dirpath / "run_manifest.json").write_text(json.dumps(payload))
+    snap = dirpath / "snapshot_day0030.npz"
+    np.savez(snap, T=np.zeros(1))
+    return snap
+
+
+def test_manifest_summary_reads_the_nested_layout(tmp_path):
+    snap = _write_manifest(tmp_path / "trp", {
+        "run": {"command_line": "scripts/run/run_omip_core2.py --grid tripole",
+                "creation_time": "2026-09-06T16:21:00"},
+        "reproducibility": {"git_dirty": False, "legoesm_version": "0.1",
+                            "git_sha": "abc123"}})
+    s = m._manifest_summary(snap)
+    assert s["manifest_layout"] == "nested"
+    assert s["command_line"].endswith("--grid tripole")
+    assert s["git_sha"] == "abc123" and s["git_dirty"] is False
+    assert "note" not in s
+
+
+def test_manifest_summary_reads_the_flat_fesom_layout(tmp_path):
+    """REGRESSION: the FESOM lane writes argv + top-level git_sha and no
+    'run' block, so reading only run.command_line returned all-None for every
+    FESOM arm -- the provenance vanished for the grid it matters most for."""
+    snap = _write_manifest(tmp_path / "fesom", {
+        "lane": "fesom", "git_sha": "def456",
+        "argv": ["scripts/run/run_omip_core2.py", "--grid", "fesom",
+                 "--fesom-vmix", "legoesm_tke"]})
+    s = m._manifest_summary(snap)
+    assert s["manifest_layout"] == "flat"
+    assert s["command_line"] == ("scripts/run/run_omip_core2.py --grid fesom "
+                                 "--fesom-vmix legoesm_tke")
+    assert s["git_sha"] == "def456"
+    assert "note" not in s
+
+
+def test_manifest_summary_reads_the_canonical_commit(tmp_path):
+    """The canonical writer (every lane since #2102, FESOM included) records
+    the commit under legoESM.commit, not git_sha."""
+    snap = _write_manifest(tmp_path / "canon", {
+        "legoESM": {"commit": "fed789"},
+        "run": {"command_line": "scripts/run/run_omip_core2.py --grid fesom"},
+        "reproducibility": {"git_dirty": False}})
+    assert m._manifest_summary(snap)["git_sha"] == "fed789"
+
+
+def test_manifest_summary_says_so_when_no_command_line_is_recorded(tmp_path):
+    snap = _write_manifest(tmp_path / "bare", {"lane": "mystery"})
+    s = m._manifest_summary(snap)
+    assert s["command_line"] is None
+    assert "NOT recorded" in s["note"]
+
+
+# --- the oracle record must be the one ending on the day we say we scored ---
+#
+# The snapshot check in ``main`` pins OUR day and has since 2026-09-15.  The
+# ORACLE's day was unpinned: ``--nemo-time-idx`` defaults to -1, the LAST
+# record, so a card that simply forgot the flag scored its day-30 state against
+# NEMO's day 90 and the difference came back labelled a regression.  These pin
+# the gate the user authorised in its place.
+
+
+def test_matching_record_passes_silently():
+    m.check_oracle_record(expect_day=20, nemo_time_idx=3, n_time=18)
+
+
+def test_the_default_last_record_is_refused_on_a_long_oracle_file():
+    # THE DEFECT ITSELF: 18 records is 90 days, -1 is record 17, and the run
+    # being scored is at day 20.  Before this gate the run proceeded.
+    with pytest.raises(SystemExit) as e:
+        m.check_oracle_record(expect_day=20, nemo_time_idx=-1, n_time=18)
+    msg = str(e.value)
+    assert "record 3" in msg and "record 17" in msg
+    assert "--nemo-time-idx 3" in msg          # says what to pass, not just no
+    assert "days 15 to 20" in msg and "days 85 to 90" in msg
+
+
+def test_a_negative_index_that_lands_on_the_right_record_passes():
+    # -1 is not wrong in itself: on a file holding exactly the days scored it
+    # IS the right record, and refusing it would be a false alarm.
+    m.check_oracle_record(expect_day=20, nemo_time_idx=-1, n_time=4)
+
+
+def test_no_expectation_means_no_check():
+    m.check_oracle_record(expect_day=None, nemo_time_idx=-1, n_time=18)
+
+
+def test_the_monthly_path_is_exempt():
+    # --nemo-month selects by month from a monthly file; the 5-day record
+    # arithmetic does not apply to it and must not fire.
+    m.check_oracle_record(expect_day=20, nemo_time_idx=-1, n_time=18,
+                          nemo_month=1)
+
+
+def test_the_scorer_actually_calls_the_gate(tmp_path, monkeypatch):
+    """NON-VACUITY, and the only test here that proves ENFORCEMENT.
+
+    Codex, reviewing the first version: every test above passes with the call
+    in ``main`` deleted, because they exercise the helper and nothing asserts
+    the wiring.  A gate nobody calls is the same defect it was written to stop.
+
+    So drive ``main`` itself.  The three loaders are replaced with stubs -- the
+    real ones read hundreds of megabytes -- and everything between argument
+    parsing and the gate is the module's own code.  Deleting the call makes
+    this test fail on the stub state instead of on the record mismatch.
+    """
+    snaps = []
+    for nm in ("tri", "mpas"):
+        p = tmp_path / f"{nm}_snapshot_day0020.npz"
+        np.savez(p, time_days=np.asarray(20.0))
+        snaps.append(p)
+    gridt = tmp_path / "oracle_grid_T.nc"
+    gridt.write_bytes(b"")
+
+    def _stub_lego(path):
+        raise AssertionError(f"reached the loader for {path}: the gate did "
+                             "not fire, so main no longer calls it")
+
+    monkeypatch.setattr(m, "_load_legoesm", lambda p, use_mean=False: {"sst": np.zeros((2, 2))})
+    monkeypatch.setattr(m, "_load_nemo",
+                        lambda p, idx, month=None: {"n_time": 18,
+                                                    "sst": np.zeros((2, 2))})
+    monkeypatch.setattr(m, "_scored", _stub_lego, raising=False)
+    monkeypatch.setattr(sys, "argv", [
+        "compare_three_way_nemo.py",
+        "--tripole", str(snaps[0]), "--mpas", str(snaps[1]),
+        "--nemo-gridt", str(gridt), "--out-dir", str(tmp_path / "out"),
+        "--expect-day", "20"])          # and NO --nemo-time-idx: the default -1
+
+    with pytest.raises(SystemExit) as e:
+        m.main()
+    assert "record 3" in str(e.value) and "record 17" in str(e.value)
+
+
+def test_a_day_that_is_not_a_record_boundary_is_refused():
+    # GLM, reviewing the gate above: rounding a non-multiple to the nearest
+    # record turns a config typo into a plausible wrong score.  Day 27 rounds
+    # to record 4, whose window ENDS on day 25 -- a number that would have been
+    # reported as if it were day 27.
+    with pytest.raises(SystemExit) as e:
+        m.check_oracle_record(expect_day=27, nemo_time_idx=4, n_time=18)
+    msg = str(e.value)
+    assert "not a multiple" in msg
+    assert "days 25 and 30" in msg
+
+
+def test_the_non_boundary_refusal_fires_before_the_index_check():
+    # Even a caller who passes the index the old rounding would have chosen
+    # is refused: the day itself is unscoreable, so no index can be right.
+    with pytest.raises(SystemExit) as e:
+        m.check_oracle_record(expect_day=27, nemo_time_idx=-1, n_time=5)
+    assert "not a multiple" in str(e.value)
+
+
+def test_a_float_day_that_is_a_boundary_still_passes():
+    # 20.0 is a boundary written as a float; refusing it would be a false alarm
+    # from the tolerance, not from the convention.
+    m.check_oracle_record(expect_day=20.0, nemo_time_idx=3, n_time=18)

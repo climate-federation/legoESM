@@ -11,6 +11,8 @@ References
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 
@@ -37,52 +39,47 @@ from legoesm.grids.vertical import compute_geopotential
 # top level (re-enters their __init__ mid-load, breaks isolated pytest; CLAUDE.md).
 
 
-def energy_consistent_moisture_floor(q_v_raw, T):
-    """Floor ``q_v`` at zero while conserving moist static energy.
+def energy_consistent_moisture_floor(q_v_raw, T, weight):
+    """Floor ``q_v`` at zero conserving column water AND moist static energy.
 
     Issue #323.  The per-step physics tracer update
     ``q_v_raw = q_v + dt * dq_v_dt`` can go negative when the combined
     convective (SBM) + microphysical (Kessler) vapour sink exceeds the
-    available vapour in a column.  A plain ``max(q_v_raw, 0)`` floor
-    truncates the vapour sink but leaves the matching condensation latent
-    heat already added to ``T`` in full, injecting spurious heat that
-    accumulates under organised convection and drives the wind blow-up.
+    available vapour in a cell, while the matching condensation latent heat
+    is already in ``T``.  A plain ``max(q_v_raw, 0)`` leaves that phantom
+    heat (the kessler+sbm wind blow-up) AND creates the clipped vapour.
 
-    This floors ``q_v`` AND removes the latent heat tied to the clipped
-    (un-removed) vapour, so the floor is moist-static-energy neutral::
+    This borrows the deficit from the column's positive vapour
+    (:func:`conservative_positive_clip`, the same borrow as the default floor)
+    and books the latent heat of every cell's vapour change::
 
-        deficit = max(-q_v_raw, 0)            # vapour the sink could not remove
-        q_v_out = q_v_raw + deficit = max(q_v_raw, 0)
-        T_out   = T - (L_v / c_pd) * deficit
+        q_v_out = conservative_positive_clip(q_v_raw, weight)[0]
+        T_out   = T - (L_v / c_pd) * (q_v_out - q_v_raw)
 
-    Hence ``c_pd*T_out + L_v*q_v_out == c_pd*T + L_v*q_v_raw`` to roundoff
-    (the map is piecewise-linear in ``q_v_raw``), whereas the plain floor
-    leaves a residual ``+L_v*deficit`` of spurious energy.
+    so ``c_pd*T + L_v*q_v`` is unchanged in EVERY cell (to roundoff): the
+    clipped cell cools by ``L_v*deficit`` (its phantom condensation heat is
+    removed, as before), and the donor cells whose vapour is borrowed warm
+    by ``L_v`` times what they give (the vapour the sink could not remove
+    where it ran out is removed where it exists, with its condensation
+    heat).  This is a numerical energy correction, not a modelled process.
+    The default borrow (T untouched) conserves only the COLUMN energy.
 
-    Scope / limitations (deliberate; this targets the *energy* blow-up).
-    ------------------------------------------------------------------
-    * **Conserves moist static energy, NOT total water.**  It does not touch
-      ``q_c``/``q_r``: if the over-removed vapour had been routed to condensate
-      (``dq_c > 0``), that condensate is still created, so column total water
-      ``q_v + q_c + q_r`` rises by ``deficit``.  Removing the spurious *heat*
-      is what stops the wind blow-up; full total-water closure needs a
-      per-scheme limiter that caps each scheme's vapour sink AND its matching
-      condensate/rain source together (a larger change, see Issue #323).
-    * **First-order latent-heat attribution.**  ``deficit`` is taken from the
-      *summed* ``dq_v_dt``, which also carries non-condensational sinks
-      (turbulent mixing, surface evaporation) that release no latent heat.
-      Attributing the whole overshoot to condensation slightly over-cools
-      when those are present.  This is a good approximation for the
-      condensation-dominated drying it is meant for (kessler+sbm) and is why
-      it is opt-in (default off) rather than always on.
+    Water: column ``sum(weight*q_v)`` is conserved wherever the column's
+    total is positive.  A net-negative column has nothing to borrow from and
+    is zeroed (the borrow's minimum-creation choice); the water that creates
+    is paid by cooling, so energy still closes there.  ``q_c``/``q_r`` are
+    untouched (their own floors run separately).
 
-    Pure ``jnp``; differentiable (subgradient at the ``q_v_raw = 0`` kink).
-    Returns ``(q_v_out, T_out)`` with the dtypes of the inputs preserved by
-    the caller's downstream ``_match_dtype`` cast.
+    First-order attribution: the whole overshoot is treated as condensation
+    even if part of the summed ``dq_v_dt`` is non-condensational (mixing,
+    evaporation).  Opt-in (default off).
+
+    ``weight`` is the per-layer mass weight along the trailing (vertical)
+    axis, as for :func:`conservative_positive_clip`.  Pure ``jnp``;
+    differentiable.  Returns ``(q_v_out, T_out)``.
     """
-    deficit = jnp.maximum(-q_v_raw, 0.0)
-    q_v_out = q_v_raw + deficit
-    T_out = T - (constants.L_v / constants.c_pd) * deficit
+    q_v_out = conservative_positive_clip(q_v_raw, weight, axis=-1)[0]
+    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
     return q_v_out, T_out
 
 
@@ -100,7 +97,8 @@ def energy_consistent_moisture_floor(q_v_raw, T):
 #: imports nothing above it" contract.
 BORROW_ELIGIBLE_TRACERS = frozenset(
     {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g",
-     "N_c", "N_r", "N_i", "N_s", "N_g"})
+     "N_c", "N_r", "N_i", "N_s", "N_g",
+     "o3_ifs"})
 
 
 def is_borrow_eligible_tracer(name: str) -> bool:
@@ -120,17 +118,18 @@ def is_borrow_eligible_tracer(name: str) -> bool:
 #: HARD-floor certificate only; the BORROW is h-neutral for every species with
 #: no T change (it conserves each column integral), so it needs none of this.
 _FLOOR_LATENT_COEF = {
-    "q_v": constants.L_v,
+    "q_v": constants.L_v,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
     "q_c": 0.0, "q_r": 0.0,
-    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,
+    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
 }
 
 
-def energy_consistent_water_floor(tracers, T):
+def energy_consistent_water_floor(tracers, T, *, condensate=None):
     """Hard-floor every water tracer to zero, conserving frozen MSE.
 
-    Generalises :func:`energy_consistent_moisture_floor` (vapour only) to the
-    condensate species.  Each species is floored ``q_out = max(q_raw, 0)``; the
+    The hard-floor, all-species form of the per-cell MSE bookkeeping in
+    :func:`energy_consistent_moisture_floor` (which borrows the vapour instead
+    of creating it).  Each species is floored ``q_out = max(q_raw, 0)``; the
     per-cell temperature is corrected by ``dT = -(coef/c_pd)*deficit`` with
     ``coef`` from :data:`_FLOOR_LATENT_COEF`, so the model's frozen MSE
     ``c_pd*T + L_v*q_v − L_f*(q_i+q_s+q_g)`` is unchanged pointwise (vapour
@@ -152,7 +151,11 @@ def energy_consistent_water_floor(tracers, T):
     for name, f in tracers.items():
         data = f.data if hasattr(f, "data") else f
         floored = jnp.maximum(data, 0.0)
-        coef = _FLOOR_LATENT_COEF.get(str(name).removeprefix("trc_"))
+        nm = str(name).removeprefix("trc_")
+        # a slot the scheme does not declare as condensate mass (P3 rime
+        # mass / volume) carries no latent heat of its own
+        coef = (None if condensate is not None and nm != "q_v"
+                and nm not in condensate else _FLOOR_LATENT_COEF.get(nm))
         if coef:  # non-zero coefficient only (liquid/None -> no heat term)
             deficit = floored - data          # = max(-data, 0) >= 0
             dT = dT - (coef * inv_cpd) * deficit
@@ -162,8 +165,93 @@ def energy_consistent_water_floor(tracers, T):
     return out, T_out
 
 
+CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g")
+
+
+def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
+    """Pay a column's net-negative condensate from the same column's vapour.
+
+    The column borrow cannot repay a condensate whose column total is
+    negative: :func:`conservative_positive_clip` zeroes the column and the
+    global stage takes the deficit from the positive mass of the whole globe,
+    and when the globe holds less than the debt the floor creates water
+    (measured on the ENSO-fork stage T start: 3.25e-7 of the global water in
+    one step).  Here, before the borrow, each condensate ``x`` with deficit
+    ``D_x = max(-sum(dp q_x), 0)`` is paid ``pay_x = f D_x``,
+    ``f = min(1, V+/D_tot)``, from the column's vapour in proportion to
+    ``max(q_v, 0) dp``; the payment fills its negative levels in proportion
+    to their negative mass ``N_x``, so the column total becomes
+    ``-(1 - f) D_x`` (0 when the vapour can pay) and the column borrow then
+    zeroes it, as the ENSO-fork form did by zeroing the column.  Its latent
+    heat is released where the vapour is removed:
+
+        c_pd dT_k = (q_v+_k / V+) sum_x (L_v - coef_x) pay_x
+
+    with ``coef_x`` of :data:`_FLOOR_LATENT_COEF` (L_v for liquid, L_v + L_f
+    for ice, snow and graupel), as PUMAS books its vapour to condensate
+    transfers (``qvlat``, ``tlat`` with ``xxlv``/``xxls``).  Total water and
+    the column frozen moist static energy ``sum dp (c_pd T + L_v q_v - L_f
+    q_frozen)`` are conserved per column.  Column local: identical serial and
+    under MPI.
+
+    RULE 5 note: the fork zeroed the column on the sign of its total and paid
+    only where ``V+ > D_tot`` -- two traced-state switches, the first an
+    O(q) jump at ``sum(dp q_x) = 0``.  This form is continuous in the state
+    (kinks only, at ``max``/``min``, as the borrow it precedes) and needs no
+    width field; codex and GLM reviewed the change 2026-11-20.  Where the
+    vapour cannot pay all, it pays what it holds (the fork paid nothing),
+    so the stage never creates more water than the fork's form.
+
+    Ported from I. Di Carlo's ENSO fork (iadicarlo/legoESM-enso e9120c2034,
+    0ed16a720d) without its isotope-passenger branch.
+
+    ``dp`` (..., nlev) layer masses.  ``condensate``: the run's condensate
+    MASS species (the microphysics scheme's declaration; default
+    :data:`CONDENSATE_TRACERS`).  Returns ``(tracers, T)``.
+    """
+    def raw(f):
+        return f.data if hasattr(f, "data") else f
+
+    def put(f, x):
+        return f.replace(data=x) if hasattr(f, "replace") else x
+
+    if "q_v" not in tracers:
+        return tracers, T
+    w = jnp.asarray(dp)
+    qv = raw(tracers["q_v"])
+    vpos = jnp.maximum(qv, 0.0)
+    V = jnp.sum(vpos * w, axis=-1, keepdims=True)
+    cond = [x for x in (CONDENSATE_TRACERS if condensate is None else condensate)
+            if x in tracers]
+    if not cond:
+        return tracers, T
+    D = {x: jnp.maximum(-jnp.sum(raw(tracers[x]) * w, axis=-1, keepdims=True), 0.0)
+         for x in cond}
+    D_tot = sum(D.values())
+    has_d = D_tot > 0.0
+    f = jnp.where(has_d, jnp.minimum(1.0, V / jnp.where(has_d, D_tot, 1.0)), 0.0)
+    out = dict(tracers)
+    pay = {}
+    for x in cond:
+        q = raw(tracers[x])
+        neg = jnp.maximum(-q, 0.0)
+        N = jnp.sum(neg * w, axis=-1, keepdims=True)
+        pay[x] = f * D[x]
+        # D_x > 0 implies N_x > 0; guard the division before it happens
+        has_n = N > 0.0
+        out[x] = put(tracers[x], q + jnp.where(has_n, pay[x] / jnp.where(has_n, N, 1.0), 0.0) * neg)
+    has_v = V > 0.0
+    V_s = jnp.where(has_v, V, 1.0)
+    out["q_v"] = put(tracers["q_v"], qv - vpos * (sum(pay.values()) / V_s))
+    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
+    T_data = raw(T)
+    dT = vpos / V_s * heat / constants.c_pd
+    return out, put(T, T_data + dT.astype(T_data.dtype))
+
+
 def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
-                           sum_fn=None):
+                           area, area_ref=None, sum_fn=None,
+                           condensate_from_vapour=True, condensate=None):
     """Single positivity stage for every atmospheric dycore (MPAS/cube/spectral/
     lat-lon), so the three grids stay bit-equivalent by construction.
 
@@ -171,7 +259,11 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
       per-mass species (:func:`conservative_positive_clip_global` with the
       ``dp`` layer-mass weight), plain floor for anything not borrow-eligible.
       ``T`` is returned untouched — the borrow is frozen-MSE-neutral for every
-      species (it preserves each column integral).  ``sum_fn`` defaults to
+      species (it preserves each column integral).  ``area`` is the
+      horizontal cell area (``dp`` minus its trailing level axis); the global
+      net-negative-column residual is conserved in ``sum(area*dp*q)``, the
+      physical mass (``area_ref``: see
+      :func:`conservative_positive_clip_global`).  ``sum_fn`` defaults to
       serial ``jnp.sum``; the MPI lane passes an allreduce-SUM reduction so the
       redistribution factor is decomposition-independent.  Iterates SORTED so
       every rank issues the per-tracer collectives in the same order.
@@ -179,8 +271,21 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
       per-species latent-heat T correction (:func:`energy_consistent_water_floor`).
     * ``conservative=False`` + ``energy_consistent=False``: plain ``max(q,0)``.
 
+    ``condensate_from_vapour`` (``conservative`` only, default True): before
+    the borrow, a column's net-negative condensate is paid from the same
+    column's vapour with its latent heat
+    (:func:`pay_condensate_deficit_from_vapour`), so the borrow never has to
+    take it from other columns or create it.  False selects the legacy form,
+    which creates the deficit when the globe cannot repay it.  The payment
+    books latent heat, so it needs ``T``: lanes that pass ``T=None`` (their
+    temperature is not grid-point, e.g. spectral, the FV3 duo column) keep
+    the legacy borrow.
+
     Returns ``(tracers_out, T_out)``.
     """
+    if condensate_from_vapour and conservative and T is not None:
+        tracers, T = pay_condensate_deficit_from_vapour(
+            tracers, T, dp, condensate=condensate)
     if conservative:
         out = {}
         for name in sorted(tracers):
@@ -188,14 +293,15 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
             data = f.data if hasattr(f, "data") else f
             if is_borrow_eligible_tracer(name):
                 clipped = conservative_positive_clip_global(
-                    data, dp, axis=-1, sum_fn=sum_fn)[0]
+                    data, dp, axis=-1, sum_fn=sum_fn, area=area,
+                    area_ref=area_ref)[0]
             else:
                 clipped = jnp.maximum(data, 0.0)
             out[name] = (f.replace(data=clipped) if hasattr(f, "replace")
                          else clipped)
         return out, T
     if energy_consistent:
-        return energy_consistent_water_floor(tracers, T)
+        return energy_consistent_water_floor(tracers, T, condensate=condensate)
     out = {
         name: (f.replace(data=jnp.maximum(f.data, 0.0))
                if hasattr(f, "replace")
@@ -203,6 +309,71 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
         for name, f in tracers.items()
     }
     return out, T
+
+
+def after_convection_positivity(tracers, T, dp, *, condensate=None):
+    """Water positivity right after deep convection, inside one physics call.
+
+    CAM6 runs ``qneg3`` there (physics_update after convect_deep_tend,
+    physpkg.F90:1925), flooring Q at 1e-12 and so creating water.  This stage
+    conserves it instead, column by column: a column's net-negative
+    condensate is paid from its own vapour with its latent heat
+    (:func:`pay_condensate_deficit_from_vapour`), then every borrow-eligible
+    species is borrowed back within its column
+    (:func:`conservative_positive_clip`); other species are floored.  Column
+    local, so identical serial and under MPI, and continuous in the state.
+    A column with nothing negative is returned unchanged.  All arrays
+    (ncol, nlev), top-down; ``dp`` [Pa].
+
+    KNOWN DIFFERENCE from a fully conservative stage: a column whose vapour
+    total is net-negative, or whose condensate deficit exceeds its vapour,
+    is zeroed by the column borrow, which creates that water (as CAM6's
+    qneg3 does for every hole).  The created mass is reported per column as
+    ``water_created_kg_m2``.
+
+    Returns ``(tracers, T, diag)``; ``diag`` holds per-column counts and
+    deficits of the input, the water mass species (``water_cells``,
+    ``water_deficit_kg_m2``) and the number species (``number_cells``,
+    ``number_deficit_per_m2`` [#/m2]) apart, and ``water_created_kg_m2``.
+
+    Ported from I. Di Carlo's ENSO fork (iadicarlo/legoESM-enso 3e01d6be43,
+    360591d5b3) without its isotope-passenger branch.
+    """
+    from legoesm import constants
+    data = {k: (f.data if hasattr(f, "data") else f) for k, f in tracers.items()}
+    eligible = [k for k in data if is_borrow_eligible_tracer(k)]
+    water_names = (WATER_MASS_SPECIES if condensate is None
+                   else ("q_v",) + tuple(condensate))
+    water = [k for k in eligible if str(k).removeprefix("trc_") in water_names]
+    number = [k for k in eligible if k not in water]
+    ncol = dp.shape[0]
+
+    def _cells(keys):
+        return (sum(jnp.sum(data[k] < 0.0, axis=-1) for k in keys)
+                if keys else jnp.zeros(ncol)).astype(jnp.int32)
+
+    def _deficit(keys):
+        return (sum(jnp.sum(jnp.maximum(-data[k], 0.0) * dp, axis=-1) for k in keys)
+                / constants.g if keys else jnp.zeros(ncol, dp.dtype))
+
+    diag = {"water_cells": _cells(water), "water_deficit_kg_m2": _deficit(water),
+            "number_cells": _cells(number), "number_deficit_per_m2": _deficit(number)}
+    tracers, T = pay_condensate_deficit_from_vapour(tracers, T, dp,
+                                                    condensate=condensate)
+    out = {}
+    for name, f in tracers.items():
+        x = f.data if hasattr(f, "data") else f
+        x = (conservative_positive_clip(x, dp, axis=-1)[0]
+             if is_borrow_eligible_tracer(name) else jnp.maximum(x, 0.0))
+        out[name] = f.replace(data=x) if hasattr(f, "replace") else x
+
+    def _col_water(tr):
+        return sum(jnp.sum((tr[k].data if hasattr(tr[k], "data") else tr[k]) * dp,
+                           axis=-1) for k in water) / constants.g if water \
+            else jnp.zeros(ncol, dp.dtype)
+
+    diag["water_created_kg_m2"] = _col_water(out) - _col_water(data)
+    return out, T, diag
 
 
 def conservative_positive_clip(q, weight, axis=-1, eps=1e-30):
@@ -311,7 +482,7 @@ def conservative_positive_clip(q, weight, axis=-1, eps=1e-30):
 
 
 def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
-                                      sum_fn=None):
+                                      sum_fn=None, area=None, area_ref=None):
     """Column-local borrow PLUS global residual redistribution.
 
     :func:`conservative_positive_clip` zeroes a net-negative column (nothing
@@ -332,17 +503,44 @@ def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
     factor is identical on every rank (decomposition-independent, and
     allreduce-SUM is the one AD-safe collective).  AD: one extra guarded
     quotient, same double-``where`` pattern as the column fixer.
+
+    ``area`` (horizontal cell area, ``q``'s shape minus the trailing axis)
+    weights the global sums so the conserved total is the physical mass on a
+    non-equal-area grid; ``None`` means equal-area columns.  It enters as a
+    dimensionless RATIO to ``area_ref`` (default: the mean of ``area``): a
+    uniform scale cancels exactly in the redistribution factor, so this is
+    the same physics as the raw area, but the global sums keep ``weight``'s
+    magnitude.  With x64 off (the driver default) the accumulator is fp32,
+    and an Earth-scale raw ``dp*area`` total on a per-mass number tracer
+    (~1e6 * 1e5 Pa * 5e14 m^2 ~ 5e25) overflows ``total**2`` inside the
+    quotient VJP, silently zeroing a gradient term (codex 2026-10-02).
+    ``area_ref`` must be partition-independent: under MPI pass the GLOBAL
+    mean cell area (a per-rank mean would scale each rank's share of one
+    allreduced residual differently).
     """
     q_col, created = conservative_positive_clip(q, weight, axis=axis, eps=eps)
     w = jnp.asarray(weight, dtype=q.dtype)
+    if area is not None:
+        a = jnp.asarray(area, dtype=q.dtype)
+        ref = (jnp.mean(a) if area_ref is None
+               else jnp.asarray(area_ref, dtype=q.dtype))
+        w = w * (a / ref)[..., None]
     s = sum_fn if sum_fn is not None else jnp.sum
     eps_eff = max(float(eps), float(jnp.finfo(q.dtype).tiny) ** 0.5)
     # ONE reduction per quantity (two total): pos_total reused for the
     # residual so the two nominally-identical q_col sums cannot differ by
     # reduction roundoff, and the MPI closure issues exactly two allreduces
     # per tracer (codex 2026-07-28 global-residual review).
-    pos_total = s(q_col * w)
-    resid = jnp.maximum(pos_total - s(q * w), 0.0)
+    # Global sums in the budget accumulator (fp64 under x64): the residual
+    # is the difference of two near-equal totals over every cell, and on an
+    # fp32 lane that cancellation would otherwise carry ~1e-7 x total mass
+    # of noise into the redistribution (GLM 2026-10-02).  Column sums stay
+    # in tracer dtype (one 2-D promotion, not a 3-D one); ``keepdims`` keeps
+    # the MPI owned-mask broadcast ``(n, 1)`` valid.
+    acc = conservation_accumulator()
+    pos_total = s(jnp.sum(q_col * w, axis=axis, keepdims=True).astype(acc))
+    resid = jnp.maximum(
+        pos_total - s(jnp.sum(q * w, axis=axis, keepdims=True).astype(acc)), 0.0)
     live = pos_total > eps_eff
     safe_total = jnp.where(live, pos_total, 1.0)
     # Degenerate-but-positive global total: KEEP the column result (error
@@ -352,7 +550,60 @@ def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
     # global total is non-positive (nothing exists to borrow anywhere).
     factor = jnp.where(live, 1.0 - resid / safe_total,
                        jnp.where(pos_total > 0.0, 1.0, 0.0))
-    return q_col * jnp.clip(factor, 0.0, 1.0), created
+    return q_col * jnp.clip(factor, 0.0, 1.0).astype(q.dtype), created
+
+
+def restore_level_mass(q_new, q_ref, dp, area, *, clip, owned_mask=None,
+                       reduce=None):
+    """Per-level multiplicative restore of a tracer's global MASS after a
+    horizontal filter.
+
+    A horizontal filter on the mixing ratio (SCVT del2/del4, a spectral
+    hyperdiffusion) conserves ``sum_c A_c q_c`` per level, not the tracer
+    mass ``sum_c A_c dp_c q_c``: wherever the layer mass ``dp`` varies
+    (terrain, any p_s gradient) it moves mass between thin and thick
+    columns and so creates or destroys it.  This rescales each level ``l``
+    of ``q_new`` (optionally clipped to ``q >= 0`` first) by::
+
+        factor_l = sum_c A_c dp_c,l q_ref_c,l / sum_c A_c dp_c,l q_new_c,l
+
+    so the level's mass equals the PRE-filter ``q_ref`` mass to roundoff.
+    The layer masses do not change across the filter, so restoring every
+    level restores the global tracer mass and leaves the global dry mass
+    (``p_s`` untouched) unchanged.  ``dp`` enters as ``max(dp, 0)``: the
+    same positive-weight contract as the positivity borrow (a hybrid
+    coordinate's surface layer can go non-positive over high terrain).
+
+    ``q_new``/``q_ref``/``dp``: ``(n, nlev)``; ``area``: ``(n,)`` -- pass a
+    dimensionless ratio (area / a GLOBAL reference) when the tracer is
+    large (number concentrations), so the fp32 quotient VJP cannot
+    overflow.  ``owned_mask`` (``(n,)`` bool) drops MPI halo duplicates
+    from the sums; ``reduce`` combines the per-level partial sums across
+    ranks (an allreduce-SUM, the AD-safe collective); ``None`` = serial.
+    Sums in the budget accumulator; the factor is cast back to ``q_new``'s
+    dtype.  ``clip=True``: ``max(q_new, 0)`` first, which only adds mass,
+    so the factor also removes exactly what the clip created.  A level
+    whose filtered field is entirely non-positive (``den <= tiny``) cannot
+    be restored and comes back as ``max(q_new, 0)`` (clip) or unchanged.
+    Pure jnp, no Python branch on traced values; differentiable.
+    """
+    acc = conservation_accumulator()
+    w = jnp.asarray(area)[:, None] * jnp.maximum(dp, 0.0)
+    if owned_mask is not None:
+        w = jnp.where(jnp.asarray(owned_mask)[:, None], w, 0.0)
+    w = w.astype(acc)
+    q_out = jnp.maximum(q_new, 0.0) if clip else q_new
+    num = jnp.sum(w * q_ref.astype(acc), axis=0)
+    den = jnp.sum(w * q_out.astype(acc), axis=0)
+    if reduce is not None:
+        num, den = reduce(num), reduce(den)
+    tiny = jnp.finfo(acc).tiny
+    live = den > tiny
+    # max(., 0): a level whose reference mass is non-positive is floored at
+    # zero rather than sign-flipped (nothing exists to restore there).
+    factor = jnp.where(
+        live, jnp.maximum(num / jnp.where(live, den, 1.0), 0.0), 1.0)
+    return q_out * factor.astype(q_new.dtype)[None, :]
 
 
 def _accumulation_dtype():
@@ -370,7 +621,7 @@ def _accumulation_dtype():
     return target
 
 
-def conservation_accumulator():
+def conservation_accumulator(ref=None):
     """Accumulator dtype for *budget* sums (mass, energy, tracer).
 
     Distinct from :func:`_accumulation_dtype` — promotes to ``float64``
@@ -384,6 +635,12 @@ def conservation_accumulator():
     end-step fixer is on" scaling optimisation be lossless even in
     float32 storage/compute mode.
 
+    When *ref* (a JAX/NumPy array) is provided, float64 capability is
+    checked against *ref*'s dtype and placement device first so that
+    CPU-placed 64-bit computations on hosts whose default backend lacks
+    float64 (e.g., Apple Silicon MPS with CPU spectral fallback) keep
+    their full float64/complex128 accuracy.
+
     Returns f64 whenever x64 is enabled — a higher dtype than fp32 storage. The
     mass fixers KEEP the correction in f64 and add it to ``p_s`` WITHOUT rounding
     back to storage (this exact-arithmetic correction is load-bearing: it is what
@@ -395,14 +652,29 @@ def conservation_accumulator():
       float32; ``p_s`` stays fp32.
     * **fp64**: ``p_s`` is already f64; no promotion.
     * **mixed** (fp32 storage + x64): the f64 correction added to an fp32 ``p_s``
-      DOES promote it to f64 — a real state-affecting inconsistency. This is one
-      reason ``mixed`` is refused at
-      :func:`runtime.precision.apply_precision` in the interim; the durable fix
-      (a mixed scheme that keeps the f64 correction but stores at fp32 without
-      losing exactness) is the tracked mixed-consistency campaign.
+      promotes it to f64, and that promotion is now DELIBERATE and documented
+      rather than accidental (#1675). ``p_s`` is one 2-D field, so keeping it at
+      the accumulate dtype costs almost nothing in memory and buys the
+      ~1e-12 global mass the exact correction is there for; the fp32 saving in
+      ``mixed`` comes from the 3-D bulk state. What used to leak is the
+      CONTAGION — the promoted ``p_s`` flowed into the tracer mass rescale and
+      brought the 3-D tracers up with it — and that is closed at the step
+      boundary by :func:`core.precision.finalize_to_storage`, which re-casts
+      bulk state to storage while leaving ``p_s`` at accumulate.
     """
+    from legoesm.runtime.backend import supports_float64
     if jax.config.read("jax_enable_x64"):
-        return jnp.float64
+        if supports_float64():
+            return jnp.float64
+        if ref is not None:
+            dt = getattr(ref, "dtype", None)
+            if isinstance(ref, jax.core.Tracer):
+                if dt in (jnp.float64, jnp.complex128):
+                    return jnp.float64
+            elif getattr(ref, "committed", False):
+                dev = getattr(ref, "device", None)
+                if dev is not None and supports_float64(getattr(dev, "platform", None)):
+                    return jnp.float64
     return _accumulation_dtype()
 
 
@@ -492,15 +764,9 @@ def global_area_sum(
         summation; ``global_sum_mpi`` then combines owned portions.
         If ``None``, all faces are summed (single-rank or SPMD).
     differentiable_broadcast : bool, optional
-        VJP semantics of the MPI reduction.  ``False`` (default) uses
-        ``global_sum_mpi`` (IDENTITY VJP) — kept byte-identical for the
-        established callers.  ``True`` uses :func:`_broadcast_allreduce_sum`
-        (allreduce forward AND backward), REQUIRED when the reduced value is
-        broadcast back and reused on every rank — e.g. a mass-fixer additive
-        ``correction = (target - global_area_sum(p_s)) / area`` added to EVERY
-        cell: the identity VJP silently drops the cross-rank cotangent of the
-        shared correction (a ~1e-6 gradient leak the flux-form moisture path
-        exposes via q→p_s coupling; #811).  Forward is identical either way.
+        No longer changes anything: since #1814 both ``global_sum_mpi`` and
+        :func:`legoesm.parallel.reductions.broadcast_allreduce_sum` allreduce
+        the cotangent on the backward pass.  Kept for existing callers.
 
     Execution modes:
 
@@ -533,9 +799,11 @@ def global_area_sum(
     if spmd_sums is not None:
         return spmd_sums[0]
     if is_distributed():
+        from legoesm.parallel.reductions import (
+            broadcast_allreduce_sum, global_sum_mpi,
+        )
         if differentiable_broadcast:
-            return _broadcast_allreduce_sum(local_sum)
-        from legoesm.parallel.reductions import global_sum_mpi
+            return broadcast_allreduce_sum(local_sum)
         return global_sum_mpi(local_sum)
     # Cube GSPMD / single-device: use the shard-count-invariant per-face
     # fixed-order reduction (issue #852) so a face-sharded mass integral is
@@ -628,12 +896,30 @@ class tiled_reduction_scope:
         return False
 
 
+def latlon_decomposition_sum(x: jax.Array) -> jax.Array:
+    """Global SUM of ``x`` over every cell of a (possibly decomposed) lat-lon
+    run: lat-band SPMD ``psum`` across ``"lat"``, MPI ``allreduce(SUM)``, else
+    the plain serial ``jnp.sum`` (bit-identical).  The ``sum_fn`` hook for
+    global closures such as :func:`apply_water_positivity`'s net-negative
+    residual, so they do not silently reduce per band/rank.  Bands/ranks must
+    own disjoint rows (the lat-lon band slicers do)."""
+    local = jnp.sum(x)
+    spmd = _spmd_lat_psum_or_none([local])
+    if spmd is not None:
+        return spmd[0]
+    if is_distributed():
+        from legoesm.parallel.reductions import global_sum_mpi
+        return global_sum_mpi(local)
+    return local
+
+
 def batch_global_area_sums(
     arrays: list[jax.Array],
     grid,
     owned_mask: jax.Array | None = None,
     *,
     differentiable_broadcast: bool = False,
+    area: jax.Array | None = None,
 ) -> list[jax.Array]:
     """Compute multiple area-weighted global sums in a single MPI call.
 
@@ -643,15 +929,15 @@ def batch_global_area_sums(
 
     Falls back to individual ``jnp.sum`` when not distributed.
 
-    ``differentiable_broadcast`` (default ``False``): see :func:`global_area_sum`
-    — ``True`` routes the batched reduction through :func:`_broadcast_allreduce_sum`
-    (one stacked allreduce, allreduce VJP) instead of ``batch_allreduce_mpi``
-    (identity VJP), for reduced values that scale every rank (the non-anchor p_s
-    mass fixer's shared ``correction``; #811).  ``batch_allreduce_mpi`` is left
-    untouched for its other callers.
+    ``differentiable_broadcast``: no longer changes anything (see
+    :func:`global_area_sum`; #1814).
+
+    ``area``: the cell areas, for a grid whose areas are not ``grid.area``
+    (the Gaussian grid's quadrature areas ``grid.grid_area``); ``None``
+    reads ``grid.area``.
     """
     acc = conservation_accumulator()
-    area_acc = grid.area.astype(acc)
+    area_acc = (grid.area if area is None else area).astype(acc)
     weight = area_acc
     if owned_mask is not None:
         mask = owned_mask.astype(acc)
@@ -677,13 +963,15 @@ def batch_global_area_sums(
         return spmd_sums
 
     if is_distributed():
+        from legoesm.parallel.reductions import (
+            batch_allreduce_mpi, broadcast_allreduce_sum,
+        )
         if differentiable_broadcast:
             # One stacked broadcast-allreduce (allreduce fwd AND bwd) — same
             # single-message batching as batch_allreduce_mpi, but the correct
             # transpose for a reused/broadcast reduced value.
-            reduced = _broadcast_allreduce_sum(jnp.stack(local_sums, axis=0))
+            reduced = broadcast_allreduce_sum(jnp.stack(local_sums, axis=0))
             return [reduced[i] for i in range(len(local_sums))]
-        from legoesm.parallel.reductions import batch_allreduce_mpi
         return batch_allreduce_mpi(local_sums, op="sum")
     # Cube whole-face GSPMD / single-device: shard-count-invariant per-array
     # reduction (issue #852), matching the single-array global_area_sum fix so
@@ -696,53 +984,6 @@ def batch_global_area_sums(
             stacked * weight[..., None], reduce_axes=(1, 2))
         return [inv[i] for i in range(len(arrays))]
     return local_sums
-
-
-@jax.custom_vjp
-def _broadcast_allreduce_sum(local_sum: jax.Array) -> jax.Array:
-    """``allreduce(SUM)`` whose VJP ALSO allreduces the cotangent — the correct
-    transpose for a reduced value that is BROADCAST and reused on every rank.
-
-    ``global_sum_mpi`` (mpi4jax ``allreduce``) has an IDENTITY VJP: each rank
-    keeps its LOCAL cotangent (``test_grad_nonzero``: "gradient 2*x, no
-    scaling").  That is right for a TOP-LEVEL loss reduction ``L =
-    global_sum_mpi(local)`` (each rank contributes 1:1 to ``L``), but WRONG for
-    an INTERMEDIATE global that is broadcast back and reused multiplicatively on
-    every face/rank — e.g. the flux-form ``scale = mass_in / mass_pos`` that
-    rescales EVERY owned face (#811).  There, ``field_in`` on rank ``r`` affects
-    the output on EVERY rank ``r'`` through the shared ``scale``, so the true
-    ``dL/d(mass)`` is the GLOBAL sum of every rank's local cotangent — i.e. the
-    reduction's transpose is ``allreduce(SUM)``, not identity.  Dropping it left
-    a UNIFORM ~1e-3 absolute cotangent error on every owned face (rel 1.1 on
-    faces far from the transported blob) in the scattered-vs-replicated gradient
-    gate.  Forward is byte-identical to ``global_sum_mpi`` (both are the same
-    ``allreduce(SUM)``); only the backward differs.
-    """
-    from legoesm.parallel.reductions import global_sum_mpi
-    return global_sum_mpi(local_sum)
-
-
-def _broadcast_allreduce_sum_fwd(local_sum):
-    from legoesm.parallel.reductions import global_sum_mpi
-    return global_sum_mpi(local_sum), None
-
-
-def _broadcast_allreduce_sum_bwd(_res, g):
-    # Transpose of ``y_r = Σ_r' x_r'`` (every rank gets the sum) is
-    # ``x̄_r = Σ_r' ȳ_r' = allreduce(SUM)(ȳ)``.
-    from legoesm.parallel.reductions import global_sum_mpi
-    return (global_sum_mpi(g),)
-
-
-_broadcast_allreduce_sum.defvjp(
-    _broadcast_allreduce_sum_fwd, _broadcast_allreduce_sum_bwd)
-
-#: Public name for the broadcast-correct allreduce(SUM) (VJP also allreduces
-#: the cotangent) — the ``sum_fn`` to pass to
-#: :func:`conservative_positive_clip_global` under MPI, where the summed
-#: scalar is broadcast into every rank's rescale factor.  Cross-module
-#: imports must use this name (no-private-cross-imports ratchet).
-broadcast_allreduce_sum = _broadcast_allreduce_sum
 
 
 def global_face_sum_if_scattered(
@@ -775,14 +1016,8 @@ def global_face_sum_if_scattered(
     Shared gate behind :func:`_total_area` (the mass-fixer denominator) and the
     cube flux-form moisture substep's mass reductions (#811 / #771 follow-up).
 
-    ``differentiable_broadcast`` (default ``False``) selects the VJP semantics of
-    the scattered reduction.  ``False`` uses ``global_sum_mpi`` (mpi4jax
-    ``allreduce``, IDENTITY VJP) — correct for a top-level loss reduction and the
-    established mass-fixer callers (kept byte-identical).  ``True`` uses
-    :func:`_broadcast_allreduce_sum` (allreduce forward AND backward) — REQUIRED
-    when the reduced value is broadcast back and reused multiplicatively on every
-    rank, so the cross-rank cotangents are not silently dropped (the flux-form
-    ``scale`` — #811).  Forward is identical either way; only the gradient differs.
+    ``differentiable_broadcast``: no longer changes anything (see
+    :func:`global_area_sum`; #1814).
     """
     from legoesm.grids.halo import get_halo_backend, get_mpi_topology
 
@@ -796,10 +1031,11 @@ def global_face_sum_if_scattered(
         if (topo is not None and area is not None
                 and hasattr(topo, "local_face_ids")
                 and area.shape[0] == len(topo.local_face_ids) < 6):
+            from legoesm.parallel.reductions import (
+                broadcast_allreduce_sum, global_sum_mpi,
+            )
             if differentiable_broadcast:
-                return _broadcast_allreduce_sum(local_sum)
-            from legoesm.parallel.reductions import global_sum_mpi
-
+                return broadcast_allreduce_sum(local_sum)
             return global_sum_mpi(local_sum)
     return local_sum
 
@@ -926,7 +1162,14 @@ def fix_energy_shallow_water(
 
     KE_target = E_old - PE_new
     KE_target = jnp.maximum(KE_target, _EPS_ENERGY)
-    scale = jnp.where(KE_new > _tiny(KE_new), jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _tiny(KE_new)
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     u_fixed = state_new.u.replace(data=u_new * scale)
     v_fixed = state_new.v.replace(data=v_new * scale)
@@ -1028,6 +1271,25 @@ def zero_mean_tendency(
     orig_dtype = tendency.dtype
     area_ndim = area.ndim  # 3 for cubed-sphere, 2 for lat-lon
 
+    if tendency.ndim in (area_ndim, area_ndim + 1):
+        # Rank/band-partial grids (lat-band MPI, lat-band SPMD, replicated
+        # cube MPI): reduce the area exactly like the numerator, in one
+        # collective, or the global integral is divided by this rank's own
+        # area.  ``None`` = this process holds the whole domain.
+        tend_acc = tendency.astype(acc)
+        if tendency.ndim == area_ndim:
+            local_num = jnp.sum(tend_acc * area_acc)[None]
+        else:
+            local_num = jnp.sum(tend_acc * area_acc[..., None],
+                                axis=tuple(range(area_ndim)))
+        reduced = _reduce_rank_partials(
+            jnp.concatenate([local_num, total_area_acc[None]]))
+        if reduced is not None:
+            corrections = reduced[:-1] / reduced[-1]
+            if tendency.ndim == area_ndim:
+                corrections = corrections[0]
+            return (tend_acc - corrections).astype(orig_dtype)
+
     if tendency.ndim == area_ndim:
         # 2D tendency (lat-lon) or 3D tendency (cubed-sphere) — no level axis
         global_sum = global_area_sum(tendency, grid)
@@ -1040,9 +1302,6 @@ def zero_mean_tendency(
         # Sum over all spatial axes (all except the last)
         spatial_axes = tuple(range(area_ndim))
         level_sums = jnp.sum(prod, axis=spatial_axes)  # (nlev,)
-        if is_distributed():
-            from legoesm.parallel.reductions import global_sum_mpi
-            level_sums = global_sum_mpi(level_sums)
         corrections = level_sums / total_area_acc  # (nlev,)
         # Broadcast corrections to match tendency shape
         for _ in range(area_ndim):
@@ -1050,6 +1309,22 @@ def zero_mean_tendency(
         return (tend_acc - corrections).astype(orig_dtype)
     else:
         return tendency
+
+
+def _reduce_rank_partials(local: jax.Array) -> jax.Array | None:
+    """Sum rank/band partials with the same dispatch as :func:`global_area_sum`;
+    ``None`` when this process already holds the whole domain (serial, GSPMD).
+
+    ``broadcast_allreduce_sum`` (allreduce VJP): the reduced value is a shared
+    correction reused on every rank, so its cotangent must be summed too.
+    """
+    spmd = _spmd_lat_psum_or_none([local])
+    if spmd is not None:
+        return spmd[0]
+    if is_distributed():
+        from legoesm.parallel.reductions import broadcast_allreduce_sum
+        return broadcast_allreduce_sum(local)
+    return None
 
 
 # ==============================================================================
@@ -1128,7 +1403,8 @@ def fix_moisture_hydrostatic(
     jax.Array : Moisture-conserving q_v with same shape as input.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return q_v * scale
 
 
@@ -1158,13 +1434,201 @@ def diagnose_moisture_correction(
     tracking finding.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return {
         "current_mass": current,
         "target_mass": target_moisture,
         "correction_mass": target_moisture - current,
         "scale": scale,
     }
+
+
+#: Water species whose physics tendency carries MASS in or out of the
+#: column (vapour, warm-rain and ice-phase condensate).  Number
+#: concentrations and passengers are per-mass tracers that ride the layer
+#: mass but add none.
+WATER_MASS_SPECIES = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+
+
+def _d(x):
+    """Field payload or the array itself (a bare jax Array's ``.data`` is
+    its buffer, so no ``getattr(x, "data", x)``)."""
+    return x.data if hasattr(x, "replace") and hasattr(x, "data") else x
+
+
+def dry_surface_pressure(p_s, tracers, sigma_coord, *,
+                         water_names=WATER_MASS_SPECIES):
+    """Surface pressure of the DRY air alone [Pa]:
+    ``p_top + sum_k dp_k (1 - Q_k)`` on sigma or hybrid layer masses
+    (the coordinate's own top pressure ``p_top = p_half[0]`` -- sigma_top
+    * p_s on sigma, ak[0] on hybrid -- is dry: no tracer lives above the
+    top layer).  Equals ``p_s - g * column water`` since ``p_top + sum_k
+    dp_k == p_s`` for every coordinate; written as the layer sum so it is
+    exact in floating point against the layer masses the tests and the
+    water tendencies use.
+
+    The p_s-coordinate lanes' mass fixer conserves THIS (user decision
+    2026-09-28, the FV3/IFS/CAM convention: dry air is conserved, water
+    comes and goes through precipitation and evaporation).  A fixer on
+    the total ``p_s`` would put every step's precipitated mass straight
+    back as dry air, undoing :func:`apply_physics_water_mass`.
+    ``tracers`` may be ``None`` (dry run): returns ``p_s``.
+    """
+    if tracers is None:
+        return p_s
+    Q = None
+    for name in water_names:
+        if name in tracers:
+            q = _d(tracers[name])
+            Q = q if Q is None else Q + q
+    if Q is None:
+        return p_s
+    dp = sigma_coord.layer_thickness_dp(p_s)
+    p_top = sigma_coord.pressure_at_half(p_s)[..., 0]
+    return p_top + jnp.sum(dp * (1.0 - Q), axis=-1)
+
+
+def apply_physics_water_mass(tracers, tracer_tendencies, p_s, sigma_coord,
+                             dt, *, water_names=WATER_MASS_SPECIES):
+    """Apply physics tracer tendencies WITH their mass (the FV3
+    ``fv_update_phys`` nwat block on a p_s-coordinate column).
+
+    Convention: every tracer is a SPECIFIC quantity on TOTAL air mass
+    (``q_x = m_x / m_total``, the FV3/CAM/IFS convention this driver's
+    column-water diagnostic ``sum(q p_s dsigma)/g`` already assumes).  A
+    water tendency ``dq_x`` [1/s] from physics therefore means
+    ``dt*dq_x*dp_k/g`` kg/m^2 of water added to layer k (negative for
+    precipitation leaving it).  Applying it as ``q += dt*dq`` at fixed
+    ``p_s`` (the previous behaviour) keeps the column's total mass: the
+    precipitated water stays behind as DRY AIR.  Here the layer masses
+    carry the water in and out:
+
+        D_k     = dt * sum_x dq_x,k                       (water species only)
+        dp_k    = layer mass of the coordinate at p_s      (sigma OR hybrid)
+        p_s'    = p_s + sum_k dp_k * D_k                   (column water change)
+        dp_k'   = layer mass of the coordinate at p_s'
+        q_t,k'  = (q_t,k + dt*dq_t,k) * dp_k / dp_k'       for EVERY tracer t
+
+    i.e. each tracer's layer MASS after the increment,
+    ``(q + dt*dq)*dp_k``, is placed on the coordinate's new layer mass.
+    Column totals of every tracer (water and passengers) and the column
+    dry mass ``sum_k dp_k (1 - Q_k)`` are exact; the per-layer
+    redistribution is the coordinate's own response to the column
+    mass change (GLM/codex 2026-09-28: the unweighted form
+    ``q' = (q + dq)/(1 + D_k)`` is first-order wrong on sigma).
+
+    Returns ``(tracers_new, p_s_new)``.  Tracers with no tendency entry
+    are re-weighted too (their mass is unchanged, their layer mass is
+    not).  ``tracer_tendencies`` values may be Field-like (``.data``) or
+    arrays; the tracers dict is returned in the same wrapping as given.
+    """
+    dp = sigma_coord.layer_thickness_dp(p_s)                  # (..., nlev)
+    D = None
+    for name in water_names:
+        # a tendency for a species the state does not carry adds no mass:
+        # its increment is dropped below, so it must not move p_s either
+        # (codex 2026-09-28 r2)
+        if name in tracer_tendencies and name in tracers:
+            inc = dt * _d(tracer_tendencies[name])
+            D = inc if D is None else D + inc
+    if D is None:
+        # no water tendency: layer masses unchanged, passengers still
+        # take their own tendencies (codex 2026-09-28)
+        p_s_new, ratio = p_s, None
+    else:
+        p_s_new = p_s + jnp.sum(dp * D, axis=-1)
+        ratio = dp / sigma_coord.layer_thickness_dp(p_s_new)
+    out = {}
+    for name, tr in tracers.items():
+        q = _d(tr)
+        if name in tracer_tendencies:
+            q = q + dt * _d(tracer_tendencies[name])
+        elif ratio is None:
+            out[name] = tr
+            continue
+        q_new = q if ratio is None else (q * ratio).astype(q.dtype)
+        out[name] = tr.replace(data=q_new) if hasattr(tr, "replace") else q_new
+    return out, p_s_new
+
+
+def shift_ps_keep_tracer_mass(p_s, tracers, sigma_coord, correction,
+                              p_s_dtype=None):
+    """Uniform ``p_s += correction`` (a mass fixer's move) with every
+    tracer re-weighted onto the new layer masses so each tracer's column
+    mass is untouched: ``q' = q * dp_k / dp_k'``.  The added or removed
+    mass is then entirely DRY air, so the fixer's correction is exact
+    for the dry integral (``dry' = dry + correction`` per column; the
+    unweighted shift changes dry pressure by only ``correction * (1 -
+    sum_k dB_k Q_k)`` and moves water by ``Q_bar * correction`` -- codex
+    and GLM 2026-09-28).  Returns ``(p_s_new, tracers_new)``.
+
+    ``p_s_dtype``: the dtype ``p_s_new`` is stored in; the tracers are
+    re-weighted against that stored (rounded) value.  ``None``: the add's dtype.
+    """
+    p_s_new = p_s + correction
+    if p_s_dtype is not None:
+        p_s_new = p_s_new.astype(p_s_dtype)
+    if tracers is None:
+        return p_s_new, tracers
+    ratio = sigma_coord.layer_thickness_dp(p_s) / sigma_coord.layer_thickness_dp(p_s_new)
+    out = {}
+    for name, tr in tracers.items():
+        q = _d(tr)
+        q_new = (q * ratio).astype(q.dtype)
+        out[name] = tr.replace(data=q_new) if hasattr(tr, "replace") else q_new
+    return p_s_new, out
+
+
+class SigmaLayers(NamedTuple):
+    """Pure-sigma layer masses ``dp_k = p_s * dsigma_k`` as the minimal
+    vertical coordinate the water/dry-mass helpers above need
+    (``layer_thickness_dp`` and the top-interface pressure).  The compiled
+    cube / lat-lon column lanes carry only ``dsigma`` and use exactly these
+    layer masses for every other water budget (moisture fixer, borrow,
+    ledger), so the dry-mass convention there is built on the same ones.
+    The top interface is ``p_s * (1 - sum(dsigma))`` so ``p_top + sum dp ==
+    p_s`` holds as on every coordinate."""
+    dsigma: jax.Array
+
+    def layer_thickness_dp(self, p_s):
+        return p_s[..., None] * self.dsigma
+
+    def pressure_at_half(self, p_s):
+        top = 1.0 - jnp.sum(self.dsigma)
+        half = jnp.concatenate([top[None], top + jnp.cumsum(self.dsigma)])
+        return p_s[..., None] * half
+
+
+def global_dry_mass(p_s, tracers, sigma_coord, grid, owned_mask=None, *,
+                    water_names=WATER_MASS_SPECIES):
+    """``∫ dry surface pressure dA`` [Pa m^2] (fp64 accumulator): the
+    integral the dry-mass fixers anchor (water species per
+    :data:`WATER_MASS_SPECIES`; ``tracers=None`` is a dry run)."""
+    return global_area_sum(dry_surface_pressure(p_s, tracers, sigma_coord,
+                                                water_names=water_names),
+                           grid, owned_mask=owned_mask)
+
+
+def fix_ps_dry_mass_target(p_s, tracers, target_dry_mass, grid, sigma_coord,
+                           owned_mask=None, *, water_names=WATER_MASS_SPECIES):
+    """Target-anchored DRY-mass fixer on raw arrays: the dry twin of
+    :func:`fix_ps_mass_target` (user decision 2026-09-28, the FV3/IFS/CAM
+    convention; review 2026-10-10 F13 for the compiled/training lanes).
+
+    One uniform ``p_s`` correction returns ``∫ dry_surface_pressure dA`` to
+    ``target_dry_mass``; every tracer is re-weighted onto the new layer
+    masses (:func:`shift_ps_keep_tracer_mass`) so the added or removed mass
+    is dry air and each tracer's column mass is untouched.  A fixer on the
+    TOTAL ``p_s`` instead puts precipitated water straight back as dry air.
+    Returns ``(p_s_new, tracers_new)``.  ``owned_mask`` as in
+    :func:`global_area_sum`; the reduction's VJP allreduces the cotangent
+    (the correction is broadcast to every cell)."""
+    mass_now = global_area_sum(
+        dry_surface_pressure(p_s, tracers, sigma_coord, water_names=water_names), grid,
+        owned_mask=owned_mask, differentiable_broadcast=True)
+    correction = (target_dry_mass - mass_now) / _total_area(grid)
+    return shift_ps_keep_tracer_mass(p_s, tracers, sigma_coord, correction)
 
 
 def fix_total_water(
@@ -1200,7 +1664,8 @@ def fix_total_water(
     """
     total_q = sum(tracers[n] for n in water_names if n in tracers)
     current = compute_global_moisture(total_q, p_s, dsigma, grid)
-    scale = jnp.where(current > _tiny(current), target_total_water / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_total_water / jnp.where(_live, current, 1.0), 1.0)
 
     result = dict(tracers)
     for name in water_names:
@@ -1564,6 +2029,135 @@ def compute_conservation_diagnostics(
 
 
 # ==============================================================================
+# Grid-agnostic dycore total-energy fixer (CAM ``check_energy_fix`` analogue)
+# ==============================================================================
+
+def dycore_column_energy(T, ke, dp, phis, p_s) -> jax.Array:
+    """Column total energy [J/m^2] the dycore energy fixer conserves.
+
+        E = sum_k (c_pd*T_k + KE_k) * dp_k / g  +  phis * p_s / g
+
+    CAM's ``check_energy`` ``te`` (enthalpy + kinetic energy + surface
+    geopotential, the quantity a hydrostatic constant-``p_top`` column
+    conserves) WITHOUT the latent water terms: a dycore water error belongs to
+    the water fixers and must not be turned into heat (vote 2026-10-10, F15).
+    ``ke`` is the lane's own per-level kinetic energy [J/kg] (TRiSK cell KE on
+    the Voronoi lane, ``0.5*(u^2+v^2)`` of the cell-centre winds elsewhere);
+    ``dp`` the layer mass [Pa] (level axis last).  fp64 budget accumulator.
+    """
+    acc = conservation_accumulator()
+    c_pd = jnp.asarray(constants.c_pd, dtype=acc)
+    col = jnp.sum((c_pd * T.astype(acc) + ke.astype(acc)) * dp.astype(acc),
+                  axis=-1)
+    return (col + phis.astype(acc) * p_s.astype(acc)) / constants.g
+
+
+def energy_fixer_dT(e_before, e_after, mass) -> jax.Array:
+    """Uniform temperature increment [K] that returns a dynamics window's
+    global total-energy change as heat (CAM ``check_energy_fix``).
+
+    ``e_before``/``e_after`` are the GLOBAL area integrals [J] of
+    :func:`dycore_column_energy` at the start and end of the window and
+    ``mass`` the global air mass [kg] (``sum(dp)/g * area``) of the state the
+    increment is added to.  ``T += dT`` on every level of every column raises
+    that state's energy by exactly ``c_pd*dT*mass`` (``dp`` does not depend on
+    ``T``), so ``E(after + dT) == E(before)``.  Positive (warming) when the
+    dynamics lost energy, e.g. to damping.  Linear, so ``jax.grad`` is exact;
+    a lane under MPI reduces the three integrals with ``global_sum_mpi``.
+    """
+    return (e_before - e_after) / (constants.c_pd * mass)
+
+
+def gridded_energy_fixer_dT(pre, post, grid, sigma_coord,
+                            owned_mask=None, area=None, lid_work=None,
+                            ke=None, extra_deficit=None) -> jax.Array:
+    """:func:`energy_fixer_dT` for the structured lanes (lat-lon C-grid, cube
+    C-D grid), serial and distributed.
+
+    ``pre`` / ``post`` are the window's start / end as ``(T, u, v, p_s,
+    phis)`` cell-centre arrays (level axis last; ``u``/``v`` the cell-centre
+    winds the physics reads, KE = 0.5*(u^2+v^2), the duo-lane form, vote
+    F15b-V1).  The three global integrals go through ONE
+    :func:`batch_global_area_sums` call -- the reduction the lanes' own mass
+    fixers use (serial, MPI allreduce-SUM, lat-band / tile SPMD psum, cube
+    face GSPMD), all AD-safe.  ``owned_mask`` and ``area`` as for that call
+    (the owned-face MPI segment lane; the spectral lane's quadrature areas).
+    ``lid_work`` [J/m^2, per column]: the window's lid work on a moving-lid
+    column (``grids.vertical.as83_lid_window_work``), a physical boundary
+    exchange the fixer must keep: the target becomes ``E(pre) + W`` instead
+    of ``E(pre)``.  ``None`` (every fixed-lid lane) = unchanged.
+    ``ke``: optional ``(ke_pre, ke_post)`` per-level kinetic energies [J/kg]
+    replacing ``0.5*(u^2+v^2)`` -- the lane's own conserved form (the lat-lon
+    Arakawa-Suarez core's TRiSK face-weighted KE), so the fixer targets the
+    energy the dynamics conserves; ``None`` = the cell-centre form.
+    ``extra_deficit`` [J/m^2, per column]: energy the window lost outside
+    ``pre -> post`` (e.g. a KE change formed directly as
+    ``sum (K_a - K_b) dp/g``), added to the per-column deficit before the
+    global reduction so it is not rounded against the total E.
+    """
+    acc = conservation_accumulator()
+
+    def _col(T, u, v, p_s, phis, k=None):
+        ph = sigma_coord.pressure_at_half(p_s)
+        dp = ph[..., 1:] - ph[..., :-1]
+        e = dycore_column_energy(T, 0.5 * (u * u + v * v) if k is None else k,
+                                 dp, phis, p_s)
+        return e, jnp.sum(dp.astype(acc), axis=-1) / constants.g
+
+    k0, k1 = (None, None) if ke is None else ke
+    e0, _ = _col(*pre, k=k0)
+    e1, m1 = _col(*post, k=k1)
+    if lid_work is None and extra_deficit is None:
+        s0, s1, sm = batch_global_area_sums([e0, e1, m1], grid,
+                                            owned_mask=owned_mask, area=area)
+        return energy_fixer_dT(s0, s1, sm)
+    # per-column deficit + lid work BEFORE the global reduction, so a lid
+    # work below one ulp of the global E is not rounded away
+    d = e0 - e1
+    if lid_work is not None:
+        d = d + lid_work.astype(acc)
+    if extra_deficit is not None:
+        d = d + extra_deficit.astype(acc)
+    sd, sm = batch_global_area_sums(
+        [d, m1], grid, owned_mask=owned_mask, area=area)
+    return energy_fixer_dT(sd, 0.0, sm)
+
+
+def voronoi_energy_fixer_dT(state_pre, state_post, mesh, sigma_coord, area,
+                            sum_fn=None) -> jax.Array:
+    """:func:`energy_fixer_dT` for the MPAS hydrostatic lane (serial + MPI).
+
+    Column energy with the TRiSK cell kinetic energy the dycore itself
+    conserves (``kinetic_energy_cell_3d`` of the edge-normal ``u``).  ``area``
+    is the per-cell weight (owned-cell area under MPI, zero on halo cells) and
+    ``sum_fn`` the cross-rank reduction of the three local integrals
+    (``global_sum_mpi`` on the MPI lane, ``None`` serial).  Every weighted
+    cell's edges must hold valid winds (exchange the halo first under MPI).
+    """
+    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+    if state_pre.v is not None or state_post.v is not None:
+        raise ValueError(
+            "voronoi_energy_fixer_dT: the MPAS hydrostatic state carries "
+            "edge-normal u only (v=None); got a cell-wind state")
+    acc = conservation_accumulator()
+
+    def _col(s):
+        ph = sigma_coord.pressure_at_half(s.p_s.data)
+        dp = ph[..., 1:] - ph[..., :-1]
+        e = dycore_column_energy(s.T.data, kinetic_energy_cell_3d(s.u.data, mesh),
+                                 dp, s.phis.data, s.p_s.data)
+        return e, jnp.sum(dp.astype(acc), axis=-1) / constants.g
+
+    e0, _ = _col(state_pre)
+    e1, m1 = _col(state_post)
+    w = area.astype(acc)
+    tot = jnp.stack([jnp.sum(e0 * w), jnp.sum(e1 * w), jnp.sum(m1 * w)])
+    if sum_fn is not None:
+        tot = sum_fn(tot)
+    return energy_fixer_dT(tot[0], tot[1], tot[2])
+
+
+# ==============================================================================
 # Voronoi mesh conservation
 # ==============================================================================
 
@@ -1786,7 +2380,14 @@ def fix_energy_mpas(state_new, state_old, mesh, g=constants.g):
     E_old = KE_old + PE_old
 
     KE_target = jnp.maximum(E_old - PE_new, 0.0)
-    scale = jnp.where(KE_new > _TINY, jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _TINY
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     # ``scale`` is dimensionless — cast back so ``u`` keeps its storage dtype.
     scale = scale.astype(state_new.u.data.dtype)

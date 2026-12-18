@@ -40,7 +40,7 @@ import numpy as np
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+from legoesm.land.soil_grid import SoilGridConfig, exponential_root_fraction, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.richards import RichardsConfig
@@ -190,7 +190,8 @@ def build_pixel_config(pft: str, texture: str, freeze_thaw: bool,
             n_layers=n_layers, total_depth=soil_depth, growth_factor=1.5),
         hydraulics=SoilHydraulicsConfig(**SOIL_TEXTURE_VG[texture]),
         thermal=SoilThermalConfig(enable_freeze_thaw=freeze_thaw),
-        richards=RichardsConfig(),
+        # Land tables were calibrated with the drainage limiter at 0.5 (#862).
+        richards=RichardsConfig(fc_drain_saturation=0.5),
         carbon=carbon,
         stomata=StomataConfig(
             enabled=True, stomata_model="ball_berry",
@@ -235,8 +236,7 @@ def run_pixel(config: MultiLayerLandConfig, lat_deg: float, lon_deg: float,
 
     grid = make_soil_grid(config.soil_grid)
     # Root density weights (scalar-param path, matches step_multilayer_land).
-    root_frac = jnp.exp(-grid.z_node / config.root_depth)
-    root_frac = root_frac / jnp.sum(root_frac)
+    root_frac = exponential_root_fraction(grid.z_interface, config.root_depth)
     theta_wp = config.theta_wp
     theta_fc = config.theta_fc
     beta_min = config.beta_min

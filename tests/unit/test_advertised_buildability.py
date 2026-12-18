@@ -38,6 +38,7 @@ CONVECTION_LITERALS = (
 MICROPHYSICS_LITERALS = (
     "none", "kessler", "sundqvist", "seifert_beheng",
     "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
+    "icon_graupel", "icon_aes_graupel",
 )
 TURBULENCE_LITERALS = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
@@ -59,11 +60,17 @@ EXPECTED_UNSUPPORTED_MICROPHYSICS = frozenset({"p3", "ml_emulator"})
 
 
 def _cfg(**physics) -> ExperimentConfig:
-    """Minimal strict-valid ExperimentConfig with physics overrides."""
+    """Minimal strict-valid ExperimentConfig with physics overrides.
+
+    Cube fv3_duo is a compiled-PhysicsPipeline lane for validate_strict and
+    the resolvers below; its ModelDriver runs dry (component_factory refuses
+    active physics there), so section 1 certifies validate + resolve only.
+    """
     config = ExperimentConfig(
         grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=5),
         dycore=DycoreConfig(
-            model_type="hydrostatic", discretization="cdgrid",
+            energy_fixer=False,  # explicit opt-out: pins pre-fixer numerics (F15b vote V5)
+            model_type="hydrostatic", discretization="fv3_duo",
         ),
         **physics,
     )
@@ -79,7 +86,16 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
 
     @pytest.mark.parametrize("scheme", CONVECTION_LITERALS)
     def test_convection(self, scheme):
-        config = _cfg(convection=scheme)
+        if scheme == "zhang_mcfarlane":  # CMT dropped on the pipeline (P1)
+            with pytest.raises(ValueError, match="momentum transport"):
+                _cfg(convection=scheme)
+            return
+        if scheme == "tiedtke":  # WRF port reads the turbulence lags (V21)
+            with pytest.raises(ValueError, match="turbulence='none'"):
+                _cfg(convection=scheme)
+            config = _cfg(convection=scheme, turbulence="louis")
+        else:
+            config = _cfg(convection=scheme)
         if scheme in _PIPELINE_UNSUPPORTED_CONVECTION:
             with pytest.raises(NotImplementedError, match="bridge"):
                 _resolve_convection(config)
@@ -89,7 +105,8 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
 
     @pytest.mark.parametrize("scheme", MICROPHYSICS_LITERALS)
     def test_microphysics(self, scheme):
-        config = _cfg(microphysics=scheme)
+        config = _cfg(microphysics=scheme, **(
+            {"morrison_warm_rain_scheme": "kk2000"} if scheme == "morrison" else {}))
         if scheme == "none":
             assert _resolve_microphysics(config) == (None, None)
         elif scheme in _PIPELINE_UNSUPPORTED_MICROPHYSICS:
@@ -174,7 +191,7 @@ class TestDataDrivenRowsBuildable:
         nlev = 8
         config = ExperimentConfig(
             grid=GridConfig(grid_type="gaussian", resolution=8, nlev=nlev),
-            dycore=DycoreConfig(model_type=model_type, discretization=disc),
+            dycore=DycoreConfig(energy_fixer=False, model_type=model_type, discretization=disc),
         )
         grid, sigma = _gaussian_grid_and_sigma(nlev)
         model = create_atmosphere_dycore(config, grid, sigma)
@@ -192,6 +209,7 @@ class TestDataDrivenRowsBuildable:
         config = ExperimentConfig(
             grid=GridConfig(grid_type="gaussian", resolution=8, nlev=nlev),
             dycore=DycoreConfig(
+                energy_fixer=False,  # explicit opt-out: pins pre-fixer numerics (F15b vote V5)
                 model_type="hydrostatic", discretization="u_cast",
             ),
         )

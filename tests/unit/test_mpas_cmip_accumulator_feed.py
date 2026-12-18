@@ -334,6 +334,64 @@ def test_driver_helper_feeds_via_reconstruct(mesh):
     np.testing.assert_allclose(out["field_2d_pr"], 2.0e-5, rtol=1e-9)
 
 
+def test_native_feed_zonal_bands_are_area_weighted(mesh):
+    """#2905: the MPAS native feed weights each zonal band by ``cell_area``.
+    The lowest-level T is a per-cell pattern uncorrelated with latitude, so a
+    cell-count band mean differs from the area mean the test expects."""
+    dc, sigma_full, _ = _make_collector(mesh, cmip_output=False)
+    f = _synthetic_cell_fields(mesh, sigma_full)
+    n = int(mesh.nCells)
+    T = f["T"].copy()
+    T[:, -1] = 280.0 + 10.0 * np.sin(7.0 * np.arange(n))
+    area = np.asarray(mesh.areaCell, dtype=np.float64)
+    u_east, v_north = reconstruct_cell_velocity(f["u_edge"], mesh)
+    assert dc.feed_cmip_accumulators_native(
+        day=15.0, T=T, p_s=f["p_s"], lat_deg=f["lat_deg"], cell_area=area,
+        q_v=f["q_v"], u_east=np.asarray(u_east),
+        v_north=np.asarray(v_north), phis=f["phis"])
+    got = dc.monthly_accum.finalize(min_sample_fraction=0)["zonal_T_low"][0]
+
+    acc = dc.monthly_accum
+    band = np.clip(np.digitize(f["lat_deg"], acc.lat_edges) - 1,
+                   0, acc.n_lat_bins - 1)
+    want = np.full(acc.n_lat_bins, np.nan)
+    count_mean = np.full(acc.n_lat_bins, np.nan)
+    for b in np.unique(band):
+        m = band == b
+        want[b] = np.sum(area[m] * T[m, -1]) / np.sum(area[m])
+        count_mean[b] = np.mean(T[m, -1])
+    ok = np.isfinite(want)
+    np.testing.assert_allclose(got[ok], want[ok], rtol=1e-12)
+    # Non-vacuity: the mesh's unequal areas move at least one band mean.
+    assert np.nanmax(np.abs(want - count_mean)) > 1e-3
+
+
+def test_driver_native_kwargs_carry_cell_area(mesh):
+    """#2905: the MPAS driver hands ``areaCell`` to the native feed next to
+    the cell latitudes (same cells, same order)."""
+    from legoesm.driver.model_driver import ModelDriver
+
+    dc, sigma_full, _ = _make_collector(mesh, cmip_output=False)
+    f = _synthetic_cell_fields(mesh, sigma_full)
+
+    def _field(a):
+        return types.SimpleNamespace(data=np.asarray(a))
+
+    fake = types.SimpleNamespace(
+        diagnostics=dc, grid=mesh, model=None,
+        _column_model=lambda: None,
+        state=types.SimpleNamespace(
+            u=_field(f["u_edge"]), v=None,   # edge-normal wind form
+            T=_field(f["T"]), p_s=_field(f["p_s"]),
+            phis=_field(f["phis"]), tracers={"q_v": _field(f["q_v"])}),
+    )
+    _as_driver(fake)
+    kw = ModelDriver._mpas_cmip_native_kwargs(fake, 15.0, dc)
+    np.testing.assert_array_equal(kw["cell_area"], np.asarray(mesh.areaCell))
+    np.testing.assert_array_equal(kw["lat_deg"],
+                                  np.degrees(np.asarray(mesh.latCell)))
+
+
 def test_driver_helper_dry_run_no_precip(mesh):
     """No ``_sfc_diag`` precip slot -> feed still populates tas/ps (no pr)."""
     from legoesm.driver.model_driver import ModelDriver
@@ -722,8 +780,8 @@ def test_finalize_writes_cmor_netcdf(mesh, tmp_path):
 
 
 def test_driver_finalize_mpas_cmip(mesh, tmp_path):
-    """`ModelDriver._finalize_mpas_cmip` writes the CMOR NetCDF and marks the
-    terminal sidecar suppressed (mirrors the compiled finalizer)."""
+    """`ModelDriver._finalize_mpas_cmip` writes the CMOR NetCDF for a month
+    completed before the run's final day."""
     pytest.importorskip("netCDF4")
     from legoesm.driver.model_driver import ModelDriver
     dc, sigma_full, _ = _make_collector(mesh, output_dir=str(tmp_path))
@@ -732,32 +790,40 @@ def test_driver_finalize_mpas_cmip(mesh, tmp_path):
         dc.feed_cmip_accumulators_native(
             day=d, T=f["T"], p_s=f["p_s"], lat_deg=f["lat_deg"], precip=f["precip"])
     fake = types.SimpleNamespace(diagnostics=dc, _mpi_rank=None)
-    ModelDriver._finalize_mpas_cmip(fake)
-    assert fake._suppress_cmor_sidecar is True
+    # Day 31.0 is 1 February: January is complete and gets written.
+    ModelDriver._finalize_mpas_cmip(fake, final_day=31.0)
     ncs = list((tmp_path / "cmor").rglob("*.nc"))
     assert ncs and all(p.stat().st_size > 0 for p in ncs)
+    assert any("tas" in p.name for p in ncs)
 
 
-def test_driver_finalize_retires_exact_cadence_sidecar(mesh, tmp_path):
+def test_driver_finalize_rewrites_exact_cadence_sidecar(mesh, tmp_path):
     """Exact-checkpoint-cadence completion: a same-day sidecar already written
-    by the in-loop periodic checkpoint is RETIRED after a successful finalize
-    (else a run-extending restart would restore + re-append it)."""
+    by the in-loop periodic checkpoint is RE-WRITTEN from the drained state, so
+    it carries only the withheld in-progress month (#2866) — never the written
+    one (a run-extending restart would re-append it)."""
     pytest.importorskip("netCDF4")
     from legoesm.driver.model_driver import ModelDriver
     dc, sigma_full, _ = _make_collector(mesh, output_dir=str(tmp_path))
     f = _synthetic_cell_fields(mesh, sigma_full)
-    dc.feed_cmip_accumulators_native(
-        day=25.0, T=f["T"], p_s=f["p_s"], lat_deg=f["lat_deg"], precip=f["precip"])
-    # Simulate the periodic checkpoint's same-day sidecar (day 25 -> 0025).
-    stale = tmp_path / "cmor_accum_day_0025.npz"
+    for d in (25.0, 31.0):                    # 26 January, 1 February
+        dc.feed_cmip_accumulators_native(
+            day=d, T=f["T"], p_s=f["p_s"], lat_deg=f["lat_deg"],
+            precip=f["precip"])
+    # Simulate the periodic checkpoint's same-day sidecar (day 31 -> 0031).
+    stale = tmp_path / "cmor_accum_day_0031.npz"
     dc.save_cmor_accumulators(stale)
-    assert stale.exists()
+    assert {k for k in dc._spatial_monthly._data_2d} == {(0, 1), (0, 2)}
 
     fake = types.SimpleNamespace(
         diagnostics=dc, _mpi_rank=None, _output_dir=tmp_path)
-    ModelDriver._finalize_mpas_cmip(fake, final_day=25.0)
-    assert fake._suppress_cmor_sidecar is True
-    assert not stale.exists(), "terminal sidecar was not retired"
+    fake._save_cmor_accumulator_sidecar = types.MethodType(
+        ModelDriver._save_cmor_accumulator_sidecar, fake)
+    ModelDriver._finalize_mpas_cmip(fake, final_day=31.0)
+    assert stale.exists(), "terminal sidecar must be kept for extension"
+    dc2, _, _ = _make_collector(mesh, output_dir=str(tmp_path / "ext"))
+    assert dc2.load_cmor_accumulators(stale) is True
+    assert set(dc2._spatial_monthly._data_2d) == {(0, 2)}
     ncs = list((tmp_path / "cmor").rglob("*.nc"))
     assert ncs and all(p.stat().st_size > 0 for p in ncs)
 
@@ -768,8 +834,7 @@ def test_driver_finalize_mpas_cmip_noop_without_writer(mesh):
     dc, _, _ = _make_collector(mesh, monthly_means=True, cmip_output=False)
     assert dc.cf_writer is None
     fake = types.SimpleNamespace(diagnostics=dc, _mpi_rank=None)
-    ModelDriver._finalize_mpas_cmip(fake)          # must not raise
-    assert getattr(fake, "_suppress_cmor_sidecar", False) is False
+    ModelDriver._finalize_mpas_cmip(fake, final_day=31.0)   # must not raise
 
 
 def _stub_mpi_bcast(monkeypatch, value):
@@ -793,7 +858,7 @@ def _stub_mpi_bcast(monkeypatch, value):
 def test_multi_rank_cmor_request_is_refused_not_warned(monkeypatch):
     """#1545: asking for CMOR output on a lane that cannot produce it must
     FAIL BEFORE ANY TIME STEPPING, not complete and write empty files hours
-    later. (Not at `setup()` — the call sits at the top of `_run_mpas`, before
+    later. (Not at `setup()` — the call sits at the top of `_run_column`, before
     its first collective and before the loop, which is what costs GPU-hours.)
 
     Since #1517 the multi-rank Voronoi CELL PARTITION *is* feedable, so this
@@ -850,15 +915,15 @@ def test_empty_cmor_override_requires_exact_1(monkeypatch, value, should_raise):
 
 
 def test_run_mpas_actually_calls_the_guard():
-    """Name the symbol that RUNS: the guard is worthless if `_run_mpas` stops
+    """Name the symbol that RUNS: the guard is worthless if `_run_column` stops
     calling it. Fails if the call is deleted from the method that executes."""
     import inspect
 
     from legoesm.driver.model_driver import ModelDriver
 
-    src = inspect.getsource(ModelDriver._run_mpas)
+    src = inspect.getsource(ModelDriver._run_column)
     assert "_require_mpas_cmip_feed_supported(" in src, (
-        "_run_mpas no longer invokes the #1545 empty-CMOR refusal")
+        "_run_column no longer invokes the #1545 empty-CMOR refusal")
 
 
 def test_override_is_agreed_across_ranks_not_read_per_rank(monkeypatch):
@@ -941,3 +1006,31 @@ def test_wap_is_published_and_closes_continuity(mesh):
     ModelDriver._feed_mpas_cmip_accumulators(fake, day=15.0)
     out = dc._spatial_monthly.finalize(min_sample_fraction=0)
     assert "field_3d_wap" in out, sorted(k for k in out if k.startswith("field_3d"))
+
+
+def test_plev19_shared_bracket_is_bit_identical(mesh):
+    dc, sigma_full, _ = _make_collector(mesh)
+    rng = np.random.default_rng(0)
+    n = int(mesh.nCells)
+    p_s = 5.0e4 + 5.0e4 * rng.random(n)
+    br = dc._plev19_bracket(p_s)
+    for _ in range(3):
+        field = rng.standard_normal((n, NLEV))
+        np.testing.assert_array_equal(dc._interp_to_plev19(field, p_s, br),
+                                      dc._interp_to_plev19(field, p_s))
+
+
+def test_feed_computes_the_plev19_bracket_once_per_sample(mesh, monkeypatch):
+    dc, sigma_full, _ = _make_collector(mesh)
+    f = _synthetic_cell_fields(mesh, sigma_full)
+    u_east, v_north = reconstruct_cell_velocity(f["u_edge"], mesh)
+    calls = []
+    orig = dc._plev19_bracket
+    monkeypatch.setattr(dc, "_plev19_bracket",
+                        lambda p_s: calls.append(1) or orig(p_s))
+    dc.feed_cmip_accumulators_native(
+        day=15.0, T=f["T"], p_s=f["p_s"], lat_deg=f["lat_deg"],
+        q_v=f["q_v"], u_east=np.asarray(u_east), v_north=np.asarray(v_north),
+        precip=f["precip"], phis=f["phis"],
+    )
+    assert len(calls) == 1

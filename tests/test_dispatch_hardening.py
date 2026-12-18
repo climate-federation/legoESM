@@ -135,10 +135,42 @@ def discover_hardened_dispatchers() -> tuple[set[tuple[str, str]], list[str]]:
 # justification) only when a dispatcher is intentionally renamed/removed.
 BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("packages/core/legoesm/grids/vertical.py", "vertical_advection_tracer"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "mpas_tracer_tendencies"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_latlon_cgrid.py",
+         "latlon_tracer_tendencies"),
+        # KPP boundary-layer structure ("legacy" | "cvmix"): an unknown value
+        # must raise, never run the legacy structure silently.
+        ("packages/ocean/legoesm/ocean/physics/vertical_mixing/kpp.py",
+         "_boundary_layer_depth"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/tracer_transport_spectral.py", "tracer_tendencies_spectral"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/tracer_transport_latlon.py", "tracer_tendencies_latlon"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/tracer_transport_mpas.py", "tracer_advection_tendency"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/shared/tracer_transport.py", "tracer_tendencies"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/spectral_pe.py", "spectral_pe_tendencies"),
+        # RRTMGP gas-table set: an unknown name must raise, never fall back
+        # to the reduced tables.
+        ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
+         "gas_table_files"),
+        # CAM6 cloud ice/liquid selectors must reject unknown table names.
+        ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
+         "_build_optics_and_vmr"),
+        # SI3 aEVP lateral boundary: an unknown north_fold / lbc point type
+        # must raise, never fall back to the doubly periodic halo.
+        ("packages/ice/legoesm/ice/dynamics.py", "_si3_halo"),
+        ("packages/ice/legoesm/ice/dynamics.py", "si3_orca_f_pivot_halo"),
+        # Richards post-solve psi update: retention curve -> shift (PDI/Lu) or
+        # exact reset; an unknown curve must raise, never pick one silently.
+        ("packages/land/legoesm/land/richards.py", "solve_richards"),
+        # SI3 column port release selector ("5.0.1" | "5.0.2"): an unknown
+        # release must raise, never run the other release's order silently.
+        ("packages/ice/legoesm/ice/bitz_lipscomb.py", "_check_nemo_version"),
+        # Distributed PCG preconditioner selection ("jacobi" | "poly"):
+        # an unknown name must raise, never fall back to Jacobi.
+        ("packages/ocean/legoesm/ocean/dynamics/barotropic_implicit_mpas.py", "barotropic_implicit_mpas"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/__init__.py", "create_model"),
         # kt whitelist: an unvalidated 6*kt^2 tile count must raise, not
         # silently replicate the global state per device (#1360).
-        ("packages/core/legoesm/parallel/tiled_production_cdgrid.py", "_validate_tiled_step_factory_args"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/__init__.py", "get_solver_class"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/__init__.py", "resolve_solver_name"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/les/compressible_euler_plane.py", "plane_compressible_euler_slow_tendencies"),
@@ -147,8 +179,19 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # MPAS atm dycore pv_scheme guards (hardened 2026-06-22; previously a
         # bare ``else`` silently fell back to the energy-conserving PV flux).
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/compressible_euler_mpas.py", "mpas_compressible_euler_slow_tendencies"),
-        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "mpas_hydrostatic_tendencies"),
-        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/shallow_water_mpas.py", "mpas_shallow_water_tendencies"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "mpas_legacy_pe_tendencies"),
+        # MPAS prescribed-wind transport: an unknown horizontal_scheme must
+        # raise, never fall back to the centred two-cell average.
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/tracer_transport_mpas.py",
+         "validate_tracer_transport_mpas_config"),
+        # Vertical-filter form selection: a misspelled tracer name raises even
+        # with the filter off, never sits silently unused.
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "validate_vert4_flux_form_tracers"),
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/shallow_water_generic.py", "mpas_sw_operators"),
+        # Lat-lon vertical T transport: an unknown scheme, or "sb" where it
+        # would run inert (as83 / sigma), raises.
+        ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_generic.py",
+         "_check_latlon_vert_scheme"),
         ("packages/atmosphere/legoesm/atmosphere/physics/clouds/cloud_fraction.py", "compute_cloud_properties"),
         ("packages/atmosphere/legoesm/atmosphere/physics/combined.py", "make_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/dca.py", "dca_convection"),
@@ -159,30 +202,51 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # physical Sundqvist-1978 autoconversion on the plume q_c_u); a typo must
         # raise, not silently run the wrong precip physics.
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/bechtold.py", "bechtold_convection"),
-        ("packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py", "tiedtke_convection"),
+        # faithful IFS shallow closure: unknown no-supply mode must raise
+        # (moved with #2253's mode from the removed reduced chain's
+        # _ifs_closure.shallow_closure into the CUMASTRN port's entry)
+        ("packages/atmosphere/legoesm/atmosphere/physics/convection/_ifs_cumastrn.py", "cumastrn"),
+        # (tiedtke.py::tiedtke_convection removed 2026-11-03: its guard was the
+        # surrogate's precip_split_scheme selector; the WRF Tiedtke port that
+        # replaced it has no scheme selector to dispatch on.)
+        # Kain-Fritsch implementation selector ("smooth" | "wrf_kfeta", PR
+        # #2249): a typo must raise, not silently run the surrogate.
+        ("packages/atmosphere/legoesm/atmosphere/physics/convection/kain_fritsch.py", "kain_fritsch_convection"),
+        # ZM land-fraction policy ("required" | "none"): a typo must raise, not
+        # silently run every column with ocean coefficients.
+        ("packages/atmosphere/legoesm/atmosphere/physics/convection/zhang_mcfarlane.py", "zhang_mcfarlane_convection"),
         # Renamed _get_gwd_fn -> get_gwd_fn (private-import promotion,
         # 2026-06-10); the unknown-scheme raise itself is unchanged.
         ("packages/atmosphere/legoesm/atmosphere/physics/gravity_wave_drag/integration.py", "get_gwd_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/gravity_wave_drag/integration.py", "make_gwd_physics"),
+        # PhysicsConfig.gradient: an unknown backward kernel / treatment (and
+        # module / site / carry) raises at build time on the static config.
+        ("packages/atmosphere/legoesm/atmosphere/physics/gradient.py", "validate_physics_gradient"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/gradient.py", "apply_kernel_backward"),
         # Aerosol -> cloud-droplet activation scheme selector (proxy vs ARG2000);
         # a typo'd scheme must raise, not silently run different activation.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/arg_activation.py", "activated_nc_field"),
+        # ICON graupel saturation-pressure coefficient set (1 | 2): an unknown
+        # value must raise (ICON finish()es), never fall back to set 1.
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_graupel.py", "icon_graupel_coefficients"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "_get_microphysics_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "make_microphysics_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py", "morrison_microphysics"),
-        # thompson snow_scheme guard (hardened 2026-06-22; previously a bare
-        # ``else`` silently used the bulk power-law fall speed on a typo).
-        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/thompson.py", "thompson_microphysics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/integration.py", "_get_radiation_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/integration.py", "make_radiation_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/optics.py", "optics_factory"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "get_turbulence_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "make_turbulence_physics"),
+        # MPAS split ice-tile law selector (#1320 stage 2): a typo must raise.
+        ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "_make_mpas_turbulence"),
         # CLUBB cloud_source selector (native ADG1-PDF vs shared grid-scale saturation;
         # the D9 forced-shared control). A typo must raise, not silently run the PDF cloud.
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py", "diagnose_cloud_and_buoyancy"),
         ("packages/atmosphere/legoesm/atmosphere/forcing/scm/scm.py", "__init__"),
         ("packages/core/legoesm/core/bulk_flux.py", "validate_bulk_scheme"),
+        # Latent heat a surface scheme charged (thermo.charged_latent_heat):
+        # an unknown scheme must raise, never fall back to one family.
+        ("packages/core/legoesm/thermo.py", "charged_latent_heat"),
         # Stable-regime MOST stability-function dispatch (stability_scheme):
         # the validator + the shared stable-branch dispatch twins (grow-only
         # lock so a silent-Dyer fallback can't be reintroduced).  2026-08-02:
@@ -195,6 +259,8 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/core/legoesm/core/bulk_flux.py", "validate_stability_scheme"),
         ("packages/core/legoesm/core/bulk_flux.py", "_stable_psi_m"),
         ("packages/core/legoesm/core/bulk_flux.py", "_stable_psi_h"),
+        # Unstable-regime MOST form selector (unstable_scheme): unknown raises.
+        ("packages/core/legoesm/core/bulk_flux.py", "validate_unstable_scheme"),
         ("packages/core/legoesm/core/tracers.py", "index"),
         ("packages/core/legoesm/grids/capability.py", "instantiate"),
         ("packages/core/legoesm/grids/capability.py", "validate_runtime"),
@@ -206,7 +272,8 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/core/legoesm/grids/factory.py", "create_grid"),
         ("packages/core/legoesm/grids/factory.py", "create_regional_grid"),
         ("packages/core/legoesm/grids/halo.py", "set_halo_backend"),
-        ("packages/core/legoesm/parallel/device_config.py", "get_optimal_mesh"),
+        # parallel/device_config.py::get_optimal_mesh removed 2026-10 (ponytail
+        # #12): deleted with the function; it had zero non-test callers.
         ("packages/core/legoesm/parallel/halo_exchange_voronoi.py", "exchange_local_simulated"),
         ("packages/core/legoesm/parallel/runtime.py", "halo_exchange"),
         ("packages/core/legoesm/parallel/voronoi_mpi.py", "gather_voronoi_field"),
@@ -221,12 +288,20 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # 'voronoi' was special-cased and mpas/icosahedral fell through to the
         # cubed_sphere ladder returning an unsafe dt, and an unknown grid_type
         # silently used the ladder).
+        # Coupled MPAS ocean vertical mixing (None | kpp | tke): an unknown
+        # value must raise, never run the lane's KPP default silently.
+        ("packages/coupler/legoesm/driver/coupled_esm_driver.py",
+         "_init_mpas_dynamic_ocean"),
         ("packages/coupler/legoesm/driver/rce_dt.py", "auto_dt_rce"),
         ("packages/coupler/legoesm/driver/kernel_registry.py", "resolve_kernel"),
         ("packages/coupler/legoesm/driver/physics_pipeline.py", "_resolve_physics_parameterization"),
         ("packages/coupler/legoesm/driver/physics_pipeline.py", "build_physics_pipeline"),
+        # MPAS column lane sea_ice_albedo_scheme ("constant" | "maykut_untersteiner").
+        ("packages/coupler/legoesm/driver/model_driver.py", "_run_column"),
         ("packages/ice/legoesm/ice/sea_ice.py", "_bulk_flux_dispatch"),
         ("packages/ice/legoesm/ice/sea_ice.py", "step_sea_ice"),
+        ("packages/ice/legoesm/ice/sea_ice.py", "_closing_rate_from_velocity"),
+        ("packages/ice/legoesm/ice/sea_ice.py", "_ocean_to_ice_heat_flux"),
         ("packages/ice/legoesm/ice/shortwave.py", "compute_ice_sw"),
         ("packages/land/legoesm/land/carbon/carbon_cycle.py", "step_carbon"),
         # The multilayer-land bulk dispatch moved into the pluggable surface
@@ -236,7 +311,14 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # the code.
         ("packages/land/legoesm/land/surface_scheme/simple_seb.py",
          "compute_simple_seb_fluxes"),
-        ("packages/land/legoesm/land/slab_land.py", "step_land"),
+        # 642481601 moved step_land's body (surface_scheme + runoff_scheme
+        # raises) into step_land_with_diagnostics; step_land now only
+        # delegates to it, so the guards live there.
+        ("packages/land/legoesm/land/slab_land.py", "step_land_with_diagnostics"),
+        # The two-leaf canopy branch carries its own runoff_scheme raise.
+        ("packages/land/legoesm/land/slab_land.py", "_step_land_canopy"),
+        # Multilayer-land snowpack dispatch (bulk|layered), 2026-09-26.
+        ("packages/land/legoesm/land/multilayer_land.py", "_step_multilayer_land_impl"),
         # Two-leaf canopy stomatal-model dispatch (ball_berry|medlyn): hardened
         # 2026-07-08 during the stomata consolidation — a bare ``else`` used to
         # silently run Ball-Berry on any typo. Guarded at BOTH ends: a fail-early
@@ -270,6 +352,10 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # bare ``else: # PM``, so a typo silently runs Penman-Monteith. Guarded
         # at the config validator AND at the solver entry (direct-call path).
         ("packages/land/legoesm/land/canopy/solver.py", "solve_canopy_closure"),
+        # Two-leaf canopy shortwave dispatch (ryu|two_stream), 2026-11-17:
+        # CanopyConfig.validate (above) at setup and the surface-scheme call site.
+        ("packages/land/legoesm/land/surface_scheme/two_leaf_canopy.py",
+         "compute_two_leaf_canopy_fluxes"),
         # CLM-ML canopy-airspace turbulence dispatch (rsl_bonan|most): selects
         # whether the Harman & Finnigan roughness-sublayer correction is active.
         # An unknown value must raise, not fall through to the RSL default —
@@ -279,6 +365,15 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # above covers both canopy configs) and the applier itself.
         ("packages/land/legoesm/land/canopy/clm_ml_interface.py",
          "_apply_turbulence_scheme"),
+        # CLM-ML soil_resistance_scheme ("sl14" | "fixed"): a typo would silently
+        # run the fixed 2000 s/m (no soil-water response).  Guarded at the
+        # config validate() and in the stub builder.
+        ("packages/land/legoesm/land/canopy/clm_ml_interface.py", "_build_stubs"),
+        # SoilGridConfig.fill_depth_by ("dz_top" | "growth_factor"): a typo
+        # would silently keep the old top layer.
+        ("packages/land/legoesm/land/soil_grid.py", "make_soil_grid"),
+        # GenBE horizontal_scheme ("explicit" | "implicit_matern", #1819).
+        ("packages/ml/legoesm/da/gen_be.py", "__init__"),
         ("packages/ml/legoesm/ml/physics/model.py", "_validate_microphysics_scheme"),
         ("packages/ml/legoesm/ml/training.py", "create_optimizer"),
         ("packages/ml/legoesm/training/aimip_params.py", "make_aimip_classical_spectral_physics"),
@@ -329,6 +424,18 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/ocean/legoesm/ocean/dynamics/latlon_cgrid_operators.py", "pv_flux_al81_partial_cell"),
         ("packages/ocean/legoesm/ocean/dynamics/ocean_model.py", "__init__"),
         ("packages/ocean/legoesm/ocean/dynamics/ocean_model_latlon_cgrid.py", "_compute_advection_flux_div"),
+        # bbl_adv_option=2 (in-stage Campin-Goosse BBL) x tracer_time_integrator
+        # lane guard (S-42, docs/ocean/fidelity/nemo_branch_isomorphism_map.md):
+        # the in-stage BBL hook is built ONLY on the rk3_ws tracer lane, so a
+        # typo/mismatch on euler/ab2/rk3 used to resolve bbl_adv_option=2 and
+        # silently run NO boundary layer. Lock the guard so it can't be
+        # silently deleted; test_config_footguns.py exercises it directly.
+        # Also guards momentum_flux_scheme="nemo_up3" x momentum_time_integrator
+        # pairing (S-46/S-47, same map doc): NEMO's e3u(Kmm) face thickness for
+        # dyn_adv_up3 is wired only inside the rk3_ws stage program, so nemo_up3
+        # on any other integrator would silently run the legacy (measured
+        # first-order-wrong) face-thickness rule instead -- a pairing NEMO
+        # itself never runs. test_config_footguns.py exercises it directly.
         ("packages/ocean/legoesm/ocean/dynamics/ocean_model_latlon_cgrid.py", "_validate_config"),
         # outer_integrator dispatch (nemo_mlf P2, docs/ocean/fidelity/
         # nemo_mlf_step_transcription_spec.md §4/§7): a typo here would
@@ -343,7 +450,16 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # e3-weighting variant, and when paired with any operator other than
         # nemo_div_curl).
         ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "_bc_horizontal_viscosity"),
-        ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_mpas.py", "mpas_ocean_baroclinic_tendencies"),
+        # shortwave_scheme guard of the external (JRA55 bulk) surface forcing
+        ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "_bc_external_surface_forcing"),
+        # VORTEX round 5: after_ssh_form dispatch of the FIRST wzv call.  The
+        # RK3 and modified-leapfrog programs leave different things in NEMO's
+        # after-SSH slot when wzv reads it (stprk3.F90:225 against ssh_nxt),
+        # so an unknown form must raise rather than silently run one of them.
+        ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "nemo_qco_wzv_operands"),
+        # pv_scheme guard: pure-moved out of mpas_ocean_baroclinic_tendencies
+        # with the PV-flux block (shared ocean core plug-in), both paths call it.
+        ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_mpas.py", "mpas_ocean_pv_flux"),
         # (nemo_drag_r_from_speed_sq's internal legacy-rejection raise is not
         # scanner-shaped; the canonical unknown-scheme guard is the validator.)
         ("packages/ocean/legoesm/ocean/dynamics/ocean_tendency_common.py", "validate_bottom_drag_scheme"),
@@ -388,6 +504,7 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # defence — a typo would silently pick a different composition or run
         # the trigger on the post-explicit Kaa state.
         ("packages/ocean/legoesm/ocean/physics/vertical_mixing/k_profiles.py", "compute_vertical_K_profiles"),
+        ("packages/ocean/legoesm/ocean/dynamics/ocean_model_latlon_cgrid.py", "_nemo_ddm_literal"),
         # TKE surface-BC dispatch (surface_bc: veros_flux | nemo_dirichlet;
         # hardened 2026-07-16 with the NEMO nn_bc_surf=1 Dirichlet option — a
         # typo would silently run the Veros flux BC, a ~60x different surface

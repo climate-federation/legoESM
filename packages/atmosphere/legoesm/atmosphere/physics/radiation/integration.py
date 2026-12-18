@@ -12,11 +12,13 @@ Supported model types:
 
 from __future__ import annotations
 
+import functools
 import math
 from typing import Callable
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.core.field import Field
 from legoesm.core.state import (
@@ -61,6 +63,12 @@ from legoesm.atmosphere.physics.thermodynamics import (
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.atmosphere.physics.gradient import (
+    apply_stop_site,
+    require_default_gradient,
+    require_factory_scope,
+    require_gradient_targets,
+)
 
 
 # Briegleb (1992) clear-sky ocean-albedo formula constants + ice fallback (fixed).
@@ -70,6 +78,161 @@ _OCEAN_ALB_MU_EXP = 1.7
 _OCEAN_ALB_POLY = 0.15
 _OCEAN_ALB_ROOT1 = 0.1
 _ICE_ALBEDO_FALLBACK = 0.75
+# --- CESM2.1 coupler open-ocean albedo (cime5.6.47 drivers/mct/main/
+# seq_flux_mct.F90 L881-894; same Briegleb coefficients as above) ---
+# Diffuse albedo, both bands: namelist seq_flux_mct_albdif, default 0.06
+# (namelist_definition_drv.xml).  Public: the MPAS driver builds the daily
+# diffuse surface-albedo blend with it.
+OCEAN_ALBEDO_DIFFUSE_CESM = 0.06
+# Direct albedo CESM assigns when cos(zenith) <= 0 ("dark side of earth").
+_OCEAN_ALB_DARK_CESM = 1.0
+
+# --- prescribed (ERA5) radiative surface boundary condition ---------------
+# Minimum downwelling SW for trusting ERA5's implied surface albedo: below
+# this the sw_up/sw_down ratio is undefined (dark-sky noise) and the sun is
+# effectively down, so the model keeps its own albedo in those columns.
+_PRESCRIBED_ALBEDO_MIN_SW_DOWN_W_M2 = 1.0  # coeff-ok: owner-confirmed dark-sky threshold, not a tuned parameter
+# Floor on the prescribed upwelling LW before the fourth root: lw_up <= 0
+# would give a NaN (negative) or an unbounded gradient (zero) for T_rad.
+_PRESCRIBED_LW_UP_FLOOR_W_M2 = 1.0e-6  # coeff-ok: numerical floor far below instrument noise; only bounds the T^(1/4) gradient
+
+
+def resolve_prescribed_radiative_bc(forcing, radiation_config, ncol,
+                                    T_sfc_col, alb_col, emis_col):
+    """Apply a PRESCRIBED radiative surface boundary condition, per column.
+
+    Reads the optional traced forcing keys ``sfc_lw_up`` [W/m^2, up],
+    ``sfc_sw_up`` and ``sfc_sw_down`` [W/m^2] and returns
+    ``(T_sfc_col, alb_col, emis_col)`` — the surface temperature, albedo and
+    emissivity the radiation backend is handed — with:
+
+    * ``sfc_lw_up`` -> ``T_sfc_col = (max(LW_up, floor) / sigma_sb)**0.25``
+      and ``emis_col = 1.0``: with emissivity 1 the solver's upward LW is
+      sigma*T_rad^4, i.e. the prescribed flux (up to RRTMGP's band
+      truncation).  The TURBULENCE surface temperature is not touched: when
+      the radiative BC is prescribed the turbulent fluxes are prescribed too.
+    * ``sfc_sw_up`` + ``sfc_sw_down`` -> ``alb = clip(SW_up / SW_down, 0, 1)``
+      where ``SW_down >= _PRESCRIBED_ALBEDO_MIN_SW_DOWN_W_M2``; below it the
+      column keeps the albedo it would otherwise use (``alb_col`` — the
+      per-step or trained override — else the scheme's config scalar).
+
+    One shared resolver for every dycore's radiation factory, so the
+    boundary condition means the same thing on the spectral, hydrostatic
+    (lat-lon / cubed-sphere) and MPAS lanes.  Identity when the keys are
+    absent (``None`` values included).  Only rrtmgp and gray consume a
+    surface temperature / albedo; the gray backend takes no per-call
+    emissivity, so a gray emissivity != 1 with a prescribed LW is refused.
+    """
+    if forcing is None:
+        return T_sfc_col, alb_col, emis_col
+
+    def _col(x):
+        # scalars broadcast over the columns; (ncol,) / (n_lat, n_lon)
+        # fields flatten; anything else is a caller bug, named here
+        x = jnp.asarray(x)
+        if x.ndim == 0:
+            return jnp.broadcast_to(x, (ncol,))
+        if x.ndim > 2 or x.size != ncol:
+            raise ValueError(
+                "a prescribed radiative surface plane must be a scalar, "
+                f"(ncol,) or (n_lat, n_lon) with ncol={ncol}; got shape "
+                f"{tuple(x.shape)}.")
+        return x.reshape(ncol)
+
+    lw_up = forcing.get("sfc_lw_up")
+    sw_up = forcing.get("sfc_sw_up")
+    sw_dn = forcing.get("sfc_sw_down")
+    if lw_up is None and sw_up is None and sw_dn is None:
+        return T_sfc_col, alb_col, emis_col
+    if radiation_config.scheme not in ("rrtmgp", "gray"):
+        # simple_lw / mc3d take no surface temperature or albedo override,
+        # so the prescribed boundary condition would be silently ignored.
+        raise ValueError(
+            "prescribed radiative surface fluxes (sfc_lw_up / sfc_sw_up "
+            "/ sfc_sw_down) are only consumed by the rrtmgp and gray "
+            f"schemes; radiation scheme is {radiation_config.scheme!r}.")
+    if (sw_up is None) != (sw_dn is None):
+        raise ValueError(
+            "the prescribed surface shortwave boundary condition needs BOTH "
+            "'sfc_sw_up' and 'sfc_sw_down' in the radiation forcing; got "
+            f"only {'sfc_sw_up' if sw_up is not None else 'sfc_sw_down'!r}.")
+    if lw_up is not None:
+        _gray_e = radiation_config.gray.sfc_emissivity
+        try:
+            _gray_e_is_one = bool(np.all(np.asarray(_gray_e) == 1.0))
+        except (TypeError, jax.errors.TracerArrayConversionError):
+            _gray_e_is_one = False   # traced: cannot be shown to be 1
+        if radiation_config.scheme != "rrtmgp" and not _gray_e_is_one:
+            raise ValueError(
+                "forcing['sfc_lw_up'] prescribes the upwelling LW as "
+                "sigma*T_rad^4 (emissivity 1), but the gray radiation config "
+                f"has sfc_emissivity={_gray_e!r} and the gray backend takes "
+                "no per-call emissivity; set it to 1.0 or use rrtmgp.")
+        _lw = jnp.maximum(_col(lw_up), _PRESCRIBED_LW_UP_FLOOR_W_M2)
+        T_sfc_col = (_lw / constants.sigma_sb) ** 0.25  # coeff-ok: exact quartic root inverting sigma_sb*T^4
+        emis_col = 1.0  # coeff-ok: emissivity exactly 1 by construction
+    if sw_up is not None:
+        own = alb_col
+        if own is None:
+            own = (radiation_config.rrtmgp.sfc_albedo
+                   if radiation_config.scheme == "rrtmgp"
+                   else radiation_config.gray.sfc_albedo)
+        own_c = jnp.broadcast_to(jnp.asarray(own).reshape(-1), (ncol,))
+        _up = _col(sw_up)
+        _dn = _col(sw_dn)
+        alb_era5 = jnp.clip(
+            _up / jnp.maximum(_dn, _PRESCRIBED_ALBEDO_MIN_SW_DOWN_W_M2),
+            0.0, 1.0)  # coeff-ok: albedo is a dimensionless fraction in [0, 1]
+        # nan_to_num on the computed branch: jnp.where propagates NaN
+        # cotangents from the untaken branch.
+        alb_col = jnp.where(_dn >= _PRESCRIBED_ALBEDO_MIN_SW_DOWN_W_M2,
+                            jnp.nan_to_num(alb_era5, nan=0.0), own_c)
+    return T_sfc_col, alb_col, emis_col
+
+
+def resolve_land_radiative_bc(forcing, radiation_config, ncol,
+                              T_sfc_col, emis_col):
+    """Apply the land-coupled radiating surface, per column.
+
+    Reads the optional traced forcing pair ``T_sfc_rad`` [K] and
+    ``sfc_emissivity`` [1]: the area blend of the surface tiles' radiating
+    pairs, ``eps * sigma * T_sfc_rad**4 = sum_i f_i * eps_i * sigma *
+    T_rad_i**4`` with ``eps = sum_i f_i * eps_i`` (the coupler's tile-blend
+    rule, ``coupler/tile_fractions.py``).  The solver's upward LW
+    ``eps*sigma*T^4 + (1 - eps)*La`` is then the area sum of the tiles' own
+    grey-body LW, i.e. the LW the land balanced its energy with (tier-5
+    U11-1).  ``forcing["T_sfc"]`` stays the TURBULENT surface temperature.
+
+    Identity when both keys are absent.  Refuses one key without the other
+    (a half-applied blend) and a scheme that takes no per-column emissivity.
+    A prescribed ``sfc_lw_up`` applied afterwards still wins.
+    """
+    if forcing is None:
+        return T_sfc_col, emis_col
+    T_rad = forcing.get("T_sfc_rad")
+    eps = forcing.get("sfc_emissivity")
+    if T_rad is None and eps is None:
+        return T_sfc_col, emis_col
+    if (T_rad is None) != (eps is None):
+        raise ValueError(
+            "the land-coupled radiating surface needs BOTH 'T_sfc_rad' and "
+            "'sfc_emissivity' in the radiation forcing; got only "
+            f"{'T_sfc_rad' if T_rad is not None else 'sfc_emissivity'!r}.")
+    if radiation_config.scheme not in ("rrtmgp", "ecrad_ifs"):
+        raise ValueError(
+            "a per-column surface emissivity (forcing 'T_sfc_rad' / "
+            "'sfc_emissivity', the multilayer land's radiating surface) is "
+            "only consumed by the rrtmgp and ecrad_ifs schemes; radiation "
+            f"scheme is {radiation_config.scheme!r}, which would ignore it "
+            "and break the land LW energy closure.")
+    T_rad = jnp.asarray(T_rad)
+    eps = jnp.asarray(eps)
+    if T_rad.size != ncol or eps.size != ncol:
+        raise ValueError(
+            f"forcing 'T_sfc_rad' / 'sfc_emissivity' have {T_rad.size} / "
+            f"{eps.size} values but this grid has ncol={ncol} columns.")
+    return T_rad.reshape(ncol), eps.reshape(ncol)
+
 
 def _apply_T_sfc_override(T_sfc, override):
     """Apply a per-column ``T_sfc`` override over an arbitrary-shape T_sfc.
@@ -164,6 +327,11 @@ def _get_radiation_fn(config: RadiationConfig):
             "radiation scheme 'simple_lw' does not go through "
             "_get_radiation_fn; _call_radiation_backend handles it directly."
         )
+    elif config.scheme == "ecrad_ifs":
+        # Its own builder branch (between-call carry, RADHEATN every step).
+        raise ValueError(
+            "radiation scheme 'ecrad_ifs' does not go through "
+            "_get_radiation_fn; the hydrostatic/MPAS physics_fn handles it.")
     elif config.scheme == "rrtmgp":
         from legoesm.atmosphere.physics.radiation.rrtmgp_radiation import (
             rrtmgp_radiation,
@@ -276,6 +444,45 @@ def sam_ocean_albedo(
     return jnp.where(jnp.asarray(cos_zenith) > 0.0, a, 0.0)
 
 
+def cesm_ocean_albedo_direct(cos_zenith: jnp.ndarray) -> jnp.ndarray:
+    """CESM2.1 open-ocean DIRECT-beam albedo at the instantaneous cos(zenith).
+
+    Port of cime5.6.47 ``seq_flux_mct.F90`` L881-894 (``anidr = avsdr``)::
+
+        cosz > 0 : 0.026/(cosz**1.7 + 0.065)
+                   + 0.150*(cosz - 0.100)*(cosz - 0.500)*(cosz - 1.000)
+        else     : 1.0   (dark side of earth)
+
+    No clip (the [0.03, 0.40] clip and the 0.01 cosine floor of
+    ``surface_albedo.ocean_albedo`` are not in CESM).  The diffuse albedo is
+    the constant :data:`OCEAN_ALBEDO_DIFFUSE_CESM`.  The power is evaluated on
+    a where-substituted cosine so the night branch never forms ``(<=0)**1.7``;
+    values are unchanged and the gradient stays finite.
+    """
+    cos_zenith = jnp.asarray(cos_zenith)
+    sun = cos_zenith > 0.0
+    mu = jnp.where(sun, cos_zenith, 1.0)
+    a = (
+        _OCEAN_ALB_A / (mu ** _OCEAN_ALB_MU_EXP + _OCEAN_ALB_B)
+        + _OCEAN_ALB_POLY * (mu - _OCEAN_ALB_ROOT1) * (mu - 0.5) * (mu - 1.0)
+    )
+    return jnp.where(sun, a, _OCEAN_ALB_DARK_CESM)
+
+
+def cesm_direct_surface_albedo(sfc_albedo_diffuse, open_ocean_frac, cos_zenith):
+    """Direct-beam surface albedo from the diffuse tile blend (CESM2.1 split).
+
+    ``sfc_albedo_diffuse`` is a blend whose open-ocean term is
+    :data:`OCEAN_ALBEDO_DIFFUSE_CESM`; the blend is linear in the open-ocean
+    area fraction, so swapping that term for :func:`cesm_ocean_albedo_direct`
+    at ``cos_zenith`` (the radiation call's own cosine) is exact.  Land and
+    ice keep one albedo for both beams.  Shared by the MPAS/hydrostatic
+    backend and the FV physics pipeline.
+    """
+    return sfc_albedo_diffuse + open_ocean_frac * (
+        cesm_ocean_albedo_direct(cos_zenith) - OCEAN_ALBEDO_DIFFUSE_CESM)
+
+
 def _compute_ozone_vmr(
     p_full: jnp.ndarray,
     lat: jnp.ndarray,
@@ -284,6 +491,7 @@ def _compute_ozone_vmr(
     T: jnp.ndarray | None = None,
     lon: jnp.ndarray | None = None,
     ml_ozone_coefs=None,
+    p_half: jnp.ndarray | None = None,
 ) -> jnp.ndarray | None:
     """Compute ozone VMR for RRTMGP.
 
@@ -300,6 +508,9 @@ def _compute_ozone_vmr(
         Longitude (ncol,) [rad].  Required for ``source="ml"``.
     ml_ozone_coefs : MLOzoneCoefficients, optional
         Pre-loaded ridge weights.  Required for ``source="ml"``.
+    p_half : jnp.ndarray, optional
+        Interface pressure (ncol, nlev+1) [Pa].  Required for ``source="mls"``
+        (gSAM layer means are defined by the layer interfaces).
 
     Returns
     -------
@@ -313,13 +524,15 @@ def _compute_ozone_vmr(
         return jnp.full_like(p_full, 1.0e-10)
 
     if ozone_config.source == "mls":
-        # SAM RCEMIP ozone: the MLS standard profile read from gSAM's
-        # rrtmg_lw.nc, interpolated (log-log) to the model levels. Faithful
-        # to the oracle vs the built-in skewed-Gaussian _standard_o3_profile.
+        # SAM RCEMIP ozone: gSAM tracesini layer means of the MLS sounding in
+        # rrtmg_lw.nc over the model layers (needs the interfaces).
+        if p_half is None:
+            raise ValueError(
+                "ozone source 'mls' is gSAM's layer mean and needs p_half")
         from legoesm.atmosphere.physics.radiation.ozone_mls import (
-            mls_ozone_vmr,
+            mls_ozone_layer_vmr,
         )
-        return mls_ozone_vmr(p_full)
+        return mls_ozone_layer_vmr(p_half)[0]
 
     if ozone_config.source == "analytical":
         p_hPa = p_full / 100.0
@@ -396,10 +609,15 @@ def _extract_tracer_columns(state, ncol, nlev, dtype=None,
     dict carries ``"N_c"`` / ``"N_i"`` — single-moment schemes and
     specified-Nc Morrison (``dopredictNc=.false.``) leave them absent, so those
     fall back to the constant ``config.r_eff_liq`` / ``r_eff_ice`` (unchanged
-    behaviour). UNIT NOTE: by legoESM convention ``N_c`` is per-VOLUME [#/m³]
-    and ``N_i`` per-MASS [#/kg] (see ``_warm_rain.effective_Nc`` and
-    ``morrison``); both match what ``compute_cloud_properties`` expects, so they
-    are passed RAW (no ρ rescale) — mirroring the cubed-sphere NH path.
+    behaviour). UNIT NOTE (corrected, #1715): the ``N_c`` CARRY is stored
+    per-MASS [#/kg] (checkpoint stamp ``number_convention = per_mass``) and is
+    converted to the per-VOLUME [#/m³] number ``compute_cloud_properties``
+    expects by multiplying with moist air density in
+    ``_extract_tracer_columns`` below; ``N_i`` is per-MASS and passed raw.
+    This docstring previously asserted the opposite convention for ``N_c``
+    ("passed RAW"), contradicting the conversion the function actually
+    performs — the same wrong prose that let the pipeline entry pass the
+    carry raw (#1715).
     """
     if dtype is None:
         # Try to infer dtype from state.T or state.T_hat.  Fall back to
@@ -461,6 +679,60 @@ def _extract_tracer_columns(state, ncol, nlev, dtype=None,
     return q_v_col, q_cloud_col, q_ice_col, n_cloud_col, n_ice_col
 
 
+def _refuse_hydrostatic_only_cloud_options(radiation_config, lane):
+    """CAM6 snow in the radiation and the specified droplet number are wired
+    on the hydrostatic radiation builder only; refuse them elsewhere at
+    construction instead of on the first radiation call."""
+    cc = radiation_config.cloud_config
+    if radiation_config.cloud_scheme != "none" and (
+            getattr(cc, "cam6_snow_in_rad", False)
+            or getattr(cc, "cam6_rad_specified_nc", False)):
+        raise ValueError(
+            "CloudConfig.cam6_snow_in_rad / cam6_rad_specified_nc are wired on "
+            f"the hydrostatic radiation lane only, not the {lane} lane.")
+
+
+def _specified_droplet_number(radiation_config, micro_leaf, nc_from_aerosol):
+    """MG2's specified droplet number Nc_0 [1/m3] for the radiation when
+    ``CloudConfig.cam6_rad_specified_nc`` is on, else ``None``.  Refused
+    when the droplets are not specified (prognostic number, gSAM predict_Nc
+    or the aerosol-CCN field), where the radiation has its own number."""
+    cc = radiation_config.cloud_config
+    if radiation_config.cloud_scheme == "none" or not getattr(
+            cc, "cam6_rad_specified_nc", False):
+        return None
+    if micro_leaf is None or not hasattr(micro_leaf, "Nc_0"):
+        raise ValueError(
+            "CloudConfig.cam6_rad_specified_nc reads Nc_0 from the run's "
+            "Morrison/MG2 microphysics config; none was passed to the "
+            "radiation factory.")
+    if (getattr(micro_leaf, "prognostic_droplet_number", False)
+            or getattr(micro_leaf, "predict_Nc", False)
+            or getattr(micro_leaf, "nc_from_aerosol", False) or nc_from_aerosol):
+        raise ValueError(
+            "CloudConfig.cam6_rad_specified_nc is for SPECIFIED droplets; "
+            "this run predicts them or takes them from the aerosol field.")
+    return float(micro_leaf.Nc_0)
+
+
+def _extract_snow_columns(state, ncol, nlev):
+    """Snow mass q_s [kg/kg] and number N_s [1/kg] columns for CAM6 snow in
+    the radiation; raises when the state carries no two-moment snow."""
+    tracers = getattr(state, "tracers", None) or {}
+    if "q_s" not in tracers or "N_s" not in tracers:
+        raise ValueError(
+            "CloudConfig.cam6_snow_in_rad reads the snow mass q_s and number "
+            "N_s tracers; this run carries "
+            f"{sorted(k for k in ('q_s', 'N_s') if k in tracers)} (run MG2 "
+            "two-moment snow).")
+    out = []
+    for name in ("q_s", "N_s"):
+        raw = tracers[name]
+        data = raw.data if hasattr(raw, "data") else raw
+        out.append(jnp.maximum(data.reshape(ncol, nlev), 0.0))
+    return tuple(out)
+
+
 def _get_grid_lat_lon(grid_or_mesh, shape_2d):
     """Get latitude/longitude arrays from any grid type.
 
@@ -494,7 +766,8 @@ def _pack_hydrostatic_tendencies(dT_dt, state, shape_3d, shape_2d,
                                  sw_up_toa=None, lw_up_toa=None,
                                  sw_down_toa=None,
                                  sw_down_sfc=None, lw_down_sfc=None,
-                                 sw_up_toa_clr=None, lw_up_toa_clr=None):
+                                 sw_up_toa_clr=None, lw_up_toa_clr=None,
+                                 rad_absorbed_above_top=None):
     """Pack column heating rate into a HydrostaticTendencies.
 
     Returns a HydrostaticTendencies with only dT_dt non-zero.
@@ -577,6 +850,10 @@ def _pack_hydrostatic_tendencies(dT_dt, state, shape_3d, shape_2d,
         # sw_up_toa/lw_up_toa above).  None (the default) => leaf absent.
         sw_up_toa_clr=_toa_field(sw_up_toa_clr, "sw_up_toa_clr_rad"),
         lw_up_toa_clr=_toa_field(lw_up_toa_clr, "lw_up_toa_clr_rad"),
+        # Net radiation absorbed above the model top [W/m^2] (energy-budget
+        # sink, CAM overhead layer); None when the backend does not compute it.
+        rad_absorbed_above_top=_toa_field(rad_absorbed_above_top,
+                                          "rad_absorbed_above_top"),
     )
 
 
@@ -643,6 +920,47 @@ def _simple_lw_radiation(*, T, p_half, q_v, q_cloud, q_ice, config):
     )
 
 
+def _column_constraint(column_mesh, ncol: int):
+    """Sharding constraint for arrays whose leading axis is the ``ncol`` columns.
+
+    Every other leaf (scalars, per-band tables, None) passes through unchanged.
+    The columns are split over ALL axes of ``column_mesh`` (a 1-D ``'col'``
+    mesh, or the dycore's own step mesh, e.g. the duo ``'face'`` mesh or its
+    3-D window mesh: one mesh per compiled physics step).
+    """
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    names = column_mesh.axis_names
+    axis = names[0] if len(names) == 1 else tuple(names)
+    n_dev = column_mesh.size
+    if ncol % n_dev:
+        raise ValueError(
+            f"column_mesh: solver column count {ncol} is not divisible by "
+            f"{n_dev} devices")
+
+    def cons(x):
+        if getattr(x, "ndim", 0) >= 1 and x.shape[0] == ncol:
+            spec = P(axis, *((None,) * (x.ndim - 1)))
+            return jax.lax.with_sharding_constraint(
+                x, NamedSharding(column_mesh, spec))
+        return x
+
+    return cons
+
+
+@functools.lru_cache(maxsize=4)
+def _snow_optics_table(path: str):
+    """The CAM6 Mitchell table for snow, loaded once per path (checksum
+    pinned in ``mitchell_ice_optics``)."""
+    if not path:
+        raise ValueError(
+            "CloudConfig.cam6_snow_in_rad needs cam6_snow_optics_file: the "
+            "path of CESM inputdata atm/cam/physprops/iceoptics_c080917.nc")
+    from legoesm.atmosphere.physics.radiation.rrtmgp.optics.mitchell_ice_optics import (
+        load_mitchell_ice_optics)
+    return load_mitchell_ice_optics(path)
+
+
 def _call_radiation_backend(
     radiation_config: RadiationConfig,
     T: jnp.ndarray,
@@ -655,22 +973,40 @@ def _call_radiation_backend(
     cos_sza: jnp.ndarray | None = None,
     sfc_albedo_override: jnp.ndarray | float | None = None,
     sfc_emissivity_override: jnp.ndarray | float | None = None,
+    open_ocean_frac: jnp.ndarray | None = None,
     q_cloud: jnp.ndarray | None = None,
     q_ice: jnp.ndarray | None = None,
     n_ice: jnp.ndarray | None = None,
     n_cloud: jnp.ndarray | None = None,
+    n_cloud_in_cloud: bool = False,
     ghg_vmr_override: dict | None = None,
     f_day: jnp.ndarray | None = None,
     rrtmgp_solver=None,
     lon: jnp.ndarray | None = None,
     ml_ozone_coefs=None,
     o3_vmr_override: jnp.ndarray | None = None,
+    o3_top_vmr: jnp.ndarray | None = None,
     aerosol_od: jnp.ndarray | None = None,
     aerosol_lw_od: jnp.ndarray | None = None,
+    aerosol_sw_volc: jnp.ndarray | None = None,
     solar_spectral_fraction: jnp.ndarray | None = None,
     eccf: float | jnp.ndarray = 1.0,
+    tsi: jnp.ndarray | None = None,
     cloud_fraction_override: jnp.ndarray | None = None,
     conv_precip: jnp.ndarray | None = None,
+    conv_mass_flux_up: jnp.ndarray | None = None,
+    conv_icwmr: jnp.ndarray | None = None,
+    mf_cloudfrac: jnp.ndarray | None = None,
+    mf_qc: jnp.ndarray | None = None,
+    clear_sky_toa: bool = False,
+    column_mesh=None,
+    clubb_config=None,
+    mg2_ice_dcs_m: float | None = None,
+    mg2_ice_slope_log_width: float | None = None,
+    q_snow: jnp.ndarray | None = None,
+    n_snow: jnp.ndarray | None = None,
+    n_cloud_specified: float | None = None,
+    gradient=None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -679,10 +1015,20 @@ def _call_radiation_backend(
     cos_sza : jnp.ndarray or None
         If provided (diurnal cycle), used directly as RRTMGP cos(zenith).
         Otherwise derived from ``insolation / S_0``.
+    open_ocean_frac : jnp.ndarray or None
+        Open-ocean (ice- and land-free) area fraction per column.  When given,
+        ``sfc_albedo_override`` is the DIFFUSE albedo blend (open ocean at
+        :data:`OCEAN_ALBEDO_DIFFUSE_CESM`) and the solver's DIRECT-beam albedo
+        replaces that ocean part with :func:`cesm_ocean_albedo_direct` at this
+        call's ``cos_sza`` (CESM2.1 seq_flux_mct: direct albedo at the
+        radiation time's cosine, diffuse 0.06).  RRTMGP only.
     q_cloud : jnp.ndarray or None
         Cloud liquid water mixing ratio (ncol, nlev) [kg/kg].
     q_ice : jnp.ndarray or None
         Cloud ice mixing ratio (ncol, nlev) [kg/kg].
+    n_cloud_in_cloud : bool
+        ``n_cloud`` is an in-cloud (aerosol/CCN) droplet number, not the
+        grid-mean tracer; see ``compute_cloud_properties``.
     ghg_vmr_override : dict or None
         Runtime GHG VMR overrides passed to RRTMGP (e.g. transient CO2).
     f_day : jnp.ndarray or None
@@ -697,6 +1043,11 @@ def _call_radiation_backend(
         takes precedence over the config-driven ``_compute_ozone_vmr``
         (standard / analytical / ML profiles), matching the precedence
         the coupled ``physics_pipeline`` path applies.
+    o3_top_vmr : jnp.ndarray or None
+        Column-mean ozone VMR above the model top (ncol,) for the RRTMGP
+        overhead layer (``RRTMGPConfig.overhead_layer``); used only together
+        with ``o3_vmr_override`` (same source).  ``None`` => the layer takes
+        the top model layer's ozone.
     aerosol_od : jnp.ndarray or None
         Per-layer aerosol optical depth (ncol, nlev) from the external
         forcing pipeline (Kinne climatology + volcanic), passed to the
@@ -709,10 +1060,31 @@ def _call_radiation_backend(
         ``aerosol_absorption_optical_depth_lw``.  ``None`` (default) is a
         no-op in the solver — byte-identical to no volcanic LW aerosol.
         Ignored by gray radiation.
+    aerosol_sw_volc : jnp.ndarray or None
+        Volcanic SHORTWAVE aerosol with its own per-band optics from the
+        CMIP6 file, (ncol, nlev, 3, n_bnd_sw) moments (tau, tau*ssa,
+        tau*ssa*g), passed to the solver as ``aerosol_volcanic_moments_sw``.
     solar_spectral_fraction : jnp.ndarray or None
         Per-g-point solar weights for spectral solar-cycle forcing,
         passed through to ``solve_columns``.
+    clear_sky_toa : bool
+        RRTMGP only: also return the clear-sky TOA upward fluxes from the
+        same solve (``RadiationOutput.*_flux_up_toa_clr``).
     """
+    if clear_sky_toa and radiation_config.scheme in ("simple_lw", "gray"):
+        raise ValueError(
+            f"clear_sky_toa is an RRTMGP option; scheme "
+            f"{radiation_config.scheme!r} has no clear-sky solve")
+    if open_ocean_frac is not None and radiation_config.scheme != "rrtmgp":
+        raise ValueError(
+            "open_ocean_frac (direct/diffuse ocean albedo split) is wired for "
+            f"the rrtmgp solver only; scheme {radiation_config.scheme!r} has a "
+            "single surface albedo and would silently drop the direct beam.")
+    if aerosol_sw_volc is not None and radiation_config.scheme != "rrtmgp":
+        raise ValueError(
+            "aerosol_sw_volc (volcanic SW per-band optics) is wired for the "
+            f"rrtmgp solver only; scheme {radiation_config.scheme!r} would "
+            "silently drop the volcanic shortwave aerosol.")
     if radiation_config.scheme == "simple_lw":
         return _simple_lw_radiation(
             T=T, p_half=p_half, q_v=q_v, q_cloud=q_cloud, q_ice=q_ice,
@@ -746,8 +1118,12 @@ def _call_radiation_backend(
     # orbit flag so the circular-orbit path is bit-for-bit unchanged.
     _orbit_on = getattr(radiation_config, "orbit", None) is not None
     _sw_scale = None
+    # Transient TSI: the caller's ``insolation`` is already scaled by
+    # tsi/S_0, but the solver runs at its configured S_0.  So derive the
+    # optical-path cosine with ``tsi`` (stays geometric) and put tsi/S_0 on
+    # the SW flux below.  ``None`` -> byte-identical to the static-S_0 path.
     if cos_sza is None:
-        S_0 = radiation_config.rrtmgp.S_0
+        S_0 = radiation_config.rrtmgp.S_0 if tsi is None else tsi
         if f_day is not None:
             # Use daytime-effective cos(SZA): insol = (a/r)^2·S_0·f_day·<cos>_day
             # so <cos>_day = insol / (eccf·S_0·f_day).  The solver sees the
@@ -771,6 +1147,21 @@ def _call_radiation_backend(
         # Diurnal path: cos_sza is already geometric; apply the distance factor
         # to the SW flux (the solver runs with S_0, not S_0·eccf).
         _sw_scale = jnp.full((cos_sza.shape[0],), eccf, dtype=cos_sza.dtype)
+    if tsi is not None:
+        _tsi_ratio = jnp.broadcast_to(
+            tsi / radiation_config.rrtmgp.S_0, (cos_sza.shape[0],)
+        ).astype(cos_sza.dtype)
+        _sw_scale = _tsi_ratio if _sw_scale is None else _sw_scale * _tsi_ratio
+    # CESM2.1 ocean albedo split: the direct beam sees the open-ocean albedo
+    # at THIS call's cosine (the one the solver uses), the diffuse beam keeps
+    # the caller's blend (open ocean at OCEAN_ALBEDO_DIFFUSE_CESM).  The blend
+    # is linear in the open-ocean fraction, so swapping its ocean term is exact.
+    sfc_albedo_direct = None
+    if open_ocean_frac is not None:
+        _alb_dif = (sfc_albedo_override if sfc_albedo_override is not None
+                    else radiation_config.rrtmgp.sfc_albedo)
+        sfc_albedo_direct = cesm_direct_surface_albedo(
+            _alb_dif, open_ocean_frac, cos_sza)
     q_v_safe = q_v if q_v is not None else jnp.zeros_like(T)
 
     # Compute ozone VMR based on config — unless the caller supplied a
@@ -780,7 +1171,7 @@ def _call_radiation_backend(
     else:
         o3_vmr = _compute_ozone_vmr(
             p_full, lat, radiation_config.ozone,
-            T=T, lon=lon, ml_ozone_coefs=ml_ozone_coefs,
+            T=T, lon=lon, ml_ozone_coefs=ml_ozone_coefs, p_half=p_half,
         )
 
     # Compute cloud properties if cloud scheme is active.
@@ -808,9 +1199,28 @@ def _call_radiation_backend(
             q_ice=q_ice,
             n_ice=n_ice,
             n_cloud=n_cloud,
+            n_cloud_in_cloud=n_cloud_in_cloud,
             conv_precip=conv_precip,
             cloud_fraction_override=cloud_fraction_override,
+            lat=lat,
+            conv_mass_flux_up=conv_mass_flux_up,
+            conv_icwmr=conv_icwmr,
+            mf_cloudfrac=mf_cloudfrac,
+            mf_qc=mf_qc,
+            p_half=p_half,
+            clubb_config=clubb_config,
+            subcolumn_inhomogeneity=(getattr(cloud_config, "cloud_vertical_overlap_optics",
+                                             "none") == "max_random"),
+            mg2_ice_dcs_m=mg2_ice_dcs_m,
+            mg2_ice_slope_log_width=mg2_ice_slope_log_width,
+            q_snow=q_snow,
+            n_snow=n_snow,
+            n_cloud_specified=n_cloud_specified,
         )
+        cloud_props = apply_stop_site("cloud_properties", cloud_props, gradient)
+        if cloud_config.cap_floor_on:
+            from legoesm.atmosphere.physics.clouds.cloud_fraction import apply_cap_cloud_floor
+            cloud_props = apply_cap_cloud_floor(cloud_props, lat, p_full, dp, cloud_config)
         # ``to_rrtmg_kwargs`` builds the kwargs without ``cloud_fraction``
         # (commit 4c9591bb, lost in AIMIP-#312 merge, restored iter-15
         # in ``physics_pipeline.py`` and iter-16 here) — see docstring
@@ -833,6 +1243,7 @@ def _call_radiation_backend(
         q_v=q_v_safe,
         cos_zenith=cos_sza,
         sfc_albedo=sfc_albedo_override,
+        sfc_albedo_direct=sfc_albedo_direct,
         sfc_emissivity=sfc_emissivity_override,
         o3_vmr=o3_vmr,
         ghg_vmr_override=ghg_vmr_override,
@@ -841,6 +1252,15 @@ def _call_radiation_backend(
         solar_spectral_fraction=solar_spectral_fraction,
         **cloud_kwargs,
     )
+    if aerosol_sw_volc is not None:
+        _rad_kwargs["aerosol_volcanic_moments_sw"] = aerosol_sw_volc
+    if cloud_config is not None:
+        # One bulk ice density for the PSD radius and the optics size (CAM6).
+        _rad_kwargs["cloud_rho_ice"] = cloud_config.rho_cloud_ice
+    if clear_sky_toa:
+        _rad_kwargs["clear_sky"] = True
+    if o3_top_vmr is not None and o3_vmr_override is not None:
+        _rad_kwargs["o3_top_vmr"] = o3_top_vmr
     # Maximum-random-overlap SUBCOLUMNS (opt-in).  The default path hands
     # every layer's GRID-MEAN water path to ONE homogeneous column, so cloud
     # spread thinly over many partly cloudy layers is solved as one deep
@@ -856,36 +1276,125 @@ def _call_radiation_backend(
     _ov = ("none" if cloud_props is None else
            getattr(cloud_config, "cloud_vertical_overlap_optics", "none"))
     _n_sub = 1
+    if radiation_config.rrtmgp.liquid_optics == "cam6_gammadist" and cloud_props is not None:
+        if cloud_props.liq_mu is None:
+            raise ValueError(
+                "rrtmgp liquid_optics='cam6_gammadist' reads MG2's droplet "
+                "shape, which only the CAM6 in-cloud droplet branch of the "
+                "cloud properties provides (cloud scheme cam6_clubb with an "
+                "in-cloud droplet number).")
+        _rad_kwargs["cloud_liq_mu"] = cloud_props.liq_mu
     if _ov == "max_random":
         from legoesm.atmosphere.physics.clouds import subcolumns as _sub
         _n_sub = int(getattr(cloud_config, "cloud_n_subcolumns",
                              _sub.N_SUBCOLUMNS_DEFAULT))
         _ncol = T.shape[0]
-        _mask = _sub.generate_subcolumns(cloud_props.cloud_fraction, _n_sub)
-        _lwp, _iwp = _sub.subcolumn_paths(
-            _mask, cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp)
+        # CAM draws different uniforms in every column; the per-column shift
+        # (seeded from the bottom pressure, as for mcica) does the same, so a
+        # layer with cf < 1/n_sub is cloudy in some columns instead of never.
+        _shift = _sub.cam_seed_shift(p_full)
+        _mask = _sub.generate_subcolumns(
+            cloud_props.cloud_fraction, _n_sub, shift=_shift,
+            width=float(cloud_config.cloud_subcolumn_mask_width))
+        if cloud_config.cloud_optics_inhomogeneity == "two_region":
+            # ecRad McICA gamma-PDF scaling of each cloudy cell's optical depth
+            # (liquid and ice alike), replacing the mask in the paths.
+            from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import (
+                cam_interface_temperature)
+            _od = _sub.ecrad_inhomogeneity_scaling(
+                _mask, cloud_config.cloud_fsd, lat, p_half,
+                cam_interface_temperature(T, p_full, p_half, sfc_temperature), shift=_shift)
+            _lwp, _iwp = (
+                jnp.reshape(_od * ic[None], (_n_sub * T.shape[0], T.shape[1]))
+                for ic in _sub.in_cloud_paths(
+                    cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp))
+        else:
+            _lwp, _iwp = _sub.subcolumn_paths(
+                _mask, cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp)
         _rad_kwargs = _sub.expand_kwargs(_rad_kwargs, _n_sub, _ncol)
         _rad_kwargs["cloud_path_liq"] = _lwp
         _rad_kwargs["cloud_path_ice"] = _iwp
+        if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+            # the subcolumn mask m is in the ice path (two_region: in its
+            # scaling): cap the in-cloud depth, then weight by m (a hard mask
+            # gives CAM's min exactly)
+            _rad_kwargs["cloud_ice_weight"] = jnp.reshape(
+                _sub.apply_mask(_mask, jnp.ones_like(cloud_props.iwp)[None]),
+                _iwp.shape)
+    elif _ov == "mcica":
+        # CAM6 McICA: the same maximum-random generator, but ONE subcolumn per
+        # g-point (drawn inside the solver) instead of n full solves.  The
+        # solver takes IN-CLOUD paths (same floor as subcolumn_paths).
+        from legoesm.atmosphere.physics.clouds import subcolumns as _sub
+        (_rad_kwargs["cloud_path_liq"],
+         _rad_kwargs["cloud_path_ice"]) = _sub.in_cloud_paths(
+            cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp)
+        _rad_kwargs["mcica_cloud_fraction"] = cloud_props.cloud_fraction
+        _rad_kwargs["mcica_mask_width"] = float(cloud_config.cloud_subcolumn_mask_width)
+        if cloud_props.cldfsnow is not None:
+            # CAM6 snow (radiation.F90:928-993, 1057-1067): McICA samples
+            # cldfprime = max(CLD, cldfsnow), and a cloudy subcolumn sees
+            # (cldfsnow snow + CLD cloud)/cldfprime of each optical property.
+            # Every optical property is linear in its path, so the weights go
+            # on the in-cloud paths.
+            _cld = cloud_props.cloud_fraction
+            _cfp = jnp.maximum(_cld, cloud_props.cldfsnow)
+            _pos = _cfp > 0.0
+            _den = jnp.where(_pos, _cfp, 1.0)
+            _w_cld = jnp.where(_pos, _cld / _den, 0.0)
+            _w_snow = jnp.where(_pos, cloud_props.cldfsnow / _den, 0.0)
+            _rad_kwargs["cloud_path_liq"] = _rad_kwargs["cloud_path_liq"] * _w_cld
+            _rad_kwargs["cloud_path_ice"] = _rad_kwargs["cloud_path_ice"] * _w_cld
+            _rad_kwargs["cloud_path_snow"] = cloud_props.icswp * _w_snow
+            _rad_kwargs["cloud_snow_weight"] = _w_snow
+            if radiation_config.rrtmgp.ice_optics == "cam6_mitchell":
+                # the Mitchell cloud-ice LW cap is taken before this weight too
+                _rad_kwargs["cloud_ice_weight"] = _w_cld
+            _rad_kwargs["cloud_d_eff_snow"] = cloud_props.des
+            _rad_kwargs["snow_optics"] = _snow_optics_table(
+                cloud_config.cam6_snow_optics_file)
+            _rad_kwargs["mcica_cloud_fraction"] = _cfp
     elif _ov != "none":
         # Dispatch hardening: a typo must never silently run the legacy
         # single-column path (validated on the static config value).
         raise ValueError(
             f"unknown cloud_vertical_overlap_optics {_ov!r}; "
-            "expected 'none' or 'max_random'"
+            "expected 'none', 'max_random' or 'mcica'"
         )
+    if (cloud_props is not None and cloud_props.cldfsnow is not None
+            and _ov != "mcica"):
+        raise ValueError(
+            "CloudConfig.cam6_snow_in_rad is wired for the CAM6 McICA "
+            f"overlap only (cloud_vertical_overlap_optics='mcica'); got {_ov!r}.")
 
     # Column-chunk the rrtmgp solve when configured: the per-block body
     # compiles ONCE at ``column_chunk_size`` columns, capping the highly
     # super-linear rrtmgp XLA compile time at higher horizontal resolution.
     # Columns are physically independent, so this is numerically EXACT.
     _col_chunk = getattr(radiation_config.rrtmgp, "column_chunk_size", 0)
+    if column_mesh is not None:
+        if _col_chunk and _col_chunk > 0:
+            raise ValueError(
+                "column_mesh with rrtmgp column_chunk_size > 0 is not "
+                "supported: the chunked solve scans over column blocks, so "
+                "the column axis it would shard is a scan axis.")
+        # Constrain the SOLVER's column axis (after the sub-column expansion):
+        # a partition placed only on the physics inputs does not propagate into
+        # the solver's working arrays, which keep full width on every device.
+        from legoesm.atmosphere.physics.clouds.subcolumns import (
+            PER_COLUMN_SOLVER_KEYS,
+        )
+        _cons = _column_constraint(column_mesh, _rad_kwargs["T"].shape[0])
+        _rad_kwargs = {k: (_cons(v) if k in PER_COLUMN_SOLVER_KEYS else v)
+                       for k, v in _rad_kwargs.items()}
     if _col_chunk and _col_chunk > 0:
         result = rrtmgp_solver.solve_columns_chunked(
             column_chunk_size=_col_chunk, **_rad_kwargs,
         )
     else:
         result = rrtmgp_solver.solve_columns(**_rad_kwargs)
+    if column_mesh is not None:
+        result = jax.tree.map(_cons, result)
 
     if _n_sub > 1:
         from legoesm.atmosphere.physics.clouds import subcolumns as _sub
@@ -903,6 +1412,12 @@ def _call_radiation_backend(
             heating_rate=result.lw_heating_rate + result.sw_heating_rate * s,
             lw_heating_rate=result.lw_heating_rate,
             sw_heating_rate=result.sw_heating_rate * s,
+            lw_flux_up_toa_clr=result.lw_flux_up_toa_clr,
+            sw_flux_up_toa_clr=(None if result.sw_flux_up_toa_clr is None
+                                else result.sw_flux_up_toa_clr * _sw_scale),
+            sw_absorbed_above_top=(None if result.sw_absorbed_above_top is None
+                                   else result.sw_absorbed_above_top * _sw_scale),
+            lw_absorbed_above_top=result.lw_absorbed_above_top,
         )
 
     # Carry the prescribed TOA insolation (this scope's per-column
@@ -967,8 +1482,30 @@ def make_radiation_physics(
     nc_from_aerosol: bool = False,
     activation_config=None,
     use_clubb_cloud_fraction: bool = False,
+    clubb_config=None,
+    micro_leaf_config=None,
+    cloud_fraction_tracer: str | None = None,
+    ecrad_ifs_full_call: bool = True,
+    condensate_slots: tuple | None = None,
+    gradient=None,
 ) -> Callable:
     """Create a physics function for radiation matching a model's signature.
+
+    ``condensate_slots`` (MPAS-NH only): the microphysics scheme's condensate
+    MASS slots (``microphysics.config.condensate_mass_slots``) for the moist
+    EOS the radiation's p and T are formed from; ``None`` = the standard slots.
+
+    ``ecrad_ifs_full_call`` (``scheme="ecrad_ifs"``, MPAS lane only): whether
+    this variant makes the full radiation call (the TSI, gas and ozone inputs
+    come from the input4MIPs ``forcing`` keys every call, user 2026-11-04,
+    votes M1-M10) (static; ``False`` = RADHEATN on the carry only,
+    the held-radiation steps, votes L4a/S4a).  The fn then writes the packed
+    carry to ``PhysicsState.ecrad_carry``.
+
+    ``cloud_fraction_tracer`` (MPAS lane only): the name of an ADVECTED
+    prognostic cloud-fraction tracer (IFS CLOUDSC's ``cloud_fraction_ifs``)
+    routed to the cloud optics through the same ``cloud_fraction_override``
+    the CLUBB carry uses; ``None`` (default) leaves radiation unchanged.
 
     Parameters
     ----------
@@ -980,18 +1517,32 @@ def make_radiation_physics(
     column_mesh : jax.sharding.Mesh or None, optional
         Issue #273 follow-up.  When supplied, the per-column radiation
         kernel (which is naturally embarrassingly parallel across
-        columns) is sharded across the mesh's ``'col'`` axis.  Use
-        ``legoesm.parallel.column_shard.create_column_mesh`` to build
-        one.  Required invariant: ``ncol`` (the flattened horizontal
+        columns) is sharded across all of the mesh's axes.  A dycore that
+        runs on its own step mesh must pass that mesh (one mesh per
+        compiled step; see ``model_driver.radiation_column_mesh``);
+        otherwise ``legoesm.parallel.column_shard.create_column_mesh``
+        builds a 1-D ``'col'`` mesh.  Required invariant: ``ncol`` (the flattened horizontal
         column count = ``6 · n · n`` on the cubed sphere) must be
         divisible by the mesh's device count.  Default ``None``
         preserves single-mesh behavior bit-exact.
+    gradient : PhysicsGradientConfig or None
+        Derivative treatment (``PhysicsConfig.gradient``): the
+        ``cloud_properties`` stop.  hydrostatic/mpas lanes only.
 
     Returns
     -------
     Callable
         Physics function with the correct signature for the model.
     """
+    if model_type not in ("hydrostatic", "mpas"):
+        require_default_gradient(gradient, f"the {model_type!r} radiation lane")
+    elif gradient is not None:
+        # this factory's own target only: the cloud-properties site is reached
+        # by RRTMGP with a cloud scheme
+        require_factory_scope(gradient, "radiation")
+        require_gradient_targets(gradient, modules={}, kernels={}, sites={
+            "cloud_properties": (radiation_config.scheme == "rrtmgp"
+                                 and radiation_config.cloud_scheme != "none")})
     # Cloud-radiation gate consistency — single chokepoint every standalone
     # dycore radiation factory (incl. combined.py / AIMIP spectral_pe) passes
     # through.  See ``_validate_cloud_gate`` for why this is required.
@@ -1027,10 +1578,11 @@ def make_radiation_physics(
     # dycores rather than silently ignoring the request (dispatch-hardening) —
     # the turbulence WRITE side is wired on all grids, so extend the matching
     # _make_*_radiation READ side before enabling it there.
-    if use_clubb_cloud_fraction and model_type != "hydrostatic":
+    if use_clubb_cloud_fraction and model_type not in (
+            "hydrostatic", "mpas", "spectral_pe"):
         raise NotImplementedError(
             "RadiationConfig.use_clubb_cloud_fraction is only wired for "
-            f"model_type='hydrostatic', got {model_type!r}.  Extend the "
+            f"model_type='hydrostatic'/'mpas'/'spectral_pe', got {model_type!r}.  Extend the "
             "corresponding _make_*_radiation builder (thread phys_state ->"
             " cloud_fraction_override) before enabling CLUBB-cf routing there."
         )
@@ -1051,18 +1603,21 @@ def make_radiation_physics(
 
     # Load heavy/static RRTMGP optics once outside model JIT traces. mc3d also
     # needs the RRTMGP optics tables (Phase 2b: 3D-MC shortwave uses RRTMGP
-    # per-g-point optics; falls back to gray optics if the tables are absent).
+    # per-g-point optics).  Missing tables are an error for both schemes:
+    # mc3d used to fall back silently to gray optics, which also hid config
+    # typos and genuine bugs behind a bare ``except Exception``.
     rrtmgp_solver = None
     if radiation_config.scheme in ("rrtmgp", "mc3d"):
         from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
         try:
             RRTMGP.preload(radiation_config.rrtmgp)
             rrtmgp_solver = RRTMGP.from_legoesm_config(radiation_config.rrtmgp)
-        except Exception:
-            if radiation_config.scheme == "rrtmgp":
-                raise
-            # mc3d: gray-optics fallback when RRTMGP data is unavailable.
-            rrtmgp_solver = None
+        except FileNotFoundError as e:
+            raise FileNotFoundError(
+                f"RadiationConfig.scheme={radiation_config.scheme!r} needs the "
+                f"RRTMGP optics tables; {e.filename!r} was not found. Point "
+                "RRTMGPConfig's lw/sw gas and cloud file fields at the tables."
+            ) from e
 
     # Load ML ozone ridge weights once (outside JIT).  Gray radiation
     # ignores ozone, so skip the (potentially large) NetCDF load when
@@ -1081,13 +1636,34 @@ def make_radiation_physics(
             radiation_config.ozone.ml_weights_path
         )
 
+    if cloud_fraction_tracer is not None and model_type != "mpas":
+        raise ValueError(
+            "cloud_fraction_tracer (the advected IFS cloud fraction) is wired "
+            f"on the MPAS lane only; got model_type={model_type!r}.")
+    if radiation_config.scheme == "ecrad_ifs":
+        if model_type != "mpas":
+            raise ValueError(
+                "radiation scheme 'ecrad_ifs' is wired on the MPAS column lane "
+                f"only (vote L2a); got model_type={model_type!r}.")
+        if cloud_fraction_tracer is None:
+            raise ValueError(
+                "radiation scheme 'ecrad_ifs' reads CLOUDSC's advected "
+                "cloud_fraction_ifs (microphysics='ifs_cloudsc'); none is "
+                "routed.")
+        if not radiation_config.diurnal_cycle:
+            raise ValueError(
+                "radiation scheme 'ecrad_ifs' needs the instantaneous solar "
+                "zenith angle (RadiationConfig.diurnal_cycle=True).")
     if model_type == "hydrostatic":
         return _make_hydrostatic_radiation(radiation_config, rrtmgp_solver,
                                             ml_ozone_coefs=ml_ozone_coefs,
                                             column_mesh=column_mesh,
                                             nc_from_aerosol=nc_from_aerosol,
                                             activation_config=activation_config,
-                                            use_clubb_cloud_fraction=use_clubb_cloud_fraction)
+                                            use_clubb_cloud_fraction=use_clubb_cloud_fraction,
+                                            clubb_config=clubb_config,
+                                            micro_leaf_config=micro_leaf_config,
+                                            gradient=gradient)
     elif model_type == "nonhydrostatic":
         return _make_nonhydrostatic_radiation(radiation_config, rrtmgp_solver,
                                                ml_ozone_coefs=ml_ozone_coefs)
@@ -1096,19 +1672,29 @@ def make_radiation_physics(
                                      ml_ozone_coefs=ml_ozone_coefs)
     elif model_type == "mpas_nh":
         return _make_mpas_nh_radiation(radiation_config, rrtmgp_solver,
-                                       ml_ozone_coefs=ml_ozone_coefs)
+                                       ml_ozone_coefs=ml_ozone_coefs,
+                                       condensate_slots=condensate_slots)
     elif model_type == "spectral_pe":
         return _make_spectral_pe_radiation(
             radiation_config, rrtmgp_solver,
             ml_ozone_coefs=ml_ozone_coefs,
             sfc_albedo_override=sfc_albedo_override,
             sfc_emissivity_override=sfc_emissivity_override,
+            use_clubb_cloud_fraction=use_clubb_cloud_fraction,
+            column_mesh=column_mesh,
+            clubb_config=clubb_config,
         )
     elif model_type == "mpas":
         return _make_mpas_radiation(radiation_config, rrtmgp_solver,
                                      ml_ozone_coefs=ml_ozone_coefs,
                                      column_mesh=column_mesh,
-                                     nc_from_aerosol=nc_from_aerosol)
+                                     nc_from_aerosol=nc_from_aerosol,
+                                     use_clubb_cloud_fraction=use_clubb_cloud_fraction,
+                                     clubb_config=clubb_config,
+                                     micro_leaf_config=micro_leaf_config,
+                                     cloud_fraction_tracer=cloud_fraction_tracer,
+                                     ecrad_ifs_full_call=ecrad_ifs_full_call,
+                                     gradient=gradient)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -1121,6 +1707,20 @@ def make_radiation_physics(
 # Hydrostatic PE (cubed-sphere, lat-lon, and MPAS Voronoi)
 # ===========================================================================
 
+def full_column_cloud_fraction_override(radiation_config: RadiationConfig):
+    """The radiation config with ``cloud_fraction_override`` applied over the
+    WHOLE column: an advected prognostic fraction (IFS CLOUDSC) replaces the
+    diagnosed one at every level, without the CLUBB boundary-layer level gate
+    (vote VC24).  Unchanged when clouds are off."""
+    if radiation_config.cloud_scheme == "none":
+        return radiation_config
+    cc = (radiation_config.cloud_config
+          if radiation_config.cloud_config is not None
+          else CloudConfig(scheme=radiation_config.cloud_scheme))
+    return radiation_config._replace(
+        cloud_config=cc._replace(clubb_cf_override_p_min_pa=0.0))
+
+
 def _make_hydrostatic_radiation(
     radiation_config: RadiationConfig,
     rrtmgp_solver=None,
@@ -1129,6 +1729,11 @@ def _make_hydrostatic_radiation(
     nc_from_aerosol: bool = False,
     activation_config=None,
     use_clubb_cloud_fraction: bool = False,
+    clubb_config=None,
+    micro_leaf_config=None,
+    cloud_fraction_tracer: str | None = None,
+    ecrad_ifs_full_call: bool = True,
+    gradient=None,
 ) -> Callable:
     """Create radiation physics_fn for any hydrostatic model.
 
@@ -1139,14 +1744,14 @@ def _make_hydrostatic_radiation(
     Signature: (state, grid_or_mesh, sigma_coord) -> HydrostaticTendencies
 
     When ``column_mesh`` is provided (issue #273 follow-up), the
-    per-column radiation kernel runs sharded across the mesh's
-    ``'col'`` axis.  Caller is responsible for ensuring the flattened
-    column count ``ncol = ∏ shape_2d`` divides the mesh's device
-    count.
+    per-column radiation kernel runs sharded across all of the mesh's
+    axes (a 1-D ``'col'`` mesh, or the dycore's own step mesh).  Caller
+    is responsible for ensuring the flattened column count
+    ``ncol = ∏ shape_2d`` is divisible by the mesh's device count.
 
     When the attached cloud config enables ``convective_cloud``, the fn
     reads the LAGGED ``phys_state.conv_precip`` carry (published by the
-    convection module the previous step) and threads it into the Slingo
+    convection module the previous step) and threads it into the Slingo-1987-inspired surrogate
     cumulus cloud fraction — the standalone-path analogue of the FV
     pipeline's ``conv_precip`` threading.
 
@@ -1160,9 +1765,13 @@ def _make_hydrostatic_radiation(
     Default False is byte-identical (the double-moment N_c carry / constant
     r_eff is used).
     """
+    # The CAM6 radiation ice radius reads the run's MG2 ice dcs and ice-slope
+    # width from the microphysics leaf config (never a default).
+    from legoesm.atmosphere.physics.microphysics.config import mg2_rel_ice_params
+    _mg2_ice_dcs_m, _mg2_ice_slope_w = mg2_rel_ice_params(micro_leaf_config)
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
-    # Static build-time gate for the Slingo convective-cloud carry read:
+    # Static build-time gate for the Slingo-1987-inspired surrogate convective-cloud carry read:
     # only a cloud config that ENABLES convective_cloud makes the fn a
     # phys_state consumer (byte-identical otherwise).
     _conv_cloud_active = (
@@ -1171,6 +1780,40 @@ def _make_hydrostatic_radiation(
         and bool(getattr(radiation_config.cloud_config,
                          "convective_cloud", False))
     )
+    # CAM6 ``cam6_clubb`` cloud fraction: needs the CLUBB carry (the flag
+    # above) plus the lagged deep-convection carries.  Static build-time gate;
+    # refuse a scheme whose only cloud-fraction source is not routed.
+    # The EFFECTIVE scheme is what radiation_column resolves: the nested
+    # cloud_config when present, else the bare cloud_scheme string (which
+    # builds ``CloudConfig(scheme=...)``); gate on the same resolution so
+    # ``cloud_scheme="cam6_clubb", cloud_config=None`` cannot slip past.
+    _cam6_cf_active = (
+        radiation_config.cloud_scheme != "none"
+        and (
+            getattr(radiation_config.cloud_config, "scheme", None)
+            if radiation_config.cloud_config is not None
+            else radiation_config.cloud_scheme
+        ) == "cam6_clubb"
+    )
+    if _cam6_cf_active and not use_clubb_cloud_fraction:
+        raise ValueError(
+            "cloud scheme 'cam6_clubb' takes its liquid cloud fraction from "
+            "the CLUBB carry, which is routed only with "
+            "RadiationConfig.use_clubb_cloud_fraction=True; got False.")
+    if cloud_fraction_tracer is not None and use_clubb_cloud_fraction:
+        raise ValueError(
+            "two cloud-fraction sources for the optics: the advected tracer "
+            f"{cloud_fraction_tracer!r} and the CLUBB carry "
+            "(use_clubb_cloud_fraction=True); select one.")
+    if cloud_fraction_tracer is not None:
+        radiation_config = full_column_cloud_fraction_override(radiation_config)
+    # CAM6 snow in the radiation reads the snow tracers (static gate).
+    _cam6_snow_active = _cam6_cf_active and bool(getattr(
+        radiation_config.cloud_config, "cam6_snow_in_rad", False))
+    # Specified droplets (MG2 nccons): the radiation takes the microphysics'
+    # own Nc_0 instead of the N_c tracer (CloudConfig.cam6_rad_specified_nc).
+    _nc_specified = _specified_droplet_number(
+        radiation_config, micro_leaf_config, nc_from_aerosol)
     # Clear-sky TOA diagnostic (#843 lean-lane port): a STATIC clouds-off
     # config variant for the second radiation pass.  ``cloud_scheme="none"``
     # skips the cloud diagnosis entirely (no cloud kwargs -> the solver's
@@ -1185,6 +1828,17 @@ def _make_hydrostatic_radiation(
     _clr_sky_cfg = (
         radiation_config._replace(cloud_scheme="none", cloud_config=None)
         if radiation_config.clear_sky_diag else None)
+    # OpenIFS 49r1 ecRad (scheme "ecrad_ifs"): its own column step (votes
+    # L3-L11, S1-S6), reached after the shared column preparation below.
+    _ecrad = radiation_config.scheme == "ecrad_ifs"
+    if _ecrad:
+        _ecrad_ifs_physics = _make_ecrad_ifs_step(
+            radiation_config, ecrad_ifs_full_call,
+            column_mesh)
+    # RRTMGP computes the clear-sky fluxes inside the all-sky solve instead of
+    # a second solve; gray/simple_lw keep the second pass.
+    _clr_sky_fused = (_clr_sky_cfg is not None
+                      and radiation_config.scheme not in ("gray", "simple_lw"))
 
     def physics_fn(state, grid_or_mesh, sigma_coord,
                    forcing=None, phys_state=None) -> HydrostaticTendencies:
@@ -1225,9 +1879,15 @@ def _make_hydrostatic_radiation(
         #   aerosol_od  : (ncol, nlev) per-layer aerosol optical depth
         #   ghg_vmr     : dict[str, scalar] transient GHG VMRs
         _o3_ext = forcing.get("o3_vmr") if forcing is not None else None
+        _o3_top_ext = (
+            forcing.get("o3_top_vmr") if forcing is not None else None
+        )
         _aer_ext = forcing.get("aerosol_od") if forcing is not None else None
         _aer_lw_ext = (
             forcing.get("aerosol_lw_od") if forcing is not None else None
+        )
+        _aer_volc_ext = (
+            forcing.get("aerosol_sw_volc") if forcing is not None else None
         )
         _ghg_ext = forcing.get("ghg_vmr") if forcing is not None else None
         # Tile-blended SURFACE SHORTWAVE ALBEDO as a per-step TRACED forcing
@@ -1245,6 +1905,12 @@ def _make_hydrostatic_radiation(
         # ``physics_pipeline.compute_radiation_core``, which this path never
         # calls.)  Absent key -> None -> the config scalar, byte-identical.
         _alb_ext = forcing.get("sfc_albedo") if forcing is not None else None
+        # Open-ocean area fraction (MPAS lane with dynamic_albedo): the
+        # direct-beam ocean albedo is then formed per radiation call from this
+        # call's cos(zenith) (CESM2.1 seq_flux_mct); ``sfc_albedo`` above is
+        # the diffuse blend.  Absent -> one albedo for both beams, as before.
+        _ocn_frac_ext = (forcing.get("open_ocean_frac")
+                         if forcing is not None else None)
 
         # Calendar time: prefer per-step TRACED forcing values (the MPAS
         # AMIP loop) over the static ``set_time`` closure.  The closure
@@ -1310,6 +1976,31 @@ def _make_hydrostatic_radiation(
                         f"radiation solve."
                     )
                 _alb_col = _alb_col.reshape(ncol)
+        # Prescribed radiative surface BC (ERA5 LW_up / SW_up / SW_down) —
+        # the same resolver every dycore's radiation factory uses.  The
+        # hydrostatic / MPAS backend call carried no per-call emissivity
+        # before; ``_emis_col`` stays None (the config value) unless a
+        # prescribed LW sets it to 1.
+        _emis_col = None
+        _ocn_frac_col = None
+        if _ocn_frac_ext is not None:
+            _ocn_frac_col = jnp.asarray(_ocn_frac_ext)
+            if _ocn_frac_col.size != ncol:
+                raise ValueError(
+                    f"forcing['open_ocean_frac'] has {_ocn_frac_col.size} "
+                    f"values but this grid has ncol={ncol} columns.")
+            _ocn_frac_col = _ocn_frac_col.reshape(ncol)
+            if forcing.get("sfc_sw_up") is not None:
+                raise ValueError(
+                    "forcing carries both a prescribed surface shortwave "
+                    "(sfc_sw_up) and open_ocean_frac; the prescribed albedo "
+                    "would be overwritten on the direct beam.")
+        # Land-coupled radiating surface (multilayer land, U11-1); a
+        # prescribed LW below still wins.
+        T_sfc_col, _emis_col = resolve_land_radiative_bc(
+            forcing, radiation_config, ncol, T_sfc_col, _emis_col)
+        T_sfc_col, _alb_col, _emis_col = resolve_prescribed_radiative_bc(
+            forcing, radiation_config, ncol, T_sfc_col, _alb_col, _emis_col)
 
         q_v_col, q_cloud_col, q_ice_col, n_cloud_col, n_ice_col = (
             _extract_tracer_columns(
@@ -1317,6 +2008,9 @@ def _make_hydrostatic_radiation(
                 rho_col=_rho_for_number_conversion(
                     state, ncol, nlev, T_col, p_full_col))
         )
+        q_snow_col = n_snow_col = None
+        if _cam6_snow_active:
+            q_snow_col, n_snow_col = _extract_snow_columns(state, ncol, nlev)
 
         # Aerosol-CCN droplet number for the cloud-optics PSD (Twomey first
         # indirect effect): override the (dead-zeros / constant-r_eff) N_c
@@ -1330,6 +2024,7 @@ def _make_hydrostatic_radiation(
         # is gated on the scheme — gray runs the microphysics fill (second
         # indirect effect) but skips this radiation-only first-indirect path
         # instead of computing a droplet field the gray optics would discard.
+        _nc_in_cloud = False
         if nc_from_aerosol and radiation_config.scheme == "rrtmgp":
             # Route through the SAME activation dispatch as the microphysics
             # N_c fill (proxy | arg) so the first (radiation r_eff) and second
@@ -1360,7 +2055,10 @@ def _make_hydrostatic_radiation(
                 T=T_col, p=p_full_col,
                 aerosol_number=(None if _aer_num is None
                                 else jnp.asarray(_aer_num)),
+                ccn_aod=(forcing.get("aerosol_ccn_aod")
+                         if forcing is not None else None),
             )
+            _nc_in_cloud = True  # specified in-cloud number (MG2 nccons)
 
         f_day_col = f_day.reshape(ncol) if f_day is not None else None
 
@@ -1378,8 +2076,18 @@ def _make_hydrostatic_radiation(
             _cf_ovr = getattr(phys_state, "cloud_fraction", None)
             if _cf_ovr is not None:
                 _cf_ovr = _cf_ovr.reshape(T_col.shape)
+        if cloud_fraction_tracer is not None:
+            # the advected prognostic fraction (IFS CLOUDSC), as the state
+            # carries it at the start of this physics call
+            if (state.tracers is None
+                    or cloud_fraction_tracer not in state.tracers):
+                raise ValueError(
+                    f"radiation reads the advected {cloud_fraction_tracer!r} "
+                    "tracer, which the state does not carry.")
+            _cf_ovr = state.tracers[cloud_fraction_tracer].data.reshape(
+                T_col.shape)
 
-        # Convective-precip READ (standalone-path Slingo cumulus fraction):
+        # Convective-precip READ (standalone-path Slingo-1987-inspired surrogate cumulus fraction):
         # the convection module published its column-integrated in-updraft
         # rain-production rate [kg/m^2/s] into ``phys_state.conv_precip``
         # LAST step (radiation runs first in the module chain — one-step
@@ -1392,6 +2100,22 @@ def _make_hydrostatic_radiation(
             _conv_precip_col = getattr(phys_state, "conv_precip", None)
             if _conv_precip_col is not None:
                 _conv_precip_col = _conv_precip_col.reshape(ncol)
+        # CAM6 deepcu inputs (lagged carry, same convention as conv_precip).
+        _conv_mf_col = None
+        _conv_icwmr_col = None
+        _mf_cf_col = _mf_qc_col = None
+        if _cam6_cf_active and phys_state is not None:
+            _conv_mf_col = getattr(phys_state, "conv_mass_flux_up", None)
+            _conv_icwmr_col = getattr(phys_state, "conv_icwmr", None)
+            if _conv_mf_col is not None:
+                _conv_mf_col = _conv_mf_col.reshape(ncol, nlev + 1)
+            if _conv_icwmr_col is not None:
+                _conv_icwmr_col = _conv_icwmr_col.reshape(T_col.shape)
+            # CAM7 CLUBB-MF plume cloud (lagged carry, read only when the
+            # cloud config's hookup is on).
+            if getattr(radiation_config.cloud_config, "clubb_mf_cloud", False):
+                _mf_cf_col = phys_state.mf_cloudfrac.reshape(T_col.shape)
+                _mf_qc_col = phys_state.mf_qc.reshape(T_col.shape)
 
         # Issue #273 follow-up: optionally shard the per-column radiation
         # workload across ``column_mesh`` so a 4×A100 (or any device
@@ -1401,7 +2125,7 @@ def _make_hydrostatic_radiation(
         # backend kernels are purely functional over the column axis.
         if column_mesh is not None:
             from legoesm.parallel.column_shard import shard_columns
-            n_dev = column_mesh.shape["col"]
+            n_dev = column_mesh.size
             if ncol % n_dev != 0:
                 raise ValueError(
                     f"column_mesh requires ncol={ncol} divisible by "
@@ -1421,6 +2145,10 @@ def _make_hydrostatic_radiation(
             # (uniform) albedo has no column axis and stays replicated.
             if _alb_col is not None and _alb_col.ndim > 0:
                 _alb_col = shard_columns(_alb_col, column_mesh)
+            if _emis_col is not None and jnp.ndim(_emis_col) > 0:
+                _emis_col = shard_columns(_emis_col, column_mesh)
+            if _ocn_frac_col is not None:
+                _ocn_frac_col = shard_columns(_ocn_frac_col, column_mesh)
             if q_v_col is not None:
                 q_v_col = shard_columns(q_v_col, column_mesh)
             if q_cloud_col is not None:
@@ -1435,14 +2163,31 @@ def _make_hydrostatic_radiation(
                 f_day_col = shard_columns(f_day_col, column_mesh)
             if _o3_ext is not None:
                 _o3_ext = shard_columns(_o3_ext, column_mesh)
+            if _o3_top_ext is not None:
+                _o3_top_ext = shard_columns(_o3_top_ext, column_mesh)
             if _aer_ext is not None:
                 _aer_ext = shard_columns(_aer_ext, column_mesh)
             if _aer_lw_ext is not None:
                 _aer_lw_ext = shard_columns(_aer_lw_ext, column_mesh)
+            if _aer_volc_ext is not None:
+                _aer_volc_ext = shard_columns(_aer_volc_ext, column_mesh)
             if _cf_ovr is not None:
                 _cf_ovr = shard_columns(_cf_ovr, column_mesh)
+            if q_snow_col is not None:
+                q_snow_col = shard_columns(q_snow_col, column_mesh)
+                n_snow_col = shard_columns(n_snow_col, column_mesh)
             if _conv_precip_col is not None:
                 _conv_precip_col = shard_columns(_conv_precip_col, column_mesh)
+
+        if _ecrad:
+            return _ecrad_ifs_physics(
+                state, grid_or_mesh, phys_state, forcing, shape_3d, shape_2d,
+                ncol=ncol, nlev=nlev, T_col=T_col, p_full_col=p_full_col,
+                p_half_col=p_half_col, T_sfc_col=T_sfc_col, lat_col=lat_col,
+                lon_col=lon_col, cos_sza_col=cos_sza_col, alb_col=_alb_col,
+                ocn_frac_col=_ocn_frac_col, emis_col=_emis_col, q_v_col=q_v_col,
+                q_cloud_col=q_cloud_col, q_ice_col=q_ice_col, cf_col=_cf_ovr,
+                eccf=eccf, tsi=_tsi_ext, o3_vmr_col=_o3_ext, ghg_vmr=_ghg_ext)
 
         rad_out = _call_radiation_backend(
             radiation_config=radiation_config,
@@ -1456,21 +2201,39 @@ def _make_hydrostatic_radiation(
             insolation=insol_col,
             cos_sza=cos_sza_col,
             sfc_albedo_override=_alb_col,
+            open_ocean_frac=_ocn_frac_col,
+            sfc_emissivity_override=_emis_col,
             q_cloud=q_cloud_col,
             q_ice=q_ice_col,
             n_cloud=n_cloud_col,
+            n_cloud_in_cloud=_nc_in_cloud,
             n_ice=n_ice_col,
             f_day=f_day_col,
             rrtmgp_solver=rrtmgp_solver,
             lon=lon_col,
             ml_ozone_coefs=ml_ozone_coefs,
             o3_vmr_override=_o3_ext,
+            o3_top_vmr=_o3_top_ext,
             aerosol_od=_aer_ext,
             aerosol_lw_od=_aer_lw_ext,
+            aerosol_sw_volc=_aer_volc_ext,
             ghg_vmr_override=_ghg_ext,
             cloud_fraction_override=_cf_ovr,
             conv_precip=_conv_precip_col,
+            conv_mass_flux_up=_conv_mf_col,
+            conv_icwmr=_conv_icwmr_col,
+            mf_cloudfrac=_mf_cf_col,
+            mf_qc=_mf_qc_col,
             solar_spectral_fraction=_ssf_ext,
+            tsi=_tsi_ext,
+            clear_sky_toa=_clr_sky_fused,
+            clubb_config=clubb_config,
+            mg2_ice_dcs_m=_mg2_ice_dcs_m,
+            mg2_ice_slope_log_width=_mg2_ice_slope_w,
+            q_snow=q_snow_col,
+            n_snow=n_snow_col,
+            n_cloud_specified=_nc_specified,
+            gradient=gradient,
         )
 
         # #843 lean-lane clear-sky second pass: SAME column state and
@@ -1483,7 +2246,12 @@ def _make_hydrostatic_radiation(
         # (the held/no-rad sub-cycle variant contains no radiation at all).
         sw_up_toa_clr = None
         lw_up_toa_clr = None
-        if _clr_sky_cfg is not None:
+        if _clr_sky_fused:
+            # RRTMGP: the clear-sky fluxes came out of the all-sky solve
+            # above, sharing its gas optics (~90% of the radiation cost).
+            sw_up_toa_clr = rad_out.sw_flux_up_toa_clr
+            lw_up_toa_clr = rad_out.lw_flux_up_toa_clr
+        elif _clr_sky_cfg is not None:
             rad_out_clr = _call_radiation_backend(
                 radiation_config=_clr_sky_cfg,
                 eccf=eccf,
@@ -1498,6 +2266,8 @@ def _make_hydrostatic_radiation(
                 # SAME surface as the all-sky solve: CMIP6 clear-sky removes
                 # CLOUDS only, never the surface boundary condition.
                 sfc_albedo_override=_alb_col,
+                open_ocean_frac=_ocn_frac_col,
+                sfc_emissivity_override=_emis_col,
                 q_cloud=None,
                 q_ice=None,
                 n_cloud=None,
@@ -1507,12 +2277,15 @@ def _make_hydrostatic_radiation(
                 lon=lon_col,
                 ml_ozone_coefs=ml_ozone_coefs,
                 o3_vmr_override=_o3_ext,
+                o3_top_vmr=_o3_top_ext,
                 aerosol_od=_aer_ext,
                 aerosol_lw_od=_aer_lw_ext,
+                aerosol_sw_volc=_aer_volc_ext,
                 ghg_vmr_override=_ghg_ext,
                 cloud_fraction_override=None,
                 conv_precip=None,
                 solar_spectral_fraction=_ssf_ext,
+                tsi=_tsi_ext,
             )
             sw_up_toa_clr = rad_out_clr.sw_flux_up[:, 0]
             lw_up_toa_clr = rad_out_clr.lw_flux_up[:, 0]
@@ -1527,14 +2300,14 @@ def _make_hydrostatic_radiation(
         _swn = rad_out.sw_flux_down[:, -1] - rad_out.sw_flux_up[:, -1]
         _lwn = rad_out.lw_flux_down[:, -1] - rad_out.lw_flux_up[:, -1]
         # TOA is the FIRST half-level (surface is the last, see above):
-        # rlut = lw_flux_up[:, 0], rsut = sw_flux_up[:, 0] — the range-limited
-        # top-halo up-faces, exactly what the compiled path reads
-        # (physics_pipeline.py:2219-2220), already in CMOR sign conventions.
-        # rsdt = PRESCRIBED toa_insolation (#620), NOT the quadratically clamped
-        # top-halo down-flux rad_out.sw_flux_down[:, 0] (~15% low; historically
-        # ~2x high before the range-limit) — matches the compiled path
-        # (physics_pipeline.py:2225-2228). Halo fallback keeps a value for any
-        # path that leaves toa_insolation=None (e.g. the zero-radiation stub).
+        # rlut = lw_flux_up[:, 0], rsut = sw_flux_up[:, 0] — the physical
+        # top-face fluxes of the two-stream recurrence (an earlier clipped
+        # extrapolation there is gone), exactly what the compiled path reads
+        # (physics_pipeline.py), already in CMOR sign conventions.
+        # rsdt = PRESCRIBED toa_insolation (#620), the boundary condition
+        # itself, matching the compiled path. Halo fallback keeps a value for
+        # any path that leaves toa_insolation=None (e.g. the zero-radiation
+        # stub).
         return _pack_hydrostatic_tendencies(
             dT_dt, state, shape_3d, shape_2d,
             sw_net_sfc=_swn, lw_net_sfc=_lwn,
@@ -1546,7 +2319,12 @@ def _make_hydrostatic_radiation(
             sw_down_sfc=rad_out.sw_flux_down[:, -1],
             lw_down_sfc=rad_out.lw_flux_down[:, -1],
             sw_up_toa_clr=sw_up_toa_clr,
-            lw_up_toa_clr=lw_up_toa_clr)
+            lw_up_toa_clr=lw_up_toa_clr,
+            rad_absorbed_above_top=(
+                None if (rad_out.sw_absorbed_above_top is None
+                         or rad_out.lw_absorbed_above_top is None)
+                else rad_out.sw_absorbed_above_top
+                + rad_out.lw_absorbed_above_top))
 
     physics_fn.set_time = set_time
     physics_fn.set_T_sfc_override = set_T_sfc_override
@@ -1564,7 +2342,161 @@ def _make_hydrostatic_radiation(
     # forwarded => the RH grid-scale cloud path is unchanged).
     if use_clubb_cloud_fraction or _conv_cloud_active:
         physics_fn._wants_phys_state_ro = True
+    # ecrad_ifs writes its between-call carry (PhysicsState.ecrad_carry):
+    # combined.py registers it as an (fn, accepts_ps=True, "ecrad_carry")
+    # module, so it returns (tendencies, packed carry).
+    physics_fn._writes_phys_state = _ecrad
     return physics_fn
+
+
+# ecRad gas name -> the input4MIPs loader's ``ghg_vmr`` key (vote M4a: the
+# loader's "cfc22" is HCFC-22; its cf4 is not an ecRad gas).
+_ECRAD_IFS_GHG_KEYS = {"co2": "co2", "ch4": "ch4", "n2o": "n2o",
+                       "cfc11": "cfc11", "cfc12": "cfc12",
+                       "hcfc22": "cfc22", "ccl4": "ccl4"}
+
+
+def _ecrad_ifs_sources(full_call, tsi, eccf, o3_vmr, ghg_vmr, dtype):
+    """EcradIFSSources from the input4MIPs forcing (user 2026-11-04, votes
+    M1-M10): RII0 = TSI x the lane's Earth-Sun factor (every step, RADHEATN
+    reads it); on the full call the ozone and gas mole fractions -> mass
+    mixing ratios with ecRad's molar masses (L15a).  A missing key raises
+    (M9a); a gas absent from ``ghg_vmr`` is left out, and the lane step
+    raises on it (L16b)."""
+    from legoesm.atmosphere.physics.radiation.ecrad_ifs.config import (
+        EcradIFSSources)
+    if tsi is None:
+        raise ValueError(
+            "radiation 'ecrad_ifs' needs forcing['tsi'] (the input4MIPs TSI; "
+            "solar_source 'file' or 'spectral_file').")
+    rii0 = (jnp.asarray(tsi) * jnp.asarray(eccf)).astype(dtype)
+    if not full_call:
+        return EcradIFSSources(solar_irradiance=rii0, gas_mmr={}, o3_mmr=None)
+    for key, val in (("o3_vmr", o3_vmr), ("ghg_vmr", ghg_vmr)):
+        if val is None:
+            raise ValueError(
+                f"radiation 'ecrad_ifs' needs forcing[{key!r}] (input4MIPs "
+                "ozone/GHG; ozone_forcing and ghg_forcing 'external').")
+    to_mmr = lambda name, x: (  # noqa: E731
+        jnp.asarray(x) * (constants.M_gas_ecrad[name] / constants.M_air_ecrad)
+    ).astype(dtype)
+    gas = {name: to_mmr(name, ghg_vmr[key])
+           for name, key in _ECRAD_IFS_GHG_KEYS.items() if key in ghg_vmr}
+    return EcradIFSSources(solar_irradiance=rii0, gas_mmr=gas,
+                           o3_mmr=to_mmr("o3", o3_vmr))
+
+
+def _make_ecrad_ifs_step(radiation_config, full_call, column_mesh):
+    """The ecrad_ifs column step of the hydrostatic/MPAS physics_fn: the
+    shared column preparation hands it T, pressures, skin T, mu0, surface
+    albedo/emissivity and the condensate; it reads q_r, q_s, the land
+    fraction, the carry and the seed time, runs
+    :func:`~legoesm.atmosphere.physics.radiation.ecrad_ifs.lane.step` and
+    packs the tendencies.  Every missing input raises (vote S6a)."""
+    from legoesm.atmosphere.physics.convection.integration import (
+        land_fraction_for_columns)
+    from legoesm.atmosphere.physics.radiation.ecrad_ifs import lane as _lane
+    cfg = radiation_config.ecrad_ifs
+    _rcfg = radiation_config.rrtmgp
+
+    def run(state, grid_or_mesh, phys_state, forcing, shape_3d, shape_2d, *,
+            ncol, nlev, T_col, p_full_col, p_half_col, T_sfc_col, lat_col,
+            lon_col, cos_sza_col, alb_col, ocn_frac_col, emis_col, q_v_col,
+            q_cloud_col, q_ice_col, cf_col, eccf, tsi, o3_vmr_col, ghg_vmr):
+        _need = ("q_v", "q_c", "q_i", "q_r", "q_s", "cloud_fraction_ifs")
+        _missing = [n for n in _need
+                    if state.tracers is None or n not in state.tracers]
+        if _missing:
+            raise ValueError(
+                f"radiation 'ecrad_ifs' needs the tracers {_need}; missing "
+                f"{_missing}.")
+        if cos_sza_col is None:
+            raise ValueError("radiation 'ecrad_ifs' needs cos(solar zenith).")
+        land = land_fraction_for_columns(grid_or_mesh, ncol)
+        if land is None:
+            raise ValueError(
+                "radiation 'ecrad_ifs' needs the lane's land fraction "
+                "(grid.land_frac, RADIATION_SCHEME's PLAND_SEA_MASK).")
+        for _k in ("model_seconds", "model_start_day_of_month"):
+            if forcing is None or forcing.get(_k) is None:
+                raise ValueError(
+                    f"radiation 'ecrad_ifs' needs forcing[{_k!r}] (McICA "
+                    "seed time, vote S3a).")
+        packed = None
+        if not full_call:
+            packed = None if phys_state is None else phys_state.ecrad_carry
+            if packed is None:
+                raise ValueError(
+                    "radiation 'ecrad_ifs' held step without a carry "
+                    "(PhysicsState.ecrad_carry); the first step of a run "
+                    "must be a full radiation step.")
+        _col = lambda x: x.data.reshape(ncol, nlev)  # noqa: E731
+        q_r, q_s = _col(state.tracers["q_r"]), _col(state.tracers["q_s"])
+        alb = (jnp.broadcast_to(jnp.asarray(_rcfg.sfc_albedo, T_col.dtype), (ncol,))
+               if alb_col is None else jnp.broadcast_to(alb_col, (ncol,)))
+        alb_dir = (alb if ocn_frac_col is None
+                   else cesm_direct_surface_albedo(alb, ocn_frac_col, cos_sza_col))
+        emis = (jnp.broadcast_to(jnp.asarray(_rcfg.sfc_emissivity, T_col.dtype), (ncol,))
+                if emis_col is None else jnp.broadcast_to(emis_col, (ncol,)))
+        land = jnp.asarray(land, T_col.dtype).reshape(ncol)
+        if column_mesh is not None:
+            from legoesm.parallel.column_shard import shard_columns
+            q_r, q_s, alb, alb_dir, emis, land = (
+                shard_columns(x, column_mesh)
+                for x in (q_r, q_s, alb, alb_dir, emis, land))
+            if packed is not None:
+                packed = shard_columns(packed, column_mesh)
+        sources = _ecrad_ifs_sources(full_call, tsi, eccf, o3_vmr_col,
+                                     ghg_vmr, T_col.dtype)
+        aerosol = None
+        if full_call:
+            # IFS 49r1 NAERMACC=1 aerosols (user 2026-11-04 item 3, votes
+            # C1-C12): the day's column mass / cumulative fraction from the
+            # driver, the traced RADACT + profile half here, with the
+            # half-level T the step hands ecRad (C9a) and its sharpness (C10a)
+            from legoesm.atmosphere.physics.radiation.ecrad_ifs import (
+                ifs_aerosol)
+            _aer = {k: None if forcing is None else forcing.get(k)
+                    for k in ("ecrad_aerosol_column_mass",
+                              "ecrad_aerosol_cum_fraction")}
+            for _k, _v in _aer.items():
+                if _v is None:
+                    raise ValueError(
+                        f"radiation 'ecrad_ifs' needs forcing[{_k!r}] (the IFS "
+                        "CAMS aerosol climatology, ecrad_ifs_aerosol_file).")
+            cm = jnp.asarray(_aer["ecrad_aerosol_column_mass"], T_col.dtype)
+            if column_mesh is not None:
+                cm = shard_columns(cm, column_mesh)
+            aerosol = ifs_aerosol.macc_inputs(
+                cm, jnp.asarray(_aer["ecrad_aerosol_cum_fraction"], T_col.dtype),
+                p_half_col,
+                _lane.half_level_temperature(T_col, p_full_col, p_half_col,
+                                             T_sfc_col),
+                cfg.sharpness)
+        dT, fl, carry = _lane.step(
+            cfg, sources, full_call=full_call, packed_carry=packed,
+            T=T_col, p_full=p_full_col, p_half=p_half_col, T_skin=T_sfc_col,
+            lat=lat_col, lon=lon_col, q=q_v_col, q_liquid=q_cloud_col,
+            q_ice=q_ice_col, q_rain=q_r, q_snow=q_s, cloud_fraction=cf_col,
+            land_fraction=land, mu0=cos_sza_col, albedo_dif=alb,
+            albedo_dir=alb_dir, emissivity=emis,
+            iday=forcing["model_start_day_of_month"],
+            elapsed_s=forcing["model_seconds"], g=constants.g,
+            c_pd=constants.c_pd, aerosol=aerosol)
+        tend = _pack_hydrostatic_tendencies(
+            dT.reshape(shape_3d), state, shape_3d, shape_2d,
+            sw_net_sfc=fl["sw_net_sfc"], lw_net_sfc=fl["lw_net_sfc"],
+            sw_up_toa=fl["sw_up_toa"], lw_up_toa=fl["lw_up_toa"],
+            sw_down_toa=fl["sw_down_toa"], sw_down_sfc=fl["sw_down_sfc"],
+            lw_down_sfc=fl["lw_down_sfc"],
+            sw_up_toa_clr=(fl["sw_up_toa_clr"]
+                           if radiation_config.clear_sky_diag else None),
+            lw_up_toa_clr=(fl["lw_up_toa_clr"]
+                           if radiation_config.clear_sky_diag else None))
+        return tend, carry
+
+    return run
+
 
 # MPAS uses the same unified hydrostatic radiation function.
 _make_mpas_radiation = _make_hydrostatic_radiation
@@ -1583,6 +2515,7 @@ def _make_nonhydrostatic_radiation(
 
     Signature: (state, grid, height_coord, terrain_metric) -> NonHydrostaticTendencies
     """
+    _refuse_hydrostatic_only_cloud_options(radiation_config, "nonhydrostatic")
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
 
@@ -1846,6 +2779,8 @@ def _mc3d_plane_heating(
             config=cloud_config, q_cloud=q_cloud_col, q_ice=q_ice_col,
             n_ice=n_ice_col, n_cloud=n_cloud_col,
         ).to_rrtmg_kwargs()
+        # One bulk ice density for the PSD radius and the optics size (CAM6).
+        cloud_kwargs["cloud_rho_ice"] = cloud_config.rho_cloud_ice
 
     # --- shortwave optical field ---
     # NOTE: the plane mc3d path is AEROSOL-FREE (no aerosol_optical_depth is
@@ -1903,7 +2838,10 @@ def _mc3d_plane_heating(
     key = _t_base
     dT_dt_sw, _sfc_sw, _tod = plane_adapter.compute_plane_sw_heating(
         tau_td, ssa_td, g_td, incident_flux, grid, z_half_td, rho_total,
-        mu0=mu0, albedo=gray_cfg.sfc_albedo, config=mc_cfg, key=key,
+        mu0=mu0, albedo=gray_cfg.sfc_albedo,
+        # incident_flux is the unattenuated flux at the domain top, so all of
+        # it is the direct beam (microhh tod_inc_diffuse = 0).
+        diffuse_frac=0.0, config=mc_cfg, key=key,
         rayleigh_frac_td=rayleigh_td, mie_lut_cdf=mie_lut_cdf,
         mie_lut_ang=mie_lut_ang, band_of_gpt=band_of_gpt, r_eff_td=r_eff_td)
 
@@ -1964,6 +2902,7 @@ def _make_plane_radiation(
     Signature: ``(state, grid, height_coord, terrain_metric) ->
     PlaneNonHydrostaticTendencies``.
     """
+    _refuse_hydrostatic_only_cloud_options(radiation_config, "plane")
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
 
@@ -2138,6 +3077,7 @@ def _make_mpas_nh_radiation(
     radiation_config: RadiationConfig,
     rrtmgp_solver=None,
     ml_ozone_coefs=None,
+    condensate_slots=None,
 ) -> Callable:
     """Create radiation physics_fn for the MPAS NH dycore.
 
@@ -2150,6 +3090,10 @@ def _make_mpas_nh_radiation(
     Signature: ``(state, mesh, height_coord, terrain_metric) ->
     MPASNonHydrostaticTendencies``.
     """
+    _refuse_hydrostatic_only_cloud_options(radiation_config, "MPAS non-hydrostatic")
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
+    _slots = ({} if condensate_slots is None
+              else {"condensate_slots": tuple(condensate_slots)})
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
 
@@ -2167,7 +3111,12 @@ def _make_mpas_nh_radiation(
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p, rho_0 + rho_p,
         )
-        p = pressure_from_eos(rho_total, theta_total)
+        # Moist EOS of the MPAS-NH dynamics (theta_m on the dry density,
+        # the scheme's condensate-mass slots): p and T = theta*pi as the PGF
+        # sees them.
+        _moist = moist_theta_factors(theta_total, state.tracers.data, **_slots)
+        p = pressure_from_eos(
+            rho_total, theta_total if _moist is None else theta_total + _moist[0])
         exner = (p / constants.p_ref) ** constants.kappa
         T = theta_total * exner
 
@@ -2325,6 +3274,9 @@ def _make_spectral_pe_radiation(
     ml_ozone_coefs=None,
     sfc_albedo_override: jnp.ndarray | float | None = None,
     sfc_emissivity_override: jnp.ndarray | float | None = None,
+    use_clubb_cloud_fraction: bool = False,
+    column_mesh=None,
+    clubb_config=None,
 ) -> Callable:
     """Create radiation physics_fn for SpectralPEModel.
 
@@ -2350,12 +3302,31 @@ def _make_spectral_pe_radiation(
     the activation-storage relief that lets the production AIMIP
     run finish on a single GPU.
     """
+    _refuse_hydrostatic_only_cloud_options(radiation_config, "spectral")
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
+    # CAM6 ``cam6_clubb`` cloud fraction takes its liquid fraction from the
+    # CLUBB carry and its deep-convective part from the lagged ZM carries;
+    # same static gate as the hydrostatic builder, so a spectral deck that
+    # selects the scheme without routing its only source is refused at
+    # build time rather than at the first radiation trace.
+    _cam6_cf_active = (
+        radiation_config.cloud_scheme != "none"
+        and (
+            getattr(radiation_config.cloud_config, "scheme", None)
+            if radiation_config.cloud_config is not None
+            else radiation_config.cloud_scheme
+        ) == "cam6_clubb"
+    )
+    if _cam6_cf_active and not use_clubb_cloud_fraction:
+        raise ValueError(
+            "cloud scheme 'cam6_clubb' takes its liquid cloud fraction from "
+            "the CLUBB carry, which is routed only with "
+            "RadiationConfig.use_clubb_cloud_fraction=True; got False.")
 
     def _physics_fn_core(
         state, grid, sigma_coord, grid_fields=None,
-        sim_time_seconds=0.0, forcing=None,
+        sim_time_seconds=0.0, forcing=None, phys_state=None,
     ):
         # 1. Transform spectral state to grid space
         fields = grid_fields
@@ -2388,9 +3359,15 @@ def _make_spectral_pe_radiation(
         # (see _make_hydrostatic_radiation): o3_vmr / aerosol_od are
         # (ncol, nlev) columns, ghg_vmr is a dict of traced scalars.
         _o3_ext = forcing.get("o3_vmr") if forcing is not None else None
+        _o3_top_ext = (
+            forcing.get("o3_top_vmr") if forcing is not None else None
+        )
         _aer_ext = forcing.get("aerosol_od") if forcing is not None else None
         _aer_lw_ext = (
             forcing.get("aerosol_lw_od") if forcing is not None else None
+        )
+        _aer_volc_ext = (
+            forcing.get("aerosol_sw_volc") if forcing is not None else None
         )
         _ghg_ext = forcing.get("ghg_vmr") if forcing is not None else None
 
@@ -2406,7 +3383,6 @@ def _make_spectral_pe_radiation(
         _emis_ovr = forcing.get("sfc_emissivity") if forcing is not None else None
         if _emis_ovr is None:
             _emis_ovr = sfc_emissivity_override
-
         # Effective time-of-day for the diurnal cycle.  ``_time`` holds
         # the *initial* day_of_year + seconds_of_day captured at module
         # import (or set via ``set_time`` between epochs); the scan
@@ -2453,6 +3429,20 @@ def _make_spectral_pe_radiation(
             insol = jnp.broadcast_to(insol_1d[:, None], (n_lat, n_lon))
             cos_sza = None
             f_day = jnp.broadcast_to(f_day_1d[:, None], (n_lat, n_lon)) if f_day_1d is not None else None
+        # Transient solar from the traced forcing dict, exactly as the
+        # hydrostatic/MPAS wrapper: ``tsi`` rescales the insolation (linear in
+        # S_0 in both branches above) and ``solar_spectral_fraction`` reaches
+        # the rrtmgp solver.  Absent keys -> the configured S_0 and the
+        # solver's default spectrum (byte-identical).  Before 2026-10-06 the
+        # spectral lane never read either, so a real solar file was inert here.
+        _tsi_ext = forcing.get("tsi") if forcing is not None else None
+        _ssf_ext = (forcing.get("solar_spectral_fraction")
+                    if forcing is not None else None)
+        if _tsi_ext is not None:
+            _s0_cfg = (radiation_config.rrtmgp.S_0
+                       if radiation_config.scheme == "rrtmgp"
+                       else radiation_config.gray.S_0)
+            insol = insol * (_tsi_ext / _s0_cfg)
 
         # Reshape to columns: (n_lat, n_lon, ...) -> (ncol, ...)
         ncol = n_lat * n_lon
@@ -2483,6 +3473,43 @@ def _make_spectral_pe_radiation(
             return x
         _alb_col = _to_col(_alb_ovr)
         _emis_col = _to_col(_emis_ovr)
+        # Prescribed radiative surface BC (ERA5 LW_up / SW_up / SW_down),
+        # shared with every other dycore's radiation factory.
+        T_sfc_col, _alb_col, _emis_col = resolve_prescribed_radiative_bc(
+            forcing, radiation_config, ncol, T_sfc_col, _alb_col, _emis_col)
+
+        # CLUBB PDF cloud fraction and the CAM6 deepcu inputs, read from the
+        # LAGGED carry (the previous step's published values, same convention
+        # as the hydrostatic builder: radiation runs first in the chain).
+        # PhysicsState carries the column form; reshape defensively.
+        if _cam6_cf_active and phys_state is None:
+            raise ValueError(
+                "cloud scheme 'cam6_clubb' on the spectral lane was called "
+                "without the physics carry (phys_state=None), so it has no "
+                "CLUBB cloud fraction to read.  The caller must thread the "
+                "PhysicsState (spectral_rollout does, through the "
+                "with_phys_state/init_phys_state markers); spectral_amip_rollout "
+                "does not and cannot run cam6_clubb.")
+        _cf_ovr = None
+        if use_clubb_cloud_fraction and phys_state is not None:
+            _cf_ovr = getattr(phys_state, "cloud_fraction", None)
+            if _cf_ovr is not None:
+                _cf_ovr = _cf_ovr.reshape(T_col.shape)
+        _conv_mf_col = None
+        _conv_icwmr_col = None
+        _mf_cf_col = _mf_qc_col = None
+        if _cam6_cf_active and phys_state is not None:
+            _conv_mf_col = getattr(phys_state, "conv_mass_flux_up", None)
+            _conv_icwmr_col = getattr(phys_state, "conv_icwmr", None)
+            if _conv_mf_col is not None:
+                _conv_mf_col = _conv_mf_col.reshape(ncol, nlev + 1)
+            if _conv_icwmr_col is not None:
+                _conv_icwmr_col = _conv_icwmr_col.reshape(T_col.shape)
+            # CAM7 CLUBB-MF plume cloud (lagged carry, read only when the
+            # cloud config's hookup is on).
+            if getattr(radiation_config.cloud_config, "clubb_mf_cloud", False):
+                _mf_cf_col = phys_state.mf_cloudfrac.reshape(T_col.shape)
+                _mf_qc_col = phys_state.mf_qc.reshape(T_col.shape)
 
         rad_out = _call_radiation_backend(
             radiation_config=radiation_config,
@@ -2506,9 +3533,20 @@ def _make_spectral_pe_radiation(
             lon=lon_col,
             ml_ozone_coefs=ml_ozone_coefs,
             o3_vmr_override=_o3_ext,
+            o3_top_vmr=_o3_top_ext,
+            solar_spectral_fraction=_ssf_ext,
+            tsi=_tsi_ext,
             aerosol_od=_aer_ext,
             aerosol_lw_od=_aer_lw_ext,
+            aerosol_sw_volc=_aer_volc_ext,
             ghg_vmr_override=_ghg_ext,
+            cloud_fraction_override=_cf_ovr,
+            conv_mass_flux_up=_conv_mf_col,
+            conv_icwmr=_conv_icwmr_col,
+            mf_cloudfrac=_mf_cf_col,
+            mf_qc=_mf_qc_col,
+            column_mesh=column_mesh,
+            clubb_config=clubb_config,
         )
 
         # Reshape heating rate back to (n_lat, n_lon, nlev)
@@ -2544,11 +3582,11 @@ def _make_spectral_pe_radiation(
 
         def physics_fn(
             state, grid, sigma_coord, grid_fields=None,
-            sim_time_seconds=0.0, forcing=None,
+            sim_time_seconds=0.0, forcing=None, phys_state=None,
         ):
             return _physics_fn_ckpt(
                 state, grid, sigma_coord, grid_fields, sim_time_seconds,
-                forcing,
+                forcing, phys_state,
             )
     else:
         physics_fn = _physics_fn_core
@@ -2559,6 +3597,13 @@ def _make_spectral_pe_radiation(
     # o3_vmr / aerosol_od / ghg_vmr) — the spectral combined dispatcher
     # forwards ``forcing`` only to fns that advertise it.
     physics_fn._wants_forcing = True
+    # Marker: READS ``phys_state`` (CLUBB cloud fraction + the CAM6 deepcu
+    # carries) without writing a carry of its own, so the combined spectral
+    # dispatcher forwards ``phys_state`` while keeping the single-return
+    # contract.  Only set when the routing is active (byte-identical
+    # otherwise: unmarked => not forwarded => RH cloud path unchanged).
+    if use_clubb_cloud_fraction:
+        physics_fn._wants_phys_state_ro = True
     return physics_fn
 
 

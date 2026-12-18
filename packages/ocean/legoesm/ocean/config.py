@@ -51,6 +51,7 @@ from __future__ import annotations
 import copy
 import shlex
 import warnings
+from pathlib import PurePath
 from typing import Any, NamedTuple
 
 import yaml
@@ -130,6 +131,107 @@ def _ocean_matrix_spec():
     from legoesm.core.setup_selector import MatrixRunnerSpec
     return MatrixRunnerSpec(runner_path=_OCEAN_MATRIX_RUNNER,
                             valid_grids=_MATRIX_GRIDS)
+
+
+# BENCH harness route (#2113): a ``setup: {name: bench, ...}`` that carries any
+# of these runner-only keys goes to the standalone BENCH harness
+# (``run_bench.py``: resolution presets, step budget, tripole fold lane, timing
+# JSONL) instead of the fixed CI-sized matrix case.  ``(setup_key, flag)``.
+_BENCH_RUNNER = "scripts/run/run_bench.py"
+_BENCH_HARNESS_KEYS = (
+    ("preset", "--preset"), ("steps", "--steps"),
+    ("warmup_steps", "--warmup-steps"), ("n_lat", "--n-lat"),
+    ("timing_jsonl", "--timing-jsonl"),
+)
+
+
+def _bench_harness_spec():
+    """MatrixRunnerSpec for ``run_bench.py`` (#2113).
+
+    No case filter (it runs only BENCH), no days / resolution / quick / output
+    flags; ``levels`` -> ``--nlev`` and ``dt_seconds`` -> ``--dt`` override the
+    preset.  ``valid_grids`` mirrors its ``--grid`` choices.
+    """
+    from legoesm.core.setup_selector import MatrixRunnerSpec
+    return MatrixRunnerSpec(
+        runner_path=_BENCH_RUNNER, valid_grids=("latlon", "tripole"),
+        case_flag=None, levels_flag="--nlev", dt_flag="--dt", days_flag=None,
+        resolution_flag=None, output_flag=None, quick_flag=None,
+        extra_keys=_BENCH_HARNESS_KEYS,
+    )
+
+
+def _is_bench_harness(setup) -> bool:
+    return (isinstance(setup, dict) and setup.get("name") == "bench"
+            and any(k in setup for k, _ in _BENCH_HARNESS_KEYS))
+
+
+# Single-column route (#2103): ``setup.grid: column`` names an ocean case of the
+# SCM matrix runner (a positional subcommand; no grid / override flags).  Kept
+# in step with that runner's ``CASES`` by tests/unit/test_ocean_setup_templates.py.
+_SCM_RUNNER = "scripts/matrix/run_scm_test_matrix.py"
+_OCEAN_SCM_CASES = ("ocean_convective_deepening",)
+
+
+def _ocean_scm_spec():
+    """MatrixRunnerSpec for the single-column runner (#2103)."""
+    from legoesm.core.setup_selector import MatrixRunnerSpec
+    return MatrixRunnerSpec(
+        runner_path=_SCM_RUNNER, valid_grids=("column",), case_flag="",
+        exact_prefix="", grid_flag=None, levels_flag=None, dt_flag=None,
+        days_flag=None, resolution_flag=None, output_flag=None,
+        quick_flag=None,
+    )
+
+
+def _is_column(setup) -> bool:
+    return isinstance(setup, dict) and setup.get("grid") == "column"
+
+
+def _setup_spec(setup):
+    """The runner spec a ``setup:`` block routes to."""
+    if _is_column(setup):
+        return _ocean_scm_spec()
+    return _bench_harness_spec() if _is_bench_harness(setup) \
+        else _ocean_matrix_spec()
+
+
+def _validate_bench_harness(setup) -> None:
+    """Value checks for the BENCH harness keys (#2113); raises on invalid."""
+    from legoesm.ocean.experiments.bench import (
+        BENCH_DEFAULT_STEPS, BENCH_DEFAULT_WARMUP_STEPS, BENCH_PRESETS,
+    )
+
+    def _int(key, lo):
+        v = setup.get(key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int)
+                              or v < lo):
+            raise ValueError(f"setup.{key} must be an int >= {lo}, got {v!r}")
+
+    preset = setup.get("preset")
+    if preset is not None and (not isinstance(preset, str)
+                               or preset not in BENCH_PRESETS):
+        raise ValueError(f"setup.preset={preset!r} is not a BENCH preset; "
+                         f"choose one of {sorted(BENCH_PRESETS)}")
+    _int("steps", 1)
+    _int("warmup_steps", 0)
+    _int("n_lat", 1)
+    # Unset keys take run_bench.py's defaults (same constants).
+    steps = setup.get("steps")
+    steps = BENCH_DEFAULT_STEPS if steps is None else steps
+    warm = setup.get("warmup_steps")
+    warm = BENCH_DEFAULT_WARMUP_STEPS if warm is None else warm
+    if warm >= steps:
+        raise ValueError(f"setup.warmup_steps={warm} must be < steps={steps} "
+                         "(no steady-state steps would be timed)")
+    if setup.get("n_lat") is not None and setup.get("grid") != "tripole":
+        raise ValueError("setup.n_lat applies to grid: tripole only (the "
+                         "latlon lane derives its rows from the preset and "
+                         "would silently ignore it)")
+    tj = setup.get("timing_jsonl")
+    if tj is not None and not (isinstance(tj, str) and tj.strip()):
+        raise ValueError(
+            f"setup.timing_jsonl must be a non-empty string, got {tj!r}")
 
 
 def _resolve_target(grid_type: str):
@@ -296,16 +398,18 @@ class OceanExperimentConfig:
         """Load an ocean configuration from a YAML file (merged onto defaults)."""
         with open(path) as f:
             user_config = yaml.safe_load(f)
+        from legoesm.core.setup_selector import deep_merge
         config = copy.deepcopy(DEFAULT_OCEAN_CONFIG)
         if user_config:  # safe_load returns None for empty files
-            _deep_merge(config, user_config)
+            deep_merge(config, user_config)
         return cls(config)
 
     @classmethod
     def from_dict(cls, d: dict) -> OceanExperimentConfig:
         """Create an ocean configuration from a dictionary (merged onto defaults)."""
+        from legoesm.core.setup_selector import deep_merge
         config = copy.deepcopy(DEFAULT_OCEAN_CONFIG)
-        _deep_merge(config, d)
+        deep_merge(config, d)
         return cls(config)
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -428,8 +532,16 @@ class OceanExperimentConfig:
         # Shape / keys / grid-set / run-control validation + registry membership
         # via the shared selector (single source of truth, used by every
         # component adapter).
-        validate_setup(setup, _ocean_matrix_spec(),
-                       known_names=AVAILABLE_EXPERIMENTS)
+        column = _is_column(setup)
+        validate_setup(setup, _setup_spec(setup),
+                       known_names=_OCEAN_SCM_CASES if column
+                       else AVAILABLE_EXPERIMENTS)
+        if column:
+            # Single-column case (#2103): not a 3-D registry experiment, so no
+            # ``grid_support`` gate.
+            return
+        if _is_bench_harness(setup):
+            _validate_bench_harness(setup)
         # Ocean-specific: the experiment's own ``grid_support`` gate — the grid
         # must be one it actually supports, not merely a valid matrix grid.
         name, grid = setup["name"], setup["grid"]
@@ -544,7 +656,7 @@ class OceanExperimentConfig:
         setup = self.get("setup")
         if setup is not None:
             from legoesm.core.setup_selector import build_matrix_command
-            return build_matrix_command(_ocean_matrix_spec(), setup,
+            return build_matrix_command(_setup_spec(setup), setup,
                                         output_path=self.get("output.path"))
 
         grid_type = self.get("grid.type", "latlon_cgrid")
@@ -604,6 +716,38 @@ class OceanRunRecord(NamedTuple):
     woa_s: str = ""
     latlon_res: str = ""
     smoke: bool = False
+
+
+class FesomRunRecord(NamedTuple):
+    """FESOM lane identity recorded in ``run_manifest.json`` (#2102).
+
+    ``runtime_config`` is the lane's ``FesomOceanConfig``; the other fields are
+    the run controls the FESOM lanes of ``run_omip_core2.py`` recorded in their
+    former hand-written manifest, so routing them through the canonical writer
+    drops none of that provenance.  ``vmix_config`` is the legoESM TKE card
+    the model ran (``None`` under ``--fesom-vmix fesom``); ``k_ver``/``a_ver``
+    are the background diffusivity/viscosity the model RESOLVED (fesom_jax's
+    defaults when the config leaves them ``None``); ``nemo_monthly_init`` is
+    the ``[TEMP_NC, SALT_NC]`` pair, ``None`` when the flag was not given.
+    """
+    runtime_config: object
+    lane: str
+    n_steps: int
+    dt_seconds: float
+    total_days: float
+    # Forcing controls; the unforced B1 lane records "not_applicable".
+    emp_freshwater: bool | str = False
+    dm2dc: bool | str = False
+    sw_rgb_chl: bool | str = False
+    prognostic_sea_ice: bool | str = False
+    sss_restore: bool | str = False
+    sss_restore_channel: str | None = None
+    runoff: bool | str = False
+    nemo_monthly_init: list | None = None
+    woa_init: bool = False
+    vmix_config: object = None
+    k_ver: float | None = None
+    a_ver: float | None = None
 
 
 # Run-control fields the ocean YAML can drive, mapped to the
@@ -719,6 +863,8 @@ def _encode_config(obj):
         return {k: _encode_config(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [_encode_config(v) for v in obj]
+    if isinstance(obj, PurePath):
+        return str(obj)
     if hasattr(obj, "shape") and hasattr(obj, "dtype"):
         import numpy as _np
         arr = _np.asarray(obj)
@@ -757,7 +903,8 @@ def ocean_config_from_dict(d: dict):
 
     Unknown fields are dropped (forward-compat: an older manifest with a since-
     removed field still loads); missing fields fall back to the NamedTuple
-    default.  Only ``legoesm.*`` types may be reconstructed (a manifest cannot
+    default, except ``KPPConfig.actual_buoyancy_flux``, which a pre-field record
+    restores as False (the floor that run used).  Only ``legoesm.*`` types may be reconstructed (a manifest cannot
     coax this into importing arbitrary modules).
     """
     return _decode_config(d)
@@ -925,6 +1072,10 @@ def _decode_config(obj):
             if k != "__type__" and k in known
         }
         _reconcile_recorded_constants(fields)
+        if cls.__name__ == "KPPConfig" and "actual_buoyancy_flux" not in obj:
+            # written before the field existed: that run used the float32-eps floor, so a
+            # resume keeps it rather than picking up the newer default (True)
+            fields["actual_buoyancy_flux"] = False
         if hasattr(cls, "from_flat"):
             return cls.from_flat(**fields)
         return cls(**fields)
@@ -933,17 +1084,3 @@ def _decode_config(obj):
     if isinstance(obj, list):
         return [_decode_config(v) for v in obj]
     return obj
-
-
-def _deep_merge(base: dict, override: dict) -> None:
-    """Recursively merge *override* into *base* (in-place).
-
-    Local copy (not imported from ``legoesm.config``) because that module lives
-    in the meta-package and ``legoesm-ocean`` must not depend on it (federation
-    DAG). Identical semantics to the atmosphere boundary's ``_deep_merge``.
-    """
-    for key, value in override.items():
-        if key in base and isinstance(base[key], dict) and isinstance(value, dict):
-            _deep_merge(base[key], value)
-        else:
-            base[key] = value

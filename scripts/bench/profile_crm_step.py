@@ -1,7 +1,7 @@
 """Profile the plane CRM (f-plane compressible Euler) step on GPU.
 
-Mirrors ``scripts/bench/profile_cs_dycore.py`` but for the plane non-hydrostatic
-dycore at N=96 / nlev=30 (276 480 horizontal cells x 30 levels), the same
+Profiles the plane non-hydrostatic dycore at N=96 / nlev=30
+(276 480 horizontal cells x 30 levels), the same
 configuration used by ``scripts/bench/bench_crm_gpu_scaling.py``.
 
 For each stage we report ``ms/step`` measured via
@@ -76,9 +76,7 @@ from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (  # noqa: 
     plane_compressible_euler_slow_tendencies,
     laplacian_vlast,
 )
-from legoesm.atmosphere.dynamics.gcm.compressible_euler import (  # noqa: E402
-    sponge_profile,
-)
+from legoesm.core.sponge import sponge_profile  # noqa: E402
 from legoesm.grids.plane import create_plane_grid  # noqa: E402
 from legoesm.grids.vertical import (  # noqa: E402
     create_stretched_height_coordinate,

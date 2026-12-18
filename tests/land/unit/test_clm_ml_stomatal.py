@@ -8,8 +8,6 @@ goes beyond the global PFT table — requires the Medlyn path.  Uses the REAL ve
 """
 from __future__ import annotations
 
-import sys
-import types
 
 import pytest
 
@@ -19,6 +17,8 @@ from legoesm.land.canopy.config import (
     VALID_CLM_ML_STOMATAL_MODELS,
     CLMMLCanopyConfig,
 )
+
+_BACKEND = "legoesm.land.canopy.clm_ml_backend.multilayer_canopy"
 
 
 @pytest.fixture

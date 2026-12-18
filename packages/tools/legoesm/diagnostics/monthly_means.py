@@ -24,6 +24,9 @@ import numpy as np
 # change).  A restore rejects any other version so a stale sidecar fails
 # loudly rather than corrupting the restored means.
 _STATE_VERSION = 1
+# MonthlyAccumulator only: v2 stores zonal/profile "counts" as float
+# AREA-weight sums (#2905); a v1 (cell-count) state is refused.
+_ZONAL_STATE_VERSION = 2
 
 
 def _encode_manifest(manifest: dict) -> np.ndarray:
@@ -38,6 +41,27 @@ def _decode_manifest(manifest_obj) -> dict:
     if isinstance(manifest_obj, np.ndarray):
         manifest_obj = manifest_obj.item()
     return json.loads(str(manifest_obj))
+
+
+def _band_weights(lat_flat: np.ndarray, area) -> np.ndarray:
+    """Per-cell weights for the latitude-band means.
+
+    ``area`` (cell area, any consistent unit) makes each band mean an AREA
+    mean, exact on non-equal-area meshes (MPAS ``areaCell``, lat-lon
+    ``grid_area``).  ``None`` gives unit weights, i.e. the plain cell-count
+    mean, exact only for equal-area cells.
+    """
+    if area is None:
+        return np.ones(lat_flat.shape[0])
+    w = np.asarray(area, dtype=np.float64).ravel()
+    if w.shape != lat_flat.shape:
+        raise ValueError(
+            f"MonthlyAccumulator: area shape {np.shape(area)} does not match "
+            f"lat_deg ({lat_flat.shape[0]} cells)")
+    if not np.all(np.isfinite(w)) or np.any(w <= 0.0):
+        raise ValueError(
+            "MonthlyAccumulator: area must be finite and positive")
+    return w
 
 
 class MonthlyAccumulator:
@@ -100,6 +124,7 @@ class MonthlyAccumulator:
         year: int,
         fields: dict[str, np.ndarray],
         lat_deg: np.ndarray,
+        area: np.ndarray | None = None,
     ) -> None:
         """Add 2D fields (on cubed-sphere) to the monthly accumulator.
 
@@ -116,7 +141,12 @@ class MonthlyAccumulator:
             Mapping of field names to 2D arrays, shape (6, n, n) or flat.
         lat_deg : np.ndarray
             Latitude in degrees for each grid point, same shape as fields.
+        area : np.ndarray, optional
+            Cell area, same size as ``lat_deg``: band and global means are
+            then area-weighted.  ``None`` = unit weights (cell-count mean).
         """
+        lat_flat = np.asarray(lat_deg).ravel()
+        w = _band_weights(lat_flat, area)
         key = self._get_key(day_of_year, year)
         self._ensure_bucket(key)
         bucket = self._data[key]
@@ -125,29 +155,29 @@ class MonthlyAccumulator:
         if self._call_counts[key] > self._max_count_ever:
             self._max_count_ever = self._call_counts[key]
 
-        lat_flat = np.asarray(lat_deg).ravel()
         bin_idx = np.digitize(lat_flat, self.lat_edges) - 1
         bin_idx = np.clip(bin_idx, 0, self.n_lat_bins - 1)
 
         for name, field in fields.items():
             vals = np.asarray(field).ravel()
 
-            # Global mean
+            # Global mean (area-weighted when ``area`` is given)
             if name not in scalars:
                 scalars[name] = (0.0, 0)
             s, c = scalars[name]
-            scalars[name] = (s + float(np.mean(vals)), c + 1)
+            scalars[name] = (s + float(np.sum(w * vals) / np.sum(w)), c + 1)
 
             # Zonal mean
             zonal_key = f"zonal_{name}"
             if zonal_key not in bucket:
                 bucket[zonal_key] = (
                     np.zeros(self.n_lat_bins),
-                    np.zeros(self.n_lat_bins, dtype=int),
+                    np.zeros(self.n_lat_bins),
                 )
+            # (weighted sum, weight sum) per band
             zsum, zcount = bucket[zonal_key]
-            np.add.at(zsum, bin_idx, vals)
-            np.add.at(zcount, bin_idx, 1)
+            np.add.at(zsum, bin_idx, w * vals)
+            np.add.at(zcount, bin_idx, w)
 
     def add_3d(
         self,
@@ -155,6 +185,7 @@ class MonthlyAccumulator:
         year: int,
         fields: dict[str, np.ndarray],
         lat_deg: np.ndarray,
+        area: np.ndarray | None = None,
     ) -> None:
         """Add 3D fields for zonal-mean profile accumulation.
 
@@ -164,7 +195,11 @@ class MonthlyAccumulator:
             Mapping of field names to 3D arrays, shape (..., nlev).
         lat_deg : np.ndarray
             Latitude in degrees, shape (...) matching spatial dims.
+        area : np.ndarray, optional
+            Cell area matching ``lat_deg``; ``None`` = unit weights.
         """
+        lat_flat = np.asarray(lat_deg).ravel()
+        w = _band_weights(lat_flat, area)
         key = self._get_key(day_of_year, year)
         self._ensure_bucket(key)
         bucket = self._data[key]
@@ -172,7 +207,6 @@ class MonthlyAccumulator:
         if self._call_counts[key] > self._max_count_ever:
             self._max_count_ever = self._call_counts[key]
 
-        lat_flat = np.asarray(lat_deg).ravel()
         bin_idx = np.digitize(lat_flat, self.lat_edges) - 1
         bin_idx = np.clip(bin_idx, 0, self.n_lat_bins - 1)
 
@@ -187,12 +221,12 @@ class MonthlyAccumulator:
             if profile_key not in bucket:
                 bucket[profile_key] = (
                     np.zeros((self.n_lat_bins, nlev)),
-                    np.zeros(self.n_lat_bins, dtype=int),
+                    np.zeros(self.n_lat_bins),
                 )
             psum, pcount = bucket[profile_key]
             for k in range(nlev):
-                np.add.at(psum[:, k], bin_idx, vals[:, k])
-            np.add.at(pcount, bin_idx, 1)
+                np.add.at(psum[:, k], bin_idx, w * vals[:, k])
+            np.add.at(pcount, bin_idx, w)
 
     def add_scalar(
         self,
@@ -352,8 +386,8 @@ class MonthlyAccumulator:
         The nested ``{(year, month): {field: (sum, count)}}`` structure is
         encoded as a JSON manifest (a 0-d string array under ``"__manifest__"``)
         plus one payload array per ``(bucket, field)`` sum/count, keyed by
-        index.  Reversed exactly by :meth:`set_state` (float64 sums + integer
-        counts preserved bit-for-bit).  Pure numpy — no JAX.
+        index.  Reversed exactly by :meth:`set_state` (float64 sums + float64
+        band weight sums preserved bit-for-bit).  Pure numpy — no JAX.
         """
         arrays: dict[str, np.ndarray] = {}
 
@@ -375,7 +409,7 @@ class MonthlyAccumulator:
                     [int(yr), int(mo), name, _put(ssum), int(scount)]
                 )
         manifest = {
-            "version": _STATE_VERSION,
+            "version": _ZONAL_STATE_VERSION,
             "type": "MonthlyAccumulator",
             "nlev": int(self.nlev),
             "n_lat_bins": int(self.n_lat_bins),
@@ -398,10 +432,16 @@ class MonthlyAccumulator:
         construction-dimension mismatch (``nlev`` / ``n_lat_bins``).
         """
         manifest = _decode_manifest(state["__manifest__"])
-        if manifest.get("version") != _STATE_VERSION:
+        if manifest.get("version") == 1:
+            raise ValueError(
+                "MonthlyAccumulator.set_state: state version 1 holds cell-COUNT "
+                "zonal means; this code area-weights them (#2905), and resuming "
+                "would mix both in the open month. Resume with the code that "
+                "wrote it, or delete the sidecar to drop the partial month.")
+        if manifest.get("version") != _ZONAL_STATE_VERSION:
             raise ValueError(
                 f"MonthlyAccumulator.set_state: unknown state version "
-                f"{manifest.get('version')!r} (expected {_STATE_VERSION})"
+                f"{manifest.get('version')!r} (expected {_ZONAL_STATE_VERSION})"
             )
         saved = (int(manifest["nlev"]), int(manifest["n_lat_bins"]))
         if saved != (self.nlev, self.n_lat_bins):
@@ -793,6 +833,8 @@ class SpatialDailyAccumulator:
         self._data: dict[tuple[int, int], dict] = {}
         self._call_counts: dict[tuple[int, int], int] = {}
         self._max_count_ever: int = 0
+        self._extreme_counts: dict[tuple[int, int], int] = {}
+        self._extreme_max_count_ever: int = 0
 
     @staticmethod
     def _key(day_of_year: float, year: int) -> tuple[int, int]:
@@ -832,14 +874,40 @@ class SpatialDailyAccumulator:
                 np.minimum(entry[2], arr, out=entry[2])
                 np.maximum(entry[3], arr, out=entry[3])
 
+    def add_extremes_2d(self, day_of_year: float, year: int,
+                        fields: dict[str, np.ndarray]) -> None:
+        """Update tracked extrema only; leave mean sums and mean sample counts intact."""
+        arrays = {}
+        for name, field in fields.items():
+            if name not in self.track_extremes:
+                raise ValueError(f"Extremes are not tracked for {name!r}")
+            arr = np.asarray(field, dtype=np.float64)
+            if arr.shape != (self.nlat, self.nlon):
+                raise ValueError(f"Expected {(self.nlat, self.nlon)}, got {arr.shape}")
+            arrays[name] = arr
+        if not arrays:
+            return
+        key = self._key(day_of_year, year)
+        count = self._extreme_counts.get(key, 0) + 1
+        self._extreme_counts[key] = count
+        self._extreme_max_count_ever = max(self._extreme_max_count_ever, count)
+        bucket = self._data.setdefault(key, {})
+        for name, arr in arrays.items():
+            if name not in bucket:
+                bucket[name] = [np.zeros_like(arr), 0, arr.copy(), arr.copy()]
+            else:
+                entry = bucket[name]
+                np.minimum(entry[2], arr, out=entry[2])
+                np.maximum(entry[3], arr, out=entry[3])
+
     def finalize(self, min_sample_fraction: float = 0.5) -> dict:
         """Compute daily means (and extremes where tracked).
 
         Partial-day buckets (< ``min_sample_fraction`` of the maximum
-        sample count across all days) are dropped so the tail of a run
-        ending mid-day does not produce a spurious daily mean with too
-        few samples. Setting ``min_sample_fraction=0`` disables the
-        guard.
+        sample count across all days) are dropped. Hourly extrema have
+        independent coverage counts: a day with sufficient extrema samples
+        survives even without a mean sample (its mean stays missing).
+        Setting ``min_sample_fraction=0`` disables the guard.
 
         Returns
         -------
@@ -859,11 +927,14 @@ class SpatialDailyAccumulator:
                 default=0,
             )
             max_count = max(live_max, self._max_count_ever)
-            if max_count > 0:
-                threshold = min_sample_fraction * max_count
+            extreme_max = self._extreme_max_count_ever
+            if max_count > 0 or extreme_max > 0:
                 days = [
                     k for k in all_days
-                    if self._call_counts.get(k, 0) >= threshold
+                    if ((max_count > 0 and self._call_counts.get(k, 0)
+                         >= min_sample_fraction * max_count)
+                        or (extreme_max > 0 and self._extreme_counts.get(k, 0)
+                            >= min_sample_fraction * extreme_max))
                 ]
             else:
                 days = all_days
@@ -962,6 +1033,7 @@ class SpatialDailyAccumulator:
         for key in completed:
             self._data.pop(key, None)
             self._call_counts.pop(key, None)
+            self._extreme_counts.pop(key, None)
 
         return result
 
@@ -1001,6 +1073,9 @@ class SpatialDailyAccumulator:
                 [int(yr), int(doy), int(c)]
                 for (yr, doy), c in self._call_counts.items()
             ],
+            "extreme_counts": [[int(yr), int(doy), int(c)]
+                               for (yr, doy), c in self._extreme_counts.items()],
+            "extreme_max_count_ever": self._extreme_max_count_ever,
             "data": entries,
         }
         out: dict[str, np.ndarray] = {"__manifest__": _encode_manifest(manifest)}
@@ -1025,13 +1100,17 @@ class SpatialDailyAccumulator:
                 f"SpatialDailyAccumulator.set_state: dims mismatch — saved "
                 f"(nlat, nlon)={saved} vs current {(self.nlat, self.nlon)}"
             )
+        self._extreme_counts = {
+            (int(yr), int(doy)): int(c)
+            for yr, doy, c in manifest.get("extreme_counts", [])}
+        self._extreme_max_count_ever = int(manifest.get("extreme_max_count_ever", 0))
         self.track_extremes = set(manifest["track_extremes"])
         self._max_count_ever = int(manifest["max_count_ever"])
         self._call_counts = {
             (int(yr), int(doy)): int(c) for yr, doy, c in manifest["call_counts"]
         }
-        # Pre-create every bucket (incl. empties) so the day key set round-trips
-        # (``_data`` and ``_call_counts`` share their key set by construction).
+        # Pre-create mean buckets (incl. empties); extrema-only buckets are
+        # reconstructed from their saved entries below.
         self._data = {key: {} for key in self._call_counts}
         for yr, doy, name, fcount, skey, mnkey, mxkey in manifest["data"]:
             fmin = None if mnkey is None else np.array(state[mnkey], dtype=np.float64)

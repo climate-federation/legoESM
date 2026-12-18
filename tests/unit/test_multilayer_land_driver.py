@@ -23,8 +23,12 @@ from legoesm.driver.config import (
 from legoesm.driver.model_driver import ModelDriver
 
 
-def _fake_surface_map(path, lat_deg, lon_deg):
+_LOADER_HEADS = []   # the air-entry head each load_clm_surface call received
+
+
+def _fake_surface_map(path, lat_deg, lon_deg, *, vg_air_entry_m):
     """A uniform-loam, all-bare-soil CLM map sized to the requested columns."""
+    _LOADER_HEADS.append(vg_air_entry_m)
     n = int(np.asarray(lat_deg).size)
     pft = np.zeros((n, 17)); pft[:, 0] = 1.0          # 100% bare soil
     o = np.ones(n)
@@ -39,11 +43,30 @@ def _fake_surface_map(path, lat_deg, lon_deg):
     )
 
 
+def _run_hydraulics_stamp(drv):
+    """The soil-hydraulics stamp a driver built under ``_patch_land_loaders`` checks."""
+    from legoesm.land.restart import (
+        HYDRAULICS_SOURCE_CLM_MAP, soil_hydraulics_stamp)
+    return soil_hydraulics_stamp(
+        drv.physics.land_ml_cfg.hydraulics.retention_curve,
+        HYDRAULICS_SOURCE_CLM_MAP, __file__)
+
+
+def _grid_lat(grid):
+    """Per-column latitude in the driver's column layout: ``lat2d`` on lat-lon
+    (``lat`` is the 1-D axis there), ``lat`` on the cube, ``latCell`` on MPAS."""
+    for name in ("lat2d", "lat", "latCell"):
+        if getattr(grid, name, None) is not None:
+            return getattr(grid, name)
+
+
 def _patch_land_loaders(monkeypatch):
     """Replace the CLM-surfdata + land-mask loaders with synthetic data."""
     import legoesm.land.clm_surface_map as clm
     import legoesm.grids.topography as topo
-    monkeypatch.setattr(clm, "download_clm_surfdata", lambda *a, **k: "synthetic")
+    # Any real file: the driver stamps its soil hydraulics with the parameter
+    # file's md5, so the stand-in path must be readable.
+    monkeypatch.setattr(clm, "download_clm_surfdata", lambda *a, **k: __file__)
     monkeypatch.setattr(clm, "load_clm_surface", _fake_surface_map)
     # Half-land everywhere so every column exercises the land tile blend.
     # Half-land everywhere so every column exercises the land tile blend.  The
@@ -67,9 +90,7 @@ def _patch_land_loaders(monkeypatch):
         from legoesm.land.boundary_data.gap_fill import (
             bare_canopy_params, bare_land_surface_params,
         )
-        _lat = getattr(grid, "lat", None)
-        _lat = grid.latCell if _lat is None else _lat
-        n = int(jnp.asarray(_lat).size)
+        n = int(jnp.asarray(_grid_lat(grid)).size)
         f = lambda v: jnp.full(n, v)
         from legoesm.land.canopy import CanopyConfig
         from legoesm.land.canopy.config import CLMMLCanopyConfig
@@ -102,9 +123,7 @@ def _patch_land_loaders(monkeypatch):
     monkeypatch.setattr(
         topo, "load_land_fraction",
         lambda grid, path, *a, **k: jnp.full(
-            jnp.asarray(getattr(grid, "lat", None)
-                        if getattr(grid, "lat", None) is not None
-                        else grid.latCell).shape, 0.5))
+            jnp.asarray(_grid_lat(grid)).shape, 0.5))
 
 
 def _small_cfg():
@@ -113,8 +132,9 @@ def _small_cfg():
         # fixture above supplies them synthetically; this names the source the
         # guard checks for.
         surfdata_path="synthetic",
-        grid=GridConfig(resolution=8, nlev=8),
-        dycore=DycoreConfig(dt=600.0),
+        grid=GridConfig(grid_type="latlon", resolution=8, nlev=8),
+        dycore=DycoreConfig(energy_fixer=False, dt=600.0,
+                            discretization="latlon_cgrid"),
         output=OutputConfig(diag_days=1),
         days=1, dataset="analytical",
         radiation="gray",
@@ -128,22 +148,21 @@ def _small_cfg():
         # the default meant that flipping it turned twenty of them red
         # at once for a reason none of them is about.
         land_surface_scheme="simple_seb",
+        # Moist physics with multilayer land off the column loop runs only on
+        # the ML-training pipeline lane, and on the cube that lane is now the
+        # dry FV3 duo (e137cbf996, #2523): drive the lat-lon pipeline instead.
+        ml_pipeline=True,
     )
 
 
-#: The canopy schemes need per-plant-type structure parameters, and the driver
-#: refuses to start them without the harmonized surface-data file rather than
-#: fall back to generic constants. It is a large staged input, not part of the
-#: checkout, so the tests that deliberately select a canopy skip without it --
-#: the same pattern tests/unit/test_land_calibrated_physics.py uses.
-_CANOPY_SURFDATA = "data/legoesm_surfdata_c260716.nc"
-
-
 def _canopy_cfg():
-    import os
-    if not os.path.exists(_CANOPY_SURFDATA):
-        pytest.skip("harmonized surfdata not staged in this checkout")
-    return _small_cfg()._replace(surfdata_path=_CANOPY_SURFDATA)
+    """Config for the tests that deliberately select a canopy scheme.
+
+    Never skips: ``_patch_land_loaders`` supplies the per-plant canopy
+    parameters synthetically, so the staged harmonized surfdata file is never
+    read. A file-existence skip here hid a broken CLM-ML setup import (#2732).
+    """
+    return _small_cfg()
 
 def test_setup_wires_multilayer_land(monkeypatch, tmp_path):
     """use_multilayer_land -> pipeline land_ml_* attrs + a seeded MultiLayerLandState."""
@@ -152,7 +171,7 @@ def test_setup_wires_multilayer_land(monkeypatch, tmp_path):
     driver = ModelDriver(_small_cfg(), output_dir=tmp_path)
     driver.setup()
 
-    ncol = driver.grid.lat.size
+    ncol = int(jnp.asarray(_grid_lat(driver.grid)).size)
     assert driver.physics.land_ml_cfg is not None
     assert driver.physics.land_ml_params is not None
     assert driver.physics.land_ml_lat is not None
@@ -185,7 +204,7 @@ def test_the_default_land_surface_scheme_is_the_canopy():
     # And the value has to be one the driver will accept.
     ExperimentConfig(
         grid=GridConfig(resolution=8, nlev=8),
-        dycore=DycoreConfig(dt=600.0),
+        dycore=DycoreConfig(energy_fixer=False, dt=600.0),
         output=OutputConfig(diag_days=1),
         days=1, dataset="analytical", radiation="gray",
         land_surface_scheme=default,
@@ -246,7 +265,7 @@ def test_setup_clm_ml_warm_starts_and_threads_gridinfo(monkeypatch, tmp_path):
     _patch_land_loaders(monkeypatch)
     # A tiny grid keeps the eager warm-start + O(ncol) machinery cheap.
     cfg = _canopy_cfg()._replace(land_surface_scheme="clm_ml",
-                                 grid=GridConfig(resolution=2, nlev=8))
+                                 grid=GridConfig(grid_type="latlon", resolution=2, nlev=8))
     driver_clm = ModelDriver(cfg, output_dir=tmp_path / "clmml")
     driver_clm.setup()
 
@@ -282,7 +301,7 @@ def test_clm_ml_pipeline_step_jits(monkeypatch, tmp_path):
 
     _patch_land_loaders(monkeypatch)
     cfg = _canopy_cfg()._replace(land_surface_scheme="clm_ml",
-                                 grid=GridConfig(resolution=2, nlev=8))
+                                 grid=GridConfig(grid_type="latlon", resolution=2, nlev=8))
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()
     ncol = int(driver._land_ml_state.T_soil.shape[0])
@@ -417,7 +436,7 @@ def test_build_training_segment_land_gradient(monkeypatch, tmp_path):
     pipe.land_ml_cfg = pipe.land_ml_cfg._replace(
         bulk_scheme="most", stomata=StomataConfig(enabled=True),
         carbon=CarbonConfig(scheme="differland"))
-    ncol = int(driver.grid.lat.size)
+    ncol = int(jnp.asarray(_grid_lat(driver.grid)).size)
     pipe.land_ml_carbon = init_carbon_state((ncol,), pipe.land_ml_cfg.carbon)
     base_lp = pipe.land_ml_params
 
@@ -438,20 +457,22 @@ def test_build_training_segment_land_gradient(monkeypatch, tmp_path):
     assert g != 0.0, "coupled land gradient is zero (params not reaching the flux)"
 
 
-def test_multilayer_no_mask_still_enables_tiled_surface(monkeypatch, tmp_path):
-    """use_multilayer_land + surface_tiled WITHOUT a land mask (f_land from
-    --topography) must actually ENABLE the tiled turbulent-flux path — i.e. set
-    physics.surface_tiled=True.  Regression guard: physics.surface_tiled was
-    previously threaded only inside the slab/mask activation branch, so a mask-free
-    multilayer config (the SOTA amip_sota.yaml case) validated but silently no-op'd
-    the tiled surface.  gaussian topography gives f_land>0 so _has_land is true."""
+def test_multilayer_elevation_land_enables_tiled_flux_without_slab_or_mask(monkeypatch, tmp_path):
+    """File-derived land activates tiled fluxes outside the slab/mask branch."""
     _patch_land_loaders(monkeypatch)
+    import legoesm.grids.topography as topo
+    monkeypatch.setattr(
+        topo, "load_real_topography",
+        lambda grid, config: (jnp.zeros(grid.grid_shape_2d),
+                              jnp.full(grid.grid_shape_2d, 0.5)))
     cfg = ExperimentConfig(
-        grid=GridConfig(resolution=8, nlev=8),
-        dycore=DycoreConfig(dt=600.0),
+        grid=GridConfig(grid_type="latlon", resolution=8, nlev=8),
+        dycore=DycoreConfig(energy_fixer=False, dt=600.0,
+                            discretization="latlon_cgrid"),
+        ml_pipeline=True,                     # see _small_cfg
         output=OutputConfig(diag_days=1),
         days=1, dataset="analytical", radiation="gray",
-        topography="gaussian",            # elevation-derived f_land, NO mask
+        topography="synthetic_elevation.nc",  # file loader patched above
         surface_tiled=True, turbulence="louis",
         use_multilayer_land=True,
         multilayer_n_layers=6, multilayer_soil_depth=2.5,
@@ -467,7 +488,7 @@ def test_multilayer_no_mask_still_enables_tiled_surface(monkeypatch, tmp_path):
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()
 
-    assert bool(jnp.any(driver._f_land > 0)), "gaussian topo should give some land"
+    assert bool(jnp.any(driver._f_land > 0)), "elevation file must supply land"
     assert driver.physics.surface_tiled is True, \
         "mask-free multilayer must still enable the tiled surface (not a silent no-op)"
     assert driver.physics.slab_land_active is False, \
@@ -512,14 +533,6 @@ def test_setup_seeds_aridity_aware_soil_moisture(monkeypatch, tmp_path):
     assert not np.allclose(theta, 0.5 * np.asarray(driver.physics.land_ml_cfg.hydraulics.theta_sat))
 
 
-# NOTE: multilayer land on the LAT-LON grid is a separate, pre-existing setup
-# limitation (``_setup_multilayer_land`` flattens the 2-D-per-cell ``grid.lat``
-# via the adapter, but lat-lon ``grid.lat`` is 1-D, so the setup crashes BEFORE
-# the aridity seeding runs).  #837's aridity fix is validated on the cubed-sphere
-# path (``test_setup_seeds_aridity_aware_soil_moisture``); enabling multilayer
-# land on lat-lon is an out-of-scope follow-up.
-
-
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
@@ -539,7 +552,7 @@ def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
     #    mix two configs' provenance in one directory.)
     src = ModelDriver(_small_cfg(), output_dir=tmp_path / "src")
     src.setup()
-    ncol = src.grid.lat.size
+    ncol = int(jnp.asarray(_grid_lat(src.grid)).size)
     n_layers = 6
     seed = src._land_ml_state
     spun = seed._replace(
@@ -553,7 +566,9 @@ def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
     save_land_restart(ic, spun, land_mode="multilayer",
                       t_end_s=20 * 365 * 86400.0,
                       n_steps_completed=1, metadata={},
-                      soil_grid=src.physics.land_ml_cfg.soil_grid)
+                      soil_grid=src.physics.land_ml_cfg.soil_grid,
+                      soil_hydraulics=_run_hydraulics_stamp(src),
+                      hydraulics=src.physics.land_ml_cfg.hydraulics)
 
     # 2) A fresh driver with land_ic_path set must load THAT column, not the
     #    cold start.
@@ -581,6 +596,44 @@ def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
     T_land = np.asarray(ctx["T_land"])
     expected_skin = np.asarray(spun.T_soil[:, 0]).reshape(T_land.shape)
     np.testing.assert_allclose(T_land, expected_skin, rtol=1e-6, atol=1e-4)
+
+
+def test_land_ic_soil_potential_is_rederived_on_the_runs_hydraulics(
+        monkeypatch, tmp_path):
+    """A regridded land IC keeps its WATER; its matric potential is recomputed
+    on this run's soil.  The regridded flag lives in the file's metadata dict;
+    reading it from the top of the loader's meta skipped the recompute, and the
+    Richards step then dried the deep root zone to residual in a day."""
+    from legoesm.land.restart import save_land_restart
+    from legoesm.land.richards import psi_dry_floor
+    from legoesm.land.soil_hydraulics import psi_from_theta
+
+    _patch_land_loaders(monkeypatch)
+    src = ModelDriver(_small_cfg(), output_dir=tmp_path / "src")
+    src.setup()
+    seed = src._land_ml_state
+    stale = seed._replace(psi_soil=jnp.asarray(np.asarray(seed.psi_soil) * 7.0))
+    common = dict(land_mode="multilayer", t_end_s=0.0, n_steps_completed=1,
+                  soil_grid=src.physics.land_ml_cfg.soil_grid)
+
+    ic = tmp_path / "regridded.npz"
+    save_land_restart(ic, stale, metadata={"regridded_from": "other_grid.npz"},
+                      soil_hydraulics=_run_hydraulics_stamp(src), **common)
+    dst = ModelDriver(_small_cfg()._replace(land_ic_path=str(ic)),
+                      output_dir=tmp_path / "dst")
+    dst.setup()
+    h = dst.physics.land_ml_cfg.hydraulics
+    got = dst._land_ml_state
+    want = jnp.maximum(psi_from_theta(got.theta_soil, h), psi_dry_floor(h))
+    np.testing.assert_allclose(np.asarray(got.psi_soil), np.asarray(want),
+                               rtol=1e-6)
+    assert not np.allclose(np.asarray(got.psi_soil), np.asarray(stale.psi_soil))
+
+    bare = tmp_path / "unstamped.npz"
+    save_land_restart(bare, stale, metadata={}, **common)
+    with pytest.raises(ValueError, match="soil-hydraulics stamp"):
+        ModelDriver(_small_cfg()._replace(land_ic_path=str(bare)),
+                    output_dir=tmp_path / "dst2").setup()
 
 
 def test_land_ic_path_wrong_grid_raises(monkeypatch, tmp_path):
@@ -615,7 +668,7 @@ def test_setup_multilayer_land_on_latlon_grid(monkeypatch, tmp_path):
     _patch_land_loaders(monkeypatch)
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=8, nlev=8),
-        dycore=DycoreConfig(dt=600.0, discretization="latlon_cgrid"),
+        dycore=DycoreConfig(energy_fixer=False, dt=600.0, discretization="latlon_cgrid"),
         output=OutputConfig(diag_days=1),
         days=1, dataset="analytical",
         radiation="gray",
@@ -629,6 +682,7 @@ def test_setup_multilayer_land_on_latlon_grid(monkeypatch, tmp_path):
         # the default meant that flipping it turned twenty of them red
         # at once for a reason none of them is about.
         land_surface_scheme="simple_seb",
+        ml_pipeline=True,
     )
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()          # raised TypeError (reshape) before the fix
@@ -704,7 +758,7 @@ def test_transient_cover_setup_reweights_by_year(monkeypatch, tmp_path):
 
     cover, years, rebuild = driver._land_cover_transient
     assert list(np.asarray(years)) == [2000.0, 2010.0]
-    ncol = driver.grid.lat.size
+    ncol = int(jnp.asarray(_grid_lat(driver.grid)).size)
     assert cover.shape == (2, ncol, 17)
 
     lp_2000 = driver._transient_land_ml_params(0.0)          # cover_year 2000
@@ -762,15 +816,15 @@ def test_jitted_radiation_reads_traced_land_ml_params(monkeypatch, tmp_path):
     pipe = driver.physics
     land_ml = driver._land_ml_state
 
-    g2 = tuple(driver.grid.lat.shape)
+    g2 = tuple(jnp.asarray(_grid_lat(driver.grid)).shape)
     nlev = _small_cfg().grid.nlev
     T = jnp.full((*g2, nlev), 285.0)
     p_s = jnp.full(g2, 1.0e5)
     q_v = jnp.full((*g2, nlev), 0.005)
     sst = jnp.full(g2, 290.0)
     sic = jnp.zeros(g2)
-    lat = jnp.asarray(driver.grid.lat)
-    lon = jnp.asarray(driver.grid.lon)
+    lat = jnp.asarray(_grid_lat(driver.grid))
+    lon = jnp.asarray(driver.grid.lon2d)
     u = jnp.full((*g2, nlev), 3.0)
     v = jnp.zeros((*g2, nlev))
 
@@ -823,7 +877,7 @@ def test_clm_ml_use_surfdata_pft_derives_mixed_pft_columns(monkeypatch, tmp_path
 
     import legoesm.land.clm_surface_map as _clm
 
-    def _mixed_pft_surface_map(path, lat_deg, lon_deg):
+    def _mixed_pft_surface_map(path, lat_deg, lon_deg, *, vg_air_entry_m):
         n = int(np.asarray(lat_deg).size)
         pft = np.zeros((n, 17))
         half = max(1, n // 2)
@@ -844,7 +898,7 @@ def test_clm_ml_use_surfdata_pft_derives_mixed_pft_columns(monkeypatch, tmp_path
 
     cfg = _canopy_cfg()._replace(land_surface_scheme="clm_ml",
                                 clm_ml_use_surfdata_pft=True,
-                                grid=GridConfig(resolution=2, nlev=8))
+                                grid=GridConfig(grid_type="latlon", resolution=2, nlev=8))
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()
 
@@ -884,7 +938,7 @@ def test_calibrated_physics_deploys_the_model_the_tables_were_fitted_to(
     cfg = _small_cfg()._replace(
         grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
         dycore=DycoreConfig(dt=600.0, discretization="mpas"),
-        mpas_land_beta_soil=True,
+        land_beta_soil=True,
         # The flux handoff rides the turbulence surface flux, so it needs a
         # turbulence scheme to ride (validation says so).
         turbulence="louis",
@@ -987,8 +1041,543 @@ def test_driver_refuses_a_land_ic_from_a_different_soil_column(monkeypatch, tmp_
     ok = tmp_path / "right_column.npz"
     save_land_restart(ok, src._land_ml_state, land_mode="multilayer",
                       t_end_s=0.0, n_steps_completed=1, metadata={},
-                      soil_dz=make_soil_grid(src.physics.land_ml_cfg.soil_grid).dz)
+                      soil_dz=make_soil_grid(src.physics.land_ml_cfg.soil_grid).dz,
+                      soil_hydraulics=_run_hydraulics_stamp(src),
+                      hydraulics=src.physics.land_ml_cfg.hydraulics)
     dst = ModelDriver(_small_cfg()._replace(land_ic_path=str(ok)),
                       output_dir=tmp_path / "dst_ok")
     dst.setup()
     assert dst._land_ml_state.T_soil.shape[1] == n_layers
+
+
+def test_snow_ageing_override_survives_the_calibration_reapply(monkeypatch, tmp_path):
+    """The snow-albedo clock a run asks for must reach the land the run builds.
+
+    This guards WIRING, not arithmetic. The existing coverage builds a
+    ``LandAlbedoConfig`` directly, so deleting the driver's override would leave
+    it green -- review caught that. The ordering is the whole point: the
+    calibration re-apply rewrites every albedo scalar on the object the bake
+    produced, so an override placed before it is silently discarded, and a run
+    asking for a 150-day clock would quietly get the calibrated 3.674 days.
+
+    Adopted into the production deck on 2026-09-13 against a measured 22 W/m2
+    polar clear-sky reflection deficit, which makes the silent-discard failure
+    mode expensive: the arm would score as "the snow clock does nothing".
+    """
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    from legoesm.land.config import biophysics_lmip_two_leaf_setup
+    _patch_land_loaders(monkeypatch)
+    cal = biophysics_lmip_two_leaf_setup()
+
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        land_beta_soil=True,
+        turbulence="louis",
+        land_calibrated_physics=True,      # the re-apply that used to win
+        land_stomatal_beta=False,
+        land_surface_scheme="two_leaf",
+        snow_albedo_feedback=True,
+        multilayer_n_layers=cal["soil_grid"].n_layers,
+        multilayer_soil_depth=cal["soil_grid"].total_depth,
+    )
+
+    # CONTROL: no override => the calibration's own clock, whatever it is.
+    # the CONTROL asks for the calibration's own clock (None); the default
+    # is now the 150-day production value, so it must be set explicitly
+    base = base._replace(land_snow_tau_days=None)
+    base.validate_strict()
+    ctl = ModelDriver(base, output_dir=tmp_path / "ctl")
+    ctl.setup()
+    tau_calibrated = float(ctl.physics.land_ml_cfg.land_albedo.tau_snow_decay)
+
+    # ARM: the production value, in DAYS at the config boundary and SECONDS in
+    # the physics -- the unit hop is where this would go wrong silently.
+    cfg = base._replace(land_snow_tau_days=150.0)
+    cfg.validate_strict()
+    arm = ModelDriver(cfg, output_dir=tmp_path / "arm")
+    arm.setup()
+    tau_arm = float(arm.physics.land_ml_cfg.land_albedo.tau_snow_decay)
+
+    assert tau_arm == pytest.approx(150.0 * 86400.0), (
+        f"asked for a 150-day snow clock, the land model got {tau_arm / 86400.0:.3f} days")
+    # NON-VACUITY: the calibration really does set a different value, so the
+    # assertion above cannot pass by both sides happening to agree.
+    assert tau_calibrated != pytest.approx(tau_arm), (
+        "the calibration already used this value, so this test proves nothing")
+
+
+def test_soil_freeze_thaw_reaches_the_land_the_mpas_run_builds(monkeypatch, tmp_path):
+    """``land_soil_freeze_thaw`` must survive the bake, which rebuilds the soil
+    thermal config with the switch at its library default (off). Same MPAS
+    production-lane build as the snow-clock test above."""
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    from legoesm.land.config import biophysics_lmip_two_leaf_setup
+    _patch_land_loaders(monkeypatch)
+    cal = biophysics_lmip_two_leaf_setup()
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        land_beta_soil=True,
+        turbulence="louis",
+        land_calibrated_physics=True,
+        land_stomatal_beta=False,
+        land_surface_scheme="two_leaf",
+        snow_albedo_feedback=True,
+        multilayer_n_layers=cal["soil_grid"].n_layers,
+        multilayer_soil_depth=cal["soil_grid"].total_depth,
+    )
+    got = {}
+    for on in (False, True):
+        cfg = base._replace(land_soil_freeze_thaw=on)
+        cfg.validate_strict()
+        drv = ModelDriver(cfg, output_dir=tmp_path / f"ft{int(on)}")
+        drv.setup()
+        th = drv.physics.land_ml_cfg.thermal
+        got[on] = th.enable_freeze_thaw
+        # the per-column baked thermal inertia survives the override
+        assert np.ndim(th.C_soil) == 2
+    assert got == {False: False, True: True}
+
+
+def test_soil_water_numerics_reach_the_mpas_land_and_the_run_record(monkeypatch, tmp_path):
+    """The air-entry head must survive the bake (which rebuilds ``hydraulics``
+    from the CLM map with library defaults) and be written to the run's
+    resolved config."""
+    import json
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    from legoesm.land.config import biophysics_lmip_two_leaf_setup
+    _patch_land_loaders(monkeypatch)
+    cal = biophysics_lmip_two_leaf_setup()
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        land_beta_soil=True,
+        turbulence="louis",
+        land_calibrated_physics=True,
+        land_stomatal_beta=False,
+        land_surface_scheme="two_leaf",
+        snow_albedo_feedback=True,
+        multilayer_n_layers=cal["soil_grid"].n_layers,
+        multilayer_soil_depth=cal["soil_grid"].total_depth,
+    )
+    cfg = base._replace(land_soil_vg_air_entry_m=-0.05)
+    cfg.validate_strict()
+    _LOADER_HEADS.clear()
+    drv = ModelDriver(cfg, output_dir=tmp_path / "arm")
+    drv.setup()
+    # the CLM map (soil wilting point / field capacity) is built on the run's head
+    assert _LOADER_HEADS and set(_LOADER_HEADS) == {-0.05}, _LOADER_HEADS
+    lc = drv.physics.land_ml_cfg
+    assert lc.hydraulics.retention_curve == "van_genuchten"
+    assert np.ndim(lc.hydraulics.alpha_vg) == 2          # the baked per-column map survives
+    assert lc.hydraulics.vg_air_entry_m == -0.05
+    rec = json.loads((tmp_path / "arm" / "experiment_config.json").read_text())
+    assert rec["land_soil_vg_air_entry_m"] == -0.05
+
+
+def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):
+    """``land_canopy_stress_b0`` / ``land_canopy_interception`` must survive
+    the calibration bake, which rebuilds the surface scheme at its library
+    default, and interception must allocate the canopy water store."""
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    from legoesm.land.canopy.interception import InterceptionConfig
+    from legoesm.land.config import biophysics_lmip_two_leaf_setup
+    _patch_land_loaders(monkeypatch)
+    cal = biophysics_lmip_two_leaf_setup()
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        land_beta_soil=True,
+        turbulence="louis",
+        land_calibrated_physics=True,
+        land_stomatal_beta=False,
+        land_surface_scheme="two_leaf",
+        snow_albedo_feedback=True,
+        multilayer_n_layers=cal["soil_grid"].n_layers,
+        multilayer_soil_depth=cal["soil_grid"].total_depth,
+    )
+    got = {}
+    for arm, (sb0, icp) in {"default": (True, False),
+                            "flipped": (False, True)}.items():
+        cfg = base._replace(land_canopy_stress_b0=sb0,
+                            land_canopy_interception=icp)
+        cfg.validate_strict()
+        drv = ModelDriver(cfg, output_dir=tmp_path / arm)
+        drv.setup()
+        lc = drv.physics.land_ml_cfg
+        got[arm] = (lc.surface_scheme.stress_b0,
+                    isinstance(lc.interception, InterceptionConfig),
+                    drv._land_ml_state.W_canopy is not None)
+    assert got == {"default": (True, False, False),
+                   "flipped": (False, True, True)}
+
+
+def test_canopy_snow_reaches_the_mpas_land(monkeypatch, tmp_path):
+    """``land_canopy_snow`` (with the masking it needs) survives the
+    calibration bake, carries its widths into CanopySnowConfig and allocates
+    the canopy snow store; off leaves neither."""
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    from legoesm.land.canopy.interception import CanopySnowConfig
+    from legoesm.land.config import biophysics_lmip_two_leaf_setup
+    _patch_land_loaders(monkeypatch)
+    cal = biophysics_lmip_two_leaf_setup()
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        land_beta_soil=True, turbulence="louis", land_calibrated_physics=True,
+        land_stomatal_beta=False, land_surface_scheme="two_leaf",
+        snow_albedo_feedback=True, land_canopy_snow_masking=True,
+        multilayer_n_layers=cal["soil_grid"].n_layers,
+        multilayer_soil_depth=cal["soil_grid"].total_depth,
+    )
+    got = {}
+    for arm, kw in {"off": {}, "on": dict(
+            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25)}.items():
+        cfg = base._replace(**kw)
+        cfg.validate_strict()
+        drv = ModelDriver(cfg, output_dir=tmp_path / arm)
+        drv.setup()
+        cs = drv.physics.land_ml_cfg.canopy_snow
+        got[arm] = (cs, drv._land_ml_state.W_canopy_snow is not None)
+    assert got["off"] == (None, False)
+    assert got["on"] == (CanopySnowConfig(temperature_width_K=0.25), True)
+
+
+def test_two_leaf_land_stress_reaches_clubb_winds(monkeypatch, tmp_path):
+    """land_stress_from_land on the production pairing: the TWO-LEAF
+    canopy's solved stress handed to CLUBB on the mesh lane.  The run must
+    complete finite and its winds must differ from the same run with the bulk
+    stress (the canopy's tau reaches the boundary layer).  Unset (AUTO) on
+    this eligible pairing must be bit-identical to explicit on."""
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    _patch_land_loaders(monkeypatch)
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        days=2401.0 / 86400.0,               # 4 steps
+        land_beta_soil=True, turbulence="clubb",
+        land_surface_scheme="two_leaf", snow_albedo_feedback=True,
+        land_params_refresh=False)   # the fixture has no LAI climatology
+    runs = {}
+    for name, on in (("off", False), ("on", True), ("auto", None)):
+        cfg = base._replace(land_stress_from_land=on)
+        cfg.validate_strict()
+        d = ModelDriver(cfg, output_dir=tmp_path / name)
+        d.setup()
+        assert d.run() == "COMPLETED"
+        runs[name] = np.asarray(d.state.u.data)
+    assert np.isfinite(runs["on"]).all()
+    assert np.max(np.abs(runs["on"] - runs["off"])) > 0.0, (
+        "two-leaf land stress did not reach the CLUBB winds")
+    np.testing.assert_array_equal(runs["auto"], runs["on"])
+
+
+def test_canopy_smoothing_widths_survive_the_calibration(monkeypatch, tmp_path):
+    """The calibration replaces surface_scheme with a fresh two-leaf config, so
+    deck widths set before it would be discarded; they must reach the solve."""
+    from legoesm.driver.config import DycoreConfig, GridConfig
+    from legoesm.land.canopy.config import CanopyConfig
+    from legoesm.land.config import biophysics_lmip_two_leaf_setup
+    _patch_land_loaders(monkeypatch)
+    cal = biophysics_lmip_two_leaf_setup()
+    base = _small_cfg()._replace(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        land_beta_soil=True,
+        turbulence="louis",
+        land_calibrated_physics=True,
+        land_stomatal_beta=False,
+        land_surface_scheme="two_leaf",
+        snow_albedo_feedback=True,
+        multilayer_n_layers=cal["soil_grid"].n_layers,
+        multilayer_soil_depth=cal["soil_grid"].total_depth,
+        land_canopy_rh_cap_smoothing_width=0.02,
+        land_canopy_zeta_cap_smoothing_width=0.03,
+        land_canopy_most_n_iters=7,
+        land_canopy_solve_group=64,
+    )
+    d = CanopyConfig()
+    assert (d.rh_cap_smoothing_width, d.zeta_cap_smoothing_width, d.most_n_iters,
+            d.solve_group) != (0.02, 0.03, 7, 64)
+    base.validate_strict()
+    drv = ModelDriver(base, output_dir=tmp_path / "w")
+    drv.setup()
+    ss = drv.physics.land_ml_cfg.surface_scheme
+    assert (ss.rh_cap_smoothing_width, ss.zeta_cap_smoothing_width, ss.most_n_iters,
+            ss.solve_group) == (0.02, 0.03, 7, 64)
+
+
+def test_pipeline_land_tile_gets_moist_lowest_level_density(monkeypatch, tmp_path):
+    """F28 (review 2026-10-10): the PhysicsPipeline land tile forces the land
+    with the canonical extractor's air -- the coordinate's lowest FULL-level
+    pressure and the moist density there, ``p_lowest / (R_d T_v)`` -- not the
+    surface-pressure dry form ``p_s / (R_d T)`` with ``p_lowest = 0.99 p_s``.
+    The old form is ~1-2 % denser, so the 1e-12 check fails on a revert."""
+    import legoesm.land.multilayer_land as _mll
+    from legoesm import constants
+    _patch_land_loaders(monkeypatch)
+    driver = ModelDriver(_small_cfg(), output_dir=tmp_path)
+    driver.setup()
+    seen = {}
+    real = _mll.step_multilayer_land
+
+    def _capture(land, forcing, *a, **k):
+        seen["f"] = forcing
+        return real(land, forcing, *a, **k)
+
+    monkeypatch.setattr(_mll, "step_multilayer_land", _capture)
+    ncol = int(driver._land_ml_state.T_soil.shape[0])
+    rng = np.random.default_rng(0)
+    T = driver.state.T.data
+    q_v = jnp.asarray(rng.uniform(0.002, 0.018, size=T.shape))
+    driver.physics._step_multilayer_land_tile(
+        driver._land_ml_state, jnp.full(ncol, 400.0), jnp.full(ncol, 350.0),
+        T, driver.state.p_s.data, q_v, driver.state.u.data,
+        driver.state.v.data, None, 600.0)
+    f = seen["f"]
+    ps = np.asarray(f.p_surface)
+    want_p = np.asarray(driver.physics.sigma_coord.pressure_at_full(
+        jnp.asarray(ps)))[..., -1]
+    np.testing.assert_allclose(np.asarray(f.p_lowest), want_p, rtol=1e-12)
+    T_v = np.asarray(f.T_lowest) * (
+        1.0 + (1.0 / constants.epsilon - 1.0) * np.asarray(f.q_lowest))
+    np.testing.assert_allclose(np.asarray(f.rho_lowest),
+                               want_p / (constants.R_d * T_v), rtol=1e-12)
+    # the moisture really is in the forcing (q varies), so T_v != T matters
+    assert float(np.max(np.asarray(f.q_lowest))) > 0.01
+
+
+def _tile_forcing(monkeypatch, tmp_path, precip, frozen):
+    """The forcing the pipeline land tile hands the land model for a given
+    lagged precip / frozen pair (captured from step_multilayer_land)."""
+    import legoesm.land.multilayer_land as _mll
+    _patch_land_loaders(monkeypatch)
+    driver = ModelDriver(_small_cfg(), output_dir=tmp_path)
+    driver.setup()
+    seen = {}
+    real = _mll.step_multilayer_land
+
+    def _capture(land, forcing, *a, **k):
+        seen["f"] = forcing
+        return real(land, forcing, *a, **k)
+
+    monkeypatch.setattr(_mll, "step_multilayer_land", _capture)
+    ncol = int(driver._land_ml_state.T_soil.shape[0])
+    T = driver.state.T.data
+    driver.physics._step_multilayer_land_tile(
+        driver._land_ml_state, jnp.full(ncol, 400.0), jnp.full(ncol, 350.0),
+        T, driver.state.p_s.data, driver.q_v, driver.state.u.data,
+        driver.state.v.data, precip(ncol), 600.0,
+        precip_frozen_col=None if frozen is None else frozen(ncol))
+    return seen["f"]
+
+
+def test_pipeline_land_tile_snow_is_the_atmosphere_frozen_flux(
+        monkeypatch, tmp_path):
+    """F29 (review 2026-10-10): the pipeline land tile takes its snowfall from
+    the atmosphere's own (lagged) frozen surface flux, bounded by the total,
+    not a hard 0 C re-split of the total.  The frozen flux here is a
+    temperature-independent fraction (and one column exceeds the total), so
+    the old where(T_low < 273.15, P, 0) cannot reproduce it."""
+    rng = np.random.default_rng(1)
+    P = rng.uniform(1e-5, 1e-4, size=4096)
+    fr = 0.37 * P
+    fr[0] = 2.0 * P[0]            # bounded by the total
+    f = _tile_forcing(monkeypatch, tmp_path,
+                      lambda n: jnp.asarray(P[:n]), lambda n: jnp.asarray(fr[:n]))
+    n = int(np.asarray(f.precip_total).shape[0])
+    want = np.minimum(fr[:n], P[:n])
+    np.testing.assert_allclose(np.asarray(f.precip_snow), want, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(f.precip_total), P[:n], rtol=1e-12)
+
+
+def test_pipeline_land_tile_refuses_precip_without_its_frozen_part(
+        monkeypatch, tmp_path):
+    """F29: precipitation without its frozen part (an ML emulator) is refused,
+    never re-split by temperature."""
+    import pytest
+    with pytest.raises(ValueError, match="precip_frozen"):
+        _tile_forcing(monkeypatch, tmp_path,
+                      lambda n: jnp.full(n, 1e-5), None)
+
+
+def _strict_errors(cfg):
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
+def test_multilayer_land_off_the_column_loop_needs_ml_pipeline():
+    """Production full physics runs only on the column loop; the compiled
+    pipeline keeps it for ML training, which opts in with ml_pipeline."""
+    pipe = dict(grid=GridConfig(grid_type="latlon"), use_multilayer_land=True,
+                land_mask_path="land_mask.nc")
+    assert "ml_pipeline=True" in _strict_errors(ExperimentConfig(**pipe))
+    ExperimentConfig(ml_pipeline=True, **pipe).validate_strict()
+    ExperimentConfig(dycore=DycoreConfig(column_lane=True),
+                     **pipe).validate_strict()
+    # the opt-in covers land only: CAM6 clouds were never wired on the pipeline
+    assert "cam6_clubb' is wired on the MPAS lane only" in _strict_errors(
+        ExperimentConfig(ml_pipeline=True, cloud_scheme="cam6_clubb", **pipe))
+
+
+def _floor_off(monkeypatch):
+    """The driver's seed lift disabled: the floor it reads becomes -1."""
+    import legoesm.land.richards as rich
+    real = rich.dry_floor
+    monkeypatch.setattr(rich, "dry_floor", lambda h: (real(h)[0], -1.0))
+
+
+def _dry_seed_cfg():
+    """A cold-start seed at the residual (porosity fraction 0.1 = 0.045, clipped up to theta_r plus
+    the edge guard, 0.051), below this soil's Richards dry floor (0.0512)."""
+    return _small_cfg()._replace(land_soil_init="saturation_fraction",
+                                 land_soil_moisture_init_frac=0.1)
+
+
+def test_cold_start_seed_below_dry_floor_creates_no_water(monkeypatch, tmp_path):
+    """A cold-start seed below the Richards dry floor starts AT the floor, so
+    the first solve creates no water (it used to lift the column for free)."""
+    from legoesm.land.richards import dry_floor, solve_richards
+    from legoesm.land.soil_grid import make_soil_grid
+
+    _patch_land_loaders(monkeypatch)
+    drv = ModelDriver(_dry_seed_cfg(), output_dir=tmp_path)
+    drv.setup()
+    cfg = drv.physics.land_ml_cfg
+    st = drv._land_ml_state
+    floor = np.asarray(dry_floor(cfg.hydraulics)[1])
+    seed = 0.0 * np.asarray(cfg.hydraulics.theta_sat) + np.asarray(
+        cfg.hydraulics.theta_r) + 1.0e-3
+    assert float(np.max(seed - floor)) < 0.0      # the seed IS below the floor
+    theta = np.asarray(st.theta_soil)
+    # storage dtype may be fp32: equal to the floor to its rounding
+    np.testing.assert_allclose(theta, np.broadcast_to(floor, theta.shape),
+                               rtol=1e-6)
+
+    ncol, nl = theta.shape
+    out = solve_richards(
+        st.psi_soil, st.theta_soil, make_soil_grid(cfg.soil_grid),
+        cfg.hydraulics, cfg.richards, jnp.zeros(ncol), jnp.zeros((ncol, nl)),
+        600.0, surface_water=st.surface_water)
+    # without the lift the column gains (floor - seed) x 2.5 m, ~5e-4 m here
+    assert float(np.max(np.abs(np.asarray(out.water_created)))) < 1e-7
+
+
+def test_cold_start_seed_above_floor_is_bitwise_unchanged(monkeypatch, tmp_path):
+    from legoesm.land.richards import dry_floor
+
+    _patch_land_loaders(monkeypatch)
+    on = ModelDriver(_small_cfg(), output_dir=tmp_path / "on")
+    on.setup()
+    floor = np.asarray(dry_floor(on.physics.land_ml_cfg.hydraulics)[1])
+    assert np.all(np.asarray(on._land_ml_state.theta_soil) > floor)
+    _floor_off(monkeypatch)
+    off = ModelDriver(_small_cfg(), output_dir=tmp_path / "off")
+    off.setup()
+    for name in ("theta_soil", "psi_soil", "T_soil"):
+        np.testing.assert_array_equal(
+            np.asarray(getattr(on._land_ml_state, name)),
+            np.asarray(getattr(off._land_ml_state, name)), err_msg=name)
+
+
+def _land_ic_at(theta, monkeypatch, tmp_path):
+    """A same-hydraulics land start file with uniform soil water ``theta``."""
+    from legoesm.land.restart import save_land_restart
+
+    _patch_land_loaders(monkeypatch)
+    src = ModelDriver(_dry_seed_cfg(), output_dir=tmp_path / "src")
+    src.setup()
+    spun = src._land_ml_state._replace(
+        theta_soil=jnp.full_like(src._land_ml_state.theta_soil, theta),
+        T_soil=jnp.asarray(np.asarray(src._land_ml_state.T_soil) + 3.0))
+    ic = tmp_path / f"land_ic_{theta}.npz"
+    save_land_restart(ic, spun, land_mode="multilayer",
+                      t_end_s=365 * 86400.0, n_steps_completed=1, metadata={},
+                      soil_grid=src.physics.land_ml_cfg.soil_grid,
+                      soil_hydraulics=_run_hydraulics_stamp(src),
+                      hydraulics=src.physics.land_ml_cfg.hydraulics)
+    return _dry_seed_cfg()._replace(land_ic_path=str(ic))
+
+
+def test_land_ic_file_start_is_bitwise_unchanged_by_the_floor_lift(
+        monkeypatch, tmp_path):
+    """A start file at or above the dry floor loads as written, bitwise the
+    same with the cold-start lift disabled."""
+    cfg = _land_ic_at(0.06, monkeypatch, tmp_path)   # floor here is 0.0512
+    on = ModelDriver(cfg, output_dir=tmp_path / "on")
+    on.setup()
+    np.testing.assert_allclose(np.asarray(on._land_ml_state.theta_soil),
+                               0.06, rtol=1e-6)
+    _floor_off(monkeypatch)
+    off = ModelDriver(cfg, output_dir=tmp_path / "off")
+    off.setup()
+    for name in ("theta_soil", "psi_soil", "T_soil", "snow_depth"):
+        np.testing.assert_array_equal(
+            np.asarray(getattr(on._land_ml_state, name)),
+            np.asarray(getattr(off._land_ml_state, name)), err_msg=name)
+
+
+def test_land_ic_file_below_the_dry_floor_is_refused(monkeypatch, tmp_path):
+    """A same-hydraulics start file below the floor would have the first
+    solve create the difference; setup refuses it, naming the amount."""
+    cfg = _land_ic_at(0.0505, monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="below this run's Richards dry floor"):
+        ModelDriver(cfg, output_dir=tmp_path / "dst").setup()
+
+
+def test_every_land_forcing_field_is_classed_extensive_or_intensive():
+    """A new AtmToSurface field must be classed: an amount the land books
+    over its step or a state it reads as is."""
+    from legoesm.core.coupling_fields import AtmToSurface
+    from legoesm.driver.model_driver import (
+        LAND_EXTENSIVE_FORCING, LAND_INTENSIVE_FORCING)
+    ext, inten = set(LAND_EXTENSIVE_FORCING), set(LAND_INTENSIVE_FORCING)
+    assert not ext & inten
+    assert ext | inten == set(AtmToSurface._fields)
+
+
+def test_bootstrap_then_regular_call_books_each_sample_once():
+    """Water booking across a start: the bootstrap call (one sample, advances
+    K*DT) plus the next regular call (samples 2..K+1, K*DT) book exactly the
+    sum of the samples' rain and snow x DT.  Downward SW/LW reach the
+    bootstrap call unscaled (user 2026-11-19), so the radiation booked is the
+    samples' plus (K-1) x the first sample."""
+    import jax
+    from legoesm.core.coupling_fields import AtmToSurface
+    from legoesm.driver.model_driver import land_bootstrap_forcing
+    K, DT = 3, 300.0
+    rng = np.random.default_rng(0)
+
+    def sample():
+        return AtmToSurface(**{f: jnp.asarray(rng.uniform(0.0, 400.0, 4))
+                               for f in AtmToSurface._fields})
+    s = [sample() for _ in range(K + 1)]
+    boot = land_bootstrap_forcing(s[0], 1, K)
+    reg = jax.tree_util.tree_map(lambda *x: sum(x) / K, *s[1:])
+    # named here, not read from the module, so dropping one there fails here
+    for f in ("precip_total", "precip_snow"):
+        booked = (np.asarray(getattr(boot, f))
+                  + np.asarray(getattr(reg, f))) * K * DT
+        fell = sum(np.asarray(getattr(x, f)) for x in s) * DT
+        np.testing.assert_allclose(booked, fell, rtol=1e-12, err_msg=f)
+    for f in ("sw_down", "lw_down"):
+        np.testing.assert_array_equal(np.asarray(getattr(boot, f)),
+                                      np.asarray(getattr(s[0], f)), err_msg=f)
+        booked = (np.asarray(getattr(boot, f))
+                  + np.asarray(getattr(reg, f))) * K * DT
+        fell = sum(np.asarray(getattr(x, f)) for x in s) * DT
+        np.testing.assert_allclose(
+            booked - fell, (K - 1) * np.asarray(getattr(s[0], f)) * DT,
+            rtol=1e-12, err_msg=f)
+    np.testing.assert_array_equal(np.asarray(boot.T_lowest),
+                                  np.asarray(s[0].T_lowest))
+    # n > 1 samples (a start mid-interval): water x n/K, radiation as is
+    boot2 = land_bootstrap_forcing(s[1], 2, 4)
+    np.testing.assert_allclose(np.asarray(boot2.precip_total),
+                               np.asarray(s[1].precip_total) * 0.5, rtol=1e-15)
+    np.testing.assert_array_equal(np.asarray(boot2.sw_down),
+                                  np.asarray(s[1].sw_down))

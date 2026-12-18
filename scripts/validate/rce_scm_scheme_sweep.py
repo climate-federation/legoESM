@@ -52,6 +52,7 @@ from legoesm.atmosphere.physics import (
     ConvectionConfig,
     GravityWaveDragConfig,
 )
+from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
 from legoesm.atmosphere.physics.thermodynamics import compute_moist_adiabat
 from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel
 
@@ -62,9 +63,9 @@ CONVECTION_SCHEMES = (
     "zhang_mcfarlane", "kain_fritsch", "emanuel", "tiedtke", "bechtold",
 )
 TURBULENCE_SCHEMES = (
-    "smagorinsky", "louis", "tke", "mynn25", "clubb_lite",
-    "holtslag_boville", "ysu", "edmf",
-)
+    "smagorinsky", "louis", "tke", "mynn25",
+    "holtslag_boville", "edmf",
+)  # ysu needs surface_type / dx_m the SCM column cannot supply (vote K6)
 
 
 def build_initial_profiles(nlev: int, T_sfc: float):
@@ -310,7 +311,7 @@ def run_one(conv: str, turb: str, args) -> tuple[RceResult, dict]:
     T0, qv0 = build_initial_profiles(args.nlev, T_sfc=args.T_sfc)
     cfg = PhysicsConfig(
         radiation=RadiationConfig(scheme="gray", diurnal_cycle=False),
-        convection=ConvectionConfig(scheme=conv),
+        convection=ConvectionConfig(scheme=conv, zhang_mcfarlane=ZhangMcFarlaneConfig(land_fraction="none")),  # RCE: aquaplanet
         turbulence=TurbulenceConfig(scheme=turb),
         microphysics=MicrophysicsConfig(scheme="kessler"),
         gravity_wave_drag=GravityWaveDragConfig(scheme="none"),

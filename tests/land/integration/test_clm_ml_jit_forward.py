@@ -83,9 +83,12 @@ def _warm_start():
     return st0, gi, kw
 
 
-def test_forward_step_runs_under_jit():
+@pytest.mark.parametrize("stomatal_model", ["wue", "leuning"])
+def test_forward_step_runs_under_jit(stomatal_model):
     """A warm-started forward step traces + executes under jax.jit (ncol=1)."""
     st0, gi, kw = _warm_start()
+    kw["cfg"] = kw["cfg"]._replace(stomatal_model=stomatal_model)
+    kw["lc"] = kw["lc"]._replace(surface_scheme=kw["cfg"])
     jstep = jax.jit(lambda Tl: _step(Tl, st0, gi, **kw)[0])
     out = jstep(jnp.full(NCOL, 296.0))
     assert jnp.isfinite(out.shflx).all()

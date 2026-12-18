@@ -256,3 +256,15 @@ potential observations remain the unrun discriminating instrument.
 adopt `gplant_mol=1e-3`, `minlwp_mpa=-1.0` as the PHydroConfig defaults on the
 research branch, or carry them as the documented dry-site card. Not changed
 unilaterally.
+
+## Owner disposition, 2026-12-16 (B59–B61)
+
+The recommendation above is resolved by B59 option 2: keep generic PHydroConfig
+defaults and ship the explicit dry-site card
+`config/lmip/params_phydro_dry_sites.yaml`. The generic dry-site default defect
+remains open; no production adoption is implied. B60 option 2 retains global
+kphio/beta scope and resolves the light-convention check before any per-PFT
+fitting. B61 option 1 approves access to the established observations, subject
+to available credentials/data and a scoped scoring budget. See
+`pmodel_research_decisions_1698.md` for the selecting command, mechanism-check
+protocol and current access findings. The PR remains research / do-not-merge.

@@ -24,12 +24,24 @@ positivity limiters are subgradient points, not discontinuities):
 Faithfulness status vs the WRF KF-Eta oracle (``module_cu_kfeta.F``) —
 updated 2026-07-17 after the column-water-leak fix (PR #988) and this audit:
 
+KNOWN DIFFERENCE (RULE 5): the default ``variant="smooth"`` is a surrogate,
+not a smoothed WRF KF-Eta, so no width or sharpness recovers the oracle; the
+reference is ``variant="wrf_kfeta"`` (oracle match 1e-10).  "FAITHFUL" below
+means the ingredient follows the oracle's equations, not that the scheme
+matches it.  Measured on the WRF fixture (tests/atmosphere/
+test_kain_fritsch_smooth_gap.py, per column): heating and moistening miss by
+70-128 % of each firing column's peak, and the surrogate rains nothing on
+those columns (WRF: 4e-5 to 8e-3 kg/m^2/s).  Open defects, recorded, not
+fixed: DTLCL's ``- g(0)^p`` base subtraction leaves an asymptotic bias of
+about -0.2 K for resolved ascent (not the 3e-3 K residual quoted below), and
+the buoyancy-sort denominator ``max(tv10 - tv_u, 1e-6)`` drops its sign.
+
 FAITHFUL (defaults ON, oracle-derived, pinned)
 * Trigger: Kain (2004) Eqs. 1-2 grid-ascent perturbation
   ``DTLCL = dtlcl_coeff * WKL^dtlcl_exponent`` (``faithful_trigger=True``
-  default; smooth softplus surrogate, C^1 with a NEGLIGIBLE ~3e-3 K
-  residual at the WKL=0 cutoff — an exact-zero C^1 smooth positive part
-  does not exist; see ``_faithful_dtlcl``) + the RH trigger perturbation.
+  default; smooth softplus surrogate, C^1 with a ~3e-3 K residual at the
+  WKL=0 cutoff because softplus is never exactly 0; see ``_faithful_dtlcl``)
+  + the RH trigger perturbation.
 * Entrainment: radius-based Kain (2004) Eq. 5-6 rates
   (``faithful_entrainment=True`` default) with the PROF5 buoyancy-sorted
   per-level UER/UDR detrainment (incl. the VMFLCL/UPOLD active-plume-mass
@@ -94,7 +106,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.thermo import saturation_mixing_ratio, saturation_mixing_ratio_dT
+from legoesm.thermo import saturation_specific_humidity, saturation_specific_humidity_dT
 from legoesm.atmosphere.physics._shared import virtual_temperature
 from legoesm.atmosphere.physics.thermodynamics import (
     compute_cape,
@@ -350,8 +362,8 @@ def _faithful_dtlcl(
 
     The hard ``WKL > 1e-4`` branch and the ``WKL^0.33`` (infinite slope
     at 0) are replaced by a smooth, C^1 surrogate that is NEGLIGIBLY small
-    (~3e-3 K, the outer-softplus ln(2)/k residual — an exact-zero C^1
-    smooth positive part does not exist) at the KF cutoff ``WKL = 0`` and
+    (~3e-3 K, the outer-softplus ln(2)/k residual; softplus is never
+    exactly 0) at the KF cutoff ``WKL = 0`` and
     recovers ``dtlcl_coeff*WKL^p`` for ``WKL >> 0``:
 
         g(x)  = softplus(s*x)/s          (smooth positive part, g(0)=ln2/s)
@@ -384,8 +396,7 @@ def _faithful_dtlcl(
     # value ``sp`` is exactly 0 at base=0.  The OUTER ``softplus(k*sp)/k`` then
     # leaves its OWN tiny ``ln(2)/k`` residual, so DTLCL at the WKL=0 cutoff is
     # NOT exactly 0 but is negligible: ``dtlcl_coeff*ln(2)/dtlcl_pos_sharpness``
-    # ~ 3e-3 K with defaults (codex review-3 #2 — an exact-zero C^1 smooth
-    # positive part does not exist; softplus(0)=ln2>0).  3e-3 K is ~3 orders
+    # ~ 3e-3 K with defaults (codex review-3 #2; softplus(0)=ln2>0).  3e-3 K is ~3 orders
     # below the env-T variation across the LCL, so it does not move the
     # firing point.
     k = config.dtlcl_pos_sharpness
@@ -679,7 +690,7 @@ def _kf_downdraft_evaporation(
     """
     dtype = T_env.dtype
     dp = p_half[:, 1:] - p_half[:, :-1]
-    qsat = saturation_mixing_ratio(T_env, p_full)
+    qsat = saturation_specific_humidity(T_env, p_full)
     rh = jnp.clip(q_env / jnp.maximum(qsat, 1.0e-12), 0.0, _KF_DD_RH_CLIP_MAX)
 
     p_source_top = p_lcl[:, None] - _KF_DD_START_DEPTH_PA
@@ -786,8 +797,8 @@ def _kf_mixed_virtual_temperature(
     T0 = f * T_env + (1.0 - f) * T_u
     q0 = f * q_env + (1.0 - f) * q_u
     qc0 = (1.0 - f) * jnp.maximum(q_c_u, 0.0)
-    qsat = saturation_mixing_ratio(T0, p_full)
-    dqs_dT = saturation_mixing_ratio_dT(T0, p_full)
+    qsat = saturation_specific_humidity(T0, p_full)
+    dqs_dT = saturation_specific_humidity_dT(T0, p_full)
     L_over_cp = constants.L_v / constants.c_pd
     delta_q = jnp.clip(
         (q0 - qsat) / (1.0 + L_over_cp * dqs_dT),
@@ -894,8 +905,17 @@ def kain_fritsch_convection(
     conv_prog_profile: jax.Array,
     dt: float,
     config: KainFritschConfig = KainFritschConfig(),
+    *,
+    u: jax.Array | None = None,
+    v: jax.Array | None = None,
 ) -> tuple[ConvectionOutput, jax.Array]:
     """Kain-Fritsch convection (AD-safe; smooth trigger/blend/gates).
+
+    ``config.variant`` selects the implementation: ``"smooth"`` (default) runs
+    the surrogate below and ignores ``u``/``v``; ``"wrf_kfeta"`` runs the
+    faithful, NOT RULE 5 compliant WRF KF-Eta port
+    (:func:`~legoesm.atmosphere.physics.convection.kain_fritsch_wrf.kain_fritsch_wrf_convection`),
+    which needs ``u`` and ``v``.  Any other value raises ``ValueError``.
 
     Parameters
     ----------
@@ -933,6 +953,23 @@ def kain_fritsch_convection(
     conv_prog_profile_new : jax.Array, shape (ncol, nlev)
         Updated carry with diagnosed ``M_b`` packed at ``[:, -1]``.
     """
+    if config.variant == "wrf_kfeta":
+        from legoesm.atmosphere.physics.convection.kain_fritsch_wrf import (
+            kain_fritsch_wrf_convection,
+        )
+        return kain_fritsch_wrf_convection(
+            T, q_v, p_full, p_half, w_grid, conv_prog_profile, dt, config,
+            u=u, v=v)
+    if config.variant != "smooth":
+        raise ValueError(
+            f"KainFritschConfig.variant must be one of ('smooth', 'wrf_kfeta'), "
+            f"got {config.variant!r}")
+    for name in (n for n in KainFritschConfig._fields if n.startswith("wrf_")):
+        if getattr(config, name) != KainFritschConfig._field_defaults[name]:
+            raise ValueError(
+                f"KainFritschConfig.{name} is read only by variant='wrf_kfeta'; "
+                f"the smooth surrogate would ignore {getattr(config, name)!r}")
+    del u, v  # the smooth surrogate has no wind dependence
     ncol, nlev = T.shape
     del conv_prog_profile  # KF is diagnostic; we only emit a fresh profile.
 
@@ -974,7 +1011,7 @@ def kain_fritsch_convection(
     # begins at the correct pressure origin.
     T_usl_at_sfc = T_usl * (p_base / jnp.maximum(p_usl, 1.0)) ** constants.kappa
     T_moist = compute_moist_adiabat(T_usl_at_sfc, p_full, q_v_base=q_usl)
-    q_sat_parcel = saturation_mixing_ratio(T_moist, p_full)
+    q_sat_parcel = saturation_specific_humidity(T_moist, p_full)
     q_v_parcel = jnp.minimum(q_usl[:, None], q_sat_parcel)
     cape = compute_cape(
         T, T_moist, p_full, p_half,
@@ -1038,9 +1075,9 @@ def kain_fritsch_convection(
         # (module_cu_kfeta.F lines 996-1017, U00=0.75).  Use the same
         # piecewise reference formula, with qsat/dT from thermo instead of
         # lookup-table coefficients.
-        qsat_lcl_env = saturation_mixing_ratio(T_env_at_lcl, lcl.p_lcl)
+        qsat_lcl_env = saturation_specific_humidity(T_env_at_lcl, lcl.p_lcl)
         rh_lcl = q_env_at_lcl / jnp.maximum(qsat_lcl_env, 1.0e-12)
-        dqssdt = saturation_mixing_ratio_dT(lcl.T_lcl, lcl.p_lcl)
+        dqssdt = saturation_specific_humidity_dT(lcl.T_lcl, lcl.p_lcl)
         dtrh_scale = q_usl / jnp.maximum(dqssdt, 1.0e-12)
         dtrh = jnp.where(
             (rh_lcl >= config.rh_trigger_u00) & (rh_lcl <= config.rh_trigger_rhmax),
@@ -1161,7 +1198,7 @@ def kain_fritsch_convection(
         / (constants.g * timec)
     )
     # Bound the *applied* M_b to a literature peak tropical value
-    # (config.M_b_max) — see ZhangMcFarlaneConfig.  The cap protects the
+    # (config.M_b_max).  The cap protects the
     # integration from the unbounded CAPE/tau closure spiking in a
     # high-CAPE column; it does NOT alter the diagnostic carry above.
     M_b = jnp.clip(M_b_closure, 0.0, config.M_b_max)
@@ -1414,6 +1451,7 @@ def kain_fritsch_convection(
         du_dt_conv=None,
         dv_dt_conv=None,
         dq_r_conv_dt=dq_r_conv_dt,
+        precip_frozen_sfc=jnp.zeros_like(cape),  # L_v-only: liquid at sfc (F29)
     )
 
     # Diagnostic carry: pack the (uncapped) closure cloud-base mass flux at

@@ -32,7 +32,6 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import logging
-import os
 from pathlib import Path
 
 import equinox as eqx
@@ -51,6 +50,38 @@ _SPD = 86400.0
 def _load_yaml(p):
     with Path(p).open() as fh:
         return yaml.safe_load(fh) or {}
+
+
+def _build_spec_cfg(cfg: dict, first_year: int):
+    """The fine-tune's spectral config from the merged suite cfg."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
+    from legoesm.training.campaign_driver import pressure_surface_flags
+    from legoesm.training.losses import LossConfig
+    from legoesm.training.neural_gcm_spectral import NeuralGCMSpectralConfig
+    return NeuralGCMSpectralConfig(
+        n_max=int(cfg["n_max"]), n_levels=int(cfg["nlev"]), dt=float(cfg["dt"]),
+        pe_config=SpectralPEConfig(
+            # Trained-model dynamics: the Orszag 2/3 cut these checkpoints were
+            # trained with, pinned (vote 2026-11-27) so the library default flip to
+            # 1.0 (CAM-EUL full band) does not silently change them.
+            dealiasing_fraction=0.667,
+            hyperdiff_coeff=2.5e15, hyperdiff_order=2, time_integrator="ssp_rk3",
+            spectral_filter_strength=0.01, spectral_filter_order=8,
+            # Forwarded so a suite's dry-mass anchor is not silently
+            # ignored on the prescribed-SST lane; default False keeps
+            # every existing AMIP run byte-identical.
+            fix_mass=bool(cfg.get("fix_mass", False)),
+            anchor_mass_to_initial=bool(
+                cfg.get("anchor_mass_to_initial", False)),
+            # Same suite key as run_aimip (default off): a checkpoint trained
+            # with the pressure-surface T damping keeps it here.
+            T_damping_pressure_surfaces=pressure_surface_flags(
+                cfg, "spectral", where="AIMIP suite (AMIP fine-tune)")[
+                    "spectral_t_damping_pressure_surfaces"],
+        ),
+        n_epochs=1, n_train_days=1, start_year=first_year,
+        loss_config=LossConfig(),
+    )
 
 
 def _merged_cfg(suite_path: Path, variant: str = "classical") -> dict:
@@ -134,13 +165,15 @@ def main():
         open_arco_era5, ozone_vmr_at_date, regrid_monthly_forcing_to_gaussian,
     )
     from legoesm.training.aimip_params import (
-        AIMIPClassicalParams, make_aimip_classical_spectral_physics,
+        AIMIPClassicalParams, aimip_spatial_unread_fields,
+        make_aimip_classical_spectral_physics,
     )
     from legoesm.training.campaign_driver import parse_bool_flag
-    from legoesm.training.aimip_spatial import land_mask_from_phis
+    from legoesm.training.aimip_spatial import era5_land_fraction, grid_with_land_fraction
     from legoesm.training.era5_to_state import (
         TrainingERA5Config, era5_to_spectral_carry, load_era5_ic,
-    )
+    era5_terrain_product,
+)
     from legoesm.training.neural_gcm_spectral import (
         carry_to_spectral_state, spectral_amip_rollout, spectral_rollout,
         spectral_state_vs_carry_loss,
@@ -165,24 +198,19 @@ def main():
         # PhysicsState all read cfg["aimip_convection"].
         cfg["aimip_convection"] = args.convection_scheme
         logger.info(f"convection override: {cfg['aimip_convection']}")
-    from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
-    from legoesm.training.losses import LossConfig
-    from legoesm.training.neural_gcm_spectral import NeuralGCMSpectralConfig
-    spec_cfg = NeuralGCMSpectralConfig(
-        n_max=int(cfg["n_max"]), n_levels=int(cfg["nlev"]), dt=float(cfg["dt"]),
-        pe_config=SpectralPEConfig(
-            hyperdiff_coeff=2.5e15, hyperdiff_order=2, time_integrator="ssp_rk3",
-            spectral_filter_strength=0.01, spectral_filter_order=8,
-            # Forwarded so a suite's dry-mass anchor is not silently
-            # ignored on the prescribed-SST lane; default False keeps
-            # every existing AMIP run byte-identical.
-            fix_mass=bool(cfg.get("fix_mass", False)),
-            anchor_mass_to_initial=bool(
-                cfg.get("anchor_mass_to_initial", False)),
-        ),
-        n_epochs=1, n_train_days=1, start_year=args.first_year,
-        loss_config=LossConfig(),
-    )
+    spec_cfg = _build_spec_cfg(cfg, args.first_year)
+    # --init-ckpt must have been trained with this run's dycore options
+    # (legacy checkpoint without a record = all off); every save records them.
+    from legoesm.ml.checkpoint_io import check_dycore_record
+    from legoesm.training.neural_gcm_spectral import spectral_dycore_options
+    _dyo = spectral_dycore_options(spec_cfg.pe_config)
+    check_dycore_record(args.init_ckpt, _dyo, what="--init-ckpt")
+    from legoesm.ml.checkpoint_io import checkpoint_path
+    if (checkpoint_path(args.out_ckpt) != args.out_ckpt   # as save_checkpoint
+            or args.out_ckpt.is_symlink()):
+        raise SystemExit(
+            f"--out-ckpt needs a file suffix and must not be a symlink, got "
+            f"{args.out_ckpt}")
     grid = create_gaussian_grid(spec_cfg.n_max, dealiasing="quadratic")
     sigma = create_sigma_coordinate(spec_cfg.n_levels, sigma_top=spec_cfg.sigma_top)
     sigma_full = jnp.asarray(sigma.sigma_full)
@@ -216,8 +244,11 @@ def main():
         for k, yr in enumerate(years):
             d0 = _dt.date(int(yr), 1 + (k % 12), 15)  # spread across seasons
             d1 = d0 + _dt.timedelta(days=rollout_days)
-            ic_carry = era5_to_spectral_carry(load_era5_ic(wb2, d0.year, d0.month, d0.day), grid, sigma)
-            tgt_carry = era5_to_spectral_carry(load_era5_ic(wb2, d1.year, d1.month, d1.day), grid, sigma)
+            s0 = load_era5_ic(wb2, d0.year, d0.month, d0.day)
+            s1 = load_era5_ic(wb2, d1.year, d1.month, d1.day)
+            tp = era5_terrain_product(s0, grid)
+            ic_carry = era5_to_spectral_carry(s0, grid, sigma, target_phis=tp)
+            tgt_carry = era5_to_spectral_carry(s1, grid, sigma, target_phis=tp)
             mid = d0 + _dt.timedelta(days=rollout_days // 2)
             t_sfc_col, sic_col = _override_at(mid)
             doy = jnp.asarray(float(d0.timetuple().tm_yday))
@@ -257,8 +288,8 @@ def main():
     land_mask = None
     sizing_ps = None
     if not is_nn:
-        _, phis0 = _build_samples(1)  # phis is rollout-agnostic -> land mask once
-        land_mask = land_mask_from_phis(phis0, smooth=True)
+        land_mask = era5_land_fraction(grid)
+        grid = grid_with_land_fraction(grid, land_mask)
         sizing_ps = init_physics_state(
             ncol, nlev,
             PhysicsConfig(
@@ -312,7 +343,14 @@ def main():
         _make_nn_physics = make_sfno_spectral_physics
     else:
         params0 = load_checkpoint(
-            AIMIPClassicalParams.from_defaults(spatial_surface=True),
+            AIMIPClassicalParams.from_defaults(
+                spatial_surface=True,
+                # fields the trained schemes never read are not in the
+                # checkpoint (and are not trained here either)
+                spatial_unread=aimip_spatial_unread_fields(
+                    turbulence=str(cfg["aimip_turbulence"]),
+                    surface_bulk_scheme=str(
+                        cfg.get("aimip_surface_bulk_scheme", "constant")))),
             args.init_ckpt,
         )
         _make_nn_physics = None
@@ -482,11 +520,10 @@ def main():
             # not lose the whole fine-tune. The bias-corrected EMA is only
             # meaningful at the end; the resumable artifact is the raw
             # params. (~10 KB — cheap.)
+            # save_checkpoint is itself atomic (tmp + rename) and writes the
+            # knob record beside its own path, so it saves to _ck directly.
             _ck = args.out_ckpt.with_name(args.out_ckpt.stem + "_latest_raw.eqx")
-            _tmp = _ck.with_suffix(".eqx.tmp")
-            _ck.parent.mkdir(parents=True, exist_ok=True)
-            save_checkpoint(params, _tmp)
-            os.replace(_tmp, _ck)
+            save_checkpoint(params, _ck, dycore_options=_dyo)
             # BEST-drift raw params across the whole fine-tune: a late-phase
             # divergence (colnn v3: 15d drift 4.2 -> 424 K^2) must not
             # overwrite the best stability state. Drift normalised by the
@@ -496,9 +533,8 @@ def main():
             if _drift_per_day < best_drift_per_day:
                 best_drift_per_day = _drift_per_day
                 _bk = args.out_ckpt.with_name(args.out_ckpt.stem + "_best_raw.eqx")
-                _btmp = _bk.with_suffix(".eqx.tmp")
-                save_checkpoint(params_at_drift, _btmp)  # the params that produced it
-                os.replace(_btmp, _bk)
+                save_checkpoint(params_at_drift, _bk,  # the params that produced it
+                                dycore_options=_dyo)
                 logger.info(
                     f"  new BEST drift/day^2 {_drift_per_day:.4f} "
                     f"[K^2/d^2 @rd={rd}d] -> {_bk.name}"
@@ -519,8 +555,9 @@ def main():
             lambda e, p0: (e - d_t * p0) / (1.0 - d_t), ema_arrays, p0_arrays,
         )
     ema_params = eqx.combine(ema_arrays, static)
-    save_checkpoint(ema_params, args.out_ckpt)
-    save_checkpoint(params, args.out_ckpt.with_name(args.out_ckpt.stem + "_raw.eqx"))
+    save_checkpoint(ema_params, args.out_ckpt, dycore_options=_dyo)
+    save_checkpoint(params, args.out_ckpt.with_name(args.out_ckpt.stem + "_raw.eqx"),
+                    dycore_options=_dyo)
     logger.info(
         f"Wrote fine-tuned params (bias-corrected EMA over {ema_steps} steps): "
         f"{args.out_ckpt}"

@@ -14,10 +14,13 @@ helper applies the discrete step
 
 clipped to the land mask so dry cells are untouched.
 
-Currently supports the lat-lon C-grid ocean state
-(``LatLonCGridOceanState``).  Other grids may use the standalone
-``compute_sss_restoring_flux`` directly and assemble the dS
-themselves.
+One variant per state layout: the lat-lon C-grid
+(``apply_sss_restoring_step``), the MPAS Voronoi mesh (``..._mpas``)
+and the FESOM node mesh (``..._fesom``).  They differ only in how the
+surface layer and the per-cell coordinates are addressed, and in how
+the updated layer is written back.  Any other grid may use the
+standalone ``compute_sss_restoring_flux`` directly and assemble the
+dS itself.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.field import Field
 from legoesm.ocean.forcing.sss_restoring import (
     SSSRestoringConfig,
     compute_sss_restoring_flux,
@@ -85,78 +87,138 @@ def apply_sss_restoring_step(
     if not config.enabled:
         return state
 
-    # Surface salinity from the existing state.  Slice FIRST (device-side),
-    # THEN convert: np.asarray on the full leaf would assemble the entire
-    # 3-D (possibly lat-band-sharded) S field on the host every step (codex
-    # batch4 HIGH); only the 2-D surface layer crosses.  Value-identical —
-    # slicing commutes with the elementwise f64 upcast.
-    S_top = np.asarray(state.S.data[..., 0], dtype=np.float64)
+    # Pure-JAX surface-only slice + device-side update (zero host transfers,
+    # preserves _DeviceLeafGuard slice-before-convert contract and jax.grad).
+    S_top = jnp.asarray(state.S.data[..., 0])
+    work_dtype = S_top.dtype
+    wet = jnp.asarray(state.land_mask.data) > 0.0
 
-    # Region masks need the TRUE per-cell lat/lon.  On a CURVILINEAR grid
-    # (tripole) ``grid.lat``/``grid.lon`` are 1-D row-mean / first-row
-    # approximations, so the OMIP regional tau masks (Nordic/Labrador/Arctic)
-    # would be misplaced in the folded north.  Prefer the caller-supplied 2-D
-    # degree coordinates (the driver computes the authoritative ones per grid);
-    # fall back to the 1-D broadcast only for a regular lat-lon grid.
+    # Curvilinear grids (tripole) supply true 2-D lat/lon degrees so regional
+    # tau masks (Nordic/Labrador/Arctic) stay accurate in the folded north.
     if lat2d_deg is not None and lon2d_deg is not None:
-        _la = np.asarray(lat2d_deg, dtype=np.float64)
-        _lo = np.asarray(lon2d_deg, dtype=np.float64)
-        # Normalise semantic 1-D inputs so latitude varies by ROW and longitude
-        # by COLUMN (a bare (n_lat,) would otherwise broadcast as the trailing
-        # axis and mis-place the region masks on a square n_lat==n_lon grid).
+        _la = jnp.asarray(lat2d_deg)
+        _lo = jnp.asarray(lon2d_deg)
         if _la.ndim == 1:
             _la = _la[:, None]
         if _lo.ndim == 1:
             _lo = _lo[None, :]
-        lat2d = np.broadcast_to(_la, S_top.shape)
-        lon2d = np.broadcast_to(_lo, S_top.shape)
+        lat2d = jnp.broadcast_to(_la, S_top.shape)
+        lon2d = jnp.broadcast_to(_lo, S_top.shape)
     else:
-        lat_deg = np.degrees(np.asarray(grid.lat))
-        lon_deg = np.degrees(np.asarray(grid.lon))
-        lat2d = np.broadcast_to(lat_deg[:, None], S_top.shape)
-        lon2d = np.broadcast_to(lon_deg[None, :], S_top.shape)
+        lat_deg = jnp.degrees(jnp.asarray(grid.lat))
+        lon_deg = jnp.degrees(jnp.asarray(grid.lon))
+        lat2d = jnp.broadcast_to(lat_deg[:, None], S_top.shape)
+        lon2d = jnp.broadcast_to(lon_deg[None, :], S_top.shape)
 
-    if ice_concentration is None:
-        ice = np.zeros_like(S_top)
-    else:
-        ice = np.asarray(ice_concentration, dtype=np.float64)
+    ice = (jnp.zeros_like(S_top) if ice_concentration is None
+           else jnp.where(wet, jnp.asarray(ice_concentration, dtype=work_dtype), 0.0))
+    S_top_safe = jnp.where(wet, S_top, 35.0)
+    S_tgt_safe = jnp.where(wet, jnp.asarray(S_target, dtype=work_dtype), S_top_safe)
+    runoff_safe = (None if river_runoff is None
+                   else jnp.where(wet, jnp.asarray(river_runoff, dtype=work_dtype), 0.0))
 
     out = compute_sss_restoring_flux(
-        S_model_top=jnp.asarray(S_top),
-        S_target=jnp.asarray(S_target),
-        lat_deg=jnp.asarray(lat2d),
-        lon_deg=jnp.asarray(lon2d),
-        ice_concentration=jnp.asarray(ice),
+        S_model_top=S_top_safe,
+        S_target=S_tgt_safe,
+        lat_deg=lat2d,
+        lon_deg=lon2d,
+        ice_concentration=ice,
         config=config,
-        river_runoff=(None if river_runoff is None
-                      else jnp.asarray(np.asarray(river_runoff,
-                                                  dtype=np.float64))),
+        river_runoff=runoff_safe,
     )
 
-    dS_dt = np.asarray(out["dS_dt_top"], dtype=np.float64)
-    land_mask = np.asarray(state.land_mask.data, dtype=np.float64)
+    dS_dt = out["dS_dt_top"].astype(work_dtype)
+    # Select result rather than multiplying by mask (avoids 0 * NaN on dry cells).
+    S_top_new = jnp.where(wet, S_top + dt * dS_dt, S_top)
 
-    S_top_new = S_top + dt * dS_dt * land_mask
-
-    # Surface-only write-back: scatter the updated 2-D layer into the leaf
-    # DEVICE-SIDE instead of round-tripping the full 3-D field through the
-    # host (codex batch4 HIGH).  Deep layers keep the original device buffer
-    # (bit-identical — the old full round trip re-uploaded them unchanged;
-    # for f32 leaves the old f32->f64->f32 detour was exact).  The set()
-    # casts the f64 surface update to the leaf dtype exactly like the old
-    # in-place numpy assign, and PRESERVES the leaf dtype.  A plain-numpy
-    # host state (no ``.at``) uploads once — same cost as before.
     S_dev = state.S.data
     if not hasattr(S_dev, "at"):
         S_dev = jnp.asarray(S_dev)
     return state._replace(
-        S=Field(
-            S_dev.at[..., 0].set(jnp.asarray(S_top_new)),
-            name=state.S.name,
-            dims=state.S.dims,
-            units=state.S.units,
-        ),
+        S=state.S.replace(data=S_dev.at[..., 0].set(S_top_new.astype(S_dev.dtype))),
     )
+
+
+def apply_sss_restoring_step_fesom(
+    state,
+    *,
+    S_target: np.ndarray | jnp.ndarray,
+    ice_concentration: np.ndarray | jnp.ndarray | None,
+    config: SSSRestoringConfig,
+    grid,
+    dt: float,
+    river_runoff: np.ndarray | jnp.ndarray | None = None,
+) -> object:
+    """Apply one timestep of OMIP-2 SSS restoring on a FESOM node mesh.
+
+    Counterpart of :func:`apply_sss_restoring_step_mpas` for the FESOM
+    facade, where the "cells" are mesh NODES:
+        * ``state.S.data`` has shape ``(nod2D, nlev)``;
+        * ``grid.latCell`` / ``grid.lonCell`` are 1-D ``(nod2D,)``
+          arrays (radians, geographic frame).
+
+    The write-back goes through
+    :func:`legoesm.ocean.dynamics.ocean_model_fesom.with_surface_salinity`
+    rather than ``with_fields``.  The latter is an analytic-IC setter that
+    writes ``S_old = S``, collapsing the two tracer time levels — right for
+    an initial condition, silently wrong applied every step, and it would
+    not raise.
+
+    Parameters
+    ----------
+    state : FesomOceanState
+        ``state.S`` (``(nod2D, nlev)``) and ``state.land_mask``
+        (``(nod2D,)``) are read.
+    S_target : array ``(nod2D,)``
+        Climatological target SSS interpolated to the mesh [PSU].
+    ice_concentration : array ``(nod2D,)`` or None
+        Node ice fraction in [0, 1].  None ⇒ no ice gating.
+    config : SSSRestoringConfig
+    grid : FesomOceanGrid
+        Supplies ``latCell``/``lonCell`` and the native ``mesh``.
+    dt : float
+
+    Returns
+    -------
+    new_state : FesomOceanState
+        With the surface salinity updated and ``S_old`` untouched.
+    """
+    if not config.enabled:
+        return state
+
+    # Deferred: this module is grid-generic, so a module-scope import of the
+    # FESOM dynamics module would put the whole coupler import path behind a
+    # backend that need not be installed.
+    from legoesm.ocean.dynamics.ocean_model_fesom import with_surface_salinity
+
+    # Pure-JAX surface-only slice + update (zero host transfers, AD-safe).
+    # Gate on SURFACE-wet (node_layer_mask[:, 0]), not any-wet, so ice-shelf
+    # cavity nodes with dry top layers are not restored; sanitize dry inputs
+    # before the flux kernel so NaN fills cannot poison forward or jax.grad.
+    S_top = jnp.asarray(state.S.data[..., 0])
+    work_dtype = S_top.dtype
+    wet = jnp.asarray(grid.mesh.node_layer_mask[:, 0]) > 0.0
+    lat_deg = jnp.degrees(jnp.asarray(grid.latCell))
+    lon_deg = jnp.degrees(jnp.asarray(grid.lonCell))
+    ice = (jnp.zeros_like(S_top) if ice_concentration is None
+           else jnp.where(wet, jnp.asarray(ice_concentration, dtype=work_dtype), 0.0))
+    S_top_safe = jnp.where(wet, S_top, 35.0)
+    S_tgt_safe = jnp.where(wet, jnp.asarray(S_target, dtype=work_dtype), S_top_safe)
+    runoff_safe = (None if river_runoff is None
+                   else jnp.where(wet, jnp.asarray(river_runoff, dtype=work_dtype), 0.0))
+
+    out = compute_sss_restoring_flux(
+        S_model_top=S_top_safe,
+        S_target=S_tgt_safe,
+        lat_deg=lat_deg,
+        lon_deg=lon_deg,
+        ice_concentration=ice,
+        config=config,
+        river_runoff=runoff_safe,
+    )
+    dS_dt = out["dS_dt_top"].astype(work_dtype)
+    S_top_new = jnp.where(wet, S_top + dt * dS_dt, S_top)
+    return with_surface_salinity(state, grid.mesh, S_top_new)
 
 
 def apply_sss_restoring_step_mpas(
@@ -199,44 +261,34 @@ def apply_sss_restoring_step_mpas(
     if not config.enabled:
         return state
 
-    # Slice FIRST (device-side), THEN convert — same host-transfer contract
-    # as the lat-lon variant above: only the (nCells,) surface layer crosses.
-    S_top = np.asarray(state.S.data[..., 0], dtype=np.float64)   # (nCells,)
-
-    lat_deg = np.degrees(np.asarray(mesh.latCell))           # (nCells,)
-    lon_deg = np.degrees(np.asarray(mesh.lonCell))           # (nCells,)
-
-    if ice_concentration is None:
-        ice = np.zeros_like(S_top)
-    else:
-        ice = np.asarray(ice_concentration, dtype=np.float64)
+    # Pure-JAX surface-only slice + update (zero host transfers, AD-safe).
+    S_top = jnp.asarray(state.S.data[..., 0])
+    work_dtype = S_top.dtype
+    wet = jnp.asarray(state.land_mask.data) > 0.0
+    lat_deg = jnp.degrees(jnp.asarray(mesh.latCell))
+    lon_deg = jnp.degrees(jnp.asarray(mesh.lonCell))
+    ice = (jnp.zeros_like(S_top) if ice_concentration is None
+           else jnp.where(wet, jnp.asarray(ice_concentration, dtype=work_dtype), 0.0))
+    S_top_safe = jnp.where(wet, S_top, 35.0)
+    S_tgt_safe = jnp.where(wet, jnp.asarray(S_target, dtype=work_dtype), S_top_safe)
+    runoff_safe = (None if river_runoff is None
+                   else jnp.where(wet, jnp.asarray(river_runoff, dtype=work_dtype), 0.0))
 
     out = compute_sss_restoring_flux(
-        S_model_top=jnp.asarray(S_top),
-        S_target=jnp.asarray(S_target),
-        lat_deg=jnp.asarray(lat_deg),
-        lon_deg=jnp.asarray(lon_deg),
-        ice_concentration=jnp.asarray(ice),
+        S_model_top=S_top_safe,
+        S_target=S_tgt_safe,
+        lat_deg=lat_deg,
+        lon_deg=lon_deg,
+        ice_concentration=ice,
         config=config,
-        river_runoff=(None if river_runoff is None
-                      else jnp.asarray(np.asarray(river_runoff,
-                                                  dtype=np.float64))),
+        river_runoff=runoff_safe,
     )
-    dS_dt = np.asarray(out["dS_dt_top"], dtype=np.float64)
-    land_mask = np.asarray(state.land_mask.data, dtype=np.float64)
+    dS_dt = out["dS_dt_top"].astype(work_dtype)
+    S_top_new = jnp.where(wet, S_top + dt * dS_dt, S_top)
 
-    S_top_new = S_top + dt * dS_dt * land_mask
-
-    # Surface-only device-side write-back (see the lat-lon variant above):
-    # no full-3-D host round trip; deep layers keep the original buffer.
     S_dev = state.S.data
     if not hasattr(S_dev, "at"):
         S_dev = jnp.asarray(S_dev)
     return state._replace(
-        S=Field(
-            S_dev.at[..., 0].set(jnp.asarray(S_top_new)),
-            name=state.S.name,
-            dims=state.S.dims,
-            units=state.S.units,
-        ),
+        S=state.S.replace(data=S_dev.at[..., 0].set(S_top_new.astype(S_dev.dtype))),
     )

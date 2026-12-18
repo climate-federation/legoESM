@@ -37,8 +37,12 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.grids.latlon import create_latlon_grid
+# Pins the pre-core body, which the public dispatcher still runs for configs
+# the shared ocean core refuses; the routed path is pinned in
+# test_ocean_pe_generic.py (the core's lateral diffusion shifts the routed
+# explicit_biharmonic_smag_merid case by 5.0e-14 abs).
 from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-    latlon_cgrid_ocean_baroclinic_tendencies,
+    _latlon_tendencies_outside_core as latlon_cgrid_ocean_baroclinic_tendencies,
 )
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
 from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
@@ -215,6 +219,11 @@ def regenerate_golden() -> None:
 def test_baroclinic_decomposition_bit_identical():
     """The (decomposed) function must reproduce the committed golden to within
     float round-off on every case — the pure-extraction gate.
+
+    RE-BASELINED 2026-09-18 after a first-bad bisection from the prior golden:
+    9caa61f3e, the deliberate NEMO-fidelity/state-and-constants integration,
+    moved these production tendencies.  The old fixture remained green at its
+    parent and red at that commit; this fixture records the landed semantics.
 
     RE-BASELINED 2026-08-01 (#1388), and the earlier version of this note got
     the attribution WRONG — recorded here because the wrong version is the kind

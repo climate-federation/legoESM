@@ -27,9 +27,10 @@ from legoesm.driver.config import (
 )
 from legoesm.driver.model_driver import ModelDriver
 from legoesm.land.state import MultiLayerLandState
+from tests._land_surfdata import require_surfdata
 
 
-def _fake_surface_map(path, lat_deg, lon_deg):
+def _fake_surface_map(path, lat_deg, lon_deg, *, vg_air_entry_m):
     """A uniform-loam, all-bare-soil CLM map sized to the requested columns."""
     n = int(np.asarray(lat_deg).size)
     pft = np.zeros((n, 17)); pft[:, 0] = 1.0          # 100% bare soil
@@ -52,33 +53,52 @@ def _patch_land_loaders(monkeypatch):
     monkeypatch.setattr(clm, "load_clm_surface", _fake_surface_map)
     monkeypatch.setattr(
         topo, "load_land_fraction",
-        lambda grid, path, *a, **k: jnp.full(grid.lat.shape, 0.5))
+        lambda grid, path, *a, **k: jnp.full(grid.lat2d.shape, 0.5))
 
 
 def _small_cfg(**over):
     base = dict(
-        grid=GridConfig(resolution=8, nlev=8),
-        dycore=DycoreConfig(dt=600.0),
+        grid=GridConfig(grid_type="latlon", resolution=8, nlev=8),
+        dycore=DycoreConfig(energy_fixer=False, dt=600.0,
+                            discretization="latlon_cgrid"),
         output=OutputConfig(diag_days=1),
         days=1, dataset="analytical",
         radiation="gray",
         land_mask_path="synthetic.nc",
         use_multilayer_land=True,
         multilayer_n_layers=6, multilayer_soil_depth=2.5,
+        # The default two-leaf canopy refuses to start without the harmonized
+        # per-PFT surfdata: point it at the real file and FAIL (never skip)
+        # when it is missing -- the user's decision for the MPAS land port
+        # tests (0e87622ab), applied here.
+        surfdata_path=require_surfdata(),
+        # the ML-training lat-lon pipeline lane: on the cube the pipeline is
+        # now the dry FV3 duo (e137cbf996, #2523)
+        ml_pipeline=True,
     )
     base.update(over)
     return ExperimentConfig(**base)
 
 
-def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path):
+@pytest.mark.parametrize("pmodel", [False, True], ids=["prescribed", "pmodel"])
+def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path, pmodel):
     """save_checkpoint -> load_checkpoint on a real driver resumes the evolved
     soil, not the cold-start seed — the end-to-end #769 contract."""
     _patch_land_loaders(monkeypatch)
 
-    src = ModelDriver(_small_cfg(), output_dir=tmp_path / "run_a")
+    cfg = _small_cfg(**(dict(land_capacity_scheme="p_model",
+                             land_g1_source="p_model",
+                             land_two_leaf_stomatal_model="medlyn") if pmodel else {}))
+    src = ModelDriver(cfg, output_dir=tmp_path / "run_a")
     src.setup()
     seed = src._land_ml_state
     assert isinstance(seed, MultiLayerLandState)
+    assert (seed.pmodel_acclim is not None) == pmodel
+    if pmodel:
+        ss = src.physics.land_ml_cfg.surface_scheme
+        assert ss.capacity_scheme == "p_model"
+        assert ss.g1_source == "p_model"
+        assert ss.stomatal_model == "medlyn"
 
     # Perturb the prognostic columns off the deterministic cold-start seed so a
     # restore is distinguishable from a re-seed.  A physical, per-field-distinct
@@ -89,6 +109,9 @@ def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path):
         theta_soil=jnp.clip(seed.theta_soil * 0.9, 0.0, 1.0),
         snow_depth=seed.snow_depth + 0.02,
     )
+    if pmodel:
+        evolved = evolved._replace(pmodel_acclim=seed.pmodel_acclim._replace(
+            iabs_mean=seed.pmodel_acclim.iabs_mean + 17.0))
     src._land_ml_state = evolved
 
     day = float(src.config.start_day) + 1.0
@@ -97,7 +120,7 @@ def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path):
     assert ckpt.exists(), f"checkpoint not written at {ckpt}"
 
     # A fresh driver lands on the cold-start seed; load must overwrite it.
-    dst = ModelDriver(_small_cfg(), output_dir=tmp_path / "run_b")
+    dst = ModelDriver(cfg, output_dir=tmp_path / "run_b")
     dst.setup()
     assert not np.allclose(
         np.asarray(dst._land_ml_state.T_soil), np.asarray(evolved.T_soil)

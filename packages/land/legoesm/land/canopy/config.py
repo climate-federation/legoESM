@@ -12,10 +12,12 @@ Aerodynamic parameters from Ryu et al. (2011) / DifferBESS defaults.
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple
 
 import jax
 
+from legoesm.core.smooth import validate_smoothing_width
 from legoesm.land.canopy.sif import SIFConfig
 
 # Valid canopy Vcmax25 depth profiles (see radiative_transfer.canopy
@@ -128,6 +130,32 @@ PFT_LEAF_WIDTH: dict[str, float] = {
     "WET": 0.02,
 }
 
+# --- Leaf optics per PFT for the two-stream shortwave (CLM5 Tech Note Table 2.3.1) ---
+# (rho_vis, tau_vis, rho_nir, tau_nir, chi_L): leaf reflectance / transmittance per
+# band and the Ross-Goudriaan leaf-angle index, exactly as DifferBESS
+# ``util/constants.py`` DEFAULT_LEAF_OPTICS (table version clm5_table_2.3.1_2026-10-03),
+# keyed by this model's PFT names.  SHR = CLM broadleaf deciduous shrub (BDS, the
+# upstream CSH/OSH row); SAV is a tree + C3-grass mixture (see
+# PFT_LEAF_OPTICS_MIXTURE); WET has no upstream row and takes the C3-grass optics
+# (wetland canopies are graminoid-dominated; voted 2026-11-17).
+PFT_LEAF_OPTICS: dict[str, tuple[float, float, float, float, float]] = {
+    "ENF": (0.07, 0.05, 0.35, 0.10, 0.01),    # CLM NET
+    "DNF": (0.07, 0.05, 0.35, 0.10, 0.01),    # CLM NDT
+    "EBF": (0.10, 0.05, 0.45, 0.25, 0.10),    # CLM BET
+    "DBF": (0.10, 0.05, 0.45, 0.25, 0.25),    # CLM BDT temperate
+    "MF":  (0.085, 0.05, 0.40, 0.175, 0.13),  # mean(NET, BDT temperate)
+    "SHR": (0.10, 0.05, 0.45, 0.25, 0.25),    # CLM BDS
+    "GRA": (0.11, 0.05, 0.35, 0.34, -0.30),   # CLM C3 grass
+    "CRO": (0.11, 0.05, 0.35, 0.34, -0.30),   # CLM C3 crop
+    "WET": (0.11, 0.05, 0.35, 0.34, -0.30),   # C3-grass optics (no CLM wetland row)
+}
+# Tree/grass mixtures by leaf-area share (DifferBESS MIXED_COVER_TREE_FRACTION):
+# our SAV merges IGBP woody savanna and savanna; it takes the woody-savanna share
+# 0.45 (IGBP 30-60 % tree-cover midpoint) of the BDT tree row, the rest C3 grass.
+PFT_LEAF_OPTICS_MIXTURE: dict[str, tuple[str, str, float]] = {
+    "SAV": ("DBF", "GRA", 0.45),
+}
+
 # Default canopy heights per PFT [m]  (used when gridded hc not provided)
 PFT_CANOPY_HEIGHT: dict[str, float] = {
     "ENF": 15.0,
@@ -149,12 +177,18 @@ PFT_CANOPY_HEIGHT: dict[str, float] = {
 # Valid values for the static leaf-gas-exchange dispatch field.  Kept next to
 # the config so the fail-early validator and the config default cannot drift.
 _VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "leuning")
+VALID_SW_SCHEMES = ("ryu", "two_stream")
 VALID_LE_MODULES = ("BT", "PM")
 
 # Valid values for the CLM-ML canopy-airspace turbulence dispatch field
 # (``CLMMLCanopyConfig.turbulence_scheme``).  Public so the interface that
 # applies the scheme and the config validator share one source of truth.
 VALID_CLM_ML_TURBULENCE_SCHEMES = ("rsl_bonan", "most")
+
+# CLM-ML soil evaporative resistance (``CLMMLCanopyConfig.soil_resistance_scheme``):
+# "sl14" = Swenson & Lawrence (2014) dry surface layer from the top soil layer's
+# water (CLM5 default); "fixed" = the constant ``soilresis_default_s_m``.
+VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES = ("sl14", "fixed")
 
 # CLM-ML leaf stomatal-conductance model (``CLMMLCanopyConfig.stomatal_model``)
 # → backend ``gs_type`` integer.  "wue" (default) is the backend default; only
@@ -163,6 +197,12 @@ VALID_CLM_ML_TURBULENCE_SCHEMES = ("rsl_bonan", "most")
 # validator share one source of truth.
 CLM_ML_STOMATAL_GS_TYPE = {"medlyn": 0, "ball_berry": 1, "wue": 2, "leuning": 3}
 VALID_CLM_ML_STOMATAL_MODELS = tuple(CLM_ML_STOMATAL_GS_TYPE)
+
+
+# Largest accepted smooth-RH-cap width: at 0.1, RH_c at saturation is 7% low.
+RH_CAP_WIDTH_MAX = 0.1
+# Same guard for the stable-stability cap width (zeta <= 0.5).
+ZETA_CAP_WIDTH_MAX = 0.1
 
 
 class CanopyConfig(NamedTuple):
@@ -229,10 +269,6 @@ class CanopyConfig(NamedTuple):
     # value 0.01 — see DifferBESS aa6e8b9.  Paired with kB^-1 = 0 in MOST.
     cv: float = 0.0135
 
-    # Soil moisture stress thresholds (when no Richards state available)
-    wilting_point: float = 0.15   # theta_wp [m3/m3]
-    field_capacity: float = 0.30  # theta_fc [m3/m3]
-
     # Optional solar-induced fluorescence (SIF) diagnostic.  ``None`` (default)
     # disables it; a ``SIFConfig`` enables the passive top-of-canopy SIF output
     # (sunlit+shaded sum) on ``SurfaceFluxOutput.sif``.  Static config leaf —
@@ -251,6 +287,74 @@ class CanopyConfig(NamedTuple):
     # positional / tuple reconstruction of a pre-field CanopyConfig stays aligned
     # and defaults this to the legacy True.
     stress_b0: bool = True
+    # Width [-] of the smooth cap on canopy-air relative humidity used by the
+    # stomatal model, RH_c = r - w*softplus((r-1)/w) with r = e/e_sat(Tc),
+    # instead of the hard clip(r, 0, 1).  The hard cap's kink stalled the canopy
+    # Newton solve wherever the canopy air saturates (warm wet ground under a
+    # canopy): 857 captured stalled production columns converged 105 -> 697.
+    # Intended physics change, not bit-identical: RH_c is lowered by w*ln2 at
+    # saturation and by <5e-4 below r = 0.97, so Ball-Berry (gs - b0) is at most
+    # 0.7% lower.  The 857-column replay still leaves 160 stalled (night: An
+    # floored at 0, Ci at its 0.9*Ca clamp) -- a separate kink.  Must be > 0.
+    # Static under jit (excluded from __param_spec__ tuning).  Appended at the
+    # end of the tuple (positional ABI).
+    rh_cap_smoothing_width: float = 0.01
+    # Smoothing width [-] of the stable Monin-Obukhov cap zeta <= 0.5 (CLM5
+    # clips hard).  The hard clip is a derivative kink in zeta, ustar, rah and
+    # Rb that stalls the canopy Newton solve in stable low-wind air; 857
+    # captured slow production columns converged 697 -> 746 at 0.05.  zeta at
+    # the cap reads 0.5 - w*ln2.  Must be > 0.  Static under jit (excluded
+    # from __param_spec__ tuning).  Appended at the end of the tuple.
+    zeta_cap_smoothing_width: float = 0.05
+    # Fixed-point iterations of the above-canopy Monin-Obukhov solve (CLM5
+    # FrictionVelocity form, Zeng 1998 bulk-Ri start).  The loop always
+    # converges (no oscillation measured), but 5 iterations left unstable
+    # columns short: on 5760 captured production columns aerodynamic
+    # resistance was off by up to 11% (p99 2.3%), sensible heat by up to
+    # 13.5 W/m2; at 10 the worst error is 0.25%.  Default 5 -> 10 (user
+    # 2026-09-30).  Appended at the end of the tuple.
+    most_n_iters: int = 10
+    # Columns per batch of the canopy Newton solve; 0 = every column of the
+    # call (one batch per GPU in the model).  A batch iterates until its
+    # slowest column stops, so small batches stop early but launch more
+    # kernels; with the step launch-bound, one batch is fastest (AMIP 4 A100:
+    # 64 -> 0.242 s/step, 1024 -> 0.148, one batch -> 0.138).  A positive value
+    # bounds the solve's memory.  Answers equal to rounding for every value.
+    # 64 -> 0 (user 2026-11-07).  Appended at the end of the tuple.
+    solve_group: int = 0
+    # Canopy shortwave partition: "ryu" = Ryu et al. (2011) closed forms (the
+    # default, ``canopy_shortwave_rt``); "two_stream" = the Sellers (1985) analytic
+    # two-stream with CLM5 per-PFT leaf optics and leaf-angle geometry, DifferBESS
+    # v10 ``two_stream_shared`` (``canopy_shortwave_two_stream``; needs the
+    # ``leaf_*`` CanopyLandParams).  Static Python string.  Appended at the end.
+    sw_scheme: str = "ryu"
+    # Smoothing width [-] of the two-stream clip of the sunlit share of canopy
+    # absorption (sunlit / canopy absorbed) to [0, 1] (upstream clips hard).  0 =
+    # the reference's hard clip.  Read only by sw_scheme="two_stream".
+    two_stream_clip_width: float = 0.01
+    # Hand the soil the ground heat flux together with its derivative with
+    # respect to the ground temperature, so the final soil solve treats the
+    # top boundary semi-implicitly (CLM5 Technical Description, eqs. 2.5.123
+    # and 2.5.124 for the derivative, 2.6.15 for the linearised flux in the
+    # soil solve).  False = the explicit Neumann flux: a converged midday solve
+    # over sparse dry canopy then put 290-390 W/m2 into the 2.9 mm top layer
+    # and raised it 17-43 K in one 1800 s step (I. Di Carlo, legoESM-enso
+    # 16f7ac09a7).  Default False -> True (user 2026-11-20: fixed value is the
+    # default).  Bulk snowpack without the snow thermal node only.  Appended.
+    implicit_ground_flux: bool = True
+    # A column whose canopy solve stops at the iteration cap takes the fluxes
+    # of its LAST iterate (when that iterate is an admissible state), as CLM5
+    # does after its forty iterations (Technical Description 2.5.3.2, step 12;
+    # the energy error goes to sensible heat, eqs. 2.5.135, 2.5.138-2.5.139,
+    # which the multilayer land's fallback closure already does).  False = the
+    # cold state (canopy at air temperature), whose sensible heat reached
+    # 1,100-1,430 W/m2 over hot dry soil and was then rejected and held
+    # (legoESM-enso 9b70a0f84b).  Default True (user 2026-11-20).  Appended.
+    # The retained iterate has zero solver cotangent. It failed the root
+    # certificate, so its residual Jacobian can give an unstable root
+    # adjoint. Explicit dependencies of the fallback fluxes still propagate.
+    # Use False to differentiate fluxes evaluated at the cold fallback instead.
+    fallback_from_last_iterate: bool = True
 
     # --- P-model optimality switches (land/p_model.py; appended last) ---
     # Source of the leaf photosynthetic capacities: "prescribed" (default —
@@ -339,6 +443,34 @@ class CanopyConfig(NamedTuple):
         # covers every model); this config cannot see that switch, so the
         # cross-check lives at the consumers (multilayer step /
         # compute_effective_beta / the two-leaf p_model block).
+        if not 0.0 < self.rh_cap_smoothing_width <= RH_CAP_WIDTH_MAX:
+            raise ValueError(
+                f"rh_cap_smoothing_width must be in (0, {RH_CAP_WIDTH_MAX}] (the smooth "
+                "relative-humidity cap divides by it), got "
+                f"{self.rh_cap_smoothing_width!r}")
+        if not 0.0 < self.zeta_cap_smoothing_width <= ZETA_CAP_WIDTH_MAX:
+            raise ValueError(
+                f"zeta_cap_smoothing_width must be in (0, {ZETA_CAP_WIDTH_MAX}] "
+                "(the smooth stability cap divides by it), got "
+                f"{self.zeta_cap_smoothing_width!r}")
+        if not (isinstance(self.most_n_iters, int) and self.most_n_iters >= 1):
+            raise ValueError("most_n_iters must be a positive int, got "
+                             f"{self.most_n_iters!r}")
+        if not (isinstance(self.solve_group, int) and self.solve_group >= 0):
+            raise ValueError("solve_group must be an int >= 0 (0 = one batch), "
+                             f"got {self.solve_group!r}")
+        if self.sw_scheme not in VALID_SW_SCHEMES:
+            raise ValueError(
+                f"unknown sw_scheme {self.sw_scheme!r}; the canopy shortwave "
+                f"scheme must be one of {VALID_SW_SCHEMES}")
+        validate_smoothing_width("two_stream_clip_width", self.two_stream_clip_width)
+        if self.two_stream_clip_width > 1.0:
+            raise ValueError(
+                "two_stream_clip_width must be <= 1 (the smoothing bands at 0 and 1 of "
+                f"the sunlit share would overlap), got {self.two_stream_clip_width!r}")
+        for _f in ("implicit_ground_flux", "fallback_from_last_iterate"):
+            if not isinstance(getattr(self, _f), bool):
+                raise ValueError(f"{_f} must be a bool, got {getattr(self, _f)!r}")
         return self
 
 
@@ -350,6 +482,15 @@ __param_spec__ = {
         "scheme_key": "land.two_leaf_canopy",
         "excluded": {
             "tol": "numerics: Newton-Raphson convergence tolerance",
+            "rh_cap_smoothing_width": "numerics: smoothing width of the "
+                                      "RH_c <= 1 cap (keeps the canopy "
+                                      "Newton residual differentiable)",
+            "two_stream_clip_width": "numerics: smoothing width of the "
+                                     "two-stream sunlit-fraction clip "
+                                     "(RULE 5; 0 = upstream hard clip)",
+            "zeta_cap_smoothing_width": "numerics: smoothing width of the "
+                                        "stable zeta <= 0.5 cap (keeps the "
+                                        "canopy Newton residual differentiable)",
         },
         "params": {
             "d0_leuning_kpa": {"units": "kPa", "bounds": (0.5, 3.0), "tunable_tier": 2, "transform": "sigmoid", "category": "stomata", "reference": "Leuning 1995 PCE eq. 8; CABLE D0=1.5 kPa", "shape": None},
@@ -373,20 +514,6 @@ __param_spec__ = {
                              "(Campbell & Norman 1998 / CLM5)",
                 "shape": None,
             },
-            "wilting_point": {
-                "units": "m^3/m^3", "bounds": (0.05, 0.25), "tunable_tier": 2,
-                "transform": "sigmoid", "category": "hydrology",
-                "reference": "soil-moisture-stress wilting point theta_wp "
-                             "(CLM5 / DifferBESS fallback)",
-                "shape": None,
-            },
-            "field_capacity": {
-                "units": "m^3/m^3", "bounds": (0.20, 0.50), "tunable_tier": 2,
-                "transform": "sigmoid", "category": "hydrology",
-                "reference": "soil-moisture-stress field capacity theta_fc "
-                             "(CLM5 / DifferBESS fallback)",
-                "shape": None,
-            },
         },
     },
     "CLMMLCanopyConfig": {
@@ -398,6 +525,8 @@ __param_spec__ = {
                 "discretisation cadence, not a physical parameter — tuning it "
                 "changes the integration error, not the physics."
             ),
+            "dew_limit_smoothing_mol": "numerics: smoothing width of the "
+                                       "canopy-air dew-limit switch (RULE 5); 0 = hard",
         },
         "params": {
             "a1_leuning": {"units": "1", "bounds": (2.0, 15.0), "tunable_tier": 2, "transform": "sigmoid", "category": "stomata", "reference": "Leuning 1995 PCE eq. 8; CABLE C3 a1=9 (De Kauwe et al. 2015 GMD)", "shape": None},
@@ -445,6 +574,42 @@ __param_spec__ = {
                 "transform": "none",
                 "category": "soil",
                 "reference": "silty clay loam at moderate dryness",
+                "shape": None,
+            },
+            "sl14_liq_floor_width_kg_m2": {
+                "units": "kg/m2",
+                "bounds": (0.0, 1.0e-7),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 liquid floor (1e-6); 0 = CLM",
+                "shape": None,
+            },
+            "sl14_deficit_floor_width": {
+                "units": "m3/m3",
+                "bounds": (0.0, 1.0e-4),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 dryness-deficit floor (0.001); 0 = CLM",
+                "shape": None,
+            },
+            "sl14_dsl_cap_width_mm": {
+                "units": "mm",
+                "bounds": (0.0, 20.0),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 dry-layer cap (200 mm); 0 = CLM",
+                "shape": None,
+            },
+            "sl14_rs_cap_width_s_m": {
+                "units": "s/m",
+                "bounds": (0.0, 1.0e5),
+                "tunable_tier": 0,
+                "transform": "none",
+                "category": "soil",
+                "reference": "RULE 5 smoothing width of the SL14 resistance cap (1e6 s/m); 0 = CLM",
                 "shape": None,
             },
             "soilresis_default_s_m": {
@@ -585,6 +750,53 @@ class CanopyLandParams(NamedTuple):
     theta_wp: jax.Array | None = None        # [m3/m3]
     theta_fc: jax.Array | None = None        # [m3/m3]
 
+    # ---- Soil-colour albedo bounds (per-column; optional) ----
+    # Dry / saturated background soil albedo per band (CLM soil-colour table;
+    # glacier columns carry dry == sat == the ice albedo).  When set, the land
+    # step recomputes ``ALB_VIS``/``ALB_NIR`` from the live top-layer soil water
+    # (``soil_albedo.rewet_soil_bands``), as CTSM does; ``ALB_VIS``/``ALB_NIR``
+    # then hold only the value at build time.  ``None`` = prescribed albedo.
+    ALB_VIS_DRY: jax.Array | None = None
+    ALB_VIS_SAT: jax.Array | None = None
+    ALB_NIR_DRY: jax.Array | None = None
+    ALB_NIR_SAT: jax.Array | None = None
+
+    # ---- Canopy structure for the canopy-over-snow albedo (optional) ----
+    # Dominant-PFT stem area index [m2/m2], canopy-bottom height [m] and CLM5
+    # PFT index (0..16, stored as float so float pytree maps stay valid), same
+    # dominant-PFT convention as ``LAI``.  Read ONLY by the canopy snow masking
+    # (``MultiLayerLandConfig.canopy_snow_masking``); deliberately NOT named
+    # ``SAI``, which the interception store and the CLM-ML adapters already
+    # read, so building them changes nothing with the switch off.
+    SAI_dom: jax.Array | None = None
+    hbot_dom: jax.Array | None = None
+    pft_dom: jax.Array | None = None
+
+    # ---- Canopy band albedo and leaf emissivity (per-column; optional) ----
+    # Snow-free band albedo of the vegetation itself.  When set (with the
+    # soil-colour bounds), ``soil_albedo.rewet_soil_bands`` blends it with the
+    # wet soil bands by canopy cover, ``cov*CAN + (1-cov)*SOIL``.  ``None`` keeps
+    # the soil-colour bands alone (byte-identical to before these fields).
+    ALB_VIS_CAN: jax.Array | None = None
+    ALB_NIR_CAN: jax.Array | None = None
+    # Leaf longwave emissivity; ``None`` uses the scheme's scalar ``epsf``.
+    epsf: jax.Array | None = None
+
+    # ---- Leaf optics + leaf-angle geometry for the two-stream shortwave ----
+    # Read ONLY when ``CanopyConfig.sw_scheme == "two_stream"`` (which refuses a
+    # column without them); built per PFT by
+    # ``radiative_transfer.two_stream_leaf_optics``.  Band leaf reflectance /
+    # transmittance [-], the Ross-Goudriaan coefficients phi1/phi2 [-], the
+    # diffuse extinction k_d [-] and the diffuse-upscatter cos^2(theta_bar) [-].
+    leaf_rho_vis: jax.Array | None = None
+    leaf_tau_vis: jax.Array | None = None
+    leaf_rho_nir: jax.Array | None = None
+    leaf_tau_nir: jax.Array | None = None
+    leaf_phi1: jax.Array | None = None
+    leaf_phi2: jax.Array | None = None
+    leaf_kd: jax.Array | None = None
+    leaf_cos2_theta: jax.Array | None = None
+
 
 # NOTE: ``CanopyLandConfig`` has been removed.  Canopy is now a surface
 # scheme of ``MultiLayerLandConfig`` (and, in Phase 3b, ``LandConfig``):
@@ -598,6 +810,11 @@ class CanopyLandParams(NamedTuple):
 # ---------------------------------------------------------------------------
 # CLMMLCanopyConfig — configuration for the CLM-ML-JAX multilayer canopy
 # ---------------------------------------------------------------------------
+
+# CLM's shr_orb_decl (Berger cubic series): 0.008 deg true-anomaly error at
+# e=0.1, 0.68 deg at e=0.3 vs exact Kepler.
+CLM_ML_MAX_ECCENTRICITY = 0.1
+
 
 class CLMMLCanopyConfig(NamedTuple):
     """Configuration for the CLM-ML-JAX multilayer canopy surface scheme.
@@ -737,12 +954,25 @@ class CLMMLCanopyConfig(NamedTuple):
     # moderate dryness.  The prior default (1e-4) was 10× too high.
     hk_default_mm_s: float = 1.0e-5
 
-    # Default soil evaporative resistance [s/m] when soil texture is not known.
+    # Constant soil evaporative resistance [s/m], used ONLY with
+    # soil_resistance_scheme="fixed" (the default "sl14" raises without soil
+    # hydraulics; it never falls back to this value).
     # Sellers-Lockwood formula with silty clay loam parameters and Se≈0.15
     # (corresponding to smp_default_mm = -50000 mm) gives rs ≈ 1927 s/m.
     # Using 2000 s/m as a round number.  Previous default (100 s/m) matched
     # saturated conditions only and was ~20× too low for the new dry default.
     soilresis_default_s_m: float = 2000.0
+
+    # Soil evaporative resistance scheme (VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES).
+    # "sl14" (default, user 2026-12-10): CLM5 Swenson & Lawrence (2014) from the
+    # top soil layer's water; "fixed": the constant soilresis_default_s_m.
+    soil_resistance_scheme: str = "sl14"
+    # RULE 5 widths of the SL14 switches on traced soil water (C1 smooth min/max,
+    # 1% of each switch's scale; 0 = CLM hard form, vote V28).
+    sl14_liq_floor_width_kg_m2: float = 1.0e-8
+    sl14_deficit_floor_width: float = 1.0e-5
+    sl14_dsl_cap_width_mm: float = 2.0
+    sl14_rs_cap_width_s_m: float = 1.0e4
 
     # Default fine root biomass per unit ground area [g/m²].
     # Used by CLM-ML SoilResistance to compute root length density and soil
@@ -909,6 +1139,22 @@ class CLMMLCanopyConfig(NamedTuple):
     g1_source: str = "table"              # "table" | "p_model"
     pmodel_rjv25: bool = False
 
+    # Canopy-air dew limit (legoESM deviation): width [mol/mol] of the smoothed
+    # complementarity "condense only where saturated" (RULE 5, CHKS smoothing in
+    # humidity units).  0.0 = the hard active-set switch.  Installed every step
+    # into the process-global backend control (one width per process).
+    dew_limit_smoothing_mol: float = 1e-6
+
+    # The coupled run's orbit and solar constant (legoesm.driver.orbit, set by
+    # the coupled driver).  None (land-only runs) = CLM's year-2001 Berger
+    # orbit and constants.S_0.  Perihelion longitude is from the moving vernal
+    # equinox (radiation convention, = CESM mvelp + 180).  CLM's shr_orb_decl
+    # is Berger's cubic series, so eccentricity above 0.1 is refused.
+    orbit_eccentricity: float | None = None
+    orbit_obliquity_deg: float | None = None
+    orbit_long_perihelion_deg: float | None = None
+    solar_s0: float | None = None
+
     def validate(self) -> "CLMMLCanopyConfig":
         """Fail-early check of the static string-dispatch fields.
 
@@ -917,6 +1163,16 @@ class CLMMLCanopyConfig(NamedTuple):
         setup instead of silently running the default RSL physics.  Returns
         ``self`` for chaining.
         """
+        _orb = (self.orbit_eccentricity, self.orbit_obliquity_deg,
+                self.orbit_long_perihelion_deg)
+        if any(v is None for v in _orb) and any(v is not None for v in _orb):
+            raise ValueError(
+                f"CLM-ML orbit needs all three elements or none; got {_orb}")
+        if (self.orbit_eccentricity is not None
+                and not 0.0 <= self.orbit_eccentricity <= CLM_ML_MAX_ECCENTRICITY):
+            raise ValueError(
+                f"CLM-ML orbit_eccentricity={self.orbit_eccentricity}: CLM's "
+                f"shr_orb_decl series is only accurate to e={CLM_ML_MAX_ECCENTRICITY}")
         if self.turbulence_scheme not in VALID_CLM_ML_TURBULENCE_SCHEMES:
             raise ValueError(
                 f"unknown turbulence_scheme {self.turbulence_scheme!r}; the "
@@ -969,4 +1225,22 @@ class CLMMLCanopyConfig(NamedTuple):
                 "pmodel_rjv25=True (coordination Jmax25:Vcmax25 ratio) "
                 "requires capacity_scheme='p_model'; the ratio has no meaning "
                 "without the optimality capacity source.")
+        if self.soil_resistance_scheme not in VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES:
+            raise ValueError(
+                f"unknown CLM-ML soil_resistance_scheme {self.soil_resistance_scheme!r}; "
+                f"must be one of {VALID_CLM_ML_SOIL_RESISTANCE_SCHEMES}")
+        for _f in ("sl14_liq_floor_width_kg_m2", "sl14_deficit_floor_width",
+                   "sl14_dsl_cap_width_mm", "sl14_rs_cap_width_s_m"):
+            validate_smoothing_width(_f, getattr(self, _f))
+            # <= 10% of the switch's own scale (vote V35): a wider band lets the
+            # smooth cap undershoot (negative dry-layer thickness / resistance).
+            _hi = __param_spec__["CLMMLCanopyConfig"]["params"][_f]["bounds"][1]
+            if getattr(self, _f) > _hi:
+                raise ValueError(f"{_f} must be <= {_hi:g} (10% of its switch's "
+                                 f"scale); got {getattr(self, _f)!r}")
+        _eps = self.dew_limit_smoothing_mol
+        if isinstance(_eps, bool) or not (math.isfinite(_eps) and _eps >= 0.0):
+            raise ValueError(
+                "CLM-ML dew_limit_smoothing_mol is a humidity width and must be "
+                f"finite and >= 0; got {_eps!r}")
         return self

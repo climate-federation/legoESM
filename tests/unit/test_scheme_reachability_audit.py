@@ -250,7 +250,11 @@ def test_gwd_composites_are_selectable_from_every_driver(parsers, driver, spec):
     # composites that are membership-valid but SEMANTICALLY invalid; a
     # membership-only CLI check accepted these while validate_strict rejected
     # them, so the flag advertised a spec the config then refused (codex).
-    "none+hines", "e3sm_cam+hines", "ml_emulator+hines", "hines+hines",
+    # (e3sm_cam+hines became VALID with the CAM6 suite: its source fields are
+    # threaded through composites; only e3sm_cam's orographic source next to
+    # lindzen/mcfarlane is rejected, and that depends on e3sm_cam_source, which
+    # the CLI spec probe cannot see -- validate_strict catches it later.)
+    "none+hines", "ml_emulator+hines", "hines+hines",
 ])
 @pytest.mark.parametrize("driver", sorted(_DRIVERS))
 def test_gwd_typos_are_rejected_at_the_cli(parsers, driver, bad):
@@ -322,8 +326,44 @@ def test_every_offered_scheme_passes_validate_strict(parsers, driver):
             # MOST schemes carry a documented CROSS-FIELD contract (they need
             # turbulence != "none" so the atmosphere runs the same bulk-flux
             # algorithm as the ocean tile), so satisfy it rather than trip it.
-            if axis == "surface_bulk_scheme" and scheme != "constant":
+            if axis == "surface_bulk_scheme" and scheme not in ("constant", "none"):
                 kwargs["turbulence"] = "louis"
+            # CAM6's cloud fraction IS the CLUBB PDF fraction plus the carry
+            # routing, and is wired on the MPAS lane only (documented
+            # cross-field contract, validate_strict enforces all three).
+            if axis == "clouds" and scheme == "cam6_clubb":
+                from legoesm.driver.config import DycoreConfig, GridConfig
+                kwargs.update(turbulence="clubb", use_clubb_cloud_fraction=True,
+                              microphysics="sundqvist", radiation="rrtmgp",
+                              dycore=DycoreConfig(discretization="mpas"),
+                              grid=GridConfig(grid_type="mpas"))
+            # IFS CLOUDSC reads CUMASTRN's raw fields and runs on the MPAS
+            # column lane only (documented cross-field contract).
+            if axis == "microphysics" and scheme == "ifs_cloudsc":
+                from legoesm.driver.config import DycoreConfig, GridConfig
+                kwargs.update(convection="bechtold", bechtold_use_ifs_ascent=True,
+                              cld_macmic_num_steps=1,
+                              dycore=DycoreConfig(discretization="mpas"),
+                              grid=GridConfig(grid_type="mpas"))
+            # ecRad 49r1 runs on the MPAS column lane only, with the lane's
+            # aerosols off and the input4MIPs TSI/ozone/GHG (votes L2a/L20a/
+            # M7a, documented cross-field contract).
+            if axis == "radiation" and scheme == "ecrad_ifs":
+                from legoesm.driver.config import DycoreConfig, GridConfig
+                kwargs.update(dycore=DycoreConfig(discretization="mpas"),
+                              grid=GridConfig(grid_type="mpas"),
+                              ozone_forcing="external", ghg_forcing="external",
+                              solar_source="spectral_file",
+                              ecrad_ifs_aerosol_file="cams.nc")
+            # WRF Tiedtke reads the turbulence scheme's lagged q_v tendency
+            # and surface water flux (cross-field contract, vote V21).
+            if axis == "convection" and scheme == "tiedtke":
+                kwargs["turbulence"] = "louis"
+            # ZM CMT is dropped on the compiled pipeline (refused there, P1).
+            if axis == "convection" and scheme == "zhang_mcfarlane":
+                from legoesm.driver.config import DycoreConfig, GridConfig
+                kwargs["dycore"] = DycoreConfig(discretization="mpas")
+                kwargs["grid"] = GridConfig(grid_type="mpas")
             try:
                 ExperimentConfig(**kwargs).validate_strict()
             except ValueError as e:  # pragma: no cover - failure path

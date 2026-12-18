@@ -1,0 +1,8 @@
+# RESEARCH ONLY — B59 option 2 (owner-approved 2026-12-16).
+# Five-site behavior screen: US-SRM, US-Whs, US-Ton, US-Var, FR-Pue.
+# Generic PHydroConfig defaults remain 4e-3 mol m-2 s-1 MPa-1 and -2 MPa;
+# their dry-site defect stays OPEN pending wider evidence. No global adoption.
+# Use with explicit p_model switches and transpiration_stress=phydro:
+# see docs/land/pmodel_research_decisions_1698.md for the EC-site command.
+land.phydro.gplant_mol: 1.0e-3
+land.phydro.minlwp_mpa: -1.0

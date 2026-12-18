@@ -169,7 +169,8 @@ from legoesm.core.fv3_duo_sw_core import (
     d_sw5_duo,
     d_sw6_duo,
 )
-from legoesm.core.fv3_pgrad import geopk, one_grad_p, p_grad_c
+from legoesm.core.fv3_pgrad import geopk, grad1_p_update, one_grad_p, p_grad_c
+from legoesm.core.fv3_phase3d_common import require_uniform_float_jax
 from legoesm.grids.fv3_duo_halos import (
     average_allflux_shared_edges,
     average_shared_edge_bgrid,
@@ -183,6 +184,7 @@ from legoesm.grids.fv3_duo_halos import (
 )
 
 __all__ = [
+    "CUBE_PGRAD_BETA",
     "SWConfig",
     "SW_CFG_DEFAULT",
     "SW_CFG_CASE8",
@@ -194,6 +196,7 @@ __all__ = [
     "geopk_sw_1lev_d",
     "p_grad_c_1lev",
     "one_grad_p_1lev",
+    "grad1_p_update_1lev",
     "exchange_post_pgrad_sixface",
     "exchange_post_pgrad_sixface_allk",
     "csw_step_sixface",
@@ -202,17 +205,25 @@ __all__ = [
     "full_acoustic_step_sixface",
     "advance_duo_outer_step",
     "run_duo_sw",
-    "make_geopk_sw_1lev_jit",
     "make_geopk_sw_1lev_d_jit",
-    "make_p_grad_c_1lev_jit",
     "make_one_grad_p_1lev_jit",
-    "make_exchange_post_pgrad_sixface_jit",
     "make_csw_step_sixface_jit",
     "make_dsw12_step_sixface_jit",
     "make_acoustic_step_sixface_jit",
     "make_full_acoustic_step_sixface_jit",
-    "make_advance_duo_outer_step_jit",
 ]
+
+#: FV3 namelist ``beta`` the CUBE runs with in production (USER APPROVED
+#: 2026-11-28): hydrostatic PG off-centering, dyn_core.F90:1528
+#: ``grad1_p_update``.  FV3's own default (fv_arrays.F90:389) and every
+#: oracle deck is 0 (``one_grad_p``) -- which is why the kernel-level
+#: defaults below stay 0 and only the production surfaces
+#: (``FV3DuoConfig``, the matrix SW adapter) default to this value.  At 0
+#: the C/D acoustic predictor damps gravity waves.  Measured 2026-11-28:
+#: C36 colliding modons (E-E0)/(KE0+APE0) at 1 day -0.477 (beta 0) ->
+#: -0.365 (0.4); C12 standing P6 gravity mode, KE+APE lost in 2 h
+#: 7.96% -> 3.19%.
+CUBE_PGRAD_BETA = 0.4
 
 # The stepper's own state keys, in the order the NumPy twin returns
 # them (fv3_native_duo_stepper.py:1025).
@@ -225,43 +236,6 @@ _STATE_KEYS = ("delp", "pt", "u", "v")
 # (fv3_native_duo_stepper.py:684).  Not a free parameter: the two must
 # agree or the barrier refuses the slot axis.
 _STEPPER_NQ = 1
-
-
-def _require_f64_jax(fname: str, arrays: dict) -> None:
-    """dtype-UNIFORMITY gate (2026-08-28): was strict float64. The JAX duo runtime now runs ONE uniform float dtype (FV3DuoConfig.storage_dtype), so this accepts f32 OR f64 provided every operand matches; the anti-silent-downcast guard moved to FV3DuoDynamicsModel.step's boundary check. The rationale below is the ORIGINAL strict-f64 history.
-
-    Reads only ``.dtype`` (static under jit): a float32 operand would
-    otherwise be silently upcast -- or, with ``jax_enable_x64``
-    disabled, the whole step would silently run in float32 -- and the
-    oracle build is ``-fdefault-real-8``.
-
-    DUPLICATION, deliberate: character-identical to
-    ``fv3_duo_halos._require_f64_jax`` / ``fv3_duo_sw_core``'s, which
-    are private and therefore not importable across modules (the
-    empty-allowlist ratchet ``tests/test_no_private_cross_imports.py``).
-    FOLLOW-UP: promote ONE definition to a public name and delete the
-    copies -- tracked on the halo module's own copy.
-    """
-    # dtype-UNIFORMITY gate (2026-08-28): was strict float64; relaxed for
-    # the coarse fv3_duo precision policy (FV3DuoConfig.storage_dtype). The
-    # "no silent fp64->fp32 downcast" guarantee now lives at the model
-    # boundary; THIS gate catches an f64 metric/workspace leaking into an
-    # f32 phase (silent promotion / lax.scan carry mismatch).
-    seen = None
-    for name, a in arrays.items():
-        if a is None:
-            continue
-        dt = jnp.asarray(a).dtype
-        if dt not in (jnp.float32, jnp.float64):
-            raise TypeError(
-                f"{fname}: {name} must be float32 or float64 (got {dt})")
-        if seen is None:
-            seen = dt
-        elif dt != seen:
-            raise TypeError(
-                f"{fname}: MIXED float dtypes ({seen} vs {dt} on {name}); "
-                f"a phase must be single-precision-uniform "
-                f"(FV3DuoConfig.storage_dtype).")
 
 
 # ---------------------------------------------------------------------
@@ -338,6 +312,26 @@ class SWConfig(NamedTuple):
     d2_bg: float = 0.0
     d4_bg: float = 0.12
     nord: int = 1
+    #: Decision B1 (user 2026-10-02, option 2a): ADDITIVE del-2 top
+    #: sponge on divergence AND vorticity, equal coefficients, no mass/w
+    #: damping.  ``sponge_d2_top`` is the FV3-DIMENSIONLESS del-2
+    #: coefficient (multiplied by ``da_min_c`` like ``d2_bg``) at the top
+    #: layer; layer k < layers gets ``sponge_d2_top * factor**(-k/layers)``
+    #: (the MPAS deck's 8 : sqrt(8) ratio for 2 layers), exactly 0 below
+    #: -- see :func:`legoesm.core.sponge.del2_sponge_additive`.  ``layers = 0`` = OFF, bitwise
+    #: the pre-B1 step (the oracle deck).  NOT MPAS's ``nu_del2`` [m^2/s].
+    sponge_del2_top_layers: int = 0
+    sponge_del2_top_factor: float = 8.0
+    sponge_d2_top: float = 0.0
+    #: FV3 namelist ``d_con`` (appended last: positional construction is
+    #: unchanged): the dissipative-heating coefficient.  ``d_con > 1e-5``
+    #: turns on d_sw5's ``ub``/``vb`` strips and d_sw6's ``heat_source``
+    #: block (sw_core.F90:1824-1835, :1953-1986) and dyn_core's
+    #: accumulate / ``del2_cubed`` / ``pt += heat/(cp*delp*pkz)`` closure
+    #: (dyn_core.F90:318-321, :1280-1286, :1754-1777), hydrostatic arm
+    #: only.  0.0 (DEFAULT, every oracle deck) skips all of it -- bitwise
+    #: the pre-d_con step.
+    d_con: float = 0.0
 
     @classmethod
     def from_mapping(cls, cfg) -> SWConfig:
@@ -417,7 +411,9 @@ class DuoStepperContext:
 
 def build_jax_duo_stepper_context(ctx: dict, *,
                                   skip_b_endpoints: bool = False,
-                                  spmd_mesh=None
+                                  spmd_mesh=None,
+                                  dtype=None,
+                                  nq: int = _STEPPER_NQ,
                                   ) -> DuoStepperContext:
     """Convert the NumPy ``build_six_face_duo_context`` dict ONCE.
 
@@ -485,16 +481,33 @@ def build_jax_duo_stepper_context(ctx: dict, *,
             f"ctx['gs6'] holds {len(gs6)} faces, not 6 -- a short list "
             f"would silently step a subset of the cube")
 
-    tab = build_jax_duo_halo_tables(ctx["ectx"], gs6, nq=_STEPPER_NQ,
-                                    skip_b_endpoints=skip_b_endpoints)
+    # nq: how many passenger tracers the barrier stacks carry.  Default
+    # _STEPPER_NQ = 1, the frozen deck.  The tables are built PER nq (the
+    # allflux slot axis is 4+nq and tab.allflux_slots indexes it), so a
+    # different nq needs its own context -- it cannot be changed after.
+    if int(nq) < 1:
+        raise ValueError(f"nq={nq}: the duo lane carries at least one "
+                         f"passenger tracer")
+    tab = build_jax_duo_halo_tables(ctx["ectx"], gs6, nq=int(nq),
+                                    skip_b_endpoints=skip_b_endpoints,
+                                    dtype=dtype)
     if spmd_mesh is not None:
         # ENGINEERING knob (M3): route every step-side halo exchange
-        # through the O(halo) shard_map ring on this mesh.  Selects no
-        # scientific configuration; the ring exchanges are bitwise-equal
-        # to the certified path (test_fv3_duo_spmd).  Default None keeps
-        # the certified single-device trace byte-identical.
-        from legoesm.grids.fv3_duo_spmd import build_ring_comm
-        tab.ring_comm = build_ring_comm(tab, spmd_mesh)
+        # through the SPMD arm built on this mesh.  The mesh SHAPE picks
+        # the arm -- ('face',) = the O(halo) whole-face shard_map ring;
+        # ('face','tile_i','tile_j') = the tiled port's (6,kt,kt) tile
+        # arm (duo_tiled_port_scope.md M3; kt=1 is the G0 bridge).  Any
+        # other axis layout is refused by the respective builder.
+        # Selects no scientific configuration; the SPMD exchanges are
+        # bitwise-equal to the certified path (test_fv3_duo_spmd /
+        # test_fv3_duo_tiled).  Default None keeps the certified
+        # single-device trace byte-identical.
+        if tuple(spmd_mesh.axis_names) == ("face",):
+            from legoesm.grids.fv3_duo_spmd import build_ring_comm
+            tab.ring_comm = build_ring_comm(tab, spmd_mesh)
+        else:
+            from legoesm.grids.fv3_duo_spmd import build_tile_comm
+            tab.tile_comm = build_tile_comm(tab, spmd_mesh)
 
     out = DuoStepperContext()
     out.n, out.ng = n, ng
@@ -505,7 +518,19 @@ def build_jax_duo_stepper_context(ctx: dict, *,
     # ARRAYS-ONLY gridstruct per face (the traced half of the NumPy
     # lane's mixed dict); the scalars/bools go to GridFlags, which is
     # hashable by value.  Both halves are constants in this lane.
-    out.gs6 = tuple({k: jnp.asarray(v) for k, v in gs.items()
+    # dtype (2026-08-28, fp32/mixed increment 2): the gridstruct METRICS
+    # (areas, cos/sin, edge lengths, rd*c, ...) are fp64 host constants.
+    # Under the coarse fp32 policy they enter kernels alongside f32 state
+    # and would silently promote it back to f64 (and trip the uniformity
+    # gates), so cast every INEXACT metric array to the run's storage
+    # dtype. Default None keeps f64 -> byte-identical certified path.
+    # (Integer index metrics are left untouched.)
+    def _metric(v):
+        a = jnp.asarray(v)
+        if dtype is not None and jnp.issubdtype(a.dtype, jnp.inexact):
+            return a.astype(dtype)
+        return a
+    out.gs6 = tuple({k: _metric(v) for k, v in gs.items()
                      if isinstance(v, np.ndarray)} for gs in gs6)
     out.flags6 = tuple(GridFlags.from_gs(gs) for gs in gs6)
     # duo requires bounded metrics: fv_arrays.F90:1512
@@ -521,17 +546,19 @@ def build_jax_duo_stepper_context(ctx: dict, *,
                 f"the context with oracle_conventions=True")
     hs6 = ctx.get("hs6")
     m_a = out.m_a
+    _hs_dtype = dtype if dtype is not None else jnp.float64
     if hs6 is None:
         # the NumPy twin's `np.zeros_like(delp)` default, materialised
         # once instead of per call (same values, same shape)
-        out.hs6 = jnp.zeros((6, m_a, m_a), dtype=jnp.float64)
+        out.hs6 = jnp.zeros((6, m_a, m_a), dtype=_hs_dtype)
     else:
-        # no cast: an f32 topography would silently halve the precision
-        # of every gz integral, so the f64 gate below must be able to see
-        # it (the NumPy adapter's np.asarray(hs6[t-1]) does not cast
-        # either)
-        out.hs6 = stack6([np.asarray(h) for h in hs6])
-    _require_f64_jax("build_jax_duo_stepper_context", {"hs6": out.hs6})
+        # Topography follows the run's storage dtype (increment 2). For
+        # fp64 (dtype=None) it is uncast, byte-identical. For fp32 it is
+        # cast so the gz integral and the NH carry it seeds are uniform;
+        # the per-op MIXED step (a later increment) keeps the gz/energy
+        # region fp64 and would pass an f64 hs6 view instead.
+        out.hs6 = stack6([np.asarray(h) for h in hs6]).astype(_hs_dtype)
+    require_uniform_float_jax("build_jax_duo_stepper_context", {"hs6": out.hs6})
     out.duogrid = True
     # Lazily filled by fv3_phase3d_common.build_batched_gs (the
     # face-batched vmap arm's stacked view of gs6/flags6); None = not
@@ -573,7 +600,7 @@ def states_to_jax(states6, *, keep_w: bool = True) -> dict:
             f"be on all of them or none")
     if keep_w and n_w == 6:
         out["w"] = stack6([np.asarray(s["w"]) for s in states6])
-    _require_f64_jax("states_to_jax", out)
+    require_uniform_float_jax("states_to_jax", out)
     return out
 
 
@@ -608,7 +635,7 @@ def _geopk_sw_adapter(delp2d, hs, bd, pt, *, cg: bool):
     twin's literal, on the bounded lane too -- the duo range widening
     comes from ``duogrid=True``.
     """
-    _require_f64_jax("geopk_sw_1lev", {"delp": delp2d, "hs": hs})
+    require_uniform_float_jax("geopk_sw_1lev", {"delp": delp2d, "hs": hs})
     delp3 = jnp.asarray(delp2d)[:, :, None]
     pt3 = (jnp.ones_like(delp3) if pt is None
            else jnp.asarray(pt)[:, :, None])
@@ -690,6 +717,24 @@ def one_grad_p_1lev(u, v, pkc, gz, divg2, gs: dict, bd, npx: int,
         akap=1.0, hydrostatic=True, a2b_ord=4, d_ext=d_ext, ng=bd.ng,
         duogrid=True)
     return u_out[:, :, 0], v_out[:, :, 0]
+
+
+def grad1_p_update_1lev(u, v, pkc, gz, divg2, du, dv, gs: dict, bd,
+                        npx: int, npy: int, *, dt, beta_d: float):
+    """``dyn_core.F90`` grad1_p_update (2483-2574), km=1 hydrostatic SW:
+    the ``beta > 0`` arm of the call at ``:1528-1529``.  Same adapter
+    as :func:`one_grad_p_1lev` (ptop=0, akap=1, the SW pk/gz planes)
+    over ``fv3_pgrad.grad1_p_update``; ``beta_d`` is this sub-step's
+    weight (0 on ``it == 1``) and ``du``/``dv`` the previous sub-step's
+    PG increment; ``divg2`` is applied unconditionally (the caller's
+    ``d_ext``-scaled field, zero at d_ext = 0).  Returns ``(u, v, du,
+    dv)``, all 2-D."""
+    u_out, v_out, _pk, _gz, du_out, dv_out = grad1_p_update(
+        divg2, jnp.asarray(u)[:, :, None], jnp.asarray(v)[:, :, None],
+        pkc, gz, jnp.asarray(du)[:, :, None], jnp.asarray(dv)[:, :, None],
+        gs, bd, npx=npx, npy=npy, npz=1, dt=dt, ptop=0.0, akap=1.0,
+        beta=beta_d, a2b_ord=4, ng=bd.ng, duogrid=True)
+    return u_out[:, :, 0], v_out[:, :, 0], du_out[:, :, 0], dv_out[:, :, 0]
 
 
 # ---------------------------------------------------------------------
@@ -801,7 +846,7 @@ def _state_w(states: dict):
     """
     if "w" in states:
         w = states["w"]
-        _require_f64_jax("_state_w", {"w": w})
+        require_uniform_float_jax("_state_w", {"w": w})
         return w
     return states["pt"] * 0.0
 
@@ -821,7 +866,7 @@ def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
     Returns the stacked ``c_sw`` outputs: ``delpc``, ``ptc``, ``wc``,
     ``uc``, ``vc``, ``ua``, ``va``, ``ut``, ``vt``, ``divg_d``.
     """
-    _require_f64_jax("csw_step_sixface",
+    require_uniform_float_jax("csw_step_sixface",
                      {k: states[k] for k in _STATE_KEYS})
     npx = ctx.npx
     w6 = _state_w(states)
@@ -885,6 +930,7 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
                     hord_tm=cfg.hord_tm, hord_dp=cfg.hord_dp,
                     nord_v=cfg.nord_v, nord_t=0,
                     damp_v=cfg.damp_v, damp_t=0.0,
+                    nq=int(ctx.tab.nq),
                     workspace_sentinel=0.0)
           for t in range(6)]
     s1s = _stack_faces(s1)
@@ -923,7 +969,7 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     ``divg_d`` and, load-bearing for the external-mode filter,
     ``delpc`` -- ``d_sw5``'s SAVED divergence).
     """
-    _require_f64_jax("acoustic_step_sixface",
+    require_uniform_float_jax("acoustic_step_sixface",
                      {k: states[k] for k in _STATE_KEYS})
     cfg = _resolve_cfg(sw_cfg)
     bd, npx, tab = ctx.bd, ctx.npx, ctx.tab
@@ -990,7 +1036,9 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
 
 def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                                d_ext: float = 0.02, sw_cfg=None,
-                               entry_ascalar: bool = True) -> dict:
+                               entry_ascalar: bool = True, *,
+                               beta: float = 0.0, beta_d: float = 0.0,
+                               pg_prev=None) -> dict:
     """The complete acoustic step INCLUDING the D-grid tail.
 
     ``acoustic_step_sixface`` -> the ``delp``/``pt`` halo refresh
@@ -1014,9 +1062,20 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     a nonzero value has already produced one retracted claim in this
     campaign.  ``d_ext`` is jit-STATIC (``one_grad_p`` branches on it in
     Python).
+
+    ``beta`` / ``beta_d`` (jit-STATIC) / ``pg_prev``: FV3's hydrostatic
+    PG off-centering, dyn_core.F90:1528-1531 -- ``beta > 0`` runs
+    ``grad1_p_update`` with this sub-step's weight ``beta_d`` (0 on
+    ``it == 1``, else ``beta``; :440-444) on the previous sub-step's
+    increment ``pg_prev = (du6, dv6)`` (None = the init_step zero,
+    :304-309), and the result then also carries ``"du"``/``"dv"``.
+    ``beta = 0`` (DEFAULT, FV3's and every oracle deck's) is the
+    unchanged one_grad_p step.  The cadence lives in
+    :func:`advance_duo_outer_step`.
     """
-    _require_f64_jax("full_acoustic_step_sixface",
+    require_uniform_float_jax("full_acoustic_step_sixface",
                      {k: states[k] for k in _STATE_KEYS})
+    beta, beta_d = _check_pgrad_beta(beta, beta_d)
     bd, npx, ng, tab = ctx.bd, ctx.npx, ctx.ng, ctx.tab
 
     stage = acoustic_step_sixface(ctx, states, dt, sw_cfg=sw_cfg,
@@ -1028,7 +1087,22 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
 
     sl = slice(ng, ng + npx)
     u6, v6 = stage["u"], stage["v"]
-    outs_u, outs_v = [], []
+    if beta > 0.0:
+        if pg_prev is None:
+            # dyn_core.F90:304-309 -- du/dv zeroed at init_step; only a
+            # zero-weight (it == 1) step may start from it
+            if beta_d != 0.0:
+                raise ValueError("full_acoustic_step_sixface: beta_d > 0 "
+                                 "needs pg_prev (previous sub-step du/dv)")
+            pg_prev = (jnp.zeros_like(u6), jnp.zeros_like(v6))
+        du6, dv6 = pg_prev
+        if jnp.shape(du6) != u6.shape or jnp.shape(dv6) != v6.shape:
+            raise ValueError("full_acoustic_step_sixface: pg_prev must be "
+                             f"stacked like the winds {u6.shape}/{v6.shape}")
+    elif pg_prev is not None:
+        raise ValueError("full_acoustic_step_sixface: pg_prev given with "
+                         "beta = 0")
+    outs_u, outs_v, outs_du, outs_dv = [], [], [], []
     for t in range(6):
         pkc, gz = geopk_sw_1lev_d(delp6[t], ctx.hs6[t], bd, pt=pt6[t])
         # divg2 = d_ext * da_min_c * the SAVED divergence, at km=1.
@@ -1040,21 +1114,50 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
         # (hop A) km=1 form, mirrored here verbatim, not re-derived.
         divg2 = (d_ext * float(ctx.flags6[t].da_min_c)
                  * stage["delpc"][t][sl, sl])
-        uu, vv = one_grad_p_1lev(u6[t], v6[t], pkc, gz, divg2,
-                                 ctx.gs6[t], bd, npx, npx, dt=dt,
-                                 d_ext=d_ext)
+        if beta > 0.0:   # dyn_core.F90:1528-1529
+            # grad1_p_update applies divg2 unconditionally; dyn_core
+            # zeroes it when d_ext <= 0 (:1329), so the same here
+            dg_b = divg2 if d_ext > 0.0 else jnp.zeros_like(divg2)
+            uu, vv, dd_u, dd_v = grad1_p_update_1lev(
+                u6[t], v6[t], pkc, gz, dg_b, du6[t], dv6[t], ctx.gs6[t],
+                bd, npx, npx, dt=dt, beta_d=beta_d)
+            outs_du.append(dd_u)
+            outs_dv.append(dd_v)
+        else:            # :1531
+            uu, vv = one_grad_p_1lev(u6[t], v6[t], pkc, gz, divg2,
+                                     ctx.gs6[t], bd, npx, npx, dt=dt,
+                                     d_ext=d_ext)
         outs_u.append(uu)
         outs_v.append(vv)
     # NO post-step vector refresh -- see the docstring.  Consumers
     # needing fresh D halos re-enter the step (which exchanges at its
     # own entry) or call ext_vector_dgrid_sixface themselves.
-    return {"delp": delp6, "pt": pt6,
-            "u": jnp.stack(outs_u), "v": jnp.stack(outs_v)}
+    out = {"delp": delp6, "pt": pt6,
+           "u": jnp.stack(outs_u), "v": jnp.stack(outs_v)}
+    if beta > 0.0:
+        out["du"] = jnp.stack(outs_du)
+        out["dv"] = jnp.stack(outs_dv)
+    return out
+
+
+def _check_pgrad_beta(beta, beta_d):
+    """beta/beta_d are STATIC floats in [0, 1], beta_d in {0, beta}."""
+    for _nm, _v in (("beta", beta), ("beta_d", beta_d)):
+        if isinstance(_v, (jax.Array, bool)) or not isinstance(
+                _v, (int, float)) or not (0.0 <= float(_v) <= 1.0):
+            raise ValueError(f"{_nm} must be a static float in [0, 1], "
+                             f"got {_v!r}")
+    beta, beta_d = float(beta), float(beta_d)
+    if beta_d not in (0.0, beta):
+        raise ValueError(f"beta_d must be 0 (it == 1) or beta ({beta}), "
+                         f"got {beta_d}")
+    return beta, beta_d
 
 
 def advance_duo_outer_step(ctx: DuoStepperContext, states: dict,
                            dt_atmos, n_split: int, d_ext: float = 0.02,
-                           sw_cfg=None, *, step_fn=None) -> dict:
+                           sw_cfg=None, *, step_fn=None,
+                           beta: float = 0.0) -> dict:
     """One ``dt_atmos`` block = ``n_split`` acoustic steps.
 
     ``dt = dt_atmos / n_split`` with the UPSTREAM exchange schedule: the
@@ -1077,14 +1180,32 @@ def advance_duo_outer_step(ctx: DuoStepperContext, states: dict,
     ``n_split`` is a Python trip count and therefore jit-STATIC when this
     routine itself is jitted; a different ``n_split`` is a different
     unrolled program.
+
+    ``beta`` (keyword-only, default 0 = FV3's): the hydrostatic PG
+    off-centering (dyn_core.F90:1528).  This routine owns its cadence:
+    ``beta_d = 0`` on the first inner step (:440-441, ``it == 1``) and
+    ``beta`` after, the ``du``/``dv`` increment threaded step to step and
+    DROPPED at the block's end -- its next use is an ``it == 1`` step
+    with weight zero, so nothing crosses a ``dt_atmos`` block, exactly
+    the Fortran's lifetime.  The returned state has the usual keys.
     """
     if n_split < 1:
         raise ValueError(f"n_split must be >= 1, got {n_split}")
     step = full_acoustic_step_sixface if step_fn is None else step_fn
     dt = dt_atmos / n_split
+    beta, _ = _check_pgrad_beta(beta, 0.0)
+    if beta == 0.0:
+        for it in range(n_split):
+            states = step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
+                          entry_ascalar=(it == 0))
+        return states
+    pg = None
     for it in range(n_split):
         states = step(ctx, states, dt, d_ext=d_ext, sw_cfg=sw_cfg,
-                      entry_ascalar=(it == 0))
+                      entry_ascalar=(it == 0), beta=beta,
+                      beta_d=(0.0 if it == 0 else beta), pg_prev=pg)
+        states = dict(states)
+        pg = (states.pop("du"), states.pop("dv"))
     return states
 
 
@@ -1125,25 +1246,9 @@ def run_duo_sw(ctx: DuoStepperContext, states: dict, dt, nsteps: int,
 # donation conflicts with reverse-mode AD, which is the point of the
 # lane.
 
-def make_geopk_sw_1lev_jit(fn=geopk_sw_1lev):
-    """Static: ``bd`` only.  ``delpc``/``hs``/``pt`` dynamic."""
-    return jax.jit(fn, static_argnums=(2,))
-
-
 def make_geopk_sw_1lev_d_jit(fn=geopk_sw_1lev_d):
     """Static: ``bd`` only.  ``delp``/``hs``/``pt`` dynamic."""
     return jax.jit(fn, static_argnums=(2,))
-
-
-def make_p_grad_c_1lev_jit(fn=p_grad_c_1lev):
-    """Static: ``bd`` only.
-
-    ``dt2`` deliberately stays DYNAMIC here even though
-    ``fv3_pgrad.make_p_grad_c_jit`` pins it static -- deviation D3: the
-    kernel uses it only as a multiplier, and a static time step would
-    recompile the stepper on every new ``dt``.
-    """
-    return jax.jit(fn, static_argnums=(7,))
 
 
 def make_one_grad_p_1lev_jit(fn=one_grad_p_1lev):
@@ -1151,11 +1256,6 @@ def make_one_grad_p_1lev_jit(fn=one_grad_p_1lev):
     branches on it in Python).  ``dt`` stays DYNAMIC, per D3."""
     return jax.jit(fn, static_argnums=(6, 7, 8),
                    static_argnames=("d_ext",))
-
-
-def make_exchange_post_pgrad_sixface_jit(fn=exchange_post_pgrad_sixface):
-    """Static: ctx + ``nord`` (a Python branch AND a window selector)."""
-    return jax.jit(fn, static_argnums=(0,), static_argnames=("nord",))
 
 
 def make_csw_step_sixface_jit(fn=csw_step_sixface):
@@ -1184,22 +1284,7 @@ def make_full_acoustic_step_sixface_jit(fn=full_acoustic_step_sixface):
     both are given -- ``jax/_src/api_util.py:420-423``).
     """
     return jax.jit(fn, static_argnums=(0, 3, 4, 5),
-                   static_argnames=("d_ext", "sw_cfg", "entry_ascalar"))
+                   static_argnames=("d_ext", "sw_cfg", "entry_ascalar",
+                                    "beta", "beta_d"))
 
 
-def make_advance_duo_outer_step_jit(fn=advance_duo_outer_step):
-    """Static: ctx + n_split (a Python trip count) + d_ext + sw_cfg.
-    ``states``/``dt_atmos`` dynamic.
-
-    NOTE the cost: this compiles ``n_split`` whole steps as ONE program.
-    That is right for a test at ``n_split = 2`` and wrong for a
-    production run at 7 -- there, pass
-    ``step_fn=make_full_acoustic_step_sixface_jit()`` to
-    :func:`advance_duo_outer_step` instead and leave the block loop in
-    Python.  ``step_fn`` is declared STATIC (a callable is a dispatch
-    choice, not a traced operand, and would otherwise be flattened as a
-    pytree leaf and raise).
-    """
-    return jax.jit(fn, static_argnums=(0, 3, 4, 5),
-                   static_argnames=("n_split", "d_ext", "sw_cfg",
-                                    "step_fn"))

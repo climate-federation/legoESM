@@ -177,11 +177,8 @@ Deliberate deviations from the NumPy twin (each one declared)
    ``geopk``.  The NumPy lane's ``fort`` views index ``i - ilo``, so a
    too-small halo WRAPS to the far edge and returns numbers; here it is
    a loud error (same class as ``fv3_nh_core.update_dz_c``'s ng guard).
-6. **``_require_f64_jax`` is REPLICATED, not imported.**  The pattern-
-   setter's copy is ``fv3_nh_core._require_f64_jax`` -- a private symbol,
-   and ``tests/test_no_private_cross_imports.py`` forbids cross-module
-   private imports with a permanently EMPTY allowlist.  Promoting it
-   would edit the pattern-setter, which is outside this unit's scope.
+6. **The dtype gate is shared**: ``fv3_phase3d_common.require_uniform_float_jax``
+   (one public helper; the seven per-module private copies were merged).
 
 Differentiability
 ---------------------------------------------------------------------
@@ -251,11 +248,14 @@ from legoesm.core.fv3_native_d_sw import (
     A2B_R3,
 )
 from legoesm.core.fv3_native_sw_core import BIG_NUMBER
+from legoesm.core.fv3_phase3d_common import (
+    geopk_kscan_unroll, require_uniform_float_jax)
 
 __all__ = [
     "a2b_gridstruct_view",
     "geopk",
     "geopk_jit",
+    "grad1_p_update",
     "make_geopk_jit",
     "make_nh_p_grad_jit",
     "make_one_grad_p_jit",
@@ -280,34 +280,6 @@ __all__ = [
 # The ten geometry arrays a2b_ord4 associates (a2b_gridstruct_view).
 _A2B_GEOM_KEYS = ("grid_lon", "grid_lat", "agrid_lon", "agrid_lat",
                   "dxa", "dya", "edge_w", "edge_e", "edge_s", "edge_n")
-
-
-def _require_f64_jax(fname: str, arrays: dict) -> None:
-    """dtype-UNIFORMITY gate (2026-08-28): was strict float64. The JAX duo runtime now runs ONE uniform float dtype (FV3DuoConfig.storage_dtype), so this accepts f32 OR f64 provided every operand matches; the anti-silent-downcast guard moved to FV3DuoDynamicsModel.step's boundary check. The rationale below is the ORIGINAL strict-f64 history.
-
-    Replicated rather than imported from ``fv3_nh_core`` -- see deviation
-    (6) in the module docstring.  Reads only ``.dtype`` (static under
-    jit): a float32 operand would otherwise be silently upcast -- or
-    worse, with x64 disabled the whole chain would silently run in
-    float32 -- and the oracle build is ``-fdefault-real-8``.
-    """
-    # dtype-UNIFORMITY gate (2026-08-28): was strict float64; relaxed for
-    # the coarse fv3_duo precision policy (FV3DuoConfig.storage_dtype).
-    seen = None
-    for name, a in arrays.items():
-        if a is None:
-            continue
-        dt = jnp.asarray(a).dtype
-        if dt not in (jnp.float32, jnp.float64):
-            raise TypeError(
-                f"{fname}: {name} must be float32 or float64 (got {dt})")
-        if seen is None:
-            seen = dt
-        elif dt != seen:
-            raise TypeError(
-                f"{fname}: MIXED float dtypes ({seen} vs {dt} on {name}); "
-                f"a phase must be single-precision-uniform "
-                f"(FV3DuoConfig.storage_dtype).")
 
 
 def _w(lo: int, ia: int, ib: int) -> slice:
@@ -367,7 +339,7 @@ def a2b_gridstruct_view(gs: dict, bd) -> dict:
             f"a2b_gridstruct_view: gridstruct is missing {missing}; "
             f"a2b_ord4 associates all of {list(_A2B_GEOM_KEYS)}")
     out = {k: jnp.asarray(gs[k]) for k in _A2B_GEOM_KEYS}
-    _require_f64_jax("a2b_gridstruct_view", out)
+    require_uniform_float_jax("a2b_gridstruct_view", out)
     return out
 
 
@@ -908,7 +880,8 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
           cp_air: float, cg: bool, duogrid: bool, computehalo: bool,
           npx: int, npy: int, a2b_ord: int, bounded_domain: bool = False,
           sw_dynamics: bool = False, q_con=None, use_cond: bool = False,
-          unwritten_fill: float = BIG_NUMBER) -> dict:
+          unwritten_fill: float = BIG_NUMBER,
+          return_lnp: bool = False) -> dict:
     """JAX twin of ``fv3_native_pgrad.geopk`` (dyn_core.F90:2660-2790).
 
     Functional by construction: the Fortran declares ``pk``/``gz``/``pe``/
@@ -930,7 +903,21 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
 
     Every keyword is STATIC (deck constant or ``#ifdef``/branch
     selector); ``delp``, ``pt``, ``hs`` are the traced operands.
+
+    ``return_lnp`` (default False: the dict is exactly the Fortran's
+    five outputs) adds ``"lnp"``: the SAME ``logp`` the top-down scan
+    already computes (:2746), stored on the full ``pk`` box with ``pk``'s
+    shape/origin and ``log(ptop)`` (:246 ``peln1``) at k=1, unwritten
+    slots at ``unwritten_fill``.  ``peln`` cannot serve here: Fortran
+    writes it on the compute window only, while ``one_grad_p``'s a2b
+    interpolation reads the 2-halo box.  Consumed only by the
+    ``one_grad_p(..., logp=True)`` option (Lin 1997 sec. 3 log-p PGF; a
+    deliberate departure from FV3's hydrostatic path, see there).
     """
+    _require_bool("geopk", "return_lnp", return_lnp)
+    if return_lnp and not (np.isfinite(ptop) and ptop > 0.0):
+        raise ValueError(f"geopk: return_lnp needs a finite ptop > 0 "
+                         f"(log(ptop) seeds the plane), got {ptop!r}")
     if use_cond:
         raise ValueError(
             "geopk: use_cond=True selects the -DUSE_COND peg/pkg branch "
@@ -943,7 +930,7 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
         raise ValueError(f"geopk: km must be >= 1, got {km!r}")
     _require_bool("geopk", "cg", cg)
     _require_bool("geopk", "sw_dynamics", sw_dynamics)
-    _require_f64_jax("geopk", {"delp": delp, "pt": pt, "hs": hs})
+    require_uniform_float_jax("geopk", {"delp": delp, "pt": pt, "hs": hs})
     del q_con  # unreferenced without -DUSE_COND; kept for interface fidelity
 
     is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
@@ -982,12 +969,14 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
     n_bi = ilast - ifirst + 1
     n_bj = jlast - jfirst + 1
 
-    pk = jnp.full((m_i, m_j, km + 1), unwritten_fill, dtype=jnp.float64)
-    gz = jnp.full((m_i, m_j, km + 1), unwritten_fill, dtype=jnp.float64)
+    # dtype follows storage (fp32/fp64), from delp (coarse policy; a
+    # later per-op mixed step pins this pressure column back to fp64)
+    pk = jnp.full((m_i, m_j, km + 1), unwritten_fill, dtype=delp.dtype)
+    gz = jnp.full((m_i, m_j, km + 1), unwritten_fill, dtype=delp.dtype)
     pe = jnp.full((n_i + 2, km + 1, n_j + 2), unwritten_fill,
-                  dtype=jnp.float64)
-    peln = jnp.full((n_i, km + 1, n_j), unwritten_fill, dtype=jnp.float64)
-    pkz = jnp.full((n_i, n_j, km), unwritten_fill, dtype=jnp.float64)
+                  dtype=delp.dtype)
+    peln = jnp.full((n_i, km + 1, n_j), unwritten_fill, dtype=delp.dtype)
+    pkz = jnp.full((n_i, n_j, km), unwritten_fill, dtype=delp.dtype)
 
     # --- seeds :2717-2739.  ptk uses the `**` OPERATOR (dyn_core.F90:248,
     # `ptk = ptop ** akap`) while the k loop below uses exp(akap*log(p))
@@ -1032,9 +1021,10 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
         logp = jnp.log(p1d)                          # :2746
         return p1d, (p1d, logp, jnp.exp(akap * logp))   # :2747
 
-    p1d0 = jnp.full((n_bi, n_bj), ptop, dtype=jnp.float64)
+    p1d0 = jnp.full((n_bi, n_bj), ptop, dtype=delp.dtype)
     _, (p1d_k, logp_k, pk_k) = lax.scan(
-        _down, p1d0, jnp.moveaxis(delp[box_i, box_j, 0:km], 2, 0))
+        _down, p1d0, jnp.moveaxis(delp[box_i, box_j, 0:km], 2, 0),
+        unroll=geopk_kscan_unroll())
 
     pk = pk.at[box_i, box_j, 1:km + 1].set(jnp.moveaxis(pk_k, 0, 2))
     pe = pe.at[pe_i, 1:km + 1, pe_j].set(
@@ -1062,7 +1052,8 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
             gz_k = gz_kp1 + cp_air * pt_k * dpk_k
         return gz_k, gz_k
 
-    _, gz_k = lax.scan(_up, hs_box, (pt_box, dpk), reverse=True)
+    _, gz_k = lax.scan(_up, hs_box, (pt_box, dpk), reverse=True,
+                       unroll=geopk_kscan_unroll())
     gz = gz.at[box_i, box_j, 0:km].set(jnp.moveaxis(gz_k, 0, 2))
 
     # --- pkz :2781-2787: only when `.not. CG`, only on [is,ie]x[js,je],
@@ -1079,7 +1070,13 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
             / (akap * jnp.transpose(peln[:, 1:km + 1, :] - peln[:, 0:km, :],
                                     (0, 2, 1))))
 
-    return {"pk": pk, "gz": gz, "pe": pe, "peln": peln, "pkz": pkz}
+    out = {"pk": pk, "gz": gz, "pe": pe, "peln": peln, "pkz": pkz}
+    if return_lnp:
+        lnp = jnp.full((m_i, m_j, km + 1), unwritten_fill, dtype=delp.dtype)
+        lnp = lnp.at[box_i, box_j, 0].set(float(np.log(ptop)))
+        lnp = lnp.at[box_i, box_j, 1:km + 1].set(jnp.moveaxis(logp_k, 0, 2))
+        out["lnp"] = lnp
+    return out
 
 
 def p_grad_c(dt2: float, delpc, pkc, gz, uc, vc, gs: dict, bd, *,
@@ -1122,7 +1119,7 @@ def p_grad_c(dt2: float, delpc, pkc, gz, uc, vc, gs: dict, bd, *,
         del delpc  # hydrostatic branch never reads it (see docstring)
     else:
         gate["delpc"] = delpc
-    _require_f64_jax("p_grad_c", gate)
+    require_uniform_float_jax("p_grad_c", gate)
 
     pkc = jnp.asarray(pkc)
     gz = jnp.asarray(gz)
@@ -1199,6 +1196,104 @@ def _check_a2b_origin(fname: str, bd, ng: int) -> None:
             f"SHIFTED data on both lanes")
 
 
+def _grad_p_bgrid(u, v, pk, gz, divg2, gs: dict, bd, *, fname: str,
+                  npx: int, npy: int, npz: int, ptop: float, akap: float,
+                  ng, duogrid: bool, bounded_domain: bool, grid_type: int,
+                  sw_corner: bool, se_corner: bool, nw_corner: bool,
+                  ne_corner: bool, logp: bool):
+    """The B-grid set-up SHARED by ``one_grad_p`` (dyn_core.F90:2380-2455)
+    and ``grad1_p_update`` (:2512-2549): the k=1 ``top_value`` seed, the
+    ``replace=.true.`` a2b_ord4 of ``pk`` (k=2..npz+1) and ``gz``
+    (k=1..npz+1), and the hydrostatic ``wk = pk(k+1) - pk(k)`` weight.
+    The two Fortran routines carry these lines VERBATIM-identical
+    (hydrostatic branch: ``top_value = ptk``), so they live once here;
+    moved out of ``one_grad_p`` unchanged (same ops, same order), not
+    re-derived.  Returns ``(u, v, pk, gz, divg2, wk, rdx, rdy, win)``
+    with ``win`` the dict of the u/v update windows.
+    """
+    is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
+    isd, jsd, ied, jed = bd.isd, bd.jsd, bd.ied, bd.jed
+    if ng is None:
+        ng = bd.ng
+    _check_a2b_origin(fname, bd, ng)
+
+    require_uniform_float_jax(fname, {
+        "u": u, "v": v, "pk": pk, "gz": gz, "divg2": divg2,
+        "rdx": gs["rdx"], "rdy": gs["rdy"]})
+    u = jnp.asarray(u)
+    v = jnp.asarray(v)
+    pk = jnp.asarray(pk)
+    gz = jnp.asarray(gz)
+    divg2 = jnp.asarray(divg2)
+
+    # :2380-2386 — `ptk` (the `**` operator, :248/:2382), NOT exp(akap*log)
+    # logp option: geopk's own `peln1 = log(ptop)` constant (:246), so the
+    # seed is bit-identical to the lnp plane's k=1 (Lin 1997 sec. 3).
+    top_value = float(np.log(ptop)) if logp else ptop ** akap
+
+    b_i = _w(isd, is_, ie + 1)
+    b_j = _w(jsd, js, je + 1)
+
+    # :2388-2393 — B box seed at k=1 ONLY
+    pk = pk.at[b_i, b_j, 0].set(top_value)
+
+    geom = a2b_gridstruct_view(gs, bd)
+    flags = dict(bounded_domain=bounded_domain, grid_type=grid_type,
+                 sw_corner=sw_corner, se_corner=se_corner,
+                 ne_corner=ne_corner, nw_corner=nw_corner)
+
+    # a2b's `qout` scratch: ONE local reused across every call upstream.
+    # NaN outside the B box so an out-of-window read is LOUD (the duo
+    # branch writes exactly [is,ie+1]x[js,je+1]; the plain branch's
+    # corner/edge writes land inside that same box).
+    def _a2b_replace(planes):
+        # dtype follows storage (fp32/fp64), from pk (delp is del'd in the hydrostatic branch)
+        scratch = jnp.full(
+            (ied - isd + 1, jed - jsd + 1, planes.shape[2]), jnp.nan,
+            dtype=pk.dtype)
+        qin, _ = _a2b_ord4_k(planes, scratch, geom, npx, npy, is_, ie, js,
+                             je, ng, replace=True, duogrid=duogrid,
+                             **flags)
+        return qin
+
+    # READ-AFTER-WRITE ACROSS THE CALL BOUNDARY (docstring proof 3):
+    # replace=.true. overwrites pk/gz on the B box, and every read below
+    # -- the wk weight and the u/v brackets -- must see those OVERWRITTEN
+    # B-grid corner values.  The rebound names carry them; nothing here
+    # recomputes from the A-grid originals.
+    pk = pk.at[:, :, 1:npz + 1].set(_a2b_replace(pk[:, :, 1:npz + 1]))
+    gz = gz.at[:, :, 0:npz + 1].set(_a2b_replace(gz[:, :, 0:npz + 1]))
+
+    rdx = jnp.asarray(gs["rdx"])
+    rdy = jnp.asarray(gs["rdy"])
+
+    # u: i in is..ie, j in js..je+1   (:2464-2470)
+    ui = _w(isd, is_, ie)
+    uip1 = _w(isd, is_ + 1, ie + 1)
+    uj = _w(jsd, js, je + 1)
+    # v: i in is..ie+1, j in js..je   (:2471-2477)
+    vi = _w(isd, is_, ie + 1)
+    vj = _w(jsd, js, je)
+    vjp1 = _w(jsd, js + 1, je + 1)
+
+    # :2450-2455 — wk recomputed on the B box inside the Fortran k loop.
+    # ALIASING (docstring proof 4): upstream and the NumPy twin reuse the
+    # SAME buffer for a2b's qout scratch and for this weight.  The alias
+    # is dead -- the whole B box is rewritten here before any read, and
+    # the four reads below (ui/uip1 x uj, vi x vj/vjp1) all lie inside
+    # it -- so allocating separately is equivalent.  NaN outside the box
+    # keeps a window slip loud.
+    # DEPENDENCE (the k nest): u/v are written at level k from pk/gz/wk
+    # at levels k and k+1 of arrays this nest never writes.
+    wk = jnp.full((ied - isd + 1, jed - jsd + 1, npz), jnp.nan,
+                  dtype=pk.dtype)
+    wk = wk.at[b_i, b_j, :].set(pk[b_i, b_j, 1:npz + 1]
+                                - pk[b_i, b_j, 0:npz])
+    win = dict(ui=ui, uip1=uip1, uj=uj, vi=vi, vj=vj, vjp1=vjp1,
+               is_=is_, ie=ie, js=js, je=je)
+    return u, v, pk, gz, divg2, wk, rdx, rdy, win
+
+
 def one_grad_p(u, v, pk, gz, divg2, delp, gs: dict, bd, *, npx: int,
                npy: int, npz: int, dt: float, ptop: float, akap: float,
                hydrostatic: bool = True, a2b_ord: int = 4,
@@ -1206,7 +1301,7 @@ def one_grad_p(u, v, pk, gz, divg2, delp, gs: dict, bd, *, npx: int,
                duogrid: bool = True, bounded_domain: bool = False,
                grid_type: int = 0, sw_corner: bool = True,
                se_corner: bool = True, nw_corner: bool = True,
-               ne_corner: bool = True):
+               ne_corner: bool = True, logp: bool = False):
     """JAX twin of ``fv3_native_pgrad.one_grad_p`` (dyn_core.F90:2347-2480).
 
     Functional: the NumPy twin mutates ``u``, ``v``, AND ``pk``, ``gz``
@@ -1234,8 +1329,30 @@ def one_grad_p(u, v, pk, gz, divg2, delp, gs: dict, bd, *, npx: int,
     while upstream reads ``gridstruct%dg%is_initialized`` inside a2b.
     The NumPy twin's non-faithful ``bvertex_mean2`` screen is NOT ported
     (module docstring, deviation 3).
+
+    ``logp`` (OPTION, default False = FV3): the Lin (1997, QJRMS 123,
+    sec. 3) log-p contour form of the hydrostatic PGF.  ``pk`` must then
+    hold ln p on interfaces (``geopk(..., return_lnp=True)["lnp"]``),
+    the B-box top seed is ``log(ptop)`` instead of ``ptop**akap``, and
+    the stencil is otherwise UNCHANGED -- both the contour numerator
+    (sum of phi * d(ln p) around the cell's x-ln p quadrilateral) and the
+    ``wk`` normaliser (d ln p) take ln p in place of p**kappa.  A
+    DELIBERATE DEPARTURE FROM FV3 (user decision 2026-11-27): FV3's
+    hydrostatic one_grad_p always uses pkc = pe**kappa and its
+    ``use_logp`` is read only on the nonhydrostatic nh_p_grad path.
+    Why: the p**kappa contour is exact when phi is affine in p**kappa
+    (constant theta); the ln p contour is exact when phi is affine in
+    ln p (isothermal).  The matrix's held_suarez_topo start is
+    isothermal over unfiltered terrain, where the p**kappa form leaves a
+    truncation PGF (~4.7 m/s after 6.4 h at C36, forcing off).  Enabled
+    only where a caller asks for it (that matrix row); every default and
+    every oracle path stays p**kappa.
     """
     _require_bool("one_grad_p", "hydrostatic", hydrostatic)
+    _require_bool("one_grad_p", "logp", logp)
+    if logp and not (np.isfinite(ptop) and ptop > 0.0):
+        raise ValueError(f"one_grad_p: logp=True needs a finite ptop > 0 "
+                         f"(top seed log(ptop)), got {ptop!r}")
     # Checked HERE, not only inside a2b_ord4: a raise from inside the
     # vmap trace is harder to attribute, and these two select the
     # interior-everywhere arm vs the corner/edge arm -- a different set
@@ -1255,56 +1372,16 @@ def one_grad_p(u, v, pk, gz, divg2, delp, gs: dict, bd, *, npx: int,
             "(:2385) and an a2b_ord4(delp) wk (:2456-2461, no `replace`); "
             "neither is certified by any fixture")
 
-    is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
-    isd, jsd, ied, jed = bd.isd, bd.jsd, bd.ied, bd.jed
-    if ng is None:
-        ng = bd.ng
-    _check_a2b_origin("one_grad_p", bd, ng)
-
-    _require_f64_jax("one_grad_p", {
-        "u": u, "v": v, "pk": pk, "gz": gz, "divg2": divg2,
-        "rdx": gs["rdx"], "rdy": gs["rdy"]})
-    u = jnp.asarray(u)
-    v = jnp.asarray(v)
-    pk = jnp.asarray(pk)
-    gz = jnp.asarray(gz)
-    divg2 = jnp.asarray(divg2)
     del delp  # hydrostatic branch never reads it (see docstring)
-
-    # :2380-2386 — `ptk` (the `**` operator, :248/:2382), NOT exp(akap*log)
-    top_value = ptop ** akap
-
-    b_i = _w(isd, is_, ie + 1)
-    b_j = _w(jsd, js, je + 1)
-
-    # :2388-2393 — B box seed at k=1 ONLY
-    pk = pk.at[b_i, b_j, 0].set(top_value)
-
-    geom = a2b_gridstruct_view(gs, bd)
-    flags = dict(bounded_domain=bounded_domain, grid_type=grid_type,
-                 sw_corner=sw_corner, se_corner=se_corner,
-                 ne_corner=ne_corner, nw_corner=nw_corner)
-
-    # a2b's `qout` scratch: ONE local reused across every call upstream.
-    # NaN outside the B box so an out-of-window read is LOUD (the duo
-    # branch writes exactly [is,ie+1]x[js,je+1]; the plain branch's
-    # corner/edge writes land inside that same box).
-    def _a2b_replace(planes):
-        scratch = jnp.full(
-            (ied - isd + 1, jed - jsd + 1, planes.shape[2]), jnp.nan,
-            dtype=jnp.float64)
-        qin, _ = _a2b_ord4_k(planes, scratch, geom, npx, npy, is_, ie, js,
-                             je, ng, replace=True, duogrid=duogrid,
-                             **flags)
-        return qin
-
-    # READ-AFTER-WRITE ACROSS THE CALL BOUNDARY (docstring proof 3):
-    # replace=.true. overwrites pk/gz on the B box, and every read below
-    # -- the wk weight and the u/v brackets -- must see those OVERWRITTEN
-    # B-grid corner values.  The rebound names carry them; nothing here
-    # recomputes from the A-grid originals.
-    pk = pk.at[:, :, 1:npz + 1].set(_a2b_replace(pk[:, :, 1:npz + 1]))
-    gz = gz.at[:, :, 0:npz + 1].set(_a2b_replace(gz[:, :, 0:npz + 1]))
+    u, v, pk, gz, divg2, wk, rdx, rdy, win = _grad_p_bgrid(
+        u, v, pk, gz, divg2, gs, bd, fname="one_grad_p", npx=npx, npy=npy,
+        npz=npz, ptop=ptop, akap=akap, ng=ng, duogrid=duogrid,
+        bounded_domain=bounded_domain, grid_type=grid_type,
+        sw_corner=sw_corner, se_corner=se_corner, nw_corner=nw_corner,
+        ne_corner=ne_corner, logp=logp)
+    ui, uip1, uj = win["ui"], win["uip1"], win["uj"]
+    vi, vj, vjp1 = win["vi"], win["vj"], win["vjp1"]
+    is_, ie, js, je = win["is_"], win["ie"], win["js"], win["je"]
 
     # :2415-2443 — external-mode filter increments; both zero at d_ext<=0.
     # The windows are taken off is_/js so any bounds are representable.
@@ -1314,34 +1391,8 @@ def one_grad_p(u, v, pk, gz, divg2, delp, gs: dict, bd, *, npx: int,
         wk1 = divg2[_w(is_, is_, ie + 1), _w(js, js, je)] \
             - divg2[_w(is_, is_, ie + 1), _w(js, js + 1, je + 1)]
     else:
-        wk2 = jnp.zeros((ie - is_ + 1, je - js + 2), dtype=jnp.float64)
-        wk1 = jnp.zeros((ie - is_ + 2, je - js + 1), dtype=jnp.float64)
-
-    rdx = jnp.asarray(gs["rdx"])
-    rdy = jnp.asarray(gs["rdy"])
-
-    # u: i in is..ie, j in js..je+1   (:2464-2470)
-    ui = _w(isd, is_, ie)
-    uip1 = _w(isd, is_ + 1, ie + 1)
-    uj = _w(jsd, js, je + 1)
-    # v: i in is..ie+1, j in js..je   (:2471-2477)
-    vi = _w(isd, is_, ie + 1)
-    vj = _w(jsd, js, je)
-    vjp1 = _w(jsd, js + 1, je + 1)
-
-    # :2450-2455 — wk recomputed on the B box inside the Fortran k loop.
-    # ALIASING (docstring proof 4): upstream and the NumPy twin reuse the
-    # SAME buffer for a2b's qout scratch and for this weight.  The alias
-    # is dead -- the whole B box is rewritten here before any read, and
-    # the four reads below (ui/uip1 x uj, vi x vj/vjp1) all lie inside
-    # it -- so allocating separately is equivalent.  NaN outside the box
-    # keeps a window slip loud.
-    # DEPENDENCE (the k nest): u/v are written at level k from pk/gz/wk
-    # at levels k and k+1 of arrays this nest never writes.
-    wk = jnp.full((ied - isd + 1, jed - jsd + 1, npz), jnp.nan,
-                  dtype=jnp.float64)
-    wk = wk.at[b_i, b_j, :].set(pk[b_i, b_j, 1:npz + 1]
-                                - pk[b_i, b_j, 0:npz])
+        wk2 = jnp.zeros((ie - is_ + 1, je - js + 2), dtype=pk.dtype)
+        wk1 = jnp.zeros((ie - is_ + 2, je - js + 1), dtype=pk.dtype)
 
     # ASSIGNMENT (not an increment, unlike p_grad_c): the whole bracket
     # is multiplied by rdx/rdy.
@@ -1363,6 +1414,121 @@ def one_grad_p(u, v, pk, gz, divg2, delp, gs: dict, bd, *, npx: int,
                 * (pk[vi, vj, 1:npz + 1] - pk[vi, vjp1, 0:npz]))))
     return u, v, pk, gz
 
+
+
+def grad1_p_update(divg2, u, v, pk, gz, du, dv, gs: dict, bd, *, npx: int,
+                   npy: int, npz: int, dt: float, ptop: float, akap: float,
+                   beta: float, a2b_ord: int = 4, ng: int | None = None,
+                   duogrid: bool = True, bounded_domain: bool = False,
+                   grid_type: int = 0, sw_corner: bool = True,
+                   se_corner: bool = True, nw_corner: bool = True,
+                   ne_corner: bool = True, logp: bool = False):
+    """JAX port of ``grad1_p_update`` (dyn_core.F90:2483-2574), the
+    HYDROSTATIC pressure gradient with FV3's ``beta`` off-centering.
+
+    Call site dyn_core.F90:1528-1529: ``if (beta > 0.) call
+    grad1_p_update(divg2, u, v, pkc, gz, dt, ..., beta_d, a2b_ord)``,
+    else ``one_grad_p``.  ``beta`` HERE is the call's ``beta_d``
+    argument: 0 on the first acoustic sub-step ``it == 1`` and the
+    namelist ``beta`` on every later one (:440-444).  The ``du``/``dv``
+    module arrays (allocated and zeroed at ``init_step``, :304-309;
+    freed at ``end_step``) carry the PREVIOUS sub-step's PG increment;
+    this functional twin takes them in and RETURNS the new ones.
+
+    Per level, verbatim (:2551-2571), ``alpha = 1 - beta`` (:2512)::
+
+        u  = u + beta*du                      ! old PG, weight beta
+        du = dt/(wk(i)+wk(i+1)) * (contour)   ! new PG (one_grad_p's term)
+        u  = (u + divg2(i)-divg2(i+1) + alpha*du) * rdx
+
+    The B-grid set-up (top seed ``ptk``, a2b_ord4 ``replace`` of pk/gz,
+    ``wk``) is :func:`_grad_p_bgrid`, shared with :func:`one_grad_p`.
+    ``divg2`` is added UNCONDITIONALLY, as in the Fortran (there is no
+    ``d_ext`` argument; dyn_core passes a zeroed ``divg2`` when
+    ``d_ext <= 0``, :1329, and so must the caller here).  It must cover
+    ``[is, ie+1] x [js, je+1]`` (origin ``is``/``js``).  ``logp`` is the
+    same documented departure as on :func:`one_grad_p` (seed
+    ``log(ptop)``, ln p plane).
+
+    Returns ``(u, v, pk, gz, du, dv)``; ``du``/``dv`` keep their input
+    values outside the update windows (the Fortran never writes there).
+    At ``beta = 0`` with a ZERO ``divg2`` this is one_grad_p's arithmetic
+    exactly (``u + 0*du`` is ``u`` for finite ``du``, ``alpha*du`` is
+    ``1*du``); with a nonzero ``divg2`` the Fortran grouping
+    ``(u + divg2(i)) - divg2(i+1)`` is kept and can round differently
+    from one_grad_p's ``(divg2(i) - divg2(i+1)) + u``.
+    """
+    fname = "grad1_p_update"
+    _require_bool(fname, "logp", logp)
+    _require_bool(fname, "duogrid", duogrid)
+    _require_bool(fname, "bounded_domain", bounded_domain)
+    if logp and not (np.isfinite(ptop) and ptop > 0.0):
+        raise ValueError(f"{fname}: logp=True needs a finite ptop > 0 "
+                         f"(top seed log(ptop)), got {ptop!r}")
+    if a2b_ord != 4:
+        raise NotImplementedError(
+            f"{fname}: a2b_ord={a2b_ord!r}; only the a2b_ord==4 arm is "
+            "ported (same as one_grad_p)")
+    if isinstance(beta, (jax.Array, bool)) or not isinstance(
+            beta, (int, float)) or not (0.0 <= float(beta) <= 1.0):
+        raise ValueError(f"{fname}: beta must be a static float in [0, 1], "
+                         f"got {beta!r}")
+    beta = float(beta)
+
+    u, v, pk, gz, divg2, wk, rdx, rdy, win = _grad_p_bgrid(
+        u, v, pk, gz, divg2, gs, bd, fname=fname, npx=npx, npy=npy,
+        npz=npz, ptop=ptop, akap=akap, ng=ng, duogrid=duogrid,
+        bounded_domain=bounded_domain, grid_type=grid_type,
+        sw_corner=sw_corner, se_corner=se_corner, nw_corner=nw_corner,
+        ne_corner=ne_corner, logp=logp)
+    require_uniform_float_jax(fname, {"u": u, "du": du, "v": v, "dv": dv})
+    du = jnp.asarray(du)
+    dv = jnp.asarray(dv)
+    if du.shape != u.shape or dv.shape != v.shape:
+        raise ValueError(f"{fname}: du/dv must be shaped like u/v "
+                         f"({u.shape}/{v.shape}), got {du.shape}/{dv.shape}")
+    ui, uip1, uj = win["ui"], win["uip1"], win["uj"]
+    vi, vj, vjp1 = win["vi"], win["vj"], win["vjp1"]
+    is_, ie, js, je = win["is_"], win["ie"], win["js"], win["je"]
+    # :2512 alpha = 1 - beta, in the kernel's working dtype
+    beta = jnp.asarray(beta, dtype=u.dtype)
+    alpha = 1.0 - beta
+
+    # divg2(i,j), divg2(i+1,j) / divg2(i,j+1) kept SEPARATE so the sum
+    # groups as the Fortran's left-to-right ``u + divg2(i) - divg2(i+1)
+    # + alpha*du`` (:2560/:2569), applied unconditionally.
+    if divg2.ndim != 2:
+        raise ValueError(f"{fname}: divg2 must be 2-D, got {divg2.shape}")
+    gx0 = divg2[_w(is_, is_, ie), _w(js, js, je + 1)][:, :, None]
+    gx1 = divg2[_w(is_, is_ + 1, ie + 1), _w(js, js, je + 1)][:, :, None]
+    gy0 = divg2[_w(is_, is_, ie + 1), _w(js, js, je)][:, :, None]
+    gy1 = divg2[_w(is_, is_, ie + 1), _w(js, js + 1, je + 1)][:, :, None]
+    if gx0.shape[:2] != (ie - is_ + 1, je - js + 2) or \
+            gy1.shape[:2] != (ie - is_ + 2, je - js + 1):
+        raise ValueError(f"{fname}: divg2 {divg2.shape} does not cover "
+                         f"[is, ie+1] x [js, je+1]")
+
+    # :2554-2561 -- u, i in is..ie, j in js..je+1
+    u1 = u[ui, uj, 0:npz] + beta * du[ui, uj, 0:npz]
+    du_new = dt / (wk[ui, uj, :] + wk[uip1, uj, :]) * (
+        (gz[ui, uj, 1:npz + 1] - gz[uip1, uj, 0:npz])
+        * (pk[uip1, uj, 1:npz + 1] - pk[ui, uj, 0:npz])
+        + (gz[ui, uj, 0:npz] - gz[uip1, uj, 1:npz + 1])
+        * (pk[ui, uj, 1:npz + 1] - pk[uip1, uj, 0:npz]))
+    u = u.at[ui, uj, 0:npz].set(
+        (u1 + gx0 - gx1 + alpha * du_new) * rdx[ui, uj][:, :, None])
+    du = du.at[ui, uj, 0:npz].set(du_new)
+    # :2563-2570 -- v, i in is..ie+1, j in js..je
+    v1 = v[vi, vj, 0:npz] + beta * dv[vi, vj, 0:npz]
+    dv_new = dt / (wk[vi, vj, :] + wk[vi, vjp1, :]) * (
+        (gz[vi, vj, 1:npz + 1] - gz[vi, vjp1, 0:npz])
+        * (pk[vi, vjp1, 1:npz + 1] - pk[vi, vj, 0:npz])
+        + (gz[vi, vj, 0:npz] - gz[vi, vjp1, 1:npz + 1])
+        * (pk[vi, vj, 1:npz + 1] - pk[vi, vjp1, 0:npz]))
+    v = v.at[vi, vj, 0:npz].set(
+        (v1 + gy0 - gy1 + alpha * dv_new) * rdy[vi, vj][:, :, None])
+    dv = dv.at[vi, vj, 0:npz].set(dv_new)
+    return u, v, pk, gz, du, dv
 
 def nh_p_grad(u, v, pp, gz, delp, pk3, gs: dict, bd, *, npx: int,
               npy: int, npz: int, dt: float, ptop: float, akap: float,
@@ -1411,7 +1577,7 @@ def nh_p_grad(u, v, pp, gz, delp, pk3, gs: dict, bd, *, npx: int,
         ng = bd.ng
     _check_a2b_origin("nh_p_grad", bd, ng)
 
-    _require_f64_jax("nh_p_grad", {
+    require_uniform_float_jax("nh_p_grad", {
         "u": u, "v": v, "pp": pp, "gz": gz, "delp": delp, "pk3": pk3,
         "rdx": gs["rdx"], "rdy": gs["rdy"]})
     u = jnp.asarray(u)
@@ -1432,8 +1598,9 @@ def nh_p_grad(u, v, pp, gz, delp, pk3, gs: dict, bd, *, npx: int,
                  ne_corner=ne_corner, nw_corner=nw_corner)
 
     def _scratch(nk):
+        # dtype follows storage (fp32/fp64), from delp
         return jnp.full((ied - isd + 1, jed - jsd + 1, nk), jnp.nan,
-                        dtype=jnp.float64)
+                        dtype=delp.dtype)
 
     def _a2b_replace(planes):
         qin, _ = _a2b_ord4_k(planes, _scratch(planes.shape[2]), geom, npx,
@@ -1561,7 +1728,7 @@ def pk3_halo(pk3, delp, bd, *, npz: int, ptop: float, akap: float):
     DISJOINT in j, so no column is written twice and the write order
     cannot matter.
     """
-    _require_f64_jax("pk3_halo", {"pk3": pk3, "delp": delp})
+    require_uniform_float_jax("pk3_halo", {"pk3": pk3, "delp": delp})
     _require_column_depth("pk3_halo", delp, npz)
     is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
     isd, jsd = bd.isd, bd.jsd
@@ -1590,7 +1757,7 @@ def pln_halo(pk3, delp, bd, *, npz: int, ptop: float):
     contract.  Functional: RETURNS the updated ``pk3``.  Dead on the
     pinned deck (USE_LOGP=F) but ten lines away.
     """
-    _require_f64_jax("pln_halo", {"pk3": pk3, "delp": delp})
+    require_uniform_float_jax("pln_halo", {"pk3": pk3, "delp": delp})
     _require_column_depth("pln_halo", delp, npz)
     is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
     isd, jsd = bd.isd, bd.jsd
@@ -1627,7 +1794,7 @@ def pe_halo(pe, delp, bd, *, npz: int, ptop: float):
     accumulator, so the columns are independent and only the k sum is
     sequential (``lax.scan``).
     """
-    _require_f64_jax("pe_halo", {"pe": pe, "delp": delp})
+    require_uniform_float_jax("pe_halo", {"pe": pe, "delp": delp})
     _require_column_depth("pe_halo", delp, npz)
     is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
     isd, jsd = bd.isd, bd.jsd
@@ -1670,7 +1837,7 @@ def make_geopk_jit(fn=geopk):
         static_argnames=("km", "ptop", "akap", "cp_air", "cg", "duogrid",
                          "computehalo", "npx", "npy", "a2b_ord",
                          "bounded_domain", "sw_dynamics", "use_cond",
-                         "unwritten_fill"))
+                         "unwritten_fill", "return_lnp"))
 
 
 geopk_jit = make_geopk_jit()
@@ -1697,7 +1864,7 @@ def make_one_grad_p_jit(fn=one_grad_p):
                          "hydrostatic", "a2b_ord", "d_ext", "ng",
                          "duogrid", "bounded_domain", "grid_type",
                          "sw_corner", "se_corner", "nw_corner",
-                         "ne_corner"))
+                         "ne_corner", "logp"))
 
 
 one_grad_p_jit = make_one_grad_p_jit()

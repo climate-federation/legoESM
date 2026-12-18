@@ -80,10 +80,11 @@ def _mesh():
                              axis_names=("lat",))
 
 
-def _model_and_state(use_ppm_transport=True, use_polar_filter=False):
+def _model_and_state(use_ppm_transport=True, use_polar_filter=False,
+                     coriolis_alpha=0.0):
     grid = create_latlon_grid(
         n_lat=N_LAT, n_lon=N_LON, radius=constants.R_earth,
-        omega=constants.Omega)
+        omega=constants.Omega, coriolis_alpha=coriolis_alpha)
     sigma = create_sigma_coordinate(n_levels=NLEV)
     cfg = CGridLatLonPrimitiveEquationConfig(
         fix_mass=True,                 # exercises the psum'd mass fixer
@@ -116,6 +117,62 @@ def _fields(state):
 # ==============================================================================
 # (i) segment == sequential sharded steps == serial
 # ==============================================================================
+
+def test_rotated_coriolis_segment_matches_serial():
+    """DCMIP rotated planet (coriolis_alpha != 0) on the lat-band SPMD lane:
+    each band evaluates the rotated planetary vorticity on its own vertex rows
+    (interior cuts are not poles), so the sharded trajectory equals serial
+    exactly (no PPM), and differs from the untilted one (non-vacuity)."""
+    mesh = _mesh()
+    n_steps = 5
+    alpha = float(np.pi / 4.0)
+    ser_model, c0 = _model_and_state(use_ppm_transport=False, coriolis_alpha=alpha)
+    seg_model, _ = _model_and_state(use_ppm_transport=False, coriolis_alpha=alpha)
+    flat_model, _ = _model_and_state(use_ppm_transport=False)
+    s, f = c0, c0
+    for _ in range(n_steps):
+        s, _ = ser_model._step_cgrid(s, DT)
+        f, _ = flat_model._step_cgrid(f, DT)
+    serial_out, flat_out = _fields(s), _fields(f)
+    # The band step rebuilds its geometry from a template whose non-array
+    # fields stay Python scalars, so the tilt reaching the band body is a
+    # concrete float (never a tracer that could fall back to the untilted rows).
+    from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
+        atm_grid_array_field_names, build_band_grids_atm)
+    template = build_band_grids_atm(seg_model.grid, N_DEV)[0]
+    assert "coriolis_alpha" not in atm_grid_array_field_names(template)
+    assert type(template.coriolis_alpha) is float and template.coriolis_alpha == alpha
+    seg = make_sharded_atm_latlon_segment(seg_model, mesh, n_steps)
+    c_seg, ok = seg(shard_state_atm_latlon(c0, mesh), DT)
+    assert bool(ok)
+    seg_out = _fields(gather_state_atm_latlon(c_seg, mesh))
+    for k in ("u", "v", "T", "p_s"):
+        np.testing.assert_allclose(seg_out[k], serial_out[k], rtol=1e-12, atol=1e-12)
+    assert np.max(np.abs(serial_out["u"] - flat_out["u"])) > 1e-6
+
+
+def test_water_positivity_borrow_is_decomposition_independent():
+    """A net-negative water column is borrowed from the GLOBAL positive
+    total: the lat-band SPMD step reduces that residual across bands (and
+    uses the global mean cell area as the weight reference), so the banded
+    result equals serial.  Before, each band redistributed its own residual:
+    total water still closed, but q differed from serial by ~7.5e-4 relative."""
+    mesh = _mesh()
+    ser_model, c0 = _model_and_state(use_ppm_transport=False)
+    seg_model, _ = _model_and_state(use_ppm_transport=False)
+    rng = np.random.default_rng(5)
+    q = 1e-3 * (1.0 + 0.1 * rng.random(np.shape(c0.T)))
+    q[3, 5, :] = -2e-4          # net-negative column in the south band
+    c0 = c0._replace(tracers={"q_v": jnp.asarray(q)})
+    s, _ = ser_model._step_cgrid(c0, DT)
+    seg = make_sharded_atm_latlon_segment(seg_model, mesh, 1)
+    c_seg, ok = seg(shard_state_atm_latlon(c0, mesh), DT)
+    assert bool(ok)
+    g = gather_state_atm_latlon(c_seg, mesh)
+    a, b = np.asarray(s.tracers["q_v"]), np.asarray(g.tracers["q_v"])
+    assert a.min() >= 0.0 and b.min() >= 0.0
+    np.testing.assert_allclose(b, a, rtol=0, atol=1e-12 * np.abs(a).max())
+
 
 @pytest.mark.parametrize("use_ppm", [False, True])
 def test_segment_matches_sequential_and_serial(use_ppm):
@@ -375,20 +432,53 @@ def test_run_atm_latlon_spmd_compiled_segments_on_segment_cadence():
 # dispatch hardening
 # ==============================================================================
 
-def test_segment_rejects_bad_nsteps_and_stateful_carry():
+def test_segment_rejects_bad_nsteps():
     mesh = _mesh()
-    model, c0 = _model_and_state()
+    model, _ = _model_and_state()
     with pytest.raises(ValueError, match="n_steps"):
         make_sharded_atm_latlon_segment(model, mesh, 0)
     with pytest.raises(ValueError, match="n_steps"):
         make_sharded_atm_latlon_segment(model, None, 0)
 
-    seg = make_sharded_atm_latlon_segment(model, mesh, 2)
-    with pytest.raises(NotImplementedError, match="PhysicsState"):
-        seg(shard_state_atm_latlon(c0, mesh), DT, phys_state=object())
-    seg0 = make_sharded_atm_latlon_segment(model, None, 2)
-    with pytest.raises(NotImplementedError, match="PhysicsState"):
-        seg0(c0, DT, phys_state=object())
+
+def _counting_hs_physics():
+    """Held-Suarez plus a per-column carry advanced once per physics call."""
+    from legoesm.atmosphere.forcing.idealized.held_suarez import (
+        held_suarez_forcing_latlon)
+
+    def phys(hs, grid, sigma_coord, ps):
+        return (held_suarez_forcing_latlon(hs, grid, sigma_coord),
+                {"n": ps["n"] + 1.0})
+    phys._requires_phys_state = True
+    return phys
+
+
+@pytest.mark.parametrize("sharded", [True, False])
+def test_segment_threads_the_carry_like_the_per_step_loop(sharded):
+    """The compiled segment threads a physics carry through its scan exactly
+    as the per-step factory does: same state, same carry-out."""
+    mesh = _mesh() if sharded else None
+    model, c0 = _model_and_state()
+    phys = _counting_hs_physics()
+    ps0 = {"n": jnp.zeros(N_LAT * N_LON)}
+    cs = shard_state_atm_latlon(c0, mesh) if sharded else c0
+
+    step = make_sharded_atm_latlon_step(model, mesh, physics_fn=phys)
+    c_ref, ps_ref = cs, ps0
+    for _ in range(3):
+        c_ref, ps_ref = step(c_ref, DT, phys_state=ps_ref)
+    seg = make_sharded_atm_latlon_segment(model, mesh, 3, physics_fn=phys)
+    c_seg, ok, ps_seg = seg(cs, DT, phys_state=ps0)
+
+    assert bool(ok)
+    np.testing.assert_array_equal(np.asarray(ps_seg["n"]), 3.0)
+    np.testing.assert_array_equal(np.asarray(ps_ref["n"]), 3.0)
+    for a, b in zip(jax.tree_util.tree_leaves(c_seg),
+                    jax.tree_util.tree_leaves(c_ref)):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b),
+                                   rtol=0, atol=1e-12)
+    with pytest.raises(NotImplementedError):
+        seg(cs, DT)                     # stateful physics without its carry
 
 
 def test_segment_factory_rejects_anchor_mass():

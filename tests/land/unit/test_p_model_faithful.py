@@ -313,3 +313,61 @@ def test_c4_non_vacuity():
         T, D, ca, P, _O_BETA_C4 * 1.001, cfg.vpd_min_pa, cfg.mj_floor_eps,
         cfg.mj_floor_width)
     assert float(caps4.chi_c4[0]) != pytest.approx(o_chi_bad, rel=1e-9)
+
+
+@pytest.mark.parametrize("tc", [15.0, 25.0, 35.0])
+@pytest.mark.parametrize("ppfd", [200.0, 800.0, 1600.0])
+def test_light_convention_matched_leaf(tc, ppfd):
+    """B60 mechanism diagnostic, not an observational score or a tuning target.
+
+    Compare identical leaf area, T, Ci, pressure, and numerical photon input.
+    rpmodel wang17 uses a rectangular hyperbola with slope 4*phi0; the host
+    uses a nonrectangular hyperbola with slope 0.5*0.85 and two co-limitations.
+    Independent scalar laws separate that structural difference from a photon
+    unit or a factor-of-two error in the optimal capacity computation.
+    rpmodel source: 083f1ebd999775a797b55fd954d312f1b593db1d, R/rpmodel.R:404-439.
+    """
+    import json
+    from legoesm.land.canopy.photosynthesis import c3_assimilation
+
+    T = _O_TFREEZE + tc
+    D, ca, P = 1000.0, 400.0, _O_PATM
+    cfg = pm.PModelConfig()
+    caps = pm.acclimated_capacities(_mk_state(T, D, ca, P, ppfd), cfg)
+    chi, _, k, ratio = _o_chi_pack(
+        T, D, ca, P, _O_BETA, cfg.vpd_min_pa, cfg.mj_floor_eps, cfg.mj_floor_width)
+    ci = chi * ca
+    gamma = _O_GS25 * _o_arrh(T, _O_HA_GS)
+    kc = _O_KC25 * _o_arrh(T, _O_HA_KC)
+    ko = _O_KO25 * _o_arrh(T, _O_HA_KO)
+    mc = (ci - gamma) / (ci + kc * (1.0 + _O_O2 / ko))
+    mj = (ci - gamma) / (ci + 2.0 * gamma)
+    phi = _o_phi0(T, _O_KPHIO)
+    vc = phi * ppfd * math.sqrt(1.0 - k) * ratio
+    jm = 4.0 * phi * ppfd * math.sqrt((1.0 - k) / k)
+    fv = float(vcmax_temperature_response(jnp.float64(T), jnp.float64(tc)))
+    fj = float(jmax_temperature_response(jnp.float64(T), jnp.float64(tc)))
+    assert float(caps.vcmax25_leaf[0]) * fv == pytest.approx(vc, rel=1e-9)
+    assert float(caps.vcmax25_leaf[0] * caps.rjv25[0]) * fj == pytest.approx(jm, rel=1e-9)
+    # Independent host equations; literal parameters are oracle canaries.
+    def smaller(a, b, theta):
+        return (a + b - math.sqrt((a + b)**2 - 4.0 * theta * a * b)) / (2.0 * theta)
+    host_j = smaller(0.5 * 0.85 * ppfd, jm, 0.7)
+    expected = smaller(smaller(vc * mc, host_j * mj / 4.0, 0.98), vc / 2.0, 0.95)
+    got = float(c3_assimilation(
+        jnp.float64(T), jnp.float64(ci), jnp.float64(ppfd),
+        caps.vcmax25_leaf[0], jnp.float64(tc), caps.rjv25[0]).a_gross)
+    assert got == pytest.approx(expected, rel=1e-9)
+    rp_j = 4.0 * phi * ppfd / math.sqrt(1.0 + (4.0 * phi * ppfd / jm)**2)
+    rp_a = rp_j * mj / 4.0
+    # Away from the mj floor, the coordination pair has Ac=Aj in rpmodel.
+    assert vc * mc == pytest.approx(rp_a, rel=1e-9)
+    # A planted missing/doubled photon conversion must break the host pin.
+    wrong = float(c3_assimilation(
+        jnp.float64(T), jnp.float64(ci), jnp.float64(ppfd / 2.0),
+        caps.vcmax25_leaf[0], jnp.float64(tc), caps.rjv25[0]).a_gross)
+    assert wrong != pytest.approx(expected, rel=1e-9)
+    print("LIGHT_CONVENTION " + json.dumps(dict(
+        tc=tc, ppfd=ppfd, phi=phi, host_photon_slope=0.85 / 8.0,
+        host_to_rp_photon_slope=0.85 / (8.0 * phi),
+        host_gross=got, rp_gross=rp_a, host_to_rp_gross=got / rp_a)))

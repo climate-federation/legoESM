@@ -66,7 +66,8 @@ def _make_rrtmgp_physics(model_type: str, dt: float, hs_fn=None):
         microphysics=MicrophysicsConfig(scheme="none"),
         gravity_wave_drag=GravityWaveDragConfig(scheme="none"),
     )
-    rrtmgp_fn = make_physics(phys_cfg, model_type=model_type, dt=dt)
+    rrtmgp_fn = make_physics(phys_cfg, model_type=model_type, dt=dt,
+                             surface_bulk_coeffs=None)   # radiation only
 
     if hs_fn is None:
         return rrtmgp_fn
@@ -213,52 +214,10 @@ def run_timeloop(step_fn, state, dt, n_steps, check_fn, scalar_fn,
 # ---------------------------------------------------------------------------
 
 def run_cubed_sphere(days, nlev, vertical_coord):
-    """Run Held-Suarez + RRTMGP on cubed-sphere C36."""
-    from legoesm.grids.cubed_sphere import create_cubed_sphere
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_cdgrid import (
-        CDGridPrimitiveEquationModel, CDGridPrimitiveEquationConfig)
-    from legoesm.atmosphere.forcing.idealized.held_suarez import (
-        held_suarez_init, held_suarez_forcing)
-    from legoesm.core.operators import global_integral
-
-    n = 36
-    grid = create_cubed_sphere(n)
-    sigma = _create_vertical(nlev, vertical_coord)
-    dt = 200.0
-
-    config = CDGridPrimitiveEquationConfig(
-        hyperdiff_coeff=_hyperdiff_cube(n),
-        hyperdiff_ps_coeff=_hyperdiff_cube(n),
-        div_damp_coeff=_div_damp_cube(n),
-        A_h=_laplacian_visc_cube(n),
-        use_conservation_fixer=True, fix_mass=True)
-    model = CDGridPrimitiveEquationModel(grid, sigma, config)
-    state = held_suarez_init(grid, sigma)
-
-    physics_fn = _make_rrtmgp_physics("hydrostatic", dt, hs_fn=held_suarez_forcing)
-
-    def step_fn(s, dt_):
-        return model.step_with_physics(s, dt_, physics_fn)
-
-    def check_fn(s):
-        return (check_finite({"T": s.T.data, "u": s.u.data}),
-                float(jnp.max(jnp.abs(s.u.data))))
-
-    def scalar_fn(s):
-        return {
-            "mass": float(global_integral(s.p_s, grid)),
-            "max_wind": float(jnp.max(jnp.sqrt(s.u.data**2 + s.v.data**2))),
-            "mean_T": float(jnp.mean(s.T.data)),
-        }
-
-    n_steps = int(days * 86400 / dt)
-    diag_every = max(1, int(6 * 3600 / dt))  # every 6 hours
-
-    return run_timeloop(step_fn, state, dt, n_steps, check_fn, scalar_fn,
-                        diag_every, label="Cubed-Sphere C36 RRTMGP")
+    raise ValueError("fv3_duo replaces this retired cube atmosphere adapter; no duo equivalent is wired here.")
 
 
-def run_latlon(days, nlev, vertical_coord, sb81_omega_conversion=False):
+def run_latlon(days, nlev, vertical_coord, sb81_omega_conversion=True):
     """Run Held-Suarez + RRTMGP on lat-lon 72x144."""
     import math as _m
     from legoesm.grids.latlon import create_latlon_grid
@@ -281,7 +240,7 @@ def run_latlon(days, nlev, vertical_coord, sb81_omega_conversion=False):
     config = CGridLatLonPrimitiveEquationConfig(
         A_h=A_h,
         fix_mass=True,
-        # #1029 omega-side SB81 conversion (hybrid lane only; default OFF).
+        # #1029 omega-side SB81 conversion (hybrid lane only; default ON).
         sb81_omega_conversion=sb81_omega_conversion)
     model = CGridLatLonPrimitiveEquationModel(grid, sigma, config)
 
@@ -374,11 +333,11 @@ def run_spectral(days, nlev, vertical_coord):
     sigma = _create_vertical(nlev, vertical_coord)
     dt = 600.0
 
-    pe_config = SpectralPEConfig(
-        hyperdiff_coeff=2.338e15 * (21.0 / n_max) ** 4,
-        spectral_filter_order=8,
-        spectral_filter_strength=0.01,
-    )
+    # CAM-EUL reference (user decision 2026-11-27): DCMIP 2008 Table 4 del4
+    # K4, no exp spectral filter, full band n <= N.
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        cam_eul_dcmip2008_dissipation)
+    pe_config = SpectralPEConfig(**cam_eul_dcmip2008_dissipation(n_max))
     model = SpectralPrimitiveEquationModel(grid, sigma, pe_config)
     state = isothermal_rest_state_spectral(grid, sigma, T_init=300.0)
 
@@ -536,11 +495,11 @@ def main():
     parser.add_argument("--grids", type=str, nargs="+",
                         default=["cubed_sphere", "latlon", "icosahedral", "spectral"],
                         help="Which grids to run")
-    parser.add_argument("--sb81-omega-conversion", action="store_true",
-                        default=False,
+    parser.add_argument("--sb81-omega-conversion",
+                        action=argparse.BooleanOptionalAction, default=True,
                         help="SB81 alpha-weighted kT*omega/p energy conversion "
                              "on the hybrid lat-lon lane (#1029; latlon+hybrid "
-                             "only, default OFF).")
+                             "only, default ON).")
     args = parser.parse_args()
 
     output_dir = Path(args.output)

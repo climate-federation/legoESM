@@ -62,13 +62,11 @@ INLINE_IMPORT_BUDGET = {
     _ATMOS_DYN / "spectral_pe.py": 1,
     _ATMOS_DYN / "primitive_eq_mpas.py": 1,
     _ATMOS_DYN / "primitive_eq_latlon_cgrid.py": 3,
-    _ATMOS_DYN / "primitive_eq_cdgrid.py": 20,
     # Shallow-water + NH dycores (iter-229..232 sweep, complete).
     _ATMOS_DYN / "shallow_water_fv3_cdgrid.py": 5,
     _ATMOS_DYN / "shallow_water_mpas.py": 0,
     _ATMOS_DYN / "shallow_water_latlon_cgrid.py": 3,
     _ATMOS_DYN / "spectral_sw.py": 1,
-    _ATMOS_DYN / "compressible_euler_cdgrid.py": 23,
     _ATMOS_DYN / "compressible_euler_mpas.py": 0,
     _ATMOS_DYN / "spectral_nh.py": 3,
     # Ocean dycores (iter-233 sweep, in progress).  Budgets reflect
@@ -126,10 +124,6 @@ INLINE_IMPORT_BUDGET = {
     # set_halo_backend().  Importing the accessor is what CLAUDE.md prescribes.
     _CORE / "fv_tp_2d.py": 0,
     _CORE / "operators_fv_latlon.py": 0,
-    # core/hardware.py is the legacy wrapper for runtime.backend; hoisting
-    # its 4 inline imports recreates the same precision.py cycle (it's in
-    # the runtime-package import chain).  Pinned at measured count.
-    _CORE / "hardware.py": 4,
     _CORE / "operators.py": 2,
     _CORE / "operators_3d.py": 0,
     _CORE / "operators_cdgrid.py": 1,

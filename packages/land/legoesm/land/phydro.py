@@ -151,6 +151,16 @@ _ROOT_RESIST = 25.0        # [MPa s g mmol-1 H2O] root resistivity (root_resist_
 _N_CHI_ITER = 15    # inner supply-demand chi fixed point (damped)
 _N_DPSI_ITER = 40   # outer bounded gradient ascent on the mapped dpsi
 _RBD_FLOOR = 1e-10  # coeff-ok: Bonan A23 root-biomass-density floor [g/m3]
+# Existing research guards, moved verbatim from the algorithm bodies. These
+# are numerical bounds / fixed-point initialization, not fitted plant traits.
+_LAI_FLOOR = 1e-3             # [m2 leaf / m2 ground] denominator guard
+_CHI_FLOOR_MIN = 0.05        # [1] admissible fixed-point lower-bound range
+_CHI_FLOOR_MAX = 0.9         # [1] admissible fixed-point lower-bound range
+_CHI_INITIAL = 0.7           # [1] fixed-point initial iterate
+_CHI_MAX = 0.98              # [1] keeps 1-chi away from zero
+_ONE_MINUS_CHI_MIN = 0.02    # [1] slope-mapping denominator guard
+_RH_MIN = 0.05               # [1] Ball-Berry slope denominator guard
+_CA_MIN_PA = 1e-3            # [Pa] Leuning slope denominator guard
 
 
 class PHydroConfig(NamedTuple):
@@ -237,7 +247,7 @@ def soil_root_supply(
         jnp.full_like(w_tot, cfg.minlwp_mpa))
 
     # A25: per-leaf-area soil resistance, + xylem in series.
-    rsoil_leaf = jnp.maximum(lai, 1e-3) / jnp.maximum(g_soil_ground, 1e-30)
+    rsoil_leaf = jnp.maximum(lai, _LAI_FLOOR) / jnp.maximum(g_soil_ground, 1e-30)
     lsc = 1.0 / (rsoil_leaf + 1.0 / cfg.gplant_mol)
     return PhydroSupply(lsc_mol=lsc, psi_s_mpa=psi_s)
 
@@ -268,8 +278,8 @@ def _chi_supply_demand(
     _m_crit = C_STAR + 2.0 * pcfg.mj_floor_eps
     chi_floor = jnp.clip(
         gamma_star_pa * (1.0 + 2.0 * _m_crit) / (1.0 - _m_crit) / ca_pa,
-        0.05, 0.9)
-    chi = jnp.full_like(gs_mol, 0.7)
+        _CHI_FLOOR_MIN, _CHI_FLOOR_MAX)
+    chi = jnp.full_like(gs_mol, _CHI_INITIAL)
     for _ in range(_N_CHI_ITER):
         ci = chi * ca_pa
         mj = (ci - gamma_star_pa) / (ci + 2.0 * gamma_star_pa)
@@ -278,7 +288,7 @@ def _chi_supply_demand(
         k = (C_STAR / mj_safe) ** (2.0 / 3.0)
         a_coord = phi0 * iabs * mj_safe * jnp.sqrt(1.0 - k)  # [umol]
         denom = jnp.maximum(gs_mol * ca_frac * 1e6, 1e-9)
-        chi_new = jnp.clip(1.0 - a_coord / denom, chi_floor, 0.98)
+        chi_new = jnp.clip(1.0 - a_coord / denom, chi_floor, _CHI_MAX)
         chi = 0.5 * (chi + chi_new)  # damped
     return chi
 
@@ -392,14 +402,14 @@ def slope_for_model(
     """
     from legoesm.thermo import saturation_vapor_pressure
 
-    one_minus = jnp.maximum(1.0 - chi, 0.02)
+    one_minus = jnp.maximum(1.0 - chi, _ONE_MINUS_CHI_MIN)
     if stomatal_model == "medlyn":
         d_kpa = jnp.maximum(acclim.vpd_mean_pa, 1.0) / 1000.0
         return jnp.sqrt(d_kpa) * chi / one_minus
     if stomatal_model == "ball_berry":
         es = saturation_vapor_pressure(acclim.t_mean_K)
         rh = jnp.clip(1.0 - acclim.vpd_mean_pa / jnp.maximum(es, 1.0),
-                      0.05, 1.0)
+                      _RH_MIN, 1.0)
         return DIFFUSIVITY_RATIO_H2O_CO2 / (rh * one_minus)
     if stomatal_model == "leuning":
         if d0_leuning_kpa is None:
@@ -411,7 +421,7 @@ def slope_for_model(
         d_kpa = acclim.vpd_mean_pa / 1000.0
         return (DIFFUSIVITY_RATIO_H2O_CO2 * (ca_pa - gamma_star_pa)
                 * (1.0 + d_kpa / d0_leuning_kpa)
-                / (jnp.maximum(ca_pa, 1e-3) * one_minus))
+                / (jnp.maximum(ca_pa, _CA_MIN_PA) * one_minus))
     raise ValueError(
         f"unknown stomatal_model {stomatal_model!r} for the P-hydro slope "
         "mapping; must be one of ('medlyn', 'ball_berry', 'leuning')")

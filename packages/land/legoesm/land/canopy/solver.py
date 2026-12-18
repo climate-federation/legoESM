@@ -16,18 +16,10 @@ After convergence ``G = Rn_soil − LE_soil − H_soil`` is passed to
 ``solve_soil_thermal`` as the top BC exactly as in
 ``multilayer_land.py``.
 
-Newton step control (CLM5-inspired, section 2.5.3.2):
-  * per-component absolute caps on each iteration (constant, not
-    decaying) — prevents dusk overshoot that a scalar clamp cannot
-  * per-component convergence check on the raw (unclipped) Newton delta
-  * wide ``Ci`` cap so the Ball-Berry / Farquhar inner fixed point is
-    resolved in 1–2 iterations and does not dominate the outer loop
-  * sunlit-leaf degeneracy anchor when ``fSun < 0.05``
-
-Uses jax.lax.scan for JIT-compatible fixed-point iteration with a
-forward-mode autodiff Jacobian (jax.jacfwd).  The LE_module is captured
-as a static Python string in a functools.partial closure — it is never
-traced.
+The closure uses the core package's scaled Levenberg--Marquardt helper: an
+augmented-QR forward step with Nielsen gain-ratio rejection and an exact,
+column-equilibrated implicit adjoint.  Its convergence flag is based on the
+residual norm, and non-converged solves have zero gradient.
 
 **Coupling scheme**: only the DifferBESS FULLY_COUPLED formulation is
 implemented — leaves and soil share the same canopy air space (Tc, q_c)
@@ -37,37 +29,35 @@ with a clumping-index-weighted below-canopy resistance (see
 Newton residual shape minimal; they can be added back later if a
 multi-scheme comparison study needs them.
 
-Source: adapted from DifferBESS/algo/newton_root.py;
-        coupling architecture rewritten for legoESM's multilayer soil
-        thermal solver via outer Picard iteration.
+The coupling architecture was adapted for legoESM's multilayer soil thermal
+solver via an outer Picard iteration.
 """
 
 from __future__ import annotations
 
-import jax
-import jax.numpy as jnp
-from functools import partial
 from typing import NamedTuple
 
-from legoesm.land.canopy.config import CanopyConfig, VALID_LE_MODULES
-from legoesm.land.canopy.radiative_transfer import canopy_longwave_rt
-from legoesm.land.canopy.photosynthesis import photosynthesis
-from legoesm.land.canopy.stability import (
-    monin_obukhov_stability,
-    compute_boundary_layer_resistance,
-    compute_below_canopy_resistance,
-    sat_specific_humidity,
-)
+import jax
+import jax.numpy as jnp
+from legoesm.core.nonlinear import make_implicit_newton_solver
+from legoesm.land.canopy.config import (
+    RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
 from legoesm.land.canopy.energy_balance import (
+    canopy_air_update,
     canopy_met_variables,
-    saturation_specific_humidity,
     leaf_energy_balance_bt,
     leaf_energy_balance_pm,
+    saturation_specific_humidity,
     soil_energy_balance_bt,
-    soil_energy_balance_pm,
-    canopy_air_update,
 )
-
+from legoesm.land.canopy.photosynthesis import photosynthesis
+from legoesm.land.canopy.radiative_transfer import canopy_longwave_rt
+from legoesm.land.canopy.stability import (
+    LEAF_AREA_FLOOR,
+    compute_below_canopy_resistance,
+    compute_boundary_layer_resistance,
+    monin_obukhov_stability,
+)
 
 # --- Sunlit-leaf degeneracy anchor smoother (numerics; see solver notes) ---
 # tanh blend Tf_Sun -> Tf_Sh as the sunlit fraction shrinks; centred at
@@ -101,11 +91,6 @@ _ANCHOR_FSUN_WIDTH  = 0.03   # [-] tanh transition half-width
 # equations: this Jacobian's condition number is ~1e5, and squaring it to 1e10
 # exceeds single precision, which is what this path runs in -- that would trade
 # an oscillation for numerical noise.
-_LM_LAMBDA_0 = 1.0e-2       # [-] initial damping, relative to the scaled system
-_LM_LAMBDA_MAX = 1.0e10     # [-] damping at which a column is declared unsolved
-_LM_LAMBDA_UP = 4.0         # [-] damping growth after a rejected step
-_LM_LAMBDA_DOWN = 3.0       # [-] damping decay after a good step
-_LM_RHO_BAD, _LM_RHO_GOOD = 0.25, 0.75   # [-] Nielsen gain-ratio thresholds
 _LM_RTOL, _LM_ATOL = 1.0e-8, 1.0e-12     # [-] on the SQUARED residual norm
 
 # Characteristic increment of each unknown, in its own units:
@@ -121,12 +106,37 @@ _LM_RTOL, _LM_ATOL = 1.0e-8, 1.0e-12     # [-] on the SQUARED residual norm
 # the accept-only-if-the-residual-drops rule; a component's move is
 # xscale[i]*dz[i], which the damping shrinks whenever a trial is rejected.
 _LM_XSCALE = jnp.array([5.0, 5.0, 5.0, 5.0, 5.0, 5.0e-3])
+_LM_FSCALE = jnp.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0e-3])
 
-# The residual is already weighted where it is built: its humidity row carries a
-# factor of 1e3, which puts a kg/kg difference on the same footing as a kelvin
-# one.  So no further residual weighting is applied here -- adding a second one
-# would double-count it, and putting it on the wrong row would weight CO2
-# instead.
+# --- Root certificate (numerics; containment thresholds, not tunable physics) --
+# The relative gate above (residual reduced 1e8x from the SEED) cannot certify a
+# root on its own: from a far-off warm-start seed the seed residual is huge and
+# the gate admits a residual of O(10) K, and the residual also has spurious
+# fixed points far outside the range its saturation / radiation formulae are
+# valid in (measured 2026-09-29: leaf roots at 462, 891, 2300 and -1301 K,
+# q_c = -0.11 kg/kg, from seeds copied out of AMIP checkpoints).  Such a state,
+# once cached as the next step's seed, perpetuated itself: ~200-320 of 20709
+# land columns carried leaf temperatures of 13-5655 K in every AMIP run, and one
+# ran the soil and lowest air down to ~90 K.  A converged state must therefore
+# also sit inside a broad physical box and below an absolute residual ceiling.
+# Cold-started solves reach n_sq ~1e-7..1e-9; the relative gate allows <~1e-4.
+_ROOT_T_MIN_K = 150.0      # [K] below any terrestrial leaf / canopy air
+_ROOT_T_MAX_K = 360.0      # [K] above any terrestrial leaf / canopy air
+_ROOT_QC_MIN = -1.0e-10    # [kg/kg] q_c >= 0 up to round-off at the dry boundary
+_ROOT_NSQ_MAX = 1.0e-2     # [-] absolute ceiling on the scaled squared residual
+
+
+def canopy_state_admissible(x: jax.Array) -> jax.Array:
+    """True where ``x[..., :6]`` = [Tf_Sun, Tf_Sh, Ci_Sun, Ci_Sh, Tc, q_c] is a
+    finite state inside the physical box a canopy root may occupy.
+
+    Containment, not a full physical check: Ci is only required finite (no
+    garbage state seen so far had an out-of-range Ci; the leaf temperatures and
+    q_c are what went wrong)."""
+    T = x[..., jnp.array([0, 1, 4])]
+    return (jnp.all(jnp.isfinite(x), axis=-1)
+            & jnp.all((T >= _ROOT_T_MIN_K) & (T <= _ROOT_T_MAX_K), axis=-1)
+            & (x[..., 5] >= _ROOT_QC_MIN))
 
 
 # ---------------------------------------------------------------------------
@@ -203,11 +213,22 @@ class CanopyForcingBundle(NamedTuple):
     # Leuning D0 [kPa] (CanopyConfig.d0_leuning_kpa) — consumed only when
     # stomatal_model == "leuning"; None otherwise.  Appended last.
     d0_leuning_kpa: jax.Array | float | None = None
+    # Latent heat [J kg-1] charged to the SOIL latent flux; None = ``lam``.  Over
+    # snow the driver passes the snow-weighted (1-w) L_v + w L_s (#1875); leaves
+    # keep ``lam``.
+    lam_soil: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
 # Residual function (defines the closure equations)
 # ---------------------------------------------------------------------------
+
+def condensate_latent_heat(b: CanopyForcingBundle) -> jax.Array:
+    """Latent heat [J kg-1] of canopy-air condensation: the snow-weighted ground
+    charge, because the land step stores the snow-covered share of the dew on
+    the pack as ice (L_s) and the rest as liquid leaf water (L_v)."""
+    return b.lam if b.lam_soil is None else b.lam_soil
+
 
 def _canopy_residual(
     x: jax.Array,
@@ -216,6 +237,9 @@ def _canopy_residual(
     stomatal_model: str,
     le_cap_mode: str,
     use_ta_for_photosynthesis: bool,
+    rh_cap_width: float,
+    zeta_cap_width: float,
+    most_n_iters: int,
 ) -> jax.Array:
     """Compute the residual vector F(x) for the FULLY_COUPLED canopy closure.
 
@@ -237,7 +261,8 @@ def _canopy_residual(
 
     # ---- MOST stability ----
     ustar, rah_above, raw_above, uav, _ = monin_obukhov_stability(
-        b.ur, b.Ta, b.Tv_atm, Tc, b.q_atm, q_c, zldis, b.z0m)
+        b.ur, b.Ta, b.Tv_atm, Tc, b.q_atm, q_c, zldis, b.z0m,
+        n_iters=most_n_iters, zeta_cap_width=zeta_cap_width)
 
     # ---- Boundary and below-canopy resistances ----
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
@@ -274,7 +299,7 @@ def _canopy_residual(
 
     # ---- Leaf microclimate (FULLY_COUPLED: leaves use canopy air space) ----
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
-        b.Ps, Tc, q_c)
+        b.Ps, Tc, q_c, rh_cap_width)
 
     # ---- Leaf energy balance ----
     if LE_module == "BT":
@@ -308,28 +333,30 @@ def _canopy_residual(
 
     # ---- Soil energy balance (prescribed Ts; G diagnosed as residual) ----
     q_s = saturation_specific_humidity(Ts, b.Ps)
-    if LE_module == "BT":
-        _, LE_Soil, H_Soil, _G = soil_energy_balance_bt(
-            Ts, Tc, q_s, q_c,
-            b.lam, b.rhoa, b.Cp,
-            rah_below, raw_soil_evap, b.fStress_soil,
-            b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
-    else:
-        _, LE_Soil, H_Soil, _G = soil_energy_balance_pm(
-            Ts, Tc, q_s, q_c,
-            b.lam, b.rhoa, b.Cp,
-            rah_below, raw_soil_evap, b.fStress_soil,
-            b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
+    # PM and BT coincide at the soil level (Ts prescribed), so one helper serves both.
+    _, LE_Soil, H_Soil, _G = soil_energy_balance_bt(
+        Ts, Tc, q_s, q_c,
+        b.lam if b.lam_soil is None else b.lam_soil, b.rhoa, b.Cp,
+        rah_below, raw_soil_evap, b.fStress_soil,
+        b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
 
     # ---- Canopy air update (FULLY_COUPLED: soil included) ----
-    Tc_new, q_c_new = canopy_air_update(
+    # A leaf with no area has no energy balance to invert: its "new" leaf
+    # temperature is garbage (measured -0.71 K on hot desert ground and 4.9e6 K
+    # on a bare test column, where even its ~4e-6 weight warmed the canopy air
+    # 2.5 K), and the saturation humidity evaluated there overflows to NaN.
+    # Feed the pinned state instead: at the root it equals Tc, so the empty
+    # leaves drop out of the canopy-air balance exactly.
+    bare = b.LAI <= LEAF_AREA_FLOOR
+    Tc_new, q_c_new, _ = canopy_air_update(
         b.Ta, b.q_atm,
-        Tf_Sun_new, Tf_Sh_new, Ts,
+        jnp.where(bare, Tf_Sun, Tf_Sun_new), jnp.where(bare, Tf_Sh, Tf_Sh_new), Ts,
         gs_Sun, gs_Sh,
         Rb_Sun, Rb_Sh,
         rah_above, raw_above,
         rah_below, raw_soil_evap,
-        b.fStress_soil, b.Ps, fwet=b.fwet)
+        b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
+        fwet=b.fwet)
 
     # ---- Sunlit-leaf anchor when fSun is too small for two-leaf split ----
     # When ``fSun`` is small, ``Rb_Sun = rb / (LAI · fSun)`` is large, the
@@ -364,9 +391,32 @@ def _canopy_residual(
         res_Ci_Sun,
         Ci_Sh  - Ci_Sh_new,
         Tc     - Tc_new,
-        (q_c   - q_c_new) * 1e3,   # scale humidity residual
+        q_c   - q_c_new,
     ])
-    return diff
+
+    # ---- Bare ground: no leaves, so no leaf equations ----
+    # At LAI == 0 the leaf rows above still get solved, through boundary-layer
+    # resistances of ~1e7 s/m.  Nothing then holds the leaf temperature: it
+    # drifts ~100 K from the canopy air (measured median 96 K on the failing
+    # columns) and the saturation humidity evaluated there makes the q_c row
+    # non-smooth, so the damped Newton steps are rejected and the solve stalls
+    # at the iteration cap.  Those columns were 90% of all non-converged solves
+    # (10.7% -> 2.0% with the pins; gradient gate -0.21 -> 1.14).  Pin the empty
+    # leaf state to the canopy air and ambient CO2; the Tc and q_c rows keep
+    # their full balance, in which the leaf terms are already ~0 at LAI == 0.
+    # The trigger is the leaf-area floor of the boundary-layer resistance: at
+    # or below it both leaf classes are bit-identical to bare ground, so a
+    # column with LAI = 1e-7 is pinned too, and no column with distinct leaf
+    # physics is.
+    pinned = jnp.array([
+        Tf_Sun - Tc,
+        Tf_Sh  - Tc,
+        Ci_Sun - b.Ca,
+        Ci_Sh  - b.Ca,
+        diff[4],
+        diff[5],
+    ])
+    return jnp.where(bare, pinned, diff)
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +430,9 @@ def canopy_forward(
     stomatal_model: str,
     le_cap_mode: str,
     use_ta_for_photosynthesis: bool,
+    rh_cap_width: float,
+    zeta_cap_width: float,
+    most_n_iters: int,
 ) -> dict:
     """Evaluate the FULLY_COUPLED canopy state and return all fluxes.
 
@@ -395,8 +448,10 @@ def canopy_forward(
     Ts = b.Ts_bc
     zldis = b.z0 - b.displa
 
-    ustar, rah_above, raw_above, uav, zeta = monin_obukhov_stability(
-        b.ur, b.Ta, b.Tv_atm, Tc, b.q_atm, q_c, zldis, b.z0m)
+    ustar, rah_above, raw_above, uav, zeta, obu = monin_obukhov_stability(
+        b.ur, b.Ta, b.Tv_atm, Tc, b.q_atm, q_c, zldis, b.z0m,
+        n_iters=most_n_iters, zeta_cap_width=zeta_cap_width,
+        return_flux_obu=True)
 
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
     rah_below, raw_below = compute_below_canopy_resistance(uav, b.CI, b.LAI)
@@ -434,31 +489,31 @@ def canopy_forward(
 
     # FULLY_COUPLED: leaves and soil share the canopy air space (Tc, q_c).
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
-        b.Ps, Tc, q_c)
+        b.Ps, Tc, q_c, rh_cap_width)
 
     if LE_module == "BT":
         q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
         q_f_Sh  = saturation_specific_humidity(Tf_Sh,  b.Ps)
-        Rn_Sun, LE_Sun, H_Sun, _, gs_Sun, _ = leaf_energy_balance_bt(
+        Rn_Sun, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, _ = leaf_energy_balance_bt(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
             Tc, q_f_Sun, q_c, RH_c, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
             d0_leuning_kpa=b.d0_leuning_kpa)
-        Rn_Sh,  LE_Sh,  H_Sh,  _, gs_Sh, _  = leaf_energy_balance_bt(
+        Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh, _  = leaf_energy_balance_bt(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
             Tc, q_f_Sh, q_c, RH_c, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
             d0_leuning_kpa=b.d0_leuning_kpa)
     else:
-        Rn_Sun, LE_Sun, H_Sun, _, gs_Sun, _ = leaf_energy_balance_pm(
+        Rn_Sun, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, _ = leaf_energy_balance_pm(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
             Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
             d0_leuning_kpa=b.d0_leuning_kpa)
-        Rn_Sh,  LE_Sh,  H_Sh,  _, gs_Sh,  _ = leaf_energy_balance_pm(
+        Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh,  _ = leaf_energy_balance_pm(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
             Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
@@ -483,20 +538,28 @@ def canopy_forward(
     LE_wet_Sh = _le_wet(LE_Sh, gs_Sh, Rb_Sh)
 
     q_s = saturation_specific_humidity(Ts, b.Ps)
-    if LE_module == "BT":
-        Rn_Soil, LE_Soil, H_Soil, G = soil_energy_balance_bt(
-            Ts, Tc, q_s, q_c,
-            b.lam, b.rhoa, b.Cp,
-            rah_below, raw_soil_evap, b.fStress_soil,
-            b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
-    else:
-        Rn_Soil, LE_Soil, H_Soil, G = soil_energy_balance_pm(
-            Ts, Tc, q_s, q_c,
-            b.lam, b.rhoa, b.Cp,
-            rah_below, raw_soil_evap, b.fStress_soil,
-            b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
+    Rn_Soil, LE_Soil, H_Soil, G = soil_energy_balance_bt(
+        Ts, Tc, q_s, q_c,
+        b.lam if b.lam_soil is None else b.lam_soil, b.rhoa, b.Cp,
+        rah_below, raw_soil_evap, b.fStress_soil,
+        b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
+
+    # Canopy-air condensation (the dew limit; see canopy_air_update), with the
+    # residual's exact inputs so it is the condensation the closure balanced.
+    # Mass flux [kg m-2 s-1], deposited on the surface by the caller; its
+    # latent heat leaves the canopy top as sensible heat.
+    bare = b.LAI <= LEAF_AREA_FLOOR
+    _, _, cond_mix = canopy_air_update(
+        b.Ta, b.q_atm,
+        jnp.where(bare, Tf_Sun, Tf_Sun_new), jnp.where(bare, Tf_Sh, Tf_Sh_new), Ts,
+        gs_Sun, gs_Sh, Rb_Sun, Rb_Sh,
+        rah_above, raw_above, rah_below, raw_soil_evap,
+        b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
+        fwet=b.fwet)
+    condensation = b.rhoa * cond_mix
 
     return dict(
+        condensation=condensation, raw_above=raw_above,
         An_Sun=An_Sun, An_Sh=An_Sh,
         Agross_Sun=Agross_Sun, Agross_Sh=Agross_Sh,
         LE_Sun=LE_Sun, LE_Sh=LE_Sh, LE_Soil=LE_Soil,
@@ -506,11 +569,68 @@ def canopy_forward(
         G=G, Ls=Ls, Lcanopy_up=Lcanopy_up, gap_LW=gap_LW, LW_out=LW_out,
         eps_col=eps_col, LW_emit=LW_emit,
         gs_Sun=gs_Sun, gs_Sh=gs_Sh,
-        ustar=ustar, zeta=zeta,
+        ustar=ustar, zeta=zeta, obu=obu,
         rah_above=rah_above, rah_below=rah_below,
         Rb_Sun=Rb_Sun, Rb_Sh=Rb_Sh,
         ALW_Sun=ALW_Sun, ALW_Sh=ALW_Sh, ALW_Soil=ALW_Soil,
     )
+
+
+def ground_heat_conductance(
+    x: jax.Array,
+    bundle: CanopyForcingBundle,
+    config,
+    converged: jax.Array,
+) -> jax.Array:
+    """lambda = -dG/dTs [W m-2 K-1] of ONE column, CLM5's linearisation.
+
+    ``G = Rn_soil - LE_soil - H_soil`` is the ground heat flux of
+    :func:`canopy_forward` and ``Ts`` the ground temperature (``bundle.Ts_bc``).
+    As in the CLM5 Technical Description (eqs. 2.5.123, 2.5.124 and 2.6.24) the
+    leaf temperatures are held fixed and the canopy air (``Tc``, ``q_c``) is
+    allowed to follow the ground: with ``xa = (Tc, q_c)`` and ``F_a`` the canopy
+    air rows of the closure residual,
+
+        dxa/dTs = -(dF_a/dxa)^-1 dF_a/dTs,
+        dG/dTs  = dG/dTs|x + dG/dxa . dxa/dTs.
+
+    That is the factor (c_a + c_v)/(c_a + c_v + c_g) of eq. 2.5.123 for the
+    sensible flux, the matching factor of eq. 2.5.124 for the latent flux, and
+    the ground's longwave emission derivative, all from this model's own
+    equations.  An unconverged column (``x`` not a root) takes the partial
+    derivative at fixed ``x``.  A non-finite result is replaced by the partial
+    one and, if that is non-finite too, by 0 (the explicit flux).
+    """
+    def _residual(xa, ts):
+        return _canopy_residual(
+            x.at[4:6].set(xa), bundle._replace(Ts_bc=ts),
+            LE_module=config.LE_module,
+            stomatal_model=config.stomatal_model,
+            le_cap_mode=config.le_cap_mode,
+            use_ta_for_photosynthesis=config.use_ta_for_photosynthesis,
+            rh_cap_width=config.rh_cap_smoothing_width,
+            zeta_cap_width=config.zeta_cap_smoothing_width,
+            most_n_iters=config.most_n_iters)[4:6]
+
+    def _ground_flux(xa, ts):
+        return canopy_forward(
+            x.at[4:6].set(xa), bundle._replace(Ts_bc=ts),
+            config.LE_module, config.stomatal_model, config.le_cap_mode,
+            config.use_ta_for_photosynthesis, config.rh_cap_smoothing_width,
+            config.zeta_cap_smoothing_width, config.most_n_iters)["G"]
+
+    xa, ts = x[4:6], bundle.Ts_bc
+    J_a = jax.jacfwd(_residual, 0)(xa, ts)
+    F_t = jax.jacfwd(_residual, 1)(xa, ts)
+    g_a, g_t = jax.grad(_ground_flux, (0, 1))(xa, ts)
+    # Double where: a singular J_a would put inf/NaN in the unselected branch,
+    # which reaches the reverse-mode cotangent through the select.
+    ok = converged & jnp.all(jnp.isfinite(J_a)) & (jnp.linalg.det(J_a) != 0.0)
+    dxa = -jnp.linalg.solve(jnp.where(ok, J_a, jnp.eye(2, dtype=J_a.dtype)), F_t)
+    lam_full = -(g_t + g_a @ dxa)
+    lam_part = -g_t
+    lam = jnp.where(ok & jnp.isfinite(lam_full), lam_full, lam_part)
+    return jnp.where(jnp.isfinite(lam), lam, 0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -538,11 +658,11 @@ def solve_canopy_closure(
     -------
     x_final : shape (6,)  — the final Newton iterate
     n_iters : scalar int  — iteration count when the loop stopped
-    converged : scalar bool — whether the loop stopped because the Newton step
-        fell below ``tol`` (True) rather than because it ran out of iterations
-        or its Jacobian went singular (False).  A False here means ``x_final``
-        is NOT a root of the canopy residual, so the fluxes derived from it are
-        not physics; callers must not consume them as if they were.
+    converged : scalar bool — whether ``x_final`` is a certified root: the
+        residual fell 1e8x below the seed's, below an absolute ceiling, and the
+        state lies in the physical box (:func:`canopy_state_admissible`).  A
+        False here means ``x_final`` is NOT a usable root, so the fluxes derived
+        from it are not physics; callers must not consume them as if they were.
     """
     # Fail-early on a typo'd LE_module: the internal leaf-energy dispatch is a
     # bare ``if LE_module == "BT": ... else: # PM``, so an unknown value would
@@ -553,11 +673,66 @@ def solve_canopy_closure(
             f"unknown LE_module {config.LE_module!r}; the leaf-energy method "
             f"must be one of {VALID_LE_MODULES} ('BT'=bulk transfer, "
             "'PM'=Penman-Monteith)")
+    if not 0.0 < config.rh_cap_smoothing_width <= RH_CAP_WIDTH_MAX:
+        raise ValueError("rh_cap_smoothing_width must be in "
+                         f"(0, {RH_CAP_WIDTH_MAX}] (the smooth relative-humidity "
+                         f"cap divides by it), got {config.rh_cap_smoothing_width!r}")
+    if not 0.0 < config.zeta_cap_smoothing_width <= ZETA_CAP_WIDTH_MAX:
+        raise ValueError("zeta_cap_smoothing_width must be in "
+                         f"(0, {ZETA_CAP_WIDTH_MAX}] (the smooth stability "
+                         f"cap divides by it), got {config.zeta_cap_smoothing_width!r}")
     solver = _make_implicit_newton_solver(
         LE_module=config.LE_module,
         stomatal_model=config.stomatal_model,
         le_cap_mode=config.le_cap_mode,
         use_ta_for_photosynthesis=config.use_ta_for_photosynthesis,
+        rh_cap_width=config.rh_cap_smoothing_width,
+        zeta_cap_width=config.zeta_cap_smoothing_width,
+        most_n_iters=config.most_n_iters,
+        max_iters=config.max_iters,
+        tol=config.tol,
+    )
+    return solver(initial_state, bundle)[:3]
+
+
+def solve_canopy_closure_diag(
+    initial_state: jax.Array,
+    bundle: CanopyForcingBundle,
+    config: CanopyConfig,
+):
+    """As :func:`solve_canopy_closure`, plus the solver's terminal diagnostics.
+
+    Returns ``(x_final, n_iters, converged, n_sq_final, n_sq_rel, lam_final,
+    hit_cap)``.  ``n_sq_final`` is the solver's OWN squared residual norm at
+    exit; ``n_sq_rel`` is that divided by its value at the seed — the ratio the
+    RELATIVE convergence gate tests.  ``lam_final`` is the terminal damping and
+    ``hit_cap`` is 1.0 when the loop left by the iteration cap rather than by
+    the damping ceiling.
+
+    Diagnostics only: same solve, same convergence test, same gradients (the
+    extra outputs carry zero cotangent, exactly like ``n_iters``).
+    """
+    if config.LE_module not in VALID_LE_MODULES:
+        raise ValueError(
+            f"unknown LE_module {config.LE_module!r}; the leaf-energy method "
+            f"must be one of {VALID_LE_MODULES} ('BT'=bulk transfer, "
+            "'PM'=Penman-Monteith)")
+    if not 0.0 < config.rh_cap_smoothing_width <= RH_CAP_WIDTH_MAX:
+        raise ValueError("rh_cap_smoothing_width must be in "
+                         f"(0, {RH_CAP_WIDTH_MAX}] (the smooth relative-humidity "
+                         f"cap divides by it), got {config.rh_cap_smoothing_width!r}")
+    if not 0.0 < config.zeta_cap_smoothing_width <= ZETA_CAP_WIDTH_MAX:
+        raise ValueError("zeta_cap_smoothing_width must be in "
+                         f"(0, {ZETA_CAP_WIDTH_MAX}] (the smooth stability "
+                         f"cap divides by it), got {config.zeta_cap_smoothing_width!r}")
+    solver = _make_implicit_newton_solver(
+        LE_module=config.LE_module,
+        stomatal_model=config.stomatal_model,
+        le_cap_mode=config.le_cap_mode,
+        use_ta_for_photosynthesis=config.use_ta_for_photosynthesis,
+        rh_cap_width=config.rh_cap_smoothing_width,
+        zeta_cap_width=config.zeta_cap_smoothing_width,
+        most_n_iters=config.most_n_iters,
         max_iters=config.max_iters,
         tol=config.tol,
     )
@@ -573,214 +748,40 @@ def _make_implicit_newton_solver(
     stomatal_model: str,
     le_cap_mode: str,
     use_ta_for_photosynthesis: bool,
+    rh_cap_width: float,
+    zeta_cap_width: float,
+    most_n_iters: int,
     max_iters: int,
     tol: float,
+    adjoint_unconverged: bool = False,
 ):
-    """Create a custom_vjp Newton solver bound to the static config args.
+    """Bind the shared implicit root solver to the canopy residual.
 
-    Forward pass:
-        Damped Newton via ``jax.lax.while_loop`` with true early stopping —
-        the iteration halts as soon as ``||delta|| < tol``, saving wasted
-        work when convergence is fast.
-
-    Backward pass (implicit function theorem):
-        At the fixed point ``x*`` with ``F(x*; θ) = 0``,
-            ``dx*/dθ = −(∂F/∂x)⁻¹ · ∂F/∂θ``
-        which gives the adjoint
-            ``λ = (∂F/∂x)⁻ᵀ g_x``,  ``grad_θ = −(∂F/∂θ)ᵀ λ``.
-        Solved with an exact ``jnp.linalg.solve`` (verified to match central
-        finite differences); the canopy Jacobian is stiff (cond ~ 1e5) but
-        nonsingular at converged columns, and the earlier ``lstsq(rcond=1e-4)``
-        truncation biased the gradient.  Without IFT-based gradients,
-        ``jax.grad`` through the scan-based Newton produces NaN from
-        second-order tangents at near-singular Jacobians.
-
-    Guards (backward only):
-        * Convergence: if Newton did not converge (hit max_iters), the IFT
-          identity F(x*)=0 does not hold, so all gradients are zeroed.
-        * Divergence: if ``x*`` is NaN or the adjoint ``λ`` is NaN/Inf, all
-          gradients are zeroed (the whole solve is invalid).
-        * Per-leaf: otherwise only individual non-finite cotangent leaves are
-          zeroed.  The Monin-Obukhov scan is not differentiable w.r.t. its
-          aerodynamic forcing (Ta/Tv_atm/q_atm/ur/z0m/displa/z0 come back NaN),
-          but every trainable physics-parameter gradient is finite and kept.
-
-    Adapted from DifferBESS ``algo.newton_root._make_implicit_newton_solver``.
+    The physical fallback may use a finite last iterate. That iterate has no
+    root adjoint. The optional override is for diagnostic comparisons only.
     """
-    def _F(x, bundle):
+    del tol  # Legacy step tolerance; convergence is the residual contract.
+
+    def residual(x, bundle):
         return _canopy_residual(
             x, bundle,
             LE_module=LE_module,
             stomatal_model=stomatal_model,
             le_cap_mode=le_cap_mode,
             use_ta_for_photosynthesis=use_ta_for_photosynthesis,
+            rh_cap_width=rh_cap_width,
+            zeta_cap_width=zeta_cap_width,
+            most_n_iters=most_n_iters,
         )
 
-    def _forward(x0, bundle):
-        """Damped least-squares solve; see the module constants for the why.
-
-        Each iteration proposes a step, accepts it only if it reduces the
-        residual, and adjusts the damping from how well the actual reduction
-        matched the one the local model predicted.  A rejected step leaves the
-        iterate untouched and raises the damping, so the residual can never
-        increase and an overshooting column is progressively pulled back inside
-        the bracket it was jumping over.
-        """
-        # ``max_iters`` comes from CanopyConfig and is honoured as the cap, so
-        # a hard case can still be given more budget from config.  ``tol`` was
-        # the old STEP-norm tolerance; the damped solve converges on the
-        # RESIDUAL (_LM_RTOL/_LM_ATOL) because a step can be small purely from
-        # damping — reusing ``tol``'s value with a different meaning would be a
-        # silent semantic change, so it is deliberately unused on this path.
-        F = partial(_F, bundle=bundle)
-        Jac = jax.jacfwd(F)
-
-        def _res_jac(x):
-            """Residual and Jacobian in SCALED variables (z = x / xscale)."""
-            return F(x), Jac(x) * _LM_XSCALE          # columns scaled
-
-        def _step(J_z, resid, lam):
-            """Damped step, via QR of the augmented system.
-
-            Solves  min || [J ; sqrt(lam) I] dz - [-F ; 0] ||.  Stacking the
-            damping as extra ROWS keeps the conditioning at the Jacobian's own,
-            where forming the normal equations would square it -- fatal here in
-            single precision at a condition number of ~1e5.
-            """
-            n = resid.shape[0]
-            aug = jnp.vstack([J_z, jnp.sqrt(lam) * jnp.eye(n)])
-            rhs = jnp.concatenate([-resid, jnp.zeros(n, resid.dtype)])
-            q, r = jnp.linalg.qr(aug)
-            dz = jax.scipy.linalg.solve_triangular(r, q.T @ rhs, lower=False)
-            # Reduction the local linear model predicts for ||F||^2, computed
-            # from the model residual rather than from a normal-equations
-            # quadratic, so it cannot disagree with the step actually taken.
-            pred_resid = resid + J_z @ dz
-            return dz, jnp.sum(pred_resid * pred_resid)
-
-        def cond(state):
-            _, _, _, _, _, _, done = state
-            return ~done
-
-        def body(state):
-            x, resid, J_z, n_sq, lam, i, _ = state
-            dz, n_sq_pred = _step(J_z, resid, lam)
-            x_trial = x + _LM_XSCALE * dz
-            resid_t = F(x_trial)
-            n_sq_t = jnp.sum(resid_t * resid_t)
-
-            # Gain ratio: actual reduction over predicted.  Both terms come from
-            # THIS step, so the first iteration is a real measurement rather
-            # than a fiction inherited from an initialised-to-infinity carry.
-            rho = (n_sq - n_sq_t) / jnp.maximum(n_sq - n_sq_pred, 1e-30)
-            accept = (rho > 0.0) & jnp.all(jnp.isfinite(resid_t))
-
-            # A REJECTED STEP IS NOT TAKEN.  Raising the damping for next time
-            # while still moving is what makes an oscillation persist; keeping
-            # the iterate is what makes the residual monotone.
-            x = jnp.where(accept, x_trial, x)
-            resid = jnp.where(accept, resid_t, resid)
-            n_sq_new = jnp.where(accept, n_sq_t, n_sq)
-            J_z = jnp.where(accept, Jac(x_trial) * _LM_XSCALE, J_z)
-
-            # A non-finite trial residual makes ``rho`` NaN, and every NaN
-            # comparison is False — written naively that freezes the damping
-            # and retries the SAME divergent trial until the iteration cap
-            # (codex).  Phrase the bad-step test so NaN lands in it: damping
-            # must RISE on any step that is not demonstrably adequate.
-            step_bad = ~(rho >= _LM_RHO_BAD)          # True for NaN
-            step_good = rho > _LM_RHO_GOOD            # False for NaN
-            lam = jnp.clip(
-                jnp.where(step_bad, lam * _LM_LAMBDA_UP,
-                          jnp.where(step_good, lam / _LM_LAMBDA_DOWN, lam)),
-                0.0, _LM_LAMBDA_MAX)
-
-            # CONVERGENCE IS THE RESIDUAL, NOT THE STEP.  A step can be small
-            # merely because the damping is large, which is exactly the state a
-            # stalled column ends in -- calling that converged would hand the
-            # backward pass a point that is not a root and unmask a gradient
-            # that must be zeroed.  A stalled column instead leaves the loop by
-            # the damping ceiling, with converged False.
-            converged = n_sq_new <= (_LM_ATOL + _LM_RTOL * n_sq_0)
-            done = converged | (lam >= _LM_LAMBDA_MAX) | (i + 1 >= max_iters)
-            return (x, resid, J_z, n_sq_new, lam, i + 1, done)
-
-        resid_0, J_z_0 = _res_jac(x0)
-        n_sq_0 = jnp.sum(resid_0 * resid_0)
-        conv_0 = n_sq_0 <= _LM_ATOL
-        x_final, _r, _j, _n, _lam, n_iters, _done = jax.lax.while_loop(
-            cond, body,
-            (x0, resid_0, J_z_0, n_sq_0, jnp.asarray(_LM_LAMBDA_0, x0.dtype),
-             jnp.array(0), conv_0))
-        # Recompute the flag on the returned iterate so what the caller reads is
-        # a statement about the state it is handed, not about a loop variable.
-        resid_f = F(x_final)
-        converged = jnp.sum(resid_f * resid_f) <= (_LM_ATOL + _LM_RTOL * n_sq_0)
-        return x_final, n_iters, converged
-
-    @jax.custom_vjp
-    def solve(x0, bundle):
-        x_final, n_iters, converged = _forward(x0, bundle)
-        return x_final, n_iters, converged
-
-    def solve_fwd(x0, bundle):
-        x_final, n_iters, converged = _forward(x0, bundle)
-        return (x_final, n_iters, converged), (x_final, bundle, converged)
-
-    def solve_bwd(res, g):
-        x_star, bundle, converged = res
-        # Cotangents for the iteration count and the convergence flag are
-        # ignored: both are integer/boolean diagnostics, not differentiable
-        # outputs.
-        g_x, _, _ = g
-
-        # NaN / divergence guard: substitute zeros so the adjoint solve
-        # is well-defined even if Newton diverged.
-        x_safe = jnp.where(jnp.isnan(x_star), jnp.zeros_like(x_star), x_star)
-        had_nan = jnp.any(jnp.isnan(x_star)) | jnp.any(jnp.isnan(g_x))
-        # Convergence guard: the IFT adjoint dx*/dθ = -(∂F/∂x)^{-1} ∂F/∂θ is
-        # only valid at a true root F(x*) = 0.  If the forward solve hit
-        # max_iters (or the damping ceiling) without the RESIDUAL norm reaching
-        # tolerance, x* is not a root and the adjoint is
-        # inconsistent — zero the cotangent (mirrors the NaN guard) rather than
-        # emit a misleading gradient.  ``converged`` is the forward loop's own
-        # convergence flag, so genuinely-converged columns are never masked.
-        not_converged = ~converged
-
-        # Jacobian ∂F/∂x at the fixed point
-        J = jax.jacfwd(partial(_F, bundle=bundle))(x_safe)
-
-        # Adjoint solve: J^T λ = g_x.  Use an exact linear solve, not
-        # ``lstsq(rcond=1e-4)``: the canopy Jacobian is routinely stiff
-        # (cond(J) ~ 1e5 even at a well-converged midday column), and the
-        # rcond truncation silently *biased* the gradient (~5x too small vs
-        # central finite differences).  A genuinely singular J (low fSun,
-        # wilting, freezing) gives inf/nan here and is caught by the guard
-        # below.
-        lam = jnp.linalg.solve(J.T, g_x)
-
-        # Gradient w.r.t. bundle via VJP of F at x_safe
-        _, vjp_fn = jax.vjp(partial(_F, x_safe), bundle)
-        grad_bundle = vjp_fn(-lam)[0]
-
-        # ``solve_failed`` invalidates the WHOLE adjoint (Newton diverged, did
-        # not converge, or the adjoint solve produced inf/nan) → zero every
-        # gradient.  Otherwise mask only individual non-finite leaves: the
-        # Monin-Obukhov scan is not differentiable w.r.t. its aerodynamic
-        # forcing (Ta, Tv_atm, q_atm, ur, z0m, displa, z0), whose cotangents
-        # come back NaN — zero those alone and keep the finite gradients of
-        # every trainable physics parameter (Vcmax25, m, b0, TgC, CI, cv,
-        # d_leaf, emissivities, ...).  The old all-or-nothing mask let a single
-        # NaN forcing leaf zero the entire gradient (so jax.grad returned 0).
-        solve_failed = (had_nan | not_converged
-                        | jnp.any(jnp.isnan(lam)) | jnp.any(jnp.isinf(lam)))
-
-        def _mask_leaf(v):
-            bad = solve_failed | jnp.isnan(v) | jnp.isinf(v)
-            return jnp.where(bad, jnp.zeros_like(v), v)
-
-        grad_bundle = jax.tree.map(_mask_leaf, grad_bundle)
-        return jnp.zeros_like(x_star), grad_bundle
-
-    solve.defvjp(solve_fwd, solve_bwd)
-    return solve
+    return make_implicit_newton_solver(
+        residual,
+        x_scale=_LM_XSCALE,
+        f_scale=_LM_FSCALE,
+        max_iters=max_iters,
+        rtol=_LM_RTOL,
+        atol=_LM_ATOL,
+        n_sq_max=_ROOT_NSQ_MAX,
+        admissible=canopy_state_admissible,
+        adjoint_unconverged=adjoint_unconverged,
+    )

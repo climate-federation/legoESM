@@ -15,12 +15,20 @@ __param_spec__ = {
     "CloudConfig": {
         "scheme_key": "atm.clouds.CloudConfig",
         "excluded": {
+            "mf_deepcu_select_sharpness": "numerics: RULE 5 sharpness of the larger-of-two ZM/plume deep cloud (inf = hard max), value voted",
+            "mf_deepcu_cap_sharpness": "numerics: RULE 5 sharpness of CAM's concld <= 0.8 cap (inf = hard min), value voted",
+            "mf_deepcu_frac_gate_sharpness": "numerics: RULE 5 sharpness of the deepcu > frac_limit gate (inf = CAM), value voted",
+            "mf_deepcu_ic_gate_sharpness": "numerics: RULE 5 sharpness of the in-cloud water >= ic_limit gate (inf = CAM), value voted",
+            "cloud_subcolumn_mask_width": "numerics: RULE 5 smoothing width of the maximum-random subcolumn mask (0 = CAM's hard switch), not a tunable",
             # Lower clip on the Martin gamma-PSD shape (1/PGAM^2 - 1 clipped to
             # [pgam_min, pgam_max]); a numerics regulariser/cap on the droplet
             # spectral-width, not a tunable closure coefficient. Paired with
             # the pgam_max cap (Morrison module_mp_mg.F90).
             "pgam_min": "numerics: lower clip/cap on the gamma-PSD shape parameter (regulariser, paired with pgam_max)",
-            "cloud_optics_asymmetry_g": "numerics: scattering asymmetry g of the two-region inhomogeneity two-stream reflectance (shapes the reduction; the real per-band g lives in RRTMGP, not trained here)",
+            "mg2_drop_number_cap_log_width": "numerics: smooth-switch width (RULE 5), value approved by user 2026-10-27",
+            "mg2_drop_slope_log_width": "numerics: smooth-switch width (RULE 5), value approved by user 2026-10-27",
+            "mg2_ice_cap_log_width": "numerics: smooth-switch width (RULE 5), value approved by user 2026-10-27",
+            "cloud_optics_asymmetry_g": "numerics: scattering asymmetry g of the partial-coverage two-stream reflectance (shapes the reduction; the real per-band g lives in RRTMGP, not trained here)",
             "clubb_cf_override_p_min_pa": "structural: BL-top pressure [Pa] above which the diagnostic-CLUBB cloud-fraction override applies (a level/regime gate, not a trained closure coefficient); 0 => full-column override",
             "clubb_cf_override_ramp_pa": "numerics: smoothing width [Pa] of the override level gate (linear blend over [p_min-ramp, p_min] to avoid a cloud/heating discontinuity); a regulariser, not a trained coefficient; 0 => sharp step",
             # Defaults sit on a HARD physical bound (1.0 = full / neutral, 0.0 =
@@ -32,19 +40,39 @@ __param_spec__ = {
             # default. Same class as land.canopy.interception_fraction.
             "clubb_cf_override_strength": "opt-in marine-Sc lever, default 1.0 (full) = the physical ceiling; not a well-posed sigmoid tunable (default on the bound)",
             "clubb_cf_override_floor": "opt-in marine-Sc cloud-collapse floor, default 0.0 (off) = the physical floor; not a well-posed sigmoid tunable (default on the bound)",
+            "cap_floor_lat_deg": "structural: latitude gate [deg] of the polar-cap radiative cloud floor (attribution lever, cap_floor_on=False in production)",
+            "cap_floor_p_max_pa": "structural: pressure gate [Pa] of the polar-cap radiative cloud floor (attribution lever)",
+            "cap_floor_cf": "attribution lever: imposed cloud fraction of the polar-cap radiative floor, not a closure coefficient",
+            "cap_floor_q_c": "attribution lever: imposed in-cloud liquid [kg/kg] of the polar-cap radiative floor, not a closure coefficient",
+            "cover_condensate_q_ref": "opt-in condensate-aware cover floor, default 0.0 (off) = the physical floor; production value pending the 2026-09 cc_cond paired arms",
+            # CAM6 cldfrc2m ramp ends sit ON the physical bound 1.0 (ice
+            # stratus complete at ice saturation; stratospheric ramp is a
+            # step at rhi=1): unseedable by a sigmoid, so fixed.
+            "cam6_rhmaxi": "CAM6 cldfrc2m rhmaxi default 1.0 = ice saturation, the physical ceiling of the aist ramp",
+            "cam6_rhminis": "CAM6 cldfrc2m rhminis default 1.0 (stratospheric step at rhi=1) = physical ceiling",
+            "cam6_rhmaxis": "CAM6 cldfrc2m rhmaxis default 1.0 (stratospheric step at rhi=1) = physical ceiling",
+            "cam6_deepcu_frac_limit": "numerics: threshold below which the deep-convective fraction is zeroed (clubb_intr frac_limit)",
+            "cam6_deepcu_ic_limit": "numerics: in-cloud water floor below which the deep-convective fraction is zeroed (clubb_intr ic_limit)",
+            "cam6_conv_water_frac_limit": "numerics: conv_water_frac_limit, the fraction below which conv_water_4rad drops a cloud part (CAM6 namelist 0.01)",
+            "cam6_rad_gate_log_width": "numerics: RULE 5 smoothing width (ln space) of the CAM6 convective-water and snow-in-radiation thresholds; 0 = CAM6's hard switches",
             "cloud_inhomogeneity_factor": "Cahalan plane-parallel-bias reduction, default 1.0 (homogeneous, no reduction) = the physical ceiling; not a well-posed sigmoid tunable (default on the bound)",
         },
         "params": {
             # --- critical_rh: primary cloud-onset RH (Sundqvist + Xu-Randall lower bound) ---
             "rh_crit": {"units": "1", "bounds": (0.5, 0.99), "tunable_tier": 1, "transform": "sigmoid", "category": "critical_rh", "reference": "Sundqvist, Berge & Kristjansson (1989)", "shape": None},
             # --- cloud_fraction: Xu-Randall (1996) cf = RH^p_xr * (1 - exp(-alpha*q_c/((1-RH)q_sat)^gamma)) ---
-            "alpha_xr": {"units": "1", "bounds": (10.0, 1000.0), "tunable_tier": 1, "transform": "sigmoid", "category": "cloud_fraction", "reference": "Xu & Randall (1996)", "shape": None},
+            # alpha carries the unit (kg/kg)^(gamma-1) because gamma != 1: the
+            # value 100 is the WRF (cal_cldfra1) / GFS (cld_frac_XuRandall)
+            # convention with q in kg/kg.  If the 1996 fit was made in g/kg the
+            # paper-equivalent value would be 100*1000^(1-gamma) ~ 3.4e3
+            # (unverified against the paper text, 2026-09-08).
+            "alpha_xr": {"units": "(kg/kg)^(gamma_xr-1)", "bounds": (10.0, 1000.0), "tunable_tier": 1, "transform": "sigmoid", "category": "cloud_fraction", "reference": "Xu & Randall (1996)", "shape": None},
             "p_xr": {"units": "1", "bounds": (0.05, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "cloud_fraction", "reference": "Xu & Randall (1996)", "shape": None},
             "gamma_xr": {"units": "1", "bounds": (0.1, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "cloud_fraction", "reference": "Xu & Randall (1996)", "shape": None},
             # (clubb_cf_override_strength / clubb_cf_override_floor: excluded —
             #  opt-in marine-Sc levers whose defaults sit on a hard bound.)
             # --- condensate: diagnostic in-cloud water + resolved-cf condensate scale [kg/kg] ---
-            "q_c_diagnostic": {"units": "kg/kg", "bounds": (5.0e-5, 1.5e-3), "tunable_tier": 1, "transform": "sigmoid", "category": "condensate", "reference": "diagnostic-cloud scheme default", "shape": None},
+            "q_c_diagnostic": {"units": "kg/kg", "bounds": (1.0e-6, 1.5e-3), "tunable_tier": 1, "transform": "sigmoid", "category": "condensate", "reference": "diagnostic-cloud scheme default", "shape": None},
             "q_cloud_resolved_ref": {"units": "kg/kg", "bounds": (1.0e-7, 1.0e-5), "tunable_tier": 2, "transform": "sigmoid", "category": "condensate", "reference": "resolved (CRM/SAM) cloud-fraction scheme default", "shape": None},
             # --- ice_fraction: temperature below which all condensate is ice [K] ---
             "T_ice_only": {"units": "K", "bounds": (220.0, 268.0), "tunable_tier": 2, "transform": "sigmoid", "category": "ice_fraction", "reference": "linear ice-fraction ramp scheme default", "shape": None},
@@ -60,15 +88,25 @@ __param_spec__ = {
             "pgam_max": {"units": "1", "bounds": (4.0, 30.0), "tunable_tier": 3, "transform": "sigmoid", "category": "droplet_psd", "reference": "Morrison module_mp_mg.F90 (gamma-PSD shape cap)", "shape": None},
             # --- microphysics_density: M2005 cloud-ice bulk density [kg/m^3] for ice r_eff PSD ---
             "rho_cloud_ice": {"units": "kg/m^3", "bounds": (100.0, 917.0), "tunable_tier": 3, "transform": "sigmoid", "category": "microphysics_density", "reference": "Morrison et al. (2005) M2005 (RHOI)", "shape": None},
-            # --- convective_cloud: Slingo(1987)-style cumulus cloud-fraction from convective precip (opt-in) ---
-            "conv_cloud_coeff": {"units": "1", "bounds": (0.0, 0.5), "tunable_tier": 2, "transform": "sigmoid", "category": "convective_cloud", "reference": "Slingo (1987) convective cloud-amount vs ln(precip)", "shape": None},
-            "conv_cloud_max": {"units": "1", "bounds": (0.1, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "convective_cloud", "reference": "Slingo (1987) convective cloud-amount cap", "shape": None},
+            # --- convective_cloud: precipitation-based cumulus-cover SURROGATE (log form inspired by Slingo 1987; NOT Slingo's constants a=0.245+0.125 ln P[mm/day], cap 0.8), opt-in ---
+            "conv_cloud_coeff": {"units": "1", "bounds": (0.0, 0.5), "tunable_tier": 2, "transform": "sigmoid", "category": "convective_cloud", "reference": "legoESM surrogate: coeff*ln1p(P/P0) (Slingo-1987-inspired form, own constants)", "shape": None},
+            "conv_cloud_max": {"units": "1", "bounds": (0.1, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "convective_cloud", "reference": "legoESM surrogate cap (Slingo 1987 caps at 0.8)", "shape": None},
             "conv_precip_scale": {"units": "kg/m^2/s", "bounds": (1.0e-6, 1.0e-4), "tunable_tier": 2, "transform": "sigmoid", "category": "convective_cloud", "reference": "convective-cloud reference precip rate (~1 mm/day)", "shape": None},
             "conv_cloud_sigma_top": {"units": "1", "bounds": (0.05, 0.4), "tunable_tier": 0, "transform": "sigmoid", "category": "convective_cloud", "reference": "convective cloud-deck top (sigma); numerics layer-bound", "shape": None},
             "conv_cloud_sigma_base": {"units": "1", "bounds": (0.35, 0.98), "tunable_tier": 0, "transform": "sigmoid", "category": "convective_cloud", "reference": "convective anvil-deck base (sigma); numerics layer-bound", "shape": None},
             "conv_cloud_condensate": {"units": "kg/kg", "bounds": (1.0e-5, 1.0e-3), "tunable_tier": 2, "transform": "sigmoid", "category": "condensate", "reference": "thin anvil-cirrus in-cloud condensate", "shape": None},
             # --- condensate (adiabatic in-cloud LWC growth rate, opt-in vertical structure) ---
             "adiabatic_lwc_rate": {"units": "kg/kg/m", "bounds": (5.0e-7, 3.0e-6), "tunable_tier": 2, "transform": "sigmoid", "category": "condensate", "reference": "adiabatic cloud LWC gradient ~1-2 g/kg per km (Brenguier et al. 2000)", "shape": None},
+            # --- cam6_ice_stratus / cam6_deep_convective: CAM6 namelist constants,
+            # held at the cam_cesm2_1_rel_60 CLUBB defaults (tier 0: no
+            # ExperimentConfig scalar routes them to --params yet; promote
+            # to tier 2 together with that wiring) ---
+            "cam6_rhmini": {"units": "1", "bounds": (0.5, 0.99), "tunable_tier": 0, "transform": "sigmoid", "category": "cam6_ice_stratus", "reference": "CAM6 cldfrc2m.F90:846-856; namelist cldfrc2m_rhmini (CLUBB default 0.80)", "shape": None},
+            # --- cam6_deep_convective: clubb_intr.F90 deepcu = min(dp1*log(1+dp2*M_up), max) ---
+            "cam6_deepcu_dp1": {"units": "1", "bounds": (0.01, 0.5), "tunable_tier": 0, "transform": "sigmoid", "category": "cam6_deep_convective", "reference": "CAM6 clubb_intr.F90:2501 (0.1)", "shape": None},
+            "cam6_deepcu_dp2": {"units": "m^2 s/kg", "bounds": (50.0, 5000.0), "tunable_tier": 0, "transform": "sigmoid", "category": "cam6_deep_convective", "reference": "CAM6 clubb_intr.F90:2501 (500)", "shape": None},
+            "mf_cldfrac_fac": {"units": "1", "bounds": (1.0, 20.0), "tunable_tier": 2, "transform": "sigmoid", "category": "clubb_mf_deep_cloud", "reference": "CAM7 atmos_phys clubb_mf.F90:48 clubb_mf_cldfrac_fac (10); bounds/tier voted 2026-11-24", "shape": None},
+            "cam6_deepcu_max": {"units": "1", "bounds": (0.1, 0.99), "tunable_tier": 0, "transform": "sigmoid", "category": "cam6_deep_convective", "reference": "CAM6 clubb_intr.F90:2501 (0.6)", "shape": None},
         },
     },
 }
@@ -98,10 +136,11 @@ class CloudConfig(NamedTuple):
           Requires explicit q_cloud/q_ice.
         - ``"none"``: No clouds (clear-sky radiation).
     rh_crit : float
-        Critical relative humidity for cloud onset (default 0.7).
-        Used by Sundqvist scheme and as lower bound in Xu-Randall.
+        Critical relative humidity for Sundqvist cloud onset (default 0.77,
+        a tuned model choice).  Not read by Xu-Randall.
     alpha_xr : float
-        Condensate scaling in Xu-Randall formula (default 100.0).
+        Condensate scaling in the Xu-Randall formula, unit (kg/kg)^(gamma_xr-1)
+        (default 100.0 = WRF/GFS convention with q in kg/kg).
     p_xr : float
         RH exponent in Xu-Randall formula (default 0.25).
     gamma_xr : float
@@ -162,8 +201,33 @@ class CloudConfig(NamedTuple):
     # raises BOTH cloud albedo (SW) and cloud LW emissivity (LW_down), running
     # the cold/dry feedback in reverse.  Upper bound of the __param_spec__ range.
     T_freeze: float = constants.T_freeze
-    T_ice_only: float = 233.15
+    T_ice_only: float = constants.T_hom_freeze
     q_cloud_resolved_ref: float = 1.0e-6
+    # Condensate-aware cover floor for the RH-diagnosed schemes (sundqvist /
+    # xu_randall): cf = max(cf_RH, q_cond / (q_cond + cover_condensate_q_ref))
+    # with q_cond = q_cloud + q_ice [kg/kg], so a layer carrying prognostic
+    # condensate is never handed to radiation as clear.  Motivation: with RH
+    # measured against liquid saturation, 90 % of the prognostic cloud ice in
+    # the production AMIP sat in cf = 0 layers and never reached radiation
+    # (2026-09-08 anatomy); the ice-aware saturation curve instead saturates
+    # the tropical upper troposphere (ITCZ high cover 99 %), because the
+    # column is too moist there.  0.0 = floor OFF (RH-only cover, byte-
+    # identical).  The production default is decided by the paired arms
+    # cc_cond* (2026-09), not here.
+    cover_condensate_q_ref: float = 0.0
+    # --- Polar-cap radiative cloud floor: an ATTRIBUTION lever, not physics ---
+    # When ``cap_floor_on``, every layer poleward of ``cap_floor_lat_deg`` with
+    # p_full > ``cap_floor_p_max_pa`` is handed to radiation with cloud fraction
+    # >= ``cap_floor_cf`` and grid-mean liquid path >= cf * cap_floor_q_c * dp/g
+    # (``apply_cap_cloud_floor``).  Radiation-only: the prognostic condensate,
+    # the published cloud diagnostics and every other lane are untouched.  Built
+    # for the 2026-09 Arctic self-isolation A/B (arm 1: does the missing surface
+    # cloud longwave seed the cold-core high?).  Off = production behaviour.
+    cap_floor_on: bool = False
+    cap_floor_lat_deg: float = 70.0
+    cap_floor_p_max_pa: float = 70000.0
+    cap_floor_cf: float = 0.8
+    cap_floor_q_c: float = 5.0e-5
     # M2005 cloud-ice bulk density [kg/m³] (RHOI) for the PSD ice effective
     # radius EFFI=1.5/LAMI, LAMI=(ρ_ci·π·N_i/q_i)^(1/3) (RAD-1-ice). Only
     # used when ``compute_cloud_properties`` is given explicit ``n_ice``.
@@ -207,7 +271,7 @@ class CloudConfig(NamedTuple):
     # still allowing a (bounded) low-cloud reduction, so a LARGER albedo fix can
     # run STABLY than the strength knob alone allows.  0.0 => no floor (original).
     clubb_cf_override_floor: float = 0.0
-    # --- Convective cloud fraction (Slingo 1987), OPT-IN (default OFF) ---
+    # --- Convective cloud fraction (precip-based surrogate, Slingo-1987-inspired), OPT-IN (default OFF) ---
     # The RH-based stratiform schemes (sundqvist/xu_randall) give cloud only
     # near saturation, so an adjustment convection scheme (sbm) that holds the
     # tropical column at RH~0.7 produces NO radiative cloud => the convecting
@@ -269,15 +333,15 @@ class CloudConfig(NamedTuple):
     # --- Sub-grid cloud-optics inhomogeneity (appended at the END of the
     # NamedTuple so positional / checkpoint callers keep their field order) ---
     # Scheme: "constant" (Cahalan scalar cloud_inhomogeneity_factor above;
-    # legacy, byte-identical default) or "two_region" (tau-DEPENDENT
-    # Shonk & Hogan 2008 factor chi_eff = 1 - fsd^2 tau/(gamma0+tau) that reduces
-    # a THICK cloud more than a thin one; asymptote 1-fsd^2).  Unknown => raise.
+    # legacy, byte-identical default) or "two_region" (ecRad 49r1 McICA gamma-PDF
+    # scaling of each max_random subcolumn cell's optical depth, IFS overlap of
+    # inhomogeneities; needs max_random, raises elsewhere).  Unknown => raise.
     cloud_optics_inhomogeneity: str = "constant"
     # Fractional standard deviation of in-cloud water for two_region (Shonk &
-    # Hogan 2010 global mean ~0.75; broken marine Sc -> ~1).  fsd -> 0 is
-    # homogeneous (chi_eff -> 1); higher fsd => larger reduction (floor 1-fsd^2).
+    # Hogan 2010 global mean ~0.75; broken marine Sc -> ~1); the width of the
+    # gamma PDF the subcolumn cells are drawn from (fsd -> 0 is homogeneous).
     cloud_fsd: float = 0.75
-    # Scattering asymmetry g of the two_region conservative two-stream
+    # Scattering asymmetry g of the partial-coverage conservative two-stream
     # reflectance R(t) = t/(t + 2/(1-g)).  ~0.85 for liquid clouds (Mie, SW).
     # A numerics constant of the optic (the real per-band g lives in RRTMGP).
     cloud_optics_asymmetry_g: float = 0.85
@@ -296,7 +360,8 @@ class CloudConfig(NamedTuple):
     # layers is solved as ONE deep uniform cloud. "max_random" re-solves the
     # column as n_sub deterministic maximum-random-overlap subcolumns and
     # averages: measured -30% cloud albedo and +18 W/m2 OLR against a
-    # Monte-Carlo reference. Costs n_sub x the radiation time. Unknown => raise.
+    # Monte-Carlo reference. Costs n_sub x the radiation time. "mcica" (CAM6)
+    # gives each g-point its own such subcolumn in ONE solve. Unknown => raise.
     # MUTUALLY EXCLUSIVE with cloud_partial_coverage_optics="two_column":
     # both correct partial coverage (that one horizontally per layer, this one
     # with real subcolumns), so enabling both double-discounts the cloud.
@@ -314,7 +379,114 @@ class CloudConfig(NamedTuple):
     # the RH criterion and the diagnosed condensate phase agree (IFS alpha(T)
     # convention, Tiedtke 1993; equals the shared mixed_phase_saturation curve
     # at the default T_ice_only = constants.T_hom_freeze).  Unknown => raise.
-    saturation_scheme: str = "liquid"
+    # "mixed_phase" by default since 2026-09-17: RH is measured against the
+    # ice-fraction-blended liquid/ice saturation curve.  The old "liquid"
+    # default measured it against the liquid curve at ALL temperatures, which
+    # makes cold cloud impossible — at 230 K / 900 hPa ice-saturated air reads
+    # RH_liquid 0.662 against an rh_crit of 0.85.  "liquid" is retained for
+    # byte-identical reproduction of earlier runs.
+    saturation_scheme: str = "mixed_phase"
+    # --- CAM6 cloud macrophysics (scheme="cam6_clubb"; CESM2.1
+    # cam_cesm2_1_rel_60): cloud_frac = min(max(alst, aist) + deepcu, 1) with
+    # alst = the CLUBB PDF liquid fraction (``cloud_fraction_override``),
+    # aist = cldfrc2m.F90 aist_vector ice stratus, deepcu = clubb_intr.F90
+    # deep-convective fraction (clubb_intr.F90:2492-2506, 2575, 2586) ---
+    # cldfrc2m.F90:846-856 rhi ramp ends (namelist cldfrc2m_rhmini/rhmaxi;
+    # CLUBB defaults 0.80 / 1.0), and their stratospheric values rhminis /
+    # rhmaxis (1.0 / 1.0) used at and above the tropopause.
+    cam6_rhmini: float = 0.80
+    cam6_rhmaxi: float = 1.0
+    cam6_rhminis: float = 1.0
+    cam6_rhmaxis: float = 1.0
+    # cldfrc2m.F90:1116-1117 (namelist cldfrc2m_do_subgrid_growth; .true. in
+    # the cam6 physics defaults, namelist_defaults_cam.xml): the sub-grid
+    # saturation factor qsatfac from the aist ramp, read by MG2
+    # (micro_mg2_0.F90:880, 922-927) to scale qvl/qvi/esl/esi below
+    # freezing.  False = qsfm = 1 (the upstream legoESM choice, bc696df77e).
+    cam6_do_subgrid_growth: bool = False
+    # clubb_intr.F90:2501 deepcu = max(0, min(dp1*log(1 + dp2*M_up), max));
+    # :2504 zeroed when deepcu <= frac_limit or in-cloud water < ic_limit
+    # (:1356-1357).
+    cam6_deepcu_dp1: float = 0.1
+    cam6_deepcu_dp2: float = 500.0
+    cam6_deepcu_max: float = 0.6
+    cam6_deepcu_frac_limit: float = 0.01
+    cam6_deepcu_ic_limit: float = 1.0e-12
+    # RULE 5 widths (ln space) of the CAM6 REL limits on the radiation droplet
+    # and ice radius (0 = MG2's hard form; 0.01 approved by user 2026-10-27,
+    # follow-up rows 48, 52): the droplet number cap N <= q/1e-20 kg and slope
+    # clamp (micro_mg_utils.F90:481-516), and the 5 g/kg in-cloud ice cap
+    # (micro_mg2_0.F90:2763).  The ice slope width is the microphysics one.
+    mg2_drop_number_cap_log_width: float = 0.01
+    mg2_drop_slope_log_width: float = 0.01
+    mg2_ice_cap_log_width: float = 0.01
+    # RULE 5 width of the maximum-random subcolumn switches (CDF units, 0 =
+    # CAM's hard ``CDF > 1-cf`` recursion and ``CDF >= 1-cf`` mask,
+    # mcica_subcol_gen_sw.f90:365, :398): the subcolumn cloud weight is
+    # smoothstep_quintic((CDF - (1 - cf))/width + 1/2), exactly CAM's 0/1
+    # outside a band of that width.  Used by "max_random" and "mcica".
+    cloud_subcolumn_mask_width: float = 1.0e-3
+    # CAM6 convective water in the radiation (conv_water.F90 conv_water_4rad,
+    # used by cloud_diagnostics.F90:364-404; cam6 namelist conv_water_in_rad
+    # = 1 and conv_water_frac_limit = 0.01, namelist_defaults_cam.xml:1183,
+    # 1186).  Scheme "cam6_clubb" only.  0 (default) = the stratiform water
+    # alone reaches the cloud optics, as before.  1 = the deep convective
+    # in-cloud water (ZM ql, ``conv_icwmr``) over deepcu is area-averaged with
+    # the stratiform in-cloud water over ast, split by the stratiform ice
+    # ratio, and the result is taken in cloud over the radiative cover with
+    # CAM's 1e-4 floor and 5 g/kg cap.  Mode 2 (emissivity average) is not
+    # ported.
+    cam6_conv_water_in_rad: int = 0
+    cam6_conv_water_frac_limit: float = 0.01
+    # CAM6 snow in the radiation (micro_mg_cam.F90:2306-2321 cldfsnow and
+    # icswp, :2576-2583 and :2639 the snow diameter des; radiation.F90:928-1067
+    # cldfprime = max(CLD, cldfsnow), fraction-weighted cloud + snow optics;
+    # cloud_rad_props.F90:424-443, 594-608 snow through the Mitchell ice
+    # optics).  Scheme "cam6_clubb" with McICA only.  False (default) = no
+    # snow in the radiation, as before.  The Mitchell table file is
+    # CESM inputdata atm/cam/physprops/iceoptics_c080917.nc (sha256 pinned in
+    # mitchell_ice_optics.ICEOPTICS_SHA256), given by path.
+    cam6_snow_in_rad: bool = False
+    cam6_snow_optics_file: str = ""
+    # Radiation droplet number under SPECIFIED droplets (MG2 nccons, legoESM
+    # prognostic_droplet_number False).  False (default) = the radiation
+    # reads the N_c tracer, as before; that tracer still receives ZM
+    # detrainment while nothing removes it.  True = the radiation uses MG2's
+    # own specified number, as CAM6 does with micro_mg_nccons: MG2 resets the
+    # grid number to ncnst/rho * lcldm (micro_mg2_0.F90:2818-2824) and the
+    # radiation takes it in cloud over ast (micro_mg_cam.F90:2539-2554), so
+    # REL sees ncnst/rho * max(alst, mincld)/max(ast, mincld) per kg.
+    # Scheme "cam6_clubb" only; ncnst is the microphysics Nc_0.
+    cam6_rad_specified_nc: bool = False
+    # Radiation droplet radius under the PROGNOSTIC grid-mean droplet number
+    # (legoESM prognostic_droplet_number True, no aerosol-CCN field), as CAM6:
+    # REL from ncic = NUMLIQ / max(ast, mincld) on the MG2 droplet PSD
+    # (micro_mg_cam.F90:2534-2554; cesm-jax micro_mg_cam.py ncic), and MG2's ice
+    # radius effi.  False (default) = the older M2005/Martin radius from the
+    # grid-mean tracer, as before.  Scheme "cam6_clubb" only.  Opt-in: vote A/A/A.
+    cam6_rad_prognostic_nc: bool = False
+    # RULE 5 width, in ln space, of every threshold in the CAM6 convective
+    # water (conv_water_4rad) and snow-in-radiation (cldfsnow, icswp, des)
+    # ports: a quantity within a factor exp(width) above its CAM6 threshold
+    # is only partly switched.  0 = CAM6's hard switches (oracle tests).
+    # User-approved default 0.01 (2026-10-27).
+    cam6_rad_gate_log_width: float = 0.01
+    # CAM7 CLUBB-MF deep-cloud hookup (clubb3_run, do_clubb_mf_rad): the
+    # plume cloud (PhysicsState.mf_cloudfrac / mf_qc, one step lagged) enters
+    # cam6_clubb's deep convective cloud as deepcu_mf = mf_cldfrac_fac *
+    # mf_cloudfrac, zeroed below cam6_deepcu_frac_limit / ic_limit, combined
+    # with ZM's deepcu as the larger of the two per level (user 2026-11-23;
+    # CAM7 runs no ZM beside it), and capped at 0.8 in the cloud fraction
+    # (CAM concld).  Static switch, set from ExperimentConfig.clubb_mf.
+    clubb_mf_cloud: bool = False
+    mf_cldfrac_fac: float = 10.0  # clubb_mf_cldfrac_fac (atmos_phys clubb_mf.F90:48)
+    # RULE 5 sharpness [1/unit] of the hookup's switches on traced state
+    # (inf = the hard form): larger-of-two selection and the 0.8 cap [1/frac],
+    # the frac_limit gate [1/frac], the ic_limit gate [1/(kg/kg)].
+    mf_deepcu_select_sharpness: float = 1000.0
+    mf_deepcu_cap_sharpness: float = 1000.0
+    mf_deepcu_frac_gate_sharpness: float = 1000.0
+    mf_deepcu_ic_gate_sharpness: float = 1.0e13
 
 
 def build_cloud_config(
@@ -323,8 +495,10 @@ def build_cloud_config(
     convective_cloud: bool = False,
     rh_crit: float | None = None,
     q_c_diagnostic: float | None = None,
+    conv_cloud_coeff: float | None = None,
     conv_cloud_max: float | None = None,
     conv_cloud_condensate: float | None = None,
+    Nc_default: float | None = None,
     cloud_inhomogeneity_factor: float | None = None,
     cloud_optics_inhomogeneity: str | None = None,
     cloud_fsd: float | None = None,
@@ -338,6 +512,26 @@ def build_cloud_config(
     clubb_cf_override_strength: float | None = None,
     clubb_cf_override_floor: float | None = None,
     saturation_scheme: str | None = None,
+    cover_condensate_q_ref: float | None = None,
+    cap_floor_on: bool | None = None,
+    cap_floor_lat_deg: float | None = None,
+    cap_floor_p_max_pa: float | None = None,
+    cap_floor_cf: float | None = None,
+    cap_floor_q_c: float | None = None,
+    cam6_rhmini: float | None = None,
+    cam6_rhmaxi: float | None = None,
+    cam6_rhminis: float | None = None,
+    cam6_rhmaxis: float | None = None,
+    cam6_do_subgrid_growth: bool | None = None,
+    cam6_conv_water_in_rad: int | None = None,
+    cam6_conv_water_frac_limit: float | None = None,
+    cam6_snow_in_rad: bool | None = None,
+    cam6_snow_optics_file: str | None = None,
+    cam6_rad_specified_nc: bool | None = None,
+    cam6_rad_prognostic_nc: bool | None = None,
+    cam6_rad_gate_log_width: float | None = None,
+    clubb_mf_cloud: bool | None = None,
+    mf_cldfrac_fac: float | None = None,
 ) -> "CloudConfig":
     """Assemble a ``CloudConfig`` from the ``ExperimentConfig``-level cloud
     fields (``cloud_scheme`` + the optional ``cloud_rh_crit`` /
@@ -354,10 +548,14 @@ def build_cloud_config(
         overrides["rh_crit"] = rh_crit
     if q_c_diagnostic is not None:
         overrides["q_c_diagnostic"] = q_c_diagnostic
+    if conv_cloud_coeff is not None:
+        overrides["conv_cloud_coeff"] = conv_cloud_coeff
     if conv_cloud_max is not None:
         overrides["conv_cloud_max"] = conv_cloud_max
     if conv_cloud_condensate is not None:
         overrides["conv_cloud_condensate"] = conv_cloud_condensate
+    if Nc_default is not None:
+        overrides["Nc_default"] = Nc_default
     if cloud_inhomogeneity_factor is not None:
         overrides["cloud_inhomogeneity_factor"] = cloud_inhomogeneity_factor
     if cloud_optics_inhomogeneity is not None:
@@ -384,6 +582,31 @@ def build_cloud_config(
         overrides["clubb_cf_override_floor"] = clubb_cf_override_floor
     if saturation_scheme is not None:
         overrides["saturation_scheme"] = saturation_scheme
+    if cover_condensate_q_ref is not None:
+        overrides["cover_condensate_q_ref"] = cover_condensate_q_ref
+    for _name, _val in (("cam6_rhmini", cam6_rhmini), ("cam6_rhmaxi", cam6_rhmaxi),
+                        ("cam6_rhminis", cam6_rhminis), ("cam6_rhmaxis", cam6_rhmaxis),
+                        ("cam6_do_subgrid_growth", cam6_do_subgrid_growth),
+                        ("cam6_conv_water_in_rad", cam6_conv_water_in_rad),
+                        ("cam6_conv_water_frac_limit", cam6_conv_water_frac_limit),
+                        ("cam6_snow_in_rad", cam6_snow_in_rad),
+                        ("cam6_snow_optics_file", cam6_snow_optics_file),
+                        ("cam6_rad_specified_nc", cam6_rad_specified_nc),
+                        ("cam6_rad_prognostic_nc", cam6_rad_prognostic_nc),
+                        ("cam6_rad_gate_log_width", cam6_rad_gate_log_width),
+                        ("clubb_mf_cloud", clubb_mf_cloud),
+                        ("mf_cldfrac_fac", mf_cldfrac_fac)):
+        if _val is not None:
+            overrides[_name] = _val
+    for _name, _val in (("cap_floor_on", cap_floor_on), ("cap_floor_lat_deg", cap_floor_lat_deg),
+                        ("cap_floor_p_max_pa", cap_floor_p_max_pa), ("cap_floor_cf", cap_floor_cf),
+                        ("cap_floor_q_c", cap_floor_q_c)):
+        if _val is not None:
+            overrides[_name] = _val
+    if overrides.get("clubb_mf_cloud") and scheme != "cam6_clubb":
+        raise ValueError(
+            "clubb_mf (CAM7 CLUBB-MF) hands its plume cloud to the cam6_clubb "
+            f"deep cloud; cloud scheme {scheme!r} has none to combine it with.")
     return CloudConfig(
         scheme=scheme, convective_cloud=convective_cloud, **overrides
     )

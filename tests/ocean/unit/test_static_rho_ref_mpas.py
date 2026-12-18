@@ -31,8 +31,19 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants
-from legoesm.core.precision import PrecisionPolicy, set_policy
+from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+
 set_policy(PrecisionPolicy(storage=jnp.float64, compute=jnp.float64))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _fp64_policy():
+    """Re-assert fp64 for this module (setup depends on it): an import-time
+    policy is overwritten by any test that runs earlier in the same worker."""
+    orig = get_policy()
+    set_policy(PrecisionPolicy(storage=jnp.float64, compute=jnp.float64))
+    yield
+    set_policy(orig)
 
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
@@ -52,7 +63,7 @@ from legoesm.ocean.vertical import (
 
 
 @pytest.fixture(scope="module")
-def setup():
+def setup(_fp64_policy):
     """Small ico-2 mesh + 10-level partial-cell coordinate + rest state."""
     mesh = create_voronoi_mesh(subdivision_level=2)
     z_coord = create_ocean_z_star(n_levels=10, H_max=5500.0)
@@ -108,7 +119,7 @@ def test_static_matches_dynamic_at_init(setup):
     mask = state.land_mask.data
 
     def _fill(f):
-        return fill_land_cells_mpas(f, mask, c1, c2)
+        return fill_land_cells_mpas(f, mask, c1, c2, mesh.edgesOnCell, mesh.nEdgesOnCell)
 
     eos_fn = make_eos_fn("wright", None)
     rho_dyn, rho_prime_dyn, _p = iterate_eos_and_pressure_anomaly(
@@ -141,7 +152,7 @@ def test_runtime_uses_static_profile(setup):
 
     rho, rho_prime, _p = iterate_eos_and_pressure_anomaly(
         state.T.data, state.S.data, mask,
-        lambda f: fill_land_cells_mpas(f, mask, c1, c2),
+        lambda f: fill_land_cells_mpas(f, mask, c1, c2, mesh.edgesOnCell, mesh.nEdgesOnCell),
         eos_fn, pc_coord.dz_ref, constants.rho_ocean, constants.g, n_iter=2,
         rho_ref_z_static=state_static.rho_ref_z.data,
         h_actual=None,

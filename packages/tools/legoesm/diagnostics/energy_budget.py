@@ -1,14 +1,18 @@
 """Energy budget closure diagnostics.
 
 Provides functions to compute column-integrated moist static energy,
-TOA and surface radiative fluxes, and track the energy budget residual
-for validating conservation in climate simulations.
+TOA and surface radiative fluxes, and track the energy budget for
+validating conservation in climate simulations.
 
-The key diagnostic is the energy budget residual:
-    R = R_TOA - dE/dt
+The tracker records TOA minus atmospheric storage change:
+    toa_minus_dE_dt = R_TOA - dE/dt
 where R_TOA is the net TOA radiation (positive downward) and dE/dt
-is the column energy tendency. For a well-conserving model, the
-global-mean |R| should be < 0.1 W/m².
+is the column energy tendency.  This is NOT a closure residual: it
+still contains the net surface energy flux (~20 W/m² of surface
+uptake in AMIP).  Closure subtracts that flux too (see
+``scripts/validate/mpas_energy_budget_leak.py``).  Saved series use the
+key :data:`TOA_MINUS_DE_DT_KEY`; :func:`read_toa_minus_dE_dt` also reads
+files written under the legacy key ``energy_residual``.
 
 References
 ----------
@@ -18,6 +22,7 @@ References
 
 from __future__ import annotations
 
+import sys
 from typing import NamedTuple
 
 import jax
@@ -26,6 +31,26 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.diagnostics.column_integrals import column_water_vapor
+
+
+TOA_MINUS_DE_DT_KEY = "energy_toa_minus_dE_dt"
+LEGACY_TOA_MINUS_DE_DT_KEY = "energy_residual"
+
+
+def read_toa_minus_dE_dt(series, source: str = "input"):
+    """The saved TOA-minus-dE/dt series, or ``None`` if absent.
+
+    Reads :data:`TOA_MINUS_DE_DT_KEY`, falling back to the legacy key
+    ``energy_residual`` (same quantity, misleading name) with a one-line note.
+    """
+    if TOA_MINUS_DE_DT_KEY in series:
+        return np.asarray(series[TOA_MINUS_DE_DT_KEY], dtype=float)
+    if LEGACY_TOA_MINUS_DE_DT_KEY in series:
+        print(f"note: {source} uses the legacy key "
+              f"'{LEGACY_TOA_MINUS_DE_DT_KEY}' = TOA net minus atmospheric "
+              "dE/dt (not a closure residual)", file=sys.stderr)
+        return np.asarray(series[LEGACY_TOA_MINUS_DE_DT_KEY], dtype=float)
+    return None
 
 
 # ======================================================================
@@ -95,6 +120,9 @@ def area_weighted_profile(field: jax.Array, area: jax.Array | None) -> jax.Array
 # Column Energy
 # ======================================================================
 
+# Jitted so the hydrostatic scan inside compiles once per shape: called
+# eagerly from the host-side budget ledger it recompiled at every call.
+@jax.jit
 def column_moist_static_energy(
     T: jax.Array,
     q_v: jax.Array,
@@ -167,7 +195,7 @@ def column_moist_static_energy(
 
     g = jnp.asarray(constants.g, dtype=_acc_e)
     c_p = jnp.asarray(constants.c_pd, dtype=_acc_e)
-    L_v = jnp.asarray(constants.L_v, dtype=_acc_e)
+    L_v = jnp.asarray(constants.L_v, dtype=_acc_e)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
     R_d = jnp.asarray(constants.R_d, dtype=_acc_e)
 
     # Compute geopotential at full levels (hydrostatic, bottom-up)
@@ -246,7 +274,7 @@ def column_moist_static_energy(
     KE = 0.5 * (u ** 2 + v ** 2)
     latent = L_v * q_v
     if q_frozen is not None:
-        L_f = jnp.asarray(constants.L_f, dtype=_acc_e)
+        L_f = jnp.asarray(constants.L_f, dtype=_acc_e)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
         latent = latent - L_f * q_frozen.astype(_acc_e)
     integrand = (c_p * T + latent + Phi + KE) * dp / g
 
@@ -255,6 +283,9 @@ def column_moist_static_energy(
     return E
 
 
+# Jitted so the hydrostatic scan inside compiles once per shape: called
+# eagerly from the host-side budget ledger it recompiled at every call.
+@jax.jit
 def column_dry_static_energy(
     T: jax.Array,
     phis: jax.Array,
@@ -390,14 +421,20 @@ class EnergyBudget(NamedTuple):
     sfc_net: float          # total surface net radiation
     column_energy: float    # column-integrated moist static energy [J/m²]
     dE_dt: float            # energy tendency [W/m²]
-    residual: float         # R_TOA - dE/dt [W/m²]
+    # R_TOA - dE/dt [W/m²]: NOT a closure residual -- it still contains the
+    # net surface energy flux (in AMIP, the prescribed surface's uptake).
+    toa_minus_dE_dt: float
 
 
 class EnergyBudgetTracker:
     """Track energy budget evolution over a simulation.
 
     Accumulates global-mean diagnostics at each call to `update()`.
-    The residual R_TOA - dE/dt is computed from successive energy snapshots.
+    ``toa_minus_dE_dt`` = R_TOA - dE/dt is computed from successive energy
+    snapshots; it is 0 on the first sample (no previous snapshot).  It omits
+    the surface flux, so the atmospheric closure is
+    ``toa_minus_dE_dt - (sfc_sw_net + sfc_lw_net) + hfss + hfls``
+    (``scripts/validate/mpas_energy_budget_leak.py``).
 
     Usage
     -----
@@ -423,7 +460,7 @@ class EnergyBudgetTracker:
         self.sfc_net: list[float] = []
         self.column_energy: list[float] = []
         self.dE_dt: list[float] = []
-        self.residual: list[float] = []
+        self.toa_minus_dE_dt: list[float] = []
         self._prev_energy: float | None = None
         self._prev_time: float | None = None
 
@@ -499,26 +536,41 @@ class EnergyBudgetTracker:
             area_weighted_mean(sw_net_sfc, area_weights),
             area_weighted_mean(lw_net_sfc, area_weights),
         ]))
-        mean_E = float(_h[0])
-        mean_sw_down_toa = float(_h[1])
-        mean_sw_up_toa = float(_h[2])
-        mean_lw_up_toa = float(_h[3])
-        mean_sw_sfc = float(_h[4])
-        mean_lw_sfc = float(_h[5])
+        return self.record(float(_h[0]), float(_h[1]), float(_h[2]),
+                           float(_h[3]), float(_h[4]), float(_h[5]),
+                           elapsed_seconds)
+
+    def record(
+        self,
+        mean_E: float,
+        mean_sw_down_toa: float,
+        mean_sw_up_toa: float,
+        mean_lw_up_toa: float,
+        mean_sw_sfc: float,
+        mean_lw_sfc: float,
+        elapsed_seconds: float,
+    ) -> EnergyBudget:
+        """Record one sample from already-reduced GLOBAL means.
+
+        :meth:`update` reduces its own arrays and calls this; a caller whose
+        fields are partitioned across ranks reduces them globally itself
+        (owned cells, allreduce) and records the result here, so the
+        ``dE/dt`` bookkeeping is shared rather than duplicated.
+        """
         mean_toa_net = mean_sw_down_toa - mean_sw_up_toa - mean_lw_up_toa
         mean_sfc_net = mean_sw_sfc + mean_lw_sfc
 
-        # Energy tendency and residual
+        # Energy tendency and TOA minus storage change
         if self._prev_energy is not None and self._prev_time is not None:
             dt = elapsed_seconds - self._prev_time
             if dt > 0:
                 dE_dt = (mean_E - self._prev_energy) / dt
             else:
                 dE_dt = 0.0
-            residual = mean_toa_net - dE_dt
+            toa_minus_dE_dt = mean_toa_net - dE_dt
         else:
             dE_dt = 0.0
-            residual = 0.0
+            toa_minus_dE_dt = 0.0
 
         self._prev_energy = mean_E
         self._prev_time = elapsed_seconds
@@ -533,7 +585,7 @@ class EnergyBudgetTracker:
             sfc_net=mean_sfc_net,
             column_energy=mean_E,
             dE_dt=dE_dt,
-            residual=residual,
+            toa_minus_dE_dt=toa_minus_dE_dt,
         )
 
         self.times.append(elapsed_seconds)
@@ -546,7 +598,7 @@ class EnergyBudgetTracker:
         self.sfc_net.append(mean_sfc_net)
         self.column_energy.append(mean_E)
         self.dE_dt.append(dE_dt)
-        self.residual.append(residual)
+        self.toa_minus_dE_dt.append(toa_minus_dE_dt)
 
         return budget
 
@@ -567,7 +619,7 @@ class EnergyBudgetTracker:
             "sfc_net": self.sfc_net,
             "column_energy": self.column_energy,
             "dE_dt": self.dE_dt,
-            "residual": self.residual,
+            "toa_minus_dE_dt": self.toa_minus_dE_dt,
         }
         # Clear lists but preserve _prev state for continuity
         self.times = []
@@ -580,7 +632,7 @@ class EnergyBudgetTracker:
         self.sfc_net = []
         self.column_energy = []
         self.dE_dt = []
-        self.residual = []
+        self.toa_minus_dE_dt = []
         return data
 
     def summary(self) -> str:
@@ -589,7 +641,7 @@ class EnergyBudgetTracker:
             return "Energy budget: not enough data points for summary."
 
         import numpy as np
-        res = np.array(self.residual[1:])  # skip first (no dE/dt)
+        res = np.array(self.toa_minus_dE_dt[1:])  # skip first (no dE/dt)
         toa = np.array(self.toa_net[1:])
         dEdt = np.array(self.dE_dt[1:])
 
@@ -599,9 +651,9 @@ class EnergyBudgetTracker:
             f"  Samples:           {len(res)}",
             f"  <R_TOA>:           {np.mean(toa):+.2f} W/m²",
             f"  <dE/dt>:           {np.mean(dEdt):+.2f} W/m²",
-            f"  <Residual>:        {np.mean(res):+.4f} W/m²",
-            f"  |Residual| max:    {np.max(np.abs(res)):.4f} W/m²",
-            f"  |Residual| std:    {np.std(res):.4f} W/m²",
+            f"  <TOA - dE/dt>:     {np.mean(res):+.4f} W/m²",
+            f"  |TOA - dE/dt| max:{np.max(np.abs(res)):.4f} W/m²",
+            f"  |TOA - dE/dt| std:{np.std(res):.4f} W/m²",
         ]
         status = "PASS" if np.max(np.abs(res)) < 1.0 else "CHECK"
         lines.append(f"  Status:            {status}")
@@ -641,7 +693,7 @@ class MoistureBudgetTracker:
     Usage
     -----
     tracker = MoistureBudgetTracker()
-    tracker.update(q_v, p_s, dsigma, precip, lhflx, elapsed_seconds)
+    tracker.update(q_v, p_s, dsigma, precip, evap=evap, elapsed_seconds=t)
     print(tracker.summary())
     """
 
@@ -655,13 +707,23 @@ class MoistureBudgetTracker:
         self._prev_water: float | None = None
         self._prev_time: float | None = None
 
+    def drop_baseline(self) -> None:
+        """Forget the last water sample, so the next update reports NaN.
+
+        Call when a window was not recorded: the next closure's dW/dt would
+        otherwise span the gap while its E and P cover only the latest window.
+        """
+        self._prev_water = None
+        self._prev_time = None
+
     def update(
         self,
         q_v: jax.Array,
         p_s: jax.Array,
         dsigma: jax.Array,
         precip: jax.Array,
-        lhflx: jax.Array,
+        *,
+        evap: jax.Array,
         elapsed_seconds: float,
         area_weights: jax.Array | None = None,
         dp: jax.Array | None = None,
@@ -680,11 +742,12 @@ class MoistureBudgetTracker:
             column.
         precip : array, shape (...)
             Precipitation rate [kg/m²/s], positive = column sink.
-        lhflx : array, shape (...)
-            Surface latent heat flux [W/m²], positive upward — converted
-            to the evaporation vapor source E = lhflx / L_v.  Pass the
-            SAME field reported as CMOR ``hfls`` so the closure check and
-            the output diagnostics share one flux definition.
+        evap : array, shape (...)  (keyword-only)
+            Surface water flux [kg/m²/s], positive upward = the evaporation
+            vapor source E -- the water the column actually received
+            (``PhysicsOutput.evap_sfc``), the SAME field reported as CMOR
+            ``evspsbl``.  Never a latent heat divided by a constant: the
+            keyword-only signature makes a W/m² caller fail loudly.
         elapsed_seconds : float
             Time since simulation start [s].
         dp : array, shape (..., nlev), optional
@@ -707,11 +770,11 @@ class MoistureBudgetTracker:
         _h = np.asarray(jnp.stack([
             area_weighted_mean(W, area_weights),
             area_weighted_mean(precip, area_weights),
-            area_weighted_mean(lhflx, area_weights),
+            area_weighted_mean(evap, area_weights),
         ]))
         mean_W = float(_h[0])
         mean_P = float(_h[1]) * 86400.0                  # kg/m²/s → mm/day
-        mean_E = float(_h[2]) / constants.L_v * 86400.0  # W/m² → mm/day
+        mean_E = float(_h[2]) * 86400.0                  # kg/m²/s → mm/day
 
         # Tendency
         if self._prev_water is not None and self._prev_time is not None:
@@ -719,7 +782,10 @@ class MoistureBudgetTracker:
             if dt > 0:
                 dW_dt = (mean_W - self._prev_water) / dt
             else:
-                dW_dt = 0.0
+                # Repeated or backward timestamp: no interval, no tendency.
+                # NaN for the same reason as the first sample below -- a zero
+                # would publish a fabricated closed budget.
+                dW_dt = float("nan")
             # CLOSURE residual: E − P − dW/dt = 0 for a conserving column
             # (E positive-up source, P positive sink — see class docstring).
             # A POSITIVE residual = water destroyed inside the atmosphere

@@ -33,12 +33,14 @@ DELIBERATE DEPARTURES from rpmodel, for internal consistency with the host
 kernel (each documented where it happens):
 
 1. **Leaf-level area basis.** rpmodel returns capacities per unit GROUND area
-   using ``Iabs = fAPAR * PPFD``; here ``Iabs`` is the daytime-mean incident
-   PPFD per unit LEAF area at canopy top and the output is the LEAF-TOP
+   using ``Iabs = fAPAR * PPFD``; here ``Iabs`` uses daytime-mean canopy-top
+   incident PPFD as a leaf-top light proxy, and the output is the LEAF-TOP
    Vcmax25 the existing kn nitrogen-profile integral
-   (``canopy/radiative_transfer.py``) expects.  Leaf absorptance is absorbed
-   into ``kphio`` (rpmodel's own simple-setup convention) and is NOT applied
-   to Iabs — counted exactly once.
+   (``canopy/radiative_transfer.py``) expects. No fAPAR is applied here, and
+   rpmodel's calibrated ``kphio`` is reused as an effective coefficient.
+   This change of basis is not a proof of equivalence to the host's
+   absorbed-light electron-transport law; see
+   ``pmodel_light_convention_prereg_1698.md`` and the matched-leaf test.
 2. **Kinetics from the shared repo constants.** Kc/Ko/Gamma* mole fractions
    from ``leaf_biophysics`` (Bernacchi 2001, umol/mol), converted to Pa with
    the acclimated-mean surface pressure — not rpmodel's Pa-basis literals
@@ -226,7 +228,7 @@ class PModelConfig(NamedTuple):
 
     # --- optimality (Stocker et al. 2020 GMD) ---
     beta_cost: float = 146.0     # [-] carboxylation:transpiration cost ratio
-    kphio: float = 0.081785      # [mol/mol] apparent quantum yield (absorptance folded in)
+    kphio: float = 0.081785      # [mol/mol] effective leaf-top yield; see departure 1
     kphio_temp: bool = True      # Bernacchi 2003 phi0(T) quadratic on (compile-time)
     # --- C4 optimality (rpmodel c4; Cai & Prentice 2020) ---
     beta_cost_c4: float = 146.0 / 9.0  # [-] C4 cost ratio (rpmodel: beta/9)

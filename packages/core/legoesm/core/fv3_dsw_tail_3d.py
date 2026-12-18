@@ -38,11 +38,10 @@ deck is built from the spec's own ``DUO_TAIL_CFG`` via
 
 WHAT THIS MODULE DOES NOT DO: it introduces no numerics of its own --
 every arithmetic operation lives in an already-ported kernel; the
-barrier extents are the halo module's; ``d_con = 0.0`` throughout (the
-shipped duo decks set it so), hence the KE-to-heat pathway and its
-``heat_source`` allocation (``dyn_core.F90:322-325``, gated on
-``d_con > 1.0E-5``) are inactive and d_con is not a parameter of this
-module at all; and there is no moist or tracer path in this tail --
+barrier extents are the halo module's; FV3 ``d_con`` comes from the
+deck (``SWConfig.d_con``, 0.0 on the oracle decks): above 1e-5 this
+tail returns d_sw6's per-level ``heat_s`` (hydrostatic arm only) and
+``acoustic_loop_3d`` accumulates and applies it; and there is no moist or tracer path in this tail --
 nothing between d_sw3 and d_sw6 reads a moisture field.
 """
 from __future__ import annotations
@@ -70,6 +69,7 @@ from legoesm.core.fv3_native_state_3d import (
 from legoesm.core.fv3_nh_core import riem_solver3, update_dz_d
 from legoesm.core.fv3_pgrad import (
     geopk,
+    grad1_p_update,
     nh_p_grad,
     one_grad_p,
     pe_halo,
@@ -77,6 +77,7 @@ from legoesm.core.fv3_pgrad import (
     pln_halo,
 )
 from legoesm.core.fv3_phase3d_common import (
+    batch_size,
     build_batched_gs,
     require_bool,
     require_f64_jax,
@@ -84,7 +85,6 @@ from legoesm.core.fv3_phase3d_common import (
     require_nord,
     stack_faces,
     stack_levels,
-    stack_levels_batched,
     validate_stacked,
 )
 from legoesm.grids.fv3_duo_halos import (
@@ -96,6 +96,27 @@ from legoesm.grids.fv3_duo_halos import (
 # for update_dz_d's transport order (dyn_core.F90:1406), read by the NH
 # tail further down this file.
 _TAIL_DECK = SWConfig.from_mapping(DUO_TAIL_CFG)
+
+
+def require_d_con(fname, deck, hydrostatic) -> bool:
+    """Screen the deck's FV3 ``d_con`` (dissipative heating) and return
+    whether the heating block is on (``d_con > 1e-5``, sw_core.F90:1953).
+    It must be a finite float in [0, 1]; on it needs the hydrostatic arm
+    (the NH heat_source also carries d_sw2's w-damping heating, not
+    routed here) and ``damp_v > 1e-5`` (see ``d_sw6_duo``)."""
+    d_con = deck.d_con
+    if isinstance(d_con, (bool, jax.Array)) or not isinstance(
+            d_con, (int, float)) or not (0.0 <= float(d_con) <= 1.0):
+        raise ValueError(f"{fname}: d_con must be a static float in "
+                         f"[0, 1], got {d_con!r}")
+    on = float(d_con) > 1.0e-5
+    if on and not hydrostatic:
+        raise NotImplementedError(
+            f"{fname}: d_con > 0 is ported on the hydrostatic arm only")
+    if on and not deck.damp_v > 1.0e-5:
+        raise NotImplementedError(
+            f"{fname}: d_con > 0 needs damp_v (vtdm4) > 1e-5 on this lane")
+    return on
 
 
 def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
@@ -148,9 +169,9 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     selects the deck built from the spec's ``DUO_TAIL_CFG``.  A dict
     raises.  ``damp_w=None`` reproduces the spec's fallback exactly
     (``damp_w -> cfg.damp_v`` on the NH arm, ``0.0`` on the
-    hydrostatic arm).  ``d_con`` is not a parameter: it is 0.0
-    throughout (the shipped duo decks set it so) and cannot be turned
-    on from here.
+    hydrostatic arm).  ``d_con`` is the deck's (``cfg.d_con``); above
+    1e-5 the return also carries ``heat_s`` ``(6, n, n, km)``, d_sw6's
+    heat_source on the compute window (hydrostatic arm only).
     """
     fname = "dsw_tail_phase_3d"
     km = require_km(fname, km)
@@ -159,6 +180,12 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     require_bool(fname, "batched", batched)
     require_no_remap_needed(km, remap_follows=remap_follows)
     deck = _TAIL_DECK if cfg is None else cfg
+    # decision B1: per-level additive del-2 sponge coefficient (static
+    # floats; exactly 0.0 below the sponge; layers = 0 -> all zero, OFF)
+    from legoesm.core.sponge import del2_sponge_additive
+    d2k = del2_sponge_additive(km, deck.sponge_del2_top_layers,
+                            deck.sponge_del2_top_factor, deck.sponge_d2_top)
+    sponge_on = bool(deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0)
     if not isinstance(deck, SWConfig):
         raise TypeError(
             f"{fname}: cfg must be an SWConfig or None, got {type(deck)!r}")
@@ -194,7 +221,8 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
         # What IS checkable without a table: the face axis and the level
         # axis.  A face or level slip is the defect that would otherwise
         # broadcast silently; the stagger axes are the kernels' own.
-        if arr.ndim != 4 or arr.shape[0] != 6 or arr.shape[3] != km:
+        if (arr.ndim != 4 or arr.shape[0] != batch_size(ctx)
+                or arr.shape[3] != km):
             raise ValueError(
                 f"{fname}: d_sw outputs[{nm!r}] has shape {arr.shape}; "
                 f"expected (6, i, j, {km}) -- the face axis and the "
@@ -223,17 +251,23 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     fdt = state["u"].dtype              # f64 by the gate above
     nh_damp_w = 0.0 if hydrostatic else (
         deck.damp_v if damp_w is None else damp_w)
+    # FV3 d_con (dissipative heating): d_sw6's per-level heat_s on the
+    # compute window, returned as ``heat_s`` (6, n, n, km); dyn_core
+    # (acoustic_loop_3d) accumulates and applies it.  Hydrostatic only.
+    heat_on = require_d_con(fname, deck, hydrostatic)
 
     if batched:
         return _dsw_tail_phase_3d_batched(
             ctx, state, csw_outs, dsw_outs, dt, km, deck=deck,
+            d2k=d2k, sponge_on=sponge_on,
             hydrostatic=hydrostatic, nh_damp_w=nh_damp_w)
 
     # --- d_sw3 at every level, all faces (needed before barrier 2) -------
     # Python loops, not vmap (C2): each (t, k) body is independent, but
     # vectorising would be an optimisation, not a translation.
-    s3 = [[None] * km for _ in range(6)]    # per-face operands only (C1)
-    for t in range(6):
+    nb = batch_size(ctx)
+    s3 = [[None] * km for _ in range(nb)]   # per-face operands only (C1)
+    for t in range(nb):
         # PER-FACE flags.  The first draft of this module took
         # `GridFlags.from_gridstruct(ctx.gs6[0])` -- a constructor that
         # does not exist (it is `from_gs`), and a per-RUN rather than
@@ -261,17 +295,17 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     # a fresh value, there is no buffer to alias.
     ubb_bld, vbbtemp_bld = [], []
     for k in range(km):
-        xb6 = jnp.stack([s3[t][k]["ubb"] for t in range(6)], axis=0)
-        yb6 = jnp.stack([s3[t][k]["vbbtemp"] for t in range(6)], axis=0)
+        xb6 = jnp.stack([s3[t][k]["ubb"] for t in range(nb)], axis=0)
+        yb6 = jnp.stack([s3[t][k]["vbbtemp"] for t in range(nb)], axis=0)
         xb6, yb6 = average_shared_edge_bgrid(xb6, yb6, ctx.tab)
         ubb_bld.append(xb6)
         vbbtemp_bld.append(yb6)
 
     # --- d_sw4 / d_sw5 / d_sw6 on the blended ingredients ----------------
     per_face = []
-    for t in range(6):
+    for t in range(batch_size(ctx)):
         gs_t, fl_t = ctx.gs6[t], ctx.flags6[t]
-        u_lv, v_lv, w_lv = [], [], []
+        u_lv, v_lv, w_lv, heat_lv = [], [], [], []
         ke_corner = []          # S12, the corner KE this phase assembles
         # The spec allocates each diagnostic from the shape the stage
         # actually returns; here the per-level lists carry that rôle and
@@ -315,8 +349,9 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                 dsw_outs["ra_y"][t][..., k],
                 s4["ke"], gs_t, fl_t, bd, npx, npx, dt=dt,
                 hord_vt=deck.hord_vt, nord=deck.nord,
-                dddmp=deck.dddmp, d2_bg=deck.d2_bg, d4_bg=deck.d4_bg,
-                d_con=0.0, hydrostatic=hydrostatic,
+                dddmp=deck.dddmp, d2_bg=deck.d2_bg + d2k[k],
+                d4_bg=deck.d4_bg,
+                d_con=deck.d_con, hydrostatic=hydrostatic,
                 w=None if hydrostatic else dsw_outs["w"][t][..., k],
                 dw=None if hydrostatic else dsw_outs["dw"][t][..., k],
                 damp_w=nh_damp_w)
@@ -324,9 +359,19 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                            s5["wk"], s5["vortfluxx"], s5["vortfluxy"],
                            gs_t, fl_t, bd, npx, npx,
                            nord_v=deck.nord_v, damp_v=deck.damp_v,
-                           d_con=0.0)
+                           # per-level STATIC gate on the loop path: levels
+                           # below the sponge trace no del-2 chain at all
+                           # (bitwise the pre-B1 step there; the batched arm
+                           # adds an exact 0.0 flux instead)
+                           d_con=deck.d_con,
+                           sponge_on=bool(sponge_on and d2k[k] > 0.0),
+                           d2_sponge=d2k[k],
+                           delp=dsw_outs["delp"][t][..., k],
+                           ub=s5["ub"], vb=s5["vb"])
             u_lv.append(s6["u"])
             v_lv.append(s6["v"])
+            if heat_on:
+                heat_lv.append(s6["heat_source"])
             if not hydrostatic:
                 # w finalised against the UPDATED delp plus the d_sw2 dw
                 # increment (d_sw5's NH block); stacked into the return.
@@ -339,6 +384,8 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                 "ke_corner": stack_levels(fname, "ke_corner", ke_corner)}
         if not hydrostatic:
             face["w"] = stack_levels(fname, "w", w_lv)
+        if heat_on:
+            face["heat_s"] = stack_levels(fname, "heat_s", heat_lv)
         for nm, lvls in diag.items():
             if lvls:
                 face[nm] = stack_levels(fname, nm, lvls)
@@ -351,24 +398,25 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     for nm in ("ubb", "vbb", "ubbtemp", "vbbtemp"):
         outs[nm + "_prebarrier"] = jnp.stack(
             [stack_levels(fname, nm, [s3[t][k][nm] for k in range(km)])
-             for t in range(6)], axis=0)
+             for t in range(batch_size(ctx))], axis=0)
     outs["ubb_postbarrier"] = jnp.stack(
         [stack_levels(fname, "ubb", [ubb_bld[k][t] for k in range(km)])
-         for t in range(6)], axis=0)
+         for t in range(batch_size(ctx))], axis=0)
     outs["vbbtemp_postbarrier"] = jnp.stack(
         [stack_levels(fname, "vbbtemp",
                       [vbbtemp_bld[k][t] for k in range(km)])
-         for t in range(6)], axis=0)
+         for t in range(batch_size(ctx))], axis=0)
     return outs
 
 
 def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
-                               *, deck, hydrostatic, nh_damp_w) -> dict:
+                               *, deck, hydrostatic, nh_damp_w, d2k=None, sponge_on=False) -> dict:
     """The vmap-over-faces arm of :func:`dsw_tail_phase_3d` (C2a).
 
     Entry gates already ran in the caller.  The ``d_sw3`` and
     ``d_sw4/5/6`` FACE loops become one ``jax.vmap`` per level over
-    ``build_batched_gs``'s stacked view; the LEVEL loops stay Python;
+    ``build_batched_gs``'s stacked view, nested in an outer ``jax.vmap``
+    over the LEVEL axis (independent, identical bodies: R1a);
     and BARRIER 2 sits exactly where the loop path puts it -- between
     d_sw3 and the KE assembly, one level at a time, on the full
     six-face stack (dyn_core.F90:984).  It is a cross-face collective
@@ -394,6 +442,7 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
     vmap, exactly the loop path's ``w=None``.
     """
     fname = "dsw_tail_phase_3d[batched]"
+    heat_on = require_d_con(fname, deck, hydrostatic)
     bview = build_batched_gs(ctx)
     shared = bview["flags"]
     da6, dac6 = bview["da_min6"], bview["da_min_c6"]
@@ -411,25 +460,33 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
                          dt=dt, hord_mt=deck.hord_mt)
 
     vf3 = jax.vmap(one_face_sw3, in_axes=(0,) * 7)
-    s3 = [vf3(state["u"][..., k], state["v"][..., k],
-              csw_outs["uc"][..., k], csw_outs["vc"][..., k],
-              bview["gs"], da6, dac6) for k in range(km)]
+    # LEVELS (2026-09-29, the km=32 compile): the per-level bodies are
+    # independent and identical (R1a: only data varies with k; deck
+    # statics and dt are shared), so the former Python level loops --
+    # which traced d_sw3 and the d_sw4/5/6 tail km times each -- are an
+    # outer vmap over the trailing level axis, levels outside faces.
+    # Level axis 3 in and out: the (6, i, j, km) layout the loop path
+    # and the former stack_levels_batched produced.
+    vfk3 = jax.vmap(vf3, in_axes=(3, 3, 3, 3, None, None, None),
+                    out_axes=3)
+    s3 = vfk3(state["u"], state["v"], csw_outs["uc"], csw_outs["vc"],
+              bview["gs"], da6, dac6)
 
-    # --- BARRIER 2, verbatim: one level at a time, all six faces ------
+    # --- BARRIER 2, verbatim blend, ALL LEVELS IN ONE CALL (M8-B) -----
     # (dyn_core.F90:984, BGRID_NE; extent owned by
-    # average_shared_edge_bgrid.)
-    ubb_bld, vbbtemp_bld = [], []
-    for k in range(km):
-        xb6, yb6 = average_shared_edge_bgrid(s3[k]["ubb"],
-                                             s3[k]["vbbtemp"], ctx.tab)
-        ubb_bld.append(xb6)
-        vbbtemp_bld.append(yb6)
+    # average_shared_edge_bgrid.)  The blend at a cell reads only that
+    # level, so the levels ride as a trailing axis: the flat path vmaps
+    # the certified 2-D blend over it and the window arm fires ONE
+    # exchange instead of km (the exchange rounds were the measured
+    # overhead, 2026-09-06).
+    xb6, yb6 = average_shared_edge_bgrid(s3["ubb"], s3["vbbtemp"],
+                                         ctx.tab)
 
     # --- KE assembly + d_sw4/5/6, faces vmapped -----------------------
     def one_face_tail(u_k, v_k, ut_k, vt_k, delp_k, uc_k, vc_k, ua_k,
                       va_k, dg_k, crx_k, cry_k, xfx_k, yfx_k, rax_k,
                       ray_k, ubbtemp_k, vbb_k, ubb_b, vbbtemp_b, w_k,
-                      dw_k, gs_t, da_t, dac_t):
+                      dw_k, d2_k, gs_t, da_t, dac_t):
         fl = GridFlags(da_min=da_t, da_min_c=dac_t, **shared)
         # S12 (dyn_core.F90:1015-1020): pre- x post-barrier product,
         # identical formula and window to the loop path.
@@ -442,52 +499,66 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
                        crx_k, cry_k, xfx_k, yfx_k, rax_k, ray_k,
                        s4["ke"], gs_t, fl, bd, npx, npx, dt=dt,
                        hord_vt=deck.hord_vt, nord=deck.nord,
-                       dddmp=deck.dddmp, d2_bg=deck.d2_bg,
-                       d4_bg=deck.d4_bg, d_con=0.0,
+                       dddmp=deck.dddmp, d2_bg=deck.d2_bg + d2_k,
+                       d4_bg=deck.d4_bg, d_con=deck.d_con,
                        hydrostatic=hydrostatic, w=w_k, dw=dw_k,
                        damp_w=nh_damp_w)
         s6 = d_sw6_duo(u_k, v_k, s5["ut"], s5["vt"], s5["ke"],
                        s5["wk"], s5["vortfluxx"], s5["vortfluxy"],
                        gs_t, fl, bd, npx, npx, nord_v=deck.nord_v,
-                       damp_v=deck.damp_v, d_con=0.0)
+                       damp_v=deck.damp_v, d_con=deck.d_con,
+                       sponge_on=sponge_on, d2_sponge=d2_k,
+                       delp=delp_k, ub=s5["ub"], vb=s5["vb"])
         face = {"u": s6["u"], "v": s6["v"], "ke_corner": ke,
                 "ke": s5["ke"], "wk": s5["wk"],
                 "divg_d": s5["divg_d"], "delpc": s5["delpc"]}
+        if heat_on:
+            face["heat_s"] = s6["heat_source"]
         if not hydrostatic:
             face["w"] = s5["w"]
         return face
 
-    vft = jax.vmap(one_face_tail, in_axes=(0,) * 25)
-    per_level = []
-    for k in range(km):
-        per_level.append(vft(
-            state["u"][..., k], state["v"][..., k],
-            dsw_outs["ut"][..., k], dsw_outs["vt"][..., k],
-            dsw_outs["delp"][..., k],
-            csw_outs["uc"][..., k], csw_outs["vc"][..., k],
-            csw_outs["ua"][..., k], csw_outs["va"][..., k],
-            csw_outs["divg_d"][..., k],
-            dsw_outs["crx_adv"][..., k], dsw_outs["cry_adv"][..., k],
-            dsw_outs["xfx_adv"][..., k], dsw_outs["yfx_adv"][..., k],
-            dsw_outs["ra_x"][..., k], dsw_outs["ra_y"][..., k],
-            s3[k]["ubbtemp"], s3[k]["vbb"], ubb_bld[k], vbbtemp_bld[k],
-            None if hydrostatic else dsw_outs["w"][..., k],
-            None if hydrostatic else dsw_outs["dw"][..., k],
-            bview["gs"], da6, dac6))
+    # d2_k (the per-level sponge coefficient) is one scalar per LEVEL:
+    # shared across faces (None here), mapped over its own axis 0 in the
+    # level vmap below.
+    vft = jax.vmap(one_face_tail, in_axes=(0,) * 22 + (None, 0, 0, 0))
+    # w/dw are None in the hydrostatic arm: a None operand has no
+    # leaves, so its in_axes entry is irrelevant (same as on the face
+    # vmap above); every array operand carries its level axis at 3.
+    w_ax = None if hydrostatic else 3
+    vfkt = jax.vmap(vft, in_axes=(3,) * 20 + (w_ax, w_ax, 0, None, None, None),
+                    out_axes=3)
+    d2k_arr = jnp.asarray(d2k if d2k is not None else (0.0,) * km, dtype=fdt)
+    per = vfkt(
+        state["u"], state["v"],
+        dsw_outs["ut"], dsw_outs["vt"], dsw_outs["delp"],
+        csw_outs["uc"], csw_outs["vc"], csw_outs["ua"], csw_outs["va"],
+        csw_outs["divg_d"],
+        dsw_outs["crx_adv"], dsw_outs["cry_adv"],
+        dsw_outs["xfx_adv"], dsw_outs["yfx_adv"],
+        dsw_outs["ra_x"], dsw_outs["ra_y"],
+        s3["ubbtemp"], s3["vbb"], xb6, yb6,
+        None if hydrostatic else dsw_outs["w"],
+        None if hydrostatic else dsw_outs["dw"],
+        d2k_arr,
+        bview["gs"], da6, dac6)
 
     # --- assembly: identical keys and layouts to the loop path --------
     names = ("u", "v", "ke_corner", "ke", "wk", "divg_d",
-             "delpc") + (() if hydrostatic else ("w",))
-    outs = {nm: stack_levels_batched(
-        fname, nm, [per_level[k][nm] for k in range(km)])
-        for nm in names}
+             "delpc") + (() if hydrostatic else ("w",)) + (
+                 ("heat_s",) if heat_on else ())
+    outs = {}
+    for nm in names:
+        if nm not in per or per[nm].shape[3] != km:
+            raise KeyError(
+                f"{fname}: tail returned no level-batched {nm!r} (keys "
+                f"{sorted(per)}); the 3-D assembler must not silently "
+                f"drop a stage output")
+        outs[nm] = per[nm]
     for nm in ("ubb", "vbb", "ubbtemp", "vbbtemp"):
-        outs[nm + "_prebarrier"] = stack_levels_batched(
-            fname, nm, [s3[k][nm] for k in range(km)])
-    outs["ubb_postbarrier"] = stack_levels_batched(
-        fname, "ubb", ubb_bld)
-    outs["vbbtemp_postbarrier"] = stack_levels_batched(
-        fname, "vbbtemp", vbbtemp_bld)
+        outs[nm + "_prebarrier"] = s3[nm]
+    outs["ubb_postbarrier"] = xb6
+    outs["vbbtemp_postbarrier"] = yb6
     return outs
 
 
@@ -518,9 +589,34 @@ def make_dsw_tail_phase_3d_jit(ctx, km, *, cfg: SWConfig | None = None,
 # ============================================================================
 
 
+def require_pgrad_beta(fname, beta, beta_d, pg_prev):
+    """Screen FV3's hydrostatic PG off-centering knobs (dyn_core.F90:
+    1528, :440-444): ``beta`` (the namelist value, selects the
+    grad1_p_update arm when > 0) and ``beta_d`` (this sub-step's
+    weight: 0 on ``it == 1``, else ``beta``) are STATIC floats in
+    [0, 1]; ``pg_prev`` (``{"du", "dv"}``) is required iff beta > 0 and
+    must be None otherwise.  Returns ``(float(beta), float(beta_d))``."""
+    for _nm, _v in (("beta", beta), ("beta_d", beta_d)):
+        if isinstance(_v, (jax.Array, bool)) or not isinstance(
+                _v, (int, float)) or not (0.0 <= float(_v) <= 1.0):
+            raise ValueError(f"{fname}: {_nm} must be a static float in "
+                             f"[0, 1], got {_v!r}")
+    beta, beta_d = float(beta), float(beta_d)
+    if beta_d not in (0.0, beta):
+        raise ValueError(f"{fname}: beta_d must be 0 (it == 1) or beta "
+                         f"({beta}), got {beta_d}")
+    if (beta > 0.0) != (pg_prev is not None):
+        raise ValueError(f"{fname}: pg_prev (the previous sub-step's "
+                         f"du/dv) is required iff beta > 0; beta={beta}, "
+                         f"pg_prev is {'set' if pg_prev is not None else 'None'}")
+    return beta, beta_d
+
+
 def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
                             cp_air, a2b_ord=4, d_ext=0.0, remap_step=False,
-                            remap_follows=False, batched=False):
+                            remap_follows=False, batched=False,
+                            hydrostatic_logp=False, beta=0.0, beta_d=0.0,
+                            pg_prev=None):
     """D-grid ``geopk`` (dyn_core.F90:1401) then ``one_grad_p`` (:1531).
 
     JAX twin of the spec routine of the same name.  No numerics live
@@ -541,6 +637,29 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
     arithmetically only, so a new time step must not recompile this
     phase.  The spec's ``stage_hook`` is NOT ported (C6); the S16
     payload is RETURNED instead.
+
+    ``hydrostatic_logp`` (STATIC OPTION, default False = FV3 p**kappa):
+    one_grad_p runs the Lin (1997) sec. 3 log-p contour PGF on geopk's
+    ``lnp`` plane -- a deliberate departure from FV3's hydrostatic path
+    (user decision 2026-11-27; rationale at ``fv3_pgrad.one_grad_p``).
+    On that option one_grad_p scratches the ln p plane, not ``pk``; the
+    returned ``pk`` keeps its contract (B-grid corners, A-grid
+    elsewhere) by running the option-off one_grad_p on geopk's ``pk``
+    and keeping only its scratched ``pk`` -- the same a2b_ord4 replace,
+    bit-identical to the option-off ``pk``.  Cost: one extra one_grad_p
+    per face per sub-step on the OPTION path only (XLA can drop it where
+    the returned ``pk`` is dead; no hydrostatic consumer reads it -- the
+    remap takes ``pk_remap``).  ``pk_remap``/S16 are unchanged.
+
+    ``beta`` / ``beta_d`` / ``pg_prev`` (STATIC floats + a traced carry):
+    FV3's hydrostatic PG off-centering, dyn_core.F90:1528-1531 --
+    ``beta > 0`` dispatches ``grad1_p_update(..., beta_d)`` instead of
+    ``one_grad_p``; ``beta_d`` is 0 on sub-step ``it == 1`` and ``beta``
+    after (:440-444, the caller's cadence).  ``pg_prev`` is the stacked
+    ``{"du", "dv"}`` PG increment of the previous sub-step (zeros on
+    ``it == 1``, :304-309), required iff ``beta > 0``; the new increment
+    is returned as ``du``/``dv``.  ``beta = 0`` (default) is the
+    unchanged one_grad_p path and returns no ``du``/``dv``.
 
     Returns ONE face-stacked dict (C1; the spec returns a list of six
     per-face dicts), level axis at position 2:
@@ -576,6 +695,8 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
     require_bool(fname, "remap_step", remap_step)
     require_bool(fname, "remap_follows", remap_follows)
     require_bool(fname, "batched", batched)
+    require_bool(fname, "hydrostatic_logp", hydrostatic_logp)
+    beta, beta_d = require_pgrad_beta(fname, beta, beta_d, pg_prev)
     # Rule 5: a2b_ord is a static scheme selector; one_grad_p's arms
     # are a2b_ord2 (the d_ext branch) and _a2b_ord4_k -- any other
     # value selects no arm.
@@ -594,6 +715,12 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
                      what="dsw_outs (D-grid transport output, DSW1_OUT_2D keys)")
     validate_stacked(fname, tail_outs, ctx, km, ("u", "v"),
                      what="tail_outs (d_sw6 winds)")
+    if beta > 0.0 and (
+            jnp.shape(pg_prev["du"]) != jnp.shape(tail_outs["u"])
+            or jnp.shape(pg_prev["dv"]) != jnp.shape(tail_outs["v"])):
+        raise ValueError(f"{fname}: pg_prev du/dv must be stacked like the "
+                         f"winds {jnp.shape(tail_outs['u'])}/"
+                         f"{jnp.shape(tail_outs['v'])}")
     require_f64_jax(fname, {"delp": dsw_outs["delp"],
                             "pt": dsw_outs["pt"],
                             "u": tail_outs["u"],
@@ -610,22 +737,29 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
         return _dgrid_pressure_phase_3d_batched(
             ctx, dsw_outs, tail_outs, km, dt=dt, ptop=ptop, akap=akap,
             cp_air=cp_air, a2b_ord=a2b_ord, d_ext=d_ext,
-            remap_step=remap_step)
+            remap_step=remap_step, hydrostatic_logp=hydrostatic_logp,
+            beta=beta, beta_d=beta_d, pg_prev=pg_prev)
 
     per_face = []
-    for t in range(6):
+    for t in range(batch_size(ctx)):
         # C2: the face loop is a Python loop, not vmap.  The six bodies
         # are independent -- face t reads only its own slices and geopk
         # output, and writes only its own returned arrays; no face
         # reads what another wrote -- so batching would be legal but is
         # an optimisation, not a translation.
-        hs = (jnp.asarray(hs6[t], dtype=jnp.float64) if hs6 is not None
-              else jnp.zeros((m, m), dtype=jnp.float64))
+        # hs follows the run's storage dtype (fp32/mixed increment 2):
+        # ctx.hs6 is already cast by the context builder, so DON'T force
+        # f64 here (that would promote the f32 geopk column back to f64
+        # and trip the uniformity gate). fp64 default: hs6 is f64 ->
+        # byte-identical. The zeros fallback follows a field (delp).
+        hs = (jnp.asarray(hs6[t]) if hs6 is not None
+              else jnp.zeros((m, m), dtype=dsw_outs["delp"].dtype))
         got = geopk(dsw_outs["delp"][t], dsw_outs["pt"][t], hs, bd,
                     km=km, ptop=ptop, akap=akap, cp_air=cp_air,
                     cg=False, duogrid=True, computehalo=False,
                     npx=bd.ie + 1, npy=bd.je + 1, a2b_ord=a2b_ord,
-                    bounded_domain=False, sw_dynamics=False)
+                    bounded_domain=False, sw_dynamics=False,
+                    return_lnp=hydrostatic_logp)
         # S16 snapshot.  The spec's np.array(..., copy=True) exists only
         # because one_grad_p scratches pk/gz in place; on this lane pk/gz
         # are immutable values and one_grad_p RETURNS fresh ones, so
@@ -635,13 +769,33 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
             # dyn_core.F90:1511-1519, taken BEFORE :1531 one_grad_p.
             pk_remap = pk_pre
         # divg2 freshly zero per face, exactly the spec's loop body.
-        divg2 = jnp.zeros((m + 1, m + 1), dtype=jnp.float64)
-        u_t, v_t, pk_t, gz_t = one_grad_p(
-            tail_outs["u"][t], tail_outs["v"][t], got["pk"], got["gz"],
-            divg2, dsw_outs["delp"][t], ctx.gs6[t], bd,
-            npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
-            akap=akap, hydrostatic=True, a2b_ord=a2b_ord, d_ext=d_ext,
-            ng=ng, duogrid=True)
+        # dtype follows storage (fp32/fp64), from dsw_outs["delp"]
+        divg2 = jnp.zeros((m + 1, m + 1), dtype=dsw_outs["delp"].dtype)
+        if beta > 0.0:   # dyn_core.F90:1528-1529 (static dispatch)
+            u_t, v_t, pk_t, gz_t, du_t, dv_t = grad1_p_update(
+                divg2, tail_outs["u"][t], tail_outs["v"][t],
+                got["lnp"] if hydrostatic_logp else got["pk"], got["gz"],
+                pg_prev["du"][t], pg_prev["dv"][t], ctx.gs6[t], bd,
+                npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
+                akap=akap, beta=beta_d, a2b_ord=a2b_ord,
+                ng=ng, duogrid=True, logp=hydrostatic_logp)
+        else:            # :1531
+            u_t, v_t, pk_t, gz_t = one_grad_p(
+                tail_outs["u"][t], tail_outs["v"][t],
+                got["lnp"] if hydrostatic_logp else got["pk"], got["gz"],
+                divg2, dsw_outs["delp"][t], ctx.gs6[t], bd,
+                npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
+                akap=akap, hydrostatic=True, a2b_ord=a2b_ord, d_ext=d_ext,
+                ng=ng, duogrid=True, logp=hydrostatic_logp)
+        if hydrostatic_logp:
+            # the scratched plane was ln p: rebuild the contract's B-corner
+            # pk with the option-off call (winds discarded; docstring)
+            _, _, pk_t, _ = one_grad_p(
+                tail_outs["u"][t], tail_outs["v"][t], got["pk"], got["gz"],
+                divg2, dsw_outs["delp"][t], ctx.gs6[t], bd,
+                npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
+                akap=akap, hydrostatic=True, a2b_ord=a2b_ord, d_ext=d_ext,
+                ng=ng, duogrid=True)
         face = {"pk": pk_t, "gz": gz_t,           # post-one_grad_p (scratched)
                 "pe": got["pe"], "peln": got["peln"], "pkz": got["pkz"],
                 "u": u_t, "v": v_t,               # C4: S17, caller threads
@@ -649,13 +803,17 @@ def dgrid_pressure_phase_3d(ctx, dsw_outs, tail_outs, km, *, dt, ptop, akap,
                 "gz_pre_onegradp": gz_pre}
         if remap_step:
             face["pk_remap"] = pk_remap           # spec's gating, kept exact
+        if beta > 0.0:
+            face["du"], face["dv"] = du_t, dv_t   # grad1_p_update carry
         per_face.append(face)
     return stack_faces(fname, per_face)
 
 
 def _dgrid_pressure_phase_3d_batched(ctx, dsw_outs, tail_outs, km, *,
                                      dt, ptop, akap, cp_air, a2b_ord,
-                                     d_ext, remap_step) -> dict:
+                                     d_ext, remap_step,
+                                     hydrostatic_logp=False, beta=0.0,
+                                     beta_d=0.0, pg_prev=None) -> dict:
     """The vmap-over-faces arm of :func:`dgrid_pressure_phase_3d` (C2a).
 
     Entry gates already ran in the caller.  One ``jax.vmap`` replaces
@@ -676,22 +834,41 @@ def _dgrid_pressure_phase_3d_batched(ctx, dsw_outs, tail_outs, km, *,
     n, ng = ctx.n, ctx.ng
     m = n + 2 * ng
     hs6 = getattr(ctx, "hs6", None)
-    hs_stack = (jnp.asarray(hs6, dtype=jnp.float64) if hs6 is not None
-                else jnp.zeros((6, m, m), dtype=jnp.float64))
+    # follow storage dtype (ctx.hs6 already cast); zeros fallback -> field
+    hs_stack = (jnp.asarray(hs6) if hs6 is not None
+                else jnp.zeros((6, m, m), dtype=dsw_outs["delp"].dtype))
 
-    def one_face(delp_t, pt_t, hs_t, u_t, v_t, gs_t):
+    def one_face(delp_t, pt_t, hs_t, u_t, v_t, gs_t, du_t=None, dv_t=None):
         got = geopk(delp_t, pt_t, hs_t, bd, km=km, ptop=ptop,
                     akap=akap, cp_air=cp_air, cg=False, duogrid=True,
                     computehalo=False, npx=bd.ie + 1, npy=bd.je + 1,
                     a2b_ord=a2b_ord, bounded_domain=False,
-                    sw_dynamics=False)
+                    sw_dynamics=False, return_lnp=hydrostatic_logp)
         pk_pre, gz_pre = got["pk"], got["gz"]
-        divg2 = jnp.zeros((m + 1, m + 1), dtype=jnp.float64)
-        u_o, v_o, pk_t, gz_t = one_grad_p(
-            u_t, v_t, got["pk"], got["gz"], divg2, delp_t, gs_t, bd,
-            npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
-            akap=akap, hydrostatic=True, a2b_ord=a2b_ord, d_ext=d_ext,
-            ng=ng, duogrid=True)
+        # dtype follows storage (fp32/fp64), from delp_t
+        divg2 = jnp.zeros((m + 1, m + 1), dtype=delp_t.dtype)
+        if beta > 0.0:   # dyn_core.F90:1528-1529 (see the loop path)
+            u_o, v_o, pk_t, gz_t, du_o, dv_o = grad1_p_update(
+                divg2, u_t, v_t,
+                got["lnp"] if hydrostatic_logp else got["pk"], got["gz"],
+                du_t, dv_t, gs_t, bd,
+                npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
+                akap=akap, beta=beta_d, a2b_ord=a2b_ord,
+                ng=ng, duogrid=True, logp=hydrostatic_logp)
+        else:
+            u_o, v_o, pk_t, gz_t = one_grad_p(
+                u_t, v_t, got["lnp"] if hydrostatic_logp else got["pk"],
+                got["gz"], divg2, delp_t, gs_t, bd,
+                npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
+                akap=akap, hydrostatic=True, a2b_ord=a2b_ord, d_ext=d_ext,
+                ng=ng, duogrid=True, logp=hydrostatic_logp)
+        if hydrostatic_logp:
+            # B-corner pk for the contract (see the loop path)
+            _, _, pk_t, _ = one_grad_p(
+                u_t, v_t, got["pk"], got["gz"], divg2, delp_t, gs_t, bd,
+                npx=bd.ie + 1, npy=bd.je + 1, npz=km, dt=dt, ptop=ptop,
+                akap=akap, hydrostatic=True, a2b_ord=a2b_ord, d_ext=d_ext,
+                ng=ng, duogrid=True)
         face = {"pk": pk_t, "gz": gz_t,
                 "pe": got["pe"], "peln": got["peln"], "pkz": got["pkz"],
                 "u": u_o, "v": v_o,
@@ -699,50 +876,15 @@ def _dgrid_pressure_phase_3d_batched(ctx, dsw_outs, tail_outs, km, *,
                 "gz_pre_onegradp": gz_pre}
         if remap_step:   # static config value: stays a Python if
             face["pk_remap"] = pk_pre
+        if beta > 0.0:
+            face["du"], face["dv"] = du_o, dv_o
         return face
 
-    return jax.vmap(one_face, in_axes=(0,) * 6)(
-        dsw_outs["delp"], dsw_outs["pt"], hs_stack,
-        tail_outs["u"], tail_outs["v"], bview["gs"])
-
-
-def make_dgrid_pressure_phase_3d_jit(ctx, km, *, ptop, akap, cp_air,
-                                     a2b_ord=4, d_ext=0.0, remap_step=False,
-                                     remap_follows=False, batched=False):
-    """Build the jit-compiled :func:`dgrid_pressure_phase_3d`.
-
-    Every STATIC operand is baked in here, so an invalid static value
-    raises at MAKE time (rule 5), not at first trace; the entry gates
-    run again inside the trace on the same static values.  The
-    returned function takes the DYNAMIC operands only::
-
-        f(dsw_outs, tail_outs, dt) -> face-stacked dict
-
-    ``dt`` is an ARGUMENT, not a closure constant, so a new time step
-    reuses the compiled phase (C3).  No ``donate_argnums`` (rule 3).
-    """
-    fname = "dgrid_pressure_phase_3d"
-    km = require_km(fname, km)
-    require_bool(fname, "remap_step", remap_step)
-    require_bool(fname, "remap_follows", remap_follows)
-    require_bool(fname, "batched", batched)
-    a2b_ord = require_nord(fname, "a2b_ord", a2b_ord)
-    if a2b_ord not in (2, 4):
-        raise ValueError(f"{fname}: a2b_ord must be 2 or 4, got {a2b_ord!r}")
-    for _nm, _v in (("ptop", ptop), ("akap", akap),
-                    ("cp_air", cp_air), ("d_ext", d_ext)):
-        if isinstance(_v, jax.Array):
-            raise TypeError(f"{fname}: {_nm} is STATIC; got a traced array")
-    require_no_remap_needed(km, remap_follows=remap_follows)
-
-    def _phase(dsw_outs, tail_outs, dt):
-        return dgrid_pressure_phase_3d(
-            ctx, dsw_outs, tail_outs, km, dt=dt, ptop=ptop, akap=akap,
-            cp_air=cp_air, a2b_ord=a2b_ord, d_ext=d_ext,
-            remap_step=remap_step, remap_follows=remap_follows,
-            batched=batched)
-
-    return jax.jit(_phase)
+    args = (dsw_outs["delp"], dsw_outs["pt"], hs_stack,
+            tail_outs["u"], tail_outs["v"], bview["gs"])
+    if beta > 0.0:
+        args = args + (pg_prev["du"], pg_prev["dv"])
+    return jax.vmap(one_face, in_axes=(0,) * len(args))(*args)
 
 
 # ---------------------------------------------------------------------------
@@ -805,11 +947,14 @@ def nh_exchanged_area6(ctx):
     # The gridstruct arrays are STATIC (concrete numpy on the ctx), so
     # this is a build-time check on the same values the authority lane
     # checks, not a data-dependent branch on a tracer.
-    for t in range(6):
+    for t in range(batch_size(ctx)):
         require_real_area(ctx.gs6[t]["area"], t)
     return jnp.stack(
-        [jnp.asarray(ctx.gs6[t]["area"], dtype=jnp.float64)
-         for t in range(6)], axis=0)
+        # follow storage dtype: ctx.gs6 area is already cast by the
+        # context builder (fp64 default -> byte-identical); DON'T re-force
+        # f64 or it promotes the f32 divergence back to f64.
+        [jnp.asarray(ctx.gs6[t]["area"])
+         for t in range(batch_size(ctx))], axis=0)
 
 
 def _nh_tail_cfg(fname, cfg, hord_tm, nord_w, damp_w):
@@ -950,7 +1095,8 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
                 f"{fname}: dsw_outs is missing {_nm!r}; keys are "
                 f"{sorted(dsw_outs)}")
         _a = jnp.asarray(dsw_outs[_nm])
-        if _a.ndim != 4 or _a.shape[0] != 6 or _a.shape[3] != km:
+        if (_a.ndim != 4 or _a.shape[0] != batch_size(ctx)
+                or _a.shape[3] != km):
             raise ValueError(
                 f"{fname}: dsw_outs[{_nm!r}] has shape {_a.shape}; "
                 f"expected (6, i, j, {km}) -- the face and level axes "
@@ -969,15 +1115,16 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
     # 9417598 raised "unknown field 'crx_adv'" and "unknown field 'zh'"
     # on the way to this).
     _m_a, _npx_c = ctx.n + 2 * ctx.ng, ctx.n
+    _nb = batch_size(ctx)
     _nh_shapes = {
-        "zh": (6, _m_a, _m_a, km + 1),
-        "gz": (6, _m_a, _m_a, km + 1),
-        "pk3": (6, _m_a, _m_a, km + 1),
-        "zs": (6, _m_a, _m_a),
-        "ws": (6, _npx_c, _npx_c),
-        "pk": (6, _npx_c, _npx_c, km + 1),
-        "pe": (6,) + field_shape("pe", ctx.n, ctx.ng, km),
-        "peln": (6,) + field_shape("peln", ctx.n, ctx.ng, km),
+        "zh": (_nb, _m_a, _m_a, km + 1),
+        "gz": (_nb, _m_a, _m_a, km + 1),
+        "pk3": (_nb, _m_a, _m_a, km + 1),
+        "zs": (_nb, _m_a, _m_a),
+        "ws": (_nb, _npx_c, _npx_c),
+        "pk": (_nb, _npx_c, _npx_c, km + 1),
+        "pe": (_nb,) + field_shape("pe", ctx.n, ctx.ng, km),
+        "peln": (_nb,) + field_shape("peln", ctx.n, ctx.ng, km),
     }
     _missing = [k for k in _nh_shapes if k not in nh]
     if _missing:
@@ -999,7 +1146,8 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
     # interface axis shortened, which is what this check demanded --
     # measured (6, 12, 12, 3) against a required (6, 18, 18, 3) on the
     # first NH parity run (job 9417599).
-    _want_delz = (6,) + field_shape("delz", ctx.n, ctx.ng, km)
+    _want_delz = (batch_size(ctx),) + field_shape("delz", ctx.n, ctx.ng,
+                                                  km)
     if delz.shape != _want_delz:
         raise ValueError(
             f"{fname}: delz {delz.shape} must be {_want_delz} -- "
@@ -1039,7 +1187,7 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
     gs6 = ctx.gs6
     faces = []
     stage_zh: list = []
-    for t in range(6):
+    for t in range(batch_size(ctx)):
         # The DSW1 advective fluxes are ALREADY (i, j, km) with km at
         # axis 2 on this lane -- the spec's np.stack(..., axis=2) is the
         # transport phase's own stacked layout, so this is a plain slice.
@@ -1162,7 +1310,7 @@ def dgrid_nh_pressure_phase_3d(ctx, csw_press, dsw_outs, tail_outs, nh, km,
     # gridstruct, and returns (u, v, pp, pk3, gz) -- the B-grid corner
     # scratch of pp(=pkc)/pk3/gz rides the returned functional carry.
     pg_faces = []
-    for t in range(6):
+    for t in range(batch_size(ctx)):
         u_t, v_t, pkc_t, pk3_t, gz_t = nh_p_grad(
             tail_outs["u"][t], tail_outs["v"][t], pkc6[t], gz6[t],
             delp6[t], upd["pk3"][t], gs6[t], bd,
@@ -1291,7 +1439,8 @@ def _dgrid_nh_pressure_phase_3d_batched(ctx, csw_press, dsw_outs,
         a = upd.pop("_stage_zh_after_update_dz_d")
         b = upd.pop("_stage_zh_after_riem_solver3")
         stage_zh = [{"after_update_dz_d": a[t],
-                     "after_riem_solver3": b[t]} for t in range(6)]
+                     "after_riem_solver3": b[t]}
+                    for t in range(batch_size(ctx))]
 
     # --- zh/pkc duo exchanges, gz box, second pkc exchange: verbatim --
     # (:1482-1483, :1487-1494, :1496-1502 -- the loop path's own

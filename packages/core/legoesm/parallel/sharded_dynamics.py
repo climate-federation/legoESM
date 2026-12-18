@@ -77,11 +77,13 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import functools
+import hashlib
+
 import numpy as np
 from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 from legoesm.core.field import Field
-from legoesm.grids.halo import pad_halo, pad_halo_4d
 from legoesm.parallel.mesh import N_FACES, DeviceConfig
 
 logger = logging.getLogger(__name__)
@@ -230,6 +232,8 @@ def shard_state(
     spec = _make_sharding_spec(config)
     mesh = config.mesh
 
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
+
     def _place(leaf):
         if not isinstance(leaf, (jax.Array, jnp.ndarray)):
             return leaf
@@ -239,24 +243,28 @@ def shard_state(
                 if config.tiling != (1, 1) and leaf.ndim >= 3:
                     pspec = spec.tiled_3d if leaf.ndim >= 4 else spec.tiled_2d
                     if pspec is not None:
-                        return jax.device_put(
+                        return multiprocess_safe_device_put(
                             leaf, NamedSharding(mesh, pspec)
                         )
                 pspec = spec.face_3d if leaf.ndim >= 4 else spec.face_2d
-                return jax.device_put(leaf, NamedSharding(mesh, pspec))
-            return jax.device_put(
+                return multiprocess_safe_device_put(
+                    leaf, NamedSharding(mesh, pspec)
+                )
+            return multiprocess_safe_device_put(
                 leaf, NamedSharding(mesh, spec.replicated)
             )
 
         elif grid_type == "latlon":
             if leaf.ndim >= 2:
                 pspec = P("lat", *([None] * (leaf.ndim - 1)))
-                return jax.device_put(leaf, NamedSharding(mesh, pspec))
-            return jax.device_put(
+                return multiprocess_safe_device_put(
+                    leaf, NamedSharding(mesh, pspec)
+                )
+            return multiprocess_safe_device_put(
                 leaf, NamedSharding(mesh, spec.replicated)
             )
 
-        return jax.device_put(
+        return multiprocess_safe_device_put(
             leaf, NamedSharding(mesh, spec.replicated)
         )
 
@@ -888,70 +896,6 @@ def sharded_step_with_halo(
 # Halo exchange utilities for cubed-sphere face boundaries
 # ======================================================================
 
-def make_face_halo_exchange(grid, config: DeviceConfig):
-    """Create a halo exchange function for cubed-sphere face boundaries.
-
-    The returned function operates on a full model state pytree and
-    applies halo exchange to all face-dimensioned arrays.
-
-    For face-only sharding (<=6 devices), this function is typically
-    not needed because the built-in ``pad_halo`` already handles
-    cross-face communication within the JIT'd step function.  It is
-    provided for explicit control when needed (e.g., in custom
-    time-stepping loops).
-
-    For sub-face tiling (>6 devices), this additionally exchanges
-    tile boundary data within each face.
-
-    Parameters
-    ----------
-    grid : CubedSphereGrid
-        The cubed-sphere grid (provides connectivity and metric info).
-    config : DeviceConfig
-        Device configuration.
-
-    Returns
-    -------
-    callable
-        ``exchange(state) -> state`` that applies halo exchange to
-        all face-dimensioned fields in the state pytree.
-    """
-    def _exchange(state):
-        """Apply halo exchange to face-dimensioned arrays.
-
-        This function pads each 2D face field ``(6, n, n)`` with halo
-        data from neighbors, then strips the halos back to ``(6, n, n)``.
-        This ensures boundary values are fresh after a dynamics step.
-
-        For 3D fields ``(6, n, n, nlev)`` the exchange uses the native
-        4D halo path (``pad_halo_4d``) which fetches halos for every
-        level in one MPI message — see CLAUDE.md ``Parallel and HPC
-        Rules``.  The previous ``vmap(pad_halo)`` per level pattern is
-        forbidden because it issues ``nlev`` separate messages.
-        """
-        def _exchange_leaf(leaf):
-            if not isinstance(leaf, (jax.Array, jnp.ndarray)):
-                return leaf
-            if leaf.ndim < 3 or leaf.shape[0] != N_FACES:
-                return leaf
-
-            if leaf.ndim == 3:
-                # 2D field: (6, n, n)
-                padded = pad_halo(leaf)
-                return padded[:, 1:-1, 1:-1]
-
-            elif leaf.ndim == 4:
-                # 3D field: (6, n, n, nlev) — single 4D halo exchange.
-                padded = pad_halo_4d(leaf)
-                return padded[:, 1:-1, 1:-1, :]
-
-            return leaf
-
-        return jax.tree.map(_exchange_leaf, state)
-
-    return _exchange
-
-
 # ======================================================================
 # Multi-step integration with sharding
 # ======================================================================
@@ -1174,6 +1118,8 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
                                        pad_c, fill=0.0)),
         land_frac=(None if mesh.land_frac is None
                    else pad1(mesh.land_frac, pad_c, fill=0.0)),
+        subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
+                                  else pad1(mesh.subgrid_topo_filt_stddev, pad_c, fill=0.0)),
     )
 
 
@@ -1251,7 +1197,8 @@ SPMD_HALO_DEPTH = 3
 def spmd_schedule_cost(mesh, n_dev, *, method="auto", reorder_target=None,
                        already_reordered=False, halo_depth=SPMD_HALO_DEPTH,
                        ppermute_cells_per_device_threshold=2_000,
-                       round_profile_for_device=None):
+                       round_profile_for_device=None,
+                       cell_width=None, edge_width=None):
     """How much halo communication one ownership choice costs, computed offline.
 
     Scores a Voronoi ownership (mesh split) by the number of ``ppermute``
@@ -1392,10 +1339,46 @@ def spmd_schedule_cost(mesh, n_dev, *, method="auto", reorder_target=None,
     ) = _build_voronoi_partition_infra(prepared, n_dev, halo_depth=halo_depth)
     cells_per = n_cells // n_dev
     edges_per = n_edges // n_dev
+    # PRODUCTION WEIGHTS. make_voronoi_sharded_step passes
+    # cell_width=nlev+2, edge_width=nlev; the colouring is SIZE-AWARE and
+    # will admit an extra round when it buys more than ten per cent of
+    # padded weight, so the weights change WHICH schedule is chosen, not
+    # just its reported cost. Left unset this function colours at 1:1 and
+    # its round count is then NOT the one production builds (codex).
+    production_weighted = cell_width is not None and edge_width is not None
     sched = _build_ppermute_schedule(
         partitions, cell_owner, n_dev, cells_per, edges_per, max_lc, max_le,
+        **({"cell_width": int(cell_width), "edge_width": int(edge_width)}
+           if production_weighted else {}),
     )
+    # Partition fingerprint: max_degree alone does not pin the split --
+    # neighbours and payloads can change at equal degree -- so a gate that
+    # wants "the same split the reference measured" compares this (codex).
+    #
+    # It hashes the NEIGHBOUR SET, not cell_owner. Hashing ownership was
+    # measured vacuous: the partition methods reorder the MESH and then cut
+    # it into contiguous blocks, so sfc, metis and geometric all produce
+    # the same owner array while colouring to 13, 15 and 16 rounds. The
+    # directed pair set is what actually differs, and unlike the round
+    # assignment it does not move when the colouring policy changes.
+    _pairs = sorted({(int(s), int(d))
+                     for perm in sched["ppermute_perms"] for s, d in perm})
+    partition_fingerprint = hashlib.sha256(
+        repr((_pairs, int(max_lc), int(max_le), int(cells_per),
+              int(edges_per))).encode()
+    ).hexdigest()[:16]
     return {
+        "production_weighted": production_weighted,
+        "cell_width": cell_width,
+        "edge_width": edge_width,
+        "weights_note": (
+            None if production_weighted else
+            "coloured at 1:1: production passes cell_width=nlev+2, "
+            "edge_width=nlev, and the size-aware colouring can pick a "
+            "DIFFERENT schedule under those weights, so n_rounds here is "
+            "not production's round count"),
+        "partition_fingerprint": partition_fingerprint,
+        "n_neighbour_pairs": len(_pairs),
         "method": method,
         "resolved_method": resolved,
         "n_dev": n_dev,
@@ -1462,6 +1445,28 @@ def _round_profile(sched, device, n_dev):
     return out
 
 
+def _on_host_cpu(fn):
+    """Run ``fn`` with jnp arrays created on the host CPU device.
+
+    The partition infra builds one padded mesh per device and stacks them,
+    so its arrays grow with the device count. Built on the default GPU they
+    exhaust it before the per-shard placement runs (ico10 float64 at 64 and
+    128 GPUs). Values are identical; only the device holding them changes.
+    Without a CPU backend (JAX_PLATFORMS excludes cpu) the default device
+    is used, as before.
+    """
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        try:
+            cpu = jax.local_devices(backend="cpu")[0]
+        except RuntimeError:
+            return fn(*args, **kwargs)
+        with jax.default_device(cpu):
+            return fn(*args, **kwargs)
+    return wrapped
+
+
+@_on_host_cpu
 def _build_voronoi_partition_infra(global_mesh, n_dev, halo_depth=2):
     """Pre-compute per-device local meshes and gather/scatter indices.
 
@@ -2808,9 +2813,13 @@ def _build_rim_rings_structural(global_mesh, partitions, max_lc, max_le,
 def _build_rim_rings_by_dependency(
     tendency_fn, sigma, cfg, dt,
     global_mesh, partitions, max_lc, max_le,
-    *, n_probe_nlev=4, n_draws=3, seed=0,
+    *, n_probe_nlev=4, n_draws=3, seed=0, probe_sigma=None,
 ):
     """Rim membership by DATA DEPENDENCY, not by a graph-hop heuristic.
+
+    ``probe_sigma``: the probe column's vertical coordinate (its level count
+    replaces ``n_probe_nlev``); ``None`` = a sigma coordinate, as before.  A
+    hybrid one is needed for RHS forms that refuse sigma.
 
     Returns ``(cell_rim, edge_rim)`` with the SAME shape/sentinel contract as
     :func:`_build_rim_rings` (``1`` = rim, ``_WIDE_RING_FAR`` = interior), so
@@ -2844,8 +2853,12 @@ def _build_rim_rings_by_dependency(
     # The rim is a TOPOLOGY property, independent of the vertical resolution,
     # so probe with a cheap column and its OWN matching sigma rather than the
     # run's (whose level count is unrelated and would mismatch the buffers).
-    nlev = int(n_probe_nlev)
-    sigma = create_sigma_coordinate(nlev)
+    if probe_sigma is None:
+        nlev = int(n_probe_nlev)
+        sigma = create_sigma_coordinate(nlev)
+    else:
+        sigma = probe_sigma
+        nlev = len(sigma.dsigma)
     rng = np.random.default_rng(seed)
 
     def _state(u, T, ps, phis):
@@ -3724,8 +3737,23 @@ def make_voronoi_sharded_step(
                 "ModelDriver loop, which threads the carry."
             )
         return model.step
+    if getattr(model.config, "tracer_horizontal_scheme", "advective") == "flux_fct":
+        # Serial-vs-partition parity of the FCT limiter (two complete halo
+        # rings) is certified on the MPI cell-partition step only.
+        raise ValueError(
+            "make_voronoi_sharded_step: tracer_horizontal_scheme='flux_fct' is "
+            "not certified on the multi-device SPMD Voronoi step; use the MPI "
+            "cell-partition step or the serial step.")
+    if getattr(model.config, "energy_fixer", False):
+        # The global energy fixer (review 2026-10-10 F15) runs in the serial
+        # step and the MPI cell-partition step only; this SPMD step would
+        # drop it silently.
+        raise ValueError(
+            "make_voronoi_sharded_step: config.energy_fixer=True is not wired "
+            "on the multi-device SPMD Voronoi step; use the MPI cell-partition "
+            "step or energy_fixer=False.")
 
-    from legoesm.core.precision import cast_pytree
+    from legoesm.core.precision import cast_pytree, finalize_to_storage
     from legoesm.core.state import MPASHydrostaticState
     from legoesm.parallel.mesh import multiprocess_safe_device_put
     from legoesm.parallel.shard_map_compat import shard_map
@@ -3753,8 +3781,8 @@ def make_voronoi_sharded_step(
     # atmosphere component (federation: legoesm-core stays standalone-installable).
     # The free function is needed (not ``.tendencies``) because each device runs
     # it on its own rank-local, traced mesh.
-    mpas_hydrostatic_tendencies = getattr(model, "sharded_tendency_fn", None)
-    if mpas_hydrostatic_tendencies is None:
+    mpas_tendency_fn = getattr(model, "sharded_tendency_fn", None)
+    if mpas_tendency_fn is None:
         raise TypeError(
             f"{type(model).__name__} does not expose a 'sharded_tendency_fn' "
             f"staticmethod; the multi-device Voronoi sharder needs the free "
@@ -4135,7 +4163,7 @@ def make_voronoi_sharded_step(
                         "yet; the interior/rim core is dry-only")
                 _sub_mesh = jax.tree.map(lambda x: x[0], rim_sl[0])
                 du_o, dT_o, dps_o = interior_rim_tendency(
-                    mpas_hydrostatic_tendencies, sigma, cfg, dt_val,
+                    mpas_tendency_fn, sigma, cfg, dt_val,
                     u_shard, T_shard, ps_shard, phis_shard,
                     u_local, T_local, ps_local, phis_local,
                     my_mesh, _sub_mesh,
@@ -4169,12 +4197,13 @@ def make_voronoi_sharded_step(
                            staggering="cell"),
                 tracers=tracers_local,
             )
-            tend = mpas_hydrostatic_tendencies(
+            tend = mpas_tendency_fn(
                 local_state, my_mesh, sigma, cfg, dt=dt_val,
+                fence_pv_flux=True,
             )
 
             # Owned shards only.  Tracer ADVECTION tendencies ride back
-            # in the same packed wire order (mpas_hydrostatic_tendencies
+            # in the same packed wire order (mpas_tendency_fn
             # always returns tracer_tendencies for a tracered state).
             if tkeys:
                 dq_owned = jnp.concatenate(
@@ -4349,14 +4378,18 @@ def make_voronoi_sharded_step(
                 is followed by another evaluation that could read a
                 stale stage (e.g. ssp_rk34 k=2)."""
                 _eval_i["k"] += 1
+                # ``phis`` is static (#2766): SSP-RK stage combinations
+                # move it by ULPs, so every stage sees the input terrain.
+                s = s._replace(phis=local_state.phis)
                 thr, _do_refresh = _wide_mask_ring_bound(
                     _eval_i["k"], _wide_k)
                 if _do_refresh:
                     s = _refill(s)
                 keep_c = (_owned_c | (cell_ring <= thr))[:, None]
                 keep_e = (_owned_e | (edge_ring <= thr))[:, None]
-                tend = mpas_hydrostatic_tendencies(
+                tend = mpas_tendency_fn(
                     s, my_mesh, sigma, cfg, dt=dt_val,
+                    fence_pv_flux=True,
                 )
                 tr_tend = None
                 if tkeys:
@@ -4426,7 +4459,6 @@ def make_voronoi_sharded_step(
     # ------------------------------------------------------------------
     # Pre-compute mass conservation constants (avoid per-step allreduce)
     # ------------------------------------------------------------------
-    if cfg.fix_mass:
         # areaCell rides as a P("device")-sharded jit ARGUMENT aligned
         # with the p_s cell shards (elementwise product stays local;
         # GSPMD emits one allreduce for the sum) — local-only, and
@@ -4438,15 +4470,15 @@ def make_voronoi_sharded_step(
         # stay replicated under multi-controller.  A host array is
         # always fully addressable, so the P("device") shard is
         # guaranteed on both controllers.  total_area is a host float.
-        _area_for_mass = multiprocess_safe_device_put(
-            np.asarray(global_mesh.areaCell), dev_sharding)
         # fp64 area sum to match the fp64 mass-budget accumulator below
         # (mirrors make_voronoi_mpi_step; identical under x64).
-        _total_area = float(jnp.sum(
-            global_mesh.areaCell.astype(jnp.float64)))
-    else:
-        _area_for_mass = jnp.zeros((0,))  # unused placeholder arg
-        _total_area = 1.0
+    # The global cell areas ride for BOTH the dry-mass fixer and the
+    # positivity stage's area-weighted global residual (area=), so they are built
+    # whether or not the fixer is on.
+    _area_for_mass = multiprocess_safe_device_put(
+        np.asarray(global_mesh.areaCell), dev_sharding)
+    _total_area = (float(np.sum(np.asarray(global_mesh.areaCell, dtype=np.float64)))
+                   if cfg.fix_mass else 1.0)
 
     # ------------------------------------------------------------------
     # JIT-compiled step: dispatch_integrator dynamics (tracer advection
@@ -4483,6 +4515,7 @@ def make_voronoi_sharded_step(
 
             # Precision parity with the serial ``_step_jit``: integrate
             # in compute precision, store in storage precision.
+            phis_in = state.phis  # static terrain (#2766), input bytes
             state = cast_pytree(state, None, "compute")
             shard_tendency = _get_shard_tendency(tkeys)
 
@@ -4498,8 +4531,10 @@ def make_voronoi_sharded_step(
                 ADVECTION rides under the same tracer keys) so the pytree
                 RK integrator advances moisture mass-consistently with
                 u/T/p_s — mirroring the serial ``dyn_tendency_fn``."""
+                # ``phis`` is static (#2766): SSP-RK stage combinations
+                # move it by ULPs, so every stage reads the input terrain.
                 du, dT, dps, dq = shard_tendency(
-                    s.u.data, s.T.data, s.p_s.data, s.phis.data,
+                    s.u.data, s.T.data, s.p_s.data, state.phis.data,
                     _pack_tracers(s), dt, mesh_arg, halo_arg,
                     *((rim_arg,) if use_overlap else ()),
                 )
@@ -4563,7 +4598,7 @@ def make_voronoi_sharded_step(
             else:
                 state_new = dispatch_integrator(
                     state, dyn_tendency_fn, dt, cfg.time_integrator,
-                )
+                )._replace(phis=state.phis)  # static terrain (#2766)
 
             # --- 2. Operator-split physics (mirrors _step_jit): evaluate
             #     ONCE on the post-dynamics state and apply forward over
@@ -4575,6 +4610,8 @@ def make_voronoi_sharded_step(
             #     cell fields such as latCell). ---
             phys_state_out = phys_state
             if _phys is not None:
+                from legoesm.core.state import with_dyn_tendencies
+                phys_state = with_dyn_tendencies(phys_state, state, state_new, dt)
                 _pr = _phys(state_new, global_mesh, sigma,
                             phys_state=phys_state, forcing=forcing)
                 # NB ``type(...) is tuple`` (not isinstance): tendencies
@@ -4598,27 +4635,29 @@ def make_voronoi_sharded_step(
                     _pt, phys_state_out = _pr[0], _pr[1]
                 else:
                     _pt = _pr
+                _ps_phys = state_new.p_s.data + dt * _pt.dp_s_dt.data
+                _tr_phys = state_new.tracers
+                if (state_new.tracers is not None
+                        and _pt.tracer_tendencies is not None):
+                    # water tendencies carry their mass (mirrors the
+                    # serial _step_jit; shared helper)
+                    from legoesm.core.conservation import (
+                        apply_physics_water_mass,
+                    )
+                    _tr_phys, _ps_phys = apply_physics_water_mass(
+                        state_new.tracers, _pt.tracer_tendencies,
+                        _ps_phys, sigma, dt,
+                        water_names=("q_v",) + tuple(cfg.condensate_species))
                 state_new = MPASHydrostaticState(
                     u=state_new.u.replace(
                         data=state_new.u.data + dt * _pt.du_dt.data),
                     T=state_new.T.replace(
                         data=state_new.T.data + dt * _pt.dT_dt.data),
-                    p_s=state_new.p_s.replace(
-                        data=state_new.p_s.data + dt * _pt.dp_s_dt.data),
+                    p_s=state_new.p_s.replace(data=_ps_phys),
                     phis=state_new.phis,
                     v=state_new.v,
-                    tracers=state_new.tracers,
+                    tracers=_tr_phys,
                 )
-                if (state_new.tracers is not None
-                        and _pt.tracer_tendencies is not None):
-                    state_new = state_new._replace(tracers={
-                        k: (state_new.tracers[k].replace(
-                                data=state_new.tracers[k].data
-                                + dt * _pt.tracer_tendencies[k].data)
-                            if k in _pt.tracer_tendencies
-                            else state_new.tracers[k])
-                        for k in state_new.tracers
-                    })
 
             # --- 3. Floors (mirrors _step_jit): temperature and tracer
             #        non-negativity (advection is not positive-definite;
@@ -4636,11 +4675,19 @@ def make_voronoi_sharded_step(
                 # single fused reduction: stacking the two weighted ps
                 # fields lets XLA emit ONE allreduce instead of two
                 # sequentially-dependent ones.
-                acc = jnp.float64
+                from legoesm.core.conservation import (
+                    conservation_accumulator,
+                    dry_surface_pressure,
+                )
+                acc = conservation_accumulator()
                 area_acc = area_arg.astype(acc)
+                # DRY mass (p_s - g*column water), the serial fixer's
+                # convention (user decision 2026-09-28)
                 ps_pair = jnp.stack([
-                    state.p_s.data.astype(acc),
-                    state_new.p_s.data.astype(acc),
+                    dry_surface_pressure(state.p_s.data, state.tracers, sigma,
+                                         water_names=("q_v",) + tuple(cfg.condensate_species)).astype(acc),
+                    dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma,
+                                         water_names=("q_v",) + tuple(cfg.condensate_species)).astype(acc),
                 ], axis=0) * area_acc[None]
                 masses = jnp.sum(ps_pair, axis=1)  # shape (2,)
                 correction = (masses[0] - masses[1]) / _total_area
@@ -4655,9 +4702,12 @@ def make_voronoi_sharded_step(
                 # the promoted add (iter-11); parity in that corner mode
                 # differs only by the rounding of the correction add.
                 _ps = state_new.p_s.data
+                from legoesm.core.conservation import shift_ps_keep_tracer_mass
+                _ps_new, _tr_new = shift_ps_keep_tracer_mass(
+                    _ps, state_new.tracers, sigma, correction)
                 state_new = state_new._replace(
-                    p_s=state_new.p_s.replace(
-                        data=(_ps + correction).astype(_ps.dtype)))
+                    p_s=state_new.p_s.replace(data=_ps_new.astype(_ps.dtype)),
+                    tracers=_tr_new)
 
             # --- 5. Tracer positivity AFTER the mass fixer (#1354/#1515) ---
             # dp must be the FINAL layer mass, so this runs post-fix (the serial
@@ -4678,11 +4728,24 @@ def make_voronoi_sharded_step(
                     conservative=getattr(
                         cfg, "conservative_tracer_clamp", False),
                     energy_consistent=getattr(
-                        cfg, "energy_consistent_moisture_clip", False))
+                        cfg, "energy_consistent_moisture_clip", False),
+                    area=area_arg,
+                    condensate_from_vapour=getattr(
+                        cfg, "positivity_condensate_from_vapour", True),
+                    condensate=cfg.condensate_species)
                 state_new = state_new._replace(
                     tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
-            return cast_pytree(state_new, None, "storage"), phys_state_out
+        # #1675: ``cast_pytree`` skips DOWNCASTS, so in ``mixed`` it never
+        # rounded the mass fixer's float64 back out of the bulk state.
+        # ``finalize_to_storage`` does, and keeps ``p_s`` at the accumulate
+        # dtype (the exact mass correction is load-bearing). No-op wherever
+        # storage == accumulate, i.e. every mode except mixed.
+            # #2766: the returned terrain IS the input terrain, bit for bit.
+            return (finalize_to_storage(
+                        cast_pytree(state_new, None, "storage"))._replace(
+                            phis=phis_in),
+                    phys_state_out)
 
         return _step
 
@@ -4832,3 +4895,14 @@ def check_sharding(state, config: DeviceConfig, verbose: bool = False) -> dict:
         )
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Public names for the Voronoi partition / ppermute machinery shared with the
+# MPAS OCEAN SPMD lane (``legoesm.parallel.voronoi_spmd_ocean``).  Aliases, not
+# copies: the ocean lane must exchange exactly the rows the atmosphere lane
+# does (no private cross-module imports — tests/test_no_private_cross_imports).
+# ---------------------------------------------------------------------------
+build_voronoi_partition_infra = _build_voronoi_partition_infra
+build_ppermute_schedule = _build_ppermute_schedule
+ppermute_halo_fill = _ppermute_halo_fill

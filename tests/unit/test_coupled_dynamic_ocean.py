@@ -100,7 +100,7 @@ def test_init_ocean_rejects_unknown_mode():
     from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
     atm = ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=8, nlev=4),
-        dycore=DycoreConfig(dt=60.0, model_type="hydrostatic",
+        dycore=DycoreConfig(energy_fixer=False, dt=60.0, model_type="hydrostatic",
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", days=1,
     )
@@ -112,19 +112,47 @@ def test_init_ocean_rejects_unknown_mode():
         drv._init_ocean()
 
 
-def test_dynamic_ocean_requires_latlon_grid():
+@pytest.mark.parametrize("mode", ["dynamic", "slab"])
+def test_non_mpas_ocean_refuses_tracer_dt_level_ratio(mode, tmp_path):
+    """The depth-dependent tracer step is wired for the MPAS ocean only; the
+    lat-lon dynamic ocean and the slab would ignore it, so they refuse."""
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
+    atm = ExperimentConfig(
+        grid=GridConfig(grid_type="latlon", resolution=8, nlev=4),
+        dycore=DycoreConfig(energy_fixer=False, dt=60.0, model_type="hydrostatic",
+                            discretization="latlon_cgrid"),
+        radiation="gray", convection="none", days=1,
+    )
+    kw = (dict(ocean_config=LatLonCGridOceanConfig.from_flat(), ocean_nlev=4)
+          if mode == "dynamic" else {})
+    drv = CoupledESMDriver(
+        atm, CoupledConfig(ocean_mode=mode, ocean_tracer_dt_level_ratio=(1.0, 1.0, 2.0, 4.0),
+                           **kw),
+        output_dir=tmp_path,
+    )
+    drv._atm.setup()
+    with pytest.raises(ValueError, match="co-located MPAS dynamic ocean only"):
+        drv._init_ocean()
+
+
+def test_dynamic_ocean_requires_latlon_grid(tmp_path):
     """ocean_mode='dynamic' on a non-lat-lon ocean grid raises (same-grid Phase
     1 only; cube-atm + tripole-ocean needs the deferred cross-grid remap)."""
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
     atm = ExperimentConfig(
-        grid=GridConfig(grid_type="cubed_sphere", resolution=8, nlev=4),
-        dycore=DycoreConfig(dt=60.0, model_type="hydrostatic"),
-        radiation="gray", convection="none", days=1,
+        grid=GridConfig(grid_type="cubed_sphere", resolution=8, nlev=5),  # fv3_duo km in {5,10}
+        dycore=DycoreConfig(energy_fixer=False, dt=60.0, model_type="hydrostatic"),
+        # fv3_duo cube is dry: every scheme off; only the ocean-grid guard is tested.
+        radiation="none", convection="none", microphysics="none",
+        turbulence="none", gravity_wave_drag="none", days=1,
+        precision="fp64",  # fv3_duo runs fp64 only
     )
     drv = CoupledESMDriver(
         atm, CoupledConfig(ocean_mode="dynamic",
                            ocean_config=LatLonCGridOceanConfig.from_flat(), ocean_nlev=4),
+        output_dir=tmp_path,
     )
     drv._atm.setup()
     with pytest.raises(ValueError, match="requires a regular lat-lon ocean grid"):
@@ -156,7 +184,7 @@ def test_woa_ic_requires_paths():
     from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
     atm = ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=8, nlev=4),
-        dycore=DycoreConfig(dt=60.0, model_type="hydrostatic",
+        dycore=DycoreConfig(energy_fixer=False, dt=60.0, model_type="hydrostatic",
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", days=1,
     )
@@ -176,7 +204,7 @@ def test_init_dynamic_ocean_rejects_unknown_ic():
     from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
     atm = ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=8, nlev=4),
-        dycore=DycoreConfig(dt=60.0, model_type="hydrostatic",
+        dycore=DycoreConfig(energy_fixer=False, dt=60.0, model_type="hydrostatic",
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", days=1,
     )
@@ -226,7 +254,7 @@ def _make_dynamic_driver(output_dir, nlev=4):
     from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
     atm = ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=8, nlev=4),
-        dycore=DycoreConfig(dt=60.0, model_type="hydrostatic",
+        dycore=DycoreConfig(energy_fixer=False, dt=60.0, model_type="hydrostatic",
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", days=1,
     )
@@ -365,3 +393,8 @@ def test_dynamic_ocean_config_wires_smag_cap_and_implicit_barotropic(tmp_path):
     assert ocfg.lateral_viscosity.smag_cfl_safety == 0.125
     # Implicit Crank-Nicolson barotropic solver (BarotropicConfig).
     assert ocfg.barotropic.barotropic_solver == "implicit_cn"
+    # Decision 90: the RK3 card states its slow-forcing depth average (the
+    # step raises when unset), and the model runs the driver's own card.
+    assert (ocfg.barotropic.barotropic_slow_forcing_depth_evaluation
+            == "min_rule_live")
+    assert ocfg == drv._build_latlon_ocean_config()

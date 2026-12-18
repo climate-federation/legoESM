@@ -38,9 +38,11 @@ from legoesm.land.boundary_data.ec_site import read_ec_site_driver, ECSiteDriver
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import (
     init_multilayer_land_state,
+    liquid_soil_water,
+    resolve_plant_wilting_point,
+    root_zone_moisture_stress,
     step_multilayer_land_with_diagnostics,
 )
-from legoesm.land.richards import RichardsConfig
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
@@ -92,7 +94,7 @@ _SOIL_FC_WP = {"siltloam": (0.33, 0.13), "sandyloam": (0.21, 0.10)}
 #                    flux_tower_site_attributes/<SITE>_*_ReferenceHeight.nc).
 #                    Anchors the Monin-Obukhov surface-layer profile / u* at the
 #                    true tower height rather than a generic 10 m default.
-#   root_depth [m] : root-density e-folding depth (root_frac = exp(-z/root_depth));
+#   root_depth [m] : root-density e-folding depth (root density exp(-z/root_depth), layer-integrated);
 #                    deepened for phreatophytic vegetation that taps deep soil /
 #                    weathered-bedrock water through the dry season (US-Ton blue
 #                    oaks, AU-How savanna).  1.0 m elsewhere.
@@ -118,6 +120,11 @@ EC_SITE_PHYSICS: dict[str, dict[str, float]] = {
 }
 # Generic fallbacks for a site not in the table (matches the model/CLI defaults).
 _EC_SITE_DEFAULTS = {"z_ref": 10.0, "root_depth": 1.0, "soil_depth_m": 0.0}
+
+# Soil column of every EC site: CLM5's 2 cm top layer; sites without their own
+# depth keep the depth of the default 8-layer grid (0.025 m x (2^8 - 1) = 6.375 m).
+_EC_SOIL_DZ_TOP_M = 0.02
+_EC_SOIL_DEFAULT_DEPTH_M = 6.375
 
 
 # DifferBESS IGBP (0-indexed) + Koppen climate -> CLM4.5 multilayer-canopy PFT
@@ -212,20 +219,32 @@ def _build_land_config(canopy_config: TwoLeafCanopyConfig, soil: str,
         # Separate PLANT wilting point (transpiration extraction) from the soil
         # wilting point — deep-rooted vegetation extracts below the soil cutoff.
         kw["theta_wp_plant"] = float(plant_wilting_point)
-    if depth_m > 0:
-        kw["soil_grid"] = SoilGridConfig(total_depth=depth_m)
+    # CLM5 top soil layer (dzsoi(1) = 0.02 m, initVerticalMod) at every site, so
+    # the SL14 dry surface layer reads CLM's layer (user 2026-12-11); the growth
+    # factor is solved to keep the site's column depth (votes V37/V38).
+    kw["soil_grid"] = SoilGridConfig(
+        dz_top=_EC_SOIL_DZ_TOP_M, fill_depth_by="growth_factor",
+        total_depth=depth_m if depth_m > 0 else _EC_SOIL_DEFAULT_DEPTH_M)
     if bottom_bc != "free_drainage":
-        kw["richards"] = RichardsConfig(bottom_bc=bottom_bc)
+        # Only the bottom boundary changes; every other Richards setting
+        # (incl. the field-capacity drainage limiter) stays the land default.
+        kw["richards"] = MultiLayerLandConfig().richards._replace(
+            bottom_bc=bottom_bc)
     if texture is not None:
         from legoesm.land import soil_texture as _st
+        from legoesm.land.pedotransfer import cosby_hydraulic_params
         sand, clay = float(texture[0]), float(texture[1])
         vg = _st.vg_params_from_index(int(_st.usda_texture_index(sand, clay)))
-        wp, fc = _st.wilting_field_capacity(vg)
         kw["hydraulics"] = SoilHydraulicsConfig(
             retention_curve="van_genuchten",
             theta_r=float(vg["theta_r"]), theta_sat=float(vg["theta_sat"]),
             alpha_vg=float(vg["alpha_vg"]), n_vg=float(vg["n_vg"]),
-            K_sat=float(vg["K_sat"]), k_sat_decay_m=k_sat_decay_m)
+            K_sat=float(vg["K_sat"]), k_sat_decay_m=k_sat_decay_m,
+            # Clapp-Hornberger b is not read by the vG retention; it is the
+            # tortuosity exponent of the CLM-ML SL14 soil resistance (vote V25).
+            b_ch=float(cosby_hydraulic_params(sand, clay).b_ch))
+        wp, fc = _st.wilting_field_capacity(
+            vg, vg_air_entry_m=kw["hydraulics"].vg_air_entry_m)
         kw["theta_fc"], kw["theta_wp"] = float(fc), float(wp)
     elif soil != "default" and soil != "auto":
         h = dict(_SOIL_HYDRAULICS[soil])
@@ -280,9 +299,10 @@ def _diagnostic_fluxes(d: ECSiteDriver, canopy_config: TwoLeafCanopyConfig,
                        pmodel_traj=None):
     """vmap the canopy over time with the soil state PRESCRIBED from the driver.
 
-    Returns (gpp_gC, le_wm2, h_wm2, t_surface) each shape (n_time,).  When
-    ``mosaic`` is given, each timestep runs the N-patch mosaic (tree + grass +
-    ... tiles, area-weighted) instead of the single blended canopy.
+    Returns (gpp_gC, le_wm2, h_wm2, t_surface, converged) each shape (n_time,);
+    ``converged`` is the canopy root-solve flag (for a mosaic: every patch
+    converged).  When ``mosaic`` is given, each timestep runs the N-patch mosaic
+    (tree + grass + ... tiles, area-weighted) instead of the single blended canopy.
     """
     def _step(T_soil_t, forcing_t, params_t, w_frac_t, acclim_t=None):
         # Mirror production: floor wind as sqrt(u^2 + v^2 + U_min^2) (the canopy
@@ -303,7 +323,7 @@ def _diagnostic_fluxes(d: ECSiteDriver, canopy_config: TwoLeafCanopyConfig,
         )
         out = (compute_two_leaf_canopy_fluxes(**kw) if mosaic is None
                else compute_mosaic_canopy_fluxes(mosaic=mosaic, **kw))
-        return out.gpp, out.lhflx, out.shflx, out.T_surface
+        return out.gpp, out.lhflx, out.shflx, out.T_surface, out.converged
 
     if pmodel_traj is None:
         vstep = jax.jit(jax.vmap(
@@ -311,20 +331,21 @@ def _diagnostic_fluxes(d: ECSiteDriver, canopy_config: TwoLeafCanopyConfig,
     else:
         vstep = jax.jit(jax.vmap(_step))
     n = int(d.forcing.T_lowest.shape[0])
-    gpp, le, h, ts = [], [], [], []
+    gpp, le, h, ts, conv = [], [], [], [], []
     for i in range(0, n, chunk):
         sl = slice(i, min(i + chunk, n))
         f = jax.tree_util.tree_map(lambda a: a[sl], d.forcing)
         p = jax.tree_util.tree_map(lambda a: a[sl], d.canopy_params)
         if pmodel_traj is None:
-            g, l, hh, t = vstep(d.T_soil_top[sl], f, p, d.w_frac_rz[sl])
+            g, l, hh, t, c = vstep(d.T_soil_top[sl], f, p, d.w_frac_rz[sl])
         else:
             a_t = jax.tree_util.tree_map(lambda x: x[sl], pmodel_traj)
-            g, l, hh, t = vstep(d.T_soil_top[sl], f, p, d.w_frac_rz[sl], a_t)
+            g, l, hh, t, c = vstep(d.T_soil_top[sl], f, p, d.w_frac_rz[sl], a_t)
         gpp.append(np.asarray(g).ravel()); le.append(np.asarray(l).ravel())
         h.append(np.asarray(hh).ravel()); ts.append(np.asarray(t).ravel())
+        conv.append(np.asarray(c).ravel().astype(bool))
     return (np.concatenate(gpp), np.concatenate(le),
-            np.concatenate(h), np.concatenate(ts))
+            np.concatenate(h), np.concatenate(ts), np.concatenate(conv))
 
 
 def _clmml_mosaic_prognostic(d: ECSiteDriver, mosaic: ClmmlMosaicConfig, *,
@@ -343,14 +364,15 @@ def _clmml_mosaic_prognostic(d: ECSiteDriver, mosaic: ClmmlMosaicConfig, *,
     water (independent columns, no inter-patch competition), a documented v1
     simplification of a shared-column mosaic.
 
-    Returns the same 8-tuple as :func:`_prognostic_fluxes`
-    ``(gpp_gC, le, h, T_surface, reverted, ts_soil, swc_soil, ustar)`` so the
-    caller's output/metrics schema is preserved: the soil-state / ustar / skin-T
-    diagnostics are area-weighted across tiles and ``reverted`` is the per-step
-    max (a step is flagged reverted if ANY tile rolled it back).
+    Returns the same 9-tuple as :func:`_prognostic_fluxes`
+    ``(gpp_gC, le, h, T_surface, reverted, ts_soil, swc_soil, ustar, converged)``
+    so the caller's output/metrics schema is preserved: the soil-state / ustar /
+    skin-T diagnostics are area-weighted across tiles and ``reverted`` is the
+    per-step max (a step is flagged reverted if ANY tile rolled it back).
     """
     fracs = [p.frac for p in mosaic.patches]
-    gpps, les, hs, tss, revs, tsoils, swcs, ustars = ([], [], [], [], [], [], [], [])
+    gpps, les, hs, tss, revs, tsoils, swcs, ustars, convs = (
+        [], [], [], [], [], [], [], [], [])
     for p in mosaic.patches:
         cc = CLMMLCanopyConfig(
             pft_clm=int(p.pft_clm), turbulence_scheme=clmml_turbulence,
@@ -361,31 +383,36 @@ def _clmml_mosaic_prognostic(d: ECSiteDriver, mosaic: ClmmlMosaicConfig, *,
             soil_evap_resistance_exp=soil_evap_resistance_exp,
             root_depth=p.root_depth_m, z_ref=z_ref, texture=texture,
             interception=interception, plant_wilting_point=plant_wilting_point)
-        g, l, h, ts, rev, tsoil, swc, ustar = _prognostic_fluxes(
+        g, l, h, ts, rev, tsoil, swc, ustar, conv = _prognostic_fluxes(
             d, cc, lc, u_min, nudge_tau_days=nudge_tau_days, clmml_sai=clmml_sai)
         gpps.append(g); les.append(l); hs.append(h); tss.append(ts)
         revs.append(rev); tsoils.append(tsoil); swcs.append(swc); ustars.append(ustar)
+        convs.append(conv)
     return _aggregate_prognostic_tiles(
-        list(zip(gpps, les, hs, tss, revs, tsoils, swcs, ustars)), fracs)
+        list(zip(gpps, les, hs, tss, revs, tsoils, swcs, ustars, convs)), fracs)
 
 
 def _aggregate_prognostic_tiles(tile_results, fracs):
-    """Area-weight a list of per-tile ``_prognostic_fluxes`` 8-tuples into one grid
-    8-tuple ``(gpp, le, h, T_surface, reverted, ts_soil, swc_soil, ustar)``.
+    """Area-weight a list of per-tile ``_prognostic_fluxes`` 9-tuples into one grid
+    9-tuple ``(gpp, le, h, T_surface, reverted, ts_soil, swc_soil, ustar, converged)``.
 
     Flux / soil-state / ustar / skin-T series are area-weighted; ``reverted`` is the
-    per-step max (a step is reverted if ANY tile rolled it back).  A diagnostic that
-    is ``None`` on any tile aggregates to ``None`` (schema preserved).
+    per-step max (a step is reverted if ANY tile rolled it back) and ``converged``
+    the per-step all (a step is converged only if EVERY tile converged).  A
+    diagnostic that is ``None`` on any tile aggregates to ``None`` (schema preserved).
     """
-    cols = list(zip(*tile_results))     # [gpps, les, hs, tss, revs, tsoils, swcs, ustars]
+    cols = list(zip(*tile_results))     # [gpps, les, hs, tss, revs, tsoils, swcs, ustars, convs]
     def _aw(series):
         return None if any(s is None for s in series) \
             else area_weight_series(series, fracs)
     revs = cols[4]
     reverted = None if any(r is None for r in revs) \
         else np.maximum.reduce([np.asarray(r) for r in revs])
+    convs = cols[8]
+    converged = None if any(c is None for c in convs) \
+        else np.logical_and.reduce([np.asarray(c, dtype=bool) for c in convs])
     return (_aw(cols[0]), _aw(cols[1]), _aw(cols[2]), _aw(cols[3]),
-            reverted, _aw(cols[5]), _aw(cols[6]), _aw(cols[7]))
+            reverted, _aw(cols[5]), _aw(cols[6]), _aw(cols[7]), converged)
 
 
 def _two_leaf_mosaic_prognostic(d: ECSiteDriver, mosaic: "PatchMosaicConfig", *,
@@ -502,19 +529,20 @@ def _scale_two_leaf_params(d: ECSiteDriver, vcmax_c3_scale: float,
     temporal correlation (the savanna GPP-``r`` gap is a two-source phenology
     limitation of the single canopy, which no scalar knob fixes).
     """
+    # Unconditional multiply (x * 1.0 == x exactly), so the scales may be traced
+    # (the EC-site calibration differentiates through them).
     cp = d.canopy_params
-    if vcmax_c3_scale != 1.0 or vcmax_c4_scale != 1.0:
-        cp = cp._replace(Vcmax25_C3_leaf=cp.Vcmax25_C3_leaf * vcmax_c3_scale,
-                         Vcmax25_C4_leaf=cp.Vcmax25_C4_leaf * vcmax_c4_scale)
-    if m_c3_scale != 1.0 or m_c4_scale != 1.0:
-        cp = cp._replace(m_C3=cp.m_C3 * m_c3_scale, m_C4=cp.m_C4 * m_c4_scale)
+    cp = cp._replace(Vcmax25_C3_leaf=cp.Vcmax25_C3_leaf * vcmax_c3_scale,
+                     Vcmax25_C4_leaf=cp.Vcmax25_C4_leaf * vcmax_c4_scale,
+                     m_C3=cp.m_C3 * m_c3_scale, m_C4=cp.m_C4 * m_c4_scale)
     return d._replace(canopy_params=cp)
 
 
 def _prognostic_fluxes(d: ECSiteDriver,
                        canopy_config: TwoLeafCanopyConfig | CLMMLCanopyConfig,
                        land_config: MultiLayerLandConfig, U_min: float,
-                       nudge_tau_days: float = 0.0, clmml_sai: float = _CLMML_SAI):
+                       nudge_tau_days: float = 0.0, clmml_sai: float = _CLMML_SAI,
+                       partition_out: dict | None = None):
     """Integrate the FULL multilayer land forward in time (``lax.scan``).
 
     Unlike diagnostic mode (per-step ``vmap`` with the soil PRESCRIBED), the soil
@@ -540,7 +568,17 @@ def _prognostic_fluxes(d: ECSiteDriver,
     and surface via ``model_nan`` in the skill report; ``reverted`` counts how
     many steps were rolled back.
 
-    Returns (gpp_gC, le_wm2, h_wm2, t_surface, reverted) each shape (n_time,).
+    Returns (gpp_gC, le_wm2, h_wm2, t_surface, reverted, ts_soil, swc_soil,
+    ustar, converged) each shape (n_time,).  ``converged`` is the canopy
+    root-solve flag (two-leaf), or ``None`` for CLM-ML, which reports none.
+
+    ``partition_out`` (a dict, filled in place) receives the per-step ET
+    partition [W/m2] -- ``le_tr`` transpiration, ``le_int`` wet-leaf
+    (interception) evaporation (NaN for CLM-ML, which has no wet-leaf split),
+    ``le_soil`` ground latent = reported lhflx - canopy LE -- plus the
+    carbon-model inputs ``t_soil0`` (top soil layer T [K]) and ``beta_soil``
+    (end-of-step root-zone moisture stress, the model's own helper), so an
+    offline DifferLand pass can rebuild autotrophic + heterotrophic respiration.
     """
     is_clmml = isinstance(canopy_config, CLMMLCanopyConfig)
     # Canopy-param C3/C4 scaling (the GPP / Bowen levers) is applied once in
@@ -575,6 +613,7 @@ def _prognostic_fluxes(d: ECSiteDriver,
     # (T / moisture) evaluation against the driver's shallowest TS/SWC.
     _znode = np.asarray(make_soil_grid(land_config.soil_grid).z_node)
     _i5 = int(np.argmin(np.abs(_znode - 0.05)))
+    _zi = make_soil_grid(land_config.soil_grid).z_interface
 
     # The CLM-ML multilayer canopy needs the site latitude (host-side CLM solar
     # geometry); the two-leaf canopy takes its radiation straight from the driver.
@@ -635,10 +674,27 @@ def _prognostic_fluxes(d: ECSiteDriver,
         u_star = jnp.sqrt(
             jnp.sqrt(out.tau_x ** 2 + out.tau_y ** 2)
             / jnp.maximum(forcing_t.rho_lowest, 1e-3))
+        # ET partition: canopy LE = transpiration + wet-leaf evaporation; the
+        # ground term is the residual of the REPORTED (supply-limited) lhflx, so
+        # it carries any soil-supply cap and snow sublimation and the three
+        # terms close on lhflx.  CLM-ML reports no wet-leaf split -> NaN.
+        le_int = (out.LE_wet_canopy if out.LE_wet_canopy is not None
+                  else jnp.full_like(out.LE_canopy, jnp.nan))
+        beta_soil = root_zone_moisture_stress(
+            liquid_soil_water(safe_state.theta_soil, safe_state.T_soil,
+                              land_config),
+            land_config.beta_min, land_config.root_depth,
+            resolve_plant_wilting_point(params_t, land_config),
+            land_config.theta_fc, _zi, 1)[0]
+        part = dict(le_tr=masked(out.LE_canopy - le_int), le_int=masked(le_int),
+                    le_soil=masked(out.lhflx - out.LE_canopy), t_soil0=safe_state.T_soil[:, 0],
+                    beta_soil=beta_soil)
         emit = (masked(out.gpp), masked(out.lhflx), masked(out.shflx),
                 masked(out.T_surface), reverted.astype(jnp.float64),
                 safe_state.T_soil[:, _i5], safe_state.theta_soil[:, _i5],
-                masked(u_star))
+                masked(u_star),
+                (jnp.asarray(True) if is_clmml
+                 else jnp.all(out.converged)), part)
         return safe_state, emit
 
     params = (_clmml_land_params(d.canopy_params, clmml_sai) if is_clmml
@@ -660,14 +716,22 @@ def _prognostic_fluxes(d: ECSiteDriver,
             emits.append(jax.tree_util.tree_map(np.asarray, e))
             if (i + 1) % 200 == 0:
                 print(f"  clmml step {i + 1}/{n_steps}", flush=True)
-        gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar = (
-            np.stack(v) for v in zip(*emits))
+        gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar, conv, part = (
+            [e[k] for e in emits] for k in range(10))
+        gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar, conv = (
+            np.stack(v) for v in (gpp, le, h, ts, reverted, ts_soil, swc_soil,
+                                  ustar, conv))
+        part = {k: np.stack([p[k] for p in part]) for k in part[0]}
     else:
         run = jax.jit(lambda s0, x: jax.lax.scan(_scan_step, s0, x))
-        _final, (gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar) = run(state0, xs)
+        _final, (gpp, le, h, ts, reverted, ts_soil, swc_soil, ustar, conv,
+                 part) = run(state0, xs)
     rav = lambda a: np.asarray(a).ravel()
+    if partition_out is not None:
+        partition_out.update({k: rav(v) for k, v in part.items()})
     return (rav(gpp), rav(le), rav(h), rav(ts), rav(reverted),
-            rav(ts_soil), rav(swc_soil), rav(ustar))
+            rav(ts_soil), rav(swc_soil), rav(ustar),
+            None if is_clmml else rav(conv).astype(bool))
 
 
 def _skill(model: np.ndarray, obs: np.ndarray, valid: np.ndarray) -> dict:
@@ -689,10 +753,22 @@ def _skill(model: np.ndarray, obs: np.ndarray, valid: np.ndarray) -> dict:
     return dict(n=k, model_nan=model_nan, rmse=rmse, bias=bias, r=r)
 
 
+def _skill_with_converged(model, obs, valid, converged) -> dict:
+    """:func:`_skill` on ``valid`` (primary, every step), plus — when the canopy
+    reports a root-solve flag — a ``converged_only`` sensitivity score on
+    ``valid & converged``, so steps scored from a failed solve stay visible."""
+    out = _skill(model, obs, valid)
+    if converged is not None:
+        out["converged_only"] = _skill(
+            model, obs, np.asarray(valid).ravel() & np.asarray(converged).ravel())
+    return out
+
+
 def _write_output(out_dir: str, d: ECSiteDriver, model: dict,
                   mode: str = "diagnostic",
                   reverted: np.ndarray | None = None,
                   score_valid: np.ndarray | None = None,
+                  converged: np.ndarray | None = None,
                   extra_attrs: dict | None = None) -> str:
     import xarray as xr
     os.makedirs(out_dir, exist_ok=True)
@@ -713,6 +789,9 @@ def _write_output(out_dir: str, d: ECSiteDriver, model: dict,
         data["swc_obs"] = ("time", np.asarray(d.theta_soil).ravel())
         data["ustar_mod"] = ("time", model["ustar"])
         data["ustar_obs"] = ("time", np.asarray(d.obs["ustar"]).ravel())
+    for k in ("le_tr", "le_int", "le_soil", "t_soil0", "beta_soil"):
+        if k in model:   # ET partition [W/m2] + carbon inputs (T [K], beta [-])
+            data[k] = ("time", model[k])
     if reverted is not None:
         # prognostic: per-step flag, 1 where the soil update was NaN-reverted.
         data["reverted"] = ("time", np.asarray(reverted).astype("i1"))
@@ -721,6 +800,9 @@ def _write_output(out_dir: str, d: ECSiteDriver, model: dict,
         data["met_filled"] = ("time", np.asarray(d.met_filled).astype("i1"))
     if d.soil_filled is not None:
         data["soil_filled"] = ("time", np.asarray(d.soil_filled).astype("i1"))
+    if converged is not None:
+        # canopy root-solve flag per step (0 = scored from a failed solve).
+        data["converged"] = ("time", np.asarray(converged).astype("i1"))
     if score_valid is not None:
         # the EXACT mask used for the reported skill metrics, so downstream users
         # can reproduce the metric sample set from the file alone.
@@ -1005,13 +1087,14 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
 
     reverted = None
     ts_soil = swc_soil = ustar = None
+    partition: dict = {}   # ET partition + carbon inputs (plain prognostic only)
     if mode == "diagnostic":
         # P-model diagnostic PRE-PASS (user decision): the state-free
         # diagnostic driver gets the causal acclimation running means from a
         # one-shot scan over the site forcing, evaluated per timestep.
         _pm_traj = None
         if canopy == "two_leaf" and (_pm_cap or _pm_g1):
-            from legoesm.land.canopy.energy_balance import canopy_met_variables
+            from legoesm.land.canopy.energy_balance import canopy_vpd
             from legoesm.land.canopy.radiative_transfer import (
                 PAR_W_TO_UMOL, split_sw_components)
             from legoesm.land.p_model import (
@@ -1019,7 +1102,7 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
             fz = d.forcing
             _pd, _pf, _, _, _ = split_sw_components(fz.sw_down, fz.cos_zenith)
             _ppfd = (_pd + _pf) * PAR_W_TO_UMOL
-            _, _, _vpd, _, _, _, _ = canopy_met_variables(
+            _vpd = canopy_vpd(
                 fz.p_surface, fz.T_lowest, fz.q_lowest)
             _init = init_pmodel_acclim(
                 int(fz.T_lowest.shape[-1]),
@@ -1041,13 +1124,14 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
             print(f"  p_model: diagnostic pre-pass acclimation trajectory "
                   f"({int(fz.T_lowest.shape[0])} steps, causal running means; "
                   f"cold-start from site-mean T/Ps/CO2)")
-        gpp_gC, le, h, _ = _diagnostic_fluxes(d, canopy_config, land_config, chunk,
+        gpp_gC, le, h, _, converged = _diagnostic_fluxes(d, canopy_config, land_config, chunk,
                                               mosaic=mosaic_cfg,
                                               pmodel_traj=_pm_traj)
     elif mosaic_cfg is not None:
         # Two-leaf prognostic OUTER-loop mosaic (per-tile rooting -> per-tile water
         # stress).  Preserves the prognostic 8-tuple output schema.
-        gpp_gC, le, h, _ts, reverted, ts_soil, swc_soil, ustar = _two_leaf_mosaic_prognostic(
+        (gpp_gC, le, h, _ts, reverted, ts_soil, swc_soil, ustar,
+         converged) = _two_leaf_mosaic_prognostic(
             d, mosaic_cfg, soil=soil, bottom_bc=bottom_bc, soil_depth_m=soil_depth_m,
             k_sat_decay_m=k_sat_decay_m,
             soil_evap_resistance_exp=soil_evap_resistance_exp, z_ref=z_ref,
@@ -1061,7 +1145,8 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
         # CLM-ML outer-loop mosaic: run each tile as its own prognostic column and
         # area-weight (soil-state / ustar diagnostics area-weighted; reverted =
         # per-step any-tile max) so the prognostic output schema is preserved.
-        gpp_gC, le, h, _ts, reverted, ts_soil, swc_soil, ustar = _clmml_mosaic_prognostic(
+        (gpp_gC, le, h, _ts, reverted, ts_soil, swc_soil, ustar,
+         converged) = _clmml_mosaic_prognostic(
             d, clmml_mosaic, soil=soil, bottom_bc=bottom_bc,
             soil_depth_m=soil_depth_m, k_sat_decay_m=k_sat_decay_m,
             soil_evap_resistance_exp=soil_evap_resistance_exp, z_ref=z_ref,
@@ -1070,9 +1155,10 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
             clmml_turbulence=clmml_turbulence, clmml_stomatal=clmml_stomatal,
             u_min=u_min, nudge_tau_days=nudge_tau_days, clmml_sai=clmml_sai)
     else:
-        gpp_gC, le, h, _ts, reverted, ts_soil, swc_soil, ustar = _prognostic_fluxes(
+        (gpp_gC, le, h, _ts, reverted, ts_soil, swc_soil, ustar,
+         converged) = _prognostic_fluxes(
             d, canopy_config, land_config, u_min, nudge_tau_days=nudge_tau_days,
-            clmml_sai=clmml_sai)
+            clmml_sai=clmml_sai, partition_out=partition)
     # Trim the spin-up window from BOTH the model arrays and the driver ``d``
     # (obs/valid/provenance) so scoring, output and provenance all cover the
     # evaluation window only, while the carried soil state that reaches it was
@@ -1080,8 +1166,9 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
     if n_spinup > 0:
         _tr = lambda a: None if a is None else a[n_spinup:]
         gpp_gC, le, h = _tr(gpp_gC), _tr(le), _tr(h)
-        reverted, ts_soil = _tr(reverted), _tr(ts_soil)
+        reverted, ts_soil, converged = _tr(reverted), _tr(ts_soil), _tr(converged)
         swc_soil, ustar = _tr(swc_soil), _tr(ustar)
+        partition = {k: _tr(v) for k, v in partition.items()}
         d = _slice_driver(d, n_spinup, int(d.forcing.T_lowest.shape[0]) - n_spinup)
 
     model = {
@@ -1092,6 +1179,7 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
         model["ts_soil"] = ts_soil       # top (~5 cm) model soil T [K]
         model["swc_soil"] = swc_soil     # top (~5 cm) model soil moisture [m3/m3]
         model["ustar"] = ustar           # friction velocity [m/s]
+    model.update(partition)              # le_tr/le_int/le_soil, t_soil0, beta_soil
     # Score on genuinely-OBSERVED forcing: when running a gap-free driver, exclude
     # steps whose forcing was gap-filled so skill is not credited to synthesised
     # forcing.  Atmospheric fill (met_filled) is per-step forcing in BOTH modes.
@@ -1105,9 +1193,12 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
     if mode == "diagnostic" and d.soil_filled is not None:
         score_valid = score_valid & (np.asarray(d.soil_filled).ravel() == 0)
     metrics = {
-        "GPP": _skill(model["gpp_umol"], d.obs["gpp_umol"], score_valid),
-        "LE": _skill(model["le_wm2"], d.obs["le_wm2"], score_valid),
-        "H": _skill(model["h_wm2"], d.obs["h_wm2"], score_valid),
+        "GPP": _skill_with_converged(model["gpp_umol"], d.obs["gpp_umol"],
+                                     score_valid, converged),
+        "LE": _skill_with_converged(model["le_wm2"], d.obs["le_wm2"],
+                                    score_valid, converged),
+        "H": _skill_with_converged(model["h_wm2"], d.obs["h_wm2"],
+                                   score_valid, converged),
     }
     # Prognostic soil STATE evaluation: top (~5 cm) model soil T / moisture vs the
     # driver's SHALLOWEST observed TS / SWC, scored only where those obs are genuine
@@ -1116,10 +1207,13 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
         soil_score = score_valid
         if d.soil_filled is not None:
             soil_score = soil_score & (np.asarray(d.soil_filled).ravel() == 0)
-        metrics["TS"] = _skill(model["ts_soil"], np.asarray(d.T_soil_top), soil_score)
-        metrics["SWC"] = _skill(model["swc_soil"], np.asarray(d.theta_soil), soil_score)
+        metrics["TS"] = _skill_with_converged(
+            model["ts_soil"], np.asarray(d.T_soil_top), soil_score, converged)
+        metrics["SWC"] = _skill_with_converged(
+            model["swc_soil"], np.asarray(d.theta_soil), soil_score, converged)
         # friction velocity: modelled u* (from momentum stress) vs observed USTAR.
-        metrics["USTAR"] = _skill(model["ustar"], np.asarray(d.obs["ustar"]), score_valid)
+        metrics["USTAR"] = _skill_with_converged(
+            model["ustar"], np.asarray(d.obs["ustar"]), score_valid, converged)
     # Tag the output with the canopy arm so a two-leaf and a CLM-ML run of the
     # same site/mode do not overwrite each other.
     extra_attrs = {"canopy": canopy}
@@ -1131,7 +1225,7 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
     path = _write_output(out_dir, d, model,
                          mode=mode if canopy == "two_leaf" else f"{mode}_{canopy}",
                          reverted=reverted, score_valid=score_valid,
-                         extra_attrs=extra_attrs)
+                         converged=converged, extra_attrs=extra_attrs)
     forcing_note = ("" if d.met_filled is None else
                     f"; scored on observed forcing only "
                     f"({100 * (d.met_filled == 0).mean():.0f}% of steps)")
@@ -1146,9 +1240,18 @@ def run_site(driver_nc: str, mode: str, out_dir: str, chunk: int,
         if d.soil_filled is not None:
             ic_src = "FILLED" if int(np.asarray(d.soil_filled).ravel()[0]) else "observed"
             print(f"  prognostic soil: initial state from {ic_src} TS/SWC at step 0")
+    if converged is not None:
+        n_unconv = int((np.asarray(score_valid).ravel() & ~converged).sum())
+        print(f"  canopy root solve: {n_unconv} scored step(s) unconverged "
+              f"({100 * n_unconv / max(int(np.asarray(score_valid).sum()), 1):.3f}% "
+              f"of scored steps); 'conv-only' rows exclude them")
     for flux, mtr in metrics.items():
         print(f"  {flux:3s}  n={mtr['n']:>7d}  model_nan={mtr['model_nan']:>5d}  "
               f"RMSE={mtr['rmse']:8.3f}  bias={mtr['bias']:+8.3f}  r={mtr['r']:.3f}")
+        c = mtr.get("converged_only")
+        if c is not None:
+            print(f"       conv-only n={c['n']:>7d}  "
+                  f"RMSE={c['rmse']:8.3f}  bias={c['bias']:+8.3f}  r={c['r']:.3f}")
     print(f"  -> {path}")
     return metrics
 

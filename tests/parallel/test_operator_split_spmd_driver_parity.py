@@ -177,3 +177,77 @@ def test_operator_split_spmd_segment_callback_fold_back(tmp_path):
         f"segment-2 T drift {drift:.3f}K vs control is far below the injected "
         f"{DELTA_T}K bump — the first-segment callback mutation was NOT folded "
         f"back into the sharded carry (dropped fold-back).")
+
+
+
+def test_operator_split_spmd_forcing_sees_current_temperature(tmp_path):
+    """Without a segment callback the lane skips the full gather between
+    segments, yet the next segment's external forcing (aerosol tropopause via
+    ``_owned_temp``) must read the temperature at the END of segment 1, not a
+    stale earlier one.  Reference: a no-op callback forces the full gather, so
+    the callback sees segment 1's end state."""
+    if len(jax.devices()) < N_DEV:
+        pytest.skip(f"needs --xla_force_host_platform_device_count={N_DEV}")
+
+    def _driver(sub):
+        d = ModelDriver(_make_cfg(str(tmp_path / sub), spmd=True,
+                                  dt=DT_FOLD, days=DAYS_FOLD),
+                        output_dir=str(tmp_path / sub))
+        d.setup()
+        return d
+
+    ref = _driver("ref")
+    after_seg = []
+    assert ref.run(compiled=True, segment_callback=lambda drv, day, dts:
+                   after_seg.append(np.asarray(drv.state.T.data))) == "COMPLETED"
+
+    drv = _driver("nocb")
+    seen = []
+    orig = drv._precompute_external_forcing
+
+    def _spy(*a, **k):
+        seen.append(np.asarray(drv.state.T.data))
+        return orig(*a, **k)
+
+    drv._precompute_external_forcing = _spy
+    assert drv.run(compiled=True) == "COMPLETED"
+    assert len(after_seg) >= 2 and len(seen) >= 1
+    # the last forcing refresh precedes the last segment -> end of the one before
+    np.testing.assert_allclose(seen[-1], after_seg[-2], rtol=0, atol=1e-12)
+    assert float(np.abs(seen[-1] - after_seg[-1]).max()) > 0.0
+
+def test_band_physics_takes_bechtold_dx_from_global_grid(tmp_path, monkeypatch):
+    """#1968: the lane builds physics on ONE band grid; Bechtold's dx_m must
+    still be the global spacing a serial run uses, not band 0's (polar)
+    cells.  Stops right after the band build — the step is not needed."""
+    import legoesm.driver.model_driver as md
+    from legoesm.driver.physics_pipeline import mean_grid_spacing_m
+    from legoesm.grids.factory import create_grid
+
+    n_dev = 2  # n_lat=8 -> 4-row bands (>= 3 for the PPM halo=3 exchange)
+    if len(jax.devices()) < n_dev:
+        pytest.skip(f"needs --xla_force_host_platform_device_count={n_dev}")
+    built = []
+
+    class _Stop(Exception):
+        pass
+
+    def _capture(*a, **k):
+        built.append(md_build(*a, **k))
+        if len(built) == 2:  # [0] = setup's pipeline, [1] = the band build
+            raise _Stop
+        return built[-1]
+
+    md_build = md.build_physics_pipeline
+    monkeypatch.setattr(md, "build_physics_pipeline", _capture)
+    cfg = _make_cfg(str(tmp_path), spmd=True)._replace(
+        convection="bechtold", n_devices=n_dev)
+    driver = ModelDriver(cfg, output_dir=str(tmp_path))
+    driver.setup()
+    with pytest.raises(_Stop):
+        driver.run(compiled=True)
+    assert len(built) == 2
+    band = built[1]
+    assert band.adapter.ncol == (RES // n_dev) * 2 * RES  # band ncol
+    assert band.convection_config.dx_m == mean_grid_spacing_m(
+        create_grid("latlon", RES))

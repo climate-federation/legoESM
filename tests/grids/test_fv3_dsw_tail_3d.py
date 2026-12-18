@@ -83,6 +83,8 @@ from legoesm.core.fv3_native_state_3d import build_state_3d  # noqa: E402
 from tests.grids.fv3_gate_helpers import (  # noqa: E402
     assert_batched_matches_loop,
     assert_fd_gap_at_roundoff_floor,
+    assert_program_size_independent_of_km,
+    hlo_instruction_count,
     assert_real,
     check_adjoint,
     cmp_fields,
@@ -561,6 +563,62 @@ def test_dgrid_pressure_parity(ctx, jctx, state_np, csw_np, dsw_np,
         # MEASURED (job 9425294 sweep): worst gz 1.641e-15; bound = measured x 10 =
         # 1.7e-14.
         cmp_fields(got[nm], want, f"press {nm}", 1.7e-14)
+
+
+def test_dgrid_pressure_hydrostatic_logp_option(jctx, jstate, jcsw, jdsw):
+    """Lin (1997) sec. 3 log-p OPTION (user decision 2026-11-27).
+
+    (a) ``hydrostatic_logp=False`` is the default path bit for bit, on
+    the loop AND the batched arm; (b) ``True`` drives one_grad_p with
+    geopk's ln p plane: per face it equals ``geopk(return_lnp=True)`` +
+    ``one_grad_p(logp=True)``, and it MOVES the winds (non-vacuity: a
+    phase that ignored the flag fails here); (c) ``pk`` is the
+    B-grid-corner pk of the contract, bit-identical to the option-off
+    pk; (d) batched == loop."""
+    from legoesm.core.fv3_pgrad import geopk, one_grad_p
+    tail = jtail.dsw_tail_phase_3d(jctx, jstate, jcsw, jdsw, DT, KM)
+    kw = dict(dt=DT, ptop=PTOP, akap=AKAP, cp_air=CP_AIR, remap_step=True)
+    for batched in (False, True):
+        base = jtail.dgrid_pressure_phase_3d(jctx, jdsw, tail, KM,
+                                             batched=batched, **kw)
+        off = jtail.dgrid_pressure_phase_3d(jctx, jdsw, tail, KM,
+                                            batched=batched,
+                                            hydrostatic_logp=False, **kw)
+        assert set(base) == set(off)
+        for nm in base:
+            assert np.array_equal(np.asarray(base[nm]), np.asarray(off[nm]),
+                                  equal_nan=True), (batched, nm)
+    on = jtail.dgrid_pressure_phase_3d(jctx, jdsw, tail, KM,
+                                       hydrostatic_logp=True, **kw)
+    on_b = jtail.dgrid_pressure_phase_3d(jctx, jdsw, tail, KM, batched=True,
+                                         hydrostatic_logp=True, **kw)
+    assert set(on) == set(base)
+    for nm in ("u", "v", "pk", "gz", "pk_remap"):
+        cmp_fields(on_b[nm], np.asarray(on[nm]), f"logp batched {nm}", 1e-14)
+    for nm in ("pk", "gz", "pk_pre_onegradp", "gz_pre_onegradp"):
+        assert np.array_equal(np.asarray(on[nm]), np.asarray(base[nm]),
+                              equal_nan=True), nm
+    assert np.array_equal(np.asarray(on["pk_remap"]),
+                          np.asarray(base["pk_remap"]), equal_nan=True)
+    bd, ng, m = jctx.bd, jctx.ng, jctx.n + 2 * jctx.ng
+    for t in range(6):
+        hs = (jnp.asarray(jctx.hs6[t]) if getattr(jctx, "hs6", None)
+              is not None else jnp.zeros((m, m)))
+        g = geopk(jdsw["delp"][t], jdsw["pt"][t], hs, bd, km=KM, ptop=PTOP,
+                  akap=AKAP, cp_air=CP_AIR, cg=False, duogrid=True,
+                  computehalo=False, npx=bd.ie + 1, npy=bd.je + 1,
+                  a2b_ord=4, return_lnp=True)
+        u, v, _, _ = one_grad_p(
+            tail["u"][t], tail["v"][t], g["lnp"], g["gz"],
+            jnp.zeros((m + 1, m + 1)), jdsw["delp"][t], jctx.gs6[t], bd,
+            npx=bd.ie + 1, npy=bd.je + 1, npz=KM, dt=DT, ptop=PTOP,
+            akap=AKAP, ng=ng, duogrid=True, logp=True)
+        assert np.array_equal(np.asarray(on["u"][t]), np.asarray(u),
+                              equal_nan=True), t
+        assert np.array_equal(np.asarray(on["v"][t]), np.asarray(v),
+                              equal_nan=True), t
+    du = float(np.nanmax(np.abs(_win(on["u"]) - _win(base["u"]))))
+    assert du > 1e-6, du
 
 
 def test_pk_remap_is_the_pre_one_grad_p_snapshot(jctx, jstate, jcsw,
@@ -1331,3 +1389,32 @@ def test_tail_batched_jit_matches_eager(jctx, jstate, jcsw, jdsw):
     assert_batched_matches_loop(got, eager,
                                 "dsw_tail_phase_3d[jit,batched]",
                                 rtol=1e-12, atol=1e-12)
+
+
+# ---------------------------------------------------------------------
+# Level batching (2026-09-29, the km=32 compile): the batched arm's
+# traced program must be O(1) in km.
+# ---------------------------------------------------------------------
+
+def _tail_inputs_at(ctx, jctx, km, seed):
+    st = _seeded_state(km, seed=seed)
+    csw = stack_np(npcg.csw_phase_3d(ctx, deepcopy_faces(st), dt2=DT2,
+                                     km=km, nord=2, duogrid=True))
+    jst = state_3d_to_jax(st)
+    return jst, csw, dsw_transport_phase_3d(jctx, jst, csw, DT, km)
+
+
+def test_batched_arm_program_size_is_independent_of_km(ctx, jctx):
+    """See :func:`fv3_gate_helpers.assert_program_size_independent_of_km`:
+    the level loops of the batched d_sw3 / tail arms are batch axes,
+    the loop arm's unrolling is the non-vacuity control."""
+    s2, c2, d2 = _tail_inputs_at(ctx, jctx, 2, seed=5)
+    s4, c4, d4 = _tail_inputs_at(ctx, jctx, 4, seed=6)
+    fn = jtail.dsw_tail_phase_3d
+    n2b = hlo_instruction_count(fn, (0, 5), jctx, s2, c2, d2, DT, 2,
+                                batched=True)
+    n4b = hlo_instruction_count(fn, (0, 5), jctx, s4, c4, d4, DT, 4,
+                                batched=True)
+    n2l = hlo_instruction_count(fn, (0, 5), jctx, s2, c2, d2, DT, 2)
+    n4l = hlo_instruction_count(fn, (0, 5), jctx, s4, c4, d4, DT, 4)
+    assert_program_size_independent_of_km(n2b, n4b, n2l, n4l)

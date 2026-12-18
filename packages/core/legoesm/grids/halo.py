@@ -1685,12 +1685,21 @@ def precompute_halo_tables(n: int) -> None:
 #   day 30 zonal_std: 0.520 -> 0.274                               -47%
 #   day 30 eddy_std:  0.364 -> 0.260                               -29%
 #
-# Set via the ``LEGOESM_CORNER_FILL`` environment variable or via the
-# ``set_corner_fill_mode(...)`` helper.  Default ``avg`` preserves the
-# current production behaviour.
+# Runs select it through ``DycoreConfig.corner_fill`` (applied by the model
+# driver at build, before any step is traced, via ``apply_corner_fill_config``).
+# The ``LEGOESM_CORNER_FILL`` environment variable is still read at import for
+# scripts/tests outside the driver; an unknown value raises.
 import os as _os
 
-_corner_fill_mode = _os.environ.get("LEGOESM_CORNER_FILL", "avg")
+CORNER_FILL_MODES = ("avg", "fv3_agrid_xdir", "fv3_bgrid_xdir")
+
+# An EMPTY value is "unset" (shell `VAR= cmd`), not a mode.
+_corner_fill_mode = _os.environ.get("LEGOESM_CORNER_FILL") or "avg"
+if _corner_fill_mode not in CORNER_FILL_MODES:
+    raise ValueError(
+        f"LEGOESM_CORNER_FILL={_corner_fill_mode!r} is not a corner fill mode; "
+        f"choose from {CORNER_FILL_MODES} (runs should set "
+        f"DycoreConfig.corner_fill instead).")
 
 
 def set_corner_fill_mode(mode: str) -> None:
@@ -1716,18 +1725,65 @@ def set_corner_fill_mode(mode: str) -> None:
           See FV3_3D.md iter 10.
     """
     global _corner_fill_mode
-    valid_modes = ("avg", "fv3_agrid_xdir", "fv3_bgrid_xdir")
-    if mode not in valid_modes:
+    if mode not in CORNER_FILL_MODES:
         raise ValueError(
             f"Unknown corner fill mode: {mode!r}.  "
-            f"Choose from {valid_modes}."
+            f"Choose from {CORNER_FILL_MODES}."
         )
+    if _corner_fill_claimed is not None and mode != _corner_fill_claimed:
+        raise ValueError(
+            f"corner fill mode {mode!r} conflicts with corner_fill="
+            f"{_corner_fill_claimed!r} of a model already built in this "
+            f"process; the mode is process-global, so run them in separate "
+            f"processes.")
     _corner_fill_mode = mode
 
 
 def get_corner_fill_mode() -> str:
     """Return the current cube-vertex halo fill mode."""
     return _corner_fill_mode
+
+
+# Mode claimed by the first model built in this process, and every mode a
+# corner fill actually traced with (the fill reads the global at trace time).
+_corner_fill_claimed: str | None = None
+_corner_fill_traced: set[str] = set()
+
+
+def apply_corner_fill_config(mode: str) -> None:
+    """Apply a run's configured corner fill.  A ``LEGOESM_CORNER_FILL`` that
+    disagrees with the config raises, so the env var cannot silently override
+    (or be silently overridden by) the recorded run configuration.  The mode is
+    process-global and read at trace time, so a second model built in the same
+    process with a different mode raises instead of retargeting the first."""
+    global _corner_fill_claimed
+    env = _os.environ.get("LEGOESM_CORNER_FILL") or None     # empty = unset
+    if env is not None and env != mode:
+        raise ValueError(
+            f"LEGOESM_CORNER_FILL={env!r} disagrees with the run config "
+            f"corner_fill={mode!r}; set the config field and unset the env var.")
+    if _corner_fill_claimed is not None and _corner_fill_claimed != mode:
+        raise ValueError(
+            f"corner_fill={mode!r} conflicts with corner_fill="
+            f"{_corner_fill_claimed!r} of a model already built in this "
+            f"process; the mode is process-global, so run them in separate "
+            f"processes.")
+    # A fill that already TRACED with another mode (a compiled function keeps
+    # the mode it traced with) is the same conflict, whether or not the earlier
+    # model went through this door.
+    other = _corner_fill_traced - {mode}
+    if other:
+        raise ValueError(
+            f"corner_fill={mode!r} conflicts with the mode(s) {sorted(other)} a "
+            f"halo fill already traced with in this process; compiled functions "
+            f"keep their traced mode, so run them in separate processes.")
+    set_corner_fill_mode(mode)
+    _corner_fill_claimed = mode
+
+
+def traced_corner_fill_modes() -> list[str]:
+    """Every corner fill mode a halo fill traced with in this process."""
+    return sorted(_corner_fill_traced)
 
 
 def fill_corners_h1(padded: jax.Array) -> jax.Array:
@@ -1770,6 +1826,7 @@ def fill_corners_h1(padded: jax.Array) -> jax.Array:
     ci = jnp.tile(jnp.array([0, n2i, 0, n2i]), 6)
     cj = jnp.tile(jnp.array([0, 0, n2i, n2i]), 6)
 
+    _corner_fill_traced.add(_corner_fill_mode)
     if _corner_fill_mode == "fv3_agrid_xdir":
         # FV3 AGRID-XDir: depth-1 mirror in XDir direction.
         # SW: q[0, 0] = q[0, 1]
@@ -1840,6 +1897,7 @@ def fill_corners_h2(padded: jax.Array) -> jax.Array:
     -------
     jax.Array, shape (6, n+4, n+4)
     """
+    _corner_fill_traced.add(_corner_fill_mode)
     if _corner_fill_mode == "fv3_agrid_xdir":
         # Vectorised FV3 AGRID-XDir for ng=2 (4 cells × 4 corners × 6 faces).
         # SW block (0..1, 0..1).
@@ -2264,12 +2322,44 @@ def pad_halo_vector(
 # Padded grid angle computation
 # ==============================================================================
 
+def fv3_cell_angle_from_corners(lon_k, lat_k, lon_c, lat_c):
+    """Grid angle at cell centres, FV3 ``get_center_vect`` (non-OLD_VECT):
+    ``e1 = pc x (p2 x p1)`` with ``p1``/``p2`` the west/east edge midpoints
+    (``mid_pt3_cart``) and ``pc`` the corner-mean centre (``cell_center3``),
+    projected on east/north at the centre (lon_c, lat_c);
+    angle = atan2(e1.north, e1.east).
+
+    Cartesian throughout: no longitude difference, so it avoids the
+    longitude singularity next to the pole (the lat/lon centred-difference form was 13.7 deg off there at
+    every resolution).  ``lon_k/lat_k``: corners ``(6, M+1, M+1)``;
+    ``lon_c/lat_c``: centres ``(6, M, M)``; axis 1 = i.
+    """
+    def xyz(lo, la):
+        return jnp.stack([jnp.cos(la) * jnp.cos(lo), jnp.cos(la) * jnp.sin(lo),
+                          jnp.sin(la)], axis=-1)
+
+    def unit(v):
+        return v / jnp.linalg.norm(v, axis=-1, keepdims=True)
+
+    pk = xyz(lon_k, lat_k)
+    sw, se = pk[:, :-1, :-1], pk[:, 1:, :-1]
+    nw, ne = pk[:, :-1, 1:], pk[:, 1:, 1:]
+    pc = unit(sw + se + nw + ne)
+    p1 = unit(sw + nw)                      # west edge midpoint
+    p2 = unit(se + ne)                      # east edge midpoint
+    e1 = jnp.cross(pc, jnp.cross(p2, p1))
+    east = jnp.stack([-jnp.sin(lon_c), jnp.cos(lon_c), 0.0 * lon_c], axis=-1)
+    north = jnp.stack([-jnp.sin(lat_c) * jnp.cos(lon_c),
+                       -jnp.sin(lat_c) * jnp.sin(lon_c), jnp.cos(lat_c)], axis=-1)
+    return jnp.arctan2(jnp.sum(e1 * north, -1), jnp.sum(e1 * east, -1))
+
+
 def compute_padded_angle(n: int, halo: int = 1) -> jax.Array:
     """Compute grid angle on extended (n+2*halo) x (n+2*halo) grid per face.
 
-    Uses a further-extended gnomonic grid internally so that centred
-    differences are available at every point of the output grid,
-    matching the approach in ``compute_padded_half_metrics``.
+    FV3 ``get_center_vect`` form (:func:`fv3_cell_angle_from_corners`) on the
+    extended gnomonic corners: Cartesian, avoids the longitude singularity
+    next to the pole.
 
     Parameters
     ----------
@@ -2285,36 +2375,20 @@ def compute_padded_angle(n: int, halo: int = 1) -> jax.Array:
     angle_padded : jax.Array, shape (6, n+2*halo, n+2*halo)
     """
     dalpha = jnp.pi / (2 * n)
-
-    # Need (n+2*halo+2) internal grid so centred diffs yield (n+2*halo) output
-    n_big = n + 2 * halo + 2
-    ext = halo + 1  # cells beyond interior on each side
-    alpha_big = jnp.linspace(
-        -jnp.pi / 4 - ext * dalpha,
-        jnp.pi / 4 + ext * dalpha,
-        n_big,
-        endpoint=False,
-    )
-    alpha_big = alpha_big + dalpha / 2.0
-    alpha_bx, alpha_by = jnp.meshgrid(alpha_big, alpha_big, indexing='ij')
-
-    all_angle = []
+    # cells -halo..n+halo-1 (n+2*halo); corners one more
+    m = n + 2 * halo
+    alpha_k = -jnp.pi / 4 - halo * dalpha + dalpha * jnp.arange(m + 1)
+    alpha_c = alpha_k[:-1] + dalpha / 2.0
+    akx, aky = jnp.meshgrid(alpha_k, alpha_k, indexing='ij')
+    acx, acy = jnp.meshgrid(alpha_c, alpha_c, indexing='ij')
+    lon_k, lat_k, lon_c, lat_c = [], [], [], []
     for face in range(6):
-        lon, lat = face_gnomonic_to_lonlat(face, alpha_bx, alpha_by)
-
-        # Centred differences on (n_big) → (n_big-2) = (n+2*halo) output
-        dlon_dx = lon[2:, 1:-1] - lon[:-2, 1:-1]
-        dlat_dx = lat[2:, 1:-1] - lat[:-2, 1:-1]
-
-        # Handle longitude wrapping
-        dlon_dx = jnp.where(dlon_dx > jnp.pi, dlon_dx - 2 * jnp.pi, dlon_dx)
-        dlon_dx = jnp.where(dlon_dx < -jnp.pi, dlon_dx + 2 * jnp.pi, dlon_dx)
-
-        cos_lat_ext = jnp.cos(lat[1:-1, 1:-1])
-        face_angle = jnp.arctan2(dlat_dx, dlon_dx * cos_lat_ext)
-        all_angle.append(face_angle)
-
-    return jnp.stack(all_angle, axis=0)
+        lo, la = face_gnomonic_to_lonlat(face, akx, aky)
+        lon_k.append(lo); lat_k.append(la)
+        lo, la = face_gnomonic_to_lonlat(face, acx, acy)
+        lon_c.append(lo); lat_c.append(la)
+    return fv3_cell_angle_from_corners(
+        jnp.stack(lon_k), jnp.stack(lat_k), jnp.stack(lon_c), jnp.stack(lat_c))
 
 
 def face_gnomonic_to_lonlat(
@@ -3014,8 +3088,6 @@ def monotone_halo_clip_context(slack: float = 0.5):
     import functools
 
     scalar_targets = [
-        "legoesm.atmosphere.dynamics.gcm.compressible_euler_cdgrid."
-        "_pad_halo_4d_module",
         "legoesm.core.operators_3d.pad_halo_4d",
         "legoesm.core.operators_cdgrid.pad_halo_4d",
         # FV3_3D iter 527: PE-side import alias.  Only the module-level
@@ -3023,15 +3095,11 @@ def monotone_halo_clip_context(slack: float = 0.5):
         # function-LOCAL alias bound inside ``fv3_hydrostatic_tendencies``
         # (primitive_eq_cdgrid.py:875) from this same module global, so
         # patching the global already reaches it.
-        "legoesm.atmosphere.dynamics.gcm.primitive_eq_cdgrid."
-        "_pad_halo_4d_module",
     ]
     vector_targets = [
         "legoesm.core.operators_cdgrid.pad_halo_vector_4d",
         "legoesm.core.operators_3d.pad_halo_vector_4d",
         # FV3_3D iter 527: PE-side import alias.
-        "legoesm.atmosphere.dynamics.gcm.primitive_eq_cdgrid."
-        "pad_halo_vector_4d",
     ]
     pad_halo_3d_targets = [
         # FV3_3D iter 513: pad_halo (3D) is used by pad_halo_pair_h2
@@ -3049,8 +3117,6 @@ def monotone_halo_clip_context(slack: float = 0.5):
         # via C-D coupling. NH residual leaks through this path.
         "legoesm.core.fv3_sw_core.pad_halo_vector",
         # FV3_3D iter 527: PE-side import alias.
-        "legoesm.atmosphere.dynamics.gcm.primitive_eq_cdgrid."
-        "pad_halo_vector",
     ]
 
     clipped_scalar = functools.partial(

@@ -33,6 +33,10 @@ class LandState(NamedTuple):
     # Present iff a P-model switch is active; ``None`` otherwise.  Appended
     # last (positional-ABI rule).
     pmodel_acclim: Any | None = None
+    # Lower-layer soil temperature [K] of the two-layer slab
+    # (``LandConfig.two_layer_soil``); ``T_soil`` is then the top layer.
+    # ``None`` for the single slab.  Same shape as ``T_soil``.
+    T_soil_low: Field | None = None
 
 
 class MultiLayerLandState(NamedTuple):
@@ -86,3 +90,32 @@ class MultiLayerLandState(NamedTuple):
     # two-leaf P-model switch (``capacity_scheme``/``g1_source``) is active;
     # ``None`` otherwise.  Appended last (positional-ABI rule).
     pmodel_acclim: Any | None = None
+    # Warm-start cache for the two-leaf canopy Newton closure: the last
+    # CONVERGED solution per column, ``(ncol, 6)``, NaN where a column has never
+    # converged (which the canopy reads as "cold start").  NOT a prognostic
+    # variable — it carries no physics, only the seed the iteration starts from
+    # (the solve's adjoint returns a zero cotangent for it).  A seed outside the
+    # physical box is discarded for a cold start (``canopy_state_admissible``),
+    # since a far-off seed can reach a spurious root.  Present iff the surface
+    # scheme is the two-leaf canopy; ``None`` otherwise, which restores the
+    # cold-start-every-step behaviour exactly.  Appended last (positional-ABI).
+    canopy_x: Any | None = None
+    # Layered snowpack (``MultiLayerLandConfig.snow_scheme == "layered"``,
+    # ``legoesm.land.snow_column``): per-layer ice and liquid mass [kg/m2],
+    # temperature [K] and density [kg/m3], ``(ncol, n_snow_layers)``, top layer
+    # first.  ``snow_depth`` stays the TOTAL pack water (sum of ice + liquid), so
+    # albedo, snow cover and the latent partition read it unchanged.  ``None``
+    # for the bulk snowpack.
+    snow_ice_layers: jax.Array | None = None
+    snow_liq_layers: jax.Array | None = None
+    snow_T_layers: jax.Array | None = None
+    snow_rho_layers: jax.Array | None = None
+    # One-layer snow thermal node temperature [K], (ncol,): the SNOW-SURFACE
+    # temperature where the column holds snow, the top-soil temperature where
+    # it does not.  Present iff ``config.thermal.snow_insulation``; ``None``
+    # (default) keeps the legacy heat-free snow bucket.  Appended last.
+    T_snow: jax.Array | None = None
+    # Intercepted canopy SNOW [kg m-2], (ncol,): CLM5 ``snocan`` (snowveg_flag
+    # ON_RAD).  Present iff ``config.canopy_snow``; ``None`` carries no store.
+    # Real mass, heat-free like the bulk snow bucket it unloads into.  Appended last.
+    W_canopy_snow: jax.Array | None = None

@@ -39,7 +39,7 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
-from legoesm.core.precision import cast_pytree
+from legoesm.core.precision import cast_pytree, finalize_to_storage
 from legoesm.core.state import (
     MPAS_SFC_DIAG_EXTRA_KEYS,
     MPAS_SFC_DIAG_MPI_UNPUBLISHED,
@@ -56,6 +56,7 @@ from legoesm.core.state import (
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.parallel.voronoi_partition import (
     BatchedHaloSchedule,
+    complete_cell_rings,
     VoronoiPartition,
     build_batched_halo_schedule,
     build_local_mesh,
@@ -73,6 +74,7 @@ from legoesm.parallel.halo_exchange_voronoi import (
 from legoesm.parallel.reductions import (
     require_mpi_stack,
     batch_allreduce_mpi,
+    broadcast_allreduce_sum,
     global_min_mpi,
     global_max_mpi,
     global_sum_mpi,
@@ -135,6 +137,9 @@ class VoronoiPartitionLayout(NamedTuple):
     # layout time; ``None`` only for layouts constructed by hand —
     # ``make_voronoi_mpi_step`` rebuilds it on demand then.
     batched_comm: BatchedHaloSchedule | None = None
+    # Halo rings with complete local stencils, MIN over ranks (set by
+    # initialize_voronoi_mpi; 0 = uncertified).
+    complete_cell_rings: int = 0
 
 
 def voronoi_partition_metrics(
@@ -209,6 +214,21 @@ def reduce_partition_metrics(local: dict) -> dict:
     out["edge_cut_total"] = int(global_sum_mpi(halo_recv))
     out["max_neighbor_ranks"] = int(global_max_mpi(neighbors))
     return out
+
+
+# Complete halo rings the MPAS flux-FCT tracer transport needs on the MPI lane:
+# the limiter factor on an owned edge reads the antidiffusive fluxes on every
+# edge of the neighbouring halo cell, whose low-order bounds take the cells
+# beyond.  MEASURED in the ENSO fork (Di Carlo, d7d10936ef; level 4, ERA5
+# start): one complete ring (halo depth 2) gave q_v off by 2.6e-8 relative
+# after one dynamics step, two (depth 3) matched serial to 5e-16.
+_FLUX_FCT_COMPLETE_RINGS = 2
+
+
+def required_halo_depth(tracer_horizontal_scheme: str) -> int:
+    """Halo depth (cell rings) the MPAS step needs: 3 for ``flux_fct`` (two
+    complete rings), else the default 2."""
+    return _FLUX_FCT_COMPLETE_RINGS + 1 if tracer_horizontal_scheme == "flux_fct" else 2
 
 
 def make_voronoi_partition_layout(
@@ -314,7 +334,7 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
     # would pass through _replace UNSLICED silently — fail loudly so
     # the scatter/gather pair is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
     if set(global_state._fields) != _expected:
         raise ValueError(
             "scatter_state_mpas_ocean: MPASOceanState schema changed "
@@ -337,6 +357,11 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
         # Prognostic TKE carry: cell-centered (nCells, nlev-1); None when the
         # prognostic TKE closure is off (none-safe — slice only when seeded).
         tke=(None if global_state.tke is None else _cell(global_state.tke)),
+        # Depth-dependent tracer step sink carries: per column, None when off.
+        accel_heat=(None if global_state.accel_heat is None
+                    else _cell(global_state.accel_heat)),
+        accel_salt=(None if global_state.accel_salt is None
+                    else _cell(global_state.accel_salt)),
     )
     return new
 
@@ -359,6 +384,10 @@ def gather_state_mpas_ocean(local_state, partition: VoronoiPartition):
         land_mask=_g(local_state.land_mask, "cell"),
         tke=(None if local_state.tke is None
              else _g(local_state.tke, "cell")),
+        accel_heat=(None if local_state.accel_heat is None
+                    else _g(local_state.accel_heat, "cell")),
+        accel_salt=(None if local_state.accel_salt is None
+                    else _g(local_state.accel_salt, "cell")),
     )
 
 
@@ -389,12 +418,14 @@ def exchange_state_mpas_ocean(local_state, layout: VoronoiPartitionLayout):
     # field would silently pass through UNEXCHANGED — fail loudly so the
     # scatter/gather/exchange triple is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
     # ``tke`` (prognostic TKE carry) is deliberately NOT exchanged: the TKE
     # closure is COLUMN-LOCAL (no lateral stencil reads the carry), halo
     # columns are seeded at scatter, and each rank advances its own columns —
     # a halo copy would be dead traffic. Revisit if TKE advection
-    # (advection_scheme != 'none') ever lands on MPAS.
+    # (advection_scheme != 'none') ever lands on MPAS.  ``accel_heat`` /
+    # ``accel_salt`` (the depth-dependent tracer step's sink) are column
+    # sums each rank adds to from its own columns; not exchanged either.
     if set(local_state._fields) != _expected:
         raise ValueError(
             "exchange_state_mpas_ocean: MPASOceanState schema changed "
@@ -469,6 +500,23 @@ class MPASOceanHaloRefresh(NamedTuple):
     cells: Callable
     both: Callable
     vertices: Callable
+    # Distributed-reduction context carried WITH the refresh so the step's
+    # reduction sites (barotropic PCG dots / mass projection, eta-floor
+    # redistribution, conservation fixer) need no transport-specific global
+    # accessor: ``owned_mask_*`` weight the local partial sums (halo rows
+    # excluded), ``global_sum(list) -> list`` is the cross-rank SUM
+    # (allreduce on the MPI lane, ``psum`` on the SPMD lane).  ``None`` keeps
+    # the historical layout-accessor / ``is_multi_process`` paths.
+    owned_mask_cells: jnp.ndarray | None = None
+    owned_mask_edges: jnp.ndarray | None = None
+    global_sum: Callable | None = None
+    # Cell rings each refresh fills (SPMD lane); ``None`` = not declared.
+    # The global-polynomial PCG preconditioner needs >= sweeps - 2.
+    halo_depth: int | None = None
+    # Halo rings (around the owned block, on EVERY rank) whose cells carry
+    # their full stencil locally — the redundant-compute budget of one
+    # ``cells`` exchange.  0 = not certified (the deep-halo PCG refuses).
+    complete_cell_rings: int = 0
 
 
 def make_mpas_ocean_halo_refresh(layout) -> MPASOceanHaloRefresh:
@@ -504,8 +552,16 @@ def make_mpas_ocean_halo_refresh(layout) -> MPASOceanHaloRefresh:
             return tuple(fields)
         return tuple(_vx.exchange_vertex_field(f) for f in fields)
 
+    def _global_sum(vals):
+        from legoesm.parallel.reductions import batch_allreduce_mpi
+        return batch_allreduce_mpi(list(vals), op="sum")
+
     return MPASOceanHaloRefresh(edges=_edges, cells=_cells, both=_both,
-                                vertices=_vertices)
+                                vertices=_vertices,
+                                owned_mask_cells=layout.owned_mask_cells,
+                                complete_cell_rings=layout.complete_cell_rings,
+                                owned_mask_edges=layout.owned_mask_edges,
+                                global_sum=_global_sum)
 
 
 def gather_voronoi_field(
@@ -634,8 +690,14 @@ def _fix_mass_mpi(
     state_old: MPASHydrostaticState,
     owned_area: jnp.ndarray,
     total_area: float,
+    sigma_coord=None,
+    water_names=None,
 ) -> MPASHydrostaticState:
-    """Global mass fixer: sum only owned cells, allreduce across ranks.
+    """Global DRY-mass fixer: sum only owned cells, allreduce across ranks.
+
+    Conserves ``∫ (p_s - g*column water) dA`` when ``sigma_coord`` is
+    given (the serial ``_fix_mass_mpas_hydro`` convention, user decision
+    2026-09-28); ``None`` keeps the legacy total-mass sum.
 
     Parameters
     ----------
@@ -655,10 +717,18 @@ def _fix_mass_mpi(
     # ``mass_old``/``mass_new`` and leave an avoidable dry-mass drift, which
     # under MPI would also break serial parity on fp32 runs.  (With
     # JAX_ENABLE_X64 off, ``float64`` falls back to float32 — same as serial.)
-    acc = jnp.float64
+    from legoesm.core.conservation import conservation_accumulator
+    acc = conservation_accumulator()
     area_acc = owned_area.astype(acc)
-    local_mass_old = jnp.sum(state_old.p_s.data.astype(acc) * area_acc)
-    local_mass_new = jnp.sum(state_new.p_s.data.astype(acc) * area_acc)
+    if sigma_coord is not None:
+        from legoesm.core.conservation import dry_surface_pressure
+        _w = {} if water_names is None else {"water_names": water_names}
+        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
+        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
+    else:
+        ps_old, ps_new = state_old.p_s.data, state_new.p_s.data
+    local_mass_old = jnp.sum(ps_old.astype(acc) * area_acc)
+    local_mass_new = jnp.sum(ps_new.astype(acc) * area_acc)
     mass_old, mass_new = batch_allreduce_mpi(
         [local_mass_old, local_mass_new], op="sum",
     )
@@ -666,6 +736,12 @@ def _fix_mass_mpi(
     # fp64 correction; the storage-precision cast at the end of ``_step``
     # returns p_s to its carry dtype (mirrors serial cast_pytree(..., "storage")).
     correction = (mass_old - mass_new) / total_area
+    if sigma_coord is not None:
+        from legoesm.core.conservation import shift_ps_keep_tracer_mass
+        ps_new, tr_new = shift_ps_keep_tracer_mass(
+            state_new.p_s.data, state_new.tracers, sigma_coord, correction)
+        return state_new._replace(p_s=state_new.p_s.replace(data=ps_new),
+                                  tracers=tr_new)
     p_s_fixed = state_new.p_s.replace(
         data=state_new.p_s.data + correction)
     return state_new._replace(p_s=p_s_fixed)
@@ -710,6 +786,9 @@ def initialize_voronoi_mpi(
         method=method, halo_depth=halo_depth,
         cell_owner=cell_owner,
     )
+    # One certificate for all ranks: the deep-halo PCG cadence must agree.
+    layout = layout._replace(complete_cell_rings=int(comm.allreduce(
+        complete_cell_rings(global_mesh, [layout.partition]), op=MPI.MIN)))
 
     logger.info(
         "Voronoi MPI init: rank=%d/%d, owned_cells=%d, halo_cells=%d, "
@@ -869,6 +948,14 @@ def make_voronoi_mpi_step(
     )
     if config is None:
         config = model.config
+    if (getattr(config, "tracer_horizontal_scheme", "advective") == "flux_fct"
+            and layout.complete_cell_rings < _FLUX_FCT_COMPLETE_RINGS):
+        raise ValueError(
+            f"flux_fct tracer transport needs {_FLUX_FCT_COMPLETE_RINGS} complete "
+            f"halo rings, this layout certifies {layout.complete_cell_rings} "
+            "(0 = not certified); build it with initialize_voronoi_mpi("
+            "halo_depth=required_halo_depth('flux_fct')), or owned-cell q "
+            "differs from serial along the partition cut")
 
     local_mesh = layout.local_mesh
     owned_mask = layout.owned_mask_cells
@@ -877,7 +964,7 @@ def make_voronoi_mpi_step(
     # class as the passed-in instance (``type(model)``) — so this substrate
     # ``parallel`` module never imports the atmosphere component yet still drives
     # the exact MPAS tendency the global model would.  ``.tendencies(state)``
-    # forwards to ``mpas_hydrostatic_tendencies(state, mesh, sigma_coord, config)``
+    # forwards to ``mpas_model_tendencies(state, mesh, sigma_coord, config)``
     # with the matching defaults (physics_tendency=None, dt=0.0).
     local_model = type(model)(local_mesh, sigma_coord, config)
     # The floors' conserving tracer clamp weights columns by THIS
@@ -906,7 +993,7 @@ def make_voronoi_mpi_step(
     # fp64 area sum to match the fp64 mass-budget numerator in _fix_mass_mpi
     # (the correction is mass_diff/total_area — a fp32 denominator would
     # silently downcast the ratio and break serial parity on fp32 runs).
-    _local_total_area = float(jnp.sum(_owned_area.astype(jnp.float64)))
+    _local_total_area = float(np.sum(np.asarray(_owned_area, dtype=np.float64)))
     try:
         from mpi4py import MPI
         _total_area_global = MPI.COMM_WORLD.allreduce(
@@ -1051,16 +1138,19 @@ def make_voronoi_mpi_step(
                 })
             return new
 
-    def _mpi_tendency_fn(state: MPASHydrostaticState) -> MPASHydrostaticState:
+    def _mpi_tendency_fn(state: MPASHydrostaticState,
+                         dt) -> MPASHydrostaticState:
         """Exchange halos then compute tendencies on local mesh.
 
         Returns a tendency-shaped ``MPASHydrostaticState`` (carrying tracer
         ADVECTION tendencies under the same tracer keys) so the pytree RK
         integrator advances moisture mass-consistently with u/T/p_s —
-        mirroring the serial ``_step_jit.dyn_tendency_fn``.
+        mirroring the serial ``_step_jit.dyn_tendency_fn``, which passes the
+        step ``dt`` too: the flux-FCT tracer limiter divides by it, so the
+        default ``dt=0.0`` made every limited tracer non-finite.
         """
         state_ex = _exchange_mpas_state(state)
-        tend = local_model.tendencies(state_ex)
+        tend = local_model.tendencies(state_ex, dt=dt)
         new = MPASHydrostaticState(
             u=state.u.replace(data=tend.du_dt.data),
             T=state.T.replace(data=tend.dT_dt.data),
@@ -1096,10 +1186,27 @@ def make_voronoi_mpi_step(
         # mixed-precision run's owned cells could diverge from serial beyond
         # the reduction-order residual, and the fp64 mass-fixer correction
         # would otherwise leave p_s in fp64 (carry-dtype instability).
+        phis_in = state.phis  # static terrain (#2704/#2766), input bytes
         state = cast_pytree(state, None, "compute")
+        # ``phis`` is static: SSP-RK stage combinations move a zero-tendency
+        # leaf by ULPs, so every stage sees the step's input terrain and the
+        # integrator's terrain output is dropped (serial #2764 pattern).
         state_new = dispatch_integrator(
-            state, _mpi_tendency_fn, dt, config.time_integrator,
-        )
+            state,
+            lambda s: _mpi_tendency_fn(s._replace(phis=state.phis), dt), dt,
+            config.time_integrator,
+        )._replace(phis=state.phis)
+        if getattr(config, "energy_fixer", False):
+            # Dycore energy fixer, mirroring the serial ``_step_jit`` (F15):
+            # owned cells + one allreduce-SUM (AD-safe).  The cell KE reads
+            # every edge of an owned cell, so both states get a fresh halo.
+            from legoesm.core.conservation import voronoi_energy_fixer_dT
+            _dT_fix = voronoi_energy_fixer_dT(
+                _exchange_mpas_state(state), _exchange_mpas_state(state_new),
+                local_mesh, sigma_coord, _owned_area, sum_fn=global_sum_mpi)
+            state_new = state_new._replace(T=state_new.T.replace(
+                data=state_new.T.data
+                + _dT_fix.astype(state_new.T.data.dtype)))
 
         # Operator-split physics: evaluate ONCE on the post-dynamics state and
         # apply forward over dt (state += dt * tendency).  Mirrors the serial
@@ -1117,11 +1224,17 @@ def make_voronoi_mpi_step(
         # ocean/land was forced with zero surface flux (the serial path exported
         # it, the MPI bypass did not).
         sfc_diag = (None, None, None)
+        # Budget-ledger stage references (#1311, #2171): name bindings only;
+        # the snapshots are built at the end iff the physics carried rows.
+        _state_postdyn = state_new
+        _led_phys_rows = None
         if physics_fn is not None:
             # Column-local physics needs no neighbor cells -> skip the exchange.
             state_phys_in = (
                 state_new if _phys_col_local
                 else _exchange_mpas_state(state_new))
+            from legoesm.core.state import with_dyn_tendencies
+            phys_state = with_dyn_tendencies(phys_state, state, state_new, dt)
             _pr = physics_fn(
                 state_phys_in, local_mesh, sigma_coord,
                 phys_state=phys_state, forcing=forcing,
@@ -1133,6 +1246,7 @@ def make_voronoi_mpi_step(
                 _pt, phys_state_out = _pr[0], _pr[1]
             else:
                 _pt = _pr
+            _led_phys_rows = getattr(_pt, "ledger_rows", None)
             _sw_sfc = getattr(_pt, "sw_net_sfc", None)
             _lw_sfc = getattr(_pt, "lw_net_sfc", None)
             _pr_sfc = getattr(_pt, "precip", None)
@@ -1153,27 +1267,27 @@ def make_voronoi_mpi_step(
                     or _pr_sfc is not None
                     or any(_e is not None for _e in _extras)):
                 sfc_diag = (_sw_sfc, _lw_sfc, _pr_sfc) + _extras
+            _ps_phys = state_phys_in.p_s.data + dt * _pt.dp_s_dt.data
+            _tr_phys = state_phys_in.tracers
+            if (state_phys_in.tracers is not None
+                    and _pt.tracer_tendencies is not None):
+                # water tendencies carry their mass (mirrors the serial
+                # _step_jit; shared helper)
+                from legoesm.core.conservation import apply_physics_water_mass
+                _tr_phys, _ps_phys = apply_physics_water_mass(
+                    state_phys_in.tracers, _pt.tracer_tendencies, _ps_phys,
+                    sigma_coord, dt,
+                    water_names=("q_v",) + tuple(config.condensate_species))
             state_new = MPASHydrostaticState(
                 u=state_phys_in.u.replace(
                     data=state_phys_in.u.data + dt * _pt.du_dt.data),
                 T=state_phys_in.T.replace(
                     data=state_phys_in.T.data + dt * _pt.dT_dt.data),
-                p_s=state_phys_in.p_s.replace(
-                    data=state_phys_in.p_s.data + dt * _pt.dp_s_dt.data),
+                p_s=state_phys_in.p_s.replace(data=_ps_phys),
                 phis=state_new.phis,
                 v=state_new.v,
-                tracers=state_phys_in.tracers,
+                tracers=_tr_phys,
             )
-            if (state_new.tracers is not None
-                    and _pt.tracer_tendencies is not None):
-                state_new = state_new._replace(tracers={
-                    k: (state_new.tracers[k].replace(
-                            data=state_new.tracers[k].data
-                            + dt * _pt.tracer_tendencies[k].data)
-                        if k in _pt.tracer_tendencies
-                        else state_new.tracers[k])
-                    for k in state_new.tracers
-                })
 
         # Global mass fixer BEFORE the floors, mirroring the serial ordering
         # (codex 2026-07-26 round 2, finding 5): the fixer touches ONLY p_s
@@ -1183,13 +1297,31 @@ def make_voronoi_mpi_step(
         # finalised first, the clamp conserves against the final p_s exactly.
         # (Owned cells + allreduce — correct under the cell partition, unlike
         # the model's internal fixer which would double-count halo cells.)
+        _state_postphys = state_new
         if config.fix_mass:
+            _pre_mf = state_new
             state_new = _fix_mass_mpi(
                 state_new, state, _owned_area, _total_area_global,
+                sigma_coord=sigma_coord,
+                water_names=("q_v",) + tuple(config.condensate_species),
             )
+            if getattr(config, "energy_fixer", False):
+                # The mass fixer sits outside the energy window: return the
+                # energy its p_s shift changed as heat [K, +warming] (serial
+                # ``_step_jit`` mirror, F15 V8).  It leaves u untouched, so one
+                # halo refresh serves both states' cell KE.  (The helper was
+                # imported above under the same static energy_fixer branch.)
+                _pre_x = _exchange_mpas_state(_pre_mf)
+                _dT_mf = voronoi_energy_fixer_dT(
+                    _pre_x, state_new._replace(u=_pre_x.u), local_mesh,
+                    sigma_coord, _owned_area, sum_fn=global_sum_mpi)
+                state_new = state_new._replace(T=state_new.T.replace(
+                    data=state_new.T.data
+                    + _dT_mf.astype(state_new.T.data.dtype)))
 
         # Floors: temperature and tracer non-negativity (advection is not
         # positive-definite; clamp before tracers feed saturation).
+        _state_postfix = state_new
         if config.T_min > 0:
             T_clipped = jnp.maximum(state_new.T.data, config.T_min)
             state_new = state_new._replace(
@@ -1206,18 +1338,14 @@ def make_voronoi_mpi_step(
             # decomposition-independent; owned-mask weighting keeps halo cells
             # out of the budget exactly like the mass fixer.  dp = TRUE layer
             # mass (post-mass-fix p_s; non-positive dp zero-weighted).
-            from legoesm.core.conservation import (
-                apply_water_positivity, broadcast_allreduce_sum,
-            )
+            from legoesm.core.conservation import apply_water_positivity
             _ph = sigma_coord.pressure_at_half(state_new.p_s.data)
             _dp = jnp.maximum(_ph[..., 1:] - _ph[..., :-1], 0.0)
             _owned = layout.owned_mask_cells[:, None]
 
             def _mpi_owned_sum(x, _o=_owned):
-                # BROADCAST-allreduce, NOT identity-VJP global_sum_mpi: the
-                # summed scalar broadcasts into every rank's rescale factor, so
-                # the correct transpose is allreduce(SUM) of the cotangent (the
-                # #811 flux-form scale lesson; codex 2026-07-28 round 2).
+                # The summed scalar feeds every rank's rescale factor, so the
+                # backward pass must allreduce the cotangent (#811, #1814).
                 return broadcast_allreduce_sum(
                     jnp.sum(jnp.where(_o, x, 0.0)))
 
@@ -1229,13 +1357,47 @@ def make_voronoi_mpi_step(
                     config, "conservative_tracer_clamp", False),
                 energy_consistent=getattr(
                     config, "energy_consistent_moisture_clip", False),
-                sum_fn=_mpi_owned_sum)
+                area=_owned_area,
+                # GLOBAL mean cell area as the (partition-independent) scale
+                area_ref=_total_area_global / layout.partition.nCells_global,
+                sum_fn=_mpi_owned_sum,
+                # column local, so identical on every decomposition
+                condensate_from_vapour=getattr(
+                    config, "positivity_condensate_from_vapour", True),
+                condensate=config.condensate_species)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
         # (mass fixer moved above the floors — codex round-2 finding 5.)
 
-        return cast_pytree(state_new, None, "storage"), phys_state_out, sfc_diag
+        # #1675: ``cast_pytree`` skips DOWNCASTS, so in ``mixed`` it never
+        # rounded the mass fixer's float64 back out of the bulk state.
+        # ``finalize_to_storage`` does, and keeps ``p_s`` at the accumulate
+        # dtype (the exact mass correction is load-bearing). No-op wherever
+        # storage == accumulate, i.e. every mode except mixed.
+        # Per-column ledger (#2171): column-local, so the rank's rows equal
+        # the serial rows of its cells (halo rows ride along; the writer
+        # gathers the owned ones).  No filter sits between physics and the
+        # fixer on this lane, so post-physics doubles as pre-fixer.
+        _led_step = None
+        if _led_phys_rows is not None:
+            from legoesm.diagnostics.process_ledger import (
+                step_ledger_from_stages,
+            )
+            _led_step = step_ledger_from_stages(
+                _led_phys_rows,
+                (state, _state_postdyn, _state_postphys, _state_postphys,
+                 _state_postfix, state_new),
+                sigma_coord.dsigma, dt,
+                level_weight=getattr(config, "budget_ledger_level_weight",
+                                     None),
+                layer_dp=sigma_coord.layer_thickness_dp)
+
+        # #2766: the returned terrain IS the input terrain, bit for bit.
+        return (finalize_to_storage(
+                    cast_pytree(state_new, None, "storage"))._replace(
+                        phis=phis_in),
+                phys_state_out, sfc_diag, _led_step)
 
     logger.info(
         "Voronoi MPI step ready: rank=%d/%d, %d owned cells, %d local cells",
@@ -1257,8 +1419,12 @@ def make_voronoi_mpi_step(
             refuse_unthreaded_stateful_physics(
                 physics_fn, phys_state,
                 where="make_voronoi_mpi_step(return_phys_state=True)")
-            _state_out, _phys_out, _sfc = _step(state, dt, forcing, phys_state)
-            # Publish the surface-flux diagnostic on the model so ``_run_mpas``
+            _state_out, _phys_out, _sfc, _led = _step(
+                state, dt, forcing, phys_state)
+            # Same eager-only side channel as the serial model (gh-417).
+            if _led is None or not isinstance(_led, jax.core.Tracer):
+                model._step_ledger = _led
+            # Publish the surface-flux diagnostic on the model so ``_run_column``
             # stashes it into ``_carry_aux`` for the coupler — the coupled
             # MPI-voronoi path otherwise forced the ocean/land with zero surface
             # flux.  Guard against stashing a Tracer (an outer jit/scan/grad would

@@ -30,8 +30,11 @@ Hydrostatic base state ``(θ0, π0, ρ0)`` per LEX (``dπ0/dz=−g/(Cp θ0)``,
 
 Moisture / lego
 ---------------
-``cfg.moist`` switches the buoyancy to the density potential temperature
-``θ_ρ=θ·(1+reps·q_v)/(1+q_v)`` using tracer slot 0 (``q_v``). Water tracers (standard
+Moisture enters the buoyancy and the Poisson weighting through the density
+potential temperature ``θ_ρ=θ·(1+reps·q_v)/(1+q_t)`` (``q_v`` slot 0, ``q_t`` = vapour +
+the condensate slots 1-5 carried; LEX's vapour-only form when no condensate is
+carried).  ``cfg.moist=None`` (default, user rule "moisture always enters buoyancy")
+is moist whenever ``n_tracers >= 1``; an explicit ``False`` declares the tracers passive. Water tracers (standard
 microphysics slot layout ``[0]=q_v,[1]=q_c,…``) are transported by the same shared scalar
 operator, so any microphysics scheme swaps in unchanged via the existing factory (latent
 heating enters ``θ`` through the physics hook — wired with the moist cases). Dry runs
@@ -45,18 +48,24 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import math
+
 import jax
 import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.les import plane_fd_advection as _adv
+from legoesm.atmosphere.dynamics.les.plane_operators import horizontal_laplacian
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
 from legoesm.atmosphere.dynamics.les.spectral_les_plane import most_surface_flux
-from legoesm.atmosphere.physics.turbulence.vreman import vreman_nu_t
+from legoesm.core.sponge import sponge_profile, validate_sponge_shape
+from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
+from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
+from legoesm.atmosphere.physics.turbulence.vreman import (
+    VREMAN_BBETA_GUARD_WIDTH, vreman_nu_t)
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2
 
 _AY, _AX, _AZ = 0, 1, 2
-_REPS = constants.R_v / constants.R_d            # 1/epsilon ≈ 1.608
 _SGS = ("none", "smagorinsky", "vreman", "lasd")
 _SURFACE = ("free", "flux", "most_cooling")
 
@@ -77,7 +86,8 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  spectral core; "central" needs a 2Δ de-noiser, see
     #                                  momentum_shapiro_coeff). None ⇒ FOLLOW `scheme`
     #                                  (bit-identical to before this field existed).
-    moist: bool = False              # θ_ρ buoyancy from tracer slot 0 (q_v)
+    moist: bool | None = None        # θ_ρ buoyancy from the water slots; None ⇒ moist
+    #                                  iff n_tracers>=1 (user rule); False ⇒ tracers passive
     n_tracers: int = 0               # water-tracer slots (0 ⇒ dry)
     poisson_tol: float = 1e-6
     poisson_atol: float = 1e-10
@@ -89,6 +99,9 @@ class PseudoIncompressibleConfig(NamedTuple):
     sgs: str = "none"                # SGS closure: "none"|"smagorinsky"|"vreman"|"lasd"
     c_s: float = 0.16                # Smagorinsky constant
     c_vreman: float = 0.07           # Vreman constant (≈2.5 C_s²)
+    vreman_bbeta_guard_width: float = VREMAN_BBETA_GUARD_WIDTH  # Vreman zero-guard
+    #                                 smoothstep half-width [m^4/s^4] (RULE 5 smooth
+    #                                 default 1e-13; 0.0 = the author's hard switch)
     cs_max: float = 1.0              # upper clip on the LASD dynamic C_s² (oracle mask)
     pr_sgs: float = 1.0              # SGS Prandtl number (K_h = ν_t/Pr)
     nu_floor: float = 0.0            # background eddy-viscosity floor [m²/s] — keeps a
@@ -135,6 +148,20 @@ class PseudoIncompressibleConfig(NamedTuple):
     sfc_theta_flux: float = 0.0      # prescribed kinematic heat flux ⟨w'θ'⟩₀ [K m/s]
     sfc_qv_flux: float = 0.0         # prescribed kinematic moisture flux ⟨w'q_v'⟩₀ [m/s]
     #                                  into tracer slot 0 (BOMEX LHF). 0 ⇒ off.
+    most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the smooth
+    #                                  |zeta| cap at 10 (most_cooling surface); 0 = hard clip.
+    # --- OPT-IN top sponge (SAM damping.f90; legoesm.core.sponge) ----------
+    # Same names/meaning as CompressibleEulerConfig. sponge_coeff = rate scale
+    # [1/s] (the lid rate for sin2), 0 => OFF (bit-identical); sponge_width [m] from the
+    # lid; sponge_profile_shape "sin2" | "sam_rational" (SAM's
+    # coeff*zzz/(1+zzz)). As SAM 6.11 damping.f90: u, v relax to their
+    # PLANAR MEAN (diagnose.f90 u0/v0; the mean wind is kept), w to 0;
+    # theta and moisture are NOT damped (commented out in SAM).
+    # sponge_w_only damps w alone.
+    sponge_coeff: float = 0.0
+    sponge_width: float = 0.0
+    sponge_profile_shape: str = "sin2"
+    sponge_w_only: bool = False
 
 
 class PseudoIncompressibleForcing(NamedTuple):
@@ -198,6 +225,10 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
                          f"got {cfg.momentum_shapiro_order!r}.")
     if not isinstance(cfg.shapiro_order, int) or cfg.shapiro_order < 1:
         raise ValueError(f"shapiro_order must be an int >= 1, got {cfg.shapiro_order!r}.")
+    validate_sponge_shape(cfg.sponge_profile_shape)
+    if not math.isfinite(cfg.sponge_coeff) or cfg.sponge_coeff < 0.0 or (cfg.sponge_coeff > 0.0 and not 0.0 < cfg.sponge_width <= cfg.Lz):
+        raise ValueError(f"sponge_coeff must be >= 0 and, when on, 0 < sponge_width <= Lz; "
+                         f"got {cfg.sponge_coeff}, {cfg.sponge_width}")
     nz = cfg.nz
     dx, dy, dz = cfg.Lx / cfg.nx, cfg.Ly / cfg.ny, cfg.Lz / nz
     z_c = (jnp.arange(nz, dtype=dtype) + 0.5) * dz
@@ -216,11 +247,26 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
 # --------------------------------------------------------------------------- #
 # Buoyancy + variable Poisson coefficient                                     #
 # --------------------------------------------------------------------------- #
+def is_moist(cfg) -> bool:
+    """Whether the run's water enters the dynamics: ``cfg.moist`` when set,
+    else (None, the default) whenever it carries water tracers."""
+    return bool(cfg.moist) if cfg.moist is not None else cfg.n_tracers >= 1
+
+
 def _theta_rho(theta, tracers, cfg):
-    """Density potential temperature θ_ρ = θ·(1+reps·q_v)/(1+q_v) (θ when dry)."""
-    if cfg.moist and tracers is not None:
-        qv = tracers[..., 0]
-        return theta * (1.0 + _REPS * qv) / (1.0 + qv)
+    """Density potential temperature ``θ_ρ = θ·(1+reps·q_v)/(1+q_t)`` (θ when
+    dry); ``q_t = q_v`` + the condensate slots 1-5 the state carries (slots
+    >= 6 are numbers).  Vapour-only (no condensate slot) is LEX's form."""
+    n_state = 0 if tracers is None else tracers.shape[-1]
+    if n_state != cfg.n_tracers:
+        raise ValueError(f"state carries {n_state} tracer slots, config "
+                         f"n_tracers={cfg.n_tracers}")
+    if is_moist(cfg):
+        if n_state < 1:
+            raise ValueError("moist=True needs the vapour tracer slot 0")
+        # the shared MPAS dry-density form theta_m / (1 + q_t) (slot 0 vapour,
+        # 1-5 condensate), bit for bit the former inline copy
+        return moist_theta_factors(theta, tracers, 0, (1, 2, 3, 4, 5), density="dry")[1]
     return theta
 
 
@@ -333,9 +379,7 @@ def _ddy_c(f, dy):
 def _hlap(f, g: PseudoIncompressibleGrid):
     """Horizontal 5-point Laplacian ∇²_h f on periodic x,y (roll). Vertical untouched,
     so it applies unchanged to centre fields (…,nz) and z-face w (…,nz+1)."""
-    d2x = (jnp.roll(f, -1, axis=_AX) - 2.0 * f + jnp.roll(f, 1, axis=_AX)) / g.dx ** 2
-    d2y = (jnp.roll(f, -1, axis=_AY) - 2.0 * f + jnp.roll(f, 1, axis=_AY)) / g.dy ** 2
-    return d2x + d2y
+    return horizontal_laplacian(f, g.dx, g.dy, x_axis=_AX, y_axis=_AY)
 
 
 def _hyperdiff(f, g: PseudoIncompressibleGrid):
@@ -396,7 +440,8 @@ def eddy_viscosity(uc, vc, wc, g: PseudoIncompressibleGrid):
     a11, a12, a13, a21, a22, a23, a31, a32, a33 = _velocity_gradients(uc, vc, wc, g)
     if cfg.sgs == "vreman":
         return vreman_nu_t(a11, a12, a13, a21, a22, a23, a31, a32, a33,
-                           g.dx, g.dy, g.dz, cfg.c_vreman, nu_floor=cfg.nu_floor)
+                           g.dx, g.dy, g.dz, cfg.c_vreman, nu_floor=cfg.nu_floor,
+                           bbeta_guard_width=cfg.vreman_bbeta_guard_width)
     # shared strain + |S| for the Smagorinsky family (smagorinsky, lasd)
     s11, s22, s33 = a11, a22, a33
     s12 = 0.5 * (a12 + a21); s13 = 0.5 * (a13 + a31); s23 = 0.5 * (a23 + a32)
@@ -501,7 +546,8 @@ def _surface_state(u, v, theta, g: PseudoIncompressibleGrid, forcing, sfc_means=
         spd_mean = jnp.mean(jnp.sqrt(uc[..., 0] ** 2 + vc[..., 0] ** 2 + 1e-12))
         th1_mean = jnp.mean(theta[..., 0])
     _us, _ths, q0, cd_eff = most_surface_flux(
-        spd_mean, th1_mean, forcing.t_sfc, g.z_c[0], cfg.z0, cfg.theta_ref0)
+        spd_mean, th1_mean, forcing.t_sfc, g.z_c[0], cfg.z0, cfg.theta_ref0,
+        zeta_cap_width=cfg.most_zeta_cap_width)
     return q0, cd_eff
 
 
@@ -587,6 +633,21 @@ def tendencies(u, v, w, theta, tracers, g: PseudoIncompressibleGrid, forcing=Non
         aw = aw + _hyperdiff(w, g); ath = ath + _hyperdiff(theta, g)
         if has_tracers:
             atr = atr + _hyperdiff(tracers, g)
+    # Opt-in SAM top sponge (SAM 6.11 damping.f90: u, v -> planar mean, w -> 0;
+    # theta/moisture undamped). coeff=0 => no-op, default path unchanged.
+    if cfg.sponge_coeff > 0.0:
+        if sfc_means is not None:
+            raise NotImplementedError(
+                "top sponge on the MPI path needs GLOBAL planar means of u, v "
+                "(not wired); run the sponge serial or add the means")
+        r_c = sponge_profile(g.z_c, g.z_f[-1], cfg.sponge_width, cfg.sponge_coeff,
+                             shape=cfg.sponge_profile_shape)
+        r_f = sponge_profile(g.z_f, g.z_f[-1], cfg.sponge_width, cfg.sponge_coeff,
+                             shape=cfg.sponge_profile_shape)
+        aw = aw - r_f * w
+        if not cfg.sponge_w_only:
+            pm = lambda f: jnp.mean(f, axis=(0, 1), keepdims=True)  # noqa: E731
+            au = au - r_c * (u - pm(u)); av = av - r_c * (v - pm(v))
     # re-zero w walls (covers buoyancy + any hyperdiff contribution; w=0 there anyway)
     aw = aw.at[..., 0].set(0.0).at[..., -1].set(0.0)
     return au, av, aw, ath, atr
@@ -621,9 +682,9 @@ def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
 
     The latent heating enters θ through the reference Exner; total water is conserved by
     the scheme. Requires ``cfg.moist`` + enough ``n_tracers`` for the chosen scheme."""
-    if not g.cfg.moist or g.cfg.n_tracers < 1:
+    if not is_moist(g.cfg) or g.cfg.n_tracers < 1:
         raise ValueError(
-            "make_microphysics requires cfg.moist=True and n_tracers>=1 (the standard "
+            "make_microphysics requires a moist run (cfg.moist None/True) and n_tracers>=1 (the standard "
             f"q_v,... slot layout); got moist={g.cfg.moist}, n_tracers={g.cfg.n_tracers}.")
     from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
         make_anelastic_reference, make_les_microphysics_fn)

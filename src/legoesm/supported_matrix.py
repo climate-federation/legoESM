@@ -43,23 +43,6 @@ class SolverEntry(NamedTuple):
 # =====================================================================
 
 ATMOSPHERE_MATRIX: tuple[SolverEntry, ...] = (
-    # -- Cubed-sphere C-D grid (FV3-style) --
-    SolverEntry(
-        "atmosphere", "shallow_water", "cubed_sphere_cdgrid",
-        "cdgrid_shallow_water", "CDGridShallowWaterModel",
-        "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid",
-    ),
-    SolverEntry(
-        "atmosphere", "hydrostatic", "cubed_sphere_cdgrid",
-        "cdgrid_primitive_equations", "CDGridPrimitiveEquationModel",
-        "legoesm.atmosphere.dynamics.gcm.primitive_eq_cdgrid",
-    ),
-    SolverEntry(
-        "atmosphere", "nonhydrostatic", "cubed_sphere_cdgrid",
-        "cdgrid_compressible_euler", "CDGridCompressibleEulerModel",
-        "legoesm.atmosphere.dynamics.gcm.compressible_euler_cdgrid",
-    ),
-
     # -- Spectral (Gaussian grid) --
     SolverEntry(
         "atmosphere", "shallow_water", "spectral_gaussian",
@@ -70,6 +53,11 @@ ATMOSPHERE_MATRIX: tuple[SolverEntry, ...] = (
         "atmosphere", "hydrostatic", "spectral_gaussian",
         "spectral_primitive_equations", "SpectralPrimitiveEquationModel",
         "legoesm.atmosphere.dynamics.gcm.spectral_pe",
+    ),
+    SolverEntry(
+        "atmosphere", "hydrostatic", "speedy_gaussian",
+        "speedy_primitive_equations", "SpeedyPrimitiveEquationModel",
+        "legoesm.atmosphere.dynamics.gcm.speedy_pe",
     ),
     SolverEntry(
         "atmosphere", "nonhydrostatic", "spectral_gaussian",
@@ -99,6 +87,12 @@ ATMOSPHERE_MATRIX: tuple[SolverEntry, ...] = (
         "atmosphere", "nonhydrostatic", "mpas",
         "mpas_compressible_euler", "MPASCompressibleEulerModel",
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas",
+    ),
+    # -- ICON nonhydrostatic: triangular C-grid on the icosahedral (SCVT-dual) mesh --
+    SolverEntry(
+        "atmosphere", "nonhydrostatic", "icon",
+        "icon_nh", "ICONNonhydrostaticModel",
+        "legoesm.atmosphere.dynamics.gcm.icon_nh",
     ),
 
     # -- FV3 six-face duo cube (certified fv_dynamics JAX lane) --
@@ -210,15 +204,6 @@ SUPPORTED_MATRIX = ATMOSPHERE_MATRIX + OCEAN_MATRIX
 
 #: Flat solver names that are aliases.
 ATMOSPHERE_DEPRECATED_SOLVER_NAMES: dict[str, str] = {
-    "shallow_water": "cdgrid_shallow_water",
-    "primitive_equations": "cdgrid_primitive_equations",
-    "compressible_euler": "cdgrid_compressible_euler",
-    "fv_shallow_water": "cdgrid_shallow_water",
-    "fv_primitive_equations": "cdgrid_primitive_equations",
-    "fv_compressible_euler": "cdgrid_compressible_euler",
-    "cgrid_shallow_water": "cdgrid_shallow_water",
-    "cgrid_primitive_equations": "cdgrid_primitive_equations",
-    "cgrid_compressible_euler": "cdgrid_compressible_euler",
 }
 
 

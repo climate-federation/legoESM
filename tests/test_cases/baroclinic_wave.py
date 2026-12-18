@@ -1,7 +1,11 @@
 """Baroclinic wave test case for all grid types (DCMIP 2016).
 
-Implements the Jablonowski-Williamson baroclinic instability test, the
-gold-standard benchmark for hydrostatic dynamical cores.
+Implements the dry baroclinic-wave test of Ullrich, Melvin, Jablonowski &
+Staniforth (2014), as specified in the DCMIP-2016 test-case document
+(Sect. 1, dry, shallow atmosphere, X = 1).  This is NOT the
+Jablonowski & Williamson (2006) / DCMIP 2008 test (eta-based winds with a
+35 m/s jet, T0 = 288 K, a non-zero surface geopotential and a perturbation
+at all heights); it is the later, height-based balanced state.
 
 The test has two components:
 
@@ -19,18 +23,17 @@ then mapped to sigma levels by inverting p(z) via bisection.
 
 Supported grids: cubed-sphere, lat-lon, MPAS Voronoi, spectral (Gaussian).
 
-Expected results (C48, 26 levels, 10 days with perturbation):
-- Subtropical jet ~35 m/s at ~250 hPa
-- Wave packet develops in Northern Hemisphere midlatitudes
-- 850 hPa relative vorticity shows frontal features (~1e-4 s^-1)
-- Surface pressure minimum drops to ~960 hPa by day 9
+Initial jet: the analytic state's maximum lies near 45 N, eta ~0.25; the
+initial max|V| measured on the C36 duo matrix row is 27.99 m/s.
 
 References
 ----------
-- Jablonowski, C., & Williamson, D. L. (2006). A baroclinic instability
-  test case for atmospheric model dynamical cores. QJRMS, 132, 2943-2975.
-- Ullrich, P. A., et al. (2016). DCMIP2016 Test Case Document.
-  https://github.com/ClimateGlobalChange/DCMIP2016
+- Ullrich, P. A., Melvin, T., Jablonowski, C., & Staniforth, A. (2014).
+  A proposed baroclinic wave test case for deep- and shallow-atmosphere
+  dynamical cores. QJRMS, 140, 1590-1602.
+- Ullrich, P. A., Jablonowski, C., et al. (2016). DCMIP-2016 Test Case
+  Document, Sect. 1 (perturbation: Eqs. 14-15).
+- (Related, different test: Jablonowski & Williamson 2006, QJRMS 132.)
 """
 
 from __future__ import annotations
@@ -390,10 +393,10 @@ def baroclinic_wave_init(
         # Same RH-tapered q_v init as baroclinic_wave_init_mpas / _spectral:
         # q_v = rh · q_sat(T, p) · σ², capped at saturation; q_c=q_r=0.
         # Sigma coordinate ⇒ p_full = p_s · σ_full.
-        from legoesm.thermo import saturation_mixing_ratio
+        from legoesm.thermo import saturation_specific_humidity
 
         p_full = p_s[..., None] * sigma_full[None, None, None, :]  # (6,n,n,nlev)
-        q_sat = saturation_mixing_ratio(T_3d, p_full)
+        q_sat = saturation_specific_humidity(T_3d, p_full)
         q_v_data = jnp.minimum(
             rh_init * q_sat * sigma_full[None, None, None, :] ** 2, q_sat)
         q_zero = jnp.zeros((6, n, n, nlev))
@@ -468,10 +471,10 @@ def baroclinic_wave_init_latlon(
     if moist:
         # Same RH-tapered q_v init as baroclinic_wave_init / _mpas / _spectral:
         # q_v = rh · q_sat(T, p) · σ², capped at saturation; q_c=q_r=0.
-        from legoesm.thermo import saturation_mixing_ratio
+        from legoesm.thermo import saturation_specific_humidity
 
         p_full = p_s[..., None] * sigma_full[None, None, :]  # (n_lat,n_lon,nlev)
-        q_sat = saturation_mixing_ratio(T_3d, p_full)
+        q_sat = saturation_specific_humidity(T_3d, p_full)
         q_v_data = jnp.minimum(
             rh_init * q_sat * sigma_full[None, None, :] ** 2, q_sat)
         q_zero = jnp.zeros((n_lat, n_lon, nlev))
@@ -503,7 +506,7 @@ def baroclinic_wave_init_mpas(
     moist: bool = False,
     rh_init: float = 0.7,
 ):
-    """Initialize Jablonowski-Williamson baroclinic wave on MPAS mesh.
+    """Initialize the DCMIP-2016 (Ullrich 2014) baroclinic wave on MPAS.
 
     Uses the same DCMIP 2016 analytic solution as the cubed-sphere and
     spectral initializations, ensuring identical balanced states across
@@ -583,10 +586,10 @@ def baroclinic_wave_init_mpas(
         # all-grid moist initialization): q_v = rh · q_sat(T, p) · σ²,
         # capped at saturation; q_c = q_r = 0.  Sigma coordinate ⇒
         # p_full = p_s · σ_full.
-        from legoesm.thermo import saturation_mixing_ratio
+        from legoesm.thermo import saturation_specific_humidity
 
         p_full = p_s_data[:, None] * sigma_full[None, :]  # (nCells, nlev)
-        q_sat = saturation_mixing_ratio(T_data, p_full)
+        q_sat = saturation_specific_humidity(T_data, p_full)
         q_v_data = jnp.minimum(rh_init * q_sat * sigma_full[None, :] ** 2, q_sat)
         q_zero = jnp.zeros((nCells, nlev))
         tracers = {
@@ -618,9 +621,9 @@ def baroclinic_wave_init_spectral(
     moist: bool = False,
     rh_init: float = 0.7,
 ):
-    """Initialize Jablonowski-Williamson baroclinic wave in spectral space.
+    """Initialize the DCMIP-2016 (Ullrich 2014) baroclinic wave in spectral space.
 
-    Evaluates the analytic JW06 balanced state on Gaussian grid points,
+    Evaluates the analytic Ullrich (2014) balanced state on Gaussian points,
     then transforms u,v -> vorticity/divergence via spectral analysis.
 
     Parameters
@@ -723,7 +726,7 @@ def baroclinic_wave_init_spectral(
     # Temperature to spectral
     T_hat = sh_analysis_3d(grid, T_jax)
 
-    # Uniform surface pressure (no topography for JW06)
+    # Uniform surface pressure (flat, DCMIP-2016 baroclinic wave)
     lnps_grid = jnp.full(
         (n_lat, n_lon), jnp.log(P0), dtype=jnp.float64,
     )
@@ -742,10 +745,10 @@ def baroclinic_wave_init_spectral(
     # condensation/precipitation. p is hydrostatic on the uniform p_s=P0 column.
     tracers = None
     if moist:
-        from legoesm.thermo import saturation_mixing_ratio
+        from legoesm.thermo import saturation_specific_humidity
 
         p_full = jnp.asarray(sigma_full, dtype=jnp.float64)[None, None, :] * P0
-        q_sat = saturation_mixing_ratio(T_jax, p_full)
+        q_sat = saturation_specific_humidity(T_jax, p_full)
         sigma2 = jnp.asarray(sigma_full, dtype=jnp.float64)[None, None, :] ** 2
         q_v_data = jnp.minimum(rh_init * q_sat * sigma2, q_sat)
         q_zero = jnp.zeros_like(q_v_data)
@@ -879,7 +882,7 @@ def build_sharded_baroclinic_wave_state_mpas(
 
     tracers = None
     if moist:
-        from legoesm.thermo import saturation_mixing_ratio
+        from legoesm.thermo import saturation_specific_humidity
 
         def _qv_cb(idx):
             # Same expression as the global builder, on the cell slice:
@@ -888,7 +891,7 @@ def build_sharded_baroclinic_wave_state_mpas(
             T_blk = _T_cb(idx)
             ps_blk = _ps_cb(idx)
             p_full = ps_blk[:, None] * sigma_full[None, :]
-            q_sat = saturation_mixing_ratio(T_blk, p_full)
+            q_sat = saturation_specific_humidity(T_blk, p_full)
             return jnp.minimum(
                 rh_init * q_sat * sigma_full[None, :] ** 2, q_sat)
 

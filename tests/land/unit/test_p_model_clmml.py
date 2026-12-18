@@ -48,7 +48,6 @@ def test_backend_injection_points_exist():
 
 
 def test_interface_guards():
-    import jax.numpy as jnp
     from legoesm.land.canopy import clm_ml_interface as iface
     sig = inspect.signature(iface.compute_clm_ml_canopy_fluxes)
     for nm in ("vcmax25_col_jax", "g1_med_col_jax", "jv_ratio_col_jax",

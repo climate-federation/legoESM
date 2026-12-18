@@ -1,5 +1,15 @@
 # Derecho scaling: CPU node vs A100, strong scaling
 
+> The mixed-grid Nature-figure ladders and their submit wrapper were retired
+> with the legacy cubed-sphere atmosphere benchmarks. There is no unchanged
+> duo replacement for their cube arms. Historical receipts remain readable by
+> `scripts/plot/plot_nature_scaling.py`.
+>
+> **Since #2777 every cubed-sphere command below is refused** (`submit_scaling.sh
+> ... cubed-sphere` and `cube_scaling_{cpu,gpu}.sh` exit 1): the legacy cube
+> core is retired. Benchmark FV3 duo with `scripts/bench/bench_fv3_duo_spmd_scaling.py`.
+
+
 **The single supported way to test legoESM scaling on NCAR Derecho.** It runs a
 strong-scaling sweep on BOTH backends — CPU MPI ranks 1→128 (128-core EPYC,
 `main` queue) and GPU A100 — single node (1→4) or multi-node via `NODES`

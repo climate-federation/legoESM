@@ -781,7 +781,7 @@ class TestRRTMGP:
         cloud_path = jnp.full((ncol, 1, nlev), 1e-3)
         cloud_reff = jnp.full((ncol, 1, nlev), 1e-5)
         with pytest.raises(ValueError, match="include_clouds=False"):
-            solver.optics_lib.compute_lw_optical_properties(
+            solver.optics_lib.with_all_gpts(True, p, T, mol, None).compute_lw_optical_properties(
                 p, T, mol, igpt=jnp.array(0),
                 cloud_path_liq=cloud_path,
                 cloud_r_eff_liq=cloud_reff,
@@ -897,6 +897,27 @@ class TestRRTMGP:
         # Same change to *unrelated* field (gas file path) must NOT
         # collide with these — optics_cache_key still differentiates.
         assert RRTMGP._instance_cache_key(base._replace(co2_ppmv=base.co2_ppmv + 1.0)) != base_key
+
+    def test_minor_halogens_configurable_default_unchanged(self):
+        """HCFC-22 / CCl4 / CF4 reach the RRTMGP gas table from the config;
+        the defaults give the former hard-coded mole fractions bit for bit
+        (the table is their only consumer, so present-day runs are unchanged)."""
+        from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+        from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+
+        base = RRTMGPConfig()
+        gm = RRTMGP._build_optics_and_vmr(base)[1].global_means
+        assert (gm["cfc22"], gm["ccl4"], gm["cf4"]) == (2.4e-10, 7.5e-11, 8.5e-11)
+        assert (gm["cfc11"], gm["cfc12"]) == (2.2e-10, 5.0e-10)
+        pi = base._replace(hcfc22_pptv=0.0, ccl4_pptv=0.025, cf4_pptv=34.05,
+                           cfc11_pptv=1.5, cfc12_pptv=3.0)
+        for gas in ("hcfc22_pptv", "ccl4_pptv", "cf4_pptv", "cfc11_pptv", "cfc12_pptv"):
+            one = base._replace(**{gas: getattr(pi, gas)})
+            assert RRTMGP._optics_cache_key(one) != RRTMGP._optics_cache_key(base), gas
+        gm = RRTMGP._build_optics_and_vmr(pi)[1].global_means
+        assert gm["cfc22"] == 0.0
+        assert (gm["cfc11"], gm["cfc12"]) == pytest.approx((1.5e-12, 3.0e-12), rel=1e-15, abs=0.0)
+        assert (gm["ccl4"], gm["cf4"]) == pytest.approx((0.025e-12, 34.05e-12), rel=1e-15, abs=0.0)
 
     def test_iter32_cache_key_fix_changes_aerosol_flux(self):
         """End-to-end pin for iter-32 cache-key fix: bumping

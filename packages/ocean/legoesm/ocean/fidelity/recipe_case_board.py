@@ -93,8 +93,8 @@ CASES: tuple[dict, ...] = (
          aliases=("oceananigans_internal_tide", "oceananigans_internal_tide_w"),
          tests="tidal flow over topography; internal-tide generation (Flat-y, free surface)",
          ref_kind=ORACLE, ref="Oceananigans internal_tide",
-         results=[_r("latlon_cgrid (meridionally_flat)", "oceananigans_v1 (meridionally_flat+upwind3)", VERIFIED,
-                     "corr ≥0.6 through ~2 days; dispersion cleared by upwind3 — #576")]),
+         results=[_r("latlon_cgrid (meridionally_flat)", "oceananigans_v1 (meridionally_flat+oceananigans_up3)", VERIFIED,
+                     "corr ≥0.6 through ~2 days; dispersion cleared by the UP3 arm — #576")]),
     dict(case="geostrophic_adjustment",
          aliases=("oceananigans_geostrophic_adjustment",),
          tests="geostrophic adjustment from a temperature front; free-surface coupling",
@@ -124,9 +124,25 @@ CASES: tuple[dict, ...] = (
          ref_kind=ORACLE, ref="Veros / NEMO (OMIP)",
          results=[
              _r("latlon_cgrid", "veros_faithful_v1", TODO, "Veros global transfer (1°/4°/flexible) — re-confirm via scorecard"),
-             _r("latlon_cgrid", "nemo_v1", TODO, "NEMO-faithful dycore — re-confirm via scorecard"),
+             _r("latlon_cgrid", "legoesm_nemo_like_v1", TODO, "NEMO-style dycore (barotropic solver is legoESM's own generic arm, not NEMO's) — re-confirm via scorecard"),
              _r("latlon_cgrid (tripole)", "omip_nemo_match_tripole_v1", TODO, "tripole eORCA025 NEMO-climate-match (SST RMSE ~1.15)"),
              _r("mpas (ico6)", "omip_nemo_match_mpas_v1", TODO, "MPAS ico6 NEMO-climate-match (SST RMSE ~0.84, best grid)"),
+         ]),
+    dict(case="nemo_orca2",
+         aliases=(),
+         tests="realistic global ORCA2 (2°, tripolar, 31 z-levels, partial cells), one forced year; ocean alone and coupled to SI3 sea ice",
+         ref_kind=ORACLE, ref="NEMO 5.0.2 ORCA2_ICE (shipped cfg, built and run locally)",
+         results=[
+             _r("ORCA2 tripolar (zps)", "NEMO ORCA2 literal card", VERIFIED,
+                "ocean-only year (no sea-ice model, nn_ice=1 as in NEMO's standalone run): 12/12 months within the Decision 188 monthly bars"),
+             _r("ORCA2 tripolar (zps)", "NEMO ORCA2 literal card + SI3", VERIFIED,
+                "coupled ocean + sea-ice year: 12/12 months; ocean bars max(fixed, 3x NEMO twin), ice area/volume and monthly-mean ice-map placement per hemisphere"),
+             _r("ORCA2 tripolar (zps)", "NEMO ORCA2 fast card + SI3", VERIFIED,
+                "same coupled year under run-wide nemo_fast numerics (ocean and ice): 12/12 months, judged over one year only; "
+                "not bit-identical to NEMO by design (the bit-exact C0-C2 ladder refuses fast arms); closest quantity Dec barotropic "
+                "streamfunction at 0.94 of its bar, its error still growing at year end; twin-bound ocean differences about 2-3x "
+                "the NEMO twin by year end (fast-literal about 1x), from nemo_fast itself: fast-literal on the same commit "
+                "reproduces the literal card's verified year exactly"),
          ]),
 
     # ---- ANALYTIC cases (closed-form / exact solution) ----
@@ -143,10 +159,12 @@ CASES: tuple[dict, ...] = (
          results=[_r("latlon_cgrid", "default_wright_v1", TODO,
                      "matrix-covered (also: cubed_sphere, mpas, spectral)")]),
     dict(case="inertia_gravity_wave",
-         aliases=(), tests="Poincaré (inertia-gravity) wave",
+         aliases=("inertia_gravity_wave_channel",), tests="Poincaré (inertia-gravity) wave",
          ref_kind=ANALYTIC, ref="Poincaré dispersion (Bishnu 2024 cross-check)",
          results=[_r("latlon_cgrid", "default_wright_v1", TODO,
-                     "analytic benchmark; matrix-covered (also: cubed_sphere, mpas)")]),
+                     "analytic benchmark; matrix-covered (also: cubed_sphere, mpas)"),
+                  _r("latlon_channel", "default_wright_implicit_cn_v1", TODO,
+                     "f-plane channel (Bishnu 2024); runner forces implicit_cn")]),
     dict(case="phillips_two_layer",
          aliases=(), tests="Phillips two-layer baroclinic instability",
          ref_kind=ANALYTIC, ref="Phillips two-layer instability criterion",

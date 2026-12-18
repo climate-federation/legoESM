@@ -42,8 +42,6 @@ class CoupledConfig(NamedTuple):
     carbon_land : str
         Land carbon scheme: ``"none"``, ``"differland"`` (DALEC 6-pool),
         ``"seasonal"`` (prescribed NEE cycle).
-    carbon_ocean : bool
-        Enable ocean biogeochemistry CO2 exchange.
     co2_tracer : bool
         Enable prognostic atmospheric CO2 transport.
     co2_ppmv_init : float
@@ -122,7 +120,6 @@ class CoupledConfig(NamedTuple):
     # Carbon cycle
     carbon_active: bool = False
     carbon_land: str = "none"
-    carbon_ocean: bool = False
     co2_tracer: bool = False
     co2_ppmv_init: float = 415.0
     # Spun-up land carbon IC (finidat).  Path to a ``global_carbon_ic.npz`` built
@@ -154,20 +151,33 @@ class CoupledConfig(NamedTuple):
     # effect on radiation is otherwise silently dropped.
     couple_surface_radiation: bool = False
 
-    # SHARED air-sea surface fluxes (close the air-sea heat+water budget).
+    # SHARED air-sea surface fluxes.
     # When True, the coupler's tile-blended surface sensible / latent heat flux
     # (computed with ITS bulk scheme, q_sfc = 0.98*q_sat mixing ratio, and the
     # ocean-tile C_H/C_E) is fed back to the ATMOSPHERE's surface tendency each
-    # segment, so the heat + water leaving the atmosphere EQUALS what the
-    # coupler feeds the ocean -- the model becomes flux-coupled, not just
-    # SST-coupled, and the air-sea budget closes.  Default False keeps existing
+    # segment.  With the prognostic 3D ocean, whose q_net sinks the same
+    # ocean-tile fluxes, the heat + water leaving the atmosphere then EQUALS
+    # what the ocean receives and the air-sea budget closes.  It does NOT close
+    # it for the slab / two-layer ocean: that ocean computes its own turbulent
+    # fluxes, albedo and emissivity from the atmosphere forcing and never reads
+    # the coupler's ocean-tile fluxes.  Default False keeps existing
     # coupled runs byte-identical (the atmosphere computes its own bulk surface
     # fluxes, independent of the ocean-driving fluxes); recommended ON after a
-    # coupled validation run.  Incompatible with a turbulence / unified-physics
-    # scheme that owns surface exchange (the pipeline raises) -- use the bulk-BL
-    # surface path.  Lagged one coupling segment (explicit coupling), exactly
-    # like ``couple_surface_radiation``.
+    # coupled validation run.  With a turbulence scheme the shared flux is
+    # folded into the scheme's lower boundary condition (it replaces the
+    # scheme's own bulk flux); the joint learned physics_parameterization has
+    # no such hook and the pipeline raises.  Lagged one coupling segment
+    # (explicit coupling), exactly like ``couple_surface_radiation``.
     couple_surface_fluxes: bool = False
+
+    # The atmosphere owns the land and open-water surface fluxes (P5c, design
+    # D4; MPAS column loop only).  The coupler steps only sea ice and lakes,
+    # with the radiation the atmosphere booked for them, and hands their
+    # fluxes back; the ocean is forced by the atmosphere's open-water
+    # exchange, the rivers by the atmosphere land's runoff.  False keeps the
+    # coupler owning every tile (its own second land model and ocean bulk
+    # flux), under which water and energy cannot close on the column lane.
+    atm_owns_surface: bool = False
 
     # Warm-start the land soil at the atmosphere's lat-structured near-surface
     # air temperature (t=0) instead of the uniform 280 K default.  The uniform
@@ -193,6 +203,23 @@ class CoupledConfig(NamedTuple):
     # alone (measured: 15d still drifts -92 K/yr); restoring is the complement.
     ocean_restore_sst_tau_days: float = 0.0   # surface T relaxation [days]
     ocean_restore_sss_tau_days: float = 0.0   # surface S relaxation [days]
+    # Dynamic-ocean vertical mixing (last field: positional calls unchanged).
+    # None = the lane's built-in closure (KPP on MPAS and tripole, constant K
+    # on lat-lon).  "kpp" / "tke" are accepted on the co-located MPAS ocean
+    # only; "tke" = the OMIP MPAS production NEMO ORCA1 zdftke card
+    # (prognostic, Dirichlet surface TKE, nn_mxl=3, eice=3).
+    ocean_vertical_mixing: str | None = None
+    # Lat-band SPMD sharding for the prognostic 3D ocean (ocean_mode=="dynamic").
+    # When True, CoupledESMDriver shards the 3D ocean state
+    # across Mesh(jax.devices(), ("lat",)), steps it via make_sharded_ocean_step,
+    # and gathers ONLY the 2D top layer (SST, u_0, v_0) for surface coupling;
+    # it raises if that is impossible (MPAS ocean, one device, or n_lat not
+    # divisible by the device count).  Default False keeps runs byte-identical.
+    ocean_spmd: bool = False
+    # Depth-dependent tracer time step for the co-located MPAS ocean
+    # (MPASOceanConfig.tracer_dt_level_ratio, MITgcm dTtracerLev): one
+    # ratio per ocean level, None = off.  Appended: positional calls unchanged.
+    ocean_tracer_dt_level_ratio: tuple | None = None
 
 
 # ============================================================================
@@ -352,7 +379,7 @@ def preset_slab_carbon(**overrides) -> CoupledConfig:
 
 
 def preset_full_coupled(**overrides) -> CoupledConfig:
-    """Slab ocean + Richards' land + land & ocean carbon + atm CO2."""
+    """Slab ocean + Richards' land + land carbon + atm CO2."""
     defaults = dict(
         ocean_mode="slab",
         ocean_config=SimpleOceanConfig(mode="slab", h_mix=50.0),
@@ -364,7 +391,6 @@ def preset_full_coupled(**overrides) -> CoupledConfig:
         f_land_mode="analytical",
         carbon_active=True,
         carbon_land="differland",
-        carbon_ocean=True,
         co2_tracer=True,
     )
     defaults.update(overrides)

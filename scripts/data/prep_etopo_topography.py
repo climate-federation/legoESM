@@ -10,7 +10,7 @@ So the topography file is ALSO the land-sea source for a ``--topography`` run.
 This regrids ANY regular lat-lon elevation dataset (NOAA ETOPO, GEBCO, GMTED2010,
 ETOPO5, ...) onto a regular ``target_res_deg`` lat-lon grid and writes
 ``elevation(lat, lon)`` in the layout ``load_real_topography`` auto-detects
-(``_detect_variables``: elevation name ``elevation``/``z``/``topo``..., coords
+(``detect_elevation_variables``: elevation name ``elevation``/``z``/``topo``..., coords
 ``lat``/``lon``).  The DOWNLOAD of the (large) source relief file is left to the
 operator — point ``--input`` at it; NOAA ETOPO 2022 is public (no account):
 https://www.ncei.noaa.gov/products/etopo-global-relief-model.  A coarser source
@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import argparse
 
-# Elevation/lat/lon variable names load_real_topography._detect_variables accepts
+# Elevation/lat/lon variable names load_real_topography.detect_elevation_variables accepts
 # (write the output with names from these so it round-trips without --elev-var).
 _ELEV_CANDIDATES = ("elevation", "altitude", "z", "topo", "Band1", "ROSE",
                     "bedrock_topography", "surface_elevation")
@@ -81,6 +81,21 @@ def regrid_elevation_to_latlon(ds, *, var_name: str = "", target_res_deg: float 
     lon = np.asarray(da["lon"].values, dtype=np.float64) % 360.0
     da = da.assign_coords(lon=lon).sortby("lon").sortby("lat")
     da = da.drop_duplicates("lon", keep="first").drop_duplicates("lat", keep="first")
+    # A GLOBAL source is periodic in lon: wrap one column onto each side so
+    # targets past the last source lon interpolate across the seam.  Without
+    # it they fall outside the hull (a 1e-14 overshoot is enough), the
+    # nearest-fill below does not extrapolate, and fillna(0) sets them to sea
+    # level (#1712).
+    src_lon = np.asarray(da["lon"].values)
+    if src_lon.size > 2:
+        dlon = float(np.median(np.diff(src_lon)))
+        if (np.allclose(np.diff(src_lon), dlon, rtol=1e-3)
+                and abs(src_lon[-1] - src_lon[0] + dlon - 360.0) < 0.5 * dlon):
+            da = xr.concat(
+                [da.isel(lon=[-1]).assign_coords(lon=[src_lon[-1] - 360.0]),
+                 da,
+                 da.isel(lon=[0]).assign_coords(lon=[src_lon[0] + 360.0])],
+                dim="lon")
 
     res = float(target_res_deg)
     tgt_lat = np.arange(-90.0 + res / 2.0, 90.0, res)

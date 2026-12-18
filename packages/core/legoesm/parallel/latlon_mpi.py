@@ -55,7 +55,7 @@ Halo-exchange and padded-grid machinery (DONE):
 
 Per-step driver (DONE):
     make_latlon_mpi_step — wraps
-    ``cgrid_latlon_hydrostatic_tendencies`` and the RK driver inside a
+    ``cgrid_latlon_pe_tendencies`` and the RK driver inside a
     pad → step → strip cycle.  The pole-wall BC (``v=0`` at the global
     lat boundaries) is rank-aware so interior cuts are NOT zeroed.
 """
@@ -77,10 +77,7 @@ if TYPE_CHECKING:
     # it would make the low-level parallel layer depend UP on the ocean
     # component, which blocks component independence (see import-linter contracts).
 
-from legoesm.grids.halo_latlon import (
-    fold_pole_rows,
-    fold_pole_rows_3d,
-)
+from legoesm.grids.halo_latlon import fold_pole_rows
 from legoesm.parallel.halo_exchange import get_sendrecv_vjp
 
 
@@ -1349,13 +1346,8 @@ def pad_halo_latlon_mpi(
         # Pole-fold the lon-padded first ``halo`` rows.  Uses
         # ``fold_pole_rows*`` whose lon-shift is ``data.shape[1] // 2``
         # — for lon-padded input that's exactly ``(n_lon + 2*halo) // 2``
-        # which is the serial convention.
-        if data.ndim == 2:
-            south_halo, _ = fold_pole_rows(lon_padded, halo, negate=is_vector_v)
-        else:
-            south_halo, _ = fold_pole_rows_3d(
-                lon_padded, halo, negate=is_vector_v,
-            )
+        # which is the serial convention (2-D and 3-D alike).
+        south_halo, _ = fold_pole_rows(lon_padded, halo, negate=is_vector_v)
     else:
         # MPI sendrecv with south neighbour — exchanges the
         # lon-padded boundary rows.  AD-safe via get_sendrecv_vjp.
@@ -1395,12 +1387,8 @@ def pad_halo_latlon_mpi(
             else:
                 north_halo = jnp.pad(
                     north_unpadded, ((0, 0), (halo, halo), (0, 0)), mode="wrap")
-        elif data.ndim == 2:
-            _, north_halo = fold_pole_rows(lon_padded, halo, negate=is_vector_v)
         else:
-            _, north_halo = fold_pole_rows_3d(
-                lon_padded, halo, negate=is_vector_v,
-            )
+            _, north_halo = fold_pole_rows(lon_padded, halo, negate=is_vector_v)
     else:
         try:
             import mpi4jax
@@ -2311,6 +2299,11 @@ def slice_cgrid_geometry_to_band(geom, layout: LatLonBandLayout):
         cos_lat=t(geom.cos_lat), sin_lat=t(geom.sin_lat),
         # cos_lat_v is a v-FACE (n_lat+1,) field -> vface(), not t().
         cos_lat_v=vface(geom.cos_lat_v),
+        # lat_v is the same v-FACE axis.  Optional (None on builders with no
+        # face array, e.g. tripole), and a band that kept the GLOBAL array
+        # would then be sharded on the n_lat axis by sharded_ocean_step --
+        # caught by test_build_band_grids' per-field stagger audit.
+        lat_v=(vface(geom.lat_v) if geom.lat_v is not None else None),
         lat=t(geom.lat),
         fold=band_fold,
         # Partial-periodic seam wall is a per-lat-row (n_lat,) profile —
@@ -2320,6 +2313,7 @@ def slice_cgrid_geometry_to_band(geom, layout: LatLonBandLayout):
                         if geom.seam_wall_rows is not None else None),
         native_lat_T_deg=(t(geom.native_lat_T_deg)
                           if geom.native_lat_T_deg is not None else None),
+        ff_f=(t(geom.ff_f) if geom.ff_f is not None else None),
         # lon, dlon, dlat, radius, n_lon pass through unchanged.
     )
 
@@ -2691,7 +2685,7 @@ def build_padded_grid(grid, layout: LatLonBandLayout, halo: int = 1):
         radius=float(grid.radius),
         omega=omega_eff,
         dtype=grid.lat.dtype,
-    )
+    )._replace(global_poles=getattr(grid, "global_poles", False))
 
 
 # ============================================================================
@@ -2826,6 +2820,15 @@ def make_latlon_mpi_step(
     # exchange is required for the filter itself.  Slice-equivariance
     # of the mask + filter output is pinned by
     # ``tests/distributed/test_latlon_mpi_polar_filter.py``.
+
+    # Checked on global sizes so every rank refuses together (a rank-local
+    # raise would leave its neighbours blocked in the halo exchange).
+    if layout.n_ranks > 1 and layout.n_lat_global // layout.n_ranks < 3:
+        raise ValueError(
+            f"make_latlon_mpi_step: the smallest lat band has "
+            f"{layout.n_lat_global // layout.n_ranks} rows "
+            f"(n_lat={layout.n_lat_global} on {layout.n_ranks} ranks); the "
+            f"PPM halo=3 exchange needs >= 3.")
 
     # Activate the MPI halo backend.  Every pad_halo_latlon /
     # pad_with_pole_bc_lat call inside the dycore now dispatches

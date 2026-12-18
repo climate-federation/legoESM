@@ -36,14 +36,14 @@ FEDERATION_MEMBERS: dict[str, tuple[str, ...]] = {
 #:     core, not from the meta package above it;
 #:   * ``tuning`` ships with legoesm-ml — its only importer is ml/training, and it
 #:     imports forcing/driver, so it cannot live in the meta layer above ml;
-#:   * ``cli``/``config``/``dycore_factory``/``supported_matrix``/``taxonomy`` are the
+#:   * ``cli``/``config``/``dycore_factory``/``supported_matrix`` are the
 #:     meta orchestration layer (the root ``legoesm`` member) — nothing below them
 #:     imports them, and they pull the whole stack.
 FEDERATION_LOOSE_MODULES: dict[str, tuple[str, ...]] = {
     "legoesm-core": ("constants", "thermo", "registry", "surface_albedo"),
     "legoesm-ml": ("tuning",),
     "legoesm": ("cli", "config", "dycore_factory", "experiment_registry",
-                "supported_matrix", "taxonomy"),
+                "scaling_preflight", "supported_matrix"),
 }
 
 #: The four mutually-independent Earth-system components (import-linter contract #2).
@@ -117,3 +117,11 @@ def test_supported_matrix_lists_every_resolvable_atmosphere_solver() -> None:
         "supported_matrix ATMOSPHERE_MATRIX is out of sync with the resolvable "
         "solvers in dynamics._SOLVER_TO_CLASS — add/remove the SolverEntry."
     )
+    from legoesm.supported_matrix import ATMOSPHERE_MATRIX
+
+    cube_dynamics = {
+        entry.canonical_name for entry in ATMOSPHERE_MATRIX
+        if entry.dynamics in ("shallow_water", "hydrostatic", "nonhydrostatic")
+        and "cube" in entry.grid
+    }
+    assert cube_dynamics == {"fv3_duo_primitive_equations"}

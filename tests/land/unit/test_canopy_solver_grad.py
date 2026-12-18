@@ -14,7 +14,8 @@ implicit-function-theorem adjoint.  These tests verify it is *consistent*:
   the finite gradients of the other inputs (La, Vcmax25, ...).
 - The cotangent w.r.t. the initial guess ``x0`` is zero (a fixed point does
   not depend on where the iteration started).
-- A non-converged solve (max_iters = 1) returns a zero gradient.
+- A non-converged solve contributes zero solver cotangent for either
+  physical fallback policy.
 
 Run under JAX_ENABLE_X64=1 for a clean FD comparison.
 """
@@ -23,9 +24,10 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import pytest
 
 from legoesm.land.canopy.config import CanopyConfig
-from legoesm.land.canopy.solver import CanopyForcingBundle, solve_canopy_closure
+from legoesm.land.canopy.solver import CanopyForcingBundle, solve_canopy_closure, solve_canopy_closure_diag
 
 _a = jnp.asarray
 
@@ -113,13 +115,28 @@ def test_initial_guess_cotangent_is_zero():
 
 
 def test_nonconverged_returns_zero_gradient():
-    cfg_bad = CanopyConfig(tol=1e-12, max_iters=1)
+    cfg_bad = CanopyConfig(tol=1e-12, max_iters=1, fallback_from_last_iterate=False)
 
     def tf_bad(La):
         return solve_canopy_closure(_X0, _bundle(La=La), cfg_bad)[0][0]
 
     g = jax.grad(tf_bad)(_a(350.0))
     assert float(g) == 0.0
+
+
+@pytest.mark.parametrize("solver", [solve_canopy_closure, solve_canopy_closure_diag])
+def test_retained_last_iterate_never_gets_a_root_adjoint(solver):
+    cfg = CanopyConfig(max_iters=1, fallback_from_last_iterate=True)
+    forcing = _a(350.0)
+    x, _, converged, *_ = solver(_X0, _bundle(La=forcing), cfg)
+    assert not bool(converged)
+    assert jnp.all(jnp.isfinite(x))
+    assert not jnp.array_equal(x, _X0)
+
+    def leaf_temperature(La):
+        return solver(_X0, _bundle(La=La), cfg)[0][0]
+
+    assert float(jax.grad(leaf_temperature)(forcing)) == 0.0
 
 
 def test_cold_calm_forcing_stays_finite():
@@ -158,7 +175,8 @@ def test_canopy_forward_reports_gross_and_net():
     x_star, _, _ = solve_canopy_closure(_X0, bundle, _CFG)
     fluxes = canopy_forward(
         x_star, bundle, _CFG.LE_module, _CFG.stomatal_model,
-        _CFG.le_cap_mode, _CFG.use_ta_for_photosynthesis)
+        _CFG.le_cap_mode, _CFG.use_ta_for_photosynthesis,
+        _CFG.rh_cap_smoothing_width, _CFG.zeta_cap_smoothing_width, _CFG.most_n_iters)
 
     for k in ("An_Sun", "An_Sh", "Agross_Sun", "Agross_Sh"):
         assert k in fluxes, f"canopy_forward dict missing {k}"
@@ -273,11 +291,12 @@ def test_two_leaf_public_export_gpp_is_gross():
     sw = canopy_shortwave_rt(
         PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV, SZA, LAI, params.CI,
         params.ALB_VIS, params.ALB_NIR, params.Vcmax25_C3_leaf,
-        params.Vcmax25_C4_leaf, params.kn, params.FNonVeg)
+        params.Vcmax25_C4_leaf, params.kn)
     Ta = forcing.T_lowest
     Ps = forcing.p_surface
     q_atm = forcing.q_lowest
     Ca = forcing.co2_ppmv
+    from legoesm.thermo import latent_heat_vaporization
     q_c_init = 0.5 * (sat_specific_humidity(T_soil_top, Ps) + q_atm)
     Ci_init = Ca * tlc._CI_CA_C3          # chi = _CI_CA_C3 - _..._MINUS_C4*fC4, fC4=0
     x0 = jnp.stack([Ta, Ta, Ci_init, Ci_init, Ta, q_c_init], axis=-1)  # (ncol, 6)
@@ -289,18 +308,18 @@ def test_two_leaf_public_export_gpp_is_gross():
         Vcmax25_C4Sun=sw.Vcmax25_C4Sun, Vcmax25_C4Sh=sw.Vcmax25_C4Sh,
         ASW_Sun=sw.ASW_Sun, ASW_Sh=sw.ASW_Sh, ASW_Soil=sw.ASW_Soil,
         Ts_bc=T_soil_top, Ca=Ca, Ps=Ps, Ta=Ta,
-        lam=jnp.full(ncol, constants.L_v), Cp=jnp.full(ncol, constants.c_pd),
+        lam=latent_heat_vaporization(T_soil_top), Cp=jnp.full(ncol, constants.c_pd),
         rhoa=forcing.rho_lowest, Tv_atm=Ta * (1.0 + tlc._VIRT_T_COEF * q_atm),
         q_atm=q_atm,
         m=params.m_C3, b0=params.b0_C3, alf=params.alf, TgC=params.TgC,
         fC4=params.fC4, fStress_soil=jnp.ones(ncol),
         ur=wind, CI=params.CI, z0m=z0m, displa=displa, z0=z_ref,
         cv=jnp.full(ncol, cc.cv), d_leaf=jnp.full(ncol, tlc._DEFAULT_D_LEAF),
-        r_soil_surface=jnp.zeros(ncol))
+        r_soil_surface=jnp.zeros(ncol), fwet=jnp.zeros(ncol))
     x_star, _, _ = jax.vmap(lambda x, b: solve_canopy_closure(x, b, cc))(x0, bundle)
     d = jax.vmap(lambda x, b: canopy_forward(
         x, b, cc.LE_module, cc.stomatal_model, cc.le_cap_mode,
-        cc.use_ta_for_photosynthesis))(x_star, bundle)
+        cc.use_ta_for_photosynthesis, cc.rh_cap_smoothing_width, cc.zeta_cap_smoothing_width, cc.most_n_iters))(x_star, bundle)
 
     gross_sum = (d["Agross_Sun"] + d["Agross_Sh"]) * conv
     net_sum = (d["An_Sun"] + d["An_Sh"]) * conv
@@ -329,7 +348,6 @@ def test_two_leaf_public_export_gpp_is_gross():
 # branch with no error.  Guard it at both the config validator and the solver
 # entry (CLAUDE.md dispatch rules).
 # ---------------------------------------------------------------------------
-import pytest
 
 
 def test_config_validate_rejects_unknown_le_module():

@@ -70,6 +70,10 @@ def _build_spectral_config(base_cfg: dict):
         n_levels=int(base_cfg["nlev"]),
         dt=float(base_cfg["dt"]),
         pe_config=SpectralPEConfig(
+            # Trained-model dynamics: the Orszag 2/3 cut these checkpoints were
+            # trained with, pinned (vote 2026-11-27) so the library default flip to
+            # 1.0 (CAM-EUL full band) does not silently change them.
+            dealiasing_fraction=0.667,
             hyperdiff_coeff=2.5e15,
             hyperdiff_order=2,
             time_integrator="ssp_rk3",
@@ -218,6 +222,10 @@ def _run_variant_series(
     )
     from legoesm.training.neural_gcm_spectral import spectral_rollout
 
+    if variant == "classical":
+        # the rollout hands this grid to the physics, so it carries the land
+        from legoesm.training.aimip_spatial import grid_with_land_fraction
+        grid = grid_with_land_fraction(grid)
     physics_fn = _physics_fn_for(variant, model, grid, spec_cfg, base_cfg)
 
     pe_config = spec_cfg.pe_config

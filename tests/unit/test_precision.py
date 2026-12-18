@@ -35,6 +35,18 @@ from legoesm.core.precision import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _restore_policy():
+    """Save and restore the global precision policy around each test.
+
+    Without this, test_scalar_libm_transcendental_policy leaves the
+    process-wide policy at fp64/libm for every test that runs after it.
+    """
+    saved = get_policy()
+    yield
+    set_policy(saved)
+
+
 # ===========================================================================
 # Part 1: PrecisionPolicy
 # ===========================================================================
@@ -48,6 +60,7 @@ class TestPrecisionPolicy:
         assert p.compute == jnp.float32
         assert p.accumulate == jnp.float32
         assert p.control == jnp.float32
+        assert p.transcendentals == "native"
 
     def test_fp64_mode(self):
         p = PrecisionPolicy.fp64()
@@ -55,6 +68,14 @@ class TestPrecisionPolicy:
         assert p.compute == jnp.float64
         assert p.accumulate == jnp.float64
         assert p.control == jnp.float64
+        assert p.transcendentals == "native"
+
+    def test_scalar_libm_transcendental_policy(self):
+        p = PrecisionPolicy.fp64(transcendentals="libm")
+        set_policy(p)
+        assert get_policy() == p
+        with pytest.raises(ValueError, match="transcendentals"):
+            set_policy(p._replace(transcendentals="unknown"))
 
     def test_mixed_mode(self):
         p = PrecisionPolicy.mixed()
@@ -282,6 +303,51 @@ class TestWithPrecision:
         assert my_function.__name__ == "my_function"
 
 
+class TestWithPrecisionOverride:
+    """``with_precision_override``: fp64 kernel inside an fp32 run, only while
+    the module's compute override is set; gradients flow through the casts."""
+
+    def setup_method(self):
+        set_policy(PrecisionPolicy.fp32())
+        clear_module_overrides()
+
+    def teardown_method(self):
+        set_policy(PrecisionPolicy.fp32())
+        clear_module_overrides()
+
+    @staticmethod
+    def _kernel(seen):
+        from legoesm.core.precision import with_precision_override
+
+        @with_precision_override("test_kernel")
+        def kernel(x, *, cfg):
+            seen.append(x.dtype)
+            return {"y": jnp.sin(x) * x * cfg["a"], "n": None}
+        return kernel
+
+    def test_off_without_override(self):
+        seen = []
+        out = self._kernel(seen)(jnp.ones(3, jnp.float32),
+                                 cfg={"a": jnp.float32(2.0)})
+        assert seen == [jnp.float32] and out["y"].dtype == jnp.float32
+
+    def test_fp64_inside_fp32_and_grad(self):
+        set_module_override("test_kernel", compute="fp64")
+        seen = []
+        k = self._kernel(seen)
+        x = jnp.linspace(0.1, 1.0, 4, dtype=jnp.float32)
+        a = jnp.float32(2.0)
+        out = k(x, cfg={"a": a})
+        assert seen[-1] == jnp.float64 and out["y"].dtype == jnp.float32
+        g = jax.grad(lambda x: jnp.sum(k(x, cfg={"a": a})["y"]))(x)
+        assert g.dtype == jnp.float32
+        x64 = x.astype(jnp.float64)
+        want = 2.0 * (jnp.cos(x64) * x64 + jnp.sin(x64))
+        assert jnp.allclose(g, want, rtol=1e-6)
+        gj = jax.jit(jax.grad(lambda x: jnp.sum(k(x, cfg={"a": a})["y"])))(x)
+        assert jnp.allclose(gj, g, rtol=1e-6)
+
+
 # ===========================================================================
 # Part 6: Recommended overrides
 # ===========================================================================
@@ -322,24 +388,52 @@ class TestRecommendedOverrides:
     def test_ocean_overrides_present(self):
         set_recommended_overrides("mixed")
         overrides = get_module_overrides()
-        assert "pressure_gradient" in overrides
+        assert "barotropic_solver" in overrides
         assert "equation_of_state" in overrides
 
     def test_atmosphere_overrides_present(self):
         set_recommended_overrides("mixed")
         overrides = get_module_overrides()
-        assert "spectral_transform" in overrides
-        assert "semi_implicit" in overrides
+        assert "atm_pressure_gradient" in overrides
 
-    def test_land_overrides_present(self):
-        set_recommended_overrides("mixed")
-        overrides = get_module_overrides()
-        assert "carbon_pools" in overrides
+    def test_every_mixed_override_is_consumed(self):
+        """Each non-empty mixed-mode entry names a module a kernel really
+        passes to the precision API (literal, or a string-bound name in the
+        same file); otherwise "mixed" promises fp64 that never happens."""
+        import ast
+        from pathlib import Path
 
-    def test_ice_overrides_present(self):
-        set_recommended_overrides("mixed")
-        overrides = get_module_overrides()
-        assert "evp_solver" in overrides
+        from legoesm.core import precision as P
+        api = {"resolve_dtype": 0, "cast": 1, "const": 1, "cast_pytree": 1,
+               "global_sum": 1, "norm": 1, "with_precision": 0}
+        root = Path(__file__).resolve().parents[2] / "packages"
+        used = set()
+        for f in root.rglob("*.py"):
+            if f.name == "precision.py":
+                continue
+            src = f.read_text(errors="ignore")
+            if "precision" not in src:
+                continue
+            tree = ast.parse(src)
+            bound = {t.id: n.value.value for n in ast.walk(tree)
+                     if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+                     and isinstance(n.value.value, str)
+                     for t in n.targets if isinstance(t, ast.Name)}
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                name = getattr(n.func, "attr", getattr(n.func, "id", None))
+                if name not in api or len(n.args) <= api[name]:
+                    continue
+                a = n.args[api[name]]
+                if isinstance(a, ast.Constant) and isinstance(a.value, str):
+                    used.add(a.value)
+                elif isinstance(a, ast.Name) and a.id in bound:
+                    used.add(bound[a.id])
+        tables = (P._OCEAN_OVERRIDES, P._ATMOSPHERE_OVERRIDES,
+                  P._LAND_OVERRIDES, P._ICE_OVERRIDES)
+        dead = sorted(k for t in tables for k, v in t.items() if v and k not in used)
+        assert not dead, f"mixed-mode overrides nothing consumes: {dead}"
 
 
 # ===========================================================================
@@ -763,3 +857,35 @@ class TestPrecisionWiring:
         B_half = np.linspace(0.0, 1.0, n + 1)
         coord = create_hybrid_coordinate(n, A_half, B_half)
         assert coord.A_half.dtype == jnp.float32
+
+
+def test_kessler_forcing_lane_honours_microphysics_override(monkeypatch):
+    """The tiled-cube Kessler lane calls the kernel outside both dispatch
+    funnels; the microphysics compute override must still reach it."""
+    import legoesm.atmosphere.forcing.idealized.kessler_forcing as KF
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MICROPHYSICS_PRECISION_MODULE, KesslerConfig)
+    seen = []
+    real = KF.kessler_microphysics
+
+    def spy(**k):
+        seen.append(k["T"].dtype)
+        return real(**k)
+
+    monkeypatch.setattr(KF, "kessler_microphysics", spy)
+    ncol, nlev = 2, 4
+    p_half = jnp.tile(jnp.linspace(2.0e4, 1.0e5, nlev + 1, dtype=jnp.float32),
+                      (ncol, 1))
+    p_full = 0.5 * (p_half[:, 1:] + p_half[:, :-1])
+    T = jnp.full((ncol, nlev), 280.0, jnp.float32)
+    q = jnp.full((ncol, nlev), 1.0e-3, jnp.float32)
+    set_policy(PrecisionPolicy.fp32())
+    clear_module_overrides()
+    try:
+        set_module_override(MICROPHYSICS_PRECISION_MODULE, compute="fp64")
+        out = KF.kessler_column_tendencies_pressure(
+            T, p_full, p_half, q, q, q, dt=60.0, config=KesslerConfig())
+    finally:
+        clear_module_overrides()
+    assert seen == [jnp.float64]
+    assert all(o.dtype == jnp.float32 for o in out)

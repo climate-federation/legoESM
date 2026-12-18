@@ -27,11 +27,13 @@ def _load_driver_module():
 
 
 def _make_driver(path: str, n: int = 96, igbp: float = 3.0,
-                 fc4: float = 0.0) -> None:
+                 fc4: float = 0.0, canopy_height: float = 20.0) -> None:
     """A minimal valid v2 driver: n half-hourly steps over a diurnal cycle.
 
     ``igbp``/``fc4`` default to a pure-C3 DBF; pass ``igbp=8, fc4=0.5`` for a
     woody-savanna (SAV) fixture with a C3-tree + C4-grass canopy mix.
+    ``canopy_height`` must sit below the 10 m default tower for CLM-ML, which
+    aborts when the forcing height is inside the canopy.
     """
     rng = np.arange(n)
     hour = (rng * 0.5) % 24.0
@@ -56,7 +58,7 @@ def _make_driver(path: str, n: int = 96, igbp: float = 3.0,
             "Albedo_BSA_nir": var(0.30 * ones), "Albedo_WSA_nir": var(0.32 * ones),
             "IGBP": var(igbp * ones),
             "CLIMATE": var(2.0 * ones), "C4": var(fc4 * ones),
-            "CANOPY_HEIGHT": var(20.0 * ones), "LAT": var(39.0 * ones),
+            "CANOPY_HEIGHT": var(canopy_height * ones), "LAT": var(39.0 * ones),
             "LONG": var(-86.0 * ones), "ELEVATION": var(275.0 * ones),
             # observed fluxes (only daytime "measured" for GPP/H; ET in mm/day)
             "GPP_DT": var(np.where(day > 0.1, 12.0 * day, 0.0)),
@@ -83,6 +85,7 @@ def test_run_ec_site_diagnostic_smoke(tmp_path):
     for flux in ("GPP", "LE", "H"):
         assert metrics[flux]["n"] > 0
         assert np.isfinite(metrics[flux]["rmse"])
+        assert 0 <= metrics[flux]["converged_only"]["n"] <= metrics[flux]["n"]
 
     # output NetCDF is well-formed and the modelled fluxes are finite + physical
     out_nc = pathlib.Path(out_dir) / "SYN-Test_ec_diagnostic.nc"
@@ -98,6 +101,11 @@ def test_run_ec_site_diagnostic_smoke(tmp_path):
     assert np.nanmax(gpp[v]) > 0.0
     # latent heat stays physical (no runaway): below ~ peak SW + slack
     assert np.nanmax(le[v]) < 1000.0
+    # the converged-only score is exactly the scoring mask AND the persisted flag
+    sv = ds.score_valid.values.astype(bool)
+    conv = ds.converged.values.astype(bool)
+    n_conv = int((sv & conv & np.isfinite(gpp) & np.isfinite(ds.gpp_obs.values)).sum())
+    assert n_conv == metrics["GPP"]["converged_only"]["n"]
 
 
 def test_run_ec_site_prognostic_smoke(tmp_path):
@@ -182,6 +190,19 @@ def test_texture_config_builds_van_genuchten_hydraulics():
     assert float(clay.hydraulics.K_sat) < float(cfg.hydraulics.K_sat)
 
 
+def test_every_site_soil_has_clm5_top_layer_at_its_depth():
+    """CLM5's 2 cm top layer (the SL14 dry-layer input) at every EC site; the
+    column depth is the site's own (10 m) or the default grid's 6.375 m."""
+    from legoesm.land.soil_grid import make_soil_grid
+    mod = _load_driver_module()
+    for depth, want in ((0.0, 6.375), (10.0, 10.0)):
+        cfg = mod._build_land_config(mod.TwoLeafCanopyConfig(), soil="auto",
+                                     bottom_bc="free_drainage", depth_m=depth)
+        dz = np.asarray(make_soil_grid(cfg.soil_grid).dz)
+        assert dz[0] == 0.02 and dz.size == 8
+        np.testing.assert_allclose(dz.sum(), want, rtol=1e-10)
+
+
 def test_texture_lookup_reads_site_table():
     """``_texture_lookup`` resolves a site to its (sand, clay) from the committed
     table, and returns None for an unknown site (loam-default fallback path)."""
@@ -224,6 +245,19 @@ def test_build_land_config_threads_z_ref():
         mod.TwoLeafCanopyConfig(), soil="default", bottom_bc="free_drainage",
         depth_m=0.0, z_ref=46.0)
     assert float(cfg.z_ref) == 46.0
+
+
+def test_bottom_bc_flag_changes_only_the_bottom_boundary():
+    """``--bottom-bc zero_flux`` must change the Richards bottom boundary and
+    nothing else: the rest of the Richards config (incl. the field-capacity
+    drainage limiter) must equal the free-drainage run's."""
+    mod = _load_driver_module()
+    free, zero = (mod._build_land_config(
+        mod.TwoLeafCanopyConfig(), soil="default", bottom_bc=bc, depth_m=0.0)
+        for bc in ("free_drainage", "zero_flux"))
+    assert zero.richards.bottom_bc == "zero_flux"
+    assert zero.richards._replace(bottom_bc="free_drainage") == free.richards
+    assert zero._replace(richards=free.richards) == free
 
 
 def test_stress_b0_flag_reaches_canopy_config():
@@ -430,13 +464,15 @@ def test_clmml_mosaic_orchestration_area_weights(monkeypatch):
         k = len(seen)                                   # 1st tile -> 1s, 2nd -> 2s
         base = np.full(4, float(k))
         rev = np.array([0, k - 1, 0, 0])                # tile2 reverts step 1
-        # (gpp, le, h, T_surface, reverted, ts_soil, swc_soil, ustar)
-        return base, base * 10, base * 100, base + 290, rev, base + 280, base / 10, base / 20
+        conv = np.array([True, True, k == 1, True])     # tile2 fails step 2
+        # (gpp, le, h, T_surface, reverted, ts_soil, swc_soil, ustar, converged)
+        return (base, base * 10, base * 100, base + 290, rev, base + 280,
+                base / 10, base / 20, conv)
 
     monkeypatch.setattr(mod, "_prognostic_fluxes", _stub)
     m = savanna_clmml_two_patch(tree_frac=0.4, tree_pft=7, grass_pft=15,
                                 tree_root_m=5.0, grass_root_m=0.5)
-    gpp, le, h, ts, reverted, ts_soil, swc, ustar = mod._clmml_mosaic_prognostic(
+    gpp, le, h, ts, reverted, ts_soil, swc, ustar, conv = mod._clmml_mosaic_prognostic(
         None, m, soil="default", bottom_bc="free_drainage", soil_depth_m=0.0,
         k_sat_decay_m=0.0, soil_evap_resistance_exp=2.0, z_ref=10.0, texture=None,
         interception=False, plant_wilting_point=None, clmml_turbulence="most",
@@ -453,6 +489,8 @@ def test_clmml_mosaic_orchestration_area_weights(monkeypatch):
     np.testing.assert_allclose(ustar, np.full(4, 0.4 * 0.05 + 0.6 * 0.1))
     # reverted = per-step any-tile max (tile2 reverted step 1)
     np.testing.assert_array_equal(reverted, np.array([0, 1, 0, 0]))
+    # converged = per-step all-tiles (tile2 failed step 2)
+    np.testing.assert_array_equal(conv, np.array([True, True, False, True]))
 
 
 def test_clm_pft_derived_from_site_igbp():
@@ -497,11 +535,12 @@ def test_two_leaf_mosaic_prognostic_orchestration(monkeypatch, tmp_path):
         seen.append(round(float(lc.root_depth), 3))
         k = len(seen)
         base = np.full(4, float(k))
-        return base, base * 10, base * 100, base + 290, np.zeros(4), base, base, base
+        return (base, base * 10, base * 100, base + 290, np.zeros(4), base, base,
+                base, np.ones(4, bool))
     monkeypatch.setattr(mod, "_prognostic_fluxes", _stub)
     m = savanna_two_patch(tree_frac=0.4, grass_fc4=0.0, tree_root_m=5.0,
                           grass_root_m=0.5)
-    gpp, le, h, ts, rev, tsoil, swc, ustar = mod._two_leaf_mosaic_prognostic(
+    gpp, le, h, ts, rev, tsoil, swc, ustar, conv = mod._two_leaf_mosaic_prognostic(
         d, m, soil="default", bottom_bc="free_drainage", soil_depth_m=0.0,
         k_sat_decay_m=0.0, soil_evap_resistance_exp=2.0, z_ref=10.0, texture=None,
         interception=False, plant_wilting_point=None, stress_b0=False,
@@ -651,8 +690,14 @@ def test_run_site_phydro_and_profile_wiring(tmp_path):
     m_ph = mod.run_site(driver_nc, "prognostic", str(tmp_path / "o2"),
                         chunk=96, capacity_scheme="p_model",
                         g1_source="p_model", canopy_stomatal_model="medlyn",
-                        transpiration_stress="phydro")
+                        transpiration_stress="phydro",
+                        params_path=str(_REPO / "config/lmip/params_phydro_dry_sites.yaml"))
     assert np.isfinite(m_ph["GPP"]["rmse"])
+
+    m_pm = mod.run_site(driver_nc, "diagnostic", str(tmp_path / "o_pm"),
+                        chunk=96, capacity_scheme="p_model",
+                        g1_source="p_model", canopy_stomatal_model="medlyn")
+    assert np.isfinite(m_pm["GPP"]["rmse"])
 
     m_kn = mod.run_site(driver_nc, "diagnostic", str(tmp_path / "o3"),
                         chunk=96)
@@ -660,3 +705,64 @@ def test_run_site_phydro_and_profile_wiring(tmp_path):
                         chunk=96, vcmax_profile="coordination")
     assert np.isfinite(m_co["GPP"]["rmse"])
     assert m_co["GPP"]["bias"] != m_kn["GPP"]["bias"]
+def test_skill_with_converged_scores_both_sets():
+    """Primary score keeps every valid step; the sensitivity score drops the
+    steps whose canopy root solve failed."""
+    mod = _load_driver_module()
+    model = np.array([1.0, 2.0, 30.0, 4.0])
+    obs = np.array([1.0, 2.0, 3.0, 4.0])
+    valid = np.ones(4, bool)
+    conv = np.array([True, True, False, True])
+    m = mod._skill_with_converged(model, obs, valid, conv)
+    assert m["n"] == 4 and m["rmse"] > 0.0
+    assert m["converged_only"]["n"] == 3
+    assert m["converged_only"]["rmse"] == pytest.approx(0.0)
+    assert "converged_only" not in mod._skill_with_converged(model, obs, valid, None)
+
+
+@pytest.mark.parametrize("mode", ["diagnostic", "prognostic"])
+def test_unconverged_steps_are_reported_not_hidden(tmp_path, monkeypatch, mode):
+    """Force every canopy solve to report failure: the primary score is unchanged
+    in size, the converged-only score is empty, and the flag is persisted."""
+    driver_nc = str(tmp_path / "SYN-Test_driver_v2.nc")
+    _make_driver(driver_nc)
+    mod = _load_driver_module()
+    if mode == "diagnostic":
+        real = mod.compute_two_leaf_canopy_fluxes
+        monkeypatch.setattr(
+            mod, "compute_two_leaf_canopy_fluxes",
+            lambda *a, **k: (lambda o: o._replace(
+                converged=o.converged & False))(real(*a, **k)))
+    else:
+        real = mod.step_multilayer_land_with_diagnostics
+
+        def failed(*a, **k):
+            ns, r, c, o = real(*a, **k)
+            return ns, r, c, o._replace(converged=o.converged & False)
+        monkeypatch.setattr(mod, "step_multilayer_land_with_diagnostics", failed)
+    out_dir = str(tmp_path / mode)
+    metrics = mod.run_site(driver_nc, mode, out_dir, chunk=96)
+    for flux in ("GPP", "LE", "H"):
+        assert metrics[flux]["n"] > 0
+        assert metrics[flux]["converged_only"]["n"] == 0
+    ds = xr.open_dataset(pathlib.Path(out_dir) / f"SYN-Test_ec_{mode}.nc")
+    assert not ds.converged.values.any()
+
+
+def test_prognostic_writes_closed_et_partition(tmp_path):
+    """Prognostic output carries the ET partition and carbon inputs; the three
+    ET components sum to the model's total LE (canopy + soil; no other term)."""
+    driver_nc = str(tmp_path / "SYN-Test_driver_v2.nc")
+    _make_driver(driver_nc)
+    mod = _load_driver_module()
+    mod.run_site(driver_nc, "prognostic", str(tmp_path / "o"), chunk=96,
+                 interception=True)
+    ds = xr.open_dataset(tmp_path / "o" / "SYN-Test_ec_prognostic.nc")
+    for k in ("le_tr", "le_int", "le_soil", "t_soil0", "beta_soil"):
+        assert k in ds, k
+    v = ds.valid.values.astype(bool)
+    assert v.any() and np.all(np.isfinite(ds.le_int.values[v]))
+    tot = ds.le_tr.values + ds.le_int.values + ds.le_soil.values
+    np.testing.assert_allclose(tot[v], ds.le_mod.values[v], rtol=1e-6, atol=1e-6)
+    b = ds.beta_soil.values[v]
+    assert np.all((b >= 0) & (b <= 1))

@@ -10,7 +10,6 @@ without state raises through the mosaic path too.
 
 from __future__ import annotations
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -18,7 +17,7 @@ import pytest
 from legoesm.core.field import Field
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.config import LandConfig
-from legoesm.land.p_model import PModelConfig, init_pmodel_acclim
+from legoesm.land.p_model import init_pmodel_acclim
 from legoesm.land.state import LandState
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 

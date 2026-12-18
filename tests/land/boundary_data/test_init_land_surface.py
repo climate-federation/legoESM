@@ -47,7 +47,8 @@ def _write_surfdata(path, nlat=8, nlon=16, nlev=7):
 @pytest.mark.parametrize("land_cfg, param_type, is_multilayer", [
     (MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig()), CanopyLandParams, True),
     (MultiLayerLandConfig(surface_scheme=SimpleSEBConfig()), LandSurfaceParams, True),
-    (LandConfig(), LandSurfaceParams, False),
+    (LandConfig(), CanopyLandParams, False),
+    (LandConfig(surface_scheme=SimpleSEBConfig()), LandSurfaceParams, False),
 ])
 def test_init_land_surface_data_per_scheme(tmp_path, land_cfg, param_type, is_multilayer):
     p = str(tmp_path / "sd.nc"); _write_surfdata(p)
@@ -62,3 +63,11 @@ def test_init_land_surface_data_per_scheme(tmp_path, land_cfg, param_type, is_mu
     if is_multilayer:
         assert cfg.hydraulics.retention_curve == "clapp_hornberger"
     assert gsd.pft_frac.shape[1] == grid.ncol             # regridded to the grid
+
+
+def test_init_land_surface_data_takes_a_pathlib_path(tmp_path):
+    """A pathlib.Path is a file, not an in-memory dataset."""
+    p = tmp_path / "sd.nc"; _write_surfdata(str(p))
+    a = init_land_surface_data(str(p), _ToyGrid(), LandConfig(), day_of_year=196.0)[1]
+    b = init_land_surface_data(p, _ToyGrid(), LandConfig(), day_of_year=196.0)[1]
+    assert np.array_equal(np.asarray(a.LAI), np.asarray(b.LAI))

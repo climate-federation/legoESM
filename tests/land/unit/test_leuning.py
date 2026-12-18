@@ -65,7 +65,6 @@ def test_bigleaf_dispatch_accepts_leuning_and_rejects_typo():
 
 def test_two_leaf_gs_branch_uses_kernel():
     from legoesm.land.canopy.energy_balance import _compute_gs_and_ci
-    from legoesm.land.canopy.photosynthesis import co2_compensation_point
     An = jnp.asarray(10.0); Ca = jnp.asarray(400.0); Tf = jnp.asarray(298.15)
     _, gs_ms, _ = _compute_gs_and_ci(
         An, jnp.asarray(0.7), jnp.asarray(1200.0), Ca, Tf,

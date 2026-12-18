@@ -20,17 +20,18 @@ import functools
 
 import jax
 import jax.numpy as jnp
-
-from legoesm import constants
-from legoesm.thermo import (
-    saturation_vapor_pressure_aerk,
-    d_saturation_vapor_pressure_aerk,
-    dd_saturation_vapor_pressure_aerk,
-    vapor_pressure_from_specific_humidity,
-)
 from legoesm.land.leaf_biophysics import DIFFUSIVITY_RATIO_H2O_CO2
 from legoesm.land.canopy.photosynthesis import co2_compensation_point
 from legoesm.land.stomata import ball_berry_gs, leuning_gs, medlyn_gs
+from legoesm.thermo import (
+    d_saturation_vapor_pressure_aerk,
+    dd_saturation_vapor_pressure_aerk,
+    latent_heat_vaporization,
+    saturation_vapor_pressure_aerk,
+    vapor_pressure_from_specific_humidity,
+)
+
+from legoesm import constants
 
 # Module-local constants.
 # NOTE: Stefan-Boltzmann, freezing point, latent heat of vaporisation, etc.
@@ -43,11 +44,6 @@ _Ps0   = 101325.0    # IUPAC STP pressure [Pa] used in the mol → m/s
 # mol m-2 s-1 → m s-1 leaf-conductance prefactor at IUPAC STP (encodes the
 # reference molar volume 22.4 L/mol); scaled by (T_freeze/Tf)·(Ps/_Ps0).
 _CF_MOLAR_VOLUME = 0.446
-
-# Latent-heat-of-vaporisation temperature slope −dλ/dT [J kg-1 K-1], used as
-# λ(T) = L_v − _LAMBDA_T_SLOPE·(T − T_freeze). DifferBESS canopy value; distinct
-# from ``constants.L_v_sst_slope`` (2.370e3) — keep the canopy value verbatim.
-_LAMBDA_T_SLOPE = 2.361e3
 
 # Minimum cuticular (residual) stomatal conductance [mol m-2 s-1].  Stomata
 # never fully close — the leaf cuticle always leaks a little — so the conductance
@@ -105,8 +101,11 @@ def apply_le_cap(LE: jax.Array, Rn: jax.Array,
 
     * ``"soft"`` — smooth softplus UPPER bound ``LE <= max(Rn,0)+slack(Rn)`` with a
       radiation-gated slack (wide by day, tight at night).  Default; stops the
-      positive-LE runaway that diverges the leaf-T Newton solve.  Negative LE
-      (dew) passes through unchanged; a zero raw flux stays ~0 (no lower bound).
+      positive-LE runaway that diverges the leaf-T Newton solve.  A zero raw
+      flux stays exactly 0 (no lower bound); elsewhere the output is shifted
+      by at most ln(1+exp(-k*cap_hi))/k (<= 0.5 W m-2 at the 30 W m-2 night
+      slack), e.g. dew LE = -50 -> -49.5, and the upper asymptote is
+      softplus(k*cap_hi)/k, that much above cap_hi.
     * ``"hard"`` — legacy ``clip(LE, 0, max(Rn,0))`` (non-smooth; forces H>=0).
     * ``"off"`` — no cap (pre-regression behaviour; can diverge at dry sites).
     """
@@ -121,8 +120,14 @@ def apply_le_cap(LE: jax.Array, Rn: jax.Array,
         slack = _LE_CAP_NIGHT_SLACK_WM2 + (
             _LE_CAP_DAY_SLACK_WM2 - _LE_CAP_NIGHT_SLACK_WM2) * gate
         cap_hi = rn_pos + slack
-        # Upper bound only — see module notes (no lower/dew bound).
-        return cap_hi - jax.nn.softplus((cap_hi - LE) * k) / k
+        # Upper bound only — see module notes (no lower/dew bound).  Shifted so
+        # a zero raw flux maps to EXACTLY zero: the plain form
+        # cap_hi - softplus(k (cap_hi - LE))/k leaks -ln(1+exp(-k cap_hi))/k
+        # (-0.1..-0.4 W m-2) at LE = 0, a leaf-area-independent spurious dew
+        # that the leaf balance divides by a conductance proportional to LAI:
+        # sparse leaves ran tens of K hot and the canopy solve stalled.
+        return (jax.nn.softplus(cap_hi * k)
+                - jax.nn.softplus((cap_hi - LE) * k)) / k
     raise ValueError(
         f"unknown le_cap_mode {le_cap_mode!r}; expected one of {_LE_CAP_MODES}")
 
@@ -148,10 +153,22 @@ def saturation_specific_humidity(T: jax.Array, p: jax.Array) -> jax.Array:
 
 
 @jax.jit
+def canopy_vpd(Ps: jax.Array, Tc: jax.Array, q_c: jax.Array) -> jax.Array:
+    """Raw canopy-air vapor-pressure deficit [Pa], including supersaturation.
+
+    Shared AERK saturation curve minus actual vapor pressure. The RH cap used
+    by stomata does not alter this raw VPD or introduce a cap-width choice.
+    """
+    return (saturation_vapor_pressure_aerk(Tc)
+            - vapor_pressure_from_specific_humidity(q_c, Ps))
+
+
+@functools.partial(jax.jit, static_argnames=("rh_cap_width",))
 def canopy_met_variables(
     Ps: jax.Array,
     Tc: jax.Array,
     q_c: jax.Array,
+    rh_cap_width: float,
 ) -> tuple[jax.Array, ...]:
     """Meteorological variables for the canopy air space.
 
@@ -160,6 +177,8 @@ def canopy_met_variables(
     Ps  : atmospheric pressure [Pa]
     Tc  : canopy air temperature [K]
     q_c : canopy air specific humidity [kg kg-1]
+    rh_cap_width : width [-] of the smooth cap RH_c <= 1
+        (``CanopyConfig.rh_cap_smoothing_width``); see the RH_c line below.
 
     Returns
     -------
@@ -168,7 +187,6 @@ def canopy_met_variables(
     """
     # Vapour pressure from specific humidity
     e_c  = vapor_pressure_from_specific_humidity(q_c, Ps)
-    TcC  = Tc - constants.T_freeze
     # Saturation vapour pressure + its analytic derivatives from the shared AERK
     # water+ice curve (one consistent curve; over-ice below freezing).  ddesTc
     # uses the saturation curve only (no actual vapour pressure) — the historical
@@ -177,11 +195,21 @@ def canopy_met_variables(
     desTc  = d_saturation_vapor_pressure_aerk(Tc)    # des/dT  [Pa K-1]
     ddesTc = dd_saturation_vapor_pressure_aerk(Tc)   # d²es/dT² [Pa K-2]
 
-    VPD_c = es_c - e_c
-    RH_c  = jnp.clip(e_c / jnp.maximum(es_c, 1e-6), 0.0, 1.0)
+    VPD_c = canopy_vpd(Ps, Tc, q_c)
+    # Smooth cap RH_c = r - w*softplus((r - 1)/w) -> 1 as r -> inf, instead of
+    # clip(r, 0, 1).  A saturated canopy air space (warm wet ground under a
+    # canopy) put the hard cap's kink on the Ball-Berry gs -> Ci rows of the
+    # canopy Newton solve, which then stalled (replay of 857 stalled production
+    # columns: 105 -> 697 converge).  Bias -w*ln2 at r = 1, -5e-4 at r = 0.97.
+    _r = e_c / jnp.maximum(es_c, 1e-6)
+    # r >= 0, so RH_c >= -w*exp(-1/w) (a denormal); no lower clip (no kink).
+    RH_c  = _r - rh_cap_width * jax.nn.softplus((_r - 1.0) / rh_cap_width)
 
     # Latent heat (temperature-corrected) and psychrometric constant
-    lam   = constants.L_v - _LAMBDA_T_SLOPE * TcC
+    # One latent heat for the codebase (user decision 2026-09-30): the core
+    # Kirchhoff L_v(T) replaces the canopy's own 2361 J/kg/K slope (2372 here;
+    # gamma moves by ~1e-4 at 30 degC).
+    lam   = latent_heat_vaporization(Tc)
     gamma = constants.c_pd / constants.epsilon * Ps / lam   # [Pa K-1]
 
     return e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma
@@ -546,7 +574,7 @@ def soil_surface_evap_resistance(
 
 
 # ---------------------------------------------------------------------------
-# Soil energy balance — BT
+# Soil energy balance (shared by the BT and PM leaf pathways)
 # ---------------------------------------------------------------------------
 
 @functools.partial(jax.jit, static_argnames=("le_cap_mode",))
@@ -565,7 +593,11 @@ def soil_energy_balance_bt(
     ALW_soil: jax.Array,
     le_cap_mode: str = "soft",
 ) -> tuple[jax.Array, ...]:
-    """Soil energy balance with prescribed skin temperature (BT).
+    """Soil energy balance with prescribed skin temperature (BT and PM).
+
+    With ``Ts`` prescribed, the Penman-Monteith quadratic for ``Ts`` is not needed,
+    so PM and BT coincide at the soil level; the solver calls this for both
+    ``LE_module`` values (they still differ on the leaf pathway).
 
     The soil LE is also energy-capped (default soft).  With ``Ts`` PRESCRIBED the
     humidity-gradient soil evaporation is not energy-constrained — a hot prescribed
@@ -616,60 +648,6 @@ def soil_energy_balance_bt(
 
 
 # ---------------------------------------------------------------------------
-# Soil energy balance — PM
-# ---------------------------------------------------------------------------
-
-@functools.partial(jax.jit, static_argnames=("le_cap_mode",))
-def soil_energy_balance_pm(
-    Ts: jax.Array,
-    Tc: jax.Array,
-    q_s: jax.Array,
-    q_c: jax.Array,
-    lam: jax.Array,
-    rhoa: jax.Array,
-    Cp: jax.Array,
-    rah_soil: jax.Array,
-    raw_soil: jax.Array,
-    fStress: jax.Array,
-    ASW_soil: jax.Array,
-    ALW_soil: jax.Array,
-    le_cap_mode: str = "soft",
-) -> tuple[jax.Array, ...]:
-    """Soil energy balance with prescribed skin temperature (PM).
-
-    With ``Ts`` prescribed by the caller, the second-order Penman-Monteith
-    quadratic that originally solved for ``Ts`` is no longer needed — LE
-    and H follow from explicit bulk-transfer formulas.  The PM variant is
-    therefore numerically identical to the BT variant at the soil level;
-    the dispatch is kept for API symmetry with the leaf pathway where PM
-    and BT still differ.
-
-    Returns
-    -------
-    Rn_soil, LE_soil, H_soil, G
-    """
-    Rn = ASW_soil + ALW_soil
-    # Soil evaporation — BETA form: ``fStress`` (soil-evaporation efficiency)
-    # times the below-canopy aerodynamic conductance, g_soil = fStress/raw_soil.
-    # Expressing fStress as a multiplier (not a 1/fStress dryness resistance)
-    # keeps the AD Jacobian finite as the soil dries (fStress -> 0: LE -> 0).
-    # NOTE on the stress variable: the caller supplies ``fStress`` = the soil
-    # pore RELATIVE HUMIDITY h_r = exp(psi_top g / (R_v T)) (Kelvin eq.) from the
-    # PROGNOSTIC top-layer matric potential — so soil evaporation is governed by
-    # the fast-drying SURFACE, not the root zone.  The beta form (vs the alpha
-    # sub-saturated-surface q_surf=h_r*q_s) is used deliberately: with legoESM's
-    # PROGNOSTIC skin T the alpha form drives excessive condensation (LE<0) onto a
-    # dry surface and destabilises the surface energy balance; beta bounds LE->0
-    # as h_r->0 (DifferBESS can use alpha because it PRESCRIBES Ts).
-    g_soil = fStress / jnp.maximum(raw_soil, 1e-9)
-    LE = lam * rhoa * (q_s - q_c) * g_soil
-    LE = apply_le_cap(LE, Rn, le_cap_mode)
-    H  = rhoa * Cp * (Ts - Tc) / jnp.maximum(rah_soil, 1e-6)
-    G  = Rn - LE - H
-    return Rn, LE, H, G
-
-
-# ---------------------------------------------------------------------------
 # Canopy air temperature and humidity update
 # ---------------------------------------------------------------------------
 
@@ -690,9 +668,25 @@ def canopy_air_update(
     raw_below: jax.Array,
     fStress: jax.Array,
     Ps: jax.Array,
+    Tc: jax.Array,
+    lam: jax.Array,
+    Cp: jax.Array,
+    sat_width: float,
     fwet: jax.Array = 0.0,
-) -> tuple[jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Update canopy air temperature Tc and specific humidity q_c.
+
+    Dew limit: the canopy air cannot hold more vapour than saturation at the
+    current canopy-air temperature ``Tc``.  The excess of the conductance-
+    weighted humidity over ``qsat(Tc)`` condenses through a C1 ramp of width
+    ``w = sat_width * qsat``: none at or below saturation, and at most
+    ``w / 2`` of supersaturation left in the air.  Its latent heat ``lam``
+    warms the canopy air; ``lam`` must be the heat of the phase the condensate
+    is stored in (the caller's snow-weighted ground charge).  Returned third:
+    the condensation as a mixing flux ``sum(cw) * dq`` [m s-1 kg kg-1]; times
+    air density it is the condensate mass flux the caller must deposit on the
+    surface (water conserved), and ``lam`` times that is the extra sensible
+    heat leaving the canopy top (energy conserved).
 
     ``fwet`` (wetted leaf fraction) blends the leaf WATER conductance with the
     wet-surface value ``1/Rb`` so the humidity balance transports the same
@@ -706,7 +700,7 @@ def canopy_air_update(
 
     Returns
     -------
-    Tc_new, q_c_new
+    Tc_new, q_c_new, cond_mix
     """
     ch_a   = 1.0 / jnp.maximum(rah_above, 1e-9)
     ch_sun = 1.0 / jnp.maximum(Rb_Sun,    1e-9)
@@ -737,9 +731,19 @@ def canopy_air_update(
     q_f_Sh  = saturation_specific_humidity(Tf_Sh,  Ps)
     q_s     = saturation_specific_humidity(Ts,     Ps)
 
-    Tc_new = (ch_a * Ta + ch_sun * Tf_Sun + ch_sh * Tf_Sh + ch_g * Ts) / (
-        ch_a + ch_sun + ch_sh + ch_g)
-    q_c_new = (cw_a * q_atm + cw_sun * q_f_Sun + cw_sh * q_f_Sh + cw_g * q_s) / (
-        cw_a + cw_sun + cw_sh + cw_g)
+    ch_sum = ch_a + ch_sun + ch_sh + ch_g
+    cw_sum = cw_a + cw_sun + cw_sh + cw_g
+    q_unc = (cw_a * q_atm + cw_sun * q_f_Sun + cw_sh * q_f_Sh + cw_g * q_s) / cw_sum
+    q_sat_c = saturation_specific_humidity(Tc, Ps)
+    # C1 ramp in the excess d = q_unc - qsat: exactly 0 at or below saturation,
+    # d^2/(2w) across the width w, then d - w/2 (air held at qsat + w/2).
+    w = sat_width * q_sat_c
+    d = q_unc - q_sat_c
+    dq_cond = jnp.where(d <= 0.0, 0.0,
+                        jnp.where(d < w, d * d / (2.0 * w), d - 0.5 * w))
+    cond_mix = cw_sum * dq_cond
+    Tc_new = (ch_a * Ta + ch_sun * Tf_Sun + ch_sh * Tf_Sh + ch_g * Ts
+              + lam * cond_mix / Cp) / ch_sum
+    q_c_new = q_unc - dq_cond
 
-    return Tc_new, q_c_new
+    return Tc_new, q_c_new, cond_mix

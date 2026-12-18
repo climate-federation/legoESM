@@ -21,7 +21,9 @@ present.  This module never re-derives an extent.
 SUBCYCLING (the node that does not port mechanically): nsplt is
 data-derived, so the level loop runs a fixed ``NSPLT_MAX``-long
 ``lax.scan`` whose inactive iterations are a PROVEN no-op (jnp.where
-returns the old state bit-exactly); the schedule carries
+returns the old state bit-exactly) and are skipped by a ``lax.cond``
+(loop path: past that level's nsplt; batched path: past the deepest
+level's nsplt); the schedule carries
 stop_gradient, so the derivative is piecewise with no term through
 the trip-count decision -- the true derivative almost everywhere.  A
 resolved nsplt above NSPLT_MAX is never truncated: the schedule and a
@@ -117,7 +119,8 @@ def require_tracer_2d_1l_lane(*, z_tracer: bool, q_split: int,
             f"TRDM2=0.0.")
 
 
-def alloc_flux_capacitors(n: int, ng: int, km: int) -> dict:
+def alloc_flux_capacitors(n: int, ng: int, km: int, *,
+                          dtype=jnp.float64, nb: int = 6) -> dict:
     """The zeroed mfx/mfy/cx/cy capacitors (dyn_core.F90:313-316),
     face-stacked per C1: face axis 0, the spec's per-level d_sw1 dummy
     shapes with a trailing km axis --
@@ -131,12 +134,39 @@ def alloc_flux_capacitors(n: int, ng: int, km: int) -> dict:
     NOT field_shape-table fields (rule 10): check face axis 6 and level
     axis km only.  The structurally-zero mfx columns past je / mfy rows
     past ie exist because the caller-side arrays are rectangular."""
+    # dtype follows the run's storage dtype (fp32/mixed increment 2):
+    # these capacitors accumulate f32/f64 mass fluxes from d_sw1; a
+    # hardcoded float64 would mix with an f32 carry. fp64 default is
+    # byte-identical.
     npx = n + 1
     m_a = n + 2 * ng
-    return {"mfx": jnp.zeros((6, npx, m_a, km), dtype=jnp.float64),
-            "mfy": jnp.zeros((6, m_a, npx, km), dtype=jnp.float64),
-            "cx": jnp.zeros((6, npx, m_a, km), dtype=jnp.float64),
-            "cy": jnp.zeros((6, m_a, npx, km), dtype=jnp.float64)}
+    return {"mfx": jnp.zeros((nb, npx, m_a, km), dtype=dtype),
+            "mfy": jnp.zeros((nb, m_a, npx, km), dtype=dtype),
+            "cx": jnp.zeros((nb, npx, m_a, km), dtype=dtype),
+            "cy": jnp.zeros((nb, m_a, npx, km), dtype=dtype)}
+
+
+def _window_seam_refresh(tab, exch, nq: int):
+    """WINDOW lane only (no-op on six faces): full seam-pad refresh of
+    the tracer stack after a sub-iteration's exchange.
+
+    That exchange is a band-restricted firing (face-edge bands only), so
+    each sub-iteration eats one stencil reach of intra-face seam pad and
+    nothing rebuilds it mid-phase; the phase's ENTRY refresh cannot help.
+    MEASURED (C24 kt=2 pad=5, gate jobs 9913482/9913484): nsplt=2
+    bitwise, nsplt=3 corrupts q (1056 -> 25883 of 27000 owned cells
+    over 3 steps; dynamics untouched).  A full refresh per sub-iteration
+    is the acoustic-substep entry pattern and makes the phase pad-depth
+    safe for any nsplt.  One tracer per key: ``exch[:, iq]`` is
+    ``(nb, W, W)`` per level or ``(nb, W, W, km)`` batched, the layouts
+    the entry refresh and pt already rely on.  It fires only on executed
+    scan slots: per level up to that level's nsplt on the loop path, up
+    to the deepest level's nsplt on the batched path."""
+    wc = getattr(tab, "window_comm", None)
+    if wc is None:
+        return exch
+    ref = wc.refresh({f"q{iq}": exch[:, iq] for iq in range(nq)})
+    return jnp.stack([ref[f"q{iq}"] for iq in range(nq)], axis=1)
 
 
 def check_nsplt_schedule(out: dict) -> None:
@@ -158,18 +188,34 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
                          nord_tr: int = 0, trdm: float = 0.0,
                          lim_fac: float = 1.0, z_tracer: bool = True,
                          inline_q: bool = False,
-                         batched: bool = False) -> dict:
+                         batched: bool = False,
+                         dp2_seam_blend: bool = True) -> dict:
     """``tracer_2d_1L`` (fv_tracer2d.F90:114-389), all six faces,
     FUNCTIONAL.
 
     Inputs (C1 face-stacked; shapes verified against the spec's own
     dummy declarations and alloc_flux_capacitors, NOT the field_shape
     table -- these are d_sw1-lane staggerings): ``q6``
-    (6, nq, m_a, m_a, km) [spec: [face][iq] of (m_a, m_a, km)];
-    ``dp1_6`` (6, m_a, m_a, km) = delp BEFORE dyn_core
+    (nb, nq, m_a, m_a, km) [spec: [face][iq] of (m_a, m_a, km)];
+    ``dp1_6`` (nb, m_a, m_a, km) = delp BEFORE dyn_core
     (fv_dynamics.F90:472-478); ``flux_cap`` = alloc_flux_capacitors'
-    dict, the UN-averaged d_sw1 fluxes -- dp2 uses them as-is and the
-    tracer fluxes get their own seam blend; do not "fix" this.
+    dict, the UN-averaged d_sw1 fluxes.  fv_tp_2d reads them raw; dp2
+    reads them seam-blended (``dp2_seam_blend``, below).
+
+    KNOWN DIFFERENCE FROM FORTRAN (``dp2_seam_blend``, STATIC, default
+    True).  Fortran (fv_tracer2d.F90:302-306/:341-345) builds dp2 from
+    the RAW capacitors while the tracer fluxes are seam-blended by
+    flux_adj and the dycore's delp is updated with fluxes blended at
+    barrier 1.  At the cube-face seams the tracer therefore divides a
+    blended flux by an unblended mass: uniform q is not preserved and
+    q*delp is not conserved -- measured on the C48 coupled closure as
+    atmosphere water created at 1.6e-3 of the rain over three coupling
+    windows.  The default builds dp2's divergence from the capacitors
+    blended by the SAME ``average_shared_edge_cgrid`` call and table as
+    flux_adj, so dp2 equals the delp the dycore carries and the closure
+    holds (< 25 kg of 1.6e16 kg).  ``dp2_seam_blend=False`` recovers the
+    Fortran arithmetic exactly (the spec-parity tests run there).  The
+    returned ``mfx``/``mfy`` stay the raw frac-rescaled capacitors.
 
     Returned (C4 -- everything the spec mutates): ``q`` (interiors from
     the update nests of :284-388; halos/corners exactly as the Fortran
@@ -201,6 +247,7 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
                               nord_tr=nord_tr, trdm=trdm,
                               inline_q=inline_q)
     require_bool("tracer_2d_1l_sixface", "batched", batched)
+    require_bool("tracer_2d_1l_sixface", "dp2_seam_blend", dp2_seam_blend)
     del dt  # D7: parity only; see docstring -- it looks like a bug otherwise.
     # The JAX context is ATTRIBUTE-access; only the NumPy lane
     # uses a dict.  Same slip as module 4's first draft.
@@ -221,6 +268,7 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
     npx = n + 1
     q6 = jnp.asarray(q6)
     dp1_6 = jnp.asarray(dp1_6)
+    nb = len(ctx.gs6)             # 6 faces, or 6*kt*kt windows
     mfx6 = jnp.asarray(flux_cap["mfx"])
     mfy6 = jnp.asarray(flux_cap["mfy"])
     cx6 = jnp.asarray(flux_cap["cx"])
@@ -231,17 +279,17 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
                     {"q6": q6, "dp1_6": dp1_6, "mfx": mfx6, "mfy": mfy6,
                      "cx": cx6, "cy": cy6})
     # Static shape gate on the d_sw1-lane staggerings (rule 10).
-    if q6.shape != (6, nq, m_a, m_a, km):
+    if q6.shape != (nb, nq, m_a, m_a, km):
         raise ValueError(f"q6 shape {q6.shape}, expected "
-                         f"{(6, nq, m_a, m_a, km)}")
-    if dp1_6.shape != (6, m_a, m_a, km):
+                         f"{(nb, nq, m_a, m_a, km)}")
+    if dp1_6.shape != (nb, m_a, m_a, km):
         raise ValueError(f"dp1_6 shape {dp1_6.shape}, expected "
-                         f"{(6, m_a, m_a, km)}")
-    if cx6.shape != (6, npx, m_a, km) or mfx6.shape != (6, npx, m_a, km):
-        raise ValueError("cx/mfx must be (6, npx, m_a, km), got "
+                         f"{(nb, m_a, m_a, km)}")
+    if cx6.shape != (nb, npx, m_a, km) or mfx6.shape != (nb, npx, m_a, km):
+        raise ValueError("cx/mfx must be (nb, npx, m_a, km), got "
                          f"{cx6.shape}/{mfx6.shape}")
-    if cy6.shape != (6, m_a, npx, km) or mfy6.shape != (6, m_a, npx, km):
-        raise ValueError("cy/mfy must be (6, m_a, npx, km), got "
+    if cy6.shape != (nb, m_a, npx, km) or mfy6.shape != (nb, m_a, npx, km):
+        raise ValueError("cy/mfy must be (nb, m_a, npx, km), got "
                          f"{cy6.shape}/{mfy6.shape}")
     if batched:
         # Every entry gate above (lane guard, ctx.tab, f64, shapes) is
@@ -249,7 +297,7 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
         # default.
         return _tracer_2d_1l_sixface_batched(
             ctx, q6, dp1_6, mfx6, mfy6, cx6, cy6, km=km, nq=nq,
-            hord_tr=hord_tr, lim_fac=lim_fac)
+            hord_tr=hord_tr, lim_fac=lim_fac, dp2_seam_blend=dp2_seam_blend)
     # The FLAGS live on ctx.flags6, never on ctx.gs6: the JAX context
     # builder keeps only the np.ndarray members of each gridstruct
     # (fv3_duo_stepper.py:484) and puts every scalar/bool into a
@@ -261,7 +309,7 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
     # the same mistake against update_dz_d; it is the "getattr fallback
     # counts as hardcoded" rule in CLAUDE.md, one level up.
     flg = []
-    for t in range(6):
+    for t in range(nb):
         fl = ctx.flags6[t]
         if not bool(fl.bounded_domain):
             raise ValueError(
@@ -279,15 +327,15 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
     # C1: gridstruct metrics as ONE dict of face-stacked arrays (static
     # ctx data).  The spec's _tp_gsf fort-wrapper is replaced by direct
     # 0-based slicing: Fortran index f sits at numpy f + ng - 1.
-    gmet = {key: jnp.stack([jnp.asarray(ctx.gs6[t][key]) for t in range(6)])
+    gmet = {key: jnp.stack([jnp.asarray(ctx.gs6[t][key]) for t in range(nb)])
          for key in ("dxa", "dya", "dx", "dy", "sin_sg", "area",
                      "rarea", "del6_v", "del6_u")}
 
     # ---- xfx/yfx from the Courant capacitors (:191-215) + cmax (:217-231)
-    xfx6 = [[None] * km for _ in range(6)]
-    yfx6 = [[None] * km for _ in range(6)]
-    cmax_face = [[None] * km for _ in range(6)]
-    for t in range(6):
+    xfx6 = [[None] * km for _ in range(nb)]
+    yfx6 = [[None] * km for _ in range(nb)]
+    cmax_face = [[None] * km for _ in range(nb)]
+    for t in range(nb):
         dxa_g, dya_g = gmet["dxa"][t], gmet["dya"][t]
         dx_g, dy_g = gmet["dx"][t], gmet["dy"][t]
         sin_g = gmet["sin_sg"][t]  # (m_a, m_a, 6)
@@ -341,8 +389,8 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
     # identical to the former per-(k, iq) loop (slabs independent).
     q = jnp.moveaxis(
         ext_scalar_sixface_allk(
-            jnp.moveaxis(q6, 1, -1).reshape(6, m_a, m_a, km * nq),
-            tab, "A").reshape(6, m_a, m_a, km, nq),
+            jnp.moveaxis(q6, 1, -1).reshape(nb, m_a, m_a, km * nq),
+            tab, "A").reshape(nb, m_a, m_a, km, nq),
         -1, 1)
 
     # ---- the k loop (:284-388), one lax.scan of NSPLT_MAX per level ---
@@ -365,14 +413,21 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
         # form, which is the tell.
         mfx6 = mfx6.at[:, :, 0:n, k].multiply(f_k)
         mfy6 = mfy6.at[:, 0:n, :, k].multiply(f_k)
-        xf = [xfx6[t][k] * f_k for t in range(6)]
-        yf = [yfx6[t][k] * f_k for t in range(6)]
-        cxk = [cx6[t, :, :, k] for t in range(6)]
-        cyk = [cy6[t, :, :, k] for t in range(6)]
-        mxk = [mfx6[t, :, 0:n, k] for t in range(6)]  # (n+1, n) dummy
-        myk = [mfy6[t, 0:n, :, k] for t in range(6)]  # (n, n+1) dummy
+        xf = [xfx6[t][k] * f_k for t in range(nb)]
+        yf = [yfx6[t][k] * f_k for t in range(nb)]
+        cxk = [cx6[t, :, :, k] for t in range(nb)]
+        cyk = [cy6[t, :, :, k] for t in range(nb)]
+        mxk = [mfx6[t, :, 0:n, k] for t in range(nb)]  # (n+1, n) dummy
+        myk = [mfy6[t, 0:n, :, k] for t in range(nb)]  # (n, n+1) dummy
         ra_x, ra_y, div6 = [], [], []
-        for t in range(6):
+        # dp2's capacitors: seam-blended like the tracer fluxes (default)
+        # or raw as in Fortran -- see the docstring's KNOWN DIFFERENCE.
+        if dp2_seam_blend:
+            mxd, myd = average_shared_edge_cgrid(
+                jnp.stack(mxk), jnp.stack(myk), tab)
+        else:
+            mxd, myd = mxk, myk
+        for t in range(nb):
             area_g = gmet["area"][t]
             # Vectorised (:286-296): each ra cell reads only xfx/yfx.
             ra_x.append(area_g[ng:ng + n, :]
@@ -380,15 +435,15 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
             ra_y.append(area_g[:, ng:ng + n]
                         + yf[t][:, 0:n] - yf[t][:, 1:n + 1])
             # Vectorised (:302-306/:341-345): dp2 reads only mfx/mfy/dp1.
-            div6.append((mxk[t][0:n, :] - mxk[t][1:n + 1, :]
-                         + myk[t][:, 0:n] - myk[t][:, 1:n + 1])
+            div6.append((mxd[t][0:n, :] - mxd[t][1:n + 1, :]
+                         + myd[t][:, 0:n] - myd[t][:, 1:n + 1])
                         * gmet["rarea"][t][ng:ng + n, ng:ng + n])
         div6 = jnp.stack(div6)
         nsp = nsplt_f[k]
         qn20 = q[:, :, :, :, k]          # halos already exchanged (:276-281)
         dp10 = dp1[:, ng:ng + n, ng:ng + n, k]
 
-        def body(carry, it):
+        def work(carry, it):
             qn2, dp1i, qfin = carry
             # D2 masks: scan index it is Fortran it+1.  `run` = active,
             # non-final iteration (writes qn2 and dp1); `last` writes q.
@@ -400,7 +455,7 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
             base = jnp.zeros_like(qn2)
             for iq in range(nq):
                 qm_l, fx_l, fy_l = [], [], []
-                for t in range(6):
+                for t in range(nb):
                     # qm is fv_tp_2d's returned q (its copy_corners
                     # corner ghosts); its interior is untouched and every
                     # halo point is overwritten by the exchange below, so
@@ -428,7 +483,7 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
                 # (fv3_native_gridstruct) is a different module entirely.
                 fx_l, fy_l = average_shared_edge_cgrid(
                     jnp.stack(fx_l), jnp.stack(fy_l), tab)
-                for t in range(6):
+                for t in range(nb):
                     # Vectorised (update nests of :284-388): each q cell
                     # reads only its own flux pair; dp2 > 0 so the
                     # division is finite (rule 2).
@@ -447,11 +502,17 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
                 ext_scalar_sixface_allk(
                     jnp.moveaxis(base, 1, -1), tab, "A"),
                 -1, 1)
+            exch = _window_seam_refresh(tab, exch, nq)
             # PROVEN no-op when inactive: where returns the old arrays
             # bit-exactly; both arms are total and finite (rule 2).
             return (jnp.where(run, exch, qn2),
                     jnp.where(run, dp2, dp1i),
-                    jnp.where(last, base, qfin)), None
+                    jnp.where(last, base, qfin))
+
+        # Skip the iterations past this level's nsplt (the masked no-op).
+        def body(carry, it, work=work, nsp=nsp):
+            return jax.lax.cond(it < nsp, lambda c: work(c, it),
+                                lambda c: c, carry), None
 
         (_, dp1k_f, qk_f), _ = jax.lax.scan(
             body, (qn20, dp10, qn20), jnp.arange(NSPLT_MAX))
@@ -466,7 +527,8 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
 
 def _tracer_2d_1l_sixface_batched(ctx, q6, dp1_6, mfx6, mfy6, cx6, cy6, *,
                                   km: int, nq: int, hord_tr: int,
-                                  lim_fac: float) -> dict:
+                                  lim_fac: float,
+                                  dp2_seam_blend: bool = True) -> dict:
     """The vmap-over-faces arm of :func:`tracer_2d_1l_sixface` (C2a --
     face-batching ladder step 6).
 
@@ -563,8 +625,8 @@ def _tracer_2d_1l_sixface_batched(ctx, q6, dp1_6, mfx6, mfy6, cx6, cy6, *,
     # exchange call (v2a), not touched by face-batching.
     q = jnp.moveaxis(
         ext_scalar_sixface_allk(
-            jnp.moveaxis(q6, 1, -1).reshape(6, m_a, m_a, km * nq),
-            tab, "A").reshape(6, m_a, m_a, km, nq),
+            jnp.moveaxis(q6, 1, -1).reshape(q6.shape[0], m_a, m_a, km * nq),
+            tab, "A").reshape(q6.shape[0], m_a, m_a, km, nq),
         -1, 1)
 
     # ---- the per-face transport kernel, vmapped over the face axis.
@@ -581,89 +643,100 @@ def _tracer_2d_1l_sixface_batched(ctx, q6, dp1_6, mfx6, mfy6, cx6, cy6, *,
     vtp = jax.vmap(_face_tp, in_axes=(0,) * 16)
     rarea_win = gs["rarea"][:, ng:ng + n, ng:ng + n]
 
-    # ---- the k loop (:284-388), one lax.scan of NSPLT_MAX per level --
+    # ---- the sub-cycle loop (:284-388): ONE lax.scan of NSPLT_MAX for
+    # ALL levels (M8-B, 2026-09-06).  The loop path scans per level; on
+    # the window arm every scan iteration of every level fired its own
+    # cross-face barrier + halo exchange (km * NSPLT_MAX * (nq + 1)
+    # firings per step, most on masked-out iterations), and the exchange
+    # ROUNDS were the measured overhead.  Every expression below is the
+    # per-level one with k as a trailing axis: the frac rescale is the
+    # same product per element, fv_tp_2d is vmapped over k on top of the
+    # face vmap, the barrier/exchange take the trailing axis, and the
+    # run/last masks are per level.
     dp1 = dp1_6
-    for k in range(km):
-        f_k = frac[k]
-        # :262-291 frac rescale, verbatim (already face-stacked).
-        cx6 = cx6.at[:, :, :, k].multiply(f_k)
-        cy6 = cy6.at[:, :, :, k].multiply(f_k)
-        mfx6 = mfx6.at[:, :, 0:n, k].multiply(f_k)
-        mfy6 = mfy6.at[:, 0:n, :, k].multiply(f_k)
-        # The loop path's per-face lists, as face-stacked slices -- no
-        # traced [t] reads.
-        xf6 = xfx6[:, :, :, k] * f_k
-        yf6 = yfx6[:, :, :, k] * f_k
-        cxk6 = cx6[:, :, :, k]
-        cyk6 = cy6[:, :, :, k]
-        mxk6 = mfx6[:, :, 0:n, k]   # (6, n+1, n) dummy
-        myk6 = mfy6[:, 0:n, :, k]   # (6, n, n+1) dummy
-        # :286-296 / :302-306: elementwise per face, so the stacked
-        # expressions are value-identical to the loop path's per-face
-        # ones.
-        ra_x6 = (gs["area"][:, ng:ng + n, :]
-                 + xf6[:, 0:n, :] - xf6[:, 1:n + 1, :])
-        ra_y6 = (gs["area"][:, :, ng:ng + n]
-                 + yf6[:, :, 0:n] - yf6[:, :, 1:n + 1])
-        div6 = ((mxk6[:, 0:n, :] - mxk6[:, 1:n + 1, :]
-                 + myk6[:, :, 0:n] - myk6[:, :, 1:n + 1])
-                * rarea_win)
-        nsp = nsplt_f[k]
-        qn20 = q[:, :, :, :, k]
-        dp10 = dp1[:, ng:ng + n, ng:ng + n, k]
+    fk = frac[None, None, None, :]                     # (1, 1, 1, km)
+    cx6 = cx6 * fk
+    cy6 = cy6 * fk
+    mfx6 = mfx6.at[:, :, 0:n, :].multiply(fk)
+    mfy6 = mfy6.at[:, 0:n, :, :].multiply(fk)
+    xf6 = xfx6 * fk
+    yf6 = yfx6 * fk
+    mxk6 = mfx6[:, :, 0:n, :]   # (6, n+1, n, km) dummy
+    myk6 = mfy6[:, 0:n, :, :]   # (6, n, n+1, km) dummy
+    ra_x6 = (gs["area"][:, ng:ng + n, :, None]
+             + xf6[:, 0:n, :, :] - xf6[:, 1:n + 1, :, :])
+    ra_y6 = (gs["area"][:, :, ng:ng + n, None]
+             + yf6[:, :, 0:n, :] - yf6[:, :, 1:n + 1, :])
+    # dp2's capacitors: see tracer_2d_1l_sixface's KNOWN DIFFERENCE.
+    mxd6, myd6 = (average_shared_edge_cgrid(mxk6, myk6, tab)
+                  if dp2_seam_blend else (mxk6, myk6))
+    div6 = ((mxd6[:, 0:n, :, :] - mxd6[:, 1:n + 1, :, :]
+             + myd6[:, :, 0:n, :] - myd6[:, :, 1:n + 1, :])
+            * rarea_win[..., None])
+    qn20 = q                                            # (6, nq, m, m, km)
+    dp10 = dp1[:, ng:ng + n, ng:ng + n, :]              # (6, n, n, km)
+    # level axis LAST on the level-varying operands, metrics shared
+    vtpk = jax.vmap(vtp, in_axes=(-1, -1, -1, -1, -1, None, None, None,
+                                  None, None, None, None, -1, -1, -1, -1),
+                    out_axes=-1)
+    run_q = lambda m: m[None, None, None, None, :]
+    run_d = lambda m: m[None, None, None, :]
 
-        def body(carry, it):
-            qn2, dp1i, qfin = carry
-            run = (it + 1) < nsp
-            last = (it + 1) == nsp
-            dp2 = dp1i + div6
-            base = jnp.zeros_like(qn2)
-            for iq in range(nq):
-                qm6, fx6, fy6 = vtp(qn2[:, iq], cxk6, cyk6, xf6, yf6,
-                                    gs["dxa"], gs["dya"], gs["area"],
-                                    gs["del6_v"], gs["del6_u"],
-                                    gs["rarea"], da6, ra_x6, ra_y6,
-                                    mxk6, myk6)
-                # flux_adj (:310-312): cross-face blend, verbatim; the
-                # vmap output is already the (6, ...) stack it takes.
-                fx6, fy6 = average_shared_edge_cgrid(fx6, fy6, tab)
-                d6 = ((fx6[:, 0:n, :] - fx6[:, 1:n + 1, :]
-                       + fy6[:, :, 0:n] - fy6[:, :, 1:n + 1])
-                      * rarea_win)
-                u6 = ((qn2[:, iq, ng:ng + n, ng:ng + n] * dp1i + d6)
-                      / dp2)
-                base = base.at[:, iq].set(
-                    qm6.at[:, ng:ng + n, ng:ng + n].set(u6))
-            # :361-379 qn2 halo refresh, verbatim cross-face exchange.
-            exch = jnp.moveaxis(
-                ext_scalar_sixface_allk(
-                    jnp.moveaxis(base, 1, -1), tab, "A"),
-                -1, 1)
-            return (jnp.where(run, exch, qn2),
-                    jnp.where(run, dp2, dp1i),
-                    jnp.where(last, base, qfin)), None
+    def work(carry, it):
+        qn2, dp1i, qfin = carry
+        run = (it + 1) < nsplt_f                        # (km,)
+        last = (it + 1) == nsplt_f
+        dp2 = dp1i + div6
+        base = jnp.zeros_like(qn2)
+        for iq in range(nq):
+            qm6, fx6, fy6 = vtpk(qn2[:, iq], cx6, cy6, xf6, yf6,
+                                 gs["dxa"], gs["dya"], gs["area"],
+                                 gs["del6_v"], gs["del6_u"],
+                                 gs["rarea"], da6, ra_x6, ra_y6,
+                                 mxk6, myk6)
+            # flux_adj (:310-312): cross-face blend, verbatim, all
+            # levels in one barrier (trailing axis).
+            fx6, fy6 = average_shared_edge_cgrid(fx6, fy6, tab)
+            d6 = ((fx6[:, 0:n, :, :] - fx6[:, 1:n + 1, :, :]
+                   + fy6[:, :, 0:n, :] - fy6[:, :, 1:n + 1, :])
+                  * rarea_win[..., None])
+            u6 = ((qn2[:, iq, ng:ng + n, ng:ng + n, :] * dp1i + d6)
+                  / dp2)
+            base = base.at[:, iq].set(
+                qm6.at[:, ng:ng + n, ng:ng + n, :].set(u6))
+        # :361-379 qn2 halo refresh, verbatim cross-face exchange, all
+        # levels and tracers in one call.
+        nb_ = base.shape[0]
+        exch = jnp.moveaxis(
+            ext_scalar_sixface_allk(
+                jnp.moveaxis(base, 1, -1).reshape(nb_, m_a, m_a, km * nq),
+                tab, "A").reshape(nb_, m_a, m_a, km, nq),
+            -1, 1)
+        exch = _window_seam_refresh(tab, exch, nq)
+        return (jnp.where(run_q(run), exch, qn2),
+                jnp.where(run_d(run), dp2, dp1i),
+                jnp.where(run_q(last), base, qfin))
 
-        (_, dp1k_f, qk_f), _ = jax.lax.scan(
-            body, (qn20, dp10, qn20), jnp.arange(NSPLT_MAX))
-        q = q.at[:, :, :, :, k].set(qk_f)
-        dp1 = dp1.at[:, ng:ng + n, ng:ng + n, k].set(dp1k_f)
+    # Iterations past the deepest level's nsplt are the no-op the masks
+    # above make them; skip their transport and collectives instead of
+    # computing and discarding them.  This runs in the GSPMD region, not
+    # inside a shard_map body (those wrap only the exchanges), and the
+    # level axis is never sharded, so the max is a replicated scalar and
+    # every device takes the same branch around the collectives.
+    nsplt_top = nsplt_f.max()
+
+    def body(carry, it):
+        return jax.lax.cond(it < nsplt_top, lambda c: work(c, it),
+                            lambda c: c, carry), None
+
+    (_, dp1k_f, qk_f), _ = jax.lax.scan(
+        body, (qn20, dp10, qn20), jnp.arange(NSPLT_MAX))
+    q = qk_f
+    dp1 = dp1.at[:, ng:ng + n, ng:ng + n, :].set(dp1k_f)
 
     return {"q": q, "dp1": dp1, "mfx": mfx6, "mfy": mfy6,
             "cx": cx6, "cy": cy6,
             "nsplt": nsplt_i, "nsplt_exceeded": nsplt_exceeded}
-
-
-def make_alloc_flux_capacitors_jit(n: int, ng: int, km: int):
-    """jit twin of alloc_flux_capacitors (every input is static)."""
-    return jax.jit(functools.partial(alloc_flux_capacitors,
-                                     n=n, ng=ng, km=km))
-
-
-def make_require_tracer_2d_1l_lane_jit():
-    """The guard reads only static config and never a tracer, so its
-    jit twin is the guard itself; provided for the per-public-routine
-    convention."""
-    return require_tracer_2d_1l_lane
 
 
 def make_tracer_2d_1l_sixface_jit(ctx: dict, *, km: int, nq: int,
@@ -673,7 +746,8 @@ def make_tracer_2d_1l_sixface_jit(ctx: dict, *, km: int, nq: int,
                                   z_tracer: bool = True,
                                   inline_q: bool = False,
                                   batched: bool = False,
-                                  check_nsplt: bool = True):
+                                  check_nsplt: bool = True,
+                                  dp2_seam_blend: bool = True):
     """jit the phase with every static bound closed over (C3: dt, and
     only dt, stays dynamic -- a new time step never retraces).
 
@@ -686,7 +760,8 @@ def make_tracer_2d_1l_sixface_jit(ctx: dict, *, km: int, nq: int,
     core = jax.jit(functools.partial(
         tracer_2d_1l_sixface, ctx, km=km, nq=nq, hord_tr=hord_tr,
         q_split=q_split, nord_tr=nord_tr, trdm=trdm, lim_fac=lim_fac,
-        z_tracer=z_tracer, inline_q=inline_q, batched=batched))
+        z_tracer=z_tracer, inline_q=inline_q, batched=batched,
+        dp2_seam_blend=dp2_seam_blend))
     if not check_nsplt:
         return core
 

@@ -12,15 +12,17 @@ that tree while writing this module (``grep -n '^ *subroutine'``):
 rezone :1412-1451, the ``kord > 7`` dispatch :1406/:1500/:1708, and the
 module parameters :43-45/:51-52.
 
-**The NumPy lane is the specification.**  This module is certified
+**The NumPy lane is the specification**, except for the default local
+limiter heat return (KNOWN DIFFERENCE #2857 below). The NumPy twin
+retains reference no-heat behavior.  This module is certified
 AGAINST it, never against the Fortran directly (one authority per hop).
 Every constant is IMPORTED from the NumPy twin rather than retyped.
 
 WHAT IS PORTED, AND WHAT IS NOT
 -------------------------------
 The same scope as the NumPy lane, and no more.  ``ppm_profile`` /
-``ppm_limiters`` / ``steepz`` (``kord <= 7``), ``mapn_tracer``
-(``nq > 5``), ``remap_z`` / ``rst_remap`` / ``mappm``,
+``ppm_limiters`` / ``steepz`` (``kord <= 7``), ``remap_z`` / ``rst_remap``
+/ ``mappm``,
 ``compute_total_energy`` / ``pkez`` are NOT ported here either, and every
 guard that refuses them raises on the SAME condition with the same
 exception type as the NumPy lane: :func:`ppm_profile_is_unported` is
@@ -118,6 +120,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
+from legoesm.core.conservation import conservation_accumulator
 from legoesm.core.fv3_native_mapz import (
     CONSV_MIN,
     R3,
@@ -128,6 +131,8 @@ from legoesm.core.fv3_native_mapz import (
     W_MIN_MAPZ,
     ppm_profile_is_unported,
 )
+from legoesm.core.fv3_phase3d_common import (
+    remap_kscan_unroll, require_uniform_float_jax)
 
 __all__ = [
     "CONSV_MIN", "T_MIN", "W_MAX_MAPZ", "W_MIN_MAPZ",
@@ -150,38 +155,6 @@ __all__ = [
 _IDX = jnp.int32
 
 
-def _require_f64_jax(fname: str, arrays: dict) -> None:
-    """dtype-UNIFORMITY gate (2026-08-28): was strict float64. The JAX duo runtime now runs ONE uniform float dtype (FV3DuoConfig.storage_dtype), so this accepts f32 OR f64 provided every operand matches; the anti-silent-downcast guard moved to FV3DuoDynamicsModel.step's boundary check. The rationale below is the ORIGINAL strict-f64 history.
-
-    Reads only ``.dtype`` (static under jit).  A float32 operand would
-    otherwise be silently upcast -- or, with x64 disabled, the WHOLE
-    remap would run in float32 -- and the oracle build is
-    ``-fdefault-real-8``.  Stated locally rather than imported because
-    the NH lane's copy is private and this repo forbids importing
-    private symbols across modules.
-    """
-    # dtype-UNIFORMITY gate (2026-08-28): was strict float64; relaxed for
-    # the coarse fv3_duo precision policy (FV3DuoConfig.storage_dtype). The
-    # "no silent fp64->fp32 downcast" guarantee now lives at the model
-    # boundary; THIS gate catches an f64 metric/workspace leaking into an
-    # f32 phase (silent promotion / lax.scan carry mismatch).
-    seen = None
-    for name, a in arrays.items():
-        if a is None:
-            continue
-        dt = jnp.asarray(a).dtype
-        if dt not in (jnp.float32, jnp.float64):
-            raise TypeError(
-                f"{fname}: {name} must be float32 or float64 (got {dt})")
-        if seen is None:
-            seen = dt
-        elif dt != seen:
-            raise TypeError(
-                f"{fname}: MIXED float dtypes ({seen} vs {dt} on {name}); "
-                f"a phase must be single-precision-uniform "
-                f"(FV3DuoConfig.storage_dtype).")
-
-
 def pad1(a):
     """0-based ``(im, nk)`` -> 1-based ``(im, nk+1)`` with a dummy k=0.
 
@@ -189,7 +162,7 @@ def pad1(a):
     is here).
     """
     a = jnp.asarray(a)
-    _require_f64_jax("pad1", {"a": a})
+    require_uniform_float_jax("pad1", {"a": a})
     return jnp.concatenate([jnp.zeros((a.shape[0], 1), a.dtype), a], axis=1)
 
 
@@ -201,7 +174,7 @@ def unpad1(a):
     (JAX arrays are immutable, so there is nothing to alias).
     """
     a = jnp.asarray(a)
-    _require_f64_jax("unpad1", {"a": a})
+    require_uniform_float_jax("unpad1", {"a": a})
     return a[:, 1:]
 
 
@@ -241,7 +214,7 @@ def _gather_k(a, idx):
     return a[jnp.arange(a.shape[0]), j]
 
 
-def _first_bracket_scan(x, lo_t, hi_t, start, nidx: int):
+def _first_bracket_scan(x, lo_t, hi_t, start, nidx: int, *, unroll: int = 1):
     """First ``idx`` in ``[start, nidx]`` with ``lo[idx] <= x <= hi[idx]``.
 
     THE interval-location primitive of this module: the rezone's source
@@ -271,7 +244,8 @@ def _first_bracket_scan(x, lo_t, hi_t, start, nidx: int):
         return (found | hit, jnp.where(hit, idx, sel)), None
 
     init = (jnp.zeros(x.shape, bool), jnp.zeros(x.shape, _IDX))
-    (found, sel), _ = lax.scan(_step, init, (idxs, lo_t, hi_t))
+    (found, sel), _ = lax.scan(_step, init, (idxs, lo_t, hi_t),
+                               unroll=unroll)
     return found, sel
 
 
@@ -305,7 +279,7 @@ def cs_limiters(a4, extm, iv: int):
     margin on that identity is a decisive off-switch test.
     """
     a4 = jnp.asarray(a4)
-    _require_f64_jax("cs_limiters", {"a4": a4})
+    require_uniform_float_jax("cs_limiters", {"a4": a4})
     a1 = a4[1]
     a2 = a4[2]
     a3 = a4[3]
@@ -800,7 +774,7 @@ def _profile(a4, delp, km: int, iv: int, kord: int, qmin, qs):
     ppm_profile_is_unported(kord)
     a4 = jnp.asarray(a4)
     delp = jnp.asarray(delp)
-    _require_f64_jax("profile", {"a4": a4, "delp": delp, "qs": qs})
+    require_uniform_float_jax("profile", {"a4": a4, "delp": delp, "qs": qs})
     if a4.shape[0] != 5 or a4.shape[2] != km + 1:
         raise ValueError(
             f"a4 must be 1-based (5, im, km+1) for km={km}, got {a4.shape}")
@@ -890,8 +864,14 @@ def _build_q4(q1, pe1, km: int):
     return q4, dp1
 
 
-def _rezone(q4, dp1, pe1, pe2, km: int, kn: int, dp2=None):
-    """fv_mapz.F90:1412-1451, and :1715-1754 with ``dp2`` supplied.
+def _rezone(q4, dp1, pe1, pe2, km: int, kn: int, dp2=None, *,
+            mapn: bool = False):
+    """fv_mapz.F90:1412-1451, and :1715-1754 with ``dp2`` supplied;
+    ``mapn=True`` is :1795-1836 (``mapn_tracer``): the SAME integration
+    with that routine's product association (``fac1 = 0.5*(pr+pl)``
+    first, then ``(a4+a3-a2)*fac1``), a rounding-level difference from
+    ``map1_q2``'s ``0.5*(...)*(pr+pl)``.  Static: it selects which
+    expression is traced.
 
     THE hardest node of the port.  Structure, stated explicitly because
     every part of it is load-bearing:
@@ -978,7 +958,8 @@ def _rezone(q4, dp1, pe1, pe2, km: int, kn: int, dp2=None):
 
         # --- locate the top edge: first l >= k0 with pe1(l) <= pe2(k)
         #     <= pe1(l+1)  (:1415-1417), sequential, first match wins.
-        found, ell = _first_bracket_scan(pe2k, pe1_l_t, pe1_r_t, k0, km)
+        found, ell = _first_bracket_scan(pe2k, pe1_l_t, pe1_r_t, k0, km,
+                                         unroll=remap_kscan_unroll())
 
         pe1_l = _gather_k(pe1[:, 1:km + 1], ell - 1)      # pe1(l)
         pe1_r = _gather_k(pe1[:, 2:km + 2], ell - 1)      # pe1(l+1)
@@ -1002,13 +983,24 @@ def _rezone(q4, dp1, pe1, pe2, km: int, kn: int, dp2=None):
 
         # :1421-1423 -- entire target cell inside source cell l.
         pr = (pe2kp1 - pe1_l) / dpl_safe
-        q_in = (a2l + 0.5 * (a6l + a3l - a2l) * (pr + pl)
-                - a6l * R3 * (pr * (pr + pl) + pl ** 2))
+        if mapn:                                         # :1808-1813
+            fac1 = pr + pl
+            fac2 = R3 * (pr * fac1 + pl * pl)
+            q_in = a2l + (a6l + a3l - a2l) * (0.5 * fac1) - a6l * fac2
+        else:
+            q_in = (a2l + 0.5 * (a6l + a3l - a2l) * (pr + pl)
+                    - a6l * R3 * (pr * (pr + pl) + pl ** 2))
 
         # :1428-1430 -- the fractional head of a spanning cell.
-        qsum0 = ((pe1_r - pe2k)
-                 * (a2l + 0.5 * (a6l + a3l - a2l) * (1.0 + pl)
-                    - a6l * (R3 * (1.0 + pl * (1.0 + pl)))))
+        if mapn:                                         # :1818-1824
+            fac1 = 1.0 + pl
+            fac2 = R3 * (1.0 + pl * fac1)
+            qsum0 = ((pe1_r - pe2k)
+                     * (a2l + (a6l + a3l - a2l) * (0.5 * fac1) - a6l * fac2))
+        else:
+            qsum0 = ((pe1_r - pe2k)
+                     * (a2l + 0.5 * (a6l + a3l - a2l) * (1.0 + pl)
+                        - a6l * (R3 * (1.0 + pl * (1.0 + pl)))))
 
         # :1431-1444 -- walk m = l+1 .. km, whole layers then the last
         # partial one.  Sequential accumulation, ascending m.
@@ -1038,7 +1030,8 @@ def _rezone(q4, dp1, pe1, pe2, km: int, kn: int, dp2=None):
 
         (qsum, _, k0m), _ = lax.scan(
             _m_step, (qsum0, jnp.zeros((im,), bool), k0),
-            (ms, pe1_l_t, pe1_r_t, dp1_t, q1_t, q2_t, q3_t, q4_t))
+            (ms, pe1_l_t, pe1_r_t, dp1_t, q1_t, q2_t, q3_t, q4_t),
+            unroll=remap_kscan_unroll())
 
         # The contained-cell branch RETURNS at fv3_native_mapz.py:624
         # WITHOUT ever dividing by the target thickness, so forming this
@@ -1070,7 +1063,7 @@ def _map_common(pe1, q1, pe2, km: int, kn: int, name: str):
     pe1 = jnp.asarray(pe1)
     q1 = jnp.asarray(q1)
     pe2 = jnp.asarray(pe2)
-    _require_f64_jax(name, {"pe1": pe1, "q1": q1, "pe2": pe2})
+    require_uniform_float_jax(name, {"pe1": pe1, "q1": q1, "pe2": pe2})
     im = q1.shape[0]
     if pe1.shape != (im, km + 2):
         raise ValueError(f"{name}: pe1 must be 1-based (im, km+2) = "
@@ -1124,7 +1117,7 @@ def map1_q2(pe1, q1, pe2, dp2, km: int, kn: int, iv: int, kord: int,
     """
     pe1, q1, pe2 = _map_common(pe1, q1, pe2, km, kn, "map1_q2")
     dp2 = jnp.asarray(dp2)
-    _require_f64_jax("map1_q2", {"dp2": dp2})
+    require_uniform_float_jax("map1_q2", {"dp2": dp2})
     if dp2.shape != (q1.shape[0], kn + 1):
         raise ValueError(f"map1_q2: dp2 must be 1-based (im, kn+1) = "
                          f"({q1.shape[0]}, {kn + 1}), got {dp2.shape}")
@@ -1132,6 +1125,95 @@ def map1_q2(pe1, q1, pe2, dp2, km: int, kn: int, iv: int, kord: int,
     q4 = scalar_profile(q4, dp1, km, iv, kord, q_min, qs=qs)
     q2, ok = _rezone(q4, dp1, pe1, pe2, km, kn, dp2=dp2)
     return (q2, ok) if return_ok else q2
+
+
+def fillz(q, dp, km: int):
+    """JAX twin of :func:`fv3_native_mapz.fillz` (fv_fill.F90:34-141, the
+    non-GFS branch), one tracer on the 1-based ``(im, km+1)`` layout:
+    top layer pushes down; interior borrows from above then below,
+    sequential in k (``lax.fori_loop``, the layer above was just
+    modified); bottom borrows from above; touched columns get the
+    non-local rescale of layers 2..km (layer 1 excluded) when their mass
+    sum is positive.  Sums are sequential left-to-right like the
+    Fortran, so the two lanes agree at the map1_q2 class."""
+    im = q.shape[0]
+    dp = jnp.asarray(dp)
+    col = lambda a, k: lax.dynamic_index_in_dim(a, k, axis=1, keepdims=False)  # noqa: E731
+    # top layer (:68-73)
+    neg = q[:, 1] < 0.0
+    q = q.at[:, 2].set(jnp.where(neg, q[:, 2] + q[:, 1] * dp[:, 1] / dp[:, 2],
+                                 q[:, 2]))
+    q = q.at[:, 1].set(jnp.where(neg, 0.0, q[:, 1]))
+    zfix = jnp.zeros(im, dtype=bool)
+
+    def interior(k, carry):                      # :76-95
+        q, zfix = carry
+        qkm, qk, qkp = col(q, k - 1), col(q, k), col(q, k + 1)
+        dkm, dk, dkp = col(dp, k - 1), col(dp, k), col(dp, k + 1)
+        neg = qk < 0.0
+        zfix = zfix | neg
+        up = neg & (qkm > 0.0)
+        dq = jnp.minimum(qkm * dkm, -qk * dk)
+        qkm = jnp.where(up, qkm - dq / dkm, qkm)
+        qk = jnp.where(up, qk + dq / dk, qk)
+        dn = (qk < 0.0) & (qkp > 0.0)
+        dq = jnp.minimum(qkp * dkp, -qk * dk)
+        qkp = jnp.where(dn, qkp - dq / dkp, qkp)
+        qk = jnp.where(dn, qk + dq / dk, qk)
+        q = lax.dynamic_update_index_in_dim(q, qkm, k - 1, axis=1)
+        q = lax.dynamic_update_index_in_dim(q, qk, k, axis=1)
+        q = lax.dynamic_update_index_in_dim(q, qkp, k + 1, axis=1)
+        return q, zfix
+    q, zfix = lax.fori_loop(2, km, interior, (q, zfix))
+    # bottom layer (:98-110)
+    k = km
+    bt = (q[:, k] < 0.0) & (q[:, k - 1] > 0.0)
+    zfix = zfix | bt
+    qup = q[:, k - 1] * dp[:, k - 1]
+    qly = -q[:, k] * dp[:, k]
+    dup = jnp.minimum(qly, qup)
+    q = q.at[:, k - 1].set(jnp.where(bt, q[:, k - 1] - dup / dp[:, k - 1],
+                                     q[:, k - 1]))
+    q = q.at[:, k].set(jnp.where(bt, q[:, k] + dup / dp[:, k], q[:, k]))
+    # non-local fix (:113-131): layers 2..km, sequential sums
+    dm = q[:, 2:km + 1] * dp[:, 2:km + 1]
+
+    def acc(j, c):
+        s0, s1 = c
+        v = col(dm, j)
+        return s0 + v, s1 + jnp.maximum(0.0, v)
+    sum0, sum1 = lax.fori_loop(0, km - 1, acc, (jnp.zeros(im, q.dtype),
+                                                jnp.zeros(im, q.dtype)))
+    fix = zfix & (sum0 > 0.0)
+    fac = jnp.where(fix, sum0 / jnp.where(fix, sum1, 1.0), 1.0)
+    qfix = jnp.maximum(0.0, fac[:, None] * dm / dp[:, 2:km + 1])
+    q = q.at[:, 2:km + 1].set(jnp.where(fix[:, None], qfix, q[:, 2:km + 1]))
+    return q
+
+
+def mapn_tracer(pe1, q1: list, pe2, dp2, km: int, kords: list,
+                q_min: float, fill: bool = False) -> list:
+    """fv_mapz.F90:1758-1848 -- the nq > 5 tracer remap (:327), the JAX
+    twin of :func:`fv3_native_mapz.mapn_tracer`: per tracer
+    ``scalar_profile`` (always, ``iv=0``, its own ``kord``) then
+    :func:`_rezone` with ``mapn=True``.  The tracers share only the
+    edges, so this is the per-tracer routine applied in turn (a Python
+    loop over nq <= 9; each is one scan chain).  ``fill``: fillz per
+    tracer at the end (:1840)."""
+    out = []
+    if len(q1) != len(kords):
+        raise ValueError(f"mapn_tracer: {len(q1)} tracers but {len(kords)} "
+                         "kord entries (zip would silently drop tracers)")
+    for qt, kord in zip(q1, kords):
+        pe1_, qt_, pe2_ = _map_common(pe1, qt, pe2, km, km, "mapn_tracer")
+        dp2_ = jnp.asarray(dp2)
+        require_uniform_float_jax("mapn_tracer", {
+            "pe1": pe1_, "q1": qt_, "pe2": pe2_, "dp2": dp2_})
+        q4, dp1 = _build_q4(qt_, pe1_, km)
+        q4 = scalar_profile(q4, dp1, km, 0, kord, q_min)
+        q2, _ok = _rezone(q4, dp1, pe1_, pe2_, km, km, dp2=dp2_, mapn=True)
+        out.append(fillz(q2, dp2_, km) if fill else q2)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1148,6 +1230,13 @@ class LagrangianToEulerianOut(NamedTuple):
     ``q`` is a tuple of tracer arrays (possibly empty).  ``w`` and
     ``delz`` are ``None`` on the hydrostatic lane, exactly as they are
     unused there.
+
+    ``w_limiter_energy`` is signed removed KE per area, INCLUDING the
+    separately attributed ``w_limiter_escape_energy`` (do not add them).
+    ``w_limiter_energy_residual`` is heat actually stored at the limiter
+    boundary minus that removed KE. Escape momentum is positive upward
+    momentum discarded per area; heat cannot restore it. Budgets cover
+    interior columns only, shape (n, n), with no area aggregation.
     """
     pe: jnp.ndarray
     peln: jnp.ndarray
@@ -1162,6 +1251,12 @@ class LagrangianToEulerianOut(NamedTuple):
     omga: jnp.ndarray
     w: jnp.ndarray
     delz: jnp.ndarray
+    # Output-only column budgets, J/m² (momentum: kg m/s/m²), or None
+    # when heat return is statically disabled / the limiter is not used.
+    w_limiter_energy: jnp.ndarray | None = None
+    w_limiter_energy_residual: jnp.ndarray | None = None
+    w_limiter_escape_momentum: jnp.ndarray | None = None
+    w_limiter_escape_energy: jnp.ndarray | None = None
 
 
 def _ikj_cols(a):
@@ -1191,7 +1286,7 @@ def _cols_ij(x, nj: int, ni: int):
     return x.reshape(nj, ni).T
 
 
-def _w_limiter_column(w2, d2, km: int):
+def _w_limiter_column(w2, d2, km: int, *, return_pre_escape=False):
     """fv_mapz.F90:368-418 -- the momentum-conserving w clamp.
 
     TWO ORDERED ``lax.scan``s, one per pass direction, and NOT a bulk
@@ -1212,7 +1307,9 @@ def _w_limiter_column(w2, d2, km: int):
     namelist ``W_MAX=75`` is ``flagstruct%w_max``, a DIFFERENT variable
     this routine never reads.
 
-    ``w2``/``d2`` are 0-based ``(im, km)``.  Returns the clamped ``w``.
+    ``w2``/``d2`` are 0-based ``(im, km)``. Returns the clamped ``w``;
+    static ``return_pre_escape=True`` also returns the top velocity before
+    the escape valve, from these same scans (never a second limiter run).
     """
 
     def _spill(wk, dk):
@@ -1247,9 +1344,10 @@ def _w_limiter_column(w2, d2, km: int):
 
     # :408-416 -- top escape valve at 2x the bounds; the momentum spilled
     # past it is DISCARDED (documented oracle intent, not a bug).
-    return w_new.at[:, 0].set(
+    limited = w_new.at[:, 0].set(
         jnp.minimum(jnp.maximum(w_new[:, 0], 2.0 * W_MIN_MAPZ),
                     2.0 * W_MAX_MAPZ))
+    return (limited, w_top) if return_pre_escape else limited
 
 
 def _omega_interp(mid, pe0_old, pe3_om, om_in, km: int):
@@ -1312,12 +1410,6 @@ def _refuse_unported_lane(*, consv: float, fill: bool, kord_tm: int,
             f"defer_close=True, reduce, then apply close_out_pt -- which "
             f"is what fv_dynamics_step does. |consv| <= {CONSV_MIN} keeps "
             f"the fixer off entirely.")
-    # fillz is called at :336, INSIDE the `elseif (nq > 0)` tracer arm
-    # opened at :330 -- with no tracers it is unreachable.
-    if fill and nq > 0:
-        raise NotImplementedError(
-            "fill=True with tracers: fillz (fv_mapz.F90:336) is NOT ported; "
-            "the reference deck pins fill=.F.")
     if int(kord_tm) >= 0:
         raise NotImplementedError(
             f"kord_tm={kord_tm} >= 0: the positive-kord_tm lane is a "
@@ -1331,10 +1423,6 @@ def _refuse_unported_lane(*, consv: float, fill: bool, kord_tm: int,
             "do_sat_adj / do_inline_mp / do_adiabatic_init: the fast "
             "saturation-adjustment and inline-MP blocks (fv_mapz.F90:"
             "584-625, 748-820, 1010-1078) are NOT ported.")
-    if nq > 5:
-        raise NotImplementedError(
-            f"nq={nq} > 5 selects mapn_tracer (fv_mapz.F90:327), which is "
-            f"NOT ported. The reference deck has nr=2 (ncnst=3, dnats=1).")
 
 
 def close_out_pt(pt, pkz, q, *, sphum_index, r_vir, dtmp, cp,
@@ -1351,7 +1439,7 @@ def close_out_pt(pt, pkz, q, *, sphum_index, r_vir, dtmp, cp,
     compiled program differs rather than branching on a traced value.
     """
     pt = jnp.asarray(pt)
-    _require_f64_jax("close_out_pt", {"pt": pt, "pkz": pkz})
+    require_uniform_float_jax("close_out_pt", {"pt": pt, "pkz": pkz})
     ia = ng
     win = pt[ia:ia + n, ia:ia + n, :]
     # BRANCH ON THE STATIC FLAG, NOT ON dtmp'S VALUE. dtmp is a TRACED
@@ -1379,7 +1467,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                            last_step=True,
                            hydrostatic=True, adiabatic=True, consv=0.0,
                            w=None, delz=None, ws=None, kord_wz=9,
-                           w_limiter=False, rdgas=None, grav=None,
+                           w_limiter=False, w_limiter_heat_return=True, rdgas=None, grav=None,
                            fill=False, do_sat_adj=False, do_inline_mp=False,
                            do_adiabatic_init=False, defer_close=False):
     """``Lagrangian_to_Eulerian`` for ONE face (fv_mapz.F90:62-1080).
@@ -1427,6 +1515,18 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
     remap the winds against a stale ring and the error will look like a
     boundary-row physics defect.
 
+    KNOWN DIFFERENCE vs FV3 (#2857): with ``w_limiter_heat_return=True``
+    (default), return the signed limiter KE change as uniform physical-T
+    heat within its source column, using dry cv=cp-rdgas even for virtual
+    moisture. False is the static reference/no-heat path. The limiter's
+    existing kinks, spill ordering and momentum sink are unchanged. #2857
+    reports C384 L64/24 h: 2.56e12 J removed (5.8e-8 W/m²), C192: zero;
+    these are inherited issue measurements, not new trajectory differences.
+    Its top escape never fired; firing losses are not bounded by that run.
+    Output-only budgets record the escape momentum/KE and stored-minus-KE
+    energy residual. fp32 heat can round away; no reservoir or promotion is
+    introduced. This lane has no MOIST_CAPPA / moist-cv switch.
+
     ``pt`` enters as virtual POTENTIAL temperature and leaves as ``T``
     (``last_step``) or back as ``theta_v`` (``:994-1002``).
     """
@@ -1463,7 +1563,8 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                          f"tracers")
     for kt in kords_tr:
         ppm_profile_is_unported(kt)
-    if r_vir != 0.0 and last_step:
+    if r_vir != 0.0 and (last_step or (not hydrostatic and w_limiter
+                                              and w_limiter_heat_return)):
         # :975 divides by (1 + r_vir*q(...,sphum)) using the EXPLICIT
         # `sphum` DUMMY ARGUMENT declared at :80 -- guessing tracer 0
         # would silently divide by the wrong species.
@@ -1494,7 +1595,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                 f"fv_mapz.F90:975 uses the explicit sphum argument, and "
                 f"assuming tracer 0 divides by the wrong species. Got "
                 f"{_si_in!r}.")
-        if not hydrostatic and adiabatic:
+        if last_step and not hydrostatic and adiabatic:
             # fv_mapz.F90:985 -- on the NON-hydrostatic arm the closing
             # T_v -> T conversion sits inside `if (.not. adiabatic)`, so
             # with adiabatic=.true. the oracle does NOT convert at all
@@ -1543,7 +1644,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                           jnp.asarray(u), jnp.asarray(v), jnp.asarray(ps))
     ak, bk = jnp.asarray(ak), jnp.asarray(bk)
     q = [jnp.asarray(x) for x in q]
-    _require_f64_jax("lagrangian_to_eulerian", {
+    require_uniform_float_jax("lagrangian_to_eulerian", {
         "pe": pe, "peln": peln, "pk": pk, "pkz": pkz, "delp": delp,
         "pt": pt, "u": u, "v": v, "ps": ps, "ak": ak, "bk": bk,
         "omga": omga, "w": w, "delz": delz, "ws": ws,
@@ -1607,14 +1708,26 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
     ptw = unpad1(map_scalar(peln1, pad1(ptw), pn2, km, km, 1,
                             abs_kord_tm, T_MIN))
 
-    # :330-343 -- one tracer at a time (nq <= 5 on this lane).
-    q_out = []
-    for iq in range(nq):
-        qw = _ijk_cols(q[iq][ia:ia + n, ia:ia + n, :])
-        q_out.append(unpad1(map1_q2(pe1, pad1(qw), pe2, dp2, km, km, 0,
-                                    kords_tr[iq], 0.0)))     # :335 literal 0.
+    # :327-343 -- nq > 5 through mapn_tracer (:328), else one tracer at
+    # a time (:332); both with the literal 0. q_min
+    if nq > 5:
+        qws = [pad1(_ijk_cols(q[iq][ia:ia + n, ia:ia + n, :]))
+               for iq in range(nq)]
+        q_out = [unpad1(a) for a in mapn_tracer(
+            pe1, qws, pe2, dp2, km, [kords_tr[iq] for iq in range(nq)], 0.0,
+            fill=fill)]
+    else:
+        q_out = []
+        for iq in range(nq):
+            qw = _ijk_cols(q[iq][ia:ia + n, ia:ia + n, :])
+            q2 = map1_q2(pe1, pad1(qw), pe2, dp2, km, km, 0,
+                         kords_tr[iq], 0.0)              # :335 literal 0.
+            if fill:                                     # :336
+                q2 = fillz(q2, dp2, km)
+            q_out.append(unpad1(q2))
 
     ww = None
+    limiter_energy = limiter_residual = escape_momentum = escape_energy = None
     if not hydrostatic:
         # :347-355 -- w in LINEAR p; kord_wz=9 selects iv=-2, whose bottom
         # BC is the D-stage surface velocity ws.
@@ -1625,7 +1738,36 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
         dzw = unpad1(map1_ppm(pe1, pad1(dzw), pe2, km, km, 1, abs_kord_tm))
         dzw = -dzw * delp_w                                  # :361-365
         if w_limiter:                                        # :368-418
-            ww = _w_limiter_column(ww, delp_w, km)
+            if w_limiter_heat_return:
+                wb = ww
+                ww, w_pre_escape = _w_limiter_column(
+                    wb, delp_w, km, return_pre_escape=True)
+                # Positive D is KE removed (w positive upward); add exactly
+                # that signed energy to internal energy in this column.
+                loss = jnp.sum(0.5 * delp_w * (wb - ww) * (wb + ww), axis=1)
+                cv = cp - rdgas
+                dT = loss / (cv * jnp.sum(delp_w, axis=1))
+                factor = (1.0 if r_vir == 0.0 else
+                          1.0 + r_vir * q_out[int(sphum_index)])
+                before_heat = ptw
+                ptw = ptw + factor * dT[:, None]
+                # Budget arithmetic may promote, prognostic arithmetic must
+                # retain the uniform input dtype, including strict fp32.
+                acc = conservation_accumulator(ptw)
+                dp_acc = delp_w.astype(acc)
+                wb_acc, wa_acc = wb.astype(acc), ww.astype(acc)
+                D = jnp.sum(0.5 * dp_acc * (wb_acc - wa_acc)
+                            * (wb_acc + wa_acc), axis=1)
+                stored = jnp.sum(dp_acc * cv * (
+                    (ptw.astype(acc) - before_heat.astype(acc)) / factor), axis=1)
+                limiter_energy = D / grav
+                limiter_residual = (stored - D) / grav
+                top_b, top_a = w_pre_escape.astype(acc), wa_acc[:, 0]
+                escape_momentum = dp_acc[:, 0] * (top_b - top_a) / grav
+                escape_energy = (0.5 * dp_acc[:, 0] * (top_b - top_a)
+                                 * (top_b + top_a) / grav)
+            else:
+                ww = _w_limiter_column(ww, delp_w, km)
 
     pk_w = unpad1(pk2)                                       # :424-428
     omw = None
@@ -1722,7 +1864,15 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
 
     return LagrangianToEulerianOut(
         pe=pe_o, peln=peln_o, pk=pk_o, pkz=pkz_o, delp=delp_o, pt=pt_o,
-        u=u_o, v=v_o, ps=ps_o, q=q_o, omga=omga_o, w=w_o, delz=delz_o)
+        u=u_o, v=v_o, ps=ps_o, q=q_o, omga=omga_o, w=w_o, delz=delz_o,
+        w_limiter_energy=(None if limiter_energy is None else
+                          _cols_ij(limiter_energy, n, n)),
+        w_limiter_energy_residual=(None if limiter_residual is None else
+                                   _cols_ij(limiter_residual, n, n)),
+        w_limiter_escape_momentum=(None if escape_momentum is None else
+                                   _cols_ij(escape_momentum, n, n)),
+        w_limiter_escape_energy=(None if escape_energy is None else
+                                 _cols_ij(escape_energy, n, n)))
 
 
 # ---------------------------------------------------------------------------
@@ -1799,7 +1949,7 @@ map1_q2_jit = make_map1_q2_jit()
 _L2E_STATIC = (
     "ptop", "akap", "cp", "r_vir", "km", "n", "ng", "kord_mt", "kord_tm",
     "kord_tr", "sphum_index", "last_step", "hydrostatic", "adiabatic",
-    "consv", "kord_wz", "w_limiter", "rdgas", "grav", "fill",
+    "consv", "kord_wz", "w_limiter", "w_limiter_heat_return", "rdgas", "grav", "fill",
     "do_sat_adj", "do_inline_mp", "do_adiabatic_init")
 
 

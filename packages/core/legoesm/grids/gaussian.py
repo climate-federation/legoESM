@@ -93,14 +93,23 @@ def _maybe_chunk_trailing(
 
 
 def _sh_gemm_enabled() -> bool:
-    """True when the opt-in batched-GEMM Legendre path is requested.
+    """True when the batched-GEMM Legendre path is active.
+
+    Defaults to ``True`` on GPU/TPU backends (where batched ``dot_general``
+    with north–south hemisphere symmetry halves FLOPs and hits tensor cores /
+    MXUs) and ``False`` on CPU/MPS when ``LEGOESM_SH_GEMM`` is unset.
+    Setting ``LEGOESM_SH_GEMM`` explicitly (``1``/``0``/``true``/``false``)
+    always overrides the backend default.
 
     Read at trace time (static Python bool) so the branch never doubles the
     trace and stays AD-compatible — same discipline as
     :func:`_sh_chunk_size`.  Case-insensitive so ``False``/``FALSE``/``No``
-    do NOT accidentally enable the opt-in path (codex 2026-06-13)."""
-    return os.environ.get("LEGOESM_SH_GEMM", "0").strip().lower() not in (
-        "0", "", "false", "no", "off")
+    do NOT accidentally enable the path (codex 2026-06-13)."""
+    val = os.environ.get("LEGOESM_SH_GEMM")
+    if val is not None:
+        return val.strip().lower() not in ("0", "", "false", "no", "off")
+    from legoesm.runtime.backend import get_backend
+    return get_backend() in ("gpu", "cuda", "rocm", "tpu")
 
 
 def _sh_gemm_bf16_enabled() -> bool:
@@ -160,39 +169,119 @@ def _flat_to_bym(
     return out.at[ms, ls, :].set(mat.T)
 
 
+def _flat_to_sym(
+    mat: jax.Array,
+    ms: jax.Array,
+    ls: jax.Array,
+    n_max: int,
+    *,
+    parity_flip: bool = False,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Pack the northern hemisphere of ``mat`` ``(n_lat, n_sh)`` by parity.
+
+    Uses the exact north–south symmetry of associated Legendre functions on
+    Gaussian latitudes (:math:`\\mu_{N-1-j} = -\\mu_j`):
+    :math:`P_n^m(-\\mu) = (-1)^{n-m} P_n^m(\\mu)` (``parity_flip=False`` for
+    value matrices ``Pnm``, ``wPnm``, ``wPnm_oc2``) and
+    :math:`\\partial_\\mu P_n^m(-\\mu) = (-1)^{n-m+1} \\partial_\\mu P_n^m(\\mu)`
+    (``parity_flip=True`` for derivative matrices ``Hnm``, ``wDnm``).
+
+    Returns ``(mat_sym, parity, n_slot)`` where ``mat_sym`` has shape
+    ``(2, n_max + 1, n_max // 2 + 1, n_lat // 2)`` (index 0 = even modes,
+    index 1 = odd modes).  Because both the degree axis ``n`` and the latitude
+    axis ``lat`` are halved, the resulting batched GEMM performs **2x fewer
+    FLOPs** and moves **2x less memory** than the full-latitude GEMM while
+    remaining mathematically exact and reverse-mode differentiable.
+    """
+    n_half = mat.shape[0] // 2
+    n_slots = n_max // 2 + 1
+    diff = ls - ms
+    parity = ((diff + 1) & 1) if parity_flip else (diff & 1)
+    n_slot = diff // 2
+    out = jnp.zeros((2, n_max + 1, n_slots, n_half), dtype=mat.dtype)
+    out = out.at[parity, ms, n_slot, :].set(mat[:n_half, :].T)
+    return out, parity, n_slot
+
+
 def _analysis_legendre_gemm(
-    W: jax.Array, f_m: jax.Array, ms: jax.Array, ls: jax.Array, n_max: int,
+    W: jax.Array,
+    f_m: jax.Array,
+    ms: jax.Array,
+    ls: jax.Array,
+    n_max: int,
+    *,
+    parity_flip: bool = False,
 ) -> jax.Array:
-    """Batched-GEMM Legendre analysis contraction.
+    """Batched-GEMM Legendre analysis contraction with N–S hemisphere symmetry.
 
     ``W`` is a weighted Legendre matrix ``(n_lat, n_sh)`` (wPnm / wPnm_oc2 /
     wDnm); ``f_m`` is the per-latitude Fourier field ``(n_lat, n_max+1, nlev)``
     (m-indexed, NO gather).  Returns ``coeffs`` ``(n_sh, nlev)`` =
-    ``Σ_lat W[lat,k]·f_m[lat, m(k)]`` — identical to
-    ``Σ_lat W[:,k,None]·f_m[:,m(k)]`` but via one batched ``dot_general`` over
-    m.  Caller applies the ``2π`` prefactor (matching the legacy kernels)."""
-    W_bym = _flat_to_bym(W, ms, ls, n_max)            # (m, n, lat)
+    ``Σ_lat W[lat,k]·f_m[lat, m(k)]``.  Caller applies the ``2π`` prefactor
+    (matching the legacy kernels).
+
+    When ``n_lat`` is even (all standard Gaussian grids), splits ``f_m`` into
+    symmetric (``f_N + f_S``) and antisymmetric (``f_N - f_S``) hemisphere
+    combinations and executes a single parity-batched GEMM of half the
+    latitude and half the degree extent (~2x fewer FLOPs).
+    """
+    n_lat = W.shape[0]
+    if n_lat % 2 == 0:
+        n_half = n_lat // 2
+        W_sym, parity, n_slot = _flat_to_sym(
+            W, ms, ls, n_max, parity_flip=parity_flip,
+        )
+        f_N = f_m[:n_half, :, :]
+        f_S = f_m[n_half:, :, :][::-1, :, :]
+        f_pm = jnp.stack([f_N + f_S, f_N - f_S], axis=0)  # (2, n_half, m, nlev)
+        coeffs_sym = _legendre_contract(
+            "pmnl,plmv->pmnv", W_sym, f_pm, _sh_gemm_bf16_enabled(),
+        )
+        return coeffs_sym[parity, ms, n_slot, :]           # (n_sh, nlev)
+
+    W_bym = _flat_to_bym(W, ms, ls, n_max)                 # (m, n, lat)
     coeffs_bym = _legendre_contract(
         "mnl,lmv->mnv", W_bym, f_m, _sh_gemm_bf16_enabled())  # (m, n, nlev)
-    return coeffs_bym[ms, ls, :]                       # (n_sh, nlev)
+    return coeffs_bym[ms, ls, :]                           # (n_sh, nlev)
 
 
 def _synthesis_legendre_gemm(
-    P: jax.Array, coeffs: jax.Array, ms: jax.Array, ls: jax.Array,
+    P: jax.Array,
+    coeffs: jax.Array,
+    ms: jax.Array,
+    ls: jax.Array,
     n_max: int,
+    *,
+    parity_flip: bool = False,
 ) -> jax.Array:
-    """Batched-GEMM Legendre synthesis contraction (inverse of
-    :func:`_analysis_legendre_gemm`).
+    """Batched-GEMM Legendre synthesis contraction with N–S hemisphere symmetry.
 
     ``P`` is a Legendre matrix ``(n_lat, n_sh)`` (Pnm / Hnm); ``coeffs`` is
     ``(n_sh, nlev)``.  Returns ``f_m`` ``(n_lat, n_max+1, nlev)`` =
-    ``Σ_{n>=m} P[lat, k(n,m)]·coeffs[k(n,m)]`` grouped by m — identical to the
-    legacy ``segment_sum`` by ``ms`` but via one batched ``dot_general``."""
+    ``Σ_{n>=m} P[lat, k(n,m)]·coeffs[k(n,m)]`` grouped by m.
+    """
+    n_lat = P.shape[0]
     nlev = coeffs.shape[-1]
-    P_bym = _flat_to_bym(P, ms, ls, n_max)            # (m, n, lat)
+    if n_lat % 2 == 0:
+        n_slots = n_max // 2 + 1
+        P_sym, parity, n_slot = _flat_to_sym(
+            P, ms, ls, n_max, parity_flip=parity_flip,
+        )
+        coeffs_sym = jnp.zeros(
+            (2, n_max + 1, n_slots, nlev), dtype=coeffs.dtype,
+        ).at[parity, ms, n_slot, :].set(coeffs)
+        f_eo = _legendre_contract(
+            "pmnl,pmnv->plmv", P_sym, coeffs_sym, _sh_gemm_bf16_enabled(),
+        )  # (2, n_half, m, nlev)
+        f_even, f_odd = f_eo[0], f_eo[1]
+        f_N = f_even + f_odd
+        f_S = (f_even - f_odd)[::-1, :, :]
+        return jnp.concatenate([f_N, f_S], axis=0)         # (n_lat, n_max+1, nlev)
+
+    P_bym = _flat_to_bym(P, ms, ls, n_max)                 # (m, n, lat)
     coeffs_bym = jnp.zeros(
         (n_max + 1, n_max + 1, nlev), dtype=coeffs.dtype,
-    ).at[ms, ls, :].set(coeffs)                        # (m, n, nlev)
+    ).at[ms, ls, :].set(coeffs)                            # (m, n, nlev)
     return _legendre_contract(
         "mnl,mnv->lmv", P_bym, coeffs_bym, _sh_gemm_bf16_enabled())  # (n_lat,n_max+1,nlev)
 
@@ -254,6 +343,8 @@ class GaussianGrid(NamedTuple):
     lap: jax.Array          # Spectral Laplacian = -n(n+1)/a^2, (n_sh,)
     ilap: jax.Array         # Inverse Laplacian (0 for n=0), (n_sh,)
     subgrid_topo_stddev: object = None  # jax.Array (n_lat, n_lon) [m] | None — oro-GWD launch h_topo
+    land_frac: jax.Array | None = None  # (n_lat * n_lon,) [0-1], optional physics mask
+    omega: float = constants.Omega  # rotation rate [1/s] behind ``f`` (the column mesh's Coriolis)
 
     # ------------------------------------------------------------------
     # GridProtocol properties
@@ -340,6 +431,8 @@ def create_gaussian_grid(
     allow_unsupported_backend: bool = False,
     legoesm_config=None,
     run_dtype=jnp.float64,
+    coriolis_alpha: float = 0.0,
+    n_lat: int | None = None,
 ) -> GaussianGrid:
     """Create a Gaussian grid with precomputed SH transform matrices.
 
@@ -355,6 +448,11 @@ def create_gaussian_grid(
         to ``0.0`` for the canonical DCMIP 2008 §3-1 non-rotating
         gravity-wave test, or to ``constants.Omega · X`` for the
         Wedi-Smolarkiewicz 2009 small-planet framework.
+    coriolis_alpha : float
+        Tilt [rad] of the planet's rotation axis for the DCMIP 2008 /
+        Williamson-1992 rotated tests: ``f = 2 omega S`` with
+        ``S = -cos(lon) cos(lat) sin(alpha) + sin(lat) cos(alpha)``.
+        Default ``0.0`` keeps ``f = 2 omega sin(lat)`` bit-identically.
     dealiasing : str
         Dealiasing rule for the transform grid size:
         - ``"quadratic"`` (default): n_lat = 3*(n_max+1)//2.
@@ -362,6 +460,12 @@ def create_gaussian_grid(
         - ``"cubic"``: n_lat = 2*(n_max+1).
           Exact for products of 3 spectral fields (primitive equations).
         - ``"linear"``: n_lat = n_max + 1. No dealiasing.
+    n_lat : int, optional
+        Explicit (even) number of Gaussian latitudes, overriding the
+        ``dealiasing`` rule (``n_lon = 2 * n_lat`` as always).  Must be at
+        least the quadratic-rule count (alias-free quadratic products).
+        Used by the SPEEDY dycore (T30 on its 96 x 48 grid).  Default
+        ``None`` keeps the rule above (bit-identical).
     allow_unsupported_backend : bool
         If True, bypass the backend compatibility check (expert only).
         Default False.
@@ -433,6 +537,7 @@ def create_gaussian_grid(
     # runtimes — the float32 runtime keeps its reductions in float64).
     check_spectral_backend(allow_unsupported=allow_unsupported_backend)
 
+    _n_lat_override = n_lat
     # Grid dimensions based on dealiasing rule
     if dealiasing == "cubic":
         n_lat = 2 * (n_max + 1)
@@ -448,6 +553,14 @@ def create_gaussian_grid(
     # Make n_lat even for FFT efficiency
     if n_lat % 2 != 0:
         n_lat += 1
+    if _n_lat_override is not None:
+        if (int(_n_lat_override) != _n_lat_override or _n_lat_override % 2
+                or _n_lat_override < 3 * (n_max + 1) // 2):
+            raise ValueError(
+                f"create_gaussian_grid: n_lat={_n_lat_override!r} must be an "
+                f"even integer >= the quadratic-rule count "
+                f"{3 * (n_max + 1) // 2} for T{n_max}")
+        n_lat = int(_n_lat_override)
     n_lon = 2 * n_lat
 
     # Gaussian quadrature points and weights on [-1, 1]
@@ -494,6 +607,10 @@ def create_gaussian_grid(
     # Build 2D grids
     lon2d_np, lat2d_np = np.meshgrid(lon_np, lat_np)
     f_np = 2.0 * float(omega) * sin_lat_np[:, None] * np.ones((1, n_lon))
+    if coriolis_alpha != 0.0:
+        from legoesm.core.williamson_sw_analytic import rotated_coriolis
+        f_np = rotated_coriolis(lon2d_np, lat2d_np, omega=float(omega),
+                                alpha=float(coriolis_alpha))
 
     target_device = jax.devices("cpu")[0] if backend == "mps" else None
 
@@ -540,6 +657,7 @@ def create_gaussian_grid(
         ms=_to_jax(ms_np, np.int32),
         lap=_to_jax(lap_np, _rt_np),
         ilap=_to_jax(ilap_np, _rt_np),
+        omega=float(omega),
     )
 
 
@@ -625,25 +743,18 @@ def _compute_legendre(
     #   dP_m^m/dtheta = m * (x / sin_theta) * P_m^m
     # which is m * cot(theta) * P_m^m at non-polar points.
 
-    # Use a safer recursion for derivatives. The standard approach:
-    # H_n^m = -(1-mu^2)*dP_n^m/dmu  (= cos(lat)*dP/d(colatitude))
-    # Using the identity: (1-x^2)*dP/dx = (n+1)*eps_{n,m}*P_{n-1}^m - n*eps_{n+1,m}*P_{n+1}^m
-    # where eps_{n,m} = sqrt((n^2 - m^2) / (4*n^2 - 1))
-    # So H = -(1-x^2)*dP/dx = n*eps_{n+1,m}*P_{n+1}^m - (n+1)*eps_{n,m}*P_{n-1}^m
+    # H_n^m = -(1-mu^2) dP_n^m/dmu (= cos(lat) dP/d(colatitude)), via the
+    # lower-neighbour identity (CAM-EUL phcs.F90), exact at n = n_max too:
+    #   H_n^m = n*mu*P_n^m - (2n+1)*eps_{n,m}*P_{n-1}^m,
+    #   eps_{n,m} = sqrt((n^2 - m^2) / (4n^2 - 1)).
+    # The upper-neighbour form needs P_{n_max+1}, outside this table.
     for m in range(n_max + 1):
         for n in range(m, n_max + 1):
             k = _idx(n, m)
-            # Term 1: -(n+1) * eps_{n,m} * P_{n-1}^m
+            Hnm[:, k] = n * x * Pnm[:, k]
             if n > m:
                 eps_nm = np.sqrt((n * n - m * m) / (4.0 * n * n - 1.0))
-                Hnm[:, k] -= (n + 1.0) * eps_nm * Pnm[:, _idx(n - 1, m)]
-            # Term 2: +n * eps_{n+1,m} * P_{n+1}^m
-            if n < n_max:
-                n1 = n + 1
-                eps_n1m = np.sqrt(
-                    (n1 * n1 - m * m) / (4.0 * n1 * n1 - 1.0)
-                )
-                Hnm[:, k] += n * eps_n1m * Pnm[:, _idx(n1, m)]
+                Hnm[:, k] -= (2.0 * n + 1.0) * eps_nm * Pnm[:, _idx(n - 1, m)]
 
     return Pnm, Hnm
 
@@ -916,6 +1027,27 @@ def spectral_laplacian(grid: GaussianGrid, coeffs: jax.Array) -> jax.Array:
     return grid.lap * coeffs
 
 
+def sh_laplacian_eigenvalue(grid: GaussianGrid) -> jax.Array:
+    """``n(n+1)/a^2`` per spherical-harmonic coefficient (the NEGATED scalar
+    Laplacian eigenvalue), built in float64 (float32 when x64 is off): the ONE definition behind the
+    explicit :func:`spectral_hyperdiffusion` / ``_3d``.  The spectral-PE
+    implicit factors (``spectral_pe._ensure_hyperdiff_filter`` /
+    ``_ensure_tracer_filter``) keep their inline integer form on purpose: it
+    is WEAK-typed, so the tracer filter takes the float32 spectral-filter
+    dtype and an fp32 runtime is not promoted; routing them here would
+    change those dtypes (not bit-identical)."""
+    a2 = grid.radius * grid.radius
+    nn = grid.ls.astype(jnp.float64)
+    return nn * (nn + 1.0) / a2
+
+
+def _hyperdiff_damping(grid: GaussianGrid, nu, order) -> jax.Array:
+    """``-nu [n(n+1)/a^2]^order`` (non-finite -> 0), shared by the 2-D and
+    3-D explicit hyperdiffusion."""
+    damping = -nu * sh_laplacian_eigenvalue(grid) ** order
+    return jnp.where(jnp.isfinite(damping), damping, 0.0)
+
+
 def spectral_hyperdiffusion(
     grid: GaussianGrid,
     coeffs: jax.Array,
@@ -936,15 +1068,29 @@ def spectral_hyperdiffusion(
     if nu == 0.0:
         return jnp.zeros_like(coeffs)
 
-    a2 = grid.radius * grid.radius
-    nn = grid.ls.astype(jnp.float64)
-    eig = nn * (nn + 1.0) / a2  # n(n+1)/a^2
-    damping = -nu * eig ** order
-    damping = jnp.where(jnp.isfinite(damping), damping, 0.0)
+    damping = _hyperdiff_damping(grid, nu, order)
     # Damping built in f64 (accurate at high n); apply at the coefficient's
     # real dtype so a complex64 runtime is not promoted to complex128.
     _rdt = jnp.float32 if coeffs.dtype == jnp.complex64 else jnp.float64
     return damping.astype(_rdt) * coeffs
+
+
+def exponential_spectral_filter(ls, n_max, order=8, cutoff_fraction=0.65, *, xp=jnp):
+    """Exponential spectral filter ``exp(-alpha (n/n_max)^order)``, with
+    ``alpha = -ln(cutoff_fraction)`` so the filter equals ``cutoff_fraction``
+    at ``n = n_max`` and is exactly 1 at ``n = 0`` (global means untouched).
+
+    The single implementation behind every spectral dycore's post-step filter
+    (spectral PE, spectral SW, spectral NH). ``xp`` selects the array module:
+    ``jnp`` (traced/device) or ``np`` (host float64, the spectral-SW
+    one-time build that keeps float64 ops off TPU/MPS). The caller casts
+    ``ls`` / ``n_max`` beforehand; the expression is the same for both.
+
+    Returns a multiplicative ``(n_sh,)`` filter in ``[cutoff_fraction, 1]``.
+    """
+    alpha = -xp.log(cutoff_fraction)
+    ratio = ls / n_max
+    return xp.exp(-alpha * ratio**order)
 
 
 def dealiasing_mask(grid: GaussianGrid, fraction: float = 0.667) -> jax.Array:
@@ -1029,14 +1175,18 @@ def sh_analysis_3d(grid: GaussianGrid, field_3d: jax.Array) -> jax.Array:
 
 
 def _synthesis_3d_with_matrix(
-    grid: GaussianGrid, coeffs_3d: jax.Array, P_matrix: jax.Array,
+    grid: GaussianGrid,
+    coeffs_3d: jax.Array,
+    P_matrix: jax.Array,
+    *,
+    parity_flip: bool = False,
 ) -> jax.Array:
     """Shared batched inverse SH synthesis for a given Legendre matrix.
 
     ``P_matrix`` selects the transform: ``grid.Pnm`` → value synthesis
     (:func:`sh_synthesis_3d`); ``grid.Hnm`` → θ-derivative synthesis
-    (:func:`sh_synthesis_H_3d`).  Both the legacy ``segment_sum`` path and
-    the opt-in ``LEGOESM_SH_GEMM`` ``dot_general`` path
+    (:func:`sh_synthesis_H_3d`, ``parity_flip=True``).  Both the legacy
+    ``segment_sum`` path and the ``LEGOESM_SH_GEMM`` ``dot_general`` path
     (:func:`_synthesis_legendre_gemm`) live here ONCE, so the two public
     variants share a single body — no duplicated Legendre numerics.
     Trailing-axis chunking via ``LEGOESM_SH_CHUNK_SIZE`` (iter 4).
@@ -1049,7 +1199,9 @@ def _synthesis_3d_with_matrix(
     def _kernel(coeffs):
         if _sh_gemm_enabled():
             f_m = _synthesis_legendre_gemm(
-                P_matrix, coeffs, grid.ms, grid.ls, n_max)  # (n_lat,n_max+1,nlev)
+                P_matrix, coeffs, grid.ms, grid.ls, n_max,
+                parity_flip=parity_flip,
+            )  # (n_lat,n_max+1,nlev)
         else:
             # contributions: (n_lat, n_sh, nlev_chunk) — P_matrix broadcasts.
             contributions = P_matrix[..., None] * coeffs[None, :, :]
@@ -1112,19 +1264,23 @@ def sh_synthesis_H_3d(grid: GaussianGrid, coeffs_3d: jax.Array) -> jax.Array:
     opt-in ``LEGOESM_SH_GEMM`` ``dot_general`` path identically to
     :func:`sh_synthesis_3d`.
     """
-    return _synthesis_3d_with_matrix(grid, coeffs_3d, grid.Hnm)
+    return _synthesis_3d_with_matrix(grid, coeffs_3d, grid.Hnm, parity_flip=True)
 
 
 def _sh_analysis_weighted_3d(
-    grid: GaussianGrid, field_3d: jax.Array, weight_matrix: jax.Array,
+    grid: GaussianGrid,
+    field_3d: jax.Array,
+    weight_matrix: jax.Array,
+    *,
+    parity_flip: bool = False,
 ) -> jax.Array:
     """Batched forward SH analysis weighted by ``weight_matrix`` (n_lat, n_sh).
 
     rfft over longitude → slice m≤n_max → ``2π·Σ_lat (weight·f_m)``,
     trailing-axis chunked.  THE shared analysis core for every scalar
     forward variant — value (``wPnm``, via :func:`sh_analysis_3d`), ``oc2``
-    (``wPnm_oc2``, 1/cos²) and ``dmu`` (``wDnm``, dPnm/dμ) — carrying BOTH
-    the legacy latitude sum and the opt-in ``LEGOESM_SH_GEMM``
+    (``wPnm_oc2``, 1/cos²) and ``dmu`` (``wDnm``, dPnm/dμ, ``parity_flip=True``)
+    — carrying BOTH the legacy latitude sum and the ``LEGOESM_SH_GEMM``
     ``dot_general`` path (:func:`_analysis_legendre_gemm`).  The only
     difference between the variants is ``weight_matrix``; the Legendre
     numerics live in one place.
@@ -1135,10 +1291,12 @@ def _sh_analysis_weighted_3d(
         f_hat_lon = jnp.fft.rfft(field, axis=1) / grid.n_lon
         f_m = f_hat_lon[:, :n_max + 1, :]               # (n_lat, n_max+1, n_batch)
         if _sh_gemm_enabled():
-            # m-indexed GEMM contraction — no gather (matches the legacy
-            # output to ~1e-12 in f64; see tests/unit/test_sh_gemm.py).
+            # m-indexed hemisphere-symmetric GEMM contraction — no gather
+            # (matches the legacy output to ~1e-12 in f64; see test_sh_gemm.py).
             return 2.0 * jnp.pi * _analysis_legendre_gemm(
-                weight_matrix, f_m, grid.ms, grid.ls, n_max)
+                weight_matrix, f_m, grid.ms, grid.ls, n_max,
+                parity_flip=parity_flip,
+            )
         f_m_gathered = f_m[:, grid.ms, :]
         return 2.0 * jnp.pi * jnp.sum(
             weight_matrix[:, :, None] * f_m_gathered, axis=0,
@@ -1169,7 +1327,7 @@ def sh_analysis_dmu_3d(
     the trailing level axis.  Trailing-axis chunking via
     ``LEGOESM_SH_CHUNK_SIZE`` (iter 4).
     """
-    return _sh_analysis_weighted_3d(grid, field_3d, grid.wDnm)
+    return _sh_analysis_weighted_3d(grid, field_3d, grid.wDnm, parity_flip=True)
 
 
 def sh_analysis_oc2_dmu_3d(
@@ -1205,9 +1363,9 @@ def sh_analysis_oc2_dmu_3d(
         # One shared FFT, two GEMM contractions (no gather) — matches the
         # two standalone GEMM analyses and the legacy fused output.
         oc2 = twoπ * _analysis_legendre_gemm(
-            grid.wPnm_oc2, f_m, grid.ms, grid.ls, n_max)
+            grid.wPnm_oc2, f_m, grid.ms, grid.ls, n_max, parity_flip=False)
         dmu = twoπ * _analysis_legendre_gemm(
-            grid.wDnm, f_m, grid.ms, grid.ls, n_max)
+            grid.wDnm, f_m, grid.ms, grid.ls, n_max, parity_flip=True)
     else:
         f_m_gathered = f_m[:, grid.ms, :]
         oc2 = twoπ * jnp.sum(grid.wPnm_oc2[:, :, None] * f_m_gathered, axis=0)
@@ -1374,21 +1532,15 @@ def vordiv_from_uv_3d(
 # ``vordiv_from_uv_3d`` above implements the Bourke (1972) / Hack-Jakob (1992)
 # ``oc2``/``dmu`` divergence-curl operators.  Those are the CORRECT spectral
 # divergence/vorticity operators for the dycore's own de-aliased nonlinear
-# FLUX products, and are cheap.  They are NOT, however, an exact left-inverse
-# of the streamfunction/velocity-potential wind synthesis
-# (:func:`uv_from_vordiv_3d`) at the TRUNCATION BOUNDARY: the meridional
-# derivative maps a mode of total wavenumber ``n`` to ``n±1``, so the
-# reconstructed winds carry power at ``n = n_max + 1`` that the truncated
-# analysis basis cannot represent.  Continuously the telescoping
-# ``∫(1-µ²)P'_nP'_{n'} = n(n+1)δ_{nn'} - m²∫P_nP_{n'}/(1-µ²)`` closes and
-# ``A∘S = Id``; discretely the missing ``n_max+1`` partner leaves the
-# ``n = n_max`` row unbalanced.  The result is a pole-concentrated
-# amplifier — every input mode leaks spurious power into ``(n_max, m)`` and
-# the ``(n_max, m)`` mode self-amplifies (~×21 per pass at T85), which
-# blows up the ``carry -> state -> carry -> state`` round trip used by the
-# WB2 eval driver (#951).  Adding Gaussian latitudes does NOT help
-# (verified: identical gain for linear/quadratic/cubic grids) because it is
-# an operator-truncation defect, not a quadrature-resolution defect.
+# FLUX products, and are cheap.  When ``Hnm`` dropped the ``P_{n_max+1}``
+# term at ``n = n_max`` (since fixed in :func:`_compute_legendre`), they were
+# not a left-inverse of the wind synthesis (:func:`uv_from_vordiv_3d`) at the
+# truncation boundary: modes leaked power into ``(n_max, m)``, which
+# self-amplified (~x21 per pass at T85) and blew up the WB2 eval driver's
+# ``carry -> state -> carry -> state`` round trip (#951).  With the exact
+# ``Hnm`` the T85 top-mode gain is 1 to roundoff and ``vordiv_from_uv_3d``
+# inverts the synthesis of band-limited winds to roundoff.  The pseudo-inverse
+# below differs only for winds outside that subspace (least-squares fit).
 #
 # The exact left-inverse of the synthesis on the band-limited subspace,
 # pole rows included, is obtained by solving the (per zonal wavenumber ``m``)
@@ -1512,10 +1664,10 @@ def vordiv_from_uv_exact_3d(
     """Exact left-inverse of :func:`uv_from_vordiv_3d` (#976).
 
     Grid-space winds ``(u, v)`` (physical units, NOT pre-multiplied by
-    ``cos φ``) -> spectral ``(vor_hat, div_hat)``.  Unlike
-    :func:`vordiv_from_uv_3d` this is the exact LEFT-INVERSE of the
+    ``cos φ``) -> spectral ``(vor_hat, div_hat)``.  Exact LEFT-INVERSE of the
     streamfunction/velocity-potential synthesis on the band-limited
-    subspace (``range(B_m)``): for winds that are a synthesis of some
+    subspace (``range(B_m)``), as :func:`vordiv_from_uv_3d` now also is for
+    such winds; the two differ for winds outside it.  For winds that are a synthesis of some
     band-limited ``(vor, div)`` it recovers them to machine precision, pole
     rows included, so ``carry -> state -> carry`` round trips are idempotent
     at every truncation (no polar amplification).  For winds OUTSIDE that
@@ -1575,6 +1727,18 @@ def vordiv_from_uv_exact_3d(
     return vor_hat, div_hat
 
 
+def hyperdiff_coeff_for_efold(grid: GaussianGrid, tau_s: float,
+                              order: int = 2) -> float:
+    """Hyperdiffusion coefficient whose truncation wavenumber e-folds in ``tau_s``.
+
+    ``nu * eig_max**order == 1/tau_s`` with ``eig_max = n_max(n_max+1)/a^2``
+    (the rate ``spectral_hyperdiffusion_3d`` applies at ``n = n_max``).
+    Units: m^(2*order)/s.
+    """
+    eig_max = grid.n_max * (grid.n_max + 1) / (grid.radius * grid.radius)
+    return 1.0 / (tau_s * eig_max ** order)
+
+
 def spectral_hyperdiffusion_3d(
     grid: GaussianGrid,
     coeffs_3d: jax.Array,
@@ -1602,11 +1766,7 @@ def spectral_hyperdiffusion_3d(
     if nu == 0.0:
         return jnp.zeros_like(coeffs_3d)
 
-    a2 = grid.radius * grid.radius
-    nn = grid.ls.astype(jnp.float64)
-    eig = nn * (nn + 1.0) / a2
-    damping = -nu * eig ** order  # (n_sh,)
-    damping = jnp.where(jnp.isfinite(damping), damping, 0.0)
+    damping = _hyperdiff_damping(grid, nu, order)  # (n_sh,)
     # f64 damping, applied at the coefficient real dtype (no c64->c128 promote).
     _rdt = jnp.float32 if coeffs_3d.dtype == jnp.complex64 else jnp.float64
     return damping[:, None].astype(_rdt) * coeffs_3d

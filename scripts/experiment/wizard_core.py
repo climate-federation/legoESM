@@ -51,7 +51,7 @@ from lego_detect_machine import load_machine, resolve_machine  # noqa: E402
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Bump on breaking changes to the question structure / answer keys / routing.
-WIZARD_SCHEMA_VERSION = "1.0.0"
+WIZARD_SCHEMA_VERSION = "2.0.0"
 
 
 # =====================================================================
@@ -238,6 +238,29 @@ def legal_ocean_grids(case: str) -> list[str]:
     """Grids the ocean matrix actually runs for ``case`` (empty if unknown)."""
     return ocean_case_grids().get(case, [])
 
+# Grids the full-physics flows (AMIP, coupled) do not offer: without
+# --column-lane the cube (fv3_duo) and Gaussian (spectral) dycores do not run
+# the total-energy fixer, so the default energy_fixer=True is refused at model
+# construction (component_factory.refuse_unwired_energy_fixer; #2782, #2783).
+# The wizard emits neither --column-lane nor --no-energy-fixer; the launchers'
+# CLIs still reach those lanes.
+_FULL_PHYSICS_REFUSED_GRIDS = frozenset({"cubed_sphere", "gaussian"})
+# run_coupled.py --grid spellings (it names MPAS "voronoi"); a drift test
+# asserts COUPLED_GRIDS is a subset of run_coupled.py's --grid choices.
+COUPLED_GRIDS = ("latlon", "voronoi")
+# On MPAS --resolution is the SCVT subdivision level (10*4**r + 2 cells), so the
+# generic default would ask for ~4e10 cells; 6 is the production AMIP deck's
+# value (config/amip/amip_production.yaml: grid_type voronoi, resolution 6).
+_GENERIC_DEFAULT_RESOLUTION = 16
+_MPAS_DEFAULT_RESOLUTION = 6
+
+
+def default_resolution(grid_type: str) -> int:
+    """Wizard default ``--resolution`` for ``grid_type``."""
+    if grid_type in ("mpas", "voronoi"):
+        return _MPAS_DEFAULT_RESOLUTION
+    return _GENERIC_DEFAULT_RESOLUTION
+
 # Radiation schemes offered by the prescribed-SST (AMIP) + coupled flows.
 RADIATION_SCHEMES = ("gray", "rrtmg", "rrtmgp")
 # AMIP prescribed-SST sources (run_amip.py --dataset).  ``custom`` is omitted —
@@ -315,6 +338,17 @@ def legal_amip_integrators(discretization: str) -> list[str]:
     return [i for i in legal_integrators("hydrostatic", discretization) if i in allowed]
 
 
+def legal_amip_grids(discretization: str) -> list[str]:
+    """Grids an AMIP run accepts for ``discretization`` (cube, Gaussian refused)."""
+    return [g for g in legal_grids("hydrostatic", discretization)
+            if g not in _FULL_PHYSICS_REFUSED_GRIDS]
+
+
+def legal_amip_discretizations() -> list[str]:
+    """Hydrostatic discretizations with at least one AMIP grid."""
+    return [d for d in legal_discretizations("hydrostatic") if legal_amip_grids(d)]
+
+
 def aimip_launchable_variants(repo_root: Path | str = _REPO_ROOT) -> list[str]:
     """AIMIP variants launchable from the base suite (overlay must exist).
 
@@ -389,6 +423,10 @@ def _resolve_template(template: str) -> Path:
     rel = template[:-5] if template.endswith(".yaml") else template
     path = _TEMPLATES_DIR / f"{rel}.yaml"
     if not path.is_file():
+        from legoesm.experiment_registry import retired_template_message
+        retired = retired_template_message(template)
+        if retired is not None:
+            raise ValueError(retired)
         raise ValueError(
             f"template {template!r} not found at {path}; "
             f"available: {', '.join(templates()) or '(none)'}"
@@ -487,13 +525,20 @@ def _build_coupled(answers: dict[str, Any], machine: dict[str, Any]) -> LaunchPl
     if preset not in valid:
         raise ValueError(f"unknown coupled preset {preset!r}; available: {sorted(valid)}")
 
+    grid = answers.get("grid_type")
+    if grid not in COUPLED_GRIDS:
+        raise ValueError(
+            f"coupled grid_type {grid!r} is not launchable; choose from {list(COUPLED_GRIDS)}"
+        )
+    resolution = int(answers.get("resolution", default_resolution(grid)))
     bits = int(answers["precision_bits"])
     backend = answers["backend"]
     script = _REPO_ROOT / "scripts" / "run" / "run_coupled.py"
     parts = [
         "python", str(script),
         "--preset", preset,
-        "--resolution", str(int(answers.get("resolution", 16))),
+        "--grid", grid,
+        "--resolution", str(resolution),
         "--nlev", str(int(answers.get("nlev", 20))),
         "--days", str(int(answers.get("days", 30))),
         "--radiation", str(answers.get("radiation", "gray")),
@@ -510,7 +555,7 @@ def _build_coupled(answers: dict[str, Any], machine: dict[str, Any]) -> LaunchPl
         enable_x64=(bits == 64),
         summary={
             "objective": "simulate", "component": "coupled", "preset": preset,
-            "resolution": int(answers.get("resolution", 16)),
+            "grid_type": grid, "resolution": resolution,
             "days": int(answers.get("days", 30)),
             "radiation": answers.get("radiation", "gray"),
             "precision_bits": bits, "backend": backend,
@@ -634,7 +679,7 @@ def _build_amip(answers: dict[str, Any], machine: dict[str, Any]) -> LaunchPlan:
     dataset = answers["dataset"]
     grid = answers["grid_type"]
     discretization = answers["discretization"]
-    if not is_supported("hydrostatic", discretization, grid):
+    if grid not in legal_amip_grids(discretization):
         raise ValueError(
             f"unsupported AMIP combination: discretization={discretization!r}, "
             f"grid_type={grid!r} (model_type=hydrostatic)"
@@ -665,7 +710,7 @@ def _build_amip(answers: dict[str, Any], machine: dict[str, Any]) -> LaunchPlan:
         "--dataset", dataset,
         "--grid-type", grid,
         "--discretization", discretization,
-        "--resolution", str(int(answers.get("resolution", 16))),
+        "--resolution", str(int(answers.get("resolution", default_resolution(grid)))),
         "--nlev", str(int(answers.get("nlev", 40))),
         "--days", str(int(answers.get("days", 30))),
         "--dt", str(float(answers.get("dt", 600.0))),
@@ -697,7 +742,7 @@ def _build_amip(answers: dict[str, Any], machine: dict[str, Any]) -> LaunchPlan:
             "objective": "simulate", "component": "atmosphere", "atm_kind": "amip",
             "dataset": dataset, "forcing_path": forcing_path or "(analytical)",
             "grid_type": grid, "discretization": discretization,
-            "resolution": int(answers.get("resolution", 16)),
+            "resolution": int(answers.get("resolution", default_resolution(grid))),
             "nlev": int(answers.get("nlev", 40)),
             "days": int(answers.get("days", 30)),
             "dt": float(answers.get("dt", 600.0)),

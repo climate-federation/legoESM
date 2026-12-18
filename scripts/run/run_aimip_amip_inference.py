@@ -75,14 +75,37 @@ def _merged_cfg(suite_path: Path, variant: str = "classical") -> dict:
     return base
 
 
+def _check_restart_dycore_options(meta: dict, dyo: dict, restart) -> None:
+    """Refuse to resume a restart written under other dycore options.  A
+    restart without the field predates the options (= all off); a present
+    field must be a valid options record."""
+    from legoesm.ml.checkpoint_io import (
+        DYCORE_OPTION_KEYS, validate_dycore_options,
+    )
+    have = (validate_dycore_options(meta["dycore_options"])
+            if "dycore_options" in meta
+            else {k: False for k in DYCORE_OPTION_KEYS})
+    if have != validate_dycore_options(dyo):
+        raise SystemExit(
+            f"Restart {restart} was written with dycore options {have} but "
+            f"this run has {dyo}. Refusing to resume a trajectory run under "
+            "different dynamics — delete the restart (and its CSV) to start "
+            "fresh, or pass --restart-path elsewhere.")
+
+
 def _build_spec_cfg(cfg: dict):
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
+    from legoesm.training.campaign_driver import pressure_surface_flags
     from legoesm.training.losses import LossConfig
     from legoesm.training.neural_gcm_spectral import NeuralGCMSpectralConfig
 
     return NeuralGCMSpectralConfig(
         n_max=int(cfg["n_max"]), n_levels=int(cfg["nlev"]), dt=float(cfg["dt"]),
         pe_config=SpectralPEConfig(
+            # Trained-model dynamics: the Orszag 2/3 cut these checkpoints were
+            # trained with, pinned (vote 2026-11-27) so the library default flip to
+            # 1.0 (CAM-EUL full band) does not silently change them.
+            dealiasing_fraction=0.667,
             hyperdiff_coeff=2.5e15, hyperdiff_order=2,
             time_integrator="ssp_rk3",
             spectral_filter_strength=0.01, spectral_filter_order=8,
@@ -100,6 +123,11 @@ def _build_spec_cfg(cfg: dict):
             vertical_advection_scheme=str(
                 cfg.get("vertical_advection_scheme", "sb_centered")),
             frictional_heating=bool(cfg.get("frictional_heating", True)),
+            # Same suite key as run_aimip (default off): a checkpoint trained
+            # with the pressure-surface T damping keeps it here.
+            T_damping_pressure_surfaces=pressure_surface_flags(
+                cfg, "spectral", where="AIMIP suite (AMIP inference)")[
+                    "spectral_t_damping_pressure_surfaces"],
         ),
         n_epochs=1, lr=float(cfg.get("aimip_lr", 3.0e-4)),
         weight_decay=float(cfg.get("aimip_weight_decay", 1.0e-5)),
@@ -208,13 +236,15 @@ def main():
         open_arco_era5, ozone_vmr_at_date, regrid_monthly_forcing_to_gaussian,
     )
     from legoesm.training.aimip_params import (
-        AIMIPClassicalParams, make_aimip_classical_spectral_physics,
+        AIMIPClassicalParams, aimip_spatial_unread_fields,
+        make_aimip_classical_spectral_physics,
     )
     from legoesm.training.campaign_driver import parse_bool_flag
-    from legoesm.training.aimip_spatial import land_mask_from_phis
+    from legoesm.training.aimip_spatial import era5_land_fraction, grid_with_land_fraction
     from legoesm.training.era5_to_state import (
         TrainingERA5Config, era5_to_spectral_carry, load_era5_ic,
-    )
+    era5_terrain_product,
+)
     from legoesm.training.neural_gcm_spectral import (
         carry_to_spectral_state, spectral_amip_rollout,
     )
@@ -231,6 +261,12 @@ def main():
         cfg["aimip_convection"] = args.convection_scheme
         logger.info(f"convection override: {cfg['aimip_convection']}")
     spec_cfg = _build_spec_cfg(cfg)
+    # The trained checkpoint must have been trained with this run's dycore
+    # options (legacy checkpoint without a record = all off).
+    from legoesm.ml.checkpoint_io import check_dycore_record
+    from legoesm.training.neural_gcm_spectral import spectral_dycore_options
+    _dyo = spectral_dycore_options(spec_cfg.pe_config)
+    check_dycore_record(args.ckpt, _dyo, what="--ckpt")
     grid = create_gaussian_grid(spec_cfg.n_max, dealiasing="quadratic")
     sigma = create_sigma_coordinate(spec_cfg.n_levels, sigma_top=spec_cfg.sigma_top)
     lat_w = np.asarray(grid.weights)
@@ -255,9 +291,13 @@ def main():
     ic_date = start + _dt.timedelta(days=int(args.member))
     wb2 = TrainingERA5Config().zarr_store
     ic_slice = load_era5_ic(wb2, ic_date.year, ic_date.month, ic_date.day)
-    ic_carry = era5_to_spectral_carry(ic_slice, grid, sigma)
+    ic_carry = era5_to_spectral_carry(ic_slice, grid, sigma,
+                                      target_phis=era5_terrain_product(ic_slice, grid))
     state = carry_to_spectral_state(ic_carry, grid)
-    land_mask = land_mask_from_phis(jnp.asarray(ic_carry.phis), smooth=True)
+    land_mask = None
+    if args.variant == "classical":
+        land_mask = era5_land_fraction(grid)
+        grid = grid_with_land_fraction(grid, land_mask)
     sigma_full_np = np.asarray(sigma.sigma_full)
 
     pe = spec_cfg.pe_config
@@ -272,7 +312,13 @@ def main():
         ds_o3 = open_arco_era5()       # historical ERA5 ozone (ARCO)
 
         # --- trained classical model (spatial_surface=True per ace2 config) ---
-        template = AIMIPClassicalParams.from_defaults(spatial_surface=True)
+        template = AIMIPClassicalParams.from_defaults(
+            spatial_surface=True,
+            # fields the trained schemes never read are not in the checkpoint
+            spatial_unread=aimip_spatial_unread_fields(
+                turbulence=str(cfg["aimip_turbulence"]),
+                surface_bulk_scheme=str(
+                    cfg.get("aimip_surface_bulk_scheme", "constant"))))
         params = load_checkpoint(template, args.ckpt)
         non_rad_fn, rad_fn = make_aimip_classical_spectral_physics(
             params, grid, dt,
@@ -421,6 +467,7 @@ def main():
             # OLD — possibly runaway — trajectory burned the first sfno
             # stable-sanity run).
             "ckpt": str(args.ckpt),
+            "dycore_options": _dyo,
         }
         tmp_j = restart_json.with_suffix(".json.tmp")
         tmp_j.write_text(json.dumps(meta))
@@ -446,6 +493,7 @@ def main():
                 f"different model's trajectory — delete the restart (and its "
                 f"CSV) to start fresh, or pass --restart-path elsewhere."
             )
+        _check_restart_dycore_options(meta, _dyo, restart_eqx)
         # ``state`` currently holds the IC -> identical pytree structure, so it
         # is the deserialisation template.
         from legoesm.ml.checkpoint_io import load_checkpoint_or_fail
@@ -471,7 +519,8 @@ def main():
             _rd = day + _dt.timedelta(days=int(args.member))
             _slice = load_era5_ic(wb2, _rd.year, _rd.month, _rd.day)
             state = carry_to_spectral_state(
-                era5_to_spectral_carry(_slice, grid, sigma), grid,
+                era5_to_spectral_carry(_slice, grid, sigma,
+                                       target_phis=era5_terrain_product(_slice, grid)), grid,
             )
             logger.info(f"{day}: REINIT from ERA5 {_rd} "
                         f"(hindcast-IAV mode, every {_reinit_months}mo)")

@@ -65,7 +65,8 @@ def _need_multi_device(n: int):
 
 
 def _build(*, moist: bool, reorder_for: int = 2,
-           time_integrator: str = "ssp_rk3"):
+           time_integrator: str = "ssp_rk3", hybrid: bool = False,
+           vertical_form: str = "legacy"):
     """Reordered mesh + config + model + (moist) BCW initial state.
 
     The mesh is reordered for ``reorder_for``-way sharding on BOTH the
@@ -76,7 +77,7 @@ def _build(*, moist: bool, reorder_for: int = 2,
         MPASPrimitiveEquationConfig,
         MPASPrimitiveEquationModel,
     )
-    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.grids.vertical import create_sigma_coordinate, standard_hybrid_levels
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.parallel.voronoi_partition import (
         reorder_voronoi_for_sharding,
@@ -86,11 +87,12 @@ def _build(*, moist: bool, reorder_for: int = 2,
 
     mesh = create_voronoi_mesh(subdivision_level=_SUBDIV)
     mesh = reorder_voronoi_for_sharding(mesh, reorder_for)
-    sigma = create_sigma_coordinate(_NLEV)
+    sigma = standard_hybrid_levels(_NLEV) if hybrid else create_sigma_coordinate(_NLEV)
     cfg = MPASPrimitiveEquationConfig(
         nu_del4=1e16, nu_del4_ps=1e16,
         fix_mass=True, pv_scheme="energy",
         time_integrator=time_integrator,
+        vertical_form=vertical_form,
     )
     model = MPASPrimitiveEquationModel(mesh, sigma, cfg)
     state = baroclinic_wave_init_mpas(mesh, sigma, perturbed=True,
@@ -287,18 +289,22 @@ class TestNativeFullProductionParity:
 
         _assert_state_close(out, ref_phys, moist=True,
                             label="one-tracer physics")
-        # Exactly q_c received the increment (q_c starts at 0 and is
-        # not produced by dynamics, so the signal is clean dt*rate).
-        dqc = (np.asarray(out.tracers["q_c"].data)
-               - np.asarray(ref_dyn.tracers["q_c"].data))
+        # Exactly q_c received the increment. Physics water carries its
+        # mass (p_s' = p_s + water added; every tracer rescaled by
+        # dp/dp'), so compare layer TRACER MASSES: on sigma dp ~ p_s, and
+        # the dry-air fixer keeps tracer mass, so q*p_s is the invariant.
+        ps_out = np.asarray(out.p_s.data)[..., None]
+        ps_dyn = np.asarray(ref_dyn.p_s.data)[..., None]
+        mass = lambda st, k, ps: np.asarray(st.tracers[k].data) * ps  # noqa: E731
+        dqc_mass = mass(out, "q_c", ps_out) - mass(ref_dyn, "q_c", ps_dyn)
         np.testing.assert_allclose(
-            dqc, _DT * _ONE_TRACER_RATE, rtol=1e-6,
+            dqc_mass, _DT * _ONE_TRACER_RATE * ps_dyn * np.ones_like(dqc_mass),
+            rtol=1e-6,
             err_msg="q_c did not receive the physics tendency")
         for k in ("q_v", "q_r"):
             np.testing.assert_allclose(
-                np.asarray(out.tracers[k].data),
-                np.asarray(ref_dyn.tracers[k].data),
-                atol=1e-9, rtol=1e-6,
+                mass(out, k, ps_out), mass(ref_dyn, k, ps_dyn),
+                atol=1e-9 * float(ps_dyn.max()), rtol=1e-6,
                 err_msg=(f"{k} moved: physics increment leaked to a "
                          f"key the scheme did not return"),
             )
@@ -492,6 +498,46 @@ class TestNativeFullProductionParity:
             "rk4 and ssp_rk3 references are identical — the integrator "
             "gate is vacuous"
         )
+
+
+    @pytest.mark.parametrize("form", ["as83", "as83_logmean", "sb81_theta"])
+    def test_vertical_form_matches_serial(self, form):
+        """Every shared-core vertical form runs the sharded step (with the
+        PV-flux fence) to the serial step's answer, on a hybrid coordinate,
+        and differs from the legacy form (non-vacuous)."""
+        _need_multi_device(2)
+        mesh, _, _, model, state0 = _build(moist=False, hybrid=True,
+                                           vertical_form=form)
+        ref = model.step(state0, _DT)
+        step, _dc = _make_sharded_step(mesh, model, 2)
+        _assert_state_close(step(state0, _DT), ref, moist=False, label=form)
+        _, _, _, legacy, _ = _build(moist=False, hybrid=True)
+        du = np.max(np.abs(np.asarray(ref.u.data)
+                           - np.asarray(legacy.step(state0, _DT).u.data)))
+        assert du > 1e-10, f"{form} and legacy agree: the form gate is vacuous"
+
+
+    def test_balanced_ps_del4_matches_serial_over_terrain(self):
+        """The p_s del4 acts on p_s*exp(phis/(R_d*T_ref)), so it reads phis in the
+        halo: sharded == serial over terrain (the BCW state is flat), and the
+        balanced form moves p_s by more than the parity tolerance (non-vacuous)."""
+        from legoesm import constants
+        _need_multi_device(2)
+        mesh, _, _, model, state0 = _build(moist=False, hybrid=True, vertical_form="as83")
+        lat, lon = jnp.asarray(mesh.latCell), jnp.asarray(mesh.lonCell)
+        phis = constants.g * 3000.0 * jnp.exp(-((lat - 0.5) ** 2 + (lon - 1.5) ** 2) / 0.03)
+        state0 = state0._replace(phis=state0.phis.replace(
+            data=phis.astype(state0.phis.data.dtype)))
+        ref = model.step(state0, _DT)
+        step, _dc = _make_sharded_step(mesh, model, 2)
+        _assert_state_close(step(state0, _DT), ref, moist=False, label="ps_del4 terrain")
+        raw = type(model)(model.mesh, model.sigma_coord,
+                          model.config._replace(ps_del4_t_ref_K=0.0))
+        got_raw = np.asarray(raw.step(state0, _DT).p_s.data)
+        print(f"\nbalanced vs raw p_s del4, one step: max dp_s "
+              f"{np.max(np.abs(np.asarray(ref.p_s.data) - got_raw)):.3e} Pa")
+        with pytest.raises(AssertionError):     # the parity check can tell the forms apart
+            np.testing.assert_allclose(got_raw, np.asarray(ref.p_s.data), **_TOLS["p_s"])
 
 
 # ===========================================================================

@@ -312,6 +312,56 @@ def test_main_really_applies_land_runoff_to_the_driver_config(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("argv,want", [
+    ([], False),
+    (["--couple-surface-fluxes"], True),
+])
+def test_couple_surface_fluxes_reaches_the_driver_config(monkeypatch, argv, want):
+    """--couple-surface-fluxes reaches the CoupledConfig the driver gets, on
+    the default (slab) ocean too; unset keeps the library default off."""
+    import legoesm.driver.coupled_esm_driver as ced
+
+    captured = {}
+
+    class _StopError(Exception):
+        pass
+
+    def _recorder(*a, **kw):
+        captured["args"] = a
+        raise _StopError
+
+    monkeypatch.setattr(ced, "CoupledESMDriver", _recorder)
+    monkeypatch.setattr(sys, "argv", ["run_coupled", "--days", "1"] + argv)
+    with pytest.raises(_StopError):
+        mod.main()
+    assert captured["args"][1].couple_surface_fluxes is want
+
+
+@pytest.mark.parametrize("argv,want", [
+    ([], False),
+    (["--atm-owns-surface"], True),
+])
+def test_atm_owns_surface_reaches_the_driver_config(monkeypatch, argv, want):
+    """--atm-owns-surface reaches the CoupledConfig the driver gets; unset
+    keeps the library default off."""
+    import legoesm.driver.coupled_esm_driver as ced
+
+    captured = {}
+
+    class _StopError(Exception):
+        pass
+
+    def _recorder(*a, **kw):
+        captured["args"] = a
+        raise _StopError
+
+    monkeypatch.setattr(ced, "CoupledESMDriver", _recorder)
+    monkeypatch.setattr(sys, "argv", ["run_coupled", "--days", "1"] + argv)
+    with pytest.raises(_StopError):
+        mod.main()
+    assert captured["args"][1].atm_owns_surface is want
+
+
 def test_land_runoff_cli_rejects_unknown():
     with pytest.raises(SystemExit):
         mod.build_parser().parse_args(["--land-runoff-scheme", "garbage"])
@@ -623,3 +673,97 @@ def test_main_ice_config_survives_the_params_rebinding(monkeypatch, tmp_path):
     ice = captured["ice_config"]
     assert ice.snow.enabled is True, "--ice-snow lost to the --params rebinding"
     assert ice.ridging.e_star == 0.5, "--params did not apply"
+
+
+_LY_FLAGS = ["--surface-bulk-scheme", "large_yeager",
+             "--surface-large-yeager-neutral-width", "0",
+             "--surface-large-yeager-dthv-width", "0.02",
+             "--surface-large-yeager-cd-cutoff-width", "0.25"]
+
+
+def test_large_yeager_width_defaults_match_both_configs():
+    """Unset width flags (#2241) equal the ExperimentConfig AND CouplerConfig
+    defaults, so a default run is bit-identical on both sides."""
+    from legoesm.coupler.config import CouplerConfig
+    from legoesm.driver.config import ExperimentConfig
+    args = mod.build_parser().parse_args([])
+    for f in ("neutral", "dthv", "cd_cutoff"):
+        v = getattr(args, f"surface_large_yeager_{f}_width")
+        assert v == getattr(ExperimentConfig(), f"surface_large_yeager_{f}_width")
+        assert v == getattr(CouplerConfig(), f"large_yeager_{f}_width")
+
+
+def test_surface_flux_widths_reach_the_coupler_ocean_tile():
+    """The widths reach the coupler ocean tile config main() hands the driver."""
+    cpl = mod.build_coupler_config(mod.build_parser().parse_args(_LY_FLAGS))
+    assert cpl.bulk_scheme == "large_yeager"
+    assert cpl.large_yeager_neutral_width == 0.0
+    assert cpl.large_yeager_dthv_width == 0.02
+    assert cpl.large_yeager_cd_cutoff_width == 0.25
+
+
+def test_main_really_passes_surface_flux_widths_to_both_sides(monkeypatch):
+    """PRODUCTION reachability: main() hands the driver an atmosphere config
+    and a coupler config both carrying the CLI widths (no air-sea split)."""
+    import legoesm.driver.coupled_esm_driver as ced
+
+    captured = {}
+
+    class _StopError(Exception):
+        pass
+
+    def _recorder(*a, **kw):
+        captured["args"] = a
+        captured.update(kw)
+        raise _StopError
+
+    monkeypatch.setattr(ced, "CoupledESMDriver", _recorder)
+    monkeypatch.setattr(sys, "argv", ["run_coupled", "--days", "1"] + _LY_FLAGS)
+    with pytest.raises(_StopError):
+        mod.main()
+    atm = captured["args"][0]
+    cpl = captured["coupler_config"]
+    assert (atm.surface_large_yeager_neutral_width,
+            atm.surface_large_yeager_dthv_width,
+            atm.surface_large_yeager_cd_cutoff_width) == (0.0, 0.02, 0.25)
+    assert (cpl.large_yeager_neutral_width, cpl.large_yeager_dthv_width,
+            cpl.large_yeager_cd_cutoff_width) == (0.0, 0.02, 0.25)
+
+
+# ---------------------------------------------------------------------------
+# Two-layer slab soil (--land-two-layer-soil)
+# ---------------------------------------------------------------------------
+
+def test_land_two_layer_soil_flag_roundtrip():
+    """--land-two-layer-soil / --no-land-two-layer-soil reach
+    LandConfig.two_layer_soil on the effective slab land config; unset is the
+    only no-op."""
+    from legoesm.driver.coupled_config import PRESETS
+    parser = mod.build_parser()
+    assert parser.parse_args([]).land_two_layer_soil is None
+    on = parser.parse_args(["--land-two-layer-soil"]).land_two_layer_soil
+    off = parser.parse_args(["--no-land-two-layer-soil"]).land_two_layer_soil
+    assert on is True and off is False
+    cfg = PRESETS["slab_simple"]()
+    assert cfg.land_config.two_layer_soil is False
+    assert mod.apply_land_two_layer_soil(cfg, None) is cfg
+    out = mod.apply_land_two_layer_soil(cfg, on)
+    assert out.land_config.two_layer_soil is True
+    assert out.land_config._replace(two_layer_soil=False) == cfg.land_config
+    assert mod.apply_land_two_layer_soil(out, off).land_config.two_layer_soil is False
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_land_two_layer_soil_refused_where_it_cannot_apply(value):
+    from legoesm.driver.coupled_config import PRESETS
+    with pytest.raises(SystemExit, match="SLAB"):
+        mod.apply_land_two_layer_soil(PRESETS["full_coupled"](), value)
+    with pytest.raises(SystemExit, match="NO land area"):
+        mod.apply_land_two_layer_soil(PRESETS["aquaplanet"](), value)
+
+
+def test_land_two_layer_soil_refused_when_atmosphere_owns_surface():
+    from legoesm.driver.coupled_config import PRESETS
+    cfg = PRESETS["slab_simple"]()._replace(atm_owns_surface=True)
+    with pytest.raises(SystemExit, match="atm_owns_surface"):
+        mod.apply_land_two_layer_soil(cfg, True)

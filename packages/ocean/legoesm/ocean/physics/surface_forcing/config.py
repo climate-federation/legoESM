@@ -6,6 +6,9 @@ from typing import NamedTuple
 
 from legoesm import constants
 from legoesm.ocean.eos import FreezingPointConfig
+from legoesm.core.bulk_flux import (MOST_ZETA_CAP_WIDTH,
+                                      NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
+                                      NCAR_NEUTRAL_WIDTH)
 
 
 __param_spec__ = {
@@ -51,6 +54,10 @@ __param_spec__ = {
     "BulkFormulaConfig": {
         "scheme_key": "ocean.sf.bulk",
         "excluded": {
+            "large_yeager_neutral_width": "numerics: RULE 5 smoothing width of the Large-Yeager neutral Stanton switch (zeta_u)",
+            "large_yeager_dthv_width": "numerics: RULE 5 smoothing width of the Large-Yeager first-guess stability switch [K]",
+            "large_yeager_cd_cutoff_width": "numerics: RULE 5 smoothing band of the Large-Yeager 33 m/s drag cutoff [m/s]",
+            "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "LW_down": "forcing: prescribed downwelling longwave [W/m2]",
             "SW_down": "forcing: prescribed downwelling shortwave [W/m2]",
             "T_a": "forcing: prescribed air temperature [K]",
@@ -256,6 +263,15 @@ class BulkFormulaConfig(NamedTuple):
     # columns (jacobian=0 -> dz_0=0) get zero surface tendency instead of the
     # huge 1/max(dz_0,1e-10) value that would contaminate neighbour faces.
     min_wet_cell_thickness_m: float = 1.0e-3
+    # Large-Yeager (bulk_scheme="large_yeager", AeroBulk TURB_NCAR) RULE 5
+    # smooth-switch widths (#2241): in-loop neutral Stanton switch half-width
+    # in zeta_u, first-guess switch half-width in dthv [K], 33 m/s drag-cutoff
+    # band [m/s]; 0.0 = AeroBulk's hard switch.  Read only by that scheme.
+    large_yeager_neutral_width: float = NCAR_NEUTRAL_WIDTH
+    large_yeager_dthv_width: float = NCAR_DTHV_WIDTH
+    large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH
+    # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10); bulk_flux constant.
+    most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
 
 
 class SurfaceForcingConfig(NamedTuple):
@@ -279,3 +295,25 @@ class SurfaceForcingConfig(NamedTuple):
     restoring: RestoringConfig = RestoringConfig()
     bulk_formulas: BulkFormulaConfig = BulkFormulaConfig()
     flux_feedback: FluxFeedbackConfig = FluxFeedbackConfig()
+    # Column shortwave scheme for the EXTERNAL (bulk-flux) surface forcing on the
+    # MPAS / tripole lanes: "auto" = the lanes' existing behaviour (two-band
+    # Jerlov type II with the 0.94 skin split; NEMO RGB when a chl field is
+    # supplied), "jerlov_2band" = the two-band kernel with THIS config's
+    # ``shortwave_water_type`` (routes the run_omip --water-type flag),
+    # "sweeney_2band" = FESOM2's chlorophyll two-band (Sweeney 2005; needs
+    # ``OceanSurfaceForcing.chl``), "ohlmann_2003" = Ohlmann (2003) Table 1a
+    # chlorophyll double exponential (lat-lon lane only; needs
+    # ``OceanSurfaceForcing.chl``; the whole net shortwave goes through the
+    # profile).  ``penetrating_fraction`` sets how much of
+    # the net shortwave enters the column; the rest heats the surface cell.
+    shortwave_scheme: str = "auto"
+    # Jerlov water type used by "jerlov_2band" ("II" = the lanes' historical
+    # kernel default; "I" is the Veros flux_feedback literal, which lives on
+    # FluxFeedbackConfig.shortwave_water_type).
+    shortwave_water_type: str = "II"
+    # Fraction of the net shortwave that "jerlov_2band" keeps out of the column
+    # and deposits in the surface cell.  None keeps the 0.94 / 0.06 split of
+    # ``penetrating_fraction``; 0.0 sends all of it through the two-band
+    # profile, as ROMS and CROCO (lmd_swfrac) and the Paulson and Simpson
+    # (1977) fits themselves do.
+    shortwave_skin_fraction: float | None = None

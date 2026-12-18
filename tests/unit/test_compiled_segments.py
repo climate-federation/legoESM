@@ -24,6 +24,7 @@ from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState
 from legoesm.driver.compiled_segments import (
+    _segment_water_flux,
     SegmentCarry,
     pack_carry,
     unpack_carry,
@@ -156,7 +157,9 @@ def _mock_step_unified_rad_counting(*args, **kwargs):
 _OPTIONAL_CARRY_FIELDS = (
     "q_i", "q_s", "q_g", "N_c", "N_r", "N_i",
     "tke", "qke", "gwd_spectrum", "cloud_fraction", "land_ml", "w_land", "snow",
-    "budget_ledger_accum",
+    "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
+    "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
+    "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev", "zm_pblh_prev",
 )
 
 
@@ -220,6 +223,16 @@ def _mock_step_unified_stateful(
         phys_out = phys_out._replace(
             gwd_spectrum=(0.5 * gwd_spectrum).astype(gwd_spectrum.dtype),
         )
+    if kwargs.get("zm_pblh_prev") is not None:
+        # ZM's lagged PBL height: advance by 1 m per step so a dropped /
+        # reseeded carry is observable.
+        phys_out = phys_out._replace(pblh=kwargs["zm_pblh_prev"] + 1.0)
+    if kwargs.get("zc_T_prev") is not None:
+        # Sundqvist gscond carry (#2781): advance each member by a distinct
+        # increment so a dropped / reseeded / swapped member is observable.
+        phys_out = phys_out._replace(sundqvist_carry={
+            k: kwargs[k] + inc for k, inc in (
+                ("zc_T_prev", 1.0), ("zc_q_v_prev", 2.0), ("zc_p_s_prev", 3.0))})
     return phys_out, held_new, _T_land
 
 
@@ -290,6 +303,32 @@ class TestComputeSegmentLength:
 # ===========================================================================
 # 2. SegmentCarry pack/unpack
 # ===========================================================================
+
+class TestSegmentWaterFlux:
+    """The water the segment accumulator sees: the fed evap_sfc, zeros for a
+    fluxless step, and a loud refusal for heat without water."""
+
+    @staticmethod
+    def _out(**kw):
+        base = PhysicsOutput(*([None] * len(PhysicsOutput._fields)))
+        return base._replace(**kw)
+
+    def test_fed_water_is_returned(self):
+        z = jnp.zeros((2, 2))
+        e = jnp.full((2, 2), 3.0e-5)
+        out = _segment_water_flux(self._out(lhflx=jnp.full((2, 2), 80.0),
+                                            evap_sfc=e), z)
+        assert out is e
+
+    def test_fluxless_step_accumulates_zero(self):
+        z = jnp.zeros((2, 2))
+        assert _segment_water_flux(self._out(), z) is z
+
+    def test_heat_without_water_is_refused(self):
+        z = jnp.zeros((2, 2))
+        with pytest.raises(ValueError, match="never derive it as lhflx / L_v"):
+            _segment_water_flux(self._out(lhflx=jnp.full((2, 2), 80.0)), z)
+
 
 class TestSegmentCarryRoundtrip:
     """Pack/unpack preserves all values exactly."""
@@ -571,8 +610,11 @@ class TestBuildSegmentFn:
         # both floor q_v to zero (q_v_raw = -q_v0 < 0)
         np.testing.assert_allclose(np.asarray(r_on.q_v), 0.0, atol=1e-6)
         np.testing.assert_allclose(np.asarray(r_off.q_v), 0.0, atol=1e-6)
-        # flag ON is cooler by (L_v/c_pd) * deficit, deficit = q_v0
-        expected = (constants.L_v / constants.c_pd) * q_v0
+        # flag ON is cooler by (L_v/c_pd) * deficit.  The sink carries its
+        # mass (F13): the column loses 2*q_v0 of its layer mass (sum(dsigma)
+        # = 1), so the raw -q_v0 sits on 1 - 2*q_v0 of the old layer mass
+        # and the deficit is q_v0 / (1 - 2*q_v0).
+        expected = (constants.L_v / constants.c_pd) * q_v0 / (1.0 - 2.0 * q_v0)
         dT_diff = np.asarray(r_off.T) - np.asarray(r_on.T)
         np.testing.assert_allclose(dT_diff, expected, rtol=2e-3)
 
@@ -765,11 +807,19 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
             **_phys_carry_in,
         )
 
-        # State update
+        # State update.  Physics water carries its MASS (review 2026-10-10
+        # F13, dry-mass convention), restated independently of
+        # apply_physics_water_mass for p_s*dsigma layers (sum dsigma = 1):
+        #   p_s' = p_s * (1 + sum_k dsigma_k D_k),  q' = (q + dt dq) p_s/p_s'
+        dsigma = jnp.asarray(args["dsigma"])
         T_upd = T_new + dt * phys_out.dT_dt
-        q_v_upd = jnp.maximum(carry.q_v + dt * phys_out.dq_v_dt, 0.0)
-        q_c_upd = jnp.maximum(carry.q_c + dt * phys_out.dq_c_dt, 0.0)
-        q_r_upd = jnp.maximum(carry.q_r + dt * phys_out.dq_r_dt, 0.0)
+        _D = dt * (phys_out.dq_v_dt + phys_out.dq_c_dt + phys_out.dq_r_dt)
+        _p_s_phys = p_s_new * (1.0 + jnp.sum(dsigma * _D, axis=-1))
+        _r = (p_s_new / _p_s_phys)[..., None]
+        p_s_new = _p_s_phys
+        q_v_upd = jnp.maximum((carry.q_v + dt * phys_out.dq_v_dt) * _r, 0.0)
+        q_c_upd = jnp.maximum((carry.q_c + dt * phys_out.dq_c_dt) * _r, 0.0)
+        q_r_upd = jnp.maximum((carry.q_r + dt * phys_out.dq_r_dt) * _r, 0.0)
 
         # Time-integrate radiative fluxes + lowest-level T (uses the
         # PRE-sat-adjust T_upd, matching _single_step's accumulation point).
@@ -788,12 +838,22 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
             carry.lw_up_toa_clr_accum + carry.held_lw_up_toa_clr * dt)
 
         # Saturation adjustment
+        _sat_rain = 0.0
         if do_sat_adjust:
             p_full = p_s_new[..., None] * sigma_full
             q_sat = saturation_mixing_ratio(T_upd, p_full)
             excess = jnp.maximum(q_v_upd - q_sat, 0.0)
-            q_v_upd = q_v_upd - excess
             T_upd = T_upd + constants.L_v * excess / constants.c_pd
+            # the condensate rains out WITH its mass (F13): p_s falls by the
+            # column excess, every moisture field is re-weighted
+            _sat_rain = (p_s_new * jnp.sum(dsigma * excess, axis=-1)
+                         / constants.g)
+            _p_s_sat = p_s_new * (1.0 - jnp.sum(dsigma * excess, axis=-1))
+            _r = (p_s_new / _p_s_sat)[..., None]
+            p_s_new = _p_s_sat
+            q_v_upd = (q_v_upd - excess) * _r
+            q_c_upd = q_c_upd * _r
+            q_r_upd = q_r_upd * _r
 
         # Moisture smoothing
         q_v_upd = jnp.maximum(
@@ -810,7 +870,7 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
 
         # Accumulate precipitation
         precip_step = phys_out.precip if hasattr(phys_out, 'precip') else jnp.zeros_like(p_s_new)
-        precip_accum = carry.precip_accum + precip_step * dt
+        precip_accum = carry.precip_accum + precip_step * dt + _sat_rain
 
         carry = SegmentCarry(
             u=u_upd, v=v_upd, T=T_upd,
@@ -832,6 +892,7 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
             precip_accum=precip_accum,
             shflx_accum=carry.shflx_accum,
             lhflx_accum=carry.lhflx_accum,
+            evap_accum=carry.evap_accum,
             sw_up_toa_accum=sw_up_toa_accum,
             lw_up_toa_accum=lw_up_toa_accum,
             sw_up_toa_clr_accum=sw_up_toa_clr_accum,
@@ -1000,6 +1061,29 @@ class TestSegmentMeanAccumulators:
             np.asarray(result.sw_up_toa_accum) / (n_steps * dt),
             self._SW_UP, rtol=1e-6,
         )
+
+    def test_water_accumulator_is_the_fed_flux(self):
+        """evap_accum after n steps == n * dt * evap_sfc: the water the
+        physics publishes, not lhflx / L_v (the mock's lhflx implies a
+        different E on purpose)."""
+        e_fed, lh = 3.0e-5, 100.0
+
+        def _step_with_water(*a, **kw):
+            out, held, t_land = _mock_step_unified(*a, **kw)
+            shape_2d = out.precip.shape
+            return (out._replace(lhflx=jnp.full(shape_2d, lh),
+                                 evap_sfc=jnp.full(shape_2d, e_fed)),
+                    held, t_land)
+
+        args = _make_segment_fn_args()
+        args["step_unified"] = _step_with_water
+        run_segment = build_segment_fn(**args)
+        n_steps, dt = 5, args["dt"]
+        result = run_segment(self._make_carry_with_fluxes(), n_steps, _FORCING)
+        np.testing.assert_allclose(
+            np.asarray(result.evap_accum),
+            np.full((N_FACES, N, N), n_steps * dt * e_fed), rtol=1e-6)
+        assert abs(e_fed / (lh / constants.L_v) - 1.0) > 0.05
 
     def test_t_low_accumulator_is_temperature_like(self):
         """t_low_accum / duration must sit near the actual lowest-level T
@@ -1174,6 +1258,51 @@ class TestStatefulPhysicsCarry:
                                   np.asarray(out_b.tke)), (
             "Output carry is independent of the input carry (issue #405)"
         )
+
+    def test_sundqvist_carry_advances_across_scan_and_segments(self):
+        """#2781: the Sundqvist gscond carry is fed to step_unified and written
+        back every step: n steps (in one or two segments) from the zero seed
+        give n increments; a carry the physics does not publish refuses."""
+        from legoesm.driver.compiled_segments import sundqvist_carry_seeds
+        run_segment = build_segment_fn(**self._stateful_args())
+
+        def carry0():
+            c = self._make_stateful_carry()
+            return c._replace(**sundqvist_carry_seeds(
+                "sundqvist", c.q_v, c.p_s))
+
+        r5 = run_segment(carry0(), 5, _FORCING)
+        r2 = run_segment(run_segment(carry0(), 3, _FORCING), 2, _FORCING)
+        for out in (r5, r2):
+            np.testing.assert_allclose(np.asarray(out.zc_T_prev), 5.0)
+            np.testing.assert_allclose(np.asarray(out.zc_q_v_prev), 10.0)
+            np.testing.assert_allclose(np.asarray(out.zc_p_s_prev), 15.0)
+            assert out.zc_p_s_prev.shape == out.p_s.shape
+        args = _make_segment_fn_args()   # stateless mock publishes no carry
+        with pytest.raises(ValueError, match="gscond state"):
+            build_segment_fn(**args)(carry0(), 1, _FORCING)
+
+    def test_zm_pblh_carry_advances_across_scan_and_segments(self):
+        """ZM's lagged PBL height is fed to step_unified and written back
+        every step: n steps (one or two segments) from the zero cold-start
+        seed give n m; a carry the physics does not publish refuses."""
+        from legoesm.driver.compiled_segments import zm_pblh_seeds
+        run_segment = build_segment_fn(**self._stateful_args())
+
+        def carry0():
+            c = self._make_stateful_carry()
+            return c._replace(**zm_pblh_seeds("zhang_mcfarlane", c.p_s))
+
+        assert not np.any(np.asarray(carry0().zm_pblh_prev))
+        r5 = run_segment(carry0(), 5, _FORCING)
+        r2 = run_segment(run_segment(carry0(), 3, _FORCING), 2, _FORCING)
+        for out in (r5, r2):
+            np.testing.assert_allclose(np.asarray(out.zm_pblh_prev), 5.0)
+            assert out.zm_pblh_prev.shape == out.p_s.shape
+        assert zm_pblh_seeds("tiedtke", carry0().p_s) == {}
+        args = _make_segment_fn_args()   # stateless mock publishes no pblh
+        with pytest.raises(ValueError, match="PBL height"):
+            build_segment_fn(**args)(carry0(), 1, _FORCING)
 
     def test_segmented_matches_single_segment_stateful(self):
         """2 segments of 3 == 1 segment of 6 with the carry active."""
@@ -1809,6 +1938,61 @@ class TestRadiationSubcycle:
         grad_T = jax.grad(loss_fn)(T0)
         assert grad_T.shape == T0.shape
 
+    def test_raw_respects_rad_update_steps_when_no_rad_variant_supplied(self):
+        """Regression: when ``step_unified_no_rad`` is supplied with
+        ``rad_update_steps > 1``, ``step_unified`` is the ``static_need_rad=True``
+        kernel (which ignores ``need_rad``).  ``.raw`` must dispatch via
+        ``lax.cond(need_rad, ...)`` to ``step_unified_no_rad`` on non-radiation
+        steps so it matches ``run_segment_jit`` bit-for-bit and differentiates."""
+        def static_rad_mock(need_rad, T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                            sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                            solar_weights, s_0, o3_vmr, aerosol_od,
+                            held_dT_rad, *held_rest, **kwargs):
+            # Simulates static_need_rad=True: unconditionally refreshes held_dT_rad
+            phys_out, held, _T_land = _mock_step_unified(
+                jnp.bool_(True), T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                solar_weights, s_0, o3_vmr, aerosol_od,
+                held_dT_rad, *held_rest, **kwargs)
+            held_marked = (jnp.full_like(held_dT_rad, 42.0),) + held[1:]
+            return phys_out, held_marked, _T_land
+
+        def static_norad_mock(need_rad, T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                              sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                              solar_weights, s_0, o3_vmr, aerosol_od,
+                              held_dT_rad, *held_rest, **kwargs):
+            # Simulates static_need_rad=False: holds held_dT_rad unchanged
+            phys_out, held, _T_land = _mock_step_unified(
+                jnp.bool_(False), T, p_s, q_v, q_c, q_r, conv_prog, u, v,
+                sst, sic, lat, lon, day_of_year, seconds_of_day, dt,
+                solar_weights, s_0, o3_vmr, aerosol_od,
+                held_dT_rad, *held_rest, **kwargs)
+            held_kept = (held_dT_rad,) + held[1:]
+            return phys_out, held_kept, _T_land
+
+        args = _make_segment_fn_args()
+        args["step_unified"] = static_rad_mock
+        args["rad_update_steps"] = 3
+        run_seg = build_segment_fn(**args, step_unified_no_rad=static_norad_mock)
+
+        carry0 = self._make_init_carry()  # step_index=0
+        # 2 steps -> (0+1)%3 != 0 and (1+1)%3 != 0 -> NO rad step should fire!
+        out_jit_2 = run_seg(_copy_carry(carry0), 2, _FORCING)
+        out_raw_2 = run_seg.raw(_copy_carry(carry0), 2, _FORCING)
+        np.testing.assert_allclose(np.asarray(out_raw_2.held_dT_rad), 0.0, atol=1e-12)
+        np.testing.assert_allclose(
+            np.asarray(out_raw_2.held_dT_rad), np.asarray(out_jit_2.held_dT_rad), atol=1e-12
+        )
+
+        # 3 steps -> rad fires on step 2 (idx+1 == 3) -> held_dT_rad == 42.0
+        out_raw_3 = run_seg.raw(_copy_carry(carry0), 3, _FORCING)
+        np.testing.assert_allclose(np.asarray(out_raw_3.held_dT_rad), 42.0, atol=1e-12)
+
+        grad_T = jax.grad(
+            lambda T0: jnp.sum(run_seg.raw(carry0._replace(T=T0), 3, _FORCING).T)
+        )(carry0.T)
+        assert jnp.all(jnp.isfinite(grad_T))
+
     def test_compiled_segments_subcycle_dispatch_matches_compute_segment_length(self):
         """End-to-end: typical AMIP cadence routes through subcycled path.
 
@@ -1903,6 +2087,9 @@ class TestDoubleMomentCarry:
         seen = {}
         args = _make_segment_fn_args()
         args["step_unified"] = self._dm_mock(seen)
+        # isolate the carry threading from the warm-rain tail's saturation
+        # adjustment (its rain-out re-weights every field, F13)
+        args["microphysics"] = "kessler"
         run_segment = build_segment_fn(**args)
 
         state = _make_hydrostatic_state()
@@ -1930,14 +2117,21 @@ class TestDoubleMomentCarry:
         # (a) physics received ALL hydrometeor/number columns by keyword.
         for _k in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
             assert seen[_k] is not None, _k
-        # (b) every field evolved by n_steps * dt * its tendency (clipped >= 0).
-        nd = n_steps * DT
-        np.testing.assert_allclose(np.asarray(result.q_i), qi0 + nd * 1.0e-7, rtol=1e-5)
-        np.testing.assert_allclose(np.asarray(result.q_s), qs0 + nd * 2.0e-7, rtol=1e-5)
-        np.testing.assert_allclose(np.asarray(result.q_g), qg0 + nd * 3.0e-7, rtol=1e-5)
-        np.testing.assert_allclose(np.asarray(result.N_c), nc0 + nd * 2.0, rtol=1e-5)
-        np.testing.assert_allclose(np.asarray(result.N_r), nr0 + nd * 4.0, rtol=1e-5)
-        np.testing.assert_allclose(np.asarray(result.N_i), ni0 + nd * 3.0, rtol=1e-5)
+        # (b) every field evolved by its tendency WITH the column's mass
+        # change (review 2026-10-10 F13): the water tendencies (6e-7/s summed,
+        # uniform, sum(dsigma)=1) grow p_s by the factor (1 + dt*6e-7) each
+        # step and every field is re-weighted onto the new layer masses,
+        # x' = (x + dt*r) / (1 + dt*6e-7).
+        def _carried(x0, r):
+            for _ in range(n_steps):
+                x0 = (x0 + DT * r) / (1.0 + DT * 6.0e-7)
+            return x0
+        np.testing.assert_allclose(np.asarray(result.q_i), _carried(qi0, 1.0e-7), rtol=1e-5)
+        np.testing.assert_allclose(np.asarray(result.q_s), _carried(qs0, 2.0e-7), rtol=1e-5)
+        np.testing.assert_allclose(np.asarray(result.q_g), _carried(qg0, 3.0e-7), rtol=1e-5)
+        np.testing.assert_allclose(np.asarray(result.N_c), _carried(nc0, 2.0), rtol=1e-5)
+        np.testing.assert_allclose(np.asarray(result.N_r), _carried(nr0, 4.0), rtol=1e-5)
+        np.testing.assert_allclose(np.asarray(result.N_i), _carried(ni0, 3.0), rtol=1e-5)
 
     def test_warm_rain_carry_keeps_number_fields_none(self):
         """Without q_i/N_c/N_i in pack_carry, the carry fields stay None
@@ -1979,12 +2173,16 @@ class TestQvSmoothingGate:
                 "(that call is what crashes lat-lon on grid.halo_interp_offsets)")
 
         q = jnp.array([[-1.0, 2.0, 0.0, 0.5]])
+        dsigma = jnp.array([0.1, 0.2, 0.3, 0.4])
         # grid deliberately has NO halo_interp_offsets — mimics a lat-lon grid.
         statics = SimpleNamespace(
-            qv_smooth_coeff=0.0, dt=100.0, grid=object(), hyperdiffusion_3d=_boom)
+            qv_smooth_coeff=0.0, dt=100.0, grid=object(),
+            hyperdiffusion_3d=_boom, dsigma=dsigma)
         out = _apply_qv_smoothing(q, statics)
-        # operator skipped; only the positivity floor applied.
-        assert jnp.array_equal(out, jnp.maximum(q, 0.0))
+        # operator skipped; only the column-conserving positivity floor.
+        assert bool((out >= 0.0).all())
+        assert jnp.sum(out * dsigma) == pytest.approx(
+            float(jnp.sum(q * dsigma)), rel=1e-12)
 
     def test_nonzero_coeff_is_bit_identical_to_former_nested_max(self):
         from types import SimpleNamespace
@@ -1998,14 +2196,20 @@ class TestQvSmoothingGate:
             seen["grid"] = grid
             return jnp.full_like(field, 1.0e-3)  # arbitrary ∇⁴ tendency
 
-        q = jnp.array([[0.01, -0.002, 0.5, 3.0e-4]])
+        q = jnp.array([[0.01, -0.2, 0.5, 3.0e-4]])
+        dsigma = jnp.array([0.1, 0.2, 0.3, 0.4])
         dt, coeff, grid = 90.0, 0.25, object()
         statics = SimpleNamespace(
-            qv_smooth_coeff=coeff, dt=dt, grid=grid, hyperdiffusion_3d=_hd)
+            qv_smooth_coeff=coeff, dt=dt, grid=grid, hyperdiffusion_3d=_hd,
+            dsigma=dsigma)
         out = _apply_qv_smoothing(q, statics)
-        # Former inline form: max(q + dt*hyperdiffusion_3d(q, grid, coeff), 0).
-        expected = jnp.maximum(q + dt * jnp.full_like(q, 1.0e-3), 0.0)
-        assert jnp.array_equal(out, expected)
+        # q + dt*hyperdiffusion_3d(q, grid, coeff), then the column-conserving
+        # floor (a plain max(., 0) would add the clipped water).
+        smoothed = q + dt * jnp.full_like(q, 1.0e-3)
+        assert bool((smoothed < 0.0).any())
+        assert bool((out >= 0.0).all())
+        assert jnp.sum(out * dsigma) == pytest.approx(
+            float(jnp.sum(smoothed * dsigma)), rel=1e-12)
         # The real operator was invoked with the configured coeff + grid.
         assert seen["coeff"] == coeff and seen["grid"] is grid
 

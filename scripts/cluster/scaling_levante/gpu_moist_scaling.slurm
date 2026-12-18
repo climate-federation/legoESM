@@ -112,8 +112,8 @@ case "$GRID" in
     latlon|icosahedral) : ;;
     cubed-sphere)
         echo "ERROR: cubed-sphere is out of scope for gpu_moist_scaling.slurm." >&2
-        echo "       Cube on GPU is served by run_levante_gpu_scaling.py (single-" >&2
-        echo "       process sharding); Kessler-moist cube needs --cs-spmd." >&2
+        echo "       Benchmark the FV3 duo cube core with" >&2
+        echo "       scripts/bench/bench_fv3_duo_spmd_scaling.py (#2777)." >&2
         exit 2 ;;
     spectral)
         echo "ERROR: spectral has no MPI path (single device) -- not a scaling case." >&2

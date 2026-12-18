@@ -15,6 +15,7 @@ Small ico level-2 mesh (162 cells) — fast, CPU-only.
 
 import sys
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 import numpy as np
@@ -32,17 +33,19 @@ _H_MAX = 4000.0
 _T_SFC_MEAN = 293.0          # K
 
 
-def _build_mpas_driver(level=2):
+def _build_mpas_driver(level=2, ocean_ic="rest", H_max=_H_MAX):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.driver.coupled_config import CoupledConfig
 
     mesh = create_voronoi_mesh(level)
     cfg = CoupledConfig(
-        ocean_mode="dynamic", ocean_ic="rest",
-        ocean_nlev=_NLEV, ocean_H_max_m=_H_MAX, ocean_dt_s=300.0,
+        ocean_mode="dynamic", ocean_ic=ocean_ic,
+        ocean_nlev=_NLEV, ocean_H_max_m=H_max, ocean_dt_s=300.0,
     )
     drv = CoupledESMDriver.__new__(CoupledESMDriver)
+    # production always builds _atm first; no-geography stub
+    drv._atm = SimpleNamespace(config=SimpleNamespace(geography=None))
     drv.coupled_cfg = cfg
     drv._ocean_grid = mesh
     # Dispatch through the public entry so we also cover the VoronoiMesh branch.
@@ -51,6 +54,29 @@ def _build_mpas_driver(level=2):
 
 
 class TestMPASDynamicOcean(unittest.TestCase):
+
+    def test_deepmip_eocene_profile_values(self):
+        from legoesm.ocean.init_mpas import deepmip_eocene_temperature_C
+        T = deepmip_eocene_temperature_C(np.deg2rad([0.0, 60.0, 90.0]),
+                                         [0.0, 1500.0, 3000.0, 5000.0])
+        np.testing.assert_allclose(T, [[40.0, 28.5, 17.0, 17.0],
+                                       [27.5, 22.25, 17.0, 17.0],
+                                       [15.0, 16.0, 17.0, 17.0]], rtol=0, atol=1e-12)
+
+    def test_deepmip_eocene_cold_start(self):
+        from legoesm.ocean.init_mpas import deepmip_eocene_temperature_C
+        drv, mesh = _build_mpas_driver(ocean_ic="deepmip_eocene", H_max=6000.0)
+        st = drv._ocean_state
+        depth = -np.asarray(drv._ocean_z_coord.z_full_ref)
+        want = deepmip_eocene_temperature_C(np.asarray(mesh.latCell), depth)
+        T = np.asarray(st.T.data)
+        np.testing.assert_array_equal(T, want.astype(T.dtype))
+        S = np.asarray(st.S.data)
+        self.assertTrue(np.all(S == np.asarray(34.7, dtype=S.dtype)))
+        self.assertTrue(np.all(np.asarray(st.u.data) == 0.0))
+        # the levels straddle 3 km: blended above, 17 degC below
+        self.assertTrue(depth.min() < 3000.0 < depth.max())
+        self.assertTrue(np.all(T[:, depth > 3000.0] == 17.0))
 
     def test_dispatch_builds_mpas_with_coupled_overlays(self):
         from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
@@ -143,6 +169,8 @@ class TestMPASDynamicOcean(unittest.TestCase):
 
         cfg = CoupledConfig(ocean_mode="dynamic", ocean_ic="rest")
         drv = CoupledESMDriver.__new__(CoupledESMDriver)
+        # production always builds _atm first; no-geography stub
+        drv._atm = SimpleNamespace(config=SimpleNamespace(geography=None))
         drv.coupled_cfg = cfg
         drv._ocean_grid = _FakeCube()
         with self.assertRaises(ValueError):

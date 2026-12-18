@@ -9,10 +9,16 @@ contributor guide is [`CONTRIBUTING.md`](https://github.com/climate-federation/l
 ```bash
 git clone https://github.com/climate-federation/legoESM
 cd legoESM
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+uv sync --extra dev          # creates .venv
+# or, without uv: python -m venv .venv && source .venv/bin/activate &&
+#                 python scripts/experiment/install_federation.py --all --extras dev
+source .venv/bin/activate
 .venv/bin/python -m pytest tests/
 ```
+
+In a clean environment using public PyPI, a bare `pip install -e ".[dev]"` fails from a checkout: plain pip cannot resolve
+the workspace members (`legoesm-core~=1.0.0`, …) that are not on PyPI. See the
+README *Installing* section.
 
 Scientific tests must enable 64-bit floats (spectral cores + conservation checks
 rely on it); on Apple Silicon run on CPU:

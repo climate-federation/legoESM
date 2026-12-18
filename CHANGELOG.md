@@ -5,7 +5,300 @@ All notable changes to legoESM. Format roughly follows
 
 ## Unreleased
 
-### Atmosphere
+### Added
+
+- **ePBL vertical mixing (`VerticalMixingConfig(scheme="epbl")`).** A JAX
+  port of MOM6's `MOM_energetic_PBL` (created by B. G. Reichl and R. Hallberg;
+  machine-learned diffusivity options by A. Sane), swappable with KPP and
+  CATKE, differentiable, MOM6 parameter names and defaults in `EPBLConfig`
+  (except von Karman: legoESM uses 0.4 where MOM6 uses 0.41).
+  New option `EPBLConfig.k_after_surface_flux` (default `False`, legoESM/KPP
+  order): when `True` the ocean single-column model applies the surface flux
+  first and then evaluates ePBL on the updated column, as MOM6 does, so the
+  legoESM single-column model can be compared one-to-one with the MOM6
+  single-column model; every other driver rejects it. A single-column test
+  case against MOM6 is documented (agreement to ~1e-3 degC with the MOM6
+  order). The OMIP driver accepts `--vertical-mixing-scheme epbl` plus
+  `--woa-t-var/--woa-s-var/--woa-month` and `--monthly-mld-sst`. See
+  `docs/ocean/specs/epbl_energetic_pbl.md`.
+
+- **Orchestrator provenance env vars.** `build_run_manifest()` now reads
+  `LEGOESM_RUNNER_TAG` into a new `reproducibility.orchestrator_tag` field and
+  `LEGOESM_RUNNER_PATCHES` (comma-separated list, appended to the caller's
+  patches, duplicates and blanks dropped), so a downstream orchestrator (e.g. legoESM-ocean-runners'
+  `run.sh`) can identify itself and its patch chain on every lane.
+  `runner_tag` is left as the entry script's tag: replay specs and the
+  one-run-per-directory check key on it. No schema bump: validation accepts
+  the added optional key.
+- **`run_omip_core2.py` short-run flags.** `--days` runs for a day
+  budget instead of the standard `--years` / `--smoke` budget (short tests
+  that are not the 10-day smoke), `--synthetic-forcing` explicitly opts in
+  to synthetic forcing (default stays real CORE-II data — a silent
+  fallback would corrupt the NEMO comparison invisibly), and
+  `--forcing-scale` scales surface forcing amplitude (sensitivity tests /
+  cold-start shock reduction). Contributed from the
+  legoESM-ocean-runners tripole-OMIP orchestration lane.
+- **physics:** `PhysicsConfig.gradient` (`PhysicsGradientConfig`) selects how
+  the physics is differentiated without changing forward values: modules
+  frozen for the derivative, gradient stops on condensate/number tracers,
+  physics carries and named sites, and per-kernel backward overrides (`exact`,
+  `frozen`) that keep the kernel's exact parameter partials. Default: exact
+  derivative, unchanged behaviour. Run decks select it with one mapping,
+  `physics_gradient:` (`ExperimentConfig.physics_gradient`, CLI
+  `--physics-gradient JSON`), resolved by
+  `physics_pipeline.physics_gradient_config_for` on the column lane (MPAS
+  grid or `dycore.column_lane`; other lanes refuse it);
+  `config/amip/amip_production_dynamics_only_gradient.yaml` freezes all five
+  modules (the dynamics-only derivative).
+
+### Changed
+
+- **License: MIT.** legoESM is now released under the MIT License, replacing
+  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
+  The root package metadata now matches the component packages, which already
+  declared MIT. Bundled third-party code keeps its own license.
+- **Tridiagonal and banded solves are forward-differentiable (`jax.jvp`,
+  `jacfwd`).** `thomas_solve`, `diffusion_thomas_solve`, `pcr_solve_batched`
+  and `thomas_solve_shared` (`legoesm.timestepping.tridiagonal`) and
+  `lapack_band_solve` (`legoesm.timestepping.banded`) were reverse-only
+  `custom_vjp`s; each is now a `jax.lax.custom_linear_solve` whose `solve` is
+  the existing sweep (forward values bit-identical) and whose
+  `transpose_solve` is the same sweep on the transposed bands (what the VJP
+  rules did). Forward, reverse and higher-order derivatives all come from that
+  one rule, the derivative of the ideal solve, so tangent-linear runs no longer
+  need to swap in the undecorated primal. Reverse gradients are bit-identical
+  to the old VJPs when bands and right-hand side share a dtype (under jit the
+  shared and diffusion solves can differ by 1 ulp); with mixed dtypes they
+  move at most at the narrow dtype's rounding (the band cotangents now use the
+  unrounded solution). Reverse mode saves the same residuals as
+  before (the `matvec` is rematerialised). Their backward is now traced with
+  the forward, under the forward's numerics mode (the `numerics_mode` known
+  hole no longer applies to them), and a float32 second derivative at a
+  near-singular Thomas pivot (1e-30) is finite (NaN since #1736). The band
+  solve's
+  skip-free elimination (`_finite_or_skipping`), which existed only to make
+  its VJP rule differentiable, is removed; its reverse pass now runs two band
+  solves instead of four. `test_advection_grad_underflow.py::
+  test_model_rollout_grads_finite_f32`, held for the missing JVP, passes.
+
+### Removed
+
+- **`legoesm test` and `legoesm benchmark` CLI subcommands (#2780).** Both
+  drove the retired legacy cubed-sphere core and had been left as stubs that
+  always raised `ValueError`; argparse now rejects them (exit code 2). For
+  shallow-water test cases use
+  `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
+
+### Fixed
+
+- **Installs no longer pick Python 3.15.** `requires-python` is now
+  `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`
+  chose 3.15 when it was installed and then failed. The cap can be lifted
+  once jaxlib publishes 3.15 wheels. `uv.lock` regenerated (this also brings
+  it back in line with `pyproject.toml` and updates its format, so a recent
+  uv is needed).
+
+- **`make_implicit_newton_solver` aligns working dtype to the problem and returns `x0.dtype`.**
+  The shared implicit Levenberg–Marquardt solver in `legoesm.core.nonlinear`
+  previously froze `x_scale`/`f_scale` in the active import/factory dtype and
+  entered `jax.lax.while_loop` with raw `x0`, raising a `float32` vs `float64`
+  carry `TypeError` under `JAX_ENABLE_X64=1` whenever a `float32` seed met
+  `float64` scale constants or a `float64` residual (such as the two-leaf
+  canopy closure in `test_two_leaf_land_stress_reaches_clubb_winds`). The
+  forward loop and IFT adjoint now align `x_scale`, `f_scale`, and the
+  `while_loop` carry to `jnp.result_type(x0.dtype, residual.dtype)`, cast
+  floating outputs back to `x0.dtype`, and certify convergence on the returned
+  state whenever a downcast occurs — keeping pure `float32` solves in `float32`
+  even with `x64` enabled while leaving same-dtype solves unchanged.
+
+- **Ice-shelf prescribed melt is off in empty bands, as in NEMO.** Where the
+  melt band's bottom (`sodepmax_isf`, clipped to the sea floor) is not below
+  its snapped top, NEMO applies no melt; legoESM used to widen such bands to
+  1 m and deposit the melt. On the eORCA1 Depoorter forcing this removes
+  2.6 % of the annual ice-shelf melt (8 columns), so runs are not bit-comparable
+  with earlier ones. On regridded grids the monthly melt total is still
+  rescaled to the full source total before these columns are dropped.
+
+- **Coupled surface solar geometry with a daily cycle.** Surface `cos_zenith`
+  is now the insolation-weighted mean of the host solar cosine over the
+  coupling segment, in both surface-ownership routes. A segment that straddles
+  sunrise or sunset therefore hands the surface a daytime cosine together with
+  its positive shortwave; fully dark segments give zero. The daily-mean branch
+  when `diurnal_cycle=False` and the segment-mean radiation fluxes are
+  unchanged.
+
+## [1.0.1] - 2026-10-16
+
+All nine packages (root + eight members) move lockstep to `1.0.1` (#2015);
+the `v1.0.0` tag stays on the 2026-10-01 docs merge. The other PRs merged
+between the two tags (`git log v1.0.0..v1.0.1`) have no individual entries
+here.
+
+### Changed
+
+- **License: MIT.** legoESM is now released under the MIT License, replacing
+  PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
+  The root package metadata now matches the component packages, which already
+  declared MIT. Bundled third-party code keeps its own license.
+
+## [1.0.0] - 2026-10-01
+
+First stable release, **legoESM 1.0**. The whole federation (root + eight
+members) moves lockstep to `1.0.0`. Entries below cover changes merged since
+2026-07-18; PR numbers refer to
+[climate-federation/legoESM](https://github.com/climate-federation/legoESM/pulls).
+The earlier, previously-unreleased work follows, grouped by component.
+
+### Highlights since 2026-07-18
+
+#### Atmosphere
+
+- **Production AMIP is the CAM6 physics suite on MPAS** (#1787):
+  `config/amip/amip_production.yaml` selects MPAS level 6 (~1.1°), the CAM6
+  32-level hybrid table, Zhang–McFarlane convection, prognostic CLUBB with
+  CAM6 CLUBB cloud fraction, MG2-style Morrison microphysics, RRTMGP (selected as `rrtmg`) with McICA,
+  McFarlane orographic drag and CESM Large–Yeager fluxes. The previous deck is
+  kept runnable as `config/amip/amip_sundqvist_l36.yaml`. Production AMIP moved
+  to MPAS level 6 (#1658); no in-cloud inhomogeneity thinning (#1795); in-cloud
+  KK2000 warm rain (#1843, #1846; CAM6 MG2's own coefficients are the
+  `kk2000_cam6` option, not selected by the deck); ZM and CLUBB tunables are run-config
+  fields (#1840).
+- **Cloud radiation**: maximum-random-overlap subcolumns and McICA
+  (`--cloud-vertical-overlap-optics {none,max_random,mcica}`, #1411, #1803);
+  partial-cloud plane-parallel albedo bias corrected (#1398); emissivity-space
+  LW inversion for partial-coverage optics (#1555); radiative ice paired with
+  the configured effective radius (#1524); per-band aerosol SSA/asymmetry in
+  RRTMGP (#1276); RRTMGP top-layer flux overwrite removed (#1758).
+- **Microphysics**: `--morrison-flavor {mg,sam}` (#1363); homogeneous cirrus
+  ice nucleation (#1336); ice-number melt/sublimation sinks (#1374); N_r
+  consistency ceiling (#1476); uniform supersaturation guard across schemes
+  (#1506).
+- **Turbulence**: prognostic CLUBB surface second-moment BC ported (#1601);
+  LES-tuned turbulence coefficients — default in the SCM, opt-in for AMIP via
+  `--params` (#1448, #1670, #1694); trainable Businger–Dyer MOST coefficients
+  (#1282, #1285).
+- **Gravity-wave drag**: Hines launch level (`hines_launch_p`, #1394; production
+  uses McFarlane);
+  E3SM frontogenesis source with the E3SM namelist threshold (#1229, #1234);
+  real subgrid-orography file wired with a scale check (#1550, #1717, #1741).
+- **Hines gravity-wave drag no longer launches at the surface.** The launch
+  level now defaults to 700 hPa and must lie in 300–900 hPa; the surface-launch
+  path is removed (a surface-launched wave broke in the boundary layer and
+  deposited 55% of its momentum below 1 km). Affects every configuration that
+  selects Hines without setting `hines_launch_p`; production (McFarlane) is
+  unchanged. A launch level that would fall in a column's lowest model layer
+  gives that column no source. Configs carrying the old `hines_launch_p: 0.0`
+  (or a Hines override with `launch_p=None`) are now rejected by validation
+  (#1856).
+- **Dycores**: energy-conserving Simmons–Burridge vertical transport and
+  frictional heating in the spectral PE core, removing a 0.48 K/day leak
+  (#1569); opt-in monotone van Leer vertical advection on MPAS (#1505);
+  column-conserving positivity borrow for MPAS tracers and number
+  concentrations (#1349, #1371, #1373); conservative tracer vertical transport
+  on the hybrid lane (#1801); cube winds can be carried in D staggering
+  (#1739, #1462); hybrid-coordinate negative-layer-mass detection and terrain
+  inversion guard (#1402, #1784); opt-in complex64 (fp32-runtime) spectral SW and PE modes (#1664,
+  #1667); spectral SW hyperdiffusion scales with truncation (#1813); real
+  orography and land mask on the MPAS mesh (#1393).
+- **FV3 duo-grid JAX lane** scored against the pinned Fortran: hydrostatic,
+  non-hydrostatic, moist and Kessler arms (#1563, #1610, #1630, #1781, #1788).
+- **One temperature-dependent latent-heat family** in core, used by the
+  surface interface, sea ice and the canopy (#1829, #1836, #1849, #1850).
+
+#### Land
+
+- **Interactive land on the MPAS AMIP lane**: the lane previously ran without a
+  land model; multilayer Richards land is now restored and coupled (#1618),
+  runs under MPI (#1546), and uses the calibrated LMIP land and spun-up soil
+  (#1651). Packed land columns plus a land cadence give 1.87× whole-model
+  speed (#1673).
+- **CLM-ML multilayer canopy**: differentiable and MPI-distributable (#1265),
+  backend vendored in-repo (#1269), O(1)-compile scan over columns with
+  per-column PFT (#1281, #1299, #1303, #1304).
+- **Canopy physics**: savanna two-source canopy (#1305), unified interception
+  and wet/dry-leaf energy balance (#1268, #1272), separate soil/plant wilting
+  points (#1274), transpiration routed to the root zone (#1235), canopy solver
+  no longer reports failed columns as converged (#1632), one flux law at the
+  land–air interface (#1475).
+- **LMIP biophysics driver** with calibrated 2° global setup (#1474, #1624);
+  opt-in prognostic carbon (#1703); soil-water reporting fix (#1841).
+
+#### Ocean
+
+- **NEMO-faithful TKE vertical mixing (zdftke)** on tripole and MPAS, with
+  prognostic TKE, mixing-length options and NEMO surface/floor conventions
+  (#1225, #1315, #1326, #1365, #1367, #1404, #1611, #1689, #1691, #1704, #1738).
+- **Eddy parameterizations**: Treguier GM coefficient (#1347, #1375), Ferrari
+  (2010) GM streamfunction (#1487), GM bolus strength fix (#1343).
+- **Freshwater and ice**: `real_freshwater` closure without virtual salt flux
+  (#1484), joint volume+salt normalization (#1401), frazil-ice closure and
+  in-situ temperature EOS inverse (#1747).
+- **Solver and IC fixes**: periodic-seam barotropic mass leak (#1382),
+  barotropic averaging window centred on t+dt (#1609), default free-surface
+  solver step (#1639), implicit momentum solve at closed faces (#1642),
+  no-data IC columns no longer enter as 0 °C / 0 PSU (#1494, #1732),
+  biharmonic mixing capped at the run's timestep (#1823).
+- **Fidelity programme**: DINO twin on NEMO's own grid (#1638, #1728,
+  #1842), GYRE bit-for-bit with NEMO 5.0.2 through kt2 (#1802), FESOM2
+  forcing parity and a FESOM2-JAX arm (#1486, #1549, #1725).
+- **Scale-out**: multi-device SPMD lane for the MPAS ocean
+  (`--enable-mpas-spmd`, #1726); opt-in global polynomial preconditioner for
+  the barotropic PCG (#1847); resumable restart for `run_omip_core2` (#1444).
+
+#### Sea ice / coupler
+
+- Multi-category ITD thermodynamics in the coupled tile (#1273); prognostic
+  sea-ice skin temperature on MPAS (#1325).
+- Conservative cube↔lat-lon remap: cube and spectral atmospheres drive a 3-D
+  ocean (#1271, #1275); coupled surface-flux export on the SPMD atmosphere lane
+  (#1485); coupled-CMIP precipitation units and water-budget fixes (#1250,
+  #1287).
+
+#### CMIP6 output, forcing and diagnostics
+
+- CMIP6 metadata driven from the official tables (#1501); interval means with
+  truthful `cell_methods` (#1357, #1713); multi-rank MPAS CMOR feed (#1572)
+  and refusal to write empty files (#1545); cloud, clear-sky, `clt` and
+  `evspsbl` on the MPAS lane (#1437, #1525, #1851); lat-lon output sampled at
+  labelled cell centres (#1838).
+- CMIP6 forcing adapters: input4MIPs AMIP downloader, GHG, solar (14 RRTMG-SW
+  bands) and MACv2-SP aerosol (#1277, #1292, #1293, #1301); regrid polar-gap
+  fix (#1338, #1341).
+- Energy and moisture budgets use the coordinate's real layer mass (#1424,
+  #1731); per-column budget ledger on MPAS (#1439).
+
+#### Parallel and performance
+
+- MPAS: ragged all-to-all halo fill (#1534, #1536), Hilbert-ordered edges and
+  vertices (−11% step, #1791), interior/rim halo overlap (default off, #1659),
+  split PV-flux fusion on multi-GPU (#1831), rank-local diffusion coefficient
+  fix restoring multi-GPU parity (#1794), per-rank GPU binding before MPI init
+  (#1529, #1541, #1551).
+- AMIP GPU day: q_v smoother compiled once (2.9×, #1824), RRTMGP minor-absorber
+  loop (−19%, #1826), plev19 weights once per feed (#1828), land-forcing
+  marshal compiled once (#1832); command buffers no longer capture collectives
+  (#1575); CPU rank layout and solver work (#1804).
+- Precision modes `fp32` / `fp64` / `mixed` with a dtype gate (#1665, #1774).
+
+#### ML, training and DA
+
+- Unified WeatherBench + AIMIP training driver with curriculum, EMA and loss
+  presets (#1244, #1262, #1339); ERA5 surface fluxes as a lower boundary
+  condition (#1753); WB host-RAM and OOM fixes (#1306, #1392).
+- 4D-Var single-observation experiments (#1348) and minimizer fixes (#1809).
+
+#### Infrastructure
+
+- **License: PolyForm Noncommercial 1.0.0**, with commercial use under a
+  separate license (`COMMERCIAL-LICENSE.md`), effective
+  2026-07-18 (#1195, #1196).
+- Run manifest records applied `--params` values and the imported package's
+  repository (#1510, #1594); strict launch-config loading (#1452); tier-0
+  parameters refused on the calibration route (#1523); CI gate apparatus
+  restored (#1410).
+- RCEMIP-1 plane-CRM case, tracked and reproducible (#1500, #1507).
+
+### Atmosphere (earlier, previously unreleased)
 
 - **LES-informed compare-to-reanalysis correction**
   (`legoesm.training.{compare_reanalysis,correction_loop,...}`,
@@ -22,7 +315,7 @@ All notable changes to legoESM. Format roughly follows
   operator path: setup/deploy preflights, a self-requeuing SLURM launcher, and
   a verified, drift-guarded runbook. See `docs/COMPARE_REANALYSIS.md`.
 - **Single-column model (SCM)** (`legoesm.atmosphere.scm`,
-  `scripts/run_scm_test_matrix.py`): dycore-free driver that reuses the full
+  `scripts/matrix/run_scm_test_matrix.py`): dycore-free driver that reuses the full
   physics factory. Includes a swap-matrix sweep crossing every
   parameterization with every time integrator
   (`forward_euler`, `rk2`, `rk4`). Integrator/physics compatibility
@@ -106,9 +399,8 @@ All notable changes to legoESM. Format roughly follows
   - `CanopyState` carries `mlcanopy_type` (JAX NamedTuple) and 10-day running-mean
     air temperature (`t_a10_arr`) between timesteps; cold-start allocated on first
     call.
-  - **Architectural note**: CLM-ML uses Python/NumPy control flow; the scheme is
-    not `jax.jit`-compatible and gradients do not flow through it. Forward
-    simulation only.
+  - Superseded in 1.0: the scheme is now differentiable and MPI-distributable,
+    with the backend vendored in-repo (see Highlights → Land).
 - **Offline single-point multilayer land driver** (`scripts/run/run_lmip.py`) for
   10-year soil spin-up before ERA5 coupling.
 
@@ -129,8 +421,8 @@ All notable changes to legoESM. Format roughly follows
 
 - **Persistent JAX JIT cache** enabled by default. Issue
   [#273](https://github.com/climate-federation/legoESM/issues/273). Override
-  with `LEGOESM_JAX_CACHE_DIR=/path/to/cache`, disable with
-  `LEGOESM_JAX_CACHE_DISABLE=1`.
+  with `LEGOESM_JIT_CACHE_DIR=/path/to/cache`, disable with
+  `LEGOESM_JIT_CACHE_DIR=""`.
 - **SPMD halo backend** activated in the AMIP production profile
   for multi-device runs. Issue
   [#275](https://github.com/climate-federation/legoESM/issues/275).
@@ -163,6 +455,8 @@ All notable changes to legoESM. Format roughly follows
   beginner onboarding.
 - New: [docs/user-guide/scm.md](docs/user-guide/scm.md) — single-column model.
 - New: this CHANGELOG.
+- 1.0: README, `docs/index.md` and the user guides refreshed for the CAM6
+  production AMIP configuration, current CLI defaults and install route.
 - Updated: [README.md](README.md),
   [docs/validation/cmip_readiness.md](docs/validation/cmip_readiness.md),
   [docs/dev-notes/ocean_experiments_reference.md](docs/dev-notes/ocean_experiments_reference.md),

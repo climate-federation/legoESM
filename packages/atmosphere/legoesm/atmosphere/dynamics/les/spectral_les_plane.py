@@ -36,17 +36,22 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+import math
+
 import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.bulk_flux import psi_h, psi_m   # canonical MOST stability functions
+from legoesm.core.sponge import sponge_profile, validate_sponge_shape
+from legoesm.core.bulk_flux import (  # canonical MOST stability functions
+    MOST_ZETA_CAP_WIDTH, psi_h, psi_m)
 from legoesm.atmosphere.physics._shared import (
     brunt_vaisala_n_squared_from_gradient,
     lilly_buoyancy_factor,
 )
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2
-from legoesm.atmosphere.physics.turbulence.vreman import vreman_nu_t as _vreman_core
+from legoesm.atmosphere.physics.turbulence.vreman import (
+    VREMAN_BBETA_GUARD_WIDTH, vreman_nu_t as _vreman_core)
 from legoesm.timestepping.split_explicit import (
     SplitExplicitConfig, split_explicit_step)
 from legoesm.timestepping.tridiagonal import thomas_solve
@@ -117,18 +122,28 @@ class SpectralLESConfig(NamedTuple):
     #                                 ANISOTROPIC dx≠dz grids where Smagorinsky/LASD
     #                                 over- or under-dissipate.
     c_vreman: float = 0.07          # Vreman model constant (≈ 2.5·C_s²; Vreman 2004)
+    vreman_bbeta_guard_width: float = VREMAN_BBETA_GUARD_WIDTH  # Vreman zero-guard
+    #                                 smoothstep half-width [m^4/s^4] (RULE 5 smooth
+    #                                 default 1e-13; 0.0 = the author's hard switch)
     time_scheme: str = "rk3"        # "rk3" (SSP-RK3, Shu-Osher; projection each
     #                                 stage) or "ab2" (Adams–Bashforth-2). RK3 is
     #                                 self-starting, 3rd-order, and stable to a ~2-3×
     #                                 larger advective CFL than AB2 → supports the
     #                                 larger time steps a CFL-adaptive controller picks.
-    moist: bool = False             # moist θ_v buoyancy from the water tracers:
+    moist: bool | None = None       # moist θ_v buoyancy from the water tracers:
     #                                 b = (g/θ_ref0)·(θ_v − ⟨θ_v⟩) with
-    #                                 θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r) (vapour
-    #                                 buoyancy + liquid condensate loading). Requires
-    #                                 buoyancy=True and a state with tracers. θ stays
-    #                                 the FULL potential temperature (the microphysics
-    #                                 coupling applies the latent heating to it).
+    #                                 θ_v = θ·(1 + (1/ε−1)·q_v − Σ q_cond) (vapour
+    #                                 buoyancy + condensate loading, slots 1-5 of the
+    #                                 standard layout). None (default, user rule
+    #                                 "moisture always enters buoyancy"): moist
+    #                                 whenever the state carries water tracers, dry
+    #                                 when it carries none. True: REQUIRE tracers
+    #                                 (raise otherwise). False: an explicit
+    #                                 declaration that carried tracers are
+    #                                 passive (dry buoyancy). Acts with
+    #                                 buoyancy=True. θ stays the FULL potential
+    #                                 temperature (the microphysics coupling applies
+    #                                 the latent heating to it).
     scalar_advection: str = "van_leer"  # face reconstruction for the monotone
     #                                 flux-form scalar transport: "van_leer" (2nd
     #                                 order TVD, robust but diffusive) or "weno5"
@@ -197,21 +212,87 @@ class SpectralLESConfig(NamedTuple):
     #                                 moist monotone scalar path leaves water
     #                                 tracers unfiltered by default; set True only
     #                                 to reproduce the old filtered-tracer behavior.
+    most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the
+    #                                 smooth |zeta| cap at 10 in the MOST surface
+    #                                 layer (most_surface_flux); 0 = hard clip.
+    # --- OPT-IN top sponge (SAM damping.f90; legoesm.core.sponge) ----------
+    # Same names/meaning as CompressibleEulerConfig. sponge_coeff = rate scale
+    # [1/s] (the lid rate for sin2), 0 => OFF (bit-identical); sponge_width [m] from the
+    # lid; sponge_profile_shape "sin2" | "sam_rational" (SAM's
+    # coeff*zzz/(1+zzz)). As SAM 6.11 damping.f90: u, v relax to their
+    # PLANAR MEAN (diagnose.f90 u0/v0; the mean wind is kept), w to 0;
+    # theta and moisture are NOT damped (commented out in SAM).
+    # sponge_w_only damps w alone.
+    sponge_coeff: float = 0.0
+    sponge_width: float = 0.0
+    sponge_profile_shape: str = "sin2"
+    sponge_w_only: bool = False
 
 
 class SpectralLESLayout(NamedTuple):
-    """y-slab MPI decomposition for the distributed horizontal FFT.
+    """MPI decomposition for the distributed horizontal FFT.
 
-    Rank owns ``(ny_local, nx, nz)`` physically; in spectral space it owns the
-    full ``ny`` (ky) and a kx-column slab of width ``nkx_local`` (see
-    ``parallel/distributed_fft.py``). ``n_ranks_x`` is implicitly 1 (slab).
-    ``comm`` is the MPI communicator (non-array; kept out of any AD path).
+    y-slab (``n_ranks_x == 1``, the default): rank owns ``(ny_local, nx, nz)``
+    physically; in spectral space the full ``ny`` (ky) and a kx-column slab of
+    width ``nkx_local`` (see ``parallel/distributed_fft.py``).
+
+    x-y pencil (``n_ranks_x > 1``, build with
+    :func:`make_spectral_les_pencil_layout`): rank ``(ry, rx) =
+    divmod(rank, n_ranks_x)`` owns ``(ny/Py, nx/Px, nz)``; ``comm_row`` (size
+    ``Px``) and ``comm_col`` (size ``Py``) are its row / column
+    sub-communicators. ``rank``/``n_ranks``/``comm`` always refer to the full
+    communicator (planar means reduce over it). ``nx`` is the GLOBAL nx.
+    Communicators are non-array and kept out of any AD path.
     """
     rank: int
     n_ranks: int
     ny_global: int
     nx: int
     comm: Any = None
+    n_ranks_x: int = 1
+    comm_row: Any = None
+    comm_col: Any = None
+    planes: bool = False  # FFT mode: one all-to-all to whole horizontal planes
+    #                      of a z-chunk per transform (spectra (ny, nkx,
+    #                      ceil(nz/P)), z zero-padded)
+
+    @property
+    def n_ranks_y(self) -> int:
+        return self.n_ranks // self.n_ranks_x
+
+    @property
+    def ry(self) -> int:
+        return self.rank // self.n_ranks_x
+
+    @property
+    def rx(self) -> int:
+        return self.rank % self.n_ranks_x
+
+
+def make_spectral_les_pencil_layout(comm, n_ranks_y: int, n_ranks_x: int,
+                                    ny_global: int, nx: int,
+                                    planes: bool = False) -> SpectralLESLayout:
+    """Collective: build a ``n_ranks_y x n_ranks_x`` pencil layout on ``comm``.
+
+    ``n_ranks_x == 1`` returns the plain y-slab layout (no sub-communicators),
+    so slab runs keep the pre-pencil code path exactly. ``planes=True``
+    keeps the physical slab/pencil blocks but selects the planes FFT mode."""
+    size, rank = comm.Get_size(), comm.Get_rank()
+    if n_ranks_y < 1 or n_ranks_x < 1 or n_ranks_y * n_ranks_x != size:
+        raise ValueError(
+            f"mesh {n_ranks_y}x{n_ranks_x} != communicator size {size}")
+    if ny_global % n_ranks_y or nx % n_ranks_x:
+        raise ValueError(
+            f"global {ny_global}x{nx} not divisible by mesh {n_ranks_y}x{n_ranks_x}")
+    if n_ranks_x == 1:
+        return SpectralLESLayout(rank=rank, n_ranks=size, ny_global=ny_global,
+                                 nx=nx, comm=comm, planes=planes)
+    ry, rx = divmod(rank, n_ranks_x)
+    comm_row = comm.Split(color=ry, key=rx)
+    comm_col = comm.Split(color=rx, key=ry)
+    return SpectralLESLayout(rank=rank, n_ranks=size, ny_global=ny_global,
+                             nx=nx, comm=comm, n_ranks_x=n_ranks_x,
+                             comm_row=comm_row, comm_col=comm_col, planes=planes)
 
 
 class SpectralLESGrid(NamedTuple):
@@ -291,6 +372,10 @@ def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
         raise ValueError(
             f"spectral LES needs EVEN nx, ny (rfft Nyquist + 3/2-rule de-aliasing "
             f"assume it); got nx={nx}, ny={ny}.")
+    validate_sponge_shape(cfg.sponge_profile_shape)
+    if not math.isfinite(cfg.sponge_coeff) or cfg.sponge_coeff < 0.0 or (cfg.sponge_coeff > 0.0 and not 0.0 < cfg.sponge_width <= cfg.Lz):
+        raise ValueError(f"sponge_coeff must be >= 0 and, when on, 0 < sponge_width <= Lz; "
+                         f"got {cfg.sponge_coeff}, {cfg.sponge_width}")
     dx, dy, dz = cfg.Lx / nx, cfg.Ly / ny, cfg.Lz / nz
     z_c = (jnp.arange(nz, dtype=dtype) + 0.5) * dz
     z_f = jnp.arange(nz + 1, dtype=dtype) * dz
@@ -340,11 +425,15 @@ def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
         # pointwise spectral multiply (kx, ky, k2, masks) lines up with the
         # (ny, nkx_local, nz) output of distributed_rfft2. Padding columns carry
         # no energy (zeros), so the sliced wavenumbers there are harmless.
+        # Pencil: the kx chunk is owned per COLUMN index ry of Py (the slab
+        # transform runs on comm_col); for the slab n_ranks_y/ry == n_ranks/rank.
+        # Planes mode: every rank holds the full spectrum (lo, hi = 0, nkx).
         from legoesm.parallel.distributed_fft import (
-            kx_local_size, local_kx_slice)
+            kx_local_size, layout_is_planes, layout_kx_slice)
         nkx = nx // 2 + 1
-        nkx_pad = layout.n_ranks * kx_local_size(nx, layout.n_ranks)
-        lo, hi = local_kx_slice(nx, layout.n_ranks, layout.rank)
+        nkx_pad = (nkx if layout_is_planes(layout)
+                   else layout.n_ranks_y * kx_local_size(nx, layout.n_ranks_y))
+        lo, hi = layout_kx_slice(layout, nx)
 
         def _slice(arr):
             return jnp.pad(arr, ((0, 0), (0, nkx_pad - nkx)))[:, lo:hi]
@@ -365,21 +454,19 @@ def _fft(f, g: SpectralLESGrid):
     ``(ny_global, nkx_local, nz)``)."""
     if g.layout is None:
         return jnp.fft.rfft2(f, axes=(0, 1))
-    from legoesm.parallel.distributed_fft import distributed_rfft2
-    L = g.layout
-    return distributed_rfft2(f, ny_global=L.ny_global, nx=L.nx,
-                             n_ranks=L.n_ranks, comm=L.comm)
+    from legoesm.parallel.distributed_fft import layout_rfft2
+    return layout_rfft2(f, g.layout)
 
 
-def _ifft(fh, g: SpectralLESGrid):
+def _ifft(fh, g: SpectralLESGrid, nz=None):
     """Inverse of :func:`_fft` (returns the physical y-slab ``(ny_local,nx,nz)``
-    under MPI, the global ``(ny,nx,nz)`` serially)."""
+    under MPI, the global ``(ny,nx,nz)`` serially). ``nz`` = vertical extent of
+    the field that was transformed; required under the pencil layout (its
+    spectral z axis is zero-padded, so the length is ambiguous)."""
     if g.layout is None:
         return jnp.fft.irfft2(fh, axes=(0, 1), s=(g.cfg.ny, g.cfg.nx))
-    from legoesm.parallel.distributed_fft import distributed_irfft2
-    L = g.layout
-    return distributed_irfft2(fh, ny_global=L.ny_global, nx=L.nx,
-                              n_ranks=L.n_ranks, comm=L.comm)
+    from legoesm.parallel.distributed_fft import layout_irfft2
+    return layout_irfft2(fh, g.layout, nz)
 
 
 def _planar_mean(f, g: SpectralLESGrid, keepdims=False):
@@ -400,25 +487,41 @@ def _planar_mean(f, g: SpectralLESGrid, keepdims=False):
 def ddx(f, g: SpectralLESGrid):
     """∂/∂x via spectral (exact); Nyquist x-mode killed for a real derivative."""
     fh = _fft(f, g) * (1j * g.kx[..., None])
-    return _ifft(fh, g)
+    return _ifft(fh, g, f.shape[-1])
 
 
 def ddy(f, g: SpectralLESGrid):
     fh = _fft(f, g) * (1j * g.ky[..., None])
-    return _ifft(fh, g)
+    return _ifft(fh, g, f.shape[-1])
+
+
+def grad_h(f, g: SpectralLESGrid):
+    """``(∂f/∂x, ∂f/∂y)`` — equal to ``(ddx(f), ddy(f))``, from ONE forward FFT."""
+    fh = _fft(f, g)
+    return (_ifft(fh * (1j * g.kx[..., None]), g, f.shape[-1]),
+            _ifft(fh * (1j * g.ky[..., None]), g, f.shape[-1]))
+
+
+def div_h(fx, fy, g: SpectralLESGrid):
+    """Horizontal divergence ``∂fx/∂x + ∂fy/∂y`` (spectral, exact) — equal to
+    ``ddx(fx) + ddy(fy)`` up to round-off, summed in spectral space so it costs
+    ONE inverse FFT instead of two."""
+    fh = (_fft(fx, g) * (1j * g.kx[..., None])
+          + _fft(fy, g) * (1j * g.ky[..., None]))
+    return _ifft(fh, g, fx.shape[-1])
 
 
 def _apply_filter(f, g: SpectralLESGrid):
     """Smooth horizontal high-wavenumber low-pass (per z-level). Multiplies the
     rfft2 spectrum by the precomputed σ(k) mask; uniform in z ⇒ divergence-free
     preserving when applied equally to u, v, w."""
-    return _ifft(_fft(f, g) * g.filter_mask[..., None], g)
+    return _ifft(_fft(f, g) * g.filter_mask[..., None], g, f.shape[-1])
 
 
 def _dealias(f, g: SpectralLESGrid):
     if not g.cfg.dealias:
         return f
-    return _ifft(_fft(f, g) * g.dealias_mask[..., None], g)
+    return _ifft(_fft(f, g) * g.dealias_mask[..., None], g, f.shape[-1])
 
 
 # --------------------------------------------------------------------------- #
@@ -429,6 +532,26 @@ def _dealias(f, g: SpectralLESGrid):
 # the rfft2 FULL axis is y (axis 0), the REDUCED axis is x (axis 1). Both       #
 # Nyquist modes are dropped (unrepresentable derivative; the oracle does too).  #
 # --------------------------------------------------------------------------- #
+def _via_planes(op, f, L):
+    """Planes FFT mode: one all-to-all to whole horizontal planes of this
+    rank's z-chunk, the SERIAL horizontal operator ``op`` on them, one
+    all-to-all back (the plane size may change, e.g. the 3/2 pad)."""
+    from legoesm.parallel.distributed_fft import (
+        blocks_from_planes, planes_from_blocks)
+    gy, gx = f.shape[0] * L.n_ranks_y, f.shape[1] * L.n_ranks_x
+    if (gy, gx) not in ((L.ny_global, L.nx),
+                        (3 * L.ny_global // 2, 3 * L.nx // 2)):
+        raise ValueError(f"block {f.shape[:2]} x mesh is neither the coarse nor "
+                         f"the 3/2 fine global grid")
+    p = planes_from_blocks(f, n_ranks_y=L.n_ranks_y, n_ranks_x=L.n_ranks_x,
+                           comm=L.comm)
+    # The serial operators take (ny, nx, nz); the planes are level-major.
+    q = jnp.moveaxis(op(jnp.moveaxis(p, 0, 2)), 2, 0)
+    return blocks_from_planes(q, n_ranks_y=L.n_ranks_y,
+                              n_ranks_x=L.n_ranks_x, comm=L.comm,
+                              nz_out=f.shape[-1])
+
+
 def _pad_to_fine(f_yxz, g: SpectralLESGrid | None = None):
     """Coarse ``(ny,nx,nz)`` → fine ``(3ny/2, 3nx/2, nz)`` physical (zero-pad).
 
@@ -436,8 +559,16 @@ def _pad_to_fine(f_yxz, g: SpectralLESGrid | None = None):
     undecomposed) and y via one all-to-all transpose — see
     ``parallel/distributed_fft.distributed_pad_to_fine``."""
     if g is not None and g.layout is not None:
-        from legoesm.parallel.distributed_fft import distributed_pad_to_fine
+        from legoesm.parallel.distributed_fft import (
+            distributed_pad_to_fine, layout_is_pencil, layout_is_planes,
+            pencil_pad_to_fine)
         L = g.layout
+        if layout_is_planes(L):
+            return _via_planes(lambda p: _pad_to_fine(p), f_yxz, L)
+        if layout_is_pencil(L):
+            return pencil_pad_to_fine(
+                f_yxz, ny_global=L.ny_global, nx=L.nx, n_ranks_y=L.n_ranks_y,
+                n_ranks_x=L.n_ranks_x, comm_row=L.comm_row, comm_col=L.comm_col)
         return distributed_pad_to_fine(f_yxz, ny_global=L.ny_global, nx=L.nx,
                                        n_ranks=L.n_ranks, comm=L.comm)
     ny, nx, nz = f_yxz.shape
@@ -453,8 +584,18 @@ def _pad_to_fine(f_yxz, g: SpectralLESGrid | None = None):
 def _truncate_from_fine(f_fine, ny, nx, g: SpectralLESGrid | None = None):
     """Fine ``(3ny/2,3nx/2,nz)`` → coarse ``(ny,nx,nz)`` physical (+9/4 scaling)."""
     if g is not None and g.layout is not None:
-        from legoesm.parallel.distributed_fft import distributed_truncate_from_fine
+        from legoesm.parallel.distributed_fft import (
+            distributed_truncate_from_fine, layout_is_pencil, layout_is_planes,
+            pencil_truncate_from_fine)
         L = g.layout
+        if layout_is_planes(L):
+            # GLOBAL coarse size: callers may pass this rank's block shape.
+            return _via_planes(
+                lambda p: _truncate_from_fine(p, L.ny_global, L.nx), f_fine, L)
+        if layout_is_pencil(L):
+            return pencil_truncate_from_fine(
+                f_fine, ny_global=L.ny_global, nx=L.nx, n_ranks_y=L.n_ranks_y,
+                n_ranks_x=L.n_ranks_x, comm_row=L.comm_row, comm_col=L.comm_col)
         return distributed_truncate_from_fine(f_fine, ny_global=L.ny_global,
                                               nx=L.nx, n_ranks=L.n_ranks,
                                               comm=L.comm)
@@ -494,13 +635,29 @@ def ddz_f2c(ff, dz):
 # --------------------------------------------------------------------------- #
 # Strain rate + Smagorinsky eddy viscosity                                     #
 # --------------------------------------------------------------------------- #
-def _velocity_gradients(u, v, w, g: SpectralLESGrid):
+def horizontal_velocity_gradients(u, v, w, g: SpectralLESGrid):
+    """The six horizontal velocity derivatives on their NATIVE points (``u, v``
+    at centres, ``w`` at faces), one forward FFT per component. :func:`rhs`
+    computes them once per call and hands them to :func:`advection`,
+    :func:`eddy_viscosity` and :func:`sgs_and_wall` (identical values to each
+    of those computing its own; ``hg=None`` there does exactly that)."""
+    dudx, dudy = grad_h(u, g)
+    dvdx, dvdy = grad_h(v, g)
+    dwdx_f, dwdy_f = grad_h(w, g)
+    return dict(dudx=dudx, dudy=dudy, dvdx=dvdx, dvdy=dvdy,
+                dwdx_f=dwdx_f, dwdy_f=dwdy_f)
+
+
+def _velocity_gradients(u, v, w, g: SpectralLESGrid, hg=None):
     """All nine resolved velocity gradients ``a_cd = ∂u_c/∂x_d`` at CENTRES
     (c=component u,v,w; d=direction x,y,z). Shared by :func:`_strain` and
-    :func:`_vreman_nu_t`."""
+    :func:`_vreman_nu_t`. ``hg`` = :func:`horizontal_velocity_gradients` of the
+    same ``(u, v, w)`` (computed here when None)."""
     dz = g.dz
-    dudx, dvdx, dwdx = ddx(u, g), ddx(v, g), ddx(w, g)   # dwdx at faces
-    dudy, dvdy, dwdy = ddy(u, g), ddy(v, g), ddy(w, g)
+    if hg is None:
+        hg = horizontal_velocity_gradients(u, v, w, g)
+    dudx, dvdx, dwdx = hg["dudx"], hg["dvdx"], hg["dwdx_f"]   # dwdx at faces
+    dudy, dvdy, dwdy = hg["dudy"], hg["dvdy"], hg["dwdy_f"]
     dwdz_c = ddz_f2c(w, dz)                               # ∂w/∂z at centres
     # ∂u/∂z, ∂v/∂z at faces → centre.
     dudz_f = jnp.pad(ddz_c2f(u, dz), ((0, 0), (0, 0), (1, 1)), mode="edge")
@@ -511,9 +668,9 @@ def _velocity_gradients(u, v, w, g: SpectralLESGrid):
         a31=f2c(dwdx), a32=f2c(dwdy), a33=dwdz_c)
 
 
-def _strain(u, v, w, g: SpectralLESGrid):
+def _strain(u, v, w, g: SpectralLESGrid, hg=None):
     """Full resolved strain ``S_ij`` and ``|S|=√(2 S_ij S_ij)`` at CENTRES."""
-    a = _velocity_gradients(u, v, w, g)
+    a = _velocity_gradients(u, v, w, g, hg)
     dudx, dudy, dudz_c = a["a11"], a["a12"], a["a13"]
     dvdx, dvdy, dvdz_c = a["a21"], a["a22"], a["a23"]
     dwdx_c, dwdy_c, dwdz_c = a["a31"], a["a32"], a["a33"]
@@ -527,27 +684,31 @@ def _strain(u, v, w, g: SpectralLESGrid):
     return (S11, S22, S33, S12, S13, S23), Smag
 
 
-def _vreman_nu_t(u, v, w, g: SpectralLESGrid):
+def _vreman_nu_t(u, v, w, g: SpectralLESGrid, hg=None):
     """Vreman (2004) eddy viscosity at CENTRES — computes the nine resolved
     gradients on the spectral grid and defers the algebra to the shared
     :func:`legoesm.atmosphere.physics.turbulence.vreman.vreman_nu_t` (the SAME
     implementation the compressible CRM uses)."""
-    a = _velocity_gradients(u, v, w, g)
+    a = _velocity_gradients(u, v, w, g, hg)
     return _vreman_core(
         a["a11"], a["a12"], a["a13"], a["a21"], a["a22"], a["a23"],
         a["a31"], a["a32"], a["a33"],
-        g.dx, g.dy, g.dz, g.cfg.c_vreman, nu_floor=g.cfg.nu_floor)
+        g.dx, g.dy, g.dz, g.cfg.c_vreman, nu_floor=g.cfg.nu_floor,
+        bbeta_guard_width=g.cfg.vreman_bbeta_guard_width)
 
 
-def eddy_viscosity(u, v, w, g: SpectralLESGrid):
+def eddy_viscosity(u, v, w, g: SpectralLESGrid, hg=None):
     """Wall-damped constant-coefficient Smagorinsky ``ν_t=(C_s l)²|S|`` at centres.
 
-    ``l = min(C_s Δ, κ z)`` (Mason 1989) with ``Δ=(Δx Δy Δz)^⅓``. This is the
-    oracle's static-SGS option; the Bou-Zeid scale-dependent dynamic coefficient
+    ``l = min(C_s Δ, κ z)`` (Mason 1989) with ``Δ=(Δx Δy Δz)^⅓``. This is a
+    legoESM option, NOT the jax-alfa oracle's static SGS: jax-alfa's static
+    stress (``SGSStresses_SM.py``, ``-2 L² C_s² |S| S_ij`` with a constant
+    ``C_s²`` from ``DerivedVars.py``) has no ``κ z`` cap, which here is on by
+    default (``wall_damping=True``). The Bou-Zeid scale-dependent dynamic coefficient
     (``smagorinsky_dynamic``) replaces the constant ``C_s`` + κz cap with the
     per-(x,y,z) ``C_s²`` from :func:`lasd_core.lasd_cs2` (β IS the near-wall
     scale correction, so no Mason cap)."""
-    S_tuple, Smag = _strain(u, v, w, g)
+    S_tuple, Smag = _strain(u, v, w, g, hg)
     delta = (g.dx * g.dy * g.dz) ** (1.0 / 3.0)
     if g.cfg.smagorinsky_dynamic:
         nz = u.shape[-1]
@@ -557,7 +718,7 @@ def eddy_viscosity(u, v, w, g: SpectralLESGrid):
                        layout=g.layout)
         return cs2 * (delta ** 2) * Smag + g.cfg.nu_floor   # ν_t = C_s²·Δ²·|S|
     if g.cfg.sgs_model == "vreman":
-        return _vreman_nu_t(u, v, w, g)
+        return _vreman_nu_t(u, v, w, g, hg)
     if g.cfg.sgs_model != "smagorinsky":
         raise ValueError(
             f"unknown sgs_model {g.cfg.sgs_model!r}; "
@@ -571,7 +732,7 @@ def eddy_viscosity(u, v, w, g: SpectralLESGrid):
     return (l_m ** 2) * Smag + g.cfg.nu_floor               # (ny,nx,nz)
 
 
-def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid):
+def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid, hg=None):
     """Lilly (1962) stable-stratification suppression factor for the SGS eddy
     viscosity, at CENTRES: ``f = √(max(0, 1 − Ri/Pr_t))`` with ``Ri = N²/|S|²``.
 
@@ -584,11 +745,11 @@ def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid):
     :func:`~legoesm.atmosphere.physics._shared.lilly_buoyancy_factor` /
     ``brunt_vaisala_n_squared_from_gradient`` (no re-derived Ri form).
 
-    ponytail: recomputes ``_strain`` (also done in :func:`eddy_viscosity`) rather
-    than threading ``Smag`` out — only runs when ``sgs_buoyancy`` is on; make
-    ``eddy_viscosity`` return ``Smag`` if this doubling ever shows up in a profile.
+    ponytail: recomputes the strain algebra (also done in :func:`eddy_viscosity`)
+    from the shared gradients ``hg`` rather than threading ``Smag`` out — only
+    runs when ``sgs_buoyancy`` is on.
     """
-    (S11, S22, S33, S12, S13, S23), _Smag = _strain(u, v, w, g)
+    (S11, S22, S33, S12, S13, S23), _Smag = _strain(u, v, w, g, hg)
     theta_v = virtual_theta(theta, tracers) if tracers is not None else theta
     theta_v = jnp.clip(theta_v, 1.0, None)                  # keep g/θ_v finite
     # ∂θ_v/∂z at centres: 2nd-order central interior + one-sided edges (uniform
@@ -611,7 +772,7 @@ def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid):
 # --------------------------------------------------------------------------- #
 # Rotational-form advection (de-aliased)                                        #
 # --------------------------------------------------------------------------- #
-def advection(u, v, w, g: SpectralLESGrid):
+def advection(u, v, w, g: SpectralLESGrid, hg=None):
     """Rotational (vorticity) form ``C = ω × u`` — the energy-conserving form the
     oracle uses (the Bernoulli ½|u|² term is absorbed by the pressure). Returns
     ``(Cu, Cv, Cw)`` as MINUS the advective tendency (i.e. the RHS contribution
@@ -619,11 +780,13 @@ def advection(u, v, w, g: SpectralLESGrid):
     dz = g.dz
     ny, nx = u.shape[0], u.shape[1]
     # Vorticity from spectral/staggered derivatives on the COARSE grid.
-    dudy, dvdx = ddy(u, g), ddx(v, g)
+    if hg is None:
+        hg = horizontal_velocity_gradients(u, v, w, g)
+    dudy, dvdx = hg["dudy"], hg["dvdx"]
     omega_z = dvdx - dudy                                   # centres
     dudz_f = jnp.pad(ddz_c2f(u, dz), ((0, 0), (0, 0), (1, 1)), mode="edge")
     dvdz_f = jnp.pad(ddz_c2f(v, dz), ((0, 0), (0, 0), (1, 1)), mode="edge")
-    dwdx_f, dwdy_f = ddx(w, g), ddy(w, g)                   # faces
+    dwdx_f, dwdy_f = hg["dwdx_f"], hg["dwdy_f"]             # faces
     omega_x_f = dvdz_f - dwdy_f                             # faces
     omega_y_f = dwdx_f - dudz_f                             # faces
 
@@ -657,7 +820,8 @@ def advection(u, v, w, g: SpectralLESGrid):
 # --------------------------------------------------------------------------- #
 # Coupled stable Monin–Obukhov surface layer (GABLS1 prescribed-cooling BC)     #
 # --------------------------------------------------------------------------- #
-def most_surface_flux(spd_mean, th_air_mean, t_sfc, z1, z0, theta_ref, n_iter=10):
+def most_surface_flux(spd_mean, th_air_mean, t_sfc, z1, z0, theta_ref, n_iter=10, *,
+                      zeta_cap_width):
     """Coupled Monin–Obukhov surface layer (planar-mean, GABLS1-faithful).
 
     Given the planar-mean first-level wind speed ``spd_mean=⟨|u₁|⟩`` and potential
@@ -671,8 +835,19 @@ def most_surface_flux(spd_mean, th_air_mean, t_sfc, z1, z0, theta_ref, n_iter=10
 
     The stability functions ``ψ_m, ψ_h`` are the SHARED canonical Businger–Dyer
     implementation (:func:`legoesm.core.bulk_flux.psi_m`/``psi_h``; stable branch
-    Dyer 1974 ``−5ζ``, unstable Businger–Dyer, both internally clipped to
-    ``ζ∈[−10,10]`` with safe-branch gradients) rather than a re-derived form.
+    Dyer 1974 ``−5ζ``, unstable Businger–Dyer, |ζ| capped at 10 with safe-branch
+    gradients) rather than a re-derived form.  ``zeta_cap_width`` (keyword,
+    required; the config's ``most_zeta_cap_width``) is the RULE 5 half-width of
+    the smooth cap; 0 is the former hard clip.
+
+    KNOWN DIFFERENCE vs the hard clip, at the default width 2 (cap ramp
+    |ζ| in (8, 12)), measured over 9600 states (wind 0.5-10 m/s, θ₁−T_s
+    0.05-10 K, z₁ 3.125 / 6.25 m, z0 0.1 m, θ_ref 263.5 K): 109 converge with
+    |ζ| inside the ramp, where the surface heat flux differs by up to 5.8 %
+    (ζ = 11.1); outside it the result is unchanged, incl. GABLS1-like states
+    (ζ ~ 0.003-0.01).  Per-state gaps pinned in
+    ``tests/unit/fixtures/les_most_zeta_cap_gap.npz``; ``zeta_cap_width=0``
+    reproduces the hard clip exactly.
     Thermal roughness ``z0h=z0`` (Beare et al. 2006 specify z0m=z0h=0.1 m).
 
     Returns ``(u_star, theta_star, q0, cd_eff)`` with the kinematic surface heat
@@ -693,8 +868,8 @@ def most_surface_flux(spd_mean, th_air_mean, t_sfc, z1, z0, theta_ref, n_iter=10
     for _ in range(n_iter):
         inv_L = kappa * gacc * th_star / (u_star ** 2 * theta_ref + 1e-12)
         zeta = z1 * inv_L                         # +ve stable, −ve unstable
-        u_star = kappa * spd_mean / (lnz - psi_m(zeta))
-        th_star = kappa * dth / (lnz - psi_h(zeta))
+        u_star = kappa * spd_mean / (lnz - psi_m(zeta, zeta_cap_width=zeta_cap_width))
+        th_star = kappa * dth / (lnz - psi_h(zeta, zeta_cap_width=zeta_cap_width))
     q0 = -u_star * th_star
     cd_eff = (u_star / (spd_mean + 1e-12)) ** 2
     return u_star, th_star, q0, cd_eff
@@ -703,7 +878,8 @@ def most_surface_flux(spd_mean, th_air_mean, t_sfc, z1, z0, theta_ref, n_iter=10
 # --------------------------------------------------------------------------- #
 # SGS stress divergence + MOST wall model                                      #
 # --------------------------------------------------------------------------- #
-def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None):
+def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None,
+                 hg=None):
     """SGS force ``∂_j(2 ν_t S_ij)`` with the surface vertical momentum flux
     replaced by the Monin–Obukhov (neutral) wall stress.
 
@@ -711,13 +887,15 @@ def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None):
     velocity ``u_*`` (diagnostic)."""
     dz = g.dz
     kappa = constants.kappa_von_karman
-    (S11, S22, S33, S12, S13, S23), _ = _strain(u, v, w, g)
+    if hg is None:
+        hg = horizontal_velocity_gradients(u, v, w, g)
+    (S11, S22, S33, S12, S13, S23), _ = _strain(u, v, w, g, hg)
     tau11, tau22, tau33 = 2 * nu_t * S11, 2 * nu_t * S22, 2 * nu_t * S33
     tau12 = 2 * nu_t * S12
     _tau13, _tau23 = 2 * nu_t * S13, 2 * nu_t * S23           # centres
     # Horizontal divergence of the stress (spectral, exact).
-    Fu = ddx(tau11, g) + ddy(tau12, g)
-    Fv = ddx(tau12, g) + ddy(tau22, g)
+    Fu = div_h(tau11, tau12, g)
+    Fv = div_h(tau12, tau22, g)
     # Vertical SGS momentum flux on FACES: τ_i3 = 2 ν_t S_i3, interpolated to
     # faces; the SURFACE face value is the MOST wall stress (not the interior
     # closure), the rigid-lid top is no-stress.
@@ -726,8 +904,8 @@ def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None):
     dvdz_f = ddz_c2f(v, dz)
     # FULL vertical SGS stress τ_i3 = 2 ν_t S_i3 = ν_t(∂u_i/∂z + ∂w/∂x_i) on the
     # interior faces (codex faithfulness: the ∂w/∂x, ∂w/∂y terms were missing).
-    dwdx_i = ddx(w, g)[..., 1:-1]                           # faces → interior (nz-1)
-    dwdy_i = ddy(w, g)[..., 1:-1]
+    dwdx_i = hg["dwdx_f"][..., 1:-1]                        # faces → interior (nz-1)
+    dwdy_i = hg["dwdy_f"][..., 1:-1]
     tau13_f = nu_t_f * (dudz_f + dwdx_i)                    # interior faces (nz-1)
     tau23_f = nu_t_f * (dvdz_f + dwdy_i)
     # MOST neutral wall stress at the first centre level z_c[0], Moeng (1984)
@@ -760,7 +938,7 @@ def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None):
     Fv = Fv + ddz_f2c(tau23_full, dz)
     # Vertical SGS force on interior FACES: ∂_x τ13 + ∂_y τ23 + ∂_z τ33.
     #   τ13_f, τ23_f live on interior faces (nz-1); τ33 at centres (nz).
-    Fw_int = (ddx(tau13_f, g) + ddy(tau23_f, g)
+    Fw_int = (div_h(tau13_f, tau23_f, g)
               + ddz_c2f(tau33, dz))                        # (ny, nx, nz-1)
     Fw = jnp.pad(Fw_int, ((0, 0), (0, 0), (1, 1)))         # 0 at the walls → nz+1
     return Fu, Fv, Fw, u_star
@@ -778,7 +956,7 @@ def scalar_rhs(theta, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux):
     (de-aliased by 3/2 padding), the vertical ``w ∂θ/∂z`` product formed at faces
     then averaged. θ at centres, w at faces."""
     dz = g.dz
-    dthdx, dthdy = ddx(theta, g), ddy(theta, g)            # centres
+    dthdx, dthdy = grad_h(theta, g)                        # centres
     dthdz_f = jnp.pad(ddz_c2f(theta, dz), ((0, 0), (0, 0), (1, 1)))  # faces, 0 walls
     if g.cfg.dealias:
         # Pass g so the 3/2 pad/truncate use the DISTRIBUTED global-y transform
@@ -791,7 +969,7 @@ def scalar_rhs(theta, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux):
         adv = u * dthdx + v * dthdy + f2c(w * dthdz_f)
     # Horizontal SGS scalar flux divergence (spectral).
     Kh = nu_t / g.cfg.pr_sgs
-    Hsgs = ddx(Kh * dthdx, g) + ddy(Kh * dthdy, g)
+    Hsgs = div_h(Kh * dthdx, Kh * dthdy, g)
     # Vertical SGS flux on interior faces + surface flux BC + no-flux lid.
     Kh_f = c2f(Kh)
     flux_int = Kh_f * ddz_c2f(theta, dz)                   # (ny,nx,nz-1), J=K∂θ/∂z
@@ -963,9 +1141,9 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
                 "van_leer": _vanleer_flux_div}[scheme]
     adv = (flux_div(phi, u, v, w, g)
            - phi * _vanleer_fv_velocity_divergence(u, v, w, g))
-    dthdx, dthdy = ddx(phi, g), ddy(phi, g)
+    dthdx, dthdy = grad_h(phi, g)
     Kh = nu_t / g.cfg.pr_sgs
-    Hsgs = ddx(Kh * dthdx, g) + ddy(Kh * dthdy, g)
+    Hsgs = div_h(Kh * dthdx, Kh * dthdy, g)
     Kh_f = c2f(Kh)
     flux_int = Kh_f * ddz_c2f(phi, dz)
     z = jnp.zeros_like(phi[..., :1])
@@ -975,17 +1153,23 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
 
 
 def virtual_theta(theta, tracers):
-    """Virtual potential temperature with liquid-water loading:
-    ``θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r)``.
+    """Virtual potential temperature with condensate loading:
+    ``θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r − q_i − q_s − q_g)`` (slots 0-5 of
+    the standard microphysics layout; absent slots are absent species, slots
+    >= 6 are number concentrations and carry no mass).
 
     ``(1/ε−1) ≈ 0.608`` from the shared ``constants.epsilon`` (R_d/R_v) — no
-    re-derived 0.61 literal. Ice slots are ignored (warm-cloud LES); extend with
-    ``− q_i − q_s − q_g`` if a mixed-phase case is ever run on this core."""
+    re-derived 0.61 literal. A warm (≤ 3-slot) state is bit-identical to the
+    former liquid-only form."""
     eps_v = 1.0 / constants.epsilon - 1.0
     q_v = tracers[..., 0]
     q_c = tracers[..., 1] if tracers.shape[-1] > 1 else 0.0
     q_r = tracers[..., 2] if tracers.shape[-1] > 2 else 0.0
-    return theta * (1.0 + eps_v * q_v - q_c - q_r)
+    factor = 1.0 + eps_v * q_v - q_c - q_r
+    for k in (3, 4, 5):                       # q_i, q_s, q_g when carried
+        if tracers.shape[-1] > k:
+            factor = factor - tracers[..., k]
+    return theta * factor
 
 
 def buoyancy_w_moist(theta, tracers, g: SpectralLESGrid):
@@ -1027,8 +1211,27 @@ def project(u_s, v_s, w_s, dt, g: SpectralLESGrid):
     wzh = _fft(ddz_f2c(w_s, dz), g)
     div_h = uh + vh + wzh                                   # (nyk, nxr, nz) complex
     rhs = div_h / dt
+    k2_2d = g.k2
+    from legoesm.parallel.distributed_fft import (
+        layout_is_pencil, layout_is_planes, layout_zsplit)
+    zsplit = g.layout is not None and (layout_is_pencil(g.layout)
+                                       or layout_is_planes(g.layout))
+    if zsplit:
+        # Pencil / planes spectral data are z-split (over the row communicator /
+        # all ranks): gather whole z for the vertical solve (ky chunk r of n,
+        # zero-padded rows -> k2=0 -> gauge-pinned, rhs 0 -> phi 0), trimmed to
+        # nz BEFORE building the matrix, re-padded after.
+        from legoesm.parallel.distributed_fft import (
+            chunk_slice, pencil_spec_to_zwhole)
+        L = g.layout
+        zn, zr, zcomm = layout_zsplit(L)
+        rhs = pencil_spec_to_zwhole(rhs, nz_out=nz, n_ranks_x=zn, comm_row=zcomm)
+        lo, hi = chunk_slice(L.ny_global, zn, zr)
+        k2_2d = jnp.pad(g.k2, ((0, zn * (hi - lo) - L.ny_global),
+                               (0, 0)))[lo:hi]
+        nyk = hi - lo
     # Tridiagonal in z (centres), Neumann walls: φ[-1]=φ[0], φ[nz]=φ[nz-1].
-    k2 = g.k2[..., None]                                    # (nyk, nxr, 1)
+    k2 = k2_2d[..., None]                                   # (nyk, nxr, 1)
     inv_dz2 = 1.0 / dz ** 2
     a = jnp.full((nyk, nxr, nz), inv_dz2, dtype=rhs.dtype)   # sub
     c = jnp.full((nyk, nxr, nz), inv_dz2, dtype=rhs.dtype)   # super
@@ -1043,17 +1246,23 @@ def project(u_s, v_s, w_s, dt, g: SpectralLESGrid):
     # is singular by one constant, so pin only the GAUGE — φ[0]=0 — and keep the
     # interior vertical Laplacian. (Pinning the whole mode to 0 would leave the
     # vertical divergence of these columns uncorrected — an O(5%) leak.)
-    sing = (g.k2 == 0.0)                                   # (ny, nxr)
+    sing = (k2_2d == 0.0)                                  # (nyk, nxr)
     s0 = sing[..., None]
     b = b.at[..., 0].set(jnp.where(sing, 1.0, b[..., 0]))
     c = c.at[..., 0].set(jnp.where(sing, 0.0, c[..., 0]))
     rhs = rhs.at[..., 0].set(jnp.where(sing, 0.0 + 0.0j, rhs[..., 0]))
     del s0
     phi_h = thomas_solve(a, b, c, rhs)
+    if zsplit:
+        from legoesm.parallel.distributed_fft import pencil_zwhole_to_spec
+        phi_h = pencil_zwhole_to_spec(phi_h, ny_global=L.ny_global,
+                                      n_ranks_x=zn, comm_row=zcomm)
     # u = u* - dt ∇φ.  Horizontal grad spectral; vertical grad to faces.
-    phi = _ifft(phi_h, g)
-    u_new = u_s - dt * ddx(phi, g)
-    v_new = v_s - dt * ddy(phi, g)
+    # Horizontal gradient straight from phi_h (not irfft -> rfft of phi): same
+    # values to round-off, one forward FFT fewer.
+    phi = _ifft(phi_h, g, nz)
+    u_new = u_s - dt * _ifft(phi_h * (1j * g.kx[..., None]), g, nz)
+    v_new = v_s - dt * _ifft(phi_h * (1j * g.ky[..., None]), g, nz)
     dphidz_f = jnp.pad(ddz_c2f(phi, dz), ((0, 0), (0, 0), (1, 1)))    # 0 at walls
     w_new = w_s - dt * dphidz_f
     w_new = w_new.at[..., 0].set(0.0).at[..., -1].set(0.0)
@@ -1071,7 +1280,7 @@ def _horizontal_hyperdiff(f, nu4, g: SpectralLESGrid):
     NOT act as broad diffusion (the WENO5 sharpness in the energy-containing
     scales is preserved)."""
     k4 = (g.k2 ** 2)[..., None]                            # (nyk, nxr, 1)
-    return _ifft(-nu4 * k4 * _fft(f, g), g)
+    return _ifft(-nu4 * k4 * _fft(f, g), g, f.shape[-1])
 
 
 def _w_hyperdiffusion(w, g: SpectralLESGrid):
@@ -1080,7 +1289,7 @@ def _w_hyperdiffusion(w, g: SpectralLESGrid):
     return _horizontal_hyperdiff(w, g.cfg.w_hyperdiff_coeff, g)
 
 
-def _divergence_damping(u, v, w, g: SpectralLESGrid):
+def _divergence_damping(u, v, w, g: SpectralLESGrid, hg=None):
     """Momentum divergence damping tendency ``α·∇(∇·u)`` (OPT-IN). ``∇·u`` is
     formed at centres (spectral horizontal + face→centre vertical); its gradient
     is added back to u, v (centres) and w (faces). α>0 damps divergence
@@ -1089,16 +1298,18 @@ def _divergence_damping(u, v, w, g: SpectralLESGrid):
     operative momentum lever here."""
     a = g.cfg.div_damping_coeff
     dz = g.dz
-    div_c = ddx(u, g) + ddy(v, g) + ddz_f2c(w, dz)        # (ny,nx,nz) at centres
-    dRu = a * ddx(div_c, g)
-    dRv = a * ddy(div_c, g)
+    if hg is None:
+        hg = horizontal_velocity_gradients(u, v, w, g)
+    div_c = hg["dudx"] + hg["dvdy"] + ddz_f2c(w, dz)      # (ny,nx,nz) at centres
+    ddiv_dx, ddiv_dy = grad_h(div_c, g)
+    dRu, dRv = a * ddiv_dx, a * ddiv_dy
     dRw = a * jnp.pad(ddz_c2f(div_c, dz), ((0, 0), (0, 0), (1, 1)))  # faces, 0 walls
     return dRu, dRv, dRw
 
 
 def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         theta=None, sfc_theta_flux=0.0, t_sfc=None,
-        tracers=None, sfc_qv_flux=0.0):
+        tracers=None, sfc_qv_flux=0.0, thl_gamma=None):
     """Momentum RHS = -advection + SGS force + Coriolis + a constant body force.
 
     ``f_cor``≠0 drives a geostrophic/Ekman balance toward ``u_geo=(ug,vg)``; a
@@ -1112,8 +1323,11 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
     is active, the surface heat flux AND a stability-corrected drag are derived
     from the coupled stable MOST surface layer (:func:`most_surface_flux`) — the
     GABLS1-faithful prescribed-cooling boundary condition."""
-    Cu, Cv, Cw = advection(u, v, w, g)
-    nu_t = eddy_viscosity(u, v, w, g)
+    # The six horizontal velocity derivatives, once for this (u, v, w): shared
+    # by advection, the eddy viscosity, the buoyancy factor and the SGS force.
+    hg = horizontal_velocity_gradients(u, v, w, g)
+    Cu, Cv, Cw = advection(u, v, w, g, hg)
+    nu_t = eddy_viscosity(u, v, w, g, hg)
     if g.cfg.sgs_buoyancy and theta is not None:
         # Suppress the strain-based ν_t across stable stratification (Lilly 1962);
         # the SAME factor damps momentum (sgs_and_wall) and scalar (K_h=ν_t/Pr)
@@ -1123,7 +1337,7 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         # keeps the background floor UNsuppressed — a molecular-like minimum that
         # must survive f→0, else the inviscid inversion grows the 2Δ KH/gravity-
         # wave mode nu_floor exists to damp. No-op when nu_floor=0 (the default).
-        f_buoy = sgs_buoyancy_factor(theta, tracers, u, v, w, g)
+        f_buoy = sgs_buoyancy_factor(theta, tracers, u, v, w, g, hg)
         nu_t = f_buoy * nu_t + (1.0 - f_buoy) * g.cfg.nu_floor
     cd_surf, sfc_flux = None, sfc_theta_flux
     if t_sfc is not None and theta is not None:
@@ -1131,8 +1345,10 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         spd_mean = _planar_mean(jnp.sqrt(u1 ** 2 + v1 ** 2 + 1e-12), g)
         th1_mean = _planar_mean(theta[..., 0], g)
         _us, _ths, sfc_flux, cd_surf = most_surface_flux(
-            spd_mean, th1_mean, t_sfc, g.z_c[0], g.cfg.z0, g.cfg.theta_ref0)
-    Fu, Fv, Fw, u_star = sgs_and_wall(u, v, w, nu_t, g, u_geo, cd_surf=cd_surf)
+            spd_mean, th1_mean, t_sfc, g.z_c[0], g.cfg.z0, g.cfg.theta_ref0,
+            zeta_cap_width=g.cfg.most_zeta_cap_width)
+    Fu, Fv, Fw, u_star = sgs_and_wall(u, v, w, nu_t, g, u_geo, cd_surf=cd_surf,
+                                      hg=hg)
     ug, vg = u_geo
     Ru = Cu + Fu + f_cor * (v - vg) + force[0]
     Rv = Cv + Fv - f_cor * (u - ug) + force[1]
@@ -1143,9 +1359,15 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
     if g.cfg.w_hyperdiff_coeff > 0.0:
         Rw = Rw + _w_hyperdiffusion(w, g)
     if g.cfg.div_damping_coeff > 0.0:
-        dRu, dRv, dRw = _divergence_damping(u, v, w, g)
+        dRu, dRv, dRw = _divergence_damping(u, v, w, g, hg)
         Ru = Ru + dRu; Rv = Rv + dRv; Rw = Rw + dRw
     scalar_fn = scalar_rhs_monotone if g.cfg.monotone_scalars else scalar_rhs
+    _has_water = tracers is not None and tracers.shape[-1] >= 1
+    if _has_water and g.cfg.moist is not False and (theta is None or not g.cfg.buoyancy):
+        # water carried without a buoyancy (no theta / buoyancy off) would be
+        # passive (codex r5 HIGH); an explicit moist=False declares it passive
+        raise ValueError("water tracers need theta and buoyancy=True: "
+                         "moisture must enter the buoyancy.")
     Rtheta = None
     if theta is not None:
         Rtheta = scalar_fn(theta, u, v, w, nu_t, g, sfc_flux)
@@ -1156,11 +1378,11 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
             Rtheta = Rtheta + _horizontal_hyperdiff(
                 theta, g.cfg.theta_hyperdiff_coeff, g)
         if g.cfg.buoyancy:
-            if g.cfg.moist:
+            if g.cfg.moist or (g.cfg.moist is None and _has_water):
                 # moist=True with no tracers would silently fall back to DRY
                 # buoyancy — a mis-assembled moist case must fail loudly
                 # (codex 2026-06-11 #2).
-                if tracers is None or tracers.shape[-1] < 1:
+                if not _has_water:
                     raise ValueError(
                         "cfg.moist=True needs a state with >=1 water tracer "
                         "(slot 0 = q_v) for the theta_v buoyancy; got "
@@ -1213,8 +1435,48 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
                 [tracer_fn(tracers[..., k], flx[k]) for k in range(nt)],
                 axis=-1,
             )
+    if thl_gamma is not None:
+        # #2698 PROBE (opt-in, default None = unchanged): transport the CONSERVED
+        # pair theta_l = theta - gamma*q_c and q_t = q_v + q_c, as SAM does, instead
+        # of theta and q_v separately.  gamma = L_v/(c_pd*Pi(z)), shape (nz,).
+        # q_c keeps its own transport R_qc; theta and q_v are then recovered as
+        # R_theta = R(theta_l) + gamma*R_qc and R_qv = R(q_t) - R_qc, so the mean
+        # theta_l and q_t tendencies are exactly R(theta_l) and R(q_t): the same
+        # operator theta and q_v get on the default path, so the same budget
+        # properties (flux form + its free-stream correction).  The SGS term of gamma*q_c differs from
+        # gamma*SGS(q_c) only by the vertical variation of gamma (Pi, ~1e-4/m).
+        if theta is None or tracers is None or tracers.shape[-1] < 2:
+            raise ValueError("thl_gamma needs theta and >=2 water tracers")
+        if g.cfg.theta_hyperdiff_coeff > 0.0 or g.layout is not None:
+            raise ValueError("thl_gamma probe: serial, no theta hyperdiffusion")
+        q_c = tracers[..., 1]
+        R_qc = Rtracers[..., 1]
+        R_qt = tracer_fn(tracers[..., 0] + q_c, sfc_qv_flux)
+        Rtracers = Rtracers.at[..., 0].set(R_qt - R_qc)
+        Rtheta = scalar_fn(theta - thl_gamma * q_c, u, v, w, nu_t, g,
+                           sfc_flux) + thl_gamma * R_qc
+    if g.cfg.sponge_coeff > 0.0:
+        Ru, Rv, Rw = _top_sponge(u, v, w, Ru, Rv, Rw, g)
     Rw = Rw.at[..., 0].set(0.0).at[..., -1].set(0.0)
     return Ru, Rv, Rw, u_star, Rtheta, Rtracers
+
+
+def _top_sponge(u, v, w, Ru, Rv, Rw, g: SpectralLESGrid):
+    """Opt-in SAM top sponge (SAM 6.11 damping.f90): u, v relax to their
+    planar mean, w to 0 (theta/moisture undamped, as SAM), at the shared
+    ``legoesm.core.sponge.sponge_profile`` rate (centres ``z_c`` for u, v;
+    faces ``z_f`` for w)."""
+    cfg = g.cfg
+    H = g.z_f[-1]
+    r_c = sponge_profile(g.z_c, H, cfg.sponge_width, cfg.sponge_coeff,
+                         shape=cfg.sponge_profile_shape)
+    r_f = sponge_profile(g.z_f, H, cfg.sponge_width, cfg.sponge_coeff,
+                         shape=cfg.sponge_profile_shape)
+    Rw = Rw - r_f * w
+    if not cfg.sponge_w_only:
+        Ru = Ru - r_c * (u - _planar_mean(u, g, keepdims=True))
+        Rv = Rv - r_c * (v - _planar_mean(v, g, keepdims=True))
+    return Ru, Rv, Rw
 
 
 def _surface_ustar(u, v, g: SpectralLESGrid):
@@ -1272,7 +1534,7 @@ def _filt_state(u, v, w, th, tr, g):
 
 def step(state: SpectralLESState, g: SpectralLESGrid, dt,
          u_geo, f_cor: float, first: bool = False, force=(0.0, 0.0),
-         sfc_theta_flux=0.0, t_sfc=None, sfc_qv_flux=0.0):
+         sfc_theta_flux=0.0, t_sfc=None, sfc_qv_flux=0.0, thl_gamma=None):
     """One time step + pressure projection.
 
     ``time_scheme`` selects the integrator. The RK options ("rk3"=SSP-RK3,
@@ -1289,7 +1551,8 @@ def step(state: SpectralLESState, g: SpectralLESGrid, dt,
         Ru, Rv, Rw, u_star, Rth, Rtr = rhs(u, v, w, g, u_geo, f_cor, force=force,
                                            theta=th, sfc_theta_flux=sfc_theta_flux,
                                            t_sfc=t_sfc, tracers=tr,
-                                           sfc_qv_flux=sfc_qv_flux)
+                                           sfc_qv_flux=sfc_qv_flux,
+                                           thl_gamma=thl_gamma)
         if first:
             au, av, aw, ath, atr = Ru, Rv, Rw, Rth, Rtr
         else:
@@ -1317,7 +1580,8 @@ def step(state: SpectralLESState, g: SpectralLESGrid, dt,
                                        force=force, theta=s.theta,
                                        sfc_theta_flux=sfc_theta_flux,
                                        t_sfc=t_sfc, tracers=s.tracers,
-                                       sfc_qv_flux=sfc_qv_flux)
+                                       sfc_qv_flux=sfc_qv_flux,
+                                       thl_gamma=thl_gamma)
         # History leaves zeroed from the INPUT state's structure (not the RHS):
         # if the caller passed rhs_*_prev=None with an active field, mirroring
         # Rth/Rtr here would change the pytree structure mid-integration and

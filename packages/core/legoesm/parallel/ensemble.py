@@ -490,19 +490,20 @@ def shard_ensemble(
     pytree
         State with arrays sharded across devices.
     """
+    from legoesm.parallel.mesh import multiprocess_safe_device_put
     sharding = NamedSharding(mesh, PartitionSpec('ensemble'))
     replicated = NamedSharding(mesh, PartitionSpec())
 
     def shard_leaf(x):
         if x.ndim == 0:
-            return jax.device_put(x, replicated)
-        return jax.device_put(x, sharding)
+            return multiprocess_safe_device_put(x, replicated)
+        return multiprocess_safe_device_put(x, sharding)
 
     return jax.tree.map(shard_leaf, batched_state)
 
 
 def gather_ensemble(sharded_state: Any) -> Any:
-    """Gather sharded ensemble state to a single device.
+    """Gather sharded ensemble state to a single device (or host under multi-process).
 
     Parameters
     ----------
@@ -512,12 +513,15 @@ def gather_ensemble(sharded_state: Any) -> Any:
     Returns
     -------
     pytree
-        State gathered to device 0.
+        State gathered to local device 0 (single-process) or host-replicated
+        across processes (multi-controller SPMD, where global ``devices()[0]``
+        is non-addressable on ranks > 0).
     """
-    # Hoist ``jax.devices()`` out of the tree.map closure so the
-    # device list isn't walked once per pytree leaf.  Atmospheric
-    # state has 30+ leaves; the lookup is cheap individually but adds
-    # measurable overhead at each gather call.
+    if jax.process_count() > 1:
+        from jax.experimental import multihost_utils
+        local_dev0 = jax.local_devices()[0]
+        gathered = multihost_utils.process_allgather(sharded_state, tiled=True)
+        return jax.tree.map(lambda x: jax.device_put(x, local_dev0), gathered)
     dev0 = jax.devices()[0]
     return jax.tree.map(lambda x: jax.device_put(x, dev0), sharded_state)
 
@@ -640,18 +644,17 @@ def ensemble_crps(
     n = ensemble_vals.shape[0]
     # E|X - y|: mean absolute error across members
     mae = jnp.mean(jnp.abs(ensemble_vals - observation[None]), axis=0)
-    # E|X - X'|: mean pairwise absolute difference
-    # Efficient: sum_{i<j} |x_i - x_j| * 2 / n^2
-    spread_term = jnp.float32(0.0)
+    # 0.5 * E|X - X'| over all n^2 ordered member pairs
+    #   = 0.5 * 2 * sum_{i<j} |x_i - x_j| / n^2 = sum_{i<j} |x_i - x_j| / n^2
     # Use sorted ensemble for O(n log n) instead of O(n^2)
     sorted_ens = jnp.sort(ensemble_vals, axis=0)
     # For sorted values: sum_{i<j}(x_j - x_i) = sum_k (2k - n + 1) * x_k
     weights = 2.0 * jnp.arange(n).astype(ensemble_vals.dtype) - n + 1.0
     # Reshape weights for broadcasting
     w_shape = (n,) + (1,) * (ensemble_vals.ndim - 1)
-    spread_term = jnp.sum(weights.reshape(w_shape) * sorted_ens, axis=0) / (n * n)
+    half_spread = jnp.sum(weights.reshape(w_shape) * sorted_ens, axis=0) / (n * n)
 
-    crps = mae - 0.5 * spread_term
+    crps = mae - half_spread
     return jnp.mean(crps)
 
 

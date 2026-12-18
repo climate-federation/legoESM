@@ -6,8 +6,9 @@ AMIP campaign published a blank moisture residual while a ~0.4 mm/day gap
 between reported global evaporation and rainfall went unexamined. A test that
 only asserted "the residual is small" would have passed against that blank.
 So the assertions here are about the WIRING: that a known imbalance comes out
-of the tracker with the right sign and size, and that the multi-rank path
-refuses to publish a rank-local number instead of quietly publishing one.
+of the tracker with the right sign and size, that a rank-local call on the
+multi-rank path publishes nothing, and that rank 0 publishes the GLOBAL number
+from the owned-cell gather (#1321).
 """
 from __future__ import annotations
 
@@ -85,9 +86,17 @@ class _Driver:
         self._mpas_sfc_accum = _Accum() if accum is None else accum
 
 
-def _kw(ncol, *, precip_mm_day, hfls_w_m2):
+def _kw(ncol, *, precip_mm_day, hfls_w_m2, evspsbl):
+    # The closure reads the WATER (evspsbl); hfls rides along as the CMOR
+    # output does.  The water is always spelled out by the test -- no default
+    # rebuilt from the heat.
     return {"precip": jnp.full((ncol,), precip_mm_day / 86400.0),
-            "hfls": jnp.full((ncol,), hfls_w_m2)}
+            "hfls": jnp.full((ncol,), hfls_w_m2),
+            "evspsbl": evspsbl}
+
+
+def _water_of(ncol, hfls_w_m2):
+    return jnp.full((ncol,), hfls_w_m2 / constants.L_v)
 
 
 def test_a_known_imbalance_reaches_the_tracker_with_the_right_size():
@@ -99,9 +108,9 @@ def test_a_known_imbalance_reaches_the_tracker_with_the_right_size():
     # Two feeds: the tracker needs a previous sample to form dW/dt, and with a
     # STEADY column that tendency is zero, so the residual is exactly E - P.
     d._feed_mpas_moisture_budget(0.0, diag, _kw(16, precip_mm_day=2.0,
-                                                hfls_w_m2=hfls))
+                                                hfls_w_m2=hfls, evspsbl=_water_of(16, hfls)))
     d._feed_mpas_moisture_budget(1.0, diag, _kw(16, precip_mm_day=2.0,
-                                                hfls_w_m2=hfls))
+                                                hfls_w_m2=hfls, evspsbl=_water_of(16, hfls)))
     res = diag.moisture_tracker.residual
     assert len(res) == 2, "the tracker was not fed"
     assert np.isnan(res[0]), (
@@ -119,7 +128,7 @@ def test_a_closed_budget_reads_zero():
     for day in (0.0, 1.0):
         d._feed_mpas_moisture_budget(day, diag,
                                      _kw(16, precip_mm_day=2.0,
-                                         hfls_w_m2=hfls))
+                                         hfls_w_m2=hfls, evspsbl=_water_of(16, hfls)))
     assert diag.moisture_tracker.residual[-1] == pytest.approx(0.0, abs=0.05)
 
 
@@ -127,10 +136,45 @@ def test_the_partitioned_lane_publishes_nothing_rather_than_a_local_number():
     """Under a cell partition the tracker's area mean would be rank-local and
     would double-count halo cells. Silence is the correct output."""
     d = _Driver(voronoi_layout=object())
+    d._mpi_world_size = 2
     diag = _Diag()
     d._feed_mpas_moisture_budget(0.0, diag, _kw(16, precip_mm_day=2.0,
-                                                hfls_w_m2=100.0))
+                                                hfls_w_m2=100.0, evspsbl=_water_of(16, 100.0)))
     assert diag.moisture_tracker.residual == []
+
+
+def test_rank0_publishes_the_global_number_from_gathered_fields():
+    """Under a 2-rank partition, rank 0 is handed the GATHERED global q_v /
+    p_s / fluxes and must use them with the GLOBAL areaCell -- not its own
+    rank-local state (here deliberately wrong: 4 columns, a different q_v and
+    unit areas) -- and so reproduce the serial residual on the same global
+    fields.  Non-uniform areas make a wrong weighting visible."""
+    ncol, nlev = 16, 4
+    area = jnp.linspace(1.0, 4.0, ncol)
+    q1 = jnp.full((ncol, nlev), 0.01)
+    q2 = q1 * jnp.linspace(1.0, 1.2, ncol)[:, None]   # W grows, unevenly
+    ps = jnp.full((ncol,), 1.0e5)
+    e = jnp.linspace(1.0, 5.0, ncol) / 86400.0         # uneven evaporation
+    base = _kw(ncol, precip_mm_day=2.0, hfls_w_m2=50.0, evspsbl=e)
+
+    serial, sdiag = _Driver(ncol, nlev), _Diag()
+    serial.grid.areaCell = area
+    for day, q in ((0.0, q1), (1.0, q2)):
+        serial.state.tracers["q_v"] = _Field(q)
+        serial._feed_mpas_moisture_budget(day, sdiag, base)
+
+    root, rdiag = _Driver(4, nlev, voronoi_layout=object()), _Diag()
+    root._mpi_world_size = 2
+    root._grid_global = _Grid(ncol)
+    root._grid_global.areaCell = area
+    for day, q in ((0.0, q1), (1.0, q2)):
+        root._feed_mpas_moisture_budget(
+            day, rdiag, {**base, "q_v": q, "p_s": ps}, global_fields=True)
+
+    assert len(rdiag.moisture_tracker.residual) == 2
+    assert rdiag.moisture_tracker.residual[-1] == pytest.approx(
+        sdiag.moisture_tracker.residual[-1], rel=1e-12)
+
 
 
 def test_a_dry_run_is_skipped_not_crashed():
@@ -138,7 +182,7 @@ def test_a_dry_run_is_skipped_not_crashed():
     d.state.tracers = None
     diag = _Diag()
     d._feed_mpas_moisture_budget(0.0, diag, _kw(16, precip_mm_day=2.0,
-                                                hfls_w_m2=100.0))
+                                                hfls_w_m2=100.0, evspsbl=_water_of(16, 100.0)))
     assert diag.moisture_tracker.residual == []
 
 
@@ -147,8 +191,35 @@ def test_withheld_fluxes_are_skipped():
     close against a None and record a spurious imbalance."""
     d = _Driver()
     diag = _Diag()
-    d._feed_mpas_moisture_budget(0.0, diag, {"precip": None, "hfls": None})
+    d._feed_mpas_moisture_budget(0.0, diag, {"precip": None, "hfls": None,
+                                            "evspsbl": None})
     assert diag.moisture_tracker.residual == []
+
+
+def test_heat_without_water_warns_and_skips():
+    """A window with precip and hfls but no evspsbl is NOT closed against
+    hfls / L_v (the hidden fallback the water channel removed): the closure
+    warns and records nothing."""
+    d = _Driver()
+    diag = _Diag()
+    kw = _kw(16, precip_mm_day=2.0, hfls_w_m2=100.0, evspsbl=_water_of(16, 100.0))
+    kw["evspsbl"] = None
+    with pytest.warns(UserWarning, match="refuses to derive water"):
+        d._feed_mpas_moisture_budget(0.0, diag, kw)
+    assert diag.moisture_tracker.residual == []
+
+
+def test_the_closure_reads_the_water_not_the_heat():
+    """Water 3 mm/day beside heat implying 1 mm/day: the residual is 2, the
+    number a hfls / L_v rebuild could not give."""
+    d = _Driver()
+    diag = _Diag()
+    hfls = 1.0 / 86400.0 * constants.L_v
+    e = jnp.full((16,), 3.0 / 86400.0)
+    for day in (0.0, 1.0):
+        d._feed_mpas_moisture_budget(day, diag, _kw(16, precip_mm_day=1.0,
+                                                    hfls_w_m2=hfls, evspsbl=e))
+    assert diag.moisture_tracker.residual[-1] == pytest.approx(2.0, abs=0.05)
 
 
 def test_the_cmor_feed_actually_calls_it():
@@ -171,7 +242,7 @@ def test_an_incomplete_window_is_not_closed_against():
     d = _Driver(accum=_Accum(samples=True, complete=False))
     diag = _Diag()
     d._feed_mpas_moisture_budget(0.0, diag, _kw(16, precip_mm_day=2.0,
-                                                hfls_w_m2=100.0))
+                                                hfls_w_m2=100.0, evspsbl=_water_of(16, 100.0)))
     assert diag.moisture_tracker.residual == []
 
 
@@ -186,5 +257,95 @@ def test_the_first_sample_after_a_restart_reports_nothing():
     diag = _Diag()
     diag.moisture_tracker = fresh
     d._feed_mpas_moisture_budget(10.0, diag, _kw(16, precip_mm_day=2.0,
-                                                 hfls_w_m2=100.0))
+                                                 hfls_w_m2=100.0, evspsbl=_water_of(16, 100.0)))
     assert np.isnan(diag.moisture_tracker.residual[-1])
+
+
+@pytest.mark.slow
+def test_the_series_row_carries_this_intervals_closure(tmp_path, monkeypatch):
+    """The time-series row written at a diagnostic step must hold the closure
+    the CMOR feed records at THAT step, not the previous interval's (#2171).
+
+    The feed is wrapped to stamp a distinct value per call; the row must
+    carry it.  Read before the feed, the row would hold the previous stamp
+    (or NaN for the first window).  This is the behavioural test of the
+    read-after-feed order (it replaced a test that read the loop's source)."""
+    from legoesm.driver.config import (
+        DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=3, nlev=20,
+                        vertical_coord="hybrid"),
+        dycore=DycoreConfig(discretization="mpas", dt=300.0),
+        output=OutputConfig(output_dir="", diag_days=1, cmip_output=True,
+                            monthly_means=True, cmip_resolution_deg=10.0),
+        days=2, dataset="analytical", radiation="gray", convection="none",
+        turbulence="none", precision="fp64", distributed=False,
+    )
+    d = ModelDriver(cfg, output_dir=str(tmp_path))
+    d.setup()
+    real = ModelDriver._feed_mpas_cmip_accumulators
+    stamps = []
+
+    def feed(self, day, **kw):
+        real(self, day, **kw)
+        if kw.get("flux_only"):
+            stamps.append(1000.0 + len(stamps))
+            self.diagnostics.moisture_tracker.residual.append(stamps[-1])
+    monkeypatch.setattr(ModelDriver, "_feed_mpas_cmip_accumulators", feed)
+    d.run()
+
+    assert len(stamps) == 2, f"expected two diagnostic windows, fed {len(stamps)}"
+    (ts_path,) = list(tmp_path.rglob("timeseries.npz"))
+    with np.load(ts_path) as z:
+        series = np.asarray(z["moisture_residual"])
+    np.testing.assert_array_equal(series[-2:], stamps)
+
+
+def _two_day_mpas_driver(tmp_path):
+    from legoesm.driver.config import (
+        DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=3, nlev=20,
+                        vertical_coord="hybrid"),
+        dycore=DycoreConfig(discretization="mpas", dt=300.0),
+        output=OutputConfig(output_dir="", diag_days=1, cmip_output=True,
+                            monthly_means=True, cmip_resolution_deg=10.0),
+        days=2, dataset="analytical", radiation="gray", convection="none",
+        turbulence="none", precision="fp64", distributed=False,
+    )
+    d = ModelDriver(cfg, output_dir=str(tmp_path))
+    d.setup()
+    return d
+
+
+@pytest.mark.slow
+def test_a_window_the_feed_did_not_record_drops_the_tendency_baseline(
+        tmp_path, monkeypatch):
+    """A window whose flux feed records no closure must drop the tendency
+    baseline, so the next closure does not difference water across the gap;
+    a recorded window must keep it (an unconditional drop would erase every
+    baseline and no closure would survive).  Replaces a test that read the
+    loop's source text.  The first window is fed but left unrecorded."""
+    real = ModelDriver._feed_mpas_cmip_accumulators
+    fed, drops = [], []
+
+    def feed(self, day, **kw):
+        n = len(self.diagnostics.moisture_tracker.residual)
+        real(self, day, **kw)
+        if kw.get("flux_only"):
+            del self.diagnostics.moisture_tracker.residual[n:]
+            if fed:                       # window 1 unrecorded, window 2 recorded
+                self.diagnostics.moisture_tracker.residual.append(2000.0)
+            fed.append(day)
+
+    real_drop = MoistureBudgetTracker.drop_baseline
+
+    def drop(self):
+        drops.append(len(fed))
+        real_drop(self)
+    monkeypatch.setattr(ModelDriver, "_feed_mpas_cmip_accumulators", feed)
+    monkeypatch.setattr(MoistureBudgetTracker, "drop_baseline", drop)
+    _two_day_mpas_driver(tmp_path).run()
+
+    assert len(fed) == 2, f"expected two diagnostic windows, fed {len(fed)}"
+    assert drops == [1], drops            # once, right after the unrecorded window

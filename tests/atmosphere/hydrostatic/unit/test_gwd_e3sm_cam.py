@@ -38,6 +38,19 @@ from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import (
     e3sm_cam_gwd,
 )
 
+
+_e3sm_cam_gwd_kernel = e3sm_cam_gwd
+
+
+def e3sm_cam_gwd(*args, **kw):
+    """The kernel with ``p_ref_half`` (E3SM pref_edge) = the test column's own
+    interfaces: these columns are built at surface pressure p_ref = 1e5 Pa, so
+    their interfaces ARE the reference interfaces a lane would pass."""
+    if "p_ref_half" not in kw:
+        ph = kw["p_half"] if "p_half" in kw else args[4]
+        kw["p_ref_half"] = jnp.asarray(ph)[0]
+    return _e3sm_cam_gwd_kernel(*args, **kw)
+
 # E3SM oracle constants (gw_common uses rair=287.04, cpair=1004.64).
 ORACLE_RAIR = 287.04
 ORACLE_CPAIR = 1004.64
@@ -128,7 +141,7 @@ def test_oro_matches_oracle(_oracle_constants):
     )
     # E3SM picks src_level = 38 (interface) for this column.
     assert int(src[0]) == 38, f"src_level {int(src[0])} != 38"
-    tau, utgw, vtgw, gwut = gw_drag_prof(
+    tau, utgw, vtgw, gwut, _tau_sat = gw_drag_prof(
         tau0, c, src, tend, to(T), ti, piln, rhoi, nm, ni,
         ubm, ubi, xv, yv, dpm, rdpm, jnp.zeros(1), 1.0, 1800.0, cfg,
         orographic_only=True, do_taper=False,
@@ -166,7 +179,7 @@ def test_oro_momentum_conservation(_oracle_constants):
         to(u), to(v), to(T), sgh, to(pmid), pint_c, dpm, to(zm), nm,
         ORACLE_RAIR, KWV, 1.0, 10.0, 2.0,
     )
-    tau, utgw, vtgw, gwut = gw_drag_prof(
+    tau, utgw, vtgw, gwut, _tau_sat = gw_drag_prof(
         tau0, c, src, tend, to(T), ti, piln, rhoi, nm, ni,
         ubm, ubi, xv, yv, dpm, rdpm, jnp.zeros(1), 1.0, 1800.0, cfg,
         orographic_only=True, do_taper=False,
@@ -177,6 +190,38 @@ def test_oro_momentum_conservation(_oracle_constants):
     mom_sink = float(np.sum((np.array(dpm[0]) / ORACLE_G) * (-np.array(utgw[0]))))
     net_absorbed = tau_total[pver] - tau_total[0]
     np.testing.assert_allclose(mom_sink, net_absorbed, rtol=1e-10)
+
+
+def _neg_div_probe():
+    import importlib.util
+    from pathlib import Path
+    path = (Path(__file__).resolve().parents[4] / "scripts/validate/oracle/gw_spec_e3sm"
+            / "neg_div_probe.py")
+    spec = importlib.util.spec_from_file_location("neg_div_probe", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("smooth", [False, True], ids=["hard", "default"])
+@pytest.mark.parametrize("case", ["neg", "neg_umcfac", "control"])
+def test_negative_divergence_column_conserves_momentum(case, smooth):
+    """#2567 KNOWN DIFFERENCE, RULE 0: where a layer's raw stress divergence
+    is negative the port applies ``sgn(c-u)*ubtl`` (E3SM: ``|ubtl|*sgn(c-u)``,
+    which deposits momentum the stress profile does not supply), so the column
+    deposit equals the stress divergence to round-off.  Columns from the
+    committed oracle probe (launched stress growing upward below the source)."""
+    probe = _neg_div_probe()
+    col = probe.column(case)
+    cfg = E3SMCAMConfig()
+    a = lambda x: jnp.asarray(x)[None]
+    rhoi, ti, nm, ni = gw_prof(a(col["t"]), a(col["pmid"]), a(col["pint"]), C.c_pd, C.R_d,
+                               C.g, cfg.n2min)
+    utgw, tau = probe.port(col, dict(ti=ti, rhoi=rhoi, nm=nm, ni=ni), cfg, smooth)
+    raw = np.diff(col["tau"])[:col["tend"]]
+    assert (raw.min() < 0.0) == (case != "control")      # the case reaches ubtl < 0
+    dep, div = probe.budget(col, utgw, tau)
+    np.testing.assert_allclose(dep, div, rtol=1e-12, atol=0.0)
 
 
 def test_gwd_damping_factor_never_amplifies_stress():
@@ -248,7 +293,7 @@ def test_stress_non_increasing_upward_realistic_column(_oracle_constants):
         to(u), to(v), to(T), sgh, to(pmid), pint_c, dpm, to(zm), nm,
         ORACLE_RAIR, KWV, 1.0, 10.0, 2.0,
     )
-    tau, utgw, vtgw, gwut = gw_drag_prof(
+    tau, utgw, vtgw, gwut, _tau_sat = gw_drag_prof(
         tau0, c, src, tend, to(T), ti, piln, rhoi, nm, ni,
         ubm, ubi, xv, yv, dpm, rdpm, jnp.zeros(1), 1.0, 1800.0, cfg,
         orographic_only=True, do_taper=False,
@@ -310,7 +355,7 @@ def test_production_negative_dback_stays_stable_and_stress_monotone(
     # changes d (and the output) but NOT the sign of mi (see the floor note in
     # e3sm_cam.py: the +alpha term keeps mi>=0 in the orographic path).
     alpha_iface = jnp.full((1, pver + 1), 1.0e-4)
-    tau, utgw, vtgw, gwut = gw_drag_prof(
+    tau, utgw, vtgw, gwut, _tau_sat = gw_drag_prof(
         tau0, c, src, tend, to(T), ti, piln, rhoi, nm, ni,
         ubm, ubi, xv, yv, dpm, rdpm, jnp.zeros(1), 1.0, 1800.0, cfg,
         orographic_only=True, do_taper=False, alpha_iface=alpha_iface,
@@ -393,7 +438,8 @@ def test_driver_frontal_dissipative():
 
 
 def test_frontal_cos_lat_taper():
-    """STRUCTURED-dycore branch (the default ``frontal.latitude_taper=True``):
+    """STRUCTURED-dycore branch (``frontal.latitude_taper=True``, which since
+    2026-09-17 is NOT the default — our grids are E3SM's unstructured branch):
     the E3SM cos(lat) polar taper halves a 60N column's drag vs the equator.
     NOTE this pins the taper MATH, not that tapering is E3SM-production
     behavior — E3SM sets the taper BY DYCORE (gw_drag.F90:829-833) and its
@@ -405,7 +451,8 @@ def test_frontal_cos_lat_taper():
     frontgf = jnp.full((ncol, nlev), 1e-9)
     cfg = E3SMCAMConfig(
         source="frontal", pgwv=8, dc=5.0,
-        frontal=E3SMFrontalConfig(taubgnd=1.5e-3, frontgfc=1e-10),
+        frontal=E3SMFrontalConfig(taubgnd=1.5e-3, frontgfc=1e-10,
+                                  latitude_taper=True),
     )
     out = e3sm_cam_gwd(u, v, T, pf, ph, zf, zh, rho, lat, 1800.0, cfg,
                        frontgf_col=frontgf)
@@ -572,7 +619,8 @@ def test_frontal_taper_off_is_e3sm_unstructured_branch():
     frontgf = jnp.full((ncol, nlev), 1e-9)
     base = dict(source="frontal", pgwv=8, dc=5.0)
     fr = dict(taubgnd=1.5e-3, frontgfc=1e-10)
-    cfg_on = E3SMCAMConfig(**base, frontal=E3SMFrontalConfig(**fr))
+    cfg_on = E3SMCAMConfig(
+        **base, frontal=E3SMFrontalConfig(**fr, latitude_taper=True))
     cfg_off = E3SMCAMConfig(
         **base, frontal=E3SMFrontalConfig(**fr, latitude_taper=False))
     out_on = e3sm_cam_gwd(u, v, T, pf, ph, zf, zh, rho, lat, 1800.0, cfg_on,
@@ -586,5 +634,7 @@ def test_frontal_taper_off_is_e3sm_unstructured_branch():
     # cos(0) = 1: the equatorial column is identical under both settings.
     np.testing.assert_allclose(
         np.array(out_on.du_dt[0]), du_off[0], rtol=0, atol=0)
-    # And the default remains the tapered legacy branch (canary).
-    assert E3SMFrontalConfig().latitude_taper is True
+    # Canary on the DEFAULT: untapered since 2026-09-17, because legoESM's
+    # grids are E3SM's unstructured branch and the tapered default was
+    # suppressing the drag exactly where the polar-night jet needs it.
+    assert E3SMFrontalConfig().latitude_taper is False

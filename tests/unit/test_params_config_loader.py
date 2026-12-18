@@ -163,26 +163,24 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "CloudConfig": {"cloud_scheme": "sundqvist"},
         "SBMConfig": {"convection": "sbm", "microphysics": "kessler"},
         "BechtoldConfig": {"convection": "bechtold", "microphysics": "kessler"},
-        "TiedtkeConfig": {"convection": "tiedtke", "microphysics": "kessler"},
         # warm-rain hard-saturation-adjustment overrides: activate each scheme
         # so _resolve_microphysics threads the flat scalar into its sub-config.
-        "KesslerConfig": {"microphysics": "kessler"},
         "MorrisonConfig": {"microphysics": "morrison"},
         "P3Config": {"microphysics": "p3"},
         "SeifertBehengConfig": {"microphysics": "seifert_beheng"},
-        "ThompsonConfig": {"microphysics": "thompson"},
         # GWD: gwd_config_for overlays the mcfarlane_*/hines_* scalars onto the
         # scheme leaf, and get_gwd_fn hands the pipeline that LEAF as gwd_config.
         "HinesConfig": {"gravity_wave_drag": "hines"},
         "McFarlaneConfig": {"gravity_wave_drag": "mcfarlane"},
+        "ZhangMcFarlaneConfig": {"convection": "zhang_mcfarlane"},
+        "CLUBBParams": {"turbulence": "clubb", "clubb_prognostic": True},
     }
     resolved_attr = {
+        "ZhangMcFarlaneConfig": "convection_config",
         "HinesConfig": "gwd_config",
         "McFarlaneConfig": "gwd_config",
         "SBMConfig": "convection_config",
         "BechtoldConfig": "convection_config",
-        "TiedtkeConfig": "convection_config",
-        "KesslerConfig": "micro_config",
         "MorrisonConfig": "micro_config",
         "P3Config": "micro_config",
         "SeifertBehengConfig": "micro_config",
@@ -220,8 +218,14 @@ def test_atm_scalar_map_is_pipeline_threaded():
                 diagnostic_condensate_scheme=getattr(
                     pipe, "_cloud_diagnostic_condensate_scheme", None),
                 adiabatic_lwc_rate=getattr(
-                    pipe, "_cloud_adiabatic_lwc_rate", None))
+                    pipe, "_cloud_adiabatic_lwc_rate", None),
+                mf_cldfrac_fac=getattr(
+                    pipe, "_cloud_clubb_mf_cldfrac_fac", None))
             got = getattr(cc, m.field)
+        elif m.config_class == "CLUBBParams":
+            got = getattr(pipe.turbulence_config.params, m.field)
+        elif m.config_class == "PrescribedIceSurfaceConfig":
+            got = getattr(pipe, m.field)
         else:
             got = getattr(getattr(pipe, resolved_attr[m.config_class]), m.field)
         assert got == sentinel, (
@@ -263,26 +267,16 @@ def test_atm_scalar_map_has_no_under_claim():
         ("BechtoldConfig", "bechtold_", {"convection": "bechtold",
                                          "microphysics": "kessler"},
          lambda pipe, field: getattr(pipe.convection_config, field, None)),
-        # Tiedtke shares the UNPREFIXED autoconv_* flat scalars with Bechtold
-        # (one ExperimentConfig scalar serves whichever mass-flux scheme is
-        # active), so its convention prefix is empty.
-        ("TiedtkeConfig", "", {"convection": "tiedtke",
-                               "microphysics": "kessler"},
-         lambda pipe, field: getattr(pipe.convection_config, field, None)),
         # Warm-rain micro families: their threaded flat scalars carry the SAME
         # name as the scheme field (hard_sat_adjust_threshold /
         # hard_sat_max_heating_K), so the convention prefix is empty — the
         # ec_lower lookup below simply skips micro fields with no same-named
         # ExperimentConfig scalar.
-        ("KesslerConfig", "", {"microphysics": "kessler"},
-         lambda pipe, field: getattr(pipe.micro_config, field, None)),
         ("MorrisonConfig", "", {"microphysics": "morrison"},
          lambda pipe, field: getattr(pipe.micro_config, field, None)),
         ("P3Config", "", {"microphysics": "p3"},
          lambda pipe, field: getattr(pipe.micro_config, field, None)),
         ("SeifertBehengConfig", "", {"microphysics": "seifert_beheng"},
-         lambda pipe, field: getattr(pipe.micro_config, field, None)),
-        ("ThompsonConfig", "", {"microphysics": "thompson"},
          lambda pipe, field: getattr(pipe.micro_config, field, None)),
         # GWD families: _resolve_gwd -> gwd_config_for overlays the flat
         # scalars onto the scheme leaf, which get_gwd_fn returns as gwd_config.
@@ -290,6 +284,15 @@ def test_atm_scalar_map_has_no_under_claim():
          lambda pipe, field: getattr(pipe.gwd_config, field, None)),
         ("McFarlaneConfig", "mcfarlane_", {"gravity_wave_drag": "mcfarlane"},
          lambda pipe, field: getattr(pipe.gwd_config, field, None)),
+        ("ZhangMcFarlaneConfig", "zm_", {"convection": "zhang_mcfarlane"},
+         lambda pipe, field: getattr(pipe.convection_config, field, None)),
+        ("CLUBBParams", "clubb_", {"turbulence": "clubb",
+                                   "clubb_prognostic": True},
+         lambda pipe, field: getattr(pipe.turbulence_config.params, field)),
+        # Prescribed-ice surface: the flat scalar and the spec field share one
+        # name, read back from the pipeline attribute of that name.
+        ("PrescribedIceSurfaceConfig", "", {},
+         lambda pipe, field: getattr(pipe, field, None)),
     ]
     # Companion drift-guard: the family list scanned below must exactly match
     # the config classes present in the verified allowlist map.  The selector /
@@ -350,3 +353,63 @@ def test_scalar_map_applies_atm_param_to_flat_experimentconfig():
         cfg, {"atm.clouds.CloudConfig.q_c_diagnostic": 3.0e-4},
         driver="test", scalar_param_map=build_atm_scalar_param_map())
     assert out.cloud_q_c_diagnostic == 3.0e-4
+
+
+def _bool_in_bounds_qnames(value):
+    """Atm scalar-map params whose __param_spec__ bounds contain float(value):
+    the cases where a bool would have passed silently before #2708."""
+    from legoesm.training.param_collector import build_registry
+    reg = {m.qualified_name: m for m in build_registry()}
+    out = sorted(q for q in build_atm_scalar_param_map()
+                 if reg[q].shape_key is None and reg[q].tunable_tier != 0
+                 and reg[q].bounds[0] <= float(value) <= reg[q].bounds[1])
+    assert out, value  # non-vacuous: some bound really contains it
+    return out
+
+
+@pytest.mark.parametrize("value", [False, True])
+def test_bool_value_raises_on_scalar_route(value):
+    """#2708: YAML true/false must not be coerced to 1.0/0.0."""
+    from legoesm.driver.config import ExperimentConfig
+    smap = build_atm_scalar_param_map()
+    for q in _bool_in_bounds_qnames(value):
+        with pytest.raises(SystemExit, match="is not numeric"):
+            apply_params_to_config(ExperimentConfig(), {q: value},
+                                   driver="test", scalar_param_map=smap)
+
+
+def test_int_value_still_accepted_on_scalar_route():
+    from legoesm.driver.config import ExperimentConfig
+    q = "atm.clouds.CloudConfig.q_c_diagnostic"
+    smap = build_atm_scalar_param_map()
+    out = apply_params_to_config(ExperimentConfig(), {q: "1e-4"},
+                                 driver="test", scalar_param_map=smap)
+    assert out.cloud_q_c_diagnostic == 1.0e-4
+    q1 = _bool_in_bounds_qnames(True)[0]
+    out = apply_params_to_config(ExperimentConfig(), {q1: 1}, driver="test",
+                                 scalar_param_map=smap)
+    assert getattr(out, smap[q1]) == 1.0
+
+
+@pytest.mark.parametrize("value", [True, 1])
+def test_pipeline_route_refuses_bool_keeps_int(value):
+    """apply_params_to_pipeline: same scalar check as apply_params_to_config."""
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        materialize_sub_config,
+    )
+    from legoesm.driver.run_config_yaml import apply_params_to_pipeline
+    from legoesm.training.param_collector import build_registry
+    q = next(m.qualified_name for m in build_registry()
+             if m.config_class == "CLUBBParams" and m.field == "C11")
+    physics = SimpleNamespace(turbulence_config=materialize_sub_config(
+        TurbulenceConfig(scheme="clubb")))
+    if isinstance(value, bool):
+        with pytest.raises(SystemExit, match="is not numeric"):
+            apply_params_to_pipeline(physics, {q: value}, driver="test")
+    else:
+        assert apply_params_to_pipeline(physics, {q: value},
+                                        driver="test") == {q}
+        assert physics.turbulence_config.clubb.params.C11 == 1.0

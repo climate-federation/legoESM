@@ -69,13 +69,13 @@ def lat_v_interfaces(grid):
 # PPM reconstruction for lat-lon grid
 # ==============================================================================
 
-def _ppm_reconstruct_lon(q_pad_h2, limiter=True):
+def _ppm_reconstruct_lon(q_pad_h3, limiter=True):
     """PPM reconstruction in the longitude direction.
 
     Parameters
     ----------
-    q_pad_h2 : jax.Array, shape (n_lat+4, n_lon+4)
-        Scalar padded with halo=2.
+    q_pad_h3 : jax.Array, shape (n_lat+6, n_lon+6)
+        Scalar padded with halo=3.
     limiter : bool
         Apply Colella-Woodward limiter.
 
@@ -85,18 +85,20 @@ def _ppm_reconstruct_lon(q_pad_h2, limiter=True):
         Left and right states at longitude interfaces.
     """
     # Strip latitude halo, keep longitude halo
-    q = q_pad_h2[2:-2, :]  # (n_lat, n_lon+4)
+    q = q_pad_h3[3:-3, :]  # (n_lat, n_lon+6)
 
-    # Transpose so axis=-2 is the longitude direction: (n_lon+4, n_lat)
-    q_t = q.T  # (n_lon+4, n_lat)
+    # Transpose so axis=-2 is the longitude direction.
+    q_t = q.T  # (n_lon+6, n_lat)
 
-    # Edge values: (n_lon+3, n_lat)
-    q_hat_t = ppm_edge_values(q_t)
+    # halo=3: the outermost edges are 2nd-order and are dropped, so every face
+    # state (incl. the limiter on the outermost used cells) is 4th-order and
+    # identical on both sides of the periodic seam and of any parallel cut.
+    q_hat_t = ppm_edge_values(q_t)[1:-1, :]  # (n_lon+3, n_lat)
 
     # Parabola for interior cells
     a_L_t = q_hat_t[:-1, :]   # (n_lon+2, n_lat)
     a_R_t = q_hat_t[1:, :]
-    q_c_t = q_t[1:-1, :]      # (n_lon+2, n_lat)
+    q_c_t = q_t[2:-2, :]      # (n_lon+2, n_lat)
 
     if limiter:
         a_L_t, a_R_t = ppm_limit(q_c_t, a_L_t, a_R_t)
@@ -108,13 +110,13 @@ def _ppm_reconstruct_lon(q_pad_h2, limiter=True):
     return q_left_t.T, q_right_t.T  # each (n_lat, n_lon+1)
 
 
-def _ppm_reconstruct_lat(q_pad_h2, limiter=True):
+def _ppm_reconstruct_lat(q_pad_h3, limiter=True):
     """PPM reconstruction in the latitude direction.
 
     Parameters
     ----------
-    q_pad_h2 : jax.Array, shape (n_lat+4, n_lon+4)
-        Scalar padded with halo=2.
+    q_pad_h3 : jax.Array, shape (n_lat+6, n_lon+6)
+        Scalar padded with halo=3.
     limiter : bool
         Apply Colella-Woodward limiter.
 
@@ -124,14 +126,17 @@ def _ppm_reconstruct_lat(q_pad_h2, limiter=True):
         Left and right states at latitude interfaces.
     """
     # Strip longitude halo, keep latitude halo
-    q = q_pad_h2[:, 2:-2]  # (n_lat+4, n_lon)
+    q = q_pad_h3[:, 3:-3]  # (n_lat+6, n_lon)
 
-    # axis=-2 is already latitude: (n_lat+4, n_lon)
-    q_hat = ppm_edge_values(q)  # (n_lat+3, n_lon)
+    # axis=-2 is already latitude.
+    # halo=3: the outermost edges are 2nd-order and are dropped, so every face
+    # state (incl. the limiter on the outermost used cells) is 4th-order and
+    # identical on both sides of the periodic seam and of any parallel cut.
+    q_hat = ppm_edge_values(q)[1:-1, :]  # (n_lat+3, n_lon)
 
     a_L = q_hat[:-1, :]   # (n_lat+2, n_lon)
     a_R = q_hat[1:, :]
-    q_c = q[1:-1, :]      # (n_lat+2, n_lon)
+    q_c = q[2:-2, :]      # (n_lat+2, n_lon)
 
     if limiter:
         a_L, a_R = ppm_limit(q_c, a_L, a_R)
@@ -170,8 +175,10 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True):
     R = grid.radius
     dlon = grid.dlon
 
-    # Pad with halo=2
-    q_pad = pad_halo_latlon(q, halo=2)
+    if q.shape[0] < 3:
+        raise ValueError(f"lat-lon PPM needs n_lat >= 3 (halo=3); got {q.shape[0]}.")
+    # Scalar halo=3 for PPM (see _ppm_reconstruct_lon); velocities need 2.
+    q_pad = pad_halo_latlon(q, halo=3)
     u_pad, v_pad = pad_halo_vector_latlon(u, v, halo=2)
 
     # --- Longitude flux ---
@@ -243,76 +250,11 @@ def fv_scalar_advection_latlon(q, u, v, grid, limiter=True):
 # PPM-compatible gradients
 # ==============================================================================
 
-def fv_gradient_lon(q, grid):
-    """PPM-compatible longitude gradient using 4th-order edge values.
-
-    Computes dq/dx at cell centers by differencing PPM edge values
-    at the left and right cell boundaries.
-
-    Parameters
-    ----------
-    q : jax.Array, shape (n_lat, n_lon)
-    grid : LatLonGrid
-
-    Returns
-    -------
-    jax.Array, shape (n_lat, n_lon)
-    """
-    q_pad = pad_halo_latlon(q, halo=2)
-
-    # Strip latitude halo
-    q_strip = q_pad[2:-2, :]  # (n_lat, n_lon+4)
-
-    # Transpose for PPM along longitude
-    q_t = q_strip.T  # (n_lon+4, n_lat)
-    q_hat_t = ppm_edge_values(q_t)  # (n_lon+3, n_lat)
-
-    # Interior edges: n_lon+1
-    q_edges_t = q_hat_t[1:-1, :]  # (n_lon+1, n_lat)
-
-    # Gradient: (right - left) / cell_width
-    dq_t = q_edges_t[1:, :] - q_edges_t[:-1, :]  # (n_lon, n_lat)
-
-    # grid.dx spans 2 cells, single-cell = dx/2
-    return dq_t.T / (grid.dx / 2.0)
-
-
-def fv_gradient_lat(q, grid):
-    """PPM-compatible latitude gradient using 4th-order edge values.
-
-    Parameters
-    ----------
-    q : jax.Array, shape (n_lat, n_lon)
-    grid : LatLonGrid
-
-    Returns
-    -------
-    jax.Array, shape (n_lat, n_lon)
-    """
-    q_pad = pad_halo_latlon(q, halo=2)
-
-    # Strip longitude halo
-    q_strip = q_pad[:, 2:-2]  # (n_lat+4, n_lon)
-
-    # axis=-2 is already latitude
-    q_hat = ppm_edge_values(q_strip)  # (n_lat+3, n_lon)
-
-    # Interior edges
-    q_edges = q_hat[1:-1, :]  # (n_lat+1, n_lon)
-
-    # Gradient: (right - left) / cell_width
-    dq = q_edges[1:, :] - q_edges[:-1, :]  # (n_lat, n_lon)
-
-    # grid.dy spans 2 cells, single-cell = dy/2 (broadcast over lon).
-    return dq / (grid.dy[:, None] / 2.0)
-
-
 def fv_gradient_lon_3d(q_3d, grid, padded=None):
     """3D-native PPM-compatible longitude gradient.
 
-    Same numeric algorithm as :func:`fv_gradient_lon` but with one
-    halo pad + one PPM reconstruction shared across all vertical
-    levels — saves ``nlev`` redundant halo pads per call.
+    PPM-compatible longitude gradient: one halo pad + one PPM
+    reconstruction shared across all vertical levels.
 
     Parameters
     ----------
@@ -343,9 +285,9 @@ def fv_gradient_lon_3d(q_3d, grid, padded=None):
 def fv_gradient_lat_3d(q_3d, grid, padded=None):
     """3D-native PPM-compatible latitude gradient.
 
-    Same numeric algorithm as :func:`fv_gradient_lat` but with one
-    halo pad + one PPM reconstruction shared across all vertical
-    levels.  Optional ``padded=`` skips the internal halo pad — see
+    PPM-compatible latitude gradient: one halo pad + one PPM
+    reconstruction shared across all vertical levels.  Optional
+    ``padded=`` skips the internal halo pad — see
     :func:`fv_gradient_lon_3d` for usage.
 
     Parameters
@@ -402,8 +344,10 @@ def cgrid_fv_flux_divergence_latlon(q, u_face, v_face, grid, limiter=True):
     R = grid.radius
     dlon = grid.dlon
 
-    # Pad scalar with halo=2 for PPM reconstruction
-    q_pad = pad_halo_latlon(q, halo=2)
+    if q.shape[0] < 3:
+        raise ValueError(f"lat-lon PPM needs n_lat >= 3 (halo=3); got {q.shape[0]}.")
+    # Pad scalar with halo=3 for PPM reconstruction (see _ppm_reconstruct_lon)
+    q_pad = pad_halo_latlon(q, halo=3)
 
     # --- Longitude flux ---
     q_L_lon, q_R_lon = _ppm_reconstruct_lon(q_pad, limiter)  # (n_lat, n_lon+1)
@@ -430,23 +374,3 @@ def cgrid_fv_flux_divergence_latlon(q, u_face, v_face, grid, limiter=True):
     return -(net_lon + net_lat) / grid.area
 
 
-def _cgrid_velocity_divergence(u_face, v_face, grid):
-    """Velocity divergence from C-grid face velocities (no PPM needed).
-
-    For q=1 the upwind face value is always 1.0, so the flux divergence
-    reduces to a simple velocity divergence without halo/PPM overhead.
-
-    Returns
-    -------
-    jax.Array, shape (n_lat, n_lon)
-    """
-    R = grid.radius
-    dlon = grid.dlon
-    hy = (grid.dy * 0.5)[:, None]                            # (n_lat, 1)
-    # Band-correct v-face metric (see fv_flux_divergence_latlon).
-    hx_iface = R * dlon * grid.cos_lat_v[:, None]
-
-    net_lon = hy * (u_face[:, 1:] - u_face[:, :-1])
-    net_lat = hx_iface[1:, :] * v_face[1:, :] - hx_iface[:-1, :] * v_face[:-1, :]
-
-    return (net_lon + net_lat) / grid.area
