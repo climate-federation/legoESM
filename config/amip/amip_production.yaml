@@ -55,7 +55,8 @@ resolution: 6               # 40962 cells (~1.1 deg) ~ CAM6 f09 (0.9x1.25)
 nlev: 32                    # CAM6: the L32 hybrid table (cam_vcoords_L32_c180105)
 vertical_coord: cam_l32     # CAM6: hyai/hybi verbatim, p_top 2.255 hPa
 discretization: mpas
-vertical_form: as83          # Arakawa-Suarez; production MPAS switch approved 2026-11-11.
+vertical_form: as83          # Explicit production pin; MPAS auto also selects AS83 (#2977).
+                             # Production switch approved 2026-11-11.
                              # 30-day A/B: no detectable global-mean difference;
                              # energy fixer masks the energy-gain comparison. Evidence:
                              # /glade/derecho/scratch/pg2328/ab_vertical_form/README.md
@@ -64,7 +65,8 @@ precision: fp64
 corner_fill: avg                     # cube-vertex halo fill; inert on MPAS,
                                      # pinned so the run records it
 a_h_scale: 0.375
-mpas_ps_hyperdiff_scale: 1.0  # B20/B21: retain current term pending fixer-off budgets.
+mpas_ps_hyperdiff_scale: 1.0  # B20/B21 retained; #2977 measures AS83 work at this coefficient.
+                            # Uncompensated energy work remains debt; no sink added.
 mpas_sponge_del2_top_layers: 2       # index-based sponge: 2 layers on L32 span
                                      # 2.3-10.2 hPa (the Sundqvist/L36 deck: 3 layers on
                                      # sigma-36 = 2.0-7.6 hPa).  CAM6 f09 FV has

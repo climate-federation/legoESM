@@ -771,7 +771,9 @@ def resolve_vertical_form(config: ExperimentConfig) -> str:
       "upwind"), which selects the vertical temperature transport of the
       legacy form only, keeps ``"legacy"``: exactly what such a config ran
       before the default moved (vote 2026-11-29: codex A, author A);
-    * every other solver runs ``"legacy"`` (MPAS keeps its model default)."""
+    * MPAS hydrostatic runs ``"as83"`` on per-step, column and compiled
+      lanes (owner decision 2026-12-18, #2977);
+    * every other solver runs ``"legacy"``."""
     form = config.dycore.vertical_form
     if form != "auto":
         return form
@@ -779,6 +781,8 @@ def resolve_vertical_form(config: ExperimentConfig) -> str:
         solver = driver_solver_name(config)
     except ValueError:   # unsupported grid/core pair: refused by its own gate
         solver = None
+    if solver == "mpas_primitive_equations":
+        return "as83"
     if (solver == "latlon_cgrid_primitive_equations"
             and config.dycore.latlon_vert_advection_scheme == "auto"):
         return "as83"
