@@ -50,10 +50,9 @@ from legoesm.atmosphere.physics.thermodynamics import (
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.atmosphere.physics.turbulence import clubb as clubb_mod
 from legoesm.atmosphere.physics.turbulence.clubb import (
     CLUBBConfig,
-    clubb_turbulence,
-    clubb_turbulence_prognostic,
     init_clubb_moments,
     pack_clubb_moments,
 )
@@ -289,7 +288,7 @@ def get_turbulence_fn(config: TurbulenceConfig):
     elif config.scheme == "clubb":
         clubb_cfg = materialize_sub_config(config).clubb
         if getattr(clubb_cfg, "prognostic", False):
-            fn = clubb_turbulence_prognostic
+            fn = clubb_mod.clubb_turbulence_prognostic
             if config.clubb_routec_inversion:
                 fn = functools.partial(fn, routec_inversion=True)
             if config.clubb_mf:
@@ -301,7 +300,7 @@ def get_turbulence_fn(config: TurbulenceConfig):
         if config.clubb_routec_inversion:
             raise ValueError("TurbulenceConfig.clubb_routec_inversion needs prognostic "
                              "CLUBB: the diagnostic path has no xm/w'x' solve to constrain")
-        return "clubb", clubb_turbulence, clubb_cfg
+        return "clubb", clubb_mod.clubb_turbulence, clubb_cfg
     elif config.scheme == "holtslag_boville":
         return "holtslag_boville", holtslag_boville_turbulence, config.holtslag_boville
     elif config.scheme == "ysu":
