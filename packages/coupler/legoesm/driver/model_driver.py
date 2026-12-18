@@ -13820,6 +13820,11 @@ class ModelDriver:
             raise RuntimeError(
                 f"export_mpas_step: the run loop ended with {status!r} before "
                 "its first step (zero-length run?)")
+        rad = out["phys_cfg"].radiation
+        if rad.scheme == "rrtmgp" and rad.rrtmgp.compute_fp32:
+            logger.warning(
+                "export_mpas_step: fp32 RRTMGP rounding can dominate window "
+                "gradients; use --no-mpas-rrtmgp-fp32 for gradient checks.")
         return out
 
     def _column_daily_forcing_active(self) -> bool:
@@ -14053,7 +14058,7 @@ class ModelDriver:
             "rrtmgp" if cfg.radiation in ("rrtmg", "rrtmgp")
             else cfg.radiation
         )
-        _rrtmgp_fp32 = (_rad_scheme == "rrtmgp")
+        _rrtmgp_fp32 = (_rad_scheme == "rrtmgp") and cfg.mpas_rrtmgp_fp32
         # Cloud-radiation coupling: thread the configured cloud-fraction
         # scheme into RRTMGP (cloud optics from microphysics condensate +
         # number).  ``include_clouds`` must be consistent with the cloud
@@ -14188,6 +14193,7 @@ class ModelDriver:
         from legoesm.driver.orbit import experiment_orbit
         _orbit_params = experiment_orbit(cfg)
         phys_cfg = PhysicsConfig(
+            module_checkpoint=cfg.physics_module_checkpoint,
             radiation=RadiationConfig(
                 scheme=_rad_scheme if _rad_scheme != "none" else "none",
                 # cfg.S_0 (--solar-s0) is the constant-solar TSI on every lane;
@@ -18836,6 +18842,7 @@ class ModelDriver:
             from legoesm.driver.orbit import experiment_orbit
             _orbit_params = experiment_orbit(cfg)
             phys_cfg = PhysicsConfig(
+                module_checkpoint=cfg.physics_module_checkpoint,
                 radiation=RadiationConfig(
                     scheme=_rad_scheme,
                     # cfg.S_0: same constant-solar TSI as the compiled lanes.
