@@ -34,6 +34,10 @@ set_dump() {
 }
 case "$ACTION" in
   gradients)
+    # GPU0 also hosts eager setup buffers; 75% pool failed while physical
+    # capacity remained. Explicit resource-only diagnostic setting, stamped.
+    unset XLA_PYTHON_CLIENT_MEM_FRACTION
+    export XLA_CLIENT_MEM_FRACTION=0.9
     "${BASE[@]}" --mode vg --devices 2 --scene-days 0 90 181 --out "$OUT/vg.json"
     ;;
   trace)

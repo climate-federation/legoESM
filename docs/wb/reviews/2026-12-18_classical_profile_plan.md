@@ -135,3 +135,26 @@ Full two-GPU gradient scenes remain 12 forecast/six adjoint steps. Codex YES;
 Claude/GLM VOTE-PENDING for exact reduced diagnostic. Save unprofiled warm loss
 and timing before invoking the collector, so another import failure does not
 erase completed application evidence.
+
+## Two-GPU allocator failure (measured) — resource-only retry
+
+29834429 compiled full T63/six-step VG but GPU0 failed to allocate a 58.40 GiB
+temp buffer; GPU1 stayed in a two-participant clique rendezvous. No gradient
+result. Querying only that allocation through srun showed physical capacities
+81920 MiB each, usage 9005 MiB on GPU0 and 61657 MiB on GPU1. Temp bytes
+62,705,614,336; arguments 183,411,160; outputs 1,230,208. The requested temp
+plus measured GPU0 setup footprint fits physical memory, but the default pool
+cannot supply it. Do not spend the remaining allocation on the failed clique.
+Cancel only this failed owned allocation; preserve all compile/log evidence.
+
+Retry the same full three-scene/two-GPU measurement with explicitly stamped
+`XLA_CLIENT_MEM_FRACTION=0.9`, preallocation still false. Read installed
+jaxlib/xla_client.py option handling; unset its deprecated alias to avoid
+conflicting settings. GPU0 setup plus temp is below the 72 GiB pool and
+80 GiB physical capacity. No model/scheme/dtype/window/cache change. This
+changes the compiler memory budget and may change rematerialization; report
+that bias, never call it an isolated performance comparison to the failed
+default-pool compile. Expected 2.5 / capped 4 allocated GPU-hours, stated
+before submission. Existing/CPU records still cannot provide gradient values.
+Codex YES; Claude/GLM VOTE-PENDING. Hold only our pending off job while
+replacing its dependency, then release it; startup trace remains after off.
