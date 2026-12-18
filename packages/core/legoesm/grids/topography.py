@@ -650,7 +650,8 @@ def point_owner(lat_rad, lon_rad, cell_lat_rad, cell_lon_rad, *, corners_xyz=Non
 
 
 def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon_rad,
-                        cell_area=None, *, corners_xyz=None, nb=None, axes_1d=None):
+                        cell_area=None, *, corners_xyz=None, nb=None, axes_1d=None,
+                        reduce=None):
     """Area-weighted cell means of regular lat-lon ``fields`` (each
     ``(n_lat, n_lon)``) on the cells of a grid: every source cell belongs
     to ONE cell and contributes its own spherical area (first order in the
@@ -660,7 +661,9 @@ def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon
     (exact for a Voronoi mesh).  Returns a list of ``(n_cells,)`` arrays.
     A cell no source cell lands in is an error (the source must be finer);
     with ``cell_area`` the assigned source area is checked against the
-    cell's own area (ratio in [0.5, 2])."""
+    cell's own area (ratio in [0.5, 2]).  ``reduce`` (one of "mean"/"max" per
+    field, default all "mean") takes a field's cell MAXIMUM over the source
+    points the cell owns instead of its area-weighted mean."""
     lat_s = np.deg2rad(np.asarray(lat_src_deg, dtype=np.float64))
     lon_s = np.deg2rad(np.asarray(lon_src_deg, dtype=np.float64))
     lon2, lat2 = np.meshgrid(lon_s, lat_s)
@@ -681,8 +684,18 @@ def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon
                 "bin_latlon_to_cells: assigned source area / cell area in "
                 f"[{ratio.min():.2f}, {ratio.max():.2f}] -- the source is too coarse "
                 "or the cell centres do not describe this grid")
-    return [np.bincount(owner, weights=w * np.asarray(f, dtype=np.float64).ravel(),
-                        minlength=n) / denom for f in fields]
+    out = []
+    for f, r in zip(fields, reduce or ("mean",) * len(fields), strict=True):
+        v = np.asarray(f, dtype=np.float64).ravel()
+        if r == "mean":
+            out.append(np.bincount(owner, weights=w * v, minlength=n) / denom)
+        elif r == "max":
+            m = np.full(n, -np.inf)
+            np.maximum.at(m, owner, v)
+            out.append(m)
+        else:
+            raise ValueError(f"bin_latlon_to_cells: reduce {r!r} not in ('mean', 'max')")
+    return out
 
 
 def subgrid_orography_per_cell(cell_lat_rad, cell_lon_rad, lat_src_deg, lon_src_deg,
@@ -890,7 +903,7 @@ def grid_ownership(grid) -> dict:
 
 def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
                          f_land_override=None, smoothing_passes: int = 4,
-                         f_land_src=None, closed_cells=None):
+                         f_land_src=None, closed_cells=None, cell_reduce: str = "mean"):
     """THE terrain product of ``grid`` from one elevation field (metres,
     ocean negative or 0): cell-mean elevation of ``max(elev, 0)`` and the
     land fraction (area fraction with ``elev > 0``) from the SAME binning,
@@ -903,7 +916,9 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
     elevation 0 and are kept out of the filter.  Returns
     ``(z_s [m], f_land)`` flattened ``(n_cells,)``; a grid without
     neighbour information gets the UNSMOOTHED binned elevation (the duo
-    column lane filters on its faces)."""
+    column lane filters on its faces).  ``cell_reduce="max"`` takes the
+    elevation as the cell MAXIMUM of the owned source points (peaks kept);
+    the land fraction stays the area-weighted mean."""
     elev = np.asarray(elev_m, dtype=np.float64)
     area = getattr(grid, "grid_area", None)
     if area is None:
@@ -913,7 +928,8 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
         [np.maximum(elev, 0.0), (elev > 0.0).astype(np.float64) if f_land_src is None
          else np.asarray(f_land_src, dtype=np.float64)],
         np.asarray(grid.grid_lat), np.asarray(grid.grid_lon),
-        cell_area=None if area is None else np.asarray(area), **grid_ownership(grid))
+        cell_area=None if area is None else np.asarray(area), **grid_ownership(grid),
+        reduce=(cell_reduce, "mean"))
     if f_land_override is not None:
         f_land = np.clip(np.asarray(f_land_override, dtype=np.float64).ravel(), 0.0, 1.0)
     smooth_mask = f_land

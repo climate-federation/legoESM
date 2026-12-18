@@ -153,7 +153,6 @@ to the state fields only.
 
 from __future__ import annotations
 
-import math
 import os
 from typing import NamedTuple
 
@@ -361,28 +360,6 @@ def _check_diagnostic_env(skip_b_endpoints: bool) -> None:
 # stage configuration
 # ---------------------------------------------------------------------
 
-def sponge_d2_profile(km: int, layers: int, factor: float,
-                      d2_top: float) -> tuple:
-    """Per-level additive del-2 sponge coefficient (decision B1): a tuple
-    of ``km`` Python floats, ``d2_top * factor**(-k/layers)`` for
-    ``k < layers`` and EXACTLY ``0.0`` below -- the same shape as the
-    MPAS lane's ``sponge_del2_profile`` (``factor**((n-k)/n)`` on its
-    viscosity, i.e. ``factor`` at the top and ``factor**(1/2)`` on the
-    second of two layers) expressed relative to the top-layer value.
-    Static Python numbers so the deck stays jit-static; the batched
-    tail turns them into one traced ``(km,)`` operand."""
-    if layers != int(layers) or not (0 <= int(layers) <= km):
-        raise ValueError(
-            f"sponge_del2_top_layers must be an integer in 0..km={km}, got {layers!r}")
-    layers = int(layers)
-    if not (math.isfinite(factor) and factor >= 1.0):
-        raise ValueError(f"sponge_del2_top_factor must be finite and >= 1, got {factor}")
-    if not (math.isfinite(d2_top) and d2_top >= 0.0):
-        raise ValueError(f"sponge_d2_top must be finite and >= 0, got {d2_top}")
-    return tuple(float(d2_top) * float(factor) ** (-k / layers) if k < layers
-                 else 0.0 for k in range(km))
-
-
 class SWConfig(NamedTuple):
     """The stage knobs, hashable BY VALUE so they can be jit-static.
 
@@ -417,11 +394,20 @@ class SWConfig(NamedTuple):
     #: coefficient (multiplied by ``da_min_c`` like ``d2_bg``) at the top
     #: layer; layer k < layers gets ``sponge_d2_top * factor**(-k/layers)``
     #: (the MPAS deck's 8 : sqrt(8) ratio for 2 layers), exactly 0 below
-    #: -- see :func:`sponge_d2_profile`.  ``layers = 0`` = OFF, bitwise
+    #: -- see :func:`legoesm.core.sponge.del2_sponge_additive`.  ``layers = 0`` = OFF, bitwise
     #: the pre-B1 step (the oracle deck).  NOT MPAS's ``nu_del2`` [m^2/s].
     sponge_del2_top_layers: int = 0
     sponge_del2_top_factor: float = 8.0
     sponge_d2_top: float = 0.0
+    #: FV3 namelist ``d_con`` (appended last: positional construction is
+    #: unchanged): the dissipative-heating coefficient.  ``d_con > 1e-5``
+    #: turns on d_sw5's ``ub``/``vb`` strips and d_sw6's ``heat_source``
+    #: block (sw_core.F90:1824-1835, :1953-1986) and dyn_core's
+    #: accumulate / ``del2_cubed`` / ``pt += heat/(cp*delp*pkz)`` closure
+    #: (dyn_core.F90:318-321, :1280-1286, :1754-1777), hydrostatic arm
+    #: only.  0.0 (DEFAULT, every oracle deck) skips all of it -- bitwise
+    #: the pre-d_con step.
+    d_con: float = 0.0
 
     @classmethod
     def from_mapping(cls, cfg) -> SWConfig:

@@ -137,6 +137,8 @@ class FV3DuoConfig(NamedTuple):
     #: certified parity arms), so the DEFAULT stays False; the CAM6 deck
     #: sets it explicitly (decision B3, 2026-10-01).
     fill: bool = False
+    #: #2857: local signed KE-to-heat return; False recovers FV3 reference.
+    w_limiter_heat_return: bool = True
     #: d_sw5 divergence-damping ORDER and coefficient (sw_core.F90:1811
     #: ``dd8 = (da_min_c*d4_bg)**(nord+1)`` on ``divg_d`` every acoustic
     #: substep): nord=1 is del-4 (CAM6's ldiv4 class, FV3's own default),
@@ -203,6 +205,14 @@ class FV3DuoConfig(NamedTuple):
     #: pre-remap D-grid winds as ``last_pre_remap`` (``fv_dynamics_step``
     #: ``omega_diag``).  Prognostic fields are unchanged.
     omega_diag: bool = False
+    #: FV3 namelist ``d_con`` (appended last): dissipative heating -- the
+    #: KE the explicit divergence / vorticity damping (and the additive B1
+    #: top sponge) removes is returned to ``pt`` locally (sw_core.F90
+    #: d_sw6 heat_source, dyn_core.F90:1754-1777).  0.0 (DEFAULT) = the
+    #: certified oracle decks (d_con = 0), bitwise the pre-port step; GFDL
+    #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
+    #: (dyn_core's n_con = npz arm); both checked at construction.
+    d_con: float = 0.0
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -220,7 +230,8 @@ def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
 
 def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
                 sponge_del2_top_layers: int = 0,
-                sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0):
+                sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0,
+                d_con: float = 0.0):
     """The duo's ``SWConfig`` deck with the B2 knobs applied: the union of
     the transport deck (``DUO_DECK_CFG``) and the tail deck
     (``DUO_TAIL_CFG``) -- disjoint except for the three keys they share
@@ -273,7 +284,7 @@ def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
         "nord_v": nord_v, "damp_v": float(vtdm4),
         "sponge_del2_top_layers": int(sponge_del2_top_layers),
         "sponge_del2_top_factor": float(sponge_del2_top_factor),
-        "sponge_d2_top": float(sponge_d2_top)})
+        "sponge_d2_top": float(sponge_d2_top), "d_con": float(d_con)})
     if deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0 and deck.dddmp != 0.0:
         # d_sw5 takes max(d2_bg, dddmp*|vort|): a Smagorinsky del-2 would
         # swallow the sponge increment unevenly; the duo deck runs dddmp=0.
@@ -347,13 +358,14 @@ def duo_eta_table(eta: str, km: int):
     if eta == "sigma":
         # explicitly selected only (the matrix's sigma-labelled rows)
         import jax.numpy as jnp
+        from legoesm.core.conservation import conservation_accumulator
         from legoesm.grids.vertical import (
             create_sigma_coordinate, fv3_sigma_eta_table)
         if km < 2:
             raise ValueError(f"FV3DuoConfig(eta='sigma') needs km >= 2; "
                              f"got km={km}")
-        sig = create_sigma_coordinate(km, dtype=jnp.float64)
-        return fv3_sigma_eta_table(sig.sigma_half)
+        sig = create_sigma_coordinate(km, dtype=conservation_accumulator())
+        return fv3_sigma_eta_table(np.asarray(sig.sigma_half, dtype=np.float64))
     raise ValueError(
         f"FV3DuoConfig.eta={eta!r}: expected 'analytic', 'cam6_l32', "
         f"'fv3_l40', 'dcmip2012_l30', 'dcmip2012_gw31_l10' or 'sigma'")
@@ -458,6 +470,24 @@ class FV3DuoDynamicsModel:
                     f"FV3DuoDynamicsModel: grid must be an FV3DuoGridBundle "
                     f"(legoesm.grids.factory.create_fv3_duo_grid), got "
                     f"{type(grid).__name__} without {attr!r}")
+        _dc = config.d_con
+        if isinstance(_dc, bool) or not isinstance(_dc, (int, float)) \
+                or not 0.0 <= float(_dc) <= 1.0:
+            raise ValueError(f"FV3DuoConfig.d_con must be a float in "
+                             f"[0, 1], got {_dc!r}")
+        if float(_dc) > 1.0e-5:
+            # dyn_core's n_con = npz needs vtdm4 > 1e-4 (:323-324); the
+            # d2_bg_k1/k2 arms and the NH heating are not ported
+            _vt = (config.d4_bg / 3.0 if config.vtdm4 is None
+                   else config.vtdm4)
+            if not config.hydrostatic:
+                raise NotImplementedError(
+                    "FV3DuoConfig.d_con > 0 is ported on the hydrostatic "
+                    "arm only")
+            if not _vt > 1.0e-4:
+                raise NotImplementedError(
+                    f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "
+                    f"npz, dyn_core.F90:323-324), got {_vt}")
         if config.kord_tm >= 0:
             raise ValueError(
                 f"kord_tm={config.kord_tm} must be NEGATIVE: a positive "
@@ -565,8 +595,8 @@ class FV3DuoDynamicsModel:
         self._ptop = float(ptop)
         # The resolved NH deck runs W_LIMITER=T (fv_mapz.F90:368); the core
         # refuses hydrostatic=False without an explicit choice.
-        from legoesm.core.fv3_duo_stepper import sponge_d2_profile
-        sponge_d2_profile(config.km, config.sponge_del2_top_layers,
+        from legoesm.core.sponge import del2_sponge_additive
+        del2_sponge_additive(config.km, config.sponge_del2_top_layers,
                           config.sponge_del2_top_factor, config.sponge_d2_top)
         self._step_fn = make_fv_dynamics_step_jit(
             self._ctx_jax, config.km,
@@ -575,13 +605,14 @@ class FV3DuoDynamicsModel:
                 nord=config.nord, d4_bg=config.d4_bg, vtdm4=config.vtdm4,
                 sponge_del2_top_layers=config.sponge_del2_top_layers,
                 sponge_del2_top_factor=config.sponge_del2_top_factor,
-                sponge_d2_top=config.sponge_d2_top),
+                sponge_d2_top=config.sponge_d2_top, d_con=config.d_con),
             ptop=self._ptop, ak=self._ak, bk=self._bk,
             akap=FV3_KAPPA, cp_air=FV3_CP_AIR,
             kord_mt=config.kord_mt, kord_tm=config.kord_tm,
             kord_tr=config.kord_tr,
             hydrostatic=config.hydrostatic,
             w_limiter=(None if config.hydrostatic else True),
+            w_limiter_heat_return=config.w_limiter_heat_return,
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),
@@ -619,26 +650,14 @@ class FV3DuoDynamicsModel:
     # DycoreProtocol
     # ------------------------------------------------------------------
 
-    def step(self, state, dt):
-        """Advance the bundled pytree by ``dt`` seconds (one fv_dynamics
-        call: ``k_split`` remaps over ``k_split * n_split`` acoustic
-        sub-steps).  Pure ``state -> state``; the input bundle is not
-        mutated.
-
-        Per-step HOST SYNC: ``check_nsplt_schedule`` inspects a concrete
-        output scalar (``np.asarray`` + ``bool``), so every ``step`` call
-        carries one device-to-host transfer that acts as a completion
-        barrier -- the step is jitted but NOT async-dispatch-pipelined.
-        This is the accepted cost of the C5 fail-closed guard (an nsplt
-        above NSPLT_MAX would otherwise under-advect tracers silently); a
-        future alternative is a fused in-graph check with a sticky
-        failure flag read at a coarser (segment) cadence."""
+    def _validate_state(self, state, *, where: str) -> None:
+        """Validate bundle keys and boundary storage_dtype uniformity."""
         if not isinstance(state, dict) or set(state) != set(
                 FV3_DUO_STATE_KEYS):
             got = sorted(state) if isinstance(state, dict) else type(
                 state).__name__
             raise ValueError(
-                f"FV3DuoDynamicsModel.step: state must be a dict with keys "
+                f"{where}: state must be a dict with keys "
                 f"{sorted(FV3_DUO_STATE_KEYS)}, got {got}. Build it with "
                 f"dcmip16_initial_state().")
         # BOUNDARY dtype guard (2026-08-28, triple-review fix): the phase
@@ -658,12 +677,26 @@ class FV3DuoDynamicsModel:
             if _ldt is not None and jnp.issubdtype(_ldt, jnp.inexact) \
                     and np.dtype(_ldt) != self._storage_dtype:  # timestep arg
                 raise TypeError(
-                    f"FV3DuoDynamicsModel.step: a state leaf is {np.dtype(_ldt)} "
+                    f"{where}: a state leaf is {np.dtype(_ldt)} "
                     f"but the configured storage_dtype is "
                     f"{self._storage_dtype} -- refusing a silent precision "
                     f"change. Cast the bundle to storage_dtype (a stray "
                     f"float32 IC, e.g. a bare jnp.zeros or a restart read, "
                     f"is the usual cause).")
+
+    def step(self, state, dt):
+        """Advance the bundled pytree by ``dt`` seconds (one fv_dynamics
+        call: ``k_split`` remaps over ``k_split * n_split`` acoustic
+        sub-steps).  Pure ``state -> state``; the input bundle is not
+        mutated.
+
+        Per-step HOST SYNC: ``check_nsplt_schedule`` inspects a concrete
+        output scalar (``np.asarray`` + ``bool``), so every ``step`` call
+        carries one device-to-host transfer that acts as a completion
+        barrier -- the step is jitted but NOT async-dispatch-pipelined.
+        For multi-step device-resident execution with one sync per segment,
+        use :meth:`make_segment_fn`."""
+        self._validate_state(state, where="FV3DuoDynamicsModel.step")
         out = self._step_fn(state["state"], state["press"], state["q"],
                             dt, state["omga"], state["nh"])
         # C5, on concrete outputs OUTSIDE jit: an nsplt above NSPLT_MAX
@@ -682,6 +715,98 @@ class FV3DuoDynamicsModel:
                 f"remap did not run (km <= 4?); this wrapper's state "
                 f"contract is temperature.")
         return {k: out[k] for k in FV3_DUO_STATE_KEYS}
+
+    def make_segment_fn(self, n_steps: int, dt: float, *,
+                        donate_state: bool = False):
+        """Return ``segment(state) -> state`` advancing ``n_steps`` dynamics
+        steps inside ONE compiled ``jax.lax.scan`` with a sticky in-graph
+        ``nsplt`` overflow flag checked ONCE at segment exit.
+
+        Eliminates the per-step host sync of :meth:`step` while preserving
+        the C5 fail-closed ``check_nsplt_schedule`` guard: if ANY step in
+        the segment exceeds ``NSPLT_MAX``, the sticky flag stays ``True``
+        and ``segment`` raises ``ValueError`` before returning the state.
+
+        ``segment.raw(state) -> (state, nsplt_exceeded, max_nsplt, last_pre_remap)``
+        exposes the un-jitted, non-donating scan for ``jax.grad`` callers.
+        ``donate_state=True`` is for forward-only runs where the caller
+        treats the input bundle as consumed.
+        """
+        n_s = int(n_steps)
+        if n_s < 1:
+            raise ValueError(
+                f"FV3DuoDynamicsModel.make_segment_fn: n_steps must be >= 1, "
+                f"got {n_steps!r}")
+        dt_f = float(dt)
+        if dt_f <= 0.0:
+            raise ValueError(
+                f"FV3DuoDynamicsModel.make_segment_fn: dt must be > 0, "
+                f"got {dt!r}")
+
+        def _one_step(st):
+            out = self._step_fn(
+                st["state"], st["press"], st["q"],
+                dt_f, st["omga"], st["nh"],
+            )
+            if out["pt_units"] != "K":
+                raise RuntimeError(
+                    f"fv_dynamics left pt in {out['pt_units']!r}, not K "
+                    "— the remap did not run (km <= 4?); this wrapper's "
+                    "state contract is temperature.")
+            nxt = {k: out[k] for k in FV3_DUO_STATE_KEYS}
+            step_exc = jnp.asarray(out["nsplt_exceeded"], dtype=jnp.bool_)
+            step_ns = jnp.asarray(out["nsplt"], dtype=jnp.int32)
+            pre_remap = out.get("pre_remap") if self.config.omega_diag else None
+            return nxt, step_exc, step_ns, pre_remap
+
+        def _raw_segment(state):
+            # Step 0 runs before lax.scan so optional None leaves (omga=None,
+            # or nh=None on nonhydrostatic runs) normalize to their concrete
+            # array pytree structure before entering the scan carry.
+            st0, exc0, ns0, pre0 = _one_step(state)
+            if n_s == 1:
+                return st0, exc0, ns0, pre0
+
+            def _scan_body(carry, _):
+                st, exceeded, max_nsplt, _prev_pre = carry
+                nxt, step_exc, step_ns, pre = _one_step(st)
+                return (
+                    nxt,
+                    jnp.logical_or(exceeded, step_exc),
+                    jnp.maximum(max_nsplt, step_ns),
+                    pre,
+                ), None
+
+            (final_state, any_exceeded, max_nsplt, last_pre), _ = jax.lax.scan(
+                _scan_body, (st0, exc0, ns0, pre0), xs=None, length=n_s - 1,
+            )
+            return final_state, any_exceeded, max_nsplt, last_pre
+
+        jit_kw: dict = {}
+        if donate_state:
+            jit_kw["donate_argnums"] = (0,)
+        if self.step_out_shardings is not None:
+            jit_kw["out_shardings"] = (self.step_out_shardings, None, None, None)
+        compiled_seg = jax.jit(_raw_segment, **jit_kw)
+
+        def segment(state):
+            self._validate_state(
+                state, where="FV3DuoDynamicsModel.make_segment_fn")
+            final_state, any_exceeded, max_nsplt, last_pre = compiled_seg(state)
+            check_nsplt_schedule(
+                {"nsplt_exceeded": any_exceeded, "nsplt": max_nsplt}
+            )
+            # Per-level maximum nsplt across the segment; last_pre_remap is the
+            # final step's pre-remap diagnostic when omega_diag=True, else None.
+            self.last_nsplt = np.asarray(max_nsplt)
+            self.last_pre_remap = last_pre
+            return final_state
+
+        segment.raw = _raw_segment
+        segment.n_steps = n_s
+        segment.dt = dt_f
+        segment.donate_state = bool(donate_state)
+        return segment
 
     # ------------------------------------------------------------------
     # Initial condition (slice 1: DCMIP16 baroclinic wave only)
@@ -751,7 +876,7 @@ class FV3DuoDynamicsModel:
                                                for t in range(6)])))
         omga = jnp.zeros(
             (6,) + tuple(field_shape("delp", n, ng, cfg.km)),
-            dtype=jnp.float64)
+            dtype=self._storage_dtype)
         bundle = {"state": jstate, "press": press, "q": q, "omga": omga,
                   "nh": nh}
         # Correct-by-construction (GLM review): the primary IC provenance

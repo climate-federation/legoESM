@@ -13,8 +13,8 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.output import sedimentation_tendency
-from legoesm.core.smooth import (sigmoid_switch, smooth_clamp, smooth_max, smooth_min, smooth_relu,
-                                 smoothstep_quintic)
+from legoesm.core.smooth import (positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
+                                 smooth_min, smoothstep_quintic)
 from legoesm.thermo import (
     latent_heat_fusion,
     latent_heat_sublimation,
@@ -664,21 +664,39 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
     their field is at the hard limit (``math.inf``, ``math.inf``, ``0.0``):
 
     * saturation step (``excess_sharpness`` [-]): ``max(0, q_t - q_s)`` is
-      ``s_q smooth_relu((q_t - q_s)/s_q)``, ``s_q = q_sat(T_l) + 1e-15`` kg/kg
-      (the floor keeps cold fp32 cells finite), and the
-      ``q_t > q_sat`` skip is dropped, so a sub-saturated cell runs the same
-      Newton and condenses ``~q_sat log(1 + exp(-s |S - 1|))/s`` (``S`` the
-      saturation ratio; softplus is > 0, so ``T1 >= T_l``).  A small
-      sharpness condenses in dry air: at 1 a dry 280 K cell reaches negative
-      vapour;
+      ``s_q positive_part_c1((q_t - q_s)/s_q, s)``, ``s_q = q_sat(T_l) + 1e-15``
+      kg/kg (the floor keeps cold fp32 cells finite): exactly 0 at and below
+      saturation, exact once ``(q_t - q_s)/s_q >= 1/s`` (``q_s`` at the current
+      Newton iterate), below the hard excess between.
+      The ``q_t > q_sat`` skip is dropped; a sub-saturated cell runs the same
+      Newton, which does not move (``f(T_l) = 0``);
     * positivity (``qc_floor_sharpness`` [1/K]): gSAM's ``max(0, T1 - T_l)``
-      is ``smooth_relu``, adding up to ``log 2/qc_floor_sharpness`` K of
-      condensate-equivalent warming (``T = T_l + (L/c_p) q_c`` keeps ``T_l``
-      conserved); with the smooth excess the hard floor never binds (0 of 146k
-      swept cells), but just above saturation (``T1 - T_l ~ 1/s``) the smooth
-      floor scales the gradient by ``sigmoid(s (T1 - T_l))``, which the tests pin;
+      is ``positive_part_c1``: exactly 0 for ``T1 <= T_l``, exact above
+      ``1/qc_floor_sharpness`` K, below between (``T = T_l + (L/c_p) q_c``
+      keeps ``T_l`` conserved); just above saturation (``T1 - T_l < 1/s``) its
+      slope ``t (4 - 3t)``, ``t = s (T1 - T_l)``, scales the gradient, which
+      the tests pin;
     * on/off threshold (``p_min_width_pa`` [Pa]): the ``p >= 5000 Pa`` gate
       is ``sigmoid((p - 5000)/width)`` weighting the adjusted state.
+
+    Both forms are one-sided, so no cell at or below liquid saturation
+    (``q_t <= q_sat(T_l)``) gains cloud water: the adjustment there only
+    evaporates existing cloud (to ``q_c = 0``), and never drives vapour
+    negative.  (The softplus forms used until 2026-12-16 condensed
+    ``log 2/(s L_v/c_pd)`` = 2.78e-8 kg/kg in every sub-saturated cell and
+    more within a few ``1/s`` of saturation, so dry air reached negative
+    vapour; user 2026-12-16: "this should not be possible".)
+
+    The smooth path carries the increment ``T1 - T_l`` through the Newton
+    loop rather than forming ``tabs1 - tabs``, so in fp32 an increment below
+    half an ulp of ``T`` keeps a non-zero value and gradient.
+
+    A cell with vapour at or below saturation at its ACTUAL temperature
+    (``q_v <= q_sat(T)``) but cloud can end with up to ~1.7e-8 kg/kg more
+    cloud (measured, 20000 cells with ``q_sat < 0.05``; hard form alike):
+    gSAM's Newton stops once its step is below ``min(0.01 K, 0.01 (L/c_p)
+    q_sat)``, so its iterate sits slightly past the root.  Reproduced, not
+    capped (vote V4; ``.physics-validator/satadj_fix/invariant_probe.py``).
 
     The Newton convergence test and the 20-iteration fallback are loop
     control, not switched here.
@@ -699,7 +717,7 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
         if hard_excess:
             return jnp.maximum(0.0, q_t - qs)
         scale = qsat1 + _GSAM_SATADJ_SCALE_FLOOR
-        return scale * smooth_relu((q_t - qs) / scale, excess_sharpness)
+        return scale * positive_part_c1((q_t - qs) / scale, excess_sharpness)
 
     sat = (q_t > qsat1) if hard_excess else jnp.ones_like(q_t, dtype=bool)
     if p_min_width_pa == 0.0:
@@ -707,29 +725,33 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
         p_weight = 1.0
     else:
         p_weight = jax.nn.sigmoid((p_full - _GSAM_SATADJ_P_MIN) / p_min_width_pa)
+    hard = hard_excess and math.isinf(qc_floor_sharpness)
     dtabs = fac * excess(qsat1) / (1.0 + lv2 * qsat1 / (cp_rv * tabs ** 2))
     tabs1 = tabs + dtabs
     niter = jnp.ones_like(tabs)
     thresh = jnp.minimum(_GSAM_SATADJ_THRESH_K,
                          _GSAM_SATADJ_THRESH_QFRAC * fac * qsat1)
 
+    # Smooth path: the increment T1 - T_l is carried, not formed as tabs1 - tabs,
+    # so an fp32 increment below half an ulp of T (~1.5e-5 K) keeps its value and
+    # gradient (vote V5).  The hard path keeps gSAM's arithmetic (oracle match).
     def body(_, carry):
-        dtabs, tabs1, niter = carry
+        dtabs, tabs1, inc, niter = carry
         go = (jnp.abs(dtabs) > thresh) & (niter < _GSAM_SATADJ_MAXITER)
         qs = saturation_specific_humidity(tabs1, p_full)
-        fff = tabs - tabs1 + fac * excess(qs)
+        fff = (tabs - tabs1 if hard else -inc) + fac * excess(qs)
         dfff = 1.0 + lv2 * qs / (cp_rv * tabs1 ** 2)
         step = fff / dfff
         return (jnp.where(go, step, dtabs), jnp.where(go, tabs1 + step, tabs1),
-                niter + go.astype(niter.dtype))
+                jnp.where(go, inc + step, inc), niter + go.astype(niter.dtype))
 
-    dtabs, tabs1, niter = jax.lax.fori_loop(
-        0, _GSAM_SATADJ_MAXITER - 1, body, (dtabs, tabs1, niter))
+    dtabs, tabs1, inc, niter = jax.lax.fori_loop(
+        0, _GSAM_SATADJ_MAXITER - 1, body, (dtabs, tabs1, dtabs, niter))
     ok = sat & (niter <= _GSAM_SATADJ_MAXITER - 1)
-    if hard_excess and math.isinf(qc_floor_sharpness):
+    if hard:
         q_c_new = jnp.where(ok, p_weight * jnp.maximum(0.0, tabs1 - tabs) / fac, 0.0)
     else:
-        dT = jnp.where(ok, p_weight, 0.0) * smooth_relu(tabs1 - tabs, qc_floor_sharpness)
+        dT = jnp.where(ok, p_weight, 0.0) * positive_part_c1(inc, qc_floor_sharpness)
         q_c_new = dT / fac
     # Water and heat move as ONE amount (condensation > 0), applied with
     # opposite signs to q_v and q_c and as L_v/c_pd * amount to T. Forming
@@ -1515,6 +1537,27 @@ def _div_gated_tangent_jvp(primals, tangents):
     return r, jnp.where(live, t, jnp.zeros_like(t))
 
 
+def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
+    """MG2 conservation of snow number (micro_mg2_0.F90:1785-1801): the
+    self-aggregation sink ``nsagg`` (<= 0) may take ``N_s`` plus this step's
+    number sources ``nsrc``.  Returns ``(limited nsagg, skipped)``.
+
+    The ratio rescales the sink, so it is applied only where the sink is
+    non-zero.  With ``nsagg == 0`` there is nothing to rescale, and a negative
+    ``nsrc`` there (never the case in the Fortran) made the ratio
+    ``0 * (negative / 0)`` = NaN.  ``skipped`` marks those cells (limiter
+    triggered, sink zero): a non-zero count is an upstream sign error in a
+    snow-number source.  Forward bitwise unchanged wherever ``nsagg != 0``
+    (either sign) and for NaN inputs.
+    ``live`` gates the ratio's tangent (:func:`div_gated_tangent`)."""
+    N_avail = jnp.clip(N_s, 0.0)
+    trig = (-nsagg - nsrc) * dt > N_avail
+    act = trig & (nsagg != 0.0)
+    ratio = div_gated_tangent(N_avail / dt + nsrc,
+                              jnp.where(act, -nsagg, 1.0), live) * omsm
+    return nsagg * jnp.where(act, ratio, 1.0), trig & ~act
+
+
 def mg2_absent_gradient_gate(x, mass):
     """``x`` unchanged in value; held constant for the gradient where the
     hydrometeor ``mass`` [kg/kg] is below ``MG2_QSMALL`` (MG2's own "absent"
@@ -1669,6 +1712,18 @@ def _mg2_vent_eps(n0_vol, lam, a_fall, b_fall, f1, f2, rho, dv, mu, sc):
 MG2_QSIC_MAX = 0.01            # in-precip snow cap [kg/kg] (micro_mg2_0.F90:1363, :2766)
 MG2_SNOWMELT_OFFSET_K = 2.0    # snowmelt = tmelt + 2 K: all snow melts above it (:329)
 MG2_RAINFRZE_OFFSET_K = 40.0   # rainfrze = tmelt - 40 K: all rain freezes below it (:331)
+# AD guard for size_dist_param_basic: the slope argument pi*rho*N/q is floored
+# at (F*lam_min)^3, i.e. a slope of F times the lower bound.  Below it the
+# slope is already pinned at lam_min by the clamp (forward change ~e^-100 at
+# the default sharpness), while d/dN of the cube root, (1/3) x^(-2/3), would
+# reach ~1e190 at the tiny positive N left by transport of a zero-seeded
+# number (snow number on the WB lane): that cotangent overflowed the adjoint.
+# KNOWN DIFFERENCE: at the default widths the forward output is unchanged
+# (rtol 1e-14); a wider smoothing leaks the floor into the output.  At
+# q = 1e-6, N <= 1e-30 (fp64): ice log_width 1 -> lam +0.999 %, N +3.027 %;
+# snow sharpness 10 -> lam +4.7e-7, N +1.4e-6; the hard clip is exact.
+# Pinned in test_mg2_slope_tiny_number_gradient.py.
+_MG2_SLOPE_ARG_FLOOR_FRAC = 1.0e-2
 _MG2_SNOW_VT_CAP = 1.2         # ums, uns <= 1.2*rhof [m/s] (:1407-1408, :2189-2190)
 _MG2_STOKES_DIV = 9.0          # accrete_cloud_water_snow Stokes number dc0^2 uns rhow lams/(9 mu) (:1133)
 _MG2_ECI_KNEE = 0.4            # eci = St^2/(St+0.4)^2, Thompson et al. 2004 (:1134)
@@ -1709,14 +1764,19 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
     q_safe = jnp.where(active, q, 1.0)
     if min_mean_mass is not None:
         N = jnp.minimum(N, q_safe / min_mean_mass)
+    # Floor the slope argument where the clamp already pins lam at lam_min:
+    # zero gradient below the floor instead of the unbounded cube-root slope
+    # at tiny positive N (see _MG2_SLOPE_ARG_FLOOR_FRAC).
+    arg = shape * N / q_safe
+    arg_lo = (lam_min * _MG2_SLOPE_ARG_FLOOR_FRAC) ** 3
+    arg = jnp.where(arg > arg_lo, arg, arg_lo)
     if ratio_sharpness is not None:
-        lam_raw = safe_pow(shape * N / q_safe, 1.0 / 3.0)
+        lam_raw = safe_pow(arg, 1.0 / 3.0)
         one = jnp.ones_like(lam_raw)
         lam = lam_max * smooth_min(one, lam_raw / lam_max, ratio_sharpness)
         lam = lam_min * smooth_max(one, lam / lam_min, ratio_sharpness)
         n_adj = lam ** 3 * q_safe / shape
     elif log_width > 0.0:
-        arg = shape * N / q_safe
         tiny = jnp.finfo(jnp.result_type(arg)).tiny
         ln_raw = jnp.log(jnp.where(arg > tiny, arg, tiny)) / 3.0
         # jnp.log only for a traced bound (a trained dcs); a static one keeps
@@ -1726,7 +1786,7 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
                                    1.0 / log_width))
         n_adj = lam ** 3 * q_safe / shape
     else:
-        lam_raw = safe_pow(shape * N / q_safe, 1.0 / 3.0)
+        lam_raw = safe_pow(arg, 1.0 / 3.0)
         lam = jnp.clip(lam_raw, lam_min, lam_max)
         n_adj = jnp.where((lam_raw < lam_min) | (lam_raw > lam_max),
                           lam ** 3 * q_safe / shape, N)
@@ -2636,8 +2696,9 @@ def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):
 
     KNOWN DIFFERENCE (RULE 5): with ``width > 0``
     (``MorrisonConfig.mg2_qi_limit_width``) the factor is the LogSumExp
-    smooth minimum of 1 and that ratio, which never exceeds the hard
-    ``min(1, ratio)``, so q_i still cannot go negative; it trims the sinks by
+    smooth minimum of 1 and that ratio, floored at 0, so it lies in
+    ``[0, min(1, ratio)]``: q_i still cannot go negative and a limited sink
+    never changes sign (exactly 0 at no stock and no source); it trims the sinks by
     up to ``width ln 2`` where the ratio is near 1 and is 1 to rounding far
     from it (measured gaps: test_mg2_ice_snow_oracle.py).  ``width = 0`` is
     MG2's hard form exactly.  Default width 0.01 approved by user 2026-10-21.
@@ -2657,7 +2718,13 @@ def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):
                                          q_avail >= MG2_QSMALL) * omsm,
                   1.0e30)
     if width > 0.0:
-        return smooth_min(jnp.ones_like(r), r, 1.0 / width)
+        # max(., 0): the smooth min of 1 and r = 0 (no stock, no source) is
+        # -3.7e-46 at width 0.01, not 0; MG2's ratio is >= 0.  A negative
+        # factor turns the scaled sinks into sources of the opposite sign
+        # (ice autoconversion number then feeds snow NEGATIVE number, and
+        # the snow-number limiter divides by a zero aggregation sink:
+        # 0 * inf = NaN, T31 CAM6 spectral run 2026-12-01).
+        return jnp.maximum(smooth_min(jnp.ones_like(r), r, 1.0 / width), 0.0)
     return jnp.where((snk - src) * dt > q_avail, r, 1.0)
 
 

@@ -14,6 +14,22 @@ Snow:
     Sublimation/deposition uses L_s (not L_v) and draws from/adds to
     the snowpack — not the liquid soil bucket.
 
+Optional two-layer soil (``LandConfig.two_layer_soil``): the surface scheme
+sees a top layer of depth ``d_top`` (``LandState.T_soil``) over a lower layer
+of depth ``d_soil - d_top`` (``LandState.T_soil_low``).  All surface energy
+(G, melt, unrealised latent heat) enters the top layer; the layers exchange
+``k_soil (T_top - T_low) / (d_soil / 2)``, implicit over the step
+(:func:`two_layer_soil_update`), so
+``C_soil (d_top dT_top + d_low dT_low) = dt (G - melt + evap_excess - R)``.
+The surface scheme's ``surface_conductance`` (SimpleSEB always; the two-leaf
+canopy with its default ``implicit_ground_flux``) enters as a Robin term and
+``R = surface_conductance * dT_top`` (plus, on the canopy, the shift of G
+from the canopy's last Picard ground temperature to the start-of-step top
+layer) leaves as sensible heat -- the multilayer convention (#2542).  Without
+it the explicit bulk fluxes on a 5 cm layer are unstable at dt = 3600 s.
+KNOWN LIMITATION (as multilayer): the radiative and latent shares of R are
+exported as sensible heat; the exported ``lw_up`` is the next step's boundary.
+
 Phase 3b: surface scheme dispatch.  ``LandConfig.surface_scheme`` may be
 either ``SimpleSEBConfig`` (default — bulk flux on slab T as the skin
 temperature) or ``TwoLeafCanopyConfig`` (DifferBESS-style two-leaf
@@ -59,6 +75,90 @@ def _get(lp, name: str, fallback):
     if lp is None:
         return fallback
     return getattr(lp, name, fallback)
+
+
+def two_layer_soil_update(T_top, T_low, Q, dt, C_soil, d_top, d_low, k_soil,
+                          surface_conductance=0.0):
+    """Two soil layers over one step, implicit (backward Euler) in both.
+
+    Sign: ``Q`` [W/m2] positive INTO the top layer (downward); the inter-layer
+    flux ``F = K (T_top' - T_low')``, ``K = k_soil / dz``,
+    ``dz = (d_top + d_low) / 2``, positive downward (top -> low); the Robin
+    term ``lam (T_top' - T_top)`` (``lam = surface_conductance`` =
+    ``-dQ/dT_top`` >= 0, W/m2/K) makes the surface flux semi-implicit:
+
+        C_soil d_top (T_top' - T_top) / dt = Q - lam (T_top' - T_top) - F
+        C_soil d_low (T_low' - T_low) / dt = F
+
+    Solved exactly (2x2, determinant > 0 for any ``dt``): unconditionally
+    stable, and energy closes to round-off,
+    ``C_soil (d_top dT_top + d_low dT_low) = dt (Q - lam dT_top)``.  Returns
+    ``(T_top_new, T_low_new)``; the caller routes ``lam dT_top`` (the energy
+    the soil did not take) to the atmosphere.
+    """
+    a_top = C_soil * d_top / dt
+    a_low = C_soil * d_low / dt
+    K = k_soil / (0.5 * (d_top + d_low))
+    s = T_top - T_low
+    a_sfc = a_top + surface_conductance
+    det = (a_sfc + K) * (a_low + K) - K * K
+    dT_top = (Q * (a_low + K) - K * s * a_low) / det
+    dT_low = (K * s * a_sfc + K * Q) / det
+    return T_top + dT_top, T_low + dT_low
+
+
+def _check_two_layer_soil(state: LandState, config: LandConfig, d_soil) -> None:
+    """Fail early on an inconsistent two-layer soil configuration / state.
+
+    State-structure checks always run (static).  Value checks run on concrete
+    values only; a traced
+    ``d_top`` / ``k_soil`` (``jax.grad``) is bounded by its ``__param_spec__``
+    transform instead.
+    """
+    if not config.two_layer_soil:
+        if state.T_soil_low is not None:
+            raise ValueError(
+                "LandState.T_soil_low is set but LandConfig.two_layer_soil is "
+                "False: the lower soil layer would be carried unchanged.  Drop "
+                "T_soil_low or set two_layer_soil=True.")
+        return
+    if state.T_soil_low is None:
+        raise ValueError(
+            "LandConfig.two_layer_soil=True needs LandState.T_soil_low (the "
+            "lower-layer temperature); initialise it, e.g. to T_soil.")
+    if state.T_soil_low.data.shape != state.T_soil.data.shape:
+        raise ValueError(
+            f"LandState.T_soil_low shape {state.T_soil_low.data.shape} != T_soil "
+            f"shape {state.T_soil.data.shape}")
+    # Evaluated eagerly even under jit (a jnp op on a concrete Python float
+    # would otherwise trace); works on grad (JVP) tracers with concrete
+    # primals.  A traced value is left to its __param_spec__ transform.
+    with jax.ensure_compile_time_eval():
+        k_ok = _concrete_all(jnp.isfinite(config.k_soil) & (config.k_soil > 0.0))
+        if k_ok is False:
+            raise ValueError(f"LandConfig.k_soil must be finite and > 0 W/m/K, "
+                             f"got {config.k_soil!r}")
+        d_soil = jnp.asarray(d_soil)
+        # d_top alone first: a concrete bad d_top must not hide behind a
+        # traced provider depth.
+        top_ok = _concrete_all(jnp.isfinite(config.d_top) & (config.d_top > 0.0))
+        d_ok = _concrete_all((config.d_top > 0.0) & (config.d_top < d_soil)
+                             & jnp.isfinite(d_soil))
+        if top_ok is False or d_ok is False:
+            rng = ("traced" if d_ok is None else
+                   f"[{float(jnp.min(d_soil))!r}, {float(jnp.max(d_soil))!r}] m")
+            raise ValueError(f"LandConfig.d_top must satisfy 0 < d_top < d_soil "
+                             f"(finite); got d_top={config.d_top!r}, d_soil "
+                             f"range {rng}")
+
+
+def _concrete_all(cond):
+    """``bool(all(cond))`` when ``cond`` is concrete, else ``None`` (traced)."""
+    try:
+        return bool(jnp.all(cond))
+    except (jax.errors.TracerBoolConversionError,
+            jax.errors.ConcretizationTypeError):
+        return None
 
 
 def step_land(
@@ -139,6 +239,7 @@ def step_land_with_diagnostics(
     # only when a provider actually supplies them.
     K_infiltration = config.K_infiltration
     infil_suction_boost = config.infil_suction_boost
+    _check_two_layer_soil(state, config, d_soil)
 
     # Moisture availability: smooth ramp from beta_min to 1
     w_frac = jnp.clip(W / W_max, 0.0, 1.0)
@@ -198,8 +299,9 @@ def step_land_with_diagnostics(
     # available for warming the soil slab.
     heat_cap = C_soil * d_soil
     melt_energy = snow_melt * constants.L_f / dt  # W/m2 consumed by melt  # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
-    dT_dt = (Q_net - melt_energy) / heat_cap
-    T_soil_new = T_soil + dt * dT_dt
+    if not config.two_layer_soil:
+        dT_dt = (Q_net - melt_energy) / heat_cap
+        T_soil_new = T_soil + dt * dT_dt
 
     # --- Latent mass exchange ---
     # Convert lhflx to mass flux using the phase-appropriate latent heat.
@@ -263,8 +365,24 @@ def step_land_with_diagnostics(
     # Actual lhflx consistent with water-limited evaporation/sublimation
     lhflx_actual = evap_rate_actual * L_eff
 
-    # Correct soil temperature: energy that couldn't drive evaporation heats soil
-    T_soil_new = T_soil_new + dt * evap_excess_energy / heat_cap
+    if config.two_layer_soil:
+        # Top layer takes G, melt and the unrealised latent energy in ONE
+        # implicit two-layer update (T_soil is the top layer here).  The bulk
+        # fluxes were charged at the start-of-step skin T; the Robin term
+        # (surface_conductance) keeps the thin layer stable and the energy it
+        # did not take leaves as sensible heat (multilayer convention, #2542).
+        # Sign: robin_flux > 0 = the skin warmed, less INTO the soil, more UP;
+        # SH positive up.
+        T_soil_new, T_low_new = two_layer_soil_update(
+            T_soil, state.T_soil_low.data, Q_net - melt_energy + evap_excess_energy,
+            dt, C_soil, config.d_top, d_soil - config.d_top, config.k_soil,
+            surface_conductance=surface_out.surface_conductance)
+        shflx = shflx + surface_out.surface_conductance * (T_soil_new - T_soil)
+        T_soil_low_new = state.T_soil_low.replace(data=T_low_new)
+    else:
+        # Correct soil temperature: energy that couldn't drive evaporation heats soil
+        T_soil_new = T_soil_new + dt * evap_excess_energy / heat_cap
+        T_soil_low_new = None
 
     # Advance the optional 30-day TgC EMA on the SimpleSEB path too —
     # if the user later switches surface_scheme to TwoLeafCanopy mid-run
@@ -281,6 +399,7 @@ def step_land_with_diagnostics(
         snow_age=state.snow_age.replace(data=snow_age_new),
         runoff=runoff,
         TgC=TgC_new,
+        T_soil_low=T_soil_low_new,
     )
 
     # Post-step albedo: reflects updated snow state for the next atmosphere step
@@ -463,6 +582,8 @@ def _step_land_canopy(
     W_max  = _get(lp, "W_max", config.W_max)
     C_soil = _get(lp, "C_soil", config.C_soil)
     d_soil = _get(lp, "d_soil", config.d_soil)
+    _check_two_layer_soil(state, config, d_soil)
+    two_layer = config.two_layer_soil
 
     T_soil_flat   = _flat(T_soil)
     W_flat        = _flat(W)
@@ -495,9 +616,19 @@ def _step_land_canopy(
     # Picard iteration can compute a fresh tentative end-of-step T_soil
     # from the candidate G value.
     heat_cap_total = C_soil * d_soil  # J / m^2 / K
+    if two_layer:
+        # The canopy sees the TOP layer; the conducted heat enters every
+        # Picard pass through the implicit two-layer update.
+        T_low_flat = _flat(state.T_soil_low.data)
+        d_low = d_soil - config.d_top
 
-    def _slab_thermal_cb(G, dt_):
-        return T_soil_flat + dt_ * G / heat_cap_total
+        def _slab_thermal_cb(G, dt_):
+            return two_layer_soil_update(
+                T_soil_flat, T_low_flat, G, dt_, C_soil, config.d_top, d_low,
+                config.k_soil)[0]
+    else:
+        def _slab_thermal_cb(G, dt_):
+            return T_soil_flat + dt_ * G / heat_cap_total
 
     # State-carried TgC EMA (flattened) takes precedence over any
     # ``CanopyLandParams.TgC`` override (which the canopy uses if
@@ -548,7 +679,8 @@ def _step_land_canopy(
     # NOTE: the canopy already accounts for SW/LW/SH/LE in G; melt is the
     # only additional sink at this layer.
     Q_net_slab = G_surface - melt_energy
-    T_soil_new = T_soil_flat + dt * Q_net_slab / heat_cap_total
+    if not two_layer:
+        T_soil_new = T_soil_flat + dt * Q_net_slab / heat_cap_total
 
     # --- Latent mass partition ---
     from legoesm.thermo import surface_latent_heat
@@ -590,8 +722,28 @@ def _step_land_canopy(
     evap_excess_energy = (evap_rate_demand - evap_rate_actual) * L_eff
     lhflx_actual = evap_rate_actual * L_eff
 
-    # Excess (unrealised) latent flux warms the slab.
-    T_soil_new = T_soil_new + dt * evap_excess_energy / heat_cap_total
+    if two_layer:
+        # G, melt and the unrealised latent energy all enter the top layer in
+        # one implicit two-layer update.  The Picard loop runs a fixed number
+        # of damped passes, so G was evaluated at the canopy's last ground
+        # temperature T_ref, not at the start-of-step top layer.  With the
+        # canopy's implicit_ground_flux (default) apply the multilayer
+        # convention (CLM5 eq. 2.6.15, #2542): shift G to the start-of-step
+        # top layer, solve with the Robin term, and send both corrections to
+        # sensible heat.  Sign: positive INTO the soil; SH positive up.
+        G_in = Q_net_slab + evap_excess_energy
+        lam = surface_out.surface_conductance
+        if lam is not None:
+            G_shift = lam * (surface_out.surface_conductance_T_ref - T_soil_flat)
+            G_in = G_in + G_shift
+        T_soil_new, T_low_new = two_layer_soil_update(
+            T_soil_flat, T_low_flat, G_in, dt, C_soil, config.d_top, d_low,
+            config.k_soil, surface_conductance=0.0 if lam is None else lam)
+        if lam is not None:
+            sh_correction = lam * (T_soil_new - T_soil_flat) - G_shift
+    else:
+        # Excess (unrealised) latent flux warms the slab.
+        T_soil_new = T_soil_new + dt * evap_excess_energy / heat_cap_total
     # End-of-step bucket fraction, on the flat axis W_max lives on (carbon below).
     w_frac_new = jnp.clip(W_new / W_max, 0.0, 1.0)
 
@@ -604,6 +756,8 @@ def _step_land_canopy(
         return x.reshape(original_shape)
 
     T_soil_new   = _unflat(T_soil_new)
+    T_soil_low_new = (state.T_soil_low.replace(data=_unflat(T_low_new))
+                      if two_layer else None)
     W_new        = _unflat(W_new)
     snow_new     = _unflat(snow_new)
     snow_age_new = _unflat(snow_age_new)
@@ -623,6 +777,7 @@ def _step_land_canopy(
         snow_age=state.snow_age.replace(data=snow_age_new),
         runoff=runoff,
         TgC=TgC_new,
+        T_soil_low=T_soil_low_new,
     )
 
     # Post-step coupler-facing surface state (re-uses canopy-derived
@@ -639,6 +794,8 @@ def _step_land_canopy(
     response_z0            = _unflat(surface_out.z0)
     response_q_surface     = _unflat(surface_out.q_surface)
     response_shflx         = _unflat(surface_out.shflx)
+    if two_layer and surface_out.surface_conductance is not None:
+        response_shflx = response_shflx + _unflat(sh_correction)
     response_tau_x         = _unflat(surface_out.tau_x)
     response_tau_y         = _unflat(surface_out.tau_y)
     response_lw_up         = _unflat(surface_out.lw_up)
