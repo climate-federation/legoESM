@@ -33,17 +33,15 @@ from legoesm.ocean.eos import (
     compute_buoyancy_frequency,
 )
 from legoesm.ocean.vertical import (
-    OceanZStarCoordinate,
     create_ocean_z_star,
     compute_layer_thickness,
     compute_ocean_jacobian,
 )
-from legoesm.ocean.state import OceanState, OceanConfig
+from legoesm.ocean.state import OceanConfig
 from legoesm.ocean.init import rest_state_ocean, idealized_bathymetry
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import (
     ocean_baroclinic_tendencies_cdgrid,
-    _vertical_advection_ocean,
 )
 from legoesm.ocean.physics.mixing import vertical_diffusion
 from legoesm.ocean.dynamics.barotropic import barotropic_substeps
@@ -1463,6 +1461,235 @@ class TestLongRunConservation:
         T_ocean = jnp.where(mask_3d > 0.5, state.T.data, jnp.nan)
         assert float(jnp.nanmin(T_ocean)) > -5.0
         assert float(jnp.nanmax(T_ocean)) < 40.0
+
+    def test_heat_fixer_keeps_the_surface_heat_flux(self):
+        """A uniform 100 W/m^2 into the cube ocean for one step: with the
+        conservation fixer on, the ocean gains the same heat as with it off
+        (the fixer removes drift only, as the MPAS lane does).  Before the
+        fix the heat fixer reset the global heat to the previous step's
+        value, so the gain with the fixer on was ~0 and this fails."""
+        from legoesm.ocean.physics.combined import OceanPhysicsConfig
+        from legoesm.ocean.state import OceanSurfaceForcing
+        grid = create_cubed_sphere(8, gnomonic="ed")
+        z_coord = create_ocean_z_star(n_levels=6, H_max=4000.0)
+        state = rest_state_ocean(grid, z_coord, S_uniform=35.0, H_max=4000.0)
+        base = OceanPhysicsConfig()
+        physics = OceanPhysicsConfig(
+            surface_forcing=type(base.surface_forcing)(scheme="external"),
+            vertical_mixing=type(base.vertical_mixing)(scheme="none"),
+            lateral_mixing=type(base.lateral_mixing)(scheme="none"),
+            shortwave_penetration=None)
+        wet = (state.land_mask.data > 0.5).astype(state.T.data.dtype)
+        forcing = OceanSurfaceForcing(q_net=100.0 * wet)
+        gains = {}
+        # fp64 storage: an fp32 global heat sum (~1e19) cannot resolve a
+        # one-step gain of ~1e13
+        from legoesm.core.precision import (
+            PrecisionPolicy, get_policy, set_policy)
+        old = get_policy()
+        set_policy(PrecisionPolicy.fp64())
+        try:
+            state = jax.tree.map(
+                lambda x: x.astype(jnp.float64) if (
+                    isinstance(x, jax.Array)
+                    and jnp.issubdtype(x.dtype, jnp.floating)) else x, state)
+            for fixer in (False, True):
+                config = OceanConfig(physics=physics,
+                                     use_conservation_fixer=fixer)
+                model = OceanModel(grid, z_coord, config)
+                _, h0, _, _ = self._ocean_invariants(
+                    state, grid, z_coord, config)
+                out = model.step(state, 1800.0, surface_forcing=forcing)
+                _, h1, _, _ = self._ocean_invariants(
+                    out, grid, z_coord, config)
+                gains[fixer] = h1 - h0
+        finally:
+            set_policy(old)
+        from legoesm.ocean.eos import c_sw, rho_0
+        forced = float(1800.0 * jnp.sum(grid.area * 100.0 * wet)
+                       / (rho_0 * c_sw))
+        assert abs(gains[False] - forced) < 1e-6 * forced
+        assert abs(gains[True] - forced) < 1e-6 * forced
+
+    @pytest.mark.parametrize("rk3", [False, True])
+    def test_heat_fixer_keeps_surface_heat_and_removes_transport_drift(
+            self, rk3, monkeypatch):
+        """A moving ocean with a temperature gradient (transport heat drift
+        of tens to hundreds of W/m^2 equivalent at C8) under a uniform
+        100 W/m^2 and real salt flux: global heat/salt gains equal the
+        external exchanges, plus for heat the barotropic KE sinks' frictional
+        heat. Keeping the whole baroclinic change retains drift and fails
+        here; keeping nothing, or losing the frictional heat, fails too."""
+        from legoesm.ocean.physics.combined import OceanPhysicsConfig
+        from legoesm.ocean.state import OceanSurfaceForcing
+        from legoesm.core.precision import (
+            PrecisionPolicy, get_policy, set_policy)
+        from legoesm.ocean.dynamics import ocean_model
+        from legoesm.ocean.eos import c_sw, rho_0
+        grid = create_cubed_sphere(8, gnomonic="ed")
+        z_coord = create_ocean_z_star(n_levels=6, H_max=4000.0)
+        base = OceanPhysicsConfig()
+        physics = base._replace(
+            surface_forcing=type(base.surface_forcing)(scheme="external"))
+        old = get_policy()
+        set_policy(PrecisionPolicy.fp64())
+        try:
+            state = rest_state_ocean(grid, z_coord, S_uniform=35.0,
+                                     H_max=4000.0)
+            state = jax.tree.map(
+                lambda x: x.astype(jnp.float64) if (
+                    isinstance(x, jax.Array)
+                    and jnp.issubdtype(x.dtype, jnp.floating)) else x, state)
+            lat = jnp.asarray(grid.lat)[..., None]
+            lon = jnp.asarray(grid.lon)[..., None]
+            m3 = state.land_mask.data[..., None] * jnp.ones_like(state.T.data)
+            state = state._replace(
+                T=state.T.replace(data=(5.0 + 20.0 * jnp.cos(lat) ** 2
+                                        + 3.0 * jnp.sin(3.0 * lon)) * m3),
+                S=state.S.replace(data=(35.0 + 2.0 * jnp.sin(2.0 * lon)
+                                        * jnp.cos(lat)) * m3),
+                u=state.u.replace(
+                    data=0.3 * jnp.cos(lat) * jnp.sin(2.0 * lon) * m3),
+                v=state.v.replace(
+                    data=0.2 * jnp.sin(3.0 * lon) * jnp.cos(lat) * m3))
+            wet = (state.land_mask.data > 0.5).astype(jnp.float64)
+            salt_flux = 1.0e-4 * (1.0 + 0.5 * jnp.sin(grid.lon)) * wet
+            forcing = OceanSurfaceForcing(q_net=100.0 * wet,
+                                          salt_flux=salt_flux)
+            config = OceanConfig(physics=physics, use_conservation_fixer=True,
+                                 baroclinic_rk3=rk3)
+            model = OceanModel(grid, z_coord, config)
+            _, h0, salt0, _ = self._ocean_invariants(state, grid, z_coord, config)
+            out = model.step(state, 1800.0, surface_forcing=forcing)
+            _, h1, salt1, _ = self._ocean_invariants(out, grid, z_coord, config)
+            # Same step with the frictional heat left in heat_residual: T then
+            # holds the fixer's target alone, the residual the KE sinks' heat.
+            monkeypatch.setattr(ocean_model, "flush_heat_residual",
+                                lambda st, *args: st)
+            split = OceanModel(grid, z_coord, config).step(
+                state, 1800.0, surface_forcing=forcing)
+            _, h_split, _, _ = self._ocean_invariants(
+                split, grid, z_coord, config)
+            carried, friction = (
+                float(jnp.sum(grid.area * wet * st.heat_residual.data))
+                for st in (out, split))
+        finally:
+            set_policy(old)
+        forced = float(1800.0 * jnp.sum(grid.area * 100.0 * wet)
+                       / (rho_0 * c_sw))
+        print(f"moving heat rk3={rk3}: forced={forced:.17g} "
+              f"friction={friction:.17g} gain={h1 + carried - h0:.17g} K m3")
+        assert friction > 1e-5 * forced  # large enough for its loss to fail
+        assert abs((h_split - h0) - forced) < 1e-6 * forced
+        assert abs((h1 + carried - h0) - forced - friction) < 1e-6 * forced
+        forced_salt = float(1800.0 * jnp.sum(grid.area * salt_flux * wet)
+                            * 1.0e3 / rho_0)
+        salt_error = abs((salt1 - salt0) - forced_salt)
+        print(f"B33 moving rk3={rk3}: expected={forced_salt:.17g} "
+              f"actual={salt1 - salt0:.17g} residual={salt_error:.17g} PSU m3")
+        assert salt_error < 1e-6 * abs(forced_salt)
+        assert salt_error <= 32 * jnp.finfo(jnp.float64).eps * abs(salt0)
+
+    @pytest.mark.parametrize("rk3", [False, True])
+    @pytest.mark.parametrize("scheme", [
+        "freshwater_in", "freshwater_out", "salt_only", "prescribed",
+        "restoring", "combined", "flux_feedback",
+    ])
+    def test_salt_fixer_stage_weighted_surface_budget(self, rk3, scheme):
+        """Independent affine-source solution detects erased/stale salt targets.
+
+        Uniform all-wet ocean has no transport. For dS/dt=a*S+b, Euler's
+        increment is dt*(a*S+b); SSP-RK3 multiplies it by
+        1+a*dt/2+(a*dt)^2/6. This also distinguishes the prescribed m/s
+        evaporation sign from external kg/m2/s freshwater dilution.
+        """
+        from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+        from legoesm.ocean.eos import rho_0
+        from legoesm.ocean.physics.combined import OceanPhysicsConfig
+        from legoesm.ocean.physics.surface_forcing.config import (
+            FluxFeedbackConfig, PrescribedForcingConfig, RestoringConfig,
+            SurfaceForcingConfig,
+        )
+        from legoesm.ocean.state import OceanSurfaceForcing
+
+        old = get_policy()
+        set_policy(PrecisionPolicy.fp64())
+        try:
+            grid = create_cubed_sphere(8, gnomonic="ed")
+            zc = create_ocean_z_star(n_levels=6, H_max=4000.0)
+            state = rest_state_ocean(
+                grid, zc, H_max=4000.0, land_lat_threshold=90.0,
+                T_water_init_C=15.0, T_deep=15.0, S_uniform=35.0)
+            dt = 1800.0
+            h = compute_layer_thickness(state.eta.data, state.H_bathy.data, zc)
+            h_top = h[..., 0]
+            # A=dt*a, B=dt*b for the independent affine solution.
+            A, B = -0.1, 3.6
+            forcing = None
+            if scheme in ("freshwater_in", "freshwater_out", "salt_only"):
+                A = {"freshwater_in": -0.1, "freshwater_out": 0.1,
+                     "salt_only": 0.0}[scheme]
+                B = -0.5 if scheme == "freshwater_out" else 0.5
+                surface = SurfaceForcingConfig(scheme="external")
+                forcing = OceanSurfaceForcing(
+                    freshwater=-A * rho_0 * h_top / dt,
+                    salt_flux=B * rho_0 * h_top / (dt * 1.0e3))
+            elif scheme == "flux_feedback":
+                surface = SurfaceForcingConfig(
+                    scheme=scheme, flux_feedback=FluxFeedbackConfig(
+                        tau_restore_s=dt / 0.1, ice_mask=False))
+                forcing = OceanSurfaceForcing(S_restore_target=36.0)
+            else:
+                surface = SurfaceForcingConfig(
+                    scheme=scheme,
+                    prescribed=PrescribedForcingConfig(
+                        E_minus_P=float(0.1 * zc.dz_ref[0] / dt)),
+                    restoring=RestoringConfig(
+                        tau_S=dt / 0.1, S_star=36.0,
+                        T_profile="constant", T_star_eq=15.0))
+                if scheme == "prescribed":
+                    A, B = 0.1, 0.0
+                elif scheme == "combined":
+                    A, B = 0.0, 3.6
+            base = OceanPhysicsConfig()
+            physics = base._replace(
+                surface_forcing=surface, shortwave_penetration=None,
+                vertical_mixing=base.vertical_mixing._replace(scheme="none"),
+                lateral_mixing=base.lateral_mixing._replace(scheme="none"),
+                convection=base.convection._replace(scheme="none"))
+            config = OceanConfig(
+                A_h=0.0, K_h=0.0, A_v=0.0, K_v=0.0, hyperdiff_coeff=0.0,
+                physics=physics, use_conservation_fixer=True, baroclinic_rk3=rk3)
+            model = OceanModel(grid, zc, config)
+            _, _, salt0, _ = self._ocean_invariants(state, grid, zc, config)
+            out = model.step(state, dt, surface_forcing=forcing)
+            _, _, salt1, _ = self._ocean_invariants(out, grid, zc, config)
+            top_volume = jnp.sum(grid.area * state.land_mask.data * h_top)
+            factor = 1.0 + A / 2.0 + A**2 / 6.0 if rk3 else 1.0
+            expected = float(top_volume * (A * 35.0 + B) * factor)
+            error = abs((salt1 - salt0) - expected)
+            print(f"B33 affine {scheme} rk3={rk3}: expected={expected:.17g} "
+                  f"actual={salt1 - salt0:.17g} residual={error:.17g} PSU m3")
+            assert error < 1e-6 * abs(expected)
+            assert error <= 32 * jnp.finfo(jnp.float64).eps * abs(salt0)
+            # Virtual freshwater changes salt inventory, not water volume.
+            assert float(jnp.max(jnp.abs(out.eta.data))) < 1e-12
+            if scheme == "freshwater_in":
+                def salt_response(scale):
+                    sf = forcing._replace(salt_flux=forcing.salt_flux * scale)
+                    result = model.step(state, dt, surface_forcing=sf)
+                    hk = compute_layer_thickness(
+                        result.eta.data, result.H_bathy.data, zc)
+                    return jnp.sum(grid.area[..., None] * hk * result.S.data
+                                   * result.land_mask.data[..., None]) / top_volume
+
+                _, tangent = jax.jvp(salt_response, (jnp.array(1.0),),
+                                     (jnp.array(1.0),))
+                adjoint = jax.grad(salt_response)(jnp.array(1.0))
+                assert float(tangent) == pytest.approx(B * factor, rel=1e-10)
+                assert float(adjoint) == pytest.approx(B * factor, rel=1e-10)
+        finally:
+            set_policy(old)
 
     def test_longrun_stability_without_fixer(self):
         """50-step integration WITHOUT fixer: state should remain finite and bounded."""

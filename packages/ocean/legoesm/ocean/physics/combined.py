@@ -156,8 +156,13 @@ def make_ocean_physics(
     seos_cfg=None,
     eos_fn=None,
     epbl_shortwave=None,
+    surface_only: bool = False,
 ) -> Callable:
     """Create a combined ocean physics function.
+
+    ``surface_only=True`` keeps only the surface-forcing module and the
+    shortwave-penetration block: the heat the ocean takes from outside,
+    which a conservation fixer must keep.
 
     The returned function calls each enabled physics module and sums
     their tendencies.
@@ -239,8 +244,10 @@ def make_ocean_physics(
         lateral_fn = make_lateral_mixing_physics(
             config.lateral_mixing, constants_config=config.constants)
         fns.append(lateral_fn)
+    surface_fn = None
     if config.surface_forcing.scheme != "none":
-        fns.append(make_surface_forcing_physics(config.surface_forcing))
+        surface_fn = make_surface_forcing_physics(config.surface_forcing)
+        fns.append(surface_fn)
     # Physics-level bottom drag is deprecated — use the dynamics-level
     # ``bottom_drag_r`` field on the model config instead.  The dynamics
     # path applies drag in both the baroclinic PE and the barotropic
@@ -313,6 +320,10 @@ def make_ocean_physics(
     # default ``through_fct=False`` and therefore the exact former program.
     if config.mle is not None and not config.mle.through_fct:
         fns.append(_make_mle(config.mle, eos_fn=eos_fn))
+
+    if surface_only:
+        fns = [] if surface_fn is None else [surface_fn]
+        lateral_fn = None
 
     sw_config = config.shortwave_penetration
 
