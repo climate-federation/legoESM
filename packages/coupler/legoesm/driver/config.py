@@ -7253,6 +7253,11 @@ def prescribed_land_errors(cfg) -> list[str]:
         errs.append("prescribed land phase width must be finite and nonnegative [K]")
     if cfg.radiation == "none":
         errs.append("prescribed land needs radiation and an SST anchor")
+    if cfg.radiation == "ecrad_ifs":
+        errs.append(
+            "prescribed land refuses radiation='ecrad_ifs': it updates the "
+            "surface fluxes between full radiation calls, and the external "
+            "land energy account has no land share of those updates")
     if mode == "ts_lh" and cfg.ocean_flux_on_ocean_surface is True:
         errs.append("prescribed land latent-only mode refuses T_sfc_ocean (B55)")
     if not cfg.land_prescribed_flux_file:

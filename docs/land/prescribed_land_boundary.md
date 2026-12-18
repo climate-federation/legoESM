@@ -24,6 +24,8 @@ emissivity, the same blend is represented by its fourth-power equivalent
 surface temperature; other backends receive
 the radiating pair: water and ice at `sfc_emissivity` and `emissivity_ice`, land
 at `emissivity_land`, which is also the emission charged to the external account.
+`ecrad_ifs` is refused: it updates surface fluxes between full radiation calls,
+and the account has no land share of those updates.
 
 Prescribed latent heat converts to water with `surface_latent_heat`: L_s on
 frozen surfaces, L_v on liquid surfaces. **KNOWN DIFFERENCE:** frozen fraction

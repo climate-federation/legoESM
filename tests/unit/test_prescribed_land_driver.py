@@ -45,6 +45,7 @@ def _write_file(tmp_path):
 def _run(tmp_path, monkeypatch, name, **kw):
     """3 steps of the MPAS loop; returns (driver, [forcing dict per step])."""
     elevation = kw.pop("_elevation_m", 0.)
+    sst_sic = kw.pop("_sst_sic", None)
     def _half_land(self):
         n = self.grid.nCells
         from legoesm import constants
@@ -83,7 +84,10 @@ def _run(tmp_path, monkeypatch, name, **kw):
     monkeypatch.setattr(integration, "louis_turbulence", spy_kernel)
     driver = ModelDriver(cfg, output_dir=tmp_path / name)
     driver.setup()
+    if sst_sic is not None:
+        driver.get_sst_sic = lambda day: sst_sic
     seen = []
+    lw_net_received = []
     radiation_received = []
     step0 = driver.model.step
 
@@ -93,6 +97,7 @@ def _run(tmp_path, monkeypatch, name, **kw):
         result = step0(state, dt, *a, forcing=forcing, **k)
         sd = driver.model._sfc_diag
         radiation_received.append(tuple(np.asarray(sd[i].data) for i in (8,9)))
+        lw_net_received.append(np.asarray(sd[1].data))
         return result
 
     monkeypatch.setattr(driver.model, "step", _spy)
@@ -100,6 +105,7 @@ def _run(tmp_path, monkeypatch, name, **kw):
     jax.effects_barrier()
     driver._test_kernel_received = received
     driver._test_radiation_received = radiation_received
+    driver._test_lw_net_received = lw_net_received
     monkeypatch.undo()
     return driver, seen
 
@@ -322,25 +328,50 @@ def test_driver_fp64_water_budget_from_received_kernel(tmp_path, monkeypatch):
     print("DRIVER_FP64_ENERGY_RESIDUAL_W_M2", float(np.max(np.abs(energy_rate_residual))))
 
 
-def test_land_emissivity_is_shared_by_radiation_and_external_ledger(tmp_path, monkeypatch):
-    """Per-column radiation: water and ice emit as in the run without
-    prescribed land, land emits at emissivity_land, and the external reservoir
-    is charged that same emission."""
+
+def test_radiation_gets_the_area_sum_of_land_ice_and_water_emission(tmp_path, monkeypatch):
+    """Per-column radiation with prescribed land: the surface emission is the
+    area sum over land, sea ice and open water, each at its own emissivity and
+    temperature, and the external reservoir is charged the land's part."""
     from legoesm import constants
-    eps = dict(sfc_emissivity=0.98, emissivity_ice=0.90, emissivity_land=0.80)
-    drv, on = _run(tmp_path, monkeypatch, "rad_on", radiation="rrtmgp",
-                   land_prescribed_channels="ts_fluxes",
-                   land_prescribed_flux_file=_write_file(tmp_path), **eps)
-    _, off = _run(tmp_path, monkeypatch, "rad_off", radiation="rrtmgp", **eps)
-    f = np.asarray(drv._f_land)
-    for a, b in zip(on, off):
-        np.testing.assert_allclose(a["sfc_emissivity"], b["sfc_emissivity"], rtol=1e-6)
-        np.testing.assert_allclose(a["sfc_emissivity"][f == 1], 0.80, rtol=1e-6)
-        np.testing.assert_allclose(a["T_sfc_rad"][f == 1], _TS, rtol=1e-6)
-        np.testing.assert_allclose(a["T_sfc_rad"][f == 0], b["T_sfc_rad"][f == 0], rtol=1e-6)
-    assert np.ptp(on[0]["sfc_emissivity"][f == 0]) > 0.01   # some sea ice
-    want = sum(600.0 * f * (sw * (1 - _ALB)
-                            + 0.80 * (lw - constants.sigma_sb * _TS ** 4))
-               for sw, lw in drv._test_radiation_received)
-    np.testing.assert_allclose(np.asarray(drv._prescribed_land_budget)[4], want,
-                               rtol=1e-5, atol=1.0)
+    from legoesm.core.precision import get_policy, set_policy
+    e_w, e_i, e_l = 0.98, 0.90, 0.80
+    n = 642
+    sst = jnp.linspace(272.0, 303.0, n)
+    sic = jnp.resize(jnp.array([0.0, 1.0, 0.0, 0.6]), n)
+    policy = get_policy()
+    try:
+        drv, sent = _run(tmp_path, monkeypatch, "rad", radiation="rrtmgp",
+                         precision="fp64", _sst_sic=(sst, sic),
+                         land_prescribed_channels="ts_fluxes",
+                         land_prescribed_flux_file=_write_file(tmp_path),
+                         sfc_emissivity=e_w, emissivity_ice=e_i, emissivity_land=e_l)
+    finally:
+        set_policy(policy)
+    f, sst, sic = np.asarray(drv._f_land), np.asarray(sst), np.asarray(sic)
+    assert f.size == n and len(sent) == 3
+    sb, t_ice = constants.sigma_sb, drv.config.T_ice
+    want = sb * (f * e_l * _TS ** 4 + (1 - f) * (
+        sic * e_i * t_ice ** 4 + (1 - sic) * e_w * sst ** 4))
+    eps = f * e_l + (1 - f) * (sic * e_i + (1 - sic) * e_w)
+    ledger = 0.0
+    for forcing, (sw, lw), lw_net in zip(sent, drv._test_radiation_received,
+                                         drv._test_lw_net_received):
+        np.testing.assert_allclose(forcing["sfc_emissivity"], eps, rtol=1e-12)
+        np.testing.assert_allclose(
+            eps * sb * forcing["T_sfc_rad"] ** 4, want, rtol=1e-12)
+        # what the solver actually emitted: absorbed downwelling minus net
+        gap = (eps * lw - lw_net) / want - 1.0
+        print("SOLVER_EMISSION_RELATIVE_GAP", np.abs(gap).max())
+        assert np.abs(gap).max() < 1e-3
+        ledger = ledger + 600.0 * f * (sw * (1 - _ALB) + e_l * (lw - sb * _TS ** 4))
+    np.testing.assert_allclose(np.asarray(drv._prescribed_land_budget)[4], ledger,
+                               rtol=1e-10, atol=1e-6)
+
+
+def test_ecrad_ifs_is_refused_with_prescribed_land():
+    from legoesm.driver.config import prescribed_land_errors
+    cfg = ExperimentConfig(land_prescribed_channels="ts_fluxes", radiation="ecrad_ifs")
+    assert any("ecrad_ifs" in e for e in prescribed_land_errors(cfg))
+    assert not any("ecrad_ifs" in e for e in prescribed_land_errors(
+        cfg._replace(radiation="rrtmgp")))
