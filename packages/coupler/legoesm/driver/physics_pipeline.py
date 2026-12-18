@@ -4544,6 +4544,19 @@ def _zm_overrides(config):
     return out
 
 
+def require_convection_microphysics_budget(convection, microphysics):
+    """Keep the B17 combination refused until both #2850 budgets close.
+
+    Carrying ice alone does not establish frozen moist enthalpy closure or
+    water closure in weak convection. This static guard also covers callers
+    that provide q_i themselves, independently of registry construction.
+    """
+    if convection == "tiedtke" and microphysics == "sundqvist":
+        raise ValueError(
+            "Tiedtke + Sundqvist is refused pending current-path water and "
+            "fusion-heat budget closure (#2850; B17 / #2911).")
+
+
 def _resolve_convection(config):
     """Resolve convection kernel and config from ExperimentConfig.
 
@@ -4556,7 +4569,8 @@ def _resolve_convection(config):
     ``conv_prog_profile`` — see the trait-driven dispatch in
     ``physics_step_no_rad``.
 
-    One explicit exclusion: Bechtold with ``enable_stochastic=True``
+    Tiedtke + Sundqvist is refused pending water and fusion-heat budget
+    evidence (#2850; B17). Another exclusion: Bechtold with ``enable_stochastic=True``
     needs a per-segment PRNG-key carry that the unified driver does not
     thread (the AR1 state would also need a checkpoint slot).  The
     deterministic default (``enable_stochastic=False``) is bit-identical
@@ -4571,6 +4585,7 @@ def _resolve_convection(config):
         CONVECTION_REGISTRY, resolve_kernel,
     )
 
+    require_convection_microphysics_budget(config.convection, config.microphysics)
     scheme = config.convection
     _zm_set = _zm_overrides(config)
     if scheme == "none":
@@ -4845,7 +4860,8 @@ def moisture_registry_for(scheme_name: str, scheme_config=None,
     ice-detraining convection scheme (WRF Tiedtke) the registry is the warm
     trio plus q_i (slot [3], the full layout's prefix) so the detrained ice is
     carried and Sundqvist condenses / precipitates it (issue #2781); every
-    other combination is unchanged."""
+    other combination is unchanged. This combination is currently refused
+    pending water and fusion-heat budget evidence (#2850; B17)."""
     from legoesm.core.tracers import (
         TracerInfo, TracerRegistry, make_full_moisture_registry,
         make_moisture_registry)
@@ -4856,6 +4872,7 @@ def moisture_registry_for(scheme_name: str, scheme_config=None,
         return TracerRegistry(tracers=make_full_moisture_registry().tracers + (
             TracerInfo("cloud_fraction_ifs", "1", True, True,
                        "IFS prognostic cloud fraction"),))
+    require_convection_microphysics_budget(convection, scheme_name)
     warm = make_moisture_registry()
     need = required_microphysics_tracer_slots(scheme_name, scheme_config)
     if need > warm.n_tracers:

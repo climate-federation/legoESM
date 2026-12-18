@@ -274,37 +274,41 @@ def _budgets(out, f, sigma):
             dH, jnp.sum(jnp.abs(constants.c_pd * out.dT_dt) * dp_g, axis=-1))
 
 
-def test_registry_carries_q_i_only_for_sundqvist_with_tiedtke():
-    """The run's tracer set gains q_i (slot [3]) exactly when Sundqvist runs
-    with ice-detraining convection; that set is what the segment carry and
-    the restart file (dmtr_q_i) persist.  Fails if the carry is reverted."""
+def test_registry_refuses_sundqvist_with_tiedtke():
+    """B17: allocating q_i must not make the unclosed budgets runnable."""
     from legoesm.driver.physics_pipeline import moisture_registry_for
     warm = moisture_registry_for("sundqvist").names
-    ice = moisture_registry_for("sundqvist", convection="tiedtke").names
+    with pytest.raises(ValueError, match="budget closure"):
+        moisture_registry_for("sundqvist", convection="tiedtke")
     assert "q_i" not in warm
-    assert ice == (*warm, "q_i") and ice[3] == "q_i"
     for other in ("kain_fritsch", "sbm", None):
         assert moisture_registry_for("sundqvist", convection=other).names == warm
     assert (moisture_registry_for("kessler", convection="tiedtke").names
             == moisture_registry_for("kessler").names)
 
 
-def test_tiedtke_ice_reaches_the_carried_q_i_and_water_closes():
-    """RULE 0, x64: Tiedtke's detrained ice lands in the carried q_i and the
-    column's total water (v + c + r + i + surface precipitation) closes to
-    round-off in this deep, every-column-active case.  (Tiedtke's own water
-    leak in weak convection and its missing fusion heat are issue #2850.)
-    Without q_i the lane refuses rather than dropping the ice."""
-    grid, sigma, f = _tiedtke_setup()
-    pipe = _tiedtke_pipe(grid, sigma, "tiedtke", "sundqvist")
-    s3 = f["T"].shape
-    with pytest.raises(ValueError, match="carries no q_i"):
-        _tiedtke_step(pipe, f, None)
-    out = _tiedtke_step(pipe, f, jnp.zeros(s3))
-    assert float(jnp.min(jnp.max(out.dq_i_dt, axis=-1))) > 0.0, \
-        "a column's convective ice never reached q_i"
-    rw, scale, _, _ = _budgets(out, f, sigma)
-    assert float(jnp.max(jnp.abs(rw) / scale)) <= 1e-12
+def test_pipeline_refuses_sundqvist_with_tiedtke_before_step():
+    """B17: direct pipeline callers cannot bypass refusal by supplying q_i.
+
+    The previous deep-only water test discarded its enthalpy residual and
+    could not establish that the combination conserves water and energy.
+    Refuse at build, before either a warm or ice-carrying step can run.
+    """
+    grid, sigma, _ = _tiedtke_setup()
+    with pytest.raises(ValueError, match="budget closure"):
+        _tiedtke_pipe(grid, sigma, "tiedtke", "sundqvist")
+
+
+
+def test_driver_refuses_sundqvist_with_tiedtke(tmp_path):
+    """The production driver's registry call rejects before setup or stepping."""
+    from legoesm.driver.model_driver import ModelDriver
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="latlon", resolution=4, nlev=NLEV_T),
+        radiation="none", convection="tiedtke", microphysics="sundqvist",
+        turbulence="none", diurnal_cycle=False)
+    with pytest.raises(ValueError, match="budget closure"):
+        ModelDriver(cfg, output_dir=str(tmp_path))
 
 
 def test_sundqvist_carried_ice_closes_water_and_fusion_enthalpy():
