@@ -7,7 +7,7 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=240G
 #SBATCH --constraint=a100_80
-#SBATCH --time=04:00:00
+#SBATCH --time=12:00:00
 #SBATCH --output=/scratch/b/b381103/oceanwb/logs/%x_%j.out
 set -euo pipefail
 REPO=/scratch/b/b381103/oceanwb/wt_energy
@@ -39,7 +39,7 @@ nvidia-smi --query-gpu=name,memory.total --format=csv
 /work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python -u scripts/run/train_ocean_wb_physics.py \
   --store "$W/oras5_l75_cons" --clim-dir "$W/climatology_cons" \
   --era5-store "$W/era5_daily" --out "$OUT" --forcing bulk --dz-file "$OUT/dz.txt" \
-  --days 6 --n-samples 4 --epochs 0 --stat-epochs 1 --first-year 1993 --last-year 2017 \
+  --days 6 --n-samples 4 --epochs 0 --stat-epochs 8 --first-year 1993 --last-year 2017 \
   --seed 0 --lr 0.01 --warmup 10 --ema-decay 0.99 --dt 1800 --gate-grad-samples 0 \
   --stat-members 4 --stat-spinup-days 0 --stat-window-days 10 --stat-ic-noise-K 0.001 \
   --tbptt-days 0 --resume-history "$OUT/start_ema.jsonl" --energy-stage2

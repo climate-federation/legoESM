@@ -78,10 +78,11 @@ GEOMETRIC_TRAINABLE: tuple[OceanParamSpec, ...] = (
 # for B_h, C_smag_lap, K_h, bottom_drag_r and bottom_drag_bg_velocity.
 LATLON_DYNAMICS_TRAINABLE: tuple[OceanParamSpec, ...] = (
     # Laplacian momentum viscosity [m2/s]; upper 2.5x the deck value (judgement).
-    # Lower 1e5 (vote 3-0, 2026-12-17): with the run-5 knobs a 10-day bulk-forced
-    # run goes NaN on day 8 at A_h 2.7e4 (equatorial surface jet 18 m/s on day 7),
-    # peaks at 26 m/s at 4e4 and 3.2 m/s at 6e4, and stays <= 1.8 m/s at 1e5.
-    OceanParamSpec(ParamConstraint("A_h", 1e5, 5e5, "sigmoid"),
+    # Lower 2.5e4 (vote 3-0, 2026-12-18) is valid ONLY with the trainer's 4x
+    # equatorial boost (EQ_VISC_TRAIN): the equator then keeps >= 1e5, the lowest
+    # uniform value that stayed finite over 10 days on all 5 tested dates (6e4
+    # peaks at 3.2 m/s, 4e4 at 26 m/s, 2.7e4 goes NaN on day 8).
+    OceanParamSpec(ParamConstraint("A_h", 2.5e4, 5e5, "sigmoid"),
                    log_space=True, default=2e5),
     # biharmonic momentum viscosity [m4/s]; Griffies & Hallberg (2000)
     # grid-Reynolds scaling ~1e12-1e13 at 1 deg (upper); lower judgement

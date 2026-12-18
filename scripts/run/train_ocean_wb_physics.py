@@ -47,6 +47,11 @@ KPP_TRAIN_WIDTHS = {"bl_edge_width": 0.3, "conv_n2_width": 4e-6, "zeta_join_widt
 FD_GATE_EPS = (1e-5, 1e-6)   # both must agree: 1e-4 is finite-difference truncation noise for A_v
 KPP_TRAIN_ARGV = [*(f"--kpp-{k.replace('_', '-')}={v}" for k, v in KPP_TRAIN_WIDTHS.items()),
                   "--kpp-crossing-linear-interp"]
+# Equatorial A_h multiplier 1 + 3 exp(-(lat/5deg)^2).  The trainer's A_h lower bound relies on it:
+# without it run-5's A_h 2.72e4 goes NaN on day 8 from 1999-09-27; with it 5 of 5 dates are finite.
+EQ_VISC_TRAIN = {"A_h_eq_boost": 4.0, "A_h_eq_sigma_deg": 5.0}
+EQ_VISC_TRAIN_ARGV = [f"--A-h-eq-boost={EQ_VISC_TRAIN['A_h_eq_boost']}",
+                      f"--A-h-eq-sigma={EQ_VISC_TRAIN['A_h_eq_sigma_deg']}"]
 
 
 def wall_call(phase, call, **metadata):
@@ -149,11 +154,11 @@ def parse_args(argv=None):
                     or (a.first_year, a.last_year) != (2018, 2022)
                     or (a.energy_eval_arm != "before" and not a.energy_before_dir)):
                 p.error("energy eval requires manifest/training dir, 32 held-out dates, no training")
-        elif (a.epochs != 0 or a.stat_epochs != 1 or a.n_samples != 4
+        elif (a.epochs != 0 or a.stat_epochs != 8 or a.n_samples != 4
               or (a.first_year, a.last_year) != (1993, 2017)
               or a.lr != 0.01 or a.warmup != 10 or a.ema_decay != 0.99
               or not (a.resume_history or a.resume_checkpoint)):
-            p.error("energy stage2 requires the preregistered one-epoch/four-sample pilot")
+            p.error("energy stage2 requires the preregistered eight-epoch/four-sample run")
     elif any((a.energy_eval_manifest, a.energy_training_dir, a.energy_before_dir)):
         p.error("energy evaluation paths require --energy-eval-arm")
     if os.environ.get("OWB_ENERGY_PROBE"):
@@ -1176,7 +1181,7 @@ def main(argv=None):
                  "--no-conservation-fixer",
                  # Smooth KPP switches (RULE 5) at the widths the six-case AD/FD check passed
                  # with; the KPP defaults are the hard switches, whose gradients are erratic.
-                 *KPP_TRAIN_ARGV,
+                 *KPP_TRAIN_ARGV, *EQ_VISC_TRAIN_ARGV,
                  "--output", str(a.out / "omip_setup")]
     import os
     extra = os.environ.get("OWB_EXTRA_OMIP_ARGV", "").split()   # PROBE ONLY: overrides the argv above
@@ -1218,6 +1223,9 @@ def main(argv=None):
     argv_omip += ["--face-wall-file", str(wall_file)]
     profile_marks["geometry_and_input_io_s"] = time.perf_counter() - profile_started
     model, state0, grid, z_coord, dt_run = capture_model(argv_omip)
+    eq_visc = {k: getattr(model.config.lateral_viscosity, k) for k in EQ_VISC_TRAIN}
+    if eq_visc != EQ_VISC_TRAIN and not extra:
+        raise ValueError(f"model equatorial viscosity {eq_visc} is not the trainer's {EQ_VISC_TRAIN}")
     assert not model.config.use_conservation_fixer, "OceanBench trains with the global fixer off"
     assert float(dt_run) == a.dt, dt_run
     O.check_levels(a.store, z_coord.z_full_ref)

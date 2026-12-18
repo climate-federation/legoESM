@@ -178,3 +178,21 @@ this stop. CPU tests and planted-violation/revert checks are prepared but
 UNEXECUTED pending release of the pre-sbatch gate; syntax checks are not a
 numerical validation receipt. Physics, conserved exchanges/budgets, solver and
 production defaults are unchanged. Stage-2 scientific outcomes remain UNMEASURED.
+
+## Amendment 2026-12-18: longer run with an equatorial viscosity boost
+
+The user approved energy-score training with horizontal viscosity raised near
+the equator (A_h x (1 + 3 exp(-(lat/5 deg)^2)), existing model option), about
+16 GPU-h including held-out scoring before and after. Votes 3-0 (author, GLM,
+codex): start and lower bound are run-5 EMA (A_h 2.72e4) and 2.5e4, so the
+equator keeps >= 1e5; the boost is a trainer constant, checked on the built
+model; 8 epochs instead of 10, because 10 exceed the 12 h job limit and a
+resume would exceed the approved cost (estimate 10.8 h training + 3.3 h
+scoring). Arms: `before` and `final`; EMA is not scored. Everything else in
+the stage 2 contract is unchanged.
+
+Evidence (10-day windows, member 0): without the boost 1999-09-27 goes NaN on
+day 8 and 4 other dates stay finite; with it all 5 are finite (peak |u| <= 1.8
+m/s). Stability benefit is therefore shown on one date only. Six-day loss on
+the 16 run-6 training dates: 0.1520 without the boost, 0.1595 with it, 0.1783
+for uniform 1.2e5 (jobs 29857234-37, 29857264-67, 29857285-87).

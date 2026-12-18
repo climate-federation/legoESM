@@ -290,6 +290,22 @@ def test_trainer_kpp_flags_reach_the_kpp_config():
     assert kpp.crossing_linear_interp
 
 
+def test_trainer_equatorial_viscosity_reaches_run_omip_and_covers_the_lower_bound():
+    """The low A_h bound is only safe with the equatorial boost: the equator must keep >= 1e5."""
+    import ast, inspect, json
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    from scripts.run import run_omip
+    args = run_omip.parse_args(["--grid", "latlon", *T.EQ_VISC_TRAIN_ARGV])
+    assert {"A_h_eq_boost": args.A_h_eq_boost, "A_h_eq_sigma_deg": args.A_h_eq_sigma} == T.EQ_VISC_TRAIN
+    main_names = {n.id for n in ast.walk(ast.parse(inspect.getsource(T.main))) if isinstance(n, ast.Name)}
+    assert "EQ_VISC_TRAIN_ARGV" in main_names
+    a_h = next(s.constraint for s in LATLON_DYNAMICS_TRAINABLE if s.constraint.name == "A_h")
+    assert a_h.min_val * T.EQ_VISC_TRAIN["A_h_eq_boost"] >= 1e5
+    start = json.loads((T.REPO / "scripts/cluster/ocean_wb/energy_start_ema.jsonl").read_text())
+    for k in ("params", "ema_params"):
+        TrainableOceanParams.from_values(start[k], LATLON_DYNAMICS_TRAINABLE)
+
+
 def test_resume_history_round_trips_the_last_row(tmp_path):
     """--resume-history restarts from the last row's physical values exactly."""
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
@@ -780,8 +796,8 @@ def test_from_values_refuses_a_value_outside_its_range_instead_of_clamping():
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
     row = {s.constraint.name: s.default for s in LATLON_DYNAMICS_TRAINABLE}
     TrainableOceanParams.from_values(row, LATLON_DYNAMICS_TRAINABLE)
-    with pytest.raises(ValueError, match="A_h=27222.9"):
-        TrainableOceanParams.from_values(dict(row, A_h=27222.9), LATLON_DYNAMICS_TRAINABLE)
+    with pytest.raises(ValueError, match="A_h=24999"):
+        TrainableOceanParams.from_values(dict(row, A_h=24999.0), LATLON_DYNAMICS_TRAINABLE)
 
 
 def test_energy_access_gate_all_samples_nonzero_and_first_update_cache():
@@ -937,9 +953,9 @@ def test_energy_eval_is_terminal_and_stat_gate_precedes_update():
 
 def test_energy_pilot_cli_requires_exact_registered_configuration(monkeypatch):
     base=['--store','s','--out','o','--forcing','bulk','--days','6','--epochs','0',
-          '--stat-epochs','1','--energy-stage2','--resume-history','h']
+          '--stat-epochs','8','--energy-stage2','--resume-history','h']
     assert T.parse_args(base).energy_stage2
-    for extra in (['--stat-members','3'],['--n-samples','3'],['--stat-window-days','9'],
+    for extra in (['--stat-epochs','1'],['--stat-members','3'],['--n-samples','3'],['--stat-window-days','9'],
                   ['--gate-grad-samples','1'],['--lr','.02']):
         with pytest.raises(SystemExit): T.parse_args(base+extra)
     monkeypatch.setenv('OWB_GRAD_ONLY','1')
