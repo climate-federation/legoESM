@@ -7047,6 +7047,39 @@ def test_clubb_mf_alphturb_flag_reaches_the_clubb_config():
             ExperimentConfig()._replace(clubb_mf_alphturb=edge, clubb_mf=True).validate_strict()
         except ValueError as e:
             assert "clubb_mf_alphturb" not in str(e)
+def test_physics_module_checkpoint_flag_flows_to_config():
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    off = build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--no-physics-module-checkpoint"]), parser))
+    assert on.physics_module_checkpoint is True
+    assert off.physics_module_checkpoint is False
+    # a quoted YAML "false" reaches the config as a str (truthy); refuse it
+    with pytest.raises(ValueError, match="physics_module_checkpoint must be a bool"):
+        on._replace(physics_module_checkpoint="false").validate_strict()
+
+
+def test_mpas_rrtmgp_fp32_flag_flows_to_config():
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    off = build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--no-mpas-rrtmgp-fp32"]), parser))
+    assert on.mpas_rrtmgp_fp32 is True
+    assert off.mpas_rrtmgp_fp32 is False
+    with pytest.raises(ValueError, match="mpas_rrtmgp_fp32 must be a bool"):
+        on._replace(mpas_rrtmgp_fp32="false").validate_strict()
+
+
+def test_batched_gradient_switches_are_appended_last():
+    """The two switches sit at the end of ExperimentConfig, so positional
+    construction of every field before them is unchanged."""
+    from legoesm.driver.config import ExperimentConfig
+    assert ExperimentConfig._fields[-2:] == ("physics_module_checkpoint",
+                                             "mpas_rrtmgp_fp32")
+
+
 
 
 def test_mpas_ps_hyperdiff_scale_cli_round_trip_and_validation():
@@ -7236,6 +7269,31 @@ def test_physics_gradient_refuses_the_lossy_legacy_export():
         parser.parse_args(["--dataset", "analytical"]), parser))
     with pytest.raises(ValueError, match="physics_gradient"):
         cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_latlon_default_convection_is_kain_fritsch():
+    """#2781: a lat-lon run nobody picked convection for gets kain_fritsch
+    (Tiedtke, the global default, needs pure sigma); an explicit flag, a
+    config-file key, other grids and argv=None callers are untouched."""
+    from scripts.run.run_amip import LATLON_DEFAULT_CONVECTION
+
+    def conv(argv, pass_argv=True, config_keys=None):
+        p = build_arg_parser()
+        a = p.parse_args(argv)
+        if config_keys is not None:
+            a._config_keys = frozenset(config_keys)
+        return _postprocess_args(a, p, argv if pass_argv else None).convection
+
+    assert LATLON_DEFAULT_CONVECTION == "kain_fritsch"
+    assert conv(["--grid-type", "latlon"]) == "kain_fritsch"
+    assert conv(["--grid-type", "latlon", "--convection", "tiedtke"]) == "tiedtke"
+    assert conv(["--grid-type", "latlon", "--convection=sbm"]) == "sbm"
+    # argparse abbreviations are explicit choices too (codex r1)
+    assert conv(["--grid-type", "latlon", "--convectio", "sbm"]) == "sbm"
+    assert conv(["--grid-type", "latlon", "--convectio=tiedtke"]) == "tiedtke"
+    assert conv(["--grid-type", "latlon"], config_keys={"convection"}) == "tiedtke"
+    assert conv(["--grid-type", "latlon"], pass_argv=False) == "tiedtke"
+    assert conv(["--grid-type", "cubed_sphere"]) == "tiedtke"
 
 
 def test_minor_halogen_flags_reach_rrtmgp():

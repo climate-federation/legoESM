@@ -37,6 +37,7 @@ Example
 
 from __future__ import annotations
 
+import functools
 from typing import Callable, NamedTuple
 
 import jax
@@ -145,6 +146,12 @@ class PhysicsConfig(NamedTuple):
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
     # Derivative treatment of the physics (gradient.py); default = exact.
     gradient: PhysicsGradientConfig = PhysicsGradientConfig()
+    # Hydrostatic combined physics (the hydrostatic and MPAS lanes): each
+    # module call under jax.checkpoint (reverse mode stores the module's
+    # inputs and recomputes it -- one extra module forward per gradient step,
+    # a fraction of the residual memory).  Forward values are the same either
+    # way.  The spectral and nonhydrostatic builders do not read it.
+    module_checkpoint: bool = True
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -203,6 +210,7 @@ def make_physics(
     surface_bulk_coeffs="default",
     momentum_rows: bool = False,
     cam6_activation=None,
+    cam6_radiation_aerosol=None,
     mynn_initflag=None,
     cirrus_aerosol=None,
     five=None,
@@ -422,6 +430,8 @@ def make_physics(
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
     if five is not None and five.enabled:
+        if cam6_radiation_aerosol is not None:
+            raise ValueError("FIVE is not built with CAM's prescribed radiation aerosol")
         # Refused before the host build (votes: GLM/Claude refuse, codex allow).
         if config.convection.zhang_mcfarlane.positivity_after_zm:
             raise ValueError("FIVE is not built with positivity_after_zm (the fine "
@@ -439,6 +449,8 @@ def make_physics(
         # stops: its fine-grid carry and condensate would bypass them.
         require_default_gradient(config.gradient, "FIVE (the fine-grid wrapper sits "
                                  "outside the gradient stops)")
+    if cam6_radiation_aerosol is not None and model_type != "mpas":
+        raise ValueError("CAM prescribed aerosol for radiation is wired on the MPAS / column lane only")
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
@@ -468,6 +480,7 @@ def make_physics(
             surface_bulk_coeffs=surface_bulk_coeffs,
             cam6_activation=cam6_activation,
             mynn_initflag=mynn_initflag,
+            cam6_radiation_aerosol=cam6_radiation_aerosol,
             cirrus_aerosol=cirrus_aerosol,
             momentum_rows=momentum_rows)
     else:
@@ -798,6 +811,29 @@ def _with_physics_cache(physics_fn, n_steps=1):
     return _copy_physics_fn_attrs(cached_physics_fn, physics_fn)
 
 
+def _remat_module(fn):
+    """``fn`` (a module's ``(state, grid, sigma_coord, **kw)`` call) under
+    ``jax.checkpoint``: reverse mode stores the module's inputs and recomputes
+    it, so one physics call's gradient holds one module's residuals at a time
+    instead of every module's.  Forward-only lowering inlines the same
+    operations (no barrier: ``differentiated=False``).  The mesh and vertical
+    coordinate are closed over (not JAX arrays), and so is every keyword leaf
+    that is not an array (a Python flag, a callable, a string in a forcing
+    dict): only array leaves pass through ``jax.checkpoint``, so a module
+    that branches in Python on such a leaf still can.  The module markers
+    (``_wants_forcing`` ...) are kept."""
+    import equinox as eqx
+
+    @functools.wraps(fn)
+    def call(state, grid, sigma_coord, **kw):
+        arrays, static = eqx.partition(kw, eqx.is_array)
+
+        def body(s, a):
+            return fn(s, grid, sigma_coord, **eqx.combine(a, static))
+        return jax.checkpoint(body)(state, arrays)
+    return call
+
+
 def held_physics_variant(physics_fn):
     """The held-physics step: ``PhysicsState.held_physics`` with the STATE
     tendencies zeroed (the whole physics increment was applied on the physics
@@ -869,6 +905,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                cld_macmic_num_steps: int = 1,
                                surface_bulk_coeffs=None,
                                cam6_activation=None,
+                               cam6_radiation_aerosol=None,
                                mynn_initflag=None,
                                convection_override=None,
                                cirrus_aerosol=None,
@@ -998,6 +1035,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     "cloud_fraction_ifs"
                     if config.microphysics.scheme == "ifs_cloudsc" else None),
                 condensate_slots=condensate_mass_slots(config.microphysics.scheme),
+                cam6_radiation_aerosol=cam6_radiation_aerosol,
                 # ecRad: the held-radiation variant runs RADHEATN on the
                 # carry instead of re-adding a held heating (votes L4a/S4a)
                 ecrad_ifs_full_call=need_rad,
@@ -1274,6 +1312,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         """
         phys_updates = {}
         fn0, accepts_ps, field_name = fns[0]
+        if config.module_checkpoint:
+            fn0 = _remat_module(fn0)
         if accepts_ps:
             if getattr(fn0, "_wants_forcing", False):
                 first, field_val = fn0(state, grid, sigma_coord,
@@ -1382,6 +1422,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 combined_tracer_tends[k] = v.data
 
         for _i_mod, (fn, accepts_ps, field_name) in enumerate(fns[1:], start=1):
+            if config.module_checkpoint:
+                fn = _remat_module(fn)
             if accepts_ps:
                 if getattr(fn, "_wants_forcing", False):
                     t, field_val = fn(state, grid, sigma_coord,
@@ -1855,6 +1897,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     physics_fn = wrap_physics_fn(physics_fn, _grad)
     if physics_cadence == "write":
         physics_fn = _with_physics_cache(physics_fn, physics_cadence_steps)
+    # Host-side batching must compare the policy the closure actually uses,
+    # including after a rebuild with a stale exported PhysicsConfig.
+    physics_fn.physics_gradient_config = _grad
     return physics_fn
 
 

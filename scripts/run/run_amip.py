@@ -715,6 +715,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="mpas_sponge_del2_top_factor",
                         help="top-layer del2 viscosity multiplier of the sponge, ramping "
                              "geometrically to 1 below the sponge layers (1.0 = off)")
+    parser.add_argument("--mpas-sponge-del2-base-scale", type=float, default=None,
+                        dest="mpas_sponge_del2_base_scale",
+                        help="give the MPAS top sponge its own base del2 coefficient, "
+                             "scale * 3e-3 * dx^2/dt (same formula as --a-h-scale): the "
+                             "sponge layers get base x profile, so --a-h-scale 0 is allowed. "
+                             "Equal to the a_h_scale of a run = that run's sponge (0 = off)")
     parser.add_argument("--mpas-div-damp4-scale", type=float, default=None,
                         dest="mpas_div_damp4_scale",
                         help="Divergence-SELECTIVE biharmonic damping on the MPAS "
@@ -904,6 +910,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "smaller compiled footprint / faster cold compile for "
                              "FORWARD/inference runs (relieves the MPAS/L5 XLA compile "
                              "wall). Keep True for reverse-mode AD / training.")
+    parser.add_argument("--no-physics-module-checkpoint",
+                        dest="physics_module_checkpoint",
+                        action="store_false",
+                        default=_EXPERIMENT_DEFAULTS.physics_module_checkpoint,
+                        help="Disable jax.checkpoint around each physics "
+                             "module call (hydrostatic and MPAS lanes; the "
+                             "spectral lane does not read it).  True (default) "
+                             "= reverse mode recomputes each module instead of "
+                             "storing its intermediates (gradient memory); "
+                             "forward values are identical either way.  False "
+                             "= faster gradients where memory is not the limit.")
+    parser.add_argument("--no-mpas-rrtmgp-fp32",
+                        dest="mpas_rrtmgp_fp32",
+                        action="store_false",
+                        default=_EXPERIMENT_DEFAULTS.mpas_rrtmgp_fp32,
+                        help="MPAS lane: solve RRTMGP in fp64 instead of fp32 "
+                             "(default fp32, ~2x faster forward; fp64 for "
+                             "gradient runs).  Other lanes already use the "
+                             "run precision.")
     parser.add_argument("--radiation-column-chunk", type=int,
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_column_chunk_size,
                         help="RRTMGP column-chunk block size (0 = off). >0 maps "
@@ -918,6 +943,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
+    parser.add_argument("--rrtmgp-aerosol-delta-scaling", action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
+                        help="Delta-scale the shortwave aerosol optics (grey "
+                             "and volcanic, f = g^2 per component) before "
+                             "mixing with gas and cloud, as the clouds are. "
+                             "CAM6 RRTMG scales the Rayleigh+aerosol mixture "
+                             "instead (known difference).")
     parser.add_argument("--rrtmgp-mitchell-ice-file", default="")
     parser.add_argument("--rrtmgp-ice-optics", choices=("rrtmgp", "cam6_mitchell"),
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_optics,
@@ -2883,6 +2915,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 prognostic droplet number with CAM6 "
                              "prescribed-aerosol activation (MPAS lane). "
                              "Needs --cam6-aerosol-dir.")
+    parser.add_argument("--morrison-mg2-snow-accretes-ice",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_snow_accretes_ice"],
+                        dest="morrison_mg2_snow_accretes_ice",
+                        help="CAM6 MG2 accrete_cloud_ice_snow: snow collects "
+                             "cloud ice (prai/nprai). Read only in the CAM6 MG2 "
+                             "mode (in-cloud warm rain + prognostic snow "
+                             "number). Default on; --no-morrison-mg2-snow-accretes-ice "
+                             "disables this transfer.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -2934,6 +2976,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="cirrus_aerosol_file",
                         help="npz of a CAM prescribed MAM3 aerosol climatology mapped "
                              "onto the run's cells, read by cam6_liu_penner.")
+    _cra_help = ("CAM's prescribed aerosol as the radiation solver's aerosol "
+                 "(rrtmgp, MPAS lane; replaces the external aerosol there): ")
+    for _n, _kw in (
+            ("bulk_file", dict(type=str, help=_cra_help + "CAM bulk aerosol climatology file (13 species).")),
+            ("strat_file", dict(type=str, help=_cra_help + "CAM zonal-mean three-mode stratospheric sulfate file.")),
+            ("strat_cyclic", dict(action=argparse.BooleanOptionalAction,
+                                  help=_cra_help + "read the stratospheric file as a cyclic year (else serial).")),
+            ("strat_use_chemtrop", dict(action=argparse.BooleanOptionalAction,
+                                        help=_cra_help + "CAM prescribed_strataero_use_chemtrop.")),
+            ("strat_cut_width_pa", dict(type=float, help=_cra_help + "smooth width of the tropopause cut [Pa]; 0 = CAM.")),
+            ("physprops_dir", dict(type=str, help=_cra_help + "CESM inputdata atm/cam/physprops directory.")),
+            ("delta_scale", dict(action=argparse.BooleanOptionalAction,
+                                 help=_cra_help + "delta-scale the aerosol with CAM's forward-scattering term.")),
+            ("rh_cap_width", dict(type=float, help=_cra_help + "smooth width of CAM's min(q/qs, 1); 0 = CAM."))):
+        parser.add_argument("--cam6-radiation-aerosol-" + _n.replace("_", "-"),
+                            dest="cam6_radiation_aerosol_" + _n,
+                            default=ExperimentConfig._field_defaults["cam6_radiation_aerosol_" + _n], **_kw)
     parser.add_argument("--morrison-flavor", choices=["mg", "sam"],
                         default="mg", dest="morrison_flavor",
                         help="Morrison parameter flavor: 'mg' (E3SM/CESM "
@@ -3544,6 +3603,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
                                      if args.mpas_sponge_del2_top_layers is not None else 0),
         mpas_sponge_del2_top_factor=(args.mpas_sponge_del2_top_factor
                                      if args.mpas_sponge_del2_top_factor is not None else 1.0),
+        mpas_sponge_del2_base_scale=(args.mpas_sponge_del2_base_scale
+                                     if args.mpas_sponge_del2_base_scale is not None else 0.0),
         mpas_div_damp4_scale=(args.mpas_div_damp4_scale
                               if args.mpas_div_damp4_scale is not None else 0.0),
         mpas_ps_hyperdiff_scale=(
@@ -3645,8 +3706,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_use_scan=args.rrtmgp_use_scan,
         rrtmgp_gpoint_batch_size=args.rrtmgp_gpoint_batch_size,
         rrtmgp_gpoint_checkpoint=args.rrtmgp_gpoint_checkpoint,
+        physics_module_checkpoint=args.physics_module_checkpoint,
+        mpas_rrtmgp_fp32=args.mpas_rrtmgp_fp32,
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
+        rrtmgp_aerosol_delta_scaling=args.rrtmgp_aerosol_delta_scaling,
         rrtmgp_gas_tables=args.rrtmgp_gas_tables,
         rrtmgp_ice_optics=args.rrtmgp_ice_optics,
         rrtmgp_mitchell_ice_file=args.rrtmgp_mitchell_ice_file,
@@ -3886,12 +3950,14 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_prognostic_droplet_number=args.morrison_prognostic_droplet_number,
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
+        morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
         cam6_aerosol_dir=args.cam6_aerosol_dir,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
+        **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,
@@ -4057,6 +4123,51 @@ _SPECTRAL_PROGNOSTIC_CONVECTION = frozenset({
     "edmf", "emanuel"})
 
 
+# Lat-lon AMIP default convection (issue #2781, vote author/GLM kain_fritsch,
+# codex sbm): the global default WRF Tiedtke needs a pure-sigma omega, so the
+# lat-lon lane on its default hybrid coordinate could not start.
+LATLON_DEFAULT_CONVECTION = "kain_fritsch"
+
+
+def _convection_given_on_cli(parser: argparse.ArgumentParser, argv) -> bool:
+    """True iff ``argv`` sets --convection, resolved by argparse itself (so an
+    abbreviation such as ``--convec sbm`` counts): re-parse with the option's
+    default suppressed and see whether it lands in the namespace."""
+    saved = parser.get_default("convection")
+    parser.set_defaults(convection=argparse.SUPPRESS)
+    try:
+        ns, _ = parser.parse_known_args(list(argv))
+    finally:
+        parser.set_defaults(convection=saved)
+    # set_defaults also files the SUPPRESS sentinel itself as a namespace
+    # default, so "not given" shows up as the sentinel, not as absence.
+    return getattr(ns, "convection", argparse.SUPPRESS) != argparse.SUPPRESS
+
+
+def _apply_latlon_convection_default(args: argparse.Namespace, argv,
+                                     parser: argparse.ArgumentParser):
+    """Lat-lon runs whose convection was chosen by nobody (no ``--convection``
+    flag in ``argv``, no ``convection:`` key in a ``--config`` file) get
+    ``LATLON_DEFAULT_CONVECTION`` instead of the parser's global default.
+    ``argv=None`` (a caller that did not pass the command line) is left
+    untouched."""
+    from legoesm.driver.config import normalize_grid_type
+    if getattr(args, "grid_type", None) is None or normalize_grid_type(
+            args.grid_type) != "latlon":
+        return args
+    if argv is None:      # caller gave no argv: cannot tell who chose it
+        return args
+    if _convection_given_on_cli(parser, argv):
+        return args
+    if "convection" in getattr(args, "_config_keys", frozenset()):
+        return args
+    print(f"[run_amip] lat-lon default convection -> "
+          f"'{LATLON_DEFAULT_CONVECTION}' (pass --convection to override).",
+          flush=True)
+    args.convection = LATLON_DEFAULT_CONVECTION
+    return args
+
+
 def _apply_spectral_scheme_fallback(args: argparse.Namespace, argv,
                                     parser: argparse.ArgumentParser | None = None
                                     ) -> argparse.Namespace:
@@ -4129,6 +4240,8 @@ def _apply_spectral_scheme_fallback(args: argparse.Namespace, argv,
 
 def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser,
                       argv: list[str] | None = None) -> argparse.Namespace:
+    # before any check that reads args.convection
+    _apply_latlon_convection_default(args, argv, parser)
     if not args.subgrid_orography_file:
         args.subgrid_orography_file = args.default_subgrid_orography_file
     # Auto-detect MPI environment.
