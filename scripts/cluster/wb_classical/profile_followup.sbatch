@@ -33,6 +33,28 @@ sha256sum "$WT/scripts/bench/profile_wb_classical.py" config/wb/campaign/spectra
 set_dump() {
   export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo_$1 --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
 }
+nsys_checked() {
+  local arm=$1
+  shift
+  "$NSYS" profile "$@" 2>&1 | tee "$OUT/${arm}_collector.log"
+  "$PY" - "$OUT/${arm}_collector.log" "$OUT/${arm}_trace.nsys-rep" <<'PY'
+import hashlib,re,sys
+from pathlib import Path
+def rejected(text):
+    return bool(re.search(
+        r'targetprofilingfailed|arrow.{0,200}(?:capacity|overflow)|'
+        r'(?:cuda|gpu|trace)(?:\s+trace)?\s+events.{0,80}(?:lost|drop)',
+        text,re.I|re.S))
+# A successful process exit does not override a collector's own failure.
+assert not rejected('Generated: accepted_trace.nsys-rep')
+assert rejected('TargetProfilingFailed: Arrow capacity overflow')
+assert rejected('WARNING: CUDA events were dropped')
+log,report=map(Path,sys.argv[1:])
+if rejected(log.read_text()) or not report.is_file() or report.stat().st_size==0:
+    raise RuntimeError('collector gate rejected trace; no runtime verdict')
+print('PROFILE_COLLECTOR_GATE_COMPLETE',hashlib.sha256(log.read_bytes()).hexdigest(),flush=True)
+PY
+}
 case "$ACTION" in
   gradients)
     # GPU0 also hosts eager setup buffers; 75% pool failed while physical
@@ -49,20 +71,20 @@ case "$ACTION" in
     esac
     for arm in "${ARMS[@]}"; do
       set_dump "$arm"
-      "$NSYS" profile --trace=cuda --sample=none --cpuctxsw=none \
+      nsys_checked "$arm" --trace=cuda --sample=none --cpuctxsw=none \
         --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
         --output="$OUT/${arm}_trace" "${BASE[@]}" --mode "$arm" \
         --adjoint-steps 2 --diagnostic-steps 2 --capture-cuda "${EXTRA[@]}" --out "$OUT/$arm.json"
     done
     ;;
   scenes)
-    "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+    nsys_checked vg --trace=cuda,nvtx --sample=none --cpuctxsw=none \
       --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
       --output="$OUT/vg_trace" "${BASE[@]}" --mode vg --scene-days 0 90 181 \
       --capture-cuda --out "$OUT/vg.json"
     ;;
   fwd)
-    "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+    nsys_checked fwd --trace=cuda,nvtx --sample=none --cpuctxsw=none \
       --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
       --output="$OUT/fwd_trace" "${BASE[@]}" --mode fwd --capture-cuda \
       --out "$OUT/fwd.json"

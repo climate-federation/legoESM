@@ -318,3 +318,12 @@ noise bias; no unprofiled performance delta claim. Rawrecords retainjobids.
 Join evidence by explicit symlinks, never cache aliases or rewritten records;
 CUPTInative reconciliation and source attribution/figures follow afterbotharms.
 Cancel only replaced ownedpendingcombinedjob. CodexYES; Claude/GLM VOTE-PENDING.
+
+Collector control amendment before pending split arms run: searchedexisting
+scriptsforTargetProfilingFailed/collector-gate/dropped-eventhandling; none.
+Save per-arm collectorstdout/stderr, enforce pipefail plus known importer/
+Arrowcapacity/dropped-event rejection and nonemptyreport before wrapperprints
+completion. Planted successful-message and knownfailure/drop messages prove
+this gatecanfail; unknownwarnings stillrequireloginspection. This corrects
+legacyfalsecomplete behavior, not mathematicaloutputs or Nsightcaptureflags.
+CodexYES; Claude/GLM VOTE-PENDING. Nativecounts/time/sourcecontrols remain.
