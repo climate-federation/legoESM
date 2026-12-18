@@ -174,3 +174,17 @@ f64-control value is unchanged. Record the setup fingerprint and storage dtype;
 keep this separate from the original AD/FD and energy records. This does not
 make rounded sigma arrays exact real-arithmetic midpoints after promotion.
 Codex YES; Claude/GLM VOTE-PENDING. No default, pair runtime or tolerance change.
+
+## Conditional continuation if the paired allocation expires
+
+The baseline PE arm completed five warm calls. Native SPEEDY tracing/lowering is
+still running late in the original2h allocation. If allocation expiry interrupts
+it, repeat ONLY the unfinished SPEEDY arm in a fresh cold process, same frozen
+25ecaaa503 runtime/probe/deck,2A100-80 GPUs,192GiB host request,90%pool and args.
+Do not repeat a completed SPEEDY arm or a terminal model/nonfinite failure.
+Request the same node if available; record actual node/job and retain all partial
+primary artifacts. Construct a separate matched_pair directory linking the
+completed records with original job provenance; strict identity validation still
+applies. Expected2/capped4 additional GPUh ONLY if the original arm is unfinished;
+no training, physics/default/IC or resource-count/memory change. Codex YES;
+Claude/GLM VOTE-PENDING. Native feasibility HOLD remains, no forecast acceptance.
