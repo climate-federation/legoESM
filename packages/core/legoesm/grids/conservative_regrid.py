@@ -785,3 +785,33 @@ def slice_regrid_weights_dst_tile(
         dst_shape=(n_t_lat, n_t_lon),
         n_dst_cells=n_t_lat * n_t_lon,
     )
+
+
+def source_area_deposition_weights(src_xyz, src_area, dst_xyz, dst_area):
+    """Conservative first-order point-catchment transfer, host-side.
+
+    Assign each source cell's entire area to its nearest destination centre.
+    Divide by destination area, so signed integrals close to roundoff without
+    global flux rescaling. Areas can be land areas (cell area x land fraction).
+    Zero-area sources are excluded; zero-area destinations receive zero.
+    Destination cells with no source catchment also receive zero. This method
+    preserves integrals, not constants, and approximates geometry by source
+    centres rather than polygon intersections. Use only with that explicit
+    coverage contract; source resolution must resolve target catchments.
+    """
+    from legoesm.grids.regridding import inverse_distance_weights
+
+    sa = np.asarray(src_area, dtype=np.float64).reshape(-1)
+    da = np.asarray(dst_area, dtype=np.float64).reshape(-1)
+    if (not np.all(np.isfinite(sa)) or not np.all(np.isfinite(da))
+            or np.any(sa < 0) or np.any(da < 0)):
+        raise ValueError("remap areas must be finite and nonnegative")
+    si, di = np.flatnonzero(sa > 0), np.flatnonzero(da > 0)
+    if not si.size or not di.size:
+        raise ValueError("source and destination must both have positive land area")
+    nearest, _ = inverse_distance_weights(
+        np.asarray(dst_xyz)[di], np.asarray(src_xyz)[si], 1)
+    dest = di[nearest[:, 0]]
+    return ConservativeRegridWeights(
+        jnp.asarray(si, dtype=jnp.int32), jnp.asarray(dest, dtype=jnp.int32),
+        jnp.asarray(sa[si] / da[dest]), (sa.size,), (da.size,), da.size)

@@ -774,7 +774,7 @@ def test_mpas_land_boundary_flags_flow_to_config():
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
     assert cfg_default.land_lapse_K_per_km == 0.0
-    assert cfg_default.land_beta == 1.0
+    assert cfg_default.land_beta is None
 
     cfg = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical",
@@ -6829,13 +6829,22 @@ def test_land_prescribed_flags_flow_to_config():
     assert d.land_prescribed_flux_file == ""
     assert d.land_prescribed_ice_sheet_bulk_sensible is None
     assert d.land_prescribed_ice_sheet_z0_m == 0.0024
+    assert d.land_prescribed_z0_m is None
+    assert d.land_prescribed_phase_width_K == 1.0
+    action = next(a for a in parser._actions
+                  if a.dest == "land_prescribed_ice_sheet_bulk_sensible")
+    assert "Unset = retain the file's sensible heat" in action.help
     cfg = build_config_from_args(_postprocess_args(parser.parse_args([
         "--dataset", "analytical", "--land-prescribed-channels", "ts_lh",
         "--land-prescribed-flux-file", "/x/presc.nc",
+        "--land-prescribed-z0-m", "0.1",
+        "--land-prescribed-phase-width-k", "0.5",
         "--no-land-prescribed-ice-sheet-bulk-sensible",
         "--land-prescribed-ice-sheet-z0-m", "0.001"]), parser))
     assert cfg.land_prescribed_channels == "ts_lh"
     assert cfg.land_prescribed_flux_file == "/x/presc.nc"
+    assert cfg.land_prescribed_z0_m == 0.1
+    assert cfg.land_prescribed_phase_width_K == 0.5
     assert cfg.land_prescribed_ice_sheet_bulk_sensible is False
     assert cfg.land_prescribed_ice_sheet_z0_m == 0.001
     on = build_config_from_args(_postprocess_args(parser.parse_args([

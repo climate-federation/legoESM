@@ -233,6 +233,12 @@ class HydrostaticTendencies(NamedTuple):
     # ICON-NH column lane to move momentum / enthalpy with falling water.
     # None = not reported.  Appended LAST.
     sed_flux_half: Field | None = None
+    # Prescribed land exchange, per unit LAND area, for external accounting.
+    shflx_land: Field | None = None
+    lhflx_land: Field | None = None
+    evap_land: Field | None = None
+    taux_land: Field | None = None
+    tauy_land: Field | None = None
 
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
@@ -283,6 +289,7 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # slot 25: net radiation absorbed above the model top [W/m^2] (energy
     # budget sink).  Appended at the END, no index moves.
     "rad_absorbed_above_top",
+    "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their
