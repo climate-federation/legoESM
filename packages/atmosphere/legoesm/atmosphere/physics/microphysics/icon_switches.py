@@ -44,6 +44,18 @@ def fmin(a, *rest):
     return m
 
 
+def fmax_gf10(a, b):
+    """gfortran 10.2 -O0 MAX(a, b) = (a > b) ? a : b (compiled probe, aes_tmx
+    banked/probe_minmax.npz): differs from :func:`fmax` only for a NaN second operand
+    and signed-zero ties (vote V24)."""
+    return jnp.where(a > b, a, b)
+
+
+def fmin_gf10(a, b):
+    """gfortran 10.2 -O0 MIN(a, b) = (a < b) ? a : b (see :func:`fmax_gf10`)."""
+    return jnp.where(a < b, a, b)
+
+
 def is_bool(c):
     return jnp.asarray(c).dtype == jnp.bool_
 

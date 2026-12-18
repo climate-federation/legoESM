@@ -322,15 +322,62 @@ def validate_smoothing_width(name: str, w) -> None:
             f"[{lo:.3e}, {1.0 / lo:.3e}]; got {w!r}.")
 
 
+_TANH_SATURATION = 20.0     # tanh(20) rounds to 1 in float32 and float64
+
+
+def _tanh_saturated(y: jax.Array) -> jax.Array:
+    """``tanh(y)`` with ``sign(y)`` for ``|y| > 20`` (equal to rounding) behind a double
+    where, so an overflowed tangent of ``y`` never meets ``sech**2 = 0`` (inf * 0 = NaN in
+    forward mode, vote V37)."""
+    sat = jnp.abs(y) > _TANH_SATURATION
+    return jnp.where(sat, jnp.sign(y), jnp.tanh(jnp.where(sat, 0.0, y)))
+
+
+def _sech2_saturated(y: jax.Array) -> jax.Array:
+    """``sech(y)**2`` as ``1/cosh(y)**2`` on the masked ``y``, 0 where ``|y| > 20``
+    (consistent with :func:`_tanh_saturated`)."""
+    sat = jnp.abs(y) > _TANH_SATURATION
+    c = jnp.cosh(jnp.where(sat, 0.0, y))
+    return jnp.where(sat, 0.0, 1.0 / (c * c))
+
+
+# The tangents below never form dx / width: in float32 that overflows at small widths and
+# met a zero factor (x = 0, or sech**2 rounded to 0) as inf * 0 = NaN (vote V40).
+@functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
+def _abs_tanh_smooth(x, width):
+    return x * _tanh_saturated(x / width)
+
+
+@_abs_tanh_smooth.defjvp
+def _abs_tanh_smooth_jvp(width, primals, tangents):
+    (x,), (dx,) = primals, tangents
+    y = x / width
+    t = _tanh_saturated(y)
+    ym = jnp.where(jnp.abs(y) > _TANH_SATURATION, 0.0, y)    # y = +-inf must not meet sech**2 = 0
+    return x * t, (t + ym * _sech2_saturated(y)) * dx
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
+def _sign_tanh_smooth(x, width):
+    return _tanh_saturated(x / width)
+
+
+@_sign_tanh_smooth.defjvp
+def _sign_tanh_smooth_jvp(width, primals, tangents):
+    (x,), (dx,) = primals, tangents
+    y = x / width
+    return _tanh_saturated(y), (_sech2_saturated(y) / width) * dx    # slope first: also in the VJP
+
+
 def abs_tanh(x: jax.Array, width: float) -> jax.Array:
     """``|x|`` as ``x*tanh(x/width)`` (RULE 5): C-infinity, 0 at 0, never above
     ``|x|``, within ``0.28*width`` of it.  ``width = 0`` is ``jnp.abs``."""
-    return jnp.abs(x) if width == 0 else x * jnp.tanh(x / width)
+    return jnp.abs(x) if width == 0 else _abs_tanh_smooth(x, width)
 
 
 def sign_tanh(x: jax.Array, width: float) -> jax.Array:
     """``sign(x)`` as ``tanh(x/width)`` (RULE 5).  ``width = 0`` is ``jnp.sign``."""
-    return jnp.sign(x) if width == 0 else jnp.tanh(x / width)
+    return jnp.sign(x) if width == 0 else _sign_tanh_smooth(x, width)
 
 
 def zero_at_or_below(x: jax.Array, floor: float, width: float) -> jax.Array:
@@ -472,6 +519,28 @@ def positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array
         return jnp.maximum(x, 0.0)
     t = _unit_ramp(x, width * scale)
     return jnp.where(t >= 1.0, x, x * t * (2.0 - t))
+
+
+def sqrt_positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array:
+    """C1 ``sqrt(max(x, 0))`` (RULE 5) with the band relative to ``scale``:
+    :func:`sqrt_c1` with its width ``width*scale`` traced.  Exactly 0 for
+    ``x <= 0``, exactly ``sqrt(x)`` from ``w = width*scale`` on,
+    ``sqrt(w) t**2 (2.5 - 1.5 t)``, ``t = x/w``, between (value and slope match at
+    both joins).  Square roots are taken on masked arguments only, so the gradient
+    is finite everywhere, including ``x = scale = 0``.  ``width = 0`` is the hard
+    form with a zero gradient at ``x <= 0``.  A NaN ``x`` (or, at a non-zero width, a NaN
+    ``scale``) returns NaN (vote V28).  float32: the forward-mode tangent forms ``dx / w``
+    and is NaN once that overflows (``w < ~3e-39 |dx|``); reverse mode stays finite (V34)."""
+    if width == 0:
+        return jnp.where(jnp.isnan(x), x, sqrt_c1(x, 0.0))
+    wabs = width * scale
+    t = _unit_ramp(x, wabs)
+    above = t >= 1.0
+    mid = (wabs > 0.0) & (t > 0.0) & ~above
+    bridge = jnp.sqrt(jnp.where(mid, wabs, 1.0)) * t * t * (2.5 - 1.5 * t)
+    out = jnp.where(above, jnp.sqrt(jnp.where(above & (x > 0.0), x, 1.0)), jnp.where(mid, bridge, 0.0))
+    bad = jnp.isnan(x) | jnp.isnan(scale)
+    return jnp.where(bad, x + scale, out)      # NaN x or scale surfaces as NaN (vote V28)
 
 
 def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:

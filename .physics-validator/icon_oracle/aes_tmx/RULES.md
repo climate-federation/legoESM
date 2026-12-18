@@ -1,0 +1,287 @@
+# ICON AES TMX vertical diffusion port — ForTress rules (CLAUDE.md RULE 6)
+
+Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90`,
+`mo_tmx_numerics.f90` (compiled whole), and VERBATIM extracted routines of
+`mo_vdf_atmo.f90` and `atm_dyn_iconam/mo_nh_vert_interp_les.f90` (`extract.py`: span
+sha256 per routine, file sha256 pinned; `banked/extract_manifest.txt`), libiconmath
+a66ba16b `mo_math_utilities.F90` (`tdma_solver_vec`), `mo_aes_thermo.f90`. gfortran
+10.2.0 `-O0 -ffp-contract=off` (oracle), a `-fdefault-real-8` control build and a
+`--coverage` build; all three bitwise equal on every banked output (job 11795067).
+Harness: `oracle_wrapper.f90` (BIND(C) entries), `stubs.f90` (framework types only, no
+arithmetic), `fixtures.py`, `run_oracle.py`, `scripts/cluster/icon_physics/build_run_tmx_oracle.sbatch`.
+Port: `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tmx.py`.
+Bitwise configuration: x64, glibc `pow` via the `_pow` hook (the compare also passes
+without it on this node), `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
+
+## Rules
+
+The NWP graupel table (`../graupel_1mom/port/RULES.md`) and AES A1 (`../aes_muphys/port/RULES.md`:
+every REAL exponent is a glibc `pow` call at -O0) apply, plus:
+
+| id | Fortran pattern | guard | JAX emission |
+|---|---|---|---|
+| T1 | `(dzh*area)**0.33333_wp`, `**2._wp`, `**4._wp`, `(p0ref/p)**rd_o_cpd` | real(8), -O0 | `_pow` hook |
+| T2 | `MAX(a,b)` / `MIN(a,b)` | gfortran 10.2 -O0 emits one `maxsd`/`minsd` per site, `(p > q) ? p : q` / `(p < q) ? p : q`, but WHICH operand is `p` is the compiler's choice per call site (`banked/minmax_sites.txt`, disassembly): `MAX(eps_louis, mp)` -> `p = mp`; classic `MAX(0, x)` -> `p = x`; `MIN(1, f)`, `MAX(1 - Ri rPr, .)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` -> `p` = first operand. Helpers: compiled probe `banked/probe_minmax.npz` (two-variable MAX/MIN, NaN, +-0, +-inf) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` per site (hard), `Switches.max` (smooth) (V24; site order from the binary, round 3). Observability: an input distinguishes the order at `MAX(0, x)`, `MIN(1, f)`, `MIN(max_turb_scale, .)`, `MAX(km_min, .)` and `MAX(1 - Ri rPr, q)` (nan_* cases incl. an area-0 / N2-0 column giving q = NaN with 1 - Ri rPr = 1; one-site `--swap-site` controls must differ); at `MAX(eps_louis, mp)` none can (only mp = NaN differs, which also multiplies the root; eps > 0, no signed-zero tie), its control must stay bitwise (round 4 claimed the Louis MAX unobservable too: refuted by codex round 5) |
+| T3 | `tdma_solver_vec` (libiconmath) | no pivoting, no clamp | `thomas_solve(..., operation_order="icon_tdma")`: `c'=c/b`, `d'=d/b`, `m=1/(b-c'a)`, `c'=c*m`, `d'=(d-d'a)*m`, back sweep `x=d'-c'x(k+1)` (vote V3) |
+| T4 | vertical loop sum (`compute_internal_energy_vi`) | sequential, top to bottom | Python loop over levels from 0 |
+| T5 | `jk = 2..nlev` loops writing half levels; boundaries copied (`kh(1)=kh(2)`) | Smagorinsky_model, Assign_constant_eddy_viscosity | interior slice + `_pad_ends` |
+| T9 | `SQRT(y)` of the stability terms | `y >= 0`; `y = 0` at zero shear | `_sqrt0`: value bitwise `jnp.sqrt` (signed zero, NaN kept), derivative 0 instead of `inf` at `y = 0` (vote V19) |
+| T6 | `brunt_vaisala_freq` leaves levels 1, nlevp1 unwritten | oracle wrapper zero-initialises | port returns 0 there (pinned init in both, RULE 6 trap) |
+| T7 | ICON constants | mo_physical_constants / mo_granules_phys | `constants.g_icon`, `R_d_icon`, `p0ref_icon` (turbdiff block, byte-identical, V4); `cpd = constants.c_pd`; `cvd = cpd - rd`, `rd_o_cpd`, `rgrav` folded in Python (same IEEE ops as the PARAMETER folds; bitwise confirmed) |
+| T8 | `compute_internal_energy` | mo_aes_thermo `internal_energy(.., 1, 1)` | repo `icon_aes_graupel.internal_energy` (renamed public; no duplicate, RULE 4) |
+| O1 | routines in modules with unbuildable deps (memman, mo_intp) | verbatim span, sha256 checked | `extract.py` |
+| O2 | framework types (`t_patch`, `t_domain`, `t_fld`, `t_vdf_atmo_config`) | no arithmetic | `stubs.f90` |
+| O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) excluded (stage 2) |
+
+## Scope (vote V7)
+
+Ported (stage 1: 22 of the 90 inventory routines fully, 2 vertical parts, `prepare_diffusion_matrix_mp` covered in working precision only (its mixed-precision build is not oracle-tested); inventory notes say which):
+`Smagorinsky_init` (`compute_mixing_length`, `compute_scaling_factor_louis`), `Smagorinsky_model`,
+`stability_term_classic`, `stability_term_louis`, `diffuse_vertical_explicit`,
+`diffuse_vertical_implicit`, `compute_flux_x`, `compute_static_energy`,
+`compute_temp_from_static_energy`, `compute_geopotential_height_above_ground`,
+`compute_internal_energy`, `compute_temperature_from_internal_energy`,
+`compute_internal_energy_vi`, `get_virtual_potential_temperature`,
+`interpolate_eddy_viscosity2cell`, `prepare_diffusion_matrix_wp` / `_mp` (same body),
+`Assign_constant_eddy_viscosity`, `temp_to_energy` / `energy_to_temp` dispatch,
+`Update_energy_tendencies` (transcribed oracle, O3), plus the vertical parts of
+`Compute_diffusion_hydrometeors` / `Compute_diffusion_temperature`.
+
+Stage 2 (ICON triangular grid, not ported yet): shear production / velocity-gradient tensor
+(`compute_mech_prod`, edge/vertex interpolation, RBF), horizontal diffusion terms, edge-based
+wind diffusion (`Compute_diffusion_hor_wind`, `Compute_diffusion_vert_wind`),
+`mo_tmx_numerics` edge/vertex helpers.
+
+SKIPPED, surface (fixed decision: surface fluxes come from the repo's surface/land code):
+`mo_tmx_surface.f90` (all 12: land/ocean/ice tile bulk fluxes, roughness, tile aggregation —
+none supplies an in-column quantity; TMX consumes only the aggregated surface fluxes, which
+enter the port as `shfl/ufts/ufvs/evapotrans`), `mo_vdf_sfc.f90` (9: the surface process
+wrapper around the same tile fluxes), `mo_vdf_diag_smag.f90` (11: surface-layer diagnostics
+and Louis exchange coefficients for the tiles; the in-column Louis factor of the Smagorinsky
+closure is in `mo_tmx_smagorinsky` and is ported).
+
+NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
+`mo_vdf_sfc_memory`), OO constructors / `Init` / `Compute` dispatch that only move pointers.
+
+## Evidence
+
+- Oracle builds (job 11795067, worktree 953dfe3875; re-run job 11795185 at a0b3644e51 with all
+  three source trees pinned and clean: every array bitwise to the bank; first banked by job 11793892): oracle, no-flag control and coverage builds
+  BITWISE on all 11 cases (`default`, `dt30`, `explicit_static`, `classic`, `louis_land_ice_off`, `louis_land_off`, `louis_ice_off`,
+  `km_const_scaled`, `fine_grid`, `nan_signed_zero`, `nan_signed_zero_classic`; 24 columns x 40 levels each;
+  the nan_* cases are hard-limit only, NaN compared by position). `banked/manifest.txt`.
+- Port vs oracle, hard limit: all arrays BITWISE in eager (op-by-op) execution, with the glibc pow
+  hook and with XLA's pow (both asserted by `tests/atmosphere/physics/turbulence/test_icon_tmx.py`; NOT run by the GitHub CI jobs, which skip this directory: V25, coordinator item). Under `jax.jit` only the closure's agreement to
+  rtol 1e-13 is tested; bitwise is not claimed for jitted execution. Mutant control (repo normalised Thomas order instead of T3): arrays downstream
+  of the implicit solve differ (the compare can fail; asserted in the same test file).
+- Coverage (`banked/coverage.txt`, gcc 10.2 gcov -b -c): `mo_tmx_smagorinsky` 100 % lines,
+  extracted `mo_vdf_atmo` routines 99 %, `mo_nh_vert_interp_les` routines 97 %, `mo_tmx_numerics`
+  63 % (unexecuted = stage-2 edge/vertex helpers and `step_forward_explicit_euler`, not ported).
+  UNCOVERED source arms: `brunt_vaisala_freq` without `opt_rlstart` (mo_nh_vert_interp_les :117,
+  ICON's TMX always passes it); `tdma_solver_vec` callers in libiconmath other than the TMX one.
+  Untaken gcov branches otherwise are gfortran array-descriptor branches on subroutine headers.
+  MIN/MAX are branchless at -O0, so their arms were counted on the banked inputs instead: every
+  arm is taken (classic `MAX(0,x)` both, Louis `MAX` both, `MAX(km_min, .)` both, `MAX(1e-28, mp)`
+  floor binds on the zero-shear cells, mixing-length `MIN` both only thanks to `fine_grid`);
+  `MIN(1, f)` never takes the `1` arm except at `Ri = 0` ties (f <= 1 identically).
+
+## RULE 5 switches (votes V8-V11, V14)
+
+| switch | form at default | width field | kept hard (why) |
+|---|---|---|---|
+| classic `SQRT(MAX(0, 0.5 mp - rPr N2))` | `sqrt_positive_part_rel` C1 bridge, band `0.01 (0.5|mp| + rPr|N2|)` | `positive_part_rel_width` | |
+| Louis `MAX(1 - Ri rPr, f)` | `max_rel` | `limiter_rel_width` | |
+| `MAX(km_min, avg)` | `max_rel` | `limiter_rel_width` | |
+| `ABS(Ri)` | `Ri tanh(Ri/0.01)` | `ri_abs_width` | |
+| `fract_ice > 0.5` (use_louis_ice off) | C1 step, `comparison_rel_width` | `comparison_rel_width` | |
+| `MIN(1, f)` | | | never binds (`f <= 1`) |
+| `MAX(1e-28, mp)` | | | safety floor (division) |
+| `MIN(max_turb_scale, .)`, `fract_land > 0.5` | | | grid / static mask, no traced state |
+| `SQRT(0.5 mp f)` | | | continuous, not a switch; `_sqrt0` gives derivative 0 at mp = 0 (V19, supersedes V10) |
+
+Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
+(`port/smooth_gaps.py --write`, vote V13).
+
+## Votes (author / GLM / codex; majority wins)
+
+| id | question | author | GLM | codex |
+|---|---|---|---|---|
+| V1 | new module turbulence/icon_tmx.py | A | A | A |
+| V2 | compile real smagorinsky/numerics/thermo/iconmath + stubs; verbatim extraction for mo_vdf_atmo, mo_nh_vert_interp_les | A | A | A |
+| V3 | `thomas_solve` operation_order "icon_tdma", no clamp | A | A | A |
+| V4 | constants byte-identical to turbdiff block; cpd = c_pd; derived folded in Python | A | A | A |
+| V5 | seeded synthetic fixtures 24x40, dt 30/600, edge cases | A | A | A |
+| V6 | bitwise 0 ULP x64 with XLA flags + glibc pow hook | A | A | A |
+| V7 | stage-1 scope = column routines; horizontal = stage 2; surface skipped | A | A | A |
+| V8 | switches to smooth / keep hard (table above) | A | A | A |
+| V9 | icon_switches field names, 0.01 defaults, + ri_abs_width | A | A | A |
+| V10 | `SQRT(0.5 mp f)` left as ICON; gradient tests away from mp = 0 | A | A | A |
+| V11 | classic term as one C1 bridge `sqrt_positive_part_rel` (B) vs sqrt of smooth positive part (A, kink) | B | B | B |
+| V12 | tests in tests/atmosphere/physics/turbulence/ | A | A | A |
+| V13 | gaps per field + all-default, per case, per column, 5 outputs | A | A | A |
+| V14 | gradient tests: check_grads + VJP differs from hard, FD-sweep fallback | A | A | A |
+| V15 | test-suite bitwise subprocess + mutant asserted not bitwise ("CI" in the original wording; the GitHub jobs do not run it, V25) | A | A | A |
+| V16 | port Update_energy_tendencies now (transcribed oracle O3, `dissipation_factor` field = ICON default 1.0, appended fixture draws, 0.6 in km_const_scaled) | A | A | A |
+| V17 | add `fine_grid` case (areas 1e4..3e6 m2) so the mixing-length MIN takes both arms | A | A | A |
+| V18 | keep `MIN(max_turb_scale, .)` hard (grid-only inputs) | A | A | A |
+| V19 | masked root `_sqrt0` (value bitwise, derivative 0 at y = 0) for both stability terms + rest-state test (review round 1, both reviewers) | A | A | A |
+| V20 | add `louis_land_off`, `louis_ice_off` (3 columns inside the fract_ice ramp) and perturb `qc_new`, `qi_new` | A | A | A |
+| V21 | keep `MAX(1e-28, mp)` hard and the relative max_rel band (reviewer requests recorded, not adopted) | A | A | A |
+| V22 | gradient tests: `||g - g_hard|| > 1e-6 ||g_hard||` | A | A | A |
+| V23 | nlev >= 3 documented, no new error | A | B | A |
+| V24 | gfortran 10.2 MIN/MAX rule: add `fmax_gf10`/`fmin_gf10` to icon_switches, used by TMX (B) vs rebuild with gfortran 8.5 (A) vs record difference (C) | B | B | B |
+| V25 | CI step for the TMX tests in this PR (A) vs coordinator item (B) | B | B | B |
+| V26 | floor-only stored gap on oracle km_ic (A) vs direct test only (B) vs new fixture (C) | A | A | A |
+| V27 | NaN / signed-zero oracle cases (A) vs helper probe only (B) | A | B | A |
+| V28 | smooth helper keeps NaN propagation although ICON's compiled `MAX(0, NaN)` = 0 (A, KNOWN DIFFERENCE) vs match ICON's 0 (B) | A | A | A |
+| V29 | RETRACTED (premise refuted, see V30): float32 derivative overflow for 1e-28 < mp < ~1e-21: document + pin (B) vs reformulate the smooth form (A/C) | B | B | B |
+| V30 | smooth default: 0.5 mp inside the homogeneous max_rel, convective branch without Ri (A) vs keep ICON form + document (B); measured fp32 JVP 7.2 / VJP 8.0 vs 14.4 at mp = 1e-10 | A | A | A |
+| V31 | dissipation_factor < 1: keep ICON's update, document (1-f) KE leaving the budget + closure test (A) vs also return the residual (B) | A | A | A |
+| V32 | float32 underflow of 0.5 mp q in very stable layers: document (B) vs reformulate as product of roots (A) | B | B | B |
+| V33 | width C1 bounds in validate_config: limiter_rel_width < 2, positive_part_rel_width <= 1 (A) vs document only (B) | A | A | A |
+| V34 | float32 forward-mode tangent of the classic bridge NaN once dx/(0.01 scale) overflows (scale < ~3e-37 |dx|; measured x=5e-38, scale=1e-35, dx=100; reverse mode finite): custom_jvp (A) vs document + pin the finite side (B) | B | B | B |
+| V35 | energy test with the fixture's independent cvair (ICON snapshots cvair before two-moment microphysics, mo_aes_phy_main get_cvair) and the increment at the diffused moisture (A) vs cv from the old moisture (B) | A | A | A |
+| V36 | compare_port: finite outputs required on both sides for every non-nan_* case in both modes (A) vs NaN-position matching everywhere (B) | A | A | A |
+| V37 | float32 forward-mode NaN of `abs_tanh` at a tiny accepted width (dx/w overflow times sech^2 = 0): double-where saturation at |x/w| > 20 in the core helper (A) vs local to TMX (B) vs document (C) | A | A | A |
+| V38 | run_oracle: non-finite oracle output outside nan_* cases fails before the fixture is written (A) vs log only (B) | A | A | A |
+| V39 | CI for the ICON port tests: step for TMX in this PR (A) vs one separate PR adding a single job for all ICON port suites after a GitHub-runner bitwise portability check (B) vs non-bitwise TMX tests only (C); supersedes V25 | B | B | B |
+| V40 | float32 forward-mode NaN of `abs_tanh` at x = 0 and of `sign_tanh` where tanh rounds to +-1 (dx/width overflow times a zero factor): custom_jvp with tangents (tanh y + y sech^2 y) dx and sech^2(y) dx / width, sech^2 = 1/cosh^2 on the masked y (A) vs document (B) | A | A | A |
+
+## Review record
+
+Round 1 (head 22f41e5df8): codex FIX, GLM FIX.
+- Both: infinite derivative of the stability roots at zero shear -> V19 (`_sqrt0`) + rest-state test.
+- codex: unused boundary products in the diffusion matrix could carry NaN into gradients -> only the
+  levels ICON reads are multiplied (bitwise unchanged). km_c gradient test toggled two switches ->
+  direct `MAX(km_min, .)` test. Ice comparison had no banked gap, `qc_new`/`qi_new` equal to the
+  old values -> V20. Conservation only at the hard limit -> tracer mass and energy-variable budgets
+  at the smooth default, both solvers, both energy types. Bitwise only with the pow hook -> both
+  modes gated; jit bitwise not claimed. gfortran 10.2 NaN rule -> marked UNCOVERED (T2; closed in round 2 by the probe, V24). `_mp` and
+  minlvl=2 marked not oracle-tested in the inventory. compare_port exits 1 on mismatch/empty bank;
+  mutant test names the implicit-solve outputs that must differ.
+- Not adopted (V21): smoothing the `1e-28` division floor (codex), an absolute minimum band for
+  `max_rel` (GLM): kept per V8/V9; the relative band does collapse to a near-hard kink where both
+  operands are small (Louis crossover at f ~ 1e-3, km near km_min), gradient finite there.
+Round 2 (head 8400d9dc7e): GLM FIX (HIGH: could the smooth Louis MAX make the root's argument
+negative?). No: `max_rel(a, b) >= max(a, b)` (inside the band `b + u^2/(2w) - a = (d - w/2)^2/(2w)
+>= 0`), and `b` = quartic >= 0; test `test_louis_root_argument_never_negative` added.
+- GLM LOW items not acted on: multi-step drift of the one-signed smoothing bias (needs a driver
+  lane; stage 2 / wiring); the 1.1e-2 K per-step gap is recorded instead.
+Round 2 (head 8400d9dc7e): codex FIX. Fixed (commit "review round 2 fixes"): Ri division via
+`stable_div` (no 1/floor**2 in the fp32 derivative); `brunt_vaisala` computes interior `th_ic`
+only; gfortran 10.2 MIN/MAX probe compiled and banked -> it differs from the gfortran 8 helper on
+16 NaN / signed-zero pairs -> `fmax_gf10`/`fmin_gf10` (V24), T2 now gated bitwise; per-build
+`$OUT/build` dirs; `cvair` docstring units; `_mp` marked not ported. Not adopted: band collapse
+of the classic root at mp = 0 / N^2 -> 0- (the |N| kink is physical, gradient finite, rest-state
+test); eps-floor smoothing (V21); an isolated km_c stored-gap arm (covered by the direct km_min test).
+Round 3 (head bd0273591a): GLM SHIP (MED-verify: interior th_ic is linear in `wgtfac_c` in ICON,
+mo_nh_vert_interp_les full2half; confirmed, no change). codex FIX:
+- `sqrt_positive_part_rel` returned 0 for NaN -> NaN in both width modes, test.
+- floor and Louis MAX share `limiter_rel_width` -> floor-only stored gap on the oracle's km_ic
+  (`km_floor`, V26); 1 banked column enters the band (louis_ice_off, 8.8e-7), count pinned.
+- operand order at call sites unobservable on finite fixtures -> `nan_signed_zero(_classic)` cases
+  (V27). COUNTEREXAMPLE: the classic case showed `MAX(0, NaN) = 0` in the oracle while the probe
+  rule gave NaN; the disassembly shows gfortran chose the operand order per site (T2 revised,
+  `banked/minmax_sites.txt`), port repaired at `MAX(0, x)` and `MAX(eps_louis, mp)`; a
+  `--swap-minmax` control must fail. The eps site's order is not observable in any output
+  (a NaN mp also multiplies the root), it follows the binary.
+- build refuses dirty ICON / iconmath trees. Inventory `step_forward_explicit_euler`: codex said it
+  advances the state; refuted, its body is `Compute()` and a `!TBD` comment (note sharpened).
+- GLM LOW not acted on (head moved for codex items): extreme `|1 - Ri rPr|` sweep, fp32 test at
+  N2 = 2e-2 (Ri divides by `MAX(1e-28, mp)` through stable_div; covered by the derivative form).
+Round 4 (head 0d8b834ca8): codex FIX.
+- float32 `dRi/dmp` overflow just above the 1e-28 floor -> KNOWN LIMITATION in the docstring,
+  window pinned by an fp32 test (V29).
+- `sqrt_positive_part_rel`: `x = 0, scale = inf` gave NaN, a NaN scale gave 0 -> bridge masked to
+  the open band, NaN x or scale surfaces (V28); test. The round-3 rationale "ICON's
+  SQRT(MAX(0, NaN)) is NaN" was refuted by the binary (it is 0): recorded as KNOWN DIFFERENCE (V28).
+- the global swap control could pass while single sites regress -> `--swap-site` per call site;
+  NaN-area classic column added so `MIN(max_turb_scale, .)` is observable; the two sites no input
+  can distinguish are asserted bitwise under their swap.
+- `--widths default` skipped the hard-only nan_* cases; gap JSON refuses non-finite values.
+Round 5 (head c1c97f2e1e): GLM SHIP (its calm-column counterexample Ri = 0/0 does not occur:
+the denominator is MAX(eps, mp) = eps > 0). codex FIX:
+- the Louis `MAX(1 - Ri rPr, q)` IS observable (q = NaN from a NaN / infinite Louis factor with
+  Ri = 0, finite mixing length) -> area-0 / N2-0 column, its swap control must differ; T2 corrected.
+- `smooth_gaps` wrote the committed table without the non-finite guard -> `write_gaps` strict + test.
+- dissipation_factor = 0.6 leaves 40 % of the KE loss outside the heat budget (ICON behaviour) ->
+  contract comment, docstring, closure test (V31).
+- the V29 fp32 test pinned only forward mode -> measured both modes: gradients are finite but WRONG
+  well outside the window (cancellation), V29 retracted; smooth default reformulated (V30), fp32
+  vs fp64 derivative test at 1e-3, positive-homogeneity test of the smooth MAX.
+Round 6 (head ef1c1fa94c): GLM SHIP (riders: mp < 0 and mp = 0 with |N2| = inf differ only on
+unreachable inputs; the near-neutral max_rel blend is the voted smoothing, gap stored). codex FIX:
+- fp32 quartic-branch dRi/dmp overflow just above the floor: the window V30 voted to document; not
+  re-opened.
+- fp32 underflow of 0.5 mp q in very stable layers -> documented KNOWN LIMITATION (V32).
+- the V31 closure test discarded the temperature outputs -> asserts cvair dT = heating and the
+  returned new temperature.
+- RULES.md said "gated in CI": false (GitHub jobs skip this directory, V25) -> wording corrected.
+Round 7 (head c7b6764a9b): GLM SHIP. codex FIX: `icon_tdma` took the one-row shortcut from b's
+length, not the broadcast system's (a singleton diagonal raised) -> broadcast length + residual
+test (fails on the old code: ValueError); the three-build comparator now requires equal keys,
+shapes and dtypes before comparing bytes (job 11795067 builds re-compared: BITWISE).
+Round 8 (head 67caa414d6): GLM SHIP. codex FIX: widths beyond the C1 ranges re-expose cusps ->
+validate_config bounds (V33) + tests; compare_port now fails on banked/port output-key mismatch and
+dtype mismatch; the build pins and checks fortran-support (f15d8eb5e6, clean) like ICON / iconmath.
+Round 9 (head 12aca77329): GLM SHIP (its NaN / negative width concern is covered by the shared
+`validate_smoothing_width`). codex FIX: kernels now validate their static config themselves
+(`_switches`), test through `eddy_viscosity_to_cell`; mixing length's surface 0/0 at
+smag_constant = 0 keeps ICON's value but no gradient (old code: NaN d/dsmag_constant through the
+interior sum; test); compare_port fails on any output-schema mismatch in every mode before writing
+gaps. Both new tests fail on the round-9 head.
+Round 10 (head 859a9a7f00): GLM SHIP. codex FIX: module registered in `param_collector.SPEC_MODULES`
+(drift test: icon_tmx gone from the diff; the remaining drift, frazil / clubb_mf / five / ifs_vdf,
+fails identically on merge-base 00adb26c3f, not this port); energy contract narrowed: heat uses
+ICON's cvair denominator, so internal energy changes by heating * cv_new / cvair when moisture
+diffusion changed cv (test); smooth-mode compare fails on non-finite gaps without --gap-json;
+`eddy_viscosity_tmx` validates config before the constant-viscosity dispatch (test).
+Round 11 (head 3ef73d2e61): GLM SHIP. codex FIX: compare_port's per-array gap (`column_gap`) treats
+any non-finite value on either side as an inf gap in smooth mode before the bitwise shortcut
+(matched NaN / inf no longer pass; unit test); the moisture-changed-cv energy test now builds
+cv_old / cv_new from the fixture's old / diffused moisture (ICON's formula, repo
+`internal_energy`) and measures the increment as internal energy at the new moisture (the
+round-10 test rescaled by an invented cv); the stored-gap test requires the same arms, outputs
+and column shapes as the table.
+Round 12 (head 6eaae757e5): GLM SHIP. codex FIX: float32 forward-mode overflow of the classic
+bridge in the subnormal-adjacent range (measured; documented + finite side pinned, V34); the energy
+test now uses an independent cvair (ICON's snapshot semantics, V35); hard mode also refuses
+non-finite outputs outside the nan_* cases (V36).
+Round 13 (head 03b4aa02a9): GLM SHIP. codex FIX: the non-finite gate now fails every mode for
+finite fixtures, including --mutant / --swap-site (old: hard-mode controls could exit 0 on a NaN);
+the source-text assertion is replaced by a behavioural test (NaN in a copied finite fixture,
+modes hard / --mutant / default), which fails on the round-13 head in the hard and --mutant arms.
+Round 14 (head 5f2d16c319): GLM SHIP. codex FIX: `abs_tanh` (core, also used by the e3sm_cam and
+mcfarlane GWD schemes) saturates to sign(x/w) behind a double where for |x/w| > 20 (V37; value equal
+to rounding, forward-mode regression); run_oracle refuses non-finite outputs outside nan_* (V38).
+FINAL review (head e595594d43, review cap reached): GLM SHIP. codex FIX, one MED, recorded OPEN, not
+fixed: `abs_tanh` float32 forward mode is still NaN at x = 0 when dx/width overflows (e.g. width
+2e-19, tangent 1e21: 0 * inf in the product rule); same class as V34 (float32 forward-mode tangent
+overflow at widths/tangents far from the 0.01 default; reverse mode finite). GLM noted `sign_tanh`
+carries the same pattern (OPEN, not used by TMX).
+Post-cap (coordinator, V40): `abs_tanh` / `sign_tanh` get custom JVPs that never form dx / width;
+regression test (NaN on the V37 forms, measured) and check_grads order 2 (x64, eps 1e-6: the
+default step fails plain AD of x tanh(x/0.01) the same way); custom vs plain-AD derivatives agree to
+2e-16 (order 1) and 4e-14 (order 2). The 112 caller test files: 68 failed vs 64 on the V37 head; the
+4 extra (bechtold SCM swap, ZM oracle column 36, CLUBB surface partials, GWD frozen-module sum) pass
+on both trees when run alone (job 11797875), so they are load-dependent, not this change.
+V40 review (head c0191ac12c): GLM FIX: abs_tanh's tangent formed y * sech^2 with y = x/width = +-inf
+(e.g. float32 x = 1e20, width 2e-19) -> inf * 0; y is now masked beyond saturation (measured: old rule
+NaN, new 1.0; regression added, fwd and rev). Tangents elsewhere unchanged (sech^2 = 0 there).
+V40 review (head c0191ac12c), codex FIX: (1) same as GLM's, fixed above; (2) `sign_tanh`'s VJP divided the
+cotangent by width before sech^2 (float32 cotangent 1e21, width 2e-19 -> inf; true 1.87e27); the slope
+sech^2/width is now formed first (measured: old inf, new 1.8715e27; VJP regression added).
+Inventory recount: 22 routines fully ported (not 23 as written earlier; `prepare_diffusion_matrix_mp` is
+covered in working precision only), 2 vertical parts; smoothed-routine notes now say bitwise at the hard limit.
+V40 confirm round (head d9f71bb320): GLM SHIP. codex FIX, one MED recorded OPEN, not fixed (review cap):
+slope-first scaling in `sign_tanh` can underflow at huge widths (float32 width 1e35, seed 1e35: true
+3.7e-13); widths in use are static ~1e-2, so this is the mirror image of the fixed small-width overflow.
+
+## User decision 2026-12-17 (wiring)
+
+"Dycore 3D shear": the shear production / horizontal deformation TMX consumes comes from each repo
+grid's own operators, as for ICON NWP turbulence, via ONE shared grid-generic helper (cell-centre
+hdef2 + hdiv from existing operators) being built on feat/icon-physics-turbdiff; this port does not
+build its own. Stage 2 (porting ICON's edge-based horizontal terms, `compute_mech_prod`, edge/vertex
+helpers) is NOT needed: the dycore supplies them. TMX wiring and the driver-lane multi-step drift test
+start once that helper lands.
