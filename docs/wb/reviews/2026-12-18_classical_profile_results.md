@@ -140,12 +140,15 @@ unchanged skill. No training or stop-rule installation. v9 byte-unchanged.
 calendar and budget. Exact v9 naming-test exception A remains approved by
 Claude/GLM/Codex: one test id only, visible deselection, v9 CI untouched.
 
-## Runtime capture and validation — pending final VG
+## Runtime capture and validation — 16-level pair pending
 
 One-GPU January FWD startup diagnostic completed in `29835883`: same full
 grid/32 levels, two forecast/two adjoint steps, original six-hour target
 retained only to differentiate the scalar. No skill, full-window, backward
-increment or 16-GPU extrapolation. VG is still running in the same allocation.
+increment or 16-GPU extrapolation. The 32-level VG later OOMed before its first warm result (74.61GiB allocation);
+job29835883 FAILED1:0 after58m55s. No accepted32-level VGtrace exists.
+A matched16-level pair is queued behind fresh-cache and CPUshape gates,
+retaining the horizontal grid and schemes; do not combine different sizes.
 Separate HLO directories preserve both programs. CUDA-only Nsight 2025.6.3
 avoids the rejected legacy Arrow payload overflow.
 
@@ -154,10 +157,44 @@ reconciles execution count and summed nanoseconds exactly with native Nsight;
 planted count/time mismatches must reject. Mapping uses exact sanitized HLO
 symbols and innermost model source; unknowns remain unknown. Compiler-generated
 roots and their canonical deduplicated bodies can lack source metadata.
-No caller is guessed. Single-source fused labels can hide other components;
+For those roots, unique explicit enclosing-while metadata supplies a labeled
+fallback. Unknown or disagreeing callers withhold attribution; planted missing
+parent/second unknown caller tests prove that. The dominant scatter loops
+explicitly trace to grids/gaussian.py:272 (_synthesis_legendre_gemm). No caller
+is guessed from a name or shape. Missing direct-source labels initially hid
+this cost; old summaries are superseded, raw traces unchanged. Single-source fused labels can hide other components;
 summed kernel time includes overlap and is not component wall time. Library
 shares are name-identified only; one GPU cannot test inter-GPU communication.
 Native reconciliation and missing-source control records accompany summaries.
+
+| 32-level FWD, one warm captured call | Measurement |
+| --- | ---: |
+| Runtime GPU kernel executions | 4,894,596 |
+| Summed kernel time (s) | 15.686417440 |
+| Kernel interval union / span (s) | 15.684470203 / 35.859023563 |
+| Top10 names / top10 individual invocations, kernel-time share | 68.7036% / 0.691968% |
+| Median / p90 / p99 / maximum invocation (µs) | 2.112 / 2.816 / 23.776 / 20425.36 |
+| Name-identified FFT / BLAS kernel-time share | 0.125913% / 0.228058% |
+| Unprofiled warm / captured wall time (s) | 23.138977103 / 35.864380934 |
+
+No communication-named kernels observed on oneGPU; this does not measure
+multi-GPU communication. Top names represent repeated microkernels, not a few
+long invocations. Capture overhead1.54996× blocks a quantitative unprofiled
+launch-bound verdict from its43.74% busy/span alone. The16-GPU premise remains
+unverified. Do not treat name-unclassified kernels as proven non-library work.
+
+Corrected summed kernel source seconds: dycore/transforms7.889127865,
+CLUBB2.004980353, ZM1.732727268, MG2/other microphysics1.569177032,
+shared timestepping1.376106056, shared tridiagonal0.530122241,
+radiation0.257312718, sedimentation0.143250546, loss/other0.109921051,
+BLAS0.035774207, FFT0.019751279, GWD0.016466433,
+unattributed0.000980579, unmatched0.000719812.
+These are biased source-labeled kernel-duration sums, not exclusive component
+wall times. Separate32-level figures and source TSV:
+`plots/startup32/kernel_runtime_distribution.png`,
+`plots/startup32/runtime_source_attribution.png`,
+`plots/startup32/runtime_kernel_sources.tsv`. CPUrender29838535 completed;
+visual inspection confirms legibility and data-driven bounds.
 
 No 16-GPU >=10-call retime has been run: no decision in this follow-up relies
 on the historical 5.5s delta, which remains unresolved. It is not isolated
@@ -195,8 +232,11 @@ selection preserves ordinary validation inclusion and has stale/missing/
 selection controls. Initial expanded checks timed out; dependents were
 cancelled without execution. Replacement checks passed; no failed run is green.
 
-Latest pre-runtime-correction checks `29836418`: 47 passed, 1 exact owner-held
-deselection. New source/native-parser changes have a fresh CPU check pending.
+Latest checks `29838256`: **49 passed, 1 exact owner-held deselection**,
+70.53s, completed0:0 with CPUcompletion marker. This covers corrected ZM
+helpers, native reconciliation, guarded enclosing-loop source recovery and
+matched-runtime-pair input validation. The subsequent figure title-only change
+is checked by rendering; no additional science change.
 Tests include synthetic missing/partial symbols, interval overlap, mismatched
 counts/time, scene identity, baseline drift, nonfinite gradients and clipped
 bars. Full production gate and whole-repository suite are not claimed passed.
