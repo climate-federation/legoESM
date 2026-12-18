@@ -23,6 +23,7 @@ References
 from __future__ import annotations
 
 import math
+import warnings
 from functools import partial
 from typing import Literal, NamedTuple
 
@@ -303,6 +304,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    # Reference temperature [K] of the surface-pressure del4: the shared PE core diffuses
+    # p_s exp(phis/(R_d T_ref)) (zero for a balanced isothermal state at T_ref at rest);
+    # 0 = raw p_s (the form before 2026-12-17).  The legacy body always diffuses raw p_s.
+    ps_del4_t_ref_K: float = 300.0
 
 
 # ============================================================================
@@ -621,15 +626,24 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     # ``vector_laplacian_del2_3d`` call (1 div + 1 curl + 1 grad +
     # 1 tangential-curl difference) per RHS evaluation.  Same exploit
     # as Loop 135 for the latlon ocean K_h+K_bih sharing.
-    _nu2 = config.nu_del2 * del2_sponge_multiplier(
-        u_3d.shape[-1], config.sponge_del2_top_layers,
-        config.sponge_del2_top_factor).astype(u_3d.dtype)
+    # sponge off: the plain scalar coefficient (weak-typed, the form the MPAS
+    # CE used before sharing this helper); on: the per-level multiplier.
+    if config.sponge_del2_top_layers <= 0:
+        def _nu2x(x):
+            return config.nu_del2 * x
+    else:
+        _nu2 = config.nu_del2 * del2_sponge_multiplier(
+            u_3d.shape[-1], config.sponge_del2_top_layers,
+            config.sponge_del2_top_factor).astype(u_3d.dtype)
+
+        def _nu2x(x):
+            return _nu2[None, :] * x
     if config.nu_del2 > 0 and config.nu_del4 > 0:
         _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
-        du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(_del2_u)
+        du_dt_3d = du_dt_3d + _nu2x(_s2(_del2_u))
         du_dt_3d = du_dt_3d - config.nu_del4 * _s4(vector_laplacian_del2_3d(_del2_u, mesh))
     elif config.nu_del2 > 0:
-        du_dt_3d = du_dt_3d + _nu2[None, :] * _s2(vector_laplacian_del2_3d(u_3d, mesh))
+        du_dt_3d = du_dt_3d + _nu2x(_s2(vector_laplacian_del2_3d(u_3d, mesh)))
     elif config.nu_del4 > 0:
         du_dt_3d = du_dt_3d + config.nu_del4 * _s4(vector_laplacian_del4_3d(u_3d, mesh))
 
@@ -1151,6 +1165,15 @@ def mpas_legacy_pe_tendencies(
     # Surface pressure hyperdiffusion: -nu * del2(del2(p_s))
     _dps_del4 = None
     if config.nu_del4_ps > 0:
+        if config.ps_del4_t_ref_K not in (0.0, MPASPrimitiveEquationConfig._field_defaults[
+                "ps_del4_t_ref_K"]):
+            raise ValueError("the legacy MPAS body diffuses raw p_s and ignores "
+                             f"ps_del4_t_ref_K={config.ps_del4_t_ref_K!r}; use the shared "
+                             "PE core (vertical_form != 'legacy') or leave it at its default")
+        if config.ps_del4_t_ref_K > 0.0:
+            warnings.warn("the legacy MPAS body diffuses raw p_s; ps_del4_t_ref_K="
+                          f"{config.ps_del4_t_ref_K!r} acts on the shared PE core only",
+                          stacklevel=2)
         del2_ps = divergence_cell(gradient_edge(p_s, mesh), mesh)
         del4_ps = divergence_cell(gradient_edge(del2_ps, mesh), mesh)
         _dps_del4 = -config.nu_del4_ps * del4_ps

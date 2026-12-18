@@ -102,7 +102,10 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 #: ICONNonhydrostaticModel (refuses a mass fixer, the energy fixer, the
 #: integrator choice and the unread diffusion scales; moist-lane
 #: refusals); every other row's product is unchanged (test_factory_products)
-FROZEN_DRIVER_FACTORY_SOURCE = "8d1c70859af1764e"
+# Main 9d3f5f8039 (2026-12-18) forwards w_limiter_heat_return to FV3 and
+# ps_del4_t_ref_K to MPAS through the existing dispatch branches. Product
+# identities/configs remain independently gated by test_factory_products.
+FROZEN_DRIVER_FACTORY_SOURCE = "8f0845e2b93be2f6"
 
 
 def driver_factory_source_hash() -> str:

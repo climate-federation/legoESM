@@ -1691,7 +1691,7 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
     )
 
     mesh = create_voronoi_mesh(level)
-    state, hc, tm = dcmip25_tc1_init_mpas(
+    state, hc, tm, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=nlev, params={"mountain_height": 0.0})
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     dt = min(max(0.2, 6.0 * (200.0 / (dx_mean / 1000.0))), 6.0)
@@ -1699,10 +1699,13 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
         n_acoustic_substeps=10, sponge_width=10000.0, sponge_coeff=0.05,
         nu_del4=dx_mean ** 4 / (48.0 * 3600.0),
         fix_mass=False, anchor_mass_to_initial=False)
-    model = MPASCompressibleEulerModel(mesh, hc, tm, cfg)
+    model = MPASCompressibleEulerModel(mesh, hc, tm, cfg, base_state=base_state)
     area = jnp.asarray(mesh.areaCell, jnp.float64)
 
     def diags(s):
+        # On this flat deck the initializer's 3-D base is the exact 1-D
+        # reference broadcast (compute_base_state_3d), so hc's diagnostic
+        # reference is also the one used by the stepped model.
         # TRiSK cell KE (= 0.5|u|^2); passed as u = sqrt(2 KE), v = 0 so the
         # shared formula's 0.5(u^2+v^2) reproduces it exactly.
         ke = kinetic_energy_cell_3d(s.u.data, mesh)

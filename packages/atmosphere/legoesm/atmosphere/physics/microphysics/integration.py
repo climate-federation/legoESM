@@ -64,6 +64,8 @@ from legoesm.grids.gaussian import sh_analysis_3d
 from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
 from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
 from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_microphysics
+from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_graupel_microphysics
 from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
 from legoesm.atmosphere.physics.microphysics._warm_rain import mg2_absent_gradient_gate
 from legoesm.atmosphere.physics.clouds.cloud_fraction import cam6_ice_stratus_fraction
@@ -85,6 +87,12 @@ from legoesm.atmosphere.physics.thermodynamics import (
     pressure_from_eos,
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
+)
+from legoesm.atmosphere.physics.gradient import (
+    apply_kernel_backward,
+    require_default_gradient,
+    require_factory_scope,
+    require_gradient_targets,
 )
 
 
@@ -132,6 +140,10 @@ def _get_microphysics_fn(config: MicrophysicsConfig):
         return "ml_emulator", ml_microphysics, config.ml_emulator
     elif config.scheme == "ifs_cloudsc":
         return "ifs_cloudsc", ifs_cloudsc_microphysics, config.ifs_cloudsc
+    elif config.scheme == "icon_graupel":
+        return "icon_graupel", icon_graupel_microphysics, config.icon_graupel
+    elif config.scheme == "icon_aes_graupel":
+        return "icon_aes_graupel", icon_aes_graupel_microphysics, config.icon_aes_graupel
     elif config.scheme == "none":
         return "none", None, None
     else:
@@ -285,6 +297,7 @@ def make_microphysics_physics(
     relvar_from_clubb: bool = False,
     cam6_activation=None,
     cirrus_aerosol=None,
+    gradient=None,
 ) -> Callable:
     """Create a physics function for microphysics matching a model's signature.
 
@@ -310,6 +323,9 @@ def make_microphysics_physics(
         Start-up constants of CAM6 prescribed-aerosol droplet activation;
         required by Morrison ``prognostic_droplet_number`` (mpas lane), which
         then reads ``forcing["cam6_aerosol"]`` every step.
+    gradient : PhysicsGradientConfig, optional
+        Derivative treatment (``PhysicsConfig.gradient``): the Morrison
+        kernel's backward override.  hydrostatic/mpas lanes only.
 
     Returns
     -------
@@ -328,6 +344,13 @@ def make_microphysics_physics(
             "microphysics; this lane would silently use the constant.")
     require_relvar_for_kk2000_cam6(microphysics_config, relvar_from_clubb)
     require_relvar_scheme_lane(microphysics_config, model_type)
+    if model_type not in ("hydrostatic", "mpas"):
+        require_default_gradient(gradient, f"the {model_type!r} microphysics lane")
+    elif gradient is not None:
+        # this factory's own target only: a Morrison override needs Morrison
+        require_factory_scope(gradient, "microphysics")
+        require_gradient_targets(gradient, modules={}, sites={},
+                                 kernels={"morrison": microphysics_config.scheme == "morrison"})
     if model_type in ("hydrostatic", "mpas"):
         fn = _make_hydrostatic_microphysics(microphysics_config, dt,
                                             cloud_config=cloud_config,
@@ -335,7 +358,8 @@ def make_microphysics_physics(
                                             clubb_config=clubb_config,
                                             relvar_from_clubb=relvar_from_clubb,
                                             cam6_activation=cam6_activation,
-                                            cirrus_aerosol=cirrus_aerosol)
+                                            cirrus_aerosol=cirrus_aerosol,
+                                            gradient=gradient)
     elif cirrus_aerosol is not None:
         raise ValueError(f"cirrus_aerosol is wired on the hydrostatic/mpas lanes only "
                          f"(got model_type={model_type!r}).")
@@ -574,12 +598,15 @@ def _make_hydrostatic_microphysics(
     relvar_from_clubb: bool = False,
     cam6_activation=None,
     cirrus_aerosol=None,
+    gradient=None,
 ) -> Callable:
     """Create microphysics physics_fn for PrimitiveEquationModel.
 
     Signature: (state, grid, sigma_coord) -> HydrostaticTendencies
     """
     scheme_name, micro_fn, scheme_config = _get_microphysics_fn(microphysics_config)
+    if scheme_name == "morrison":
+        micro_fn = apply_kernel_backward("morrison", micro_fn, gradient)
     _sundqvist = scheme_name == "sundqvist"
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
@@ -1270,6 +1297,8 @@ _PLANE_MIN_TRACER_SLOTS = {
     "fast_sbm": 9,          # q_v,q_c,q_r + N_c,N_r live; ice slots zero
     "ml_emulator": 9,       # generic full layout
     "ifs_cloudsc": 10,      # full nine + cloud_fraction_ifs (q_g, N_* zero)
+    "icon_graupel": 6,      # q_{v,c,r,i,s,g}; writes no number (vote V42 Q10)
+    "icon_aes_graupel": 6,  # q_{v,c,r,i,s,g}; writes no number
     "none": 0,              # no-op
 }
 

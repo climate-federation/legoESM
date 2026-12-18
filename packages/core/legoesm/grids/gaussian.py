@@ -1027,6 +1027,27 @@ def spectral_laplacian(grid: GaussianGrid, coeffs: jax.Array) -> jax.Array:
     return grid.lap * coeffs
 
 
+def sh_laplacian_eigenvalue(grid: GaussianGrid) -> jax.Array:
+    """``n(n+1)/a^2`` per spherical-harmonic coefficient (the NEGATED scalar
+    Laplacian eigenvalue), built in float64 (float32 when x64 is off): the ONE definition behind the
+    explicit :func:`spectral_hyperdiffusion` / ``_3d``.  The spectral-PE
+    implicit factors (``spectral_pe._ensure_hyperdiff_filter`` /
+    ``_ensure_tracer_filter``) keep their inline integer form on purpose: it
+    is WEAK-typed, so the tracer filter takes the float32 spectral-filter
+    dtype and an fp32 runtime is not promoted; routing them here would
+    change those dtypes (not bit-identical)."""
+    a2 = grid.radius * grid.radius
+    nn = grid.ls.astype(jnp.float64)
+    return nn * (nn + 1.0) / a2
+
+
+def _hyperdiff_damping(grid: GaussianGrid, nu, order) -> jax.Array:
+    """``-nu [n(n+1)/a^2]^order`` (non-finite -> 0), shared by the 2-D and
+    3-D explicit hyperdiffusion."""
+    damping = -nu * sh_laplacian_eigenvalue(grid) ** order
+    return jnp.where(jnp.isfinite(damping), damping, 0.0)
+
+
 def spectral_hyperdiffusion(
     grid: GaussianGrid,
     coeffs: jax.Array,
@@ -1047,11 +1068,7 @@ def spectral_hyperdiffusion(
     if nu == 0.0:
         return jnp.zeros_like(coeffs)
 
-    a2 = grid.radius * grid.radius
-    nn = grid.ls.astype(jnp.float64)
-    eig = nn * (nn + 1.0) / a2  # n(n+1)/a^2
-    damping = -nu * eig ** order
-    damping = jnp.where(jnp.isfinite(damping), damping, 0.0)
+    damping = _hyperdiff_damping(grid, nu, order)
     # Damping built in f64 (accurate at high n); apply at the coefficient's
     # real dtype so a complex64 runtime is not promoted to complex128.
     _rdt = jnp.float32 if coeffs.dtype == jnp.complex64 else jnp.float64
@@ -1749,11 +1766,7 @@ def spectral_hyperdiffusion_3d(
     if nu == 0.0:
         return jnp.zeros_like(coeffs_3d)
 
-    a2 = grid.radius * grid.radius
-    nn = grid.ls.astype(jnp.float64)
-    eig = nn * (nn + 1.0) / a2
-    damping = -nu * eig ** order  # (n_sh,)
-    damping = jnp.where(jnp.isfinite(damping), damping, 0.0)
+    damping = _hyperdiff_damping(grid, nu, order)  # (n_sh,)
     # f64 damping, applied at the coefficient real dtype (no c64->c128 promote).
     _rdt = jnp.float32 if coeffs_3d.dtype == jnp.complex64 else jnp.float64
     return damping[:, None].astype(_rdt) * coeffs_3d

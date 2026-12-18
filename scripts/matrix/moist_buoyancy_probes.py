@@ -1040,7 +1040,7 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
         dcmip25_tc1_init_mpas,
     )
     mesh = create_voronoi_mesh(level)
-    state, hc, tm = dcmip25_tc1_init_mpas(
+    state, hc, tm, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=nlev, params={"mountain_height": 0.0})
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     dt = min(max(0.2, 6.0 * (200.0 / (dx_mean / 1000.0))), 6.0)
@@ -1048,9 +1048,9 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
         n_acoustic_substeps=10, sponge_width=10000.0, sponge_coeff=0.05,
         nu_del4=dx_mean ** 4 / (48.0 * 3600.0),
         fix_mass=False, anchor_mass_to_initial=False)
-    model = MPASCompressibleEulerModel(mesh, hc, tm, cfg)
-    rho_tot = np.asarray(hc.rho_ref)[None, :] + np.asarray(state.rho_prime.data)
-    theta_tot = (np.asarray(hc.theta_ref)[None, :]
+    model = MPASCompressibleEulerModel(mesh, hc, tm, cfg, base_state=base_state)
+    rho_tot = np.asarray(base_state.rho) + np.asarray(state.rho_prime.data)
+    theta_tot = (np.asarray(base_state.theta)
                  + np.asarray(state.theta_prime.data))
     pat = (sphere_bump(np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
            [:, None] * level_profile(nlev))
@@ -1079,7 +1079,8 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
     return measure(
         "moist_nh_mpas", model=model, base=base,
         dry_model=(model if dry_cfg is None else
-                   MPASCompressibleEulerModel(mesh, hc, tm, dry_cfg)),
+                   MPASCompressibleEulerModel(mesh, hc, tm, dry_cfg,
+                                              base_state=base_state)),
         dry_base=dry, dt=dt, add_moisture=add, dry_equivalent=dry_eq,
         dynamics=lambda s: {"u": s.u, "w": s.w, "theta_prime": s.theta_prime,
                             "rho_prime": s.rho_prime},
@@ -1091,7 +1092,7 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
         # mixing ratios on the DRY density: sum J rho_d q dz dA (the dry-mass
         # integral's weights, compute_nh_dry_mass_mpas)
         water_mass=lambda st: float(global_integral_voronoi(jnp.sum(
-            tm.jacobian[:, None] * (hc.rho_ref + st.rho_prime.data)
+            tm.jacobian[:, None] * (base_state.rho + st.rho_prime.data)
             * hc.dz[None, :] * jnp.sum(st.tracers.data, axis=-1), axis=-1),
             mesh)),
         convention="dry_density", variant=f"ico{level}L{nlev}",

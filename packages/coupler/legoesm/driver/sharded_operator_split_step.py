@@ -507,15 +507,19 @@ def make_sharded_operator_split_step(
             # The finalizer writes these native arrays back into the carry.
             u_new, v_new = out_cgrid.u, to_vface_lower(out_cgrid.v)
 
-            def _lift(du, dv):
-                du_f, dv_f = model.lift_wind_increment(
-                    du, dv, grid=band_geom, polar_mask=polar_mask,
-                    polar_mask_v=polar_mask_v,
+            def _lift(du, dv, u_f, v_lower, u_c, v_c, p_s):
+                # #2862: mass-weighted lift + face-KE heating against the
+                # CARRIED faces: the lower v faces plus the upper cut face
+                # the neighbour band carries (not this band's own copy)
+                du_f, dv_f, dT = model.lift_wind_increment(
+                    du, dv, u_f, _v_faces(v_lower), p_s, u_cell=u_c,
+                    v_cell=v_c, grid=band_geom, sigma_coord=sigma_coord,
+                    polar_mask=polar_mask, polar_mask_v=polar_mask_v,
                     # serial path: the model's own (global) masks; band path:
                     # the band slices passed in (None there = filter off)
-                    own_polar_masks=mesh is None)
-                return du_f, to_vface_lower(
-                    model.wall_v(dv_f, spmd_pole_end_masks()))
+                    own_polar_masks=mesh is None,
+                    pole_v_bc_masks=spmd_pole_end_masks())
+                return du_f, to_vface_lower(dv_f), dT
         else:
             u_new, v_new, _lift = u_cc, v_cc, None
 
@@ -776,14 +780,16 @@ def make_sharded_operator_split_segment(
         if persistent_cgrid:
             u_new, v_new = out_cgrid.u, to_vface_lower(out_cgrid.v)
 
-            def _lift(du, dv):
-                du_f, dv_f = model.lift_wind_increment(
-                    du, dv, grid=band_geom, polar_mask=polar_mask,
-                    polar_mask_v=polar_mask_v, own_polar_masks=mesh is None,
+            def _lift(du, dv, u_f, v_lower, u_c, v_c, p_s):
+                # #2862: as the sibling lane, against the carried faces
+                du_f, dv_f, dT = model.lift_wind_increment(
+                    du, dv, u_f, _v_faces(v_lower), p_s, u_cell=u_c,
+                    v_cell=v_c, grid=band_geom, sigma_coord=sigma_coord,
+                    polar_mask=polar_mask, polar_mask_v=polar_mask_v,
+                    own_polar_masks=mesh is None,
+                    pole_v_bc_masks=spmd_pole_end_masks(),
                 )
-                return du_f, to_vface_lower(
-                    model.wall_v(dv_f, spmd_pole_end_masks())
-                )
+                return du_f, to_vface_lower(dv_f), dT
         else:
             u_new, v_new, _lift = u_cc, v_cc, None
 

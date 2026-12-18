@@ -53,19 +53,47 @@ __physics_contract__ = {
 DBL_EPS = float(np.finfo(np.float64).eps)
 
 
+def _check_working_dtype(wd):
+    """Refuse a working dtype in which ``dbl_eps`` underflows (float16: the
+    ratio becomes 0/0 = NaN in a drained cell) or that is not real floating
+    (the limiter is defined for real tracer masses / fluxes only)."""
+    if not jnp.issubdtype(wd, jnp.floating) or float(jnp.finfo(wd).tiny) > DBL_EPS:
+        raise ValueError(f"positive-definite limiter: working dtype {wd} cannot "
+                         "represent dbl_eps (float64 eps); use float32 or float64")
+
+
 def flux_factor(tracer_mass, outflow):
     """``r = min(1, tracer_mass / (outflow + dbl_eps))`` per cell (ICON
-    ``r_m``); ``outflow`` is the tracer mass leaving the cell in the step."""
-    return jnp.minimum(1.0, tracer_mass / (outflow + DBL_EPS))
+    ``r_m``); ``outflow`` is the tracer mass leaving the cell in the step.
+    Same working-dtype guard as the limiters, on the dtype the arithmetic
+    actually runs in: the denominator ``outflow + dbl_eps`` (a float16 outflow
+    would round dbl_eps to 0 even next to a float32 mass) and the ratio.
+    Integer inputs promote to floating there and are accepted, as before."""
+    den = outflow + DBL_EPS
+    _check_working_dtype(jnp.result_type(den))
+    # the arithmetic runs in the caller's library (JAX or NumPy, host
+    # precision kept); check the dtype the division ACTUALLY produced
+    # (a weak Python denominator next to a float16 mass rounds dbl_eps away)
+    ratio = tracer_mass / den
+    _check_working_dtype(jnp.result_type(ratio))
+    return jnp.minimum(1.0, ratio)
 
 
 def _promote(dtype, *xs):
     xs = tuple(jnp.asarray(x) for x in xs)
     # working dtype: the tracer mass's and flux's (a Python-float dt does not promote)
-    wd = jnp.result_type(xs[0], xs[1]) if dtype is None else jnp.dtype(dtype)
-    if not jnp.issubdtype(wd, jnp.floating) or float(jnp.finfo(wd).tiny) > DBL_EPS:
-        raise ValueError(f"positive-definite limiter: working dtype {wd} cannot "
-                         "represent dbl_eps (float64 eps); use float32 or float64")
+    if dtype is None:
+        wd = jnp.result_type(xs[0], xs[1])
+    else:
+        wd = jnp.dtype(dtype)
+        if wd == jnp.dtype("float64") and not jax.config.read("jax_enable_x64"):
+            # astype(float64) would silently give float32: the caller asked
+            # for the wider precision explicitly, so refuse rather than drop it
+            # (stricter than JAX's jax_explicit_x64_dtypes policies, on purpose:
+            # the limiter's float64 working precision needs x64 enabled)
+            raise ValueError(f"positive-definite limiter: dtype={wd} requested but "
+                             "jax_enable_x64 is off (it would silently run in float32)")
+    _check_working_dtype(wd)
     return tuple(x.astype(wd) for x in xs)
 
 

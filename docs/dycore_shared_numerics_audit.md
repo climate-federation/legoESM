@@ -34,7 +34,7 @@ Y = has it, n = lacks it, (d) = only via the driver, - = not applicable.
 | spectral filter / dealias | - | - | - | - | - | - | Y exp + 2/3 | 2/3 only | - | Y sharp 2/3 | - | via spectral_plane | - |
 | Shapiro | n | n | n | n | n | n | - | - | - | n | Y (only one) | n | n |
 | time filter (leapfrog) | - | - | - | - | - | - | Y RAW | - | Y SPEEDY RAW | - | - | - | - |
-| top Rayleigh sponge | **GAP** (tau>0 refused) | Y + (d) | latlon lane | (d) only | Y sin2 | Y kernel | Y sigma sin2 | Y sin2 | Y m=0 drag | **GAP** | **GAP** | Y sin2/SAM, w-only | Y (ICON damp) |
+| top Rayleigh sponge | **GAP** (tau>0 refused) | Y + (d) | latlon lane | (d) only | Y sin2 | Y kernel | Y sigma sin2 | Y sin2 | Y m=0 drag | **GAP** | **GAP** | Y sin2/SAM (all 5 fields; w-only if `sponge_w_only=True`) | Y (ICON damp) |
 | top del2 sponge | Y (on) | n | MPAS lane | Y (off) | n | - | Y CAM-SE 4/2/1 | n | Y | - | - | - | - |
 | tridiagonal solve | inline (Fortran) | - | - | - | - | shared | - | shared | - | shared | BiCGSTAB | shared | inline `_thomas` |
 | semi-implicit | FV3 riem | n | n | n | **GAP** (explicit only) | shared SI | shared HS | SI acoustic | SPEEDY SI | projection | Poisson | SI | ICON implicit w |
@@ -58,7 +58,8 @@ Y = has it, n = lacks it, (d) = only via the driver, - = not applicable.
 | SPEEDY `hordif` | `A/gcm/speedy_pe.py:536` | `(n(n+1)/N(N+1))^npowhd/(thd 3600)`, backward implicit vs n-1 | SPEEDY | **DELIB** (SPEEDY `horizontal_diffusion.f90`, docstring `:38-54`) |
 
 **Gap:** spectral NH has only explicit HD + 2/3 dealias; no implicit HD or exponential
-filter option (both exist in spectral PE). Candidate: lift the spectral PE implicit
+filter option (both exist in spectral PE; an NH filter opt-in from PR #2882 was withdrawn
+in #2888: it had no energy/momentum sink). Candidate: lift the spectral PE implicit
 factor and `compute_spectral_filter` into `G/gaussian.py` and expose them on spectral NH
 (opt-in).
 
@@ -79,7 +80,7 @@ factor and `compute_spectral_filter` into `G/gaussian.py` and expose them on spe
 | latlon PE del4 + CFL row cap | `A/gcm/primitive_eq_latlon_cgrid.py:826`; `A/gcm/shallow_water_latlon_cgrid.py:667` | canonical (shared by latlon SW/PE/generic) |
 | MPAS PE `mpas_momentum_dissipation` | `A/gcm/primitive_eq_mpas.py:616` | canonical MPAS |
 | MPAS CE del2/del4 inline | `A/gcm/compressible_euler_mpas.py:232-250` | **DUP** of `mpas_momentum_dissipation` (minus sponge / edge scaling) |
-| p_s del4 | `A/gcm/primitive_eq_mpas.py:1164-1170` vs `A/gcm/primitive_eq_generic.py:893` | **DUP** |
+| p_s del4 | `A/gcm/primitive_eq_mpas.py:1162-1166` vs `A/gcm/primitive_eq_generic.py:893-899` | **DUP** only while the per-edge del4 scale is unit: the generic lane multiplies the outer gradient by `s4` (from `edge_damping_scales`, `A/gcm/primitive_eq_mpas.py:561`; built at `A/gcm/primitive_eq_generic.py:858-863`), which is the identity with `edge_scaled_damping=False` (and also with `damping_exp_del4=0`); with a non-unit scale the two differ |
 | cdgrid del4 | `C/operators_cdgrid.py:1365-1377` | research lane |
 | `_shapiro_h` | `A/les/pseudo_incompressible_plane.py:374` | only Shapiro in the atmosphere -- **GAP** elsewhere (low value: no reference scheme of the other dycores uses one) |
 
@@ -89,7 +90,7 @@ factor and `compute_spectral_filter` into `G/gaussian.py` and expose them on spe
 | `div_damp_del4_3d` (CAM ldiv4) | `C/operators_voronoi.py:869`; coeff `0.01 A_cell^2/DT` global (`coupler/.../component_factory.py:227`) | MPAS PE |
 | latlon PE div4 | `A/gcm/primitive_eq_latlon_cgrid.py:850`; per-row `0.01 area_row^2/dt` | same operator, different coefficient convention -- **DELIB** (rationale `:266-276`); a shared coefficient helper is possible |
 | FV3 nord / d4_bg / dddmp | `C/fv3_duo_sw_core.py:2729`, `:2934` (JAX); `C/fv3_native_duo_sw_core.py:1051`; `C/fv3_native_d_sw.py:3540` (NumPy oracle) | **DELIB** two-lane (oracle + certified twin, `fv3_duo_sw_core.py:1-10`) |
-| cdgrid FV3-Smag div damping | `C/operators_cdgrid.py:1380-1400` and `:1611-1630` | **DUP** inside one file |
+| cdgrid FV3-Smag div damping | `C/operators_cdgrid.py:1389-1399` (`cdgrid_momentum_tendencies`) and `:1618-1632` (`fv3_sw_tendencies`) | NOT a DUP: different math. The first interpolates `abs(div)` to corners before the `min(0.20, dddmp abs(div))` clip and adds the corner gradient to the D-grid tendencies; the second clips at cell centres and interpolates the corner gradient back to centres (and threads `fortran_dir_aware_corners`). Distinct operators |
 | `default_div_damp_coeffs` | `C/operators_fv_cubed.py:13` | **DEAD** |
 | spectral LES `_divergence_damping` | `A/les/spectral_les_plane.py:1273` | opt-in, documented "largely redundant" |
 
@@ -139,12 +140,13 @@ have no gap.
 | S6 | `fv3_duo_stepper.sponge_d2_profile` | `C/fv3_duo_stepper.py:288` | `d2_top factor^(-k/n)` additive on `d2_bg` | FV3 duo | same shape as S5, additive convention (both kept) |
 | S7 | spectral PE CAM-SE del2 top | `A/gcm/spectral_pe.py:2040-2058` | `nu_top (4,2,1)` | spectral PE | **DELIB** (CAM-SE) |
 | S8 | SPEEDY strat diffusion + m=0 drag | `A/gcm/speedy_pe.py:529` | SPEEDY | SPEEDY | **DELIB** |
-| S9 | `fv3_rayleigh_fast.compute_rff_profile` | `C/fv3_rayleigh_fast.py:33` | FV3 Rayleigh_Super, log-p sin^2 | tests only | **DEAD** (duo lanes refuse `tau>0`) |
+| S9 | `fv3_rayleigh_fast.compute_rff_profile` | `C/fv3_rayleigh_fast.py:33` | FV3 `Ray_fast` (module docstring), log-p sin^2 | tests only | **DEAD** (duo lanes refuse `tau>0`) |
 | S10 | `fv3_sponge_boost.*` | `C/fv3_sponge_boost.py:18/83` | FV3 `d2_bg_k1/k2` | none | **DEAD** ("not ported") |
 | S11 | physics `rayleigh_gwd` | `atmosphere/physics/gravity_wave_drag/rayleigh.py:123` | Isca | physics | physics, not dycore |
 
 Observations: spectral NH and MPAS CE configs have no `sponge_profile_shape`
-(SAM-rational taper unreachable there); neither damps rho' while plane CE does. Config
+(SAM-rational taper unreachable there; the opt-in added by PR #2879 was withdrawn
+in #2888 because nothing selected it); neither damps rho' while plane CE does. Config
 names differ: plane/cube `sponge_profile_shape` vs latlon `sponge_shape`.
 **Gaps:** no top Rayleigh sponge in spectral LES or pseudo-incompressible plane; FV3
 duo refuses Rayleigh_Super (has the del2 sponge instead); MPAS PE only through the
@@ -189,7 +191,7 @@ identical integration body (**DUP**, factor into one helper bit-identically; rou
 sigma through the hybrid path is NOT bit-identical). AS83 (`:2798`), SPEEDY
 (`speedy_pe.py:270`), FV3 `geopk` (`C/fv3_pgrad.py:879`) **DELIB**.
 `C/fv3_dynamics.py:162-169` duplicates the geopk down-scan (Fortran has it twice too).
-`A/atmosphere/_future/_fv3_lin_pgf.py:98` **DEAD**. Spectral-LES moist reference
+`packages/atmosphere/legoesm/atmosphere/_future/_fv3_lin_pgf.py:98` **DEAD**. Spectral-LES moist reference
 (`A/les/spectral_les_moist.py:142-175`) uses midpoint quadrature (docstring says
 trapezoidal -- doc bug).
 
@@ -261,7 +263,11 @@ moisture); plane CE EOS/PGF dry, moisture only via SAM linear `b_moist` (DELIB).
   `parallel/voronoi_mpi.py:688` on accumulator precision.
 - NH: cube/MPAS `fix_mass_nonhydrostatic(_mpas)` DUP pair; plane anomaly form **DELIB**.
 - Spectral `global_dry_mass` (`spectral_pe.py:1751`) returns TOTAL mass -- misleading name.
-- Water: `fix_total_water`, `fix_moisture_hydrostatic` **DEAD**; CRM `fix_moist_mass_plane`
+- Water: `fix_total_water` **DEAD**. `fix_moisture_hydrostatic` is LIVE (not dead): the
+  driver calls it when the moisture fixer is on, in the per-step moisture update
+  (`coupler/legoesm/driver/model_driver.py:3068`, when `target_moisture` is set) and in
+  the compiled split-step finalizer (`coupler/legoesm/driver/compiled_segments.py:2023`,
+  when `statics.fix_moisture`). Not a deletion candidate. CRM `fix_moist_mass_plane`
   same factor.
 - Energy: `dycore_column_energy`/`energy_fixer_dT` canonical; `speedy_total_energy` same
   formula with SPEEDY constants; `tools/diagnostics/total_energy_{pe,nh}.py` **DEAD**
@@ -285,17 +291,67 @@ latlon SW (PE uses a wall/vertex-PV design).
 
 | # | Item | Action | Status |
 |---|---|---|---|
-| 1 | Sponge profiles S1-S6 | new `legoesm.core.sponge`; migrate S1-S6 bit-identically; add `sponge_profile_shape` to spectral NH + MPAS CE (default sin2) | PR #2879 (`refactor/shared-sponge`) |
-| 2 | LES top sponge gap | opt-in Rayleigh sponge via `legoesm.core.sponge` on spectral LES + pseudo-incompressible | candidate |
+| 1 | Sponge profiles S1-S6 | new `legoesm.core.sponge`; migrate S1-S6 bit-identically; add `sponge_profile_shape` to spectral NH + MPAS CE (default sin2) | PR #2879 (`refactor/shared-sponge`); the NH / MPAS CE shape opt-in withdrawn in #2888 (no config selected it) |
+| 2 | LES top sponge gap | opt-in SAM 6.11 sponge (u,v -> planar mean, w -> 0) via `legoesm.core.sponge` on spectral LES + pseudo-incompressible | PR #2897 (`feat/les-top-sponge`); FV3 duo `Rayleigh_Super` deferred (pressure-profile Fortran port, oracle-checked) |
 | 3 | Time filters | new `legoesm.timestepping.time_filters`: plain Asselin (ocean), RAW simultaneous (spectral PE), SPEEDY sequential RAW, three explicit forms | PR #2881 (`refactor/shared-time-filters`) |
-| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (`refactor/shared-spectral-filter`; SH eigenvalue / implicit HD factor still candidate) |
-| 5 | Virtual temperature dups | `_shared.virtual_temperature`, `_theta_rho`, diagnostics copies -> thermo | candidate |
-| 6 | Geopotential body | one integration helper for sigma + hybrid | candidate |
-| 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` / one p_s del4 | candidate |
-| 8 | FD biharmonic (plane, pseudo-inc.) | one plane `biharmonic` helper | candidate |
-| 9 | Acoustic column kernel (6 copies) | one parameterised kernel | deferred: high risk, own series |
-| 10 | Positivity dups (`conserving_positive`, `clip_positive_compensated`) | -> `conservative_positive_clip` | deferred: touches conservation semantics (degenerate column), coordinate with conservation agent |
-| 11 | HS wrappers / init dedup | one p-sigma helper | candidate |
+| 4 | Spectral filters | `grids.gaussian.exponential_spectral_filter`; spectral PE + SW migrate; spectral NH opt-in `spectral_filter_{order,strength}` (default off) | PR #2882 (merged); NH opt-in withdrawn in #2888 (nothing selected it; removed KE and angular momentum with no sink); SH hyperdiffusion 2-D/3-D damping pair -> PR #2892; spectral-PE implicit factors kept inline (weak-typed integer eigenvalue sets the tracer-filter dtype) |
+| 5 | Virtual temperature dups | `_shared.virtual_temperature`, `_theta_rho`, diagnostics copies -> thermo | PR #2895 (`refactor/virtual-t-to-thermo`); `spectral_les_plane.virtual_theta` kept (not bit-identical) |
+| 6 | Geopotential body | one integration helper for sigma + hybrid | PR #2891 (`refactor/geopotential-sb81-helper`) |
+| 7 | MPAS CE del2/del4 + p_s del4 | call `mpas_momentum_dissipation` (+ opt-in `nu_div4`, top del2 sponge) | PR #2896 (`feat/mpas-ce-shared-dissipation`); p_s del4 kept (legacy MPAS A/B lane vs generic `gops`: the same operator while the per-edge del4 scale is unit, different when it is not; section 2c) |
+| 8 | FD biharmonic (plane, pseudo-inc.) | one plane horizontal Laplacian (`plane_operators.horizontal_laplacian`) | PR #2894 (`refactor/plane-horizontal-laplacian`) |
+| 9 | Acoustic column kernel (6 copies) | one parameterised kernel | deferred: design note in section 11 |
+| 10 | Positivity dups (`conserving_positive`, `clip_positive_compensated`) | -> `conservative_positive_clip` | not done: NOT bit-identical (degenerate-column rule, `eps_eff` floor, trailing-axis only, global vs per-column borrow) -> would change default conservation behaviour |
+| 11 | HS wrappers / init dedup | one p-sigma helper | PR #2893 (`refactor/held-suarez-pressure-helper`); init functions kept (grid-specific) |
 | 12 | Dead code (S9, S10, `_smagorinsky_visc`, `default_div_damp_coeffs`, `biharmonic_spec`, `_future/vertical_remap`, `_fv3_lin_pgf`, `cubed_sphere.dcmip16_*`, `fix_total_water`, `tools/diagnostics/total_energy_*`) | delete or `_future/` | not done (deletion is the user's call) |
 | 13 | Positive-definite limiter, acceptance gate, conservation tests | owned by other agents | excluded |
 | 14 | FV3 oracle/twin lanes, fillz, SPEEDY, CAM-SE, SAM buoyancy, AS83, metric van Leer | keep | DELIB |
+
+## 11. Phase 2 (2026-12) -- moisture-in-buoyancy, positivity, deferred items
+
+**Moisture in buoyancy.**
+- Shared CE acoustic kernels: optional `theta_rho_fn` (total-density form) -- PR #2889
+  (merged). On main the `_future` lat-lon C-grid CE passes it via
+  `moist_density_temperature` when `moist_buoyancy` is on, but that lane still does NOT
+  transport its water (tracer tendencies are zero and the step returns the input
+  tracers), so with water present the moist form is not mass-conserving yet (open,
+  #2900). Not a production lane. (The cube C-D CE was removed; the plane CE keeps SAM
+  buoyancy, DELIB.)
+- FV3 duo (report only, defaults unchanged): `FV3DuoConfig.moist=False` is the dry-deck
+  default; the driver sets `moist=True` whenever moist physics runs
+  (`component_factory.py`), so virtual T (`zvir`, Fortran `moist_phys`) is already on in
+  every moist run. Condensate loading (`USE_COND`/`MOIST_CAPPA`) is PR #2758, pending its
+  oracle certification. Still missing beyond #2758: driver wiring of `use_cond`/`cond_nwat`
+  after certification; an NH moist production lane; a restart flag for `use_cond`/cappa;
+  `(1-q_con)` in the Kessler T diagnosis, `nh_p_grad` and `fast_sat_adj`.
+
+**Positive-definite limiter.** `core.positive_definite` dtype guards (fp16 NaN, fp64
+without x64) -- PR #2890. ICON's horizontal limiter is NOT unified with it: it uses
+`smooth_min_c1(ratio, 1, limiter_width)` and `_WP_EPS` with a c2e outflow sum, vs the
+core's exact `min`, `DBL_EPS` and `segment_sum` order (not bit-identical).
+
+**Acoustic column kernel (item 9) -- design note, not implemented.**
+Six forward-backward column loops: `acoustic_column_kernel`,
+`semi_implicit_acoustic_column_kernel`, the inlined body of
+`acoustic_substeps_semi_implicit` (all `compressible_euler.py`), the MPAS CE explicit
+loop (`compressible_euler_mpas.py`), and spectral NH explicit / SI (`spectral_nh.py`).
+They differ along four axes, each of which must become an explicit, static argument
+(never averaged):
+1. *moist form*: none / `theta_rho` total density (CE kernels, PR #2889) / MPAS `theta_m`
+   with `theta_m/(1+q_t)` PGF (`moist_theta_factors(density=...)` already names both);
+2. *off-centering* `beta` (CE kernels only; MPAS / spectral NH have none);
+3. *theta boundary rule* (CE: kernel default; MPAS: `dtheta/dz = 0`; spectral NH: its
+   own BC, deliberate per `spectral_nh.py:~694`);
+4. *implicit operator*: explicit, SI with precomputed `precompute_si_tridiag_bands`, SI
+   with in-kernel fallback band assembly (the verbatim DUP of the precompute), and SI
+   with `implicit_buoyancy`.
+Plan, one PR per step, each with a main-vs-branch raw-bit probe of every caller:
+(a) make the SI fallback band assembly call `precompute_si_tridiag_bands`; (b) make
+`acoustic_substeps_semi_implicit` scan `semi_implicit_acoustic_column_kernel` instead
+of its inlined copy (watch XLA fusion: a scan body change can move bits; probe under
+jit); (c) express the MPAS CE loop as the CE kernel with `beta=0`, `theta_m` moist form
+and its BC flag; (d) spectral NH last (spectral-space caller, deliberate BC). Steps
+(c)-(d) are only worth landing if (a)-(b) show the parameterised kernel stays
+bit-identical; otherwise keep them DELIB with the axis table above as documentation.
+
+**Dead code (item 12)** is left for the user.
+

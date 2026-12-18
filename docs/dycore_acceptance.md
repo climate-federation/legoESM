@@ -630,6 +630,22 @@ for them:
 
 ## Run locally
 
+Tier 1 also runs the moisture and dry-default driver regressions in a fresh
+process with two host CPU devices and fp64. Its JUnit report must contain tests
+and no skips: changing JAX versions or losing the second device cannot silently
+disable this coverage. Local runs retain the tests' version/backend skip policy.
+`tests/dycore_gate/test_workflow.py` exercises the configured shell step with
+passing, skipped, empty, missing-report and failed-pytest controls. This workflow
+code does not enable Actions or change repository settings.
+
+Variant identity pins are validated in the workflow's Python 3.11 / JAX 0.10.0
+context. Their current implementation includes compiled Python constants and
+import-time dtype defaults, so another interpreter/import context can change
+an identity without changing physics. The 2026-12-18 refresh checked the
+reviewed source and merged main on the original decks: every numerical,
+component and deck/IC bound remains unchanged. This is an identity migration,
+not a new conservation or oracle-fidelity claim.
+
 CI installs the workspace as the repository documents
 (`docs/user-guide/getting_started.md`): `uv sync --extra dev`, then runs
 `.venv/bin/python` (a bare `pip install -e ".[dev]"` cannot resolve the

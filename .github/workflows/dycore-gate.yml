@@ -65,6 +65,24 @@ jobs:
             --ignore=tests/dycore_gate/test_factory_products.py
           .venv/bin/python -m pytest tests/dycore_gate/test_factory_products.py \
             --timeout=1800 --tb=short -q
+      - name: Two-device driver regressions (no skips)
+        env:
+          JAX_ENABLE_X64: "1"
+          JAX_PLATFORMS: "cpu"
+          XLA_FLAGS: "--xla_force_host_platform_device_count=2"
+        run: |
+          .venv/bin/python -m pytest \
+            tests/parallel/test_latlon_spmd_moisture.py \
+            tests/parallel/test_latlon_dry_default_digests.py \
+            --timeout=1800 --tb=short -q \
+            --junitxml=results/dycore_gate/parallel.xml
+          .venv/bin/python - <<'PY'
+          from xml.etree import ElementTree
+          report = ElementTree.parse("results/dycore_gate/parallel.xml")
+          cases = report.findall(".//testcase")
+          assert cases, "two-device driver regressions collected no tests"
+          assert not report.findall(".//skipped"), "two-device driver regressions skipped tests"
+          PY
 
   classify:
     name: dycore-gate tier-2 path classifier

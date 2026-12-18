@@ -155,8 +155,10 @@ FROZEN_WRAPPER_SOURCE = {
     # ICON-NH column lane (main #2754), reviewed 2026-12-14: step = the
     # core's step, then one column-physics evaluation applied through the
     # ICON water / energy coupling (docs/icon_nh.md); no dynamics of its own
+    # Main 9d3f5f8039 (2026-12-18) adds only the default-IC placeholder
+    # warning in setup; the step's delegation is unchanged.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
-        "b6a5327dc2bdc365",
+        "fd1ef94250b85dcd",
 }
 
 

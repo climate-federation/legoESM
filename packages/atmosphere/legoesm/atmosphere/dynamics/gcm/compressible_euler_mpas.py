@@ -5,12 +5,33 @@ C-grids with height-based terrain-following (z*) coordinates and
 reference-state subtraction.
 
 Equations (moist, MPAS; dry: q = 0, θ_m = θ_eff = θ):
-    du/dt   = F_pv - grad(KE) - c_p θ_eff grad(π') + visc + vert_adv + sponge
-    dw/dt   = -c_p θ_eff (1/J) ∂π'/∂z* + g (θ' + θ_eff - θ)/θ₀ + sponge
+    du/dt   = F_pv - grad(KE) - c_p θ_eff grad(π') + s g θ_b/θ₀ + visc + vert_adv + sponge
+    dw/dt   = -c_p θ_eff (1/J) ∂π'/∂z* + g θ_b/θ₀ + sponge,  θ_b = θ' + θ_eff - θ
     π       = (R_d ρ_d θ_m / p_0)^(R_d/c_v),  θ_m = θ (1 + (R_v/R_d) q_v),
     θ_eff   = θ_m / (1 + q_t)   (q_t = vapour + condensate tracer slots)
-    dθ'/dt  = -v·∇θ - (w/J) ∂θ/∂z* + diffusion + sponge
-    dρ'/dt  = -(1/J)[div_h(J ρ v_h) + ∂(ρ w)/∂z*]
+    dθ'/dt  = -v·∇θ - (Ω/J) ∂θ/∂z* + diffusion + sponge
+    dρ'/dt  = -(1/J)[div_h(J ρ v_h) + ∂(ρ Ω)/∂z*]
+
+Terrain follows MPAS-A (MPAS-Model v8.4.2): the base state (θ₀, ρ₀, π₀)
+is a function of PHYSICAL height (``BaseState3D``), the horizontal pressure
+force carries the hydrostatic slope term ``+s g θ_b/θ₀`` (s = slope of a
+model level along the edge; θ_b the w-equation buoyancy), and the flux
+through z* surfaces is Ω = w - u·∇z, built with the order-2 ``zb`` metric
+of the theta transport (Ω = 0 at the ground and the model top; the
+physical surface w is diagnosed as u·∇z_s).
+
+Known differences to MPAS-A (#2821): the slope term uses the hydrostatic
+part of the vertical perturbation gradient only (as MPAS-A does,
+dp'/dz ~ -g rho'), so a non-hydrostatic pi' along sloping levels keeps a
+residual force; the projection weights the edge flux with mean(rho), where
+MPAS-A uses mean(J rho) and the receiving column's 1/J (an O(dJ) change in
+Omega, no effect on mass closure).
+
+Known gaps (separate work): horizontal theta fluxes are not J-weighted;
+w has no vertical advection; the sponge uses the 1-D z* profile.  Physics
+callbacks receive the physical-height base state (``height_coord`` with
+3-D ``rho_ref``/``theta_ref``/``exner_ref``) so ``ref + prime`` is the
+physical state.
 
 Time integration: split-explicit (SSP-RK3 outer + forward-backward
 acoustic substeps for fast sound/gravity waves).
@@ -29,6 +50,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.core.field import Field
 from legoesm.core.state import MPASNonHydrostaticState, MPASNonHydrostaticTendencies
@@ -45,11 +67,9 @@ from legoesm.core.operators_voronoi import (
     pv_flux_energy_conserving_3d,
     pv_flux_enstrophy_conserving_3d,
     cell_to_edge_avg_3d,
-    vector_laplacian_del2_3d,
-    vector_laplacian_del4_3d,
 )
 from legoesm.grids.voronoi import VoronoiMesh
-from legoesm.grids.vertical import HeightCoordinate, TerrainMetric
+from legoesm.grids.vertical import BaseState3D, HeightCoordinate, TerrainMetric
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     NH_CONDENSATE_SLOTS,
     NH_VAPOUR_SLOT,
@@ -57,6 +77,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     moist_theta_factors,
 )
 from legoesm.core.sponge import sponge_profile
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.timestepping.integration import (
     IntegrationMixin,
@@ -89,10 +110,101 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-    # Sponge taper (legoesm.core.sponge.SPONGE_SHAPES): "sin2" (default,
-    # unchanged) or "sam_rational" (SAM damping.f90); same name as
-    # CompressibleEulerConfig.sponge_profile_shape.
-    sponge_profile_shape: str = "sin2"
+    # --- OPT-IN, default off (bit-identical); same names / meaning as
+    # MPASPrimitiveEquationConfig, applied by the shared
+    # ``primitive_eq_mpas.mpas_momentum_dissipation``:
+    nu_div4: float = 0.0                 # divergence-selective del4 damping (CAM-FV ldiv4) [m^4/s]
+    sponge_del2_top_layers: int = 0      # MPAS/CAM top del2 sponge layers (0 = off)
+    sponge_del2_top_factor: float = 1.0  # nu_del2 multiplier at the top level
+
+
+# ============================================================================
+# Terrain metric (MPAS-A, MPAS-Model v8.4.2)
+# ============================================================================
+
+def has_terrain(terrain_metric: TerrainMetric) -> bool:
+    """Static terrain flag from the surface height.
+
+    A traced ``z_s`` (metric passed as a jit argument) takes the terrain
+    path: on flat terrain every terrain term is exactly zero there (level
+    slope 0, ``zb`` 0, so Omega = w), so the result equals the flat path.
+    """
+    if isinstance(terrain_metric.z_s, jax.core.Tracer):
+        return True
+    return bool(np.any(np.asarray(terrain_metric.z_s) != 0.0))
+
+
+def _surface_extrapolation_coeffs(dz):
+    """MPAS-A ``cf1, cf2, cf3`` (mpas_init_atm_cases.F, COF1/COF2 form).
+
+    Weights of the lowest three layers giving a value at the ground.
+    MPAS indexes bottom-up; ``dz`` here is top-to-bottom.
+    """
+    dzw1, dzw2, dzw3 = dz[-1], dz[-2], dz[-3]
+    dzu2 = 0.5 * (dzw2 + dzw1)
+    dzu3 = 0.5 * (dzw3 + dzw2)
+    fzp2 = 0.5 * dzw2 / dzu2
+    fzm2 = 0.5 * dzw1 / dzu2
+    cof1 = (2.0 * dzu2 + dzu3) / (dzu2 + dzu3) * dzw1 / dzu2
+    cof2 = dzu2 / (dzu2 + dzu3) * dzw1 / dzu3
+    return fzp2 + cof1, fzm2 - cof1 - cof2, cof2
+
+
+def _to_surface(f, dz):
+    cf1, cf2, cf3 = _surface_extrapolation_coeffs(dz)
+    return cf1 * f[:, -1] + cf2 * f[:, -2] + cf3 * f[:, -3]
+
+
+def _to_interfaces(f, dz):
+    """Linear interpolation to interior interfaces (MPAS-A fzm/fzp)."""
+    return (dz[1:] * f[:, :-1] + dz[:-1] * f[:, 1:]) / (dz[:-1] + dz[1:])
+
+
+def _terrain_projection(u_3d, rho_e_3d, z_half_3d, dz, mesh):
+    """Mass-weighted ``u·∇z`` on interfaces, MPAS-A order-2 ``zb`` form.
+
+    P(k) = sum_i sign_i (z_edge - z_cell) dvEdge/areaCell F_i(k), with
+    z_edge = (z_cell1 + z_cell2)/2 and F = rho_e u linearly interpolated to
+    the interface (``fzm``/``fzp``, linear_interpolation) and extrapolated
+    to the ground with ``cf1..cf3``; zero at the model top.  Shape
+    (nCells, nlev+1); exactly zero on flat terrain.
+    """
+    F = rho_e_3d * u_3d
+    F_int = jnp.concatenate(
+        [jnp.zeros_like(F[:, :1]), _to_interfaces(F, dz),
+         _to_surface(F, dz)[:, None]],
+        axis=-1,
+    )
+    c1 = mesh.cellsOnEdge[0]
+    c2 = mesh.cellsOnEdge[1]
+    z_edge = 0.5 * (z_half_3d[c1] + z_half_3d[c2])
+    eoc = mesh.edgesOnCell
+    eoc_safe = jnp.maximum(eoc, 0)
+    weight = mesh.edgeSignOnCell * (eoc >= 0) * mesh.dvEdge[eoc_safe]
+    zb = z_edge[eoc_safe] - z_half_3d[None]
+    return (jnp.sum(weight[..., None] * zb * F_int[eoc_safe], axis=0)
+            / mesh.areaCell[:, None])
+
+
+def cross_surface_velocity(u_3d, w, rho_total, z_half_3d, dz, mesh):
+    """Ω = w - u·∇z through z* surfaces and the diagnosed ground w.
+
+    Returns ``(omega, w_sfc, P)``: omega (nCells, nlev+1) is zero at the
+    model top and the ground (MPAS-A lower boundary Ω_sfc = 0); w_sfc is
+    the physical ground vertical velocity u·∇z_s; P is the projected mass
+    flux, so the mass flux through an interior interface is rho w - P.
+    """
+    c1 = mesh.cellsOnEdge[0]
+    c2 = mesh.cellsOnEdge[1]
+    rho_e = 0.5 * (rho_total[c1] + rho_total[c2])
+    P = _terrain_projection(u_3d, rho_e, z_half_3d, dz, mesh)
+    # Interface density: this core's two-point mean, the same one its
+    # vertical mass flux uses (so rho_half * omega == rho_half * w - P).
+    # MPAS-A uses its fzm/fzp weights; identical on uniform levels.
+    rho_half = 0.5 * (rho_total[:, :-1] + rho_total[:, 1:])
+    omega = jnp.pad(w[:, 1:-1] - P[:, 1:-1] / rho_half, ((0, 0), (1, 1)))
+    w_sfc = P[:, -1] / _to_surface(rho_total, dz)
+    return omega, w_sfc, P
 
 
 # ============================================================================
@@ -107,14 +219,19 @@ def mpas_compressible_euler_slow_tendencies(
     config: MPASCompressibleEulerConfig,
     physics_tendency: MPASNonHydrostaticTendencies | None = None,
     conservative_tracers: bool = False,
+    terrain: bool | None = None,
 ) -> MPASNonHydrostaticTendencies:
     """Compute slow (advective) tendencies for the MPAS compressible Euler equations.
 
     These are evaluated once per RK3 stage and held constant during
     acoustic substeps. ``conservative_tracers=True`` (the model step,
     #2641) leaves tracer advection to :func:`mpas_conservative_tracer_stage`
-    and returns only the physics tracer tendency.
+    and returns only the physics tracer tendency.  ``terrain=False``
+    (static) skips the terrain metric terms, which are identically zero on
+    flat terrain; ``None`` derives it from the (concrete) surface height.
     """
+    if terrain is None:
+        terrain = has_terrain(terrain_metric)
     u_3d = state.u.data           # (nEdges, nlev)
     w = state.w.data              # (nCells, nlev+1)
     theta_p = state.theta_prime.data  # (nCells, nlev)
@@ -233,25 +350,31 @@ def mpas_compressible_euler_slow_tendencies(
                    else cell_to_edge_avg_3d(_moist[1], mesh))
     du_dt_3d = pv_flux_3d - grad_ke_3d - c_p * theta_pgf_e * grad_pi_3d
 
-    # Viscosity — share the inner del2 between the explicit del2 and
-    # the biharmonic del4 when both are active.  Same Loop 135 exploit
-    # as the latlon ocean K_h+K_bih sharing — saves one full
-    # ``vector_laplacian_del2_3d`` (1 div + 1 curl + 1 grad +
-    # 1 tangential-curl difference) per RHS evaluation.
-    if config.nu_del2 > 0 and config.nu_del4 > 0:
-        _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
-        du_dt_3d = du_dt_3d + config.nu_del2 * _del2_u
-        du_dt_3d = du_dt_3d - config.nu_del4 * vector_laplacian_del2_3d(
-            _del2_u, mesh,
-        )
-    elif config.nu_del2 > 0:
-        du_dt_3d = du_dt_3d + config.nu_del2 * vector_laplacian_del2_3d(
-            u_3d, mesh,
-        )
-    elif config.nu_del4 > 0:
-        du_dt_3d = du_dt_3d + config.nu_del4 * vector_laplacian_del4_3d(
-            u_3d, mesh,
-        )
+    # Terrain slope pressure force, MPAS-A hydrostatic form
+    # (mpas_atm_time_integration.F tend_u_euler: the slope term uses the
+    # hydrostatic perturbation vertical gradient, averaged over the two
+    # cells).  grad_z pi' = grad_z* pi' - s d(pi')/dz, so the force gains
+    # +c_p theta_eff s d(pi')/dz.  MPAS writes it for its pressure perturbation
+    # (dp'/dz = -g rho'); for this core's Exner perturbation the
+    # hydrostatic counterpart is c_p theta_eff d(pi')/dz = g theta_b/theta_0
+    # (dry: theta_b = theta').
+    # s_e = zxu = slope of model level k along the edge (mean of its two
+    # interfaces).
+    z_half_3d = terrain_metric.z_half_3d
+    if terrain:
+        dzh_e = z_half_3d[c2] - z_half_3d[c1]
+        s_e = 0.5 * (dzh_e[:, :-1] + dzh_e[:, 1:]) / mesh.dcEdge[:, None]
+        # Moist: the w-equation buoyancy theta_b = theta' + theta_eff - theta.
+        theta_b = (theta_p if _moist is None
+                   else theta_p + (_moist[1] - theta_total))
+        buoy = config.g * theta_b / theta_0
+        du_dt_3d = du_dt_3d + s_e * 0.5 * (buoy[c1] + buoy[c2])
+
+    # Viscosity + optional div-4 damping: the SHARED MPAS momentum
+    # dissipation (del2 / del4 with the inner-del2 reuse, optional top
+    # del2 sponge, CAM-FV ldiv4) -- one body with the MPAS PE (sponge off:
+    # the same scalar ``nu_del2 * del2`` product as before, bit for bit).
+    du_dt_3d = mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config)
 
     # Horizontal divergences batched.  ``divergence_cell_3d`` does a
     # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
@@ -313,7 +436,13 @@ def mpas_compressible_euler_slow_tendencies(
     # --- 2. Vertical advection of u ---
     # Interpolate w from cells to edges, then apply vertical advection
     # (``J_edge`` hoisted above the continuity flux batch).
-    w_edge = 0.5 * (w[c1] + w[c2])  # (nEdges, nlev+1)
+    # Transport through z* surfaces uses Omega = w - u.grad z (MPAS-A).
+    if terrain:
+        omega, _, _ = cross_surface_velocity(
+            u_3d, w, rho_total, z_half_3d, dz, mesh)
+    else:
+        omega = w
+    w_edge = 0.5 * (omega[c1] + omega[c2])  # (nEdges, nlev+1)
     du_dt_3d = du_dt_3d + _vertical_advection_height_1d(
         u_3d, w_edge, dz, dz_half, J_edge,
     )
@@ -322,7 +451,6 @@ def mpas_compressible_euler_slow_tendencies(
     sponge = sponge_profile(
         height_coord.z_full, height_coord.H,
         config.sponge_width, config.sponge_coeff,
-        shape=config.sponge_profile_shape,
     )
     du_dt_3d = du_dt_3d - sponge * u_3d
     dtheta_p_dt = dtheta_p_dt - sponge * theta_p
@@ -330,7 +458,6 @@ def mpas_compressible_euler_slow_tendencies(
     sponge_half = sponge_profile(
         height_coord.z_half, height_coord.H,
         config.sponge_width, config.sponge_coeff,
-        shape=config.sponge_profile_shape,
     )
 
     # --- 4. w tendency (slow part: horizontal advection + sponge) ---
@@ -353,7 +480,7 @@ def mpas_compressible_euler_slow_tendencies(
     n_tracers = tracers.shape[-1] if tracers.ndim > 1 else 0
     if n_tracers > 0 and not conservative_tracers:
         dtracers_dt = _tracer_tendencies(
-            tracers, u_3d, w, dz, dz_half, J, mesh, c1, c2,
+            tracers, u_3d, omega, dz, dz_half, J, mesh, c1, c2,
         )
     else:
         dtracers_dt = jnp.zeros_like(tracers)
@@ -542,6 +669,8 @@ def mpas_acoustic_substeps(
     height_coord: HeightCoordinate,
     terrain_metric: TerrainMetric,
     euler_config: MPASCompressibleEulerConfig,
+    mesh: VoronoiMesh | None = None,
+    terrain: bool | None = None,
 ) -> MPASNonHydrostaticState:
     """Forward-backward acoustic substeps on MPAS.
 
@@ -550,6 +679,11 @@ def mpas_acoustic_substeps(
     2. Backward: update rho' using vertical divergence
     3. Backward: update theta' using vertical advection by w
     """
+    if terrain is None:
+        terrain = has_terrain(terrain_metric)
+    if terrain and mesh is None:
+        raise ValueError("mpas_acoustic_substeps: terrain needs the mesh "
+                         "(cross-surface flux Omega = w - u.grad z).")
     g = euler_config.g
     c_p = constants.c_pd
     dz = height_coord.dz
@@ -562,6 +696,8 @@ def mpas_acoustic_substeps(
     rho_p = state.rho_prime.data
     tracers = state.tracers.data   # water held fixed over the acoustic loop
     nlev = theta_p.shape[-1]
+    u_3d = state.u.data           # held fixed through the substeps
+    z_half_3d = terrain_metric.z_half_3d
 
     def substep_body(i, carry):
         w_c, theta_p_c, rho_p_c = carry
@@ -595,7 +731,7 @@ def mpas_acoustic_substeps(
 
         theta_half_inner = 0.5 * (theta_pgf[:, :-1] + theta_pgf[:, 1:])
         theta_p_half = 0.5 * (theta_b[:, :-1] + theta_b[:, 1:])
-        theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
+        theta_0_half = 0.5 * (theta_0[..., :-1] + theta_0[..., 1:])
         buoyancy = g * theta_p_half / theta_0_half
 
         dw_dt_inner = (
@@ -611,7 +747,14 @@ def mpas_acoustic_substeps(
         # ``rho_w`` zero at top/bottom (rigid BC); single Pad HLO op
         # replaces alloc-zeros + scatter.
         rho_half = 0.5 * (rho_total[:, :-1] + rho_total[:, 1:])
-        rho_w = jnp.pad(rho_half * w_new[:, 1:-1], ((0, 0), (1, 1)))
+        if terrain:
+            omega, _, P = cross_surface_velocity(
+                u_3d, w_new, rho_total, z_half_3d, dz, mesh)
+            rho_w = jnp.pad(rho_half * w_new[:, 1:-1] - P[:, 1:-1],
+                            ((0, 0), (1, 1)))
+        else:
+            omega = w_new
+            rho_w = jnp.pad(rho_half * w_new[:, 1:-1], ((0, 0), (1, 1)))
 
         vert_div = (rho_w[:, :-1] - rho_w[:, 1:]) / dz
         vert_div = vert_div / J[:, None]
@@ -619,7 +762,7 @@ def mpas_acoustic_substeps(
         rho_p_new = rho_p_c - dt_s * vert_div
 
         # --- Backward: update theta' ---
-        w_full = 0.5 * (w_new[:, :-1] + w_new[:, 1:])
+        w_full = 0.5 * (omega[:, :-1] + omega[:, 1:])
         if nlev > 2:
             dz_half_val = height_coord.dz_half
             dz_centered = dz_half_val[:-1] + dz_half_val[1:]
@@ -635,6 +778,10 @@ def mpas_acoustic_substeps(
     w_final, theta_p_final, rho_p_final = jax.lax.fori_loop(
         0, n_substeps, substep_body, (w, theta_p, rho_p),
     )
+    if terrain:
+        w_final = _with_surface_w(
+            u_3d, w_final, theta_p_final, rho_p_final, height_coord,
+            terrain_metric, mesh)
 
     return MPASNonHydrostaticState(
         u=state.u,
@@ -644,6 +791,16 @@ def mpas_acoustic_substeps(
         phis=state.phis,
         tracers=state.tracers,
     )
+
+
+def _with_surface_w(u_3d, w, theta_p, rho_p, height_coord, terrain_metric,
+                    mesh):
+    """Set the ground w to its kinematic value u·∇z_s (Ω_sfc = 0)."""
+    _, rho_total = sanitize_theta_rho(
+        height_coord.theta_ref + theta_p, height_coord.rho_ref + rho_p)
+    _, w_sfc, _ = cross_surface_velocity(
+        u_3d, w, rho_total, terrain_metric.z_half_3d, height_coord.dz, mesh)
+    return w.at[:, -1].set(w_sfc)
 
 
 # ============================================================================
@@ -659,6 +816,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
     height_coord : HeightCoordinate
     terrain_metric : TerrainMetric
     config : MPASCompressibleEulerConfig, optional
+    base_state : BaseState3D, optional
+        Physical-height base state (``compute_base_state_3d``).  Required
+        with terrain; on flat terrain the 1-D reference is used.
     """
 
     def __init__(
@@ -667,11 +827,29 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         height_coord: HeightCoordinate,
         terrain_metric: TerrainMetric,
         config: MPASCompressibleEulerConfig | None = None,
+        base_state: BaseState3D | None = None,
     ):
         self.mesh = mesh
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or MPASCompressibleEulerConfig()
+        self._terrain = has_terrain(terrain_metric)
+        if self._terrain and height_coord.n_levels < 3:
+            raise ValueError(
+                "MPASCompressibleEulerModel: terrain needs >= 3 levels "
+                "(MPAS-A ground extrapolation uses the lowest three).")
+        if base_state is None:
+            if self._terrain:
+                raise ValueError(
+                    "MPASCompressibleEulerModel: terrain needs a physical-"
+                    "height base state; pass base_state="
+                    "compute_base_state_3d(height_coord, terrain_metric, "
+                    "theta_ref_fn).")
+            self._hc_dyn = height_coord
+        else:
+            self._hc_dyn = height_coord._replace(
+                rho_ref=base_state.rho, theta_ref=base_state.theta,
+                exner_ref=base_state.exner)
         # iter-8: lazy fp64 dry-mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
 
@@ -680,7 +858,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
     def compute_dry_mass(self, state) -> jax.Array:
         """Global dry mass ``∫ J · (rho_ref + rho_prime) · dz · dA`` (fp64)."""
         return compute_nh_dry_mass_mpas(
-            state.rho_prime.data, self.height_coord,
+            state.rho_prime.data, self._hc_dyn,
             self.terrain_metric, self.mesh,
         )
 
@@ -690,8 +868,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         physics_tendency: MPASNonHydrostaticTendencies | None = None,
     ) -> MPASNonHydrostaticTendencies:
         return mpas_compressible_euler_slow_tendencies(
-            state, self.mesh, self.height_coord, self.terrain_metric,
-            self.config, physics_tendency,
+            state, self.mesh, self._hc_dyn, self.terrain_metric,
+            self.config, physics_tendency, terrain=self._terrain,
         )
 
     def step(
@@ -757,12 +935,13 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             phys = None
             if physics_fn is not None:
                 _phys_result = physics_fn(
-                    s, self.mesh, self.height_coord, self.terrain_metric,
+                    s, self.mesh, self._hc_dyn, self.terrain_metric,
                 )
                 phys = _phys_result[0] if type(_phys_result) is tuple else _phys_result
             tend = mpas_compressible_euler_slow_tendencies(
-                s, self.mesh, self.height_coord, self.terrain_metric,
+                s, self.mesh, self._hc_dyn, self.terrain_metric,
                 self.config, phys, conservative_tracers=conservative,
+                terrain=self._terrain,
             )
             return MPASNonHydrostaticState(
                 u=s.u.replace(data=tend.du_dt.data),
@@ -776,12 +955,13 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
             return mpas_acoustic_substeps(
                 s, slow_tend, dt_s, n_sub, cfg,
-                self.height_coord, self.terrain_metric, self.config,
+                self._hc_dyn, self.terrain_metric, self.config, self.mesh,
+                terrain=self._terrain,
             )
 
         tracer_mass = None
         if conservative:
-            rho_ref = self.height_coord.rho_ref
+            rho_ref = self._hc_dyn.rho_ref
             tracer_mass = TracerMassHooks(
                 density=lambda s: rho_ref + s.rho_prime.data,
                 tracers=lambda s: s.tracers.data,
@@ -789,7 +969,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                     tracers=s.tracers.replace(data=q)),
                 finish_stage=partial(
                     mpas_conservative_tracer_stage, mesh=self.mesh,
-                    height_coord=self.height_coord,
+                    height_coord=self._hc_dyn,
                     terrain_metric=self.terrain_metric),
             )
         state_new = split_explicit_step(
@@ -802,18 +982,23 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         # ``rho_prime``; preserves rho gradients (same property as
         # cubed-sphere ``fix_mass_nonhydrostatic``).
         if (self.config.fix_mass and target_mass is not None):
-            rho_before = self.height_coord.rho_ref + state_new.rho_prime.data
+            rho_before = self._hc_dyn.rho_ref + state_new.rho_prime.data
             state_new = fix_mass_nonhydrostatic_mpas(
                 state_new, target_mass,
-                self.height_coord, self.terrain_metric, self.mesh,
+                self._hc_dyn, self.terrain_metric, self.mesh,
             )
             if conservative:
                 # The fixer shifts dry density only; hold rho*q fixed.
-                rho_after = self.height_coord.rho_ref + state_new.rho_prime.data
+                rho_after = self._hc_dyn.rho_ref + state_new.rho_prime.data
                 state_new = state_new._replace(tracers=state_new.tracers.replace(
                     data=state_new.tracers.data
                     * (rho_before / rho_after)[..., None]))
 
-        return state_new
+        if not self._terrain:
+            return state_new
+        return state_new._replace(w=state_new.w.replace(data=_with_surface_w(
+            state_new.u.data, state_new.w.data, state_new.theta_prime.data,
+            state_new.rho_prime.data, self._hc_dyn, self.terrain_metric,
+            self.mesh)))
 
     # integrate() and integrate_scan() inherited from IntegrationMixin
