@@ -40,7 +40,7 @@ nvidia-smi --query-gpu=name,memory.total --format=csv
   --store "$W/oras5_l75_cons" --clim-dir "$W/climatology_cons" \
   --era5-store "$W/era5_daily" --out "$OUT" --forcing bulk --dz-file "$OUT/dz.txt" \
   --days 6 --n-samples 4 --epochs 0 --stat-epochs 8 --first-year 1993 --last-year 2017 \
-  --seed 0 --lr 0.01 --warmup 10 --ema-decay 0.99 --dt 1800 --gate-grad-samples 0 \
+  --seed 0 --lr 0.05 --warmup 10 --ema-decay 0.99 --dt 1800 --gate-grad-samples 0 \
   --stat-members 4 --stat-spinup-days 0 --stat-window-days 10 --stat-ic-noise-K 0.001 \
   --tbptt-days 0 --resume-history "$OUT/start_ema.jsonl" --energy-stage2
 echo ENERGY_TRAIN_SCRIPT_COMPLETE

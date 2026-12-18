@@ -964,10 +964,10 @@ def test_energy_eval_is_terminal_and_stat_gate_precedes_update():
 
 def test_energy_pilot_cli_requires_exact_registered_configuration(monkeypatch):
     base=['--store','s','--out','o','--forcing','bulk','--days','6','--epochs','0',
-          '--stat-epochs','8','--energy-stage2','--resume-history','h']
+          '--stat-epochs','8','--lr','.05','--energy-stage2','--resume-history','h']
     assert T.parse_args(base).energy_stage2
     for extra in (['--stat-epochs','1'],['--stat-members','3'],['--n-samples','3'],['--stat-window-days','9'],
-                  ['--gate-grad-samples','1'],['--lr','.02']):
+                  ['--gate-grad-samples','1'],['--lr','.01']):
         with pytest.raises(SystemExit): T.parse_args(base+extra)
     monkeypatch.setenv('OWB_GRAD_ONLY','1')
     with pytest.raises(SystemExit): T.parse_args(base)

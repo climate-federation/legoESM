@@ -163,7 +163,7 @@ def parse_args(argv=None):
                 p.error("energy eval requires manifest/training dir, 32 held-out dates, no training")
         elif (a.epochs != 0 or a.stat_epochs != 8 or a.n_samples != 4
               or (a.first_year, a.last_year) != (1993, 2017)
-              or a.lr != 0.01 or a.warmup != 10 or a.ema_decay != 0.99
+              or a.lr != 0.05 or a.warmup != 10 or a.ema_decay != 0.99
               or not (a.resume_history or a.resume_checkpoint)):
             p.error("energy stage2 requires the preregistered eight-epoch/four-sample run")
     elif any((a.energy_eval_manifest, a.energy_training_dir, a.energy_before_dir)):

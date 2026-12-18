@@ -188,7 +188,13 @@ codex): start and lower bound are run-5 EMA (A_h 2.72e4) and 2.5e4, so the
 multiplied value is 1e5 at latitude 0 and 0.99e5 on the rows at 0.5 deg; the boost is a trainer constant, checked on the built
 model; 8 epochs instead of 10, because 10 exceed the 12 h job limit and a
 resume would exceed the approved cost (estimate 10.8 h training + 3.3 h
-scoring). Arms: `before` and `final`; EMA is not scored. Everything else in
+scoring). Arms: `before` and `final`; EMA is not scored.
+
+Learning rate 0.01 -> 0.05 (vote 2-1: author and GLM 0.05, codex 0.03), with
+warmup 10, EMA 0.99, clipping and schedule unchanged. Over 32 steps 0.01 allows
+a raw move of at most 0.16 (A_h +-1 %, A_v about +-25 %), too little for an
+11 GPU-h run to learn from; 0.05 allows 0.80 (A_h -5/+10 %, A_v -66/+241 %).
+A non-finite loss, gradient or parameter still aborts. Everything else in
 the stage 2 contract is unchanged.
 
 Evidence (10-day windows, member 0): without the boost 1999-09-27 goes NaN on
