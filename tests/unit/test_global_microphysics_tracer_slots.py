@@ -35,6 +35,7 @@ def _cfg(microphysics: str) -> ExperimentConfig:
         "seifert_beheng",
         "fast_sbm",
         "icon_graupel",
+        "icon_cloudice",
         "icon_aes_graupel",
     ),
 )

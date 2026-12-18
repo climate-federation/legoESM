@@ -122,7 +122,7 @@ class PhysicsConfig(NamedTuple):
     microphysics : MicrophysicsConfig
         Microphysics configuration (schemes: "kessler", "sundqvist",
         "seifert_beheng", "morrison", "thompson", "p3", "sdm",
-        "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_aes_graupel",
+        "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_aes_graupel",
         "none").
     gravity_wave_drag : GravityWaveDragConfig
         Gravity wave drag configuration (schemes: "rayleigh", "lindzen",

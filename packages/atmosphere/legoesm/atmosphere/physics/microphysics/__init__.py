@@ -36,6 +36,7 @@ from legoesm.atmosphere.physics.microphysics.config import (
     SDMConfig,
     FastSBMConfig,
     MicrophysicsMLEmulatorConfig,
+    IconCloudiceConfig,
 )
 from legoesm.atmosphere.physics.microphysics.output import (
     MicrophysicsOutput,

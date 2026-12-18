@@ -1,0 +1,179 @@
+# ICON NWP cloudice port
+
+The oracle is ICON release-2026.10-public `7de853356c`,
+`gscp_cloudice.f90::cloudice` through `microphysics_1mom_schemes.f90::cloudice_run`,
+with `gscp_set_coefficients` initialized for `igscp=1`. The Fortran build uses
+gfortran 8.5.0, glibc 2.28, `-O0 -ffp-contract=off -fdefault-real-8` and the
+non-OpenACC, k-outer path. See [manifest.txt](../banked/manifest.txt) for the
+build inputs and library hashes. Comparisons use CPU x64 with the glibc `exp`
+hook and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
+
+## Translation rules
+
+| Rules | Application to cloudice |
+| --- | --- |
+| R1–R16 | Adopt the [graupel ForTress rules](../../graupel_1mom/port/RULES.md#rules-fortran-pattern--guard--jax-emission). R16 records XLA CPU flush-to-zero behavior on the unmodified driver input. |
+| C1 | Preserve the cloudice reciprocal density–temperature product followed by multiplication at `gscp_cloudice.f90:815–817`. Graupel's divide order is distinct. |
+| C2 | Carry cloudice's surface predictor ice flux through sublimation and use the mean predictor/corrector ice flux at the surface. The latent-heat nudging diagnostic `qrsflux` uses only rain and snow at the surface, per `gscp_cloudice.f90:1260–1274`. |
+
+## Audit records
+
+- ICON's own `cloudice_1`, `cloudice_2` and `cloudice_3` driver runs passed
+  probtest against the release reference with and without `-fdefault-real-8`.
+  The ctypes replica matched all 10, 16 and 16 driver variables bitwise and
+  passed those three probtests. The fixture archive retains the third-party
+  input arrays and digests for the `cloudice_2` invocation.
+- Instrumentation and the no-flag control each matched 247/247 banked output
+  arrays. The twelve synthetic variants each matched 18/18 arrays and all 37
+  coefficients in the JAX hard form. The real case matched 12/18 arrays and
+  all 37 coefficients. Its 117 unequal values are in the subnormal/zero range,
+  with maximum absolute difference `2.318e-309`. The strict comparison
+  returns 1 and records the normal-range mismatch count separately.
+  `ftz_control.py` replays the raw case with the same Fortran library and
+  verifies it against the bank. It then enables FTZ and DAZ for that library
+  call, which changes 117 values and gives 18/18 bitwise arrays against XLA.
+- Increasing the rain evaporation process rate by 1% made the base case
+  match 3/18 output arrays and produced 18,696 mismatches outside the
+  subnormal/zero range. The comparison returned 1.
+- The getter test checks the nine BIND(C) reads and setter readback for both
+  initialization modes. The harness still runs the kernel at `igscp=1`.
+  The `use3dcdnc` and `var_rain_n0` recipes exercise the cloudice call after
+  dropping the graupel-only argument or ignoring its mode flag in `igscp=1`.
+  Graupel's public coefficient dictionary keeps its original keys, types and
+  bits. An initial full suite caught an integer getter added to its gradient
+  inputs. The coefficient comparison with HEAD and the end-to-end gradient
+  recheck passed after restoring that interface.
+- Water budget is `sum(rho * dz * (q_after - q_before)) + dt * precip_surface`
+  for the five species, including the cloud ice surface flux.
+  The real input closes to roundoff in the oracle. Synthetic fixture residuals
+  reach `7.2253e-5 kg/m²` where ICON clips negative values. In the
+  `ldass_lhn` replay, the largest residual is at zero-based cell 34, level 4
+  with pre-clip vapor `-1.4680e-7 kg/kg` after nucleation.
+  The smooth temperature band reserves melted ice before applying the cold
+  sink limiter. The temperature-only residual in synthetic column 122 drops
+  from `0.508 kg/m²` to roundoff. At the combined default, clipping and
+  positive-part shaving leave residuals of up to `1.1535e-2 kg/m²` on
+  the base fixture and `5.0867e-10 kg/m²` on the real fixture.
+
+## Votes supplied with stage 1
+
+The task supplies the adopted outcomes. Individual ballot messages were not
+included in the task record.
+
+| Vote | Adopted outcome | Author Codex | GLM | Claude |
+| --- | --- | --- | --- | --- |
+| V1 | New cloudice module reuses public graupel and switch helpers | adopted | ballot unavailable | ballot unavailable |
+| V2 | Select `icon_cloudice` through `MicrophysicsConfig` | adopted | ballot unavailable | ballot unavailable |
+| V3 | GSAM → cloudice → GSAM, five minimum tracer slots | adopted | ballot unavailable | ballot unavailable |
+| V4 | BIND(C) getter and setter checks against the coefficient/config path | adopted | ballot unavailable | ballot unavailable |
+| V5 | Omit non-OpenACC identity calls (R14) | adopted | ballot unavailable | ballot unavailable |
+| V6 | Twelve synthetic recipes plus ICON driver checks and real fixture | adopted | ballot unavailable | ballot unavailable |
+| V7 | Five graupel width families, defaults, gap and gradient protocol | adopted | ballot unavailable | ballot unavailable |
+| V8 | No vote supplied | — | — | — |
+| V9 | Add a validating AMIP deck selecting only the new microphysics | adopted | ballot unavailable | ballot unavailable |
+
+## Implementation choices without separate ballots
+
+- The real fixture is banked with its original subnormals. The executable
+  comparator retains a strict bitwise verdict. Pytest also checks the
+  normal-range mismatch count, per the graupel R16 precedent.
+- The temperature transition shares the available ice between melt and cold
+  sinks. Independent arm limits produced 0.508 kg/m² of excess column water
+  on zero-based synthetic column 122 before this change.
+- The presence/limiter checks use the finite-difference ladder plus the VJP
+  adjoint identity. A single `eps=1e-7` missed their VJP cotangent projections.
+- All existing AMIP decks fail validation with a scheme-only override.
+  The deck inherits `amip_ifs49r1.yaml` and selects Sundqvist cloud fraction
+  and the host Bechtold ascent. The inherited resolved-cloud and faithful
+  IFS-ascent options have scheme-specific validation guards.
+
+## Smooth-path verification
+
+The gap score is the largest per-column discrepancy across output arrays.
+Each array uses its whole-fixture hard maximum as the scale. All 78
+fixture/width combinations are asserted column by column at `rtol=1e-6`,
+`atol=1e-12`. A zero width recovers the oracle switch for each family.
+
+| Width at default | Maximum gap | Reverse-mode check |
+| --- | ---: | --- |
+| Presence | 0.445723 | FD ladder and adjoint identity |
+| Temperature | 0.596819 | `check_grads` and FD ladder |
+| Limiter | 0.029028 | FD ladder and adjoint identity |
+| Positive part | 0.025099 | `check_grads` and FD ladder |
+| Comparison | 0.043032 | `check_grads` and FD ladder |
+| All five | 0.596819 | Default-state gradients used in every check above |
+
+The VJP changes when each width is set to zero on its gradient test columns.
+The selectable GSAM–cloudice–GSAM path has a finite nonzero reverse gradient
+of precipitation with respect to input vapor. The three runs passed
+19 oracle/budget/dispatch tests, 80 smoothing tests and 5 gradient tests.
+
+## UNCOVERED
+
+OpenACC, `__LOOP_EXCHANGE`, other `igscp` kernel paths, ICON saturation
+adjustment, and strict output bits for the real fixture's subnormal range
+(R16). The coverage below is the union over the 13 banked fixture calls.
+It excludes the separate driver self-check and getter runs.
+
+156/216 arms reached. The 60 remaining arms follow. See [coverage.json](../banked/coverage.json) for counts.
+
+- `gscp_cloudice.f90:405` — `ELSE`
+- `gscp_cloudice.f90:415` — `ELSE`
+- `gscp_cloudice.f90:435` — `438: lorig_icon`
+- `gscp_cloudice.f90:435` — `ELSE`
+- `gscp_cloudice.f90:456` — `ELSE`
+- `gscp_cloudice.f90:461` — `ELSE`
+- `gscp_cloudice.f90:466` — `ELSE`
+- `gscp_cloudice.f90:471` — `ELSE`
+- `gscp_cloudice.f90:476` — `ELSE`
+- `gscp_cloudice.f90:481` — `ELSE`
+- `gscp_cloudice.f90:510` — `510: izdebug > 15`
+- `gscp_cloudice.f90:515` — `515: izdebug > 20`
+- `gscp_cloudice.f90:521` — `521: izdebug > 50`
+- `gscp_cloudice.f90:694` — `694: isnow_n0temp == 1` (compile-time constant)
+- `gscp_cloudice.f90:694` — `ELSE` (compile-time constant)
+- `gscp_cloudice.f90:898` — `ELSE`
+- `gscp_cloudice.f90:916` — `916: iautocon == 0` (compile-time constant)
+- `gscp_cloudice.f90:916` — `(no arm taken)` (compile-time constant)
+- `gscp_cloudice.f90:964` — `ELSE`
+- `gscp_cloudice.f90:975` — `ELSE` (compile-time constant)
+- `gscp_cloudice.f90:1022` — `ELSE`
+- `gscp_cloudice.f90:1029` — `ELSE`
+- `gscp_cloudice.f90:1051` — `ELSE`
+- `gscp_cloudice.f90:1057` — `(no arm taken)`
+- `gscp_cloudice.f90:1100` — `(no arm taken)`
+- `gscp_cloudice.f90:1130` — `ELSE`
+- `gscp_cloudice.f90:1163` — `ELSE` (compile-time constant)
+- `gscp_cloudice.f90:1209` — `ELSE`
+- `gscp_cloudice.f90:1236` — `ELSE`
+- `gscp_cloudice.f90:1264` — `ELSE`
+- `gscp_cloudice.f90:1288` — `1288: izdebug > 15`
+- `gscp_cloudice.f90:1290` — `1290: qr(iv,k) < 0.0_wp`
+- `gscp_cloudice.f90:1290` — `(no arm taken)`
+- `gscp_cloudice.f90:1294` — `1294: qc(iv,k) < 0.0_wp`
+- `gscp_cloudice.f90:1294` — `(no arm taken)`
+- `gscp_cloudice.f90:1298` — `1298: qi(iv,k) < 0.0_wp`
+- `gscp_cloudice.f90:1298` — `(no arm taken)`
+- `gscp_cloudice.f90:1302` — `1302: qs(iv,k) < 0.0_wp`
+- `gscp_cloudice.f90:1302` — `(no arm taken)`
+- `gscp_cloudice.f90:1306` — `1306: qv(iv,k) < 0.0_wp`
+- `gscp_cloudice.f90:1306` — `(no arm taken)`
+- `gscp_cloudice.f90:1368` — `1368: izdebug > 15`
+- `gscp_data.f90:302` — `302: igscp == 2`
+- `gscp_data.f90:310` — `ELSE`
+- `gscp_data.f90:316` — `ELSE`
+- `gscp_data.f90:318` — `318: igscp == 2`
+- `gscp_data.f90:330` — `ELSE`
+- `gscp_data.f90:336` — `ELSE`
+- `gscp_data.f90:342` — `ELSE`
+- `gscp_data.f90:348` — `ELSE`
+- `gscp_data.f90:354` — `ELSE`
+- `gscp_data.f90:360` — `ELSE`
+- `gscp_data.f90:366` — `366: igscp == 2 .AND. PRESENT(lvar_rain_n0)`
+- `gscp_data.f90:389` — `(no arm taken)`
+- `gscp_data.f90:403` — `403: PRESENT(idbg)`
+- `gscp_data.f90:404` — `404: idbg > 10`
+- `gscp_data.f90:404` — `(no arm taken)`
+- `gscp_data.f90:424` — `424: lvariable_rain_n0`
+- `gscp_data.f90:424` — `ELSE`
+- `gscp_data.f90:434` — `434: igscp == 3`
