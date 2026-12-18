@@ -107,13 +107,16 @@ def main():
         if all(f.is_file() for f in files):
             records = [read(f) for f in files]
             pair = validate_vg_pair(*records)
+            control = a.pair_dir/'controls_exitcode.txt'
+            pair['physics_controls_passed'] = control.is_file() and control.read_text().strip() == '0'
             rows = pair['arms']
             for i, (name, row) in enumerate(rows.items()):
                 ax.errorbar(row['median_s'], i, xerr=[[row['median_s']-row['min_s']],
                     [row['max_s']-row['median_s']]], fmt='o', color=colors[i], capsize=5)
             ax.set_yticks([0, 1], ['spectral PE', 'SPEEDY'])
             ax.set_xlabel('Whole VG warm wall time (s); median and min/max')
-            ax.set_title(f'Whole-step speed-up: {pair["whole_step_speedup"]:.4g}×; matched precision')
+            hold = '' if pair['physics_controls_passed'] else '; physics acceptance HOLD'
+            ax.set_title(f'Whole-step speed-up: {pair["whole_step_speedup"]:.4g}×{hold}')
         else:
             ax.axis('off')
             ax.text(.05, .6, 'Whole-step speed-up UNMEASURED\nMissing completed matched VG pair', transform=ax.transAxes)

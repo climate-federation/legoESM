@@ -107,3 +107,30 @@ SPEEDY's sink/substep violations are separate feasibility failures. No new
 physical clipping or blow-up magnitude threshold. Report field extrema too.
 Forecast compute budget is stated before submission, conditional on validated
 controls and a completed matched timing pair. No forecast submitted yet.
+
+## Failed native feasibility control retained (before diagnostic pair)
+
+29854917 completed controls:17passed,1failed,14deselected; no GPU timing ran.
+The actual v9 CAM6 factory closes modelled dry air to5.89e-16 and vapor to
+9.40e-16 relative, but reports a positive2.47e-281Pa native sink deficit for
+the synthetic all-zero-condensate/number IC. The strict zero-deficit assertion
+remains FAILING. No floor, tolerance, xfail, clipping or altered IC is added.
+This is not a PASS of the pure-carry feasibility contract, and no deployment
+or forecast-skill acceptance is licensed by the mass totals.
+
+The owner's explicit request for a measured VG pair still needs execution.
+Record controls_exitcode and continue BOTH timing arms as a COMPUTATIONAL
+DIAGNOSTIC when controls fail. Overall allocation/physics gate still exits
+FAILED; renderer must label physics acceptance HOLD. This changes what is
+measured, not the failed test or its acceptance bar. Do not equate complete
+finite application records with passing coupled physics. Codex YES;
+Claude/GLM VOTE-PENDING. Expected3/capped4GPUh for replacement, including
+CPU controls, with frozen runtime25ecaaa503 and production precision.
+
+Before rerun, extend the real CAM6 control to report dry-proxy external energy
+power using jvp of the existing energy diagnostic under the actual physics
+and air-mass source; compare eager/JIT and AD/FD through its coupled step.
+Keep the failed feasibility assertion after those measurements so it cannot
+hide their evidence. Source removal and detached AD remain planted failures.
+Forecast set is WITHHELD while the native coupled feasibility gate fails;
+this is an explicit prerequisite failure, not the <1.1x Stage1 shortcut.

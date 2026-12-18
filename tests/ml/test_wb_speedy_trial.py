@@ -236,18 +236,34 @@ def test_real_cam6_coupled_budgets():
         for info in make_full_moisture_registry(snow_number=True).tracers})
     core0 = base.init_phys_state(grid.n_lat*grid.n_lon, sigma.n_levels)
     cls = type(core0)
-    Ledger = namedtuple('Ledger', (*cls._fields, 'budget_sources', 'budget_calls'))
+    Ledger = namedtuple('Ledger', (*cls._fields, 'budget_sources', 'budget_calls',
+                                  'budget_energy_source'))
     empty = {k: jnp.zeros((), jnp.float64) for k in state.tracers}
     warm = int(getattr(radiation, '_wants_phys_state_ro', False))
 
     def wrap(ps):
-        return Ledger(*ps, empty, jnp.zeros((), jnp.int32))
+        return Ledger(*ps, empty, jnp.zeros((), jnp.int32), jnp.zeros((), jnp.float64))
 
     def unwrap(ps):
         return cls(*ps[:len(cls._fields)])
 
     def physics(st, g, s):
         return base(st, g, s)
+
+    def energy_power(st, tend):
+        # Directional derivative of the EXISTING dry-energy diagnostic under
+        # the actual physics source, including its column air-mass source.
+        _, air_source, _ = sp.speedy_physics_air_sources(tend, st, grid, ops)
+        ps_lag = jnp.exp(sh_synthesis(grid, st.lnps_hat.data))
+        dlnps = sh_analysis(grid, jnp.sum(air_source, -1)/(
+            ps_lag*jnp.sum(ops.dhs)))
+        tangent = jax.tree.map(jnp.zeros_like, st)._replace(
+            vor_hat=st.vor_hat.replace(data=tend.vor_hat.data),
+            div_hat=st.div_hat.replace(data=tend.div_hat.data),
+            T_hat=st.T_hat.replace(data=tend.T_hat.data),
+            lnps_hat=st.lnps_hat.replace(data=dlnps))
+        return jax.jvp(lambda x: sp.speedy_total_energy(x, grid, sigma, scfg),
+                       (st,), (tangent,))[1]
 
     def entry(st, g, s, ps):
         tend, new = base.with_phys_state(st, g, s, unwrap(ps))
@@ -260,7 +276,9 @@ def test_real_cam6_coupled_budgets():
             valid, dt*jnp.sum(sources[k]*g.grid_area[..., None])/scfg.grav, 0.)
                + jnp.where(explicit_norm == 0., 0., jnp.nan)
                for k in empty}
-        return tend, Ledger(*new, src, ps.budget_calls+1)
+        energy = ps.budget_energy_source + jnp.where(
+            valid, dt*energy_power(st, tend), 0.)
+        return tend, Ledger(*new, src, ps.budget_calls+1, energy)
 
     physics.with_phys_state = entry
     physics.init_phys_state = lambda nc, nl: wrap(base.init_phys_state(nc, nl))
@@ -282,7 +300,7 @@ def test_real_cam6_coupled_budgets():
     def run(st):
         return seg._roll(st, 1, forcing, return_phys_state=True, return_rad_tendency=True)
 
-    final, ps, _ = run(state)
+    final, ps, cached_rad = run(state)
 
     def mass(st):
         return {k: jnp.sum(w*grid.grid_area[..., None])/scfg.grav for k, w in
@@ -297,11 +315,18 @@ def test_real_cam6_coupled_budgets():
     vapor_source = ps.budget_sources['q_v']
     reservoir = jnp.sum(final.reservoir['q_v']*grid.grid_area)/scfg.grav
     vapor_residual = float((w1['q_v']+reservoir-w0['q_v']-vapor_source)/w0['q_v'])
+    energy0 = sp.speedy_total_energy(state, grid, sigma, scfg)
+    energy1 = sp.speedy_total_energy(final.curr, grid, sigma, scfg)
+    energy_source = ps.budget_energy_source + dt*energy_power(state, cached_rad)
+    energy_residual = energy1-energy0-energy_source
     record = dict(dry_mass_residual_relative=dry_residual,
                   vapor_mass_residual_relative=vapor_residual,
                   vapor_physics_source_kg=float(vapor_source),
                   tracer_substeps_needed=float(final.tracer_substeps_needed),
                   tracer_sink_deficit_Pa=float(final.tracer_sink_deficit),
+                  dry_proxy_energy_source_J=float(energy_source),
+                  dry_proxy_energy_residual_J=float(energy_residual),
+                  dry_proxy_energy_residual_relative=float(energy_residual/energy0),
                   scope='v9 CAM6 factory, T3/L32, fp64, one 1800 s startup; synthetic moist IC')
     print('WB_SPEEDY_REAL_CAM6_BUDGET', json.dumps(record), flush=True)
     if os.environ.get('WB_TRIAL_TEST_JSON'):
@@ -310,7 +335,31 @@ def test_real_cam6_coupled_budgets():
     assert abs(dry_residual) < 1e-13
     assert abs(vapor_residual) < 1e-13
     assert float(vapor_source) != 0
-    assert final.tracer_sink_deficit == 0.
-    assert final.tracer_substeps_needed <= scfg.tracer_substeps
     with pytest.raises(AssertionError):
         assert abs(float((w1['q_v']+reservoir-w0['q_v'])/w0['q_v'])) < 1e-13
+    compiled = jax.jit(run)(state)
+    assert_tree_close((final, ps, cached_rad), compiled)
+
+    def loss(eps):
+        st = state._replace(T_hat=state.T_hat.replace(
+            data=state.T_hat.data.at[3].add(eps)))
+        return jnp.sum(jnp.abs(run(st)[0].curr.div_hat.data)**2)
+
+    eps, h = 0.1, 1e-3
+    ad = jax.jit(jax.grad(loss))(eps)
+    forward = jax.jit(loss)
+    fd = (forward(eps+h)-forward(eps-h))/(2*h)
+    record.update(ad=float(ad), finite_difference=float(fd),
+                  ad_fd_relative_error=float(jnp.abs((ad-fd)/fd)))
+    print('WB_SPEEDY_REAL_CAM6_AD', json.dumps(record), flush=True)
+    if os.environ.get('WB_TRIAL_TEST_JSON'):
+        Path(os.environ['WB_TRIAL_TEST_JSON']).with_name('cam6_budgets.json').write_text(
+            json.dumps(record, indent=2))
+    assert np.isfinite(ad) and ad != 0.
+    np.testing.assert_allclose(ad, fd, rtol=1e-5, atol=0.)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(0.*ad, fd, rtol=1e-5, atol=0.)
+    # Keep the native strict feasibility assertion. Its observed positive
+    # subnormal deficit is a HOLD, not an excuse to add a tolerance or floor.
+    assert final.tracer_sink_deficit == 0.
+    assert final.tracer_substeps_needed <= scfg.tracer_substeps

@@ -32,16 +32,23 @@ mkdir -p "$OUT"
 # CPU conservation/AD/geometry controls precede accepting any GPU timing.
 # This avoids a separate scarce CPU-queue dependency; allocated idle GPU time
 # remains inside the stated four-GPU-hour cap.
-(
+if (
   cd "$INSTRUMENT"
   export PYTHONPATH="$(ls -d "$INSTRUMENT"/packages/*/ | tr '\n' ':')$INSTRUMENT/src:$INSTRUMENT"
   export JAX_PLATFORMS=cpu WB_TRIAL_TEST_JSON="$ROOT/budgets.json"
   "$PY" -m pytest -q -s -o addopts='' \
     tests/ml/test_wb_speedy_trial.py tests/core/test_synthesis_unique_scatter.py \
     tests/atmosphere/hydrostatic/unit/test_speedy_wb_geometry.py \
+    tests/evaluations/test_wb_era5_cases.py::test_surface_pressure_opt_in_is_not_sea_level_pressure \
     tests/bench/test_classical_profile_probes.py \
-    -k 'coupled_budgets or synthesis_unique or kernel_counter or full_history or ad_finite or unknown_dycore or native_wb or speedy_matched'
-)
+    -k 'coupled_budgets or synthesis_unique or kernel_counter or full_history or ad_finite or unknown_dycore or native_wb or speedy_matched or surface_pressure'
+); then
+  CONTROL_STATUS=0
+else
+  CONTROL_STATUS=$?
+  printf 'WB_SPEEDY_PHYSICS_CONTROLS_FAILED %s; timing diagnostic only, acceptance HOLD\n' "$CONTROL_STATUS"
+fi
+printf '%s\n' "$CONTROL_STATUS" > "$OUT/controls_exitcode.txt"
 for ARM in spectral_pe speedy; do
   export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo_$ARM --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
   if "$PY" -u scripts/bench/profile_wb_classical.py \
@@ -55,7 +62,7 @@ for ARM in spectral_pe speedy; do
     printf 'WB_SPEEDY_ARM_FAILED %s %s\n' "$ARM" "$CODE"
   fi
 done
-if [[ $(cat "$OUT/spectral_pe_exitcode.txt") == 0 && $(cat "$OUT/speedy_exitcode.txt") == 0 ]]; then
+if [[ $CONTROL_STATUS == 0 && $(cat "$OUT/spectral_pe_exitcode.txt") == 0 && $(cat "$OUT/speedy_exitcode.txt") == 0 ]]; then
   printf 'WB_SPEEDY_MATCHED_PAIR_COMPLETE\n'
 else
   printf 'WB_SPEEDY_MATCHED_PAIR_FAILED\n'
