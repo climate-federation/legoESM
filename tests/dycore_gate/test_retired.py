@@ -105,7 +105,9 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # Main 9d3f5f8039 (2026-12-18) forwards w_limiter_heat_return to FV3 and
 # ps_del4_t_ref_K to MPAS through the existing dispatch branches. Product
 # identities/configs remain independently gated by test_factory_products.
-FROZEN_DRIVER_FACTORY_SOURCE = "8f0845e2b93be2f6"
+# Main 74fd0eda09 (2026-12-18, #2832): nu_del4_ps is multiplied by the new
+# mpas_ps_hyperdiff_scale, 1.0 by default; no other factory change.
+FROZEN_DRIVER_FACTORY_SOURCE = "37c894214c809cdd"
 
 
 def driver_factory_source_hash() -> str:

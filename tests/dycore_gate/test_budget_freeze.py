@@ -76,7 +76,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     # cannot loosen te0_2d (codex round 2)
     "pe_cubed_sphere": (1e-13, 3.2e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=21ef49c365",
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e",
         (3.2e-08, 1.7e-08)),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
@@ -86,7 +86,7 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "ico4L8 cfg=9c8c8299fb"),
     "nh_cubed_sphere": (1e-13, 3.1e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=7312fc2517",
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152",
         (3.1e-08, 1.6e-08)),
     "ocean_cubed_sphere": (3.2e-08, 3.2e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
@@ -254,13 +254,17 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # 7d342166da -> d3bce8d068): the ONLY change is the new field
     # FV3DuoConfig.d_con = 0.0 (#2748); the canonical config with d_con
     # removed hashes to the old digests exactly
-    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "dee6908a78",
+    # fv3_duo rows re-bound 2026-12-18 (dee6908a78 -> b13eb365da,
+    # b1005a091d -> d2e6a44653): the ONLY change is the new consv_te,
+    # consv_te_adiabatic, consv_te_include_lid fields (#2978) at their off
+    # defaults; without them the config hashes to the old digests exactly
+    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "b13eb365da",
     ('hydrostatic', 'latlon_cgrid', 'latlon'): "1a4e2c9b14",
     ('hydrostatic', 'mpas', 'mpas'): "241adf1f48",
     ('hydrostatic', 'sfno', 'gaussian'): "7019f5e1a0",
     ('hydrostatic', 'spectral', 'gaussian'): "0ee4a4095d",
     ('hydrostatic', 'u_cast', 'gaussian'): "b252a3024f",
-    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "b1005a091d",
+    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "d2e6a44653",
     # NH MPAS + NH spectral re-bound 2026-12-14 after merging main
     # 78192ab4e4: the ONLY config change is the new defaulted fields --
     # sponge_profile_shape='sin2' (#2879, both) and spectral_filter_order=8
@@ -301,7 +305,7 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 # The preceding a642c7dd07 -> 78192ab4e4 lineage remains in commit 8c3056a69e;
 # these pairs apply only to the current previous-head -> candidate migration.
 FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
-    "nh_cubed_sphere": ("hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b", "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=7312fc2517"),
+    "nh_cubed_sphere": ("hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b", "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152"),
     "nh_mpas": ("ico4L20 cfg=f1739246c9", "ico4L20 cfg=32f3d4255f"),
     "nh_plane": ("20x4x20 cfg=6bf2563fc1", "20x4x20 cfg=eff04ad080"),
     "nh_spectral": ("T21L20 cfg=33cf1a518e", "T21L20 cfg=699db8abb9"),
@@ -309,7 +313,7 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
     "ocean_latlon": ("36x72L8 cfg=8289804014", "36x72L8 cfg=8c1f2dc6ba"),
     "ocean_mpas": ("ico3L8 cfg=83cbb92cb3", "ico3L8 cfg=8ad440c4f5"),
     "ocean_spectral": ("T21L8 aquaplanet cfg=019a58a251", "T21L8 aquaplanet cfg=245be681d3"),
-    "pe_cubed_sphere": ("hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e4709d1ba5", "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=21ef49c365"),
+    "pe_cubed_sphere": ("hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e4709d1ba5", "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e"),
     "pe_latlon": ("36x72L8 cfg=ec43c0d3d8", "36x72L8 cfg=5355a9c9f2"),
     "pe_mpas": ("ico4L8 cfg=ed2eba1900", "ico4L8 cfg=9c8c8299fb"),
     "pe_spectral": ("T21L8 cfg=d4e7ff4202", "T21L8 cfg=96d2f3f317"),

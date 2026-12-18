@@ -124,7 +124,7 @@
     "mass_rel_max": 1.6096006808988918e-16,
     "energy_rel_max": 2.504254247546708e-08,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=21ef49c365",
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e",
     "energy_component_rel_max": [
      2.504254247546708e-08,
      1.2880113193420595e-08
@@ -196,7 +196,7 @@
     "mass_rel_max": 1.6096006808988918e-16,
     "energy_rel_max": 2.459689015971362e-08,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=7312fc2517",
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152",
     "energy_component_rel_max": [
      2.459689015971362e-08,
      1.2769071292330838e-08
