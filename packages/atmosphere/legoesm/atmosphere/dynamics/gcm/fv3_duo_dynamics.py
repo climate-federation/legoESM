@@ -926,7 +926,7 @@ class FV3DuoDynamicsModel:
         """A hydrostatic six-face bundle (e.g. ``era5_to_fv3_duo_bundle``)
         as this NH model's IC, by FV3's ``make_nh`` (``init_hydro.F90:
         147-158``) exactly as :meth:`dcmip16_initial_state` builds it:
-        ``w`` stays zero, ``delz`` comes from the bundle's own hydrostatic
+        ``w`` is set to zero, ``delz`` comes from the bundle's own hydrostatic
         column with the VIRTUAL temperature ``pt * (1 + zvir*q)`` (the
         oracle builds delz before its moist pt division; ``pt`` here is
         temperature), then this lane's ``p_var_nonhydrostatic`` and NH
@@ -953,7 +953,8 @@ class FV3DuoDynamicsModel:
             n=n, ng=ng, km=cfg.km)
         flat_ctx = (self._flat_ctx_jax if self.window_layout is not None
                     else self._ctx_jax)
-        out = {**bundle, "state": {**st, "delz": delz}, "press": press,
+        out = {**bundle, "press": press,
+               "state": {**st, "w": jnp.zeros_like(st["pt"]), "delz": delz},
                "nh": build_nh_carry(flat_ctx, cfg.km, flat_ctx.hs6)}
         return self.to_windows(out) if self.window_layout else out
 

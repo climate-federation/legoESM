@@ -154,7 +154,10 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
     on = FV3DuoDynamicsModel(bundle, base._replace(consv_te=1.0), step_face_batched=True)
     start = on.dcmip16_initial_state()
     hydro = FV3DuoDynamicsModel(bundle, base._replace(hydrostatic=True))
-    converted = on.nh_from_hydrostatic_bundle(hydro.dcmip16_initial_state())
+    source = hydro.dcmip16_initial_state()
+    # make_nh starts from w = 0 whatever the hydrostatic bundle carries.
+    source["state"] = {**source["state"], "w": jnp.ones_like(source["state"]["pt"])}
+    converted = on.nh_from_hydrostatic_bundle(source)
     for a, b in zip(jax.tree_util.tree_leaves(start), jax.tree_util.tree_leaves(converted)):
         np.testing.assert_array_equal(a, b)
 
