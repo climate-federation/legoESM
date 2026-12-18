@@ -308,3 +308,12 @@ def test_borrow_fp32_derivatives_stay_finite(row):
         # The total is conserved, so its derivative is the sum of the tangents.
         # The other rows round onto a clip edge, where JAX splits derivatives.
         np.testing.assert_allclose(jnp.sum(tangent), 2., rtol=1e-5)
+
+
+@pytest.mark.parametrize('sign', [1, -1])
+def test_borrow_leaves_one_signed_pools_bitwise_unchanged(sign):
+    from legoesm.wave.physics.integrator import _signed_borrow
+    rng = np.random.default_rng(0)
+    q = jnp.asarray(sign*rng.random((400, 24)), dtype=jnp.float32)
+    w = jnp.asarray(1 + rng.random((400, 24)), dtype=jnp.float32)
+    np.testing.assert_array_equal(jax.jit(_signed_borrow)(q, w), q)

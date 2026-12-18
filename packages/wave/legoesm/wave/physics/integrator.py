@@ -362,13 +362,15 @@ def _signed_borrow(q, weight):
     nonpositive when it is negative, continuous through zero. Borrowing on the
     majority sign only bounds the quotient derivative by 1/mass; borrowing on
     both signs overflowed fp32 forward mode when the minority was tiny.
-    Pools below the helper's tiny-mass threshold keep their signed input.
+    Pools of one sign, or below the helper's tiny-mass threshold, are returned
+    bit for bit: a rescale by 1 +/- roundoff is amplified by the flux limiter.
     """
     sign = jnp.where(jnp.sum(q*weight, axis=-1, keepdims=True) < 0, -1, 1).astype(q.dtype)
     fixed, _ = conservative_positive_clip(sign*q, weight)
     mass = jnp.sum(jnp.maximum(sign*q, 0)*weight, axis=-1, keepdims=True)
     eps_eff = max(1e-30, float(jnp.finfo(q.dtype).tiny)**0.5)
-    return jnp.where(mass > eps_eff, sign*fixed, q)
+    mixed = jnp.any(sign*q < 0, axis=-1, keepdims=True)
+    return jnp.where(mixed & (mass > eps_eff), sign*fixed, q)
 
 
 def _conserve_spectral_positivity(value, env, wet):
