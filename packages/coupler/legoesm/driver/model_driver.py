@@ -17731,9 +17731,11 @@ class ModelDriver:
                     _alb_p = (_land_albedo_cells if _land_albedo_cells is not None
                               else _albedo_land_static if _albedo_land_static is not None
                               else _forcing.get("sfc_albedo", phys_cfg.radiation.gray.sfc_albedo))
-                    # Land's share of the solver's own net shortwave.
-                    _alb_g = _forcing.get("sfc_albedo", phys_cfg.radiation.gray.sfc_albedo)
-                    _sw_p = _presc_diag("sw_net_sfc") * (1.0 - _alb_p) / (1.0 - _alb_g)
+                    # All-land cells take the (float32) solver's own net; in
+                    # mixed cells the prescribed sea absorbs the remainder.
+                    _sw_p = jnp.where(
+                        _f_land_cells >= 1.0, _presc_diag("sw_net_sfc"),
+                        _presc_diag("sw_down_sfc") * (1.0 - _alb_p))
                     # The solver's surface emission (band Planck tables, not
                     # exactly sigma T^4), shared by the tiles in proportion to
                     # eps T^4: their net longwave sums to the solver's own.
