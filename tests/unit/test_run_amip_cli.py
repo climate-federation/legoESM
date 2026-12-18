@@ -7017,14 +7017,14 @@ def test_mpas_rrtmgp_fp32_flag_flows_to_config():
         on._replace(mpas_rrtmgp_fp32="false").validate_strict()
 
 
-def test_batched_gradient_switches_are_appended_last():
-    """The two switches sit at the end of ExperimentConfig, so positional
-    construction of every field before them is unchanged."""
+def test_batched_gradient_switches_follow_the_previous_last_field():
+    """The two switches were appended after ``cfc12_pptv``, so positional
+    construction of every field up to it is unchanged; later fields may follow."""
     from legoesm.driver.config import ExperimentConfig
-    assert ExperimentConfig._fields[-2:] == ("physics_module_checkpoint",
-                                             "mpas_rrtmgp_fp32")
-
-
+    fields = ExperimentConfig._fields
+    i = fields.index("cfc12_pptv")
+    assert fields[i + 1:i + 3] == ("physics_module_checkpoint",
+                                   "mpas_rrtmgp_fp32")
 
 
 def test_mpas_ps_hyperdiff_scale_cli_round_trip_and_validation():
