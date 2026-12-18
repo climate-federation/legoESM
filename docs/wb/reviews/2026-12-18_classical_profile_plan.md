@@ -88,15 +88,13 @@ The off parameter tree legitimately omits convection trainables; report that
 and fusion shifts with the total/static-ZM count changes. Codex YES;
 Claude/GLM VOTE-PENDING. No runtime cost is inferred from this ablation.
 
-Source audit before precision GPU work: the unchanged objective explicitly
-casts forecast fields and loss weights to fp32 in
-`neural_gcm_spectral.py::_spectral_state_loss_components` and normalizes with
-fp32 coefficients. A global fp64 policy therefore does not certify full-fp64
-math. Do not interpret >1e-12 from a policy-only pair as proof of different
-mathematical objectives. The authorized one-ulp FWD fallback will also run;
-if full precision cannot be achieved without changing the objective source,
-record the limitation rather than editing runtime physics or calling the
-policy-only run a full-fp64 comparison.
+Precision-source rationale — **RETRACTED**: the original citation of
+`neural_gcm_spectral.py::_spectral_state_loss_components` was a different loss
+path, not the active carry-based objective in this probe. It does not prove
+that GPUfp64 is impossible or the active objective forcedfp32. See the later
+retraction and live results report for the actual call chain. Full-fp64 GPU
+math remains unmeasured; the authorized ULP fallback's return control failed.
+No mathematical-equivalence verdict follows, and the 1e-12 bar is unchanged.
 
 ## Measured one-GPU capacity failure and next allocations
 

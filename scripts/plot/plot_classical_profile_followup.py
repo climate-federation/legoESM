@@ -194,13 +194,15 @@ def main():
             labels.append("fp64-policy FWD − VG")
             values.append(abs(data["fp64_fwd"]["loss"] - data["fp64_vg"]["loss"]))
         ax.barh(labels, values, color=OKABE_ITO[:len(values)])
-        ax.set_xscale("symlog", linthresh=1e-12)
-        ax.axvline(1e-12, color=OKABE_ITO[5], linestyle="--", label="registered fp64 bar")
-        ax.set_xlabel("Absolute loss difference (dimensionless, symlog)")
+        fp64_pair = "fp64_fwd" in data and "fp64_vg" in data
+        if fp64_pair:
+            ax.set_xscale("symlog", linthresh=1e-12)
+            ax.axvline(1e-12, color=OKABE_ITO[5], linestyle="--", label="registered fp64 bar")
+            ax.legend()
+        ax.set_xlabel("Absolute loss difference (dimensionless)" + ("; symlog" if fp64_pair else ""))
         for i, value in enumerate(values):
             ax.text(value, i, f" {value:.4g}", va="center", fontsize=9)
-        ax.set_xlim(0, max(values) * 4 if max(values) else 1)
-        ax.legend()
+        ax.set_xlim(0, max(values) * (4 if fp64_pair else 1.4) if max(values) else 1)
         protocol = data["fwd"].get("ulp_protocol") == "unprofiled_baseline_and_perturbation"
         result = ("passed" if data["fwd"].get("ulp_repeatability_pass") else "FAILED") if protocol else "UNMEASURED"
         save(fig, "loss_precision_discriminator.png", f"Unprofiled baseline return control: {result}; full-fp64 equivalence UNMEASURED", "1 scene; context uses 16 GPUs, control uses 1")
