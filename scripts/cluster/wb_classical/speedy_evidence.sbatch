@@ -32,4 +32,5 @@ SHA=$(git rev-parse HEAD)
  --cam6-budgets "$ROOT/split_$CONTROLS/cam6_budgets.json" \
  --pair-dir "$ROOT/$PAIR" --scatter-hint-dir "$ROOT/scatter_29855466" \
  --scatter-split-dir "$ROOT/scatter_$SCATTER" --out "$ROOT/figures" --sha "$SHA"
+"$PY" scripts/bench/summarize_wb_speedy_resources.py --jobs "$ROOT/owned_jobs.txt" --out "$ROOT/resources.json"
 printf 'WB_SPEEDY_EVIDENCE_COMPLETE sha=%s job=%s\n' "$SHA" "$SLURM_JOB_ID"
