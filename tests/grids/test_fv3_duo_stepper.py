@@ -1436,6 +1436,27 @@ def test_d_ext_is_static_when_passed_positionally(jctx, jstates0):
     assert np.isfinite(np.asarray(out["delp"])).all()
 
 
+@pytest.mark.parametrize("batched", [False, True])
+def test_jit_factories_take_batched_as_static(jctx, jstates0, batched):
+    """``batched`` is a Python branch in ``_faces``: every jit factory
+    must keep it static, or an explicit ``batched=`` traces it and the
+    branch raises (shape-only trace, no compile)."""
+    csw = jax.eval_shape(
+        lambda st: jstep_mod.make_csw_step_sixface_jit()(
+            jctx, st, 0.5 * DT, batched=batched), jstates0)
+    jax.eval_shape(
+        lambda st, c: jstep_mod.make_dsw12_step_sixface_jit()(
+            jctx, st, c, DT, None, batched=batched), jstates0, csw)
+    jax.eval_shape(
+        lambda st: jstep_mod.make_acoustic_step_sixface_jit()(
+            jctx, st, DT, batched=batched,
+            return_divergence_damping=True), jstates0)
+    jax.eval_shape(
+        lambda st: jstep_mod.make_full_acoustic_step_sixface_jit()(
+            jctx, st, DT, batched=batched,
+            return_divergence_damping=True), jstates0)
+
+
 # =====================================================================
 # gate 4 -- gradients
 # =====================================================================
@@ -1806,3 +1827,27 @@ def test_advance_duo_outer_step_fires_entry_only_on_the_first_substep(
         "the outer step matched a schedule that NEVER runs the entry "
         "exchange -- `it == 0` is not selecting entry_ascalar=True on "
         "the first substep")
+
+
+@pytest.mark.parametrize("dt", [0.0, 60.0])
+def test_divergence_damping_output_is_actual_increment(jctx, jstates0, dt):
+    """The output is the applied D-velocity increment, including the
+    pressure-tail metric conversion. Reporting it leaves dynamics exact.
+    A paired single step with d4_bg=0 isolates its independently measured
+    value; no d_con heating or vorticity damping is enabled."""
+    cfg = jstep_mod.SW_CFG_CASE8
+    args = (jctx, jstates0, dt)
+    kw = dict(d_ext=0.0, sw_cfg=cfg, batched=True)
+    plain = jstep_mod.full_acoustic_step_sixface(*args, **kw)
+    reported = jstep_mod.full_acoustic_step_sixface(
+        *args, **kw, return_divergence_damping=True)
+    off = jstep_mod.full_acoustic_step_sixface(
+        *args, **{**kw, "sw_cfg": cfg._replace(d4_bg=0.0)})
+    for key in _STATE_KEYS:
+        np.testing.assert_array_equal(reported[key], plain[key])
+    for key, inc in (("u", "divg_du"), ("v", "divg_dv")):
+        expected = np.asarray(plain[key] - off[key])
+        delta = np.asarray(reported[inc])
+        assert np.max(np.abs(delta)) > 1e-12
+        np.testing.assert_allclose(delta, expected, rtol=0.0,
+            atol=1e-12 * np.max(np.abs(np.asarray(plain[key]))))

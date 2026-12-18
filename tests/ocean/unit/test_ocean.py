@@ -58,7 +58,7 @@ from legoesm.ocean.conservation import (
 @pytest.fixture
 def ocean_grid():
     """Small C8 cubed-sphere grid for fast tests."""
-    return create_cubed_sphere(8)
+    return create_cubed_sphere(8, gnomonic="ed")
 
 
 @pytest.fixture
@@ -427,7 +427,7 @@ class TestOceanZStar:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.init import rest_state_ocean
 
-        grid = create_cubed_sphere(4)
+        grid = create_cubed_sphere(8, gnomonic="ed")  # duo halo ng=3 needs n > 6
         z = create_ocean_z_star(n_levels=1, H_max=5000.0)
         config = OceanConfig(
             A_v=0.0, K_v=0.0, n_barotropic_substeps=5,
@@ -451,7 +451,8 @@ class TestOceanState:
     def test_pytree_compatible(self, ocean_state):
         """State should be a valid JAX pytree."""
         leaves = jax.tree_util.tree_leaves(ocean_state)
-        assert len(leaves) == 7  # u, v, T, S, eta, H_bathy, land_mask
+        # u, v, T, S, eta, H_bathy, land_mask, heat_residual
+        assert len(leaves) == 8
 
     def test_tree_map(self, ocean_state):
         """tree_map should work on ocean state."""
@@ -1394,6 +1395,13 @@ class TestLongRunConservation:
     spurious drift, and that the conservation fixer restores invariants.
     """
 
+    @pytest.fixture(autouse=True)
+    def _release_compiled_steps(self):
+        """Each test compiles its own model step; kept together they exhaust
+        LLVM section memory and abort the process."""
+        yield
+        jax.clear_caches()
+
     @staticmethod
     def _ocean_invariants(state, grid, z_coord, config):
         """Compute volume, heat, and salt global integrals."""
@@ -1414,7 +1422,7 @@ class TestLongRunConservation:
 
     def test_longrun_conservation_with_fixer(self):
         """50-step integration with conservation fixer: drift should be small."""
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
         state = rest_state_ocean(
             grid, z_coord, T_water_init_C=20.0, T_deep=2.0,
@@ -1469,7 +1477,7 @@ class TestLongRunConservation:
         value, so the gain with the fixer on was ~0 and this fails."""
         from legoesm.ocean.physics.combined import OceanPhysicsConfig
         from legoesm.ocean.state import OceanSurfaceForcing
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=6, H_max=4000.0)
         state = rest_state_ocean(grid, z_coord, S_uniform=35.0, H_max=4000.0)
         base = OceanPhysicsConfig()
@@ -1512,18 +1520,20 @@ class TestLongRunConservation:
 
     @pytest.mark.parametrize("rk3", [False, True])
     def test_heat_fixer_keeps_surface_heat_and_removes_transport_drift(
-            self, rk3):
+            self, rk3, monkeypatch):
         """A moving ocean with a temperature gradient (transport heat drift
         of tens to hundreds of W/m^2 equivalent at C8) under a uniform
         100 W/m^2 and real salt flux: global heat/salt gains equal the
-        external exchanges. Keeping the whole baroclinic change retains
-        drift and fails here; keeping nothing fails too."""
+        external exchanges, plus for heat the barotropic KE sinks' frictional
+        heat. Keeping the whole baroclinic change retains drift and fails
+        here; keeping nothing, or losing the frictional heat, fails too."""
         from legoesm.ocean.physics.combined import OceanPhysicsConfig
         from legoesm.ocean.state import OceanSurfaceForcing
         from legoesm.core.precision import (
             PrecisionPolicy, get_policy, set_policy)
+        from legoesm.ocean.dynamics import ocean_model
         from legoesm.ocean.eos import c_sw, rho_0
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=6, H_max=4000.0)
         base = OceanPhysicsConfig()
         physics = base._replace(
@@ -1559,11 +1569,26 @@ class TestLongRunConservation:
             _, h0, salt0, _ = self._ocean_invariants(state, grid, z_coord, config)
             out = model.step(state, 1800.0, surface_forcing=forcing)
             _, h1, salt1, _ = self._ocean_invariants(out, grid, z_coord, config)
+            # Same step with the frictional heat left in heat_residual: T then
+            # holds the fixer's target alone, the residual the KE sinks' heat.
+            monkeypatch.setattr(ocean_model, "flush_heat_residual",
+                                lambda st, *args: st)
+            split = OceanModel(grid, z_coord, config).step(
+                state, 1800.0, surface_forcing=forcing)
+            _, h_split, _, _ = self._ocean_invariants(
+                split, grid, z_coord, config)
+            carried, friction = (
+                float(jnp.sum(grid.area * wet * st.heat_residual.data))
+                for st in (out, split))
         finally:
             set_policy(old)
         forced = float(1800.0 * jnp.sum(grid.area * 100.0 * wet)
                        / (rho_0 * c_sw))
-        assert abs((h1 - h0) - forced) < 1e-6 * forced
+        print(f"moving heat rk3={rk3}: forced={forced:.17g} "
+              f"friction={friction:.17g} gain={h1 + carried - h0:.17g} K m3")
+        assert friction > 1e-5 * forced  # large enough for its loss to fail
+        assert abs((h_split - h0) - forced) < 1e-6 * forced
+        assert abs((h1 + carried - h0) - forced - friction) < 1e-6 * forced
         forced_salt = float(1800.0 * jnp.sum(grid.area * salt_flux * wet)
                             * 1.0e3 / rho_0)
         salt_error = abs((salt1 - salt0) - forced_salt)
@@ -1597,7 +1622,7 @@ class TestLongRunConservation:
         old = get_policy()
         set_policy(PrecisionPolicy.fp64())
         try:
-            grid = create_cubed_sphere(8)
+            grid = create_cubed_sphere(8, gnomonic="ed")
             zc = create_ocean_z_star(n_levels=6, H_max=4000.0)
             state = rest_state_ocean(
                 grid, zc, H_max=4000.0, land_lat_threshold=90.0,
@@ -1675,7 +1700,7 @@ class TestLongRunConservation:
 
     def test_longrun_stability_without_fixer(self):
         """50-step integration WITHOUT fixer: state should remain finite and bounded."""
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
         state = rest_state_ocean(
             grid, z_coord, T_water_init_C=20.0, T_deep=2.0,
