@@ -61,9 +61,11 @@ def main():
     metadata = {"Description": json.dumps(paths)}
 
     def save(fig, filename, title, n):
+        import textwrap
+        title = textwrap.fill(title, width=max(60, int(fig.get_figwidth() * 10)))
         fig.suptitle(f"{title}\n{stamp} | n={n}", fontsize=10)
         fig.tight_layout(rect=(0, 0, 1, .9))
-        fig.savefig(a.out / filename, dpi=160, metadata=metadata)
+        fig.savefig(a.out / filename, dpi=160, metadata=metadata, bbox_inches="tight")
         plt.close(fig)
 
     memory_records = [(k, data[k]) for k in ("failed1", "failed2", "vg")
@@ -125,7 +127,7 @@ def main():
             (a.out / "runtime_pair_validation.json").write_text(json.dumps(dict(
                 passed=True, inputs={k: paths[k] for k, _ in traces},
                 scope="same one-GPU input program except differentiation; startup diagnostic"), indent=2))
-        fig, axes = plt.subplots(len(traces), 3, figsize=(15, 4 * len(traces)), squeeze=False)
+        fig, axes = plt.subplots(len(traces), 3, figsize=(18, 4 * len(traces)), squeeze=False)
         for (name, trace), row in zip(traces, axes):
             top = trace["kernels"][:10]
             labels = [r["short_names"][0][:45] for r in top][::-1]
@@ -134,16 +136,18 @@ def main():
             row[0].set_title(f"{name}: {trace['kernel_executions']:,} executions", fontsize=9)
             vals = trace["kernel_duration_us"]
             row[1].bar(list(vals), list(vals.values()), color=OKABE_ITO[2])
+            row[1].tick_params(axis="x", labelrotation=30, labelsize=9)
             row[1].set_yscale("log")
             row[1].set_ylabel("Kernel invocation duration (µs, log scale)")
             row[1].set_title(f"Top-10 names {100*trace['top10_name_share']:.2f}%; individual {100*trace['top10_invocation_share']:.3f}%", fontsize=9)
             lib = trace["library_name_share"]
-            row[2].barh(list(lib), [x * 100 for x in lib.values()], color=OKABE_ITO[0])
+            lib_labels = ["Other / unresolved" if k.startswith("other/") else k.replace("name-identified", "name") for k in lib]
+            row[2].barh(lib_labels, [x * 100 for x in lib.values()], color=OKABE_ITO[0])
             row[2].set_xlim(0, 115)
             for i, value in enumerate(lib.values()):
                 row[2].text(value * 100 + 1, i, f"{value * 100:.3f}%", va="center", fontsize=8)
-            row[2].set_xlabel("Name-identified share of kernel duration (%)")
-            row[2].set_title("Other/unresolved is not proven non-library", fontsize=9)
+            row[2].set_xlabel("Share of summed kernel duration (%)")
+            row[2].set_title("Names identify libraries only;\nunresolved is not proven non-library", fontsize=9)
         program = traces[0][1]["profile"]
         scope = (f"{program['grid'][0]}×{program['grid'][1]} grid/{program['grid'][2]} levels; "
                  f"g-point batch {program['resolved_classical']['rrtmgp_gpoint_batch_size']}; "
