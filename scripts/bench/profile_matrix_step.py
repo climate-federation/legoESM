@@ -88,11 +88,11 @@ def errors(a, b):
     """Absolute max and relative L2 per leaf; report zero-reference separately."""
     import jax
     rows = []
-    for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True):
+    for (path, x), y in zip(jax.tree.leaves_with_path(a), jax.tree.leaves(b), strict=True):
         x, y = np.asarray(x), np.asarray(y)
         norm = float(np.linalg.norm(x.ravel()))
         delta = y - x
-        rows.append(dict(shape=list(x.shape), dtype=str(x.dtype),
+        rows.append(dict(path=jax.tree_util.keystr(path), shape=list(x.shape), dtype=str(x.dtype),
                          finite=bool(np.all(np.isfinite(x)) and np.all(np.isfinite(y))),
                          max_abs=float(np.max(np.abs(delta))),
                          reference_l2=norm,
@@ -166,6 +166,8 @@ def main(argv=None):
                    grid=dict(T=args.truncation, nlat=grid.n_lat, nlon=grid.n_lon,
                              n_sh=grid.n_sh, levels=args.levels),
                    pe_config=pe_config._asdict(), sfno_config=sfno_config._asdict(),
+                   net_config=net_config._asdict(),
+                   transform_env={k: os.environ[k] for k in original_env},
                    net_weight_dtypes=sorted({str(x.dtype) for x in jax.tree.leaves(net)}),
                    input_shapes=[dict(shape=list(x.shape), dtype=str(x.dtype))
                                  for x in jax.tree.leaves(state)], rows=[])
