@@ -50,7 +50,7 @@ def main(out):
         ax = axes[0]
         ls = "-" if j == 0 else "--"
         ax.plot(aods, res[False][:, j], ls, color=OKABE["off"],
-                label=f"no delta-scaling (main), mu0={mu}")
+                label=f"legacy unscaled aerosol, mu0={mu}")
         ax.plot(aods, res[True][:, j], ls, color=OKABE["on"],
                 label=f"delta-scaled aerosol, mu0={mu}")
         axes[1].plot(aods, res[True][:, j] - res[False][:, j], ls,
@@ -59,13 +59,13 @@ def main(out):
                 ylabel="clear-sky TOA reflected SW [W/m2]",
                 title="Reflected SW, SSA 0.93 g 0.70")
     axes[1].set(xlabel="column aerosol optical depth [1]",
-                ylabel="delta-scaled minus main [W/m2]",
+                ylabel="delta-scaled minus legacy [W/m2]",
                 title="Change from delta-scaling")
     axes[1].axhline(0.0, color="k", lw=0.5)
     for ax in axes:
         ax.legend(fontsize=7)
         ax.grid(alpha=0.3)
-    fig.suptitle("Issue #2824: SYNTHETIC idealised column, RRTMGP clear sky, "
+    fig.suptitle("2026-12-18: SYNTHETIC static column, RRTMGP clear sky, "
                  f"{len(aods)} AODs x {len(mu0s)} sun angles, albedo 0.06")
     fig.tight_layout()
     fig.savefig(out, dpi=120)

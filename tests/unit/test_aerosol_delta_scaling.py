@@ -130,6 +130,7 @@ def test_solve_closes_budget_and_reflects_less():
         resid = net[:, 0] - net[:, -1] - col
         assert np.all(np.abs(np.asarray(resid))
                       <= 1e-10 * np.asarray(o.sw_flux_down[:, 0]) + 1e-10), flag
+        print(f"delta={flag}: max SW flux closure residual [W/m2]={float(jnp.max(jnp.abs(resid))):.17g}")
         out[flag] = o
     d_up = np.asarray(out[True].sw_flux_up[:, 0] - out[False].sw_flux_up[:, 0])
     assert np.all(d_up < -0.1), d_up
@@ -143,9 +144,9 @@ def test_solver_cache_key_carries_flag():
     from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
     from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
     key = RRTMGP._instance_cache_key
-    assert key(RRTMGPConfig(aerosol_delta_scaling=False)) == key(RRTMGPConfig())
-    assert key(RRTMGPConfig(aerosol_delta_scaling=True)) != key(RRTMGPConfig())
-    assert not RRTMGPConfig().aerosol_delta_scaling
+    assert key(RRTMGPConfig(aerosol_delta_scaling=True)) == key(RRTMGPConfig())
+    assert key(RRTMGPConfig(aerosol_delta_scaling=False)) != key(RRTMGPConfig())
+    assert RRTMGPConfig().aerosol_delta_scaling
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -196,3 +197,104 @@ def test_plot_script_reflected_helper():
     from scripts.plot.plot_aerosol_delta_scaling import reflected
     off, on = reflected(0.2, [0.5], False), reflected(0.2, [0.5], True)
     assert off.shape == (1,) and np.all(on < off)
+
+
+def test_off_is_bitwise_legacy_mix():
+    """Frozen legacy order: add unscaled moments then recover ssa and g."""
+    from legoesm.atmosphere.physics._shared import safe_divide
+    gas, volc = _gas(), _volc()[:, 1]
+    ta = jnp.full((3,), _TAU_A)
+    t = jnp.maximum(gas['optical_depth'], 1e-12) + ta
+    w = gas['optical_depth'] * gas['ssa'] + ta * _W_A
+    t, w = t + volc[0], w + volc[1]
+    g = gas['optical_depth'] * gas['ssa'] * gas['asymmetry_factor'] + ta * _W_A * _G_A
+    g = g + volc[2]
+    want = dict(optical_depth=t, ssa=jnp.clip(safe_divide(w, t, eps=1e-12, fill=0.0), 0.0, 1.0),
+                asymmetry_factor=jnp.clip(safe_divide(g, t * jnp.maximum(jnp.clip(safe_divide(w, t, eps=1e-12, fill=0.0), 0.0, 1.0), 1e-12), eps=1e-12, fill=0.0), -1.0, 1.0))
+    for key, value in _mix(False).items():
+        np.testing.assert_array_equal(value, want[key])
+
+
+def test_clear_sky_cosolve_forwards_delta_switch():
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+    outputs = [RRTMGP.from_legoesm_config(RRTMGPConfig(
+        sfc_albedo=0.06, aerosol_delta_scaling=flag)).solve_columns(
+            **_columns(), clear_sky=True) for flag in (False, True)]
+    # With no clouds, the separate clear-sky solve must equal all-sky exactly.
+    for o in outputs:
+        np.testing.assert_array_equal(o.sw_flux_up_toa_clr, o.sw_flux_up[:, 0])
+    assert np.max(np.abs(np.asarray(outputs[0].sw_flux_up_toa_clr - outputs[1].sw_flux_up_toa_clr))) > 0.1
+
+
+def test_mc_optical_field_forwards_delta_switch(monkeypatch):
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rte import two_stream as ts
+    lib = _lib()
+    lib.n_gpt_sw = 2
+    lib.with_all_gpts = lambda *a: lib
+    lib.gas_gpt = lambda *a: jnp.zeros((3,))
+    def props(igpt, optics_lib, pressure, temperature, molecules, vmr_fields,
+              *cloud, aerosol_volcanic_moments=None, aerosol_delta_scaling=False):
+        return ts._mix_sw_aerosol_and_clip(igpt, optics_lib, _gas(),
+            jnp.full((3,), _TAU_A), _W_A, _G_A, _volc(), aerosol_delta_scaling)
+    monkeypatch.setattr(ts, 'compute_sw_optical_props_gpt', props)
+    args = (jnp.ones((3,)),) * 3
+    on = ts.compute_sw_optical_field(*args, lib, aerosol_delta_scaling=True)
+    off = ts.compute_sw_optical_field(*args, lib, aerosol_delta_scaling=False)
+    assert np.all(np.asarray(on['optical_depth']) < np.asarray(off['optical_depth']))
+    for igpt in range(2):
+        np.testing.assert_allclose(on['optical_depth'][igpt], _mix(True, igpt)['optical_depth'], rtol=1e-12)
+
+
+def test_production_selects_delta_scaling():
+    from pathlib import Path
+    from legoesm.driver.run_config_yaml import read_yaml_with_includes
+    cfg = read_yaml_with_includes(Path(__file__).resolve().parents[2] / 'config/amip/amip_production.yaml')
+    assert cfg['rrtmgp_aerosol_delta_scaling'] is True
+    from scripts.run.run_amip import build_arg_parser
+    parser = build_arg_parser()
+    parser.set_defaults(rrtmgp_aerosol_delta_scaling=True)
+    assert parser.parse_args(['--no-rrtmgp-aerosol-delta-scaling']).rrtmgp_aerosol_delta_scaling is False
+    bulk = read_yaml_with_includes(Path(__file__).resolve().parents[2] / 'config/amip/amip_cam6_bulk_aerosol.yaml')
+    assert bulk['cam6_radiation_aerosol_delta_scale'] is True
+    assert bulk['cam6_radiation_aerosol_bulk_file'].endswith('aero_1.9x2.5_L26_2000clim_c091112.nc')
+    assert bulk['cam6_radiation_aerosol_strat_use_chemtrop'] is True
+
+
+def test_mc_solver_optical_field_forwards_delta_switch():
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+    fields = [RRTMGP.from_legoesm_config(RRTMGPConfig(aerosol_delta_scaling=flag)).solve_columns(
+        **_columns(), sw_optical_field_only=True) for flag in (False, True)]
+    assert np.all(np.asarray(fields[1][0]) < np.asarray(fields[0][0]))
+    # Absorption depth is independent of removal of the forward peak.
+    np.testing.assert_allclose(fields[1][0] * (1-fields[1][1]),
+                               fields[0][0] * (1-fields[0][1]), rtol=1e-12, atol=1e-14)
+
+
+def test_production_radiation_budget_includes_overhead_absorption():
+    """Resolved production radiation on the synthetic columns; include the lid budget."""
+    from pathlib import Path
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from legoesm.driver.physics_pipeline import rrtmgp_config_from_experiment
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+    from legoesm.atmosphere.physics.radiation.rrtmgp import constants as rc
+    from scripts.run.run_amip import build_arg_parser, build_config_from_args, _postprocess_args
+    from tests.unit.test_run_amip_cli import _AMIP_DUMMY_PATHS
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(Path(__file__).resolve().parents[2] / 'config/amip/amip_production.yaml', parser))
+    exp = build_config_from_args(_postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    cfg = rrtmgp_config_from_experiment(exp)
+    assert cfg.aerosol_delta_scaling and cfg.overhead_layer
+    kw = _columns()
+    dp = jnp.diff(kw['p_half'], axis=1)
+    outs = []
+    for flag in (False, True):
+        out = RRTMGP.from_legoesm_config(cfg._replace(aerosol_delta_scaling=flag)).solve_columns(**kw)
+        net = out.sw_flux_down - out.sw_flux_up
+        col = jnp.sum(out.sw_heating_rate * dp, axis=1) * rc.CP_D / rc.G
+        resid = net[:, 0] - net[:, -1] - col - out.sw_absorbed_above_top
+        assert np.all(np.abs(np.asarray(resid)) < 1e-10 * np.asarray(out.sw_flux_down[:, 0]))
+        print(f'production delta={flag}: max SW closure residual including lid [W/m2]={float(jnp.max(jnp.abs(resid))):.17g}')
+        outs.append(out)
+    assert float(jnp.max(jnp.abs(outs[1].sw_flux_up-outs[0].sw_flux_up))) > 0.1

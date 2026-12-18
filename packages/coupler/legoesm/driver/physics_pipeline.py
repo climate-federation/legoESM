@@ -4126,16 +4126,13 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         gpoint_checkpoint=getattr(config, 'rrtmgp_gpoint_checkpoint', True),
         column_chunk_size=getattr(config, 'rrtmgp_column_chunk_size', 0),
         overhead_layer=bool(getattr(config, 'rrtmgp_overhead_layer', False)),
-<<<<<<< HEAD
         aerosol_delta_scaling=bool(
             getattr(config, 'rrtmgp_aerosol_delta_scaling', False)),
-=======
         mitchell_ice_file=getattr(config, 'rrtmgp_mitchell_ice_file', ''),
         ice_optics=getattr(config, 'rrtmgp_ice_optics', 'rrtmgp'),
         ice_lw_cap_width=float(getattr(config, 'rrtmgp_ice_lw_cap_width', 0.25)),
         liquid_optics=getattr(config, 'rrtmgp_liquid_optics', 'rrtmgp'),
         cam6_liquid_file=getattr(config, 'rrtmgp_cam6_liquid_file', ''),
->>>>>>> origin/main
         **lane_fields,
     )
 

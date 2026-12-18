@@ -343,13 +343,6 @@ class RRTMGPConfig(NamedTuple):
     # ~2 W/m2 SW absorbed above the model top leaves the column budget.
     # False (default) = byte-identical.  Appended last (positional binding).
     overhead_layer: bool = False
-<<<<<<< HEAD
-    # Delta-scale the SW aerosol optics (grey and volcanic, f = g**2 per
-    # component) before they are mixed with the gas+cloud optics, as the cloud
-    # optics already are (issue #2824).  False (default) = no aerosol
-    # delta-scaling, the behaviour before the switch existed.  Appended last.
-    aerosol_delta_scaling: bool = False
-=======
     # CAM6 Mitchell cloud-ice optics (see the class docstring); appended last
     # (positional binding).  "rrtmgp" = production.
     mitchell_ice_file: str = ""
@@ -370,7 +363,11 @@ class RRTMGPConfig(NamedTuple):
     cf4_pptv: float = 85.0
     cfc11_pptv: float = 220.0
     cfc12_pptv: float = 500.0
->>>>>>> origin/main
+    # Delta-scale the SW aerosol optics (grey and volcanic, f = g**2 per
+    # component) before they are mixed with the gas+cloud optics, as the cloud
+    # optics already are (issue #2824). Production enabled (ballot B15).
+    # False recovers the legacy unscaled aerosol.
+    aerosol_delta_scaling: bool = True
 
 
 class OzoneProfileConfig(NamedTuple):

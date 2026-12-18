@@ -910,15 +910,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112) or 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost).")
-<<<<<<< HEAD
-    parser.add_argument("--rrtmgp-aerosol-delta-scaling", action="store_true",
+    parser.add_argument("--rrtmgp-aerosol-delta-scaling", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
                         help="Delta-scale the shortwave aerosol optics (grey "
                              "and volcanic, f = g^2 per component) before "
                              "mixing with gas and cloud, as the clouds are. "
                              "CAM6 RRTMG scales the Rayleigh+aerosol mixture "
                              "instead (known difference).")
-=======
     parser.add_argument("--rrtmgp-mitchell-ice-file", default="")
     parser.add_argument("--rrtmgp-ice-optics", choices=("rrtmgp", "cam6_mitchell"),
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_optics,
@@ -938,7 +936,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_lw_cap_width,
                         help="Smoothing width of CAM's cap of 50 on the Mitchell "
                              "cloud-ice LW absorption depth (0 = CAM's hard min).")
->>>>>>> origin/main
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -2881,6 +2878,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="cirrus_aerosol_file",
                         help="npz of a CAM prescribed MAM3 aerosol climatology mapped "
                              "onto the run's cells, read by cam6_liu_penner.")
+    _cra_help = ("CAM's prescribed aerosol as the radiation solver's aerosol "
+                 "(rrtmgp, MPAS lane; replaces the external aerosol there): ")
+    for _n, _kw in (
+            ("bulk_file", dict(type=str, help=_cra_help + "CAM bulk aerosol climatology file (13 species).")),
+            ("strat_file", dict(type=str, help=_cra_help + "CAM zonal-mean three-mode stratospheric sulfate file.")),
+            ("strat_cyclic", dict(action=argparse.BooleanOptionalAction,
+                                  help=_cra_help + "read the stratospheric file as a cyclic year (else serial).")),
+            ("strat_use_chemtrop", dict(action=argparse.BooleanOptionalAction,
+                                        help=_cra_help + "CAM prescribed_strataero_use_chemtrop.")),
+            ("strat_cut_width_pa", dict(type=float, help=_cra_help + "smooth width of the tropopause cut [Pa]; 0 = CAM.")),
+            ("physprops_dir", dict(type=str, help=_cra_help + "CESM inputdata atm/cam/physprops directory.")),
+            ("delta_scale", dict(action=argparse.BooleanOptionalAction,
+                                 help=_cra_help + "delta-scale the aerosol with CAM's forward-scattering term.")),
+            ("rh_cap_width", dict(type=float, help=_cra_help + "smooth width of CAM's min(q/qs, 1); 0 = CAM."))):
+        parser.add_argument("--cam6-radiation-aerosol-" + _n.replace("_", "-"),
+                            dest="cam6_radiation_aerosol_" + _n,
+                            default=ExperimentConfig._field_defaults["cam6_radiation_aerosol_" + _n], **_kw)
     parser.add_argument("--morrison-flavor", choices=["mg", "sam"],
                         default="mg", dest="morrison_flavor",
                         help="Morrison parameter flavor: 'mg' (E3SM/CESM "
@@ -3827,6 +3841,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cam6_aerosol_dir=args.cam6_aerosol_dir,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
+        **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,
