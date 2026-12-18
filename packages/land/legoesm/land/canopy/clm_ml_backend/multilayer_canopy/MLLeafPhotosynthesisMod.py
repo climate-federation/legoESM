@@ -570,6 +570,21 @@ def _CiFunc(
                 gs_val = max(r1, r2)
             else:
                 gs_val = g0_p
+        elif gs_type == 3:  # Leuning (1995)
+            if anet_val > 0.0:
+                # gs = g0 + a1*An/((cs - cp)*(1 + Ds/D0)) with the surface VPD
+                # Ds = gbv*Da/(gbv+gs) closed analytically: gs^2 +
+                # gs*(gbv*fD - g0 - A') - gbv*(g0*fD + A') = 0, fD = 1+Da/D0,
+                # A' = a1*An/(cs - cp).  a1 rides g1_p (slot overload).
+                fD = 1.0 + max(lesat_ic - ceair_ic, 0.0) / leuning_d0_pa
+                aprime = g1_p * anet_val / max(cs_val - cp_ic, 1.0)
+                aq = 1.0
+                bq = gbv_ic * fD - g0_p - aprime
+                cq = -gbv_ic * (g0_p * fD + aprime)
+                r1, r2 = quadratic(aq, bq, cq)
+                gs_val = max(r1, r2)
+            else:
+                gs_val = g0_p
         else:
             gs_val = g0_p  # Fallback (should not reach)
 
@@ -687,6 +702,21 @@ def _CiFuncPure(
             gs_val = max(r1, r2)
         else:
             gs_val = g0_p
+    elif gs_type == 3:  # Leuning (1995)
+        if anet_val > 0.0:
+            # gs = g0 + a1*An/((cs - cp)*(1 + Ds/D0)) with the surface VPD
+            # Ds = gbv*Da/(gbv+gs) closed analytically: gs^2 +
+            # gs*(gbv*fD - g0 - A') - gbv*(g0*fD + A') = 0, fD = 1+Da/D0,
+            # A' = a1*An/(cs - cp).  a1 rides g1_p (slot overload).
+            fD = 1.0 + max(lesat_ic - ceair_ic, 0.0) / leuning_d0_pa
+            aprime = g1_p * anet_val / max(cs_val - cp_ic, 1.0)
+            aq = 1.0
+            bq = gbv_ic * fD - g0_p - aprime
+            cq = -gbv_ic * (g0_p * fD + aprime)
+            r1, r2 = quadratic_py(aq, bq, cq)
+            gs_val = max(r1, r2)
+        else:
+            gs_val = g0_p
     else:
         gs_val = g0_p
 
@@ -702,6 +732,16 @@ def _CiFuncPure(
 # ---------------------------------------------------------------------------
 # Task D helpers: JAX-traceable Ci residual, scan-based solver, layer kernel
 # ---------------------------------------------------------------------------
+
+
+# --- Leuning (1995) stomatal model (gs_type == 3) ---
+# Patched process-globally by legoesm.land.canopy.clm_ml_interface.
+# _apply_stomatal_model from CLMMLCanopyConfig (same by-value module-global
+# pattern as gs_type itself).  g0 reuses the per-PFT Ball-Berry residual
+# conductance table (unit-consistent mol m-2 s-1); the slope a1 rides the
+# g1 slot selected below.
+leuning_a1 = 9.0        # [-] Leuning slope (CABLE C3 default)
+leuning_d0_pa = 1500.0  # [Pa] VPD sensitivity scale D0
 
 
 def _CiFuncPure_jax(
@@ -788,6 +828,19 @@ def _CiFuncPure_jax(
         gbv_safe = jnp.maximum(gbv_ic, _eps)
         bq_gs = -(2.0 * (g0_p + term) + (g1_p * term) ** 2 / (gbv_safe * vpd_term))
         cq_gs = g0_p * g0_p + (2.0 * g0_p + term * (1.0 - g1_p * g1_p / vpd_term)) * term
+        r1, r2 = quadratic(1.0, bq_gs, cq_gs)
+        gs_pos = jnp.maximum(r1, r2)
+        gs_val = jnp.where(anet_val > 0.0, gs_pos, jnp.asarray(g0_p))
+
+    elif _gs_type == 3:  # Leuning (1995) — static Python branch
+        # Same closed surface-VPD quadratic as the eager sites (see comment
+        # there): gs^2 + gs*(gbv*fD - g0 - A') - gbv*(g0*fD + A') = 0.
+        _da = jnp.maximum(lesat_ic - ceair_ic, 0.0)
+        _fD = 1.0 + _da / leuning_d0_pa
+        _cs_cp = jnp.maximum(cs_val - cp_ic, 1.0)
+        _aprime = g1_p * anet_val / _cs_cp
+        bq_gs = gbv_ic * _fD - g0_p - _aprime
+        cq_gs = -gbv_ic * (g0_p * _fD + _aprime)
         r1, r2 = quadratic(1.0, bq_gs, cq_gs)
         gs_pos = jnp.maximum(r1, r2)
         gs_val = jnp.where(anet_val > 0.0, gs_pos, jnp.asarray(g0_p))
@@ -914,7 +967,7 @@ def _make_leaf_photo_kernel(
     ``jax.vmap`` over the canopy layer dimension (Task D).
 
     Only discrete structural branches (``is_c3``, ``gs_type_val``,
-    ``colim_type_val``) are part of the cache key — at most 8 compiled
+    ``colim_type_val``) are part of the cache key — at most 12 compiled
     executables total across all sites, PFTs, pressures, and acclimation
     states.  All continuous PFT/forcing/acclimation scalars are passed as
     broadcast runtime arguments (``in_axes=None``) so per-step barometric
@@ -1058,6 +1111,15 @@ def _make_leaf_photo_kernel(
             _r1, _r2 = quadratic(1.0, _bq2, _cq2)
             _gs_pos = jnp.maximum(_r1, _r2)
             _gs = jnp.where(_anet > 0.0, _gs_pos, g0_rt)
+        elif gs_type_val == 3:  # Leuning (1995) — static Python branch
+            _da2 = jnp.maximum(lesat_val - ceair_val, 0.0)
+            _fD2 = 1.0 + _da2 / leuning_d0_pa
+            _aprime2 = g1_rt * _anet / jnp.maximum(_cs - cp_val, 1.0)
+            _bq2 = gbv_ic * _fD2 - g0_rt - _aprime2
+            _cq2 = -gbv_ic * (g0_rt * _fD2 + _aprime2)
+            _r1, _r2 = quadratic(1.0, _bq2, _cq2)
+            _gs_pos = jnp.maximum(_r1, _r2)
+            _gs = jnp.where(_anet > 0.0, _gs_pos, g0_rt)
         else:  # Medlyn (gs_type == 0) — static Python branch
             _vpdt = jnp.maximum(lesat_val - ceair_val, vpd_min_MED) * 0.001
             _term = dh2o_to_dco2 * _anet / _cs
@@ -1101,12 +1163,12 @@ def _get_vmapped_photo_kernel(
     gs_type_val: int,
     colim_type_val: int,
 ):
-    """Return a JIT-compiled vmapped leaf-photosynthesis kernel (gs_type 0/1).
+    """Return a JIT-compiled vmapped leaf-photosynthesis kernel (gs_type 0/1/3).
 
     Keyed ONLY on discrete structural flags ``(is_c3, gs_type_val,
     colim_type_val)`` so all sites, PFTs, barometric pressures (``o2ref_p``),
     and ``acclim_type`` modes share a bounded set of compiled XLA executables
-    (<= 8 total) with full autodiff and ``jax.checkpoint`` compatibility.
+    (<= 12 total) with full autodiff and ``jax.checkpoint`` compatibility.
     """
     kernel = _make_leaf_photo_kernel(
         is_c3=is_c3,
@@ -1776,6 +1838,7 @@ def LeafPhotosynthesis(
     grid=None,
     _o2ref_py: float = None,
     g1_MED_jax=None,
+    g1_med_col=None,
 ) -> mlcanopy_type:
     """
     Calculate leaf photosynthesis and stomatal conductance for sunlit
@@ -1924,10 +1987,21 @@ def LeafPhotosynthesis(
         # JAX scalar that stays on the autodiff tape.
         if gs_type == 0:
             g0_val = _g0_MED_jnp[pft]  # JAX scalar — differentiable
-            g1_val = _g1_MED_jnp[pft]  # JAX scalar — differentiable
+            # Generic per-PATCH Medlyn-slope override (provider-agnostic; the
+            # P model's predicted g1 today).  Per-PFT table is the default.
+            g1_val = (_g1_MED_jnp[pft] if g1_med_col is None
+                      else g1_med_col[p])
         elif gs_type == 1:
             g0_val = _g0_BB_jnp[pft]  # JAX scalar — differentiable
             g1_val = _g1_BB_jnp[pft]  # JAX scalar — differentiable
+        elif gs_type == 3:  # Leuning: g0 from the BB residual table; a1 rides g1
+            # INTERIM (GLM review): g0 is a co-fit residual of the per-PFT
+            # Ball-Berry form; pairing it with the global Leuning a1/D0 can
+            # bias minimum-gs / high-VPD closure per PFT. A joint per-PFT
+            # (a1, g0) Leuning refit is the calibration follow-up; a1/D0 are
+            # tier-2 tunables so the refit needs no code change.
+            g0_val = _g0_BB_jnp[pft]
+            g1_val = jnp.asarray(leuning_a1)
         else:
             g0_val = jnp.asarray(-999.0)
             g1_val = jnp.asarray(-999.0)
@@ -1970,7 +2044,7 @@ def LeafPhotosynthesis(
         _jmaxc_rt = jnp.asarray(jmaxc, dtype=_dtype)
         _rdc_rt = jnp.asarray(rdc, dtype=_dtype)
 
-        if gs_type in (0, 1):
+        if gs_type in (0, 1, 3):
             # ---- Differentiable vmap path: no numpy accumulators ---
             # Unified kernel for acclim_type 0 and 1: all continuous scalars
             # (o2ref, PFT temp-response params, acclimation terms, g0, g1) are

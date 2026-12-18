@@ -155,3 +155,27 @@ def test_canopy_met_over_ice_below_freezing():
     Tc = jnp.array(constants.T_freeze - 20.0)
     _, es_c, _, _, _, _, _ = canopy_met_variables(Ps, Tc, q_c, _RHW)
     assert float(es_c) < 0.9 * float(saturation_vapor_pressure(Tc))
+
+
+def test_raw_vpd_shared_with_met_helper_and_keeps_supersaturation():
+    """P-model VPD uses the active met curve without an unused RH-cap choice."""
+    import numpy as np
+    from legoesm.land.canopy.config import CanopyConfig
+    from legoesm.land.canopy.energy_balance import canopy_met_variables, canopy_vpd
+    from legoesm.thermo import (
+        saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity,
+    )
+
+    ps = jnp.full((2,), 1.0e5, dtype=jnp.float64)
+    t = jnp.full((2,), 280.0, dtype=jnp.float64)
+    q = jnp.asarray([0.001, 0.02], dtype=jnp.float64)
+    got = canopy_vpd(ps, t, q)
+    expected = saturation_vapor_pressure_aerk(t) - vapor_pressure_from_specific_humidity(q, ps)
+    np.testing.assert_allclose(got, expected, rtol=1e-10, atol=1e-12)
+    width = CanopyConfig().rh_cap_smoothing_width
+    for w in (width, 2.0 * width):
+        np.testing.assert_allclose(got, canopy_met_variables(ps, t, q, w)[2],
+                                   rtol=1e-10, atol=1e-12)
+    assert float(got[0]) > 0.0 and float(got[1]) < 0.0
+    derivative = jax.grad(lambda qq: jnp.sum(canopy_vpd(ps, t, qq)))(q)
+    assert np.all(np.isfinite(derivative)) and np.all(np.asarray(derivative) < 0.0)

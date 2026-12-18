@@ -21,7 +21,8 @@ import functools
 import jax
 import jax.numpy as jnp
 from legoesm.land.leaf_biophysics import DIFFUSIVITY_RATIO_H2O_CO2
-from legoesm.land.stomata import ball_berry_gs, medlyn_gs
+from legoesm.land.canopy.photosynthesis import co2_compensation_point
+from legoesm.land.stomata import ball_berry_gs, leuning_gs, medlyn_gs
 from legoesm.thermo import (
     d_saturation_vapor_pressure_aerk,
     dd_saturation_vapor_pressure_aerk,
@@ -151,6 +152,17 @@ def saturation_specific_humidity(T: jax.Array, p: jax.Array) -> jax.Array:
     return constants.epsilon * e_s / (p - (1.0 - constants.epsilon) * e_s)
 
 
+@jax.jit
+def canopy_vpd(Ps: jax.Array, Tc: jax.Array, q_c: jax.Array) -> jax.Array:
+    """Raw canopy-air vapor-pressure deficit [Pa], including supersaturation.
+
+    Shared AERK saturation curve minus actual vapor pressure. The RH cap used
+    by stomata does not alter this raw VPD or introduce a cap-width choice.
+    """
+    return (saturation_vapor_pressure_aerk(Tc)
+            - vapor_pressure_from_specific_humidity(q_c, Ps))
+
+
 @functools.partial(jax.jit, static_argnames=("rh_cap_width",))
 def canopy_met_variables(
     Ps: jax.Array,
@@ -183,7 +195,7 @@ def canopy_met_variables(
     desTc  = d_saturation_vapor_pressure_aerk(Tc)    # des/dT  [Pa K-1]
     ddesTc = dd_saturation_vapor_pressure_aerk(Tc)   # d²es/dT² [Pa K-2]
 
-    VPD_c = es_c - e_c
+    VPD_c = canopy_vpd(Ps, Tc, q_c)
     # Smooth cap RH_c = r - w*softplus((r - 1)/w) -> 1 as r -> inf, instead of
     # clip(r, 0, 1).  A saturated canopy air space (warm wet ground under a
     # canopy) put the hard cap's kink on the Ball-Berry gs -> Ci rows of the
@@ -217,6 +229,7 @@ def _compute_gs_and_ci(
     m: jax.Array,
     b0: jax.Array,
     stomatal_model: str,
+    d0_leuning_kpa: jax.Array | float | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Stomatal conductance and intercellular CO2 closure for a leaf.
 
@@ -251,12 +264,23 @@ def _compute_gs_and_ci(
     if stomatal_model == "medlyn":
         VPD_kPa = jnp.maximum(VPD_c, 50.0) / 1000.0  # coeff-ok: 50 Pa (0.05 kPa) VPD floor; Pa→kPa
         gs_mol = medlyn_gs(An, VPD_kPa, Ca, m, b0)
+    elif stomatal_model == "leuning":
+        # ``m`` carries the Leuning slope a1 (same per-leaf slot overload as
+        # the other models); D0 comes from CanopyConfig via the bundle.
+        if d0_leuning_kpa is None:
+            raise ValueError(
+                "stomatal_model='leuning' needs d0_leuning_kpa (threaded from "
+                "CanopyConfig via the forcing bundle); got None")
+        VPD_kPa = jnp.maximum(VPD_c, 0.0) / 1000.0
+        gs_mol = leuning_gs(
+            An, VPD_kPa, Ca, co2_compensation_point(Tf), m, d0_leuning_kpa, b0)
     elif stomatal_model == "ball_berry":
         gs_mol = ball_berry_gs(An, RH_c, Ca, m, b0)
     else:
         raise ValueError(
             f"unknown stomatal_model {stomatal_model!r}; the stomatal "
-            "conductance scheme must be one of {'ball_berry', 'medlyn'}")
+            "conductance scheme must be one of "
+            "{'ball_berry', 'medlyn', 'leuning'}")
 
     # Minimum cuticular conductance: keep gs > 0 even at full water stress with
     # the legacy ``stress_b0=True`` (m = b0 = 0), otherwise the leaf gs/Ci/An
@@ -307,6 +331,7 @@ def leaf_energy_balance_bt(
     fwet: jax.Array = 0.0,
     stomatal_model: str = "ball_berry",
     le_cap_mode: str = "soft",
+    d0_leuning_kpa: jax.Array | float | None = None,
 ) -> tuple[jax.Array, ...]:
     """Leaf energy balance via direct bulk transfer (BT).
 
@@ -349,7 +374,8 @@ def leaf_energy_balance_bt(
     Rn, LE, H, Tf_new, gs, Ci
     """
     _rs, gs, Ci = _compute_gs_and_ci(
-        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model)
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model,
+        d0_leuning_kpa=d0_leuning_kpa)
 
     Rn = ASW + ALW
     # Series leaf latent-heat conductance written directly in gs (= 1/rs):
@@ -413,6 +439,7 @@ def leaf_energy_balance_pm(
     fwet: jax.Array = 0.0,
     stomatal_model: str = "ball_berry",
     le_cap_mode: str = "soft",
+    d0_leuning_kpa: jax.Array | float | None = None,
 ) -> tuple[jax.Array, ...]:
     """Leaf energy balance via second-order Penman-Monteith (Paw & Gao 1988).
 
@@ -428,7 +455,8 @@ def leaf_energy_balance_pm(
     Rn, LE, H, Tf_new, gs, Ci
     """
     rs, gs, Ci = _compute_gs_and_ci(
-        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model)
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model,
+        d0_leuning_kpa=d0_leuning_kpa)
 
     Rn = ASW + ALW
     # Wet/dry vapour-conductance blend -> effective canopy resistance.  The

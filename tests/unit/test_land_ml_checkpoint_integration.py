@@ -80,15 +80,25 @@ def _small_cfg(**over):
     return ExperimentConfig(**base)
 
 
-def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path):
+@pytest.mark.parametrize("pmodel", [False, True], ids=["prescribed", "pmodel"])
+def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path, pmodel):
     """save_checkpoint -> load_checkpoint on a real driver resumes the evolved
     soil, not the cold-start seed — the end-to-end #769 contract."""
     _patch_land_loaders(monkeypatch)
 
-    src = ModelDriver(_small_cfg(), output_dir=tmp_path / "run_a")
+    cfg = _small_cfg(**(dict(land_capacity_scheme="p_model",
+                             land_g1_source="p_model",
+                             land_two_leaf_stomatal_model="medlyn") if pmodel else {}))
+    src = ModelDriver(cfg, output_dir=tmp_path / "run_a")
     src.setup()
     seed = src._land_ml_state
     assert isinstance(seed, MultiLayerLandState)
+    assert (seed.pmodel_acclim is not None) == pmodel
+    if pmodel:
+        ss = src.physics.land_ml_cfg.surface_scheme
+        assert ss.capacity_scheme == "p_model"
+        assert ss.g1_source == "p_model"
+        assert ss.stomatal_model == "medlyn"
 
     # Perturb the prognostic columns off the deterministic cold-start seed so a
     # restore is distinguishable from a re-seed.  A physical, per-field-distinct
@@ -99,6 +109,9 @@ def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path):
         theta_soil=jnp.clip(seed.theta_soil * 0.9, 0.0, 1.0),
         snow_depth=seed.snow_depth + 0.02,
     )
+    if pmodel:
+        evolved = evolved._replace(pmodel_acclim=seed.pmodel_acclim._replace(
+            iabs_mean=seed.pmodel_acclim.iabs_mean + 17.0))
     src._land_ml_state = evolved
 
     day = float(src.config.start_day) + 1.0
@@ -107,7 +120,7 @@ def test_multilayer_land_survives_real_driver_checkpoint(monkeypatch, tmp_path):
     assert ckpt.exists(), f"checkpoint not written at {ckpt}"
 
     # A fresh driver lands on the cold-start seed; load must overwrite it.
-    dst = ModelDriver(_small_cfg(), output_dir=tmp_path / "run_b")
+    dst = ModelDriver(cfg, output_dir=tmp_path / "run_b")
     dst.setup()
     assert not np.allclose(
         np.asarray(dst._land_ml_state.T_soil), np.asarray(evolved.T_soil)

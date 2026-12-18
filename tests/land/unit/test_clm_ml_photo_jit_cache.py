@@ -8,7 +8,7 @@ and thread those flags explicitly into ``_CiFuncPure_jax`` / ``_CiFuncGsJax`` /
      entry across varying pressures (``o2ref_p``), PFT parameters, and
      acclimation inputs;
   2. Exact Ci-residual closure (``|F(ci_root)| < 1e-10``) across C3/C4,
-     Medlyn/Ball-Berry, and colim_type 0/1;
+     Medlyn/Ball-Berry/Leuning, and colim_type 0/1;
   3. Finite-difference verified ``jax.grad`` under ``jax.checkpoint`` for both
      Medlyn (w.r.t. ``g0, g1, o2ref, vcmaxse``) and WUE (w.r.t. ``iota, gsmin``).
 """
@@ -39,7 +39,7 @@ def _sample_layer_inputs(n_layers: int = 4, dtype=jnp.float64):
     return (dpai, tleaf, vcmax25, jmax25, rd25, kp25, eair, apar, gbc, gbv, cair)
 
 
-@pytest.mark.parametrize("gs_type_val", [0, 1])
+@pytest.mark.parametrize("gs_type_val", [0, 1, 3])
 @pytest.mark.parametrize("colim_type_val", [0, 1])
 @pytest.mark.parametrize("is_c3", [True, False])
 def test_medlyn_bb_kernel_single_xla_compile_and_residual(
@@ -52,6 +52,10 @@ def test_medlyn_bb_kernel_single_xla_compile_and_residual(
 
     dtype = jnp.float64 if jax.config.x64_enabled else jnp.float32
     inputs = _sample_layer_inputs(dtype=dtype)
+    if gs_type_val == 3:
+        # Avoid the solver's negative-net-assimilation shortcut: this test must
+        # exercise the positive-assimilation Leuning law, including in C3.
+        inputs = (*inputs[:4], jnp.zeros_like(inputs[4]), *inputs[5:])
     c3psn = jnp.asarray(1.0 if is_c3 else 0.0, dtype=dtype)
     g0 = jnp.asarray(0.01, dtype=dtype)
     g1 = jnp.asarray(4.45 if gs_type_val == 0 else 9.0, dtype=dtype)
@@ -99,6 +103,9 @@ def test_medlyn_bb_kernel_single_xla_compile_and_residual(
     assert info.hits == 4
     assert fn_refs[0]._cache_size() == 1
 
+    if gs_type_val == 3:
+        assert np.any(np.asarray(last_out[16])[:3] > 0.0), "Leuning control must exercise positive assimilation"
+
     # Verify Ci residual closure on active layers (indices 0..2).
     kc, ko, cp, vcmax, _, rd, kp, lesat, ceair, je, _, ci = last_out[:12]
     dpai, _, _, _, _, _, _, apar, gbc, gbv, cair = inputs
@@ -129,6 +136,23 @@ def test_medlyn_bb_kernel_single_xla_compile_and_residual(
             colim_type_val=colim_type_val,
         )
         assert abs(float(res)) < tol
+        if gs_type_val == 3:
+            # Independent implicit Leuning + CO2 diffusion closures: checking
+            # the solver against its own residual alone would miss two wrong
+            # dispatches that agree with each other.
+            anet = float(last_out[16][i])
+            gs = float(last_out[10][i])
+            cs = max(float(cair[i]) - anet / float(gbc[i]), 1.0)
+            deficit = max(float(lesat[i] - ceair[i]), 0.0)
+            ds = float(gbv[i]) * deficit / (float(gbv[i]) + gs)
+            expected_gs = (float(g0) + float(g1) * anet
+                           / max(cs - float(cp[i]), 1.0)
+                           / (1.0 + ds / mod.leuning_d0_pa)) if anet > 0 else float(g0)
+            assert gs == pytest.approx(expected_gs, rel=tol, abs=tol)
+            if anet >= 0:
+                expected_ci = float(cair[i]) - anet * (
+                    1.0 / float(gbc[i]) + mod.dh2o_to_dco2 / gs)
+                assert float(ci[i]) == pytest.approx(expected_ci, abs=tol)
 
     for anet in anets:
         assert np.all(np.isfinite(anet))

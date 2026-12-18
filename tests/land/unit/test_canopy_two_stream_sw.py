@@ -144,7 +144,7 @@ def _run(case, pft, width):
 
 def test_constants_canary():
     assert rt._TS_KD_CHI == tuple(KD_CHI) and rt._TS_KD_VAL == tuple(KD_VAL)
-    assert (rt._RHO_PAR_SOIL, rt._RHO_NIR_SOIL, rt._TS_UV_LEAF_SCATTERING, rt._APAR_CONVERSION, rt._RHO_UV) == (*SOIL, UV_SCAT, APAR, UV_RHO)
+    assert (rt._RHO_PAR_SOIL, rt._RHO_NIR_SOIL, rt._TS_UV_LEAF_SCATTERING, rt.PAR_W_TO_UMOL, rt._RHO_UV) == (*SOIL, UV_SCAT, APAR, UV_RHO)
     for k, row in PFT_LEAF_OPTICS_ROWS.items():
         assert PFT_LEAF_OPTICS[k] == row
 
