@@ -48,11 +48,16 @@ a controlled timing comparison with one-GPU FWD or historical 16-GPU programs.
 
 ## Loss mismatch: fallback control failed, cause unresolved
 
-Full-fp64 GPU math was not run. CPU fp64-policy shape preflight passed, but
-`packages/ml/legoesm/training/neural_gcm_spectral.py:2497,2527,2535` explicitly
-casts forecast/weights to fp32. A policy-only pair cannot distinguish
-reassociation from different equations at 1e-12 without changing runtime math.
-The authorized one-ulp FWD fallback instead ran on GPU, full original January
+Full-fp64 GPU math was not run. CPU fp64-policy shape preflight passed.
+**Source-rationale retraction:** the earlier fp32-cast quote from
+neural_gcm_spectral._spectral_state_loss_components belongs to a different
+loss path and cannot justify skipping or certifying this probe's GPUfp64.
+The active path is scale_build.multi_lead_loss:2272-2288 ->
+losses.combined_loss_terms:867 -> carry_mse_terms/_carry_terms_per_level:680-712
+plus surface_field_terms:716+. Carry scales/masks use float64. Physics precision
+still needs an active-HLO audit; no full-fp64 impossibility is established.
+Original one-GPU capacity failures led to the authorized one-ulp FWD fallback,
+which ran on GPU, full original January
 program, same compiled executable, no profiler: baseline A, perturbed B,
 return to the original unperturbed input arguments A.
 

@@ -292,3 +292,17 @@ compilation, traceexport and plotting. Cancel only replaced ownedpendingjobs,
 verify terminal state, preserve rawfailed evidence. Both finite/source/native/
 inputidentity gates unchanged. Analyze oldbatch2FWD separately as an archived
 partial record; never manufacture its missingVG. CodexYES; Claude/GLM VOTE-PENDING.
+
+Retraction of precision-source rationale (11:12 UTC): active probe loss_fn calls
+scale_build.multi_lead_loss:2272-2288 -> losses.combined_loss_terms:867 ->
+carry_mse_terms/_carry_terms_per_level:680-712 plus surface_field_terms:716+.
+The earlier neural_gcm_spectral._spectral_state_loss_components fp32-cast
+citation is a DIFFERENT/dead loss path for this probe. Withdraw it as a reason
+to skip/certify GPUfp64. Carry-loss scales/masks explicitly usefloat64; physics
+precision would need an active-HLO audit. No GPUfull-fp64 result was measured;
+original one-GPU capacity failures led to the authorizedULP fallback, whose
+strict baseline-return control failed. That fallback cannot distinguish
+reassociation from different math. Do not claim full-fp64 impossible or the
+active objective forcedfp32 from the withdrawn quote. This correction is in
+the live report/tool wording, not just this commit message. CodexHOLD;
+Claude/GLM VOTE-PENDING. No bar relaxation or new physics change.
