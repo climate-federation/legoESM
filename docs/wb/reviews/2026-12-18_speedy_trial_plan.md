@@ -160,3 +160,17 @@ and native-source stamps to future derivative records and plant a wrong-source
 comparison. Existing derivative records remain legacy with externally frozen
 provenance; do not relabel them as newly source-stamped measurements.
 Codex YES; Claude/GLM VOTE-PENDING. Native feasibility HOLD remains.
+
+## Production sigma storage under the x64 budget instrument
+
+The primary x64 controls construct fp64 sigma; production stores fp32 sigma.
+Before making any production-geometry budget claim, run the same synthetic
+CAM6 budget under fp64 policy with the actual production fp32-coordinate
+recipe, requiring all three sigma arrays to equal the paired setup JSON.
+The instrument patches only the coordinate constructor for this check; model,
+physics, IC recipe and timestep remain unchanged. Accumulate modelled-air
+thickness using native fp64ops.dhs, not a newly fp32-rounded reduction. The
+f64-control value is unchanged. Record the setup fingerprint and storage dtype;
+keep this separate from the original AD/FD and energy records. This does not
+make rounded sigma arrays exact real-arithmetic midpoints after promotion.
+Codex YES; Claude/GLM VOTE-PENDING. No default, pair runtime or tolerance change.

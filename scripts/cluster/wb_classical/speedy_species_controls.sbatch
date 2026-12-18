@@ -13,13 +13,16 @@ ulimit -c 0
 MODEL=${1:?frozen model checkout}
 INSTRUMENT=${2:?instrument checkout}
 ROOT=${3:?artifacts}
+SIGMA_RECORD=${4:-}
 PY=/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/.venv/bin/python
 cd "$MODEL"
 export PYTHONPATH="$(ls -d "$MODEL"/packages/*/ | tr '\n' ':')$MODEL/src:$INSTRUMENT:$MODEL"
 export JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1
 export JAX_ENABLE_COMPILATION_CACHE=false LEGOESM_JIT_CACHE_DIR="" PYTHONUNBUFFERED=1
 mkdir -p "$ROOT/species_$SLURM_JOB_ID"
-"$PY" "$INSTRUMENT/scripts/validate/wb_speedy_coupled_controls.py" --mode budget --out "$ROOT/species_$SLURM_JOB_ID/budget.json"
+EXTRA=()
+if [[ -n "$SIGMA_RECORD" ]]; then EXTRA=(--sigma-record "$SIGMA_RECORD"); fi
+"$PY" "$INSTRUMENT/scripts/validate/wb_speedy_coupled_controls.py" --mode budget --out "$ROOT/species_$SLURM_JOB_ID/budget.json" "${EXTRA[@]}"
 STATUS=$?
 printf '%s\n' "$STATUS" > "$ROOT/species_$SLURM_JOB_ID/budget_exitcode.txt"
 cd "$INSTRUMENT"

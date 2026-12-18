@@ -25,7 +25,7 @@ def assert_tree_close(a, b):
         np.testing.assert_allclose(x, y, rtol=1e-12, atol=1e-12)
 
 
-def run_control(mode, out):
+def run_control(mode, out, sigma_record=None):
     """The unchanged v9 physics factory, on a small grid, with source ledger.
 
     Only the test's PhysicsState is extended with diagnostics; no source is
@@ -47,7 +47,20 @@ def run_control(mode, out):
     yml['classical'] = dict(yml['classical'], rrtmgp_compute_fp32=False)
     cfg = SimpleNamespace(mode='physics', training_core='spectral', smoke=False,
                           multi_step_hours=(6, 12))
-    _, grid, sigma, params, make_seg, _, dt = build_mode_components(cfg, yml)
+    if sigma_record is None:
+        _, grid, sigma, params, make_seg, _, dt = build_mode_components(cfg, yml)
+    else:
+        # Test-only selection of the actual production storage geometry;
+        # all physics/parameters/grid construction remain under fp64 policy.
+        from unittest.mock import patch
+        from legoesm.grids import vertical
+        stored = vertical.create_sigma_coordinate(int(yml['nlev']), dtype=jnp.float32)
+        expected = json.loads(sigma_record.read_text())['sigma_arrays']
+        for name in ('sigma_half', 'sigma_full', 'dsigma'):
+            np.testing.assert_array_equal(np.asarray(getattr(stored, name)),
+                np.asarray(expected[name]['values'], dtype=expected[name]['dtype']))
+        with patch.object(vertical, 'create_sigma_coordinate', return_value=stored):
+            _, grid, sigma, params, make_seg, _, dt = build_mode_components(cfg, yml)
     seg = make_seg(params)
     base, radiation = seg._physics_fn, seg._rad_fn
     scfg = sp.SpeedyDycoreConfig(rgas=constants.R_d, akap=constants.kappa, grav=constants.g)
@@ -136,6 +149,9 @@ def run_control(mode, out):
                 grid=[grid.n_lat, grid.n_lon, sigma.n_levels], dt=dt,
                 jax=jax.__version__, precision='fp64; radiation fp64',
                 backend=jax.default_backend(),
+                sigma_storage=str(sigma.dsigma.dtype),
+                sigma_record_sha256=(hashlib.sha256(sigma_record.read_bytes()).hexdigest()
+                                     if sigma_record is not None else None),
                 model_sha=subprocess.check_output(
                     ['git', '-C', str(Path(sp.__file__).parent), 'rev-parse', 'HEAD'],
                     text=True).strip(),
@@ -178,8 +194,8 @@ def run_control(mode, out):
                 sp.speedy_tracer_mass(st, grid, sigma.dsigma).items()}
 
     w0, w1 = mass(state), mass(final.curr)
-    air0 = sp.speedy_global_mass(state, grid, scfg)*jnp.sum(sigma.dsigma)
-    air1 = sp.speedy_global_mass(final.curr, grid, scfg)*jnp.sum(sigma.dsigma)
+    air0 = sp.speedy_global_mass(state, grid, scfg)*jnp.sum(ops.dhs)
+    air1 = sp.speedy_global_mass(final.curr, grid, scfg)*jnp.sum(ops.dhs)
     water0 = sum(w0[k] for k in WATER_MASS_SPECIES)
     water1 = sum(w1[k] for k in WATER_MASS_SPECIES)
     dry_residual = float(((air1-water1)-(air0-water0))/air0)
@@ -255,6 +271,7 @@ def compare_controls(ad, fd):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--mode', choices=('budget', 'parity', 'ad', 'fd', 'compare'), required=True)
+    p.add_argument('--sigma-record', type=Path, help='paired production setup JSON; budget-only geometry check')
     p.add_argument('--ad', type=Path)
     p.add_argument('--fd', type=Path)
     p.add_argument('--budget', type=Path)
@@ -270,7 +287,9 @@ def main():
         a.out.write_text(json.dumps(record, indent=2))
         print('CAM6_SPLIT_COMPARISON', json.dumps(record), flush=True)
     else:
-        run_control(a.mode, a.out)
+        if a.sigma_record is not None and a.mode != 'budget':
+            raise ValueError('production geometry check is budget-only; derivative protocol remains fixed')
+        run_control(a.mode, a.out, a.sigma_record)
 
 
 if __name__ == '__main__':
