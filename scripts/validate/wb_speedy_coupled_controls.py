@@ -248,7 +248,7 @@ def run_control(mode, out, sigma_record=None):
         out.write_text(json.dumps(record, indent=2))
         print('CAM6_EAGER_JIT_PARITY_PASS', flush=True)
     # Keep the native strict feasibility assertion. Its observed positive
-    # subnormal deficit is a HOLD, not an excuse to add a tolerance or floor.
+    # extremely small positive deficit is a HOLD, not an excuse to add a tolerance or floor.
     assert final.tracer_sink_deficit == 0.
     assert final.tracer_substeps_needed <= scfg.tracer_substeps
 

@@ -11,7 +11,7 @@ import re
 import statistics
 
 
-def validate_vg_pair(a, b):
+def validate_vg_protocol(a, b):
     keys = ('model_sha', 'deck_sha256', 'probe_sha256', 'parameters_and_sample_sha256',
             'grid', 'dt', 'segment_steps', 'adjoint_per_segment', 'scored_leads',
             'forecast_steps', 'precision_policy', 'hardware', 'devices',
@@ -25,6 +25,11 @@ def validate_vg_pair(a, b):
     flags = lambda r: re.sub(r'--xla_dump_to=\S+', '', r['effective_xla_flags']).split()
     if flags(a) != flags(b):
         raise ValueError('paired XLA flags mismatch')
+    return True
+
+
+def validate_vg_pair(a, b):
+    validate_vg_protocol(a, b)
     rows = {}
     for name, row in [('spectral_pe', a), ('speedy', b)]:
         if (row['status'] != 'complete' or row['argv']['mode'] != 'vg'
@@ -53,6 +58,7 @@ def main():
     p.add_argument('--species-budgets', type=Path)
     p.add_argument('--production-sigma-budgets', type=Path)
     p.add_argument('--resources', type=Path)
+    p.add_argument('--vg-failure-log', type=Path)
     p.add_argument('--pair-dir', type=Path)
     p.add_argument('--scatter-hint-dir', type=Path)
     p.add_argument('--scatter-split-dir', type=Path)
@@ -181,6 +187,16 @@ def main():
             ax.set_title('T63/L32 GPU: exact value and gradient parity in both parities')
             save(fig, 'isolated_transform_lowering.png', 'n=2 parity variants/implementation; not whole-step timing')
     pair = None
+    compiled_protocol_validated = False
+    failure = None
+    if a.vg_failure_log and a.vg_failure_log.is_file():
+        inputs[str(a.vg_failure_log)] = hashlib.sha256(a.vg_failure_log.read_bytes()).hexdigest()
+        log = a.vg_failure_log.read_text()
+        events = [json.loads(line[len('PROFILE_RUNTIME '):]) for line in log.splitlines()
+                  if line.startswith('PROFILE_RUNTIME ')]
+        if events and events[-1]['argv']['dycore'] == 'speedy' and \
+                'RuntimeError: nonfinite gradient; timing not accepted' in log:
+            failure = 'FAILED: SPEEDY nonfinite gradient'
     if a.pair_dir:
         files = [a.pair_dir/f'{arm}_rank0.json' for arm in ('spectral_pe', 'speedy')]
         fig, ax = plt.subplots(figsize=(9, 4))
@@ -198,10 +214,23 @@ def main():
             hold = '' if pair['physics_controls_passed'] else '; physics acceptance HOLD'
             ax.set_title(f'Whole-step speed-up: {pair["whole_step_speedup"]:.4g}×{hold}')
         else:
+            pe_file = a.pair_dir/'spectral_pe_rank0.json'
             ax.axis('off')
-            ax.text(.05, .6, 'Whole-step speed-up UNMEASURED\nMissing completed matched VG pair', transform=ax.transAxes)
-            ax.text(.05, .2, 'Time unit: seconds. Missing results are not zero.', transform=ax.transAxes)
+            ax.text(.05, .72, failure or 'Missing completed matched VG pair', transform=ax.transAxes,
+                    color=colors[1], fontsize=13)
+            ax.text(.05, .5, 'Whole-step speed-up NOT ESTABLISHED', transform=ax.transAxes, fontsize=12)
+            if pe_file.is_file():
+                pe = read(pe_file)
+                ax.text(.05, .25, f"PE warm min / median / max: {min(pe['warm_s']):.3f} / "
+                        f"{statistics.median(pe['warm_s']):.3f} / {max(pe['warm_s']):.3f} s (n={len(pe['warm_s'])})",
+                        transform=ax.transAxes)
+            ax.text(.05, .07, 'Rejected candidate warm distribution was not retained; no zero or ratio imputed.',
+                    transform=ax.transAxes, fontsize=9)
         save(fig, 'whole_step_vg_pair.png', 'n≥5 warm calls/arm if validated; otherwise n=0 accepted pairs')
+        compiled_files = [a.pair_dir/f'{arm}_compiled_rank0.json' for arm in ('spectral_pe', 'speedy')]
+        if all(f.is_file() for f in compiled_files):
+            validate_vg_protocol(*[read(f) for f in compiled_files])
+            compiled_protocol_validated = True
         setup_files = [a.pair_dir/f'{arm}_setup_rank0.json' for arm in ('spectral_pe', 'speedy')]
         if all(f.is_file() for f in setup_files):
             pe, sp = [read(f)['resolved_dycore_config'] for f in setup_files]
@@ -254,9 +283,9 @@ def main():
         table.auto_set_font_size(False)
         table.set_fontsize(8)
         table.scale(.85, 1.4)
-        ax.set_title(arm + ': forecast set withheld', color=colors[1])
-    save(fig, 'untrained_forecast_status.png', 'n=0/8 requested starts per arm; native coupled feasibility HOLD')
-    (a.out/'evidence.json').write_text(json.dumps(dict(input_sha256=inputs, pair=pair), indent=2))
+        ax.set_title(arm + ': forecast set pending', color=colors[1])
+    save(fig, 'untrained_forecast_status.png', 'n=0/8 until completed forecast records are supplied; adoption HOLD')
+    (a.out/'evidence.json').write_text(json.dumps(dict(input_sha256=inputs, pair=pair, vg_failure=failure, compiled_protocol_validated=compiled_protocol_validated), indent=2))
     print('WB_SPEEDY_FIGURES_COMPLETE', a.out, flush=True)
 
 
