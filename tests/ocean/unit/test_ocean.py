@@ -1395,6 +1395,13 @@ class TestLongRunConservation:
     spurious drift, and that the conservation fixer restores invariants.
     """
 
+    @pytest.fixture(autouse=True)
+    def _release_compiled_steps(self):
+        """Each test compiles its own model step; kept together they exhaust
+        LLVM section memory and abort the process."""
+        yield
+        jax.clear_caches()
+
     @staticmethod
     def _ocean_invariants(state, grid, z_coord, config):
         """Compute volume, heat, and salt global integrals."""

@@ -56,6 +56,14 @@ def _fp64_policy():
     set_policy(old)
 
 
+@pytest.fixture(autouse=True)
+def _release_compiled_steps():
+    """Each test compiles its own duo step; kept together they exhaust LLVM
+    section memory and abort the process."""
+    yield
+    jax.clear_caches()
+
+
 @pytest.fixture(scope="module")
 def setup(_fp64_policy):
     grid = create_cubed_sphere(N, gnomonic="ed", dtype=jnp.float64)
