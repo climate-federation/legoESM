@@ -97,3 +97,26 @@ mathematical objectives. The authorized one-ulp FWD fallback will also run;
 if full precision cannot be achieved without changing the objective source,
 record the limitation rather than editing runtime physics or calling the
 policy-only run a full-fp64 comparison.
+
+## Measured one-GPU capacity failure and next allocations
+
+29832283 compiled the full T63/six-step VG but failed before its first result:
+74.52 GiB temporary allocation exhausted memory. No nsys report, gradients or
+runtime counts were produced. Compiled memory/HLO artifacts remain useful for
+the static on/off comparison. Actual failed allocation: 41m23s, one GPU.
+Do not treat this failure as a numerical-zero result.
+
+Next full-gradient run retains T63, 12 forecast steps, six adjoint steps,
+Jan/Apr/Jul scenes and all 115 candidate arrays; two GPUs on one node,
+expected 2.5 GPU-hours / capped 4 (two x 2h), after the current FWD job.
+Existing records have no per-leaf gradient values; CPU cannot supply the
+requested GPU result. Codex YES; Claude/GLM VOTE-PENDING for resource detail.
+
+For one-GPU runtime capture, retain full grid, scene and 12-step forecast;
+reduce only the adjoint to two steps (one radiation interval). Separate
+FWD/VG processes both receive the same two-step setting. This is the owner's
+authorized reduced-size diagnostic, not a rescore of the original six-step
+VG or a measurement of the 16-GPU delta. Expected 1.25 GPU-hours / capped 2
+for the pair in one allocation. It cannot answer the full-window zero-leaf
+question. Codex YES; Claude/GLM VOTE-PENDING for exact reduced diagnostic.
+No additional one-GPU full-size allocator gamble; retain measured failure.
