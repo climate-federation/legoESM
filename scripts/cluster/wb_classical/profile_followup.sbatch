@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Profiling only. Cost is stated in preregistration/status before submission.
-# Usage: sbatch ... profile_followup.sbatch scenes|fwd|fp64|ablation WT OUT
+# Usage: sbatch ... profile_followup.sbatch scenes|gradients|trace|fwd|fp64|ablation WT OUT
 #SBATCH --account=bb1596
 #SBATCH --partition=gpu
 #SBATCH --nodes=1
@@ -12,7 +12,7 @@
 #SBATCH --time=02:00:00
 #SBATCH --output=/scratch/b/b381103/nrprof/profile5/gpu_%j.out
 set -euo pipefail
-ACTION=${1:?scenes, fwd, fp64, ablation}
+ACTION=${1:?scenes, gradients, trace, fwd, fp64, ablation}
 WT=${2:?instrument worktree}
 OUT=${3:?output root}/$SLURM_JOB_ID
 SNAP=/work/bd1083/b309178/diffESM/legoesm_pg/wbsurface_frozen/cls_7e641f9efd
@@ -29,7 +29,22 @@ BASE=("$PY" -u "$WT/scripts/bench/profile_wb_classical.py" --model-sha
   7e641f9efd3c853f68369f9ff1f91e1b7ad6f9d8 --deck
   config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml --devices 1 --repeats 1)
 sha256sum "$WT/scripts/bench/profile_wb_classical.py" config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml > "$OUT/inputs.sha256"
+set_dump() {
+  export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo_$1 --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
+}
 case "$ACTION" in
+  gradients)
+    "${BASE[@]}" --mode vg --devices 2 --scene-days 0 90 181 --out "$OUT/vg.json"
+    ;;
+  trace)
+    for arm in fwd vg; do
+      set_dump "$arm"
+      "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+        --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
+        --output="$OUT/${arm}_trace" "${BASE[@]}" --mode "$arm" \
+        --adjoint-steps 2 --capture-cuda --out "$OUT/$arm.json"
+    done
+    ;;
   scenes)
     "$NSYS" profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
       --capture-range=cudaProfilerApi --capture-range-end=stop --cuda-graph-trace=node \
@@ -43,7 +58,9 @@ case "$ACTION" in
       --fwd-ulp --out "$OUT/fwd.json"
     ;;
   fp64)
+    set_dump fp64_fwd
     "${BASE[@]}" --mode fwd --fp64 --out "$OUT/fp64_fwd.json"
+    set_dump fp64_vg
     "${BASE[@]}" --mode vg --fp64 --out "$OUT/fp64_vg.json"
     ;;
   ablation)
