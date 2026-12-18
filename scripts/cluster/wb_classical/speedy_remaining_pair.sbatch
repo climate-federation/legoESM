@@ -29,16 +29,23 @@ export LEGOESM_JIT_CACHE_DIR="" JAX_ENABLE_COMPILATION_CACHE=false PYTHONUNBUFFE
 OUT="$ROOT/$SLURM_JOB_ID"
 mkdir -p "$OUT" "$ROOT/matched_pair"
 SPEEDY_DIR="$ROOT/$PRIMARY"
+PROFILE_STATUS=0
 if [[ ! -f "$SPEEDY_DIR/speedy_rank0.json" ]]; then
   STATE=$(sacct -X -n -P -j "$PRIMARY" --format=State | head -n 1 | cut -d '|' -f 1)
   if [[ -f "$SPEEDY_DIR/speedy_exitcode.txt" && "$STATE" != TIMEOUT ]]; then
     printf 'SPEEDY_MODEL_FAILURE_RETAINED; no repeat of a terminal failed arm\n'
+    PROFILE_STATUS=$(cat "$SPEEDY_DIR/speedy_exitcode.txt")
   else
     export XLA_FLAGS="--xla_gpu_autotune_level=0 --xla_dump_to=$OUT/hlo_speedy --xla_dump_hlo_as_text --xla_dump_hlo_module_re=jit_loss_fn"
-    "$PY" -u scripts/bench/profile_wb_classical.py \
+    if "$PY" -u scripts/bench/profile_wb_classical.py \
       --deck config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml \
       --model-sha "$SHA" --devices 2 --mode vg --stage 1 --adjoint-steps 6 \
-      --repeats 5 --dycore speedy --out "$OUT/speedy.json"
+      --repeats 5 --dycore speedy --out "$OUT/speedy.json"; then
+      PROFILE_STATUS=0
+    else
+      PROFILE_STATUS=$?
+    fi
+    printf '%s\n' "$PROFILE_STATUS" > "$OUT/speedy_exitcode.txt"
     SPEEDY_DIR="$OUT"
   fi
 fi
@@ -53,3 +60,4 @@ done
 ln -s "$ROOT/$PRIMARY/controls_exitcode.txt" "$ROOT/matched_pair/controls_exitcode.txt"
 printf 'MATCHED_PAIR_SOURCE spectral_pe=%s speedy=%s\n' "$ROOT/$PRIMARY" "$SPEEDY_DIR"
 # This completes computational evidence only; native physics acceptance HOLD.
+exit "$PROFILE_STATUS"
