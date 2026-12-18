@@ -4,7 +4,12 @@ Reference: beljaars_drag.F90:102–145, diffusion_solver.F90:554–578,680–692
 KNOWN DIFFERENCES: smooth wind sqrt(u²+v²+width²), width=0 recovers CAM.
 Per-fixture maximum rate gaps are 1.9005612801565675e-8,
 5.251469587525394e-8, 8.856313448465762e-8 s^-1 (Slurm 29171614). Isolated backward Euler follows
-macmic, before radiation/GWD; CAM's residual solver can also include ksrfmin.
+macmic, before radiation/GWD (not CAM order: CAM radiation precedes Beljaars;
+physpkg.F90:2272,1434 and vertical_diffusion.F90:943). CAM's residual solver
+can also include ksrfmin; the coupled-vs-isolated magnitude is UNMEASURED.
+Combined-physics intermediate masses precede the host water-mass update;
+moist-host budget mismatch is UNMEASURED. At macmic N=1, enabling TOFD also
+moves radiation/GWD onto the post-macmic state (see CONFIG.md).
 MPAS uses its mass-adjoint cell/edge projection, not an inverse reconstruction.
 Heat is allocated locally by energy-adjoint work, exactly closing global native
 TRiSK KE, rather than changing heat to match reconstructed cell-vector KE.

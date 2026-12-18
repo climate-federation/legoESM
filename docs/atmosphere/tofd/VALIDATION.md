@@ -110,3 +110,92 @@ unchanged. Committed-code offline Slurm 29172044 passed both final schema/land
 controls and reproduced every value above with a clean tracked-tree stamp.
 The final-HEAD rerun overwrites the same `impl/offline_receipt.json` so its
 implementation commit identifies the final source, including this metadata fix.
+
+## B27/B28 completion, 2026-12-18
+
+Owner-approved B27=2 keeps production off pending review/budget dispositions
+and production-context evaluation. B28=1 selects shared checksummed staging
+and a reproducible source/build recipe. This unit changes distribution,
+explicit config selection, documentation and test isolation; no physical
+coefficient, operator, smoothing width or acceptance bar changes.
+
+The PR branch merged main `9d3f5f8039e326289b2db97202524d1ab51615e5` in
+`a8b5a89251`. Three combined-physics conflict hunks retain both TOFD and
+main's gradient fields/imports plus sedimentation diagnostics. The off-parity
+reference is now that merged main SHA. Detail picks D1-D9 and per-hunk choices
+are in the requested campaign `i2828/choices.md` and `merge_resolution.md`.
+They await the brief's subsequent Claude + GLM review; earlier historical
+review verdicts above do not review this unit.
+
+All following tests/builds ran in Slurm GPU-partition allocations, account
+bb1596, one allocated GPU but JAX_PLATFORMS=cpu, four CPUs, x64 enabled.
+The script also selects PrecisionPolicy.fp64() for asset identity. Receipts
+are under `/scratch/b/b381103/issue_logs/campaign_2026-12-14/i2828/`:
+
+* `stage.out`, job 29839625: source and asset sidecars both OK. The canonical
+  shared file and a fresh build are byte-identical (`cmp`), with output hash
+  `525f93a717ba618ed1f659f370b2e7b56eceab66ed0449cdc6d869e3a13be327`.
+  The source, mesh and output hashes match the preregistration. Package/code
+  hashes and the working-tree stamp are retained in `.staging.json`; this
+  pre-commit validation honestly stamps `tracked_tree_dirty=true`.
+* `check.out`, job 29839616: **18 failed, 1345 passed, 2 skipped** across
+  TOFD, CLI, export, land, combined/macmic driver coverage and the five required
+  CI ratchets. One failure was this PR's config smoke test assuming an absent
+  terrain file; explicit synthetic checksummed CLI overrides fix it without
+  disabling validation or changing the real deck's pin.
+* `cli_recheck.out`, job 29839848: **484 passed, 2 skipped** across the full
+  CLI and TOFD modules after the smoke-fixture fix. These overlap the first
+  suite; counts are not additive.
+* `controls.out`, job 29839726: native/column budgets **2 passed**; reverting
+  asset-only support and explicit production off selection each causes the
+  intended test failure; restoring them gives **2 passed**. Plot receipt
+  validation gives **1 passed**. The first baseline wrapper later exited on
+  a relative-path cleanup trap after changing directory; both tracked files
+  had already been restored and compared. The saved submitted wrapper and
+  corrected reusable wrapper are retained separately in the log directory.
+* `mpi_retry.out`, job 29839948: **3 passed on each of 2 ranks**, covering
+  corrupted-halo/native parity and actual prognostic-CLUBB model steps at
+  macmic N=1 and N=2. The first launch could not load mpi4jax because the
+  system C++ library lacked GLIBCXX_3.4.32; adding installed GCC 13.2 lib64
+  beside the required Spack OpenMPI library resolves loading. No package or
+  model change was needed.
+
+All 17 other failures from the initial suite reproduce on pinned main:
+10 old hydrostatic/spectral surface-forcing fixtures, the SI3 inline-coefficient
+ratchet, three land-boundary checks, and three macmic checks. The held-radiation
+case passes on isolated main with its default precision policy but fails with
+identical values on branch and main under explicit fp64; `precision_probe.out`
+(job 29840040) records both arms and the land parameter ID containing spaces
+that the first wrapper truncated. The TOFD autouse fixture now restores its
+previous policy instead of leaving later tests in fp64. No main tolerance or
+physics was changed to conceal that policy-dependent failure.
+
+Synthetic native budget: subdivision 1, five layers, one deterministic state,
+1800 s, fp64. Returned heat is 137738054311699.72 W; native KE loss is
+137738054311700.4 W. Their residual is -0.6875 W against the unchanged
+roundoff bar of 3.935925745694407 W. Missing heat, duplicated drag and reversed
+stress controls remain active. This certifies the isolated native operator,
+not the unmeasured moist full-host budget. The direct-tested plotter consumes
+the test's emitted receipt; `native_budget.png` shows these same values.
+
+F821/F401 checks pass for this unit's edited Python files. Checking every
+Python file in the PR additionally finds 10 pre-existing unused imports;
+`ruff_branch.json` and `ruff_main.json` match exactly by file/code/message.
+Unrelated main repairs remain on their separate CI branch.
+
+Default-promotion debt is explicit in CONFIG.md: fixed-pressure intermediates
+versus moist host masses, the N=1 radiation/GWD split, different CAM ordering,
+and the unmeasured CAM coupled-versus-isolated solve. Original historical
+checkpoint files are absent, so the old checkpoint-consistency mode was not
+replayed; the new asset-only driver mode, actual CLI, native operator and
+production MPI step were exercised. No new climate-skill result is claimed.
+
+Final controls, `final_controls.out`, job 29840290: **24 passed** across the
+complete TOFD module followed by the held-radiation case, with an explicit
+before/after assertion that the caller's precision policy is unchanged.
+Reverting the policy cleanup reproduces the leak (the underlying oracle test
+still passes, then the policy assertion fails). CLI-fixture and plotter
+reversions also fail their intended checks; restoring both gives **2 passed**.
+F821/F401 passes for the edited Python files, restored source copies compare
+exactly, and the final control job completes with exit 0. No physics bar is
+relaxed; the separate main fp64 cache discrepancy remains recorded above.

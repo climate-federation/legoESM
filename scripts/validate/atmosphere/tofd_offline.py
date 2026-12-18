@@ -29,25 +29,38 @@ from legoesm.grids.vertical import create_hybrid_coordinate
 from legoesm.atmosphere.physics.tofd import TOFDParameters, make_tofd_physics
 
 
+_SOURCE_SHA256 = '52eeed85b744338998987c01dbf84419c505023233fb1232db5a4b45a437924b'
+_ASSET_SHA256 = '525f93a717ba618ed1f659f370b2e7b56eceab66ed0449cdc6d869e3a13be327'
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--evidence-dir',required=True,type=Path)
-    parser.add_argument('--run-dir',required=True,type=Path)
+    parser.add_argument('--evidence-dir',type=Path)
+    parser.add_argument('--run-dir',type=Path)
+    parser.add_argument('--asset-only', action='store_true',
+                        help='Build/validate SGH30 without forecast checkpoints')
+    parser.add_argument('--source-file', type=Path,
+                        help='Pinned CESM FV source (required for --asset-only)')
     parser.add_argument('--asset-dir',required=True,type=Path)
     args=parser.parse_args()
     if not os.environ.get('SLURM_JOB_ID'):
         raise RuntimeError('Run via sbatch; never compute on login node')
+    if args.asset_only:
+        if args.source_file is None:
+            parser.error('--asset-only requires --source-file')
+    elif args.evidence_dir is None or args.run_dir is None:
+        parser.error('checkpoint mode requires --evidence-dir and --run-dir')
     set_policy(PrecisionPolicy.fp64())
-    out=args.evidence_dir/'impl'
-    out.mkdir(parents=True,exist_ok=True)
+    args.asset_dir.mkdir(parents=True,exist_ok=True)
+    source=args.source_file or (args.evidence_dir/'fv0.9x1.25-gtopo30-cam_fv_smooth-intermediate_ncube3000-no_anisoSGH.nc')
+    if hashlib.sha256(source.read_bytes()).hexdigest() != _SOURCE_SHA256:
+        raise ValueError('source checksum mismatch')
     mesh=create_voronoi_mesh(6,lloyd_iterations=50)
     mesh_sha=tofd_mesh_sha256(mesh)
-    args.asset_dir.mkdir(parents=True,exist_ok=True)
-    source=args.evidence_dir/'fv0.9x1.25-gtopo30-cam_fv_smooth-intermediate_ncube3000-no_anisoSGH.nc'
     copy=args.asset_dir/source.name
     if not copy.exists(): shutil.copyfile(source,copy)
     source_sha=hashlib.sha256(copy.read_bytes()).hexdigest()
-    if source_sha != '52eeed85b744338998987c01dbf84419c505023233fb1232db5a4b45a437924b':
+    if source_sha != _SOURCE_SHA256:
         raise ValueError('copied source checksum mismatch')
     copy.with_suffix(copy.suffix+'.sha256').write_text(source_sha+'  '+copy.name+'\n')
     asset=args.asset_dir/f'sgh30_cam_a03b84b7c4_{mesh_sha}_bilinear_variance.nc'
@@ -59,6 +72,32 @@ def main():
     mesh=mesh._replace(tofd_sgh30=load_tofd_sgh30(mesh,str(asset),sha))
     with xr.open_dataset(copy) as source_ds:
         source_metadata=dict(source_ds.SGH30.attrs)
+    if args.asset_only:
+        # Same fixed mesh/source as the comparison deck; never accept an
+        # untrusted sidecar as the canonical distribution checksum.
+        if sha != _ASSET_SHA256:
+            raise ValueError(f'canonical SGH30 asset checksum mismatch: {sha}')
+        receipt = {
+            'asset': str(asset), 'sha256': sha, 'mesh_sha256': mesh_sha,
+            'source_sha256': source_sha, 'source_variable': 'SGH30',
+            'source_url': 'https://svn-ccsm-inputdata.cgd.ucar.edu/trunk/inputdata/atm/cam/topo/'+copy.name,
+            'cam_commit': 'a03b84b7c4e34f965b115686f22a043b85739e56',
+            'remap_method': 'periodic_polar_bilinear_on_variance',
+            'mesh_recipe': {'subdivision_level': 6, 'lloyd_iterations': 50, 'precision': 'fp64'},
+            'implementation_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode().strip(),
+            'probe_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            'tracked_tree_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no']).strip()),
+            'versions': {'numpy': np.__version__, 'xarray': xr.__version__, 'python': sys.version},
+            'slurm_job': os.environ['SLURM_JOB_ID'],
+            'command': [sys.executable]+sys.argv,
+            'utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        # Keep the original campaign provenance beside any staged copy.
+        asset.with_suffix(asset.suffix+'.staging.json').write_text(json.dumps(receipt, indent=2)+'\n')
+        print(json.dumps(receipt, indent=2), flush=True)
+        return
+    out=args.evidence_dir/'impl'
+    out.mkdir(parents=True,exist_ok=True)
     cfg=json.loads((args.run_dir/'experiment_config.json').read_text())
     dt=float(cfg['dycore']['dt'])*int(cfg['physics_update_steps'])
     receipt={'asset':str(asset),'sha256':sha,'mesh_sha256':mesh_sha,'source_sha256':source_sha,

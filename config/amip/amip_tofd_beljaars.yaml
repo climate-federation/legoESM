@@ -2,6 +2,7 @@
 # Pinned subdivision-6, 50-Lloyd MPAS asset; other meshes must build their own.
 include: amip_production.yaml
 tofd_beljaars: true
+# Shared staging and rebuild recipe: docs/atmosphere/tofd/CONFIG.md.
 # The SGH30 file is not committed (data, like the other decks' data/ inputs):
 # provide it at this path relative to the run directory, or pass
 # --tofd-sgh30-file; the run refuses any file whose SHA256 differs.

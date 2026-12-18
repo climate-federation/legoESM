@@ -1,6 +1,5 @@
 """CAM oracle, RULE 0/5, data identity and MPAS TOFD integration controls."""
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 
@@ -11,7 +10,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.core.precision import set_policy, PrecisionPolicy
+from legoesm.core.precision import get_policy, set_policy, PrecisionPolicy
 from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
 from legoesm.grids.voronoi import create_voronoi_mesh, reconstruct_cell_velocity
 from legoesm.grids.vertical import standard_hybrid_levels
@@ -24,7 +23,12 @@ from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
 
 @pytest.fixture(autouse=True)
 def fp64():
+    previous = get_policy()
     set_policy(PrecisionPolicy.fp64())
+    try:
+        yield
+    finally:
+        set_policy(previous)
 
 
 def fixture_columns():
@@ -125,6 +129,11 @@ def test_native_budget_jit_and_planted_failures(native):
                    - kinetic_energy_cell_3d(s.u.data+dt*t.du_dt.data, mesh))/dt
     heat = weight*constants.c_pd*t.dT_dt.data
     roundoff(heat, loss)
+    print('NATIVE_TOFD_BUDGET_W', json.dumps({
+        'heat': float(jnp.sum(heat)), 'ke_loss': float(jnp.sum(loss)),
+        'residual': float(jnp.sum(heat)-jnp.sum(loss)),
+        'roundoff_bar': 64*np.finfo(np.float64).eps*max(1., float(jnp.sum(jnp.abs(heat))+jnp.sum(jnp.abs(loss)))),
+    }))
     assert float(jnp.sum(heat)) > 0
     with pytest.raises(AssertionError):
         roundoff(jnp.zeros_like(heat), loss)
@@ -202,7 +211,7 @@ def test_combined_post_macmic_and_diagnostics(native,n):
         assert np.array_equal(a,b)
 
 
-def test_data_asset_and_mismatch_controls(native,tmp_path):
+def test_data_asset_and_mismatch_controls(native,tmp_path,monkeypatch):
     from legoesm.grids.topography import load_tofd_sgh30, tofd_mesh_sha256
     import xarray as xr
     mesh,_,_ = native
@@ -217,6 +226,40 @@ def test_data_asset_and_mismatch_controls(native,tmp_path):
         d.to_netcdf(p)
         return hashlib.sha256(p.read_bytes()).hexdigest()
     sha=save(ds)
+    # Exercise asset-only distribution through the real CLI entry point and
+    # loader, with synthetic pins/mesh; no forecast inputs or network needed.
+    from scripts.validate.atmosphere import tofd_offline as probe
+    source=tmp_path/'source.nc'
+    xr.Dataset({'SGH30': (('lat','lon'), np.ones((2,2)), {'units':'m'})},
+               coords={'lat': [-45.,45.], 'lon': [0.,180.]}).to_netcdf(source)
+    source_bytes=source.read_bytes()
+    monkeypatch.setattr(probe, '_SOURCE_SHA256', hashlib.sha256(source.read_bytes()).hexdigest(), raising=False)
+    monkeypatch.setattr(probe, '_ASSET_SHA256', sha, raising=False)
+    monkeypatch.setattr(probe, 'create_voronoi_mesh', lambda *a, **k: mesh)
+    asset=tmp_path/f'sgh30_cam_a03b84b7c4_{tofd_mesh_sha256(mesh)}_bilinear_variance.nc'
+    asset.write_bytes(p.read_bytes())
+    sidecar=asset.with_suffix('.nc.sha256')
+    sidecar.write_text(sha+'  '+asset.name+'\n')
+    monkeypatch.setenv('SLURM_JOB_ID','synthetic-test')
+    monkeypatch.setattr('sys.argv',['tofd_offline','--asset-only',
+        '--source-file',str(source),'--asset-dir',str(tmp_path)])
+    probe.main()
+    receipt=json.loads(asset.with_suffix('.nc.staging.json').read_text())
+    assert receipt['sha256']==sha and receipt['mesh_sha256']==tofd_mesh_sha256(mesh)
+    assert receipt['source_sha256']==probe._SOURCE_SHA256
+    assert receipt['mesh_recipe']['precision']=='fp64'
+    source.write_bytes(b'planted source replacement')
+    with pytest.raises(ValueError,match='source checksum'):
+        probe.main()
+    source.write_bytes(source_bytes)
+    # Even a new self-consistent sidecar cannot redefine the approved asset.
+    changed=ds.copy(deep=True)
+    changed['SGH30']=changed.SGH30+1.
+    changed.SGH30.attrs['units']='m'
+    changed.to_netcdf(asset)
+    sidecar.write_text(hashlib.sha256(asset.read_bytes()).hexdigest()+'  '+asset.name+'\n')
+    with pytest.raises(ValueError,match='canonical SGH30 asset checksum'):
+        probe.main()
     np.testing.assert_array_equal(load_tofd_sgh30(mesh,str(p),sha),mesh.tofd_sgh30)
     from legoesm.driver.config import ExperimentConfig,GridConfig,DycoreConfig
     cfg=ExperimentConfig(grid=GridConfig(grid_type='mpas',resolution=1),
@@ -257,7 +300,7 @@ def test_variance_remap_poles_seam_and_transpose():
 
 
 def test_config_roundtrip_refusals_and_cli():
-    from legoesm.driver.config import (ExperimentConfig,GridConfig,DycoreConfig,
+    from legoesm.driver.config import (ExperimentConfig,
         experiment_config_to_dict,experiment_config_from_dict)
     cfg=ExperimentConfig(tofd_beljaars=True,tofd_sgh30_path='/missing',tofd_sgh30_sha256='0'*64,
                          tofd=TOFDParameters(wind_width_ms=.02))
@@ -276,6 +319,8 @@ def test_config_roundtrip_refusals_and_cli():
     from scripts.run.run_amip import build_arg_parser,build_config_from_args
     from legoesm.driver.run_config_yaml import load_yaml_config
     parser=build_arg_parser()
+    production=load_yaml_config('config/amip/amip_production.yaml',parser)
+    assert production['tofd_beljaars'] is False
     options=load_yaml_config('config/amip/amip_tofd_beljaars.yaml',parser)
     parser.set_defaults(**options)
     args=parser.parse_args(['--tofd-wind-width-ms','0.02'])
@@ -312,7 +357,7 @@ def test_off_matches_production_head_bitwise(native):
     name='tofd_parent_combined_reference'
     parent=types.ModuleType(name)
     sys.modules[name]=parent
-    source=subprocess.check_output(['git','show','feb4cb3dad:packages/atmosphere/legoesm/atmosphere/physics/combined.py'],text=True)
+    source=subprocess.check_output(['git','show','9d3f5f8039e326289b2db97202524d1ab51615e5:packages/atmosphere/legoesm/atmosphere/physics/combined.py'],text=True)
     exec(compile(source,'production_parent_combined.py','exec'),parent.__dict__)
     from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
     cfg=bare_config()._replace(turbulence=TurbulenceConfig(scheme='tke'))
@@ -432,3 +477,16 @@ def test_driver_global_asset_then_local_ids(native,monkeypatch):
     np.testing.assert_array_equal(d.grid.tofd_sgh30,ids)
     np.testing.assert_array_equal(d._voronoi_layout.local_mesh.tofd_sgh30,ids)
     assert observed==[True]
+
+
+def test_budget_plot_uses_receipt_and_refuses_missing_data():
+    from scripts.plot.plot_tofd_budget import plot_budget
+    import matplotlib.pyplot as plt
+    record={'heat': 3., 'ke_loss': 3.125, 'residual': -.125, 'roundoff_bar': .01}
+    fig=plot_budget('NATIVE_TOFD_BUDGET_W '+json.dumps(record))
+    np.testing.assert_array_equal([p.get_height() for p in fig.axes[0].patches], [3.125,3.])
+    np.testing.assert_array_equal(fig.axes[1].collections[0].get_offsets(), [[0.,-.125]])
+    plt.close(fig)
+    for bad in ('', 'NATIVE_TOFD_BUDGET_W '+json.dumps({**record, 'heat': float('nan')})):
+        with pytest.raises(ValueError):
+            plot_budget(bad)

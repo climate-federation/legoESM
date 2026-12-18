@@ -659,8 +659,10 @@ def _attach_lifecycle_hooks(physics_fn, tagged_fns):
     return physics_fn
 
 
-# ===============================================================# Hydrostatic
-# ===============================================================
+# ======================================================================
+# Hydrostatic
+# ======================================================================
+
 def _copy_physics_fn_attrs(dst, src):
     # every lifecycle hook / marker the driver probes on a physics fn
     dst.__dict__.update(getattr(src, "__dict__", {}))
@@ -1750,6 +1752,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 ps_m = _carry_within_call(ps_m, r_sub[6])
                 parts.append((r_sub, 1.0 / _n_macmic))
         once = []
+        # KNOWN DIFFERENCE: this isolated TOFD step precedes radiation.
+        # CAM a03b84b7c4 puts radiation in tphysbc (physpkg.F90:2272),
+        # then Beljaars in tphysac's vertical diffusion (:1434).
         for _fr in sel["tofd"]:
             r_t = _run([_fr], state_m, ps_m)
             state_m = _advance_state(state_m, r_t[0], r_t[1], r_t[2],
@@ -1893,8 +1898,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     return physics_fn
 
 
-# ===============================================================# Non-hydrostatic
-# ===============================================================
+# ======================================================================
+# Non-hydrostatic
+# ======================================================================
+
 def _make_nonhydrostatic_combined(config: PhysicsConfig, dt: float) -> Callable:
     tagged_fns = []
     if config.radiation.scheme != "none":
@@ -2008,8 +2015,10 @@ def _make_nonhydrostatic_combined(config: PhysicsConfig, dt: float) -> Callable:
     return _attach_lifecycle_hooks(physics_fn, tagged_fns)
 
 
-# ===============================================================# Spectral PE
-# ===============================================================
+# ======================================================================
+# Spectral PE
+# ======================================================================
+
 def _sfc_add(acc, sfc, w=1.0):
     """``acc + w * sfc`` over spectral surface-precip pairs ``(precip,
     precip_frozen)``; ``acc=None`` starts the sum.  The frozen part stays

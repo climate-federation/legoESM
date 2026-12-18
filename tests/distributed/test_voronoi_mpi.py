@@ -495,7 +495,6 @@ class TestTOFD:
 
     def test_native_operator_matches_serial(self, mesh):
         _skip_if_no_mpi()
-        from legoesm import constants
         from legoesm.core.precision import set_policy, PrecisionPolicy
         from legoesm.grids.vertical import standard_hybrid_levels
         from legoesm.atmosphere.physics.tofd import make_tofd_physics
