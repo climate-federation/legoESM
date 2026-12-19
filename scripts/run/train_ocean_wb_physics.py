@@ -49,7 +49,8 @@ KPP_TRAIN_ARGV = [*(f"--kpp-{k.replace('_', '-')}={v}" for k, v in KPP_TRAIN_WID
                   "--kpp-crossing-linear-interp"]
 # Equatorial A_h multiplier 1 + 3 exp(-(lat/5deg)^2).  The trainer's A_h lower bound relies on it:
 # without it run-5's A_h 2.72e4 goes NaN on day 8 from 1999-09-27; with it 5 of 5 dates are finite.
-# "inside": the varying A_h sits inside the divergence and curl, so friction only removes energy.
+# "inside": the varying A_h sits inside the divergence and curl, so on full-thickness layers
+# friction only removes energy (no thickness weighting at partial bottom cells).
 EQ_VISC_TRAIN = {"A_h_eq_boost": 4.0, "A_h_eq_sigma_deg": 5.0, "A_h_scale_placement": "inside"}
 EQ_VISC_TRAIN_ARGV = [f"--A-h-eq-boost={EQ_VISC_TRAIN['A_h_eq_boost']}",
                       f"--A-h-eq-sigma={EQ_VISC_TRAIN['A_h_eq_sigma_deg']}",

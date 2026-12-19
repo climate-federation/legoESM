@@ -778,7 +778,7 @@ def parse_args(argv: list[str] | None = None):
                    help="Eq A_h boost Gaussian half-width [degrees]. Typical 3-7.")
     p.add_argument("--A-h-scale-placement", choices=("outside", "inside"), default="outside",
                    help="Latitude factors of A_h multiply the finished Laplacian (outside) "
-                        "or its divergence and curl (inside; energy removal guaranteed).")
+                        "or its divergence and curl (inside; only removes energy on full-thickness layers).")
     p.add_argument("--C-smag", type=float, default=None,
                    help="Smagorinsky biharmonic coefficient (dimensionless, OM4 uses 0.06).")
     p.add_argument("--C-smag-lap", type=float, default=None,
