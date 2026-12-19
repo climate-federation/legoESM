@@ -217,7 +217,18 @@ def _land_forcing(ncell, shflx=None, lhflx=None):
 # energy — clubb and clubb_lite do both.
 _LAND_FLUX_REFUSED = ["smagorinsky", "holtslag_boville", "ysu", "tke",
                       "mynn25", "edmf"]
-_LAND_FLUX_ACCEPTED = ["louis", "clubb", "clubb_lite"]
+_LAND_FLUX_ACCEPTED = ["louis", "clubb", "clubb_lite", "ifs_vdf"]
+
+
+def _land_flux_inputs(scheme, state, mesh):
+    """Clear sky, no radiative heating or subgrid relief for IFS VDF."""
+    if scheme != "ifs_vdf":
+        return state, mesh, None
+    from types import SimpleNamespace
+    zeros = jnp.zeros_like(state.T.data)
+    state = state._replace(tracers=dict(state.tracers, q_c=zeros, q_i=zeros))
+    mesh = mesh._replace(subgrid_topo_filt_stddev=zeros[:, 0])
+    return state, mesh, SimpleNamespace(rad_heating=zeros)
 
 
 def test_the_admissible_set_matches_the_hand_written_split():
@@ -264,17 +275,18 @@ def test_land_fluxes_actually_reach_every_scheme_the_guard_admits(
     pinned too, not just that something moved: a sign-inverted hand-over would
     otherwise pass.
     """
+    mpas_state, mpas_mesh, phys_state = _land_flux_inputs(scheme, mpas_state, mpas_mesh)
     ncell = mpas_state.T.data.shape[0]
     fn = _make_mpas_turbulence(
         TurbulenceConfig(scheme=scheme), 300.0, f_land=jnp.ones((ncell,)))
 
-    without = fn(mpas_state, mpas_mesh, sigma_coord,
+    without = fn(mpas_state, mpas_mesh, sigma_coord, phys_state,
                  forcing=_land_forcing(ncell))
     # Both far larger than anything the bulk formula produces here, so neither
     # the difference nor its sign can be round-off — and DELIBERATELY unequal,
     # so a consumer that swapped the sensible and latent members of the flux
     # tuple could not satisfy both assertions below.
-    with_flux = fn(mpas_state, mpas_mesh, sigma_coord,
+    with_flux = fn(mpas_state, mpas_mesh, sigma_coord, phys_state,
                    forcing=_land_forcing(ncell, 400.0, 40.0))
     if isinstance(without, tuple):
         without, with_flux = without[0], with_flux[0]
@@ -290,7 +302,7 @@ def test_land_fluxes_actually_reach_every_scheme_the_guard_admits(
     # The latent half is the headline of this coupling and needs its own pin:
     # a kernel that consumes the sensible flux and drops the latent one would
     # pass every assertion above.
-    wetter = fn(mpas_state, mpas_mesh, sigma_coord,
+    wetter = fn(mpas_state, mpas_mesh, sigma_coord, phys_state,
                 forcing=_land_forcing(ncell, 400.0, 400.0))
     if isinstance(wetter, tuple):
         wetter = wetter[0]
@@ -642,28 +654,29 @@ def _stress_forcing(ncell, mag, valid=True):
 
 @pytest.mark.parametrize("scheme", schemes_accepting_surface_flux())
 def test_land_stress_reaches_the_momentum_tendency(mpas_mesh, sigma_coord,
-                                                   mpas_state, scheme):
+                                                   state64, scheme):
     """Every scheme the land stress can be handed to (no scheme may recompute
     the stress from the bulk law and drop it): a land stress far above the
     bulk one must DECELERATE the lowest-level
     wind more (sign pinned via the kinetic-energy tendency); an all-ocean
     column must reproduce the bulk stress."""
-    st = _windy(mpas_state)
+    st = _windy(state64)
+    st, mpas_mesh, phys_state = _land_flux_inputs(scheme, st, mpas_mesh)
     ncell = st.T.data.shape[0]
     u_low = np.asarray(st.u.data)[:, -1]
     land = _make_mpas_turbulence(
         TurbulenceConfig(scheme=scheme), 300.0, f_land=jnp.ones((ncell,)))
     base_f = _land_forcing(ncell, 0.0, 0.0)
-    bulk = _du_low(land(st, mpas_mesh, sigma_coord, forcing=base_f))
-    strong = _du_low(land(st, mpas_mesh, sigma_coord,
+    bulk = _du_low(land(st, mpas_mesh, sigma_coord, phys_state, forcing=base_f))
+    strong = _du_low(land(st, mpas_mesh, sigma_coord, phys_state,
                           forcing=_stress_forcing(ncell, 5.0)))
     assert np.sum(u_low * strong) < np.sum(u_low * bulk) < 0.0, (
         f"{scheme}: a 5 Pa land stress must remove lowest-level kinetic "
         "energy faster than the bulk stress")
     ocean = _make_mpas_turbulence(
         TurbulenceConfig(scheme=scheme), 300.0, f_land=jnp.zeros((ncell,)))
-    o_bulk = _du_low(ocean(st, mpas_mesh, sigma_coord, forcing=base_f))
-    o_with = _du_low(ocean(st, mpas_mesh, sigma_coord,
+    o_bulk = _du_low(ocean(st, mpas_mesh, sigma_coord, phys_state, forcing=base_f))
+    o_with = _du_low(ocean(st, mpas_mesh, sigma_coord, phys_state,
                            forcing=_stress_forcing(ncell, 5.0)))
     np.testing.assert_allclose(o_with, o_bulk, rtol=1e-10, atol=1e-14)
 
@@ -824,17 +837,18 @@ def test_non_land_fraction_sees_the_ocean_surface(mpas_mesh, sigma_coord,
     land fluxes), whatever the land skin blended into T_sfc.  Tendencies too:
     with the flux injected the kernel must not re-read the blended T_sfc/q_sfc
     (if it did, the boundary state and the handed flux would disagree)."""
+    state64, mpas_mesh, phys_state = _land_flux_inputs(scheme, state64, mpas_mesh)
     ncell = state64.T.data.shape[0]
     f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
     fn = _make_mpas_turbulence(TurbulenceConfig(scheme=scheme), 300.0,
                                f_land=f_land)
-    on = fn(state64, mpas_mesh, sigma_coord,
+    on = fn(state64, mpas_mesh, sigma_coord, phys_state,
             forcing=_ocean_sfc_forcing(ncell, f_land))
     ref_f = _ocean_sfc_forcing(ncell, f_land, with_key=False,
                                T_blend=jnp.full((ncell,), _T_OCEAN))
     del ref_f["q_sfc_land"]                     # q_sfc = q_sat(T_ocean)
-    ref = fn(state64, mpas_mesh, sigma_coord, forcing=ref_f)
-    off = fn(state64, mpas_mesh, sigma_coord,
+    ref = fn(state64, mpas_mesh, sigma_coord, phys_state, forcing=ref_f)
+    off = fn(state64, mpas_mesh, sigma_coord, phys_state,
              forcing=_ocean_sfc_forcing(ncell, f_land, with_key=False))
     fl_on, t_on = _fluxes(on)
     fl_ref, t_ref = _fluxes(ref)
@@ -1097,7 +1111,7 @@ def _strict_msgs(cfg, caplog):
 @pytest.mark.parametrize("kw, match, refused", [
     (dict(cloud_vertical_overlap_optics="mcica"), "McICA", True),
     (dict(cloud_vertical_overlap_optics="max_random"), "McICA", True),
-    (dict(convection="zhang_mcfarlane"), "momentum transport", True),
+    (dict(convection="zhang_mcfarlane"), "momentum transport", False),
     (dict(convection="bechtold", bechtold_enable_cmt=True),
      "bechtold_enable_cmt=false", True),
     (dict(convection="emanuel", emanuel_enable_cmt=True),
@@ -1111,11 +1125,18 @@ def test_pipeline_silent_drops_refused_or_warned(kw, match, refused, caplog):
     import re
     from legoesm.driver.config import DycoreConfig, GridConfig
     latlon = _cdgrid_cfg(**kw)._replace(
-        grid=GridConfig(grid_type="latlon", resolution=8, nlev=8))
+        grid=GridConfig(grid_type="latlon", resolution=8, nlev=8),
+        dycore=DycoreConfig(dt=600.0, discretization="latlon_cgrid"))
+    zm = kw.get("convection") == "zhang_mcfarlane"
     for cfg in (_cdgrid_cfg(**kw), latlon):
         err, warn = _strict_msgs(cfg, caplog)
         assert bool(re.search(match, err)) == refused, err
-        assert bool(re.search(match, warn)) == (not refused), warn
+        # ZM now supplies CMT. Only the lat-lon wind lift lacks heating.
+        expect_warning = cfg is latlon if zm else not refused
+        assert bool(re.search(match, warn)) == expect_warning, warn
+    if zm:
+        err, _ = _strict_msgs(latlon._replace(enable_latlon_spmd=True), caplog)
+        assert "lagged PBL height" in err
     # Controls: none of these pipeline messages fire on the column loop (MPAS,
     # FV3-duo column lane) or spectral (spectral's own multilayer refusal is
     # tested below).
@@ -2079,7 +2100,6 @@ def test_presc_z0m_mixed_vector_and_solver_budget(
     """
     from functools import wraps
     from legoesm.atmosphere.physics.turbulence import integration as integ
-    from legoesm.atmosphere.physics.turbulence import surface_layer as sl
 
     shape = state64.T.data.shape
     st = state64._replace(u=state64.T.replace(data=jnp.full(shape, 8.0)),
@@ -2088,7 +2108,7 @@ def test_presc_z0m_mixed_vector_and_solver_budget(
     print("mixed-cell budget columns", ncell, "levels", shape[1])
     f = np.resize(np.array([0.0, 0.25, 0.5, 1.0]), ncell)
     calls, kernels = [], []
-    original_surface = sl.surface_fluxes_at_lowest_level
+    original_surface = integ.surface_fluxes_at_lowest_level
     original_kernel = integ.louis_turbulence
 
     @wraps(original_surface)
@@ -2104,7 +2124,7 @@ def test_presc_z0m_mixed_vector_and_solver_budget(
         kernels.append((args, kwargs["surface_flux"]))
         return original_kernel(*args, **kwargs)
 
-    monkeypatch.setattr(sl, "surface_fluxes_at_lowest_level", surface)
+    monkeypatch.setattr(integ, "surface_fluxes_at_lowest_level", surface)
     monkeypatch.setattr(integ, "louis_turbulence", kernel)
     fn = _make_mpas_turbulence(TurbulenceConfig(scheme="louis"), 300.0,
                                f_land=jnp.asarray(f))
