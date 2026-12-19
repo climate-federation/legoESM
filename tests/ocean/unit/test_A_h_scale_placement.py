@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
-from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
+from legoesm.grids.latlon import create_latlon_geometry
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     compute_vertex_mask, curl_vertex_cgrid, divergence_cgrid, equatorial_boost_factor,
     laplacian_scaling_factor, vector_laplacian_cgrid)
@@ -36,7 +36,7 @@ def _cfg(placement="inside", **kw):
 
 @pytest.fixture(scope="module")
 def case():
-    geo = ensure_geometry(create_latlon_grid(NLAT, NLON, dtype=jnp.float64))
+    geo = create_latlon_geometry(NLAT, NLON, dtype=jnp.float64)  # fp32 metrics close to 3e-9 only
     m = np.ones((NLAT, NLON))
     m[:4] = m[-4:] = 0.0
     m[10:26, 8:20] = 0.0          # a continent across the equator
@@ -157,7 +157,7 @@ def test_inside_is_differentiable_in_A_h_and_matches_under_jit(case):
     def f(a_h):
         du, dv = _friction(case, _cfg(A_h=a_h * A_H))
         return 1e10 * (jnp.sum(du ** 2) + jnp.sum(dv ** 2))
-    check_grads(f, (1.0,), order=2, modes=("fwd", "rev"))
+    check_grads(f, (jnp.float64(1.0),), order=2, modes=("fwd", "rev"))
     np.testing.assert_allclose(float(jax.jit(f)(1.0)), float(f(1.0)), rtol=1e-12)
 
 

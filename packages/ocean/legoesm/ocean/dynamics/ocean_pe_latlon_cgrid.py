@@ -270,7 +270,7 @@ def validate_A_h_scale_placement(config) -> str:
     placement = config.lateral_viscosity.A_h_scale_placement
     if placement not in VALID_A_H_SCALE_PLACEMENT:
         raise ValueError(
-            f"Unknown A_h_scale_placement {placement!r}; "
+            f"Unknown A_h_scale_placement scheme {placement!r}; "
             f"must be one of {sorted(VALID_A_H_SCALE_PLACEMENT)}")
     if placement == "inside":
         if config.lateral_viscosity_operator != "vector_laplacian":
