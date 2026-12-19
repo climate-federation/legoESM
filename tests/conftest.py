@@ -207,6 +207,14 @@ def float64(_isolate_precision_per_test):
     set_policy(PrecisionPolicy.fp64())
 
 
+@pytest.fixture
+def float32_policy(_isolate_precision_per_test):
+    """For reference values recorded under the float32 policy; leaves x64 as is."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+
+    set_policy(PrecisionPolicy.fp32())
+
+
 def _neutralize_broken_mps_gelu_patch() -> None:
     """Undo ``jax-mps``'s broken monkeypatch of ``jax.nn.gelu`` / ``dot_product_attention``.
 
