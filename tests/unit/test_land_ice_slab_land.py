@@ -20,6 +20,7 @@ import pytest
 from legoesm.land.slab_land import step_land
 from legoesm.land.config import LandConfig
 from legoesm.land.state import LandState
+from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.field import Field
 from legoesm import constants
@@ -159,7 +160,8 @@ class Test1b_EnergyBalance:
         """dT/dt should equal (Q_net - melt_energy) / (C * d)."""
         state = make_state(T_soil=280.0, W_bucket=50.0, snow_depth=0.0)
         forcing = make_forcing()
-        config = CONFIG
+        # SimpleSEB uses the old slab temperature as the radiating surface.
+        config = LandConfig(surface_scheme=SimpleSEBConfig())
 
         new_state, response, _ = step_land(state, forcing, config, U_min=1.0, dt=DT)
 
@@ -400,7 +402,7 @@ class TestPostStepAlbedoBaseMap:
         import equinox as eqx
         from legoesm.land.surface_params import default_land_surface_params
 
-        config = LandConfig(snow_albedo_feedback=True)
+        config = LandConfig(surface_scheme=SimpleSEBConfig(), snow_albedo_feedback=True)
         pft_albedo = 0.40  # deliberately != config.albedo_land (0.2 veg default)
         lp0 = default_land_surface_params(SHAPE[0], config)
         lp = eqx.tree_at(
@@ -423,7 +425,7 @@ class TestPostStepAlbedoBaseMap:
     def test_post_step_albedo_differs_from_veg_default_without_map(self):
         """Sanity that the assertion above is non-vacuous: with NO land_params
         the snow-free post-step albedo is the veg-default band, NOT 0.40."""
-        config = LandConfig(snow_albedo_feedback=True)
+        config = LandConfig(surface_scheme=SimpleSEBConfig(), snow_albedo_feedback=True)
         state = make_state(snow_depth=0.0, snow_age=0.0)
         forcing = make_forcing(precip_total=0.0, precip_snow=0.0)
         lat = jnp.zeros(SHAPE, dtype=jnp.float64)
