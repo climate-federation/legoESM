@@ -16,8 +16,10 @@ import numpy as np
 from jax.test_util import check_grads
 
 from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
-    MPASCompressibleEulerConfig, MPASCompressibleEulerModel)
+    MPASCompressibleEulerConfig, MPASCompressibleEulerModel,
+    mpas_acoustic_substeps)
 from legoesm.grids.voronoi import create_voronoi_mesh
+from legoesm.timestepping.split_explicit import SplitExplicitConfig
 from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
     dcmip25_tc2_init_mpas)
 
@@ -27,6 +29,8 @@ def _tc2a(level, n_levels, cfg=None, **params):
         create_voronoi_mesh(level), n_levels=n_levels, subcase="a", params=params)
     cfg = {"n_acoustic_substeps": 20, "fix_mass": False, "sponge_coeff": 0.0,
            **(cfg or {})}
+    # The init's wind is float32 (mesh precision); test in fp64.
+    state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
     return (MPASCompressibleEulerModel(mesh, hc, tm, MPASCompressibleEulerConfig(**cfg),
                                        base_state=base), state)
 
@@ -69,3 +73,18 @@ def test_step_gradient_through_horizontal_acoustics():
     assert all(float(jnp.max(jnp.abs(g))) > 0.0
                for g in jax.grad(loss, argnums=(0, 1))(*args))
     check_grads(loss, args, order=1, modes=("rev",), eps=1e-5)
+
+
+def test_fp32_loop_stays_fp32_with_fp64_water():
+    model, state = _tc2a(2, 6)
+    to32 = lambda tree: jax.tree.map(  # noqa: E731
+        lambda x: x.astype(jnp.float32)
+        if getattr(x, "dtype", None) == jnp.float64 else x, tree)
+    q = jnp.full((*state.rho_prime.data.shape, 1), 1e-3, jnp.float64)
+    state = to32(state)._replace(tracers=state.tracers.replace(data=q))
+    out = jax.eval_shape(lambda s: mpas_acoustic_substeps(
+        s, None, 1.0, 2, SplitExplicitConfig(), to32(model._hc_dyn),
+        to32(model.terrain_metric), model.config, to32(model.mesh),
+        terrain=True), state)
+    for f in ("u", "w", "theta_prime", "rho_prime"):
+        assert getattr(out, f).data.dtype == jnp.float32, f

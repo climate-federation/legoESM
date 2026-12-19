@@ -87,6 +87,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 )
 from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
+from legoesm.atmosphere.physics._shared import buoyancy_coefficient
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.timestepping.integration import (
     IntegrationMixin,
@@ -637,12 +638,15 @@ def mpas_acoustic_substeps(
     rho_0 = height_coord.rho_ref
     J = terrain_metric.jacobian  # (nCells,)
 
-    w = state.w.data              # (nCells, nlev+1)
-    theta_p = state.theta_prime.data
-    rho_p = state.rho_prime.data
-    tracers = state.tracers.data   # water held fixed over the acoustic loop
+    # One dtype for the loop carry: an fp32 state on fp64 coordinates promotes,
+    # an all-fp32 run stays fp32.
+    fields = (state.u.data, state.w.data, state.theta_prime.data,
+              state.rho_prime.data)
+    dtype = jnp.result_type(*fields, theta_0, rho_0, dz, J, mesh.dcEdge, dt_s)
+    # u (nEdges, nlev), w (nCells, nlev+1), theta' and rho' (nCells, nlev)
+    u_3d, w, theta_p, rho_p = (f.astype(dtype) for f in fields)
+    tracers = state.tracers.data.astype(dtype)   # water held fixed in the loop
     nlev = theta_p.shape[-1]
-    u_3d = state.u.data           # (nEdges, nlev)
     z_half_3d = terrain_metric.z_half_3d
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     J_edge = 0.5 * (J[c1] + J[c2])[:, None]
@@ -686,7 +690,7 @@ def mpas_acoustic_substeps(
         du_dt = (-c_p * cell_to_edge_avg_3d(theta_pgf, mesh)
                  * gradient_edge_3d(pi_p, mesh))
         if terrain:
-            buoy = g * theta_b / theta_0
+            buoy = buoyancy_coefficient(theta_0, gravity=g) * theta_b
             du_dt = du_dt + slope_e * 0.5 * (buoy[c1] + buoy[c2])
         u_new = u_c + dt_s * du_dt
 

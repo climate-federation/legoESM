@@ -112,6 +112,7 @@ def test_flat_tendency_and_acoustic_jit_with_default_terrain_flag():
         create_voronoi_mesh(3), n_levels=10, subcase="b",
         params={"mountain_h0": 0.0})
     assert float(jnp.max(jnp.abs(tm.z_s))) == 0.0
+    state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
     cfg = MPASCompressibleEulerConfig()
     f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
         s, mesh, hc, tm, cfg).du_dt.data)
@@ -208,6 +209,7 @@ def test_traced_terrain_metric_takes_the_terrain_path():
                       exner_ref=base.exner)
     cfg = MPASCompressibleEulerConfig()
     state = state._replace(
+        u=state.u.replace(data=state.u.data.astype(jnp.float64)),
         theta_prime=state.theta_prime.replace(data=state.theta_prime.data + 0.5))
     def tend(m, terrain=None):
         out = mpas_acoustic_substeps(
