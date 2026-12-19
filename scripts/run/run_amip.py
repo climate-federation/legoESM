@@ -321,7 +321,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mpas-mesh-file", type=str, default="",
                         dest="mpas_mesh_file",
                         help="Saved global MPAS mesh (.npz from "
-                             "scripts/grids/save_mpas_mesh.py). The run loads "
+                             "scripts/data/save_mpas_mesh.py). The run loads "
                              "it instead of regenerating the mesh, so every "
                              "machine steps the same cells in the same order. "
                              "Needs --mpas-mesh-sha256; the file's resolution "

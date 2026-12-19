@@ -227,15 +227,15 @@ def test_unknown_architecture_precision_integrator_raise():
 
 def test_fp64_on_metal_is_rejected():
     # fp64 storage needs an fp64-capable backend; the Apple GPU (mps) has none.
-    with pytest.raises(ValueError, match="no float64 support"):
+    with pytest.raises(ValueError, match="no native float64 support"):
         validate_runtime(architecture="mps", precision="fp64")
-    with pytest.raises(ValueError, match="no float64 support"):
+    with pytest.raises(ValueError, match="no native float64 support"):
         validate_runtime(architecture="mps", precision="mixed_fp64_storage")
 
 
 def test_instantiate_validates_runtime_before_building():
     # A bad runtime axis is caught before any grid is built (validate-only).
-    with pytest.raises(ValueError, match="no float64 support"):
+    with pytest.raises(ValueError, match="no native float64 support"):
         instantiate("latlon", extent="global", resolution=4,
                     architecture="mps", precision="fp64")
     with pytest.raises(ValueError, match="Unknown time_integrator"):
@@ -258,9 +258,9 @@ def test_fp64_without_named_architecture_checks_current_backend():
     import legoesm.runtime.backend as backend
 
     with mock.patch.object(backend, "supports_float64", return_value=False):
-        with pytest.raises(ValueError, match="no float64 support"):
+        with pytest.raises(ValueError, match="no native float64 support"):
             validate_runtime(precision="fp64")
-        with pytest.raises(ValueError, match="no float64 support"):
+        with pytest.raises(ValueError, match="no native float64 support"):
             validate_runtime(precision="mixed_fp64_storage")
         # fp32 / mixed (fp32 storage) stay fine on an fp64-less backend.
         validate_runtime(precision="fp32")

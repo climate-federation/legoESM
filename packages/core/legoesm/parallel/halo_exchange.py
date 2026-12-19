@@ -69,20 +69,21 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.grids.halo import (
-    WEST,
     EAST,
-    SOUTH,
     NORTH,
+    SOUTH,
+    WEST,
     extract_edge_strip,
     extract_edge_strip_at_depth,
     fill_corners_h1,
     fill_corners_h2,
     fill_corners_h3,  # iter-628: needed for halo=3 MPI port
-    interp_strip,     # FV3 3D iter (2026-05-27): duogrid Lagrange remap under MPI
+    interp_strip,  # FV3 3D iter (2026-05-27): duogrid Lagrange remap under MPI
 )
 from legoesm.parallel.comm import CommTopology
 from legoesm.parallel.profiling import mpi_timer
 from legoesm.parallel.reductions import (
+    CommParam,
     check_mpi4jax_transport,
     mpi4jax_array_result,
 )
@@ -178,7 +179,6 @@ def _make_sendrecv_vjp(mpi4jax_mod):
     from jax.interpreters import ad, batching, mlir
     from mpi4py import MPI
 
-    from legoesm.parallel.reductions import CommParam
 
     def raw(x, *, source, dest, sendtag, recvtag, comm, recv_shape,
             recv_dtype):

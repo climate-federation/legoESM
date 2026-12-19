@@ -525,6 +525,8 @@ class TestMakeVoronoiShardedStep:
         # n_devices=1 → returns model.step, so force multi-device config
         config = config._replace(n_devices=2)
         model = _MockModel()
+        from types import SimpleNamespace
+        model.config = SimpleNamespace(tracer_horizontal_scheme="advective")
         with pytest.raises(ValueError, match="voronoi_dims"):
             make_voronoi_sharded_step(model, config)
 

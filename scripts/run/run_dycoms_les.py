@@ -482,7 +482,7 @@ def build(args, dtype):
 
     rho_sfc = float(ref.rho_c[0]); exn_sfc = float(ref.exner_c[0])
     th_flux = sfc0["shf"] / (rho_sfc * constants.c_pd * exn_sfc)
-    qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)
+    qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)  # latent-ok: deferred #2973
     forc = dict(ug=jnp.asarray(ug, dtype), vg=jnp.asarray(vg, dtype),
                 th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0)
     return g, st, ref, forc
@@ -567,7 +567,7 @@ def main():
                                    ddz_up, spc, spf, tau_sp)
 
     exner_c = jnp.asarray(ref.exner_c, dtype)
-    thl_gamma = ((constants.L_v / constants.c_pd) / exner_c
+    thl_gamma = ((constants.L_v / constants.c_pd) / exner_c  # latent-ok: deferred #2973
                  if args.advect_thl_qt else None)
 
     def _thl_qt_means(th, tr):
@@ -897,7 +897,7 @@ def _initialize_sdm_cloud(args, dtype, g, st, ref):
     tr = tr.at[..., 0].add(-dq)
     st = st._replace(
         tracers=tr,
-        theta=st.theta + (constants.L_v / constants.c_pd) * dq / ref.exner_c)
+        theta=st.theta + (constants.L_v / constants.c_pd) * dq / ref.exner_c)  # latent-ok: deferred #2973
     del dry_r, q_c0, q_r0, qc0_bulk
 
     return st, sdm, sdm_cfg
