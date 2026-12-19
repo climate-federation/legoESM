@@ -261,6 +261,29 @@ VALID_VERTICAL_MOMENTUM_SCHEME = frozenset(
 # unknown -> ValueError (dispatch discipline).
 VALID_LATERAL_VISCOSITY_OPERATOR = frozenset(
     {"vector_laplacian", "flux_divergence", "nemo_div_curl"})
+# Where the latitude factors of A_h act (lateral_viscosity.A_h_scale_placement).
+VALID_A_H_SCALE_PLACEMENT = frozenset({"outside", "inside"})
+
+
+def validate_A_h_scale_placement(config) -> str:
+    """Return the placement; raise on an unknown or unsupported selection."""
+    placement = config.lateral_viscosity.A_h_scale_placement
+    if placement not in VALID_A_H_SCALE_PLACEMENT:
+        raise ValueError(
+            f"A_h_scale_placement must be one of {sorted(VALID_A_H_SCALE_PLACEMENT)}, "
+            f"got {placement!r}")
+    if placement == "inside":
+        if config.lateral_viscosity_operator != "vector_laplacian":
+            raise ValueError(
+                "A_h_scale_placement='inside' requires lateral_viscosity_operator="
+                f"'vector_laplacian', got {config.lateral_viscosity_operator!r}")
+        if config.slope_foot_alpha > 0.0:
+            raise ValueError(
+                "A_h_scale_placement='inside' does not support slope_foot_alpha > 0: "
+                "that factor multiplies the finished tendency")
+    return placement
+
+
 # e3 (layer-thickness) weighting selector for the "nemo_div_curl" operator's
 # div/curl (config.lateral_viscosity_e3_weighting; #1455). "off" (default,
 # bit-identical) = the documented divergence_cgrid/curl_vertex_cgrid
@@ -3739,6 +3762,24 @@ def _bc_horizontal_viscosity(
             _vl_vertex_mask, _vl_u_mask, _vl_v_mask, _shlat, grid=grid)
     _kdiss_fluxdiv_cell = None  # set by the flux-div A_h branch when _want_kdiss_flux
 
+    _scale_inside = validate_A_h_scale_placement(config) == "inside"
+    if _scale_inside and _want_kdiss_flux:
+        raise ValueError(
+            "A_h_scale_placement='inside' dissipates A_T*div^2 + A_F*zeta^2; the "
+            "flux-form K_diss_h credits A_T*(div^2 + zeta^2) and would not close "
+            "the energy budget. Not wired.")
+
+    def _scaled_laplacian(scale_u, scale_v, lap_u, lap_v):
+        """A_h term with latitude factors at cell (scale_u) / vertex (scale_v) rows."""
+        _A_h = config.lateral_viscosity.A_h
+        if _scale_inside:
+            return nemo_ldf_lap_viscosity_cgrid(
+                u, v, grid, _A_h * scale_u, _A_h * scale_v,
+                mask=_vl_mask, u_mask=_vl_u_mask, v_mask=_vl_v_mask,
+                vertex_mask=_vl_vertex_mask)
+        return (_A_h * scale_u[:, None, None] * lap_u,
+                _A_h * scale_v[:, None, None] * lap_v)
+
     def _biharmonic_op(uu, vv):
         """∇⁴ operator matched to the lateral-viscosity family: the component
         ``flux_divergence`` biharmonic (MITgcm-faithful per-component del4, stable)
@@ -4090,8 +4131,8 @@ def _bc_horizontal_viscosity(
                 lap_scale_u = lap_scale_u * cap_u
                 lap_scale_v = lap_scale_v * cap_v
             lap_scale_u, lap_scale_v = _floor_after_reduction(lap_scale_u, lap_scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * lap_scale_u[:, None, None] * _vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * lap_scale_v[:, None, None] * _vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                lap_scale_u, lap_scale_v, _vlap_u, _vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * lap_scale_u
         elif (config.lateral_viscosity.A_h_eq_boost != 1.0
@@ -4114,8 +4155,8 @@ def _bc_horizontal_viscosity(
                 scale_u = scale_u * cap_u
                 scale_v = scale_v * cap_v
             scale_u, scale_v = _floor_after_reduction(scale_u, scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * scale_u[:, None, None] * _vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * scale_v[:, None, None] * _vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                scale_u, scale_v, _vlap_u, _vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * scale_u
         else:
@@ -4165,8 +4206,8 @@ def _bc_horizontal_viscosity(
                 lap_scale_u = lap_scale_u * cap_u
                 lap_scale_v = lap_scale_v * cap_v
             lap_scale_u, lap_scale_v = _floor_after_reduction(lap_scale_u, lap_scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * lap_scale_u[:, None, None] * vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * lap_scale_v[:, None, None] * vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                lap_scale_u, lap_scale_v, vlap_u, vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * lap_scale_u
         elif (config.lateral_viscosity.A_h_eq_boost != 1.0
@@ -4189,8 +4230,8 @@ def _bc_horizontal_viscosity(
                 scale_u = scale_u * cap_u
                 scale_v = scale_v * cap_v
             scale_u, scale_v = _floor_after_reduction(scale_u, scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * scale_u[:, None, None] * vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * scale_v[:, None, None] * vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                scale_u, scale_v, vlap_u, vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * scale_u
         else:

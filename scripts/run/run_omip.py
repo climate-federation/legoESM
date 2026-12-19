@@ -776,6 +776,9 @@ def parse_args(argv: list[str] | None = None):
                    ))
     p.add_argument("--A-h-eq-sigma", type=float, default=5.0,
                    help="Eq A_h boost Gaussian half-width [degrees]. Typical 3-7.")
+    p.add_argument("--A-h-scale-placement", choices=("outside", "inside"), default="outside",
+                   help="Latitude factors of A_h multiply the finished Laplacian (outside) "
+                        "or its divergence and curl (inside; energy removal guaranteed).")
     p.add_argument("--C-smag", type=float, default=None,
                    help="Smagorinsky biharmonic coefficient (dimensionless, OM4 uses 0.06).")
     p.add_argument("--C-smag-lap", type=float, default=None,
@@ -1844,6 +1847,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                   K_h_override: float = None,
                   A_h_eq_boost: float = 1.0,
                   A_h_eq_sigma_deg: float = 5.0,
+                  A_h_scale_placement: str = "outside",
                   C_smag: float = None,
                   C_smag_lap: float | None = None,
                   A_h_floor: float = 2000.0,
@@ -2084,6 +2088,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                 A_h_floor=A_h_floor,
                 A_h_eq_boost=A_h_eq_boost,
                 A_h_eq_sigma_deg=A_h_eq_sigma_deg,
+                A_h_scale_placement=A_h_scale_placement,
                 K_h=_K_h, A_v=A_v, K_v=K_v,
                 B_h=_B_h,
                 # OMIP global freshwater correction: conserve global salt under
@@ -6376,6 +6381,7 @@ def run_omip_single(grid_type: str, args) -> dict:
         K_h_override=args.K_h,
         A_h_eq_boost=args.A_h_eq_boost,
         A_h_eq_sigma_deg=args.A_h_eq_sigma,
+        A_h_scale_placement=args.A_h_scale_placement,
         C_smag=args.C_smag,
         C_smag_lap=args.C_smag_lap,
         A_h_floor=args.A_h_floor,

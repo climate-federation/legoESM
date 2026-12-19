@@ -379,6 +379,7 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # #1455: lateral_viscosity_e3_weighting dispatch (raises on an unknown
         # e3-weighting variant, and when paired with any operator other than
         # nemo_div_curl).
+        ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "validate_A_h_scale_placement"),
         ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "_bc_horizontal_viscosity"),
         # shortwave_scheme guard of the external (JRA55 bulk) surface forcing
         ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "_bc_external_surface_forcing"),

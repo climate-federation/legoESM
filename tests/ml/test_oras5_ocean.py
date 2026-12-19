@@ -297,7 +297,8 @@ def test_trainer_equatorial_viscosity_reaches_run_omip_and_covers_the_lower_boun
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
     from scripts.run import run_omip
     args = run_omip.parse_args(["--grid", "latlon", *T.EQ_VISC_TRAIN_ARGV])
-    assert {"A_h_eq_boost": args.A_h_eq_boost, "A_h_eq_sigma_deg": args.A_h_eq_sigma} == T.EQ_VISC_TRAIN
+    assert {"A_h_eq_boost": args.A_h_eq_boost, "A_h_eq_sigma_deg": args.A_h_eq_sigma,
+            "A_h_scale_placement": args.A_h_scale_placement} == T.EQ_VISC_TRAIN
     tree = ast.parse(inspect.getsource(T.main))
     argv = next(n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
                 and getattr(n.targets[0], "id", None) == "argv_omip")
@@ -305,7 +306,8 @@ def test_trainer_equatorial_viscosity_reaches_run_omip_and_covers_the_lower_boun
     assert "require_eq_visc" in {getattr(n.func, "id", None) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     cfg = LatLonCGridOceanConfig()
     T.require_eq_visc(cfg.replace_flat(**T.EQ_VISC_TRAIN))
-    for bad in (cfg, cfg.replace_flat(**{**T.EQ_VISC_TRAIN, "A_h_eq_sigma_deg": 4.0})):
+    for bad in (cfg, cfg.replace_flat(**{**T.EQ_VISC_TRAIN, "A_h_eq_sigma_deg": 4.0}),
+                cfg.replace_flat(**{**T.EQ_VISC_TRAIN, "A_h_scale_placement": "outside"})):
         with pytest.raises(ValueError, match="equatorial viscosity"):
             T.require_eq_visc(bad)
     a_h = next(s.constraint for s in LATLON_DYNAMICS_TRAINABLE if s.constraint.name == "A_h")

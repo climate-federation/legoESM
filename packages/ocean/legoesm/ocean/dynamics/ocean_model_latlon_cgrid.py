@@ -4774,6 +4774,7 @@ class LatLonCGridOceanModel:
             VALID_MOMENTUM_FLUX_SCHEME,
             VALID_VERTICAL_MOMENTUM_SCHEME,
             VALID_LATERAL_VISCOSITY_OPERATOR,
+            validate_A_h_scale_placement,
             VALID_LATERAL_VISCOSITY_E3_WEIGHTING,
             VALID_LATERAL_VISCOSITY_COEFFICIENT_SOURCE,
             VALID_LATERAL_VISCOSITY_FILE_COASTAL,
@@ -4848,6 +4849,7 @@ class LatLonCGridOceanModel:
                 f"{sorted(VALID_LATERAL_VISCOSITY_OPERATOR)}, "
                 f"got {config.lateral_viscosity_operator!r}",
             )
+        validate_A_h_scale_placement(config)
         # #1455: e3-weighting selector for the "nemo_div_curl" operator only.
         from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
             VALID_LATERAL_VISCOSITY_MASK_LEVELS)
