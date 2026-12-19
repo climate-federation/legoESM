@@ -59,6 +59,7 @@ from legoesm.atmosphere.physics.radiation.ecrad_ifs import lane as _lane
 from legoesm.atmosphere.physics.radiation.ecrad_ifs.config import EcradIFSSources
 from legoesm.atmosphere.physics.radiation.gray import gray_radiation
 from legoesm.atmosphere.physics.radiation.output import RadiationOutput
+from legoesm.atmosphere.physics.radiation.ozone_mls import mls_ozone_layer_vmr
 from legoesm.atmosphere.physics.radiation.simple_lw import (
     simple_lw_net_upward_flux,
     simple_lw_temperature_tendency,
@@ -552,9 +553,6 @@ def _compute_ozone_vmr(
         if p_half is None:
             raise ValueError(
                 "ozone source 'mls' is gSAM's layer mean and needs p_half")
-        from legoesm.atmosphere.physics.radiation.ozone_mls import (
-            mls_ozone_layer_vmr,
-        )
         return mls_ozone_layer_vmr(p_half)[0]
 
     if ozone_config.source == "analytical":

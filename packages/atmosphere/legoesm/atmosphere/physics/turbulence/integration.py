@@ -77,6 +77,8 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
     handback_into_surface_flux,
     implicit_bulk_surface_fluxes,
     land_stress_into_surface_flux,
+    land_tile_surface_cfg,
+    prescribed_into_surface_flux,
     surface_fluxes_at_lowest_level,
 )
 from legoesm.atmosphere.physics.turbulence.tke import tke_turbulence
@@ -111,8 +113,11 @@ from legoesm.grids.voronoi import (
 )
 from legoesm.thermo import (
     charged_latent_heat,
+    latent_heat_sublimation,
     mixing_ratio_to_specific_humidity,
+    prescribed_land_latent_heat,
     saturation_specific_humidity,
+    saturation_specific_humidity_ice,
 )
 
 from legoesm import constants
@@ -1539,7 +1544,6 @@ def _make_mpas_turbulence(
                     # ocean roughness/Charnock and saline humidity do not
                     # describe an ice surface. The shared ice default is the
                     # existing SeaIceConfig roughness, not a new calibration.
-                    from legoesm.thermo import saturation_specific_humidity_ice
                     if (step_config.surface.prescribed_lhflx_w_m2 is not None
                             or step_config.surface.prescribed_evap_kg_m2_s is not None):
                         raise ValueError(
@@ -1564,7 +1568,6 @@ def _make_mpas_turbulence(
                     # atmosphere's existing latent_enthalpy_correction books
                     # L_s E - L_v_ref E into the heat boundary condition.
                     # Interior theta diffusion retains its documented energy debt.
-                    from legoesm.thermo import latent_heat_sublimation
                     _L_ice = latent_heat_sublimation(_T_ice_t)
                     _ev_ice = _evap_of(_lh_ice, _T_ice_t, _ice_cfg.bulk_scheme)
                     _lh_ice = _L_ice * _ev_ice
@@ -1583,8 +1586,6 @@ def _make_mpas_turbulence(
             # water flux is pinned into ``step_config`` below).
             _surface_cfg_bulk = step_config.surface
             if _presc_tile:
-                from legoesm.atmosphere.physics.turbulence.surface_layer import land_tile_surface_cfg
-                from legoesm.thermo import prescribed_land_latent_heat
                 _T_land = jnp.asarray(forcing["T_sfc_land"], dtype=T_sfc.dtype).reshape(nCells)
                 _q_land = land_beta * saturation_specific_humidity(_T_land, p_s.reshape(nCells))
                 _tx_l, _ty_l, _sh_l, _lh_l, _us_l = surface_fluxes_at_lowest_level(
@@ -1666,9 +1667,6 @@ def _make_mpas_turbulence(
                         "forcing['shflx_land_bulk_weight'] needs "
                         "forcing['shflx_land_bulk_z0'] (roughness length [m] "
                         "of the land-tile law used on that share).")
-                from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                    land_tile_surface_cfg,
-                )
                 _w_sheet = jnp.asarray(_w_sheet, dtype=q_sfc.dtype).reshape(nCells)
                 _sh_sheet = surface_fluxes_at_lowest_level(
                     u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
@@ -1725,7 +1723,6 @@ def _make_mpas_turbulence(
                 # Land and non-land stress each own exactly one area share.
                 _tx_mix = (1.0 - _fl) * _tx + _fl * _tx_l
                 _ty_mix = (1.0 - _fl) * _ty + _fl * _ty_l
-                from legoesm.atmosphere.physics.turbulence.surface_layer import prescribed_into_surface_flux
                 _surface_flux = prescribed_into_surface_flux(
                     _surface_flux, rho[:, -1], tau_x=_tx_mix, tau_y=_ty_mix)
                 _surface_flux = (*_surface_flux[:4], jnp.where(_fl > 0, _surface_flux[4], _us))

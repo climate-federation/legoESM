@@ -112,6 +112,7 @@ DEFERRED_BUDGET: dict[str, int] = {
     'scripts/validate/most_revisit/groups.py': 1,
     'scripts/validate/most_revisit/load_towers_d.py': 2,
     'scripts/validate/most_revisit/r7.py': 2,
+    'scripts/validate/mpas_pressure_filter_budget.py': 4,
     'scripts/validate/tiedtke_water_budget.py': 4,
 }
 

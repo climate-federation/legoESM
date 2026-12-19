@@ -162,9 +162,10 @@ def main():
             s.T.data, kinetic_energy_cell_3d(s.u.data, mesh), layer, s.phis.data, pressure))
         # Frozen moist part (vapour +L_v, ice -L_f): the positivity stage after
         # the fixer trades it against c_p*T when vapour refills condensate.
+        # Same constant reference L as core.conservation's positivity stage.
         latent = sum(coef * jnp.sum(weights[:, None] * s.tracers[k].data * layer) / constants.g
-                     for k, coef in (('q_v', constants.L_v), ('q_i', -constants.L_f),  # latent-ok: same constant reference L as core.conservation's positivity stage
-                                     ('q_s', -constants.L_f), ('q_g', -constants.L_f))  # latent-ok: same constant reference L as core.conservation's positivity stage
+                     for k, coef in (('q_v', constants.L_v), ('q_i', -constants.L_f),  # latent-ok: deferred #2973
+                                     ('q_s', -constants.L_f), ('q_g', -constants.L_f))  # latent-ok: deferred #2973
                      if k in s.tracers)
         return np.asarray([air - water, water, energy, latent])
 
