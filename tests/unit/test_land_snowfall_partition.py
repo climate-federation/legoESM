@@ -11,6 +11,8 @@ publish it), it rides sfc-diag slot 14, and the land takes it as snowfall.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import jax
 
 jax.config.update("jax_enable_x64", True)
@@ -117,24 +119,21 @@ def test_zm_publishes_its_convective_snow_flux():
     from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
     from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
         zhang_mcfarlane_convection)
-    ncol, nlev = 2, 16
-    sig = jnp.linspace(5e3 / 1e5, 1.0, nlev)
-    p_full = sig[None, :] * jnp.full((ncol, 1), 1e5)
-    p_half = jnp.concatenate([jnp.full((ncol, 1), 2.5e3),
-                              0.5 * (p_full[:, :-1] + p_full[:, 1:]),
-                              jnp.full((ncol, 1), 1e5)], axis=1)
-    zf = -8500.0 * jnp.log(p_full / 1e5)
-    T = jnp.maximum(300.0 - 7e-3 * zf, 300.0 - 7.0 * 12.0)
-    q = 16e-3 * jnp.exp(-zf / 3000.0)
-    u = jnp.full((ncol, nlev), 5.0)
-    out, _ = zhang_mcfarlane_convection(
-        T, q, p_full, p_half, u, jnp.zeros_like(u), jnp.zeros((ncol, nlev)),
-        dt=300.0, config=ZhangMcFarlaneConfig(land_fraction="none"),
-        pblh=jnp.zeros(ncol))  # CAM's cold-start PBL height (ZM needs one)
+    # Use the cold CAM soundings. A warm bottom layer melts incoming snow.
+    path = Path(__file__).parents[1] / "atmosphere/oracle_fixtures/zm_pblh_cam.npz"
+    with np.load(path) as fx:
+        cold = np.isin(fx["names"], ["cold_deep_ocean", "all_snow_land"])
+        T, q, p_full, p_half, u, v, cld, pblh = (
+            jnp.asarray(fx[k][cold]) for k in
+            ("T", "q", "p_full", "p_half", "u", "v", "cld", "pblh"))
+        out, _ = zhang_mcfarlane_convection(
+            T, q, p_full, p_half, u, v, jnp.zeros_like(T),
+            dt=float(fx["dt"]), config=ZhangMcFarlaneConfig(land_fraction="none"),
+            pblh=pblh, cld_frac=cld, pref_edge=jnp.asarray(fx["pref_edge"]))
     snow = np.asarray(out.precip_frozen_sfc)
     prec = np.asarray(jnp.sum(out.dq_r_conv_dt * (p_half[:, 1:] - p_half[:, :-1]),
                               axis=-1) / constants.g)
-    assert snow.shape == (ncol,)
+    assert snow.shape == (2,)
     assert float(snow.max()) > 0.0, snow                # non-vacuous: ZM snows here
     assert np.all(snow >= 0.0) and np.all(snow <= np.maximum(prec, 0.0) + 1e-12)
 
