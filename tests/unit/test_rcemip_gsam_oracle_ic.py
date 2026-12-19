@@ -569,6 +569,7 @@ def test_run_rcemip_plane_exposes_the_sounding_flag():
     assert not hasattr(parse_args([]), "sounding_grd")
 
 
+@pytest.mark.usefixtures("float64")
 def test_driver_sounding_path_builds_the_column(tmp_path):
     """THE WIRING TEST: the driver's own sounding path builds the column.
 

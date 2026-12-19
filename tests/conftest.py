@@ -198,6 +198,15 @@ _isolate_precision_per_module = pytest.fixture(
     autouse=True, scope="module")(_restore_precision_state)
 
 
+@pytest.fixture
+def float64(_isolate_precision_per_test):
+    """For tests that need float64 whatever the session runs in; the per-test
+    fixture above restores the session's precision afterwards."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+
+    set_policy(PrecisionPolicy.fp64())
+
+
 def _neutralize_broken_mps_gelu_patch() -> None:
     """Undo ``jax-mps``'s broken monkeypatch of ``jax.nn.gelu`` / ``dot_product_attention``.
 
