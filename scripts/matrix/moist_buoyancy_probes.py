@@ -785,17 +785,20 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
         held_suarez_init_mpas,
     )
     from legoesm.core.field import Field
-    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.grids.vertical import (
+        create_sigma_coordinate,
+        standard_hybrid_levels,
+    )
     from legoesm.grids.voronoi import create_voronoi_mesh
     mesh = create_voronoi_mesh(subdivision_level=4)
-    sigma = create_sigma_coordinate(8)
+    if cfg is not None and cfg.vertical_form.startswith("as83"):
+        # MPAS refuses as83 on sigma (its lid moves with p_s): fixed-lid levels
+        sigma = standard_hybrid_levels(8)
+    else:
+        sigma = create_sigma_coordinate(8)
     dry = promote_fp64(held_suarez_init_mpas(mesh, sigma, T_init=280.0,
                                              perturbation_amplitude=0.0))
     dry = dry._replace(tracers=None)
-    if cfg is not None and cfg.vertical_form.startswith("as83"):
-        # the driver's MPAS form (#2977) takes the same levels as a hybrid
-        from legoesm.grids.vertical import sigma_as_hybrid
-        sigma = sigma_as_hybrid(sigma)
     model = MPASPrimitiveEquationModel(mesh, sigma, cfg or MPASPrimitiveEquationConfig(
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
