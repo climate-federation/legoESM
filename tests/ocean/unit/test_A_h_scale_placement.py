@@ -36,7 +36,7 @@ def _cfg(placement="inside", **kw):
 
 @pytest.fixture(scope="module")
 def case():
-    geo = ensure_geometry(create_latlon_grid(NLAT, NLON))
+    geo = ensure_geometry(create_latlon_grid(NLAT, NLON, dtype=jnp.float64))
     m = np.ones((NLAT, NLON))
     m[:4] = m[-4:] = 0.0
     m[10:26, 8:20] = 0.0          # a continent across the equator
@@ -87,6 +87,8 @@ def test_energy_and_torque_budgets_close_inside_and_not_outside(case):
     rot = _solid_body(case)
     work, torque = -_stress_form(case, vel, vel), -_stress_form(case, rot, vel)
     inside, outside = _friction(case, _cfg()), _friction(case, _cfg("outside"))
+    print("RESID", case[0].dx_u.dtype, _pair(case[0], vel, inside) / work - 1.0,
+          _pair(case[0], vel, outside) / work - 1.0)
     assert work < 0.0
     np.testing.assert_allclose(_pair(case[0], vel, inside), work, rtol=1e-12)
     gross = float(jnp.sum(jnp.abs(rot[0] * inside[0] * (case[0].dx_u * case[0].dy_u)[..., None])))
