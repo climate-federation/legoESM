@@ -212,5 +212,7 @@ the friction's net torque is -0.27 % of gross with the boost inside, -0.79 %
 with it outside, -0.31 % with cos(lat) only and -0.34 % for uniform A_h; it
 is not zero because the vector Laplacian acts on solid-body rotation.
 Kinetic-energy work is -1.70 TW in both boosted forms. The stability and
-six-day loss numbers above belong to the outside form and must be repeated
-before launch.
+six-day loss numbers above belong to the outside form. Repeated with the boost
+inside (jobs 29884365/69/73/75/76 and 29884378): all 5 dates finite for 10
+days, peak |u| 1.42-1.86 m/s (outside 1.38-1.80); six-day loss on the 16
+training dates 0.15946 (outside 0.15950). Launch waits for the codex review.
