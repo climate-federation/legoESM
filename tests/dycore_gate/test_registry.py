@@ -149,9 +149,10 @@ FROZEN_WRAPPER_SOURCE = {
     "LatLonCGridColumnModel": "cd3b46de8d4856f8",
     # re-bound 2026-12-13 (#2756): the wrapper only gained the
     # water_mass_slots declaration forwarded to its physics coupling; the
-    # dynamics is still delegated to its core
+    # dynamics is still delegated to its core. Re-bound 2026-12-19 (#2975):
+    # the phase-timer switch is read through phase_timers_enabled()
     "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel":
-        "d6d99319b00692f4",
+        "3bc808cf45e234a9",
     # ICON-NH column lane (main #2754), reviewed 2026-12-14: step = the
     # core's step, then one column-physics evaluation applied through the
     # ICON water / energy coupling (docs/icon_nh.md); no dynamics of its own

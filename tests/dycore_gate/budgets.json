@@ -81,7 +81,7 @@
     "mass_rel_max": 2.123813460306164e-16,
     "energy_rel_max": 2.380839604323552e-12,
     "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
-    "variant": "ico4 cfg=ee2149cd04"
+    "variant": "ico4 cfg=75d2504e3b"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -102,7 +102,7 @@
     "mass_rel_max": 5.923708655075593e-12,
     "energy_rel_max": 1.0236775740933113e-11,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-    "variant": "T21L8 cfg=96d2f3f317"
+    "variant": "T21L8 cfg=f4504becb2"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -153,7 +153,7 @@
     "mass_rel_max": 5.905598181552035e-16,
     "energy_rel_max": 1.386754794051603e-10,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-    "variant": "36x72L8 cfg=5355a9c9f2"
+    "variant": "36x72L8 cfg=32960dd98a"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -174,7 +174,7 @@
     "mass_rel_max": 1.889791409477473e-14,
     "energy_rel_max": 6.365875577116746e-10,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
-    "variant": "ico4L8 cfg=bd377dc33d"
+    "variant": "ico4L8 cfg=3b5ec5f6e3"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -250,7 +250,7 @@
     "mass_rel_max": 3.335583731358568e-15,
     "energy_rel_max": 1.2676005438452983e-14,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=3cef3cc19c"
+    "variant": "36x72L8 cfg=8e91a78590"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
   },
@@ -272,7 +272,7 @@
     "mass_rel_max": 3.732739522800831e-16,
     "energy_rel_max": 5.119152734215188e-16,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=324abc85c2"
+    "variant": "ico3L8 cfg=870cfed91c"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
   },
@@ -314,7 +314,7 @@
     "mass_rel_max": 3.8814018782746025e-16,
     "energy_rel_max": 3.1160603661858646e-06,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-    "variant": "ico4L20 cfg=ef33d7907e"
+    "variant": "ico4L20 cfg=4a1d8b05ce"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
   },
@@ -433,8 +433,8 @@
   "date": "2026-12-19",
   "python": "3.11",
   "jax": "0.10.0",
-  "reference": "9d3f5f8039",
-  "main": "dd80ec00fe",
+  "reference": "dd80ec00fe",
+  "main": "bb64ca2248",
   "import_context": "pytest tests/conftest.py; sorted probes; caches released between probes",
   "scope": "identity and measured payloads only; all original numerical limits and deck/IC contracts unchanged; both reference and candidate remain within every original bound"
  }
