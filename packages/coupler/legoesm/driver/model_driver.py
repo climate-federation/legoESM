@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.forcing.time_utils import daily_forcing_bucket, day_to_calendar
@@ -3075,7 +3076,7 @@ class ModelDriver:
         if sat_adjust:
             q_sat = saturation_mixing_ratio(new_T, lay.pressure_at_full(p_s))
             excess = jnp.maximum(moist["q_v"] - q_sat, 0.0)
-            new_T = new_T + constants.L_v * excess / constants.c_pd
+            new_T = new_T + constants.L_v * excess / constants.c_pd  # latent-ok: deferred #2973
             # The condensed excess rains out WITH its mass [kg/m2/s, +down].
             precip_ls = (jnp.sum(lay.layer_thickness_dp(p_s) * excess, axis=-1)
                          / (constants.g * DT))
@@ -4853,8 +4854,12 @@ class ModelDriver:
             # is root-caused, keep the empirically stable pre-audit semantics:
             # flat seed p_s + phis patched afterwards (a brief, bounded
             # startup pressure shock over orography for ic='default').
+            _part = (None if self._voronoi_layout is None
+                     else self._voronoi_layout.partition)
             self.state = held_suarez_init_mpas(
                 self.grid, self.sigma, T_init=cfg.T_init,
+                global_noise=(None if _part is None else
+                              ((_part.nCells_global,), _part.local_cells)),
             )
             if jnp.any(self._phis_data != 0):
                 self.state = self.state._replace(
@@ -4900,9 +4905,15 @@ class ModelDriver:
                 # relative to, and is also more correct for ic='default'.
                 from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
                 shape_3d = (self.grid.n_lat, self.grid.n_lon, NLEV)
+                _noise = None
+                if self._grid_global is not None:  # this rank's latitude band
+                    from legoesm.grids.halo import get_mpi_topology
+                    _band = get_mpi_topology()
+                    _noise = ((_band.n_lat_global, self.grid.n_lon),
+                              slice(_band.lat_start, _band.lat_end))
                 self.state = held_suarez_init_latlon(
                     self.grid, self.sigma, T_init=cfg.T_init,
-                    phis=self._phis_data,
+                    phis=self._phis_data, global_noise=_noise,
                 )
 
         # Physically-realistic "standard atmosphere" override: replace the
@@ -5756,7 +5767,6 @@ class ModelDriver:
             # slab-mode restart raises rather than silently reshaping.
             from legoesm.land.restart import (
                 load_land_restart, merge_land_restart_into_template)
-            from legoesm.land.soil_grid import make_soil_grid
             # Layer COUNT alone does not identify a soil column: 8 layers over
             # 3 m at growth 1.5 and 8 over 6.375 m at growth 2 both pass the
             # shape check while placing every soil value at a different depth.
@@ -11104,7 +11114,7 @@ class ModelDriver:
                 return _slot(i)
             _atop = _closure_slot(_sfc_diag_slot("rad_absorbed_above_top"))
             _pfz = _closure_slot(_sfc_diag_slot("precip_frozen"))
-            _lfs = None if _pfz is None else constants.L_f * _pfz
+            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: deferred #2973
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001
             if not _partitioned:
@@ -13369,7 +13379,9 @@ class ModelDriver:
         accumulator starts empty in each job (with it, the CMOR sidecar can
         restore it, and a file then also holds months from earlier jobs),
         so a month that straddles two jobs is a PARTIAL mean in both files (kept only if it has at least half the samples of
-        the fullest month in this job, the collector's guard).  Root only
+        the fullest month in this job, the collector's guard); each file's
+        ``count_<field>`` arrays let the two recombine as a count-weighted
+        mean.  Root only
         (the partitioned feed bins on rank 0)."""
         diag = getattr(self, "diagnostics", None)
         acc = getattr(diag, "monthly_accum", None)
@@ -17082,7 +17094,7 @@ class ModelDriver:
         # = dynamics + physics apply, land, everything else = host/diagnostics),
         # each phase blocked to completion -- a measurement instrument (M7 G0:
         # the single-rank CAM6 column lane ran 12.8 s/step), off by default
-        _PHASE_TIMERS = os.environ.get("LEGOESM_PHASE_TIMERS") == "1"
+        _PHASE_TIMERS = phase_timers_enabled()
         _phase_t = {"model.step": 0.0, "land": 0.0, "loop": 0.0,
                     "land_iter_max": 0}
         _phase_n = 0
@@ -18833,7 +18845,10 @@ class ModelDriver:
         if (getattr(self, "_mpi_rank", None) in (None, 0)
                 and (n_steps_total > 0 or not (
                     Path(self._output_dir) / "timeseries.npz").exists())):
-            self._save_lightweight_timeseries(_ts, run_status, t_start)
+            # the zero-step recovery row is the checkpoint's state: stamp it
+            # with the checkpoint day, not this job's 0 days (#2900)
+            self._save_lightweight_timeseries(_ts, run_status, t_start, final_day=(
+                START_DAY if n_steps_total == 0 else None))
         if _land_presc_on and self._prescribed_land_budget is not None:
             from legoesm.io.git_provenance import git_provenance
             _budget_git = git_provenance(Path(__file__))
@@ -19785,8 +19800,12 @@ class ModelDriver:
         ts: dict,
         run_status: str,
         t_start: float,
+        final_day: float | None = None,
     ) -> None:
         """Write a minimal ``timeseries.npz`` for spectral / MPAS runs.
+
+        ``final_day`` stamps the synthesised end-of-run row (None: this
+        job's ``config.days``).
 
         These two run paths short-circuit the unified
         ``DiagnosticCollector`` pipeline (the collector expects
@@ -19842,7 +19861,8 @@ class ModelDriver:
                              if getattr(_cc_ts, "v", None) is not None
                              else None)
                     ps_arr = _cc_ts.p_s.data
-                final_day = float(self.config.days)
+                final_day = float(self.config.days
+                                  if final_day is None else final_day)
                 T_final = float(jnp.mean(T_arr))
                 # max_wind must include v: a meridional spike or NaN in
                 # ``v`` would otherwise be invisible to the validator

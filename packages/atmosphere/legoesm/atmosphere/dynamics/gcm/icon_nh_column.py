@@ -614,7 +614,7 @@ class ICONColumnModel:
             precip_edge_momentum=Fse * vn[:, -1],
             sink_edge_momentum=ce(Sm) * vn,
             precip_energy=F_sfc * (cvd * T_tr[:, -1] + grav * z_sfc + K1[:, -1]),
-            phase_energy=m0 * Q + constants.L_v * dmqv,
+            phase_energy=m0 * Q + constants.L_v * dmqv,  # latent-ok: deferred #2973
             source_energy=Sp * (cvd * T0 + grav * z) + Sm * (cvd * T_tr + grav * z + K1),
             external_work=m0 * (K_mid - Kw - cell_kinetic_energy_h(nat.vn, g)),
             pre=dict(T=T0, m=m0, Q=Q))

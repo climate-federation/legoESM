@@ -27,112 +27,143 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
+from legoesm.core.field import Field as _Field
+from legoesm.core.field import Field as _Field_fs
+from legoesm.core.precision import cast as _cast
 from legoesm.core.precision import cast_pytree
 from legoesm.core.smooth import validate_smoothing_width
-from legoesm.timestepping.time_filters import asselin_filter
+from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
+from legoesm.grids.halo_latlon import meridional_periodicity, set_meridionally_flat
 from legoesm.grids.latlon import (
     LatLonGrid,
     compute_v_face_coords,
     ensure_geometry,
 )
+from legoesm.grids.latlon import ensure_geometry as _ensure_geometry
+from legoesm.grids.operators_latlon_cgrid import compute_vertex_mask, fold_pivot_half_row
 from legoesm.grids.polar_filter import (
     compute_polar_filter_mask,
     fourier_filter,
     fourier_filter_3d,
 )
-from legoesm.ocean.vertical import (
-    OceanZStarCoordinate,
-    OceanPartialCellCoordinate,
-    compute_layer_thickness,
-    compute_ocean_jacobian,
-    diagnose_w_from_flux_div,
-    flux_form_vertical_tracer_advection,
-    flux_form_vertical_tracer_advection_tvd,
-    flux_form_vertical_tracer_advection_centered,
-    nemo_qco_live_face_geometry_cgrid,
-    nemo_qco_live_face_geometry_from_operands,
-    nemo_qco_live_t_thickness,
-    nemo_qco_card_mesh_operands,
-    nemo_qco_resolved_mesh_operands,
-    nemo_qco_mesh_operands,
-    nemo_up3_vertical_momentum_advection,
-    nemo_wicker_aimp_partition_transport,
-)
-from legoesm.ocean.state import (
-    LatLonCGridOceanState,
-    LatLonCGridOceanConfig,
-    constants_equal,
-)
-from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import nemo_stage_ratio as _nemo_stage_ratio  # noqa: E501
-from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-    latlon_cgrid_ocean_baroclinic_tendencies,
-    compute_frozen_geom_density,
-    nemo_qco_kmm_velocity_cycle,
-    nemo_qco_wzv_operands,
-    nemo_rk3_after_ssh_is_carried,
-    interp_to_v_points,
-    interp_to_v_points_multi,
-    centered_cell_to_uface,
-    upwind_to_u_points,
-    upwind_to_v_points,
-    tvd_to_u_points,
-    tvd_to_v_points,
-)
-from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-    compute_face_masks,
-    compute_face_masks_3d,
-    divergence_cgrid,
-    interp_cell_to_uface,
-    interp_cell_to_vface,
-    min_cell_to_uface,
-    min_cell_to_vface,
-)
+from legoesm.ocean.advection_som import som_advect_tracers
+from legoesm.ocean.conservation import ocean_conservation_fixer, ocean_global_sum
+from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
 from legoesm.ocean.dynamics.barotropic_common import (
     ascending_level_sum,
+    coriolis_at_faces,
     nemo_literal_after_level_reconcile,
     nemo_reference_depth_reciprocal,
     rk3_stage_barotropic_correction,
     validate_after_reconcile,
 )
-from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
-    barotropic_substeps_latlon_cgrid,
-)
 from legoesm.ocean.dynamics.barotropic_implicit_latlon_cgrid import (
     barotropic_implicit_latlon_cgrid,
 )
+from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
+    barotropic_coriolis_een_pre_step,
+    barotropic_substeps_latlon_cgrid,
+    barotropic_substeps_wide_halo_latlon_cgrid,
+    nemo_carried_barotropic_depth_mean,
+    nemo_een_fold_pivot_row,
+    nemo_een_ratio_fold_exchange,
+)
+from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
+    barotropic_depth_average_to_faces as _depth_average_to_faces,
+)
+from legoesm.ocean.dynamics.eta_floor import (
+    clamp_and_redistribute as _clamp_redistribute,
+)
+from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+    biharmonic_scaling_factor,
+    compute_face_masks,
+    compute_face_masks_3d,
+    divergence_cgrid,
+    interp_cell_to_uface,
+    interp_cell_to_vface,
+    interp_u_to_vface_4pt,
+    is_tripolar,
+    min_cell_to_uface,
+    min_cell_to_vface,
+    vector_bilaplacian_cgrid,
+)
+from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+    VALID_AB2_SCOPE,
+    VALID_CORIOLIS_SCHEME,
+    VALID_LATERAL_FRICTION_SCHEME,
+    VALID_LATERAL_VISCOSITY_COEFFICIENT_SOURCE,
+    VALID_LATERAL_VISCOSITY_E3_WEIGHTING,
+    VALID_LATERAL_VISCOSITY_FILE_COASTAL,
+    VALID_LATERAL_VISCOSITY_MASK_LEVELS,
+    VALID_LATERAL_VISCOSITY_OPERATOR,
+    VALID_MOMENTUM_ADVECTION,
+    VALID_MOMENTUM_FLUX_SCHEME,
+    VALID_TRACER_ADVECTION,
+    VALID_VERTICAL_MOMENTUM_SCHEME,
+    VALID_WENO_SMOOTHNESS,
+    centered_cell_to_uface,
+    compute_frozen_geom_density,
+    interp_to_v_points,
+    interp_to_v_points_multi,
+    latlon_cgrid_ocean_baroclinic_tendencies,
+    nemo_bottom_drag_rate_faces,
+    nemo_drg_residual_increment,
+    nemo_dynzdf_drag_rhs,
+    nemo_ice_ocean_top_drag_coeff_faces,
+    nemo_qco_kmm_velocity_cycle,
+    nemo_qco_wzv_operands,
+    nemo_rk3_after_ssh_is_carried,
+    neumann_fill_cgrid,
+    surface_stress_faces,
+    tvd_to_u_points,
+    tvd_to_v_points,
+    upwind_to_u_points,
+    upwind_to_v_points,
+)
+from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+    VALID_TRACER_ADVECTION as _valid_tracer_adv,
+)
+from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import nemo_stage_ratio as _nemo_stage_ratio  # noqa: E501
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     ab2_blend,
     apply_sponge_tracer_relaxation,
     depth_average_to_faces,
     depth_mean,
+    nemo_effective_bottom_drag_r,
+    validate_bottom_drag_scheme,
 )
+from legoesm.ocean.dynamics.swe_rk3 import swe_rk3_stage, swe_rk3_step
+from legoesm.ocean.eos import (
+    VALID_EOS_SCHEMES,
+    compute_buoyancy_frequency_adiabatic,
+    compute_buoyancy_frequency_nemo_bn2,
+    freezing_point,
+    nemo_bn2_depth_ladders,
+    nemo_bn2_live_geometry,
+    nemo_e3w_from_live_gdept,
+    nemo_r3t_rk3_stage1_stretch,
+    nemo_r3t_rk3_stage2_stretch,
+    nemo_r3t_stretch,
+)
+from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
+from legoesm.ocean.eos import make_eos_fn as _make_eos_fn_physics
+from legoesm.ocean.eos import make_eos_fn as _make_mle_eos
+from legoesm.ocean.eos import make_eos_fn as _mk_eos
+from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
 from legoesm.ocean.freshwater import (
     freshwater_eta_tendency,
     net_freshwater_flux,
+    normalize_freshwater_net,
+    normalized_virtual_salt_flux,
+    real_freshwater_dilution_tendencies,
+    real_freshwater_entry,
+    resolve_runoff_spread_arg,
+    runoff_spread_virtual_salt_tendency_3d,
+    virtual_closure_temperature_twin,
     virtual_salt_flux,
 )
-from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
 from legoesm.ocean.physics.combined import make_ocean_physics
-from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
-    compute_eke_step_kappa,
-    compute_geometric_step_kappa,
-    geometric_barotropic_production,
-    compute_realized_gm_skew_conversion,
-    compute_realized_signed_conversions,
-    eke_horizontal_transport,
-    eke_3d_horizontal_transport,
-    eke_3d_vertical_diffusion,
-    gm_redi_tracer_tendency_latlon,
-    validate_redi_coefficient,
-    gm_redi_density_and_jacobian,
-    harmonic_lateral_kediss_eke_source,
-    compute_isoneutral_K33_latlon,
-    nemo_iso_a33_e3w,
-)
-from legoesm.ocean.physics.lateral_mixing.mle_latlon_cgrid import (
-    mle_tracer_tendency_latlon_cgrid,
-)
-from legoesm.ocean.physics.lateral_mixing.eke import eke_apply_local_source, eke_floor
+
 # Public symbol from the blessed shared "_gm_redi_common" module pattern (see
 # tests/test_no_private_cross_imports.py): the SAME Hallberg f_res definition
 # the GM/Redi tracer tendencies apply to kappa_GM, reused for the EKE-budget
@@ -140,8 +171,58 @@ from legoesm.ocean.physics.lateral_mixing.eke import eke_apply_local_source, eke
 from legoesm.ocean.physics.lateral_mixing._gm_redi_common import (
     gm_resolution_factor,
 )
-from legoesm.ocean.advection_som import som_advect_tracers
-from legoesm.ocean.conservation import ocean_conservation_fixer
+from legoesm.ocean.physics.lateral_mixing.eke import eke_apply_local_source, eke_floor
+from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
+    compute_eke_step_kappa,
+    compute_geometric_step_kappa,
+    compute_isoneutral_K33_latlon,
+    compute_realized_gm_skew_conversion,
+    compute_realized_signed_conversions,
+    eke_3d_horizontal_transport,
+    eke_3d_vertical_diffusion,
+    eke_horizontal_transport,
+    geometric_barotropic_production,
+    gm_redi_density_and_jacobian,
+    gm_redi_tracer_tendency_latlon,
+    harmonic_lateral_kediss_eke_source,
+    nemo_iso_a33_e3w,
+    validate_redi_coefficient,
+)
+from legoesm.ocean.physics.lateral_mixing.mle_latlon_cgrid import (
+    mle_tracer_tendency_latlon_cgrid,
+)
+from legoesm.ocean.state import (
+    LatLonCGridOceanConfig,
+    LatLonCGridOceanState,
+    constants_equal,
+)
+from legoesm.ocean.vertical import (
+    VALID_ZAD_BOTTOM_FACE_MASK,
+    OceanPartialCellCoordinate,
+    OceanZStarCoordinate,
+    adaptive_implicit_vertical_momentum_advection,
+    compute_layer_thickness,
+    compute_ocean_jacobian,
+    diagnose_w_from_flux_div,
+    extrapolate_below_seafloor,
+    flux_form_vertical_tracer_advection,
+    flux_form_vertical_tracer_advection_centered,
+    flux_form_vertical_tracer_advection_tvd,
+    nemo_ldf_reference_e3f,
+    nemo_qco_card_mesh_operands,
+    nemo_qco_live_face_geometry_cgrid,
+    nemo_qco_live_face_geometry_from_operands,
+    nemo_qco_live_t_thickness,
+    nemo_qco_live_vorticity_e3f_cgrid,
+    nemo_qco_mesh_operands,
+    nemo_qco_resolved_mesh_operands,
+    nemo_up3_vertical_momentum_advection,
+    nemo_wicker_aimp_partition_transport,
+)
+from legoesm.timestepping.time_filters import asselin_filter
+
+from legoesm import constants
+from legoesm import constants as _consts
 
 
 # ---------------------------------------------------------------------------
@@ -508,7 +589,6 @@ def add_bolus_to_advecting_flux(bolus, mass_flux_u, mass_flux_v,
     the surface + floor ⇒ column-integrated transport divergence = 0), so the z*
     sigma correction contributes nothing (deta/dt_bolus = 0).
     """
-    from legoesm.grids.latlon import ensure_geometry as _ensure_geometry
     u_eiv, v_eiv, _w_eiv = bolus              # [m^3/s], cell-indexed E/N faces
     geom = _ensure_geometry(grid)
     # u/v-face metrics = the SAME e2u/e1v the ψ streamfunction used, so
@@ -673,9 +753,6 @@ def _compute_advection_flux_div(
     # active_3d / mass_flux gating discards.  (If a future caller passes a mask
     # that modifies a wet cell, this invariant must be revisited.)
     if recon_fill_mask is not None:
-        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-            neumann_fill_cgrid,
-        )
         tr = neumann_fill_cgrid(tr, recon_fill_mask, grid=grid)
         # Same wall fill for the BEFORE base so its upwind flux + bounds see the
         # identical flat wall extension (dead cells only ⇒ wet columns intact).
@@ -809,7 +886,6 @@ def _compute_advection_flux_div(
         div_hut = divergence_cgrid(tracer_flux_u, tracer_flux_v, grid)
         vert_flux_div = flux_form_vertical_tracer_advection_centered(tr, w_baro)
     elif tracer_advection in ("tvd", "superbee", "upwind"):
-        from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
         if tracer_advection in ("tvd", "superbee"):
             limiter_fn = resolve_tvd_limiter(tracer_advection)
             tr_u = tvd_to_u_points(tr, mass_flux_u, limiter_fn=limiter_fn)
@@ -1040,9 +1116,6 @@ def compute_advection_flux_div_pair(
     # full per-level (…,nlev) mask that must be re-stacked to (…,2*nlev).
     trs_h = jnp.concatenate([tr_a, tr_b], axis=-1)
     if recon_fill_mask is not None:
-        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-            neumann_fill_cgrid,
-        )
         mask_h = recon_fill_mask
         if mask_h.ndim == trs_h.ndim and mask_h.shape[-1] == nlev:
             mask_h = jnp.concatenate([mask_h, mask_h], axis=-1)
@@ -1052,7 +1125,6 @@ def compute_advection_flux_div_pair(
     mfv2 = jnp.concatenate([mass_flux_v, mass_flux_v], axis=-1)
 
     if tracer_advection in ("tvd", "superbee"):
-        from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
         limiter_fn = resolve_tvd_limiter(tracer_advection)
         tr_u2 = tvd_to_u_points(trs, mfu2, limiter_fn=limiter_fn)
         tr_v2 = tvd_to_v_points(trs, mfv2, grid=grid, limiter_fn=limiter_fn)
@@ -1067,7 +1139,6 @@ def compute_advection_flux_div_pair(
     div_a, div_b = div2[..., :nlev], div2[..., nlev:]
 
     if tracer_advection in ("tvd", "superbee"):
-        from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
         _lim = resolve_tvd_limiter(tracer_advection)
         vert_a = flux_form_vertical_tracer_advection_tvd(
             tr_a, w_baro, h_k_old, dt, limiter_fn=_lim)
@@ -3225,7 +3296,6 @@ def _forward_backward_coriolis_3d(
     v_prime = (v - V_bar[..., jnp.newaxis]) * v_mask_3d
 
     # --- Coriolis parameter at face points (#517: shared fold-safe helper) ---
-    from legoesm.ocean.dynamics.barotropic_common import coriolis_at_faces
     f_u, f_v = coriolis_at_faces(grid, u.dtype)  # (n_lat, n_lon+1), (n_lat+1, n_lon)
 
     # Average u' to v-points (Sadourny 4-point average) via the
@@ -3234,9 +3304,6 @@ def _forward_backward_coriolis_3d(
     # interior-then-pad_ns_vector_u refill (one face row off at a cut).
     # Wall BC at physical poles; fold (sign*perm) on tripolar — serial
     # bit-identical.
-    from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-        interp_u_to_vface_4pt,
-    )
 
     # dt times the Coriolis acceleration of u' (from v') and minus that of v'
     # (from u'), so that u' + du(v') and v' - dv(u') are the updates.
@@ -3972,16 +4039,12 @@ class LatLonCGridOceanModel:
         # before building the rest state (partial-cell steps rebuild masks from
         # ``z_coord.is_active`` and so honour the flag regardless; non-partial-cell
         # paths consume the stored mask and need the pre-set).
-        from legoesm.grids.halo_latlon import set_meridionally_flat
         set_meridionally_flat(bool(getattr(self.config, "meridionally_flat", False)))
         # Wide-halo barotropic refuses tripolar folds — fail at construction
         # with the config knob named, not at the first traced step deep in
         # widen_cgrid_geometry_band (codex: CLI accepted a tripole + wide
         # combination that only failed mid-run).
         if self.config.barotropic.barotropic_wide_halo:
-            from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-                is_tripolar,
-            )
             if is_tripolar(self.grid):
                 raise ValueError(
                     "barotropic_wide_halo=True is not supported on tripolar "
@@ -3996,7 +4059,6 @@ class LatLonCGridOceanModel:
             validate_redi_coefficient(_gm)
         if (_gm is not None and getattr(_gm, "eke", None) is not None
                 and _gm.eke.closure == "geometric"):
-            from legoesm.ocean.dynamics.latlon_cgrid_operators import is_tripolar
             if is_tripolar(self.grid):
                 raise ValueError(
                     "EKEConfig.closure='geometric' is not supported on "
@@ -4110,7 +4172,6 @@ class LatLonCGridOceanModel:
                 physics_for_combined = physics_for_combined._replace(
                     vertical_mixing=physics_for_combined.vertical_mixing
                     ._replace(scheme="none"))
-            from legoesm.ocean.eos import make_eos_fn as _make_eos_fn_physics
             self._physics_fn = make_ocean_physics(
                 physics_for_combined,
                 apply_vertical_diffusion=not self.config.implicit_vertical_mixing,
@@ -4192,7 +4253,6 @@ class LatLonCGridOceanModel:
                 "different mask (replace_land_mask is a construction-"
                 "stage tool)."
             )
-        from legoesm.grids.operators_latlon_cgrid import compute_vertex_mask
 
         self._vertex_mask = compute_vertex_mask(m, grid=self.grid)
         self._vertex_mask_src = m
@@ -4775,7 +4835,6 @@ class LatLonCGridOceanModel:
         # the valid set is never duplicated. A linear EOS leaves eos_linear=None
         # -> make_eos_fn supplies LinearEOSConfig() defaults (documented), so no
         # eos/eos_linear coupling error is raised for that case.
-        from legoesm.ocean.eos import VALID_EOS_SCHEMES
         if config.eos not in VALID_EOS_SCHEMES:
             raise ValueError(
                 f"eos must be one of {sorted(VALID_EOS_SCHEMES)}, "
@@ -4855,20 +4914,6 @@ class LatLonCGridOceanModel:
         # Fail-fast momentum-advection dispatch validation (was a silent
         # fallthrough to vector-invariant for any unknown literal). Single
         # source: VALID_MOMENTUM_ADVECTION in ocean_pe_latlon_cgrid.
-        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-            VALID_MOMENTUM_ADVECTION,
-            VALID_TRACER_ADVECTION,
-            VALID_MOMENTUM_FLUX_SCHEME,
-            VALID_VERTICAL_MOMENTUM_SCHEME,
-            VALID_LATERAL_VISCOSITY_OPERATOR,
-            VALID_LATERAL_VISCOSITY_E3_WEIGHTING,
-            VALID_LATERAL_VISCOSITY_COEFFICIENT_SOURCE,
-            VALID_LATERAL_VISCOSITY_FILE_COASTAL,
-            VALID_CORIOLIS_SCHEME,
-            VALID_AB2_SCOPE,
-            VALID_WENO_SMOOTHNESS,
-            VALID_LATERAL_FRICTION_SCHEME,
-        )
         if config.momentum_advection not in VALID_MOMENTUM_ADVECTION:
             raise ValueError(
                 f"momentum_advection must be one of "
@@ -4936,8 +4981,6 @@ class LatLonCGridOceanModel:
                 f"got {config.lateral_viscosity_operator!r}",
             )
         # #1455: e3-weighting selector for the "nemo_div_curl" operator only.
-        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-            VALID_LATERAL_VISCOSITY_MASK_LEVELS)
         _mlev = getattr(config, "lateral_viscosity_mask_levels", "per_level")
         if _mlev not in VALID_LATERAL_VISCOSITY_MASK_LEVELS:
             raise ValueError(
@@ -5035,7 +5078,6 @@ class LatLonCGridOceanModel:
         # nemo_advective_vertical_momentum_advection (only consumed under
         # vertical_momentum_scheme="nemo_advective"; validated unconditionally
         # here so a typo on ANY recipe fails fast at config construction).
-        from legoesm.ocean.vertical import VALID_ZAD_BOTTOM_FACE_MASK
         _zad_mask_mode = getattr(config, "zad_bottom_face_mask", "min_rule")
         if _zad_mask_mode not in VALID_ZAD_BOTTOM_FACE_MASK:
             raise ValueError(
@@ -5464,9 +5506,6 @@ class LatLonCGridOceanModel:
                 stacklevel=3)
         # Single source: VALID_TRACER_ADVECTION mirrors the flux-form tendency
         # dispatch (its else-raise) plus the SOM special case handled in step().
-        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-            VALID_TRACER_ADVECTION as _valid_tracer_adv,
-        )
         if config.tracer_advection not in _valid_tracer_adv:
             raise ValueError(
                 f"tracer_advection must be one of {sorted(_valid_tracer_adv)}, "
@@ -7090,10 +7129,6 @@ class LatLonCGridOceanModel:
                     else _nemo_ws_qco_stage_faces(
                         state.eta.data, _ws_h_ref, _ws_u_live_mask,
                         _ws_v_live_mask, _grid, z_coord=_zc)[:2])
-                from legoesm.ocean.vertical import (
-                    nemo_ldf_reference_e3f,
-                    nemo_qco_live_vorticity_e3f_cgrid,
-                )
                 _ws_t_live_mask = getattr(_zc, "is_active", None)
                 if _ws_t_live_mask is None:
                     _ws_t_live_mask = jnp.broadcast_to(
@@ -7450,10 +7485,6 @@ class LatLonCGridOceanModel:
             # its depth mean — add tau/(rho0 H) here so the barotropic mode
             # keeps the wind forcing (sign: ocean-reaction, same helper as
             # the deposition; zero when the forcing carries no stress).
-            from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                surface_stress_faces,
-            )
-            from legoesm.ocean.vertical import compute_ocean_jacobian
             _J_fs = compute_ocean_jacobian(
                 state.eta.data, state.H_bathy.data, _zc)
             _sfx = (surface_stress_faces(
@@ -7488,9 +7519,6 @@ class LatLonCGridOceanModel:
                         raise ValueError(
                             "barotropic_wind_nemo_stored_depth requires "
                             "momentum_time_integrator='rk3_ws'")
-                    from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
-                        nemo_een_ratio_fold_exchange,
-                    )
                     _r1u, _r1v = _nemo_ws_qco_stage_faces(
                         state.eta.data, _ws_h_ref, _ws_u_live_mask,
                         _ws_v_live_mask, _grid, z_coord=_zc,
@@ -7593,9 +7621,6 @@ class LatLonCGridOceanModel:
             r1u = nemo_source_round(1.0 / H_u_pre)
             r1v = nemo_source_round(1.0 / H_v_pre)
             if getattr(_cfg_b, "barotropic_wind_nemo_stored_depth", False):
-                from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
-                    nemo_een_ratio_fold_exchange,
-                )
                 _r1u, _r1v = _nemo_ws_qco_stage_faces(
                     state.eta.data, _ws_h_ref, _ws_u_live_mask,
                     _ws_v_live_mask, _grid, z_coord=_zc,
@@ -7614,10 +7639,6 @@ class LatLonCGridOceanModel:
             # depth mean), pu_RHSi += (r1_hu_0/(1+r3u)) * r1_2*(rCdU_bot pair)
             # * zu_i, rCdU_bot = -(rn_Cd0*ssmask)*rn_Uc0 <= 0 (zdfdrg.f90:276).
             # No mask multiply here; the top residual below applies it.
-            from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                nemo_bottom_drag_rate_faces, nemo_drg_residual_increment,
-                nemo_ice_ocean_top_drag_coeff_faces,
-            )
             _, _, _isb_u, _isb_v, _r_t = nemo_bottom_drag_rate_faces(
                 state.u.data, state.v.data, h_k_pre, _zc, _cfg_b, _grid,
                 return_cell_rate=True)
@@ -7633,9 +7654,6 @@ class LatLonCGridOceanModel:
                 _bot_r1_hv, _bot_cdu_v,
                 jnp.sum(state.v.data * _isb_v, axis=-1), state.vv_b.data))
         elif getattr(_cfg_b, "barotropic_drag_substep", False):
-            from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                nemo_bottom_drag_rate_faces,
-            )
             _centred_drag = (
                 getattr(_cfg_b, "barotropic_forcing_centred", False)
                 and getattr(state, "u_before", None) is not None
@@ -7674,9 +7692,6 @@ class LatLonCGridOceanModel:
                 and not self._nemo_ws_test_hooks.omit_ice_top_drag_residual):
             # dyn_drg_init.f90:1468-1488, ln_bt_fw=T: use the NOW top-cell
             # baroclinic residual and the carried NOW barotropic velocity.
-            from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                nemo_drg_residual_increment, nemo_ice_ocean_top_drag_coeff_faces,
-            )
             _top_cdu_u, _top_cdu_v, _, _, _ = nemo_ice_ocean_top_drag_coeff_faces(
                 _top_drag_rCdu, _grid, dtype=F_slow_u.dtype)
             if state.uu_b is None or state.vv_b is None:
@@ -7733,9 +7748,6 @@ class LatLonCGridOceanModel:
         # MOM6/HIM BIHARMONIC_BAROTROPIC analog.  No-op at default
         # ``B_h_barotropic = 0`` (bit-exact backward compat).
         if getattr(_cfg_b.lateral_viscosity, "B_h_barotropic", 0.0) > 0.0:
-            from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-                vector_bilaplacian_cgrid, biharmonic_scaling_factor,
-            )
             U_bar = jnp.sum(state.u.data * h_u_pre, axis=-1) / H_u_pre
             V_bar = jnp.sum(state.v.data * h_v_pre, axis=-1) / H_v_pre
             U_bar = U_bar * state.u_mask.data
@@ -8007,10 +8019,6 @@ class LatLonCGridOceanModel:
                 _stage_ldf_thickness = None
                 if (not skip_ldf and _ws_uses_nemo_ldf_e3
                         and stage_face_thickness is not None):
-                    from legoesm.ocean.vertical import (
-                        nemo_ldf_reference_e3f,
-                        nemo_qco_live_vorticity_e3f_cgrid,
-                    )
                     # Same consumer-local reference as the stage-1 call above
                     # (dynldf_lev.f90:123); the stage only moves r3f.
                     _stage_ldf_thickness = (
@@ -8255,7 +8263,6 @@ class LatLonCGridOceanModel:
                 # took a RANK-LOCAL mean off the GLOBAL grid.area_T, which both
                 # shape-mismatches the injected band grid under lat SPMD and
                 # would subtract a per-band mean.
-                from legoesm.ocean.freshwater import normalize_freshwater_net
                 _g_eta = _grid if _grid is not None else self.grid
                 # RESTORING IS EXCLUDED FROM THE NORMALIZATION (codex round 2
                 # RED).  The flag exists to remove the CORE-II P-E+R imbalance,
@@ -8425,9 +8432,6 @@ class LatLonCGridOceanModel:
                     # barotropic_een_seed="nemo_kmm" (the legacy "window_start"
                     # builds them from the Nbb seed thickness under the MLF
                     # before-level seed — an operator mismatch NEMO doesn't have).
-                    from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
-                        barotropic_coriolis_een_pre_step, nemo_een_fold_pivot_row,
-                    )
                     _min_wc = jnp.asarray(
                         _cfg_b.min_water_column_m, dtype=F_slow_u.dtype)
                     _een_eval = getattr(
@@ -8436,9 +8440,6 @@ class LatLonCGridOceanModel:
                     _bt_pv_scheme = (
                         "ene" if _bt_cor_split in ("ene", "ene_metric")
                         else "een")
-                    from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
-                        nemo_carried_barotropic_depth_mean,
-                    )
                     # The SAME selector the window seed uses: a card that
                     # selects NEMO's carried external mode and carries no
                     # pair (or half a pair) RAISES rather than falling back
@@ -8516,12 +8517,6 @@ class LatLonCGridOceanModel:
                     }
                     _add_bt_cor = True
                 else:
-                    from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-                        interp_u_to_vface_4pt,
-                    )
-                    from legoesm.ocean.dynamics.barotropic_common import (
-                        coriolis_at_faces,
-                    )
                     _f_u2, _f_v2 = coriolis_at_faces(_grid, F_slow_u.dtype)
                     _u_pre3, _v_pre3 = state.u.data, state.v.data
                     _U_pre = (jnp.sum(_u_pre3 * h_u_pre, axis=-1)
@@ -8542,9 +8537,6 @@ class LatLonCGridOceanModel:
                 # audit item 3).  Static config gate — serial results are
                 # value-identical; parity gated in
                 # tests/ocean/unit/test_barotropic_wide_halo.py.
-                from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
-                    barotropic_substeps_wide_halo_latlon_cgrid,
-                )
                 if _barotropic_before_state is not None:
                     raise NotImplementedError(
                         "the MLF before-level barotropic seed is not wired into "
@@ -9135,11 +9127,6 @@ class LatLonCGridOceanModel:
             _qu_13, _qv_13 = _qco_ratios(_eta_live_one_third, 1)
             _qu_12, _qv_12 = _qco_ratios(_eta_live_one_half, 2)
             _qu_aa, _qv_aa = _qco_ratios(state_new.eta.data)
-            from legoesm.ocean.eos import (
-                nemo_r3t_rk3_stage1_stretch,
-                nemo_r3t_rk3_stage2_stretch,
-                nemo_r3t_stretch,
-            )
 
             def _qco_t_ratio(eta_stage):
                 return nemo_r3t_stretch(
@@ -10218,8 +10205,6 @@ class LatLonCGridOceanModel:
         # the ``target_mass - actual_mass`` subtraction does not lose
         # the entire signal to catastrophic cancellation.
         if _cfg_b.fix_eta_drift:
-            from legoesm.ocean.conservation import ocean_global_sum
-            from legoesm.core.precision import cast as _cast
 
             _M = "ocean_diagnostics"
             mask_eta = state.land_mask.data
@@ -10268,9 +10253,6 @@ class LatLonCGridOceanModel:
             # solvers use, so a hard-floored cell does not silently
             # break the volume guarantee we just enforced.
             if _cfg_b.min_water_column_m is not None:
-                from legoesm.ocean.dynamics.eta_floor import (
-                    clamp_and_redistribute as _clamp_redistribute,
-                )
                 eta_floor = (
                     jnp.asarray(
                         _cfg_b.min_water_column_m,
@@ -10619,9 +10601,6 @@ class LatLonCGridOceanModel:
                 and getattr(_cfg_b, "momentum_time_integrator", "euler")
                 != "rk3_ws"
                 and _pflow is None):
-            from legoesm.ocean.vertical import (
-                adaptive_implicit_vertical_momentum_advection,
-            )
             # w_baro at cell centers -> momentum faces (fold-aware for v).
             w_u_half = interp_cell_to_uface(w_baro)            # (lat, lon+1, nlev+1)
             w_v_half = interp_cell_to_vface(w_baro, _grid)  # (lat+1, lon, nlev+1)
@@ -10949,7 +10928,6 @@ class LatLonCGridOceanModel:
                     state.eta_before.data
                     if _use_mlf_before and state.eta_before is not None
                     else state.eta.data)
-                from legoesm.ocean.eos import nemo_r3t_stretch
                 _gm_native_prd_J = nemo_r3t_stretch(
                     _zc, _eta_slope, state_new.H_bathy.data)
                 _gm_native_prd_TS = (
@@ -11236,7 +11214,6 @@ class LatLonCGridOceanModel:
             # tracer state, adds only pFu/pFv, and the shared WZV statement
             # rebuilds pFw before stage-3 FCT.  nn_conv=0 on ORCA2, so rn2 is
             # not an operand; provide the correctly shaped inert value.
-            from legoesm.ocean.eos import make_eos_fn as _make_mle_eos
             _mle_eos = _make_mle_eos(
                 eos=_cfg_b.eos,
                 eos_linear=_cfg_b.eos_linear,
@@ -11341,7 +11318,6 @@ class LatLonCGridOceanModel:
             # zero-filled Fields on state_new so the output pytree
             # always matches the input (same pattern as SOM moments).
             if _tti == "ab2" and state.T_flux_div_prev is None:
-                from legoesm.core.field import Field as _Field
                 _dims_fd = ("lat", "lon", "level")
                 _zero_fd = jnp.zeros_like(T_mid)
                 state_new = state_new._replace(
@@ -11824,7 +11800,6 @@ class LatLonCGridOceanModel:
             # vanish), keeping the carry pytree scan-stable; the consumption
             # branch above never reads it while the lever is on.
             if _tti == "ab2":
-                from legoesm.core.field import Field as _Field
                 _dims_fd = ("lat", "lon", "level")
                 state_new = state_new._replace(
                     T_flux_div_prev=_Field(
@@ -11844,7 +11819,6 @@ class LatLonCGridOceanModel:
         # under the supported ab2_scope="total" path du_diss is None and there is
         # nothing extra to fold).
         if getattr(_cfg_b.barotropic, "barotropic_slow_forcing_ab2", False):
-            from legoesm.core.field import Field as _Field_fs
             # Prescribed-flow lever: store ZEROS (pytree structure unchanged —
             # still Field→Field across scan iterations).  The barotropic solve
             # is discarded under the lever, so carrying its slow-forcing
@@ -11962,7 +11936,6 @@ class LatLonCGridOceanModel:
                 _S_fw = state_new.S.data[..., 0].astype(_S_dtype)
             else:
                 _S_fw = _cfg_b.S_ref
-            from legoesm.ocean.freshwater import resolve_runoff_spread_arg
             _spread_arg = resolve_runoff_spread_arg(_cfg_b)
             if _spread_arg is not None:
                 # NEMO-style runoff depth spreading (rn_dep_max): the runoff
@@ -11974,9 +11947,6 @@ class LatLonCGridOceanModel:
                 # -> legacy path untraced.  The map/scalar selection +
                 # mutual-exclusion guard is shared with the MPAS Voronoi core
                 # via resolve_runoff_spread_arg (no per-grid copy-paste).
-                from legoesm.ocean.freshwater import (
-                    runoff_spread_virtual_salt_tendency_3d,
-                )
                 dS_fw_3d = runoff_spread_virtual_salt_tendency_3d(
                     freshwater, _S_fw, h_k_new, _cfg_b.rho_0,
                     mask,
@@ -11991,7 +11961,6 @@ class LatLonCGridOceanModel:
                 # Global-salt-conserving virtual salt: remove the area-mean of the
                 # net freshwater (the OMIP correction) so an unbalanced ∮(P-E+R)
                 # does not drift mean salinity.  Shared with the MPAS path.
-                from legoesm.ocean.freshwater import normalized_virtual_salt_flux
                 dS_fw = normalized_virtual_salt_flux(
                     freshwater, _S_fw, dz_0, _cfg_b.rho_0,
                     _grid.area, mask,
@@ -12014,7 +11983,6 @@ class LatLonCGridOceanModel:
             # Temperature twin (2026-09-05): the surface heat flux already
             # carries the rain/evap/restoring heat content, so dilute T by
             # the same water (NEMO linear-free-surface trasbc emp*sst term).
-            from legoesm.ocean.freshwater import virtual_closure_temperature_twin
             _dT_twin = virtual_closure_temperature_twin(
                 freshwater, state_new.T.data[..., 0], dz_0, _cfg_b.rho_0, mask)
             state_new = state_new._replace(
@@ -12033,11 +12001,6 @@ class LatLonCGridOceanModel:
             # emp*sss salt term).  Same NOW rate as the eta channel
             # (normalised, restoring included); the ice SALT flux stays on
             # surface_forcing.salt_flux.  Shared helper (MPAS core too).
-            from legoesm.ocean.freshwater import (
-                real_freshwater_dilution_tendencies,
-                real_freshwater_entry,
-                resolve_runoff_spread_arg,
-            )
             _S_dtype = state_new.S.data.dtype
             # NEMO sbc_rnf_div: river water enters every level down to
             # h_rnf (same depth map the virtual closure spreads over); the
@@ -12728,10 +12691,6 @@ class LatLonCGridOceanModel:
         _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = self.grid if grid is None else grid  # SPMD band override
-        from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
-            barotropic_depth_average_to_faces as _depth_average_to_faces,
-        )
-        from legoesm.ocean.vertical import compute_layer_thickness
         h_k = compute_layer_thickness(
             jnp.zeros_like(st.eta.data), st.H_bathy.data, _zc,
             min_water_column_m=_cfg_b.min_water_column_m,
@@ -12943,10 +12902,6 @@ class LatLonCGridOceanModel:
                 "vertical_mixing.tke.bottom_tke_bc=True requires a "
                 "partial-cell z-coordinate (bottom_level) — the flat-bottom "
                 "case is not covered.")
-        from legoesm import constants
-        from legoesm.ocean.dynamics.ocean_tendency_common import (
-            nemo_effective_bottom_drag_r, validate_bottom_drag_scheme,
-        )
         _scheme = validate_bottom_drag_scheme(
             str(getattr(_cfg_b.bottom_drag, "bottom_drag_scheme",
                         "legacy")))
@@ -13016,9 +12971,6 @@ class LatLonCGridOceanModel:
         # canonical `compute_face_masks_3d` (rather than re-deriving the
         # geometry) also inherits its seam-wall and meridional-periodicity
         # exclusions, which a hand-rolled tmask product would silently drop.
-        from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-            compute_face_masks_3d,
-        )
         um3, vm3 = compute_face_masks_3d(_zc.is_active, _grid)
         um3 = um3.astype(h_k.dtype)
         vm3 = vm3.astype(h_k.dtype)
@@ -13126,7 +13078,6 @@ class LatLonCGridOceanModel:
                 "all present for a restart/continued state or all None for "
                 "a true cold start")
 
-        from legoesm.core.field import Field
         lm = state.land_mask.data
         nlev = state.T.data.shape[-1]
         dtype = state.T.data.dtype
@@ -13217,15 +13168,7 @@ class LatLonCGridOceanModel:
                 "a carried step-entry N2 bundle requires slope/TKE "
                 f"n2_mode='nemo_bn2', got {_n2_mode!r}")
 
-        from legoesm.ocean.eos import (
-            compute_buoyancy_frequency_nemo_bn2,
-            nemo_bn2_depth_ladders,
-            nemo_bn2_live_geometry,
-            nemo_e3w_from_live_gdept,
-            nemo_r3t_stretch,
-        )
         from legoesm.ocean.physics.vertical_mixing.tke import TKEEntryN2Bundle
-        from legoesm.ocean.vertical import extrapolate_below_seafloor
 
         _bn2_tracers = self._nemo_ws_test_hooks.bn2_tracer_override
         if _bn2_tracers is None:
@@ -13373,7 +13316,6 @@ class LatLonCGridOceanModel:
         _u_now = state.u.data if u_now is None else u_now
         _v_now = state.v.data if v_now is None else v_now
         _eta_now = state.eta.data if eta_now is None else eta_now
-        from legoesm.ocean.vertical import compute_ocean_jacobian
         J = compute_ocean_jacobian(_eta_now, state.H_bathy.data, _zc)
         dz_half = jnp.broadcast_to(
             _zc.dz_half_ref * J[..., jnp.newaxis],
@@ -13420,9 +13362,6 @@ class LatLonCGridOceanModel:
             _v_before = state.v_before.data
         else:
             _u_before, _v_before = _u_now, _v_now
-        from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-            compute_face_masks_3d,
-        )
         from legoesm.ocean.physics.vertical_mixing._shared import (
             avm_weighted_shear_production,
         )
@@ -13838,7 +13777,6 @@ class LatLonCGridOceanModel:
         _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         from legoesm.ocean.physics.vertical_mixing import build_dz_half
-        from legoesm.ocean.vertical import compute_ocean_jacobian
 
         _grid = grid if grid is not None else self.grid
         dtype = T_mid.dtype
@@ -14242,11 +14180,6 @@ class LatLonCGridOceanModel:
             implicit_vertical_diffusion_ocean_batched, build_dz_half,
             compute_vertical_K_profiles, nemo_e3w_kmm,
         )
-        from legoesm.ocean.eos import nemo_r3t_stretch
-        from legoesm.ocean.vertical import compute_ocean_jacobian
-        from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-            interp_cell_to_uface,
-        )
 
         # MED-2 (codex batch2 BLOCKER): the latitude-dependent constant
         # background must come from the fallback recompute below.  A surfaced
@@ -14370,7 +14303,6 @@ class LatLonCGridOceanModel:
                 from legoesm.ocean.physics.vertical_mixing.k_profiles import (
                     iwm_K_profile,
                 )
-                from legoesm.ocean.eos import make_eos_fn as _mk_eos
                 _K_iwm = iwm_K_profile(
                     state, _zc, _cfg_b.physics,
                     _phys_cfg.vertical_mixing.iwm,
@@ -14434,7 +14366,6 @@ class LatLonCGridOceanModel:
             # legacy behaviour bit-identical.  Reference density as the
             # dynamics builds it: rho0=config.rho_0 only on the
             # geometric-depth path (#2243).
-            from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
             _vmix_eos_fn = _make_eos_fn(
                 eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
                 eos_nemo_seos=getattr(_cfg_b, "eos_nemo_seos", None),
@@ -14724,7 +14655,6 @@ class LatLonCGridOceanModel:
                     _cfg_b, "rk3_stage3_tracer_nemo_stored_thickness", False)):
                 # trazdf.f90:231-232: e3w(Kmm) on stage 2's stored
                 # r3t(Kmm) (stprk3_stg.f90:215), not the mean sea level's.
-                from legoesm.ocean.eos import nemo_r3t_rk3_stage1_stretch
                 _tracer_stretch_now = nemo_r3t_rk3_stage1_stretch(
                     _zc, *nemo_zdf_stage_pair[1:], state.H_bathy.data,
                     half=True)
@@ -14809,7 +14739,6 @@ class LatLonCGridOceanModel:
                 from legoesm.ocean.physics.vertical_mixing.k_profiles import (
                     ddm_K_profile,
                 )
-                from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
                 _avt_ddm, _avs_ddm = ddm_K_profile(
                     state, _zc, _cfg_b.physics, _ddm_cfg,
                     eos_fn=_mk_eos_ddm(eos=_cfg_b.eos,
@@ -14880,9 +14809,6 @@ class LatLonCGridOceanModel:
             # redistribution — no explicit per-step surface kick. The
             # depth-mean this adds is re-imposed to the barotropic solution
             # by nemo_stage_mean_imposition (validated at init).
-            from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                surface_stress_faces,
-            )
             _sfx = surface_stress_faces(
                 surface_forcing, state.u.data.dtype, _zc, J_cell,
                 _grid, nemo_fold_vector_sign=getattr(
@@ -15159,9 +15085,6 @@ class LatLonCGridOceanModel:
         extra_diag_u = 0.0
         extra_diag_v = 0.0
         if do_momentum and getattr(_cfg_b, "zdf_drag_in_matrix", False):
-            from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                nemo_bottom_drag_rate_faces,
-            )
             # TIME LEVEL of rCdU_bot (#1455 sibling).  NEMO computes the
             # coefficient ONCE per step in zdf_phy from uu(:,:,:,Kmm)
             # (zdfdrg.F90:174-181) and ``dyn_zdf`` only ``USE zdfdrg``
@@ -15290,9 +15213,6 @@ class LatLonCGridOceanModel:
                     # G7: dynzdf.f90:166-169 as written, the same statement
                     # form as the top term below: ((zDt_2*pair)*uu_b)/e3u,
                     # pair = rCdU_bot(ji+1)+rCdU_bot(ji), rCdU_bot <= 0.
-                    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                        nemo_dynzdf_drag_rhs, nemo_ice_ocean_top_drag_coeff_faces,
-                    )
                     _r_t_bot = nemo_bottom_drag_rate_faces(
                         _u_drg, _v_drg, dz_cell, _zc, _cfg_b, _grid,
                         return_cell_rate=True)[4]
@@ -15330,9 +15250,6 @@ class LatLonCGridOceanModel:
                 and not self._nemo_ws_test_hooks.omit_ice_top_drag_zdf):
             # dynzdf.f90:171-178,308-312,476-480.  With no cavity miku/mikv
             # are the first wet level, and rCdU_top is SI3's recorded field.
-            from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-                nemo_dynzdf_drag_rhs, nemo_ice_ocean_top_drag_coeff_faces,
-            )
             _, _, _top_sum_u, _top_sum_v, _ = nemo_ice_ocean_top_drag_coeff_faces(
                 _top_drag_rCdu, _grid, dtype=state.u.data.dtype)
             _top_e3u, _top_e3v = _nemo_dynzdf_drag_face_thickness(
@@ -15662,9 +15579,6 @@ class LatLonCGridOceanModel:
         # the implicit surface forcing (surf_densityf → diag_P_diss_v),
         # and run ONE backward-Euler TKE step with dt = dt_mom.
         if _post_mixing and do_tracers and _tke_ctx is not None:
-            from legoesm.ocean.eos import (
-                compute_buoyancy_frequency_adiabatic,
-            )
             from legoesm.ocean.physics.vertical_mixing.tke import (
                 compute_surface_buoyancy_P_diss_v, tke_integrate_post_mixing,
             )
@@ -15674,7 +15588,6 @@ class LatLonCGridOceanModel:
                 # Same sub-seafloor guard the phase-1 N² used (k_profiles):
                 # extend the deepest ACTIVE T/S downward so the seafloor
                 # interface reads neutral, not the T=S=0 rock fill.
-                from legoesm.ocean.vertical import extrapolate_below_seafloor
                 T_n2 = extrapolate_below_seafloor(T_n2, _zc)
                 S_n2 = extrapolate_below_seafloor(S_n2, _zc)
             # Veros recomputes Nsqr[taup1] at the STATIC reference pressures
@@ -15751,7 +15664,6 @@ class LatLonCGridOceanModel:
             S=state.S.replace(data=S_new),
         )
         if _tke_coeff_new is not None:
-            from legoesm.core.field import Field
             state_out = state_out._replace(
                 tke_avm=Field(data=_tke_coeff_new.K_M, name="tke_avm",
                               dims=("lat", "lon", "level"), units="m^2/s"),
@@ -16161,7 +16073,6 @@ class LatLonCGridOceanModel:
             # then swaps it into Nbb after stage 3 (compiled stprk3.f90:
             # 204-210,278-284,360-366). Preserve those boundaries through the
             # certified JIT stage kernel.
-            from legoesm.ocean.dynamics.swe_rk3 import swe_rk3_step
             return swe_rk3_step(
                 state, dt, surface_forcing, self.grid, self.z_coord,
                 self.config, stage_runner=self.replay_swe_rk3_stage)
@@ -16192,7 +16103,6 @@ class LatLonCGridOceanModel:
         if stage != 1 and before_entry is None:
             raise ValueError(
                 "SWE RK3 stages 2 and 3 require the whole-step before entry")
-        from legoesm.ocean.dynamics.swe_rk3 import swe_rk3_stage
         return swe_rk3_stage(
             entry, entry if before_entry is None else before_entry,
             dt, stage, self.grid, self.z_coord,
@@ -16260,7 +16170,6 @@ class LatLonCGridOceanModel:
                     _nemo_stage1_zad_eta_after_override)):
                 raise ValueError(
                     "SWE RK3 accepts only its grid-native surface stress input")
-            from legoesm.ocean.dynamics.swe_rk3 import swe_rk3_step
             return swe_rk3_step(
                 state, dt, surface_forcing, self.grid, self.z_coord, self.config)
         if self._nemo_ws_test_hooks.expose_barotropic_substeps:
@@ -16616,8 +16525,6 @@ class LatLonCGridOceanModel:
         if self.config.freezing.scheme == "constant":
             floor_c = self.config.freeze_floor_temp_c
         else:
-            from legoesm import constants as _consts
-            from legoesm.ocean.eos import freezing_point
             S_sfc = state.S.data[..., 0]
             floor_c = (
                 freezing_point(S_sfc, 0.0, scheme=self.config.freezing.scheme)
@@ -17390,7 +17297,6 @@ class LatLonCGridOceanModel:
         """
         _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
-        from legoesm.ocean.state import Field
         _grid = grid if grid is not None else self.grid
 
         # --- FIRST step: NEMO's l_1st_euler start.
@@ -17935,7 +17841,6 @@ class LatLonCGridOceanModel:
         """
         _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
-        from legoesm.ocean.state import Field
         _grid = grid if grid is not None else self.grid
 
         # --- FIRST step: NEMO's l_1st_euler start.  Handled exactly as in
@@ -18240,7 +18145,6 @@ class LatLonCGridOceanModel:
         from legoesm.ocean.dynamics.barotropic_implicit_latlon_cgrid import (
             solve_unsplit_freesurface,
         )
-        from legoesm.ocean.state import Field
         if freshwater is not None:
             raise ValueError(
                 'barotropic_solver="implicit_unsplit" does not yet support the '
@@ -18627,7 +18531,6 @@ class LatLonCGridOceanModel:
         # would crash jax.lax.scan).
         if (self.config.tracer_time_integrator == "ab2"
                 and state.T_flux_div_prev is None):
-            from legoesm.core.field import Field
             _dims_fd = ("lat", "lon", "level")
             _zero = jnp.zeros_like(state.T.data)
             state = state._replace(
@@ -18644,7 +18547,6 @@ class LatLonCGridOceanModel:
         # step then uses ΔX^{n-1}=0 (a 1.6× forward-Euler seed).
         if (getattr(self.config, "outer_integrator", "forward_euler") == "ab2"
                 and state.T_incr_prev is None):
-            from legoesm.core.field import Field
             _z3 = jnp.zeros_like(state.T.data)
             _zu = jnp.zeros_like(state.u.data)
             _zv = jnp.zeros_like(state.v.data)
@@ -18739,7 +18641,6 @@ class LatLonCGridOceanModel:
             # hand-built restart) would skip a u-only guard and then raise in
             # _step_impl / flip None->Field mid-scan (codex).  Preserve an
             # already-seeded component; zero-fill only the missing one.
-            from legoesm.core.field import Field
             _fu = state.F_slow_u_prev
             _fv = state.F_slow_v_prev
             if _fu is None:
@@ -18762,7 +18663,6 @@ class LatLonCGridOceanModel:
         gm_redi = getattr(self.config, "gm_redi", None)
         if (gm_redi is not None and gm_redi.eke is not None
                 and state.eke is None):
-            from legoesm.core.field import Field
             lm = state.land_mask.data
             e_min = gm_redi.eke.e_min
             if gm_redi.eke.eke_3d:
@@ -18797,7 +18697,6 @@ class LatLonCGridOceanModel:
         # config: 3-D (n_lat, n_lon, nlev-1) at the interior interfaces. TKE
         # seeded at tke_background on wet columns; eke_diss seeded at 0.
         if self._tke_prognostic_active() and state.tke is None:
-            from legoesm.core.field import Field
             lm = state.land_mask.data
             nlev = state.T.data.shape[-1]
             dtype = state.T.data.dtype
@@ -18828,7 +18727,6 @@ class LatLonCGridOceanModel:
         # advection is active). Separate from the tke seeding above: state.tke
         # may have been pre-seeded by the caller while dtke was not.
         if self._tke_advection_active() and state.dtke is None:
-            from legoesm.core.field import Field
             lm = state.land_mask.data
             nlev = state.T.data.shape[-1]
             dtype = state.T.data.dtype
@@ -19117,7 +19015,6 @@ def _honour_meridional_periodicity(body):
     """Trace ``body`` inside the y-wrap selected by the model config."""
     import functools
 
-    from legoesm.grids.halo_latlon import meridional_periodicity
 
     @functools.wraps(body)
     def wrapped(self, *args, **kwargs):
@@ -19228,7 +19125,6 @@ def _rk3_end_of_stage_pivot_fold(u, T, S, grid):
     of the pivot row from its left half (lbcnfd.f90:624-628 for T,
     :669-673 for U).  ``vv`` is ``_rk3_fold_exchange_top_v``.
     """
-    from legoesm.grids.operators_latlon_cgrid import fold_pivot_half_row
     fold = getattr(grid, "fold", None)
     if (fold is None or not bool(fold.is_active)
             or not bool(getattr(fold, "pivot_row_stored", False))):
@@ -19256,7 +19152,6 @@ def _nemo_ws_stage_r3f(cfg, stage_index, eta_pair, z_coord, grid):
     """
     if not getattr(cfg, "rk3_stage_r3f_nemo_literal", False) or stage_index not in (2, 3):
         return None
-    from legoesm.ocean.vertical import nemo_qco_live_vorticity_e3f_cgrid
     r3fb, r3fa = (nemo_qco_live_vorticity_e3f_cgrid(
         eta, z_coord, eta.dtype, nn_e3f_typ=0, grid=grid, return_r3f=True)
         for eta in eta_pair())
@@ -19283,7 +19178,6 @@ def _nemo_ws_stage_r3t_stretch(cfg, stage_index, eta_pair, z_coord, H_bathy):
         raise ValueError(
             "rk3_stage_r3t_nemo_literal=True needs pgf_scheme='nemo_sco': no "
             "other pressure gradient reads the handed stage stretch")
-    from legoesm.ocean.eos import nemo_r3t_rk3_stage1_stretch
     return nemo_r3t_rk3_stage1_stretch(
         z_coord, *eta_pair(), H_bathy, half=stage_index == 3)
 
@@ -19310,7 +19204,6 @@ def _nemo_ws_stage_r3uv(stage_pair, ops, dtype):
     """
     if stage_pair is None:
         return None
-    from legoesm.ocean.vertical import nemo_qco_live_face_geometry_from_operands
     kmm, before, after = stage_pair
     gb, ga = (nemo_qco_live_face_geometry_from_operands(
         jnp.asarray(eta, dtype=dtype), ops.e3u_0, ops.e3v_0, ops.umask3,

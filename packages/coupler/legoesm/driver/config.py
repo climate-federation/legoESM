@@ -124,7 +124,7 @@ class GridConfig(NamedTuple):
     # but their ORDER can differ (1,973 of 2,562 level 4 cells moved between a
     # Mac and Snellius), so per-cell inputs built on one machine land on the
     # wrong cells on the other.  When set, the driver loads this file
-    # (scripts/grids/save_mpas_mesh.py) instead of calling create_grid, and
+    # (scripts/data/save_mpas_mesh.py) instead of calling create_grid, and
     # refuses to run unless mpas_mesh_sha256 matches the file's content hash
     # and the file's resolution matches ``resolution``.  "" = regenerate as
     # before (unchanged).
@@ -2585,6 +2585,8 @@ class ExperimentConfig(NamedTuple):
     # droplet size reset in the sedimentation fall speeds (prognostic droplet
     # number only); 0 = MG2's hard clip.  Range [0, 1], checked in validate_strict.
     morrison_mg2_drop_sed_reset_log_width: float = 0.01
+    # MorrisonConfig argument-floor C1 width (dimensionless); range [0, 1].
+    morrison_mg2_slope_floor_rel_width: float = 0.1
     # MorrisonConfig.qsfm_freeze_ramp_K: RULE 5 width [K] of MG2's qsfm switch
     # at T_freeze (read only with cloud_cam6_do_subgrid_growth); 0 = MG2's
     # hard switch.  Range [0, 1], checked in validate_strict.
@@ -2891,7 +2893,7 @@ class ExperimentConfig(NamedTuple):
         if _mesh_file and not _mesh_sha:
             errors.append(
                 f"mpas_mesh_file={_mesh_file!r} needs mpas_mesh_sha256 (the "
-                "hash printed by scripts/grids/save_mpas_mesh.py); a run "
+                "hash printed by scripts/data/save_mpas_mesh.py); a run "
                 "never loads an unpinned mesh")
         if _mesh_sha and not _mesh_file:
             errors.append(
@@ -5797,6 +5799,12 @@ class ExperimentConfig(NamedTuple):
                            == "kk2000_cam6"),
                 "microphysics='morrison' and the kk2000_cam6 warm-rain scheme or "
                 "morrison_warm_rain_incloud=True"),
+            "morrison_mg2_slope_floor_rel_width": (
+                lambda: _morr and (self.morrison_warm_rain_incloud is True
+                                  or (self.cloud_scheme == "cam6_clubb"
+                                      and self.radiation == "rrtmgp")),
+                "microphysics='morrison' and either morrison_warm_rain_incloud=True "
+                "or CAM6 RRTMGP ice optics"),
             "morrison_mg2_drop_sed_reset_log_width": (
                 lambda: _morr and (self.morrison_prognostic_droplet_number is True
                                    or self.morrison_specified_nc_droplet_sedimentation is True),

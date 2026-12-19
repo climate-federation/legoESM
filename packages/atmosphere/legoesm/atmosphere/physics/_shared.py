@@ -16,6 +16,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.gaussian import sh_synthesis_3d, vordiv_from_uv_3d
 
 from legoesm import constants
+from legoesm.thermo import inverse_poisson_power, poisson_power
 from legoesm.thermo import virtual_temperature as _thermo_virtual_temperature
 
 # ---------------------------------------------------------------------------
@@ -361,7 +362,6 @@ def exner_function(p):
     array
         Exner function [-], same shape as ``p``.
     """
-    poisson_exponent = constants.kappa
     # AD-safe pressure floor: Π = (p/p₀)^κ with κ≈0.286<1 has
     # dΠ/dp ∝ p^(κ−1) → ∞ as p→0, so the REVERSE-mode gradient blows up
     # (NaN/Inf) at a p=0 top half-level — even though the forward value
@@ -373,7 +373,7 @@ def exner_function(p):
     # below the 1 Pa floor — times the finite (1 Pa)^(κ−1) — yields a
     # finite (0) gradient there instead of ∞. coeff-ok: 1 Pa AD floor.
     p_safe = jnp.clip(p, 1.0, None)
-    return (p_safe / constants.p_ref) ** poisson_exponent
+    return poisson_power(p_safe / constants.p_ref)
 
 
 def exner_to_pressure(exner):
@@ -395,8 +395,7 @@ def exner_to_pressure(exner):
     array
         Pressure [Pa], same shape as ``exner``.
     """
-    inverse_poisson_exponent = 1.0 / constants.kappa
-    return constants.p_ref * exner ** inverse_poisson_exponent
+    return constants.p_ref * inverse_poisson_power(exner)
 
 
 def surface_buoyancy_flux(wtheta_s, wq_s, theta):
@@ -407,6 +406,13 @@ def surface_buoyancy_flux(wtheta_s, wq_s, theta):
     positive upward, ``theta`` the lowest-level potential temperature [K].
     """
     return wtheta_s + (1.0 / constants.epsilon - 1.0) * theta * wq_s
+
+
+def scaled_buoyancy(anomaly, theta, *, gravity=None, prefactor=None):
+    """Compute (prefactor × g) × anomaly / θ in the scheme's evaluation order."""
+    g = constants.g if gravity is None else gravity
+    scale = g if prefactor is None else prefactor * g
+    return scale * anomaly / theta
 
 
 def buoyancy_coefficient(theta, *, gravity=None):
@@ -460,7 +466,7 @@ def brunt_vaisala_n_squared_from_gradient(theta, dtheta_dz):
     array
         ``N²`` [s⁻²], same shape.
     """
-    return constants.g * dtheta_dz / theta
+    return scaled_buoyancy(dtheta_dz, theta)
 
 
 # --- Deardorff (1980) stable-layer SGS length limit -------------------------

@@ -78,6 +78,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from legoesm.atmosphere.physics._shared import scaled_buoyancy
 from legoesm.core.smooth import (
     max_rel,
     positive_part_rel,
@@ -324,7 +325,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     gamma = jnp.maximum(gamma, _GTSEC)
     mi3h0 = ke // 3
     zcons1 = 1.0 / R_d
-    zcons2 = g * g / c_pd
+    zcons2 = scaled_buoyancy(g, c_pd, gravity=g)  # ICON g²/cp before division by T
     hgt = zfi / g
 
     def search(zh):

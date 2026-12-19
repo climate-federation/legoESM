@@ -41,13 +41,26 @@ def test_parser_defaults():
 def test_rad_update_steps_roundtrip():
     args = mod.build_parser().parse_args(["--rad-update-steps", "6"])
     assert args.rad_update_steps == 6
-    # plumbs into train_physics_params + build_training_segment signatures
-    import inspect
-    from legoesm.training.training_driver import (
-        train_physics_params, build_training_segment,
-    )
-    assert "rad_update_steps" in inspect.signature(train_physics_params).parameters
-    assert "rad_update_steps" in inspect.signature(build_training_segment).parameters
+    # Follow the override through both **kwargs boundaries to the segment
+    # builder. Stop before compiling a real rollout.
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import pytest
+    from legoesm.training import training_driver as driver
+
+    class SegmentReached(Exception):
+        pass
+
+    grid = SimpleNamespace(lat=None, lon=None)
+    sigma = SimpleNamespace(sigma_full=[1.0], dsigma=[1.0])
+    pipeline = SimpleNamespace(build_step_unified=lambda **kwargs: None)
+    with patch.object(driver, "build_segment_fn", side_effect=SegmentReached) as build:
+        with pytest.raises(SegmentReached):
+            driver.train_physics_params(
+                None, grid, sigma, pipeline, [None], [None], [None],
+                rad_update_steps=args.rad_update_steps,
+            )
+    assert build.call_args.kwargs["rad_update_steps"] == args.rad_update_steps
 
 
 def test_radiation_as_forcing_threads():

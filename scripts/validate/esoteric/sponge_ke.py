@@ -10,11 +10,15 @@ It is a sponge-only estimate from the saved state: one sponge multiply applied t
 checkpoint winds (which are already damped; undoing the last multiply instead would give
 expm1(2 k dt), larger by 2 k dt ~ 1e-3 relative at 0.2/day and dt 225 s).
 
-The mesh is regenerated from the run's grid.resolution (the MPAS lane builds it the
-same way); a non-MPAS grid or a run reading grid.mpas_mesh_file is refused.
+The mesh is the run's own saved, hash-pinned grid.mpas_mesh_file (same cells and edges in
+the same order on every machine). A run whose mesh was regenerated from grid.resolution
+is refused: a regenerated SCVT mesh is not bitwise portable (its cell order moves across
+machines), and the checkpoint carries nothing that could prove the order matches.
+Provenance (this script's git SHA, the run's commit, sha256 of every input) is printed.
 
 Usage: sponge_ke.py RUN_OUT_DIR DAY [DAY ...]
 """
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -62,8 +66,18 @@ def _vertical_coord(cfg, meta_vgrid):
     return coord
 
 
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def main(argv):
-    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm import constants
+    from legoesm.grids.voronoi_mesh_file import load_voronoi_mesh_for_run
+    from legoesm.io.git_provenance import git_provenance
 
     out, days = Path(argv[0]), [int(d) for d in argv[1:]]
     if not days:
@@ -74,16 +88,28 @@ def main(argv):
     coeff, sig_top = float(find_key(cfg, "sponge_coeff_per_day")), float(find_key(cfg, "sponge_sigma_top"))
     dt = float(cfg["dycore"]["dt"])
     if cfg["grid"]["grid_type"] != "mpas":
-        raise SystemExit(f"grid_type {cfg['grid']['grid_type']!r}: only generated MPAS meshes")
-    if cfg["grid"].get("mpas_mesh_file"):
-        raise SystemExit(f"grid.mpas_mesh_file {cfg['grid']['mpas_mesh_file']!r}: only generated meshes")
+        raise SystemExit(f"grid_type {cfg['grid']['grid_type']!r}: only MPAS runs")
+    mesh_file = cfg["grid"].get("mpas_mesh_file")
+    if not mesh_file:
+        raise SystemExit("run regenerated its mesh (no grid.mpas_mesh_file): its cell/edge order "
+                         "cannot be reproduced here, so the KE would use the wrong geometry")
     level = int(cfg["grid"]["resolution"])
-    prec = apply_run_precision(load_manifest(out))
-    mesh = create_voronoi_mesh(level)
+    manifest = load_manifest(out)
+    prec = apply_run_precision(manifest)
+    mesh = load_voronoi_mesh_for_run(
+        mesh_file, resolution=level, expected_sha256=cfg["grid"].get("mpas_mesh_sha256", ""),
+        radius=constants.R_earth, variable=bool(cfg["grid"].get("mpas_mesh_variable", False)))
+    gp = git_provenance(__file__)
+    print(f"provenance: probe {gp.commit or 'unknown'}{' (dirty)' if gp.dirty else ''}, run commit "
+          f"{(manifest.get('legoESM') or {}).get('commit') or 'unknown'}, "
+          f"config {out / 'experiment_config.json'} sha256 {_sha256(out / 'experiment_config.json')}, "
+          f"mesh {mesh_file} sha256 {cfg['grid']['mpas_mesh_sha256']}")
     print(f"sponge {coeff:g}/day above sigma {sig_top:g}, dt {dt:g} s, mesh level {level}, precision {prec}")
     totals = []
     for d in days:
-        ck = np.load(out / f"checkpoint_day_{d:04d}.npz", allow_pickle=True)
+        ck_path = out / f"checkpoint_day_{d:04d}.npz"
+        print(f"input {ck_path} sha256 {_sha256(ck_path)}")
+        ck = np.load(ck_path, allow_pickle=True)
         if float(ck["day"]) != float(d):
             raise ValueError(f"checkpoint_day_{d:04d} is stamped day {float(ck['day']):g}")
         u, ps = np.asarray(ck["u"]), np.asarray(ck["p_s"])
