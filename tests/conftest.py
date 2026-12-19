@@ -166,6 +166,33 @@ from legoesm.core.field import Field
 from legoesm.core.state import ShallowWaterState
 
 
+def pytest_configure(config):
+    """x64 science sessions need an explicit policy before collection builds grids."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+
+    if jax.config.jax_enable_x64:
+        set_policy(PrecisionPolicy.fp64())
+
+
+@pytest.fixture(autouse=True)
+def _isolate_precision_state():
+    """Keep policy tests from changing the precision of later science tests."""
+    from legoesm.core.precision import (
+        clear_module_overrides, get_module_overrides, get_policy,
+        set_module_override, set_policy,
+    )
+
+    saved_policy = get_policy()
+    saved_overrides = get_module_overrides()
+    saved_x64 = jax.config.jax_enable_x64
+    yield
+    set_policy(saved_policy)
+    clear_module_overrides()
+    for module, roles in saved_overrides.items():
+        set_module_override(module, **roles)
+    jax.config.update("jax_enable_x64", saved_x64)
+
+
 def _neutralize_broken_mps_gelu_patch() -> None:
     """Undo ``jax-mps``'s broken monkeypatch of ``jax.nn.gelu`` / ``dot_product_attention``.
 

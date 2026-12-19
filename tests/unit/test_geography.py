@@ -494,7 +494,6 @@ def test_snap_partial_cells_is_the_omip_inline_recipe():
 
 
 def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
-    import jax.numpy as jnp
     from legoesm.driver.coupled_config import CoupledConfig
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.ocean.vertical import OceanPartialCellCoordinate, create_ocean_z_star
@@ -505,7 +504,8 @@ def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
     D = top + 0.1 * float(np.asarray(z.dz_ref)[-1])          # 10% into the last level
     ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
     ds["elevation"] = ds["elevation"].where(ds["elevation"] >= 0.0, -D)
-    d = CoupledESMDriver(_mpas_cfg(_write(ds, tmp_path, "box_snap.nc")), cc,
+    d = CoupledESMDriver(_mpas_cfg(_write(ds, tmp_path, "box_snap.nc"),
+                                  precision="fp64"), cc,
                          output_dir=str(tmp_path / "run"))
     d._atm.setup()     # atmosphere + ocean only: this box has land and no
     d._init_ocean()    # land model, which the coupler refuses

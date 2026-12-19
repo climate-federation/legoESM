@@ -75,7 +75,12 @@ def _legacy_ce(du, u, mesh, cfg):
 def test_bitwise_equal_to_former_inline_block(setup, dt, kw):
     if dt == "float64" and not jax.config.jax_enable_x64:
         pytest.skip("float64 needs x64")
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp32() if dt == "float32" else PrecisionPolicy.fp64())
     mesh, _, _, st = setup
+    mesh = jax.tree.map(
+        lambda x: x.astype(dt) if hasattr(x, "dtype")
+        and jnp.issubdtype(x.dtype, jnp.floating) else x, mesh)
     u = st.u.data.astype(dt)
     du = (0.1 * st.u.data).astype(dt)
     cfg = cem.MPASCompressibleEulerConfig(**kw)

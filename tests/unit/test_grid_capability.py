@@ -162,12 +162,14 @@ def test_latlon_nesting_builds_nested_grid():
 
     nest = instantiate(
         "latlon", extent="regional", nesting=True,
-        parent_n_lat=24, refinement_ratio=2,
+        parent_n_lat=24, refinement_ratio=2, n_halo=2, n_relax=2,
         lat_south_deg=0.0, lat_north_deg=40.0,
         lon_west_deg=0.0, lon_east_deg=80.0,
     )
     assert isinstance(nest, NestedLatLonGrid)
     assert nest.refinement_ratio == 2
+    # 0-40 N snaps outward to 0-45 N: 6 parent rows of 7.5 deg, refined twice.
+    assert nest.child.n_lat == 12
 
 
 def test_latlon_nesting_in_capability_matrix():
@@ -276,7 +278,6 @@ def test_fp64_without_named_architecture_checks_current_backend():
 # ---------------------------------------------------------------------------
 
 from legoesm.grids.capability import (
-    COMPONENTS,
     component_complexities,
     validate_complexity,
 )
