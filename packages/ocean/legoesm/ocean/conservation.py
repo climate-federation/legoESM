@@ -283,8 +283,11 @@ def conservation_fixer_core(
     # Recompute h_k from the CORRECTED eta so heat/salt integrals use
     # layer thicknesses consistent with the actual post-fix state.
     # Using h_k_old here would conserve against a stale geometry.
+    # At the width eta arrived in (cast never narrows): under the fp32 policy a
+    # float64 eta is what keeps the tracer sums below in float64.
     h_k_corrected = compute_layer_thickness(
-        cast(eta_corrected, _M, "accumulate"), H_acc, z_coord,
+        eta_corrected.astype(cast(state_new.eta.data, _M, "accumulate").dtype),
+        H_acc, z_coord,
         min_water_column_m=min_water_column_m,
     )
     h_k_old_acc = cast(h_k_old, _M, "accumulate")

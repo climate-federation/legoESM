@@ -149,12 +149,8 @@ def test_closure_bumps_tiny_values():
     assert abs(gained - 16 * q) <= q
 
 
-def test_model_step_stores_closed_salt_and_volume(policy):
-    """The full cube step, whose S and eta reach the fixer in float64: the
-    STORED fp32 state must keep global salt and volume on every step.  Fails if
-    the fixer closes in the step's working dtype and the store rounds after it."""
-    policy("mixed")
-    grid = create_cubed_sphere(12, gnomonic="ed", dtype=jnp.float64)
+def _moving_ocean(grid_dtype):
+    grid = create_cubed_sphere(12, gnomonic="ed", dtype=grid_dtype)
     z = create_ocean_z_star(8, H_max=4000.0)
     cfg = OceanConfig(barotropic_staggering="fv3_duo", n_barotropic_substeps=30,
                       use_conservation_fixer=True)
@@ -165,6 +161,15 @@ def test_model_step_stores_closed_salt_and_volume(policy):
                      eta=st.eta.replace(data=0.1 * wave))
     st = jax.tree.map(lambda x: x.astype(jnp.float32) if isinstance(x, jax.Array)
                       and jnp.issubdtype(x.dtype, jnp.floating) else x, st)
+    return grid, z, cfg, st
+
+
+def test_model_step_stores_closed_salt_and_volume(policy):
+    """The full cube step, whose S and eta reach the fixer in float64: the
+    STORED fp32 state must keep global salt and volume on every step.  Fails if
+    the fixer closes in the step's working dtype and the store rounds after it."""
+    policy("mixed")
+    grid, z, cfg, st = _moving_ocean(jnp.float64)
     model = OceanModel(grid, z, cfg)
     area = np.asarray(grid.area, np.float64) * np.asarray(st.land_mask.data, np.float64)
     for _ in range(5):
@@ -192,3 +197,26 @@ def test_wide_heat_is_rounded_only_without_a_residual_slot(policy):
     assert fx.T.data.dtype == jnp.float32
     err, q_max, _ = _budget(grid, z, cfg, st, new, fx, "T")
     assert abs(err) <= 2.0 * q_max, (err, q_max)
+
+
+def test_fp32_policy_budgets_stay_below_one_fp32_step_of_the_total(policy):
+    """Policy fp32 with x64 on (``run_omip.py --precision fp32``): eta reaches
+    the fixer in float64 and keeps its heat and salt sums there.  Sums done in
+    fp32 miss by whole fp32 steps of the global total (~1e12 K m^3, ~9e12 psu
+    m^3), so one step bounds every call.  NOT a closure bound: the uniform
+    correction's rounding bias remains under this policy (#2985)."""
+    policy("fp32")
+    grid, z, cfg, st = _moving_ocean(jnp.float32)
+    model = OceanModel(grid, z, cfg)
+    area = np.asarray(grid.area, np.float64)
+    worst = {"T": 0.0, "S": 0.0}
+    for _ in range(20):
+        new = model.step(st, 600.0)
+        for tracer in worst:
+            err, _, total = _budget(grid, z, cfg, st, new, new, tracer)
+            if tracer == "T":
+                err += np.sum(area * (np.asarray(new.heat_residual.data, np.float64)
+                                      - np.asarray(st.heat_residual.data, np.float64)))
+            worst[tracer] = max(worst[tracer], abs(err) / float(np.spacing(np.float32(total))))
+        st = new
+    assert worst["T"] < 1.0 and worst["S"] < 1.0, worst
