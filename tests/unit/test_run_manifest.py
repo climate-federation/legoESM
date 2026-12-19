@@ -320,7 +320,7 @@ def test_no_digest_recorded_for_failed_run(tmp_path: Path, monkeypatch) -> None:
     driver._output_dir = tmp_path
     driver._mpi_rank = None
     write_run_manifest(tmp_path, driver._input_config)  # manifest with no digest yet
-    monkeypatch.setattr(driver, "_run_compiled", lambda *a, **k: "BLOWUP at day 1.0")
+    monkeypatch.setattr(driver, "_run_fv3_duo", lambda *a, **k: "BLOWUP at day 1.0")
 
     status = driver.run(compiled=True)
     assert status.startswith("BLOWUP")

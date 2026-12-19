@@ -42,6 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.core.fv3_native_physics_coupling import (
@@ -213,9 +214,8 @@ class FV3DuoColumnModel:
         self._last = None      # the column state this model last returned
         # LEGOESM_PHASE_TIMERS=1: dynamics vs physics+apply wall split, each
         # blocked to completion (M7 G0 instrument; off by default)
-        import os
         self._phase_timers = ({"dynamics": 0.0, "physics": 0.0, "n": 0}
-                              if os.environ.get("LEGOESM_PHASE_TIMERS") == "1"
+                              if phase_timers_enabled()
                               else None)
         # M7 layout: the dynamics' window layout / step sharding, and the
         # band sharding of the physics columns (one contiguous face-order

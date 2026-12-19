@@ -321,7 +321,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mpas-mesh-file", type=str, default="",
                         dest="mpas_mesh_file",
                         help="Saved global MPAS mesh (.npz from "
-                             "scripts/grids/save_mpas_mesh.py). The run loads "
+                             "scripts/data/save_mpas_mesh.py). The run loads "
                              "it instead of regenerating the mesh, so every "
                              "machine steps the same cells in the same order. "
                              "Needs --mpas-mesh-sha256; the file's resolution "
@@ -2343,6 +2343,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Roughness length [m] of the land-tile law used "
                              "for the ice-sheet sensible heat (default 0.0024, "
                              "CLM5 snow roughness).")
+    parser.add_argument("--land-prescribed-z0m-from-file",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_z0m_from_file,
+                        dest="land_prescribed_z0m_from_file",
+                        help="Prescribed land 'ts_lh'/'ts_fluxes': the land "
+                             "fraction's surface stress from the land-tile "
+                             "Monin-Obukhov law at the file's momentum "
+                             "roughness z0m (ERA5 fsr) instead of "
+                             "--land-prescribed-z0-m; heat and water keep "
+                             "that fixed value. Default off.")
     parser.add_argument("--use-multilayer-land", default=False,
                         action=argparse.BooleanOptionalAction,
                         help="Replace the slab land tile with the differentiable "
@@ -2877,6 +2887,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "droplet size reset (before autoconversion and "
                              "snow riming), both droplet-number paths; 0 = "
                              "MG2's hard clip.")
+    parser.add_argument("--morrison-mg2-slope-floor-rel-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_slope_floor_rel_width"],
+                        help="Relative MG2 slope-argument floor width; 0 restores the hard floor.")
     parser.add_argument("--morrison-mg2-drop-sed-reset-log-width", type=float,
                         default=ExperimentConfig._field_defaults[
                             "morrison_mg2_drop_sed_reset_log_width"],
@@ -3852,6 +3866,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_prescribed_ice_sheet_bulk_sensible=(
             args.land_prescribed_ice_sheet_bulk_sensible),
         land_prescribed_ice_sheet_z0_m=args.land_prescribed_ice_sheet_z0_m,
+        land_prescribed_z0m_from_file=args.land_prescribed_z0m_from_file,
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
@@ -3956,6 +3971,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_mg2_drop_readjust_log_width=args.morrison_mg2_drop_readjust_log_width,
         morrison_mg2_drop_early_reset_log_width=args.morrison_mg2_drop_early_reset_log_width,
         morrison_mg2_drop_sed_reset_log_width=args.morrison_mg2_drop_sed_reset_log_width,
+        morrison_mg2_slope_floor_rel_width=args.morrison_mg2_slope_floor_rel_width,
         morrison_qsfm_freeze_ramp_K=args.morrison_qsfm_freeze_ramp_K,
         morrison_cirrus_T_width_K=args.morrison_cirrus_T_width_K,
         morrison_cirrus_rel_width=args.morrison_cirrus_rel_width,

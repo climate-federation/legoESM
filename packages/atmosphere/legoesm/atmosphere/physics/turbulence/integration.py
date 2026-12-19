@@ -23,46 +23,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.field import Field
-from legoesm.core.state import (
-    HydrostaticState,
-    HydrostaticTendencies,
-    NonHydrostaticState,
-    NonHydrostaticTendencies,
-)
-from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.grids.vertical import (
-    HeightCoordinate,
-    SigmaCoordinate,
-    TerrainMetric,
-)
-from legoesm import constants
-
-from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
 )
-from legoesm.grids.gaussian import (
-    sh_analysis_3d,
-    vordiv_from_uv_exact_3d,
+from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
+from legoesm.atmosphere.physics.convection.integration import (
+    diagnose_omega_columns_hydrostatic,
+    land_fraction_for_columns,
 )
-from legoesm.atmosphere.physics.turbulence.smagorinsky import smagorinsky_turbulence
-from legoesm.atmosphere.physics.turbulence.louis import louis_turbulence
-from legoesm.atmosphere.physics.turbulence.tke import tke_turbulence
-from legoesm.atmosphere.physics.turbulence.mynn_wrf_adapter import (
-    N_CARRY as _MYNN_N_CARRY,
-    cold_start_carry as _mynn_cold_start_carry,
-    mynn_wrf_turbulence,
-)
-from legoesm.atmosphere.physics.turbulence.clubb import clubb_turbulence
-from legoesm.atmosphere.physics.turbulence.clubb_lite import clubb_lite_turbulence
-from legoesm.atmosphere.physics.turbulence.holtslag_boville import (
-    cam_pblintd_height,
-    holtslag_boville_turbulence,
-)
-from legoesm.atmosphere.physics.turbulence.ysu import ysu_turbulence
-from legoesm.atmosphere.physics.turbulence.edmf import edmf_turbulence
 from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
     cam6_detrain_condensate,
 )
@@ -73,12 +42,85 @@ from legoesm.atmosphere.physics.gradient import (
     require_factory_scope,
     require_gradient_targets,
 )
-from legoesm.thermo import saturation_specific_humidity
+from legoesm.atmosphere.physics.physics_state import (
+    SFC_T_OVERRIDE_VALID_MIN,
+)
 from legoesm.atmosphere.physics.thermodynamics import (
     pressure_from_eos,
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.atmosphere.physics.turbulence import clubb as clubb_mod
+from legoesm.atmosphere.physics.turbulence.clubb import (
+    CLUBBConfig,
+    init_clubb_moments,
+    pack_clubb_moments,
+)
+from legoesm.atmosphere.physics.turbulence.clubb_lite import clubb_lite_turbulence
+from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+from legoesm.atmosphere.physics.turbulence.edmf import edmf_turbulence
+from legoesm.atmosphere.physics.turbulence.holtslag_boville import (
+    cam_pblintd_height,
+    holtslag_boville_turbulence,
+)
+from legoesm.atmosphere.physics.turbulence.ifs_vdf import IFSVDFLaneConfig, ifs_vdf_turbulence
+from legoesm.atmosphere.physics.turbulence.louis import louis_turbulence
+from legoesm.atmosphere.physics.turbulence.mynn_wrf_adapter import N_CARRY as _MYNN_N_CARRY
+from legoesm.atmosphere.physics.turbulence.mynn_wrf_adapter import (
+    cold_start_carry as _mynn_cold_start_carry,
+)
+from legoesm.atmosphere.physics.turbulence.mynn_wrf_adapter import mynn_wrf_turbulence
+from legoesm.atmosphere.physics.turbulence.smagorinsky import smagorinsky_turbulence
+from legoesm.atmosphere.physics.turbulence.surface_layer import (
+    beta_limited_surface_humidity,
+    bottom_layer_surface_kick,
+    handback_into_surface_flux,
+    implicit_bulk_surface_fluxes,
+    land_stress_into_surface_flux,
+    land_tile_surface_cfg,
+    prescribed_into_surface_flux,
+    surface_fluxes_at_lowest_level,
+)
+from legoesm.atmosphere.physics.turbulence.tke import tke_turbulence
+from legoesm.atmosphere.physics.turbulence.ysu import SFCLAY_FIELDS, ysu_turbulence
+from legoesm.core.bulk_flux import ocean_surface_q_sat
+from legoesm.core.field import Field
+from legoesm.core.operators_voronoi import cell_to_edge_avg_3d, divergence_cell_3d
+from legoesm.core.state import (
+    HydrostaticState,
+    HydrostaticTendencies,
+    NonHydrostaticState,
+    NonHydrostaticTendencies,
+)
+from legoesm.grids.cubed_sphere import CubedSphereGrid
+from legoesm.grids.gaussian import (
+    sh_analysis_3d,
+    vordiv_from_uv_exact_3d,
+)
+from legoesm.grids.vertical import (
+    HeightCoordinate,
+    HybridSigmaPressureCoordinate,
+    SigmaCoordinate,
+    TerrainMetric,
+    compute_mass_flux_from_cumsum,
+    compute_omega_hybrid,
+    compute_pressure_velocity,
+    compute_sigma_dot_from_cumsum,
+)
+from legoesm.grids.voronoi import (
+    cell_vector_to_edge_normal,
+    reconstruct_cell_velocity,
+)
+from legoesm.thermo import (
+    charged_latent_heat,
+    latent_heat_sublimation,
+    mixing_ratio_to_specific_humidity,
+    prescribed_land_latent_heat,
+    saturation_specific_humidity,
+    saturation_specific_humidity_ice,
+)
+
+from legoesm import constants
 
 
 class TurbulenceSchemeTraits(NamedTuple):
@@ -135,10 +177,6 @@ def mpas_flux_form_continuity(state, mesh, sigma_coord):
     cell layer thickness (primitive_eq_mpas step 4; the advective
     ``div(u) dp`` differs wherever grad p_s != 0), closed by the shared
     blocks of ``legoesm.grids.vertical``.  omega [Pa/s, (nCells, nlev)]."""
-    from legoesm.core.operators_voronoi import cell_to_edge_avg_3d, divergence_cell_3d
-    from legoesm.grids.vertical import (
-        HybridSigmaPressureCoordinate, SigmaCoordinate, compute_mass_flux_from_cumsum,
-        compute_omega_hybrid, compute_pressure_velocity, compute_sigma_dot_from_cumsum)
     p_s = state.p_s.data
     nlev = state.T.data.shape[-1]
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
@@ -148,8 +186,9 @@ def mpas_flux_form_continuity(state, mesh, sigma_coord):
         dp_edge = cell_to_edge_avg_3d(p_half[:, 1:] - p_half[:, :-1], mesh)
     else:
         # p_s_edge * dsigma, as the dycore's sigma branch
-        dp_edge = (cell_to_edge_avg_3d(p_s[:, None], mesh)[:, :1]
-                   * sigma_coord.dsigma.astype(p_s.dtype)[None, :])
+        edge_ps = cell_to_edge_avg_3d(p_s[:, None], mesh)[:, 0]
+        coord = sigma_coord._replace(dsigma=sigma_coord.dsigma.astype(p_s.dtype))
+        dp_edge = coord.layer_thickness_dp(edge_ps)
     cum = jnp.cumsum(divergence_cell_3d(state.u.data * dp_edge, mesh), axis=-1)
     D = cum[..., -1:]
     if _hybrid:
@@ -207,12 +246,8 @@ def materialize_sub_config(config: TurbulenceConfig) -> TurbulenceConfig:
     other scheme already carries a materialized sub-config by default.
     """
     if config.scheme == "clubb" and config.clubb is None:
-        # Deferred: clubb.py imports turbulence/config.py, so a top-level
-        # import here would close a cycle.
-        from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
         return config._replace(clubb=CLUBBConfig())
     if config.scheme == "ifs_vdf" and config.ifs_vdf is None:
-        from legoesm.atmosphere.physics.turbulence.ifs_vdf import IFSVDFLaneConfig
         return config._replace(ifs_vdf=IFSVDFLaneConfig())
     return config
 
@@ -258,10 +293,7 @@ def get_turbulence_fn(config: TurbulenceConfig):
     elif config.scheme == "clubb":
         clubb_cfg = materialize_sub_config(config).clubb
         if getattr(clubb_cfg, "prognostic", False):
-            from legoesm.atmosphere.physics.turbulence.clubb import (
-                clubb_turbulence_prognostic,
-            )
-            fn = clubb_turbulence_prognostic
+            fn = clubb_mod.clubb_turbulence_prognostic
             if config.clubb_routec_inversion:
                 fn = functools.partial(fn, routec_inversion=True)
             if config.clubb_mf:
@@ -273,7 +305,7 @@ def get_turbulence_fn(config: TurbulenceConfig):
         if config.clubb_routec_inversion:
             raise ValueError("TurbulenceConfig.clubb_routec_inversion needs prognostic "
                              "CLUBB: the diagnostic path has no xm/w'x' solve to constrain")
-        return "clubb", clubb_turbulence, clubb_cfg
+        return "clubb", clubb_mod.clubb_turbulence, clubb_cfg
     elif config.scheme == "holtslag_boville":
         return "holtslag_boville", holtslag_boville_turbulence, config.holtslag_boville
     elif config.scheme == "ysu":
@@ -281,7 +313,6 @@ def get_turbulence_fn(config: TurbulenceConfig):
     elif config.scheme == "edmf":
         return "edmf", edmf_turbulence, config.edmf
     elif config.scheme == "ifs_vdf":
-        from legoesm.atmosphere.physics.turbulence.ifs_vdf import ifs_vdf_turbulence
         return "ifs_vdf", ifs_vdf_turbulence, materialize_sub_config(config).ifs_vdf
     elif config.scheme == "none":
         return "none", None, None
@@ -345,7 +376,6 @@ def _read_turb_carry(phys_state, carry_field, ncol, nlev, scheme_config, dtype):
     if carry_field == "sfclay":
         # No floor reseed for the WRF surface-layer state (vote X5/J3): a
         # missing or wrong-shape carry is a caller that dropped it.
-        from legoesm.atmosphere.physics.turbulence.ysu import SFCLAY_FIELDS
         stored = getattr(phys_state, "sfclay", None) if phys_state else None
         want = (ncol, len(SFCLAY_FIELDS))
         if stored is None or tuple(stored.shape) != want:
@@ -356,10 +386,6 @@ def _read_turb_carry(phys_state, carry_field, ncol, nlev, scheme_config, dtype):
                 "init_physics_state for turbulence=ysu and thread the physics state.")
         return stored
     if carry_field == "clubb_moments":
-        from legoesm.atmosphere.physics.turbulence.clubb import (
-            init_clubb_moments,
-            pack_clubb_moments,
-        )
         expected = (ncol, 15, nlev + 1)
         stored = getattr(phys_state, "clubb_moments", None) if phys_state else None
         if stored is not None and stored.shape == expected:
@@ -401,12 +427,6 @@ def mynn_lane_kwargs(state, grid, sigma_coord, phys_state, T_col, p_full_col,
     without an ice tracer); the cell area (``grid.grid_area``, required);
     the land fraction (convection's ``land_fraction_for_columns``, None =
     water); the static ``initflag``.  Refuses what it cannot form."""
-    from legoesm.atmosphere.physics.convection.integration import (
-        diagnose_omega_columns_hydrostatic,
-        land_fraction_for_columns,
-    )
-    from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
-    from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 
     nlev = T_col.shape[1]
     tr = state.tracers or {}
@@ -559,9 +579,6 @@ def _resolve_T_sfc(T_col, phys_state):
     ``T_sfc − T[..., -1]`` to zero and silently suppress the sensible
     heat flux (Phase B codex iter-1 high finding).
     """
-    from legoesm.atmosphere.physics.physics_state import (
-        SFC_T_OVERRIDE_VALID_MIN,
-    )
     fallback = T_col[:, -1]
     if phys_state is None:
         return fallback
@@ -718,7 +735,8 @@ def _resolve_prescribed_surface_fluxes(scheme_config, phys_state, rho):
         # (surface temperature and phase are not in scope on this training
         # path; the training lane prescribes ERA5 kinematic fluxes).
         evp = rho_sfc * wqv
-        lhf = rho_sfc * constants.L_v * wqv  # latent-ok: kinematic training override, no surface phase in scope
+        # kinematic training override, no surface phase in scope
+        lhf = rho_sfc * constants.L_v * wqv  # latent-ok: deferred #2973
     # Energetic fluxes / stresses pass through unchanged (no rho conversion)
     # into the shared fold.
     return fold_prescribed_surface_fluxes(
@@ -1189,10 +1207,6 @@ def _make_mpas_turbulence(
                    and scheme_name == "clubb")
 
     def physics_fn(state, mesh, sigma_coord, phys_state=None, forcing=None):
-        from legoesm.grids.voronoi import (
-            cell_vector_to_edge_normal,
-            reconstruct_cell_velocity,
-        )
 
         tke_out = None
         if turb_fn is None:
@@ -1344,17 +1358,11 @@ def _make_mpas_turbulence(
                     "driver must pass f_land whenever land_beta_soil "
                     "is enabled."
                 )
-            from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                beta_limited_surface_humidity,
-            )
             _f_land_col = jnp.asarray(f_land, dtype=q_sfc.dtype).reshape(nCells)
             q_sfc = beta_limited_surface_humidity(
                 q_sfc, q_v_col[:, -1], _f_land_col,
                 jnp.asarray(_beta_traced, dtype=q_sfc.dtype).reshape(nCells))
         elif f_land is not None and land_beta != 1.0:
-            from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                beta_limited_surface_humidity,
-            )
             _f_land_col = jnp.asarray(f_land, dtype=q_sfc.dtype).reshape(nCells)
             q_sfc = beta_limited_surface_humidity(
                 q_sfc, q_v_col[:, -1], _f_land_col, land_beta)
@@ -1365,8 +1373,6 @@ def _make_mpas_turbulence(
             # like the air humidity it is differenced with (CESM ssq = 0.98 x
             # saturation specific humidity): the saturation curve's MIXING
             # RATIO is converted before the salinity factor.
-            from legoesm.core.bulk_flux import ocean_surface_q_sat
-            from legoesm.thermo import mixing_ratio_to_specific_humidity
             _q_ocean = _Q_SAT_SALINE_FACTOR * mixing_ratio_to_specific_humidity(
                 ocean_surface_q_sat(
                     T_sfc, p_s.reshape(nCells),
@@ -1443,9 +1449,6 @@ def _make_mpas_turbulence(
                     "coupling with a surface flux the land model never "
                     f"solved. Use one of {schemes_accepting_surface_flux()}, "
                     "or teach this scheme the argument.")
-            from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                surface_fluxes_at_lowest_level,
-            )
             _fl = (jnp.zeros((nCells,), dtype=q_sfc.dtype) if f_land is None
                    else jnp.asarray(f_land, dtype=q_sfc.dtype).reshape(nCells))
             # ``forcing["T_sfc_ocean"]`` (ocean_flux_on_ocean_surface,
@@ -1461,8 +1464,6 @@ def _make_mpas_turbulence(
                 # The non-land surface humidity law (specific humidity, as
                 # the blended path's ocean share).
                 if getattr(_surf, "ocean_q_sfc_saline", False):
-                    from legoesm.core.bulk_flux import ocean_surface_q_sat
-                    from legoesm.thermo import mixing_ratio_to_specific_humidity
                     return _Q_SAT_SALINE_FACTOR * mixing_ratio_to_specific_humidity(
                         ocean_surface_q_sat(
                             _T, p_s.reshape(nCells),
@@ -1475,7 +1476,6 @@ def _make_mpas_turbulence(
             else:
                 _T_bulk = jnp.asarray(_T_oc, dtype=T_sfc.dtype).reshape(nCells)
                 _q_bulk = _q_non_land(_T_bulk)
-            from legoesm.thermo import charged_latent_heat
 
             # Through the shared helper rather than an inline copy: this
             # branch had its own adjustment, which kept the warmed air while
@@ -1544,7 +1544,6 @@ def _make_mpas_turbulence(
                     # ocean roughness/Charnock and saline humidity do not
                     # describe an ice surface. The shared ice default is the
                     # existing SeaIceConfig roughness, not a new calibration.
-                    from legoesm.thermo import saturation_specific_humidity_ice
                     if (step_config.surface.prescribed_lhflx_w_m2 is not None
                             or step_config.surface.prescribed_evap_kg_m2_s is not None):
                         raise ValueError(
@@ -1569,7 +1568,6 @@ def _make_mpas_turbulence(
                     # atmosphere's existing latent_enthalpy_correction books
                     # L_s E - L_v_ref E into the heat boundary condition.
                     # Interior theta diffusion retains its documented energy debt.
-                    from legoesm.thermo import latent_heat_sublimation
                     _L_ice = latent_heat_sublimation(_T_ice_t)
                     _ev_ice = _evap_of(_lh_ice, _T_ice_t, _ice_cfg.bulk_scheme)
                     _lh_ice = _L_ice * _ev_ice
@@ -1588,8 +1586,6 @@ def _make_mpas_turbulence(
             # water flux is pinned into ``step_config`` below).
             _surface_cfg_bulk = step_config.surface
             if _presc_tile:
-                from legoesm.atmosphere.physics.turbulence.surface_layer import land_tile_surface_cfg
-                from legoesm.thermo import prescribed_land_latent_heat
                 _T_land = jnp.asarray(forcing["T_sfc_land"], dtype=T_sfc.dtype).reshape(nCells)
                 _q_land = land_beta * saturation_specific_humidity(_T_land, p_s.reshape(nCells))
                 _tx_l, _ty_l, _sh_l, _lh_l, _us_l = surface_fluxes_at_lowest_level(
@@ -1671,9 +1667,6 @@ def _make_mpas_turbulence(
                         "forcing['shflx_land_bulk_weight'] needs "
                         "forcing['shflx_land_bulk_z0'] (roughness length [m] "
                         "of the land-tile law used on that share).")
-                from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                    land_tile_surface_cfg,
-                )
                 _w_sheet = jnp.asarray(_w_sheet, dtype=q_sfc.dtype).reshape(nCells)
                 _sh_sheet = surface_fluxes_at_lowest_level(
                     u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
@@ -1697,11 +1690,39 @@ def _make_mpas_turbulence(
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
+            # ``forcing["z0m_land_presc"]`` (land_prescribed_z0m_from_file;
+            # per-cell momentum roughness [m], ERA5 fsr) replaces the fixed
+            # roughness in the prescribed land tile's STRESS only; the tile's
+            # heat and water keep ``prescribed_land_z0_m``.
+            _z0m_presc = forcing.get("z0m_land_presc")
+            if _z0m_presc is not None:
+                if forcing.get("taumag_land") is not None:
+                    raise ValueError(
+                        "forcing['z0m_land_presc'] (prescribed-land roughness) "
+                        "and forcing['taumag_land'] (land-model stress) both "
+                        "claim the land fraction's stress; select one.")
+                if not _presc_tile:
+                    raise ValueError(
+                        "forcing['z0m_land_presc'] (prescribed-land roughness) "
+                        "needs the prescribed land tile "
+                        "(forcing['prescribed_land_z0_m']).")
+                # Columns with no land never read the file value.
+                _z0m_c = jnp.where(
+                    _fl > 0.0,
+                    jnp.asarray(_z0m_presc, dtype=q_sfc.dtype).reshape(nCells),
+                    _surface_cfg_bulk.z0)
+                # A fresh solve: an invalid land stress propagates.
+                _tx_l, _ty_l = (
+                    jnp.where(_fl > 0.0, _t, 0.0)
+                    for _t in surface_fluxes_at_lowest_level(
+                        u_col[:, -1], v_col[:, -1], T_col[:, -1],
+                        q_v_col[:, -1], _T_land, _q_land, rho[:, -1],
+                        land_tile_surface_cfg(_surface_cfg_bulk, _z0m_c),
+                        z_full[:, -1] - z_half[:, -1])[:2])
             if _presc_tile:
                 # Land and non-land stress each own exactly one area share.
                 _tx_mix = (1.0 - _fl) * _tx + _fl * _tx_l
                 _ty_mix = (1.0 - _fl) * _ty + _fl * _ty_l
-                from legoesm.atmosphere.physics.turbulence.surface_layer import prescribed_into_surface_flux
                 _surface_flux = prescribed_into_surface_flux(
                     _surface_flux, rho[:, -1], tau_x=_tx_mix, tau_y=_ty_mix)
                 _surface_flux = (*_surface_flux[:4], jnp.where(_fl > 0, _surface_flux[4], _us))
@@ -1715,9 +1736,6 @@ def _make_mpas_turbulence(
             # key = the bulk stress above, unchanged.
             _taum_land = forcing.get("taumag_land")
             if _taum_land is not None:
-                from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                    land_stress_into_surface_flux,
-                )
                 _missing = [k for k in ("taumag_land_valid", "z0m_land",
                                         "d_land") if forcing.get(k) is None]
                 if _missing:
@@ -1733,9 +1751,6 @@ def _make_mpas_turbulence(
                     u_col[:, -1], v_col[:, -1],
                     z_full[:, -1] - z_half[:, -1], _fl, rho[:, -1])
             if _hb is not None:
-                from legoesm.atmosphere.physics.turbulence.surface_layer import (
-                    handback_into_surface_flux,
-                )
                 _surface_flux = handback_into_surface_flux(
                     _surface_flux, _tx, _ty, 1.0 - _fl - _w_bulk,
                     _hb_cells("taux_hb"), _hb_cells("tauy_hb"), rho[:, -1])
@@ -1762,6 +1777,11 @@ def _make_mpas_turbulence(
                 "are only consumed together with the land's own sensible "
                 "heat (forcing['shflx_land']); without it they would be "
                 "ignored.")
+        elif forcing is not None and forcing.get("z0m_land_presc") is not None:
+            raise ValueError(
+                "forcing['z0m_land_presc'] (prescribed-land roughness) is only "
+                "consumed together with the land's own heat fluxes "
+                "(forcing['lhflx_land']); without them it would be ignored.")
         elif forcing is not None and forcing.get("taumag_land") is not None:
             raise ValueError(
                 "forcing['taumag_land'] (land-model surface stress) is only "
@@ -2058,16 +2078,12 @@ def make_surface_bulk_physics(C_H: float, C_E: float, latent: bool,
     unit of this module's ``dT`` (``c_pd / c_vd`` on a lane that adds the
     heat at fixed volume).
     """
-    from legoesm.atmosphere.physics.turbulence.surface_layer import (
-        bottom_layer_surface_kick, implicit_bulk_surface_fluxes)
 
     def physics_fn(state, mesh, sigma_coord, forcing=None, phys_state=None):
         _valid = None      # per-column mask: a prescribed skin exists
         if forcing is not None and forcing.get("T_sfc") is not None:
             T_sfc_in = forcing["T_sfc"]
         elif getattr(phys_state, "surface_T_sfc_override", None) is not None:
-            from legoesm.atmosphere.physics.physics_state import (
-                SFC_T_OVERRIDE_VALID_MIN)
             T_sfc_in = phys_state.surface_T_sfc_override
             _valid = T_sfc_in > SFC_T_OVERRIDE_VALID_MIN
         else:
@@ -2081,7 +2097,6 @@ def make_surface_bulk_physics(C_H: float, C_E: float, latent: bool,
         if state.v is not None:
             u_low, v_low = state.u.data[..., -1], state.v.data[..., -1]
         else:
-            from legoesm.grids.voronoi import reconstruct_cell_velocity
             u_cell, v_cell = reconstruct_cell_velocity(state.u.data, mesh)
             u_low, v_low = u_cell[:, -1], v_cell[:, -1]
         # A dry deck carries no vapour: sensible heat only.
@@ -2151,8 +2166,6 @@ def make_spectral_surface_bulk_physics(C_H: float, C_E: float, latent: bool,
     per-step (flattened) blended surface temperature.  No ``q_v`` tracer (or
     ``latent=False``): sensible heat only.
     """
-    from legoesm.atmosphere.physics.turbulence.surface_layer import (
-        bottom_layer_surface_kick, implicit_bulk_surface_fluxes)
 
     def physics_fn(state, grid, sigma_coord, grid_fields=None, forcing=None,
                    phys_state=None):
@@ -2160,8 +2173,6 @@ def make_spectral_surface_bulk_physics(C_H: float, C_E: float, latent: bool,
         if forcing is not None and forcing.get("T_sfc") is not None:
             T_sfc_in = forcing["T_sfc"]
         elif getattr(phys_state, "surface_T_sfc_override", None) is not None:
-            from legoesm.atmosphere.physics.physics_state import (
-                SFC_T_OVERRIDE_VALID_MIN)
             T_sfc_in = phys_state.surface_T_sfc_override
             _valid = T_sfc_in > SFC_T_OVERRIDE_VALID_MIN
         else:

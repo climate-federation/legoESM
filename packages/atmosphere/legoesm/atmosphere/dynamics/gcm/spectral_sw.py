@@ -29,25 +29,28 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from legoesm.core.conservation import conservation_accumulator
 from legoesm.core.field import Field
-from legoesm.parallel.metal import place_spectral_grid
-from legoesm.grids.gaussian import (
-    GaussianGrid,
-    sh_analysis,
-    sh_synthesis_3d,
-    sh_analysis_oc2_3d,
-    sh_analysis_dmu_3d,
-    uv_from_vordiv,
-    spectral_hyperdiffusion_3d,
-    dealiasing_mask,
-    exponential_spectral_filter,
-)
-from legoesm.timestepping.dispatch import dispatch_integrator
-from legoesm import constants
 from legoesm.core.williamson_sw_analytic import (
     W5_CENTER_WILLIAMSON,
     williamson_5_mountain_height,
 )
+from legoesm.grids.gaussian import (
+    GaussianGrid,
+    dealiasing_mask,
+    exponential_spectral_filter,
+    sh_analysis,
+    sh_analysis_dmu_3d,
+    sh_analysis_oc2_3d,
+    sh_synthesis,
+    sh_synthesis_3d,
+    spectral_hyperdiffusion_3d,
+    uv_from_vordiv,
+)
+from legoesm.parallel.metal import place_spectral_grid
+from legoesm.timestepping.dispatch import dispatch_integrator
+
+from legoesm import constants
 
 
 # --- default del-4 hyperdiffusion: 2.338e15 m^4/s at T21, scaled (21/T)^4 ---
@@ -391,8 +394,6 @@ class SpectralShallowWaterModel:
         across W2/W5/W6), but exposing the helper keeps the public
         anchor API uniform across all four SW grids.
         """
-        from legoesm.core.conservation import conservation_accumulator
-        from legoesm.grids.gaussian import sh_synthesis
         acc = conservation_accumulator(state.phi_hat.data)
         phi_grid = sh_synthesis(self.grid, state.phi_hat.data)
         h_grid = phi_grid / constants.g
@@ -766,7 +767,6 @@ def compute_spectral_diagnostics(
     # Retained-f64 reduction: mass/energy/enstrophy are near-cancelling
     # extensive sums, so accumulate in float64 (real when x64 is enabled;
     # a pure fp32 run without x64 gets fp32 sums and larger drift).
-    from legoesm.core.conservation import conservation_accumulator
     _diag = jnp.sum(
         _intg.astype(conservation_accumulator(_intg)), axis=tuple(range(dA.ndim))
     )

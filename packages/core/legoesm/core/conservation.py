@@ -27,7 +27,8 @@ _EPS_ENERGY = 1e-20
 
 from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
-from legoesm.core.operators_voronoi import kinetic_energy_cell
+from legoesm.core.operators_voronoi import kinetic_energy_cell, kinetic_energy_cell_3d
+from legoesm.grids.halo import get_halo_backend, get_mpi_topology, get_spmd_mesh
 from legoesm.core.precision import resolve_dtype, get_policy
 from legoesm.core.smooth import stable_div
 from legoesm.core.state import ShallowWaterState, HydrostaticState
@@ -80,7 +81,8 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
     differentiable.  Returns ``(q_v_out, T_out)``.
     """
     q_v_out = conservative_positive_clip(q_v_raw, weight, axis=-1)[0]
-    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: deferred #2973
     return q_v_out, T_out
 
 
@@ -119,9 +121,11 @@ def is_borrow_eligible_tracer(name: str) -> bool:
 #: HARD-floor certificate only; the BORROW is h-neutral for every species with
 #: no T change (it conserves each column integral), so it needs none of this.
 _FLOOR_LATENT_COEF = {
-    "q_v": constants.L_v,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    "q_v": constants.L_v,  # latent-ok: deferred #2973
     "q_c": 0.0, "q_r": 0.0,
-    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: deferred #2973
 }
 
 
@@ -247,7 +251,7 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
     has_v = V > 0.0
     V_s = jnp.where(has_v, V, 1.0)
     out["q_v"] = put(tracers["q_v"], qv - vpos * stable_div(sum(pay.values()), V_s))
-    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
+    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)  # latent-ok: deferred #2973
     T_data = raw(T)
     dT = stable_div(vpos, V_s) * heat / constants.c_pd
     return out, put(T, T_data + dT.astype(T_data.dtype))
@@ -343,7 +347,6 @@ def after_convection_positivity(tracers, T, dp, *, condensate=None):
     Ported from I. Di Carlo's ENSO fork (iadicarlo/legoESM-enso 3e01d6be43,
     360591d5b3) without its isotope-passenger branch.
     """
-    from legoesm import constants
     data = {k: (f.data if hasattr(f, "data") else f) for k, f in tracers.items()}
     eligible = [k for k in data if is_borrow_eligible_tracer(k)]
     water_names = (WATER_MASS_SPECIES if condensate is None
@@ -693,7 +696,6 @@ def cube_faces_are_whole_on_shards() -> bool:
     decomposition-invariant.  Read only Python module state (the halo backend +
     SPMD mesh shape) → a static trace-time branch, never traced control flow.
     """
-    from legoesm.grids.halo import get_halo_backend, get_spmd_mesh
     if get_halo_backend() != "spmd":
         return True  # serial / single-device: whole faces
     mesh = get_spmd_mesh()
@@ -839,7 +841,6 @@ def _spmd_lat_psum_or_none(local_sums: list[jax.Array]) -> list[jax.Array] | Non
     MPI/local path (cube fields are never lat-band-sharded). Inert for the
     serial and MPI backends (``get_halo_backend() != "spmd"``).
     """
-    from legoesm.grids.halo import get_halo_backend, get_spmd_mesh
     if get_halo_backend() != "spmd":
         return None
     mesh = get_spmd_mesh()
@@ -851,8 +852,8 @@ def _spmd_lat_psum_or_none(local_sums: list[jax.Array]) -> list[jax.Array] | Non
         raise RuntimeError(
             "_spmd_lat_psum_or_none: halo backend is 'spmd' but no SPMD mesh "
             "is set; arm it via activate_latlon_spmd_halo(mesh).")
+    from legoesm.parallel.reductions import batch_psum_spmd
     if "lat" in tuple(mesh.axis_names):
-        from legoesm.parallel.reductions import batch_psum_spmd
         if ("lon" in tuple(mesh.axis_names)
                 and int(mesh.shape["lon"]) > 1):
             # 2-D ("lat", "lon") tile mesh (M3a): every TILE holds a partial
@@ -873,7 +874,6 @@ def _spmd_lat_psum_or_none(local_sums: list[jax.Array]) -> list[jax.Array] | Non
         # explicit :func:`tiled_reduction_scope` context keeps a reduction
         # that merely RUNS while a tiled mesh is armed — but outside the
         # tiled shard_map body — from emitting an out-of-scope psum.
-        from legoesm.parallel.reductions import batch_psum_spmd
         return batch_psum_spmd(local_sums, ("face", "tile_i", "tile_j"))
     return None
 
@@ -1023,7 +1023,6 @@ def global_face_sum_if_scattered(
     ``differentiable_broadcast``: no longer changes anything (see
     :func:`global_area_sum`; #1814).
     """
-    from legoesm.grids.halo import get_halo_backend, get_mpi_topology
 
     if get_halo_backend() == "mpi":
         topo = get_mpi_topology()
@@ -2138,7 +2137,6 @@ def voronoi_energy_fixer_dT(state_pre, state_post, mesh, sigma_coord, area,
     (``global_sum_mpi`` on the MPI lane, ``None`` serial).  Every weighted
     cell's edges must hold valid winds (exchange the halo first under MPI).
     """
-    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
     if state_pre.v is not None or state_post.v is not None:
         raise ValueError(
             "voronoi_energy_fixer_dT: the MPAS hydrostatic state carries "
@@ -2213,10 +2211,7 @@ def fix_mass_mpas(state_new, state_old, mesh, target_mass=None):
         # multi-controller SPMD the sum above is already global via GSPMD;
         # mpi4jax here would arm the forbidden mixed stack and over-count
         # by the world size (#751 latent-bug class).
-        from legoesm.parallel.reductions import is_multi_process
-        if is_multi_process():
-            from legoesm.parallel.reductions import global_sum_mpi
-            local = global_sum_mpi(local)
+        local = _sum_mpi_partitions(local)
         mass_new, total_area = local[0], local[1]
         mass_old = target_mass
     else:
@@ -2229,10 +2224,7 @@ def fix_mass_mpas(state_new, state_old, mesh, target_mass=None):
             axis=-1,
         ) * area[..., None]
         local = jnp.sum(_h_stack, axis=tuple(range(area.ndim)))
-        from legoesm.parallel.reductions import is_multi_process
-        if is_multi_process():  # route-A local partitions only (see above)
-            from legoesm.parallel.reductions import global_sum_mpi
-            local = global_sum_mpi(local)
+        local = _sum_mpi_partitions(local)
         mass_old, mass_new, total_area = local[0], local[1], local[2]
     correction = (mass_old - mass_new) / total_area
     # No cast-back: the fp64 correction promotes the add — load-bearing for the
@@ -2313,6 +2305,13 @@ def fix_mass_nonhydrostatic_mpas(
     return state._replace(rho_prime=rho_fixed)
 
 
+def _sum_mpi_partitions(local):
+    """Combine rank-local partials only. GSPMD already returns global sums."""
+    from legoesm.parallel.reductions import global_sum_mpi, is_multi_process
+
+    return global_sum_mpi(local) if is_multi_process() else local
+
+
 def _batch_global_area_sums_voronoi(
     arrays: list[jax.Array],
     mesh,
@@ -2376,10 +2375,7 @@ def fix_energy_mpas(state_new, state_old, mesh, g=constants.g):
     local = jnp.stack([KE_old, PE_old, KE_new, PE_new])
     # Route-A local-partition reduce only — NOT under multi-controller SPMD
     # (GSPMD already made the sums global; #751 latent-bug class).
-    from legoesm.parallel.reductions import is_multi_process
-    if is_multi_process():
-        from legoesm.parallel.reductions import global_sum_mpi
-        local = global_sum_mpi(local)
+    local = _sum_mpi_partitions(local)
     KE_old, PE_old, KE_new, PE_new = local[0], local[1], local[2], local[3]
     E_old = KE_old + PE_old
 

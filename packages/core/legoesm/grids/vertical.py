@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
 
 from legoesm import constants
+from legoesm.thermo import inverse_poisson_power, poisson_power
 
 
 class SigmaCoordinate(NamedTuple):
@@ -1395,7 +1396,6 @@ def vertical_advection_theta(
         return vertical_advection_theta_hybrid(
             T, p_s[..., None] * sigma_dot, p_s, sigma_as_hybrid(sigma_coord),
             conservative=True)
-    kappa = constants.kappa
     sigma_full = sigma_coord.sigma_full  # (nlev,)
     P_0 = constants.p_ref
 
@@ -1403,13 +1403,13 @@ def vertical_advection_theta(
     p_full = sigma_full * p_s[..., None]  # (..., nlev)
 
     # Potential temperature: θ = T · (p₀/p)^κ
-    theta = T * (P_0 / jnp.maximum(p_full, 1.0)) ** kappa
+    theta = T * poisson_power(P_0 / jnp.maximum(p_full, 1.0))
 
     # Advect θ: -σ̇ · ∂θ/∂σ  (using the selected scheme)
     adv_theta = vertical_advection(theta, sigma_dot, sigma_coord, scheme=scheme)
 
     # Convert back: tendency_T = (p/p₀)^κ · adv_θ
-    exner = (p_full / P_0) ** kappa  # (p/p₀)^κ
+    exner = poisson_power(p_full / P_0)  # (p/p₀)^κ
     return exner * adv_theta
 
 
@@ -1856,7 +1856,7 @@ def make_cam6_l32_levels(p_ref: float = CAM6_L32_P0) -> HybridSigmaPressureCoord
 DCMIP2012_TRANSPORT_P0 = 1.0e5
 DCMIP2012_TRANSPORT_ZTOP = 12000.0
 DCMIP2012_TRANSPORT_T0 = 300.0
-DCMIP2012_TRANSPORT_RD = 287.0
+DCMIP2012_TRANSPORT_RD = 287.0  # const-ok: DCMIP 2012 transport specification
 
 
 def dcmip2012_transport_eta_table(km: int = 30):
@@ -2421,7 +2421,6 @@ def gw_1d(
     """
     g = constants.g
     cp = constants.c_pd
-    kappa = constants.kappa
 
     if isothermal:
         n2 = g * g / (cp * t0)
@@ -2438,7 +2437,7 @@ def gw_1d(
 
     # pe[k] = p0·((1 - s0/T0) + s0/T0·exp(-N²·ze[k]/g))^(1/κ)
     base = (1.0 - s0 / t0) + (s0 / t0) * jnp.exp(-n2 * ze / g)
-    pe1 = p0 * base ** (1.0 / kappa)
+    pe1 = p0 * inverse_poisson_power(base)
 
     ptop = pe1[0]
 
@@ -2456,7 +2455,7 @@ def gw_1d(
     bk = bk.at[km].set(1.0)
 
     # pk and pt1
-    pk1 = pe1 ** kappa
+    pk1 = poisson_power(pe1)
     pt1 = g * dz1 / (cp * (pk1[1:] - pk1[:-1]))
     return ak, bk, ptop, pt1
 
@@ -2751,7 +2750,7 @@ def as83_layer_exner(coord, p_s):
     """
     kappa = constants.kappa
     p_half = pressure_from_hybrid(coord, p_s, full=False)          # (..., nlev+1)
-    P = (p_half / coord.p_ref) ** kappa
+    P = poisson_power(p_half / coord.p_ref)
     dp = jnp.diff(p_half, axis=-1)
     pi = jnp.diff(p_half * P, axis=-1) / ((1.0 + kappa) * dp)
     B = coord.B_half.astype(p_half.dtype)
@@ -3756,7 +3755,7 @@ def cam_fv_pkz(p_half):
     ``(pe_{k+1}^kappa - pe_k^kappa) / (kappa (ln pe_{k+1} - ln pe_k))``
     (the pkz that te_map multiplies pt by), on edges (..., km+1) [Pa]."""
     kappa = constants.kappa
-    pk = p_half ** kappa
+    pk = poisson_power(p_half)
     return (pk[..., 1:] - pk[..., :-1]) / (
         kappa * (jnp.log(p_half[..., 1:]) - jnp.log(p_half[..., :-1])))
 
@@ -3918,14 +3917,13 @@ def vertical_advection_theta_hybrid(
     jax.Array
         Combined tendency: -F·∂T/∂p + κ·T·F/p, shape (..., nlev).
     """
-    kappa = constants.kappa
     P_0 = constants.p_ref
 
     # Pressure at full levels; single exner used both directions so the
     # θ round-trip is exact even where p_full < 1 Pa (matches the sigma
     # sibling's ``jnp.maximum(p_full, 1.0)`` floor).
     p_full = pressure_from_hybrid(coord, p_s, full=True)  # (..., nlev)
-    exner = (jnp.maximum(p_full, 1.0) / P_0) ** kappa  # (p/p₀)^κ
+    exner = poisson_power(jnp.maximum(p_full, 1.0) / P_0)  # (p/p₀)^κ
 
     # Potential temperature θ = T / exner = T·(p₀/p)^κ
     theta = T / exner

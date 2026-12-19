@@ -411,12 +411,25 @@ def test_the_surface_temperature_reload_does_not_touch_the_cloud_store():
 
     tree = ast.parse(pathlib.Path(
         "packages/ml/legoesm/training/scale_build.py").read_text())
-    calls = [n for n in ast.walk(tree)
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-             and n.func.id == "load_era5_slice"]
-    sst = [n for n in calls
-           if any(isinstance(a, ast.Name) and a.id == "sst_cfg" for a in n.args)]
-    assert len(sst) == 2, f"expected both loaders to use sst_cfg, got {len(sst)}"
+    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    for loader in ("load_era5_samples", "_load_era5_samples_spectral"):
+        body = functions[loader]
+        configs = [n.value for n in ast.walk(body) if isinstance(n, ast.Assign)
+                   and any(ast.unparse(t) == "sst_cfg" for t in n.targets)]
+        config, = configs
+        assert isinstance(config, ast.Call)
+        assert any(k.arg == "load_cloud_condensate" and ast.unparse(k.value) == "False"
+                   for k in config.keywords), loader
+        calls = [n for n in ast.walk(body) if isinstance(n, ast.Call)
+                 and ast.unparse(n.func) == "_sample_inputs"]
+        assert calls and all(ast.unparse(c.args[1]) == "sst_cfg" for c in calls), loader
+
+    # Both loaders now delegate the actual surface read to one helper.
+    helper = functions["_sample_inputs"]
+    result, = [n.value for n in ast.walk(helper) if isinstance(n, ast.Return)]
+    surface = result.elts[2]
+    assert ast.unparse(surface.func) == "load_era5_slice"
+    assert ast.unparse(surface.args[0]) == "sst_cfg"
     # ...and that config must really have the flag off.
     from legoesm.training.scale_build import wb_era5_config
 

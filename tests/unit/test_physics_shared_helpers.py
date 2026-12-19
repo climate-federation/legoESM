@@ -14,9 +14,45 @@ from legoesm.atmosphere.physics._shared import (
     buoyancy_coefficient,
     exner_function,
     exner_to_pressure,
+    scaled_buoyancy,
 )
 
 from legoesm import constants
+from legoesm.grids.vertical import create_sigma_coordinate
+from legoesm.thermo import inverse_poisson_power, poisson_power
+
+
+def test_mpas_sigma_edge_thickness_is_bitwise_identical():
+    """Compare both slices of the same (edge, 1) surface-pressure average."""
+    sigma = create_sigma_coordinate(7, dtype=jnp.float64)
+    for dtype in (jnp.float32, jnp.float64):
+        edge_mean = jnp.array([[91234.56], [100018.92], [76432.13]], dtype=dtype)
+        dsigma = sigma.dsigma.astype(dtype)
+        expected = edge_mean[:, :1] * dsigma[None, :]
+        actual = sigma._replace(dsigma=dsigma).layer_thickness_dp(edge_mean[:, 0])
+        assert actual.dtype == expected.dtype
+        assert actual.shape == expected.shape
+        assert np.asarray(actual).tobytes() == np.asarray(expected).tobytes()
+
+
+def test_raw_poisson_powers_preserve_scheme_exponents():
+    # A reciprocal after the power can round differently from a negative exponent.
+    for dtype in (jnp.float32, jnp.float64):
+        x = jnp.array([0.001, 0.62, 1.07, 281.3], dtype=dtype)
+        np.testing.assert_array_equal(poisson_power(x), x ** constants.kappa)
+        np.testing.assert_array_equal(inverse_poisson_power(x), x ** (1.0 / constants.kappa))
+        np.testing.assert_array_equal(
+            inverse_poisson_power(x, reciprocal=True), x ** (-1.0 / constants.kappa))
+
+
+def test_scaled_buoyancy_preserves_cam_order():
+    for dtype in (jnp.float32, jnp.float64):
+        rate = jnp.array([-0.0123, 0.037], dtype=dtype)
+        parcel = jnp.array([292.1, 299.8], dtype=dtype)
+        env = jnp.array([283.2, 290.2], dtype=dtype)
+        np.testing.assert_array_equal(
+            scaled_buoyancy(parcel, env, prefactor=rate),
+            rate * constants.g * parcel / env)
 
 
 def test_exner_to_pressure_is_inverse_of_exner_function():

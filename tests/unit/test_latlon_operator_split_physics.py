@@ -24,6 +24,8 @@ are between NEW-code paths, and the discriminating test is the budget):
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 
 jax.config.update("jax_enable_x64", True)
@@ -131,12 +133,17 @@ def test_carry_out_is_the_single_evaluations_second_return(setup):
     model = _model(grid, sigma)
     seen = []
 
+    class Carry(NamedTuple):
+        counter: jax.Array
+        dyn_tendency_T: jax.Array | None = None
+        dyn_tendency_qv: jax.Array | None = None
+
     def fn(hs, grid_, sigma_, phys_state=None):
         seen.append(phys_state)
-        return _zeros(hs), phys_state + 1.0
-    model.step(state, DT, physics_fn=fn, phys_state=jnp.asarray(3.0))
+        return _zeros(hs), phys_state._replace(counter=phys_state.counter + 1.0)
+    model.step(state, DT, physics_fn=fn, phys_state=Carry(jnp.asarray(3.0)))
     assert len(seen) == 1                      # ONE evaluation per step (traced)
-    assert float(model._phys_state) == 4.0     # its second return is the carry
+    assert float(model._phys_state.counter) == 4.0     # its second return is the carry
 
 
 def _rain_only(rate):

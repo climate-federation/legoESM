@@ -31,8 +31,8 @@ from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     SigmaCoordinate,
     TerrainMetric,
-    compute_sigma_dot_and_total,
     compute_pressure_velocity,
+    compute_sigma_dot_and_total,
 )
 
 logger = logging.getLogger("legoesm.atmosphere.convection")
@@ -95,55 +95,58 @@ def land_fraction_for_columns(grid, ncol, scheme_config=None):
             "everywhere, land included")
     return None
 
-from legoesm import constants
-
-from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
 )
 from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma,
-    compute_rho,
     compute_moisture_convergence,
+    compute_rho,
     diagnose_grid_w_from_omega,
     moisture_convergence_supported,
     zero_like_tracers,
 )
-from legoesm.core.operators_3d import divergence_3d as _div3_cs
-from legoesm.core.operators_voronoi import cell_to_edge_avg, divergence_cell_3d
-from legoesm.core.operators_latlon_3d import divergence_3d as _div3_latlon
-from legoesm.grids.gaussian import (
-    sh_analysis_3d, vordiv_from_uv_3d, vordiv_from_uv_exact_3d,
+from legoesm.atmosphere.physics.convection.bechtold import (
+    bechtold_convection,
 )
-from legoesm.atmosphere.physics.convection.sbm import sbm_convection
+from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.convection.dca import dca_convection
+from legoesm.atmosphere.physics.convection.emanuel import (
+    emanuel_convection,
+)
+from legoesm.atmosphere.physics.convection.kain_fritsch import (
+    kain_fritsch_convection,
+)
 from legoesm.atmosphere.physics.convection.kuo import kuo_convection
 from legoesm.atmosphere.physics.convection.mass_flux import (
     edmf_convection,
     mass_flux_convection,
 )
-from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
-    CONVTRAN1_TRACERS,
-    zhang_mcfarlane_convection,
-)
-from legoesm.atmosphere.physics.convection.kain_fritsch import (
-    kain_fritsch_convection,
-)
-from legoesm.atmosphere.physics.convection.emanuel import (
-    emanuel_convection,
-)
+from legoesm.atmosphere.physics.convection.sbm import sbm_convection
 from legoesm.atmosphere.physics.convection.tiedtke import (
     tiedtke_convection,
 )
-from legoesm.atmosphere.physics.convection.bechtold import (
-    bechtold_convection,
+from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
+    CONVTRAN1_TRACERS,
+    zhang_mcfarlane_convection,
 )
 from legoesm.atmosphere.physics.thermodynamics import (
     pressure_from_eos,
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.core.operators_3d import divergence_3d as _div3_cs
+from legoesm.core.operators_latlon_3d import divergence_3d as _div3_latlon
+from legoesm.core.operators_voronoi import cell_to_edge_avg, divergence_cell_3d
+from legoesm.grids.gaussian import (
+    sh_analysis_3d,
+    vordiv_from_uv_3d,
+    vordiv_from_uv_exact_3d,
+)
+from legoesm.grids.voronoi import cell_vector_to_edge_normal, reconstruct_cell_velocity
+
+from legoesm import constants
 
 
 def _convtran1_columns(tracers, ncol, nlev):
@@ -603,7 +606,6 @@ def _make_hydrostatic_convection(
                 if bool(getattr(convection_config, "mpas_cmt", False)):
                     # MPAS: the prognostic wind is the edge-normal velocity
                     # (nEdges, nlev); rebuild cell-centred (u, v) for CMT.
-                    from legoesm.grids.voronoi import reconstruct_cell_velocity
 
                     u_col, v_col = reconstruct_cell_velocity(_u_data, grid)
                     u_col = u_col.astype(_state_dtype)
@@ -1286,7 +1288,6 @@ def _make_hydrostatic_convection(
             if state.v is None and hasattr(grid, "cellsOnEdge"):
                 # MPAS: project the cell-centred (du, dv) onto the edge
                 # normals (the turbulence bridge's projection, shared).
-                from legoesm.grids.voronoi import cell_vector_to_edge_normal
 
                 _dv_conv = (conv_out.dv_dt_conv if conv_out.dv_dt_conv is not None
                             else jnp.zeros_like(conv_out.du_dt_conv))

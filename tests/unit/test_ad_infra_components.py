@@ -99,8 +99,12 @@ def _make_land():
         step_multilayer_land,
     )
 
+    from legoesm.land.surface_scheme import SimpleSEBConfig
+
+    # Exercise the real soil column without compiling the two-leaf canopy
+    # nonlinear solve and its adjoint inside both checkpoint schedules.
     ncol = 8
-    base = MultiLayerLandConfig()
+    base = MultiLayerLandConfig(surface_scheme=SimpleSEBConfig(), bulk_scheme="constant")
     config = base._replace(soil_grid=base.soil_grid._replace(n_layers=5))
     scale = jnp.linspace(0.9, 1.1, ncol)
     fields = dict(

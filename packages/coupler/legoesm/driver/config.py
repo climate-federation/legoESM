@@ -124,7 +124,7 @@ class GridConfig(NamedTuple):
     # but their ORDER can differ (1,973 of 2,562 level 4 cells moved between a
     # Mac and Snellius), so per-cell inputs built on one machine land on the
     # wrong cells on the other.  When set, the driver loads this file
-    # (scripts/grids/save_mpas_mesh.py) instead of calling create_grid, and
+    # (scripts/data/save_mpas_mesh.py) instead of calling create_grid, and
     # refuses to run unless mpas_mesh_sha256 matches the file's content hash
     # and the file's resolution matches ``resolution``.  "" = regenerate as
     # before (unchanged).
@@ -1683,6 +1683,11 @@ class ExperimentConfig(NamedTuple):
     # momentum roughness (zsno; CLM5 Tech Note sect. 2.5.1).  Read only when
     # the ice-sheet option resolves on.
     land_prescribed_ice_sheet_z0_m: float = 0.0024
+    # Prescribed land 'ts_lh' / 'ts_fluxes': the land tile's surface STRESS
+    # uses the file's momentum roughness ``z0m`` (ERA5 fsr climatology) in
+    # place of the fixed land_prescribed_z0_m.  Momentum only: the tile's heat
+    # and moisture keep the fixed value.  False (default) = fixed roughness.
+    land_prescribed_z0m_from_file: bool = False
     # Land-tile call interval [s]; 0.0 (default) advances the land every
     # host step (legacy).  A positive value calls the tile every
     # round(land_update_seconds/dt) steps with the atmosphere forcing
@@ -2580,6 +2585,8 @@ class ExperimentConfig(NamedTuple):
     # droplet size reset in the sedimentation fall speeds (prognostic droplet
     # number only); 0 = MG2's hard clip.  Range [0, 1], checked in validate_strict.
     morrison_mg2_drop_sed_reset_log_width: float = 0.01
+    # MorrisonConfig argument-floor C1 width (dimensionless); range [0, 1].
+    morrison_mg2_slope_floor_rel_width: float = 0.1
     # MorrisonConfig.qsfm_freeze_ramp_K: RULE 5 width [K] of MG2's qsfm switch
     # at T_freeze (read only with cloud_cam6_do_subgrid_growth); 0 = MG2's
     # hard switch.  Range [0, 1], checked in validate_strict.
@@ -2886,7 +2893,7 @@ class ExperimentConfig(NamedTuple):
         if _mesh_file and not _mesh_sha:
             errors.append(
                 f"mpas_mesh_file={_mesh_file!r} needs mpas_mesh_sha256 (the "
-                "hash printed by scripts/grids/save_mpas_mesh.py); a run "
+                "hash printed by scripts/data/save_mpas_mesh.py); a run "
                 "never loads an unpinned mesh")
         if _mesh_sha and not _mesh_file:
             errors.append(
@@ -5792,6 +5799,12 @@ class ExperimentConfig(NamedTuple):
                            == "kk2000_cam6"),
                 "microphysics='morrison' and the kk2000_cam6 warm-rain scheme or "
                 "morrison_warm_rain_incloud=True"),
+            "morrison_mg2_slope_floor_rel_width": (
+                lambda: _morr and (self.morrison_warm_rain_incloud is True
+                                  or (self.cloud_scheme == "cam6_clubb"
+                                      and self.radiation == "rrtmgp")),
+                "microphysics='morrison' and either morrison_warm_rain_incloud=True "
+                "or CAM6 RRTMGP ice optics"),
             "morrison_mg2_drop_sed_reset_log_width": (
                 lambda: _morr and (self.morrison_prognostic_droplet_number is True
                                    or self.morrison_specified_nc_droplet_sedimentation is True),
@@ -7232,6 +7245,14 @@ def prescribed_land_errors(cfg) -> list[str]:
         errs.append(
             "land_prescribed_ice_sheet_z0_m must be a positive roughness "
             f"length [m]; got {cfg.land_prescribed_ice_sheet_z0_m!r}")
+    if not isinstance(cfg.land_prescribed_z0m_from_file, bool):
+        errs.append("land_prescribed_z0m_from_file must be a bool, got "
+                    f"{cfg.land_prescribed_z0m_from_file!r}")
+    elif cfg.land_prescribed_z0m_from_file and mode not in ("ts_lh", "ts_fluxes"):
+        errs.append(
+            "land_prescribed_z0m_from_file=True needs prescribed land fluxes "
+            "(land_prescribed_channels 'ts_lh' or 'ts_fluxes', the land "
+            f"hand-off the land stress is blended into); got {mode!r}")
     if mode == "off":
         if cfg.land_prescribed_flux_file:
             errs.append(

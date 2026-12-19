@@ -30,28 +30,36 @@ from typing import Literal, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+    moist_density_temperature,
+    mpas_pe_tendencies,
+    theta_form_vertical_conversion,
+)
+from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
+    tracer_horizontal_advection,
+    tracer_horizontal_flux_fct,
+)
 from legoesm.core.conservation import (
     BORROW_ELIGIBLE_TRACERS,
+    CONDENSATE_TRACERS,
+    apply_physics_water_mass,
+    apply_water_positivity,
     conservative_positive_clip,
     conservative_positive_clip_global,
+    dry_surface_pressure,
     is_borrow_eligible_tracer,
+    shift_ps_keep_tracer_mass,
     voronoi_energy_fixer_dT,
 )
-from legoesm.core.precision import cast_pytree, finalize_to_storage
-
 from legoesm.core.field import Field
-from legoesm.core.sponge import del2_sponge_multiplier
-from legoesm.core.state import (
-    with_dyn_tendencies,
-    MPAS_SFC_DIAG_EXTRA_KEYS,
-    MPASHydrostaticState,
-    MPASHydrostaticTendencies,
-)
 from legoesm.core.operators_voronoi import (
+    apvm_correction_3d,
+    cell_to_edge_avg_3d,
+    div_damp_del4_3d,
     # 2D operators used for surface-pressure-only fields (ln_ps, p_s).
     divergence_cell,
-    gradient_edge,
     divergence_cell_3d,
+    gradient_edge,
     gradient_edge_3d,
     kinetic_energy_cell_3d,
     potential_vorticity_vertex_3d,
@@ -59,44 +67,46 @@ from legoesm.core.operators_voronoi import (
     pv_flux_enstrophy_conserving_3d,
     vector_laplacian_del2_3d,
     vector_laplacian_del4_3d,
-    div_damp_del4_3d,
-    cell_to_edge_avg_3d,
-    apvm_correction_3d,
+    vector_laplacian_row_sum,
 )
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
-    mpas_pe_tendencies,
-    moist_density_temperature,
-    theta_form_vertical_conversion,
+from legoesm.core.precision import cast_pytree, finalize_to_storage, resolve_dtype
+from legoesm.core.sponge import del2_sponge_multiplier
+from legoesm.core.state import (
+    MPAS_SFC_DIAG_EXTRA_KEYS,
+    MPASHydrostaticState,
+    MPASHydrostaticTendencies,
+    with_dyn_tendencies,
 )
-from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import (
-    SigmaCoordinate,
+    VERTICAL_ADVECTION_SCHEMES,
     HybridSigmaPressureCoordinate,
-    pressure_from_sigma,
-    pressure_from_hybrid,
-    dp_from_hybrid,
+    SigmaCoordinate,
     compute_geopotential,
     compute_geopotential_hybrid,
-    compute_sigma_dot_from_cumsum,
     compute_mass_flux_from_cumsum,
+    compute_sigma_dot_from_cumsum,
+    dp_from_hybrid,
+    pressure_from_hybrid,
+    pressure_from_sigma,
     sigma_as_hybrid,
-    VERTICAL_ADVECTION_SCHEMES,
     vertical_advection,
-    vertical_advection_tracer,
     vertical_advection_hybrid,
     vertical_advection_hybrid_ppm,
     vertical_advection_theta,
     vertical_advection_theta_hybrid,
+    vertical_advection_tracer,
     vertical_advection_tv_hybrid_ppm,
+    warn_if_unaligned_levels,
 )
+from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.parallel.reductions import global_sum_mpi, is_multi_process
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import (
     IntegrationMixin,
     refuse_unthreaded_stateful_physics,
 )
-from legoesm.parallel.reductions import global_sum_mpi, is_multi_process
+
 from legoesm import constants
-from legoesm.core.conservation import CONDENSATE_TRACERS
 
 
 class MPASPrimitiveEquationConfig(NamedTuple):
@@ -581,7 +591,6 @@ def edge_damping_scales(mesh, config):
     stencil (``G_e = 0``) keep the density factor (1.0 for padding)."""
     if not config.edge_scaled_damping:
         return None
-    from legoesm.core.operators_voronoi import vector_laplacian_row_sum
     if not config.damping_ref_stiffness > 0.0:
         raise ValueError("edge_scaled_damping needs damping_ref_stiffness > 0 (the "
                          "finest band's vector-Laplacian row sum, "
@@ -603,7 +612,6 @@ def damping_reference_stiffness(mesh) -> float:
     sum over its finest edges (both cells at meshDensity 1).  Computed on the
     GLOBAL mesh so every rank of a cell partition caps alike."""
     import numpy as np
-    from legoesm.core.operators_voronoi import vector_laplacian_row_sum
     rho = np.asarray(mesh.meshDensity)
     c0, c1 = np.asarray(mesh.cellsOnEdge[0]), np.asarray(mesh.cellsOnEdge[1])
     finest = (c0 >= 0) & (c1 >= 0)
@@ -693,10 +701,6 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     # tracer tendencies add on.  ``tracers=None`` ⇒ dry, no extra work.
     tracer_tends_out = None
     if tracers is not None and len(tracers) > 0:
-        from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
-            tracer_horizontal_advection,
-            tracer_horizontal_flux_fct,
-        )
         _tnames = list(tracers.keys())
         q = jnp.stack([tracers[k].data for k in _tnames], axis=-1)
         if config.tracer_horizontal_scheme == "flux_fct":
@@ -1370,7 +1374,6 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # with the level count, and the lat-lon core measured flat over the
         # same counts — so the advisory belongs here, not in the shared
         # vertical-coordinate factory.
-        from legoesm.grids.vertical import warn_if_unaligned_levels
         warn_if_unaligned_levels(
             getattr(sigma_coord, "n_levels", 0),
             where="MPASPrimitiveEquationModel")
@@ -1410,7 +1413,6 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
     def compute_mass(self, state) -> jax.Array:
         """Global DRY mass ``∫ (p_s - g*column water) dA`` in the fp64
         budget accumulator (what the fixer conserves)."""
-        from legoesm.core.conservation import dry_surface_pressure
         ps_dry = dry_surface_pressure(state.p_s.data, state.tracers,
                                       self.sigma_coord,
                                       water_names=("q_v",) + tuple(self.config.condensate_species))
@@ -1666,7 +1668,6 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 # nwat block): precipitation lowers p_s, evaporation
                 # raises it; every tracer re-weighted onto the new
                 # layer masses (column totals exact, dry mass exact)
-                from legoesm.core.conservation import apply_physics_water_mass
                 _tr_phys, _ps_phys = apply_physics_water_mass(
                     state_new.tracers, _pt.tracer_tendencies, _ps_phys,
                     self.sigma_coord, dt,
@@ -1763,7 +1764,6 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             # the hard-floor fallback carries the per-species latent-heat T
             # correction incl ice.  Serial jnp.sum here; the MPI lane passes an
             # allreduce-SUM reduction.
-            from legoesm.core.conservation import apply_water_positivity
             _tr_out, _T_out = apply_water_positivity(
                 state_new.tracers, state_new.T.data, _dp,
                 conservative=self.config.conservative_tracer_clamp,
@@ -1793,9 +1793,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # default (ledger off) path computes NONE of this.
         _led_step = None
         if _led_phys_rows is not None:
-            from legoesm.diagnostics.process_ledger import (
-                step_ledger_from_stages,
-            )
+            # The process ledger belongs to the optional legoesm-tools package.
+            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
             # Closure residual -> other_physics (the FV residual philosophy):
             # the physics rows are tendency integrals at the PRE-application
             # p_s, while the store snapshots see the applied state — a
@@ -1864,7 +1863,6 @@ def _fix_mass_mpas_hydro(
     acc = jnp.float64
     area_acc = area.astype(acc)
     if sigma_coord is not None:
-        from legoesm.core.conservation import dry_surface_pressure
         _w = {} if water_names is None else {"water_names": water_names}
         ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
         ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
@@ -1901,13 +1899,11 @@ def _fix_mass_mpas_hydro(
     # cast there), float32 in an fp32 run with a float32 p_s -- without this
     # an fp32 run under JAX_ENABLE_X64 got a float64 p_s that promoted the
     # whole state.  The float64 reductions above stay.
-    from legoesm.core.precision import resolve_dtype
     ps_dtype = jnp.promote_types(state_new.p_s.data.dtype,
                                  resolve_dtype(None, "accumulate"))
     if sigma_coord is not None:
         # the added/removed mass is DRY air: tracers re-weighted so
         # their column masses are untouched (exact dry correction)
-        from legoesm.core.conservation import shift_ps_keep_tracer_mass
         ps_new, tr_new = shift_ps_keep_tracer_mass(
             state_new.p_s.data, state_new.tracers, sigma_coord, correction,
             p_s_dtype=ps_dtype)
