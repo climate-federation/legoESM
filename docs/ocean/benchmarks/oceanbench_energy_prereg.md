@@ -202,3 +202,15 @@ day 8 and 4 other dates stay finite; with it all 5 are finite (peak |u| <= 1.8
 m/s). Stability benefit is therefore shown on one date only. Six-day loss on
 the 16 run-6 training dates: 0.1520 without the boost, 0.1595 with it, 0.1783
 for uniform 1.2e5 (jobs 29857234-37, 29857264-67, 29857285-87).
+
+### 2026-12-19: boost moved inside the divergence and curl
+
+The user asked for the friction to be fixed before launch. The trainer now
+selects `A_h_scale_placement="inside"`: grad(A_T div) - k x grad(A_F curl).
+On the mean day-6 state of the 16 training dates (run-5 knobs, job 29883407)
+the friction's net torque is -0.27 % of gross with the boost inside, -0.79 %
+with it outside, -0.31 % with cos(lat) only and -0.34 % for uniform A_h; it
+is not zero because the vector Laplacian acts on solid-body rotation.
+Kinetic-energy work is -1.70 TW in both boosted forms. The stability and
+six-day loss numbers above belong to the outside form and must be repeated
+before launch.
