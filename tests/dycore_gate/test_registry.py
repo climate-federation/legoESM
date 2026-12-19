@@ -157,8 +157,14 @@ FROZEN_WRAPPER_SOURCE = {
     # ICON water / energy coupling (docs/icon_nh.md); no dynamics of its own
     # Main 9d3f5f8039 (2026-12-18) adds only the default-IC placeholder
     # warning in setup; the step's delegation is unchanged.
+    # Main dd80ec00fe (2026-12-19, #2806): ERA5 initial state and terrain only;
+    # the step's delegation is unchanged.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
-        "fd1ef94250b85dcd",
+        "984473d5ea94457d",
+    # Reviewed 2026-12-19: step = icon_nh_step on each device's owned + halo
+    # rows with halo fills; no dynamics of its own.
+    "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":
+        "bb8e96c34d92e322",
 }
 
 
@@ -274,6 +280,9 @@ def test_wrappers_delegate_to_their_core():
             continue
         mod, name = key.rsplit(".", 1)
         cls = getattr(importlib.import_module(mod), name)
+        if name == "ICONShardedStep":   # delegates to the core's step function
+            assert "icon_nh_step(" in inspect.getsource(cls), key
+            continue
         inner = e.wraps.rsplit(".", 1)[1]
         params = list(inspect.signature(cls.__init__).parameters.values())
         assert inner in str(params[1].annotation), (key, params[1])

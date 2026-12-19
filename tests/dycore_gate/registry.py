@@ -172,6 +172,12 @@ REGISTRY: dict[str, Entry] = {
                      "column physics loop; its step calls dyn.step, then "
                      "the column physics with the ICON water/energy "
                      "coupling (lane conservation: docs/icon_nh.md)"),
+    _G + "icon_nh_spmd.ICONShardedStep":
+        Entry(EXEMPT, category="wrapper",
+              wraps=_G + "icon_nh.ICONNonhydrostaticModel",
+              reason="multi-device step: the core's icon_nh_step on owned + "
+                     "halo rows; serial parity in "
+                     "tests/parallel/test_icon_nh_spmd_parity.py"),
     _G + "tracer_transport_mpas.TracerTransportMPASModel":
         Entry(EXEMPT, category="tracer_only",
               reason="prescribed-wind passive tracer transport (DCMIP 1-x)"),

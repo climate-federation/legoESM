@@ -826,8 +826,11 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
         dynamics=lambda s: {"u": s.u, "T": s.T, "p_s": s.p_s},
         response_fields={leg: ("u",) for leg in LEG_KINDS}, condensate=cond,
         moisture=_tracer_dict,
-        water_mass=lambda st: _sigma_water(st.tracers, st.p_s.data,
-                                           sigma.dsigma, mesh.areaCell),
+        # the model's own layer mass: p_s * dsigma is wrong on hybrid levels
+        water_mass=lambda st: float(sum(
+            jnp.sum(q.data * sigma.layer_thickness_dp(st.p_s.data)
+                    * jnp.asarray(mesh.areaCell)[:, None])
+            for q in st.tracers.values()) / constants.g),
         convention="hydrostatic", variant="ico4L8",
         notes="HS isothermal 280 K rest (no noise); tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g")

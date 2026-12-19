@@ -71,4 +71,5 @@ if outcome != "missing":
     assert {a for a in invocation["args"] if a.endswith(".py")} == {
         "tests/parallel/test_latlon_spmd_moisture.py",
         "tests/parallel/test_latlon_dry_default_digests.py",
+        "tests/parallel/test_icon_nh_spmd_parity.py",
     }

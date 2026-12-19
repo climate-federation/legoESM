@@ -109,7 +109,10 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # mpas_ps_hyperdiff_scale, 1.0 by default; no other factory change.
 # Main f8e60a3771 (2026-12-18, #2911): the FV3 column model passes
 # convection=config.convection to moisture_registry_for; no other change.
-FROZEN_DRIVER_FACTORY_SOURCE = "087a4b22bedd0e16"
+# Main dd80ec00fe (2026-12-19): MPAS hydrostatic 'auto' builds as83 (owner
+# decision, #2977); the MPAS sponge base is 0 (off) by default; ICON takes
+# terrain and ERA5 starts. Solver selection is unchanged.
+FROZEN_DRIVER_FACTORY_SOURCE = "44f3d68014b4a970"
 
 
 def driver_factory_source_hash() -> str:
