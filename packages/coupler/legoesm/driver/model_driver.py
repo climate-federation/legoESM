@@ -3045,7 +3045,7 @@ class ModelDriver:
         Returns ``(new_T, precip_ls)``: ``precip_ls`` [kg/m2/s] is the
         sat-adjust rain (zeros when ``sat_adjust`` is off)."""
         from legoesm.driver.compiled_segments import (
-            moist_change_with_mass, segment_physics_water)
+            moist_change_with_mass, replace_moist_with_mass, segment_physics_water)
         lay = self.sigma
 
         def _weight(p_s):
@@ -3069,8 +3069,8 @@ class ModelDriver:
             for k in raw if k != "q_v"}}
         # The floors' water change carries its mass too (the borrow moves
         # none except in net-negative columns).
-        moist, p_s = moist_change_with_mass(raw, floored, p_s, lay, DT,
-                                            water_names=self._water_mass_names())
+        moist, p_s = replace_moist_with_mass(
+            raw, floored, p_s, lay, water_names=self._water_mass_names())
 
         precip_ls = jnp.zeros_like(p_s)
         if sat_adjust:
