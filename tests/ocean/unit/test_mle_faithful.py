@@ -133,7 +133,7 @@ def test_nemo_association_changes_the_full_mle_transport_operator():
     )
 
     from legoesm.core.precision import PrecisionPolicy, set_policy
-    set_policy(PrecisionPolicy.fp32())  # the bit patterns below are for f32 geometry
+    set_policy(PrecisionPolicy.fp32())  # the bit patterns below need the f32 vertical coordinate
     args = _association_front()
     common = dict(
         return_horizontal_transport=True, omega=constants.Omega,
