@@ -494,6 +494,8 @@ def test_snap_partial_cells_is_the_omip_inline_recipe():
 
 
 def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
+    from legoesm.core import precision
+    precision.set_policy(precision.PrecisionPolicy.fp64())  # reference levels match the driver's
     from legoesm.driver.coupled_config import CoupledConfig
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.ocean.vertical import OceanPartialCellCoordinate, create_ocean_z_star
