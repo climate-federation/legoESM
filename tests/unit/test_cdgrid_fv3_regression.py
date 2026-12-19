@@ -10525,6 +10525,7 @@ class TestDSwNativeEndToEndGoldFileIter710(unittest.TestCase):
     stage shifts the fingerprints.
     """
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_d_sw_native_gold_file_nord1(self):
         import numpy as np
         import jax.numpy as jnp
@@ -10664,6 +10665,7 @@ class TestDSwNativeEndToEndGoldFileIter710(unittest.TestCase):
                 msg="u/v kinetic energy fingerprint changed (2026-07-10 "
                     "f3031be24 rebaseline — see interior-cell note).")
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_d_sw_native_gold_file_damp_v_iter727(self):
         """Iter-727 lock: ``_d_sw_native`` with ``damp_v=0.06,
         nord_v=1`` applies the Fortran-faithful mass-transport del-4
