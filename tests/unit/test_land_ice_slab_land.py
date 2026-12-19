@@ -341,8 +341,9 @@ class Test1g_MultiStepStability:
         forcing = make_forcing()
 
         T_history = []
-        for _ in range(100):
-            state, _, _ = step_land(state, forcing, CONFIG, U_min=1.0, dt=DT)
+        step = jax.jit(lambda s: step_land(s, forcing, CONFIG, U_min=1.0, dt=DT)[0])
+        for _ in range(100):  # eager canopy steps exhaust the CPU compiler
+            state = step(state)
             T_history.append(float(state.T_soil.data[0]))
 
         T_arr = jnp.array(T_history)
@@ -360,8 +361,9 @@ class Test1g_MultiStepStability:
     def test_100_steps_W_bounded(self):
         state = make_state(T_soil=280.0, W_bucket=75.0)
         forcing = make_forcing(precip_total=1e-5)
-        for _ in range(100):
-            state, _, _ = step_land(state, forcing, CONFIG, U_min=1.0, dt=DT)
+        step = jax.jit(lambda s: step_land(s, forcing, CONFIG, U_min=1.0, dt=DT)[0])
+        for _ in range(100):  # eager canopy steps exhaust the CPU compiler
+            state = step(state)
         W = state.W_bucket.data
         assert jnp.all(W >= 0.0)
         assert jnp.all(W <= CONFIG.W_max)
