@@ -190,6 +190,31 @@ def test_transport_is_differentiable(case):
     np.testing.assert_allclose(g, fd, rtol=1e-5)
 
 
+@pytest.mark.parametrize("scale", [1e-3, 1e-200, 1e-290])
+def test_active_limiter_gradient_survives_vanishing_tracer(case, scale):
+    """The limiter divides by the cell's export; its derivative holds
+    1/out**2, which underflows for the ~1e-200 Pa cloud tracers of a real
+    state and made every upstream gradient NaN."""
+    _, sigma, m, u, v, ps0, _ = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 1800.0
+    air, _ = _fluxes(m, 12 * u, 12 * v, ps0, ps0, ds, dt)
+    Pi0 = ps0[..., None] * ds
+    W = scale * Pi0
+    w = jnp.asarray(np.random.default_rng(0).normal(size=W.shape))
+
+    fu, fv_, fw = fv._tracer_face_fluxes(W / Pi0, air, sigma)
+    assert bool(jnp.any(W < fv._outflow(fu, fv_, fw, m) * dt))  # limiter binds
+
+    def loss(x):
+        return jnp.sum(w * fv.transport_step({"q": x}, Pi0, air, m, sigma, dt, 1, 0.05)[0]["q"])
+    g = jax.jit(jax.grad(loss))(W)
+    assert bool(jnp.all(jnp.isfinite(g)))
+    h = 1e-6
+    fd = (loss(W * (1 + h)) - loss(W * (1 - h))) / (2 * h)
+    np.testing.assert_allclose(float(jnp.sum(g * W)), float(fd), rtol=1e-5)
+
+
 def test_physics_sink_is_reserved_from_the_donor_budget(case):
     """A cell exporting most of its tracer AND losing a physics sink that fits
     in it stays non-negative (the sink is reserved before the limiter)."""

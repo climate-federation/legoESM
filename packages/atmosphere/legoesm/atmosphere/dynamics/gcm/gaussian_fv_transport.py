@@ -46,7 +46,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.flux_limiters import van_leer_face_values
+from legoesm.core.flux_limiters import (
+    grad_safe_ratio,
+    ratio_grad_floor,
+    van_leer_face_values,
+)
 from legoesm.core.smooth import smooth_min_c1
 
 
@@ -247,7 +251,12 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width,
     # active only where the budget can bind (grad-safe: inactive cells never
     # divide); factor 1 exactly above the C1 band
     active = avail < (1.0 + width) * out
-    ratio = jnp.where(active, avail / jnp.where(active, out, 1.0), 2.0 + width)
+    # 1/out**2 in the division derivative underflows to NaN for a vanishing
+    # export (~1e-200 Pa of cloud tracer): the value is unchanged, and the
+    # gradient is cut there (negligible, not exact)
+    ratio = jnp.where(active, grad_safe_ratio(
+        avail, jnp.where(active, out, 1.0),
+        out > ratio_grad_floor(out.dtype)), 2.0 + width)
     s = smooth_min_c1(jnp.ones_like(ratio), ratio, width)       # <= min(1, ratio)
     s = jnp.where(active, s, 1.0)
     # donor scaling: u-faces (west face of i: donor i-1 if >0 else i)
