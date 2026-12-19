@@ -271,6 +271,7 @@ __param_spec__ = {
             "lamr_min": "numerics: solver/smoothing/tolerance/iteration parameter",
             "lams_min": "numerics: solver/smoothing/tolerance/iteration parameter",
             "melt_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
+            "mg2_slope_floor_rel_width": "numerics: RULE 5 slope-argument floor width",
             "mg2_ice_slope_log_width": "numerics: solver/smoothing/tolerance/iteration parameter",
             "mg2_qi_limit_width": "numerics: solver/smoothing/tolerance/iteration parameter",
             "mg2_presence_ramp_top": "numerics: solver/smoothing/tolerance/iteration parameter",
@@ -1185,6 +1186,8 @@ class MorrisonConfig(NamedTuple):
     # LogSumExp width of the ice-slope clamp in ln(lami) (mg2_ice_slope) and
     # of the qi-conservation factor (mg2_qi_conservation_ratio).
     mg2_ice_slope_log_width: float = 0.01
+    # Compact C1 floor in the cube-root argument; zero restores the hard floor.
+    mg2_slope_floor_rel_width: float = 0.1
     mg2_qi_limit_width: float = 1.0e-2
 
     # CAM6 prognostic cloud-droplet number (MG2's nc budget on this scheme's

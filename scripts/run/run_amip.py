@@ -2877,6 +2877,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "droplet size reset (before autoconversion and "
                              "snow riming), both droplet-number paths; 0 = "
                              "MG2's hard clip.")
+    parser.add_argument("--morrison-mg2-slope-floor-rel-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_slope_floor_rel_width"],
+                        help="Relative MG2 slope-argument floor width; 0 restores the hard floor.")
     parser.add_argument("--morrison-mg2-drop-sed-reset-log-width", type=float,
                         default=ExperimentConfig._field_defaults[
                             "morrison_mg2_drop_sed_reset_log_width"],
@@ -3956,6 +3960,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_mg2_drop_readjust_log_width=args.morrison_mg2_drop_readjust_log_width,
         morrison_mg2_drop_early_reset_log_width=args.morrison_mg2_drop_early_reset_log_width,
         morrison_mg2_drop_sed_reset_log_width=args.morrison_mg2_drop_sed_reset_log_width,
+        morrison_mg2_slope_floor_rel_width=args.morrison_mg2_slope_floor_rel_width,
         morrison_qsfm_freeze_ramp_K=args.morrison_qsfm_freeze_ramp_K,
         morrison_cirrus_T_width_K=args.morrison_cirrus_T_width_K,
         morrison_cirrus_rel_width=args.morrison_cirrus_rel_width,

@@ -1123,7 +1123,8 @@ def morrison_microphysics(
             q_v, q_i, N_i, cf_eff, T, p_full, rho, q_sat_mg2, q_sat_i_mg2,
             config.rho_cloud_ice, dcs, config.mg2_ice_slope_log_width,
             RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
-            presence_top=config.mg2_presence_ramp_top)
+            presence_top=config.mg2_presence_ramp_top,
+            floor_rel_width=config.mg2_slope_floor_rel_width)
         dq_i_dep = _vap_dep + _ice_sublim
     elif config.ice_deposition_scheme == "m2005":
         # M2005-FORM bulk diffusional growth (gSAM EPSI/ABI/CONS12 structure;
@@ -1390,7 +1391,8 @@ def morrison_microphysics(
         if config.warm_rain_incloud:
             _ni_mg2, _lami_mg2 = mg2_ice_slope(
                 q_iic, jnp.clip(N_i, 0.0) / cf_eff, config.rho_cloud_ice, dcs,
-                log_width=config.mg2_ice_slope_log_width)
+                log_width=config.mg2_ice_slope_log_width,
+                floor_rel_width=config.mg2_slope_floor_rel_width)
             aggregation, nprci_ferrier = ice_autoconversion_mg2(
                 q_iic, _ni_mg2, _lami_mg2, dcs, T, RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness)
             aggregation = aggregation * cf_eff

@@ -3414,6 +3414,8 @@ class PhysicsPipeline:
                 # helper and refusal as the MPAS radiation lane).
                 mg2_ice_dcs_m=_mg2_ice_dcs_m,
                 mg2_ice_slope_log_width=_mg2_ice_slope_w,
+                mg2_slope_floor_rel_width=getattr(
+                    self.micro_config, "mg2_slope_floor_rel_width", None),
             )
             # ``to_rrtmg_kwargs`` builds the kwargs without
             # ``cloud_fraction`` (commit 4c9591bb, lost in AIMIP-#312
@@ -4942,6 +4944,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_mg2_drop_early_reset_log_width", None)),
         ("morrison_mg2_drop_sed_reset_log_width", "mg2_drop_sed_reset_log_width",
          getattr(config, "morrison_mg2_drop_sed_reset_log_width", None)),
+        ("morrison_mg2_slope_floor_rel_width", "mg2_slope_floor_rel_width",
+         getattr(config, "morrison_mg2_slope_floor_rel_width", None)),
         ("morrison_qsfm_freeze_ramp_K", "qsfm_freeze_ramp_K",
          getattr(config, "morrison_qsfm_freeze_ramp_K", None)),
         ("morrison_cirrus_T_width_K", "cirrus_T_width_K",
