@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.land.slab_land import step_land
@@ -487,6 +488,22 @@ class TestScanCarryDtypeStability:
         assert mismatched == [], (
             f"leaves changed dtype under x64 (scan-carry unsafe): {mismatched}"
         )
+
+    def test_canopy_matching_fp64_is_bitwise_unchanged(self):
+        from legoesm.land import slab_land
+        from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+
+        state = make_state(snow_depth=1.0)._replace(runoff=jnp.zeros(SHAPE, jnp.float64))
+        forcing = make_forcing(precip_total=1e-4, precip_snow=5e-5)
+        config = LandConfig(surface_scheme=TwoLeafCanopyConfig())
+        args = (state, forcing, config, 1.0, DT, None, None, 0.0, None)
+        raw = slab_land._step_land_canopy(*args)
+        restored = slab_land.step_land_with_diagnostics(*args)
+        assert jax.tree.structure(restored) == jax.tree.structure(raw)
+        for a, b in zip(jax.tree.leaves(restored), jax.tree.leaves(raw), strict=True):
+            a, b = np.asarray(a), np.asarray(b)
+            assert (a.shape, a.dtype) == (b.shape, b.dtype)
+            assert a.tobytes() == b.tobytes()
 
     def test_legacy_none_runoff_input_still_steps(self):
         """A legacy caller passes ``runoff=None`` (the LandState default); the
