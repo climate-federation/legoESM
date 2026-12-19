@@ -1,0 +1,441 @@
+{
+ "policy": "see docs/dycore_acceptance.md; legacy = cores that existed on 2026-12-01 (frozen in test_budget_freeze.py, may only decrease); a new core must be kind='target' (mass <= 1e-12, energy <= 1e-8 with a source_sink statement); nothing above 1e-5.",
+ "probes": {
+  "sw_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 7.4e-09,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 1.2053789484699587e+18,
+    "energy0": [
+     1.5436030642394176e+22
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 5.097152233991521e-15,
+    "energy_rel_max": 5.853985618199092e-09,
+    "solver": "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
+    "variant": "T21 cfg=07decd8fda"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+  },
+  "sw_latlon": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 3.1e-10,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 300.0,
+    "mass0": 1.2053275017411072e+18,
+    "energy0": [
+     1.5435095008847036e+22
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 5.946931427056759e-15,
+    "energy_rel_max": 2.4017004804447924e-10,
+    "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
+    "variant": "72x144 cfg=e1f72347a7"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+  },
+  "sw_cubed_sphere": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 9e-07,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 6,
+    "dt": 3600.0,
+    "mass0": 1.2053064316983578e+18,
+    "energy0": [
+     1.5434373005414876e+22
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.123941209201703e-16,
+    "energy_rel_max": 7.14777891477155e-07,
+    "solver": "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
+    "variant": "km=1 C24 cfg=e8b8f8f22b"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+  },
+  "sw_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 3e-12,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 1.205378931521655e+18,
+    "energy0": [
+     1.5435937629631167e+22
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.123813460306164e-16,
+    "energy_rel_max": 2.380839604323552e-12,
+    "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
+    "variant": "ico4 cfg=75d2504e3b"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+  },
+  "pe_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 7.5e-12,
+   "energy_rel_max": 1.3e-11,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 5.201843945109886e+18,
+    "energy0": [
+     1.552119050250064e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 5.923708655075593e-12,
+    "energy_rel_max": 1.0236775740933113e-11,
+    "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
+    "variant": "T21L8 cfg=f4504becb2"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+  },
+  "pe_cubed_sphere": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 3.2e-08,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 12,
+    "dt": 1920.0,
+    "mass0": 5.089461067713464e+19,
+    "energy0": [
+     1.2982010895023112e+24,
+     1.2941659997155587e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.6096006808988918e-16,
+    "energy_rel_max": 2.504254247546708e-08,
+    "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e",
+    "energy_component_rel_max": [
+     2.504254247546708e-08,
+     1.2880113193420595e-08
+    ]
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, re-frozen 2026-12-13 on the (H, te0_2d) energy pair) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy components (H = te + p_top*Phi_top, te0_2d) bounded separately: H x1.25 of its first measurement, te0_2d at its previous frozen limit",
+   "energy_component_rel_max": [
+    3.2e-08,
+    1.7e-08
+   ]
+  },
+  "pe_latlon": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1.8e-10,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 30.0,
+    "mass0": 5.201843920902616e+18,
+    "energy0": [
+     1.448642474877881e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 5.905598181552035e-16,
+    "energy_rel_max": 1.386754794051603e-10,
+    "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
+    "variant": "36x72L8 cfg=32960dd98a"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+  },
+  "pe_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 8e-10,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 300.0,
+    "mass0": 5.201843944627785e+18,
+    "energy0": [
+     1.4486377639394815e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.889791409477473e-14,
+    "energy_rel_max": 6.365875577116746e-10,
+    "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
+    "variant": "ico4L8 cfg=3b5ec5f6e3"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+  },
+  "nh_cubed_sphere": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 3.1e-08,
+   "energy_diagnostic": "proxy",
+   "deck": {
+    "n_steps": 12,
+    "dt": 1920.0,
+    "mass0": 5.089461067713464e+19,
+    "energy0": [
+     1.2982010895023112e+24,
+     1.2941659997155587e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.6096006808988918e-16,
+    "energy_rel_max": 2.459689015971362e-08,
+    "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152",
+    "energy_component_rel_max": [
+     2.459689015971362e-08,
+     1.2769071292330838e-08
+    ]
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, re-frozen 2026-12-13 on the (H, te0_2d) energy pair) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET; energy components (H = te + p_top*Phi_top, te0_2d) bounded separately: H x1.25 of its first measurement, te0_2d at its previous frozen limit",
+   "energy_component_rel_max": [
+    3.1e-08,
+    1.6e-08
+   ]
+  },
+  "ocean_cubed_sphere": {
+   "kind": "target",
+   "mass_rel_max": 1e-12,
+   "energy_rel_max": 4.3e-11,
+   "energy_diagnostic": "content",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 2.7684866585948365e+18,
+    "energy0": [
+     1.7645982706925363e+19,
+     9.689765095471676e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.88371024531404e-15,
+    "energy_rel_max": 3.36180585605574e-11,
+    "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
+    "variant": "C12L8 cfg=1a75c050f1"
+   },
+   "note": "PENDING-IMPROVEMENT target: the cube ocean's barotropic moved to the FV3 duo core on the gnomonic_ed grid (main, 2026-12); it replaces the legacy entry (mass 3.2e-8, content 3.2e-8). Mass meets the 1e-12 target. 'energy' = max(heat, salt) CONTENT drift, not total energy (ocean energy UNMET): measured max over the run (fp64, fixers off, 2026-12-19) x1.25, rounded up to 2 significant digits; may only decrease",
+   "pending_improvement": true,
+   "source_sink": "Mass (volume): round-off, 3.9e-15. Heat content 3.4e-11 relative: the core returns the kinetic energy lost to divergence damping and wind remapping as heat, which this content diagnostic counts as drift; the split between that source and a leak is NOT measured. Salt content 7.0e-12 relative: no known source, a held leak."
+  },
+  "ocean_latlon": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "content",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 2.762934689169492e+18,
+    "energy0": [
+     1.761059515822075e+19,
+     9.670333113640403e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.335583731358568e-15,
+    "energy_rel_max": 1.2676005438452983e-14,
+    "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
+    "variant": "36x72L8 cfg=8e91a78590"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
+  },
+  "ocean_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "content",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 2.743293481222204e+18,
+    "energy0": [
+     1.748540459076583e+19,
+     9.601588886277964e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.732739522800831e-16,
+    "energy_rel_max": 5.119152734215188e-16,
+    "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
+    "variant": "ico3L8 cfg=870cfed91c"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
+  },
+  "nh_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 4.7e-06,
+   "energy_diagnostic": "proxy",
+   "deck": {
+    "n_steps": 20,
+    "dt": 6.0,
+    "mass0": 5.276444090093079e+18,
+    "energy0": [
+     1.4088054313534228e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.493261690123367e-15,
+    "energy_rel_max": 3.7091486751963954e-06,
+    "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
+    "variant": "T21L20 cfg=699db8abb9"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
+  },
+  "nh_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 3.9e-06,
+   "energy_diagnostic": "proxy",
+   "deck": {
+    "n_steps": 20,
+    "dt": 2.689321114384813,
+    "mass0": 5.276444089604028e+18,
+    "energy0": [
+     1.4088053193839196e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.8814018782746025e-16,
+    "energy_rel_max": 3.1160603661858646e-06,
+    "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
+    "variant": "ico4L20 cfg=4a1d8b05ce"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
+  },
+  "ocean_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 5.5e-13,
+   "energy_diagnostic": "content",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 2.0404056830232146e+18,
+    "energy0": [
+     1.3005286944750633e+19,
+     7.141464778830568e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.0111658927045326e-15,
+    "energy_rel_max": 4.3406400451471645e-13,
+    "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
+    "variant": "T21L8 aquaplanet cfg=245be681d3"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); 'energy' = max(heat, salt) content drift, NOT total energy (ocean energy UNMET)"
+  },
+  "nh_plane": {
+   "kind": "legacy",
+   "mass_rel_max": 3.7e-06,
+   "energy_rel_max": null,
+   "energy_diagnostic": "none",
+   "deck": {
+    "n_steps": 20,
+    "dt": 0.5,
+    "mass0": 12118982150.93695,
+    "energy0": [
+     2636354471450911.5
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.8948929827920183e-06,
+    "energy_rel_max": 0.00016107017966244933,
+    "solver": "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
+    "variant": "20x4x20 cfg=eff04ad080"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy NOT gated: no valid energy diagnostic for this core (open debt)"
+  },
+  "nh_plane_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 3.7e-06,
+   "energy_rel_max": null,
+   "energy_diagnostic": "none",
+   "deck": {
+    "n_steps": 20,
+    "dt": 0.5,
+    "mass0": 12118982150.93695,
+    "energy0": [
+     0.0
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.8937294537150025e-06,
+    "energy_rel_max": null,
+    "solver": "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
+    "variant": "20x4x20 cfg=f6d82065b7"
+   },
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy NOT gated: no valid energy diagnostic for this core (open debt)"
+  },
+  "pe_speedy": {
+   "kind": "target",
+   "pending_improvement": true,
+   "mass_rel_max": 1e-12,
+   "energy_rel_max": 6.3e-10,
+   "energy_diagnostic": "proxy",
+   "deck": {
+    "n_steps": 20,
+    "dt": 2400.0,
+    "mass0": 5.267026605959354e+18,
+    "energy0": [
+     1.3279854979770653e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.916256390772926e-15,
+    "energy_rel_max": 5.025443540290029e-10,
+    "solver": "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
+    "variant": "T30L8 cfg=f67fe40d86"
+   },
+   "note": "PENDING-IMPROVEMENT target, energy only (user decision 2026-12-01, docs/speedy_dycore.md). Mass meets the 1e-12 target since main #2823. Energy: measured max over the run 2026-12-19 (fp64, no fixer exists on this core) x1.25, rounded up to 2 significant digits; may only decrease; energy is a PROXY (dry c_p T + K + phis)",
+   "source_sink": "Mass: round-off; the n = 0 coefficient of ln p_s is diagnosed from the conserved mass (docs/speedy_dycore.md, 'Exact mass'). Energy: not diffusion (8.5e-10 without it) nor RAW (8.6e-10 without either): SPEEDY's non-energy-conserving T/vertical scheme plus leapfrog (proxy diagnostic)."
+  },
+  "nh_icon": {
+   "kind": "target",
+   "pending_improvement": true,
+   "mass_rel_max": 1e-12,
+   "energy_rel_max": 2.7e-06,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 900.0,
+    "mass0": 5.098364120997334e+18,
+    "energy0": [
+     1.2956225568746443e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.0084873808496963e-16,
+    "energy_rel_max": 2.1474900432251682e-06,
+    "solver": "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel",
+    "variant": "icon3L20 cfg=84ee9cccfc"
+   },
+   "note": "PENDING-IMPROVEMENT target for energy (user authorization 2026-12-13, docs/icon_nh.md 'Dynamics energy drift'): mass meets the 1e-12 target; energy measured max over the run (fp64, no fixer exists on this core, 2 identical runs 2026-12-13) x1.25, rounded up to 2 significant digits, on the gate's 20-step minimum NH target deck (main's standalone probe runs 12 steps: 1.381e-6 there); may only decrease",
+   "source_sink": "Mass: flux-form rho update, edge fluxes antisymmetric, zero vertical flux at lid and surface: round-off (2.0e-16). Energy: ICON-NH is not designed to conserve total energy (off-centred implicit solve, divergence damping, diffusion, Exner extrapolation). docs/icon_nh.md sensitivities on this deck: full config -1.381e-6; dynamics only (no diffusion, no divergence damping) -8.04e-7, of which the flux/velocity averaging e_flx_avg is the largest lever (-2.61e-7 with divavg_cntrwgt=1); Coriolis term -1.9e-8."
+  }
+ },
+ "identity_context": {
+  "date": "2026-12-19",
+  "python": "3.11",
+  "jax": "0.10.0",
+  "reference": "dd80ec00fe",
+  "main": "bb64ca2248",
+  "import_context": "pytest tests/conftest.py; sorted probes; caches released between probes",
+  "scope": "identity and measured payloads only; all original numerical limits and deck/IC contracts unchanged; both reference and candidate remain within every original bound"
+ }
+}

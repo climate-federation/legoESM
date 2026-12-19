@@ -1,0 +1,869 @@
+# Dycore acceptance gate
+
+No dycore is accepted unless it passes the atmosphere test matrix and its
+fp64 mass and energy conservation budgets. The gate has three tiers.
+
+| tier | what | where | when |
+|---|---|---|---|
+| 1 | registry exhaustiveness, fp64 conservation probes vs budgets, STRICT moist-buoyancy probes, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~7.5 min in two pytest processes) |
+| 2 | full `--quick` atmosphere matrix per grid, strictly validated | `scripts/matrix/dycore_gate.py` | nightly, manual, every merge group and push to main, PRs unless only docs prose/images changed |
+| 3 | protection | `.github/CODEOWNERS` | always |
+
+## Tier 1
+
+- **Registry** (`tests/dycore_gate/registry.py`). Every public class with a callable
+  `step()` under `legoesm.atmosphere.dynamics.gcm` or `legoesm.ocean.dynamics` needs
+  an entry. So does every solver in the driver's supported table, the solver
+  catalogue (`legoesm.supported_matrix`), and every `*Model(` the driver builds.
+  Every symbol those sources import from the atmosphere or ocean packages
+  also needs one, so aliases are resolved. Each entry is one of:
+  - `GATED`: lists its probes and its matrix grid. A core the matrix does not
+    run needs a `no_matrix` reason; the set of these is frozen.
+  - `EXEMPT`: one of `tracer_only`, `ml_emulator`, `wrapper` (whose step goes
+    through an already-GATED core) or `external_adapter`, with a reason. The
+    set of exemptions is frozen (`FROZEN_EXEMPT`).
+  - `RETIRED_ATMOSPHERE`: a retired atmosphere solver.
+    - The cube atmosphere is FV3 duo only (decision of 2026-12-01).
+      `CDGridShallowWaterModel`, `FV3FBShallowWaterModel` and
+      `FV3EdgeShallowWaterModel` are retired.
+    - They may remain only as cube-ocean barotropic internals.
+    - `test_retired.py` fails if any driver row, solver catalogue, factory,
+      driver source or atmosphere-matrix source can build them.
+    - The tier-2 shim fails any case that steps them.
+- **Probes** (`scripts/matrix/conservation_probes.py`, CLI
+  `scripts/matrix/check_conservation_all.py`).
+  - Each probe runs a short fp64 integration with every fixer off.
+  - It reports the solver class and variant it actually stepped. The harness
+    calls that class's own `step`. A function core, such as the cube
+    shallow-water lane, must hand the harness a `count_calls` counter on
+    the registered function. Every step must call that function exactly
+    once.
+  - It reports the MAX |relative drift| of mass and energy over all steps.
+  - Every returned state must be finite and fp64. A NaN latches.
+  - The declared prognostic set is complete per core: for the ocean, eta,
+    velocities, T and S, with a salinity anomaly in the initial condition;
+    for FV3, delp, pt, u, v and the tracer, plus w and delz for NH.
+  - A field "moves" only if its RMS change exceeds 64 ulps of its scale;
+    round-off alone does not count.
+  - Liveness: the first step must move some prognostic. Every later step
+    must move every declared prognostic. A field driven from rest may start
+    on step 2. A core that stalls, entirely or in one field, fails. An exact
+    return to the initial state is allowed.
+  - The budget's `deck` freezes the step count (at least 2), the time step, and the
+    initial mass and energy integrals, which fingerprint the grid and the
+    initial condition.
+  - The stepped core must expose its config: the model's `config`, or for
+    the cube shallow-water function lane, the adapter's SW config. That
+    config must show no conservation fixer switched on. The scan covers
+    NamedTuples, dataclasses, dicts, namespaces, plain objects, NumPy
+    bool/int switches and function default arguments.
+  - The variant ends with `cfg=<digest>`. It digests a field-complete
+    canonical serialization of the stepped config, the code that defines
+    the step, and the default arguments and literal constants of the
+    project's own delegates the step can reach.
+    - The delegates are found through `self.<method>`, module helpers
+      (plain or module-qualified), closures, `functools.partial` and the
+      counted function core.
+    - The walk is bounded (depth 4, at most 400 functions), so it is a
+      bounded candidate set, not a proof of completeness.
+    - A changed hard-coded literal in a delegate body therefore changes
+      the variant. Its legacy allowance must then be re-frozen through a
+      reviewed gate edit.
+  - The same delegates are scanned for fixer switches in defaults,
+    closures and globals. A fixer keyword passed as a truthy literal at a
+    call site inside them also fails the probe.
+    - The arguments bound in a `functools.partial` and the plain module
+      values a delegate reads (`REMAP_ORDER`, `mod.REMAP_ORDER`) enter the
+      digest, and a fixer bound in a partial fails the probe.
+    - Call sites are scanned by parameter name: a fixer passed as a
+      literal, by position, or as a module/closure switch
+      (`fix_mass=options.FIX_MASS`) fails the probe, and so does one bound
+      positionally in a `partial`.
+    - The digest does NOT hash the code's operations (an inverted branch
+      between two existing remappers keeps the digest). Hashing all
+      reachable code would turn every edit of a legacy dycore into a loss
+      of its legacy allowance. That is a policy choice left to the
+      maintainers; code-owner review covers it today.
+- A NEW target probe needs a deck at least as long as the reviewed
+  `TARGET_MIN_DECK` for its family (`checks.py`), so a candidate cannot
+  qualify on a shortened run. Fields hidden from `repr` are included,
+    and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
+    new variant, and that variant loses the frozen legacy allowance.
+  - Where the matrix has an energy diagnostic for that core, the probe reuses it.
+  - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
+    moves. They check heat and salt content separately, so their errors
+    cannot cancel.
+  - Each probe labels its energy diagnostic:
+    - `exact`: gated as a conservation claim;
+    - `proxy`: gated only as a regression tripwire;
+    - `content`: ocean heat and salt content, not total energy;
+    - `none`: not gated.
+- **Budgets** (`tests/dycore_gate/budgets.json`).
+  - `legacy`: a core that existed on 2026-12-01. The limit is the measured max
+    × 1.25, rounded up to 2 significant digits, with a 1e-13 round-off floor.
+    The limits are frozen in `test_budget_freeze.py`, together with the
+    solver and variant they were measured on, and may only decrease. A probe
+    that now steps a different core loses the legacy allowance.
+  - `target`: every new core. Mass ≤ 1e-12. Energy uses a scheme-specific
+    limit ≤ 1e-8 with an `exact` diagnostic and needs a `source_sink`
+    statement accounting for any dissipation or forcing.
+  - `target` + `pending_improvement: true`: a new core whose scheme cannot
+    reach those values, admitted by a user decision per core (SPEEDY,
+    2026-12-01: energy proxy 5.0e-10, limit 6.3e-10; its mass is round-off
+    since #2823 and meets the target; `docs/speedy_dycore.md`; ICON-NH, #2754,
+    2026-12-14: mass 2.0e-16, but not designed to conserve energy,
+    2.15e-6 over the 20-step nh_icon deck, limit 2.7e-6, attribution in
+    `docs/icon_nh.md` "Dynamics energy drift"). Exempt from the target
+    values and the exact-diagnostic rule ONLY while listed in the frozen
+    `FROZEN_PENDING_TARGET` (`test_budget_freeze.py`), bound to its
+    solver and variant, limits measured x1.25 and shrink-only, with a
+    `source_sink` attribution. Removing the flag (the core then meets the
+    plain target) is a tightening; re-adding it is refused.
+  - A budget may also bound each component of a multi-component energy
+    (`energy_component_rel_max`, in the order of the deck's `energy0`):
+    the FV3 duo pair (H, te0_2d), each with its own frozen limit.
+  - No budget may exceed 1e-5.
+  - **Ratchet:** in CI, no limit in `budgets.json` or the manifest may loosen
+    against the base commit. It catches:
+    - a raised limit or a removed case;
+    - a new SKIP, or a new or widened range waiver;
+    - a dropped artifact, or a loosened artifact schema;
+    - a changed frozen identity, schedule or deck, or a legacy allowance
+      moved to another solver or variant;
+    - a weaker or different energy diagnostic (only an upgrade to `exact`
+      is a tightening);
+    - a new grid's or a new case's first conservation budget without a
+      reviewed `FROZEN_NEW_CASE_LIMITS` entry;
+    - a re-introduced `pending_improvement`.
+    Tightening is allowed: legacy to target, a SKIP that becomes a registered
+    PASS, a waiver that is dropped, or an ungated limit that becomes gated.
+- **Tracer-only exemptions** are bound to their reviewed step path: the
+  class's own methods plus every function its step reaches in its module,
+  frozen by source hash in `FROZEN_TRACER_SOURCE` (`test_registry.py`).
+  Adding flow feedback is a reviewed change, and needs a GATED entry if
+  the flow then evolves.
+- **Single-column drivers** (atmosphere, ocean, land and ice SCMs, and the
+  gray-RCE column) are EXEMPT under the `single_column` category: they have
+  no horizontal grid and no dycore.
+- **Classification votes** (author + codex, 2026-12-01, all AGREE), for the
+  classes the whole-namespace discovery found:
+  - `SpectralPlaneCompressibleEulerModel` is GATED with its own probe,
+    `nh_plane_spectral`. It adds dealiasing and spectral hyperdiffusion to
+    the plane core, so it is not an unchanged wrapper. It pre-dates the
+    gate, so it is frozen as legacy debt at mass 3.7e-6, the plane core's
+    debt. Energy is ungated, as for `nh_plane`.
+  - The five single-column drivers are EXEMPT under the new frozen,
+    shrink-only `single_column` category.
+  - Discovery skips `typing.Protocol` contracts and classes whose `step` is
+    abstract (they define interfaces). Concrete subclasses are still
+    discovered.
+- **Captured adapter objects**: the delegate walk follows methods of
+  objects a step closure captures (a probe trampoline
+  `lambda s, dt: duo.step(s, dt)` scans `duo.step`).
+- **Shared configs passed by reference** (`config=options.DEFAULT_CONFIG`)
+  are resolved, scanned for fixers, and enter the variant digest. This
+  covers project classes, `dict`, `SimpleNamespace`, NamedTuples and
+  dataclasses.
+- A method reached through a captured object keeps that object as its
+  receiver, so `duo.step` -> `self._advance` is followed. A method shared
+  by two receivers (split-step `pre.step` / `post.step`) is walked once
+  per receiver.
+- A class-level shared config read through `self`
+  (`config=self.remap_config`) is scanned and fingerprinted like a module
+  one. Only `self.config`, which is already scanned, is skipped.
+- Scalar selectors cached on a receiver (`self.remap_order = 3`) and read by
+  a reached method enter the variant digest.
+- **A config built at a call site** (`config=OceanConfig()`) from a
+  project class with literal arguments is constructed and scanned. A
+  fixer-ON default fails the probe, and its canonical value enters the variant digest.
+- **Module switches** read as `module.attr` (`if options.fix_mass:`) are
+  scanned.
+- **Target budgets** are bound to their reviewed full identity (solver and
+  `cfg=` variant): a scheme switch under the same label needs the budget's
+  `measured` identity updated in review.
+- **Driver fixer defaults**: the production defaults of `DycoreConfig`'s
+  fixer inputs are frozen (`FROZEN_DYCORECONFIG_FIXER_DEFAULTS`), because
+  the product checks pass them explicitly.
+- **Frozen routing code**: the scheme-selection path of
+  `create_atmosphere_dycore` (the function and the helpers it reaches in its
+  module) and each column wrapper's own methods are frozen by source hash
+  (`test_retired.py`, `test_registry.py`). An edit there is a reviewed gate
+  change.
+- **A case's first conservation budget** (a new case, SKIP to PASS, or
+  `no_conservation` to a budget) needs a reviewed entry in
+  `FROZEN_NEW_CASE_LIMITS` (`test_budget_freeze.py`). The entry gives the
+  mass and energy limits, the drift `mode` (rel/abs) of each, `min_samples`,
+  `min_days` (model time) and `nonfinite_ok`. The ratchet rejects a limit
+  above the reviewed one, another drift mode, a run with fewer samples or
+  less model time, and unapproved baseline non-finite artifact values.
+- Delegates are resolved on the probe INSTANCE first (static lookup), so a
+  constructor-cached `partial` binding a fixer is seen. The walk follows
+  `__wrapped__` on callable wrappers (`jax.jit`), binds static methods
+  without an implicit `self`, fingerprints values captured from an
+  enclosing factory, and scans scalar switches cached on the instance
+  (`self._fix_mass`).
+- The first-budget duration check uses the sampled span (last minus first
+  sample time), not the end timestamp.
+- Reached delegates (beyond the step's own layers) are scanned for scalar
+  fixer defaults and for every value they read from closures and modules.
+  A config-object default such as `config: OceanConfig = OceanConfig()` is
+  the caller's to override. A reached call that OMITS such an argument
+  while its default has fixers on fails the probe.
+- Scalar switches cached on the instance are scanned, NumPy and JAX 0-d
+  arrays included.
+- `_GUARDED_FIXER_CALLS` (`conservation_probes.py`) is the reviewed list of
+  call sites that pass a fixer on inside a branch the probe keeps dead.
+  Each entry names its guard parameter and the ONE callee whose fixer call
+  is exempt. The guard is enforced: its default must be 0, and no reached
+  call or constructor-cached `partial` may bind it non-zero. Today it
+  holds one entry: FV3 `fv_dynamics_step`'s `close_out_pt(fixer_on=True)`,
+  guarded by `consv_te`.
+- **Instance-level steps**: the probe refuses a model carrying an
+  instance-level `step`. The matrix shim records such a receiver under an
+  unregistered `#instance-step` key, which the validator rejects.
+- **Factory products** (`test_factory_products.py`): every driver-supported
+  row is built through the production factory. The class and variant it
+  returns must be the ones the registry row names. The product must not carry an instance-level `step` (the probes run
+  the class step). The routing code of `create_dycore` and
+  `get_solver_class` is frozen by source hash in `test_retired.py`. The product's config
+  digest must match the reviewed `FROZEN_FACTORY_CONFIGS`, so a factory
+  change that selects another scheme under the same class is a gate change.
+
+### STRICT moist-buoyancy rule
+
+User rule (2026-12-01): *"We should have virtual temperature or water in
+buoyancy as strict rules."* Every GATED atmosphere core with thermodynamics
+must let moisture enter its dynamics: virtual or density temperature (or a
+moist theta_m / moist EOS) in the pressure gradient, buoyancy, geopotential
+or EOS, plus condensate loading. A core on which moisture is passive fails
+tier 1.
+
+- **Scope** (`registry.py`). Every GATED entry either lists, per
+  conservation-probe variant, its moist probes (`moist`) or carries a
+  `moist_exempt` category from `MOIST_SCOPE_EXEMPT`: `no_thermodynamics`
+  (shallow-water cores, probed only as `sw_*`) or `ocean` (keys under
+  `legoesm.ocean`). The exemptions are frozen (`FROZEN_MOIST_EXEMPT`). A
+  new in-scope core without a passing moist probe fails
+  `test_moist_buoyancy.py`.
+- **Probes** (`scripts/matrix/moist_buoyancy_probes.py`). Behavioural, not
+  a source grep. From a dry resting or balanced state that carries the
+  core's moisture slots at zero:
+  - legs: `vapour` (q_v); one `condensate:<species>` leg per production
+    condensate species (the bulk set q_c/q_r/q_i/q_s/q_g for the PE dicts
+    and the plane slots, the Kessler q_c/q_r for FV3 duo and the global NH
+    cores), so a skipped or mis-indexed species fails its leg; and `mixed`
+    (q_v plus condensate on a different spatial shape, `0.5 * 2 g/kg *
+    pattern^2`, species at distinct weights 1:2:...:n), so a branch that drops loading
+    when vapour is present, or mixes the two up, fails. The plane anomaly
+    varies in x and y. Each leg puts a
+    localized, non-negative 2 g/kg anomaly into the moisture slots, all dry
+    prognostics bit-unchanged (checked), and takes ONE step, then a SECOND
+    step from the first one's output; every step's dry prognostics must be
+    finite, fp64 and of the reference keys and shapes (else a hard probe
+    error);
+  - the moisture each of the two steps RETURNS (`_moisture_checked`): the
+    same slots and shapes as the leg's input, fp64, finite, non-negative
+    (no value more than `MOIST_NEG_TOL` = 1 % of the 2 g/kg anomaly below
+    the input's own minimum or 0) and not zeroed or dropped (each non-zero
+    slot's RMS change over the step at most a fraction of its input RMS; a
+    zeroed slot reads 1, a sign flip 2): `MOIST_RETAIN_TOL_FIRST` = 0.5
+    for the first step against the leg's grid-space input (the spectral
+    cores project it onto their dealiased band once: 0.152 spectral NH,
+    0.094 spectral plane, mass unchanged), `MOIST_RETAIN_TOL` = 0.1 for
+    the second step against the first one's output (measured <= 0.029,
+    FV3 duo C12 dt 1800 s; spectral <= 8.4e-5). A violation is a hard
+    probe error, never pending-able: a core with the right buoyancy that
+    then loses, zeroes or corrupts its moisture fails. Minimum measured
+    -7.3e-11 (FV3 duo);
+  - one step from the dry-equivalent state (same pressure and total
+    density): the temperature-like prognostic raised by the
+    density-temperature increment `dT/T = (1/eps - 1) q_v - sum q_cond`.
+    The core's `convention` says how its prognostics read when moisture is
+    added: `hydrostatic` (T, total p_s fixed), `total_density` (theta,
+    total rho fixed), `dry_density` (theta, dry rho fixed: the dry
+    equivalent also gets the moist mass, MPAS-A theta_m form) or
+    `anelastic_buoyancy` (SAM buoyancy relative to the level mean: the dry
+    equivalent heats by the level-mean-removed increment at fixed
+    pressure);
+  - per directly excited response field (frozen per probe and leg,
+    `FROZEN_MOIST_FIELDS`) project the moist response on the
+    dry-equivalent one: `ratio` and `cos`. Pass: `0.9 <= ratio <= 1.1` and
+    `cos >= 0.98`. Passive moisture reads ratio 0, a sign error -1,
+    `R_v/R_d` in place of `R_v/R_d - 1` reads 2.65, a core loading only
+    cloud water 1/n;
+  - the dry-equivalent response must be resolvable: above round-off, and
+    scaling with the anomaly (half the anomaly: full residual within 10 %
+    of half the response; round-off reads about 2.2; measured at most
+    0.007, except FV3 NH w 0.27, a weak 4e-6 m/s response, the one
+    reviewed exception at 50 %);
+  - the same comparison after TWO steps (`ratio2`, `cos2`: cumulative
+    response, minus the zero-moisture state stepped twice) and of the
+    SECOND TRANSITION itself (`ratio_t`, `cos_t`: step two minus step one,
+    less the zero-moisture transition), same bounds. The dry equivalent's
+    second transition must be resolvable, so a core that stalls after one
+    step in every branch (the cumulative comparison would then repeat the
+    first step's) fails. Planted: a moist-only stall, a common stall;
+    a core that creates water in an empty slot errors. Measured on the
+    passing cores: 0.995 to 1.008 for all three ratios;
+  - water budget: each of the two steps keeps the core's global
+    MASS-WEIGHTED total water (every slot, the core's own conserved tracer
+    mass: sigma cores `compute_global_moisture`, SPEEDY
+    `speedy_tracer_mass`, FV3 `q delp area`, NH spectral
+    `compute_tracer_mass`, NH MPAS `J rho_d q dz` with
+    `global_integral_voronoi`, ICON `tracer_mass`, plane
+    `compute_total_water_mass_plane`) to `MOIST_WATER_TOL` = 1e-9 of the
+    leg's input after each of the two steps (cumulative); measured at most 4.8e-11 (plane spectral, mixed leg),
+    round-off elsewhere. Planted: a uniform 3 % gain in every slot (which
+    the per-slot retention check passes) errors;
+  - `dry_bitwise`: the moist-capable step with zero moisture equals the
+    core's dry configuration (no moisture slots; moisture switch off where
+    the core has one) byte for byte, and finite, on every dry prognostic,
+    after one step and after two (a step-two mismatch is keyed
+    `<field>@2`).
+  - A run resets a core's run-anchored state at its first step, as a
+    production run starts: a first-step mass-fixer target snapshot (MPAS
+    `anchor_mass_to_initial`) and a leapfrog core's previous level
+    (SPEEDY `reset()`).
+  - The probe steps `type(model).step` and reports `solver_id(model)` and a
+    variant built from the stepped config (plus its digest), which must
+    match the registry entry.
+- **MOIST_PENDING** (`moist_pending.json`). Open violations, being fixed on
+  `work/moist-buoyancy`. Each entry names the failure classes it holds
+  open (its legs, `dry_bitwise`), a reason, and the failure signatures:
+  `held_ratio` per held leg (0.0 = passive: moisture leaves the gated
+  fields bit-unchanged, after one and two steps; else `[ratio, cos,
+  ratio2, cos2, ratio_t, cos_t]` per field, each kept within 0.02,
+  so a perpendicular spurious response also fails) and, for a held
+  `dry_bitwise`, `held_dry` (`[max, rms]` |diff| per field: no new field,
+  no growth beyond 2x; tier 1 runs on CPU, where the step is
+  deterministic).
+  - The list may only shrink: a frozen copy in the test, and a ratchet
+    against `DYCORE_GATE_BASE_REF` in CI that also refuses a re-baselined
+    `held_ratio` of a retained leg and a raised or added `held_dry` value.
+    A partial fix that changes a held signature merges only once that leg
+    passes.
+  - Pending probes still run, `xfail(strict=True)` only on the held
+    failures with their recorded signature. A fix makes the probe XPASS,
+    which fails until the entry is removed; a partly fixed core fails until
+    the fixed class is removed; a held leg whose response changes in any
+    other way (sign flip, half a fix) fails hard. A probe error, an
+    identity mismatch or a failure outside the entry is a hard failure.
+- **Measured 2026-12-13** on the merged tree (main 967e59df9f, #2756):
+  ratio = moist response / predicted density-temperature response, first
+  gated field, after one step / after two steps:
+
+  | probe | vapour | each condensate species | mixed | q=0 bitwise | status |
+  |---|---|---|---|---|---|
+  | `moist_pe_spectral` | 1.0 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 | yes | PASS |
+  | `moist_pe_latlon` | 1.0 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 | yes | PASS |
+  | `moist_pe_mpas` | 1.0 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 | yes | PASS |
+  | `moist_pe_cubed_sphere` (FV3 duo, moist=True) | 0.9999 / 0.9999 | 0 / 0 | 1.88 / 1.97 (vapour only) | yes | PENDING (condensate, mixed) |
+  | `moist_nh_cubed_sphere` (FV3 duo, moist=True) | 0.9999 / 0.9999 | 0 / 0 | 1.88 / 1.97 (vapour only) | yes | PENDING (condensate, mixed) |
+  | `moist_nh_spectral` | 1.0009 / 1.0018 | 1.001 / 1.0023 | 1.0023 / 1.0041 | yes | PASS |
+  | `moist_nh_mpas` | 1.0002 / 1.0003 | 0.9978 / 0.9973 | 1.0002 / 1.0003 | yes | PASS |
+  | `moist_nh_plane` | 1.0032 / 1.0038 | 1.0032 / 1.0038 | 1.0037 / 1.0043 | yes | PASS |
+  | `moist_nh_plane_spectral` | 1.0032 / 1.0038 | 1.0032 / 1.0038 | 1.0037 / 1.0045 | yes | PASS |
+
+  Tier-1 cost: see the commit message (FV3 duo C12 dominates).
+- **Driver route** (`test_driver_route_selects_the_moist_arm`). Every
+  driver-supported row of an in-scope core is built through the production
+  factory (`create_atmosphere_dycore`, smallest grids) twice: a dry deck
+  and a moist deck (Kessler microphysics).
+  - The moist product must be the registered class and select the moist
+    arm: the reviewed `DRIVER_MOIST_ROUTES` `(dry, moist)` values hold in
+    both decks (FV3 duo `moist` False/True, the plane `moist_buoyancy`
+    True/True), and the two configs differ in no other field.
+  - The moist and dry factory configs then run the FULL direct probe on its
+    deck (every leg, zero moisture against the dry factory config) and must
+    get the direct probe's verdict: pass, or xfail on the same held failure
+    signatures.
+  - The plane route runs the probe in the driver's Kessler layout (three
+    slots), not the direct probe's six bulk slots.
+  - The probes' tracer layouts must equal the driver's tracer registries
+    (`moisture_registry_for`: Kessler `q_v, q_c, q_r`; Morrison/Thompson
+    `q_v, q_c, q_r, q_i, q_s, q_g, ...`).
+  - Found by the driver route (held in `MOIST_PENDING` `driver_route`): the
+    production MPAS PE and spectral PE configs break the zero-moisture
+    parity (p_s 5.8e-11 Pa, lnps_hat 7.1e-15 after one step). On MPAS
+    the cause is confirmed: the production mass fixer (`fix_mass=True`);
+    with it off the step is bit-identical. FV3 duo's factory deck (km=5)
+    holds its own mixed-leg signature.
+  - **Driver-initialized state**
+    (`test_driver_initialized_state_carries_and_keeps_moisture`): for every
+    route row, `ModelDriver(<Kessler deck>).setup()` must hold the factory
+    product (same class, variant and config digest), and the DRIVER'S OWN
+    initialized dycore state (FV3 duo: `_fv3_duo_fresh_ic()`) must carry
+    the driver's tracer layout `moisture_registry_for("kessler")`
+    (`q_v, q_c, q_r`) with non-zero vapour. The product's class step,
+    driven twice from that state, keeps every leaf finite and returns the
+    moisture through `_moisture_checked`. Measured 2026-12-02 on main:
+    - spectral PE, MPAS PE and FV3 duo: pass.
+    - the three lat-lon PE rows (`DRIVER_PRODUCTION_STEP_ROWS`): fixed
+      2026-12-14. A moist single-device lat-lon run (microphysics,
+      convection or turbulence on) now carries its moisture in the C-grid
+      dycore state on both the compiled lane
+      (`_rebuild_state(advect_moisture=True)`) and the per-step loop: the
+      step advects it flux-form and loads it into T_rho. Dry runs keep the
+      column-locked path (bit-identical final states, compiled and
+      per-step, latlon_cgrid and finite_volume, 4 steps). These rows are
+      checked through the full production timestep
+      (`test_latlon_production_step_moisture_in_buoyancy`:
+      `ModelDriver.run()` for two steps on the Kessler deck, the compiled
+      lane on all three rows and the per-step lane on the C-grid row; the
+      same run with the dycore's tracer transport off must leave a
+      different q_v, and with its T_rho forced dry must change the face
+      winds; the moisture comes back finite, non-negative, q_v kept).
+      Without the driver fix both controls are identical (rms change 0)
+      on all four lanes. The lat-band
+      SPMD operator-split lane (`enable_latlon_spmd`) carries it the same
+      way (`advect_moisture` in `make_sharded_operator_split_step/_segment`:
+      the band step advects it with its halo-aware flux-form transport;
+      the dry-mass fixer and the physics act on the post-advection
+      moisture), as the serial lane does; checked by
+      tests/parallel/test_latlon_spmd_moisture.py (2 devices, Kessler:
+      transport-off and dry-T_rho controls, serial agreement; fails with
+      the band step's moisture wiring reverted; on every run each kernel
+      execution is recorded: all steps advanced on 2 devices, every
+      prognostic output (T, u, v, p_s, and q_v on the moist kernel) present
+      and split into equal latitude bands, each step's input the previous
+      step's output, and the driver's final native state and q_v
+      byte-identical (dtype, shape, bytes) to the last kernel output). Dry default: pinned by
+      tests/parallel/test_latlon_dry_default_digests.py -- SHA-256 of
+      every native final array of a dry Held-Suarez and a dry
+      gray-radiation deck (4 steps) on latlon_cgrid x {compiled,
+      per-step, lat-band SPMD} and finite_volume x {compiled, per-step},
+      measured identically on the pre-change branch head and on this
+      change (jax 0.10.0, CPU; another version skips with a re-pin
+      message). Each run's loop is asserted, and on the SPMD lane every
+      step's kernel output is checked latitude-banded over 2 devices and threaded
+      into the next step (stateless lane for Held-Suarez, operator-split
+      lane for gray radiation). Forcing the moist path on a dry run
+      changes 9 of the 10 digests. Two 2-device parity tests
+      (driver vs serial; surface-field export) fail identically on main
+      before this change (a face-wind state attribute error and an
+      all-zero precipitation window); they are not caused by it.
+    - ICON-NH (`nonhydrostatic, icon, mpas`): the driver runs it only on
+      its column lane, and `setup()` refuses the bare core
+      (`DRIVER_SETUP_REFUSED`). The column lane is checked through
+      production `ModelDriver.run()` (`test_icon_column_lane_moisture_in_buoyancy`:
+      two Kessler steps; with the shared density temperature behind the
+      lane's `tv_factor` forced dry, vn and w change).
+    - NH spectral, NH MPAS: `setup()` initializes a HYDROSTATIC state
+      container, which the NH class step cannot consume
+      (`jrho_prime_hat` / `rho_prime` missing); plane: `setup()` refuses
+      the plane grid. Pre-existing driver gaps (also on main), pinned in
+      `DRIVER_STATE_UNAVAILABLE`: if one starts working, the test fails
+      until the row is checked like the others.
+  - Rows the driver refuses to run moist are listed with the refusal text
+    (`DRIVER_MOIST_REFUSED`: FV3 duo NH, "Kessler is hydrostatic-only"); if
+    the driver starts accepting one, the test fails until a route is added.
+    The spectral plane core has no driver row.
+  - Planted: a moist deck that stops flipping the switch, a dry deck that
+    already runs moist, or one flipping another field, fails; a
+    driver-route verdict that disagrees with the direct probe (either
+    way) fails.
+- **Votes** (author + codex, 2026-12-01; codex round-1 votes):
+  - pass band `0.9 <= ratio <= 1.1`, `cos >= 0.98`: author A, codex AGREE.
+  - 2 g/kg, `sin^2` level profile, 15-degree sphere bump: AGREE; plane
+    anomaly: codex asked for a non-negative bump with the buoyancy
+    centred by level (adopted; author agrees).
+  - condensate required for every in-scope core: AGREE; codex asked to
+    cover every production species and a mixed case (adopted).
+  - FV3 NH q=0 not bitwise held as pending `dry_bitwise`, byte equality
+    kept: AGREE (released 2026-12-13: bitwise after #2756).
+  - MPAS NH `dry_density` convention: AGREE.
+  - plane `anelastic_buoyancy`, compare w: AGREE with an exact isobaric
+    density adjustment (adopted).
+  - gated fields: codex asked for the directly excited fields per leg
+    (adopted: spectral PE divergence only; MPAS NH condensate w only).
+  - partial fix = hard fail, full fix = strict XPASS: AGREE.
+  - frozen copy + base ratchet (skip when the base ref is unset): AGREE.
+  - round 2 (codex findings adopted, author agrees): per-species condensate
+    legs and distinct mixed weights; failure signatures (ratio and cosine,
+    held dry mismatch, 10x growth bound); finiteness of every step;
+    linearity on the full residual. Linearity tolerance 0.5 (author; FV3
+    NH w measured 0.27): to vote in round 3.
+  - round 3: linearity 0.1 by default, 0.5 for FV3 NH w only (codex,
+    author agree); held dry growth bound 2x on [max, rms] (codex: no to
+    10x, "set from CI variation"; author: 2x, deterministic CPU); held
+    ratio/cos tolerance 0.02 (AGREE); x-y plane anomaly, distinct mixed
+    shapes, schema checks and the signature ratchet adopted.
+  - round 4: a max-only `held_dry` base value is read as `[max, inf]`
+    (no TypeError); the ratchet's base is the PR base
+    (`DYCORE_GATE_BASE_REF`), where the file is new, so the signatures
+    re-measured between this branch's own commits need no migration.
+  - two scope categories, frozen, `sw_*`-only for `no_thermodynamics`:
+    AGREE.
+
+## Tier 2
+
+`dycore_gate.py` runs the quick matrix through `_gate_matrix_shim.py`.
+- The shim wraps the `step` of every class in the atmosphere and ocean
+  dynamics packages, registered or not, plus the FV3 duo stepper function.
+- Each case records the step calls per solver and variant
+  (`solver_steps`). Every identity check reads that map.
+- The run goes into a new directory.
+
+The gate fails on any of these:
+- a timeout, a nonzero exit, or a stale summary;
+- a case that is not PASS, unless it is an allow-listed SKIP whose note
+  (truncated by the runner to 120 characters) matches exactly. An
+  allow-listed case that starts passing must be registered;
+- a missing, extra or duplicate case, or a changed resolution;
+- any case, SKIPs included, that steps an unregistered or retired core;
+- a PASS case that steps a core registered for another grid, or a core
+  outside its reviewed solver family (`CASE_FAMILIES` in `registry.py`);
+- a PASS case whose step-call map differs from the frozen `identity` in the
+  manifest, or that has no frozen identity;
+- a GATED variant of this grid that no PASS case stepped;
+- an artifact schema change:
+  - a lost or unexpected array, or a lost column. The gate's scope is the
+    four per-case files the matrix writes: both snapshot npz files, the
+    mean CSV and the conservation CSV. Other files are outside its contract;
+  - a changed shape, dtype or row count, or ragged rows;
+  - a non-finite value at a location (array mask or CSV row) where the
+    baseline was finite;
+  - an unreadable file;
+  - more non-finite values than the baseline;
+- a physical-range FAIL (more than 1e-4 of finite values outside the gate's
+  own frozen bounds) with no field waiver, or a waived field worse than its
+  waiver allows (1.25× the baseline excursion and out-of-range fraction);
+- a conservation series whose sample times or initial integrals differ
+  from the baseline;
+- snapshots whose saved schedule or initial-frame mean and std differ from
+  the baseline, or a field that stops changing between saved frames where
+  the baseline changed. A frame-to-frame RMS change below 64 storage-dtype
+  ulps of the field's scale does not count as a change;
+- a PASS case with neither budgets nor a recorded `no_conservation`
+  exception;
+- mass or energy drift above the per-case budget in
+  `tests/dycore_gate/matrix_manifest.json`;
+- on the cube rows, FV3's own total energy (`te0_2d`, no lid work: the
+  `total_energy_fv3_te` column of `mean_timeseries.csv`) drifting above its
+  own frozen budget (`fv3_te` per case: same drift definition, legacy rule,
+  evolution floor, initial integral and sample times as the energy budget). It is gated IN
+  ADDITION to the energy budget on `H = te + p_top Phi_top`; a series with
+  the column but no budget, or a budgeted one without it, fails. Frozen with
+  `--freeze-fv3-te`; shrink-only against the base manifest and against
+  `FROZEN_FV3_TE` (test_budget_freeze: exactly the ten cube entries, each
+  at or under its first-freeze limit, x0 unchanged);
+- drift below half the baseline drift, where the baseline drift is above
+  1e-10. This catches a run that did not integrate. The floor is not
+  ratchet-protected: lowering it after a genuine conservation improvement
+  needs a reviewed baseline measurement.
+
+- a reference error of the evolved fields above its frozen limit, a
+  frozen one no longer reported, or a new unregistered one
+  (`reference_errors` per case in the manifest):
+  - the gate's OWN norms, re-computed from the saved fields
+    (`recomputed_errors`, mode `recomputed`, `RECOMPUTED_REFERENCE`): the
+    last frame of the regridded lat/lon snapshot against its analytic
+    reference, with cos(lat) area weights and the runner's own norm
+    functions (relative area-weighted L1/L2, max-normalised Linf).
+    Williamson 2 `height` and DCMIP 1-2 `q1_3d` against the first saved
+    frame (steady state; flow reversal); both cosine bells against
+    `cosine_bell_exact` at the last saved time with the case's rotation
+    angle. Each such case must report all three; a missing or non-finite
+    array, or saved coordinates that are not the runner's canonical canvas,
+    reads NaN and fails. On the 1-degree canvas
+    these include the regridding error, so they are not equal to the
+    runner's native-grid note norms (up to ~2x on the spectral bell); a
+    corrupted saved field fails even when the runner's note is unchanged
+    (`test_planted_corrupted_bell_fails_with_the_note_unchanged`);
+  - the analytic error norms the runner records in the case notes
+    (`note_errors`), kept as a cross-check: Williamson 2 `L2`/`Linf`, the
+    cosine bells' `L1`/`L2`/`Linf`, DCMIP 1-2 `q1 L1/L2/Linf`, DCMIP
+    1-1/1-3 `IC-projection qN L2`. The name is the norm with up to two
+    words before it in its comma-separated segment (`q1 L2`);
+  - for the exact steady solutions (`STEADY_CASES`: `baroclinic_steady`,
+    `rotated_steady`, `rest_state_topo`), whose analytic reference is the
+    initial state, the RMS departure of the last saved frame from the
+    first, per saved field, in the field's units (`steady_errors`).
+  - the analytic cases must report their evolved-field norms
+    (`EXPECTED_REFERENCE_NOTES`: Williamson 2 `L2`/`Linf`, both cosine
+    bells `L1`/`L2`/`Linf`, DCMIP 1-2 `q1 L1/L2/Linf`); a run or a freeze
+    missing one fails. DCMIP 1-1 and 1-3 report only an IC-projection norm
+    on the quick deck (no evolved-tracer reference): frozen, not required.
+  - Limits follow the legacy rule (measured x1.25, 2 significant digits up,
+    1e-12 floor), frozen from the reviewed run with
+    `--freeze-reference-errors`; the ratchet lets them only shrink (a
+    raised limit, a dropped metric or a changed mode fails). A distortion
+    that keeps the global integrals and the initial frame (a zero-mean
+    pattern on the last frame) fails here
+    (`test_planted_corrupted_steady_field_fails`).
+
+`build_grid_entry` refuses a PASS case with no snapshot evolution coverage,
+such as CSV-only output or a single saved frame.
+
+Every per-case exception (SKIP allowance, range waiver, `no_conservation`) is
+listed in `FROZEN_CASE_EXCEPTIONS`, so the builder cannot grant a new case an
+exception silently.
+
+The per-case budgets apply the same legacy rule, floored at 1e-12, which is the
+resolution of the matrix CSV. Energy rows of forced or dissipative cases
+(Held-Suarez, W5, modons, AMIP) freeze the run's energy change and are not
+conservation claims.
+
+The cube has 4 allow-listed SKIPs, because the matrix has no FV3 duo adapter
+for them:
+- AMIP;
+- nonhydrostatic DCMIP 2025 TC1, TC2 and TC3.
+
+## Adding a new dycore
+
+1. Add a probe to `conservation_probes.py`. Use fp64, all fixers off, the
+   core's own mass and total-energy integrals, and report `solver_id(model)`.
+2. Register it as `GATED` in `registry.py`, listing the probe, the variant and
+   the matrix grid.
+3. Add a `kind: "target"` budget to `budgets.json`, with
+   `energy_diagnostic: "exact"` and a `source_sink` note.
+4. Atmosphere core with thermodynamics (STRICT moist-buoyancy rule): add a
+   moist probe to `moist_buoyancy_probes.py` (vapour and condensate legs,
+   zero moisture bitwise the dry configuration) and list it under the
+   entry's `moist`, one per conservation-probe variant. It must pass; a new
+   core cannot enter `MOIST_PENDING`. A shallow-water or ocean core instead
+   carries `moist_exempt` (a frozen, code-owner-reviewed list).
+5. Atmosphere: wire the core into `run_atmosphere_test_matrix.py` for its
+   grid. Run tier 2, then commit its cases and budgets to the manifest using
+   `dycore_gate.build_grid_entry`.
+6. Open the PR. Code owners review every gate file.
+
+## Run locally
+
+Tier 1 also runs the moisture and dry-default driver regressions in a fresh
+process with two host CPU devices and fp64. Its JUnit report must contain tests
+and no skips: changing JAX versions or losing the second device cannot silently
+disable this coverage. Local runs retain the tests' version/backend skip policy.
+`tests/dycore_gate/test_workflow.py` exercises the configured shell step with
+passing, skipped, empty, missing-report and failed-pytest controls. This workflow
+code does not enable Actions or change repository settings.
+
+Variant identity pins are validated in the workflow's Python 3.11 / JAX 0.10.0
+context. Their current implementation includes compiled Python constants and
+import-time dtype defaults, so another interpreter/import context can change
+an identity without changing physics. The 2026-12-18 refresh checked the
+reviewed source and merged main on the original decks: every numerical,
+component and deck/IC bound remains unchanged. This is an identity migration,
+not a new conservation or oracle-fidelity claim.
+
+CI installs the workspace as the repository documents
+(`docs/user-guide/getting_started.md`): `uv sync --extra dev`, then runs
+`.venv/bin/python` (a bare `pip install -e ".[dev]"` cannot resolve the
+unpublished workspace members).
+
+```bash
+export PYTHONPATH=$PWD:$(ls -d $PWD/packages/*/ | tr '\n' ':') JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
+python -m pytest tests/dycore_gate/ -q                       # tier 1
+python scripts/matrix/check_conservation_all.py              # probe table
+python -m scripts.matrix.dycore_gate --grid latlon --output /tmp/gate_latlon   # tier 2 (1-3 h)
+# first run per grid: it fails with "no frozen identity" until you record it:
+python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon --freeze-identity
+# record the reviewed analytic/reference errors the same way:
+python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon --freeze-reference-errors
+# then commit the manifest and re-validate strictly:
+python -m scripts.matrix.dycore_gate --grid latlon --validate-only /tmp/gate_latlon
+# outputs written without the shim (the committed baselines): add --legacy-output
+```
+
+## Runner capacity (NOT verified)
+
+The quick matrix takes 1–3 h per grid on a 16-core workstation. GitHub-hosted
+public runners have 4 vCPU, 16 GB and a 6 h job limit. Tier 2 therefore runs on
+`vars.DYCORE_GATE_RUNNER`, which defaults to `ubuntu-latest`. Point that
+variable at a larger or self-hosted runner before making the tier-2 jobs
+required.
+
+## Recommended branch protection (not applied by this change)
+
+On `main`:
+- Required status checks: `dycore-gate` and `dycore-gate-matrix-verdict`.
+  These depend on the per-grid jobs `dycore-gate-matrix (<grid>)`.
+- Require review from Code Owners.
+- Include administrators.
+- No bypass list.
+
+Make `dycore-gate-matrix-verdict` the required tier-2 check, not the
+per-grid jobs: GitHub counts a skipped job as passing. The verdict fails if
+the classifier fails, or if tier 2 was needed and any grid did not succeed. The classifier that decides whether a PR's tier 2 runs is the BASE
+revision's, never the candidate's, so a PR cannot weaken that rule for itself.
+
+## Threat model and limits
+
+**Scope: honest mistakes.** The gate is built to catch what a careful
+contributor can still get wrong:
+- a new core that was never registered or probed. Discovery walks the
+  whole `legoesm` namespace for classes with a callable `step`;
+  `typing.Protocol` contracts and abstract bases are skipped.
+- a conservation fixer left on, by default or by wiring;
+- a scheme change slipped in under an unchanged label;
+- drift, NaNs, or a skipped or shortened matrix case.
+
+**The static scan is a bounded tripwire, not a proof.** The fixer and
+identity scan of the step's reachable code is bounded: depth 4, at most 400
+functions, project code only. It reads defaults, call sites, closures,
+module values and instance switches. Code written to hide a fixer or a
+scheme change from it is out of scope.
+
+**Adversarial defense: CODEOWNERS.** Every gate file, the registry, the
+freezes, the matrix runner and the adapters are code-owned. A deliberate
+evasion must pass that review.
+
+**Known scan gaps** (accepted; a finding that needs one of these is MEDIUM
+at most):
+- Operations are not hashed. An inverted branch between two existing
+  schemes keeps the digest (a policy choice; see Tier 1).
+- `_GUARDED_FIXER_CALLS` checks the guard parameter's value and the callee
+  name. It does not check that the guarded branch actually encloses the
+  exempt call, so hoisting that call out of its `if consv_te` branch is not
+  caught. (Open, round-21 finding #2.)
+- A config built at a call site is scanned only when it is a project class
+  called with literal arguments. Configs built from variables are not
+  evaluated.
+- Arguments the scan cannot resolve statically (computed values, `*args`,
+  `**kwargs`) are not checked.
+- Dynamic dispatch through registries, `getattr` strings, or `eval`/`exec`
+  is not followed.
+- The target-deck family is read from the probe name.
+- **Stage-object `self.config` aliasing** (round 26, open). When the walk
+  reaches a method through a captured stage object, a call passing
+  `config=self.config` is skipped as if it were the model's own config,
+  which the probe already scans. That stage's class-level config is then
+  neither scanned nor fingerprinted.
+  - Proposed fix: skip only the exact config object that `integrate`
+    scans and fingerprints (the root model's config, or the explicit
+    function-core config), not each receiver's `config`.
+  - Rationale: a digest-fidelity refinement beyond the tier-1
+    honest-mistake floor.
+- **Pre/post binding missing from cached-setting digest keys** (round 26,
+  open). Scalar settings cached on receivers are keyed by class and
+  attribute name, then sorted. Swapping two instances' settings (pre=3,
+  post=5 to pre=5, post=3) therefore keeps the digest.
+  - Proposed fix: key each cached setting by its binding path from the
+    step (e.g. `step_fn.pre.remap_order`), not by class name.
+  - Rationale: a digest-fidelity refinement beyond the tier-1
+    honest-mistake floor.
+
+**Residuals** (need a full matrix run, repository settings, or new model
+diagnostics; see "Known debt"):
+- Repository settings: required checks, CODEOWNERS enforcement, runner
+  capacity. GitHub Actions is DISABLED for this repository
+  (`GET /repos/climate-federation/legoESM/actions/permissions` ->
+  `"enabled": false`, 2026-12-13), so neither tier runs on any PR until an
+  admin enables Actions and marks `dycore-gate` and
+  `dycore-gate-matrix-verdict` required. Until then the gate is run
+  locally with the commands under "Run locally".
+- Tier-2 identities and reference errors are frozen from full shim runs on
+  one workstation; a fresh freeze is needed whenever a merge changes a
+  dycore's matrix output beyond the frozen limits.
+- The tier-2 shim records only FV3's hydrostatic switch as a variant.
+- Executed-transition counting inside compiled loops.
+- NH and ocean total-energy diagnostics; ocean tier 2; the cube NH matrix
+  adapter.
+- No identity migration path for a replacement solver.
+
+## Known debt (open)
+
+- STRICT moist-buoyancy rule: since #2756 (merged 2026-12-13) the
+  spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
+  pass and left `MOIST_PENDING`. Still held:
+  - FV3 duo (both arms): virtual temperature but no condensate loading
+    (its NH arm's zero-moisture parity with the dry arm passes since
+    #2756).
+  - driver route of the spectral and MPAS PE: the production mass fixer
+    makes zero moisture differ from no tracers at round-off
+    (`dry_bitwise`: lnps_hat 7.1e-15, p_s 5.8e-11 Pa).
+  An entry may now hold no direct class (`fails: []`) only while it
+  holds a driver-route class or a driver-state gap.
+- The retired cube shallow-water classes, measured as the cube-ocean
+  barotropic core, with fixers off over 20 steps:
+  - CDGrid loses 3.2e-7 of its mass;
+  - Edge loses 4.3e-8.
+  Both have 25 C-D corner metrics stuck at fp32. They are not probed by the
+  gate, and are recorded here for the ocean.
+- The spectral ocean is probed as an aquaplanet. With land it drifts about 4e-5
+  (Gibbs ringing, issue #99), which is above the ceiling.
+- FV3 duo probes (`pe_cubed_sphere`, `nh_cubed_sphere`) run `d_con = 0`
+  (FV3DuoConfig's default, the driver factory's product). #2748 made the
+  matrix's hydrostatic cube rows run FV3's dissipative heating
+  (`d_con = 1`, hydrostatic arm only) and report H = te + p_top*Phi_top.
+  The probes gate BOTH H (the energy a constant-p_top column conserves)
+  and FV3's own `te0_2d` (what FV3's `consv_te` closes), each against
+  its own limit: H frozen 2026-12-13 at measured x1.25 (hydrostatic
+  2.50e-8 -> 3.2e-8, NH 2.46e-8 -> 3.1e-8, NH in hydrostatic form: a
+  proxy), te0_2d kept at its previous limit (1.7e-8 / 1.6e-8; measured
+  1.29e-8 / 1.28e-8). The
+  `d_con = 1` deck is gated by tier 2 (cube matrix rows). At `d_con = 0`
+  the dissipated kinetic energy is not returned as heat, so neither form
+  closes exactly: legacy debt.
+- The NH energy of the spectral and MPAS probes is an approximate proxy:
+  temperature comes from the reference Exner function. The FV3 NH probe uses
+  the hydrostatic energy form.
+- The FESOM adapter has no probe: it needs `fesom_jax`, which is not
+  installed (EXEMPT `external_adapter`).
+- The plane NH core loses 2.9e-6 of its mass over 10 s with the fixer off;
+  the driver runs it with the fixer on. Its energy is not gated: there is no
+  valid plane energy diagnostic.
+- The column wrappers step their core through its internal operator-split
+  implementation plus physics. The lane's own conservation is not probed.
+- NH energy conservation is UNMET. Proxies only.
+- Ocean total-energy conservation is UNMET. Only heat and salt content are
+  checked.
+- With the flow moving, the cube ocean (`OceanModel`, C12L8) loses 2.7e-8
+  of its volume in 20 steps. This is PLAUSIBLE either scheme drift or an area
+  mismatch between the probe's diagnostic and the model's operators; it is
+  frozen as legacy debt until resolved.
+- The matrix baselines did not stamp a commit SHA.
+- Tier-2 identities were first frozen from full shim runs of the four GCM
+  grids (2026-12-01, efea1ade4d).  Reference errors are frozen for all five
+  grids from full shim runs on the merged tree (2026-12-13); strict
+  re-validation passes on every grid (speedy 3, spectral 26, lat-lon 23,
+  icosahedral 26, cubed-sphere 26 cases).
+- DCMIP TC3 (`nonhydrostatic/dcmip_tc3/height`) "energy" is the matrix's
+  proxy, the unweighted domain-mean theta' (not a conserved quantity).
+  #2756 coupled the squall line's moisture into the EOS / PGF / buoyancy
+  and the proxy's max relative drift grew; re-frozen 2026-12-13 by the
+  legacy rule.  Spectral 1.0358 -> 2.5436 (limit 1.3 -> 3.2), icosahedral
+  1.2041 -> 3.0643 (1.6 -> 3.9); the pre-#2756 tree reproduces the old
+  values exactly, and the head tree with the core's water slots made
+  passive gives 1.0362 / 1.2048.
+- Cube hydrostatic energy column: main #2748 made it H = te +
+  p_top*Phi_top (te moved to `total_energy_fv3_te`).  The ten affected
+  cases were re-frozen on H (initial te identical to the old baseline);
+  nine limits tightened, `rest_state_topo` 2.5e-6 -> 2.8e-6.
+- The moisture probe bounds each slot's returned water by retention (RMS
+  change) and empty slots by a creation bound, not by a mass-weighted water
+  budget: a uniform few-percent gain in an occupied slot passes (codex
+  round 4).  Next step: a per-core water-mass diagnostic in each probe.
+- Evolving cases without an analytic
+  reference (Held-Suarez, the baroclinic waves, the DCMIP 3-x waves) have
+  no spatial error bound; only their conservation, range, schedule and
+  evolution are gated.
+- Step counts are Python `step` calls. A step traced once inside a
+  compiled loop counts once, and a discarded result is invisible to the
+  shim. The frozen sample times and the drift floor are a guard, not a
+  loop-level proof.
+- The factory-product test covers the built-in driver rows. For the public
+  `create_dycore` names, it checks only that no registry override shadows a
+  built-in name and that each name resolves to a plain class. Plugin
+  factories are not exercised.
+- The shim records an uninstrumented receiver (a subclass outside the
+  discovery roots inheriting a registered `step`) under its own key, which
+  the validator rejects as unregistered.
+- RESIDUAL: the matrix shim records only the FV3 hydrostatic switch as a
+  variant. A changed scheme inside an unchanged class is caught by tier 1's
+  config/code digest, but not by tier 2's frozen identity. Closing this
+  needs the effective scheme recorded at matrix step entry, and reviewed
+  per-case identities from a full run.
+- The FV3 duo NH arm has no matrix coverage (it is SKIPped).
+- Ocean cores have no tier-2 matrix. The ocean matrix is not gated.
+- The spectral-ocean probe is an aquaplanet with the same SSH bump and
+  salinity anomaly as the other ocean probes, applied in spectral space.
+- `check_conservation_all.py` lost its `--with-fixers` mode, and its probe
+  names changed (old row labels such as `sw_spectral_w2` became
+  `sw_spectral`). The probes hard-code every fixer off.
+- New matrix cases take their budgets from their own first run (the legacy
+  rule). A new conservation claim needs a reviewed limit.
+- Tier 2 does not attest the stepped state's precision beyond the
+  launcher's `JAX_ENABLE_X64=1` and the snapshot dtypes.
+- Initial-condition fingerprints are global integrals and field mean/std;
+  a spatial permutation that preserves them is not detected.

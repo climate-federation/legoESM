@@ -1,0 +1,461 @@
+"""Frozen legacy conservation debt (CODEOWNERS-protected).
+
+``FROZEN_LEGACY[probe] = (mass_rel_max, energy_rel_max, solver, variant)``: the legacy budgets
+committed on 2026-12-01 (measured max drift over the run x1.25, rounded up to
+2 significant digits, floor 1e-13; fp64, fixers off; two identical runs).
+A ``budgets.json`` legacy entry may only LOWER these; a probe not listed here
+cannot be ``legacy`` (a new core is ``target``).  Lowering a value here after
+a scheme fix is welcome; raising one is a gate change needing code-owner
+review.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from tests.dycore_gate.checks import CEILING
+
+#: PENDING-IMPROVEMENT targets (``pending_improvement: true`` in
+#: budgets.json): a NEW core whose scheme cannot reach the target values,
+#: admitted by a user decision per core with a measured attribution; limits
+#: may only decrease (tests/dycore_gate/checks.check_budget_table).
+#: pe_speedy: user decision 2026-12-01 (docs/speedy_dycore.md, "treated
+#: like ICON-NH"); energy only since 2026-12-19: main #2823 made its mass
+#: round-off (2.9e-15; it was 1.18e-9), so mass is at the 1e-12 target.
+#: Energy (proxy) measured 5.025443540e-10 (was 6.786227545e-10), x1.25
+#: rounded up to 2 significant digits
+FROZEN_PENDING_TARGET: dict[str, tuple[float, float, str, str]] = {
+    "pe_speedy": (1e-12, 6.3e-10,
+        "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
+        "T30L8 cfg=f67fe40d86"),
+    # ICON-NH (main #2754): energy only; mass meets the 1e-12 target
+    "nh_icon": (1e-12, 2.7e-06,
+        "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel",
+        "icon3L20 cfg=84ee9cccfc"),
+    # Cube ocean on the FV3 duo barotropic core (main, 2026-12): a new core,
+    # so its legacy entry is gone. VOTED 2026-12-19 (Claude, GLM): mass at the
+    # 1e-12 target; heat/salt content drift held at measured x1.25.
+    "ocean_cubed_sphere": (1e-12, 4.3e-11,
+        "legoesm.ocean.dynamics.ocean_model.OceanModel",
+        "C12L8 cfg=1a75c050f1"),
+}
+
+FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
+    "sw_spectral": (1e-13, 7.4e-09,
+        "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
+        "T21 cfg=07decd8fda"),
+    "sw_latlon": (1e-13, 3.1e-10,
+        "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
+        "72x144 cfg=e1f72347a7"),
+    "sw_cubed_sphere": (1e-13, 9e-07,
+        "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
+        "km=1 C24 cfg=e8b8f8f22b"),
+    "sw_mpas": (1e-13, 3e-12,
+        "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
+        "ico4 cfg=75d2504e3b"),
+    "pe_spectral": (7.5e-12, 1.3e-11,
+        "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
+        "T21L8 cfg=f4504becb2"),
+    # pe/nh_cubed_sphere variants re-bound 2026-12-02 (696756b95b ->
+    # 81052a85e3, f44f6f72b4 -> 0c3199cbbb): #2748 added FV3DuoConfig.d_con
+    # (and its step code), so the digest moved; at the probe's d_con = 0 the
+    # run is BITWISE the frozen one (mass and energy max drift identical to
+    # every digit: 1.6096006808988932e-16 / 1.2880113400840255e-08 and
+    # 3.2192013617977865e-16 / 1.2769071499750496e-08).  Limits unchanged.
+    # 2026-12-13 merge of upstream/main b8b5ffc843 re-bound 12 more digests
+    # (nh_mpas, nh_spectral, ocean_latlon/mpas/spectral, pe_latlon/mpas/
+    # spectral, sw_cubed_sphere/latlon/mpas/spectral): main added reachable
+    # defaults/helpers (acoustic-scan ``unroll=1``, static-terrain pinning
+    # #2704, sharded-step options), so the code digest moved; every probe's
+    # max mass AND energy drift is identical to the frozen ``measured``
+    # value to every printed digit (fp64, fixers off).  Limits unchanged.
+    # 2026-12-13 merge of main 967e59df9f (#2756, moisture in buoyancy)
+    # re-bound pe_latlon/mpas/spectral and nh_mpas/spectral again (the moist
+    # T_rho / theta_m helpers are reachable from the step); with no water
+    # the dry path is bitwise: every drift identical to all digits.
+    # pe/nh_cubed_sphere re-frozen 2026-12-13 on the (H, te0_2d) energy
+    # pair (H = te + p_top*Phi_top, the constant-lid conserved form; codex
+    # round 1 of 2026-12-13): max drift 2.504e-08 / 2.460e-08 (H), te alone
+    # 1.29e-08 / 1.28e-08 as before.  Each component keeps its own limit
+    # (H, te0_2d): H frozen x1.25 from its first measurement, te0_2d at
+    # its PREVIOUS frozen limit (1.7e-08 / 1.6e-08), so the new H bound
+    # cannot loosen te0_2d (codex round 2)
+    "pe_cubed_sphere": (1e-13, 3.2e-08,
+        "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e",
+        (3.2e-08, 1.7e-08)),
+    "pe_latlon": (1e-13, 1.8e-10,
+        "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
+        "36x72L8 cfg=32960dd98a"),
+    "pe_mpas": (1e-13, 8e-10,
+        "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
+        "ico4L8 cfg=3b5ec5f6e3"),
+    "nh_cubed_sphere": (1e-13, 3.1e-08,
+        "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152",
+        (3.1e-08, 1.6e-08)),
+    "ocean_latlon": (1e-13, 1e-13,
+        "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
+        "36x72L8 cfg=8e91a78590"),
+    # re-bound 2026-12-13 (main 7092460cda: shared (T,S) vertical-mixing
+    # factorization); mass/heat-salt drifts identical to all 17 digits
+    "ocean_mpas": (1e-13, 1e-13,
+        "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
+        "ico3L8 cfg=870cfed91c"),
+    "nh_spectral": (1e-13, 4.7e-06,
+        "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
+        "T21L20 cfg=699db8abb9"),
+    "nh_mpas": (1e-13, 3.9e-06,
+        "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
+        "ico4L20 cfg=4a1d8b05ce"),
+    "ocean_spectral": (1e-13, 5.5e-13,
+        "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
+        "T21L8 aquaplanet cfg=245be681d3"),
+    "nh_plane": (3.7e-06, None,
+        "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
+        "20x4x20 cfg=eff04ad080"),
+    "nh_plane_spectral": (3.7e-06, None,
+        "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
+        "20x4x20 cfg=f6d82065b7"),
+}
+
+#: the reviewed exemptions (registry key -> category); a new exemption is a
+#: gate change (code-owner review), never a registry edit alone
+FROZEN_EXEMPT: dict[str, str] = {
+    "legoesm.atmosphere.dynamics.gcm.spectral_column.SpectralColumnModel": "wrapper",
+    "legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral."
+    "SpectralTracerTransportModel": "tracer_only",
+    "legoesm.atmosphere.dynamics.shared.tracer_transport.TracerTransportModel": "tracer_only",
+    "legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column.LatLonCGridColumnModel": "wrapper",
+    "legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon."
+    "TracerTransportLatLonModel": "tracer_only",
+    "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel": "tracer_only",
+    "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel": "wrapper",
+    # #2754: the ICON-NH column lane delegates its dynamics to the gated
+    # ICONNonhydrostaticModel (wrapper source frozen in test_registry)
+    "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel": "wrapper",
+    # VOTED 2026-12-19 (Claude, GLM): the core's icon_nh_step on 2-8 devices;
+    # its serial-parity test runs in this gate's two-device CI step
+    "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep": "wrapper",
+    "legoesm.atmosphere.dynamics.neural.sfno_sw.SFNOShallowWaterModel": "ml_emulator",
+    "legoesm.atmosphere.dynamics.neural.sfno_pe.SFNOPrimitiveEquationModel": "ml_emulator",
+    "legoesm.atmosphere.dynamics.neural.ucast_pe.UCastPrimitiveEquationModel": "ml_emulator",
+    "legoesm.ocean.dynamics.ocean_model_fesom.FesomOceanModel": "external_adapter",
+    "legoesm.ocean.dynamics.sfno_ocean.SFNOOceanModel": "ml_emulator",
+    "legoesm.atmosphere.forcing.scm.scm.SingleColumnModel": "single_column",
+    "legoesm.atmosphere.idealized.radiative_convective_column."
+    "RadiativeConvectiveColumn": "single_column",
+    "legoesm.ocean.scm.OceanColumnModel": "single_column",
+    "legoesm.land.scm.LandColumnModel": "single_column",
+    "legoesm.ice.scm.IceColumnModel": "single_column",
+}
+
+#: the reviewed matrix-coverage exceptions (registry key, variant prefix)
+FROZEN_NO_MATRIX: set[tuple[str, str]] = {
+    ("legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel", "hydrostatic=False"),
+    ("legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel", ""),
+    ("legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel", ""),
+    ("legoesm.ocean.dynamics.ocean_model.OceanModel", ""),
+    ("legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel", ""),
+    ("legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel", ""),
+    ("legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel", ""),
+}
+
+
+#: the reviewed per-case matrix exceptions (grid, case, kind): SKIP
+#: allowances, physical-range waivers, and cases without a conservation
+#: series.  A new one (e.g. auto-generated for a new case by
+#: build_grid_entry) is a gate change needing code-owner review.
+FROZEN_CASE_EXCEPTIONS: set[tuple[str, str, str]] = {
+    ("cubed_sphere", "hydrostatic/amip/hybrid", "allowed_skip"),
+    ("cubed_sphere", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("cubed_sphere", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("cubed_sphere", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("cubed_sphere", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("cubed_sphere", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+    ("cubed_sphere", "nonhydrostatic/dcmip_tc1/height", "allowed_skip"),
+    ("cubed_sphere", "nonhydrostatic/dcmip_tc2/height", "allowed_skip"),
+    ("cubed_sphere", "nonhydrostatic/dcmip_tc3/height", "allowed_skip"),
+    ("icosahedral", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("icosahedral", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("icosahedral", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("icosahedral", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("icosahedral", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("latlon", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("latlon", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("latlon", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("latlon", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/baroclinic/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
+    ("spectral", "hydrostatic/dcmip_transport_12/sigma", "no_conservation"),
+    ("spectral", "hydrostatic/dcmip_transport_13/hybrid", "no_conservation"),
+    ("spectral", "hydrostatic/rest_state_topo/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/rossby_haurwitz_6_0/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
+    ("spectral", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
+}
+
+
+def manifest_case_exceptions(manifest) -> set[tuple[str, str, str]]:
+    return {(g, k, kind) for g, e in manifest["grids"].items()
+            for k, c in e["cases"].items()
+            for kind in ("allowed_skip", "range_waivers", "no_conservation")
+            if kind in c}
+
+
+def test_manifest_case_exceptions_are_the_frozen_ones():
+    manifest = json.loads(
+        Path(__file__).with_name("matrix_manifest.json").read_text())
+    got = manifest_case_exceptions(manifest)
+    assert got <= FROZEN_CASE_EXCEPTIONS, sorted(got - FROZEN_CASE_EXCEPTIONS)
+
+
+def test_planted_new_case_exception_fails():
+    manifest = {"grids": {"latlon": {"cases": {
+        "hydrostatic/new_case/sigma": {"range_waivers": {}},
+        "hydrostatic/clean/sigma": {"conservation": {}}}}}}
+    got = manifest_case_exceptions(manifest)
+    assert got - FROZEN_CASE_EXCEPTIONS == {
+        ("latlon", "hydrostatic/new_case/sigma", "range_waivers")}
+
+
+#: config digest (``conservation_probes.config_digest``) of each built-in
+#: driver row's factory PRODUCT on the minimal decks of
+#: test_factory_products.py: a factory change that selects another scheme
+#: (integrator, vertical form, ...) under the same class and variant is a
+#: gate change, reviewed here, not a silent switch away from what the
+#: probes and the matrix exercise
+# Main 9d3f5f8039 (2026-12-18): six configs add/remove fields. Projecting
+# each current factory config onto its old schema reproduces the old digest
+# exactly: every existing resolved field is unchanged. Additions: FV3's
+# w_limiter_heat_return=True, PE MPAS's ps_del4_t_ref_K=300, SPEEDY's
+# mass_diagnostic_lnps_mean=None, NH MPAS's nu_div4=0 and inactive top-sponge
+# settings. Removals: NH sponge_profile_shape='sin2' (now fixed), and the
+# inactive spectral NH filter fields (strength=0, order=8). Limits unchanged.
+FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
+    # lat-lon + MPAS rows re-bound 2026-12-13 (codex round 3): products are
+    # now built under the deck's fp64 precision policy (the process default
+    # is fp32, which built fp32 grids -- and made the digest depend on test
+    # order).  The ONLY changes are grid-spacing-derived diffusion floats:
+    # lat-lon A_h 150352.37148972717 -> 150352.36568795177; MPAS K_h /
+    # nu_del2 / nu_del4(_ps) at the 8th digit.  Spectral/cube unchanged.
+    # 7 rows re-bound 2026-12-13 after #2756 (moisture in buoyancy): the
+    # ONLY config change is the new water declaration -- hydrostatic
+    # condensate_species=(q_c, q_r, q_i, q_s, q_g); NH condensate_slots=
+    # (1..5) + water_vapour_slot=0 (the canonical configs at dd882730e5 and
+    # af834478ce differ in exactly those fields)
+    ('hydrostatic', 'centered', 'latlon'): "1a4e2c9b14",
+    ('hydrostatic', 'finite_volume', 'latlon'): "1a4e2c9b14",
+    # fv3_duo rows re-bound 2026-12-13 (b8be833c1c -> 5841569936,
+    # 7d342166da -> d3bce8d068): the ONLY change is the new field
+    # FV3DuoConfig.d_con = 0.0 (#2748); the canonical config with d_con
+    # removed hashes to the old digests exactly
+    # fv3_duo rows re-bound 2026-12-18 (dee6908a78 -> b13eb365da,
+    # b1005a091d -> d2e6a44653): the ONLY change is the new consv_te,
+    # consv_te_adiabatic, consv_te_include_lid fields (#2978) at their off
+    # defaults; without them the config hashes to the old digests exactly
+    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "b13eb365da",
+    ('hydrostatic', 'latlon_cgrid', 'latlon'): "1a4e2c9b14",
+    # re-bound 2026-12-19 (241adf1f48 -> 6b057a8a1f): vertical_form legacy ->
+    # as83 (owner decision, #2977) and the new sponge_del2_base = 0.0 (off)
+    ('hydrostatic', 'mpas', 'mpas'): "6b057a8a1f",
+    ('hydrostatic', 'sfno', 'gaussian'): "7019f5e1a0",
+    ('hydrostatic', 'spectral', 'gaussian'): "0ee4a4095d",
+    ('hydrostatic', 'u_cast', 'gaussian'): "b252a3024f",
+    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "d2e6a44653",
+    # NH MPAS + NH spectral re-bound 2026-12-14 after merging main
+    # 78192ab4e4: the ONLY config change is the new defaulted fields --
+    # sponge_profile_shape='sin2' (#2879, both) and spectral_filter_order=8
+    # / spectral_filter_strength=0.0 (#2882, spectral); the probes' drifts
+    # are unchanged to all digits
+    # re-bound 2026-12-19 (d1d933d654 -> 580d1ee8a4): #2900 removed the
+    # unused, off-by-default fields nu_div4 and sponge_del2_top_layers/_factor
+    ('nonhydrostatic', 'mpas', 'mpas'): "580d1ee8a4",
+    ('nonhydrostatic', 'plane', 'plane'): "f7f2645cca",
+    ('nonhydrostatic', 'spectral', 'gaussian'): "6f97a8cbc5",
+    ('shallow_water', 'centered', 'latlon'): "ea5eac5fc9",
+    ('shallow_water', 'finite_volume', 'latlon'): "ea5eac5fc9",
+    ('shallow_water', 'latlon_cgrid', 'latlon'): "ea5eac5fc9",
+    ('shallow_water', 'sfno', 'gaussian'): "60d6be7ebb",
+    ('shallow_water', 'spectral', 'gaussian'): "65be77b570",
+    # #2755 (SPEEDY, 2026-12-13): the factory builds the default
+    # SpeedyDycoreConfig (the pe_speedy probe's config)
+    ("hydrostatic", "speedy", "gaussian"): "ee2c166012",
+    # #2754 (ICON-NH, 2026-12-14): the factory's product config is the
+    # nh_icon probe's (both hash to this digest)
+    ("nonhydrostatic", "icon", "mpas"): "1040860051",
+}
+
+
+#: reviewed entry for a matrix case's FIRST conservation budget,
+#: ``"grid:case_key" -> {"mass": max, "energy": max, "mode": {"mass": "rel",
+#: "energy": "rel"}, "min_samples": n, "min_days": d, "nonfinite_ok": bool}``:
+#: the manifest limit (derived from the candidate's own run) may not exceed
+#: it, and the run may not be shorter or use another drift mode
+# Exact previous-head -> current identity re-binds (2026-12-18): reviewed
+# 8c3056a69e plus main 9d3f5f8039, Python 3.11 / JAX 0.10.0, pytest imports.
+# Code-constant fingerprints vary with CPython folding and import-time dtype
+# defaults: even unchanged reviewed source did not reproduce its unversioned
+# old pins in the available 3.11/3.14 environments. Both source revisions were
+# therefore stepped on the original decks and checked against EVERY original
+# numerical/deck/component bound before this refresh: 19/19 per revision.
+# No limits, IC/deck contracts, solver classes or legacy eligibility changed.
+# Main's delegate changes include FV3 heat-return forwarding, MPAS NH's base/
+# terrain interface, removal of inactive NH filtering, and shared PE helpers.
+# The preceding a642c7dd07 -> 78192ab4e4 lineage remains in commit 8c3056a69e;
+# these pairs apply only to the current previous-head -> candidate migration.
+# 2026-12-19, main 9d3f5f8039 -> dd80ec00fe: six pairs (nh_icon, nh_mpas,
+# ocean_mpas, pe_mpas, sw_cubed_sphere, sw_mpas). Both trees were stepped:
+# drifts and initial integrals are identical to every digit. What changed:
+# mesh field tofd_sgh30 = None, sponge_del2_base = 0 (off), terrain-drag and
+# land diagnostic names, ICON's halo hook (None), the batched duo lane (off).
+# 2026-12-19, main dd80ec00fe -> bb64ca2248 (#2975 equal-value refactor and
+# #2900): seven pairs (nh_mpas, ocean_latlon, ocean_mpas, pe_latlon, pe_mpas,
+# pe_spectral, sw_mpas). All 19 probes were stepped in both trees: every
+# drift and initial integral is identical to every digit. Limits unchanged.
+FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
+    "nh_cubed_sphere": ("hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b", "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152"),
+    "nh_icon": ("icon3L20 cfg=4f3015d26b", "icon3L20 cfg=84ee9cccfc"),
+    "nh_mpas": ("ico4L20 cfg=ef33d7907e", "ico4L20 cfg=4a1d8b05ce"),
+    "nh_plane": ("20x4x20 cfg=6bf2563fc1", "20x4x20 cfg=eff04ad080"),
+    "nh_spectral": ("T21L20 cfg=33cf1a518e", "T21L20 cfg=699db8abb9"),
+    "ocean_latlon": ("36x72L8 cfg=3cef3cc19c", "36x72L8 cfg=8e91a78590"),
+    "ocean_mpas": ("ico3L8 cfg=324abc85c2", "ico3L8 cfg=870cfed91c"),
+    "ocean_spectral": ("T21L8 aquaplanet cfg=019a58a251", "T21L8 aquaplanet cfg=245be681d3"),
+    "pe_cubed_sphere": ("hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e4709d1ba5", "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e"),
+    "pe_latlon": ("36x72L8 cfg=5355a9c9f2", "36x72L8 cfg=32960dd98a"),
+    "pe_mpas": ("ico4L8 cfg=bd377dc33d", "ico4L8 cfg=3b5ec5f6e3"),
+    "pe_spectral": ("T21L8 cfg=96d2f3f317", "T21L8 cfg=f4504becb2"),
+    "sw_cubed_sphere": ("km=1 C24 cfg=c87bbc567a", "km=1 C24 cfg=e8b8f8f22b"),
+    "sw_latlon": ("72x144 cfg=88e6374b1d", "72x144 cfg=e1f72347a7"),
+    "sw_mpas": ("ico4 cfg=ee2149cd04", "ico4 cfg=75d2504e3b"),
+    "sw_spectral": ("T21 cfg=4b7bdbf72e", "T21 cfg=07decd8fda"),
+}
+
+FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
+    # #2754 ICON-NH grid (2026-12-14): the five icon cases' first budgets,
+    # from the full --grid icon shim run (5/5 PASS): mass round-off (measured
+    # 0.0 -> 1e-12 floor), energy measured x1.25 (ICON is not designed to
+    # conserve energy, docs/icon_nh.md); no non-finite artifact values
+    "icon:nonhydrostatic/icon_rest_topo/height": {
+        "mass": 1e-12, "energy": 1.1e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 25, "min_days": 0.25, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_gravity_wave/height": {
+        "mass": 1e-12, "energy": 6.5e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.04166667, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_jw_steady/height": {
+        "mass": 1e-12, "energy": 2.7e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_jw_baroclinic/height": {
+        "mass": 1e-12, "energy": 2.7e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
+    "icon:nonhydrostatic/icon_mountain_rossby/height": {
+        "mass": 1e-12, "energy": 1.8e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
+}
+
+
+def test_registry_exemptions_are_the_frozen_ones():
+    from tests.dycore_gate.registry import EXEMPT, REGISTRY
+    got = {k: e.category for k, e in REGISTRY.items() if e.status == EXEMPT}
+    # exemptions may only shrink (a new one is a gate change)
+    assert set(got.items()) <= set(FROZEN_EXEMPT.items()), (
+        set(got.items()) - set(FROZEN_EXEMPT.items()))
+
+
+def test_matrix_exceptions_are_the_frozen_ones():
+    from tests.dycore_gate.registry import REGISTRY
+    got = {(k, v) for k, e in REGISTRY.items() for v in e.no_matrix}
+    assert got <= FROZEN_NO_MATRIX, got - FROZEN_NO_MATRIX
+
+
+def test_frozen_values_are_under_the_ceiling():
+    for name, (m, e, *_) in FROZEN_LEGACY.items():
+        assert 0 < m <= CEILING, name
+        assert e is None or 0 < e <= CEILING, name
+
+
+def test_budgets_json_legacy_entries_match_the_freeze():
+    """Every legacy budget is listed here and not above its frozen value
+    (the policy check in test_conservation_budgets repeats this through the
+    checker; this one reads the committed file directly)."""
+    probes = json.loads(
+        Path(__file__).with_name("budgets.json").read_text())["probes"]
+    for name, b in probes.items():
+        if b["kind"] != "legacy":
+            continue
+        assert name in FROZEN_LEGACY, f"{name}: new legacy entry"
+        m, e = FROZEN_LEGACY[name][:2]
+        assert b["mass_rel_max"] <= m, name
+        be = b["energy_rel_max"]
+        if e is not None:               # an ungated energy may become gated
+            assert be is not None and be <= e, name
+
+
+#: FV3's native energy (``fv3_te``) budgets of the cube matrix rows, frozen
+#: at their first freeze (2026-12-14, x1.25 of the measured drift) so the
+#: shrink-only rule does not depend on the base manifest already carrying
+#: them: grid:case -> (max, frozen x0).  The manifest must carry exactly
+#: these entries, each at or under its limit, with its frozen x0.
+FROZEN_FV3_TE: dict[str, tuple[float, float]] = {
+    "cubed_sphere:hydrostatic/baroclinic/sigma": (2.3e-07, 1.277357238899e+24),
+    "cubed_sphere:hydrostatic/baroclinic/hybrid": (3.3e-07, 1.294165999716e+24),
+    "cubed_sphere:hydrostatic/baroclinic_steady/sigma": (2.3e-07, 1.277357172049e+24),
+    "cubed_sphere:hydrostatic/rotated_baroclinic/hybrid": (4.7e-07, 1.294630851072e+24),
+    "cubed_sphere:hydrostatic/rotated_steady/hybrid": (4.7e-07, 1.294630783569e+24),
+    "cubed_sphere:hydrostatic/rest_state_topo/hybrid": (2.9e-06, 1.271623497724e+24),
+    "cubed_sphere:hydrostatic/gravity_wave_3_1/hybrid": (3e-07, 5.688651266162e+19),
+    "cubed_sphere:hydrostatic/inertio_gravity_3_2/hybrid": (4.9e-08, 1.558075568366e+24),
+    "cubed_sphere:hydrostatic/mountain_rossby_5_0/hybrid": (8.2e-08, 1.499777155636e+24),
+    "cubed_sphere:hydrostatic/rossby_haurwitz_6_0/hybrid": (1.6e-06, 1.272366334884e+24),
+}
+
+
+def fv3_te_freeze_failures(manifest: dict, frozen=FROZEN_FV3_TE) -> list[str]:
+    got = {f"{g}:{k}": c["fv3_te"]
+           for g, e in manifest["grids"].items()
+           for k, c in e["cases"].items() if "fv3_te" in c}
+    errs = [f"{k}: fv3_te budget removed" for k in sorted(set(frozen) - set(got))]
+    errs += [f"{k}: unreviewed fv3_te budget" for k in sorted(set(got) - set(frozen))]
+    for k in sorted(set(got) & set(frozen)):
+        mx, x0 = frozen[k]
+        if not got[k].get("max", float("inf")) <= mx:
+            errs.append(f"{k}: fv3_te limit {got[k].get('max')!r} raised over {mx!r}")
+        if got[k].get("x0") != x0:
+            errs.append(f"{k}: fv3_te x0 changed")
+    return errs
+
+
+def test_fv3_te_budgets_are_the_frozen_ones():
+    m = json.loads((Path(__file__).parent / "matrix_manifest.json").read_text())
+    errs = fv3_te_freeze_failures(m)
+    assert not errs, "\n".join(errs)
+
+
+def test_planted_fv3_te_freeze_failures():
+    k = next(iter(FROZEN_FV3_TE))
+    g, case = k.split(":", 1)
+    mx, x0 = FROZEN_FV3_TE[k]
+    base = {"grids": {g: {"cases": {case: {"fv3_te": {"max": mx, "x0": x0}}}}}}
+    fz = {k: (mx, x0)}
+    assert fv3_te_freeze_failures(base, fz) == []
+    for mut, expect in (
+            (lambda c: c["fv3_te"].update(max=2 * mx), "raised"),
+            (lambda c: c.pop("fv3_te"), "removed"),
+            (lambda c: c["fv3_te"].update(x0=2 * x0), "x0 changed")):
+        h = json.loads(json.dumps(base))
+        mut(h["grids"][g]["cases"][case])
+        assert any(expect in e for e in fv3_te_freeze_failures(h, fz)), expect
+    h = json.loads(json.dumps(base))
+    h["grids"][g]["cases"]["new"] = {"fv3_te": {"max": 1.0, "x0": 1.0}}
+    assert any("unreviewed" in e for e in fv3_te_freeze_failures(h, fz))

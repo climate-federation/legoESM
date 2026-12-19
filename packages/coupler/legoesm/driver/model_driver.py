@@ -9589,9 +9589,30 @@ class ModelDriver:
                 f"(checkpoint committed; restart may lose/duplicate the "
                 f"in-progress month): {exc}")
 
-    def _moisture_advection_active(self) -> bool:
-        """The retired C/D-grid moisture switch cannot select duo transport."""
+    def _latlon_moist_in_dycore(self) -> bool:
+        """Moist lat-lon gridpoint run (single-device compiled / per-step
+        lanes and the lat-band SPMD operator-split lane): its moisture
+        rides the C-grid dycore state (transport + buoyancy)."""
         cfg = self.config
+        return (cfg.grid.grid_type == "latlon"
+                and not cfg.dycore.column_lane
+                and cfg.dycore.discretization in (
+                    "finite_volume", "centered", "latlon_cgrid")
+                and (cfg.microphysics != "none" or cfg.convection != "none"
+                     or cfg.turbulence != "none"))
+
+    def _moisture_advection_active(self) -> bool:
+        """The retired C/D-grid moisture switch cannot select duo transport.
+
+        The single-device lat-lon gridpoint lane (compiled segments and the
+        per-step loop) ALWAYS carries its moisture in the dycore state on a
+        moist run: the C-grid PE step advects it flux-form and loads it into
+        buoyancy (T_rho in the geopotential / PGF / omega-alpha), the MPAS /
+        spectral design.  A dry run (no microphysics / convection /
+        turbulence) keeps the column-locked path, byte-identical."""
+        cfg = self.config
+        if self._latlon_moist_in_dycore():
+            return True
         if not getattr(cfg, "moisture_advection", False):
             return False
         if cfg.grid.grid_type == "cubed_sphere":
@@ -20463,7 +20484,8 @@ class ModelDriver:
                 fix_mass=cfg.dycore.fix_mass,
                 rad_update_steps=ctx["RAD_UPDATE_STEPS"],
                 start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
-                persistent_cgrid=self._persistent_cgrid_active())
+                persistent_cgrid=self._persistent_cgrid_active(),
+                advect_moisture=self._latlon_moist_in_dycore())
             sharded_step = None
         else:
             sharded_segment = None
@@ -20472,7 +20494,8 @@ class ModelDriver:
                 fix_mass=cfg.dycore.fix_mass,
                 rad_update_steps=ctx["RAD_UPDATE_STEPS"],
                 start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
-                persistent_cgrid=self._persistent_cgrid_active())
+                persistent_cgrid=self._persistent_cgrid_active(),
+                advect_moisture=self._latlon_moist_in_dycore())
         from legoesm.parallel.latlon_spmd import to_vface_lower
 
         def _v_full(v_lower):
@@ -22611,8 +22634,27 @@ class ModelDriver:
         if FIX_DRY_MASS:
             self._carry_aux["target_dry_mass"] = _target_dry
 
+        _moist_in_dycore = self._latlon_moist_in_dycore()
+
         def _dycore_step():
+            if _moist_in_dycore:
+                # the moisture rides the dycore state through the step
+                # (flux-form transport + T_rho buoyancy), as on the
+                # compiled lane's _rebuild_state(advect_moisture=True)
+                from legoesm.core.field import Field
+                from legoesm.driver.compiled_segments import (
+                    ADVECTED_TRACER_NAMES)
+                _tr_slot = self.state.tracers
+                self.state = self.state._replace(tracers={
+                    nm: Field(data=self.tracers[nm], name=nm,
+                              dims=("lat", "lon", "level"), units="kg/kg")
+                    for nm in ADVECTED_TRACER_NAMES
+                    if self.tracers.get(nm) is not None})
             self.state = _dyn_model.step_with_physics(self.state, DT)
+            if _moist_in_dycore:
+                for nm, f in self.state.tracers.items():
+                    self.tracers[nm] = f.data
+                self.state = self.state._replace(tracers=_tr_slot)
             if FIX_DRY_MASS:
                 self._per_step_fix_dry_mass(_target_dry, _owned_mask)
 
