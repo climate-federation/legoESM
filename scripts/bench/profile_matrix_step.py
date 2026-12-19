@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -54,6 +55,7 @@ def attribute_trace(events, inventory, expected_steps):
     dots = []
     family = collections.defaultdict(list)
     observed = set()
+    window_observed = [set() for _ in steps]
     for e in events:
         if e.get('ph') != 'X' or e.get('dur', 0) <= 0:
             continue
@@ -65,15 +67,19 @@ def attribute_trace(events, inventory, expected_steps):
             if re.match(r'(?:dot|dot_general)[.-]', op):
                 raise ValueError(f'unmapped dot event: {op}')
             continue
-        if not any(s['ts'] <= e['ts'] and e['ts'] + e['dur']
-                   <= s['ts'] + s['dur'] for s in steps):
+        windows = [i for i, s in enumerate(steps)
+                   if s['ts'] <= e['ts'] and e['ts'] + e['dur'] <= s['ts'] + s['dur']]
+        if not windows:
             continue
         dots.append(e)
         observed.add(op)
+        for i in windows:
+            window_observed[i].add(op)
         family[dot_family(inventory[op])].append(e)
-    missing = set(inventory) - observed
-    if missing:
-        raise ValueError(f'dot HLO missing from trace: {sorted(missing)}')
+    for seen in window_observed:
+        missing = set(inventory) - seen
+        if missing:
+            raise ValueError(f'dot HLO missing from trace window: {sorted(missing)}')
     span = union_us(steps)
     dot = union_us(dots)
     share = dot / span
@@ -120,6 +126,7 @@ def main(argv=None):
     import jax
     import jax.numpy as jnp
     import jaxlib
+    import equinox as eqx
     from legoesm import constants
     from legoesm.core.precision import PrecisionPolicy, set_policy
     from legoesm.grids import gaussian
@@ -160,8 +167,10 @@ def main(argv=None):
                                              clip_q=False, dt_sfno=21600.0)
     net = SFNO(net_config, grid, key=jax.random.PRNGKey(0))
     payload = dict(provenance=git_provenance(gaussian.__file__)._asdict(),
+                   started_utc=datetime.now(timezone.utc).isoformat(),
                    instrument_provenance=git_provenance(__file__)._asdict(),
                    jax=jax.__version__, jaxlib=jaxlib.__version__,
+                   python=sys.version, numpy=np.__version__, equinox=eqx.__version__,
                    device=str(jax.devices()[0]), backend=jax.default_backend(),
                    hostname=os.uname().nodename, affinity=sorted(os.sched_getaffinity(0)),
                    slurm_job=os.environ.get('SLURM_JOB_ID'),
@@ -223,8 +232,10 @@ def main(argv=None):
                     attribution = dict(unmeasured=str(exc))
                 # Accuracy/AD is outside timing and uses the same traced function.
                 jvp_fn = jax.jit(lambda s, t, n: jax.jvp(lambda v: step(v, n), (s,), (t,)))
-                primal, deriv = jax.block_until_ready(jvp_fn(state, tangent, weights))
-                outputs[(kind, mode)] = (primal, deriv)
+                _joint_primal, deriv = jax.block_until_ready(jvp_fn(state, tangent, weights))
+                # Score the actual timed forward result, not a primal produced
+                # by a separately compiled joint primal/JVP executable.
+                outputs[(kind, mode)] = (out, deriv)
                 rt = jax.jit(lambda c: sh_analysis_3d(grid, sh_synthesis_3d(grid, c)))
                 coeff = state.T_hat.data
                 rt_error = errors(coeff, jax.block_until_ready(rt(coeff)))
@@ -244,6 +255,7 @@ def main(argv=None):
             payload.setdefault('accuracy', {})[kind] = dict(
                 output=errors(outputs_old[0], outputs_new[0]),
                 jvp=errors(outputs_old[1], outputs_new[1]))
+        payload['finished_utc'] = datetime.now(timezone.utc).isoformat()
         (args.out / 'profile.json').write_text(json.dumps(payload, indent=2, default=str))
     finally:
         for key, value in original_env.items():

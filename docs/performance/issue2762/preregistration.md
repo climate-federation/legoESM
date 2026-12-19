@@ -55,3 +55,25 @@ five required CI ratchets run in a separate compute allocation, pinned per
 file. Any baseline failures are reproduced from the base revision. F821/F401
 on all touched Python precedes final commit. Claude + GLM review afterwards,
 as the unit brief specifies; this author does not supply their verdicts.
+
+Pre-full-run instrument addendum (2026-12-18): dot coverage is required in
+**each** blocked trace window, guarding against an incomplete capture being
+divided by the total repeat count. A planted bypass must fail. After the tiny
+driver smoke, pending allocations were shortened to 2 minutes for the
+baseline/helper pack, 3 minutes for the core controls plus the repeated driver
+suite, and 10 minutes for the full profile (within the 15-minute ceiling).
+Profiling memory is 12 GiB; Slurm CPU normalization is checked to retain four
+CPUs. Shapes, states, precision, repetition counts and screening thresholds
+are unchanged. These changes precede the full T42 timing run.
+
+Pre-full-run orchestration addendum (2026-12-18 UTC): an alternative single
+exclusive allocation may execute the already specified baseline/helper pack,
+controls and positive driver tests, then commit the verified source before
+running the unchanged profile. Validation processes each use four pinned CPUs;
+no validation runs concurrently with timing. The outer allocation is capped
+at 15 minutes, with a 10-minute profile phase. A known baseline failure is
+accepted only with its exact failing test and pass/fail counts reproduced;
+helper tests, all planted controls and positive tests must pass. Explicit
+pathspec commit and a clean tree are required before full timing. Existing
+pending allocations are cancelled only if this alternative acquires the node
+before those allocations start. No scientific setting or statistic changes.
