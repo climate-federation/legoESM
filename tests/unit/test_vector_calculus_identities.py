@@ -14,15 +14,12 @@ Run with:  JAX_ENABLE_X64=1 python -m pytest tests/unit/test_vector_calculus_ide
 from __future__ import annotations
 
 import pytest
-import jax
 import jax.numpy as jnp
-import numpy as np
 
 from legoesm.core.field import Field
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.grids.latlon import create_latlon_grid
-from legoesm import constants
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -201,7 +198,7 @@ class TestNullSpace:
         we verify that sh_analysis of a constant yields only the (0,0) mode
         and that all other coefficients are negligible.
         """
-        from legoesm.grids.gaussian import sh_analysis, sh_synthesis
+        from legoesm.grids.gaussian import sh_analysis
         grid = gauss_grid
         # Constant field = 42.0 on the Gaussian grid
         const_field = jnp.full((grid.n_lat, grid.n_lon), 42.0)
@@ -429,8 +426,9 @@ class TestAdjointConsistency:
             gradient_x, gradient_y, divergence, global_integral,
         )
         phi_data = jnp.cos(ll_grid.lat2d) * jnp.sin(ll_grid.lon2d)
-        u_data = jnp.sin(ll_grid.lat2d) * jnp.cos(ll_grid.lon2d)
-        v_data = jnp.cos(2.0 * ll_grid.lat2d)
+        # F = R*grad(phi) gives nonzero inner products, rather than 0/0 noise.
+        u_data = jnp.cos(ll_grid.lon2d)
+        v_data = -jnp.sin(ll_grid.lat2d) * jnp.sin(ll_grid.lon2d)
 
         phi_f = Field(data=phi_data, name="phi", dims=("lat", "lon"), units="1")
         u_f = Field(data=u_data, name="u", dims=("lat", "lon"), units="1")
@@ -451,6 +449,7 @@ class TestAdjointConsistency:
         )
         rhs = float(global_integral(integrand_rhs, ll_grid))
 
+        assert lhs > 0.0 and rhs > 0.0
         scale = max(abs(lhs), abs(rhs), 1e-30)
         rel_err = abs(lhs - rhs) / scale
         assert rel_err < 1.0, (

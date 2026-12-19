@@ -3921,7 +3921,10 @@ def test_sundqvist_latlon24_deck_pins_polar_filter():
     assert cfg.grid.sigma_layout == "standard"
     from legoesm.driver.component_factory import compute_diffusion
     from legoesm.grids.factory import create_grid
-    hd = compute_diffusion(create_grid("latlon", 24), cfg.dycore).hyperdiff
+    # The deck value was recorded on fp32 geometry (1.4e-7 relative from fp64).
+    import jax.numpy as jnp
+    grid = create_grid("latlon", 24, dtype=jnp.float32)
+    hd = compute_diffusion(grid, cfg.dycore).hyperdiff
     assert cfg.latlon_qv_smooth_del4_m4s == pytest.approx(0.5 * hd, rel=1e-12)
     assert cfg.mpas_qv_smooth_del4_m4s == 0.0
 

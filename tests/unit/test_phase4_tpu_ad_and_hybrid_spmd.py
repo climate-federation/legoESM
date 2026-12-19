@@ -58,6 +58,8 @@ class TestTpuFp32PrecisionHardening:
             "legoesm.runtime.backend.supports_float64", return_value=False
         ):
             assert conservation_accumulator() == jnp.float32
+            # Use the simulated backend's fp32 coordinate inputs.
+            sigma = create_sigma_coordinate(n_levels=4, dtype=jnp.float32)
             tau_32 = compute_tau_matrix(sigma, T_ref=300.0)
             gamma_32 = compute_Gamma_matrix(sigma, T_ref=300.0, tau=tau_32)
             grid_stub = SimpleNamespace(n_max=8, radius=constants.R_earth)
