@@ -282,8 +282,9 @@ def test_fortran_oracle_rebuild_matches_fixture(tmp_path, inputs, oracle):
 
     src = Path(__file__).resolve().parents[2] / "scripts/validate/fv3_native"
     sources = [src / f"fv3_swcore_{name}.F90" for name in ("shim", "extract", "oracle_driver")]
-    subprocess.run(["gfortran", "-O2", "-fdefault-real-8", "-fdefault-double-8",
-                    "-cpp", "-ffree-line-length-none", *sources, "-o", "oracle"],
+    # Same flags as gen_swcore_oracle.sh. Fused multiply-add changes the last bits.
+    subprocess.run(["gfortran", "-O2", "-ffp-contract=off", "-fdefault-real-8",
+                    "-fdefault-double-8", "-cpp", "-ffree-line-length-none", *sources, "-o", "oracle"],
                    cwd=tmp_path, check=True)
     subprocess.run(["./oracle"], cwd=tmp_path, check=True)
 
