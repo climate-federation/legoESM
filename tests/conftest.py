@@ -174,8 +174,7 @@ def pytest_configure(config):
         set_policy(PrecisionPolicy.fp64())
 
 
-@pytest.fixture(autouse=True)
-def _isolate_precision_state():
+def _restore_precision_state():
     """Keep policy tests from changing the precision of later science tests."""
     from legoesm.core.precision import (
         clear_module_overrides, get_module_overrides, get_policy,
@@ -191,6 +190,12 @@ def _isolate_precision_state():
     for module, roles in saved_overrides.items():
         set_module_override(module, **roles)
     jax.config.update("jax_enable_x64", saved_x64)
+
+
+_isolate_precision_per_test = pytest.fixture(autouse=True)(_restore_precision_state)
+# Module fixtures run before the per-test one, so their changes need an outer restore.
+_isolate_precision_per_module = pytest.fixture(
+    autouse=True, scope="module")(_restore_precision_state)
 
 
 def _neutralize_broken_mps_gelu_patch() -> None:

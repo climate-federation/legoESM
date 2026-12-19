@@ -6,6 +6,11 @@ mixed and mixed_fp64_storage modes with correct stored-state dtypes.
 (The #1665 interim refusal of the two mixed modes was lifted by #1675.)
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 import jax
 import jax.numpy as jnp
@@ -280,3 +285,27 @@ def test_module_fixture_preserves_science_precision(tmp_path_factory, monkeypatc
         assert modes == ["fp64", "fp32", "mixed"]
     assert get_policy() == saved_policy
     assert get_module_overrides() == saved_overrides
+
+
+def test_module_fixture_leak_stops_at_the_module(tmp_path):
+    """A module fixture that never restores fp32 must not reach the next file."""
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "conftest.py").write_text(
+        "from tests.conftest import pytest_configure, "
+        "_isolate_precision_per_test, _isolate_precision_per_module\n")
+    (tmp_path / "test_a.py").write_text(
+        "import pytest\n"
+        "from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy\n"
+        "@pytest.fixture(scope='module')\n"
+        "def leak():\n    set_policy(PrecisionPolicy.fp32())\n"
+        "def test_a(leak):\n    assert get_policy() == PrecisionPolicy.fp32()\n")
+    (tmp_path / "test_b.py").write_text(
+        "from legoesm.core.precision import PrecisionPolicy, get_policy\n"
+        "def test_b():\n    assert get_policy() == PrecisionPolicy.fp64()\n")
+    env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
+    env["PYTHONPATH"] = f"{root}{os.pathsep}{env.get('PYTHONPATH', '')}"
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "--rootdir", str(tmp_path), str(tmp_path)],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0 and "2 passed" in r.stdout, r.stdout + r.stderr
