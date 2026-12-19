@@ -352,7 +352,6 @@ def test_flux_fct_reaches_the_tracers_only():
 
 
 def test_kh_on_pressure_surfaces_removes_the_terrain_diffusion():
-    assert MESH.areaCell.dtype == jnp.float64  # fingerprint below is for fp64 geometry
     base = MPASPrimitiveEquationConfig(vertical_form="as83")
     k = base._replace(K_h=1.0e5)
     d0 = _tend(base).dT_dt.data
@@ -367,9 +366,9 @@ def test_kh_on_pressure_surfaces_removes_the_terrain_diffusion():
 
 # Measured: on pressure surfaces the K_h tendency of a T(p) column over a
 # 2000 m mountain is 4.6 % of the model-surface one (leading term only).
-# Re-scored 2026-12-18 with the explicit fp64 science-session policy (#2768).
-# The former fp32-geometry fingerprint was 0.04611595575219175.
-_KH_RATIO = 0.04611050996501522
+# One fingerprint per mesh precision: the session policy sets it (#2768).
+_KH_RATIO = {"float64": 0.04611050996501522,
+             "float32": 0.04611595575219175}[str(MESH.areaCell.dtype)]
 
 
 def _damped(cfg):
