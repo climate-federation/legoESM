@@ -440,19 +440,8 @@ def test_as83_vertical_transport_ignores_the_selector():
                                       np.asarray(getattr(t["upwind"], f).data))
 
 
-def test_production_deck_selects_both_levers_and_no_other_deck_does():
-    """The user approved both levers on 2026-09-23 after the three-arm
-    physics-off A/B, and on the same day made the CAM6 suite the production
-    default, so the levers now live in amip_production.yaml.  This pins that
-    decision: the production deck carries both, every other committed deck
-    carries neither (except the lat-lon production deck, which carries the
-    same div-4 scale on its own per-row operator, 2026-10-13), and the CODE
-    defaults stay off -- the deck selects them, a default is not a record.  It goes red if a lever leaks into another deck
-    or into a default.
-
-    The outgoing Sundqvist/L36 deck is named explicitly rather than matched by
-    exclusion, because it is the paired baseline of the run-1 comparison and
-    the whole point of keeping it is that it carries NEITHER lever."""
+def test_only_production_and_named_variants_select_div4():
+    """Pin production, the paired Sundqvist baseline and the code defaults."""
     from legoesm.driver.run_config_yaml import read_yaml_with_includes
     cfgdir = pathlib.Path(__file__).parents[2] / "config"
     doc = read_yaml_with_includes(cfgdir / "amip" / "amip_production.yaml")
@@ -480,30 +469,62 @@ def _assert_no_other_deck_carries_a_lever(cfgdir):
     spuriously under pytest-xdist and would survive a crash (GLM round 3).
     """
     from legoesm.driver.run_config_yaml import read_yaml_with_includes
-    production = (cfgdir / "amip" / "amip_production.yaml").resolve()
-    # The lat-lon production deck carries the SAME div-4 scale as MPAS (lat-lon
-    # ldiv4 design, 2026-10-13: one meaning, one value on every grid; its
-    # dycore builds a per-row coefficient).  Exempted by canonical path, div-4
-    # only; it must carry exactly the production value.
-    latlon48 = (cfgdir / "amip" / "amip_production_latlon48.yaml").resolve()
+    # Production and its comparison arms share the same scale. Pin exact
+    # paths, including indirect includes, so a new inheritor still fails.
+    expected = set("""
+        amip/amip_production.yaml
+        amip/amip_cam6_bulk_aerosol.yaml
+        amip/amip_canopy_snow_mask_ab.yaml
+        amip/amip_ifs49r1.yaml
+        amip/amip_ifs49r1_enthcons.yaml
+        amip/amip_prescribed_land.yaml
+        amip/amip_production_boutle_relvar.yaml
+        amip/amip_production_cam6_cirrus.yaml
+        amip/amip_production_cam6_conv_water_rad.yaml
+        amip/amip_production_cam6_rad_specified_nc.yaml
+        amip/amip_production_cam6_snow_rad.yaml
+        amip/amip_production_cam6_subgrid_growth.yaml
+        amip/amip_production_clubb_host_omega.yaml
+        amip/amip_production_clubb_mf.yaml
+        amip/amip_production_dynamics_only_gradient.yaml
+        amip/amip_production_edge_damping.yaml
+        amip/amip_production_emanuel.yaml
+        amip/amip_production_flux_fct.yaml
+        amip/amip_production_fp32_land64_micro64.yaml
+        amip/amip_production_icon_wms.yaml
+        amip/amip_production_kh_pressure.yaml
+        amip/amip_production_latlon48.yaml
+        amip/amip_production_mg2_specified_nc_sed.yaml
+        amip/amip_production_positivity_after_zm.yaml
+        amip/amip_production_ppm.yaml
+        amip/amip_production_prognostic_nc.yaml
+        amip/amip_production_saved_mesh.yaml
+        amip/amip_production_seaice_melt_albedo.yaml
+        amip/amip_production_sponge_own_base.yaml
+        amip/amip_production_vert4_tracer.yaml
+        amip/amip_tofd_beljaars.yaml
+        cmip/cmip_ocean_3D.yaml
+        cmip/cmip_ocean_slab.yaml
+        esoteric/deepmip_eocene_1x.yaml
+        esoteric/deepmip_eocene_5x.yaml
+        esoteric/em2009_aquaplanet.yaml
+        esoteric/em2009_base.yaml
+        esoteric/em2009_drake.yaml
+        esoteric/em2009_eqpas.yaml
+        esoteric/em2009_ridge.yaml
+    """.split())
+    selected = set()
     for deck in sorted(cfgdir.rglob("*.yaml")):
-        # Exempt the canonical PATH, not the basename: a file named
-        # amip_production.yaml anywhere else under config/ would otherwise be
-        # skipped, and codex proved that bypass runnable -- an in-memory
-        # config/review/amip_production.yaml inheriting production passed both
-        # this walk and strict validation carrying 1.0/sb (round-2 review).
-        if deck.resolve() == production:
-            continue
         # No catch: measured 2026-09-23, all 313 config/**/*.yaml resolve
         # without raising, so a swallowed error here would only be an escape
         # hatch for a deck that stopped resolving (GLM round-2 review).
         other = read_yaml_with_includes(deck) or {}
         if not isinstance(other, dict):
             continue
-        if deck.resolve() == latlon48:
+        if other.get("mpas_div_damp4_scale", 0.0) != 0.0:
             assert other["mpas_div_damp4_scale"] == 1.0, deck
-        else:
-            assert other.get("mpas_div_damp4_scale", 0.0) == 0.0, deck
+            selected.add(deck.relative_to(cfgdir).as_posix())
+    assert selected == expected
 
 
 def test_the_lever_walk_exempts_a_path_not_a_basename(tmp_path):

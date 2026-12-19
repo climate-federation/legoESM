@@ -1260,6 +1260,12 @@ def make_sharded_ocean_segment(
     - Checks ``T``, ``S``, ``eta``, ``u``, and ``v`` for finiteness across all
       shards once per segment.
     """
+    # Multi-host agreement BEFORE any rank-local validation/branching
+    _agree_ocean_spmd_entry(
+        model, mesh, where="make_sharded_ocean_segment",
+        n_steps=n_steps, donate_state=donate_state,
+    )
+
     from legoesm.grids.halo import (
         get_halo_backend,
         get_mpi_topology,
@@ -1272,12 +1278,6 @@ def make_sharded_ocean_segment(
         seed_salt_flux_carry,
     )
     from legoesm.parallel.shard_map_compat import shard_map
-
-    # Multi-host agreement BEFORE any rank-local validation/branching
-    _agree_ocean_spmd_entry(
-        model, mesh, where="make_sharded_ocean_segment",
-        n_steps=n_steps, donate_state=donate_state,
-    )
 
     n_s = int(n_steps)
     if n_s < 1:
@@ -1416,10 +1416,11 @@ def make_sharded_ocean_segment(
         *,
         aux=None,
     ):
-        forcing = (freshwater, surface_forcing, sponge, t_seconds)
         _agree_ocean_spmd_call(
-            mesh, state, forcing, where="make_sharded_ocean_segment.segment", aux=aux
+            mesh, state, (freshwater, surface_forcing, sponge, t_seconds),
+            where="make_sharded_ocean_segment.segment", aux=aux,
         )
+        forcing = (freshwater, surface_forcing, sponge, t_seconds)
         # After the multi-host agreement, so every rank raises together.
         _require_tide_clock(t_seconds)
         state = seed_mass_flux_carry(
