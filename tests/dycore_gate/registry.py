@@ -115,8 +115,8 @@ REGISTRY: dict[str, Entry] = {
               moist={"": ("moist_pe_speedy",)},
               reason="SPEEDY dycore (Molteni 2003) with the n = 0 ln p_s "
                      "tendency kept (mass-conserving continuity, legoESM "
-                     "departure); ln p_s prognostic, semi-implicit "
-                     "leapfrog: mass O(dt^2), a pending-improvement target "
+                     "departure) and diagnosed from the conserved mass: mass "
+                     "round-off; energy is a pending-improvement target "
                      "budget (docs/speedy_dycore.md)"),
     _G + "spectral_column.SpectralColumnModel":
         Entry(EXEMPT, category="wrapper",

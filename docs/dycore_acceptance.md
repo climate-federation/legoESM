@@ -109,8 +109,8 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     statement accounting for any dissipation or forcing.
   - `target` + `pending_improvement: true`: a new core whose scheme cannot
     reach those values, admitted by a user decision per core (SPEEDY,
-    2026-12-01: its semi-implicit leapfrog continuity is O(dt^2) in mass,
-    1.18e-9 at dt 2400 s; `docs/speedy_dycore.md`; ICON-NH, #2754,
+    2026-12-01: energy proxy 5.0e-10, limit 6.3e-10; its mass is round-off
+    since #2823 and meets the target; `docs/speedy_dycore.md`; ICON-NH, #2754,
     2026-12-14: mass 2.0e-16, but not designed to conserve energy,
     2.15e-6 over the 20-step nh_icon deck, limit 2.7e-6, attribution in
     `docs/icon_nh.md` "Dynamics energy drift"). Exempt from the target

@@ -385,8 +385,8 @@
   "pe_speedy": {
    "kind": "target",
    "pending_improvement": true,
-   "mass_rel_max": 1.5e-09,
-   "energy_rel_max": 8.5e-10,
+   "mass_rel_max": 1e-12,
+   "energy_rel_max": 6.3e-10,
    "energy_diagnostic": "proxy",
    "deck": {
     "n_steps": 20,
@@ -402,8 +402,8 @@
     "solver": "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
     "variant": "T30L8 cfg=f67fe40d86"
    },
-   "note": "PENDING-IMPROVEMENT target (user decision 2026-12-01, docs/speedy_dycore.md): measured max over the run (fp64, no fixer exists on this core, 2 identical runs 2026-12-13) x1.25, rounded up to 2 significant digits; may only decrease; energy is a PROXY (dry c_p T + K + phis)",
-   "source_sink": "Mass above the 1e-12 target: the pressure time scheme (SPEEDY semi-implicit leapfrog on ln p_s) is kept by decision. Attribution (scripts/validate/speedy_mass_budget_terms.py), per step as a fraction of M0: spatial residual ~1e-19; semi-implicit time-level mixing of the continuity up to 1.05e-9; exp map of the ln p_s increment 0.7-3e-10; RAW filter 1e-11; O(dt^2): 1.18e-9 / 2.78e-10 / 6.82e-11 at dt 2400 / 1200 / 600 s. Energy: not diffusion (8.5e-10 without it) nor RAW (8.6e-10 without either): SPEEDY's non-energy-conserving T/vertical scheme plus leapfrog (proxy diagnostic)."
+   "note": "PENDING-IMPROVEMENT target, energy only (user decision 2026-12-01, docs/speedy_dycore.md). Mass meets the 1e-12 target since main #2823. Energy: measured max over the run 2026-12-19 (fp64, no fixer exists on this core) x1.25, rounded up to 2 significant digits; may only decrease; energy is a PROXY (dry c_p T + K + phis)",
+   "source_sink": "Mass: round-off; the n = 0 coefficient of ln p_s is diagnosed from the conserved mass (docs/speedy_dycore.md, 'Exact mass'). Energy: not diffusion (8.5e-10 without it) nor RAW (8.6e-10 without either): SPEEDY's non-energy-conserving T/vertical scheme plus leapfrog (proxy diagnostic)."
   },
   "nh_icon": {
    "kind": "target",
