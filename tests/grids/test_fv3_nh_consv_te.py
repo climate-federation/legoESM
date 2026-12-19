@@ -353,3 +353,137 @@ def test_benchmark_budget_matches_fixer_integral(bundle):
     want = float(np.sum(np.asarray(_columns(model, b["state"])) * area) / FV3_GRAV)
     np.testing.assert_allclose(got["closed_energy"], want, rtol=4 * np.finfo(float).eps)
     assert np.isfinite(list(got.values())).all()
+
+
+@pytest.mark.parametrize("stage", ["C", "D", "both"])
+@pytest.mark.parametrize("sign,level,floor,stretch,dt_s", [
+    ("loss", 0, 0.97, 1.3, 1.0), ("gain", -1, 1.027, 1.0, 60.0)], ids=["loss", "gain"])
+def test_binding_sim1_floor_closed_by_existing_fixer(
+        bundle, monkeypatch, stage, sign, level, floor, stretch, dt_s):
+    """Actual C/D integration, both work signs, no second correction.
+
+    dH/d(thickness) = hydrostatic pressure - layer pressure, so a floor
+    below hydrostatic removes energy and one above it adds energy. Loss: top
+    layer stretched 1.3x (p about 0.7 pm), floored at 0.97 pm, 1 s step so the
+    layer stays expanded. Gain: lowest layer floored at 1.027 pm.
+    All other layers retain the production floor. Synthetic stress test.
+    """
+    import sys
+    import hashlib
+    import subprocess
+    from datetime import datetime, timezone
+    import legoesm.core.fv3_nh_core as nc
+    from tests.validate.test_sim1_floor_binding_census import m as census
+
+    set_policy(PrecisionPolicy.fp64())
+    real = nc.sim1_solver
+    observations = []
+
+    def forced(dt, rgas, gama, kappa, dm, pm, pem, w, dz, pt, ws, p_fac):
+        caller = sys._getframe(1).f_code.co_name
+        selected = stage == "both" or caller == {
+            "C": "riem_solver_c", "D": "riem_solver3"}.get(stage)
+        result = real(dt, rgas, gama, kappa, dm, pm, pem, w, dz, pt, ws, p_fac)
+        if selected:
+            # p_fac is one number per solve and changes thickness only.
+            dz_f = real(dt, rgas, gama, kappa, dm, pm, pem, w, dz, pt, ws, floor)[2]
+            result = (*result[:2], result[2].at[:, level].set(dz_f[:, level]))
+            dz_u = real(dt, rgas, gama, kappa, dm, pm, pem, w, dz, pt, ws, 0.0)[2]
+            work = census.floor_work(dm, pt, result[2], dz_u, rgas, kappa, pem[:, 0])
+            bound = jnp.sum(result[2] != dz_u)
+            jax.debug.callback(lambda w, n: observations.append((float(w), int(n))),
+                               jnp.sum(work), bound)
+        return result
+
+    monkeypatch.setattr(nc, "sim1_solver", forced)
+    cfg = FV3DuoConfig(km=KM, n_split=2, k_split=1, hydrostatic=False,
+                       consv_te_adiabatic=True, consv_te_include_lid=True)
+    on = FV3DuoDynamicsModel(bundle, cfg._replace(consv_te=1.0), step_face_batched=True)
+    off = FV3DuoDynamicsModel(bundle, cfg._replace(consv_te=0.0), step_face_batched=True)
+    start = on.dcmip16_initial_state()
+    start["state"]["delz"] = start["state"]["delz"].at[..., level].multiply(stretch)
+    ci = slice(NG, NG + N)
+    area = np.stack([g["area"][ci, ci] for g in bundle.ctx_np["gs6"]])
+
+    def h(state):
+        return float(np.sum(np.asarray(_columns(on, state)) * area) / FV3_GRAV)
+
+    initial = h(start["state"])
+    # Counterfactual with the same solver and initial state, without forcing.
+    # This prevents ordinary off-fixer drift from masquerading as floor work.
+    monkeypatch.setattr(nc, "sim1_solver", real)
+    baseline = FV3DuoDynamicsModel(bundle, cfg, step_face_batched=True)
+    unforced = baseline.step(start, dt_s)
+    h_unforced = h(unforced["state"])
+    monkeypatch.setattr(nc, "sim1_solver", forced)
+    result_on = on.step(start, dt_s)
+    jax.effects_barrier()
+    on_observations = list(observations)
+    observations.clear()
+    result_off = off.step(start, dt_s)
+    jax.effects_barrier()
+    assert observations and sum(n for _, n in observations) > 0
+    # Callbacks are unordered; only commutative statistics define this lane.
+    assert sum(n for _, n in observations) == sum(n for _, n in on_observations)
+    work = sum(w for w, _ in on_observations)
+    h_on, h_off = h(result_on["state"]), h(result_off["state"])
+    print("FLOOR_RAW", stage, sign, "work", work, "initial", initial, "on", h_on - initial,
+          "off", h_off - initial, "unforced", h_unforced - initial, "[J]", flush=True)
+    assert (work < 0) if sign == "loss" else (work > 0)
+    _gate([initial, h_on])
+    if (stage, sign) != ("C", "loss"):
+        # C thickness is scratch; in that 1 s case its effect on the accepted
+        # energy (about 3e8 of 7e23 J) is below the gate's rounding envelope.
+        with pytest.raises(AssertionError):
+            _gate([h_unforced, h_off])
+    with pytest.raises(AssertionError):
+        _gate([initial, h_off])
+    # Reversed correction is a separate planted defect, using the same gate.
+    with pytest.raises(AssertionError):
+        _gate([initial, h_off - (h_on - h_off)])
+    for key in ("delp", "u", "v", "w", "delz"):
+        np.testing.assert_array_equal(result_on["state"][key], result_off["state"][key])
+    mean_area = float(np.sum(area))
+    row = dict(stage=stage, sign=sign, initial_J=initial,
+               git_sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+               job_id=os.environ.get("SLURM_JOB_ID"),
+               measured_utc=datetime.now(timezone.utc).isoformat(),
+               environment={key: os.environ.get(key) for key in (
+                   "JAX_PLATFORMS", "JAX_ENABLE_X64", "XLA_FLAGS", "JAX_DEBUG_NANS",
+                   "OMP_NUM_THREADS", "SLURM_CPUS_PER_TASK", "SLURM_JOB_NODELIST")},
+               test_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+               core_sha256=hashlib.sha256(Path(nc.__file__).read_bytes()).hexdigest(),
+               config=cfg._asdict(), N=N, dt_s=dt_s, forced_p_fac=floor, stretch=stretch,
+               forced_level=level, fixer_strengths=[0.0, 1.0], precision="fp64",
+               on_residual_J_m2=(h_on-initial)/mean_area,
+               off_residual_J_m2=(h_off-initial)/mean_area,
+               unforced_residual_J_m2=(h_unforced-initial)/mean_area,
+               floor_induced_J_m2=(h_off-h_unforced)/mean_area,
+               projection_sample_sum_J_m2=work,
+               binding_count=sum(n for _, n in on_observations))
+    print("FLOOR_BUDGET", json.dumps(row), flush=True)
+    out = os.environ.get("FV3_FLOOR_RESULTS")
+    if out:
+        with open(out, "a") as f:
+            f.write(json.dumps(row) + "\n")
+
+
+@pytest.mark.parametrize("resolution", [24, 48])
+def test_production_duo_resolved_core_is_hydrostatic(resolution):
+    """The shipped production duo decks do not select the NH core.
+
+    This is distinct from the optional column energy_fixer=True, which is
+    not the raw dynamics consv_te flag. Do not equate these two fixers.
+    """
+    from scripts.run.run_amip import build_arg_parser, build_config_from_args, _postprocess_args
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from tests.unit.test_run_amip_cli import _AMIP_DUMMY_PATHS
+
+    deck = Path(__file__).resolve().parents[2] / f"config/amip/amip_production_fv3duo_c{resolution}.yaml"
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser))
+    assert cfg.dycore.discretization == "fv3_duo"
+    assert cfg.dycore.model_type == "hydrostatic"
+    assert cfg.dycore.column_lane
+    print("PRODUCTION_CORE", deck.name, cfg.dycore.model_type, flush=True)

@@ -28,9 +28,10 @@ field. There is no separate W debit. C-stage geometry is scratch and affects
 later pressure-gradient work; sums of C and D projection diagnostics are NOT
 an attribution of the accepted step's energy error.
 
-Full closure requires consv_te=1, consv_te_adiabatic=True for the dry NH arm,
-fp64, remapping, and the same include_lid definition at both ends. Partial
-consv_te corrects only that fraction. Moist and negative-strength fixer paths
+Full H closure requires consv_te=1, consv_te_adiabatic=True for the dry NH arm,
+consv_te_include_lid=True, fp64, and remapping. The optional False setting
+closes literal e only; it omits the lid contribution to H and must not be
+reported as H closure. Partial consv_te corrects only that fraction. Moist and negative-strength fixer paths
 remain refused. Fixer-off runs retain the floor's unreturned energy error,
 including C-stage effects; diagnostics alone do not repair it. Global closure
 does not certify local conservation or a physically accurate solution.
