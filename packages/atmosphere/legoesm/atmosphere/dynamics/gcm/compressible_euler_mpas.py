@@ -110,12 +110,15 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-    # --- OPT-IN, default off (bit-identical); same names / meaning as
-    # MPASPrimitiveEquationConfig, applied by the shared
-    # ``primitive_eq_mpas.mpas_momentum_dissipation``:
-    nu_div4: float = 0.0                 # divergence-selective del4 damping (CAM-FV ldiv4) [m^4/s]
-    sponge_del2_top_layers: int = 0      # MPAS/CAM top del2 sponge layers (0 = off)
-    sponge_del2_top_factor: float = 1.0  # nu_del2 multiplier at the top level
+
+
+class _CEDissipation(NamedTuple):
+    """The MPAS CE's view of the shared dissipation's config: del2 / del4 only."""
+    nu_del2: float
+    nu_del4: float
+    nu_div4: float = 0.0
+    sponge_del2_top_layers: int = 0
+    sponge_del2_top_factor: float = 1.0
 
 
 # ============================================================================
@@ -370,11 +373,13 @@ def mpas_compressible_euler_slow_tendencies(
         buoy = config.g * theta_b / theta_0
         du_dt_3d = du_dt_3d + s_e * 0.5 * (buoy[c1] + buoy[c2])
 
-    # Viscosity + optional div-4 damping: the SHARED MPAS momentum
-    # dissipation (del2 / del4 with the inner-del2 reuse, optional top
-    # del2 sponge, CAM-FV ldiv4) -- one body with the MPAS PE (sponge off:
-    # the same scalar ``nu_del2 * del2`` product as before, bit for bit).
-    du_dt_3d = mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config)
+    # Viscosity: the SHARED MPAS momentum dissipation (del2 / del4 with the
+    # inner-del2 reuse) -- one body with the MPAS PE (the same scalar
+    # ``nu_del2 * del2`` product as before, bit for bit).  The PE's div-4
+    # damping and top del2 sponge stay OFF here: no config selects them on
+    # this lane and their KE loss has no recorded sink (#2900).
+    du_dt_3d = mpas_momentum_dissipation(
+        du_dt_3d, u_3d, mesh, _CEDissipation(config.nu_del2, config.nu_del4))
 
     # Horizontal divergences batched.  ``divergence_cell_3d`` does a
     # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the

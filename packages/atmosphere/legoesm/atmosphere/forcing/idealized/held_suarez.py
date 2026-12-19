@@ -165,7 +165,7 @@ def held_suarez_temperature_tendency(
 def _hs_full_level_pressure(T, p_s, sigma_coord):
     """``(p_full, sigma_eff)`` at full levels for the Held-Suarez T_eq / k_T,
     shared by the cube, lat-lon, MPAS and spectral wrappers: hybrid
-    ``p = A + B p_s`` with ``sigma_eff = p / p_s``; pure sigma ``p = sigma p_s``
+    ``p = A p_ref + B p_s`` (``A`` dimensionless) with ``sigma_eff = p / p_s``; pure sigma ``p = sigma p_s``
     with the level sigma broadcast to ``T``."""
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         p_full = pressure_from_hybrid(sigma_coord, p_s)

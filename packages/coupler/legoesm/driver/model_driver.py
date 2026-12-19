@@ -13358,7 +13358,9 @@ class ModelDriver:
         accumulator starts empty in each job (with it, the CMOR sidecar can
         restore it, and a file then also holds months from earlier jobs),
         so a month that straddles two jobs is a PARTIAL mean in both files (kept only if it has at least half the samples of
-        the fullest month in this job, the collector's guard).  Root only
+        the fullest month in this job, the collector's guard); each file's
+        ``count_<field>`` arrays let the two recombine as a count-weighted
+        mean.  Root only
         (the partitioned feed bins on rank 0)."""
         diag = getattr(self, "diagnostics", None)
         acc = getattr(diag, "monthly_accum", None)
@@ -18822,7 +18824,10 @@ class ModelDriver:
         if (getattr(self, "_mpi_rank", None) in (None, 0)
                 and (n_steps_total > 0 or not (
                     Path(self._output_dir) / "timeseries.npz").exists())):
-            self._save_lightweight_timeseries(_ts, run_status, t_start)
+            # the zero-step recovery row is the checkpoint's state: stamp it
+            # with the checkpoint day, not this job's 0 days (#2900)
+            self._save_lightweight_timeseries(_ts, run_status, t_start, final_day=(
+                START_DAY if n_steps_total == 0 else None))
         if _land_presc_on and self._prescribed_land_budget is not None:
             from legoesm.io.git_provenance import git_provenance
             _budget_git = git_provenance(Path(__file__))
@@ -19774,8 +19779,12 @@ class ModelDriver:
         ts: dict,
         run_status: str,
         t_start: float,
+        final_day: float | None = None,
     ) -> None:
         """Write a minimal ``timeseries.npz`` for spectral / MPAS runs.
+
+        ``final_day`` stamps the synthesised end-of-run row (None: this
+        job's ``config.days``).
 
         These two run paths short-circuit the unified
         ``DiagnosticCollector`` pipeline (the collector expects
@@ -19831,7 +19840,8 @@ class ModelDriver:
                              if getattr(_cc_ts, "v", None) is not None
                              else None)
                     ps_arr = _cc_ts.p_s.data
-                final_day = float(self.config.days)
+                final_day = float(self.config.days
+                                  if final_day is None else final_day)
                 T_final = float(jnp.mean(T_arr))
                 # max_wind must include v: a meridional spike or NaN in
                 # ``v`` would otherwise be invisible to the validator
