@@ -4853,8 +4853,12 @@ class ModelDriver:
             # is root-caused, keep the empirically stable pre-audit semantics:
             # flat seed p_s + phis patched afterwards (a brief, bounded
             # startup pressure shock over orography for ic='default').
+            _part = (None if self._voronoi_layout is None
+                     else self._voronoi_layout.partition)
             self.state = held_suarez_init_mpas(
                 self.grid, self.sigma, T_init=cfg.T_init,
+                global_noise=(None if _part is None else
+                              ((_part.nCells_global,), _part.local_cells)),
             )
             if jnp.any(self._phis_data != 0):
                 self.state = self.state._replace(
@@ -4900,9 +4904,15 @@ class ModelDriver:
                 # relative to, and is also more correct for ic='default'.
                 from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
                 shape_3d = (self.grid.n_lat, self.grid.n_lon, NLEV)
+                _noise = None
+                if self._grid_global is not None:  # this rank's latitude band
+                    from legoesm.grids.halo import get_mpi_topology
+                    _band = get_mpi_topology()
+                    _noise = ((_band.n_lat_global, self.grid.n_lon),
+                              slice(_band.lat_start, _band.lat_end))
                 self.state = held_suarez_init_latlon(
                     self.grid, self.sigma, T_init=cfg.T_init,
-                    phis=self._phis_data,
+                    phis=self._phis_data, global_noise=_noise,
                 )
 
         # Physically-realistic "standard atmosphere" override: replace the

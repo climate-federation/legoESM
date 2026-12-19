@@ -1,10 +1,7 @@
 """Prescribed ERA5 land on the MPAS lane: a live multi-rank run against serial.
 
-Compares what the file decides. Radiation and stress also depend on the
-atmosphere, and the placeholder start draws different temperature noise per
-rank (held_suarez_init_mpas), so they are only required to be finite and nonzero.
-
-    mpirun -n 2 python -m pytest tests/distributed/test_mpas_prescribed_land_mpi.py
+Both start from the same state, so all nine entries of the external account are
+compared column by column.
 """
 from __future__ import annotations
 
@@ -15,15 +12,19 @@ pytest.importorskip("mpi4jax")
 MPI = pytest.importorskip("mpi4py.MPI")
 
 from legoesm.driver.config import (  # noqa: E402
-    DycoreConfig, ExperimentConfig, GridConfig,
+    DycoreConfig,
+    ExperimentConfig,
+    GridConfig,
 )
 from legoesm.driver.model_driver import ModelDriver  # noqa: E402
+
 from tests.distributed.test_mpas_multilayer_land_mpi import (  # noqa: E402
-    _land_mask_path, _shared_tmpdir,
+    _land_mask_path,
+    _shared_tmpdir,
 )
 
-# rows of the external account that come from the file alone
-_FROM_FILE = {"evaporation": 0, "sensible": 2, "latent": 3}
+_ENTRIES = ("evaporation", "precipitation", "sensible", "latent", "radiation",
+            "net water", "net energy", "stress x", "stress y")
 
 
 def _write_climatology(path):
@@ -49,7 +50,7 @@ def _write_climatology(path):
         coords={"time": mid, "lat": lat, "lon": lon}).to_netcdf(path)
 
 
-def _run(distributed, mask, flux_file, out):
+def _build(distributed, mask, flux_file, out):
     driver = ModelDriver(ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=3, nlev=10),
         dycore=DycoreConfig(discretization="mpas", dt=300.0),
@@ -61,14 +62,12 @@ def _run(distributed, mask, flux_file, out):
         land_prescribed_ice_sheet_bulk_sensible=False, land_prescribed_z0_m=0.1,
         distributed=distributed), output_dir=out)
     driver.setup()
-    assert driver.run() == "COMPLETED"
     return driver
 
 
 def _assert_same_exchange(got, want):
-    for name, row in _FROM_FILE.items():
-        assert np.ptp(want[row]) > 0
-        np.testing.assert_allclose(got[row], want[row], rtol=1e-12, atol=1e-12,
+    for name, g, w in zip(_ENTRIES, got, want, strict=True):
+        np.testing.assert_allclose(g, w, rtol=0, atol=1e-6 * np.abs(w).max() + 1e-12,
                                    err_msg=name)
 
 
@@ -81,14 +80,17 @@ def test_two_ranks_book_the_serial_land_exchange():
     if comm.Get_rank() == 0:
         _write_climatology(flux_file)
     comm.Barrier()
-    ref = _run(False, mask, flux_file, f"{out}/serial{comm.Get_rank()}")
-    mpi = _run(True, mask, flux_file, f"{out}/mpi")
+    # Serial first: setting up the MPI run switches the global reductions.
+    ref = _build(False, mask, flux_file, f"{out}/serial{comm.Get_rank()}")
+    assert ref.run() == "COMPLETED"
+    mpi = _build(True, mask, flux_file, f"{out}/mpi")
     part = mpi._voronoi_layout.partition
     n = part.n_owned_cells
     ids = np.asarray(part.local_cells[:n])
     assert n < ref.grid.nCells
     np.testing.assert_array_equal(
         np.sort(np.concatenate(comm.allgather(ids))), np.arange(ref.grid.nCells))
+    assert mpi.run() == "COMPLETED"
 
     np.testing.assert_array_equal(np.asarray(mpi._f_land)[:n], np.asarray(ref._f_land)[ids])
     for name in ("ts", "hfss", "hfls", "albedo", "z0m"):
@@ -97,9 +99,11 @@ def test_two_ranks_book_the_serial_land_exchange():
             err_msg=name)
     got = np.asarray(mpi._prescribed_land_budget)[:, :n]
     want = np.asarray(ref._prescribed_land_budget)[:, ids]
+    assert (np.ptp(want, axis=1)[[0, 2, 3, 4, 5, 6, 7, 8]] > 0).all()
+    print("EXCHANGE_MAX_RELATIVE_GAP", [
+        f"{name}: {np.abs(g - w).max() / max(np.abs(w).max(), 1e-30):.1e}"
+        for name, g, w in zip(_ENTRIES, got, want)])
     _assert_same_exchange(got, want)
-    assert np.isfinite(got).all()
-    assert (np.abs(got[[4, 6, 7, 8]]).max(axis=1) > 0).all()
     # planted failure: the neighbouring columns must not pass
     with pytest.raises(AssertionError):
         _assert_same_exchange(np.roll(got, 1, axis=1), want)
