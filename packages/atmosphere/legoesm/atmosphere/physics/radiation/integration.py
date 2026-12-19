@@ -1006,6 +1006,7 @@ def _call_radiation_backend(
     aerosol_od: jnp.ndarray | None = None,
     aerosol_lw_od: jnp.ndarray | None = None,
     aerosol_sw_volc: jnp.ndarray | None = None,
+    aerosol_delta_scaling: bool | None = None,
     solar_spectral_fraction: jnp.ndarray | None = None,
     eccf: float | jnp.ndarray = 1.0,
     tsi: jnp.ndarray | None = None,
@@ -1020,6 +1021,7 @@ def _call_radiation_backend(
     clubb_config=None,
     mg2_ice_dcs_m: float | None = None,
     mg2_ice_slope_log_width: float | None = None,
+    mg2_slope_floor_rel_width: float | None = None,
     q_snow: jnp.ndarray | None = None,
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
@@ -1230,6 +1232,7 @@ def _call_radiation_backend(
                                              "none") == "max_random"),
             mg2_ice_dcs_m=mg2_ice_dcs_m,
             mg2_ice_slope_log_width=mg2_ice_slope_log_width,
+            mg2_slope_floor_rel_width=mg2_slope_floor_rel_width,
             q_snow=q_snow,
             n_snow=n_snow,
             n_cloud_specified=n_cloud_specified,
@@ -1268,6 +1271,8 @@ def _call_radiation_backend(
         solar_spectral_fraction=solar_spectral_fraction,
         **cloud_kwargs,
     )
+    if aerosol_delta_scaling is not None:
+        _rad_kwargs["aerosol_delta_scaling"] = aerosol_delta_scaling
     if aerosol_sw_volc is not None:
         _rad_kwargs["aerosol_volcanic_moments_sw"] = aerosol_sw_volc
     if cloud_config is not None:
@@ -1498,12 +1503,16 @@ def make_radiation_physics(
     ecrad_ifs_full_call: bool = True,
     condensate_slots: tuple | None = None,
     gradient=None,
+    cam6_radiation_aerosol=None,
 ) -> Callable:
     """Create a physics function for radiation matching a model's signature.
 
     ``condensate_slots`` (MPAS-NH only): the microphysics scheme's condensate
     MASS slots (``microphysics.config.condensate_mass_slots``) for the moist
     EOS the radiation's p and T are formed from; ``None`` = the standard slots.
+    ``cam6_radiation_aerosol`` (``Cam6RadiationAerosol`` or None; RRTMGP on
+    the hydrostatic / MPAS column lanes): CAM's prescribed aerosol replaces
+    the external aerosol in the solver; None = unchanged.
 
     ``ecrad_ifs_full_call`` (``scheme="ecrad_ifs"``, MPAS lane only): whether
     this variant makes the full radiation call (the TSI, gas and ozone inputs
@@ -1664,6 +1673,12 @@ def make_radiation_physics(
             raise ValueError(
                 "radiation scheme 'ecrad_ifs' needs the instantaneous solar "
                 "zenith angle (RadiationConfig.diurnal_cycle=True).")
+    if cam6_radiation_aerosol is not None and (
+            model_type not in ("hydrostatic", "mpas") or radiation_config.scheme != "rrtmgp"):
+        raise ValueError(
+            "CAM prescribed aerosol for radiation is wired for scheme 'rrtmgp' on the "
+            f"hydrostatic and MPAS column lanes only; got scheme={radiation_config.scheme!r}, "
+            f"model_type={model_type!r}.")
     if model_type == "hydrostatic":
         return _make_hydrostatic_radiation(radiation_config, rrtmgp_solver,
                                             ml_ozone_coefs=ml_ozone_coefs,
@@ -1673,7 +1688,8 @@ def make_radiation_physics(
                                             use_clubb_cloud_fraction=use_clubb_cloud_fraction,
                                             clubb_config=clubb_config,
                                             micro_leaf_config=micro_leaf_config,
-                                            gradient=gradient)
+                                            gradient=gradient,
+                                            cam6_radiation_aerosol=cam6_radiation_aerosol)
     elif model_type == "nonhydrostatic":
         return _make_nonhydrostatic_radiation(radiation_config, rrtmgp_solver,
                                                ml_ozone_coefs=ml_ozone_coefs)
@@ -1704,7 +1720,8 @@ def make_radiation_physics(
                                      micro_leaf_config=micro_leaf_config,
                                      cloud_fraction_tracer=cloud_fraction_tracer,
                                      ecrad_ifs_full_call=ecrad_ifs_full_call,
-                                     gradient=gradient)
+                                     gradient=gradient,
+                                     cam6_radiation_aerosol=cam6_radiation_aerosol)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -1744,6 +1761,7 @@ def _make_hydrostatic_radiation(
     cloud_fraction_tracer: str | None = None,
     ecrad_ifs_full_call: bool = True,
     gradient=None,
+    cam6_radiation_aerosol=None,
 ) -> Callable:
     """Create radiation physics_fn for any hydrostatic model.
 
@@ -2128,6 +2146,20 @@ def _make_hydrostatic_radiation(
         # device busy on the radiation hot path.  Sharding propagates
         # through ``_call_radiation_backend`` automatically because the
         # backend kernels are purely functional over the column axis.
+        if cam6_radiation_aerosol is not None:
+            # CAM's prescribed aerosol (bulk tropospheric and/or three-mode
+            # stratospheric) REPLACES the external aerosol in the solver (the
+            # droplet-number proxy above keeps the external one): per solver
+            # band, shortwave as the scattering moments (tau, tau*ssa,
+            # tau*ssa*g) and longwave absorption, from this call's T, p, q.
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (  # noqa: E501
+                cam6_radiation_aerosol_inputs)
+            (_cra_t, _cra_w, _cra_g), _aer_lw_ext = cam6_radiation_aerosol_inputs(
+                cam6_radiation_aerosol, forcing, T_col, p_full_col, p_half_col,
+                q_v_col, lat_col)
+            _aer_ext = None
+            _aer_volc_ext = jnp.stack(
+                [_cra_t, _cra_t * _cra_w, _cra_t * _cra_w * _cra_g], axis=2)
         if column_mesh is not None:
             n_dev = column_mesh.size
             if ncol % n_dev != 0:
@@ -2221,6 +2253,7 @@ def _make_hydrostatic_radiation(
             aerosol_od=_aer_ext,
             aerosol_lw_od=_aer_lw_ext,
             aerosol_sw_volc=_aer_volc_ext,
+            aerosol_delta_scaling=(False if cam6_radiation_aerosol is not None else None),
             ghg_vmr_override=_ghg_ext,
             cloud_fraction_override=_cf_ovr,
             conv_precip=_conv_precip_col,
@@ -2234,6 +2267,8 @@ def _make_hydrostatic_radiation(
             clubb_config=clubb_config,
             mg2_ice_dcs_m=_mg2_ice_dcs_m,
             mg2_ice_slope_log_width=_mg2_ice_slope_w,
+            mg2_slope_floor_rel_width=getattr(
+                micro_leaf_config, "mg2_slope_floor_rel_width", None),
             q_snow=q_snow_col,
             n_snow=n_snow_col,
             n_cloud_specified=_nc_specified,
@@ -2285,6 +2320,7 @@ def _make_hydrostatic_radiation(
                 aerosol_od=_aer_ext,
                 aerosol_lw_od=_aer_lw_ext,
                 aerosol_sw_volc=_aer_volc_ext,
+                aerosol_delta_scaling=(False if cam6_radiation_aerosol is not None else None),
                 ghg_vmr_override=_ghg_ext,
                 cloud_fraction_override=None,
                 conv_precip=None,

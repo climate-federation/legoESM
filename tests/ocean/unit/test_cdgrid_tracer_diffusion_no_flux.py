@@ -38,7 +38,7 @@ def _setup(duogrid=False):
     from legoesm.ocean.vertical import create_ocean_z_star
     from legoesm.ocean.init import rest_state_ocean
 
-    grid = create_cubed_sphere(N, use_duogrid=duogrid, duogrid_ng=2 if duogrid else None)
+    grid = create_cubed_sphere(N, use_duogrid=duogrid, duogrid_ng=2 if duogrid else None, gnomonic="ed")
     z = create_ocean_z_star(n_levels=2, H_max=1000.0)
     st = rest_state_ocean(grid, z, H_max=1000.0)
     i = jnp.arange(N)[None, :, None] * jnp.ones((6, N, N), int)
