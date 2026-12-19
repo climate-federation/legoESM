@@ -33,7 +33,7 @@ _H_MAX = 4000.0
 _T_SFC_MEAN = 293.0          # K
 
 
-def _build_mpas_driver(level=2, ocean_ic="rest", H_max=_H_MAX):
+def _build_mpas_driver(level=2, ocean_ic="rest", H_max=_H_MAX, *, kpp_langmuir=False):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.driver.coupled_config import CoupledConfig
@@ -42,6 +42,7 @@ def _build_mpas_driver(level=2, ocean_ic="rest", H_max=_H_MAX):
     cfg = CoupledConfig(
         ocean_mode="dynamic", ocean_ic=ocean_ic,
         ocean_nlev=_NLEV, ocean_H_max_m=H_max, ocean_dt_s=300.0,
+        kpp_langmuir=kpp_langmuir,
     )
     drv = CoupledESMDriver.__new__(CoupledESMDriver)
     # production always builds _atm first; no-geography stub
@@ -88,6 +89,12 @@ class TestMPASDynamicOcean(unittest.TestCase):
         # The two coupled-run overlays on the proven OMIP recipe.
         self.assertEqual(cfg.physics.surface_forcing.scheme, "none")
         self.assertTrue(cfg.normalize_freshwater)
+
+    def test_kpp_langmuir_reaches_the_mpas_card(self):
+        """The flag must enable Langmuir on the NEMO-match KPP stack."""
+        drv, _ = _build_mpas_driver(kpp_langmuir=True)
+        kpp = drv._ocean_model.config.physics.vertical_mixing.kpp
+        self.assertTrue(kpp.enable_langmuir)
 
     def test_cold_start_ic_finite_and_all_ocean(self):
         drv, mesh = _build_mpas_driver()

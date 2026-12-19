@@ -89,11 +89,17 @@ def test_langmuir_flag_flows_to_config():
     assert off.vertical_mixing.kpp.enable_langmuir is False
     on = build_config_from_args(parse_args([
         "--grid", "latlon", "--langmuir",
-        "--langmuir-coeff", "0.12", "--langmuir-number-default", "0.25",
+        "--langmuir-number-default", "0.25",
     ]))
     assert on.vertical_mixing.kpp.enable_langmuir is True
-    assert on.vertical_mixing.kpp.langmuir_coeff == 0.12
+    assert on.vertical_mixing.kpp.langmuir_c1 == 3.1
+    assert on.vertical_mixing.kpp.langmuir_c2 == 5.4
     assert on.vertical_mixing.kpp.langmuir_number_default == 0.25
+
+
+def test_legacy_langmuir_coefficient_remains_accepted():
+    cfg = build_config_from_args(parse_args(["--grid", "latlon", "--langmuir-coeff", "0.12"]))
+    assert cfg.vertical_mixing.kpp.langmuir_coeff == 0.12
 
 
 def test_default_nlev_is_40_for_climate_fidelity():
@@ -1453,3 +1459,14 @@ def test_run_omip_passes_the_io_rank_to_the_monthly_writer():
     src = inspect.getsource(run_omip.run_omip_single)
     assert ("io_rank=jax.process_index() == 0,\n"
             "            multiproc=jax.process_count() > 1)") in src
+
+
+@pytest.mark.parametrize("scheme", ["legacy", "vr12_al"])
+def test_langmuir_selection_and_saved_coefficient_reach_driver(scheme):
+    kpp = build_config_from_args(parse_args([
+        "--grid", "latlon", "--langmuir", "--langmuir-scheme", scheme,
+        "--langmuir-coeff", "0.12"])).vertical_mixing.kpp
+    assert kpp.enable_langmuir and kpp.langmuir_scheme == scheme
+    assert kpp.langmuir_coeff == 0.12
+    default = build_config_from_args(parse_args(["--grid", "latlon", "--langmuir"]))
+    assert default.vertical_mixing.kpp.langmuir_scheme == "legacy"
