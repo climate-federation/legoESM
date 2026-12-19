@@ -603,8 +603,8 @@ def test_sponge_ke_loss_uniform_normal_wind_matches_hand_profile(mesh):
     ({"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
       "grid": {"grid_type": "latlon", "resolution": 3}, "dycore": {"dt": 225.0}}, "grid_type"),
     ({"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
-      "grid": {"grid_type": "mpas", "resolution": 3, "mpas_mesh_file": "x.nc"}, "dycore": {"dt": 225.0}},
-     "mpas_mesh_file"),
+      "grid": {"grid_type": "mpas", "resolution": 3}, "dycore": {"dt": 225.0}},
+     "regenerated its mesh"),   # #2900: a regenerated mesh's cell order is not portable
 ])
 def test_sponge_ke_cli_refuses_unmeasurable_runs(tmp_path, cfg, msg):
     import json
@@ -613,3 +613,54 @@ def test_sponge_ke_cli_refuses_unmeasurable_runs(tmp_path, cfg, msg):
     (tmp_path / "experiment_config.json").write_text(json.dumps(cfg))
     with pytest.raises(SystemExit, match=msg):
         sk.main([str(tmp_path), "390"])
+
+
+def _sponge_run(tmp_path, sha_override=None):
+    """A level-2 run directory on a SAVED, hash-pinned mesh, one checkpoint."""
+    import json
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    from legoesm.grids.voronoi_mesh_file import save_voronoi_mesh
+
+    from legoesm.runtime.precision import apply_precision
+
+    with _precision_restored():   # the mesh in the dtypes the fp64 run loads it with
+        apply_precision("fp64")
+        mesh = create_voronoi_mesh(2)
+        sha = save_voronoi_mesh(mesh, tmp_path / "mesh.npz", resolution=2)
+    out = tmp_path / "out"; (out / "coupled").mkdir(parents=True)
+    (out / "experiment_config.json").write_text(json.dumps(
+        {"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
+         "vertical_coord": "cam_l32", "dycore": {"dt": 225.0},
+         "grid": {"grid_type": "mpas", "resolution": 2, "mpas_mesh_file": str(tmp_path / "mesh.npz"),
+                  "mpas_mesh_sha256": sha_override or sha}}))
+    (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+        {"config": {"precision": "fp64"}, "legoESM": {"commit": "abc123runcommit"}}))
+    coord = make_cam6_l32_levels()
+    np.savez(out / "checkpoint_day_0010.npz", day=np.array(10.0),
+             u=np.full((mesh.nEdges, coord.n_levels), 20.0), p_s=np.full(mesh.nCells, 1.0e5),
+             meta_vgrid=np.stack([np.asarray(coord.A_half, np.float64),
+                                  np.asarray(coord.B_half, np.float64)]))
+    return out
+
+
+def test_sponge_ke_cli_reads_pinned_mesh_and_stamps_provenance(tmp_path):
+    """#2900: the KE is computed on the run's own hash-pinned mesh, and the output carries
+    the probe SHA, the run commit and the sha256 of the config and every checkpoint read."""
+    import hashlib
+    out = _sponge_run(tmp_path)
+    r = subprocess.run([sys.executable, str(_DIR / "sponge_ke.py"), str(out), "10"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    ck_sha = hashlib.sha256((out / "checkpoint_day_0010.npz").read_bytes()).hexdigest()
+    cfg_sha = hashlib.sha256((out / "experiment_config.json").read_bytes()).hexdigest()
+    assert "provenance: probe " in r.stdout and "abc123runcommit" in r.stdout
+    assert ck_sha in r.stdout and cfg_sha in r.stdout
+    assert "KE loss" in r.stdout
+
+
+def test_sponge_ke_cli_refuses_a_mesh_file_of_another_hash(tmp_path):
+    out = _sponge_run(tmp_path, sha_override="0" * 64)
+    r = subprocess.run([sys.executable, str(_DIR / "sponge_ke.py"), str(out), "10"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "sha" in r.stderr.lower()
