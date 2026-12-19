@@ -1697,6 +1697,35 @@ def _make_mpas_turbulence(
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
+            # ``forcing["z0m_land_presc"]`` (land_prescribed_z0m_from_file;
+            # per-cell momentum roughness [m], ERA5 fsr) replaces the fixed
+            # roughness in the prescribed land tile's STRESS only; the tile's
+            # heat and water keep ``prescribed_land_z0_m``.
+            _z0m_presc = forcing.get("z0m_land_presc")
+            if _z0m_presc is not None:
+                if forcing.get("taumag_land") is not None:
+                    raise ValueError(
+                        "forcing['z0m_land_presc'] (prescribed-land roughness) "
+                        "and forcing['taumag_land'] (land-model stress) both "
+                        "claim the land fraction's stress; select one.")
+                if not _presc_tile:
+                    raise ValueError(
+                        "forcing['z0m_land_presc'] (prescribed-land roughness) "
+                        "needs the prescribed land tile "
+                        "(forcing['prescribed_land_z0_m']).")
+                # Columns with no land never read the file value.
+                _z0m_c = jnp.where(
+                    _fl > 0.0,
+                    jnp.asarray(_z0m_presc, dtype=q_sfc.dtype).reshape(nCells),
+                    _surface_cfg_bulk.z0)
+                # A fresh solve: an invalid land stress propagates.
+                _tx_l, _ty_l = (
+                    jnp.where(_fl > 0.0, _t, 0.0)
+                    for _t in surface_fluxes_at_lowest_level(
+                        u_col[:, -1], v_col[:, -1], T_col[:, -1],
+                        q_v_col[:, -1], _T_land, _q_land, rho[:, -1],
+                        land_tile_surface_cfg(_surface_cfg_bulk, _z0m_c),
+                        z_full[:, -1] - z_half[:, -1])[:2])
             if _presc_tile:
                 # Land and non-land stress each own exactly one area share.
                 _tx_mix = (1.0 - _fl) * _tx + _fl * _tx_l
@@ -1762,6 +1791,11 @@ def _make_mpas_turbulence(
                 "are only consumed together with the land's own sensible "
                 "heat (forcing['shflx_land']); without it they would be "
                 "ignored.")
+        elif forcing is not None and forcing.get("z0m_land_presc") is not None:
+            raise ValueError(
+                "forcing['z0m_land_presc'] (prescribed-land roughness) is only "
+                "consumed together with the land's own heat fluxes "
+                "(forcing['lhflx_land']); without them it would be ignored.")
         elif forcing is not None and forcing.get("taumag_land") is not None:
             raise ValueError(
                 "forcing['taumag_land'] (land-model surface stress) is only "
