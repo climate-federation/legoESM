@@ -55,3 +55,65 @@ remain identical and final/wrapper type changes 2 -> 1. REFUTE if those upstream
 values change, final type stays 2, or input/config hashes differ. This is a
 causal diagnosis of classification only, not a proposal to change the split
 or an explanation of all grid-dependent parcel evolution.
+
+## Baseline measurements
+
+D = `/scratch/b/b381103/issue_logs/campaign_2026-12-14/i2208`.
+SLURM compute job 29867810, `D/depth_baseline/cloud_depth.json` (source hash
+stamped there), full faithful smooth host wrapper, one synthetic column per
+case. All indices below are 1-based half levels. Pressures/depths are hPa.
+
+| Grid | Initial base → top indices | Initial depth | After ascent base → top indices | Actual base → top pressure | After ascent depth | Entry → exit → final KTYPE |
+|---|---|---:|---|---|---:|---|
+| Sigma L30 | 12 → 6 | 202.599980 | 12 → 6 | 371.433320 → 168.833340 | 202.599980 | 1 → 1 → 1 |
+| Sigma L32 | 12 → 5 | 221.593750 | 12 → 6 | 348.218750 → 158.281250 | 189.937500 | 1 → 1 → 2 |
+| Sigma L40 | 15 → 7 | 202.600000 | 15 → 7 | 354.550000 → 151.950000 | 202.600000 | 1 → 1 → 1 |
+| Sigma L60 | 58 → 40 | 303.900000 | 58 → 49 | 962.350000 → 810.400000 | 151.950000 | 1 → 1 → 2 |
+| CAM hybrid L32 | 20 → 13 | 282.068579 | 20 → 18 | 413.469849 → 297.938803 | 115.531046 | 1 → 1 → 2 |
+
+Binding condition at all three flipped grids (sigma L32, sigma L60, CAM L32): active KTYPE=1 after CUASCN with
+PAPH(KCBOT)-PAPH(KCTOP) < 20000 Pa, so the first reclassification changes it
+to 2. CUBASEN initially returned deep. Elevated cloud bases are confirmed;
+PMFU extends below them through sub-cloud bookkeeping, so its lowest nonzero
+level was never a measurement of KCBOT. This does not explain why CUASCN's top
+moves differently across grids and does not establish convergence or realism.
+The fixture constructs a grid-dependent moist adiabat (and sigma fixture rounds
+to float32 before promotion); this is the existing test recipe, not an identical
+continuous sounding resampled across grids. CAM geometry uses explicit fp64
+policy here, so small geometry rounding differences from older no-policy probes
+are expected and no exact comparison with their numbers is claimed.
+
+Observation-only budget control: job 29868422, `D/unit.log`, all returned host
+physics-output arrays on sigma L32 agree with the uninstrumented call; maximum
+absolute difference = 0. No production source/config/default was edited.
+
+Controlled configuration difference (all other constructor inputs/config fields
+must remain identical, as checked by the counterfactual test):
+
+| Field that differs | CAM L32 baseline | CAM L32 diagnostic counterfactual |
+|---|---:|---:|
+| Master RDEPTHS [Pa] | 20000 | 10000 |
+
+CUBASEN/CUASCN module RDEPTHS remains 20000 Pa in both calls. No production
+setting is proposed by this counterfactual.
+
+## Counterfactual result
+
+SLURM compute job 29868866, `D/depth_final/cloud_depth.json` (2026-12-19).
+The baseline table is reproduced. On CAM L32 the 10000 Pa split leaves the
+trigger, ascent entry and ascent exit unchanged and the final type becomes 1
+instead of 2: CONFIRMED by the criterion registered above.
+
+| Grid | Depth after ascent [hPa] | Final type |
+|---|---:|---|
+| Sigma L30 | 202.6 | deep |
+| Sigma L40 | 202.6 | deep |
+| Sigma L32 | 189.9 | shallow |
+| Sigma L60 | 151.9 | shallow |
+| CAM L32 | 115.5 | shallow |
+
+The split at 200 hPa separates the two groups exactly, and the two deep cases
+clear it by only 2.6 hPa. The label is therefore set by where the updraught
+stops on each grid. Not explained: why the updraught stops earlier there.
+Controls: 4 tests pass; a shifted index, an ignored threshold and the old plot
+label each fail their test.

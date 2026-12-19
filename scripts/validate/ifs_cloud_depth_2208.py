@@ -6,6 +6,7 @@ PMFU extent is a different diagnostic. Run only on a batch CPU allocation:
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import inspect
 import json
@@ -30,7 +31,7 @@ def depth_snapshot(paph, kcbot, kctop, ktype, ldcum, threshold_pa):
     """Record padded half-level pressures and the actual depth-test operands."""
     base, top = master.kget(paph, kcbot), master.kget(paph, kctop)
     return dict(kcbot=kcbot, kctop=kctop, ktype=ktype, ldcum=ldcum,
-                base_pa=base, top_pa=top, depth_pa=base - top,
+                base_pa=base, top_pa=top, depth_pa=base - top, threshold_pa=threshold_pa,
                 depth_ge_threshold=(base - top >= threshold_pa))
 
 
@@ -68,15 +69,14 @@ def run_case(nlev, *, cam=False, threshold_pa=None):
         def call(*args, **kwargs):
             bound = signature.bind(*args, **kwargs).arguments
             if name == "cuascn":
-                observe("ascent_entry", bound, bound["kcbot"], bound["kcbot"],
-                        bound["ktype"], bound["ldcum"])
+                jax.debug.callback(lambda v: record("ascent_entry", v),
+                                   dict(ktype=bound["ktype"], ldcum=bound["ldcum"]))
             out = fn(*args, **kwargs)
             if name == "cubasen":
-                initial_type = jnp.where(out["ldcum"], jnp.where(
-                    master.kget(bound["paph"], out["kcbot"])
-                    - master.kget(bound["paph"], out["kctop"]) >= threshold, 1, 2), 0)
+                # CUBASEN has no KTYPE output. Read the actual initial type
+                # from CUASCN's input below instead of reimplementing it.
                 observe("trigger", bound, out["kcbot"], out["kctop"],
-                        initial_type, out["ldcum"])
+                        None, out["ldcum"])
             elif name == "cuascn":
                 observe("ascent_exit", bound, out["kcbot"], out["kctop"],
                         out["ktype"], out["ldcum"])
@@ -97,6 +97,7 @@ def run_case(nlev, *, cam=False, threshold_pa=None):
         jax.effects_barrier()
     if set(snapshots) != {"trigger", "ascent_entry", "ascent_exit", "final"}:
         raise RuntimeError(f"missing classification stages: {list(snapshots)}")
+    snapshots["trigger"]["ktype"] = snapshots["ascent_entry"]["ktype"]
     flux = np.asarray(out.ifs_cloudsc_conv.pmfu)[0]
     active = np.flatnonzero(flux > 0)
     inputs_sha = hashlib.sha256(b"".join(np.asarray(a).tobytes() for a in (T, q, pf, ph))).hexdigest()
@@ -115,15 +116,23 @@ def main(out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = [run_case(n)[0] for n in (30, 32, 40, 60)]
     rows.append(run_case(32, cam=True)[0])
+    perturbation = run_case(32, cam=True, threshold_pa=10000.0)[0]
     root = Path(__file__).resolve().parents[2]
-    payload = dict(sha=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+    imported_sources = {str(Path(inspect.getsourcefile(obj)).resolve())
+                        for obj in (master.cumastrn_column, master.cubasen,
+                                    _deep_column, _cam_l32_column)}
+    payload = dict(imported_sources_sha256={
+                       name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
+                       for name in sorted(imported_sources)},
+                   sha=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
                    source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                    jax_version=jax.__version__, jax_enable_x64=jax.config.jax_enable_x64,
                    platform=jax.default_backend(), precision_policy="fp64", rows=rows,
+                   perturbation=perturbation, created_utc=datetime.now(timezone.utc).isoformat(),
                    sample="synthetic existing deep fixture; one column, one call, dt=112.5 s",
                    fluxes_w_m2=dict(shf=-20.0, lhf=-100.0))
     (out_dir / "cloud_depth.json").write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
-    for row in rows:
+    for row in [*rows, perturbation]:
         print(json.dumps({k: v for k, v in row.items() if k != "config"}), flush=True)
 
 

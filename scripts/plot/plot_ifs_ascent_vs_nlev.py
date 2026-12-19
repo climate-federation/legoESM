@@ -68,6 +68,7 @@ def probe(nlev, sign=1.0, cam=False):
     # PMFU(JK) sits on half level JK (interface above full level JK): read ph
     ph0 = np.asarray(ph)[0]
     top = float(ph0[up.min()]) / 100.0 if up.size else float("nan")
+    # Historical JSON key base_hPa is the PMFU extent base, NOT KCBOT.
     bot = float(ph0[up.max()]) / 100.0 if up.size else float("nan")
     v = base.epsilon_deep
     h = 1e-4 * v
@@ -107,7 +108,7 @@ def main(out_dir):
                label=f"CAM6 L32 hybrid (production deck), KTYPE {cam_rows[1]['ktype']}")
     ax[0].vlines([r["nlev"] for r in rev_rows], [r["base_hPa"] for r in rev_rows],
                  [r["top_hPa"] for r in rev_rows], colors=green, lw=6, alpha=0.3,
-                 label="cloud base to top (fluxes upward)")
+                 label="mass-flux extent (fluxes upward)")
     ax[0].vlines([33], [cam_rows[1]["base_hPa"]], [cam_rows[1]["top_hPa"]], colors=orange,
                  lw=6, alpha=0.4)
     for r in main_rows:
@@ -115,7 +116,7 @@ def main(out_dir):
                        xytext=(3, 5), textcoords="offset points")
     ax[0].invert_yaxis()
     ax[0].set(xlabel="number of levels", ylabel="updraught mass-flux top, half level (hPa)",
-              title="Cloud top (KTYPE 1 deep, 2 shallow)")
+              title="Mass-flux top (KTYPE 1 deep, 2 shallow)")
     ax[0].legend(fontsize=8)
     ax[1].plot([r["nlev"] for r in main_rows], [r["d_eps_deep"] for r in main_rows], "o-", c=blue,
                label="uniform sigma, fixture fluxes (downward)")
@@ -137,5 +138,55 @@ def main(out_dir):
     fig.savefig(out_dir / "ifs_ascent_vs_nlev.png", dpi=120)
 
 
+def plot_cloud_depth(payload, output):
+    """Plot actual classification-stage pressure intervals; JSON from #2208."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rows = payload["rows"]
+    labels = [f"L{r['nlev']}\n{r['grid']}" for r in rows]
+    blue, orange, green = "#0072B2", "#E69F00", "#009E73"
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.7))
+    for j, stage in enumerate(("trigger", "ascent_exit")):
+        ax = axes[j]
+        for i, row in enumerate(rows):
+            s = row["stages"][stage]
+            color = orange if row["stages"]["final"]["ktype"] == 2 else blue
+            ax.plot([i, i], [s["base_pa"] / 100, s["top_pa"] / 100],
+                    "o-", color=color, lw=4)
+            final = row["stages"]["final"]
+            ax.annotate(f"{s['depth_pa']/100:.1f} hPa\nKTYPE {s['ktype']}"
+                        + (f" → {final['ktype']}" if stage == "ascent_exit" else ""),
+                        (i, s["top_pa"] / 100), xytext=(0, 8),
+                        textcoords="offset points", ha="center", fontsize=8)
+        ax.set_xticks(range(len(rows)), labels, fontsize=8)
+        ax.set(xlabel="vertical grid (level count, dimensionless)",
+               ylabel="cloud base / top pressure (hPa)",
+               title="CUBASEN: initial depth" if j == 0 else "CUASCN: depth before reclassification")
+        ax.set_ylim(1100, -150)    # room for the labels above 130 hPa tops
+        ax.set_yticks(range(0, 1001, 200))
+        ax.margins(x=0.15)
+        ax.grid(alpha=0.2)
+    if "perturbation" in payload:
+        cf = payload["perturbation"]
+        baseline = next(r for r in rows if r["nlev"] == 32 and r["grid"] == cf["grid"])
+        before, after = baseline["stages"]["final"], cf["stages"]["final"]
+        fig.text(0.5, 0.02,
+                 f"{cf['grid']} L32, diagnostic threshold only: {baseline['threshold_pa']/100:g} → "
+                 f"{cf['threshold_pa']/100:g} hPa; final KTYPE "
+                 f"{before['ktype']} → {after['ktype']}", ha="center", color=green)
+    fig.suptitle("#2208 synthetic deep sounding | one column/case, one 112.5 s call\n"
+                 f"x64 + fp64 policy | git {payload['sha'][:10]} | "
+                 "depth split 200 hPa (base − top)\n"
+                 "blue: ends deep (KTYPE 1), orange: ends shallow (KTYPE 2)")
+    fig.tight_layout(rect=(0, 0.06, 1, 0.95))
+    fig.savefig(output, dpi=150)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if sys.argv[1] == "--cloud-depth":
+        plot_cloud_depth(json.loads(Path(sys.argv[2]).read_text()), sys.argv[3])
+    else:
+        main(sys.argv[1])
