@@ -160,8 +160,9 @@ FROZEN_WRAPPER_SOURCE = {
     # warning in setup; the step's delegation is unchanged.
     # Main dd80ec00fe (2026-12-19, #2806): ERA5 initial state and terrain only;
     # the step's delegation is unchanged.
+    # Main bb64ca2248 (2026-12-19, #2975): one source comment only.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
-        "984473d5ea94457d",
+        "c48df21677fd0bf8",
     # Reviewed 2026-12-19: step = icon_nh_step on each device's owned + halo
     # rows with halo fills; no dynamics of its own.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":
