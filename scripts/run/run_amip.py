@@ -451,7 +451,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Vertical form of the shared hydrostatic PE core on the lat-lon "
              "C-grid and MPAS lanes.  'auto' (default): 'as83' on the lat-lon "
              "dycore on every decomposition ('legacy' when "
-             "--latlon-vert-advection-scheme is set explicitly), 'legacy' "
+             "--latlon-vert-advection-scheme is set explicitly), 'as83' on "
+             "MPAS (hybrid coordinate required), 'legacy' "
              "elsewhere.  'legacy' is each lane's pre-core "
              "tendency, unchanged (temporary; carries #930 on lat-lon, #1029 on "
              "MPAS and the lat-lon 50 K floor; not energy-conserving); 'as83' is "
@@ -715,6 +716,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="mpas_sponge_del2_top_factor",
                         help="top-layer del2 viscosity multiplier of the sponge, ramping "
                              "geometrically to 1 below the sponge layers (1.0 = off)")
+    parser.add_argument("--mpas-sponge-del2-base-scale", type=float, default=None,
+                        dest="mpas_sponge_del2_base_scale",
+                        help="give the MPAS top sponge its own base del2 coefficient, "
+                             "scale * 3e-3 * dx^2/dt (same formula as --a-h-scale): the "
+                             "sponge layers get base x profile, so --a-h-scale 0 is allowed. "
+                             "Equal to the a_h_scale of a run = that run's sponge (0 = off)")
     parser.add_argument("--mpas-div-damp4-scale", type=float, default=None,
                         dest="mpas_div_damp4_scale",
                         help="Divergence-SELECTIVE biharmonic damping on the MPAS "
@@ -904,6 +911,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "smaller compiled footprint / faster cold compile for "
                              "FORWARD/inference runs (relieves the MPAS/L5 XLA compile "
                              "wall). Keep True for reverse-mode AD / training.")
+    parser.add_argument("--no-physics-module-checkpoint",
+                        dest="physics_module_checkpoint",
+                        action="store_false",
+                        default=_EXPERIMENT_DEFAULTS.physics_module_checkpoint,
+                        help="Disable jax.checkpoint around each physics "
+                             "module call (hydrostatic and MPAS lanes; the "
+                             "spectral lane does not read it).  True (default) "
+                             "= reverse mode recomputes each module instead of "
+                             "storing its intermediates (gradient memory); "
+                             "forward values are identical either way.  False "
+                             "= faster gradients where memory is not the limit.")
+    parser.add_argument("--no-mpas-rrtmgp-fp32",
+                        dest="mpas_rrtmgp_fp32",
+                        action="store_false",
+                        default=_EXPERIMENT_DEFAULTS.mpas_rrtmgp_fp32,
+                        help="MPAS lane: solve RRTMGP in fp64 instead of fp32 "
+                             "(default fp32, ~2x faster forward; fp64 for "
+                             "gradient runs).  Other lanes already use the "
+                             "run precision.")
     parser.add_argument("--radiation-column-chunk", type=int,
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_column_chunk_size,
                         help="RRTMGP column-chunk block size (0 = off). >0 maps "
@@ -1928,6 +1954,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Bechtold fields may differ from their defaults. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
+    parser.add_argument("--tofd-beljaars", action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.tofd_beljaars,
+                        help="CAM6 Beljaars form drag (default off)")
+    parser.add_argument("--tofd-sgh30-file", default="",
+                        help="Separate checksummed SGH30 MPAS asset")
+    parser.add_argument("--tofd-sgh30-sha256", default="")
+    parser.add_argument("--tofd-wind-width-ms", type=float,
+                        default=_EXPERIMENT_DEFAULTS.tofd.wind_width_ms)
     parser.add_argument("--ifs-methox",
                         dest="ifs_methox",
                         action=argparse.BooleanOptionalAction,
@@ -2264,6 +2298,61 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "is an error rather than a silent override. "
                              "Omitting it leaves those two flags in charge, so "
                              "existing decks are unaffected.")
+    parser.add_argument("--land-prescribed-channels", type=str,
+                        choices=["off", "ts", "ts_lh", "ts_fluxes"],
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_channels,
+                        dest="land_prescribed_channels",
+                        help="Atmosphere-only AMIP (MPAS lane): PRESCRIBE the "
+                             "land surface from --land-prescribed-flux-file "
+                             "instead of running a land model (needs "
+                             "--no-use-multilayer-land and a land fraction). "
+                             "'off' (default) = no prescribed land; 'ts' = land "
+                             "skin temperature only; 'ts_lh' = skin "
+                             "temperature + the file's latent heat (sensible "
+                             "heat from the bulk law against that skin); "
+                             "'ts_fluxes' = skin temperature + both fluxes. "
+                             "The file's albedo, when present, replaces the "
+                             "land albedo in every mode.")
+    parser.add_argument("--land-prescribed-z0-m", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_z0_m,
+                        help="Required explicit fixed land MOST roughness [m].")
+    parser.add_argument("--land-prescribed-phase-width-k", type=float,
+                        dest="land_prescribed_phase_width_K",
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_phase_width_K,
+                        help="Frozen-fraction smoothing width [K]; zero selects the hard phase convention.")
+    parser.add_argument("--land-prescribed-flux-file", type=str,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_flux_file,
+                        dest="land_prescribed_flux_file",
+                        help="NetCDF monthly climatology for "
+                             "--land-prescribed-channels: ts [K], hfss/hfls "
+                             "[W m-2, positive up], land_fraction [1], optional albedo [1] "
+                             "(scripts/data/build_era5_prescribed_land.py).")
+    parser.add_argument("--land-prescribed-ice-sheet-bulk-sensible",
+                        action=_BoolOneSpelling, default=None,
+                        dest="land_prescribed_ice_sheet_bulk_sensible",
+                        help="Prescribed land 'ts_fluxes': over glacier-"
+                             "dominant columns of --surfdata (Antarctica, "
+                             "Greenland) take the sensible heat from the "
+                             "land-tile Monin-Obukhov law against the "
+                             "prescribed skin instead of the file's flux. "
+                             "Unset = retain the file's sensible heat; "
+                             "--no-... = the file's flux everywhere.")
+    parser.add_argument("--land-prescribed-ice-sheet-z0-m", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_ice_sheet_z0_m,
+                        dest="land_prescribed_ice_sheet_z0_m",
+                        help="Roughness length [m] of the land-tile law used "
+                             "for the ice-sheet sensible heat (default 0.0024, "
+                             "CLM5 snow roughness).")
+    parser.add_argument("--land-prescribed-z0m-from-file",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_z0m_from_file,
+                        dest="land_prescribed_z0m_from_file",
+                        help="Prescribed land 'ts_lh'/'ts_fluxes': the land "
+                             "fraction's surface stress from the land-tile "
+                             "Monin-Obukhov law at the file's momentum "
+                             "roughness z0m (ERA5 fsr) instead of "
+                             "--land-prescribed-z0-m; heat and water keep "
+                             "that fixed value. Default off.")
     parser.add_argument("--use-multilayer-land", default=False,
                         action=argparse.BooleanOptionalAction,
                         help="Replace the slab land tile with the differentiable "
@@ -2845,6 +2934,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 prognostic droplet number with CAM6 "
                              "prescribed-aerosol activation (MPAS lane). "
                              "Needs --cam6-aerosol-dir.")
+    parser.add_argument("--morrison-mg2-snow-accretes-ice",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_snow_accretes_ice"],
+                        dest="morrison_mg2_snow_accretes_ice",
+                        help="CAM6 MG2 accrete_cloud_ice_snow: snow collects "
+                             "cloud ice (prai/nprai). Read only in the CAM6 MG2 "
+                             "mode (in-cloud warm rain + prognostic snow "
+                             "number). Default on; --no-morrison-mg2-snow-accretes-ice "
+                             "disables this transfer.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3062,6 +3161,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_EXPERIMENT_DEFAULTS.sfc_emissivity)
     parser.add_argument("--emissivity-ice", type=float,
                         default=_EXPERIMENT_DEFAULTS.emissivity_ice)
+    parser.add_argument("--emissivity-land", type=float,
+                        default=_EXPERIMENT_DEFAULTS.emissivity_land,
+                        help="Land longwave emissivity [1] until the "
+                             "interactive land supplies its own")
     parser.add_argument("--k-bl-max-per-day", type=float,
                         default=_EXPERIMENT_DEFAULTS.k_BL_max_per_day)
     parser.add_argument("--k-free-per-day", type=float,
@@ -3384,9 +3487,10 @@ DRY_RUN_CONFIG_INPUTS = (
     "ecrad_ifs_aerosol_file",
     "solar_file", "aerosol_file", "aerosol_ccn_file", "volcanic_aerosol_file",
     "topography", "land_mask_path", "geography", "albedo_land_path",
-    "subgrid_orography_path", "land_ic_path", "clm_surfdata_path",
+    "subgrid_orography_path", "tofd_sgh30_path", "land_ic_path", "clm_surfdata_path",
     "land_cover_surfdata", "surfdata_path", "e3sm_cam_mfcc_table_path",
     "physics_parameterization_checkpoint", "physics_parameterization_stats",
+    "land_prescribed_flux_file",
 )
 DRY_RUN_ARG_INPUTS = ("restart_from", "params", "aimip_classical_checkpoint")
 # Mirrors the driver's terrain dispatch: these names are built-in shapes, not files.
@@ -3522,6 +3626,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
                                      if args.mpas_sponge_del2_top_layers is not None else 0),
         mpas_sponge_del2_top_factor=(args.mpas_sponge_del2_top_factor
                                      if args.mpas_sponge_del2_top_factor is not None else 1.0),
+        mpas_sponge_del2_base_scale=(args.mpas_sponge_del2_base_scale
+                                     if args.mpas_sponge_del2_base_scale is not None else 0.0),
         mpas_div_damp4_scale=(args.mpas_div_damp4_scale
                               if args.mpas_div_damp4_scale is not None else 0.0),
         mpas_ps_hyperdiff_scale=(
@@ -3623,6 +3729,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_use_scan=args.rrtmgp_use_scan,
         rrtmgp_gpoint_batch_size=args.rrtmgp_gpoint_batch_size,
         rrtmgp_gpoint_checkpoint=args.rrtmgp_gpoint_checkpoint,
+        physics_module_checkpoint=args.physics_module_checkpoint,
+        mpas_rrtmgp_fp32=args.mpas_rrtmgp_fp32,
         rrtmgp_column_chunk_size=args.radiation_column_chunk,
         rrtmgp_overhead_layer=args.rrtmgp_overhead_layer,
         rrtmgp_aerosol_delta_scaling=args.rrtmgp_aerosol_delta_scaling,
@@ -3747,6 +3855,14 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_cap_floor_q_c=args.cloud_cap_floor_q_c,
         snow_age_activation_K=args.snow_age_activation_K,
         land_snow_tau_days=args.land_snow_tau_days,
+        land_prescribed_channels=args.land_prescribed_channels,
+        land_prescribed_flux_file=args.land_prescribed_flux_file,
+        land_prescribed_z0_m=args.land_prescribed_z0_m,
+        land_prescribed_phase_width_K=args.land_prescribed_phase_width_K,
+        land_prescribed_ice_sheet_bulk_sensible=(
+            args.land_prescribed_ice_sheet_bulk_sensible),
+        land_prescribed_ice_sheet_z0_m=args.land_prescribed_ice_sheet_z0_m,
+        land_prescribed_z0m_from_file=args.land_prescribed_z0m_from_file,
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
@@ -3785,6 +3901,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_land_path=args.albedo_land_file,
         albedo_land_month=args.albedo_land_month,
         subgrid_orography_path=args.subgrid_orography_file,
+        tofd_beljaars=args.tofd_beljaars,
+        tofd_sgh30_path=args.tofd_sgh30_file,
+        tofd_sgh30_sha256=args.tofd_sgh30_sha256,
+        tofd=_EXPERIMENT_DEFAULTS.tofd._replace(wind_width_ms=args.tofd_wind_width_ms),
         slab_land_active=args.slab_land_active,
         land_interface_flux=args.land_interface_flux,
         C_land=args.C_land,
@@ -3858,6 +3978,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_prognostic_droplet_number=args.morrison_prognostic_droplet_number,
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
+        morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
@@ -3955,6 +4076,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_ocean=args.albedo_ocean,
         sfc_emissivity=args.sfc_emissivity,
         emissivity_ice=args.emissivity_ice,
+        emissivity_land=args.emissivity_land,
         k_BL_max_per_day=args.k_bl_max_per_day,
         k_free_per_day=args.k_free_per_day,
         experiment=args.experiment,
@@ -4840,6 +4962,12 @@ def main(argv: list[str] | None = None):
           f"(slab_land_active={args.slab_land_active}, "
           f"use_multilayer_land={args.use_multilayer_land}, "
           f"land_mask_file={getattr(args, 'land_mask_file', '') or '<none>'})")
+    if args.land_prescribed_channels != "off":
+        print(f"[run_amip] Land surface PRESCRIBED (no land model runs): "
+              f"channels={args.land_prescribed_channels}, "
+              f"file={args.land_prescribed_flux_file or '<none>'}, "
+              f"ice-sheet land-law sensible heat="
+              f"{args.land_prescribed_ice_sheet_bulk_sensible} (None = off; explicit True selects replacement)")
     # Postprocess FIRST: it resolves the grid/discretization sentinels
     # (``--truncation 21`` alone sets discretization="spectral" only there),
     # and the spectral fallback keys off ``args.discretization == "spectral"``

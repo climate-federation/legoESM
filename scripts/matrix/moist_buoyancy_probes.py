@@ -792,6 +792,10 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
     dry = promote_fp64(held_suarez_init_mpas(mesh, sigma, T_init=280.0,
                                              perturbation_amplitude=0.0))
     dry = dry._replace(tracers=None)
+    if cfg is not None and cfg.vertical_form.startswith("as83"):
+        # the driver's MPAS form (#2977) takes the same levels as a hybrid
+        from legoesm.grids.vertical import sigma_as_hybrid
+        sigma = sigma_as_hybrid(sigma)
     model = MPASPrimitiveEquationModel(mesh, sigma, cfg or MPASPrimitiveEquationConfig(
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(mesh.latCell), np.asarray(mesh.lonCell))

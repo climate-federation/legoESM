@@ -1528,11 +1528,12 @@ def _probe_ocean_cubed_sphere(n_steps, dt):
     from legoesm.ocean.state import OceanConfig
     from legoesm.ocean.vertical import create_ocean_z_star
 
-    grid = create_cubed_sphere(12)
+    grid = create_cubed_sphere(12, gnomonic="ed")
     z = create_ocean_z_star(8, H_max=4000.0)
     state = promote_fp64(_ssh_bump(rest_state_ocean(grid, z),
                                    grid.lat, grid.lon))
-    model = OceanModel(grid, z, OceanConfig(**_OCEAN_FIXERS_OFF))
+    model = OceanModel(grid, z, OceanConfig(
+        barotropic_staggering="fv3_duo", **_OCEAN_FIXERS_OFF))
     return integrate("ocean_cubed_sphere", model=model, variant="C12L8",
                      evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, grid.area),

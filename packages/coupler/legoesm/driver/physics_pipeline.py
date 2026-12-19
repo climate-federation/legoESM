@@ -2083,13 +2083,15 @@ class PhysicsPipeline:
         # bottom-layer T/q kick when no turbulence scheme owns surface
         # exchange.  If turbulence is active, its TurbulenceOutput.shflx /
         # lhflx overrides the bulk values further below.
+        # Implicit over ``dt`` (the interval this tendency is applied over):
+        # sensible heat never carries the lowest layer past T_sfc.
         from legoesm.atmosphere.physics.turbulence.surface_layer import (
-            bottom_layer_surface_kick, constant_bulk_surface_fluxes)
+            bottom_layer_surface_kick, implicit_bulk_surface_fluxes)
         dp_low = self.sigma_coord.layer_thickness_dp(p_s)[..., -1]
-        shflx, lhflx = constant_bulk_surface_fluxes(
+        shflx, lhflx = implicit_bulk_surface_fluxes(
             T[..., -1], q_v[..., -1], u[..., -1], v[..., -1],
             self.sigma_coord.pressure_at_full(p_s)[..., -1], p_s, T_sfc,
-            _C_H, _C_E)
+            _C_H, _C_E, dp_low, dt)
         evap_sfc = None   # the water flux actually applied to the column (set below)
 
         turb_owns_surface = (
@@ -2191,7 +2193,7 @@ class PhysicsPipeline:
         dT_dt = dT_dt_rad + dT_dt_conv + dT_dt_micro
         dq_v_dt = dq_v_dt_conv + dq_v_dt_micro
 
-        # Apply the explicit bottom-level surface kick from the bulk path OR
+        # Apply the bottom-level surface kick from the (implicit) bulk path OR
         # the coupler override — only when NO scheme owns surface exchange
         # (``not turb_owns_surface``); a turbulence scheme instead receives
         # the prescribed flux as its diffusion bottom BC via the config fold
@@ -4356,22 +4358,11 @@ _RADIATION_BUILDERS: dict[str, callable] = {
 _PIPELINE_UNSUPPORTED_CONVECTION = frozenset()
 
 
-def land_tile_surface_cfg(ocean_cfg, z0_land):
-    """The LAND tile law, derived from the OCEAN tile law.
-
-    Fixed-roughness Monin-Obukhov (``"most"``) at ``z0_land``, no
-    Charnock/gustiness, and the default thermodynamic convention even when the
-    ocean tile runs aerobulk (AIR-SEA-only option, #762).
-
-    One owner, called by the atmosphere's land tile AND by the unified slab
-    surface-energy balance, so the two can never diverge into different land
-    flux laws again -- and callable without a pipeline, so a probe can ask
-    instead of reconstruct (#1320).
-    """
-    return ocean_cfg._replace(
-        bulk_scheme="most", z0=z0_land, gustiness_w_zi=0.0,
-        thermo_convention="legoesm",
-    )
+# The land-tile law's one owner lives with the surface layer (the MPAS
+# turbulence integration calls it too); re-exported here for its callers.
+from legoesm.atmosphere.physics.turbulence.surface_layer import (  # noqa: E402,F401
+    land_tile_surface_cfg,
+)
 
 
 def resolve_tiled_surface_configs(config, z0_land=None):
@@ -4995,12 +4986,15 @@ def thread_morrison_scalars(config, scheme, micro_config):
     _sed_spec = getattr(config, "morrison_specified_nc_droplet_sedimentation",
                         _ExpCfg._field_defaults[
                             "morrison_specified_nc_droplet_sedimentation"])
+    _acc_ice = getattr(config, "morrison_mg2_snow_accretes_ice",
+                       _ExpCfg._field_defaults["morrison_mg2_snow_accretes_ice"])
     for _nm, _v in (("morrison_sed_cfl_substeps", _sed_sub),
                     ("morrison_sed_cfl_substeps_strict", _sed_strict),
                     ("morrison_do_graupel", _graupel),
                     ("morrison_warm_rain_incloud", _incloud),
                     ("morrison_prognostic_droplet_number", _prog_nc),
-                    ("morrison_specified_nc_droplet_sedimentation", _sed_spec)):
+                    ("morrison_specified_nc_droplet_sedimentation", _sed_spec),
+                    ("morrison_mg2_snow_accretes_ice", _acc_ice)):
         if not isinstance(_v, bool):
             raise TypeError(f"{_nm} must be a bool, got {_v!r}")
     if not isinstance(_sed_max, int) or isinstance(_sed_max, bool) or _sed_max < 1:
@@ -5027,6 +5021,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
                 else _prog_nc)
     _sed_spec = (None if _sed_spec is _ExpCfg._field_defaults[
         "morrison_specified_nc_droplet_sedimentation"] else _sed_spec)
+    _acc_ice = (None if _acc_ice is _ExpCfg._field_defaults[
+        "morrison_mg2_snow_accretes_ice"] else _acc_ice)
     _cirrus = getattr(config, "morrison_cirrus_nucleation",
                       _ExpCfg._field_defaults["morrison_cirrus_nucleation"])
     _cirrus = (None if _cirrus == _ExpCfg._field_defaults["morrison_cirrus_nucleation"]
@@ -5038,7 +5034,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
     if (not _touched and _flavor is None and _sed_sub is None
             and _sed_strict is None and _sed_max is None and _graupel is None
             and _wrs is None and _incloud is None and _prog_nc is None
-            and _sed_spec is None and _cirrus is None and _relvar is None):
+            and _sed_spec is None and _cirrus is None and _relvar is None
+            and _acc_ice is None):
         return micro_config
     from legoesm.atmosphere.physics.microphysics.config import (
         apply_microphysics_experiment_flags,
@@ -5053,7 +5050,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_prognostic_droplet_number=_prog_nc,
         morrison_specified_nc_droplet_sedimentation=_sed_spec,
         morrison_cirrus_nucleation=_cirrus,
-        morrison_relvar_scheme=_relvar)
+        morrison_relvar_scheme=_relvar,
+        morrison_mg2_snow_accretes_ice=_acc_ice)
 
 
 def _resolve_microphysics(config):

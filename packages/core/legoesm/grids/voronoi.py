@@ -112,6 +112,7 @@ class VoronoiMesh(NamedTuple):
     # filtered subgrid-orography std (IFS sigflt, ERA5 SSO_STDH_FILT) for the
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
+    tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
 
     # ------------------------------------------------------------------
     # GridProtocol properties
