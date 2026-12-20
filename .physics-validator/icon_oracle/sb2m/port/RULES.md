@@ -276,6 +276,8 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V93 | closure non-vacuity | a/a/a | dropping the hail F_now term must fail on the ice fixtures |
 | V94 | D_min file attribute check: raise ValueError on mismatch rather than regenerating like ICON (retro vote; was UNASKED in S4) | a/a/a | keep the raise (file is sha256-pinned; ICON's fallback generator is off the default path). Votes: codex votes/v94_codex.out, GLM, Claude |
 | V95 | tracker rows for the S3 helpers particle_velocity x2, diffusivity, e_es marked ported/oracle_match/tested (retro vote; was UNASKED in S3) | a/a/a | keep them true, with the per-call oracle job note (11797180 / 11797800) |
+| V96 | RULE 5 gradient-test scope (whole-call reverse compile 1110 s default, > 2400 s mixed widths; jvp 71-178 s; 1x3 CPU x64, jobs 11806739/11804667) | b/b/b (Claude, GLM, codex votes/sb2m_cxvote-11806816.out) | per-process rev check_grads + FD convergence + differs-from-field-hard per width field (switch asserted active), one whole-call jvp vs FD at the default, whole-call jvp finiteness, forward-mode end-to-end precip-vs-warming |
+| V97 | whole-call jvp test inputs: perturb condensate and number only (tk, qv held: the Phillips lookup indexes a float32 temperature, C0 per V85, so FD steps in tk/qv are noisy); temperature covered by the per-process tgt test and the uniform-warming jvp test | a/a (Claude, GLM; codex votes/sb2m_cxvote-11870743.out) | accept (codex-authored test choice) |
 
 ## KNOWN DIFFERENCES / notes
 
