@@ -572,3 +572,8 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   hard-limit, per-column gap, one-hot and check_grads tests (Tiedtke and IFS CUMASTRN);
   GLM r3 G1/G2/G5-G8 + LOW fixed; G4 Tiedtke-plume unreachable (spectral factory rejects
   Tiedtke, convection/integration.py:1823).  BOMEX water 1.15e-12 rel, energy 2.7e-12 W/m2.
+- Votes on 5j VOTE-PENDING (Claude / GLM; codex pick in 5k): P1 a/a KOE heating in the
+  spectral ledger as on the hydrostatic path; P2 a/a spectral PE passes the same KOE
+  config; P3 a/a direct SingleColumnGrid icon_turb raises unless the caller supplies
+  area; zero horizontal gradients there = KNOWN DIFFERENCE.
+- Stage 5k (codex-authored, job 11871178; codex P1-P3 = a/a/a): P1-P3 implemented, one mutant-failing test each.  KNOWN DIFFERENCE: direct SingleColumnGrid icon_turb uses zero horizontal wind gradients (hdef2 = hdiv = 0).

@@ -395,6 +395,7 @@ def make_convection_physics(
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
     icon_koe: bool = False,
+    koe_config=None,
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
 
@@ -440,7 +441,7 @@ def make_convection_physics(
     if model_type in ("hydrostatic", "mpas"):
         return _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
-            defer_to_cloudsc=defer_to_cloudsc, icon_koe=icon_koe)
+            defer_to_cloudsc=defer_to_cloudsc, icon_koe=icon_koe, koe_config=koe_config)
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -452,7 +453,8 @@ def make_convection_physics(
     if model_type == "nonhydrostatic":
         return _make_nonhydrostatic_convection(convection_config, dt)
     elif model_type == "spectral_pe":
-        return _make_spectral_pe_convection(convection_config, dt, icon_koe=icon_koe)
+        return _make_spectral_pe_convection(
+            convection_config, dt, icon_koe=icon_koe, koe_config=koe_config)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -491,6 +493,7 @@ def _make_hydrostatic_convection(
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
     icon_koe: bool = False,
+    koe_config=None,
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -848,6 +851,7 @@ def _make_hydrostatic_convection(
                     shf_w_m2=_shf,
                     lhf_w_m2=_lhf,
                     icon_koe=icon_koe,
+                    koe_config=koe_config,
                     # GLOBAL column ids for the decomposition-invariant
                     # per-column draw (a lat-band SPMD shard's carry chunk
                     # holds its own global ids); None => leaf arange.
@@ -921,6 +925,7 @@ def _make_hydrostatic_convection(
                     surface_moisture_flux=phys_state.evap_sfc.reshape(ncol),
                     land_frac=land_fraction_for_columns(grid, ncol, scheme_config),
                     icon_koe=icon_koe,
+                    koe_config=koe_config,
                     sigma=jnp.broadcast_to(
                         sigma_coord.sigma_full, (ncol, nlev)).astype(_state_dtype),
                 )
@@ -1806,7 +1811,7 @@ def _make_nonhydrostatic_convection(
 def _make_spectral_pe_convection(
     convection_config: ConvectionConfig,
     dt: float,
-    *, icon_koe: bool = False,
+    *, icon_koe: bool = False, koe_config=None,
 ) -> Callable:
     """Create convection physics_fn for SpectralPEModel.
 
@@ -2062,6 +2067,7 @@ def _make_spectral_pe_convection(
                     col_index=(getattr(phys_state, "col_index", None)
                                if phys_state is not None else None),
                     icon_koe=icon_koe,
+                    koe_config=koe_config,
                 )
                 conv_prog_out = {
                     "conv_prog_profile": prog_new_profile,

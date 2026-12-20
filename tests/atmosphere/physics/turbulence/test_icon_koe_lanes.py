@@ -145,7 +145,7 @@ def test_koe_column_host(lane, config):
     assert bool(jnp.any(updated.qc_sgs != seed.qc_sgs))
 
 
-def test_koe_spectral_host(config):
+def _spectral_koe_case(config):
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
 
     grid, sigma, state = _spectral_state()
@@ -153,6 +153,11 @@ def test_koe_spectral_host(config):
     land = jnp.zeros_like(grid_state.p_s.data)
     forcing = {"T_sfc": jnp.full((land.size,), 287.), "sea_ice_frac": land}
     seed = _seed(config, grid_state, grid, sigma, land, forcing)
+    return grid, sigma, state, grid_state.p_s.data, land, forcing, seed
+
+
+def test_koe_spectral_host(config):
+    grid, sigma, state, _, land, forcing, seed = _spectral_koe_case(config)
     physics = make_physics(config, "spectral_pe", dt=DT, f_land=land)
     tendency, updated = jax.jit(lambda s, ps: physics(
         s, grid, sigma, phys_state=ps, forcing=forcing))(state, seed)
@@ -160,6 +165,67 @@ def test_koe_spectral_host(config):
     assert np.isfinite(updated.icon_turb_state).all()
     assert np.isfinite(updated.qc_sgs).all()
     assert bool(jnp.any(updated.qc_sgs != seed.qc_sgs))
+
+
+def test_spectral_koe_heating_in_ledger(config, monkeypatch):
+    from legoesm import constants
+    from legoesm.atmosphere.physics.clouds import icon_cloud_cover
+    from legoesm.diagnostics.column_integrals import column_mass_integral
+    from legoesm.diagnostics.process_ledger import ROW_OTHER
+    from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+
+    grid, sigma, state, p_s, land, forcing, seed = _spectral_koe_case(config)
+    run_koe = icon_cloud_cover.run_icon_koe
+    heating = []
+
+    def capture_heating(*args, **kwargs):
+        clouds = run_koe(*args, **kwargs)
+        heating.append(clouds.ttend_clcov.reshape(*p_s.shape, NLEV))
+        return clouds
+
+    monkeypatch.setattr(icon_cloud_cover, "run_icon_koe", capture_heating)
+    physics = make_physics(config, "spectral_pe", dt=DT, f_land=land, budget_ledger=True)
+    tendency, _, ledger, precip = physics(
+        state, grid, sigma, phys_state=seed, forcing=forcing, return_sfc_precip=True)
+    heat, = heating
+    dp = sigma.layer_thickness_dp(p_s)
+    projected = sh_synthesis_3d(grid, sh_analysis_3d(grid, heat))
+    expected = constants.c_pd * column_mass_integral(projected, p_s, sigma.dsigma, dp=dp)
+    assert np.max(np.abs(expected)) > 1.
+    np.testing.assert_allclose(
+        ledger[:, ROW_OTHER, 1], expected.reshape(-1), rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(ledger[:, ROW_OTHER, 0], 0.)
+    total = sh_synthesis_3d(grid, tendency.T_hat.data)
+    expected_total = constants.c_pd * column_mass_integral(total, p_s, sigma.dsigma, dp=dp)
+    np.testing.assert_allclose(
+        ledger.sum(axis=1)[:, 1], expected_total.reshape(-1), rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(precip[0], 0.)
+
+
+def test_spectral_koe_shares_config_with_convection(config, monkeypatch):
+    from legoesm.atmosphere.physics.clouds import icon_cloud_cover
+    from legoesm.atmosphere.physics.convection import integration
+
+    koe = config.icon_koe._replace(tiedtke_type_rel_width=0., lsgs_cond=False)
+    config = config._replace(icon_koe=koe, convection=ConvectionConfig(scheme="bechtold"))
+    grid, sigma, state, _, land, forcing, seed = _spectral_koe_case(config)
+    convection = integration.bechtold_convection
+    run_koe = icon_cloud_cover.run_icon_koe
+    seen = []
+
+    def capture_convection(*args, **kwargs):
+        seen.append(kwargs.get("koe_config"))
+        return convection(*args, **kwargs)
+
+    def capture_koe(*args, **kwargs):
+        seen.append(kwargs.get("config"))
+        return run_koe(*args, **kwargs)
+
+    monkeypatch.setattr(integration, "bechtold_convection", capture_convection)
+    monkeypatch.setattr(icon_cloud_cover, "run_icon_koe", capture_koe)
+    physics = make_physics(config, "spectral_pe", dt=DT, f_land=land)
+    physics(state, grid, sigma, phys_state=seed, forcing=forcing)
+    assert len(seen) == 2 and all(item is koe for item in seen)
 
 
 def test_koe_unknown_host_has_no_carry_path(config):

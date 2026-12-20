@@ -82,6 +82,59 @@ def test_cold_start_and_carry(initial_column):
     np.testing.assert_array_equal(_read_turb_carry(updated, field, 1, 8, None, None), packed)
 
 
+def test_direct_icon_turb_single_column_uses_explicit_area(initial_column, monkeypatch):
+    from legoesm.atmosphere.physics.turbulence import icon_turb
+    from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+    from legoesm.core.field import Field
+    from legoesm.core.grid_adapters import SingleColumnGrid
+    from legoesm.core.state import HydrostaticState
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    col, surface, spacing, _, dt = initial_column
+    nlev = col.temperature.shape[-1]
+    grid = SingleColumnGrid(jnp.zeros(1), jnp.zeros(1))
+    sigma = create_sigma_coordinate(nlev)
+    cfg = ExperimentConfig(turbulence="icon_turb", convection="none", radiation="none",
+                           microphysics="none", gravity_wave_drag="none")
+    with pytest.raises(ValueError, match="SingleColumnGrid.*column_area"):
+        build_physics_pipeline(grid, sigma, cfg)
+
+    pipeline = build_physics_pipeline(grid, sigma, cfg, column_area=float(spacing[0] ** 2))
+    pipeline.run_has_no_land = True
+    p_s = col.p_half[:, -1]
+    z_sfc = jnp.zeros_like(p_s)
+    z_col = jnp.zeros_like(col.temperature)
+    state = HydrostaticState(u=Field(col.u), v=Field(col.v), T=Field(col.temperature),
+                             p_s=Field(p_s), phis=Field(z_sfc),
+                             tracers={"q_v": Field(col.q_v), "q_c": Field(col.q_c)})
+    config = TurbulenceConfig(scheme="icon_turb", icon_turb=pipeline.turbulence_config)
+    initial = icon_hydrostatic_initial_inputs(
+        config, state, grid, sigma, dt, T_sfc=surface.T_sfc, land_frac=z_sfc,
+        forcing={"sea_ice_frac": surface.sea_ice_frac})
+    packed = init_physics_state(
+        1, nlev, PhysicsConfig(turbulence=config), icon_turb_initial=initial).icon_turb_state
+    column_step = icon_turb.icon_turb_column_step
+    seen = []
+
+    def capture_inputs(*args, **kwargs):
+        seen.append((kwargs["l_hori"], kwargs["hdef2"], kwargs["hdiv"]))
+        return column_step(*args, **kwargs)
+
+    monkeypatch.setattr(icon_turb, "icon_turb_column_step", capture_inputs)
+    out = pipeline.physics_step_no_rad(
+        col.temperature, p_s, col.q_v, col.q_c, z_col, z_sfc, col.u, col.v,
+        surface.T_sfc, surface.sea_ice_frac, grid.grid_lat, dt,
+        z_col, z_sfc, z_sfc, z_sfc, z_sfc, z_sfc, icon_turb_state=packed)
+    l_hori, hdef2, hdiv = seen[0]
+    np.testing.assert_array_equal(l_hori, spacing)
+    np.testing.assert_array_equal(hdef2, z_col)
+    np.testing.assert_array_equal(hdiv, z_col)
+    assert np.isfinite(out.icon_turb_state).all()
+    assert bool(jnp.any(out.icon_turb_state != packed))
+
+
 @pytest.mark.parametrize("stored", [None, jnp.zeros((1, 1, 1))])
 def test_runtime_refuses_missing_or_placeholder_carry(stored):
     phys = init_physics_state(1, 8, PhysicsConfig())._replace(icon_turb_state=stored)

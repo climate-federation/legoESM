@@ -49,6 +49,7 @@ from legoesm.core.state import (
 )
 
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import (
@@ -133,6 +134,8 @@ class PhysicsConfig(NamedTuple):
         How the physics is differentiated (frozen modules, gradient stops,
         kernel backward overrides); never changes forward values.  Default:
         the exact derivative.  Hydrostatic/MPAS builder only.
+    icon_koe : IconCloudCoverConfig
+        Shared settings for KOE cloud diagnosis and convection type routing.
     """
     radiation: RadiationConfig = RadiationConfig()
     convection: ConvectionConfig = ConvectionConfig()
@@ -146,6 +149,7 @@ class PhysicsConfig(NamedTuple):
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
     # Derivative treatment of the physics (gradient.py); default = exact.
     gradient: PhysicsGradientConfig = PhysicsGradientConfig()
+    icon_koe: IconCloudCoverConfig = IconCloudCoverConfig()
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -216,6 +220,10 @@ def make_physics(
     program): every module's per-level wind tendency is also published on
     the combined tendency as ``momentum_rows`` (one row per budget-ledger
     process), the unscaled rates a momentum budget needs.
+
+    With the budget ledger enabled, the combined spectral PE function returns
+    per-column physics rows after the physics state and before any requested
+    surface precipitation.
 
     ``five``: a :class:`~legoesm.atmosphere.physics.five.FiveConfig`; None or
     ``enabled=False`` (default) returns exactly the function built without it.
@@ -485,6 +493,8 @@ def make_physics(
             sfc_emissivity_override=sfc_emissivity_override,
             surface_bulk_coeffs=surface_bulk_coeffs,
             cld_macmic_num_steps=cld_macmic_num_steps, f_land=f_land,
+            budget_ledger=budget_ledger,
+            budget_ledger_level_weight=budget_ledger_level_weight,
         )
     elif model_type == "mpas":
         # MPAS (Voronoi mesh) uses the unified hydrostatic combined path.
@@ -1102,7 +1112,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     if config.convection.scheme != "none":
         tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
-            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc, icon_koe=_icon_koe)
+            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc,
+            icon_koe=_icon_koe, koe_config=config.icon_koe)
             if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
         _conv_entry = tagged_fns[-1]
@@ -1669,7 +1680,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     f"ICON KOE requires a plume from {config.convection.scheme!r} convection")
             clouds = run_icon_koe(
                 cloud_state, sigma_coord, updates.pop("icon_sdss"),
-                carry[:, 0, :], dt, convection=plume)
+                carry[:, 0, :], dt, convection=plume, config=config.icon_koe)
             updates["qc_sgs"] = clouds.pack_carry(carry.dtype)
             heating = clouds.ttend_clcov.reshape(state.T.data.shape)
             sources[9]["ttend_clcov"] = Field(
@@ -2102,6 +2113,8 @@ def _make_spectral_pe_combined(
     surface_bulk_coeffs=None,
     cld_macmic_num_steps: int = 1,
     f_land=None,
+    budget_ledger: bool = False,
+    budget_ledger_level_weight=None,
 ) -> Callable:
     # CAM macrophysics/microphysics sub-cycle (physpkg.F90 tphysbc): turbulence
     # and microphysics are applied IN SEQUENCE, ``cld_macmic_num_steps`` times
@@ -2145,10 +2158,9 @@ def _make_spectral_pe_combined(
             clubb_config=resolved_clubb_config(config.turbulence),
         ), False, None))
     if config.convection.scheme != "none":
-        # VOTE-PENDING: expose IconCloudCoverConfig on the spectral host so
-        # callers can override the shared WRF/IFS routing width here.
         tagged_fns.append((make_convection_physics(
-            config.convection, "spectral_pe", dt, icon_koe=icon_koe),
+            config.convection, "spectral_pe", dt, icon_koe=icon_koe,
+            koe_config=config.icon_koe),
             True, "conv_prog_profile"))
     if config.turbulence.scheme != "none":
         # Phase C codex iter-2 high: route MYNN-2.5 to ``qke`` on the
@@ -2210,6 +2222,26 @@ def _make_spectral_pe_combined(
             f"{len(tagged_fns)} physics modules — the two append sequences "
             "have drifted; every module needs exactly one group.")
 
+    if budget_ledger:
+        from legoesm.core.conservation import conservation_accumulator
+        from legoesm.diagnostics.process_ledger import (
+            LEDGER_WATER_SPECIES, ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER,
+            ROW_RADIATION, ROW_TURBULENCE, ledger_entry_column, zero_ledger_column,
+        )
+        from legoesm.grids.gaussian import sh_synthesis_3d
+
+        active_rows = [
+            row for enabled, row in (
+                (config.radiation.scheme != "none", ROW_RADIATION),
+                (config.convection.scheme != "none", ROW_CONVECTION),
+                (config.turbulence.scheme != "none", ROW_TURBULENCE),
+                (surface_bulk_coeffs is not None, ROW_OTHER),
+                (config.microphysics.scheme != "none", ROW_MICROPHYSICS),
+                (config.gravity_wave_drag.scheme != "none", ROW_OTHER),
+            ) if enabled
+        ]
+        ledger_row_of = dict(zip((fn for fn, _, _ in tagged_fns), active_rows, strict=True))
+
     def physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None,
                    return_sfc_precip=False):
         if (config.turbulence.scheme == "ysu" and forcing is not None
@@ -2234,15 +2266,27 @@ def _make_spectral_pe_combined(
                 phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
                 tracers=zero_tracers,
             )
+            result = (zero_tend, None)
+            if budget_ledger:
+                result += (zero_ledger_column(grid.n_lat * grid.n_lon,
+                                              dtype=conservation_accumulator()),)
             if return_sfc_precip:
                 _p0 = jnp.zeros((grid.n_lat, grid.n_lon),
                                 dtype=jnp.real(state.lnps_hat.data).dtype)
-                return zero_tend, None, (_p0, _p0)
-            return zero_tend, None
+                result += ((_p0, _p0),)
+            return result
 
         # Compute grid-space diagnostics once and reuse across all active modules.
         def _grid_data(value):
             return value.data if hasattr(value, "data") else value
+
+        def _ledger_entry(dq, heating_hat, pressure):
+            p_s = pressure.reshape(-1).astype(conservation_accumulator())
+            heating = sh_synthesis_3d(grid, heating_hat).reshape(p_s.size, -1)
+            return ledger_entry_column(
+                dq, heating, p_s, sigma_coord.dsigma,
+                dp=sigma_coord.layer_thickness_dp(p_s),
+                level_weight=budget_ledger_level_weight)
 
         def _accumulate(fns, st, ps, step_forcing=forcing):
             """Sum *fns*' tendencies on state *st* — the N=1 behaviour."""
@@ -2256,6 +2300,9 @@ def _make_spectral_pe_combined(
             # microphysics), as the hydrostatic combined does; the frozen
             # part is None (unknown) once any of them leaves it unknown.
             sfc = None
+            ledger = (zero_ledger_column(grid.n_lat * grid.n_lon,
+                                         dtype=conservation_accumulator())
+                      if budget_ledger else None)
             for fn, accepts_ps, field_name in fns:
                 _fwd = ({"forcing": step_forcing}
                         if getattr(fn, "_wants_forcing", False) else {})
@@ -2287,6 +2334,15 @@ def _make_spectral_pe_combined(
                     t = _r[0] if _emits else _r
                 if _emits:
                     sfc = _sfc_add(sfc, _r[-1])
+                if ledger is not None:
+                    dq = None
+                    tracers = t.tracers or {}
+                    for name in LEDGER_WATER_SPECIES:
+                        if name in tracers:
+                            rate = _grid_data(tracers[name]).reshape(grid.n_lat * grid.n_lon, -1)
+                            dq = rate if dq is None else dq + rate
+                    entry = _ledger_entry(dq, t.T_hat.data, shared["p_s"])
+                    ledger = ledger.at[:, ledger_row_of[fn], :].add(entry)
                 if first_t is None:
                     first_t = t
                     vor = t.vor_hat.data
@@ -2310,7 +2366,7 @@ def _make_spectral_pe_combined(
                             v_data = _grid_data(v)
                             acc_tr[k] = (acc_tr[k] + v_data if k in acc_tr
                                          else v_data)
-            return (vor, div, T_a, lnps, phis, acc_tr, upd, first_t, sfc)
+            return (vor, div, T_a, lnps, phis, acc_tr, upd, first_t, sfc, ledger)
 
         def _advance(st, r, dt_x):
             """``st + dt_x * tendency`` (CAM ``physics_update``); phis fixed."""
@@ -2339,7 +2395,8 @@ def _make_spectral_pe_combined(
                 tr = (None if r[5] is None
                       else {k: w * v for k, v in r[5].items()})
                 return tuple(w * x for x in r[:5]) + (
-                    tr, dict(r[6]), r[7], _sfc_add(None, r[8], w))
+                    tr, dict(r[6]), r[7], _sfc_add(None, r[8], w),
+                    None if r[9] is None else w * r[9])
             tr = acc[5]
             if r[5] is not None:
                 tr = dict(tr) if tr is not None else {}
@@ -2347,7 +2404,8 @@ def _make_spectral_pe_combined(
                     tr[k] = tr[k] + w * v if k in tr else w * v
             return (tuple(a + w * b for a, b in zip(acc[:5], r[:5]))
                     + (tr, {**acc[6], **r[6]}, acc[7],
-                       _sfc_add(acc[8], r[8], w)))
+                       _sfc_add(acc[8], r[8], w),
+                       None if r[9] is None else acc[9] + w * r[9]))
 
         def _carry_within_call(ps, upd):
             """Hand this call's carries to the next sub-cycled module."""
@@ -2373,13 +2431,17 @@ def _make_spectral_pe_combined(
                 plume = updates.pop("icon_koe_convection", None)
                 if plume is None and config.convection.scheme == "bechtold":
                     raise ValueError("ICON KOE requires a plume from Bechtold convection")
-                clouds = run_icon_koe(advanced, sigma_coord, updates.pop("icon_sdss"),
-                                      carry[:, 0, :], dt, convection=plume)
+                clouds = run_icon_koe(
+                    advanced, sigma_coord, updates.pop("icon_sdss"), carry[:, 0, :], dt,
+                    convection=plume, config=config.icon_koe)
                 updates["qc_sgs"] = clouds.pack_carry(carry.dtype)
-                # VOTE-PENDING: spectral PE has no process ledger. Specify its
-                # output and attribution before publishing a KOE heating row.
                 heat = sh_analysis_3d(grid, clouds.ttend_clcov.reshape(advanced.T.data.shape))
-                sources = sources[:2] + (sources[2] + heat.astype(sources[2].dtype),) + sources[3:]
+                heat = heat.astype(sources[2].dtype)
+                ledger = sources[9]
+                if ledger is not None:
+                    pressure = spectral_pe_to_grid(st, grid, sigma_coord)["p_s"]
+                    ledger = ledger.at[:, ROW_OTHER, :].add(_ledger_entry(None, heat, pressure))
+                sources = sources[:2] + (sources[2] + heat,) + sources[3:9] + (ledger,)
                 rad = _accumulate(fns[:1], st, ps,
                                   {**(forcing or {}), "icon_koe_clouds": clouds.optics})
                 total = _add_scaled(rad, sources, 1.0)
@@ -2448,7 +2510,7 @@ def _make_spectral_pe_combined(
             return acc
 
         (vor_hat, div_hat, T_hat, lnps_hat, phis_hat,
-         accumulated_tracers, phys_updates, first, sfc) = _accumulate_step(
+         accumulated_tracers, phys_updates, first, sfc, ledger) = _accumulate_step(
             tuple(tagged_fns), tuple(_macmic_group), state, phys_state)
 
         # Build the final tracers dict for the combined tendency,
@@ -2484,17 +2546,20 @@ def _make_spectral_pe_combined(
             tracers=tracers_combined,
         )
         phys_state_out = update_physics_state(phys_state, phys_updates)
+        result = (combined, phys_state_out)
+        if ledger is not None:
+            result += (ledger,)
         if return_sfc_precip:
             if sfc is None:
                 # no precipitating module (dry): a known zero
                 _p0 = jnp.zeros((grid.n_lat, grid.n_lon),
                                 dtype=jnp.real(state.lnps_hat.data).dtype)
                 sfc = (_p0, _p0)
-            return combined, phys_state_out, sfc
-        return combined, phys_state_out
+            result += (sfc,)
+        return result
 
     physics_fn = _attach_lifecycle_hooks(physics_fn, tagged_fns)
-    # #2277: accepts ``return_sfc_precip=True`` (third return: surface precip
+    # #2277: accepts ``return_sfc_precip=True`` (final return: surface precip
     # (precip, precip_frozen-or-None), each (n_lat, n_lon) [kg/m^2/s, +down]).
     physics_fn._emits_sfc_precip = True
     # Marker: the combined fn consumes a per-step traced ``forcing``

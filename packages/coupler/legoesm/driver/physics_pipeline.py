@@ -11,6 +11,7 @@ native grid layout and ``(ncol, nlev)`` column format is handled by a
 from __future__ import annotations
 
 import logging
+import math
 
 import jax
 import jax.numpy as jnp
@@ -2420,7 +2421,12 @@ class PhysicsPipeline:
                 surface, l_hori = icon_turb_surface(
                     _turb_kwargs["config"], self._grid, T_sfc_col, q_sat_sfc_col,
                     land_frac=land, forcing={"sea_ice_frac": sic})
-                hdef2, hdiv = horizontal_deformation_divergence(u, v, self._grid)
+                if isinstance(self._grid, SingleColumnGrid):
+                    # KNOWN DIFFERENCE: the isolated column has zero resolved
+                    # horizontal deformation and divergence.
+                    hdef2 = hdiv = jnp.zeros_like(u)
+                else:
+                    hdef2, hdiv = horizontal_deformation_divergence(u, v, self._grid)
                 turb_out, icon_turb_out = icon_turb_column_step(
                     _turb_kwargs["config"], column, surface, icon_turb_state,
                     dt=dt, l_hori=l_hori, coord=self.sigma_coord,
@@ -6038,7 +6044,7 @@ def refuse_cap_floor_on_fv(config) -> None:
             "and refuses rather than silently running without it.")
 
 
-def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
+def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_area=None):
     """Build a PhysicsPipeline from an ExperimentConfig.
 
     All scheme selection happens here via registries; the resulting
@@ -6055,6 +6061,8 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
         The GLOBAL grid Bechtold's ``dx_m`` is filled from when ``grid`` is
         only this process's piece (MPI band, lat-band shard, cube tile), so
         every piece runs the single-process spacing.  Defaults to ``grid``.
+    column_area : float, optional
+        Area in m² for ICON turbulence on a direct SingleColumnGrid.
 
     Returns
     -------
@@ -6062,6 +6070,11 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
     """
     from legoesm.driver.config import refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
+    icon_column_spacing = None
+    if config.turbulence == "icon_turb" and isinstance(grid, SingleColumnGrid):
+        if column_area is None or not math.isfinite(column_area) or column_area <= 0:
+            raise ValueError("ICON turbulence on SingleColumnGrid requires positive finite column_area (m²)")
+        icon_column_spacing = math.sqrt(column_area)
     cloud_scheme = getattr(config, "cloud_scheme", "none")
     if cloud_scheme == "icon_koe":
         if getattr(config, "physics_update_steps", 1) != 1:
@@ -6140,10 +6153,9 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
 
     # Resolve turbulence
     turb_fn, turb_config = _resolve_turbulence(config)
-    # VOTE-PENDING: the direct SingleColumnGrid has no area or wind gradients.
-    # Specify its ICON forcing interface before supporting it in this pipeline.
-    if config.turbulence == "icon_turb" and grid_spacing is not None:
-        turb_config = turb_config._replace(l_hori=grid_spacing)
+    if config.turbulence == "icon_turb":
+        turb_config = turb_config._replace(
+            l_hori=grid_spacing if icon_column_spacing is None else icon_column_spacing)
 
     # Resolve gravity wave drag
     gwd_fn, gwd_config = _resolve_gwd(config)
