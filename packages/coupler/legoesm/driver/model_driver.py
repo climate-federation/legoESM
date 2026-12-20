@@ -5295,6 +5295,35 @@ class ModelDriver:
         self.physics = build_physics_pipeline(
             self.grid, self.sigma, self.config,
             spacing_grid=self._coeff_grid(), **column_auxiliary)
+        if (self.config.convection == "bechtold"
+                and self.physics.convection_config.ifs_variant == "icon"):
+            from legoesm.atmosphere.physics.convection._icon_faithful import (
+                build_icon_mountain_mask,
+            )
+
+            dx = self.physics.convection_config.dx_m
+            if self._voronoi_layout is not None:
+                # Same global terrain and owned-plus-halo order as f_land.
+                mask = build_icon_mountain_mask(self._grid_global, self._phis_global, dx)
+                self.physics.icon_mtnmask = mask[self._voronoi_layout.partition.local_cells]
+            elif self._grid_global is not None and self.config.grid.grid_type == "latlon":
+                from legoesm.grids.halo import get_mpi_topology
+                from legoesm.parallel.latlon_mpi import (
+                    gather_field_latlon, scatter_field_latlon,
+                )
+
+                layout = get_mpi_topology()
+                phis = gather_field_latlon(self._phis_data, layout)
+                mask = (build_icon_mountain_mask(self._coeff_grid(), phis, dx)
+                        if layout.rank == 0 else None)
+                self.physics.icon_mtnmask = scatter_field_latlon(mask, layout)
+            else:
+                # Column-form lat-lon/Gaussian grids keep the native row-major
+                # ordering. Use their native topology, including the polar cap.
+                native = getattr(self, "_latlon_native_grid", None)
+                mask = build_icon_mountain_mask(
+                    self.grid if native is None else native, self._phis_data, dx)
+                self.physics.icon_mtnmask = mask.reshape(self.grid.grid_shape_2d)
         rad_str = self.config.radiation or "none"
         conv_str = self.config.convection or "none"
         logger.info(f"  Physics: radiation={rad_str}, convection={conv_str}")
@@ -7721,6 +7750,9 @@ class ModelDriver:
                             self.physics.f_land, layout)
                         self.physics.albedo_land = scatter(
                             self.physics.albedo_land, layout)
+                    if self.physics.icon_mtnmask is not None:
+                        self.physics.icon_mtnmask = scatter(
+                            jnp.asarray(self.physics.icon_mtnmask), layout)
                     # rank-local cell areas (Sundqvist's GFS area blend)
                     if self.physics.grid_area is not None:
                         self.physics.grid_area = scatter(
@@ -14488,7 +14520,8 @@ class ModelDriver:
                 enabled=bool(cfg.ifs_methox),
                 ch4_vmr_constant=(cfg.ch4_ppbv * 1e-9
                                   if cfg.ghg_forcing == "constant" else None)),
-            cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem)),
+            cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem),
+                                          variant=cfg.ozone_chem_variant),
             # Derivative treatment of the physics (forward unchanged).
             gradient=physics_gradient_config_for(cfg),
         )
@@ -14863,6 +14896,8 @@ class ModelDriver:
         _cam6_rad_held = [None, None]
 
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"
+        icon_mask = self.physics.icon_mtnmask
+        icon_kwargs = {} if icon_mask is None else {"icon_mtnmask": icon_mask}
 
         def _build_physics(_cfg, need_rad=True,
                            mynn_initflag=(False if _mynn_col else None)):
@@ -14893,7 +14928,8 @@ class ModelDriver:
                                 surface_bulk_coeffs=_sfc_bulk_coeffs,
                                 momentum_rows=bool(getattr(
                                     cfg.output, "momentum_budget_diag",
-                                    False)))
+                                    False)),
+                                **icon_kwargs)
 
         physics_fn = _build_physics(phys_cfg)
         if _hold_phys:
@@ -14990,11 +15026,11 @@ class ModelDriver:
         # monthly coefficients on this run's columns, refreshed daily below
         # on the radiation calendar (votes C3a, P1a); a cold start sets the
         # tracer to k1 at the start day (C4a).
-        _cariolle_monthly = None
+        _cariolle_monthly = _cariolle_plev = None
         if cfg.ifs_ozone_chem:
             from legoesm.atmosphere.physics.radiation.ozone_cariolle import (
                 CARIOLLE_TRACER, cariolle_daily_coefficients,
-                load_cariolle_coefficients)
+                icon_cariolle_coefficients, load_cariolle_coefficients)
             # (a later function-local import makes the name local here too)
             from legoesm.forcing.time_utils import daily_forcing_bucket
             _trc0 = self.state.tracers[CARIOLLE_TRACER]
@@ -15006,7 +15042,9 @@ class ModelDriver:
             _cariolle_monthly = load_cariolle_coefficients(
                 self.sigma.pressure_at_full(
                     jnp.asarray([constants.p_atm_std], jnp.float64)),
-                _car_lat)
+                _car_lat, include_pressure=cfg.ozone_chem_variant == "icon")
+            if cfg.ozone_chem_variant == "icon":
+                _cariolle_monthly, _cariolle_plev = _cariolle_monthly
             if start_step == 0 and self._loaded_checkpoint_step_day is None:
                 _k1 = cariolle_daily_coefficients(
                     _cariolle_monthly, self._calendar_for_radiation(
@@ -15015,6 +15053,8 @@ class ModelDriver:
                     **self.state.tracers,
                     CARIOLLE_TRACER: _trc0.replace(
                         data=jnp.asarray(_k1, _trc0.data.dtype))})
+            if _cariolle_plev is not None:
+                _cariolle_monthly = icon_cariolle_coefficients(_cariolle_monthly)
         physics_fn_norad = (_build_physics(phys_cfg, need_rad=False)
                             if _subcycle_rad else None)
         # turbulence='mynn25': the cold-start builds for the ONE peeled
@@ -17519,6 +17559,9 @@ class ModelDriver:
                                 self._calendar_for_radiation(
                                     _force_day_canonical)[0]),
                             self.state.T.data.dtype)
+                    if _cariolle_plev is not None and _new_day:
+                        _forcing_daily["cariolle_plev"] = jnp.asarray(
+                            _cariolle_plev, self.state.T.data.dtype)
                     if _solar_ext and _new_day:
                         # Same canonical-day sampling as SST/ozone
                         # (FIX_RESTART_TIME: bit-exact restart continuation).
@@ -20628,6 +20671,7 @@ class ModelDriver:
         # --- Global operator-split statics (band step_unified; grid/lat/lon/
         # forcing are swapped per band inside the sharded step; ghg_vmr_override
         # is rebuilt per segment from the forcing when ghg_keys is not None). ---
+        icon_mask = self.physics.icon_mtnmask
         statics = build_operator_split_statics(
             step_unified=band_su, forcing=None,
             lat=_seg_lat, lon=_seg_lon, dt=DT,
@@ -20645,6 +20689,7 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
+            **({} if icon_mask is None else {"icon_mtnmask": icon_mask}),
         )
         _use_compiled_seg = bool(getattr(cfg, "latlon_spmd_compiled_segments", False))
         if _use_compiled_seg:

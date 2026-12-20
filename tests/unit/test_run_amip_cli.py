@@ -2481,7 +2481,56 @@ def test_config_yaml_builds_and_validates_strict(cfg_file, tmp_path):
     args = parser.parse_args(argv)
     _resolve_land_model(args, parser, argv)
     cfg = build_config_from_args(_postprocess_args(args, parser, argv))
-    if cfg_file.name in _STRICT_FAILING_DECKS:
+    if cfg_file.name == "amip_icon_tb.yaml":
+        from math import pi, sqrt
+
+        import numpy as np
+
+        from legoesm import constants
+        from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+        from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+        from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+        from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+        from legoesm.driver.model_driver import _standalone_cloud_config
+        from legoesm.driver.physics_pipeline import (
+            _resolve_convection,
+            _resolve_microphysics,
+            convection_config_for,
+            turbulence_config_for,
+        )
+
+        cfg.validate_strict()
+        assert cfg.microphysics == "morrison"
+        assert (cfg.grid.grid_type, cfg.grid.resolution) == ("mpas", 6)
+        n_cells = 10 * 4 ** cfg.grid.resolution + 2
+        expected_dx = sqrt(4 * pi * constants.R_earth ** 2 / n_cells)
+        assert cfg.bechtold_dx_m == pytest.approx(expected_dx, rel=1e-9)
+        assert _resolve_convection(cfg)[1] == BechtoldConfig(
+            use_ifs_ascent=True, ifs_variant="icon", dx_m=cfg.bechtold_dx_m)
+        production = load_yaml_config(str(cfg_file.with_name("amip_production.yaml")), parser)
+        changed = {name for name in keys.keys() | production.keys()
+                   if keys.get(name) != production.get(name)}
+        assert changed == {
+            "convection", "bechtold_use_ifs_ascent", "bechtold_ifs_variant", "bechtold_dx_m",
+            "zm_c0_lnd", "zm_c0_ocn", "zm_ke", "zm_dmpdz", "zm_tau", "zm_capelmt",
+            "zm_detrain_phase_width_K", "zm_detrain_number_width_kgkg_s",
+            "zm_trigger_width_J_kg",
+        }
+        # The MPAS driver uses the combined bridge. Its Morrison factory
+        # checks that kk2000_cam6 has a CLUBB liquid-partition variance source.
+        physics = PhysicsConfig(
+            convection=convection_config_for(cfg),
+            turbulence=turbulence_config_for(cfg),
+            microphysics=MicrophysicsConfig(
+                scheme=cfg.microphysics, morrison=_resolve_microphysics(cfg)[1]),
+            radiation=RadiationConfig(cloud_config=_standalone_cloud_config(
+                cfg, cfg.cloud_scheme, allow_convective_cloud=True)),
+        )
+        assert callable(make_physics(
+            physics, model_type="mpas", dt=cfg.dycore.dt,
+            cld_macmic_num_steps=cfg.cld_macmic_num_steps,
+            icon_mtnmask=np.zeros(n_cells)))
+    elif cfg_file.name in _STRICT_FAILING_DECKS:
         with pytest.raises(ValueError, match="Invalid ExperimentConfig"):
             cfg.validate_strict()
     else:
@@ -2762,7 +2811,7 @@ _SMOOTH_BECHTOLD_LEAF_PRE2249 = {
     'epsilon_deep': 0.00175, 'epsilon_midlevel': 0.0001,
     'epsilon_shallow': 0.0035, 'ifs_hard_switches': False,
     'ifs_openifs_cloud_top_fixer': False, 'ifs_enthalpy_correction': 'exact',
-    'ifs_shallow_nosupply': 'zero',
+    'ifs_shallow_nosupply': 'zero', 'ifs_variant': 'openifs',
     'ifs_shallow_supply_width_w_m2': 1.0, 'lcl_membership_sharpness': 2.0,
     'mc_normalize_scale': 0.05, 'p_conv_top_pa': 15000.0, 'parcel_dT': 0.5,
     'parcel_dq': 0.001, 'precip_efficiency': 0.8,
@@ -4077,6 +4126,24 @@ def test_bechtold_use_ifs_ascent_round_trips_and_threads():
         cfg = ExperimentConfig(convection="bechtold", bechtold_use_ifs_ascent=flag)
         assert ExperimentConfig.from_amip_config(
             cfg.to_amip_config()).bechtold_use_ifs_ascent is flag
+
+
+def test_bechtold_ifs_variant_round_trips_and_threads():
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import _resolve_convection
+
+    parser = build_arg_parser()
+    common = ["--dataset", "analytical", "--convection", "bechtold",
+              "--bechtold-use-ifs-ascent"]
+    for expected, args in (("openifs", common),
+                           ("icon", [*common, "--bechtold-ifs-variant", "icon"])):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args(args), parser))
+        assert cfg.bechtold_ifs_variant == expected
+        assert cfg.to_amip_config().bechtold_ifs_variant == expected
+        back = ExperimentConfig.from_amip_config(cfg.to_amip_config())
+        assert _resolve_convection(back)[1].ifs_variant == expected
+    with pytest.raises(SystemExit):
+        parser.parse_args([*common, "--bechtold-ifs-variant", "invalid"])
 
 
 def test_bechtold_use_ifs_subcloud_evap_round_trips_and_threads():
@@ -7404,3 +7471,15 @@ def test_icon_vdiff_turbulence_cli_roundtrip():
     assert config.turbulence == turbulence_config_for(config).scheme == "icon_vdiff"
     deck = _repo_root() / "config/amip/amip_icon_vdiff.yaml"
     assert _resolved_deck_fields(deck)["turbulence"] == "icon_vdiff"
+
+
+def test_ozone_chem_variant_round_trips():
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    for variant in ("ifs", "icon"):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", "--ifs-ozone-chem", "--ozone-chem-variant", variant,
+        ]), parser))
+        assert cfg.ozone_chem_variant == variant
+        parsed = ExperimentConfig.from_amip_config(cfg.to_amip_config())
+        assert parsed.ozone_chem_variant == variant and parsed.ifs_ozone_chem

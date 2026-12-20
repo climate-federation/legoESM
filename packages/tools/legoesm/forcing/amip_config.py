@@ -125,6 +125,7 @@ class AMIPExperimentConfig(NamedTuple):
     ifs_methox: bool = False
     # OpenIFS 49r1 Cariolle ozone tracer (flat schema, round-trip).
     ifs_ozone_chem: bool = False
+    ozone_chem_variant: str = "ifs"
     # IFS Kessler sub-cloud rain evaporation (cuflxn.F90; default ON
     # 2026-07-16) — in the flat schema so round-trips cannot drop it.
     bechtold_use_ifs_subcloud_evap: bool = True
@@ -252,6 +253,8 @@ class AMIPExperimentConfig(NamedTuple):
     cf4_pptv: float = 85.0
     cfc11_pptv: float = 220.0
     cfc12_pptv: float = 500.0
+    # Appended to preserve the positional flat config and checkpoint ABI.
+    bechtold_ifs_variant: str = "openifs"  # openifs | icon
 
 
 def config_to_dict(config) -> dict:

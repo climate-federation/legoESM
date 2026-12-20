@@ -1286,6 +1286,8 @@ class _SplitStepStatics:
     # Water-MASS species of the run's microphysics (q_v + its declared
     # condensate, microphysics.config.condensate_mass_species): the budgets.
     water_names: tuple = WATER_MASS_SPECIES
+    # Global at the SPMD build, band-local inside the sharded physics step.
+    icon_mtnmask: object = None
 
 
 def build_operator_split_statics(
@@ -1296,7 +1298,7 @@ def build_operator_split_statics(
     do_sat_adjust, fix_moisture, sigma_full, dsigma, grid,
     owned_mask, qv_smooth_coeff, fric_decay, hyperdiffusion_3d,
     pipeline=None, clear_sky_fresh="hold", budget_ledger=False,
-    water_names=WATER_MASS_SPECIES,
+    water_names=WATER_MASS_SPECIES, icon_mtnmask=None,
 ):
     """Bundle the operator-split closure statics (the frozen ``_SplitStepStatics``).
 
@@ -1327,6 +1329,7 @@ def build_operator_split_statics(
         fric_decay=_a(fric_decay), hyperdiffusion_3d=hyperdiffusion_3d,
         pipeline=pipeline, clear_sky_fresh=clear_sky_fresh,
         budget_ledger=budget_ledger, water_names=tuple(water_names),
+        icon_mtnmask=icon_mtnmask,
     )
 
 
@@ -1721,6 +1724,8 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         # Sundqvist gscond: the previous step's post-condensation state.
         for _nm in _SUNDQVIST_CARRY:
             _dm_in[_nm] = getattr(carry, _nm)
+    if statics.icon_mtnmask is not None:
+        _dm_in["icon_mtnmask"] = statics.icon_mtnmask
     _ret = statics.step_unified(
         need_rad,
         T_new, p_s_new,
