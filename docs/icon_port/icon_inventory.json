@@ -3798,7 +3798,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermodynamics.potential_temperature_from_temperature (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3808,7 +3808,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thompson_wrf._t_dew (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3818,7 +3818,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermo._specific_humidity_from_esat_cam (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3878,7 +3878,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermo.saturation_specific_humidity_dT (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3888,7 +3888,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermo.nemo_si3_dq_sat_dt_ice (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3898,7 +3898,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3908,7 +3908,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
    }
   ],
   "aes_tmx_vdf": [
