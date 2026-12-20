@@ -373,7 +373,7 @@ def gm_redi_tracer_tendency_centered_mpas(
     kappa_GM,
     kappa_Redi: float,
     *,
-    layer_thickness: jnp.ndarray | None = None,
+    layer_thickness: jnp.ndarray,
 ) -> jnp.ndarray:
     """Centred GM+Redi tracer tendency on Voronoi (Phase 2).
 
@@ -417,17 +417,13 @@ def gm_redi_tracer_tendency_centered_mpas(
         edges for the horizontal flux and used directly at cell centres
         for the vertical flux.
     kappa_Redi : float
-    layer_thickness : (nCells, nlev), optional
-        Live control-volume thickness. Defaults to the reference cell
-        thickness (including partial cells) stretched by jacobian.
+    layer_thickness : (nCells, nlev)
+        Live tracer-storage thickness, positive in wet cells.
 
     Returns
     -------
     tendency : (nCells, nlev)
     """
-    if layer_thickness is None:
-        h_ref = getattr(z_coord, "h_partial", z_coord.dz_ref)
-        layer_thickness = h_ref * jacobian[:, None]
     wet = jnp.broadcast_to(mask[:, None] > 0, q.shape)
     if hasattr(z_coord, "is_active"):
         wet = wet & z_coord.is_active
@@ -492,7 +488,9 @@ def gm_redi_tracer_tendency_centered_mpas(
     c1, c2 = mesh.cellsOnEdge
     has_neighbors = (c1 >= 0) & (c2 >= 0)
     edge_open = wet[c1] & wet[c2] & (has_neighbors & (edge_mask != 0))[:, None]
-    h_edge = cell_to_edge_avg_3d(layer_thickness, mesh)
+    h1 = jnp.where(edge_open, layer_thickness[c1], 0.0)
+    h2 = jnp.where(edge_open, layer_thickness[c2], 0.0)
+    h_edge = 2.0 * h1 * h2 / jnp.where(edge_open, h1 + h2, 1.0)
     transport_n = jnp.where(edge_open, h_edge * F_n_full * edge_mask[:, None], 0.0)
     dq_h = divergence_cell_3d(transport_n, mesh) / h_safe
 
@@ -601,13 +599,13 @@ def gm_redi_tracer_tendency_mpas(
     z_coord: "OceanZStarCoordinate",
     cfg: "GMRediConfig",
     *,
+    min_water_column_m: float,
     eos: str = "wright",
     eos_linear=None,
     mask: jnp.ndarray | None = None,
     edge_mask: jnp.ndarray | None = None,
     f_coriolis: jnp.ndarray | None = None,
     omega: float = constants.Omega,
-    min_water_column_m: float | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Top-level MPAS GM/Redi entry point.
 
@@ -633,8 +631,8 @@ def gm_redi_tracer_tendency_mpas(
     mask : (nCells,) — ocean mask (default all ocean).
     edge_mask : (nEdges,) — face mask, default = mask[c1] · mask[c2].
     f_coriolis : (nCells,) — default 2·Ω·sin(latCell).
-    min_water_column_m : optional lower bound used by the caller's live
-        layer geometry.
+    min_water_column_m : float
+        Water-column floor used by the caller's tracer storage.
 
     Returns
     -------
