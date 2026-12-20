@@ -103,9 +103,22 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
             conv_fn, _ = _resolve_convection(config)
             assert callable(conv_fn)
 
+    def test_icon_kessler_is_resolved_by_the_pipeline(self):
+        config = _cfg(microphysics="kessler", kessler_variant="icon")
+        _, leaf = _resolve_microphysics(config)
+        assert leaf.variant == "icon"
+
+    def test_learned_physics_refuses_icon_kessler(self):
+        from legoesm.driver.physics_pipeline import _resolve_physics_parameterization
+        config = ExperimentConfig(
+            physics_parameterization="ml", microphysics="kessler", kessler_variant="icon",
+            convection="mass_flux", turbulence="louis")
+        with pytest.raises(ValueError, match="no ICON Kessler model"):
+            _resolve_physics_parameterization(config, nlev=8)
+
     @pytest.mark.parametrize("scheme", MICROPHYSICS_LITERALS)
     def test_microphysics(self, scheme):
-        if scheme == "icon_cloudice2mom":
+        if scheme in ("icon_cloudice", "icon_cloudice2mom"):
             config = ExperimentConfig(
                 microphysics=scheme, grid=GridConfig(grid_type="mpas", resolution=3, nlev=8),
                 dycore=DycoreConfig(model_type="hydrostatic", discretization="mpas"))

@@ -86,6 +86,7 @@ from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
     MorrisonConfig,
+    KesslerConfig,
 )
 from legoesm.atmosphere.physics.radiation.simple_lw import (  # noqa: E402
     SimpleLWConfig,
@@ -247,6 +248,7 @@ def parse_args():
     p.add_argument("--hours", type=float, default=4.0)
     p.add_argument("--dt", type=float, default=0.5)
     p.add_argument("--f32", action="store_true")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison")
     # Persistent advected Lagrangian SDM (as run_bomex_les.py --lagrangian-sdm),
     # replacing the Eulerian microphysics.  Flag names follow run_bomex_les.py.
@@ -522,6 +524,11 @@ def make_stevens_lw(g, ref, dtype):
 
 def main():
     args = parse_args()
+    if args.kessler_variant != "escomp" and args.microphysics != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if args.lagrangian_sdm and (args.kessler_variant == "icon" or args.microphysics in
+                               ("icon_cloudice", "icon_cloudice2mom")):
+        raise ValueError("--lagrangian-sdm replaces the Eulerian ICON microphysics selection.")
     dtype = jnp.float32 if args.f32 else jnp.float64
     args.output.mkdir(parents=True, exist_ok=True)
     g, st, ref, forc = build(args, dtype)
@@ -532,7 +539,8 @@ def main():
         scheme="morrison",
         morrison=MorrisonConfig(morrison_flavor="sam", Nc_0=args.n_c_m3))
         if args.microphysics == "morrison"
-        else MicrophysicsConfig(scheme=args.microphysics))
+        else MicrophysicsConfig(
+            scheme=args.microphysics, kessler=KesslerConfig(variant=args.kessler_variant)))
     # seifert_beheng (gSAM M2005 liquid, INUM=1) also runs a SPECIFIED N_c;
     # without this it would use SeifertBehengConfig's 100 cm^-3, not the case's.
     if args.microphysics == "seifert_beheng":

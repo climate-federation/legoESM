@@ -26,6 +26,8 @@ from legoesm.core.precision import get_policy
 # Schemes sharing ICON's advected activated ice-nuclei inventory.
 N_INACT_SCHEMES = frozenset({"icon_cloudice2mom"})
 N_INACT_TRACER = "n_inact"
+# Slot after the nine standard tracers in the packed cloudice2mom layout.
+N_INACT_PACKED_SLOT = 9
 
 
 class TracerInfo(NamedTuple):

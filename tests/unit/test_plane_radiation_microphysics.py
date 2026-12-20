@@ -90,6 +90,29 @@ def plane_setup():
 # --------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize("scheme,slots", [
+    ("icon_graupel", 6), ("icon_cloudice", 5), ("icon_cloudice2mom", 10), ("kessler", 3),
+])
+def test_plane_icon_stage5(plane_setup, scheme, slots):
+    setup = plane_setup
+    original = setup["state"]
+    q = original.tracers.data
+    q = jnp.pad(q, [(0, 0)] * (q.ndim - 1) + [(0, slots - q.shape[-1])])
+    options = MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant="icon"))
+    bridge = make_microphysics_physics(options, model_type="plane", dt=1.0)
+    if scheme == "icon_cloudice2mom":
+        with pytest.raises(ValueError, match="n_inact"):
+            bridge(original, setup["grid"], setup["hc"], setup["tm"])
+        q = q.at[..., 9].set(100.0)
+    else:
+        q = q.at[..., -1, 2].set(1.0e-4)
+    state = original._replace(tracers=original.tracers.replace(data=q))
+    out = jax.jit(lambda st: bridge(st, setup["grid"], setup["hc"], setup["tm"]))(state)
+    assert jnp.all(jnp.isfinite(out.dtheta_prime_dt.data))
+    assert jnp.all(jnp.isfinite(out.dtracers_dt.data))
+    assert jnp.any(out.dtracers_dt.data[..., 9 if slots == 10 else 2] != 0)
+
+
 class TestPlaneRadiation:
     """Plane radiation dispatch via ``model_type='plane'``."""
 
@@ -440,3 +463,21 @@ class TestRCEMIPCompose:
             f"surface latent flux should deposit q_v at bottom level; "
             f"max|dq_v/dt|={dq_v_max}"
         )
+
+
+def test_plane_nuclei_checkpoint_preserves_number_and_defaults_old_slot(tmp_path, plane_setup):
+    from scripts.run import rce_checkpoint
+
+    state = plane_setup["state"]
+    q = jnp.pad(state.tracers.data, [(0, 0)] * 3 + [(0, 7)])
+    q = q.at[..., 9].set(100.0)
+    state = state._replace(tracers=state.tracers.replace(data=q))
+    checkpoint = rce_checkpoint.save(tmp_path, 1, 1.0, state, has_n_inact=True)
+    restored, _, _ = rce_checkpoint.load(checkpoint, state, has_n_inact=True)
+    assert jnp.array_equal(restored.tracers.data, q)
+
+    # Slot 9 in a pre-existing unmarked file is snow number, never nuclei.
+    old = rce_checkpoint.save(tmp_path, 2, 2.0, state)
+    restored, _, _ = rce_checkpoint.load(old, state, has_n_inact=True)
+    assert jnp.array_equal(restored.tracers.data[..., :9], q[..., :9])
+    assert jnp.all(restored.tracers.data[..., 9] == 0)

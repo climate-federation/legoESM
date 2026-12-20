@@ -193,6 +193,22 @@ def _driver(tmp_path, **over):
     return drv
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_graupel", "escomp"), ("icon_cloudice", "escomp"), ("kessler", "icon"),
+])
+def test_latlon_cgrid_column_icon_stage5(tmp_path, scheme, variant):
+    drv = _driver(tmp_path, microphysics=scheme, kessler_variant=variant,
+                   days=DT / 86400.0)
+    assert drv.run() == "COMPLETED"
+    assert np.isfinite(drv.state.T.data).all()
+    assert "n_inact" not in drv.state.tracers
+
+
+def test_latlon_cgrid_column_refuses_cloudice2mom_without_w(tmp_path):
+    with pytest.raises(ValueError, match="needs resolved w"):
+        _driver(tmp_path, microphysics="icon_cloudice2mom")
+
+
 def test_driver_column_lane_steps_the_native_dycore(tmp_path):
     """``run()`` goes through the column loop with the lat-lon column model;
     its native state equals the bare dycore stepped from the same IC.  The

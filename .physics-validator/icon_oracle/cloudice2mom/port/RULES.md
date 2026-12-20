@@ -75,15 +75,13 @@ The exact ICON hard path can lose small sedimentation fluxes or add water
 through a lower bound after independent sinks. The default uses a closed
 per-column water ledger with all three precipitation fluxes.
 
-The global configuration supports the native hydrostatic MPAS loop with
-both sigma and hybrid coordinates. The SCM supports the scheme when its
-case explicitly supplies a full-level w profile. The direct hydrostatic
-adapter also accepts named state, cell latitude and resolved w. Plane, fixed-slot NH, compiled
-PhysicsPipeline and spectral adapters refuse this scheme. FV3-duo,
-lat-lon and ICON column variants are outside the validated global route.
+Stage 2 wired the native hydrostatic MPAS loop with sigma and hybrid
+coordinates and the SCM with an explicitly supplied full-level w profile.
+The Stage 5 Lane support table below records the current coverage.
 The state is an advected per-mass tracer with an initial and checkpoint
 missing value of zero. It participates in conservative number-tracer
-positivity. Radiation keeps its existing hydrometeor inputs.
+positivity on the native hydrostatic MPAS path. Radiation keeps its
+existing hydrometeor inputs.
 
 ## UNVOTED DECISIONS
 
@@ -116,7 +114,7 @@ positivity. Radiation keeps its existing hydrometeor inputs.
   deposition. The compiled OpenACC path and verbose error logging are
   outside the CPU physics build.
 - An end-to-end production-resolution AMIP integration.
-- The separate earth-system coupled-run CLI.
+- A production-resolution coupled integration. Stage 5 checks the coupled MPAS entry point on a short run.
 
 ## Independent review
 
@@ -131,3 +129,49 @@ ice nucleation while the activation-memory tracer remains distinct.
 
 The stage 1 head `f25e5f7717` and this port compared byte-for-byte across
 76 arrays from the hard and default cloudice and graupel base cases.
+
+## Lane support
+
+| Lane | Cloudice2mom |
+|---|---|
+| Hydrostatic MPAS column loop | Runs with native hybrid omega or Thompson sigma continuity |
+| FV3-duo column loop | Raises. The flat column view has no resolved omega or divergence operator in its physics call (`fv3_duo_column.py`, `convection/integration.py`). The FV3 diagnostic exposes Lagrangian pressure tendency without horizontal pressure advection. |
+| Lat-lon C-grid and Gaussian spectral column loops | Raises. The column views lack a divergence operator or w input (`latlon_cgrid_column.py`, `spectral_column.py`). |
+| Closed standalone FV3-duo (faces, windows and SPMD) | Raises. Its bridge only carries and updates the warm-rain slots (`model_driver.py`). |
+| Compiled cube, lat-lon (including MPI/SPMD), and column-grid pipeline adapter | Raises. `physics_pipeline.py` and `compiled_segments.py` have fixed tracer tendency and carry fields through `N_i` and no `n_inact` interface. Thompson’s w is available on supported sigma layouts. |
+| Standalone spectral PE (sigma, RK or leapfrog) and SPEEDY | Runs with the spectral Thompson sigma-continuity w diagnosis and grid-space tracer transport. |
+| Standalone spectral PE (hybrid) | Raises. `microphysics/integration.py` only diagnoses spectral w with pure-sigma continuity. |
+| Plane CompressibleEuler/CRM, including RCEMIP, MPI RCE, GATE and LBA | Runs with prognostic interface w, `PlaneGrid.grid_lat` and option-only slot 9. |
+| MPAS CompressibleEuler NH (including moist RCEMIP long runner) | Runs with prognostic interface w, Voronoi latitude and option-only slot 9. |
+| Legacy cube nonhydrostatic physics callback | Runs through the factory for a ten-slot state with prognostic interface w and cubed-sphere latitude. The former cube driver core is retired (`run_rcemip_long.py`). |
+| Direct nonhydrostatic selections in `ModelDriver` (MPAS, Gaussian spectral, plane and ICON without its column adapter) | Raises. The loop in `model_driver.py` lacks native NH state initialization and tendency routing for these selectors. Use the dedicated driver where available. |
+| ICON-NH column loop | Raises. The adapter lacks per-species interface sedimentation fluxes. `component_factory.py` and `icon_nh_column.py` require interface sedimentation fluxes for mass, momentum and energy transfer. |
+| Spectral LES (BOMEX, DYCOMS, RICO) and pseudo-incompressible plane adapter | Raises. `spectral_les_moist.py` lacks a latitude input and an activated nuclei slot. |
+| SCM | Runs with explicit `SCMForcing.subsidence_w`. Raises without that profile (`scm.py`). |
+| SCM RCE campaign API and LES turbulence tuning | Runs with a prescribed w profile, including CRM clear-sky subsidence in the RCE campaign. Case inputs without w raise in `scm.py`. |
+| Coupled `run_coupled.py` | Runs on MPAS and sigma spectral PE. Compiled, hybrid spectral and FV3-duo hosts raise for the reasons above. |
+| Joint learned physics | Raises. `physics_pipeline.py` has no trained Cloudice2mom output model or nuclei channel. |
+
+MPAS and spectral hosts serialize the tracer by name. SPEEDY also restores
+its leapfrog history and reservoir as zero when an earlier checkpoint lacks
+`n_inact`. The plane CRM labels packed slot 9 in checkpoints written with
+Cloudice2mom. Unlabelled snow number stays distinct and nuclei start from zero.
+The MPAS NH and MPI RCE runners initialize their packed state from scratch.
+
+Stage 5 uses the existing Thompson diagnostics for w on spectral and packed
+NH paths. LBA uses its case latitude. The RCE campaign passes its explicit
+CRM subsidence to the microphysics substeps through the standard SCM w
+adapter. The campaign's predefined scheme sweeps keep their selections.
+
+## Open issues (pre-existing, not fixed here)
+
+`model_driver.py` cold-start tracer `Field` units stamp `"kg/kg"` for every tracer except `n_inact` (`N_c`, `N_r`, `N_i`, `N_s` get `"kg/kg"` at init, around line 4913), while the MPAS checkpoint loader stamps them `"1/kg"` (around line 10077). Cold start and restart carry different `Field.units` for number tracers (GLM review 2026-12-20, present on main `8cd2c279d2`).
+
+## OPEN: needs decision
+
+- Choose a source and evaluation time for resolved w on the FV3-duo, lat-lon and spectral column views, and a hybrid-coordinate spectral diagnosis.
+- Choose a tracer-carry extension for the compiled/partitioned physics pipeline.
+- Choose a source of domain latitude and the option-only tracer layout for spectral LES.
+- Provide a conservative multi-species native bridge for closed FV3-duo and interface sedimentation fluxes for the conservative ICON-NH update.
+- A joint learned physics variant needs a trained model with the requisite outputs.
+- Native NH through `ModelDriver` needs its own state initialization and physics tendency routing.

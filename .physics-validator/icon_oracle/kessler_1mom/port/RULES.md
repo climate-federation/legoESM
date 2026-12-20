@@ -123,3 +123,36 @@ default and hard-saturation configurations. The eight repository gate
 failures also reproduce on base main `8cd2c279d2`. The independent reviews
 are pending because Claude Code requires authentication and the GLM endpoint
 could not be resolved from the compute node.
+
+## Lane support
+
+| Lane | ICON Kessler |
+|---|---|
+| Hydrostatic MPAS column loop | Runs |
+| FV3-duo column loop | Runs |
+| Lat-lon C-grid and Gaussian spectral column loops | Runs |
+| Closed standalone FV3-duo (faces, windows and SPMD) | Runs on the existing hydrostatic Kessler-only configuration |
+| Compiled cube, lat-lon (including MPI/SPMD), and column-grid pipeline adapter | Runs |
+| Standalone spectral PE (sigma, RK or leapfrog) and SPEEDY | Runs |
+| Standalone spectral PE (hybrid) | Runs |
+| Plane CompressibleEuler/CRM, including RCEMIP, MPI RCE, GATE and LBA | Runs |
+| MPAS CompressibleEuler NH (including moist RCEMIP long runner) | Runs |
+| Legacy cube nonhydrostatic physics callback | Runs through the factory |
+| Direct nonhydrostatic selections in `ModelDriver` (MPAS, Gaussian spectral, plane and ICON without its column adapter) | Raises. The loop in `model_driver.py` lacks native NH state initialization and tendency routing for these selectors. Use the dedicated driver where available. |
+| ICON-NH column loop | Runs with the existing ICON interface flux diagnostic enabled for ICON-NH |
+| Spectral LES (BOMEX, DYCOMS, RICO) and pseudo-incompressible plane adapter | Runs |
+| SCM | Runs |
+| SCM RCE campaign API and LES turbulence tuning | Runs via the shared SCM adapter. |
+| Coupled `run_coupled.py` | Runs on the applicable host lane. Closed FV3-duo raises because its Kessler-only configuration requires radiation off, which the coupled CLI disallows. |
+| Joint learned physics | Raises. `physics_pipeline.py` has no learned ICON Kessler variant. |
+
+### Stage 5 UNVOTED DECISIONS
+
+ICON-NH enables the ICON Kessler interface flux diagnostic (`ldass_lhn=True`) when resolving its microphysics config, following that lane's existing conservation requirement.
+
+## OPEN: needs decision
+
+Joint learned physics needs a separately trained ICON Kessler model.
+Closed coupled FV3-duo needs a radiation and surface-exchange contract for
+the native Kessler step. Native NH through `ModelDriver` needs its own state
+initialization and physics tendency routing.

@@ -69,7 +69,7 @@ from legoesm.atmosphere.physics.microphysics.icon_cloudice import icon_cloudice_
 from legoesm.atmosphere.physics.microphysics.icon_cloudice2mom import (
     icon_cloudice2mom_microphysics, icon_tropics_mask,
 )
-from legoesm.core.tracers import N_INACT_SCHEMES, N_INACT_TRACER
+from legoesm.core.tracers import N_INACT_PACKED_SLOT, N_INACT_SCHEMES, N_INACT_TRACER
 from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_graupel_microphysics
 from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
 from legoesm.atmosphere.physics.microphysics._warm_rain import mg2_absent_gradient_gate
@@ -351,11 +351,6 @@ def make_microphysics_physics(
             f"relvar_from_clubb=True on model_type={model_type!r}: only the "
             "hydrostatic/mpas lane forwards CLUBB's per-cell relvar to "
             "microphysics; this lane would silently use the constant.")
-    if microphysics_config.scheme in N_INACT_SCHEMES and model_type not in ("hydrostatic", "mpas"):
-        raise ValueError(
-            f"{microphysics_config.scheme!r} requires a supported named {N_INACT_TRACER} "
-            f"tracer lane and resolved vertical velocity. The {model_type!r} lane "
-            "cannot supply both. Use hydrostatic MPAS.")
     require_relvar_for_kk2000_cam6(microphysics_config, relvar_from_clubb)
     require_relvar_scheme_lane(microphysics_config, model_type)
     if model_type not in ("hydrostatic", "mpas"):
@@ -521,6 +516,22 @@ def half_level_w_to_full(w_half, ncol, nlev):
     return 0.5 * (w[:, :-1] + w[:, 1:])
 
 
+def _ice_nuclei_tropics_mask(grid, ncol):
+    lat = getattr(grid, "grid_lat", None)
+    if lat is None:
+        raise ValueError("microphysics='icon_cloudice2mom' requires cell latitude "
+                         "(grid.grid_lat in radians) for tropicsmask.")
+    return icon_tropics_mask(jnp.asarray(lat).reshape(ncol))
+
+
+def _packed_ice_nuclei_kwargs(grid, w_half, tracers, ncol, nlev):
+    return dict(
+        w=half_level_w_to_full(w_half, ncol, nlev),
+        tropicsmask=_ice_nuclei_tropics_mask(grid, ncol),
+        n_inact=tracers[..., N_INACT_PACKED_SLOT].reshape(ncol, nlev),
+    )
+
+
 def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
                                 p_full_col, q_v_col, ncol, nlev, scheme_name="thompson"):
     """Resolved w on the hydrostatic bridge: the SCM's prescribed large-scale
@@ -556,15 +567,18 @@ def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
 
 
 def _spectral_w(fields, p_s, sigma_coord, T_col, p_full_col, q_v_col, ncol,
-                nlev):
+                nlev, scheme_name="thompson"):
     """Resolved w on the spectral lane from its grid divergence, the omega the
     spectral convection bridge builds for Kain-Fritsch (vote J6a); pure sigma
     only (vote U11a: the formula has no hybrid form)."""
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         raise ValueError(
-            "microphysics='thompson' needs w, which the spectral bridge "
+            f"microphysics={scheme_name!r} needs w, which the spectral bridge "
             "diagnoses by PURE-sigma continuity; a hybrid coordinate would "
             "get a wrong w")
+    if scheme_name in N_INACT_SCHEMES and "div" not in fields:
+        raise ValueError(f"microphysics={scheme_name!r} needs spectral grid "
+                         "divergence to diagnose resolved w.")
     div = fields["div"].astype(T_col.dtype)
     sigma_dot, d_tot = compute_sigma_dot_and_total(div, sigma_coord)
     dps_dt = -p_s * d_tot[..., 0] / (1.0 - sigma_coord.sigma_half[0])
@@ -947,17 +961,12 @@ def _make_hydrostatic_microphysics(
                 missing = [name for name in needed if name not in (state.tracers or {})]
                 if missing:
                     raise ValueError(f"{scheme_name!r} requires named tracers {missing}.")
-                lat = getattr(grid, "latCell", getattr(grid, "lat", None))
-                if lat is None:
-                    raise ValueError(f"{scheme_name!r} requires cell latitude for tropicsmask.")
-                if jnp.ndim(lat) == 1 and jnp.size(lat) != ncol:
-                    lat = jnp.broadcast_to(jnp.asarray(lat)[:, None], shape_3d[:-1])
                 raw_nuclei = state.tracers[N_INACT_TRACER]
                 nuclei = raw_nuclei.data if hasattr(raw_nuclei, "data") else raw_nuclei
                 _kw.update(
                     w=_hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
                                                  p_full_col, q_v_col, ncol, nlev, scheme_name),
-                    tropicsmask=icon_tropics_mask(jnp.asarray(lat).reshape(ncol)),
+                    tropicsmask=_ice_nuclei_tropics_mask(grid, ncol),
                     n_inact=nuclei.reshape(ncol, nlev))
             if _cloudsc:
                 _kw.update(_cloudsc_lane_kwargs(
@@ -1170,6 +1179,7 @@ def _make_nonhydrostatic_microphysics(
     Signature: (state, grid, height_coord, terrain_metric) -> NonHydrostaticTendencies
     """
     scheme_name, micro_fn, scheme_config = _get_microphysics_fn(microphysics_config)
+    ice_nuclei = scheme_name in N_INACT_SCHEMES
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
 
@@ -1200,6 +1210,12 @@ def _make_nonhydrostatic_microphysics(
         shape_w = state.w.data.shape
         shape_2d = state.phis.data.shape
         n_tracers = tracers.shape[-1] if tracers.ndim >= 5 else 0
+        if ice_nuclei and n_tracers <= N_INACT_PACKED_SLOT:
+            raise ValueError(f"{scheme_name!r} requires packed n_inact at "
+                             f"slot {N_INACT_PACKED_SLOT}; state has {n_tracers} slots.")
+        if scheme_name == "icon_cloudice" and n_tracers < min_tracer_slots(scheme_name):
+            raise ValueError(f"{scheme_name!r} requires q_v, q_c, q_r, q_i and q_s; "
+                             f"state has {n_tracers} slots.")
         require_thompson_tracers(scheme_name, n_tracers, scheme_config)
 
         dims_3d = ("face", "x", "y", "level")
@@ -1275,12 +1291,15 @@ def _make_nonhydrostatic_microphysics(
                 scheme_config, _ml_model_cache[0],
             )
         else:
+            nuclei_kw = (_packed_ice_nuclei_kwargs(
+                grid, state.w.data, tracers, ncol, nlev) if ice_nuclei else {})
             micro_out = micro_fn(
                 T_col, q_v_col, hydrometeors,
                 p_full_col, p_half, rho_col, dz, dt, scheme_config,
                 **sundqvist_lane_kwargs(scheme_name, grid, ncol, n_tracers > 3),
                 **thompson_lane_kwargs(scheme_name, lambda: half_level_w_to_full(
                     state.w.data, ncol, nlev)),
+                **nuclei_kw,
             )
 
         # Convert dT/dt -> dtheta'/dt using local Exner (T = theta * exner).
@@ -1297,6 +1316,9 @@ def _make_nonhydrostatic_microphysics(
             number_per_volume_to_per_mass(micro_out.dN_r_dt, rho_col),
             micro_out.dN_i_dt,
         ]
+        if ice_nuclei:
+            dtracers = dtracers.at[..., N_INACT_PACKED_SLOT].set(
+                micro_out.dn_inact_dt.reshape(shape_3d))
         for idx, field in enumerate(tend_fields):
             if n_tracers > idx:
                 dtracers = dtracers.at[..., idx].set(field.reshape(shape_3d))
@@ -1344,7 +1366,7 @@ _PLANE_MIN_TRACER_SLOTS = {
     "ml_emulator": 9,       # generic full layout
     "ifs_cloudsc": 10,      # full nine + cloud_fraction_ifs (q_g, N_* zero)
     "icon_graupel": 6,      # q_{v,c,r,i,s,g}; writes no number (vote V42 Q10)
-    "icon_cloudice2mom": 10,  # includes N_i at 8 and activated ice nuclei at 9
+    "icon_cloudice2mom": N_INACT_PACKED_SLOT + 1,  # includes N_i and activated ice nuclei
     "icon_cloudice": 5,     # q_{v,c,r,i,s}
     "icon_aes_graupel": 6,  # q_{v,c,r,i,s,g}; writes no number
     "none": 0,              # no-op
@@ -1378,6 +1400,7 @@ def _make_plane_microphysics(
             "inside ice, slot 3) and the rime VOLUME in slot 5, but the plane "
             "(LES/CRM) cores count slots 1-5 as condensate mass "
             "(condensate_mass_slots is not yet threaded into them).")
+    ice_nuclei = scheme_name in N_INACT_SCHEMES
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
     _min_slots = _min_tracer_slots_for_config(scheme_name, scheme_config)
@@ -1417,7 +1440,8 @@ def _make_plane_microphysics(
         if n_tracers < _min_slots:
             raise ValueError(
                 f"microphysics scheme {scheme_name!r} writes up to "
-                f"{_min_slots} tracer-slot tendencies (slot layout: "
+                f"{_min_slots} tracer-slot tendencies"
+                f"{' including n_inact' if ice_nuclei else ''} (slot layout: "
                 f"[0]=q_v, [1]=q_c, [2]=q_r, [3]=q_i, [4]=q_s, "
                 f"[5]=q_g, [6]=N_c, [7]=N_r, [8]=N_i), but state "
                 f"carries only {n_tracers} tracer slots. Allocate "
@@ -1491,7 +1515,7 @@ def _make_plane_microphysics(
             N_i=_get_tracer(8),
             # Slot [9] = prognostic snow number ⇒ double-moment snow; absent
             # (≤9 slots) ⇒ None ⇒ single-moment snow (Morrison falls back).
-            N_s=(_get_tracer(9) if n_tracers > 9 else None),
+            N_s=(_get_tracer(9) if n_tracers > 9 and not ice_nuclei else None),
             # Slot [10] = prognostic graupel number ⇒ double-moment graupel.
             N_g=(_get_tracer(10) if n_tracers > 10 else None),
         )
@@ -1509,12 +1533,15 @@ def _make_plane_microphysics(
                 scheme_config, _ml_model_cache[0],
             )
         else:
+            nuclei_kw = (_packed_ice_nuclei_kwargs(
+                grid, state.w.data, tracers, ncol, nlev) if ice_nuclei else {})
             micro_out = micro_fn(
                 T_col, q_v_col, hydrometeors,
                 p_full_col, p_half, rho_col, dz, dt, scheme_config,
                 **sundqvist_lane_kwargs(scheme_name, grid, ncol, n_tracers > 3),
                 **thompson_lane_kwargs(scheme_name, lambda: half_level_w_to_full(
                     state.w.data, ncol, nlev)),
+                **nuclei_kw,
             )
 
         dT_dt = micro_out.dT_dt.reshape(shape_3d)
@@ -1533,6 +1560,9 @@ def _make_plane_microphysics(
             # Slot [10] = graupel-number tendency (double-moment graupel).
             micro_out.dN_g_dt,
         ]
+        if ice_nuclei:
+            dtracers = dtracers.at[..., N_INACT_PACKED_SLOT].set(
+                micro_out.dn_inact_dt.reshape(shape_3d))
         for idx, field in enumerate(tend_fields):
             if field is not None and n_tracers > idx:
                 dtracers = dtracers.at[..., idx].set(field.reshape(shape_3d))
@@ -1598,6 +1628,7 @@ def _make_mpas_nh_microphysics(
     scheme_name, micro_fn, scheme_config = _get_microphysics_fn(
         microphysics_config
     )
+    ice_nuclei = scheme_name in N_INACT_SCHEMES
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
     _min_slots = _min_tracer_slots_for_config(scheme_name, scheme_config)
@@ -1639,7 +1670,8 @@ def _make_mpas_nh_microphysics(
         if n_tracers < _min_slots:
             raise ValueError(
                 f"microphysics scheme {scheme_name!r} writes up to "
-                f"{_min_slots} tracer-slot tendencies (slot layout: "
+                f"{_min_slots} tracer-slot tendencies"
+                f"{' including n_inact' if ice_nuclei else ''} (slot layout: "
                 f"[0]=q_v, [1]=q_c, [2]=q_r, [3]=q_i, [4]=q_s, "
                 f"[5]=q_g, [6]=N_c, [7]=N_r, [8]=N_i), but MPAS NH "
                 f"state carries only {n_tracers} tracer slots. "
@@ -1724,12 +1756,15 @@ def _make_mpas_nh_microphysics(
                 scheme_config, _ml_model_cache[0],
             )
         else:
+            nuclei_kw = (_packed_ice_nuclei_kwargs(
+                mesh, state.w.data, tracers, ncol, nlev) if ice_nuclei else {})
             micro_out = micro_fn(
                 T_col, q_v_col, hydrometeors,
                 p_full_col, p_half, rho_col, dz, dt, scheme_config,
                 **sundqvist_lane_kwargs(scheme_name, mesh, ncol, n_tracers > 3),
                 **thompson_lane_kwargs(scheme_name, lambda: half_level_w_to_full(
                     state.w.data, ncol, nlev)),
+                **nuclei_kw,
             )
 
         dT_dt = micro_out.dT_dt
@@ -1743,6 +1778,9 @@ def _make_mpas_nh_microphysics(
             number_per_volume_to_per_mass(micro_out.dN_r_dt, rho_col),
             micro_out.dN_i_dt,
         ]
+        if ice_nuclei:
+            dtracers = dtracers.at[..., N_INACT_PACKED_SLOT].set(
+                micro_out.dn_inact_dt.reshape(shape_cell_3d))
         for idx, field in enumerate(tend_fields):
             if n_tracers > idx:
                 dtracers = dtracers.at[..., idx].set(field)
@@ -1800,6 +1838,7 @@ def _make_spectral_pe_microphysics(
     tendencies to its own advective tendencies during the SSP-RK stages.
     """
     scheme_name, micro_fn, scheme_config = _get_microphysics_fn(microphysics_config)
+    ice_nuclei = scheme_name in N_INACT_SCHEMES
     _sundqvist = scheme_name == "sundqvist"
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
@@ -1822,6 +1861,9 @@ def _make_spectral_pe_microphysics(
         "N_r": "dN_r_dt",
         "N_i": "dN_i_dt",
     }
+
+    if ice_nuclei:
+        _TRACER_TEND_MAP[N_INACT_TRACER] = "dn_inact_dt"
 
     def physics_fn(state, grid, sigma_coord, grid_fields=None,
                    phys_state=None, return_sfc_precip=False):
@@ -1930,6 +1972,18 @@ def _make_spectral_pe_microphysics(
             )
         else:
             _kw = {}
+            if ice_nuclei:
+                needed = ("q_v", "q_c", "q_r", "q_i", "q_s", "N_i", N_INACT_TRACER)
+                missing = [name for name in needed if name not in (state.tracers or {})]
+                if missing:
+                    raise ValueError(f"{scheme_name!r} requires named tracers {missing}.")
+                nuclei = state.tracers[N_INACT_TRACER]
+                nuclei = nuclei.data if hasattr(nuclei, "data") else nuclei
+                _kw.update(
+                    w=_spectral_w(fields, p_s, sigma_coord, T_col, p_full_col,
+                                  q_v_col, ncol, nlev, scheme_name),
+                    tropicsmask=_ice_nuclei_tropics_mask(grid, ncol),
+                    n_inact=nuclei.reshape(ncol, nlev))
             if _incloud:
                 # Gaussian latitudes [rad] (n_lat,), broadcast to the
                 # (n_lat, n_lon) column order of T_col.

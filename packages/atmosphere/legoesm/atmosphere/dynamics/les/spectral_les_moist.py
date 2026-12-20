@@ -193,6 +193,12 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
     bottom-up) is read by ``thompson`` only, which refuses without it.
     """
     scheme_name, micro_fn, scheme_config = get_microphysics_fn(micro_config)
+    from legoesm.core.tracers import N_INACT_SCHEMES
+    if scheme_name in N_INACT_SCHEMES:
+        raise ValueError(
+            f"spectral LES microphysics: {scheme_name!r} needs a domain latitude "
+            "and an n_inact slot. This adapter has no latitude input or "
+            "activated-nuclei tracer layout.")
     if scheme_name == "ml_emulator":
         raise NotImplementedError(
             "spectral-LES microphysics adapter: 'ml_emulator' takes an extra "

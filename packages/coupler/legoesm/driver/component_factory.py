@@ -317,7 +317,7 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     "dycore.energy_fixer",
     # The five scheme selectors are pinned to 'none' by the specific guard.
     "radiation", "convection", "microphysics", "turbulence",
-    "gravity_wave_drag",
+    "gravity_wave_drag", "kessler_variant",
     # The ONLY physics this lane runs: the certified 3-pass Held-Suarez
     # step (apply_held_suarez_step, gated at 1.7645e-8 vs the Fortran
     # oracle), applied by _run_fv3_duo after each dynamics step.  Every

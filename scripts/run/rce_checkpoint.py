@@ -13,14 +13,20 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.tracers import N_INACT_PACKED_SLOT, N_INACT_TRACER
+
 _FIELDS = ("u", "v", "w", "theta_prime", "rho_prime", "phis", "tracers")
+_NUCLEI_SLOT_STAMP = f"tracer_slot_{N_INACT_PACKED_SLOT}"
 
 
-def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3) -> Path:
+def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
+         has_n_inact: bool = False) -> Path:
     """Write ``ckpt_<step>.npz`` (and prune to the most recent ``keep_last``)."""
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     arrays = {f: np.asarray(getattr(state, f).data) for f in _FIELDS}
+    if has_n_inact:
+        arrays[_NUCLEI_SLOT_STAMP] = N_INACT_TRACER
     path = ckpt_dir / f"ckpt_{step:09d}.npz"
     np.savez(path, step=step, t_s=t_s, **arrays)
     # prune
@@ -31,7 +37,7 @@ def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3) -> Path:
 
 
 def load(path, state, reset_condensate: bool = False,
-         seed_numbers: bool = False):
+         seed_numbers: bool = False, *, has_n_inact: bool = False):
     """Restore arrays from ``path`` onto ``state`` (a freshly-built template of the
     SAME shapes/dtype). Returns ``(state, step, t_s)``.
 
@@ -66,6 +72,13 @@ def load(path, state, reset_condensate: bool = False,
             # ones — a no-op for the schemes that ignore them.
             ckpt_tr = jnp.asarray(d[f], dtype=dtype)
             tmpl = getattr(state, f).data
+            # Slot 9 is scheme-specific. The stamp prevents snow number from
+            # becoming activated nuclei (and vice versa) on cross-scheme loads.
+            saved_nuclei = str(d.get(_NUCLEI_SLOT_STAMP, "")) == N_INACT_TRACER
+            if has_n_inact != saved_nuclei:
+                ckpt_tr = ckpt_tr[..., :N_INACT_PACKED_SLOT]
+            if has_n_inact:
+                tmpl = tmpl.at[..., N_INACT_PACKED_SLOT].set(0)
             if reset_condensate:
                 # keep only q_v (slot 0); drop all hydrometeor mass/number.
                 ckpt_tr = ckpt_tr[..., :1]

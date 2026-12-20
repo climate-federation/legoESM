@@ -329,7 +329,7 @@ def _microphysics_substepped_forward_euler(
         # sees: WRF Thompson reads it (vote U13a)
         kw = {}
         if getattr(microphysics_fn, "_wants_phys_state_ro", False):
-            kw["phys_state"] = _with_prescribed_w(phys_state, forcing, t, state)
+            kw["phys_state"] = with_prescribed_w(phys_state, forcing, t, state)
 
         def substep(carry, _i):
             sub_state, base_tend = carry
@@ -348,7 +348,7 @@ def _microphysics_substepped_forward_euler(
     return step
 
 
-def _with_prescribed_w(phys_state, forcing, t, state):
+def with_prescribed_w(phys_state, forcing, t, state):
     """``phys_state`` carrying the SCM's prescribed large-scale w (WRF
     Tiedtke's omega / Thompson's w source: the column has no divergence
     operator); ``None`` stays ``None``."""
@@ -443,7 +443,7 @@ def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = Non
             if _ftr is not None and "q_v" in _ftr:
                 _dq_dyn = _ftr["q_v"].data
         if phys_state is not None:
-            phys_state = _with_prescribed_w(
+            phys_state = with_prescribed_w(
                 phys_state._replace(dyn_tendency_T=_dT_dyn,
                                     dyn_tendency_qv=_dq_dyn),
                 forcing, t, state)

@@ -1888,7 +1888,8 @@ class PhysicsPipeline:
                 if self._needs_n_inact:
                     raise ValueError(
                         "The compiled physics pipeline cannot carry the named n_inact "
-                        "tracer. Use the native hydrostatic MPAS physics loop.")
+                        "tracer. Use the hydrostatic MPAS column loop or standalone "
+                        "pure-sigma spectral physics.")
                 if isinstance(self.micro_config, ThompsonConfig):
                     # the column bridges' full-registry refusal (vote W1a/Y2a)
                     require_thompson_tracers("thompson", [
@@ -5858,6 +5859,9 @@ def _resolve_physics_parameterization(config, nlev: int):
         raise ValueError(
             "physics_parameterization='ml' requires turbulence='louis'",
         )
+    if getattr(config, "kessler_variant", "escomp") == "icon":
+        raise ValueError(
+            "physics_parameterization='ml' has no ICON Kessler model.")
     microphysics_scheme = getattr(config, 'microphysics', 'none')
     if microphysics_scheme not in ("none", "kessler", "sundqvist"):
         raise ValueError(
