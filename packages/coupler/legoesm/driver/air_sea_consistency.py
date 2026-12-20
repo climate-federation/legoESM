@@ -156,8 +156,8 @@ def validate_air_sea_consistency(atm_config, coupler_config) -> None:
     from legoesm.coupler.config import CouplerConfig
 
     if getattr(atm_config, "turbulence", None) == "icon_vdiff":
-        from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
-        raise ValueError(f"{ICON_VDIFF_LANE_MESSAGE}; coupled runs are unsupported")
+        raise ValueError("icon_vdiff: coupled surface handback exports fluxes "
+                         "without tile exchange conductances and skin state")
 
     if getattr(atm_config, "surface_bulk_scheme", None) == "none":
         # The coupler ocean tile always runs its own bulk law, so an

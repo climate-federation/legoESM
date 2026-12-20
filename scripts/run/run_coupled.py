@@ -1175,8 +1175,8 @@ def main(argv=None, *, build_only=False):
 
     args = parser.parse_args(argv)
     if args.turbulence == "icon_vdiff":
-        from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
-        raise ValueError(f"{ICON_VDIFF_LANE_MESSAGE}; coupled runs are unsupported")
+        raise ValueError("icon_vdiff: coupled surface handback exports fluxes "
+                         "without tile exchange conductances and skin state")
     ignored = [d for d in main_only if getattr(args, d) != base_defaults[d]]
     if ignored:
         raise SystemExit(

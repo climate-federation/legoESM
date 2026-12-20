@@ -2162,7 +2162,9 @@ def _make_spectral_pe_combined(
         _turb_sn, _, _turb_sc = get_turbulence_fn(config.turbulence)
         _turb_field = turbulence_carry_field(_turb_sn, _turb_sc)
         tagged_fns.append((
-            make_turbulence_physics(config.turbulence, "spectral_pe", _dt_sub),
+            make_turbulence_physics(
+                config.turbulence, "spectral_pe", _dt_sub,
+                cloud_config=config.radiation.cloud_config),
             True,
             _turb_field,
         ))

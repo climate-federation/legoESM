@@ -198,7 +198,7 @@ class IconVdiffLaneConfig(NamedTuple):
     surface: SurfaceLayerConfig = SurfaceLayerConfig()
 
 
-ICON_VDIFF_LANE_MESSAGE = "icon_vdiff requires single-rank hydrostatic MPAS/Voronoi AMIP"
+ICON_VDIFF_CHECKPOINT_KEY = "physstate_icon_vdiff_state"
 
 
 def check_icon_vdiff_carry(carry, ncol, nlev):
@@ -853,9 +853,10 @@ def vdiff_tendencies(column, heat, tte, thvar, rhs, dt, km_tile, fraction,
     def accumulate(total, value):
         return total + value, None
 
+    dissipation_rate = dissipation * column.mass * inv_dt
     kinetic_dissipation, _ = jax.lax.scan(
-        accumulate, jnp.zeros_like(u[..., 0]),
-        jnp.moveaxis(dissipation * column.mass * inv_dt, -1, 0),
+        accumulate, jnp.zeros_like(dissipation_rate[..., 0]),
+        jnp.moveaxis(dissipation_rate, -1, 0),
     )
     heat_new = vdiff_new_time_value(rhs[..., _HEAT], heat, scaled=True)
     enthalpy = heat_new + dissipation - column.geopotential
@@ -880,8 +881,10 @@ def vdiff_tendencies(column, heat, tte, thvar, rhs, dt, km_tile, fraction,
         roughness_tile = jnp.where(jnp.arange(roughness_tile.shape[-1]) == idx_water,
                                    ocean_roughness[..., None], roughness_tile)
 
+    area_roughness = fraction * roughness_tile
     roughness, _ = jax.lax.scan(
-        accumulate, jnp.zeros_like(u[..., 0]), jnp.moveaxis(fraction * roughness_tile, -1, 0),
+        accumulate, jnp.zeros_like(area_roughness[..., 0]),
+        jnp.moveaxis(area_roughness, -1, 0),
     )
     updated_tte = _append_level(
         vdiff_new_time_value(rhs[..., :-1, _TTE], tte[..., :-1], scaled=True), tte[..., -1],
@@ -925,6 +928,18 @@ class IconVdiffTiles(NamedTuple):
     heat: jax.Array
 
 
+def icon_vdiff_tiles(specs, T_low, q_low, rho_low):
+    """Pack the host's (fraction, skin T, skin q, exchange) surface tiles."""
+    fraction, temperature, humidity, momentum, heat, roughness = (
+        jnp.stack(values, axis=-1) for values in zip(*(
+            (f, jnp.where(f > 0, ts, T_low), jnp.where(f > 0, qs, q_low),
+             jnp.where(f > 0, rho_low * km, 0.0),
+             jnp.where(f > 0, rho_low * kh, 0.0),
+             jnp.where(f > 0, z0, 0.0))
+            for f, ts, qs, (km, kh, z0) in specs)))
+    return IconVdiffTiles(fraction, temperature, humidity, roughness, momentum, heat)
+
+
 def icon_vdiff_turbulence(
     u, v, T, q_v, carry, p_full, p_half, z_full, z_half, T_sfc, dt, config,
     *, surface_flux, tiles, q_c, q_i, phis, coriolis, lat, cloud_config=None,
@@ -936,6 +951,9 @@ def icon_vdiff_turbulence(
     Bottom km and kh are tile area means. kte uses km and kth uses kh.
     The host PBL height is diagnostic and does not drive the closure.
     """
+    check_icon_vdiff_carry(carry, *T.shape)
+    if q_v is None or q_c is None:
+        raise ValueError("icon_vdiff requires host q_v and q_c tracers")
     cfg = config.kernel
     tau_x, tau_y, sh, lh, ustar = surface_flux
     evap = surface_moisture_flux(config.surface, lh, T_sfc)

@@ -156,7 +156,7 @@ def _mock_step_unified_rad_counting(*args, **kwargs):
 # carries — skipped by the field-by-field equivalence comparisons below.
 _OPTIONAL_CARRY_FIELDS = (
     "q_i", "q_s", "q_g", "N_c", "N_r", "N_i",
-    "tke", "qke", "gwd_spectrum", "cloud_fraction", "land_ml", "w_land", "snow",
+    "tke", "qke", "gwd_spectrum", "icon_vdiff_state", "icon_vdiff_land", "cloud_fraction", "land_ml", "w_land", "snow",
     "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
     "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
     "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev", "zm_pblh_prev",
@@ -785,7 +785,7 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
         # carries by keyword, mirroring _single_step.
         _phys_carry_in = {
             k: getattr(carry, k)
-            for k in ("tke", "qke", "gwd_spectrum")
+            for k in ("tke", "qke", "gwd_spectrum", "icon_vdiff_state", "icon_vdiff_land")
             if getattr(carry, k) is not None
         }
         phys_out, held_new, _T_land_ref = step_unified(
@@ -911,6 +911,8 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
             qke=(None if carry.qke is None
                  else (phys_out.qke if phys_out.qke is not None
                        else carry.qke)),
+            icon_vdiff_state=phys_out.icon_vdiff_state,
+            icon_vdiff_land=phys_out.icon_vdiff_land,
             gwd_spectrum=(None if carry.gwd_spectrum is None
                           else (phys_out.gwd_spectrum
                                 if phys_out.gwd_spectrum is not None

@@ -698,7 +698,8 @@ def _single_tile_flux(
     config: SurfaceLayerConfig,
     z_ref=None,
     t_bot=None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    return_exchange=False,
+) -> tuple[jax.Array, ...]:
     """Single-tile surface flux with correct fixed-roughness MOST routing.
 
     Like :func:`compute_surface_fluxes`, but routes the fixed-roughness
@@ -716,6 +717,7 @@ def _single_tile_flux(
             z_bot=(config.z_ref if z_ref is None else z_ref),
             variant="cesm", t_bot=t_bot,
             zeta_cap_width=config.most_zeta_cap_width,
+            return_exchange=return_exchange,
         )
     if config.bulk_scheme in ("most", "coare3", "large_yeager"):
         return compute_most_fluxes(
@@ -732,6 +734,7 @@ def _single_tile_flux(
             stable_beta=config.most_stable_beta,
             z0h_z0_ratio=config.z0h_z0_ratio,
             **surface_flux_widths(config),
+            return_exchange=return_exchange,
         )
 
     # Constant neutral coefficients.
@@ -741,7 +744,11 @@ def _single_tile_flux(
         u, v, T, q_v, T_sfc, q_sfc, rho, wind_speed,
         config.Cd_neutral, config.Ch_neutral,
     )
-    return tau_x, tau_y, shflx, lhflx, ustar
+    flux = tau_x, tau_y, shflx, lhflx, ustar
+    if return_exchange:
+        return (*flux, config.Cd_neutral * wind_speed, config.Ch_neutral * wind_speed,
+                config.z0)
+    return flux
 
 
 def compute_tiled_surface_fluxes(
@@ -756,6 +763,8 @@ def compute_tiled_surface_fluxes(
     config_land: SurfaceLayerConfig,
     z_low=None,
     return_water: bool = False,
+    return_exchange: bool = False,
+    native_land_exchange=None,
 ):
     """Area-weighted (mosaic) surface fluxes over ocean / ice / land tiles.
 
@@ -794,6 +803,8 @@ def compute_tiled_surface_fluxes(
         heat fluxes [W/m^2] (positive upward), and friction velocity
         [m/s], each shape ``(ncol,)``.
     """
+    if return_exchange and not return_water:
+        raise ValueError("tiled surface exchange requires return_water=True")
     # Each tile HAS a real surface temperature, so the reference-height
     # correction applies here exactly as on the single-surface path: when the
     # caller supplies the lowest level's height above ground, the air is
@@ -813,14 +824,23 @@ def compute_tiled_surface_fluxes(
                 or not getattr(cfg, "z_ref_model_level", False)
                 or cfg.bulk_scheme not in _STABILITY_SCHEMES):
             return _single_tile_flux(u, v, T, q_v, T_sfc_tile, q_sfc_tile,
-                                     rho, cfg, t_bot=T)
+                                     rho, cfg, t_bot=T, return_exchange=return_exchange)
         return _single_tile_flux(
             u, v, T + (constants.g / constants.c_pd) * z_low, q_v,
-            T_sfc_tile, q_sfc_tile, rho, cfg, z_ref=z_low, t_bot=T)
+            T_sfc_tile, q_sfc_tile, rho, cfg, z_ref=z_low, t_bot=T,
+            return_exchange=return_exchange)
 
     f_ocean = _tile(tiles.T_ocean, tiles.q_sfc_ocean, config_ocean)
     f_ice = _tile(tiles.T_ice, tiles.q_sfc_ice, config_ice)
     f_land = _tile(tiles.T_land, tiles.q_sfc_land, config_land)
+    native_evap = None
+    if native_land_exchange is not None:
+        # Native land heat and water already drove the land budget. Its
+        # conductances are in mass units from the density at that solve.
+        sh, lh, native_evap, km, kh = native_land_exchange
+        f_land = (*f_land[:2], sh, lh, f_land[4],
+                  jnp.where(kh > 0, km / rho, f_land[5]),
+                  jnp.where(kh > 0, kh / rho, f_land[6]), f_land[7])
 
     def _blend(idx: int) -> jax.Array:
         return (
@@ -852,7 +872,17 @@ def compute_tiled_surface_fluxes(
     # information; the coupled lane's sea-ice model charges L_s itself and
     # hands its water down the coupler's evaporation channel instead.
     from legoesm.thermo import charged_latent_heat as _L
+    land_water = (tiles.frac_land * f_land[3] / _L(config_land.bulk_scheme, tiles.T_land)
+                  if native_evap is None else tiles.frac_land * native_evap)
     water = (tiles.frac_ocean * f_ocean[3] / _L(config_ocean.bulk_scheme, tiles.T_ocean)
              + tiles.frac_ice * f_ice[3] / _L(config_ice.bulk_scheme, tiles.T_ice)
-             + tiles.frac_land * f_land[3] / _L(config_land.bulk_scheme, tiles.T_land))
-    return (tau_x, tau_y, shflx, lhflx, ustar), water
+             + land_water)
+    flux = (tau_x, tau_y, shflx, lhflx, ustar)
+    if return_exchange:
+        specs = (
+            (tiles.frac_ocean, tiles.T_ocean, tiles.q_sfc_ocean, f_ocean[-3:]),
+            (tiles.frac_ice, tiles.T_ice, tiles.q_sfc_ice, f_ice[-3:]),
+            (tiles.frac_land, tiles.T_land, tiles.q_sfc_land, f_land[-3:]),
+        )
+        return flux, water, specs
+    return flux, water

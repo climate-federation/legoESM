@@ -96,8 +96,7 @@ def test_inactive_placeholder_is_bitwise_inert(mpas_column, scheme):
         assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
     for a, b in zip(jax.tree.leaves(carry_before[:-1]), jax.tree.leaves(carry_after[:-1]), strict=True):
         assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
-    assert carry_after.icon_vdiff_state.shape == (state.T.data.shape[0], 1, 1)
-    np.testing.assert_array_equal(carry_after.icon_vdiff_state, 0)
+    assert carry_after.icon_vdiff_state is None
 
 
 @pytest.mark.parametrize("scheme", ["constant", "most", "coare3", "large_yeager", "large_yeager_cesm"])
@@ -181,17 +180,14 @@ def test_checkpoint_missing_placeholder_and_malformed_fail(tmp_path):
             new.load_checkpoint(ckpt)
 
 
-@pytest.mark.parametrize("lane", ["hydrostatic", "nonhydrostatic", "spectral_pe", "scm"])
-def test_other_turbulence_factories_refuse(lane):
-    with pytest.raises(ValueError, match="single-rank hydrostatic MPAS"):
-        make_turbulence_physics(TurbulenceConfig(scheme="icon_vdiff"), lane)
+def test_cd_grid_nonhydrostatic_factory_refuses():
+    with pytest.raises(ValueError, match="CD-grid drops PhysicsState"):
+        make_turbulence_physics(TurbulenceConfig(scheme="icon_vdiff"), "nonhydrostatic")
 
 
-def test_distributed_and_coupled_refuse():
+def test_coupled_flux_only_handback_refuses():
     from scripts.run.run_coupled import main
 
-    with pytest.raises(ValueError, match="single-rank hydrostatic MPAS"):
-        _experiment()._replace(distributed=True).validate_strict()
     with pytest.raises(ValueError, match="coupled"):
         main(["--turbulence", "icon_vdiff", "--minimal-physics"], build_only=True)
 
@@ -263,7 +259,7 @@ def test_native_land_ice_and_water_conductances_reach_column(mpas_column, monkey
     def record_bulk(u, v, T, q, T_sfc, q_sfc, rho, bulk_config, z, **kwargs):
         out = bulk(u, v, T, q, T_sfc, q_sfc, rho, bulk_config, z, **kwargs)
         observed.setdefault(bulk_config.bulk_scheme, []).append(
-            (rho * out[-3], rho * out[-2]))
+            (rho * out[-3], rho * out[-2], out[2]))
         return out
 
     monkeypatch.setattr(icon_vdiff, "vdiff_down", record_column)
@@ -272,10 +268,10 @@ def test_native_land_ice_and_water_conductances_reach_column(mpas_column, monkey
     surface = observed["surface"]
     ice_exchange, water_exchange = observed["constant"]
     glacier_kh = observed["most"][0][1]
-    weights = jnp.stack(((1 - land) * ice, (1 - land) * (1 - ice), land), axis=-1)
-    land_kh = (1 - glacier) * land_kh + glacier * glacier_kh
-    expected_kh = jnp.stack((ice_exchange[1], water_exchange[1], land_kh), axis=-1)
-    expected_km = jnp.stack((ice_exchange[0], water_exchange[0], land_km), axis=-1)
+    weights = jnp.stack(((1 - land) * ice, (1 - land) * (1 - ice),
+                         land * (1 - glacier), land * glacier), axis=-1)
+    expected_kh = jnp.stack((ice_exchange[1], water_exchange[1], land_kh, glacier_kh), axis=-1)
+    expected_km = jnp.stack((ice_exchange[0], water_exchange[0], land_km, land_km), axis=-1)
     np.testing.assert_allclose(surface.kh_tile * surface.factor[:, None], expected_kh, rtol=1e-14)
     np.testing.assert_allclose(surface.km * surface.factor,
                                jnp.sum(weights * expected_km, axis=-1), rtol=1e-14)
@@ -283,6 +279,10 @@ def test_native_land_ice_and_water_conductances_reach_column(mpas_column, monkey
                                jnp.sum(weights * expected_kh, axis=-1), rtol=1e-14)
     np.testing.assert_array_equal(surface.km, surface.kte)
     column = observed["column"]
+    expected_sh = ((1 - land) * (ice * ice_exchange[2] + (1 - ice) * water_exchange[2])
+                   + land * ((1 - glacier) * forcing["shflx_land"]
+                             + glacier * observed["most"][0][2]))
+    np.testing.assert_allclose(tendency.shflx_sfc.data, expected_sh, rtol=1e-14)
     np.testing.assert_allclose(
         jnp.sum(column.mass * tendency.tracer_tendencies["q_v"].data, axis=-1),
         tendency.evap_sfc.data, rtol=1e-12, atol=1e-14)

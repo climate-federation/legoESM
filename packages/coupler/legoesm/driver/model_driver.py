@@ -18,6 +18,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.atmosphere.physics.turbulence.icon_vdiff import (
+    ICON_VDIFF_CHECKPOINT_KEY,
+    check_icon_vdiff_carry,
+)
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.thermo import saturation_mixing_ratio
@@ -3616,9 +3620,6 @@ class ModelDriver:
         # This is the canonical single entry point — handles everything before
         # any JAX array creation.
         self._bootstrap_runtime()
-        if self.config.turbulence == "icon_vdiff" and jax.process_count() != 1:
-            from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
-            raise ValueError(ICON_VDIFF_LANE_MESSAGE)
         self._resolve_ice_skin()
         self._resolve_ocean_flux_surface()
         # Collective, so it runs before the first step where ranks diverge.
@@ -5289,7 +5290,8 @@ class ModelDriver:
         # MPAS uses this pipeline for surface/forcing setup and builds its
         # time-stepping physics in _run_column.
         column_auxiliary = ({"column_auxiliary": True}
-                            if self.config.turbulence == "icon_vdiff" else {})
+                            if (self.config.turbulence == "icon_vdiff"
+                                and self.config.column_loop_lane) else {})
         self.physics = build_physics_pipeline(
             self.grid, self.sigma, self.config,
             spacing_grid=self._coeff_grid(), **column_auxiliary)
@@ -9170,10 +9172,8 @@ class ModelDriver:
         # cannot serialise it.  Write the coefficient arrays directly
         # (npz handles complex128 natively) under the absolute-day
         # filename the restart chain globs (MPAS convention).  The
-        # spectral loop refuses stateful physics and holds no
-        # held-radiation carry, so this payload is complete for
-        # bit-exact continuation.  Single-process only (spectral
-        # transforms are global; the path is never MPI-sharded).
+        # Spectral transforms are global, so this path is single-process.
+        # An active ICON run also writes the evolving physics state.
         if self.config.dycore.discretization in SPECTRAL_LANE_DISCRETIZATIONS:
             ckpt_path = (self._output_dir
                          / f"checkpoint_day_{int(round(day)):04d}.npz")
@@ -9193,6 +9193,32 @@ class ModelDriver:
                 _save["number_convention"] = np.asarray("per_mass")
                 for _k in s.tracers:
                     _save[f"trc_{_k}"] = np.asarray(s.tracers[_k].data)
+            if self.config.turbulence == "icon_vdiff":
+                carry = self._checkpoint_icon_vdiff(
+                    self._carry_aux, self.grid.grid_n_columns, self.sigma.n_levels)
+                _save[ICON_VDIFF_CHECKPOINT_KEY] = np.asarray(carry)
+                _save["icon_spectral_dt"] = np.asarray(float(self.config.dycore.dt))
+                _save["icon_spectral_integrator"] = np.asarray(self.model.config.time_integrator)
+                _save.update({k: np.asarray(v) for k, v in self._carry_aux.items()
+                              if k.startswith("physstate_") and k != ICON_VDIFF_CHECKPOINT_KEY})
+                for scheme in ("convection", "microphysics", "radiation", "gravity_wave_drag"):
+                    _save["physstate_meta_" + scheme] = np.asarray(getattr(self.config, scheme))
+                if self.model.config.time_integrator.lower() in ("leapfrog", "leapfrog_si"):
+                    for prefix, history in (
+                        ("icon_lf_prev_", self.model._state_prev),
+                        ("icon_lf_tend_", self.model._prev_phys_tend),
+                    ):
+                        if history is None:
+                            raise ValueError("icon_vdiff spectral restart needs completed leapfrog history")
+                        for name in ("vor_hat", "div_hat", "T_hat", "lnps_hat", "phis_hat"):
+                            _save[prefix + name] = np.asarray(getattr(history, name).data)
+                        for name, tracer in (history.tracers or {}).items():
+                            _save[prefix + "trc_" + name] = np.asarray(tracer.data)
+                    precip = self.model._prev_sfc_precip
+                    if precip is not None:
+                        for name, value in zip(("total", "frozen"), precip):
+                            if value is not None:
+                                _save["icon_lf_precip_" + name] = np.asarray(value)
             # #1310: persist the anchored mass-fixer target.  With
             # ``fix_mass + anchor_mass_to_initial`` the spectral model snapshots
             # ``_target_mass`` from the FIRST state it sees; on restart a fresh
@@ -9213,10 +9239,9 @@ class ModelDriver:
             # mass-fixer anchor (target_mass) are the full checkpoint for the
             # self-starting integrators (ssp_rk3/34/54 — the spectral default).
             # The opt-in ``leapfrog_si`` path additionally holds 3-time-level
-            # history (``_state_prev``/``_prev_phys_tend``) that is NOT
-            # persisted here, so a leapfrog_si resume re-bootstraps via the
-            # forward-Euler startup branch and is NOT bitwise (a separate,
-            # pre-existing gap; checkpointing that history is the follow-up).
+            # history (``_state_prev``/``_prev_phys_tend``). ICON runs save
+            # it above. Other leapfrog_si runs retain the existing
+            # forward-Euler startup on resume.
             if self.config.dycore.discretization == "speedy":
                 # SPEEDY leapfrog history: the filtered n-1 level and both
                 # spectral tracer masses (the conserved tracer prognostic),
@@ -9341,7 +9366,7 @@ class ModelDriver:
                                   or _ct.is_stochastic)
                 if (isinstance(self._carry_aux, dict)
                         and (any(k in self._carry_aux
-                                 for k in ("tke", "qke", "gwd_spectrum",
+                                 for k in ("tke", "qke", "gwd_spectrum", ICON_VDIFF_CHECKPOINT_KEY,
                                            "tiedtke_turb_dq_v_prev",
                                            "sundqvist_zc_T_prev", "zm_pblh_prev"))
                              or (_conv_is_carry
@@ -9349,7 +9374,7 @@ class ModelDriver:
                     raise ValueError(
                         "Lat-lon MPI checkpointing does not yet gather the "
                         "rank-local stateful-physics carries "
-                        "(tke/qke/gwd_spectrum/conv_prog) into the global "
+                        "(including icon_vdiff_state) into the global "
                         "checkpoint — a restart would corrupt the "
                         "prognostic physics memory (issue #405/#413). Use "
                         "the per-rank distributed checkpoint format or run "
@@ -9504,7 +9529,7 @@ class ModelDriver:
             backend == "zarr"
             and isinstance(self._carry_aux, dict)
             and (any(k in self._carry_aux
-                     for k in ("tke", "qke", "gwd_spectrum",
+                     for k in ("tke", "qke", "gwd_spectrum", ICON_VDIFF_CHECKPOINT_KEY,
                                "tiedtke_turb_dq_v_prev",
                                            "sundqvist_zc_T_prev", "zm_pblh_prev"))
                  or (_conv_is_carry and "conv_prog" in self._carry_aux))
@@ -9770,6 +9795,16 @@ class ModelDriver:
             lambda: restart_version_drift(path, [path.parent]),
             f"checkpoint {path}")
 
+    def _checkpoint_icon_vdiff(self, payload, ncol, nlev):
+        """D5 requires the evolved carry on every active restart."""
+        if self.config.turbulence != "icon_vdiff":
+            return None
+        carry = payload.get(ICON_VDIFF_CHECKPOINT_KEY)
+        check_icon_vdiff_carry(carry, ncol, nlev)
+        if not np.isfinite(np.asarray(carry)).all():
+            raise ValueError("Checkpoint icon_vdiff_state contains non-finite values")
+        return jnp.asarray(carry)
+
     def load_checkpoint(self, path: str | Path) -> tuple[int, float]:
         """Load state from a checkpoint using unified restart API.
 
@@ -9805,13 +9840,11 @@ class ModelDriver:
             from legoesm.core.state import HydrostaticState
             from legoesm.core.field import Field
             d = np.load(path)
-            _icon_key = "physstate_icon_vdiff_state"
-            if self.config.turbulence == "icon_vdiff":
-                from legoesm.atmosphere.physics.turbulence.icon_vdiff import check_icon_vdiff_carry
-                _icon_carry = d[_icon_key] if _icon_key in d.files else None
-                check_icon_vdiff_carry(_icon_carry, *self.state.T.data.shape)
-                if not np.isfinite(_icon_carry).all():
-                    raise ValueError("Checkpoint icon_vdiff_state contains non-finite values")
+            _icon_key = ICON_VDIFF_CHECKPOINT_KEY
+            ncol, nlev = self.state.T.data.shape
+            if self._voronoi_layout is not None:
+                ncol = self._voronoi_layout.partition.nCells_global
+            self._checkpoint_icon_vdiff(d, ncol, nlev)
             _col = self._fv3_duo_column_model()
             if _col is not None:
                 # fv3_duo COLUMN lane (M5): the file must carry the duo
@@ -10511,6 +10544,51 @@ class ModelDriver:
                     # publishing the state: a refused checkpoint leaves the
                     # driver and the dycore on the same (old) level
                     self._restore_speedy_carry(d, _new_state)
+                icon_carry = self._checkpoint_icon_vdiff(
+                    d, self.grid.grid_n_columns, self.sigma.n_levels)
+                if icon_carry is not None:
+                    if float(d.get("icon_spectral_dt", np.nan)) != float(self.config.dycore.dt):
+                        raise ValueError("icon_vdiff spectral checkpoint timestep mismatch")
+                    if str(d.get("icon_spectral_integrator")) != self.model.config.time_integrator:
+                        raise ValueError("icon_vdiff spectral checkpoint integrator mismatch")
+                    for scheme in ("convection", "microphysics", "radiation", "gravity_wave_drag"):
+                        if str(d.get("physstate_meta_" + scheme)) != getattr(self.config, scheme):
+                            raise ValueError(f"icon_vdiff spectral checkpoint {scheme} mismatch")
+                if icon_carry is not None and self.model.config.time_integrator.lower() in (
+                        "leapfrog", "leapfrog_si"):
+                    history = []
+                    for prefix in ("icon_lf_prev_", "icon_lf_tend_"):
+                        payload = {k: d[k] for k in ("step", "day", "spectral_layout")}
+                        for k in ("tracer_names", "number_convention"):
+                            if k in d:
+                                payload[k] = d[k]
+                        payload.update({k[len(prefix):]: d[k]
+                                        for k in d.files if k.startswith(prefix)})
+                        try:
+                            level, _, _ = reconstruct_spectral_state_from_npz(
+                                payload, template=_new_state)
+                        except KeyError as exc:
+                            raise ValueError("Missing icon_vdiff spectral leapfrog history") from exc
+                        if not all(np.isfinite(np.asarray(x)).all()
+                                   for x in jax.tree.leaves(level)):
+                            raise ValueError("Non-finite icon_vdiff spectral leapfrog history")
+                        history.append(level)
+                    self.model._state_prev, self.model._prev_phys_tend = history
+                    if "icon_lf_precip_total" in d:
+                        self.model._prev_sfc_precip = tuple(
+                            None if "icon_lf_precip_" + name not in d
+                            else jax.numpy.asarray(d["icon_lf_precip_" + name])
+                            for name in ("total", "frozen"))
+                    else:
+                        self.model._prev_sfc_precip = None
+                self._carry_aux = {
+                    k: v for k, v in self._carry_aux.items() if not k.startswith("physstate_")
+                }
+                if icon_carry is not None:
+                    self._carry_aux.update({
+                        k: jax.numpy.asarray(d[k]) for k in d.files
+                        if k.startswith("physstate_") and not k.startswith("physstate_meta_")
+                    })
                 self.state = _new_state
                 # #1310: restore the anchored mass-fixer target so the resumed
                 # run pins to the SAME mass as the straight run (see the save
@@ -10545,6 +10623,10 @@ class ModelDriver:
                 # and the prognostic slab-land T_land) so a distributed
                 # restart is trajectory-exact rather than silently
                 # reinitializing them (#325 restart-safety).
+                _diag_aux = dict(_diag_aux or {})
+                if self.config.turbulence != "icon_vdiff":
+                    _diag_aux.pop(ICON_VDIFF_CHECKPOINT_KEY, None)
+                    _diag_aux.pop("icon_vdiff_land", None)
                 self._carry_aux = _diag_aux if _diag_aux else {}
                 # Restore evolved double-moment tracers persisted via carry_aux
                 # (per-rank distributed checkpoint is restart-exact for them).
@@ -10679,6 +10761,11 @@ class ModelDriver:
                     "issue #769). Run single-process for multilayer-land runs."
                 )
 
+            if self.config.turbulence == "icon_vdiff":
+                raise ValueError("Lat-lon MPI checkpointing does not scatter "
+                                 "rank-local icon_vdiff_state across bands")
+            if carry_aux:
+                carry_aux.pop(ICON_VDIFF_CHECKPOINT_KEY, None)
             self._scatter_global_state_to_bands(state_global, tracers_global)
             self._carry_aux = carry_aux if carry_aux else {}
             # The raise above means a lat-lon MPI restart never carries a
@@ -10745,6 +10832,14 @@ class ModelDriver:
             raise ValueError(
                 f"restart: {path.name} was written by a lat-lon run; an SFNO "
                 "run on the Gaussian grid cannot start from a lat-lon state")
+        carry_aux = dict(carry_aux or {})
+        icon_carry = self._checkpoint_icon_vdiff(
+            carry_aux, state.T.data.size // state.T.data.shape[-1], state.T.data.shape[-1])
+        if icon_carry is None:
+            carry_aux.pop(ICON_VDIFF_CHECKPOINT_KEY, None)
+            carry_aux.pop("icon_vdiff_land", None)
+        else:
+            carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_carry
         self.state = state
         self.q_v = q_v
         if q_c is not None:
@@ -14453,7 +14548,9 @@ class ModelDriver:
         # Phase 2b (#1312): traced per-cell beta_soil replaces the static
         # knob over land; the turbulence factory then needs f_land even when
         # the static knob is at its neutral 1.0.
+        _icon_vdiff = cfg.turbulence == "icon_vdiff"
         _land_beta_soil_on = bool(getattr(cfg, "land_beta_soil", False))
+        _native_land_fluxes = _land_beta_soil_on or (_icon_vdiff and cfg.use_multilayer_land)
         _land_lapse_K_m = (
             float(getattr(cfg, "land_lapse_K_per_km", 0.0)) * 1.0e-3)
         _f_land_cells = None
@@ -14781,7 +14878,7 @@ class ModelDriver:
                                 column_mesh=_column_mesh, need_rad=need_rad,
                                 f_land=(_f_land_cells
                                         if (_land_beta != 1.0
-                                            or _land_beta_soil_on
+                                            or _native_land_fluxes
                                             or _land_presc_on)
                                         else None),
                                 land_beta=_land_beta,
@@ -15521,7 +15618,6 @@ class ModelDriver:
         _land_beta_fn = None           # jitted land-state -> per-cell beta_soil
         _land_beta_cells = None        # (nCells,) traced beta of the last step
         _land_qsfc_cells = None        # (nCells,) land's solved q_sfc, last step
-        _icon_vdiff = cfg.turbulence == "icon_vdiff"
         _icon_land_exchange = None
         _land_shflx_cells = None       # (nCells,) land's own sensible flux
         _land_lhflx_cells = None       # (nCells,) land's own latent flux
@@ -16108,7 +16204,7 @@ class ModelDriver:
             # Same helper (land_tile_beta_soil) and thresholds the coupled
             # pipeline's land tile applies — one formula, one place.
             _land_beta_fn = None
-            if _land_beta_soil_on:
+            if _native_land_fluxes:
                 from legoesm.land.multilayer_land import land_tile_beta_soil
 
                 @jax.jit
@@ -18051,7 +18147,7 @@ class ModelDriver:
                     # into the turbulence factory: without the land fraction
                     # the consumer refuses the key, and adding it mid-run
                     # would change the forcing pytree and retrace.
-                    if _land_beta_soil_on:
+                    if _native_land_fluxes:
                         _land_qsfc_cells = _land_qsfc_step
                         _land_shflx_cells = _land_shflx_step
                         _land_lhflx_cells = _land_lhflx_step
@@ -18104,6 +18200,10 @@ class ModelDriver:
                              _land_taumag_cells, _land_taumag_valid,
                              _land_taumag_fresh,
                              _land_Trad_cells, _land_emis_cells))
+                        if _icon_land_exchange is not None:
+                            _icon_land_exchange = jnp.stack(_exchange_halo_cell_fields(
+                                self._voronoi_layout.halo_exchange, _icon_land_exchange.T),
+                                axis=-1)
                         self._land_T_skin_last = _land_T_skin
                         self._land_qsfc_last = _land_qsfc_step
                         if _land_taumag_cells is not None:
@@ -19312,7 +19412,8 @@ class ModelDriver:
                 self.model.config, "time_integrator", "ssp_rk3")).lower()
             _spectral_leapfrog = _spectral_integrator in (
                 "leapfrog", "leapfrog_si")
-            if not _spectral_leapfrog:
+            _icon_vdiff = cfg.turbulence == "icon_vdiff"
+            if not _spectral_leapfrog and not _icon_vdiff:
                 self._refuse_stateful_physics_unthreaded(cfg)
             from legoesm.driver.orbit import experiment_orbit
             _orbit_params = experiment_orbit(cfg)
@@ -19377,22 +19478,40 @@ class ModelDriver:
             # forcing_data positionally) stays the default for the ssp_rk3 /
             # diagnostic path — byte-identical there.
             _spectral_prognostic = (
-                _spectral_leapfrog
+                (_spectral_leapfrog or _icon_vdiff)
                 and getattr(_combined_fn, "_requires_phys_state", False))
             if _spectral_prognostic:
                 from legoesm.atmosphere.physics.physics_state import (
-                    init_physics_state,
+                    PHYSSTATE_INPUT_FIELDS, init_physics_state,
                 )
                 _ncol_sp = int(self.grid.n_lat) * int(self.grid.n_lon)
                 _nlev_sp = int(self.sigma.n_levels)
                 _spectral_phys_state = init_physics_state(
                     _ncol_sp, _nlev_sp, phys_cfg)
-                # NOTE (restart, codex): a fresh seed each RUN is correct, but
-                # the spectral checkpoint path does not yet persist/restore the
-                # ``physstate_*`` carry (unlike _run_column #413), so a RESTARTED
-                # prognostic-spectral run re-seeds and loses its physics memory.
-                # Fresh runs are correct; carry persistence is a follow-up.
+                if _icon_vdiff and (start_step > 0 or self._loaded_checkpoint_step_day is not None
+                                    or ICON_VDIFF_CHECKPOINT_KEY in self._carry_aux):
+                    self._checkpoint_icon_vdiff(self._carry_aux, _ncol_sp, _nlev_sp)
+                    restored = {}
+                    for name, seed in _spectral_phys_state._asdict().items():
+                        if seed is None or name in PHYSSTATE_INPUT_FIELDS:
+                            continue
+                        value = self._carry_aux.get("physstate_" + name)
+                        if (getattr(value, "shape", None) != seed.shape
+                                or value.dtype != seed.dtype
+                                or not np.isfinite(np.asarray(value)).all()):
+                            raise ValueError(f"Missing or malformed spectral PhysicsState.{name}")
+                        restored[name] = value
+                    _spectral_phys_state = _spectral_phys_state._replace(**restored)
                 _phys_fn_loop = _combined_fn
+                if _icon_vdiff and not _spectral_leapfrog:
+                    _eval_icon_physics = jax.jit(
+                        lambda state, ps, forcing: _combined_fn(
+                            state, self.grid, self.sigma, phys_state=ps,
+                            forcing=forcing, return_sfc_precip=True))
+
+                    def _held_icon_tendencies(state, grid, sigma, tendency,
+                                              return_sfc_precip=False):
+                        return tendency
                 logger.info(
                     "  #405: prognostic physics threaded on the spectral "
                     "leapfrog path (PhysicsState carry seeded + advanced "
@@ -19682,17 +19801,25 @@ class ModelDriver:
                     "sic": sic_step,
                     "insol": insol_step,
                 }
-            self.state = self.model.step(
-                self.state, DT,
-                physics_fn=_phys_fn_loop,
-                forcing_data=forcing_data,
-                phys_state=_spectral_phys_state,
-            )
-            # #405: capture the advanced prognostic carry for the next step
-            # (the model publishes it on ``_phys_state``; None on the stateless
-            # / ssp_rk3 path, where this is a byte-identical no-op).
-            if _spectral_prognostic:
-                _spectral_phys_state = self.model._phys_state
+            if _full_physics and _icon_vdiff and not _spectral_leapfrog:
+                tend, _spectral_phys_state, sfc_precip = _eval_icon_physics(
+                    self.state, _spectral_phys_state, forcing_data)
+                self.state = self.model.step(
+                    self.state, DT, physics_fn=_held_icon_tendencies,
+                    forcing_data=tend)
+                self.model._sfc_precip = sfc_precip
+            else:
+                self.state = self.model.step(
+                    self.state, DT, physics_fn=_phys_fn_loop,
+                    forcing_data=forcing_data, phys_state=_spectral_phys_state)
+                if _spectral_prognostic:
+                    _spectral_phys_state = self.model._phys_state
+            if _full_physics and _icon_vdiff:
+                self._carry_aux.update({
+                    f"physstate_{name}": value
+                    for name, value in _spectral_phys_state._asdict().items()
+                    if value is not None and name not in PHYSSTATE_INPUT_FIELDS
+                })
             if _full_physics:
                 _sp_acc_add(_sp_seg, self.model._sfc_precip)
                 _sp_acc_add(_sp_diag, self.model._sfc_precip)
@@ -20572,6 +20699,7 @@ class ModelDriver:
             T_land=ctx["T_land"], w_land=ctx["w_land"], snow=ctx.get("snow"),
             ice_T_skin=ctx["ice_T_skin"],
             tke=ctx["tke"], qke=ctx["qke"], gwd_spectrum=ctx["gwd_spectrum"],
+            icon_vdiff_state=ctx["icon_vdiff_state"], icon_vdiff_land=ctx["icon_vdiff_land"],
             **_dm,
         )
         if self._persistent_cgrid_active():
@@ -20680,6 +20808,8 @@ class ModelDriver:
                             self.tracers[_nm] = _v
                 self._carry_aux["held_sw_net_sfc"] = c_full.held_sw_net_sfc
                 self._carry_aux["held_lw_net_sfc"] = c_full.held_lw_net_sfc
+                if c_full.icon_vdiff_state is not None:
+                    self._carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = c_full.icon_vdiff_state
                 if c_full.ice_T_skin is not None:
                     self._carry_aux["ice_T_skin"] = c_full.ice_T_skin
                 self._carry_aux["seg_precip"] = segment_accum_to_rate(
@@ -21102,7 +21232,7 @@ class ModelDriver:
             gwd_carries_spectrum,
         )
         _gwd_prognostic = gwd_carries_spectrum(cfg.gravity_wave_drag)
-        tke = qke = gwd_spectrum = None
+        tke = qke = gwd_spectrum = icon_vdiff_state = icon_vdiff_land = None
         # CLUBB sub-grid cloud-fraction carry (marine-Sc albedo lever): diagnostic
         # CLUBB writes it out of the physics step; the NEXT radiation step reads
         # it.  None (default / feature-off) => step_unified gets None =>
@@ -21180,6 +21310,21 @@ class ModelDriver:
                 tke = _seed_carry("tke", _seed_ps.tke)
             elif _turb_traits.energy_field == "qke":
                 qke = _seed_carry("qke", _seed_ps.qke)
+            elif _turb_traits.energy_field == "icon_vdiff_state":
+                if restore_carry and (self._loaded_checkpoint_step_day is not None
+                                      or start_step > 0 or ICON_VDIFF_CHECKPOINT_KEY in _aux):
+                    self._checkpoint_icon_vdiff(_aux, conv_ncol, _nlev)
+                icon_vdiff_state = _seed_carry(
+                    ICON_VDIFF_CHECKPOINT_KEY, _seed_ps.icon_vdiff_state)
+                if self._land_ml_state is not None:
+                    # sh, lh, water, humidity, momentum and heat conductance.
+                    land_seed = jnp.zeros((conv_ncol, 6), dtype=_sd)
+                    if restore_carry and self._loaded_checkpoint_step_day is not None:
+                        saved = _aux.get("icon_vdiff_land")
+                        if (getattr(saved, "shape", None) != land_seed.shape
+                                or not np.isfinite(np.asarray(saved)).all()):
+                            raise ValueError("Missing or malformed held icon_vdiff land exchange")
+                    icon_vdiff_land = _seed_carry("icon_vdiff_land", land_seed)
             if _gwd_prognostic:
                 gwd_spectrum = _seed_carry(
                     "gwd_spectrum", _seed_ps.gwd_spectrum,
@@ -21228,6 +21373,8 @@ class ModelDriver:
             "snow": snow,
             "tke": tke,
             "qke": qke,
+            "icon_vdiff_state": icon_vdiff_state,
+            "icon_vdiff_land": icon_vdiff_land,
             "gwd_spectrum": gwd_spectrum,
             "cloud_fraction": cloud_fraction,
             "o3_vmr": o3_vmr, "aerosol_od": aerosol_od, "ghg_vmr": ghg_vmr,
@@ -21450,6 +21597,7 @@ class ModelDriver:
             ice_T_skin=ctx["ice_T_skin"],
             land_ml=self._land_ml_state,
             tke=ctx["tke"], qke=ctx["qke"], gwd_spectrum=ctx["gwd_spectrum"],
+            icon_vdiff_state=ctx["icon_vdiff_state"], icon_vdiff_land=ctx["icon_vdiff_land"],
             **(
                 {k: self.tracers.get(k)
                  for k in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")}
@@ -21551,6 +21699,8 @@ class ModelDriver:
         snow = ctx.get("snow")
         phys_tke = ctx["tke"]
         phys_qke = ctx["qke"]
+        icon_vdiff_state = ctx["icon_vdiff_state"]
+        icon_vdiff_land = ctx["icon_vdiff_land"]
         phys_gwd_spectrum = ctx["gwd_spectrum"]
         phys_cloud_fraction = ctx.get("cloud_fraction")
         o3_vmr = ctx["o3_vmr"]
@@ -21941,6 +22091,7 @@ class ModelDriver:
                 snow=snow,
                 tke=phys_tke,
                 qke=phys_qke,
+                icon_vdiff_state=icon_vdiff_state, icon_vdiff_land=icon_vdiff_land,
                 gwd_spectrum=phys_gwd_spectrum,
                 cloud_fraction=phys_cloud_fraction,
                 # Double-moment hydrometeors (None unless the moisture registry +
@@ -22213,6 +22364,12 @@ class ModelDriver:
                 if mynn_init_steps is not None and not _mynn_peel:
                     # the cold-start step has run (vote R2a), checkpointed with qke
                     self._carry_aux["mynn_initialized"] = np.asarray(True)
+            if carry.icon_vdiff_state is not None:
+                icon_vdiff_state = carry.icon_vdiff_state
+                self._carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_vdiff_state
+            if carry.icon_vdiff_land is not None:
+                icon_vdiff_land = carry.icon_vdiff_land
+                self._carry_aux["icon_vdiff_land"] = icon_vdiff_land
             if carry.gwd_spectrum is not None:
                 phys_gwd_spectrum = carry.gwd_spectrum
                 self._carry_aux["gwd_spectrum"] = phys_gwd_spectrum
@@ -22616,6 +22773,8 @@ class ModelDriver:
         # path: None for diagnostic schemes (zero overhead).
         phys_tke = ctx["tke"]
         phys_qke = ctx["qke"]
+        icon_vdiff_state = ctx["icon_vdiff_state"]
+        icon_vdiff_land = ctx["icon_vdiff_land"]
         phys_gwd_spectrum = ctx["gwd_spectrum"]
         # CLUBB sub-grid cloud-fraction carry (marine-Sc albedo lever): diagnostic
         # CLUBB writes it out; the next radiation step reads it.  None => feature
@@ -22629,6 +22788,10 @@ class ModelDriver:
                 kw["tke"] = phys_tke
             if phys_qke is not None:
                 kw["qke"] = phys_qke
+            if icon_vdiff_state is not None:
+                kw["icon_vdiff_state"] = icon_vdiff_state
+                kw["icon_vdiff_land"] = icon_vdiff_land
+                kw["phis"] = self.state.phis.data
             if phys_gwd_spectrum is not None:
                 kw["gwd_spectrum"] = phys_gwd_spectrum
             if phys_cloud_fraction is not None:
@@ -22810,6 +22973,12 @@ class ModelDriver:
         if phys_out.qke is not None:
             phys_qke = phys_out.qke
             self._carry_aux["qke"] = phys_qke
+        if phys_out.icon_vdiff_state is not None:
+            icon_vdiff_state = phys_out.icon_vdiff_state
+            self._carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_vdiff_state
+        if phys_out.icon_vdiff_land is not None:
+            icon_vdiff_land = phys_out.icon_vdiff_land
+            self._carry_aux["icon_vdiff_land"] = icon_vdiff_land
         if phys_out.gwd_spectrum is not None:
             phys_gwd_spectrum = phys_out.gwd_spectrum
             self._carry_aux["gwd_spectrum"] = phys_gwd_spectrum
@@ -22978,6 +23147,12 @@ class ModelDriver:
             if phys_out.qke is not None:
                 phys_qke = phys_out.qke
                 self._carry_aux["qke"] = phys_qke
+            if phys_out.icon_vdiff_state is not None:
+                icon_vdiff_state = phys_out.icon_vdiff_state
+                self._carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_vdiff_state
+            if phys_out.icon_vdiff_land is not None:
+                icon_vdiff_land = phys_out.icon_vdiff_land
+                self._carry_aux["icon_vdiff_land"] = icon_vdiff_land
             if phys_out.gwd_spectrum is not None:
                 phys_gwd_spectrum = phys_out.gwd_spectrum
                 self._carry_aux["gwd_spectrum"] = phys_gwd_spectrum

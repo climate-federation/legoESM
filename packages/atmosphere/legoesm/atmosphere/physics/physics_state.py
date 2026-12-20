@@ -331,7 +331,7 @@ class PhysicsState(NamedTuple):
     # cold start).  Appended LAST.
     mf_cloudfrac: jnp.ndarray = None
     mf_qc: jnp.ndarray = None
-    # ICON TTE and theta-v variance, top first. Inactive: (ncol, 1, 1).
+    # ICON TTE and theta-v variance, top first. None for other schemes.
     icon_vdiff_state: jnp.ndarray = None
 
 
@@ -421,7 +421,7 @@ def init_physics_state(
         from legoesm.atmosphere.physics.turbulence.icon_vdiff import init_icon_vdiff_state
         icon_vdiff_state = init_icon_vdiff_state(ncol, nlev, dtype)
     else:
-        icon_vdiff_state = jnp.zeros((ncol, 1, 1), dtype=dtype)
+        icon_vdiff_state = None
     _turb_traits = turbulence_scheme_traits(turb_cfg.scheme)
     if _turb_traits.energy_field == "tke":
         scheme_sub = getattr(turb_cfg, turb_cfg.scheme)

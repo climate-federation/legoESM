@@ -189,25 +189,74 @@ tested separately against native eager results.
 | R2 Oracle build provenance | Fixed. Pinned runs gate the expected HEAD and clean harness and retain the ICON source pin and clean-source check. DEV writes to the build directory. |
 | R3 Defaulted physical inputs | Fixed. Callers pass the keyword slots explicitly and use `None` for inactive inputs. The active branches require their physical values. |
 
-## Pending votes (wiring)
+## Wiring votes
 
-- Use the Sundqvist deck behind `amip_production_l36.yaml`. Its turbulence
+D13 — superseded: user rule 2026-10-09 (same config/physics/coupling on every grid) overrides the vote; MPAS was stage 1 only.
+
+- **W1 — codex agree (author), Claude agree, GLM agree → adopted.** Use the Sundqvist deck behind `amip_production_l36.yaml`. Its turbulence
   selection includes two CLUBB-only settings, `clubb_prognostic` and
   `clubb_trop_cloud_top_press`, which are omitted to satisfy strict validation.
-- Before the first land solve, or when no native conductance is handed over,
+- **W2 — codex agree (author), Claude agree, GLM agree → adopted.** Before the first land solve, or when no native conductance is handed over,
   use the host fixed-roughness MOST land law for the exchange velocities.
   Keep the last valid solved conductances across held land solves and store
   them with the active run's existing land-window checkpoint data. Pass land
   roughness from the host's existing static roughness diagnostic.
-- Use the host's pressure and Exner reference for the bulk surface Ri
+- **W3 — codex agree (author), Claude agree, GLM agree → adopted.** Use the host's pressure and Exner reference for the bulk surface Ri
   approximation, with mean air/skin theta-v in the denominator, stationary
   AMIP surfaces, and the smoothed form of ICON's 1 m²/s² squared-wind floor
   (`mo_turb_vdiff_diag.f90:781,892–905`). The tile blend uses host fractions.
   Use host surface geopotential plus host gravity times height above ground
   for the dry-static-energy transport.
-- For a prescribed glacier share that replaces land sensible heat, mix the
+- **W4 — codex agree (author), Claude agree, GLM agree → adopted.** For a prescribed glacier share that replaces land sensible heat, mix the
   glacier's native heat exchange velocity into the land tile by the same
   fraction. Use the preset roughness for bulk laws that supply no roughness.
-- Refuse multilayer CLM-ML at configuration time because its surface response
+  GLM's caveat applies when the bridge receives a distinct glacier skin. The
+  current AMIP preset supplies the land skin to both shares. The adapter also
+  accepts a distinct skin, so it passes separate land and glacier thermal
+  contributions and blends the already-evaluated sensible flux by area. The
+  glacier share retains the land momentum law because the preset replaces heat only.
+- **W5 — codex agree (author), Claude agree, GLM agree → adopted.** Refuse multilayer CLM-ML at configuration time because its surface response
   does not supply native exchange velocities. The two-leaf and SimpleSEB land
   paths export them from their existing solves.
+
+
+## Pending votes (lanes)
+
+- Keep a dedicated optional TTE/thermal-variance carry on every host. Reuse
+  the active checkpoint field `physstate_icon_vdiff_state`. An active
+  restart requires finite floating data of shape `(ncol, 2, nlev)`.
+  Other schemes omit the field and discard it when loading an active run's file.
+- On the legacy spectral RK driver, evaluate column physics once per full
+  step and hold that tendency across RK stages. The spectral column driver
+  continues to use its native operator split. The legacy leapfrog driver
+  retains its existing startup and time-level treatment, with its lagged
+  state, tendencies and precip persisted for active ICON restarts. The
+  spectral checkpoint also carries the other evolving physics fields
+  and validates the timestep, integrator and scheme selections.
+- The structured multilayer pipeline holds the land's solved heat, water,
+  humidity and conductances at the radiation cadence, alongside its existing
+  skin-temperature and soil carries. The first step uses the static-roughness
+  conductances and zero land heat and water until the first solved response,
+  matching the MPAS startup.
+- SCM uses its Forward Euler path for stateful turbulence. Prescribed heat and moisture enter through `flux_to_closure=True`,
+  so the implicit solver receives them once. The SCM has no checkpoint writer.
+
+### Refused interfaces
+
+- Structured Zarr checkpoints. The existing backend cannot round-trip
+  stateful physics in the checkpoint's auxiliary arrays.
+
+- ICON-NH. The active branch requires a conservative transport for changes
+  to moist layer mass and allows only the reported sedimentation path.
+  ICON TTE mixes all moist-air variables and its column tendencies do not
+  provide the moist transport contract needed by `ICONColumnModel.apply_tendencies`
+  and `component_factory._icon_moist_refusals`.
+- Nonhydrostatic CD-grid. Its stage callback discards updated PhysicsState.
+- Lean FV3-duo. This dynamics and Held-Suarez loop owns no column carry.
+  The FV3-duo column driver runs ICON TTE.
+- SPEEDY. Its separate physics driver has no TTE carry.
+- Coupled ice/lake flux handback. The coupler publishes aggregate fluxes
+  without the tile skin state and exchange conductances required by ICON TTE.
+- Lat-lon MPI gathered checkpoints. The existing stateful-turbulence
+  checkpoint guard in `ModelDriver.save_checkpoint` refuses rank-local
+  columns because the writer does not gather or scatter those arrays.

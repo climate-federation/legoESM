@@ -2747,14 +2747,24 @@ class ExperimentConfig(NamedTuple):
     def validate_icon_vdiff_lane(self) -> None:
         if self.turbulence != "icon_vdiff":
             return
-        from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
-        if (normalize_grid_type(self.grid.grid_type) != "mpas"
-                or self.dycore.model_type != "hydrostatic"
-                or self.dycore.discretization != "mpas"
-                or self.distributed or self.n_devices not in (1, "auto") or self.surface_tiled
-                or self.grid.nlev < 3):
-            raise ValueError(f"{ICON_VDIFF_LANE_MESSAGE}, with at least three "
-                             "levels and the column surface handoff")
+        if self.grid.nlev < 3:
+            raise ValueError("icon_vdiff requires at least three levels")
+        if self.dycore.model_type == "nonhydrostatic":
+            if self.dycore.discretization == "icon":
+                raise ValueError(
+                    "icon_vdiff on ICON-NH requires conservative moist remapping "
+                    "of turbulent water, momentum and enthalpy fluxes. The "
+                    "ICON-NH column apply accepts sedimentation transport only.")
+            raise ValueError("icon_vdiff: the nonhydrostatic CD-grid drops PhysicsState "
+                             "between stages and steps")
+        if self.dycore.discretization == "fv3_duo" and not self.dycore.column_lane:
+            raise ValueError("icon_vdiff on FV3-duo needs dycore.column_lane=True; "
+                             "the lean solver runs only Held-Suarez and dynamics")
+        if self.dycore.discretization == "speedy":
+            raise ValueError("icon_vdiff: the SPEEDY physics path has no TTE carry")
+        if self.physics_parameterization != "none":
+            raise ValueError("icon_vdiff cannot run under joint learned physics, "
+                             "which replaces the column turbulence kernel")
         if self.use_multilayer_land and self.land_surface_scheme == "clm_ml":
             raise ValueError("icon_vdiff requires native land exchange velocities; "
                              "land_surface_scheme='clm_ml' does not export them")
@@ -4285,7 +4295,7 @@ class ExperimentConfig(NamedTuple):
         # the flux through clubb_step's kinematic prescribed-BC interface).
         # Reject any other scheme loudly rather than silently ignoring the
         # request (dispatch hardening).
-        _tiled_turbulence = ("louis", "clubb_lite", "clubb")
+        _tiled_turbulence = ("louis", "clubb_lite", "clubb", "icon_vdiff")
         if self.surface_tiled and self.turbulence not in _tiled_turbulence:
             errors.append(
                 f"surface_tiled=True is currently supported only with "
