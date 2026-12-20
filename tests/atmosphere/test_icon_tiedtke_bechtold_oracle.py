@@ -332,40 +332,84 @@ def test_cumastrn_smooth_gradients():
     assert "RESULT smooth grads: 12/12 cases finite; 12/12 convecting cases nonzero" in r.stdout
 
 
+def _cudtdqn_heating(th, sm):
+    from legoesm.atmosphere.physics.convection._icon_cuflxn import icon_cudtdqn
+
+    paph = jnp.array([0.0, 50_000.0, 65_000.0, 80_000.0, 100_000.0])
+    half_zero = jnp.zeros_like(paph)
+    zero = jnp.zeros(4)
+    q = jnp.full_like(zero, 0.01)
+    # With only a condensate flux through the lowest full level, its
+    # heating depends on temperature through FOELHMCU.
+    pmful = zero.at[3].set(0.01)
+
+    @jax.jit
+    def heating(t):
+        temperature = jnp.full_like(zero, th.RTWAT).at[3].set(t)
+        return icon_cudtdqn(
+            th, 3, 1, 600.0, jnp.int32(2), jnp.int32(2), True, False,
+            paph=paph, pgeoh=half_zero, pgeo=zero, pten=temperature,
+            ptenh=temperature, pqen=q, pqenh=q, pqsen=q, plglac=zero,
+            plude=zero, pmfu=zero, pmfd=zero, pmfus=zero, pmfds=zero,
+            pmfuq=zero, pmfdq=zero, pmful=pmful, pdmfup=zero, pdpmel=zero,
+            ptent=zero, ptenq=zero, penth=zero, sm=sm,
+        )["ptent"][3]
+
+    return heating
+
+
 def test_cudtdqn_smooth_liquid_fraction_check_grads():
     from jax.test_util import check_grads
 
     from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
-    from legoesm.atmosphere.physics.convection._icon_cuflxn import icon_cudtdqn
 
     with jax.enable_x64(True):
         th = T.lego_thermo()
-        sm = IfsSmooth(False)
-        paph = jnp.array([0.0, 50_000.0, 65_000.0, 80_000.0, 100_000.0])
-        half_zero = jnp.zeros_like(paph)
-        zero = jnp.zeros(4)
-        q = jnp.full_like(zero, 0.01)
-        # With only a condensate flux through the lowest full level, its
-        # heating depends on temperature through FOELHMCU.
-        pmful = zero.at[3].set(0.01)
-
-        @jax.jit
-        def heating(t):
-            temperature = jnp.full_like(zero, th.RTWAT).at[3].set(t)
-            return icon_cudtdqn(
-                th, 3, 1, 600.0, jnp.int32(2), jnp.int32(2), True, False,
-                paph=paph, pgeoh=half_zero, pgeo=zero, pten=temperature,
-                ptenh=temperature, pqen=q, pqenh=q, pqsen=q, plglac=zero,
-                plude=zero, pmfu=zero, pmfd=zero, pmfus=zero, pmfds=zero,
-                pmfuq=zero, pmfdq=zero, pmful=pmful, pdmfup=zero, pdpmel=zero,
-                ptent=zero, ptenq=zero, penth=zero, sm=sm,
-            )["ptent"][3]
-
+        heating = _cudtdqn_heating(th, IfsSmooth(False))
         freezing = jnp.asarray(th.RTWAT)
         inside_window = freezing - 0.25 * T._W_TCU
         check_grads(heating, (inside_window,), order=1, eps=1e-5, atol=1e-8, rtol=1e-3)
         assert jax.grad(heating)(inside_window) < 0
         np.testing.assert_allclose(jax.grad(heating)(freezing), 0.0, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("offset", [-0.25, 0.25], ids=["cold", "warm"])
+def test_cudtdqn_smooth_phase_ramp_forward(monkeypatch, cumastrn_l32_case, offset):
+    from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
+
+    cudtdqn = M.icon_cudtdqn
+    smoothing = []
+
+    def record_smoothing(*args, sm=None):
+        smoothing.append(sm)
+        return cudtdqn(*args, sm=sm)
+
+    with jax.enable_x64(True), monkeypatch.context() as patch:
+        patch.setattr(M, "icon_cudtdqn", record_smoothing)
+        th, K, ktdia, dt, p, x = cumastrn_l32_case
+        jax.eval_shape(jax.vmap(lambda col: M.icon_cumastrn(
+            th, K, ktdia, dt, p, col, hard_switches=False,
+        )), x)
+        [sm] = smoothing
+
+    with jax.enable_x64(True):
+        th = T.lego_thermo()
+        hard = _cudtdqn_heating(th, None)
+        smooth = _cudtdqn_heating(th, sm)
+        width_K = 0.0187
+        t = th.RTT + offset * width_K
+        # R5 smooths the clip only on the cold side of RTT.
+        if offset > 0:
+            np.testing.assert_array_equal(smooth(th.RTT), hard(th.RTT))
+            np.testing.assert_array_equal(smooth(t), hard(t))
+            return
+
+        below_window = th.RTT - 2 * width_K
+        np.testing.assert_array_equal(smooth(below_window), hard(below_window))
+        edge_lo, edge_hi = sorted((hard(th.RTT - width_K), hard(th.RTT)))
+        actual = smooth(t)
+        assert edge_lo <= actual <= edge_hi
+        assert actual != hard(t)
 
 
 def test_cumastrn_smooth_cap_and_sqrt_check_grads():
@@ -523,7 +567,25 @@ WIRED_CALLS = {
 }
 
 
-def test_cumastrn_smooth_call_sites_wired(monkeypatch):
+@pytest.fixture
+def cumastrn_l32_case():
+    import importlib.util
+
+    x64 = jax.config.jax_enable_x64
+    spec = importlib.util.spec_from_file_location("icon_tb_compare_port", COMPARE)
+    cp = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(cp)   # the harness enables x64 globally at import
+    finally:
+        jax.config.update("jax_enable_x64", x64)
+    with jax.enable_x64(True):
+        _, th, K, ktdia, dt, p, x, _ = next(
+            cp.cumastrn_cases(FIX, PV / "banked" / "trace", ["L32"])
+        )
+    return th, K, ktdia, dt, p, x
+
+
+def test_cumastrn_smooth_call_sites_wired(monkeypatch, cumastrn_l32_case):
     """Codex round 4: the per-site tests above exercise the primitives only.  Trace the smooth
     scheme (eval_shape, no compute) and pin the IfsSmooth call counts per class width (glue and
     callees, vote R7c; a width shared by several classes is labelled with all of them) and
@@ -532,17 +594,9 @@ def test_cumastrn_smooth_call_sites_wired(monkeypatch):
     samples in-window) by a hard form changes a count.  A call whose result is discarded is
     not detected: this pins call counts, not data flow."""
     import collections
-    import importlib.util
 
     from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
     from legoesm.atmosphere.physics.convection import _icon_cumastrn as M
-    x64 = jax.config.jax_enable_x64
-    spec = importlib.util.spec_from_file_location("icon_tb_compare_port", COMPARE)
-    cp = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(cp)   # the harness enables x64 globally at import
-    finally:
-        jax.config.update("jax_enable_x64", x64)
     mods = {n: _icon_mod(n) for n in ("cumastrn", "cuinit", "cuascn", "cudescn", "cuflxn")}
     lab = collections.defaultdict(set)
     for mn, mod in mods.items():
@@ -569,7 +623,7 @@ def test_cumastrn_smooth_call_sites_wired(monkeypatch):
                     return _f(th, t, sm)
                 monkeypatch.setattr(mod, name, phase)
     with jax.enable_x64(True):
-        name, th, K, ktdia, dt, p, x, _ = next(cp.cumastrn_cases(FIX, PV / "banked" / "trace", ["L32"]))
+        th, K, ktdia, dt, p, x = cumastrn_l32_case
         jax.eval_shape(jax.vmap(lambda xx: M.icon_cumastrn(th, K, ktdia, dt, p, xx, hard_switches=False)), x)
     want = WIRED_CALLS
     assert dict(calls) == want, dict(calls)

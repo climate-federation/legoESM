@@ -187,6 +187,28 @@ def test_hard_seam_bitwise_vs_direct_cumastrn(name):
         )
 
 
+def test_hard_seam_routes_ice_and_liquid_bitwise():
+    x = _fixture("L32")
+    cfg = ICON._replace(ifs_hard_switches=True)
+    y, _ = jax.jit(partial(_run_seam, config=cfg))(x)
+    params = icon_sucumf(DX, None, TH.RG)
+    kcon1, kcon2 = icon_kcon_levels(x["pap"])
+    nlev = x["pten"].shape[1]
+
+    def reference(a, k1, k2):
+        r = icon_cumastrn(
+            TH, nlev, 1, DT, dict(params, kcon1=k1, kcon2=k2), a, hard_switches=True,
+        )
+        volume_per_mass = a["zdgeoh"][1:] / a["zdph"][1:]
+        return r["ptenrhol"][1:] * volume_per_mass, r["ptenrhoi"][1:] * volume_per_mass
+
+    liquid, ice = jax.jit(jax.vmap(reference))(jax.jit(_direct_inputs)(x), kcon1, kcon2)
+    assert np.any(np.asarray(ice) != 0.0), "fixture must exercise ice detrainment"
+    _bitwise(y.dq_c_conv_dt, liquid)
+    _bitwise(y.dq_i_conv_dt, ice)
+    assert np.any(np.asarray(y.dq_i_conv_dt) != 0.0)
+
+
 def test_smooth_seam_temperature_gradient():
     x = jax.tree.map(lambda a: a[:1], _fixture("L32"))
 
