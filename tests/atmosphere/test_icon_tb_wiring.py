@@ -15,13 +15,13 @@ import numpy as np
 import pytest
 
 from legoesm.atmosphere.physics._ifs_thermo import lego_thermo
+from legoesm.atmosphere.physics._shared import hydrostatic_geopotential
 from legoesm.atmosphere.physics.convection import _icon_faithful as seam
 from legoesm.atmosphere.physics.convection._icon_cumastrn import (
     icon_cumastrn,
     icon_kcon_levels,
     icon_sucumf,
 )
-from legoesm.atmosphere.physics.convection._ifs_faithful import hydrostatic_geopotential
 from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
@@ -450,7 +450,9 @@ def _spy_icon_seam(monkeypatch):
     calls = []
 
     def spy(*args, **kwargs):
-        calls.append(kwargs)
+        names = ("latitude_deg", "mtnmask", "q_c", "q_i", "shf_w_m2", "lhf_w_m2")
+        # The MPAS combined step can call convection under jax.checkpoint.
+        jax.debug.callback(calls.append, {name: kwargs[name] for name in names})
         return real(*args, **kwargs)
 
     monkeypatch.setattr(seam, "icon_faithful_convection", spy)
@@ -506,6 +508,7 @@ def test_icon_deck_one_pipeline_step(icon_pipeline_columns, monkeypatch):
     out = _step_pipeline(pipe, grid, cfg, state,
                          sfc_shflx_override=heat, sfc_lhflx_override=heat)
     assert all(np.all(np.isfinite(a)) for a in jax.tree.leaves(out))
+    jax.effects_barrier()
     [inputs] = calls
     _assert_icon_inputs(inputs, grid, pipe.icon_mtnmask, state)
     np.testing.assert_array_equal(inputs["shf_w_m2"], heat)
@@ -566,6 +569,7 @@ def test_icon_deck_one_mpas_combined_step(icon_columns, monkeypatch):
     calls = _spy_icon_seam(monkeypatch)
     tend, aux = step(state, grid, sigma, phys_state=phys_state, forcing=forcing)
     assert all(np.all(np.isfinite(a)) for a in jax.tree.leaves((tend, aux)))
+    jax.effects_barrier()
     [inputs] = calls
     _assert_icon_inputs(inputs, grid, mask, state)
     np.testing.assert_array_equal(inputs["shf_w_m2"], heat)
@@ -586,6 +590,7 @@ def test_icon_one_hydrostatic_bridge_step(icon_columns, monkeypatch):
     heat = jnp.full_like(state.p_s.data, 120.0)
     tend, aux = bridge(state, grid, sigma, forcing={"shflx_sfc": heat, "lhflx_sfc": heat})
     assert all(np.all(np.isfinite(a)) for a in jax.tree.leaves((tend, aux)))
+    jax.effects_barrier()
     [inputs] = calls
     _assert_icon_inputs(inputs, grid, mask, state)
     np.testing.assert_array_equal(inputs["shf_w_m2"], heat)

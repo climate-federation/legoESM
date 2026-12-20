@@ -1925,12 +1925,9 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.dynamics.ocean_model import OceanModel
         from legoesm.ocean.state import OceanConfig
-        # Register the FV3 shallow-water barotropic core provider (fv3sw/fv3edge)
-        # so the cube ocean can use the FV3-faithful C-D barotropic solver below
-        # instead of the forbidden a_grid solver (never-A-grid directive).
-        import legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid  # noqa: F401
-
-        grid = create_cubed_sphere(params["n"])
+        # The cube ocean runs its barotropic on the FV3 duo core, whose cells
+        # are FV3's gnomonic_ed cube: the ocean grid must be that cube.
+        grid = create_cubed_sphere(params["n"], gnomonic="ed")
         # Cubed-sphere OMIP-stability tuning.
         #
         # The cubed-sphere ``OceanModel`` exhibits a slow exponential
@@ -1969,11 +1966,10 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             barotropic_diffusion_alpha=0.3,
             use_conservation_fixer=use_conservation_fixer,
             physics=None,
-            # FV3-faithful C-D barotropic (vector-invariant absolute-vorticity
-            # flux + RK3 + div-damp/hyperdiff); replaces the a_grid solver whose
-            # computational pressure mode grows a ~40% non-zonal eta artifact
-            # (a_grid forbidden by the never-A-grid / FV3-faithfulness directive).
-            barotropic_staggering="fv3sw",
+            # Barotropic on the FV3 duo core (the only cube SW core; the
+            # a_grid solver grows a ~40% non-zonal eta artifact and is
+            # forbidden by the never-A-grid / FV3-faithfulness directive).
+            barotropic_staggering="fv3_duo",
         )
         # FV3 C-D grid baroclinic backend (the only cube ocean backend; the
         # deprecated FC-Gram A-grid spectral backend was removed).  The

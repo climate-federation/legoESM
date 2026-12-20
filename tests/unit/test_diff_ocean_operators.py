@@ -496,15 +496,7 @@ class TestNeumannFillVertexAdjoint:
         "land_col",
         [
             7,
-            pytest.param(0, marks=pytest.mark.xfail(
-                strict=True,
-                reason="BUG #1418: neumann_fill_vertex rolls the ALREADY-WRAPPED "
-                       "(n_lat+1, n_lon+1) array, so the seam column takes ITSELF "
-                       "as its west neighbour. Measured adjoint 0.000/1.000 at the "
-                       "seam vs 0.500/0.500 interior. Same index-ordering family as "
-                       "#1382/#1226, in a function #1382 did not touch. Strict-xfail "
-                       "so it flips to a failure the moment the roll ordering is "
-                       "fixed.")),
+            0,
         ],
         ids=["interior-column", "seam-column"],
     )
@@ -519,30 +511,7 @@ class TestNeumannFillVertexAdjoint:
         at column 0, i.e. the vertex's OWN value instead of its true west
         neighbour ``A[:, n_lon-1]``.
 
-        # BUG: MEASURED 2026-07-31 on branch test/diff-oli, n_lat=8,
-        # n_lon=16, one all-land vertex column, interior row j=4:
-        #   land_col = 7 (interior): dfill/dq_W = 0.500, dfill/dq_E = 0.500
-        #   land_col = 0 (SEAM):     dfill/dq_W = 0.000, dfill/dq_E = 1.000
-        # ``neumann_fill_vertex`` builds its zonal neighbours with
-        # ``jnp.roll(filled, +/-1, axis=1)`` on the ALREADY-WRAPPED
-        # ``(n_lat+1, n_lon+1)`` array, where column ``n_lon`` duplicates
-        # column 0.  For ``A = [a_0 ... a_{n-1}, a_0]``,
-        # ``roll(A, 1)[:, 0] = A[:, n_lon] = a_0`` — the seam vertex gets
-        # ITSELF as its west neighbour instead of ``a_{n-1}``; the paired
-        # mask roll makes ``m_w[:, 0] = m[:, 0] = 0`` at a land vertex, so
-        # the true west neighbour is not even counted.  (Symmetrically
-        # ``roll(A, -1)[:, n_lon] = a_0`` instead of ``a_1``.)  The final
-        # ``filled.at[:, -1].set(filled[:, 0])`` re-sync then propagates
-        # the one-sided column-0 value onto column ``n_lon``, OVERWRITING
-        # the value column ``n_lon`` computed with the correct west
-        # neighbour.
-        # Consequence: PV ``q`` at a coastline touching the model's
-        # longitude origin is a ONE-SIDED extrapolation, and the PV flux's
-        # sensitivity to the true west-neighbour vorticity is DEAD.  The
-        # seam stays CLOSED (col 0 == col n_lon), which is why the #1382
-        # seam-mismatch adjoint test above passes and does not see this.
-        # Same index-ordering family as #1226/PR #1382 ("roll the (n_lon)
-        # array first, THEN wrap"), in a function that fix did not touch.
+        Regression for #1418, fixed in 2cbbd837ee by rolling before wrapping.
         """
         n_lat, n_lon = 8, 16
         rng = np.random.default_rng(3)

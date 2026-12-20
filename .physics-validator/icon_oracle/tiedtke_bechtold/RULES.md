@@ -267,6 +267,8 @@ KNOWN DIFFERENCES
   heating already in its temperature tendency. The unified pipeline applies
   the ICON wind tendencies and continues to omit the OpenIFS wind tendencies.
   The hydrostatic/MPAS bridge uses its existing CMT routing for both variants.
+  ASKED (user 2026-12-20): ICON convection's wind tendencies stay applied to
+  the winds when the option is on (previously reported UNASKED).
 
 ## Evidence
 

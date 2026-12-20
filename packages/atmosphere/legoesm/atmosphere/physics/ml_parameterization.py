@@ -445,7 +445,7 @@ def apply_predicted_sundqvist_rain_survival_fraction(
         # condensation heats as in the physical scheme: L_v, plus L_f on its
         # ice-water-id share (gscond)
         dT_dt=(constants.L_v * (rates.condensation - evaporation)
-               + constants.L_f * rates.ice_condensation) / constants.c_pd,  # latent-ok: Zhao-Carr oracle constant (hfus)
+               + constants.L_f * rates.ice_condensation) / constants.c_pd,  # latent-ok: sundqvist.py diagnose_sundqvist_process_rates uses zhaocarr_gscond.f:149-150 (eliv - elwv)
         dq_v_dt=-rates.condensation + evaporation,
         dq_c_dt=rates.condensation - rates.autoconversion,
         dq_r_dt=dq_r_dt,

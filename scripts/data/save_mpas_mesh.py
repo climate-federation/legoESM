@@ -12,8 +12,8 @@ the deck as ``mpas_mesh_sha256``.
 
 Usage
 -----
-    python scripts/grids/save_mpas_mesh.py 4 data/grids/mpas_l4_lloyd50.npz
-    python scripts/grids/save_mpas_mesh.py 6 mesh6.npz --lloyd-iterations 50
+    python scripts/data/save_mpas_mesh.py 4 data/grids/mpas_l4_lloyd50.npz
+    python scripts/data/save_mpas_mesh.py 6 mesh6.npz --lloyd-iterations 50
 """
 from __future__ import annotations
 

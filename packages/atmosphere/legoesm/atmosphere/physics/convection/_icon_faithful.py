@@ -29,11 +29,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.atmosphere.physics._shared import hydrostatic_geopotential
 from legoesm.constants import g, p_ref
 
 from .._ifs_thermo import lego_thermo
 from ._icon_cumastrn import icon_cumastrn, icon_kcon_levels, icon_sucumf
-from ._ifs_faithful import hydrostatic_geopotential
 
 __physics_contract__ = {
     "summary": "Input and output mapping for ICON NWP Tiedtke-Bechtold convection.",
@@ -67,6 +67,15 @@ _H950_STANDARD = 540.3130233
 _H850_STANDARD = 1457.235199
 _PR700 = 700.0 / 1013.25
 _PR400 = 400.0 / 1013.25
+
+# ICON 2026.10 mo_nwp_phy_init.f90:422-431, tropical latitude taper.
+_TROPICS_INNER_DEG = 25.0
+_TROPICS_OUTER_DEG = 30.0
+_TROPICS_TAPER_DEG = _TROPICS_OUTER_DEG - _TROPICS_INNER_DEG
+
+# ICON 2026.10 mo_vertical_grid.f90:608-624, mountain mask.
+_MOUNTAIN_MIN_RELIEF_M = 200.0
+_MOUNTAIN_MASK_SCALE_M = 1.0e5
 
 
 def icon_k700(p_full):
@@ -111,7 +120,9 @@ def icon_k950(geo_full, rg):
 def icon_tropics_mask(latitude_deg):
     """mo_nwp_phy_init.f90:422-431 with latitude already in degrees."""
     zlat = jnp.abs(latitude_deg)
-    return jnp.where(zlat < 25.0, 1.0, jnp.where(zlat > 30.0, 0.0, (30.0 - zlat) / 5.0))
+    taper = (_TROPICS_OUTER_DEG - zlat) / _TROPICS_TAPER_DEG
+    return jnp.where(zlat < _TROPICS_INNER_DEG, 1.0,
+                     jnp.where(zlat > _TROPICS_OUTER_DEG, 0.0, taper))
 
 
 def icon_mountain_mask(surface_height, neighbour_heights, grid_mean_resolution):
@@ -128,8 +139,9 @@ def icon_mountain_mask(surface_height, neighbour_heights, grid_mean_resolution):
     zn_avg = zn_avg / float(n)
     zn_sq = zn_sq / float(n)
     zn_rms = np.sqrt(max(0.0, zn_sq - zn_avg ** 2))
-    if surface_height - zn_min > 200.0 and surface_height > zn_avg:
-        return min(1.0, 1.0e5 * max(0.0, max(zn_rms, surface_height - zn_avg) - 200.0)
+    if surface_height - zn_min > _MOUNTAIN_MIN_RELIEF_M and surface_height > zn_avg:
+        rise = max(zn_rms, surface_height - zn_avg) - _MOUNTAIN_MIN_RELIEF_M
+        return min(1.0, _MOUNTAIN_MASK_SCALE_M * max(0.0, rise)
                    / grid_mean_resolution ** 2)
     return 0.0
 
@@ -165,8 +177,9 @@ def icon_mountain_mask_columns(surface_height, vertex_neighbours, edge_neighbour
     zn_rms = np.sqrt(np.maximum(0.0, zn_sq - zn_avg ** 2))
     rise = height - zn_avg
     raw = np.where(
-        (n > 0) & (height - zn_min > 200.0) & (rise > 0.0),
-        np.minimum(1.0, 1.0e5 * np.maximum(0.0, np.maximum(zn_rms, rise) - 200.0)
+        (n > 0) & (height - zn_min > _MOUNTAIN_MIN_RELIEF_M) & (rise > 0.0),
+        np.minimum(1.0, _MOUNTAIN_MASK_SCALE_M
+                   * np.maximum(0.0, np.maximum(zn_rms, rise) - _MOUNTAIN_MIN_RELIEF_M)
                    / grid_mean_resolution ** 2),
         0.0,
     )

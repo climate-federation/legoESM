@@ -76,7 +76,7 @@ SURF = ((None, None, 0.30, 1.0),
 # filtered-orography standard deviation (m) for VDFTOFDC, one per surface set
 SIGFLT = (0.0, 40.0, 250.0, 600.0, 100.0, 1000.0, 0.0)
 ARMS = {"N": dict(CONST_MODE=2),
-        "L": dict(CONST_MODE=1, CRG=C.g, CRD=C.R_d, CRCPD=C.c_pd, CRV=C.R_v, CRLVTT=C.L_v)}
+        "L": dict(CONST_MODE=1, CRG=C.g, CRD=C.R_d, CRCPD=C.c_pd, CRV=C.R_v, CRLVTT=C.L_v)}  # latent-ok: ifs_vdf oracle fixture constants
 PTSPHY = 900.0
 ARRAYS = ("p_half", "p_full", "geo_full", "geo_half", "T", "q", "u", "v", "ql", "qi", "hrlw",
           "hrsw", "qe")

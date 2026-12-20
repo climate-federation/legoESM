@@ -18,7 +18,7 @@ Maturity: **run_tested** (integration completed clean) · **init_only** (constru
 | `templates/ocean/inertia_gravity_wave_global.yaml` | tier1 | primitive_equation | idealized | init_only | ✅ | Inertia-gravity (Poincaré) wave propagation: a barotropic-equivalent shallow-wat |
 | `templates/sea_ice/itd_roundtrip.yaml` | tier1 | itd | column | structurally_validated | ✅ | Ice-thickness-distribution (ITD) linear-remap round-trip: advecting the ITD forw |
 | `templates/sea_ice/stefan_growth.yaml` | tier1 | thermodynamic | column | structurally_validated | ✅ | Stefan problem: analytic ice-growth rate under a fixed cold surface — the canoni |
-| `templates/3d_idealized/held_suarez.yaml` | tier2 | hydrostatic | global | run_tested | ❌ run-path build failed: ValueError: DycoreConfig.energy_fixer=True, but the dycore total-energy fixer is wired only on the MPAS, lat-lon C-grid hydrostatic and FV3-duo / spectral column lanes; 'fv3_duo_primitive_equations' would run WITHOUT it and leave the damping/numerical energy sink open. Set energy_fixer=False (run_amip/run_coupled --no-energy-fixer) to accept that sink explicitly on this lane. | Held-Suarez (1994) — Newtonian relaxation to a zonally-symmetric radiative equil |
+| `templates/3d_idealized/held_suarez.yaml` | tier2 | hydrostatic | global | run_tested | ✅ | Held-Suarez (1994) — Newtonian relaxation to a zonally-symmetric radiative equil |
 | `templates/atmosphere/baroclinic_wave.yaml` | tier2 | hydrostatic | global | structurally_validated | ✅ | Jablonowski-Williamson baroclinic wave: a balanced jet perturbed to grow a baroc |
 | `templates/atmosphere/held_suarez.yaml` | tier2 | hydrostatic | global | structurally_validated | ✅ | Held-Suarez (1994): Newtonian-relaxation + Rayleigh-friction forcing of the dry  |
 | `templates/ocean/acc_channel.yaml` | tier2 | primitive_equation | channel | run_tested | ✅ | ACC-like zonally-reentrant channel (Abernathey-style): wind- and buoyancy-forced |
@@ -35,9 +35,9 @@ Maturity: **run_tested** (integration completed clean) · **init_only** (constru
 | `templates/ocean/stommel_gyre_tracer.yaml` | tier2 | primitive_equation | idealized | run_tested | ✅ | Stommel wind-driven gyre with a passive tracer: linear bottom friction sets the  |
 | `templates/sea_ice/evp_convergence.yaml` | tier2 | dynamics | global | structurally_validated | ✅ | Elastic-Viscous-Plastic (EVP) rheology convergence: the subcycled EVP momentum s |
 | `templates/sea_ice/maykut_untersteiner.yaml` | tier2 | thermodynamic | column | structurally_validated | ✅ | Maykut-Untersteiner (1971): seasonal sea-ice thermodynamics equilibrate to the o |
-| `templates/3d_idealized/hydrostatic_gray_1yr.yaml` | tier3 | hydrostatic | global | init_only | ❌ run-path build failed: ValueError: DycoreConfig.energy_fixer=True, but the dycore total-energy fixer is wired only on the MPAS, lat-lon C-grid hydrostatic and FV3-duo / spectral column lanes; 'fv3_duo_primitive_equations' would run WITHOUT it and leave the damping/numerical energy sink open. Set energy_fixer=False (run_amip/run_coupled --no-energy-fixer) to accept that sink explicitly on this lane. | Idealized 1-year hydrostatic atmosphere on C48/L26: analytical forcing, gray rad |
+| `templates/3d_idealized/hydrostatic_gray_1yr.yaml` | tier3 | hydrostatic | global | init_only | ✅ | Idealized 1-year hydrostatic atmosphere on MPAS ico5/L26: analytical forcing, gr |
 | `templates/global_ocean/omip_latlon.yaml` | tier3 | primitive_equation | global | init_only | ✅ | OMIP-style forced global ocean: lat-lon C-grid finite-volume hydrostatic primiti |
 | `templates/global_ocean/omip_latlon_kpp.yaml` | tier3 | primitive_equation | global | structurally_validated | ✅ | OMIP-style forced global ocean (lat-lon C-grid) with the physics pipeline config |
 | `templates/global_ocean/omip_latlon_kpp_cvmix.yaml` | tier3 | primitive_equation | global | structurally_validated | ✅ | OMIP-style forced global ocean (lat-lon C-grid) with the physics pipeline config |
 
-**31/33 templates valid.**
+**33/33 templates valid.**

@@ -184,13 +184,14 @@ def _mpas_cfg(**kw):
     )
 
 
-def _cdgrid_cfg(**kw):
+def _duo_column_cfg(**kw):
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
     )
     return ExperimentConfig(
-        grid=GridConfig(resolution=8, nlev=8),
-        dycore=DycoreConfig(dt=600.0),
+        grid=GridConfig(grid_type="cubed_sphere", resolution=8, nlev=5),
+        dycore=DycoreConfig(dt=600.0, discretization="fv3_duo", column_lane=True),
+        precision="fp64", convection="none",
         output=OutputConfig(diag_days=1),
         days=1, dataset="analytical", radiation="gray",
         **kw,
@@ -206,15 +207,16 @@ def test_validate_default_off():
     _mpas_cfg().validate_strict()
 
 
-def test_validate_cdgrid_accepts_ice_skin():
+def test_validate_duo_column_accepts_ice_skin():
     # The compiled / per-step / operator-split lanes carry the skin (#2106).
-    _cdgrid_cfg(ice_skin_prognostic=True).validate_strict()
+    _duo_column_cfg(ice_skin_prognostic=True).validate_strict()
 
 
 def test_validate_spectral_refuses_ice_skin():
-    from legoesm.driver.config import DycoreConfig
+    from legoesm.driver.config import DycoreConfig, GridConfig
     with pytest.raises(ValueError, match="discretization=.spectral. lane"):
-        _cdgrid_cfg(ice_skin_prognostic=True)._replace(
+        _duo_column_cfg(ice_skin_prognostic=True)._replace(
+            grid=GridConfig(grid_type="gaussian", resolution=8, nlev=5),
             dycore=DycoreConfig(dt=600.0, discretization="spectral")
         ).validate_strict()
 
@@ -283,7 +285,7 @@ def _run_amip_mpas_skin(out_dir, extra=(), days=2):
     env["JAX_ENABLE_X64"] = "1"
     cmd = [
         sys.executable, str(repo / "scripts" / "run" / "run_amip.py"),
-        "--dataset", "analytical",
+        "--dataset", "analytical", "--ic", "default",
         "--grid-type", "voronoi", "--discretization", "mpas",
         "--resolution", "3", "--nlev", "8",
         "--days", str(days), "--checkpoint-days", "1",
@@ -353,7 +355,7 @@ def test_restart_refuses_nonfinite_checkpoint_skin(tmp_path):
     env["JAX_ENABLE_X64"] = "1"
     r = subprocess.run(
         [sys.executable, str(repo / "scripts" / "run" / "run_amip.py"),
-         "--dataset", "analytical", "--grid-type", "voronoi",
+         "--dataset", "analytical", "--ic", "default", "--grid-type", "voronoi",
          "--discretization", "mpas", "--resolution", "3", "--nlev", "8",
          "--days", "2", "--radiation", "gray", "--mpas-ice-skin-prognostic",
          "--restart-from", str(bad), "--restart-start-day", "1",
@@ -456,7 +458,7 @@ def test_auto_resolves_per_ice_temperature():
         == "constant"
     # the default without a temperature must not raise
     _mpas_cfg().validate_strict()
-    _cdgrid_cfg().validate_strict()
+    _duo_column_cfg().validate_strict()
 
 
 @pytest.mark.parametrize("bad", [-0.01, float("nan"), float("inf")])
@@ -474,9 +476,9 @@ def test_validate_melt_albedo_width_bounds(bad):
                   sea_ice_melt_ramp_width_K=bad).validate_strict()
 
 
-def test_validate_cdgrid_refuses_melt_albedo():
+def test_validate_duo_column_refuses_melt_albedo():
     with pytest.raises(ValueError, match="ice_skin_prognostic=True"):
-        _cdgrid_cfg(ice_skin_prognostic=False,
+        _duo_column_cfg(ice_skin_prognostic=False,
                     sea_ice_albedo_scheme="maykut_untersteiner"
                     ).validate_strict()
 
@@ -547,7 +549,7 @@ def _run_icy(out_dir, extra=(), days=1, start_day=172.0, env_extra=None,
     env.update(env_extra or {})
     cmd = [sys.executable, "-c", _ICY_RUNNER,
            str(repo / "scripts" / "run" / "run_amip.py"),
-           "--dataset", "analytical",
+           "--dataset", "analytical", "--ic", "default",
            *grid, "--nlev", "8",
            "--days", str(days), "--checkpoint-days", "1",
            "--start-day", str(start_day),
@@ -556,6 +558,7 @@ def _run_icy(out_dir, extra=(), days=1, start_day=172.0, env_extra=None,
     r = subprocess.run(cmd, env=env, capture_output=True, text=True,
                        timeout=900)
     combined = r.stdout + r.stderr
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
     (Path(out_dir) / "run.log").write_text(combined)
     assert r.returncode == 0, f"run failed ({r.returncode}):\n{combined[-2000:]}"
     assert "Traceback" not in combined, f"traceback:\n{combined[-2000:]}"
@@ -747,24 +750,25 @@ def test_advance_ice_skin_flux_assembly_and_signs():
 
 def test_auto_skin_turns_on_where_the_lane_carries_it():
     from legoesm.driver.config import resolve_ice_skin_prognostic
-    assert resolve_ice_skin_prognostic(_cdgrid_cfg()) == (
+    assert resolve_ice_skin_prognostic(_duo_column_cfg()) == (
         True, "the lane carries the skin")
     assert resolve_ice_skin_prognostic(_mpas_cfg())[0] is True
 
 
 def _auto_off_cases():
-    from legoesm.driver.config import DycoreConfig, OutputConfig
-    spectral = _cdgrid_cfg()._replace(
+    from legoesm.driver.config import DycoreConfig, GridConfig, OutputConfig
+    spectral = _duo_column_cfg()._replace(
+        grid=GridConfig(grid_type="gaussian", resolution=8, nlev=5),
         dycore=DycoreConfig(dt=600.0, discretization="spectral"))
-    duo = _cdgrid_cfg()._replace(
+    duo = _duo_column_cfg()._replace(
         dycore=DycoreConfig(dt=600.0, discretization="fv3_duo"))
-    no_rad = _cdgrid_cfg()._replace(radiation="none")
-    zarr = _cdgrid_cfg()._replace(output=OutputConfig(
+    no_rad = _duo_column_cfg()._replace(radiation="none")
+    zarr = _duo_column_cfg()._replace(output=OutputConfig(
         diag_days=1, checkpoint_days=1, checkpoint_format="zarr"))
-    ckpt = _cdgrid_cfg()._replace(output=OutputConfig(
+    ckpt = _duo_column_cfg()._replace(output=OutputConfig(
         diag_days=1, checkpoint_days=1))
     return [(spectral, {}, "spectral"), (duo, {}, "fv3_duo"),
-            (no_rad, {}, "radiation"), (_cdgrid_cfg(), {"coupled": True},
+            (no_rad, {}, "radiation"), (_duo_column_cfg(), {"coupled": True},
                                         "coupled"),
             (zarr, {}, "zarr"), (ckpt, {"latlon_mpi": True}, "lat-lon MPI")]
 
@@ -782,10 +786,10 @@ def test_auto_skin_stays_off_with_a_reason_and_validates(i):
 def test_explicit_skin_on_a_coupled_driver_raises():
     from legoesm.driver.config import resolve_ice_skin_prognostic
     with pytest.raises(ValueError, match="coupled"):
-        resolve_ice_skin_prognostic(_cdgrid_cfg(ice_skin_prognostic=True),
+        resolve_ice_skin_prognostic(_duo_column_cfg(ice_skin_prognostic=True),
                                     coupled=True)
     assert resolve_ice_skin_prognostic(
-        _cdgrid_cfg(ice_skin_prognostic=False), coupled=True) == (
+        _duo_column_cfg(ice_skin_prognostic=False), coupled=True) == (
             False, "explicit")
 
 
@@ -859,7 +863,7 @@ def test_coupled_marker_keeps_the_auto_skin_off():
     without it, the same config resolves ON."""
     from legoesm.driver.model_driver import ModelDriver
     for coupled, want in ((True, False), (False, True)):
-        d = ModelDriver(_cdgrid_cfg())
+        d = ModelDriver(_duo_column_cfg())
         if coupled:
             d._requires_surface_flux_export = True
         d._resolve_ice_skin()

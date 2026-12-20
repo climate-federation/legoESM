@@ -1,10 +1,7 @@
 """Matched-kernel override for the SCM-RCE convection intercomparison.
 
-Ranking convection schemes against a CRM is confounded if the schemes do not
-share a vertical transport kernel: Bechtold / EDMF / Kain-Fritsch ship the
-conservative ``"implicit_flux"`` mass-flux solve while Tiedtke / Emanuel /
-Zhang-McFarlane / mass_flux ship the leaky ``"advective"`` one, so part of any
-score gap measures the KERNEL rather than the scheme.
+Only schemes using the shared compensating-subsidence kernel can be
+compared with a common vertical transport solve.
 ``run_scm_rce_campaign.apply_subsidence_solve_override`` is the single shared
 selector that puts the whole mass-flux family on one solve; these are fast unit
 checks of it (no CRM reference data or SCM integration required).
@@ -18,20 +15,21 @@ import scripts.run.run_scm_rce_campaign as campaign
 # Schemes that DO own a mass-flux compensating-subsidence kernel, and so must
 # accept the override.
 MASS_FLUX_FAMILY = (
-    "mass_flux", "edmf", "zhang_mcfarlane", "kain_fritsch",
+    "mass_flux", "edmf", "kain_fritsch",
     "bechtold",
 )
-# Schemes the override CANNOT reach, for two different structural reasons --
-# both must be REPORTED, never silently skipped:
+# Schemes the override CANNOT reach, for different structural reasons --
+# all must be REPORTED, never silently skipped:
 #   * sbm / dca / kuo -- adjustment / Kuo-type closures with no
 #     compensating-subsidence mass-flux kernel at all;
 #   * emanuel -- its SHIPPED path (use_genuine_mixing=True) is a
 #     buoyancy-sorting mixing matrix that never calls the shared kernel.
 #   * tiedtke -- the WRF port carries its own flux-form transport
 #     (cuflx/cudtdq), no shared-kernel selector.
-NON_MASS_FLUX = ("sbm", "dca", "kuo", "emanuel", "tiedtke")
+#   * Zhang-McFarlane uses CAM6 zm_conv.F90 transport.
+NO_SHARED_SOLVE = ("sbm", "dca", "kuo", "emanuel", "tiedtke", "zhang_mcfarlane")
 
-ALL_SCHEMES = MASS_FLUX_FAMILY + NON_MASS_FLUX
+ALL_SCHEMES = MASS_FLUX_FAMILY + NO_SHARED_SOLVE
 
 
 def _cfg(scheme):
@@ -62,8 +60,9 @@ def test_implicit_flux_is_applied_to_the_mass_flux_family(scheme):
     assert subcfg.subsidence_solve == "implicit_flux"
 
 
-@pytest.mark.parametrize("scheme", NON_MASS_FLUX)
-def test_non_mass_flux_schemes_report_not_applicable(scheme):
+@pytest.mark.parametrize("scheme", NO_SHARED_SOLVE)
+@pytest.mark.parametrize("mode", ["implicit_flux", "advective"])
+def test_unshared_schemes_report_not_applicable(scheme, mode):
     """Never silently skipped -- the arm's status string must say why.
 
     ``emanuel`` is in this list ON PURPOSE: it IS a mass-flux-style scheme by
@@ -71,7 +70,7 @@ def test_non_mass_flux_schemes_report_not_applicable(scheme):
     was kernel-matched would be false.
     """
     cfg = _cfg(scheme)
-    out, status = campaign.apply_subsidence_solve_override(cfg, "implicit_flux")
+    out, status = campaign.apply_subsidence_solve_override(cfg, mode)
     assert status == f"not_applicable:{scheme}"
     assert out == cfg
 
@@ -94,21 +93,13 @@ def test_unknown_mode_raises():
         campaign.apply_subsidence_solve_override(_cfg("bechtold"), "implicitflux")
 
 
-def test_override_is_non_vacuous_for_the_shipped_advective_schemes():
-    """The four schemes threaded in this campaign genuinely START advective, so
-    forcing implicit_flux is a real change (not a no-op that would make the
-    primary/secondary tables identical)."""
-    for scheme in ("zhang_mcfarlane", "mass_flux"):
-        cfg = _cfg(scheme)
-        _c, _s, before = campaign._active_subconfig(cfg, "convection")
-        assert before.subsidence_solve == "advective", (
-            f"{scheme} no longer ships 'advective' -- the primary vs secondary "
-            "kernel arms would collapse; update the campaign documentation"
-        )
-        after, _status = campaign.apply_subsidence_solve_override(
-            cfg, "implicit_flux")
-        _c2, _s2, after_sub = campaign._active_subconfig(after, "convection")
-        assert after_sub.subsidence_solve == "implicit_flux"
+def test_override_changes_the_shipped_advective_solve():
+    cfg = _cfg("mass_flux")
+    _c, _s, before = campaign._active_subconfig(cfg, "convection")
+    assert before.subsidence_solve == "advective"
+    after, _status = campaign.apply_subsidence_solve_override(cfg, "implicit_flux")
+    _c2, _s2, after_sub = campaign._active_subconfig(after, "convection")
+    assert after_sub.subsidence_solve == "implicit_flux"
 
 
 def test_already_implicit_schemes_are_unchanged_by_the_primary_arm():

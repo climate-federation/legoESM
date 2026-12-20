@@ -314,11 +314,11 @@ def add_aerosol_optics(od_sw, ssa_sw, od_lw, pressure_hl, h2o_mmr, h2o_sat_liq,
         od_lw_a = od_lw_a + mr * pick(t.mass_ext_lw, jtype) * (1.0 - pick(t.ssa_lw, jtype))  # :663-668
 
     # delta_eddington_extensive_vec (:723)
-    g = _ratio(scat_g_a, lower_clamp(scat_a, _DE_SCAT_FLOOR, _DE_SCAT_FLOOR, sharpness), sharpness)
-    f = g * g
+    asymmetry = _ratio(scat_g_a, lower_clamp(scat_a, _DE_SCAT_FLOOR, _DE_SCAT_FLOOR, sharpness), sharpness)
+    f = asymmetry * asymmetry
     od_a = od_a - scat_a * f
     scat_a = scat_a * (1.0 - f)
-    scat_g_a = scat_a * g / (1.0 + g)
+    scat_g_a = scat_a * asymmetry / (1.0 + asymmetry)
 
     # SW combine per g-point through the band map (:744-762; gates dropped, A6a)
     od_ab, scat_ab, scat_g_ab = od_a[..., band_sw], scat_a[..., band_sw], scat_g_a[..., band_sw]

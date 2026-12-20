@@ -1154,7 +1154,10 @@ class CoupledESMDriver:
         from legoesm.ocean.fidelity.nemo_match_recipe import (
             nemo_match_mpas_model_config,
         )
-        from legoesm.ocean.init_mpas import REST_T_DEEP_C, rest_state_mpas_ocean
+        from legoesm.core.field import Field
+        from legoesm.ocean.init_mpas import (
+            DEEPMIP_EOCENE_S_PSU, REST_T_DEEP_C, deepmip_eocene_temperature_C,
+            rest_state_mpas_ocean)
         from legoesm.ocean.vertical import create_ocean_z_star
         from legoesm import constants
 
@@ -1225,16 +1228,25 @@ class CoupledESMDriver:
             # cold-over-warm is unstable at 35 psu: deep water no warmer than
             # the surface (VOTED a/a/c), so polar columns start neutral
             T_deep_C = np.minimum(REST_T_DEEP_C, T_surf_C)
-        elif cfg.ocean_ic == "rest":
+        elif cfg.ocean_ic in ("rest", "deepmip_eocene"):
             T_surf_C = float(T_sfc_mean) - float(constants.T_freeze)
             T_deep_C = REST_T_DEEP_C
         else:
             raise ValueError(
-                f"MPAS ocean: ocean_ic must be 'rest' or 'qobs', got {cfg.ocean_ic!r}.")
+                "MPAS ocean: ocean_ic must be 'rest', 'qobs' or 'deepmip_eocene', "
+                f"got {cfg.ocean_ic!r}.")
         self._ocean_state = rest_state_mpas_ocean(
             mesh, z_coord, T_water_init_C=T_surf_C, T_deep=T_deep_C, H_max=cfg.ocean_H_max_m,
             land_lat_threshold=90.0,
+            **({"S_uniform": DEEPMIP_EOCENE_S_PSU} if cfg.ocean_ic == "deepmip_eocene" else {}),
         )
+        if cfg.ocean_ic == "deepmip_eocene":
+            _T = self._ocean_state.T
+            self._ocean_state = self._ocean_state._replace(T=Field(
+                data=jnp.asarray(deepmip_eocene_temperature_C(
+                    np.asarray(mesh.latCell), -np.asarray(z_coord.z_full_ref)),
+                    dtype=_T.data.dtype),
+                name=_T.name, dims=_T.dims, units=_T.units))
         geo = self._atm.config.geography
         if geo:
             # depth from the geography, wet = atm f_land < 1 on the shared mesh
@@ -1843,7 +1855,7 @@ class CoupledESMDriver:
             surface_temperature_for_lw_boundary,
         )
 
-        # Only correlated-k schemes (RRTMGP/RRTMG) honour the PAIRED dynamic
+        # Correlated-k schemes (RRTMGP/RRTMG/ecRad) honour the PAIRED dynamic
         # (T_rad, eps_grid) surface boundary, so they get the flux-conserving
         # radiative-equivalent temperature + dynamic emissivity.  Gray/none use
         # an idealized black surface (eps=1) and ignore the dynamic emissivity;
@@ -1852,7 +1864,7 @@ class CoupledESMDriver:
         # over-emit by 1/eps_grid, so they keep the area-weighted skin
         # temperature instead.  See physics_pipeline gray radiation_fn.
         _conservative_lw = getattr(
-            self.atm_config, "radiation", "gray") in ("rrtmgp", "rrtmg")
+            self.atm_config, "radiation", "gray") in ("rrtmgp", "rrtmg", "ecrad_ifs")
 
         def _seed_blend(day):
             # Same static blend the atmosphere radiation would use, as

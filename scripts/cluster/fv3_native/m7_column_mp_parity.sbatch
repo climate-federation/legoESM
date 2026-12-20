@@ -41,7 +41,7 @@ REL_PEAK_MAX=${REL_PEAK_MAX:-1e-11}
 OUT=/burg-archive/glab/users/pg2328/fv3_duo_gaps/m7/col_mp_parity_$SLURM_JOB_ID
 mkdir -p "$OUT"
 echo "sha $(git rev-parse --short HEAD) dirty $(git status --porcelain | grep -v '^??' | wc -l)  nodes $SLURM_JOB_NODELIST  C$N nlev=$NLEV days=$DAYS dt=$DT  arm B: ${SLURM_NTASKS} ranks ${WINFLAGS:-face layout}"
-COMMON=(scripts/run/run_amip.py --dataset analytical --grid-type cubed_sphere
+COMMON=(scripts/run/run_amip.py --ic default --dataset analytical --grid-type cubed_sphere
         --discretization fv3_duo --fv3-duo-column-lane --resolution "$N" --nlev "$NLEV"
         --precision fp64 --radiation none --convection none --microphysics kessler
         --turbulence none --gravity-wave-drag none --allow-disabled-physics

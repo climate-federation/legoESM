@@ -1,0 +1,4 @@
+# DeepMIP-Eocene Phase 2 standard run deepmip-eocene-p2-1xCO2: the 5x deck at
+# 1 x PI CO2 (Lunt et al. 2026 Table 1).
+include: deepmip_eocene_5x.yaml
+co2_ppmv: 280.0

@@ -16,12 +16,15 @@ import numpy as np
 _FIELDS = ("u", "v", "w", "theta_prime", "rho_prime", "phis", "tracers")
 
 
-def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3) -> Path:
+def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
+         microphysics: str | None = None) -> Path:
     """Write ``ckpt_<step>.npz`` (and prune to the most recent ``keep_last``)."""
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     arrays = {f: np.asarray(getattr(state, f).data) for f in _FIELDS}
     path = ckpt_dir / f"ckpt_{step:09d}.npz"
+    if microphysics is not None:
+        arrays["microphysics"] = np.asarray(microphysics)
     np.savez(path, step=step, t_s=t_s, **arrays)
     # prune
     existing = sorted(ckpt_dir.glob("ckpt_*.npz"))
@@ -30,23 +33,119 @@ def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3) -> Path:
     return path
 
 
+# Condensate MASS slots of the plane layout (P3, which reuses 4/5 for rime
+# mass/volume, is refused on the plane lane): liquid and ice.
+_LIQUID_SLOTS = (1, 2)
+_ICE_SLOTS = (3, 4, 5)
+
+
+def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep):
+    """Return ``(tr, theta_p, log_line_or_None)`` with every condensate MASS slot at index
+    ``>= n_keep`` added to vapour (slot 0) and its latent heat removed from
+    ``theta'``.
+
+    Budget (#2812/#2813): water ``q_v + sum(q_cond)`` is unchanged cell by
+    cell (signed values, so exact). Each cell is a fixed volume (density
+    untouched, so the mass weights are too), so the heat is removed
+    isochorically: ``T_new = T - (L_v q_liq + L_s q_ice) / c_vd`` with ``T``
+    from the live dry EOS (``p = rho R_d T``), and ``theta`` rebuilt from
+    ``T_new`` at that density. ``c_vd*T + L_v*q_v - L_f*q_ice`` is then
+    conserved per cell to round-off. This is the finite-step form of the
+    plane microphysics bridge's increment ``dtheta = L dq / (c_pd Exner)``,
+    which at fixed density is ``dT = L dq / c_vd``.
+    """
+    from legoesm import constants
+    from legoesm.atmosphere.physics.thermodynamics import (
+        potential_temperature_from_temperature,
+        pressure_from_eos,
+        sanitize_theta_rho,
+    )
+    n = tr.shape[-1]
+    liq = [k for k in _LIQUID_SLOTS if n_keep <= k < n]
+    ice = [k for k in _ICE_SLOTS if n_keep <= k < n]
+    if not (liq or ice):
+        return tr, theta_p, None
+    if hc is None:
+        raise ValueError(
+            "rce_checkpoint.load: dropping condensate slots "
+            f"{liq + ice} needs hc (theta_ref/rho_ref) to return the water "
+            "to vapour with its latent heat; pass hc=")
+    zero = jnp.zeros_like(tr[..., 0])
+    q_liq = sum((tr[..., k] for k in liq), zero)
+    q_ice = sum((tr[..., k] for k in ice), zero)
+    theta_tot, rho_tot = sanitize_theta_rho(hc.theta_ref + theta_p,
+                                            hc.rho_ref + rho_p)
+    p = pressure_from_eos(rho_tot, theta_tot)
+    T = theta_tot * (p / constants.p_ref) ** constants.kappa
+    T_new = T - (constants.L_v * q_liq + constants.L_s * q_ice) / constants.c_vd  # latent-ok: deferred #2973
+    t_floor = float(potential_temperature_from_temperature(0.0, constants.p_ref))
+    if float(jnp.min(T_new)) <= t_floor:
+        # The EOS helpers clip T at this floor, which would break the budget.
+        raise ValueError(
+            "rce_checkpoint.load: returning condensate to vapour cools a cell "
+            f"to {float(jnp.min(T_new)):.1f} K, at or below the EOS floor "
+            f"{t_floor:.0f} K; the checkpoint's condensate is unphysical.")
+    theta_new = potential_temperature_from_temperature(
+        T_new, rho_tot * constants.R_d * T_new)
+    dtheta = theta_tot - theta_new
+    theta_p = theta_p - dtheta
+    tr = tr.at[..., 0].add(q_liq + q_ice)
+    for k in liq + ice:
+        tr = tr.at[..., k].set(0.0)
+    n_col = q_liq.size // q_liq.shape[-1]
+    col = float(jnp.sum(rho_tot * hc.dz * (q_liq + q_ice))) / n_col
+    msg = (f"  rce_checkpoint.load: returned condensate slots {liq + ice} to "
+           f"vapour: {col:.4e} kg/m2 domain-mean column water, theta' "
+           f"cooled by up to {float(jnp.max(dtheta)):.3f} K.")
+    return tr, theta_p, msg
+
+
 def load(path, state, reset_condensate: bool = False,
-         seed_numbers: bool = False):
+         seed_numbers: bool = False, hc=None, *,
+         auto_reset_condensate: bool = False, microphysics: str | None = None):
     """Restore arrays from ``path`` onto ``state`` (a freshly-built template of the
     SAME shapes/dtype). Returns ``(state, step, t_s)``.
+
+    ``auto_reset_condensate`` preserves a verified continuation: the saved
+    nonempty scheme identity must equal ``microphysics`` and the tracer-array
+    shape must match the template. Otherwise it resets conservatively, including
+    legacy checkpoints without identity. Explicit ``reset_condensate`` always
+    resets, even with matching identity. The driver stamps the actual scheme
+    into each new checkpoint; slot count alone does not establish identity.
+
+    Condensate is never deleted: whatever this loader does not carry over
+    (``reset_condensate``, or checkpoint slots beyond the template's) is
+    returned to vapour with its latent heat removed from ``theta'``
+    (:func:`_evaporate_dropped_condensate`; needs ``hc``).  Expanding
+    single-moment condensate mass into a double-moment state with neither
+    flag raises (mass with zero number, #2814).
 
     ``reset_condensate``: when restarting UNDER A DIFFERENT MICROPHYSICS SCHEME
     (especially a double-moment one), copying only the condensate MASS
     (q_c/q_r) from a single-moment checkpoint while leaving the number
     concentrations at zero is thermodynamically inconsistent (mass with no
     number ⇒ ill-defined mean particle size ⇒ blow-ups in sedimentation /
-    deposition). Setting this True keeps only water vapour (slot 0) and lets
-    the new scheme re-grow all hydrometeor species from the equilibrated
+    deposition). Setting this True returns all condensate to water vapour
+    (slot 0, latent heat removed) and lets the new scheme re-grow all hydrometeor species from the equilibrated
     thermodynamic state (condensate re-forms within minutes of model time).
     """
     d = np.load(path)
+    if auto_reset_condensate:
+        saved_scheme = d["microphysics"] if "microphysics" in d else None
+        same_scheme = (
+            saved_scheme is not None and saved_scheme.shape == ()
+            and bool(microphysics)
+            and saved_scheme.item() == microphysics
+            and d["tracers"].shape == state.tracers.data.shape
+        )
+        reset_condensate = reset_condensate or not same_scheme
+        print("  rce_checkpoint.load: " + (
+            f"verified {microphysics} continuation; preserving condensate."
+            if same_scheme and not reset_condensate else
+            "resetting condensate to vapour with latent-heat removal."))
     dtype = state.u.data.dtype
     repl = {}
+    theta_p = jnp.asarray(d["theta_prime"], dtype=dtype)
     for f in _FIELDS:
         if f == "tracers":
             # The checkpoint's tracer slot count may differ from the template's
@@ -62,15 +161,21 @@ def load(path, state, reset_condensate: bool = False,
             # So copy the checkpoint's slots into the template's leading slots
             # (preserving q_v/q_c/q_r) and leave any extra slots at their
             # template value (zero) to spin up. If the checkpoint carries MORE
-            # slots than the template, truncate the trailing (higher-moment)
-            # ones — a no-op for the schemes that ignore them.
+            # slots than the template, trailing condensate MASS is returned to
+            # vapour (with its latent heat) and trailing NUMBER slots dropped.
             ckpt_tr = jnp.asarray(d[f], dtype=dtype)
             tmpl = getattr(state, f).data
-            if reset_condensate:
-                # keep only q_v (slot 0); drop all hydrometeor mass/number.
-                ckpt_tr = ckpt_tr[..., :1]
-            n_ckpt = ckpt_tr.shape[-1]
             n_tmpl = tmpl.shape[-1]
+            # reset: keep only q_v (slot 0). Either way, condensate MASS in a
+            # slot not carried over goes back to vapour with its latent heat.
+            n_keep = 1 if reset_condensate else min(ckpt_tr.shape[-1], n_tmpl)
+            ckpt_tr, theta_p, msg = _evaporate_dropped_condensate(
+                ckpt_tr, theta_p, jnp.asarray(d["rho_prime"], dtype=dtype),
+                hc, n_keep)
+            if msg:
+                print(msg)
+            ckpt_tr = ckpt_tr[..., :n_keep]
+            n_ckpt = ckpt_tr.shape[-1]
             if n_ckpt == n_tmpl:
                 new_tr = ckpt_tr
             elif n_ckpt < n_tmpl:
@@ -78,20 +183,18 @@ def load(path, state, reset_condensate: bool = False,
                 # double-moment template (which carries N_c/N_r/N_i at slots
                 # 6-8) while those number slots stay zero is thermodynamically
                 # inconsistent (mass with no number ⇒ ill-defined mean particle
-                # size ⇒ blow-ups). Warn loudly and recommend reset_condensate.
+                # size ⇒ blow-ups). Refuse; ask for reset_condensate or seed_numbers.
                 if (not reset_condensate and not seed_numbers
                         and n_tmpl >= 7 and n_ckpt <= 6):
-                    import warnings
-                    warnings.warn(
+                    raise ValueError(
                         f"rce_checkpoint.load: expanding a {n_ckpt}-slot "
                         f"checkpoint into a {n_tmpl}-slot (double-moment) state "
-                        f"with reset_condensate=False and seed_numbers=False. "
-                        f"Condensate MASS is copied but number concentrations "
-                        f"start at zero — inconsistent and can blow up. Pass "
-                        f"--restart-reset-condensate (vapour-only spin-up) or "
-                        f"--restart-seed-numbers (keep loading, seed N).",
-                        RuntimeWarning, stacklevel=2,
-                    )
+                        f"with reset_condensate=False and seed_numbers=False "
+                        f"would copy condensate MASS with zero number "
+                        f"concentration — inconsistent and can blow up. Pass "
+                        f"--restart-reset-condensate (condensate returned to "
+                        f"vapour) or --restart-seed-numbers (keep loading, "
+                        f"seed N), or use a fresh output directory.")
                 new_tr = tmpl.at[..., :n_ckpt].set(ckpt_tr)
                 if seed_numbers and not reset_condensate and n_tmpl >= 8:
                     # CONDENSATE-PRESERVING restart for a double-moment scheme:
@@ -109,11 +212,16 @@ def load(path, state, reset_condensate: bool = False,
                     N_r_seed = q_r_seed / x_r_seed            # [#/kg]
                     new_tr = new_tr.at[..., 7].set(N_r_seed)
             else:
+                # Only number slots can remain beyond the template here; the
+                # mass ones were returned to vapour above.
                 new_tr = ckpt_tr[..., :n_tmpl]
             repl[f] = getattr(state, f).replace(data=new_tr)
+        elif f == "theta_prime":
+            pass  # set after the tracer pass (it may cool theta')
         else:
             repl[f] = getattr(state, f).replace(
                 data=jnp.asarray(d[f], dtype=dtype))
+    repl["theta_prime"] = state.theta_prime.replace(data=theta_p)
     return state._replace(**repl), int(d["step"]), float(d["t_s"])
 
 

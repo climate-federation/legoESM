@@ -47,6 +47,7 @@ from legoesm import constants
 from legoesm.core.conservation import (
     WATER_MASS_SPECIES,
     conservative_positive_clip, energy_consistent_moisture_floor,
+    shift_ps_keep_tracer_mass,
 )
 from legoesm.core.field import Field
 # #1028: the D-grid -> cell-centre wind view used wherever the column physics
@@ -1485,7 +1486,7 @@ def moist_change_with_mass(old, new, p_s, dsigma, dt, *, water_names=WATER_MASS_
     return {k: tr.get(k) for k in old}, p_s
 
 
-def floor_moist_with_mass(raw, T, p_s, dsigma, dt, energy_consistent, *,
+def floor_moist_with_mass(raw, T, p_s, dsigma, energy_consistent, *,
                           water_names=WATER_MASS_SPECIES):
     """The split step's water positivity floors on the post-physics fields
     ``raw`` (``{name: array | None}`` over ``MOIST_FIELDS``): every species is
@@ -1502,9 +1503,20 @@ def floor_moist_with_mass(raw, T, p_s, dsigma, dt, energy_consistent, *,
         k: (None if raw[k] is None
             else conservative_positive_clip(raw[k], dsigma, axis=-1)[0])
         for k in MOIST_FIELDS[1:]}}
-    floored, p_s = moist_change_with_mass(raw, floored, p_s, dsigma, dt,
-                                          water_names=water_names)
+    floored, p_s = replace_moist_with_mass(
+        raw, floored, p_s, dsigma, water_names=water_names)
     return floored, T, p_s
+
+
+def replace_moist_with_mass(raw, floored, p_s, dsigma, *, water_names):
+    """Shift pressure by the water change and reweight every replacement.
+    A round trip through tendencies can turn an exact zero negative."""
+    layers = _layers(dsigma)
+    tr = {k: v for k, v in floored.items() if v is not None}
+    delta = sum(tr[k] - raw[k] for k in water_names if k in tr)
+    correction = jnp.sum(layers.layer_thickness_dp(p_s) * delta, axis=-1)
+    p_s, tr = shift_ps_keep_tracer_mass(p_s, tr, layers, correction)
+    return {k: tr.get(k) for k in floored}, p_s
 
 
 def fix_segment_dry_mass(p_s, moist, target_dry_mass, grid, dsigma,
@@ -1826,7 +1838,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # opt-in vapour floor also books each cell's latent heat); see
     # floor_moist_with_mass.
     _floored, T_upd, p_s_phys = floor_moist_with_mass(
-        _raw, T_upd, p_s_phys, statics.dsigma, statics.dt,
+        _raw, T_upd, p_s_phys, statics.dsigma,
         statics.energy_consistent_moisture_clip,
         water_names=statics.water_names)
     (q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
@@ -2849,7 +2861,7 @@ def build_segment_fn(
                 # Same floors as the single-rank body, on the owned columns
                 # (rows are whole columns: the borrow is rank-local).
                 _fl_owned, _T_owned, _ps_owned = floor_moist_with_mass(
-                    _raw_owned, _T_owned, _ps_owned, dsigma, _dt,
+                    _raw_owned, _T_owned, _ps_owned, dsigma,
                     energy_consistent_moisture_clip,
                     water_names=_water_names)
                 T_upd = T_new.at[_ofi].set(_T_owned)
