@@ -994,7 +994,7 @@ class MPASOceanModel(IntegrationMixin):
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
-                mask=mask,
+                mask=mask, min_water_column_m=config.min_water_column_m,
             )
             T_new = T_new + dt_tr * dT_gm * active_3d
             S_new = S_new + dt_tr * dS_gm * active_3d
