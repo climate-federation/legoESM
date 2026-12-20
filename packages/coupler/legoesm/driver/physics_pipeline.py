@@ -1247,6 +1247,10 @@ class PhysicsPipeline:
         exactly the issue-#405 bug class.  Seed with
         ``init_physics_state`` and feed the updated value back.
         """
+        if getattr(self, "icon_vdiff_auxiliary", False):
+            from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
+            raise ValueError(ICON_VDIFF_LANE_MESSAGE)
+
         _C_H = self.C_H if C_H is None else C_H
         _C_E = self.C_E if C_E is None else C_E
 
@@ -5380,6 +5384,8 @@ def turbulence_config_for(config):
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 
+    if getattr(config, "turbulence", None) == "icon_vdiff":
+        config.validate_icon_vdiff_lane()
     override = getattr(config, "turbulence_override", None)
     if override is None:
         tc = TurbulenceConfig(scheme=getattr(config, "turbulence", "none"))
@@ -5668,6 +5674,9 @@ def _resolve_turbulence(config):
     Returns (kernel_fn, kernel_config) or (None, None) if disabled.
     """
     scheme = getattr(config, 'turbulence', 'none')
+    if scheme == "icon_vdiff":
+        from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
+        raise ValueError(ICON_VDIFF_LANE_MESSAGE)
     if scheme == "none":
         return None, None
     from legoesm.atmosphere.physics.turbulence.integration import get_turbulence_fn
@@ -5927,7 +5936,7 @@ def refuse_cap_floor_on_fv(config) -> None:
             "and refuses rather than silently running without it.")
 
 
-def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
+def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_auxiliary=False):
     """Build a PhysicsPipeline from an ExperimentConfig.
 
     All scheme selection happens here via registries; the resulting
@@ -5951,6 +5960,12 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
     """
     from legoesm.driver.config import refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
+    icon_vdiff = getattr(config, "turbulence", None) == "icon_vdiff"
+    if icon_vdiff:
+        config.validate_icon_vdiff_lane()
+        if not column_auxiliary:
+            from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
+            raise ValueError(ICON_VDIFF_LANE_MESSAGE)
     # Build grid-agnostic column adapter
     adapter = make_adapter(grid)
 
@@ -6019,7 +6034,12 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
         )
 
     # Resolve turbulence
-    turb_fn, turb_config = _resolve_turbulence(config)
+    if icon_vdiff:
+        from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+        turb_fn = None
+        turb_config = materialize_sub_config(turbulence_config_for(config)).icon_vdiff
+    else:
+        turb_fn, turb_config = _resolve_turbulence(config)
 
     # Resolve gravity wave drag
     gwd_fn, gwd_config = _resolve_gwd(config)
@@ -6116,6 +6136,7 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
         co2_ppmv=config.co2_ppmv,
         surface_bulk_scheme=config.surface_bulk_scheme,
     )
+    pipeline.icon_vdiff_auxiliary = icon_vdiff
     pipeline.rrtmgp_radiation = rad_scheme in ("rrtmgp", "rrtmg")
     pipeline.cesm_ocean_albedo = (bool(config.dynamic_albedo)
                                   and pipeline.rrtmgp_radiation)

@@ -697,7 +697,7 @@ _CLUBB_LITE_WARNED = False  # one stand-in warning per process
 
 VALID_TURBULENCE = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
-    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "none",
+    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_vdiff", "none",
 )
 
 VALID_RADIATION = ("none", "gray", "rrtmgp", "rrtmg", "ecrad_ifs")
@@ -2744,6 +2744,21 @@ class ExperimentConfig(NamedTuple):
                 or normalize_grid_type(self.grid.grid_type) == "mpas"
                 or bool(d.column_lane))
 
+    def validate_icon_vdiff_lane(self) -> None:
+        if self.turbulence != "icon_vdiff":
+            return
+        from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
+        if (normalize_grid_type(self.grid.grid_type) != "mpas"
+                or self.dycore.model_type != "hydrostatic"
+                or self.dycore.discretization != "mpas"
+                or self.distributed or self.n_devices not in (1, "auto") or self.surface_tiled
+                or self.grid.nlev < 3):
+            raise ValueError(f"{ICON_VDIFF_LANE_MESSAGE}, with at least three "
+                             "levels and the column surface handoff")
+        if self.use_multilayer_land and self.land_surface_scheme == "clm_ml":
+            raise ValueError("icon_vdiff requires native land exchange velocities; "
+                             "land_surface_scheme='clm_ml' does not export them")
+
     def validate_strict(self) -> None:
         """Raise ValueError for invalid parameter values.
 
@@ -4011,6 +4026,7 @@ class ExperimentConfig(NamedTuple):
                 f"convection must be one of {_valid_convection}, "
                 f"got {self.convection!r}"
             )
+        self.validate_icon_vdiff_lane()
         _valid_turbulence = VALID_TURBULENCE
         if self.turbulence not in _valid_turbulence:
             errors.append(

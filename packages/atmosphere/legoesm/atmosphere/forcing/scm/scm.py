@@ -599,6 +599,9 @@ class SingleColumnModel:
             raise ValueError(
                 "SingleColumnModel: pass the physics_config physics_fn was "
                 "built from, or route through SingleColumnModel.create.")
+        if physics_config.turbulence.scheme == "icon_vdiff":
+            from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
+            raise ValueError(f"{ICON_VDIFF_LANE_MESSAGE}; SCM is unsupported")
         refuse_retired_turbulence(
             physics_config.turbulence.scheme, "SingleColumnModel")
         if time_integrator not in TIME_INTEGRATORS:

@@ -1957,6 +1957,7 @@ _LAND_HELD_FLUX = ("qsfc", "shflx", "lhflx", "evap")
 # The land's radiating pair (U11-1): persisted together (vote V8a); a
 # checkpoint written before it existed carries neither.
 _LAND_HELD_RAD = ("T_rad", "emis")
+_ICON_LAND_EXCHANGE_KEYS = ("land_held_icon_km", "land_held_icon_kh")
 
 
 def land_window_checkpoint_payload(a2s_sum, n, cz_wsum, w_sum, held):
@@ -2686,6 +2687,7 @@ class ModelDriver:
             config = config._replace(
                 grid=config.grid._replace(grid_type=canonical_grid_type),
             )
+        config.validate_icon_vdiff_lane()
         self.config = config
         # Cube-vertex halo fill is a module global read at trace time, so it
         # is applied here, before anything is traced.  Only the cubed-sphere
@@ -3614,6 +3616,9 @@ class ModelDriver:
         # This is the canonical single entry point — handles everything before
         # any JAX array creation.
         self._bootstrap_runtime()
+        if self.config.turbulence == "icon_vdiff" and jax.process_count() != 1:
+            from legoesm.atmosphere.physics.turbulence.icon_vdiff import ICON_VDIFF_LANE_MESSAGE
+            raise ValueError(ICON_VDIFF_LANE_MESSAGE)
         self._resolve_ice_skin()
         self._resolve_ocean_flux_surface()
         # Collective, so it runs before the first step where ranks diverge.
@@ -5281,9 +5286,13 @@ class ModelDriver:
 
     def _create_physics(self) -> None:
         """Build the physics pipeline."""
+        # MPAS uses this pipeline for surface/forcing setup and builds its
+        # time-stepping physics in _run_column.
+        column_auxiliary = ({"column_auxiliary": True}
+                            if self.config.turbulence == "icon_vdiff" else {})
         self.physics = build_physics_pipeline(
             self.grid, self.sigma, self.config,
-            spacing_grid=self._coeff_grid())
+            spacing_grid=self._coeff_grid(), **column_auxiliary)
         rad_str = self.config.radiation or "none"
         conv_str = self.config.convection or "none"
         logger.info(f"  Physics: radiation={rad_str}, convection={conv_str}")
@@ -8944,6 +8953,8 @@ class ModelDriver:
                     # is an unloadable object array under allow_pickle=False).
                     if _name in PHYSSTATE_INPUT_FIELDS or _val is None:
                         continue
+                    if _name == "icon_vdiff_state" and self.config.turbulence != "icon_vdiff":
+                        continue
                     _save[f"physstate_{_name}"] = np.asarray(_val)
                 _save["physstate_meta_conv_scheme"] = np.asarray(
                     str(getattr(self.config, "convection", "none")))
@@ -9794,6 +9805,13 @@ class ModelDriver:
             from legoesm.core.state import HydrostaticState
             from legoesm.core.field import Field
             d = np.load(path)
+            _icon_key = "physstate_icon_vdiff_state"
+            if self.config.turbulence == "icon_vdiff":
+                from legoesm.atmosphere.physics.turbulence.icon_vdiff import check_icon_vdiff_carry
+                _icon_carry = d[_icon_key] if _icon_key in d.files else None
+                check_icon_vdiff_carry(_icon_carry, *self.state.T.data.shape)
+                if not np.isfinite(_icon_carry).all():
+                    raise ValueError("Checkpoint icon_vdiff_state contains non-finite values")
             _col = self._fv3_duo_column_model()
             if _col is not None:
                 # fv3_duo COLUMN lane (M5): the file must carry the duo
@@ -10323,6 +10341,8 @@ class ModelDriver:
             for _k in d.files:
                 if not _k.startswith(_LAND_WIN_PREFIXES):
                     continue
+                if _k in _ICON_LAND_EXCHANGE_KEYS and self.config.turbulence != "icon_vdiff":
+                    continue
                 _a = np.asarray(d[_k])
                 if _mpi and _k not in _WIN_SCALAR_KEYS:
                     if _a.shape != (part.nCells_global,):
@@ -10377,6 +10397,8 @@ class ModelDriver:
                 PHYSSTATE_INPUT_FIELDS,
             )
             _ps_keys = [k for k in d.files if k.startswith("physstate_")]
+            if self.config.turbulence != "icon_vdiff" and _icon_key in _ps_keys:
+                _ps_keys.remove(_icon_key)
             if _ps_keys:
                 for _k in _ps_keys:
                     _name = _k[len("physstate_"):]
@@ -15499,6 +15521,8 @@ class ModelDriver:
         _land_beta_fn = None           # jitted land-state -> per-cell beta_soil
         _land_beta_cells = None        # (nCells,) traced beta of the last step
         _land_qsfc_cells = None        # (nCells,) land's solved q_sfc, last step
+        _icon_vdiff = cfg.turbulence == "icon_vdiff"
+        _icon_land_exchange = None
         _land_shflx_cells = None       # (nCells,) land's own sensible flux
         _land_lhflx_cells = None       # (nCells,) land's own latent flux
         _land_evap_cells = None        # (nCells,) land's own water flux [kg/m2/s]
@@ -15988,6 +16012,11 @@ class ModelDriver:
                         if getattr(_sfc, "T_2m", None) is None
                         else jnp.asarray(_sfc.T_2m, resp.T_rad.dtype))
                 _t2m = jnp.where(_held_f > 0.5, jnp.nan, _t2m)
+                icon_exchange = ()
+                if _icon_vdiff:
+                    if _sfc.exchange is None:
+                        raise ValueError("icon_vdiff needs native land surface exchange velocities")
+                    icon_exchange = _sfc.exchange
                 if _land_pack_on:
                     # Scatter the advanced columns back into the full-grid
                     # state (ocean columns keep their frozen init values,
@@ -16003,7 +16032,7 @@ class ModelDriver:
                                 for o in (
                                     resp.T_sfc, resp.albedo, resp.q_surface,
                                     resp.shflx, resp.lhflx, resp.surface_mass_flux,
-                                    _taumag, _held_f, resp.T_rad, _emis))
+                                    _taumag, _held_f, resp.T_rad, _emis, *icon_exchange))
                             # 2 m T: NaN (= no land screen value) off the
                             # land columns, never a valid-looking 0 K
                             + (jnp.full((_land_ncol_full,), jnp.nan, _t2m.dtype)
@@ -16012,7 +16041,7 @@ class ModelDriver:
                                _n_fb_rej, _n_unconv_land, _n_iter_max))
                 return (new_state, resp.T_sfc, resp.albedo, resp.q_surface,
                         resp.shflx, resp.lhflx, resp.surface_mass_flux,
-                        _taumag, _held_f, resp.T_rad, _emis, _t2m,
+                        _taumag, _held_f, resp.T_rad, _emis, *icon_exchange, _t2m,
                         _n_held, _n_held_land, _n_fb_land, _n_fb_rej,
                         _n_unconv_land, _n_iter_max)
 
@@ -16567,6 +16596,8 @@ class ModelDriver:
                 # restore; the save skips it.  An ecrad_ifs run seeds an
                 # array, so a checkpoint without its carry is INCOMPLETE
                 # below (vote L23a).
+                if cfg.turbulence != "icon_vdiff":
+                    _exempt_ps.add("icon_vdiff_state")
                 _missing = [f for f in _phys_state._fields
                             if f not in _present_fields
                             and f not in _exempt_ps
@@ -16724,12 +16755,17 @@ class ModelDriver:
                 _land_shflx_cells = jnp.zeros_like(_q_air0)
                 _land_lhflx_cells = jnp.zeros_like(_q_air0)
                 _land_evap_cells = jnp.zeros_like(_q_air0)
+                if _icon_vdiff:
+                    _icon_land_exchange = jnp.zeros((_q_air0.size, 2), dtype=_q_air0.dtype)
+                if _land_stress_on or _icon_vdiff:
+                    from legoesm.land.multilayer_land import static_land_roughness
+                    _land_z0m_cells, _land_d_cells = (
+                        jnp.asarray(a, dtype=_q_air0.dtype).reshape(-1)
+                        for a in static_land_roughness(
+                            _lml_params, _lml_cfg, int(_q_air0.size)))
                 if _land_stress_on:
                     # No solved land stress yet (start / restart): the first
                     # host step uses the neutral drag of the static roughness.
-                    from legoesm.land.multilayer_land import (
-                        static_land_roughness,
-                    )
                     _land_taumag_cells = jnp.zeros_like(_q_air0)
                     _land_taumag_valid = jnp.zeros(_q_air0.shape, dtype=bool)
                     _land_taumag_fresh = _land_taumag_valid
@@ -16783,10 +16819,6 @@ class ModelDriver:
                     _ls_reused_win = jnp.zeros((), jnp.int32)
                     self._land_stress_seed_total = 0
                     self._land_stress_reused_total = 0
-                    _land_z0m_cells, _land_d_cells = (
-                        jnp.asarray(a, dtype=_q_air0.dtype).reshape(-1)
-                        for a in static_land_roughness(
-                            _lml_params, _lml_cfg, int(_q_air0.size)))
         # D-REX-2 restore (R-ex); the land boundary outputs themselves ride
         # the F31 land window below.
         _ck_rex = self._carry_aux if isinstance(self._carry_aux, dict) else {}
@@ -16921,6 +16953,14 @@ class ModelDriver:
                     "  Coupling window: the checkpoint carries no coupling "
                     "window (written before it was persisted); the pending "
                     "steps of the previous link are lost.")
+        if _icon_vdiff and _icon_land_exchange is not None and _lw_ck:
+            if not all(k in _lw_ck for k in _ICON_LAND_EXCHANGE_KEYS):
+                raise ValueError("Checkpoint lacks held icon_vdiff land surface exchange")
+            _icon_land_exchange = jnp.stack(
+                [_lw_ck.pop(k) for k in _ICON_LAND_EXCHANGE_KEYS], axis=-1)
+            if (_icon_land_exchange.shape != (self.state.T.data.shape[0], 2)
+                    or not bool(jnp.all(jnp.isfinite(_icon_land_exchange)))):
+                raise ValueError("Malformed checkpoint icon_vdiff land surface exchange")
         if _land_ml_on and _lw_ck:
             (_land_a2s_sum, _land_a2s_n, _land_cz_wsum, _land_w_sum,
              (_lw_T, _lw_alb, _lw_qlast, _lw_qs, _lw_sh, _lw_lh,
@@ -17553,6 +17593,13 @@ class ModelDriver:
                 # turbulence over the land fraction (supersedes beta there).
                 if _land_qsfc_cells is not None:
                     _forcing["q_sfc_land"] = _land_qsfc_cells
+                if _icon_vdiff:
+                    _forcing["icon_vdiff_land_z0"] = (cfg.surface_z0_land
+                                                       if _land_z0m_cells is None
+                                                       else _land_z0m_cells)
+                    if _icon_land_exchange is not None:
+                        _forcing["icon_vdiff_land_exchange"] = _icon_land_exchange
+                        _forcing["T_sfc_land"] = _land_T_skin
                 # The land's OWN turbulent fluxes -- the actual coupling.
                 if _land_shflx_cells is not None:
                     _forcing["shflx_land"] = _land_shflx_cells
@@ -17945,7 +17992,8 @@ class ModelDriver:
                      _land_albedo_cells, _land_qsfc_step,
                      _land_shflx_step, _land_lhflx_step, _land_evap_step,
                      _land_taumag_step, _land_held_step,
-                     _land_Trad_cells, _land_emis_cells, _land_T2m_step,
+                     _land_Trad_cells, _land_emis_cells, *_icon_exchange_step,
+                     _land_T2m_step,
                      _land_n_held_step, _land_n_held_land_step,
                      _land_n_fb_step, _land_n_fb_rej_step,
                      _land_n_unconv_step, _land_n_iter_max) = _land_fn(
@@ -18008,6 +18056,14 @@ class ModelDriver:
                         _land_shflx_cells = _land_shflx_step
                         _land_lhflx_cells = _land_lhflx_step
                         _land_evap_cells = _land_evap_step
+                        if _icon_vdiff:
+                            _new_exchange = jnp.stack(
+                                [jnp.asarray(v).reshape(-1) for v in _icon_exchange_step],
+                                axis=-1).astype(_icon_land_exchange.dtype)
+                            _available = ((_land_held_step.reshape(-1) <= 0.5)
+                                          & jnp.all(jnp.isfinite(_new_exchange), axis=-1))
+                            _icon_land_exchange = jnp.where(
+                                _available[:, None], _new_exchange, _icon_land_exchange)
                         if _land_stress_on:
                             # Last valid land stress per column: a held or
                             # non-finite solve keeps the previous value.
@@ -18065,6 +18121,9 @@ class ModelDriver:
                      _land_qsfc_cells, _land_shflx_cells,
                      _land_lhflx_cells, _land_evap_cells, _land_beta_cells,
                      _land_Trad_cells, _land_emis_cells))
+                if _icon_land_exchange is not None:
+                    self._land_window.update(zip(
+                        _ICON_LAND_EXCHANGE_KEYS, _icon_land_exchange.T))
                 if (step % _HARD_SAT_LOG_CADENCE_STEPS) == 0:
                     if _ls_seed_win is not None:
                         self._flush_land_stress_counts(

@@ -91,6 +91,10 @@ column, including the 1e-16 and 1e-13 s probes for the two hard TTE floor arms.
 
 ## KNOWN DIFFERENCES
 
+ICON updates ocean z0 inside vdiff_up (Charnock + viscous); in legoESM the
+repo surface code owns roughness (user decision 2026-12-20), so that update
+is not applied.
+
 The [stored JSON](../../../tests/atmosphere/physics/turbulence/icon_vdiff_smooth_gaps.json)
 reports per-case absolute maxima for each output, with each default width
 enabled alone and with all widths active. Each field below recovers its ICON
@@ -184,3 +188,26 @@ tested separately against native eager results.
 | R1 Unused configuration fields | Fixed. The config and parameter spec retain consumed fields. |
 | R2 Oracle build provenance | Fixed. Pinned runs gate the expected HEAD and clean harness and retain the ICON source pin and clean-source check. DEV writes to the build directory. |
 | R3 Defaulted physical inputs | Fixed. Callers pass the keyword slots explicitly and use `None` for inactive inputs. The active branches require their physical values. |
+
+## Pending votes (wiring)
+
+- Use the Sundqvist deck behind `amip_production_l36.yaml`. Its turbulence
+  selection includes two CLUBB-only settings, `clubb_prognostic` and
+  `clubb_trop_cloud_top_press`, which are omitted to satisfy strict validation.
+- Before the first land solve, or when no native conductance is handed over,
+  use the host fixed-roughness MOST land law for the exchange velocities.
+  Keep the last valid solved conductances across held land solves and store
+  them with the active run's existing land-window checkpoint data. Pass land
+  roughness from the host's existing static roughness diagnostic.
+- Use the host's pressure and Exner reference for the bulk surface Ri
+  approximation, with mean air/skin theta-v in the denominator, stationary
+  AMIP surfaces, and the smoothed form of ICON's 1 m²/s² squared-wind floor
+  (`mo_turb_vdiff_diag.f90:781,892–905`). The tile blend uses host fractions.
+  Use host surface geopotential plus host gravity times height above ground
+  for the dry-static-energy transport.
+- For a prescribed glacier share that replaces land sensible heat, mix the
+  glacier's native heat exchange velocity into the land tile by the same
+  fraction. Use the preset roughness for bulk laws that supply no roughness.
+- Refuse multilayer CLM-ML at configuration time because its surface response
+  does not supply native exchange velocities. The two-leaf and SimpleSEB land
+  paths export them from their existing solves.

@@ -1,10 +1,14 @@
-"""Standalone ICON release-2026.10-public TTE vertical diffusion.
+"""ICON release-2026.10-public TTE vertical diffusion and MPAS adapter.
 
 The column API follows the down, surface-coupling, and up stages of
 mo_turb_vdiff.f90. Full profiles end at the surface and interior exchange
 profiles omit both exterior interfaces. Leading dimensions are independent
 columns. The caller supplies surface exchange and fluxes. Arrays returned by the
 column calls are local work products.
+
+ICON updates ocean z0 inside vdiff_up (Charnock + viscous); in legoESM the
+repo surface code owns roughness (user decision 2026-12-20), so that update
+is not applied.
 
 The default smooths the traced limiters, Richardson/buoyancy branches, phase
 selection, boundary-layer comparisons and ocean fraction test. See the oracle's
@@ -27,6 +31,13 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics._shared import louis_stability_functions
+from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
+from legoesm.atmosphere.physics.turbulence.output import TurbulenceOutput
+from legoesm.atmosphere.physics.turbulence.pbl_height import diagnose_pbl_height
+from legoesm.atmosphere.physics.turbulence.surface_layer import (
+    latent_enthalpy_correction, surface_moisture_flux,
+)
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import if_, tetens_vapor_pressure
 from legoesm.core.profile_metrics import safe_sqrt
@@ -88,6 +99,8 @@ _CB = _CC = 5.0
 _EPS_SHEAR = 1.0e-5
 _EPS_CORIO = 5.0e-5
 _TTE_MIN = 1.0e-10
+_NWP_TTE_INITIAL = 1.0e-4  # mo_nwp_vdiff_interface.f90:1428
+_SURFACE_RI_WIND_SQ_MIN = 1.0  # mo_turb_vdiff_diag.f90:781,892–905
 _CHNEU = 0.3
 _SHN = 2.22 * 0.22 * math.sqrt(2.0)
 _SMN = _SHN * 1.24 * 2.37 / 3.69
@@ -178,6 +191,33 @@ ICON_VDIFF_HARD_LIMIT = IconVdiffConfig(
 )
 
 
+class IconVdiffLaneConfig(NamedTuple):
+    """Host surface exchange and standalone ICON closure settings."""
+
+    kernel: IconVdiffConfig = IconVdiffConfig()
+    surface: SurfaceLayerConfig = SurfaceLayerConfig()
+
+
+ICON_VDIFF_LANE_MESSAGE = "icon_vdiff requires single-rank hydrostatic MPAS/Voronoi AMIP"
+
+
+def check_icon_vdiff_carry(carry, ncol, nlev):
+    shape = (ncol, 2, nlev)
+    if (getattr(carry, "shape", None) != shape
+            or not jnp.issubdtype(carry.dtype, jnp.floating)):
+        raise ValueError(f"icon_vdiff requires PhysicsState.icon_vdiff_state with "
+                         f"floating dtype and shape {shape}, got "
+                         f"{getattr(carry, 'shape', None)}")
+
+
+def init_icon_vdiff_state(ncol, nlev, dtype):
+    """NWP cold start, mo_nwp_vdiff_interface.f90:1427–1428."""
+    return jnp.stack((
+        jnp.full((ncol, nlev), _NWP_TTE_INITIAL, dtype=dtype),
+        jnp.zeros((ncol, nlev), dtype=dtype),
+    ), axis=1)
+
+
 class IconVdiffColumn(NamedTuple):
     """Input profiles, top first. Tracers carry a final species axis."""
 
@@ -214,7 +254,7 @@ class IconVdiffSurface(NamedTuple):
     kte: jax.Array
     kth: jax.Array
     tte: jax.Array
-    thvar: jax.Array
+    thvar: jax.Array | None  # None uses the lowest interior intermediate variance
     ri: jax.Array
     kh_tile: jax.Array
     tte_fixed: jax.Array
@@ -784,7 +824,8 @@ def vdiff_down(column, surface, dt, cfg=IconVdiffConfig(), *, ufric, top_height,
                                   ufric=ufric, angular_velocity=angular_velocity, top_height=top_height)
     factor = _append_level(exchange.factor, surface.factor) * (_TPFAC1 * dt)
     tte = _append_level(exchange.tte, surface.tte_fixed if isrfc_type == 1 else surface.tte)
-    thvar = _append_level(exchange.thvar, surface.thvar)
+    thvar_bottom = exchange.thvar[..., -1] if surface.thvar is None else surface.thvar
+    thvar = _append_level(exchange.thvar, thvar_bottom)
     ri = _append_level(exchange.ri, surface.ri)
     mixlen = _append_level(exchange.mixlen, jnp.full_like(surface.factor, _SURFACE_MIXLEN))
     matrix, matrix_bottom = matrix_setup_elim(
@@ -871,3 +912,88 @@ def vdiff_up(column, down, rhs, dt, km_tile, fraction, ocean_u, ocean_v, wstar_t
         ocean_u, ocean_v, wstar_tile, roughness_tile, cfg, idx_water=idx_water,
     )
     return solution, tendencies
+
+
+class IconVdiffTiles(NamedTuple):
+    """Host tile fractions, skin state, roughness and mass conductances."""
+
+    fraction: jax.Array
+    temperature: jax.Array
+    humidity: jax.Array
+    roughness: jax.Array
+    momentum: jax.Array  # kg/m2/s = surface solver density times exchange velocity
+    heat: jax.Array
+
+
+def icon_vdiff_turbulence(
+    u, v, T, q_v, carry, p_full, p_half, z_full, z_half, T_sfc, dt, config,
+    *, surface_flux, tiles, q_c, q_i, phis, coriolis, lat, cloud_config=None,
+    conv_precip=None,
+):
+    """Apply the host flux once through the NWP implicit boundary.
+
+    The tile mass conductances are divided by ICON's boundary density.
+    Bottom km and kh are tile area means. kte uses km and kth uses kh.
+    The host PBL height is diagnostic and does not drive the closure.
+    """
+    cfg = config.kernel
+    tau_x, tau_y, sh, lh, ustar = surface_flux
+    evap = surface_moisture_flux(config.surface, lh, T_sfc)
+    qi = jnp.zeros_like(q_c) if q_i is None else q_i
+    condensate = q_c + qi  # mo_nwp_vdiff_interface.f90:528–533
+    dp = jnp.diff(p_half, axis=-1)
+    mass = dp / constants.g
+    virtual_factor = 1.0 + _VTMPC1 * q_v - condensate
+    tv = T * virtual_factor
+    cloud = compute_cloud_properties(
+        T, p_full, q_v, dp, cloud_config, q_cloud=q_c, q_ice=q_i,
+        lat=lat, p_half=p_half, conv_precip=conv_precip,
+    ).cloud_fraction if cloud_config is not None else jnp.zeros_like(T)
+    column = IconVdiffColumn(
+        z_full, z_half, phis[:, None] + constants.g * z_full, mass,
+        p_full, p_half, u, v, T, tv, q_v, condensate, cloud, q_c, qi,
+        jnp.zeros_like(T), jnp.zeros(T.shape + (0,), T.dtype),
+        jnp.zeros(T.shape[:-1] + (0,), T.dtype), carry[:, 0], carry[:, 1],
+        coriolis, ustar,
+    )
+    p_s = p_half[:, -1]
+    # mo_turb_vdiff_diag.f90:788–798, including condensate loading.
+    factor = p_s / (constants.R_d_icon * tv[:, -1])
+    km_tile = tiles.momentum / factor[:, None]
+    kh_tile = tiles.heat / factor[:, None]
+    km = jnp.sum(tiles.fraction * km_tile, axis=-1)
+    kh = jnp.sum(tiles.fraction * kh_tile, axis=-1)
+    theta_low = tv[:, -1] * (constants.p_ref / p_full[:, -1]) ** constants.kappa
+    theta_sfc = (tiles.temperature * (1.0 + _VTMPC1 * tiles.humidity)
+                 * (constants.p_ref / p_s[:, None]) ** constants.kappa)
+    theta_mid = 0.5 * (theta_low[:, None] + theta_sfc)
+    # Prescribed AMIP surfaces are stationary. ICON guards squared relative wind.
+    wind_sq = max_rel(u[:, -1]**2 + v[:, -1]**2, _SURFACE_RI_WIND_SQ_MIN,
+                      cfg.limiter_rel_width)
+    ri_tile = (constants.g_icon * (z_full[:, -1] - z_half[:, -1])[:, None]
+               * (theta_low[:, None] - theta_sfc) / (theta_mid * wind_sq[:, None]))
+    ri = jnp.sum(tiles.fraction * ri_tile, axis=-1)
+    zeros = jnp.zeros_like(km)
+    surface = IconVdiffSurface(
+        factor, km, zeros, km, kh,
+        max_rel(_TTE_MIN, ustar**2 / cfg.f_tau0, cfg.limiter_rel_width),
+        None, ri, kh_tile, None,
+    )
+    down = vdiff_down(column, surface, dt, cfg, ufric=None, top_height=None,
+                      iaes=False, isrfc_type=0, angular_velocity=constants.Omega)
+    rhs = vdiff_update_boundary(
+        dt, mass[:, -1], -(sh + latent_enthalpy_correction(lh, evap)), -evap,
+        down.matrix, down.matrix_bottom, down.exchange.heat[:, -1], q_v[:, -1],
+        down.rhs, uflx=-tau_x, vflx=-tau_y,
+    )
+    _, out = vdiff_up(
+        column, down, rhs, dt, km_tile, tiles.fraction, zeros, zeros,
+        jnp.zeros_like(km_tile), tiles.roughness, cfg, idx_water=None,
+    )
+    pblh = diagnose_pbl_height(T, q_v, u, v, p_full, z_full)
+    return TurbulenceOutput(
+        out.u, out.v, out.heat / (mass * constants.c_pd), out.qv,
+        _append_level(down.exchange.km, zeros), _append_level(down.exchange.kh, zeros),
+        sh, lh, ustar, pblh, dq_c_dt=out.ql, evap_sfc=evap,
+        dq_i_dt=None if q_i is None else out.qi,
+    ), jnp.stack((out.tte, out.thvar), axis=1).astype(carry.dtype)

@@ -93,7 +93,7 @@ def land_tile_surface_cfg(ocean_cfg, z0_land):
 
 
 def surface_fluxes_at_lowest_level(u, v, T, q_v, T_sfc, q_sfc, rho, config,
-                                   z_low, *, return_wind_speed=False):
+                                   z_low, *, return_wind_speed=False, return_exchange=False):
     """``compute_surface_fluxes`` told how high its own input actually is.
 
     Every turbulence kernel feeds the surface solver the LOWEST FULL LEVEL's
@@ -137,11 +137,12 @@ def surface_fluxes_at_lowest_level(u, v, T, q_v, T_sfc, q_sfc, rho, config,
             or config.bulk_scheme not in _STABILITY_SCHEMES):
         return compute_surface_fluxes(u, v, T, q_v, T_sfc, q_sfc, rho, config,
                                       t_bot=T,
-                                      return_wind_speed=return_wind_speed)
+                                      return_wind_speed=return_wind_speed,
+                                      return_exchange=return_exchange)
     T_ref, z_ref = surface_reference_state(T, config.z_ref, z_low)
     return compute_surface_fluxes(
         u, v, T_ref, q_v, T_sfc, q_sfc, rho, config, z_ref=z_ref, t_bot=T,
-        return_wind_speed=return_wind_speed)
+        return_wind_speed=return_wind_speed, return_exchange=return_exchange)
 
 
 def compute_surface_fluxes(
@@ -156,6 +157,7 @@ def compute_surface_fluxes(
     z_ref=None,
     t_bot=None,
     return_wind_speed=False,
+    return_exchange=False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute bulk aerodynamic surface fluxes.
 
@@ -206,6 +208,10 @@ def compute_surface_fluxes(
         Only with ``return_wind_speed=True`` (appended last): the wind speed
         [m/s] the selected scheme put in its flux formulas (gustiness and
         floors included), the ``wspd`` WRF MYNN pairs with ``ustar``.
+    exchange : tuple
+        With ``return_exchange=True``, append momentum and heat exchange
+        velocities [m/s] and momentum roughness [m] from the surface solve.
+        Prescribed fluxes leave these native exchange velocities intact.
     """
     validate_bulk_scheme(config.bulk_scheme)
     if return_wind_speed and (config.prescribed_tau_x_pa is not None
@@ -215,6 +221,8 @@ def compute_surface_fluxes(
             "prescribed surface stress rebuilds u* from the stress, so the "
             "pair would no longer belong to one exchange")
     _ws = {"return_wind_speed": True} if return_wind_speed else {}
+    if return_exchange:
+        _ws["return_exchange"] = True
     # Route every stability-dependent bulk scheme — the fixed-roughness
     # Monin-Obukhov land scheme ("most") as well as the ocean air-sea schemes
     # ("coare3"/"large_yeager") — through the iterative MOST solver.  "most"
@@ -278,9 +286,11 @@ def compute_surface_fluxes(
         u, v, T, q_v, T_sfc, q_sfc, rho, wind_speed, Cd, Ch,
     )
 
+    extra = (wind_speed,) if return_wind_speed else ()
+    if return_exchange:
+        extra += (Cd * wind_speed, Ch * wind_speed, config.z0)
     return _apply_prescribed_scalar_fluxes(
-        config, tau_x, tau_y, shflx, lhflx, ustar, rho) + (
-            (wind_speed,) if return_wind_speed else ())
+        config, tau_x, tau_y, shflx, lhflx, ustar, rho) + extra
 
 
 # Floor on the prescribed stress magnitude inside ustar's nested roots; far

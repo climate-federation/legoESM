@@ -331,6 +331,8 @@ class PhysicsState(NamedTuple):
     # cold start).  Appended LAST.
     mf_cloudfrac: jnp.ndarray = None
     mf_qc: jnp.ndarray = None
+    # ICON TTE and theta-v variance, top first. Inactive: (ncol, 1, 1).
+    icon_vdiff_state: jnp.ndarray = None
 
 
 # State fields that are run-level INPUTS rather than physics memory.
@@ -415,6 +417,11 @@ def init_physics_state(
         turbulence_scheme_traits,
     )
     turb_cfg = physics_config.turbulence
+    if turb_cfg.scheme == "icon_vdiff":
+        from legoesm.atmosphere.physics.turbulence.icon_vdiff import init_icon_vdiff_state
+        icon_vdiff_state = init_icon_vdiff_state(ncol, nlev, dtype)
+    else:
+        icon_vdiff_state = jnp.zeros((ncol, 1, 1), dtype=dtype)
     _turb_traits = turbulence_scheme_traits(turb_cfg.scheme)
     if _turb_traits.energy_field == "tke":
         scheme_sub = getattr(turb_cfg, turb_cfg.scheme)
@@ -542,6 +549,7 @@ def init_physics_state(
         zc_q_v_prev=_zc_seed(physics_config, (ncol, nlev), dtype),
         zc_p_s_prev=_zc_seed(physics_config, (ncol,), dtype),
         sfclay=_init_sfclay(ncol, physics_config, dtype),
+        icon_vdiff_state=icon_vdiff_state,
     ))
 
 
@@ -686,6 +694,7 @@ def update_physics_state(phys_state, updates):
         five_carry=updates.get("five_carry", phys_state.five_carry),
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),
         mf_qc=updates.get("mf_qc", phys_state.mf_qc),
+        icon_vdiff_state=updates.get("icon_vdiff_state", getattr(phys_state, "icon_vdiff_state", None)),
     )
 
 
