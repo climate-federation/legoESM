@@ -313,6 +313,10 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V130 | S7 nonhydrostatic cube RCEMIP runner | a/a/a | retired (entry exits before stepping): reported, not wired |
 | V131 | S7 MPI RCEMIP fixer | a/a/a | option-only conservative_positive_clip_global with the allreduce-SUM sum_fn, as on MPAS |
 | V132 | S7 checkpoint with option tracers into a config without them | a/a/a | raise ValueError naming the tracers |
+| V133 | S7 closed FV3-duo loop | a/b/a | extend via the shared column increment applier for both options, under the loop's microphysics-alone constraint (GLM: refuse) |
+| V134 | S7 lat-lon column view, AS83 branch | a/a/a | omega at physics time from AS83's native mass flux and surface-pressure tendency via the existing conversion |
+| V135 | S7 column-locked coupled lat-lon | a/a/a | with either option, advect the full registered moisture set through the native C-grid |
+| V136 | S7 cube gridpoint pipeline tests | a/a/a | direct-API test plus public dispatch test via FV3-duo |
 | U1 | S7 hybrid-coordinate lanes (hybrid spectral, FV3-duo, flattened column views) | ASKED (user 2026-12-20) | each dycore's native pressure velocity converted to w; KNOWN DIFFERENCE per lane |
 | U2 | S7 n_inact borrowing on MPAS-NH and centred-advection plane CRM | ASKED (user 2026-12-20) | shared carry applies the existing conservative borrowing; existing cloudice2mom results change; test fails on the old behaviour |
 | U3 | S7 hybrid MPAS PE w source | ASKED (user 2026-12-20) | icon_2mom shares cloudice2mom's native pressure-velocity source |
