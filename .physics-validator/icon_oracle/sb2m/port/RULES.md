@@ -308,6 +308,12 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V125 | S7 pseudo-incompressible tropics mask | a/a/a | cloudice2mom on that lane requires the caller's latitude; raise if absent |
 | V126 | S7 BOMEX hard positivity clip | a/b/a | raise when combined with either tracer option (author/GLM/codex) |
 | V127 | S7 LES post-transport fixer | a/a/a | option-only conserving positivity call after transport, before microphysics |
+| U1 | S7 hybrid-coordinate lanes (hybrid spectral, FV3-duo, flattened column views) | ASKED (user 2026-12-20) | each dycore's native pressure velocity converted to w; KNOWN DIFFERENCE per lane |
+| U2 | S7 n_inact borrowing on MPAS-NH and centred-advection plane CRM | ASKED (user 2026-12-20) | shared carry applies the existing conservative borrowing; existing cloudice2mom results change; test fails on the old behaviour |
+| U3 | S7 hybrid MPAS PE w source | ASKED (user 2026-12-20) | icon_2mom shares cloudice2mom's native pressure-velocity source |
+| U4 | S7 SCM subsidence of the new tracers | ASKED (user 2026-12-20) | the existing SCM subsidence operator also moves the new tracers incl. n_inact; cloudice2mom SCM results change |
+| U5 | S7 lanes without resolved w | ASKED (user 2026-12-20) | continuity w like Thompson, same source, interpolated to interfaces, heights from thickness; KNOWN DIFFERENCE per lane |
+| U6 | S7 ICON-NH column | ASKED (coordinator 2026-12-20) | refused with the kernel reason (bottom fluxes only); KNOWN DIFFERENCE |
 
 ## KNOWN DIFFERENCES / notes
 
