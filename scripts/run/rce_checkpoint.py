@@ -20,7 +20,7 @@ _NUCLEI_SLOT_STAMP = f"tracer_slot_{N_INACT_PACKED_SLOT}"
 
 
 def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
-         microphysics: str | None = None, has_n_inact: bool = False) -> Path:
+         has_n_inact: bool, microphysics: str | None = None) -> Path:
     """Write ``ckpt_<step>.npz`` (and prune to the most recent ``keep_last``)."""
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)

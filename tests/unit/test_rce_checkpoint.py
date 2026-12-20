@@ -27,6 +27,7 @@ for p in (str(REPO), str(REPO / "scripts" / "run")):
 jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants  # noqa: E402
+from legoesm.core.tracers import N_INACT_PACKED_SLOT  # noqa: E402
 
 RTOL = 1e-12  # VOTED (author/GLM/codex), x64 round-off
 
@@ -84,7 +85,7 @@ def _roundtrip(tmp_path, n_ckpt, n_tmpl, **kw):
     import rce_checkpoint
     src, hc = _state(n_ckpt)
     src = _cloudy(src)
-    path = rce_checkpoint.save(tmp_path, 7, 42.0, src)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=False)
     tmpl, _ = _state(n_tmpl)
     out, step, t_s = rce_checkpoint.load(path, tmpl, hc=hc, **kw)
     assert (step, t_s) == (7, 42.0)
@@ -156,10 +157,41 @@ def test_slot_9_mismatch_with_snow_requires_condensate_reset(tmp_path):
     _assert_closes(src, out, hc)
 
 
+def test_unstamped_checkpoint_loads_into_nuclei_layout(tmp_path):
+    n_tmpl = _m().microphysics_n_tracers("icon_cloudice2mom")
+    assert n_tmpl == N_INACT_PACKED_SLOT + 1
+    src, out, _ = _roundtrip(
+        tmp_path, 11, n_tmpl, has_n_inact=True,
+        reset_condensate=False, seed_numbers=False)
+    tr = out.tracers.data
+    np.testing.assert_array_equal(tr[..., N_INACT_PACKED_SLOT], 0)
+    np.testing.assert_array_equal(tr[..., :N_INACT_PACKED_SLOT],
+                                  src.tracers.data[..., :N_INACT_PACKED_SLOT])
+
+
+def test_stamped_checkpoint_without_snow_loads_into_snow_number_layout(tmp_path):
+    import rce_checkpoint
+    src, _ = _state(11)
+    src = _cloudy(src)
+    tr = src.tracers.data.at[..., 4].set(0)  # q_s
+    src = src._replace(tracers=src.tracers.replace(data=tr))
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=True)
+    tmpl, _ = _state(11)
+    out, _, _ = rce_checkpoint.load(path, tmpl, has_n_inact=False,
+                                   reset_condensate=False)
+    np.testing.assert_array_equal(out.tracers.data[..., N_INACT_PACKED_SLOT], 0)
+
+
+def test_condensate_mass_slots_precede_nuclei_slot():
+    import rce_checkpoint
+    mass_slots = rce_checkpoint._LIQUID_SLOTS + rce_checkpoint._ICE_SLOTS
+    assert all(slot < N_INACT_PACKED_SLOT for slot in mass_slots)
+
+
 def test_dropping_condensate_without_hc_raises(tmp_path):
     import rce_checkpoint
     src, _ = _state(11)
-    path = rce_checkpoint.save(tmp_path, 1, 1.0, _cloudy(src))
+    path = rce_checkpoint.save(tmp_path, 1, 1.0, _cloudy(src), has_n_inact=False)
     tmpl, _ = _state(3)
     with pytest.raises(ValueError, match="needs hc"):
         rce_checkpoint.load(path, tmpl)
@@ -179,7 +211,7 @@ def test_evaporation_below_eos_floor_raises(tmp_path):
     src, hc = _state(11)
     tr = src.tracers.data.at[0, 0, -1, 3].set(0.5)  # 500 g/kg ice aloft
     src = src._replace(tracers=src.tracers.replace(data=tr))
-    path = rce_checkpoint.save(tmp_path, 1, 1.0, src)
+    path = rce_checkpoint.save(tmp_path, 1, 1.0, src, has_n_inact=False)
     with pytest.raises(ValueError, match="EOS floor"):
         rce_checkpoint.load(path, _state(11)[0], hc=hc, reset_condensate=True)
 
@@ -190,7 +222,8 @@ def test_auto_reset_verified_same_scheme_preserves_every_field(tmp_path, scheme)
     n = _m().microphysics_n_tracers(scheme)
     src, hc = _state(n)
     src = _cloudy(src)
-    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, microphysics=scheme)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=False,
+                               microphysics=scheme)
     with np.load(path) as d:
         assert d["microphysics"].shape == ()
         assert d["microphysics"].item() == scheme
@@ -222,7 +255,8 @@ def test_auto_reset_unverified_checkpoint_converts_conservatively(
     import rce_checkpoint
     src, hc = _state(n_ckpt)
     src = _cloudy(src)
-    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, microphysics=saved_scheme)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=False,
+                               microphysics=saved_scheme)
     out, _, _ = rce_checkpoint.load(
         path, _state(n_tmpl)[0], hc=hc, auto_reset_condensate=True,
         microphysics=target)
@@ -235,7 +269,8 @@ def test_explicit_reset_overrides_verified_continuation(tmp_path):
     import rce_checkpoint
     src, hc = _state(11)
     src = _cloudy(src)
-    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, microphysics="morrison")
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=False,
+                               microphysics="morrison")
     out, _, _ = rce_checkpoint.load(
         path, _state(11)[0], hc=hc, microphysics="morrison",
         auto_reset_condensate=True, reset_condensate=True)

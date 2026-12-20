@@ -477,7 +477,7 @@ def test_plane_nuclei_checkpoint_preserves_number_and_defaults_old_slot(tmp_path
     assert jnp.array_equal(restored.tracers.data, q)
 
     # Slot 9 in a pre-existing unmarked file is snow number, never nuclei.
-    old = rce_checkpoint.save(tmp_path, 2, 2.0, state)
+    old = rce_checkpoint.save(tmp_path, 2, 2.0, state, has_n_inact=False)
     restored, _, _ = rce_checkpoint.load(old, state, has_n_inact=True)
     assert jnp.array_equal(restored.tracers.data[..., :9], q[..., :9])
     assert jnp.all(restored.tracers.data[..., 9] == 0)
