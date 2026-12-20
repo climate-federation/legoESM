@@ -301,6 +301,9 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V118 | S7 hail transport | a/a/a | q_h, N_h advected, positive-definite, borrow-eligible like N_s/N_g |
 | V119 | S7 hail consumers | a/a/a | q_h treated like q_g wherever q_g is consumed |
 | V120 | S7 missing inputs on continuity-w lanes | a/a/a | raise ValueError (Thompson precedent) |
+| V121 | S7 entry-clip bound test | a/a/a | assert removed <= `4*w/27` (single rounding); measured 1.4814814814814817e-10 at x = w/3, w = 1e-9, equal to the bound |
+| V122 | S7 n_inact / new tracers at the ICON branch | a/a/a | `n_inact` keyword-only (as icon_cloudice2mom); N_s, N_g, q_h, N_h optional HydrometeorState fields; raise if any of the five is missing on icon_2mom |
+| V123 | S7 reported surface precipitation | a/a/a | time-centred 0.5*(F_now+F_new) so the host ledger closes; ICON's F_new kept as a diagnostic; KNOWN DIFFERENCE |
 
 ## KNOWN DIFFERENCES / notes
 
