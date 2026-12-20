@@ -187,6 +187,7 @@ def test_multilayer_land_exchange_reaches_restart(tmp_path, monkeypatch, column)
     cfg = base._replace(
         dycore=base.dycore._replace(dt=dt, column_lane=column),
         turbulence="icon_vdiff", land_beta_soil=False, land_params_refresh=False,
+        rad_update_steps=2, land_update_seconds=4 * dt if column else 0.,
         days=2 * dt / 86400.,
     )
     driver = ModelDriver(cfg, output_dir=tmp_path / "run")
@@ -194,18 +195,35 @@ def test_multilayer_land_exchange_reaches_restart(tmp_path, monkeypatch, column)
     assert driver.run() == "COMPLETED"
     driver.save_checkpoint(2, cfg.days)
     checkpoint, = (tmp_path / "run").glob("checkpoint_day_*.npz")
-    if column:
-        expected = driver._land_window["land_held_icon_kh"]
-        key = "land_held_icon_kh"
-    else:
-        expected = driver._carry_aux["icon_vdiff_land"]
-        key = "icon_vdiff_land"
-    assert np.isfinite(expected).all()
-    assert np.any((expected if column else expected[:, -1]) > 0)
-    resumed = ModelDriver(cfg, output_dir=tmp_path / "resumed")
+    flux_keys = ("land_held_shflx", "land_held_lhflx", "land_held_evap", "land_held_qsfc")
+    keys = ((*flux_keys, "land_held_icon_km", "land_held_icon_kh")
+            if column else ("icon_vdiff_land",))
+    held = driver._land_window if column else driver._carry_aux
+    expected = {key: np.asarray(held[key]) for key in keys}
+    response = np.stack(list(expected.values()), axis=-1) if column else expected[keys[0]]
+    assert np.isfinite(response).all()
+    assert np.any(response != 0, axis=0).all()
+    # The next step lies between land solves in both lanes.
+    resume_cfg = cfg._replace(days=(1 if column else 3) * dt / 86400.)
+    resumed = ModelDriver(resume_cfg, output_dir=tmp_path / "resumed")
     resumed.setup()
-    resumed.load_checkpoint(checkpoint)
-    np.testing.assert_array_equal(resumed._carry_aux[key], expected)
+    step, day = resumed.load_checkpoint(checkpoint)
+    assert resumed.run(start_step=step, start_day=day) == "COMPLETED"
+    restored = resumed._land_window if column else resumed._carry_aux
+    for key in keys:
+        np.testing.assert_array_equal(restored[key], expected[key])
+
+    if column:
+        with np.load(checkpoint) as data:
+            payload = dict(data)
+        missing_window = {k: v for k, v in payload.items()
+                          if not k.startswith(("land_win_", "land_held_"))}
+        missing_fluxes = {k: v for k, v in payload.items() if k not in flux_keys}
+        for name, incomplete in (("window", missing_window), ("fluxes", missing_fluxes)):
+            invalid = checkpoint.with_name(f"missing_land_{name}.npz")
+            np.savez(invalid, **incomplete)
+            with pytest.raises(ValueError, match="Checkpoint lacks held icon_vdiff land"):
+                resumed.load_checkpoint(invalid)
 
 
 def test_spectral_leapfrog_retains_its_lagged_state(tmp_path):

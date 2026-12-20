@@ -220,31 +220,44 @@ D13 — superseded: user rule 2026-10-09 (same config/physics/coupling on every 
   paths export them from their existing solves.
 
 
-## Pending votes (lanes)
+## Votes (lanes)
 
-- Keep a dedicated optional TTE/thermal-variance carry on every host. Reuse
-  the active checkpoint field `physstate_icon_vdiff_state`. An active
-  restart requires finite floating data of shape `(ncol, 2, nlev)`.
-  Other schemes omit the field and discard it when loading an active run's file.
-- On the legacy spectral RK driver, evaluate column physics once per full
-  step and hold that tendency across RK stages. The spectral column driver
-  continues to use its native operator split. The legacy leapfrog driver
-  retains its existing startup and time-level treatment, with its lagged
-  state, tendencies and precip persisted for active ICON restarts. The
-  spectral checkpoint also carries the other evolving physics fields
-  and validates the timestep, integrator and scheme selections.
-- The structured multilayer pipeline holds the land's solved heat, water,
-  humidity and conductances at the radiation cadence, alongside its existing
-  skin-temperature and soil carries. The first step uses the static-roughness
-  conductances and zero land heat and water until the first solved response,
-  matching the MPAS startup.
-- SCM uses its Forward Euler path for stateful turbulence. Prescribed heat and moisture enter through `flux_to_closure=True`,
-  so the implicit solver receives them once. The SCM has no checkpoint writer.
+| vote | codex | Claude | GLM | result |
+|---|---|---|---|---|
+| L1. Keep a dedicated optional TTE/thermal-variance carry on every host. Active checkpoints require finite floating `physstate_icon_vdiff_state` of shape `(ncol, 2, nlev)`. Other schemes omit it on save and discard it on load. | agree | agree | agree | adopted |
+| L2. Hold one column-physics evaluation per full legacy spectral RK step across its stages. The spectral column driver keeps its native operator split. Preserve legacy leapfrog startup and time levels and checkpoint its lagged state, tendencies and precip. The spectral checkpoint also carries the other evolving physics fields and validates the timestep, integrator and schemes. | agree | agree | agree | adopted |
+| L3. Hold the structured multilayer land response (heat, water, humidity and conductances) at the radiation cadence with the skin and soil carries. Use zero land heat and water with static-roughness conductances until the first solve on cold start, as on MPAS. | agree | agree | alt | adopted |
+| L4. Use Forward Euler for stateful SCM turbulence. Route prescribed heat and moisture into the implicit solver once with `flux_to_closure=True`. SCM is non-restarting and has no checkpoint writer. | agree | agree | agree | adopted |
+
+**L3 condition (GLM).** “zero land heat/water + static-roughness conductances must be cold-start only; an active restart must not take a zero-flux step”
+
+**L3 restart finding.** Structured compiled and per-step NPZ restarts restore
+`icon_vdiff_land` (sensible heat, latent heat, water, humidity, and two
+conductances) alongside skin and soil. Run setup refuses a missing or malformed
+response. [`model_driver.py:3172`](../../../packages/coupler/legoesm/driver/model_driver.py#L3172),
+[`model_driver.py:21323`](../../../packages/coupler/legoesm/driver/model_driver.py#L21323),
+[`physics_pipeline.py:2357`](../../../packages/coupler/legoesm/driver/physics_pipeline.py#L2357).
+A checkpoint before the first scheduled land solve resumes the same cold-start
+phase, with no solved response yet. [`compiled_segments.py:3102`](../../../packages/coupler/legoesm/driver/compiled_segments.py#L3102).
+
+MPAS and the other column-loop drivers save and restore the response in the land
+window. An incomplete window could previously admit the cold-start fluxes. The
+loader now requires the held heat, water, humidity and conductance fields before
+accepting an active multilayer checkpoint. [`model_driver.py:9847`](../../../packages/coupler/legoesm/driver/model_driver.py#L9847),
+[`model_driver.py:17056`](../../../packages/coupler/legoesm/driver/model_driver.py#L17056),
+[`model_driver.py:18219`](../../../packages/coupler/legoesm/driver/model_driver.py#L18219).
+
+The legacy spectral lane, sub-face tiled MPI and the structured operator-split
+SPMD lane refuse multilayer land. Runs without multilayer land compute their
+surface response from the current boundary state. [`config.py:4841`](../../../packages/coupler/legoesm/driver/config.py#L4841),
+[`model_driver.py:7669`](../../../packages/coupler/legoesm/driver/model_driver.py#L7669),
+[`model_driver.py:20522`](../../../packages/coupler/legoesm/driver/model_driver.py#L20522).
 
 ### Refused interfaces
 
 - Structured Zarr checkpoints. The existing backend cannot round-trip
   stateful physics in the checkpoint's auxiliary arrays.
+  [`model_driver.py:9528`](../../../packages/coupler/legoesm/driver/model_driver.py#L9528).
 
 - ICON-NH. The active branch requires a conservative transport for changes
   to moist layer mass and allows only the reported sedimentation path.
@@ -260,3 +273,5 @@ D13 — superseded: user rule 2026-10-09 (same config/physics/coupling on every 
 - Lat-lon MPI gathered checkpoints. The existing stateful-turbulence
   checkpoint guard in `ModelDriver.save_checkpoint` refuses rank-local
   columns because the writer does not gather or scatter those arrays.
+  [`model_driver.py:9367`](../../../packages/coupler/legoesm/driver/model_driver.py#L9367),
+  [`model_driver.py:10768`](../../../packages/coupler/legoesm/driver/model_driver.py#L10768).

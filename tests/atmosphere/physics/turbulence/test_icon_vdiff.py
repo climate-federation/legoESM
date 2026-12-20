@@ -117,6 +117,12 @@ def test_config_matches_icon_derived_defaults():
     assert cfg.c_e == np.sqrt(cfg.f_tau0**3)
 
 
+def test_tte_is_the_only_selectable_branch():
+    assert {"turb", "scheme"}.isdisjoint(vdiff.IconVdiffConfig._fields)
+    with pytest.raises(TypeError, match="turb"):
+        vdiff.IconVdiffConfig(turb=2)
+
+
 def test_branch_specific_physical_inputs():
     bank = oracle.banked("fixed47")
     col, surface, _, bc, params, _, cfg = oracle.inputs(bank, vdiff.ICON_VDIFF_HARD_LIMIT)

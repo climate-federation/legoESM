@@ -1,5 +1,10 @@
 """ICON release-2026.10-public TTE vertical diffusion and MPAS adapter.
 
+The option implements only ICON's default TTE branch
+(configure_model/mo_turb_vdiff_config.f90:147), and the 3D-Smagorinsky branch
+(mo_turb_vdiff.f90:542, atm_exchange_coeff3d, diffuse_hori_velocity,
+diffuse_vert_velocity, diffuse_scalar) is not selectable.
+
 The column API follows the down, surface-coupling, and up stages of
 mo_turb_vdiff.f90. Full profiles end at the surface and interior exchange
 profiles omit both exterior interfaces. Leading dimensions are independent

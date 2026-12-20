@@ -9844,7 +9844,11 @@ class ModelDriver:
             ncol, nlev = self.state.T.data.shape
             if self._voronoi_layout is not None:
                 ncol = self._voronoi_layout.partition.nCells_global
-            self._checkpoint_icon_vdiff(d, ncol, nlev)
+            if (self._checkpoint_icon_vdiff(d, ncol, nlev) is not None
+                    and self._land_ml_state is not None):
+                flux_keys = tuple(f"land_held_{name}" for name in _LAND_HELD_FLUX)
+                if not all(k in d.files for k in (*flux_keys, *_ICON_LAND_EXCHANGE_KEYS)):
+                    raise ValueError("Checkpoint lacks held icon_vdiff land fluxes or conductances")
             _col = self._fv3_duo_column_model()
             if _col is not None:
                 # fv3_duo COLUMN lane (M5): the file must carry the duo
