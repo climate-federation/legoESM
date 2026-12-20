@@ -225,6 +225,8 @@ def test_ocean_heat_refuses_unrebuildable_runs():
     oh.check_supported("qobs", np.full(4, 5200.0), 5200.0)
     with pytest.raises(ValueError, match="qobs"):
         oh.check_supported("rest", np.full(4, 5200.0), 5200.0)
+    with pytest.raises(ValueError, match="geography"):
+        oh.check_supported("qobs", np.full(4, 5200.0), 5200.0, geography="unused.nc")
     with pytest.raises(ValueError, match="partial-cell"):
         oh.check_supported("qobs", np.array([5200.0, 3000.0]), 5200.0)
 
@@ -342,6 +344,41 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     r = subprocess.run(cmd[:-1], capture_output=True, text=True)
     assert r.returncode != 0 and "ocean_ic='qobs' only" in r.stderr
+
+
+def test_ocean_heat_cli_partial_cell_checkpoints(tmp_path, mesh):
+    """A 60 m column cuts the second layer of the 10/105/200 m ladder."""
+    import json
+    from legoesm import constants
+
+    out = tmp_path / "out"
+    (out / "coupled").mkdir(parents=True)
+    (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+        {"config": {"precision": "fp64", "atmosphere": {"geography": "unused.nc"},
+                    "coupled": {"ocean_nlev": 3, "ocean_H_max_m": 315.0,
+                                "ocean_ic": "deepmip_eocene"},
+                    "resolved_physics": {"ocean": {"min_water_column_m": 0.5}}}}))
+    ncell = mesh.latCell.size
+    k = lambda name: f"ocean3d_.{name}.[<flat index 0>]"
+    for day, eta, temperature in ((2, -6.0, [10., 4., 70.]), (6, 12.0, [14., 8., 90.])):
+        np.savez(out / f"coupled_day_{day:04d}.npz", _atm_step=day, **{
+            k("T"): np.tile(temperature, (ncell, 1)), k("S"): np.full((ncell, 3), 35.0),
+            k("eta"): np.full(ncell, eta), k("H_bathy"): np.full(ncell, 60.0),
+            k("land_mask"): np.ones(ncell),
+        })
+        np.savez(out / f"checkpoint_day_{day:04d}.npz", step=day, day=float(day))
+
+    cmd = [sys.executable, str(_DIR / "ocean_heat.py"), str(out), "3", "6", "2"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    line = next(l for l in r.stdout.splitlines() if l.startswith("global ocean heat-storage"))
+    # The SSH gives [9, 45, 0] and [12, 60, 0] m. With the initial thickness,
+    # warming adds 9*4 + 45*4 = 216 K m. With live thickness it adds
+    # (12*14 + 60*8) - (9*10 + 45*4) = 378 K m. Sub-bottom warming contributes zero.
+    scale = constants.rho_ocean * constants.c_sw / (4 * 86400.0)
+    assert [x.split()[0] for x in line.split("thickness ")[1:]] == [
+        f"{216 * scale:+.2f}", f"{378 * scale:+.2f}",
+    ]
 
 
 def test_far_from_ridge_wraps_longitude():
