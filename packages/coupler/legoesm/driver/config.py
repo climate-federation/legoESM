@@ -2903,11 +2903,21 @@ class ExperimentConfig(NamedTuple):
                     "advects its cloud_fraction_ifs tracer; the compiled "
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
-        from legoesm.core.tracers import N_INACT_SCHEMES
+        from legoesm.core.tracers import N_INACT_INFO, option_tracers
+        options = option_tracers(self)
+        nuclei_only = options == (N_INACT_INFO,)
         closed_duo = d.discretization == "fv3_duo" and not d.column_lane
-        icon_cloudice = self.microphysics in ("icon_cloudice", *N_INACT_SCHEMES)
+        icon_cloudice = self.microphysics == "icon_cloudice" or nuclei_only
         icon_kessler = self.microphysics == "kessler" and self.kessler_variant == "icon"
-        if ((icon_cloudice or icon_kessler) and d.model_type == "nonhydrostatic"
+        if d.column_lane and d.discretization == "icon" and options:
+            from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
+                require_interface_sedimentation_fluxes,
+            )
+            try:
+                require_interface_sedimentation_fluxes(self)
+            except ValueError as exc:
+                errors.append(str(exc))
+        elif ((icon_cloudice or icon_kessler) and d.model_type == "nonhydrostatic"
                 and not d.column_lane and not closed_duo):
             errors.append(
                 "This ModelDriver nonhydrostatic selection does not initialize "
@@ -2919,25 +2929,16 @@ class ExperimentConfig(NamedTuple):
                 f"microphysics={self.microphysics!r} is unavailable on closed FV3-duo: "
                 "model_driver.py only steps the three-slot Kessler bridge there. "
                 "Select a supported column lane.")
-        elif self.microphysics in N_INACT_SCHEMES:
-            if d.column_lane and d.discretization == "icon":
-                errors.append(
-                    f"microphysics={self.microphysics!r} does not report interface "
-                    "sedimentation fluxes required by the conservative ICON-NH column lane.")
-            elif d.column_lane:
+        elif nuclei_only and not runs_spectral_lane(d.discretization):
+            if d.column_lane:
                 errors.append(
                     f"microphysics={self.microphysics!r} needs resolved w: the "
                     f"{d.discretization} column view has no w or divergence "
                     "operator in the column physics call.")
-            elif not self.column_loop_lane and not runs_spectral_lane(d.discretization):
+            elif not self.column_loop_lane:
                 errors.append(
                     f"microphysics={self.microphysics!r} needs n_inact, which "
                     "the compiled physics pipeline and segment carry do not transport.")
-            elif d.discretization == "spectral" and g.vertical_coord != "sigma":
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs resolved w: "
-                    "the spectral microphysics adapter diagnoses it using pure "
-                    "sigma continuity. Set grid.vertical_coord='sigma'.")
             elif self.column_loop_lane and (
                     normalize_grid_type(g.grid_type) != "mpas"
                     or d.discretization != "mpas" or d.model_type != "hydrostatic"):

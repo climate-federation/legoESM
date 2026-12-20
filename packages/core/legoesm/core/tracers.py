@@ -43,9 +43,20 @@ N_INACT_INFO = TracerInfo(N_INACT_TRACER, "1/kg", True, True, "activated ice nuc
 
 
 def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
-    """Extra tracers in packed order after the nine standard slots."""
-    if (microphysics_config.scheme == "seifert_beheng"
-            and microphysics_config.seifert_beheng.variant == "icon_2mom"):
+    """Extra tracers in packed order after the nine standard slots.
+
+    Accept the microphysics config or the public experiment config, where
+    the same selection is expressed as flat fields.
+    """
+    if hasattr(microphysics_config, "scheme"):
+        scheme = microphysics_config.scheme
+        icon_2mom = (scheme == "seifert_beheng"
+                     and microphysics_config.seifert_beheng.variant == "icon_2mom")
+    else:
+        scheme = microphysics_config.microphysics
+        icon_2mom = (scheme == "seifert_beheng"
+                     and microphysics_config.seifert_beheng_variant == "icon_2mom")
+    if icon_2mom:
         return (
             TracerInfo("N_s", "1/kg", True, True, "snow number"),
             TracerInfo("N_g", "1/kg", True, True, "graupel number"),
@@ -53,7 +64,7 @@ def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
             TracerInfo("N_h", "1/kg", True, True, "hail number"),
             N_INACT_INFO,
         )
-    if microphysics_config.scheme in N_INACT_SCHEMES:
+    if scheme in N_INACT_SCHEMES:
         return (N_INACT_INFO,)
     return ()
 
@@ -61,6 +72,12 @@ def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
 def needs_n_inact(microphysics_config) -> bool:
     """Whether the selected microphysics carries activated ice nuclei."""
     return N_INACT_INFO in option_tracers(microphysics_config)
+
+
+def option_tracer_slots(microphysics_config) -> dict[str, int]:
+    """Map the selected extra tracer names to the slots after the standard nine."""
+    return {tracer.name: slot for slot, tracer in
+            enumerate(option_tracers(microphysics_config), start=N_INACT_PACKED_SLOT)}
 
 
 class TracerRegistry(NamedTuple):

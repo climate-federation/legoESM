@@ -882,6 +882,10 @@ def _icon_moist_refusals(config) -> None:
     and convection / turbulence (which could make other species) are refused;
     the combined physics' structurally-zero entries for the other species
     are dropped by the lane."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
+        require_interface_sedimentation_fluxes,
+    )
+    require_interface_sedimentation_fluxes(config)
     moist = (config.microphysics != "none" or config.convection != "none"
              or config.turbulence != "none")
     if not moist:
@@ -1006,6 +1010,7 @@ def create_atmosphere_dycore(
     _sp_base = mpas_sponge_del2_base(coeff_grid, dc) if solver_name == "mpas_primitive_equations" else 0.0
     _sp_top = 0.0
     if solver_name == "mpas_primitive_equations":
+        from legoesm.core.tracers import option_tracers
         if dc.mpas_sponge_del2_base_scale > 0 and not dc.energy_fixer:
             raise ValueError("mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
                              "to return damping energy as heat")
@@ -1060,6 +1065,7 @@ def create_atmosphere_dycore(
         from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
             SpectralPrimitiveEquationModel, SpectralPEConfig,
         )
+        from legoesm.core.tracers import option_tracers
         # Hyperdiffusion from truncation: 0.5-hour e-folding at max wavenumber,
         # scaled by dycore.hyperdiff_scale (1.0 = that e-folding).
         from legoesm.grids.gaussian import hyperdiff_coeff_for_efold
@@ -1093,7 +1099,8 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
-            condensate_species=condensate_mass_species(config.microphysics),
+            condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
@@ -1138,7 +1145,7 @@ def create_atmosphere_dycore(
             from legoesm.atmosphere.dynamics.gcm.spectral_column import (
                 SpectralColumnModel,
             )
-            model = SpectralColumnModel(model)
+            model = SpectralColumnModel(model, microphysics_config=config)
         return model
 
     if solver_name == "speedy_primitive_equations":
@@ -1212,7 +1219,8 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
-            condensate_species=condensate_mass_species(config.microphysics),
+            condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,

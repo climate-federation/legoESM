@@ -188,6 +188,48 @@ def test_unstamped_checkpoint_loads_into_nuclei_layout(tmp_path):
                                   src.tracers.data[..., :N_INACT_PACKED_SLOT])
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_option_checkpoint_roundtrip_and_zero_fills_missing_names(tmp_path, scheme, variant):
+    import rce_checkpoint
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig, SeifertBehengConfig,
+    )
+    from legoesm.core.tracers import option_tracer_slots
+
+    cfg = MicrophysicsConfig(scheme=scheme,
+                             seifert_beheng=SeifertBehengConfig(variant=variant))
+    slots = option_tracer_slots(cfg)
+    state, hc = _state(max(slots.values()) + 1)
+    state = _cloudy(state)
+    tr = state.tracers.data
+    for slot in slots.values():
+        tr = tr.at[..., slot].set(float(slot))
+    state = state._replace(tracers=state.tracers.replace(data=tr))
+
+    path = rce_checkpoint.save(tmp_path, 1, 1.0, state, microphysics=scheme,
+                               option_slots=slots)
+    restored, step, time = rce_checkpoint.load(
+        path, state, hc=hc, has_snow_number=False, microphysics=scheme,
+        auto_reset_condensate=True, option_slots=slots)
+    assert (step, time) == (1, 1.0)
+    for saved, loaded in zip(jax.tree.leaves(state), jax.tree.leaves(restored)):
+        np.testing.assert_array_equal(loaded, saved)
+
+    # Same base water and number tracers in a pre-option checkpoint.
+    old = state._replace(tracers=state.tracers.replace(data=tr[..., :9]))
+    old_path = rce_checkpoint.save(tmp_path, 2, 2.0, old, microphysics=scheme)
+    restored, step, time = rce_checkpoint.load(
+        old_path, state, hc=hc, has_snow_number=False, microphysics=scheme,
+        auto_reset_condensate=True, option_slots=slots)
+    assert (step, time) == (2, 2.0)
+    np.testing.assert_array_equal(restored.tracers.data[..., :9], tr[..., :9])
+    np.testing.assert_array_equal(restored.tracers.data[..., 9:], 0.0)
+    np.testing.assert_array_equal(restored.theta_prime.data, state.theta_prime.data)
+
+
 def test_stamped_checkpoint_without_snow_loads_into_snow_number_layout(tmp_path):
     import rce_checkpoint
     src, _ = _state(11)

@@ -4,10 +4,13 @@ import numpy as np
 import pytest
 
 from legoesm.atmosphere.physics.microphysics import IconCloudice2momConfig, MicrophysicsConfig
+from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
 from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn, make_microphysics_physics, min_tracer_slots,
 )
-from legoesm.core.tracers import N_INACT_SCHEMES, N_INACT_TRACER, make_full_moisture_registry
+from legoesm.core.tracers import (
+    N_INACT_SCHEMES, N_INACT_TRACER, make_full_moisture_registry, option_tracers,
+)
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
 from legoesm.driver.model_driver import ModelDriver
 from legoesm.driver.physics_pipeline import moisture_registry_for
@@ -103,6 +106,53 @@ def test_mpas_step_and_old_checkpoint(tmp_path):
     np.testing.assert_array_equal(tracer.data, 0.0)
 
 
+@pytest.mark.parametrize("variant", ["gsam_m2005", "icon_2mom"])
+def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, tmp_path):
+    import jax.numpy as jnp
+
+    cfg = config("seifert_beheng")._replace(seifert_beheng_variant=variant)
+    driver = ModelDriver(cfg, output_dir=tmp_path)
+    driver.setup()
+    extra = option_tracers(cfg)
+    assert tuple(driver.state.tracers) == (
+        make_full_moisture_registry().names + tuple(t.name for t in extra))
+    if extra:
+        micro = MicrophysicsConfig(scheme="seifert_beheng",
+                                   seifert_beheng=SeifertBehengConfig(variant=variant))
+        dt = 1.0
+        seeded, water, widths = _seed_hydrostatic_closure_column(driver.state, micro)
+        bridge = make_microphysics_physics(micro, "mpas", dt)
+        out = bridge(seeded, driver.grid, driver.sigma)
+        _assert_hydrostatic_column_water(seeded, water, widths, out, driver.sigma, dt)
+    assert driver.run(segment_callback=lambda *_: None) == "COMPLETED"
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(driver.state))
+    if not extra:
+        return
+
+    for i, tracer in enumerate(extra, start=1):
+        field = driver.state.tracers[tracer.name]
+        assert np.all(np.asarray(field.data) >= 0)
+        assert field.units == tracer.units
+        driver.state.tracers[tracer.name] = field.replace(data=jnp.full_like(field.data, i))
+    expected = driver.state
+    driver.save_checkpoint(2, 0.0)
+    path = tmp_path / "checkpoint_day_0000.npz"
+    driver.load_checkpoint(path)
+    for actual, saved in zip(jax.tree.leaves(driver.state), jax.tree.leaves(expected), strict=True):
+        np.testing.assert_array_equal(actual, saved)
+
+    extra_names = {t.name for t in extra}
+    with np.load(path) as d:
+        old = {k: d[k] for k in d.files if k.removeprefix("trc_") not in extra_names}
+    old["tracer_names"] = [name for name in old["tracer_names"] if name not in extra_names]
+    old_path = tmp_path / "old.npz"
+    np.savez(old_path, **old)
+    driver.load_checkpoint(old_path)
+    for name, field in driver.state.tracers.items():
+        value = 0.0 if name in extra_names else expected.tracers[name].data
+        np.testing.assert_array_equal(field.data, value)
+
+
 def test_nuclei_positivity_uses_conservative_number_transport():
     import jax.numpy as jnp
     from legoesm.core.conservation import apply_water_positivity
@@ -145,6 +195,104 @@ def test_scm_icon_stage5(scheme, variant):
         np.testing.assert_array_equal(final.tracers[N_INACT_TRACER].data, 0.0)
     else:
         assert N_INACT_TRACER not in final.tracers
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "gsam_m2005"),
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_scm_public_option_dispatch_and_subsidence(scheme, variant):
+    import jax.numpy as jnp
+    from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel
+    from legoesm.atmosphere.forcing.scm.scm_forcing import SCMForcing
+    from legoesm.atmosphere.physics.combined import PhysicsConfig
+
+    cfg = MicrophysicsConfig(scheme=scheme,
+                             seifert_beheng=SeifertBehengConfig(variant=variant))
+    extra = option_tracers(cfg)
+    subsidence = jnp.full(3, -0.01)
+    model = SingleColumnModel.create(
+        physics_config=PhysicsConfig(microphysics=cfg), nlev=3, dt=30.0,
+        T_profile=jnp.full(3, 285.0), forcing=SCMForcing(subsidence_w=lambda _: subsidence))
+    assert tuple(model.state.tracers) == (
+        make_full_moisture_registry().names + tuple(t.name for t in extra))
+    for t in extra:
+        assert model.state.tracers[t.name].units == t.units
+    if extra:
+        nuclei = model.state.tracers[N_INACT_TRACER]
+        model.state.tracers[N_INACT_TRACER] = nuclei.replace(
+            data=nuclei.data.at[..., 0].set(100.0))
+
+    final = model.step()
+    final = model.step()
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(final))
+    for t in extra:
+        assert np.all(np.asarray(final.tracers[t.name].data) >= 0)
+    if extra:
+        assert np.all(np.asarray(final.tracers[N_INACT_TRACER].data[..., 1]) > 0)
+
+
+def _seed_hydrostatic_closure_column(state, micro):
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+
+    fields = dict(state.tracers)
+    fields["q_r"] = fields["q_r"].replace(data=fields["q_r"].data.at[..., -1].set(1e-3))
+    fields["N_r"] = fields["N_r"].replace(data=fields["N_r"].data.at[..., -1].set(1e5))
+    water = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+    widths = None
+    if "q_h" in fields:
+        widths = icon.icon_2mom_widths(micro.seifert_beheng.icon_2mom)
+        hail = fields["q_h"].data.at[..., -1].set(1e-3)
+        fields["q_h"] = fields["q_h"].replace(data=hail.at[..., -2].set(widths["presence_width"] / 3))
+        fields["N_h"] = fields["N_h"].replace(data=fields["N_h"].data.at[..., -1].set(1e5))
+        water += ("q_h",)
+    return state._replace(tracers=fields), water, widths
+
+
+def _assert_hydrostatic_column_water(state, water, widths, out, coord, dt):
+    import jax.numpy as jnp
+    from legoesm import constants
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+
+    fields = state.tracers
+    mass = coord.layer_thickness_dp(state.p_s.data) / constants.g
+    before = jnp.sum(sum(fields[k].data for k in water) * mass, axis=-1)
+    entry_delta = jnp.zeros_like(before)
+    if widths is not None:
+        entry_delta = jnp.sum(sum(
+            icon._entry_clip(icon.Switches(widths), fields[k].data) - fields[k].data
+            for k in water[2:]) * mass, axis=-1)
+        assert np.all(np.abs(entry_delta) > 1e-12 * before)
+    change = dt * jnp.sum(sum(out.tracer_tendencies[k].data for k in water) * mass, axis=-1)
+    assert np.all(out.precip.data > 0)
+    assert np.all(np.abs(change + dt * out.precip.data - entry_delta)
+                  <= 1e-12 * (before + entry_delta))
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_scm_option_kernel_closes_host_column_water(scheme, variant):
+    import jax.numpy as jnp
+    from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel, with_prescribed_w
+    from legoesm.atmosphere.forcing.scm.scm_forcing import SCMForcing
+    from legoesm.atmosphere.physics.combined import PhysicsConfig
+
+    cfg = MicrophysicsConfig(scheme=scheme,
+                             seifert_beheng=SeifertBehengConfig(variant=variant))
+    dt = 1.0
+    forcing = SCMForcing(subsidence_w=lambda _: jnp.full(3, -0.01))
+    model = SingleColumnModel.create(
+        physics_config=PhysicsConfig(microphysics=cfg), nlev=3, dt=dt,
+        T_profile=jnp.full(3, 285.0), q_v_profile=jnp.array([0.0, 0.0, 0.012]),
+        forcing=forcing)
+    state, water, widths = _seed_hydrostatic_closure_column(model.state, cfg)
+    phys = with_prescribed_w(model.phys_state, forcing, 0.0, state)
+    bridge = make_microphysics_physics(cfg, dt=dt)
+    out = bridge(state, model.grid, model.sigma_coord, phys_state=phys)
+    _assert_hydrostatic_column_water(state, water, widths, out, model.sigma_coord, dt)
 
 
 @pytest.mark.parametrize("scheme,variant", [("icon_cloudice", "escomp"), ("kessler", "icon")])
@@ -204,9 +352,149 @@ def test_spectral_icon_stage5(dycore, scheme, variant, tmp_path):
     np.testing.assert_array_equal(driver.state.tracers[N_INACT_TRACER].data, 0.0)
 
 
-def test_hybrid_spectral_refuses_cloudice2mom_without_w():
-    cfg = config("icon_cloudice2mom")._replace(
+@pytest.mark.parametrize("vertical_coord", ["sigma", "hybrid"])
+@pytest.mark.parametrize("column_lane", [False, True], ids=["grid", "columns"])
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "gsam_m2005"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+    ("seifert_beheng", "icon_2mom"),
+])
+def test_spectral_pe_option_run_and_restart(scheme, variant, vertical_coord, column_lane, tmp_path):
+    import jax.numpy as jnp
+
+    cfg = config(scheme)._replace(
+        grid=GridConfig(grid_type="gaussian", resolution=8, nlev=8, vertical_coord=vertical_coord),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="spectral",
+                            dt=300.0, fix_mass=False, energy_fixer=False,
+                            column_lane=column_lane),
+        seifert_beheng_variant=variant)
+    cfg.validate_strict()
+    driver = ModelDriver(cfg, output_dir=tmp_path)
+    driver.setup()
+    extra = option_tracers(cfg)
+    assert tuple(driver.state.tracers) == (
+        make_full_moisture_registry().names + tuple(t.name for t in extra))
+    for tracer in extra:
+        field = driver.state.tracers[tracer.name]
+        assert field.units == tracer.units
+        if tracer.name == "n_inact":
+            driver.state.tracers[tracer.name] = field.replace(
+                data=jnp.full_like(field.data, 100.0))
+    run_kwargs = {"segment_callback": lambda *_: None} if column_lane else {}
+    assert driver.run(**run_kwargs) == "COMPLETED"
+    saved_state = driver.state
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(saved_state))
+    for tracer in extra:
+        assert np.all(np.asarray(saved_state.tracers[tracer.name].data) >= 0)
+
+    path = next(tmp_path.glob("checkpoint_day_*.npz"))
+    driver.load_checkpoint(path)
+    if column_lane:
+        for name in saved_state.tracers:
+            np.testing.assert_array_equal(
+                driver.state.tracers[name].data, saved_state.tracers[name].data)
+        native = driver.model.to_bundle(saved_state)
+        for a, b in zip(jax.tree.leaves(driver.state.native), jax.tree.leaves(native)):
+            np.testing.assert_array_equal(a, b)
+    else:
+        for a, b in zip(jax.tree.leaves(driver.state), jax.tree.leaves(saved_state)):
+            np.testing.assert_array_equal(a, b)
+    if extra:
+        extra_names = {t.name for t in extra}
+        with np.load(path) as d:
+            old = {k: d[k] for k in d.files if k.removeprefix("trc_") not in extra_names}
+        if column_lane:
+            names = old["spectralcol_tracer_names"]
+            leaves = [(name, old.pop(f"spectralcol_q_{i}")) for i, name in enumerate(names)]
+            kept = [(name, value) for name, value in leaves if name not in extra_names]
+            old["spectralcol_tracer_names"] = [name for name, _ in kept]
+            old.update({f"spectralcol_q_{i}": value for i, (_, value) in enumerate(kept)})
+        else:
+            old["tracer_names"] = [name for name in old["tracer_names"] if name not in extra_names]
+        old_path = tmp_path / "old.npz"
+        np.savez(old_path, **old)
+        driver.load_checkpoint(old_path)
+        for name, field in driver.state.tracers.items():
+            expected = 0.0 if name in extra_names else saved_state.tracers[name].data
+            np.testing.assert_array_equal(field.data, expected)
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_cloudice2mom", "gsam_m2005"),
+    ("seifert_beheng", "icon_2mom"),
+])
+def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, monkeypatch, tmp_path):
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        spectral_host_omega, spectral_pe_to_grid,
+    )
+    from legoesm.atmosphere.physics.microphysics import integration
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+    from legoesm.grids.gaussian import sh_analysis_3d
+    from legoesm import constants
+
+    exp = config(scheme)._replace(
         grid=GridConfig(grid_type="gaussian", resolution=8, nlev=8, vertical_coord="hybrid"),
-        dycore=DycoreConfig(model_type="hydrostatic", discretization="spectral"))
-    with pytest.raises(ValueError, match="pure sigma continuity"):
-        cfg.validate_strict()
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="spectral",
+                            dt=300.0, fix_mass=False, energy_fixer=False),
+        seifert_beheng_variant=variant)
+    driver = ModelDriver(exp, output_dir=tmp_path)
+    driver.setup()
+    cfg = MicrophysicsConfig(scheme=scheme,
+                             seifert_beheng=SeifertBehengConfig(variant=variant))
+    grid, coord = driver.grid, driver.sigma
+    state = driver.state
+    q = {name: field.data for name, field in state.tracers.items()}
+    q["q_r"] = q["q_r"].at[..., -1].set(1e-3)
+    q["N_r"] = q["N_r"].at[..., -1].set(1e5)
+    q["n_inact"] = jnp.full_like(q["n_inact"], 100.0)
+    water = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+    if variant == "icon_2mom":
+        widths = icon.icon_2mom_widths(cfg.seifert_beheng.icon_2mom)
+        q["q_h"] = q["q_h"].at[..., -1].set(1e-3)
+        q["q_h"] = q["q_h"].at[..., -2].set(widths["presence_width"] / 3)
+        q["N_h"] = q["N_h"].at[..., -1].set(1e5)
+        water += ("q_h",)
+    divergence = 1e-6 * jnp.sin(grid.lat2d)[..., None] * coord.sigma_full
+    state = state._replace(
+        div_hat=state.div_hat.replace(data=sh_analysis_3d(grid, divergence)),
+        tracers={name: f.replace(data=q[name]) for name, f in state.tracers.items()})
+    fields = spectral_pe_to_grid(state, grid, coord)
+    omega = spectral_host_omega(state, grid, coord, fields)
+    assert omega.shape == fields["T"].shape
+    assert np.any(np.asarray(omega) != 0)
+    _, kernel, kernel_cfg = get_microphysics_fn(cfg)
+    calls = []
+
+    def record(T_col, q_v, hyd, p_full, p_half, rho, dz, dt, cfg, **kw):
+        w = integration.diagnose_grid_w_from_omega(
+            omega.reshape(T_col.shape), T_col, p_full, q_v)
+        if variant == "icon_2mom":
+            np.testing.assert_array_equal(kw["w_half"][:, 1:-1], (w[:, :-1] + w[:, 1:]) / 2)
+            np.testing.assert_array_equal(kw["w_half"][:, [0, -1]], 0)
+            np.testing.assert_array_equal(kw["z_half"][:, -1],
+                                          fields["phis"].reshape(-1) / constants.g)
+            np.testing.assert_allclose(-jnp.diff(kw["z_half"], axis=-1), dz, rtol=1e-12)
+        else:
+            np.testing.assert_array_equal(kw["w"], w)
+        calls.append(rho * dz)
+        return kernel(T_col, q_v, hyd, p_full, p_half, rho, dz, dt, cfg, **kw)
+
+    monkeypatch.setattr(integration, "_get_microphysics_fn",
+                        lambda _: (scheme, record, kernel_cfg))
+    dt = 1.0
+    bridge = make_microphysics_physics(cfg, model_type="spectral_pe", dt=dt)
+    tendency, (precip, _) = bridge(state, grid, coord, grid_fields=fields, return_sfc_precip=True)
+    mass, = calls
+    before = jnp.sum(sum(q[k] for k in water).reshape(mass.shape) * mass, axis=-1)
+    entry_delta = jnp.zeros_like(before)
+    if variant == "icon_2mom":
+        entry_delta = jnp.sum(sum(
+            icon._entry_clip(icon.Switches(widths), q[k]) - q[k]
+            for k in water[2:]).reshape(mass.shape) * mass, axis=-1)
+        assert np.all(np.abs(entry_delta) > 1e-12 * before)
+    change = dt * jnp.sum(sum(tendency.tracers[k].data for k in water).reshape(mass.shape)
+                          * mass, axis=-1)
+    assert np.all(precip > 0)
+    assert np.all(np.abs(change + dt * precip.reshape(-1) - entry_delta)
+                  <= 1e-12 * (before + entry_delta))

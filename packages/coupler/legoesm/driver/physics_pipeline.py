@@ -5022,14 +5022,13 @@ def moisture_registry_for(scheme_name: str, scheme_config=None,
     other combination is unchanged."""
     from legoesm.core.tracers import (
         TracerInfo, TracerRegistry, make_full_moisture_registry,
-        make_moisture_registry)
-    from legoesm.core.tracers import N_INACT_INFO, N_INACT_SCHEMES
-    if scheme_name in N_INACT_SCHEMES:
-        # The selected scheme's required count includes the appended nuclei slot.
-        base_slots = required_microphysics_tracer_slots(scheme_name, scheme_config) - 1
-        base = make_full_moisture_registry(
-            snow_number=base_slots > make_full_moisture_registry().n_tracers)
-        return TracerRegistry(tracers=base.tracers + (N_INACT_INFO,))
+        make_moisture_registry, option_tracers)
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    mc = MicrophysicsConfig(scheme=scheme_name, **(
+        {} if scheme_config is None else {scheme_name: scheme_config}))
+    options = option_tracers(mc)
+    if options:
+        return TracerRegistry(tracers=make_full_moisture_registry().tracers + options)
     if scheme_name == "ifs_cloudsc":
         # IFS CLOUDSC carries a prognostic, advected cloud fraction (vote
         # VC18a): the full nine in FV3 water order, then the fraction as a
@@ -5058,6 +5057,9 @@ def registry_scheme_config(config):
                    config.microphysics, None)
     if leaf is None:
         return None
+    if (config.microphysics == "seifert_beheng"
+            and config.dycore.discretization in ("spectral", "mpas")):
+        leaf = leaf._replace(variant=config.seifert_beheng_variant)
     return thread_morrison_scalars(config, config.microphysics, leaf)
 
 

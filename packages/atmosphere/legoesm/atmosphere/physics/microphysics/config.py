@@ -78,7 +78,9 @@ def condensate_mass_species(scheme: str) -> tuple[str, ...]:
     if scheme != "none" and (scheme == "scheme" or scheme not in MicrophysicsConfig._fields):
         raise ValueError(f"Unknown microphysics scheme {scheme!r}")
     drop = _NOT_CONDENSATE_MASS.get(scheme, ())
-    return tuple(n for n in CONDENSATE_TRACERS if n not in drop)
+    # The standard layout has no hail slot. Hosts that carry hail append
+    # its option name or its by-name packed index to this standard layout.
+    return tuple(n for n in CONDENSATE_TRACERS if n != "q_h" and n not in drop)
 
 
 def condensate_mass_slots(scheme: str) -> tuple[int, ...]:

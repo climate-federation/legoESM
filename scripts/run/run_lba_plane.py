@@ -53,6 +53,7 @@ from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
     surface_at_day, interp_rad_to_levels,
 )
 from legoesm.grids.plane import create_plane_grid  # noqa: E402
+from legoesm.core.tracers import N_INACT_TRACER, option_tracer_slots  # noqa: E402
 
 
 # Default case dir: external LEGOESM_GSAM_ROOT if set, else the repo-local
@@ -122,11 +123,15 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
         nlev = int(read_sam_grd(_os.path.join(case_dir, "grd")).z_full_bottom_up.shape[0])
     grid = create_plane_grid(nx=nx, ny=ny, nlev=nlev, dx=dx, dy=dx,
                              coriolis_mode="none", dtype=dtype)
-    n_tracers = 11 if microphysics == "morrison" else 10
+    microphysics_config = rcp._build_microphysics_config(
+        microphysics, kessler_variant=kessler_variant,
+        seifert_beheng_variant=seifert_beheng_variant)
+    options = option_tracer_slots(microphysics_config) if microphysics_config is not None else {}
+    n_tracers = max(options.values()) + 1 if options else (11 if microphysics == "morrison" else 10)
     setup = build_lba_setup(case_dir, grid, nlev=nlev, H=H,
                             n_tracers=n_tracers, use_sam_grd=use_sam_grd,
                             dtype=dtype)
-    if microphysics == "icon_cloudice2mom":
+    if options.keys() == {N_INACT_TRACER}:
         grid = grid._replace(lat0=setup.latitude)
     hc = setup.height_coord
     tm = make_flat_plane_terrain_metric(grid, hc)
@@ -165,9 +170,6 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
                         rcp._build_radiation_config(
                             radiation, update_interval_steps=1, clouds=True,
                             insolation="rcemip", t_sfc=300.0))
-    microphysics_config = rcp._build_microphysics_config(
-        microphysics, kessler_variant=kessler_variant,
-        seifert_beheng_variant=seifert_beheng_variant)
     z_full = np.asarray(hc.z_full)
     # NO interactive surface flux (LBA prescribes them) — only (optional)
     # radiation + microphysics + the wind-nudging "forcing".
@@ -225,7 +227,7 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
                   f"the PEAK state's profiles, not the falling-limb end state]")
         profiles = rcp.emit_crm_profiles(
             peak_state, hc, output_dir, label="LBA",
-            npz_name="lba_profiles.npz", verbose=verbose)
+            npz_name="lba_profiles.npz", verbose=verbose, hail_slot=options.get("q_h"))
     return {"finite": finite, "rel_mass": rel, "max_w": peak_w,
             "state": state, "setup": setup, "profiles": profiles}
 

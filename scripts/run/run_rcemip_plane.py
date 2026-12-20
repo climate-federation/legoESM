@@ -80,7 +80,7 @@ from legoesm.atmosphere.physics.radiation.integration import (
     make_radiation_physics,
 )
 from legoesm.core.field import Field
-from legoesm.core.tracers import N_INACT_SCHEMES
+from legoesm.core.tracers import option_tracer_slots
 from legoesm.core.state import PlaneNonHydrostaticTendencies
 from legoesm.grids.plane import create_plane_grid
 from legoesm.grids.vertical import (
@@ -566,6 +566,8 @@ def make_rcemip_physics(
         ]
         return sum_plane_tendencies(*tendencies)
 
+    if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
+        physics_fn.option_tracer_slots = mic.option_tracer_slots
     return physics_fn
 
 
@@ -625,6 +627,8 @@ def split_rad_from_other_physics(
         )
         if mixed_precision:
             rad_physics_fn = _in_fp64(rad_physics_fn)
+    if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
+        non_rad_physics_fn.option_tracer_slots = mic.option_tracer_slots
     return non_rad_physics_fn, rad_physics_fn
 
 
@@ -668,7 +672,7 @@ def apply_radiation_forward_euler(state, rad_tend, dt):
 
 
 def emit_crm_profiles(state, height_coord, out_dir, label="run",
-                      npz_name=None, verbose=True):
+                      npz_name=None, verbose=True, *, hail_slot=None):
     """Report CRM convective magnitudes + vertical profiles from a final state
     via :func:`crm_comparison_profiles_plane` (w'^2(z), T/q_v ± std, cloud
     fraction, condensate, CWV, max|w|, precip proxy) and save an npz.  Shared
@@ -678,7 +682,7 @@ def emit_crm_profiles(state, height_coord, out_dir, label="run",
     from legoesm.atmosphere.dynamics.crm.rce_diagnostics import (
         crm_comparison_profiles_plane,
     )
-    prof = crm_comparison_profiles_plane(state, height_coord)
+    prof = crm_comparison_profiles_plane(state, height_coord, hail_slot=hail_slot)
     zf = _np.asarray(prof.z_full)
     zh = _np.asarray(prof.z_half)
     wvar = _np.asarray(prof.w_var_half)
@@ -1608,8 +1612,11 @@ def build_rcemip_height_coord(args, p_sfc_rcemip, dtype):
 P_SFC_RCEMIP = 101480.0
 
 
-def microphysics_n_tracers(microphysics):
+def microphysics_n_tracers(microphysics, microphysics_config=None):
     """Tracer slot count the driver allocates for ``--microphysics``."""
+    options = option_tracer_slots(microphysics_config or MicrophysicsConfig(scheme=microphysics))
+    if options:
+        return max(options.values()) + 1
     if microphysics == "morrison":
         # slot [9] = prognostic snow number, [10] = prognostic graupel number
         # ⇒ fully double-moment M2005 (snow + graupel).
@@ -1617,7 +1624,7 @@ def microphysics_n_tracers(microphysics):
     elif microphysics in ("seifert_beheng", "p3", "thompson", "fast_sbm"):
         # fast_sbm (FSBM-2): q_v,q_c,q_r + N_c,N_r live, ice slots zero ⇒ 9.
         return 9
-    elif microphysics in ("icon_cloudice", *N_INACT_SCHEMES):
+    elif microphysics == "icon_cloudice":
         return min_tracer_slots(microphysics)
     else:
         return 3
@@ -2339,7 +2346,9 @@ def main():
     # The microphysics integration validates the slot count at JIT time
     # and raises ValueError if too few — but we allocate generously
     # here to surface schema errors at parse time, not deep in JIT.
-    n_tracers = microphysics_n_tracers(args.microphysics)
+    n_tracers = microphysics_n_tracers(args.microphysics, microphysics_config)
+    option_slots = ({} if microphysics_config is None else
+                    option_tracer_slots(microphysics_config))
     if snd is not None:
         # Shared SAM-deck IC builder: u/v/q_v interpolated from the sounding,
         # θ' = θ_snd − θ_ref (≈0, θ_ref IS the sounding) + the same bottom-level
@@ -2369,7 +2378,7 @@ def main():
                 auto_reset_condensate=args.restart_auto_reset_condensate,
                 microphysics=args.microphysics,
                 has_snow_number=n_tracers == 11,
-                has_n_inact=args.microphysics in N_INACT_SCHEMES)
+                option_slots=option_slots)
             print(f"  RESTART from {_rpath} at step {_start_step} "
                   f"(t={_t0:.0f}s, day {_t0/86400:.2f})")
     if args.vortex_seed_vmax > 0.0:
@@ -2699,17 +2708,19 @@ def main():
             )
             rce_snapshot.save_surface_levels(
                 args.output, i + 1, (i + 1) * args.dt, state, grid, hc,
-                heights_m=_snap_heights, surface_fields=_surface_fields)
+                heights_m=_snap_heights, surface_fields=_surface_fields,
+                hail_slot=option_slots.get("q_h"))
         if (i + 1) in _snap3d_steps:
             rce_snapshot.save_3d(
-                args.output, i + 1, (i + 1) * args.dt, state, grid, hc)
+                args.output, i + 1, (i + 1) * args.dt, state, grid, hc,
+                hail_slot=option_slots.get("q_h"))
             print(f"  [3D snapshot dumped @ day {(i+1)*args.dt/86400:.1f}]",
                   flush=True)
         if _ckpt_every and (i + 1) % _ckpt_every == 0:
             rce_checkpoint.save(args.output / "checkpoints", i + 1,
                                 (i + 1) * args.dt, state,
                                 microphysics=args.microphysics,
-                                has_n_inact=args.microphysics in N_INACT_SCHEMES)
+                                option_slots=option_slots)
             print(f"  [checkpoint @ step {i+1}, day {(i+1)*args.dt/86400:.2f}]",
                   flush=True)
 

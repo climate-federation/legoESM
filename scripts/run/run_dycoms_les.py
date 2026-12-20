@@ -60,6 +60,7 @@ import jax  # noqa: E402
 if not _F32:
     jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
+from legoesm.core.tracers import option_tracers  # noqa: E402
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl  # noqa: E402
 from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
     conserving_positive,
@@ -101,6 +102,7 @@ from legoesm.thermo import saturation_specific_humidity  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import les_record  # noqa: E402
 from legoesm.atmosphere.forcing.sam_case_forcing import resolve_sam_case_dir  # noqa: E402
+from legoesm.atmosphere.forcing.scm.sam_case_scm import SAM_SCM_CASES  # noqa: E402
 from legoesm.atmosphere.les_suite.scm_coupling import (  # noqa: E402
     liquid_water_theta,
     saturation_adjust,
@@ -292,7 +294,9 @@ def parse_args():
                         "(default); sam = SAM perturb_type=1, uniform +-0.1 K on theta_l where "
                         "q_t > 6 g/kg, saturation-adjusted per cell.")
     p.add_argument("--save-state", action="store_true",
-                   help="save the final 3D u, v, w, theta and q_v/q_c/q_r to <output>/final_state.npz.")
+                   help="save final 3D u, v, w, theta and q_v/q_c/q_r to "
+                        "<output>/final_state.npz. Save all packed tracers when "
+                        "the microphysics scheme carries option tracers.")
     p.add_argument("--scalar-advection", choices=["van_leer","weno5","weno5_hv"], default="van_leer",
                    help="monotone scalar reconstruction (weno5=less diffusive).")
     p.add_argument("--w-hyperdiff", type=float, default=0.0,
@@ -393,7 +397,7 @@ def build(args, dtype):
         scalar_advection=args.scalar_advection,
         w_hyperdiff_coeff=args.w_hyperdiff, div_damping_coeff=args.div_damping,
         theta_hyperdiff_coeff=args.theta_hyperdiff)
-    g = sl.make_grid(cfg, dtype=dtype)
+    g = sl.make_grid(cfg, dtype=dtype, microphysics_config=args)
     case = Path(args.case_dir)
     if not case.is_dir():
         sys.exit(
@@ -464,7 +468,7 @@ def build(args, dtype):
     v3 = jnp.broadcast_to(jnp.asarray(v_prof, dtype), (ny, nx, nz))
     w3 = jnp.zeros((ny, nx, nz + 1), dtype)
     u3, v3, w3 = sl.project(u3, v3, w3, dt=args.dt, g=g)
-    tr = jnp.zeros((ny, nx, nz, args.n_tracers), dtype)
+    tr = jnp.zeros((ny, nx, nz, g.cfg.n_tracers), dtype)
     tr = tr.at[..., 0].set(qv3)
     tr = tr.at[..., 1].set(qc3)
     # Droplet number is STORED per MASS [1/kg]; the case value is a
@@ -532,8 +536,9 @@ def main():
         raise ValueError("--kessler-variant requires --microphysics kessler.")
     if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
         raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
-    if args.lagrangian_sdm and (args.kessler_variant == "icon" or args.microphysics in
-                               ("icon_cloudice", "icon_cloudice2mom")):
+    options = option_tracers(args)
+    if args.lagrangian_sdm and (args.kessler_variant == "icon"
+                               or args.microphysics == "icon_cloudice" or options):
         raise ValueError("--lagrangian-sdm replaces the Eulerian ICON microphysics selection.")
     dtype = jnp.float32 if args.f32 else jnp.float64
     args.output.mkdir(parents=True, exist_ok=True)
@@ -556,7 +561,8 @@ def main():
             Nc_0=args.n_c_m3))
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
-                                     dt0 * args.micro_every)
+                                    dt0 * args.micro_every, z_f=g.z_f,
+                                    latitude_deg=SAM_SCM_CASES[args.case].latitude_deg)
     lw_tend = make_stevens_lw(g, ref, dtype)
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
@@ -601,6 +607,9 @@ def main():
                             thl_gamma=thl_gamma)
         th = state.theta
         tr = state.tracers
+        if options:
+            tr, transport_created, th = conserving_positive(
+                tr, rho_c, g.dz, theta=th, exner=ref.exner_c, microphysics_config=micro_cfg)
         if m: m.append(_thl_qt_means(th, tr))
         th = th - dt * w_ls * ddz_up(th)
         tr = tr.at[..., 0].set(tr[..., 0] - dt * w_ls * ddz_up(tr[..., 0]))
@@ -611,17 +620,20 @@ def main():
         if m: m.append(_thl_qt_means(th, tr))
         state = state._replace(theta=th, tracers=tr)
         if do_micro:
-            dth, dtr, _pr = micro(state.theta, state.tracers)
+            dth, dtr, _pr = micro(state.theta, state.tracers, w_half=state.w)
             # Column-conserving positivity (as BOMEX): a plain clip adds the
             # negative water as a source with no sink (#2786). ``created`` is
             # the rho*dz-weighted water the clip WOULD have added.
             trn, created, theta = conserving_positive(
                 state.tracers + dt * args.micro_every * dtr, rho_c, g.dz,
-                theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c)
+                theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c,
+                microphysics_config=micro_cfg)
             state = state._replace(
                 theta=theta, tracers=trn)
         else:
             created = jnp.asarray(0.0, state.theta.dtype)
+        if options:
+            created = created + transport_created
         rc = (dt / tau_sp) * spc
         rf = (dt / tau_sp) * spf
         u = state.u - rc * (state.u - state.u.mean((0, 1), keepdims=True))
@@ -740,9 +752,10 @@ def main():
     cc_avg = cc_sum / n_cavg if n_cavg else float(d["cloud_cover"])
     lwp_avg = lwp_sum / n_cavg if n_cavg else float(d["lwp"])
     if args.save_state:
+        saved_tracers = st.tracers if options else st.tracers[..., :3]
         np.savez(args.output / "final_state.npz", t_hours=t / 3600.0,
                  u=np.asarray(st.u), v=np.asarray(st.v), w=np.asarray(st.w),
-                 theta=np.asarray(st.theta), tracers=np.asarray(st.tracers[..., :3]))
+                 theta=np.asarray(st.theta), tracers=np.asarray(saved_tracers))
     np.savez(args.output / "dycoms_les_final.npz", z=zc_np,
              theta=np.asarray(st.theta).mean((0, 1)),
              qv=np.asarray(st.tracers[..., 0]).mean((0, 1)),

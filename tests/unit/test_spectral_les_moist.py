@@ -20,13 +20,16 @@ from legoesm import constants
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl
 from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
     SpectralRefState,
+    conserving_positive,
     make_anelastic_reference,
     make_les_microphysics_fn,
 )
 from legoesm.atmosphere.physics.microphysics.config import (
     MicrophysicsConfig,
     MorrisonConfig,
+    SeifertBehengConfig,
 )
+from legoesm.core.tracers import option_tracer_slots
 
 
 def _grid(nx=8, ny=8, nz=16, Lz=800.0, moist=True, n_tracers=9):
@@ -209,6 +212,103 @@ def test_spectral_les_refuses_cloudice2mom_without_latitude():
     with pytest.raises(ValueError, match="domain latitude.*n_inact"):
         make_les_microphysics_fn(MicrophysicsConfig(scheme="icon_cloudice2mom"),
                                  _ref_for(16, 50.0), 50.0, 5.0)
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_option_microphysics_closes_les_column_water(scheme, variant):
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+    from legoesm.atmosphere.forcing.scm.sam_case_scm import SAM_SCM_CASES
+
+    cfg = MicrophysicsConfig(scheme=scheme,
+                             seifert_beheng=SeifertBehengConfig(variant=variant))
+    slots = option_tracer_slots(cfg)
+    g = sl.make_grid(_grid().cfg, microphysics_config=cfg)
+    st = _state(g)
+    ref = _ref_for(g.cfg.nz, g.dz)
+    dt = 0.5
+    micro = make_les_microphysics_fn(
+        cfg, ref, g.dz, dt, z_f=g.z_f, latitude_deg=SAM_SCM_CASES["rico"].latitude_deg)
+    tr = st.tracers.at[..., 0, 2].set(1e-3).at[..., 0, 7].set(1e5)
+    nuclei_slot = slots["n_inact"]
+    tr = tr.at[..., nuclei_slot].set(100.0)
+    water = tuple(range(6))
+    entry_delta = jnp.zeros_like(tr[..., 0, 0])
+    mass = ref.rho_c * g.dz
+    if variant == "icon_2mom":
+        widths = icon.icon_2mom_widths(cfg.seifert_beheng.icon_2mom)
+        trace = widths["presence_width"] / 3
+        hail = slots["q_h"]
+        tr = tr.at[..., 0, hail].set(1e-3).at[..., 1, hail].set(trace)
+        tr = tr.at[..., 0, slots["N_h"]].set(1e5)
+        water += (hail,)
+        entry_delta = (icon._entry_clip(icon.Switches(widths), jnp.asarray(trace))
+                       - trace) * mass[1]
+        assert entry_delta < 0
+    w_raw = jnp.sum(sum(tr[..., k] for k in water) * mass, axis=-1)
+    dtheta, dtr, precip = jax.jit(micro)(st.theta, tr, w_half=st.w)
+    w_post = jnp.sum(sum((tr + dt * dtr)[..., k] for k in water) * mass, axis=-1)
+    assert jnp.all(jnp.isfinite(dtheta))
+    assert jnp.all(precip > 0)
+    assert jnp.any(dtr[..., nuclei_slot] < 0)
+    w_entry = w_raw + entry_delta
+    assert jnp.all(jnp.abs(w_post - w_raw + dt * precip - entry_delta)
+                   <= 1e-12 * w_entry)
+    if variant == "icon_2mom":
+        # Both the entry ledger and the hail tendency must matter to the check.
+        assert jnp.all(jnp.abs(w_post - w_raw + dt * precip) > 1e-12 * w_entry)
+        hail_change = dt * jnp.sum(dtr[..., hail] * mass, axis=-1)
+        assert jnp.all(jnp.abs(hail_change) > 1e-12 * w_entry)
+
+
+def test_les_hail_loading_and_option_number_borrow():
+    cfg = MicrophysicsConfig(
+        scheme="seifert_beheng", seifert_beheng=SeifertBehengConfig(variant="icon_2mom"))
+    slots = option_tracer_slots(cfg)
+    g = sl.make_grid(_grid().cfg, microphysics_config=cfg)
+    st = _state(g)
+    hail = slots["q_h"]
+    loading = 1e-3
+    graupel = st.tracers.at[0, 0, :, 5].set(loading)
+    tr = st.tracers.at[0, 0, :, hail].set(loading)
+    np.testing.assert_array_equal(sl.buoyancy_w_moist(st.theta, graupel, g),
+                                  sl.buoyancy_w_moist(st.theta, tr, g))
+    for name, slot in slots.items():
+        if name != "q_h":
+            tr = tr.at[0, 0, 0, slot].set(-1).at[0, 0, 1, slot].set(2)
+    ref = _ref_for(g.cfg.nz, g.dz)
+    fixed, _, _ = conserving_positive(tr, ref.rho_c, g.dz, theta=st.theta,
+                                     exner=ref.exner_c, microphysics_config=cfg)
+    assert jnp.all(fixed >= 0)
+    for name, slot in slots.items():
+        np.testing.assert_allclose(
+            (fixed[..., slot] * ref.rho_c).sum(), (tr[..., slot] * ref.rho_c).sum(),
+            err_msg=name)
+
+
+@pytest.mark.parametrize("name", ["N_h", "n_inact"])
+def test_les_number_borrow_stays_in_column_when_its_integral_is_positive(name):
+    cfg = MicrophysicsConfig(
+        scheme="seifert_beheng", seifert_beheng=SeifertBehengConfig(variant="icon_2mom"))
+    g = sl.make_grid(_grid().cfg, microphysics_config=cfg)
+    st = _state(g)
+    ref = _ref_for(g.cfg.nz, g.dz)
+    slot = option_tracer_slots(cfg)[name]
+    tracers = st.tracers.at[..., slot].set(2).at[0, 0, 0, slot].set(-1)
+    mass = ref.rho_c * g.dz
+    before = jnp.sum(tracers[0, 0, :, slot] * mass)
+    assert before > 0
+
+    fixed, _, _ = conserving_positive(tracers, ref.rho_c, g.dz, theta=st.theta,
+                                     exner=ref.exner_c, microphysics_config=cfg)
+    assert fixed[0, 0, 0, slot] == 0
+    np.testing.assert_allclose(jnp.sum(fixed[0, 0, :, slot] * mass), before, rtol=1e-12)
+    other_columns = np.ones(tracers.shape[:2], dtype=bool)
+    other_columns[0, 0] = False
+    np.testing.assert_array_equal(np.asarray(fixed)[other_columns].view(np.uint64),
+                                  np.asarray(tracers)[other_columns].view(np.uint64))
 
 
 def test_adapter_rejects_inappropriate_schemes():

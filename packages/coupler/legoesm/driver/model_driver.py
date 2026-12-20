@@ -34,10 +34,10 @@ from legoesm.core.conservation import (
     conservative_positive_clip,
 )
 from legoesm.core.tracers import (
-    N_INACT_SCHEMES,
     N_INACT_TRACER,
     TracerRegistry,
     init_tracers,
+    option_tracers,
 )
 from legoesm.driver.config import SPECTRAL_LANE_DISCRETIZATIONS, ExperimentConfig
 from legoesm.core.precision import cast_pytree, match_leaf_dtypes
@@ -3009,7 +3009,8 @@ class ModelDriver:
         """q_v + the run's microphysics condensate-MASS species."""
         from legoesm.atmosphere.physics.microphysics.config import (
             condensate_mass_species)
-        return ("q_v",) + condensate_mass_species(self.config.microphysics)
+        return ("q_v",) + condensate_mass_species(self.config.microphysics) + tuple(
+            t.name for t in option_tracers(self.config) if t.name == "q_h")
 
     def _per_step_fix_dry_mass(self, target_dry_mass, owned_mask):
         """The per-step lane's DRY-mass fixer after the dycore step (review
@@ -4991,9 +4992,10 @@ class ModelDriver:
                       or cfg.turbulence != "none")
             if _moist:
                 from legoesm.core.field import Field
+                option_units = {t.name: t.units for t in option_tracers(cfg)}
                 self.state = self.state._replace(tracers={
                     k: Field(data=v, name=k, dims=("nCells", "nlev"),
-                             units="1/kg" if k == N_INACT_TRACER else "kg/kg")
+                             units=option_units.get(k, "kg/kg"))
                     for k, v in self.tracers.items()
                 })
                 logger.info(
@@ -5029,10 +5031,11 @@ class ModelDriver:
                     _q_sat0,
                 )
                 self.tracers["q_v"] = _q_v0
+                option_units = {t.name: t.units for t in option_tracers(cfg)}
                 self.state = self.state._replace(tracers={
                     k: Field(data=v, name=k,
                              dims=("n_lat", "n_lon", "nlev"),
-                             units="1/kg" if k == N_INACT_TRACER else "kg/kg")
+                             units=option_units.get(k, "kg/kg"))
                     for k, v in self.tracers.items()
                 })
                 _cwv0 = float(jnp.mean(column_water_vapor(
@@ -10145,7 +10148,9 @@ class ModelDriver:
                         f"incomplete, missing {_miss}")
                 _names = [str(n) for n in d["spectralcol_tracer_names"]]
                 _cur = self.state.native
-                if sorted(_cur.tracers or ()) != _names:
+                _allow_missing = {t.name for t in option_tracers(self.config)}
+                _missing_options = _allow_missing.intersection(_cur.tracers or ()).difference(_names)
+                if sorted(set(_cur.tracers or ()).difference(_missing_options)) != _names:
                     raise ValueError(
                         f"MPAS checkpoint {path.name} tracers {_names} != "
                         f"the run's {sorted(_cur.tracers or ())}")
@@ -10155,6 +10160,8 @@ class ModelDriver:
                 _trc = {_nm: jnp.asarray(d[f"spectralcol_q_{_i}"],
                                          dtype=_cur.tracers[_nm].data.dtype)
                         for _i, _nm in enumerate(_names)}
+                _trc.update({_nm: jnp.zeros_like(_cur.tracers[_nm].data)
+                             for _nm in _missing_options})
                 for _k, _a, _b in (
                         [(_k, _arrs[_k], getattr(_cur, _k).data)
                          for _k in self._SPECTRALCOL_COEFFS]
@@ -10173,8 +10180,8 @@ class ModelDriver:
                 _nat = _cur._replace(
                     **{_k: getattr(_cur, _k).replace(data=_arrs[_k])
                        for _k in self._SPECTRALCOL_COEFFS},
-                    tracers={_nm: _cur.tracers[_nm].replace(data=_trc[_nm])
-                             for _nm in _names} or _cur.tracers)
+                    tracers={_nm: _cur.tracers[_nm].replace(data=_a)
+                             for _nm, _a in _trc.items()} or _cur.tracers)
                 if _anchored:
                     # the ORIGINAL anchor, never a re-snapshot of the loaded mass
                     _spc.dyn.set_target_mass(
@@ -10244,8 +10251,11 @@ class ModelDriver:
             # two-moment snow), or with no tracers at all, is REFUSED (oracle
             # row 22, user pick 'hard error'; replaces the zero-number seed of
             # 2026-10-20).  Column lanes check their own slot list above.
+            options = option_tracers(self.config)
+            option_units = {t.name: t.units for t in options}
             if (self._column_model() is None
                     and "N_s" in self.tracer_registry.names
+                    and "N_s" not in option_units
                     and ("tracer_names" not in d
                          or "N_s" not in [str(n) for n in d["tracer_names"]])):
                 raise ValueError(
@@ -10279,14 +10289,15 @@ class ModelDriver:
             # Restore moisture tracers (moist MPAS runs); absent ⇒ dry restart.
             # (column lane: the tracers are the bundle's own q slots, already
             # in the view built above)
-            if self._column_model() is None and self.config.microphysics in N_INACT_SCHEMES:
+            if self._column_model() is None and options:
                 saved_names = [str(n) for n in d.get("tracer_names", ())]
-                if (N_INACT_TRACER in saved_names) != (f"trc_{N_INACT_TRACER}" in d.files):
-                    raise ValueError(
-                        f"MPAS checkpoint {N_INACT_TRACER} leaf and tracer_names disagree.")
+                for name in option_units:
+                    if (name in saved_names) != (f"trc_{name}" in d.files):
+                        raise ValueError(
+                            f"MPAS checkpoint {name} leaf and tracer_names disagree.")
             if "tracer_names" in d and self._column_model() is None:
                 _names = [str(n) for n in d["tracer_names"]]
-                if self.config.microphysics not in N_INACT_SCHEMES:
+                if N_INACT_TRACER not in option_units:
                     _names = [n for n in _names if n != N_INACT_TRACER]
                 _validate_number_convention(d, _names)
                 self.state = self.state._replace(tracers={
@@ -10295,18 +10306,19 @@ class ModelDriver:
                                   jnp.asarray(d[f"trc_{_k}"]), part, "cell")
                               if _mpi else jnp.asarray(d[f"trc_{_k}"])),
                         name=_k, dims=("nCells", "nlev"),
-                        units=("1/kg" if _k in ("N_c", "N_r", "N_i", "N_s", N_INACT_TRACER)
-                               else "1" if _k == "cloud_fraction_ifs"
-                               else "kg/kg"))
+                        units=option_units.get(
+                            _k, "1/kg" if _k in ("N_c", "N_r", "N_i", "N_s")
+                            else "1" if _k == "cloud_fraction_ifs" else "kg/kg"))
                     for _k in _names
                 })
-            if (self._column_model() is None and self.config.microphysics in N_INACT_SCHEMES
-                    and N_INACT_TRACER not in (self.state.tracers or {})):
+            if self._column_model() is None and options:
+                missing = {
+                    t.name: Field(data=jnp.zeros_like(self.state.T.data), name=t.name,
+                                  dims=("nCells", "nlev"), units=t.units)
+                    for t in options if t.name not in (self.state.tracers or {})
+                }
                 self.state = self.state._replace(tracers={
-                    **(self.state.tracers or {}),
-                    N_INACT_TRACER: Field(
-                        data=jnp.zeros_like(self.state.T.data), name=N_INACT_TRACER,
-                        dims=("nCells", "nlev"), units="1/kg")})
+                    **(self.state.tracers or {}), **missing})
             # Multilayer (Richards) land columns (MPAS port): stage the
             # ``land_ml_<field>`` arrays into carry_aux and reuse the shared
             # fail-loud restore (#730 exact-field-set contract).  Under MPI the
@@ -10593,7 +10605,8 @@ class ModelDriver:
                         f"dycore, this run is discretization="
                         f"{self.config.dycore.discretization!r}")
                 _new_state, step, day = reconstruct_spectral_state_from_npz(
-                    d, template=self.state)
+                    d, template=self.state,
+                    option_names=tuple(t.name for t in option_tracers(self.config)))
                 if self.config.dycore.discretization == "speedy":
                     # validate + hand the leapfrog history to the model BEFORE
                     # publishing the state: a refused checkpoint leaves the
@@ -10621,7 +10634,8 @@ class ModelDriver:
                                         for k in d.files if k.startswith(prefix)})
                         try:
                             level, _, _ = reconstruct_spectral_state_from_npz(
-                                payload, template=_new_state)
+                                payload, template=_new_state,
+                                option_names=tuple(t.name for t in option_tracers(self.config)))
                         except KeyError as exc:
                             raise ValueError("Missing icon_vdiff spectral leapfrog history") from exc
                         if not all(np.isfinite(np.asarray(x)).all()
@@ -11232,7 +11246,7 @@ class ModelDriver:
             # species this microphysics carries (None -> vapor-only MSE).
             _qfrz_e = None
             if self.state.tracers is not None:
-                for _fk in ("q_i", "q_s", "q_g"):
+                for _fk in ("q_i", "q_s", "q_g", "q_h"):
                     if _fk in self.state.tracers:
                         _fd = self.state.tracers[_fk].data
                         _qfrz_e = _fd if _qfrz_e is None else _qfrz_e + _fd
@@ -13446,8 +13460,9 @@ class ModelDriver:
                 or cfg.turbulence != "none"):
             # moist: the dycore carries the tracers (the MPAS lane's rule)
             from legoesm.core.field import Field
+            option_units = {t.name: t.units for t in option_tracers(cfg)}
             hs = hs._replace(tracers={
-                k: Field(data=v, name=k, units="kg/kg")
+                k: Field(data=v, name=k, units=option_units.get(k, "kg/kg"))
                 for k, v in self.tracers.items()})
         self.state = col.from_bundle(
             hs if self._latlon_column_model() is None

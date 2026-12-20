@@ -112,20 +112,21 @@ def test_run_les_seifert_beheng_variant(name, wrong_scheme, load_driver, monkeyp
     from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
 
     mod = load_driver(f"run_{name}_les")
-    grid = SimpleNamespace(dx=1.0, dz=1.0)
+    grid = SimpleNamespace(dx=1.0, dz=1.0, z_f=np.arange(2, dtype=float))
     setup = (grid, None, None, {"sfc": {"sst": 1.0}})
     if name == "rico":
-        monkeypatch.setattr(mod.bx, "build", lambda *_: (*setup, None))
+        monkeypatch.setattr(mod.bx, "build", lambda *_, **__: (*setup, None))
         monkeypatch.setattr(mod, "read_sam_snd", lambda *_: SimpleNamespace(pres0=1.0))
     elif name == "bomex":
-        monkeypatch.setattr(mod, "build", lambda *_: (*setup, None))
+        monkeypatch.setattr(mod, "build", lambda *_, **__: (*setup, None))
     else:
         monkeypatch.setattr(mod, "build", lambda *_: setup)
 
-    def check_config(cfg, *_):
+    def check_config(cfg, *_, **kwargs):
         if not wrong_scheme:
             assert cfg.scheme == "seifert_beheng"
             assert cfg.seifert_beheng == SeifertBehengConfig(variant="icon_2mom")
+            assert kwargs["z_f"] is grid.z_f
         raise _ConfigReached
 
     monkeypatch.setattr(mod, "make_les_microphysics_fn", check_config)

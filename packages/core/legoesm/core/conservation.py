@@ -127,6 +127,7 @@ _FLOOR_LATENT_COEF = {
     "q_c": 0.0, "q_r": 0.0,
     # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
     "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: deferred #2973
+    "q_h": -constants.L_f,  # latent-ok: deferred #2973 (same frozen reference as q_g)
 }
 
 
@@ -171,7 +172,7 @@ def energy_consistent_water_floor(tracers, T, *, condensate=None):
     return out, T_out
 
 
-CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g")
+CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
 
 
 def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
@@ -318,6 +319,16 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
         for name, f in tracers.items()
     }
     return out, T
+
+
+def apply_packed_option_positivity(tracers, slots, layer_mass, *, area=None):
+    """Apply the shared per-mass borrow to the selected packed option tracers."""
+    fixed, _ = apply_water_positivity(
+        {name: tracers[..., slot] for name, slot in slots.items()},
+        None, layer_mass, conservative=True, energy_consistent=False, area=area)
+    for name, slot in slots.items():
+        tracers = tracers.at[..., slot].set(fixed[name])
+    return tracers
 
 
 def after_convection_positivity(tracers, T, dp, *, condensate=None):
@@ -1452,7 +1463,7 @@ def diagnose_moisture_correction(
 #: column (vapour, warm-rain and ice-phase condensate).  Number
 #: concentrations and passengers are per-mass tracers that ride the layer
 #: mass but add none.
-WATER_MASS_SPECIES = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+WATER_MASS_SPECIES = ("q_v",) + CONDENSATE_TRACERS
 
 
 def _d(x):

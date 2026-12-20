@@ -49,7 +49,8 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.tracers import N_INACT_INFO, N_INACT_SCHEMES, make_full_moisture_registry
+from legoesm.core.conservation import apply_water_positivity
+from legoesm.core.tracers import N_INACT_INFO, make_full_moisture_registry, option_tracers
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState, HydrostaticTendencies
 from legoesm.core.column_stepping import (
@@ -353,9 +354,11 @@ def _microphysics_substepped_forward_euler(
 
 
 def with_prescribed_w(phys_state, forcing, t, state):
-    """``phys_state`` carrying the SCM's prescribed large-scale w (WRF
-    Tiedtke's omega / Thompson's w source: the column has no divergence
-    operator); ``None`` stays ``None``."""
+    """KNOWN DIFFERENCE: the SCM uses prescribed large-scale w in dyn_w_ls.
+
+    ICON and Thompson share this input with the SCM forcing. The SCM has no
+    divergence operator. A missing physics state stays None.
+    """
     if phys_state is None:
         return None
     _w = subsidence_w_profile(forcing, t, state.T.data.shape[-1],
@@ -363,7 +366,8 @@ def with_prescribed_w(phys_state, forcing, t, state):
     return phys_state._replace(dyn_w_ls=jnp.broadcast_to(_w, state.T.data.shape))
 
 
-def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = None):
+def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = None,
+                 *, options=()):
     """Return a closure ``(state, phys_state, t) -> (tend, phys_state_out)``.
 
     Used by the time-integrator strategies so they all share the same
@@ -434,7 +438,8 @@ def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = Non
         # is left out of that hand-off.
         _dT_dyn = _dq_dyn = jnp.zeros_like(state.T.data)
         if forcing is not None:
-            ftend = compute_forcing_tendencies(state, sigma_coord, forcing, t)
+            ftend = compute_forcing_tendencies(
+                state, sigma_coord, forcing, t, option_tracers=options)
             _dyn = ftend
             if forcing.prescribe == "fluxes" and not forcing.flux_to_closure:
                 _dyn = compute_forcing_tendencies(
@@ -719,12 +724,13 @@ class SingleColumnModel:
         # (second-order linear multistep).  Per-instance so multiple
         # SCMs sharing a physics_fn cannot cross-contaminate.
         self._ab2_prev_tend: HydrostaticTendencies | None = None
+        self._option_tracers = option_tracers(physics_config.microphysics)
         # Pass the *original* forcing arg (not the default sentinel) so
         # _tendency_fn skips the forcing branch entirely when no forcing
         # was supplied — preserves bit-exact behaviour for callers that
         # never use forcing.
         self._tend_fn = _tendency_fn(
-            physics_fn, grid, sigma_coord, forcing=forcing,
+            physics_fn, grid, sigma_coord, forcing=forcing, options=self._option_tracers,
         )
         # WRF MYNN-EDMF cold start (votes M3/N4): the FIRST step runs the
         # physics built with initflag=True, every later step ``physics_fn``
@@ -751,7 +757,7 @@ class SingleColumnModel:
         self.physics_fn_init = physics_fn_init
         self._tend_fn_init = (None if physics_fn_init is None else
                               _tendency_fn(physics_fn_init, grid, sigma_coord,
-                                           forcing=forcing))
+                                           forcing=forcing, options=self._option_tracers))
         self._mynn_initialized = physics_fn_init is None
 
     @staticmethod
@@ -1021,8 +1027,8 @@ class SingleColumnModel:
             ``time_integrator="forward_euler"`` and does not affect the
             plane/CRM path.
         """
-        ice_nuclei = physics_config.microphysics.scheme in N_INACT_SCHEMES
-        if ice_nuclei and (forcing is None or forcing.subsidence_w is None):
+        options = option_tracers(physics_config.microphysics)
+        if options == (N_INACT_INFO,) and (forcing is None or forcing.subsidence_w is None):
             raise ValueError(
                 f"{physics_config.microphysics.scheme!r} on the SCM requires "
                 "a resolved w profile via SCMForcing.subsidence_w.")
@@ -1076,8 +1082,8 @@ class SingleColumnModel:
         if physics_config.microphysics.scheme != "none":
             scheme_name = physics_config.microphysics.scheme
             registry = make_full_moisture_registry()
-            if ice_nuclei:
-                registry = registry._replace(tracers=registry.tracers + (N_INACT_INFO,))
+            if options:
+                registry = registry._replace(tracers=registry.tracers + options)
             units = {t.name: t.units for t in registry.tracers}
             mass_names = tuple(t.name for t in registry.tracers
                                if t.units == "kg/kg")
@@ -1226,7 +1232,7 @@ class SingleColumnModel:
             )
         self._mynn_initialized = True
         self.t_seconds += self.dt
-        self.state = new_state
+        self.state = self._borrow_option_tracers(new_state)
         if new_phys is not None:
             self.phys_state = new_phys
         # NB: No end-of-step ``forcing.T_s`` re-stamp.  The inject
@@ -1247,6 +1253,15 @@ class SingleColumnModel:
         """The cold-start (mynn25 initflag) tendency on the first step of an
         uninitialised run, else the every-step one."""
         return self._tend_fn if self._mynn_initialized else self._tend_fn_init
+
+    def _borrow_option_tracers(self, state):
+        if not self._option_tracers:
+            return state
+        dp = self.sigma_coord.layer_thickness_dp(state.p_s.data)
+        active = {t.name: state.tracers[t.name] for t in self._option_tracers}
+        fixed, _ = apply_water_positivity(
+            active, None, dp, conservative=True, energy_consistent=False, area=None)
+        return state._replace(tracers={**state.tracers, **fixed})
 
     def pure_step(self, state, phys_state, t_seconds):
         """One integration step returning ``(new_state, new_phys_or_None)`` — exactly what
@@ -1272,7 +1287,9 @@ class SingleColumnModel:
             raise ValueError(
                 "turbulence='mynn25': the cold-start (initflag) step has not "
                 "run; call step() once before a pure_step/scan rollout")
-        return self._step_fn(state, phys_state, self._tend_fn, self.dt, t_seconds)
+        new_state, new_phys = self._step_fn(
+            state, phys_state, self._tend_fn, self.dt, t_seconds)
+        return self._borrow_option_tracers(new_state), new_phys
 
     def run(
         self,

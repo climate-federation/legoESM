@@ -55,6 +55,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.core.state import MPASNonHydrostaticState, MPASNonHydrostaticTendencies
 from legoesm.core.conservation import (
+    apply_packed_option_positivity,
     compute_nh_dry_mass_mpas,
     fix_mass_nonhydrostatic_mpas,
 )
@@ -926,9 +927,14 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             Anchored dry mass; passed by ``step()``.  Skipped when fix_mass
             is off OR ``anchor_mass_to_initial`` is off.
         """
+        options = getattr(physics_fn, "option_tracer_slots", {})
+        config = self.config
+        hail_slot = options.get("q_h")
+        if hail_slot is not None and hail_slot not in config.condensate_slots:
+            config = config._replace(condensate_slots=config.condensate_slots + (hail_slot,))
         se_config = SplitExplicitConfig(
-            n_substeps=self.config.n_acoustic_substeps,
-            outer_integrator=self.config.outer_integrator,
+            n_substeps=config.n_acoustic_substeps,
+            outer_integrator=config.outer_integrator,
         )
         conservative = (state.tracers.data.ndim == 3
                         and state.tracers.data.shape[-1] > 0)
@@ -945,7 +951,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 phys = _phys_result[0] if type(_phys_result) is tuple else _phys_result
             tend = mpas_compressible_euler_slow_tendencies(
                 s, self.mesh, self._hc_dyn, self.terrain_metric,
-                self.config, phys, conservative_tracers=conservative,
+                config, phys, conservative_tracers=conservative,
                 terrain=self._terrain,
             )
             return MPASNonHydrostaticState(
@@ -960,7 +966,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
             return mpas_acoustic_substeps(
                 s, slow_tend, dt_s, n_sub, cfg,
-                self._hc_dyn, self.terrain_metric, self.config, self.mesh,
+                self._hc_dyn, self.terrain_metric, config, self.mesh,
                 terrain=self._terrain,
             )
 
@@ -998,6 +1004,15 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 state_new = state_new._replace(tracers=state_new.tracers.replace(
                     data=state_new.tracers.data
                     * (rho_before / rho_after)[..., None]))
+
+        if options:
+            # Match the conservative transport measure J * dz * rho * area.
+            layer_mass = ((self._hc_dyn.rho_ref + state_new.rho_prime.data)
+                          * self.terrain_metric.jacobian[..., None] * self._hc_dyn.dz)
+            tracers = apply_packed_option_positivity(
+                state_new.tracers.data, options, layer_mass,
+                area=self.mesh.areaCell)
+            state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
 
         if not self._terrain:
             return state_new
