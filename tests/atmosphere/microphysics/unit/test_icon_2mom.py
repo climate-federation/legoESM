@@ -53,6 +53,13 @@ def test_dtype_and_timestep_shape_raise():
         m.icon_2mom(s, m.icon_2mom_constants(), 30.0)
 
 
+@pytest.mark.parametrize("field", ["limiter_rel_width", "positive_part_rel_width", "comparison_rel_width"])
+def test_relative_width_above_one_raises(field):
+    widths = dict(m.icon_2mom_widths(), **{field: np.nextafter(1.0, np.inf)})
+    with pytest.raises(ValueError, match=field):
+        m.icon_2mom(_fixture_state(), m.icon_2mom_constants(), 30.0, widths=widths)
+
+
 @pytest.mark.parametrize("key", ["nccn", "ninpot", "qgl", "qhl"])
 def test_unported_icon_fields_raise(key):
     with pytest.raises(ValueError, match="not ported"):

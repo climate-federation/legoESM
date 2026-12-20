@@ -73,8 +73,12 @@ restores that class's hard expressions. Setting all five to zero
 
 * ``presence_width`` has a maximum gap of 0.462. The absolute 1e-9 band for
   ``_entry_clip`` and ``_pos0`` changes values in ``0 < q < width`` that ICON's
-  hard positive part preserves. The band is wider than the 1e-15 cloud
-  values implicated in the 30 s warm fixture's gap.
+  hard positive part preserves. At the default the entry clip is a water sink
+  for positive trace condensate, bounded by ``4/27 * presence_width`` per
+  species per call. The removed amount ``x * (1 - t)**2``, with ``t = x / w``
+  and ``w = presence_width``, peaks at ``x = w/3``. Closure uses ``W`` after
+  the entry clip. The band is wider than the 1e-15 cloud values implicated in
+  the 30 s warm fixture's gap.
 * ``temperature_width_K`` has a maximum gap of 4.81. In the mixed-phase
   30 s fixture, a level within 0.1 K of a threshold retains ice that ICON
   converts to snow.
@@ -1195,9 +1199,10 @@ def _vapor_deposition_generic(c, sp, dt, rhocorr, g_i, s_si, q, n, sw=_HARD, *, 
 def _vapor_dep_relaxation(c, dt, tk, pres, rhocorr, qv, qi, ni, qs, ns, qg, ng, qh, nh,
                           dep_rate_ice, dep_rate_snow, sw=_HARD):
     """vapor_dep_relaxation (Morrison et al. relaxation, reduce_sublimation).  Gates: T < T_0
-    (temperature), |qv - qsat_i| > eps and sum(tau) < eps (presence, in their units), qv < qsat_i
-    (comparison, scale |qv| + |qsat_i|; vote V84); MIN(dep, 0) single-term (V83).  Differentiable
-    mode: qvsidiff / xi_i divisors replaced by 1 where their weight is exactly 0.  Returns
+    (temperature), |qv - qsat_i| > eps and sum(tau) < eps (presence, in their units). ICON tests
+    qv < qsat_i before applying the reservoir cap. Differentiable mode applies the cap at every
+    comparison weight (V98) and replaces qvsidiff / xi_i divisors by 1 where their weight is
+    exactly 0. MIN(dep, 0) uses the single-term form (V83). Returns
     (qv, qi, ni, qs, ns, qg, ng, qh, nh, dep_rate_ice, dep_rate_snow)."""
     cold = sw.tgt(tk < c["tmelt"], c["tmelt"] - tk)
     e_d = qv * c["rv"] * tk
@@ -1237,7 +1242,10 @@ def _vapor_dep_relaxation(c, dt, tk, pres, rhocorr, qv, qi, ni, qs, ns, qg, ng, 
     _branch("vapor_dep.sublimation", hon & hsub)
     for sp, dq, q in zip(_ICE_SPECIES, dep, qs4):
         _branch(f"vapor_dep.{sp}_limiter", hon & hsub & (-q > dq))
-    dep = [if_(sub, sw.max(dq, -q), dq) for dq, q in zip(dep, qs4)]
+    if sw.diff:
+        dep = [sw.max(dq, -q) for dq, q in zip(dep, qs4)]
+    else:
+        dep = [if_(sub, sw.max(dq, -q), dq) for dq, q in zip(dep, qs4)]
     dep_sum = dep[0] + dep[2] + dep[1] + dep[3]                  # ice + graupel + snow + hail
     if not reuse_mass:
         xs = [_meanmass(c, q, n, c[f"{sp}_x_min"], c[f"{sp}_x_max"], sw)
@@ -1686,7 +1694,11 @@ def _ice_snow_riming(c, sp, dt, tk, rhocld, rhocorr, dep_rate, qc, nc, qr, nr, q
     conv = and_(on, sw.cgt(d_p > d_conv, d_p, d_conv),
                 sw.tgt(tk < c["tmax_gr_rime"], c["tmax_gr_rime"] - tk))
     q_now = s[qp]
-    conv_q = (rq - mult_q) / (c["conv_c5"] * (c["pi6_rhoice"] * (d_p * (d_p * d_p)) / x_p - 1.0))
+    if sw.diff:
+        denominator = c["conv_c5"] * (c["pi6_rhoice"] * (d_p * (d_p * d_p)) / x_p - 1.0)
+        conv_q = (rq - mult_q) / sw.safe(denominator, conv)
+    else:
+        conv_q = (rq - mult_q) / (c["conv_c5"] * (c["pi6_rhoice"] * (d_p * (d_p * d_p)) / x_p - 1.0))
     conv_q = sw.min(q_now, conv_q)
     x_p2 = _meanmass(c, q_now, n_p0, c[f"{sp}_x_min"], c[f"{sp}_x_max"], sw)
     conv_n = sw.min(s[np_], conv_q / sw.max(x_p2, c["x_conv"]))
@@ -1924,7 +1936,8 @@ def _sedi_vel_sphere(c, sp, q, n, rhocorr, sw=_HARD):
 
 def _entry_clip(sw, q):
     """Driver entry clip ``IF (q < 0) q = 0`` of q_r, q_i, q_s, q_g, q_h (adds water, as ICON):
-    single-term positive part over the absolute presence band (votes V83/V87)."""
+    single-term positive part over the absolute presence band, which also removes some positive
+    trace condensate at the default (votes V83/V87/V103)."""
     return _pos0(sw, jnp.where(q < 0.0, 0.0, q), q)
 
 
@@ -1947,17 +1960,23 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     (ICON's surface rates = the NEW bottom fluxes F_new), ``qrsflux`` and the explicit bottom
     fluxes ``rain_flux_now, ice_flux_now, snow_flux_now, graupel_flux_now, hail_flux_now``
     (F_now).  Column water closes as dW = -0.5 dt sum_species (F_now + F_new) (ICON's
-    semi-implicit scheme), with W taken after the entry clipping of negative q_r, q_i, q_s,
-    q_g, q_h (which, as in ICON, adds water).  Raises ``ValueError`` for a missing state key,
-    the prognostic-CCN / IN / liquid-on-ice keys ICON's NWP call does not pass, inputs that are
-    not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and a ``dt`` that is not a float64
-    scalar.  Like ICON, it does not check finiteness, positivity of rho/pres/dz/dt, or that
-    ``c`` holds the default values (vote V23).
+    semi-implicit scheme), with W taken after the entry clip of q_r, q_i, q_s, q_g, q_h.
+    The clip adds water for negative inputs as in ICON. At the default it is also a water sink
+    for positive trace condensate, bounded by ``4/27 * presence_width`` per species per call.
+    The removed amount ``x * (1 - t)**2``, with ``t = x / w`` and ``w = presence_width``,
+    peaks at ``x = w/3``. Raises ``ValueError`` for any relative smoothing width above 1,
+    a missing state key, the prognostic-CCN / IN / liquid-on-ice keys ICON's NWP call does not
+    pass, inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and a ``dt``
+    that is not a float64 scalar. Like ICON, it does not check finiteness, positivity of
+    rho/pres/dz/dt, or that ``c`` holds the default values (vote V23).
     """
     widths = icon_2mom_widths() if widths is None else dict(widths)
     if set(widths) != set(SWITCH_WIDTH_FIELDS):
         raise ValueError(f"icon_2mom: widths must name exactly {SWITCH_WIDTH_FIELDS}, got {sorted(widths)}")
     sw = Switches(switch_widths(Icon2momConfig(**widths), "icon_2mom widths"))
+    for field in ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width"):
+        if sw.w[field] > 1:
+            raise ValueError(f"icon_2mom: {field} must be <= 1, got {sw.w[field]}")
     extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
     if extra:
         raise ValueError(f"icon_2mom: {extra} change ICON's execution path (prognostic "

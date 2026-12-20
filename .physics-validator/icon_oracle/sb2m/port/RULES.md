@@ -278,9 +278,20 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V95 | tracker rows for the S3 helpers particle_velocity x2, diffusivity, e_es marked ported/oracle_match/tested (retro vote; was UNASKED in S3) | a/a/a | keep them true, with the per-call oracle job note (11797180 / 11797800) |
 | V96 | RULE 5 gradient-test scope (whole-call reverse compile 1110 s default, > 2400 s mixed widths; jvp 71-178 s; 1x3 CPU x64, jobs 11806739/11804667) | b/b/b (Claude, GLM, codex votes/sb2m_cxvote-11806816.out) | per-process rev check_grads + FD convergence + differs-from-field-hard per width field (switch asserted active), one whole-call jvp vs FD at the default, whole-call jvp finiteness, forward-mode end-to-end precip-vs-warming |
 | V97 | whole-call jvp test inputs: perturb condensate and number only (tk, qv held: the Phillips lookup indexes a float32 temperature, C0 per V85, so FD steps in tk/qv are noisy); temperature covered by the per-process tgt test and the uniform-warming jvp test | a/a/a (Claude, GLM, codex votes/sb2m_cxvote-11870743.out) | accept (codex-authored test choice) |
+| V98 | smooth sublimation reservoir cap | a/a/a | apply `sw.max(dq, -q)` at every comparison weight and use the same capped transfer for vapour and condensate |
+| V99 | upper bound on relative smoothing widths | a/a/a | `icon_2mom` raises `ValueError` above 1 for limiter, positive-part and comparison relative widths |
+| V100 | required process outputs | a/a/a | declare each process's required ICON OUT/INOUT fields from the Fortran routine and wrapper. Missing fixture or port output fails the comparison with a `RESULT` line |
+| V101 | D/F mutant gates | a/a/a | require both exit 4 and the targeted autoconversion or S2 coefficient mismatch in the captured log |
+| V102 | inactive ice/snow riming conversion | a/a/a | use `sw.safe(denominator, conv)` before smooth-mode division to keep reverse-mode gradients finite when the conversion weight is zero |
+| V103 | smooth entry clip budget | a/a/a | document the sink of positive trace condensate and the post-clip closure baseline |
 
 ## KNOWN DIFFERENCES / notes
 
+- At the default, the smooth presence-band entry clip is a water sink for positive trace
+  condensate in `qr`, `qi`, `qs`, `qg` and `qh`. For `0 < x < w`, where `w = presence_width`
+  and `t = x / w`, the removed amount `x * (1 - t)^2` peaks at `x = w/3`. The analytic bound
+  is `4/27 * presence_width` per species per call in kg/kg. The column closure uses `W` after
+  the entry clip (V103).
 - S5 default path (lane A, job 11797849): whole call with ice <= 5.9e-13 relative on every
   nonzero output except hail: q_nh / q_h flip between an exact zero and a residue in 2 cells
   (dt 30: port N_h 2.1e-10 /kg where the oracle has 0; dt 60: the reverse, 2.7e-11 /kg; max N_h
@@ -391,6 +402,16 @@ trailer). Stage commits: S3 d302fda166 0182f3bec5 b5f10d808e e25cad75c1; S4 77df
 9ffcd05bad bd6626c958.  Later code/test changes: codex-authored, reviewed by GLM + Claude.
 
 ## Evidence, stage S6 (closed; differentiable True)
+
+Review round 1 (base `b8a4e4acdd`, CPU x64, default XLA): `smooth_gaps.py --write` regenerated
+`icon_2mom_smooth_gaps.json` byte for byte. Zero per-width or all-default entries moved across
+the four banked fixtures. V98 changes the transfer when a partial sublimation weight dilutes
+a binding reservoir cap. The trace-ice regression exposes that case, while the banked
+all-default outputs are identical. V102 guards the divisor in the zero-weight riming arm,
+where its value has no forward effect. `smooth_ref.py --check` passed against a pre-fix dump,
+and the regenerated dump's float64 bit patterns matched for every output. The reference dump
+is generated locally by the helper.
+
 Final gate, job 11870749 on 1018b38418: lane B ALL BITWISE (rc 0); D/F/G/H/I rc 4; gaps JSON
 regenerated identically; test_icon_2mom.py + test_icon_2mom_smooth.py 55 passed (V96 gradient
 scope; closure hard + default).  Graph shrink 085e381d9d (codex): smooth-default forward bitwise

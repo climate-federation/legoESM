@@ -38,6 +38,47 @@ OUT_MCRPH = ["qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qn
 MCRPH_FILES = ["mcrph_dt30", "mcrph_dt60", "mcrph_ice_dt30", "mcrph_ice_dt60", "mcrph_ice_lhn_dt30",
                "mcrph_ice_lhn_dt60"]
 
+# OUT/INOUT arguments of ICON's mo_2mom_mcrph_processes.f90, mapped to the fields
+# exposed by oracle_wrapper.f90::oracle_proc/oracle_proc3. Include q/n pairs in
+# INOUT particles and qv in INOUT atmo, including when a member passes through.
+# Nucleation's n_inact and relaxation's atmo also carry updates in the source.
+PROC_REQUIRED_OUT = {
+    1: ("qc", "qnc", "qr", "qnr"),
+    2: ("qc", "qnc", "qr", "qnr"),
+    3: ("qv", "qr", "qnr"),
+    4: ("qv", "qr", "qnr"),
+    5: ("qv", "qc", "qnc"),
+    6: ("qc", "qnc", "qr", "qnr"),
+    7: ("vn", "vq"),
+    11: ("qv", "qc", "qnc", "qi", "qni", "ninact"),
+    12: ("qv", "qc", "qnc", "qi", "qni"),
+    13: ("qv", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh",
+         "dep_rate_ice", "dep_rate_snow"),
+    14: ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni"),
+    15: ("qv", "qr", "qnr", "qs", "qns"),
+    16: ("qv", "qr", "qnr", "qg", "qng"),
+    17: ("qv", "qr", "qnr", "qh", "qnh"),
+    18: ("qv", "qs", "qns"),
+    19: ("qv", "qg", "qng"),
+    20: ("qv", "qh", "qnh"),
+    21: ("qv", "qi", "qni", "qs", "qns"),
+    22: ("qv", "qs", "qns"),
+    23: ("qv", "qi", "qni", "qs", "qns"),
+    24: ("qv", "qg", "qng"),
+    25: ("qv", "qi", "qni", "qg", "qng"),
+    26: ("qv", "qs", "qns", "qg", "qng"),
+    27: ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh"),
+    28: ("qv", "qi", "qni", "qh", "qnh"),
+    29: ("qv", "qs", "qns", "qh", "qnh"),
+    30: ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qg", "qng"),
+    31: ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng"),
+    32: ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qh", "qnh"),
+    33: ("qv", "qr", "qnr", "qi", "qni", "qh", "qnh"),
+    34: ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "qg", "qng"),
+    35: ("qv", "qr", "qnr", "qi", "qni", "qg", "qng"),
+    36: ("qv", "qr", "qnr", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh"),
+}
+
 
 def glibc_hook(name, nargs):
     libm = ctypes.CDLL(ctypes.util.find_library("m"))
@@ -213,7 +254,7 @@ def run_proc3(pid, z, c, jit=True):
         o = (_PROC4_JIT if jit else proc4)(pid, c, g, dt)
     else:
         o = (_PROC3_JIT if jit else proc3)(pid, c, g, dt)
-    return {k[4:]: np.asarray(o[k[4:]]) for k in z.files if k.startswith("out_")}
+    return o
 
 
 def s3_coverage(fix, c):
@@ -347,11 +388,23 @@ def main():
             print(f"RESULT proc {f.stem}: FIXTURE NON-FINITE")
             bad += 1
             continue
-        live = sum(int((z[k] != z[f"in_{k[4:]}"]).sum()) for k in z.files if k.startswith("out_"))
+        fixture_out = {k[4:] for k in z.files if k.startswith("out_")}
+        required = PROC_REQUIRED_OUT[pid]
+        missing_fixture = [f"out_{k}" for k in required if k not in fixture_out]
+        if missing_fixture:
+            print(f"RESULT proc {f.stem}: missing fixture outputs {missing_fixture}")
+            bad += 1
+            continue
+        res = run_proc3(pid, z, c) if pid in PROC3_NAMES or pid in PROC4_NAMES else run_proc(pid, z, c)
+        missing_port = sorted(fixture_out - res.keys())
+        if missing_port:
+            print(f"RESULT proc {f.stem}: missing port outputs {missing_port}")
+            bad += 1
+            continue
+        live = sum(int((z[f"out_{k}"] != z[f"in_{k}"]).sum()) for k in required)
         print(f"RESULT liveness {f.stem}: oracle changed {live} values")
         bad += live == 0                     # a process the fixtures never trigger proves nothing
-        res = run_proc3(pid, z, c) if pid in PROC3_NAMES or pid in PROC4_NAMES else run_proc(pid, z, c)
-        st = {k: stats(res[k], z[f"out_{k}"]) for k in res}
+        st = {k: stats(res[k], z[f"out_{k}"]) for k in sorted(fixture_out)}
         n = sum(s["n_not_bitwise"] for s in st.values())
         report[f.name] = st
         print(f"RESULT proc {f.stem}: {'BITWISE' if n == 0 else f'{n} cells differ'}"

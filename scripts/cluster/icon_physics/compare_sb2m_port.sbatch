@@ -12,7 +12,7 @@
 #   A  default path (XLA exp/log/pow/tanh, default ISA)   -> gap only
 #   B  glibc hooks + SSE4_2 ISA cap + algsimp off         -> expected bitwise
 #   C  glibc hooks + SSE4_2, algsimp ON (control)         -> shows the compare can fail
-#   D  B with an operation-order mutant (om**3 via pow)   -> must NOT be bitwise
+#   D  B with autoconversion au_k1 x (1+2^-50)           -> must NOT be bitwise
 #   F  B with one S2 coefficient moved by 1 ulp (vote V27) -> must NOT be bitwise
 #   G  B with c3ies x (1+2^-50) in the S3 ice processes only (vote V56) -> an S3 process
 #      fixture must NOT be bitwise
@@ -40,6 +40,7 @@ C=$PV/port/compare_port.py
 echo "== A default path"; $PY "$C" "$FX" || echo "A rc=$?"
 echo "== B glibc + SSE4_2 + no algsimp"; rcB=0; XLA_FLAGS="$F_B" $PY "$C" "$FX" --libm || rcB=$?; echo "B rc=$rcB"
 echo "== C glibc + SSE4_2, algsimp on"; XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 $PY "$C" "$FX" --libm || echo "C rc=$?"
+TMPDIR_F=$(mktemp -d)
 echo "== D mutant"; rcD=0; XLA_FLAGS="$F_B" $PY -c "
 import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
 import compare_port
@@ -49,8 +50,11 @@ def mut(c, dt, rhocld, qc, nc, qr, nr, *a, **kw):
     c = dict(c); c['au_k1'] = c['au_k1'] * (1.0 + 2.0**-50)
     return orig(c, dt, rhocld, qc, nc, qr, nr, *a, **kw)
 m._autoconversion_sb = mut
-sys.exit(compare_port.main())" || rcD=$?; echo "D rc=$rcD"
-echo "== F S2 1-ulp mutant"; rcF=0; TMPDIR_F=$(mktemp -d); XLA_FLAGS="$F_B" $PY -c "
+sys.exit(compare_port.main())" > "$TMPDIR_F/d.log" 2>&1 || rcD=$?
+grep -E "RESULT (proc proc_1_autoconversionSB|port-vs)" "$TMPDIR_F/d.log" || true
+grep -qE "^RESULT proc proc_1_autoconversionSB.*cells differ" "$TMPDIR_F/d.log" || rcD=99
+echo "D rc=$rcD"
+echo "== F S2 1-ulp mutant"; rcF=0; XLA_FLAGS="$F_B" $PY -c "
 import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
 import numpy as np, compare_port
 orig = compare_port.s2_port_values
@@ -60,7 +64,9 @@ def mut():
     return d
 compare_port.s2_port_values = mut
 sys.exit(compare_port.main())" > "$TMPDIR_F/f.log" 2>&1 || rcF=$?
-grep -E "RESULT (s2_coefficients|port-vs)" "$TMPDIR_F/f.log" || true; echo "F rc=$rcF"
+grep -E "RESULT (s2_coefficients|port-vs)" "$TMPDIR_F/f.log" || true
+grep -qE "^RESULT s2_coefficients: [0-9]+/[0-9]+ bitwise differ " "$TMPDIR_F/f.log" || rcF=99
+echo "F rc=$rcF"
 echo "== G S3 mutant (c3ies x (1+2^-50))"; rcG=0; XLA_FLAGS="$F_B" $PY -c "
 import sys; sys.argv=['x','$FX','--libm']; sys.path.insert(0,'$PV/port')
 import compare_port
@@ -109,8 +115,8 @@ $PY -m pytest -q -p no:cacheprovider tests/test_no_hardcoded_constants.py tests/
   tests/unit/test_param_collector.py 2>&1 | grep -E "^FAILED|passed|failed" || true
 [ "$rcE" = 0 ] || { echo "GATE FAILED: test_icon_2mom rc=$rcE"; exit 1; }
 [ "$rcB" = 0 ] || { echo "GATE FAILED: bitwise lane B rc=$rcB"; exit 1; }
-[ "$rcD" = 4 ] || { echo "GATE FAILED: mutant lane D rc=$rcD (expected 4 = caught)"; exit 1; }
-[ "$rcF" = 4 ] || { echo "GATE FAILED: S2 mutant lane F rc=$rcF (expected 4 = caught)"; exit 1; }
+[ "$rcD" = 4 ] || { echo "GATE FAILED: mutant lane D rc=$rcD (expected 4 = caught in autoconversion)"; exit 1; }
+[ "$rcF" = 4 ] || { echo "GATE FAILED: S2 mutant lane F rc=$rcF (expected 4 = caught in s2_coefficients)"; exit 1; }
 [ "$rcG" = 4 ] || { echo "GATE FAILED: S3 mutant lane G rc=$rcG (expected 4 = caught in an S3 process)"; exit 1; }
 [ "$rcH" = 4 ] || { echo "GATE FAILED: S4 mutant lane H rc=$rcH (expected 4 = caught in an S4 process)"; exit 1; }
 [ "$rcI" = 4 ] || { echo "GATE FAILED: S5 mutant lane I rc=$rcI (expected 4 = caught in a whole-call ice fixture)"; exit 1; }

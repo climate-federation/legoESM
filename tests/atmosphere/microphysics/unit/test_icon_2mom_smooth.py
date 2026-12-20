@@ -81,6 +81,43 @@ def test_default_gap_per_column_is_the_recorded_one(field, name):
     assert np.array_equal(gap > 0.0, rec > 0.0)
 
 
+def test_partial_sublimation_gate_respects_ice_reservoir():
+    c = m.icon_2mom_constants()
+    sw = m.Switches(DEFAULTS)
+    tk = jnp.asarray(255.0)
+    qsat_i = m._e_es(c, tk) / (c["rv"] * tk)
+    qv, qi = 0.99 * qsat_i, 1e-9
+    assert 0.0 < sw.cgt(qv < qsat_i, qsat_i, qv) < 1.0
+
+    out = m._vapor_dep_relaxation(c, 30.0, tk, 8e4, 1.0, qv, qi, 1e4,
+                                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, sw)
+    condensate = np.asarray(out[1:9:2])
+    assert np.all(condensate >= 0.0), condensate
+    assert out[0] >= 0.0
+    np.testing.assert_allclose(out[0] + condensate.sum(), qv + qi, rtol=1e-15, atol=0.0)
+
+
+def test_inactive_riming_with_zero_conversion_denominator_has_finite_gradient():
+    c = m.icon_2mom_constants()
+    sw = m.Switches(DEFAULTS)
+    qi, ni = jnp.asarray(1e-5), 1e4
+    # Pick a power-of-two diameter so the conversion bracket is exactly zero in x64.
+    c = dict(c, ice_a_geo=2.0**-12, ice_b_geo=0.0)
+    x = m._meanmass(c, qi, ni, c["ice_x_min"], c["ice_x_max"], sw)
+    d = m._diameter(c, "ice", x)
+    c["pi6_rhoice"] = x / (d * (d * d))
+    assert c["pi6_rhoice"] * (d * (d * d)) / x - 1.0 == 0.0
+
+    def graupel(qc):
+        # No cloud water means the conversion weight is zero.
+        out = m._ice_snow_riming(c, "ice", 30.0, jnp.asarray(255.0), 1.0, 1.0, 0.0,
+                                 qc, 1e6, 0.0, 0.0, qi, ni, 0.0, 0.0, 0.0, 0.0, sw)
+        return out[8]
+
+    grad = jax.grad(graupel)(jnp.asarray(0.0))
+    assert np.isfinite(grad), grad
+
+
 def _cols(field, n=4):
     g = GAPS[field]["mcrph_ice_dt30"]
     return sorted(int(i) for i in sorted(g, key=lambda i: -g[i])[:n])
@@ -279,6 +316,11 @@ def test_eager_vs_jit_parity_at_the_default():
     sub = {k: jnp.asarray(v[:4]) for k, v in state.items()}
     c = {k: jnp.asarray(v) for k, v in m.icon_2mom_constants().items()}
     jit_out = jax.jit(lambda s: m.icon_2mom(s, c, dt))(sub)
+    explicit = jax.jit(lambda s: m.icon_2mom(s, c, dt, widths=DEFAULTS))(sub)
+    assert jit_out.keys() == explicit.keys()
+    for k in jit_out:
+        np.testing.assert_array_equal(np.asarray(jit_out[k]).view(np.uint64),
+                                      np.asarray(explicit[k]).view(np.uint64), err_msg=k)
     with jax.disable_jit():
         eager = m.icon_2mom(sub, c, dt)
     for k in LEVEL_OUT + SFC_OUT:
