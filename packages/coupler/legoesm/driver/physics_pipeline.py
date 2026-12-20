@@ -2508,6 +2508,9 @@ class PhysicsPipeline:
 
             carry = require_icon_qc_sgs(qc_sgs, ad.ncol, nlev)
             plume = conv_out.icon_koe_convection
+            if plume is None and self._conv_scheme in ("bechtold", "tiedtke"):
+                raise ValueError(
+                    f"ICON KOE requires a plume from {self._conv_scheme!r} convection")
             qi_koe = q_i
             if q_i is not None and conv_out.dq_i_conv_dt is not None:
                 qi_koe = q_i + dt * ad.unflatten_3d(conv_out.dq_i_conv_dt)

@@ -532,3 +532,13 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   rejected by validation; module-order assert; Tiedtke dp/(g rho) thickness; full-tree
   no-change tests Tiedtke/Bechtold; compiled raise on missing carry update); findings 3, 8,
   10 already fixed in 5f.  Regressions for Z1/Z2/Tiedtke/compiled fail on the old code.
+- GLM review round 2 on b6799ad8e8: FIX (chunks 1, 4, 6; 2, 3, 5 SHIP; 7-12 not sent).
+  Stage 5h (codex-authored, job 11870366): fixed M5 (zero-weight KOE classes use
+  no-convection inputs), L4 (raise when Bechtold/Tiedtke omit plume), L5 (compiled qc_sgs
+  update required), L6 (no hard != 0 on traced Tiedtke detrainment); others answered with
+  evidence (ICON kcinv = nlev at mo_nwp_cldcov_interface.f90:301, SDSS half levels at
+  mo_cldcov_koe.f90:379, type numbering, X1 booked once).
+  OPEN (not voted, not implemented): SSO wake across macmic substeps; named optics
+  payload for profile order; smooth routing for type-sensitive KOE settings on the
+  Tiedtke integer ktype (RULE 5 question); Bechtold dt > 0 check raises on a traced
+  timestep in the direct compiled path.

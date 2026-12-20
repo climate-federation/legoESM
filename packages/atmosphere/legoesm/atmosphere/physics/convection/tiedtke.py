@@ -1062,7 +1062,7 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
         rho = compute_rho(pten[1:], pap[1:], pqen[1:])
         dz = (paph[2:] - paph[1:-1]) / (g * rho)
         mass_detrainment = a2["mass_detrainment"][1:]
-        active = (k1 & ldcum) & (mass_detrainment != 0.)
+        active = k1 & ldcum
         rate = _sdiv(jnp.where(active, mass_detrainment, 0.), dz, active)
         out["pmfude_rate"] = jnp.pad(rate, (1, 0))
         out["plu"] = jnp.where(k1 & ldcum, a2["plu"], 0.)

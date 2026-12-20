@@ -511,8 +511,13 @@ class TestBuildSegmentFn:
         assert result.T.shape == shape_3d
         assert result.step_index == 1
 
-    @pytest.mark.parametrize("koe", [False, True], ids=["turbulence", "unfused_koe"])
-    def test_icon_turbulence_advances_through_direct_compiled_pipeline(self, koe, monkeypatch):
+    @pytest.mark.parametrize(("koe", "missing_plume"), [
+        pytest.param(False, False, id="turbulence"),
+        pytest.param(True, False, id="unfused_koe"),
+        pytest.param(True, True, id="missing_plume"),
+    ])
+    def test_icon_turbulence_advances_through_direct_compiled_pipeline(
+            self, koe, missing_plume, monkeypatch):
         from legoesm.atmosphere.physics.turbulence.integration import (
             icon_hydrostatic_initial_inputs,
         )
@@ -528,9 +533,25 @@ class TestBuildSegmentFn:
         cadence = 2 if koe else 1
         config = ExperimentConfig(turbulence="icon_turb", radiation="rrtmgp" if koe else "none",
                                   cloud_scheme="icon_koe" if koe else "none",
-                                  rad_update_steps=cadence, convection="none", microphysics="none")
+                                  rad_update_steps=cadence, microphysics="none",
+                                  convection="bechtold" if missing_plume else "none")
         pipe = build_physics_pipeline(_GRID, sig, config)
         pipe.run_has_no_land = True
+        if missing_plume:
+            from legoesm.atmosphere.physics.clouds import icon_cloud_cover
+            from legoesm.atmosphere.physics.convection.output import ConvectionOutput
+
+            def without_plume(*, T, conv_prog_profile, conv_stoch_state, **kwargs):
+                zero = jnp.zeros_like(T)
+                col_zero = jnp.zeros_like(T[:, 0])
+                return (ConvectionOutput(zero, zero, zero, col_zero, col_zero),
+                        conv_prog_profile, conv_stoch_state)
+
+            def unexpected_koe(*args, **kwargs):
+                pytest.fail("KOE ran without the Bechtold plume")
+
+            monkeypatch.setattr(pipe, "convection_fn", without_plume)
+            monkeypatch.setattr(icon_cloud_cover, "run_icon_koe_columns", unexpected_koe)
         old = _make_hydrostatic_state()
         state = old._replace(**{
             name: getattr(old, name).replace(
@@ -580,6 +601,10 @@ class TestBuildSegmentFn:
             o3_vmr=jnp.zeros((q_v.size // nlev, nlev)),
             aerosol_od=None, aerosol_lw_od=None,
             solar_weights=jnp.empty(0))
+        if missing_plume:
+            with pytest.raises(ValueError, match="ICON KOE requires.*plume"):
+                step.run_norad_scan(_copy_carry(carry), forcing)
+            return
         if koe:
             post_physics = step.run_norad_scan(_copy_carry(carry), forcing)
             expected = np.asarray(post_physics.qc_sgs[:, 1:, :]).copy()
@@ -600,7 +625,8 @@ class TestBuildSegmentFn:
         assert bool(jnp.all(jnp.isfinite(result.icon_turb_state)))
         assert bool(jnp.any(result.icon_turb_state != seed.icon_turb_state))
 
-    def test_split_physics_requires_updated_active_icon_turbulence_carry(self):
+    @pytest.mark.parametrize("field", ["icon_turb_state", "qc_sgs", "legacy_qc_sgs"])
+    def test_split_physics_requires_updated_active_icon_carry(self, field):
         from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_carry_shape
 
         state = _make_hydrostatic_state()
@@ -616,20 +642,36 @@ class TestBuildSegmentFn:
         placeholder = pack_carry(
             state, q_v=jnp.full_like(zero_3d, 0.01), q_c=zero_3d, q_r=zero_3d,
             icon_turb_state=jnp.zeros((ncol, 1, 1)),
+            qc_sgs=jnp.zeros((ncol, 1, 1)),
             held_dT_rad=zero_3d, held_sw_net_sfc=zero_2d, held_lw_net_sfc=zero_2d,
             held_sw_up_toa=zero_2d, held_lw_up_toa=zero_2d,
             held_sw_down_toa=zero_2d, step_index=0)
-        step = build_segment_fn(**{
+        step_kwargs = {
             **_make_segment_fn_args(),
             "sigma_full": jnp.linspace(0.1, 1.0, nlev),
             "dsigma": jnp.full((nlev,), 1.0 / nlev),
             "fric_decay": jnp.ones(nlev),
-        })
+        }
+        if field == "legacy_qc_sgs":
+            def publish_qc_sgs(*args, **kwargs):
+                out, held, land = _mock_step_unified(*args, **kwargs)
+                return out._replace(qc_sgs=jnp.ones((ncol, 4, nlev))), held, land
+
+            step = build_segment_fn(**{**step_kwargs, "step_unified": publish_qc_sgs})
+            legacy = placeholder._replace(qc_sgs=None)
+            assert step(_copy_carry(legacy), 1, _FORCING).qc_sgs is None
+            return
+
+        step = build_segment_fn(**step_kwargs)
         result = step(_copy_carry(placeholder), 1, _FORCING)
         np.testing.assert_array_equal(result.icon_turb_state, placeholder.icon_turb_state)
-        active = placeholder._replace(
-            icon_turb_state=jnp.zeros(icon_turb_carry_shape(ncol, nlev)))
-        with pytest.raises(ValueError, match="active ICON turbulence carry"):
+        np.testing.assert_array_equal(result.qc_sgs, placeholder.qc_sgs)
+        if field == "qc_sgs":
+            active = placeholder._replace(qc_sgs=jnp.zeros((ncol, 4, nlev)))
+        else:
+            active = placeholder._replace(
+                icon_turb_state=jnp.zeros(icon_turb_carry_shape(ncol, nlev)))
+        with pytest.raises(ValueError, match="active ICON (KOE|turbulence) carry"):
             step(_copy_carry(active), 1, _FORCING)
 
     def test_energy_consistent_moisture_clip_wiring(self):

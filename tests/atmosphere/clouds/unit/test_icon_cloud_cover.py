@@ -199,3 +199,29 @@ def test_koe_optics_uses_current_cover_and_two_condensates():
     np.testing.assert_array_equal(out.cloud_fraction, cc)
     np.testing.assert_allclose(out.lwp, qc * dp / constants.g, rtol=1e-12, atol=0.)
     np.testing.assert_allclose(out.iwp, qi * dp / constants.g, rtol=1e-12, atol=0.)
+
+
+def test_koe_zero_weight_classes_ignore_inactive_plume():
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    temperature = jnp.full((2, 8), 290.)
+    pressure = jnp.full((2,), constants.p_ref)
+    coord = create_sigma_coordinate(temperature.shape[-1])
+    qv = jnp.full_like(temperature, 0.01)
+    zeros = jnp.zeros_like(qv)
+    sdss = jnp.zeros((2, 9))
+    weights = jnp.array([[0., 1.], [1., 0.], [0., 0.], [0., 0.]])
+    rate = jnp.full_like(qv, 1e-4)
+    liquid = jnp.full_like(qv, 1e-3)
+
+    def diagnose(rate, liquid):
+        plume = icc.KoeConvection(None, weights, rate, liquid)
+        return icc.run_icon_koe_columns(
+            temperature, pressure, {"q_v": qv, "q_c": zeros}, coord, sdss, zeros,
+            60., convection=(plume, zeros))
+
+    expected = diagnose(rate.at[1].set(0.), liquid.at[1].set(0.))
+    actual = diagnose(rate.at[1].set(jnp.nan), liquid.at[1].set(jnp.nan))
+    jax.tree.map(np.testing.assert_array_equal, actual, expected)
+    assert bool(jnp.all(jnp.isfinite(actual.cc_tot)))
+    assert bool(jnp.any(actual.qc_tot[0] > actual.qc_tot[1]))

@@ -274,25 +274,37 @@ def test_icon_koe_exposes_tiedtke_detrainment_and_updraft_water(case):
         np.testing.assert_array_equal(values[~ref.ldcum], 0.)
 
 
-def test_icon_koe_tiedtke_volume_detrainment_uses_full_layer_thickness(case, monkeypatch):
+@pytest.mark.parametrize("at_zero", [False, True], ids=["budget", "zero_rate_jvp"])
+def test_icon_koe_tiedtke_volume_detrainment_uses_full_layer_thickness(
+        case, monkeypatch, at_zero):
     a, land, dt = case
     ascent = tiedtke._wrf_cuasc
     mass_rate = jnp.linspace(0.001, 0.002, a["T"].shape[-1])
 
-    def prescribe_detrainment(*args, icon_koe=False):
-        result = ascent(*args, icon_koe=icon_koe)
-        if icon_koe:
-            # Exercise both end layers even when the natural plume misses them.
-            result["mass_detrainment"] = jnp.pad(mass_rate, (1, 0))
-        return result
+    def volume_rate(source):
+        def prescribe_detrainment(*args, icon_koe=False):
+            result = ascent(*args, icon_koe=icon_koe)
+            if icon_koe:
+                # Exercise both end layers even when the natural plume misses them.
+                result["mass_detrainment"] = jnp.pad(source, (1, 0))
+            return result
 
-    monkeypatch.setattr(tiedtke, "_wrf_cuasc", prescribe_detrainment)
-    out, _ = _adapter(a, dt, land, icon_koe=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(tiedtke, "_wrf_cuasc", prescribe_detrainment)
+            out, _ = _adapter(a, dt, land, icon_koe=True)
+        plume = out.icon_koe_convection
+        return plume.pmfude_rate, plume.ktype != 0
+
+    if at_zero:
+        value, rate, active = jax.jvp(
+            volume_rate, (jnp.zeros_like(mass_rate),), (mass_rate,), has_aux=True)
+        np.testing.assert_array_equal(value, 0.)
+    else:
+        rate, active = volume_rate(mass_rate)
     dz = jnp.diff(a["p_half"]) / (
         constants.g * compute_rho(a["T"], a["p_full"], a["q_v"]))
-    active = out.icon_koe_convection.ktype != 0
     assert bool(jnp.any(active))
     assert bool(jnp.any(~active))
-    recovered = out.icon_koe_convection.pmfude_rate * dz
+    recovered = rate * dz
     np.testing.assert_allclose(recovered, jnp.where(active[:, None], mass_rate, 0.),
                                rtol=1e-12, atol=0.)

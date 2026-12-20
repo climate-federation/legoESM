@@ -768,7 +768,9 @@ def run_icon_koe_columns(temperature, pressure, tracers, coord, sdss, qc_sgs, dt
     # Evaluate all KOE class responses in one batched kernel. The type changes
     # the nonlinear decay and (when configured) shallow-cumulus response.
     classes = jnp.broadcast_to(jnp.arange(weights.shape[0])[:, None], weights.shape)
-    outputs = jax.vmap(evaluate)(classes)
+    # Zero-weight classes use no-convection inputs so an unused plume cannot
+    # contaminate the blend through 0 * NaN.
+    outputs = jax.vmap(evaluate)(jnp.where(weights != 0., classes, 0))
     return jax.tree.map(
         lambda x: jnp.sum(x * weights.reshape(weights.shape + (1,) * (x.ndim - 2)), axis=0),
         outputs,

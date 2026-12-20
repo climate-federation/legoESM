@@ -1997,6 +1997,14 @@ def finalize_split_step(carry, lz, statics):
             raise ValueError(
                 "This compiled physics step received an active ICON turbulence "
                 "carry but did not return icon_turb_state")
+    qc_sgs = carry.qc_sgs
+    if qc_sgs is not None:
+        if lz.phys_qc_sgs is not None:
+            qc_sgs = _match_dtype(lz.phys_qc_sgs, qc_sgs)
+        elif qc_sgs.shape[1:] != (1, 1):
+            raise ValueError(
+                "This compiled physics step received an active ICON KOE carry "
+                "but did not return qc_sgs")
     T_upd = lz.T_upd
     q_v_upd = lz.q_v_upd
     p_s_new = lz.p_s_new
@@ -2193,8 +2201,7 @@ def finalize_split_step(carry, lz, statics):
                               getattr(carry, _nm))
             for _nm in _SUNDQVIST_CARRY}),
         icon_turb_state=icon_turb_state,
-        qc_sgs=(carry.qc_sgs if lz.phys_qc_sgs is None
-                else _match_dtype(lz.phys_qc_sgs, carry.qc_sgs)),
+        qc_sgs=qc_sgs,
     )
     return new_carry
 

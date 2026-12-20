@@ -1655,10 +1655,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             cloud_state = _advance_state(state, sources[0], sources[1], sources[2],
                                          sources[3], sources[5], dt)
             updates = sources[6]
+            plume = updates.pop("icon_koe_convection", None)
+            if plume is None and config.convection.scheme in ("bechtold", "tiedtke"):
+                raise ValueError(
+                    f"ICON KOE requires a plume from {config.convection.scheme!r} convection")
             clouds = run_icon_koe(
                 cloud_state, sigma_coord, updates.pop("icon_sdss"),
-                carry[:, 0, :], dt,
-                convection=updates.pop("icon_koe_convection", None))
+                carry[:, 0, :], dt, convection=plume)
             current_optics = (clouds.cc_tot, clouds.qc_tot, clouds.qi_tot)
             updates["qc_sgs"] = jnp.stack((clouds.qc_sgs, *current_optics), axis=1).astype(
                 carry.dtype)

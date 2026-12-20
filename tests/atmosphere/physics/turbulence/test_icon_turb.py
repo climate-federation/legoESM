@@ -423,6 +423,56 @@ def test_icon_koe_refuses_unwired_combined_paths(model_type, kwargs, micro, erro
         make_physics(config, model_type=model_type, dt=60., **kwargs)
 
 
+def test_icon_koe_requires_plume_from_mapped_convection(initial_column, monkeypatch):
+    from legoesm.atmosphere.physics import combined
+    from legoesm.atmosphere.physics.clouds import icon_cloud_cover
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
+    from legoesm.atmosphere.physics.turbulence.icon_turb import ICON_TURB_KINEMATICS
+    from legoesm.core.field import Field
+    from legoesm.core.state import HydrostaticState
+
+    col, surface, l_hori, _, dt = initial_column
+    ncol, nlev = col.temperature.shape
+    p_s = col.p_half[:, -1]
+    coord = SimpleNamespace(
+        n_levels=nlev, pressure_at_full=lambda _: col.p_full,
+        pressure_at_half=lambda _: col.p_half, reference_z_half=col.z_half[0],
+    )
+    state = HydrostaticState(
+        u=Field(col.u, dims=("cell", "level")), v=Field(col.v, dims=("cell", "level")),
+        T=Field(col.temperature, dims=("cell", "level")),
+        p_s=Field(p_s, dims=("cell",)), phis=Field(jnp.zeros_like(p_s), dims=("cell",)),
+        tracers={name: Field(q, dims=("cell", "level"))
+                 for name, q in (("q_v", col.q_v), ("q_c", col.q_c))},
+    )
+    grid = SimpleNamespace(lat=jnp.zeros_like(p_s), grid_area=l_hori ** 2)
+    forcing = {
+        "T_sfc": surface.T_sfc, "sea_ice_frac": surface.sea_ice_frac,
+        ICON_TURB_KINEMATICS: (jnp.zeros_like(col.u), jnp.zeros_like(col.u)),
+    }
+    config = PhysicsConfig(
+        turbulence=TurbulenceConfig(scheme="icon_turb"),
+        radiation=RadiationConfig(scheme="rrtmgp", cloud_scheme="icon_koe",
+                                  rrtmgp=RRTMGPConfig(include_clouds=True)),
+        convection=ConvectionConfig(scheme="bechtold"),
+    )
+    original = combined.make_convection_physics
+
+    def build_without_plume(*args, **kwargs):
+        return original(*args, **{**kwargs, "icon_koe": False})
+
+    def unexpected_koe(*args, **kwargs):
+        pytest.fail("KOE ran without the Bechtold plume")
+
+    monkeypatch.setattr(combined, "make_convection_physics", build_without_plume)
+    monkeypatch.setattr(icon_cloud_cover, "run_icon_koe", unexpected_koe)
+    phys = init_physics_state(ncol, nlev, config, icon_turb_initial=initial_column)
+    step = make_physics(config, model_type="mpas", dt=dt, f_land=surface.land_frac)
+    with pytest.raises(ValueError, match="ICON KOE requires.*plume"):
+        step(state, grid, coord, phys_state=phys, forcing=forcing)
+
+
 def test_icon_refuses_stateless_nonhydrostatic_cdgrid():
     from legoesm.atmosphere.physics.turbulence.integration import make_turbulence_physics
 
