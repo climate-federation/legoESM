@@ -441,8 +441,8 @@ def cgrid_latlon_nh_slow_tendencies(
             data=jnp.zeros_like(state.phis),
             name="dphis_dt", dims=dims_2, units="m^2/s^2/s",
         ),
-        # Tracer tendencies are zero in v0; multi-tracer transport is
-        # wired in a v2 follow-up alongside the hybrid coordinate.
+        # Tracer tendencies are zero: no tracer transport on this lane yet
+        # (``cgrid_latlon_nh_step`` refuses water-carrying states, #2900).
         dtracers_dt=Field(
             data=jnp.zeros((0,), dtype=u.dtype),
             name="dtracers_dt", dims=(), units="",
@@ -494,6 +494,18 @@ def cgrid_latlon_nh_step(
         Updated state after one outer step.
     """
     cfg = config.euler
+    # This lane has NO tracer transport yet: the step returns the input
+    # tracers while density moves, so a water-carrying state would not
+    # conserve water mass sum(J rho q dV) (and, with moist_buoyancy, stale
+    # water would drive the EOS/PGF/buoyancy).  Refuse it (static key check,
+    # independent of moist_buoyancy) until conservative transport is wired.
+    from legoesm.core.conservation import CONDENSATE_TRACERS
+    water = [nm for nm in ("q_v",) + tuple(CONDENSATE_TRACERS) if nm in (state.tracers or {})]
+    if water:
+        raise ValueError(
+            f"lat-lon C-grid CE step does not transport tracers, so water "
+            f"{water} would not be conserved; run it dry (tracers without "
+            f"water species) until tracer transport is implemented (#2900)")
 
     # 1. Slow tendency
     slow = cgrid_latlon_nh_slow_tendencies(

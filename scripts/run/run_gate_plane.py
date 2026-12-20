@@ -93,6 +93,7 @@ def parse_args():
                    help="dz_sfc=50 m near-surface CFL needs dt≲2 s (VGRID).")
     p.add_argument("--steps", type=int, default=30)
     p.add_argument("--microphysics", default="morrison")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--radiation", default="rrtmgp",
                    help="GATE prm: dolongwave+doshortwave (interactive RRTM) ⇒ "
                         "'rrtmgp' is the SAM-faithful default; 'gray' is a "
@@ -119,7 +120,7 @@ def parse_args():
 
 
 def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
-                   dt=2.0, steps=20, microphysics="morrison", radiation="rrtmgp",
+                   dt=2.0, steps=20, microphysics="morrison", kessler_variant="escomp", radiation="rrtmgp",
                    hyperdiff=None, smag_cs=0.19, print_every=5, verbose=True,
                    vertical_tracer_advection="van_leer", use_sam_grd=False,
                    radiation_interval=None, emit_profiles=False, seed_amp=0.1,
@@ -207,7 +208,8 @@ def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
     radiation_config = rcp._build_radiation_config(
         radiation, update_interval_steps=1, clouds=True,
         insolation="off", t_sfc=setup.sst)
-    microphysics_config = rcp._build_microphysics_config(microphysics)
+    microphysics_config = rcp._build_microphysics_config(
+        microphysics, kessler_variant=kessler_variant)
     # Split physics so RRTM radiation runs only every ``radiation_interval``
     # steps (SAM GATE_IDEAL `prm`: nrad=45) — recomputed, then HELD and applied
     # as a forward-Euler θ increment each step. This is SAM's exact radiation
@@ -265,7 +267,8 @@ def main():
     out = run_gate_ideal(
         args.case_dir, nx=args.nx, ny=args.ny, nlev=args.nlev, H=args.H,
         dx=args.dx, dt=args.dt, steps=args.steps,
-        microphysics=args.microphysics, radiation=args.radiation,
+        microphysics=args.microphysics, kessler_variant=args.kessler_variant,
+        radiation=args.radiation,
         hyperdiff=args.hyperdiff, smag_cs=args.smag_cs,
         radiation_interval=args.radiation_interval,
         emit_profiles=args.emit_profiles, output_dir=args.output,

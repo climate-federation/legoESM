@@ -189,6 +189,28 @@ def test_adapter_scheme_swappable_kessler():
     assert float(jnp.max(dth)) > 0.0
 
 
+@pytest.mark.parametrize("scheme", ["icon_graupel", "icon_cloudice", "kessler"])
+def test_spectral_les_icon_stage5(scheme):
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    nz, dz, dt = 16, 50.0, 5.0
+    ref = _ref_for(nz, dz)
+    cfg = MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant="icon"))
+    micro = make_les_microphysics_fn(cfg, ref, dz, dt)
+    theta = jnp.full((4, 4, nz), 290.0)
+    tr = jnp.zeros((4, 4, nz, 9)).at[..., 0].set(0.02)
+    dtheta, dtr, precip = jax.jit(micro)(theta, tr)
+    assert jnp.all(jnp.isfinite(dtheta))
+    assert jnp.all(jnp.isfinite(precip))
+    assert jnp.any(dtr[..., 0] < 0)
+
+
+def test_spectral_les_refuses_cloudice2mom_without_latitude():
+    with pytest.raises(ValueError, match="domain latitude.*n_inact"):
+        make_les_microphysics_fn(MicrophysicsConfig(scheme="icon_cloudice2mom"),
+                                 _ref_for(16, 50.0), 50.0, 5.0)
+
+
 def test_adapter_rejects_inappropriate_schemes():
     """The LES adapter must REJECT non-resolved-cloud schemes: 'sundqvist' is a
     large-scale (subgrid RH>RH_crit) GCM diagnostic condensation scheme that

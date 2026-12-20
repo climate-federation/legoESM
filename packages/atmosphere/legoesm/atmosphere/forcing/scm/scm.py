@@ -49,7 +49,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.tracers import make_full_moisture_registry
+from legoesm.core.tracers import N_INACT_INFO, N_INACT_SCHEMES, make_full_moisture_registry
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState, HydrostaticTendencies
 from legoesm.core.column_stepping import (
@@ -107,6 +107,10 @@ class SCMGrid(NamedTuple):
     def lat(self) -> jax.Array:
         """Column latitude [rad], the name the turbulence lane reads."""
         return self.grid_lat
+
+    @property
+    def grid_coriolis(self) -> jax.Array:
+        return 2.0 * constants.Omega * jnp.sin(self.grid_lat)
 
     @property
     def grid_n_columns(self) -> int:
@@ -329,7 +333,7 @@ def _microphysics_substepped_forward_euler(
         # sees: WRF Thompson reads it (vote U13a)
         kw = {}
         if getattr(microphysics_fn, "_wants_phys_state_ro", False):
-            kw["phys_state"] = _with_prescribed_w(phys_state, forcing, t, state)
+            kw["phys_state"] = with_prescribed_w(phys_state, forcing, t, state)
 
         def substep(carry, _i):
             sub_state, base_tend = carry
@@ -348,7 +352,7 @@ def _microphysics_substepped_forward_euler(
     return step
 
 
-def _with_prescribed_w(phys_state, forcing, t, state):
+def with_prescribed_w(phys_state, forcing, t, state):
     """``phys_state`` carrying the SCM's prescribed large-scale w (WRF
     Tiedtke's omega / Thompson's w source: the column has no divergence
     operator); ``None`` stays ``None``."""
@@ -443,7 +447,7 @@ def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = Non
             if _ftr is not None and "q_v" in _ftr:
                 _dq_dyn = _ftr["q_v"].data
         if phys_state is not None:
-            phys_state = _with_prescribed_w(
+            phys_state = with_prescribed_w(
                 phys_state._replace(dyn_tendency_T=_dT_dyn,
                                     dyn_tendency_qv=_dq_dyn),
                 forcing, t, state)
@@ -792,6 +796,9 @@ class SingleColumnModel:
                     "keep the flux on the column-tendency channel."
                 )
             return
+        if turb.scheme == "icon_vdiff" and not forcing.flux_to_closure:
+            raise ValueError("SCM icon_vdiff prescribed fluxes need flux_to_closure=True "
+                             "to enter the implicit lower boundary exactly once")
         if turb.scheme == "ysu" and not forcing.flux_to_closure:
             raise ValueError(
                 "SCMForcing.prescribe='fluxes' with turbulence='ysu' needs "
@@ -882,7 +889,7 @@ class SingleColumnModel:
         # the same combinations as the RK paths until a proper coupled
         # AB2 lands (Phase D codex iter-1 medium finding).
         stateful_turb = physics_config.turbulence.scheme in (
-            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu"
+            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu", "icon_vdiff"
         )
         # Schemes that *read* the previous ``conv_prog_profile`` or
         # ``conv_stoch_state`` — and therefore must not be advanced
@@ -1014,6 +1021,11 @@ class SingleColumnModel:
             ``time_integrator="forward_euler"`` and does not affect the
             plane/CRM path.
         """
+        ice_nuclei = physics_config.microphysics.scheme in N_INACT_SCHEMES
+        if ice_nuclei and (forcing is None or forcing.subsidence_w is None):
+            raise ValueError(
+                f"{physics_config.microphysics.scheme!r} on the SCM requires "
+                "a resolved w profile via SCMForcing.subsidence_w.")
         microphysics_substeps = _validate_microphysics_substeps(
             microphysics_substeps,
         )
@@ -1064,6 +1076,8 @@ class SingleColumnModel:
         if physics_config.microphysics.scheme != "none":
             scheme_name = physics_config.microphysics.scheme
             registry = make_full_moisture_registry()
+            if ice_nuclei:
+                registry = registry._replace(tracers=registry.tracers + (N_INACT_INFO,))
             units = {t.name: t.units for t in registry.tracers}
             mass_names = tuple(t.name for t in registry.tracers
                                if t.units == "kg/kg")

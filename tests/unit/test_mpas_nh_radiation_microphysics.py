@@ -71,6 +71,29 @@ def mpas_setup():
     }
 
 
+@pytest.mark.parametrize("scheme,slots", [
+    ("icon_graupel", 6), ("icon_cloudice", 5), ("icon_cloudice2mom", 10), ("kessler", 3),
+])
+def test_mpas_nh_icon_stage5(mpas_setup, scheme, slots):
+    setup = mpas_setup
+    original = setup["state"]
+    q = original.tracers.data
+    q = jnp.pad(q, [(0, 0)] * (q.ndim - 1) + [(0, slots - q.shape[-1])])
+    options = MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant="icon"))
+    bridge = make_microphysics_physics(options, model_type="mpas_nh", dt=1.0)
+    if scheme == "icon_cloudice2mom":
+        with pytest.raises(ValueError, match="n_inact"):
+            bridge(original, setup["mesh"], setup["hc"], setup["tm"])
+        q = q.at[..., 9].set(100.0)
+    else:
+        q = q.at[..., -1, 2].set(1.0e-4)
+    state = original._replace(tracers=original.tracers.replace(data=q))
+    out = jax.jit(lambda st: bridge(st, setup["mesh"], setup["hc"], setup["tm"]))(state)
+    assert jnp.all(jnp.isfinite(out.dtheta_prime_dt.data))
+    assert jnp.all(jnp.isfinite(out.dtracers_dt.data))
+    assert jnp.any(out.dtracers_dt.data[..., 9 if slots == 10 else 2] != 0)
+
+
 class TestMPASNHRadiation:
     """Gray radiation via ``model_type='mpas_nh'`` factory."""
 

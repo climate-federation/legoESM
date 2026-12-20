@@ -60,6 +60,7 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
     MorrisonConfig,
+    KesslerConfig,
 )
 from legoesm.atmosphere.physics.microphysics.sdm import (  # noqa: E402
     SDMConfig,
@@ -130,6 +131,7 @@ def parse_args():
     p.add_argument("--dt-max", type=float, default=2.0)
     p.add_argument("--max-wind", type=float, default=12.0)
     p.add_argument("--f32", action="store_true")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison",
                    help="any MicrophysicsConfig scheme (swappable; morrison "
                         "default, SAM flavor).")
@@ -737,6 +739,11 @@ def run_lagrangian_sdm(args, dtype, g, st, ref, forc):
 
 def main():
     args = parse_args()
+    if args.kessler_variant != "escomp" and args.microphysics != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if args.lagrangian_sdm and (args.kessler_variant == "icon" or args.microphysics in
+                               ("icon_cloudice", "icon_cloudice2mom")):
+        raise ValueError("--lagrangian-sdm replaces the Eulerian ICON microphysics selection.")
     if args.micro_substeps < 1:
         raise ValueError("--micro-substeps must be >= 1")
     if args.micro_relax_factor <= 0.0:
@@ -761,7 +768,8 @@ def main():
         micro_cfg = MicrophysicsConfig(scheme="sdm", sdm=SDMConfig(
             column_do_coalescence=True, column_n_sd=64, column_seed=0))
     else:
-        micro_cfg = MicrophysicsConfig(scheme=args.microphysics)
+        micro_cfg = MicrophysicsConfig(
+            scheme=args.microphysics, kessler=KesslerConfig(variant=args.kessler_variant))
     dt0 = (select_dt(g.dx, max_wind_safe=args.max_wind, cfl_safe=args.cfl,
                      dt_cap=args.dt_max) if args.adaptive_dt
            else float(args.dt))
@@ -782,14 +790,14 @@ def main():
     spf = jnp.where(zf > z_sp, 0.5 * (1.0 - jnp.cos(
         jnp.pi * (zf - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
 
-    def _positive(tr):
+    def _positive(tr, theta):
         if args.positive_mode == "clip":
             q = jnp.clip(tr[..., :6], 0.0, None)
             numbers = jnp.clip(tr[..., 6:], 0.0, None)
             created = jnp.sum(jnp.clip(-tr[..., :6], 0.0, None)
                               * rho_c[None, None, :, None] * g.dz)
-            return jnp.concatenate([q, numbers], axis=-1), created
-        return conserving_positive(tr, rho_c, g.dz)
+            return jnp.concatenate([q, numbers], axis=-1), created, theta
+        return conserving_positive(tr, rho_c, g.dz, theta=theta, exner=ref.exner_c)
 
     def _apply_micro(state, dt):
         created_tot = jnp.asarray(0.0, state.theta.dtype)
@@ -801,9 +809,9 @@ def main():
             # spectral scalar transport undershoots at the moisture inversion;
             # a plain clip would convert those undershoots into spurious water
             # and drive runaway whole-column condensation. Borrow instead.
-            tr, created = _positive(tr)
+            tr, created, theta = _positive(tr, state.theta + dt_sub * dth)
             state = state._replace(
-                theta=state.theta + dt_sub * dth, tracers=tr)
+                theta=theta, tracers=tr)
             created_tot = created_tot + created
         return state, created_tot
 

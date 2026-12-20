@@ -626,6 +626,21 @@ def _run_driver(tmp_path, **over):
     return drv
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_graupel", "escomp"), ("icon_cloudice", "escomp"), ("kessler", "icon"),
+])
+def test_spectral_column_icon_stage5(tmp_path, scheme, variant):
+    drv = _run_driver(tmp_path, microphysics=scheme, kessler_variant=variant,
+                   days=DT / 86400.0)
+    assert np.isfinite(drv.state.T.data).all()
+    assert "n_inact" not in drv.state.tracers
+
+
+def test_spectral_column_refuses_cloudice2mom_without_w(tmp_path):
+    with pytest.raises(ValueError, match="needs resolved w"):
+        _run_driver(tmp_path, microphysics="icon_cloudice2mom")
+
+
 def test_driver_column_lane_is_the_native_grids_mesh_and_runs(tmp_path):
     drv = _run_driver(tmp_path)
     assert isinstance(drv.model, SpectralColumnModel)

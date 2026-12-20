@@ -233,6 +233,28 @@ class HydrostaticTendencies(NamedTuple):
     # ICON-NH column lane to move momentum / enthalpy with falling water.
     # None = not reported.  Appended LAST.
     sed_flux_half: Field | None = None
+    # Prescribed land exchange, per unit LAND area, for external accounting.
+    shflx_land: Field | None = None
+    lhflx_land: Field | None = None
+    evap_land: Field | None = None
+    taux_land: Field | None = None
+    tauy_land: Field | None = None
+
+    # TOFD explicit solid-Earth sink and native energy-adjoint heat diagnostics.
+    tauu_tofd: Field | None = None
+    tauv_tofd: Field | None = None
+    tofd_ke_heat: Field | None = None
+    drag_tofd: Field | None = None
+    du_tofd: Field | None = None
+    dv_tofd: Field | None = None
+    dT_tofd: Field | None = None
+    tofd_energy_residual: Field | None = None
+    tofd_momentum_u_residual: Field | None = None
+    tofd_momentum_v_residual: Field | None = None
+    tauu_tofd_cam_old: Field | None = None
+    tauv_tofd_cam_old: Field | None = None
+    tauu_tofd_source: Field | None = None
+    tauv_tofd_source: Field | None = None
 
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
@@ -283,6 +305,13 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # slot 25: net radiation absorbed above the model top [W/m^2] (energy
     # budget sink).  Appended at the END, no index moves.
     "rad_absorbed_above_top",
+    # slots 26-31: applied solid-Earth sink: tauu/tauv [Pa], positive SURFACE gain (unlike
+    # taux_ow/tauy_ow atmospheric sign). Never reapplied as a boundary stress.
+    # CAM old-wind atmospheric-sign diagnostics are NOT exported in this tuple.
+    "tauu_tofd", "tauv_tofd", "tofd_ke_heat", "tofd_energy_residual",
+    "tofd_momentum_u_residual", "tofd_momentum_v_residual",
+    # slots 32-36: prescribed-land tile exchange, atmospheric sign
+    "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

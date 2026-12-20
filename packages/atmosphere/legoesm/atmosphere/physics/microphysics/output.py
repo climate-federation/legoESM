@@ -148,7 +148,7 @@ class MicrophysicsOutput(NamedTuple):
     # Scheme state the next call reads (Sundqvist: the gscond previous-step
     # state, keyed by PhysicsState field name); None for stateless schemes.
     carry: dict | None = None
-    # Appended LAST (positional constructors keep their slots).
+    # Appended optional diagnostics preserve older positional constructors.
     # Optional SEDIMENTATION mass fluxes at half levels, step-mean, positive
     # DOWNWARD [kg m-2 s-1], shape (ncol, nlev+1, 6) in
     # ``conservation.WATER_MASS_SPECIES`` order (q_v, q_c, q_r, q_i, q_s, q_g;
@@ -158,6 +158,8 @@ class MicrophysicsOutput(NamedTuple):
     # move momentum and enthalpy with the falling water.  None = the scheme
     # does not report it (the coupling then keeps winds and enthalpy in place).
     sed_flux_half: jax.Array | None = None
+    # Activated ice nuclei [1/(kg·s)], present only for N_INACT_SCHEMES.
+    dn_inact_dt: jax.Array | None = None
 
 
 def make_zero_hydrometeors(
@@ -394,6 +396,10 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     # cond + static-length loops keep reverse-mode AD.
     n_run = jnp.max(nstep, initial=0)  # empty column batch: no passes
 
+    # Remat per chunk: reverse mode stores each chunk's input carry and
+    # recomputes its sub-steps, instead of stacking every sub-step's
+    # residuals up to the n_max cap (forward values unchanged).
+    @jax.checkpoint
     def chunk(c, carry):
         return jax.lax.cond(
             c * _SED_CHUNK < n_run,

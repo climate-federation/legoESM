@@ -58,7 +58,7 @@ import jax
 import jax.numpy as jnp
 from jax.scipy.special import erf
 from legoesm.core.smooth import sigmoid_switch, smooth_max, smooth_relu
-from legoesm.thermo import saturation_specific_humidity_cam_table
+from legoesm.thermo import poisson_power, saturation_specific_humidity_cam_table
 
 from legoesm import constants
 
@@ -178,7 +178,7 @@ def condensation_mf(qt, thl, p, iex, sm: MFSmoothing):
     Returns thv, qc, th, qt - qs (the pre-clip excess, for the cloudy test) and the
     iteration count (test placement only)."""
     hard = math.isinf(sm.qc)  # the CAM table's own clamp/cap follow the qc switch
-    lcp = constants.L_v / constants.c_pd
+    lcp = constants.L_v / constants.c_pd  # latent-ok: CLUBB MF oracle liquid potential temperature
 
     def body(_, c):
         qc, done, n = c  # done = 1 once CAM would have exited (the update that converged is kept)
@@ -467,7 +467,7 @@ def mf_lts(T, q_liq, p_full, p_sfc):
     """CAM's host LTS: thl(700 hPa) - thl(1000 hPa), thl = (T - L/cp q_l)
     (p_s/p)^kappa, ``mf_pinterp`` = linear in p, end values held (one
     column, top-down)."""
-    thl = (T - constants.L_v / constants.c_pd * q_liq) * (p_sfc / p_full) ** constants.kappa
+    thl = (T - constants.L_v / constants.c_pd * q_liq) * poisson_power(p_sfc / p_full)  # latent-ok: CLUBB MF oracle liquid potential temperature
     return jnp.interp(P_LTS_TOP, p_full, thl) - jnp.interp(P_LTS_BOT, p_full, thl)
 
 

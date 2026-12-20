@@ -40,6 +40,7 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
 
 if TYPE_CHECKING:  # avoid config <-> clubb / ifs_vdf import cycles at runtime
     from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
+    from legoesm.atmosphere.physics.turbulence.icon_vdiff import IconVdiffLaneConfig
     from legoesm.atmosphere.physics.turbulence.ifs_vdf import IFSVDFLaneConfig
 
 
@@ -371,6 +372,16 @@ class SurfaceLayerConfig(NamedTuple):
     # unstable smooth-join width (0 = the exact GFS step); bulk_flux constants.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
     gfs_unstable_join_width: float = GFS_UNSTABLE_JOIN_WIDTH
+    # MPAS bridge, sea_ice_flux_split on (#1320 stage 2): the bulk law of the
+    # ICE tile.  "ocean" = this (ocean) law and the non-land humidity law, as
+    # the split shipped (#2610); "tiled" = the tiled surface's ice law
+    # (``physics_pipeline.tiled_surface_tile_configs``: this law with
+    # bulk_scheme="constant", fresh saturation at the ice skin and surface
+    # pressure).  Read only by the MPAS bridge; unknown -> ValueError there.
+    # Set by ExperimentConfig.sea_ice_tile_law.  Appended last.
+    # ice_most: candidate fixed-roughness MOST/SHEBA with ice saturation
+    # and L_s(T). Awaiting observed-exchange validation before adoption.
+    sea_ice_tile_law: str = "ocean"
 
 
 class SmagorinskyConfig(NamedTuple):
@@ -779,7 +790,7 @@ class TurbulenceConfig(NamedTuple):
     scheme : str
         Active turbulence scheme: "smagorinsky", "louis", "tke",
         "mynn25", "clubb_lite", "holtslag_boville", "ysu", "edmf",
-        "ifs_vdf" (OpenIFS 49r1 VDF, MPAS lane only), or "none".
+        "ifs_vdf" (OpenIFS 49r1 VDF), "icon_vdiff" (ICON TTE), or "none".
     smagorinsky : SmagorinskyConfig
         Configuration for Smagorinsky scheme.
     louis : LouisConfig
@@ -856,6 +867,7 @@ class TurbulenceConfig(NamedTuple):
     # draws).  False (default) leaves every path unchanged.  Selected by
     # ExperimentConfig.clubb_mf.
     clubb_mf: bool = False
+    icon_vdiff: IconVdiffLaneConfig | None = None
 
 
 CLUBB_LITE_STANDIN_NOTE = (

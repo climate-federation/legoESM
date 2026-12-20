@@ -25,7 +25,7 @@ def test_legacy_written_fields_are_owned(owned):
         "atm.gwd.McFarlaneConfig.G_0",
         "atm.clouds.CloudConfig.rh_crit",
         "atm.micro.SundqvistConfig.auto_rate",
-        "atm.conv.TiedtkeConfig.tau_M_u_relax",
+        "atm.conv.SBMConfig.tau_c",  # WRF Tiedtke has no trained leaves
     ):
         assert q in owned, q
 

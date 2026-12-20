@@ -444,7 +444,7 @@ def make_sharded_operator_split_step(
         return _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in)
 
     def _one_step(carry, band_geom, forcing_band,
-                  polar_mask=None, polar_mask_v=None):
+                  polar_mask=None, polar_mask_v=None, icon_mtnmask=None):
         """Dynamics -> mass fixer -> column-local physics -> finalize, on the
         band (or the full domain when band_geom is the global grid). The band's
         ``_step_cgrid_impl`` produces C-grid faces whose interior-cut boundary
@@ -549,6 +549,7 @@ def make_sharded_operator_split_step(
             statics, grid=band_geom,
             lat=band_geom.grid_lat, lon=band_geom.grid_lon,
             cell_area=band_geom.grid_area,
+            icon_mtnmask=icon_mtnmask,
             forcing=forcing_band)
         # Rebuild ghg_vmr_override from THIS segment's forcing (the serial
         # _make_single_step derives it from forcing.ghg_vmr; the baked statics
@@ -565,7 +566,8 @@ def make_sharded_operator_split_step(
 
     if mesh is None:                       # serial / single-device
         def serial_step(carry, forcing):
-            return _one_step(carry, model.grid, forcing)
+            return _one_step(carry, model.grid, forcing,
+                             icon_mtnmask=statics.icon_mtnmask)
         return serial_step
 
     # --- lat-band SPMD ---
@@ -590,6 +592,8 @@ def make_sharded_operator_split_step(
     # exactly as make_sharded_atm_latlon_step does. Absent otherwise -> _body
     # passes None -> _step_cgrid_impl resolves self._polar_mask (also None).
     nl = int(grid.n_lat) // n_dev
+    if statics.icon_mtnmask is not None:
+        raw["__icon_mtnmask"] = jnp.asarray(statics.icon_mtnmask).reshape(n_dev, nl, grid.n_lon)
     if model._polar_mask is not None:
         raw["__polar_mask"] = jnp.stack(
             [model._polar_mask[r * nl:(r + 1) * nl] for r in range(n_dev)], 0)
@@ -650,7 +654,9 @@ def make_sharded_operator_split_step(
                          if "__polar_mask" in stacks_b else None)
                 pmaskv = (stacks_b["__polar_mask_v"][r]
                           if "__polar_mask_v" in stacks_b else None)
-                return _one_step(carry_b, band_geom, forcing_b, pmask, pmaskv)
+                mask = stacks_b.get("__icon_mtnmask")
+                return _one_step(carry_b, band_geom, forcing_b, pmask, pmaskv,
+                                 None if mask is None else mask[r])
 
             fn = jax.jit(shard_map(
                 _body, mesh=mesh,
@@ -721,7 +727,7 @@ def make_sharded_operator_split_segment(
         return _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in)
 
     def _one_step(carry, band_geom, forcing_band,
-                  polar_mask=None, polar_mask_v=None):
+                  polar_mask=None, polar_mask_v=None, icon_mtnmask=None):
         if persistent_cgrid:
             u_face, v_face = carry.u, _v_faces(carry.v)
             _u_in, _v_in = face_to_cell_winds(u_face, v_face)
@@ -797,6 +803,7 @@ def make_sharded_operator_split_segment(
             statics, grid=band_geom,
             lat=band_geom.grid_lat, lon=band_geom.grid_lon,
             cell_area=band_geom.grid_area, forcing=forcing_band,
+            icon_mtnmask=icon_mtnmask,
         )
         if ghg_keys is not None:
             band_statics = dataclasses.replace(
@@ -821,7 +828,8 @@ def make_sharded_operator_split_segment(
                 @jax.jit
                 def fn(c_in, f_in):
                     def _scan_body(c, _):
-                        return _one_step(c, model.grid, f_in), None
+                        return _one_step(c, model.grid, f_in,
+                                         icon_mtnmask=statics.icon_mtnmask), None
                     c_out, _ = jax.lax.scan(_scan_body, c_in, xs=None, length=steps)
                     return c_out
                 _serial_cache[steps] = fn
@@ -847,6 +855,8 @@ def make_sharded_operator_split_segment(
         for name in afn
     }
     nl = int(grid.n_lat) // n_dev
+    if statics.icon_mtnmask is not None:
+        raw["__icon_mtnmask"] = jnp.asarray(statics.icon_mtnmask).reshape(n_dev, nl, grid.n_lon)
     if model._polar_mask is not None:
         raw["__polar_mask"] = jnp.stack(
             [model._polar_mask[r * nl:(r + 1) * nl] for r in range(n_dev)], 0,
@@ -912,9 +922,11 @@ def make_sharded_operator_split_segment(
                     if "__polar_mask_v" in stacks_b
                     else None
                 )
+                mask = stacks_b.get("__icon_mtnmask")
 
                 def _scan_step(c_s, _):
-                    return _one_step(c_s, band_geom, forcing_b, pmask, pmaskv), None
+                    return _one_step(c_s, band_geom, forcing_b, pmask, pmaskv,
+                                     None if mask is None else mask[r]), None
 
                 c_out, _ = jax.lax.scan(_scan_step, carry_b, xs=None, length=steps)
                 return c_out

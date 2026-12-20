@@ -77,6 +77,7 @@ def parse_args():
     p.add_argument("--day0", type=float, default=0.2,
                    help="start time [days]; LBA flux peaks ≈0.22 (local noon).")
     p.add_argument("--microphysics", default="morrison")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--radiation", default="none",
                    help="LBA uses PRESCRIBED radiative cooling (doradforcing); "
                         "'none' applies the rad-file profile (default). Use "
@@ -99,7 +100,7 @@ def parse_args():
 
 
 def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
-            steps=30, day0=0.2, microphysics="morrison", radiation="none",
+            steps=30, day0=0.2, microphysics="morrison", kessler_variant="escomp", radiation="none",
             hyperdiff=None, smag_cs=0.19, cd_land=1.5e-3, print_every=5,
             verbose=True, use_sam_grd=False, emit_profiles=False,
             output_dir=Path("results/lba_plane"), dtype=jnp.float64):
@@ -122,6 +123,8 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
     setup = build_lba_setup(case_dir, grid, nlev=nlev, H=H,
                             n_tracers=n_tracers, use_sam_grd=use_sam_grd,
                             dtype=dtype)
+    if microphysics == "icon_cloudice2mom":
+        grid = grid._replace(lat0=setup.latitude)
     hc = setup.height_coord
     tm = make_flat_plane_terrain_metric(grid, hc)
     # codex iter-52 F + iter-54 D: acoustic-CFL guard (horizontal substep + fine
@@ -159,7 +162,8 @@ def run_lba(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0, dt=2.0,
                         rcp._build_radiation_config(
                             radiation, update_interval_steps=1, clouds=True,
                             insolation="rcemip", t_sfc=300.0))
-    microphysics_config = rcp._build_microphysics_config(microphysics)
+    microphysics_config = rcp._build_microphysics_config(
+        microphysics, kessler_variant=kessler_variant)
     z_full = np.asarray(hc.z_full)
     # NO interactive surface flux (LBA prescribes them) — only (optional)
     # radiation + microphysics + the wind-nudging "forcing".
@@ -230,7 +234,8 @@ def main():
     out = run_lba(
         args.case_dir, nx=args.nx, ny=args.ny, nlev=args.nlev, H=args.H,
         dx=args.dx, dt=args.dt, steps=args.steps, day0=args.day0,
-        microphysics=args.microphysics, radiation=args.radiation,
+        microphysics=args.microphysics, kessler_variant=args.kessler_variant,
+        radiation=args.radiation,
         hyperdiff=args.hyperdiff, smag_cs=args.smag_cs, cd_land=args.cd_land,
         emit_profiles=args.emit_profiles, output_dir=args.output,
         print_every=args.print_every)

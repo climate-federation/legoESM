@@ -47,12 +47,14 @@ from legoesm import constants  # noqa: E402
 from legoesm.thermo import saturation_mixing_ratio  # noqa: E402
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl  # noqa: E402
 from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
+    conserving_positive,
     make_anelastic_reference,
     make_les_microphysics_fn,
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
     MorrisonConfig,
+    KesslerConfig,
 )
 from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
     read_sam_lsf,
@@ -92,6 +94,7 @@ def parse_args():
     p.add_argument("--hours", type=float, default=24.0)
     p.add_argument("--dt", type=float, default=2.0)
     p.add_argument("--f32", action="store_true")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison")
     p.add_argument("--n-tracers", type=int, default=9)
     p.add_argument("--scalar-advection", choices=["van_leer","weno5","weno5_hv"], default="van_leer",
@@ -136,14 +139,18 @@ def main():
     sfc0 = forc["sfc"]
     sst = sfc0["sst"]
     p_sfc = float(read_sam_snd(Path(args.case_dir) / "snd").pres0) * 100.0
+    if args.kessler_variant != "escomp" and args.microphysics != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
     micro_cfg = (MicrophysicsConfig(
         scheme="morrison", morrison=MorrisonConfig(morrison_flavor="sam"))
         if args.microphysics == "morrison"
-        else MicrophysicsConfig(scheme=args.microphysics))
+        else MicrophysicsConfig(
+            scheme=args.microphysics, kessler=KesslerConfig(variant=args.kessler_variant)))
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
                                      dt0 * args.micro_every)
     forcing = bx.make_forcing_fn(g, ref, forc, dtype)
+    rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
     # Interactive bulk surface fluxes over the fixed SST (van Zanten):
     #   θ-flux = C_h·|U₁|·(θ_sfc − θ₁)   [K·m/s]
@@ -175,13 +182,14 @@ def main():
         state = forcing(state, dt)
         if do_micro:
             dth, dtr, pr = micro(state.theta, state.tracers)
-            tr = state.tracers + dt * args.micro_every * dtr
-            wat = tr[..., :6]
-            created = jnp.sum(jnp.clip(-wat, 0.0, None))
-            tr = jnp.concatenate([jnp.clip(wat, 0.0, None),
-                                  jnp.clip(tr[..., 6:], 0.0, None)], axis=-1)
+            # Column-conserving positivity (as BOMEX): a plain clip adds the
+            # negative water as a source with no sink (#2786). ``created`` is
+            # the rho*dz-weighted water the clip WOULD have added.
+            tr, created, theta = conserving_positive(
+                state.tracers + dt * args.micro_every * dtr, rho_c, g.dz,
+                theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c)
             state = state._replace(
-                theta=state.theta + dt * args.micro_every * dth, tracers=tr)
+                theta=theta, tracers=tr)
             precip = jnp.mean(pr)                 # domain-mean [kg/m²/s]
         else:
             created = jnp.asarray(0.0, state.theta.dtype)

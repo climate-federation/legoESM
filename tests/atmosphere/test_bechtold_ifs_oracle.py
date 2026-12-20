@@ -847,17 +847,17 @@ _SITE_POINTS = {
         ('STRESS', 0, 'inject', None, 0.0, 0.0001, ()),
     ('pmfdde_rate + sm.pos(-zer, _W_RATE), pmfdde_rate)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.01, ()),
-    ('pr = sm.pos(r1, _W_PFLX)', 'pos'):
+    ('pr = sm.pos(r1, w)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
-    ('ps = sm.pos(s1, _W_PFLX)', 'pos'):
+    ('ps = sm.pos(s1, w)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
-    ('return r2, s2, t_new - (r1 + s1), dpmel * sm.on(r1 + s1, 0.0, _W_PFLX, strict=False)', 'on'):
+    ('return r2, s2, t_new - (r1 + s1), dpmel * sm.on(r1 + s1, 0.0, w, strict=False)', 'on'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
     ('sn1 = jnp.where(dsn, sm.pos(sn1, _W_PFLX), 0.0)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
     ('sn2 = jnp.where(dsn, sm.pos(sn2, _W_PFLX), 0.0)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
-    ('t_new = sm.pos(r1 + s1, _W_PFLX)', 'pos'):
+    ('t_new = sm.pos(r1 + s1, w)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
     ('zbuoyz = -sm.pos(-zbuoyz, _W_DDBUO)   # bounded: <= 0', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
@@ -999,13 +999,13 @@ _SITE_SYNTHETIC = {
     ('zleen = sm.sel(sm.on(lit, RLMIN, _W_COND), lit * zdmfen, 0.0)', 'on'):
         ('RLMIN', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
-    ('zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, _W_COND)', 'pos'):
+    ('zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, w)', 'pos'):
         ('0.0', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
-    ('zlnew = luk - sm.pos(luk - zlnew, _W_COND)', 'pos'):
+    ('zlnew = luk - sm.pos(luk - zlnew, w)', 'pos'):
         ('0.0', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
-    ('zlnew = sm.pos(zlnew, _W_COND)', 'pos'):
+    ('zlnew = sm.pos(zlnew, w)', 'pos'):
         ('0.0', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
     ('zrnew = lr - sm.pos(lr - zrnew, _W_COND)   # <= lr', 'pos'):
@@ -1192,16 +1192,16 @@ def test_smooth_mixing_fraction_keeps_the_parcel_blend_convex():
 
 
 @pytest.mark.parametrize("site", [
-    ("zlnew = luk - sm.pos(luk - zlnew, _W_COND)", "pos"),
-    ("zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, _W_COND)", "pos"),
+    ("zlnew = luk - sm.pos(luk - zlnew, w)", "pos"),
+    ("zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, w)", "pos"),
     ("zrnew = lr - sm.pos(lr - zrnew, _W_COND)   # <= lr", "pos"),
     ("return jnp.minimum(1.0, x) if sm.hard else 1.0 - sm.pos(1.0 - x, _W_ONE)", "pos"),
     # part 3: melt cap, detrained-precipitation caps, flux positivity fixer,
     # evaporation bound, downdraught entrainment bound, cloud-top fixer
-    ("bp = sm.pos(b, w)", "pos"),   # _cap_min: melt, detrained precip, cloud-top fixer
+    ("bp = sm.pos(b, w)", "pos"),   # cap_min: melt, detrained precip, cloud-top fixer
     ("return bp - sm.pos(b - a, w)", "pos"),
-    ("t_new = sm.pos(r1 + s1, _W_PFLX)", "pos"),
-    ("pr = sm.pos(r1, _W_PFLX)", "pos"),
+    ("t_new = sm.pos(r1 + s1, w)", "pos"),
+    ("pr = sm.pos(r1, w)", "pos"),
     ("zrfln = sm.pos(zrnew, _W_PFLX)", "pos"),
     ("zdrfl = -sm.pos(zrfl - zrfln, _W_PFLX)    # bounded: <= 0 (evaporation only)", "pos"),
     ("en = -sm.pos(-en, _W_DDEN)     # bounded: en <= 0 (entrainment only)", "pos"),
@@ -1249,7 +1249,7 @@ def test_precip_positivity_fixer_conserves_and_has_the_openifs_limit():
            for b in (-3.0, -0.6, 0.0, 0.2, 0.9, 5.0)]
     for r1, s1 in pts:
         for hard in (True, False):
-            r2, s2, deficit, mel = (float(x) for x in M._nonneg_precip(
+            r2, s2, deficit, mel = (float(x) for x in M.nonneg_precip(
                 IfsSmooth(hard), jnp.asarray(r1), jnp.asarray(s1), 0.25 * w))
             # deficit >= 0 at the hard limit; the C1 positive part sits up
             # to 4w/27 below T inside its window
@@ -1260,7 +1260,7 @@ def test_precip_positivity_fixer_conserves_and_has_the_openifs_limit():
                                            rtol=1e-12, atol=1e-12 * w)
     # outside every window the smooth form is the exact one
     np.testing.assert_allclose(
-        [float(x) for x in M._nonneg_precip(IfsSmooth(False), jnp.asarray(50.0 * w),
+        [float(x) for x in M.nonneg_precip(IfsSmooth(False), jnp.asarray(50.0 * w),
                                             jnp.asarray(5.0 * w), 0.25 * w)],
         _ref_nonneg(50.0 * w, 5.0 * w, 0.25 * w), rtol=1e-12)
 
@@ -1275,7 +1275,7 @@ def test_precip_positivity_fixer_gradient_at_default():
     w = M._W_PFLX
 
     def f(r1, s1, hard=False):   # in units of w
-        r2, s2, d, mel = M._nonneg_precip(IfsSmooth(hard), r1 * w, s1 * w, 0.25 * w)
+        r2, s2, d, mel = M.nonneg_precip(IfsSmooth(hard), r1 * w, s1 * w, 0.25 * w)
         return (r2 + 2.0 * s2 + 3.0 * d + 5.0 * mel) / w
 
     for r1, s1 in ((0.4, 0.2), (0.5, -0.2), (-0.1, 0.6)):
@@ -1287,7 +1287,7 @@ def test_precip_positivity_fixer_gradient_at_default():
 
 
 def test_cap_min_is_zero_with_nothing_to_cap():
-    """_cap_min (smooth bounded min used by the melt cap, the detrained-
+    """cap_min (smooth bounded min used by the melt cap, the detrained-
     precipitation caps and the cloud-top fixer): exactly 0 where a = 0 or
     b <= 0, across b's window (the former form b - pos(b - a) gave up to
     4w/27 there: snow melted below freezing); 0 <= f <= max(b, 0),
@@ -1299,19 +1299,19 @@ def test_cap_min_is_zero_with_nothing_to_cap():
     sm = IfsSmooth(False)
     a = jnp.linspace(0.0, 3.0, 61)[:, None] * w
     b = jnp.linspace(-1.0, 3.0, 81)[None, :] * w
-    f = np.asarray(M._cap_min(sm, a, b, w))
+    f = np.asarray(M.cap_min(sm, a, b, w))
     np.testing.assert_array_equal(f[0], 0.0)                 # a = 0
     np.testing.assert_array_equal(f[:, np.asarray(b[0]) <= 0.0], 0.0)
     assert np.all(f >= 0.0) and np.all(f <= np.maximum(np.asarray(b), 0.0))
     assert np.all(f <= np.asarray(a) + 4.0 * w / 27.0 * (1.0 + 1e-12))
     # hard limit: pos(b) - pos(b - a) = b - (b - a) rounds (codex round 2)
-    np.testing.assert_allclose(np.asarray(M._cap_min(IfsSmooth(True), a, b, w)),
+    np.testing.assert_allclose(np.asarray(M.cap_min(IfsSmooth(True), a, b, w)),
                                np.maximum(np.minimum(np.asarray(a), np.asarray(b)), 0.0),
                                rtol=1e-12, atol=1e-12 * w)
 
 
 def test_cap_min_gradient_at_default():
-    """check_grads through _cap_min inside both windows; the derivative
+    """check_grads through cap_min inside both windows; the derivative
     differs from the exact min's."""
     from jax.test_util import check_grads
     from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
@@ -1320,7 +1320,7 @@ def test_cap_min_gradient_at_default():
     w = M._W_PFLX
 
     def f(a, b, hard=False):   # in units of w
-        return M._cap_min(IfsSmooth(hard), a * w, b * w, w) / w
+        return M.cap_min(IfsSmooth(hard), a * w, b * w, w) / w
 
     for a, b in ((2.0, 0.5), (0.4, 0.9), (1.2, 1.5)):
         x = (jnp.asarray(a), jnp.asarray(b))
@@ -1340,7 +1340,7 @@ def test_smooth_melt_cap_is_zero_below_freezing_full_scheme(fix, monkeypatch):
     from legoesm.atmosphere.physics.convection import _ifs_cumastrn as M
     from legoesm.atmosphere.physics.convection._ifs_cumastrn import IfsTunables
 
-    orig, rec = M._cap_min, []
+    orig, rec = M.cap_min, []
 
     def spy(sm, a, b, w):
         fr = sys._getframe(1)
@@ -1351,7 +1351,7 @@ def test_smooth_melt_cap_is_zero_below_freezing_full_scheme(fix, monkeypatch):
             return f
         return orig(sm, a, b, w)
 
-    monkeypatch.setattr(M, "_cap_min", spy)
+    monkeypatch.setattr(M, "cap_min", spy)
     th, x = _thermo(fix, "L"), _inputs(fix, "L32", jnp.float64)
     cumastrn(th, float(fix["dt"]), qsat=satur_qsat(th, x["T"], x["p_full"]),
              tun=IfsTunables(hard_switches=False), **x)

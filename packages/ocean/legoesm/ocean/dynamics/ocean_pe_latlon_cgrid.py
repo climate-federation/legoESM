@@ -41,42 +41,104 @@ import jax.numpy as jnp
 
 from legoesm.core.field import Field
 from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
-from legoesm.grids.latlon import LatLonGrid
+from legoesm.core.weno import (
+    point_to_cellavg_bounded,
+    point_to_cellavg_periodic,
+    weno_reconstruct_split,
+    weno_reconstruct_split2,
+    weno_upwind,
+)
+from legoesm.grids.halo_latlon import (
+    get_meridionally_flat,
+    pad_with_pole_bc_lat,
+    pad_with_pole_bc_lat_multi,
+    zero_polar_lat_ends,
+)
+from legoesm.grids.latlon import LatLonGrid, ensure_geometry
+from legoesm.grids.operator_adapters import latlon_sw_grid_operators
+from legoesm.grids.operators_latlon_cgrid import (
+    fold_ghost_source_T,
+    fold_perm_f,
+    fold_perm_u,
+    fold_row,
+    kinetic_energy_cgrid,
+    lat_ends_are_poles,
+    pad_lon_cgrid,
+)
+from legoesm.grids.operators_latlon_cgrid import fold_ghost_source_T as _fgsT
+from legoesm.grids.operators_latlon_cgrid import fold_perm_u as _fpu
+
 # Donor-cell upwind face reconstructions: PROMOTED to the core substrate so
 # the sea-ice C-grid transport can share them without an ice->ocean layering
 # break (components-independence contract).  Re-imported under the historical
 # ocean names so every existing consumer import path keeps working.
-from legoesm.grids.operators_latlon_cgrid import (  # noqa: F401
-    upwind_cell_to_uface as upwind_to_u_points,
-    upwind_cell_to_vface as upwind_to_v_points,
+from legoesm.grids.operators_latlon_cgrid import upwind_cell_to_uface as upwind_to_u_points  # noqa: F401
+from legoesm.grids.operators_latlon_cgrid import upwind_cell_to_vface as upwind_to_v_points
+from legoesm.ocean.advection import (
+    flux_form_vertical_tracer_advection_weno5,
+    flux_form_vertical_tracer_advection_weno7,
 )
-from legoesm.ocean.eos import (
-    make_eos_fn,
-    nemo_bn2_live_ladders,
-    nemo_r3t_stretch,
-    nemo_roquet_density_anomaly_ratio,
-    nemo_teos10_density_anomaly_ratio,
+from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+    apply_north_fold,
+    biharmonic_scaling_factor,
+    bilaplacian_cgrid,
+    compute_face_masks_3d,
+    compute_vertex_mask,
+    coriolis_cgrid,
+    curl_vertex_cgrid,
+    density_jacobian_pgf_smc03_x,
+    density_jacobian_pgf_smc03_y,
+    divergence_cgrid,
+    equatorial_boost_factor,
+    flux_divergence_bilaplacian_cgrid,
+    flux_divergence_viscosity_cgrid,
+    fold_is_local,
+    gradient_x_cgrid,
+    gradient_y_cgrid,
+    interp_cell_to_uface,
+    interp_cell_to_vface,
+    is_tripolar,
+    laplacian_cgrid,
+    laplacian_scaling_factor,
+    leith_biharmonic_tendency_cgrid,
+    min_cell_to_uface,
+    min_cell_to_vertex,
+    min_cell_to_vface,
+    nemo_een_ene_vertex_coriolis,
+    nemo_hpg_sco_literal_cgrid,
+    nemo_lateral_viscosity_coefficients,
+    nemo_ldf_lap_viscosity_cgrid,
+    nemo_ldf_lap_viscosity_e3_cgrid,
+    nemo_shlat_vertex_mask,
+    nemo_smagorinsky_bilaplacian_coefficients_cgrid,
+    nemo_smagorinsky_bilaplacian_tendency_e3_cgrid,
+    nemo_vor_ene_vorticity_cgrid,
+    no_slip_sidedrag_cgrid,
+    north_fold_mask,
+    om4_resolution_function,
+    om4p25_lateral_friction_tendency_cgrid,
+    pad_ns_zero,
+    partial_cell_pgf_correction_x,
+    partial_cell_pgf_correction_y,
+    per_level_viscosity_masks,
+    polar_cap_boost_factor,
+    pv_flux_al81_partial_cell,
+    pv_flux_ene,
+    pv_flux_ens,
+    qg_leith_viscosity_tendency_cgrid,
+    slope_foot_enhancement_3d,
+    smagorinsky_biharmonic_tendency_cgrid,
+    smagorinsky_viscosity_cgrid,
+    smagorinsky_viscosity_q_cgrid,
+    strain_rate_cgrid,
+    vector_bilaplacian_cgrid,
+    vector_laplacian_cgrid,
+    vector_laplacian_dissipation_cgrid,
+    vertex_coriolis,
+    vface_zonal_cos_lat,
+    viscous_tendency_cgrid,
+    wkb_first_baroclinic_wave_speed,
 )
-from legoesm.ocean.vertical import (
-    OceanZStarCoordinate,
-    OceanPartialCellCoordinate,
-    compute_layer_thickness,
-    compute_ocean_jacobian,
-    nemo_qco_live_face_geometry_from_operands,
-    nemo_qco_r1_area_f,
-    nemo_qco_resolved_mesh_operands,
-)
-from legoesm.ocean.state import (
-    LatLonCGridOceanState,
-    LatLonCGridOceanTendencies,
-    MomentumTendencyDiagnostics,
-    LatLonCGridOceanConfig,
-    OMp25Config,
-    SurfaceTracerForcing,
-)
-from legoesm import constants
-from legoesm.grids.operator_adapters import latlon_sw_grid_operators
-from legoesm.grids.operators_latlon_cgrid import kinetic_energy_cgrid
 from legoesm.ocean.dynamics.ocean_pe_generic import (
     OceanPECoeffs,
     OceanPEOperators,
@@ -89,78 +151,53 @@ from legoesm.ocean.dynamics.ocean_tendency_common import (
     nemo_effective_bottom_drag_r,
     validate_bottom_drag_scheme,
 )
-from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-    biharmonic_scaling_factor,
-    equatorial_boost_factor,
-    polar_cap_boost_factor,
-    laplacian_scaling_factor,
-    divergence_cgrid,
-    vface_zonal_cos_lat,
-    gradient_x_cgrid,
-    gradient_y_cgrid,
-    bilaplacian_cgrid,
-    laplacian_cgrid,
-    flux_divergence_bilaplacian_cgrid,
-    vector_bilaplacian_cgrid,
-    vector_laplacian_cgrid,
-    vector_laplacian_dissipation_cgrid,
-    nemo_lateral_viscosity_coefficients,
-    nemo_ldf_lap_viscosity_cgrid,
-    nemo_ldf_lap_viscosity_e3_cgrid,
-    nemo_smagorinsky_bilaplacian_coefficients_cgrid,
-    nemo_smagorinsky_bilaplacian_tendency_e3_cgrid,
-    min_cell_to_vertex,
-    flux_divergence_viscosity_cgrid,
-    no_slip_sidedrag_cgrid,
-    interp_cell_to_uface,
-    interp_cell_to_vface,
-    is_tripolar,
-    lat_ends_are_poles,
-    min_cell_to_uface,
-    min_cell_to_vface,
-    curl_vertex_cgrid,
-    pad_ns_zero,
-    fold_is_local,
-    north_fold_mask,
-    apply_north_fold,
-    smagorinsky_biharmonic_tendency_cgrid,
-    om4p25_lateral_friction_tendency_cgrid,
-    om4_resolution_function,
-    wkb_first_baroclinic_wave_speed,
-    qg_leith_viscosity_tendency_cgrid,
-    smagorinsky_viscosity_cgrid,
-    smagorinsky_viscosity_q_cgrid,
-    strain_rate_cgrid,
-    viscous_tendency_cgrid,
-    leith_biharmonic_tendency_cgrid,
-    compute_vertex_mask,
-    compute_face_masks_3d,
-    per_level_viscosity_masks,
-    nemo_shlat_vertex_mask,
-    nemo_hpg_sco_literal_cgrid,
-    density_jacobian_pgf_smc03_x,
-    density_jacobian_pgf_smc03_y,
-    partial_cell_pgf_correction_x,
-    partial_cell_pgf_correction_y,
-    pv_flux_al81_partial_cell,
+from legoesm.ocean.eos import c_sw as _c_sw
+from legoesm.ocean.eos import (
+    make_eos_fn,
+    nemo_bn2_depth_ladders,
+    nemo_bn2_live_ladders,
+    nemo_r3t_stretch,
+    nemo_roquet_density_anomaly_ratio,
+    nemo_teos10_density_anomaly_ratio,
 )
-from legoesm.core.weno import weno_reconstruct_split, weno_upwind
-from legoesm.ocean.advection import (
-    flux_form_vertical_tracer_advection_weno5,
-    flux_form_vertical_tracer_advection_weno7,
-)
-from legoesm.ocean.vertical import (
-    diagnose_w_from_flux_div as _diagnose_w_from_flux_div,
-    flux_form_vertical_momentum_advection as _flux_form_vertical_momentum_advection,
-    flux_form_vertical_momentum_advection_centered as _flux_form_vertical_momentum_advection_centered,
-    nemo_advective_vertical_momentum_advection as _nemo_advective_vertical_momentum_advection,
-    nemo_up3_vertical_momentum_advection as _nemo_up3_vertical_momentum_advection,
-    compute_centroid_depth,
-)
+from legoesm.ocean.freshwater import salt_flux_salinity_tendency
 from legoesm.ocean.physics.vertical_mixing.implicit_solver import (
     nemo_e3w0_reference,
 )
+from legoesm.ocean.state import (
+    LatLonCGridOceanConfig,
+    LatLonCGridOceanState,
+    LatLonCGridOceanTendencies,
+    MomentumTendencyDiagnostics,
+    OMp25Config,
+    SurfaceTracerForcing,
+)
+from legoesm.ocean.vertical import (
+    OceanPartialCellCoordinate,
+    OceanZStarCoordinate,
+    compute_centroid_depth,
+    compute_layer_thickness,
+    compute_ocean_jacobian,
+    nemo_qco_live_face_geometry_from_operands,
+    nemo_qco_r1_area_f,
+    nemo_qco_resolved_mesh_operands,
+)
+from legoesm.ocean.vertical import diagnose_w_from_flux_div as _diagnose_w_from_flux_div
+from legoesm.ocean.vertical import (
+    flux_form_vertical_momentum_advection as _flux_form_vertical_momentum_advection,
+)
+from legoesm.ocean.vertical import (
+    flux_form_vertical_momentum_advection_centered as _flux_form_vertical_momentum_advection_centered,
+)
+from legoesm.ocean.vertical import (
+    nemo_advective_vertical_momentum_advection as _nemo_advective_vertical_momentum_advection,
+)
+from legoesm.ocean.vertical import (
+    nemo_up3_vertical_momentum_advection as _nemo_up3_vertical_momentum_advection,
+)
+from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
 
+from legoesm import constants
 
 # interp_cell_to_uface is imported from latlon_cgrid_operators (shared).
 
@@ -358,7 +395,6 @@ def _finish_interp_to_v(
                else nemo_source_round(0.5 * neighbour_sum))
     else:
         f_v = 0.5 * (f_padded[:-1] + f_padded[1:])
-    from legoesm.grids.halo_latlon import zero_polar_lat_ends
     f_v = zero_polar_lat_ends(f_v)
     fold = getattr(grid, "fold", None) if grid is not None else None
     nmask = north_fold_mask(grid)
@@ -387,7 +423,6 @@ def interp_to_v_points_multi(
     fields)``; under the MPI band backend the cell pads ride ONE fused
     sendrecv pair per cut (audit lever O4) instead of one per field.
     """
-    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat_multi
     fields = tuple(fields)
     padded = pad_with_pole_bc_lat_multi(fields, halo=1)
     return tuple(
@@ -401,8 +436,8 @@ def interp_to_v_points_multi(
 from legoesm.core.flux_limiters import (
     grad_safe_ratio,
     ratio_grad_floor,
-    van_leer_limiter as _van_leer_limiter,
 )
+from legoesm.core.flux_limiters import van_leer_limiter as _van_leer_limiter
 
 
 def tvd_to_u_points(
@@ -496,10 +531,6 @@ def tvd_to_v_points(
     collective schedule — no deadlock).
     """
     eps = 1e-30
-    from legoesm.grids.halo_latlon import (
-        pad_with_pole_bc_lat,
-        zero_polar_lat_ends,
-    )
 
     n_lat = f.shape[0]
     # (1) Pad cells by 2 rows: f_pad[k] holds global cell row j0-2+k at
@@ -521,7 +552,6 @@ def tvd_to_v_points(
     # Under SPMD ``lat_ends_are_poles()`` is (True, True) on every band, so the
     # static ``if`` would clamp every band's INTERIOR cut (SPMD-blind) — select
     # the clamp DATA-dependently per band via ``axis_index``.
-    from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
     _spmd_pm = spmd_pole_end_masks()
     if _spmd_pm is not None:
         south_mask, north_mask = _spmd_pm
@@ -617,12 +647,10 @@ def neumann_fill_cgrid(
     # fold_j>=0 (fold-local) would skip the fold on every SPMD band (fold_j=-1).
     use_fold = fold is not None and bool(fold.is_active)
 
-    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat_multi
     south_is_pole, north_is_pole = lat_ends_are_poles()
     # Under SPMD the static (south/north)_is_pole are (True, True) on every band,
     # so the per-pass Neumann edge-clamp below would fire at every band's INTERIOR
     # cut (SPMD-blind) — select it DATA-dependently per band via ``axis_index``.
-    from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
     _spmd_pm = spmd_pole_end_masks()
 
     filled = f
@@ -836,7 +864,6 @@ def _weno_zeta_at_u(
         # Faithful Oceananigans VelocityStencil: average the smoothness betas
         # of ⟨v⟩ and ⟨u⟩ per sub-stencil, then ONE reconstruction (NOT an
         # average of two independent reconstructions, which under-dissipates).
-        from legoesm.core.weno import weno_reconstruct_split2
         phi_plus, phi_minus = weno_reconstruct_split2(
             phi_stencil, psi_v_stencil, psi_u_stencil, order=order)
         return weno_upwind(phi_plus, phi_minus, v_at_u)
@@ -940,7 +967,6 @@ def _weno_zeta_at_v(
 
     if beta_average:
         # Faithful Oceananigans VelocityStencil (see _weno_zeta_at_u).
-        from legoesm.core.weno import weno_reconstruct_split2
         phi_plus, phi_minus = weno_reconstruct_split2(
             phi_stencil, psi_u_stencil, psi_v_stencil, order=order)
         return weno_upwind(phi_plus, phi_minus, u_at_v)
@@ -1131,7 +1157,6 @@ def _weno_cell_to_uface(
 
     # Convert point values to cell averages before WENO reconstruction.
     if convert_to_cellavg:
-        from legoesm.core.weno import point_to_cellavg_periodic
         conv_order = {5: 6, 7: 8, 9: 8}[order]
         phi_avg = point_to_cellavg_periodic(phi, axis=1, order=conv_order)
         psi_avg = point_to_cellavg_periodic(psi, axis=1, order=conv_order)
@@ -1203,7 +1228,6 @@ def _weno_cell_to_vface(
 
     # Convert point values to cell averages before WENO reconstruction.
     if convert_to_cellavg:
-        from legoesm.core.weno import point_to_cellavg_bounded
         conv_order = {5: 6, 7: 8, 9: 8}[order]
         phi_avg = point_to_cellavg_bounded(phi, axis=0, order=conv_order)
         psi_avg = point_to_cellavg_bounded(psi, axis=0, order=conv_order)
@@ -1953,9 +1977,6 @@ def hollingsworth_kinetic_energy(u, v, grid):
     # partner (NEMO lbc_lnk 'U',-1), not a repeat of the top row.
     _nmask_hw = north_fold_mask(grid)
     if fold_is_local(grid) or _nmask_hw is not None:
-        from legoesm.grids.operators_latlon_cgrid import (
-            fold_ghost_source_T, fold_perm_u, fold_row,
-        )
         _f = grid.fold
         _u_ghost = fold_row(
             fold_ghost_source_T(u, _f), fold_perm_u(_f),
@@ -2543,7 +2564,6 @@ def een_e3f_h_vtx(h_k, Fu, u, grid, een_e3f_scheme, dz_ref=None):
     h_sw_active = jnp.where(h_sw > 0.0, h_sw, BIG_H)
     t_k = (h_k > 0.0).astype(h_k.dtype)
     t_sw = (h_sw > 0.0).astype(h_sw.dtype)
-    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat_multi
     if een_e3f_scheme in ("nemo_avg", "nemo_avg4"):
         _p = pad_with_pole_bc_lat_multi(
             (h_k_active, h_sw_active) + _extra + (h_k, h_sw, t_k, t_sw), halo=1,
@@ -2673,7 +2693,6 @@ def een_e3f_h_vtx(h_k, Fu, u, grid, een_e3f_scheme, dz_ref=None):
             # so the completed row below permuted with the F map IS the top
             # row -- no partner-cell construction from the (half-land) stored
             # pivot T row (codex fold-fix RED 6).
-            from legoesm.grids.operators_latlon_cgrid import fold_perm_f
             h_vtx_north = h_vtx[-2:-1][:, fold_perm_f(fold), :]
         elif een_e3f_scheme == "nemo_avg":
             h_k_partner = h_k[-1:, fold.perm_T, :]
@@ -2820,9 +2839,6 @@ def _bc_pv_flux(
     elif (een_metric_weighting == "nemo"
             and (vorticity_scheme in ("ene", "ene_total", "ens_total")
                  or (een_nemo_zeta and vorticity_scheme == "een_total"))):
-        from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-            nemo_vor_ene_vorticity_cgrid,
-        )
         zeta = nemo_vor_ene_vorticity_cgrid(
             u, v,
             grid if nemo_f_area is None else grid._replace(area_q=nemo_f_area),
@@ -2934,14 +2950,10 @@ def _bc_pv_flux(
     # u-sign-flipped fold partner.  The previous fold branch called
     # pad_ns_vector_u (an MPI pad) while the else branch did a plain concat,
     # which deadlocked across ranks under the fold-active-everywhere invariant.
-    from legoesm.ocean.dynamics.latlon_cgrid_operators import fold_row
     nmask = north_fold_mask(grid)
     # Fu_ext padded in the fused exchange above; (n_lat+2, n_lon+1, nlev).
     if fold_is_local(grid) or nmask is not None:
         _f = grid.fold
-        from legoesm.grids.operators_latlon_cgrid import (
-            fold_ghost_source_T, fold_perm_u,
-        )
         Fu_fold_row = fold_row(
             fold_ghost_source_T(Fu, _f), fold_perm_u(_f),
             _f.vector_sign_u, _f.perm_T.shape[0])
@@ -2974,9 +2986,6 @@ def _bc_pv_flux(
     # (``nmask`` computed at the Fu fold block above — same grid, same scope.)
     if fold_is_local(grid) or nmask is not None:
         _f = grid.fold
-        from legoesm.grids.operators_latlon_cgrid import (
-            fold_ghost_source_T as _fgsT, fold_perm_u as _fpu,
-        )
         u_fold_row = fold_row(
             _fgsT(u, _f), _fpu(_f), _f.vector_sign_u, _f.perm_T.shape[0])
         u_ext = apply_north_fold(u_ext, u_fold_row, grid, north_mask=nmask)
@@ -3040,7 +3049,6 @@ def _bc_pv_flux(
         # validated at function entry — 'al81' or 'ene').
         _mw = None
         if een_metric_weighting == "nemo":
-            from legoesm.grids.latlon import ensure_geometry
             _g = ensure_geometry(grid)
             _mw = (_g.dx_u, _g.dx_v, _g.dy_u, _g.dy_v)
         if vorticity_scheme in ("al81", "een_total", "een_planetary"):
@@ -3056,9 +3064,6 @@ def _bc_pv_flux(
             # in the matsuno_split / explicit_ab2 face-f path).
             _f_vtx_al = None
             if vorticity_scheme in ("een_total", "een_planetary"):
-                from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-                    nemo_een_ene_vertex_coriolis,
-                )
                 _f_vtx_al = (
                     nemo_een_ene_vertex_coriolis(grid)
                     if f_vtx_override is None else f_vtx_override
@@ -3084,10 +3089,6 @@ def _bc_pv_flux(
             # (rvo trend); the planetary Coriolis stays in its own path
             # (matsuno_split / explicit_ab2), matching the NEMO utrd_rvo /
             # utrd_pvo diagnostic split.
-            from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-                nemo_een_ene_vertex_coriolis,
-                pv_flux_ene, pv_flux_ens,
-            )
             # "ene_total" = NEMO np_CRV (dynvor.F90 vor_ene, kvor=total):
             # q = (f + zeta)/e3f at the F-point with VERTEX f (ff_f) — the
             # planetary Coriolis rides the SAME 4-pt Sadourny transport flux
@@ -3229,9 +3230,6 @@ def _bc_wall_grid_filter(du_dt, dv_dt, u, v, u_mask_3d, v_mask_3d, rate_s, _mom_
     if rate_s <= 0.0 or _mom_adv not in ("weno5", "weno7", "weno9"):
         return du_dt, dv_dt
     nw = _WALL_FILTER_ROWS
-    # Function-scope imports (avoid top-level ocean->core.parallel coupling).
-    from legoesm.grids.operators_latlon_cgrid import lat_ends_are_poles
-    from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
     south_end, north_end = lat_ends_are_poles()        # static: serial=(T,T), MPI=per-rank
     _spmd = spmd_pole_end_masks()                       # (s_mask,n_mask) under SPMD else None
     s_gate = _spmd[0] if _spmd is not None else True    # traced under SPMD, else Python True
@@ -3542,7 +3540,6 @@ def _bc_horizontal_viscosity(
     # (no-op, bit-exact backward compat).
     _slope_foot_alpha = config.slope_foot_alpha
     if _slope_foot_alpha > 0.0:
-        from legoesm.ocean.dynamics.latlon_cgrid_operators import slope_foot_enhancement_3d
         _is_active = z_coord.is_active if isinstance(z_coord, OceanPartialCellCoordinate) else None
         _slope_E = slope_foot_enhancement_3d(
             H_bathy, mask, grid,
@@ -4478,7 +4475,6 @@ def nemo_ice_ocean_top_drag_coeff_faces(rCdU_ice, grid, *, dtype=None,
     same maps.  The V map applies the scalar T-pivot fold exchange before the
     northern face.  ``sum_u``/``sum_v`` and ``r_cdu`` stay the top pair alone.
     """
-    from legoesm.grids.operators_latlon_cgrid import pad_lon_cgrid
 
     def pairs(field):
         field = nemo_source_round(jnp.asarray(field, dtype=dtype))
@@ -4912,7 +4908,6 @@ def surface_stress_faces(
     def _apply_nemo_coastal_factors(tau_i_u, tau_j_v):
         if cell_mask is None:
             return tau_i_u, tau_j_v
-        from legoesm.grids.operators_latlon_cgrid import pad_lon_cgrid
 
         tmask = jnp.asarray(cell_mask, dtype=u_dtype)
         umask = jnp.asarray(u_mask, dtype=u_dtype)
@@ -4982,7 +4977,6 @@ def surface_stress_faces(
             (tau_j_T, jnp.asarray(z_coord.dz_ref[0], dtype=u_dtype) * J),
             grid=grid, source_round=True)
         if nemo_fold_vector_sign:
-            from legoesm.grids.operators_latlon_cgrid import fold_ghost_source_T
             fold = getattr(grid, "fold", None)
             if not (fold_is_local(grid)
                     and bool(getattr(fold, "pivot_row_stored", False))):
@@ -5173,7 +5167,6 @@ def _bc_external_surface_forcing(
             dv_dt = dv_dt.at[..., 0].add(stress_v)
 
         if _sf_q_net is not None:
-            from legoesm.ocean.eos import c_sw as _c_sw
             _heat_capacity = _c_sw if c_sw is None else c_sw
             # Live top thickness (partial top cells included): the same
             # geometry the shortwave kernels deposit on, so the column closes.
@@ -5372,7 +5365,6 @@ def _bc_external_surface_forcing(
         # Distinct from the freshwater virtual-salt path (which the freshwater=
         # argument applies); this is the explicit salt-mass channel (#F11).
         if _sf_salt is not None:
-            from legoesm.ocean.freshwater import salt_flux_salinity_tendency
             # Use the ACTUAL partial-cell-aware top-layer thickness h_k[...,0]
             # (the tracer cell that carries the salinity mass), NOT
             # dz_ref[0]*J, so the real salt source is mass-conservative on
@@ -5615,7 +5607,6 @@ def _bc_horizontal_momentum_advection_flux_form(
     Fy_vu = Qy_vtx * u_vtx                                       # (n_lat+1,n_lon+1,nlev)
     net_merid_u = Fy_vu[1:, :, :] - Fy_vu[:-1, :, :]            # (n_lat,n_lon+1,nlev)
     # Oceananigans `Flat`-y: δy(meridional u-momentum flux) ≡ 0.
-    from legoesm.grids.halo_latlon import get_meridionally_flat
     if get_meridionally_flat():
         net_merid_u = jnp.zeros_like(net_merid_u)
 
@@ -6218,10 +6209,6 @@ def _latlon_tendencies_outside_core(
             _h_vtx_ov = None
             _f_vtx_ov = None
             if config.een_e3f_scheme == "nemo_avg4":
-                from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-                    nemo_een_ene_vertex_coriolis,
-                    vertex_coriolis,
-                )
                 from legoesm.ocean.vertical import (
                     nemo_qco_live_vorticity_e3f_cgrid,
                 )
@@ -6268,10 +6255,6 @@ def _latlon_tendencies_outside_core(
         _h_vtx_override = None
         _f_vtx_override = None
         if config.een_e3f_scheme == "nemo_avg4":
-            from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-                nemo_een_ene_vertex_coriolis,
-                vertex_coriolis,
-            )
             from legoesm.ocean.vertical import nemo_qco_live_vorticity_e3f_cgrid
             _h_vtx_override = nemo_qco_live_vorticity_e3f_cgrid(
                 state.eta.data, z_coord, h_k.dtype, nn_e3f_typ=0, grid=grid, r3f_native=nemo_stage_r3f)
@@ -6342,7 +6325,6 @@ def _latlon_tendencies_outside_core(
         # (ene_total / een_total carry the planetary term INSIDE the vorticity
         # flux — NEMO np_CRV (ENE) / ln_dynvor_een (EEN) — so the separate
         # face-f add would double-count f.)
-        from legoesm.ocean.dynamics.latlon_cgrid_operators import coriolis_cgrid
         # Pass u_mask=None so the operator does not apply its 2-D mask; we apply
         # the 3-D face mask here (= the partial-cell-aware u_mask_3d/v_mask_3d
         # computed above, which the rest of the tendency uses), so the explicit
@@ -7106,7 +7088,6 @@ def _nemo_eos_gdept(config, z_coord, eta, H_bathy, stage_stretch=None):
     if stage_stretch is None or getattr(z_coord, "linear_free_surface", False):
         depth = nemo_bn2_live_ladders(z_coord, eta, H_bathy)[0]
     else:
-        from legoesm.ocean.eos import nemo_bn2_depth_ladders
         depth = nemo_bn2_depth_ladders(z_coord)[0] * stage_stretch[..., jnp.newaxis]
     if getattr(config, "nemo_eos_gdept_rounded_product", False):
         depth = nemo_source_round(depth)
