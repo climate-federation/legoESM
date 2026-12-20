@@ -512,7 +512,7 @@ class TestBuildSegmentFn:
         assert result.step_index == 1
 
     @pytest.mark.parametrize("path", [
-        "turbulence", "unfused_koe", "cadenced_koe", "fused_koe", "missing_plume",
+        "turbulence", "unfused_koe", "cadenced_koe", "fused_koe", "missing_plume", "jarvis",
     ])
     def test_icon_turbulence_advances_through_direct_compiled_pipeline(
             self, path, monkeypatch):
@@ -538,6 +538,11 @@ class TestBuildSegmentFn:
                                   convection="bechtold" if missing_plume else "none")
         pipe = build_physics_pipeline(_GRID, sig, config)
         pipe.run_has_no_land = True
+        if path == "jarvis":
+            pipe.albedo_land = 0.2
+            # The fused guard must use the exact same activation predicate as
+            # the evaporation path, even if the predicate changes later.
+            monkeypatch.setattr(pipe, "_uses_jarvis_land_beta", lambda *args: True)
         if missing_plume:
             from legoesm.atmosphere.physics.clouds import icon_cloud_cover
             from legoesm.atmosphere.physics.convection.output import ConvectionOutput
@@ -604,6 +609,10 @@ class TestBuildSegmentFn:
             o3_vmr=jnp.zeros((q_v.size // nlev, nlev)),
             aerosol_od=None, aerosol_lw_od=None,
             solar_weights=jnp.empty(0))
+        if path == "jarvis":
+            with pytest.raises(NotImplementedError, match="Jarvis land evaporation"):
+                step(_copy_carry(carry), 1, forcing)
+            return
         if missing_plume:
             with pytest.raises(ValueError, match="ICON KOE requires.*plume"):
                 step.run_norad_scan(_copy_carry(carry), forcing)

@@ -109,7 +109,7 @@ mpas_vert_advection_scheme: van_leer
 radiation: rrtmg            # rrtmg = the rrtmgp builder alias (true CMIP6 RT)
 # ICON KOE updates cloud profiles each physics step. Cadenced radiation
 # reads the profiles carried from the previous step.
-rad_update_steps: 32
+rad_update_steps: 32        # exactly hourly at dt 112.5 (48 was hourly at dt 75)
 clouds: icon_koe
 cloud_saturation_scheme: liquid
 microphysics: morrison
@@ -194,6 +194,18 @@ hard_saturation_adjustment: true
 
 # Sundqvist tuning retained from the source deck. ICON KOE supplies the optical
 # cloud profiles directly.
+# --- Cloud tuning (mass-flux over-bright-anvil fix — PROVISIONAL) --------------
+# The mass-flux schemes (bechtold/edmf/tiedtke) over-cloud the AMIP troposphere.
+# A day-90 pe=0 scorecard: edmf clt 85% (ref 67), albedo 0.60-0.71 (ref 0.29),
+# from excessive sundqvist stratiform cloud over an over-moist column. Two levers:
+#   cloud_rh_crit        — Sundqvist critical RH; RAISE => less stratiform cloud
+#                          FRACTION (edmf clt 85.5 -> 63.5 at 0.85, day-35 partial).
+#   cloud_q_c_diagnostic — in-cloud condensate / optical THICKNESS; LOWER => less
+#                          reflective cloud (targets the residual albedo that
+#                          rh_crit alone leaves, 0.695 -> 0.637).
+# PROVISIONAL: values are day-35 partials; day-90 validation (edmf full-recipe
+# run) in progress. To restore the prior default: rh_crit 0.77, q_c 3.0e-4,
+# convective_precip_efficiency 0.0.
 cloud_rh_crit: 0.85            # was the calibrated default 0.77 (commit 3f376730e)
 cloud_q_c_diagnostic: 5.0e-6   # was 3.0e-4 ("thinner cloud" -> lower albedo)
 

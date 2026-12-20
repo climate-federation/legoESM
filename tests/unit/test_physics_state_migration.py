@@ -257,6 +257,46 @@ def _default_physics_arrays(sample):
     return arrays
 
 
+def test_zarr_checkpoint_refuses_isolated_koe_carry(tmp_path, monkeypatch):
+    from legoesm.driver import model_driver
+    from legoesm.driver.config import ExperimentConfig, OutputConfig
+
+    driver = model_driver.ModelDriver(
+        ExperimentConfig(convection="none", rad_update_steps=1,
+                         output=OutputConfig(checkpoint_format="zarr")),
+        output_dir=tmp_path)
+    driver._carry_aux = {"physstate_qc_sgs": jnp.zeros((NCOL, 4, NLEV))}
+    monkeypatch.setattr(driver, "_checkpoint_carry_aux", lambda: driver._carry_aux)
+    monkeypatch.setattr(driver, "cell_centre_state", lambda: None)
+    monkeypatch.setattr(model_driver, "save_restart",
+                        lambda *a, **kw: pytest.fail("writer would drop the KOE carry"))
+    with pytest.raises(ValueError, match="zarr.*stateful"):
+        driver.save_checkpoint(1, 1.)
+
+
+def test_gaussian_grid_checkpoint_rejects_missing_icon_turbulence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from legoesm.driver import model_driver
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="gaussian", nlev=NLEV),
+        dycore=DycoreConfig(discretization="sfno"),
+        turbulence="icon_turb",
+    )
+    driver = model_driver.ModelDriver(cfg, output_dir=tmp_path)
+    state = SimpleNamespace(
+        p_s=SimpleNamespace(data=jnp.ones(NCOL)),
+        T=SimpleNamespace(data=jnp.ones((NCOL, NLEV))),
+    )
+    monkeypatch.setattr(driver, "_check_checkpoint_version_drift", lambda path: None)
+    monkeypatch.setattr(model_driver, "load_restart",
+                        lambda *a, **kw: (state, None, 1, 1., cfg, None, None, None, {}, {}))
+    with pytest.raises(ValueError, match=r"requires PhysicsState\.icon_turb_state"):
+        driver.load_checkpoint(tmp_path / "gaussian.npz")
+
+
 def test_default_physics_matches_pre_icon_bytes():
     """Compare CPU JAX 0.9.1 x64 outputs banked at 015e78f294.
 

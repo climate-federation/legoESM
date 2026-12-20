@@ -85,7 +85,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.smooth import smooth_max
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import koe_type_weights
+from legoesm.core.smooth import smooth_max, step_rel
 
 from .mass_flux import ifs_ztaures
 from .._ifs_smooth import IfsSmooth
@@ -321,6 +322,7 @@ class CumastrnOut(NamedTuple):
     pdiss: jax.Array
     pqsen: jax.Array        # INOUT: melting-adjusted saturation humidity (cuflxn)
     pdmfup: jax.Array       # local ZDMFUP handed to CUDTDQN (precipitation sink of q)
+    koe_class_weights: jax.Array | None = None
 
 
 def njkt_levels(K, pap):
@@ -913,7 +915,7 @@ def cududv(th, K, dt, kctop, ldcum, paph, puen, pven, pmfu, pmfd, puu, pud, pvu,
 def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pqsen,
                     pqhfl_sfc, pahfs_sfc, pap, paph, pgeo, pgeoh, land, ptent,
                     ptenq, ptenu, ptenv, ptenta, ptenqa, ldshcv, njkt,
-                    tun=IfsTunables()):
+                    tun=IfsTunables(), *, koe_type_rel_width=0.):
     """CUMASTRN for one column.  Arrays are 1-based padded (full levels K+1,
     half levels K+2; index 0 a finite copy of index 1).  ``njkt`` is the
     tuple of :func:`njkt_levels`; ``pgaw`` the Gaussian weight PGAW (ZDX =
@@ -968,7 +970,7 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
                pap, paph, pvervel, b["pwubase"], ldcum, ktype, b["klab"], b["ptu"],
                b["pqu"], b["plu"], zmfub, kcbot, idpl, njkt7, rprcon=tun.rprcon,
                zdnoprc=tun.zdnoprc, entrorg=tun.entrorg, detrpen=tun.detrpen,
-               entshalp=tun.entshalp, sm=sm)
+               entshalp=tun.entshalp, sm=sm, koe_type_rel_width=koe_type_rel_width)
     ztenh, zqenh = a["ptenh"], a["pqenh"]
     ldcum, ktype, kcbot, kctop = a["ldcum"], a["ktype"], a["kcbot"], a["kctop"]
     ptu, pqu, plu, plrain = a["ptu"], a["pqu"], a["plu"], a["plrain"]
@@ -1303,6 +1305,11 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
     rsud1 = ZRSUD_UNIT * zrho_inv * spow(pmflxr[:K + 1] * ZRSUD_HR * ZAR, ZBR)
     rsud2 = 0.5 * ZRSUD_UNIT * zrho_inv * spow(ZRSUD_SNOW * pmflxs[:K + 1] * ZRSUD_HR * ZAS, ZBS)
     z = lambda x: jnp.where(fin, x, 0.0)
+    class_weights = None
+    if koe_type_rel_width:
+        # IFS assigns the threshold itself to the deep class.
+        deep_weight = 1. - step_rel(RDEPTHS - zpbmpt, RDEPTHS, koe_type_rel_width)
+        class_weights = koe_type_weights(ldcum, ktype, deep_weight, a["koe_mid"])
     return CumastrnOut(
         ptent=ptent, ptenq=ptenq, ptenu=ptenu, ptenv=ptenv, ldcum=ldcum, ktype=ktype,
         kcbot=kcbot, kctop=kctop, kbotsc=b["kbotsc"], ldsc=b["ldsc"],
@@ -1313,7 +1320,7 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
         pmfu=z(pmfu), pmfd=z(pmfd), pmfude_rate=z(pmfude_rate * zro),
         pmfdde_rate=z(pmfdde_rate * zro), pcape=b["pcape"], pwmean=pwmean,
         pvdiscu=pvdiscu, pdiss=z(zdiss), pqsen=pqsen_c,
-        pdmfup=z(zdmfup))
+        pdmfup=z(zdmfup), koe_class_weights=class_weights)
 
 
 def _pad(a):
@@ -1323,7 +1330,7 @@ def _pad(a):
 
 def cumastrn(th, dt, pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
              p_half, geo_full, geo_half, land, ptent, ptenq, ptenu, ptenv, ptenta,
-             ptenqa, ldshcv=True, tun=IfsTunables()):
+             ptenqa, ldshcv=True, tun=IfsTunables(), *, koe_type_rel_width=0.):
     """CUMASTRN over a batch of columns.
 
     Arrays are (ncol, nlev) top-down (half levels (ncol, nlev+1)); ``ahfs``,
@@ -1360,9 +1367,10 @@ def cumastrn(th, dt, pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
         o = cumastrn_column(
             th, K, dt, pg, _pad(t), _pad(qq), _pad(uu), _pad(vv), _pad(lit), _pad(om),
             _pad(qs), qf, hf, pap, _pad(ph), _pad(gf), _pad(gh), ld, _pad(tt), _pad(tq),
-            _pad(tu), _pad(tv), _pad(ta), _pad(qa), ldshcv, njkt_levels(K, pap), tun)
+            _pad(tu), _pad(tv), _pad(ta), _pad(qa), ldshcv, njkt_levels(K, pap), tun,
+            koe_type_rel_width=koe_type_rel_width)
         return o._replace(**{k: getattr(o, k)[..., 1:] for k in o._fields
-                             if getattr(o, k).ndim >= 1})
+                             if k != "koe_class_weights" and getattr(o, k).ndim >= 1})
 
     return jax.vmap(col)(pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
                          p_half, geo_full, geo_half, land, ptent, ptenq, ptenu, ptenv,

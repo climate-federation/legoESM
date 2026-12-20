@@ -157,7 +157,7 @@ __param_spec__ = {
             "zcldlim": "ICON PARAMETER (mo_atm_phy_nwp_config) cloud presence threshold, not a tunable",
             "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote V6, ICON microphysics ports' field)",
             "ice_presence_rel_width": "X2 smoothing fraction of the ice threshold in the coupled KOE path",
-            "tiedtke_type_rel_width": "O4 smoothing fraction of Tiedtke's KOE type thresholds",
+            "tiedtke_type_rel_width": "O4/R3 smoothing fraction of WRF and IFS KOE type thresholds",
             "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
@@ -687,6 +687,21 @@ class KoeConvection(NamedTuple):
     plu: jax.Array
 
 
+def koe_type_weights(active, ktype, deep_weight, mid_weight):
+    """Route a diagnosed plume in ICON type order (none, deep, shallow, mid).
+
+    The unused part of a midlevel trigger belongs to the no-convection
+    response. A midlevel plume has no companion surface-based plume.
+    """
+    active = jnp.asarray(active, dtype=bool)
+    mid = active & (ktype == 3)
+    surface = active & ~mid
+    mid_weight = jnp.where(mid, mid_weight, 0.)
+    return jnp.stack((1. - surface - mid_weight,
+                      surface * deep_weight, surface * (1. - deep_weight),
+                      mid_weight))
+
+
 def run_icon_koe(state, coord, sdss, qc_sgs, dt, *, convection=None,
                  config=IconCloudCoverConfig()):
     """W20–W26 bridge from current atmospheric fields to KOE cloud optics.
@@ -694,9 +709,10 @@ def run_icon_koe(state, coord, sdss, qc_sgs, dt, *, convection=None,
     KNOWN DIFFERENCES
     - Smooth Bechtold blends KOE outputs with the host's deep/shallow/midlevel
       weights and CAPE gate. Its detrainment and liquid are from the host plume.
-    - Faithful Bechtold uses the IFS type, detrainment rate and updraft liquid.
-      Tiedtke supplies WRF's type, plume mass detrainment and updraft liquid.
-      Both types are gated by the source's active-convection flag.
+    - Faithful Bechtold uses IFS detrainment and updraft liquid. Tiedtke uses
+      the WRF equivalents. For active plumes, the adapters blend KOE type
+      responses in their threshold bands and route unused midlevel weight
+      to no convection. The hard plume diagnostics are still available.
     - Other schemes have no mapped plume and take ICON's no-convection inputs.
     - Liquid detrainment uses the host liquid source multiplied by air density.
     - The host has no ICON inversion/EIS diagnosis. Inversion and EIS use

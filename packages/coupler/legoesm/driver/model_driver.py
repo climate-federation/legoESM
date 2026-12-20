@@ -64,6 +64,11 @@ _GC_FROZEN = [False]
 # range: psi_from_theta is singular at saturation and at the residual.
 _THETA_EDGE_GUARD = 1.0e-3
 
+# These carries need a checkpoint writer and reader that handle column ownership.
+_STATEFUL_PHYSICS_CARRY_KEYS = (
+    "tke", "qke", "gwd_spectrum", "physstate_icon_turb_state", "physstate_qc_sgs",
+    "tiedtke_turb_dq_v_prev", "sundqvist_zc_T_prev", "zm_pblh_prev",
+)
 
 
 def _external_forcing_active(
@@ -4182,14 +4187,16 @@ class ModelDriver:
         if sso_path:
             _oro_members = ("mcfarlane", "lindzen", "e3sm_cam")
             _gwd = str(getattr(self.config, "gravity_wave_drag", "none"))
-            if (self.config.turbulence != "icon_turb"
-                    and not any(p in _oro_members for p in _gwd.split("+"))):
+            _gwd_uses_sso = any(p in _oro_members for p in _gwd.split("+"))
+            _icon_uses_sso = self.config.turbulence == "icon_turb"
+            if not _gwd_uses_sso:
                 logger.warning(
                     "  subgrid_orography_path=%s set but gravity_wave_drag=%r "
-                    "has no orographic member (%s) — file NOT loaded",
+                    "has no orographic member (%s) — %s",
                     sso_path, _gwd, "/".join(_oro_members),
+                    "loading for ICON turbulence" if _icon_uses_sso else "file NOT loaded",
                 )
-            else:
+            if _gwd_uses_sso or _icon_uses_sso:
                 from legoesm.grids.topography import load_subgrid_orography
                 _nat_g = getattr(self, "_latlon_native_grid", None)
                 if str(sso_path).endswith(".npz"):
@@ -9221,11 +9228,7 @@ class ModelDriver:
                                   or _ct.is_profile_prognostic
                                   or _ct.is_stochastic)
                 if (isinstance(self._carry_aux, dict)
-                        and (any(k in self._carry_aux
-                                 for k in ("tke", "qke", "gwd_spectrum",
-                                           "physstate_icon_turb_state",
-                                           "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
+                        and (any(k in self._carry_aux for k in _STATEFUL_PHYSICS_CARRY_KEYS)
                              or (_conv_is_carry
                                  and "conv_prog" in self._carry_aux))):
                     raise ValueError(
@@ -9385,11 +9388,7 @@ class ModelDriver:
         if (
             backend == "zarr"
             and isinstance(self._carry_aux, dict)
-            and (any(k in self._carry_aux
-                     for k in ("tke", "qke", "gwd_spectrum",
-                               "physstate_icon_turb_state",
-                               "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
+            and (any(k in self._carry_aux for k in _STATEFUL_PHYSICS_CARRY_KEYS)
                  or (_conv_is_carry and "conv_prog" in self._carry_aux))
         ):
             raise ValueError(
@@ -10610,11 +10609,7 @@ class ModelDriver:
                               or _ct.is_profile_prognostic
                               or _ct.is_stochastic)
             if isinstance(self._carry_aux, dict) and (
-                any(k in self._carry_aux
-                    for k in ("tke", "qke", "gwd_spectrum",
-                              "physstate_icon_turb_state",
-                              "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
+                any(k in self._carry_aux for k in _STATEFUL_PHYSICS_CARRY_KEYS)
                 or (_conv_is_carry and "conv_prog" in self._carry_aux)
             ):
                 raise ValueError(
@@ -10641,6 +10636,11 @@ class ModelDriver:
             raise ValueError(
                 f"restart: {path.name} was written by a lat-lon run; an SFNO "
                 "run on the Gaussian grid cannot start from a lat-lon state")
+        if self.config.turbulence == "icon_turb":
+            from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
+
+            require_icon_turb_carry((carry_aux or {}).get("physstate_icon_turb_state"),
+                                    state.p_s.data.size, state.T.data.shape[-1])
         if self.config.cloud_scheme == "icon_koe":
             from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
 
@@ -18609,6 +18609,8 @@ class ModelDriver:
 
         cfg = self.config
         DT = cfg.dycore.dt
+        if cfg.turbulence == "icon_turb" and self.get_sst_sic is None:
+            raise ValueError("ICON turbulence requires host SST/SIC forcing")
         N_DAYS = cfg.days
         n_steps_total = int(N_DAYS * 86400.0 / DT)
         # A sub-daily cadence must never round DOWN to zero steps: 0 reads as
@@ -18885,6 +18887,9 @@ class ModelDriver:
                 phys_cfg, model_type="spectral_pe", dt=DT, f_land=_icon_land,
                 surface_bulk_coeffs=(None if _sp_bulk is None
                                      else (*_sp_bulk, True)),
+                **({"rad_update_steps": cfg.rad_update_steps,
+                    "cld_macmic_num_steps": cfg.cld_macmic_num_steps}
+                   if _cloud_scheme == "icon_koe" else {}),
             )
 
             def _amip_physics_fn(state, grid, sigma_coord, forcing_data=None,
@@ -18918,7 +18923,8 @@ class ModelDriver:
                 _ncol_sp = int(self.grid.n_lat) * int(self.grid.n_lon)
                 _nlev_sp = int(self.sigma.n_levels)
                 _icon_initial = None
-                if cfg.turbulence == "icon_turb" and start_step == 0:
+                _restarting = start_step > 0 or self._loaded_checkpoint_step_day is not None
+                if cfg.turbulence == "icon_turb" and not _restarting:
                     from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
                     from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
 
@@ -18935,7 +18941,7 @@ class ModelDriver:
                     )
                 _spectral_phys_state = init_physics_state(
                     _ncol_sp, _nlev_sp, phys_cfg, icon_turb_initial=_icon_initial,
-                    icon_checkpoint=self._carry_aux if start_step > 0 else None)
+                    icon_checkpoint=(self._carry_aux or {}) if _restarting else None)
                 _phys_fn_loop = _combined_fn
                 logger.info(
                     "  #405: prognostic physics threaded on the spectral "
@@ -20699,8 +20705,11 @@ class ModelDriver:
                     T_sfc = blend_surface_temperature(
                         sst, sic, self.physics.T_ice if ice_T_skin is None else ice_T_skin)
                     land = self.physics.f_land
-                    if land is not None and T_land is not None:
-                        T_sfc = blend_surface_property(land, T_land, T_sfc)
+                    if land is not None:
+                        if T_land is None and not self.physics.run_has_no_land:
+                            raise ValueError("ICON turbulence cold start over land requires T_land")
+                        if T_land is not None:
+                            T_sfc = blend_surface_property(land, T_land, T_sfc)
                     elif land is None and self.physics.run_has_no_land:
                         land = jnp.zeros_like(state.p_s.data)
                     _icon_initial = icon_hydrostatic_initial_inputs(
@@ -20719,7 +20728,12 @@ class ModelDriver:
                     # default launch flux while the kernel expected the
                     # override's shape/amplitude (codex round 1, finding 2).
                     gravity_wave_drag=gwd_config_for(cfg),
-                    radiation=RadiationConfig(cloud_scheme=cfg.cloud_scheme),
+                    radiation=(RadiationConfig(
+                        scheme="rrtmgp", cloud_scheme=self.physics._cloud_scheme,
+                        rrtmgp=self.physics.radiation_config["scheme"],
+                        orbit=self.physics.radiation_config["orbit"],
+                    ) if cfg.cloud_scheme == "icon_koe"
+                       else RadiationConfig(cloud_scheme=cfg.cloud_scheme)),
                 ),
                 dtype=_seed_dtype,
                 icon_turb_initial=_icon_initial, icon_checkpoint=_icon_checkpoint,

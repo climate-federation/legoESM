@@ -574,6 +574,12 @@ class PhysicsPipeline:
         wind_speed = jnp.sqrt(u_low ** 2 + v_low ** 2 + 1.0)
         return rho_low, wind_speed
 
+    def _uses_jarvis_land_beta(self, w_land, T_land, sw_down_sfc, q_air, p_s):
+        return (self.land_soil_bucket and w_land is not None
+                and self.land_stomatal_beta and self.stomata_config is not None
+                and T_land is not None and sw_down_sfc is not None
+                and q_air is not None and p_s is not None)
+
     def _land_beta(self, w_land, T_land=None, sw_down_sfc=None,
                    q_air=None, p_s=None):
         """Soil-moisture evaporation efficiency ``beta`` in ``[beta_min, 1]``.
@@ -600,9 +606,7 @@ class PhysicsPipeline:
             return None
         w_frac = jnp.clip(w_land / self.land_bucket_w_max, 0.0, 1.0)
         beta_soil = self.land_beta_min + (1.0 - self.land_beta_min) * w_frac
-        if (not self.land_stomatal_beta or self.stomata_config is None
-                or T_land is None or sw_down_sfc is None
-                or q_air is None or p_s is None):
+        if not self._uses_jarvis_land_beta(w_land, T_land, sw_down_sfc, q_air, p_s):
             return beta_soil
         # Shared Jarvis stomatal limitation (carbon state unavailable on the
         # AMIP slab path -> LAI=None -> min(beta_soil, beta_canopy)).
@@ -3913,15 +3917,14 @@ class PhysicsPipeline:
                              sw_up_toa, lw_up_toa, sw_down_toa), T_land_new, land_ml_new)
 
                 if fused_koe:
-                    if (pipeline.albedo_land is not None and pipeline.land_soil_bucket
-                            and pipeline.land_stomatal_beta and pipeline.stomata_config is not None
-                            and w_land is not None and T_land is not None):
+                    flux_zero = jnp.zeros_like(p_s)
+                    if (pipeline.albedo_land is not None and pipeline._uses_jarvis_land_beta(
+                            w_land, T_land, flux_zero, q_v[..., -1], p_s)):
                         raise NotImplementedError(
                             "Fused ICON KOE cannot supply current downwelling shortwave to "
                             "Jarvis land evaporation before its turbulence diagnosis")
                     # KOE needs convection and turbulence first. The remaining
                     # eligible processes do not consume the radiation outputs.
-                    flux_zero = jnp.zeros_like(p_s)
                     radiative = (jnp.zeros_like(T),) + (flux_zero,) * 5
                 else:
                     radiative, T_land_new, land_ml_new = solve_radiation(qc_sgs)
@@ -6137,6 +6140,8 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
 
     # Resolve turbulence
     turb_fn, turb_config = _resolve_turbulence(config)
+    # VOTE-PENDING: the direct SingleColumnGrid has no area or wind gradients.
+    # Specify its ICON forcing interface before supporting it in this pipeline.
     if config.turbulence == "icon_turb" and grid_spacing is not None:
         turb_config = turb_config._replace(l_hori=grid_spacing)
 

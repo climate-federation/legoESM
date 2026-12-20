@@ -81,6 +81,71 @@ def _run(fix, arm, g, dtype=jnp.float64, fn=cumastrn):
     return fn(th, float(fix["dt"]), qsat=qsat, **x)
 
 
+@pytest.mark.parametrize("switch", ["depth", "midlevel"])
+def test_ifs_faithful_koe_type_bands(fix, switch, monkeypatch):
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+    from legoesm.atmosphere.physics.convection import _ifs_cuascent, _ifs_cumastrn, _ifs_faithful
+    from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+    from legoesm.atmosphere.physics.convection.output import ConvectionOutput
+
+    th = _thermo(fix, "L")
+    width = IconCloudCoverConfig().tiedtke_type_rel_width
+    ix = 9 if switch == "depth" else 12
+    inputs = {k: v[ix:ix + 1] for k, v in _inputs(fix, "L32").items()}
+    qsat = satur_qsat(th, inputs["T"], inputs["p_full"])
+    if switch == "depth":
+        # CUMASTRN sees column 9 just below the reclassification threshold.
+        monkeypatch.setattr(_ifs_cumastrn, "RDEPTHS", 19586.13673150541 / 0.995)
+        scale_inputs = lambda factor: {**inputs, "p_half": factor * inputs["p_half"]}
+        hard_type, blended_type = 2, 1
+    else:
+        monkeypatch.setattr(_ifs_cuascent, "ZMID_RH", 0.9499999920828613 / 1.005)
+        scale_inputs = lambda factor: {**inputs, "q": inputs["q"].at[:, 27].multiply(factor)}
+        hard_type, blended_type = 3, 0
+
+    def run(factor, routing_width):
+        return cumastrn(th, float(fix["dt"]), qsat=qsat, **scale_inputs(factor),
+                        koe_type_rel_width=routing_width)
+
+    hard = run(1., 0.)
+    smooth = run(1., width)
+    np.testing.assert_array_equal(hard.ldcum, [True])
+    np.testing.assert_array_equal(hard.ktype, [hard_type])
+    assert hard.koe_class_weights is None
+    for plain, weighted in zip(jax.tree.leaves(hard), jax.tree.leaves(
+            smooth._replace(koe_class_weights=None)), strict=True):
+        np.testing.assert_array_equal(plain, weighted)
+    expected = np.zeros((1, 4))
+    expected[0, hard_type] = 0.5
+    expected[0, blended_type] = 0.5
+    np.testing.assert_allclose(smooth.koe_class_weights, expected, rtol=1e-6, atol=1e-12)
+
+    def measured_plume(*args, koe_type_rel_width=0., **kwargs):
+        assert koe_type_rel_width == width
+        return smooth
+
+    monkeypatch.setattr(_ifs_faithful, "cumastrn", measured_plume)
+    x = inputs
+    out, _ = _ifs_faithful.ifs_faithful_convection(
+        x["T"], x["q"], x["p_full"], x["p_half"], x["u"], x["v"], float(fix["dt"]),
+        BechtoldConfig(use_ifs_ascent=True, dx_m=_DX),
+        -x["ahfs"], -th.RLVTT * x["qhfl"], x["land"], x["ptenta"], x["ptenqa"],
+        x["ptent"], x["ptenq"], x["omega"], ConvectionOutput, icon_koe=True)
+    np.testing.assert_array_equal(out.icon_koe_convection.class_weights,
+                                  smooth.koe_class_weights.T)
+
+    def response(factor):
+        return run(factor, width).koe_class_weights[0, blended_type]
+
+    factor = jnp.asarray(1.)
+    tangent = jax.grad(response)(factor)
+    assert bool(jnp.isfinite(tangent) & (tangent != 0.))
+    check_grads(response, (factor,), order=1, modes=("fwd", "rev"), eps=1e-7,
+                atol=1e-7, rtol=1e-6)
+
+
 def _err(v, ref):
     v = np.asarray(v, np.float64)
     if not (np.all(np.isfinite(v)) and np.all(np.isfinite(ref))):
@@ -194,6 +259,7 @@ def test_wrapper_matches_openifs(fix):
     ramp (main #2253) and the default smooth switches are recorded departures
     whose per-column gaps are test_nosupply_default_gap_per_case and
     test_smooth_switches_default_gap_per_case."""
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
     from legoesm.atmosphere.physics.convection._ifs_faithful import ifs_faithful_convection
     from legoesm.atmosphere.physics.convection.config import BechtoldConfig
     from legoesm.atmosphere.physics.convection.output import ConvectionOutput
@@ -206,10 +272,12 @@ def test_wrapper_matches_openifs(fix):
                            ifs_hard_switches=True, ifs_enthalpy_correction="off"),
             a("shf_up"), a("lhf_up"),
             a("land"), a("dT_adv"), a("dq_adv"), a("dT_other"), a("dq_other"), a("omega"),
-            ConvectionOutput, icon_koe=True)
+            ConvectionOutput, icon_koe=True,
+            koe_config=IconCloudCoverConfig(tiedtke_type_rel_width=0.))
         o = lambda t: fix[f"L0_{g}_{t}"]
         g_dp = lego_thermo().RG / np.diff(fix[f"{g}_p_half"], axis=1)
         plume = out.icon_koe_convection
+        assert plume.class_weights is None
         np.testing.assert_array_equal(plume.ktype,
                                       np.where(o("LDCUM") > 0, o("KTYPE"), 0))
         errs = {

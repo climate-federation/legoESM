@@ -45,6 +45,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.profile_metrics import safe_sqrt_nan
+from legoesm.core.smooth import step_rel
 
 from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import (
@@ -555,7 +556,8 @@ def cubasen(th, K, ptenh, pqenh, pgeoh, paph, pqhfl_sfc, pahfs_sfc, ptenqa,
 def cuascn(th, K, dt, ptenh, pqenh, pten, pqen, pqsen, plitot, pgeo, pgeoh,
            pap, paph, pvervel, pwubase, ldcum, ktype, klab, ptu, pqu, plu,
            pmfub, kcbot, kdpl, njkt7, rprcon=RPRCON, zdnoprc=ZDNOPRC,
-           entrorg=ENTRORG, detrpen=DETRPEN, entshalp=ENTSHALP, sm=None):
+           entrorg=ENTRORG, detrpen=DETRPEN, entshalp=ENTSHALP, sm=None,
+           koe_type_rel_width=0.):
     """Returns dict of the CUASCN outputs (incl. the INOUT PTENH/PQENH).
     LSCV (liquid-only condensation) is carried as a weight in [0, 1]."""
     sm = IfsSmooth(True) if sm is None else sm
@@ -603,14 +605,21 @@ def cuascn(th, K, dt, ptenh, pqenh, pten, pqen, pqsen, plitot, pgeo, pgeoh,
         zoentr=jnp.zeros((), f), zluold=jnp.zeros((), f), lscv=lscv,
         llo3=jnp.bool_(False), zdmfen=jnp.zeros((), f), zdmfde=jnp.zeros((), f),
     )
+    if koe_type_rel_width:
+        st["koe_mid"] = jnp.zeros((), f)
 
     def level(i, st):
         jk = K - 1 - i
         s = dict(st)
         # --- CUBASMCN (KK = JK), cubasmcn.F90:113-138
         kk = jk
+        mid_threshold = ZMID_RH * kget(pqsen, kk)
+        humidity = kget(pqen, kk)
         mid = ((~s["ldcum"]) & (kget(s["klab"], kk + 1) == 0) & (kk > njkt7)
-               & (kget(pqen, kk) > ZMID_RH * kget(pqsen, kk)))
+               & (humidity > mid_threshold))
+        if koe_type_rel_width:
+            weight = step_rel(humidity - mid_threshold, mid_threshold, koe_type_rel_width)
+            s["koe_mid"] = jnp.where(mid, weight, s["koe_mid"])
         tum = (rcpd * kget(pten, kk) + kget(pgeo, kk) - kget(pgeoh, kk + 1)) * zorcpd
         zzzmb = sm.min(sm.max(-kget(pvervel, kk) * zrg, ZMID_MF_MIN, _W_MF), RMFLIA, _W_MF)
         s["ptu"] = kset(s["ptu"], kk + 1, tum, mid)

@@ -354,7 +354,7 @@ def test_koe_tiedtke_type_default_gaps(case):
     # lifetime so the blend is observable at the production routing width.
     production_gaps = np.zeros(21)
     control_gaps = np.zeros(21)
-    control_gaps[18] = 0.09293471853815971
+    control_gaps[18] = 0.08578488798865863
     for config, expected in ((default, production_gaps),
                              (default._replace(tune_tau_deep=3000.), control_gaps)):
         hard, _ = _koe_type_response(
@@ -384,4 +384,58 @@ def test_koe_tiedtke_type_default_gradient(case):
     tangent = jax.grad(response)(ratio)
     assert bool(jnp.isfinite(tangent) & (tangent != 0.))
     check_grads(response, (ratio,), order=1, modes=("fwd", "rev"), eps=1e-6,
+                atol=1e-7, rtol=1e-6)
+
+
+def test_koe_tiedtke_outside_bands_is_one_hot(case):
+    a, land, dt = case
+    out, _ = _adapter(a, dt, land, icon_koe=True)
+    plume = out.icon_koe_convection
+    np.testing.assert_array_equal(plume.class_weights.T, jax.nn.one_hot(plume.ktype, 4))
+
+
+@pytest.mark.parametrize("switch, expected_gap", [
+    ("depth", 0.08578544677420147),
+    ("midlevel", 0.2777507219098962),
+])
+def test_koe_tiedtke_depth_and_midlevel_bands(case, switch, expected_gap, monkeypatch):
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    a, land, dt = case
+    index = 1 if switch == "depth" else 12
+    column = slice(index, index + 1)
+    a = {name: values[column] for name, values in a.items()}
+    land = land[column]
+    config = IconCloudCoverConfig(tune_tau_deep=3000.)
+    hard_config = config._replace(tiedtke_type_rel_width=0.)
+    if switch == "depth":
+        # Column 1's first-ascent pressure depth, just inside the shallow band.
+        monkeypatch.setattr(tiedtke, "_WRF_ZDNOPRC", 10326.131837305395 / 0.995)
+        scale_inputs = lambda factor: {**a, "p_half": factor * a["p_half"]}
+        hard_type, blended_type = 2, 1
+    else:
+        # Column 12's midlevel launch is at padded level 28 (input index 27).
+        monkeypatch.setattr(tiedtke, "_WRF_MID_RH", 0.9499999920828613 / 1.005)
+        scale_inputs = lambda factor: {**a, "q_v": a["q_v"].at[:, 27].multiply(factor)}
+        hard_type, blended_type = 3, 0
+
+    flux = a["surface_moisture_flux"]
+    hard, hard_plume = _koe_type_response(a, land, dt, flux, hard_config)
+    smooth, plume = _koe_type_response(a, land, dt, flux, config)
+    np.testing.assert_array_equal(hard_plume.ktype, [hard_type])
+    assert 0. < float(plume.class_weights[blended_type, 0]) < 1.
+    assert jnp.count_nonzero(plume.class_weights) == 2
+    gaps = jnp.max(jnp.abs(smooth.cc_tot - hard.cc_tot), axis=-1)
+    np.testing.assert_allclose(gaps, [expected_gap], rtol=1e-6, atol=1e-12)
+
+    def response(factor):
+        out, _ = _adapter(scale_inputs(factor), dt, land, icon_koe=True, koe_config=config)
+        return out.icon_koe_convection.class_weights[blended_type, 0]
+
+    factor = jnp.asarray(1.)
+    tangent = jax.grad(response)(factor)
+    assert bool(jnp.isfinite(tangent) & (tangent != 0.))
+    check_grads(response, (factor,), order=1, modes=("fwd", "rev"), eps=1e-7,
                 atol=1e-7, rtol=1e-6)

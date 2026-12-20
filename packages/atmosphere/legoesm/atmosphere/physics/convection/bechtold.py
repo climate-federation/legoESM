@@ -2080,7 +2080,7 @@ def distribute_rain_vapor_sink(dq_r_formation, q_v, dq_v_dt, dp_full, dt, scheme
     if scheme != "formation":
         raise ValueError(
             f"unknown rain_vapor_sink {scheme!r}; expected 'formation' or 'vapour_mass'")
-    if not isinstance(dt, jax.core.Tracer) and not dt > 0.0:
+    if jax.core.is_concrete(dt) and not dt > 0.0:
         raise ValueError(f"rain_vapor_sink='formation' needs dt > 0, got {dt!r}")
     want = jnp.maximum(dq_r_formation, 0.0)
     capacity = _RAIN_SINK_CAPACITY_FRAC * jnp.maximum(q_v + dt * dq_v_dt, 0.0) / dt
@@ -2132,7 +2132,7 @@ def bechtold_convection(
     dT_dt_dyn: jax.Array | None = None,
     dq_dt_dyn: jax.Array | None = None,
     omega: jax.Array | None = None,
-    *, icon_koe=False,
+    *, icon_koe=False, koe_config=None,
 ) -> tuple[ConvectionOutput, jax.Array, jax.Array]:
     """Bechtold/IFS convection (smooth, differentiable).
 
@@ -2218,7 +2218,7 @@ def bechtold_convection(
                           else dT_dt_dyn + dT_dt_rad)),
             dq_dt_other=dq_dt_dyn,
             omega=omega,
-            out_ctor=ConvectionOutput, icon_koe=icon_koe,
+            out_ctor=ConvectionOutput, icon_koe=icon_koe, koe_config=koe_config,
         )
         return out, M_u_new, conv_stoch_state
 

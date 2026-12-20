@@ -300,10 +300,12 @@ def make_physics(
             raise ValueError("ICON KOE requires its own cloud optics without a cover floor")
         if physics_cadence != "off" or physics_cadence_steps != 1:
             raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
-        if model_type == "nonhydrostatic":
-            raise NotImplementedError(
-                "cloud_scheme='icon_koe' needs the previous PhysicsState.qc_sgs; "
-                "the native nonhydrostatic CD-grid driver discards PhysicsState")
+        if model_type not in ("hydrostatic", "mpas", "spectral_pe"):
+            if model_type == "nonhydrostatic":
+                raise NotImplementedError(
+                    "cloud_scheme='icon_koe' needs the previous PhysicsState.qc_sgs; "
+                    "the native nonhydrostatic CD-grid driver discards PhysicsState")
+            raise ValueError(f"Unknown model_type {model_type!r} has no supported ICON KOE carry path")
         if model_type == "spectral_pe" and (not need_rad or rad_update_steps != 1):
             raise NotImplementedError(
                 "Spectral ICON KOE requires every-step radiation: the spectral "
@@ -2143,6 +2145,8 @@ def _make_spectral_pe_combined(
             clubb_config=resolved_clubb_config(config.turbulence),
         ), False, None))
     if config.convection.scheme != "none":
+        # VOTE-PENDING: expose IconCloudCoverConfig on the spectral host so
+        # callers can override the shared WRF/IFS routing width here.
         tagged_fns.append((make_convection_physics(
             config.convection, "spectral_pe", dt, icon_koe=icon_koe),
             True, "conv_prog_profile"))
@@ -2372,6 +2376,8 @@ def _make_spectral_pe_combined(
                 clouds = run_icon_koe(advanced, sigma_coord, updates.pop("icon_sdss"),
                                       carry[:, 0, :], dt, convection=plume)
                 updates["qc_sgs"] = clouds.pack_carry(carry.dtype)
+                # VOTE-PENDING: spectral PE has no process ledger. Specify its
+                # output and attribution before publishing a KOE heating row.
                 heat = sh_analysis_3d(grid, clouds.ttend_clcov.reshape(advanced.T.data.shape))
                 sources = sources[:2] + (sources[2] + heat.astype(sources[2].dtype),) + sources[3:]
                 rad = _accumulate(fns[:1], st, ps,

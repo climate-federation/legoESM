@@ -43,6 +43,7 @@ from legoesm import constants
 from legoesm.core.smooth import sigmoid_switch, step_rel, validate_smoothing_width
 from legoesm.thermo import saturation_vapor_pressure
 from legoesm.atmosphere.physics._shared import compute_rho
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import koe_type_weights
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
 
 __all__ = ("tiedtke_convection", "tiedtke_wrf", "TiedtkeWRFOutput")
@@ -104,13 +105,15 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
     precipitation; hosts route it to the surface (trait ``rain_is_net_flux``).
     WRF produces no CAPE diagnostic: ``cape`` is zeros.
 
-    KNOWN DIFFERENCE: KOE blends type responses in a 1% band on the active
-    side of WRF's convergence, cloud-depth and midlevel humidity tests.
+    KNOWN DIFFERENCE: KOE blends type responses in one-sided bands spanning
+    1% of WRF's convergence, cloud-depth and midlevel humidity thresholds.
+    The unused share of a midlevel plume goes to the no-convection response.
     ``IconCloudCoverConfig.tiedtke_type_rel_width=0`` restores integer routing.
     WRF's ascent, transport and active-plume mask retain their own switches.
-    KOE class weights sum to one. The F2 threshold sweep in test_tiedtke.py
-    gives zero cloud-cover gap at default KOE settings. With the deep cloud
-    lifetime doubled, column index 18 differs by 0.09293471854 in cloud fraction.
+    KOE class weights sum to one. The F2 convergence control has zero cloud
+    cover gap with default lifetimes and a gap of 0.0857849 with doubled deep
+    lifetime. The depth and midlevel controls give 0.0857854 and 0.277751,
+    respectively. Per-column gaps are recorded in test_tiedtke.py.
     """
     width = 0.0
     if icon_koe:
@@ -405,8 +408,7 @@ def _wrf_cuasc(c, s, *, icon_koe=False):
         mid = mid_candidate & (pqen[kk] > mid_threshold)
         if "koe_mid" in st:
             weight = step_rel(pqen[kk] - mid_threshold, mid_threshold, c["koe_width"])
-            mid_weight = jnp.where(mid_candidate, weight, 0.)
-            st["koe_mid"] += (1. - st["koe_mid"]) * mid_weight
+            st["koe_mid"] = jnp.where(mid, weight, st["koe_mid"])
         zzzmb = jnp.minimum(jnp.maximum(_WRF_CMFCMIN, -pverv[kk] / g), _WRF_CMFCMAX)
         tu_m = (cpd * pten[kk] + pgeo[kk] - pgeoh[kk + 1]) * rcpd
 
@@ -712,15 +714,10 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     zdqcv = jnp.sum(moisture_convergence)
     zdqpbl = jnp.sum(jnp.where((lev >= kcbot) & (lev >= 2), pqte0 * dpf, 0.0))
     evap_threshold = _WRF_TYPE1_EVAP_FACTOR * pqhfl * g
-    ktype = jnp.where(zdqcv > jnp.maximum(0.0, evap_threshold), 1, 2)
+    type_threshold = jnp.maximum(0.0, evap_threshold)
+    ktype = jnp.where(zdqcv > type_threshold, 1, 2)
     if koe_type_rel_width:
-        # Deep requires convergence above both zero and the evaporation
-        # threshold. Use the same continuous scale through zero evaporation.
-        scale_sq = evap_threshold**2 + jnp.sum(moisture_convergence**2)
-        nonzero = scale_sq > 0.
-        scale = jnp.where(nonzero, jnp.sqrt(jnp.where(nonzero, scale_sq, 1.)), 0.)
-        deep_weight = (step_rel(zdqcv, scale, koe_type_rel_width)
-                       * step_rel(zdqcv - evap_threshold, scale, koe_type_rel_width))
+        deep_weight = step_rel(zdqcv - type_threshold, type_threshold, koe_type_rel_width)
     ikb = kcbot
     zqumqe = pqu[ikb] + plu[ikb] - pqenh[ikb]
     zdqmin = jnp.maximum(_WRF_DQMIN_FRAC * pqenh[ikb], _WRF_DQMIN_FLOOR)
@@ -1108,11 +1105,7 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
         out["pmfude_rate"] = jnp.pad(rate, (1, 0))
         out["plu"] = jnp.where(k1 & ldcum, a2["plu"], 0.)
         if koe_type_rel_width:
-            mid_weight = a2["koe_mid"]
-            non_mid = active * (1. - mid_weight)
-            out["koe_class_weights"] = jnp.stack((~active, non_mid * deep_weight,
-                                                   non_mid * (1. - deep_weight),
-                                                   active * mid_weight))
+            out["koe_class_weights"] = koe_type_weights(active, ktype, deep_weight, a2["koe_mid"])
     return out
 
 

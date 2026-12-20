@@ -563,3 +563,12 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   moisture inputs); direct fused with Bechtold radiation-dependent closures or Jarvis
   evaporation.  BOMEX residuals (water rel, energy W/m2): turb-only 7.9e-13/5.4e-13,
   fused 1.1e-12/2.7e-12, cadenced 6.7e-13/2.5e-12.
+- Round 3 on d0fa18b00a: Claude FIX (4, Tiedtke smooth routing); GLM FIX (carry-key
+  tuples miss physstate_qc_sgs, Gaussian start, IFS hard mask, spectral guards, host
+  denylist, misc).  Votes (Claude / GLM; codex pick in 5j): R1 a/a unused midlevel share
+  -> class 0; R2 a/a band width 0.01*|threshold| (plain threshold scale); R3 a/a IFS
+  CUMASTRN -> KOE gets the same O4 smooth routing + three tests.
+- Stage 5j (codex-authored, job 11870896; codex R1-R3 = a/a/a): R1-R3 implemented with
+  hard-limit, per-column gap, one-hot and check_grads tests (Tiedtke and IFS CUMASTRN);
+  GLM r3 G1/G2/G5-G8 + LOW fixed; G4 Tiedtke-plume unreachable (spectral factory rejects
+  Tiedtke, convection/integration.py:1823).  BOMEX water 1.15e-12 rel, energy 2.7e-12 W/m2.
