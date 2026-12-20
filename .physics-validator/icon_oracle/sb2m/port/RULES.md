@@ -304,6 +304,10 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V121 | S7 entry-clip bound test | a/a/a | assert removed <= `4*w/27` (single rounding); measured 1.4814814814814817e-10 at x = w/3, w = 1e-9, equal to the bound |
 | V122 | S7 n_inact / new tracers at the ICON branch | a/a/a | `n_inact` keyword-only (as icon_cloudice2mom); N_s, N_g, q_h, N_h optional HydrometeorState fields; raise if any of the five is missing on icon_2mom |
 | V123 | S7 reported surface precipitation | a/a/a | time-centred 0.5*(F_now+F_new) so the host ledger closes; ICON's F_new kept as a diagnostic; KNOWN DIFFERENCE |
+| V124 | S7 model top layer | a/a/a | pass the whole column; the model's top layer is ICON's ks (clips and number limits only); KNOWN DIFFERENCE |
+| V125 | S7 pseudo-incompressible tropics mask | a/a/a | cloudice2mom on that lane requires the caller's latitude; raise if absent |
+| V126 | S7 BOMEX hard positivity clip | a/b/a | raise when combined with either tracer option (author/GLM/codex) |
+| V127 | S7 LES post-transport fixer | a/a/a | option-only conserving positivity call after transport, before microphysics |
 
 ## KNOWN DIFFERENCES / notes
 
