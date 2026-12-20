@@ -34,6 +34,8 @@ from legoesm.core.conservation import (
     conservative_positive_clip,
 )
 from legoesm.core.tracers import (
+    N_INACT_SCHEMES,
+    N_INACT_TRACER,
     TracerRegistry,
     init_tracers,
 )
@@ -1193,6 +1195,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
             "the MPAS / FV3-duo column or lat-lon / cube lane, or drop it.")
     leaf = apply_microphysics_experiment_flags(
         leaf, cfg.microphysics,
+        kessler_variant=cfg.kessler_variant,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -4989,7 +4992,7 @@ class ModelDriver:
                 from legoesm.core.field import Field
                 self.state = self.state._replace(tracers={
                     k: Field(data=v, name=k, dims=("nCells", "nlev"),
-                             units="kg/kg")
+                             units="1/kg" if k == N_INACT_TRACER else "kg/kg")
                     for k, v in self.tracers.items()
                 })
                 logger.info(
@@ -5027,7 +5030,8 @@ class ModelDriver:
                 self.tracers["q_v"] = _q_v0
                 self.state = self.state._replace(tracers={
                     k: Field(data=v, name=k,
-                             dims=("n_lat", "n_lon", "nlev"), units="kg/kg")
+                             dims=("n_lat", "n_lon", "nlev"),
+                             units="1/kg" if k == N_INACT_TRACER else "kg/kg")
                     for k, v in self.tracers.items()
                 })
                 _cwv0 = float(jnp.mean(column_water_vapor(
@@ -10274,8 +10278,15 @@ class ModelDriver:
             # Restore moisture tracers (moist MPAS runs); absent ⇒ dry restart.
             # (column lane: the tracers are the bundle's own q slots, already
             # in the view built above)
+            if self._column_model() is None and self.config.microphysics in N_INACT_SCHEMES:
+                saved_names = [str(n) for n in d.get("tracer_names", ())]
+                if (N_INACT_TRACER in saved_names) != (f"trc_{N_INACT_TRACER}" in d.files):
+                    raise ValueError(
+                        f"MPAS checkpoint {N_INACT_TRACER} leaf and tracer_names disagree.")
             if "tracer_names" in d and self._column_model() is None:
                 _names = [str(n) for n in d["tracer_names"]]
+                if self.config.microphysics not in N_INACT_SCHEMES:
+                    _names = [n for n in _names if n != N_INACT_TRACER]
                 _validate_number_convention(d, _names)
                 self.state = self.state._replace(tracers={
                     _k: Field(
@@ -10283,11 +10294,18 @@ class ModelDriver:
                                   jnp.asarray(d[f"trc_{_k}"]), part, "cell")
                               if _mpi else jnp.asarray(d[f"trc_{_k}"])),
                         name=_k, dims=("nCells", "nlev"),
-                        units=("1/kg" if _k in ("N_c", "N_r", "N_i", "N_s")
+                        units=("1/kg" if _k in ("N_c", "N_r", "N_i", "N_s", N_INACT_TRACER)
                                else "1" if _k == "cloud_fraction_ifs"
                                else "kg/kg"))
                     for _k in _names
                 })
+            if (self._column_model() is None and self.config.microphysics in N_INACT_SCHEMES
+                    and N_INACT_TRACER not in (self.state.tracers or {})):
+                self.state = self.state._replace(tracers={
+                    **(self.state.tracers or {}),
+                    N_INACT_TRACER: Field(
+                        data=jnp.zeros_like(self.state.T.data), name=N_INACT_TRACER,
+                        dims=("nCells", "nlev"), units="1/kg")})
             # Multilayer (Richards) land columns (MPAS port): stage the
             # ``land_ml_<field>`` arrays into carry_aux and reuse the shared
             # fail-loud restore (#730 exact-field-set contract).  Under MPI the
@@ -14347,6 +14365,7 @@ class ModelDriver:
             _micro_cfg = _micro_cfg._replace(**{
                 cfg.microphysics: apply_microphysics_experiment_flags(
                     _msub, cfg.microphysics,
+                    kessler_variant=cfg.kessler_variant,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(
@@ -14377,6 +14396,12 @@ class ModelDriver:
                         cfg, "hard_sat_max_heating_K", None),
                 )
             })
+            if (self._icon_column_model() is not None
+                    and cfg.microphysics == "kessler" and cfg.kessler_variant == "icon"):
+                # ICON-NH requires the interface flux for its conservative
+                # transport of sedimenting water, momentum and energy.
+                _micro_cfg = _micro_cfg._replace(
+                    kessler=_micro_cfg.kessler._replace(ldass_lhn=True))
             # Morrison ice-process flat scalars — same shared threading as
             # the FV lane (codex 2026-07-26: this lane previously ignored all
             # five, so a morrison_* override affected FV but not MPAS).
@@ -19161,6 +19186,16 @@ class ModelDriver:
         if cur.tracers:
             _tr = {}
             for _k, _v in cur.tracers.items():
+                if _k == N_INACT_TRACER and f"trc_{_k}" not in d.files:
+                    if any(f"speedy_{name}_{_k}" in d.files
+                           for name in ("prev_trc", "wprev", "wcurr", "resv")):
+                        raise ValueError(
+                            f"SPEEDY checkpoint carries {_k} history but no current tracer.")
+                    _zero = _jnp.zeros_like(_v.data)
+                    _tr[_k] = _v.replace(data=_zero)
+                    w_prev[_k] = w_curr[_k] = _zero
+                    resv[_k] = _jnp.zeros_like(_zero[..., 0])
+                    continue
                 _a = _jnp.asarray(d[f"speedy_prev_trc_{_k}"])
                 _tr[_k] = _v.replace(data=_a) if hasattr(_v, "replace") else _a
                 w_prev[_k] = _jnp.asarray(d[f"speedy_wprev_{_k}"])

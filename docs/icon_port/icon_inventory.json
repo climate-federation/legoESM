@@ -6,28 +6,31 @@
     "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
     "line": 110,
     "name": "make_normalized",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "identity in non-OpenACC build (R14)"
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
     "line": 121,
     "name": "make_normalized",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "identity in non-OpenACC build (R14)"
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
     "line": 132,
     "name": "cloudice",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": true,
+    "note": "Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16)."
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_data.f90",
@@ -69,163 +72,175 @@
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 168,
     "name": "make_normalized",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": false,
+    "note": "R14 CPU identity used for both source entries. OpenACC body uncovered."
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 179,
     "name": "make_normalized",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 190,
     "name": "cloudice2mom",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1781,
     "name": "het_icenuc_inas_depo",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1813,
     "name": "effi2mom",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1833,
     "name": "estick",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1857,
     "name": "vice2mom",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_kessler.f90",
     "line": 81,
     "name": "kessler",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers."
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 44,
     "name": "get_cloud_number",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 50,
     "name": "get_mean_crystal_mass",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 56,
     "name": "get_mean_snowdrift_mass",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 62,
     "name": "get_params_for_reff_coefficients",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 77,
     "name": "get_params_for_reff_coefficients_gscp3",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 84,
     "name": "get_params_for_ncn_calculation",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 101,
     "name": "get_params_for_dbz_calculation",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 121,
     "name": "set_terminal_fall_velocity_ice",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 127,
     "name": "get_terminal_fall_velocity_ice",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 133,
     "name": "get_snow_temperature",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "ported via coefficient dict"
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
@@ -249,28 +264,30 @@
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 292,
     "name": "cloudice_run",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": true,
+    "note": "Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16)."
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 395,
     "name": "kessler_run",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers."
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 477,
     "name": "cloudice2mom_run",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_schemes/mo_satad.f90",
@@ -280,7 +297,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
+    "note": "not ported: repo saturation adjustment, user decision 2026-12-14"
    },
    {
     "file": "src/atm_phy_schemes/mo_satad.f90",
@@ -290,7 +307,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)"
+    "note": "not ported: repo saturation adjustment, user decision 2026-12-14"
    }
   ],
   "nwp_2mom_seifert_beheng": [
@@ -3891,7 +3908,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermodynamics.potential_temperature_from_temperature (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3901,7 +3918,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thompson_wrf._t_dew (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3911,7 +3928,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermo._specific_humidity_from_esat_cam (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3971,7 +3988,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermo.saturation_specific_humidity_dT (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3981,7 +3998,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo thermo.nemo_si3_dq_sat_dt_ice (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3991,7 +4008,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -4001,7 +4018,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
    }
   ],
   "aes_tmx_vdf": [

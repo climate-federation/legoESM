@@ -314,6 +314,7 @@ class PhysicsPipeline:
         from legoesm.surface_albedo import LandAlbedoConfig
         self.land_albedo_config = LandAlbedoConfig()
         self.micro_fn = micro_fn
+        self._needs_n_inact = False  # set by build_physics_pipeline
         self.micro_config = micro_config
         # ``dynamic_albedo``: zenith-angle-dependent ocean albedo
         # (Briegleb 1992 via ``legoesm.surface_albedo.ocean_albedo``)
@@ -1933,6 +1934,11 @@ class PhysicsPipeline:
                     number_per_volume_to_per_mass,
                     require_thompson_tracers,
                 )
+                if self._needs_n_inact:
+                    raise ValueError(
+                        "The compiled physics pipeline cannot carry the named n_inact "
+                        "tracer. Use the hydrostatic MPAS column loop or standalone "
+                        "pure-sigma spectral physics.")
                 if isinstance(self.micro_config, ThompsonConfig):
                     # the column bridges' full-registry refusal (vote W1a/Y2a)
                     require_thompson_tracers("thompson", [
@@ -5017,6 +5023,13 @@ def moisture_registry_for(scheme_name: str, scheme_config=None,
     from legoesm.core.tracers import (
         TracerInfo, TracerRegistry, make_full_moisture_registry,
         make_moisture_registry)
+    from legoesm.core.tracers import N_INACT_INFO, N_INACT_SCHEMES
+    if scheme_name in N_INACT_SCHEMES:
+        # The selected scheme's required count includes the appended nuclei slot.
+        base_slots = required_microphysics_tracer_slots(scheme_name, scheme_config) - 1
+        base = make_full_moisture_registry(
+            snow_number=base_slots > make_full_moisture_registry().n_tracers)
+        return TracerRegistry(tracers=base.tracers + (N_INACT_INFO,))
     if scheme_name == "ifs_cloudsc":
         # IFS CLOUDSC carries a prognostic, advected cloud fraction (vote
         # VC18a): the full nine in FV3 water order, then the fraction as a
@@ -5336,6 +5349,7 @@ def _resolve_microphysics(config):
     )
     micro_config = apply_microphysics_experiment_flags(
         micro_config, scheme,
+        kessler_variant=getattr(config, "kessler_variant", "escomp"),
         hard_sat_adjust_threshold=_hs_thr,
         hard_sat_max_heating_K=_hs_cap,
         homogeneous_ice_nucleation=_hom_nuc,
@@ -6043,6 +6057,9 @@ def _resolve_physics_parameterization(config, nlev: int):
         raise ValueError(
             "physics_parameterization='ml' requires turbulence='louis'",
         )
+    if getattr(config, "kessler_variant", "escomp") == "icon":
+        raise ValueError(
+            "physics_parameterization='ml' has no ICON Kessler model.")
     microphysics_scheme = getattr(config, 'microphysics', 'none')
     if microphysics_scheme not in ("none", "kessler", "sundqvist"):
         raise ValueError(
@@ -6335,6 +6352,8 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         )
     # The radiation scheme config the builder baked into radiation_fn.
     pipeline.radiation_config = radiation_config
+    from legoesm.core.tracers import N_INACT_SCHEMES
+    pipeline._needs_n_inact = config.microphysics in N_INACT_SCHEMES
     pipeline._cloud_scheme = getattr(config, 'cloud_scheme', 'none')
     # CLUBB sub-grid cloud fraction -> radiation (marine-Sc albedo lever).  Route
     # diagnostic CLUBB's PDF cloud fraction (carried out of physics_step_no_rad on

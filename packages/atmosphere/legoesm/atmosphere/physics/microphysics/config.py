@@ -32,6 +32,8 @@ from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
 from legoesm.atmosphere.physics.microphysics.fast_sbm.config import FastSBMConfig
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import IconAesGraupelConfig
+from legoesm.atmosphere.physics.microphysics.icon_cloudice import IconCloudiceConfig
+from legoesm.atmosphere.physics.microphysics.icon_cloudice2mom import IconCloudice2momConfig
 from legoesm.atmosphere.physics.microphysics.icon_graupel import IconGraupelConfig
 from legoesm.atmosphere.physics.microphysics.ifs_cloudsc import IFSCloudscConfig
 from legoesm.atmosphere.physics.microphysics.sdm.config import SDMConfig
@@ -131,13 +133,10 @@ HARD_SAT_GUARD_EXEMPT = {
         "resolved spectrum and break the WRF FSBM-2 oracle match."
     ),
     "kessler": (
-        "Kessler is the faithful port of ESCOMP atmos_phys0_31_000 "
-        "kessler_run (user decision 2026-10-19: the scheme named Kessler must "
-        "BE the oracle). The oracle has no hard-adjustment guard: its own "
-        "Durran-Klemp (1983) adjustment max(prod, -q_c) removes the full "
-        "linearised supersaturation in every CFL subcycle. KesslerConfig keeps "
-        "the three guard fields only so an old deck fails loudly: "
-        "kessler.py::_require_oracle_defaults raises on any non-default value."
+        "Kessler offers ESCOMP kessler_run (default) and ICON 2026.10 "
+        "kessler_run (variant='icon'). ESCOMP does saturation adjustment inside "
+        "its CFL subcycles. The ICON variant wraps the rain kernel in the "
+        "repository GSAM saturation adjustment."
     ),
     "ifs_cloudsc": (
         "Faithful OpenIFS 49r1 CLOUDSC port (oracle-matched, numerics "
@@ -181,6 +180,16 @@ HARD_SAT_GUARD_EXEMPT = {
         "no guard fields (user "
         "2026-12-15: the repo adjustment, no second one)."
     ),
+    "icon_cloudice": (
+        "icon_cloudice.py::icon_cloudice_microphysics applies the repository "
+        "saturation_adjustment_gsam before and after cloudice, with the same "
+        "5000 Pa gate caveat as icon_graupel."
+    ),
+    "icon_cloudice2mom": (
+        "icon_cloudice2mom.py::icon_cloudice2mom_microphysics applies the repository "
+        "saturation_adjustment_gsam before and after cloudice2mom, with the same "
+        "5000 Pa gate caveat as icon_graupel."
+    ),
     "icon_aes_graupel": (
         "icon_aes_graupel.py::icon_aes_graupel_microphysics calls "
         "saturation_adjustment_gsam after graupel_run, as ICON's cloud_mig runs "
@@ -201,6 +210,16 @@ __param_spec__ = {
     "KesslerConfig": {
         "scheme_key": "atm.micro.KesslerConfig",
         "excluded": {
+            "tune_mu_rain": "ICON tuning namelist; static coefficient initialization",
+            "tune_rain_n0_factor": "ICON tuning namelist; static coefficient initialization",
+            "qc0": "ICON driver input, unused by the reachable iautocon=1 arm",
+            "presence_width": "RULE 5 smoothing width (numerics)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics)",
+            "gsam_satadj_excess_sharpness": "GSAM smoothing sharpness (numerics)",
+            "gsam_satadj_qc_floor_sharpness": "GSAM smoothing sharpness (numerics)",
+            "gsam_satadj_p_min_width_pa": "GSAM smoothing width (numerics)",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "evaporation_coeff": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
             "rain_fall_speed": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
@@ -486,6 +505,22 @@ class KesslerConfig(NamedTuple):
     # spacing, which reports 1.4-33 % more surface rain than leaves the
     # column (fixture columns).  Static.
     conserving_sedimentation: bool = True
+
+    # ICON variant only. Defaults match the ICON one-moment ports.
+    variant: str = "escomp"
+    tune_mu_rain: float = 0.0
+    tune_rain_n0_factor: float = 1.0
+    itype_satpres: int = 1
+    qc0: float = 0.0
+    l_cv: bool = False
+    ldass_lhn: bool = False
+    presence_width: float = 1.0e-9
+    limiter_rel_width: float = 0.01
+    positive_part_rel_width: float = 0.01
+    comparison_rel_width: float = 0.01
+    gsam_satadj_excess_sharpness: float = 1.0e4
+    gsam_satadj_qc_floor_sharpness: float = 1.0e4
+    gsam_satadj_p_min_width_pa: float = 100.0
 
 
 class SundqvistConfig(NamedTuple):
@@ -1413,7 +1448,7 @@ class MicrophysicsConfig(NamedTuple):
     scheme : str
         Active scheme: "kessler", "sundqvist", "seifert_beheng",
         "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-        "ifs_cloudsc", "icon_graupel", "icon_aes_graupel", or "none".
+        "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel", or "none".
     kessler : KesslerConfig
     sundqvist : SundqvistConfig
     seifert_beheng : SeifertBehengConfig
@@ -1436,6 +1471,10 @@ class MicrophysicsConfig(NamedTuple):
     icon_graupel : IconGraupelConfig
         ICON NWP one-moment graupel (gscp_graupel, release-2026.10) between
         two repo saturation adjustments (icon_graupel_microphysics).
+    icon_cloudice : IconCloudiceConfig
+        ICON NWP one-moment cloud ice between two repository saturation adjustments.
+    icon_cloudice2mom : IconCloudice2momConfig
+        ICON dust-free NWP cloud ice with a prognostic ice number and activated nuclei.
     icon_aes_graupel : IconAesGraupelConfig
         ICON AES muphys one-moment graupel (mo_aes_graupel, release-2026.10)
         between two repo saturation adjustments, as ICON's cloud_mig
@@ -1454,12 +1493,15 @@ class MicrophysicsConfig(NamedTuple):
     ifs_cloudsc: IFSCloudscConfig = IFSCloudscConfig()
     icon_graupel: IconGraupelConfig = IconGraupelConfig()
     icon_aes_graupel: IconAesGraupelConfig = IconAesGraupelConfig()
+    icon_cloudice: IconCloudiceConfig = IconCloudiceConfig()
+    icon_cloudice2mom: IconCloudice2momConfig = IconCloudice2momConfig()
 
 
 def apply_microphysics_experiment_flags(
     scheme_config,
     scheme: str,
     *,
+    kessler_variant: str = "escomp",
     nc_from_aerosol: bool = False,
     subgrid_autoconversion: bool = False,
     hard_saturation_adjustment: bool = False,
@@ -1518,6 +1560,10 @@ def apply_microphysics_experiment_flags(
         unchanged when all switches are False).
     """
     fields = getattr(scheme_config, "_fields", ())
+    if kessler_variant != "escomp":
+        if scheme != "kessler":
+            raise ValueError("The Kessler variant requires microphysics='kessler'")
+        scheme_config = scheme_config._replace(variant=kessler_variant)
     if nc_from_aerosol:
         if "nc_from_aerosol" not in fields:
             raise ValueError(

@@ -85,16 +85,17 @@ from legoesm.atmosphere.idealized.rcemip_initial_conditions import (
     make_wing2018_qv_ref_fn, make_wing2018_theta_ref_fn,
 )
 from legoesm.atmosphere.physics.microphysics.config import (
-    MicrophysicsConfig,
+    KesslerConfig, MicrophysicsConfig,
 )
 from legoesm.atmosphere.physics.microphysics.integration import (
-    make_microphysics_physics,
+    make_microphysics_physics, min_tracer_slots,
 )
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.radiation.integration import (
     make_radiation_physics,
 )
 from legoesm.core.state import PlaneNonHydrostaticTendencies
+from legoesm.core.conservation import WATER_MASS_SPECIES
 from legoesm.grids.plane import create_plane_grid
 from legoesm.grids.vertical import (
     create_height_coordinate, create_stretched_height_coordinate,
@@ -140,6 +141,9 @@ SEC_PER_DAY = 86400.0
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--microphysics", default="kessler",
+                   choices=("kessler", "icon_cloudice", "icon_cloudice2mom"))
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--nx", type=int, default=132)
     p.add_argument("--ny", type=int, default=132)
     p.add_argument("--nlev", type=int, default=30)
@@ -459,7 +463,8 @@ def build_height_coord_and_state(args, grid):
     z = hc.z_full
     nlev = z.shape[0]
     qv_profile = qv_fn(z)
-    new_tracers = jnp.zeros((grid.ny, grid.nx, nlev, 3), dtype=jnp.float64)
+    n_tracers = min_tracer_slots(getattr(args, "microphysics", "kessler"))
+    new_tracers = jnp.zeros((grid.ny, grid.nx, nlev, n_tracers), dtype=jnp.float64)
     qv_3d = qv_profile[None, None, :] * jnp.ones(
         (grid.ny, grid.nx, nlev), dtype=jnp.float64,
     )
@@ -632,8 +637,12 @@ def build_fast_physics_fn(args, grid, hc, tm):
     """Per-step physics: surface flux + microphysics. Stiff sources
     that must respond to dycore evolution each step."""
     fns = [_surface_flux_physics_fn(grid, hc, tm)]
+    scheme = getattr(args, "microphysics", "kessler")
+    variant = getattr(args, "kessler_variant", "escomp")
+    if variant != "escomp" and scheme != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
     fns.append(make_microphysics_physics(
-        MicrophysicsConfig(scheme="kessler"),
+        MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant=variant)),
         model_type="plane", dt=args.dt / args.n_physics_substeps,
     ))
 
@@ -767,13 +776,13 @@ def save_snapshot_3d(out_dir, hr_idx, t_sim, state, hc):
     T_3d = np.asarray(temperature_3d_plane(state, hc), dtype=np.float32)
     # Total condensate = sum of the non-vapor tracer MASS slots (slot 0 is
     # q_v). For the warm-rain Kessler CRM these are q_c (slot 1) and q_r
-    # (slot 2); summing all slots >= 1 stays correct if more hydrometeor
-    # mass tracers are added. Clipped to >= 0 (advection can leave tiny
+    # (slot 2). The ice schemes can also carry number after the water mass
+    # slots. Clipped to >= 0 (advection can leave tiny
     # negatives without the mass fixer).
     n_tracers = state.tracers.data.shape[-1]
     if n_tracers > 1:
         cond_3d = np.asarray(
-            jnp.clip(state.tracers.data[..., 1:], 0.0).sum(axis=-1),
+            jnp.clip(state.tracers.data[..., 1:len(WATER_MASS_SPECIES)], 0.0).sum(axis=-1),
             dtype=np.float32,
         )
     else:
@@ -1160,12 +1169,15 @@ def main():
             tracers=state.tracers.replace(data=new_tr),
         )
 
+    water_slots = tuple(range(min(state.tracers.data.shape[-1], len(WATER_MASS_SPECIES))))
+    filter_slots = (0, 1, 2) if args.microphysics == "kessler" else None
+
     def physics_split(state, dt_outer, n_sub):
         dt_sub = dt_outer / n_sub
         for _ in range(n_sub):
             state = apply_physics_substep(state, dt_sub)
             state = apply_positive_filter_state(
-                state, tracer_slots_to_filter=(0, 1, 2), mode="clip",
+                state, tracer_slots_to_filter=filter_slots, mode="clip",
             )
         return state
     # owned_mask + target water mass.
@@ -1176,7 +1188,7 @@ def main():
             (layout.ny_local, layout.nx_local), dtype=jnp.float64,
         )
         target_water = compute_total_water_mass_plane_mpi(
-            state, hc, grid, layout, owned_mask,
+            state, hc, grid, layout, owned_mask, water_slot_indices=water_slots,
         )
     else:
         # Legacy rank-0-broadcast path: owned_mask is in GLOBAL coords
@@ -1187,7 +1199,8 @@ def main():
             layout.iy_start:layout.iy_end,
             layout.ix_start:layout.ix_end,
         ].set(1.0)
-        target_water = compute_total_water_mass_plane(state, hc, grid)
+        target_water = compute_total_water_mass_plane(
+            state, hc, grid, water_slot_indices=water_slots)
 
     total_t = args.days * SEC_PER_DAY
     total_steps = int(total_t / args.dt)
@@ -1235,7 +1248,7 @@ def main():
         log_f.write(
             f"# physics: "
             f"{'NO radiation' if args.no_radiation else 'gray radiation'}"
-            f" + Kessler microphysics + "
+            f" + {args.microphysics if args.microphysics != 'kessler' else 'Kessler'} microphysics + "
             f"Smagorinsky LES (cs={args.smag_cs})\n"
         )
         # iter-231 (Codex round-2 MEDIUM#1): the contract fingerprint
@@ -1320,7 +1333,7 @@ def main():
                 )
             state = physics_split(state, args.dt, args.n_physics_substeps)
             state = apply_positive_filter_state(
-                state, tracer_slots_to_filter=(0, 1, 2), mode="clip",
+                state, tracer_slots_to_filter=filter_slots, mode="clip",
             )
             state = remove_horizontal_mean_wind_plane_mpi(
                 state, layout, owned_mask,
@@ -1328,7 +1341,7 @@ def main():
             if not args.no_mass_fixer:
                 state = fix_moist_mass_plane_mpi(
                     state, hc, grid, layout, owned_mask,
-                    target_total_water=target_water,
+                    target_total_water=target_water, water_slot_indices=water_slots,
                 )
         else:
             # ----------------------------------------------------- #
@@ -1347,17 +1360,17 @@ def main():
                 )
             state = _broadcast_state(state, comm, root=0)
             state = apply_positive_filter_state(
-                state, tracer_slots_to_filter=(0, 1, 2), mode="clip",
+                state, tracer_slots_to_filter=filter_slots, mode="clip",
             )
             state = remove_horizontal_mean_wind_plane_mpi(
                 state, layout, owned_mask,
             )
             _ = compute_total_water_mass_plane_mpi(
-                state, hc, grid, layout, owned_mask,
+                state, hc, grid, layout, owned_mask, water_slot_indices=water_slots,
             )
             if not args.no_mass_fixer:
                 state = fix_moist_mass_plane(
-                    state, hc, grid, target_total_water=target_water,
+                    state, hc, grid, target_total_water=target_water, water_slot_indices=water_slots,
                 )
         t_sim = step * args.dt
         wall_elapsed = time.time() - wall_start

@@ -69,15 +69,18 @@ from legoesm.atmosphere.idealized.rcemip_initial_conditions import (
     wing2018_q_sfc,
     WING_Q_SFC_DEFAULT,
 )
-from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    MicrophysicsConfig, apply_microphysics_experiment_flags,
+)
 from legoesm.atmosphere.physics.microphysics.integration import (
-    make_microphysics_physics,
+    make_microphysics_physics, min_tracer_slots,
 )
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.radiation.integration import (
     make_radiation_physics,
 )
 from legoesm.core.field import Field
+from legoesm.core.tracers import N_INACT_SCHEMES
 from legoesm.core.state import PlaneNonHydrostaticTendencies
 from legoesm.grids.plane import create_plane_grid
 from legoesm.grids.vertical import (
@@ -1149,22 +1152,29 @@ def _build_radiation_config(
     )
 
 
+_PLANE_MICROPHYSICS = (
+    "kessler", "morrison", "sundqvist", "seifert_beheng", "thompson", "p3",
+    "sdm", "fast_sbm", "ml_emulator", "icon_cloudice",
+    "icon_cloudice2mom", "none",
+)
+
+
 def _build_microphysics_config(
     scheme: str, homogeneous_ice_nucleation: bool = False,
     hard_saturation_adjustment: bool = False,
     hard_sat_adjust_threshold: float | None = None,
     hard_sat_max_heating_K: float | None = None,
     saturation_sharpness: float | None = None,
+    *, kessler_variant: str = "escomp",
 ) -> MicrophysicsConfig | None:
+    if kessler_variant != "escomp" and scheme != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
     if scheme == "none":
         return None
-    valid = ("kessler", "morrison", "sundqvist",
-             "seifert_beheng", "thompson", "p3", "sdm", "fast_sbm",
-             "ml_emulator")
-    if scheme not in valid:
+    if scheme not in _PLANE_MICROPHYSICS:
         raise ValueError(
             f"Unknown --microphysics: {scheme!r}; "
-            f"choose from {valid + ('none',)}."
+            f"choose from {_PLANE_MICROPHYSICS}."
         )
     if scheme == "morrison":
         # The plane CRM validates against the gSAM oracle, so use the SAM
@@ -1230,15 +1240,15 @@ def _build_microphysics_config(
                 f"{', '.join(_set)} requires --hard-saturation-adjustment "
                 "(the override would be silently inert without it)."
             )
-        from legoesm.atmosphere.physics.microphysics.config import (
-            apply_microphysics_experiment_flags,
-        )
         cfg = cfg._replace(**{scheme: apply_microphysics_experiment_flags(
             getattr(cfg, scheme), scheme,
             hard_saturation_adjustment=hard_saturation_adjustment,
             hard_sat_adjust_threshold=hard_sat_adjust_threshold,
             hard_sat_max_heating_K=hard_sat_max_heating_K,
         )})
+    if kessler_variant != "escomp":
+        cfg = cfg._replace(kessler=apply_microphysics_experiment_flags(
+            cfg.kessler, scheme, kessler_variant=kessler_variant))
     return cfg
 
 
@@ -1601,6 +1611,8 @@ def microphysics_n_tracers(microphysics):
     elif microphysics in ("seifert_beheng", "p3", "thompson", "fast_sbm"):
         # fast_sbm (FSBM-2): q_v,q_c,q_r + N_c,N_r live, ice slots zero ⇒ 9.
         return 9
+    elif microphysics in ("icon_cloudice", *N_INACT_SCHEMES):
+        return min_tracer_slots(microphysics)
     else:
         return 3
 
@@ -1886,11 +1898,11 @@ def parse_args(argv=None):
                         "51.7deg, S_0=685 (~425); 'off' = latitude daily-mean "
                         "(legacy, full S_0).")
     p.add_argument("--microphysics",
-                   choices=["kessler", "morrison", "sundqvist",
-                            "seifert_beheng", "thompson", "p3", "sdm",
-                            "fast_sbm", "ml_emulator", "none"],
+                   choices=_PLANE_MICROPHYSICS,
                    default="kessler",
                    help="Microphysics scheme. 'none' skips the branch.")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
+                   help="Kessler backend used with --microphysics kessler.")
     # --- Hard (iterated) saturation-adjustment guard -----------------------
     # This is the RCE/CRM lane, where a super-saturated initial sounding is a
     # real configuration (a ~140 %-RH RCEMIP sounding produced a persistent
@@ -2242,7 +2254,8 @@ def main():
         hard_saturation_adjustment=args.hard_saturation_adjustment,
         hard_sat_adjust_threshold=args.hard_sat_adjust_threshold,
         hard_sat_max_heating_K=args.hard_sat_max_heating_k,
-        saturation_sharpness=args.saturation_sharpness)
+        saturation_sharpness=args.saturation_sharpness,
+        kessler_variant=args.kessler_variant)
     if args.no_physics:
         physics_fn = None
         rad_physics_fn = None
@@ -2345,7 +2358,9 @@ def main():
                 _rpath, state, reset_condensate=args.restart_reset_condensate,
                 seed_numbers=args.restart_seed_numbers, hc=hc,
                 auto_reset_condensate=args.restart_auto_reset_condensate,
-                microphysics=args.microphysics)
+                microphysics=args.microphysics,
+                has_snow_number=n_tracers == 11,
+                has_n_inact=args.microphysics in N_INACT_SCHEMES)
             print(f"  RESTART from {_rpath} at step {_start_step} "
                   f"(t={_t0:.0f}s, day {_t0/86400:.2f})")
     if args.vortex_seed_vmax > 0.0:
@@ -2684,7 +2699,8 @@ def main():
         if _ckpt_every and (i + 1) % _ckpt_every == 0:
             rce_checkpoint.save(args.output / "checkpoints", i + 1,
                                 (i + 1) * args.dt, state,
-                                microphysics=args.microphysics)
+                                microphysics=args.microphysics,
+                                has_n_inact=args.microphysics in N_INACT_SCHEMES)
             print(f"  [checkpoint @ step {i+1}, day {(i+1)*args.dt/86400:.2f}]",
                   flush=True)
 

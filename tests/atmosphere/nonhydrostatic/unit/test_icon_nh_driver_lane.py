@@ -809,11 +809,12 @@ def test_rainy_next_to_dry_columns_keeps_the_ke_heat_bounded(tmp_path):
     assert np.isfinite(np.asarray(new.theta_v)).all()
 
 
-def test_rainy_driver_step_reaches_the_sedimentation_coupling(tmp_path):
+@pytest.mark.parametrize("variant", ["escomp", "icon"])
+def test_rainy_driver_step_reaches_the_sedimentation_coupling(tmp_path, variant):
     """Production path: a rainy moist driver state stepped through the
     driver's physics; the Kessler face fluxes arrive at the lane's
     sedimentation coupling (non-zero, through combined physics)."""
-    drv = _driver(tmp_path, microphysics="kessler", days=2 * DT / 86400.0)
+    drv = _driver(tmp_path, microphysics="kessler", kessler_variant=variant, days=2 * DT / 86400.0)
     col = drv.model
     seen = []
     orig = col.apply_with_sedimentation
@@ -829,6 +830,12 @@ def test_rainy_driver_step_reaches_the_sedimentation_coupling(tmp_path):
                                        "q_r": view.tracers["q_r"].replace(data=q_r)})
     assert drv.run() == "COMPLETED"
     assert seen and max(seen) > 1e-5, seen
+
+
+@pytest.mark.parametrize("scheme", ["icon_cloudice", "icon_cloudice2mom"])
+def test_icon_nh_refuses_cloudice_without_sedimentation_flux(tmp_path, scheme):
+    with pytest.raises((ValueError, NotImplementedError), match="sedimentation flux"):
+        _driver(tmp_path, microphysics=scheme)
 
 
 def test_dropped_sedimentation_flux_is_caught(tmp_path):

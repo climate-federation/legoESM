@@ -23,6 +23,13 @@ import jax.numpy as jnp
 from legoesm.core.precision import get_policy
 
 
+# Schemes sharing ICON's advected activated ice-nuclei inventory.
+N_INACT_SCHEMES = frozenset({"icon_cloudice2mom"})
+N_INACT_TRACER = "n_inact"
+# Slot after the nine standard tracers in the packed cloudice2mom layout.
+N_INACT_PACKED_SLOT = 9
+
+
 class TracerInfo(NamedTuple):
     """Metadata for a single tracer species."""
     name: str
@@ -30,6 +37,9 @@ class TracerInfo(NamedTuple):
     positive_definite: bool = True
     transported: bool = True
     long_name: str = ""
+
+
+N_INACT_INFO = TracerInfo(N_INACT_TRACER, "1/kg", True, True, "activated ice nuclei")
 
 
 class TracerRegistry(NamedTuple):

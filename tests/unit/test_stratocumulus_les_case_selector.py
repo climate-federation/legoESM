@@ -278,3 +278,19 @@ def test_first_budget_window_closes(drv, monkeypatch, tmp_path):
             delta = np.asarray(frames[i + 1]) - np.asarray(frames[i])
             np.testing.assert_allclose(b["tendency"].sum(0) * span, delta,
                                        rtol=0, atol=2e-13)
+
+
+@pytest.mark.parametrize("module_name", ["run_bomex_les", "run_dycoms_les"])
+@pytest.mark.parametrize("flags", [
+    ["--microphysics", "kessler", "--kessler-variant", "icon"],
+    ["--microphysics", "icon_cloudice"],
+    ["--microphysics", "icon_cloudice2mom"],
+])
+def test_lagrangian_refuses_eulerian_icon_selection(module_name, flags, tmp_path, monkeypatch):
+    from importlib import import_module
+
+    driver = import_module(f"scripts.run.{module_name}")
+    monkeypatch.setattr(sys, "argv", [module_name, "--lagrangian-sdm",
+                                      "--output", str(tmp_path), *flags])
+    with pytest.raises(ValueError, match="lagrangian-sdm replaces the Eulerian ICON"):
+        driver.main()

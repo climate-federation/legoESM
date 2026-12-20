@@ -26,6 +26,13 @@ c_vd = c_pd - R_d               # Specific heat at constant volume [J/(kg*K)] = 
 kappa = R_d / c_pd              # Poisson constant R_d/c_pd (~0.2857)
 p_ref = 1.0e5                   # Reference pressure [Pa] (1000 hPa)
 p_atm_std = 101325.0            # Standard atmosphere [Pa] (1013.25 hPa)
+# ICON 2026.10 mo_physical_constants (gscp_ice).
+k_B_icon = 1.3806504e-23        # [J/K]
+# ICON gscp_ice homogeneous-nucleation inputs, noflag REAL(4) promoted to wp.
+rho_ice_icon_nucleation = 900.0  # [kg/m^3]
+M_water_icon_nucleation = float.fromhex("0x1.2729900000000p-6")  # [kg/mol]
+M_dry_icon_nucleation = float.fromhex("0x1.da7b0c0000000p-6")    # [kg/mol]
+
 # ICON reference atmosphere (mo_vertical_grid / icon4py constants.py):
 # T(z) = (T0 - dT) + dT exp(-z/H), surface pressure p_atm_std.
 icon_ref_t0sl_bg = 288.15       # Sea-level temperature of the ICON reference state [K]

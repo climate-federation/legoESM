@@ -13,15 +13,20 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.tracers import N_INACT_PACKED_SLOT, N_INACT_TRACER
+
 _FIELDS = ("u", "v", "w", "theta_prime", "rho_prime", "phis", "tracers")
+_NUCLEI_SLOT_STAMP = f"tracer_slot_{N_INACT_PACKED_SLOT}"
 
 
 def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
-         microphysics: str | None = None) -> Path:
+         has_n_inact: bool, microphysics: str | None = None) -> Path:
     """Write ``ckpt_<step>.npz`` (and prune to the most recent ``keep_last``)."""
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     arrays = {f: np.asarray(getattr(state, f).data) for f in _FIELDS}
+    if has_n_inact:
+        arrays[_NUCLEI_SLOT_STAMP] = N_INACT_TRACER
     path = ckpt_dir / f"ckpt_{step:09d}.npz"
     if microphysics is not None:
         arrays["microphysics"] = np.asarray(microphysics)
@@ -101,8 +106,9 @@ def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep):
 
 
 def load(path, state, reset_condensate: bool = False,
-         seed_numbers: bool = False, hc=None, *,
-         auto_reset_condensate: bool = False, microphysics: str | None = None):
+         seed_numbers: bool = False, hc=None, *, has_snow_number: bool,
+         auto_reset_condensate: bool = False, microphysics: str | None = None,
+         has_n_inact: bool = False):
     """Restore arrays from ``path`` onto ``state`` (a freshly-built template of the
     SAME shapes/dtype). Returns ``(state, step, t_s)``.
 
@@ -112,6 +118,9 @@ def load(path, state, reset_condensate: bool = False,
     legacy checkpoints without identity. Explicit ``reset_condensate`` always
     resets, even with matching identity. The driver stamps the actual scheme
     into each new checkpoint; slot count alone does not establish identity.
+    Slot 9 is restored as activated nuclei only when the file and template
+    both identify it as such via the slot stamp and ``has_n_inact``.
+    ``has_snow_number`` identifies templates that carry snow number in slot 9.
 
     Condensate is never deleted: whatever this loader does not carry over
     (``reset_condensate``, or checkpoint slots beyond the template's) is
@@ -153,7 +162,7 @@ def load(path, state, reset_condensate: bool = False,
             # 3-slot kessler checkpoint -> 9/11-slot morrison/thompson/p3 state).
             # The slot layout is FIXED and prefix-aligned:
             #   [0]=q_v, [1]=q_c, [2]=q_r, [3]=q_i, [4]=q_s, [5]=q_g,
-            #   [6]=N_c, [7]=N_r, [8]=N_i, [9]=N_s, [10]=N_g.
+            #   [6]=N_c, [7]=N_r, [8]=N_i, [9]=N_s or n_inact, [10]=N_g.
             # (P3 REUSES slots [4]/[5] as q_rim/B_rim and [3]=q_i, [8]=N_i —
             # the indices are fixed, the physical meaning of 4/5 is scheme-
             # specific. Restarting a P3 checkpoint under a non-P3 scheme, or
@@ -166,6 +175,20 @@ def load(path, state, reset_condensate: bool = False,
             ckpt_tr = jnp.asarray(d[f], dtype=dtype)
             tmpl = getattr(state, f).data
             n_tmpl = tmpl.shape[-1]
+            # Slot 9 is scheme-specific. The stamp prevents snow number from
+            # becoming activated nuclei (and vice versa) on cross-scheme loads.
+            saved_nuclei = str(d.get(_NUCLEI_SLOT_STAMP, "")) == N_INACT_TRACER
+            if has_n_inact != saved_nuclei:
+                ckpt_tr = ckpt_tr[..., :N_INACT_PACKED_SLOT]
+                if (not reset_condensate and not has_n_inact
+                        and has_snow_number and ckpt_tr.shape[-1] > 4
+                        and jnp.any(ckpt_tr[..., 4] != 0)):
+                    raise ValueError(
+                        "rce_checkpoint.load: the slot 9 mismatch would keep "
+                        "snow mass with no snow number. Pass "
+                        "--restart-reset-condensate to return condensate to vapour.")
+            if has_n_inact:
+                tmpl = tmpl.at[..., N_INACT_PACKED_SLOT].set(0)
             # reset: keep only q_v (slot 0). Either way, condensate MASS in a
             # slot not carried over goes back to vapour with its latent heat.
             n_keep = 1 if reset_condensate else min(ckpt_tr.shape[-1], n_tmpl)

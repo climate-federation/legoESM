@@ -2537,6 +2537,33 @@ def test_config_yaml_builds_and_validates_strict(cfg_file, tmp_path):
         cfg.validate_strict()
 
 
+@pytest.mark.parametrize("scheme", ("icon_cloudice", "icon_cloudice2mom"))
+def test_icon_cloudice_deck_and_cli(scheme):
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from scripts.run.run_amip import _resolve_land_model
+
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--microphysics", scheme,
+            "--grid-type", "mpas", "--discretization", "mpas"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser, argv))
+    cfg.validate_strict()
+    assert cfg.microphysics == scheme
+
+    deck = _repo_root() / "config" / "icon_port" / f"amip_{scheme}.yaml"
+    rows = load_yaml_config(str(deck), parser)
+    base = load_yaml_config(str(_repo_root() / "config" / "amip" / "amip_ifs49r1.yaml"), parser)
+    assert rows == dict(base, microphysics=scheme, clouds="sundqvist",
+                        bechtold_use_ifs_ascent=False)
+    parser.set_defaults(**rows, _config_keys=frozenset(rows))
+    argv = _AMIP_DUMMY_PATHS + ["--clm-surfdata-path", "/dummy/surfdata.nc",
+                               "--land-mask-file", "/dummy/lsm.nc"]
+    args = parser.parse_args(argv)
+    _resolve_land_model(args, parser, argv)
+    cfg = build_config_from_args(_postprocess_args(args, parser, argv))
+    cfg.validate_strict()
+    assert cfg.microphysics == scheme
+
+
 def test_amip_sota_config_builds_valid_experiment_config():
     """config/amip/amip_sota.yaml (SOTA: multilayer land + conv-cloud-off)
     builds a valid ExperimentConfig — the SOTA knobs are consistent (e.g.
@@ -4626,7 +4653,7 @@ def test_hard_saturation_adjustment_requires_a_guarded_scheme():
     assert set(HARD_SAT_GUARD_EXEMPT) == {"sdm", "fast_sbm", "none", "kessler",
                                           "seifert_beheng", "thompson",
                                           "ifs_cloudsc", "sundqvist",
-                                          "icon_graupel", "icon_aes_graupel"}
+                                          "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"}
     for micro in sorted(HARD_SAT_GUARD_EXEMPT):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args([
             "--dataset", "analytical", "--microphysics", micro,
@@ -7401,6 +7428,45 @@ def test_minor_halogen_flags_reach_rrtmgp():
     assert rad([]) == (240.0, 75.0, 85.0, 220.0, 500.0)
     assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025", "--cf4-pptv", "34.05",
                 "--cfc11-pptv", "1.5", "--cfc12-pptv", "3"]) == (0.0, 0.025, 34.05, 1.5, 3.0)
+
+
+def test_icon_kessler_deck_and_cli():
+    from legoesm.driver.physics_pipeline import _resolve_microphysics
+    from legoesm.driver.model_driver import _spectral_micro_config
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from scripts.run.run_amip import _resolve_land_model
+
+    parser = build_arg_parser()
+    assert parser.get_default("kessler_variant") == "escomp"
+    argv = ["--dataset", "analytical", "--microphysics", "kessler",
+            "--kessler-variant", "icon", "--grid-type", "mpas", "--discretization", "mpas"]
+    by_cli = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser, argv))
+    by_cli.validate_strict()
+    assert (by_cli.microphysics, by_cli.kessler_variant) == ("kessler", "icon")
+    assert _spectral_micro_config(by_cli).kessler.variant == "icon"
+
+    root = _repo_root() / "config" / "icon_port"
+    rows = load_yaml_config(str(root / "amip_icon_kessler.yaml"), parser)
+    stage1 = load_yaml_config(str(root / "amip_icon_cloudice.yaml"), parser)
+    assert rows == dict(stage1, microphysics="kessler", kessler_variant="icon")
+    parser.set_defaults(**rows, _config_keys=frozenset(rows))
+    argv = _AMIP_DUMMY_PATHS + ["--clm-surfdata-path", "/dummy/surfdata.nc",
+                               "--land-mask-file", "/dummy/lsm.nc"]
+    args = parser.parse_args(argv)
+    _resolve_land_model(args, parser, argv)
+    by_deck = build_config_from_args(_postprocess_args(args, parser, argv))
+    by_deck.validate_strict()
+    kernel, cfg = _resolve_microphysics(by_deck)
+    assert by_deck.microphysics == "kessler"
+    assert cfg.variant == "icon"
+    assert kernel.__name__ == "kessler_microphysics"
+
+    argv += ["--kessler-variant", "escomp"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser, argv))
+    assert _resolve_microphysics(cfg)[1].variant == "escomp"
+
+    with pytest.raises(ValueError, match="requires microphysics='kessler'"):
+        by_deck._replace(microphysics="sundqvist").validate_strict()
 
 
 def test_amip_main_requires_explicit_initial_state(monkeypatch, tmp_path, capsys):

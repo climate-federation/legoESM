@@ -294,6 +294,13 @@ def reconstruct_spectral_state_from_npz(d, *, template: SpectralHydrostaticState
 
     tracers = None
     names = [_name(n) for n in d["tracer_names"]] if "tracer_names" in keys else None
+    from legoesm.core.tracers import N_INACT_TRACER
+    has_nuclei_leaf = f"trc_{N_INACT_TRACER}" in keys
+    if (N_INACT_TRACER in (names or ())) != has_nuclei_leaf:
+        raise ValueError(
+            f"spectral checkpoint {N_INACT_TRACER} leaf and tracer_names disagree.")
+    default_nuclei = (template is not None and template.tracers is not None
+                      and N_INACT_TRACER in template.tracers and not has_nuclei_leaf)
     if names is not None:
         if template is not None:
             if template.tracers is None:
@@ -301,7 +308,10 @@ def reconstruct_spectral_state_from_npz(d, *, template: SpectralHydrostaticState
                     f"spectral checkpoint carries tracers {names} but the configured "
                     "run has none — refusing to silently drop water."
                 )
-            if set(names) != set(template.tracers):
+            expected = set(template.tracers)
+            if default_nuclei:
+                expected.remove(N_INACT_TRACER)
+            if set(names) != expected:
                 raise ValueError(
                     f"spectral checkpoint tracers {sorted(names)} != configured "
                     f"{sorted(template.tracers)} — refusing to add/drop a tracer "
@@ -321,6 +331,9 @@ def reconstruct_spectral_state_from_npz(d, *, template: SpectralHydrostaticState
                 tracers[k] = cur_t.replace(data=arr)
             else:
                 tracers[k] = Field(arr)
+        if default_nuclei:
+            tracer = template.tracers[N_INACT_TRACER]
+            tracers[N_INACT_TRACER] = tracer.replace(data=jnp.zeros_like(tracer.data))
     elif template is not None and template.tracers is not None:
         # The checkpoint carries NO tracers but the configured run is moist — a
         # bit-exact spectral save always writes tracer_names for a moist run, so

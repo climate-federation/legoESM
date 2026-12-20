@@ -44,6 +44,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
+from legoesm.core.tracers import N_INACT_TRACER
 from legoesm.core.state import (
     HydrostaticTendencies,
     NonHydrostaticTendencies,
@@ -125,7 +126,7 @@ class PhysicsConfig(NamedTuple):
     microphysics : MicrophysicsConfig
         Microphysics configuration (schemes: "kessler", "sundqvist",
         "seifert_beheng", "morrison", "thompson", "p3", "sdm",
-        "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_aes_graupel",
+        "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
         "none").
     gravity_wave_drag : GravityWaveDragConfig
         Gravity wave drag configuration (schemes: "rayleigh", "lindzen",
@@ -1544,7 +1545,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if combined_tracer_tends:
             tracer_tends_out = {
                 k: Field(data=v, name=f"d{k}_dt_phys",
-                         dims=first.dT_dt.dims, units="kg/kg/s")
+                         dims=first.dT_dt.dims,
+                         units="1/(kg s)" if k == N_INACT_TRACER else "kg/kg/s")
                 for k, v in combined_tracer_tends.items()
             }
         combined_dv_dt = None
