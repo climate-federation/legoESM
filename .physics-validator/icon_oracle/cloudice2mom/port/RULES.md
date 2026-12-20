@@ -215,3 +215,14 @@ job 11872043). The failure did not reproduce, and its cause is unknown.
 Open follow-up: a cloudice2mom checkpoint loaded into a snow-number scheme with
 reset off leaves q_s at slot 4 with N_s zero. Neither the parent code nor the
 merge guards this.
+
+### Follow-up fixed (coordinator 2026-12-20: this PR's defect)
+A slot-9 stamp mismatch that would keep snow mass (slot 4) with no snow number
+now raises unless `reset_condensate` is set. Votes: Q1 raise (a) vs silent
+reset (b): codex a, GLM a, Claude a. Q2 `seed_numbers` exempts? (i) no, it seeds
+only N_r; (ii) yes, plus N_s seeding: codex i, GLM i, Claude i. Non-vacuity: the
+new test fails on the reverted loader with `DID NOT RAISE <class 'ValueError'>`.
+
+Spectral stage-5 flake: `test_icon_cloudice2mom_tracer.py` under -n 4 at
+184f4e7466 passed 5/5 (17 passed each, job 11872047). Recorded as one
+unexplained flake in the full pinned job 11871497.

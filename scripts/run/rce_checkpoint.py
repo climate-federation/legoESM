@@ -173,14 +173,21 @@ def load(path, state, reset_condensate: bool = False,
             # vapour (with its latent heat) and trailing NUMBER slots dropped.
             ckpt_tr = jnp.asarray(d[f], dtype=dtype)
             tmpl = getattr(state, f).data
+            n_tmpl = tmpl.shape[-1]
             # Slot 9 is scheme-specific. The stamp prevents snow number from
             # becoming activated nuclei (and vice versa) on cross-scheme loads.
             saved_nuclei = str(d.get(_NUCLEI_SLOT_STAMP, "")) == N_INACT_TRACER
             if has_n_inact != saved_nuclei:
                 ckpt_tr = ckpt_tr[..., :N_INACT_PACKED_SLOT]
+                if (not reset_condensate and not has_n_inact
+                        and n_tmpl > N_INACT_PACKED_SLOT and ckpt_tr.shape[-1] > 4
+                        and jnp.any(ckpt_tr[..., 4] != 0)):
+                    raise ValueError(
+                        "rce_checkpoint.load: the slot 9 mismatch would keep "
+                        "snow mass with no snow number. Pass "
+                        "--restart-reset-condensate to return condensate to vapour.")
             if has_n_inact:
                 tmpl = tmpl.at[..., N_INACT_PACKED_SLOT].set(0)
-            n_tmpl = tmpl.shape[-1]
             # reset: keep only q_v (slot 0). Either way, condensate MASS in a
             # slot not carried over goes back to vapour with its latent heat.
             n_keep = 1 if reset_condensate else min(ckpt_tr.shape[-1], n_tmpl)

@@ -139,6 +139,23 @@ def test_single_to_double_moment_seed_numbers_keeps_mass(tmp_path):
                                rtol=RTOL)
 
 
+def test_slot_9_mismatch_with_snow_requires_condensate_reset(tmp_path):
+    import rce_checkpoint
+    src, hc = _state(11)
+    src = _cloudy(src)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=True)
+    tmpl, _ = _state(11)
+    for seed_numbers in (False, True):
+        with pytest.raises(ValueError, match="snow mass with no snow number.*"
+                           "--restart-reset-condensate"):
+            rce_checkpoint.load(path, tmpl, hc=hc, has_n_inact=False,
+                                seed_numbers=seed_numbers)
+    out, _, _ = rce_checkpoint.load(path, tmpl, hc=hc, has_n_inact=False,
+                                   reset_condensate=True)
+    assert np.all(np.asarray(out.tracers.data[..., 1:]) == 0)
+    _assert_closes(src, out, hc)
+
+
 def test_dropping_condensate_without_hc_raises(tmp_path):
     import rce_checkpoint
     src, _ = _state(11)
