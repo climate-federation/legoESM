@@ -275,3 +275,10 @@ surface response from the current boundary state. [`config.py:4841`](../../../pa
   columns because the writer does not gather or scatter those arrays.
   [`model_driver.py:9367`](../../../packages/coupler/legoesm/driver/model_driver.py#L9367),
   [`model_driver.py:10768`](../../../packages/coupler/legoesm/driver/model_driver.py#L10768).
+
+## Main issues seen
+
+`test_turbulence_lists_cover_every_resolvable_scheme` fails on main at
+`050c8a21bd` because the CLI offers `ifs_vdf` and the test's
+`_TURBULENCE_SCHEMES` list lacks it. This branch leaves that pre-existing main
+issue open. On 2026-12-20, this branch added `icon_vdiff` to the list.
