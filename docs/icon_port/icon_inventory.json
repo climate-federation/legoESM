@@ -72,64 +72,65 @@
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 168,
     "name": "make_normalized",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": false,
+    "note": "R14 CPU identity used for both source entries. OpenACC body uncovered."
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 179,
     "name": "make_normalized",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 190,
     "name": "cloudice2mom",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1781,
     "name": "het_icenuc_inas_depo",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1813,
     "name": "effi2mom",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1833,
     "name": "estick",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
     "line": 1857,
     "name": "vice2mom",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_kessler.f90",
@@ -281,10 +282,10 @@
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 477,
     "name": "cloudice2mom_run",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
    },
    {
     "file": "src/atm_phy_schemes/mo_satad.f90",

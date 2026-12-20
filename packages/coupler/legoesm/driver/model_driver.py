@@ -29,6 +29,8 @@ from legoesm.core.conservation import (
     conservative_positive_clip,
 )
 from legoesm.core.tracers import (
+    N_INACT_SCHEMES,
+    N_INACT_TRACER,
     TracerRegistry,
     init_tracers,
 )
@@ -4910,7 +4912,7 @@ class ModelDriver:
                 from legoesm.core.field import Field
                 self.state = self.state._replace(tracers={
                     k: Field(data=v, name=k, dims=("nCells", "nlev"),
-                             units="kg/kg")
+                             units="1/kg" if k == N_INACT_TRACER else "kg/kg")
                     for k, v in self.tracers.items()
                 })
                 logger.info(
@@ -10061,6 +10063,9 @@ class ModelDriver:
             # in the view built above)
             if "tracer_names" in d and self._column_model() is None:
                 _names = [str(n) for n in d["tracer_names"]]
+                if (self.config.microphysics not in N_INACT_SCHEMES
+                        or f"trc_{N_INACT_TRACER}" not in d.files):
+                    _names = [n for n in _names if n != N_INACT_TRACER]
                 _validate_number_convention(d, _names)
                 self.state = self.state._replace(tracers={
                     _k: Field(
@@ -10068,11 +10073,18 @@ class ModelDriver:
                                   jnp.asarray(d[f"trc_{_k}"]), part, "cell")
                               if _mpi else jnp.asarray(d[f"trc_{_k}"])),
                         name=_k, dims=("nCells", "nlev"),
-                        units=("1/kg" if _k in ("N_c", "N_r", "N_i", "N_s")
+                        units=("1/kg" if _k in ("N_c", "N_r", "N_i", "N_s", N_INACT_TRACER)
                                else "1" if _k == "cloud_fraction_ifs"
                                else "kg/kg"))
                     for _k in _names
                 })
+            if (self._column_model() is None and self.config.microphysics in N_INACT_SCHEMES
+                    and N_INACT_TRACER not in (self.state.tracers or {})):
+                self.state = self.state._replace(tracers={
+                    **(self.state.tracers or {}),
+                    N_INACT_TRACER: Field(
+                        data=jnp.zeros_like(self.state.T.data), name=N_INACT_TRACER,
+                        dims=("nCells", "nlev"), units="1/kg")})
             # Multilayer (Richards) land columns (MPAS port): stage the
             # ``land_ml_<field>`` arrays into carry_aux and reuse the shared
             # fail-loud restore (#730 exact-field-set contract).  Under MPI the

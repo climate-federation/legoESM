@@ -176,6 +176,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import math
+from operator import truediv
 from typing import NamedTuple
 
 import jax
@@ -406,9 +407,9 @@ def icon_1mom_coefficients(config, *, igscp: int, include_getters: bool = True) 
     per-call constants of the NWP one-moment kernels, as Python
     floats in the Fortran operation order (runtime EXP/GAMMA/** via glibc)."""
     if config.itype_satpres not in _SATPRES:
-        raise ValueError(f"Unknown itype_satpres {config.itype_satpres!r} for the ICON graupel "
-                         "scheme: ICON allows 1 (DWD) or 2 (IFS)")
-    if igscp not in (1, 2):
+        raise ValueError(f"Unknown itype_satpres {config.itype_satpres!r} for ICON NWP microphysics "
+                         "(1 for DWD or 2 for IFS)")
+    if igscp not in (1, 2, 3):
         raise ValueError(f"Unknown ICON one-moment coefficient scheme {igscp!r}")
     variable_rain = igscp == 2 and config.lvariable_rain_n0
     exp, log, pw, gam = _LIBM.exp, _LIBM.log, _LIBM.pow, _LIBM.tgamma
@@ -467,6 +468,8 @@ def icon_1mom_coefficients(config, *, igscp: int, include_getters: bool = True) 
                  zams_gr=_ZAMS_GR, ztmix=_ZTMIX, zcnue=_ZCNUE, isnow_n0temp=2.0,
                  zxiconv=_ZAMI * _powi3(getattr(config, "tune_dice_conv", _ICON_DICE_CONV)),
                  zxidrift=_ZAMI * pw(_ICON_DICE_DRIFT, 3.0))
+    if igscp == 3:
+        c.update(cp_d=_CPD, r_d=_ICON_RD, zxstar=_ZXSTAR, x1o3=1.0 / 3.0, n0s_lo_fac=1.0)
     if variable_rain:   # the mode as dict STRUCTURE: checkable under jit (vote V10)
         c["rain_n0_variable"] = 1.0
     return c
@@ -599,7 +602,7 @@ def icon_latent_heats(c, tg, variable):
     return zlhv, zlhs
 
 
-def icon_snow_sedimentation(exp, sw, c, tg, rhog, qsg, zqsk, llqs, zrho1o2, last):
+def icon_snow_sedimentation(exp, sw, c, tg, rhog, qsg, zqsk, llqs, zrho1o2, last, *, divide=truediv):
     """Field et al. snow PSD and its sedimentation flux at the layer entrance."""
     t0, w, zero = c["t0"], _w, jnp.zeros_like(tg)
     wt = sw.w["temperature_width_K"]
@@ -613,7 +616,7 @@ def icon_snow_sedimentation(exp, sw, c, tg, rhog, qsg, zqsk, llqs, zrho1o2, last
     m2s = sw.safe(qsg * rhog / c["zams"], llqs)
     m3s = alf * exp(bet * _log(m2s))
     hlp = c["zn0s1"] * exp(c["zn0s2"] * ztc)
-    zn0s = c["n0s_fac"] * m2s * _powi3(m2s / m3s)
+    zn0s = c["n0s_fac"] * m2s * _powi3(divide(m2s, m3s))
     zn0s = sw.max(zn0s, c["n0s_lo_fac"] * hlp)
     zn0s = sw.min(zn0s, c["n0s_hi_fac"] * hlp)
     zn0s = sw.min(zn0s, c["n0s_max"])
@@ -632,6 +635,15 @@ def icon_snow_sedimentation(exp, sw, c, tg, rhog, qsg, zqsk, llqs, zrho1o2, last
 def icon_first_fall_speed(sw, pres, cv, local):
     """Initialize the carried fall speed where a species first appears."""
     return _w(_and(pres, sw.le("comparison_rel_width", cv == 0.0, cv, jnp.abs(local))), local, cv)
+
+
+def icon_rain_sedimentation(exp, sw, c, zqrk, llqr, zrho1o2, last, carried_speed):
+    """Rain predictor shared by both ICON cloud-ice kernels."""
+    local_speed = c["zvz0r0"] * exp(c["zvzxp"] * jnp.log(sw.safe(zqrk, llqr))) * zrho1o2
+    local_speed = _w(last, sw.max(local_speed, c["v_sedi_rain_min"]), local_speed)
+    mass_flux = _w(llqr, zqrk * local_speed, jnp.zeros_like(zqrk))
+    carried = icon_first_fall_speed(sw, llqr, carried_speed, local_speed * c["zvzxp_ln1o2"])
+    return mass_flux, carried
 
 
 def icon_warm_rain(exp, sw, c, qcg, qrg, qnc, sb):

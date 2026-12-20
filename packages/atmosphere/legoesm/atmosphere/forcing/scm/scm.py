@@ -49,7 +49,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.tracers import make_full_moisture_registry
+from legoesm.core.tracers import N_INACT_INFO, N_INACT_SCHEMES, make_full_moisture_registry
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState, HydrostaticTendencies
 from legoesm.core.column_stepping import (
@@ -1014,6 +1014,11 @@ class SingleColumnModel:
             ``time_integrator="forward_euler"`` and does not affect the
             plane/CRM path.
         """
+        ice_nuclei = physics_config.microphysics.scheme in N_INACT_SCHEMES
+        if ice_nuclei and (forcing is None or forcing.subsidence_w is None):
+            raise ValueError(
+                f"{physics_config.microphysics.scheme!r} on the SCM requires "
+                "a resolved w profile via SCMForcing.subsidence_w.")
         microphysics_substeps = _validate_microphysics_substeps(
             microphysics_substeps,
         )
@@ -1064,6 +1069,8 @@ class SingleColumnModel:
         if physics_config.microphysics.scheme != "none":
             scheme_name = physics_config.microphysics.scheme
             registry = make_full_moisture_registry()
+            if ice_nuclei:
+                registry = registry._replace(tracers=registry.tracers + (N_INACT_INFO,))
             units = {t.name: t.units for t in registry.tracers}
             mass_names = tuple(t.name for t in registry.tracers
                                if t.units == "kg/kg")

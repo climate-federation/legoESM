@@ -669,7 +669,7 @@ class OutputConfig(NamedTuple):
 VALID_MICROPHYSICS = (
     "none", "kessler", "sundqvist", "seifert_beheng",
     "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-    "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_aes_graupel",
+    "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
 )
 
 _CLUBB_LITE_WARNED = False  # one stand-in warning per process
@@ -2725,6 +2725,14 @@ class ExperimentConfig(NamedTuple):
                     "advects its cloud_fraction_ifs tracer; the compiled "
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
+        from legoesm.core.tracers import N_INACT_SCHEMES
+        if self.microphysics in N_INACT_SCHEMES and (
+                not self.column_loop_lane or d.column_lane
+                or normalize_grid_type(g.grid_type) != "mpas"
+                or d.discretization != "mpas" or d.model_type != "hydrostatic"):
+            errors.append(
+                f"microphysics={self.microphysics!r} requires the native hydrostatic MPAS "
+                "lane with named n_inact and resolved vertical velocity.")
         if not self.column_loop_lane:
             for _wms in ("ifs_wms", "icon_wms"):
                 if _wms not in self.gravity_wave_drag.split("+"):

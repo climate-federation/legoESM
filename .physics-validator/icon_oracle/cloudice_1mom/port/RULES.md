@@ -177,3 +177,18 @@ It excludes the separate driver self-check and getter runs.
 - `gscp_data.f90:424` — `424: lvariable_rain_n0`
 - `gscp_data.f90:424` — `ELSE`
 - `gscp_data.f90:434` — `434: igscp == 3`
+
+## Post-implementation votes (2026-12-17; author codex / GLM / Claude)
+
+- U1 — Deck uses the `amip_ifs49r1` include, `microphysics: icon_cloudice`,
+  `clouds: sundqvist`, and `bechtold_use_ifs_ascent: false` — a/a/a.
+- U2 — The smooth temperature band shares cloud ice between melting and cold
+  sinks. The hard form is identical — a/a/a.
+- U3 — The real-input fixture asserts bitwise equality except at subnormal
+  magnitudes (R16). The FTZ control passed 18/18 — a/a/a.
+
+The nine guardrail failures on this head are identical to those on main
+`8cd2c279d2` (job 11808863) and are pre-existing. They comprise four files
+flagged by `test_no_hardcoded_constants`, the inline coefficient in
+`si3_orca2_state`, three `test_param_collector` tests, and
+`zhang_mcfarlane` buildability.

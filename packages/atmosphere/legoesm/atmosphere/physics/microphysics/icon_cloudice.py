@@ -53,6 +53,7 @@ from legoesm.atmosphere.physics.microphysics.icon_graupel import (
     icon_first_fall_speed,
     icon_latent_heats,
     icon_rain_evaporation,
+    icon_rain_sedimentation,
     icon_snow_sedimentation,
     icon_warm_rain,
     snow_dep_cap,
@@ -193,9 +194,9 @@ class IconCloudiceFields(NamedTuple):
 
 
 
-def icon_cloudice_coefficients(config: IconCloudiceConfig) -> dict[str, float]:
-    """ICON one-moment initialization for igscp=1."""
-    return dict(icon_1mom_coefficients(config, igscp=1), zcsmel=_ICON_ZCSMEL,
+def icon_cloudice_coefficients(config: IconCloudiceConfig, *, igscp: int = 1) -> dict[str, float]:
+    """ICON shared cloud-ice initialization (igscp 1 or 3)."""
+    return dict(icon_1mom_coefficients(config, igscp=igscp), zcsmel=_ICON_ZCSMEL,
                 zbsmel=_ICON_ZBSMEL, zasmel=_ICON_ZASMEL, x2o3=_ICON_X2O3, x5o24=_ICON_X5O24)
 
 
@@ -230,10 +231,7 @@ def _level(c, opts, sw, carry, x):
     zn0s, zcrim, zcagg, zbsdep, zvz0s, zlnqsk, zpks = icon_snow_sedimentation(
         _exp, sw, c, tg, rhog, qsg, zqsk, llqs, zrho1o2, last)
     zvzs = icon_first_fall_speed(sw, llqs, carry["zvzs"], zlnqsk * c["ccswxp_ln1o2"])
-    zlnqrk = c["zvz0r0"] * _exp(c["zvzxp"] * jnp.log(sw.safe(zqrk, llqr))) * zrho1o2
-    zlnqrk = w(last, sw.max(zlnqrk, c["v_sedi_rain_min"]), zlnqrk)
-    zpkr = w(llqr, zqrk * zlnqrk, zero)
-    zvzr = icon_first_fall_speed(sw, llqr, carry["zvzr"], zlnqrk * c["zvzxp_ln1o2"])
+    zpkr, zvzr = icon_rain_sedimentation(_exp, sw, c, zqrk, llqr, zrho1o2, last, carry["zvzr"])
     zlnqik = c["zvz0i"] * _exp(c["zbvi"] * jnp.log(sw.safe(zqik, llqi))) * zrhofac_qi
     zpki = w(llqi, zqik * zlnqik, zero)
     zvzi = icon_first_fall_speed(sw, llqi, carry["zvzi"], zlnqik * c["zbvi_ln1o2"])
@@ -302,16 +300,7 @@ def _level(c, opts, sw, carry, x):
     srfrz = w(and_(llqc, t_lt_trfrz, sw.cgt(qrg > c["qr_frz_fac"] * qcg, qrg, c["qr_frz_fac"] * qcg)),
               srfrz_ic, zero)
 
-    l_red = and_(llqc, ~first, ~last)
-    znin_top = sw.min(c["cooper_a"] * _exp(c["cooper_b"] * (t0 - tg)), c["znimax"])
-    fnuc = sw.min(znin_top / c["znimix"], 1.0)
-    qcgk_1 = carry["qi_up"] + carry["qs_up"]
-    top = and_(sw.cgt(carry["qv_up"] + carry["qc_up"] < carry["zqvsw_up"],
-                      carry["zqvsw_up"], carry["qv_up"] + carry["qc_up"]),
-               not_(sw.pres(~(qcgk_1 < zqmin), qcgk_1, zqmin)))
-    dist = w(l_red, w(top, zero, carry["dist_cldtop"] + dz), carry["dist_cldtop"])
-    reduce_dep = sw.min(fnuc + (1.0 - fnuc) * (c["reduce_dep_ref"] + dist / c["dist_cldtop_ref"]), 1.0)
-    reduce_dep = w(l_red, reduce_dep, 1.0)
+    dist, reduce_dep = icon_cloudtop_reduction(_exp, sw, c, carry, first, last, llqc, tg, dz)
 
     # 4: ice and snow deposition, sublimation, aggregation, and autoconversion.
     t_le_t0 = sw.tle(tg <= t0, tg - t0)
@@ -338,27 +327,15 @@ def _level(c, opts, sw, carry, x):
 
     # At the surface ICON consumes the predictor ice flux before limiting
     # sublimation. Apply the same gate to the flux and the available ice.
-    excess = zsvisub - zsimax
-    borrow = and_(last, sub, sw.cgt(zsvisub > zsimax, zsvisub, zsimax))
-    flux = zpki - 2.0 * excess * rhog * dz
-    sub_after = zsvisub + 0.5 * sw.min(0.0, flux / (rhog * dz))
-    zzai = w(borrow, sub_after / (z1orhog * zdtr), zzai)
-    zpki = w(borrow, sw.pos(fmax(0.0, flux), flux, jnp.abs(zpki) + jnp.abs(2.0 * excess * rhog * dz)), zpki)
-    zsimax = w(borrow, sub_after, zsimax)
-    limited_sub = -sw.max(sw.max(sidep_c, zsvmax), -zsimax)
-    zsvisub = w(sub, w(last, w(borrow, sub_after, zsvisub), limited_sub), zero)
+    zzai, zpki, zsimax, zsvisub = icon_ice_sublimation(
+        sw, last, sub, sidep_c, zsvmax, zsvisub, zsimax, zzai, zpki, rhog, dz, z1orhog, zdtr)
     zztau = c["sdau_fac"] * (_exp(c["sdau_exp"] * jnp.log(c["zmsmin"] / zmi)) - 1.0)
     sdau = w(ci, zsvidep / sw.max(zztau, c["zeps"]), zero)
     sicri = w(cold, c["zcicri"] * qig * zeln7o8qrk, zero)
     qs_dep = sw.pres(qsg > c["qs_dep_min"], qsg, c["qs_dep_min"])
     srcri = w(and_(cold, qs_dep), c["zcrcri"] * (qig / zmi) * zeln13o8qrk, zero)
-    zxfac = 1.0 + zbsdep * _exp(c["ccsdxp"] * jnp.log(zcslam))
-    yl = zcslam + c["zeps"]
-    ssdep = zcsdep * zxfac * zqvsidiff / (yl * yl)
-    ssd_scale = jnp.abs(zcsdep * zxfac / (yl * yl)) * sat_i
-    ssdep = w(sw.gt("comparison_rel_width", ssdep > 0.0, ssdep, ssd_scale), ssdep * reduce_dep, ssdep)
-    ssdep = snow_dep_cap(sw, ssdep, zsvmax, zsvidep)
-    ssdep = w(cold, w(not_(qs_dep), -sw.pos(-fmin(ssdep, 0.0), -ssdep, ssd_scale), ssdep), zero)
+    ssdep = icon_cloudice_snow_deposition(
+        _exp, sw, c, zbsdep, zcslam, zcsdep, zqvsidiff, sat_i, reduce_dep, zsvmax, zsvidep, cold, qs_dep)
     warm = and_(l27, not_(t_le_t0))
     simelt = w(warm, zsimax, zero)
     # The two temperature arms are exclusive in ICON. In the smooth band,
@@ -372,13 +349,7 @@ def _level(c, opts, sw, carry, x):
     sdau, siau, sagg, sicri = zcorr * sdau, zcorr * siau, zcorr * sagg, zcorr * sicri
 
     # 5-6: melting, rain evaporation and below-cloud freezing.
-    zqvsw0 = c["zpvsw0"] / (rhog * c["r_v"] * t0)
-    zx1 = (tg - t0) + c["zasmel"] * (qvg - zqvsw0)
-    zx2 = 1.0 + c["zbsmel"] * zeln5o24qsk
-    melt = c["zcsmel"] * zx1 * zx2 * zeln2o3qsk
-    melt_scale = jnp.abs(c["zcsmel"] * zx2 * zeln2o3qsk) * (
-        jnp.abs(tg - t0) + jnp.abs(c["zasmel"]) * (jnp.abs(qvg) + jnp.abs(zqvsw0)))
-    ssmelt = w(warm, sw.pos(fmax(melt, 0.0), melt, melt_scale), zero)
+    ssmelt = icon_snow_melt(sw, c, tg, qvg, rhog, zeln5o24qsk, zeln2o3qsk, warm)
     l6 = and_(llqr, sw.gt("comparison_rel_width", qvg + qcg <= zqvsw, zqvsw - (qvg + qcg),
                            jnp.abs(qvg + qcg) + jnp.abs(zqvsw)))
     sev = icon_rain_evaporation(_exp, sw, c, c["zbev0"], c["zcev0"], lnqrk, tg, qvg, zqvsw, l6)
@@ -402,9 +373,9 @@ def _level(c, opts, sw, carry, x):
     zqrt = scau + sshed + scac + ssmelt - sev - srcri - srfrz
     zqst = siau + sdau + sagg - ssmelt + sicri + srcri + srim + ssdep + srfrz
     ztt = c["z_heat_cap_r"] * (zlhv * (zqct + zqrt) + zlhs * (zqit + zqst))
-    qig = _update_q(sw, zzai * z1orhog, zqit * zdt, zimi)
-    qrg = _update_q(sw, zzar * z1orhog, zqrt * zdt, zimr)
-    qsg = _update_q(sw, zzas * z1orhog, zqst * zdt, zims)
+    qig = icon_update_q(sw, zzai * z1orhog, zqit * zdt, zimi)
+    qrg = icon_update_q(sw, zzar * z1orhog, zqrt * zdt, zimr)
+    qsg = icon_update_q(sw, zzas * z1orhog, zqst * zdt, zims)
 
     # 10: layer exit fluxes and surface precipitation (including cloud ice).
     zprvr, zprvs, zprvi = qrg * rhog * zvzr, qsg * rhog * zvzs, qig * rhog * zvzi
@@ -419,7 +390,7 @@ def _level(c, opts, sw, carry, x):
     else:
         qrsflux = x["qrsflux"]
     out = dict(qr=qrg, qs=qsg, qi=qig, t=tg + ztt * zdt,
-               qv=_update_q(sw, qvg, zqvt * zdt), qc=_update_q(sw, qcg, zqct * zdt),
+               qv=icon_update_q(sw, qvg, zqvt * zdt), qc=icon_update_q(sw, qcg, zqct * zdt),
                qrsflux=qrsflux, prr=prr, prs=prs, pri=pri)
     new = dict(zpkr=zpkr, zpks=zpks, zpki=zpki,
                zprvr=zprvr, zprvs=zprvs, zprvi=zprvi,
@@ -429,7 +400,75 @@ def _level(c, opts, sw, carry, x):
     return new, out
 
 
-def _update_q(sw, old, change, sediment=1.0):
+def icon_ice_sublimation(sw, last, sub, sub_rate, zsvmax, zsvisub, zsimax,
+                         zzai, zpki, rhog, dz, z1orhog, zdtr, *, conserve=False):
+    """Use ice predictor flux at the bottom before limiting sublimation."""
+    w, zero = if_, jnp.zeros_like(zzai)
+    excess = zsvisub - zsimax
+    borrow = and_(last, sub, sw.cgt(zsvisub > zsimax, zsvisub, zsimax))
+    flux = zpki - 2.0 * excess * rhog * dz
+    sub_after = zsvisub + 0.5 * sw.min(0.0, flux / (rhog * dz))
+    zpki_after = sw.pos(fmax(0.0, flux), flux, jnp.abs(zpki) + jnp.abs(2.0 * excess * rhog * dz))
+    if conserve:
+        # Credit exactly the flux taken from the predictor, including the
+        # fraction suppressed by the positive-part transition.
+        spent = w(borrow, zpki - zpki_after, zero)
+        zzai = zzai + (0.5 / (zdtr * dz)) * spent
+        zsimax = zzai * z1orhog * zdtr
+        sub_after = sw.min(zsvisub, zsimax)
+    else:
+        zzai = w(borrow, sub_after / (z1orhog * zdtr), zzai)
+        zsimax = w(borrow, sub_after, zsimax)
+    zpki = w(borrow, zpki_after, zpki)
+    limited_sub = -sw.max(sw.max(sub_rate, zsvmax), -zsimax)
+    zsvisub = w(sub, w(last, w(borrow, sub_after, zsvisub), limited_sub), zero)
+    return zzai, zpki, zsimax, zsvisub
+
+
+def icon_cloudtop_reduction(exp, sw, c, carry, first, last, llqc, tg, dz):
+    """Forbes cloud-top reduction used by both ICON cloud-ice kernels."""
+    t0, zqmin, w, zero = c["t0"], c["zqmin"], if_, jnp.zeros_like(tg)
+    l_red = and_(llqc, ~first, ~last)
+    znin_top = sw.min(c["cooper_a"] * exp(c["cooper_b"] * (t0 - tg)), c["znimax"])
+    fnuc = sw.min(znin_top / c["znimix"], 1.0)
+    qcgk_1 = carry["qi_up"] + carry["qs_up"]
+    top = and_(sw.cgt(carry["qv_up"] + carry["qc_up"] < carry["zqvsw_up"],
+                      carry["zqvsw_up"], carry["qv_up"] + carry["qc_up"]),
+               not_(sw.pres(~(qcgk_1 < zqmin), qcgk_1, zqmin)))
+    dist = w(l_red, w(top, zero, carry["dist_cldtop"] + dz), carry["dist_cldtop"])
+    reduce_dep = sw.min(fnuc + (1.0 - fnuc) * (c["reduce_dep_ref"] + dist / c["dist_cldtop_ref"]), 1.0)
+    reduce_dep = w(l_red, reduce_dep, 1.0)
+    return dist, reduce_dep
+
+
+def icon_cloudice_snow_deposition(exp, sw, c, zbsdep, zcslam, zcsdep, zqvsidiff,
+                                  sat_scale, reduce_dep, zsvmax, zsvidep, cold, qs_dep):
+    """Shared cloud-ice snow deposition and its vapour cap."""
+    w, zero = if_, jnp.zeros_like(zqvsidiff)
+    zxfac = 1.0 + zbsdep * exp(c["ccsdxp"] * jnp.log(zcslam))
+    yl = zcslam + c["zeps"]
+    ssdep = zcsdep * zxfac * zqvsidiff / (yl * yl)
+    ssd_scale = jnp.abs(zcsdep * zxfac / (yl * yl)) * sat_scale
+    ssdep = w(sw.gt("comparison_rel_width", ssdep > 0.0, ssdep, ssd_scale), ssdep * reduce_dep, ssdep)
+    ssdep = snow_dep_cap(sw, ssdep, zsvmax, zsvidep)
+    ssdep = w(cold, w(not_(qs_dep), -sw.pos(-fmin(ssdep, 0.0), -ssdep, ssd_scale), ssdep), zero)
+    return ssdep
+
+
+def icon_snow_melt(sw, c, tg, qvg, rhog, zeln5o24qsk, zeln2o3qsk, warm):
+    """ICON snow melting in the warm branch."""
+    t0, w, zero = c["t0"], if_, jnp.zeros_like(tg)
+    zqvsw0 = c["zpvsw0"] / (rhog * c["r_v"] * t0)
+    zx1 = (tg - t0) + c["zasmel"] * (qvg - zqvsw0)
+    zx2 = 1.0 + c["zbsmel"] * zeln5o24qsk
+    melt = c["zcsmel"] * zx1 * zx2 * zeln2o3qsk
+    melt_scale = jnp.abs(c["zcsmel"] * zx2 * zeln2o3qsk) * (
+        jnp.abs(tg - t0) + jnp.abs(c["zasmel"]) * (jnp.abs(qvg) + jnp.abs(zqvsw0)))
+    ssmelt = w(warm, sw.pos(fmax(melt, 0.0), melt, melt_scale), zero)
+    return ssmelt
+
+
+def icon_update_q(sw, old, change, sediment=1.0):
     updated = (old + change) * sediment
     return clip_q(sw, fmax(0.0, updated), updated, (jnp.abs(old) + jnp.abs(change)) * sediment)
 

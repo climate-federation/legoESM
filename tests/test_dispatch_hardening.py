@@ -229,6 +229,7 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # Shared ICON graupel/cloudice saturation-pressure set (1 | 2): an unknown
         # value must raise (ICON finish()es), never fall back to set 1.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_graupel.py", "icon_1mom_coefficients"),
+        # Includes the opt-in ICON cloudice2mom dispatch.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "_get_microphysics_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "make_microphysics_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py", "morrison_microphysics"),

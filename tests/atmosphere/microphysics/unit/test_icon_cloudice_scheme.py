@@ -32,7 +32,9 @@ def test_public_config_and_dispatch():
 
 
 def test_existing_microphysics_defaults():
-    assert mp.MicrophysicsConfig()._asdict() == dict(
+    existing = mp.MicrophysicsConfig()._asdict()
+    assert existing.pop("icon_cloudice2mom") == mp.IconCloudice2momConfig()
+    assert existing == dict(
         scheme="none", kessler=config.KesslerConfig(), sundqvist=config.SundqvistConfig(),
         seifert_beheng=config.SeifertBehengConfig(), morrison=config.MorrisonConfig(),
         thompson=config.ThompsonConfig(), p3=config.P3Config(), sdm=config.SDMConfig(),

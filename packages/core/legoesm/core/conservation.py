@@ -25,6 +25,7 @@ def _tiny(x=None):
 # causing 0*Inf=NaN in the backward pass when jnp.maximum clamps KE_target to 0.
 _EPS_ENERGY = 1e-20
 
+from legoesm.core.tracers import N_INACT_TRACER
 from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
 from legoesm.core.operators_voronoi import kinetic_energy_cell
@@ -98,7 +99,7 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
 BORROW_ELIGIBLE_TRACERS = frozenset(
     {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g",
      "N_c", "N_r", "N_i", "N_s", "N_g",
-     "o3_ifs"})
+     "o3_ifs", N_INACT_TRACER})
 
 
 def is_borrow_eligible_tracer(name: str) -> bool:

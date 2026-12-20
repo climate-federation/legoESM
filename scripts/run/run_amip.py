@@ -2092,7 +2092,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         choices=["none", "kessler", "sundqvist",
                                  "seifert_beheng", "morrison", "thompson",
                                  "p3", "sdm", "fast_sbm", "ifs_cloudsc",
-                                 "icon_graupel", "icon_cloudice", "icon_aes_graupel"])
+                                 "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"])
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
