@@ -284,6 +284,23 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V101 | D/F mutant gates | a/a/a | require both exit 4 and the targeted autoconversion or S2 coefficient mismatch in the captured log |
 | V102 | inactive ice/snow riming conversion | a/a/a | use `sw.safe(denominator, conv)` before smooth-mode division to keep reverse-mode gradients finite when the conversion weight is zero |
 | V103 | smooth entry clip budget | a/a/a | document the sink of positive trace condensate and the post-clip closure baseline |
+| V104 | S7 selector | a/a/a | `SeifertBehengConfig.variant` = `"gsam_m2005"` (default, today's scheme) or `"icon_2mom"`; unknown raises |
+| V105 | S7 CLI | a/a/a | `--seifert-beheng-variant` in run_amip (shared builder, run_coupled), RCEMIP/GATE/LBA plane, BOMEX/DYCOMS/RICO LES, AIMIP wrappers exposing SB |
+| V106 | S7 deck | a/a/a | new sibling dir `config/aimip/sweep/stage1/combo_micro_seifert_beheng_icon_2mom/`; existing suite untouched |
+| V107 | S7 unit bridge | a/a/a | inside the seifert_beheng ICON branch: per-volume N_c, N_r / rho in, rates * rho out; lanes untouched |
+| V108 | S7 shared carry | a/a/a | `option_tracers(cfg)` + `needs_n_inact(cfg)` in core/tracers.py next to the unchanged N_INACT_* names; every lane/restart reads only these (also enables icon_cloudice2mom) |
+| V109 | S7 names/slots | a/a/a | q_h kg/kg, N_h 1/kg; packed slots 9..13 = N_s, N_g, q_h, N_h, n_inact |
+| V110 | S7 default-unchanged reference | a/a/b | committed golden arrays from a pinned main worktree, compared bitwise (codex: live side-by-side) |
+| V111 | S7 option-on closure | a/a/a | fp64, 1e-12 * W per column, W after the entry clip; entry-clip delta ledgered separately |
+| V112 | S7 widths | a/a/a | nested `icon_2mom: Icon2momConfig`; gSAM guard accepts the default nested value, rejects modified widths; ICON branch rejects non-default gSAM-only fields |
+| V113 | S7 float64 | a/a/a | variant raises when x64 is off; with x64 on the bridge casts to float64 and back to the lane dtype |
+| V114 | S7 continuity w on half levels | a/a/a | interior = mean of adjacent full levels; w = 0 at top and surface (KNOWN DIFFERENCE per lane) |
+| V115 | S7 half-level heights | a/a/a | surface geopotential / g + cumulative dz from the bottom; raise if no surface geopotential |
+| V116 | S7 ICON-NH column | a/a/a | refuse with ValueError: kernel returns only bottom fluxes; per-interface sedimentation fluxes (kernel extension) are the way to wire it |
+| V117 | S7 old checkpoint, option on | a/a/a | missing new tracers load as 0.0 |
+| V118 | S7 hail transport | a/a/a | q_h, N_h advected, positive-definite, borrow-eligible like N_s/N_g |
+| V119 | S7 hail consumers | a/a/a | q_h treated like q_g wherever q_g is consumed |
+| V120 | S7 missing inputs on continuity-w lanes | a/a/a | raise ValueError (Thompson precedent) |
 
 ## KNOWN DIFFERENCES / notes
 
