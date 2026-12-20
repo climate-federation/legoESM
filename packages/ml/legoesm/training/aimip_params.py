@@ -1856,6 +1856,14 @@ def make_aimip_classical_spectral_physics(
         micro_cfg = physics_config.microphysics
         gwd_cfg = physics_config.gravity_wave_drag
 
+    from legoesm.core.tracers import option_tracers
+
+    options = option_tracers(micro_cfg)
+    if options:
+        raise ValueError(
+            "AIMIP spectral training and inference carry warm tracers only. "
+            f"{micro_cfg.scheme!r} requires {[t.name for t in options]}.")
+
     # Combined (legacy) path: a single callable computes every-step
     # physics including radiation.  Returned when ``split_rad=False``
     # so the caller can dispatch through the simple

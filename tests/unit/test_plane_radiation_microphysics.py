@@ -184,7 +184,9 @@ def test_centered_plane_transport_borrows_nuclei(plane_setup):
     ("seifert_beheng", "icon_2mom"),
     ("icon_cloudice2mom", "gsam_m2005"),
 ])
-def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, monkeypatch):
+@pytest.mark.parametrize("mpi_runner", [False, True])
+def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, monkeypatch,
+                                                mpi_runner):
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
     from legoesm.atmosphere.physics.microphysics import integration
 
@@ -222,8 +224,22 @@ def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, mo
 
     monkeypatch.setattr(integration, "_get_microphysics_fn",
                         lambda config: (name, record, kernel_cfg))
-    bridge = make_microphysics_physics(cfg, model_type="plane", dt=dt)
-    dtr = bridge(state, grid, hc, tm).dtracers_dt.data
+    if mpi_runner:
+        from types import SimpleNamespace
+
+        pytest.importorskip("mpi4py.MPI")
+        from scripts.run import run_rce_mpi_long as runner
+
+        args = SimpleNamespace(microphysics=scheme, seifert_beheng_variant=variant,
+                               dt=dt, n_physics_substeps=1)
+        bridge = runner.build_fast_physics_fn(args, grid, hc, tm)
+        surface = runner._surface_flux_physics_fn(grid, hc, tm)
+        dtr = (bridge(state, grid, hc, tm).dtracers_dt.data
+               - surface(state, grid, hc, tm).dtracers_dt.data)
+        assert runner.water_mass_slots(dtr.shape[-1], slots) == water
+    else:
+        bridge = make_microphysics_physics(cfg, model_type="plane", dt=dt)
+        dtr = bridge(state, grid, hc, tm).dtracers_dt.data
     (mass, precip), = captured
     assert np.all(precip > 0)
     shape = mass.shape
@@ -236,6 +252,66 @@ def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, mo
         assert np.all(np.abs(entry_delta) > 1e-12 * before)
     change = dt * jnp.sum(sum(dtr[..., k] for k in water).reshape(shape) * mass, axis=-1)
     assert np.all(np.abs(change + dt * precip - entry_delta) <= 1e-12 * (before + entry_delta))
+
+
+@pytest.mark.parametrize("scheme,variant,nslots", [
+    ("seifert_beheng", "gsam_m2005", 9),
+    ("seifert_beheng", "icon_2mom", 14),
+    ("icon_cloudice2mom", "gsam_m2005", 10),
+])
+def test_mpi_rcemip_public_option_dispatch(plane_setup, scheme, variant, nslots, monkeypatch):
+    pytest.importorskip("mpi4py.MPI")
+    from scripts.run import run_rce_mpi_long as runner
+
+    grid = plane_setup["grid"]
+    monkeypatch.setattr("sys.argv", [
+        "run_rce_mpi_long.py", "--microphysics", scheme,
+        "--seifert-beheng-variant", variant, "--nlev", str(grid.nlev), "--dt", "1",
+    ])
+    args = runner.parse_args()
+    hc, state = runner.build_height_coord_and_state(args, grid)
+    options = option_tracer_slots(runner.microphysics_config_for_args(args))
+    assert state.tracers.data.shape[-1] == nslots
+    assert tuple(options.values()) == tuple(range(9, nslots))
+    tm = make_flat_plane_terrain_metric(grid, hc)
+    fast = runner.build_fast_physics_fn(args, grid, hc, tm)
+    model = PlaneCompressibleEulerModel(grid, hc, tm, CompressibleEulerConfig(
+        hail_slot=options.get("q_h")))
+    for _ in range(2):
+        state = runner.borrow_option_tracers(model.step(state, args.dt), hc, options)
+        tendency = fast(state, grid, hc, tm)
+        tracers = state.tracers.data + args.dt * tendency.dtracers_dt.data
+        state = runner.borrow_option_tracers(
+            state._replace(tracers=state.tracers.replace(data=tracers)), hc, options)
+        assert all(np.isfinite(leaf).all() for leaf in jax.tree.leaves(state))
+        for slot in options.values():
+            assert jnp.all(state.tracers.data[..., slot] >= 0)
+
+
+def test_mpi_rcemip_option_borrow_uses_global_sum(plane_setup):
+    pytest.importorskip("mpi4py.MPI")
+    from legoesm.atmosphere.dynamics.les.compressible_euler_plane import plane_total_density
+    from scripts.run.run_rce_mpi_long import borrow_option_tracers
+
+    hc, state = plane_setup["hc"], plane_setup["state"]
+    slots = option_tracer_slots(MicrophysicsConfig(scheme="icon_cloudice2mom"))
+    slot = slots["n_inact"]
+    tracers = jnp.pad(state.tracers.data, [(0, 0)] * 3 + [(0, slot - 2)])
+    tracers = tracers.at[..., slot].set(100.0).at[-1, 0, :, slot].set(-100.0)
+    state = state._replace(tracers=state.tracers.replace(data=tracers))
+    expected = borrow_option_tracers(state, hc, slots).tracers.data
+    # The first slab has only positive columns. Its share must pay the
+    # second slab's net-negative column through the two scalar sums.
+    split = 1
+    remote = tracers[split:, ..., slot]
+    weight = plane_total_density(state, hc)[split:] * hc.dz
+    remote_totals = iter((jnp.sum(jnp.maximum(remote, 0.0) * weight),
+                          jnp.sum(remote * weight)))
+    local = jax.tree.map(lambda leaf: leaf[:split], state)
+    actual = borrow_option_tracers(local, hc, slots,
+                                    sum_fn=lambda x: jnp.sum(x) + next(remote_totals))
+    assert np.any(actual.tracers.data[..., slot] < tracers[:split, ..., slot])
+    np.testing.assert_allclose(actual.tracers.data, expected[:split], rtol=1e-12, atol=0)
 
 
 class TestPlaneRadiation:

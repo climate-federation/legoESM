@@ -164,7 +164,7 @@ def test_aimip_factory_seifert_beheng_variant_requires_matching_scheme(monkeypat
             microphysics_scheme="sundqvist", seifert_beheng_variant="icon_2mom")
 
 
-def test_run_aimip_seifert_beheng_variant(load_driver, monkeypatch, tmp_path):
+def test_run_aimip_spectral_refuses_seifert_beheng_icon_2mom(load_driver, monkeypatch, tmp_path):
     from legoesm.atmosphere.physics import combined
     from legoesm.training import aimip_spatial, neural_gcm_spectral
 
@@ -188,7 +188,7 @@ def test_run_aimip_seifert_beheng_variant(load_driver, monkeypatch, tmp_path):
                         lambda *args, **kwargs: ([], [], []))
     monkeypatch.setattr(neural_gcm_spectral, "_train_spectral_loop",
                         lambda params, make_physics, grid, *args, **kwargs: make_physics(params, grid))
-    with pytest.raises(_ConfigReached):
+    with pytest.raises(ValueError, match="warm tracers only.*n_inact"):
         mod._train_aimip_classical(spec_cfg, "", cfg=config)
 
 

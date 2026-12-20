@@ -36,6 +36,7 @@ from legoesm.core.conservation import (
 from legoesm.core.tracers import (
     N_INACT_TRACER,
     TracerRegistry,
+    checkpoint_option_tracers,
     init_tracers,
     option_tracers,
 )
@@ -9880,6 +9881,18 @@ class ModelDriver:
             from legoesm.core.state import HydrostaticState
             from legoesm.core.field import Field
             d = np.load(path)
+            if not _col_lane:
+                options = option_tracers(self.config)
+                option_units = {t.name: t.units for t in options}
+                saved_names = {str(n) for n in d.get("tracer_names", ())}
+                saved_leaves = {k.removeprefix("trc_") for k in d.files
+                                if k.startswith("trc_")}
+                saved_options = checkpoint_option_tracers(saved_names | saved_leaves)
+                absent = set(saved_options).difference(option_units)
+                if absent:
+                    raise ValueError(
+                        f"MPAS checkpoint {path.name} carries option tracers "
+                        f"{sorted(absent)} absent from the configured run.")
             _icon_key = ICON_VDIFF_CHECKPOINT_KEY
             ncol, nlev = self.state.T.data.shape
             if self._voronoi_layout is not None:
@@ -10251,8 +10264,6 @@ class ModelDriver:
             # two-moment snow), or with no tracers at all, is REFUSED (oracle
             # row 22, user pick 'hard error'; replaces the zero-number seed of
             # 2026-10-20).  Column lanes check their own slot list above.
-            options = option_tracers(self.config)
-            option_units = {t.name: t.units for t in options}
             if (self._column_model() is None
                     and "N_s" in self.tracer_registry.names
                     and "N_s" not in option_units
@@ -10290,15 +10301,12 @@ class ModelDriver:
             # (column lane: the tracers are the bundle's own q slots, already
             # in the view built above)
             if self._column_model() is None and options:
-                saved_names = [str(n) for n in d.get("tracer_names", ())]
                 for name in option_units:
                     if (name in saved_names) != (f"trc_{name}" in d.files):
                         raise ValueError(
                             f"MPAS checkpoint {name} leaf and tracer_names disagree.")
             if "tracer_names" in d and self._column_model() is None:
                 _names = [str(n) for n in d["tracer_names"]]
-                if N_INACT_TRACER not in option_units:
-                    _names = [n for n in _names if n != N_INACT_TRACER]
                 _validate_number_convention(d, _names)
                 self.state = self.state._replace(tracers={
                     _k: Field(

@@ -321,11 +321,13 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
     return out, T
 
 
-def apply_packed_option_positivity(tracers, slots, layer_mass, *, area=None):
+def apply_packed_option_positivity(tracers, slots, layer_mass, *, area=None,
+                                   sum_fn=None):
     """Apply the shared per-mass borrow to the selected packed option tracers."""
     fixed, _ = apply_water_positivity(
         {name: tracers[..., slot] for name, slot in slots.items()},
-        None, layer_mass, conservative=True, energy_consistent=False, area=area)
+        None, layer_mass, conservative=True, energy_consistent=False, area=area,
+        sum_fn=sum_fn)
     for name, slot in slots.items():
         tracers = tracers.at[..., slot].set(fixed[name])
     return tracers

@@ -153,6 +153,23 @@ def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, tmp_path):
         np.testing.assert_array_equal(field.data, value)
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_mpas_checkpoint_rejects_unconfigured_option_tracers(tmp_path, scheme, variant):
+    cfg = config(scheme)._replace(seifert_beheng_variant=variant)
+    source = tmp_path / "source"
+    writer = ModelDriver(cfg, output_dir=source)
+    writer.setup()
+    writer.save_checkpoint(0, 0.0)
+    reader = ModelDriver(config("seifert_beheng"), output_dir=tmp_path / "target")
+    reader.setup()
+    with pytest.raises(ValueError, match="option tracers.*n_inact") as error:
+        reader.load_checkpoint(source / "checkpoint_day_0000.npz")
+    assert all(t.name in str(error.value) for t in option_tracers(cfg))
+
+
 def test_nuclei_positivity_uses_conservative_number_transport():
     import jax.numpy as jnp
     from legoesm.core.conservation import apply_water_positivity

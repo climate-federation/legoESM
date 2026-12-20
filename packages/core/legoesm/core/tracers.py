@@ -41,6 +41,14 @@ class TracerInfo(NamedTuple):
 
 N_INACT_INFO = TracerInfo(N_INACT_TRACER, "1/kg", True, True, "activated ice nuclei")
 
+_ICON_2MOM_TRACERS = (
+    TracerInfo("N_s", "1/kg", True, True, "snow number"),
+    TracerInfo("N_g", "1/kg", True, True, "graupel number"),
+    TracerInfo("q_h", "kg/kg", True, True, "hail"),
+    TracerInfo("N_h", "1/kg", True, True, "hail number"),
+    N_INACT_INFO,
+)
+
 
 def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
     """Extra tracers in packed order after the nine standard slots.
@@ -57,13 +65,7 @@ def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
         icon_2mom = (scheme == "seifert_beheng"
                      and microphysics_config.seifert_beheng_variant == "icon_2mom")
     if icon_2mom:
-        return (
-            TracerInfo("N_s", "1/kg", True, True, "snow number"),
-            TracerInfo("N_g", "1/kg", True, True, "graupel number"),
-            TracerInfo("q_h", "kg/kg", True, True, "hail"),
-            TracerInfo("N_h", "1/kg", True, True, "hail number"),
-            N_INACT_INFO,
-        )
+        return _ICON_2MOM_TRACERS
     if scheme in N_INACT_SCHEMES:
         return (N_INACT_INFO,)
     return ()
@@ -78,6 +80,17 @@ def option_tracer_slots(microphysics_config) -> dict[str, int]:
     """Map the selected extra tracer names to the slots after the standard nine."""
     return {tracer.name: slot for slot, tracer in
             enumerate(option_tracers(microphysics_config), start=N_INACT_PACKED_SLOT)}
+
+
+def checkpoint_option_tracers(names) -> tuple[str, ...]:
+    """Recognize option tracers in a named checkpoint's tracer inventory.
+
+    Hail names identify the ICON Seifert–Beheng layout. Snow and graupel
+    numbers alone also appear in legacy layouts, so they cannot identify it.
+    """
+    if "q_h" in names or "N_h" in names:
+        return tuple(t.name for t in _ICON_2MOM_TRACERS if t.name in names)
+    return (N_INACT_TRACER,) if N_INACT_TRACER in names else ()
 
 
 class TracerRegistry(NamedTuple):

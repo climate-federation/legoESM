@@ -56,7 +56,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     HORIZONTAL_ADVECTION_HALO_REQUIREMENT as _ADV_HALO_REQ,
     PlaneCompressibleEulerModel, make_flat_plane_terrain_metric,
-    make_rest_state,
+    make_rest_state, plane_total_density,
 )
 from legoesm.atmosphere.dynamics.crm.moist_mass_fixer import (
     compute_total_water_mass_plane, fix_moist_mass_plane,
@@ -85,7 +85,7 @@ from legoesm.atmosphere.idealized.rcemip_initial_conditions import (
     make_wing2018_qv_ref_fn, make_wing2018_theta_ref_fn,
 )
 from legoesm.atmosphere.physics.microphysics.config import (
-    KesslerConfig, MicrophysicsConfig,
+    KesslerConfig, MicrophysicsConfig, SeifertBehengConfig,
 )
 from legoesm.atmosphere.physics.microphysics.integration import (
     make_microphysics_physics, min_tracer_slots,
@@ -95,7 +95,8 @@ from legoesm.atmosphere.physics.radiation.integration import (
     make_radiation_physics,
 )
 from legoesm.core.state import PlaneNonHydrostaticTendencies
-from legoesm.core.conservation import WATER_MASS_SPECIES
+from legoesm.core.conservation import WATER_MASS_SPECIES, apply_packed_option_positivity
+from legoesm.core.tracers import option_tracer_slots
 from legoesm.grids.plane import create_plane_grid
 from legoesm.grids.vertical import (
     create_height_coordinate, create_stretched_height_coordinate,
@@ -106,6 +107,7 @@ from legoesm.parallel.plane_mpi import (
     make_plane_pencil_layout,
     scatter_plane_field,
 )
+from legoesm.parallel.reductions import global_sum_mpi
 
 # PRECISION: x64 is toggled at IMPORT (before argparse), so f32 is selected via
 # an env var (mirrors run_rcemip_plane's LEGOESM_RCEMIP_PLANE_FP32). Set
@@ -142,8 +144,10 @@ SEC_PER_DAY = 86400.0
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--microphysics", default="kessler",
-                   choices=("kessler", "icon_cloudice", "icon_cloudice2mom"))
+                   choices=("kessler", "icon_cloudice", "icon_cloudice2mom", "seifert_beheng"))
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
     p.add_argument("--nx", type=int, default=132)
     p.add_argument("--ny", type=int, default=132)
     p.add_argument("--nlev", type=int, default=30)
@@ -463,7 +467,8 @@ def build_height_coord_and_state(args, grid):
     z = hc.z_full
     nlev = z.shape[0]
     qv_profile = qv_fn(z)
-    n_tracers = min_tracer_slots(getattr(args, "microphysics", "kessler"))
+    microphysics = microphysics_config_for_args(args)
+    n_tracers = min_tracer_slots(microphysics.scheme, getattr(microphysics, microphysics.scheme))
     new_tracers = jnp.zeros((grid.ny, grid.nx, nlev, n_tracers), dtype=jnp.float64)
     qv_3d = qv_profile[None, None, :] * jnp.ones(
         (grid.ny, grid.nx, nlev), dtype=jnp.float64,
@@ -633,16 +638,33 @@ def _sum_tendencies(*tendencies):
     return PlaneNonHydrostaticTendencies(**out_kwargs)
 
 
-def build_fast_physics_fn(args, grid, hc, tm):
-    """Per-step physics: surface flux + microphysics. Stiff sources
-    that must respond to dycore evolution each step."""
-    fns = [_surface_flux_physics_fn(grid, hc, tm)]
+def microphysics_config_for_args(args):
     scheme = getattr(args, "microphysics", "kessler")
     variant = getattr(args, "kessler_variant", "escomp")
     if variant != "escomp" and scheme != "kessler":
         raise ValueError("--kessler-variant requires --microphysics kessler.")
+    sb_variant = getattr(args, "seifert_beheng_variant", "gsam_m2005")
+    if sb_variant != "gsam_m2005" and scheme != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    return MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant=variant),
+                              seifert_beheng=SeifertBehengConfig(variant=sb_variant))
+
+
+def borrow_option_tracers(state, hc, option_slots, *, sum_fn=None):
+    """Repair the selected per-mass tracers with the lane's layer mass."""
+    if not option_slots:
+        return state
+    mass = plane_total_density(state, hc) * hc.dz
+    tracers = apply_packed_option_positivity(state.tracers.data, option_slots, mass,
+                                            sum_fn=sum_fn)
+    return state._replace(tracers=state.tracers.replace(data=tracers))
+
+
+def build_fast_physics_fn(args, grid, hc, tm):
+    """Per-step surface flux and microphysics on resolved plane interfaces."""
+    fns = [_surface_flux_physics_fn(grid, hc, tm)]
     fns.append(make_microphysics_physics(
-        MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant=variant)),
+        microphysics_config_for_args(args),
         model_type="plane", dt=args.dt / args.n_physics_substeps,
     ))
 
@@ -759,7 +781,7 @@ def save_snapshot(out_dir, day_idx, t_sim, state, hc):
     )
 
 
-def save_snapshot_3d(out_dir, hr_idx, t_sim, state, hc):
+def save_snapshot_3d(out_dir, hr_idx, t_sim, state, hc, *, option_slots=None):
     """Full 3D MSE/q_v/T/condensate volumes [float32, compressed].
 
     Stored at ``snapshots_3d/snap_hr_NNNN.npz`` with arrays ``mse``, ``qv``,
@@ -781,10 +803,10 @@ def save_snapshot_3d(out_dir, hr_idx, t_sim, state, hc):
     # negatives without the mass fixer).
     n_tracers = state.tracers.data.shape[-1]
     if n_tracers > 1:
-        cond_3d = np.asarray(
-            jnp.clip(state.tracers.data[..., 1:len(WATER_MASS_SPECIES)], 0.0).sum(axis=-1),
-            dtype=np.float32,
-        )
+        slots = (jnp.array(water_mass_slots(n_tracers, option_slots)[1:])
+                 if option_slots else slice(1, len(WATER_MASS_SPECIES)))
+        cond_3d = np.asarray(jnp.clip(state.tracers.data[..., slots], 0.0).sum(axis=-1),
+                             dtype=np.float32)
     else:
         cond_3d = np.zeros_like(qv_3d)
     z = np.asarray(hc.z_full, dtype=np.float32)
@@ -795,6 +817,14 @@ def save_snapshot_3d(out_dir, hr_idx, t_sim, state, hc):
         t_sim=t_sim, day=t_sim / SEC_PER_DAY, hour=t_sim / 3600.0,
         z=z, mse=mse_3d, qv=qv_3d, T=T_3d, cond=cond_3d,
     )
+
+
+def water_mass_slots(n_tracers, option_slots):
+    """The water slots used by the budget fixer and 3-D condensate output."""
+    if not option_slots:
+        return tuple(range(min(n_tracers, len(WATER_MASS_SPECIES))))
+    slots = tuple(range(WATER_MASS_SPECIES.index("q_g") + 1))
+    return slots + ((option_slots["q_h"],) if "q_h" in option_slots else ())
 
 
 def save_profile(out_dir, day_idx, t_sim, state, hc):
@@ -1069,6 +1099,7 @@ def main():
         dx=args.dx, dy=args.dx, dtype=jnp.float64,
     )
     hc, state = build_height_coord_and_state(args, grid)
+    option_slots = option_tracer_slots(microphysics_config_for_args(args))
     terrain = make_flat_plane_terrain_metric(grid, hc)
     cfg = CompressibleEulerConfig(
         sponge_coeff=args.sponge_coeff,
@@ -1087,6 +1118,7 @@ def main():
         horizontal_advection_scheme=args.advection,
         vertical_tracer_advection=args.vertical_tracer_advection,
         implicit_buoyancy=args.implicit_buoyancy,
+        hail_slot=option_slots.get("q_h"),
     )
     # Save the GLOBAL state for snapshot dumping (needed on every rank
     # in legacy mode; saved on rank 0 in DD mode after gather).
@@ -1169,13 +1201,17 @@ def main():
             tracers=state.tracers.replace(data=new_tr),
         )
 
-    water_slots = tuple(range(min(state.tracers.data.shape[-1], len(WATER_MASS_SPECIES))))
+    water_slots = water_mass_slots(state.tracers.data.shape[-1], option_slots)
     filter_slots = (0, 1, 2) if args.microphysics == "kessler" else None
+    distributed = args.use_dd and n_ranks > 1
+    sum_fn = (lambda x: global_sum_mpi(jnp.sum(x), comm=comm)) if distributed else None
 
     def physics_split(state, dt_outer, n_sub):
         dt_sub = dt_outer / n_sub
+        state = borrow_option_tracers(state, hc, option_slots, sum_fn=sum_fn)
         for _ in range(n_sub):
             state = apply_physics_substep(state, dt_sub)
+            state = borrow_option_tracers(state, hc, option_slots, sum_fn=sum_fn)
             state = apply_positive_filter_state(
                 state, tracer_slots_to_filter=filter_slots, mode="clip",
             )
@@ -1281,7 +1317,8 @@ def main():
         save_snapshot(out_dir, 0, 0.0, ic_state_for_io, hc)
         save_profile(out_dir, 0, 0.0, ic_state_for_io, hc)
         if snap3d_enabled:
-            save_snapshot_3d(out_dir, 0, 0.0, ic_state_for_io, hc)
+            save_snapshot_3d(out_dir, 0, 0.0, ic_state_for_io, hc,
+                             option_slots=option_slots)
         write_progress(out_dir, 0.0, total_t, 0, total_steps, 0.0)
 
     wall_start = time.time()
@@ -1449,7 +1486,7 @@ def main():
             if snap3d_enabled and t_sim >= next_snap3d_t:
                 hr_idx = int(round(t_sim / 3600.0))
                 save_snapshot_3d(
-                    out_dir, hr_idx, t_sim, state_for_io, hc,
+                    out_dir, hr_idx, t_sim, state_for_io, hc, option_slots=option_slots,
                 )
 
             # Profile every profile_days.
