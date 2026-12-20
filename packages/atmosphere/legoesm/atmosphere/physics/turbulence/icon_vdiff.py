@@ -66,22 +66,10 @@ __param_spec__ = {
             "c_f": "TTE mixing length; training bounds pending standalone port review",
             "c_n": "TTE mixing length; training bounds pending standalone port review",
             "wmc": "Surface momentum diagnostic; training bounds pending",
-            "fsl": "Surface layer, unused by the standalone column",
             "fbl": "TTE boundary layer closure; training bounds pending standalone port review",
             "lmix_max": "Mixing-length cap",
             "z0m_min": "Roughness floor",
-            "z0m_ice": "Surface layer, unused by the standalone column",
             "z0m_oce": "Fallback ocean roughness",
-            "dissipation_factor": "TMX only",
-            "louis_constant_b": "TMX only",
-            "km_const": "TMX test case only",
-            "scale_turb_energy_flux": "TMX test case only",
-            "smag_constant": "3D Smagorinsky only",
-            "turb_prandtl": "3D Smagorinsky only",
-            "km_min": "3D Smagorinsky only",
-            "max_turb_scale": "3D Smagorinsky only",
-            "min_sfc_wind": "3D Smagorinsky surface layer only",
-            "wind_g": "3D Smagorinsky surface layer only",
             "limiter_rel_width": "RULE 5 limiter width",
             "ri_width": "RULE 5 Richardson and buoyancy width",
             "temperature_width_K": "RULE 5 phase-selection width",
@@ -125,10 +113,11 @@ _AES_ICE = (-6024.5282, 29.32707, 1.0613868, -1.3198825, -0.49382577)
 _AES_LINEAR_SCALE = 0.01
 _AES_QUADRATIC_SCALE = 1.0e-5
 
-# mo_nh_testcases_nml.f90:273–276.
-_FIXED_USTAR = 0.45
-_FIXED_SHFLX = 0.1
-_FIXED_LHFLX = 0.0
+# Reference namelist values (mo_nh_testcases_nml.f90:274–276, mo_sleve_nml.f90:95).
+ICON_FIXED_UFRIC = 0.45
+ICON_FIXED_SHFLX = 0.1
+ICON_FIXED_LHFLX = 0.0
+ICON_TOP_HEIGHT_M = 23500.0
 # mo_physical_constants.f90:135,149,151 and mo_granules_phys.f90:22.
 _RD_RV = constants.R_d_icon / constants.R_v
 _RV_RD = constants.R_v / constants.R_d_icon
@@ -151,8 +140,6 @@ _LOWER, _DIAG, _UPPER = range(3)
 class IconVdiffConfig(NamedTuple):
     """ICON namelist defaults (mo_turb_vdiff_config.f90:128–189) and RULE 5 widths."""
 
-    lsfc_mom_flux: bool = True
-    lsfc_heat_flux: bool = True
     pr0: float = 1.0
     f_tau0: float = 0.17
     f_tau_limit_fraction: float = 0.25
@@ -164,32 +151,10 @@ class IconVdiffConfig(NamedTuple):
     c_f: float = 0.185
     c_n: float = 2.0
     wmc: float = 0.5
-    fsl: float = 0.4
     fbl: float = 3.0
     lmix_max: float = 150.0
     z0m_min: float = 1.5e-5
-    z0m_ice: float = 1e-3
     z0m_oce: float = 1e-3
-    turb: int = 1
-    use_tmx: bool = False
-    solver_type: int = 2
-    energy_type: int = 2
-    dissipation_factor: float = 1.0
-    use_louis: bool = True
-    use_louis_land: bool = True
-    use_louis_ice: bool = True
-    louis_constant_b: float = 4.2
-    use_km_const: bool = False
-    km_const: float = 1.0
-    use_scale_turb_energy_flux: bool = False
-    scale_turb_energy_flux: float = 1.0
-    smag_constant: float = 0.23
-    turb_prandtl: float = 0.33333333333
-    km_min: float = 0.001
-    max_turb_scale: float = 300.0
-    min_sfc_wind: float = 0.3
-    wind_g: float = 3.0
-    lcuda_graph_vdf: bool = False
 
     limiter_rel_width: float = 0.01
     ri_width: float = 0.01
@@ -205,10 +170,6 @@ class IconVdiffConfig(NamedTuple):
     @property
     def c_e(self):
         return jnp.sqrt(self.f_tau0**3)
-
-    @property
-    def rturb_prandtl(self):
-        return 1.0 / self.turb_prandtl
 
 
 ICON_VDIFF_HARD_LIMIT = IconVdiffConfig(
@@ -438,9 +399,18 @@ def _kinetic_partition(tte, ri, cfg):
 
 
 def atm_exchange_coeff(column, ghf, ghh, dt, cfg=IconVdiffConfig(), *,
-                       iaes=False, isrfc_type=0, ufric=_FIXED_USTAR,
-                       angular_velocity=constants.Omega_icon, top_height=0.0):
-    """Interior TTE closure and near-surface thermodynamic diagnostics."""
+                       ufric, top_height, iaes=False, isrfc_type=0,
+                       angular_velocity=constants.Omega_icon):
+    """Interior TTE closure and near-surface thermodynamic diagnostics.
+
+    Pass None for ufric outside prescribed-flux mode or top_height outside AES.
+    """
+    if column.temperature.shape[-1] < 3:
+        raise ValueError("ICON vertical diffusion requires nlev >= 3")
+    if isrfc_type == 1 and ufric is None:
+        raise ValueError("ufric is required when isrfc_type == 1")
+    if iaes and top_height is None:
+        raise ValueError("top_height is required for AES forcing")
     t, p, q, x = column.temperature, column.pressure, column.qv, column.condensate
     inv_p = 1.0 / p
     theta = t * _pow(constants.p0ref_icon * inv_p, _RD_CPD)
@@ -548,6 +518,8 @@ def atm_exchange_coeff(column, ghf, ghh, dt, cfg=IconVdiffConfig(), *,
     production = if_(_step(ri, cfg.ri_width), production, production - 2.0 * kh * buoy)
     dissipation_len = lmix / (cfg.c_e * dt)
     ktest = 1.0 + (production * dt / root_tte + root_tte * 2.0) / dissipation_len
+    # (sqrt(k) - 1)**2 has zero slope at k=1, so the hard max gives a C1
+    # composite. Keep this max hard.
     increment = jnp.sqrt(jnp.maximum(ktest, 1.0)) - 1.0
     tte = max_rel(_TTE_MIN, (dissipation_len * increment)**2, cfg.limiter_rel_width)
     if cfg.limiter_rel_width == 0:
@@ -646,6 +618,8 @@ def matrix_setup_elim(km, kh, kh_tile, kv, kte, kth, factor, inv_mass, inv_mass_
     Matrix axes are (..., level, lower/diagonal/upper, matrix index).
     The reserved bottom slots for heat, qv, TTE and theta-v variance are zero.
     """
+    if inv_mass.shape[-1] < 3:
+        raise ValueError("ICON vertical diffusion requires nlev >= 3")
     kh_scaled = factor[..., :-1] * kh
     wind = _matrix_rows(factor * km, inv_mass)
     tracer = _matrix_rows(_zero_level(kh_scaled), inv_mass)
@@ -746,13 +720,15 @@ def rhs_elim(matrix, rhs):
 
 
 def matrix_to_richtmyer_coeff(matrix, rhs, dt, delz, matrix_bottom, rhs_bottom, *,
-                             isrfc_type=0, idx_land=None, pcair=None, pcsat=None,
-                             shflx=_FIXED_SHFLX, lhflx=_FIXED_LHFLX):
+                             shflx, lhflx, isrfc_type=0, idx_land=None, pcair=None, pcsat=None):
     """Bottom elimination and Richtmyer E/F for heat and humidity.
 
     Supply idx_land, pcair and pcsat together for ICON's JSBACH branch.
+    Pass None for shflx and lhflx outside prescribed-flux mode.
     Returns E, F, updated tile matrix rows, and updated tile RHS.
     """
+    if isrfc_type == 1 and (shflx is None or lhflx is None):
+        raise ValueError("shflx and lhflx are required when isrfc_type == 1")
     lower = matrix_bottom[..., _LOWER, :, :]
     diag = matrix_bottom[..., _DIAG, :, :]
     upper = matrix_bottom[..., _UPPER, :, :]
@@ -792,12 +768,13 @@ def rhs_bksub(matrix, rhs):
     return jnp.concatenate((jnp.moveaxis(above, 0, -2), rhs[..., -1:, :]), axis=-2)
 
 
-def vdiff_down(column, surface, dt, cfg=IconVdiffConfig(), *, iaes=False, isrfc_type=0,
-               ufric=_FIXED_USTAR, angular_velocity=constants.Omega_icon, top_height=0.0):
+def vdiff_down(column, surface, dt, cfg=IconVdiffConfig(), *, ufric, top_height,
+               iaes=False, isrfc_type=0, angular_velocity=constants.Omega_icon):
     """Column TTE downward sweep, through forward elimination.
 
     A surface solver may call atm_exchange_coeff independently to obtain the
     atmospheric diagnostics needed when constructing its exchange inputs.
+    Pass None for ufric outside prescribed-flux mode or top_height outside AES.
     """
     ground = column.z_half[..., -1:]
     ghf, ghh = column.z_full - ground, column.z_half - ground

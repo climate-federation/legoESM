@@ -12,8 +12,9 @@ import numpy as np
 from legoesm.atmosphere.physics.turbulence import icon_vdiff as vdiff
 
 ORACLE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ORACLE))
-from fixtures import BOUNDARY, CASES, FC, FULL, HALF, IAES, OPTIONS, PARAMS, SURFACE, TILE  # noqa: E402
+if not __package__:
+    sys.path.insert(0, str(ORACLE.parent))
+from vdiff.fixtures import BOUNDARY, CASES, FC, FULL, HALF, IAES, OPTIONS, PARAMS, SURFACE, TILE  # noqa: E402
 
 # Reuse the AES oracle's libm callbacks and ordered ULP metric.
 AES_COMPARE = ORACLE.parent / "aes_muphys" / "port" / "compare_port.py"
@@ -47,9 +48,11 @@ def inputs(data, cfg):
 
 
 def closure_options(params, options):
+    iaes = options["iforcing"] == IAES
+    isrfc_type = options["isrfc_type"]
     return dict(
-        iaes=options["iforcing"] == IAES, isrfc_type=options["isrfc_type"], ufric=params["ufric"],
-        angular_velocity=params["angular_velocity"], top_height=params["top_height"],
+        iaes=iaes, isrfc_type=isrfc_type, ufric=params["ufric"] if isrfc_type == 1 else None,
+        angular_velocity=params["angular_velocity"], top_height=params["top_height"] if iaes else None,
     )
 
 
@@ -61,11 +64,13 @@ def stages(column, surface, tile, boundary, params, options, cfg):
         column, x.heat, down.tte, down.thvar, down.matrix,
         1.0 / column.mass, dt, tile["kh_tile"].shape[-1],
     )
+    fixed_fluxes = options["isrfc_type"] == 1
     e, f, a_richt, b_richt = vdiff.matrix_to_richtmyer_coeff(
         down.matrix, down.rhs, dt, boundary["delz"], down.matrix_bottom, down.rhs_bottom,
         isrfc_type=options["isrfc_type"], idx_land=options["land"] - 1 if options["land"] else None,
         pcair=boundary["pcair"], pcsat=boundary["pcsat"],
-        shflx=params["fixed_shflx"], lhflx=params["fixed_lhflx"],
+        shflx=params["fixed_shflx"] if fixed_fluxes else None,
+        lhflx=params["fixed_lhflx"] if fixed_fluxes else None,
     )
     em, fu, fv = vdiff.vdiff_get_richtmyer_coeff_momentum(
         down.matrix, down.rhs, down.factor_surface, tile["km_tile"], column.mass,

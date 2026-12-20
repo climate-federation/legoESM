@@ -9,8 +9,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
 PORT = ROOT / ".physics-validator/icon_oracle/vdiff/port"
-sys.path.insert(0, str(PORT))
-import compare_port as oracle  # noqa: E402
+sys.path.insert(0, str(PORT.parents[1]))
+from vdiff.port import compare_port as oracle  # noqa: E402
 
 vdiff = oracle.vdiff
 JIT_RTOL = 2.0e-12
@@ -61,14 +61,15 @@ def test_jit_matches_eager(name, cfg):
 
 
 def _check_budget(value, expected, inventory, dt):
-    tolerance = ROUND_OFF_MULTIPLIER * np.finfo(np.float64).eps * inventory / dt
+    cancelling_scale = inventory / dt + np.abs(expected)
+    tolerance = ROUND_OFF_MULTIPLIER * np.finfo(np.float64).eps * cancelling_scale
     residual = np.abs(value - expected)
     assert np.all(residual <= tolerance), (value, expected, residual, tolerance)
     scaled = np.divide(residual, tolerance, out=np.zeros_like(residual), where=tolerance > 0.0)
     return float(np.max(scaled, initial=0))
 
 
-@pytest.mark.parametrize("name", [name for name in oracle.CASES if not name.startswith("floor")])
+@pytest.mark.parametrize("name", oracle.CASES)
 @pytest.mark.parametrize("cfg", [vdiff.ICON_VDIFF_HARD_LIMIT, vdiff.IconVdiffConfig()],
                          ids=["hard", "smooth"])
 def test_column_budgets(name, cfg):
@@ -90,10 +91,10 @@ def test_column_budgets(name, cfg):
         budgets.append(_check_budget(np.sum(mass * tendency), -flow, np.sum(mass * np.abs(col[wind])), dt))
 
     budgets.append(_check_budget(
-        np.sum(mass * dqv), -bc["qv_flux"], np.sum(mass * col["qv"]) + np.abs(bc["qv_flux"]) * dt, dt,
+        np.sum(mass * dqv), -bc["qv_flux"], np.sum(mass * np.abs(col["qv"])), dt,
     ))
     for phase, tendency in [("ql", dql), ("qi", dqi)]:
-        budgets.append(_check_budget(np.sum(mass * tendency), 0.0, np.sum(mass * col[phase]), dt))
+        budgets.append(_check_budget(np.sum(mass * tendency), 0.0, np.sum(mass * np.abs(col[phase])), dt))
         if not np.any(col[phase]):
             np.testing.assert_array_equal(tendency, 0.0)
     if bank["tracers"].shape[-1]:
@@ -114,4 +115,28 @@ def test_config_matches_icon_derived_defaults():
     cfg = vdiff.IconVdiffConfig()
     assert cfg.f_theta0 == -np.sqrt(cfg.f_tau0**2 / 2 / cfg.pr0)
     assert cfg.c_e == np.sqrt(cfg.f_tau0**3)
-    assert cfg.rturb_prandtl == 1.0 / cfg.turb_prandtl
+
+
+def test_branch_specific_physical_inputs():
+    bank = oracle.banked("fixed47")
+    col, surface, _, bc, params, _, cfg = oracle.inputs(bank, vdiff.ICON_VDIFF_HARD_LIMIT)
+    options = dict(iaes=True, isrfc_type=1, ufric=vdiff.ICON_FIXED_UFRIC,
+                   top_height=vdiff.ICON_TOP_HEIGHT_M)
+    for name in ("ufric", "top_height"):
+        with pytest.raises(ValueError, match=name):
+            vdiff.vdiff_down(col, surface, params["dt"], cfg, **(options | {name: None}))
+    down = vdiff.vdiff_down(col, surface, params["dt"], cfg, **options)
+    args = (down.matrix, down.rhs, params["dt"], bc["delz"], down.matrix_bottom, down.rhs_bottom)
+    fluxes = dict(shflx=vdiff.ICON_FIXED_SHFLX, lhflx=vdiff.ICON_FIXED_LHFLX)
+    for name in fluxes:
+        with pytest.raises(ValueError, match=name):
+            vdiff.matrix_to_richtmyer_coeff(*args, isrfc_type=1, **(fluxes | {name: None}))
+    vdiff.matrix_to_richtmyer_coeff(*args, isrfc_type=1, **fluxes)
+
+
+def test_column_rejects_fewer_than_three_levels():
+    bank = oracle.banked("minimum3")
+    short = bank | {name: bank[name][1:] for name in ("full", "half", "tracers")}
+    col, surface, _, _, params, options, cfg = oracle.inputs(short, vdiff.ICON_VDIFF_HARD_LIMIT)
+    with pytest.raises(ValueError, match="nlev >= 3"):
+        vdiff.vdiff_down(col, surface, params["dt"], cfg, **oracle.closure_options(params, options))

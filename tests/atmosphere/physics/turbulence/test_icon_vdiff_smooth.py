@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from test_icon_vdiff import oracle, vdiff
-from smooth_gaps import GAPS, measure
+from vdiff.port.smooth_gaps import GAPS, measure
 
 
 @pytest.mark.parametrize("name", oracle.CASES)

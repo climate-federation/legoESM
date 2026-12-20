@@ -1,10 +1,14 @@
 JAX 0.9.1; jaxlib 0.9.1; NumPy 2.4.3
-RESULT oracle banked: 16 columns
-RESULT oracle coverage control bitwise: 16 columns
+Review round 1 bank compiled from pinned ICON with the DEV working-tree harness.
+RESULT DEV build kept the worktree bank untouched
+RESULT pinned run rejects missing EXPECT_SHA, wrong EXPECT_SHA and dirty harness
+RESULT oracle banked: 18 columns
+RESULT oracle coverage control bitwise: 18 columns
 RESULT lines vdiff_diag: 186/186
 RESULT lines vdiff_solver: 480/486
 RESULT lines mo_convect_tables: 111/409
 RESULT lines mo_thdyn_functions: 11/45
+RESULT previous oracle fixtures byte-identical: 16 columns
 RESULT atm_exchange_coeff max ULP = 0, differing bits = 0
 RESULT vdiff_down max ULP = 0, differing bits = 0
 RESULT matrix_setup_elim max ULP = 0, differing bits = 0
@@ -20,25 +24,51 @@ RESULT vdiff_up max ULP = 0, differing bits = 0
 RESULT vdiff_get_tke max ULP = 0, differing bits = 0
 RESULT vdiff_mixed_time_value max ULP = 0, differing bits = 0
 RESULT vdiff_new_time_value max ULP = 0, differing bits = 0
-RESULT hard limit PASS (16 columns)
+RESULT hard limit PASS (18 columns)
 RESULT vdiff_up max ULP = 9584804069831, differing bits = 102
 RESULT mutant FAIL (1 columns)
 RESULT mutant comparison exit status = 4 (expected)
-RESULT smooth gap cases = 16
-RESULT VDIFF test suite: 58 passed (hard, mutant, smooth gaps, gradients, JIT and budgets)
-RESULT conservation: 28 hard/smooth budgets passed; largest residual/bound = 0.0679
-============================= 10 passed in 17.38s ==============================
-Requested eight-worker suite:
+RESULT existing smooth gaps exactly unchanged: 16 columns
+RESULT smooth gap cases = 18
+RESULT conservation: 36 hard/smooth cases passed; largest residual/bound = 0.0679 (bands47)
+RESULT conservation TTE-floor cases: four hard/smooth cases passed
+RESULT combined VDIFF/graupel test collection: 180 tests, no errors
+Focused vertical diffusion and Louis suite before the import-only fix:
+======================== 87 passed in 224.50s (0:03:44) ========================
+Requested eight-worker suite after the import fix:
+= 22 failed, 9252 passed, 3 skipped, 1 xfailed, 10 warnings in 3053.96s (0:50:53) =
+20 failures reproduced on clean origin/main (8cd2c279d2):
 FAILED tests/test_no_inline_physics_coeffs.py::test_no_inline_physics_coefficients[packages/ice/legoesm/ice/si3_orca2_state.py]
 FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[packages/core/legoesm/grids/vertical.py]
 FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/atmosphere/test_matrix_cube_duo_dcmip_transport.py]
 FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/matrix/test_modon_energy_enstrophy.py]
 FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/unit/test_track1_coupled_spmd_and_ad.py]
-======= 5 failed, 7901 passed, 2 skipped, 1 warning in 225.64s (0:03:45) =======
-The five flagged source files were checked byte-identical to origin/main.
-1319cdd2d9e08392ea688c210e0dc49d93bc6efcd07d60631c4f75f1c2798ab6  packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_vdiff.py
+FAILED tests/atmosphere/microphysics/unit/test_fast_sbm_column.py::test_dispatch_via_public_config
+FAILED tests/atmosphere/microphysics/unit/test_mg2_ice_snow_oracle.py::test_whole_call_snow_matches_mg2
+FAILED tests/atmosphere/microphysics/unit/test_morrison_mg2_drop_early_reset_smooth.py::test_default_gap_per_column_is_the_recorded_one[mg2_prognostic_nc_melt]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_mg2_drop_early_reset_smooth.py::test_default_gap_per_column_is_the_recorded_one[mg2_prognostic_nc_sed]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_mg2_sed_reset_smooth.py::test_default_gap_per_column_is_the_recorded_one[mg2_prognostic_nc_sed]
+FAILED tests/atmosphere/microphysics/unit/test_kessler_conserving_sedimentation.py::test_oracle_form_keeps_the_recorded_per_column_excess[1200.0]
+FAILED tests/atmosphere/microphysics/unit/test_kessler_conserving_sedimentation.py::test_oracle_form_keeps_the_recorded_per_column_excess[300.0]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_mg2_specnc_reset_smooth.py::test_default_gap_per_column_is_the_recorded_one[warm_rv1]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_mg2_drop_early_reset_smooth.py::test_default_gap_per_column_is_the_recorded_one[mg2_prognostic_nc_act]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_mg2_sed_reset_smooth.py::test_default_gap_per_column_is_the_recorded_one[mg2_prognostic_nc]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_switch_off_golden.py::test_switch_off_is_bit_identical[kk2000]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_switch_off_golden.py::test_switch_off_is_bit_identical[kk2000_cam6_incloud]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_switch_off_golden.py::test_switch_off_is_bit_identical[kk2000_cam6_incloud_predict]
+FAILED tests/atmosphere/microphysics/unit/test_morrison_switch_off_golden.py::test_switch_off_is_bit_identical[seifert_beheng]
+FAILED tests/atmosphere/microphysics/unit/test_sdm_column.py::test_factory_dispatch_selects_sdm
+Two JAX compilation failures passed on isolated reruns at both revisions:
+FAILED tests/atmosphere/microphysics/unit/test_ifs_cloudsc.py::test_smooth_close_to_hard[detr] (LLVM could not allocate memory)
+FAILED tests/atmosphere/microphysics/unit/test_ifs_cloudsc.py::test_tiny_inactive_rain_fp32_jit (worker aborted during compilation)
+The flagged source files and failing test files are byte-identical to origin/main.
+e7ce9b297222e28394ed67c6991a22ec90f53a9c4edc2666a14ae87fd005bd9b  scripts/cluster/icon_physics/build_run_vdiff_oracle.sbatch
+a2abd2149c60c052412017e0c6d3e4bface6285d3212783af99c7505301a7c60  .physics-validator/icon_oracle/vdiff/fixtures.py
+c7fe8a29a316f10b6af702cf034803a8fe9b6963302605915038e6f679085a70  .physics-validator/icon_oracle/vdiff/port/compare_port.py
+4c187b99cfbec58c1820e801a01b4e468fc5d60e9cffcc24bf3715edd5db7b60  .physics-validator/icon_oracle/vdiff/port/smooth_gaps.py
+ca39222e5a02b7f679246b1669ce72244bd416d27687a5114a1cf539ea41d5ee  packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_vdiff.py
 f9a01dcd4ce3334a07bcca7deed86af73830061dceb5c3108ad5150794d6fcd2  packages/atmosphere/legoesm/atmosphere/physics/_shared.py
 119d9ed32015f5d956b73b089ac3138aa0268f2ecfc5dececeaeb21174bcc96b  packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_switches.py
-77feed95b893e4c125949e565061bb2ff9aaabc6db6341375e810b5c880c124e  tests/atmosphere/physics/turbulence/test_icon_vdiff.py
-6887b26787147201832375d2a4e0a8c0cf886e85f5ead5c2a75433a30bf2b581  tests/atmosphere/physics/turbulence/test_icon_vdiff_smooth.py
-176b8a00c3fc4e36b2087b5d778a38b164183319c2ec0ecc46f297e465ffb6bc  tests/atmosphere/physics/turbulence/icon_vdiff_smooth_gaps.json
+01b6a0bfdccd5fa7253179ff53b872ca90a07b68d144458175e689f70933deab  tests/atmosphere/physics/turbulence/test_icon_vdiff.py
+2dd9911321743244be8a897761846116e6d3b32e5e43b9767e582e77f8f6939e  tests/atmosphere/physics/turbulence/test_icon_vdiff_smooth.py
+a3af4121a769685d3fff728e19248d9fadc421cd310efd9a3748b536cb4303bc  tests/atmosphere/physics/turbulence/icon_vdiff_smooth_gaps.json

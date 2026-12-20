@@ -2,10 +2,13 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 
-from compare_port import CASES, WIDTHS, banked, run_port, vdiff
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from vdiff.port.compare_port import CASES, WIDTHS, banked, run_port, vdiff  # noqa: E402
 
 GAPS = (Path(__file__).resolve().parents[4] / "tests/atmosphere/physics/turbulence"
         / "icon_vdiff_smooth_gaps.json")

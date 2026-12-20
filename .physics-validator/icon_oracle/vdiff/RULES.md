@@ -1,8 +1,11 @@
 # ICON NWP/AES TTE vertical diffusion
 
 Oracle pinned to ICON release-2026.10-public, commit
-`7de853356c97db40d9f57105c58e72c3bf822cb0`. Build and bank with
-`bash scripts/cluster/icon_physics/build_run_vdiff_oracle.sbatch`. The C ABI
+`7de853356c97db40d9f57105c58e72c3bf822cb0`. Set `EXPECT_SHA` to the clean
+worktree's HEAD when running `scripts/cluster/icon_physics/build_run_vdiff_oracle.sbatch`
+to build and publish the bank. `DEV=1` generates a candidate bank in the
+build directory. The review-round bank was copied from that directory after
+building the pinned ICON source against the working-tree harness. The C ABI
 calls the gfortran 10.2.0 CPU code at `-O0 -ffp-contract=off`, in working
 precision (binary64). File and extracted span hashes are in
 [extract_manifest.txt](banked/extract_manifest.txt). The [bank](banked)
@@ -12,7 +15,8 @@ its coverage is reported.
 
 The [verification record](banked/verification.txt) contains per-routine ULP
 results, the failing mutant, the budget result, and the full pytest summary.
-The bank covers 16 columns at 10 and 47 levels. The compiled closure takes the
+The bank covers 18 columns at 3, 10 and 47 levels, including a uniformly warm,
+fully saturated liquid cloud. The compiled closure takes the
 lower and upper CBL paths 61 and 34 times and the explicit TTE floor 9 times.
 
 The 15 ported routines include the TTE column portion of `vdiff_down` and
@@ -47,19 +51,24 @@ receives tile area, convective wind, and roughness.
 | S2 | Richardson sign, buoyancy root and absolute value | Ri may cross zero. | Compact sign gates and `abs_tanh` with one Ri scale. The stable buoyancy root uses a C1 step multiplier, and the potential-energy product uses smoothed absolute buoyancy. | Neutral and unstable columns, Ri-gradient test. |
 | S3 | Phase, CBL energy/height comparisons, positive ocean fraction | Traced selectors, including fractional land/ice/water inputs. | Reuse `step_rel` and `if_`; the phase transition is centered, ocean presence extends above zero, and CBL uses separate bands measured in J/kg and m. | Isolated per-width gap bank and `check_grads`. |
 
-## Votes
+## Votes (round 1)
 
-Codex and Claude approved the choices below. GLM was unavailable.
+| vote | Claude | codex | GLM | result |
+|---|---|---|---|---|
+| V1-V7, V9, V11 | A | A | A | A |
+| V8 defer atm_exchange_coeff3d / diffuse_vert_velocity until PR #2964 | B | B | A (stack) | B |
+| V10, V12 | B | B | B | B |
 
 | ID | Decision |
 |---|---|
 | V1 | Omit `vdftofdc`. No ICON 2026.10 caller. IFS twin `turbulence/ifs_vdf.ifs_tofd_coefficient` uses fixed alpha 27 and `RVDIFTS*PTMST`. |
 | V2 | Omit surface exchange, stability and Businger functions. The repository surface layer supplies exchange and fluxes. |
 | V3 | Omit horizontal diffusion. The dycore provides shear/deformation via one shared helper from `feat/icon-physics-turbdiff`. |
-| V4/V5 | Defer `atm_exchange_coeff3d` and `diffuse_vert_velocity` column portions until the AES TMX PR #2964 merges. |
+| V4 | Partial port of the `atm_exchange_coeff3d` column kh/km calculation. |
+| V5 | Partial port of the `diffuse_vert_velocity` vertical implicit w solve. |
 | V6 | Reuse the shared Louis factor and add the ICON evaluation order when needed for bitwise agreement. |
 | V7 | Port ECHAM matrix setup, RHS elimination/back-substitution and Richtmyer conversion locally. |
-| V8 | Reuse TMX `stability_term_classic` and `thomas_solve(operation_order="icon_tdma")` in the deferred lane. Omit the horizontal and surface portions. |
+| V8 | Defer V4 and V5 until AES TMX PR #2964 merges. Reuse TMX `stability_term_classic` and `thomas_solve(operation_order="icon_tdma")` for that work. |
 | V9 | Standalone `turbulence/icon_vdiff.py`, this oracle directory, turbulence tests and Slurm build/run script. |
 | V10 | Pinned gfortran 10.2.0 CPU oracle at `-O0 -ffp-contract=off`, BIND(C) and ctypes, 0 ULP eager, separate JIT agreement, coverage and a failing mutant. |
 | V11 | Smooth default via shared relative limiters, Ri widths and physical presence bands. All widths zero recover the hard form. |
@@ -75,9 +84,10 @@ flux. The heat output already includes mass and KE loss, so
 `sum(heat_convergence) + d/dt sum(dm * KE) = -sensible_heat_flux`.
 The test reconstructs KE from updated winds and also checks the reported
 dissipation term. The absolute bound for each budget is
-`64 * eps(float64) * column_inventory / dt`, in the units of its surface
-flux. Both hard and smooth modes use the same bound. The 1e-16 and 1e-13 s probes certify the two hard TTE floor arms.
-Their cancellation-dominated tendencies are outside the budget test.
+`64 * eps(float64) * (sum_k abs(dm_k * x_k) / dt + sum abs(surface fluxes))`,
+in the units of its surface flux. The energy inventory sums the magnitudes
+of dry static and kinetic energy. The bound applies in both modes to every
+column, including the 1e-16 and 1e-13 s probes for the two hard TTE floor arms.
 
 ## KNOWN DIFFERENCES
 
@@ -130,23 +140,47 @@ tested separately against native eager results.
   counters. The coverage report lists the instrumented branches and observed
   limiter hits separately.
 
-## Pending votes
+## Votes (round 2)
 
-- Public data layout — pick leading independent columns and top-first profiles, ICON's seven matrix/variable slot conventions, and three-level minimum. Alternatives are a column-only/vmap API or named per-variable matrix blocks.
-- Surface coupling — pick explicit unscaled factor and bottom fields, optional NWP test-case fluxes, zero-based tile indices, independent JSBACH and momentum optionals. Alternatives are surface-layer reconstruction or a single combined boundary API.
-- TTE config fields — pick all ICON namelist defaults, computed derived coefficients and excluded training classification for the standalone port. Alternatives are exposed closure tiers with voted bounds, or retain only consumed fields.
-- Forcing and saturation — pick static `iaes` boolean, NWP default Tetens, AES Hermite knots evaluated on demand, and static top-height gate. Alternatives are an integer forcing enum, alternate NWP Tetens coefficient option, or a stored AES lookup array.
-- Compiler math — pick glibc hooks in the comparator and native JAX in the port. Alternatives are a backend-specific bitwise math implementation or a tolerance-based native comparison.
-- Relative limiter width — pick 0.01. Alternatives 0.001 or separate classes for floors and caps.
-- Ri width — pick 0.01, centered kinetic partition, one-sided Louis and stable production weights, and C1-scaled buoyancy root. Alternatives 0.001 or separately smoothed terms.
-- Temperature width — pick 0.1 K centered at freezing and a relative extension cap with the same local width. Alternatives 0.01 K or a one-sided phase band.
-- CBL widths — pick 1 J/kg and 1 m with compact crossing and dynamic-veto weights. Alternatives narrower 0.1-unit bands or a spline reconstruction of the crossing.
-- Ocean fraction presence width — pick 1e-9 with a one-sided band above zero. Alternatives 1e-10 or a symmetric band.
-- Invalid or degenerate data — pick zero height if no CBL crossing, per-column Coriolis in fixed-flux mode, finite limiting viscous term at zero drag, and NaN for invalid AES lookup temperature. Alternatives are runtime input checks or mirroring the framework aborts.
-- Reserved solver slots — pick explicit positive zero in both languages. Alternatives are masking the unfurnished slots or banking sentinels.
-- Fixture design — pick the deterministic column families in `fixtures.py`, two depths, two tracer counts, three tiles, prescribed stresses, frozen/mixed-phase/cloud cases, and edge probes for the TTE and CBL switches. Alternatives are ICON SCM profiles or a seeded profile ensemble.
-- Gap metric — pick maximum absolute per case and output, measured with native JAX, with per-component splitting where units differ. Alternatives are per-level gaps or normalization by a column reference magnitude.
-- JIT tolerance — pick rtol 2e-12, atol 2e-11, and 1e-9 W/m² absolute for cancellation in layer heat convergence. Alternatives are explicit x64 SSE-only JIT tolerance or an input-scale roundoff bound.
-- Gradient check — pick first-order forward/reverse `check_grads`, eps 1e-5 on scaled probes, rtol 2e-4 and atol 2e-8, plus a 1e-6 relative derivative-change check and one compiled end-to-end reverse pass. Alternatives are an FD-step sweep or denser band sampling.
-- Conservation — pick 64 x64 eps times inventory divided by timestep, with the two cancellation-dominated floor cases excluded from flux budgets. Alternatives are measured physical-unit absolute tolerances or a compensated analytical residual test.
-- Coverage policy — pick gfortran branch instrumentation plus observable MIN/MAX arm counts and an isolated coefficient mutant on `unstable10`. Alternatives are a separate branch-instrumented lowering probe or a bottom-pivot mutant.
+| vote | codex | Claude | GLM | result |
+|---|---|---|---|---|
+| P1 Public data layout | Independent leading columns, top-first profiles, ICON's seven matrix/variable slots, minimum three levels | codex | codex | codex |
+| P2 Surface coupling | Explicit unscaled factor and bottom fields, branch-dependent NWP test-case fluxes, zero-based tile indices, independent JSBACH and momentum optionals | codex | codex | codex |
+| P3 TTE config fields | ICON namelist defaults, computed derived coefficients and excluded training classification | codex | codex | codex |
+| P4 Forcing and saturation | Static `iaes`, NWP default Tetens, AES Hermite knots on demand and static top-height gate | codex | Bake the knot table | codex |
+| P5 Compiler math | glibc hooks in the comparator and native JAX in the port | codex | No glibc hooks | codex |
+| P6 Relative limiter width | 0.01 | codex | codex | codex |
+| P7 Ri width | 0.01, centered kinetic partition, one-sided Louis and stable production weights, C1-scaled buoyancy root | codex | codex | codex |
+| P8 Temperature width | 0.1 K centered at freezing and relative extension cap with the same local width | codex | codex | codex |
+| P9 CBL widths | 1 J/kg and 1 m with compact crossing and dynamic-veto weights | codex | codex | codex |
+| P10 Ocean fraction presence width | 1e-9, one-sided above zero | codex | 1e-9 too narrow | codex |
+| P11 Invalid or degenerate data | Zero height for no CBL crossing, per-column Coriolis in fixed-flux mode, finite viscous limit at zero drag, NaN for invalid AES lookup temperature | codex | codex | codex |
+| P12 Reserved solver slots | Explicit positive zero in both languages | codex | codex | codex |
+| P13 Fixture design | Deterministic columns at two depths with two tracer counts, three tiles, prescribed stresses, frozen/mixed-phase/cloud cases and TTE/CBL edge probes | Add an nlev=3 and a saturated column | Add an nlev=3 and a saturated column | Claude and GLM, implemented in R4 |
+| P14 Gap metric | Native JAX maximum absolute gap per case and output, with per-component splitting where units differ | codex | Per-output relative scaling | codex |
+| P15 JIT tolerance | rtol 2e-12, atol 2e-11, heat convergence atol 1e-9 W/m² | codex | codex | codex |
+| P16 Gradient check | First-order forward/reverse `check_grads`, scaled eps 1e-5, rtol 2e-4, atol 2e-8, relative derivative change 1e-6 and one compiled end-to-end reverse pass | codex | codex | codex |
+| P17 Conservation | 64 binary64 eps times inventory over timestep, excluding both TTE-floor cases | Include every case with a flux-scaled roundoff bound | Include every case with a flux-scaled roundoff bound | Claude and GLM, implemented in R5 |
+| P18 Coverage policy | gfortran branch instrumentation, observable MIN/MAX arm counts and isolated `unstable10` coefficient mutant | codex | Mutant bank | codex |
+
+## Review record
+
+**GLM round 1 — BLOCK**
+
+| Finding | Disposition |
+|---|---|
+| 1. Upper-CBL kh merge uses pre-merge km | **REFUTED.** `km_upper = max_rel(km, km_cbl)` feeds `kh_upper = max_rel(kh, km_upper / pr0)` in [`icon_vdiff.py:505–506`](../../../packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_vdiff.py#L505-L506). |
+| 2. Dynamic veto lacks smoothing | **REFUTED.** The veto uses `_step` with `cbl_height_width_m` and its dynamic height uses `min_rel`. [`icon_vdiff.py:366`](../../../packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_vdiff.py#L366), [`icon_vdiff.py:439`](../../../packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_vdiff.py#L439). |
+| 3. `abs_tanh` extends beyond the nominal Ri band | **OPEN.** Its relative absolute-value bias is `1 - tanh(3)`, about 0.5% at three widths. |
+| 7 | Noted. |
+| 9. TTE square-root guard | Accepted. The composite is C1 and the hard guard is documented in R6. |
+| 11. CBL adjoint conditioning | **OPEN.** The 1 m height band can give a large derivative of km with respect to CBL height. |
+| 13 | Noted. |
+
+**Claude round 1**
+
+| Finding | Disposition |
+|---|---|
+| R1 Unused configuration fields | Fixed. The config and parameter spec retain consumed fields. |
+| R2 Oracle build provenance | Fixed. Pinned runs gate the expected HEAD and clean harness and retain the ICON source pin and clean-source check. DEV writes to the build directory. |
+| R3 Defaulted physical inputs | Fixed. Callers pass the keyword slots explicitly and use `None` for inactive inputs. The active branches require their physical values. |

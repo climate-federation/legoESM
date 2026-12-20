@@ -9,12 +9,32 @@
 set -euo pipefail
 ulimit -c 0
 
-WT=/burg-archive/glab/users/pg2328/_icon_vdiff_wt
+WT=${WT:-/burg-archive/glab/users/pg2328/_icon_vdiff_wt}
 OUT=/burg-archive/glab/users/pg2328/_icon_oracle_build/vdiff/out
-SRC=/burg/glab/users/pg2328/icon-model-2026.10/src
+ICON=/burg/glab/users/pg2328/icon-model-2026.10
+ICON_SHA=7de853356c97db40d9f57105c58e72c3bf822cb0
+SRC=$ICON/src
 GCC=/burg/opt/gcc-10.2.0
 PY=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
 PV=$WT/.physics-validator/icon_oracle/vdiff
+export GIT_OPTIONAL_LOCKS=0
+
+# DEV=1 permits working-tree harness edits and writes the generated bank only
+# to the build directory. A pinned run may publish to the worktree bank.
+if [ "${DEV:-0}" != 1 ]; then
+    [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
+fi
+WT_SHA=$(git -C "$WT" rev-parse HEAD)
+if [ "${DEV:-0}" != 1 ]; then
+    [ "$WT_SHA" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
+    harness_status=$(git -C "$WT" status --porcelain --untracked-files=no -- \
+        "$PV" "$WT/scripts/cluster/icon_physics")
+    [ -z "$harness_status" ] || { echo "harness files dirty"; exit 2; }
+fi
+[ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
+icon_status=$(git -C "$ICON" status --porcelain --untracked-files=no -- src)
+[ -z "$icon_status" ] || { echo "ICON src dirty"; exit 2; }
+
 export LD_LIBRARY_PATH=$GCC/lib64:${LD_LIBRARY_PATH:-}
 export PYTHONDONTWRITEBYTECODE=1 TMPDIR=$OUT
 export JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu
@@ -57,7 +77,9 @@ bank="$BUILD/banked"
 mkdir "$bank"
 cp "$BUILD/extract_manifest.txt" "$bank/extract_manifest.txt"
 {
-    echo "ICON 7de853356c97db40d9f57105c58e72c3bf822cb0"
+    echo "worktree_sha $WT_SHA"
+    echo "DEV ${DEV:-0}"
+    echo "ICON $ICON_SHA"
     "$GCC/bin/gfortran" --version | sed -n '1p'
     echo "flags -O0 -ffp-contract=off -fPIC -cpp"
     echo "Slurm job ${SLURM_JOB_ID:-manual}"
@@ -73,6 +95,8 @@ cp "$BUILD/extract_manifest.txt" "$bank/extract_manifest.txt"
     "$GCC/bin/gcov" -b -c {vdiff_diag,vdiff_solver,mo_convect_tables,mo_thdyn_functions}.gcno > "$BUILD/gcov.log"
 )
 "$PY" "$PV/run_oracle.py" "$BUILD/coverage/liboracle.so" "$bank" --coverage "$BUILD/coverage"
-mkdir -p "$PV/banked"
-cp "$bank"/* "$PV/banked/"
+if [ "${DEV:-0}" != 1 ]; then
+    mkdir -p "$PV/banked"
+    cp "$bank"/* "$PV/banked/"
+fi
 echo "ORACLE_JOB_DONE $BUILD"

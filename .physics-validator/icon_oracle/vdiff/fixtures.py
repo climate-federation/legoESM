@@ -4,6 +4,8 @@ import math
 import numpy as np
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_constants
+from legoesm.atmosphere.physics.microphysics.icon_switches import tetens_vapor_pressure
 
 # ICON forcing IDs from mo_impl_constants.f90:383–384.
 IAES, INWP = 2, 3
@@ -37,6 +39,8 @@ CASES = {
     "bands10": (10, INWP, "bands"),
     "height47": (47, INWP, "height"),
     "extended10": (10, IAES, "extended"),
+    "minimum3": (3, INWP, "stable"),
+    "saturated10": (10, INWP, "saturated"),
 }
 
 
@@ -88,6 +92,16 @@ def fixture(name):
         ql = 0.001 * np.exp(-((z - 850.0) / 800.0)**2)
         qi = 0.0004 * np.exp(-((z - 2800.0) / 1300.0)**2)
         cloud = 0.83 * np.exp(-((z - 1600.0) / 1200.0)**2)
+    if kind == "saturated":
+        # Uniform warm cloud and liquid condensate. Saturation humidity
+        # follows the local pressure at the uniform temperature.
+        t[:] = 289.0
+        ql[:] = 0.001
+        cloud[:] = 1.0
+        c = icon_aes_graupel_constants()
+        es = tetens_vapor_pressure(np.exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], t)
+        rd_rv = constants.R_d_icon / constants.R_v
+        q = rd_rv * es / (p - (1.0 - rd_rv) * es)
     if kind == "bands":
         # Activate thermal phase, CBL dry-static-energy comparison, the
         # Richardson transition and the ocean presence band on banked inputs.
