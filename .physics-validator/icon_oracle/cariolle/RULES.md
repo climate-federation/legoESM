@@ -73,6 +73,9 @@ and the original Cariolle module docstring give these dimensional mappings.
 | D7 | k1-k7 -> a1-a7 one-to-one in units; IFS HLO fit embeds heterogeneous chemistry, so a8 = 0, no fitted a8 (KNOWN DIFFERENCE) | agree | agree | pick |
 | D8 | +-80 deg columns for polar day/night; exact 1e-3 threshold cell (kernel-injected cosmu0); real lats N->S, synthetic [-88,88] S->N | agree | agree | pick |
 | D9 | Beyond-table pressures halfway to exterior half-level; second smooth-band column; binary-exact synthetic increments | agree | agree | pick |
+| P1 | VOTED: IFS-vs-ICON mapping-gap bound 4.0e-11 kg/kg/s (measured peak 3.539e-11 rounded up to one significant digit) | A | A | A |
+| P2 | VOTED: per-column mapping gaps stored as key ifs_to_icon_max_abs in tests/atmosphere/icon_cariolle_smooth_gaps.json | A | A | A |
+| P3 | VOTED: attribution order at the peak: pressure interpolation, column geometry, temperature clamp, top seed, updated upper layers, implicit denominator, ozone floor | A | A | A |
 
 ## Coverage and provenance
 
