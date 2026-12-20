@@ -223,6 +223,13 @@ reset (b): codex a, GLM a, Claude a. Q2 `seed_numbers` exempts? (i) no, it seeds
 only N_r; (ii) yes, plus N_s seeding: codex i, GLM i, Claude i. Non-vacuity: the
 new test fails on the reverted loader with `DID NOT RAISE <class 'ValueError'>`.
 
-Spectral stage-5 flake: `test_icon_cloudice2mom_tracer.py` under -n 4 at
-184f4e7466 passed 5/5 (17 passed each, job 11872047). Recorded as one
-unexplained flake in the full pinned job 11871497.
+Spectral stage-5 failure (RETRACTS the "unexplained flake" record): the file
+passed 5/5 alone under -n 4 (job 11872047), but failed again in each of three
+full-suite runs (jobs 11872386, 11880651, 11887561). Traceback: XLA
+`Failed to materialize symbols` after `releaseMappedMemory failed: Cannot
+allocate memory`. Measured cause: one xdist worker reached 64833 memory
+mappings against vm.max_map_count 65530, at 13 GB RSS (job 11887561 sampler).
+A run with 64 GB memory still crashed a worker on this test (job 11886590), so
+the limit is the mapping count, not RAM. Fix: an autouse fixture in that file
+calls jax.clear_caches() before and after each test. Votes: file-local (a)
+versus repo-wide conftest (b): codex a, Claude a, GLM b.

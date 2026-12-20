@@ -1,4 +1,5 @@
 """Production MPAS tracer lifecycle for the option-only activated ice nuclei."""
+import jax
 import numpy as np
 import pytest
 
@@ -10,6 +11,14 @@ from legoesm.core.tracers import N_INACT_SCHEMES, N_INACT_TRACER, make_full_mois
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
 from legoesm.driver.model_driver import ModelDriver
 from legoesm.driver.physics_pipeline import moisture_registry_for
+
+
+@pytest.fixture(autouse=True)
+def _clear_jax_caches():
+    """Clear caches before they can exhaust an xdist worker's memory maps."""
+    jax.clear_caches()
+    yield
+    jax.clear_caches()
 
 
 def config(scheme):
