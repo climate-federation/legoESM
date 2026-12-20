@@ -119,6 +119,7 @@ UNCOVERED
   The comparison includes the explicit midpoint column from the input
   tracer versus the IFS implicit top-down update and the IFS safety
   clamp, ozone floor, top seed, and runtime pressure treatment.
+  The column-relative peak (1.105048) is at 759.482 Pa in the second column (`real_cell17416`, 69.333° S). ICON gives +3.364284e-12 and IFS −3.202611e-11 kg/kg/s. Moving from ICON to IFS, the ±15 K clamp raises the temperature used by chemistry from 194.95 K to 236.287 K and shifts the tendency by −3.427450e-11 kg/kg/s. The top seed adds −1.250847e-12, the updated overlying layers −4.817108e-16, and the implicit denominator (1.004229) +1.354281e-13. Removing coefficient pressure interpolation adds +7.614648e-19, and the local column geometry and ozone floor each contribute zero at this level.
 - **C1 switch.** The default smooth form extends a fraction of a8 loss
   into the 0.1 K warm-side band. The real-table gap is zero in all 16
   columns. The synthetic gap is nonzero in two of 16 columns, with a peak

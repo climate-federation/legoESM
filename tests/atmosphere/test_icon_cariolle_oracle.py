@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from itertools import combinations
 from pathlib import Path
 
 import jax
@@ -13,10 +14,16 @@ import pytest
 from jax.test_util import check_grads
 from legoesm.atmosphere.physics.radiation import ozone_cariolle as oc
 
+from legoesm import constants
+
 jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "cariolle"
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
+GAPS = Path(__file__).with_name("icon_cariolle_smooth_gaps.json")
+IFS_TO_ICON_MAX_ABS_BOUND = 4.0e-11  # kg/kg/s
+OZONE_TO_AIR_MOLAR_MASS = constants.M_gas_ecrad["o3"] / constants.M_air_ecrad
+COLUMN_SCALE = constants.N_A_icon * 1e-4 / (constants.M_gas_ecrad["o3"] * 1e-3)
 
 
 def _load_script(relpath):
@@ -81,7 +88,7 @@ def test_a8_mutant_is_rejected_by_cold_daylight_columns(bank):
 @pytest.mark.parametrize("name", ["real", "synthetic"])
 def test_default_temperature_smoothing_gap_per_column(name, comparison):
     assert oc.OzoneCariolleConfig().temperature_width_K == 0.1
-    expected = json.loads(Path(__file__).with_name("icon_cariolle_smooth_gaps.json").read_text())
+    expected = json.loads(GAPS.read_text())
     result, path = comparison
     assert result.returncode == 0, result.stdout + result.stderr
     gap = np.asarray(json.loads(path.read_text())[name])
@@ -145,18 +152,22 @@ def test_pressure_gradient_between_knots(bank):
                                -1 / (plev[11] - plev[10]))
 
 
-def test_ifs_to_icon_unit_conversion_preserves_explicit_terms(bank):
-    from legoesm import constants
-
+@pytest.fixture(scope="module")
+def real_ifs_coefficients(bank):
     z = bank["real"]
+    return oc.load_cariolle_coefficients(z["plev"], np.rad2deg(z["lat"]))
+
+
+@pytest.fixture(scope="module")
+def daily_ifs_coefficients(real_ifs_coefficients):
+    return oc.cariolle_daily_coefficients(real_ifs_coefficients, 1.0)
+
+
+def _assert_explicit_terms_match(z, k, a):
     ozone, temperature, ph = (jnp.asarray(z[key]) for key in ("ozone", "T", "p_half"))
-    monthly = oc.load_cariolle_coefficients(z["plev"], np.rad2deg(z["lat"]))
-    k = oc.cariolle_daily_coefficients(monthly, 1.0)
-    a = jnp.asarray(oc.icon_cariolle_coefficients(k))
-    np.testing.assert_array_equal(a[..., 7], 0.0)
     vmr, factor = oc.icon_cariolle_aux(ozone, ph, z["g"])
     source = oc.lcariolle_do3dt(
-        vmr, temperature, factor, a, jnp.ones(temperature.shape[0], dtype=bool))
+        vmr, temperature, factor, jnp.asarray(a), jnp.ones(temperature.shape[0], dtype=bool))
     got = source * constants.M_gas_ecrad["o3"] / constants.M_air_ecrad
 
     k1, k2, k3, k4, k5, k6, k7 = np.moveaxis(k, -1, 0)
@@ -164,3 +175,111 @@ def test_ifs_to_icon_unit_conversion_preserves_explicit_terms(bank):
     mid_column = np.cumsum(layer_ozone, axis=1) - 0.5 * layer_ozone
     want = k2 + k3 * (z["ozone"] - k1) + k5 * (z["T"] - k4) + k7 * (mid_column - k6)
     np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-24)
+
+
+def test_ifs_to_icon_unit_conversion_preserves_explicit_terms(bank, daily_ifs_coefficients):
+    k = daily_ifs_coefficients
+    a = oc.icon_cariolle_coefficients(k)
+    np.testing.assert_array_equal(a[..., 7], 0.0)
+    _assert_explicit_terms_match(bank["real"], k, a)
+
+
+@pytest.fixture(scope="module")
+def wired_mapping(bank, real_ifs_coefficients):
+    # Match the Jan 1, 600 s real-fixture comparison in port/compare_port.py.
+    z = bank["real"]
+    state = tuple(jnp.asarray(z[key]) for key in ("ozone", "T", "p_full", "p_half"))
+    plev = jnp.asarray(z["plev"])
+    day = jnp.asarray(z["mu0"] > oc.ICON_DAYLIGHT_COSINE)
+    k_day = oc.cariolle_daily_coefficients(real_ifs_coefficients, 1.0)
+    ifs = np.asarray(oc.cariolle_tendency(*state, jnp.asarray(k_day), 600.0))
+
+    def column_gaps(icon_monthly):
+        a_day = oc.cariolle_daily_coefficients(icon_monthly, 1.0)
+        icon = np.asarray(oc.icon_cariolle_tendency(*state, jnp.asarray(a_day), plev, day))
+        return np.max(np.abs(icon - ifs), axis=1)
+
+    return oc.icon_cariolle_coefficients(real_ifs_coefficients), column_gaps
+
+
+@pytest.fixture(scope="module")
+def expected_mapping_gaps():
+    return json.loads(GAPS.read_text())["ifs_to_icon_max_abs"]
+
+
+def _assert_mapping_gap(gaps, expected):
+    assert gaps.max() <= IFS_TO_ICON_MAX_ABS_BOUND
+    np.testing.assert_allclose(gaps, expected, rtol=1e-6, atol=1e-12, equal_nan=False)
+
+
+def test_wired_ifs_to_icon_mapping_gap_per_column(wired_mapping, expected_mapping_gaps):
+    mapped, column_gaps = wired_mapping
+    _assert_mapping_gap(column_gaps(mapped), expected_mapping_gaps)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [pytest.param(i, j, id=f"a{i + 1}-a{j + 1}") for i, j in combinations(range(7), 2)],
+)
+def test_wired_coefficient_swaps_fail_mapping_gate(
+    first, second, wired_mapping, expected_mapping_gaps,
+):
+    mapped, column_gaps = wired_mapping
+    mutant = mapped.copy()
+    mutant[..., [first, second]] = mapped[..., [second, first]]
+    gaps = column_gaps(mutant)
+    with pytest.raises(AssertionError):
+        _assert_mapping_gap(gaps, expected_mapping_gaps)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [pytest.param(i, j, id=f"a{i + 1}-a{j + 1}") for i, j in combinations(range(7), 2)],
+)
+def test_coefficient_swaps_fail_explicit_terms_identity(first, second, bank, daily_ifs_coefficients):
+    k = daily_ifs_coefficients
+    mutant = oc.icon_cariolle_coefficients(k)
+    mutant[..., [first, second]] = mutant[..., [second, first]]
+    with pytest.raises(AssertionError):
+        _assert_explicit_terms_match(bank["real"], k, mutant)
+
+
+@pytest.mark.parametrize(
+    ("coefficient", "undo_factor"),
+    [
+        pytest.param(i, OZONE_TO_AIR_MOLAR_MASS, id=f"a{i}-amd-over-amo3")
+        for i in (1, 3, 4, 6)
+    ] + [
+        pytest.param(6, COLUMN_SCALE, id="a6-S"),
+        pytest.param(7, 1 / COLUMN_SCALE, id="a7-S"),
+    ],
+)
+def test_dropped_unit_conversions_fail_explicit_terms_identity(
+    coefficient, undo_factor, bank, daily_ifs_coefficients,
+):
+    k = daily_ifs_coefficients
+    mutant = oc.icon_cariolle_coefficients(k)
+    mutant[..., coefficient - 1] *= undo_factor
+    with pytest.raises(AssertionError):
+        _assert_explicit_terms_match(bank["real"], k, mutant)
+
+
+@pytest.mark.parametrize(
+    ("coefficient", "undo_factor"),
+    [
+        pytest.param(i, OZONE_TO_AIR_MOLAR_MASS, id=f"a{i}-amd-over-amo3")
+        for i in (1, 3, 4, 6)
+    ] + [
+        pytest.param(6, COLUMN_SCALE, id="a6-S"),
+        pytest.param(7, 1 / COLUMN_SCALE, id="a7-S"),
+    ],
+)
+def test_wired_dropped_unit_conversions_fail_mapping_gate(
+    coefficient, undo_factor, wired_mapping, expected_mapping_gaps,
+):
+    mapped, column_gaps = wired_mapping
+    mutant = mapped.copy()
+    mutant[..., coefficient - 1] *= undo_factor
+    gaps = column_gaps(mutant)
+    with pytest.raises(AssertionError):
+        _assert_mapping_gap(gaps, expected_mapping_gaps)
