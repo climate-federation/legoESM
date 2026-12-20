@@ -57,6 +57,18 @@ TETENS_A = 17.67       # satcurve-ok: definition site
 TETENS_B_K = 243.5     # satcurve-ok: definition site
 
 
+def poisson_power(value):
+    """Dry Poisson power without changing the caller's pressure units or floor."""
+    exponent = constants.kappa
+    return value ** exponent
+
+
+def inverse_poisson_power(value, *, reciprocal=False):
+    """Raise to ±1/κ. SBM uses the negative exponent directly in its LCL table."""
+    exponent = (-1.0 if reciprocal else 1.0) / constants.kappa
+    return value ** exponent
+
+
 def saturation_vapor_pressure(T: jax.Array) -> jax.Array:
     """Compute saturation vapor pressure using Tetens formula.
 
@@ -1312,3 +1324,23 @@ def moist_air_cp(q_air: jax.Array) -> jax.Array:
     dry ``c_pd`` in the humid tropics.  Dtype-preserving.
     """
     return constants.c_p_dry_air_nemo + constants.c_p_vapor_nemo * q_air
+
+
+def prescribed_land_latent_heat(T_sfc, phase_width_K=1.0):
+    """Phase-consistent prescribed heat/water conversion [J/kg].
+
+    KNOWN DIFFERENCE: the hard phase convention uses L_s below freezing
+    and L_v otherwise. Default uses a 1 K tanh frozen fraction; width=0
+    recovers that switch. For fixture temperatures [240 K, T_freeze-0.5 K,
+    T_freeze+0.5 K, 300 K], relative water differences from the hard convention
+    are [0, +0.03258642995, -0.03476262006, 0] at width=1 K (pinned in tests).
+    No water
+    or energy is lost: the same effective latent heat charges the external
+    reservoir and converts the atmosphere's water flux.
+    """
+    T = jnp.asarray(T_sfc)
+    width = jnp.asarray(phase_width_K, dtype=T.dtype)
+    smooth = 0.5 * (1.0 - jnp.tanh((T - constants.T_freeze)
+                                  / jnp.where(width > 0, width, 1.0)))
+    frozen = jnp.where(width == 0, (T < constants.T_freeze).astype(T.dtype), smooth)
+    return surface_latent_heat(T, frozen)

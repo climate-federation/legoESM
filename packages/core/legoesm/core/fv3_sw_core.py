@@ -34,6 +34,11 @@ from legoesm.core.operators_cdgrid import (
     interp_center_to_corner_a2b_ord4,
     pad_halo_auto,
 )
+from legoesm.grids.dgrid_halo import (
+    SG_BIG_NUMBER,
+    pad_halo_dgrid_cell_scalar_4d,
+    pad_halo_dgrid_vector_4d,
+)
 from legoesm.grids.duogrid import ext_vector_dgrid
 from legoesm.grids.duogrid_bgrid_ring import (
     apply_bgrid_ring1,
@@ -590,7 +595,6 @@ def d2a2c_d_to_a(u_d, v_d, cdgrid, covariant_halo=False):
         # through geographic components exactly, and its back-rotation
         # gets the SIGNED cross-seam metric halo (cos-type quarter-turn
         # flip) instead of the sign-blind iter-838 scalar exchange.
-        from legoesm.grids.dgrid_halo import pad_halo_dgrid_cell_scalar_4d
         ct_pad = pad_halo_dgrid_cell_scalar_4d(
             cdgrid.cosa_cell[..., None], cos_type=True, halo=2)[..., 0]
         st_pad = pad_halo_dgrid_cell_scalar_4d(
@@ -651,7 +655,6 @@ def d2a2c_d_to_a_4d(u_d, v_d, cdgrid, covariant_halo=False):
             v4[:, npt - 2:n - npt, :])
     grid = cdgrid.base
     if covariant_halo:
-        from legoesm.grids.dgrid_halo import pad_halo_dgrid_cell_scalar_4d
         ct_pad = pad_halo_dgrid_cell_scalar_4d(
             cdgrid.cosa_cell[..., None], cos_type=True, halo=2)[..., 0]
         st_pad = pad_halo_dgrid_cell_scalar_4d(
@@ -731,11 +734,6 @@ def _d2a2c_local_ghost_ring_4d(u_d, v_d, cdgrid, u_d_pad=None, v_d_pad=None):
         1-ring extended lattice, physical cells at ``[1:-1, 1:-1]``; ua/va
         ring diagonals poisoned.
     """
-    from legoesm.grids.dgrid_halo import (
-        SG_BIG_NUMBER,
-        pad_halo_dgrid_cell_scalar_4d,
-        pad_halo_dgrid_vector_4d,
-    )
     n = cdgrid.n
     if u_d_pad is None or v_d_pad is None:
         u_d_pad, v_d_pad = pad_halo_dgrid_vector_4d(u_d, v_d)
@@ -1486,7 +1484,6 @@ def d2a2c_global_fields(u_d, v_d, cdgrid, real_metric_ghosts=False,
                 "local_ghost_d2a=True requires real_metric_ghosts=True: the "
                 "local-ghost ring is defined with the faithful cross-seam "
                 "cell metrics; a mixed mode would silently blend semantics")
-        from legoesm.grids.dgrid_halo import SG_BIG_NUMBER
         utmp1, vtmp1, ua1, va1 = _d2a2c_local_ghost_ring_4d(
             u_d[..., None], v_d[..., None], cdgrid,
             u_d_pad=None if u_d_pad is None else u_d_pad[..., None],
@@ -1500,7 +1497,6 @@ def d2a2c_global_fields(u_d, v_d, cdgrid, real_metric_ghosts=False,
         utmp_pad, vtmp_pad = d2a2c_d_to_a(u_d, v_d, cdgrid,
                                           covariant_halo=covariant_halo)
         if real_metric_ghosts:
-            from legoesm.grids.dgrid_halo import pad_halo_dgrid_cell_scalar_4d
             cos_sg5_pad = pad_halo_dgrid_cell_scalar_4d(
                 cos_sg5[..., None], cos_type=True, halo=h)[..., 0]
             rsin2_pad = pad_halo_dgrid_cell_scalar_4d(
@@ -1606,7 +1602,6 @@ def d2a2c_global_fields_4d(u_d, v_d, cdgrid, real_metric_ghosts=False,
                 "local_ghost_d2a=True requires real_metric_ghosts=True: the "
                 "local-ghost ring is defined with the faithful cross-seam "
                 "cell metrics; a mixed mode would silently blend semantics")
-        from legoesm.grids.dgrid_halo import SG_BIG_NUMBER
         utmp1, vtmp1, ua1, va1 = _d2a2c_local_ghost_ring_4d(
             u_d, v_d, cdgrid, u_d_pad=u_d_pad, v_d_pad=v_d_pad)
         pad = [(0, 0), (1, 1), (1, 1), (0, 0)]
@@ -1619,7 +1614,6 @@ def d2a2c_global_fields_4d(u_d, v_d, cdgrid, real_metric_ghosts=False,
             u_d, v_d, cdgrid,
             covariant_halo=covariant_halo)  # (6, n+4, n+4, nlev)
         if real_metric_ghosts:
-            from legoesm.grids.dgrid_halo import pad_halo_dgrid_cell_scalar_4d
             cos_sg5_pad = pad_halo_dgrid_cell_scalar_4d(
                 cos_sg5[..., None], cos_type=True, halo=h)[..., 0]
             rsin2_pad = pad_halo_dgrid_cell_scalar_4d(

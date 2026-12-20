@@ -165,7 +165,7 @@ def held_suarez_temperature_tendency(
 def _hs_full_level_pressure(T, p_s, sigma_coord):
     """``(p_full, sigma_eff)`` at full levels for the Held-Suarez T_eq / k_T,
     shared by the cube, lat-lon, MPAS and spectral wrappers: hybrid
-    ``p = A + B p_s`` with ``sigma_eff = p / p_s``; pure sigma ``p = sigma p_s``
+    ``p = A p_ref + B p_s`` (``A`` dimensionless) with ``sigma_eff = p / p_s``; pure sigma ``p = sigma p_s``
     with the level sigma broadcast to ``T``."""
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         p_full = pressure_from_hybrid(sigma_coord, p_s)
@@ -399,6 +399,15 @@ def held_suarez_forcing_latlon(
     )
 
 
+def _surface_noise(key, shape, dtype, global_noise=None):
+    """Standard normal noise; ``global_noise=(global_shape, index)`` draws it
+    for the global grid and takes this rank's cells."""
+    if global_noise is None:
+        return jax.random.normal(key, shape, dtype=dtype)
+    global_shape, index = global_noise
+    return jax.random.normal(key, global_shape, dtype=dtype)[index]
+
+
 def held_suarez_init_latlon(
     grid,
     sigma_coord: SigmaCoordinate | HybridSigmaPressureCoordinate,
@@ -407,6 +416,7 @@ def held_suarez_init_latlon(
     perturbation_amplitude: float = 1.0,
     seed: int = 42,
     phis: jnp.ndarray | None = None,
+    global_noise: tuple | None = None,
 ) -> HydrostaticState:
     """Create initial conditions for the Held-Suarez test on a lat-lon grid.
 
@@ -431,6 +441,11 @@ def held_suarez_init_latlon(
         Surface geopotential [m^2/s^2], shape (n_lat, n_lon). If None,
         flat terrain is used. When provided, surface pressure is reduced
         hydrostatically: p_s = p_s_init * exp(-phis / (R_d * T_init)).
+
+    global_noise : tuple or None
+        ``(global_shape, index)`` when the grid is one MPI rank's part: the
+        noise is drawn for the global grid and indexed, so it does not depend
+        on the number of ranks.
 
     Returns
     -------
@@ -460,7 +475,7 @@ def held_suarez_init_latlon(
 
     # Small perturbation at lowest level
     key = jax.random.PRNGKey(seed)
-    perturbation = jax.random.normal(key, shape_2d, dtype=_dtype) * jnp.asarray(
+    perturbation = _surface_noise(key, shape_2d, _dtype, global_noise) * jnp.asarray(
         perturbation_amplitude, dtype=_dtype
     )
     T_data = T_data.at[:, :, -1].add(perturbation)
@@ -586,6 +601,7 @@ def held_suarez_init_mpas(
     perturbation_amplitude: float = 1.0,
     seed: int = 42,
     phis: jnp.ndarray | None = None,
+    global_noise: tuple | None = None,
 ):
     """Create isothermal rest-state initial conditions for Held-Suarez on MPAS.
 
@@ -607,6 +623,11 @@ def held_suarez_init_mpas(
         Surface geopotential [m^2/s^2], shape (nCells,). If None, flat
         terrain is used. When provided, surface pressure is reduced
         hydrostatically: p_s = p_s_init * exp(-phis / (R_d * T_init)).
+
+    global_noise : tuple or None
+        ``(global_shape, index)`` when the grid is one MPI rank's part: the
+        noise is drawn for the global grid and indexed, so it does not depend
+        on the number of ranks.
 
     Returns
     -------
@@ -636,7 +657,7 @@ def held_suarez_init_mpas(
     # Temperature: uniform with small perturbation at lowest level
     T_data = jnp.full((nCells, nlev), T_init, dtype=_dtype)
     key = jax.random.PRNGKey(seed)
-    perturbation = jax.random.normal(key, (nCells,), dtype=_dtype) * jnp.asarray(
+    perturbation = _surface_noise(key, (nCells,), _dtype, global_noise) * jnp.asarray(
         perturbation_amplitude, dtype=_dtype
     )
     T_data = T_data.at[:, -1].add(perturbation)

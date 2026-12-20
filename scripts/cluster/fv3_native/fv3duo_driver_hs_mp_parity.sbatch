@@ -54,7 +54,7 @@ OUT=/burg-archive/glab/users/pg2328/fv3_duo_gaps/duo_hs_mp_parity_$SLURM_JOB_ID
 mkdir -p "$OUT"
 echo "sha $(git rev-parse --short HEAD) dirty $(git status --porcelain | wc -l)  nodes $SLURM_JOB_NODELIST  C$N nlev=$NLEV days=$DAYS dt=$DT  arm B: ${SLURM_NTASKS} ranks ${WINFLAGS:-face layout}"
 
-COMMON=(scripts/run/run_amip.py --dataset analytical --grid-type cubed_sphere
+COMMON=(scripts/run/run_amip.py --ic default --dataset analytical --grid-type cubed_sphere
         --discretization fv3_duo --resolution "$N" --nlev "$NLEV" --precision fp64
         --radiation none --convection none --microphysics none --turbulence none
         --gravity-wave-drag none --allow-disabled-physics --held-suarez-forcing
