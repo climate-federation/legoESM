@@ -308,6 +308,11 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V125 | S7 pseudo-incompressible tropics mask | a/a/a | cloudice2mom on that lane requires the caller's latitude; raise if absent |
 | V126 | S7 BOMEX hard positivity clip | a/b/a | raise when combined with either tracer option (author/GLM/codex) |
 | V127 | S7 LES post-transport fixer | a/a/a | option-only conserving positivity call after transport, before microphysics |
+| V128 | S7 FV3-duo interface omga | a/a/a | average adjacent interface values to full levels (missing top interface = 0), shared conversion unchanged, then V114 |
+| V129 | S7 lat-lon column view omega/p | a/a/a | multiply by the dycore's full-level pressure to recover Pa/s, then the shared conversion |
+| V130 | S7 nonhydrostatic cube RCEMIP runner | a/a/a | retired (entry exits before stepping): reported, not wired |
+| V131 | S7 MPI RCEMIP fixer | a/a/a | option-only conservative_positive_clip_global with the allreduce-SUM sum_fn, as on MPAS |
+| V132 | S7 checkpoint with option tracers into a config without them | a/a/a | raise ValueError naming the tracers |
 | U1 | S7 hybrid-coordinate lanes (hybrid spectral, FV3-duo, flattened column views) | ASKED (user 2026-12-20) | each dycore's native pressure velocity converted to w; KNOWN DIFFERENCE per lane |
 | U2 | S7 n_inact borrowing on MPAS-NH and centred-advection plane CRM | ASKED (user 2026-12-20) | shared carry applies the existing conservative borrowing; existing cloudice2mom results change; test fails on the old behaviour |
 | U3 | S7 hybrid MPAS PE w source | ASKED (user 2026-12-20) | icon_2mom shares cloudice2mom's native pressure-velocity source |
