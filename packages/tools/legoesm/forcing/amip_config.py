@@ -252,6 +252,8 @@ class AMIPExperimentConfig(NamedTuple):
     cf4_pptv: float = 85.0
     cfc11_pptv: float = 220.0
     cfc12_pptv: float = 500.0
+    # Appended to preserve the positional flat config and checkpoint ABI.
+    bechtold_ifs_variant: str = "openifs"  # openifs | icon
 
 
 def config_to_dict(config) -> dict:

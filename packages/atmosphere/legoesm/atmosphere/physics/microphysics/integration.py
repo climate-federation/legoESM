@@ -594,7 +594,7 @@ def _cloudsc_lane_kwargs(state, grid, ncol, forcing, get_tracer):
         raise ValueError(
             "ifs_cloudsc needs this step's CUMASTRN hand-off "
             "(forcing['ifs_cloudsc_conv'], from convection='bechtold' with "
-            "use_ifs_ascent=True in the macmic loop); got "
+            "use_ifs_ascent=True and ifs_variant='openifs' in the macmic loop); got "
             f"{type(conv).__name__}.")
     land = land_fraction_for_columns(grid, ncol)
     if land is None:

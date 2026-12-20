@@ -209,6 +209,7 @@ class PhysicsPipeline:
         # rad_update_steps is the radiation sub-cycle cadence; the slab
         # land steps by ``rad_update_steps * dt`` each radiation call.
         self.f_land = None
+        self.icon_mtnmask = None
         # True only when the driver has checked that the run has NO land
         # anywhere; then McFarlane gets an explicit zero land fraction.  A
         # pipeline the driver never marked (built elsewhere, e.g. the lat-band
@@ -1198,7 +1199,7 @@ class PhysicsPipeline:
                             T_ice_skin=None, cell_area=None,
                             dq_v_dt_dyn=None, turb_dq_v_prev=None,
                             evap_sfc_prev=None, mynn_initflag=None,
-                            sundqvist_prev=None, pblh_prev=None):
+                            sundqvist_prev=None, pblh_prev=None, icon_mtnmask=None):
         """Convection + microphysics + BL exchange with held radiation.
 
         ``sundqvist_prev`` (microphysics='sundqvist' only): the previous
@@ -1210,6 +1211,10 @@ class PhysicsPipeline:
         previous step's PBL height (CAM pbuf ``pblh``, zeros = CAM's cold
         start) bounding ZM's launch-level search; the updated value rides the
         returned ``PhysicsOutput.pblh``.  None makes ZM refuse.
+
+        ``icon_mtnmask`` supplies the static local grid slice when one pipeline
+        serves multiple latitude bands. Other ICON builds read the mask on the
+        pipeline itself.
 
         ``mynn_initflag`` (static bool, turbulence='mynn25' only): True on the
         run's cold-start step (WRF MYNN-EDMF initflag), False on every other
@@ -1311,6 +1316,7 @@ class PhysicsPipeline:
             z_full_col, z_half_col = compute_heights_from_sigma(T_col, p_half_col)
 
         _conv_cfg = self.convection_config
+        _icon = self._conv_scheme == "bechtold" and _conv_cfg.ifs_variant == "icon"
 
         if sbm_tau_c is not None and _conv_cfg is not None and hasattr(_conv_cfg, 'tau_c'):
             _conv_cfg = _conv_cfg._replace(tau_c=sbm_tau_c)
@@ -1521,7 +1527,7 @@ class PhysicsPipeline:
                 # downgrade; the notice is LATCHED on the pipeline (once
                 # per build, not per eager step; f_land is a post-setup
                 # mutation, so this cannot be resolved earlier at build).
-                if (getattr(_conv_cfg, "use_ifs_capdcycl", False)
+                if (not _icon and getattr(_conv_cfg, "use_ifs_capdcycl", False)
                         and not _have_sfc_source):
                     if not getattr(self, "_capdcycl_notice_done", False):
                         print(
@@ -1534,9 +1540,11 @@ class PhysicsPipeline:
                     _conv_cfg = _conv_cfg._replace(use_ifs_capdcycl=False)
                 _need_land = getattr(_conv_cfg, "use_ifs_land_rhebc", False)
                 _need_sfc_inputs = (
-                    getattr(_conv_cfg, "use_ifs_shallow_closure", False)
+                    _icon or getattr(_conv_cfg, "use_ifs_shallow_closure", False)
                     or getattr(_conv_cfg, "use_ifs_capdcycl", False)
                 )
+                if _icon and not _have_sfc_source:
+                    raise ValueError("ICON convection needs prescribed, tiled, or bulk surface heat fluxes")
                 if _need_land and not _need_sfc_inputs:
                     _extra_conv = dict(land_frac=(
                         ad.flatten_2d(self.f_land)
@@ -1604,6 +1612,21 @@ class PhysicsPipeline:
                         shf_w_m2=_shf_c, lhf_w_m2=_lhf_c,
                         dT_dt_rad=ad.flatten_3d(dT_dt_rad),
                         land_frac=_land_c)
+                if _icon:
+                    mask = self.icon_mtnmask if icon_mtnmask is None else icon_mtnmask
+                    if mask is None:
+                        raise ValueError(
+                            "ICON convection requires an explicit mountain mask. "
+                            "Build with phis (zero for flat terrain) or supply icon_mtnmask."
+                        )
+                    _icon_inputs = dict(
+                        latitude_deg=jnp.degrees(lat_col),
+                        mtnmask=ad.flatten_2d(jnp.asarray(mask)),
+                        q_c=(jnp.zeros_like(T_col) if q_c is None else ad.flatten_3d(q_c)),
+                        q_i=(jnp.zeros_like(T_col) if q_i is None else ad.flatten_3d(q_i)),
+                    )
+                    _extra_conv.update(self._shard_col_tree(_icon_inputs, ad.ncol)
+                                       if self.column_mesh is not None else _icon_inputs)
                 conv_out, conv_prog_out, _ = self.convection_fn(
                     T=T_col, q_v=q_v_col,
                     p_full=p_full_col, p_half=p_half_col,
@@ -2213,12 +2236,14 @@ class PhysicsPipeline:
         # splitting cross-work closure after the last wind add needs it.
         _wind_sq = jnp.zeros(shape_3d, dtype=_sd)
         if self._conv_scheme == "tiedtke" or (
-                self._conv_scheme == "zhang_mcfarlane"
+                (self._conv_scheme == "zhang_mcfarlane" or _icon)
                 and conv_out.du_dt_conv is not None):
             # WRF Tiedtke cumulus friction (cududv, RUCUTEN/RVCUTEN) and the
             # ZM / CAM6 momtran CMT (flux form, column-conserving; its seten
             # KE-dissipation heating is already in conv_out.dT_dt) act on the
             # resolved winds, as in WRF / CAM.
+            # ICON likewise includes the work of its momentum tendencies in
+            # its heating. Apply those tendencies alongside that heating.
             # The finite-step cross-work this process split leaves between
             # momtran's seten and the other wind parts is heated by the
             # splitting closure after the last wind add (#2846).
@@ -3698,7 +3723,7 @@ class PhysicsPipeline:
                          cell_area=None, dq_v_dt_dyn=None,
                          turb_dq_v_prev=None, evap_sfc_prev=None,
                          zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None,
-                         zm_pblh_prev=None):
+                         zm_pblh_prev=None, icon_mtnmask=None):
 
             # Sundqvist gscond carry (grid shape); all three or none.
             _zc_in = (zc_T_prev, zc_q_v_prev, zc_p_s_prev)
@@ -3829,6 +3854,7 @@ class PhysicsPipeline:
                     T_ice_skin=ice_T_skin, mynn_initflag=mynn_initflag,
                     pblh_prev=zm_pblh_prev,
                     sundqvist_prev=sundqvist_prev,
+                    icon_mtnmask=icon_mtnmask,
                 )
 
                 # Cast to storage dtype so both lax.cond branches match.
@@ -3904,6 +3930,7 @@ class PhysicsPipeline:
                     T_ice_skin=ice_T_skin, mynn_initflag=mynn_initflag,
                     pblh_prev=zm_pblh_prev,
                     sundqvist_prev=sundqvist_prev,
+                    icon_mtnmask=icon_mtnmask,
                 )
 
                 # Cast to storage dtype — must match _rad_branch
@@ -4636,6 +4663,7 @@ def _resolve_convection(config):
             use_ifs_cape_closure=getattr(
                 config, 'bechtold_use_ifs_cape_closure', True),
             use_ifs_ascent=getattr(config, 'bechtold_use_ifs_ascent', False),
+            ifs_variant=getattr(config, 'bechtold_ifs_variant', 'openifs'),
             # IFS Kessler sub-cloud rain evaporation (fallback True =
             # the scheme default since the 2026-07-16 flip).
             use_ifs_subcloud_evap=getattr(
@@ -5927,7 +5955,7 @@ def refuse_cap_floor_on_fv(config) -> None:
             "and refuses rather than silently running without it.")
 
 
-def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
+def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, phis=None):
     """Build a PhysicsPipeline from an ExperimentConfig.
 
     All scheme selection happens here via registries; the resulting
@@ -5944,6 +5972,11 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
         The GLOBAL grid Bechtold's ``dx_m`` is filled from when ``grid`` is
         only this process's piece (MPI band, lat-band shard, cube tile), so
         every piece runs the single-process spacing.  Defaults to ``grid``.
+    phis : array, optional
+        Static surface geopotential on ``grid``. ICON convection builds its
+        mountain mask from this global field. Partitioned drivers can
+        assign the globally computed, local slice to ``pipeline.icon_mtnmask``.
+        ICON requires one of these inputs before stepping.
 
     Returns
     -------
@@ -6176,6 +6209,10 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None):
     if pipeline.budget_ledger and not isinstance(grid, SingleColumnGrid):
         pipeline._ledger_area = grid.grid_area
     pipeline.grid_area = getattr(grid, "grid_area", None)
+    if config.convection == "bechtold" and convection_config.ifs_variant == "icon" and phis is not None:
+        from legoesm.atmosphere.physics.convection._icon_faithful import build_icon_mountain_mask
+
+        pipeline.icon_mtnmask = build_icon_mountain_mask(grid, phis, convection_config.dx_m)
     pipeline._cloud_convective = getattr(config, 'convective_cloud', False)
     pipeline._cloud_rh_crit = getattr(config, 'cloud_rh_crit', None)
     pipeline._cloud_q_c_diagnostic = getattr(config, 'cloud_q_c_diagnostic', None)

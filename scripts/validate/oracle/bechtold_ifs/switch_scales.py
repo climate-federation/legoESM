@@ -42,20 +42,22 @@ _FLOOR = 1.0e-14
 _REL_FLOOR = 1.0e-6     # samples below 1e-6 x median|x| are fp noise (vote 2026-11-15)
 
 
-def _classes():
+def _classes(modules=MODULES, main=M):
     """{(module, width name): class name} for every _W_<X> with a _S_<X>."""
     out = {}
-    for mod in MODULES:
+    for mod in modules:
         for name in dir(mod):
             if name.startswith("_S_") and hasattr(mod, "_W_" + name[3:]):
-                tag = "" if mod is M else "[" + mod.__name__.rsplit(".", 1)[1] + "]"
+                tag = "" if mod is main else "[" + mod.__name__.rsplit(".", 1)[1] + "]"
                 out[(mod, "_W_" + name[3:])] = name[3:] + tag
     return out
 
 
-def measure(fix, groups=GROUPS):
-    """{class: |x| samples (x = distance to the switch point)} from exact-switch CUMASTRN runs on ``groups``."""
-    classes = _classes()
+def measure(fix, groups=GROUPS, run=None, modules=MODULES, main=M):
+    """{class: |x| samples (x = distance to the switch point)} from exact-switch CUMASTRN runs on ``groups``.
+    ``run``: a callable running another port's exact-switch CUMASTRN instead (the ICON
+    port's harness passes one, with its own ``modules``/``main``); ``fix``/``groups`` unused then."""
+    classes = _classes(modules, main)
     th = lego_thermo()
     sentinel = {}
     saved = {}
@@ -94,7 +96,7 @@ def measure(fix, groups=GROUPS):
     try:
         for n in orig:
             setattr(_ifs_smooth.IfsSmooth, n, wrap(n))
-        for g in groups:
+        for g in (() if run else groups):
             a = lambda k, g=g: jnp.asarray(fix[f"{g}_{k}"])  # noqa: E731
             zero = jnp.zeros_like(a("T"))
             M.cumastrn(th, float(fix["dt"]), pgaw=a("pgaw"), T=a("T"), q=a("q"), u=a("u"),
@@ -104,6 +106,8 @@ def measure(fix, groups=GROUPS):
                        geo_full=a("geo_full"), geo_half=a("geo_half"), land=a("land"),
                        ptent=a("dT_other"), ptenq=a("dq_other"), ptenu=zero, ptenv=zero,
                        ptenta=a("dT_adv"), ptenqa=a("dq_adv"))
+        if run:
+            run()
         jax.effects_barrier()
     finally:
         for n, f in orig.items():

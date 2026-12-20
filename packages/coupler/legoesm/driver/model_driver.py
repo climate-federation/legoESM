@@ -5284,6 +5284,35 @@ class ModelDriver:
         self.physics = build_physics_pipeline(
             self.grid, self.sigma, self.config,
             spacing_grid=self._coeff_grid())
+        if (self.config.convection == "bechtold"
+                and self.physics.convection_config.ifs_variant == "icon"):
+            from legoesm.atmosphere.physics.convection._icon_faithful import (
+                build_icon_mountain_mask,
+            )
+
+            dx = self.physics.convection_config.dx_m
+            if self._voronoi_layout is not None:
+                # Same global terrain and owned-plus-halo order as f_land.
+                mask = build_icon_mountain_mask(self._grid_global, self._phis_global, dx)
+                self.physics.icon_mtnmask = mask[self._voronoi_layout.partition.local_cells]
+            elif self._grid_global is not None and self.config.grid.grid_type == "latlon":
+                from legoesm.grids.halo import get_mpi_topology
+                from legoesm.parallel.latlon_mpi import (
+                    gather_field_latlon, scatter_field_latlon,
+                )
+
+                layout = get_mpi_topology()
+                phis = gather_field_latlon(self._phis_data, layout)
+                mask = (build_icon_mountain_mask(self._coeff_grid(), phis, dx)
+                        if layout.rank == 0 else None)
+                self.physics.icon_mtnmask = scatter_field_latlon(mask, layout)
+            else:
+                # Column-form lat-lon/Gaussian grids keep the native row-major
+                # ordering. Use their native topology, including the polar cap.
+                native = getattr(self, "_latlon_native_grid", None)
+                mask = build_icon_mountain_mask(
+                    self.grid if native is None else native, self._phis_data, dx)
+                self.physics.icon_mtnmask = mask.reshape(self.grid.grid_shape_2d)
         rad_str = self.config.radiation or "none"
         conv_str = self.config.convection or "none"
         logger.info(f"  Physics: radiation={rad_str}, convection={conv_str}")
@@ -7710,6 +7739,9 @@ class ModelDriver:
                             self.physics.f_land, layout)
                         self.physics.albedo_land = scatter(
                             self.physics.albedo_land, layout)
+                    if self.physics.icon_mtnmask is not None:
+                        self.physics.icon_mtnmask = scatter(
+                            jnp.asarray(self.physics.icon_mtnmask), layout)
                     # rank-local cell areas (Sundqvist's GFS area blend)
                     if self.physics.grid_area is not None:
                         self.physics.grid_area = scatter(
@@ -14740,6 +14772,8 @@ class ModelDriver:
         _cam6_rad_held = [None, None]
 
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"
+        icon_mask = self.physics.icon_mtnmask
+        icon_kwargs = {} if icon_mask is None else {"icon_mtnmask": icon_mask}
 
         def _build_physics(_cfg, need_rad=True,
                            mynn_initflag=(False if _mynn_col else None)):
@@ -14770,7 +14804,8 @@ class ModelDriver:
                                 surface_bulk_coeffs=_sfc_bulk_coeffs,
                                 momentum_rows=bool(getattr(
                                     cfg.output, "momentum_budget_diag",
-                                    False)))
+                                    False)),
+                                **icon_kwargs)
 
         physics_fn = _build_physics(phys_cfg)
         if _hold_phys:
@@ -20438,6 +20473,7 @@ class ModelDriver:
         # --- Global operator-split statics (band step_unified; grid/lat/lon/
         # forcing are swapped per band inside the sharded step; ghg_vmr_override
         # is rebuilt per segment from the forcing when ghg_keys is not None). ---
+        icon_mask = self.physics.icon_mtnmask
         statics = build_operator_split_statics(
             step_unified=band_su, forcing=None,
             lat=_seg_lat, lon=_seg_lon, dt=DT,
@@ -20455,6 +20491,7 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
+            **({} if icon_mask is None else {"icon_mtnmask": icon_mask}),
         )
         _use_compiled_seg = bool(getattr(cfg, "latlon_spmd_compiled_segments", False))
         if _use_compiled_seg:

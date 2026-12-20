@@ -1,0 +1,14 @@
+pin efb338adbf7d8870ba1505f52d1f07d42a87abb8 lib 909a3526d324448a
+N13 L32: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+N13 L137: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+N13 STRESS: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+N40 L32: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+N40 L137: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+N40 STRESS: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+L13 L32: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+L13 L137: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+L13 STRESS: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+L40 L32: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+L40 L137: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+L40 STRESS: CUASCN PTU/PQU/PLU alone != in block in columns []; CUMASTRN outputs differ in []
+RESULT trace-alone: 0 columns take the LLO3 reset differently alone; 0 columns' CUMASTRN outputs differ alone vs in block

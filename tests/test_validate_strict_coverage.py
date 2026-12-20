@@ -65,6 +65,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "morrison_relvar_scheme",
         "sea_ice_albedo_scheme",
         "convection",
+        "bechtold_ifs_variant",
         "turbulence",
         "surface_bulk_scheme",
         "surface_thermo_convention",
