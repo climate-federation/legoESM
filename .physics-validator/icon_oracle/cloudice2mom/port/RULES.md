@@ -281,3 +281,11 @@ Every caller of rce_checkpoint.load/save, from a repo-wide `git grep`:
   dynamically)
 This settles the earlier UNVERIFIED claim: the plane driver is the only
 production caller.
+
+### Merge review round 5 (GLM, head a884327f43): SHIP
+Pinned full suite at a884327f43: `8744 passed, 8 skipped, 5 warnings in
+1596.35s`; max worker mappings 49491. Non-blocking GLM notes, not acted on:
+(1) `has_snow_number = n_tracers == 11` derives layout from a count;
+(2) document slot 9's identity in the 10-slot test; (3) restarts that add
+nuclei or grow a scheme pad or drop snow/graupel number, added to #3007;
+(4) the plotter's has_snow_number source; (5) refusal on roundoff-level q_s.
