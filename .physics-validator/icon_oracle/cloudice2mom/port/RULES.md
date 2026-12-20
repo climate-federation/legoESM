@@ -250,3 +250,15 @@ GLM round 3 (final round): FIX. Claude dispositions:
    template has single-moment snow with no snow-number slot, so dropping N_s
    loses nothing it carries.
 4. Mapping-count CI guard: suggestion, not taken (not requested).
+
+### Merge review round 4 (GLM, head 4137b9db4d)
+GLM: FIX. It ACCEPTED all four round-3 dispositions. New finding 5 (blocking,
+in GLM's view): the snow-number raise also fires on a 10-slot target that has
+no N_s. Measured against the only caller, the plane driver's
+`microphysics_n_tracers` in `run_rcemip_plane.py`: it allocates morrison 11
+(N_s at 9), seifert_beheng/p3/thompson/fast_sbm 9, icon_cloudice 5,
+icon_cloudice2mom 10, others 3. No template has more than 9 slots without
+nuclei except morrison, whose slot 9 is N_s. The raise is therefore correct on
+every path the driver can build, and finding 5 is unreachable today. Findings 6
+(graupel number) and 7 (a future 11-slot nuclei scheme) are non-blocking;
+finding 6 is tracked in issue #3007 on main.
