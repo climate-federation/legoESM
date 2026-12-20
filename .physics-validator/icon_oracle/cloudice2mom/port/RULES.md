@@ -186,3 +186,32 @@ Codex lead author; reviewers GLM (glm-5.4) + Claude.
 - Claude (cedd30ca53): SHIP. Read the infra diff (tracers, checkpoint load, lane validation, plane/CRM slot 9, kessler variant dispatch) and the cloudice/graupel refactor; other configurations bitwise unchanged per jobs 11808863 and the stage-2/3/5 main comparisons; all remaining test failures identical on main 8cd2c279d2.
 - Gemini tiebreak: not needed (no disputed finding).
 - Post-implementation votes W1-W7 (author codex / GLM / Claude; stage-2/3 unvoted decisions): W1 cloudice2mom donor-capacity sharing a/a/a; W2 MPAS dp/g and hybrid omega a/a/a; W3 compiled self-collection constants a/a/a; W4 ICON Kessler smooth default bounds the transfer to available cloud water (ICON's SB autoconversion lacks cloud_num^2, gscp_kessler.f90:432; literal hard form at widths 0) a/a/a; W5 ICON Kessler l_cv default False b/a/a -> a; W6 LHN flux via the half-level slot a/a/a; W7 1e-12 gap floor + FTZ replay a/a/a.
+
+## Merge review, origin/main dee74fbb0e into ad6fa1cc2f (2026-12-20)
+
+Author: codex (resolution record in the PR). Reviewers, one round:
+- GLM (glm-5.4): FIX. Findings 1-2: the slot-9 stamp check truncates the
+  checkpoint before conservative evaporation and can leave snow mass without
+  snow number when a cloudice2mom checkpoint loads into a Morrison-like
+  template with reset off. Findings 3, 4, 7: same-scheme n_inact toggle,
+  other save sites, residual `sat_pressure` strings. Finding 5: pinned job
+  pending. Finding 6: duplicate-constant lint.
+- Claude: SHIP. Findings 1-2 are the branch's slot-9 code carried through the
+  merge unchanged (absent from `git diff ad6fa1cc^1 ad6fa1cc`); mass slots are
+  1-5 by the fixed layout. Recorded as follow-up, not a resolution defect.
+  Finding 3 refuted: `has_n_inact = scheme in N_INACT_SCHEMES` at both
+  run_rcemip_plane call sites. Finding 4 refuted: one production save site,
+  default False. Finding 7 refuted: `git grep -w sat_pressure` is empty.
+  Finding 5: pinned job 11871497 on ad6fa1cc2f finished. Finding 6: outside
+  the merge.
+- gemini: UNAVAILABLE (agy 403 PERMISSION_DENIED on its config fetch). The
+  disagreement is unresolved and goes to the coordinator.
+
+Pinned job 11871497 at ad6fa1cc2f: `2 failed, 8713 passed, 8 skipped`. Both
+failures are `test_spectral_icon_stage5` parameters. That test passes alone
+(`8 passed`, job 11872008) and with its neighbours under -n 4 (`61 passed`,
+job 11872043). The failure did not reproduce, and its cause is unknown.
+
+Open follow-up: a cloudice2mom checkpoint loaded into a snow-number scheme with
+reset off leaves q_s at slot 4 with N_s zero. Neither the parent code nor the
+merge guards this.
