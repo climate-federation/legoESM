@@ -464,3 +464,27 @@ selects/compares/nested jit from the smooth ops (exp count unchanged, no transce
 1028 custom_jvp (stable_div) calls under jvp.  Compile time grows ~20x for ~3x graph.
 OPEN (user question): reverse-mode gradients through icon_2mom at the default widths take > 40 min
 to compile, forward-mode ~8-20 min; the RULE 5 gradient tests and any gradient use are blocked.
+
+## Review (Claude-authored commits 00adb26c3f..82085243d0, as they survive in b8a4e4acdd)
+
+Reviewers: codex (read-only, `codex exec`, sbatch) + GLM (glm-5.4). Claude orchestrated; the fix is
+codex-authored and was reviewed by Claude (diff) and GLM.
+
+| round | reviewer | head | job / output | verdict | findings |
+|---|---|---|---|---|---|
+| 1 | codex | b8a4e4acdd | 11870800, review_c1.out | FIX | real: partial-weight sublimation overdraw (V98), unguarded inactive conversion quotient -> NaN gradient (V102), relative widths > 2 reverse smooth min (V99), fixture-keyed process outputs (V100), D/F rc-only gates (V101), default-gap test bypassed the kernel default; doc: entry-clip trace-water sink (V103). Rejected: sequential br1/br2 riming blend and doubled conversion weight (in-band, mass conserved), warm arm at T == T_3 (one-sided band convention) |
+| 1 | GLM | b8a4e4acdd | (MCP) | FIX | agreed: sublimation overdraw, conv quotient gradient, entry-clip sink undocumented. Rejected after code check: forward NaN leak through if_ (where-masked), smooth max/min undershoot (max_rel >= max, min_rel <= min), closure "vacuous at default" |
+| fix | codex | ffb02cf644 | 11870833 (workspace-write) | -- | V98-V103 implemented; non-vacuity: old sublimation form gave qi = -1.15e-9 at sub weight 0.504, old riming grad NaN |
+| gate | -- | ffb02cf644 | 11870887 | PASS | lane B ALL BITWISE (rc 0); D/F/G/H/I rc 4 (D: proc_1_autoconversionSB 75 cells differ; F: s2_coefficients 455/456); test_icon_2mom* 60 passed; ratchet failures only in files this branch does not touch |
+| 2 | codex | ffb02cf644 | 11871089, review_c2.out | SHIP | non-blocking only (OPEN below); PROC_REQUIRED_OUT confirmed against the wrapper's writable fields |
+| 2 | GLM | ffb02cf644 | (MCP) | SHIP | fix-diff item "conv guard insufficient" refuted: cgt is one-sided (weight 0 for d_p <= D_conv = 200 um), bracket roots ~2 um (ice) / ~79 um (snow) |
+
+OPEN (non-blocking, from this review):
+- sequential br1/br2 riming blend leaves (1-w)^2 cloud water when both caps bind; conversion weight applied twice (smooth only, mass conserved).
+- warm-shedding arm gets weight 0 at T == T_3 under the one-sided temperature band (ICON: >=).
+- `icon_2mom_widths` accepts relative widths > 1 that `icon_2mom` then rejects (fails loud).
+- S3/S4 process harness echoes all inputs, so a spurious fixture output such as out_tk would pass.
+- lane D's grep accepts a dtype/shape/non-finite failure as "cells differ"; F accepts a mismatch in any S2 coefficient.
+- omitted-widths parity test covers columns 0-3 only (not column 13, the largest temperature-width gap).
+- no direct numeric test of the 4/27 * presence_width entry-clip sink bound (analytic).
+- optional init-time assert that the conversion bracket root is below D_conv for the imported constants.
