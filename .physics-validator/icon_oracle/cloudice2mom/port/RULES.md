@@ -233,3 +233,20 @@ A run with 64 GB memory still crashed a worker on this test (job 11886590), so
 the limit is the mapping count, not RAM. Fix: an autouse fixture in that file
 calls jax.clear_caches() before and after each test. Votes: file-local (a)
 versus repo-wide conftest (b): codex a, Claude a, GLM b.
+
+### Merge review rounds 2-3 (2026-12-20)
+Pinned full job 11888012 at d87d1d0c4b: `8743 passed, 8 skipped, 5 warnings`.
+The maximum worker memory-mapping count was 49124.
+GLM round 3 (final round): FIX. Claude dispositions:
+1. "Benign test cannot reach the truncation": refuted. A stamped checkpoint
+   loaded with has_n_inact=False takes the mismatch branch whatever the slot
+   count. With q_s == 0 it must not raise, so an unconditional raise fails it.
+2. "Slot 10 unaccounted": slot 10 is N_g in the fixed layout. n_inact lives
+   only at slot 9. An 11-to-10 load drops N_g while keeping q_g through main's
+   generic number-slot truncation, which the merge did not change. Open
+   follow-up on main, outside this PR.
+3. "Unstamped with q_s != 0 unpinned": refuted. The mirror test uses
+   `_cloudy`, which fills slots 1-5 including q_s. The 10-slot cloudice2mom
+   template has single-moment snow with no snow-number slot, so dropping N_s
+   loses nothing it carries.
+4. Mapping-count CI guard: suggestion, not taken (not requested).
