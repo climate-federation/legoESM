@@ -116,8 +116,8 @@ __physics_contract__ = {
         "qc_sgs": "kg/kg", "ttend_clcov": "K/s", "qx_conv": "kg/kg",
     },
     "sign_convention": (
-        "Level 0 = model top. Diagnostic: no prognostic state is changed; ttend_clcov > 0 "
-        "is warming by sub-grid condensation (lsgs_cond)."
+        "Level 0 = model top. Positive ttend_clcov is warming by sub-grid condensation "
+        "(lsgs_cond). The coupled host applies it to atmospheric temperature."
     ),
     "conserves": ["none"],
     "differentiable": True,
@@ -157,6 +157,7 @@ __param_spec__ = {
             "zcldlim": "ICON PARAMETER (mo_atm_phy_nwp_config) cloud presence threshold, not a tunable",
             "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote V6, ICON microphysics ports' field)",
             "ice_presence_rel_width": "X2 smoothing fraction of the ice threshold in the coupled KOE path",
+            "tiedtke_type_rel_width": "O4 smoothing fraction of Tiedtke's KOE type thresholds",
             "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote V6)",
@@ -263,6 +264,7 @@ class IconCloudCoverConfig(NamedTuple):
     positive_part_rel_width: float = 0.01
     comparison_rel_width: float = 0.01
     ice_presence_rel_width: float = _KOE_ICE_PRESENCE_REL_WIDTH
+    tiedtke_type_rel_width: float = 0.01
 
 
 ICON_CLOUD_COVER_HARD_LIMIT = {k: 0.0 for k in SWITCH_WIDTH_FIELDS}
@@ -436,6 +438,17 @@ class KoeFields(NamedTuple):
     lstratocumulus: jax.Array
 
 
+class KoeCloudProfiles(NamedTuple):
+    """Column profiles passed from KOE to radiation optics."""
+    cc_tot: jax.Array
+    qc_tot: jax.Array
+    qi_tot: jax.Array
+
+    @classmethod
+    def from_carry(cls, carry):
+        return cls(carry[:, 1, :], carry[:, 2, :], carry[:, 3, :])
+
+
 class KoeOutput(NamedTuple):
     qc_sgs: jax.Array
     ttend_clcov: jax.Array
@@ -444,6 +457,13 @@ class KoeOutput(NamedTuple):
     qi_tot: jax.Array
     qx_conv: jax.Array
     lstratocumulus: jax.Array     # bool (hard) or weight in [0, 1] (differentiable mode)
+
+    @property
+    def optics(self) -> KoeCloudProfiles:
+        return KoeCloudProfiles(self.cc_tot, self.qc_tot, self.qi_tot)
+
+    def pack_carry(self, dtype):
+        return jnp.stack((self.qc_sgs, *self.optics), axis=1).astype(dtype)
 
 
 def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: bool, dtime,
@@ -687,8 +707,9 @@ def run_icon_koe(state, coord, sdss, qc_sgs, dt, *, convection=None,
       +6.57137e-4 at 0.05 K inside the cold and warm ends, respectively.
       The ice-presence weight differs by -0.5 halfway across its relative
       band. Zero widths recover the hard forms.
-    - ttend_clcov is diagnostic only. ICON applies that heating. The BOMEX
-      L64, 60 s smoke reaches 2.418e-3 K/s in this diagnostic.
+    - The host applies ttend_clcov as slow-physics heating, as in ICON
+      mo_nh_interface_nwp.f90:2576–2577. It retains the tendency for budgets.
+      The column heating corresponds to the latent-energy change in qc_sgs.
     - With L3 radiation cadence, an independent radiation solve samples the
       KOE profiles in the incoming carry. The profiles are zero until the
       first KOE diagnosis. Every-step fused radiation uses the new diagnosis.

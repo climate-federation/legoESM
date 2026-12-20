@@ -726,8 +726,7 @@ class FV3DuoColumnModel:
         from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
 
         forcing = with_icon_turb_kinematics(
-            forcing, phys_state, cols.u.data, cols.v.data, self.grid,
-            geographic_winds=True)
+            forcing, phys_state, self._faces(cols.u.data), self._faces(cols.v.data), self.grid)
         pr = physics_fn(cols, self.mesh, self.sigma_coord,
                         phys_state=phys_state, forcing=forcing)
         tend, phys_out = (pr[0], pr[1]) if type(pr) is tuple else (pr, phys_state)

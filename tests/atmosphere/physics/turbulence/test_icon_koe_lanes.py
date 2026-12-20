@@ -1,0 +1,200 @@
+"""ICON KOE smoke checks on the native spectral and column host entry points."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+from legoesm.atmosphere.physics.physics_state import init_physics_state
+from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig, RadiationConfig
+from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+from legoesm.grids.vertical import create_sigma_coordinate
+
+NLEV = 8
+DT = 60.
+
+
+def _latlon():
+    from legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column import LatLonCGridColumnModel
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        CGridLatLonPrimitiveEquationConfig, CGridLatLonPrimitiveEquationModel,
+        hydrostatic_to_cgrid,
+    )
+    from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
+    from legoesm.grids.latlon import create_latlon_grid
+
+    grid = create_latlon_grid(8, 16, dtype=jnp.float64)
+    sigma = create_sigma_coordinate(NLEV)
+    hs = held_suarez_init_latlon(grid, sigma, T_init=280.)
+    native = hydrostatic_to_cgrid(hs, grid)
+    native = native._replace(tracers={
+        "q_v": jnp.full_like(native.T, 5e-3), "q_c": jnp.zeros_like(native.T),
+    })
+    dyn = CGridLatLonPrimitiveEquationModel(
+        grid, sigma, CGridLatLonPrimitiveEquationConfig(), dt=DT)
+    model = LatLonCGridColumnModel(dyn)
+    return model, model.from_bundle(native), sigma
+
+
+def _fv3():
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, FV3DuoDynamicsModel,
+    )
+    from legoesm.grids.factory import create_fv3_duo_grid
+
+    grid = create_fv3_duo_grid(8, 3)
+    # The native analytic eta table supports L5/L10. ICON needs at least L7.
+    dyn = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=10, n_split=2, moist=True))
+    model = FV3DuoColumnModel(dyn, tracer_names=("q_v", "q_c", "q_r"))
+    native = dyn.dcmip16_initial_state()
+    # Seed physical condensate slots as the FV3 column driver does.
+    q_v, = native["q"]
+    native["q"] = [q_v, jnp.zeros_like(q_v), jnp.zeros_like(q_v)]
+    state = model.from_bundle(native)
+    return model, state, model.sigma_coord
+
+
+def _spectral_state():
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    from legoesm.core.field import Field
+    from legoesm.grids.gaussian import create_gaussian_grid
+
+    grid = create_gaussian_grid(4, dealiasing="quadratic")
+    sigma = create_sigma_coordinate(NLEV)
+    shape = (grid.n_lat, grid.n_lon, NLEV)
+    state = isothermal_rest_state_spectral(
+        grid, sigma, T_init=285., p_s_init=1e5, tracers={
+            "q_v": Field(jnp.full(shape, 6e-3), name="q_v"),
+            "q_c": Field(jnp.full(shape, 1e-5), name="q_c"),
+        })
+    return grid, sigma, state
+
+
+def _spectral_columns():
+    from legoesm.atmosphere.dynamics.gcm.spectral_column import SpectralColumnModel
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        SpectralPEConfig, SpectralPrimitiveEquationModel,
+    )
+
+    grid, sigma, native = _spectral_state()
+    config = SpectralPEConfig(time_integrator="ssp_rk54", fix_mass=False,
+                              anchor_mass_to_initial=False)
+    model = SpectralColumnModel(SpectralPrimitiveEquationModel(grid, sigma, config))
+    return model, model.from_bundle(native), sigma
+
+
+def test_koe_icon_nh_refuses_missing_water_fluxes(tmp_path):
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
+    from legoesm.driver.model_driver import ModelDriver
+
+    config = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=1, nlev=NLEV),
+        dycore=DycoreConfig(model_type="nonhydrostatic", discretization="icon",
+                          dt=DT, column_lane=True, fix_mass=False, energy_fixer=False),
+        precision="fp64", turbulence="icon_turb", radiation="rrtmgp",
+        cloud_scheme="icon_koe", convection="none", microphysics="kessler",
+        gravity_wave_drag="none",
+        output=OutputConfig(diag_days=0, checkpoint_days=0, output_dir=str(tmp_path)),
+    )
+    with pytest.raises(NotImplementedError, match="icon_turb.*sedimentation fluxes"):
+        ModelDriver(config, output_dir=tmp_path).setup()
+
+
+def _seed(config, state, grid, coord, land, forcing):
+    nlev = state.T.data.shape[-1]
+    ncol = state.p_s.data.size
+    initial = icon_hydrostatic_initial_inputs(
+        config.turbulence, state, grid, coord, DT,
+        T_sfc=forcing["T_sfc"], land_frac=land, forcing=forcing)
+    seed = init_physics_state(ncol, nlev, config, icon_turb_initial=initial)
+    if config.radiation.cloud_scheme == "icon_koe":
+        seed = seed._replace(qc_sgs=seed.qc_sgs.at[:, 0, -1].set(1e-6))
+    return seed
+
+
+@pytest.fixture
+def config():
+    return PhysicsConfig(
+        convection=ConvectionConfig(scheme="none"),
+        turbulence=TurbulenceConfig(scheme="icon_turb"),
+        radiation=RadiationConfig(
+            scheme="rrtmgp", cloud_scheme="icon_koe",
+            rrtmgp=RRTMGPConfig(include_clouds=True)),
+    )
+
+
+@pytest.mark.parametrize("lane", ["latlon_cgrid", "fv3_duo", "spectral_column"])
+def test_koe_column_host(lane, config):
+    builders = {"latlon_cgrid": _latlon, "fv3_duo": _fv3, "spectral_column": _spectral_columns}
+    model, state, sigma = builders[lane]()
+    land = jnp.zeros_like(state.p_s.data)
+    forcing = {"T_sfc": state.T.data[..., -1] + 2., "sea_ice_frac": land}
+    seed = _seed(config, state, model.mesh, sigma, land, forcing)
+    physics = make_physics(config, "mpas", dt=DT, f_land=land)
+    assert np.isfinite(state.T.data).all(), "initial temperature"
+    assert np.isfinite(seed.icon_turb_state).all(), "cold-start turbulence"
+    new = model.step(state, DT, physics_fn=physics, phys_state=seed, forcing=forcing)
+    assert np.isfinite(new.T.data).all()
+    updated = model._phys_state
+    assert np.isfinite(updated.icon_turb_state).all()
+    assert np.isfinite(updated.qc_sgs).all()
+    assert bool(jnp.any(updated.qc_sgs != seed.qc_sgs))
+
+
+def test_koe_spectral_host(config):
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
+
+    grid, sigma, state = _spectral_state()
+    grid_state = grid_view_state(state, grid, sigma)
+    land = jnp.zeros_like(grid_state.p_s.data)
+    forcing = {"T_sfc": jnp.full((land.size,), 287.), "sea_ice_frac": land}
+    seed = _seed(config, grid_state, grid, sigma, land, forcing)
+    physics = make_physics(config, "spectral_pe", dt=DT, f_land=land)
+    tendency, updated = jax.jit(lambda s, ps: physics(
+        s, grid, sigma, phys_state=ps, forcing=forcing))(state, seed)
+    assert np.isfinite(tendency.T_hat.data).all()
+    assert np.isfinite(updated.icon_turb_state).all()
+    assert np.isfinite(updated.qc_sgs).all()
+    assert bool(jnp.any(updated.qc_sgs != seed.qc_sgs))
+
+
+def test_icon_macmic_preserves_incoming_sso_for_every_substep(config, monkeypatch):
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.turbulence import icon_turb
+
+    model, state, sigma = _latlon()
+    state = state._replace(tracers={
+        **state.tracers, "q_r": state.tracers["q_c"].replace(name="q_r"),
+    })
+    config = config._replace(radiation=RadiationConfig(scheme="none"),
+                             microphysics=MicrophysicsConfig(scheme="kessler"))
+    land = jnp.zeros_like(state.p_s.data)
+    forcing = {"T_sfc": state.T.data[..., -1] + 2., "sea_ice_frac": land}
+    seed = _seed(config, state, model.mesh, sigma, land, forcing)
+    ut_sso = jnp.full_like(state.T.data, 1e-5)
+    vt_sso = jnp.full_like(state.T.data, -2e-5)
+    seed = seed._replace(
+        icon_turb_state=icon_turb.with_icon_sso(seed.icon_turb_state, ut_sso, vt_sso))
+    forcing = icon_turb.with_icon_turb_kinematics(
+        forcing, seed, model.grid_of(state.u.data), model.grid_of(state.v.data), model.grid)
+    diffusion = icon_turb._diffusion
+    received = []
+
+    def capture(*args, **kwargs):
+        received.append((kwargs["ut_sso"], kwargs["vt_sso"]))
+        return diffusion(*args, **kwargs)
+
+    monkeypatch.setattr(icon_turb, "_diffusion", capture)
+    physics = make_physics(config, "mpas", dt=DT, f_land=land, cld_macmic_num_steps=2)
+    _, updated = physics(state, model.mesh, sigma, phys_state=seed, forcing=forcing)
+    assert len(received) == 2
+    for u, v in received:
+        np.testing.assert_array_equal(u, ut_sso)
+        np.testing.assert_array_equal(v, vt_sso)
+    carry = icon_turb.unpack_icon_turb_carry(updated.icon_turb_state)
+    np.testing.assert_array_equal(carry.ut_sso, 0.)
+    np.testing.assert_array_equal(carry.vt_sso, 0.)

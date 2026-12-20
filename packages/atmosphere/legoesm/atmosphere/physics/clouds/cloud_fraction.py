@@ -1324,7 +1324,9 @@ def compute_cloud_properties(
     if config.scheme == "icon_koe":
         if icon_koe_clouds is None:
             raise ValueError("ICON KOE optics require cc_tot, qc_tot and qi_tot profiles")
-        cf, q_cloud, q_ice = icon_koe_clouds
+        cf = icon_koe_clouds.cc_tot
+        q_cloud = icon_koe_clouds.qc_tot
+        q_ice = icon_koe_clouds.qi_tot
     elif config.scheme == "xu_randall":
         q_c = jnp.zeros_like(T) if q_cloud is None else q_cloud
         q_i = jnp.zeros_like(T) if q_ice is None else q_ice

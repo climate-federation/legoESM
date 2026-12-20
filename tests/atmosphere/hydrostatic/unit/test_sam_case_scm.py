@@ -156,8 +156,8 @@ def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
         # large-scale drying nearly cancels.
         roundoff = jnp.finfo(q_v.dtype).eps * jnp.sum(mass * (q_v + q_c), axis=-1)
         np.testing.assert_array_less(jnp.abs(actual - expected), roundoff)
+        tendencies, updated = calls[-1]
         if cloud_koe:
-            tendencies, updated = calls[-1]
             assert len(koe_calls) == step + 1
             assert bool(jnp.any(koe_temperatures[-1] != old.T.data))
             clouds = koe_calls[-1]
@@ -192,24 +192,31 @@ def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
             for name, values in rates.items():
                 assert bool(jnp.all(jnp.isfinite(values)))
                 maxima[name] = max(maxima.get(name, 0.), float(jnp.max(jnp.abs(values))))
-            du = rates["u"] - large_scale.du_dt.data
-            dv = rates["v"] - large_scale.dv_dt.data
-            dT = rates["T"] - large_scale.dT_dt.data - updated.rad_heating.reshape(q_v.shape)
-            dq_v = rates["q_v"] - source
-            u_mid = old.u.data + 0.5 * scm.dt * du
-            v_mid = old.v.data + 0.5 * scm.dt * dv
-            energy = jnp.sum(mass * (constants.c_pd * dT + constants.L_v * dq_v
-                                    + u_mid * du + v_mid * dv), axis=-1)
-            heat = (rho[..., -1] * constants.c_pd * forcing.w_th_s(time)
-                    + constants.L_v * evap)
-            residual = float(jnp.max(jnp.abs(energy - heat)))
-            energy_residuals.append(residual)
-            water_residuals.append(float(jnp.max(jnp.abs(actual - expected) / jnp.abs(expected))))
-            np.testing.assert_allclose(energy, heat, rtol=1e-12)
+        du = tendencies.du_dt.data - large_scale.du_dt.data
+        dv = tendencies.dv_dt.data - large_scale.dv_dt.data
+        dT = tendencies.dT_dt.data - large_scale.dT_dt.data
+        dq_v = tendencies.tracer_tendencies["q_v"].data - source
+        heat = (rho[..., -1] * constants.c_pd * forcing.w_th_s(time)
+                + constants.L_v * evap)
+        if cloud_koe:
+            dT = dT - updated.rad_heating.reshape(q_v.shape)
+            # Close against the SGS latent-energy change in the carry,
+            # independently of the reported/applied temperature tendency.
+            lvocv = icon_cloud_cover.icon_cloud_cover_constants(
+                icon_cloud_cover.IconCloudCoverConfig())["lvocv"]
+            sgs_change = (updated.qc_sgs[:, 0, :] - incoming_clouds[:, 0, :]).reshape(q_v.shape)
+            heat += jnp.sum(mass * constants.c_pd * lvocv * sgs_change / scm.dt, axis=-1)
+        u_mid = old.u.data + 0.5 * scm.dt * du
+        v_mid = old.v.data + 0.5 * scm.dt * dv
+        energy = jnp.sum(mass * (constants.c_pd * dT + constants.L_v * dq_v
+                                + u_mid * du + v_mid * dv), axis=-1)
+        energy_residuals.append(float(jnp.max(jnp.abs(energy - heat))))
+        water_residuals.append(float(jnp.max(jnp.abs(actual - expected) / jnp.abs(expected))))
+        np.testing.assert_allclose(energy, heat, rtol=1e-12)
     if cloud_koe:
         assert bool(jnp.any(scm.phys_state.qc_sgs[:, 0, :] > 0.))
-        print(f"BOMEX cadence {rad_update_steps}", "maxima", maxima,
-              "water relative", water_residuals, "energy W/m²", energy_residuals)
+    print(f"BOMEX cadence {rad_update_steps}", "maxima", maxima,
+          "water relative", water_residuals, "energy W/m²", energy_residuals)
     assert bool(jnp.any(scm.phys_state.icon_turb_state != previous_carry))
 
 

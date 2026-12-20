@@ -8,6 +8,7 @@ spherical connection terms without a division by cos(latitude).
 
 * Cubed sphere uses its centred differences and scalar face halos. The
   tangent-plane Jacobian accounts for the oblique grid-line directions.
+* FV3 duo uses the same Jacobian on its native A-grid centers and scalar halos.
 * Voronoi/MPAS uses its edge-normal Green-Gauss weights, with the centre
   value subtracted to annihilate constants.
 * ICON triangles use the existing Green-Gauss east/north gradients.
@@ -27,6 +28,8 @@ import jax.numpy as jnp
 from legoesm.core.operators_3d import gradient_x_3d_core, gradient_y_3d_core
 from legoesm.core.operators_icon import grad_green_gauss
 from legoesm.grids.cubed_sphere import CubedSphereGrid, rotate_winds_grid_to_geo
+from legoesm.grids.factory import FV3DuoGridBundle
+from legoesm.grids.fv3_duo_halos import ext_scalar_sixface_allk
 from legoesm.grids.gaussian import GaussianGrid, sh_analysis_3d, spectral_gradient_3d
 from legoesm.grids.halo import pad_halo_4d, pad_halo_vector
 from legoesm.grids.halo_latlon import pad_halo_vector_latlon
@@ -232,6 +235,9 @@ def strain_rates(
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Compute the symmetric strain rate tensor with the sea-ice stencils.
 
+    In the solid-body rotation check, the squared ice strain diagnostic was
+    3e-15 to 3e-14 s^-2, consistent with fp64 roundoff.
+
     Grid-agnostic dispatcher:
         * ``CubedSphereGrid`` → cubed-sphere FD with vector halo
           exchange + cross-face rotation.
@@ -261,12 +267,25 @@ def _tangent_basis(lat, lon):
 
 def _cubed_sphere_cartesian_gradient(wind, east, north, grid):
     nlev = wind.shape[-2]
-    position = jnp.stack((grid.x_cart, grid.y_cart, grid.z_cart), axis=-1) * grid.radius
+    if isinstance(grid, FV3DuoGridBundle):
+        position = jnp.cross(east, north) * grid.ctx_np["radius"]
+    else:
+        position = jnp.stack((grid.x_cart, grid.y_cart, grid.z_cart), axis=-1) * grid.radius
     fields = jnp.concatenate((wind.reshape(*wind.shape[:-2], 3 * nlev), position), axis=-1)
-    offsets = grid.halo_interp_offsets if grid.duogrid is None else None
-    padded = pad_halo_4d(fields, interp_offsets=offsets, duogrid=grid.duogrid)
-    dx = gradient_x_3d_core(padded, grid.dx)
-    dy = gradient_y_3d_core(padded, grid.dy)
+    if isinstance(grid, FV3DuoGridBundle):
+        ng, n = grid.ng, grid.n
+        ci = slice(ng, ng + n)
+        ring = slice(ng - 1, ng + n + 1)
+        stack = jnp.pad(fields, ((0, 0), (ng, ng), (ng, ng), (0, 0)))
+        padded = ext_scalar_sixface_allk(stack, grid.ctx_jax.tab, "A")[:, ring, ring]
+        dx, dy = (jnp.stack([gs[key][ci, ci] for gs in grid.ctx_np["gs6"]])
+                  for key in ("dxa", "dya"))
+    else:
+        offsets = grid.halo_interp_offsets if grid.duogrid is None else None
+        padded = pad_halo_4d(fields, interp_offsets=offsets, duogrid=grid.duogrid)
+        dx, dy = grid.dx, grid.dy
+    dx = gradient_x_3d_core(padded, dx)
+    dy = gradient_y_3d_core(padded, dy)
 
     # P1: use the same halo and differences for the position Jacobian.
     x_e = jnp.sum(dx[..., -3:] * east, axis=-1)[..., None, None]
@@ -295,13 +314,14 @@ def _voronoi_cartesian_gradient(wind, mesh):
 def horizontal_deformation_divergence(
     u: jax.Array,
     v: jax.Array,
-    grid: CubedSphereGrid | LatLonGrid | VoronoiMesh | ICONGrid | GaussianGrid,
+    grid: CubedSphereGrid | FV3DuoGridBundle | LatLonGrid | VoronoiMesh | ICONGrid | GaussianGrid,
 ) -> tuple[jax.Array, jax.Array]:
     """Return ``(hdef2, hdiv)`` at full-level cell centres.
 
     ``u`` and ``v`` are horizontal velocities [m/s] with levels last.
     Cubed sphere uses ``(nface, nx, ny, nlev)`` in the local orthonormal
-    grid wind basis. Lat-lon and Gaussian use ``(nlat, nlon, nlev)`` and
+    grid wind basis. FV3 duo uses that shape with geographic east/north
+    winds. Lat-lon and Gaussian use ``(nlat, nlon, nlev)`` and
     Voronoi/MPAS and ICON use ``(ncell, nlev)``, all in geographic east/north.
 
     The outputs share the input shape. For the symmetric covariant strain
@@ -319,6 +339,10 @@ def horizontal_deformation_divergence(
     if isinstance(grid, CubedSphereGrid):
         lat, lon = grid.lat, grid.lon
         u, v = rotate_winds_grid_to_geo(u, v, grid.angle[..., None])
+    elif isinstance(grid, FV3DuoGridBundle):
+        ci = slice(grid.ng, grid.ng + grid.n)
+        lat, lon = (jnp.stack([gs[key][ci, ci] for gs in grid.ctx_np["gs6"]])
+                    for key in ("agrid_lat", "agrid_lon"))
     elif isinstance(grid, VoronoiMesh):
         lat, lon = grid.latCell, grid.lonCell
     elif isinstance(grid, ICONGrid):
@@ -330,7 +354,7 @@ def horizontal_deformation_divergence(
 
     east, north = _tangent_basis(lat, lon)
     wind = u[..., None] * east[..., None, :] + v[..., None] * north[..., None, :]
-    if isinstance(grid, CubedSphereGrid):
+    if isinstance(grid, (CubedSphereGrid, FV3DuoGridBundle)):
         d_e, d_n = _cubed_sphere_cartesian_gradient(wind, east, north, grid)
     elif isinstance(grid, VoronoiMesh):
         d_e, d_n = _voronoi_cartesian_gradient(wind, grid)

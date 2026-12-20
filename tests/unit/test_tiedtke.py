@@ -43,13 +43,13 @@ def case():
     return a, land, json.loads(str(f["meta"]))["dt"]
 
 
-def _adapter(a, dt, land_frac, *, icon_koe=False):
+def _adapter(a, dt, land_frac, *, icon_koe=False, koe_config=None):
     return tiedtke_convection(
         a["T"], a["q_v"], a["p_full"], a["p_half"], a["u"], a["v"], dt,
         geopotential=a["geopotential"], omega=a["omega"],
         dq_v_dt_dyn=a["dq_v_dt_dyn"], dq_v_dt_pbl=a["dq_v_dt_pbl"],
         surface_moisture_flux=a["surface_moisture_flux"],
-        land_frac=land_frac, sigma=a["sigma"], icon_koe=icon_koe)
+        land_frac=land_frac, sigma=a["sigma"], icon_koe=icon_koe, koe_config=koe_config)
 
 
 def _port(a, dt, land):
@@ -256,9 +256,12 @@ def test_budget_corrections_have_finite_gradients(T_top, T_sfc, dtype):
 
 
 def test_icon_koe_exposes_tiedtke_detrainment_and_updraft_water(case):
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
     a, land, dt = case
     ordinary, ordinary_carry = _adapter(a, dt, land)
-    out, carry = _adapter(a, dt, land, icon_koe=True)
+    out, carry = _adapter(a, dt, land, icon_koe=True,
+                          koe_config=IconCloudCoverConfig(tiedtke_type_rel_width=0.))
     ref = _port(a, dt, land)
     assert ordinary.icon_koe_convection is None
     expected = (ordinary, ordinary_carry)
@@ -308,3 +311,77 @@ def test_icon_koe_tiedtke_volume_detrainment_uses_full_layer_thickness(
     recovered = rate * dz
     np.testing.assert_allclose(recovered, jnp.where(active[:, None], mass_rate, 0.),
                                rtol=1e-12, atol=0.)
+
+
+def _koe_type_fixture(case):
+    """Place the banked columns at known relative distances from the WRF threshold."""
+    a, land, dt = case
+    convergence = jnp.sum(
+        (a["dq_v_dt_dyn"] + a["dq_v_dt_pbl"]) * jnp.diff(a["p_half"]), axis=-1)
+    critical_flux = convergence / (tiedtke._WRF_TYPE1_EVAP_FACTOR * constants.g)
+    return a, land, dt, critical_flux
+
+
+def _koe_type_response(a, land, dt, flux, config):
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe_columns
+
+    inputs = {**a, "surface_moisture_flux": flux}
+    out, _ = _adapter(inputs, dt, land, icon_koe=True, koe_config=config)
+    coord = SimpleNamespace(
+        pressure_at_full=lambda _: a["p_full"], pressure_at_half=lambda _: a["p_half"],
+        reference_z_half=jnp.linspace(30000., 0., a["T"].shape[-1] + 1))
+    zeros = jnp.zeros_like(a["T"])
+    # Give the real Tiedtke weights a common plume and clear background so
+    # saturated stratiform cover cannot mask the type-sensitive response.
+    plume = out.icon_koe_convection._replace(
+        pmfude_rate=jnp.full_like(zeros, 1e-4), plu=jnp.full_like(zeros, 1e-3))
+    clouds = run_icon_koe_columns(
+        a["T"], a["p_half"][:, -1], {"q_v": 1e-3 * a["q_v"], "q_c": zeros}, coord,
+        jnp.zeros_like(a["p_half"]), zeros, dt, convection=(plume, zeros),
+        config=config)
+    return clouds, plume
+
+
+def test_koe_tiedtke_type_default_gaps(case):
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    a, land, dt, critical_flux = _koe_type_fixture(case)
+    flux = critical_flux / 1.005
+    default = IconCloudCoverConfig()
+    # F2 columns in fixture order. The control gives deep clouds a distinct
+    # lifetime so the blend is observable at the production routing width.
+    production_gaps = np.zeros(21)
+    control_gaps = np.zeros(21)
+    control_gaps[18] = 0.09293471853815971
+    for config, expected in ((default, production_gaps),
+                             (default._replace(tune_tau_deep=3000.), control_gaps)):
+        hard, _ = _koe_type_response(
+            a, land, dt, flux, config._replace(tiedtke_type_rel_width=0.))
+        smooth, plume = _koe_type_response(a, land, dt, flux, config)
+        gaps = jnp.max(jnp.abs(smooth.cc_tot - hard.cc_tot), axis=-1)
+        np.testing.assert_allclose(gaps, expected, rtol=1e-6, atol=1e-12)
+    np.testing.assert_allclose(plume.class_weights.sum(axis=0), 1., rtol=0., atol=1e-15)
+
+
+def test_koe_tiedtke_type_default_gradient(case):
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    a, land, dt, critical_flux = _koe_type_fixture(case)
+    # The bank's deep column straddles the moisture-convergence switch.
+    column = slice(18, 19)
+    a = {name: values[column] for name, values in a.items()}
+    config = IconCloudCoverConfig(tune_tau_deep=3000.)
+
+    def response(ratio):
+        clouds, _ = _koe_type_response(a, land[column], dt, critical_flux[column] / ratio, config)
+        return clouds.cc_tot.sum()
+
+    ratio = jnp.asarray(1.005)
+    tangent = jax.grad(response)(ratio)
+    assert bool(jnp.isfinite(tangent) & (tangent != 0.))
+    check_grads(response, (ratio,), order=1, modes=("fwd", "rev"), eps=1e-6,
+                atol=1e-7, rtol=1e-6)

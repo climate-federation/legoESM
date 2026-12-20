@@ -300,10 +300,14 @@ def make_physics(
             raise ValueError("ICON KOE requires its own cloud optics without a cover floor")
         if physics_cadence != "off" or physics_cadence_steps != 1:
             raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
-        if model_type not in ("hydrostatic", "mpas"):
+        if model_type == "nonhydrostatic":
             raise NotImplementedError(
-                f"cloud_scheme='icon_koe' is unavailable on combined host {model_type!r}; "
-                "use the hydrostatic or MPAS combined path")
+                "cloud_scheme='icon_koe' needs the previous PhysicsState.qc_sgs; "
+                "the native nonhydrostatic CD-grid driver discards PhysicsState")
+        if model_type == "spectral_pe" and (not need_rad or rad_update_steps != 1):
+            raise NotImplementedError(
+                "Spectral ICON KOE requires every-step radiation: the spectral "
+                "driver does not supply held radiative heating")
         if cld_macmic_num_steps != 1:
             raise ValueError("cloud_scheme='icon_koe' requires cld_macmic_num_steps=1")
         if config.microphysics.scheme == "ifs_cloudsc":
@@ -1631,7 +1635,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if ps is None:
             return None
         keep = {k: getattr(ps, k) for k in PHYSSTATE_PER_CALL_INPUTS}
-        return update_physics_state(ps, {**keep, **upd})
+        return update_physics_state(ps, {**keep, **upd}, within_call=True)
 
     def _accumulate_step(fns, groups, state, grid, sigma_coord, phys_state,
                          forcing, ledger_rows=None, held_rad=None):
@@ -1642,7 +1646,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         step (radiation not in ``fns``); CAM's radiation_tend applies it to
         the post-macmic state, so the "once" modules after it see it."""
         if _icon_koe:
-            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+                KoeCloudProfiles, run_icon_koe,
+            )
 
             nlev = state.T.data.shape[-1]
             carry = require_icon_qc_sgs(
@@ -1662,16 +1668,27 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             clouds = run_icon_koe(
                 cloud_state, sigma_coord, updates.pop("icon_sdss"),
                 carry[:, 0, :], dt, convection=plume)
-            current_optics = (clouds.cc_tot, clouds.qc_tot, clouds.qi_tot)
-            updates["qc_sgs"] = jnp.stack((clouds.qc_sgs, *current_optics), axis=1).astype(
-                carry.dtype)
+            updates["qc_sgs"] = clouds.pack_carry(carry.dtype)
+            heating = clouds.ttend_clcov.reshape(state.T.data.shape)
             sources[9]["ttend_clcov"] = Field(
-                data=clouds.ttend_clcov.reshape(state.T.data.shape),
+                data=heating,
                 name="ttend_clcov", dims=state.T.dims, units="K/s")
+            ledger = sources[10]
+            if ledger is not None:
+                from legoesm.core.conservation import conservation_accumulator
+                from legoesm.diagnostics.process_ledger import ledger_entry_column
+
+                pressure = state.p_s.data.astype(conservation_accumulator())
+                entry = ledger_entry_column(
+                    None, heating, pressure, sigma_coord.dsigma,
+                    dp=sigma_coord.layer_thickness_dp(pressure),
+                    level_weight=_ledger_level_weight)
+                ledger = ledger.at[:, ROW_OTHER, :].add(entry.astype(ledger.dtype))
+            sources = sources[:2] + (sources[2] + heating,) + sources[3:10] + (ledger,)
             total = sources
             if need_rad:
-                optics = (tuple(carry[:, i, :] for i in (1, 2, 3))
-                          if rad_update_steps > 1 else current_optics)
+                optics = (KoeCloudProfiles.from_carry(carry)
+                          if rad_update_steps > 1 else clouds.optics)
                 rad_forcing = {**(forcing or {}), "icon_koe_clouds": optics}
                 rad_rows = None if ledger_rows is None else ledger_rows[:1]
                 rad = _accumulate(fns[:1], state, grid, sigma_coord,
@@ -2091,6 +2108,7 @@ def _make_spectral_pe_combined(
     # parallel accumulate byte-identical.
     _n_macmic = int(cld_macmic_num_steps)
     _dt_sub = dt / _n_macmic
+    icon_koe = config.radiation.cloud_scheme == "icon_koe"
     if _n_macmic > 1 and (config.turbulence.scheme == "none"
                           or config.microphysics.scheme == "none"):
         raise ValueError(
@@ -2125,7 +2143,9 @@ def _make_spectral_pe_combined(
             clubb_config=resolved_clubb_config(config.turbulence),
         ), False, None))
     if config.convection.scheme != "none":
-        tagged_fns.append((make_convection_physics(config.convection, "spectral_pe", dt), True, "conv_prog_profile"))
+        tagged_fns.append((make_convection_physics(
+            config.convection, "spectral_pe", dt, icon_koe=icon_koe),
+            True, "conv_prog_profile"))
     if config.turbulence.scheme != "none":
         # Phase C codex iter-2 high: route MYNN-2.5 to ``qke`` on the
         # spectral PE combined path too.
@@ -2220,7 +2240,7 @@ def _make_spectral_pe_combined(
         def _grid_data(value):
             return value.data if hasattr(value, "data") else value
 
-        def _accumulate(fns, st, ps):
+        def _accumulate(fns, st, ps, step_forcing=forcing):
             """Sum *fns*' tendencies on state *st* — the N=1 behaviour."""
             shared = spectral_pe_to_grid(st, grid, sigma_coord)
             upd = {}
@@ -2233,7 +2253,7 @@ def _make_spectral_pe_combined(
             # part is None (unknown) once any of them leaves it unknown.
             sfc = None
             for fn, accepts_ps, field_name in fns:
-                _fwd = ({"forcing": forcing}
+                _fwd = ({"forcing": step_forcing}
                         if getattr(fn, "_wants_forcing", False) else {})
                 # only when the caller asked: the default call keeps every
                 # module's own default (and its checks) unchanged
@@ -2330,10 +2350,36 @@ def _make_spectral_pe_combined(
             if ps is None or not upd:
                 return ps
             keep = {k: getattr(ps, k) for k in PHYSSTATE_PER_CALL_INPUTS}
-            return update_physics_state(ps, {**keep, **upd})
+            return update_physics_state(ps, {**keep, **upd}, within_call=True)
 
         def _accumulate_step(fns, groups, st, ps):
             """``_accumulate`` (N=1, byte-identical) or the CAM macmic loop."""
+            if icon_koe:
+                from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
+                from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe
+                from legoesm.grids.gaussian import sh_analysis_3d
+
+                nlev = sigma_coord.n_levels
+                carry = require_icon_qc_sgs(
+                    getattr(ps, "qc_sgs", None), grid.n_lat * grid.n_lon, nlev)
+                source_end = 2 + (config.convection.scheme != "none")
+                sources = _accumulate(fns[1:source_end], st, ps)
+                advanced = grid_view_state(_advance(st, sources, dt), grid, sigma_coord)
+                updates = sources[6]
+                plume = updates.pop("icon_koe_convection", None)
+                if plume is None and config.convection.scheme == "bechtold":
+                    raise ValueError("ICON KOE requires a plume from Bechtold convection")
+                clouds = run_icon_koe(advanced, sigma_coord, updates.pop("icon_sdss"),
+                                      carry[:, 0, :], dt, convection=plume)
+                updates["qc_sgs"] = clouds.pack_carry(carry.dtype)
+                heat = sh_analysis_3d(grid, clouds.ttend_clcov.reshape(advanced.T.data.shape))
+                sources = sources[:2] + (sources[2] + heat.astype(sources[2].dtype),) + sources[3:]
+                rad = _accumulate(fns[:1], st, ps,
+                                  {**(forcing or {}), "icon_koe_clouds": clouds.optics})
+                total = _add_scaled(rad, sources, 1.0)
+                if fns[source_end:]:
+                    total = _add_scaled(total, _accumulate(fns[source_end:], st, ps), 1.0)
+                return total
             if _n_macmic == 1:
                 return _accumulate(fns, st, ps)
             sel = {g: [f for f, gg in zip(fns, groups) if gg == g]

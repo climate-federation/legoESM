@@ -2521,10 +2521,9 @@ class PhysicsPipeline:
                  "q_i": qi_koe, "q_s": q_s, "N_c": N_c, "N_i": N_i},
                 self._sigma_coord, turb_out.sdss, carry[:, 0, :], dt,
                 convection=None if plume is None else (plume, conv_out.dq_c_conv_dt))
-            koe_profiles = jnp.stack(
-                (clouds.qc_sgs, clouds.cc_tot, clouds.qc_tot, clouds.qi_tot), axis=1
-            ).astype(carry.dtype)
+            koe_profiles = clouds.pack_carry(carry.dtype)
             ttend_clcov = ad.unflatten_3d(clouds.ttend_clcov)
+            dT_dt = dT_dt + ttend_clcov
 
         # --- Budget-ledger capture: turbulence row -------------------------
         # The BL scheme's tendencies INCLUDE its implicit surface-flux bottom
@@ -3483,10 +3482,11 @@ class PhysicsPipeline:
                 self.micro_config)
             icon_koe_clouds = None
             if cloud_scheme == "icon_koe":
+                from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeCloudProfiles
                 from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
 
                 carry = require_icon_qc_sgs(qc_sgs, ad.ncol, nlev)
-                icon_koe_clouds = tuple(carry[:, i, :] for i in (1, 2, 3))
+                icon_koe_clouds = KoeCloudProfiles.from_carry(carry)
             cloud_props = compute_cloud_properties(
                 T=T_col, p_full=p_full_col, q_v=q_v_col, dp=dp_col,
                 config=cloud_config, q_cloud=q_c_col, q_ice=q_i_col,
@@ -3737,15 +3737,19 @@ class PhysicsPipeline:
             separate radiation refresh.
         """
         pipeline = self
+        fused_koe = (pipeline._cloud_scheme == "icon_koe"
+                     and static_need_rad is not False and rad_update_steps <= 1)
         if pipeline._cloud_scheme == "icon_koe":
             from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
 
             if pipeline.turbulence_fn is not icon_turb_turbulence:
                 raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
-            if static_need_rad is not False and rad_update_steps <= 1:
-                raise NotImplementedError(
-                    "cloud_scheme='icon_koe' requires cadenced radiation on the direct pipeline. "
-                    "Same-step KOE is available on the combined physics paths.")
+        if fused_koe and pipeline._conv_scheme == "bechtold" and (
+                pipeline.convection_config.use_ifs_shallow_closure
+                or pipeline.convection_config.use_ifs_capdcycl):
+            raise NotImplementedError(
+                "Fused ICON KOE cannot supply current radiative heating to the "
+                "Bechtold shallow or diurnal CAPE closure before its plume is computed")
         # turbulence='mynn25': the cold-start build (True) or every other
         # step (False), REQUIRED; any other scheme must not get it (N4/R1).
         if _is_mynn_kernel(self.turbulence_fn):
@@ -3862,52 +3866,69 @@ class PhysicsPipeline:
                 # pipeline does not consume them.
                 del land_frac, phis
 
-                (dT_dt_rad, sw_net_sfc, lw_net_sfc,
-                 sw_up_toa, lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = \
-                    pipeline.compute_radiation_core(
-                        T, p_s, q_v, sst, sic, lat, lon,
-                        day_of_year, seconds_of_day,
-                        solar_weights, s_0, o3_vmr, aerosol_od,
-                        aerosol_lw_od_precomputed=aerosol_lw_od,
-                        aerosol_sw_volc_precomputed=aerosol_sw_volc,
-                        aerosol_ccn_aod=aerosol_ccn_aod,
-                        o3_top_vmr=o3_top_vmr,
-                        tau_equator=tau_equator, tau_pole=tau_pole,
-                        albedo_ice=albedo_ice, albedo_ocean=albedo_ocean,
-                        ghg_vmr_override=ghg_vmr_override,
-                        q_c=q_c, q_i=q_i, N_c=N_c, N_i=N_i,
-                        cloud_scheme=pipeline._cloud_scheme,
-                        u=u, v=v, dt=dt, T_land=T_land,
-                        sfc_albedo_override=sfc_albedo_override,
-                        sfc_T_override=sfc_T_override,
-                        sfc_emissivity_override=sfc_emissivity_override,
-                        sfc_lw_up=sfc_lw_up,
-                        sfc_sw_up=sfc_sw_up, sfc_sw_down=sfc_sw_down,
-                        conv_precip=conv_precip, land_ml=land_ml, w_land=w_land,
-                        snow=snow, land_ml_params=land_ml_params,
-                        cloud_fraction=cloud_fraction,
-                        qc_sgs=qc_sgs,
-                        conv_precip_frozen=conv_precip_frozen,
-                        T_ice_skin=ice_T_skin,
-                    )
+                def solve_radiation(profiles):
+                    (dT_dt_rad, sw_net_sfc, lw_net_sfc,
+                     sw_up_toa, lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = \
+                        pipeline.compute_radiation_core(
+                            T, p_s, q_v, sst, sic, lat, lon,
+                            day_of_year, seconds_of_day,
+                            solar_weights, s_0, o3_vmr, aerosol_od,
+                            aerosol_lw_od_precomputed=aerosol_lw_od,
+                            aerosol_sw_volc_precomputed=aerosol_sw_volc,
+                            aerosol_ccn_aod=aerosol_ccn_aod,
+                            o3_top_vmr=o3_top_vmr,
+                            tau_equator=tau_equator, tau_pole=tau_pole,
+                            albedo_ice=albedo_ice, albedo_ocean=albedo_ocean,
+                            ghg_vmr_override=ghg_vmr_override,
+                            q_c=q_c, q_i=q_i, N_c=N_c, N_i=N_i,
+                            cloud_scheme=pipeline._cloud_scheme,
+                            u=u, v=v, dt=dt, T_land=T_land,
+                            sfc_albedo_override=sfc_albedo_override,
+                            sfc_T_override=sfc_T_override,
+                            sfc_emissivity_override=sfc_emissivity_override,
+                            sfc_lw_up=sfc_lw_up,
+                            sfc_sw_up=sfc_sw_up, sfc_sw_down=sfc_sw_down,
+                            conv_precip=conv_precip, land_ml=land_ml, w_land=w_land,
+                            snow=snow, land_ml_params=land_ml_params,
+                            cloud_fraction=cloud_fraction,
+                            qc_sgs=profiles,
+                            conv_precip_frozen=conv_precip_frozen,
+                            T_ice_skin=ice_T_skin,
+                        )
 
-                # Radiation-as-forcing: cut radiation's reverse-mode so the
-                # expensive rrtmgp adjoint never enters the rollout backward
-                # graph (the dominant, grid-size-scaling compile cost).
-                # T_land_new is included (it is a radiation-core output;
-                # leaving it differentiable re-introduces the rrtmgp adjoint)
-                # -> the slab-land skin update is forward-only too. Moot for
-                # ocean-only AIMIP; see build_step_unified docstring SCOPE.
-                if rad_stop_gradient:
-                    (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
-                     lw_up_toa, sw_down_toa, T_land_new) = jax.lax.stop_gradient(
+                    # Radiation-as-forcing: cut radiation's reverse-mode so the
+                    # expensive rrtmgp adjoint never enters the rollout backward
+                    # graph (the dominant, grid-size-scaling compile cost).
+                    # T_land_new is included (it is a radiation-core output;
+                    # leaving it differentiable re-introduces the rrtmgp adjoint)
+                    # -> the slab-land skin update is forward-only too. Moot for
+                    # ocean-only AIMIP; see build_step_unified docstring SCOPE.
+                    if rad_stop_gradient:
                         (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
-                         lw_up_toa, sw_down_toa, T_land_new))
+                         lw_up_toa, sw_down_toa, T_land_new) = jax.lax.stop_gradient(
+                            (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
+                             lw_up_toa, sw_down_toa, T_land_new))
+
+                    return ((dT_dt_rad, sw_net_sfc, lw_net_sfc,
+                             sw_up_toa, lw_up_toa, sw_down_toa), T_land_new, land_ml_new)
+
+                if fused_koe:
+                    if (pipeline.albedo_land is not None and pipeline.land_soil_bucket
+                            and pipeline.land_stomatal_beta and pipeline.stomata_config is not None
+                            and w_land is not None and T_land is not None):
+                        raise NotImplementedError(
+                            "Fused ICON KOE cannot supply current downwelling shortwave to "
+                            "Jarvis land evaporation before its turbulence diagnosis")
+                    # KOE needs convection and turbulence first. The remaining
+                    # eligible processes do not consume the radiation outputs.
+                    flux_zero = jnp.zeros_like(p_s)
+                    radiative = (jnp.zeros_like(T),) + (flux_zero,) * 5
+                else:
+                    radiative, T_land_new, land_ml_new = solve_radiation(qc_sgs)
 
                 physics_out = pipeline.physics_step_no_rad(
                     T, p_s, q_v, q_c, q_r, conv_prog, u, v, sst, sic, lat, dt,
-                    dT_dt_rad, sw_net_sfc, lw_net_sfc,
-                    sw_up_toa, lw_up_toa, sw_down_toa,
+                    *radiative,
                     sbm_tau_c=sbm_tau_c, sbm_RH_ref=sbm_RH_ref,
                     C_H=C_H, C_E=C_E, T_land=T_land,
                     q_i=q_i, q_s=q_s, q_g=q_g, N_c=N_c, N_r=N_r, N_i=N_i,
@@ -3930,6 +3951,23 @@ class PhysicsPipeline:
                     sundqvist_prev=sundqvist_prev,
                 )
 
+                if fused_koe:
+                    radiative, T_land_new, land_ml_new = solve_radiation(physics_out.qc_sgs)
+                    dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa, lw_up_toa, sw_down_toa = radiative
+                    ledger = physics_out.budget_ledger
+                    if ledger is not None:
+                        from legoesm.diagnostics.process_ledger import ROW_RADIATION, ledger_entry
+
+                        dsigma = pipeline.sigma_half[1:] - pipeline.sigma_half[:-1]
+                        ledger = ledger.at[ROW_RADIATION].set(ledger_entry(
+                            None, dT_dt_rad, p_s, dsigma, area=pipeline._ledger_area))
+                    physics_out = physics_out._replace(
+                        dT_dt=physics_out.dT_dt + dT_dt_rad,
+                        sw_net_sfc=sw_net_sfc, lw_net_sfc=lw_net_sfc,
+                        sw_up_toa=sw_up_toa, lw_up_toa=lw_up_toa,
+                        sw_down_toa=sw_down_toa, budget_ledger=ledger,
+                    )
+
                 # Cast to storage dtype so both lax.cond branches match.
                 # The stateful-physics carries are EXEMPT: their dtype is
                 # pinned to the carry-in dtype by physics_step_no_rad
@@ -3938,10 +3976,7 @@ class PhysicsPipeline:
                 from legoesm.core.precision import get_policy
                 _dt = get_policy().storage
                 _cast = lambda x: x.astype(_dt) if hasattr(x, 'astype') else x
-                new_held = tuple(_cast(h) for h in (
-                    dT_dt_rad, sw_net_sfc, lw_net_sfc,
-                    sw_up_toa, lw_up_toa, sw_down_toa,
-                ))
+                new_held = tuple(_cast(h) for h in radiative)
                 _carries = (physics_out.tke, physics_out.qke,
                             physics_out.gwd_spectrum, physics_out.w_land,
                             physics_out.snow, physics_out.cloud_fraction,

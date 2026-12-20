@@ -452,7 +452,7 @@ def make_convection_physics(
     if model_type == "nonhydrostatic":
         return _make_nonhydrostatic_convection(convection_config, dt)
     elif model_type == "spectral_pe":
-        return _make_spectral_pe_convection(convection_config, dt)
+        return _make_spectral_pe_convection(convection_config, dt, icon_koe=icon_koe)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -1806,6 +1806,7 @@ def _make_nonhydrostatic_convection(
 def _make_spectral_pe_convection(
     convection_config: ConvectionConfig,
     dt: float,
+    *, icon_koe: bool = False,
 ) -> Callable:
     """Create convection physics_fn for SpectralPEModel.
 
@@ -2060,6 +2061,7 @@ def _make_spectral_pe_convection(
                     # holds its own global ids); None => leaf arange.
                     col_index=(getattr(phys_state, "col_index", None)
                                if phys_state is not None else None),
+                    icon_koe=icon_koe,
                 )
                 conv_prog_out = {
                     "conv_prog_profile": prog_new_profile,
@@ -2188,6 +2190,10 @@ def _make_spectral_pe_convection(
                                      **_mf_pub}
                 else:
                     conv_prog_out = _mf_pub
+
+        if icon_koe and scheme_name == "bechtold" and conv_out.icon_koe_convection is not None:
+            conv_prog_out["icon_koe_convection"] = (conv_out.icon_koe_convection,
+                                                   conv_out.dq_c_conv_dt)
 
         # Transform T tendency to spectral space.
         dT_hat = sh_analysis_3d(grid, dT_dt)

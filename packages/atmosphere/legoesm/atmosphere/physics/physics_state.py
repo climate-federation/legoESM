@@ -640,7 +640,7 @@ def _init_sfclay(ncol, physics_config, dtype):
     return init_sfclay_carry(ncol, turb.ysu, jnp.float64 if dtype is None else dtype)
 
 
-def update_physics_state(phys_state, updates):
+def update_physics_state(phys_state, updates, *, within_call=False):
     """Rebuild a ``PhysicsState`` from per-field updates returned by sub-physics.
 
     Co-located with ``PhysicsState`` and ``init_physics_state`` so that adding
@@ -656,6 +656,8 @@ def update_physics_state(phys_state, updates):
         ``'gwd_spectrum'``) to the updated ``jax.Array`` returned by
         the sub-physics function.  Fields absent from the dict are
         carried over unchanged.
+    within_call : bool
+        Retain the incoming ICON SSO wake across intermediate macmic updates.
 
     Returns
     -------
@@ -676,6 +678,14 @@ def update_physics_state(phys_state, updates):
         from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_sso
 
         icon_turb_state = with_icon_sso(icon_turb_state, *updates["icon_sso"])
+    elif within_call and "icon_turb_state" in updates:
+        from legoesm.atmosphere.physics.turbulence.icon_turb import (
+            unpack_icon_turb_carry, with_icon_sso,
+        )
+
+        # Every macmic substep samples the previous full step's SSO wake.
+        previous = unpack_icon_turb_carry(phys_state.icon_turb_state)
+        icon_turb_state = with_icon_sso(icon_turb_state, previous.ut_sso, previous.vt_sso)
     return PhysicsState(
         tke=updates.get("tke", phys_state.tke),
         conv_prog_profile=updates.get(

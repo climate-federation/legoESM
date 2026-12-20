@@ -13,6 +13,7 @@ from legoesm.grids.cubed_sphere import (
     create_cubed_sphere,
     rotate_winds_geo_to_grid,
 )
+from legoesm.grids.factory import FV3DuoGridBundle, create_fv3_duo_grid
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.grids.horizontal_kinematics import horizontal_deformation_divergence
 from legoesm.grids.icon_grid import ICONGrid, create_icon_grid
@@ -30,6 +31,7 @@ _CASES = {
     # Green-Gauss on the unstructured grids. Gaussian spectral convergence
     # has no fixed power law. Fourth order is a lower bound on this ladder.
     "cubed_sphere": (_create_cube, (8, 16), 2),
+    "fv3_duo": (create_fv3_duo_grid, (8, 16), 2),
     # The existing polar halo limits global RMS order to one for tilted
     # flows. Axisymmetric flows retain second order through the polar rows.
     "latlon": (create_latlon_grid, (12, 24), (2, 1)),
@@ -63,7 +65,15 @@ def refinement(request):
 def _geometry(grid):
     if isinstance(grid, ICONGrid):
         return grid.cell_lat, grid.cell_lon, grid.cell_area
+    if isinstance(grid, FV3DuoGridBundle):
+        ci = slice(grid.ng, grid.ng + grid.n)
+        return tuple(jnp.stack([gs[key][ci, ci] for gs in grid.ctx_np["gs6"]])
+                     for key in ("agrid_lat", "agrid_lon", "area"))
     return grid.grid_lat, grid.grid_lon, grid.grid_area
+
+
+def _radius(grid):
+    return grid.ctx_np["radius"] if isinstance(grid, FV3DuoGridBundle) else grid.radius
 
 
 def _grid_wind(grid, u, v):
@@ -87,8 +97,8 @@ def test_solid_body_rotation(refinement):
         v = jnp.stack((jnp.zeros_like(lat), jnp.sin(lon)), axis=-1)
         hdef2, hdiv = horizontal_deformation_divergence(*_grid_wind(grid, u, v), grid)
         assert hdef2.shape == hdiv.shape == u.shape
-        mean_def2 = _rms(jnp.sqrt(hdef2) * grid.radius, area) ** 2
-        rms_div = _rms(hdiv * grid.radius, area)
+        mean_def2 = _rms(jnp.sqrt(hdef2) * _radius(grid), area) ** 2
+        rms_div = _rms(hdiv * _radius(grid), area)
         print(kind, n, "rotation normalized mean hdef2", mean_def2, "RMS hdiv", rms_div)
         if kind == "gaussian":
             # Both rotations are in the resolved spectrum. The shrinking
@@ -97,6 +107,7 @@ def test_solid_body_rotation(refinement):
         else:
             angular_spacing = {
                 "cubed_sphere": np.pi / (2 * n),
+                "fv3_duo": np.pi / (2 * n),
                 "latlon": np.pi / n,
                 "voronoi": 2.0 ** -n,
                 "icon": 2.0 ** -n,
@@ -120,8 +131,8 @@ def test_manufactured_convergence(refinement):
         hdef2, hdiv = horizontal_deformation_divergence(*_grid_wind(grid, u, v), grid)
         exact_hdef2 = (jnp.exp(q) * (1 - q**2)) ** 2
         exact_hdiv = jnp.exp(q) * (1 - q**2 - 2 * q)
-        errors.append([_rms(hdef2 * grid.radius**2 - exact_hdef2, area),
-                       _rms(hdiv * grid.radius - exact_hdiv, area)])
+        errors.append([_rms(hdef2 * _radius(grid)**2 - exact_hdef2, area),
+                       _rms(hdiv * _radius(grid) - exact_hdiv, area)])
 
     errors = np.asarray(errors)
     refinement_ratio = 2 ** np.diff(resolutions) if kind in ("voronoi", "icon") else (

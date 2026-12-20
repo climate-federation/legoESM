@@ -195,7 +195,7 @@ def test_koe_optics_uses_current_cover_and_two_condensates():
     with pytest.raises(ValueError, match="cc_tot, qc_tot and qi_tot"):
         compute_cloud_properties(T, p, q_v, dp, config)
     out = compute_cloud_properties(T, p, q_v, dp, config,
-                                   icon_koe_clouds=(cc, qc, qi))
+                                   icon_koe_clouds=icc.KoeCloudProfiles(cc, qc, qi))
     np.testing.assert_array_equal(out.cloud_fraction, cc)
     np.testing.assert_allclose(out.lwp, qc * dp / constants.g, rtol=1e-12, atol=0.)
     np.testing.assert_allclose(out.iwp, qi * dp / constants.g, rtol=1e-12, atol=0.)

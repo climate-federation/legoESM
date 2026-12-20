@@ -404,7 +404,8 @@ def test_icon_surface_saturation_uses_surface_pressure(host, initial_column, mon
 
 
 @pytest.mark.parametrize(("model_type", "kwargs", "micro", "error", "match"), [
-    ("spectral_pe", {}, "none", NotImplementedError, "combined host 'spectral_pe'"),
+    ("nonhydrostatic", {}, "none", NotImplementedError, "discards PhysicsState"),
+    ("spectral_pe", {"need_rad": False}, "none", NotImplementedError, "held radiative heating"),
     ("mpas", {"physics_cadence": "write"}, "none", ValueError, "hold non-radiative"),
     ("mpas", {"cld_macmic_num_steps": 2}, "none", ValueError, "cld_macmic_num_steps=1"),
     ("mpas", {}, "ifs_cloudsc", ValueError, "ifs_cloudsc"),

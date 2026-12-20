@@ -542,3 +542,24 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   payload for profile order; smooth routing for type-sensitive KOE settings on the
   Tiedtke integer ktype (RULE 5 question); Bechtold dt > 0 check raises on a traced
   timestep in the direct compiled path.
+- Coordinator rulings 2026-12-20 (rules/oracle, not user questions): KOE type-sensitive
+  switch on traced state -> RULE 5 smooth + width field + three tests; ttend_clcov is
+  APPLIED under icon_koe (ICON applies it; W25 superseded), energy closure rechecked;
+  ice strain 3e-15..3e-14 s^-2 under solid-body rotation = fp64 roundoff, recorded, no
+  fix; cloud cover extended to every lane running icon_turb (same physics every grid) or
+  a concrete reason per lane.
+- Votes on the open items (Claude / GLM; codex pick in 5i): O1 a/a same carried
+  ut_sso/vt_sso on every macmic substep; O2 a/a NamedTuple for the 3 KOE radiation
+  profiles; O3 a/a Bechtold dt > 0 check only when dt is concrete; O4 a/a relative width
+  0.01 on the continuous quantity Tiedtke thresholds for ktype, KOE blended per type by
+  the weights, hard limit at width 0.
+- Stage 5i (codex-authored, job 11870593; codex O1-O4 = a/a/a/a): O4 smooth KOE type
+  routing (width 0.01 rel; gap 0 at default KOE settings, 0.093 on a type-sensitive
+  control, column 18); ttend_clcov applied (mo_nh_interface_nwp.f90:2577; removing it
+  breaks BOMEX energy by 267 W/m2); O1-O3; icon_koe on spectral column, lat-lon C-grid,
+  FV3-duo, direct fused/cadenced/unfused.  Lanes that cannot take it (raise kept):
+  ICON-NH column refuses icon_turb itself (needs interface water fluxes, vertdiff gives
+  layer tendencies); spectral PE KOE (no held heating; its Tiedtke bridge lacks omega/
+  moisture inputs); direct fused with Bechtold radiation-dependent closures or Jarvis
+  evaporation.  BOMEX residuals (water rel, energy W/m2): turb-only 7.9e-13/5.4e-13,
+  fused 1.1e-12/2.7e-12, cadenced 6.7e-13/2.5e-12.

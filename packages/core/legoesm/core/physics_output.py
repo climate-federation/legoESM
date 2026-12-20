@@ -102,4 +102,4 @@ class PhysicsOutput(NamedTuple):
     pblh: jax.Array | None = None
     icon_turb_state: jax.Array | None = None  # Updated packed ICON turbulence.
     qc_sgs: jax.Array | None = None  # Updated KOE carry in L1 row order.
-    ttend_clcov: jax.Array | None = None  # Diagnostic KOE heating [K/s].
+    ttend_clcov: jax.Array | None = None  # KOE heating included in dT_dt [K/s].

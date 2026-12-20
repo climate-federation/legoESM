@@ -511,13 +511,14 @@ class TestBuildSegmentFn:
         assert result.T.shape == shape_3d
         assert result.step_index == 1
 
-    @pytest.mark.parametrize(("koe", "missing_plume"), [
-        pytest.param(False, False, id="turbulence"),
-        pytest.param(True, False, id="unfused_koe"),
-        pytest.param(True, True, id="missing_plume"),
+    @pytest.mark.parametrize("path", [
+        "turbulence", "unfused_koe", "cadenced_koe", "fused_koe", "missing_plume",
     ])
     def test_icon_turbulence_advances_through_direct_compiled_pipeline(
-            self, koe, missing_plume, monkeypatch):
+            self, path, monkeypatch):
+        koe = path != "turbulence"
+        missing_plume = path == "missing_plume"
+        unfused = path in ("unfused_koe", "missing_plume")
         from legoesm.atmosphere.physics.turbulence.integration import (
             icon_hydrostatic_initial_inputs,
         )
@@ -530,7 +531,7 @@ class TestBuildSegmentFn:
 
         nlev = 8
         sig = create_sigma_coordinate(nlev)
-        cadence = 2 if koe else 1
+        cadence = 2 if unfused or path == "cadenced_koe" else 1
         config = ExperimentConfig(turbulence="icon_turb", radiation="rrtmgp" if koe else "none",
                                   cloud_scheme="icon_koe" if koe else "none",
                                   rad_update_steps=cadence, microphysics="none",
@@ -580,10 +581,12 @@ class TestBuildSegmentFn:
         optics_calls = []
         if koe:
             from legoesm.atmosphere.physics.clouds import cloud_fraction
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeCloudProfiles
 
             compute_cloud_properties = cloud_fraction.compute_cloud_properties
 
             def capture_optics(*args, **kwargs):
+                assert isinstance(kwargs["icon_koe_clouds"], KoeCloudProfiles)
                 jax.debug.callback(lambda x: optics_calls.append(np.asarray(x)),
                                    jnp.stack(kwargs["icon_koe_clouds"], axis=1))
                 return compute_cloud_properties(*args, **kwargs)
@@ -592,7 +595,7 @@ class TestBuildSegmentFn:
         step = build_segment_fn(**{
             **_make_segment_fn_args(),
             "step_unified": pipe.build_step_unified(rad_update_steps=cadence),
-            "step_unified_no_rad": (pipe.build_step_unified(static_need_rad=False) if koe else None),
+            "step_unified_no_rad": (pipe.build_step_unified(static_need_rad=False) if unfused else None),
             "pipeline": pipe, "rad_update_steps": cadence,
             "sigma_full": sig.sigma_full, "dsigma": sig.dsigma,
             "fric_decay": jnp.ones(nlev),
@@ -605,7 +608,7 @@ class TestBuildSegmentFn:
             with pytest.raises(ValueError, match="ICON KOE requires.*plume"):
                 step.run_norad_scan(_copy_carry(carry), forcing)
             return
-        if koe:
+        if unfused:
             post_physics = step.run_norad_scan(_copy_carry(carry), forcing)
             expected = np.asarray(post_physics.qc_sgs[:, 1:, :]).copy()
             assert np.any(expected[:, 1, :] > 0.)
@@ -614,6 +617,20 @@ class TestBuildSegmentFn:
             assert len(optics_calls) == 1
             np.testing.assert_array_equal(optics_calls[0], expected)
             np.testing.assert_array_equal(result.qc_sgs[:, 1:, :], expected)
+            assert bool(jnp.all(jnp.isfinite(result.held_dT_rad)))
+        elif koe:
+            if cadence > 1:
+                pre_rad = step(_copy_carry(carry), 1, forcing)
+                expected = pre_rad.qc_sgs[:, 1:, :].copy()
+                assert not optics_calls
+                result = step(pre_rad, 1, forcing)
+            else:
+                result = step(_copy_carry(carry), 1, forcing)
+                expected = result.qc_sgs[:, 1:, :]
+            jax.effects_barrier()
+            assert len(optics_calls) == 1
+            assert bool(jnp.any(expected[:, 1, :] > 0.))
+            np.testing.assert_array_equal(optics_calls[0], expected)
             assert bool(jnp.all(jnp.isfinite(result.held_dT_rad)))
         else:
             result = step(_copy_carry(carry), 2, forcing._replace(

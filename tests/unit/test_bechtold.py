@@ -3436,3 +3436,21 @@ def test_icon_koe_exposes_smooth_bechtold_plume():
     assert bool(jnp.any(plume.class_weights[1:] > 0.))
     assert bool(jnp.any(plume.plu > 0.))
     assert bool(jnp.all(jnp.isfinite(plume.pmfude_rate)))
+
+
+def test_rain_formation_sink_accepts_traced_timestep():
+    import pytest
+
+    from legoesm.atmosphere.physics.convection.bechtold import distribute_rain_vapor_sink
+
+    rain = jnp.array([[1e-5, 2e-5]])
+    humidity = jnp.full_like(rain, 0.01)
+
+    def sink(dt):
+        return distribute_rain_vapor_sink(
+            rain, humidity, jnp.zeros_like(rain), jnp.full_like(rain, 1e4), dt, "formation")
+
+    with pytest.raises(ValueError, match="dt > 0"):
+        sink(0.)
+    eager = sink(60.)
+    jax.tree.map(np.testing.assert_array_equal, jax.jit(sink)(jnp.asarray(60.)), eager)

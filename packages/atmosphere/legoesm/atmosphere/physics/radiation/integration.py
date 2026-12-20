@@ -2197,7 +2197,7 @@ def _make_hydrostatic_radiation(
             if icon_clouds is None:
                 raise ValueError("ICON KOE radiation requires cc_tot, qc_tot and qi_tot profiles")
             if column_mesh is not None:
-                icon_clouds = tuple(shard_columns(x, column_mesh) for x in icon_clouds)
+                icon_clouds = jax.tree.map(lambda x: shard_columns(x, column_mesh), icon_clouds)
 
         rad_out = _call_radiation_backend(
             radiation_config=radiation_config,
@@ -3557,6 +3557,7 @@ def _make_spectral_pe_radiation(
             mf_qc=_mf_qc_col,
             column_mesh=column_mesh,
             clubb_config=clubb_config,
+            icon_koe_clouds=None if forcing is None else forcing.get("icon_koe_clouds"),
         )
 
         # Reshape heating rate back to (n_lat, n_lon, nlev)

@@ -2080,7 +2080,7 @@ def distribute_rain_vapor_sink(dq_r_formation, q_v, dq_v_dt, dp_full, dt, scheme
     if scheme != "formation":
         raise ValueError(
             f"unknown rain_vapor_sink {scheme!r}; expected 'formation' or 'vapour_mass'")
-    if not dt > 0.0:
+    if not isinstance(dt, jax.core.Tracer) and not dt > 0.0:
         raise ValueError(f"rain_vapor_sink='formation' needs dt > 0, got {dt!r}")
     want = jnp.maximum(dq_r_formation, 0.0)
     capacity = _RAIN_SINK_CAPACITY_FRAC * jnp.maximum(q_v + dt * dq_v_dt, 0.0) / dt
