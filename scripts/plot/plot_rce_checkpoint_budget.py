@@ -70,6 +70,8 @@ def measure(loader_path):
             if "auto_reset_condensate" in load_kw and "auto_reset_condensate" not in load_params:
                 # Baseline production policy reset every two-moment leg.
                 load_kw = {"reset_condensate": True}
+            if "has_snow_number" in load_params:
+                load_kw["has_snow_number"] = n_tmpl == 11
             tmpl, _ = t._state(n_tmpl)
             out, _, _ = mod.load(path, tmpl, **load_kw, **({"hc": hc} if takes_hc else {}))
         W0, E0 = t._budget(src, hc)

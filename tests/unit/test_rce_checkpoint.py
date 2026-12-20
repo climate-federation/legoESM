@@ -87,7 +87,8 @@ def _roundtrip(tmp_path, n_ckpt, n_tmpl, **kw):
     src = _cloudy(src)
     path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=False)
     tmpl, _ = _state(n_tmpl)
-    out, step, t_s = rce_checkpoint.load(path, tmpl, hc=hc, **kw)
+    out, step, t_s = rce_checkpoint.load(
+        path, tmpl, hc=hc, has_snow_number=n_tmpl == 11, **kw)
     assert (step, t_s) == (7, 42.0)
     return src, out, hc
 
@@ -149,11 +150,29 @@ def test_slot_9_mismatch_with_snow_requires_condensate_reset(tmp_path):
     for seed_numbers in (False, True):
         with pytest.raises(ValueError, match="snow mass with no snow number.*"
                            "--restart-reset-condensate"):
-            rce_checkpoint.load(path, tmpl, hc=hc, has_n_inact=False,
-                                seed_numbers=seed_numbers)
-    out, _, _ = rce_checkpoint.load(path, tmpl, hc=hc, has_n_inact=False,
-                                   reset_condensate=True)
+            rce_checkpoint.load(
+                path, tmpl, hc=hc, has_n_inact=False, has_snow_number=True,
+                seed_numbers=seed_numbers)
+    out, _, _ = rce_checkpoint.load(
+        path, tmpl, hc=hc, has_n_inact=False, has_snow_number=True,
+        reset_condensate=True)
     assert np.all(np.asarray(out.tracers.data[..., 1:]) == 0)
+    _assert_closes(src, out, hc)
+
+
+def test_slot_9_mismatch_without_snow_number_slot_preserves_snow_mass(tmp_path):
+    import rce_checkpoint
+    tmpl, hc = _state(10)
+    src = _cloudy(tmpl)
+    src_tr = src.tracers.data
+    assert np.any(src_tr[..., 4] != 0)
+    assert np.any(src_tr[..., N_INACT_PACKED_SLOT] != 0)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=True)
+    out, _, _ = rce_checkpoint.load(
+        path, tmpl, hc=hc, has_n_inact=False, has_snow_number=False,
+        reset_condensate=False)
+    np.testing.assert_array_equal(out.tracers.data[..., 4], src_tr[..., 4])
+    np.testing.assert_array_equal(out.tracers.data[..., N_INACT_PACKED_SLOT], 0)
     _assert_closes(src, out, hc)
 
 
@@ -177,8 +196,8 @@ def test_stamped_checkpoint_without_snow_loads_into_snow_number_layout(tmp_path)
     src = src._replace(tracers=src.tracers.replace(data=tr))
     path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=True)
     tmpl, _ = _state(11)
-    out, _, _ = rce_checkpoint.load(path, tmpl, has_n_inact=False,
-                                   reset_condensate=False)
+    out, _, _ = rce_checkpoint.load(
+        path, tmpl, has_n_inact=False, has_snow_number=True, reset_condensate=False)
     np.testing.assert_array_equal(out.tracers.data[..., N_INACT_PACKED_SLOT], 0)
 
 
@@ -194,7 +213,7 @@ def test_dropping_condensate_without_hc_raises(tmp_path):
     path = rce_checkpoint.save(tmp_path, 1, 1.0, _cloudy(src), has_n_inact=False)
     tmpl, _ = _state(3)
     with pytest.raises(ValueError, match="needs hc"):
-        rce_checkpoint.load(path, tmpl)
+        rce_checkpoint.load(path, tmpl, has_snow_number=False)
 
 
 def test_budget_plot_measures_the_fixed_loader():
@@ -213,7 +232,8 @@ def test_evaporation_below_eos_floor_raises(tmp_path):
     src = src._replace(tracers=src.tracers.replace(data=tr))
     path = rce_checkpoint.save(tmp_path, 1, 1.0, src, has_n_inact=False)
     with pytest.raises(ValueError, match="EOS floor"):
-        rce_checkpoint.load(path, _state(11)[0], hc=hc, reset_condensate=True)
+        rce_checkpoint.load(
+            path, _state(11)[0], hc=hc, has_snow_number=True, reset_condensate=True)
 
 
 @pytest.mark.parametrize("scheme", ["morrison", "thompson", "seifert_beheng", "fast_sbm"])
@@ -228,7 +248,8 @@ def test_auto_reset_verified_same_scheme_preserves_every_field(tmp_path, scheme)
         assert d["microphysics"].shape == ()
         assert d["microphysics"].item() == scheme
     out, step, t_s = rce_checkpoint.load(
-        path, _state(n)[0], hc=hc, auto_reset_condensate=True, microphysics=scheme)
+        path, _state(n)[0], hc=hc, has_snow_number=n == 11,
+        auto_reset_condensate=True, microphysics=scheme)
     assert (step, t_s) == (7, 42.0)
     assert np.any(np.asarray(src.tracers.data[..., 1:6]) > 0)
     assert np.any(np.asarray(src.tracers.data[..., 6:]) > 0)
@@ -258,8 +279,8 @@ def test_auto_reset_unverified_checkpoint_converts_conservatively(
     path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=False,
                                microphysics=saved_scheme)
     out, _, _ = rce_checkpoint.load(
-        path, _state(n_tmpl)[0], hc=hc, auto_reset_condensate=True,
-        microphysics=target)
+        path, _state(n_tmpl)[0], hc=hc, has_snow_number=n_tmpl == 11,
+        auto_reset_condensate=True, microphysics=target)
     assert np.all(np.asarray(out.tracers.data[..., 1:]) == 0)
     assert float(jnp.max(src.theta_prime.data - out.theta_prime.data)) > 1.0
     _assert_closes(src, out, hc)
@@ -272,7 +293,7 @@ def test_explicit_reset_overrides_verified_continuation(tmp_path):
     path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=False,
                                microphysics="morrison")
     out, _, _ = rce_checkpoint.load(
-        path, _state(11)[0], hc=hc, microphysics="morrison",
+        path, _state(11)[0], hc=hc, has_snow_number=True, microphysics="morrison",
         auto_reset_condensate=True, reset_condensate=True)
     assert np.all(np.asarray(out.tracers.data[..., 1:]) == 0)
     _assert_closes(src, out, hc)

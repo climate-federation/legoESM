@@ -106,7 +106,7 @@ def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep):
 
 
 def load(path, state, reset_condensate: bool = False,
-         seed_numbers: bool = False, hc=None, *,
+         seed_numbers: bool = False, hc=None, *, has_snow_number: bool,
          auto_reset_condensate: bool = False, microphysics: str | None = None,
          has_n_inact: bool = False):
     """Restore arrays from ``path`` onto ``state`` (a freshly-built template of the
@@ -120,6 +120,7 @@ def load(path, state, reset_condensate: bool = False,
     into each new checkpoint; slot count alone does not establish identity.
     Slot 9 is restored as activated nuclei only when the file and template
     both identify it as such via the slot stamp and ``has_n_inact``.
+    ``has_snow_number`` identifies templates that carry snow number in slot 9.
 
     Condensate is never deleted: whatever this loader does not carry over
     (``reset_condensate``, or checkpoint slots beyond the template's) is
@@ -180,7 +181,7 @@ def load(path, state, reset_condensate: bool = False,
             if has_n_inact != saved_nuclei:
                 ckpt_tr = ckpt_tr[..., :N_INACT_PACKED_SLOT]
                 if (not reset_condensate and not has_n_inact
-                        and n_tmpl > N_INACT_PACKED_SLOT and ckpt_tr.shape[-1] > 4
+                        and has_snow_number and ckpt_tr.shape[-1] > 4
                         and jnp.any(ckpt_tr[..., 4] != 0)):
                     raise ValueError(
                         "rce_checkpoint.load: the slot 9 mismatch would keep "

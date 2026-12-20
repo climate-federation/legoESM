@@ -262,3 +262,22 @@ nuclei except morrison, whose slot 9 is N_s. The raise is therefore correct on
 every path the driver can build, and finding 5 is unreachable today. Findings 6
 (graupel number) and 7 (a future 11-slot nuclei scheme) are non-blocking;
 finding 6 is tracked in issue #3007 on main.
+
+### Snow-number refusal tightened (vote, 2026-12-20)
+Options: (1) record unreachability; (2) gate on the target's real snow-number
+slot, with a test; (3) leave unmerged. Votes: Claude 2, GLM 2, codex 2.
+`load()` now requires `has_snow_number`. The plane driver passes
+`n_tracers == 11`: its `microphysics_n_tracers` returns 11 only for
+morrison, whose slot 9 is N_s. New test: a stamped cloudy checkpoint loaded
+into a 10-slot template with has_snow_number=False does not raise, keeps
+q_s and zeroes slot 9. On the old guard it failed with `ValueError: ... snow
+mass with no snow number`.
+
+Every caller of rce_checkpoint.load/save, from a repo-wide `git grep`:
+- production: scripts/run/run_rcemip_plane.py (load ~2357, save ~2699)
+- tests: tests/unit/test_rce_checkpoint.py,
+  tests/unit/test_plane_radiation_microphysics.py
+- plotter: scripts/plot/plot_rce_checkpoint_budget.py (imports the module
+  dynamically)
+This settles the earlier UNVERIFIED claim: the plane driver is the only
+production caller.

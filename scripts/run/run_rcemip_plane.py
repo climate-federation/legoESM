@@ -2359,6 +2359,7 @@ def main():
                 seed_numbers=args.restart_seed_numbers, hc=hc,
                 auto_reset_condensate=args.restart_auto_reset_condensate,
                 microphysics=args.microphysics,
+                has_snow_number=n_tracers == 11,
                 has_n_inact=args.microphysics in N_INACT_SCHEMES)
             print(f"  RESTART from {_rpath} at step {_start_step} "
                   f"(t={_t0:.0f}s, day {_t0/86400:.2f})")
