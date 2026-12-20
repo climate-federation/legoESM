@@ -277,7 +277,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V94 | D_min file attribute check: raise ValueError on mismatch rather than regenerating like ICON (retro vote; was UNASKED in S4) | a/a/a | keep the raise (file is sha256-pinned; ICON's fallback generator is off the default path). Votes: codex votes/v94_codex.out, GLM, Claude |
 | V95 | tracker rows for the S3 helpers particle_velocity x2, diffusivity, e_es marked ported/oracle_match/tested (retro vote; was UNASKED in S3) | a/a/a | keep them true, with the per-call oracle job note (11797180 / 11797800) |
 | V96 | RULE 5 gradient-test scope (whole-call reverse compile 1110 s default, > 2400 s mixed widths; jvp 71-178 s; 1x3 CPU x64, jobs 11806739/11804667) | b/b/b (Claude, GLM, codex votes/sb2m_cxvote-11806816.out) | per-process rev check_grads + FD convergence + differs-from-field-hard per width field (switch asserted active), one whole-call jvp vs FD at the default, whole-call jvp finiteness, forward-mode end-to-end precip-vs-warming |
-| V97 | whole-call jvp test inputs: perturb condensate and number only (tk, qv held: the Phillips lookup indexes a float32 temperature, C0 per V85, so FD steps in tk/qv are noisy); temperature covered by the per-process tgt test and the uniform-warming jvp test | a/a (Claude, GLM; codex votes/sb2m_cxvote-11870743.out) | accept (codex-authored test choice) |
+| V97 | whole-call jvp test inputs: perturb condensate and number only (tk, qv held: the Phillips lookup indexes a float32 temperature, C0 per V85, so FD steps in tk/qv are noisy); temperature covered by the per-process tgt test and the uniform-warming jvp test | a/a/a (Claude, GLM, codex votes/sb2m_cxvote-11870743.out) | accept (codex-authored test choice) |
 
 ## KNOWN DIFFERENCES / notes
 
@@ -390,7 +390,16 @@ trailer). Stage commits: S3 d302fda166 0182f3bec5 b5f10d808e e25cad75c1; S4 77df
 7a8361fad1; S5 7db84f3a0c 8d5cb108b0 3bb9ee5759 ac389cd983; S6 (WIP) 7fab8315c5 82085243d0; votes
 9ffcd05bad bd6626c958.  Later code/test changes: codex-authored, reviewed by GLM + Claude.
 
-## Evidence, stage S6 (WIP at 82085243d0; differentiable still False)
+## Evidence, stage S6 (closed; differentiable True)
+Final gate, job 11870749 on 1018b38418: lane B ALL BITWISE (rc 0); D/F/G/H/I rc 4; gaps JSON
+regenerated identically; test_icon_2mom.py + test_icon_2mom_smooth.py 55 passed (V96 gradient
+scope; closure hard + default).  Graph shrink 085e381d9d (codex): smooth-default forward bitwise
+vs 82085243d0 (port/smooth_ref.py); default jvp compile 1250 s -> 71-178 s, grad 1110 s (1x3).
+Ratchets: 8 failures, all outside this branch (5 constant/coefficient files; param_collector:
+SPEC_MODULES drift from five/frazil/clubb_mf/ifs_vdf, CLUBB mf_alphturb bounds, a default-0
+softplus param; _icon_2mom registers zero params).
+
+Pre-shrink measurements (at 82085243d0):
 Hard limit unchanged: job 11802104, lane B ALL BITWISE (rc 0); mutant lanes D/F/G/H/I rc 4;
 lane C the same 33 cells as before S6.
 

@@ -56,14 +56,40 @@ height profile), table lookups (FLOOR index + piecewise-linear interpolation, lo
 the upper incomplete gamma's MAX(., 0) floor: C0, V85), the mue6 switch of rain evaporation (C1
 by construction, V88), and the clouds_twomoment_implicit / exit clips (cannot bind at any width,
 V87).  Smooth gates are one-sided (weight > 0 only where ICON's condition holds, except the
-``q < floor`` complements, whose ramp lies on the present side); complementary arms keep
-weights that sum to the parent's, so column water still closes (test_column_water_closure at
-1e-12 x column water, hard and default).  Differentiable mode also replaces log / division /
+``q < floor`` complements, whose ramp lies on the present side). Complementary arms keep
+weights that sum to the parent's. Differentiable mode also replaces log / division /
 sqrt arguments where their weight is exactly 0 (forward-identical: KHL ssi -> 2, w -> 1;
 qv - qsat_i, sum tau, D_trenn, the large-rain arm of rain_freeze -> 1).
 
-KNOWN DIFFERENCE (smooth default vs ICON; ICON = width 0, bitwise): see the S6 section of
-``port/RULES.md`` and ``tests/atmosphere/microphysics/unit/icon_2mom_smooth_gaps.json``.
+KNOWN DIFFERENCES (smooth default vs ICON)
+------------------------------------------
+The stage S6 evidence in ``.physics-validator/icon_oracle/sb2m/port/RULES.md`` and
+``tests/atmosphere/microphysics/unit/icon_2mom_smooth_gaps.json`` records the gaps
+over four fixture sets. For each output and column, the metric is
+``max|soft-hard| / fixture max|hard|``. Each per-width maximum uses one width
+at its default and the other four at zero. Setting the named field to zero
+restores that class's hard expressions. Setting all five to zero
+(``ICON_2MOM_HARD_LIMIT``) recovers the bitwise ICON result under the oracle recipe.
+
+* ``presence_width`` has a maximum gap of 0.462. The absolute 1e-9 band for
+  ``_entry_clip`` and ``_pos0`` changes values in ``0 < q < width`` that ICON's
+  hard positive part preserves. The band is wider than the 1e-15 cloud
+  values implicated in the 30 s warm fixture's gap.
+* ``temperature_width_K`` has a maximum gap of 4.81. In the mixed-phase
+  30 s fixture, a level within 0.1 K of a threshold retains ice that ICON
+  converts to snow.
+* ``limiter_rel_width`` has a maximum gap of 4.99e-3.
+* ``positive_part_rel_width`` has a maximum gap of 2.71e-6.
+* ``comparison_rel_width`` has a maximum gap of 0.462. The CCN activation
+  growth test in the warm fixtures compares two values at the 1e-15
+  ``qc`` floor that differ by 1 ULP. ICON's hard comparison activates CCN,
+  while the smooth comparison gives the activation nearly zero weight.
+
+With all widths at their defaults, the maximum gap is 4.81.
+``test_column_water_closure`` verifies closure within ``1e-12 * W`` at the
+default and hard limit, where ``W`` is the initial column water after entry
+clipping. The batched path requires all five widths to be nonzero and all
+constants to be scalar. Mixed hard and smooth widths use the unbatched path.
 
 References: Seifert & Beheng (2001, Atmos. Res.; 2006, Meteorol. Atmos. Phys.);
 Seifert (2008, J. Atmos. Sci.); Segal & Khain (2006, JGR); Phillips et al. (2008, 2010,
@@ -117,11 +143,13 @@ __physics_contract__ = {
         "water), changes by -0.5 dt sum_x (x_flux_now + prec_x)."
     ),
     "conserves": ["moisture"],
-    "differentiable": False,
+    "differentiable": True,
     "reference": "ICON release-2026.10 mo_2mom_mcrph_*.f90 (Seifert & Beheng 2006)",
     "idealized_test": (
         "tests/atmosphere/microphysics/unit/test_icon_2mom.py -- warm and mixed-phase columns "
-        "against the compiled ICON oracle (banked fixtures), bitwise in x64; column water closure."
+        "against the compiled ICON oracle (banked fixtures), bitwise in x64; column water closure. "
+        "tests/atmosphere/microphysics/unit/test_icon_2mom_smooth.py -- per-column smooth-default "
+        "gaps and V96 gradient tests."
     ),
 }
 
