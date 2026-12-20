@@ -319,6 +319,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | U4 | S7 SCM subsidence of the new tracers | ASKED (user 2026-12-20) | the existing SCM subsidence operator also moves the new tracers incl. n_inact; cloudice2mom SCM results change |
 | U5 | S7 lanes without resolved w | ASKED (user 2026-12-20) | continuity w like Thompson, same source, interpolated to interfaces, heights from thickness; KNOWN DIFFERENCE per lane |
 | U6 | S7 ICON-NH column | ASKED (coordinator 2026-12-20) | refused with the kernel reason (bottom fluxes only); KNOWN DIFFERENCE |
+| U7 | S7 AIMIP spectral training/inference carry (warm tracers only) | ASKED (user 2026-12-20) | icon_2mom and cloudice2mom both raise a clear ValueError there; KNOWN GAP (no cold tracers carried); test fails if either option runs on that carry |
 
 ## KNOWN DIFFERENCES / notes
 
