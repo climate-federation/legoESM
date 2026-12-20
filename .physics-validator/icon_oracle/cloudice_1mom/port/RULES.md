@@ -218,3 +218,12 @@ flagged by `test_no_hardcoded_constants`, the inline coefficient in
 ## OPEN: needs decision
 
 Closed FV3-duo needs a native multi-species moist bridge. ICON-NH needs per-species interface sedimentation fluxes. Joint learned physics needs a trained model with Cloudice outputs. Native NH through `ModelDriver` needs its own state initialization and physics tendency routing.
+
+## PR #2968 review record (stages 1-5, final head cedd30ca53)
+
+Codex lead author; reviewers GLM (glm-5.4) + Claude.
+- GLM round 1 (infra diff at 23a48ddd3f): FIX, 7 findings (SCM vs MPAS-only validation; w source via `state.v is None`; model_type "mpas"; cold-start vs restart number-tracer units; kessler_variant only in validate_strict; latitude broadcast/radians; registry count guard). Dispositions checked against the code: F3 and F6 were misreads (GLM agreed), F4 pre-existing on main (logged under open issues), F1/F2/F5/F7 follow existing precedent or are pinned by tests; stage 5 made the lane validation explicit.
+- GLM round 2 (cedd30ca53): SHIP, all seven dispositions accepted, no new defects. Non-blocking: pin a test for a CRM load whose slot-9 stamp mismatches (N_s run from an n_inact checkpoint) to confirm slot 9 is refilled from the template.
+- Claude (cedd30ca53): SHIP. Read the infra diff (tracers, checkpoint load, lane validation, plane/CRM slot 9, kessler variant dispatch) and the cloudice/graupel refactor; other configurations bitwise unchanged per jobs 11808863 and the stage-2/3/5 main comparisons; all remaining test failures identical on main 8cd2c279d2.
+- Gemini tiebreak: not needed (no disputed finding).
+- Post-implementation votes W1-W7 (author codex / GLM / Claude; stage-2/3 unvoted decisions): W1 cloudice2mom donor-capacity sharing a/a/a; W2 MPAS dp/g and hybrid omega a/a/a; W3 compiled self-collection constants a/a/a; W4 ICON Kessler smooth default bounds the transfer to available cloud water (ICON's SB autoconversion lacks cloud_num^2, gscp_kessler.f90:432; literal hard form at widths 0) a/a/a; W5 ICON Kessler l_cv default False b/a/a -> a; W6 LHN flux via the half-level slot a/a/a; W7 1e-12 gap floor + FTZ replay a/a/a.
