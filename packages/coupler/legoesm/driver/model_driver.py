@@ -14399,7 +14399,8 @@ class ModelDriver:
                 enabled=bool(cfg.ifs_methox),
                 ch4_vmr_constant=(cfg.ch4_ppbv * 1e-9
                                   if cfg.ghg_forcing == "constant" else None)),
-            cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem)),
+            cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem),
+                                          variant=cfg.ozone_chem_variant),
             # Derivative treatment of the physics (forward unchanged).
             gradient=physics_gradient_config_for(cfg),
         )
@@ -14902,11 +14903,11 @@ class ModelDriver:
         # monthly coefficients on this run's columns, refreshed daily below
         # on the radiation calendar (votes C3a, P1a); a cold start sets the
         # tracer to k1 at the start day (C4a).
-        _cariolle_monthly = None
+        _cariolle_monthly = _cariolle_plev = None
         if cfg.ifs_ozone_chem:
             from legoesm.atmosphere.physics.radiation.ozone_cariolle import (
                 CARIOLLE_TRACER, cariolle_daily_coefficients,
-                load_cariolle_coefficients)
+                icon_cariolle_coefficients, load_cariolle_coefficients)
             # (a later function-local import makes the name local here too)
             from legoesm.forcing.time_utils import daily_forcing_bucket
             _trc0 = self.state.tracers[CARIOLLE_TRACER]
@@ -14918,7 +14919,9 @@ class ModelDriver:
             _cariolle_monthly = load_cariolle_coefficients(
                 self.sigma.pressure_at_full(
                     jnp.asarray([constants.p_atm_std], jnp.float64)),
-                _car_lat)
+                _car_lat, include_pressure=cfg.ozone_chem_variant == "icon")
+            if cfg.ozone_chem_variant == "icon":
+                _cariolle_monthly, _cariolle_plev = _cariolle_monthly
             if start_step == 0 and self._loaded_checkpoint_step_day is None:
                 _k1 = cariolle_daily_coefficients(
                     _cariolle_monthly, self._calendar_for_radiation(
@@ -14927,6 +14930,8 @@ class ModelDriver:
                     **self.state.tracers,
                     CARIOLLE_TRACER: _trc0.replace(
                         data=jnp.asarray(_k1, _trc0.data.dtype))})
+            if _cariolle_plev is not None:
+                _cariolle_monthly = icon_cariolle_coefficients(_cariolle_monthly)
         physics_fn_norad = (_build_physics(phys_cfg, need_rad=False)
                             if _subcycle_rad else None)
         # turbulence='mynn25': the cold-start builds for the ONE peeled
@@ -17414,6 +17419,9 @@ class ModelDriver:
                                 self._calendar_for_radiation(
                                     _force_day_canonical)[0]),
                             self.state.T.data.dtype)
+                    if _cariolle_plev is not None and _new_day:
+                        _forcing_daily["cariolle_plev"] = jnp.asarray(
+                            _cariolle_plev, self.state.T.data.dtype)
                     if _solar_ext and _new_day:
                         # Same canonical-day sampling as SST/ozone
                         # (FIX_RESTART_TIME: bit-exact restart continuation).

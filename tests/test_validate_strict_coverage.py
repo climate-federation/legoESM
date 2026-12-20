@@ -79,6 +79,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "ic",
         "precision",
         "aimip_variant",
+        "ozone_chem_variant",
         "model_type",  # nested dycore.model_type
         "discretization",  # nested dycore.discretization
         "bechtold_subsidence_solve",  # Bechtold vertical solve (day-65 bisect)

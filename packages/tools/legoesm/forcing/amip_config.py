@@ -125,6 +125,7 @@ class AMIPExperimentConfig(NamedTuple):
     ifs_methox: bool = False
     # OpenIFS 49r1 Cariolle ozone tracer (flat schema, round-trip).
     ifs_ozone_chem: bool = False
+    ozone_chem_variant: str = "ifs"
     # IFS Kessler sub-cloud rain evaporation (cuflxn.F90; default ON
     # 2026-07-16) — in the flat schema so round-trips cannot drop it.
     bechtold_use_ifs_subcloud_evap: bool = True

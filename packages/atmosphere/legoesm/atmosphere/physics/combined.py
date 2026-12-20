@@ -1201,7 +1201,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if model_type != "mpas":
             raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                              f"got model_type={model_type!r}")
-        tagged_fns.append((make_cariolle_physics(config.cariolle, dt), False, None))
+        tagged_fns.append((make_cariolle_physics(
+            config.cariolle, dt, orbit=config.radiation.orbit,
+            obliquity=config.radiation.gray.obliquity), False, None))
     if config.tofd_beljaars:
         tagged_fns.append((make_tofd_physics(dt, config.tofd, tofd_halo_exchange), False, None))
     # Macmic group of each module, PARALLEL to ``tagged_fns`` (same append
