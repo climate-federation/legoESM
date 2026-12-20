@@ -100,6 +100,8 @@ class TestScalingReadiness:
             N_c=jnp.zeros(s3), N_r=jnp.zeros(s3), N_i=jnp.zeros(s3),
             tke=jnp.zeros((6 * 8 * 8, 10)), qke=jnp.zeros((6 * 8 * 8, 10)),
             gwd_spectrum=jnp.zeros((6 * 8 * 8, 1, 1)),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
             conv_precip_prev=jnp.zeros(s2),
             w_land=jnp.zeros(s2),
         )
@@ -187,6 +189,8 @@ class TestScalingReadiness:
             N_c=jnp.zeros(s3), N_r=jnp.zeros(s3), N_i=jnp.zeros(s3),
             tke=jnp.zeros((6 * 4 * 4, 3)), qke=jnp.zeros((6 * 4 * 4, 3)),
             gwd_spectrum=jnp.zeros((6 * 4 * 4, 1, 1)),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
             conv_precip_prev=jnp.zeros(s2),
             w_land=jnp.zeros(s2),
         )

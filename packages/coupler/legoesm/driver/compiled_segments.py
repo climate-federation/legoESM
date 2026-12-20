@@ -369,6 +369,10 @@ class SegmentCarry(NamedTuple):
     # has such a consumer (the driver seeds zeros then) => byte-identical
     # legacy carry; a seeded carry with physics that publishes no frozen
     # flux refuses at trace time.
+    # ICON TTE and thermal variance (ncol, 2, nlev), and the optional
+    # multilayer land response held at the radiation cadence (ncol, 6).
+    icon_vdiff_state: jax.Array = None
+    icon_vdiff_land: jax.Array = None
 
 
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
@@ -393,7 +397,8 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
                ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
-               zc_q_v_prev=None, zc_p_s_prev=None):
+               zc_q_v_prev=None, zc_p_s_prev=None, icon_vdiff_state=None,
+               icon_vdiff_land=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -540,6 +545,10 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
         # schemes (identical legacy carry).
         tke=None if tke is None else _promote(tke, storage),
         qke=None if qke is None else _promote(qke, storage),
+        icon_vdiff_state=(None if icon_vdiff_state is None
+                         else _promote(icon_vdiff_state, storage)),
+        icon_vdiff_land=(None if icon_vdiff_land is None
+                        else _promote(icon_vdiff_land, storage)),
         gwd_spectrum=(None if gwd_spectrum is None
                       else _promote(gwd_spectrum, storage)),
         cloud_fraction=(None if cloud_fraction is None
@@ -655,7 +664,8 @@ def unpack_carry(carry, state_template):
     The segment-mean radiation / T_low accumulators (``sw_up_toa_accum``,
     ``lw_up_toa_accum``, ``sw_down_toa_accum``, ``sw_net_sfc_accum``,
     ``lw_net_sfc_accum``, ``t_low_accum``) are NOT part of this tuple —
-    read them directly off the carry (like ``q_i`` / ``tke``) to keep the
+    read them directly off the carry (like ``q_i``, ``tke`` or
+    ``icon_vdiff_state``) to keep the
     long-standing 10-tuple signature stable.
     """
     # #1028: mirror of pack_carry -- restore onto u_d/v_d when the template
@@ -1385,6 +1395,8 @@ class _SplitStepLocals(NamedTuple):
     phys_qke: object
     phys_gwd: object
     phys_cloud_fraction: object = None
+    phys_icon_vdiff_state: object = None
+    phys_icon_vdiff_land: object = None
     # Per-step (N_LEDGER, 2) budget ledger with the physics + dynamics +
     # state-update-clips rows filled; the finalizer adds the tail's clip
     # delta and accumulates ``*dt`` into the carry.  ``None`` when the
@@ -1694,7 +1706,8 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     for _nm in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
         if moist[_nm] is not None:
             _dm_in[_nm] = moist[_nm]
-    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction"):
+    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction",
+                "icon_vdiff_state", "icon_vdiff_land"):
         _fld = getattr(carry, _nm)
         if _fld is not None:
             _dm_in[_nm] = _fld
@@ -1958,6 +1971,8 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         phys_tke=phys_out.tke, phys_qke=phys_out.qke,
         phys_gwd=phys_out.gwd_spectrum,
         phys_cloud_fraction=phys_out.cloud_fraction,
+        phys_icon_vdiff_state=phys_out.icon_vdiff_state,
+        phys_icon_vdiff_land=phys_out.icon_vdiff_land,
         budget_ledger_step=_led_step,
         ice_T_skin_new=ice_T_skin_new,
         phys_turb_dq_v=getattr(phys_out, "turb_dq_v_dt", None),
@@ -2080,12 +2095,20 @@ def finalize_split_step(carry, lz, statics):
 
     # Cast all arrays back to carry input dtypes to prevent float32→float64
     # promotion from Python float constants breaking jax.lax.scan.
+    icon_vdiff_state = carry.icon_vdiff_state
+    if icon_vdiff_state is not None:
+        if lz.phys_icon_vdiff_state is None:
+            raise ValueError("The physics step dropped icon_vdiff_state")
+        icon_vdiff_state = _match_dtype(lz.phys_icon_vdiff_state, icon_vdiff_state)
     new_carry = SegmentCarry(
         u=_match_dtype(u_upd, carry.u),
         v=_match_dtype(v_upd, carry.v),
         T=_match_dtype(T_upd, carry.T),
         p_s=_match_dtype(p_s_new, carry.p_s),
         phis=carry.phis,
+        icon_vdiff_state=icon_vdiff_state,
+        icon_vdiff_land=(None if carry.icon_vdiff_land is None else
+                         _match_dtype(lz.phys_icon_vdiff_land, carry.icon_vdiff_land)),
         q_v=_match_dtype(q_v_upd, carry.q_v),
         q_c=_match_dtype(_other["q_c"], carry.q_c),
         q_r=_match_dtype(_other["q_r"], carry.q_r),
@@ -2740,7 +2763,8 @@ def build_segment_fn(
                 # owned-column layout like conv_prog — passed whole,
                 # by keyword (None fields omitted; legacy wrappers
                 # route unknown keywords through **kwargs unchanged).
-                for _nm in ("tke", "qke", "gwd_spectrum"):
+                for _nm in ("tke", "qke", "gwd_spectrum",
+                            "icon_vdiff_state", "icon_vdiff_land"):
                     _fld = getattr(carry, _nm)
                     if _fld is not None:
                         _dm_in[_nm] = _fld
@@ -3004,6 +3028,8 @@ def build_segment_fn(
                     phys_tke=phys_out.tke, phys_qke=phys_out.qke,
                     phys_gwd=phys_out.gwd_spectrum,
                     phys_cloud_fraction=phys_out.cloud_fraction,
+                    phys_icon_vdiff_state=phys_out.icon_vdiff_state,
+                    phys_icon_vdiff_land=phys_out.icon_vdiff_land,
                     ice_T_skin_new=ice_T_skin_new,
                 )
             else:
@@ -3260,10 +3286,7 @@ def build_segment_fn(
             # the norad scan — so capture it; discarding it froze the soil
             # (serial too).  The clear-sky second pass below discards its 8th
             # (diagnostic re-run, must not re-advance).
-            (dT_dt_rad, sw_net_sfc, lw_net_sfc,
-             sw_up_toa, lw_up_toa, sw_down_toa, T_land_new_local,
-             land_ml_new) = \
-                pipeline.compute_radiation_core(
+            rad_result = pipeline.compute_radiation_core(
                     carry.T[_ofi], carry.p_s[_ofi], carry.q_v[_ofi],
                     forcing.sst, forcing.sic, lat, lon,
                     _doy_step, _sod_step,
@@ -3293,7 +3316,11 @@ def build_segment_fn(
                     conv_precip_frozen=_own(carry.precip_frozen_prev),
                     w_land=_w_land_in, snow=_snow_in,
                     T_ice_skin=(carry.ice_T_skin[_ofi] if carry.ice_T_skin is not None else None),
+                    **({"icon_vdiff_land": carry.icon_vdiff_land}
+                       if carry.icon_vdiff_land is not None else {}),
                 )
+            (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
+             lw_up_toa, sw_down_toa, T_land_new_local, land_ml_new) = rad_result[:8]
             # Clear-sky second pass (#843): same owned-face state, clouds OFF.
             if _clr_on_rr:
                 (_c0, _c1, _c2, _sw_clr, _lw_clr, _c5, _c6, _c7) = \
@@ -3350,9 +3377,7 @@ def build_segment_fn(
             # branch above): the unfused-radiation split advances the land tile
             # ONLY in this radiation/surface core, so capture it — discarding it
             # froze the soil.  land_ml is None for slab-land runs (else-carry).
-            (dT_dt_rad, sw_net_sfc, lw_net_sfc,
-             sw_up_toa, lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = \
-                pipeline.compute_radiation_core(
+            rad_result = pipeline.compute_radiation_core(
                     carry.T, carry.p_s, carry.q_v,
                     forcing.sst, forcing.sic, lat, lon,
                     _doy_step, _sod_step,
@@ -3382,7 +3407,11 @@ def build_segment_fn(
                     conv_precip_frozen=carry.precip_frozen_prev,
                     w_land=carry.w_land, snow=carry.snow,
                     T_ice_skin=carry.ice_T_skin,
+                    **({"icon_vdiff_land": carry.icon_vdiff_land}
+                       if carry.icon_vdiff_land is not None else {}),
                 )
+            (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
+             lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = rad_result[:8]
             # Clear-sky second pass (#843): whole grid, clouds OFF.
             if _clr_on_rr:
                 (_c0, _c1, _c2, _sw_clr, _lw_clr, _c5, _c6, _c7) = \
@@ -3447,6 +3476,7 @@ def build_segment_fn(
             # unfused-radiation path never wrote the stepped soil back and the
             # Richards state froze across the whole run.
             land_ml=land_ml_new,
+            icon_vdiff_land=(None if carry.icon_vdiff_land is None else rad_result[8]),
         )
 
     @partial(jax.jit, static_argnums=(1, 3), donate_argnums=(0,))

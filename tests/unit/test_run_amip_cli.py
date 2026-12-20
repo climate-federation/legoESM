@@ -7461,6 +7461,18 @@ def test_amip_main_requires_explicit_initial_state(monkeypatch, tmp_path, capsys
         assert selected.pop() == want
 
 
+def test_icon_vdiff_turbulence_cli_roundtrip():
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+
+    parser = build_arg_parser()
+    args = parser.parse_args(["--grid-type", "voronoi", "--turbulence", "icon_vdiff"])
+    config = build_config_from_args(_postprocess_args(args, parser))
+    config.validate_strict()
+    assert config.turbulence == turbulence_config_for(config).scheme == "icon_vdiff"
+    deck = _repo_root() / "config/amip/amip_icon_vdiff.yaml"
+    assert _resolved_deck_fields(deck)["turbulence"] == "icon_vdiff"
+
+
 def test_ozone_chem_variant_round_trips():
     from legoesm.driver.config import ExperimentConfig
     parser = build_arg_parser()

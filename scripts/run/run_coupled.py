@@ -1174,6 +1174,9 @@ def main(argv=None, *, build_only=False):
             renamed_keys=_COUPLED_RENAMED_KEYS))
 
     args = parser.parse_args(argv)
+    if args.turbulence == "icon_vdiff":
+        raise ValueError("icon_vdiff: coupled surface handback exports fluxes "
+                         "without tile exchange conductances and skin state")
     ignored = [d for d in main_only if getattr(args, d) != base_defaults[d]]
     if ignored:
         raise SystemExit(

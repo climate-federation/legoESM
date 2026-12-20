@@ -1141,6 +1141,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         # config-aware refinement of turbulence_scheme_traits.energy_field).
         _turb_sn, _, _turb_sc = get_turbulence_fn(config.turbulence)
         _turb_field = turbulence_carry_field(_turb_sn, _turb_sc)
+        cloud_config = config.radiation.cloud_config
+        if (_turb_sn == "icon_vdiff" and cloud_config is None
+                and config.radiation.cloud_scheme != "none"):
+            from legoesm.atmosphere.physics.clouds.config import CloudConfig
+            cloud_config = CloudConfig(scheme=config.radiation.cloud_scheme)
         tagged_fns.append((
             apply_freeze("turbulence", make_turbulence_physics(
                 config.turbulence, model_type, _dt_sub,
@@ -1148,7 +1153,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 zm_config=(config.convection.zhang_mcfarlane
                            if _defer_dlf else None),
                 mynn_initflag=mynn_initflag,
-                gradient=gradient_slice(_grad, "turbulence")), _grad),
+                gradient=gradient_slice(_grad, "turbulence"),
+                cloud_config=cloud_config), _grad),
             True,
             _turb_field,
         ))
@@ -2167,7 +2173,9 @@ def _make_spectral_pe_combined(
         _turb_sn, _, _turb_sc = get_turbulence_fn(config.turbulence)
         _turb_field = turbulence_carry_field(_turb_sn, _turb_sc)
         tagged_fns.append((
-            make_turbulence_physics(config.turbulence, "spectral_pe", _dt_sub),
+            make_turbulence_physics(
+                config.turbulence, "spectral_pe", _dt_sub,
+                cloud_config=config.radiation.cloud_config),
             True,
             _turb_field,
         ))

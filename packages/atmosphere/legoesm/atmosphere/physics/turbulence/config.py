@@ -40,6 +40,7 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
 
 if TYPE_CHECKING:  # avoid config <-> clubb / ifs_vdf import cycles at runtime
     from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
+    from legoesm.atmosphere.physics.turbulence.icon_vdiff import IconVdiffLaneConfig
     from legoesm.atmosphere.physics.turbulence.ifs_vdf import IFSVDFLaneConfig
 
 
@@ -789,7 +790,7 @@ class TurbulenceConfig(NamedTuple):
     scheme : str
         Active turbulence scheme: "smagorinsky", "louis", "tke",
         "mynn25", "clubb_lite", "holtslag_boville", "ysu", "edmf",
-        "ifs_vdf" (OpenIFS 49r1 VDF, MPAS lane only), or "none".
+        "ifs_vdf" (OpenIFS 49r1 VDF), "icon_vdiff" (ICON TTE), or "none".
     smagorinsky : SmagorinskyConfig
         Configuration for Smagorinsky scheme.
     louis : LouisConfig
@@ -866,6 +867,7 @@ class TurbulenceConfig(NamedTuple):
     # draws).  False (default) leaves every path unchanged.  Selected by
     # ExperimentConfig.clubb_mf.
     clubb_mf: bool = False
+    icon_vdiff: IconVdiffLaneConfig | None = None
 
 
 CLUBB_LITE_STANDIN_NOTE = (
