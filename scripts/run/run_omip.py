@@ -225,6 +225,7 @@ def build_vertical_mixing_config_from_args(
             A_bg=args.kpp_a_bg,
             bld_structure=args.kpp_bld_structure,
             enable_langmuir=args.langmuir,
+            langmuir_scheme=args.langmuir_scheme,
             langmuir_coeff=args.langmuir_coeff,
             langmuir_number_default=args.langmuir_number_default,
             vt2_velocity_scale=args.kpp_vt2_velocity_scale,
@@ -833,10 +834,14 @@ def parse_args(argv: list[str] | None = None):
                    help="KPP critical bulk Richardson number")
     p.add_argument("--langmuir", action="store_true",
                    help="Enable KPP-Langmuir wave-enhanced surface mixing "
-                        "(eps_L = sqrt(1 + C_L/La_t^2) on the KPP velocity scales).")
+                        "(legacy formula by default; select --langmuir-scheme vr12_al "
+                        "for Li et al. 2016 Table 2 / Eq. 12).")
+    p.add_argument("--langmuir-scheme", choices=["legacy", "vr12_al"],
+                   default=_DEFAULT_KPP_CONFIG.langmuir_scheme,
+                   help="Langmuir formula (default: legacy; VR12-AL also enhances depth diagnosis)")
     p.add_argument("--langmuir-coeff", type=float,
                    default=_DEFAULT_KPP_CONFIG.langmuir_coeff,
-                   help="KPP-Langmuir enhancement coefficient C_L")
+                   help="Legacy Langmuir enhancement coefficient C_L")
     p.add_argument("--langmuir-number-default", type=float,
                    default=_DEFAULT_KPP_CONFIG.langmuir_number_default,
                    help="Fallback turbulent Langmuir number (no Stokes-drift input)")

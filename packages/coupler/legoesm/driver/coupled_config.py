@@ -221,6 +221,46 @@ class CoupledConfig(NamedTuple):
     # ratio per ocean level, None = off.  Appended: positional calls unchanged.
     ocean_tracer_dt_level_ratio: tuple | None = None
 
+    # --- Spectral wave component (optional) ---------------------------------
+    # ``wave_mode`` is "off" (default; no wave initialization or stepping) or
+    # "active". Existing KPP runs retain the shared weak-buoyancy correction
+    # even with waves off; Langmuir enhancement is controlled separately.
+    # Active uses the coupler-owned surface exchange and a dynamic 3-D ocean
+    # for depth/mask. It needs a WaveConfig and, for neural runs, converted weights.
+    # The component is stepped once per coupling_dt with the neutral 10 m wind
+    # derived from the coupler's stress and roughness; its surface Stokes-drift
+    # magnitude is remapped to the ocean grid and consumed by KPP when
+    # KPPConfig.enable_langmuir is set.  ``wave_config`` is a
+    # ``legoesm.wave.WaveConfig`` (kept as ``object`` here so importing the
+    # coupler config does not import the wave package).
+    wave_mode: str = "off"
+    wave_config: object = None
+    wave_weights_path: str = ""
+    # Run the dynamic ocean's KPP vertical-mixing pipeline with the Langmuir
+    # enhancement, which consumes the wave component's surface Stokes drift
+    # (``OceanSurfaceForcing.u_stokes``). With waves off, this uses the
+    # prescribed Langmuir number. Python callers supply a KPP ocean card;
+    # the CLI selects one for the regular lat-lon ocean when requested.
+    kpp_langmuir: bool = False
+    kpp_langmuir_scheme: str | None = None  # None preserves the ocean card selection
+
+    def validate_strict(self) -> None:
+        """Check that the requested wave coupling path is supported."""
+        if self.kpp_langmuir_scheme not in (None, "legacy", "vr12_al"):
+            raise ValueError(f"Unknown kpp_langmuir_scheme {self.kpp_langmuir_scheme!r}")
+        if self.kpp_langmuir_scheme is not None and not self.kpp_langmuir:
+            raise ValueError("kpp_langmuir_scheme requires kpp_langmuir=True")
+        if self.kpp_langmuir and self.ocean_mode != "dynamic":
+            raise ValueError("kpp_langmuir requires ocean_mode='dynamic'")
+        if self.wave_mode not in ("off", "active"):
+            raise ValueError(
+                "CoupledConfig.wave_mode must be 'off' or 'active'; "
+                f"got {self.wave_mode!r}")
+        if self.wave_mode == "active" and self.atm_owns_surface:
+            raise ValueError(
+                "wave_mode='active' does not support atm_owns_surface=True. "
+                "Use the coupler-owned surface exchange for Wave.")
+
 
 # ============================================================================
 # Preset factories

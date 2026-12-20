@@ -135,6 +135,9 @@ def discover_hardened_dispatchers() -> tuple[set[tuple[str, str]], list[str]]:
 # justification) only when a dispatcher is intentionally renamed/removed.
 BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("packages/coupler/legoesm/driver/coupled_config.py", "validate_strict"),
+        ("packages/ocean/legoesm/ocean/physics/vertical_mixing/kpp.py",
+         "_kpp_langmuir_enhancement"),
         ("packages/core/legoesm/grids/vertical.py", "vertical_advection_tracer"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "mpas_tracer_tendencies"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_latlon_cgrid.py",

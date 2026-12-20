@@ -185,6 +185,8 @@ __param_spec__ = {
             "epsilon_lmd": "numerics: floor/cap",
             "gamma_S": "Large 1994 fixed nondim constant",
             "gamma_T": "Large 1994 fixed nondim constant",
+            "langmuir_c1": "VR12-AL published LES fit, Li et al. 2016 Table 2 / Eq. 12; fixed baseline",
+            "langmuir_c2": "VR12-AL published LES fit, Li et al. 2016 Table 2 / Eq. 12; fixed baseline",
             "zeta_m_abs": "Large 1994 fixed nondim constant",
             "zeta_s_abs": "Large 1994 fixed nondim constant",
         },
@@ -1016,13 +1018,13 @@ class KPPConfig(NamedTuple):
     # (~sqrt(C_d) drag-like closure knob).
     ustar_speed_ratio: float = 0.01
     # --- Langmuir turbulence (KPP-Langmuir wave-enhanced surface mixing) ---
-    # Langmuir circulations (wind + Stokes-drift shear) enhance surface
-    # boundary-layer mixing. Enhancement factor eps_L = sqrt(1 + C_L/La_t^2)
-    # (>= 1) on the KPP velocity scales, where La_t is the turbulent Langmuir
-    # number. Opt-in; default off is byte-identical to classical KPP.
-    enable_langmuir: bool = False    # opt-in Langmuir enhancement
-    langmuir_coeff: float = 0.08     # C_L in eps_L = sqrt(1 + C_L/La_t^2)
-    langmuir_number_default: float = 0.3  # fallback La_t when no Stokes-drift input
+    # Legacy (default): sqrt(1 + C_L/La_t^2), diffusivity only; retains
+    # existing enabled-run physics and saved langmuir_coeff configurations.
+    # Explicit vr12_al: sqrt(1+(c1*La_t)^-2+(c2*La_t)^-4), applied to
+    # diffusivity AND unresolved shear (Li et al. 2016 Table 2 / Eq. 12).
+    enable_langmuir: bool = False
+    langmuir_coeff: float = 0.08
+    langmuir_number_default: float = 0.3  # fallback La_t without Stokes input
     # ``eice``: under-ice attenuation of the KPP turbulent velocity scales
     #   (NEMO nn_eice numbering; mirrors TKEConfig.eice).  Compact sea ice caps
     #   the surface, so the surface-forcing-driven w_m/w_s — and hence BOTH the
@@ -1091,6 +1093,11 @@ class KPPConfig(NamedTuple):
     # thickness (MOM6) by a C1 smooth max of this width, as a fraction of that
     # thickness (0 = MOM6's hard max).
     bl_min_depth_width_frac: float = 0.01
+
+    # Appended to preserve the positions of existing KPPConfig fields.
+    langmuir_scheme: str = "legacy"  # legacy | vr12_al (static dispatch)
+    langmuir_c1: float = 3.1         # fixed VR12-AL LES fit
+    langmuir_c2: float = 5.4         # fixed VR12-AL LES fit
 
 
 class CATKEConfig(NamedTuple):
