@@ -31,7 +31,11 @@ from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
     gm_redi_tracer_tendency_mpas,
     gm_redi_tracer_tendency_triads_mpas,
 )
-from legoesm.ocean.vertical import create_ocean_z_star
+from legoesm.ocean.vertical import (
+    compute_layer_thickness,
+    create_ocean_z_star,
+    create_partial_cell_coordinate,
+)
 
 
 # ============================================================================
@@ -365,6 +369,46 @@ def test_centered_conserves_mass_globally(mesh, z_coord, cfg):
     assert rel < 1e-10, (
         f"global tracer integral drift = {total:.3e}, rel = {rel:.3e}"
     )
+
+
+@pytest.mark.parametrize("gm_only", [False, True], ids=["gm-redi", "gm-only"])
+def test_tracer_tendencies_conserve_live_partial_cell_volume(mesh, z_coord, cfg, gm_only):
+    mask = _all_ocean_mask(mesh).at[0].set(0.0)
+    lat = jnp.asarray(mesh.latCell, dtype=jnp.float64)
+    lon = jnp.asarray(mesh.lonCell, dtype=jnp.float64)
+    signal = jnp.sin(lat) + jnp.cos(lon)
+    deepest = jnp.argmin(jnp.where(mask > 0, signal, jnp.inf))
+    z_interfaces = jnp.abs(z_coord.z_half_ref)
+    shallow_depth = 0.5 * (z_interfaces[2] + z_interfaces[3])
+    deep_depth = 0.5 * (z_interfaces[3] + z_interfaces[4])
+    H = jnp.where(mask > 0, shallow_depth, 0.0).at[deepest].set(deep_depth)
+    coord = create_partial_cell_coordinate(z_coord, H)
+    eta = -0.05 * H * signal
+    shape = (mesh.nCells, z_coord.n_levels)
+    T = jnp.broadcast_to(10.0 + signal[:, None], shape)
+    S = jnp.broadcast_to(35.0 - signal[:, None], shape)
+    cfg = cfg._replace(slope_scheme="centered")
+    if gm_only:
+        cfg = cfg._replace(kappa_Redi=0.0)
+
+    dT, dS = gm_redi_tracer_tendency_mpas(
+        T, S, eta, H, mesh, coord, cfg, eos="linear", mask=mask,
+    )
+    volume = mesh.areaCell[:, None] * compute_layer_thickness(eta, H, coord)
+    wet = (mask[:, None] > 0) & coord.is_active
+
+    # Vertical tracer gradients vanish, so GM-only isolates the vertical
+    # slope/gradient flux. The old reference divisor underweights the bottom
+    # cell. The old horizontal term leaks with the same sign because live
+    # thickness decreases with T along every open level.
+    for tracer, tend in (("T", dT), ("S", dS)):
+        assert tend.dtype == jnp.float64
+        assert jnp.all(tend[~wet] == 0)
+        content = volume * tend
+        scale = jnp.sum(jnp.abs(content))
+        assert scale > 0, tracer
+        rel = jnp.abs(jnp.sum(content)) / scale
+        assert rel < 1e-12, f"{tracer} relative conservation residual = {rel}"
 
 
 def test_centered_respects_land_mask(mesh, z_coord, cfg):
