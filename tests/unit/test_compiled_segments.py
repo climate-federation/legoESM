@@ -548,6 +548,8 @@ class TestBuildSegmentFn:
             from legoesm.atmosphere.physics.convection.output import ConvectionOutput
 
             def without_plume(*, T, conv_prog_profile, conv_stoch_state, **kwargs):
+                assert kwargs["icon_koe"]
+                assert isinstance(kwargs["koe_config"], icon_cloud_cover.IconCloudCoverConfig)
                 zero = jnp.zeros_like(T)
                 col_zero = jnp.zeros_like(T[:, 0])
                 return (ConvectionOutput(zero, zero, zero, col_zero, col_zero),

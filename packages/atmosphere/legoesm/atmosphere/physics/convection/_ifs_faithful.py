@@ -151,9 +151,13 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     Plume activation, transport, and CLOUDSC retain the IFS switches.
     The depth and humidity controls in test_bechtold_ifs_oracle.py each
     transfer 0.5 of the hard class weight to the adjacent KOE response at
-    the middle of the default band. The prognostic tendencies are identical.
+    the middle of the default band. The peak cloud fraction gaps are 0 and
+    0.277751 at default lifetimes. Doubling the deep lifetime exposes a
+    0.0857621 gap in the depth control. The convection tendencies are identical.
     """
     _check_config(config)
+    if icon_koe and koe_config is None:
+        raise ValueError("IFS ICON KOE requires an explicit koe_config")
     if shf_w_m2 is None or lhf_w_m2 is None or land_frac is None:
         raise ValueError("use_ifs_ascent needs shf_w_m2, lhf_w_m2 and land_frac "
                          "(cubasen's surface parcel and cumastrn's land switches)")
@@ -173,14 +177,9 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     pgaw = jnp.full((ncol,), (config.dx_m / (2.0 * th.RA)) ** 2 / math.pi, T.dtype)
     width = 0.
     if icon_koe:
-        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
-            IconCloudCoverConfig, KoeConvection,
-        )
-        from legoesm.core.smooth import validate_smoothing_width
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeConvection
 
-        koe_config = IconCloudCoverConfig() if koe_config is None else koe_config
         width = koe_config.tiedtke_type_rel_width
-        validate_smoothing_width("IFS KOE type", width)
     o = cumastrn(
         th, dt, pgaw, T, q_v, u, v, zero, z(omega), satur_qsat(th, T, p_full),
         -shf_w_m2, -lhf_w_m2 / th.RLVTT, p_full, p_half, geo_full, geo_half,

@@ -86,7 +86,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import koe_type_weights
-from legoesm.core.smooth import smooth_max, step_rel
+from legoesm.core.smooth import smooth_max, step_rel, validate_smoothing_width
 
 from .mass_flux import ifs_ztaures
 from .._ifs_smooth import IfsSmooth
@@ -1340,6 +1340,7 @@ def cumastrn(th, dt, pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
     with the padding removed: level arrays (ncol, nlev) [half: nlev+1],
     level indices (KCBOT, KCTOP, KBOTSC) in Fortran numbering 1..nlev.
     """
+    validate_smoothing_width("IFS KOE type", koe_type_rel_width)
     if tun.shallow_nosupply not in SHALLOW_NOSUPPLY_MODES:
         raise ValueError(
             f"unknown shallow-closure no-supply scheme "

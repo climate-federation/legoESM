@@ -107,12 +107,14 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
 
     KNOWN DIFFERENCE: KOE blends type responses in one-sided bands spanning
     1% of WRF's convergence, cloud-depth and midlevel humidity thresholds.
+    When the surface moisture flux threshold is zero, its relative band has
+    zero width and the convergence switch is hard.
     The unused share of a midlevel plume goes to the no-convection response.
     ``IconCloudCoverConfig.tiedtke_type_rel_width=0`` restores integer routing.
     WRF's ascent, transport and active-plume mask retain their own switches.
     KOE class weights sum to one. The F2 convergence control has zero cloud
     cover gap with default lifetimes and a gap of 0.0857849 with doubled deep
-    lifetime. The depth and midlevel controls give 0.0857854 and 0.277751,
+    lifetime. The depth and midlevel controls give 0.0857854 and 0.138875,
     respectively. Per-column gaps are recorded in test_tiedtke.py.
     """
     width = 0.0
@@ -123,7 +125,6 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
 
         config = IconCloudCoverConfig() if koe_config is None else koe_config
         width = config.tiedtke_type_rel_width
-        validate_smoothing_width("Tiedtke KOE type", width)
     if land_frac is None:
         land_w = jnp.zeros(T.shape[:1], T.dtype)
     else:
@@ -408,7 +409,10 @@ def _wrf_cuasc(c, s, *, icon_koe=False):
         mid = mid_candidate & (pqen[kk] > mid_threshold)
         if "koe_mid" in st:
             weight = step_rel(pqen[kk] - mid_threshold, mid_threshold, c["koe_width"])
-            st["koe_mid"] = jnp.where(mid, weight, st["koe_mid"])
+            # WRF cubasmc (module_cu_tiedtke.F:2661–2677) sets the hard
+            # type. The KOE blend accumulates eligible launches.
+            mid_weight = jnp.where(mid_candidate, weight, 0.)
+            st["koe_mid"] += (1. - st["koe_mid"]) * mid_weight
         zzzmb = jnp.minimum(jnp.maximum(_WRF_CMFCMIN, -pverv[kk] / g), _WRF_CMFCMAX)
         tu_m = (cpd * pten[kk] + pgeo[kk] - pgeoh[kk + 1]) * rcpd
 
@@ -1128,6 +1132,8 @@ def tiedtke_wrf(T, q_v, u, v, p_full, p_half, geopotential, omega,
 
     Returns :class:`TiedtkeWRFOutput`.
     """
+    validate_smoothing_width("Tiedtke KOE type", koe_type_rel_width)
+
     def padf(a):
         return jnp.concatenate([a[:, :1], a], axis=1)
 

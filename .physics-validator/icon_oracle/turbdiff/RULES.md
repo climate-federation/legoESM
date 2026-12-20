@@ -577,3 +577,17 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   config; P3 a/a direct SingleColumnGrid icon_turb raises unless the caller supplies
   area; zero horizontal gradients there = KNOWN DIFFERENCE.
 - Stage 5k (codex-authored, job 11871178; codex P1-P3 = a/a/a): P1-P3 implemented, one mutant-failing test each.  KNOWN DIFFERENCE: direct SingleColumnGrid icon_turb uses zero horizontal wind gradients (hdef2 = hdiv = 0).
+- Claude final review on 3aa0230c4b: SHIP.  OPEN (LOW): R2 band width is 0 when the
+  surface moisture flux threshold is 0 (hard step there; docstring note missing); IFS
+  per-column KOE gap and one-hot test not mirrored from Tiedtke; spectral driver never
+  passes budget_ledger to make_physics (pre-existing; ledger silently absent there).
+- GLM final review on 3aa0230c4b: FIX.  Stage 5l (codex-authored, job 11871469): F3
+  restores KOE fractional midlevel accumulation (WRF module_cu_tiedtke.F:2661; measured
+  WRF midlevel cloud-cover gap 0.139), F4 IFS KOE requires explicit config, F5 width
+  validated at kernel entry, F7 step-zero restarts require the carry, F8/F9 gating and
+  grid-area checks, spectral budget_ledger raises; F2 false (one-sided ramp below the
+  strict oracle threshold, cubasmcn.F90:146); F6 already validated.
+  Vote F1 (Claude / GLM; codex had no pick, flagged pending): a/a -> the convection
+  scheme's own active-plume mask (ldcum) stays as delivered; KNOWN DIFFERENCE.
+  Verification job 11871425 on 3aa0230c4b: one NEW ratchet failure,
+  test_no_hardcoded_constants[test_icon_koe_lanes.py]; the other 5 also fail at 015e78f294.

@@ -237,6 +237,8 @@ def test_koe_unknown_host_has_no_carry_path(config):
     ("get_sst_sic", None, "requires host SST/SIC"),
     ("rad_update_steps", 2, "requires every-step radiation"),
     ("cld_macmic_num_steps", 2, "requires cld_macmic_num_steps=1"),
+    ("radiation", "gray", "requires cloud-capable RRTMGP radiation"),
+    ("budget_ledger", True, "budget_ledger is not wired through the spectral driver"),
     ("_carry_aux", None, r"requires PhysicsState\.icon_turb_state"),
 ])
 def test_koe_spectral_driver_guards(tmp_path, field, value, message, monkeypatch, caplog):
@@ -259,19 +261,56 @@ def test_koe_spectral_driver_guards(tmp_path, field, value, message, monkeypatch
                             lambda grid, path: jnp.full_like(grid.grid_lat, 20.))
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()
+    monkeypatch.setattr(driver.model, "step",
+                        lambda *args, **kwargs: pytest.fail("invalid run reached a time step"))
     if field == "get_sst_sic":
         assert "loading for ICON turbulence" in caplog.text
         np.testing.assert_array_equal(driver.physics.subgrid_topo_stddev, 20.)
     if field in cfg._fields:
         driver.config = cfg._replace(**{field: value})
+    elif field == "budget_ledger":
+        driver.config = cfg._replace(output=cfg.output._replace(budget_ledger=value))
     else:
         setattr(driver, field, value)
-    with pytest.raises(ValueError if field != "rad_update_steps" else NotImplementedError,
-                       match=message):
+    error = NotImplementedError if field in ("rad_update_steps", "budget_ledger") else ValueError
+    with pytest.raises(error, match=message):
         driver._run_spectral(start_step=int(field == "_carry_aux"))
 
 
-def test_direct_koe_seed_uses_resolved_radiation_and_land_skin(tmp_path, monkeypatch):
+def test_direct_koe_rejects_incompatible_radiation():
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+    from legoesm.grids.latlon import create_latlon_grid
+
+    cfg = ExperimentConfig(turbulence="icon_turb", radiation="gray", cloud_scheme="icon_koe")
+    with pytest.raises(ValueError, match="requires cloud-capable RRTMGP radiation"):
+        build_physics_pipeline(create_latlon_grid(4, 8), create_sigma_coordinate(NLEV), cfg)
+
+
+def test_mpas_step_zero_checkpoint_requires_icon_carry(tmp_path, monkeypatch):
+    from legoesm.atmosphere.physics.turbulence import integration
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
+    from legoesm.driver.model_driver import ModelDriver
+
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=1, nlev=NLEV, vertical_coord="sigma"),
+        dycore=DycoreConfig(discretization="mpas", dt=DT, fix_mass=False, energy_fixer=False),
+        output=OutputConfig(checkpoint_days=0, diag_days=0),
+        days=DT / 86400, dataset="analytical", precision="fp64",
+        radiation="rrtmgp", turbulence="icon_turb", cloud_scheme="icon_koe",
+        convection="none", microphysics="kessler", gravity_wave_drag="none",
+    )
+    driver = ModelDriver(cfg, output_dir=tmp_path)
+    driver.setup()
+    driver._loaded_checkpoint_step_day = (0, 0.)
+    monkeypatch.setattr(integration, "icon_hydrostatic_initial_inputs",
+                        lambda *args, **kwargs: pytest.fail("restart entered the ICON cold start"))
+    with pytest.raises(ValueError, match=r"requires PhysicsState\.icon_turb_state"):
+        driver._run_column()
+
+
+@pytest.mark.parametrize("scenario", ["seed", "land_skin", "step_zero_restart"])
+def test_direct_koe_seed_uses_resolved_radiation_and_land_skin(tmp_path, monkeypatch, scenario):
     from legoesm.atmosphere.physics import physics_state
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
     from legoesm.driver.model_driver import ModelDriver
@@ -281,7 +320,7 @@ def test_direct_koe_seed_uses_resolved_radiation_and_land_skin(tmp_path, monkeyp
         dycore=DycoreConfig(discretization="finite_volume", dt=DT, energy_fixer=False),
         output=OutputConfig(checkpoint_days=0, diag_days=0),
         days=DT / 86400, dataset="analytical", precision="fp64",
-        radiation="rrtmgp", turbulence="icon_turb", cloud_scheme="icon_koe",
+        radiation="rrtmg", turbulence="icon_turb", cloud_scheme="icon_koe",
         convection="none", microphysics="kessler", gravity_wave_drag="none",
     )
     driver = ModelDriver(cfg, output_dir=tmp_path)
@@ -292,19 +331,28 @@ def test_direct_koe_seed_uses_resolved_radiation_and_land_skin(tmp_path, monkeyp
 
     def check_seed(ncol, nlev, seed_config, **kwargs):
         resolved = driver.physics.radiation_config
+        assert seed_config.radiation.scheme == cfg.radiation
+        assert seed_config.radiation.cloud_scheme == driver.physics._cloud_scheme
         assert seed_config.radiation.rrtmgp is resolved["scheme"]
         assert seed_config.radiation.orbit is resolved["orbit"]
         raise SeedReached
 
-    monkeypatch.setattr(physics_state, "init_physics_state", check_seed)
-    with pytest.raises(SeedReached):
-        driver._prepare_run_context(0, 0.)
-
-    driver.physics.run_has_no_land = False
-    driver.physics.f_land = jnp.ones_like(driver.state.p_s.data)
-    driver._carry_aux = {"T_land": None}
-    with pytest.raises(ValueError, match="cold start over land requires T_land"):
-        driver._prepare_run_context(0, 0., restore_carry=True)
+    if scenario == "seed":
+        monkeypatch.setattr(physics_state, "init_physics_state", check_seed)
+        for cloud_scheme in ("icon_koe", "none"):
+            driver.config = cfg._replace(cloud_scheme=cloud_scheme)
+            with pytest.raises(SeedReached):
+                driver._prepare_run_context(0, 0.)
+    elif scenario == "land_skin":
+        driver.physics.run_has_no_land = False
+        driver.physics.f_land = jnp.ones_like(driver.state.p_s.data)
+        driver._carry_aux = {"T_land": None}
+        with pytest.raises(ValueError, match="cold start over land requires T_land"):
+            driver._prepare_run_context(0, 0., restore_carry=True)
+    else:
+        driver._loaded_checkpoint_step_day = (0, 0.)
+        with pytest.raises(ValueError, match=r"requires PhysicsState\.icon_turb_state"):
+            driver._prepare_run_context(0, 0., restore_carry=True)
 
 
 def test_icon_macmic_preserves_incoming_sso_for_every_substep(config, monkeypatch):

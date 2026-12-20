@@ -394,9 +394,48 @@ def test_koe_tiedtke_outside_bands_is_one_hot(case):
     np.testing.assert_array_equal(plume.class_weights.T, jax.nn.one_hot(plume.ktype, 4))
 
 
+def test_koe_tiedtke_accumulates_multiple_midlevel_launches(monkeypatch):
+    nlev = 8
+    width = 0.01
+    p_half = jnp.linspace(1e4, 1e5, nlev + 2)
+    height = jnp.linspace(2e4, 0., nlev + 2)
+    full_height = (height[:-1] + height[1:]) / 2
+    temp = jnp.full(nlev + 1, 280.)
+    sat = jnp.full_like(temp, 0.01)
+    threshold = tiedtke._WRF_MID_RH * sat
+    # Two eligible launches with ramp fractions 1/2 and 1/4. Keep the
+    # parcels unsaturated so the first launch cannot preempt the second.
+    q = jnp.zeros_like(temp).at[6].set(threshold[6] * (1. + width / 2))
+    q = q.at[5].set(threshold[5] * (1. + width / 4))
+    zero = jnp.zeros_like(temp)
+    monkeypatch.setattr(tiedtke, "_wrf_cuadjtq", lambda t, q, *args: (t, q))
+    inputs = dict(
+        K=nlev, dt=60., paph=p_half, pgeo=full_height, pgeoh=height,
+        ptenh=temp, pqenh=q, pqsenh=sat, pten=temp, pqen=q, pqsen=sat,
+        pap=(p_half[:-1] + p_half[1:]) / 2, puen=zero, pven=zero, pverv=zero,
+        klwmin=3, khmin=3, zhhatt=zero, zhcbase=0., koe_width=width,
+    )
+    state = dict(
+        ldcum=jnp.bool_(False), ktype=jnp.int32(0), klab=zero.astype(jnp.int32),
+        kctop0=jnp.int32(2), kcbot=jnp.int32(7), pmfub=0., pentr=0.,
+        ptu=temp, pqu=q, puu=zero, pvu=zero, koe_mid=jnp.asarray(0.),
+    )
+    out = tiedtke._wrf_cuasc(inputs, state)
+    assert not out["ldcum"]
+    np.testing.assert_allclose(out["koe_mid"], 0.5 + 0.5 * 0.15625, rtol=1e-12)
+
+
+def test_tiedtke_wrf_rejects_invalid_koe_width(case):
+    a, land, dt = case
+    with pytest.raises(ValueError, match="Tiedtke KOE type"):
+        tiedtke_wrf(**{k: a[k] for k in _IN}, land=land, dt=dt,
+                   icon_koe=True, koe_type_rel_width=-0.01)
+
+
 @pytest.mark.parametrize("switch, expected_gap", [
     ("depth", 0.08578544677420147),
-    ("midlevel", 0.2777507219098962),
+    # Both WRF ascent calls contribute to the midlevel share.
+    ("midlevel", 0.138875360954956),
 ])
 def test_koe_tiedtke_depth_and_midlevel_bands(case, switch, expected_gap, monkeypatch):
     from jax.test_util import check_grads

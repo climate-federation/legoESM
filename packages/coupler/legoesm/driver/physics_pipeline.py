@@ -1260,6 +1260,10 @@ class PhysicsPipeline:
         _C_E = self.C_E if C_E is None else C_E
 
         icon_koe = self._cloud_scheme == "icon_koe"
+        if icon_koe:
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+            koe_config = IconCloudCoverConfig()
         ad = self.adapter
         nlev = self.sigma_full.shape[0]
         shape_3d = T.shape
@@ -1616,7 +1620,7 @@ class PhysicsPipeline:
                         dT_dt_rad=ad.flatten_3d(dT_dt_rad),
                         land_frac=_land_c)
                 if icon_koe:
-                    _extra_conv["icon_koe"] = True
+                    _extra_conv.update(icon_koe=True, koe_config=koe_config)
                 conv_out, conv_prog_out, _ = self.convection_fn(
                     T=T_col, q_v=q_v_col,
                     p_full=p_full_col, p_half=p_half_col,
@@ -1668,7 +1672,7 @@ class PhysicsPipeline:
                     sigma=jnp.broadcast_to(
                         self._sigma_coord.sigma_full,
                         (ad.ncol, nlev)).astype(T_col.dtype),
-                    **({"icon_koe": True} if icon_koe else {}),
+                    **({"icon_koe": True, "koe_config": koe_config} if icon_koe else {}),
                 )
             elif _ctr.is_cmt_capable:
                 # Zhang-McFarlane (CAM6): CMT winds, no MC kwarg; the
@@ -2530,7 +2534,8 @@ class PhysicsPipeline:
                  "q_c": q_c + dt * (dq_c_dt_conv + ad.unflatten_3d(turb_out.dq_c_dt)),
                  "q_i": qi_koe, "q_s": q_s, "N_c": N_c, "N_i": N_i},
                 self._sigma_coord, turb_out.sdss, carry[:, 0, :], dt,
-                convection=None if plume is None else (plume, conv_out.dq_c_conv_dt))
+                convection=None if plume is None else (plume, conv_out.dq_c_conv_dt),
+                config=koe_config)
             koe_profiles = clouds.pack_carry(carry.dtype)
             ttend_clcov = ad.unflatten_3d(clouds.ttend_clcov)
             dT_dt = dT_dt + ttend_clcov
@@ -6071,12 +6076,22 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_are
     from legoesm.driver.config import refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     icon_column_spacing = None
-    if config.turbulence == "icon_turb" and isinstance(grid, SingleColumnGrid):
-        if column_area is None or not math.isfinite(column_area) or column_area <= 0:
+    icon_turb = config.turbulence == "icon_turb"
+    icon_column = icon_turb and isinstance(grid, SingleColumnGrid)
+    if icon_column:
+        if (column_area is None or isinstance(column_area, bool)
+                or getattr(column_area, "dtype", None) == jnp.bool_
+                or not math.isfinite(column_area) or column_area <= 0):
             raise ValueError("ICON turbulence on SingleColumnGrid requires positive finite column_area (m²)")
         icon_column_spacing = math.sqrt(column_area)
+    elif column_area is not None:
+        raise ValueError("column_area is only used by ICON turbulence on SingleColumnGrid")
     cloud_scheme = getattr(config, "cloud_scheme", "none")
     if cloud_scheme == "icon_koe":
+        if not icon_turb:
+            raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+        if config.radiation not in ("rrtmg", "rrtmgp"):
+            raise ValueError("cloud_scheme='icon_koe' requires cloud-capable RRTMGP radiation")
         if getattr(config, "physics_update_steps", 1) != 1:
             raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
         if getattr(config, "cld_macmic_num_steps", 1) != 1:
@@ -6102,7 +6117,10 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_are
     # column lanes (a single column has no horizontal spacing).
     grid_spacing = None
     if not isinstance(grid, SingleColumnGrid):
-        grid_spacing = mean_grid_spacing_m(grid if spacing_grid is None else spacing_grid)
+        metric_grid = grid if spacing_grid is None else spacing_grid
+        if icon_turb and getattr(metric_grid, "grid_area", None) is None:
+            raise ValueError("ICON turbulence requires host grid cell area")
+        grid_spacing = mean_grid_spacing_m(metric_grid)
         convection_config = _fill_bechtold_dx(
             config.convection, convection_config, grid_spacing)
 
@@ -6153,9 +6171,11 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_are
 
     # Resolve turbulence
     turb_fn, turb_config = _resolve_turbulence(config)
-    if config.turbulence == "icon_turb":
-        turb_config = turb_config._replace(
-            l_hori=grid_spacing if icon_column_spacing is None else icon_column_spacing)
+    if icon_turb:
+        spacing = icon_column_spacing if icon_column else grid_spacing
+        if spacing is None or not math.isfinite(spacing) or spacing <= 0.:
+            raise ValueError("ICON turbulence requires positive finite host grid spacing")
+        turb_config = turb_config._replace(l_hori=spacing)
 
     # Resolve gravity wave drag
     gwd_fn, gwd_config = _resolve_gwd(config)

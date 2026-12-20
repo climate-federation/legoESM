@@ -693,6 +693,7 @@ def koe_type_weights(active, ktype, deep_weight, mid_weight):
     The unused part of a midlevel trigger belongs to the no-convection
     response. A midlevel plume has no companion surface-based plume.
     """
+    # VOTE-PENDING: choose the plume inputs before blending shallow and midlevel.
     active = jnp.asarray(active, dtype=bool)
     mid = active & (ktype == 3)
     surface = active & ~mid

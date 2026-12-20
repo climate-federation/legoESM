@@ -82,6 +82,33 @@ def test_cold_start_and_carry(initial_column):
     np.testing.assert_array_equal(_read_turb_carry(updated, field, 1, 8, None, None), packed)
 
 
+@pytest.mark.parametrize("case", ["other_grid", "other_scheme", "missing_area", "zero_area"])
+def test_direct_icon_turb_grid_spacing_validation(case):
+    from legoesm.core.grid_adapters import SingleColumnGrid
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    grid = create_latlon_grid(4, 8)
+    sigma = create_sigma_coordinate(8)
+    cfg = ExperimentConfig(turbulence="icon_turb", convection="none", radiation="none",
+                           microphysics="none", gravity_wave_drag="none")
+    if case == "other_grid":
+        with pytest.raises(ValueError, match="column_area is only used"):
+            build_physics_pipeline(grid, sigma, cfg, column_area=1.)
+    elif case == "other_scheme":
+        column = SingleColumnGrid(jnp.zeros(1), jnp.zeros(1))
+        with pytest.raises(ValueError, match="column_area is only used"):
+            build_physics_pipeline(column, sigma, cfg._replace(turbulence="none"), column_area=1.)
+    elif case == "missing_area":
+        with pytest.raises(ValueError, match="requires host grid cell area"):
+            build_physics_pipeline(grid, sigma, cfg, spacing_grid=SimpleNamespace())
+    else:
+        with pytest.raises(ValueError, match="requires positive finite host grid spacing"):
+            build_physics_pipeline(grid, sigma, cfg, spacing_grid=SimpleNamespace(grid_area=jnp.zeros(1)))
+
+
 def test_direct_icon_turb_single_column_uses_explicit_area(initial_column, monkeypatch):
     from legoesm.atmosphere.physics.turbulence import icon_turb
     from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
@@ -98,8 +125,9 @@ def test_direct_icon_turb_single_column_uses_explicit_area(initial_column, monke
     sigma = create_sigma_coordinate(nlev)
     cfg = ExperimentConfig(turbulence="icon_turb", convection="none", radiation="none",
                            microphysics="none", gravity_wave_drag="none")
-    with pytest.raises(ValueError, match="SingleColumnGrid.*column_area"):
-        build_physics_pipeline(grid, sigma, cfg)
+    for invalid in (None, True, np.bool_(True)):
+        with pytest.raises(ValueError, match="SingleColumnGrid.*column_area"):
+            build_physics_pipeline(grid, sigma, cfg, column_area=invalid)
 
     pipeline = build_physics_pipeline(grid, sigma, cfg, column_area=float(spacing[0] ** 2))
     pipeline.run_has_no_land = True

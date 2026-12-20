@@ -16193,7 +16193,9 @@ class ModelDriver:
             else _get_policy().storage
         )
         _icon_initial = None
-        if phys_cfg.turbulence.scheme == "icon_turb" and start_step == 0:
+        _icon_restarting = (phys_cfg.turbulence.scheme == "icon_turb"
+                            and (start_step > 0 or self._loaded_checkpoint_step_day is not None))
+        if phys_cfg.turbulence.scheme == "icon_turb" and not _icon_restarting:
             from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
 
             _icon_grid = self.model.mesh if self.state.v is not None else self.grid
@@ -16208,7 +16210,7 @@ class ModelDriver:
         _phys_state = init_physics_state(
             _ncol_phys, _nlev_phys, phys_cfg, dtype=_seed_dtype,
             icon_turb_initial=_icon_initial,
-            icon_checkpoint=(self._carry_aux or {}) if start_step > 0 else None,
+            icon_checkpoint=(self._carry_aux or {}) if _icon_restarting else None,
         )
         # MPAS cell-partition MPI (codex round-9 HIGH): the seed above uses
         # rank-LOCAL ncol, so ``col_index`` would be ``arange(local)`` on
@@ -18609,6 +18611,9 @@ class ModelDriver:
 
         cfg = self.config
         DT = cfg.dycore.dt
+        if cfg.output.budget_ledger:
+            raise NotImplementedError(
+                "budget_ledger is not wired through the spectral driver")
         if cfg.turbulence == "icon_turb" and self.get_sst_sic is None:
             raise ValueError("ICON turbulence requires host SST/SIC forcing")
         N_DAYS = cfg.days
@@ -18829,7 +18834,8 @@ class ModelDriver:
             _rad_scheme = ("rrtmgp" if cfg.radiation in ("rrtmg", "rrtmgp")
                            else cfg.radiation)
             _cloud_scheme = (cfg.cloud_scheme
-                             if _rad_scheme == "rrtmgp" else "none")
+                             if _rad_scheme == "rrtmgp" or cfg.cloud_scheme == "icon_koe"
+                             else "none")
             # #405: prognostic-carry physics is now threadable on the spectral
             # LEAPFROG path, which evaluates physics ONCE per step so the carry
             # is captured + advanced below (mirrors _run_column).  The per-RK-stage
@@ -20437,7 +20443,8 @@ class ModelDriver:
         # peeled first step of an uninitialised run (votes M3/N4/R1).
         _mynn = getattr(cfg, "turbulence", "none") == "mynn25"
         _mk = {"mynn_initflag": False} if _mynn else {}
-        if cfg.cloud_scheme == "icon_koe":
+        cloud_scheme = self.physics._cloud_scheme
+        if cloud_scheme == "icon_koe":
             _mk["rad_update_steps"] = RAD_UPDATE_STEPS
         step_unified = self.physics.build_step_unified(
             static_need_rad=True, **_mk)
@@ -20696,7 +20703,8 @@ class ModelDriver:
                         "The direct ICON turbulence host does not advance the "
                         "ICON carry on ensemble or latitude-band lanes.")
                 _turb_config = _turb_config._replace(icon_turb=self.physics.turbulence_config)
-                if start_step > 0:
+                if start_step > 0 or (
+                        restore_carry and self._loaded_checkpoint_step_day is not None):
                     _icon_checkpoint = _aux
                 else:
                     state = self.cell_centre_state()._replace(
@@ -20729,11 +20737,11 @@ class ModelDriver:
                     # override's shape/amplitude (codex round 1, finding 2).
                     gravity_wave_drag=gwd_config_for(cfg),
                     radiation=(RadiationConfig(
-                        scheme="rrtmgp", cloud_scheme=self.physics._cloud_scheme,
+                        scheme=cfg.radiation, cloud_scheme=cloud_scheme,
                         rrtmgp=self.physics.radiation_config["scheme"],
                         orbit=self.physics.radiation_config["orbit"],
-                    ) if cfg.cloud_scheme == "icon_koe"
-                       else RadiationConfig(cloud_scheme=cfg.cloud_scheme)),
+                    ) if cloud_scheme == "icon_koe"
+                       else RadiationConfig(cloud_scheme=cloud_scheme)),
                 ),
                 dtype=_seed_dtype,
                 icon_turb_initial=_icon_initial, icon_checkpoint=_icon_checkpoint,
@@ -20773,7 +20781,7 @@ class ModelDriver:
                 qke = _seed_carry("qke", _seed_ps.qke)
             elif _turb_traits.energy_field == "icon_turb_state":
                 icon_turb_state = _seed_ps.icon_turb_state
-                if cfg.cloud_scheme == "icon_koe":
+                if cloud_scheme == "icon_koe":
                     qc_sgs = _seed_ps.qc_sgs
             if _gwd_prognostic:
                 gwd_spectrum = _seed_carry(
@@ -20977,7 +20985,7 @@ class ModelDriver:
         # pipeline via an attribute the step reads (e.g. land_ml_params); a jitted
         # step would capture that tracer as a closure constant and leak it across
         # value_and_grad calls.  The step is inlined into run_segment's lax.scan.
-        _cadenced_koe = cfg.cloud_scheme == "icon_koe"
+        _cadenced_koe = self.physics._cloud_scheme == "icon_koe"
         step_unified = self.physics.build_step_unified(
             static_need_rad=None if _cadenced_koe else True, jit=False,
             **({"rad_update_steps": ctx["RAD_UPDATE_STEPS"]} if _cadenced_koe else {}))
