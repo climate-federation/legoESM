@@ -36,13 +36,10 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
-import math
-
 import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.sponge import sponge_profile, validate_sponge_shape
 from legoesm.core.bulk_flux import (  # canonical MOST stability functions
     MOST_ZETA_CAP_WIDTH, psi_h, psi_m)
 from legoesm.atmosphere.physics._shared import (
@@ -215,18 +212,6 @@ class SpectralLESConfig(NamedTuple):
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the
     #                                 smooth |zeta| cap at 10 in the MOST surface
     #                                 layer (most_surface_flux); 0 = hard clip.
-    # --- OPT-IN top sponge (SAM damping.f90; legoesm.core.sponge) ----------
-    # Same names/meaning as CompressibleEulerConfig. sponge_coeff = rate scale
-    # [1/s] (the lid rate for sin2), 0 => OFF (bit-identical); sponge_width [m] from the
-    # lid; sponge_profile_shape "sin2" | "sam_rational" (SAM's
-    # coeff*zzz/(1+zzz)). As SAM 6.11 damping.f90: u, v relax to their
-    # PLANAR MEAN (diagnose.f90 u0/v0; the mean wind is kept), w to 0;
-    # theta and moisture are NOT damped (commented out in SAM).
-    # sponge_w_only damps w alone.
-    sponge_coeff: float = 0.0
-    sponge_width: float = 0.0
-    sponge_profile_shape: str = "sin2"
-    sponge_w_only: bool = False
 
 
 class SpectralLESLayout(NamedTuple):
@@ -372,10 +357,6 @@ def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
         raise ValueError(
             f"spectral LES needs EVEN nx, ny (rfft Nyquist + 3/2-rule de-aliasing "
             f"assume it); got nx={nx}, ny={ny}.")
-    validate_sponge_shape(cfg.sponge_profile_shape)
-    if not math.isfinite(cfg.sponge_coeff) or cfg.sponge_coeff < 0.0 or (cfg.sponge_coeff > 0.0 and not 0.0 < cfg.sponge_width <= cfg.Lz):
-        raise ValueError(f"sponge_coeff must be >= 0 and, when on, 0 < sponge_width <= Lz; "
-                         f"got {cfg.sponge_coeff}, {cfg.sponge_width}")
     dx, dy, dz = cfg.Lx / nx, cfg.Ly / ny, cfg.Lz / nz
     z_c = (jnp.arange(nz, dtype=dtype) + 0.5) * dz
     z_f = jnp.arange(nz + 1, dtype=dtype) * dz
@@ -1455,28 +1436,8 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         Rtracers = Rtracers.at[..., 0].set(R_qt - R_qc)
         Rtheta = scalar_fn(theta - thl_gamma * q_c, u, v, w, nu_t, g,
                            sfc_flux) + thl_gamma * R_qc
-    if g.cfg.sponge_coeff > 0.0:
-        Ru, Rv, Rw = _top_sponge(u, v, w, Ru, Rv, Rw, g)
     Rw = Rw.at[..., 0].set(0.0).at[..., -1].set(0.0)
     return Ru, Rv, Rw, u_star, Rtheta, Rtracers
-
-
-def _top_sponge(u, v, w, Ru, Rv, Rw, g: SpectralLESGrid):
-    """Opt-in SAM top sponge (SAM 6.11 damping.f90): u, v relax to their
-    planar mean, w to 0 (theta/moisture undamped, as SAM), at the shared
-    ``legoesm.core.sponge.sponge_profile`` rate (centres ``z_c`` for u, v;
-    faces ``z_f`` for w)."""
-    cfg = g.cfg
-    H = g.z_f[-1]
-    r_c = sponge_profile(g.z_c, H, cfg.sponge_width, cfg.sponge_coeff,
-                         shape=cfg.sponge_profile_shape)
-    r_f = sponge_profile(g.z_f, H, cfg.sponge_width, cfg.sponge_coeff,
-                         shape=cfg.sponge_profile_shape)
-    Rw = Rw - r_f * w
-    if not cfg.sponge_w_only:
-        Ru = Ru - r_c * (u - _planar_mean(u, g, keepdims=True))
-        Rv = Rv - r_c * (v - _planar_mean(v, g, keepdims=True))
-    return Ru, Rv, Rw
 
 
 def _surface_ustar(u, v, g: SpectralLESGrid):

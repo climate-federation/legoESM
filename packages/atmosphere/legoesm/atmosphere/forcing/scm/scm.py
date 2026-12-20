@@ -109,6 +109,10 @@ class SCMGrid(NamedTuple):
         return self.grid_lat
 
     @property
+    def grid_coriolis(self) -> jax.Array:
+        return 2.0 * constants.Omega * jnp.sin(self.grid_lat)
+
+    @property
     def grid_n_columns(self) -> int:
         return 1
 
@@ -792,6 +796,9 @@ class SingleColumnModel:
                     "keep the flux on the column-tendency channel."
                 )
             return
+        if turb.scheme == "icon_vdiff" and not forcing.flux_to_closure:
+            raise ValueError("SCM icon_vdiff prescribed fluxes need flux_to_closure=True "
+                             "to enter the implicit lower boundary exactly once")
         if turb.scheme == "ysu" and not forcing.flux_to_closure:
             raise ValueError(
                 "SCMForcing.prescribe='fluxes' with turbulence='ysu' needs "
@@ -882,7 +889,7 @@ class SingleColumnModel:
         # the same combinations as the RK paths until a proper coupled
         # AB2 lands (Phase D codex iter-1 medium finding).
         stateful_turb = physics_config.turbulence.scheme in (
-            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu"
+            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu", "icon_vdiff"
         )
         # Schemes that *read* the previous ``conv_prog_profile`` or
         # ``conv_stoch_state`` — and therefore must not be advanced

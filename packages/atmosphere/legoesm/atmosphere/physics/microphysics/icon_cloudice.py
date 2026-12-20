@@ -69,8 +69,8 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     nonzero,
     not_,
     or_,
-    sat_pressure,
     switch_widths,
+    tetens_vapor_pressure,
 )
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState, MicrophysicsOutput
 
@@ -238,8 +238,8 @@ def _level(c, opts, sw, carry, x):
     zvzr = w(last, sw.max(zvzr, c["v_sedi_rain_min"]), zvzr)
     zvzs = w(last, sw.max(zvzs, c["v_sedi_snow_min"]), zvzs)
     inv_rvt = 1.0 / (rhog * c["r_v"] * tg)
-    zqvsi = sat_pressure(_exp, c["c1es"], c["c3ies"], c["c4ies"], t0, tg) * inv_rvt
-    zqvsw = sat_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], t0, tg) * inv_rvt
+    zqvsi = tetens_vapor_pressure(_exp, c["c1es"], c["c3ies"], c["c4ies"], t0, tg) * inv_rvt
+    zqvsw = tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], t0, tg) * inv_rvt
     zpkr, zpks, zpki = (min_tie_first(sw, zpkr, zzar), min_tie_first(sw, zpks, zzas),
                         min_tie_first(sw, zpki, zzai))
     zzar, zzas, zzai = zdtdh * (zzar - zpkr), zdtdh * (zzas - zpks), zdtdh * (zzai - zpki)

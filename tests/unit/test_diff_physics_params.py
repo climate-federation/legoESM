@@ -70,7 +70,7 @@ def assert_param_grad_ok(loss_fn, p0, name):
     )
 
 
-def _unstable_column(nlev=12, ncol=2):
+def _unstable_column(nlev=12, ncol=2, *, lower_rh=0.95):
     p_s = 1.0e5
     sigma_half = jnp.linspace(0.0, 1.0, nlev + 1)
     sigma_full = 0.5 * (sigma_half[:-1] + sigma_half[1:])
@@ -80,7 +80,7 @@ def _unstable_column(nlev=12, ncol=2):
     T = jnp.maximum(T_sfc * jnp.clip(sigma_full, 0.01, None) ** 0.19, 200.0)
     T = jnp.broadcast_to(T[None, :], (ncol, nlev))
     q_sat = saturation_mixing_ratio(T, p_full)
-    RH = jnp.where(sigma_full[None, :] > 0.7, 0.95, 0.5)
+    RH = jnp.where(sigma_full[None, :] > 0.7, lower_rh, 0.5)
     q_v = RH * q_sat
     return T, q_v, p_full, p_half
 
@@ -175,28 +175,33 @@ class TestConvectionParams:
 
         assert_param_grad_ok(loss, 0.01, "SBM smooth_trigger_sharpness")
 
-    def test_dca_mixing_fraction(self):
-        T, q_v, p_full, p_half = _unstable_column()
+    def test_dca_mixing_fraction_rejected(self):
+        # GFDL moist_conv retired the pairwise sweep. A traced override
+        # must signal misuse too, or a trainer could silently fit a dead leaf.
+        column = _unstable_column(lower_rh=1.05)
 
         def loss(mf):
             cfg = DCAConfig()._replace(mixing_fraction=mf)
-            out = dca_convection(T, q_v, p_full, p_half, 300.0, config=cfg)
+            out = dca_convection(*column, 300.0, config=cfg)
             return jnp.sum(out.dT_dt ** 2)
 
-        assert_param_grad_ok(loss, 1.0, "DCA mixing_fraction")
+        with pytest.raises(ValueError, match="mixing_fraction"):
+            loss(0.5)
+        traced = jax.value_and_grad(loss)
+        value, grad = traced(1.0)
+        assert jnp.isfinite(value) and value > 0 and grad == 0
+        assert jnp.isnan(traced(0.5)[0])
 
     def test_dca_cape_threshold(self):
-        # Same trigger-saturation pattern as SBM: probe threshold near
-        # column CAPE so the gating sigmoid stays in its transition band.
-        T, q_v, p_full, p_half = _unstable_column()
-        threshold_probe = 2000.0
+        # moist_conv requires adjacent supersaturated, unstable levels.
+        T, q_v, p_full, p_half = _unstable_column(lower_rh=1.05)
 
         def loss(c):
             cfg = DCAConfig()._replace(cape_threshold=c)
             out = dca_convection(T, q_v, p_full, p_half, 300.0, config=cfg)
             return jnp.sum(out.dT_dt ** 2)
 
-        assert_param_grad_ok(loss, threshold_probe, "DCA cape_threshold")
+        assert_param_grad_ok(loss, DCAConfig().cape_threshold, "DCA cape_threshold")
 
     def _convergent_column(self, nlev=20, ncol=2):
         """Conditionally-unstable tropical column WITH a positive
@@ -741,7 +746,10 @@ class TestLandParams:
         from legoesm.land.slab_land import step_land
         from legoesm.land.config import LandConfig
         self.step_land = step_land
+        from legoesm.land.surface_scheme import SimpleSEBConfig
         self.LandConfig = LandConfig
+        # Only SimpleSEB reads the scalar albedo, emissivity and roughness.
+        self.seb = {"surface_scheme": SimpleSEBConfig()}
         self.ncol = 16
         self.state = _land_state(self.ncol)
         self.forcing = _land_forcing(self.ncol)
@@ -769,12 +777,12 @@ class TestLandParams:
 
     def test_albedo_land(self):
         assert_param_grad_ok(
-            self._loss_factory("albedo_land"), 0.2, "Land albedo_land",
+            self._loss_factory("albedo_land", self.seb), 0.2, "Land albedo_land",
         )
 
     def test_emissivity_land(self):
         assert_param_grad_ok(
-            self._loss_factory("emissivity_land"), 0.96, "Land emissivity_land",
+            self._loss_factory("emissivity_land", self.seb), 0.96, "Land emissivity_land",
         )
 
     def test_W_max(self):
@@ -815,7 +823,7 @@ class TestLandParams:
         warm_forcing = _land_forcing(self.ncol, T_lowest=285.0 * jnp.ones(self.ncol))
         assert_param_grad_ok(
             self._loss_factory(
-                "z0_land", base_cfg_kwargs={"bulk_scheme": "most"},
+                "z0_land", base_cfg_kwargs={"bulk_scheme": "most", **self.seb},
                 forcing=warm_forcing,
             ),
             0.05, "Land z0_land (MOST)",
@@ -1100,17 +1108,12 @@ class TestSeaIceParams:
         )
 
     def test_ocean_heat_transfer_coeff(self):
-        # The ocean→ice basal heat flux F_w = k_oc · (SST − T_freeze) is
-        # only non-zero when the ocean is ABOVE freezing (active basal
-        # melt).  At SST = T_freeze_ocean the flux — and therefore the
-        # k_oc gradient — is identically zero, which is physically
-        # correct, not a bug.  Probe with a warm ocean (SST > freezing)
-        # so the basal-melt path is live and the gradient flows into
-        # h_ice.
+        # In partial melt, volume and area fall together. Their ratio
+        # (thickness) stays constant, so measure the loss of ice area.
         sst = 274.0 * jnp.ones(self.shape)
         assert_param_grad_ok(
             lambda p: self._loss(
-                "ocean_heat_transfer_coeff", p, sst, field="h_ice",
+                "ocean_heat_transfer_coeff", p, sst, field="concentration",
             ),
             20.0, "SeaIce ocean_heat_transfer_coeff",
         )

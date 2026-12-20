@@ -1,0 +1,1 @@
+RESULT trace control: instrumented CUMASTRN outputs 444/444 bitwise vs /burg/glab/users/pg2328/_icon_tb_oracle_build/out/11790727/fix_oracle

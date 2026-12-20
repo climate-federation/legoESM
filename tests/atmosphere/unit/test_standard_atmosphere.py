@@ -6,6 +6,7 @@ water vapour on the lat-lon finite-volume grid — in contrast to the
 uniform-300 K rest state, which gives ~6x too much.
 """
 
+import logging
 import tempfile
 
 import jax
@@ -339,6 +340,25 @@ class TestDriverStandardIC:
         # Balanced jet wired into the state (not left at rest).
         umax = float(jnp.max(jnp.abs(drv.state.u.data)))
         assert 10.0 < umax < 60.0, f"standard-IC jet {umax:.1f} m/s not wired"
+
+    @pytest.mark.parametrize("ic, warns", [("default", True),
+                                           ("standard", False)])
+    def test_default_ic_placeholder_is_announced_2853(self, caplog, ic, warns):
+        """#2853: the isothermal T_init rest start is announced, not silent.
+        Warn-only: the state is still the isothermal seed (no behaviour
+        change)."""
+        with caplog.at_level(logging.WARNING, logger="legoesm.driver"):
+            drv = self._build(ic)
+        msgs = [r.getMessage() for r in caplog.records
+                if r.levelno >= logging.WARNING]
+        hit = [m for m in msgs if m.startswith("ic='default':")]
+        assert len(hit) == int(warns), msgs
+        if warns:
+            assert f"isothermal at {drv.config.T_init} K" in hit[0]
+            # the message is true: every level above the perturbed lowest
+            # one is exactly T_init (state unchanged by the warning)
+            T = drv.state.T.data[..., :-1]
+            assert float(jnp.max(jnp.abs(T - drv.config.T_init))) == 0.0
 
 
 

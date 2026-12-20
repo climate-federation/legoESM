@@ -81,3 +81,19 @@ def test_cached_substep_gradient_matches_the_eager_loop():
     g_eager = jax.grad(lambda x: loss(O._sedimentation_substepped.__wrapped__, x))(q)
     assert np.all(np.isfinite(np.asarray(g_jit))) and float(jnp.max(jnp.abs(g_jit))) > 0.0
     np.testing.assert_allclose(np.asarray(g_jit), np.asarray(g_eager), rtol=1e-12, atol=0.0)
+
+
+def test_compile_logger_detects_uncached_loop():
+    h, lg = _Compiles(), logging.getLogger("jax")
+    level = lg.level
+    lg.addHandler(h)
+    lg.setLevel(logging.DEBUG)
+    q, rho, v_t, dz = _column(7)
+    try:
+        with jax.log_compiles(True):
+            jax.block_until_ready(O._sedimentation_substepped.__wrapped__(
+                q, rho, v_t, dz, DT, True, None, N_MAX, None, True, True))
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(level)
+    assert h.names, "positive control: uncached loop must log at least one compile"

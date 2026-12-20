@@ -54,7 +54,7 @@ GWD_LITERALS = (
 # unbuildable through the production driver — wire it or make that a
 # conscious, reviewed decision.
 EXPECTED_UNSUPPORTED_CONVECTION = frozenset(
-    {"zhang_mcfarlane", "kain_fritsch", "emanuel", "tiedtke", "bechtold"}
+    {"kain_fritsch", "emanuel", "tiedtke", "bechtold"}
 )
 EXPECTED_UNSUPPORTED_MICROPHYSICS = frozenset({"p3", "ml_emulator"})
 
@@ -86,10 +86,6 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
 
     @pytest.mark.parametrize("scheme", CONVECTION_LITERALS)
     def test_convection(self, scheme):
-        if scheme == "zhang_mcfarlane":  # CMT dropped on the pipeline (P1)
-            with pytest.raises(ValueError, match="momentum transport"):
-                _cfg(convection=scheme)
-            return
         if scheme == "tiedtke":  # WRF port reads the turbulence lags (V21)
             with pytest.raises(ValueError, match="turbulence='none'"):
                 _cfg(convection=scheme)
@@ -100,7 +96,11 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
             with pytest.raises(NotImplementedError, match="bridge"):
                 _resolve_convection(config)
         else:
-            conv_fn, _ = _resolve_convection(config)
+            conv_fn, resolved = _resolve_convection(config)
+            if scheme == "zhang_mcfarlane":
+                from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
+                assert config.convection == "zhang_mcfarlane"
+                assert isinstance(resolved, ZhangMcFarlaneConfig)
             assert callable(conv_fn)
 
     def test_icon_kessler_is_resolved_by_the_pipeline(self):

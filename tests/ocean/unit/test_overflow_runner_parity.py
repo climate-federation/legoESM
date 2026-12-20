@@ -47,7 +47,7 @@ class TestCubeStabilizationHelper:
         assert kw["A_h"] == pytest.approx(5.0e5)
         assert kw["K_h"] == pytest.approx(5.0e6)
         assert kw["use_conservation_fixer"] is True
-        assert kw["barotropic_staggering"] == "fv3sw"
+        assert kw["barotropic_staggering"] == "fv3_duo"
 
     def test_explicit_A_h_is_floored_not_lowered(self):
         from ocean_test_matrix.setup import cube_matrix_ocean_config_kwargs

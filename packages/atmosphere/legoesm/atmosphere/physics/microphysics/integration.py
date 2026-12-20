@@ -20,13 +20,87 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.field import Field
-from legoesm.core.precision import with_precision_override
+from legoesm import constants
+from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+    SpectralHydrostaticState,
+    spectral_pe_to_grid,
+)
+from legoesm.atmosphere.dynamics.shared.tracer_positivity import clip_positive
+from legoesm.atmosphere.physics._shared import (
+    compute_heights_from_sigma,
+    diagnose_grid_w_from_omega,
+    zero_like_tracers,
+)
+from legoesm.atmosphere.physics.clouds.cloud_fraction import (
+    cam6_ice_stratus_fraction,
+    cam_chem_tropopause_level,
+)
+from legoesm.atmosphere.physics.convection.integration import (
+    diagnose_omega_columns_hydrostatic,
+    land_fraction_for_columns,
+)
+from legoesm.atmosphere.physics.gradient import (
+    apply_kernel_backward,
+    require_default_gradient,
+    require_factory_scope,
+    require_gradient_targets,
+)
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    boutle2014_relvar,
+    check_boutle2014_cell_size,
+    mg2_absent_gradient_gate,
+)
+from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E501
+    ActivationConfig,
+    activated_nc_field,
+)
+from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import aerosol_at_model_levels
+from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (
+    cirrus_aerosol_at_model_levels,
+)
+from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import cam6_microp_aero_npccn
+from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import cam6_naai, wsubi_from_wp2
 from legoesm.atmosphere.physics.microphysics.config import (
-    condensate_mass_slots,
     MICROPHYSICS_PRECISION_MODULE,
+    RELVAR_SCHEMES,
+    MicrophysicsConfig,
+    condensate_mass_slots,
+    resolve_warm_rain_scheme,
+)
+from legoesm.atmosphere.physics.microphysics.fast_sbm.column import (
+    fast_sbm_microphysics,
+)
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_microphysics
+from legoesm.atmosphere.physics.microphysics.icon_cloudice import icon_cloudice_microphysics
+from legoesm.atmosphere.physics.microphysics.icon_cloudice2mom import (
+    icon_cloudice2mom_microphysics,
+    icon_tropics_mask,
+)
+from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_graupel_microphysics
+from legoesm.atmosphere.physics.microphysics.ifs_cloudsc import (
+    CloudscConvection,
+    ifs_cloudsc_microphysics,
+)
+from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
+from legoesm.atmosphere.physics.microphysics.ml_emulator import (
+    MicrophysicsEmulator,
+    ml_microphysics,
+)
+from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
+from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
+from legoesm.atmosphere.physics.microphysics.p3 import p3_microphysics
+from legoesm.atmosphere.physics.microphysics.sdm import sdm_microphysics
+from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
+from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
+from legoesm.atmosphere.physics.microphysics.thompson import thompson_microphysics
+from legoesm.atmosphere.physics.thermodynamics import (
+    pressure_from_eos,
+    reconstruct_half_level_pressure_hydrostatic,
+    sanitize_theta_rho,
 )
 from legoesm.core.conservation import WATER_MASS_SPECIES
+from legoesm.core.field import Field
+from legoesm.core.precision import with_precision_override
 from legoesm.core.state import (
     HydrostaticState,
     HydrostaticTendencies,
@@ -37,7 +111,14 @@ from legoesm.core.state import (
     PlaneNonHydrostaticState,
     PlaneNonHydrostaticTendencies,
 )
+from legoesm.core.tracers import (
+    N_INACT_PACKED_SLOT,
+    N_INACT_SCHEMES,
+    N_INACT_TRACER,
+    make_full_moisture_registry,
+)
 from legoesm.grids.cubed_sphere import CubedSphereGrid
+from legoesm.grids.gaussian import sh_analysis_3d
 from legoesm.grids.vertical import (
     HeightCoordinate,
     HybridSigmaPressureCoordinate,
@@ -45,59 +126,6 @@ from legoesm.grids.vertical import (
     TerrainMetric,
     compute_pressure_velocity,
     compute_sigma_dot_and_total,
-)
-from legoesm import constants
-
-from legoesm.atmosphere.physics.microphysics.config import (
-    RELVAR_SCHEMES, MicrophysicsConfig, resolve_warm_rain_scheme)
-from legoesm.atmosphere.physics.microphysics._warm_rain import (
-    boutle2014_relvar, check_boutle2014_cell_size)
-from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
-from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
-    SpectralHydrostaticState,
-    spectral_pe_to_grid,
-)
-from legoesm.atmosphere.dynamics.shared.tracer_positivity import clip_positive
-from legoesm.atmosphere.physics._shared import zero_like_tracers
-from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
-from legoesm.grids.gaussian import sh_analysis_3d
-from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
-from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
-from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
-from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_microphysics
-from legoesm.atmosphere.physics.microphysics.icon_cloudice import icon_cloudice_microphysics
-from legoesm.atmosphere.physics.microphysics.icon_cloudice2mom import (
-    icon_cloudice2mom_microphysics, icon_tropics_mask,
-)
-from legoesm.core.tracers import N_INACT_PACKED_SLOT, N_INACT_SCHEMES, N_INACT_TRACER
-from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_graupel_microphysics
-from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
-from legoesm.atmosphere.physics.microphysics._warm_rain import mg2_absent_gradient_gate
-from legoesm.atmosphere.physics.clouds.cloud_fraction import cam6_ice_stratus_fraction
-from legoesm.atmosphere.physics.microphysics.thompson import thompson_microphysics
-from legoesm.atmosphere.physics.microphysics.p3 import p3_microphysics
-from legoesm.atmosphere.physics.microphysics.fast_sbm.column import (
-    fast_sbm_microphysics,
-)
-from legoesm.atmosphere.physics.microphysics.sdm import sdm_microphysics
-from legoesm.atmosphere.physics.microphysics.ml_emulator import (
-    ml_microphysics,
-    MicrophysicsEmulator,
-)
-from legoesm.atmosphere.physics.microphysics.ifs_cloudsc import (
-    CloudscConvection,
-    ifs_cloudsc_microphysics,
-)
-from legoesm.atmosphere.physics.thermodynamics import (
-    pressure_from_eos,
-    reconstruct_half_level_pressure_hydrostatic,
-    sanitize_theta_rho,
-)
-from legoesm.atmosphere.physics.gradient import (
-    apply_kernel_backward,
-    require_default_gradient,
-    require_factory_scope,
-    require_gradient_targets,
 )
 
 
@@ -236,10 +264,8 @@ def min_tracer_slots(scheme_name: str, scheme_config=None) -> int:
     return _min_tracer_slots_for_config(scheme_name, scheme_config)
 
 
-from legoesm.atmosphere.physics._shared import (
-    compute_layer_dz as _compute_heights_from_sigma,
-    compute_rho as _compute_rho,
-)
+from legoesm.atmosphere.physics._shared import compute_layer_dz as _compute_heights_from_sigma
+from legoesm.atmosphere.physics._shared import compute_rho as _compute_rho
 
 
 def _incloud_liquid_cloud_fraction(phys_state, q_v_col, T_col, p_full_col,
@@ -487,7 +513,6 @@ def require_thompson_tracers(scheme_name, carried, scheme_config=None):
     (name-keyed bridges) or its slot count (slot-indexed bridges)."""
     if scheme_name != "thompson":
         return
-    from legoesm.core.tracers import make_full_moisture_registry
     need = make_full_moisture_registry().names[
         :min_tracer_slots(scheme_name, scheme_config)]
     if isinstance(carried, int):
@@ -537,9 +562,6 @@ def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
     """Resolved w on the hydrostatic bridge: the SCM's prescribed large-scale
     w when the driver carries it, else the full sigma-continuity omega
     (vote J1a, as WRF Tiedtke's) -> w = -omega/(rho g)."""
-    from legoesm.atmosphere.physics.convection.integration import (
-        diagnose_omega_columns_hydrostatic,
-    )
     w_ls = getattr(phys_state, "dyn_w_ls", None)
     if w_ls is not None:
         return w_ls.reshape(ncol, nlev)
@@ -597,8 +619,6 @@ def _cloudsc_lane_kwargs(state, grid, ncol, forcing, get_tracer):
     the lane's land fraction (the one CUMASTRN reads) and this step's
     CUMASTRN hand-off ``forcing["ifs_cloudsc_conv"]``.  Each one missing
     raises: CLOUDSC has no meaningful default for any of them."""
-    from legoesm.atmosphere.physics.convection.integration import (
-        land_fraction_for_columns)
     _need = ("q_v", "q_c", "q_i", "q_r", "q_s", CLOUDSC_CF_TRACER)
     _missing = [n for n in _need
                 if state.tracers is None or n not in state.tracers]
@@ -613,7 +633,7 @@ def _cloudsc_lane_kwargs(state, grid, ncol, forcing, get_tracer):
         raise ValueError(
             "ifs_cloudsc needs this step's CUMASTRN hand-off "
             "(forcing['ifs_cloudsc_conv'], from convection='bechtold' with "
-            "use_ifs_ascent=True in the macmic loop); got "
+            "use_ifs_ascent=True and ifs_variant='openifs' in the macmic loop); got "
             f"{type(conv).__name__}.")
     land = land_fraction_for_columns(grid, ncol)
     if land is None:
@@ -851,10 +871,6 @@ def _make_hydrostatic_microphysics(
             # byte-identical to the Andreae (2009) ``specified_nc_field``;
             # "arg" switches to Abdul-Razzak & Ghan (2000) modal activation
             # driven by the local (T, p) and a characteristic updraft.
-            from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E501
-                ActivationConfig,
-                activated_nc_field,
-            )
             _activation_cfg = getattr(
                 scheme_config, "activation", ActivationConfig())
             _aer_od = forcing.get("aerosol_od") if forcing is not None else None
@@ -1109,7 +1125,6 @@ def _make_hydrostatic_microphysics(
 def cam6_activation_columns(T_col, q_v_col, p_full_col, p_half_col):
     """``(pmid, pint, rpdel, zm)`` for CAM6 droplet activation, top-first: the
     heights are the hydrostatic ones the lane's turbulence (CLUBB) uses."""
-    from legoesm.atmosphere.physics._shared import compute_heights_from_sigma
     zm, _ = compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
     rpdel = 1.0 / (p_half_col[:, 1:] - p_half_col[:, :-1])
     return p_full_col, p_half_col, rpdel, zm
@@ -1119,10 +1134,6 @@ def cam6_activation_npccn(T_col, q_v_col, p_full_col, p_half_col, N_c_per_kg, q_
                           ast, phys_state, forcing, setup, dtmicro):
     """CAM6 ``microp_aero_run`` npccn [1/kg/s] from the prescribed aerosol in
     ``forcing["cam6_aerosol"]`` and the carried CLUBB / CLDO fields."""
-    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
-        aerosol_at_model_levels)
-    from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import (
-        cam6_microp_aero_npccn)
     aer = None if forcing is None else forcing.get("cam6_aerosol")
     if aer is None:
         raise ValueError(
@@ -1144,11 +1155,6 @@ def cam6_cirrus_naai(T_col, q_v_col, p_full_col, p_half_col, q_c, q_i, N_i, ast,
     """CAM6 activated ice number naai [1/kg] (microp_aero_run's wsubi and
     nucleate_ice_cam_calc) from ``forcing["cirrus_aerosol"]``, CLUBB's wp2 carry,
     the CAM chem tropopause and ``ast``."""
-    from legoesm.atmosphere.physics.clouds.cloud_fraction import cam_chem_tropopause_level
-    from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (
-        cirrus_aerosol_at_model_levels)
-    from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import (
-        cam6_naai, wsubi_from_wp2)
     aer = None if forcing is None else forcing.get("cirrus_aerosol")
     if aer is None:
         raise ValueError('cirrus_nucleation="cam6_liu_penner" but no '

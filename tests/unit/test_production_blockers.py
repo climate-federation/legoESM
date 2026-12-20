@@ -233,7 +233,7 @@ class TestCloudRadiationCoupling:
         import inspect
 
         ec = ExperimentConfig(radiation="rrtmgp", cloud_scheme="sundqvist")
-        rad_fn = _build_rrtmgp_radiation_fn(ec)
+        rad_fn, _ = _build_rrtmgp_radiation_fn(ec)
 
         # Check signature includes cloud parameters
         sig = inspect.signature(rad_fn)

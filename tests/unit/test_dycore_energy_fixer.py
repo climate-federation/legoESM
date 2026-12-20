@@ -707,3 +707,41 @@ def test_cut_face_copy_energy_is_returned_exactly(state_dtype):
     assert abs(W) > 0.0
     np.testing.assert_allclose(float(jnp.mean(dT)), want,
                                rtol=1e-10 if state_dtype == "float64" else 1e-5)
+
+
+@pytest.mark.parametrize("vertical_form", ["legacy", "as83"])
+def test_own_base_sponge_step_closes_energy_and_mass(mpas, monkeypatch, vertical_form):
+    """Own-base with background off returns the lost energy as heat (fp64)."""
+    import legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas as M
+    mesh, sigma, s0 = mpas
+    if vertical_form == "as83":
+        from legoesm.grids.vertical import standard_hybrid_levels
+        sigma = standard_hybrid_levels(NLEV)
+    cfg = M.MPASPrimitiveEquationConfig(
+        nu_del2=0.0, nu_del4=0.0, K_h=0.0,
+        sponge_del2_base=2.0e5,
+        sponge_del2_top_layers=2, sponge_del2_top_factor=8.0,
+        fix_mass=False, energy_fixer=True, vertical_form=vertical_form)
+    model = M.MPASPrimitiveEquationModel(mesh, sigma, cfg)
+    on = model.step(s0, DT)
+    e0 = _mpas_energy(s0, mesh, sigma)
+    rel_on = (_mpas_energy(on, mesh, sigma) - e0) / e0
+    assert abs(rel_on) < 1e-13, rel_on
+    g = jax.grad(lambda T: jnp.sum(model.step_pure(
+        s0._replace(T=s0.T.replace(data=T)), DT)[0].T.data))(s0.T.data)
+    assert np.all(np.isfinite(np.asarray(g))) and np.any(np.asarray(g) != 0.0)
+    # Isolate the same window with its heat return planted out. Different
+    # model instance gives a fresh JIT trace of the patched helper.
+    monkeypatch.setattr(M, "voronoi_energy_fixer_dT", lambda *a, **k: jnp.asarray(0.0))
+    off = M.MPASPrimitiveEquationModel(mesh, sigma, cfg).step(s0, DT)
+    rel_off = (_mpas_energy(off, mesh, sigma) - e0) / e0
+    assert abs(rel_off) > 1e-10, rel_off
+    dT = np.asarray(on.T.data - off.T.data)
+    assert np.ptp(dT) < 1e-12 and dT.flat[0] != 0.0
+    np.testing.assert_array_equal(on.u.data, off.u.data)
+    m0 = float(model.compute_mass(s0))
+    mass_residual = (float(model.compute_mass(on)) - m0) / m0
+    assert abs(mass_residual) < 1e-13, mass_residual
+    print(f"OWN_BASE_BUDGET form={vertical_form} E0_J={e0:.17g} "
+          f"unheated_relative={rel_off:.17g} closed_relative={rel_on:.17g} "
+          f"mass_relative={mass_residual:.17g} heat_K={dT.flat[0]:.17g}")

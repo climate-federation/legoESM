@@ -132,6 +132,8 @@ The stage 1 head `f25e5f7717` and this port compared byte-for-byte across
 
 ## Lane support
 
+Lanes that raise for icon_cloudice2mom (column views, compiled cube/lat-lon pipeline, hybrid spectral PE, ICON-NH, spectral LES) will be wired by the 2-moment SB stage S7, which builds one shared n_inact tracer-carry and continuity-w mechanism (Thompson precedent) for both schemes after #2968 lands (user 2-moment decision: continuity w, every lane). They raise until then.
+
 | Lane | Cloudice2mom |
 |---|---|
 | Hydrostatic MPAS column loop | Runs with native hybrid omega or Thompson sigma continuity |

@@ -62,6 +62,7 @@ if not _F32:
 import jax.numpy as jnp  # noqa: E402
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl  # noqa: E402
 from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
+    conserving_positive,
     LagrangianSDMSegmentDiagnostics,
     make_anelastic_reference,
     make_lagrangian_sdm_les_step,
@@ -483,7 +484,7 @@ def build(args, dtype):
 
     rho_sfc = float(ref.rho_c[0]); exn_sfc = float(ref.exner_c[0])
     th_flux = sfc0["shf"] / (rho_sfc * constants.c_pd * exn_sfc)
-    qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)
+    qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)  # latent-ok: deferred #2973
     forc = dict(ug=jnp.asarray(ug, dtype), vg=jnp.asarray(vg, dtype),
                 th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0)
     return g, st, ref, forc
@@ -550,6 +551,7 @@ def main():
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
                                      dt0 * args.micro_every)
     lw_tend = make_stevens_lw(g, ref, dtype)
+    rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
     # Subsidence w_ls = −D·z on θ and q_t (slots 0 + 1); upwind in z.
     # The case's SUBSIDENCE divergence, which is not the longwave's -- see
@@ -573,7 +575,7 @@ def main():
                                    ddz_up, spc, spf, tau_sp)
 
     exner_c = jnp.asarray(ref.exner_c, dtype)
-    thl_gamma = ((constants.L_v / constants.c_pd) / exner_c
+    thl_gamma = ((constants.L_v / constants.c_pd) / exner_c  # latent-ok: deferred #2973
                  if args.advect_thl_qt else None)
 
     def _thl_qt_means(th, tr):
@@ -603,13 +605,14 @@ def main():
         state = state._replace(theta=th, tracers=tr)
         if do_micro:
             dth, dtr, _pr = micro(state.theta, state.tracers)
-            trn = state.tracers + dt * args.micro_every * dtr
-            wat = trn[..., :6]
-            created = jnp.sum(jnp.clip(-wat, 0.0, None))
-            trn = jnp.concatenate([jnp.clip(wat, 0.0, None),
-                                   jnp.clip(trn[..., 6:], 0.0, None)], axis=-1)
+            # Column-conserving positivity (as BOMEX): a plain clip adds the
+            # negative water as a source with no sink (#2786). ``created`` is
+            # the rho*dz-weighted water the clip WOULD have added.
+            trn, created, theta = conserving_positive(
+                state.tracers + dt * args.micro_every * dtr, rho_c, g.dz,
+                theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c)
             state = state._replace(
-                theta=state.theta + dt * args.micro_every * dth, tracers=trn)
+                theta=theta, tracers=trn)
         else:
             created = jnp.asarray(0.0, state.theta.dtype)
         rc = (dt / tau_sp) * spc
@@ -708,7 +711,7 @@ def main():
             print(f"{i:7d} {t/3600.0:5.2f}h max|w|={mw:5.2f} "
                   f"cc={d['cloud_cover']:.2f} LWP={d['lwp']:6.1f} g/m² "
                   f"zi={d['zi']:5.0f} m u*={float(us):.3f} "
-                  f"clip_q={created_tot:.2e}", flush=True)
+                  f"clip_would_add_sum_kg_m2={created_tot:.2e}", flush=True)
             if t >= t_cavg0:
                 cc_sum += float(d["cloud_cover"]); lwp_sum += float(d["lwp"])
                 n_cavg += 1
@@ -902,7 +905,7 @@ def _initialize_sdm_cloud(args, dtype, g, st, ref):
     tr = tr.at[..., 0].add(-dq)
     st = st._replace(
         tracers=tr,
-        theta=st.theta + (constants.L_v / constants.c_pd) * dq / ref.exner_c)
+        theta=st.theta + (constants.L_v / constants.c_pd) * dq / ref.exner_c)  # latent-ok: deferred #2973
     del dry_r, q_c0, q_r0, qc0_bulk
 
     return st, sdm, sdm_cfg

@@ -2248,7 +2248,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "framework, not ported: process-global initialization and reference count"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
@@ -2257,79 +2258,88 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "framework, not ported: process-global cleanup and reference count"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 149,
     "name": "vdiff_down",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "TTE column portion; explicit surface inputs and transcribed grid-free oracle glue; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 757,
     "name": "vdiff_surface_flux",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 784,
     "name": "vdiff_mixed_time_value",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 799,
     "name": "vdiff_new_time_value",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 831,
     "name": "vdiff_get_richtmyer_coeff_momentum",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 906,
     "name": "vdiff_update_boundary",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 1019,
     "name": "vdiff_get_tke",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 1072,
     "name": "vdiff_up",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
@@ -2338,7 +2348,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "framework, not ported: allocates solver index tables; the port uses static indices"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
@@ -2347,70 +2358,78 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "framework, not ported: deallocates solver index tables"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 1320,
     "name": "matrix_setup_elim",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 1698,
     "name": "rhs_setup",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 1957,
     "name": "rhs_elim",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 2061,
     "name": "matrix_to_richtmyer_coeff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 2235,
     "name": "rhs_bksub",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
     "line": 2265,
     "name": "vdiff_tendencies",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "TTE path; roughness and KE heating included; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
     "line": 64,
     "name": "atm_exchange_coeff",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "CPU AES spline and default NWP Tetens TTE closure; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
@@ -2419,7 +2438,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
@@ -2428,7 +2448,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "framework, not ported: lookup-table failure reporting and process abort"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2437,7 +2458,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "deferred: column part reuses TMX helpers (PR #2964), horizontal/surface parts not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2446,7 +2468,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "horizontal operators; horizontal shear/deformation comes from the dycore via ONE shared helper (feat/icon-physics-turbdiff) (user decision)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2455,7 +2478,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "deferred: column part reuses TMX helpers (PR #2964), horizontal/surface parts not ported"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2464,7 +2488,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "horizontal operators; horizontal shear/deformation comes from the dycore via ONE shared helper (feat/icon-physics-turbdiff) (user decision)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2473,7 +2498,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2482,7 +2508,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2491,7 +2518,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2500,7 +2528,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
    },
    {
     "file": "src/atm_phy_schemes/mo_vdftofdc.f90",
@@ -2509,7 +2538,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "no caller in ICON 2026.10; IFS twin turbulence/ifs_vdf.ifs_tofd_coefficient (differs: alpha=27 fixed, *RVDIFTS*PTMST)"
    }
   ],
   "nwp_tiedtke_bechtold": [
@@ -2517,10 +2547,11 @@
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
     "line": 53,
     "name": "cuascn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuascn.py; call 1 on oracle CUMASTRN inputs (trace job 11790727) 288/288 bitwise; LLO3 block always entered (ICON GPU semantics, vote V1), mutant cuascn_detr CAUGHT; call 2 (lmfit) not executed at default, UNCOVERED; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json; KNOWN DIFFERENCE: smooth detrainment max ends 3 marginal clouds per arm (W1)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
@@ -2529,7 +2560,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "call site commented out in ICON 2026.10 (dead), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
@@ -2538,7 +2570,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "call site commented out in ICON 2026.10 (dead), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
@@ -2547,7 +2580,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "call site commented out in ICON 2026.10 (dead), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cucalclfd.f90",
@@ -2580,46 +2614,51 @@
     "file": "src/atm_phy_schemes/mo_cudescn.f90",
     "line": 47,
     "name": "cudlfsn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cudescn.py; with CUDDRAFN 228/228 bitwise on oracle CUMASTRN inputs, mutant cuddrafn_entr CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cudescn.f90",
     "line": 396,
     "name": "cuddrafn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cudescn.py; 228/228 bitwise (with CUDLFSN) on oracle CUMASTRN inputs; PDMFDE (never read by CUMASTRN, stale in no-downdraught columns) not returned; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
     "line": 72,
     "name": "cuflxn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py; 228/228 port arrays bitwise on oracle CUMASTRN inputs (PSNDE not returned, zero at default), mutant cuflxn_wetb CAUGHT; lmfdsnow/lconv_cdnc_interp raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
     "line": 579,
     "name": "cudtdqn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py; with CUDUDV+CUBIDIAG 60/60 bitwise on oracle CUMASTRN inputs, mutant cutend_rmfsol CAUGHT; no traced-value switch, implicit-solve level masks structural (vote R2)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
     "line": 1015,
     "name": "cududv",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py; 60/60 bitwise (with CUDTDQN+CUBIDIAG) on oracle CUMASTRN inputs; no traced-value switch, implicit-solve level masks structural (vote R2)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2628,16 +2667,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "runs only with ART/ComIn convective tracers (ktrac>0); out of the default path, not ported (D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
     "line": 1780,
     "name": "cubidiag",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py::_cubidiag; 60/60 bitwise via CUDTDQN/CUDUDV; no traced-value switch, implicit-solve level masks structural (vote R2)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2646,7 +2687,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "MS-GWaM only (out of scope), not ported (D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2655,7 +2697,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2664,106 +2707,118 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 146,
     "name": "foeewl",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeeliq unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); no switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 153,
     "name": "foeewi",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeeice unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); no switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 190,
     "name": "foealfa",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "reused _ifs_thermo.foealfa unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 204,
     "name": "foeewm",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "reused _ifs_thermo.foeewm unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 213,
     "name": "foedem",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "reused _ifs_thermo.foedem unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 221,
     "name": "foeldcpm",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "reused _ifs_thermo.foeldcpm unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 258,
     "name": "foealfcu",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foealfcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 272,
     "name": "foeewmcu",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeewmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 285,
     "name": "foedemcu",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foedemcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 293,
     "name": "foeldcpmcu",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeldcpmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 301,
     "name": "foelhmcu",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foelhmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2772,7 +2827,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2781,7 +2837,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2790,7 +2847,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2799,7 +2857,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2808,34 +2867,38 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuinit.f90",
     "line": 49,
     "name": "cuinin",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuinit.f90",
     "line": 323,
     "name": "cubasen",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; non-default itype_parcel_ascent/lgrayzone/lvv_shallow_deep raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
    },
    {
     "file": "src/atm_phy_schemes/mo_cumaster.f90",
     "line": 70,
     "name": "cumastrn",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cumastrn.py; chained end to end 408/408 defined outputs bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 240/408, max rel 1.0e-12 (known difference); non-default static switches raise; glue RULE 5 smooth form (hard_switches=False): per-column gap <= 3.01e-10, whole-scheme gradients finite 12/12; glue + callees smooth (hard_switches=False): whole-scheme gradients finite 12/12, nonzero 12/12; opt-in BechtoldConfig.ifs_variant=icon via convection/_icon_faithful.py; setup derivations tested against standalone Fortran (132/132 bitwise), see tiedtke_bechtold/RULES.md W5-W21; Task B wires latitude, global static mountain mask and carried liquid/ice into the unified pipeline and hydrostatic/MPAS bridge; opt-in Morrison deck config/amip/amip_icon_tb.yaml; host neighbour stencils differ from ICON triangles (tiedtke_bechtold/RULES.md)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2844,7 +2907,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2853,7 +2917,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2862,7 +2927,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2871,7 +2937,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2880,7 +2947,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2889,7 +2957,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2898,7 +2967,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2907,7 +2977,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2916,7 +2987,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2925,7 +2997,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2934,7 +3007,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2943,7 +3017,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2952,7 +3027,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2961,7 +3037,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2970,7 +3047,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2979,7 +3057,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2988,7 +3067,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -2997,7 +3077,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3006,7 +3087,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3015,7 +3097,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3024,7 +3107,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3033,7 +3117,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3042,7 +3127,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3051,7 +3137,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3060,7 +3147,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3069,7 +3157,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3078,7 +3167,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3087,7 +3177,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3096,7 +3187,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3105,7 +3197,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3114,34 +3207,38 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
     "line": 795,
     "name": "sucst",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "constants: _ifs_thermo.icon_thermo() (arm N) / lego_thermo() (arm L), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); setup routine, nothing to differentiate"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
     "line": 1063,
     "name": "sucumf",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "convection/_icon_cumastrn.py::icon_sucumf, default path only (non-default flags raise, vote U3); 12/12 fixture files bitwise vs oracle state, mutant sucumf_zres CAUGHT; static tuning in Python floats; shared KCON1/2 search also accepts traced per-step full-level column pressure at the ICON seam (W9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
     "line": 1522,
     "name": "su_yoethf",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "constants: _ifs_thermo.icon_thermo() (arm N) / lego_thermo() (arm L), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); setup routine, nothing to differentiate"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3150,7 +3247,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3159,7 +3257,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3168,7 +3267,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3177,7 +3277,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3186,7 +3287,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3195,7 +3297,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3204,7 +3307,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3213,7 +3317,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3222,7 +3327,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3231,25 +3337,28 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_adjust.f90",
     "line": 58,
     "name": "satur",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_ifs_thermo.icon_satur_qsat (KFLAG 1, LPHYLIN F; zcor from q, unlike OpenIFS), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); 0.5 cap hard (vote D8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_adjust.f90",
     "line": 219,
     "name": "cuadjtq",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KCALL 1/2/3 reused _ifs_thermo.cuadjtq unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth forms via sm; KCALL 0/4/5 and LPHYLIN branches unreachable (lphylin F), not ported (D9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_adjust.f90",
@@ -3258,7 +3367,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "called only with lphylin=.TRUE. (ICON sets .FALSE.), not ported (vote D9)"
    }
   ],
   "nwp_sso_lott_miller": [
@@ -4731,68 +4841,68 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); reused: load_cariolle_coefficients; loader tested, ICON netCDF setup not matched"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 95,
     "name": "read_fill_array",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; padding bitwise at 0 ULP, in-memory oracle"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 118,
     "name": "lcariolle_init_o3",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only initialization"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 184,
     "name": "lcariolle_pres_intp_li",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, gradient between knots"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 249,
     "name": "lcariolle_lat_intp_li",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only uniform latitude"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 293,
     "name": "lcariolle_do3dt",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; hard limit bitwise at 0 ULP, default C1 gap and gradients tested"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 491,
     "name": "lcariolle_o3_column",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP in both accumulation directions"
    }
   ]
  }

@@ -60,7 +60,7 @@ def _forcing(shape: tuple[int, ...]) -> AtmToSurface:
 
 
 def _assert_response_ok(resp, shape: tuple[int, ...]) -> None:
-    """Every coupler-facing TileResponse channel is finite and full-field.
+    """Every present coupler-facing TileResponse channel is finite and full-field.
 
     TileResponse is a per-tile *spatial* response: ``blend_tiles`` and the
     accumulator consume every channel as a per-cell array, so each must carry
@@ -70,6 +70,9 @@ def _assert_response_ok(resp, shape: tuple[int, ...]) -> None:
     — so scalars are rejected here, not only the two heat fluxes checked.
     """
     for name, val in resp._asdict().items():
+        if val is None:
+            assert resp._field_defaults[name] is None, name
+            continue
         arr = jnp.asarray(val)
         assert jnp.all(jnp.isfinite(arr)), f"TileResponse.{name} not finite"
         assert arr.shape == shape, (

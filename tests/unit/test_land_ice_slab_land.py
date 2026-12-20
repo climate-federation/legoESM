@@ -121,6 +121,9 @@ class Test1a_SmokeSlab:
         # TileResponse fields
         for name in TileResponse._fields:
             arr = getattr(response, name)
+            if arr is None:
+                assert name in {"ice_concentration_thermo", "ice_concentration_precip", "lhflx_exchange"}
+                continue
             assert jnp.all(jnp.isfinite(arr)), f"TileResponse.{name} has non-finite values"
 
     def test_T_soil_bounded(self):
@@ -311,9 +314,10 @@ class Test1f_StefanBoltzmann:
         forcing = make_forcing()
         new_state, resp, _ = step_land(state, forcing, CONFIG, U_min=1.0, dt=DT)
 
-        T_sfc = new_state.T_soil.data
-        eps = CONFIG.emissivity_land
-        lw_emit = eps * constants.sigma_sb * T_sfc ** 4
+        # The two-leaf canopy emits at the radiometric temperature.
+        assert resp.T_rad is not None
+        eps = resp.emissivity
+        lw_emit = eps * constants.sigma_sb * resp.T_rad ** 4
         lw_reflect = (1.0 - eps) * forcing.lw_down
         expected_lw_up = lw_emit + lw_reflect
 

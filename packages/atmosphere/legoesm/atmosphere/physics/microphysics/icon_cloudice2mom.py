@@ -42,7 +42,7 @@ from legoesm.atmosphere.physics.microphysics.icon_graupel import (
 )
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS, and_, fmin, fmax, if_, min_tie_first, nonzero, not_, or_,
-    sat_pressure, switch_widths,
+    switch_widths, tetens_vapor_pressure,
 )
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState, MicrophysicsOutput
 
@@ -397,8 +397,8 @@ def _level(c, opts, sw, carry, x):
     zvzin = w(first_ice, local_ice * _NUMBER_VELOCITY_RATIO, carry["zvzin"])
     zvzr = w(last, sw.max(zvzr, c["v_sedi_rain_min"]), zvzr)
     zvzs = w(last, sw.max(zvzs, c["v_sedi_snow_min"]), zvzs)
-    zpsati = sat_pressure(_exp, c["c1es"], c["c3ies"], c["c4ies"], t0, tg)
-    zpsatw = sat_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], t0, tg)
+    zpsati = tetens_vapor_pressure(_exp, c["c1es"], c["c3ies"], c["c4ies"], t0, tg)
+    zpsatw = tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], t0, tg)
     inv_rvt = 1.0 / (rhog * c["r_v"] * tg)
     zqvsi, zqvsw = zpsati * inv_rvt, zpsatw * inv_rvt
     zssi = rhog * qvg * c["r_v"] * tg / zpsati
