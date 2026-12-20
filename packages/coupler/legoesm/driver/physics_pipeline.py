@@ -5156,6 +5156,7 @@ def _resolve_microphysics(config):
     )
     micro_config = apply_microphysics_experiment_flags(
         micro_config, scheme,
+        kessler_variant=getattr(config, "kessler_variant", "escomp"),
         hard_sat_adjust_threshold=_hs_thr,
         hard_sat_max_heating_K=_hs_cap,
         homogeneous_ice_nucleation=_hom_nuc,

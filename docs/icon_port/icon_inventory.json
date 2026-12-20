@@ -136,10 +136,11 @@
     "file": "src/physics_granules/microphys_1mom/gscp_kessler.f90",
     "line": 81,
     "name": "kessler",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers."
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
@@ -273,10 +274,11 @@
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
     "line": 395,
     "name": "kessler_run",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers."
    },
    {
     "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",

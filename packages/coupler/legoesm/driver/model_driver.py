@@ -1170,6 +1170,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
             "the MPAS / FV3-duo column or lat-lon / cube lane, or drop it.")
     leaf = apply_microphysics_experiment_flags(
         leaf, cfg.microphysics,
+        kessler_variant=cfg.kessler_variant,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -14061,6 +14062,7 @@ class ModelDriver:
             _micro_cfg = _micro_cfg._replace(**{
                 cfg.microphysics: apply_microphysics_experiment_flags(
                     _msub, cfg.microphysics,
+                    kessler_variant=cfg.kessler_variant,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(

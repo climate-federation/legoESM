@@ -133,13 +133,10 @@ HARD_SAT_GUARD_EXEMPT = {
         "resolved spectrum and break the WRF FSBM-2 oracle match."
     ),
     "kessler": (
-        "Kessler is the faithful port of ESCOMP atmos_phys0_31_000 "
-        "kessler_run (user decision 2026-10-19: the scheme named Kessler must "
-        "BE the oracle). The oracle has no hard-adjustment guard: its own "
-        "Durran-Klemp (1983) adjustment max(prod, -q_c) removes the full "
-        "linearised supersaturation in every CFL subcycle. KesslerConfig keeps "
-        "the three guard fields only so an old deck fails loudly: "
-        "kessler.py::_require_oracle_defaults raises on any non-default value."
+        "Kessler offers ESCOMP kessler_run (default) and ICON 2026.10 "
+        "kessler_run (variant='icon'). ESCOMP does saturation adjustment inside "
+        "its CFL subcycles. The ICON variant wraps the rain kernel in the "
+        "repository GSAM saturation adjustment."
     ),
     "ifs_cloudsc": (
         "Faithful OpenIFS 49r1 CLOUDSC port (oracle-matched, numerics "
@@ -213,6 +210,16 @@ __param_spec__ = {
     "KesslerConfig": {
         "scheme_key": "atm.micro.KesslerConfig",
         "excluded": {
+            "tune_mu_rain": "ICON tuning namelist; static coefficient initialization",
+            "tune_rain_n0_factor": "ICON tuning namelist; static coefficient initialization",
+            "qc0": "ICON driver input, unused by the reachable iautocon=1 arm",
+            "presence_width": "RULE 5 smoothing width (numerics)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics)",
+            "gsam_satadj_excess_sharpness": "GSAM smoothing sharpness (numerics)",
+            "gsam_satadj_qc_floor_sharpness": "GSAM smoothing sharpness (numerics)",
+            "gsam_satadj_p_min_width_pa": "GSAM smoothing width (numerics)",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "evaporation_coeff": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
             "rain_fall_speed": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
@@ -497,6 +504,22 @@ class KesslerConfig(NamedTuple):
     # spacing, which reports 1.4-33 % more surface rain than leaves the
     # column (fixture columns).  Static.
     conserving_sedimentation: bool = True
+
+    # ICON variant only. Defaults match the ICON one-moment ports.
+    variant: str = "escomp"
+    tune_mu_rain: float = 0.0
+    tune_rain_n0_factor: float = 1.0
+    itype_satpres: int = 1
+    qc0: float = 0.0
+    l_cv: bool = False
+    ldass_lhn: bool = False
+    presence_width: float = 1.0e-9
+    limiter_rel_width: float = 0.01
+    positive_part_rel_width: float = 0.01
+    comparison_rel_width: float = 0.01
+    gsam_satadj_excess_sharpness: float = 1.0e4
+    gsam_satadj_qc_floor_sharpness: float = 1.0e4
+    gsam_satadj_p_min_width_pa: float = 100.0
 
 
 class SundqvistConfig(NamedTuple):
@@ -1468,6 +1491,7 @@ def apply_microphysics_experiment_flags(
     scheme_config,
     scheme: str,
     *,
+    kessler_variant: str = "escomp",
     nc_from_aerosol: bool = False,
     subgrid_autoconversion: bool = False,
     hard_saturation_adjustment: bool = False,
@@ -1525,6 +1549,10 @@ def apply_microphysics_experiment_flags(
         unchanged when all switches are False).
     """
     fields = getattr(scheme_config, "_fields", ())
+    if kessler_variant != "escomp":
+        if scheme != "kessler":
+            raise ValueError("The Kessler variant requires microphysics='kessler'")
+        scheme_config = scheme_config._replace(variant=kessler_variant)
     if nc_from_aerosol:
         if "nc_from_aerosol" not in fields:
             raise ValueError(

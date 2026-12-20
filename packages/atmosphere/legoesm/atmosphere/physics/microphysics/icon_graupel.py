@@ -409,7 +409,7 @@ def icon_1mom_coefficients(config, *, igscp: int, include_getters: bool = True) 
     if config.itype_satpres not in _SATPRES:
         raise ValueError(f"Unknown itype_satpres {config.itype_satpres!r} for ICON NWP microphysics "
                          "(1 for DWD or 2 for IFS)")
-    if igscp not in (1, 2, 3):
+    if igscp not in (1, 2, 3, 9):
         raise ValueError(f"Unknown ICON one-moment coefficient scheme {igscp!r}")
     variable_rain = igscp == 2 and config.lvariable_rain_n0
     exp, log, pw, gam = _LIBM.exp, _LIBM.log, _LIBM.pow, _LIBM.tgamma
@@ -659,13 +659,20 @@ def icon_warm_rain(exp, sw, c, qcg, qrg, qnc, sb):
         ztau_c = sw.max(sw.min(1.0 - qcg / jnp.where(ok, qcr, 1.0), c["tau_max"]), c["tau_min"])
         ztau = jnp.where(ok, ztau_c, _fmax(c["tau_max"], c["tau_min"]))
     hlp = exp(c["zkphi2"] * _log(ztau))
-    zphi = c["zkphi1"] * hlp * _powi3(1.0 - hlp)
-    omt = 1.0 - ztau
     # D28: a zero droplet number only where autoconversion is gated off -> 1 (forward identical)
     qnc = sw.safe(qnc, (qnc > 0.0) | _on(sb))
-    scau = c["zconst"] * qcg * qcg * qcg * qcg / (qnc * qnc) * (1.0 + zphi / (omt * omt))
-    scac = c["zkcac"] * qcg * qrg * _powi4(ztau / (ztau + c["zkphi3"]))
+    au, ac = icon_sb_enhancement(c, ztau, hlp)
+    scau = c["zconst"] * qcg * qcg * qcg * qcg / (qnc * qnc) * au
+    scac = c["zkcac"] * qcg * qrg * ac
     return w(sb, scau, zero), w(sb, scac, zero)
+
+
+def icon_sb_enhancement(c, tau, tau_power):
+    """Seifert–Beheng rain-fraction enhancement factors for the 1mom kernels."""
+    phi = c["zkphi1"] * tau_power * _powi3(1.0 - tau_power)
+    cloud_fraction = 1.0 - tau
+    return (1.0 + phi / (cloud_fraction * cloud_fraction),
+            _powi4(tau / (tau + c["zkphi3"])))
 
 
 def icon_crystal_mass(sw, c, rhog, qig, znin):
@@ -1111,11 +1118,16 @@ def icon_1mom_update(f, out, cs, ks, c, sw, ldass_lhn, ldiag_ttend, ldiag_qtend,
     upd["qrsflux"] = f.qrsflux.at[cs, ks].set(out["qrsflux"]) if ldass_lhn else f.qrsflux
     for k, g in surface:
         upd[g] = getattr(f, g).at[cs].set(out[k][:, -1])
-    zdtr = c["zdtr"]
+    return icon_1mom_tendencies(f, upd, cs, ks, c["zdtr"], sw, ldiag_ttend, ldiag_qtend,
+                                ("qv", "qc", "qi", "qr", "qs"))
+
+
+def icon_1mom_tendencies(f, upd, cs, ks, zdtr, sw, ldiag_ttend, ldiag_qtend, moisture):
+    """Write the requested ICON pseudo-tendencies to their diagnostic subdomain."""
     if ldiag_ttend:
         upd["ddt_tend_t"] = f.ddt_tend_t.at[cs, ks].set((upd["t"][cs, ks] - f.t[cs, ks]) * zdtr)
     if ldiag_qtend:
-        for q in ("qv", "qc", "qi", "qr", "qs"):
+        for q in moisture:
             qin = getattr(f, q)[cs, ks]
             lo, dq = -qin * zdtr, (upd[q][cs, ks] - qin) * zdtr
             # dq >= lo always (q_out >= 0, rounding monotone): differentiable mode puts dq

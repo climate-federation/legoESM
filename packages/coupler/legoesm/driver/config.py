@@ -2580,6 +2580,8 @@ class ExperimentConfig(NamedTuple):
     cfc11_pptv: float = 220.0
     cfc12_pptv: float = 500.0
 
+    kessler_variant: str = "escomp"  # escomp, icon
+
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
 
@@ -3854,6 +3856,10 @@ class ExperimentConfig(NamedTuple):
                 f"microphysics must be one of {VALID_MICROPHYSICS}, "
                 f"got {self.microphysics!r}"
             )
+        if self.kessler_variant not in ("escomp", "icon"):
+            errors.append(f"kessler_variant must be 'escomp' or 'icon', got {self.kessler_variant!r}")
+        if self.kessler_variant == "icon" and self.microphysics != "kessler":
+            errors.append("kessler_variant='icon' requires microphysics='kessler'")
         # Physics-scheme membership (mirror the integration.py factory sets so
         # a typo fails here, not only at JIT-compile inside integration.py).
         _valid_convection = VALID_CONVECTION_SCHEMES

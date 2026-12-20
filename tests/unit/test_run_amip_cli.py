@@ -7135,3 +7135,42 @@ def test_minor_halogen_flags_reach_rrtmgp():
     assert rad([]) == (240.0, 75.0, 85.0, 220.0, 500.0)
     assert rad(["--hcfc22-pptv", "0", "--ccl4-pptv", "0.025", "--cf4-pptv", "34.05",
                 "--cfc11-pptv", "1.5", "--cfc12-pptv", "3"]) == (0.0, 0.025, 34.05, 1.5, 3.0)
+
+
+def test_icon_kessler_deck_and_cli():
+    from legoesm.driver.physics_pipeline import _resolve_microphysics
+    from legoesm.driver.model_driver import _spectral_micro_config
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    from scripts.run.run_amip import _resolve_land_model
+
+    parser = build_arg_parser()
+    assert parser.get_default("kessler_variant") == "escomp"
+    argv = ["--dataset", "analytical", "--microphysics", "kessler",
+            "--kessler-variant", "icon", "--grid-type", "mpas", "--discretization", "mpas"]
+    by_cli = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser, argv))
+    by_cli.validate_strict()
+    assert (by_cli.microphysics, by_cli.kessler_variant) == ("kessler", "icon")
+    assert _spectral_micro_config(by_cli).kessler.variant == "icon"
+
+    root = _repo_root() / "config" / "icon_port"
+    rows = load_yaml_config(str(root / "amip_icon_kessler.yaml"), parser)
+    stage1 = load_yaml_config(str(root / "amip_icon_cloudice.yaml"), parser)
+    assert rows == dict(stage1, microphysics="kessler", kessler_variant="icon")
+    parser.set_defaults(**rows, _config_keys=frozenset(rows))
+    argv = _AMIP_DUMMY_PATHS + ["--clm-surfdata-path", "/dummy/surfdata.nc",
+                               "--land-mask-file", "/dummy/lsm.nc"]
+    args = parser.parse_args(argv)
+    _resolve_land_model(args, parser, argv)
+    by_deck = build_config_from_args(_postprocess_args(args, parser, argv))
+    by_deck.validate_strict()
+    kernel, cfg = _resolve_microphysics(by_deck)
+    assert by_deck.microphysics == "kessler"
+    assert cfg.variant == "icon"
+    assert kernel.__name__ == "kessler_microphysics"
+
+    argv += ["--kessler-variant", "escomp"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser, argv))
+    assert _resolve_microphysics(cfg)[1].variant == "escomp"
+
+    with pytest.raises(ValueError, match="requires microphysics='kessler'"):
+        by_deck._replace(microphysics="sundqvist").validate_strict()
