@@ -148,6 +148,9 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/tracer_transport_mpas.py", "tracer_advection_tendency"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/shared/tracer_transport.py", "tracer_tendencies"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/spectral_pe.py", "spectral_pe_tendencies"),
+        # The Cariolle factory must reject unknown IFS/ICON variants.
+        ("packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_cariolle.py",
+         "make_cariolle_physics"),
         # RRTMGP gas-table set: an unknown name must raise, never fall back
         # to the reduced tables.
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",

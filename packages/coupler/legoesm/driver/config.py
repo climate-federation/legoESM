@@ -2017,6 +2017,7 @@ class ExperimentConfig(NamedTuple):
     # OpenIFS 49r1 Cariolle ozone chemistry on an advected o3_ifs tracer
     # (tracer only: radiation keeps its own ozone; user 2026-11-10).
     ifs_ozone_chem: bool = False
+    ozone_chem_variant: str = "ifs"  # ifs | icon
     # IFS Kessler sub-cloud rain evaporation (cuflxn.F90:436-475).  Default
     # ON (2026-07-16, validated: codex x3 + gray-RCE A/B + C24 AMIP A/B);
     # mirrors BechtoldConfig.use_ifs_subcloud_evap (fallbacks match).
@@ -2879,6 +2880,10 @@ class ExperimentConfig(NamedTuple):
             if self.ifs_methox:
                 errors.append(
                     "ifs_methox runs only on the MPAS column lane")
+        if self.ozone_chem_variant not in ("ifs", "icon"):
+            errors.append(f"Unknown ozone_chem_variant {self.ozone_chem_variant!r}")
+        if self.ozone_chem_variant == "icon" and not self.ifs_ozone_chem:
+            errors.append("ozone_chem_variant=icon requires ifs_ozone_chem")
         if self.ifs_ozone_chem and (not self.column_loop_lane
                                     or bool(self.dycore.column_lane)):
             errors.append(
@@ -6651,6 +6656,7 @@ class ExperimentConfig(NamedTuple):
             tofd=TOFDParameters(**(getattr(amip_cfg, 'tofd', None) or {})),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
+            ozone_chem_variant=getattr(amip_cfg, 'ozone_chem_variant', 'ifs'),
             bechtold_use_ifs_subcloud_evap=getattr(
                 amip_cfg, 'bechtold_use_ifs_subcloud_evap', True),
             bechtold_use_ifs_inplume_precip=getattr(
@@ -6859,6 +6865,7 @@ class ExperimentConfig(NamedTuple):
             tofd=self.tofd._asdict(),
             ifs_methox=self.ifs_methox,
             ifs_ozone_chem=self.ifs_ozone_chem,
+            ozone_chem_variant=self.ozone_chem_variant,
             bechtold_use_ifs_subcloud_evap=self.bechtold_use_ifs_subcloud_evap,
             bechtold_use_ifs_inplume_precip=self.bechtold_use_ifs_inplume_precip,
             bechtold_dx_m=self.bechtold_dx_m,

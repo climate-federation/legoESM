@@ -7392,3 +7392,15 @@ def test_amip_main_requires_explicit_initial_state(monkeypatch, tmp_path, capsys
         with pytest.raises(RuntimeError, match="IC selected before setup"):
             run_amip.main(explicit)
         assert selected.pop() == want
+
+
+def test_ozone_chem_variant_round_trips():
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    for variant in ("ifs", "icon"):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+            "--dataset", "analytical", "--ifs-ozone-chem", "--ozone-chem-variant", variant,
+        ]), parser))
+        assert cfg.ozone_chem_variant == variant
+        parsed = ExperimentConfig.from_amip_config(cfg.to_amip_config())
+        assert parsed.ozone_chem_variant == variant and parsed.ifs_ozone_chem

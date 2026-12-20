@@ -4714,68 +4714,68 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); reused: load_cariolle_coefficients; loader tested, ICON netCDF setup not matched"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 95,
     "name": "read_fill_array",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; padding bitwise at 0 ULP, in-memory oracle"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 118,
     "name": "lcariolle_init_o3",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only initialization"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 184,
     "name": "lcariolle_pres_intp_li",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, gradient between knots"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 249,
     "name": "lcariolle_lat_intp_li",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only uniform latitude"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 293,
     "name": "lcariolle_do3dt",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; hard limit bitwise at 0 ULP, default C1 gap and gradients tested"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 491,
     "name": "lcariolle_o3_column",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "dropped by user 2026-12-17; repo IFS Cariolle is used"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP in both accumulation directions"
    }
   ]
  }

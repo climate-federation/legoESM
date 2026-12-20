@@ -1977,6 +1977,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "advected o3_ifs tracer (not fed to radiation). "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.ifs_ozone_chem}.")
+    parser.add_argument("--ozone-chem-variant", choices=("ifs", "icon"),
+                        default=_EXPERIMENT_DEFAULTS.ozone_chem_variant,
+                        help="Cariolle variant for --ifs-ozone-chem.")
     parser.add_argument("--bechtold-use-ifs-subcloud-evap",
                         dest="bechtold_use_ifs_subcloud_evap",
                         action=argparse.BooleanOptionalAction,
@@ -4109,6 +4112,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_use_ifs_ascent=args.bechtold_use_ifs_ascent,
         ifs_methox=args.ifs_methox,
         ifs_ozone_chem=args.ifs_ozone_chem,
+        ozone_chem_variant=args.ozone_chem_variant,
         bechtold_use_ifs_subcloud_evap=args.bechtold_use_ifs_subcloud_evap,
         bechtold_use_ifs_inplume_precip=args.bechtold_use_ifs_inplume_precip,
         bechtold_dx_m=args.bechtold_dx_m,
