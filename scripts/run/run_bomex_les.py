@@ -59,6 +59,7 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
+    SeifertBehengConfig,
     MorrisonConfig,
     KesslerConfig,
 )
@@ -131,6 +132,8 @@ def parse_args():
     p.add_argument("--dt-max", type=float, default=2.0)
     p.add_argument("--max-wind", type=float, default=12.0)
     p.add_argument("--f32", action="store_true")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison",
                    help="any MicrophysicsConfig scheme (swappable; morrison "
@@ -741,6 +744,8 @@ def main():
     args = parse_args()
     if args.kessler_variant != "escomp" and args.microphysics != "kessler":
         raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
     if args.lagrangian_sdm and (args.kessler_variant == "icon" or args.microphysics in
                                ("icon_cloudice", "icon_cloudice2mom")):
         raise ValueError("--lagrangian-sdm replaces the Eulerian ICON microphysics selection.")
@@ -769,7 +774,9 @@ def main():
             column_do_coalescence=True, column_n_sd=64, column_seed=0))
     else:
         micro_cfg = MicrophysicsConfig(
-            scheme=args.microphysics, kessler=KesslerConfig(variant=args.kessler_variant))
+            scheme=args.microphysics,
+            kessler=KesslerConfig(variant=args.kessler_variant),
+            seifert_beheng=SeifertBehengConfig(variant=args.seifert_beheng_variant))
     dt0 = (select_dt(g.dx, max_wind_safe=args.max_wind, cfl_safe=args.cfl,
                      dt_cap=args.dt_max) if args.adaptive_dt
            else float(args.dt))

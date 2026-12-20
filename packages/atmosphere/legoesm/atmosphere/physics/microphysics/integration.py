@@ -158,6 +158,8 @@ def _get_microphysics_fn(config: MicrophysicsConfig):
     elif config.scheme == "sundqvist":
         return "sundqvist", sundqvist_microphysics, config.sundqvist
     elif config.scheme == "seifert_beheng":
+        if config.seifert_beheng.variant not in ("gsam_m2005", "icon_2mom"):
+            raise ValueError(f"Unknown Seifert-Beheng variant: {config.seifert_beheng.variant!r}")
         return "seifert_beheng", seifert_beheng_microphysics, config.seifert_beheng
     elif config.scheme == "morrison":
         return "morrison", morrison_microphysics, config.morrison

@@ -110,6 +110,8 @@ def _resolved_era5_zarr(args):
 
 def build_latlon_config(args):
     """Build an ExperimentConfig for a lat-lon C-grid AMIP run."""
+    if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
     ra = _load_run_amip()
     # MPAS reuses this whole driver: the trainers (train_physics_params /
     # train_neural_gcm) take ``model`` and ``grid`` as ARGUMENTS and never
@@ -162,6 +164,7 @@ def build_latlon_config(args):
         "--convection", args.convection,
         "--turbulence", args.turbulence,
         "--microphysics", args.microphysics,
+        "--seifert-beheng-variant", args.seifert_beheng_variant,
         # Pinned kk2000: an unset law resolves to kk2000_cam6 under mg (needs CLUBB relvar).
         *(["--morrison-warm-rain-scheme", "kk2000"]
           if args.microphysics == "morrison" else []),
@@ -684,6 +687,8 @@ def build_parser():
     # would be inert here).  Applied to the CLASSICAL physics variant; the
     # NN-replacement variants subsume these into the learned tendencies.
     p.add_argument("--microphysics", default="kessler")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
     p.add_argument("--clouds", default="xu_randall")
     p.add_argument("--gravity-wave-drag", default="hines")
     p.add_argument("--allow-unfilled-families", action="store_true",

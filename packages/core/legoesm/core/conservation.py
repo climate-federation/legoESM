@@ -100,8 +100,8 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
 #: parallel one importing an atmosphere module broke the "legoesm-core member
 #: imports nothing above it" contract.
 BORROW_ELIGIBLE_TRACERS = frozenset(
-    {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g",
-     "N_c", "N_r", "N_i", "N_s", "N_g",
+    {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "q_h",
+     "N_c", "N_r", "N_i", "N_s", "N_g", "N_h",
      "o3_ifs", N_INACT_TRACER})
 
 

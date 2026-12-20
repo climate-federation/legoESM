@@ -1166,9 +1166,12 @@ def _build_microphysics_config(
     hard_sat_max_heating_K: float | None = None,
     saturation_sharpness: float | None = None,
     *, kessler_variant: str = "escomp",
+    seifert_beheng_variant: str = "gsam_m2005",
 ) -> MicrophysicsConfig | None:
     if kessler_variant != "escomp" and scheme != "kessler":
         raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if seifert_beheng_variant != "gsam_m2005" and scheme != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
     if scheme == "none":
         return None
     if scheme not in _PLANE_MICROPHYSICS:
@@ -1249,6 +1252,9 @@ def _build_microphysics_config(
     if kessler_variant != "escomp":
         cfg = cfg._replace(kessler=apply_microphysics_experiment_flags(
             cfg.kessler, scheme, kessler_variant=kessler_variant))
+    if scheme == "seifert_beheng":
+        cfg = cfg._replace(seifert_beheng=apply_microphysics_experiment_flags(
+            cfg.seifert_beheng, scheme, seifert_beheng_variant=seifert_beheng_variant))
     return cfg
 
 
@@ -1901,6 +1907,8 @@ def parse_args(argv=None):
                    choices=_PLANE_MICROPHYSICS,
                    default="kessler",
                    help="Microphysics scheme. 'none' skips the branch.")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                    help="Kessler backend used with --microphysics kessler.")
     # --- Hard (iterated) saturation-adjustment guard -----------------------
@@ -2255,7 +2263,8 @@ def main():
         hard_sat_adjust_threshold=args.hard_sat_adjust_threshold,
         hard_sat_max_heating_K=args.hard_sat_max_heating_k,
         saturation_sharpness=args.saturation_sharpness,
-        kessler_variant=args.kessler_variant)
+        kessler_variant=args.kessler_variant,
+        seifert_beheng_variant=args.seifert_beheng_variant)
     if args.no_physics:
         physics_fn = None
         rad_physics_fn = None

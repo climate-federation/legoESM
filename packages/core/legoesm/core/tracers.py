@@ -42,6 +42,27 @@ class TracerInfo(NamedTuple):
 N_INACT_INFO = TracerInfo(N_INACT_TRACER, "1/kg", True, True, "activated ice nuclei")
 
 
+def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
+    """Extra tracers in packed order after the nine standard slots."""
+    if (microphysics_config.scheme == "seifert_beheng"
+            and microphysics_config.seifert_beheng.variant == "icon_2mom"):
+        return (
+            TracerInfo("N_s", "1/kg", True, True, "snow number"),
+            TracerInfo("N_g", "1/kg", True, True, "graupel number"),
+            TracerInfo("q_h", "kg/kg", True, True, "hail"),
+            TracerInfo("N_h", "1/kg", True, True, "hail number"),
+            N_INACT_INFO,
+        )
+    if microphysics_config.scheme in N_INACT_SCHEMES:
+        return (N_INACT_INFO,)
+    return ()
+
+
+def needs_n_inact(microphysics_config) -> bool:
+    """Whether the selected microphysics carries activated ice nuclei."""
+    return N_INACT_INFO in option_tracers(microphysics_config)
+
+
 class TracerRegistry(NamedTuple):
     """Ordered registry of tracer species.
 

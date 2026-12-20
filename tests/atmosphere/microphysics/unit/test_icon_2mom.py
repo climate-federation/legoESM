@@ -12,10 +12,20 @@ import sys
 from pathlib import Path
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from legoesm.atmosphere.physics.microphysics import _icon_2mom as m
+from legoesm.atmosphere.physics.microphysics import seifert_beheng as sb
+from legoesm.atmosphere.physics.microphysics.config import (
+    MicrophysicsConfig,
+    SeifertBehengConfig,
+)
+from legoesm.atmosphere.physics.microphysics.integration import get_microphysics_fn
+from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
+from legoesm.core.conservation import is_borrow_eligible_tracer
+from legoesm.core.tracers import N_INACT_INFO, needs_n_inact, option_tracers
 
 ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "sb2m"
@@ -84,6 +94,154 @@ def test_qrsflux_passthrough_without_lhn():
     assert np.array_equal(np.asarray(o["qrsflux"]), s["qrsflux"])
     assert np.any(np.asarray(m.icon_2mom(s, m.icon_2mom_constants(), 30.0, ldass_lhn=True)["qrsflux"])
                   != s["qrsflux"])
+
+
+def test_seifert_beheng_icon_entry_clip_sink_bound():
+    """V121, one call per species at x = w/3. Level 0 only sees the clips."""
+    widths = m.icon_2mom_widths()
+    width = widths["presence_width"]
+    state = _fixture_state("mcrph_ice_dt30")
+    state["rho"][:, 0] = 1.0
+    for _, _, key in SED:
+        state[key][:, 0] = width / 3
+    out = m.icon_2mom(state, m.icon_2mom_constants(), 30.0, widths=widths)
+    for _, _, key in SED:
+        removed = state[key][:, 0] - np.asarray(out[key])[:, 0]
+        assert np.all(removed <= 4 * width / 27), (key, removed)
+        np.testing.assert_array_equal(removed, 1.4814814814814817e-10, err_msg=key)
+
+
+def _sb_inputs(dtype=jnp.float64):
+    state = {key: jnp.asarray(value, dtype=dtype)
+             for key, value in _fixture_state("mcrph_ice_dt30").items()}
+    hydro = HydrometeorState(
+        q_c=state["qc"], q_r=state["qr"], q_i=state["qi"], q_s=state["qs"],
+        q_g=state["qg"], q_h=state["qh"],
+        N_c=state["qnc"] * state["rho"], N_r=state["qnr"] * state["rho"],
+        N_i=state["qni"], N_s=state["qns"], N_g=state["qng"], N_h=state["qnh"],
+    )
+    args = (state["tk"], state["qv"], hydro, state["pres"], None, state["rho"],
+            state["dz"], 30.0)
+    kwargs = dict(w_half=state["w"], z_half=state["hhl"], n_inact=state["ninact"])
+    return args, kwargs
+
+
+def test_seifert_beheng_public_dispatch(monkeypatch):
+    args, kwargs = _sb_inputs()
+    gsam_result, icon_result = object(), object()
+    monkeypatch.setattr(sb, "apply_sedimentation_poison", lambda *args: gsam_result)
+    monkeypatch.setattr(sb, "_icon_2mom_call", lambda *args, **kwargs: icon_result)
+    base = MicrophysicsConfig(scheme="seifert_beheng")
+    name, fn, cfg = get_microphysics_fn(base)
+    assert name == "seifert_beheng" and cfg.variant == "gsam_m2005"
+    assert fn(*args, cfg) is gsam_result
+    for variant in ("icon_2mom", "unknown"):
+        config = base._replace(seifert_beheng=SeifertBehengConfig(variant=variant))
+        if variant == "icon_2mom":
+            _, fn, cfg = get_microphysics_fn(config)
+            assert fn(*args, cfg, **kwargs) is icon_result
+        else:
+            with pytest.raises(ValueError, match="Unknown Seifert-Beheng variant"):
+                get_microphysics_fn(config)
+            with pytest.raises(ValueError, match="Unknown Seifert-Beheng variant"):
+                sb.seifert_beheng_microphysics(*args, config.seifert_beheng, **kwargs)
+
+
+def test_seifert_beheng_icon_unit_bridge(monkeypatch):
+    args, kwargs = _sb_inputs(jnp.float32)
+    T, q_v, hydro, p_full, _, rho, dz, dt = args
+    rho64 = np.asarray(rho, dtype=np.float64)
+    expected = dict(
+        tk=T, qv=q_v, qc=hydro.q_c, qr=hydro.q_r, qi=hydro.q_i, qs=hydro.q_s,
+        qg=hydro.q_g, qh=hydro.q_h, qnc=np.asarray(hydro.N_c) / rho64,
+        qnr=np.asarray(hydro.N_r) / rho64, qni=hydro.N_i, qns=hydro.N_s,
+        qng=hydro.N_g, qnh=hydro.N_h, ninact=kwargs["n_inact"],
+        rho=rho, pres=p_full, dz=dz, w=kwargs["w_half"], hhl=kwargs["z_half"],
+    )
+    width_config = m.Icon2momConfig(**m.ICON_2MOM_HARD_LIMIT)
+    increments = {key: i for i, key in enumerate(expected, start=1)}
+
+    def kernel(state, constants, kernel_dt, *, widths):
+        assert kernel_dt.dtype == jnp.float64 and kernel_dt == dt
+        assert widths == m.ICON_2MOM_HARD_LIMIT
+        assert state.keys() == expected.keys()
+        for key, value in expected.items():
+            assert state[key].dtype == jnp.float64, key
+            np.testing.assert_array_equal(state[key], value, err_msg=key)
+        out = {key: value + increments[key] * kernel_dt for key, value in state.items()}
+        for i, (species, flux, _) in enumerate(SED, start=1):
+            out[f"{species}_flux_now"] = jnp.full(T.shape[0], i, dtype=jnp.float64)
+            out[flux] = 2 * out[f"{species}_flux_now"]
+        return out
+
+    monkeypatch.setattr(sb, "icon_2mom", kernel)
+    cfg = SeifertBehengConfig(variant="icon_2mom", icon_2mom=width_config)
+    out = sb.seifert_beheng_microphysics(*args, cfg, **kwargs)
+    for field, key in (
+        ("dT_dt", "tk"), ("dq_v_dt", "qv"), ("dq_c_dt", "qc"),
+        ("dq_r_dt", "qr"), ("dq_i_dt", "qi"), ("dq_s_dt", "qs"),
+        ("dq_g_dt", "qg"), ("dq_h_dt", "qh"), ("dN_c_dt", "qnc"),
+        ("dN_r_dt", "qnr"), ("dN_i_dt", "qni"), ("dN_s_dt", "qns"),
+        ("dN_g_dt", "qng"), ("dN_h_dt", "qnh"), ("dn_inact_dt", "ninact"),
+    ):
+        initial = np.asarray(expected[key], dtype=np.float64)
+        final = initial + increments[key] * dt
+        rate = (final - initial) / dt
+        if key in ("qnc", "qnr"):
+            rate = rate * rho64
+        np.testing.assert_array_equal(getattr(out, field), rate.astype(np.float32),
+                                      err_msg=field)
+    assert all(value.dtype == T.dtype for value in jax.tree.leaves(out))
+    np.testing.assert_array_equal(out.precipitation, 0.5 * 3 * sum(range(1, 6)))
+    np.testing.assert_array_equal(out.precip_frozen, 0.5 * 3 * sum(range(2, 6)))
+    for i, (_, flux, _) in enumerate(SED, start=1):
+        np.testing.assert_array_equal(getattr(out, flux), 2 * i, err_msg=flux)
+
+
+def test_seifert_beheng_icon_requires_x64():
+    args, kwargs = _sb_inputs(jnp.float32)
+    with jax.enable_x64(False), pytest.raises(ValueError, match="requires JAX x64"):
+        sb.seifert_beheng_microphysics(*args, SeifertBehengConfig(variant="icon_2mom"), **kwargs)
+
+
+@pytest.mark.parametrize("missing", ("w_half", "z_half", "n_inact", "N_s", "N_g", "q_h", "N_h"))
+def test_seifert_beheng_icon_requires_inputs(missing):
+    args, kwargs = _sb_inputs()
+    if missing in kwargs:
+        del kwargs[missing]
+    else:
+        args = (*args[:2], args[2]._replace(**{missing: None}), *args[3:])
+    with pytest.raises(ValueError, match=f"requires {missing}"):
+        sb.seifert_beheng_microphysics(*args, SeifertBehengConfig(variant="icon_2mom"), **kwargs)
+
+
+def test_seifert_beheng_variant_rejects_fields_without_counterpart():
+    args, kwargs = _sb_inputs()
+    gsam = SeifertBehengConfig(icon_2mom=m.Icon2momConfig(**m.ICON_2MOM_HARD_LIMIT))
+    with pytest.raises(ValueError, match="no counterpart.*icon_2mom"):
+        sb.seifert_beheng_microphysics(*args, gsam)
+    icon = SeifertBehengConfig(variant="icon_2mom", Nc_0=2 * SeifertBehengConfig().Nc_0)
+    with pytest.raises(ValueError, match="no counterpart.*Nc_0"):
+        sb.seifert_beheng_microphysics(*args, icon, **kwargs)
+
+
+@pytest.mark.parametrize("scheme, variant, expected", (
+    ("seifert_beheng", "gsam_m2005", ()),
+    ("seifert_beheng", "icon_2mom",
+     (("N_s", "1/kg"), ("N_g", "1/kg"), ("q_h", "kg/kg"),
+      ("N_h", "1/kg"), ("n_inact", "1/kg"))),
+    ("icon_cloudice2mom", "gsam_m2005", (("n_inact", "1/kg"),)),
+    ("morrison", "icon_2mom", ()),
+))
+def test_seifert_beheng_option_tracers(scheme, variant, expected):
+    cfg = MicrophysicsConfig(scheme=scheme, seifert_beheng=SeifertBehengConfig(variant=variant))
+    tracers = option_tracers(cfg)
+    assert tuple((t.name, t.units) for t in tracers) == expected
+    assert needs_n_inact(cfg) == bool(expected)
+    if expected:
+        assert tracers[-1] is N_INACT_INFO
+        assert all(t.positive_definite and t.transported for t in tracers)
+        assert all(is_borrow_eligible_tracer(t.name) for t in tracers)
 
 
 @pytest.mark.parametrize("hard", [True, False])

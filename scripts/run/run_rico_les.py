@@ -53,6 +53,7 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
+    SeifertBehengConfig,
     MorrisonConfig,
     KesslerConfig,
 )
@@ -94,6 +95,8 @@ def parse_args():
     p.add_argument("--hours", type=float, default=24.0)
     p.add_argument("--dt", type=float, default=2.0)
     p.add_argument("--f32", action="store_true")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison")
     p.add_argument("--n-tracers", type=int, default=9)
@@ -141,11 +144,15 @@ def main():
     p_sfc = float(read_sam_snd(Path(args.case_dir) / "snd").pres0) * 100.0
     if args.kessler_variant != "escomp" and args.microphysics != "kessler":
         raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
     micro_cfg = (MicrophysicsConfig(
         scheme="morrison", morrison=MorrisonConfig(morrison_flavor="sam"))
         if args.microphysics == "morrison"
         else MicrophysicsConfig(
-            scheme=args.microphysics, kessler=KesslerConfig(variant=args.kessler_variant)))
+            scheme=args.microphysics,
+            kessler=KesslerConfig(variant=args.kessler_variant),
+            seifert_beheng=SeifertBehengConfig(variant=args.seifert_beheng_variant)))
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
                                      dt0 * args.micro_every)

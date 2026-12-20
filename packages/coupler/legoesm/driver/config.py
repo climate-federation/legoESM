@@ -2701,6 +2701,7 @@ class ExperimentConfig(NamedTuple):
     bechtold_ifs_variant: str = "openifs"  # openifs | icon
 
     kessler_variant: str = "escomp"  # escomp, icon
+    seifert_beheng_variant: str = "gsam_m2005"  # gsam_m2005 | icon_2mom
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4088,6 +4089,14 @@ class ExperimentConfig(NamedTuple):
             errors.append(f"kessler_variant must be 'escomp' or 'icon', got {self.kessler_variant!r}")
         if self.kessler_variant == "icon" and self.microphysics != "kessler":
             errors.append("kessler_variant='icon' requires microphysics='kessler'")
+        if self.seifert_beheng_variant not in ("gsam_m2005", "icon_2mom"):
+            errors.append("seifert_beheng_variant must be 'gsam_m2005' or 'icon_2mom', "
+                          f"got {self.seifert_beheng_variant!r}")
+        if self.seifert_beheng_variant != "gsam_m2005" and self.microphysics != "seifert_beheng":
+            errors.append(
+                f"seifert_beheng_variant={self.seifert_beheng_variant!r} "
+                "requires microphysics='seifert_beheng'"
+            )
         # Physics-scheme membership (mirror the integration.py factory sets so
         # a typo fails here, not only at JIT-compile inside integration.py).
         _valid_convection = VALID_CONVECTION_SCHEMES

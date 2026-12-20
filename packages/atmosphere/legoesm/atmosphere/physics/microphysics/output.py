@@ -72,6 +72,8 @@ class HydrometeorState(NamedTuple):
     # (ρ·q_g))^¼); an array ⇒ double-moment graupel (LAMG=(π·ρ_g·N_g/q_g)^⅓).
     # Carried in tracer slot [10] by the plane CRM when allocated with ≥11 slots.
     N_g: jax.Array | None = None
+    q_h: jax.Array | None = None    # hail [kg/kg]
+    N_h: jax.Array | None = None    # hail number [1/kg]
 
 
 class MicrophysicsOutput(NamedTuple):
@@ -158,8 +160,16 @@ class MicrophysicsOutput(NamedTuple):
     # move momentum and enthalpy with the falling water.  None = the scheme
     # does not report it (the coupling then keeps winds and enthalpy in place).
     sed_flux_half: jax.Array | None = None
-    # Activated ice nuclei [1/(kg·s)], present only for N_INACT_SCHEMES.
+    # Activated ice nuclei [1/(kg·s)], present for schemes carrying n_inact.
     dn_inact_dt: jax.Array | None = None
+    dq_h_dt: jax.Array | None = None
+    dN_h_dt: jax.Array | None = None
+    # ICON 2mom native new-time bottom fluxes [kg/m^2/s], shape (ncol,).
+    prec_r: jax.Array | None = None
+    prec_i: jax.Array | None = None
+    prec_s: jax.Array | None = None
+    prec_g: jax.Array | None = None
+    prec_h: jax.Array | None = None
 
 
 def make_zero_hydrometeors(

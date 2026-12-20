@@ -51,6 +51,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
     {
         "radiation",
         "kessler_variant",
+        "seifert_beheng_variant",
         # grid.vertical_coord: 'sigma' | 'hybrid' | 'cam_l32' (the CAM6 L32
         # table); membership-checked in validate_strict since the cam_l32 lane.
         "vertical_coord",
