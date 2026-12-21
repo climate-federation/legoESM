@@ -1142,3 +1142,26 @@ srun --mpi=pmix -n 2 -c 2 "$py" -m pytest -q -p no:cacheprovider \
 | RV29 | RL8 trace condensate stored and restored in the corrected LWF arm | a/a/a | accept |
 | RV30 | RL9 LWF DATA coefficients binary32-rounded then widened; discarded D_star fit omitted | a/a/a | accept |
 | RV31 | LWF surface phase split in the lane bridge (stage 3b): ql face flux can exceed the q flux (separate speeds) | a/a/c | export the whole graupel/hail flux as frozen precipitation (meltwater rides on the particle); no liquid-phase share; kernel unchanged |
+
+### Stream rem-a review record (codex-authored -> GLM + Claude)
+
+- GLM, stage 2 explicit sedimentation: round 1 FIX (epsilon-bias leak, overlap leak, limiter erosion), all three
+  refuted by measurement on a compute node (zero column stays exactly 0, prec -0.0; one-cell column: no mass above
+  the source or below the reach, mass 0.04 = after + outflow); round 2 SHIP.
+- GLM, final head a88c3dbc17: round 1 FIX (MPI gate pending; smooth-min positivity of ql_new; pow/hard-gate AD;
+  trapped liquid). Round 2 SHIP (conditional): min_rel <= min proved (max_rel - a = (u-w)^2/(2w) >= 0), GLM
+  re-derived it; sheds and the 0.85 pin are smooth (`sw.cgt`), prompt compression; pow base >= qi > 0 where the
+  weight is non-zero; w = 0 guard confirmed in `core.smooth._unit_ramp` (division only inside 0 < x < wabs).
+  MPI 2-rank lat-lon restart tests (srun --mpi=pmix -n 2, job 11903693, head a88c3dbc17): `4 passed` per rank
+  (round trip incl. qgl/qhl, old-checkpoint zero fill).
+- Claude adversarial read (stage diffs 2fd954f1f6..a88c3dbc17): one real defect, the stage-1 CCN selector labelled 6
+  instead of ICON's ccn_type 7 (RV14, fixed in stage 2). Verified by reading ICON: lturb arm of rain_selfcollectionSB
+  shared by all warm-rain branches; lboxtracking / lfullyexplicit are PARAMETERs (one box step per species);
+  corrected LWF melting conserves water by construction under the smooth blends; stage-1 fixtures changed in stage 2
+  only in their `options` metadata (arrays identical).
+- Open (non-blocking, recorded): (1) `core.conservation.bound_particle_liquid` projects qgl/qhl into [0, parent]
+  with a hard `jnp.clip`, consistent with the existing hard host positivity fixers but not RULE 5 smooth;
+  (2) trapped liquid: with qi = q - ql = 0 and ql > 0 the LWF melting arm is inert (ICON's own gate
+  `qice > 0 .and. gta > 0`, processes.f90:3359), liquid waits for ice regrowth - KNOWN DIFFERENCE candidate, a
+  change would be new physics (user); (3) carry non-vacuity shown on the plane-CRM lane only; (4) lane TKE source
+  for lturb_enhc (user question); (5) ccn_type 6/8/9 and prognostic n_cn for ccn_activation_sk_4d not ported.

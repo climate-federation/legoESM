@@ -566,10 +566,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
     "line": 954,
     "name": "sedimentation_explicit",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "i2mom_solver 0 incl. lprogmelt arms; rem-a stages 2/3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -578,7 +579,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A debug-only (RV4): IF(debug) messages; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -608,7 +610,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -617,7 +619,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A (RV7): consumer is radiation effective radius (mo_reff_main), radiation out of scope; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -637,7 +640,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported"
+    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -646,7 +649,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -656,7 +660,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "partial: gscp=4 default arm; shedding coeffs/tables, setup_diag_coeffs and wet-growth Dmin table not ported (RULES.md UNCOVERED); S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+    "note": "partial: gscp=4 default arm; shedding coeffs/tables, setup_diag_coeffs and wet-growth Dmin table not ported (RULES.md UNCOVERED); S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16); rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -665,7 +669,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A (RV5): getter read only by mo_opt_nwp_diagnostics, out of scope (V31); votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -674,17 +679,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A debug-only (RV4): ischeck message/finish, no state change; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 217,
     "name": "sedi_vel_rain",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
     "tested": true,
-    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: luse_mu_Dm_rain=T"
+    "note": "all arms incl. luse_mu_Dm_rain (rem-b rain_mue_dm_relation) bitwise; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -700,10 +706,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 303,
     "name": "sedi_vel_lwf",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option, water-conserving default (user RL2), raw ICON arm bitwise, unset vl pinned 0 (RL3); rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -722,7 +729,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A dead code (RV2): never called in ICON 2026.10 (setup.f90 copy is rem-b's); votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -738,121 +746,131 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 404,
     "name": "init_onishi",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option (explicit tke input; lane TKE wiring open); rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 428,
     "name": "eddy_dissipation_rate",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 438,
     "name": "kturb_onishi_au",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 457,
     "name": "kturb_onishi_ac",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 471,
     "name": "autoconversionsb",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
     "tested": true,
-    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: lturb_enhc=T"
+    "note": "all arms incl. lturb_enhc (Onishi) bitwise; stage 1 + rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 546,
     "name": "accretionsb",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
     "tested": true,
-    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: lturb_enhc=T"
+    "note": "all arms incl. lturb_enhc bitwise; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 612,
     "name": "autoconversionas",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 4 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 687,
     "name": "accretionas",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 4 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 749,
     "name": "rain_selfcollectionsb",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
     "tested": true,
-    "note": "partial: lturb_enhc=F arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON; turbulent arm not ported"
+    "note": "all arms incl. lturb_enhc bitwise; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 812,
     "name": "autoconversionkb",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 1 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 861,
     "name": "accretionkb",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 1 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 901,
     "name": "autoconversionkk",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 2 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 945,
     "name": "accretionkk",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 2 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -908,10 +926,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 1698,
     "name": "ice_nucleation_het_hdcp2",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "nuc_typ 1-5 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1047,19 +1066,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 3265,
     "name": "particle_melting_lwf",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option, water-conserving default (user RL2), raw arm bitwise; raw residual KNOWN DIFFERENCE; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 3425,
     "name": "prepare_melting_lwf",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1118,7 +1139,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A dead code (RV2): imported by main.f90, never CALLed in ICON 2026.10; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1127,7 +1149,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1136,7 +1159,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1145,16 +1169,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 4725,
     "name": "ccn_activation_hdcp2",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "nuc_c_typ 1-5 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1164,34 +1190,37 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": true,
-    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: prognostic CCN (n_cn), lincloud_nuc=F"
+    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: prognostic CCN (n_cn), lincloud_nuc=F; rem-a: lincloud_nuc=F arm is a compile-time PARAMETER (dead); prognostic n_cn and ccn_type 6/8/9 not ported (open)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 5008,
     "name": "sedi_icon_rain",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "i2mom_solver 0 incl. luse_mu_Dm_rain arm; rem-a stages 2/3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 5094,
     "name": "sedi_icon_sphere",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "i2mom_solver 0; rem-a stage 2; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 5181,
     "name": "sedi_icon_sphere_lwf",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option, precip from q flux only (RL2), raw arm bitwise; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1210,16 +1239,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3): __SX__/__NEC_VH__ twin; #else twin l.5484 ported; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 5484,
     "name": "sedi_icon_core",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin; compile-time unused (lboxtracking=.TRUE.) but ported and fixture-tested; rem-a stage 2; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1228,16 +1259,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3); #else twin l.5697 ported; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 5697,
     "name": "sedi_icon_box_core",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin used by sedi_icon_rain/sphere; rem-a stage 2; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1246,16 +1279,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3); #else twin l.5971 ported; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 5971,
     "name": "sedi_icon_core_lwf",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin, lprogmelt; rem-a stage 3a; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
@@ -1264,16 +1299,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3); #else twin l.6209 ported; votes RV1-RV31 Claude/GLM/codex"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 6209,
     "name": "sedi_icon_box_core_lwf",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin, lprogmelt; rem-a stage 3a; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
