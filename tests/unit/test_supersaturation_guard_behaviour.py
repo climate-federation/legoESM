@@ -113,6 +113,11 @@ _SCHEMES = {
 _DEFAULT_LEAVES_SUPERSATURATED = tuple(
     s for s in _SCHEMES if s != "sundqvist")
 
+# RULE 5 record (x64 CPU 2026-12-21, measured at the default sharpness).
+# Signed RH minus one after the first Kessler step; the iterated guard is off.
+DEFAULT_GAP_KESSLER_RH_RESIDUAL = -0.033100594771891201
+HARD_LIMIT_KESSLER_RH_RESIDUAL = -0.033091912003253121
+
 
 def _column():
     shape = (1, 4)
@@ -128,10 +133,10 @@ def _column():
     return T, q_v, hyd, p_full, p_half, rho, dz
 
 
-def _integrate(scheme, hard, nstep):
+def _integrate(scheme, hard, nstep, *, config=None):
     """Explicit-Euler the column; return (RH history, total-water history)."""
     fn, cfg_cls = _SCHEMES[scheme]
-    cfg = cfg_cls(hard_saturation_adjustment=hard)
+    cfg = cfg_cls(hard_saturation_adjustment=hard) if config is None else config
     T, q_v, hyd, p_full, p_half, rho, dz = _column()
     model = None
     if scheme == "ml_emulator":
@@ -152,6 +157,12 @@ def _integrate(scheme, hard, nstep):
         tw_hist.append(float(
             (q_v + hyd.q_c + hyd.q_r + hyd.q_i + hyd.q_s + hyd.q_g)[0, 0]))
     return rh_hist, tw_hist
+
+
+def _kessler_rh_residual(hard_limit):
+    cfg = KesslerConfig(saturation_sharpness=1e30) if hard_limit else KesslerConfig()
+    rh, _ = _integrate("kessler", hard=False, nstep=1, config=cfg)
+    return rh[0] - 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -175,13 +186,26 @@ def test_hard_adjust_drives_supersaturated_column_onto_the_curve(scheme):
         )
 
 
-@pytest.mark.parametrize("scheme", sorted(_DEFAULT_LEAVES_SUPERSATURATED))
-def test_default_leaves_the_column_supersaturated_after_one_step(scheme):
-    """The DEFAULT (hard=False) smooth branch does NOT reach saturation in one
-    step -- this is the under-drain that let a 140 %-RH column persist. Measured
-    residual: RH 1.0589 (bulk schemes) / 1.2459 (ml_emulator) vs 1.0000 with
-    the guard on. NON-VACUITY: this test FAILS if the guard is ever silently
-    turned on by default, which is exactly the review the P4 question needs."""
+@pytest.mark.parametrize(
+    "scheme,hard_limit",
+    [
+        pytest.param(scheme, False, id=scheme)
+        for scheme in sorted(_DEFAULT_LEAVES_SUPERSATURATED)
+    ] + [pytest.param("kessler", True, id="kessler-hard_limit")],
+)
+def test_default_leaves_the_column_supersaturated_after_one_step(scheme, hard_limit):
+    """Check the first step from a 140 %-RH column.
+
+    Kessler records the residual for its default and sharpness-only hard limit.
+    The other schemes compare the unguarded residual with the iterated guard.
+    """
+    if scheme == "kessler":
+        expected = (HARD_LIMIT_KESSLER_RH_RESIDUAL if hard_limit
+                    else DEFAULT_GAP_KESSLER_RH_RESIDUAL)
+        assert _kessler_rh_residual(hard_limit) == pytest.approx(
+            expected, rel=1e-6, abs=1e-12,
+        )
+        return
     rh_off, _ = _integrate(scheme, hard=False, nstep=1)
     rh_on, _ = _integrate(scheme, hard=True, nstep=1)
     assert rh_off[0] > 1.02, (

@@ -1,6 +1,7 @@
 """Tests for the SCM↔LES coupling primitives (regrid + θ↔T)."""
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
 from legoesm.atmosphere.les_suite.bridge import LESTruth
@@ -13,6 +14,7 @@ from legoesm.atmosphere.les_suite.scm_coupling import (
     theta_from_temperature,
 )
 from legoesm.atmosphere.physics._shared import exner_function
+from legoesm.thermo import saturation_mixing_ratio, saturation_specific_humidity
 
 from legoesm import constants
 
@@ -42,6 +44,24 @@ def test_saturation_adjust_saturated_conserves_qt_and_inverts_theta_l():
     assert bool(jnp.all(theta > theta_l))               # latent heating raises θ
     # round-trip: liquid_water_theta(θ, q_c) recovers θ_l exactly.
     assert jnp.allclose(liquid_water_theta(theta, q_c, exner), theta_l, atol=1e-6)
+
+
+def test_saturation_adjust_saturated_vapor_matches_specific_humidity():
+    with jax.enable_x64():
+        p = jnp.array([90000.0, 85000.0, 80000.0], dtype=jnp.float64)
+        exner = exner_function(p)
+        theta_l = jnp.array([289.0, 289.5, 290.0], dtype=jnp.float64)
+        q_t = jnp.full_like(p, 0.012)
+        theta, q_v, q_c = saturation_adjust(
+            theta_l, q_t, exner, p, q_sat_fn=saturation_specific_humidity)
+
+        assert jnp.all(q_c > 0.0)
+        q_sat = saturation_specific_humidity(theta * exner, p)
+        assert jnp.allclose(q_v, q_sat, rtol=1e-10, atol=0.0)
+
+        theta_default, q_v_default, _ = saturation_adjust(theta_l, q_t, exner, p)
+        w_sat = saturation_mixing_ratio(theta_default * exner, p)
+        assert jnp.allclose(q_v_default, w_sat, rtol=1e-10, atol=0.0)
 
 
 def test_theta_T_roundtrip():

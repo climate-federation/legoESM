@@ -99,6 +99,19 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     )
     from legoesm.atmosphere.les_suite.scm_runner import moist_scm_microphysics
     mod = _load(driver)
+    reference = None
+    p_sfc = None
+    if driver in ("run_bomex_les", "run_dycoms_les"):
+        build = mod.build
+
+        def capture_build(*args):
+            nonlocal reference, p_sfc
+            result = build(*args)
+            reference = result[2]
+            p_sfc = result[3]["p_sfc"]
+            return result
+
+        monkeypatch.setattr(mod, "build", capture_build)
     art_path = tmp_path / f"{label}.npz"
     # the registry name goes in --case-label (the drivers' default labels are the
     # deck names); the scorecard resolves an artifact's regime by that name
@@ -108,6 +121,14 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     assert mod.main() == 0
     out = capsys.readouterr().out
     art = load_artifact(art_path)
+    if driver in ("run_bomex_les", "run_dycoms_les"):
+        pressure = art.les_setup["reference_pressure"]
+        assert pressure["p_c_Pa"] == np.asarray(reference.p_c).tolist()
+        assert pressure["p_f_Pa"] == np.asarray(reference.p_f).tolist()
+        assert pressure["rho_c_kg_m3"] == np.asarray(reference.rho_c).tolist()
+        assert isinstance(pressure["p_sfc_Pa"], float)
+        assert pressure["p_sfc_Pa"] == p_sfc
+        assert pressure["method"]
     from legoesm.atmosphere.les_suite import get_case, list_cases, register_default_catalog
     if not list_cases():
         register_default_catalog()

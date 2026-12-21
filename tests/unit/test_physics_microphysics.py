@@ -629,27 +629,12 @@ def test_freezing_releases_latent_heat_of_fusion(scheme, call):
 # Sundqvist condensation magnitude: target is q_sat, not RH_crit * q_sat
 # ============================================================================
 
-def test_sundqvist_condensation_target_is_qsat_not_rhcrit_qsat():
-    """Sundqvist must drive q_v toward q_sat, NOT toward RH_crit * q_sat.
+# RULE 5 record (x64 CPU 2026-12-21, measured at the default sharpness).
+# Max absolute Kessler vapour tendency at RH=1 with the default smooth adjustment.
+DEFAULT_GAP_SATURATED_DQV_DT = 2.0821721370111876e-07
 
-    Pre-fix bug (line 63 of sundqvist.py): the condensation formula was
-        condensation = f * max(q_v - RH_crit * q_sat, 0.0) / dt
-    which removed any vapor above 0.8*q_sat in one step.  At RH=1.0
-    this dropped RH to ~0.80 in a single 300-s call — physically wrong
-    (should drop AT MOST to 1.0, since there is no supersaturation to
-    remove); at RH=0.95 it still over-condensed to ~0.81.
 
-    Post-fix: target is ``q_sat`` and only the supersaturation
-    (``q_v - q_sat``) is removed.  The smooth ``f = sigmoid(s * (RH -
-    RH_crit))`` gate is preserved as the *onset* control for partial-
-    cloud-fraction subgrid variance, but the *target* is the
-    thermodynamic equilibrium ``q_sat``.
-
-    Cross-scheme contract: at RH=1.0 (saturated, not super) and a
-    realistic q_c ~ 1e-4, Sundqvist must remove at most ``(q_v -
-    q_sat) * dt`` of vapor — i.e., zero.  Kessler at the same point
-    removes zero (saturation adjustment is a no-op when q_v == q_sat).
-    """
+def _saturated_condensation_column():
     ncol, nlev = 1, 5
     T = jnp.full((ncol, nlev), 290.0)
     p_full = jnp.full((ncol, nlev), 8e4)
@@ -667,9 +652,34 @@ def test_sundqvist_condensation_target_is_qsat_not_rhcrit_qsat():
         N_c=1e8 * jnp.ones_like(q_c), N_r=jnp.zeros_like(q_c),
         N_i=jnp.zeros_like(q_c),
     )
-    dt = 300.0
+    return T, q_sat, hydro, p_full, p_half, rho, dz, 300.0
+
+
+@pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
+def test_sundqvist_condensation_target_is_qsat_not_rhcrit_qsat(hard):
+    """Sundqvist must drive q_v toward q_sat, NOT toward RH_crit * q_sat.
+
+    Pre-fix bug (line 63 of sundqvist.py): the condensation formula was
+        condensation = f * max(q_v - RH_crit * q_sat, 0.0) / dt
+    which removed any vapor above 0.8*q_sat in one step.  At RH=1.0
+    this dropped RH to ~0.80 in a single 300-s call — physically wrong
+    (should drop AT MOST to 1.0, since there is no supersaturation to
+    remove); at RH=0.95 it still over-condensed to ~0.81.
+
+    Post-fix: target is ``q_sat`` and only the supersaturation
+    (``q_v - q_sat``) is removed.  The smooth ``f = sigmoid(s * (RH -
+    RH_crit))`` gate is preserved as the *onset* control for partial-
+    cloud-fraction subgrid variance, but the *target* is the
+    thermodynamic equilibrium ``q_sat``.
+
+    Cross-scheme contract: at RH=1.0 (saturated, not super) and a
+    realistic q_c ~ 1e-4, Sundqvist must remove at most ``(q_v -
+    q_sat) * dt`` of vapor — i.e., zero. The Kessler hard limit also
+    leaves q_v unchanged at saturation; the smooth default has its own pin.
+    """
+    T, q_sat, hydro, p_full, p_half, rho, dz, dt = _saturated_condensation_column()
     cfg = SundqvistConfig()
-    k_cfg = KesslerConfig()
+    k_cfg = KesslerConfig(saturation_sharpness=1e30) if hard else KesslerConfig()
 
     # Case 1: RH = 1.0 exactly (saturated, no supersat to remove).
     q_v_sat = q_sat.copy()
@@ -694,7 +704,7 @@ def test_sundqvist_condensation_target_is_qsat_not_rhcrit_qsat():
         f"(legoesm #316-followup); post-fix target is q_sat so "
         f"saturated columns are left alone."
     )
-    # Cross-scheme: Kessler removes ~0 at this point (saturation
+    # Cross-scheme hard limit: Kessler removes ~0 at this point (saturation
     # adjustment + no supersat).  Sundqvist should agree to within
     # rounding — same physical situation, same answer.  Use a 1e-7
     # / dt tendency floor (≡ 3e-10 kg/kg/s at dt=300 s) so f32
@@ -706,10 +716,15 @@ def test_sundqvist_condensation_target_is_qsat_not_rhcrit_qsat():
         f"Sundqvist removes vapor at exactly RH=1.0 (no supersat): "
         f"max(|dq_v_dt|)={float(jnp.max(jnp.abs(out_s.dq_v_dt))):.3e}"
     )
-    assert bool(jnp.all(jnp.abs(out_k.dq_v_dt) < atol_tend)), (
-        f"Kessler removes vapor at exactly RH=1.0 (no supersat): "
-        f"max(|dq_v_dt|)={float(jnp.max(jnp.abs(out_k.dq_v_dt))):.3e}"
-    )
+    if hard:
+        assert bool(jnp.all(jnp.abs(out_k.dq_v_dt) < atol_tend)), (
+            f"Kessler removes vapor at exactly RH=1.0 (no supersat): "
+            f"max(|dq_v_dt|)={float(jnp.max(jnp.abs(out_k.dq_v_dt))):.3e}"
+        )
+    else:
+        assert float(jnp.max(jnp.abs(out_k.dq_v_dt))) == pytest.approx(
+            DEFAULT_GAP_SATURATED_DQV_DT, rel=1e-6, abs=1e-12,
+        )
 
     # Case 2: RH = 0.95 (sub-saturated but above RH_crit=0.8).  No
     # supersat → no condensation.  Pre-fix Sundqvist would still
@@ -1516,25 +1531,13 @@ def test_p3_riming_and_accretion_sink_cloud_number():
 
 
 # ============================================================================
-# Kessler saturation adjustment routes through the shared fp64 helper (#618)
+# Kessler saturation adjustment preserves the fp64 residual (#618)
 # ============================================================================
 
 def test_kessler_saturation_adjustment_uses_shared_fp64_helper():
-    """Kessler must route saturation adjustment through
-    ``_warm_rain.saturation_adjustment`` (which computes q_sat AND the
-    supersaturation residual in fp64 when x64 is available — issue #618)
-    plus its extra positive q_v donor clamp, NOT an inline fp32 copy.
-
-    The fixture is a marginal supersaturation (5e-6 relative), where the
-    fp32-computed q_sat carries an absolute error comparable to the residual
-    itself — exactly the regime where the pre-fix inline fp32 copy diverges
-    from the shared helper.
-    """
+    """Marginal supersaturation of fp32 inputs needs fp64 q_sat and excess (#618)."""
     if not jax.config.jax_enable_x64:
         pytest.skip("requires JAX_ENABLE_X64=1 for the #618 fp64 q_sat path")
-    from legoesm.atmosphere.physics.microphysics._warm_rain import (
-        saturation_adjustment,
-    )
 
     ncol, nlev = 1, 4
     T32 = jnp.full((ncol, nlev), 285.0, dtype=jnp.float32)
@@ -1547,38 +1550,35 @@ def test_kessler_saturation_adjustment_uses_shared_fp64_helper():
     dz32 = jnp.full((ncol, nlev), 500.0, dtype=jnp.float32)
     # Marginal supersaturation relative to the fp64 q_sat of the STORED
     # fp32 (T, p) — the #618 regime.
-    q_sat64 = saturation_specific_humidity(
-        T32.astype(jnp.float64), p32.astype(jnp.float64),
-    )
+    T64 = T32.astype(jnp.float64)
+    q_sat64 = saturation_specific_humidity(T64, p32.astype(jnp.float64))
     q_v32 = (q_sat64 * (1.0 + 5.0e-6)).astype(jnp.float32)
-    q_c32 = jnp.full((ncol, nlev), 1e-4, dtype=jnp.float32)
+    # A clear column isolates the vapour increment and avoids cancellation
+    # against a much larger pre-existing cloud water amount in the fp32 clip.
+    q_c32 = jnp.zeros_like(q_v32)
     z32 = jnp.zeros((ncol, nlev), dtype=jnp.float32)
     hydro = HydrometeorState(
         q_c=q_c32, q_r=z32, q_i=z32, q_s=z32, q_g=z32,
         N_c=z32, N_r=z32, N_i=z32,
     )
     dt = 300.0
-    cfg = KesslerConfig()
+    cfg = KesslerConfig(saturation_sharpness=1e30)
 
-    cond_ref, _ = saturation_adjustment(
-        T32, q_v32, p32, jnp.maximum(dt, 1e-10),
-        cfg.saturation_sharpness, q_c=q_c32,
-    )
-    cond_ref = jnp.minimum(cond_ref, jnp.clip(q_v32, 0.0) / dt)
+    q_v64 = q_v32.astype(jnp.float64)
+    excess64 = q_v64 - q_sat64
+    dqsdt64 = constants.L_v * q_sat64 / (constants.R_v * T64 ** 2)
+    psych64 = 1.0 + dqsdt64 * constants.L_v / constants.c_pd
+    expected = jnp.clip(excess64 / psych64, -q_c32.astype(jnp.float64), q_v64)
 
     out = kessler_microphysics(
         T32, q_v32, hydro, p32, p_half32, rho32, dz32, dt, cfg,
     )
     # The marginal supersaturation actually condenses under the fp64 path.
-    assert float(jnp.min(cond_ref)) > 0.0
-    # Positive saturation-adjustment condensation is exported unscaled as
-    # dq_v_to_qc_dt — it must be the shared helper's value exactly.
+    assert float(jnp.min(expected)) > 0.0
     assert bool(jnp.allclose(
-        out.dq_v_to_qc_dt, jnp.maximum(cond_ref, 0.0), rtol=1e-6, atol=0.0,
+        -out.dq_v_dt * dt, expected, rtol=1e-6, atol=0.0,
     )), (
-        "Kessler saturation adjustment diverges from the shared "
-        "_warm_rain.saturation_adjustment helper — the #618 fp64 q_sat "
-        "routing regressed."
+        "Kessler saturation adjustment diverges from the fp64 #618 residual."
     )
     # Nothing fp64 leaks into the fp32 state tendencies.
     assert out.dq_c_dt.dtype == jnp.float32

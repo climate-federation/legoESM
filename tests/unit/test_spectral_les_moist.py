@@ -73,6 +73,33 @@ def test_reference_state_hydrostatic():
     assert 0.7 < rho[-1] < rho[0] < 1.35
 
 
+def test_reference_state_condensate_loading():
+    z_c, z_f = [200.0], [0.0, 400.0]
+    p_sfc, theta, qv, qc = 101500.0, 300.0, 0.01, 0.005
+    args = (z_c, z_f, p_sfc, [theta], [qv])
+    unloaded = make_anelastic_reference(*args)
+    zero_load = make_anelastic_reference(*args, qc_prof=[0.0])
+    for zero, absent in zip(zero_load, unloaded):
+        np.testing.assert_array_equal(
+            np.asarray(zero).view(np.uint64), np.asarray(absent).view(np.uint64),
+        )
+
+    loaded = make_anelastic_reference(*args, qc_prof=[qc])
+    theta_v = theta * ((1.0 - qv - qc) + qv / constants.epsilon)
+    exner_sfc = (p_sfc / constants.p_ref) ** constants.kappa
+    exner = exner_sfc - constants.g * np.array([0.0, 200.0, 400.0]) / (
+        constants.c_pd * theta_v
+    )
+    pressure = constants.p_ref * exner ** (1.0 / constants.kappa)
+    np.testing.assert_allclose(loaded.exner_c, exner[1:2], rtol=1e-14, atol=0.0)
+    np.testing.assert_allclose(loaded.p_c, pressure[1:2], rtol=1e-14, atol=0.0)
+    np.testing.assert_allclose(loaded.p_f, pressure[[0, 2]], rtol=1e-14, atol=0.0)
+    np.testing.assert_allclose(
+        loaded.rho_c, pressure[1:2] / (constants.R_d * theta_v * exner[1:2]),
+        rtol=1e-14, atol=0.0,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Moist buoyancy                                                               #
 # --------------------------------------------------------------------------- #

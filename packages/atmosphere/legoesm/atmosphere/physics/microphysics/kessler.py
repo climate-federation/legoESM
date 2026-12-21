@@ -40,9 +40,8 @@ DEPARTURES / SURROGATES:
     with a configurable DEFAULT ``rain_fall_speed = 5 m/s``.  The classic Kessler mass-
     weighted terminal velocity is q_r-DEPENDENT (``∝ (ρ q_r)^0.1364``); dropping
     that dependence makes the sedimentation flux LINEAR in q_r (not ``q_r^1.1364``).
-  * **Smooth saturation adjustment**: a sigmoid switch (``saturation_sharpness``)
-    replaces Kessler's hard/instantaneous saturation adjustment, for
-    differentiability.
+  * **Smooth saturation adjustment**: ``saturation_sharpness`` controls the
+    smoothing width of the clip on the psychrometric adjustment increment.
   * **AD-safe / differentiable positivity limiters**: positivity limiting itself is
     standard in Kessler implementations, but the SPECIFIC differentiable forms here
     are departures — ``safe_pow`` fractional-power guards, a condensation donor
@@ -63,10 +62,11 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.atmosphere.physics.convection._triggers import smooth_positive_part
 from legoesm.atmosphere.physics.microphysics._warm_rain import (
     safe_pow,
     donor_clamp_scale,
-    saturation_adjustment,
+    hard_saturation_blend,
     saturation_deficit_rate,
 )
 from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
@@ -190,27 +190,29 @@ def kessler_microphysics(
     q_r = hydrometeors.q_r
     sharpness = config.saturation_sharpness
 
-    # 1. Saturation adjustment — the SHARED ``_warm_rain.saturation_adjustment``
-    # helper computes ``q_sat`` and the supersaturation residual (in fp64 when
-    # x64 is available — the issue #618 robustness path the fp32 LES/CRM
-    # production config relies on; an inline fp32 copy here re-exposed the
-    # ~65 % LWP deficit #618 fixed), applies the psychrometric correction, and
-    # donor-clamps the evaporation branch against ``q_c``.  Kessler EXTENDS it
-    # with the previously MISSING positive-branch bound: condensation is
-    # donor-clamped by the available ``q_v``.  Without that clamp the coupled
-    # driver floors ``q_v`` independently while keeping the full ``q_c``
-    # increment, so saturation adjustment created cloud water from vapour that
-    # was floored away → ``q_c`` accumulated to physically impossible
-    # ~1 kg/kg (opaque clouds, planetary-albedo runaway, the coupled cold
-    # drift / OLR collapse).
+    # 1. Saturation adjustment. The shared helper retains the fp64 residual
+    # calculation when x64 is available (#618).
     _dt_safe = jnp.maximum(dt, 1e-10)
-    condensation, q_sat = saturation_adjustment(
-        T, q_v, p_full, _dt_safe, sharpness, q_c=q_c,
-        hard_adjust=config.hard_saturation_adjustment,
-        hard_threshold=config.hard_sat_adjust_threshold,
-        hard_max_heating_K=config.hard_sat_max_heating_K,
-    )
+    demand, q_sat = saturation_deficit_rate(T, q_v, p_full, _dt_safe)
+    prod = demand * _dt_safe
+    qvs = jnp.maximum(q_sat, _QSAT_FLOOR)
     q_v_avail = jnp.clip(q_v, 0.0, None)
+    qc_n = jnp.clip(q_c, 0.0, None)
+    # Saturation adjustment is -qc + clip(prod + qc, 0, qv + qc), with
+    # each side smoothed over a width of qvs/sharpness. The cloud left is
+    # in [0, qv + qc], so neither positivity floor creates water.
+    x = (prod + qc_n) / qvs
+    avail = (q_v_avail + qc_n) / qvs
+    adj = -qc_n + qvs * (
+        smooth_positive_part(x, sharpness)
+        - smooth_positive_part(x - avail, sharpness)
+    )
+    condensation = adj / _dt_safe
+    if config.hard_saturation_adjustment:
+        condensation = hard_saturation_blend(
+            condensation, T, q_v, p_full, _dt_safe, q_sat,
+            config.hard_sat_adjust_threshold, config.hard_sat_max_heating_K,
+        )
     condensation = jnp.minimum(condensation, q_v_avail / _dt_safe)
 
     dq_v_sat = -condensation
@@ -233,8 +235,7 @@ def kessler_microphysics(
     # 4. Evaporation of rain: Klemp & Wilhelmson (1978), capped by the
     # sub-saturation left after the cloud evaporates and by q_r/dt.
     # WRF's cap reads the scheme's HARD adjustment amount (``prod``), not the
-    # sigmoid-smoothed condensation rate
-    demand, _ = saturation_deficit_rate(T, q_v, p_full, _dt_safe)
+    # smoothed condensation rate.
     evaporation = kw78_rain_evaporation(
         q_v, q_r, q_c, q_sat, p_full, rho, demand, _dt_safe,
         scale=config.evaporation_coeff,

@@ -384,7 +384,7 @@ def build(args, dtype):
     forc = dict(ug=jnp.asarray(ug, dtype), vg=jnp.asarray(vg, dtype),
                 w_ls=jnp.asarray(w_ls, dtype),
                 tls=jnp.asarray(tls, dtype), qls=jnp.asarray(qls, dtype),
-                th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0)
+                th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0, p_sfc=p_sfc)
     return g, st, ref, forc, th_prof
 
 
@@ -394,7 +394,7 @@ def _sgs_label(args):
     return "lasd" if getattr(args, "dynamic", False) else args.sgs_model
 
 
-def _les_setup(args, g, dt0, micro_cfg):
+def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc):
     """Provenance record of a moist reference run, incl. the microphysics scheme
     and its coefficients (the SCM arm rebuilds the same scheme from it)."""
     code_commit = git_provenance(constants.__file__).commit
@@ -403,6 +403,20 @@ def _les_setup(args, g, dt0, micro_cfg):
     return {
         "code_commit": code_commit,
         "microphysics": microphysics_record(micro_cfg),
+        "reference_pressure": {
+            "p_c_Pa": np.asarray(ref.p_c).tolist(),
+            "p_f_Pa": np.asarray(ref.p_f).tolist(),
+            "rho_c_kg_m3": np.asarray(ref.rho_c).tolist(),
+            "p_sfc_Pa": float(p_sfc),
+            "method": (
+                "The fixed-in-time hydrostatic reference integrates dPi/dz = "
+                "-g/(c_pd*theta_v) from the surface by the layer midpoint rule, "
+                "with theta_v = theta_in*(1 + (1/epsilon - 1)*q_in) using the "
+                "BOMEX sounding theta for theta_in and q_v for q_in, without "
+                "condensate loading, and uses p = p_ref*Pi**(1/kappa) and "
+                "rho = p/(R_d*T_v) with T_v = theta_v*Pi."
+            ),
+        },
         "grid": f"{g.cfg.nx}x{g.cfg.ny}x{g.cfg.nz}",
         "domain_m": [g.cfg.Lx, g.cfg.Ly, g.cfg.Lz],
         "dt_s": float(dt0),
@@ -1029,7 +1043,7 @@ def main():
             # on θ through the reference Exner); the SCM reads theta_adv as dθ/dt
             theta_adv=np.asarray(forc["tls"], np.float64) / exner,
             qv_adv=np.asarray(forc["qls"], np.float64),
-            les_setup=_les_setup(args, g, dt0, micro_cfg))
+            les_setup=_les_setup(args, g, dt0, micro_cfg, ref, forc["p_sfc"]))
         save_artifact(art, args.emit_suite_artifact)
         print(f"[emit-suite-artifact] {art.case_name}: {art.nt} frames, "
               f"{art.nz} levels, sgs={art.sgs} -> {args.emit_suite_artifact}")

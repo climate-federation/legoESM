@@ -190,15 +190,26 @@ class TestKessler:
         assert jnp.isfinite(g)
         assert g > 0.0  # more autoconversion -> more rain produced
 
-    def test_idealized_subsaturated_no_condensation(self):
+    # RULE 5 record (x64 CPU 2026-12-21, measured at the default sharpness).
+    # Max |dT_dt|, |dq_v_dt|, |P| at the default on the rh=0.5 column.
+    DEFAULT_GAP_SUBSAT = (1.0594466304256903e-08, 4.2557475521426047e-12, 0.0)
+
+    @pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
+    def test_idealized_subsaturated_no_condensation(self, hard):
         """Clear subsaturated column with no hydrometeors -> ~zero tendency."""
+        from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+        cfg = KesslerConfig(saturation_sharpness=1.0e30) if hard else KesslerConfig()
         T, q_v, hyd, p_full, p_half, rho, dz = _warm_column(rh=0.5)
         hyd = hyd._replace(q_c=jnp.zeros_like(hyd.q_c),
                            q_r=jnp.zeros_like(hyd.q_r))
-        out = kessler_microphysics(T, q_v, hyd, p_full, p_half, rho, dz, 1200.0)
-        assert jnp.max(jnp.abs(out.dT_dt)) < 1e-12
-        assert jnp.max(jnp.abs(out.dq_v_dt)) < 1e-12
-        assert jnp.max(jnp.abs(out.precipitation)) < 1e-12
+        out = kessler_microphysics(T, q_v, hyd, p_full, p_half, rho, dz, 1200.0, cfg)
+        got = [float(jnp.max(jnp.abs(x))) for x in
+               (out.dT_dt, out.dq_v_dt, out.precipitation)]
+        if hard:
+            assert max(got) < 1e-12
+        else:
+            np.testing.assert_allclose(got, self.DEFAULT_GAP_SUBSAT, rtol=1e-6,
+                                       atol=1e-12)
 
     def test_jit_matches_eager(self):
         T, q_v, hyd, p_full, p_half, rho, dz = _warm_column(rh=1.05)

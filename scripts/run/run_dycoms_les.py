@@ -107,6 +107,7 @@ from legoesm.atmosphere.les_suite.scm_coupling import (  # noqa: E402
 )
 from legoesm.atmosphere.les_suite.scm_runner import microphysics_record  # noqa: E402
 from legoesm.io.git_provenance import git_provenance  # noqa: E402
+from legoesm.thermo import saturation_specific_humidity  # noqa: E402
 
 
 def _record_theta_l(st, ref):
@@ -377,16 +378,25 @@ def build(args, dtype):
     vg = np.interp(z_c, zl[order], np.asarray(lsf.v_ls[0])[order])
 
     p_sfc = float(snd.pres0) * 100.0
-    # Reference column from the LIQUID-FREE part of the sounding (θ_l ≈ θ in
-    # the subcloud + above-inversion air; the ≤0.5 g/kg in-cloud difference is
-    # immaterial for the hydrostatic reference).
-    ref = make_anelastic_reference(z_c, np.asarray(g.z_f), p_sfc,
-                                   thl_prof, qt_prof, dtype=dtype)
-    # Saturation-adjust the IC: (θ_l, q_t) → (θ, q_v, q_c) on the column.
-    exner = jnp.asarray(ref.exner_c, dtype)
-    p_c = jnp.asarray(ref.p_c, dtype)
+    z_f = np.asarray(g.z_f)
+    # Use a provisional pressure to partition the sounding before including condensate loading.
+    ref0 = make_anelastic_reference(z_c, z_f, p_sfc, thl_prof, qt_prof, dtype=dtype)
+    thl = jnp.asarray(thl_prof, dtype)
+    qt = jnp.asarray(qt_prof, dtype)
+    # The Kessler kernel saturates on this curve.
     th_col, qv_col, qc_col = saturation_adjust(
-        jnp.asarray(thl_prof, dtype), jnp.asarray(qt_prof, dtype), exner, p_c)
+        thl, qt, ref0.exner_c, ref0.p_c, q_sat_fn=saturation_specific_humidity)
+    ref = make_anelastic_reference(
+        z_c, z_f, p_sfc, th_col, qv_col, dtype=dtype, qc_prof=qc_col)
+    th_col, qv_col, qc_col = saturation_adjust(
+        thl, qt, ref.exner_c, ref.p_c, q_sat_fn=saturation_specific_humidity)
+    hydro = make_anelastic_reference(
+        z_c, z_f, p_sfc, th_col, qv_col, dtype=dtype, qc_prof=qc_col)
+    hydrostatic_residual = float(jnp.max(jnp.abs(ref.p_c - hydro.p_c)))
+    if hydrostatic_residual > 1.0:
+        raise ValueError(
+            f"{args.case}: hydrostatic pressure residual {hydrostatic_residual:.6g} Pa "
+            "exceeds 1.0 Pa")
 
     ny, nx, nz = args.ny, args.nx, args.nz
     key = jax.random.PRNGKey(0)
@@ -425,7 +435,8 @@ def build(args, dtype):
     th_flux = sfc0["shf"] / (rho_sfc * constants.c_pd * exn_sfc)
     qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)
     forc = dict(ug=jnp.asarray(ug, dtype), vg=jnp.asarray(vg, dtype),
-                th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0)
+                th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0, p_sfc=p_sfc,
+                hydrostatic_residual_Pa=hydrostatic_residual)
     return g, st, ref, forc
 
 
@@ -749,6 +760,21 @@ def main():
             les_setup={
                 "code_commit": code_commit,
                 "microphysics": microphysics_record(micro_cfg),
+                "reference_pressure": {
+                    "p_c_Pa": np.asarray(ref.p_c).tolist(),
+                    "p_f_Pa": np.asarray(ref.p_f).tolist(),
+                    "rho_c_kg_m3": np.asarray(ref.rho_c).tolist(),
+                    "p_sfc_Pa": float(forc["p_sfc"]),
+                    "hydrostatic_residual_Pa": forc["hydrostatic_residual_Pa"],
+                    "method": (
+                        "The fixed-in-time hydrostatic reference integrates dPi/dz = "
+                        "-g/(c_pd*theta_v) from the surface by the layer midpoint rule, "
+                        "with theta_v = theta*(1 + (1/epsilon - 1)*q_v - q_c) "
+                        "from the saturation-adjusted initial column, including "
+                        "condensate loading. It uses p = p_ref*Pi**(1/kappa) and "
+                        "rho = p/(R_d*T_v) with T_v = theta_v*Pi."
+                    ),
+                },
                 "grid": f"{g.cfg.nx}x{g.cfg.ny}x{g.cfg.nz}",
                 "domain_m": [g.cfg.Lx, g.cfg.Ly, g.cfg.Lz],
                 "dt_s": float(dt0), "hours": float(args.hours),

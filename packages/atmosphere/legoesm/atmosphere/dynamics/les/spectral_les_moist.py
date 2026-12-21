@@ -175,14 +175,15 @@ class LagrangianSDMSegmentDiagnostics(NamedTuple):
 
 
 def make_anelastic_reference(z_c, z_f, p_sfc, theta_prof, qv_prof=None,
-                             dtype=jnp.float64) -> SpectralRefState:
-    """Hydrostatic reference column from a θ(z) (+ optional q_v(z)) profile.
+                             dtype=jnp.float64, *, qc_prof=None) -> SpectralRefState:
+    """Hydrostatic reference column from θ(z) and optional q_v(z) and q_c(z).
 
     Integrates the Exner hydrostatic balance ``dΠ/dz = −g/(c_pd·θ_v)`` upward
-    from ``Π_sfc = (p_sfc/p_ref)^κ`` with trapezoidal θ_v, then
+    from ``Π_sfc = (p_sfc/p_ref)^κ`` using the layer-centre θ_v, then
     ``p = p_ref·Π^(1/κ)``, ``ρ = p/(R_d·T_v)`` (shared constants; no literals).
 
-    ``theta_prof``/``qv_prof`` are (nz,) on the cell centres (bottom-up).
+    The profiles are (nz,) on the cell centres (bottom-up). Liquid condensate
+    reduces virtual potential temperature by θ·q_c.
     """
     z_c = jnp.asarray(z_c, dtype=dtype)
     z_f = jnp.asarray(z_f, dtype=dtype)
@@ -190,7 +191,10 @@ def make_anelastic_reference(z_c, z_f, p_sfc, theta_prof, qv_prof=None,
     qv = (jnp.zeros_like(th) if qv_prof is None
           else jnp.asarray(qv_prof, dtype=dtype))
     eps_v = 1.0 / constants.epsilon - 1.0
-    th_v = th * (1.0 + eps_v * qv)                       # (nz,)
+    virtual_factor = 1.0 + eps_v * qv
+    if qc_prof is not None:
+        virtual_factor = virtual_factor - jnp.asarray(qc_prof, dtype=dtype)
+    th_v = th * virtual_factor                           # (nz,)
 
     kappa = constants.kappa
     exner_sfc = (p_sfc / constants.p_ref) ** kappa

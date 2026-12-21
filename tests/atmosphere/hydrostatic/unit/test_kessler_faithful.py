@@ -32,7 +32,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from legoesm.atmosphere.physics.microphysics._warm_rain import _RAIN_EVAP_VENT_EXP
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    _RAIN_EVAP_VENT_EXP,
+    _saturation_excess,
+)
 from legoesm.atmosphere.physics.microphysics.config import (
     KesslerConfig,
     MicrophysicsConfig,
@@ -46,6 +49,18 @@ from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
 from legoesm.thermo import saturation_specific_humidity
 
 from legoesm import constants
+
+
+# RULE 5 record (x64 CPU 2026-12-21, measured by the fixtures below at the default sharpness).
+# Default tendencies include the bounded smooth adjustment on these fixtures.
+DEFAULT_GAP_AUTOCONVERSION = (-4.9294525124433894e-07, 4.9999999999999998e-07, -7.0547487556610333e-09)  # qc, qr, qv
+DEFAULT_GAP_ACCRETION = 1.765098984403273e-05  # qc
+DEFAULT_GAP_RAIN_EVAPORATION = {  # qv, qc, T by density
+    0.6: (1.5539719246331365e-06, 4.291743235656128e-07, -0.0038685337867370145),
+    1.0: (1.2649242211814663e-06, 4.291743235656128e-07, -0.003148964282902181),
+    1.2: (1.1729283249990888e-06, 4.291743235656128e-07, -0.0029199451951173764),
+}
+DEFAULT_GAP_RAIN_EVAP_DONOR = -4.2817432356561279e-10  # qv
 
 
 @pytest.fixture(autouse=True)
@@ -81,6 +96,41 @@ def _s(x):
     return float(np.asarray(x).ravel()[0])
 
 
+@pytest.mark.parametrize(
+    "rh,q_c",
+    [(0.80, 1e-5), (1.10, 5e-4), (0.95, 0.0)],
+    ids=["subsaturated-cloudy", "supersaturated", "subsaturated-clear"],
+)
+def test_kessler_saturation_adjustment_hard_limit(rh, q_c):
+    T, p, dt = 290.0, 8.0e4, 10.0
+    q_v = rh * _q_sat(T, p)
+    excess, _, psychrometric = _saturation_excess(
+        jnp.asarray(T), jnp.asarray(q_v), jnp.asarray(p),
+    )
+    expected = np.clip(float(excess / psychrometric), -q_c, q_v)
+    cfg = KesslerConfig(saturation_sharpness=1e30)
+    out = _run(T, q_v, q_c, 0.0, cfg, p=p, dt=dt)
+    # With zero rain, vapour changes only through saturation adjustment.
+    adjustment = -_s(out.dq_v_dt) * dt
+    np.testing.assert_allclose(adjustment, expected, rtol=0.0, atol=1e-12)
+
+
+def test_kessler_saturation_adjustment_evaporates_subsaturated_cloud():
+    T, p, dt = 290.0, 8.0e4, 10.0
+    q_c = 5e-4
+    q_sat = _q_sat(T, p)
+    q_v = 0.95 * q_sat
+    _, _, psychrometric = _saturation_excess(
+        jnp.asarray(T), jnp.asarray(q_v), jnp.asarray(p),
+    )
+    expected = -min(q_c, (q_sat - q_v) / float(psychrometric))
+    cfg = KesslerConfig(saturation_sharpness=1e30)
+    out = _run(T, q_v, q_c, 0.0, cfg, p=p, dt=dt)
+    adjustment = -_s(out.dq_v_dt) * dt
+    assert adjustment < 0.0
+    np.testing.assert_allclose(adjustment, expected, rtol=0.0, atol=1e-12)
+
+
 def _autoconv_numpy(q_c, cfg):
     return cfg.autoconversion_rate * max(q_c - cfg.autoconversion_threshold, 0.0)
 
@@ -114,18 +164,29 @@ def test_faithful_kessler_config_constants():
     assert _RAIN_EVAP_VENT_EXP == 0.525           # Marshall-Palmer ventilation
 
 
-def test_faithful_kessler_autoconversion_pinned():
+def _autoconversion_case(cfg):
+    T, p = 290.0, 8.0e4
+    qs = _q_sat(T, p)
+    q_c = cfg.autoconversion_threshold + 5.0e-4  # small excess ⇒ unclamped
+    return _run(T, qs, q_c, 0.0, cfg, p=p), q_c
+
+
+@pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
+def test_faithful_kessler_autoconversion_pinned(hard):
     """Isolated autoconversion: saturated (no adjustment), q_r=0 ⇒ dq_c=-k1·(q_c−a).
 
     q_v = q_sat makes the saturation adjustment inactive, q_r=0 kills accretion and
     rain evaporation, so the ONLY q_c sink is autoconversion and the ONLY q_r source
     is the same autoconversion (sedimentation acts on q_r=0 ⇒ 0).
     """
-    cfg = KesslerConfig()
-    T, p = 290.0, 8.0e4
-    qs = _q_sat(T, p)
-    q_c = cfg.autoconversion_threshold + 5.0e-4  # small excess ⇒ unclamped
-    o = _run(T, qs, q_c, 0.0, cfg, p=p)
+    cfg = KesslerConfig(saturation_sharpness=1e30) if hard else KesslerConfig()
+    o, q_c = _autoconversion_case(cfg)
+    if not hard:
+        np.testing.assert_allclose(
+            (_s(o.dq_c_dt), _s(o.dq_r_dt), _s(o.dq_v_dt)),
+            DEFAULT_GAP_AUTOCONVERSION, rtol=1e-6, atol=1e-12, equal_nan=False,
+        )
+        return
     auto = _autoconv_numpy(q_c, cfg)
     assert _s(o.dq_c_dt) == pytest.approx(-auto, rel=1e-12, abs=1e-18)
     assert _s(o.dq_r_dt) == pytest.approx(+auto, rel=1e-12, abs=1e-18)
@@ -133,21 +194,39 @@ def test_faithful_kessler_autoconversion_pinned():
     assert _s(o.dq_v_dt) == pytest.approx(0.0, abs=1e-15)
 
 
-def test_faithful_kessler_accretion_pinned():
-    """Isolated accretion: saturated, q_c BELOW threshold (no autoconv) ⇒ dq_c=-k2·q_c·q_r^0.875."""
-    cfg = KesslerConfig()
+def _accretion_case(cfg):
     T, p = 290.0, 8.0e4
     qs = _q_sat(T, p)
     q_c = cfg.autoconversion_threshold * 0.3  # below threshold ⇒ autoconv = 0
     q_r = 1.0e-3
-    o = _run(T, qs, q_c, q_r, cfg, p=p)
+    return _run(T, qs, q_c, q_r, cfg, p=p), q_c, q_r
+
+
+@pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
+def test_faithful_kessler_accretion_pinned(hard):
+    """Isolated accretion: saturated, q_c BELOW threshold (no autoconv) ⇒ dq_c=-k2·q_c·q_r^0.875."""
+    cfg = KesslerConfig(saturation_sharpness=1e30) if hard else KesslerConfig()
+    o, q_c, q_r = _accretion_case(cfg)
+    if not hard:
+        assert _s(o.dq_c_dt) == pytest.approx(DEFAULT_GAP_ACCRETION, rel=1e-6, abs=1e-12)
+        return
     accr = _accretion_numpy(q_c, q_r, cfg)
     assert _autoconv_numpy(q_c, cfg) == 0.0  # confirm autoconv gate is off
     assert _s(o.dq_c_dt) == pytest.approx(-accr, rel=1e-12, abs=1e-18)
 
 
+def _rain_evaporation_case(cfg, rho):
+    T, p = 290.0, 8.0e4
+    qs = _q_sat(T, p)
+    q_v = qs * 0.8                  # RH = 80 %
+    q_r = 1.0e-3
+    o = _run(T, q_v, 0.0, q_r, cfg, p=p, rho=rho, dt=1.0)
+    return o, q_v, q_r, qs, p
+
+
 @pytest.mark.parametrize("rho", [0.6, 1.0, 1.2])
-def test_faithful_kessler_rain_evaporation_klemp_wilhelmson_pinned(rho):
+@pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
+def test_faithful_kessler_rain_evaporation_klemp_wilhelmson_pinned(rho, hard):
     """Rain evaporation = Klemp & Wilhelmson (1978): subsaturated, q_c=0 ⇒ dq_v=+evap.
 
     Pinned against the literal-constant WRF form. q_c=0 kills autoconversion,
@@ -155,12 +234,14 @@ def test_faithful_kessler_rain_evaporation_klemp_wilhelmson_pinned(rho):
     the sub-saturation), so the formula itself is exercised. The previous
     surrogate (evap_coeff·deficit·q_r^0.525) is ~10³× larger here and fails.
     """
-    cfg = KesslerConfig()
-    T, p = 290.0, 8.0e4
-    qs = _q_sat(T, p)
-    q_v = qs * 0.8                  # RH = 80 %
-    q_r = 1.0e-3
-    o = _run(T, q_v, 0.0, q_r, cfg, p=p, rho=rho, dt=1.0)
+    cfg = KesslerConfig(saturation_sharpness=1e30) if hard else KesslerConfig()
+    o, q_v, q_r, qs, p = _rain_evaporation_case(cfg, rho)
+    if not hard:
+        np.testing.assert_allclose(
+            (_s(o.dq_v_dt), _s(o.dq_c_dt), _s(o.dT_dt)),
+            DEFAULT_GAP_RAIN_EVAPORATION[rho], rtol=1e-6, atol=1e-12, equal_nan=False,
+        )
+        return
     evap = _rain_evap_numpy(q_v, q_r, qs, p, rho, cfg)
     assert 1e-7 < evap < 1e-2 * q_r   # magnitude of the published rate; unclamped
     surrogate = 0.2 * q_r ** 0.525
@@ -213,19 +294,30 @@ def test_departure_kessler_constant_terminal_velocity():
     assert cfg.rain_fall_speed == 5.0    # default surrogate fall speed [m/s]
 
 
-def test_departure_kessler_rain_evap_donor_clamped():
-    """Rain evaporation is donor-clamped: evap·dt ≤ q_r (positivity surrogate).
-
-    With a large deficit, a trace of rain and a long step, the unclamped KW78 rate
-    exceeds q_r/dt, so production returns exactly q_r/dt — NOT the unclamped formula.
-    """
-    cfg = KesslerConfig()
+def _rain_evap_donor_case(cfg):
     T, p = 290.0, 8.0e4
     qs = _q_sat(T, p)
     q_v = qs * 0.8          # RH 80 %, large deficit
     q_r = 1.0e-9
     dt = 1000.0
     o = _run(T, q_v, 0.0, q_r, cfg, p=p, rho=1.0, dt=dt)
+    return o, q_v, q_r, qs, p, dt
+
+
+@pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
+def test_departure_kessler_rain_evap_donor_clamped(hard):
+    """Rain evaporation is donor-clamped: evap·dt ≤ q_r (positivity surrogate).
+
+    With a large deficit, a trace of rain and a long step, the unclamped KW78 rate
+    exceeds q_r/dt, so production returns exactly q_r/dt — NOT the unclamped formula.
+    """
+    cfg = KesslerConfig(saturation_sharpness=1e30) if hard else KesslerConfig()
+    o, q_v, q_r, qs, p, dt = _rain_evap_donor_case(cfg)
+    if not hard:
+        assert _s(o.dq_v_dt) == pytest.approx(
+            DEFAULT_GAP_RAIN_EVAP_DONOR, rel=1e-6, abs=1e-12,
+        )
+        return
     unclamped = _rain_evap_numpy(q_v, q_r, qs, p, 1.0, cfg)
     assert unclamped * dt > q_r                              # clamp genuinely fires
     assert _s(o.dq_v_dt) == pytest.approx(q_r / dt, rel=1e-12)  # clamped to q_r/dt
