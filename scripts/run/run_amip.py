@@ -1392,6 +1392,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "the TTL/anvil (#1521) and 0.662 at 230 K / "
                              "900 hPa, which left the February Arctic with "
                              "0.0 %% cover against 35-40 %% observed.")
+    parser.add_argument("--cloud-r-eff-scheme", dest="cloud_r_eff_scheme",
+                        choices=["repo", "icon_nwp"], default="repo",
+                        help="Radiative droplet / ice effective radii. 'repo' "
+                             "(default, unchanged) = the cloud scheme's own radii; "
+                             "'icon_nwp' = ICON NWP mo_reff_main (icalc_reff 1/2: "
+                             "spherical droplets, Fu hexagonal ice with the Cooper "
+                             "number, 30 / 99 um cap on the radiative water).")
+    parser.add_argument("--cloud-icon-reff-hard-limit", dest="cloud_icon_reff_hard_limit",
+                        action="store_true", default=False,
+                        help="With --cloud-r-eff-scheme icon_nwp: ICON's hard switches "
+                             "(oracle form) instead of the differentiable default.")
     parser.add_argument("--cloud-fsd", dest="cloud_fsd", type=float, default=None,
                         help="Fractional std-dev of in-cloud water for the "
                              "two_region optic [0,1] (Shonk-Hogan ~0.75; width "
@@ -2054,6 +2065,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "RULE 5 smooth forms; the cloud "
                              "levels are exact either way. Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_hard_switches}.")
+    parser.add_argument("--bechtold-icon-lpi", action="store_true",
+                        default=_EXPERIMENT_DEFAULTS.bechtold_icon_lpi,
+                        help="Enable the ICON Bechtold LPI, MLPI and KOI diagnostics. "
+                             "--cmip-output writes daily and monthly means with CAPE.")
+    parser.add_argument("--bechtold-icon-lfd", action="store_true",
+                        default=_EXPERIMENT_DEFAULTS.bechtold_icon_lfd,
+                        help="Enable the ICON Bechtold lightning flash density diagnostic. "
+                             "--cmip-output writes daily and monthly means with CAPE.")
     parser.add_argument("--bechtold-ifs-openifs-cloud-top-fixer",
                         dest="bechtold_ifs_openifs_cloud_top_fixer",
                         action=argparse.BooleanOptionalAction,
@@ -2141,7 +2160,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Clouds & microphysics (full-physics defaults — see the policy note above)
     parser.add_argument("--clouds", type=str, default="xu_randall",
                         choices=["none", "sundqvist", "xu_randall",
-                                 "cam6_clubb", "resolved"],
+                                 "cam6_clubb", "resolved", "icon_koe"],
                         help="'resolved' requires --microphysics ifs_cloudsc")
     parser.add_argument("--microphysics", type=str, default="sundqvist",
                         choices=["none", "kessler", "sundqvist",
@@ -2152,6 +2171,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Warm-rain implementation for --microphysics kessler")
     parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                         default="gsam_m2005", help="Implementation for --microphysics seifert_beheng")
+    parser.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    parser.add_argument("--icon-2mom-lwf-bound-width-rel", type=float, default=None,
+                        help="Relative host liquid subset smoothing width (0 selects the hard limit).")
+    parser.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
@@ -3807,6 +3833,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         microphysics=args.microphysics,
         kessler_variant=args.kessler_variant,
         seifert_beheng_variant=args.seifert_beheng_variant,
+        icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+        icon_2mom_lwf_bound_width_rel=args.icon_2mom_lwf_bound_width_rel,
+        icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,
@@ -3843,6 +3872,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_optics_inhomogeneity=args.cloud_optics_inhomogeneity,
         cloud_partial_coverage_optics=args.cloud_partial_coverage_optics,
         cloud_saturation_scheme=args.cloud_saturation_scheme,
+        cloud_r_eff_scheme=args.cloud_r_eff_scheme,
+        cloud_icon_reff_hard_limit=args.cloud_icon_reff_hard_limit,
         cloud_vertical_overlap_optics=args.cloud_vertical_overlap_optics,
         cloud_n_subcolumns=args.cloud_n_subcolumns,
         cloud_fsd=args.cloud_fsd,
@@ -4133,6 +4164,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_use_ifs_capdcycl=args.bechtold_use_ifs_capdcycl,
         bechtold_ifs_shallow_nosupply=args.bechtold_ifs_shallow_nosupply,
         bechtold_ifs_hard_switches=args.bechtold_ifs_hard_switches,
+        bechtold_icon_lpi=args.bechtold_icon_lpi,
+        bechtold_icon_lfd=args.bechtold_icon_lfd,
         bechtold_ifs_openifs_cloud_top_fixer=args.bechtold_ifs_openifs_cloud_top_fixer,
         bechtold_ifs_enthalpy_correction=args.bechtold_ifs_enthalpy_correction,
         bechtold_use_ifs_land_rhebc=args.bechtold_use_ifs_land_rhebc,
@@ -5243,6 +5276,13 @@ def main(argv: list[str] | None = None):
                     and _is_root):
                 print(f"  Restored CMOR accumulator state from "
                       f"{_cmor_sidecar.name}")
+            if getattr(driver.diagnostics, "convective_diagnostic_names", ()):
+                from legoesm.driver.diagnostics import convective_accumulator_path
+
+                _convective_sidecar = convective_accumulator_path(
+                    restart_path.parent, start_step, start_day)
+                driver.diagnostics.load_cmor_accumulators(
+                    _convective_sidecar, convective_only=True)
         if args.restart_start_day is not None:
             start_day = args.restart_start_day
             if _is_root:

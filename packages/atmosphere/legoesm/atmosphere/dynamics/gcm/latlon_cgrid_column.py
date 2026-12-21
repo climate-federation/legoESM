@@ -233,7 +233,7 @@ class LatLonCGridColumnModel:
 
         KNOWN DIFFERENCE: continuity-derived w, not resolved.
         """
-        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS
+        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, convective_sfc_diag_slots
         refuse_unthreaded_stateful_physics(
             physics_fn, phys_state, where="LatLonCGridColumnModel.step()")
         native = self._native_of(state)
@@ -251,10 +251,13 @@ class LatLonCGridColumnModel:
                             ps_in = ps_in._replace(
                                 dyn_tendency_T=self.columns_of(ps_in.dyn_tendency_T),
                                 dyn_tendency_qv=self.columns_of(ps_in.dyn_tendency_qv))
-                        physics_forcing = fo
+                        from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+                        physics_forcing = with_icon_turb_kinematics(
+                            fo, ps_in, hs.u.data, hs.v.data, grid)
                         if omega is not None:
                             from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
-                            physics_forcing = {**(fo or {}), HOST_OMEGA_FORCING_KEY:
+                            physics_forcing = {**(physics_forcing or {}), HOST_OMEGA_FORCING_KEY:
                                                self.columns_of(omega)}
                         pr = physics_fn(self._hs_to_columns(hs), self.mesh,
                                         self.sigma_coord, phys_state=ps_in,
@@ -274,7 +277,7 @@ class LatLonCGridColumnModel:
                     sfc = (getattr(tend, "sw_net_sfc", None),
                            getattr(tend, "lw_net_sfc", None),
                            getattr(tend, "precip", None)) + tuple(
-                        getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                        getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
                     if all(s is None for s in sfc):
                         sfc = None
                 return self._view(new), ps_out, sfc, led
@@ -286,7 +289,8 @@ class LatLonCGridColumnModel:
         if physics_fn is not None:
             self._phys_state = phys_out
         if sfc_diag is not None:
-            prev = self._sfc_diag or (None,) * len(sfc_diag)
+            prev = self._sfc_diag or ()
+            prev += (None,) * (len(sfc_diag) - len(prev))
             self._sfc_diag = tuple(new if new is not None else old
                                    for new, old in zip(sfc_diag, prev))
         return state_new

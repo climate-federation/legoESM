@@ -11,6 +11,8 @@ program setup_oracle
   integer :: n, c, nlev, jlev, jk, ic, kcon1, kcon2, k650, k950, k850, k800, k700, k400, nedge
   real(wp), allocatable :: pmean(:), geo_full(:), edges(:)
   real(wp) :: zpres, zpres0, rg, hag, zlat, tropics_mask
+  real(wp) :: rtice, rtwat, zplim, tune(9)
+  integer :: nktopg, ngwdtop, ngwdlim
   real(wp) :: own, neigh(2:10), res, zn_avg, zn_sq, zn_min, zn_rms, mask_mtnpoints, center, avg
 
   read(*,*) n
@@ -119,5 +121,47 @@ program setup_oracle
     ENDDO
     write(*,'(ES26.17E3)') avg
     deallocate(edges)
+  enddo
+
+  ! SUVDF module variables, mo_cuparameters.f90:1835–1870 (local znu folded as in ICON).
+  write(*,'(18(ES26.17E3,1X),I0)') 150._wp, 0.4_wp, 0.018_wp, 1.5_wp, 0.001_wp, &
+      (0.1_wp)**2, 0.0001_wp, 1.4e-5_wp, 1.3e-4_wp, &
+      0.11_wp*1.5e-5_wp, 0.40_wp*1.5e-5_wp, 0.62_wp*1.5e-5_wp, &
+      0.20_wp, 2._wp, 0.6_wp, 0.1_wp, 1000._wp, 15._wp, 1
+
+  ! SUPHLI, mo_cuparameters.f90:1707–1773.
+  read(*,*) n
+  do c = 1, n
+    read(*,*) rtice, rtwat
+    write(*,'(2(I0,1X),11(ES26.17E3,1X),I0)') 0, 1, rtice+(rtwat-rtice)/sqrt(2._wp), &
+        0.15_wp, 20._wp, 5._wp, 5._wp, 5._wp, 4000._wp, 0.2_wp, 0._wp, 0._wp, 30000._wp, 0
+  enddo
+
+  ! SUGWD, mo_cuparameters.f90:2145–2218 (jg tuning values supplied as inputs).
+  read(*,*) n
+  do c = 1, n
+    read(*,*) nlev
+    allocate(pmean(nlev))
+    read(*,*) pmean
+    read(*,*) tune
+    nktopg = nlev
+    DO jk = nlev, 1, -1
+      IF (pmean(jk) >= 75000._wp) nktopg = jk
+    ENDDO
+    ngwdtop = 1
+    DO jk = 1, nlev
+      IF (pmean(jk) < 9.9_wp) ngwdtop = jk
+    ENDDO
+    IF (nlev > 19) THEN
+      zplim = 5000._wp
+    ELSE
+      zplim = 1000._wp
+    ENDIF
+    ngwdlim = 0
+    DO jk = nlev, 1, -1
+      IF (pmean(jk) >= zplim) ngwdlim = jk
+    ENDDO
+    write(*,'(2(I0,1X),9(ES26.17E3,1X),I0)') nktopg, ngwdtop, tune, ngwdlim
+    deallocate(pmean)
   enddo
 end program setup_oracle

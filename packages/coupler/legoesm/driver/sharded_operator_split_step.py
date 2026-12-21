@@ -105,7 +105,7 @@ def _carry_leaf_spec(name, arr, n_dev, valid_leads):
     """PartitionSpec for one carry leaf: P() for scalars / land_ml / leaves whose
     leading dim is not a lat band, else P("lat", None, ...) (grid-shaped OR
     flattened ncol)."""
-    if name == "option_moisture" and arr is not None:
+    if name in ("option_moisture", "convective_sums") and arr is not None:
         return {k: _carry_leaf_spec(k, v, n_dev, valid_leads) for k, v in arr.items()}
     if arr is None:
         return None

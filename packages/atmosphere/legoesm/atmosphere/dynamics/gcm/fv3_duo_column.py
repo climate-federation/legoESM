@@ -117,7 +117,7 @@ class FV3DuoColumnModel:
                  energy_consistent_moisture_clip: bool = False,
                  energy_fixer: bool = False,
                  momentum_budget_diag: bool = False,
-                 water_mass_slots=None, microphysics_config=None):
+                 water_mass_slots=None, microphysics_config=None, icon_2mom_lwf_bound_width_rel=None):
         if dyn.window_layout is not None and dyn.window_layout.nb == 6:
             raise NotImplementedError(
                 "FV3DuoColumnModel: kt=1 windows stack like six faces, so a "
@@ -132,6 +132,9 @@ class FV3DuoColumnModel:
         # tracer slots (< nwat) that are water MASS: the microphysics
         # scheme's declaration (P3 reuses snow/graupel for rime); None = all
         options = () if microphysics_config is None else option_tracers(microphysics_config)
+        if icon_2mom_lwf_bound_width_rel is None and hasattr(microphysics_config, "seifert_beheng"):
+            icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
+        self.icon_2mom_lwf_bound_width_rel = icon_2mom_lwf_bound_width_rel
         self.option_units = {t.name: t.units for t in options}
         self._option_omega = microphysics_config is not None and needs_n_inact(microphysics_config)
         self.water_mass_slots = water_mass_slots
@@ -631,7 +634,7 @@ class FV3DuoColumnModel:
         arithmetic otherwise, but the global rescale is 1 ulp off under
         jit, and the certified bitwise identities with the closed lane
         (rung 1) must hold on non-negative fields."""
-        from legoesm.core.conservation import apply_water_positivity
+        from legoesm.core.conservation import apply_water_positivity, bound_particle_liquid
         ci = slice(self.ng, self.ng + self.n)
         # the global residual redistribution and its any() gate reduce
         # over every cell: pinned REPLICATED so every device reduces the
@@ -647,9 +650,11 @@ class FV3DuoColumnModel:
                 for i, nm in enumerate(self.tracer_names)}
         fixed, _ = apply_water_positivity(
             tr_w, None, dp_w, conservative=self.conservative_tracer_clamp,
-            energy_consistent=False, area=area_w)
-        return [q[i].at[:, ci, ci, :].set(jnp.where(
-                    jnp.any(tr_w[nm] < 0.0), fixed[nm], tr_w[nm]))
+            energy_consistent=False, area=area_w, width_rel=self.icon_2mom_lwf_bound_width_rel)
+        corrected = bound_particle_liquid({
+            nm: jnp.where(jnp.any(tr_w[nm] < 0.0), fixed[nm], tr_w[nm])
+            for nm in self.tracer_names}, width_rel=self.icon_2mom_lwf_bound_width_rel)
+        return [q[i].at[:, ci, ci, :].set(corrected[nm])
                 for i, nm in enumerate(self.tracer_names)]
 
     def _fix_energy(self, faces, cols, bundle_pre):
@@ -736,7 +741,7 @@ class FV3DuoColumnModel:
 
     def _physics_and_apply(self, bundle, dt, physics_fn, forcing, phys_state,
                            bundle_pre=None, bundle_dyn0=None, mom_in=None):
-        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, with_dyn_tendencies
+        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, convective_sfc_diag_slots, with_dyn_tendencies
         cols, view, faces = self._view3(bundle)
         st_in = faces["state"]
         if bundle_pre is not None:
@@ -748,6 +753,10 @@ class FV3DuoColumnModel:
         if bundle_dyn0 is not None:
             phys_state = with_dyn_tendencies(
                 phys_state, self._view3(bundle_dyn0)[0], cols, dt)
+        from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+        forcing = with_icon_turb_kinematics(
+            forcing, phys_state, self._faces(cols.u.data), self._faces(cols.v.data), self.grid)
         if self._option_omega:
             from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
             forcing = {**(forcing or {}), HOST_OMEGA_FORCING_KEY:
@@ -800,7 +809,7 @@ class FV3DuoColumnModel:
         sfc = (getattr(tend, "sw_net_sfc", None),
                getattr(tend, "lw_net_sfc", None),
                getattr(tend, "precip", None)) + tuple(
-            getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
+            getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
         sfc_diag = sfc if any(s is not None for s in sfc) else None
         out_cols = self.column_view(new_bundle)[0]
         if mom_in is None:

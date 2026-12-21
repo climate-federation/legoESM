@@ -13,8 +13,15 @@ port reuses them instead of a second copy:
 from __future__ import annotations
 
 import jax.numpy as jnp
-
-from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width
+from legoesm.core.profile_metrics import safe_sqrt
+from legoesm.core.smooth import (
+    max_rel,
+    min_rel,
+    positive_part_rel,
+    sqrt_rel,
+    step_rel,
+    validate_smoothing_width,
+)
 
 SWITCH_WIDTH_FIELDS = ("presence_width", "temperature_width_K", "limiter_rel_width",
                        "positive_part_rel_width", "comparison_rel_width")
@@ -157,6 +164,17 @@ class Switches:
         """``max(x, 0)`` whose hard form is ``hard`` (operand order kept)."""
         w = self.w["positive_part_rel_width"]
         return hard if w == 0 else positive_part_rel(x, scale, w)
+
+    def sqrt_pos(self, hard, x, scale):
+        """``sqrt(max(x, 0))`` whose hard form is ``hard``: one C1 function under the
+        positive-part width (a smooth positive part under a sqrt keeps a kink)."""
+        w = self.w["positive_part_rel_width"]
+        return hard if w == 0 else sqrt_rel(x, scale, w)
+
+    def sqrt(self, x):
+        """SQRT of an argument that can be exactly 0: zero derivative there in
+        differentiable mode (any width > 0); all-hard mode the literal ``jnp.sqrt``."""
+        return safe_sqrt(x) if self.diff else jnp.sqrt(x)
 
     def safe(self, x, ok):
         """Differentiable mode only (any width > 0): ``x`` where ``ok``, else 1

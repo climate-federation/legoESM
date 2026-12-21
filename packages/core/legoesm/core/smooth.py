@@ -294,19 +294,31 @@ def positive_part_c1(x: jax.Array, sharpness: float) -> jax.Array:
     return jnp.where(hard, jnp.maximum(x, 0.0), smooth)
 
 
-def smooth_min_c1(a: jax.Array, b: jax.Array, width: float) -> jax.Array:
+def smooth_min_c1(a: jax.Array, b: jax.Array, width: float | jax.Array) -> jax.Array:
     """C1 min(a, b), EXACT outside ``|a - b| >= width/2``; ``width = 0`` is ``jnp.minimum``.
 
     Inside the band ``y = a - b + width/2`` in ``(0, width)`` it is
     ``a - y**2 / (2 width)``: monotone in ``a`` (slope ``1 - y/width``), never
     above ``min(a, b)`` and at most ``width/8`` below it (at ``a = b``).
     Unlike ``x - positive_part_c1(x - b)`` it does not overshoot ``b``.
+    Array widths may vary by cell. Only cells inside a positive-width band
+    divide by that width.
     """
-    if width == 0:
-        return jnp.minimum(a, b)
+    if isinstance(width, numbers.Real):
+        if width == 0:
+            return jnp.minimum(a, b)
+        y = a - b + 0.5 * width
+        inside = a - y * y / (2.0 * width)
+        return jnp.where(y <= 0.0, a, jnp.where(y >= width, b + 0.0 * a, inside))
+
     y = a - b + 0.5 * width
-    inside = a - y * y / (2.0 * width)
-    return jnp.where(y <= 0.0, a, jnp.where(y >= width, b + 0.0 * a, inside))
+    live = width > 0.0
+    in_band = live & (y > 0.0) & (y < width)
+    safe_width = jnp.where(in_band, width, 1.0)
+    ramp = jnp.where(in_band, y, 0.0)
+    inside = a - 0.5 * ramp * stable_div(ramp, safe_width)
+    smooth = jnp.where(y <= 0.0, a, jnp.where(y >= width, b, inside))
+    return jnp.where(live, smooth, jnp.minimum(a, b))
 
 
 def validate_smoothing_width(name: str, w) -> None:
@@ -541,6 +553,22 @@ def sqrt_positive_part_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.
     out = jnp.where(above, jnp.sqrt(jnp.where(above & (x > 0.0), x, 1.0)), jnp.where(mid, bridge, 0.0))
     bad = jnp.isnan(x) | jnp.isnan(scale)
     return jnp.where(bad, x + scale, out)      # NaN x or scale surfaces as NaN (vote V28)
+
+
+def sqrt_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array:
+    """C1 ``sqrt(max(x, 0))`` (RULE 5), :func:`sqrt_c1` with its band set relative to
+    ``scale``: exactly 0 for ``x <= 0``, exactly ``sqrt(x)`` from ``b = width*scale``
+    on, ``sqrt(b) t**2 (2.5 - 1.5 t)`` with ``t = x/b`` between (value and slope match
+    at both joins).  Square roots only of masked positive arguments, so the gradient is
+    finite.  ``width = 0`` is ``jnp.sqrt(jnp.maximum(x, 0))``."""
+    if width == 0:
+        return jnp.sqrt(jnp.maximum(x, 0.0))
+    b = width * scale
+    t = _unit_ramp(x, b)
+    above = t >= 1.0
+    root = jnp.sqrt(jnp.where(above, x, 1.0))
+    bridge = jnp.sqrt(jnp.where(b > 0.0, b, 1.0)) * t * t * (2.5 - 1.5 * t)
+    return jnp.where(above, root, bridge)
 
 
 def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:

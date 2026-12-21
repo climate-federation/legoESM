@@ -152,8 +152,18 @@ _ICON_ALS = 2.8345e6
 _ICON_CPV = 1869.46            # mo_physical_constants cpv (the AES modules use it, not cp_v = 1850)
 _ICON_RCPL = 3.1733            # clw = (rcpl + 1) cpd
 _ICON_CI = 2108.0              # mo_aes_thermo / mo_aes_graupel ci
+_ICON_CVV = _ICON_CPV - _RV    # mo_physical_constants.f90:117
+_ICON_VTMPC1 = _RV / _ICON_RD - 1.0  # mo_physical_constants.f90:135
+_ICON_CLW = (_ICON_RCPL + 1.0) * _CPD  # mo_physical_constants.f90:145
+_ICON_RD_O_CPD = _ICON_RD / _CPD  # mo_physical_constants.f90:151
 # --- mo_aes_thermo.f90 saturation-pressure PARAMETERs (bitwise ICON oracle curve) ---
 _C1ES, _C3LES, _C3IES, _C4LES, _C4IES = 610.78, 17.269, 21.875, 35.86, 7.66  # satcurve-ok: ICON
+_ICON_LVC = _ICON_ALV - (_ICON_CPV - _ICON_CLW) * _TMELT  # mo_aes_thermo.f90:49
+_C2ES = _C1ES * _ICON_RD / _RV  # mo_aes_thermo.f90:52
+_C5LES = _C3LES * (_TMELT - _C4LES)  # mo_aes_thermo.f90:57
+_C5IES = _C3IES * (_TMELT - _C4IES)  # mo_aes_thermo.f90:58
+_ICON_RDV = _ICON_RD / _RV  # mo_aes_thermo.f90:274
+_ICON_O_M_RDV = 1.0 - _ICON_RDV  # mo_aes_thermo.f90:275
 # --- mo_aes_graupel.f90 module PARAMETERs ---
 _RHO_00, _QMIN, _AMS, _BMS, _V0S, _V1S, _M0_ICE, _TX = 1.225, 1.0e-15, 0.069, 2.0, 25.0, 0.5, 1.0e-12, 3339.5
 _TFRZ_HET1_D, _TFRZ_HET2_D, _TFRZ_HOM_D, _TFRZ_RAIN_D = 6.0, 25.0, 37.0, 2.0
@@ -261,13 +271,13 @@ def icon_aes_graupel_constants() -> dict[str, float]:
     pw = _LIBM.pow
     tmelt, rd, rv, cpd = _TMELT, _ICON_RD, _RV, _CPD
     cvd = cpd - rd
-    cvv = _ICON_CPV - rv
-    clw = (_ICON_RCPL + 1.0) * cpd
+    cvv = _ICON_CVV
+    clw = _ICON_CLW
     ci = _ICON_CI
     v0s, v1s = _V0S, _V1S
     c = dict(
         tmelt=tmelt, rd=rd, rv=rv, cvd=cvd, cvv=cvv, clw=clw, ci=ci,
-        lvc=_ICON_ALV - (_ICON_CPV - clw) * tmelt, lsc=_ICON_ALS - (_ICON_CPV - ci) * tmelt,
+        lvc=_ICON_LVC, lsc=_ICON_ALS - (_ICON_CPV - ci) * tmelt,
         cvv_m_cvd=cvv - cvd, clw_m_cvv=clw - cvv, ci_m_cvv=ci - cvv,
         c1es=_C1ES, c3les=_C3LES, c3ies=_C3IES, c4les=_C4LES, c4ies=_C4IES,
         rho_00=_RHO_00, qmin=_QMIN, ams=_AMS, bms=_BMS, m0_ice=_M0_ICE, tx=_TX,
@@ -335,6 +345,64 @@ def _poly5(a, x):
 
 
 # --- mo_aes_thermo.f90 ---
+def icon_aes_potential_temperature(tk, pres):
+    """Potential temperature [K] at pressure [Pa] (mo_aes_thermo.f90:226)."""
+    return tk * _exp(_ICON_RD_O_CPD * _log(constants.p0ref_icon / pres))
+
+
+def icon_aes_dewpoint_temperature(tk, qv, pres, config: IconAesGraupelConfig = IconAesGraupelConfig()):
+    """Dewpoint [K] from temperature [K], specific humidity and pressure [Pa].
+
+    KNOWN DIFFERENCE (mo_aes_thermo.f90:241): ``temperature_width_K`` blends
+    the ice and liquid coefficients above melting. ``limiter_rel_width``
+    smooths the minimum with ambient temperature and can lower a dewpoint
+    inside the band. The dewpoint remains capped at ambient temperature.
+    At the default widths the maximum isolated phase and minimum gaps are
+    2.219 K and 0.479 K on the synthetic grid, and 0 K and 0.685 K on the real
+    ICON input. Per-point and per-column gaps are stored with the helper tests.
+    Set both widths to 0 for ICON's strict phase test and hard minimum.
+    """
+    sw = Switches(icon_aes_graupel_widths(config))
+    liquid = sw.tgt(tk > _TMELT, tk - _TMELT)
+    c3 = if_(liquid, _C3LES, _C3IES)
+    c4 = if_(liquid, _C4LES, _C4IES)
+    zfrac = _log(pres * qv / (_C2ES * (1.0 + _ICON_VTMPC1 * qv))) / c3
+    td = (_TMELT - zfrac * c4) / (1.0 - zfrac)
+    if config.limiter_rel_width == 0:
+        return fmin(tk, td)
+    # Use the graupel limiter's relative band in coordinates where its width is static.
+    scale = jnp.abs(tk) + jnp.abs(td)
+    gap = (tk - td) / jnp.where(scale == 0.0, 1.0, scale)
+    width = config.limiter_rel_width
+    capped = td + scale * smooth_min_c1(gap, 0.0, width)
+    return jnp.where(gap <= -0.5 * width, tk, capped)
+
+
+def icon_aes_specific_humidity(pvapor, ptotal):
+    """Specific humidity from vapor and total pressure [Pa] (mo_aes_thermo.f90:268)."""
+    return _ICON_RDV * pvapor / (ptotal - _ICON_O_M_RDV * pvapor)
+
+
+def icon_aes_dqsatdT(qs, tk):
+    """Liquid saturation specific humidity derivative [1/K] (mo_aes_thermo.f90:345)."""
+    return _C5LES * (1.0 + _ICON_VTMPC1 * qs) * qs / _pow(tk - _C4LES, 2.0)
+
+
+def icon_aes_dqsatdT_ice(qs, tk):
+    """Ice saturation specific humidity derivative [1/K] (mo_aes_thermo.f90:357)."""
+    return _C5IES * (1.0 + _ICON_VTMPC1 * qs) * qs / _pow(tk - _C4IES, 2.0)
+
+
+def icon_aes_vaporization_energy(tk):
+    """Internal energy of vaporization [J/kg] (mo_aes_thermo.f90:369)."""
+    return _ICON_LVC + (_ICON_CVV - _ICON_CLW) * tk
+
+
+def icon_aes_sublimation_energy(tk):
+    """Internal energy of sublimation [J/kg] (mo_aes_thermo.f90:381)."""
+    return _ICON_ALS + (_ICON_CPV - _ICON_CI) * (tk - _TMELT) - _RV * tk
+
+
 def _qsat_rho(c, tk, rho):
     """qsat_rho = sat_pres_water(T) / (rho rv T)."""
     return qsat_rho(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], c["rv"], tk, rho)

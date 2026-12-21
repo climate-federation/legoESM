@@ -505,7 +505,9 @@ def _refuse_fv3_duo_non_default(config: ExperimentConfig) -> None:
         (path, val)
         for path, val in _flatten_config_fields(config)
         if path not in _FV3_DUO_ALLOWED_NONDEFAULT
-        and not (path == "seifert_beheng_variant" and option_tracers(config))
+        and not (path in ("seifert_beheng_variant", "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain")
+                 and option_tracers(config))
+        and not (path == "icon_2mom_lwf_bound_width_rel" and config.icon_2mom_lprogmelt)
         and not (val == defaults[path])
         and not (path in _FV3_DUO_AUTO_RESOLVED
                  and val == _FV3_DUO_AUTO_RESOLVED[path](config))
@@ -648,6 +650,7 @@ def fv3_duo_physics_columns(config, dyn, tracer_names):
     """Use the same native column view and increment applier on both duo lanes."""
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
     from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+    from legoesm.driver.physics_pipeline import resolve_lwf_bound_width
 
     closed = not config.dycore.column_lane
     return FV3DuoColumnModel(
@@ -657,7 +660,8 @@ def fv3_duo_physics_columns(config, dyn, tracer_names):
         energy_fixer=config.dycore.energy_fixer and not closed,
         momentum_budget_diag=config.output.momentum_budget_diag and not closed,
         water_mass_slots=(0,) + condensate_mass_slots(config.microphysics),
-        microphysics_config=config)
+        microphysics_config=config,
+        icon_2mom_lwf_bound_width_rel=resolve_lwf_bound_width(config))
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -906,6 +910,9 @@ def _icon_moist_refusals(config) -> None:
             "icon_nh column lane: physics_update_steps != 1 would apply sedimentation "
             "fluxes that no longer match the water moved; the moist lane needs 1")
     if bad:
+        # ICON turbulence's host vertdiff exports q_v/q_c tendencies only.
+        # The NH bridge needs the interface water fluxes to move their mass,
+        # momentum and enthalpy together (ICONColumnModel.apply_tendencies).
         raise NotImplementedError(
             f"icon_nh column lane: {bad} move water between layers without "
             "reporting sedimentation fluxes; the moist lane needs them (set to 'none')")
@@ -997,6 +1004,8 @@ def create_atmosphere_dycore(
     tracer_scheme = resolve_tracer_vertical_scheme(
         dc.tracer_vertical_scheme, solver_name,
         mpas_vert_advection_scheme=dc.mpas_vert_advection_scheme)
+    from legoesm.driver.physics_pipeline import resolve_lwf_bound_width
+    lwf_bound_width = resolve_lwf_bound_width(config)
     logger.info("Tracer vertical scheme: %s", tracer_scheme or "lane existing operator")
     refuse_unwired_energy_fixer(config, solver_name)
     warn_if_vapour_floor_creates_water(config, solver_name)
@@ -1104,6 +1113,7 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             condensate_species=condensate_mass_species(config.microphysics) + tuple(
                 t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
@@ -1224,6 +1234,7 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             condensate_species=condensate_mass_species(config.microphysics) + tuple(
                 t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
@@ -1754,6 +1765,7 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             condensate_species=condensate_mass_species(config.microphysics) + tuple(
                 t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None

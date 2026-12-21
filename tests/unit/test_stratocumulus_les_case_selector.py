@@ -303,12 +303,13 @@ def test_lagrangian_refuses_eulerian_icon_selection(module_name, flags, tmp_path
 
 
 @pytest.mark.parametrize("driver_name", ["run_dycoms_les", "run_rico_les", "run_bomex_les"])
-@pytest.mark.parametrize("scheme,variant,slots", [
-    ("seifert_beheng", "gsam_m2005", 9),
-    ("seifert_beheng", "icon_2mom", 14),
-    ("icon_cloudice2mom", "gsam_m2005", 10),
+@pytest.mark.parametrize("scheme,variant,slots,lwf", [
+    ("seifert_beheng", "gsam_m2005", 9, False),
+    ("seifert_beheng", "icon_2mom", 14, False),
+    ("seifert_beheng", "icon_2mom", 16, True),
+    ("icon_cloudice2mom", "gsam_m2005", 10, False),
 ])
-def test_les_option_dispatch_and_transport(driver_name, scheme, variant, slots,
+def test_les_option_dispatch_and_transport(driver_name, scheme, variant, slots, lwf,
                                            tmp_path, monkeypatch):
     from importlib import import_module
     import jax
@@ -329,6 +330,11 @@ def test_les_option_dispatch_and_transport(driver_name, scheme, variant, slots,
         grid, state = out[:2]
         assert grid.cfg.n_tracers == state.tracers.shape[-1] == slots
         grids.append(grid)
+        if lwf:
+            q = (state.tracers.at[..., 0, 5].set(1e-3).at[..., 0, 10].set(1e5)
+                 .at[..., 0, 11].set(1e-3).at[..., 0, 12].set(1e5)
+                 .at[..., 0, 14].set(2.5e-4).at[..., 0, 15].set(5e-4))
+            return (grid, state._replace(tracers=q), *out[2:])
         return out
 
     def make_micro(cfg, ref, dz, dt, **kwargs):
@@ -347,7 +353,7 @@ def test_les_option_dispatch_and_transport(driver_name, scheme, variant, slots,
                 assert kwargs["w_half"].shape == theta.shape[:-1] + (theta.shape[-1] + 1,)
                 before = jnp.sum(sum(tracers[..., k] for k in water_slots) * mass, axis=-1)
                 entry_delta = jnp.zeros_like(before)
-                if "q_h" in extra_slots:
+                if "q_h" in extra_slots and not lwf:
                     entry_delta = jnp.sum(sum(
                         icon._entry_clip(switches, tracers[..., k]) - tracers[..., k]
                         for k in water_slots[2:]
@@ -372,10 +378,11 @@ def test_les_option_dispatch_and_transport(driver_name, scheme, variant, slots,
             return moist_profiles(state, *args, **kwargs)
 
         monkeypatch.setattr(builder, "moist_profiles", capture_final)
+    option_flags = ["--icon-2mom-lprogmelt"] if lwf else []
     monkeypatch.setattr(sys, "argv", [driver_name, "--nx", "4", "--ny", "4",
         "--nz", "24", "--dt", "0.1", "--hours", str(0.2 / 3600),
         "--record-frames", "0", "--microphysics", scheme, "--seifert-beheng-variant",
-        variant, "--output", str(tmp_path), *flags])
+        variant, "--output", str(tmp_path), *flags, *option_flags])
     assert driver.main() == 0
     jax.effects_barrier()
     assert len(grids) == 1
@@ -394,6 +401,11 @@ def test_les_option_dispatch_and_transport(driver_name, scheme, variant, slots,
         state = final.tracers
         assert state.shape[-1] == slots
     assert np.isfinite(state).all() and (state >= 0).all()
+    if lwf:
+        for liquid, parent in ((14, 5), (15, 11)):
+            assert np.any(state[..., liquid] > 0)
+            assert np.all(state[..., liquid] <= state[..., parent])
+
 
 
 @pytest.mark.parametrize("scheme,variant", [

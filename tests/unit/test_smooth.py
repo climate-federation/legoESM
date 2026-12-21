@@ -465,3 +465,18 @@ def test_abs_and_sign_tanh_custom_jvp_check_grads():
         # x*tanh(x/0.01) fails the default check the same way)
         check_grads(lambda v: abs_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
         check_grads(lambda v: sign_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
+
+
+def test_sqrt_rel_is_c1_sqrt_of_max_with_a_relative_band():
+    from legoesm.core.smooth import sqrt_rel
+    x = jnp.linspace(-1.0, 3.0, 4001)
+    s, w = 2.0, 0.5                              # band 0 < x < 1
+    y = sqrt_rel(x, s, w)
+    assert jnp.all(y[x <= 0.0] == 0.0)
+    assert jnp.array_equal(y[x >= 1.0], jnp.sqrt(x[x >= 1.0]))
+    assert jnp.array_equal(sqrt_rel(x, s, 0.0), jnp.sqrt(jnp.maximum(x, 0.0)))
+    g = jax.grad(lambda t: sqrt_rel(t, s, w))
+    for x0 in (0.0, 1.0):                        # slope continuous at both joins
+        assert abs(float(g(x0 - 1e-7)) - float(g(x0 + 1e-7))) < 1e-5
+    assert float(g(0.0)) == 0.0 and float(g(0.5)) > 0.0
+    assert np.isfinite(float(jax.grad(lambda t: sqrt_rel(t, 0.0, w))(0.0)))
