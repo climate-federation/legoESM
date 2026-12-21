@@ -100,6 +100,11 @@ def test_nonpositive_saturation_sharpness_raises(sharpness):
         _excess(300.0, saturation_sharpness=sharpness)
 
 
+def test_negative_autoconversion_rate_raises():
+    with pytest.raises(ValueError, match="autoconversion_rate"):
+        _excess(300.0, autoconversion_rate=-1.0e-3)
+
+
 def test_unknown_saturation_form_raises():
     with pytest.raises(ValueError, match="saturation_form"):
         _excess(300.0, saturation_form="softplus")

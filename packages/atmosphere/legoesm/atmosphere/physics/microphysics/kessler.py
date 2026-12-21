@@ -404,6 +404,12 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         raise ValueError(f"Unknown ESCOMP step variant {config.variant!r}; use kessler_microphysics")
     aw = config.autoconversion_width
     validate_smoothing_width("KesslerConfig.autoconversion_width", aw)
+    # k1 * taper(q_c - thr) would move rain back into cloud for k1 < 0 and
+    # create water at the rain floor; a traced (trained, sigmoid-bounded) k1
+    # is not checked.
+    k1 = config.autoconversion_rate
+    if not isinstance(k1, jax.core.Tracer) and k1 < 0:
+        raise ValueError(f"KesslerConfig.autoconversion_rate must be >= 0, got {k1!r}.")
     sharpness = config.saturation_sharpness
     if isinstance(sharpness, jax.core.Tracer):
         raise ValueError("KesslerConfig.saturation_sharpness must be a static Python number.")
@@ -431,7 +437,6 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         jnp.asarray(a, dtype) for a in (T, q_v, q_c0, q_r0, p_full, rho, dz))
     dt = jnp.asarray(dt, dtype)   # a Python float is weakly typed anyway
     ncol = T.shape[0]
-    k1 = config.autoconversion_rate
     qc_thr = config.autoconversion_threshold
     k2 = config.accretion_coeff
 

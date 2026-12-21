@@ -117,7 +117,31 @@ def test_check_grads_through_the_saturation_band(target, cloud_fraction):
         assert cell_after(u, u)[2] < cloud_fraction < cell_after(u, u, k=1e30)[2]
 
 
-@pytest.mark.parametrize("target", [0.5, 0.75])
+def test_saturation_hessian_is_continuous_at_the_band_edge():
+    """C2 at the upper join (t = 1) of the clear-air band. check_grads cannot
+    certify this point: its central difference crosses the jump in the third
+    derivative and errs by eps*jump/4 (measured, linear in eps). Instead the
+    autodiff Hessian is compared with its one-sided limits (Richardson)."""
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    temperature, qv, qc, width = PROBE["band_cells"]([1.0], 0.0)
+    sharpness = KesslerConfig().saturation_sharpness
+
+    def cell_after(dtemp):
+        temp_after, qv_after, qc_after, _ = PROBE["step"](
+            temperature + dtemp, qv, qc, sharpness, PROBE["CELL_DT"])
+        return jnp.stack([(temp_after - temperature)[0], ((qv_after - qv) / width)[0],
+                          (qc_after / width)[0]])
+
+    hessian = jax.hessian(cell_after)
+    step = 1.0e-7   # K; warming enters the band, cooling the exact side
+    at_join = hessian(0.0)
+    assert bool(jnp.all(jnp.abs(at_join) > 1e-6))
+    np.testing.assert_allclose(hessian(-step), at_join, rtol=1e-6)
+    np.testing.assert_allclose(2 * hessian(step) - hessian(2 * step), at_join, rtol=1e-6)
+
+
+@pytest.mark.parametrize("target", [0.0, 0.5, 0.75, 1.0])
 def test_check_grads_through_the_autoconversion_band(target):
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
@@ -141,9 +165,10 @@ def test_check_grads_through_the_autoconversion_band(target):
     zero = jnp.asarray(0.0)
     qc_after, qr_after = cell_after(zero, zero)
     np.testing.assert_allclose((qc_after + qr_after) * width, qc[0], rtol=1e-12, atol=0)
-    derivative = jax.grad(lambda dqc: cell_after(dqc, zero)[1])(zero)
-    hard_derivative = jax.grad(lambda dqc: cell_after(dqc, zero, aw=0.0)[1])(zero)
-    assert abs(derivative - hard_derivative) > 1e-8 * abs(hard_derivative)
+    if 0.0 < target < 1.0:   # at the joins both forms share value and slope
+        derivative = jax.grad(lambda dqc: cell_after(dqc, zero)[1])(zero)
+        hard_derivative = jax.grad(lambda dqc: cell_after(dqc, zero, aw=0.0)[1])(zero)
+        assert abs(derivative - hard_derivative) > 1e-8 * abs(hard_derivative)
     check_grads(cell_after, (zero, zero), order=2, modes=("fwd", "rev"))
 
 
