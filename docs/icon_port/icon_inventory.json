@@ -45,10 +45,11 @@
     "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
     "line": 101,
     "name": "make_normalized",
-    "ported": false,
+    "ported": true,
     "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "differentiable": true,
+    "tested": false,
+    "note": "R14 CPU identity (:112) used; OpenACC flush body uncovered (vote Q11 small-rem a/a/a, precedent gscp_ice.f90:168)"
    },
    {
     "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
@@ -2337,7 +2338,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "framework, not ported: process-global initialization and reference count"
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
@@ -2347,7 +2348,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "framework, not ported: process-global cleanup and reference count"
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
@@ -2437,7 +2438,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "framework, not ported: allocates solver index tables; the port uses static indices"
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
@@ -2447,7 +2448,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "framework, not ported: deallocates solver index tables"
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
@@ -2527,7 +2528,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
@@ -2537,7 +2538,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "framework, not ported: lookup-table failure reporting and process abort"
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2547,7 +2548,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "deferred: column part reuses TMX helpers (PR #2964), horizontal/surface parts not ported"
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2557,7 +2558,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "horizontal operators; horizontal shear/deformation comes from the dycore via ONE shared helper (feat/icon-physics-turbdiff) (user decision)"
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2567,7 +2568,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "deferred: column part reuses TMX helpers (PR #2964), horizontal/surface parts not ported"
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2577,7 +2578,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "horizontal operators; horizontal shear/deformation comes from the dycore via ONE shared helper (feat/icon-physics-turbdiff) (user decision)"
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2587,7 +2588,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2597,7 +2598,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2607,7 +2608,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
@@ -2617,7 +2618,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "surface layer; surface exchange/fluxes come from repo surface code (user decision)"
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    },
    {
     "file": "src/atm_phy_schemes/mo_vdftofdc.f90",
@@ -2627,7 +2628,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "no caller in ICON 2026.10; IFS twin turbulence/ifs_vdf.ifs_tofd_coefficient (differs: alpha=27 fixed, *RVDIFTS*PTMST)"
+    "note": "N/A (Q9): no caller in ICON 2026.10; IFS twin ifs_vdf.ifs_tofd_coefficient differs (alpha=27 fixed, *RVDIFTS*PTMST); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
    }
   ],
   "nwp_tiedtke_bechtold": [
@@ -3713,7 +3714,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - print-only no-op"
+    "note": "N/A print-only no-op (votes Q11 stage 4, Q12 small-rem a/a/a)"
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
@@ -3723,7 +3724,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - print-only no-op"
+    "note": "N/A print-only no-op (votes Q11 stage 4, Q12 small-rem a/a/a)"
    },
    {
     "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
@@ -3968,7 +3969,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - replaced by repo saturation adjustment (user 2026-12-15)"
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15); not equivalent, no equivalence test (vote Q5 small-rem a/a/a)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -3992,31 +3993,31 @@
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 226,
     "name": "potential_temperature",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermodynamics.potential_temperature_from_temperature (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_potential_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 241,
     "name": "dewpoint_temperature",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thompson_wrf._t_dew (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dewpoint_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; smooth phase/MIN default, per-case gaps stored (max 2.22 K phase band, 0.69 K MIN)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 268,
     "name": "specific_humidity",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermo._specific_humidity_from_esat_cam (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_specific_humidity; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -4066,47 +4067,47 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not ported - replaced by repo saturation adjustment (user 2026-12-15)"
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15); not equivalent, no equivalence test (vote Q5 small-rem a/a/a)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 345,
     "name": "dqsatdt",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermo.saturation_specific_humidity_dT (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dqsatdT; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 357,
     "name": "dqsatdt_ice",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermo.nemo_si3_dq_sat_dt_ice (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dqsatdT_ice; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 369,
     "name": "vaporization_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_vaporization_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 381,
     "name": "sublimation_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_sublimation_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    }
   ],
   "aes_tmx_vdf": [
@@ -4926,11 +4927,11 @@
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 64,
     "name": "lcariolle_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); reused: load_cariolle_coefficients; loader tested, ICON netCDF setup not matched"
+    "note": "lcariolle_init_geometry (pole pads, acos(-1)/180, delta_lat) bitwise vs banked oracle; read_fill_array via read_fill_array; netCDF read + plev hPa->Pa are I/O, not ported (vote Q10 small-rem)"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
