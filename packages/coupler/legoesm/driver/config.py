@@ -3418,6 +3418,11 @@ class ExperimentConfig(NamedTuple):
             )
 
         if self.enable_latlon_spmd:
+            if self.bechtold_icon_lpi or self.bechtold_icon_lfd:
+                errors.append(
+                    "ICON lightning flags require field output, which native "
+                    "lat-band SPMD (enable_latlon_spmd=True) does not support"
+                )
             # Single-process multi-device lat-band path (NOT distributed_mode).
             if g.grid_type != "latlon":
                 errors.append(

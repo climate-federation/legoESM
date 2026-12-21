@@ -2679,7 +2679,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3)"
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes lfd with CAPE to its custom daily and monthly CF tables (D1-D10)."
    },
    {
     "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
@@ -2689,7 +2689,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3)"
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes lpi with CAPE to its custom daily and monthly CF tables (D1-D10)."
    },
    {
     "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
@@ -2699,7 +2699,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3)"
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes mlpi and koi with CAPE to its custom daily and monthly CF tables (D1-D10)."
    },
    {
     "file": "src/atm_phy_schemes/mo_cudescn.f90",

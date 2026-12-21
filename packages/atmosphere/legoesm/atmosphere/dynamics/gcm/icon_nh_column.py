@@ -640,7 +640,7 @@ class ICONColumnModel:
         forcing=)``, ``coord`` an :class:`ICONPressureCoord`) applied as
         increments.  Stashes ``_phys_state`` / ``_sfc_diag`` (slot-merged)
         like the other column lanes."""
-        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS
+        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, convective_sfc_diag_slots
         from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
         refuse_unthreaded_stateful_physics(physics_fn, phys_state,
                                            where="ICONColumnModel.step()")
@@ -660,7 +660,7 @@ class ICONColumnModel:
                 new = self.apply_tendencies(new, tend, dt_)
                 sfc = (getattr(tend, "sw_net_sfc", None), getattr(tend, "lw_net_sfc", None),
                        getattr(tend, "precip", None)) + tuple(
-                    getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                    getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
                 if all(x is None for x in sfc):
                     sfc = None
                 return self._view(new), out, sfc
@@ -670,7 +670,8 @@ class ICONColumnModel:
         if physics_fn is not None:
             self._phys_state = phys_out
         if sfc is not None:
-            prev = self._sfc_diag or (None,) * len(sfc)
+            prev = self._sfc_diag or ()
+            prev += (None,) * (len(sfc) - len(prev))
             self._sfc_diag = tuple(n if n is not None else o for n, o in zip(sfc, prev))
         return new
 

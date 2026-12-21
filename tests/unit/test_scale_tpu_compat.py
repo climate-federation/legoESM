@@ -30,6 +30,7 @@ class TestSegmentCarryPytree:
         shape = (6, n, n, nlev)
         shape2d = (6, n, n)
         return SegmentCarry(
+            convective_sums=None,
             u=jnp.zeros(shape),
             v=jnp.zeros(shape),
             T=jnp.zeros(shape),

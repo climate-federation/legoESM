@@ -2938,7 +2938,12 @@ class PhysicsPipeline:
             _bl_out = _bl_out.at[ROW_RADIATION].set(_bl_rad)
             _bl_out = _bl_out.at[ROW_OTHER].set(_bl_other)
 
+        convective = conv_out.lightning_diagnostics
         return PhysicsOutput(
+            convective_diagnostics=(
+                {key: value.reshape(T.shape[:-1]) for key, value in convective.items()}
+                if convective is not None else None
+            ),
             dT_dt=dT_dt,
             dq_v_dt=dq_v_dt,
             dq_c_dt=dq_c_dt,

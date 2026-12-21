@@ -2056,10 +2056,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_hard_switches}.")
     parser.add_argument("--bechtold-icon-lpi", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.bechtold_icon_lpi,
-                        help="Enable the ICON Bechtold LPI, MLPI and KOI diagnostics.")
+                        help="Enable the ICON Bechtold LPI, MLPI and KOI diagnostics. "
+                             "--cmip-output writes daily and monthly means with CAPE.")
     parser.add_argument("--bechtold-icon-lfd", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.bechtold_icon_lfd,
-                        help="Enable the ICON Bechtold lightning flash density diagnostic.")
+                        help="Enable the ICON Bechtold lightning flash density diagnostic. "
+                             "--cmip-output writes daily and monthly means with CAPE.")
     parser.add_argument("--bechtold-ifs-openifs-cloud-top-fixer",
                         dest="bechtold_ifs_openifs_cloud_top_fixer",
                         action=argparse.BooleanOptionalAction,
@@ -5251,6 +5253,13 @@ def main(argv: list[str] | None = None):
                     and _is_root):
                 print(f"  Restored CMOR accumulator state from "
                       f"{_cmor_sidecar.name}")
+            if getattr(driver.diagnostics, "convective_diagnostic_names", ()):
+                from legoesm.driver.diagnostics import convective_accumulator_path
+
+                _convective_sidecar = convective_accumulator_path(
+                    restart_path.parent, start_step, start_day)
+                driver.diagnostics.load_cmor_accumulators(
+                    _convective_sidecar, convective_only=True)
         if args.restart_start_day is not None:
             start_day = args.restart_start_day
             if _is_root:

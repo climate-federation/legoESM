@@ -172,6 +172,7 @@ class TestSegmentCarryJIT:
         shape = (6, n, n, nlev)
         shape2d = (6, n, n)
         return SegmentCarry(
+            convective_sums=None,
             u=jnp.zeros(shape, dtype=jnp.float32),
             v=jnp.zeros(shape, dtype=jnp.float32),
             T=jnp.zeros(shape, dtype=jnp.float32),

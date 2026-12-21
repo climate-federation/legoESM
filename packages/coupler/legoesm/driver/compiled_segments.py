@@ -379,6 +379,9 @@ class SegmentCarry(NamedTuple):
     icon_vdiff_state: jax.Array = None
     icon_vdiff_land: jax.Array = None
     option_moisture: dict[str, jax.Array] | None = None
+    # Instantaneous convective diagnostics integrated over each calendar day
+    # represented in this segment. The trailing axis indexes those days.
+    convective_sums: dict[str, jax.Array] | None = None
 
 
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
@@ -404,7 +407,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                turb_dq_v_prev=None, evap_sfc_prev=None,
                ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
                zc_q_v_prev=None, zc_p_s_prev=None, icon_vdiff_state=None,
-               icon_vdiff_land=None, option_moisture=None):
+               icon_vdiff_land=None, option_moisture=None, convective_sums=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -571,6 +574,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
         snow=None if snow is None else _promote(snow, storage),
         # Budget-ledger accumulator: None unless the diagnostic gate is on
         # (identical legacy carry); the driver seeds zeros((N_LEDGER, 2)).
+        convective_sums=convective_sums,
         budget_ledger_accum=(None if budget_ledger_accum is None
                              else _promote(budget_ledger_accum, accum)),
         # Frozen-precip lag / accumulator (F29): None unless a consumer exists.
@@ -673,8 +677,8 @@ def unpack_carry(carry, state_template):
     ``lw_up_toa_accum``, ``sw_down_toa_accum``, ``sw_net_sfc_accum``,
     ``lw_net_sfc_accum``, ``t_low_accum``) are NOT part of this tuple —
     read them directly off the carry (like ``q_i``, ``option_moisture``, ``tke`` or
-    ``icon_vdiff_state``) to keep the
-    long-standing 10-tuple signature stable.
+    ``icon_vdiff_state``). Read the optional ``convective_sums`` directly too.
+    The long-standing 10-tuple signature stays stable.
     """
     # #1028: mirror of pack_carry -- restore onto u_d/v_d when the template
     # is the D-staggered cube state, onto u/v otherwise.
@@ -864,6 +868,14 @@ def _match_dtype(new_val, ref_val):
     return new_val
 
 
+class ConvectiveIntervalWeights(NamedTuple):
+    """Device schedule of calendar overlaps, indexed by segment-local step."""
+
+    step0: jax.Array
+    day_indices: jax.Array
+    seconds: jax.Array
+
+
 class SegmentForcing(NamedTuple):
     """Per-segment external forcing arrays.
 
@@ -972,6 +984,7 @@ class SegmentForcing(NamedTuple):
     # (ncol, nlev, 3, n_bnd_sw) moments (tau, tau*ssa, tau*ssa*g).  ``None`` =>
     # no such source (the volcanic SW, if any, is inside ``aerosol_od``).
     aerosol_sw_volc: jax.Array | None = None
+    convective_intervals: ConvectiveIntervalWeights | None = None
 
 
 # Canonical GHG species ordering for the ghg_vmr array.  The three halogens
@@ -1030,6 +1043,7 @@ def pack_forcing(
     aerosol_ccn_aod=None,
     o3_top_vmr=None,
     aerosol_sw_volc=None,
+    convective_intervals=None,
 ) -> SegmentForcing:
     """Pack per-segment forcing into a SegmentForcing pytree.
 
@@ -1094,6 +1108,7 @@ def pack_forcing(
     else:
         _aer_lw_od = jnp.asarray(aerosol_lw_od)
     return SegmentForcing(
+        convective_intervals=convective_intervals,
         sst=jnp.asarray(sst),
         sic=jnp.asarray(sic),
         day_of_year=jnp.asarray(day_of_year),
@@ -1425,6 +1440,7 @@ class _SplitStepLocals(NamedTuple):
     phys_sundqvist_carry: object = None
     phys_pblh: object = None
     option_moisture: dict | None = None
+    convective_diagnostics: dict | None = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -2012,6 +2028,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         phys_evap_sfc=getattr(phys_out, "evap_sfc", None),
         phys_pblh=getattr(phys_out, "pblh", None),
         phys_sundqvist_carry=getattr(phys_out, "sundqvist_carry", None),
+        convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
     )
 
 
@@ -2225,6 +2242,7 @@ def finalize_split_step(carry, lz, statics):
         # Ledger accumulator: None (gate off) passes through unchanged so the
         # carry pytree structure is stable across scan iterations.
         budget_ledger_accum=_led_accum,
+        convective_sums=carry.convective_sums,
         precip_frozen_prev=(None if carry.precip_frozen_prev is None
                             else _match_dtype(lz.precip_frozen_prev_new,
                                               carry.precip_frozen_prev)),
@@ -3079,6 +3097,7 @@ def build_segment_fn(
                     phys_icon_vdiff_state=phys_out.icon_vdiff_state,
                     phys_icon_vdiff_land=phys_out.icon_vdiff_land,
                     ice_T_skin_new=ice_T_skin_new,
+                    convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
                 )
             else:
                 # Single-rank (single-controller / lat-band-SPMD) operator-split
@@ -3109,7 +3128,28 @@ def build_segment_fn(
 
             # Shared operator-split TAIL (sat-adjust, moisture fixer/smoothing,
             # Rayleigh, carry pack) — ONE source for both branches.
-            return finalize_split_step(carry, lz, _split_statics), None
+            updated = finalize_split_step(carry, lz, _split_statics)
+            if carry.convective_sums is not None:
+                intervals = forcing.convective_intervals
+                offset = carry.step_index - intervals.step0
+                days = intervals.day_indices[offset]
+                seconds = intervals.seconds[offset]
+                fields = lz.convective_diagnostics
+                if fields is None or fields.keys() != carry.convective_sums.keys():
+                    raise ValueError("ICON convection did not publish all enabled diagnostics")
+                sums = {}
+                for name, total in carry.convective_sums.items():
+                    increments = jnp.where(
+                        seconds > 0,
+                        fields[name].astype(total.dtype)[..., None] * seconds,
+                        0)
+                    if owned_face_ids is None:
+                        sums[name] = total.at[..., days].add(increments)
+                    else:
+                        owned = total[_ofi].at[..., days].add(increments)
+                        sums[name] = total.at[_ofi].set(owned)
+                updated = updated._replace(convective_sums=sums)
+            return updated, None
         return _single_step
 
     # Subcycling is only safe when both step_unified variants are

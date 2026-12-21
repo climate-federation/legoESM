@@ -444,8 +444,8 @@ and `koi`. LFD enables `lfd`. Each enabled field is one value per column.
 The switches default to false and disabled fields are `None`.
 `bechtold_ifs_hard_switches=True` selects the exact form for the AMIP column
 and its diagnostics.
-AMIP file output awaits a routing decision. This branch returns CAPE at the
-convection seam and drops it before the driver's diagnostic writer.
+AMIP file output follows the Round 3 decision below. Either lightning flag
+also publishes the convection scheme's CAPE.
 
 ### Widths and switch checks
 
@@ -629,3 +629,75 @@ with the oracle flags, including the default bitwise pins. The MPAS combined
 smoke passed separately with algebraic simplification enabled. The CLI
 suite reported 501 passed and two skipped with algebraic simplification
 enabled. The five requested ratchets passed all 310 tests.
+
+## Round 3 AMIP convective output (2026-12-21)
+
+The user selected an opt-in convective diagnostics output channel for every
+AMIP lane that supports ICON Bechtold convection and writes fields.
+
+| Decision | Adopted option | Claude | GLM | Codex |
+|---|---|---|---|---|
+| D1 | Custom table entries `lpi`, `mlpi`, `koi`, `lfd` and `cape` | B | A | A |
+| D2 | `J kg-1` for LPI, MLPI and CAPE, `K` for KOI, `day-1 km-2` for LFD, with flashes in its comment. All five use `time: mean`. Only CAPE carries a standard name, `atmosphere_convective_available_potential_energy_wrt_surface`. | A | A | A |
+| D3 | Daily and monthly files under `--cmip-output`, exact no-leap calendar bins and the existing diagnostic transfer cadence | A | A | A |
+| D4 | Time weighting by the interval each physics calculation represents, including held steps and valid zeros | A | A | A |
+| D5 | Either flag enables CAPE. The LPI flag adds LPI, MLPI and KOI. The LFD flag adds LFD. | A | A | A |
+| D6 | Disabled fields are absent from the output, optional accumulators, carry leaves and checkpoint sidecars | A | A | A |
+| D7 | FP64 device sums on x64 devices and FP32 device sums otherwise. Host sums are FP64 and NetCDF variables are FP32. | A | A | A |
+| D8 | Compare flags-off NetCDF files byte for byte against detached base `88614562a1` across a day/month boundary, with fixed test-only timestamps and tracking IDs | A | A | A |
+| D9 | Flags-on NetCDF checks for MPAS, FV3-duo column serial and face/window SPMD, lat-lon and Gaussian columns, native lat-lon scan and per-step rollout, plus runnable MPI lanes. Exercise each flag and both and check metadata and L32 values. | B | A | A |
+| D10 | Refuse lightning flags on native lat-band SPMD at config and model entry | A | A | — |
+
+The CF long names are “ICON Lightning Potential Index”, “ICON Modified
+Lightning Potential Index”, “ICON Equivalent Potential Temperature Index
+(KOI)”, “Lightning Flash Density” and “ICON Convection-Scheme CAPE”.
+
+The column path appends optional slots after the existing `_sfc_diag` tuple,
+including the held-physics cache, and integrates them alongside the existing
+surface accumulator. Native lat-lon integrates the unified pipeline's
+diagnostics in an optional `SegmentCarry` on the compiled lane and in the
+same native-grid calendar windows on the per-step lane. The compiled forcing
+pack receives a schedule of seconds allocated to each day by each model
+step. At a transfer, the collector gathers owned rows where applicable and
+regrids the duration integrals. Existing spatial accumulator classes sum the
+regridded integrals and their coverage, and CFWriter writes the `Convday`
+and `Convmon` tables.
+
+Transfers at checkpoints put partial convective day and month sums in an
+optional CMOR sidecar keyed by the precise checkpoint step and day. This
+avoids collisions between subdaily checkpoints that share the ordinary
+rounded-day CMOR sidecar. Resuming an older checkpoint or explicitly
+rebasing the calendar starts the first convective window fresh and logs
+the reason. Open bins at shutdown remain available for continuation.
+
+**KNOWN LIMITATION** — Native lat-band SPMD has no field writer. Either
+lightning flag raises a configuration error on that lane.
+
+The native compiled driver's existing adaptive CFL timestep halving can
+rewind its calendar. An active convective output channel rejects that
+rewind before it can contribute overlapping intervals.
+
+Round 3 flags-off NetCDF comparisons passed for MPAS serial, lat-lon C-grid
+column, and native lat-lon compiled rollout with the specified bitwise XLA
+flags. The detached base segfaulted under those flags on FV3-duo serial,
+face and window layouts, the Gaussian column, and native lat-lon per-step
+rollout (#3016). Supplemental Gaussian column and native lat-lon per-step
+comparisons passed with the same flags plus the legacy CPU fusion emitter.
+The two-rank MPI launcher failed in this sandbox because PMIx could not
+create its listener socket. The MPI runtime checks were skipped even
+though `mpi4jax` was installed.
+
+The flags-on tests passed for MPAS serial, FV3-duo column serial and
+face/window SPMD, lat-lon C-grid column, Gaussian spectral column, and both
+native lat-lon rollouts. They read the daily and monthly NetCDF files for
+each flag alone and for both flags, checking the variable sets, metadata,
+FP32 values, and time bounds. The fixture replays values evaluated at the
+L32 ICON seam with the oracle flags. Its LPI and flash density are nonzero.
+The FV3-duo and Gaussian file smokes enable algebraic simplification during
+the replay. The native per-step replay uses the legacy CPU fusion emitter.
+
+The AMIP restart tests passed for MPAS serial and the native lat-lon scan.
+They checked a checkpoint inside the January window with and without the
+optional sidecar. Dedicated tests checked a held sample, a zero-valued
+sample split across midnight, the one-ULP cutoff, and the adaptive CFL
+refusal. The standard CMOR table and restart regression tests passed.
