@@ -6393,6 +6393,9 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
 
     # Resolve convection via registry
     convection_fn, convection_config = _resolve_convection(config)
+    if (cloud_scheme == "icon_koe" and config.convection == "bechtold"
+            and convection_config.ifs_variant == "icon"):
+        raise ValueError("ICON Bechtold requires a KOE plume mapping")
     # Bechtold's resolution-aware closure, filled from the grid as on the
     # column lanes (a single column has no horizontal spacing).
     grid_spacing = None

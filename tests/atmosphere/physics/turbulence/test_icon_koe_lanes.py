@@ -41,21 +41,26 @@ def _latlon():
     return model, model.from_bundle(native), sigma
 
 
-def _fv3():
+def _fv3(*, microphysics_config=None):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig, FV3DuoDynamicsModel,
     )
+    from legoesm.core.tracers import option_tracers
     from legoesm.grids.factory import create_fv3_duo_grid
 
     grid = create_fv3_duo_grid(8, 3)
     # The native analytic eta table supports L5/L10. ICON needs at least L7.
-    dyn = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=10, n_split=2, moist=True))
-    model = FV3DuoColumnModel(dyn, tracer_names=("q_v", "q_c", "q_r"))
+    dyn = FV3DuoDynamicsModel(grid, FV3DuoConfig(
+        km=10, n_split=2, moist=True, omega_diag=microphysics_config is not None))
+    names = ("q_v", "q_c", "q_r")
+    if microphysics_config is not None:
+        names += tuple(tracer.name for tracer in option_tracers(microphysics_config))
+    model = FV3DuoColumnModel(dyn, tracer_names=names, microphysics_config=microphysics_config)
     native = dyn.dcmip16_initial_state()
     # Seed physical condensate slots as the FV3 column driver does.
     q_v, = native["q"]
-    native["q"] = [q_v, jnp.zeros_like(q_v), jnp.zeros_like(q_v)]
+    native["q"] = [q_v, *(jnp.zeros_like(q_v) for _ in names[1:])]
     state = model.from_bundle(native)
     return model, state, model.sigma_coord
 
@@ -129,17 +134,37 @@ def config():
     )
 
 
-@pytest.mark.parametrize("lane", ["latlon_cgrid", "fv3_duo", "spectral_column"])
+@pytest.mark.parametrize("lane", ["latlon_cgrid", "fv3_duo", "fv3_duo_omega", "spectral_column"])
 def test_koe_column_host(lane, config):
-    builders = {"latlon_cgrid": _latlon, "fv3_duo": _fv3, "spectral_column": _spectral_columns}
-    model, state, sigma = builders[lane]()
+    if lane == "fv3_duo_omega":
+        from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+
+        # Select the host omega path while exercising the same KOE kernel.
+        model, state, sigma = _fv3(
+            microphysics_config=MicrophysicsConfig(scheme="icon_cloudice2mom"))
+    else:
+        builders = {"latlon_cgrid": _latlon, "fv3_duo": _fv3, "spectral_column": _spectral_columns}
+        model, state, sigma = builders[lane]()
     land = jnp.zeros_like(state.p_s.data)
     forcing = {"T_sfc": state.T.data[..., -1] + 2., "sea_ice_frac": land}
     seed = _seed(config, state, model.mesh, sigma, land, forcing)
     physics = make_physics(config, "mpas", dt=DT, f_land=land)
+    if lane == "fv3_duo_omega":
+        from legoesm.atmosphere.physics.turbulence.icon_turb import ICON_TURB_KINEMATICS
+        from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
+
+        def check_forcing(columns, grid, coord, *, phys_state, forcing):
+            assert forcing[HOST_OMEGA_FORCING_KEY].shape == columns.T.data.shape
+            assert all(value.shape == columns.T.data.shape
+                       for value in forcing[ICON_TURB_KINEMATICS])
+            return physics(columns, grid, coord, phys_state=phys_state, forcing=forcing)
+
+        physics_fn = check_forcing
+    else:
+        physics_fn = physics
     assert np.isfinite(state.T.data).all(), "initial temperature"
     assert np.isfinite(seed.icon_turb_state).all(), "cold-start turbulence"
-    new = model.step(state, DT, physics_fn=physics, phys_state=seed, forcing=forcing)
+    new = model.step(state, DT, physics_fn=physics_fn, phys_state=seed, forcing=forcing)
     assert np.isfinite(new.T.data).all()
     updated = model._phys_state
     assert np.isfinite(updated.icon_turb_state).all()
@@ -295,6 +320,40 @@ def test_direct_koe_rejects_incompatible_radiation():
     cfg = ExperimentConfig(turbulence="icon_turb", radiation="gray", cloud_scheme="icon_koe")
     with pytest.raises(ValueError, match="requires radiation='rrtmg' or 'rrtmgp'"):
         build_physics_pipeline(create_latlon_grid(4, 8), create_sigma_coordinate(NLEV), cfg)
+
+
+@pytest.mark.parametrize("joint_path", ["icon_bechtold", "tofd"])
+def test_mpas_koe_refuses_unmapped_joint_path_at_construction(config, joint_path):
+    if joint_path == "icon_bechtold":
+        config = config._replace(convection=ConvectionConfig(
+            scheme="bechtold", bechtold=config.convection.bechtold._replace(
+                use_ifs_ascent=True, ifs_variant="icon")))
+        kwargs = {"icon_mtnmask": jnp.zeros(1, dtype=bool)}
+        message = "ICON Bechtold requires a KOE plume mapping"
+    else:
+        config = config._replace(tofd_beljaars=True)
+        kwargs = {}
+        message = "select the KOE/TOFD radiation ordering"
+
+    no_koe = config._replace(radiation=config.radiation._replace(cloud_scheme="none"))
+    assert callable(make_physics(no_koe, "mpas", dt=DT, **kwargs))
+    with pytest.raises(ValueError, match=message):
+        make_physics(config, "mpas", dt=DT, **kwargs)
+
+
+def test_direct_koe_refuses_icon_bechtold_at_construction():
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+    from legoesm.grids.latlon import create_latlon_grid
+
+    cfg = ExperimentConfig(
+        turbulence="icon_turb", radiation="rrtmgp", cloud_scheme="icon_koe",
+        convection="bechtold", bechtold_use_ifs_ascent=True, bechtold_ifs_variant="icon",
+    )
+    grid = create_latlon_grid(4, 8)
+    sigma = create_sigma_coordinate(NLEV)
+    with pytest.raises(ValueError, match="ICON Bechtold requires a KOE plume mapping"):
+        build_physics_pipeline(grid, sigma, cfg)
 
 
 @pytest.mark.parametrize("field, width", [("tiedtke_type_rel_width", float("nan")),

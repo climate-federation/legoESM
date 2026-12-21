@@ -7579,8 +7579,6 @@ def test_icon_kessler_deck_and_cli():
 
     with pytest.raises(ValueError, match="requires microphysics='kessler'"):
         by_deck._replace(microphysics="sundqvist").validate_strict()
-    with pytest.raises(ValueError, match="has no ICON Kessler model"):
-        by_deck._replace(physics_parameterization="ml").validate_strict()
 
 
 def test_amip_main_requires_explicit_initial_state(monkeypatch, tmp_path, capsys):

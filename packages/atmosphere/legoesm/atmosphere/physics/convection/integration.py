@@ -438,6 +438,10 @@ def make_convection_physics(
     Callable
         Physics function with the correct signature for the model.
     """
+    if (icon_koe and convection_config.scheme == "bechtold"
+            and convection_config.bechtold.ifs_variant == "icon"):
+        raise ValueError("ICON Bechtold requires a KOE plume mapping")
+
     # ``model_type="mpas"`` reuses the hydrostatic factory: the column
     # physics bridge in ``_make_hydrostatic_convection`` reshapes
     # ``(*shape_2d, nlev)`` to ``(ncol, nlev)`` and never touches grid

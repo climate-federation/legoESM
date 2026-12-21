@@ -611,3 +611,13 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   rejected.  5o: production convection bitwise equal to main 65a8e07705 in x64 (IFS-
   faithful Bechtold with the deck's settings, Sundqvist-deck Bechtold, default Tiedtke,
   MPAS Zhang-McFarlane); fixture tests/unit/fixtures/production_convection_65a8e07705.npz.
+- Merge aa748f5d85 reviews: Claude FIX (no tests on the two joint-path raises; ICON-
+  Bechtold+KOE raises at trace time; main's learned-physics/ICON-Kessler guard moved);
+  GLM FIX (spectral checkpoint save filter narrowed -> COSMO/KOE carries maybe not saved;
+  MPAS load validator outside the column-lane gate; Gaussian restore not option-gated;
+  compiled fused-KOE+Kessler test may never enable KOE; legacy-checkpoint test fails at the
+  wrong leaf; unrecorded level count 8).  Votes (Claude / GLM; codex in 5q): K1 a/a refuse
+  ICON-Bechtold+KOE at physics construction + test; K2 b/b restore main's
+  validate()/learned-physics code exactly here; its NameError defect is reported to the
+  coordinator for a separate PR against main.
+- Stage 5q (codex-authored, job 11902846; codex K1/K2 = a/b): merge-review findings fixed (ICON-Bechtold+KOE refused at construction; joint-path refusal tests with planted-guard failures; Gaussian restore clears stale carry; spectral options-on round trip; FV3-duo kinematics forcing); K2 main's validate() restored verbatim (issue #3013).  MPAS TOFD+KOE stays refused (ordering not wired; OPEN scope).

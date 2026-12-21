@@ -715,6 +715,7 @@ def test_pre_icon_checkpoint_defaults_to_inactive_placeholders(tmp_path):
     from legoesm.driver.model_driver import ModelDriver
 
     cfg = _mpas_driver_cfg(turbulence=ExperimentConfig().turbulence)
+    # This same checkpoint must fit the eight ICON interface coefficients.
     cfg = cfg._replace(grid=cfg.grid._replace(nlev=8))
     original = ModelDriver(cfg, output_dir=tmp_path / "original")
     original.setup()
@@ -753,7 +754,7 @@ def test_pre_icon_checkpoint_defaults_to_inactive_placeholders(tmp_path):
              physstate_icon_turb_state=np.zeros(icon_turb_carry_shape(ncol, nlev)),
              physstate_qc_sgs=np.ones(original.state.T.data.shape))
     resumed.config = cfg._replace(turbulence="icon_turb", cloud_scheme="icon_koe")
-    with pytest.raises(ValueError, match="four profiles"):
+    with pytest.raises(ValueError, match=r"requires PhysicsState\.qc_sgs with four profiles"):
         resumed.load_checkpoint(legacy_koe_checkpoint)
 
 
@@ -772,7 +773,8 @@ def test_mpas_icon_turbulence_driver_cold_start(tmp_path):
     np.testing.assert_array_equal(packed[:, 5:7], 0)
 
 
-def test_spectral_icon_turbulence_checkpoint_roundtrip(tmp_path):
+@pytest.mark.parametrize("cloud_scheme", ["none", "icon_koe"])
+def test_spectral_icon_turbulence_checkpoint_roundtrip(tmp_path, cloud_scheme):
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
     from legoesm.driver.model_driver import ModelDriver
 
@@ -784,34 +786,47 @@ def test_spectral_icon_turbulence_checkpoint_roundtrip(tmp_path):
                            energy_fixer=False, dt=dt),
         output=OutputConfig(checkpoint_days=0, diag_days=1),
         days=2 * dt / 86400, dataset="analytical", precision="fp64",
-        radiation="gray", microphysics="sundqvist", convection="none",
-        turbulence="icon_turb", cloud_scheme="none",
+        radiation="rrtmgp" if cloud_scheme == "icon_koe" else "gray",
+        microphysics="sundqvist", convection="none",
+        turbulence="icon_turb", cloud_scheme=cloud_scheme,
     )
     driver = ModelDriver(cfg, output_dir=tmp_path / "first")
     driver.setup()
+    if cloud_scheme == "icon_koe":
+        tracers = driver.state.tracers
+        qv = tracers["q_v"]
+        driver.state = driver.state._replace(tracers={
+            **tracers, "q_c": qv.replace(name="q_c", data=jnp.full_like(qv.data, 1e-5)),
+        })
     assert driver.run() == "COMPLETED"
-    expected = driver.model._phys_state.icon_turb_state
-    assert bool(jnp.any(expected[:, 7] != 0))
+    evolved = driver.model._phys_state
+    assert bool(jnp.any(evolved.icon_turb_state[:, 7] != 0))
+    expected = {"physstate_icon_turb_state": evolved.icon_turb_state}
+    if cloud_scheme == "icon_koe":
+        assert evolved.qc_sgs.shape == (driver.grid.grid_n_columns, 4, cfg.grid.nlev)
+        assert bool(jnp.all(jnp.isfinite(evolved.qc_sgs)))
+        assert bool(jnp.any(evolved.qc_sgs != 0))
+        expected["physstate_qc_sgs"] = evolved.qc_sgs
     driver.save_checkpoint(2, driver._current_day)
     checkpoint, = (tmp_path / "first").glob("checkpoint_day_*.npz")
 
     resumed = ModelDriver(cfg, output_dir=tmp_path / "resumed")
     resumed.setup()
-    step, _ = resumed.load_checkpoint(checkpoint)
-    assert step == 2
-    np.testing.assert_array_equal(resumed._carry_aux["physstate_icon_turb_state"], expected)
-    # Exercise the cloud field's checkpoint transport with a synthetic
-    # diagnostic. The spectral KOE operator is not involved in this test.
-    qc_sgs = jnp.broadcast_to(jnp.arange(1., 5.)[None, :, None] * 1e-5,
-                             (expected.shape[0], 4, cfg.grid.nlev))
-    driver.config = cfg._replace(cloud_scheme="icon_koe")
-    driver.model._phys_state = driver.model._phys_state._replace(qc_sgs=qc_sgs)
-    driver.save_checkpoint(2, driver._current_day + 1.)
-    cloud_checkpoint = max((tmp_path / "first").glob("checkpoint_day_*.npz"))
-    assert cloud_checkpoint != checkpoint
-    resumed.config = driver.config
-    resumed.load_checkpoint(cloud_checkpoint)
-    np.testing.assert_array_equal(resumed._carry_aux["physstate_qc_sgs"], qc_sgs)
+    resumed.model._phys_state = evolved
+    assert resumed.load_checkpoint(checkpoint) == (2, driver._current_day)
+    assert resumed.model._phys_state is None
+    with np.load(checkpoint) as saved:
+        for key, value in expected.items():
+            np.testing.assert_array_equal(saved[key], value)
+            np.testing.assert_array_equal(resumed._carry_aux[key], value)
+
+    # Reuse the driver with the options off. Neither channel may retain
+    # physics state from the previous run or from the incoming checkpoint.
+    resumed.config = cfg._replace(turbulence="louis", cloud_scheme="none")
+    resumed.model._phys_state = evolved
+    resumed.load_checkpoint(checkpoint)
+    assert resumed.model._phys_state is None
+    assert not any(key.startswith("physstate_") for key in resumed._carry_aux)
 
 
 def test_mpas_load_then_save_without_run_refuses_and_drops_stale(tmp_path):

@@ -166,3 +166,16 @@ Targeted pytest in the prescribed conda environment with JAX x64 on CPU and work
 The eight tracer batches covered all 73 distinct collected cases. The redundant serial run was stopped after the batches finished. The extra full graupel sweep was stopped in favor of the two focused checks above.
 
 The requested marker grep returned exit 1 with empty output across all 22 paths. Ruff's undefined-name and redefinition checks passed. The index retains the original unmerged entries.
+
+## Task 5q review of aa748f5d85
+
+- K1 (a). ICON Bechtold with `icon_koe` raises while building combined or direct physics. The kernel retains a guard for standalone callers. The missing ICON plume mapping is recorded above.
+- K2 (b). Restored main's learned-physics validation verbatim and removed the strict-validation assertion added by the merge. For the coordinator's separate main PR, `config.py:6514` initializes `warns` and `config.py:6567` appends to undefined `errors` when learned physics selects ICON Kessler, raising `NameError`.
+
+1. The two MPAS joint paths use the same `radiation.cloud_scheme == "icon_koe"` option. The tests build each path with KOE off and require its specific construction error with KOE on. The direct ICON Bechtold path has its own construction test. Removing the three construction guards gives three `DID NOT RAISE` failures. TOFD's KOE radiation ordering remains VOTE-PENDING.
+2. The spectral save filter only runs under `icon_vdiff` (`model_driver.py:9307`). The `icon_turb` writer already saves the active COSMO and KOE leaves at `model_driver.py:9284–9300`. The round-trip test runs spectral physics with both options enabled and compares both evolved leaves on disk and after load. Omitting the saved KOE leaf fails at the restore validator.
+3. `model_driver.py:9984–10005` gates the tracer inventory on native MPAS and validates physics carry on native MPAS and column adapters. Both use the two-dimensional host temperature shape for columns and levels, with the global cell count substituted for a partitioned MPAS checkpoint.
+4. Gaussian restore already gates each leaf in `_validated_icon_checkpoint_carry` (`model_driver.py:9924–9938`). A successful restore now clears the model's live physics carry even when the checkpoint supplies no active leaves. The round-trip test reuses the loader with the options off and checks both the live and staged carry. Restoring the conditional clear fails the live-carry check.
+5. The fused compiled-segment case selects `cloud_scheme="icon_koe"` and ICON Kessler. The test asserts changed `qc_sgs` from the input seed, matches the radiation optics to the evolved profiles, and checks that Kessler produces rain. Disabling fusion fails the optics comparison.
+6. The merge raised the legacy MPAS fixture from five to eight levels so its turbulence carry can hold all eight interface coefficients. The malformed legacy file supplies a correctly shaped turbulence leaf and a two-dimensional KOE leaf. The test requires the four-profile `PhysicsState.qc_sgs` error and fails when that guard is removed.
+7. `fv3_duo_column.py:753–759` builds turbulence kinematics first and merges host pressure velocity from that augmented forcing. A native FV3-duo column step now exercises both keys together. Merging from the original forcing makes the test fail on the missing kinematics key.

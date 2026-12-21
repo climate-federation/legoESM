@@ -10779,9 +10779,8 @@ class ModelDriver:
                         k: jax.numpy.asarray(d[k]) for k in d.files
                         if k.startswith("physstate_") and not k.startswith("physstate_meta_")
                     })
-                if restored_icon_turb:
-                    self._carry_aux.update(restored_icon_turb)
-                    self.model._phys_state = None
+                self._carry_aux.update(restored_icon_turb)
+                self.model._phys_state = None
                 self.state = _new_state
                 # #1310: restore the anchored mass-fixer target so the resumed
                 # run pins to the SAME mass as the straight run (see the save

@@ -2209,9 +2209,8 @@ def bechtold_convection(
         if config.ifs_variant == "icon":
             from ._icon_faithful import icon_faithful_convection as faithful_convection
 
-            # VOTE-PENDING: the ICON ascent adapter has no KOE plume contract.
             if icon_koe:
-                raise ValueError("VOTE-PENDING: ICON Bechtold requires a KOE plume mapping")
+                raise ValueError("ICON Bechtold requires a KOE plume mapping")
             variant_inputs = dict(latitude_deg=latitude_deg, mtnmask=mtnmask, q_c=q_c, q_i=q_i)
         else:
             from ._ifs_faithful import ifs_faithful_convection as faithful_convection

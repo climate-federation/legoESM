@@ -4110,10 +4110,6 @@ class ExperimentConfig(NamedTuple):
             errors.append(f"kessler_variant must be 'escomp' or 'icon', got {self.kessler_variant!r}")
         if self.kessler_variant == "icon" and self.microphysics != "kessler":
             errors.append("kessler_variant='icon' requires microphysics='kessler'")
-        if self.physics_parameterization == "ml" and self.kessler_variant == "icon":
-            errors.append(
-                "physics_parameterization='ml' replaces the microphysics "
-                "kernel with learned tendencies and has no ICON Kessler model.")
         if self.seifert_beheng_variant not in ("gsam_m2005", "icon_2mom"):
             errors.append("seifert_beheng_variant must be 'gsam_m2005' or 'icon_2mom', "
                           f"got {self.seifert_beheng_variant!r}")
@@ -6567,6 +6563,10 @@ class ExperimentConfig(NamedTuple):
                     "physics_parameterization='ml' currently expects "
                     "convection='mass_flux' and turbulence='louis'"
                 )
+            if self.kessler_variant == "icon":
+                errors.append(
+                    "physics_parameterization='ml' replaces the microphysics "
+                    "kernel with learned tendencies and has no ICON Kessler model.")
             if self.microphysics not in ("none", "kessler", "sundqvist"):
                 warns.append(
                     "physics_parameterization='ml' currently supports "

@@ -660,6 +660,7 @@ class TestBuildSegmentFn:
         assert bool(jnp.any(result.icon_turb_state != seed.icon_turb_state))
         if icon_kessler:
             assert bool(jnp.any(result.q_r > 0))
+            assert bool(jnp.any(result.qc_sgs != seed.qc_sgs))
 
     @pytest.mark.parametrize("field", ["icon_turb_state", "qc_sgs", "legacy_qc_sgs"])
     def test_split_physics_requires_updated_active_icon_carry(self, field):
