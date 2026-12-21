@@ -656,7 +656,8 @@ def test_auto_is_resolved_into_the_recorded_config(tmp_path):
       "--resolution", "8", "--nlev", "8"), ()),
     (("--grid-type", "cubed_sphere", "--discretization", "fv3_duo",
       "--column-lane", "--precision", "fp64",
-      "--resolution", "8", "--nlev", "5"), ()),
+      # The parcel must find its top below the lid, so not the 5-level table.
+      "--resolution", "8", "--nlev", "10", "--convection", "bechtold"), ()),
     (("--grid-type", "latlon", "--discretization", "centered",
       "--resolution", "8", "--nlev", "8"), ("--per-step-rollout",)),
 ], ids=["latlon_compiled", "fv3_duo_column", "latlon_per_step"])
