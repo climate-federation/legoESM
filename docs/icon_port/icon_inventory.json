@@ -316,10 +316,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 89,
     "name": "dmin_wetgrowth_lookupcreate",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
@@ -328,7 +329,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not applicable (voted V5): NetCDF writer"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
@@ -337,187 +339,208 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not applicable (voted V5): NetCDF status helper"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 655,
     "name": "get_filebase_dmin_lut_file",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 706,
     "name": "dwg_fpi",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 753,
     "name": "vent_v",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 793,
     "name": "e_colli",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 807,
     "name": "e_collw",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 821,
     "name": "vfall_graupel",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 865,
     "name": "cice",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 905,
     "name": "cwater",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 943,
     "name": "diff_vap_air",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 962,
     "name": "dyn_visc_air",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 983,
     "name": "esat_i",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1010,
     "name": "esat_w",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1037,
     "name": "esat_w_bolton",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1066,
     "name": "lh_m",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1103,
     "name": "lh_s",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1142,
     "name": "lh_e",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1191,
     "name": "conduct_air",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1214,
     "name": "conduct_water",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1245,
     "name": "locate",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
     "line": 1296,
     "name": "linint",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -1276,28 +1299,31 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 130,
     "name": "particle_mass",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 143,
     "name": "particle_normdiameter",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); RULE 5 smooth default + 3 tests per switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 153,
     "name": "particle_lwf_idx",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); RULE 5 smooth default + 3 tests per switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1323,19 +1349,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 182,
     "name": "rain_mue_dm_relation",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); switch C1 by construction, exact at every width (vote P16)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 184,
     "name": "rain_mue_dm_relation",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); switch C1 by construction, exact at every width (vote P16)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1371,28 +1399,31 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 245,
     "name": "fracmoment_gamma",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 254,
     "name": "fracmoment_gamma_explog",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 266,
     "name": "lambda_gamma",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1478,118 +1509,131 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 391,
     "name": "coll_delta_aa_pm_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 405,
     "name": "coll_delta_ab_pm_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 420,
     "name": "coll_theta_aa_pm_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 432,
     "name": "coll_theta_ab_pm_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 446,
     "name": "coll_delta_aa_pm_bfull_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 461,
     "name": "coll_delta_bb_pm_bfull_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 477,
     "name": "coll_delta_ab_pm_bfull_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 494,
     "name": "coll_theta_aa_pm_bfull_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 507,
     "name": "coll_theta_bb_pm_bfull_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 524,
     "name": "coll_theta_ab_pm_bfull_fix",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 545,
     "name": "momarg_coll",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 568,
     "name": "momargs_coll_gam",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 585,
     "name": "d_average_factor",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1625,11 +1669,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 660,
     "name": "setup_cloud_autoconversion_sb",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: mu=1 (cloud_nue1mue1) arm host-side in _icon_2mom.py, k_au/k_sc bitwise vs compiled ICON; mu/=1 arm not ported"
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
@@ -1685,38 +1729,41 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 849,
     "name": "setup_particle_coll_pm_type1",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 881,
     "name": "setup_particle_coll_pm_type1_bfull",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 916,
     "name": "set_ccn_cloud_type",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: ccn_type 7 only (gscp=4 default); S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
     "line": 1004,
     "name": "setup_diag_coeffs",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1752,19 +1799,21 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 247,
     "name": "gamma_q",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 279,
     "name": "incgfct_upper",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1780,10 +1829,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 309,
     "name": "incgfct",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1809,10 +1859,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 478,
     "name": "incgfct_lower_lookup_parabolic",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1828,10 +1879,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 644,
     "name": "incgfct_upper_lookup_parabolic",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1840,16 +1892,18 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not applicable (voted V5 claude/glm/codex a): obsolete ASCII-table reader, no file shipped"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 878,
     "name": "dmin_wetgrowth_graupel",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch; legacy, unreachable in ICON build"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1878,7 +1932,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not applicable (voted V5): NetCDF status helper"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1914,10 +1969,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 1783,
     "name": "dmin_wetgrowth_fun",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1926,26 +1982,28 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "not applicable (voted V5): print-only fit/table comparison, no model-consumed output"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 1870,
     "name": "dmin_wetgrowth_fit_check",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced; ported (drives driver's fatal fit check) instead of N/A"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 1890,
     "name": "e_stick",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
     "tested": true,
-    "note": "partial: istick 5 and 10 only (cfg default); S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -1971,55 +2029,61 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2095,
     "name": "rat2do3",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2114,
     "name": "dyn_visc_sutherland",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2138,
     "name": "dv_rasmussen",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2152,
     "name": "ka_rasmussen",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2167,
     "name": "lh_evap_rh87",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2185,
     "name": "lh_melt_rh87",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
@@ -2075,10 +2139,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
     "line": 2278,
     "name": "set_qnh_dmean",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
