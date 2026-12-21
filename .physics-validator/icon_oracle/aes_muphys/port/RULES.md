@@ -160,3 +160,16 @@ The seven unused helpers are mapped in `docs/icon_port/icon_inventory.json` (com
 | `dqsatdT_ice` (357–365) | `thermo.nemo_si3_dq_sat_dt_ice` | The repo takes temperature and pressure and uses the NEMO Goff–Gratch ice curve, its constants and evaluates the slope at the temperature floored to 180 K. ICON takes precomputed saturation specific humidity and evaluates its ice Tetens slope without a temperature floor. |
 | `vaporization_energy` (369–377) | `icon_graupel.icon_latent_heats(variable=True)`, first result | Same temperature-linear internal-energy form once ICON AES's `cvv = cpv - rv` is substituted. The repo uses the ICON NWP vapour heat capacity 1850 versus AES 1869.46 J/(kg K). The reference latent heat and liquid heat capacity agree. Both evaluate the linear expression directly. |
 | `sublimation_energy` (381–389) | `icon_graupel.icon_latent_heats(variable=True)`, second result | Same temperature-linear internal-energy form with the `-rv*T` term. The repo uses vapour heat capacity 1850 versus AES 1869.46 J/(kg K). The reference latent heat and ice heat capacity agree. Both evaluate the linear expression directly. |
+
+## Stage 5 (2026-12-21, stream small-rem): mo_aes_thermo helpers ported; Stage 4 mapping withdrawn
+
+The Stage 4 repo mappings are not equivalent (different constants and guards, table above), so they cannot count as mappings with an equivalence test. Votes in `/burg-archive/glab/users/pg2328/_codex_icon_review/small-rem/vote1.txt` (Claude / GLM glm-5.4 / codex, codex job 11902664):
+
+| vote | decision | Claude | GLM | codex |
+|---|---|---|---|---|
+| Q1 | port the 7 helpers bitwise into `icon_aes_graupel.py` with ICON AES constants; oracle = new BIND(C) entries in this wrapper; Stage 4 table kept as "not equivalent" cross-reference | a | a | a |
+| Q2 | `dewpoint_temperature` smooth default: phase `TK > tmelt` C1 step over `temperature_width_K`; `MIN(TK, td)` via `smooth_min_c1` with `limiter_rel_width`; widths 0 = ICON | a | a | a |
+| Q3 | fixtures: deterministic T/p/qv grid incl. tmelt and tmelt±0.1, plus the real 160x70 `icon_input`; 0 ULP eager and jit | a | a | a |
+| Q4 | two mutants: potential temperature via power; dewpoint with c3les/c3ies swapped | a | a | a |
+| Q5 | `saturation_adjustment`, `dqsatdT_rho` stay not ported, replaced by `saturation_adjustment_gsam` (user 2026-12-15); no equivalence test | a | a | a |
+| Q12 | `graupel_init` / `graupel_finalize` stay N/A (print-only) | a | a | a |
