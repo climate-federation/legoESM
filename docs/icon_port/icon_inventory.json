@@ -526,7 +526,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "NWP inwp_gscp=4 default call ported as icon_2mom in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); not ported (static switches off in that call): i2mom_solver 0/2, prognostic nccn/ninpot, qgl/qhl (lprogmelt), dtemp, ithermo_water/=0, l_cv=F; RULE 5 smooth default (S6, V96 tests)"
+    "note": "NWP inwp_gscp=4 default call ported as icon_2mom in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); not ported (static switches off in that call): i2mom_solver 0/2, prognostic nccn/ninpot, qgl/qhl (lprogmelt), dtemp, ithermo_water/=0, l_cv=F; RULE 5 smooth default (S6, V96 tests); S7 wired as seifert_beheng variant icon_2mom (opt-in, default gsam_m2005 unchanged) on every microphysics lane except ICON-NH and AIMIP spectral (refused); see sb2m/port/RULES.md S7"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",

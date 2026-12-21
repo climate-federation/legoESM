@@ -532,3 +532,37 @@ OPEN (non-blocking, from this review):
 - omitted-widths parity test covers columns 0-3 only (not column 13, the largest temperature-width gap).
 - no direct numeric test of the 4/27 * presence_width entry-clip sink bound (analytic).
 - optional init-time assert that the conversion bracket root is below D_conv for the imported constants.
+
+## Evidence, stage S7 (wiring: `seifert_beheng` variant `icon_2mom`; kernel unchanged)
+- Selector: `SeifertBehengConfig.variant` default `gsam_m2005` (unchanged), `icon_2mom` opt-in; unknown raises
+  (dispatch-hardening baseline), `ExperimentConfig.seifert_beheng_variant` in `validate_strict`; CLI
+  `--seifert-beheng-variant` in every affected run script with round-trip tests; deck
+  `config/aimip/sweep/stage1/combo_micro_seifert_beheng_icon_2mom/` (no production deck change).
+- State: N_s, N_g, q_h, N_h, n_inact only when selected (packed slots from 9, `core.tracers.option_tracers`,
+  shared with icon_cloudice2mom's n_inact); old checkpoints load them as 0.0; a checkpoint carrying option
+  tracers the run does not configure raises.
+- Lanes wired: LES (BOMEX/DYCOMS/RICO), plane CRM (RCEMIP/GATE/LBA), MPI RCEMIP, pseudo-incompressible,
+  MPAS-NH, MPAS PE, spectral PE + column view, SCM, FV3-duo closed loop + column view, lat-lon column view,
+  hydrostatic cube/lat-lon gridpoint (incl. hybrid), compiled/coupled pipelines, lat-band SPMD, AIMIP
+  lat-lon; SegmentCarry / NPZ / per-rank restart.
+- Refused (KNOWN DIFFERENCE): ICON-NH column (kernel exports bottom fluxes only; needs kernel extension, U6);
+  AIMIP spectral carry (U7); NH cube retired (V130).
+- KNOWN DIFFERENCES (w source per lane): resolved w where the dycore has it; continuity w like Thompson on
+  sigma hydrostatic/spectral/SCM (U5); native pressure velocity -> w on hybrid-coordinate lanes (U1, U3, U8);
+  FV3-duo post-remap omga is full-level (V139, supersedes V128). Each in the lane's docstring.
+- Default unchanged: goldens from pinned main 1ec7748740 on 7 lane families (state + tendencies),
+  `test_sb2m_default_unchanged.py` 7 passed (job 11890784); rain-tendency sign flip -> 7 failed, reverted.
+- Entry-clip water sink measured 1.4814814814814817e-10 = 4/27 * presence_width per species per call
+  (job 11888696).
+- Option-on short runs per lane finite, water closed, option tracers >= 0 (jobs 11889745, 11890118,
+  11890551, 11893040); old-checkpoint state (q_s, q_g, q_h > 0, numbers 0) finite and non-negative
+  (job 11894322, 40 passed; NaN injection fails).
+- Compare gate on e149382e6c (job 11894151): lane B `RESULT port-vs-oracle (libm=True): ALL BITWISE`;
+  A, C, D, F, G, H, I rc 4 (as S5/S6); `77 passed`; guardrails `3 failed, 7957 passed, 2 skipped` - the 3
+  `test_param_collector.py` failures reproduce identically on base 2aca6da90b (job 11895080), not S7.
+- Reviews: GLM final SHIP (full-S7 summary); Claude adversarial read of the main..HEAD diff: one real
+  defect found (V128 half-level omga shift, fixed by V139), no others.
+- Authorship: every S7 code/test commit is codex-authored (suffix "(codex-authored)"); vote/RULES commits
+  are Claude's.
+- OPEN: multi-rank MPI restart with option tracers unverified (2-device SPMD only); one legacy FV3-duo test
+  still expects closed-loop cloudice2mom to raise (stale since V133); #3007 restart paths not touched.
