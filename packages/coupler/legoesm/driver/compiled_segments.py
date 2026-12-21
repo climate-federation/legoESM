@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import math
 import logging
+from collections import namedtuple
 from dataclasses import dataclass
 from functools import partial
 from typing import NamedTuple
@@ -379,9 +380,12 @@ class SegmentCarry(NamedTuple):
     icon_vdiff_state: jax.Array = None
     icon_vdiff_land: jax.Array = None
     option_moisture: dict[str, jax.Array] | None = None
-    # Instantaneous convective diagnostics integrated over each calendar day
-    # represented in this segment. The trailing axis indexes those days.
-    convective_sums: dict[str, jax.Array] | None = None
+
+
+# Keep the original NamedTuple pytree when lightning is off. The extra
+# field integrates each diagnostic over the segment's calendar days.
+_ConvectiveSegmentCarry = namedtuple(
+    "_ConvectiveSegmentCarry", (*SegmentCarry._fields, "convective_sums"))
 
 
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
@@ -507,7 +511,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                else state.u_f if hasattr(state, "u_f") else state.u)
     _v_leaf = (state.v_d if hasattr(state, "v_d")
                else state.v_f if hasattr(state, "v_f") else state.v)
-    return SegmentCarry(
+    carry = SegmentCarry(
         option_moisture=(None if not option_moisture else
                          {k: _promote(v, storage) for k, v in option_moisture.items()}),
         u=_promote(_u_leaf.data, storage),
@@ -574,7 +578,6 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
         snow=None if snow is None else _promote(snow, storage),
         # Budget-ledger accumulator: None unless the diagnostic gate is on
         # (identical legacy carry); the driver seeds zeros((N_LEDGER, 2)).
-        convective_sums=convective_sums,
         budget_ledger_accum=(None if budget_ledger_accum is None
                              else _promote(budget_ledger_accum, accum)),
         # Frozen-precip lag / accumulator (F29): None unless a consumer exists.
@@ -597,6 +600,9 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
         zc_p_s_prev=(None if zc_p_s_prev is None
                      else _promote(zc_p_s_prev, storage)),
     )
+    if convective_sums is not None:
+        return _ConvectiveSegmentCarry(*carry, convective_sums)
+    return carry
 
 
 def tiedtke_lag_seeds(convection, q_v, p_s, prev=None):
@@ -984,7 +990,10 @@ class SegmentForcing(NamedTuple):
     # (ncol, nlev, 3, n_bnd_sw) moments (tau, tau*ssa, tau*ssa*g).  ``None`` =>
     # no such source (the volcanic SW, if any, is inside ``aerosol_od``).
     aerosol_sw_volc: jax.Array | None = None
-    convective_intervals: ConvectiveIntervalWeights | None = None
+
+
+_ConvectiveSegmentForcing = namedtuple(
+    "_ConvectiveSegmentForcing", (*SegmentForcing._fields, "convective_intervals"))
 
 
 # Canonical GHG species ordering for the ghg_vmr array.  The three halogens
@@ -1107,8 +1116,7 @@ def pack_forcing(
         _aer_lw_od = jnp.zeros_like(_aer_od)
     else:
         _aer_lw_od = jnp.asarray(aerosol_lw_od)
-    return SegmentForcing(
-        convective_intervals=convective_intervals,
+    forcing = SegmentForcing(
         sst=jnp.asarray(sst),
         sic=jnp.asarray(sic),
         day_of_year=jnp.asarray(day_of_year),
@@ -1175,6 +1183,9 @@ def pack_forcing(
             None if aerosol_sw_volc is None else jnp.asarray(aerosol_sw_volc)
         ),
     )
+    if convective_intervals is not None:
+        return _ConvectiveSegmentForcing(*forcing, convective_intervals)
+    return forcing
 
 
 # The SegmentForcing fields that are GRID-shaped (face-plane on cubed-sphere,
@@ -2242,7 +2253,6 @@ def finalize_split_step(carry, lz, statics):
         # Ledger accumulator: None (gate off) passes through unchanged so the
         # carry pytree structure is stable across scan iterations.
         budget_ledger_accum=_led_accum,
-        convective_sums=carry.convective_sums,
         precip_frozen_prev=(None if carry.precip_frozen_prev is None
                             else _match_dtype(lz.precip_frozen_prev_new,
                                               carry.precip_frozen_prev)),
@@ -3129,7 +3139,7 @@ def build_segment_fn(
             # Shared operator-split TAIL (sat-adjust, moisture fixer/smoothing,
             # Rayleigh, carry pack) — ONE source for both branches.
             updated = finalize_split_step(carry, lz, _split_statics)
-            if carry.convective_sums is not None:
+            if isinstance(carry, _ConvectiveSegmentCarry):
                 intervals = forcing.convective_intervals
                 offset = carry.step_index - intervals.step0
                 days = intervals.day_indices[offset]
@@ -3148,7 +3158,7 @@ def build_segment_fn(
                     else:
                         owned = total[_ofi].at[..., days].add(increments)
                         sums[name] = total.at[_ofi].set(owned)
-                updated = updated._replace(convective_sums=sums)
+                updated = _ConvectiveSegmentCarry(*updated, sums)
             return updated, None
         return _single_step
 

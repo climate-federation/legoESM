@@ -344,8 +344,8 @@ MPAS_SFC_DIAG_CONVECTIVE_KEYS = ("lpi", "mlpi", "koi", "lfd", "cape")
 
 
 def convective_sfc_diag_slots(tend) -> tuple:
-    """Append ICON's 2-D diagnostic slots only when the seam publishes CAPE."""
-    if getattr(tend, "cape", None) is None:
+    """Append ICON's 2-D slots when either flag's diagnostics were exported."""
+    if getattr(tend, "lpi", None) is None and getattr(tend, "lfd", None) is None:
         return ()
     return tuple(getattr(tend, key) for key in MPAS_SFC_DIAG_CONVECTIVE_KEYS)
 

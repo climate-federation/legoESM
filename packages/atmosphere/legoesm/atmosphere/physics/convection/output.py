@@ -24,8 +24,6 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from legoesm.core.physics_output import CONVECTIVE_DIAGNOSTIC_UNITS
-
 
 class ConvectionOutput(NamedTuple):
     """Output from a convection scheme (backend-agnostic).
@@ -133,13 +131,16 @@ class ConvectionOutput(NamedTuple):
     lfd: jax.Array | None = None   # flash density [flashes day-1 km-2]
 
 
-    @property
-    def lightning_diagnostics(self) -> dict[str, jax.Array] | None:
+    def lightning_diagnostics(self, *, lpi: bool, lfd: bool) -> dict[str, jax.Array] | None:
         """The enabled ICON diagnostics, including the scheme's CAPE."""
-        if self.lpi is None and self.lfd is None:
+        if not (lpi or lfd):
             return None
-        return {name: value for name in CONVECTIVE_DIAGNOSTIC_UNITS
-                if (value := getattr(self, name)) is not None}
+        fields = {"cape": self.cape}
+        if lpi:
+            fields.update(lpi=self.lpi, mlpi=self.mlpi, koi=self.koi)
+        if lfd:
+            fields["lfd"] = self.lfd
+        return fields
 
 
 def split_convective_rain(dq_c_conv_dt, precip_efficiency):

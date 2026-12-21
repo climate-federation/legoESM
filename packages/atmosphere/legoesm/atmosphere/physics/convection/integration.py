@@ -1345,6 +1345,8 @@ def _make_hydrostatic_convection(
                 dims=state.v.dims, units="m/s^2",
             )
 
+        diagnostics = (conv_out.lightning_diagnostics(
+            lpi=scheme_config.icon_lpi, lfd=scheme_config.icon_lfd) if icon else None)
         tendencies = HydrostaticTendencies(
             du_dt=Field(
                 data=du_dt, name="du_dt_conv",
@@ -1373,9 +1375,7 @@ def _make_hydrostatic_convection(
                 name: Field(data=value.reshape(state.p_s.data.shape), name=name,
                             dims=state.p_s.dims,
                             units=CONVECTIVE_DIAGNOSTIC_UNITS[name])
-                for name, value in (
-                    (conv_out.lightning_diagnostics if conv_out is not None else None)
-                    or {}).items()
+                for name, value in (diagnostics or {}).items()
             },
         )
         return tendencies, conv_prog_out

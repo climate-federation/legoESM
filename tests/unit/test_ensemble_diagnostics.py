@@ -138,7 +138,6 @@ class TestEnsembleDiagnosticCollector:
         s3 = (3, 6, 4, 4, nlev)
         s2 = (3, 6, 4, 4)
         carry = SegmentCarry(
-            convective_sums=None,
             u=jnp.ones(s3) * jnp.array([1.0, 2.0, 3.0]).reshape(3,1,1,1,1),
             v=jnp.zeros(s3),
             T=jnp.full(s3, 280.0) + jnp.array([0, 1, 2]).reshape(3,1,1,1,1),

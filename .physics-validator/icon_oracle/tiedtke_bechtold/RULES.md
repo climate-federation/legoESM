@@ -668,21 +668,23 @@ optional CMOR sidecar keyed by the precise checkpoint step and day. This
 avoids collisions between subdaily checkpoints that share the ordinary
 rounded-day CMOR sidecar. Resuming an older checkpoint or explicitly
 rebasing the calendar starts the first convective window fresh and logs
-the reason. Open bins at shutdown remain available for continuation.
+the reason and partial coverage at WARNING. Open bins at shutdown remain
+available for continuation.
 
 **KNOWN LIMITATION** — Native lat-band SPMD has no field writer. Either
 lightning flag raises a configuration error on that lane.
 
-The native compiled driver's existing adaptive CFL timestep halving can
-rewind its calendar. An active convective output channel rejects that
-rewind before it can contribute overlapping intervals.
+**V-CFL (Claude A, GLM A, Codex A)** — With the convective output window
+active, the native compiled and per-step rollouts raise when the diagnostic
+CFL exceeds the adaptive-halving threshold. This prevents overlapping
+intervals from a calendar rewind.
 
 Round 3 flags-off NetCDF comparisons passed for MPAS serial, lat-lon C-grid
 column, and native lat-lon compiled rollout with the specified bitwise XLA
 flags. The detached base segfaulted under those flags on FV3-duo serial,
 face and window layouts, the Gaussian column, and native lat-lon per-step
-rollout (#3016). Supplemental Gaussian column and native lat-lon per-step
-comparisons passed with the same flags plus the legacy CPU fusion emitter.
+rollout (#3016). The supplemental Gaussian column and native lat-lon per-step
+checks compared against the legacy CPU fusion emitter.
 The two-rank MPI launcher failed in this sandbox because PMIx could not
 create its listener socket. The MPI runtime checks were skipped even
 though `mpi4jax` was installed.
@@ -701,3 +703,30 @@ They checked a checkpoint inside the January window with and without the
 optional sidecar. Dedicated tests checked a held sample, a zero-valued
 sample split across midnight, the one-ULP cutoff, and the adaptive CFL
 refusal. The standard CMOR table and restart regression tests passed.
+
+Round 4 compared against `88614562a1` with identical XLA settings on both
+revisions. FV3-duo serial, face and window, Gaussian column, and native
+lat-lon per-step passed the byte comparison with algebraic simplification
+enabled and `--xla_cpu_max_isa=SSE4_2`. The forced host-device counts were
+1, 2, 24, 1 and 1, respectively. These comparisons used the default
+CPU fusion emitter.
+
+With the ICON TB deck's convection settings and both flags off, MPAS
+serial kept its 37 surface-diagnostic slots and the native pipeline exported
+no convective diagnostics. Their 80 CF files matched base bytes with
+`--xla_cpu_max_isa=SSE4_2 --xla_force_host_platform_device_count=1
+--xla_disable_hlo_passes=algsimp`. The original round 3 compiled carry and
+forcing each had an extra leafless slot. Their flags-off pytree structures
+now match base because the convective channel extends the tuples only when
+active.
+
+MPAS serial and native lat-lon compiled file smokes now run real ICON TB
+physics on L32 profiles for each D5 flag selection. The recorded LPI and
+LFD samples are zero outside deep convection. The daily files match the
+regridded duration-weighted samples to FP32 rounding. The replay and
+restart tests include a held step crossing midnight, both sides of the
+January–February boundary, and daily and monthly sums saved mid-month.
+
+**OPEN (GLM #3)** — The convective checkpoint sidecar has no run UID, following the existing CMOR sidecar convention.
+
+**OPEN (GLM #12)** — A fixed table schema across flag settings conflicts with voted D5, which publishes the enabled diagnostics.

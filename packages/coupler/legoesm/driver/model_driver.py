@@ -11206,8 +11206,8 @@ class ModelDriver:
                         and self._mpi_rank in (None, 0)):
                     reason = ("restart calendar was rebased" if rebased
                               else "checkpoint has no previous window sums")
-                    logger.info("ICON convective diagnostics: %s. "
-                                "Starting the first window fresh.", reason)
+                    logger.warning("ICON convective diagnostics: %s. "
+                                   "The first window has partial coverage.", reason)
         refuse_cap_floor_on_fv(self.config)
         # SW is not runnable via ModelDriver — reject at the public entry even
         # if a caller reached run() without setup() (codex M2 review).
@@ -21967,6 +21967,38 @@ class ModelDriver:
     # Compiled segment execution path
     # ==================================================================
 
+    def _diagnostic_max_cfl(self, dt: float) -> float:
+        from legoesm.core.cfl import cfl_number_from_state, estimate_min_dx
+
+        cfg = self.config
+        # Match setup's spacing and read cell-centre winds (#1028).
+        dx_min = estimate_min_dx(
+            cfg.grid.resolution, cfg.grid.grid_type,
+            getattr(self.grid, "radius", constants.R_earth),
+            use_polar_filter=getattr(cfg.dycore, "use_polar_filter", False))
+        state = self.cell_centre_state()
+        if self._owned_face_ids is not None:
+            from mpi4py import MPI
+
+            owned = self._owned_face_ids
+            local_max = float(cfl_number_from_state(
+                state.u.data[owned], state.v.data[owned], dx_min, dt))
+            return MPI.COMM_WORLD.allreduce(local_max, op=MPI.MAX)
+        max_cfl = float(cfl_number_from_state(state.u.data, state.v.data, dx_min, dt))
+        if (self._convective_window is not None and cfg.grid.grid_type == "latlon"
+                and self._layout is not None and self._device_config is not None
+                and self._device_config.is_distributed):
+            from mpi4py import MPI
+
+            max_cfl = MPI.COMM_WORLD.allreduce(max_cfl, op=MPI.MAX)
+        return max_cfl
+
+    def _check_convective_cfl(self, max_cfl: float) -> None:
+        if max_cfl > 1.0 and self._convective_window is not None:
+            raise RuntimeError(
+                "ICON convective diagnostics cannot continue: adaptive CFL "
+                "timestep halving would rewind the run's calendar.")
+
     def _run_compiled(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run using compiled segments (jax.lax.scan over N steps).
 
@@ -22892,31 +22924,7 @@ class ModelDriver:
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
                 )
 
-                # CFL computed host-side from final segment state (not in hot loop)
-                # Same spacing the setup dt clamp judged (grid type, resolution,
-                # polar filter): pole cell on lat-lon without the filter.
-                from legoesm.core.cfl import cfl_number_from_state, estimate_min_dx
-                _dx_min = estimate_min_dx(
-                    cfg.grid.resolution, cfg.grid.grid_type,
-                    getattr(self.grid, 'radius', constants.R_earth),
-                    use_polar_filter=getattr(cfg.dycore, "use_polar_filter", False))
-
-                # Under MPI, CFL on owned faces only, then global max
-                # CFL is a CELL-CENTRE number (the dx estimate is the centre
-                # spacing), so it reads the cell-centre view -- identity off
-                # the persistent-D lane (#1028).
-                _cc_cfl = self.cell_centre_state()
-                if self._owned_face_ids is not None:
-                    _ofi = self._owned_face_ids
-                    _seg_max_cfl = float(cfl_number_from_state(
-                        _cc_cfl.u.data[_ofi], _cc_cfl.v.data[_ofi], _dx_min, DT,
-                    ))
-                    from mpi4py import MPI
-                    _seg_max_cfl = MPI.COMM_WORLD.allreduce(_seg_max_cfl, op=MPI.MAX)
-                else:
-                    _seg_max_cfl = float(cfl_number_from_state(
-                        _cc_cfl.u.data, _cc_cfl.v.data, _dx_min, DT,
-                    ))
+                _seg_max_cfl = self._diagnostic_max_cfl(DT)
 
                 # Logging: rank 0 only under MPI
                 _is_root = (self._mpi_rank is None or self._mpi_rank == 0)
@@ -22938,10 +22946,7 @@ class ModelDriver:
 
                 # Adaptive dt: if CFL exceeds threshold, halve dt and rebuild
                 if _seg_max_cfl > 1.0:
-                    if self._convective_window is not None:
-                        raise RuntimeError(
-                            "ICON convective diagnostics cannot continue: adaptive CFL "
-                            "timestep halving would rewind the compiled run's calendar.")
+                    self._check_convective_cfl(_seg_max_cfl)
                     DT = DT / 2.0
                     logger.warning(
                         f"  CFL={_seg_max_cfl:.2f} > 1.0 at day {elapsed_day:.0f}. "
@@ -23389,6 +23394,10 @@ class ModelDriver:
                 phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
         self._scale_winds(self._fric_decay)
 
+        if (self._convective_window is not None and diag_interval > 0
+                and (start_step + 1) % diag_interval == 0):
+            self._check_convective_cfl(self._diagnostic_max_cfl(DT))
+
         jax.block_until_ready(self._prognostic_wind_leaf())
         t_jit = time.time() - t_jit_start
         logger.info(f"  JIT compiled in {t_jit:.1f}s")
@@ -23582,6 +23591,8 @@ class ModelDriver:
             # modulo; spmd configs FORCE diag_days=0, codex round-2 MAJOR)
             elapsed_day = day - START_DAY
             if diag_interval > 0 and (step + 1) % diag_interval == 0:
+                if self._convective_window is not None:
+                    self._check_convective_cfl(self._diagnostic_max_cfl(DT))
                 self._transfer_convective_diagnostics()
                 diag_info = self._sync_and_collect_diagnostics(
                     elapsed_day=elapsed_day,

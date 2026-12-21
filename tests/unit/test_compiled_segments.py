@@ -160,7 +160,6 @@ _OPTIONAL_CARRY_FIELDS = (
     "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
     "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
     "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev", "zm_pblh_prev", "option_moisture",
-    "convective_sums",
 )
 
 
@@ -886,7 +885,6 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
         precip_accum = carry.precip_accum + precip_step * dt + _sat_rain
 
         carry = SegmentCarry(
-            convective_sums=None,
             option_moisture=option_moisture,
             u=u_upd, v=v_upd, T=T_upd,
             p_s=p_s_new, phis=carry.phis,

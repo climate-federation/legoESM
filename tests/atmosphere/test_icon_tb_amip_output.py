@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -95,7 +96,7 @@ def _freeze_writer(patch):
                   lambda: "hdl:21.14100/00000000-0000-4000-8000-000000000001")
 
 
-def _replay_lightning(patch, values):
+def _replay_lightning(patch, values, *, heating=0.0):
     """Replay actual L32 seam diagnostics at the shared physics return boundary."""
     from legoesm.atmosphere.physics.convection import _icon_faithful
     import jax.numpy as jnp
@@ -105,11 +106,12 @@ def _replay_lightning(patch, values):
         from legoesm.atmosphere.physics.convection.output import ConvectionOutput
 
         zero = jnp.zeros_like(T)
-        fields = {name: jnp.full_like(T[:, 0], values[name])
+        sample = values(T) if callable(values) else values
+        fields = {name: jnp.broadcast_to(jnp.asarray(sample[name], T.dtype), T[:, 0].shape)
                   for name in _enabled(config.icon_lpi, config.icon_lfd)}
         cape = fields.pop("cape", jnp.zeros_like(T[:, 0]))
         return ConvectionOutput(
-            zero, zero, zero, cape, jnp.zeros_like(cape, dtype=bool), **fields), zero
+            zero + heating, zero, zero, cape, jnp.zeros_like(cape, dtype=bool), **fields), zero
 
     patch.setattr(_icon_faithful, "icon_faithful_convection", fixture_seam)
 
@@ -121,17 +123,23 @@ def _enabled(lpi, lfd):
 
 
 def _run_driver(route, flag, output, values=None, *, days=RUN_DAYS,
-                checkpoint=False, restart=None, diag_steps=1):
+                checkpoint=False, restart=None, diag_steps=1, config=None,
+                setup=None, spatial_replay=False):
     from legoesm.driver.model_driver import ModelDriver
 
-    config = _config(route, flag, days=days, checkpoint=checkpoint)
+    if config is None:
+        config = _config(route, flag, days=days, checkpoint=checkpoint)
     config = config._replace(output=config.output._replace(diag_days=diag_steps * DT / 86400.0))
     with pytest.MonkeyPatch.context() as patch:
         _freeze_writer(patch)
-        if values is not None:
-            _replay_lightning(patch, values)
         driver = ModelDriver(config, output_dir=output)
         driver.setup()
+        if setup is not None:
+            setup(driver)
+        if spatial_replay:
+            values = _spatial_replay(driver)
+        if values is not None:
+            _replay_lightning(patch, values)
         if route == "duo-face":
             assert driver.model.step_out_shardings is not None
             assert driver.model.window_layout is None
@@ -151,29 +159,36 @@ def _run_driver(route, flag, output, values=None, *, days=RUN_DAYS,
     return driver
 
 
-def _capture_route(route, repo, output, devices, args, *, command_prefix=()):
+def _compiler_flags(route, devices, mode):
+    flags = f"--xla_cpu_max_isa=SSE4_2 --xla_force_host_platform_device_count={devices}"
+    if not route.startswith(("duo", "gaussian")):
+        flags += " --xla_disable_hlo_passes=algsimp"
+    if mode != "off" and route.startswith("latlon-step"):
+        flags += " --xla_cpu_use_fusion_emitters=false"
+    return flags
+
+
+def _capture_route(route, repo, output, devices, args, *, flags=None):
     # Child processes independently import their target checkout and start their
     # own JAX runtime, including device count for the two FV3-duo SPMD layouts.
     path = [repo / "src", *sorted((repo / "packages").iterdir()), repo]
-    flags = f"--xla_cpu_max_isa=SSE4_2 --xla_force_host_platform_device_count={devices}"
-    # The file smoke replays already-evaluated L32 values. Keep algebraic
-    # simplification enabled for the dycores whose CPU compiles hit #3016.
-    if args[0] != "all" or not route.startswith(("duo", "gaussian")):
-        flags += " --xla_disable_hlo_passes=algsimp"
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, path)),
+    flags = flags if flags is not None else _compiler_flags(route, devices, args[0])
+    # These children always run independently, including the serial reference
+    # spawned by rank 0 of the MPI test.
+    local_env = {name: value for name, value in os.environ.items()
+                 if not name.startswith(("OMPI_", "PMI", "SLURM_", "MV2_"))}
+    env = dict(local_env, PYTHONPATH=os.pathsep.join(map(str, path)),
                JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu", PYTHONDONTWRITEBYTECODE="1",
                PYTHONFAULTHANDLER="1", XLA_FLAGS=flags)
-    if args[0] == "all" and route.startswith("latlon-step"):
-        # The per-step file smoke also avoids the affected MLIR emitter.
-        # The base comparison always keeps the specified bitwise settings.
-        env["XLA_FLAGS"] += " --xla_cpu_use_fusion_emitters=false"
-    result = subprocess.run(
-        [*command_prefix, sys.executable, str(Path(__file__).resolve()),
+    return subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()),
          route, str(output), *args],
         cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, timeout=1800, check=False)
-    if repo != ROOT and result.returncode == -signal.SIGSEGV:
-        pytest.skip(f"{route}: detached base segfaulted under the bitwise XLA settings (#3016)")
+
+
+def _run_child(route, repo, output, devices, args, *, flags=None):
+    result = _capture_route(route, repo, output, devices, args, flags=flags)
     assert result.returncode == 0, result.stdout
     return result.stdout
 
@@ -259,47 +274,212 @@ def _verify_fields(output, flag, values):
 def test_flags_off_cmor_files_match_base_bytes(tmp_path, base_checkout, route, devices):
     base = tmp_path / "base"
     candidate = tmp_path / "candidate"
-    _capture_route(route, base_checkout, base, devices, ("off",))
-    _capture_route(route, ROOT, candidate, devices, ("off",))
+    flags = _compiler_flags(route, devices, "off")
+    result = _capture_route(route, base_checkout, base, devices, ("off",), flags=flags)
+    if route == "latlon-step" and result.returncode == -signal.SIGSEGV:
+        # #3016. Retry both sides with algebraic simplification enabled.
+        shutil.rmtree(base, ignore_errors=True)
+        flags = flags.replace(" --xla_disable_hlo_passes=algsimp", "")
+        result = _capture_route(route, base_checkout, base, devices, ("off",), flags=flags)
+        if result.returncode == -signal.SIGSEGV:
+            shutil.rmtree(base, ignore_errors=True)
+            flags += " --xla_cpu_use_fusion_emitters=false"
+            result = _capture_route(route, base_checkout, base, devices, ("off",), flags=flags)
+    assert result.returncode == 0, result.stdout
+    print(f"{route} base and candidate XLA_FLAGS={flags}")
+    _run_child(route, ROOT, candidate, devices, ("off",), flags=flags)
     original, updated = _netcdf_files(base), _netcdf_files(candidate)
     assert {"Amon", "day"}.issubset({file.parent.name for file in original})
     assert original.keys() == updated.keys()
     for name in original:
         assert original[name].read_bytes() == updated[name].read_bytes(), name
+    assert (base / "structures.json").read_bytes() == (candidate / "structures.json").read_bytes()
     _verify_fields(candidate, "off", {})
 
 
 @pytest.mark.parametrize("route,devices", ROUTES, ids=[r for r, _ in ROUTES])
 def test_enabled_fields_reach_daily_and_monthly_files(tmp_path, seam_values, route, devices):
-    _capture_route(route, ROOT, tmp_path, devices, ("all", str(seam_values)))
+    _run_child(route, ROOT, tmp_path, devices, ("all", str(seam_values)))
     with np.load(seam_values) as values:
         for flag in ("lpi", "lfd", "both"):
             _verify_fields(tmp_path / flag, flag, values)
+
+
+@pytest.mark.parametrize("route", ["mpas", "latlon-scan"])
+def test_real_icon_lightning_reaches_daily_files(tmp_path, route):
+    _run_child(route, ROOT, tmp_path, 1, ("real",))
+
+
+def _seed_lightning_columns(driver):
+    import jax.numpy as jnp
+
+    from tests.atmosphere.test_icon_tb_wiring import _fixture
+
+    bank = _fixture("L32")
+    state = driver.state
+    # Tile a mix of the L32 bank's active and inactive profiles onto the
+    # smallest runnable MPAS mesh and a coarse native C grid.
+    columns = jnp.resize(jnp.array([0, 2, 3, 9, 10, 13, 14]), state.p_s.data.shape)
+    driver.state = state._replace(
+        T=state.T.replace(data=bank["pten"][columns]),
+        p_s=state.p_s.replace(data=bank["paph"][columns, -1]),
+    )
+    for name, key in (("q_v", "pqen"), ("q_c", "plen"), ("q_i", "pien")):
+        driver.tracers[name] = bank[key][columns]
+    if state.v is not None:
+        driver.state = driver.state._replace(
+            u=state.u.replace(data=bank["puen"][columns]),
+            v=state.v.replace(data=bank["pven"][columns]),
+        )
+    # A prescribed warm surface supplies the fluxes through the real scheme.
+    sst = bank["pten"][columns, -1] + 2.0
+    driver.get_sst_sic = lambda day: (sst, jnp.zeros_like(sst))
+
+
+def _run_real_lightning(route, output):
+    import jax
+
+    from legoesm.atmosphere.physics.convection import _icon_faithful as seam
+    from tests.atmosphere.test_icon_tb_wiring import ICON
+
+    kernel = seam.icon_cumastrn
+    physics = seam.icon_faithful_convection
+    for flag in ("lpi", "lfd", "both"):
+        types = []
+        samples = []
+        names = _enabled(flag in ("lpi", "both"), flag in ("lfd", "both"))
+
+        def observe_type(*args, **kwargs):
+            result = kernel(*args, **kwargs)
+            jax.debug.callback(types.append, result["ktype"], ordered=True)
+            return result
+
+        def save_sample(fields):
+            samples.append((np.asarray(types), {name: np.asarray(value)
+                                                for name, value in fields.items()}))
+            types.clear()
+
+        def observe_fields(*args, **kwargs):
+            out, mass_flux = physics(*args, **kwargs)
+            fields = {name: getattr(out, name) for name in names}
+            jax.debug.callback(save_sample, fields, ordered=True)
+            return out, mass_flux
+
+        config = _config(route, flag)._replace(bechtold_dx_m=ICON.dx_m)
+        config = config._replace(grid=config.grid._replace(
+            nlev=32, vertical_coord="cam_l32", resolution=1 if route == "mpas" else 6))
+        with pytest.MonkeyPatch.context() as patch:
+            # The observers return both real physics results unchanged.
+            patch.setattr(seam, "icon_cumastrn", observe_type)
+            patch.setattr(seam, "icon_faithful_convection", observe_fields)
+            driver = _run_driver(route, flag, output / flag, config=config,
+                                 setup=_seed_lightning_columns)
+            jax.effects_barrier()
+
+        assert not types and len(samples) == 4
+        assert any(np.any(ktype != 1) for ktype, _ in samples)
+        for ktype, fields in samples:
+            for name, field in fields.items():
+                assert field.shape == ktype.shape
+                assert np.isfinite(field).all()
+                if name in ("lpi", "lfd"):
+                    np.testing.assert_array_equal(field[ktype != 1], 0)
+        for name in names & {"lpi", "lfd"}:
+            assert any(np.any(fields[name][ktype == 1] > 0)
+                       for ktype, fields in samples[:3])
+
+        files = _convective_files(output / flag)
+        assert {name for table, name in files if table == "Convday"} == names
+        durations = [DT, DT, DT / 2]  # January ends halfway through step three.
+        for name in names:
+            native = [fields[name].reshape(driver.grid.grid_shape_2d)
+                      for _, fields in samples[:3]]
+            mean = np.average(native, weights=durations, axis=0)
+            expected = driver.diagnostics._regrid_to_latlon_2d(mean)
+            actual, _, _, bounds = files["Convday", name]
+            np.testing.assert_array_equal(bounds, [[30., 31.]])
+            if name in ("lpi", "lfd"):
+                assert np.any(actual > 0)
+            np.testing.assert_array_equal(actual[0], expected.astype(np.float32),
+                                          err_msg=f"{route} {flag} {name}")
+
+
+def _spatial_replay(driver):
+    if driver.config.grid.grid_type == "mpas":
+        layout = driver._voronoi_layout
+        if layout is None:
+            pattern = 1.0 + np.arange(driver.grid.grid_lat.size)
+        else:
+            part = layout.partition
+            pattern = 1.0 + np.asarray(part.local_cells)
+            # An owned cell accidentally overwritten by a halo copy must fail.
+            pattern[part.n_owned_cells:] += part.nCells_global
+    else:
+        lat = np.asarray(driver.grid.grid_lat).ravel()
+        lon = np.asarray(driver.grid.grid_lon).ravel()
+        assert lat.shape == lon.shape
+        pattern = 4 + lat + np.remainder(lon, 2 * np.pi) / (2 * np.pi)
+    return {name: (i + 1) * pattern for i, name in enumerate(sorted(NAMES))}
+
+
+def _convective_files(output):
+    from netCDF4 import Dataset
+
+    fields = {}
+    for file_path in _netcdf_files(output).values():
+        with Dataset(file_path) as ds:
+            if ds.table_id not in ("Convday", "Convmon"):
+                continue
+            key = (ds.table_id, ds.variable_id)
+            assert key not in fields
+            var = ds[ds.variable_id][:]
+            assert var.dtype == np.float32 and not np.ma.getmaskarray(var).any()
+            assert np.isfinite(var).all()
+            fields[key] = (var, *(np.asarray(ds[coord][:])
+                                  for coord in ("lat", "lon", "time_bnds")))
+    return fields
 
 
 @pytest.mark.parametrize("route", ["mpas-mpi", "latlon-scan-mpi", "latlon-step-mpi"])
-def test_enabled_fields_reach_mpi_files(tmp_path, route, request):
+def test_enabled_fields_reach_mpi_files(tmp_path, route):
     if importlib.util.find_spec("mpi4jax") is None:
         pytest.skip("mpi4jax unavailable")
-    mpiexec = shutil.which("mpirun") or str(Path(sys.executable).with_name("mpirun"))
-    if not Path(mpiexec).is_file():
-        pytest.skip("Open MPI launcher unavailable")
-    launch = (mpiexec, "-n", "2")
-    try:
-        probe = subprocess.run([*launch, "true"], capture_output=True, text=True,
-                               timeout=15, check=False)
-    except subprocess.TimeoutExpired:
-        pytest.skip("MPI launcher did not start two ranks within 15 seconds")
-    if probe.returncode:
-        lines = (probe.stderr or probe.stdout).splitlines()
-        reason = lines[0] if lines else f"launcher exited {probe.returncode}"
-        pytest.skip(f"MPI launcher unavailable: {reason}")
-    seam_values = request.getfixturevalue("seam_values")
-    _capture_route(route, ROOT, tmp_path, 1, ("all", str(seam_values)),
-                   command_prefix=launch)
-    with np.load(seam_values) as values:
+    if not any(os.environ.get(key) == "2" for key in (
+            "SLURM_STEP_NUM_TASKS", "OMPI_COMM_WORLD_SIZE", "PMI_SIZE")):
+        pytest.skip("launch this test on two MPI ranks")
+    from mpi4py import MPI
+
+    comm = MPI.COMM_WORLD
+    assert comm.size == 2
+    output = Path(comm.bcast(str(tmp_path) if comm.rank == 0 else None, root=0))
+    serial_route = route.removesuffix("-mpi")
+    error = None
+    if comm.rank == 0:
+        try:
+            _run_child(serial_route, ROOT, output / "serial", 1, ("spatial-replay",),
+                       flags=os.environ.get("XLA_FLAGS", ""))
+        except Exception as exc:
+            error = str(exc)
+    error = comm.bcast(error, root=0)
+    assert error is None, error
+    for flag in ("lpi", "lfd", "both"):
+        driver = _run_driver(route, flag, output / "mpi" / flag, spatial_replay=True)
+        assert driver._mpi_rank == comm.rank
+        if route == "mpas-mpi":
+            part = driver._voronoi_layout.partition
+            assert len(part.local_cells) > part.n_owned_cells
+    comm.Barrier()
+    if comm.rank == 0:
         for flag in ("lpi", "lfd", "both"):
-            _verify_fields(tmp_path / flag, flag, values)
+            serial = _convective_files(output / "serial" / flag)
+            mpi = _convective_files(output / "mpi" / flag)
+            names = _enabled(flag in ("lpi", "both"), flag in ("lfd", "both"))
+            assert serial.keys() == mpi.keys() == {
+                (table, name) for table in ("Convday", "Convmon") for name in names}
+            for key, (values, *coords) in serial.items():
+                assert np.ptp(values) > 0
+                for actual, expected in zip(mpi[key], (values, *coords)):
+                    np.testing.assert_array_equal(actual, expected, err_msg=str(key))
 
 
 @pytest.mark.parametrize("flag", ["lpi", "lfd", "both"])
@@ -313,40 +493,42 @@ def test_native_latband_spmd_refuses_lightning(flag, tmp_path):
         ModelDriver(cfg, output_dir=tmp_path).run()
 
 
-def test_adaptive_cfl_cannot_rewind_convective_calendar(tmp_path, monkeypatch):
+@pytest.mark.parametrize("route", ["latlon-scan", "latlon-step"])
+def test_adaptive_cfl_cannot_rewind_convective_calendar(tmp_path, monkeypatch, route):
     from legoesm.core import cfl
 
     monkeypatch.setattr(cfl, "cfl_number_from_state", lambda *args, **kwargs: 1.01)
     with pytest.raises(RuntimeError, match="timestep halving would rewind"):
-        _run_driver("latlon-scan", "both", tmp_path, dict.fromkeys(NAMES, 1.0))
+        _run_driver(route, "both", tmp_path, dict.fromkeys(NAMES, 1.0))
 
 
-def test_column_calendar_accumulator_counts_held_steps():
+def test_column_calendar_accumulator_counts_held_steps(tmp_path):
+    _run_child("mpas", ROOT, tmp_path, 1, ("held-replay",))
+
+
+def _run_held_replay(output):
+    import jax
     import jax.numpy as jnp
 
-    from legoesm.core.field import Field
-    from legoesm.core.state import (
-        MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_CONVECTIVE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS,
-    )
-    from legoesm.driver.diagnostics import ConvectiveDiagnosticWindow
-    from legoesm.driver.model_driver import _MPASSfcFluxAccum
+    evaluations = []
 
-    legacy = (None,) * (len(MPAS_SFC_DIAG_BASE_KEYS) + len(MPAS_SFC_DIAG_EXTRA_KEYS))
+    def sample(T):
+        # The first physics solve warms the initially isothermal fixture.
+        # The second solve sees warmer air and produces a nonzero sample.
+        warm = jnp.mean(T[:, -1]) > 301.0
+        jax.debug.callback(evaluations.append, warm, ordered=True)
+        return dict.fromkeys(NAMES, jnp.where(warm, 7.0, 0.0))
 
-    def sfc(cape):
-        return legacy + tuple(
-            Field(jnp.array([cape])) if name == "cape" else None
-            for name in MPAS_SFC_DIAG_CONVECTIVE_KEYS
-        )
-
-    window = ConvectiveDiagnosticWindow(("cape",))
-    accum = _MPASSfcFluxAccum(dt_s=DT, convective_window=window)
-    evaluated = sfc(6.0)
-    for step, value in enumerate((evaluated, evaluated, sfc(0.0))):
-        accum.add(value, start_day=30.0, step=step)
-    weight, sums = window.bins[30]
-    assert weight == 3 * DT
-    np.testing.assert_array_equal(sums["cape"] / weight, [4.0])
+    config = _config("mpas", "both")._replace(
+        start_day=31.0 - 3.5 * DT / 86400.0, physics_update_steps=2, rad_update_steps=2)
+    with pytest.MonkeyPatch.context() as patch:
+        _replay_lightning(patch, sample, heating=0.025)
+        _run_driver("mpas", "both", output, config=config, diag_steps=2)
+        jax.effects_barrier()
+    assert evaluations == [False, True]
+    # Steps 0 and 1 contribute zeros. Step 2 and the first half of held
+    # step 3 contribute 7. The second half belongs to February.
+    _verify_fields(output, "both", dict.fromkeys(NAMES, 3.0))
 
 
 def test_weighted_calendar_means_resume_partial_window(tmp_path):
@@ -369,43 +551,52 @@ def test_weighted_calendar_means_resume_partial_window(tmp_path):
         window.bins.clear()
 
     first = collector(tmp_path / "first")
-    first.feed_convective_diagnostics(29, 120.0, {"cape": np.full((2, 4), 2400.0)})
-    window = ConvectiveDiagnosticWindow(("cape",))
-    start = 31 - 180.25 / 86400.0
-    window.add_sample({"cape": jnp.full((2, 4), 8.)}, start, 0, DT)
-    transfer(window, first)
+    first.feed_convective_diagnostics(14, 120.0, {"cape": np.full((2, 4), 2400.0)})
+    first.feed_convective_diagnostics(15, 60.0, {"cape": np.full((2, 4), 360.0)})
     sidecar = tmp_path / "cmor.npz"
     first.save_cmor_accumulators(sidecar, convective_only=True)
     with np.load(sidecar) as saved:
-        assert "convective_daily.__manifest__" in saved
-        assert "convective_monthly.__manifest__" in saved
+        daily = json.loads(saved["convective_daily.__manifest__"].item())
+        monthly = json.loads(saved["convective_monthly.__manifest__"].item())
+        assert [entry[:4] for entry in daily["data"]] == [
+            [0, 15, "cape", 120.], [0, 16, "cape", 60.]]
+        [(year, month, name, coverage, key)] = monthly["data_2d"]
+        assert (year, month, name, coverage) == (0, 1, "cape", 180.)
+        np.testing.assert_array_equal(saved[f"convective_monthly.{key}"], 2760.)
 
     resumed = collector(tmp_path / "resumed")
     assert resumed.load_cmor_accumulators(sidecar, convective_only=True)
     assert resumed.restored_convective_diagnostics
+    resumed.feed_convective_diagnostics(15, 90.0, {"cape": np.full((2, 4), 180.0)})
+    window = ConvectiveDiagnosticWindow(("cape",))
+    start = 31 - 180.25 / 86400.0
+    window.add_sample({"cape": jnp.full((2, 4), 8.)}, start, 0, DT)
     # A valid zero, spanning midnight, supplies 60.25 s to January and
     # 59.75 s to February. Including this interval changes both means.
     window.add_sample({"cape": jnp.zeros((2, 4))}, start, 1, DT)
     transfer(window, resumed)
-    resumed.finalize_cmip_files(np.nextafter(31., 0.))
+    resumed.feed_convective_diagnostics(31, 180.0, {"cape": np.full((2, 4), 2160.0)})
+    resumed.finalize_cmip_files(np.nextafter(59., 0.))
 
     files = {p.name.split("_")[1]: p for p in _netcdf_files(tmp_path / "resumed").values()}
     with Dataset(files["Convday"]) as daily:
-        np.testing.assert_array_equal(daily["time_bnds"][:], [[29., 30.], [30., 31.]])
-        expected = np.array([20., 960.0 / 180.25], dtype=np.float32)
+        np.testing.assert_array_equal(daily["time_bnds"][:],
+                                      [[14., 15.], [15., 16.], [30., 31.], [31., 32.]])
+        expected = np.array([20., 3.6, 960.0 / 180.25, 2160.0 / 239.75], dtype=np.float32)
         np.testing.assert_array_equal(daily["cape"][:, 0, 0], expected)
-        # This comparison would fire for a cadence snapshot or ignored zero.
-        assert not np.isclose(daily["cape"][1, 0, 0], 8.)
     with Dataset(files["Convmon"]) as monthly:
-        np.testing.assert_array_equal(monthly["time_bnds"][:], [[0., 31.]])
+        np.testing.assert_array_equal(monthly["time_bnds"][:], [[0., 31.], [31., 59.]])
         np.testing.assert_array_equal(monthly["cape"][:, 0, 0],
-                                      np.array([3360.0 / 300.25], dtype=np.float32))
+                                      np.array([3900.0 / 450.25, 2160.0 / 239.75],
+                                               dtype=np.float32))
 
 
 @pytest.mark.parametrize("route", ["mpas", "latlon-scan"])
 def test_amip_checkpoint_resumes_lightning_window(tmp_path, seam_values, route):
-    log = _capture_route(route, ROOT, tmp_path, 1, ("restart", str(seam_values)))
-    assert "checkpoint has no previous window sums. Starting the first window fresh." in log
+    log = _run_child(route, ROOT, tmp_path, 1, ("restart", str(seam_values)))
+    warnings = [line for line in log.splitlines() if line.startswith("WARNING:")]
+    assert sum("checkpoint has no previous window sums. "
+               "The first window has partial coverage." in line for line in warnings) == 1
     with np.load(seam_values) as values:
         _verify_fields(tmp_path / "resumed", "both",
                        {name: values[name] / 2.5 for name in NAMES})
@@ -427,9 +618,65 @@ def _run_restart_cases(route, output, payload):
         assert len(convective_sidecars) == (1 if flag == "both" else 0)
         if convective_sidecars:
             with np.load(convective_sidecars[0]) as saved:
-                assert "convective_daily.__manifest__" in saved
+                for section, entries, period in (
+                        ("daily", "data", 31), ("monthly", "data_2d", 1)):
+                    prefix = f"convective_{section}."
+                    manifest = json.loads(saved[f"{prefix}__manifest__"].item())
+                    assert {row[2] for row in manifest[entries]} == NAMES
+                    for year, index, name, seconds, key, *_ in manifest[entries]:
+                        assert (year, index, seconds) == (0, period, DT)
+                        np.testing.assert_array_equal(
+                            saved[f"{prefix}{key}"].astype(np.float32),
+                            np.float32(values[name] * DT))
         _run_driver(route, "both", output / second, zero, days=resume_days,
                     restart=restart, diag_steps=4)
+
+
+def _run_flags_off(route, output):
+    from jax.tree_util import tree_structure
+
+    from legoesm.driver import compiled_segments
+    from legoesm.driver.physics_pipeline import PhysicsPipeline
+
+    config = _config(route, "off")
+    if route in ("mpas", "latlon-scan"):
+        from tests.atmosphere.test_icon_tb_wiring import _load_icon_deck
+
+        deck = _load_icon_deck("amip_icon_tb.yaml")
+        config = config._replace(**{
+            key: getattr(deck, key) for key in deck._fields if key.startswith("bechtold_")
+        })
+        assert not config.bechtold_icon_lpi and not config.bechtold_icon_lfd
+
+    structures = {}
+    with pytest.MonkeyPatch.context() as patch:
+        if route == "latlon-scan":
+            def observe_pack(pack):
+                def wrapped(*args, **kwargs):
+                    packed = pack(*args, **kwargs)
+                    structures.setdefault(pack.__name__, []).append(str(tree_structure(packed)))
+                    return packed
+                return wrapped
+
+            physics = PhysicsPipeline.physics_step_no_rad
+
+            def observe_physics(self, *args, **kwargs):
+                out = physics(self, *args, **kwargs)
+                assert getattr(out, "convective_diagnostics", None) is None
+                structures["no_convective_physics_output"] = True
+                return out
+
+            patch.setattr(compiled_segments, "pack_carry",
+                          observe_pack(compiled_segments.pack_carry))
+            patch.setattr(compiled_segments, "pack_forcing",
+                          observe_pack(compiled_segments.pack_forcing))
+            patch.setattr(PhysicsPipeline, "physics_step_no_rad", observe_physics)
+        driver = _run_driver(route, "off", output, config=config)
+    if route == "mpas":
+        structures["_sfc_diag"] = len(driver.model._sfc_diag)
+    if route == "latlon-scan":
+        assert set(structures) == {"pack_carry", "pack_forcing", "no_convective_physics_output"}
+    (output / "structures.json").write_text(json.dumps(structures, sort_keys=True))
 
 
 if __name__ == "__main__":
@@ -445,6 +692,13 @@ if __name__ == "__main__":
             _run_driver(route, flag, output / flag, values)
     elif mode == "restart":
         _run_restart_cases(route, output, payload[0])
+    elif mode == "real":
+        _run_real_lightning(route, output)
+    elif mode == "spatial-replay":
+        for flag in ("lpi", "lfd", "both"):
+            _run_driver(route, flag, output / flag, spatial_replay=True)
+    elif mode == "held-replay":
+        _run_held_replay(output)
     else:
         assert mode == "off" and not payload
-        _run_driver(route, "off", output)
+        _run_flags_off(route, output)
