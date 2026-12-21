@@ -13,6 +13,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl
 
@@ -55,6 +56,62 @@ def test_spectral_derivative_exact_single_mode():
     df = sl.ddx(f, g)
     ref = jnp.broadcast_to((kx * jnp.cos(kx * x))[None, :, None], (ny, nx, nz))
     np.testing.assert_allclose(np.asarray(df), np.asarray(ref), atol=1e-9)
+
+
+def _rand_uvw(g, seed=11):
+    ny, nx, nz = g.cfg.ny, g.cfg.nx, g.cfg.nz
+    r = np.random.default_rng(seed)
+    u, v = (jnp.asarray(0.3 * r.standard_normal((ny, nx, nz))) for _ in range(2))
+    w = jnp.asarray(0.2 * r.standard_normal((ny, nx, nz + 1)))
+    return u, v, w.at[..., 0].set(0.0).at[..., -1].set(0.0)
+
+
+@pytest.fixture
+def projected_scalar_flow():
+    g = _grid()
+    u, v, w = sl.project(*_rand_uvw(g), dt=0.1, g=g)
+    return g, u, v, w
+
+
+@pytest.mark.parametrize("scheme", ["van_leer", "weno5", "weno5_hv"])
+def test_monotone_scalar_conserves_column(projected_scalar_flow, scheme):
+    g, u, v, w = projected_scalar_flow
+    # Centered differences equal the FV divergence of the legacy arithmetic
+    # faces. Correlate the inversion's noise with that residual so the removed
+    # correction has a column source that can be checked independently.
+    legacy_div = ((jnp.roll(u, -1, axis=1) - jnp.roll(u, 1, axis=1)) / (2 * g.dx)
+                  + (jnp.roll(v, -1, axis=0) - jnp.roll(v, 1, axis=0)) / (2 * g.dy)
+                  + sl.ddz_f2c(w, g.dz))
+    phi = 1.0 + (g.z_c < g.cfg.Lz / 2) + g.dx * legacy_div
+    tendency = sl.scalar_rhs_monotone(
+        phi, u, v, w, jnp.zeros_like(phi), g, sfc_flux=0.0, scheme=scheme)
+    # Scale round-off by peak scalar flux per smallest cell spacing, integrated
+    # over the column depth.
+    max_speed = max(jnp.max(jnp.abs(velocity)) for velocity in (u, v, w))
+    flux_scale = jnp.max(jnp.abs(phi)) * max_speed
+    column_scale = flux_scale / min(g.dx, g.dy, g.dz) * g.cfg.Lz
+    tolerance = 128 * jnp.finfo(tendency.dtype).eps * column_scale
+    legacy_source = jnp.sum(jnp.mean(phi * legacy_div, axis=(0, 1))) * g.dz
+    column_tendency = jnp.sum(jnp.mean(tendency, axis=(0, 1))) * g.dz
+    assert flux_scale > 0
+    assert legacy_source > tolerance
+    assert jnp.abs(column_tendency) < tolerance
+
+
+@pytest.mark.parametrize("scheme", ["van_leer", "weno5", "weno5_hv"])
+def test_monotone_scalar_gradients(projected_scalar_flow, scheme):
+    g, u, v, w = projected_scalar_flow
+    phi = 1.0 + (g.z_c < g.cfg.Lz / 2) + u
+    nu_t = jnp.zeros_like(phi)
+
+    def loss(phi, u):
+        tendency = sl.scalar_rhs_monotone(
+            phi, u, v, w, nu_t, g, sfc_flux=0.0, scheme=scheme)
+        return jnp.mean(tendency ** 2)
+
+    for gradient in jax.grad(loss, argnums=(0, 1))(phi, u):
+        assert jnp.all(jnp.isfinite(gradient))
+        assert jnp.any(gradient != 0)
 
 
 def test_rotational_advection_conserves_energy():

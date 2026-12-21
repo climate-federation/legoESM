@@ -56,7 +56,7 @@ def _moist_state(nx=10, nz=16, sgs_buoyancy=True):
     return g, st
 
 
-def test_moist_step_budget_closes_and_needs_the_fv_terms():
+def test_moist_step_budget_closes_and_fv_terms_vanish():
     g, st = _moist_state()
     q0, qv0, dt = 0.01, 5e-5, 0.5
     step = jax.jit(lambda s: sl.step(s, g, dt, (-6.0, 0.0), 4e-5, sfc_theta_flux=q0,
@@ -73,10 +73,9 @@ def test_moist_step_budget_closes_and_needs_the_fv_terms():
     r_th = d[0] - (t["sfc_heat_flux"] + t["fv_theta"])
     r_w = d[3] - (t["sfc_qv_flux"] + t["fv_water"])
     assert abs(r_th) <= tol[0] and abs(r_w) <= tol[3], (r_th, r_w, tol)
-    # non-vacuous: the non-flux-form advection correction is far above round-off,
-    # so a budget that dropped it would not close
-    assert abs(t["fv_theta"]) > 1e3 * tol[0]
-    assert abs(t["fv_water"]) > 1e3 * tol[3]
+    # Conservative FV advection contributes no column source beyond round-off.
+    assert abs(t["fv_theta"]) <= tol[0]
+    assert abs(t["fv_water"]) <= tol[3]
     np.testing.assert_allclose(t["sfc_qv_flux"], 10 * dt * qv0, rtol=1e-12)
 
 

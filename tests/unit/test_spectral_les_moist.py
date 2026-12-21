@@ -233,17 +233,20 @@ def test_monotone_advection_conserves_scalar_mass():
     assert abs(float(jnp.sum(div))) < 1e-8 * float(jnp.sum(jnp.abs(div)) + 1e-30)
 
 
-def test_monotone_scalar_rhs_preserves_constant_under_spectral_projection():
-    """The limiter's face velocities are not the projection's spectral
-    divergence operator.  The scalar RHS must therefore include the
-    ``φ·div_fv(u)`` correction; otherwise a uniform scalar develops artificial
-    anomalies under an otherwise divergence-free LES velocity."""
+@pytest.mark.parametrize("scheme", ["van_leer", "weno5", "weno5_hv"])
+def test_monotone_scalar_rhs_preserves_constant_under_spectral_projection(scheme):
+    """Projected face velocities preserve a uniform scalar under flux-form transport."""
     g = _grid(nz=24)
     u, v, w = _div_free(g, 11)
     phi = jnp.full((g.cfg.ny, g.cfg.nx, g.cfg.nz), 3.0)
     rhs = sl.scalar_rhs_monotone(
-        phi, u, v, w, jnp.zeros_like(phi), g, sfc_flux=0.0)
-    assert float(jnp.max(jnp.abs(rhs))) < 1e-11
+        phi, u, v, w, jnp.zeros_like(phi), g, sfc_flux=0.0, scheme=scheme)
+    # Scale round-off by peak scalar flux divided by the smallest cell spacing.
+    max_speed = max(jnp.max(jnp.abs(velocity)) for velocity in (u, v, w))
+    flux_scale = jnp.max(jnp.abs(phi)) * max_speed
+    tendency_scale = flux_scale / min(g.dx, g.dy, g.dz)
+    tolerance = 128 * jnp.finfo(rhs.dtype).eps * tendency_scale
+    assert jnp.max(jnp.abs(rhs)) < tolerance
 
 
 def test_monotone_vertical_advection_is_TVD_no_new_extrema():
@@ -294,7 +297,7 @@ def test_weno5_flux_div_conserves_and_reuses_core_weno():
 def test_weno5_less_diffusive_than_vanleer():
     """Advecting a z top-hat one step: WENO5 stays sharper (less numerical
     diffusion) than van-Leer — the property that preserves cloud moisture.
-    Both reuse the same conservative flux-form + free-stream structure."""
+    Both use the same conservative flux differencing."""
     g = _grid(nz=48)
     ny, nx, nz = g.cfg.ny, g.cfg.nx, g.cfg.nz
     zero = jnp.zeros((ny, nx, nz))
@@ -306,9 +309,7 @@ def test_weno5_less_diffusive_than_vanleer():
     def advect(fluxfn, n=40):
         p = phi
         for _ in range(n):
-            p = p - dt * (fluxfn(p, zero, zero, w, g)
-                          - p * sl._vanleer_fv_velocity_divergence(
-                              zero, zero, w, g))
+            p = p - dt * fluxfn(p, zero, zero, w, g)
         return p
     p_vl = advect(sl._vanleer_flux_div)
     p_w5 = advect(sl._weno5_flux_div)

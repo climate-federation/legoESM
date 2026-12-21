@@ -1030,6 +1030,25 @@ def scalar_rhs(theta, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux):
     return -adv + Hsgs + Vsgs
 
 
+def _horizontal_fv_face_velocities(u, v, g: SpectralLESGrid):
+    """Serial right-face velocities whose FV differences equal the spectral derivatives."""
+    if g.layout is not None:
+        raise ValueError("Horizontal FV face velocities require a serial grid")
+
+    def multiplier(k, spacing):
+        half_cell = k * (spacing / 2)
+        # The backward face difference has symbol 2i sin(k Δ/2) exp(-ik Δ/2)/Δ.
+        # Normalized sinc supplies the unit multiplier at the mean mode.
+        return jnp.exp(1j * half_cell) / jnp.sinc(half_cell / jnp.pi)
+
+    # The projection zeros the derivative at the axis Nyquist. Suppress that
+    # face coefficient too, since the backward difference there is nonzero.
+    mx = multiplier(g.kx, g.dx).at[:, -1].set(0)
+    my = multiplier(g.ky, g.dy).at[g.cfg.ny // 2, :].set(0)
+    return (_ifft(_fft(u, g) * mx[..., None], g),
+            _ifft(_fft(v, g) * my[..., None], g))
+
+
 def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid):
     """Conservative van-Leer (TVD, monotone) flux-form advection divergence
     ``∇·(u φ)`` of a cell-centred scalar. u, v at centres, w at faces, ∇·u=0
@@ -1040,9 +1059,9 @@ def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid):
     from legoesm.core.flux_limiters import van_leer_face_values
     dx, dy, dz = g.dx, g.dy, g.dz
     nz = phi.shape[-1]
+    u_xf, v_yf = _horizontal_fv_face_velocities(u, v, g)
 
     # --- x faces (axis=1, periodic). Face i+1/2 from the 4-cell x-stencil. ---
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))             # u at i+1/2
     pp, pn = van_leer_face_values(
         jnp.roll(phi, 1, axis=1), phi,
         jnp.roll(phi, -1, axis=1), jnp.roll(phi, -2, axis=1))
@@ -1051,7 +1070,6 @@ def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid):
     divx = (Fx - jnp.roll(Fx, 1, axis=1)) / dx            # F[i+1/2]-F[i-1/2]
 
     # --- y faces (axis=0, periodic). ---
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
     pp, pn = van_leer_face_values(
         jnp.roll(phi, 1, axis=0), phi,
         jnp.roll(phi, -1, axis=0), jnp.roll(phi, -2, axis=0))
@@ -1074,27 +1092,22 @@ def _vanleer_fv_velocity_divergence(u, v, w, g: SpectralLESGrid):
     """Finite-volume divergence seen by :func:`_vanleer_flux_div`.
 
     The pressure projection enforces the SPECTRAL divergence
-    ``ddx(u)+ddy(v)+ddz(w)=0``.  The monotone flux operator uses arithmetic
-    horizontal face velocities instead, so its finite-volume divergence is not
-    exactly zero.  Scalar advection must subtract ``φ·div_fv(u)`` to preserve a
-    constant scalar under the spectral projection.
+    ``ddx(u)+ddy(v)+ddz(w)=0``.  The horizontal face velocities reproduce the
+    spectral derivatives under finite-volume differencing, so the face
+    divergence vanishes to round-off after projection.
     """
-    dx, dy, dz = g.dx, g.dy, g.dz
-    nz = u.shape[-1]
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
-    divx = (u_xf - jnp.roll(u_xf, 1, axis=1)) / dx
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
-    divy = (v_yf - jnp.roll(v_yf, 1, axis=0)) / dy
-    divz = (w[..., 1:nz + 1] - w[..., 0:nz]) / dz
-    return divx + divy + divz
+    u_xf, v_yf = _horizontal_fv_face_velocities(u, v, g)
+    divx = (u_xf - jnp.roll(u_xf, 1, axis=1)) / g.dx
+    divy = (v_yf - jnp.roll(v_yf, 1, axis=0)) / g.dy
+    return divx + divy + ddz_f2c(w, g.dz)
 
 
 def _weno5_flux_div(phi, u, v, w, g: SpectralLESGrid):
     """Conservative WENO5-Z flux-form advection divergence ``∇·(uφ)``.
 
-    Identical flux-form structure to :func:`_vanleer_flux_div` (same arithmetic
-    face velocities, same conservative differencing, same free-stream caveat —
-    pair with ``_vanleer_fv_velocity_divergence``), but the face value is the
+    Identical flux-form structure to :func:`_vanleer_flux_div` (same
+    projection-compatible face velocities, same conservative differencing),
+    but the face value is the
     6-cell WENO5-Z upwind reconstruction from the SHARED ``core.weno`` kernels
     (the oracle: identical to the ocean's vertical-tracer WENO). WENO5 is ~5th-
     order in smooth flow and only steepens near discontinuities ⇒ far less
@@ -1107,19 +1120,18 @@ def _weno5_flux_div(phi, u, v, w, g: SpectralLESGrid):
     from legoesm.core.weno import weno5_z, weno_upwind
     dx, dy, dz = g.dx, g.dy, g.dz
     nz = phi.shape[-1]
+    u_xf, v_yf = _horizontal_fv_face_velocities(u, v, g)
 
     def faces_periodic(ax):
         st = [jnp.roll(phi, s, axis=ax) for s in (2, 1, 0, -1, -2, -3)]
         return weno5_z(st)                                 # (f_plus, f_minus)
 
     # x faces (axis=1)
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
     fp, fm = faces_periodic(1)
     Fx = u_xf * weno_upwind(fp, fm, u_xf)
     divx = (Fx - jnp.roll(Fx, 1, axis=1)) / dx
 
     # y faces (axis=0)
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
     fp, fm = faces_periodic(0)
     Fy = v_yf * weno_upwind(fp, fm, v_yf)
     divy = (Fy - jnp.roll(Fy, 1, axis=0)) / dy
@@ -1142,18 +1154,17 @@ def _weno5_hv_flux_div(phi, u, v, w, g: SpectralLESGrid):
     blows up; van-Leer's diffusion at the inversion is stabilising. But the
     HORIZONTAL cloud field (cover, plume structure) wants WENO5's low diffusion
     — pure van-Leer over-mixes it and under-predicts cloud cover. This hybrid
-    keeps each direction's right scheme. Conservative + free-stream-paired with
-    ``_vanleer_fv_velocity_divergence`` (same arithmetic face velocities)."""
+    keeps each direction's right scheme. Conservative with the same
+    projection-compatible face velocities as :func:`_vanleer_flux_div`."""
     from legoesm.core.weno import weno5_z, weno_upwind
     from legoesm.core.flux_limiters import van_leer_face_values
     dx, dy, dz = g.dx, g.dy, g.dz
     nz = phi.shape[-1]
+    u_xf, v_yf = _horizontal_fv_face_velocities(u, v, g)
     # x, y: WENO5
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
     fp, fm = weno5_z([jnp.roll(phi, s, axis=1) for s in (2, 1, 0, -1, -2, -3)])
     Fx = u_xf * weno_upwind(fp, fm, u_xf)
     divx = (Fx - jnp.roll(Fx, 1, axis=1)) / dx
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
     fp, fm = weno5_z([jnp.roll(phi, s, axis=0) for s in (2, 1, 0, -1, -2, -3)])
     Fy = v_yf * weno_upwind(fp, fm, v_yf)
     divy = (Fy - jnp.roll(Fy, 1, axis=0)) / dy
@@ -1172,12 +1183,11 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
     """Scalar tendency with MONOTONE (van-Leer TVD) advection + the SAME SGS
     diffusion + surface-flux BC as :func:`scalar_rhs`.
 
-    ``_vanleer_flux_div`` is globally conservative, but its finite-volume face
-    velocities are not exactly divergence-free after the SPECTRAL pressure
-    projection.  Use the advective correction ``∇·(uφ) − φ∇_fv·u`` here so a
-    uniform θ/q field remains uniform.  Without this free-stream-preserving
-    correction, moist runs generate artificial saturation anomalies that the
-    microphysics/buoyancy feedback explosively amplifies.
+    The flux form is globally conservative, and its finite-volume face
+    velocities reproduce the SPECTRAL pressure projection's divergence.
+    A uniform θ/q field remains uniform to round-off after projection.
+    Without free-stream preservation, moist runs generate artificial saturation
+    anomalies that the microphysics/buoyancy feedback explosively amplifies.
 
     ``scheme`` overrides ``cfg.scalar_advection`` for this call (defaults to the
     config).  The moist-tracer path passes ``"van_leer"`` to force the monotone
@@ -1188,8 +1198,7 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
     scheme = g.cfg.scalar_advection if scheme is None else scheme
     flux_div = {"weno5": _weno5_flux_div, "weno5_hv": _weno5_hv_flux_div,
                 "van_leer": _vanleer_flux_div}[scheme]
-    adv = (flux_div(phi, u, v, w, g)
-           - phi * _vanleer_fv_velocity_divergence(u, v, w, g))
+    adv = flux_div(phi, u, v, w, g)
     dthdx, dthdy = ddx(phi, g), ddy(phi, g)
     Kh = nu_t / g.cfg.pr_sgs
     Hsgs = ddx(Kh * dthdx, g) + ddy(Kh * dthdy, g)
