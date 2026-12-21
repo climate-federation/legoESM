@@ -190,14 +190,16 @@ def report(res):
         if not key.startswith("T"):
             continue
         print(f"== {key} K: q_vs {row['q_vs']:.6e} kg/kg, D {row['D']:.4f}")
-        print("  clear air, one call, q_c after [kg/kg]:  RH_K, smooth, hard, softplus-pred, rel(smooth-pred)")
+        print("  clear air, one call, q_c after [kg/kg]:  "
+              "RH_K, smooth, hard, softplus-pred, rel(smooth-pred)")
         for i, rh in enumerate(RH_CLEAR):
             s, h, p = row["clear"][0][i], row["clear"][1][i], row["clear"][2][i]
             rel = abs(s - p) / p if p > 0 else math.nan
             print(f"    {rh:6.3f}  {s:.4e}  {h:.4e}  {p:.4e}  {rel:.1e}")
         print("  saturated, cloudy, one call, dq_c [kg/kg]:  q_c0, smooth, hard")
         for i, qc in enumerate(QC_SATURATED):
-            print(f"    {qc:.0e}  {row['saturated_cloudy'][0][i]:+.4e}  {row['saturated_cloudy'][1][i]:+.4e}")
+            smooth, hard = (row["saturated_cloudy"][j][i] for j in (0, 1))
+            print(f"    {qc:.0e}  {smooth:+.4e}  {hard:+.4e}")
         print("  equilibrium from clear air, q_c [kg/kg] / dT [K]:  RH_K0, smooth, hard")
         e_s, e_h = row["equilibrium"]
         for i, rh in enumerate(RH_EQUILIBRIUM):
