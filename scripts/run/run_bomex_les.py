@@ -7,15 +7,14 @@ trade-wind shallow-cumulus case:
 * IC: the gSAM ``snd`` sounding (θ, q_v, u, v; well-mixed to 520 m, cloud layer
   to ~1500 m, inversion above; trade wind u ≈ −8.75 m/s).
 * Large-scale forcing (``lsf``): subsidence w_ls (0 → −0.65 cm/s at 1500 m → 0
-  at 2100 m) on θ and q_v; the COMBINED radiative+advective cooling
+  at 2100 m) with SAM local upwind; the combined radiative+advective cooling
   tls = −2 K/day below 1500 m; drying qls = −1.2e-8 kg/kg/s below 300 m.
-* Surface: FIXED kinematic fluxes (SHF 9.46 W/m², LHF 153.4 W/m²) + the MOST
-  wall model with z0 tuned to the BOMEX u* ≈ 0.28 m/s.
+* Surface: FIXED kinematic fluxes (SHF 9.46 W/m², LHF 153.4 W/m²) and SAM
+  fixed kinematic stress (TAU from the surface deck).
 * Coriolis f = 0.376e-4 s⁻¹ toward the HEIGHT-DEPENDENT geostrophic wind
   u_g = −10 + 1.8e-3·z m/s, v_g = 0 (the lsf u_ls profile).
 * Microphysics: swappable via --microphysics (default morrison, SAM flavor).
-  BOMEX is non-precipitating by construction (autoconversion is negligible at
-  its LWC) — doprecip=.false. in SAM is matched by physics, not by a switch.
+  The Kessler option disables autoconversion for the non-precipitating deck.
 
 Reference targets (hours 3–6): cloud cover 10–15 %, LWP ~5–10 g/m², cloud base
 ~500 m, cloud top ~1500–2000 m, well-mixed subcloud layer, no drizzle.
@@ -80,6 +79,7 @@ from legoesm.timestepping.split_explicit import select_dt  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import les_record  # noqa: E402
+import sam_les_setup  # noqa: E402
 
 from legoesm.atmosphere.forcing.sam_case_forcing import resolve_sam_case_dir  # noqa: E402
 from legoesm.atmosphere.les_suite.bridge import save_artifact  # noqa: E402
@@ -137,8 +137,7 @@ def parse_args():
     p.add_argument("--Ly", type=float, default=6400.0)
     p.add_argument("--Lz", type=float, default=3000.0)
     p.add_argument("--z0", type=float, default=1.0e-4,
-                   help="roughness; 1e-4 m gives the BOMEX u*≈0.28 m/s at the "
-                        "8.75 m/s trade wind through the neutral wall model.")
+                   help="roughness length in m. The BOMEX deck sets wall stress via TAU.")
     p.add_argument("--hours", type=float, default=6.0)
     p.add_argument("--dt", type=float, default=1.0)
     p.add_argument("--adaptive-dt", action="store_true",
@@ -285,6 +284,8 @@ def parse_args():
     p.add_argument("--case-label", type=str, default="bomex_cu")
     p.add_argument("--output", type=Path, default=Path("results/les_bomex"))
     add_checkpoint_args(p)
+    # RICO imports build and make_forcing_fn with its own argument parser.
+    p.set_defaults(sam_bomex_deck=True)
     args = p.parse_args()
     if args.kessler_saturation_sharpness is not None and (
             args.microphysics != "kessler" or args.lagrangian_sdm):
@@ -294,21 +295,6 @@ def parse_args():
 
 def build(args, dtype):
     """Grid + reference column + IC + forcing profiles from the gSAM deck."""
-    cfg = sl.SpectralLESConfig(
-        nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
-        z0=args.z0, dealias=True, c_s=args.cs,
-        smagorinsky_dynamic=args.dynamic, sgs_model=args.sgs_model,
-        time_scheme=args.time_scheme, nu_floor=args.nu_floor,
-        buoyancy=True, theta_ref0=300.0, pr_sgs=1.0,
-        sgs_buoyancy=args.sgs_buoyancy,
-        w_hyperdiff_coeff=args.w_hyperdiff,
-        div_damping_coeff=args.div_damping,
-        theta_hyperdiff_coeff=args.theta_hyperdiff,
-        moist=True, n_tracers=args.n_tracers, monotone_scalars=True,
-        scalar_advection=args.scalar_advection,
-        filter_monotone_qv=args.filter_monotone_qv,
-        filter_monotone_scalars=args.filter_monotone_scalars)
-    g = sl.make_grid(cfg, dtype=dtype)
     case = Path(args.case_dir)
     if not case.is_dir():
         # The BOMEX forcing (snd/lsf/sfc) is read from a gSAM CASES checkout that
@@ -327,6 +313,25 @@ def build(args, dtype):
     snd = read_sam_snd(case / "snd")
     lsf = read_sam_lsf(case / "lsf")
     sfc0 = surface_at_day(read_sam_sfc(case / "sfc"), day=0.0)
+    sam_bomex_deck = getattr(args, "sam_bomex_deck", False)
+
+    cfg = sl.SpectralLESConfig(
+        nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
+        z0=args.z0, dealias=True, c_s=args.cs,
+        smagorinsky_dynamic=args.dynamic, sgs_model=args.sgs_model,
+        time_scheme=args.time_scheme, nu_floor=args.nu_floor,
+        buoyancy=True, theta_ref0=300.0, pr_sgs=1.0,
+        sgs_buoyancy=args.sgs_buoyancy,
+        w_hyperdiff_coeff=args.w_hyperdiff,
+        div_damping_coeff=args.div_damping,
+        theta_hyperdiff_coeff=args.theta_hyperdiff,
+        moist=True, n_tracers=args.n_tracers, monotone_scalars=True,
+        scalar_advection=args.scalar_advection,
+        filter_monotone_qv=args.filter_monotone_qv,
+        filter_monotone_scalars=args.filter_monotone_scalars,
+        fixed_surface_stress=(sl.FixedSurfaceStress(tau0=sfc0["tau"], wind_floor_sharpness=100.0)
+                              if sam_bomex_deck else None))
+    g = sl.make_grid(cfg, dtype=dtype)
 
     z_c = np.asarray(g.z_c)
     z_snd = np.asarray(snd.z)
@@ -336,13 +341,15 @@ def build(args, dtype):
     v_prof = np.interp(z_c, z_snd, np.asarray(snd.v))
     # lsf (day-0 block): geostrophic wind + subsidence + tendencies on z_c.
     zl = np.asarray(lsf.z[0]); order = np.argsort(zl)
-    interp = lambda f: np.interp(z_c, zl[order],            # noqa: E731
-                                 np.asarray(f[0])[order], left=np.nan,
-                                 right=0.0)
-    # np.interp clamps ug to the lsf top value (−5.51 at 2500 m) above the
-    # forcing column — matching SAM's own clamped lsf interpolation; the
-    # analytic Siebesma ug=−10+1.8e-3·z would differ by ≤0.9 m/s only inside
-    # the sponge layer (codex (e) note — deck-faithful behaviour kept).
+    z_lsf = zl[order]
+    w_table = z_lsf, np.asarray(lsf.w_ls[0])[order]
+
+    def interp(f):
+        values = np.asarray(f[0])[order]
+        if sam_bomex_deck:
+            return sam_les_setup.interp_lsf_tendency(z_c, z_lsf, values, left=0.0)
+        return np.interp(z_c, z_lsf, values, left=np.nan, right=0.0)
+    # Keep the reference driver's endpoint clamp for the geostrophic winds.
     ug = np.interp(z_c, zl[order], np.asarray(lsf.u_ls[0])[order])
     vg = np.interp(z_c, zl[order], np.asarray(lsf.v_ls[0])[order])
     w_ls = np.nan_to_num(interp(lsf.w_ls))
@@ -353,23 +360,27 @@ def build(args, dtype):
     ref = make_anelastic_reference(z_c, np.asarray(g.z_f), p_sfc,
                                    th_prof, qv_prof, dtype=dtype)
 
-    # Initial state: sounding profiles + small near-surface θ noise to seed
-    # convection (the SBL/CBL drivers' standard seeding).
     ny, nx, nz = args.ny, args.nx, args.nz
-    key = jax.random.PRNGKey(0)
-    seed = (jnp.asarray(z_c) < 600.0).astype(dtype)
-    th3 = (jnp.broadcast_to(jnp.asarray(th_prof, dtype), (ny, nx, nz))
-           + 0.1 * jax.random.normal(key, (ny, nx, nz), dtype) * seed)
-    u3 = (jnp.broadcast_to(jnp.asarray(u_prof, dtype), (ny, nx, nz))
-          + 0.1 * jax.random.normal(jax.random.PRNGKey(1), (ny, nx, nz), dtype)
-          * seed)
-    v3 = (jnp.broadcast_to(jnp.asarray(v_prof, dtype), (ny, nx, nz))
-          + 0.1 * jax.random.normal(jax.random.PRNGKey(2), (ny, nx, nz), dtype)
-          * seed)
+    shape = (ny, nx, nz)
+    th3 = jnp.broadcast_to(jnp.asarray(th_prof, dtype), shape)
+    u3 = jnp.broadcast_to(jnp.asarray(u_prof, dtype), shape)
+    v3 = jnp.broadcast_to(jnp.asarray(v_prof, dtype), shape)
+    q_v = jnp.asarray(qv_prof, dtype)
+    if sam_bomex_deck:
+        # SAM setperturb.f90 case(5): temperature and vapour share the draw.
+        draw = jnp.where(g.z_c <= 1600.0, sam_les_setup.sam_uniform_noise(shape, dtype), 0.0)
+        th3 = th3 + 0.1 * draw / ref.exner_c
+        q_v = q_v + 0.025e-3 * draw
+    else:
+        # Historical setup for callers such as RICO.
+        seed = (jnp.asarray(z_c) < 600.0).astype(dtype)
+        th3 = th3 + 0.1 * jax.random.normal(jax.random.PRNGKey(0), shape, dtype) * seed
+        u3 = u3 + 0.1 * jax.random.normal(jax.random.PRNGKey(1), shape, dtype) * seed
+        v3 = v3 + 0.1 * jax.random.normal(jax.random.PRNGKey(2), shape, dtype) * seed
     w3 = jnp.zeros((ny, nx, nz + 1), dtype)
     u3, v3, w3 = sl.project(u3, v3, w3, dt=args.dt, g=g)
-    tr = jnp.zeros((ny, nx, nz, args.n_tracers), dtype)
-    tr = tr.at[..., 0].set(jnp.asarray(qv_prof, dtype)[None, None, :])
+    tr = jnp.zeros((*shape, args.n_tracers), dtype)
+    tr = tr.at[..., 0].set(q_v)
     st = sl.SpectralLESState(
         u=u3, v=v3, w=w3, rhs_u_prev=jnp.zeros_like(u3),
         rhs_v_prev=jnp.zeros_like(v3), rhs_w_prev=jnp.zeros_like(w3),
@@ -385,6 +396,9 @@ def build(args, dtype):
                 w_ls=jnp.asarray(w_ls, dtype),
                 tls=jnp.asarray(tls, dtype), qls=jnp.asarray(qls, dtype),
                 th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0, p_sfc=p_sfc)
+    if sam_bomex_deck:
+        forc["sam_bomex_deck"] = True
+        forc["lsf_w_table"] = w_table
     return g, st, ref, forc, th_prof
 
 
@@ -394,13 +408,13 @@ def _sgs_label(args):
     return "lasd" if getattr(args, "dynamic", False) else args.sgs_model
 
 
-def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc):
+def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc, *, lsf_w_table=None):
     """Provenance record of a moist reference run, incl. the microphysics scheme
     and its coefficients (the SCM arm rebuilds the same scheme from it)."""
     code_commit = git_provenance(constants.__file__).commit
     if not code_commit:
         raise SystemExit("cannot determine the git commit of the imported legoesm package")
-    return {
+    setup = {
         "code_commit": code_commit,
         "microphysics": microphysics_record(micro_cfg),
         "reference_pressure": {
@@ -440,35 +454,58 @@ def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc):
         "micro_scheme_dt_s": float(dt0 * args.micro_every / args.micro_substeps
                                    * args.micro_relax_factor),
     }
+    fixed = g.cfg.fixed_surface_stress
+    if fixed is not None:
+        setup.update({
+            "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
+            "subsidence_species": list(sam_les_setup.WATER_SPECIES[:g.cfg.n_tracers]),
+            "subsidence": sam_les_setup.subsidence_record(lsf_w_table, g.cfg.n_tracers),
+            "sponge": sam_les_setup.SPONGE_SETUP,
+            "initial_noise": {
+                "rule": "SAM setperturb.f90 case(5)",
+                "seed": 0, "draw": "1-2*uniform(0,1) for z <= 1600 m",
+                "theta_increment": "0.1 K * draw / Exner",
+                "q_v_increment": "0.025e-3 kg/kg * same draw",
+            },
+            "surface_stress": {
+                "law": "sam_sfc_tau_fxd",
+                "tau0_m2_s2": fixed.tau0,
+                "wind_floor_m_s": 1.0,
+                "wind_floor_sharpness": fixed.wind_floor_sharpness,
+            },
+            "precipitation_on": False,
+        })
+    return setup
 
 
-def make_forcing_fn(g, ref, forc, dtype):
-    """Jitted large-scale forcing increment (subsidence + tls + qls + sponge).
-
-    Subsidence: φ ← φ − dt·w_ls·∂φ/∂z on θ and q_v (GCSS BOMEX spec applies it
-    to the thermodynamic scalars; w_ls < 0 ⇒ downward). One-sided derivative
-    against the subsiding flow (upwind for w_ls<0 = forward difference in
-    bottom-up indexing), matching SAM's upwind subsidence operator.
-    tls is an ABSOLUTE-T tendency (SAM forcing.f90) → θ via the reference Exner.
-    """
-    dz = g.dz
-    exner = jnp.asarray(ref.exner_c, dtype)                  # (nz,)
+def make_forcing_fn(g, ref, forc, dtype, *, project_momentum=False):
+    """Apply the SAM subsidence and the prescribed lsf heat and vapour tendencies."""
+    exner = jnp.asarray(ref.exner_c, dtype)
     w_ls, tls, qls = forc["w_ls"], forc["tls"], forc["qls"]
+    dth_dt_T = tls / exner
 
-    def ddz_up(f):
-        # forward difference (f[k+1]−f[k])/dz — upwind for subsidence (w<0);
-        # top row clamps to 0 gradient (w_ls=0 there anyway).
-        d = (f[..., 1:] - f[..., :-1]) / dz
-        return jnp.concatenate([d, jnp.zeros_like(d[..., :1])], axis=-1)
+    if not forc.get("sam_bomex_deck", False):
+        def ddz_up(f):
+            d = (f[..., 1:] - f[..., :-1]) / g.dz
+            return jnp.concatenate([d, jnp.zeros_like(d[..., :1])], axis=-1)
 
-    dth_dt_T = tls / exner                                   # θ tendency
+        def forcing(state, dt):
+            th, tr = state.theta, state.tracers
+            th = th + dt * (-w_ls * ddz_up(th) + dth_dt_T)
+            qv = tr[..., 0] + dt * (-w_ls * ddz_up(tr[..., 0]) + qls)
+            return state._replace(theta=th, tracers=tr.at[..., 0].set(qv))
+
+        return forcing
 
     def forcing(state, dt):
-        th, tr = state.theta, state.tracers
-        th = th + dt * (-w_ls * ddz_up(th) + dth_dt_T)
-        qv = tr[..., 0] + dt * (-w_ls * ddz_up(tr[..., 0]) + qls)
-        tr = tr.at[..., 0].set(qv)
-        return state._replace(theta=th, tracers=tr)
+        state = sam_les_setup.sam_subsidence_step(state, dt, w_ls, g.dz, exner)
+        if project_momentum:
+            # A local momentum update can leave a divergent field. The pre
+            # split must restore continuity before the first dycore RHS.
+            u, v, w = sl.project(state.u, state.v, state.w, dt=dt, g=g)
+            state = state._replace(u=u, v=v, w=w)
+        return state._replace(theta=state.theta + dt * dth_dt_T,
+                              tracers=state.tracers.at[..., 0].add(dt * qls))
 
     return forcing
 
@@ -553,18 +590,13 @@ def run_lagrangian_sdm(args, dtype, g, st, ref, forc):
     if args.sdm_aerosol_spectrum == "lognormal":
         del dry_radii
 
-    forcing = make_forcing_fn(g, ref, forc, dtype)
+    forcing = make_forcing_fn(g, ref, forc, dtype, project_momentum=args.micro_order == "pre")
     lag_step = make_lagrangian_sdm_les_step(
         g, ref, sdm_cfg, u_geo=(forc["ug"], forc["vg"]), f_cor=_FCOR,
         sfc_theta_flux=forc["th_flux"], sfc_qv_flux=forc["qv_flux"],
         do_condensation=True, do_coalescence=True)
 
-    zc = g.z_c; z_sp = 0.75 * args.Lz; tau_sp = 60.0
-    spc = jnp.where(zc > z_sp, 0.5 * (1.0 - jnp.cos(
-        jnp.pi * (zc - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
-    zf = g.z_f
-    spf = jnp.where(zf > z_sp, 0.5 * (1.0 - jnp.cos(
-        jnp.pi * (zf - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
+    rate_c, rate_f = sam_les_setup.sam_sponge_rates(g.z_c)
 
     def step_raw(state, sdm_state, dt, first=False):
         if args.micro_order == "pre":
@@ -573,13 +605,8 @@ def run_lagrangian_sdm(args, dtype, g, st, ref, forc):
             state, sdm_state, dt, first=first)
         if args.micro_order == "post":
             state = forcing(state, dt)
-        rc = (dt / tau_sp) * spc
-        rf = (dt / tau_sp) * spf
-        u = state.u - rc * (state.u - state.u.mean((0, 1), keepdims=True))
-        v = state.v - rc * (state.v - state.v.mean((0, 1), keepdims=True))
-        w = state.w - rf * state.w
-        u, v, w = sl.project(u, v, w, dt=dt, g=g)
-        return state._replace(u=u, v=v, w=w), sdm_state, us, diag
+        state = sam_les_setup.sponge_step(state, dt, g, dt * rate_c, dt * rate_f)
+        return state, sdm_state, us, diag
 
     step = partial(jax.jit, static_argnames=("first",))(step_raw)
 
@@ -778,10 +805,11 @@ def main():
             raise SystemExit("--emit-suite-artifact is wired for the Eulerian "
                              "microphysics path only, not --lagrangian-sdm")
         return run_lagrangian_sdm(args, dtype, g, st, ref, forc)
-    if args.kessler_saturation_sharpness is not None:
-        micro_cfg = MicrophysicsConfig(
-            scheme="kessler",
-            kessler=KesslerConfig(saturation_sharpness=args.kessler_saturation_sharpness))
+    if args.microphysics == "kessler":
+        kessler = KesslerConfig(autoconversion_rate=0.0)
+        if args.kessler_saturation_sharpness is not None:
+            kessler = kessler._replace(saturation_sharpness=args.kessler_saturation_sharpness)
+        micro_cfg = MicrophysicsConfig(scheme="kessler", kessler=kessler)
     elif args.microphysics == "morrison":
         micro_cfg = MicrophysicsConfig(
             scheme="morrison", morrison=MorrisonConfig(morrison_flavor="sam"))
@@ -801,18 +829,10 @@ def main():
         dt0 * args.micro_every / args.micro_substeps
         * args.micro_relax_factor)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz, micro_dt)
-    forcing = make_forcing_fn(g, ref, forc, dtype)
+    forcing = make_forcing_fn(g, ref, forc, dtype, project_momentum=args.micro_order == "pre")
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
-    # Rayleigh sponge (top 25%, w + fluctuations) — BOMEX dodamping: absorb
-    # gravity waves at the inversion-capped lid (same pattern as the dry
-    # drivers; re-project after).
-    zc = g.z_c; z_sp = 0.75 * args.Lz; tau_sp = 60.0
-    spc = jnp.where(zc > z_sp, 0.5 * (1.0 - jnp.cos(
-        jnp.pi * (zc - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
-    zf = g.z_f
-    spf = jnp.where(zf > z_sp, 0.5 * (1.0 - jnp.cos(
-        jnp.pi * (zf - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
+    rate_c, rate_f = sam_les_setup.sam_sponge_rates(g.z_c)
 
     exner_c = jnp.asarray(ref.exner_c, dtype)
 
@@ -882,16 +902,12 @@ def main():
             if do_micro:
                 state, created, d_micro, d_pos, precip = _apply_micro(state, dt)
         c0 = _cols(state)
-        rc = (dt / tau_sp) * spc
-        rf = (dt / tau_sp) * spf
-        u = state.u - rc * (state.u - state.u.mean((0, 1), keepdims=True))
-        v = state.v - rc * (state.v - state.v.mean((0, 1), keepdims=True))
-        w = state.w - rf * state.w
-        u, v, w = sl.project(u, v, w, dt=dt, g=g)
-        state = state._replace(u=u, v=v, w=w)
-        budget = (moist_step_budget(out[2], ls=d_ls, micro=d_micro, positivity=d_pos,
-                                    sponge=_cols(state) - c0, precip_mass=precip)
-                  if emit else None)
+        state = sam_les_setup.sponge_step(state, dt, g, dt * rate_c, dt * rate_f)
+        budget = None
+        if emit:
+            dycore_budget = sam_les_setup.record_subsidence_momentum(out[2], d_ls)
+            budget = moist_step_budget(dycore_budget, ls=d_ls, micro=d_micro, positivity=d_pos,
+                                       sponge=_cols(state) - c0, precip_mass=precip)
         return state, us, created, budget, precip
 
     T = args.hours * 3600.0
@@ -933,7 +949,8 @@ def main():
             _last_rec_h[0] = t_hours
 
     dt = jnp.asarray(dt0, dtype)
-    fp = (checkpoint_fingerprint(args, (st, forc, ref), __file__, les_record.__file__)
+    fp = (checkpoint_fingerprint(args, (st, forc, ref), __file__,
+                                 les_record.__file__, sam_les_setup.__file__)
           if args.checkpoint is not None else None)
     resumed = (load_checkpoint(args.checkpoint, fp)
                if fp is not None and args.checkpoint.exists() else None)
@@ -1043,7 +1060,8 @@ def main():
             # on θ through the reference Exner); the SCM reads theta_adv as dθ/dt
             theta_adv=np.asarray(forc["tls"], np.float64) / exner,
             qv_adv=np.asarray(forc["qls"], np.float64),
-            les_setup=_les_setup(args, g, dt0, micro_cfg, ref, forc["p_sfc"]))
+            les_setup=_les_setup(args, g, dt0, micro_cfg, ref, forc["p_sfc"],
+                                 lsf_w_table=forc["lsf_w_table"]))
         save_artifact(art, args.emit_suite_artifact)
         print(f"[emit-suite-artifact] {art.case_name}: {art.nt} frames, "
               f"{art.nz} levels, sgs={art.sgs} -> {args.emit_suite_artifact}")

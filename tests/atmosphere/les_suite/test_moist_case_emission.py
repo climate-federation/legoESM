@@ -47,15 +47,22 @@ _CASES = [
 ]
 
 
-@pytest.mark.parametrize("driver", ["run_bomex_les", "run_dycoms_les"])
+@pytest.mark.parametrize("driver, case", [
+    ("run_bomex_les", None), ("run_dycoms_les", "astex"),
+    ("run_dycoms_les", "dycoms"), ("run_dycoms_les", "rf02"),
+])
 @pytest.mark.parametrize("sharpness", [None, 1e30])
-def test_kessler_sharpness_reaches_les_adapter(driver, sharpness, tmp_path, monkeypatch):
+def test_kessler_sharpness_reaches_les_adapter(driver, case, sharpness, tmp_path, monkeypatch):
     mod = _load(driver)
     argv = [driver, "--microphysics", "kessler", "--output", str(tmp_path)]
     expected = mod.KesslerConfig()
+    if case is not None:
+        argv += ["--case", case]
+    if case in (None, "astex"):
+        expected = expected._replace(autoconversion_rate=0.0)
     if sharpness is not None:
         argv += ["--kessler-saturation-sharpness", str(sharpness)]
-        expected = mod.KesslerConfig(saturation_sharpness=sharpness)
+        expected = expected._replace(saturation_sharpness=sharpness)
     monkeypatch.setattr(sys, "argv", argv)
     grid = SimpleNamespace(dz=40.0)
     build_result = (grid, None, None, None)
@@ -158,6 +165,52 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     mp = moist_scm_microphysics(art)
     assert mp.scheme == "kessler"
     assert art.les_setup["microphysics"]["kessler"] == dict(mp.kessler._asdict())
+    if label in ("astex_sc", "bomex_cu"):
+        assert art.les_setup["deck_record_version"] == 1
+        assert art.les_setup["precipitation_on"] is False
+        assert mp.kessler.autoconversion_rate == 0.0
+        if label == "astex_sc":
+            z = [0.0, 2000.0, 3000.0]
+            w = [0.0, -0.010, 0.0]
+            stress = {"law": "wall_model_neutral", "z0_m": art.les_setup["z0_m"]}
+            noise = {
+                "rule": "SAM setperturb.f90 case(0)",
+                "seed": 0, "draw": "1-2*uniform(0,1)",
+                "theta_increment": "0.02 K * draw * (6-k) / Exner, k=1..5",
+            }
+        else:
+            z = [0.0, 300.0, 500.0, 1500.0, 2100.0, 2500.0]
+            w = [0.0, -0.0013, -0.0021, -0.0065, 0.0, 0.0]
+            stress = {
+                "law": "sam_sfc_tau_fxd", "tau0_m2_s2": 0.0784,
+                "wind_floor_m_s": 1.0, "wind_floor_sharpness": 100.0,
+            }
+            noise = {
+                "rule": "SAM setperturb.f90 case(5)",
+                "seed": 0, "draw": "1-2*uniform(0,1) for z <= 1600 m",
+                "theta_increment": "0.1 K * draw / Exner",
+                "q_v_increment": "0.025e-3 kg/kg * same draw",
+            }
+        assert art.les_setup["subsidence"] == {
+            "form": "theta_l_qt", "operator": "sam_local_upwind_interior",
+            "momentum": True,
+            "fields": ["u", "v", "theta_l", "q_t", "q_c", "q_r", "q_i", "q_s", "q_g"],
+            "q_c": "own_gradient", "q_v": "q_t_remainder",
+            "lsf_w_table": {"z_m": z, "w_m_s": w, "above_top": "zero"},
+        }
+        np.testing.assert_allclose(art.subsidence_w, np.interp(art.heights_m, z, w, right=0.0),
+                                   rtol=1e-14, atol=1e-16)
+        assert art.les_setup["surface_stress"] == stress
+        assert art.les_setup["initial_noise"] == noise
+        assert art.les_setup["sponge"] == {
+            "rule": "SAM damping.f90", "tau_min_s": 60.0, "tau_max_s": 1800.0,
+            "damp_depth_fraction": 0.3, "fields": ["u and v fluctuations", "w"],
+        }
+        assert art.les_setup["subsidence_species"] == ["q_v", "q_c", "q_r", "q_i", "q_s", "q_g"]
+        assert "deck_doprecip" not in art.les_setup
+        assert "kessler_autoconversion" not in art.les_setup
+    else:
+        assert "deck_record_version" not in art.les_setup
     # subsidence sinks (positive-up convention) wherever it is applied
     assert float(np.min(np.asarray(art.subsidence_w))) < 0.0
     rows = _budget_lines(out)
@@ -188,12 +241,15 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
         np.testing.assert_allclose(art.theta_adv, dth, rtol=1e-8, atol=1e-12)
         np.testing.assert_allclose(art.qv_adv, dqv, rtol=1e-8, atol=1e-15)
         assert float(np.max(np.abs(art.theta_adv))) > 0.0
-        # the recorded subsided species are the ones the operator moves: a
-        # height-varying cloud-water profile is left untouched (q_v only)
+        # A height-varying cloud-water profile exercises species dispatch.
         qc = st0.tracers.at[..., 1].set(1e-4 * jnp.linspace(0.0, 1.0, st0.theta.shape[-1]))
         st2 = bx.make_forcing_fn(g, ref, forc, jnp.float64)(st0._replace(tracers=qc), dt)
-        np.testing.assert_array_equal(np.asarray(st2.tracers[..., 1]), np.asarray(qc[..., 1]))
-        assert art.les_setup["subsidence_species"] == ["q_v"]
+        if label == "rico_cu":
+            assert g.cfg.fixed_surface_stress is None
+            np.testing.assert_array_equal(st2.tracers[..., 1], qc[..., 1])
+            assert art.les_setup["subsidence_species"] == ["q_v"]
+        else:
+            assert np.any(np.asarray(st2.tracers[..., 1] - qc[..., 1]) > 0.0)
 
 
 def test_rico_records_interactive_surface_fluxes(tmp_path, monkeypatch, capsys):

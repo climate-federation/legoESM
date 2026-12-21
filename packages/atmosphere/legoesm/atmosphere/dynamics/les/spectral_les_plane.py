@@ -42,6 +42,8 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.bulk_flux import psi_h, psi_m   # canonical MOST stability functions
+from legoesm.core.profile_metrics import safe_sqrt
+from legoesm.core.smooth import smooth_max
 from legoesm.atmosphere.physics._shared import (
     brunt_vaisala_n_squared_from_gradient,
     lilly_buoyancy_factor,
@@ -56,6 +58,12 @@ from legoesm.timestepping.tridiagonal import thomas_solve
 # --------------------------------------------------------------------------- #
 # Config + grid + state                                                        #
 # --------------------------------------------------------------------------- #
+class FixedSurfaceStress(NamedTuple):
+    """SAM fixed kinematic stress [m²/s²] and wind-floor smoothing [s/m]."""
+    tau0: float
+    wind_floor_sharpness: float = 100.0  # math.inf selects the hard SAM floor
+
+
 class SpectralLESConfig(NamedTuple):
     nx: int
     ny: int
@@ -205,6 +213,7 @@ class SpectralLESConfig(NamedTuple):
     #                                 "neutral" = log law (κ/ln(z₁/z0))²; "most" =
     #                                 Businger–Dyer stability-corrected drag at the
     #                                 Obukhov length the prescribed flux sets.
+    fixed_surface_stress: FixedSurfaceStress | None = None
 
 
 class SpectralLESLayout(NamedTuple):
@@ -867,9 +876,7 @@ def most_drag_prescribed_flux(spd_mean, q0, z1, z0, theta_ref):
 # SGS stress divergence + MOST wall model                                      #
 # --------------------------------------------------------------------------- #
 def surface_drag_coefficient(g: SpectralLESGrid, cd_surf=None):
-    """Wall-model drag coefficient: the neutral log law ``(κ/ln(z₁/z0))²`` at the
-    first centre level, or the stability-corrected ``cd_surf`` from the coupled
-    MOST surface layer when one is supplied."""
+    """Use the supplied surface drag or the neutral log law at the first centre."""
     if cd_surf is not None:
         return cd_surf
     kappa = constants.kappa_von_karman
@@ -883,8 +890,10 @@ def surface_boundary(u, v, theta, g: SpectralLESGrid, sfc_theta_flux, t_sfc,
     ``t_sfc=None`` (or no θ) ⇒ the prescribed kinematic heat flux, with the
     neutral drag (``cd_surf=None``) when ``cfg.sfc_flux_drag == "neutral"`` or the
     Businger–Dyer drag at the flux's Obukhov length when ``"most"``
-    (:func:`most_drag_prescribed_flux`). A prescribed surface temperature ⇒ both
-    from the coupled MOST surface layer on the planar-mean first level.
+    (:func:`most_drag_prescribed_flux`). With ``fixed_surface_stress``, the
+    prescribed flux uses SAM fixed kinematic stress. A prescribed surface
+    temperature requires the coupled MOST surface layer on the planar-mean
+    first level.
 
     ``return_residual=True`` appends that coupled solver's convergence residual
     (:func:`most_surface_flux`; NaN on the prescribed-flux paths, which have their
@@ -893,6 +902,21 @@ def surface_boundary(u, v, theta, g: SpectralLESGrid, sfc_theta_flux, t_sfc,
     if drag not in ("neutral", "most"):
         raise ValueError(f"sfc_flux_drag must be 'neutral' or 'most', got {drag!r}")
     u1, v1 = u[..., 0], v[..., 0]
+    fixed = g.cfg.fixed_surface_stress
+    if fixed is not None:
+        if t_sfc is not None:
+            raise ValueError("fixed_surface_stress requires prescribed fluxes and "
+                             "cannot be combined with t_sfc")
+        # SAM surface.f90:164–175. The wall hook multiplies Cd by the
+        # slab mean of the local speed, so cancel that same factor here.
+        spd_mean = planar_mean(jnp.sqrt(u1 ** 2 + v1 ** 2 + 1e-12), g)
+        u_mean, v_mean = planar_mean(u1, g), planar_mean(v1, g)
+        wind = safe_sqrt(u_mean ** 2 + v_mean ** 2)
+        sharpness = fixed.wind_floor_sharpness
+        u_h0 = (jnp.maximum(1.0, wind) if sharpness == math.inf
+                else smooth_max(1.0, wind, sharpness))
+        cd = fixed.tau0 / (spd_mean * u_h0)
+        return (cd, sfc_theta_flux, jnp.nan) if return_residual else (cd, sfc_theta_flux)
     if drag == "most" and theta is None:
         raise ValueError("sfc_flux_drag='most' needs θ (buoyancy): the drag is set by "
                          "the heat flux's Obukhov length")
@@ -1446,15 +1470,11 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
     return Ru, Rv, Rw, u_star, Rtheta, Rtracers
 
 
-def _surface_ustar(u, v, g: SpectralLESGrid):
-    """Surface friction velocity u_* = √Cd · ⟨|u₁|⟩ (the neutral MOST wall model,
-    same formula as :func:`sgs_and_wall`) — a cheap diagnostic recomputed from the
-    lowest-level (u, v) after a step (the shared RK integrator does not thread it
-    through)."""
-    kappa = constants.kappa_von_karman
+def _surface_ustar(u, v, g: SpectralLESGrid, cd_surf=None):
+    """Surface friction velocity u_* = √Cd · ⟨|u₁|⟩ after an RK step."""
     u1, v1 = u[..., 0], v[..., 0]
-    Cd = (kappa / jnp.log(g.z_c[0] / g.cfg.z0)) ** 2
-    return (Cd ** 0.5) * planar_mean(jnp.sqrt(u1 ** 2 + v1 ** 2 + 1e-12), g)
+    cd = surface_drag_coefficient(g, cd_surf)
+    return (cd ** 0.5) * planar_mean(jnp.sqrt(u1 ** 2 + v1 ** 2 + 1e-12), g)
 
 
 def _filt_state(u, v, w, th, tr, g):
@@ -1690,7 +1710,10 @@ def step(state: SpectralLESState, g: SpectralLESGrid, dt,
     # u_* diagnostic from the RETURNED (filtered) state so it matches what the
     # caller sees (the filter is a horizontal low-pass; the surface-layer effect is
     # tiny, but keep them consistent).
-    u_star = _surface_ustar(u_n, v_n, g)
+    cd_surf = None
+    if g.cfg.fixed_surface_stress is not None:
+        cd_surf, _ = surface_boundary(u_n, v_n, th_n, g, sfc_theta_flux, t_sfc)
+    u_star = _surface_ustar(u_n, v_n, g, cd_surf)
     new_state = SpectralLESState(
         u=u_n, v=v_n, w=w_n, theta=th_n, tracers=tr_n,
         rhs_u_prev=jnp.zeros_like(u_n), rhs_v_prev=jnp.zeros_like(v_n),

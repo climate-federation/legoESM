@@ -7,8 +7,8 @@ and ASTEX flight 209. All three set ``dolongwave = .true., doradsimple =
 .true.``, so all three are driven by the SAME Stevens (2005) simple longwave
 with the same constants -- gSAM's rad_simple hardcodes them and applies them to
 every deck that selects it. They differ in Coriolis (ASTEX has none),
-subsidence divergence, domain depth, droplet concentration and the height the
-initial theta perturbation is seeded below; see ``_STRATOCUMULUS_CASES``.
+subsidence, domain depth, droplet concentration and initial perturbations.
+ASTEX uses the SAM deck's subsidence, perturbation and damping operators.
 
 DYCOMS-II RF02 (Ackerman et al. 2009, MWR 137; gSAM ``CASES/DYCOMS_RF02``) is
 the same nocturnal marine stratocumulus regime as RF01 but DRIZZLING: its deck
@@ -86,6 +86,7 @@ from legoesm import constants  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import les_record  # noqa: E402
+import sam_les_setup  # noqa: E402
 from legoesm.atmosphere.forcing.sam_case_forcing import resolve_sam_case_dir  # noqa: E402
 from legoesm.atmosphere.les_suite.bridge import save_artifact  # noqa: E402
 from legoesm.atmosphere.les_suite.checkpoint import (  # noqa: E402
@@ -133,12 +134,8 @@ _DEFAULT_CASE = resolve_sam_case_dir("DYCOMS_RF01")
 # than inherited from DYCOMS:
 #   f_cor        ASTEX209 sets `docoriolis = .false.`, so its LES has none.
 #   subsidence_divergence_s   DYCOMS subsides as w = -D z with D = 3.75e-6.
-#                ASTEX's lsf gives w = -0.010 m/s at 2000 m, i.e. D = 5.0e-6.
-#                This is NOT the longwave's D: gSAM's rad_simple hardcodes
-#                f0 = 3.75e-6 in its clear-sky term for every deck, and the
-#                subsidence comes from the lsf file. The two coincide for
-#                DYCOMS and differ for ASTEX, so they are separate here --
-#                reusing one for the other is a silent wrong forcing.
+#                ASTEX uses w directly from its lsf, independently of the
+#                3.75e-6 in the longwave scheme's clear-sky term.
 #   lz_m         ASTEX's inversion sits near 637 m but its sounding runs to
 #                1637 m, so the domain has to clear it.
 # The DYCOMS entry reproduces the historical hardcoded values exactly.
@@ -183,7 +180,7 @@ _STRATOCUMULUS_CASES = {
         "f_cor": 2.0 * constants.Omega * float(np.sin(np.deg2rad(31.5))),
         # lsf: w_ls = -0.00598 m/s at 1595 m, i.e. D = 3.75e-6 -- the same
         # divergence as RF01. Still declared per case: the equality is a fact
-        # about these two decks, not a rule (ASTEX's is 5.0e-6).
+        # about these two decks.
         "subsidence_divergence_s": 3.75e-6,
         # The deck's own stretched grid tops at 1459 m and its sounding runs to
         # 1595 m, so a 1500 m lid is spanned by the sounding.
@@ -215,17 +212,11 @@ _STRATOCUMULUS_CASES = {
     "astex": {
         "gsam_dir": "ASTEX209",
         "f_cor": 0.0,                 # prm: docoriolis = .false.
-        "subsidence_divergence_s": 5.0e-6,   # lsf: w=-0.010 m/s at 2000 m
         "lz_m": 2500.0,
         # published grid (deck caseid 144x144x100_50m_25m_3s): dx 50 m on a
         # 7.2 km box, dz 25 m -> 100 levels, dt 3 s, 6 h
         "nx": 144, "lx_m": 7200.0, "nz": 100, "hours": 6.0, "dt_s": 3.0,
         "n_c_m3": 100.0e6,            # ASTEX intercomparison N_c
-        # UNCHANGED from the literal build() used for every deck, so this diff
-        # does not move ASTEX. It is almost certainly too high -- ASTEX's
-        # inversion is near 637 m -- but correcting it is a separate change
-        # with its own reference run.
-        "perturb_z_m": 840.0,
         "ref_targets": None,
         "note": "ASTEX flight 209 stratocumulus (Sc-to-Cu transition deck).",
     },
@@ -333,10 +324,34 @@ def parse_args():
         if getattr(args, arg) is None:
             setattr(args, arg, spec[key])
     args.f_cor = spec["f_cor"]
-    args.subsidence_divergence_s = spec["subsidence_divergence_s"]
+    if args.case != "astex":
+        args.subsidence_divergence_s = spec["subsidence_divergence_s"]
+        args.perturb_z_m = spec["perturb_z_m"]
     args.n_c_m3 = spec["n_c_m3"]
-    args.perturb_z_m = spec["perturb_z_m"]
     return args
+
+
+def _initial_theta_noise(args, z_c, exner, dtype):
+    shape = (args.ny, args.nx, args.nz)
+    if args.case == "astex":
+        k = jnp.arange(1, args.nz + 1)
+        amplitude_K = jnp.where(k <= 5, 0.02 * (6 - k).astype(dtype), 0.0)
+        return amplitude_K * sam_les_setup.sam_uniform_noise(shape, dtype) / exner
+    seed = (jnp.asarray(z_c) < args.perturb_z_m).astype(dtype)
+    return 0.1 * jax.random.normal(jax.random.PRNGKey(0), shape, dtype) * seed
+
+
+def _sponge_profile(args, g, dtype):
+    if args.case == "astex":
+        return (*sam_les_setup.sam_sponge_rates(g.z_c), 1.0)
+    zc = g.z_c; z_sp = 0.85 * args.Lz; tau_sp = 30.0
+    spc = jnp.where(zc > z_sp, 0.5 * (1.0 - jnp.cos(
+        jnp.pi * (zc - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
+    zf = g.z_f
+    spf = jnp.where(zf > z_sp, 0.5 * (1.0 - jnp.cos(
+        jnp.pi * (zf - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
+    # Preserve (dt / tau_sp) * sp in the RF01 and RF02 time step.
+    return spc, spf, tau_sp
 
 
 def build(args, dtype):
@@ -376,6 +391,11 @@ def build(args, dtype):
     zl = np.asarray(lsf.z[0]); order = np.argsort(zl)
     ug = np.interp(z_c, zl[order], np.asarray(lsf.u_ls[0])[order])
     vg = np.interp(z_c, zl[order], np.asarray(lsf.v_ls[0])[order])
+    if args.case == "astex":
+        w_table = zl[order], np.asarray(lsf.w_ls[0])[order]
+        w_ls = jnp.asarray(sam_les_setup.interp_lsf_tendency(z_c, *w_table), dtype)
+    else:
+        w_ls = (-args.subsidence_divergence_s * g.z_c).astype(dtype)
 
     p_sfc = float(snd.pres0) * 100.0
     z_f = np.asarray(g.z_f)
@@ -399,13 +419,8 @@ def build(args, dtype):
             "exceeds 1.0 Pa")
 
     ny, nx, nz = args.ny, args.nx, args.nz
-    key = jax.random.PRNGKey(0)
-    # Seed the theta noise below the CASE's inversion (840 m for RF01, 795 m
-    # for RF02): a literal here perturbs the free troposphere of any case whose
-    # inversion is lower.
-    seed = (jnp.asarray(z_c) < args.perturb_z_m).astype(dtype)
     th3 = (jnp.broadcast_to(th_col, (ny, nx, nz))
-           + 0.1 * jax.random.normal(key, (ny, nx, nz), dtype) * seed)
+           + _initial_theta_noise(args, z_c, ref.exner_c, dtype))
     u3 = jnp.broadcast_to(jnp.asarray(u_prof, dtype), (ny, nx, nz))
     v3 = jnp.broadcast_to(jnp.asarray(v_prof, dtype), (ny, nx, nz))
     w3 = jnp.zeros((ny, nx, nz + 1), dtype)
@@ -435,8 +450,11 @@ def build(args, dtype):
     th_flux = sfc0["shf"] / (rho_sfc * constants.c_pd * exn_sfc)
     qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)
     forc = dict(ug=jnp.asarray(ug, dtype), vg=jnp.asarray(vg, dtype),
+                w_ls=w_ls,
                 th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0, p_sfc=p_sfc,
                 hydrostatic_residual_Pa=hydrostatic_residual)
+    if args.case == "astex":
+        forc["lsf_w_table"] = w_table
     return g, st, ref, forc
 
 
@@ -483,7 +501,12 @@ def main():
     # RF01 droplet concentration via the SPECIFIED-Nc path: Morrison's SAM
     # default (predict_Nc=False) uses the constant Nc_0 — the tracer-slot seed
     # alone would be ignored (codex (h)). Nc_0 = 140 cm⁻³ per the RF01 spec.
-    if args.kessler_saturation_sharpness is not None:
+    if args.case == "astex" and args.microphysics == "kessler":
+        kessler = KesslerConfig(autoconversion_rate=0.0)
+        if args.kessler_saturation_sharpness is not None:
+            kessler = kessler._replace(saturation_sharpness=args.kessler_saturation_sharpness)
+        micro_cfg = MicrophysicsConfig(scheme="kessler", kessler=kessler)
+    elif args.kessler_saturation_sharpness is not None:
         micro_cfg = MicrophysicsConfig(
             scheme="kessler",
             kessler=KesslerConfig(saturation_sharpness=args.kessler_saturation_sharpness))
@@ -498,22 +521,14 @@ def main():
                                      dt0 * args.micro_every)
     lw_tend = make_stevens_lw(g, ref, dtype)
 
-    # Subsidence w_ls = −D·z on θ and q_t (slots 0 + 1); upwind in z.
-    # The case's SUBSIDENCE divergence, which is not the longwave's -- see
-    # _STRATOCUMULUS_CASES.
-    w_ls = (-args.subsidence_divergence_s * g.z_c).astype(dtype)
+    w_ls = forc["w_ls"]
     dz = g.dz
 
     def ddz_up(f):
         d = (f[..., 1:] - f[..., :-1]) / dz
         return jnp.concatenate([d, jnp.zeros_like(d[..., :1])], axis=-1)
 
-    zc = g.z_c; z_sp = 0.85 * args.Lz; tau_sp = 30.0
-    spc = jnp.where(zc > z_sp, 0.5 * (1.0 - jnp.cos(
-        jnp.pi * (zc - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
-    zf = g.z_f
-    spf = jnp.where(zf > z_sp, 0.5 * (1.0 - jnp.cos(
-        jnp.pi * (zf - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
+    spc, spf, tau_sp = _sponge_profile(args, g, dtype)
 
     emit = args.emit_suite_artifact is not None
     zcol = jnp.zeros(6, dtype)
@@ -532,12 +547,16 @@ def main():
                       sfc_qv_flux=forc["qv_flux"], return_budget=emit)
         state, us = out[0], out[1]
         c0 = _cols(state)
-        th = state.theta
-        tr = state.tracers
-        th = th - dt * w_ls * ddz_up(th)
-        tr = tr.at[..., 0].set(tr[..., 0] - dt * w_ls * ddz_up(tr[..., 0]))
-        tr = tr.at[..., 1].set(tr[..., 1] - dt * w_ls * ddz_up(tr[..., 1]))
-        state = state._replace(theta=th, tracers=tr)
+        if args.case == "astex":
+            state = sam_les_setup.sam_subsidence_step(state, dt, w_ls, dz, exner_pos)
+        else:
+            th = state.theta
+            tr = state.tracers
+            th = th - dt * w_ls * ddz_up(th)
+            tr = tr.at[..., 0].set(tr[..., 0] - dt * w_ls * ddz_up(tr[..., 0]))
+            tr = tr.at[..., 1].set(tr[..., 1] - dt * w_ls * ddz_up(tr[..., 1]))
+            state = state._replace(theta=th, tracers=tr)
+        th, tr = state.theta, state.tracers
         c1 = _cols(state)
         rad_prof = jnp.zeros(th.shape[-1], th.dtype) if emit else None
         if do_rad:
@@ -567,15 +586,16 @@ def main():
         c4 = _cols(state)
         rc = (dt / tau_sp) * spc
         rf = (dt / tau_sp) * spf
-        u = state.u - rc * (state.u - state.u.mean((0, 1), keepdims=True))
-        v = state.v - rc * (state.v - state.v.mean((0, 1), keepdims=True))
-        w = state.w - rf * state.w
-        u, v, w = sl.project(u, v, w, dt=dt, g=g)
-        state = state._replace(u=u, v=v, w=w)
-        budget = (moist_step_budget(out[2], ls=c1 - c0, rad=c2 - c1, micro=d_micro,
-                                    positivity=d_pos, sponge=_cols(state) - c4,
-                                    precip_mass=precip)
-                  if emit else None)
+        state = sam_les_setup.sponge_step(state, dt, g, rc, rf)
+        budget = None
+        if emit:
+            d_ls = c1 - c0
+            dycore_budget = out[2]
+            if args.case == "astex":
+                dycore_budget = sam_les_setup.record_subsidence_momentum(dycore_budget, d_ls)
+            budget = moist_step_budget(dycore_budget, ls=d_ls, rad=c2 - c1, micro=d_micro,
+                                       positivity=d_pos, sponge=_cols(state) - c4,
+                                       precip_mass=precip)
         return state, us, created, budget, precip, rad_prof
 
     T = args.hours * 3600.0
@@ -617,7 +637,8 @@ def main():
             _last_rec_h[0] = t_hours
 
     dt = jnp.asarray(dt0, dtype)
-    fp = (checkpoint_fingerprint(args, (st, forc, ref), __file__, les_record.__file__)
+    fp = (checkpoint_fingerprint(args, (st, forc, ref), __file__,
+                                 les_record.__file__, sam_les_setup.__file__)
           if args.checkpoint is not None else None)
     resumed = (load_checkpoint(args.checkpoint, fp)
                if fp is not None and args.checkpoint.exists() else None)
@@ -789,8 +810,22 @@ def main():
                 "case": args.case,
                 "theta_adv_cum": "running integral of the applied LES simple-LW "
                                  "θ increments",
-                "subsidence_species": ["q_v", "q_c"],
+                "subsidence_species": (list(sam_les_setup.WATER_SPECIES[:g.cfg.n_tracers])
+                                       if args.case == "astex" else ["q_v", "q_c"]),
                 "micro_scheme_dt_s": float(dt0 * args.micro_every),
+                **({
+                    "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
+                    "initial_noise": {
+                        "rule": "SAM setperturb.f90 case(0)",
+                        "seed": 0, "draw": "1-2*uniform(0,1)",
+                        "theta_increment": "0.02 K * draw * (6-k) / Exner, k=1..5",
+                    },
+                    "sponge": sam_les_setup.SPONGE_SETUP,
+                    "subsidence": sam_les_setup.subsidence_record(
+                        forc["lsf_w_table"], g.cfg.n_tracers),
+                    "surface_stress": {"law": "wall_model_neutral", "z0_m": float(g.cfg.z0)},
+                    "precipitation_on": False,
+                } if args.case == "astex" else {}),
             })
         save_artifact(art, args.emit_suite_artifact)
         print(f"[emit-suite-artifact] {art.case_name}: {art.nt} frames, "
