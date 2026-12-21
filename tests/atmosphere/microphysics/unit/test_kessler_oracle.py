@@ -35,7 +35,8 @@ PROBE = runpy.run_path(str(GENERATOR.with_name("clear_air_probe.py")))
 _inputs = PROBE["fixture_inputs"]
 _oracle = PROBE["fixture_oracle"]
 TOL = 1.0e-10
-HARD_LIMIT = dict(saturation_sharpness=1.0e30, conserving_sedimentation=False)
+HARD_LIMIT = dict(saturation_sharpness=1.0e30, autoconversion_width=0.0,
+                  conserving_sedimentation=False)
 STATES = ("T", "q_v", "q_c", "q_r")
 
 
@@ -104,6 +105,28 @@ def test_default_smoothing_gap_per_case():
                                            rtol=1e-6, atol=1e-12, strict=True,
                                            err_msg=f"{group}/{case}/{field}")
     assert any(gap > 1e-12 for cases in actual["band"].values() for gap in cases.values())
+    assert any(gap > 1e-12 for cases in actual["autoconversion_band"].values()
+               for gap in cases.values())
+
+
+def test_saturation_sharpness_respects_working_dtype():
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    fx = _fx()
+    cfg = KesslerConfig(saturation_sharpness=1e40)
+    with pytest.raises(ValueError, match=r"saturation_sharpness.*Use math\.inf"):
+        _ours(fx, 300.0, cfg, dtype=jnp.float32)
+    assert all(np.isfinite(a).all() for a in _ours(fx, 300.0, cfg, dtype=jnp.float64).values())
+
+
+def test_negative_and_traced_autoconversion_width_raise():
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    fx = _fx()
+    with pytest.raises(ValueError, match=r"KesslerConfig\.autoconversion_width"):
+        _ours(fx, 300.0, KesslerConfig(autoconversion_width=-1.0))
+    with pytest.raises(ValueError, match=r"KesslerConfig\.autoconversion_width"):
+        jax.jit(lambda width: _ours(fx, 300.0, KesslerConfig(autoconversion_width=width)))(1e-5)
 
 
 def test_public_entry_point_returns_the_step_as_tendencies():

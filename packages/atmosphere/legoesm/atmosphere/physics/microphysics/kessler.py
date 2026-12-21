@@ -33,9 +33,9 @@ Mapping onto legoESM (each one a recorded convention, not oracle physics):
 * precipitation is returned in kg m-2 s-1 (the oracle's m s-1 of water times
   the water density cancels against its ``/rhoqr``).
 
-Differentiability: the oracle's switches are kept exact (``jnp.maximum`` /
-``jnp.minimum``, piecewise differentiable); fractional powers go through
-``safe_pow``.  Saturation adjustment uses
+Differentiability: fractional powers go through ``safe_pow``. Saturation
+adjustment and autoconversion use C2 tapers. The other ESCOMP switches
+use piecewise-differentiable ``jnp.maximum`` / ``jnp.minimum``. The saturation taper is
 ``-q_c + q_vs * zero_at_or_below(x, 0, 1/k)``, with
 ``x = (prod + q_c) / q_vs`` and ``k = KesslerConfig.saturation_sharpness``.
 
@@ -48,6 +48,7 @@ Over both fixture timesteps the maximum absolute gaps are 0.110 K in T,
 gap reaches 3.4e-5 kg/kg. The measured
 gaps at that setting are recorded per fixture column and band case in
 ``tests/atmosphere/microphysics/unit/kessler_smooth_gaps.json``.
+Finite ``k`` must keep ``1/k >= finfo(dtype).tiny`` in the working dtype.
 Set ``saturation_sharpness=math.inf`` to recover the reference switch
 (``1e30`` in the oracle tests).  Cloud-free air at or below Kessler saturation
 never condenses. Cloud after adjustment lies in ``[0, q_v + q_c]``.
@@ -63,6 +64,20 @@ exponentially decreasing amount in subsaturated clear air
 In the 6 h BOMEX SCM run, mean cloud fraction at k = 100 and at the hard
 limit was 2.95 % and 3.11 % with Holtslag–Boville and 2.07 % and 2.73 %
 with Louis. Softplus at k = 100 gave 14.3 % and 14.5 %, respectively.
+
+KNOWN DIFFERENCE (autoconversion cutoff smoothing)
+The reference uses ``max(k1 * (q_c - thr), 0)``. The port uses a C2 taper
+over ``B = autoconversion_width`` (default 1e-5 kg/kg). The rate is exactly
+zero at or below ``thr`` and equals the reference from ``thr + B`` upward.
+It never exceeds the reference rate. The maximum shortfall is about
+``0.273 * k1 * B`` (bounded by ``0.2731 * k1 * B``).
+Set ``autoconversion_width=0`` to recover the reference.
+Autoconversion transfers the same amount from cloud to rain. With both tapers
+enabled and oracle sedimentation, the maximum absolute fixture gaps over
+300 s and 1200 s are 0.109655 K in T, 4.40480e-5, 2.72918e-5 and
+9.12655e-6 kg/kg in q_v, q_c and q_r, respectively, and 3.96949e-5
+kg m-2 s-1 in precipitation. The 290 K autoconversion-band cells have a
+maximum absolute gap of 2.50e-9 kg/kg each in q_c and q_r.
 
 DEPARTURE FROM THE ORACLE (user decision 2026-11-09):
 ``KesslerConfig.conserving_sedimentation`` (default True) divides the
@@ -133,6 +148,7 @@ References
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple
 
 import equinox as eqx
@@ -173,7 +189,7 @@ from legoesm.atmosphere.physics.microphysics.output import (
     HydrometeorState,
     MicrophysicsOutput,
 )
-from legoesm.core.smooth import zero_at_or_below
+from legoesm.core.smooth import validate_smoothing_width, zero_at_or_below
 
 # --- KW78 / DK83 coefficients as coded in atmos_phys0_31_000 kessler.F90 ---
 _KESSLER_ACCR_EXP = 0.875      # collection exponent on q_r (KW78 2.13b)
@@ -386,6 +402,8 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     """
     if config.variant != "escomp":
         raise ValueError(f"Unknown ESCOMP step variant {config.variant!r}; use kessler_microphysics")
+    aw = config.autoconversion_width
+    validate_smoothing_width("KesslerConfig.autoconversion_width", aw)
     sharpness = config.saturation_sharpness
     if isinstance(sharpness, jax.core.Tracer):
         raise ValueError("KesslerConfig.saturation_sharpness must be a static Python number.")
@@ -404,6 +422,11 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     # One working dtype for the loop carry: the inputs' ordinary JAX type
     # promotion, applied once up front (the arithmetic promotes anyway).
     dtype = jnp.result_type(T, q_v, q_c0, q_r0, p_full, rho, dz)
+    saturation_width = 1.0 / sharpness
+    if math.isfinite(sharpness) and saturation_width < float(jnp.finfo(dtype).tiny):
+        raise ValueError(
+            f"KesslerConfig.saturation_sharpness={sharpness!r} makes 1/k "
+            f"smaller than finfo({dtype}).tiny. Use math.inf for the hard switch.")
     T, q_v, q_c0, q_r0, p_full, rho, dz = (
         jnp.asarray(a, dtype) for a in (T, q_v, q_c0, q_r0, p_full, rho, dz))
     dt = jnp.asarray(dt, dtype)   # a Python float is weakly typed anyway
@@ -454,7 +477,8 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         sed_top = -dt0 * qr[:, 0] * vel[:, 0] / div_top
         sed = jnp.concatenate([sed_top[:, None], sed_below], axis=1)
         # autoconversion + semi-implicit collection (KW78 2.13a,b)
-        qrprod = qc - (qc - dt0c * jnp.maximum(k1 * (qc - qc_thr), 0.0)) / (
+        autoconversion = k1 * zero_at_or_below(qc - qc_thr, 0.0, aw)
+        qrprod = qc - (qc - dt0c * autoconversion) / (
             1.0 + dt0c * k2 * safe_pow(qr, _KESSLER_ACCR_EXP))
         qc_n = jnp.maximum(qc - qrprod, 0.0)
         qr_n = jnp.maximum(qr + qrprod + sed, 0.0)
@@ -473,7 +497,7 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         # The taper leaves at most max(prod + qc_n, 0) cloud, within the
         # available water since prod < qv. Positive adj condenses and warms.
         x = (prod + qc_n) / qvs
-        adj = -qc_n + qvs * zero_at_or_below(x, 0.0, 1.0 / sharpness)
+        adj = -qc_n + qvs * zero_at_or_below(x, 0.0, saturation_width)
         theta_n = theta + lv_cp_pk * (adj - ern)
         qv_n = jnp.maximum(qv - adj + ern, 0.0)
         qc_n = qc_n + adj

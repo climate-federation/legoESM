@@ -224,6 +224,7 @@ __param_spec__ = {
             "gsam_satadj_qc_floor_sharpness": "GSAM smoothing sharpness (numerics)",
             "gsam_satadj_p_min_width_pa": "GSAM smoothing width (numerics)",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
+            "autoconversion_width": "RULE 5 smoothing width (numerics)",
             "evaporation_coeff": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
             "rain_fall_speed": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
             "hard_sat_adjust_threshold": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
@@ -496,6 +497,7 @@ class KesslerConfig(NamedTuple):
     saturation_sharpness: float = 100.0         # k [-], band q_vs/k, math.inf = oracle
     # Only legal form for saturation_sharpness. Omitted in pre-2026-12-21 softplus records.
     saturation_form: str = "c2_taper"
+    autoconversion_width: float = 1.0e-5       # B [kg/kg], 0 = oracle max
     # --- Hard (iterated) saturation-adjustment guard (opt-in) ---
     # Iterated (bracketed-bisection) saturation adjustment that lands q_v ON liquid
     # saturation curve where q_v > hard_sat_adjust_threshold * q_sat, draining

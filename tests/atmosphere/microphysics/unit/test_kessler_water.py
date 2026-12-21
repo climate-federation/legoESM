@@ -97,7 +97,8 @@ def test_check_grads_through_the_saturation_band(target, cloud_fraction):
     def cell_after(dtemp, dvapour, dcloud=0.0, *, k=sharpness):
         temp_after, qv_after, qc_after, _ = PROBE["step"](
             temperature + dtemp, qv + dvapour * (1e-3 * width),
-            qc + dcloud * (1e-3 * width), k, PROBE["CELL_DT"])
+            qc + dcloud * (1e-3 * width), k, PROBE["CELL_DT"],
+            autoconversion_width=None if k == sharpness else 0.0)
         return ((temp_after - temperature)[0], ((qv_after - qv) / width)[0],
                 (qc_after / width)[0])
 
@@ -114,6 +115,48 @@ def test_check_grads_through_the_saturation_band(target, cloud_fraction):
         # KNOWN DIFFERENCE: this supersaturated thin cloud loses cloud under the
         # taper while the reference condenses.
         assert cell_after(u, u)[2] < cloud_fraction < cell_after(u, u, k=1e30)[2]
+
+
+@pytest.mark.parametrize("target", [0.5, 0.75])
+def test_check_grads_through_the_autoconversion_band(target):
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
+
+    cfg = KesslerConfig()
+    width = cfg.autoconversion_width
+    threshold = cfg.autoconversion_threshold
+    temperature = jnp.full((1,), 290.0)
+    dt = PROBE["CELL_DT"]
+    qv, _ = PROBE["kessler_saturation"](temperature, dt)
+    qc = jnp.full_like(temperature, threshold + target * width)
+
+    def cell_after(dqc, dthr, *, aw=width):
+        inputs = PROBE["_cells"](temperature, qv, qc + dqc * (1e-3 * width))
+        out = kessler_step_states(
+            *inputs, dt, KesslerConfig(
+                autoconversion_threshold=threshold + dthr * (1e-3 * width),
+                autoconversion_width=aw))
+        return out[2][0, 1] / width, out[3][0, 1] / width
+
+    zero = jnp.asarray(0.0)
+    qc_after, qr_after = cell_after(zero, zero)
+    np.testing.assert_allclose((qc_after + qr_after) * width, qc[0], rtol=1e-12, atol=0)
+    derivative = jax.grad(lambda dqc: cell_after(dqc, zero)[1])(zero)
+    hard_derivative = jax.grad(lambda dqc: cell_after(dqc, zero, aw=0.0)[1])(zero)
+    assert abs(derivative - hard_derivative) > 1e-8 * abs(hard_derivative)
+    check_grads(cell_after, (zero, zero), order=2, modes=("fwd", "rev"))
+
+
+def test_no_rain_at_or_below_the_autoconversion_threshold():
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    cfg = KesslerConfig()
+    temperature = jnp.full((3,), 290.0)
+    dt = PROBE["CELL_DT"]
+    qv, _ = PROBE["kessler_saturation"](temperature, dt)
+    qc = jnp.asarray([0.5, 0.9, 1.0]) * cfg.autoconversion_threshold
+    qr_after = PROBE["step"](temperature, qv, qc, cfg.saturation_sharpness, dt)[3]
+    assert bool(jnp.all(qr_after == 0.0))
 
 
 def test_clear_air_below_saturation_never_condenses():
@@ -139,6 +182,6 @@ def test_subsaturated_cloud_evaporates():
     qv = 0.9 * qvs
     qc = jnp.asarray([1e-5, 5e-3])
     after = PROBE["step"](temperature, qv, qc, KesslerConfig().saturation_sharpness, dt)[2]
-    hard = PROBE["step"](temperature, qv, qc, PROBE["HARD"], dt)[2]
+    hard = PROBE["step"](temperature, qv, qc, PROBE["HARD"], dt, autoconversion_width=0.0)[2]
     assert bool(jnp.all(after < qc))
     np.testing.assert_allclose(after, hard, rtol=1e-12, atol=0)

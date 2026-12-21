@@ -179,7 +179,7 @@ def test_existing_defaults_and_variant_guards():
     config = KesslerConfig()
     variant = config._fields.index("variant")
     assert tuple(config[:variant]) == (
-        0.001, 0.001, 2.2, 1.0, 5.0, 100.0, "c2_taper", False, 1.1, 5.0, True)
+        0.001, 0.001, 2.2, 1.0, 5.0, 100.0, "c2_taper", 1.0e-5, False, 1.1, 5.0, True)
     assert config.variant == "escomp"
     assert MicrophysicsConfig().scheme == "none"
     assert MicrophysicsConfig(scheme="kessler").kessler == config
