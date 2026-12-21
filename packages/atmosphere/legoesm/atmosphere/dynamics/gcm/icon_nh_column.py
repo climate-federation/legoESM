@@ -159,13 +159,17 @@ class ICONPressureCoord:
     (``sigma_full``, ``dsigma``, ...) are NOT offered (AttributeError): they
     would describe the driver's reference grid, not these columns."""
 
-    def __init__(self, base, p_full, p_half, column_rho_dz=None):
+    def __init__(self, base, p_full, p_half, column_rho_dz=None, metrics=None):
         self._base, self._pf, self._ph = base, p_full, p_half
         self.n_levels = int(p_full.shape[1])
         #: the column's actual (rho, dz): microphysics uses them, so its
         #: sedimentation fluxes and the lane's layer masses agree
         #: (rho dz = dp/g exactly)
         self.column_rho_dz = column_rho_dz
+        if metrics is not None:
+            self.column_z_full = metrics.z_mc
+            self.column_z_half = metrics.z_ifc
+            self.reference_z_half = metrics.vct_a
 
     def _scale(self, p_s):
         if jnp.shape(p_s) != self._pf.shape[:1]:
@@ -444,7 +448,7 @@ class ICONColumnModel:
     def pressure_coord(self, nat):
         m = self.dyn.metrics
         return ICONPressureCoord(self.sigma_coord, *_pressures(nat, m),
-                                 column_rho_dz=(nat.rho, m.ddqz_z_full))
+                                 column_rho_dz=(nat.rho, m.ddqz_z_full), metrics=m)
 
     def apply_tendencies(self, nat, tend, dt):
         """ICON slow-physics increments over ``dt`` (see module docstring)."""
@@ -654,7 +658,11 @@ class ICONColumnModel:
                 new = self.dyn._step(nat, jnp.asarray(dt_, nat.rho.dtype))[0]
                 if physics_fn is None:
                     return self._view(new), ps, None
-                pr = physics_fn(self._view(new), self.mesh, self.pressure_coord(new),
+                from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+                columns = self._view(new)
+                fo = with_icon_turb_kinematics(fo, ps, columns.u.data, columns.v.data, self.grid)
+                pr = physics_fn(columns, self.mesh, self.pressure_coord(new),
                                 phys_state=ps, forcing=fo)
                 tend, out = (pr[0], pr[1]) if type(pr) is tuple else (pr, ps)
                 new = self.apply_tendencies(new, tend, dt_)

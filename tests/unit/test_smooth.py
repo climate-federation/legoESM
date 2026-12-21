@@ -374,3 +374,18 @@ def test_smooth_max_negative_sharpness_saturates_to_min():
     ga, gb = jax.grad(lambda x, y: smooth_max(x, y, -1.0), argnums=(0, 1))(a, b)
     assert (float(ga), float(gb)) == (0.0, 1.0)
     assert float(smooth_max(2.0, 1.0, -1e6)) == 1.0
+
+
+def test_sqrt_rel_is_c1_sqrt_of_max_with_a_relative_band():
+    from legoesm.core.smooth import sqrt_rel
+    x = jnp.linspace(-1.0, 3.0, 4001)
+    s, w = 2.0, 0.5                              # band 0 < x < 1
+    y = sqrt_rel(x, s, w)
+    assert jnp.all(y[x <= 0.0] == 0.0)
+    assert jnp.array_equal(y[x >= 1.0], jnp.sqrt(x[x >= 1.0]))
+    assert jnp.array_equal(sqrt_rel(x, s, 0.0), jnp.sqrt(jnp.maximum(x, 0.0)))
+    g = jax.grad(lambda t: sqrt_rel(t, s, w))
+    for x0 in (0.0, 1.0):                        # slope continuous at both joins
+        assert abs(float(g(x0 - 1e-7)) - float(g(x0 + 1e-7))) < 1e-5
+    assert float(g(0.0)) == 0.0 and float(g(0.5)) > 0.0
+    assert np.isfinite(float(jax.grad(lambda t: sqrt_rel(t, 0.0, w))(0.0)))

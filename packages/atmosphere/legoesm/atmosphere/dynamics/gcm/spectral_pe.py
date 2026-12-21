@@ -2719,7 +2719,7 @@ class SpectralPrimitiveEquationModel:
                 phys_state=phys_state, forcing=forcing_data,
                 **({"return_sfc_precip": True} if _emits else {}))
             _phys_tend_now, _phys_state_out = _r[0], _r[1]
-            _sfc_now = _r[2] if _emits else None
+            _sfc_now = _r[-1] if _emits else None
             self._phys_state = _phys_state_out
             if self._state_prev is None or self._prev_phys_tend is None:
                 _phys_tend = _phys_tend_now          # Euler startup: forward (n)

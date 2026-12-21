@@ -23,6 +23,7 @@ from legoesm.atmosphere.physics.tofd import TOFDParameters, validate_tofd_parame
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
@@ -697,12 +698,23 @@ _CLUBB_LITE_WARNED = False  # one stand-in warning per process
 
 VALID_TURBULENCE = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
-    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_vdiff", "none",
+    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff", "none",
 )
 
 VALID_RADIATION = ("none", "gray", "rrtmgp", "rrtmg", "ecrad_ifs")
 
-VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_clubb")
+VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_clubb", "icon_koe")
+
+
+def icon_koe_pairing_errors(turbulence: str, radiation: str) -> list[str]:
+    """Check KOE's scheme pairing using the public run-config names."""
+    errors = []
+    if turbulence != "icon_turb":
+        errors.append("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+    if radiation not in ("rrtmg", "rrtmgp"):
+        errors.append("cloud_scheme='icon_koe' requires radiation='rrtmg' or 'rrtmgp'")
+    return errors
+
 
 # ``gravity_wave_drag`` additionally accepts a ``+``-joined COMPOSITION of these
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
@@ -1193,6 +1205,11 @@ class ExperimentConfig(NamedTuple):
     # Zero cover then also removes EXPLICIT ice condensate from the radiative
     # subcolumns, so the model's own cirrus was radiatively invisible there.
     cloud_saturation_scheme: str = "mixed_phase"
+    # Radiative effective radii (CloudConfig.r_eff_scheme): "repo" (default,
+    # unchanged) or "icon_nwp" (ICON mo_reff_main, icalc_reff 1/2);
+    # cloud_icon_reff_hard_limit selects ICON's hard switches.
+    cloud_r_eff_scheme: str = "repo"
+    cloud_icon_reff_hard_limit: bool = False
     #   cloud_p_xr / cloud_alpha_xr — Xu-Randall cloud-fraction sensitivity
     #   knobs; HIGHER p_xr / LOWER alpha_xr => fraction stays fractional as
     #   moisture rises (flattens the overcast runaway).
@@ -2702,6 +2719,8 @@ class ExperimentConfig(NamedTuple):
 
     kessler_variant: str = "escomp"  # escomp, icon
     seifert_beheng_variant: str = "gsam_m2005"  # gsam_m2005 | icon_2mom
+    # Optional scheme configuration for cloud_scheme='icon_koe'.
+    icon_koe: IconCloudCoverConfig | None = None
     bechtold_icon_lpi: bool = False
     bechtold_icon_lfd: bool = False
 
@@ -3806,6 +3825,12 @@ class ExperimentConfig(NamedTuple):
                 f"cloud_saturation_scheme must be one of {_valid_sat}, "
                 f"got {self.cloud_saturation_scheme!r}"
             )
+        _valid_reff = ("repo", "icon_nwp")
+        if self.cloud_r_eff_scheme not in _valid_reff:
+            errors.append(
+                f"cloud_r_eff_scheme must be one of {_valid_reff}, "
+                f"got {self.cloud_r_eff_scheme!r}"
+            )
         if (self.cloud_partial_coverage_optics != "none"
                 and self.cloud_vertical_overlap_optics != "none"):
             # Caught here as well as at the scheme, so a bad config fails at
@@ -4002,6 +4027,20 @@ class ExperimentConfig(NamedTuple):
                 "(the only cloud-fraction-producing closure); got "
                 f"{self.turbulence!r}."
             )
+        if self.cloud_scheme == "icon_koe":
+            errors.extend(icon_koe_pairing_errors(self.turbulence, self.radiation))
+            if (runs_spectral_lane(d.discretization) and not d.column_lane
+                    and self.output.budget_ledger):
+                errors.append("budget_ledger is not wired through the spectral driver")
+            if self.icon_koe is not None:
+                from legoesm.atmosphere.physics.clouds.icon_cloud_cover import validate_icon_koe_config
+
+                try:
+                    validate_icon_koe_config(self.icon_koe)
+                except ValueError as exc:
+                    errors.append(str(exc))
+        elif self.icon_koe is not None:
+            errors.append("icon_koe overrides require cloud_scheme='icon_koe'")
         # CAM6 cloud fraction (cldfrc2m ice stratus + CLUBB liquid + deepcu):
         # the liquid part IS the CLUBB PDF fraction, so it needs the producer
         # and the carry routing; wired on the MPAS combined-physics lane only
@@ -6840,6 +6879,8 @@ class ExperimentConfig(NamedTuple):
             raise ValueError(
                 "to_amip_config: the legacy AMIP config format cannot carry "
                 f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
+        if self.icon_koe is not None:
+            raise ValueError("to_amip_config: the legacy AMIP config format cannot carry icon_koe")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
         _amip_kwargs = dict(
             resolution=self.grid.resolution,
@@ -7065,6 +7106,10 @@ def experiment_config_to_dict(config: ExperimentConfig) -> dict:
     positional list (NamedTuple is a tuple), losing field names.
     """
     d = config._asdict()
+    if d["icon_koe"] is None:
+        del d["icon_koe"]
+    else:
+        d["icon_koe"] = config.icon_koe._asdict()
     # ``turbulence_override`` is a RUNTIME-ONLY injection (it may carry a
     # per-column JAX array C_K) — it is NOT persisted: the serialized config is
     # the base config, and the override is re-applied in memory after load (the
@@ -7141,6 +7186,14 @@ def experiment_config_from_dict(d: dict, *, strict: bool = False) -> ExperimentC
     filtered = _lists_to_tuples(
         ExperimentConfig, {k: v for k, v in d.items() if k in known})
     filtered.update(sub_values)
+    icon_koe = filtered.get("icon_koe")
+    if icon_koe is not None:
+        if not isinstance(icon_koe, dict):
+            raise ValueError("icon_koe must contain named ICON KOE options")
+        unknown_koe = set(icon_koe).difference(IconCloudCoverConfig._fields)
+        if unknown_koe:
+            raise ValueError(f"unknown icon_koe option(s): {', '.join(sorted(unknown_koe))}")
+        filtered["icon_koe"] = IconCloudCoverConfig(**icon_koe)
 
     # Legacy migration: ``morrison_dep_coeff`` was declared 1e-8 (1e5 OFF the
     # real MorrisonConfig.dep_coeff=1e-3) while UNWIRED, so every serialized

@@ -86,15 +86,19 @@ def test_inactive_placeholder_is_bitwise_inert(mpas_column, scheme):
     state, mesh, sigma = mpas_column
     cfg = _physics(scheme)
     seed = init_physics_state(*state.T.data.shape, cfg, dtype=state.T.data.dtype)
-    legacy_type = namedtuple("LegacyPhysicsState", PhysicsState._fields[:-1])
+    legacy_fields = tuple(name for name in PhysicsState._fields if name != "icon_vdiff_state")
+    legacy_type = namedtuple("LegacyPhysicsState", legacy_fields)
     step = make_physics(cfg, model_type="mpas", dt=10.0)
     forcing = {"T_sfc": jnp.full(state.p_s.data.shape, 291.0)}
-    before, carry_before = step(state, mesh, sigma, legacy_type(*seed[:-1]), forcing)
+    before, carry_before = step(
+        state, mesh, sigma, legacy_type(*(getattr(seed, name) for name in legacy_fields)), forcing)
     after, carry_after = step(state, mesh, sigma, seed, forcing)
     assert jax.tree.structure(before) == jax.tree.structure(after)
     for a, b in zip(jax.tree.leaves(before), jax.tree.leaves(after), strict=True):
         assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
-    for a, b in zip(jax.tree.leaves(carry_before[:-1]), jax.tree.leaves(carry_after[:-1]), strict=True):
+    before_leaves = jax.tree.leaves(tuple(getattr(carry_before, name) for name in legacy_fields))
+    after_leaves = jax.tree.leaves(tuple(getattr(carry_after, name) for name in legacy_fields))
+    for a, b in zip(before_leaves, after_leaves, strict=True):
         assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
     assert carry_after.icon_vdiff_state is None
 

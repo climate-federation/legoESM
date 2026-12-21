@@ -748,6 +748,10 @@ class FV3DuoColumnModel:
         if bundle_dyn0 is not None:
             phys_state = with_dyn_tendencies(
                 phys_state, self._view3(bundle_dyn0)[0], cols, dt)
+        from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+        forcing = with_icon_turb_kinematics(
+            forcing, phys_state, self._faces(cols.u.data), self._faces(cols.v.data), self.grid)
         if self._option_omega:
             from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
             forcing = {**(forcing or {}), HOST_OMEGA_FORCING_KEY:

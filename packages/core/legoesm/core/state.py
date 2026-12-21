@@ -255,6 +255,8 @@ class HydrostaticTendencies(NamedTuple):
     tauv_tofd_cam_old: Field | None = None
     tauu_tofd_source: Field | None = None
     tauv_tofd_source: Field | None = None
+    # ICON KOE sub-grid condensation heating [K/s], diagnostic only.
+    ttend_clcov: Field | None = None
 
 
     # Instantaneous ICON convection-scheme output, never fed back to physics.
