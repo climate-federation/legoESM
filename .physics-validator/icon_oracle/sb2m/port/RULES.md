@@ -1171,3 +1171,28 @@ srun --mpi=pmix -n 2 -c 2 "$py" -m pytest -q -p no:cacheprovider \
   `qice > 0 .and. gta > 0`, processes.f90:3359), liquid waits for ice regrowth - KNOWN DIFFERENCE candidate, a
   change would be new physics (user); (3) carry non-vacuity shown on the plane-CRM lane only; (4) lane TKE source
   for lturb_enhc (user question); (5) ccn_type 6/8/9 and prognostic n_cn for ccn_activation_sk_4d not ported.
+
+### Stream rem-a, liquid-bound smoothing and CCN types 6/8/9 (2026-12-21)
+
+- The qgl/qhl bound is smooth by default (RV32-RV34). The hard clip is reached at
+  icon_2mom_lwf_bound_width_rel = 0, bitwise. Three tests are in place, and both
+  mutants fail: hard cap halved, and smooth reverted to clip.
+- Pre-bound violations were measured on every wired lane's existing fixture
+  (banked/lwf_bound_violations.json):
+  - Largest excess ql-q is 1.11e-11 kg/kg; no negative liquid was seen.
+  - All 1134 violations where the parent was at or below zero came from advection;
+    the parent was already nonpositive before the fixer. The fixer created none.
+  - Largest smooth-versus-hard gap is 3.37e-14 kg/kg. Column closure is 2.2e-15 kg/m2.
+- CCN types 6/8/9 run bitwise per type (lane B 76/76). The type-8 mutant fails.
+  - The smoothing gaps at the comparison_rel_width default, 0.768/0.924/0.947
+    (scaled to the fixture), are recorded as a KNOWN DIFFERENCE.
+  - The prognostic n_cn arm is N/A (RV37).
+- Review history:
+  - GLM on 7aa39bfcdc: FIX. The driver factory read the width from a default config.
+  - Claude found the same defect independently.
+  - Fixed in d3ca7d8511: the factory now reads the resolved run leaf, with a
+    regression test that fails on the old lookup. GLM re-review: SHIP.
+  - Non-blocking nit left open: no test asserts the max(ql-q) bound.
+- Detail left to the repo rule: an AMIP YAML key and CLI flag
+  --icon-2mom-lwf-bound-width-rel (None = SB default), per the CLAUDE.md
+  "new tunable field -> CLI flag" rule.
