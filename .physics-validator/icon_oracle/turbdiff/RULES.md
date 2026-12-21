@@ -621,3 +621,10 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   validate()/learned-physics code exactly here; its NameError defect is reported to the
   coordinator for a separate PR against main.
 - Stage 5q (codex-authored, job 11902846; codex K1/K2 = a/b): merge-review findings fixed (ICON-Bechtold+KOE refused at construction; joint-path refusal tests with planted-guard failures; Gaussian restore clears stale carry; spectral options-on round trip; FV3-duo kinematics forcing); K2 main's validate() restored verbatim (issue #3013).  MPAS TOFD+KOE stays refused (ordering not wired; OPEN scope).
+- Final reviews on 4240800af9: Claude SHIP, GLM SHIP.  OPEN (LOW, recorded, not fixed):
+  restore now clears the physics carry on every spectral/Gaussian reload (only affects
+  in-process reloads); GLM's use_ifs_ascent note is refuted by bechtold.py:2206 (kernel
+  already requires the IFS ascent for the ICON variant); unguarded update() on restored
+  ICON turbulence carry if None; three test-strength suggestions in
+  test_physics_state_carry.py (zeroed decoy, per-leaf gate reload, Kessler instead of
+  injected q_c).  OPEN: 4 jitted turbtran gradient cases (job 11903695 measuring).
