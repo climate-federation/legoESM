@@ -135,6 +135,7 @@ def discover_hardened_dispatchers() -> tuple[set[tuple[str, str]], list[str]]:
 # justification) only when a dispatcher is intentionally renamed/removed.
 BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/seifert_beheng.py", "seifert_beheng_microphysics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/kessler.py", "kessler_microphysics"),
         ("packages/core/legoesm/grids/vertical.py", "vertical_advection_tracer"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "mpas_tracer_tendencies"),

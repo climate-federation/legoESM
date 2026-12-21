@@ -45,6 +45,7 @@ import numpy as np
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.core.field import Field
+from legoesm.core.tracers import needs_n_inact, option_tracers
 from legoesm.core.fv3_native_physics_coupling import (
     FV3_WATER_SPECIES, apply_column_increments_sixface_jax,
     column_view_sixface_jax, stack_held_suarez_metrics)
@@ -116,7 +117,7 @@ class FV3DuoColumnModel:
                  energy_consistent_moisture_clip: bool = False,
                  energy_fixer: bool = False,
                  momentum_budget_diag: bool = False,
-                 water_mass_slots=None):
+                 water_mass_slots=None, microphysics_config=None):
         if dyn.window_layout is not None and dyn.window_layout.nb == 6:
             raise NotImplementedError(
                 "FV3DuoColumnModel: kt=1 windows stack like six faces, so a "
@@ -130,6 +131,9 @@ class FV3DuoColumnModel:
         self.config = dyn.config
         # tracer slots (< nwat) that are water MASS: the microphysics
         # scheme's declaration (P3 reuses snow/graupel for rime); None = all
+        options = () if microphysics_config is None else option_tracers(microphysics_config)
+        self.option_units = {t.name: t.units for t in options}
+        self._option_omega = microphysics_config is not None and needs_n_inact(microphysics_config)
         self.water_mass_slots = water_mass_slots
         self.grid = dyn.grid
         self.n, self.ng, self.km = dyn.grid.n, dyn.grid.ng, dyn.config.km
@@ -274,8 +278,8 @@ class FV3DuoColumnModel:
         """The six-face view of a native bundle for the column numerics:
         identity on the face layouts; under windows every horizontal
         leaf of ``state`` / ``press`` / ``q`` scattered from its owner
-        window (``scatter_owned``, inside the jit).  ``omga`` / ``nh``
-        are not read by the column numerics and are left as they are."""
+        window (``scatter_owned``, inside the jit). Option-tracer microphysics
+        also reads the scattered native pressure velocity."""
         if not self._is_windowed(bundle):
             return bundle
         from legoesm.grids.fv3_duo_windows import (horizontal_axes,
@@ -290,7 +294,8 @@ class FV3DuoColumnModel:
         return {**bundle,
                 "state": {k: conv(v) for k, v in bundle["state"].items()},
                 "press": {k: conv(v) for k, v in bundle["press"].items()},
-                "q": [conv(v) for v in bundle["q"]]}
+                "q": [conv(v) for v in bundle["q"]],
+                **({"omga": conv(bundle["omga"])} if self._option_omega else {})}
 
     def _rejoin(self, bundle, faces, st, press, q):
         """The moved leaves back onto the native layout (windows:
@@ -409,9 +414,9 @@ class FV3DuoColumnModel:
                 f"FV3DuoColumnModel: {len(self.tracer_names)} tracer names "
                 f"{self.tracer_names} for a bundle carrying {len(q)}")
         tracers = {nm: fld(cols(q[i]), nm,
-                           "1/kg" if nm.startswith("N_")
-                           else "1" if nm == "cloud_fraction_ifs"
-                           else "kg/kg")
+                           self.option_units.get(nm, "1/kg" if nm.startswith("N_")
+                                                 else "1" if nm == "cloud_fraction_ifs"
+                                                 else "kg/kg"))
                    for i, nm in enumerate(self.tracer_names)}
         state = FV3DuoColumnState(
             u=fld(cols(ua6), "u", "m/s"), v=fld(cols(va6), "v", "m/s"),
@@ -709,6 +714,26 @@ class FV3DuoColumnModel:
         self._mom_sum, self._mom_n = None, 0
         return out
 
+    def apply_column_physics(self, bundle, dt, physics_fn):
+        """Apply stateless microphysics to the closed lane's stepped bundle."""
+        fn = self._post_fns.get(physics_fn)
+        if fn is None:
+            fn = jax.jit(lambda b, step: self._physics_and_apply(
+                b, step, physics_fn, None, None)[0].native)
+            self._post_fns[physics_fn] = fn
+        return fn(bundle, dt)
+
+    def _option_pressure_velocity(self, faces):
+        """KNOWN DIFFERENCE: native pressure velocity converted to w, not resolved.
+
+        V139 passes post-remap ``omga`` at full levels (fv_mapz.F90:504-523)
+        directly to the shared omega-to-w conversion. For icon_2mom, V114
+        then averages w to interior interfaces and sets both endpoints to zero.
+        """
+        ci = slice(self.ng, self.ng + self.n)
+        omega = faces["omga"][:, ci, ci, :].reshape(self.mesh.nCells, self.km)
+        return self._pin(omega, self._col_sharding)
+
     def _physics_and_apply(self, bundle, dt, physics_fn, forcing, phys_state,
                            bundle_pre=None, bundle_dyn0=None, mom_in=None):
         from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, with_dyn_tendencies
@@ -723,6 +748,10 @@ class FV3DuoColumnModel:
         if bundle_dyn0 is not None:
             phys_state = with_dyn_tendencies(
                 phys_state, self._view3(bundle_dyn0)[0], cols, dt)
+        if self._option_omega:
+            from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
+            forcing = {**(forcing or {}), HOST_OMEGA_FORCING_KEY:
+                       self._option_pressure_velocity(faces)}
         pr = physics_fn(cols, self.mesh, self.sigma_coord,
                         phys_state=phys_state, forcing=forcing)
         tend, phys_out = (pr[0], pr[1]) if type(pr) is tuple else (pr, phys_state)
@@ -755,13 +784,17 @@ class FV3DuoColumnModel:
                 "FV3DuoColumnModel: physics returned tracer tendencies on "
                 "the DRY deck (FV3DuoConfig.moist=False ignores humidity in "
                 "the dycore); run the moist deck")
+        hail = self._tracer_index("q_h") if "q_h" in self.option_units else None
+        mass = (None if self.water_mass_slots is None else
+                tuple(i for i in self.water_mass_slots if i < self.nwat))
+        if hail is not None:
+            mass = (tuple(range(self.nwat)) if mass is None else mass) + (hail,)
         st, press, q = apply_column_increments_sixface_jax(
             st_in, faces["press"], list(faces["q"]), view,
             self._tab, self._wv6, u_dt_c, v_dt_c, t_dt_c, q_dt_c, dt=dt,
             n=self.n, ng=self.ng, km=self.km, ptop=self.dyn.ptop,
             akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat,
-            water_mass=(None if self.water_mass_slots is None else
-                        tuple(i for i in self.water_mass_slots if i < self.nwat)))
+            water_mass=mass, hail_slot=hail)
         q = self._positivity(st, q)
         new_bundle = self._rejoin(bundle, faces, st, press, q)
         sfc = (getattr(tend, "sw_net_sfc", None),

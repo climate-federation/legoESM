@@ -430,3 +430,49 @@ def test_scale_build_latlon_samples_seed_the_ice_skin():
         kws = {k.arg: ast.unparse(k.value) for k in n.keywords if k.arg}
         assert kws.get("ice_skin_prognostic") == "_skin"
     assert "_skin = bool(config.ice_skin_prognostic)" in src
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+    ("seifert_beheng", "gsam_m2005"),
+])
+def test_aimip_latlon_option_segment(tmp_path, scheme, variant):
+    import jax
+    from legoesm import constants
+    from legoesm.core.tracers import option_tracers
+    from legoesm.driver.compiled_segments import pack_forcing
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+    from legoesm.driver.model_driver import ModelDriver
+    from legoesm.training.training_driver import build_training_segment
+
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="latlon", resolution=4, nlev=5, vertical_coord="sigma"),
+        dycore=DycoreConfig(discretization="latlon_cgrid", dt=300.0, energy_fixer=False),
+        precision="fp64", radiation="none", convection="none", turbulence="none",
+        gravity_wave_drag="none", microphysics=scheme, seifert_beheng_variant=variant)
+    model = ModelDriver(cfg, output_dir=tmp_path)
+    model.setup()
+    grid, sigma = model.grid, model.sigma
+    carry = era5_to_latlon_carry(
+        _synthetic_era5(), grid, sigma, target_phis=jnp.zeros_like(grid.grid_lat),
+        microphysics=scheme, microphysics_config=cfg)
+    options = {t.name for t in option_tracers(cfg)}
+    if not options:
+        assert carry.option_moisture is None
+        return
+    assert set(carry.option_moisture) == options
+    for value in carry.option_moisture.values():
+        np.testing.assert_array_equal(value, 0.0)
+    seed = carry.option_moisture["n_inact"].at[..., -1].set(1e5)
+    carry = carry._replace(option_moisture={**carry.option_moisture, "n_inact": seed})
+    forcing = pack_forcing(
+        carry.T[..., -1], jnp.zeros_like(carry.p_s), 1, 0.0,
+        jnp.zeros(14), constants.S_0, jnp.zeros_like(carry.T), jnp.zeros_like(carry.T))
+    segment = build_training_segment(
+        model.model, model.physics.build_step_unified(), grid, sigma, cfg.dycore.dt,
+        microphysics=scheme)
+    final = jax.jit(segment.raw, static_argnums=(1,))(carry, 2, forcing)
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(final))
+    assert all(np.all(value >= 0) for value in final.option_moisture.values())
+    assert np.any(final.option_moisture["n_inact"] > 0)

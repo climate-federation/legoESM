@@ -204,9 +204,12 @@ def test_latlon_cgrid_column_icon_stage5(tmp_path, scheme, variant):
     assert "n_inact" not in drv.state.tracers
 
 
-def test_latlon_cgrid_column_refuses_cloudice2mom_without_w(tmp_path):
-    with pytest.raises(ValueError, match="needs resolved w"):
-        _driver(tmp_path, microphysics="icon_cloudice2mom")
+def test_latlon_cgrid_column_cloudice2mom_uses_native_omega(tmp_path):
+    drv = _driver(tmp_path, microphysics="icon_cloudice2mom", days=DT / 86400.0)
+    assert drv.run() == "COMPLETED"
+    assert drv.state.tracers["n_inact"].units == "1/kg"
+    assert np.all(np.isfinite(drv.state.tracers["n_inact"].data))
+
 
 
 def test_driver_column_lane_steps_the_native_dycore(tmp_path):

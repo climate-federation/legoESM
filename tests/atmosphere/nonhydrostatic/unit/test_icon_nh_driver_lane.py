@@ -838,6 +838,15 @@ def test_icon_nh_refuses_cloudice_without_sedimentation_flux(tmp_path, scheme):
         _driver(tmp_path, microphysics=scheme)
 
 
+@pytest.mark.parametrize("selection", [
+    dict(microphysics="seifert_beheng", seifert_beheng_variant="icon_2mom"),
+    dict(microphysics="icon_cloudice2mom"),
+])
+def test_icon_nh_refuses_bottom_only_sedimentation_fluxes(tmp_path, selection):
+    with pytest.raises(ValueError, match="only bottom fluxes.*per-interface sedimentation fluxes"):
+        _driver(tmp_path, **selection)
+
+
 def test_dropped_sedimentation_flux_is_caught(tmp_path):
     """Planted violation: zero the reported flux at one interior half level;
     the flux divergence no longer matches the rain's mass change, so the

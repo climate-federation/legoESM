@@ -451,9 +451,9 @@ def load_checkpoint(
     for key in data.files:
         if key.startswith("carry_"):
             _name = key[6:]
-            if _name == "conv_prog_scheme" or _name.endswith("_sha256"):
-                # Scheme tag for the convection carry (issue #413) —
-                # a plain string, not a float array.
+            if (_name in ("conv_prog_scheme", "dmtr_number_convention")
+                    or _name.endswith("_sha256")):
+                # Checkpoint metadata is a plain string.
                 carry_aux[_name] = str(data[key])
             elif f"{key}_sha256" in data.files:
                 # digest-protected: kept as the stored numpy bytes (a jnp

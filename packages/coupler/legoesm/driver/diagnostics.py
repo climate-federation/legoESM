@@ -40,7 +40,7 @@ def _frozen_condensate(state):
     if not tr:
         return None
     total = None
-    for k in ("q_i", "q_s", "q_g"):
+    for k in ("q_i", "q_s", "q_g", "q_h"):
         if k in tr and tr[k] is not None:
             d = tr[k].data
             total = d if total is None else total + d

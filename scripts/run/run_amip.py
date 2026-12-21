@@ -2150,6 +2150,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                                  "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"])
     parser.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                         help="Warm-rain implementation for --microphysics kessler")
+    parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                        default="gsam_m2005", help="Implementation for --microphysics seifert_beheng")
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
@@ -3804,6 +3806,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
                                        is not None else None),
         microphysics=args.microphysics,
         kessler_variant=args.kessler_variant,
+        seifert_beheng_variant=args.seifert_beheng_variant,
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,

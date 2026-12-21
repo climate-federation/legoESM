@@ -2701,6 +2701,7 @@ class ExperimentConfig(NamedTuple):
     bechtold_ifs_variant: str = "openifs"  # openifs | icon
 
     kessler_variant: str = "escomp"  # escomp, icon
+    seifert_beheng_variant: str = "gsam_m2005"  # gsam_m2005 | icon_2mom
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2902,48 +2903,30 @@ class ExperimentConfig(NamedTuple):
                     "advects its cloud_fraction_ifs tracer; the compiled "
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
-        from legoesm.core.tracers import N_INACT_SCHEMES
+        from legoesm.core.tracers import N_INACT_INFO, option_tracers
+        options = option_tracers(self)
         closed_duo = d.discretization == "fv3_duo" and not d.column_lane
-        icon_cloudice = self.microphysics in ("icon_cloudice", *N_INACT_SCHEMES)
+        icon_cloudice = self.microphysics == "icon_cloudice" or options == (N_INACT_INFO,)
         icon_kessler = self.microphysics == "kessler" and self.kessler_variant == "icon"
-        if ((icon_cloudice or icon_kessler) and d.model_type == "nonhydrostatic"
+        if d.column_lane and d.discretization == "icon" and options:
+            from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
+                require_interface_sedimentation_fluxes,
+            )
+            try:
+                require_interface_sedimentation_fluxes(self)
+            except ValueError as exc:
+                errors.append(str(exc))
+        elif ((icon_cloudice or icon_kessler) and d.model_type == "nonhydrostatic"
                 and not d.column_lane and not closed_duo):
             errors.append(
                 "This ModelDriver nonhydrostatic selection does not initialize "
                 "the dycore's native prognostic state or route native "
                 "microphysics tendencies. Use the dedicated NH/CRM driver or "
                 "the ICON-NH column lane with a supported scheme.")
-        elif closed_duo and icon_cloudice:
+        elif closed_duo and icon_cloudice and not options:
             errors.append(
-                f"microphysics={self.microphysics!r} is unavailable on closed FV3-duo: "
-                "model_driver.py only steps the three-slot Kessler bridge there. "
+                f"microphysics={self.microphysics!r} is unavailable on closed FV3-duo. "
                 "Select a supported column lane.")
-        elif self.microphysics in N_INACT_SCHEMES:
-            if d.column_lane and d.discretization == "icon":
-                errors.append(
-                    f"microphysics={self.microphysics!r} does not report interface "
-                    "sedimentation fluxes required by the conservative ICON-NH column lane.")
-            elif d.column_lane:
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs resolved w: the "
-                    f"{d.discretization} column view has no w or divergence "
-                    "operator in the column physics call.")
-            elif not self.column_loop_lane and not runs_spectral_lane(d.discretization):
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs n_inact, which "
-                    "the compiled physics pipeline and segment carry do not transport.")
-            elif d.discretization == "spectral" and g.vertical_coord != "sigma":
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs resolved w: "
-                    "the spectral microphysics adapter diagnoses it using pure "
-                    "sigma continuity. Set grid.vertical_coord='sigma'.")
-            elif self.column_loop_lane and (
-                    normalize_grid_type(g.grid_type) != "mpas"
-                    or d.discretization != "mpas" or d.model_type != "hydrostatic"):
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs n_inact and resolved w: "
-                    "the ModelDriver MPAS loop needs the hydrostatic MPAS dycore "
-                    "for this scheme. For packed MPAS NH, use its microphysics adapter.")
         if not self.column_loop_lane:
             for _wms in ("ifs_wms", "icon_wms"):
                 if _wms not in self.gravity_wave_drag.split("+"):
@@ -4088,6 +4071,14 @@ class ExperimentConfig(NamedTuple):
             errors.append(f"kessler_variant must be 'escomp' or 'icon', got {self.kessler_variant!r}")
         if self.kessler_variant == "icon" and self.microphysics != "kessler":
             errors.append("kessler_variant='icon' requires microphysics='kessler'")
+        if self.seifert_beheng_variant not in ("gsam_m2005", "icon_2mom"):
+            errors.append("seifert_beheng_variant must be 'gsam_m2005' or 'icon_2mom', "
+                          f"got {self.seifert_beheng_variant!r}")
+        if self.seifert_beheng_variant != "gsam_m2005" and self.microphysics != "seifert_beheng":
+            errors.append(
+                f"seifert_beheng_variant={self.seifert_beheng_variant!r} "
+                "requires microphysics='seifert_beheng'"
+            )
         # Physics-scheme membership (mirror the integration.py factory sets so
         # a typo fails here, not only at JIT-compile inside integration.py).
         _valid_convection = VALID_CONVECTION_SCHEMES

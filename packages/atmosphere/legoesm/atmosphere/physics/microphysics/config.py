@@ -29,6 +29,7 @@ from typing import NamedTuple
 from legoesm import constants
 from legoesm.core.conservation import CONDENSATE_TRACERS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
+from legoesm.atmosphere.physics.microphysics._icon_2mom import Icon2momConfig
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
 from legoesm.atmosphere.physics.microphysics.fast_sbm.config import FastSBMConfig
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import IconAesGraupelConfig
@@ -77,7 +78,9 @@ def condensate_mass_species(scheme: str) -> tuple[str, ...]:
     if scheme != "none" and (scheme == "scheme" or scheme not in MicrophysicsConfig._fields):
         raise ValueError(f"Unknown microphysics scheme {scheme!r}")
     drop = _NOT_CONDENSATE_MASS.get(scheme, ())
-    return tuple(n for n in CONDENSATE_TRACERS if n not in drop)
+    # The standard layout has no hail slot. Hosts that carry hail append
+    # its option name or its by-name packed index to this standard layout.
+    return tuple(n for n in CONDENSATE_TRACERS if n != "q_h" and n not in drop)
 
 
 def condensate_mass_slots(scheme: str) -> tuple[int, ...]:
@@ -583,12 +586,13 @@ class SundqvistConfig(NamedTuple):
 
 
 class SeifertBehengConfig(NamedTuple):
-    """Configuration for Seifert-Beheng two-moment warm rain.
+    """Configuration for Seifert-Beheng two-moment microphysics.
 
-    The scheme is gSAM 1.8.8 M2005 (liquid only, SB2001 warm rain, specified
-    droplet number), which reads ONLY ``Nc_0`` (gSAM's NDCNST, per-volume).
-    Every other field belonged to the former proxy rates and has no gSAM
-    counterpart: ``seifert_beheng_microphysics`` raises if one is set.
+    The default ``gsam_m2005`` variant is gSAM 1.8.8 M2005 (liquid
+    only, SB2001 warm rain, specified droplet number). The ``icon_2mom``
+    variant is ICON's mixed-phase two-moment scheme and reads the nested
+    smoothing widths. Leave fields unused by the selected variant at their
+    defaults.
     """
     k_au: float = 6e2                # Autoconversion rate [1/(kg*s)]
     x_star: float = 2.6e-10          # Separation mass [kg]
@@ -632,6 +636,8 @@ class SeifertBehengConfig(NamedTuple):
     # 2026-10-30, #2262; KNOWN DIFFERENCE in _warm_rain.accretion_sb2001).
     sb2001_accretion_qr_ramp_top: float = 2.0e-8
     sb2001_accretion_qc_ramp_top: float = 2.0e-8
+    variant: str = "gsam_m2005"
+    icon_2mom: Icon2momConfig = Icon2momConfig()
 
 
 # Unset Morrison DCS per flavour [m] (MorrisonConfig.ice_snow_d_auto=None,
@@ -1502,6 +1508,7 @@ def apply_microphysics_experiment_flags(
     scheme: str,
     *,
     kessler_variant: str = "escomp",
+    seifert_beheng_variant: str = "gsam_m2005",
     nc_from_aerosol: bool = False,
     subgrid_autoconversion: bool = False,
     hard_saturation_adjustment: bool = False,
@@ -1564,6 +1571,10 @@ def apply_microphysics_experiment_flags(
         if scheme != "kessler":
             raise ValueError("The Kessler variant requires microphysics='kessler'")
         scheme_config = scheme_config._replace(variant=kessler_variant)
+    if seifert_beheng_variant != "gsam_m2005":
+        if scheme != "seifert_beheng":
+            raise ValueError("The Seifert-Beheng variant requires microphysics='seifert_beheng'")
+        scheme_config = scheme_config._replace(variant=seifert_beheng_variant)
     if nc_from_aerosol:
         if "nc_from_aerosol" not in fields:
             raise ValueError(

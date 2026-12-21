@@ -46,6 +46,31 @@ def test_spectral_scheme_fallback():
     assert a3.convection == "tiedtke", "non-spectral grid wrongly swapped schemes"
 
 
+def test_seifert_beheng_variant_round_trip():
+    from legoesm.driver.model_driver import _spectral_micro_config
+    from legoesm.driver.physics_pipeline import _resolve_microphysics
+
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--microphysics", "seifert_beheng"]
+    for options, variant in (([], "gsam_m2005"),
+                             (["--seifert-beheng-variant", "icon_2mom"], "icon_2mom")):
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv + options), parser))
+        assert cfg.seifert_beheng_variant == variant
+        cfg.validate_strict()
+        assert _spectral_micro_config(cfg).seifert_beheng.variant == variant
+        assert _resolve_microphysics(cfg)[1].variant == variant
+
+
+@pytest.mark.parametrize("scheme", ("kessler", "none"))
+def test_amip_seifert_beheng_variant_requires_matching_scheme(scheme):
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--microphysics", scheme,
+            "--seifert-beheng-variant", "icon_2mom"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+    with pytest.raises(ValueError, match="requires microphysics='seifert_beheng'"):
+        cfg.validate_strict()
+
+
 def test_multilayer_land_flags_flow_to_config():
     parser = build_arg_parser()
     # default: slab land (multilayer off)

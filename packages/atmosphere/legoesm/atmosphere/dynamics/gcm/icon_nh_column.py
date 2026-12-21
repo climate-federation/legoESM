@@ -34,6 +34,10 @@ apply through ``dp_s_dt``.  Water moves between layers only with the
 scheme's reported sedimentation fluxes (``apply_with_sedimentation``: mass,
 momentum and energy carried); water tendencies without them are refused here
 and schemes that cannot report them are refused at build time.  Single device.
+
+KNOWN DIFFERENCE: the ICON two-moment bridges return only bottom fluxes.
+The moist ICON-NH column needs per-interface sedimentation fluxes, so both
+``seifert_beheng`` with ``icon_2mom`` and ``icon_cloudice2mom`` raise.
 """
 
 from __future__ import annotations
@@ -48,10 +52,20 @@ from legoesm import constants
 from legoesm.core import operators_icon as op
 from legoesm.core.conservation import WATER_MASS_SPECIES
 from legoesm.core.field import Field
+from legoesm.core.tracers import option_tracers
 from legoesm.grids.column_mesh import ColumnMesh
 
 from .icon_nh import (ICONNHState, ICONNonhydrostaticModel, add_heat_at_fixed_density,
                       cell_kinetic_energy_h, cell_kinetic_energy_w, make_state)
+
+
+def require_interface_sedimentation_fluxes(config):
+    """Reject option schemes that report only bottom sedimentation fluxes."""
+    if option_tracers(config):
+        raise ValueError(
+            f"ICON-NH column lane: microphysics={config.microphysics!r} returns "
+            "only bottom fluxes. The moist lane needs per-interface sedimentation fluxes."
+        )
 
 
 def _pressures(nat, m):

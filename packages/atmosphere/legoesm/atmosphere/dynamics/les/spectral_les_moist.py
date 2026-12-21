@@ -44,13 +44,20 @@ import jax.numpy as jnp
 from jax import lax
 
 from legoesm import constants
-from legoesm.core.conservation import pay_condensate_deficit_from_vapour
+from legoesm.core.conservation import (
+    conservative_positive_clip_global,
+    is_borrow_eligible_tracer,
+    pay_condensate_deficit_from_vapour,
+)
+from legoesm.core.tracers import N_INACT_TRACER, option_tracer_slots
 from legoesm.thermo import virtual_temperature
 from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
 from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn,
+    half_level_w_to_full,
     min_tracer_slots,
 )
+from legoesm.atmosphere.physics.microphysics.icon_cloudice2mom import icon_tropics_mask
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
 
 
@@ -93,8 +100,9 @@ def moist_diagnostics(u, v, w_centre, theta, tracers, rho_c, dz, dx,
         qv_min=float(qv.min()), qv_max=float(qv.max()), qc_max=float(qc.max()))
 
 
-def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner):
-    """MASS-CONSERVING positivity fixer for the water tracers (slots 0..n_water-1).
+def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner,
+                        microphysics_config=None):
+    """MASS-CONSERVING positivity fixer for water, including optional hail.
 
     The pseudo-spectral scalar transport is NON-MONOTONE: at the sharp trade /
     stratocumulus moisture inversion it overshoots/undershoots (Gibbs), driving
@@ -104,14 +112,15 @@ def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner):
     clip to zero THEN rescale the positive cells so the column-integrated
     ``∫ρq dz`` is unchanged (hole-filling / borrowing; standard for
     positive-definite-but-non-monotone scalar transport). Number slots
-    (≥ n_water) clip freely (their conservation is not physically required).
+    in the legacy layout clip freely. Option number tracers use the shared
+    conservative borrow with the same mass weights.
 
     Negative condensate column totals are paid from same-column vapour via
     the shared continuous payment (max/min kinks, as in the borrow), with
     latent heat returned through theta using the reference Exner. This closes
     sum(rho*dz*(c_pd*theta*Exner + L_v*q_v - L_f*q_frozen)).
     Insufficient NET vapour is refused, in eager and JIT execution; no floor
-    may turn unpaid negative mass into water. No intercolumn transfer occurs.
+    may turn unpaid negative mass into water. Water stays in its column.
 
     Returns ``(tracers_fixed, created_water, theta_fixed)`` where ``created_water`` is the
     column-summed water the OLD clip WOULD have created — a near-zero
@@ -119,12 +128,16 @@ def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner):
     """
     if not 1 <= n_water <= 6:
         raise ValueError("conserving_positive requires 1..6 water mass slots")
+    options = {} if microphysics_config is None else option_tracer_slots(microphysics_config)
     w = rho_c * dz                                       # (nz,) mass weight
     q = tracers[..., :n_water]
+    names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")[:n_water]
+    if "q_h" in options:
+        q = jnp.concatenate([q, tracers[..., options["q_h"], None]], axis=-1)
+        names += ("q_h",)
     totals = jnp.sum(q * w[None, None, :, None], axis=2)
     debt = jnp.sum(jnp.maximum(-totals[..., 1:], 0.0), axis=-1)
     infeasible = jnp.any(totals[..., 0] < debt)
-    names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")[:n_water]
     fields = {name: q[..., i] for i, name in enumerate(names)}
     fields, temperature = pay_condensate_deficit_from_vapour(
         fields, theta * exner, w, condensate=names[1:])
@@ -144,8 +157,15 @@ def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner):
                        col_before / jnp.where(has_mass, col_clip, 1.0), 0.0)
     q_fixed = q_clip * jnp.clip(factor, 0.0, 1.0)
     numbers = jnp.clip(tracers[..., n_water:], 0.0, None)
+    fixed = jnp.concatenate([q_fixed[..., :n_water], numbers], axis=-1)
+    for name, slot in options.items():
+        if name == "q_h":
+            fixed = fixed.at[..., slot].set(q_fixed[..., -1])
+        elif is_borrow_eligible_tracer(name):
+            number, _ = conservative_positive_clip_global(tracers[..., slot], w)
+            fixed = fixed.at[..., slot].set(number)
     out = eqx.error_if(
-        (jnp.concatenate([q_fixed, numbers], axis=-1), created, theta_fixed),
+        (fixed, created, theta_fixed),
         infeasible, "LES positivity: insufficient same-column vapour to pay "
         "negative water species totals", on_error="raise")
     # Keep infeasible differentiated paths non-finite even if AD drops a check.
@@ -209,10 +229,11 @@ def make_anelastic_reference(z_c, z_f, p_sfc, theta_prof, qv_prof=None,
 
 
 def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
-                             ref: SpectralRefState, dz: float, dt: float):
+                             ref: SpectralRefState, dz: float, dt: float, *,
+                             z_f=None, latitude_deg=None):
     """Build the swappable microphysics adapter for the spectral LES.
 
-    Returns ``micro(theta, tracers, w=None) -> (dtheta_dt, dtracers_dt,
+    Returns ``micro(theta, tracers, w=None, *, w_half=None) -> (dtheta_dt, dtracers_dt,
     precip_sfc)``
     with LES shapes ``(ny,nx,nz)`` / ``(ny,nx,nz,nt)`` / ``(ny,nx)`` (bottom-up;
     the top-down flip happens inside). Apply forward-Euler OUTSIDE
@@ -220,16 +241,19 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
     cadence pattern; keeps the dycore step scheme-agnostic).
 
     ``dz`` is the (uniform) LES layer thickness, ``dt`` the LES step (used by
-    the scheme's sedimentation positivity limiter).  ``w`` (cell-centred,
-    bottom-up) is read by ``thompson`` only, which refuses without it.
+    the scheme's sedimentation positivity limiter).  ``w`` is Thompson's
+    cell-centred input. Option schemes use the resolved ``w_half`` and
+    grid interface heights ``z_f``, all in bottom-up LES order.
     """
     scheme_name, micro_fn, scheme_config = get_microphysics_fn(micro_config)
-    from legoesm.core.tracers import N_INACT_SCHEMES
-    if scheme_name in N_INACT_SCHEMES:
+    options = option_tracer_slots(micro_config)
+    has_hail = "q_h" in options
+    if has_hail and z_f is None:
+        raise ValueError("spectral LES icon_2mom requires grid interface heights z_f.")
+    if options and not has_hail and latitude_deg is None:
         raise ValueError(
             f"spectral LES microphysics: {scheme_name!r} needs a domain latitude "
-            "and an n_inact slot. This adapter has no latitude input or "
-            "activated-nuclei tracer layout.")
+            "and an n_inact slot.")
     if scheme_name == "ml_emulator":
         raise NotImplementedError(
             "spectral-LES microphysics adapter: 'ml_emulator' takes an extra "
@@ -258,9 +282,10 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
     if micro_fn is None:                                   # scheme "none"
         raise ValueError("microphysics scheme 'none' — build no adapter; run "
                          "the dry driver instead.")
-    min_slots = min_tracer_slots(scheme_name, scheme_config)
+    min_slots = max(options.values()) + 1 if options else min_tracer_slots(
+        scheme_name, scheme_config)
 
-    def micro(theta, tracers, w=None):
+    def micro(theta, tracers, w=None, *, w_half=None):
         ny, nx, nz = theta.shape
         nt = tracers.shape[-1]
         if nt < min_slots:
@@ -297,13 +322,28 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
             N_c=number_per_mass_to_per_volume(slot(6), rho),
             N_r=number_per_mass_to_per_volume(slot(7), rho),
             N_i=slot(8),
-            N_s=(slot(9) if nt > 9 else None),
-            N_g=(slot(10) if nt > 10 else None),
+            N_s=(slot(9) if not options and nt > 9 else None),
+            N_g=(slot(10) if not options and nt > 10 else None),
         )
         # WRF Thompson reads the resolved w: cell-centred (ny, nx, nz) on the
         # LES grid, bottom-up like theta; None -> the scheme refuses.
         w_kw = ({"w": None if w is None else flip(w).reshape(ncol, nz)}
                 if scheme_name == "thompson" else {})
+        if options:
+            if w_half is None:
+                raise ValueError(f"spectral LES {scheme_name!r} requires resolved interface w.")
+            w_top_first = flip(w_half).reshape(ncol, nz + 1)
+            w_kw["n_inact"] = slot(options[N_INACT_TRACER])
+            if has_hail:
+                hyd = hyd._replace(**{name: slot(idx) for name, idx in options.items()
+                                      if name != N_INACT_TRACER})
+                w_kw.update(w_half=w_top_first, z_half=jnp.broadcast_to(
+                    flip(z_f), (ncol, nz + 1)))
+            else:
+                w_kw.update(
+                    w=half_level_w_to_full(w_top_first, ncol, nz),
+                    tropicsmask=jnp.broadcast_to(
+                        icon_tropics_mask(jnp.deg2rad(latitude_deg)), (ncol,)))
         out = micro_fn(T_col, slot(0), hyd, p_full, p_half, rho, dz_col, dt,
                        scheme_config, **w_kw)
 
@@ -314,11 +354,16 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
                 out.dq_s_dt, out.dq_g_dt,
                 number_per_volume_to_per_mass(out.dN_c_dt, rho),
                 number_per_volume_to_per_mass(out.dN_r_dt, rho),
-                out.dN_i_dt, out.dN_s_dt, out.dN_g_dt]
+                out.dN_i_dt]
+        if not options:
+            tend.extend((out.dN_s_dt, out.dN_g_dt))
         dtr = jnp.zeros((ncol, nz, nt), dtype=theta.dtype)
         for idx, f in enumerate(tend):
             if f is not None and nt > idx:
                 dtr = dtr.at[..., idx].set(f)
+        for name, idx in options.items():
+            field = "dn_inact_dt" if name == N_INACT_TRACER else f"d{name}_dt"
+            dtr = dtr.at[..., idx].set(getattr(out, field))
         dtracers_dt = dtr.reshape(ny, nx, nz, nt)[..., ::-1, :]
         precip = out.precipitation.reshape(ny, nx)          # [kg/m²/s]
         return dtheta_dt, dtracers_dt, precip

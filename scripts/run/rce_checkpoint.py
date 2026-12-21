@@ -20,13 +20,16 @@ _NUCLEI_SLOT_STAMP = f"tracer_slot_{N_INACT_PACKED_SLOT}"
 
 
 def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
-         has_n_inact: bool, microphysics: str | None = None) -> Path:
+         has_n_inact: bool = False, microphysics: str | None = None,
+         option_slots=None) -> Path:
     """Write ``ckpt_<step>.npz`` (and prune to the most recent ``keep_last``)."""
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     arrays = {f: np.asarray(getattr(state, f).data) for f in _FIELDS}
     if has_n_inact:
         arrays[_NUCLEI_SLOT_STAMP] = N_INACT_TRACER
+    for name, slot in (option_slots or {}).items():
+        arrays[f"tracer_slot_{slot}"] = name
     path = ckpt_dir / f"ckpt_{step:09d}.npz"
     if microphysics is not None:
         arrays["microphysics"] = np.asarray(microphysics)
@@ -44,7 +47,7 @@ _LIQUID_SLOTS = (1, 2)
 _ICE_SLOTS = (3, 4, 5)
 
 
-def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep):
+def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep, *, ice_slots=_ICE_SLOTS):
     """Return ``(tr, theta_p, log_line_or_None)`` with every condensate MASS slot at index
     ``>= n_keep`` added to vapour (slot 0) and its latent heat removed from
     ``theta'``.
@@ -67,7 +70,7 @@ def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep):
     )
     n = tr.shape[-1]
     liq = [k for k in _LIQUID_SLOTS if n_keep <= k < n]
-    ice = [k for k in _ICE_SLOTS if n_keep <= k < n]
+    ice = [k for k in ice_slots if n_keep <= k < n]
     if not (liq or ice):
         return tr, theta_p, None
     if hc is None:
@@ -108,7 +111,7 @@ def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep):
 def load(path, state, reset_condensate: bool = False,
          seed_numbers: bool = False, hc=None, *, has_snow_number: bool,
          auto_reset_condensate: bool = False, microphysics: str | None = None,
-         has_n_inact: bool = False):
+         has_n_inact: bool = False, option_slots=None):
     """Restore arrays from ``path`` onto ``state`` (a freshly-built template of the
     SAME shapes/dtype). Returns ``(state, step, t_s)``.
 
@@ -118,8 +121,8 @@ def load(path, state, reset_condensate: bool = False,
     legacy checkpoints without identity. Explicit ``reset_condensate`` always
     resets, even with matching identity. The driver stamps the actual scheme
     into each new checkpoint; slot count alone does not establish identity.
-    Slot 9 is restored as activated nuclei only when the file and template
-    both identify it as such via the slot stamp and ``has_n_inact``.
+    Restore option tracers by their slot stamps and zero-fill missing names.
+    ``has_n_inact`` accepts the legacy nuclei-only template.
     ``has_snow_number`` identifies templates that carry snow number in slot 9.
 
     Condensate is never deleted: whatever this loader does not carry over
@@ -139,13 +142,22 @@ def load(path, state, reset_condensate: bool = False,
     thermodynamic state (condensate re-forms within minutes of model time).
     """
     d = np.load(path)
+    options = dict(option_slots or {})
+    if has_n_inact:
+        options[N_INACT_TRACER] = N_INACT_PACKED_SLOT
+    saved_options = {
+        str(d[key]): int(key.removeprefix("tracer_slot_")) for key in d.files
+        if key.startswith("tracer_slot_")
+    }
     if auto_reset_condensate:
         saved_scheme = d["microphysics"] if "microphysics" in d else None
         same_scheme = (
             saved_scheme is not None and saved_scheme.shape == ()
             and bool(microphysics)
             and saved_scheme.item() == microphysics
-            and d["tracers"].shape == state.tracers.data.shape
+            and (d["tracers"].shape == state.tracers.data.shape
+                 or (options and d["tracers"].shape[:-1] == state.tracers.data.shape[:-1]
+                     and d["tracers"].shape[-1] >= N_INACT_PACKED_SLOT))
         )
         reset_condensate = reset_condensate or not same_scheme
         print("  rce_checkpoint.load: " + (
@@ -175,20 +187,26 @@ def load(path, state, reset_condensate: bool = False,
             ckpt_tr = jnp.asarray(d[f], dtype=dtype)
             tmpl = getattr(state, f).data
             n_tmpl = tmpl.shape[-1]
-            # Slot 9 is scheme-specific. The stamp prevents snow number from
-            # becoming activated nuclei (and vice versa) on cross-scheme loads.
-            saved_nuclei = str(d.get(_NUCLEI_SLOT_STAMP, "")) == N_INACT_TRACER
-            if has_n_inact != saved_nuclei:
+            # Keep the legacy prefix copy for non-option layouts. With option
+            # tracers, slots after the first nine are only copied by name.
+            saved_full = ckpt_tr
+            if options or saved_options:
+                if "q_h" in saved_options and ("q_h" not in options or reset_condensate):
+                    ckpt_tr, theta_p, msg = _evaporate_dropped_condensate(
+                        ckpt_tr, theta_p, jnp.asarray(d["rho_prime"], dtype=dtype),
+                        hc, N_INACT_PACKED_SLOT, ice_slots=(saved_options["q_h"],))
+                    if msg:
+                        print(msg)
                 ckpt_tr = ckpt_tr[..., :N_INACT_PACKED_SLOT]
-                if (not reset_condensate and not has_n_inact
+                if (not reset_condensate and not options
                         and has_snow_number and ckpt_tr.shape[-1] > 4
                         and jnp.any(ckpt_tr[..., 4] != 0)):
                     raise ValueError(
                         "rce_checkpoint.load: the slot 9 mismatch would keep "
                         "snow mass with no snow number. Pass "
                         "--restart-reset-condensate to return condensate to vapour.")
-            if has_n_inact:
-                tmpl = tmpl.at[..., N_INACT_PACKED_SLOT].set(0)
+            for slot in options.values():
+                tmpl = tmpl.at[..., slot].set(0)
             # reset: keep only q_v (slot 0). Either way, condensate MASS in a
             # slot not carried over goes back to vapour with its latent heat.
             n_keep = 1 if reset_condensate else min(ckpt_tr.shape[-1], n_tmpl)
@@ -219,7 +237,9 @@ def load(path, state, reset_condensate: bool = False,
                         f"vapour) or --restart-seed-numbers (keep loading, "
                         f"seed N), or use a fresh output directory.")
                 new_tr = tmpl.at[..., :n_ckpt].set(ckpt_tr)
-                if seed_numbers and not reset_condensate and n_tmpl >= 8:
+                full_option_restart = (saved_full.shape[-1] == n_tmpl and options
+                                       and all(name in saved_options for name in options))
+                if seed_numbers and not reset_condensate and n_tmpl >= 8 and not full_option_restart:
                     # CONDENSATE-PRESERVING restart for a double-moment scheme:
                     # keep the single-moment condensate MASS (q_c slot 1, q_r
                     # slot 2 — so updrafts stay LOADED and don't overshoot on
@@ -238,6 +258,10 @@ def load(path, state, reset_condensate: bool = False,
                 # Only number slots can remain beyond the template here; the
                 # mass ones were returned to vapour above.
                 new_tr = ckpt_tr[..., :n_tmpl]
+            if not reset_condensate:
+                for name, slot in options.items():
+                    if name in saved_options:
+                        new_tr = new_tr.at[..., slot].set(saved_full[..., saved_options[name]])
             repl[f] = getattr(state, f).replace(data=new_tr)
         elif f == "theta_prime":
             pass  # set after the tracer pass (it may cool theta')
