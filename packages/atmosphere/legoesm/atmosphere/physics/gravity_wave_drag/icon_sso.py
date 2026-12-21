@@ -66,7 +66,9 @@ KNOWN DIFFERENCES (hard form = oracle bitwise; see RULES.md):
   3. ``pvdis_sso`` is not returned: ``zvidis`` is never accumulated, ICON's is 0.
   4. ``psso_gamma`` is INTENT(INOUT) in ICON (floored in place to 1e-7); the port
      floors a copy.
-  5. Not ported (interface, vote D7): ``mo_nwp_gw_interface``'s top-level x0.125 and
+  5. SUGWD returns the static phy_params assignments using the same tuning
+     defaults as IconSSOConfig. It is a setup API independent of the drag call.
+  6. Not ported (interface, vote D7): ``mo_nwp_gw_interface``'s top-level x0.125 and
      height-dependent ``ssolim`` cap; ``sfcfric_fac``'s producer (DA increments).
 """
 
@@ -78,6 +80,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from legoesm.atmosphere.physics._shared import scaled_buoyancy
 from legoesm.core.smooth import (
     max_rel,
     positive_part_rel,
@@ -181,6 +184,44 @@ class IconSSOConfig(NamedTuple):
 WIDTH_FIELDS = ("floor_rel_width", "positive_part_rel_width", "speed_width_m_s",
                 "crossing_rel_width", "tendency_cap_rel_width")
 ICON_SSO_HARD_LIMIT = {k: 0.0 for k in WIDTH_FIELDS}
+
+
+# SUGWD pressure thresholds (Pa), mo_cuparameters.f90:2145–2216.
+_GWD_BOTTOM_P, _GWD_TOP_P = 75000.0, 9.9
+_GWD_LIMIT_P, _GWD_SHORT_LIMIT_P = 5000.0, 1000.0
+_GWD_SHORT_LEVELS = 19
+
+
+def icon_sugwd(klev: int, pmean, tune: IconSSOConfig = IconSSOConfig()) -> dict[str, int | float]:
+    """Static ICON SUGWD setup (mo_cuparameters.f90:2063–2240).
+
+    Takes a top-to-bottom full-level reference-pressure profile in Pa and
+    returns the 1-based indices and tuning values assigned to phy_params.
+    """
+    nktopg = klev
+    for jk in range(klev, 0, -1):
+        if pmean[jk - 1] >= _GWD_BOTTOM_P:
+            nktopg = jk
+
+    ngwdtop = 1
+    for jk in range(1, klev + 1):
+        if pmean[jk - 1] < _GWD_TOP_P:
+            ngwdtop = jk
+
+    phy_params = dict(
+        nktopg=nktopg, ngwdtop=ngwdtop,
+        gkdrag=float(tune.gkdrag), gkdrag_enh=float(tune.gkdrag_enh), gkwake=float(tune.gkwake),
+        grcrit=float(tune.grcrit), grcrit_enh=float(tune.grcrit_enh), gfrcrit=float(tune.gfrcrit),
+        minsso=float(tune.minsso_m), minsso_gwd=float(tune.minsso_gwd_m), blockred=float(tune.blockred),
+    )
+
+    limit = _GWD_LIMIT_P if klev > _GWD_SHORT_LEVELS else _GWD_SHORT_LIMIT_P
+    ngwdlim = 0
+    for jk in range(klev, 0, -1):
+        if pmean[jk - 1] >= limit:
+            ngwdlim = jk
+    phy_params["ngwdlim"] = ngwdlim
+    return phy_params
 
 
 class IconSSOOutput(NamedTuple):
@@ -324,7 +365,7 @@ def _column(pf, ph, fi_in, fis, t, u, v, stdh, gamma, theta, sigma, latm, sfcf, 
     gamma = jnp.maximum(gamma, _GTSEC)
     mi3h0 = ke // 3
     zcons1 = 1.0 / R_d
-    zcons2 = g * g / c_pd
+    zcons2 = scaled_buoyancy(g, c_pd, gravity=g)  # ICON g²/cp before division by T
     hgt = zfi / g
 
     def search(zh):

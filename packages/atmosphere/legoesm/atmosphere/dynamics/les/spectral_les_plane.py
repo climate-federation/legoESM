@@ -36,15 +36,13 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
-import math
-
 import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.sponge import sponge_profile, validate_sponge_shape
 from legoesm.core.bulk_flux import (  # canonical MOST stability functions
     MOST_ZETA_CAP_WIDTH, psi_h, psi_m)
+from legoesm.core.tracers import option_tracer_slots
 from legoesm.atmosphere.physics._shared import (
     brunt_vaisala_n_squared_from_gradient,
     lilly_buoyancy_factor,
@@ -215,18 +213,6 @@ class SpectralLESConfig(NamedTuple):
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the
     #                                 smooth |zeta| cap at 10 in the MOST surface
     #                                 layer (most_surface_flux); 0 = hard clip.
-    # --- OPT-IN top sponge (SAM damping.f90; legoesm.core.sponge) ----------
-    # Same names/meaning as CompressibleEulerConfig. sponge_coeff = rate scale
-    # [1/s] (the lid rate for sin2), 0 => OFF (bit-identical); sponge_width [m] from the
-    # lid; sponge_profile_shape "sin2" | "sam_rational" (SAM's
-    # coeff*zzz/(1+zzz)). As SAM 6.11 damping.f90: u, v relax to their
-    # PLANAR MEAN (diagnose.f90 u0/v0; the mean wind is kept), w to 0;
-    # theta and moisture are NOT damped (commented out in SAM).
-    # sponge_w_only damps w alone.
-    sponge_coeff: float = 0.0
-    sponge_width: float = 0.0
-    sponge_profile_shape: str = "sin2"
-    sponge_w_only: bool = False
 
 
 class SpectralLESLayout(NamedTuple):
@@ -308,6 +294,7 @@ class SpectralLESGrid(NamedTuple):
     dealias_mask: jax.Array        # (ny, nkx) 2/3 truncation mask
     filter_mask: jax.Array         # (ny, nkx) smooth high-k low-pass σ(k)
     layout: SpectralLESLayout | None = None  # None ⇒ serial (global rfft2)
+    hail_slot: int | None = None            # derived from option_tracers
 
 
 class SpectralLESState(NamedTuple):
@@ -326,7 +313,11 @@ class SpectralLESState(NamedTuple):
 
 
 def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
-              layout: SpectralLESLayout | None = None) -> SpectralLESGrid:
+              layout: SpectralLESLayout | None = None, *,
+              microphysics_config=None) -> SpectralLESGrid:
+    options = {} if microphysics_config is None else option_tracer_slots(microphysics_config)
+    if options:
+        cfg = cfg._replace(n_tracers=max(options.values()) + 1)
     # SGS constants must be non-negative or ν_t can go negative (anti-diffusion,
     # blow-up). The shared vreman/Smagorinsky cores trust these — validate here,
     # the single point where a config becomes a runnable grid.
@@ -372,10 +363,6 @@ def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
         raise ValueError(
             f"spectral LES needs EVEN nx, ny (rfft Nyquist + 3/2-rule de-aliasing "
             f"assume it); got nx={nx}, ny={ny}.")
-    validate_sponge_shape(cfg.sponge_profile_shape)
-    if not math.isfinite(cfg.sponge_coeff) or cfg.sponge_coeff < 0.0 or (cfg.sponge_coeff > 0.0 and not 0.0 < cfg.sponge_width <= cfg.Lz):
-        raise ValueError(f"sponge_coeff must be >= 0 and, when on, 0 < sponge_width <= Lz; "
-                         f"got {cfg.sponge_coeff}, {cfg.sponge_width}")
     dx, dy, dz = cfg.Lx / nx, cfg.Ly / ny, cfg.Lz / nz
     z_c = (jnp.arange(nz, dtype=dtype) + 0.5) * dz
     z_f = jnp.arange(nz + 1, dtype=dtype) * dz
@@ -442,7 +429,7 @@ def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
         mask, fmask = _slice(mask), _slice(fmask)
     return SpectralLESGrid(cfg=cfg, dx=dx, dy=dy, dz=dz, z_c=z_c, z_f=z_f,
                            kx=kx, ky=ky, k2=k2, dealias_mask=mask,
-                           filter_mask=fmask, layout=layout)
+                           filter_mask=fmask, layout=layout, hail_slot=options.get("q_h"))
 
 
 # --------------------------------------------------------------------------- #
@@ -750,7 +737,8 @@ def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid, hg=None):
     runs when ``sgs_buoyancy`` is on.
     """
     (S11, S22, S33, S12, S13, S23), _Smag = _strain(u, v, w, g, hg)
-    theta_v = virtual_theta(theta, tracers) if tracers is not None else theta
+    theta_v = (virtual_theta(theta, tracers, g.hail_slot)
+               if tracers is not None else theta)
     theta_v = jnp.clip(theta_v, 1.0, None)                  # keep g/θ_v finite
     # ∂θ_v/∂z at centres: 2nd-order central interior + one-sided edges (uniform
     # dz on this plane core), matching the centre layout of ν_t.
@@ -1152,11 +1140,11 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
     return -adv + Hsgs + Vsgs
 
 
-def virtual_theta(theta, tracers):
+def virtual_theta(theta, tracers, hail_slot=None):
     """Virtual potential temperature with condensate loading:
     ``θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r − q_i − q_s − q_g)`` (slots 0-5 of
     the standard microphysics layout; absent slots are absent species, slots
-    >= 6 are number concentrations and carry no mass).
+    >= 6 are treated as number concentrations except for optional hail).
 
     ``(1/ε−1) ≈ 0.608`` from the shared ``constants.epsilon`` (R_d/R_v) — no
     re-derived 0.61 literal. A warm (≤ 3-slot) state is bit-identical to the
@@ -1169,6 +1157,8 @@ def virtual_theta(theta, tracers):
     for k in (3, 4, 5):                       # q_i, q_s, q_g when carried
         if tracers.shape[-1] > k:
             factor = factor - tracers[..., k]
+    if hail_slot is not None:
+        factor = factor - tracers[..., hail_slot]
     return theta * factor
 
 
@@ -1176,7 +1166,7 @@ def buoyancy_w_moist(theta, tracers, g: SpectralLESGrid):
     """Moist Boussinesq buoyancy on the w-faces:
     ``b = (g/θ_ref0)·(θ_v − ⟨θ_v⟩_xy)`` (same anomaly form as :func:`buoyancy_w`
     — the planar mean is absorbed by the pressure projection)."""
-    th_v = virtual_theta(theta, tracers)
+    th_v = virtual_theta(theta, tracers, g.hail_slot)
     g_over_th = constants.g / g.cfg.theta_ref0
     b_c = g_over_th * (th_v - _planar_mean(th_v, g, keepdims=True))
     return jnp.pad(c2f(b_c), ((0, 0), (0, 0), (1, 1)))      # faces, 0 at walls
@@ -1455,28 +1445,8 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         Rtracers = Rtracers.at[..., 0].set(R_qt - R_qc)
         Rtheta = scalar_fn(theta - thl_gamma * q_c, u, v, w, nu_t, g,
                            sfc_flux) + thl_gamma * R_qc
-    if g.cfg.sponge_coeff > 0.0:
-        Ru, Rv, Rw = _top_sponge(u, v, w, Ru, Rv, Rw, g)
     Rw = Rw.at[..., 0].set(0.0).at[..., -1].set(0.0)
     return Ru, Rv, Rw, u_star, Rtheta, Rtracers
-
-
-def _top_sponge(u, v, w, Ru, Rv, Rw, g: SpectralLESGrid):
-    """Opt-in SAM top sponge (SAM 6.11 damping.f90): u, v relax to their
-    planar mean, w to 0 (theta/moisture undamped, as SAM), at the shared
-    ``legoesm.core.sponge.sponge_profile`` rate (centres ``z_c`` for u, v;
-    faces ``z_f`` for w)."""
-    cfg = g.cfg
-    H = g.z_f[-1]
-    r_c = sponge_profile(g.z_c, H, cfg.sponge_width, cfg.sponge_coeff,
-                         shape=cfg.sponge_profile_shape)
-    r_f = sponge_profile(g.z_f, H, cfg.sponge_width, cfg.sponge_coeff,
-                         shape=cfg.sponge_profile_shape)
-    Rw = Rw - r_f * w
-    if not cfg.sponge_w_only:
-        Ru = Ru - r_c * (u - _planar_mean(u, g, keepdims=True))
-        Rv = Rv - r_c * (v - _planar_mean(v, g, keepdims=True))
-    return Ru, Rv, Rw
 
 
 def _surface_ustar(u, v, g: SpectralLESGrid):

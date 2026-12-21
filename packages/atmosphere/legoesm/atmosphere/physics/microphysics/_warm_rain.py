@@ -13,7 +13,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.output import sedimentation_tendency
-from legoesm.core.smooth import (positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
+from legoesm.core.smooth import (max_rel, positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
                                  smooth_min, smoothstep_quintic)
 from legoesm.thermo import (
     latent_heat_fusion,
@@ -1317,7 +1317,7 @@ def mg2_ice_sedimentation(q_i, N_i_kg, icldm, rho, p_half, dt, n_substeps_max, c
     g = constants.g
     q_ic = q_i / icldm
     _, lami = mg2_ice_slope(q_ic, jnp.maximum(N_i_kg, 0.0) / icldm, config.rho_cloud_ice, dcs,
-                            log_width=slope_log_width)
+                            log_width=slope_log_width, floor_rel_width=config.mg2_slope_floor_rel_width)
     vt, vn = mg2_ice_fall_speeds(lami, rho, config)
     on = mg2_presence(q_ic, presence_top)
     n0 = mg2_presence(q_i, presence_top) * jnp.maximum(N_i_kg, 0.0)
@@ -1761,14 +1761,37 @@ def mg2_snow_slope(q_sic, N_sic, config, psd_sharpness=None):
     ``nsic`` untouched) elsewhere.  Returns ``(nsic, lams)``, per-mass number.
     The bound is rounded with smooth_min/smooth_max on slope/bound at
     ``psd_sharpness`` (default MG2_CAP_SHARPNESS; user decision 2026-10-21
-    S10.5b, re-applied on main item 4a), the number re-adjusted to it."""
+    S10.5b, re-applied on main item 4a), the number re-adjusted to it.
+    The argument guard uses ``config.mg2_slope_floor_rel_width``; its
+    KNOWN DIFFERENCE is documented in :func:`_mg2_slope_argument`."""
     return _mg2_size_dist_basic(
         q_sic, N_sic, config.rho_snow * jnp.pi, config.lams_min, config.lams_max,
-        ratio_sharpness=MG2_CAP_SHARPNESS if psd_sharpness is None else psd_sharpness)
+        ratio_sharpness=MG2_CAP_SHARPNESS if psd_sharpness is None else psd_sharpness,
+        floor_rel_width=config.mg2_slope_floor_rel_width)
+
+
+def _mg2_slope_argument(arg, lam_min, floor_rel_width):
+    """AD-safe cube-root argument, compact C1 max; zero width is the hard floor.
+
+    KNOWN DIFFERENCE: at width 0.1 and arg=(0.01*lam_min)^3, the
+    argument rises by 2.5% (raw slope by 0.82648376%). Outside the relative
+    transition band the old floor is exact. Number follows this same slope;
+    water mixing ratios are never modified. The production outer PSD clamps
+    hide this change to roundoff on the stored fixture columns.
+    """
+    if floor_rel_width is None:
+        # config imports fast_sbm.nucleation, which imports this module.
+        from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+        floor_rel_width = MorrisonConfig._field_defaults["mg2_slope_floor_rel_width"]
+    arg_lo = (lam_min * _MG2_SLOPE_ARG_FLOOR_FRAC) ** 3
+    if floor_rel_width == 0.0:
+        return jnp.where(arg > arg_lo, arg, arg_lo)
+    return max_rel(arg, arg_lo, floor_rel_width)
 
 
 def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
-                         log_width=0.0, ratio_sharpness=None):
+                         log_width=0.0, ratio_sharpness=None,
+                         floor_rel_width=None):
     """MG2 ``size_dist_param_basic`` for an exponential PSD (eff_dim 3,
     micro_mg_utils.F90:481-516) -> ``(N_adj, lam)``; see :func:`mg2_snow_slope`.
     ``min_mean_mass`` caps ``N <= q/min_mean_mass`` first (the ice props).
@@ -1782,11 +1805,11 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
     if min_mean_mass is not None:
         N = jnp.minimum(N, q_safe / min_mean_mass)
     # Floor the slope argument where the clamp already pins lam at lam_min:
-    # zero gradient below the floor instead of the unbounded cube-root slope
+    # a compact C1 bridge at the floor, zero gradient well below, instead of
+    # the unbounded cube-root slope
     # at tiny positive N (see _MG2_SLOPE_ARG_FLOOR_FRAC).
     arg = shape * N / q_safe
-    arg_lo = (lam_min * _MG2_SLOPE_ARG_FLOOR_FRAC) ** 3
-    arg = jnp.where(arg > arg_lo, arg, arg_lo)
+    arg = _mg2_slope_argument(arg, lam_min, floor_rel_width)
     if ratio_sharpness is not None:
         lam_raw = safe_pow(arg, 1.0 / 3.0)
         one = jnp.ones_like(lam_raw)
@@ -1958,7 +1981,8 @@ def mg2_bergeron_snow(T, q_cic, q_sic, q_sat, q_sat_i, eps_s, cold_width_K):
 
 
 def mg2_ice_deposition_sublimation(q_v, q_i, N_i, icldm, T, p, rho, qvl, qvi, rho_ice,
-                                   dcs, log_width, cold_width_K, *, presence_top):
+                                   dcs, log_width, cold_width_K, *, presence_top,
+                                   floor_rel_width=None):
     """CAM6 MG2 ``ice_deposition_sublimation`` (micro_mg_utils.F90:604-682):
     ``(vap_dep, ice_sublim, berg)``, grid mean [kg/kg/s].  On in-cloud
     ``qi/icldm``, ``ni/icldm`` (not capped, as there) and MG2's ice slope
@@ -1972,7 +1996,8 @@ def mg2_ice_deposition_sublimation(q_v, q_i, N_i, icldm, T, p, rho, qvl, qvi, rh
     :func:`mg2_presence`; berg_eff_factor = 1."""
     has = q_i >= MG2_QSMALL
     on = mg2_presence(q_i, presence_top)
-    ni_adj, lami = mg2_ice_slope(q_i / icldm, N_i / icldm, rho_ice, dcs, log_width)
+    ni_adj, lami = mg2_ice_slope(q_i / icldm, N_i / icldm, rho_ice, dcs, log_width,
+                                  floor_rel_width=floor_rel_width)
     lam = jnp.where(has, lami, 1.0)
     dv, _, _ = _air_transport_props(T, p, rho)
     epsi = 2.0 * jnp.pi * ni_adj * lam * rho * dv / (lam * lam)
@@ -2615,7 +2640,8 @@ def mg2_ice_lambda_bounds(dcs):
     return 1.0 / (2.0 * dcs), 1.0 / _MG2_ICE_D_MIN_M
 
 
-def mg2_ice_slope(q_i, N_i, rho_ice, dcs, log_width=0.0):
+def mg2_ice_slope(q_i, N_i, rho_ice, dcs, log_width=0.0, *,
+                  floor_rel_width=None):
     """MG2 ``size_dist_param_basic(mg_ice_props, qiic, niic, lami)``
     (micro_mg2_0.F90:1333) -> ``(niic, lami)``: ``N_i <= q_i/1e-20 kg``, then
     ``lami = (pi rhoi N_i/q_i)^(1/3)`` held inside ``1/[2 dcs, 1 um]`` with
@@ -2632,7 +2658,8 @@ def mg2_ice_slope(q_i, N_i, rho_ice, dcs, log_width=0.0):
     Default width 0.01 approved by user 2026-10-21."""
     return _mg2_size_dist_basic(jnp.clip(q_i, 0.0), jnp.clip(N_i, 0.0),
                                 rho_ice * jnp.pi, *mg2_ice_lambda_bounds(dcs),
-                                _MG2_MIN_MEAN_MASS_ICE, log_width=log_width)
+                                _MG2_MIN_MEAN_MASS_ICE, log_width=log_width,
+                                floor_rel_width=floor_rel_width)
 
 
 # --- CAM6 MG2 cloud-ice fall speeds (micro_mg2_0.F90:900-901, :2119-2147;

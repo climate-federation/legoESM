@@ -22,6 +22,8 @@ import numpy as np
 import pytest
 
 from legoesm import constants
+from legoesm.atmosphere.physics._shared import compute_rho
+from legoesm.atmosphere.physics.convection import tiedtke
 from legoesm.atmosphere.physics.convection.tiedtke import (
     tiedtke_convection, tiedtke_wrf,
 )
@@ -41,13 +43,13 @@ def case():
     return a, land, json.loads(str(f["meta"]))["dt"]
 
 
-def _adapter(a, dt, land_frac):
+def _adapter(a, dt, land_frac, *, icon_koe=False, koe_config=None):
     return tiedtke_convection(
         a["T"], a["q_v"], a["p_full"], a["p_half"], a["u"], a["v"], dt,
         geopotential=a["geopotential"], omega=a["omega"],
         dq_v_dt_dyn=a["dq_v_dt_dyn"], dq_v_dt_pbl=a["dq_v_dt_pbl"],
         surface_moisture_flux=a["surface_moisture_flux"],
-        land_frac=land_frac, sigma=a["sigma"])
+        land_frac=land_frac, sigma=a["sigma"], icon_koe=icon_koe, koe_config=koe_config)
 
 
 def _port(a, dt, land):
@@ -251,3 +253,231 @@ def test_budget_corrections_have_finite_gradients(T_top, T_sfc, dtype):
     for g in (gT, gq):
         assert np.all(np.isfinite(np.asarray(g)))
     assert np.any(np.asarray(gT) != 0.0)
+
+
+def test_icon_koe_exposes_tiedtke_detrainment_and_updraft_water(case):
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    a, land, dt = case
+    ordinary, ordinary_carry = _adapter(a, dt, land)
+    out, carry = _adapter(a, dt, land, icon_koe=True,
+                          koe_config=IconCloudCoverConfig(tiedtke_type_rel_width=0.))
+    ref = _port(a, dt, land)
+    assert ordinary.icon_koe_convection is None
+    expected = (ordinary, ordinary_carry)
+    actual = (out._replace(icon_koe_convection=None), carry)
+    assert jax.tree.structure(actual) == jax.tree.structure(expected)
+    jax.tree.map(np.testing.assert_array_equal, actual, expected)
+    plume = out.icon_koe_convection
+    assert plume.class_weights is None
+    np.testing.assert_array_equal(plume.ktype, jnp.where(ref.ldcum, ref.ktype, 0))
+    for values in (plume.pmfude_rate, plume.plu):
+        assert bool(jnp.all(jnp.isfinite(values)))
+        assert bool(jnp.any(values > 0.))
+        np.testing.assert_array_equal(values[~ref.ldcum], 0.)
+
+
+@pytest.mark.parametrize("at_zero", [False, True], ids=["budget", "zero_rate_jvp"])
+def test_icon_koe_tiedtke_volume_detrainment_uses_full_layer_thickness(
+        case, monkeypatch, at_zero):
+    a, land, dt = case
+    ascent = tiedtke._wrf_cuasc
+    mass_rate = jnp.linspace(0.001, 0.002, a["T"].shape[-1])
+
+    def volume_rate(source):
+        def prescribe_detrainment(*args, icon_koe=False, **kwargs):
+            result = ascent(*args, icon_koe=icon_koe, **kwargs)
+            if icon_koe:
+                # Exercise both end layers even when the natural plume misses them.
+                result["mass_detrainment"] = jnp.pad(source, (1, 0))
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tiedtke, "_wrf_cuasc", prescribe_detrainment)
+            out, _ = _adapter(a, dt, land, icon_koe=True)
+        plume = out.icon_koe_convection
+        return plume.pmfude_rate, plume.ktype != 0
+
+    if at_zero:
+        value, rate, active = jax.jvp(
+            volume_rate, (jnp.zeros_like(mass_rate),), (mass_rate,), has_aux=True)
+        np.testing.assert_array_equal(value, 0.)
+    else:
+        rate, active = volume_rate(mass_rate)
+    dz = jnp.diff(a["p_half"]) / (
+        constants.g * compute_rho(a["T"], a["p_full"], a["q_v"]))
+    assert bool(jnp.any(active))
+    assert bool(jnp.any(~active))
+    recovered = rate * dz
+    np.testing.assert_allclose(recovered, jnp.where(active[:, None], mass_rate, 0.),
+                               rtol=1e-12, atol=0.)
+
+
+def _koe_type_fixture(case):
+    """Place the banked columns at known relative distances from the WRF threshold."""
+    a, land, dt = case
+    convergence = jnp.sum(
+        (a["dq_v_dt_dyn"] + a["dq_v_dt_pbl"]) * jnp.diff(a["p_half"]), axis=-1)
+    critical_flux = convergence / (tiedtke._WRF_TYPE1_EVAP_FACTOR * constants.g)
+    return a, land, dt, critical_flux
+
+
+def _koe_type_response(a, land, dt, flux, config):
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe_columns
+
+    inputs = {**a, "surface_moisture_flux": flux}
+    out, _ = _adapter(inputs, dt, land, icon_koe=True, koe_config=config)
+    coord = SimpleNamespace(
+        pressure_at_full=lambda _: a["p_full"], pressure_at_half=lambda _: a["p_half"],
+        reference_z_half=jnp.linspace(30000., 0., a["T"].shape[-1] + 1))
+    zeros = jnp.zeros_like(a["T"])
+    # Give the real Tiedtke weights a common plume and clear background so
+    # saturated stratiform cover cannot mask the type-sensitive response.
+    plume = out.icon_koe_convection._replace(
+        pmfude_rate=jnp.full_like(zeros, 1e-4), plu=jnp.full_like(zeros, 1e-3))
+    clouds = run_icon_koe_columns(
+        a["T"], a["p_half"][:, -1], {"q_v": 1e-3 * a["q_v"], "q_c": zeros}, coord,
+        jnp.zeros_like(a["p_half"]), zeros, dt, convection=(plume, zeros),
+        config=config)
+    return clouds, plume
+
+
+def test_koe_tiedtke_type_default_gaps(case):
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    a, land, dt, critical_flux = _koe_type_fixture(case)
+    flux = critical_flux / 1.005
+    default = IconCloudCoverConfig()
+    # F2 columns in fixture order. The control gives deep clouds a distinct
+    # lifetime so the blend is observable at the production routing width.
+    production_gaps = np.zeros(21)
+    control_gaps = np.zeros(21)
+    control_gaps[18] = 0.08578488798865863
+    for config, expected in ((default, production_gaps),
+                             (default._replace(tune_tau_deep=3000.), control_gaps)):
+        hard, _ = _koe_type_response(
+            a, land, dt, flux, config._replace(tiedtke_type_rel_width=0.))
+        smooth, plume = _koe_type_response(a, land, dt, flux, config)
+        gaps = jnp.max(jnp.abs(smooth.cc_tot - hard.cc_tot), axis=-1)
+        np.testing.assert_allclose(gaps, expected, rtol=1e-6, atol=1e-12)
+    np.testing.assert_allclose(plume.class_weights.sum(axis=0), 1., rtol=0., atol=1e-15)
+
+
+def test_koe_tiedtke_type_default_gradient(case):
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    a, land, dt, critical_flux = _koe_type_fixture(case)
+    # The bank's deep column straddles the moisture-convergence switch.
+    column = slice(18, 19)
+    a = {name: values[column] for name, values in a.items()}
+    config = IconCloudCoverConfig(tune_tau_deep=3000.)
+
+    def response(ratio):
+        clouds, _ = _koe_type_response(a, land[column], dt, critical_flux[column] / ratio, config)
+        return clouds.cc_tot.sum()
+
+    ratio = jnp.asarray(1.005)
+    tangent = jax.grad(response)(ratio)
+    assert bool(jnp.isfinite(tangent) & (tangent != 0.))
+    check_grads(response, (ratio,), order=1, modes=("fwd", "rev"), eps=1e-6,
+                atol=1e-7, rtol=1e-6)
+
+
+def test_koe_tiedtke_outside_bands_is_one_hot(case):
+    a, land, dt = case
+    out, _ = _adapter(a, dt, land, icon_koe=True)
+    plume = out.icon_koe_convection
+    np.testing.assert_array_equal(plume.class_weights.T, jax.nn.one_hot(plume.ktype, 4))
+
+
+def test_koe_tiedtke_accumulates_multiple_midlevel_launches(monkeypatch):
+    nlev = 8
+    width = 0.01
+    p_half = jnp.linspace(1e4, 1e5, nlev + 2)
+    height = jnp.linspace(2e4, 0., nlev + 2)
+    full_height = (height[:-1] + height[1:]) / 2
+    temp = jnp.full(nlev + 1, 280.)
+    sat = jnp.full_like(temp, 0.01)
+    threshold = tiedtke._WRF_MID_RH * sat
+    # Two eligible launches with ramp fractions 1/2 and 1/4. Keep the
+    # parcels unsaturated so the first launch cannot preempt the second.
+    q = jnp.zeros_like(temp).at[6].set(threshold[6] * (1. + width / 2))
+    q = q.at[5].set(threshold[5] * (1. + width / 4))
+    zero = jnp.zeros_like(temp)
+    monkeypatch.setattr(tiedtke, "_wrf_cuadjtq", lambda t, q, *args: (t, q))
+    inputs = dict(
+        K=nlev, dt=60., paph=p_half, pgeo=full_height, pgeoh=height,
+        ptenh=temp, pqenh=q, pqsenh=sat, pten=temp, pqen=q, pqsen=sat,
+        pap=(p_half[:-1] + p_half[1:]) / 2, puen=zero, pven=zero, pverv=zero,
+        klwmin=3, khmin=3, zhhatt=zero, zhcbase=0.,
+    )
+    state = dict(
+        ldcum=jnp.bool_(False), ktype=jnp.int32(0), klab=zero.astype(jnp.int32),
+        kctop0=jnp.int32(2), kcbot=jnp.int32(7), pmfub=0., pentr=0.,
+        ptu=temp, pqu=q, puu=zero, pvu=zero,
+    )
+    out = tiedtke._wrf_cuasc(inputs, state, koe_type_rel_width=width)
+    assert not out["ldcum"]
+    np.testing.assert_allclose(out["koe_mid"], 0.5 + 0.5 * 0.15625, rtol=1e-12)
+
+
+@pytest.mark.parametrize("width", [-0.01, float("nan"), float("inf"), -float("inf")])
+def test_tiedtke_wrf_rejects_invalid_koe_width(case, width):
+    a, land, dt = case
+    with pytest.raises(ValueError, match="Tiedtke KOE type"):
+        tiedtke_wrf(**{k: a[k] for k in _IN}, land=land, dt=dt,
+                   icon_koe=True, koe_type_rel_width=width)
+
+
+@pytest.mark.parametrize("switch, expected_gap", [
+    ("depth", 0.08578544677420147),
+    ("midlevel", 0.2777507219098962),
+])
+def test_koe_tiedtke_depth_and_midlevel_bands(case, switch, expected_gap, monkeypatch):
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    a, land, dt = case
+    index = 1 if switch == "depth" else 12
+    column = slice(index, index + 1)
+    a = {name: values[column] for name, values in a.items()}
+    land = land[column]
+    config = IconCloudCoverConfig(tune_tau_deep=3000.)
+    hard_config = config._replace(tiedtke_type_rel_width=0.)
+    if switch == "depth":
+        # Column 1's first-ascent pressure depth, just inside the shallow band.
+        monkeypatch.setattr(tiedtke, "_WRF_ZDNOPRC", 10326.131837305395 / 0.995)
+        scale_inputs = lambda factor: {**a, "p_half": factor * a["p_half"]}
+        hard_type, blended_type = 2, 1
+    else:
+        # Column 12's midlevel launch is at padded level 28 (input index 27).
+        monkeypatch.setattr(tiedtke, "_WRF_MID_RH", 0.9499999920828613 / 1.005)
+        scale_inputs = lambda factor: {**a, "q_v": a["q_v"].at[:, 27].multiply(factor)}
+        hard_type, blended_type = 3, 0
+
+    flux = a["surface_moisture_flux"]
+    hard, hard_plume = _koe_type_response(a, land, dt, flux, hard_config)
+    smooth, plume = _koe_type_response(a, land, dt, flux, config)
+    np.testing.assert_array_equal(hard_plume.ktype, [hard_type])
+    assert 0. < float(plume.class_weights[blended_type, 0]) < 1.
+    if switch == "midlevel":
+        np.testing.assert_allclose(plume.class_weights[:, 0], [0.5, 0., 0., 0.5],
+                                   rtol=1e-6, atol=1e-12)
+    assert jnp.count_nonzero(plume.class_weights) == 2
+    gaps = jnp.max(jnp.abs(smooth.cc_tot - hard.cc_tot), axis=-1)
+    np.testing.assert_allclose(gaps, [expected_gap], rtol=1e-6, atol=1e-12)
+
+    def response(factor):
+        out, _ = _adapter(scale_inputs(factor), dt, land, icon_koe=True, koe_config=config)
+        return out.icon_koe_convection.class_weights[blended_type, 0]
+
+    factor = jnp.asarray(1.)
+    tangent = jax.grad(response)(factor)
+    assert bool(jnp.isfinite(tangent) & (tangent != 0.))
+    check_grads(response, (factor,), order=1, modes=("fwd", "rev"), eps=1e-7,
+                atol=1e-7, rtol=1e-6)

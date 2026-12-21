@@ -318,28 +318,20 @@ def _assert_disassembly_calls_scalar_symbol(disassembly: str, name: str) -> None
 
 def test_compiled_loops_call_only_the_named_scalar_libm_plt_symbols() -> None:
     shared_object = tx._compiled_libm_path()
+    # Older binutils lack --disassemble=<symbol>. Isolate each function
+    # before checking calls so a neighbouring wrapper cannot satisfy it.
+    listing = subprocess.run(
+        ["objdump", "-d", str(shared_object)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    parts = re.split(r"(?m)^[0-9a-fA-F]+ <([^>]+)>:$", listing)
+    functions = dict(zip(parts[1::2], parts[2::2]))
     for name in (*tx._UNARY_NAMES, "pow"):
         for suffix in ("f32", "f64"):
             symbol = f"legoesm_libm_{name}_{suffix}"
-            disassembly = subprocess.run(
-                ["objdump", "-d", f"--disassemble={symbol}", str(shared_object)],
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-            _assert_disassembly_calls_scalar_symbol(disassembly, name)
+            _assert_disassembly_calls_scalar_symbol(functions[symbol], name)
 
-    planted = subprocess.run(
-        [
-            "objdump",
-            "-d",
-            "--disassemble=legoesm_libm_exp_f64",
-            str(shared_object),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.replace("<exp@plt>", "<log@plt>")
+    planted = functions["legoesm_libm_exp_f64"].replace("<exp@plt>", "<log@plt>")
     with pytest.raises(AssertionError):
         _assert_disassembly_calls_scalar_symbol(planted, "exp")
 

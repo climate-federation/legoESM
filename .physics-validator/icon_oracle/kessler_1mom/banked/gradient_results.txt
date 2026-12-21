@@ -1,0 +1,5 @@
+RESULT gradient presence_width: reverse check_grads passed, max |AD|=3.46658917e-02, largest best scaled FD error=9.87242926e-12
+RESULT gradient limiter_rel_width: reverse check_grads passed, max |AD|=4.98243485e-03, largest best scaled FD error=3.00581608e-13
+RESULT gradient positive_part_rel_width: reverse check_grads passed, max |AD|=5.05737398e+01, largest best scaled FD error=3.13464900e-08
+RESULT gradient comparison_rel_width: reverse check_grads passed, max |AD|=3.57845020e+01, largest best scaled FD error=2.90291474e-10
+====================== 4 passed, 28 deselected in 30.45s =======================

@@ -1,0 +1,853 @@
+RESULT coverage mo_cpl_aerosol_microphys.f90.gcov: 423 lines never executed, 275 lines with an untaken branch
+  untaken-branch mo_cpl_aerosol_microphys:118: IF (icpl_aero_gscp == 1  .OR. ((icpl_aero_gscp == 0 ) .AND. icpl_aero_conv == 1) ) THEN
+  untaken-branch mo_cpl_aerosol_microphys:125: ELSE IF ( icpl_aero_gscp == 2) THEN
+  untaken-branch mo_cpl_aerosol_microphys:130: ELSE IF (icpl_aero_gscp == 0 .AND. icpl_aero_conv == 0) THEN
+  untaken-branch mo_cpl_aerosol_microphys:133: cloud_num = cloud_num_const
+  untaken-branch mo_cpl_aerosol_microphys:137: END SUBROUTINE init_cloud_num_cdnc
+  untaken-branch mo_cpl_aerosol_microphys:204: IF (icpl_aero_gscp == 1) THEN
+  untaken-branch mo_cpl_aerosol_microphys:208: ELSE IF ( icpl_aero_gscp == 2) THEN
+  untaken-branch mo_cpl_aerosol_microphys:215: END SUBROUTINE calc_cloud_num_cdnc
+  untaken-branch mo_cpl_aerosol_microphys:217: SUBROUTINE nccn_lookupcreate_segalkhain_4D ( ltab )
+  untaken-branch mo_cpl_aerosol_microphys:228: ALLOCATE( ltab%x1(ltab%n1) )
+  untaken-branch mo_cpl_aerosol_microphys:229: ALLOCATE( ltab%x2(ltab%n2) )
+  untaken-branch mo_cpl_aerosol_microphys:230: ALLOCATE( ltab%x3(ltab%n3) )
+  untaken-branch mo_cpl_aerosol_microphys:231: ALLOCATE( ltab%x4(ltab%n4) )
+  untaken-branch mo_cpl_aerosol_microphys:232: ALLOCATE( ltab%ltable(ltab%n1,ltab%n2,ltab%n3,ltab%n4) )
+  untaken-branch mo_cpl_aerosol_microphys:234: ltab%x1 = (/  0.02_wp, 0.03_wp, 0.04_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:235: ltab%x2 = (/  0.1_wp, 0.2_wp, 0.3_wp, 0.4_wp, 0.5_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:237: 1.600E+09_wp, 3.200E+09_wp, 6.400E+09_wp /) )
+  untaken-branch mo_cpl_aerosol_microphys:239: 2.5_wp, 3.0_wp, 3.5_wp, 4.0_wp, 4.5_wp, 5.0_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:255: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:257: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:259: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:261: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:263: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:267: 2.6370E+08_wp, 3.9750E+08_wp, 5.9919E+08_wp, 9.0322E+08_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:269: 2.6450E+08_wp, 4.1840E+08_wp, 6.6185E+08_wp, 1.0469E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:271: 2.7200E+08_wp, 4.3850E+08_wp, 7.0692E+08_wp, 1.1396E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:273: 2.7190E+08_wp, 4.3350E+08_wp, 6.9114E+08_wp, 1.1019E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:275: 2.3650E+08_wp, 3.6440E+08_wp, 5.6147E+08_wp, 8.6511E+08_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:279: 4.2310E+08_wp, 6.7250E+08_wp, 1.0182E+09_wp, 1.5416E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:281: 3.7650E+08_wp, 6.1570E+08_wp, 9.7560E+08_wp, 1.5459E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:283: 3.6210E+08_wp, 6.0530E+08_wp, 9.6480E+08_wp, 1.5378E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:285: 3.5060E+08_wp, 5.8440E+08_wp, 9.1430E+08_wp, 1.4304E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:287: 3.2060E+08_wp, 5.0130E+08_wp, 7.6040E+08_wp, 1.1534E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:291: 5.0363E+08_wp, 8.2593E+08_wp, 1.3044E+09_wp, 2.0190E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:293: 4.3330E+08_wp, 7.2427E+08_wp, 1.1768E+09_wp, 1.8780E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:295: 4.0770E+08_wp, 6.9217E+08_wp, 1.1307E+09_wp, 1.8105E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:297: 3.8983E+08_wp, 6.6070E+08_wp, 1.0666E+09_wp, 1.6660E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:299: 3.5803E+08_wp, 5.8013E+08_wp, 8.9917E+08_wp, 1.3466E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:303: 5.8417E+08_wp, 9.7937E+08_wp, 1.5906E+09_wp, 2.4963E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:305: 4.9010E+08_wp, 8.3283E+08_wp, 1.3780E+09_wp, 2.2101E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:307: 4.5330E+08_wp, 7.7903E+08_wp, 1.2967E+09_wp, 2.0831E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:309: 4.2907E+08_wp, 7.3700E+08_wp, 1.2190E+09_wp, 1.9016E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:311: 3.9547E+08_wp, 6.5897E+08_wp, 1.0379E+09_wp, 1.5398E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:315: 6.6470E+08_wp, 1.1328E+09_wp, 1.8768E+09_wp, 2.9737E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:317: 5.4690E+08_wp, 9.4140E+08_wp, 1.5792E+09_wp, 2.5422E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:319: 4.9890E+08_wp, 8.6590E+08_wp, 1.4626E+09_wp, 2.3558E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:321: 4.6830E+08_wp, 8.1330E+08_wp, 1.3713E+09_wp, 2.1372E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:323: 4.3290E+08_wp, 7.3780E+08_wp, 1.1767E+09_wp, 1.7330E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:327: 6.8938E+08_wp, 1.1969E+09_wp, 2.0185E+09_wp, 3.2555E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:329: 5.6896E+08_wp, 9.9368E+08_wp, 1.6830E+09_wp, 2.7451E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:331: 5.2046E+08_wp, 9.0842E+08_wp, 1.5479E+09_wp, 2.5260E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:333: 4.8708E+08_wp, 8.5070E+08_wp, 1.4453E+09_wp, 2.2918E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:335: 4.5052E+08_wp, 7.8246E+08_wp, 1.2516E+09_wp, 1.8753E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:339: 7.1406E+08_wp, 1.2609E+09_wp, 2.1601E+09_wp, 3.5372E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:341: 5.9102E+08_wp, 1.0460E+09_wp, 1.7867E+09_wp, 2.9481E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:343: 5.4202E+08_wp, 9.5094E+08_wp, 1.6332E+09_wp, 2.6962E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:345: 5.0586E+08_wp, 8.8810E+08_wp, 1.5192E+09_wp, 2.4464E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:347: 4.6814E+08_wp, 8.2712E+08_wp, 1.3265E+09_wp, 2.0176E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:351: 7.3874E+08_wp, 1.3250E+09_wp, 2.3018E+09_wp, 3.8190E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:353: 6.1308E+08_wp, 1.0982E+09_wp, 1.8905E+09_wp, 3.1510E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:355: 5.6358E+08_wp, 9.9346E+08_wp, 1.7184E+09_wp, 2.8665E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:357: 5.2464E+08_wp, 9.2550E+08_wp, 1.5932E+09_wp, 2.6009E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:359: 4.8576E+08_wp, 8.7178E+08_wp, 1.4013E+09_wp, 2.1600E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:363: 7.6342E+08_wp, 1.3890E+09_wp, 2.4434E+09_wp, 4.1007E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:365: 6.3514E+08_wp, 1.1505E+09_wp, 1.9942E+09_wp, 3.3540E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:367: 5.8514E+08_wp, 1.0360E+09_wp, 1.8037E+09_wp, 3.0367E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:369: 5.4342E+08_wp, 9.6290E+08_wp, 1.6671E+09_wp, 2.7555E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:371: 5.0338E+08_wp, 9.1644E+08_wp, 1.4762E+09_wp, 2.3023E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:375: 7.8810E+08_wp, 1.4531E+09_wp, 2.5851E+09_wp, 4.3825E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:377: 6.5720E+08_wp, 1.2028E+09_wp, 2.0980E+09_wp, 3.5569E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:379: 6.0670E+08_wp, 1.0785E+09_wp, 1.8890E+09_wp, 3.2069E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:381: 5.6220E+08_wp, 1.0003E+09_wp, 1.7411E+09_wp, 2.9101E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:383: 5.2100E+08_wp, 9.6110E+08_wp, 1.5511E+09_wp, 2.4446E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:387: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:389: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:391: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:393: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:395: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:399: 5.6230E+08_wp, 8.3550E+08_wp, 1.2414E+09_wp, 1.8446E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:401: 4.2270E+08_wp, 6.7780E+08_wp, 1.0869E+09_wp, 1.7428E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:403: 3.7990E+08_wp, 6.0650E+08_wp, 9.6826E+08_wp, 1.5458E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:405: 3.4050E+08_wp, 5.4940E+08_wp, 8.8646E+08_wp, 1.4303E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:407: 2.5180E+08_wp, 4.6600E+08_wp, 8.6241E+08_wp, 1.5960E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:411: 6.8660E+08_wp, 1.1864E+09_wp, 1.8922E+09_wp, 3.0179E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:413: 5.5070E+08_wp, 9.3160E+08_wp, 1.4766E+09_wp, 2.3404E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:415: 4.8560E+08_wp, 8.1120E+08_wp, 1.2717E+09_wp, 1.9936E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:417: 4.3670E+08_wp, 7.0870E+08_wp, 1.1177E+09_wp, 1.7627E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:419: 3.2990E+08_wp, 5.1190E+08_wp, 9.3340E+08_wp, 1.7020E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:423: 7.2320E+08_wp, 1.2989E+09_wp, 2.1886E+09_wp, 3.5484E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:425: 5.9990E+08_wp, 1.0424E+09_wp, 1.7187E+09_wp, 2.7282E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:427: 5.3003E+08_wp, 9.0920E+08_wp, 1.4751E+09_wp, 2.3060E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:429: 4.7763E+08_wp, 7.9970E+08_wp, 1.2823E+09_wp, 1.9937E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:431: 3.7770E+08_wp, 5.9897E+08_wp, 1.0116E+09_wp, 1.7796E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:435: 7.5980E+08_wp, 1.4115E+09_wp, 2.4850E+09_wp, 4.0788E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:437: 6.4910E+08_wp, 1.1533E+09_wp, 1.9607E+09_wp, 3.1159E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:439: 5.7447E+08_wp, 1.0072E+09_wp, 1.6784E+09_wp, 2.6185E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:441: 5.1857E+08_wp, 8.9070E+08_wp, 1.4470E+09_wp, 2.2246E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:443: 4.2550E+08_wp, 6.8603E+08_wp, 1.0897E+09_wp, 1.8573E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:447: 7.9640E+08_wp, 1.5240E+09_wp, 2.7814E+09_wp, 4.6093E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:449: 6.9830E+08_wp, 1.2641E+09_wp, 2.2028E+09_wp, 3.5036E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:451: 6.1890E+08_wp, 1.1052E+09_wp, 1.8818E+09_wp, 2.9309E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:453: 5.5950E+08_wp, 9.8170E+08_wp, 1.6116E+09_wp, 2.4556E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:455: 4.7330E+08_wp, 7.7310E+08_wp, 1.1679E+09_wp, 1.9350E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:459: 7.9712E+08_wp, 1.5392E+09_wp, 2.8548E+09_wp, 4.8450E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:461: 7.1404E+08_wp, 1.3040E+09_wp, 2.2988E+09_wp, 3.7395E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:463: 6.3686E+08_wp, 1.1444E+09_wp, 1.9723E+09_wp, 3.1351E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:465: 5.7716E+08_wp, 1.0200E+09_wp, 1.6992E+09_wp, 2.6276E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:467: 4.9254E+08_wp, 8.1618E+08_wp, 1.2574E+09_wp, 2.0341E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:471: 7.9784E+08_wp, 1.5544E+09_wp, 2.9281E+09_wp, 5.0807E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:473: 7.2978E+08_wp, 1.3440E+09_wp, 2.3947E+09_wp, 3.9754E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:475: 6.5482E+08_wp, 1.1836E+09_wp, 2.0628E+09_wp, 3.3393E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:477: 5.9482E+08_wp, 1.0582E+09_wp, 1.7868E+09_wp, 2.7996E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:479: 5.1178E+08_wp, 8.5926E+08_wp, 1.3470E+09_wp, 2.1331E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:483: 7.9856E+08_wp, 1.5696E+09_wp, 3.0015E+09_wp, 5.3165E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:485: 7.4552E+08_wp, 1.3839E+09_wp, 2.4907E+09_wp, 4.2112E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:487: 6.7278E+08_wp, 1.2229E+09_wp, 2.1533E+09_wp, 3.5434E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:489: 6.1248E+08_wp, 1.0965E+09_wp, 1.8745E+09_wp, 2.9716E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:491: 5.3102E+08_wp, 9.0234E+08_wp, 1.4365E+09_wp, 2.2322E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:495: 7.9928E+08_wp, 1.5848E+09_wp, 3.0748E+09_wp, 5.5522E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:497: 7.6126E+08_wp, 1.4239E+09_wp, 2.5866E+09_wp, 4.4471E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:499: 6.9074E+08_wp, 1.2621E+09_wp, 2.2438E+09_wp, 3.7476E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:501: 6.3014E+08_wp, 1.1347E+09_wp, 1.9621E+09_wp, 3.1436E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:503: 5.5026E+08_wp, 9.4542E+08_wp, 1.5261E+09_wp, 2.3312E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:507: 8.0000E+08_wp, 1.6000E+09_wp, 3.1482E+09_wp, 5.7879E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:509: 7.7700E+08_wp, 1.4638E+09_wp, 2.6826E+09_wp, 4.6830E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:511: 7.0870E+08_wp, 1.3013E+09_wp, 2.3343E+09_wp, 3.9518E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:513: 6.4780E+08_wp, 1.1730E+09_wp, 2.0497E+09_wp, 3.3156E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:515: 5.6950E+08_wp, 9.8850E+08_wp, 1.6156E+09_wp, 2.4303E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:519: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:521: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:523: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:525: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:527: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:531: 6.7730E+08_wp, 1.1389E+09_wp, 1.9151E+09_wp, 3.2203E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:533: 5.2920E+08_wp, 8.6240E+08_wp, 1.4054E+09_wp, 2.2903E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:535: 4.4800E+08_wp, 7.4070E+08_wp, 1.2246E+09_wp, 2.0247E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:537: 3.8210E+08_wp, 6.5760E+08_wp, 1.1317E+09_wp, 1.9477E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:539: 3.0190E+08_wp, 6.0380E+08_wp, 1.2076E+09_wp, 2.4152E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:543: 7.7370E+08_wp, 1.4208E+09_wp, 2.4118E+09_wp, 4.0940E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:545: 6.4950E+08_wp, 1.1179E+09_wp, 1.8052E+09_wp, 2.9151E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:547: 5.5900E+08_wp, 9.3280E+08_wp, 1.5016E+09_wp, 2.4172E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:549: 4.8190E+08_wp, 7.7900E+08_wp, 1.3219E+09_wp, 2.2432E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:551: 3.1910E+08_wp, 6.0380E+08_wp, 1.2076E+09_wp, 2.4152E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:555: 7.8247E+08_wp, 1.4797E+09_wp, 2.6319E+09_wp, 4.5273E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:557: 6.8647E+08_wp, 1.2193E+09_wp, 2.0426E+09_wp, 3.2976E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:559: 6.0067E+08_wp, 1.0346E+09_wp, 1.6968E+09_wp, 2.7072E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:561: 5.2500E+08_wp, 8.7477E+08_wp, 1.4524E+09_wp, 2.4222E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:563: 3.6447E+08_wp, 6.3660E+08_wp, 1.2153E+09_wp, 2.4280E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:567: 7.9123E+08_wp, 1.5386E+09_wp, 2.8521E+09_wp, 4.9606E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:569: 7.2343E+08_wp, 1.3207E+09_wp, 2.2800E+09_wp, 3.6802E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:571: 6.4233E+08_wp, 1.1365E+09_wp, 1.8921E+09_wp, 2.9971E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:573: 5.6810E+08_wp, 9.7053E+08_wp, 1.5829E+09_wp, 2.6013E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:575: 4.0983E+08_wp, 6.6940E+08_wp, 1.2230E+09_wp, 2.4409E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:579: 8.0000E+08_wp, 1.5975E+09_wp, 3.0722E+09_wp, 5.3939E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:581: 7.6040E+08_wp, 1.4221E+09_wp, 2.5174E+09_wp, 4.0628E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:583: 6.8400E+08_wp, 1.2383E+09_wp, 2.0873E+09_wp, 3.2871E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:585: 6.1120E+08_wp, 1.0663E+09_wp, 1.7134E+09_wp, 2.7803E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:587: 4.5520E+08_wp, 7.0220E+08_wp, 1.2307E+09_wp, 2.4537E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:591: 8.0000E+08_wp, 1.5980E+09_wp, 3.0978E+09_wp, 5.5639E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:593: 7.6832E+08_wp, 1.4492E+09_wp, 2.6020E+09_wp, 4.2923E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:595: 6.9830E+08_wp, 1.2735E+09_wp, 2.1829E+09_wp, 3.4873E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:597: 6.2754E+08_wp, 1.1054E+09_wp, 1.8084E+09_wp, 2.9165E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:599: 4.7650E+08_wp, 7.5254E+08_wp, 1.2833E+09_wp, 2.4559E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:603: 8.0000E+08_wp, 1.5985E+09_wp, 3.1233E+09_wp, 5.7339E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:605: 7.7624E+08_wp, 1.4762E+09_wp, 2.6866E+09_wp, 4.5217E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:607: 7.1260E+08_wp, 1.3088E+09_wp, 2.2785E+09_wp, 3.6875E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:609: 6.4388E+08_wp, 1.1446E+09_wp, 1.9034E+09_wp, 3.0527E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:611: 4.9780E+08_wp, 8.0288E+08_wp, 1.3360E+09_wp, 2.4581E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:615: 8.0000E+08_wp, 1.5990E+09_wp, 3.1489E+09_wp, 5.9039E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:617: 7.8416E+08_wp, 1.5033E+09_wp, 2.7712E+09_wp, 4.7512E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:619: 7.2690E+08_wp, 1.3440E+09_wp, 2.3741E+09_wp, 3.8877E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:621: 6.6022E+08_wp, 1.1837E+09_wp, 1.9983E+09_wp, 3.1888E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:623: 5.1910E+08_wp, 8.5322E+08_wp, 1.3886E+09_wp, 2.4603E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:627: 8.0000E+08_wp, 1.5995E+09_wp, 3.1744E+09_wp, 6.0739E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:629: 7.9208E+08_wp, 1.5303E+09_wp, 2.8558E+09_wp, 4.9806E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:631: 7.4120E+08_wp, 1.3793E+09_wp, 2.4697E+09_wp, 4.0879E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:633: 6.7656E+08_wp, 1.2229E+09_wp, 2.0933E+09_wp, 3.3250E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:635: 5.4040E+08_wp, 9.0356E+08_wp, 1.4413E+09_wp, 2.4625E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:639: 8.0000E+08_wp, 1.6000E+09_wp, 3.2000E+09_wp, 6.2439E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:641: 8.0000E+08_wp, 1.5574E+09_wp, 2.9404E+09_wp, 5.2101E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:643: 7.5550E+08_wp, 1.4145E+09_wp, 2.5653E+09_wp, 4.2881E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:645: 6.9290E+08_wp, 1.2620E+09_wp, 2.1883E+09_wp, 3.4612E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:647: 5.6170E+08_wp, 9.5390E+08_wp, 1.4939E+09_wp, 2.4647E+09_wp /)
+  untaken-branch mo_cpl_aerosol_microphys:653: SUBROUTINE nccn_lookupcreate_segalkhain_2D ( ltab4D, lsigs, r2, ltab2D )
+  untaken-branch mo_cpl_aerosol_microphys:670: ALLOCATE( ltab2D%x1(ltab2D%n1) )
+  untaken-branch mo_cpl_aerosol_microphys:671: ALLOCATE( ltab2D%x2(ltab2D%n2) )
+  untaken-branch mo_cpl_aerosol_microphys:672: ALLOCATE( ltab2D%ltable(ltab2D%n1,ltab2D%n2) )
+  untaken-branch mo_cpl_aerosol_microphys:678: ltab2D%x1 = ltab4D%x3
+  untaken-branch mo_cpl_aerosol_microphys:679: ltab2D%x2 = ltab4D%x4
+  untaken-branch mo_cpl_aerosol_microphys:688: DO j=1, ltab2D%n2
+  untaken-branch mo_cpl_aerosol_microphys:689: DO i=1, ltab2D%n1
+  untaken-branch mo_cpl_aerosol_microphys:739: r2_loc    = MIN(MAX(r2,     ltab%x1(1)), ltab%x1(ltab%n1))
+  untaken-branch mo_cpl_aerosol_microphys:740: iu = MIN(FLOOR((r2_loc -    ltab%x1(1)) * ltab%odx1 ) + 1, ltab%n1-1)
+  untaken-branch mo_cpl_aerosol_microphys:742: lsigs_loc = MIN(MAX(lsigs,  ltab%x2(1)), ltab%x2(ltab%n2))
+  untaken-branch mo_cpl_aerosol_microphys:743: ju = MIN(FLOOR((lsigs_loc - ltab%x2(1)) * ltab%odx2 ) + 1, ltab%n2-1)
+  untaken-branch mo_cpl_aerosol_microphys:745: lncn_loc   = MAX(LOG(ncn),   0.0_wp)
+  untaken-branch mo_cpl_aerosol_microphys:747: ku = MAX(MIN(FLOOR((lncn_loc -   ltab%x3(1)) * ltab%odx3 ) + 1, ltab%n3-1), 1)
+  untaken-branch mo_cpl_aerosol_microphys:749: wcb_loc   = MAX(wcb,    ltab%x4(1))
+  untaken-branch mo_cpl_aerosol_microphys:750: lu = MIN(FLOOR((wcb_loc -   ltab%x4(1)) * ltab%odx4 ) + 1, ltab%n4-1)
+  untaken-branch mo_cpl_aerosol_microphys:752: hilf1 = MAX(ltab%ltable( iu:iu+1, ju:ju+1, ku:ku+1, lu:lu+1), eps)
+  untaken-branch mo_cpl_aerosol_microphys:754: hilf2 = EXP( LOG(hilf1(:,:,1,:)) + LOG(hilf1(:,:,2,:)/hilf1(:,:,1,:)) * ltab%odx3 * ( lncn_loc-ltab%x3(ku)) )
+  untaken-branch mo_cpl_aerosol_microphys:755: hilf3 = hilf2(1,:,:)   + (hilf2(2,:,:)   - hilf2(1,:,:)  ) * ltab%odx1 * ( r2_loc    - ltab%x1(iu) )
+  untaken-branch mo_cpl_aerosol_microphys:756: hilf4 = hilf3(1,:)     + (hilf3(2,:)     - hilf3(1,:)    ) * ltab%odx2 * ( lsigs_loc - ltab%x2(ju) )
+  untaken-branch mo_cpl_aerosol_microphys:761: nccn = MIN(nccn, ncn)
+  untaken-branch mo_cpl_aerosol_microphys:763: IF (nccn < 2.0*eps) nccn = 0.0
+  untaken-branch mo_cpl_aerosol_microphys:795: lncn_loc   = MAX(LOG(ncn),   0.0_wp)
+  untaken-branch mo_cpl_aerosol_microphys:796: ku = MAX(MIN(FLOOR((lncn_loc -   ltab%x1(1)) * ltab%odx1 ) + 1, ltab%n1-1), 1)
+  untaken-branch mo_cpl_aerosol_microphys:798: wcb_loc   = MAX(wcb,    ltab%x2(1))
+  untaken-branch mo_cpl_aerosol_microphys:799: lu = MIN(FLOOR((wcb_loc -   ltab%x2(1)) * ltab%odx2 ) + 1, ltab%n2-1)
+  untaken-branch mo_cpl_aerosol_microphys:801: hilf1 = MAX(ltab%ltable( ku:ku+1, lu:lu+1), eps)
+  untaken-branch mo_cpl_aerosol_microphys:802: hilf2 = EXP( LOG(hilf1(1,:)) + LOG(hilf1(2,:)/hilf1(1,:)) * ltab%odx1 * ( lncn_loc-ltab%x1(ku)) )
+  untaken-branch mo_cpl_aerosol_microphys:807: nccn = MIN(nccn, ncn)
+  untaken-branch mo_cpl_aerosol_microphys:809: IF (nccn < 2.0_wp*eps) nccn = 0.0_wp
+  untaken-branch mo_cpl_aerosol_microphys:855: wcb = 0.0_wp
+  untaken-branch mo_cpl_aerosol_microphys:856: zcb = 0.0_wp
+  untaken-branch mo_cpl_aerosol_microphys:857: kcb = 0
+  untaken-branch mo_cpl_aerosol_microphys:858: cloud_num = 0.0_wp
+  untaken-branch mo_cpl_aerosol_microphys:859: z = 0.5_wp * (hhl(:,2:ke+1) + hhl(:,1:ke))
+  untaken-branch mo_cpl_aerosol_microphys:916: DO k = kend, kstart, -1
+  untaken-branch mo_cpl_aerosol_microphys:917: DO i = istart, iend
+  untaken-branch mo_cpl_aerosol_microphys:919: kp1 = MIN(k+1,ke)
+  untaken-branch mo_cpl_aerosol_microphys:922: IF (w(i,kp1) >= wcb_min .AND. qc(i,k) >= eps .AND. (k == ke .OR. qc(i,kp1) < eps ) ) THEN
+  untaken-branch mo_cpl_aerosol_microphys:929: cloud_num(i,k) = MAX(cloud_num(i,k), cloud_num_min_loc)
+  untaken-branch mo_cpl_aerosol_microphys:930: ELSE IF (qc(i,k) >= eps .AND. k < ke .AND. kcb(i,kp1) > 0 .AND. wcb(i,kp1) >= wcb_min) THEN
+  untaken-branch mo_cpl_aerosol_microphys:954: cloud_num(i,k) = MAX(cloud_num(i,k), cloud_num_min_loc)
+  untaken-branch mo_cpl_aerosol_microphys:955: ELSE IF (qc(i,k) >= eps) THEN
+  untaken-branch mo_cpl_aerosol_microphys:957: CALL interpol_nccn_segalkhain_2D(ltab2D, ncn(i,k), MAX(w(i,k),wcb_min), cloud_num(i,k))
+  untaken-branch mo_cpl_aerosol_microphys:958: cloud_num(i,k) = MAX(cloud_num(i,k), cloud_num_min_loc)
+  untaken-branch mo_cpl_aerosol_microphys:1022: cloud_num = MAX(cloud_num/rho, cloud_num_min)
+  untaken-branch mo_cpl_aerosol_microphys:1032: f = MIN(EXP((z1-z2)/z1oe0), 1.0_wp)
+  untaken-branch mo_cpl_aerosol_microphys:1150: qnc = 0.0_wp
+  untaken-branch mo_cpl_aerosol_microphys:1152: DO j = 1, n_camsaermr ! loop over CAMS aerosols
+  untaken-branch mo_cpl_aerosol_microphys:1153: DO k = kend, 1, -1
+  untaken-branch mo_cpl_aerosol_microphys:1154: DO i = istart, iend
+  untaken-branch mo_cpl_aerosol_microphys:1156: kp1 = MIN(k+1,ke)
+  untaken-branch mo_cpl_aerosol_microphys:1161: IF (ignore_hydrophobic) THEN
+  untaken-branch mo_cpl_aerosol_microphys:1162: IF (ANY(j == [1,2,3,7,9,11])) THEN
+  untaken-branch mo_cpl_aerosol_microphys:1164: ncn_j = MAX(ncn_j,1.e-18_wp)
+  untaken-branch mo_cpl_aerosol_microphys:1165: CALL interpol_nccn_segalkhain_4D(ltab4D, r2(j), lsigs(j), ncn_j, MAX(w(i,k),wcb_min), qnc_j)
+  untaken-branch mo_cpl_aerosol_microphys:1170: ncn_j = MAX(ncn_j,1.e-18_wp)
+  untaken-branch mo_cpl_aerosol_microphys:1171: CALL interpol_nccn_segalkhain_4D(ltab4D, r2(j), lsigs(j), ncn_j, MAX(w(i,k),wcb_min), qnc_j)
+  untaken-branch mo_cpl_aerosol_microphys:1179: qnc = MAX(qnc, qnc_min*rho)
+  untaken-branch mo_cpl_aerosol_microphys:1182: qnc = MAX(qnc/rho, qnc_min)
+  untaken-branch mo_cpl_aerosol_microphys:1185: DO i = istart, iend
+  untaken-branch mo_cpl_aerosol_microphys:1186: cloud_num(i) = MAX(MAXVAL(qnc(i,:)), cloud_num_min)
+  untaken-branch mo_cpl_aerosol_microphys:1211: DO i = istart, iend
+  untaken-branch mo_cpl_aerosol_microphys:1214: cloud_num(i) = MAX(cloud_num(i), cloud_num_min)
+  untaken-branch mo_cpl_aerosol_microphys:1300: )
+  untaken-branch mo_cpl_aerosol_microphys:1310: z0(:) = MAX(ztrans, hhl(:,ke+1))
+  untaken-branch mo_cpl_aerosol_microphys:1311: nscale(:) = nscale(:) / (z0(:) - hhl(:,ke+1) + z1oe*(1.0_wp-EXP((z0(:)-zmax)/z1oe)))
+  untaken-branch mo_cpl_aerosol_microphys:1314: DO k=1, ke
+  untaken-branch mo_cpl_aerosol_microphys:1315: DO i=1,ie
+  untaken-branch mo_cpl_aerosol_microphys:1317: IF (z <= z0(i)) THEN
+  untaken-branch mo_cpl_aerosol_microphys:1420: )
+  untaken-branch mo_cpl_aerosol_microphys:1431: z0(:) = MAX(ztrans, hhl(:,ke+1))
+  untaken-branch mo_cpl_aerosol_microphys:1432: rho_air_0(:) = rho_air_msl * EXP(-z0(:)/z1oe_rho)
+  untaken-branch mo_cpl_aerosol_microphys:1434: z1oe_eff*(1.0_wp - EXP((z0(:)-zmax)/z1oe_eff)) ) )
+  untaken-branch mo_cpl_aerosol_microphys:1438: DO k=kstart, kend
+  untaken-branch mo_cpl_aerosol_microphys:1439: DO i=istart,iend
+  untaken-branch mo_cpl_aerosol_microphys:1441: IF (z <= z0(i)) THEN
+  untaken-branch mo_cpl_aerosol_microphys:1538: IF (z <= z0) THEN
+  untaken-branch mo_cpl_aerosol_microphys:1620: SUBROUTINE aerosol_prepare_inas_dust(istart, iend, kstart, kend, rho, ndusta, ndustb, ndustc, aod, &
+  untaken-branch mo_cpl_aerosol_microphys:1621: ndust, sdust, aod_crit)
+  untaken-branch mo_cpl_aerosol_microphys:1659: DO jk = kstart,kend
+  untaken-branch mo_cpl_aerosol_microphys:1660: DO jc = istart, iend
+  untaken-branch mo_cpl_aerosol_microphys:1661: IF ( aod(jc) > aod_crit ) THEN
+  untaken-branch mo_cpl_aerosol_microphys:1682: SUBROUTINE calc_cdnc_from_cloud_num(istart, iend, nlev, pres_sfc, pres, acdnc, cloud_num, kc_inv, eis, tune_sc
+  untaken-branch mo_cpl_aerosol_microphys:1710: DO jc = istart, iend
+  untaken-branch mo_cpl_aerosol_microphys:1711: IF (kc_inv(jc) < nlev .AND. pres(jc,kc_inv(jc))/pres_sfc(jc) > 0.925_wp .AND. eis(jc) > tune_sc_eis) THEN
+  untaken-branch mo_cpl_aerosol_microphys:1721: DO jk = 1,nlev
+  untaken-branch mo_cpl_aerosol_microphys:1722: DO jc = istart, iend
+  untaken-branch mo_cpl_aerosol_microphys:1723: wfac         = MAX(1._wp,MIN(8._wp,0.8_wp*pres_sfc(jc)/pres(jc,jk)))**2
+  untaken-branch mo_cpl_aerosol_microphys:1724: ncn_bg       = MIN(cloud_num(jc),50.e6_wp)
+  untaken-branch mo_cpl_aerosol_microphys:1725: wfac_stratus = MERGE(2._wp*eis(jc)/tune_sc_eis, 1._wp, pres(jc,jk) >= pinv(jc) )
+  untaken-branch mo_cpl_aerosol_microphys:1735: END MODULE mo_cpl_aerosol_microphys
+  never-executed mo_cpl_aerosol_microphys:90: SUBROUTINE init_cloud_num_cdnc (icpl_aero_gscp,icpl_aero_conv, ie, ke, istart, iend, kend,  &
+  never-executed mo_cpl_aerosol_microphys:91: w, qc, rho, hhl, cdnc, cloud_num, ncn, aer_ss, aer_so4, aer_org, aer_dust)
+  never-executed mo_cpl_aerosol_microphys:115: REAL(kind=wp), DIMENSION(ie,ke)  :: ncn_tegen
+  never-executed mo_cpl_aerosol_microphys:118: IF (icpl_aero_gscp == 1  .OR. ((icpl_aero_gscp == 0 ) .AND. icpl_aero_conv == 1) ) THEN
+  never-executed mo_cpl_aerosol_microphys:121: & hhl, aer_ss, aer_so4, aer_org, aer_dust, ncn_tegen)
+  never-executed mo_cpl_aerosol_microphys:123: CALL specccn_segalkhain_simple (ie, istart, iend, ncn_tegen(:,ke), cloud_num)
+  never-executed mo_cpl_aerosol_microphys:125: ELSE IF ( icpl_aero_gscp == 2) THEN
+  never-executed mo_cpl_aerosol_microphys:128: & w, qc, rho, hhl, cdnc, cloud_num)
+  never-executed mo_cpl_aerosol_microphys:130: ELSE IF (icpl_aero_gscp == 0 .AND. icpl_aero_conv == 0) THEN
+  never-executed mo_cpl_aerosol_microphys:132: CALL get_cloud_number(cloud_num_const)
+  never-executed mo_cpl_aerosol_microphys:133: cloud_num = cloud_num_const
+  never-executed mo_cpl_aerosol_microphys:137: END SUBROUTINE init_cloud_num_cdnc
+  never-executed mo_cpl_aerosol_microphys:144: SUBROUTINE update_cloud_num (ie, ke, istart, iend, kend, hhl, aer_ss, aer_so4, aer_org, aer_dust, cloud_num)
+  never-executed mo_cpl_aerosol_microphys:163: REAL(kind=wp), DIMENSION(ie,ke)  :: ncn_temp
+  never-executed mo_cpl_aerosol_microphys:168: & hhl, aer_ss, aer_so4, aer_org, aer_dust, ncn_temp)
+  never-executed mo_cpl_aerosol_microphys:170: CALL specccn_segalkhain_simple (ie, istart, iend, ncn_temp(:,ke), cloud_num)
+  never-executed mo_cpl_aerosol_microphys:173: END SUBROUTINE update_cloud_num
+  never-executed mo_cpl_aerosol_microphys:178: SUBROUTINE calc_cloud_num_cdnc (icpl_aero_gscp, ie, ke, istart, iend, kend, pres_sfc, pres, w, qc, rho,  &
+  never-executed mo_cpl_aerosol_microphys:179: hhl, kc_inv, eis, tune_sc_eis, cdnc, cloud_num, lacc, ncn, aer_ss, aer_so4, aer_org, aer_dust)
+  never-executed mo_cpl_aerosol_microphys:204: IF (icpl_aero_gscp == 1) THEN
+  never-executed mo_cpl_aerosol_microphys:206: CALL calc_cdnc_from_cloud_num(istart, iend, ke, pres_sfc, pres, cdnc, cloud_num , kc_inv, eis, tune_sc_eis, la
+  never-executed mo_cpl_aerosol_microphys:208: ELSE IF ( icpl_aero_gscp == 2) THEN
+  never-executed mo_cpl_aerosol_microphys:211: & w, qc, rho, hhl, cdnc, cloud_num)
+  never-executed mo_cpl_aerosol_microphys:215: END SUBROUTINE calc_cloud_num_cdnc
+  never-executed mo_cpl_aerosol_microphys:217: SUBROUTINE nccn_lookupcreate_segalkhain_4D ( ltab )
+  never-executed mo_cpl_aerosol_microphys:223: ltab%n1 = 3    ! for R2
+  never-executed mo_cpl_aerosol_microphys:224: ltab%n2 = 5    ! for log(sigma_s)
+  never-executed mo_cpl_aerosol_microphys:225: ltab%n3 = 8    ! for N_CN
+  never-executed mo_cpl_aerosol_microphys:226: ltab%n4 = 11   ! for w_cloudbase
+  never-executed mo_cpl_aerosol_microphys:228: ALLOCATE( ltab%x1(ltab%n1) )
+  never-executed mo_cpl_aerosol_microphys:229: ALLOCATE( ltab%x2(ltab%n2) )
+  never-executed mo_cpl_aerosol_microphys:230: ALLOCATE( ltab%x3(ltab%n3) )
+  never-executed mo_cpl_aerosol_microphys:231: ALLOCATE( ltab%x4(ltab%n4) )
+  never-executed mo_cpl_aerosol_microphys:232: ALLOCATE( ltab%ltable(ltab%n1,ltab%n2,ltab%n3,ltab%n4) )
+  never-executed mo_cpl_aerosol_microphys:234: ltab%x1 = (/  0.02_wp, 0.03_wp, 0.04_wp /)
+  never-executed mo_cpl_aerosol_microphys:235: ltab%x2 = (/  0.1_wp, 0.2_wp, 0.3_wp, 0.4_wp, 0.5_wp /)
+  never-executed mo_cpl_aerosol_microphys:237: 1.600E+09_wp, 3.200E+09_wp, 6.400E+09_wp /) )
+  never-executed mo_cpl_aerosol_microphys:239: 2.5_wp, 3.0_wp, 3.5_wp, 4.0_wp, 4.5_wp, 5.0_wp /)
+  never-executed mo_cpl_aerosol_microphys:241: ltab%dx1 = ltab%x1(2) - ltab%x1(1)
+  never-executed mo_cpl_aerosol_microphys:242: ltab%dx2 = ltab%x2(2) - ltab%x2(1)
+  never-executed mo_cpl_aerosol_microphys:243: ltab%dx3 = ltab%x3(2) - ltab%x3(1)
+  never-executed mo_cpl_aerosol_microphys:244: ltab%dx4 = ltab%x4(2) - ltab%x4(1)
+  never-executed mo_cpl_aerosol_microphys:246: ltab%odx1 = 1.0_wp / ltab%dx1
+  never-executed mo_cpl_aerosol_microphys:247: ltab%odx2 = 1.0_wp / ltab%dx2
+  never-executed mo_cpl_aerosol_microphys:248: ltab%odx3 = 1.0_wp / ltab%dx3
+  never-executed mo_cpl_aerosol_microphys:249: ltab%odx4 = 1.0_wp / ltab%dx4
+  never-executed mo_cpl_aerosol_microphys:255: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:257: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:259: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:261: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:263: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:267: 2.6370E+08_wp, 3.9750E+08_wp, 5.9919E+08_wp, 9.0322E+08_wp /)
+  never-executed mo_cpl_aerosol_microphys:269: 2.6450E+08_wp, 4.1840E+08_wp, 6.6185E+08_wp, 1.0469E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:271: 2.7200E+08_wp, 4.3850E+08_wp, 7.0692E+08_wp, 1.1396E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:273: 2.7190E+08_wp, 4.3350E+08_wp, 6.9114E+08_wp, 1.1019E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:275: 2.3650E+08_wp, 3.6440E+08_wp, 5.6147E+08_wp, 8.6511E+08_wp /)
+  never-executed mo_cpl_aerosol_microphys:279: 4.2310E+08_wp, 6.7250E+08_wp, 1.0182E+09_wp, 1.5416E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:281: 3.7650E+08_wp, 6.1570E+08_wp, 9.7560E+08_wp, 1.5459E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:283: 3.6210E+08_wp, 6.0530E+08_wp, 9.6480E+08_wp, 1.5378E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:285: 3.5060E+08_wp, 5.8440E+08_wp, 9.1430E+08_wp, 1.4304E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:287: 3.2060E+08_wp, 5.0130E+08_wp, 7.6040E+08_wp, 1.1534E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:291: 5.0363E+08_wp, 8.2593E+08_wp, 1.3044E+09_wp, 2.0190E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:293: 4.3330E+08_wp, 7.2427E+08_wp, 1.1768E+09_wp, 1.8780E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:295: 4.0770E+08_wp, 6.9217E+08_wp, 1.1307E+09_wp, 1.8105E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:297: 3.8983E+08_wp, 6.6070E+08_wp, 1.0666E+09_wp, 1.6660E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:299: 3.5803E+08_wp, 5.8013E+08_wp, 8.9917E+08_wp, 1.3466E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:303: 5.8417E+08_wp, 9.7937E+08_wp, 1.5906E+09_wp, 2.4963E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:305: 4.9010E+08_wp, 8.3283E+08_wp, 1.3780E+09_wp, 2.2101E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:307: 4.5330E+08_wp, 7.7903E+08_wp, 1.2967E+09_wp, 2.0831E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:309: 4.2907E+08_wp, 7.3700E+08_wp, 1.2190E+09_wp, 1.9016E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:311: 3.9547E+08_wp, 6.5897E+08_wp, 1.0379E+09_wp, 1.5398E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:315: 6.6470E+08_wp, 1.1328E+09_wp, 1.8768E+09_wp, 2.9737E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:317: 5.4690E+08_wp, 9.4140E+08_wp, 1.5792E+09_wp, 2.5422E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:319: 4.9890E+08_wp, 8.6590E+08_wp, 1.4626E+09_wp, 2.3558E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:321: 4.6830E+08_wp, 8.1330E+08_wp, 1.3713E+09_wp, 2.1372E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:323: 4.3290E+08_wp, 7.3780E+08_wp, 1.1767E+09_wp, 1.7330E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:327: 6.8938E+08_wp, 1.1969E+09_wp, 2.0185E+09_wp, 3.2555E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:329: 5.6896E+08_wp, 9.9368E+08_wp, 1.6830E+09_wp, 2.7451E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:331: 5.2046E+08_wp, 9.0842E+08_wp, 1.5479E+09_wp, 2.5260E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:333: 4.8708E+08_wp, 8.5070E+08_wp, 1.4453E+09_wp, 2.2918E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:335: 4.5052E+08_wp, 7.8246E+08_wp, 1.2516E+09_wp, 1.8753E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:339: 7.1406E+08_wp, 1.2609E+09_wp, 2.1601E+09_wp, 3.5372E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:341: 5.9102E+08_wp, 1.0460E+09_wp, 1.7867E+09_wp, 2.9481E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:343: 5.4202E+08_wp, 9.5094E+08_wp, 1.6332E+09_wp, 2.6962E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:345: 5.0586E+08_wp, 8.8810E+08_wp, 1.5192E+09_wp, 2.4464E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:347: 4.6814E+08_wp, 8.2712E+08_wp, 1.3265E+09_wp, 2.0176E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:351: 7.3874E+08_wp, 1.3250E+09_wp, 2.3018E+09_wp, 3.8190E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:353: 6.1308E+08_wp, 1.0982E+09_wp, 1.8905E+09_wp, 3.1510E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:355: 5.6358E+08_wp, 9.9346E+08_wp, 1.7184E+09_wp, 2.8665E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:357: 5.2464E+08_wp, 9.2550E+08_wp, 1.5932E+09_wp, 2.6009E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:359: 4.8576E+08_wp, 8.7178E+08_wp, 1.4013E+09_wp, 2.1600E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:363: 7.6342E+08_wp, 1.3890E+09_wp, 2.4434E+09_wp, 4.1007E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:365: 6.3514E+08_wp, 1.1505E+09_wp, 1.9942E+09_wp, 3.3540E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:367: 5.8514E+08_wp, 1.0360E+09_wp, 1.8037E+09_wp, 3.0367E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:369: 5.4342E+08_wp, 9.6290E+08_wp, 1.6671E+09_wp, 2.7555E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:371: 5.0338E+08_wp, 9.1644E+08_wp, 1.4762E+09_wp, 2.3023E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:375: 7.8810E+08_wp, 1.4531E+09_wp, 2.5851E+09_wp, 4.3825E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:377: 6.5720E+08_wp, 1.2028E+09_wp, 2.0980E+09_wp, 3.5569E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:379: 6.0670E+08_wp, 1.0785E+09_wp, 1.8890E+09_wp, 3.2069E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:381: 5.6220E+08_wp, 1.0003E+09_wp, 1.7411E+09_wp, 2.9101E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:383: 5.2100E+08_wp, 9.6110E+08_wp, 1.5511E+09_wp, 2.4446E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:387: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:389: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:391: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:393: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:395: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:399: 5.6230E+08_wp, 8.3550E+08_wp, 1.2414E+09_wp, 1.8446E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:401: 4.2270E+08_wp, 6.7780E+08_wp, 1.0869E+09_wp, 1.7428E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:403: 3.7990E+08_wp, 6.0650E+08_wp, 9.6826E+08_wp, 1.5458E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:405: 3.4050E+08_wp, 5.4940E+08_wp, 8.8646E+08_wp, 1.4303E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:407: 2.5180E+08_wp, 4.6600E+08_wp, 8.6241E+08_wp, 1.5960E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:411: 6.8660E+08_wp, 1.1864E+09_wp, 1.8922E+09_wp, 3.0179E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:413: 5.5070E+08_wp, 9.3160E+08_wp, 1.4766E+09_wp, 2.3404E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:415: 4.8560E+08_wp, 8.1120E+08_wp, 1.2717E+09_wp, 1.9936E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:417: 4.3670E+08_wp, 7.0870E+08_wp, 1.1177E+09_wp, 1.7627E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:419: 3.2990E+08_wp, 5.1190E+08_wp, 9.3340E+08_wp, 1.7020E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:423: 7.2320E+08_wp, 1.2989E+09_wp, 2.1886E+09_wp, 3.5484E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:425: 5.9990E+08_wp, 1.0424E+09_wp, 1.7187E+09_wp, 2.7282E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:427: 5.3003E+08_wp, 9.0920E+08_wp, 1.4751E+09_wp, 2.3060E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:429: 4.7763E+08_wp, 7.9970E+08_wp, 1.2823E+09_wp, 1.9937E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:431: 3.7770E+08_wp, 5.9897E+08_wp, 1.0116E+09_wp, 1.7796E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:435: 7.5980E+08_wp, 1.4115E+09_wp, 2.4850E+09_wp, 4.0788E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:437: 6.4910E+08_wp, 1.1533E+09_wp, 1.9607E+09_wp, 3.1159E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:439: 5.7447E+08_wp, 1.0072E+09_wp, 1.6784E+09_wp, 2.6185E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:441: 5.1857E+08_wp, 8.9070E+08_wp, 1.4470E+09_wp, 2.2246E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:443: 4.2550E+08_wp, 6.8603E+08_wp, 1.0897E+09_wp, 1.8573E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:447: 7.9640E+08_wp, 1.5240E+09_wp, 2.7814E+09_wp, 4.6093E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:449: 6.9830E+08_wp, 1.2641E+09_wp, 2.2028E+09_wp, 3.5036E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:451: 6.1890E+08_wp, 1.1052E+09_wp, 1.8818E+09_wp, 2.9309E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:453: 5.5950E+08_wp, 9.8170E+08_wp, 1.6116E+09_wp, 2.4556E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:455: 4.7330E+08_wp, 7.7310E+08_wp, 1.1679E+09_wp, 1.9350E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:459: 7.9712E+08_wp, 1.5392E+09_wp, 2.8548E+09_wp, 4.8450E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:461: 7.1404E+08_wp, 1.3040E+09_wp, 2.2988E+09_wp, 3.7395E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:463: 6.3686E+08_wp, 1.1444E+09_wp, 1.9723E+09_wp, 3.1351E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:465: 5.7716E+08_wp, 1.0200E+09_wp, 1.6992E+09_wp, 2.6276E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:467: 4.9254E+08_wp, 8.1618E+08_wp, 1.2574E+09_wp, 2.0341E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:471: 7.9784E+08_wp, 1.5544E+09_wp, 2.9281E+09_wp, 5.0807E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:473: 7.2978E+08_wp, 1.3440E+09_wp, 2.3947E+09_wp, 3.9754E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:475: 6.5482E+08_wp, 1.1836E+09_wp, 2.0628E+09_wp, 3.3393E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:477: 5.9482E+08_wp, 1.0582E+09_wp, 1.7868E+09_wp, 2.7996E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:479: 5.1178E+08_wp, 8.5926E+08_wp, 1.3470E+09_wp, 2.1331E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:483: 7.9856E+08_wp, 1.5696E+09_wp, 3.0015E+09_wp, 5.3165E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:485: 7.4552E+08_wp, 1.3839E+09_wp, 2.4907E+09_wp, 4.2112E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:487: 6.7278E+08_wp, 1.2229E+09_wp, 2.1533E+09_wp, 3.5434E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:489: 6.1248E+08_wp, 1.0965E+09_wp, 1.8745E+09_wp, 2.9716E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:491: 5.3102E+08_wp, 9.0234E+08_wp, 1.4365E+09_wp, 2.2322E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:495: 7.9928E+08_wp, 1.5848E+09_wp, 3.0748E+09_wp, 5.5522E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:497: 7.6126E+08_wp, 1.4239E+09_wp, 2.5866E+09_wp, 4.4471E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:499: 6.9074E+08_wp, 1.2621E+09_wp, 2.2438E+09_wp, 3.7476E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:501: 6.3014E+08_wp, 1.1347E+09_wp, 1.9621E+09_wp, 3.1436E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:503: 5.5026E+08_wp, 9.4542E+08_wp, 1.5261E+09_wp, 2.3312E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:507: 8.0000E+08_wp, 1.6000E+09_wp, 3.1482E+09_wp, 5.7879E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:509: 7.7700E+08_wp, 1.4638E+09_wp, 2.6826E+09_wp, 4.6830E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:511: 7.0870E+08_wp, 1.3013E+09_wp, 2.3343E+09_wp, 3.9518E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:513: 6.4780E+08_wp, 1.1730E+09_wp, 2.0497E+09_wp, 3.3156E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:515: 5.6950E+08_wp, 9.8850E+08_wp, 1.6156E+09_wp, 2.4303E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:519: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:521: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:523: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:525: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:527: 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp, 0.0000E+00_wp /)
+  never-executed mo_cpl_aerosol_microphys:531: 6.7730E+08_wp, 1.1389E+09_wp, 1.9151E+09_wp, 3.2203E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:533: 5.2920E+08_wp, 8.6240E+08_wp, 1.4054E+09_wp, 2.2903E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:535: 4.4800E+08_wp, 7.4070E+08_wp, 1.2246E+09_wp, 2.0247E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:537: 3.8210E+08_wp, 6.5760E+08_wp, 1.1317E+09_wp, 1.9477E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:539: 3.0190E+08_wp, 6.0380E+08_wp, 1.2076E+09_wp, 2.4152E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:543: 7.7370E+08_wp, 1.4208E+09_wp, 2.4118E+09_wp, 4.0940E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:545: 6.4950E+08_wp, 1.1179E+09_wp, 1.8052E+09_wp, 2.9151E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:547: 5.5900E+08_wp, 9.3280E+08_wp, 1.5016E+09_wp, 2.4172E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:549: 4.8190E+08_wp, 7.7900E+08_wp, 1.3219E+09_wp, 2.2432E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:551: 3.1910E+08_wp, 6.0380E+08_wp, 1.2076E+09_wp, 2.4152E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:555: 7.8247E+08_wp, 1.4797E+09_wp, 2.6319E+09_wp, 4.5273E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:557: 6.8647E+08_wp, 1.2193E+09_wp, 2.0426E+09_wp, 3.2976E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:559: 6.0067E+08_wp, 1.0346E+09_wp, 1.6968E+09_wp, 2.7072E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:561: 5.2500E+08_wp, 8.7477E+08_wp, 1.4524E+09_wp, 2.4222E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:563: 3.6447E+08_wp, 6.3660E+08_wp, 1.2153E+09_wp, 2.4280E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:567: 7.9123E+08_wp, 1.5386E+09_wp, 2.8521E+09_wp, 4.9606E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:569: 7.2343E+08_wp, 1.3207E+09_wp, 2.2800E+09_wp, 3.6802E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:571: 6.4233E+08_wp, 1.1365E+09_wp, 1.8921E+09_wp, 2.9971E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:573: 5.6810E+08_wp, 9.7053E+08_wp, 1.5829E+09_wp, 2.6013E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:575: 4.0983E+08_wp, 6.6940E+08_wp, 1.2230E+09_wp, 2.4409E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:579: 8.0000E+08_wp, 1.5975E+09_wp, 3.0722E+09_wp, 5.3939E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:581: 7.6040E+08_wp, 1.4221E+09_wp, 2.5174E+09_wp, 4.0628E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:583: 6.8400E+08_wp, 1.2383E+09_wp, 2.0873E+09_wp, 3.2871E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:585: 6.1120E+08_wp, 1.0663E+09_wp, 1.7134E+09_wp, 2.7803E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:587: 4.5520E+08_wp, 7.0220E+08_wp, 1.2307E+09_wp, 2.4537E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:591: 8.0000E+08_wp, 1.5980E+09_wp, 3.0978E+09_wp, 5.5639E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:593: 7.6832E+08_wp, 1.4492E+09_wp, 2.6020E+09_wp, 4.2923E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:595: 6.9830E+08_wp, 1.2735E+09_wp, 2.1829E+09_wp, 3.4873E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:597: 6.2754E+08_wp, 1.1054E+09_wp, 1.8084E+09_wp, 2.9165E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:599: 4.7650E+08_wp, 7.5254E+08_wp, 1.2833E+09_wp, 2.4559E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:603: 8.0000E+08_wp, 1.5985E+09_wp, 3.1233E+09_wp, 5.7339E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:605: 7.7624E+08_wp, 1.4762E+09_wp, 2.6866E+09_wp, 4.5217E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:607: 7.1260E+08_wp, 1.3088E+09_wp, 2.2785E+09_wp, 3.6875E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:609: 6.4388E+08_wp, 1.1446E+09_wp, 1.9034E+09_wp, 3.0527E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:611: 4.9780E+08_wp, 8.0288E+08_wp, 1.3360E+09_wp, 2.4581E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:615: 8.0000E+08_wp, 1.5990E+09_wp, 3.1489E+09_wp, 5.9039E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:617: 7.8416E+08_wp, 1.5033E+09_wp, 2.7712E+09_wp, 4.7512E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:619: 7.2690E+08_wp, 1.3440E+09_wp, 2.3741E+09_wp, 3.8877E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:621: 6.6022E+08_wp, 1.1837E+09_wp, 1.9983E+09_wp, 3.1888E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:623: 5.1910E+08_wp, 8.5322E+08_wp, 1.3886E+09_wp, 2.4603E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:627: 8.0000E+08_wp, 1.5995E+09_wp, 3.1744E+09_wp, 6.0739E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:629: 7.9208E+08_wp, 1.5303E+09_wp, 2.8558E+09_wp, 4.9806E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:631: 7.4120E+08_wp, 1.3793E+09_wp, 2.4697E+09_wp, 4.0879E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:633: 6.7656E+08_wp, 1.2229E+09_wp, 2.0933E+09_wp, 3.3250E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:635: 5.4040E+08_wp, 9.0356E+08_wp, 1.4413E+09_wp, 2.4625E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:639: 8.0000E+08_wp, 1.6000E+09_wp, 3.2000E+09_wp, 6.2439E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:641: 8.0000E+08_wp, 1.5574E+09_wp, 2.9404E+09_wp, 5.2101E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:643: 7.5550E+08_wp, 1.4145E+09_wp, 2.5653E+09_wp, 4.2881E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:645: 6.9290E+08_wp, 1.2620E+09_wp, 2.1883E+09_wp, 3.4612E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:647: 5.6170E+08_wp, 9.5390E+08_wp, 1.4939E+09_wp, 2.4647E+09_wp /)
+  never-executed mo_cpl_aerosol_microphys:649: END SUBROUTINE nccn_lookupcreate_segalkhain_4D
+  never-executed mo_cpl_aerosol_microphys:653: SUBROUTINE nccn_lookupcreate_segalkhain_2D ( ltab4D, lsigs, r2, ltab2D )
+  never-executed mo_cpl_aerosol_microphys:666: ltab2D%n1 = ltab4D%n3    ! for log(ncn)
+  never-executed mo_cpl_aerosol_microphys:667: ltab2D%n2 = ltab4D%n4    ! for wcb
+  never-executed mo_cpl_aerosol_microphys:670: ALLOCATE( ltab2D%x1(ltab2D%n1) )
+  never-executed mo_cpl_aerosol_microphys:671: ALLOCATE( ltab2D%x2(ltab2D%n2) )
+  never-executed mo_cpl_aerosol_microphys:672: ALLOCATE( ltab2D%ltable(ltab2D%n1,ltab2D%n2) )
+  never-executed mo_cpl_aerosol_microphys:678: ltab2D%x1 = ltab4D%x3
+  never-executed mo_cpl_aerosol_microphys:679: ltab2D%x2 = ltab4D%x4
+  never-executed mo_cpl_aerosol_microphys:681: ltab2D%dx1 = ltab4D%dx3
+  never-executed mo_cpl_aerosol_microphys:682: ltab2D%dx2 = ltab4D%dx4
+  never-executed mo_cpl_aerosol_microphys:684: ltab2D%odx1 = ltab4D%odx3
+  never-executed mo_cpl_aerosol_microphys:685: ltab2D%odx2 = ltab4D%odx4
+  never-executed mo_cpl_aerosol_microphys:688: DO j=1, ltab2D%n2
+  never-executed mo_cpl_aerosol_microphys:689: DO i=1, ltab2D%n1
+  never-executed mo_cpl_aerosol_microphys:691: CALL interpol_nccn_segalkhain_4D(ltab4D, r2, lsigs, EXP(ltab2D%x1(i)), ltab2D%x2(j), ltab2D%ltable(i,j))
+  never-executed mo_cpl_aerosol_microphys:697: END SUBROUTINE nccn_lookupcreate_segalkhain_2D
+  never-executed mo_cpl_aerosol_microphys:701: SUBROUTINE lookupcreate_segalkhain
+  never-executed mo_cpl_aerosol_microphys:704: CALL nccn_lookupcreate_segalkhain_4D ( ltab4D )
+  never-executed mo_cpl_aerosol_microphys:705: IF (r2_lsigs_are_fixed) CALL nccn_lookupcreate_segalkhain_2D ( ltab4D, lsigs_fix, r2_fix, ltab2D )
+  never-executed mo_cpl_aerosol_microphys:707: END SUBROUTINE lookupcreate_segalkhain
+  never-executed mo_cpl_aerosol_microphys:711: SUBROUTINE interpol_nccn_segalkhain_4D(ltab, r2, lsigs, ncn, wcb, nccn)
+  never-executed mo_cpl_aerosol_microphys:739: r2_loc    = MIN(MAX(r2,     ltab%x1(1)), ltab%x1(ltab%n1))
+  never-executed mo_cpl_aerosol_microphys:740: iu = MIN(FLOOR((r2_loc -    ltab%x1(1)) * ltab%odx1 ) + 1, ltab%n1-1)
+  never-executed mo_cpl_aerosol_microphys:742: lsigs_loc = MIN(MAX(lsigs,  ltab%x2(1)), ltab%x2(ltab%n2))
+  never-executed mo_cpl_aerosol_microphys:743: ju = MIN(FLOOR((lsigs_loc - ltab%x2(1)) * ltab%odx2 ) + 1, ltab%n2-1)
+  never-executed mo_cpl_aerosol_microphys:745: lncn_loc   = MAX(LOG(ncn),   0.0_wp)
+  never-executed mo_cpl_aerosol_microphys:747: ku = MAX(MIN(FLOOR((lncn_loc -   ltab%x3(1)) * ltab%odx3 ) + 1, ltab%n3-1), 1)
+  never-executed mo_cpl_aerosol_microphys:749: wcb_loc   = MAX(wcb,    ltab%x4(1))
+  never-executed mo_cpl_aerosol_microphys:750: lu = MIN(FLOOR((wcb_loc -   ltab%x4(1)) * ltab%odx4 ) + 1, ltab%n4-1)
+  never-executed mo_cpl_aerosol_microphys:752: hilf1 = MAX(ltab%ltable( iu:iu+1, ju:ju+1, ku:ku+1, lu:lu+1), eps)
+  never-executed mo_cpl_aerosol_microphys:754: hilf2 = EXP( LOG(hilf1(:,:,1,:)) + LOG(hilf1(:,:,2,:)/hilf1(:,:,1,:)) * ltab%odx3 * ( lncn_loc-ltab%x3(ku)) )
+  never-executed mo_cpl_aerosol_microphys:755: hilf3 = hilf2(1,:,:)   + (hilf2(2,:,:)   - hilf2(1,:,:)  ) * ltab%odx1 * ( r2_loc    - ltab%x1(iu) )
+  never-executed mo_cpl_aerosol_microphys:756: hilf4 = hilf3(1,:)     + (hilf3(2,:)     - hilf3(1,:)    ) * ltab%odx2 * ( lsigs_loc - ltab%x2(ju) )
+  never-executed mo_cpl_aerosol_microphys:757: nccn  = hilf4(1)       + (hilf4(2)       - hilf4(1)      ) * ltab%odx4 * ( wcb_loc   - ltab%x4(lu) )
+  never-executed mo_cpl_aerosol_microphys:761: nccn = MIN(nccn, ncn)
+  never-executed mo_cpl_aerosol_microphys:763: IF (nccn < 2.0*eps) nccn = 0.0
+  never-executed mo_cpl_aerosol_microphys:765: END SUBROUTINE interpol_nccn_segalkhain_4D
+  never-executed mo_cpl_aerosol_microphys:769: SUBROUTINE interpol_nccn_segalkhain_2D(ltab, ncn, wcb, nccn)
+  never-executed mo_cpl_aerosol_microphys:795: lncn_loc   = MAX(LOG(ncn),   0.0_wp)
+  never-executed mo_cpl_aerosol_microphys:796: ku = MAX(MIN(FLOOR((lncn_loc -   ltab%x1(1)) * ltab%odx1 ) + 1, ltab%n1-1), 1)
+  never-executed mo_cpl_aerosol_microphys:798: wcb_loc   = MAX(wcb,    ltab%x2(1))
+  never-executed mo_cpl_aerosol_microphys:799: lu = MIN(FLOOR((wcb_loc -   ltab%x2(1)) * ltab%odx2 ) + 1, ltab%n2-1)
+  never-executed mo_cpl_aerosol_microphys:801: hilf1 = MAX(ltab%ltable( ku:ku+1, lu:lu+1), eps)
+  never-executed mo_cpl_aerosol_microphys:802: hilf2 = EXP( LOG(hilf1(1,:)) + LOG(hilf1(2,:)/hilf1(1,:)) * ltab%odx1 * ( lncn_loc-ltab%x1(ku)) )
+  never-executed mo_cpl_aerosol_microphys:803: nccn  = hilf2(1)             + (hilf2(2) - hilf2(1)     ) * ltab%odx2 * ( wcb_loc -ltab%x2(lu))
+  never-executed mo_cpl_aerosol_microphys:807: nccn = MIN(nccn, ncn)
+  never-executed mo_cpl_aerosol_microphys:809: IF (nccn < 2.0_wp*eps) nccn = 0.0_wp
+  never-executed mo_cpl_aerosol_microphys:811: END SUBROUTINE interpol_nccn_segalkhain_2D
+  never-executed mo_cpl_aerosol_microphys:816: SUBROUTINE specccn_segalkhain ( ie, ke, istart, iend, kstart, kend, ncn, w, qc, rho, hhl, cloud_num, r2, lsigs
+  never-executed mo_cpl_aerosol_microphys:841: INTEGER(kind=i4) :: i, k, kp1, kcb(ie,ke)
+  never-executed mo_cpl_aerosol_microphys:842: REAL(kind=wp)       :: wcb(ie,ke), zcb(ie,ke), z(ie,ke), cloud_num_min_loc
+  never-executed mo_cpl_aerosol_microphys:855: wcb = 0.0_wp
+  never-executed mo_cpl_aerosol_microphys:856: zcb = 0.0_wp
+  never-executed mo_cpl_aerosol_microphys:857: kcb = 0
+  never-executed mo_cpl_aerosol_microphys:858: cloud_num = 0.0_wp
+  never-executed mo_cpl_aerosol_microphys:859: z = 0.5_wp * (hhl(:,2:ke+1) + hhl(:,1:ke))
+  never-executed mo_cpl_aerosol_microphys:916: DO k = kend, kstart, -1
+  never-executed mo_cpl_aerosol_microphys:917: DO i = istart, iend
+  never-executed mo_cpl_aerosol_microphys:919: kp1 = MIN(k+1,ke)
+  never-executed mo_cpl_aerosol_microphys:920: cloud_num_min_loc = cloud_num_min * rho(i,k)
+  never-executed mo_cpl_aerosol_microphys:922: IF (w(i,kp1) >= wcb_min .AND. qc(i,k) >= eps .AND. (k == ke .OR. qc(i,kp1) < eps ) ) THEN
+  never-executed mo_cpl_aerosol_microphys:924: wcb(i,k) = w(i,kp1)
+  never-executed mo_cpl_aerosol_microphys:925: zcb(i,k) = hhl(i,k+1)
+  never-executed mo_cpl_aerosol_microphys:926: kcb(i,k) = k
+  never-executed mo_cpl_aerosol_microphys:927: CALL interpol_nccn_segalkhain_2D(ltab2D, ncn(i,k), wcb(i,k), cloud_num(i,k))
+  never-executed mo_cpl_aerosol_microphys:928: cloud_num(i,k) = cloud_num(i,k) * height_profile_simple(zcb(i,k),z(i,k))
+  never-executed mo_cpl_aerosol_microphys:929: cloud_num(i,k) = MAX(cloud_num(i,k), cloud_num_min_loc)
+  never-executed mo_cpl_aerosol_microphys:930: ELSE IF (qc(i,k) >= eps .AND. k < ke .AND. kcb(i,kp1) > 0 .AND. wcb(i,kp1) >= wcb_min) THEN
+  never-executed mo_cpl_aerosol_microphys:932: wcb(i,k) = wcb(i,kp1)
+  never-executed mo_cpl_aerosol_microphys:933: zcb(i,k) = zcb(i,kp1)
+  never-executed mo_cpl_aerosol_microphys:934: kcb(i,k) = kcb(i,kp1)
+  never-executed mo_cpl_aerosol_microphys:935: IF (lincloud .AND. w(i,kp1) > wcb(i,k)) THEN
+  never-executed mo_cpl_aerosol_microphys:952: cloud_num(i,k) = cloud_num(i,kp1) * height_profile_simple(z(i,kp1),z(i,k))
+  never-executed mo_cpl_aerosol_microphys:954: cloud_num(i,k) = MAX(cloud_num(i,k), cloud_num_min_loc)
+  never-executed mo_cpl_aerosol_microphys:955: ELSE IF (qc(i,k) >= eps) THEN
+  never-executed mo_cpl_aerosol_microphys:957: CALL interpol_nccn_segalkhain_2D(ltab2D, ncn(i,k), MAX(w(i,k),wcb_min), cloud_num(i,k))
+  never-executed mo_cpl_aerosol_microphys:958: cloud_num(i,k) = MAX(cloud_num(i,k), cloud_num_min_loc)
+  never-executed mo_cpl_aerosol_microphys:1022: cloud_num = MAX(cloud_num/rho, cloud_num_min)
+  never-executed mo_cpl_aerosol_microphys:1028: FUNCTION height_profile_simple (z1, z2) RESULT (f)
+  never-executed mo_cpl_aerosol_microphys:1032: f = MIN(EXP((z1-z2)/z1oe0), 1.0_wp)
+  never-executed mo_cpl_aerosol_microphys:1033: END FUNCTION height_profile_simple
+  never-executed mo_cpl_aerosol_microphys:1059: SUBROUTINE specccn_segalkhain_cams ( ie, ke, istart, iend, kend, ncn, w, qc, rho, hhl, qnc, cloud_num)
+  never-executed mo_cpl_aerosol_microphys:1097: sulfrac(1)  = 1.0   ! sea salt [0.03, 0.5]
+  never-executed mo_cpl_aerosol_microphys:1098: sulfrac(2)  = 1.0   ! sea salt [0.5, 5]
+  never-executed mo_cpl_aerosol_microphys:1099: sulfrac(3)  = 1.0   ! sea salt [5, 20]
+  never-executed mo_cpl_aerosol_microphys:1100: sulfrac(4)  = 0.1   ! Dust [0.03,0.55]
+  never-executed mo_cpl_aerosol_microphys:1101: sulfrac(5)  = 0.1   ! Dust [0.55,0.9]
+  never-executed mo_cpl_aerosol_microphys:1102: sulfrac(6)  = 0.1   ! Dust [0.9,20]
+  never-executed mo_cpl_aerosol_microphys:1103: sulfrac(7)  = 0.59  ! OM Hydrophilic WASO/(WASO+INSO+SOOT)
+  never-executed mo_cpl_aerosol_microphys:1104: sulfrac(8)  = 0.1   ! OM Hydrophobic
+  never-executed mo_cpl_aerosol_microphys:1105: sulfrac(9)  = 1.0   ! BC Hydrophilic [0.005,5]
+  never-executed mo_cpl_aerosol_microphys:1106: sulfrac(10) = 0.1   ! BC Hydrophobic  [0.005,5]
+  never-executed mo_cpl_aerosol_microphys:1107: sulfrac(11) = 1.0   ! Sulfate  [0.005,20]
+  never-executed mo_cpl_aerosol_microphys:1111: aermpm(1)   = 8.46885913E-17   ! sea salt [0.03, 0.5]
+  never-executed mo_cpl_aerosol_microphys:1112: aermpm(2)   = 2.99782274E-14   ! sea salt [0.5, 5]
+  never-executed mo_cpl_aerosol_microphys:1113: aermpm(3)   = 2.47884339E-12   ! sea salt [5, 20]
+  never-executed mo_cpl_aerosol_microphys:1114: aermpm(4)   = 5.25552182E-17   ! Dust [0.03,0.55]
+  never-executed mo_cpl_aerosol_microphys:1115: aermpm(5)   = 3.92434438E-15   ! Dust [0.55,0.9]
+  never-executed mo_cpl_aerosol_microphys:1116: aermpm(6)   = 8.59195030E-14   ! Dust [0.9,20]
+  never-executed mo_cpl_aerosol_microphys:1117: aermpm(7)   = 1.07269582E-17   ! OM Hydrophilic
+  never-executed mo_cpl_aerosol_microphys:1118: aermpm(8)   = 1.07269582E-17   ! OM Hydrophobic
+  never-executed mo_cpl_aerosol_microphys:1119: aermpm(9)   = 3.35E-18         ! BC Hydrophilic [0.005,5] originally 6.69580300E-20
+  never-executed mo_cpl_aerosol_microphys:1120: aermpm(10)  = 3.35E-18         ! BC Hydrophobic [0.005,5] originally 6.69580300E-20
+  never-executed mo_cpl_aerosol_microphys:1121: aermpm(11)  = 2.87254232E-18   ! Sulfate  [0.005,20]
+  never-executed mo_cpl_aerosol_microphys:1126: r2(1)   = 0.1992
+  never-executed mo_cpl_aerosol_microphys:1127: r2(2)   = 0.1992
+  never-executed mo_cpl_aerosol_microphys:1128: r2(3)   = 0.1992
+  never-executed mo_cpl_aerosol_microphys:1129: r2(4)   = 0.29
+  never-executed mo_cpl_aerosol_microphys:1130: r2(5)   = 0.29
+  never-executed mo_cpl_aerosol_microphys:1131: r2(6)   = 0.29
+  never-executed mo_cpl_aerosol_microphys:1132: r2(7)   = 0.0212
+  never-executed mo_cpl_aerosol_microphys:1133: r2(8)   = 0.471
+  never-executed mo_cpl_aerosol_microphys:1134: r2(9)   = 0.0118
+  never-executed mo_cpl_aerosol_microphys:1135: r2(10)  = 0.0118
+  never-executed mo_cpl_aerosol_microphys:1136: r2(11)  = 0.0355
+  never-executed mo_cpl_aerosol_microphys:1138: lsigs(1) = LOG10(1.9)
+  never-executed mo_cpl_aerosol_microphys:1139: lsigs(2) = LOG10(1.9)
+  never-executed mo_cpl_aerosol_microphys:1140: lsigs(3) = LOG10(1.9)
+  never-executed mo_cpl_aerosol_microphys:1141: lsigs(4) = LOG10(2.0)
+  never-executed mo_cpl_aerosol_microphys:1142: lsigs(5) = LOG10(2.0)
+  never-executed mo_cpl_aerosol_microphys:1143: lsigs(6) = LOG10(2.0)
+  never-executed mo_cpl_aerosol_microphys:1144: lsigs(7) = LOG10(2.24)
+  never-executed mo_cpl_aerosol_microphys:1145: lsigs(8) = LOG10(2.51)
+  never-executed mo_cpl_aerosol_microphys:1146: lsigs(9) = LOG10(2.0)
+  never-executed mo_cpl_aerosol_microphys:1147: lsigs(10)= LOG10(2.0)
+  never-executed mo_cpl_aerosol_microphys:1148: lsigs(11)= LOG10(2.0)
+  never-executed mo_cpl_aerosol_microphys:1150: qnc = 0.0_wp
+  never-executed mo_cpl_aerosol_microphys:1152: DO j = 1, n_camsaermr ! loop over CAMS aerosols
+  never-executed mo_cpl_aerosol_microphys:1153: DO k = kend, 1, -1
+  never-executed mo_cpl_aerosol_microphys:1154: DO i = istart, iend
+  never-executed mo_cpl_aerosol_microphys:1156: kp1 = MIN(k+1,ke)
+  never-executed mo_cpl_aerosol_microphys:1161: IF (ignore_hydrophobic) THEN
+  never-executed mo_cpl_aerosol_microphys:1162: IF (ANY(j == [1,2,3,7,9,11])) THEN
+  never-executed mo_cpl_aerosol_microphys:1163: ncn_j = ncn(i,k,j) * sulfrac(j)*rho(i,k)/aermpm(j)
+  never-executed mo_cpl_aerosol_microphys:1164: ncn_j = MAX(ncn_j,1.e-18_wp)
+  never-executed mo_cpl_aerosol_microphys:1165: CALL interpol_nccn_segalkhain_4D(ltab4D, r2(j), lsigs(j), ncn_j, MAX(w(i,k),wcb_min), qnc_j)
+  never-executed mo_cpl_aerosol_microphys:1166: qnc(i,k) = qnc(i,k) + qnc_j
+  never-executed mo_cpl_aerosol_microphys:1169: ncn_j = ncn(i,k,j) * sulfrac(j)*rho(i,k)/aermpm(j)
+  never-executed mo_cpl_aerosol_microphys:1170: ncn_j = MAX(ncn_j,1.e-18_wp)
+  never-executed mo_cpl_aerosol_microphys:1171: CALL interpol_nccn_segalkhain_4D(ltab4D, r2(j), lsigs(j), ncn_j, MAX(w(i,k),wcb_min), qnc_j)
+  never-executed mo_cpl_aerosol_microphys:1172: qnc(i,k) = qnc(i,k) + qnc_j
+  never-executed mo_cpl_aerosol_microphys:1179: qnc = MAX(qnc, qnc_min*rho)
+  never-executed mo_cpl_aerosol_microphys:1182: qnc = MAX(qnc/rho, qnc_min)
+  never-executed mo_cpl_aerosol_microphys:1185: DO i = istart, iend
+  never-executed mo_cpl_aerosol_microphys:1186: cloud_num(i) = MAX(MAXVAL(qnc(i,:)), cloud_num_min)
+  never-executed mo_cpl_aerosol_microphys:1189: END SUBROUTINE specccn_segalkhain_cams
+  never-executed mo_cpl_aerosol_microphys:1191: SUBROUTINE specccn_segalkhain_simple (ie, istart, iend, ncn, cloud_num)
+  never-executed mo_cpl_aerosol_microphys:1211: DO i = istart, iend
+  never-executed mo_cpl_aerosol_microphys:1213: CALL interpol_nccn_segalkhain_2D(ltab2D, ncn(i), wcb, cloud_num(i))
+  never-executed mo_cpl_aerosol_microphys:1214: cloud_num(i) = MAX(cloud_num(i), cloud_num_min)
+  never-executed mo_cpl_aerosol_microphys:1218: END SUBROUTINE specccn_segalkhain_simple
+  never-executed mo_cpl_aerosol_microphys:1224: SUBROUTINE ncn_from_tau_aerosol ( ie, ke, hhl, aer_ss, aer_so4, aer_org, aer_dust, &
+  never-executed mo_cpl_aerosol_microphys:1225: ncn )
+  never-executed mo_cpl_aerosol_microphys:1246: REAL(kind=wp)       :: z, z0(ie), nscale(ie)
+  never-executed mo_cpl_aerosol_microphys:1300: )
+  never-executed mo_cpl_aerosol_microphys:1310: z0(:) = MAX(ztrans, hhl(:,ke+1))
+  never-executed mo_cpl_aerosol_microphys:1311: nscale(:) = nscale(:) / (z0(:) - hhl(:,ke+1) + z1oe*(1.0_wp-EXP((z0(:)-zmax)/z1oe)))
+  never-executed mo_cpl_aerosol_microphys:1314: DO k=1, ke
+  never-executed mo_cpl_aerosol_microphys:1315: DO i=1,ie
+  never-executed mo_cpl_aerosol_microphys:1316: z = 0.5 * (hhl(i,k) + hhl(i,k+1))
+  never-executed mo_cpl_aerosol_microphys:1317: IF (z <= z0(i)) THEN
+  never-executed mo_cpl_aerosol_microphys:1318: ncn(i,k) = nscale(i)
+  never-executed mo_cpl_aerosol_microphys:1320: ncn(i,k) = nscale(i) * EXP((z0(i)-z)/z1oe)
+  never-executed mo_cpl_aerosol_microphys:1325: END SUBROUTINE ncn_from_tau_aerosol
+  never-executed mo_cpl_aerosol_microphys:1333: SUBROUTINE ncn_from_tau_aerosol_speccnconst ( ie, ke, istart, iend, kstart, kend, hhl, &
+  never-executed mo_cpl_aerosol_microphys:1334: aer_ss, aer_so4, aer_org, aer_dust, ncn )
+  never-executed mo_cpl_aerosol_microphys:1355: REAL(kind=wp)       :: z, z0(ie), rho_air_0(ie), nscale(ie)
+  never-executed mo_cpl_aerosol_microphys:1420: )
+  never-executed mo_cpl_aerosol_microphys:1431: z0(:) = MAX(ztrans, hhl(:,ke+1))
+  never-executed mo_cpl_aerosol_microphys:1432: rho_air_0(:) = rho_air_msl * EXP(-z0(:)/z1oe_rho)
+  never-executed mo_cpl_aerosol_microphys:1434: z1oe_eff*(1.0_wp - EXP((z0(:)-zmax)/z1oe_eff)) ) )
+  never-executed mo_cpl_aerosol_microphys:1438: DO k=kstart, kend
+  never-executed mo_cpl_aerosol_microphys:1439: DO i=istart,iend
+  never-executed mo_cpl_aerosol_microphys:1440: z = 0.5 * (hhl(i,k) + hhl(i,k+1))
+  never-executed mo_cpl_aerosol_microphys:1441: IF (z <= z0(i)) THEN
+  never-executed mo_cpl_aerosol_microphys:1442: ncn(i,k) = nscale(i) * rho_air_msl * EXP(-z/z1oe_rho)
+  never-executed mo_cpl_aerosol_microphys:1444: ncn(i,k) = nscale(i) * EXP((z0(i)-z)/z1oe-z/z1oe_rho) * rho_air_msl
+  never-executed mo_cpl_aerosol_microphys:1449: END SUBROUTINE ncn_from_tau_aerosol_speccnconst
+  never-executed mo_cpl_aerosol_microphys:1541: ncn_dust = nscale * EXP((z0-z)/z1oe-z/z1oe_rho) * rho_air_msl
+  never-executed mo_cpl_aerosol_microphys:1620: SUBROUTINE aerosol_prepare_inas_dust(istart, iend, kstart, kend, rho, ndusta, ndustb, ndustc, aod, &
+  never-executed mo_cpl_aerosol_microphys:1621: ndust, sdust, aod_crit)
+  never-executed mo_cpl_aerosol_microphys:1655: fract = fract_art
+  never-executed mo_cpl_aerosol_microphys:1656: sfcdust = sdust_art
+  never-executed mo_cpl_aerosol_microphys:1659: DO jk = kstart,kend
+  never-executed mo_cpl_aerosol_microphys:1660: DO jc = istart, iend
+  never-executed mo_cpl_aerosol_microphys:1661: IF ( aod(jc) > aod_crit ) THEN
+  never-executed mo_cpl_aerosol_microphys:1665: &         + ndustc(jc,jk) * fract(3) )
+  never-executed mo_cpl_aerosol_microphys:1669: &         + ndustc(jc,jk) * sfcdust(3) * fract(3) ) / ndust(jc,jk)
+  never-executed mo_cpl_aerosol_microphys:1671: ndust(jc,jk) = rho(jc,jk) * ndust(jc,jk)
+  never-executed mo_cpl_aerosol_microphys:1673: ndust(jc,jk) = 1.0_wp
+  never-executed mo_cpl_aerosol_microphys:1674: sdust(jc,jk) = 1.0_wp
+  never-executed mo_cpl_aerosol_microphys:1679: END SUBROUTINE aerosol_prepare_inas_dust
+  never-executed mo_cpl_aerosol_microphys:1682: SUBROUTINE calc_cdnc_from_cloud_num(istart, iend, nlev, pres_sfc, pres, acdnc, cloud_num, kc_inv, eis, tune_sc
+  never-executed mo_cpl_aerosol_microphys:1697: &  wfac, ncn_bg, wfac_stratus, pinv(iend)
+  never-executed mo_cpl_aerosol_microphys:1704: CALL set_acc_host_or_device(lzacc, lacc)
+  never-executed mo_cpl_aerosol_microphys:1710: DO jc = istart, iend
+  never-executed mo_cpl_aerosol_microphys:1711: IF (kc_inv(jc) < nlev .AND. pres(jc,kc_inv(jc))/pres_sfc(jc) > 0.925_wp .AND. eis(jc) > tune_sc_eis) THEN
+  never-executed mo_cpl_aerosol_microphys:1712: pinv(jc) = pres(jc,kc_inv(jc))
+  never-executed mo_cpl_aerosol_microphys:1714: pinv(jc) = pres_sfc(jc)
+  never-executed mo_cpl_aerosol_microphys:1721: DO jk = 1,nlev
+  never-executed mo_cpl_aerosol_microphys:1722: DO jc = istart, iend
+  never-executed mo_cpl_aerosol_microphys:1723: wfac         = MAX(1._wp,MIN(8._wp,0.8_wp*pres_sfc(jc)/pres(jc,jk)))**2
+  never-executed mo_cpl_aerosol_microphys:1724: ncn_bg       = MIN(cloud_num(jc),50.e6_wp)
+  never-executed mo_cpl_aerosol_microphys:1725: wfac_stratus = MERGE(2._wp*eis(jc)/tune_sc_eis, 1._wp, pres(jc,jk) >= pinv(jc) )
+  never-executed mo_cpl_aerosol_microphys:1726: acdnc(jc,jk) = (ncn_bg+(cloud_num(jc)-ncn_bg)*wfac_stratus*(EXP(1._wp-wfac)))
+  never-executed mo_cpl_aerosol_microphys:1732: END SUBROUTINE calc_cdnc_from_cloud_num
+  never-executed mo_cpl_aerosol_microphys:1735: END MODULE mo_cpl_aerosol_microphys
+  never-executed mo_cpl_aerosol_microphys:1735: END MODULE mo_cpl_aerosol_microphys
+  never-executed mo_cpl_aerosol_microphys:1735: END MODULE mo_cpl_aerosol_microphys
+  never-executed mo_cpl_aerosol_microphys:1735: END MODULE mo_cpl_aerosol_microphys
+  never-executed mo_cpl_aerosol_microphys:1735: END MODULE mo_cpl_aerosol_microphys
+RESULT coverage mo_reff_main.f90.gcov: 85 lines never executed, 68 lines with an untaken branch
+  untaken-branch mo_reff_main:66: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:120: CALL finish(TRIM(routine),'wrong value for reff_calc%hydrometeor')
+  untaken-branch mo_reff_main:136: CALL finish(TRIM(routine),'wrong value for reff_calc%dsd_type')
+  untaken-branch mo_reff_main:181: CALL finish(TRIM(routine),'wrong value for reff_calc%reff_param')
+  untaken-branch mo_reff_main:199: &                           k_end, indices, n_ind,                            &
+  untaken-branch mo_reff_main:200: &                           icpl_aero_ice, cams5, cams6, z_ifc, aer_dust,     &
+  untaken-branch mo_reff_main:201: &                           q, t, rho, surf_cloud_num)
+  untaken-branch mo_reff_main:248: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:269: IF (PRESENT(surf_cloud_num)) THEN
+  untaken-branch mo_reff_main:324: CALL finish('mo_reff_main', 'icpl_aero_ice = 1 only available for irad_aero = 6,7,8.')
+  untaken-branch mo_reff_main:328: IF( lsuper_coolw) THEN
+  untaken-branch mo_reff_main:356: well_posed = PRESENT(rho) .AND. ASSOCIATED(q)
+  untaken-branch mo_reff_main:357: IF (.NOT. well_posed) THEN
+  untaken-branch mo_reff_main:377: well_posed = PRESENT(rho) .AND. ASSOCIATED(q) .AND. PRESENT(t)
+  untaken-branch mo_reff_main:378: IF (.NOT. well_posed) THEN
+  untaken-branch mo_reff_main:385: DO k = k_start,k_end
+  untaken-branch mo_reff_main:389: IF (isnow_n0temp == 1) THEN
+  untaken-branch mo_reff_main:393: ztc = MAX(MIN(ztc,0.0_wp),-40.0_wp)
+  untaken-branch mo_reff_main:395: zn0s = MIN(zn0s,1e9_wp)
+  untaken-branch mo_reff_main:396: zn0s = MAX(zn0s,1e6_wp)
+  untaken-branch mo_reff_main:397: ELSEIF (isnow_n0temp == 2) THEN
+  untaken-branch mo_reff_main:419: zn0s = MIN(zn0s,1e2_wp*hlp)
+  untaken-branch mo_reff_main:421: zn0s = MAX(zn0s,1e6_wp)
+  untaken-branch mo_reff_main:451: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:489: IF ( .NOT. monodisperse ) THEN
+  untaken-branch mo_reff_main:505: IF ( .NOT. monodisperse ) THEN
+  untaken-branch mo_reff_main:523: &        p_q,p_reff,                                        &
+  untaken-branch mo_reff_main:525: &        p_qtot, p_ncn3D, p_ncn2D,                          &
+  untaken-branch mo_reff_main:568: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:595: IF(PRESENT(p_qtot))     reff_calc%p_qtot=>p_qtot
+  untaken-branch mo_reff_main:596: IF(PRESENT(p_ncn3D))    reff_calc%p_ncn3D=>p_ncn3D
+  untaken-branch mo_reff_main:597: IF(PRESENT(p_ncn2D))    reff_calc%p_ncn2D=>p_ncn2D
+  untaken-branch mo_reff_main:611: &  .AND. ( .NOT. PRESENT(p_ncn3D) ) ) THEN
+  untaken-branch mo_reff_main:620: &    .NOT. (  (reff_calc%microph_param >= 1) .AND. (reff_calc%microph_param <= 3) ) .AND. &
+  untaken-branch mo_reff_main:632: IF (  reff_calc%dsd_type == 2 .AND. ( reff_calc%mu < -900.0_wp .OR.  reff_calc%nu < -900.0_wp )  ) THEN
+  untaken-branch mo_reff_main:663: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:674: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:683: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:692: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:726: IF ( reff_calc%dsd_type == 2) THEN  ! Polydisperse
+  untaken-branch mo_reff_main:747: SELECT CASE ( hydrometeor )
+  untaken-branch mo_reff_main:791: SUBROUTINE mapping_indices ( indices, n_ind, reff_calc, k_start, k_end, is, ie, jb, return_fct )
+  untaken-branch mo_reff_main:811: INTEGER, DIMENSION(ie,k_end)       ::     llq          ! logical conditions for cloud/no cloud and grid/subgri
+  untaken-branch mo_reff_main:861: IF ( ASSOCIATED(reff_calc%p_qtot ) ) THEN
+  untaken-branch mo_reff_main:869: IF ((q(jc,k) > qsub) .AND. (q_tot(jc,k) > qmin)) THEN
+  untaken-branch mo_reff_main:888: IF ( ASSOCIATED(reff_calc%p_qtot ) ) THEN
+  untaken-branch mo_reff_main:918: END SUBROUTINE mapping_indices
+  untaken-branch mo_reff_main:922: SUBROUTINE mapping_indices_gscp3 ( indices, n_ind, reff_calc, k_start, k_end, is, ie, jb, return_fct )
+  untaken-branch mo_reff_main:940: INTEGER, DIMENSION(ie,k_end)       ::     llq          ! logical conditions for cloud/no cloud and grid/subgri
+  untaken-branch mo_reff_main:983: IF ( ASSOCIATED(reff_calc%p_qtot ) ) THEN
+  untaken-branch mo_reff_main:1007: IF ( ASSOCIATED(reff_calc%p_qtot ) ) THEN
+  untaken-branch mo_reff_main:1031: END SUBROUTINE mapping_indices_gscp3
+  untaken-branch mo_reff_main:1037: SUBROUTINE calculate_reff ( reff_calc, indices, n_ind, rho, k_start,      &
+  untaken-branch mo_reff_main:1038: & k_end, jb, return_fct, ncn, clc, fr_gl, fr_land )
+  untaken-branch mo_reff_main:1089: q=>reff_calc%p_qtot(:,:,jb)
+  untaken-branch mo_reff_main:1093: IF ( reff_calc%ncn_param_incloud == 1 .AND. PRESENT(ncn) .AND. reff_calc%ncn_param >= 0 ) THEN
+  untaken-branch mo_reff_main:1115: SELECT CASE (reff_calc%reff_param )
+  untaken-branch mo_reff_main:1178: SELECT CASE (reff_calc%hydrometeor )
+  untaken-branch mo_reff_main:1198: reff(jc,k) =  MAX( MIN( reff(jc,k) ,r_max),r_min)
+  untaken-branch mo_reff_main:1208: END SUBROUTINE calculate_reff
+  untaken-branch mo_reff_main:1214: SUBROUTINE calculate_ncn( ncn, reff_calc, indices, n_ind , k_start, k_end ,jb, rho, t,  &
+  untaken-branch mo_reff_main:1215: &                    icpl_aero_ice, z_ifc, cams5, cams6, aer_dust,                 &
+  untaken-branch mo_reff_main:1303: IF (.NOT. well_posed) THEN
+  untaken-branch mo_reff_main:1316: IF (.NOT. return_fct) THEN
+  untaken-branch mo_reff_main:1373: RETURN
+  untaken-branch mo_reff_main:1379: END SUBROUTINE calculate_ncn
+  untaken-branch mo_reff_main:1383: SUBROUTINE  combine_reff( q1, reff_1, q2, reff_2, clc, k_start, k_end, is, ie )
+  untaken-branch mo_reff_main:1427: SUBROUTINE set_max_reff( q, reff, reff_max, k_start, k_end, is, ie )
+  never-executed mo_reff_main:67: WRITE (message_text,*) 'Reff: Function one_mom_provide_reff_coefficients (1mom) entered with previous error'
+  never-executed mo_reff_main:68: CALL message('',message_text)
+  never-executed mo_reff_main:69: RETURN
+  never-executed mo_reff_main:249: WRITE (message_text,*) 'Reff: Function one_mom_calculate_ncn in mo_reff_main entered with previous error'
+  never-executed mo_reff_main:250: CALL message('',message_text)
+  never-executed mo_reff_main:251: RETURN
+  never-executed mo_reff_main:331: znimax = 150.E+3_wp     ! from previous ICON code
+  never-executed mo_reff_main:358: WRITE (message_text,*) 'Reff: Rho ans q  needs to be provided to one_mom_calculate_ncn'
+  never-executed mo_reff_main:359: CALL message('',message_text)
+  never-executed mo_reff_main:360: return_fct = .false.
+  never-executed mo_reff_main:361: RETURN
+  never-executed mo_reff_main:379: WRITE (message_text,*) 'Reff: Rho ans q  needs to be provided to one_mom_calculate_ncn->snow'
+  never-executed mo_reff_main:380: CALL message('',message_text)
+  never-executed mo_reff_main:381: return_fct = .false.
+  never-executed mo_reff_main:382: RETURN
+  never-executed mo_reff_main:392: ztc = t(jc,k) - t0
+  never-executed mo_reff_main:393: ztc = MAX(MIN(ztc,0.0_wp),-40.0_wp)
+  never-executed mo_reff_main:394: zn0s = zn0s1*EXP(zn0s2*ztc)
+  never-executed mo_reff_main:395: zn0s = MIN(zn0s,1e9_wp)
+  never-executed mo_reff_main:396: zn0s = MAX(zn0s,1e6_wp)
+  never-executed mo_reff_main:424: zn0s = 8.0e5_wp
+  never-executed mo_reff_main:452: WRITE (message_text,*) 'Reff: Function two_mom_reff_coefficients_for_gscp3 entered with previous error'
+  never-executed mo_reff_main:453: CALL message('',message_text)
+  never-executed mo_reff_main:454: RETURN
+  never-executed mo_reff_main:569: WRITE (message_text,*) 'Reff: Function init_reff_calc entered with previous error'
+  never-executed mo_reff_main:570: CALL message('',message_text)
+  never-executed mo_reff_main:571: RETURN
+  never-executed mo_reff_main:664: WRITE (message_text,*) 'Error in init reff: the 1 mom scheme could not initiate coefficients. Check options'
+  never-executed mo_reff_main:665: CALL message('',message_text)
+  never-executed mo_reff_main:666: return_fct = .false.
+  never-executed mo_reff_main:667: RETURN
+  never-executed mo_reff_main:675: WRITE (message_text,*) 'Error in init reff: the gscp3 3mom scheme could not initiate coefficients. Check optio
+  never-executed mo_reff_main:676: CALL message('',message_text)
+  never-executed mo_reff_main:677: return_fct = .false.
+  never-executed mo_reff_main:678: RETURN
+  never-executed mo_reff_main:682: CALL  two_mom_reff_coefficients( reff_calc,return_fct )
+  never-executed mo_reff_main:683: IF (.NOT. return_fct) THEN
+  never-executed mo_reff_main:684: WRITE (message_text,*) 'Error in init reff: the 2 mom scheme could not initiate coefficients. Check options'
+  never-executed mo_reff_main:685: CALL message('',message_text)
+  never-executed mo_reff_main:686: return_fct = .false.
+  never-executed mo_reff_main:687: RETURN
+  never-executed mo_reff_main:691: CALL  two_mom_reff_coefficients( reff_calc,return_fct )
+  never-executed mo_reff_main:692: IF (.NOT. return_fct) THEN
+  never-executed mo_reff_main:693: WRITE (message_text,*) 'Error in init reff: the SBM-2M Piggybacking scheme could not initiate coefficients. Ch
+  never-executed mo_reff_main:694: CALL message('',message_text)
+  never-executed mo_reff_main:695: return_fct = .false.
+  never-executed mo_reff_main:696: RETURN
+  never-executed mo_reff_main:816: WRITE (message_text,*) 'Reff: Function init_reff_calc entered with previous error'
+  never-executed mo_reff_main:817: CALL message('',message_text)
+  never-executed mo_reff_main:818: RETURN
+  never-executed mo_reff_main:880: WRITE (message_text,*) 'Warning: Reff does not have information for generate inidices for subgrid ncn'
+  never-executed mo_reff_main:881: CALL message('',message_text)
+  never-executed mo_reff_main:882: return_fct = .false.
+  never-executed mo_reff_main:883: RETURN
+  never-executed mo_reff_main:907: WRITE (message_text,*) 'Warning: Reff does not have information for generate inidices for subgrid ncn'
+  never-executed mo_reff_main:908: CALL message('',message_text)
+  never-executed mo_reff_main:909: return_fct = .false.
+  never-executed mo_reff_main:910: RETURN
+  never-executed mo_reff_main:944: WRITE (message_text,*) 'Reff: Function init_reff_calc entered with previous error'
+  never-executed mo_reff_main:945: CALL message('',message_text)
+  never-executed mo_reff_main:946: RETURN
+  never-executed mo_reff_main:999: WRITE (message_text,*) 'Warning: Reff does not have information for generate inidices for subgrid ncn'
+  never-executed mo_reff_main:1000: CALL message('',message_text)
+  never-executed mo_reff_main:1001: return_fct = .false.
+  never-executed mo_reff_main:1002: RETURN
+  never-executed mo_reff_main:1023: WRITE (message_text,*) 'Warning: Reff does not have information for generate inidices for subgrid ncn'
+  never-executed mo_reff_main:1024: CALL message('',message_text)
+  never-executed mo_reff_main:1025: return_fct = .false.
+  never-executed mo_reff_main:1026: RETURN
+  never-executed mo_reff_main:1072: WRITE (message_text,*) 'Reff: Function calculate_reff entered with previous error'
+  never-executed mo_reff_main:1073: CALL message('',message_text)
+  never-executed mo_reff_main:1074: RETURN
+  never-executed mo_reff_main:1247: WRITE (message_text,*) 'Reff: Function calculate_ncn entered with previous error'
+  never-executed mo_reff_main:1248: CALL message('',message_text)
+  never-executed mo_reff_main:1304: WRITE (message_text,*) 'Reff: Insufficient arguments to call calculate ncn from 1 moment scheme'
+  never-executed mo_reff_main:1305: CALL message('',message_text)
+  never-executed mo_reff_main:1306: return_fct = .false.
+  never-executed mo_reff_main:1307: RETURN
+  never-executed mo_reff_main:1317: WRITE (message_text,*) 'Error in init reff: the 1 mom scheme can not calculate the ncn. Check options'
+  never-executed mo_reff_main:1318: CALL message('',message_text)
+  never-executed mo_reff_main:1319: return_fct = .false.
+  never-executed mo_reff_main:1320: RETURN
+  never-executed mo_reff_main:1370: WRITE (message_text,*) 'Reff: Insufficient arguments to call calculate ncn'
+  never-executed mo_reff_main:1371: CALL message('',message_text)
+  never-executed mo_reff_main:1372: return_fct = .false.

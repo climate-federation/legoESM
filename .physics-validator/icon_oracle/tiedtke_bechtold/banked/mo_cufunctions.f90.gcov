@@ -1,0 +1,704 @@
+        -:    0:Source:/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_schemes/mo_cufunctions.f90
+        -:    0:Graph:/burg/glab/users/pg2328/_icon_tb_oracle_build/build/cov/obj/mo_cufunctions.gcno
+        -:    0:Data:/burg/glab/users/pg2328/_icon_tb_oracle_build/build/cov/obj/mo_cufunctions.gcda
+        -:    0:Runs:1
+        -:    0:Programs:1
+        -:    1:! (C) Copyright 1989- ECMWF.
+        -:    2:!
+        -:    3:! This software is licensed under the terms of the Apache Licence Version 2.0
+        -:    4:! which can be obtained at http://www.apache.org/licenses/LICENSE-2.0.
+        -:    5:!
+        -:    6:! In applying this licence, ECMWF does not waive the privileges and immunities
+        -:    7:! granted to it by virtue of its status as an intergovernmental organisation
+        -:    8:! nor does it submit to any jurisdiction.
+        -:    9:!
+        -:   10:! This file has been modified for the use in ICON
+        -:   11:!-------------------------------------------------------------------------------
+        -:   12:! SPDX-License-Identifier: Apache-2.0
+        -:   13:!-------------------------------------------------------------------------------
+        -:   14:!
+        -:   15:! functions for convection
+        -:   16:!
+        -:   17:!     ------------------------------------------------------------------
+        -:   18:!     This COMDECK includes the Thermodynamical functions for the cy39
+        -:   19:!       ECMWF Physics package.
+        -:   20:!       Consistent with YOMCST Basic physics constants, assuming the
+        -:   21:!       partial pressure of water vapour is given by a first order
+        -:   22:!       Taylor expansion of Qs(T) w.r.t. to Temperature, using constants
+        -:   23:!       in YOETHF
+        -:   24:!       Two sets of functions are available. In the first set only the
+        -:   25:!       cases water or ice are distinguished by temperature.  This set
+        -:   26:!       consists of the functions FOEDELTA,FOEEW,FOEDE and FOELH.
+        -:   27:!       The second set considers, besides the two cases water and ice
+        -:   28:!       also a mix of both for the temperature range RTICE < T < RTWAT.
+        -:   29:!       This set contains FOEALFA,FOEEWM,FOEDEM,FOELDCPM and FOELHM.
+        -:   30:!       FKOOP modifies the ice saturation mixing ratio for homogeneous
+        -:   31:!       nucleation
+        -:   32:!
+        -:   33:!       Depending on the consideration of mixed phases either the first
+        -:   34:!       set (e.g. surface, post-processing) or the second set
+        -:   35:!       (e.g. clouds, condensation, convection) should be used.
+        -:   36:!
+        -:   37:! - Astronomical functions
+        -:   38:!
+        -:   39:
+        -:   40:MODULE mo_cufunctions
+        -:   41:
+        -:   42:  USE mo_kind   ,ONLY: jprb=>wp     , &
+        -:   43:    &                  jpim=>i4
+        -:   44:
+        -:   45:!  USE yomhook   ,ONLY : lhook,   dr_hook
+        -:   46:
+        -:   47:
+        -:   48:  USE mo_cuparameters, ONLY: r2es, r3les, r3ies, r4les, r4ies,   &
+        -:   49:    & r5alvcp, r5alscp, &!r5les, r5ies,          &
+        -:   50:    & ralvdcp, ralsdcp, rtice, rtwat,          &
+        -:   51:    & rtwat_rtice_r,rticecu,rtwat_rticecu_r,   &
+        -:   52:!    & rcdhalf, rcdhpi2, rcheta, rchetb, rchbb, &
+        -:   53:!    & rchbcd,  rchbd, rchb23a, rchbbcd, rchba, &
+        -:   54:!    & njkt1, njkt2,                            &
+        -:   55:    & retv     ,rlvtt    ,rlstt    ,rtt,&
+        -:   56:    & rd       ,rkappa   ,ratm ,               &
+        -:   57:    & lhook,   dr_hook
+        -:   58:
+        -:   59:
+        -:   60:  IMPLICIT NONE
+        -:   61:
+        -:   62:  PRIVATE
+        -:   63:
+        -:   64:
+        -:   65:  !! -  Thermodynamical functions (fcttre)
+        -:   66:  !KF commented functions refer to obviously not used ones
+        -:   67:  PUBLIC :: foedelta !! FOEDELTA = 1    water/ = 0    ice
+        -:   68:  PUBLIC :: foeldcp
+        -:   69:  PUBLIC :: foealfa
+        -:   70:  PUBLIC :: foeewm
+        -:   71:  PUBLIC :: foedem
+        -:   72:  PUBLIC :: foeldcpm
+        -:   73:  PUBLIC :: foedemcu
+        -:   74:  PUBLIC :: foealfcu
+        -:   75:  PUBLIC :: foeewmcu
+        -:   76:  PUBLIC :: foeldcpmcu
+        -:   77:  PUBLIC :: foelhmcu
+        -:   78:  PUBLIC :: foeewm_v,foeewmcu_v,foeles_v,foeies_v
+        -:   79:  PUBLIC :: foeewl, foeewi
+        -:   80:
+        -:   81:  !! - Astronomical functions (fctast)
+        -:   82:  !  PUBLIC:: RTETA,REL,REM,RRS,RLLS,RLLLS,RDS,RET
+        -:   83:  !! - Time functions (fcttim)
+        -:   84:  !  PUBLIC::  NDD,NMM,NCCAA,NAA,NAMD,NCTH,NZZAA,&
+        -:   85:  !&           NZZMM,NCENT,NYEARC,&
+        -:   86:  !&           NCONSTRUCT_DATE
+        -:   87:  !  PUBLIC::  RJUDAT,RTIME
+        -:   88:  !  PUBLIC::  RLV ! LATENT HEAT OF VAPOURISATION
+        -:   89:  !  PUBLIC::  RLS ! LATENT HEAT OF SUBLIMATION
+        -:   90:  !  PUBLIC::  RLF ! LATENT HEAT OF FUSION
+        -:   91:  !  PUBLIC::  ESW ! SATURATION IN PRESENCE OF WATER
+        -:   92:  !  PUBLIC::  ESS ! SATURATION IN PRESENCE OF ICE
+        -:   93:  !  PUBLIC::  ES  ! SATURATION (IF T>RTT THEN WATER ; IF T<RTT THEN ICE)
+        -:   94:  !  PUBLIC::  PHIMS,PHIHS !! - Stability functions (fcvdfs)
+        -:   95:  !  PUBLIC:: CUBIDIAG
+        -:   96:
+        -:   97:  PUBLIC:: cuancape2
+        -:   98:
+        -:   99:  ! obviously not used functions
+        -:  100:  !  PUBLIC :: FOEEWMO, FOEELIQ, FOEEICE
+        -:  101:  !  PUBLIC :: FOELHM
+        -:  102:  !  PUBLIC :: FOETB
+        -:  103:  !  PUBLIC :: FOEEW
+        -:  104:  !  PUBLIC :: FOEDE
+        -:  105:  !  PUBLIC :: FOEDESU
+        -:  106:  !  PUBLIC :: FOELH
+        -:  107:  !  PUBLIC::  FOEW  ! FONCTION DE LA TENSION DE VAPEUR SATURANTE .
+        -:  108:  !  PUBLIC::  FODLEW! FONCTION DERIVEE DU LOGARITHME NEPERIEN DE LA PRECEDENTE (FOEW)
+        -:  109:  !  PUBLIC::  FOQS  ! FONCTION HUMIDITE SPECIFIQUE SATURANTE
+        -:  110:  !  PUBLIC::  FODQS ! FONCTION DERIVEE EN TEMPERATURE DE LA PRECEDENTE (FOQS) .
+        -:  111:  !  PUBLIC::  FOLH  ! FONCTION CHALEUR LATENTE .
+        -:  112:  !  PUBLIC::  PHIHU,PHIMU,PSIHU,PSIMU
+        -:  113:  !  PUBLIC::  PSIHS,PSIMS
+        -:  114:
+        -:  115:CONTAINS
+        -:  116:
+        -:  117:  !=======================================================================
+        -:  118:
+        -:  119:  !!     ------------------------------------------------------------------
+        -:  120:  !!     *****************************************************************
+        -:  121:
+        -:  122:  !!                NO CONSIDERATION OF MIXED PHASES
+        -:  123:
+        -:  124:  !!     *****************************************************************
+        -:  125:
+        -:  126:  !     THERMODYNAMICAL FUNCTIONS .
+        -:  127:
+        -:  128:  !     Pressure of water vapour at saturation
+        -:  129:  !        INPUT : PTARE = TEMPERATURE
+        -:  130:
+        -:  131:
+function __mo_cufunctions_MOD_foedelta called 216288 returned 100% blocks executed 100%
+   216288:  132:  ELEMENTAL FUNCTION foedelta (ptare)
+        -:  133:    !$ACC ROUTINE SEQ
+        -:  134:    REAL(KIND=jprb)             :: foedelta
+        -:  135:    REAL(KIND=jprb), INTENT(in) :: ptare
+   216288:  136:    foedelta = MAX (0.0_JPRB,SIGN(1.0_JPRB,ptare-rtt))
+branch  0 taken 68244 (fallthrough)
+branch  1 taken 148044
+   216288:  137:  END FUNCTION foedelta
+        -:  138:
+function __mo_cufunctions_MOD_foeldcp called 72096 returned 100% blocks executed 100%
+    72096:  139:  ELEMENTAL FUNCTION foeldcp ( ptare )
+        -:  140:    !$ACC ROUTINE SEQ
+        -:  141:    REAL(KIND=jprb)             :: foeldcp
+        -:  142:    REAL(KIND=jprb), INTENT(in) :: ptare
+    72096:  143:    foeldcp = foedelta(ptare)*ralvdcp + (1.0_JPRB-foedelta(ptare))*ralsdcp
+    72096:  144:  END FUNCTION foeldcp
+        -:  145:
+function __mo_cufunctions_MOD_foeewl called 72096 returned 100% blocks executed 100%
+    72096:  146:  ELEMENTAL FUNCTION foeewl (ptare)
+        -:  147:    !$ACC ROUTINE SEQ
+        -:  148:    REAL(KIND=jprb)             :: foeewl
+        -:  149:    REAL(KIND=jprb), INTENT(in) :: ptare
+    72096:  150:    foeewl=r2es*EXP(r3les*(ptare-rtt)/(ptare-r4les))
+    72096:  151:   END FUNCTION foeewl
+        -:  152:
+function __mo_cufunctions_MOD_foeewi called 72096 returned 100% blocks executed 100%
+    72096:  153:  ELEMENTAL FUNCTION foeewi (ptare)
+        -:  154:    !$ACC ROUTINE SEQ
+        -:  155:    REAL(KIND=jprb)             :: foeewi
+        -:  156:    REAL(KIND=jprb), INTENT(in) :: ptare
+    72096:  157:    foeewi=r2es*EXP(r3ies*(ptare-rtt)/(ptare-r4ies))
+    72096:  158:  END FUNCTION foeewi
+        -:  159:
+        -:  160:  !FOEEW ( PTARE ) = R2ES*EXP (&
+        -:  161:  !  &(R3LES*FOEDELTA(PTARE)+R3IES*(1.0_JPRB-FOEDELTA(PTARE)))*(PTARE-RTT)&
+        -:  162:  !&/ (PTARE-(R4LES*FOEDELTA(PTARE)+R4IES*(1.0_JPRB-FOEDELTA(PTARE)))))
+        -:  163:
+        -:  164:  !FOEDE ( PTARE ) = &
+        -:  165:  !  &(FOEDELTA(PTARE)*R5ALVCP+(1.0_JPRB-FOEDELTA(PTARE))*R5ALSCP)&
+        -:  166:  !&/ (PTARE-(R4LES*FOEDELTA(PTARE)+R4IES*(1.0_JPRB-FOEDELTA(PTARE))))**2
+        -:  167:
+        -:  168:  !FOEDESU ( PTARE ) = &
+        -:  169:  !  &(FOEDELTA(PTARE)*R5LES+(1.0_JPRB-FOEDELTA(PTARE))*R5IES)&
+        -:  170:  !&/ (PTARE-(R4LES*FOEDELTA(PTARE)+R4IES*(1.0_JPRB-FOEDELTA(PTARE))))**2
+        -:  171:
+        -:  172:  !FOELH ( PTARE ) =&
+        -:  173:  !         &FOEDELTA(PTARE)*RLVT + (1.0_JPRB-FOEDELTA(PTARE))*RLSTT
+        -:  174:
+        -:  175:  !!     *****************************************************************
+        -:  176:
+        -:  177:  !!           CONSIDERATION OF MIXED PHASES
+        -:  178:
+        -:  179:  !!     *****************************************************************
+        -:  180:
+        -:  181:  !!     FOEALFA is calculated to distinguish the three cases:
+        -:  182:
+        -:  183:  !!                       FOEALFA=1            water phase
+        -:  184:  !!                       FOEALFA=0            ice phase
+        -:  185:  !!                       0 < FOEALFA < 1      mixed phase
+        -:  186:
+        -:  187:  !!               INPUT : PTARE = TEMPERATURE
+        -:  188:
+        -:  189:
+function __mo_cufunctions_MOD_foealfa called 510752 returned 100% blocks executed 100%
+   510752:  190:  ELEMENTAL FUNCTION foealfa (ptare)
+        -:  191:    !$ACC ROUTINE SEQ
+        -:  192:    REAL(KIND=jprb)             :: foealfa
+        -:  193:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  194:    foealfa  = MIN(1.0_JPRB,((MAX(rtice,MIN(rtwat,ptare))-rtice)&
+   510752:  195:      & * rtwat_rtice_r)**2)
+branch  0 taken 349836 (fallthrough)
+branch  1 taken 160916
+branch  2 taken 228744 (fallthrough)
+branch  3 taken 282008
+branch  4 taken 349836 (fallthrough)
+branch  5 taken 160916
+   510752:  196:  END FUNCTION foealfa
+        -:  197:
+        -:  198:#ifdef DOC
+        -:  199:
+        -:  200:  !     Pressure of water vapour at saturation
+        -:  201:  !        INPUT : PTARE = TEMPERATURE
+        -:  202:#endif
+        -:  203:
+function __mo_cufunctions_MOD_foeewm called 74528 returned 100% blocks executed 100%
+    74528:  204:  ELEMENTAL FUNCTION foeewm ( ptare )
+        -:  205:    !$ACC ROUTINE SEQ
+        -:  206:    REAL(KIND=jprb)             :: foeewm
+        -:  207:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  208:    foeewm  = r2es                                * &
+        -:  209:      & (foealfa(ptare)*EXP(r3les*(ptare-rtt)/(ptare-r4les))+ &
+    74528:  210:      & (1.0_JPRB-foealfa(ptare))*EXP(r3ies*(ptare-rtt)/(ptare-r4ies)))
+    74528:  211:  END FUNCTION foeewm
+        -:  212:
+function __mo_cufunctions_MOD_foedem called 72096 returned 100% blocks executed 100%
+    72096:  213:  ELEMENTAL FUNCTION foedem ( ptare )
+        -:  214:    !$ACC ROUTINE SEQ
+        -:  215:    REAL(KIND=jprb)             :: foedem
+        -:  216:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  217:    foedem  = foealfa(ptare)*r5alvcp*(1.0_JPRB/(ptare-r4les)**2)+&
+    72096:  218:         & (1.0_JPRB-foealfa(ptare))*r5alscp*(1.0_JPRB/(ptare-r4ies)**2)
+    72096:  219:  END FUNCTION foedem
+        -:  220:
+function __mo_cufunctions_MOD_foeldcpm called 72096 returned 100% blocks executed 100%
+    72096:  221:  ELEMENTAL FUNCTION foeldcpm ( ptare )
+        -:  222:    !$ACC ROUTINE SEQ
+        -:  223:    REAL(KIND=jprb)             :: foeldcpm
+        -:  224:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  225:    foeldcpm  = foealfa(ptare)*ralvdcp+&
+    72096:  226:         & (1.0_JPRB-foealfa(ptare))*ralsdcp
+    72096:  227:  END FUNCTION foeldcpm
+        -:  228:
+        -:  229:  !FOELHM ( PTARE ) =&
+        -:  230:  !         &FOEALFA(PTARE)*RLVTT+(1.0_JPRB-FOEALFA(PTARE))*RLSTT
+        -:  231:
+        -:  232:#ifdef DOC
+        -:  233:
+        -:  234:  !     Temperature normalization for humidity background change of variable
+        -:  235:  !        INPUT : PTARE = TEMPERATURE
+        -:  236:#endif
+        -:  237:
+        -:  238:  !FOETB ( PTARE )=FOEALFA(PTARE)*R3LES*(RTT-R4LES)*(1.0_JPRB/(PTARE-R4LES)**2)+&
+        -:  239:  !             &(1.0_JPRB-FOEALFA(PTARE))*R3IES*(RTT-R4IES)*(1.0_JPRB/(PTARE-R4IES)**2)
+        -:  240:
+        -:  241:#ifdef DOC
+        -:  242:  !     ------------------------------------------------------------------
+        -:  243:  !     *****************************************************************
+        -:  244:
+        -:  245:  !           CONSIDERATION OF DIFFERENT MIXED PHASE FOR CONV
+        -:  246:
+        -:  247:  !     *****************************************************************
+        -:  248:
+        -:  249:  !     FOEALFCU is calculated to distinguish the three cases:
+        -:  250:
+        -:  251:  !                       FOEALFCU=1            water phase
+        -:  252:  !                       FOEALFCU=0            ice phase
+        -:  253:  !                       0 < FOEALFCU < 1      mixed phase
+        -:  254:
+        -:  255:  !               INPUT : PTARE = TEMPERATURE
+        -:  256:#endif
+        -:  257:
+function __mo_cufunctions_MOD_foealfcu called 1033379 returned 100% blocks executed 100%
+  1033379:  258:  ELEMENTAL FUNCTION foealfcu ( ptare )
+        -:  259:    !$ACC ROUTINE SEQ
+        -:  260:    REAL(KIND=jprb)             :: foealfcu
+        -:  261:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  262:    foealfcu = MIN(1.0_JPRB,((MAX(rticecu,MIN(rtwat,ptare))&
+  1033379:  263:         & -rticecu)*rtwat_rticecu_r)**2)
+branch  0 taken 728233 (fallthrough)
+branch  1 taken 305146
+branch  2 taken 568575 (fallthrough)
+branch  3 taken 464804
+branch  4 taken 728233 (fallthrough)
+branch  5 taken 305146
+  1033379:  264:  END FUNCTION foealfcu
+        -:  265:
+        -:  266:#ifdef DOC
+        -:  267:
+        -:  268:  !     Pressure of water vapour at saturation
+        -:  269:  !        INPUT : PTARE = TEMPERATURE
+        -:  270:#endif
+        -:  271:
+function __mo_cufunctions_MOD_foeewmcu called 124762 returned 100% blocks executed 100%
+   124762:  272:  ELEMENTAL FUNCTION foeewmcu ( ptare )
+        -:  273:    !$ACC ROUTINE SEQ
+        -:  274:    REAL(KIND=jprb)             :: foeewmcu
+        -:  275:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  276:    foeewmcu  = r2es *                                              &
+        -:  277:      & (foealfcu(ptare)*EXP(r3les*(ptare-rtt)/(ptare-r4les))+ &
+   124762:  278:      & (1.0_JPRB-foealfcu(ptare))*EXP(r3ies*(ptare-rtt)/(ptare-r4ies)))
+   124762:  279:  END FUNCTION foeewmcu
+        -:  280:
+        -:  281:  !     Pressure of water vapour at saturation
+        -:  282:  !        INPUT : PTARE = TEMPERATURE
+        -:  283:  !
+        -:  284:
+function __mo_cufunctions_MOD_foedemcu called 111658 returned 100% blocks executed 100%
+   111658:  285:  ELEMENTAL FUNCTION foedemcu ( ptare )
+        -:  286:    !$ACC ROUTINE SEQ
+        -:  287:    REAL(KIND=jprb)             :: foedemcu
+        -:  288:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  289:    foedemcu =foealfcu(ptare)*r5alvcp*(1.0_JPRB/(ptare-r4les)**2)+&
+   111658:  290:         & (1.0_JPRB-foealfcu(ptare))*r5alscp*(1.0_JPRB/(ptare-r4ies)**2)
+   111658:  291:  END FUNCTION foedemcu
+        -:  292:
+function __mo_cufunctions_MOD_foeldcpmcu called 120214 returned 100% blocks executed 100%
+   120214:  293:  ELEMENTAL FUNCTION foeldcpmcu ( ptare )
+        -:  294:    !$ACC ROUTINE SEQ
+        -:  295:    REAL(KIND=jprb)             :: foeldcpmcu
+        -:  296:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  297:    foeldcpmcu  = foealfcu(ptare)*ralvdcp+&
+   120214:  298:         & (1.0_JPRB-foealfcu(ptare))*ralsdcp
+   120214:  299:  END FUNCTION foeldcpmcu
+        -:  300:
+function __mo_cufunctions_MOD_foelhmcu called 78068 returned 100% blocks executed 100%
+    78068:  301:  ELEMENTAL FUNCTION foelhmcu ( ptare )
+        -:  302:    !$ACC ROUTINE SEQ
+        -:  303:    REAL(KIND=jprb)             :: foelhmcu
+        -:  304:    REAL(KIND=jprb), INTENT(in) :: ptare
+        -:  305:    foelhmcu  =&
+        -:  306:      & foealfcu(ptare) &
+    78068:  307:      & *rlvtt+(1.0_JPRB-foealfcu(ptare))*rlstt
+    78068:  308:  END FUNCTION foelhmcu
+        -:  309:
+        -:  310:  !     ------------------------------------------------------------------
+        -:  311:#ifdef DOC
+        -:  312:
+        -:  313:  !     Pressure of water vapour at saturation
+        -:  314:  !     This one is for the WMO definition of saturation, i.e. always
+        -:  315:  !     with respect to water.
+        -:  316:  !
+        -:  317:  !     Duplicate to FOEELIQ and FOEEICE for separate ice variable
+        -:  318:  !     FOEELIQ always respect to water
+        -:  319:  !     FOEEICE always respect to ice
+        -:  320:  !     (could use FOEEW and FOEEWMO, but naming convention unclear)
+        -:  321:
+        -:  322:#endif
+        -:  323:
+        -:  324:  !FOEEWMO( PTARE ) = R2ES*EXP(R3LES*(PTARE-RTT)/(PTARE-R4LES))
+        -:  325:  !FOEELIQ( PTARE ) = R2ES*EXP(R3LES*(PTARE-RTT)/(PTARE-R4LES))
+        -:  326:  !FOEEICE( PTARE ) = R2ES*EXP(R3IES*(PTARE-RTT)/(PTARE-R4IES))
+        -:  327:
+function __mo_cufunctions_MOD_foeles_v called 0 returned 0% blocks executed 0%
+    #####:  328:  ELEMENTAL FUNCTION foeles_v ( ptare )
+        -:  329:    !$ACC ROUTINE SEQ
+        -:  330:    REAL(KIND=jprb)             :: foeles_v
+        -:  331:    REAL(KIND=jprb), INTENT(in) :: ptare
+    #####:  332:    foeles_v =r3les*(ptare-rtt)/(ptare-r4les)
+    #####:  333:  END FUNCTION foeles_v
+        -:  334:
+function __mo_cufunctions_MOD_foeies_v called 0 returned 0% blocks executed 0%
+    #####:  335:  ELEMENTAL FUNCTION foeies_v ( ptare )
+        -:  336:    !$ACC ROUTINE SEQ
+        -:  337:    REAL(KIND=jprb)             :: foeies_v
+        -:  338:    REAL(KIND=jprb), INTENT(in) :: ptare
+    #####:  339:    foeies_v =r3ies*(ptare-rtt)/(ptare-r4ies)
+    #####:  340:  END FUNCTION foeies_v
+        -:  341:
+function __mo_cufunctions_MOD_foeewm_v called 0 returned 0% blocks executed 0%
+    #####:  342:  ELEMENTAL FUNCTION foeewm_v ( ptare,exp1,exp2 )
+        -:  343:    !$ACC ROUTINE SEQ
+        -:  344:    REAL(KIND=jprb)             :: foeewm_v
+        -:  345:    REAL(KIND=jprb), INTENT(in) :: ptare,exp1,exp2
+        -:  346:    foeewm_v =r2es*(foealfa(ptare)*exp1+ &
+    #####:  347:         & (1.0_JPRB-foealfa(ptare))*exp2)
+    #####:  348:  END FUNCTION foeewm_v
+        -:  349:
+function __mo_cufunctions_MOD_foeewmcu_v called 0 returned 0% blocks executed 0%
+    #####:  350:  ELEMENTAL FUNCTION foeewmcu_v ( ptare,exp1,exp2 )
+        -:  351:    !$ACC ROUTINE SEQ
+        -:  352:    REAL(KIND=jprb)             :: foeewmcu_v
+        -:  353:    REAL(KIND=jprb), INTENT(in) :: ptare,exp1,exp2
+        -:  354:    foeewmcu_v  = r2es*(foealfcu(ptare)*exp1+&
+    #####:  355:         & (1.0_JPRB-foealfcu(ptare))*exp2)
+    #####:  356:  END FUNCTION foeewmcu_v
+        -:  357:
+        -:  358:  !     ------------------------------------------------------------------
+        -:  359:  !     FONCTIONS THERMODYNAMIQUES : FONCTIONS DEFINIES DE LA PHYSIQUE .
+        -:  360:
+        -:  361:
+        -:  362:  !     FONCTION DE LA TENSION DE VAPEUR SATURANTE .
+        -:  363:  !        INPUT : PTARG = TEMPERATURE
+        -:  364:  !                PDELARG = 0 SI EAU (QUELQUE SOIT PTARG)
+        -:  365:  !                          1 SI GLACE (QUELQUE SOIT PTARG).
+        -:  366:
+        -:  367:  !FOEW ( PTARG,PDELARG ) = EXP (&
+        -:  368:  !    &( RALPW+PDELARG*RALPD )&
+        -:  369:  !  &- ( RBETW+PDELARG*RBETD ) / PTARG &
+        -:  370:  !  &- ( RGAMW+PDELARG*RGAMD ) * LOG(PTARG) )
+        -:  371:
+        -:  372:  !     FONCTION DERIVEE DU LOGARITHME NEPERIEN DE LA PRECEDENTE (FOEW) .
+        -:  373:  !        INPUT : PTARG = TEMPERATURE
+        -:  374:  !                PDELARG = 0 SI EAU (QUELQUE SOIT PTARG)
+        -:  375:  !                          1 SI GLACE (QUELQUE SOIT PTARG).
+        -:  376:
+        -:  377:  !FODLEW ( PTARG,PDELARG ) = (&
+        -:  378:  !      &( RBETW+PDELARG*RBETD )&
+        -:  379:  !    &- ( RGAMW+PDELARG*RGAMD ) * PTARG )&
+        -:  380:  !    &/ ( PTARG*PTARG )
+        -:  381:
+        -:  382:  !     FONCTION HUMIDITE SPECIFIQUE SATURANTE .
+        -:  383:  !        INPUT : PESPFAR = RAPPORT FOEW SUR PRESSION.
+        -:  384:
+        -:  385:  !FOQS ( PESPFAR ) = PESPFAR / ( 1.0_JPRB+RETV*MAX(0.0_JPRB,&
+        -:  386:  !    &(1.0_JPRB-PESPFAR)) )
+        -:  387:
+        -:  388:  !     FONCTION DERIVEE EN TEMPERATURE DE LA PRECEDENTE (FOQS) .
+        -:  389:  !        INPUT : PQSFARG = FOQS
+        -:  390:  !                PESPFAR = RAPPORT FOEW SUR PRESSION
+        -:  391:  !                PDLEFAR = FODLEW.
+        -:  392:
+        -:  393:  !FODQS ( PQSFARG,PESPFAR,PDLEFAR ) = ( PQSFARG &
+        -:  394:  !   &* (1.0_JPRB-PQSFARG)*PDLEFAR ) / (1.0_JPRB-PESPFAR)
+        -:  395:
+        -:  396:  !     FONCTION CHALEUR LATENTE .
+        -:  397:  !        INPUT : PTARG = TEMPERATURE
+        -:  398:  !                PDELARG = 0 SI EAU (QUELQUE SOIT PTARG)
+        -:  399:  !                          1 SI GLACE (QUELQUE SOIT PTARG).
+        -:  400:
+        -:  401:  !FOLH ( PTARG,PDELARG ) =  RV * (&
+        -:  402:  !    &( RBETW+PDELARG*RBETD )&
+        -:  403:  !  &- ( RGAMW+PDELARG*RGAMD ) * PTARG )
+        -:  404:  !     -------------------------------------
+        -:  405:
+        -:  406:
+        -:  407:  !     ------------------------------------------------------------------
+        -:  408:
+        -:  409:  !     *FCVDFS** CONTAINS STATEMENT FUNCTIONS DESCRIBING STAB. FUNCT.
+        -:  410:
+        -:  411:  !     A.C.M. BELJAARS    E.C.M.W.F.      26/03/90.
+        -:  412:
+        -:  413:  !     ------------------------------------------------------------------
+        -:  414:
+        -:  415:  !          *THE STABILITY FUNCTIONS ARE THE SO-CALLED *PHI* AND
+        -:  416:  !     *PSI*-FUNCTIONS. THE *PSI*-FUNCTIONS GIVE THE STABILITY
+        -:  417:  !     CORRECTIONS IN THE LOGARITHMIC PROFILES FOR
+        -:  418:  !     WIND, DRY STATIC ENERGY AND SPECIFIC HUMIDITY. THE FUNCTIONS
+        -:  419:  !     DEPEND ON THE RATIO OF HEIGHT AND *OBUKHOV LENGTH (*ETA*).
+        -:  420:  !          FOR THE UNSTABLE BOUNDARY LAYER, THE *DYER AND *HICKS
+        -:  421:  !     FORMULATIONS ARE USED (CF. *DYER, 1974; *HOGSTROM, 1988). IN
+        -:  422:  !     STABLE SITUATIONS, THE EMPIRICAL FORMS, PROPOSED BY *HOLTSLAG
+        -:  423:  !     AND *DEBRUIN ARE USED WITH A MODIFICATION TO SATISFY A CRITICAL
+        -:  424:  !     FLUX-*RICHARDSON NUMBER FOR LARGE *ETA*.
+        -:  425:  !          THE *PHI* AND *PSI* FUNCTIONS ARE INTERRELATED. THE *PSI*
+        -:  426:  !     FUNCTIONS CAN BE DERIVED FROM THE *PHI* FUNCTIONS BY INTEGRATION
+        -:  427:  !     OF (1.-PHI)/ETA OR *PHI* FROM *PSI* BY COMPUTING
+        -:  428:  !     (1.-ETA*DPSI/DETA) (SEE ALSO *HAUGEN, 1973; WORKSHOP ON
+        -:  429:  !     MICROMETEOROLOGY, P. 77).
+        -:  430:
+        -:  431:  !     ------------------------------------------------------------------
+        -:  432:
+        -:  433:  !        *PHI AND *PSI FUNCTIONS FOR UNSTABLE SITUATIONS ACCORDING
+        -:  434:  !        TO *DYER AND *HICKS
+        -:  435:  !        3/2/03 Modification, J.Hague  X**1.5 -> X*SQRT(X)
+        -:  436:
+        -:  437:  !PHIHU(PETA)= 1.0_JPRB/     SQRT(1.0_JPRB-RCDHALF*PETA)
+        -:  438:  !PHIMU(PETA)= 1.0_JPRB/SQRT(SQRT(1.0_JPRB-RCDHALF*PETA))
+        -:  439:
+        -:  440:  !PSIHU(PETA)= 2.0_JPRB*LOG((1.0_JPRB+     SQRT(1.0_JPRB-RCDHALF*PETA))*0.5_JPRB )
+        -:  441:  !PSIMU(PETA)=    LOG((1.0_JPRB+SQRT(SQRT(1.0_JPRB-RCDHALF*PETA)))**2 &
+        -:  442:  !                  &*(1.0_JPRB+     SQRT(1.0_JPRB-RCDHALF*PETA) ) *0.125_JPRB )&
+        -:  443:  !                  &-2.0_JPRB*ATAN(SQRT(SQRT(1.0_JPRB-RCDHALF*PETA)))&
+        -:  444:  !                  &+ RCDHPI2
+        -:  445:
+        -:  446:
+        -:  447:  !>KF functions PHIHS and PHIMS are moved to mo_cuparameters to avoid circular
+        -:  448:  !  dependenies
+        -:  449:  !        *PHI AND *PSI FUNCTIONS FOR UNSTABLE SITUATIONS ACCORDING
+        -:  450:  !        TO HOGSTROM FOR MOMENTUM AND DERIVED FROM THE ELLISON AND
+        -:  451:  !        TURNER RELATION FOR THE RATIO OF PHIM AMD PHIH.
+        -:  452:
+        -:  453:  ! ELEMENTAL FUNCTION PHIMS(PETA)
+        -:  454:  !   REAL(KIND=JPRB)             :: PHIMS
+        -:  455:  !   REAL(KIND=JPRB), INTENT(IN) :: PETA
+        -:  456:  !   PHIMS = 1.0_JPRB+RCHETA*PETA
+        -:  457:  ! END FUNCTION PHIMS
+        -:  458:  !
+        -:  459:  ! ELEMENTAL FUNCTION PHIHS(PETA)
+        -:  460:  !   REAL(KIND=JPRB)             :: PHIHS
+        -:  461:  !   REAL(KIND=JPRB), INTENT(IN) :: PETA
+        -:  462:  !   PHIHS = (1.0_JPRB+RCHETB*PETA)**2
+        -:  463:  ! END FUNCTION PHIHS
+        -:  464:
+        -:  465:  !     PSI FUNCTIONS NOT COMPATIBLE WITH PHI FUNCTIONS IN THE STABLE CASE
+        -:  466:
+        -:  467:
+        -:  468:  !PSIHS(PETA)= -RCHBB*(PETA-RCHBCD)*EXP  (-RCHBD*PETA)&
+        -:  469:  !               &-(_ONE_+RCHB23A*PETA)**1.5_JPRB - RCHBBCD + _ONE_
+        -:  470:  !PSIHS(PETA)= -RCHBB*(PETA-RCHBCD)*EXP  (-RCHBD*PETA)&
+        -:  471:  !              &-(1.0_JPRB+RCHB23A*PETA)*SQRT(1.0_JPRB+RCHB23A*PETA)-RCHBBCD+1.0_JPRB
+        -:  472:  !PSIMS(PETA)= -RCHBB*(PETA-RCHBCD)*EXP  (-RCHBD*PETA)&
+        -:  473:  !               &-RCHBA*PETA - RCHBBCD
+        -:  474:
+        -:  475:  !=======================================================================
+        -:  476:
+        -:  477:
+function __mo_cufunctions_MOD_cuancape2 called 0 returned 0% blocks executed 0%
+    #####:  478:  SUBROUTINE cuancape2(kidia,  kfdia,  klon,   klev, njkt1, njkt2, &
+    #####:  479:    & pap,    paph,   pt,    pq,     pcape)
+        -:  480:    !
+        -:  481:    ! Description:
+        -:  482:    !***** CUANCAPE2 - COMPUTE APPROXIMATE CAPE USING THETAE AND THETAES
+        -:  483:    !
+        -:  484:    !     E. HOLM + P. BECHTOLD     E.C.M.W.F.     13/10/2005
+        -:  485:
+        -:  486:    !     PURPOSE
+        -:  487:    !     -------
+        -:  488:    !                 ESTIMATE CAPE FIRST FOR A MIXED-LAYER PARCEL, THEN
+        -:  489:    !                 LOOP OVER SUBSEQUENT DEPARTURE LAYERS IN LOWEST 350 hPa
+        -:  490:    !                 Theta_e =Theta*exp[L q_v/(C_p T)]
+        -:  491:    !                         = T*(P0/P)**(R_d/C_p) * exp[L q_v/(C_p T)]
+        -:  492:    !                 -> THIS WILL BE THE UPDRAUGHT PARCEL (CONSERVING ITS
+        -:  493:    !                 PROPERTIES)  (no entrainment)
+        -:  494:    !                 CAPE    = Int ( g dTheta_v/Theta_v dz ) =
+        -:  495:    !                   aprox = Int ( g (Theta_e_up-Theta_e_sat)/Theta_e_sat ) dz
+        -:  496:    !                 WITH THIS FORMULATION THE ACTUAL CAPE IS OVERESTIMATED  BY
+        -:  497:    !                 ROUGHLY 20%. DEEP CONVECTION CAN BE CONSIDERED FOR CAPE
+        -:  498:    !                 VALUES ABOVE 200-500 J/KG
+        -:  499:
+        -:  500:    !     PARAMETER     DESCRIPTION                              UNITS
+        -:  501:    !     ---------     -----------                              -----
+        -:  502:    !     INPUT PARAMETERS (INTEGER):
+        -:  503:
+        -:  504:    !    *KIDIA*        START POINT
+        -:  505:    !    *KFDIA*        END POINT
+        -:  506:    !    *KLON*         NUMBER OF GRID POINTS PER PACKET
+        -:  507:    !    *KLEV*         NUMBER OF LEVELS
+        -:  508:
+        -:  509:    !    INPUT PARAMETERS (REAL):
+        -:  510:
+        -:  511:    !    *PAP*          PRESSURE ON FULL LEVELS                    PA
+        -:  512:    !    *PAPH*         PRESSURE ON HALF LEVELS                    PA
+        -:  513:    !    *PT*           TEMPERATURE ON FULL LEVELS                 K
+        -:  514:    !    *PQ*           SPECIFIC HUMIDITY ON FULL LEVELS          KG/KG
+        -:  515:
+        -:  516:    !    OUTPUT PARAMETERS (REAL):
+        -:  517:
+        -:  518:    !    *CAPE*         CONVECTIVE AVAILABLE POT. ENERGY          J/KG
+        -:  519:
+        -:  520:    !-------------------------------------------------------------------------------
+        -:  521:
+        -:  522:    !USE PARKIND1  ,ONLY : JPIM     ,JPRB
+        -:  523:    !USE YOMHOOK   ,ONLY : LHOOK,   DR_HOOK
+        -:  524:    !USE YOETHF   , ONLY : R2ES     ,R3LES    ,R3IES    ,R4LES    ,&
+        -:  525:    ! & R4IES    ,R5LES    ,R5IES    ,R5ALVCP  ,R5ALSCP  ,&
+        -:  526:    ! & RALVDCP  ,RALSDCP  ,RTWAT    ,RTICE    ,RTICECU  ,&
+        -:  527:    ! & RTWAT_RTICE_R      ,RTWAT_RTICECU_R
+        -:  528:    !USE YOMCST   , ONLY : RETV     ,RLVTT    ,RLSTT    ,RTT,&
+        -:  529:    !                     &RD       ,RKAPPA   ,RATM
+        -:  530:    !USE YOECUMF  , ONLY : NJKT1, NJKT2
+        -:  531:
+        -:  532:    IMPLICIT NONE
+        -:  533:
+        -:  534:    INTEGER(KIND=jpim),INTENT(in)    :: klon
+        -:  535:    INTEGER(KIND=jpim),INTENT(in)    :: klev
+        -:  536:    INTEGER(KIND=jpim),INTENT(in)    :: kidia
+        -:  537:    INTEGER(KIND=jpim),INTENT(in)    :: kfdia
+        -:  538:    INTEGER(KIND=jpim),INTENT(in)    :: njkt1, njkt2
+        -:  539:    REAL(KIND=jprb)   ,INTENT(in)    :: pap(klon,klev)
+        -:  540:    REAL(KIND=jprb)   ,INTENT(in)    :: paph(klon,klev+1)
+        -:  541:    REAL(KIND=jprb)   ,INTENT(in)    :: pt(klon,klev)
+        -:  542:    REAL(KIND=jprb)   ,INTENT(in)    :: pq(klon,klev)
+        -:  543:    REAL(KIND=jprb)   ,INTENT(out)   :: pcape(klon)
+        -:  544:
+        -:  545:    INTEGER(KIND=jpim) :: jl, jk, jkk
+        -:  546:
+    #####:  547:    REAL(KIND=jprb), DIMENSION(klon) :: zpmix, ztmix, zthmix, zqmix, ztheteu
+    #####:  548:    REAL(KIND=jprb)                  :: zcape(klon,klev)
+        -:  549:    REAL(KIND=jprb) :: zdp, zthetes, zqs, zdz, ztemp, zrpap
+        -:  550:
+        -:  551:    REAL(KIND=jprb) :: zhook_handle
+        -:  552:
+        -:  553:    !#include "fcttre.h"
+        -:  554:    !-------------------------------------------------------------------------------
+    #####:  555:    IF (lhook) CALL dr_hook('CUANCAPE2',0,zhook_handle)
+branch  0 never executed
+branch  1 never executed
+call    2 never executed
+        -:  556:
+    #####:  557:    pcape(:)=0.0_JPRB
+branch  0 never executed
+branch  1 never executed
+        -:  558:
+    #####:  559:    DO jkk=klev-1,njkt1,-1
+branch  0 never executed
+branch  1 never executed
+        -:  560:
+    #####:  561:      DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  562:        zcape(jl,jkk)=0.0_JPRB
+    #####:  563:        IF (paph(jl,klev+1)-paph(jl,jkk-1)<60.e2_jprb) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  564:          ztmix(jl)=0.0_JPRB
+    #####:  565:          zthmix(jl)=0.0_JPRB
+    #####:  566:          zqmix(jl)=0.0_JPRB
+    #####:  567:          zpmix(jl)=0.0_JPRB
+    #####:  568:          DO jk=jkk+1,jkk-1,-1
+branch  0 never executed
+branch  1 never executed
+    #####:  569:            IF(zpmix(jl)<30.e2_jprb) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  570:              zdp=paph(jl,jk+1)-paph(jl,jk)
+    #####:  571:              zpmix(jl)=zpmix(jl)+zdp
+    #####:  572:              zthmix(jl)=zthmix(jl)+pt(jl,jk)*zdp*(ratm/pap(jl,jk))**rkappa
+    #####:  573:              zqmix(jl)=zqmix(jl)+pq(jl,jk)*zdp
+        -:  574:            ENDIF
+        -:  575:          ENDDO
+    #####:  576:          zdp=1.0_JPRB/zpmix(jl)
+    #####:  577:          zqmix(jl)=zqmix(jl)*zdp
+    #####:  578:          zpmix(jl)=paph(jl,jkk+2)-0.5_JPRB*zpmix(jl)
+    #####:  579:          zthmix(jl)=zthmix(jl)*zdp
+    #####:  580:          ztmix(jl)=zthmix(jl)*(zpmix(jl)/ratm)**rkappa
+        -:  581:        ELSE
+    #####:  582:          zqmix(jl)=pq(jl,jkk)
+    #####:  583:          zpmix(jl)=pap(jl,jkk)
+    #####:  584:          ztmix(jl)=pt(jl,jkk)
+    #####:  585:          zthmix(jl)=pt(jl,jkk)*(ratm/zpmix(jl))**rkappa
+        -:  586:        ENDIF
+        -:  587:        ztheteu(jl)=zthmix(jl)*&
+    #####:  588:          & EXP( foeldcp(ztmix(jl))*zqmix(jl)/ztmix(jl) )
+        -:  589:      ENDDO
+        -:  590:
+    #####:  591:      DO jk=jkk,njkt2,-1
+branch  0 never executed
+branch  1 never executed
+    #####:  592:        DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  593:          IF(pap(jl,jk)>80.e2_jprb.AND. &
+branch  0 never executed
+branch  1 never executed
+branch  2 never executed
+branch  3 never executed
+    #####:  594:            & (paph(jl,klev+1)-paph(jl,jkk))<350.e2_jprb) THEN
+    #####:  595:            zrpap=1.0_JPRB/pap(jl,jk)
+    #####:  596:            zqs = foeewm(pt(jl,jk))*zrpap
+    #####:  597:            zqs = MAX(1.e-8_JPRB,zqs)
+branch  0 never executed
+branch  1 never executed
+    #####:  598:            zqs = zqs/(1.0_JPRB-retv*zqs) ! small correction
+        -:  599:            zthetes=pt(jl,jk)*(ratm*zrpap)**rkappa*&
+    #####:  600:              & EXP( foeldcp(pt(jl,jk))*zqs/pt(jl,jk) )
+    #####:  601:            ztemp=ztheteu(jl)/zthetes-1.0_JPRB
+    #####:  602:            IF(ztemp > 0.0_JPRB)THEN
+branch  0 never executed
+branch  1 never executed
+        -:  603:              zdz=(paph(jl,jk+1)-paph(jl,jk))*zrpap*rd*pt(jl,jk)*&
+    #####:  604:                & (1.0_JPRB+retv*pq(jl,jk))
+    #####:  605:              zcape(jl,jkk)=zcape(jl,jkk)+ztemp*zdz
+        -:  606:            ENDIF
+        -:  607:          ENDIF
+        -:  608:        ENDDO
+        -:  609:      ENDDO
+        -:  610:
+        -:  611:    ENDDO
+        -:  612:
+        -:  613:    ! chose maximum CAPE value
+    #####:  614:    DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  615:      pcape(jl)=MAXVAL(zcape(jl,njkt1:klev-1))
+branch  0 never executed
+branch  1 never executed
+branch  2 never executed
+branch  3 never executed
+branch  4 never executed
+branch  5 never executed
+branch  6 never executed
+branch  7 never executed
+branch  8 never executed
+branch  9 never executed
+        -:  616:    ENDDO
+        -:  617:
+        -:  618:    !-------------------------------------------------------------------------------
+        -:  619:
+    #####:  620:    IF (lhook) CALL dr_hook('CUANCAPE2',1,zhook_handle)
+branch  0 never executed
+branch  1 never executed
+call    2 never executed
+    #####:  621:  END SUBROUTINE cuancape2
+        -:  622:
+        -:  623:
+        -:  624:
+        -:  625:END MODULE mo_cufunctions

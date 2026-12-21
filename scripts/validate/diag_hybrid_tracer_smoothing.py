@@ -1115,21 +1115,50 @@ def pressure_vertical_paths(out, rows, provenance, record):
             tc.tracer_tendencies(state_q(qc), cg, c, cwind, tc.TracerTransportConfig(tracer_vertical_scheme=scheme))
 
 
+def _budget_recorder(rows, out=None):
+    import jax
+    import numpy as np
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp64())
+    assert jax.config.x64_enabled and all(d.platform == "cpu" for d in jax.devices())
+
+    def record(path, scheme, m, q, dq, dm, statistic="instantaneous"):
+        for value in (m, q, dq, dm):
+            if np.ndim(value):
+                assert np.asarray(value).dtype == np.float64, "fp64 arrays required"
+        r = paired_column_budget(m, q, dq, dm)
+        assert np.any(np.asarray(r["denominator"]) > 0), f"vacuous route {path}"
+        r.update(path=path, scheme=scheme, statistic=statistic,
+                 boundary_budget=0.0, scope="vertical subsystem; per column")
+        rows.append(r)
+        print(path, scheme, statistic, r["max_relative"], r["verdict"], flush=True)
+        if out is not None:
+            (out / "vertical_paths.json").write_text(json.dumps(rows, indent=2))
+        return r
+
+    return record
+
+
+def pressure_budgets():
+    """Run the native pressure callbacks in memory without measuring a PBS run."""
+    rows = []
+    record = _budget_recorder(rows)
+    pressure_vertical_paths(None, rows, {"module_sources": {}, "source_sha256": {}}, record)
+    return rows
+
 
 def all_vertical_paths(out, *, pressure_only=False):
     """Pressure-coordinate atmosphere rows first, then the ocean census and
     the T29 height-core measurements; ``pressure_only`` stops after the first."""
-    import jax
     import jax.numpy as jnp
     import numpy as np
-    from legoesm.core.precision import PrecisionPolicy, set_policy
-    set_policy(PrecisionPolicy.fp64())
+    assert os.environ.get("PBS_JOBID"), "PBS required"
+    rows = []
+    record = _budget_recorder(rows, out)
     from legoesm.ocean import vertical as ov
     from legoesm.ocean.dynamics import ocean_pe_cdgrid as cd
     from legoesm.ocean.dynamics import spectral_ocean_pe as so
 
-    assert os.environ.get("PBS_JOBID"), "PBS required"
-    assert jax.config.x64_enabled and all(d.platform == "cpu" for d in jax.devices())
     out.mkdir(parents=True, exist_ok=True)
     root = Path(__file__).resolve().parents[2]
     sources = {mod.__name__: str(Path(mod.__file__).resolve()) for mod in (ov, cd, so)}
@@ -1145,21 +1174,6 @@ def all_vertical_paths(out, *, pressure_only=False):
     }
     (out / "provenance.json").write_text(json.dumps(provenance, indent=2))
     (out / "measured_source.patch").write_text(subprocess.check_output(["git", "diff", "HEAD"], cwd=root, text=True))
-    rows = []
-
-    def record(path, scheme, m, q, dq, dm, statistic="instantaneous"):
-        for value in (m, q, dq, dm):
-            if np.ndim(value):
-                assert np.asarray(value).dtype == np.float64, "fp64 arrays required"
-        r = paired_column_budget(m, q, dq, dm)
-        assert np.any(np.asarray(r["denominator"]) > 0), f"vacuous route {path}"
-        r.update(path=path, scheme=scheme, statistic=statistic,
-                 boundary_budget=0.0, scope="vertical subsystem; per column")
-        rows.append(r)
-        print(path, scheme, statistic, r["max_relative"], r["verdict"], flush=True)
-        (out / "vertical_paths.json").write_text(json.dumps(rows, indent=2))
-        return r
-
     pressure_vertical_paths(out, rows, provenance, record)
     if pressure_only:
         provenance["pressure_complete"] = True
