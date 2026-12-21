@@ -619,3 +619,38 @@ smooth expression preserves the equivalent small rain fraction. For HDCP2 ice, t
 already return zero nucleation for nonnegative inactive numbers. The fixture bank
 records the zero gaps at both sites. Their finite, nonzero sensitivity is unresolved
 for the supported states. Prognostic aerosol, liquid-on-ice, GPU preprocessor arms, and new-option combinations with latent-heat nudging are outside the diagnostic CPU fixture scope. The legacy lane still covers latent-heat nudging.
+
+### Stream rem-a votes (Claude / GLM / codex; majority)
+
+| id | decision | votes | outcome |
+|---|---|---|---|
+| RV1 | autoconversionSB, accretionSB, rain_selfcollectionSB: tracker "partial" (lturb_enhc arm missing) -> ported once the Onishi arm is bitwise. CORRECTION to the fact put to voters: sedi_vel_rain and ccn_activation_sk_4d stay partial (`luse_mu_Dm_rain` arm needs rem-b's `rain_mue_dm_relation`; prognostic `n_cn`) | a/a/a | mark ported only when every non-N/A arm is bitwise |
+| RV2 | processes.f90 `D_average_factor`; `ccn_activation_sk` with CONTAINed `lookuptable`, `ip_ndrop_ncn`, `ip_ndrop_wcb` | a/a/a | N/A: never called in ICON 2026.10 (version-scoped) |
+| RV3 | NEC `__SX__`/`__NEC_VH__` twins `sedi_icon_core` l.5377, `sedi_icon_box_core` l.5576, `sedi_icon_core_lwf` l.5842, `sedi_icon_box_core_lwf` l.6071 | a/a/a | N/A: NEC-only compile branch, the `#else` twin is ported |
+| RV4 | `check` (main), `check_clouds` (driver) | a/a/a | N/A: debug-only messages/finish |
+| RV5 | `get_diag_coeffs_2mom` | a/a/a | N/A: consumer `mo_opt_nwp_diagnostics` out of scope (V31) |
+| RV6 | `two_moment_mcrph_init`, `init_2mom_scheme`, `init_2mom_types_base`, `init_2mom_scheme_once` | a/a/a | covered by the S2 host-side tables (bitwise `s2_*.npz`) for the gscp=4 arms; non-default init arms as listed in UNCOVERED |
+| RV7 | `two_mom_reff_coefficients` | a/a/a | N/A: consumer is radiation (`mo_reff_main`), out of scope |
+| RV8 | iwarmrain KB/KK/AS, lturb_enhc, HDCP2 CCN/het, i2mom_solver=0 | a/a/a | port as non-default static options |
+| RV9 | lturb_enhc inputs | a/a/a | explicit `tke`/`turb_len`, raise if absent; lane TKE wiring = user question |
+| RV10 | placement | a/a/a | new modules `_icon_2mom_warm_alt.py`, `_icon_2mom_nuc_alt.py`, `_icon_2mom_sedi_explicit.py`; new oracle wrapper/runner/sbatch/test files |
+| RV11 | option API | a/a/a | ICON-named static kwargs + `icon_2mom_*` config fields, unknown raises |
+| RV12 | fixtures | a/a/a | 13 banked columns + targeted columns per branch, branch reach asserted |
+| RV13 | tolerance | a/a/a | bitwise uint64, x64 CPU, glibc hooks |
+| RV14 | `nuc_c_typ` label of the banked Segal-Khain set | b/b/b | ICON's 7 (default); 6/8/9 raise until rem-b's `set_ccn_cloud_type`; 1-5 HDCP2 (stage-1 label 6 is a defect, fixed in stage 2) |
+| RV15 | iwarmrain 0 | a/a/a | port: skip autoconversion, accretion, self-collection; rain evaporation runs |
+| RV16 | tke half levels float64, turb_len positive scalar [m], fixture 300 m | a/a/a | accept |
+| RV17 | Onishi inside rain_selfcollectionSB for every warm-rain branch (ICON calls it in all four, processes.f90:788) | a/a/b(same + mode 0 skip) | accept |
+| RV18 | CCN updraft test `w > 0` vs reference 1 m/s (band ~1 cm/s); HDCP2 T floors via `temperature_width_K` | a/b/a | accept (GLM read the 1 m/s as the band width) |
+| RV19 | per-routine oracle on a PUBLIC-only scratch copy of processes.f90 | a/a/a | accept + build-time check that the diff adds only PUBLIC lines |
+| RV20 | HDCP2 smooth-default gaps 0.40-0.73 | a/b/a | KNOWN DIFFERENCE; report natural-13-column and targeted-column peaks separately; shared widths kept |
+| RV21 | AS tau floor, outer HDCP2 T_nuc gate zero gap | a/b/a | UNCOVERED with codex's unreachability argument |
+
+Ordering with stream rem-b (coordinator 2026-12-21): rem-b's per-cell helpers (`particle_mass`,
+`particle_normdiameter`, `particle_lwf_idx`, `rain_mue_dm_relation`, `D_average_factor`, `rat2do3`, ...)
+are imported from `_icon_2mom_setup_ext.py` / `_icon_2mom_util_ext.py`, never re-ported. Choice: ORDER
+AFTER rem-b merges (no stubs) for the `luse_mu_Dm_rain` arms and the LWF arms.
+User decision (ASKED, 2026-12-21, via coordinator): port the LWF routines and add prognostic qgl/qhl as
+option-only state (carried only when an LWF sub-option is selected; defaults unchanged), via the S7
+option-tracer carry on every wired lane, checkpoint round-trip, old-checkpoint zero-fill, default-unchanged
+test; lanes that cannot carry it refuse with a reason (ICON-NH, AIMIP spectral). Owned by rem-a, stage 3.
