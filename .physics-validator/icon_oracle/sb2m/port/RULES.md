@@ -564,5 +564,14 @@ OPEN (non-blocking, from this review):
   defect found (V128 half-level omga shift, fixed by V139), no others.
 - Authorship: every S7 code/test commit is codex-authored (suffix "(codex-authored)"); vote/RULES commits
   are Claude's.
-- OPEN: multi-rank MPI restart with option tracers unverified (2-device SPMD only); one legacy FV3-duo test
-  still expects closed-loop cloudice2mom to raise (stale since V133); #3007 restart paths not touched.
+- Pre-merge (coordinator 2026-12-20): stale closed FV3-duo cloudice2mom test now asserts the wiring and fails
+  on pre-S7 2aca6da90b; 2-rank lat-lon MPI restart tests (srun --mpi=pmix -n 2, mpi4jax 0.9.0, not skipped):
+  round trip with row-encoded option tracers + saved global field check, and old gsam_m2005 checkpoint ->
+  option tracers exactly 0; 2 passed per rank (job 11898295). The non-vacuity run found a real defect: an
+  old lat-lon MPI checkpoint raised NameError ('jnp' made function-local by two pre-existing local imports
+  in load_checkpoint) instead of zero-filling; fixed 6d2ed46c89; mutants fail (job 11896160). Main
+  (1ec7748740) already in the branch: merge is a no-op. Louis FV3-duo test failure and the 3
+  test_param_collector failures reproduce on base/main (#3009). GLM SHIP on these commits.
+- OPEN: uneven MPI band split (n_lat % ranks != 0) and step-after-reload bitwise vs an uninterrupted run
+  not covered for option tracers (gather path pre-existing, shared with standard tracers); #3007 restart
+  paths not touched.
