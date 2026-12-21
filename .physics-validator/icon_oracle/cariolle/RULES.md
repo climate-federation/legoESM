@@ -166,3 +166,5 @@ Pressure indices are compared after the documented Fortran-to-JAX rebase.
 ## lcariolle_init geometry (stream small-rem, 2026-12-21)
 
 Vote Q10 (Claude a / GLM a / codex a, `/burg-archive/glab/users/pg2328/_codex_icon_review/small-rem/vote1.txt`): port the arithmetic of `lcariolle_init` (mo_lcariolle.f90:64–91: pole pads by orientation, `(acos(-1)/180)*rlat`, `delta_lat = ABS(rlat(1)-rlat(2))`, `l_lat_sn`) as `lcariolle_init_geometry`, compared bitwise with the banked oracle `out_geometry` / `out_delta_lat`. Mutants: `np.deg2rad` and swapped pole pads. The netCDF read and the `plev*100` hPa→Pa step are I/O (the wrapper supplies Pa directly) and are not ported.
+
+Evidence: `test_icon_cariolle_geometry_bitwise` (both orientations) and the harness now feeding the port geometry downstream (28/28 arrays bitwise); both mutants fail; `test_icon_cariolle_oracle.py` passes on head `73ce12141a` (pinned pytest job 11902926). `np.deg2rad` was bitwise-identical to `acos(-1)/180` on both banks, so it was replaced as the mutant (vote Q14 a/a/a). Review: Claude SHIP, GLM SHIP.

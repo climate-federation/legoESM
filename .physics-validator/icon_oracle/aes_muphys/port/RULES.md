@@ -173,3 +173,11 @@ The Stage 4 repo mappings are not equivalent (different constants and guards, ta
 | Q4 | two mutants: potential temperature via power; dewpoint with c3les/c3ies swapped | a | a | a |
 | Q5 | `saturation_adjustment`, `dqsatdT_rho` stay not ported, replaced by `saturation_adjustment_gsam` (user 2026-12-15); no equivalence test | a | a | a |
 | Q12 | `graupel_init` / `graupel_finalize` stay N/A (print-only) | a | a | a |
+
+Votes Q13 (oracle compiles a copy of `mo_aes_thermo.f90` with the single line `PUBLIC :: dqsatdT, dqsatdT_ice`; both helpers are PRIVATE and uncalled in ICON 2026.10) and Q14 (Cariolle mutant `pi*lat/180`): Claude a / GLM a / codex a.
+
+Evidence (pinned oracle job 11902824 at `06989124c7`, banked here; pinned pytest job 11902926 at `73ce12141a`): all 7 helpers 0 ULP eager and jit on the synthetic grid (900 points, incl. tmelt and tmelt±0.1) and the real 160x70 input; both mutants fail; the 10 existing fixtures and `meta.json` are byte-identical under the patched build; oracle/noflag/cov 131/131 bitwise; gcov: every line of the 7 helpers executed and both dewpoint branches taken (`banked/coverage.txt`, `banked/mo_aes_thermo_visibility.diff`).
+
+KNOWN DIFFERENCE (default widths, `tests/atmosphere/microphysics/unit/icon_aes_thermo_helpers_smooth_gaps.json`, 1e-6 rel / 1e-12 abs): `dewpoint_temperature` phase blend over [tmelt, tmelt+0.1 K] max 2.218691 K (synthetic; 0 on real input), smooth MIN max 0.478764 K synthetic / 0.685131 K real. Widths 0 recover ICON.
+
+Review (final head): Claude SHIP; GLM SHIP on the helper diff, FIX on one point (prove `test_no_saturation_reimpl[_icon_2mom.py]` pre-existing) resolved: it fails identically on main `f0ed885b76`; this branch does not touch that file. Gemini unavailable (403); GLM full-diff prompts timed out twice, so GLM reviewed the diff in two parts.

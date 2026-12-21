@@ -3993,31 +3993,31 @@
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 226,
     "name": "potential_temperature",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermodynamics.potential_temperature_from_temperature (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_potential_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 241,
     "name": "dewpoint_temperature",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thompson_wrf._t_dew (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dewpoint_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; smooth phase/MIN default, per-case gaps stored (max 2.22 K phase band, 0.69 K MIN)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 268,
     "name": "specific_humidity",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermo._specific_humidity_from_esat_cam (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_specific_humidity; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
@@ -4073,41 +4073,41 @@
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 345,
     "name": "dqsatdt",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermo.saturation_specific_humidity_dT (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dqsatdT; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 357,
     "name": "dqsatdt_ice",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo thermo.nemo_si3_dq_sat_dt_ice (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dqsatdT_ice; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 369,
     "name": "vaporization_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_vaporization_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    },
    {
     "file": "src/atm_phy_aes/mo_aes_thermo.f90",
     "line": 381,
     "name": "sublimation_energy",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not ported: repo icon_graupel.icon_latent_heats (RULE 4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_sublimation_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
    }
   ],
   "aes_tmx_vdf": [
@@ -4927,11 +4927,11 @@
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
     "line": 64,
     "name": "lcariolle_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); reused: load_cariolle_coefficients; loader tested, ICON netCDF setup not matched"
+    "note": "lcariolle_init_geometry (pole pads, acos(-1)/180, delta_lat) bitwise vs banked oracle; read_fill_array via read_fill_array; netCDF read + plev hPa->Pa are I/O, not ported (vote Q10 small-rem)"
    },
    {
     "file": "src/atm_phy_aes/mo_lcariolle.f90",
