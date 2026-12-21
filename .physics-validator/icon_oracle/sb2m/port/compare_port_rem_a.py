@@ -25,15 +25,17 @@ HARD = m.ICON_2MOM_HARD_LIMIT
 WHOLE_CASES = ("as", "as_turb", "kb", "kb_turb", "kk", "kk_turb", "sb_turb", "warm_off",
                *(f"explicit_{phase}_dt{dt}" for phase in ("warm", "ice") for dt in (30, 60)),
                "explicit_ice_lhn",
+               "rain_mu_solver0", "rain_mu_solver1",
                *(f"{kind}_{i}" for kind in ("ccn", "ice") for i in range(1, 6)))
 PROCESS_CASES = ("onishi", *(f"proc_{name}" for name in (
     "accretionAS", "accretionAS_turb", "accretionKB", "accretionKK", "accretionSB_turb",
     "autoconversionAS", "autoconversionAS_turb", "autoconversionKB", "autoconversionKK",
     "autoconversionSB_turb", "ccn_activation_hdcp2", "rain_selfcollectionSB_turb",
+    "rain_evaporation_mu", "sedi_vel_rain_mu_cloud", "sedi_vel_rain_mu_no_cloud_arg",
     *(f"ice_nucleation_het_hdcp2_{i}" for i in range(1, 6)),
 )))
 SEDI_CASES = ("rain", "ice", "snow", "graupel", "hail", "core", "box_core",
-              "rain_substep", "graupel_substep", "hail_substep")
+              "rain_substep", "graupel_substep", "hail_substep", "rain_mu")
 NEW_MODULES = ("_icon_2mom_warm_alt.py", "_icon_2mom_nuc_alt.py", "_icon_2mom_sedi_explicit.py")
 
 
@@ -62,7 +64,7 @@ class _SiteWidths(dict):
         while frame.f_code.co_filename.endswith("/icon_switches.py"):
             frame = frame.f_back
         if not (frame.f_code.co_filename.endswith(NEW_MODULES) or
-                frame.f_code.co_name in ("_sedi_vel_rain", "_sedi_vel_sphere") or
+                frame.f_code.co_name in ("_sedi_vel_rain", "_sedi_vel_sphere", "_rain_sedi_shape") or
                 (frame.f_code.co_name == "_meanmass" and frame.f_back.f_code.co_name.startswith("_sedi_vel_"))):
             return value
         line, end_col = _position(frame.f_code, frame.f_lasti)
@@ -92,7 +94,7 @@ def install_libm():
                 setattr(module, "_" + name, hook)
 
 
-def process(c, a, dt, turb_len, *, pid, nuc_typ=1, turbulent=False, widths=None, switches=Switches):
+def process(c, a, dt, turb_len, *, pid, nuc_typ=1, turbulent=False, widths=None, switches=Switches, mu_dm=False):
     sw = switches(m.icon_2mom_widths() if widths is None else widths)
     if pid in range(1, 9):
         qc, nc, qr, nr = (a[k] for k in WARM_OUT)
@@ -119,6 +121,14 @@ def process(c, a, dt, turb_len, *, pid, nuc_typ=1, turbulent=False, widths=None,
         nr = m._rain_selfcollection_sb(c, dt, a["rhocorr"], a["qr"], a["qnr"], sw,
                                       tke_pair=tke, turb_len=turb_len)
         return dict(qr=a["qr"], qnr=nr)
+    if pid == 12:
+        vals = m._rain_evaporation(c, dt, *(a[k] for k in ("rhocorr", "tk", "pres", "qv", "qc", "qr", "qnr")),
+                                   sw, luse_mu_Dm_rain=mu_dm)
+        return dict(zip(("qv", "qr", "qnr"), vals))
+    if pid == 13:
+        vn, vq = m._sedi_vel_rain(c, a["qr"], a["qnr"], a["rhocorr"], sw,
+                                 luse_mu_Dm_rain=mu_dm, qc=a.get("qc"))
+        return dict(vn=vn, vq=vq)
     if pid != 0:
         raise ValueError(f"unknown process {pid}")
     coeffs = warm.init_onishi(a["nu"])
@@ -128,12 +138,13 @@ def process(c, a, dt, turb_len, *, pid, nuc_typ=1, turbulent=False, widths=None,
                 ac=warm.kturb_onishi_ac(c, a["tke"], a["xr"], turb_len, sw))
 
 
-def sedimentation(c, a, dt, turb_len, *, sedi_id, ntsedi, widths=None, switches=Switches):
+def sedimentation(c, a, dt, turb_len, *, sedi_id, ntsedi, widths=None, switches=Switches, mu_dm=False):
     sw = switches(m.icon_2mom_widths() if widths is None else widths)
     q, n, adz = (a[k] for k in ("q", "n", "adz"))
     if sedi_id == 1:
+        qc = a["qc"] if mu_dm else None
         values = sedi.sedi_icon_rain(q, n, adz, dt, sw, lambda q, n: m._sedi_vel_rain(
-            c, q, n, a["rhocorr"], sw, explicit=True), substeps=ntsedi)
+            c, q, n, a["rhocorr"], sw, explicit=True, luse_mu_Dm_rain=mu_dm, qc=qc), substeps=ntsedi)
     elif sedi_id in (2, 3, 4, 5):
         sp = ("ice", "snow", "graupel", "hail")[sedi_id - 2]
         values = sedi.sedi_icon_sphere(q, n, adz, dt, sw,
@@ -150,12 +161,13 @@ def sedimentation(c, a, dt, turb_len, *, sedi_id, ntsedi, widths=None, switches=
     return dict(zip(("q", "n", "prec", "prec3d", "cmax", "amount"), values))
 
 
-def whole(c, a, dt, turb_len, *, options, lhn=False):
+def whole(c, a, dt, turb_len, *, options, lhn=False, mu_dm=False):
     auto, ccn, ice, turbulent, solver = options
     a = dict(a)
     tke = a.pop("tke")
     out = m.icon_2mom(a, c, dt, ldass_lhn=lhn, widths=HARD, auto_typ=auto, nuc_c_typ=ccn,
-                      nuc_typ=ice, i2mom_solver=solver, lturb_enhc=bool(turbulent), tke=tke, turb_len=turb_len)
+                      nuc_typ=ice, i2mom_solver=solver, lturb_enhc=bool(turbulent), tke=tke, turb_len=turb_len,
+                      luse_mu_Dm_rain=mu_dm)
     return {k: out[k] for k in base.OUT_MCRPH}
 
 
@@ -171,6 +183,8 @@ def read(path):
             opts = dict(pid=int(f["pid"]), nuc_typ=int(f["nuc_typ"]), turbulent=bool(f["turbulent"]))
         else:
             opts = dict(pid=0)
+        if "mu_dm" in f.files:
+            opts["mu_dm"] = bool(f["mu_dm"])
         return a, ref, f["dt"], f["turb_len"], opts
 
 
@@ -235,6 +249,7 @@ def main():
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--mutant", action="store_true")
     parser.add_argument("--sedi-mutant", action="store_true")
+    parser.add_argument("--mu-mutant", action="store_true")
     parser.add_argument("--process-only", action="store_true")
     parser.add_argument("--write-gaps", type=Path)
     args = parser.parse_args()
@@ -265,12 +280,15 @@ def main():
 
         sedi._flux_update = omit_flux_divergence
         paths = [args.fixtures / "sedi_box_core.npz"]
+    elif args.mu_mutant:
+        c["cmu0"] *= 1.0 + 2.0 ** -50
+        paths = [args.fixtures / "proc_sedi_vel_rain_mu_no_cloud_arg.npz"]
     elif args.process_only:
         paths = [p for p in paths if not p.stem.startswith("whole_")]
     if not paths:
         raise ValueError("no rem-a fixtures")
     mismatches = sum(compare(p, c) > 0 for p in paths)
-    print(f"RESULT rem-a lane {'mutant' if args.mutant or args.sedi_mutant else 'B'}: "
+    print(f"RESULT rem-a lane {'mutant' if args.mutant or args.sedi_mutant or args.mu_mutant else 'B'}: "
           f"{len(paths) - mismatches}/{len(paths)} fixtures BITWISE", flush=True)
     return base.MISMATCH_EXIT if mismatches else 0
 

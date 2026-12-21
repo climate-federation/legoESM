@@ -88,6 +88,12 @@ restores that class's hard expressions. Setting all five to zero
   while the smooth comparison gives the activation nearly zero weight.
 
 With all widths at their defaults, the maximum gap is 4.81.
+With ``luse_mu_Dm_rain``, ICON switches to fixed shape at the cloud threshold.
+The port blends the shapes immediately below it over ``presence_width``.
+Isolating that gate gives peak normalized output gaps of 8.62e-10 on the
+natural bank and 5.97e-3 on the targeted bank, including both solvers' rain
+speed routines. Set ``presence_width=0`` for the hard gate. See the rem-a
+smooth gaps bank for combined-width gaps, including inherited rain switches.
 ``test_column_water_closure`` verifies closure within ``1e-12 * W`` at the
 default and hard limit, where ``W`` is the initial column water after entry
 clipping. The batched path requires all five widths to be nonzero and all
@@ -108,6 +114,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+# The setup helpers in turn use this module's replaceable libm primitives.
+from . import _icon_2mom_setup_ext as _setup_ext
 from legoesm.atmosphere.physics.microphysics._icon_2mom_nuc_alt import (
     ccn_activation_hdcp2, ice_nucleation_het_hdcp2,
 )
@@ -602,6 +610,7 @@ def icon_2mom_constants() -> dict[str, float]:
         dv_a=_EV_DV_A, dv_b=_EV_DV_B, two_pi=2.0 * _ICON_PI, alv2=_ICON_ALV * _ICON_ALV,
         kt_rv=_ICON_CON0_H * _RV, nu_l=_t2._NU_L, pi6_rhow=(_ICON_PI / 6.0) * _ICON_RHOH2O,
         third=1.0 / 3.0, mue=(p["rain_nu"] + 1.0) / p["rain_b_geo"] - 1.0,
+        **{key: p[f"rain_coeffs_{key}"] for key in ("cmu0", "cmu1", "cmu2", "cmu3", "cmu4")},
         rain_a_ven=p["rain_a_ven"], rain_b_ven_nsc=p["rain_b_ven"] * _t2._NSC_NF_SQRT_NUL[0],
         g0=_EV_GFAK[0], g1=_EV_GFAK[1], g2=_EV_GFAK[2], g3=_EV_GFAK[3], g4=_EV_GFAK[4],
         alfa=co["rain_alfa"], beta=co["rain_beta"], gama=co["rain_gama"], rain_gfak=co["rain_gfak"],
@@ -790,8 +799,8 @@ def _rain_selfcollection_sb(c, dt, rhocorr, qr, nr, sw=_HARD, *, tke_pair=None, 
     return if_(sw.pres(qr > 0.0, qr, 0.0), nr - sw.min(nr, sc - br), nr)
 
 
-def _rain_evaporation(c, dt, rhocorr, tk, pres, qv, qc, qr, nr, sw=_HARD):
-    """rain_evaporation (Seifert 2008), luse_mu_Dm_rain = .FALSE., rain_gfak = 1.  The mue6
+def _rain_evaporation(c, dt, rhocorr, tk, pres, qv, qc, qr, nr, sw=_HARD, *, luse_mu_Dm_rain=False):
+    """rain_evaporation (Seifert 2008), rain_gfak = 1. The mue6
     D_m <= D_br switch stays hard: both arms are 1 with zero slope there (C1, vote V88)."""
     e_d = qv * c["rv"] * tk
     e_sw = _e_ws(c, tk)
@@ -800,7 +809,7 @@ def _rain_evaporation(c, dt, rhocorr, tk, pres, qv, qc, qr, nr, sw=_HARD):
     g_d = c["two_pi"] / (c["alv2"] / (c["kt_rv"] * (tk * tk)) + c["rv"] * tk / (d_vtp * e_sw))
     x_r = _meanmass(c, qr, nr, c["r_x_min"], c["r_x_max"], sw)
     d_m = _rain_diameter(c, x_r)
-    mue = c["mue"]
+    mue = _setup_ext.rain_mue_dm_relation(c, d_m, sw) if luse_mu_Dm_rain else c["mue"]
     lam = _exp(c["third"] * _log(c["pi6_rhow"] * (mue + 3.0) * (mue + 2.0) * (mue + 1.0) / x_r))
     gfak = c["g0"] + mue * (c["g1"] + mue * (c["g2"] + mue * (c["g3"] - mue * c["g4"])))
     bex = c["beta"] * _exp(-(c["gama"] * d_m))
@@ -821,10 +830,18 @@ def _rain_evaporation(c, dt, rhocorr, tk, pres, qv, qc, qr, nr, sw=_HARD):
     return if_(on, qv + eva_q, qv), if_(on, qr - eva_q, qr), if_(on, nr - eva_n, nr)
 
 
-def _sedi_vel_rain(c, qr, nr, rhocorr, sw=_HARD, *, explicit=False):
-    """Driver meanmass + sedi_vel_rain (luse_mu_Dm_rain = .FALSE.)."""
+def _rain_sedi_shape(c, d_m, qc, sw):
+    fit = _setup_ext.rain_mue_dm_relation(c, d_m, sw)
+    if qc is None:
+        return fit
+    clear = sw.pres(qc < c["q_crit"], c["q_crit"], qc)
+    return if_(clear, fit, c["mue"])
+
+
+def _sedi_vel_rain(c, qr, nr, rhocorr, sw=_HARD, *, explicit=False, luse_mu_Dm_rain=False, qc=None):
+    """Driver mean mass and rain fall speeds, including the optional ICON cloud gate."""
     d_m = _rain_diameter(c, _meanmass(c, qr, nr, c["r_x_min"], c["r_x_max"], sw))
-    mue = c["mue"]
+    mue = _rain_sedi_shape(c, d_m, qc, sw) if luse_mu_Dm_rain else c["mue"]
     third = -c["third"] if explicit else c["sedi_third"]
     d_p = d_m * _exp(third * _log((mue + 3.0) * (mue + 2.0) * (mue + 1.0)))
     lg = _log(1.0 + c["gama"] * d_p)
@@ -890,7 +907,8 @@ def _limit_numbers_batched(c, state, sw):
     state.update(zip(n_keys, limits))
 
 
-def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7, nuc_typ=6, turb_len=None):
+def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7, nuc_typ=6,
+                           turb_len=None, luse_mu_Dm_rain=False):
     """clouds_twomoment (mo_2mom_mcrph_main.f90:477-757) on one level, ``iicephase = 1``,
     Segal-Khain and SB2001 by default, NWP inwp_gscp = 4 (simple graupel / hail
     melting), in the source's call order.  ``s``: density-unit species dict (qv, qc, qnc, qr,
@@ -1038,7 +1056,7 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7,
         s["qnr"] = _rain_selfcollection_sb(
             c, dt, rc, s["qr"], s["qnr"], sw, tke_pair=tke, turb_len=turb_len)
     s["qv"], s["qr"], s["qnr"] = _rain_evaporation(c, dt, rc, tk, pres, s["qv"], s["qc"], s["qr"],
-                                                   s["qnr"], sw)
+                                                   s["qnr"], sw, luse_mu_Dm_rain=luse_mu_Dm_rain)
     # --- size limits for all hydrometeors ---
     s["qnc"] = sw.min(sw.max(sw.min(s["qnc"], s["qc"] / c["c_x_min"]), s["qc"] / c["c_x_max"]),
                        c["nc_hard_max"])
@@ -1997,8 +2015,10 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     explicit float64 half-level ``tke`` (m²/s², same shape as ``w``) and a
     positive float64 scalar ``turb_len`` (m). It applies to SB and AS conversion
     and accretion, and to shared rain self-collection. Pass the selectors as
-    static arguments when wrapping this function in JIT. The rain Dm and liquid-on-ice
-    selectors require rem-b support.
+    static arguments when wrapping this function in JIT. ``luse_mu_Dm_rain`` controls
+    the diameter-dependent rain shape used for evaporation and sedimentation by
+    either solver. It uses the existing cloud and rain moments. ``lprogmelt=True``
+    raises pending the liquid-on-ice port.
 
     Returns the updated state fields, ``prec_r, prec_i, prec_s, prec_g, prec_h`` [kg/m^2/s]
     (ICON's surface rates = the NEW bottom fluxes F_new), ``qrsflux`` and the explicit bottom
@@ -2025,8 +2045,10 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
         if (not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_))
                 or value not in allowed):
             raise ValueError(f"icon_2mom: unsupported microphysics selector {name}={value!r}; expected one of {allowed}")
-    if lprogmelt or luse_mu_Dm_rain:
-        raise ValueError("icon_2mom: lprogmelt and luse_mu_Dm_rain require the rem-b helper modules")
+    if lprogmelt:
+        raise ValueError("icon_2mom: lprogmelt is on hold pending liquid-on-ice decisions")
+    if not isinstance(luse_mu_Dm_rain, (bool, np.bool_)):
+        raise ValueError("icon_2mom: luse_mu_Dm_rain must be a static boolean")
     if not isinstance(lturb_enhc, (bool, np.bool_)):
         raise ValueError("icon_2mom: lturb_enhc must be a static boolean")
     if lturb_enhc and (tke is None or turb_len is None):
@@ -2104,7 +2126,8 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
 
     def processes(lev, st):
         return _clouds_twomoment_level(c, dt, lev, st, sw, auto_typ=auto_typ, nuc_c_typ=nuc_c_typ,
-                                       nuc_typ=nuc_typ, turb_len=turb_len if lturb_enhc else None)
+                                       nuc_typ=nuc_typ, turb_len=turb_len if lturb_enhc else None,
+                                       luse_mu_Dm_rain=luse_mu_Dm_rain)
     z = jnp.zeros(ncol, tk.dtype)
     vmin = dict(rain=c["vsedi_min"], **{sp: c[f"{sp}_vsedi_min"] for sp in _SEDI_SPECIES})
     carry0 = {f"{k}_{f}": (z + vmin[sp] if f == "vnew" else z)
@@ -2118,18 +2141,18 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     def step(cr, lev):
         cr = dict(cr)
         st = {k: lev[k] for k in _SPECIES_KEYS}
-        vel = {}
+        vn_r, vq_r = _sedi_vel_rain(c, st["qr"], st["qnr"], lev["rhocorr"], sw,
+                                    luse_mu_Dm_rain=luse_mu_Dm_rain, qc=st["qc"])
+        vel = {"qnr": vn_r, "qr": vq_r}
         if batch_species:
             q4 = jnp.stack([st[q] for _, q, _ in sphere_species])
             n4 = jnp.stack([st[n] for _, _, n in sphere_species])
-            vel["qnr"], vel["qr"] = _sedi_vel_rain(c, st["qr"], st["qnr"], lev["rhocorr"], sw)
             vn, vq = _sedi_vel_sphere(sedi_c, "batch", q4, n4, lev["rhocorr"], sw)
             for (_, q, n), v_n, v_q in zip(sphere_species, vn, vq):
                 vel[n], vel[q] = v_n, v_q
         else:
-            for sp, q, n in _SPECIES_QN:            # sedi_vel_rain / sedi_vel_sphere: (vn, vq)
-                vel[n], vel[q] = (_sedi_vel_rain(c, st[q], st[n], lev["rhocorr"], sw) if sp == "rain" else
-                                  _sedi_vel_sphere(c, sp, st[q], st[n], lev["rhocorr"], sw))
+            for sp, q, n in _SPECIES_QN[1:]:
+                vel[n], vel[q] = _sedi_vel_sphere(c, sp, st[q], st[n], lev["rhocorr"], sw)
         impl = {}
         for sp, q, n in _SPECIES_QN:
             for k in (q, n):
@@ -2165,7 +2188,8 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
         tk_out = tk + (-c["convice"] * rho_r * vap_change + c["convliq"] * rho_r * liq_change)
         density_out, prec, lhn_flux = sedimentation_explicit(
             density_out, c, 1.0 / dz, dt, sw, _SPECIES_QN,
-            lambda q, n: _sedi_vel_rain(c, q, n, rhocorr, sw, explicit=True),
+            lambda q, n: _sedi_vel_rain(c, q, n, rhocorr, sw, explicit=True,
+                                        luse_mu_Dm_rain=luse_mu_Dm_rain, qc=density_out["qc"]),
             lambda sp, q, n: _sedi_vel_sphere(c, sp, q, n, rhocorr, sw), ldass_lhn)
         flux_now = prec
 

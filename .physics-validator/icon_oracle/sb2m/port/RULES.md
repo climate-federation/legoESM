@@ -756,3 +756,91 @@ The final bank rerun returned `13 passed` for targeted gap
 and routine budget checks, `17 passed` for the sedimentation gradients,
 and `2 passed` for the signed-zero checks. The four explicit whole-call
 closure cases passed at the smooth defaults and hard limit.
+
+### Stage 3a-mu rain shape from mean diameter
+
+| id | ICON pattern | guard | port |
+|---|---|---|---|
+| RA16 | `processes:238–250,5053–5062` selects fitted rain shape in clear air and fixed shape at or above the cloud-water threshold. `sedi_vel_rain` also accepts absent `qc`. | `luse_mu_Dm_rain`, rain density above `q_crit` | Reuse `rain_mue_dm_relation(c, D_m, sw)` and S2 `cmu0`–`cmu4`. Apply the shared presence ramp on the clear side of the cloud threshold. Preserve the fixed shape at the hard tie and the unconditionally fitted shape when `qc` is absent. Retain the source's binary32 implicit third and binary64 explicit third. |
+| RA17 | `driver:790–800,1003` passes cloud water to the implicit and explicit rain routines. | `i2mom_solver=1` or `0` | Implicit fall speeds read the prepared cloud-water density before the level transport update. Explicit fall speeds read the post-microphysics cloud-water density before box transport. |
+| RA18 | `processes:1045–1063,1105–1127` uses fitted shape for rain evaporation in subsaturated clear air. | `luse_mu_Dm_rain`, `mu_Dm_rain_typ=1`, stock `rain_gfak=1` | Reuse the fit and the existing evaporation arithmetic, mass exchange, and latent heating. Keep the separate `mue6` empirical correction intact. |
+
+**DETAIL DECISIONS.** The lower-side cloud ramp is
+`Switches.pres(qc < q_crit, q_crit, qc)`. The default band spans zero through
+`q_crit = 1e-9 kg/m^3`. Blend the two shape parameters before evaluating fall
+speeds so mass and number use one distribution. The rem-b diameter split is
+already C1 by BS3. The kernel accepts `luse_mu_Dm_rain` as a static boolean
+and uses the existing S2 constants pack. `qc`, `qr`, `qv` enter and leave in
+kg/kg and `qnr` in 1/kg. They use the existing `rho` (kg/m³) conversion to
+working densities. `prec_r` and `rain_flux_now` leave in kg/m²/s. The option
+adds no state keys.
+
+**Oracle evidence.** CPU x64 on g020, ICON `7de853356c97db40d9f57105c58e72c3bf822cb0`,
+gfortran 8.5.0, `-O0 -ffp-contract=off`. The build emitted
+`RESULT processes.f90 scratch check: 2 PUBLIC lines added` and verified
+the wrapper's disabled-option result against banked `mcrph_dt30` bitwise.
+The new accesses use existing PUBLIC routines. The compile and fixture
+provenance is in `build/oracle-mu-dm/provenance.txt` under the rem-a build
+root. All 51 previous fixture hashes reproduced, and a repeat run matched
+the full 57-file manifest. The targeted `sedi_vel_rain` cells hit both fit arms with `qc`
+present (90 left, 30 right) and omitted (150 left, 30 right). They also hit
+30 cells each at and above the cloud threshold, and 30 at the rain gate tie
+per presence case. Evaporation hits 120 left and 30 right. Explicit rain
+transport hits three left and one right targeted columns, plus one each at
+and above the cloud threshold. Switching mu–Dm on changes rain surface
+flux in five targeted columns for each solver, and changes vapor in 180
+cells for solver 0 and 174 for solver 1. Clearing all targeted rain caused the
+runner to reject the bank at `proc_sedi_vel_rain_mu_cloud/left`.
+
+**Lane B evidence.** `RESULT rem-a lane B: 57/57 fixtures BITWISE`, including
+`sedi_vel_rain` with each optional-argument case, `rain_evaporation`,
+`sedi_icon_rain`, and `two_moment_mcrph` with each solver. The
+`cmu0 * (1 + 2^-50)` mutant changed 336 velocity elements and exited 4.
+The previous KB and box-core mutants also exited 4, changing 90 and 804
+elements respectively. The post-merge default lane printed
+`RESULT port-vs-oracle (libm=True): ALL BITWISE`. A full gap regeneration
+reproduced all 7,517 stored values across 32 fixtures exactly.
+
+**Rule 5 controls.** Hardening only the cloud gate failed both its stored-gap
+checks and both tangent checks. Hardening the inherited widths failed the
+stored-gap checks for evaporation and velocity without a cloud argument.
+Both hard and smooth process budgets failed when evaporation omitted the
+vapor increment or explicit rain transport dropped inflow. Halving the
+reported rain flux failed the four whole-call budget checks. Removing the
+new gate from the ledger and coercing the selector to a boolean each failed
+their checks. The eight unmodified budget probes passed per column at
+relative tolerance `1e-12` for explicit transport and whole calls and
+64 binary64 epsilons for evaporation.
+
+The rem-a suite passed all 179 tests, the rem-b suite passed all 76 tests,
+and the default-golden suite passed all seven lanes. The 45 core ICON tests
+and 37 legacy smooth tests passed across the combined run and the separate
+five-case AD/JIT run. The requested repository ratchets returned
+`15305 passed, 4 skipped`, including the saturation reimplementation check.
+Independent kernel and oracle harness reviews found no blocking issue.
+
+**KNOWN DIFFERENCES.** The per-column gap uses the fixture-wide hard
+maximum magnitude for each output field, as in stages 1 and 2. The isolated
+gate column compares all default widths with only the new gate hardened.
+The existing rain-presence ramp dominates the combined velocity and explicit
+transport gaps. The cloud gate changes the speeds in the same conservative
+transport update. Whole-column water accounting starts after the shared entry
+clip, which can remove up to `4/27 * presence_width` of positive trace mass
+fraction per precipitating species.
+
+| Probe | All defaults, natural 13 | All defaults, targeted | Isolated gate, natural 13 | Isolated gate, targeted |
+|---|---:|---:|---:|---:|
+| `sedi_vel_rain`, cloud argument present | 0.0608818 | 0.155186 | 8.62205e-10 | 0.00596895 |
+| `sedi_vel_rain`, cloud argument omitted | 0.0569514 | 0.155186 | — | — |
+| `rain_evaporation` | 0.000342320 | 0.0759094 | — | — |
+| `sedi_icon_rain` | 0.0576287 | 0.0402335 | 8.62205e-10 | 0.00174633 |
+
+**UNCOVERED.** The other `mu_Dm_rain_typ` initialization regimes and
+dry-run diagnostics are outside this kernel option. The stock driver uses
+one explicit box step. The mu-enabled bank covers that path, with the
+existing disabled-option probes covering the dormant substep and non-box
+arms. Mu with latent-heat nudging or with alternative process selectors
+has no dedicated whole-call fixture. The inherited mean-mass caps and the
+two fall-speed floors have zero isolated gaps in the new mu-enabled
+sedimentation fixtures. `lprogmelt=True` still raises pending
+the decisions on shedding water creation, the `qg` convention and `vl`.

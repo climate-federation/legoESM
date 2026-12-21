@@ -10,6 +10,7 @@ from legoesm import constants
 
 BANK = Path(__file__).resolve().parent / "banked" / "fixtures"
 DT = 30.0
+Q_CRIT = 1e-9  # mo_2mom_mcrph_processes.f90:156 [kg/m^3]
 TURB_LEN = 300.0  # m, the reference scale noted in ICON accretionSB/AS
 WARM_OUT = ("qc", "qnc", "qr", "qnr")
 CCN_OUT = ("qv", "qc", "qnc")
@@ -154,22 +155,22 @@ def mutable(a):
     return {k: np.array(v, dtype=np.float64, order="F", copy=True) for k, v in a.items()}
 
 
-def invoke_proc(lib, pid, a, season, turbulent):
+def invoke_proc(lib, pid, a, season, turbulent, *, mu_dm=False):
     r = mutable(a)
     ncol, nlev = a["tk"].shape
     r["nuc_na"] = np.zeros((ncol, nlev), order="F")
-    lib.oracle_rem_a_proc(pid, ncol, nlev, DT, 1, season, turbulent, TURB_LEN, *(r[k] for k in PROC_ARGS))
+    lib.oracle_rem_a_proc(pid, ncol, nlev, DT, 1, season, turbulent, int(mu_dm), TURB_LEN, *(r[k] for k in PROC_ARGS))
     return r
 
 
-def invoke_whole(lib, a, options, dt=DT, lhn=False):
+def invoke_whole(lib, a, options, dt=DT, lhn=False, *, mu_dm=False):
     nc, nk = a["tk"].shape
     r = mutable(a)
     r.update({k: np.zeros(nc, order="F") for k in PREC})
     if "qrsflux" not in r:
         r["qrsflux"] = np.zeros((nc, nk), order="F")
     lib.oracle_set_lhn(int(lhn))
-    lib.oracle_rem_a_mcrph(nc, nk, dt, *options, TURB_LEN, *(r[k] for k in WHOLE_ARGS))
+    lib.oracle_rem_a_mcrph(nc, nk, dt, *options, int(mu_dm), TURB_LEN, *(r[k] for k in WHOLE_ARGS))
     lib.oracle_set_lhn(0)
     return {k: r[k] for k in WHOLE_OUT}
 
@@ -247,14 +248,16 @@ def sedi_inputs(name, suffix, dt, co):
         (1. / dz, np.broadcast_to(np.linspace(0.8, 1.8, nlev), dz.shape), v * 0.8, v, mass, number))}
 
 
-def invoke_sedi(lib, sid, a, dt, substep):
+def invoke_sedi(lib, sid, a, dt, substep, *, mu_dm=False):
     nc, nk = a["q"].shape
     r = mutable(a)
     r["prec3d"] = np.zeros((nc, nk), order="F")
     r.update({key: np.zeros(nc) for key in ("prec", "cmax", "amount")})
+    if "qc" not in r:
+        r["qc"] = np.zeros((nc, nk), order="F")
     ntsedi = _I()
-    lib.oracle_rem_a_sedi(sid, nc, nk, dt, int(substep), ctypes.byref(ntsedi),
-                          *(r[k] for k in (*SEDI_IN, *SEDI_OUT[2:])))
+    lib.oracle_rem_a_sedi(sid, nc, nk, dt, int(substep), int(mu_dm), ctypes.byref(ntsedi),
+                          *(r[k] for k in (*SEDI_IN[:4], "qc", *SEDI_IN[4:], *SEDI_OUT[2:])))
     return {k: r[k] for k in SEDI_OUT}, ntsedi.value
 
 
@@ -288,15 +291,113 @@ def bank_sedi(lib, out, co):
             save(out, "sedi_" + name + "_substep", a, sub, sedi_id=sid, ntsedi=ntsedi)
 
 
+def rain_mu_inputs(co):
+    """Add columns with separate donors for both fitted arms and the cloud gate."""
+    natural = bank_input("mcrph_dt30")
+    targeted = {k: np.repeat(v[[2]], 8, axis=0) for k, v in natural.items()}
+    # A thick lower layer keeps the surface flux sensitive to its fall speed.
+    targeted["hhl"][:] = targeted["hhl"][0, -1] + 450. * np.arange(targeted["hhl"].shape[1] - 1, -1, -1)
+    targeted["dz"][:] = 450.
+    targeted["rho"][:] = 1.
+    targeted["tk"][:] = 285.
+    targeted["pres"][:] = 92000.
+    targeted["qv"][:] = 0.004
+    targeted["w"][:] = 0.
+    for k in ("qnc", "qi", "qni", "qs", "qns", "qg", "qng", "qh", "qnh", "ninact"):
+        targeted[k][:] = 0.
+    targeted["qc"][:] = Q_CRIT * np.array([0., 0., 0.5, 1., 2., 0., 0., 0.])[:, None]
+    targeted["qr"][:] = np.array([2e-4, 2e-4, 2e-4, 2e-4, 2e-4, Q_CRIT, 1.5 * Q_CRIT, 0.])[:, None]
+    d_m = co["rain_coeffs_cmu3"] * np.array([0.5, 1.7, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5])[:, None]
+    mean = (d_m / co["rain_a_geo"]) ** (1. / co["rain_b_geo"])
+    targeted["qnr"][:] = targeted["qr"] / mean
+    result = {k: np.concatenate((v, targeted[k])) for k, v in natural.items()}
+    result["tke"] = np.zeros_like(result["w"])
+    return result
+
+
+def invoke_rain_velocity(lib, a, *, mu_dm, has_cloud):
+    r = mutable(a)
+    nc, nk = a["qr"].shape
+    r.update({k: np.zeros((nc, nk), order="F") for k in ("vn", "vq")})
+    lib.oracle_rem_a_rain_velocity(nc, nk, int(mu_dm), int(has_cloud),
+                                  *(r[k] for k in ("qr", "qnr", "qc", "rhocorr", "vn", "vq")))
+    return {k: r[k] for k in ("vn", "vq")}
+
+
+def bank_rain_mu(lib, out, co):
+    whole = rain_mu_inputs(co)
+    rho = whole["rho"]
+    a = dict(whole, **{k: whole[k] * rho for k in ("qv", "qc", "qnc", "qr", "qnr", "qi", "qni", "ninact")},
+             rhocorr=(np.maximum(rho, 1e-6) / RHO0) ** -RHO_VEL, rhocld=np.ones_like(rho))
+    x = np.clip(a["qr"] / (a["qnr"] + 1e-20), co["rain_x_min"], co["rain_x_max"])
+    d_m = co["rain_a_geo"] * x ** co["rain_b_geo"]
+    targets = slice(13, None)
+    left = d_m <= co["rain_coeffs_cmu3"]
+    raining = a["qr"] > Q_CRIT
+    cloudy = a["qc"] >= Q_CRIT
+
+    for has_cloud, suffix in ((True, "cloud"), (False, "no_cloud_arg")):
+        name = f"proc_sedi_vel_rain_mu_{suffix}"
+        r = invoke_rain_velocity(lib, a, mu_dm=True, has_cloud=has_cloud)
+        fixed = invoke_rain_velocity(lib, a, mu_dm=False, has_cloud=has_cloud)
+        affected = changed(r, fixed, ("vn", "vq"))
+        for side, arm in (("left", left), ("right", ~left)):
+            require_live(f"{name}/{side}", (affected & arm)[targets])
+        np.testing.assert_array_equal(affected & ~raining, False)
+        if has_cloud:
+            cloud_free = invoke_rain_velocity(lib, a, mu_dm=True, has_cloud=False)
+            fixed_arm = changed(r, cloud_free, ("vn", "vq")) & ~affected & raining
+            require_live(f"{name}/cloud tie", (fixed_arm & (a["qc"] == Q_CRIT))[targets])
+            require_live(f"{name}/cloud above", (fixed_arm & (a["qc"] > Q_CRIT))[targets])
+            np.testing.assert_array_equal(affected & cloudy, False)
+        require_live(f"{name}/rain tie", ((a["qr"] == Q_CRIT) & (r["vq"] == 0.))[targets])
+        v_in = {k: a[k] for k in ("qr", "qnr", "rhocorr", "qc") if has_cloud or k != "qc"}
+        save(out, name, v_in, r, pid=13, nuc_typ=6, turbulent=False, mu_dm=True)
+
+    name = "proc_rain_evaporation_mu"
+    keys = ("qv", "qr", "qnr")
+    r = invoke_proc(lib, 12, a, 6, 0, mu_dm=True)
+    fixed = invoke_proc(lib, 12, a, 6, 0)
+    evap_changed = (r["qr"] != fixed["qr"]) & (r["qr"] < a["qr"])
+    require_live(f"{name}/left", (evap_changed & left)[targets])
+    require_live(f"{name}/right", (evap_changed & ~left)[targets])
+    np.testing.assert_array_equal(changed(r, a, keys) & cloudy, False)
+    save(out, name, {k: a[k] for k in ("rhocorr", "tk", "pres", "qv", "qc", "qr", "qnr")},
+         {k: r[k] for k in keys}, pid=12, nuc_typ=6, turbulent=False, mu_dm=True)
+
+    s = dict(adz=1. / whole["dz"], q=a["qr"], n=a["qnr"], qc=a["qc"], rhocorr=a["rhocorr"],
+             vn=np.zeros_like(rho), vq=np.zeros_like(rho))
+    r, steps = invoke_sedi(lib, 1, s, DT, False, mu_dm=True)
+    fixed, _ = invoke_sedi(lib, 1, s, DT, False)
+    free, _ = invoke_sedi(lib, 1, dict(s, qc=np.zeros_like(rho)), DT, False, mu_dm=True)
+    changed_flux = changed(r, fixed, ("prec",))
+    for side, arm in (("left", left), ("right", ~left)):
+        require_live(f"sedi_rain_mu/{side}", (changed_flux & arm[:, -1])[targets])
+    fixed_arm = changed(r, free, ("prec",)) & ~changed_flux
+    require_live("sedi_rain_mu/cloud tie", (fixed_arm & (s["qc"][:, -1] == Q_CRIT))[targets])
+    require_live("sedi_rain_mu/cloud above", (fixed_arm & (s["qc"][:, -1] > Q_CRIT))[targets])
+    save(out, "sedi_rain_mu", s, r, sedi_id=1, ntsedi=steps, mu_dm=True)
+
+    for solver in (0, 1):
+        opts = (3, 7, 6, 0, solver)
+        name = f"whole_rain_mu_solver{solver}"
+        r = invoke_whole(lib, whole, opts, mu_dm=True)
+        fixed = invoke_whole(lib, whole, opts)
+        require_live(f"{name}/rain precipitation", changed(r, fixed, ("prec_r",))[targets])
+        require_live(f"{name}/vapor", changed(r, fixed, ("qv",))[targets])
+        save(out, name, whole, r, options=np.asarray(opts), mu_dm=True)
+
+
 def run(libpath, out):
     oracle = Oracle(libpath)
     lib = oracle.lib
-    lib.oracle_rem_a_proc.argtypes = [_I] * 3 + [_D] + [_I] * 3 + [_D] + [_P] * len(PROC_ARGS)
-    lib.oracle_rem_a_mcrph.argtypes = [_I] * 2 + [_D] + [_I] * 5 + [_D] + [_P] * len(WHOLE_ARGS)
-    lib.oracle_rem_a_sedi.argtypes = [_I] * 3 + [_D, _I, ctypes.POINTER(_I)] + [_P] * 10
+    lib.oracle_rem_a_proc.argtypes = [_I] * 3 + [_D] + [_I] * 4 + [_D] + [_P] * len(PROC_ARGS)
+    lib.oracle_rem_a_mcrph.argtypes = [_I] * 2 + [_D] + [_I] * 6 + [_D] + [_P] * len(WHOLE_ARGS)
+    lib.oracle_rem_a_sedi.argtypes = [_I] * 3 + [_D, _I, _I, ctypes.POINTER(_I)] + [_P] * 11
+    lib.oracle_rem_a_rain_velocity.argtypes = [_I] * 4 + [_P] * 6
     lib.oracle_rem_a_onishi.argtypes = [_I] * 2 + [_D] + [_P] * (len(ONISHI_IN) + len(ONISHI_OUT))
     lib.oracle_rem_a_proc.restype = lib.oracle_rem_a_mcrph.restype = lib.oracle_rem_a_onishi.restype = None
-    lib.oracle_rem_a_sedi.restype = None
+    lib.oracle_rem_a_sedi.restype = lib.oracle_rem_a_rain_velocity.restype = None
     out.mkdir(parents=True, exist_ok=True)
 
     for pid, name in enumerate(PROC_NAMES, 1):
@@ -399,6 +500,7 @@ def run(libpath, out):
                 require_live("whole_explicit_ice/LHN", with_lhn["qrsflux"] > 0.)
                 save(out, "whole_explicit_ice_lhn", a, with_lhn, dt=dt, options=np.asarray(opts), lhn=True)
     bank_sedi(lib, out, co)
+    bank_rain_mu(lib, out, co)
     print(f"RESULT rem-a oracle fixtures: {len(list(out.glob('*.npz')))} npz", flush=True)
 
 

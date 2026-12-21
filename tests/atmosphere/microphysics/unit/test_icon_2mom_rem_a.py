@@ -65,7 +65,9 @@ def test_default_gaps_per_column(path, harness, coefficients):
                                    err_msg=f"{path.stem}/{site}")
 
 
-@pytest.mark.parametrize("path", [p for p in PROCESS_FIXTURES if p.stem.startswith("proc_")], ids=lambda p: p.stem)
+@pytest.mark.parametrize("path", [p for p in PROCESS_FIXTURES
+                                  if p.stem.startswith("proc_") and not p.stem.startswith("proc_sedi_vel_")],
+                         ids=lambda p: p.stem)
 @pytest.mark.parametrize("widths", [None, HARD], ids=["default", "hard"])
 def test_process_water_closure(path, widths, harness, coefficients):
     a, _, dt, length, opts = harness.read(path)
@@ -76,7 +78,7 @@ def test_process_water_closure(path, widths, harness, coefficients):
         np.testing.assert_array_equal(a["qr"], r["qr"])
         assert np.any(a["qnr"] != r["qnr"])
         return
-    q_from, q_to = ("qv", "qi" if pid == 10 else "qc") if pid >= 9 else ("qc", "qr")
+    q_from, q_to = {9: ("qv", "qc"), 10: ("qv", "qi"), 12: ("qr", "qv")}.get(pid, ("qc", "qr"))
     old, sent = a[q_from], np.asarray(r[q_from])
     received = np.asarray(r[q_to])
     total = old + a[q_to]
@@ -119,7 +121,10 @@ def test_site_witnesses_exist():
     # Each of the five configured width fields must have a live site.
     assert {site.split("/")[-1].split("@")[0] for site, _ in SITE_WITNESSES} == set(DEFAULT)
     # Three speed floors lie below the support of the configured size laws.
-    assert len(SEDI_WITNESSES) == 17
+    assert len(SEDI_WITNESSES) == 18
+    assert ("_rain_sedi_shape", "presence_width") in {
+        (site.split("+")[0], site.split("/")[-1]) for site, _ in SEDI_WITNESSES
+    }
     assert {site.split("/")[-1].split("@")[0] for site, _ in SEDI_WITNESSES} == {
         "limiter_rel_width", "positive_part_rel_width", "presence_width",
     }
@@ -179,7 +184,7 @@ def test_gradients_through_smoothing(site, name, harness, coefficients):
     ({"nuc_typ": 0}, "nuc_typ"), ({"nuc_typ": 7}, "nuc_typ"),
     *(({"nuc_c_typ": x}, "^needs set_ccn_cloud_type from the rem-b setup port$") for x in (6, 8, 9)),
     ({"i2mom_solver": 2}, "i2mom_solver"), ({"i2mom_solver": False}, "i2mom_solver"),
-    ({"lprogmelt": True}, "rem-b helper modules"), ({"luse_mu_Dm_rain": True}, "rem-b helper modules"),
+    ({"lprogmelt": True}, "lprogmelt is on hold"), ({"luse_mu_Dm_rain": 1}, "luse_mu_Dm_rain must be a static boolean"),
     ({"lturb_enhc": 1}, "lturb_enhc"), ({"lturb_enhc": True}, "tke and turb_len"),
     ({"lturb_enhc": True, "turb_len": 300.0}, "tke and turb_len"),
     ({"lturb_enhc": True, "tke": np.zeros((1, 2))}, "tke and turb_len"),
@@ -244,7 +249,7 @@ def test_as_inactive_tau_denominator_has_finite_gradient(harness, coefficients):
 def test_sedimentation_switch_gradients(site, name, harness, coefficients):
     a, _, dt, length, opts = harness.read(FIX / f"{name}.npz")
     a = {k: jnp.asarray(v) for k, v in a.items()}
-    keys = ("q", "n", "vn", "vq", "adz", "rhocorr")
+    keys = ("q", "n", "vn", "vq", "adz", "rhocorr") + (("qc",) if "qc" in a else ())
     direction = {k: a[k] / (i + 1) for i, k in enumerate(keys)}
 
     def run(u, data, scale, switches=harness.Switches):
@@ -341,3 +346,22 @@ def test_explicit_whole_call_water_closure(phase, widths, harness, coefficients)
             np.testing.assert_array_equal(out[f"{sp}_flux_now"], out[f"prec_{sp[0]}"])
         residual = (final - initial).sum(axis=1) + dt * flux
         assert np.all(np.abs(residual) <= 1e-12 * initial.sum(axis=1))
+
+
+@pytest.mark.parametrize("solver", [0, 1])
+@pytest.mark.parametrize("widths", [None, HARD], ids=["default", "hard"])
+def test_rain_mu_whole_call_water_closure(solver, widths, harness, coefficients):
+    a, _, dt, _, _ = harness.read(FIX / f"whole_rain_mu_solver{solver}.npz")
+    del a["tke"]
+    out = jax.jit(partial(m.icon_2mom, widths=widths, i2mom_solver=solver, luse_mu_Dm_rain=True))(
+        a, coefficients, dt)
+    assert np.any(out["prec_r"][13:] > 0.)
+    sw = m.Switches(DEFAULT if widths is None else widths)
+    rain_ice = ("qr", "qi", "qs", "qg", "qh")
+    mass = a["rho"] * a["dz"]
+    initial = (a["qv"] + a["qc"] + sum(m._entry_clip(sw, a[k]) for k in rain_ice)) * mass
+    final = sum(out[k] for k in ("qv", "qc", *rain_ice)) * mass
+    species = ("rain", "ice", "snow", "graupel", "hail")
+    flux = sum(out[f"{sp}_flux_now"] + out[f"prec_{sp[0]}"] for sp in species)
+    residual = (final - initial).sum(axis=1) + 0.5 * dt * flux
+    assert np.all(np.abs(residual) <= 1e-12 * initial.sum(axis=1))
