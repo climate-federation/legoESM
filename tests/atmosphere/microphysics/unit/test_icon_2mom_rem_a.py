@@ -71,9 +71,9 @@ def test_default_gaps_per_column(path, harness, coefficients):
 @pytest.mark.parametrize("widths", [None, HARD], ids=["default", "hard"])
 def test_process_water_closure(path, widths, harness, coefficients):
     a, _, dt, length, opts = harness.read(path)
-    r = jax.jit(partial(harness.process, widths=widths, **opts))(coefficients, a, dt, length)
+    r = jax.jit(partial(harness.routine(opts), widths=widths, **opts))(coefficients, a, dt, length)
     assert all(np.isfinite(x).all() for x in r.values())
-    pid = opts["pid"]
+    pid = opts.get("pid", 9)
     if pid == 11:
         np.testing.assert_array_equal(a["qr"], r["qr"])
         assert np.any(a["qnr"] != r["qnr"])
@@ -182,7 +182,7 @@ def test_gradients_through_smoothing(site, name, harness, coefficients):
 @pytest.mark.parametrize(("kwargs", "match"), (
     ({"auto_typ": -1}, "auto_typ"), ({"auto_typ": 3.0}, "auto_typ"), ({"nuc_c_typ": 0}, "nuc_c_typ"),
     ({"nuc_typ": 0}, "nuc_typ"), ({"nuc_typ": 7}, "nuc_typ"),
-    *(({"nuc_c_typ": x}, "^needs set_ccn_cloud_type from the rem-b setup port$") for x in (6, 8, 9)),
+    ({"nuc_c_typ": 10}, "nuc_c_typ"), ({"nuc_c_typ": True}, "nuc_c_typ"),
     ({"i2mom_solver": 2}, "i2mom_solver"), ({"i2mom_solver": False}, "i2mom_solver"),
     ({"lprogmelt": 1}, "lprogmelt must be a static boolean"),
     ({"lwf_raw_icon": True}, "lwf_raw_icon requires lprogmelt"),

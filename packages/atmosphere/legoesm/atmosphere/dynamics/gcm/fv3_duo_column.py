@@ -117,7 +117,7 @@ class FV3DuoColumnModel:
                  energy_consistent_moisture_clip: bool = False,
                  energy_fixer: bool = False,
                  momentum_budget_diag: bool = False,
-                 water_mass_slots=None, microphysics_config=None):
+                 water_mass_slots=None, microphysics_config=None, icon_2mom_lwf_bound_width_rel=None):
         if dyn.window_layout is not None and dyn.window_layout.nb == 6:
             raise NotImplementedError(
                 "FV3DuoColumnModel: kt=1 windows stack like six faces, so a "
@@ -132,6 +132,9 @@ class FV3DuoColumnModel:
         # tracer slots (< nwat) that are water MASS: the microphysics
         # scheme's declaration (P3 reuses snow/graupel for rime); None = all
         options = () if microphysics_config is None else option_tracers(microphysics_config)
+        if icon_2mom_lwf_bound_width_rel is None and hasattr(microphysics_config, "seifert_beheng"):
+            icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
+        self.icon_2mom_lwf_bound_width_rel = icon_2mom_lwf_bound_width_rel
         self.option_units = {t.name: t.units for t in options}
         self._option_omega = microphysics_config is not None and needs_n_inact(microphysics_config)
         self.water_mass_slots = water_mass_slots
@@ -647,10 +650,10 @@ class FV3DuoColumnModel:
                 for i, nm in enumerate(self.tracer_names)}
         fixed, _ = apply_water_positivity(
             tr_w, None, dp_w, conservative=self.conservative_tracer_clamp,
-            energy_consistent=False, area=area_w)
+            energy_consistent=False, area=area_w, width_rel=self.icon_2mom_lwf_bound_width_rel)
         corrected = bound_particle_liquid({
             nm: jnp.where(jnp.any(tr_w[nm] < 0.0), fixed[nm], tr_w[nm])
-            for nm in self.tracer_names})
+            for nm in self.tracer_names}, width_rel=self.icon_2mom_lwf_bound_width_rel)
         return [q[i].at[:, ci, ci, :].set(corrected[nm])
                 for i, nm in enumerate(self.tracer_names)]
 

@@ -660,13 +660,13 @@ def microphysics_config_for_args(args):
                               seifert_beheng=sb)
 
 
-def borrow_option_tracers(state, hc, option_slots, *, sum_fn=None):
+def borrow_option_tracers(state, hc, option_slots, *, width_rel, sum_fn=None):
     """Repair the selected per-mass tracers with the lane's layer mass."""
     if not option_slots:
         return state
     mass = plane_total_density(state, hc) * hc.dz
     tracers = apply_packed_option_positivity(state.tracers.data, option_slots, mass,
-                                            sum_fn=sum_fn)
+                                            width_rel=width_rel, sum_fn=sum_fn)
     return state._replace(tracers=state.tracers.replace(data=tracers))
 
 
@@ -1109,7 +1109,9 @@ def main():
         dx=args.dx, dy=args.dx, dtype=jnp.float64,
     )
     hc, state = build_height_coord_and_state(args, grid)
-    option_slots = option_tracer_slots(microphysics_config_for_args(args))
+    microphysics = microphysics_config_for_args(args)
+    option_slots = option_tracer_slots(microphysics)
+    lwf_bound_width = microphysics.seifert_beheng.icon_2mom_lwf_bound_width_rel
     terrain = make_flat_plane_terrain_metric(grid, hc)
     cfg = CompressibleEulerConfig(
         sponge_coeff=args.sponge_coeff,
@@ -1220,10 +1222,12 @@ def main():
 
     def physics_split(state, dt_outer, n_sub):
         dt_sub = dt_outer / n_sub
-        state = borrow_option_tracers(state, hc, option_slots, sum_fn=sum_fn)
+        state = borrow_option_tracers(
+            state, hc, option_slots, width_rel=lwf_bound_width, sum_fn=sum_fn)
         for _ in range(n_sub):
             state = apply_physics_substep(state, dt_sub)
-            state = borrow_option_tracers(state, hc, option_slots, sum_fn=sum_fn)
+            state = borrow_option_tracers(
+                state, hc, option_slots, width_rel=lwf_bound_width, sum_fn=sum_fn)
             state = apply_positive_filter_state(
                 state, tracer_slots_to_filter=filter_slots, mode="clip",
             )

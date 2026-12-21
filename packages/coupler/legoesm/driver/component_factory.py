@@ -648,7 +648,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
 def fv3_duo_physics_columns(config, dyn, tracer_names):
     """Use the same native column view and increment applier on both duo lanes."""
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
-    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+    from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig, condensate_mass_slots
 
     closed = not config.dycore.column_lane
     return FV3DuoColumnModel(
@@ -658,7 +658,8 @@ def fv3_duo_physics_columns(config, dyn, tracer_names):
         energy_fixer=config.dycore.energy_fixer and not closed,
         momentum_budget_diag=config.output.momentum_budget_diag and not closed,
         water_mass_slots=(0,) + condensate_mass_slots(config.microphysics),
-        microphysics_config=config)
+        microphysics_config=config,
+        icon_2mom_lwf_bound_width_rel=SeifertBehengConfig().icon_2mom_lwf_bound_width_rel)
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -998,6 +999,8 @@ def create_atmosphere_dycore(
     tracer_scheme = resolve_tracer_vertical_scheme(
         dc.tracer_vertical_scheme, solver_name,
         mpas_vert_advection_scheme=dc.mpas_vert_advection_scheme)
+    from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
+    lwf_bound_width = SeifertBehengConfig().icon_2mom_lwf_bound_width_rel
     logger.info("Tracer vertical scheme: %s", tracer_scheme or "lane existing operator")
     refuse_unwired_energy_fixer(config, solver_name)
     warn_if_vapour_floor_creates_water(config, solver_name)
@@ -1105,6 +1108,7 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             condensate_species=condensate_mass_species(config.microphysics) + tuple(
                 t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
@@ -1225,6 +1229,7 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             condensate_species=condensate_mass_species(config.microphysics) + tuple(
                 t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
@@ -1755,6 +1760,7 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             condensate_species=condensate_mass_species(config.microphysics) + tuple(
                 t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None

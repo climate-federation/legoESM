@@ -1361,7 +1361,9 @@ def test_column_positivity_bounds_nonnegative_particle_liquid(moist):
     for liquid, parent in PARTICLE_LIQUID_PARENTS:
         total = names.index(parent)
         np.testing.assert_array_equal(corrected[total], q[total])
-        np.testing.assert_array_equal(corrected[names.index(liquid)][:, CI, CI], q[total][:, CI, CI])
+        cap = q[total][:, CI, CI]
+        expected = cap + (micro.seifert_beheng.icon_2mom_lwf_bound_width_rel / 2) * cap
+        np.testing.assert_array_equal(corrected[names.index(liquid)][:, CI, CI], expected)
 
 
 def test_column_positivity_global_residual_is_area_weighted(moist):

@@ -1186,11 +1186,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
     "line": 4812,
     "name": "ccn_activation_sk_4d",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
     "tested": true,
-    "note": "partial: default arm ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON (jobs 11790696/11790710); not ported: prognostic CCN (n_cn), lincloud_nuc=F; rem-a: lincloud_nuc=F arm is a compile-time PARAMETER (dead); prognostic n_cn and ccn_type 6/8/9 not ported (open)"
+    "note": "ccn_type 6/7/8/9 ported (rem-a, codex job 11904101): coefficient sets via set_ccn_cloud_type, type-7 path and RULE 5 smoothing; bitwise vs compiled ICON 2026.10 oracle per type (lane B 76/76); N/A: prognostic CCN n_cn arm, needs prognostic aerosol number (vote RV37 3/3); lincloud_nuc=F arm is a compile-time PARAMETER (dead)"
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",

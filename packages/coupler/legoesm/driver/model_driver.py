@@ -3113,8 +3113,10 @@ class ModelDriver:
             for k in raw if k != "q_v"}}
         # The floors' water change carries its mass too (the borrow moves
         # none except in net-negative columns).
+        leaf = getattr(getattr(self, "physics", None), "micro_config", None)
         moist, p_s = replace_moist_with_mass(
-            raw, floored, p_s, lay, water_names=self._water_mass_names())
+            raw, floored, p_s, lay, water_names=self._water_mass_names(),
+            width_rel=getattr(leaf, "icon_2mom_lwf_bound_width_rel", None))
 
         precip_ls = jnp.zeros_like(p_s)
         if sat_adjust:
@@ -13672,6 +13674,7 @@ class ModelDriver:
             energy_consistent_moisture_clip=old.energy_consistent_moisture_clip,
             energy_fixer=old.energy_fixer,
             momentum_budget_diag=old.momentum_budget_diag,
+            icon_2mom_lwf_bound_width_rel=old.icon_2mom_lwf_bound_width_rel,
             **({"water_mass_slots": old.water_mass_slots, "microphysics_config": self.config}
                if option_tracers(self.config) else {}))
         # a rebuild changes terrain only: the geometry every setup-time
@@ -20843,6 +20846,8 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
+            icon_2mom_lwf_bound_width_rel=getattr(
+                self.physics.micro_config, "icon_2mom_lwf_bound_width_rel", None),
             **({} if icon_mask is None else {"icon_mtnmask": icon_mask}),
         )
         _use_compiled_seg = bool(getattr(cfg, "latlon_spmd_compiled_segments", False))

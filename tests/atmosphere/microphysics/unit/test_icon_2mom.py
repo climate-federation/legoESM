@@ -228,6 +228,23 @@ def test_seifert_beheng_rem_a_config_dispatch(monkeypatch):
     fn(*args, cfg, **kwargs, tke=tke)
 
 
+@pytest.mark.parametrize("ccn_type", [6, 7, 8, 9])
+def test_seifert_beheng_segal_khain_cloud_types(ccn_type, monkeypatch):
+    args, kwargs = _sb_inputs()
+    setup = m._setup_ext.set_ccn_cloud_type
+    selected = []
+
+    def record(**options):
+        selected.append(options["ccn_type"])
+        return setup(**options)
+
+    monkeypatch.setattr(m._setup_ext, "set_ccn_cloud_type", record)
+    config = SeifertBehengConfig(variant="icon_2mom", icon_2mom_nuc_c_typ=ccn_type)
+    out = sb.seifert_beheng_microphysics(*args, config, **kwargs)
+    assert selected == [ccn_type]
+    assert np.all(np.isfinite(out.dN_c_dt))
+
+
 @pytest.mark.parametrize("field", ("icon_2mom_auto_typ", "icon_2mom_nuc_c_typ",
                                   "icon_2mom_nuc_typ", "icon_2mom_i2mom_solver",
                                   "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain"))

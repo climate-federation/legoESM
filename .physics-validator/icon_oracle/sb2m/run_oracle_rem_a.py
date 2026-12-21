@@ -127,6 +127,29 @@ def process_inputs(pid):
     return {k: np.concatenate((bank[k], v)) for k, v in p.items()}
 
 
+def ccn_sk_fixtures(lib, out):
+    """Reuse the banked whole-call geometry and the targeted CCN profiles."""
+    whole = whole_inputs()
+    profiles = process_inputs(9)
+    a = {k: whole[k] for k in ("rho", "hhl")}
+    a.update({k: profiles[k] for k in ("w", *CCN_OUT)})
+    ncol, nlev = a["rho"].shape
+    lib.oracle_rem_a_ccn_sk.argtypes = [_I] * 3 + [_P] * len(a)
+
+    def run(ccn_type):
+        fields = {k: np.array(v, order="F", copy=True) for k, v in a.items()}
+        lib.oracle_rem_a_ccn_sk(
+            ncol, nlev, ccn_type, *(fields[k] for k in ("rho", "hhl", "w", *CCN_OUT)))
+        return {k: fields[k] for k in CCN_OUT}
+
+    default = run(7)
+    for ccn_type in (6, 8, 9):
+        result = run(ccn_type)
+        require_live(f"ccn_sk_{ccn_type}/activation", result["qc"] > a["qc"])
+        require_live(f"ccn_sk_{ccn_type}/aerosol type", changed(result, default, CCN_OUT))
+        save(out, f"proc_ccn_activation_sk_{ccn_type}", a, result, ccn_sk_type=ccn_type)
+
+
 def whole_inputs():
     warm = bank_input("mcrph_dt30")
     ice = bank_input("mcrph_ice_dt30")
@@ -461,6 +484,8 @@ def run(libpath, out):
     require_live("kturb_onishi_au", r["au"] > 1.)
     require_live("kturb_onishi_ac", r["ac"] > 1.)
     save(out, "onishi", a, r)
+
+    ccn_sk_fixtures(lib, out)
 
     default = (3, 7, 6, 0, 1)
     warm = bank_input("mcrph_dt30")

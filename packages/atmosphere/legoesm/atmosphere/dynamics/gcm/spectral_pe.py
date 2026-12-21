@@ -491,6 +491,7 @@ class SpectralPEConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
 
 # =============================================================================
@@ -2247,6 +2248,7 @@ class SpectralPrimitiveEquationModel:
             dp = self._tracer_layer_mass(state)
         tracers_out, _ = apply_water_positivity(
             state.tracers, None, dp,
+            width_rel=self.config.icon_2mom_lwf_bound_width_rel,
             conservative=self.config.conservative_tracer_clamp,
             energy_consistent=False,  # T is spectral here — borrow is the E-C path
             area=self.grid.grid_area)

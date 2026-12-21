@@ -568,6 +568,7 @@ def make_rcemip_physics(
 
     if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
         physics_fn.option_tracer_slots = mic.option_tracer_slots
+        physics_fn.icon_2mom_lwf_bound_width_rel = mic.icon_2mom_lwf_bound_width_rel
     return physics_fn
 
 
@@ -629,6 +630,7 @@ def split_rad_from_other_physics(
             rad_physics_fn = _in_fp64(rad_physics_fn)
     if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
         non_rad_physics_fn.option_tracer_slots = mic.option_tracer_slots
+        non_rad_physics_fn.icon_2mom_lwf_bound_width_rel = mic.icon_2mom_lwf_bound_width_rel
     return non_rad_physics_fn, rad_physics_fn
 
 

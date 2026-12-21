@@ -47,11 +47,13 @@ def _seed_particle_liquid(state):
                      for k, value in _LWF_SEEDS.items()}})
 
 
-def _assert_particle_liquid(tracers):
+def _assert_particle_liquid(tracers, *, width_rel):
     for liquid, parent in PARTICLE_LIQUID_PARENTS:
-        assert np.any(tracers[liquid] > 0.0), liquid
-        assert np.all(tracers[liquid] >= 0.0), liquid
-        assert np.all(tracers[liquid] <= tracers[parent]), liquid
+        ql, q = tracers[liquid], np.maximum(tracers[parent], 0.0)
+        slack = q * (width_rel / 2.0)
+        assert np.any(ql > 0.0), liquid
+        assert np.all(ql >= -slack), liquid
+        assert np.all(ql <= q + slack), liquid
 
 
 def test_option_registry_and_lane_dispatch():
@@ -149,7 +151,9 @@ def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, lwf, tmp_path):
     assert driver.run(segment_callback=lambda *_: None) == "COMPLETED"
     assert all(np.isfinite(x).all() for x in jax.tree.leaves(driver.state))
     if lwf:
-        _assert_particle_liquid({k: f.data for k, f in driver.state.tracers.items()})
+        _assert_particle_liquid(
+            {k: f.data for k, f in driver.state.tracers.items()},
+            width_rel=driver.physics.micro_config.icon_2mom_lwf_bound_width_rel)
     if not extra:
         return
 
@@ -228,7 +232,7 @@ def test_particle_liquid_is_bounded_after_parent_borrow():
     @jax.jit
     def fix(values):
         return apply_water_positivity(
-            values, None, mass, conservative=True, energy_consistent=False, area=None)[0]
+            values, None, mass, conservative=True, energy_consistent=False, area=None, width_rel=0.0)[0]
 
     fixed = fix(tracers)
     for subset, total in PARTICLE_LIQUID_PARENTS:
@@ -309,7 +313,9 @@ def test_scm_public_option_dispatch_and_subsidence(scheme, variant, lwf):
     final = model.step()
     assert all(np.isfinite(x).all() for x in jax.tree.leaves(final))
     if lwf:
-        _assert_particle_liquid({k: f.data for k, f in final.tracers.items()})
+        _assert_particle_liquid(
+            {k: f.data for k, f in final.tracers.items()},
+            width_rel=cfg.seifert_beheng.icon_2mom_lwf_bound_width_rel)
     for t in extra:
         assert np.all(np.asarray(final.tracers[t.name].data) >= 0)
     if extra:
@@ -479,7 +485,9 @@ def test_spectral_pe_option_run_and_restart(scheme, variant, lwf, vertical_coord
         assert np.all(np.asarray(saved_state.tracers[tracer.name].data) >= 0)
 
     if lwf:
-        _assert_particle_liquid({k: f.data for k, f in saved_state.tracers.items()})
+        _assert_particle_liquid(
+            {k: f.data for k, f in saved_state.tracers.items()},
+            width_rel=driver.physics.micro_config.icon_2mom_lwf_bound_width_rel)
     path = next(tmp_path.glob("checkpoint_day_*.npz"))
     driver.load_checkpoint(path)
     if column_lane:
@@ -603,7 +611,8 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, l
                   <= 1e-12 * (before + entry_delta))
     if lwf:
         _assert_particle_liquid({
-            name: value + dt * tendency.tracers[name].data for name, value in q.items()})
+            name: value + dt * tendency.tracers[name].data for name, value in q.items()},
+            width_rel=0.0)
 
 
 @pytest.mark.parametrize("vertical_coord,scheme,variant,lwf", [
@@ -713,7 +722,7 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertic
         for value in options.values():
             assert np.all(np.isfinite(value) & (value >= 0))
     if lwf:
-        _assert_particle_liquid({**q, **options})
+        _assert_particle_liquid({**q, **options}, width_rel=0.0)
 
 
 
@@ -905,11 +914,13 @@ def test_remaining_option_lanes(lane, scheme, variant, lwf, tmp_path, monkeypatc
     else:
         final = driver.tracers
     if lwf:
+        bound_width = driver.physics.micro_config.icon_2mom_lwf_bound_width_rel
         if lane == "fv3-closed":
             ng, n = driver.model.grid.ng, driver.model.grid.n
-            _assert_particle_liquid({k: v[:, ng:ng+n, ng:ng+n, :] for k, v in final.items()})
+            _assert_particle_liquid({k: v[:, ng:ng+n, ng:ng+n, :] for k, v in final.items()},
+                                    width_rel=bound_width)
         else:
-            _assert_particle_liquid(final)
+            _assert_particle_liquid(final, width_rel=bound_width)
     for name in opts:
         assert np.all(np.isfinite(final[name]))
         # FV3 halo values are interpolation workspaces. Positivity is a

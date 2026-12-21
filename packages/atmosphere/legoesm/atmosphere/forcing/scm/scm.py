@@ -725,6 +725,7 @@ class SingleColumnModel:
         # SCMs sharing a physics_fn cannot cross-contaminate.
         self._ab2_prev_tend: HydrostaticTendencies | None = None
         self._option_tracers = option_tracers(physics_config.microphysics)
+        self._icon_2mom_lwf_bound_width_rel = physics_config.microphysics.seifert_beheng.icon_2mom_lwf_bound_width_rel
         # Pass the *original* forcing arg (not the default sentinel) so
         # _tendency_fn skips the forcing branch entirely when no forcing
         # was supplied — preserves bit-exact behaviour for callers that
@@ -1262,7 +1263,8 @@ class SingleColumnModel:
         if "qgl" in active:
             active["q_g"] = state.tracers["q_g"]
         fixed, _ = apply_water_positivity(
-            active, None, dp, conservative=True, energy_consistent=False, area=None)
+            active, None, dp, conservative=True, energy_consistent=False, area=None,
+            width_rel=self._icon_2mom_lwf_bound_width_rel)
         return state._replace(tracers={**state.tracers, **fixed})
 
     def pure_step(self, state, phys_state, t_seconds):

@@ -16,6 +16,10 @@ MODULE oracle_sb2m_rem_a
        sedi_icon_rain, sedi_icon_sphere, sedi_icon_core, sedi_icon_box_core, sedi_vel_rain, rain_evaporation
   USE mo_2mom_mcrph_processes, ONLY: sedi_vel_lwf, sedi_icon_sphere_lwf, sedi_icon_core_lwf, &
        sedi_icon_box_core_lwf, prepare_melting_lwf, particle_melting_lwf
+  USE mo_2mom_mcrph_config, ONLY: t_cfg_2mom
+  USE mo_2mom_mcrph_types, ONLY: aerosol_ccn
+  USE mo_2mom_mcrph_setup, ONLY: set_ccn_cloud_type
+  USE mo_2mom_mcrph_processes, ONLY: ccn_activation_sk_4d
   IMPLICIT NONE
   PRIVATE
   INCLUDE 'hdcp2_nuc_coeffs.inc'
@@ -74,6 +78,25 @@ CONTAINS
     CASE DEFAULT; ERROR STOP 'invalid rem-a process id'
     END SELECT
   END SUBROUTINE oracle_rem_a_proc
+
+  SUBROUTINE oracle_rem_a_ccn_sk(ncol, nlev, ccn_type, rho, hhl, w, qv, qc, qnc) BIND(C)
+    INTEGER(C_INT), VALUE :: ncol, nlev, ccn_type
+    REAL(C_DOUBLE), TARGET, INTENT(IN) :: rho(ncol,nlev), hhl(ncol,nlev+1), w(ncol,nlev+1)
+    REAL(C_DOUBLE), TARGET, INTENT(INOUT) :: qv(ncol,nlev), qc(ncol,nlev), qnc(ncol,nlev)
+    TYPE(t_cfg_2mom) :: config
+    TYPE(aerosol_ccn) :: coeffs
+    TYPE(particle) :: cl, ra, ic, sn, gr, ha
+    TYPE(atmosphere) :: atmo
+    INTEGER :: selected, cloud_type
+
+    config%ccn_type = ccn_type
+    CALL init_2mom_scheme(cl, ra, ic, sn, gr, ha)
+    CALL set_ccn_cloud_type(selected, cloud_type, coeffs, zcfg_2mom=config)
+    IF (selected /= ccn_type) ERROR STOP 'wrong diagnostic CCN type'
+    atmo%rho => rho; atmo%zh => hhl; atmo%w => w; atmo%qv => qv
+    cl%q => qc; cl%n => qnc
+    CALL ccn_activation_sk_4d([1, ncol, 1, nlev], coeffs, atmo, cl)
+  END SUBROUTINE oracle_rem_a_ccn_sk
 
   SUBROUTINE oracle_rem_a_rain_velocity(ncol, nlev, imu, has_cloud, q, n, qc, rhocorr, vn, vq) BIND(C)
     INTEGER(C_INT), VALUE :: ncol, nlev, imu, has_cloud

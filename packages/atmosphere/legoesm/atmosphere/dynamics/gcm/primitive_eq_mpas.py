@@ -314,6 +314,7 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    icon_2mom_lwf_bound_width_rel: float | None = None
     # Reference temperature [K] of the surface-pressure del4: the shared PE core diffuses
     # p_s exp(phis/(R_d T_ref)) (zero for a balanced isothermal state at T_ref at rest);
     # 0 = raw p_s (the form before 2026-12-17).  The legacy body always diffuses raw p_s.
@@ -1766,6 +1767,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             # allreduce-SUM reduction.
             _tr_out, _T_out = apply_water_positivity(
                 state_new.tracers, state_new.T.data, _dp,
+                width_rel=self.config.icon_2mom_lwf_bound_width_rel,
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=self.mesh.areaCell,

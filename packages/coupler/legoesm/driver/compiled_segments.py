@@ -1280,6 +1280,7 @@ class _SplitStepStatics:
     qv_smooth_coeff: object
     fric_decay: object
     hyperdiffusion_3d: object
+    icon_2mom_lwf_bound_width_rel: float | None
     # Clear-sky diagnostic (#843): the PhysicsPipeline (for the 2nd,
     # clouds-off compute_radiation_core pass) and the freshness mode for THIS
     # step variant — "hold" (no clear-sky compute: feature off OR the no-rad
@@ -1311,6 +1312,7 @@ def build_operator_split_statics(
     hs_newtonian_relax, energy_consistent_moisture_clip,
     do_sat_adjust, fix_moisture, sigma_full, dsigma, grid,
     owned_mask, qv_smooth_coeff, fric_decay, hyperdiffusion_3d,
+    icon_2mom_lwf_bound_width_rel,
     pipeline=None, clear_sky_fresh="hold", budget_ledger=False,
     water_names=WATER_MASS_SPECIES, icon_mtnmask=None,
 ):
@@ -1341,6 +1343,7 @@ def build_operator_split_statics(
         sigma_full=sigma_full, dsigma=dsigma, grid=grid,
         owned_mask=owned_mask, qv_smooth_coeff=qv_smooth_coeff,
         fric_decay=_a(fric_decay), hyperdiffusion_3d=hyperdiffusion_3d,
+        icon_2mom_lwf_bound_width_rel=icon_2mom_lwf_bound_width_rel,
         pipeline=pipeline, clear_sky_fresh=clear_sky_fresh,
         budget_ledger=budget_ledger, water_names=tuple(water_names),
         icon_mtnmask=icon_mtnmask,
@@ -1517,7 +1520,7 @@ def moist_change_with_mass(old, new, p_s, dsigma, dt, *, water_names=WATER_MASS_
 
 
 def floor_moist_with_mass(raw, T, p_s, dsigma, energy_consistent, *,
-                          water_names=WATER_MASS_SPECIES):
+                          width_rel, water_names=WATER_MASS_SPECIES):
     """The split step's water positivity floors on the post-physics fields
     ``raw`` (``{name: array | None}`` over ``MOIST_FIELDS``): every species is
     floored by the column-conserving borrow on the ``dsigma`` weights, the
@@ -1534,15 +1537,16 @@ def floor_moist_with_mass(raw, T, p_s, dsigma, energy_consistent, *,
             else conservative_positive_clip(raw[k], dsigma, axis=-1)[0])
         for k in raw if k != "q_v"}}
     floored, p_s = replace_moist_with_mass(
-        raw, floored, p_s, dsigma, water_names=water_names)
+        raw, floored, p_s, dsigma, width_rel=width_rel, water_names=water_names)
     return floored, T, p_s
 
 
-def replace_moist_with_mass(raw, floored, p_s, dsigma, *, water_names):
+def replace_moist_with_mass(raw, floored, p_s, dsigma, *, water_names, width_rel):
     """Shift pressure by the water change and reweight every replacement.
     A round trip through tendencies can turn an exact zero negative."""
     layers = _layers(dsigma)
-    tr = bound_particle_liquid({k: v for k, v in floored.items() if v is not None})
+    tr = bound_particle_liquid(
+        {k: v for k, v in floored.items() if v is not None}, width_rel=width_rel)
     delta = sum(tr[k] - raw[k] for k in water_names if k in tr)
     correction = jnp.sum(layers.layer_thickness_dp(p_s) * delta, axis=-1)
     p_s, tr = shift_ps_keep_tracer_mass(p_s, tr, layers, correction)
@@ -1881,7 +1885,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     _floored, T_upd, p_s_phys = floor_moist_with_mass(
         _raw, T_upd, p_s_phys, statics.dsigma,
         statics.energy_consistent_moisture_clip,
-        water_names=water_names)
+        width_rel=statics.icon_2mom_lwf_bound_width_rel, water_names=water_names)
     (q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
      N_c_upd, N_r_upd, N_i_upd) = (_floored[k] for k in MOIST_FIELDS)
     conv_prog_upd = phys_out.conv_prog
@@ -2495,6 +2499,10 @@ def build_segment_fn(
     from legoesm.atmosphere.physics.microphysics.config import (
         condensate_mass_species)
     _water_names = ("q_v",) + condensate_mass_species(microphysics)
+    if pipeline is None:
+        lwf_bound_width = getattr(step_unified, "icon_2mom_lwf_bound_width_rel", None)
+    else:
+        lwf_bound_width = getattr(getattr(pipeline, "micro_config", None), "icon_2mom_lwf_bound_width_rel", None)
 
     # Convert static scalars to JAX arrays once (these don't change per segment).
     _dt = jnp.asarray(dt)
@@ -2619,6 +2627,7 @@ def build_segment_fn(
             qv_smooth_coeff=qv_smooth_coeff,
             fric_decay=fric_decay,
             hyperdiffusion_3d=hyperdiffusion_3d,
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             pipeline=pipeline, clear_sky_fresh=_clr_fresh,
             budget_ledger=budget_ledger, water_names=_water_names,
         )
@@ -2933,7 +2942,7 @@ def build_segment_fn(
                 _fl_owned, _T_owned, _ps_owned = floor_moist_with_mass(
                     _raw_owned, _T_owned, _ps_owned, dsigma,
                     energy_consistent_moisture_clip,
-                    water_names=water_names)
+                    width_rel=lwf_bound_width, water_names=water_names)
                 T_upd = T_new.at[_ofi].set(_T_owned)
                 q_v_upd = q_v_dyn.at[_ofi].set(_fl_owned["q_v"])
                 # Base = the (possibly advected) _dyn alias so non-owned

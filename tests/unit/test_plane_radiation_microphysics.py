@@ -314,12 +314,13 @@ def test_mpi_rcemip_public_option_dispatch(plane_setup, scheme, variant, nslots,
         q = q.at[..., -1, options["qgl"]].set(2.5e-4)
         q = q.at[..., -1, options["qhl"]].set(5e-4)
         state = state._replace(tracers=state.tracers.replace(data=q))
+    width_rel = SeifertBehengConfig().icon_2mom_lwf_bound_width_rel
     for _ in range(2):
-        state = runner.borrow_option_tracers(model.step(state, args.dt), hc, options)
+        state = runner.borrow_option_tracers(model.step(state, args.dt), hc, options, width_rel=width_rel)
         tendency = fast(state, grid, hc, tm)
         tracers = state.tracers.data + args.dt * tendency.dtracers_dt.data
         state = runner.borrow_option_tracers(
-            state._replace(tracers=state.tracers.replace(data=tracers)), hc, options)
+            state._replace(tracers=state.tracers.replace(data=tracers)), hc, options, width_rel=width_rel)
         assert all(np.isfinite(leaf).all() for leaf in jax.tree.leaves(state))
         for slot in options.values():
             assert jnp.all(state.tracers.data[..., slot] >= 0)
@@ -353,7 +354,7 @@ def test_mpi_rcemip_option_borrow_uses_global_sum(plane_setup):
     tracers = jnp.pad(state.tracers.data, [(0, 0)] * 3 + [(0, slot - 2)])
     tracers = tracers.at[..., slot].set(100.0).at[-1, 0, :, slot].set(-100.0)
     state = state._replace(tracers=state.tracers.replace(data=tracers))
-    expected = borrow_option_tracers(state, hc, slots).tracers.data
+    expected = borrow_option_tracers(state, hc, slots, width_rel=0.0).tracers.data
     # The first slab has only positive columns. Its share must pay the
     # second slab's net-negative column through the two scalar sums.
     split = 1
@@ -362,7 +363,7 @@ def test_mpi_rcemip_option_borrow_uses_global_sum(plane_setup):
     remote_totals = iter((jnp.sum(jnp.maximum(remote, 0.0) * weight),
                           jnp.sum(remote * weight)))
     local = jax.tree.map(lambda leaf: leaf[:split], state)
-    actual = borrow_option_tracers(local, hc, slots,
+    actual = borrow_option_tracers(local, hc, slots, width_rel=0.0,
                                     sum_fn=lambda x: jnp.sum(x) + next(remote_totals))
     assert np.any(actual.tracers.data[..., slot] < tracers[:split, ..., slot])
     np.testing.assert_allclose(actual.tracers.data, expected[:split], rtol=1e-12, atol=0)

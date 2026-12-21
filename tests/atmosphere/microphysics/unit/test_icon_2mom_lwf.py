@@ -10,7 +10,10 @@ import pytest
 from jax.test_util import check_grads
 from legoesm.atmosphere.physics.microphysics import _icon_2mom as m
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_lwf as lwf
+from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig, SeifertBehengConfig
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches
+from legoesm.core.conservation import bound_packed_particle_liquid, bound_particle_liquid
+from legoesm.core.tracers import PARTICLE_LIQUID_PARENTS, option_tracer_slots
 
 ROOT = Path(__file__).resolve().parents[4]
 ORACLE = ROOT / ".physics-validator" / "icon_oracle" / "sb2m"
@@ -261,3 +264,101 @@ def test_whole_lwf_jvp(solver, harness, coefficients):
     expected = (fn(center + dx) - fn(center - dx)) / (2 * dx)
     assert abs(gradient) > 1e-8
     np.testing.assert_allclose(gradient, expected, rtol=3e-4, atol=1e-9)
+
+
+BOUND_WIDTH = SeifertBehengConfig().icon_2mom_lwf_bound_width_rel
+LANE_EVIDENCE = ORACLE / "banked" / "lwf_bound_violations.json"
+PACKED_SLOTS = option_tracer_slots(MicrophysicsConfig(
+    scheme="seifert_beheng",
+    seifert_beheng=SeifertBehengConfig(variant="icon_2mom", icon_2mom_lprogmelt=True),
+))
+
+
+def _host_bound_outputs(q, ql, width):
+    q, ql = jnp.asarray(q), jnp.asarray(ql)
+    named = bound_particle_liquid(
+        {"q_g": q, "qgl": ql, "q_h": q, "qhl": ql}, width_rel=width)
+    packed = jnp.zeros(q.shape + (max(PACKED_SLOTS.values()) + 1,), dtype=q.dtype)
+    packed = packed.at[..., 5].set(q).at[..., PACKED_SLOTS["q_h"]].set(q)
+    for name in ("qgl", "qhl"):
+        packed = packed.at[..., PACKED_SLOTS[name]].set(ql)
+    packed = bound_packed_particle_liquid(packed, PACKED_SLOTS, width_rel=width)
+    return jnp.stack((named["qgl"], named["qhl"],
+                      packed[..., PACKED_SLOTS["qgl"]], packed[..., PACKED_SLOTS["qhl"]]))
+
+
+@pytest.fixture(scope="module")
+def bound_inputs(harness, coefficients):
+    """Banked corrected columns and sparse measured pre-bound lane inputs."""
+    columns = {}
+    for path in PATHS:
+        a, _, dt, length, opts = harness.read(path)
+        fn = harness.whole if opts.get("lwf") else harness.lwf_process
+        out = jax.jit(partial(fn, widths=None, **opts))(coefficients, a, dt, length)
+        host = harness.lwf_host_bound_inputs(out)
+        pairs = [(host[parent], host[liquid]) for liquid, parent in PARTICLE_LIQUID_PARENTS
+                 if liquid in host]
+        if pairs:
+            columns[path.stem] = pairs
+    lanes = json.loads(LANE_EVIDENCE.read_text())["lanes"]
+    return columns, lanes
+
+
+def test_host_lwf_bound_width_zero_is_bitwise_clip(bound_inputs):
+    columns, lanes = bound_inputs
+    pairs = [pair for group in columns.values() for pair in group]
+    pairs += [np.asarray(cells["violating_states"]).T
+              for cells in lanes.values() if cells["violating_states"]]
+    bound = jax.jit(partial(_host_bound_outputs, width=0.0))
+    for q, ql in pairs:
+        hard = np.asarray(jnp.clip(ql, 0.0, jnp.maximum(q, 0.0)))
+        actual = np.asarray(bound(q, ql))
+        assert actual.shape[1:] == hard.shape
+        for row in actual:
+            np.testing.assert_array_equal(row.view(np.uint64), hard.view(np.uint64))
+
+
+def test_host_lwf_bound_default_gaps(bound_inputs):
+    columns, lanes = bound_inputs
+    for name, pairs in columns.items():
+        gaps = []
+        for q, ql in pairs:
+            smooth = _host_bound_outputs(q, ql, BOUND_WIDTH)
+            hard = _host_bound_outputs(q, ql, 0.0)
+            gaps.append(np.max(np.abs(smooth - hard), axis=2))
+        measured = np.maximum.reduce(gaps)
+        np.testing.assert_allclose(
+            measured, np.broadcast_to(
+                RECORDED[name]["host_bound_default"]["max_abs_gap_vs_host_hard"], measured.shape),
+            rtol=1e-6, atol=1e-12, err_msg=name)
+    assert any(cells["max_abs_gap_vs_hard"] > 1e-12 for cells in lanes.values())
+    for lane, cells in lanes.items():
+        states = np.asarray(cells["violating_states"]).reshape(-1, 2)
+        q, ql = states.T
+        smooth = _host_bound_outputs(q, ql, BOUND_WIDTH)
+        hard = _host_bound_outputs(q, ql, 0.0)
+        np.testing.assert_allclose(
+            np.max(np.abs(smooth - hard), axis=1, initial=0.0), cells["max_abs_gap_vs_hard"],
+            rtol=1e-6, atol=1e-12, err_msg=lane)
+
+
+def test_host_lwf_bound_order_two_gradients():
+    q = jnp.ones(2, dtype=jnp.float64)
+    ql = jnp.array([-BOUND_WIDTH / 4, 1 + BOUND_WIDTH / 4])
+    bound = jax.jit(partial(_host_bound_outputs, width=BOUND_WIDTH))
+    check_grads(bound, (q, ql), order=2, modes=("fwd", "rev"), eps=1e-5)
+    _, slopes = jax.jvp(lambda x: bound(q, x), (ql,), (jnp.ones_like(ql),))
+    np.testing.assert_allclose(slopes, 0.75, rtol=1e-12)
+    joined = jnp.array([0.0, 0.25, 1.0])
+    result = bound(jnp.ones_like(joined), joined)
+    np.testing.assert_array_equal(result, np.broadcast_to(joined, result.shape))
+    inactive = jnp.array([0.0, -1.0])
+    result, tangent = jax.jvp(bound, (inactive, ql), (q, q))
+    np.testing.assert_array_equal(result, 0.0)
+    assert np.isfinite(tangent).all()
+
+    trace_parent = jnp.full(2, 1e-22, dtype=jnp.float32)
+    trace_liquid = trace_parent * ql.astype(trace_parent.dtype)
+    dq, dql = jax.grad(lambda q, ql: bound(q, ql).sum(), argnums=(0, 1))(
+        trace_parent, trace_liquid)
+    assert np.isfinite(dq).all() and np.isfinite(dql).all()

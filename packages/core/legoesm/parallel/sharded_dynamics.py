@@ -4760,6 +4760,7 @@ def make_voronoi_sharded_step(
                 _dp = jnp.maximum(_ph[..., 1:] - _ph[..., :-1], 0.0)
                 _tr_out, _T_out = apply_water_positivity(
                     state_new.tracers, state_new.T.data, _dp,
+                    width_rel=getattr(cfg, "icon_2mom_lwf_bound_width_rel", None),
                     conservative=getattr(
                         cfg, "conservative_tracer_clamp", False),
                     energy_consistent=getattr(

@@ -422,6 +422,7 @@ __param_spec__ = {
     "SeifertBehengConfig": {
         "scheme_key": "atm.micro.SeifertBehengConfig",
         "excluded": {
+            "icon_2mom_lwf_bound_width_rel": "RULE 5 smoothing width for the host liquid subset bound",
             "icon_2mom_turb_len": "supplied by the caller's turbulence scheme, with ICON's 300 m reference scale as default",
             "gsam_satadj_excess_sharpness": "numerics: smooth-switch sharpness (RULE 5), value approved by user 2026-10-21",
             "gsam_satadj_qc_floor_sharpness": "numerics: smooth-switch sharpness (RULE 5), value approved by user 2026-10-21",
@@ -648,6 +649,7 @@ class SeifertBehengConfig(NamedTuple):
     icon_2mom_turb_len: float = 300.0  # m, ICON mo_2mom_mcrph_config_default.f90:96
     icon_2mom_lprogmelt: bool = False
     icon_2mom_luse_mu_Dm_rain: bool = False
+    icon_2mom_lwf_bound_width_rel: float = 0.01
 
 
 # Unset Morrison DCS per flavour [m] (MorrisonConfig.ice_snow_d_auto=None,

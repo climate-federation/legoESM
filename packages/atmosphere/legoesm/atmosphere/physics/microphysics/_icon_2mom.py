@@ -446,12 +446,12 @@ def _segal_khain_table():
     return lt, tuple(grids), tuple(odx)
 
 
-def _sk_fixed_axes(table):
+def _sk_fixed_axes(table, r2, lsigs):
     """Indices and offsets of the two constant aerosol axes (r2, lsigs): Fortran
     ``MIN(MAX(x, x(1)), x(n))``, ``MIN(FLOOR((loc - x(1))*odx) + 1, n - 1)``, ``loc - x(iu)``."""
     _, grids, odx = table
     ij, dl = [], []
-    for val, g, o in ((_CO["ccn_r2"], grids[0], odx[0]), (_CO["ccn_lsigs"], grids[1], odx[1])):
+    for val, g, o in ((r2, grids[0], odx[0]), (lsigs, grids[1], odx[1])):
         loc = min(max(val, g[0]), g[-1])
         i = min(int(math.floor((loc - g[0]) * o)), len(g) - 2)
         ij.append(i)
@@ -460,7 +460,17 @@ def _sk_fixed_axes(table):
 
 
 _SK_TABLE = _segal_khain_table()
-_SK_IJ, _SK_DL = _sk_fixed_axes(_SK_TABLE)
+_SK_IJ, _SK_DL = _sk_fixed_axes(_SK_TABLE, _CO["ccn_r2"], _CO["ccn_lsigs"])
+_SK_CCN_TYPES = (6, 7, 8, 9)
+
+
+def _sk_ccn_setup(c, ccn_type):
+    """Resolve the diagnostic aerosol and the static Segal–Khain table slice."""
+    _, _, coeffs = _setup_ext.set_ccn_cloud_type(ccn_type=ccn_type, wcb_min=c["ccn_wcb_min"])
+    indices, (dr2, dls) = _sk_fixed_axes(_SK_TABLE, coeffs["r2"], coeffs["lsigs"])
+    return c | {f"ccn_{k}": coeffs[k] for k in ("ncn0", "etas", "wcb_min", "z0", "z1e")} | {
+        "sk_dr2": dr2, "sk_dls": dls,
+    }, indices
 
 
 def icon_2mom_coefficients() -> dict[str, float]:
@@ -711,10 +721,14 @@ def _branch(name, mask):
     eager coverage run (vote V59).  Never changes a value."""
 
 
-def _ccn_activation(c, lev, qv, qc, nc, sw=_HARD):
+def _ccn_activation(c, lev, qv, qc, nc, sw=_HARD, *, sk_ij=_SK_IJ):
     """ccn_activation_sk_4d at one level (no prognostic CCN), density units.  The bottom-level
     test and the height profile (grid geometry) stay exact; w > 0 is a comparison against
-    wcb_min (vote V84); the table location clamp and index stay hard (C0, vote V85)."""
+    wcb_min (vote V84); the table location clamp and index stay hard (C0, vote V85).
+    KNOWN DIFFERENCE. With the existing smoothing widths the RV37 fixture peaks
+    in fixture-scaled per-column gap are 0.768420, 0.923957 and 0.947448 for
+    types 6, 8 and 9. The zero-width diagnostic path is bitwise with ICON.
+    """
     nc = sw.min(nc, c["ccn_ncn0"])
     qa, qb = qc / lev["rho"], lev["qc_kp1"] / lev["rho_kp1"]
     grow = or_(lev["is_bottom"], sw.cgt(qa > qb, qa, qb))
@@ -727,7 +741,7 @@ def _ccn_activation(c, lev, qv, qc, nc, sw=_HARD):
                     c["ccn_ncn0"] * _fmin(_exp((c["ccn_z0"] - zf) / c["ccn_z1e"]), 1.0),
                     c["ccn_ncn0"])
     lt, (_, _, x3, x4), _ = _SK_TABLE
-    iu, ju = _SK_IJ
+    iu, ju = sk_ij
     ncn_loc = _fmin(_fmax(ncn, c["sk_x3_lo"]), c["sk_x3_hi"])
     ku = jnp.minimum(jnp.floor((ncn_loc - c["sk_x3_lo"]) * c["sk_o3"]).astype(jnp.int32),
                      len(x3) - 2)
@@ -915,7 +929,8 @@ def _limit_numbers_batched(c, state, sw):
 
 
 def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7, nuc_typ=6,
-                           turb_len=None, luse_mu_Dm_rain=False, lprogmelt=False, lwf_raw_icon=False):
+                           turb_len=None, luse_mu_Dm_rain=False, lprogmelt=False, lwf_raw_icon=False,
+                           sk_ij=_SK_IJ):
     """clouds_twomoment (mo_2mom_mcrph_main.f90:477-757) on one level, ``iicephase = 1``,
     Segal-Khain and SB2001 by default, NWP inwp_gscp = 4 (simple graupel / hail
     melting), in the source's call order.  ``s``: density-unit species dict (qv, qc, qnc, qr,
@@ -924,8 +939,9 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7,
     batch_species = _can_batch_species(c, sw)
     tk, pres, rc, rl = lev["tk"], lev["pres"], lev["rhocorr"], lev["rhocld"]
     zero = jnp.zeros_like(tk)                                    # dep_rate_ice/snow = 0
-    if nuc_c_typ == 7:
-        s["qv"], s["qc"], s["qnc"] = _ccn_activation(c, lev, s["qv"], s["qc"], s["qnc"], sw)
+    if nuc_c_typ in _SK_CCN_TYPES:
+        s["qv"], s["qc"], s["qnc"] = _ccn_activation(
+            c, lev, s["qv"], s["qc"], s["qnc"], sw, sk_ij=sk_ij)
     else:
         s["qv"], s["qc"], s["qnc"] = ccn_activation_hdcp2(
             c, pres, lev["w_hi"], s["qv"], s["qc"], s["qnc"], sw)
@@ -2032,7 +2048,7 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     KNOWN DIFFERENCE).
 
     Static selectors are ``auto_typ`` (warm-rain evaporation only = 0, KB/KK/SB/AS = 1/2/3/4),
-    ``nuc_c_typ`` (diagnostic HDCP2 = 1–5, banked Segal-Khain = 7), ``nuc_typ``
+    ``nuc_c_typ`` (diagnostic HDCP2 = 1–5, Segal–Khain = 6–9), ``nuc_typ``
     (HDCP2 = 1–5, Phillips = 6), ``i2mom_solver`` (explicit = 0, semi-implicit = 1),
     and ``lturb_enhc``. Onishi enhancement requires
     explicit float64 half-level ``tke`` (m²/s², same shape as ``w``) and a
@@ -2063,10 +2079,8 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     that is not a float64 scalar. Like ICON, it does not check finiteness, positivity of
     rho/pres/dz/dt, or that ``c`` holds the default values (vote V23).
     """
-    if (isinstance(nuc_c_typ, (int, np.integer)) and nuc_c_typ in (6, 8, 9)):
-        raise ValueError("needs set_ccn_cloud_type from the rem-b setup port")
     for name, value, allowed in (("auto_typ", auto_typ, (0, 1, 2, 3, 4)),
-                                 ("nuc_c_typ", nuc_c_typ, (1, 2, 3, 4, 5, 7)),
+                                 ("nuc_c_typ", nuc_c_typ, (1, 2, 3, 4, 5, *_SK_CCN_TYPES)),
                                  ("nuc_typ", nuc_typ, (1, 2, 3, 4, 5, 6)),
                                  ("i2mom_solver", i2mom_solver, (0, 1))):
         if (not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_))
@@ -2181,11 +2195,15 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     if lturb_enhc:
         lev_in.update(tke_hi=T(tke[:, first:nlev]), tke_lo=T(tke[:, first + 1:nlev + 1]))
 
+    sk_ij = _SK_IJ
+    if nuc_c_typ in _SK_CCN_TYPES:
+        c, sk_ij = _sk_ccn_setup(c, nuc_c_typ)
+
     def processes(lev, st):
         return _clouds_twomoment_level(c, dt, lev, st, sw, auto_typ=auto_typ, nuc_c_typ=nuc_c_typ,
                                        nuc_typ=nuc_typ, turb_len=turb_len if lturb_enhc else None,
                                        luse_mu_Dm_rain=luse_mu_Dm_rain, lprogmelt=lprogmelt,
-                                       lwf_raw_icon=lwf_raw_icon)
+                                       lwf_raw_icon=lwf_raw_icon, sk_ij=sk_ij)
     z = jnp.zeros(ncol, tk.dtype)
     vmin = dict(rain=c["vsedi_min"], **{sp: c[f"{sp}_vsedi_min"] for sp in _SEDI_SPECIES})
     carry0 = {f"{k}_{f}": (z + vmin[sp] if f == "vnew" else z)

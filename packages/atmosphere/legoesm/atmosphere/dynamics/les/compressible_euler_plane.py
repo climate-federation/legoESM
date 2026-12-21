@@ -3828,7 +3828,9 @@ class PlaneCompressibleEulerModel:
                     or config.vertical_tracer_advection == "centered")
         if options and ("q_h" in options or centered):
             mass = plane_total_density(state_new, self.height_coord) * self.height_coord.dz
-            tracers = apply_packed_option_positivity(state_new.tracers.data, options, mass)
+            tracers = apply_packed_option_positivity(
+                state_new.tracers.data, options, mass,
+                width_rel=getattr(physics_fn, "icon_2mom_lwf_bound_width_rel", None))
             state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
         return (_cast_like(state_new, state) if self.config.mixed_precision
                 else state_new)

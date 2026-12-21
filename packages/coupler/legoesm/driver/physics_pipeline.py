@@ -4180,7 +4180,10 @@ class PhysicsPipeline:
                 return _no_rad_branch(args)
             return jax.lax.cond(need_rad, _rad_branch, _no_rad_branch, args)
 
-        return jax.jit(step_unified) if jit else step_unified
+        step = jax.jit(step_unified) if jit else step_unified
+        step.icon_2mom_lwf_bound_width_rel = getattr(
+            self.micro_config, "icon_2mom_lwf_bound_width_rel", None)
+        return step
 
 
 # ---------------------------------------------------------------------------

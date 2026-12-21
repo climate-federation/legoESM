@@ -16,7 +16,9 @@ from legoesm.atmosphere.physics.microphysics import _icon_2mom_setup_ext as setu
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_sedi_explicit as sedi
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_nuc_alt as nuc
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_warm_alt as warm
+from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches
+from legoesm.core.conservation import bound_particle_liquid
 
 m = base.m
 WARM_OUT = ("qc", "qnc", "qr", "qnr")
@@ -33,6 +35,7 @@ PROCESS_CASES = ("onishi", *(f"proc_{name}" for name in (
     "accretionAS", "accretionAS_turb", "accretionKB", "accretionKK", "accretionSB_turb",
     "autoconversionAS", "autoconversionAS_turb", "autoconversionKB", "autoconversionKK",
     "autoconversionSB_turb", "ccn_activation_hdcp2", "rain_selfcollectionSB_turb",
+    *(f"ccn_activation_sk_{i}" for i in (6, 8, 9)),
     "rain_evaporation_mu", "sedi_vel_rain_mu_cloud", "sedi_vel_rain_mu_no_cloud_arg",
     *(f"ice_nucleation_het_hdcp2_{i}" for i in range(1, 6)),
 )))
@@ -183,6 +186,22 @@ def whole(c, a, dt, turb_len, *, options, lhn=False, mu_dm=False, lwf=False, raw
     return {k: out[k] for k in tuple(base.OUT_MCRPH) + (lwf_kernel.LIQUID_KEYS if lwf else ())}
 
 
+def ccn_sk(c, a, dt, turb_len, *, ccn_sk_type, widths=None, switches=Switches):
+    c, sk_ij = m._sk_ccn_setup(c, ccn_sk_type)
+    sw = switches(m.icon_2mom_widths() if widths is None else widths)
+    ncol, nlev = a["rho"].shape
+    kp1 = jnp.minimum(jnp.arange(nlev) + 1, nlev - 1)
+    lev = dict(
+        rho=a["rho"], rho_kp1=a["rho"][:, kp1], qc_kp1=a["qc"][:, kp1],
+        w_lo=a["w"][:, 1:], zh_hi=a["hhl"][:, :-1], zh_lo=a["hhl"][:, 1:],
+        is_bottom=jnp.broadcast_to(jnp.arange(nlev) == nlev - 1, (ncol, nlev)),
+    )
+    keys = ("qv", "qc", "qnc")
+    values = m._ccn_activation(
+        c, jax.tree.map(jnp.ravel, lev), *(a[k].ravel() for k in keys), sw, sk_ij=sk_ij)
+    return {k: v.reshape(ncol, nlev) for k, v in zip(keys, values)}
+
+
 def lwf_process(c, a, dt, turb_len, *, lwf_kind, lwf_species="graupel", substeps=1,
                 raw_icon=False, widths=None, switches=Switches, speed_bounds=None):
     sw = switches(m.icon_2mom_widths() if widths is None else widths)
@@ -220,6 +239,8 @@ def read(path):
             opts = dict(options=tuple(int(x) for x in f["options"]), lhn=bool(f.get("lhn", False)))
             if bool(f.get("lwf", False)):
                 opts["lwf"] = True
+        elif "ccn_sk_type" in f.files:
+            opts = dict(ccn_sk_type=int(f["ccn_sk_type"]))
         elif "lwf_kind" in f.files:
             opts = dict(lwf_kind=str(f["lwf_kind"]), lwf_species=str(f.get("lwf_species", "graupel")),
                         substeps=int(f.get("substeps", 1)))
@@ -237,6 +258,8 @@ def read(path):
 
 
 def routine(opts):
+    if "ccn_sk_type" in opts:
+        return ccn_sk
     if "lwf_kind" in opts:
         return lwf_process
     return sedimentation if "sedi_id" in opts else process
@@ -326,6 +349,35 @@ def lwf_gap(out, ref, scale):
     return np.maximum.reduce(fields).tolist()
 
 
+def lwf_host_bound_inputs(out):
+    """Map corrected kernel outputs to the host's parent/subset names."""
+    if "ql" in out:
+        return {"q_g": out["q"], "qgl": out["ql"]}
+    return {host: out[kernel] for host, kernel in (
+        ("q_g", "qg"), ("qgl", "qgl"), ("q_h", "qh"), ("qhl", "qhl"))
+            if kernel in out}
+
+
+def lwf_host_bound(out, width_rel):
+    host = lwf_host_bound_inputs(out)
+    bounded = bound_particle_liquid(host, width_rel=width_rel)
+    if "ql" in out:
+        return out | {"ql": bounded["qgl"]}
+    return out | {key: value for key, value in bounded.items() if key in ("qgl", "qhl")}
+
+
+def lwf_bound_gap_by_column(out, width_rel):
+    liquid_keys = [key for key in ("ql", "qgl", "qhl") if key in out]
+    if not liquid_keys:
+        return [0.0] * len(next(iter(out.values())))
+    smooth = lwf_host_bound(out, width_rel)
+    hard = lwf_host_bound(out, 0.0)
+    return np.maximum.reduce([
+        np.max(np.abs(np.asarray(smooth[key]) - np.asarray(hard[key])), axis=1)
+        for key in liquid_keys
+    ]).tolist()
+
+
 def lwf_column_evidence(path, c):
     a, raw, dt, length, opts = read(path)
     fn = whole if opts.get("lwf") else lwf_process
@@ -333,13 +385,17 @@ def lwf_column_evidence(path, c):
     sites = set()
     soft_kwargs = {} if opts.get("lwf") else dict(switches=site_switches(sites, lwf_only=True))
     soft = jax.jit(partial(fn, widths=None, **soft_kwargs, **opts))(c, a, dt, length)
+    bound_width = SeifertBehengConfig().icon_2mom_lwf_bound_width_rel
+    bounded = lwf_host_bound(soft, bound_width)
+    modes = (("raw_icon", raw), ("corrected_hard", hard), ("corrected_default", soft),
+             ("host_bound_default", bounded))
     residuals = {mode: np.asarray(lwf_column_budget(a, out, dt, opts)[0]).tolist()
-                 for mode, out in (("raw_icon", raw), ("corrected_hard", hard), ("corrected_default", soft))}
+                 for mode, out in modes}
     counts = {}
     for q, ql in (("q", "ql"), ("qg", "qgl"), ("qh", "qhl")):
         if ql in raw:
             counts[ql] = {mode: np.count_nonzero(np.asarray(out[ql]) > np.asarray(out[q]), axis=1).tolist()
-                          for mode, out in (("raw_icon", raw), ("corrected_hard", hard), ("corrected_default", soft))}
+                          for mode, out in modes}
     by_site = {}
     for site in sorted(sites):
         switches = site_switches(set(), site, lwf_only=True)
@@ -355,6 +411,11 @@ def lwf_column_evidence(path, c):
         "default_vs_raw_icon": lwf_gap(soft, raw, raw),
         "corrected_hard_vs_raw_icon": lwf_gap(hard, raw, raw),
         "water_residual_kg_m2": residuals, "subset_overflow_count": counts, "sites": by_site,
+        "host_bound_default": {
+            "width_rel": bound_width,
+            "reason": "RV32–RV36 remeasure the corrected default with the smooth host subset bound.",
+            "max_abs_gap_vs_host_hard": lwf_bound_gap_by_column(soft, bound_width),
+        },
     }
 
 
@@ -363,6 +424,7 @@ def main():
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--mutant", action="store_true")
     parser.add_argument("--sedi-mutant", action="store_true")
+    parser.add_argument("--ccn-mutant", action="store_true")
     parser.add_argument("--mu-mutant", action="store_true")
     parser.add_argument("--lwf-fixtures", type=Path)
     parser.add_argument("--lwf-mutant", action="store_true")
@@ -409,6 +471,17 @@ def main():
 
         sedi._flux_update = omit_flux_divergence
         paths = [args.fixtures / "sedi_box_core.npz"]
+    elif args.ccn_mutant:
+        setup_ccn = m._setup_ext.set_ccn_cloud_type
+
+        def perturb_etas(**kwargs):
+            ccn_type, cloud_type, coeffs = setup_ccn(**kwargs)
+            if ccn_type == 8:
+                coeffs["etas"] *= 1.01
+            return ccn_type, cloud_type, coeffs
+
+        m._setup_ext.set_ccn_cloud_type = perturb_etas
+        paths = [args.fixtures / "proc_ccn_activation_sk_8.npz"]
     elif args.mu_mutant:
         c["cmu0"] *= 1.0 + 2.0 ** -50
         paths = [args.fixtures / "proc_sedi_vel_rain_mu_no_cloud_arg.npz"]
@@ -424,7 +497,7 @@ def main():
     if not paths:
         raise ValueError("no rem-a fixtures")
     mismatches = sum(compare(p, c) > 0 for p in paths)
-    print(f"RESULT rem-a lane {'mutant' if args.mutant or args.sedi_mutant or args.mu_mutant or args.lwf_mutant else 'B'}: "
+    print(f"RESULT rem-a lane {'mutant' if args.mutant or args.sedi_mutant or args.mu_mutant or args.lwf_mutant or args.ccn_mutant else 'B'}: "
           f"{len(paths) - mismatches}/{len(paths)} fixtures BITWISE", flush=True)
     return base.MISMATCH_EXIT if mismatches else 0
 

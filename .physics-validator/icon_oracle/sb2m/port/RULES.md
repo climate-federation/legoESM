@@ -967,6 +967,12 @@ reproduced in the full ratchet run.
 | Vote | Decision | Claude / GLM / codex | Outcome |
 |---|---|---|---|
 | RV31 | LWF surface precipitation phase | a / a / c | Rain is the liquid contribution. Report all five q fluxes in total precipitation and the full ice, snow, graupel, and hail q fluxes in frozen precipitation. |
+| RV32 | qgl/qhl bound smooth form | b / b / b | Identity inside [0, q]; out-of-range C1 map into [-w q/2, q + w q/2]. In-range states untouched (idempotent); bound broken by at most w/2 of parent, recorded as a known difference. Rejected: band inside [0, q], which drains liquid fractions below ~w every call. |
+| RV33 | bound width scale | a / a / a | Relative to parent, w * max(q, 0); q <= 0 gives 0 as the hard clip; guarded denominators. |
+| RV34 | bound width location | a / a / a | SeifertBehengConfig.icon_2mom_lwf_bound_width_rel = 0.01, threaded to every call site; 0 = hard clip. |
+| RV35 | advection violation measurement | a / a / a | Committed probe, pre-bound statistics on each wired lane's existing LWF fixture; no new production runs. |
+| RV36 | bound per-case gap fixtures | a / a / a | Banked LWF fixture columns plus the measured pre-bound lane states. |
+| RV37 | CCN types 6/8/9 | a / a / a | Coefficient sets only; port through set_ccn_cloud_type and the type-7 path, bitwise per type. The prognostic n_cn branch stays N/A because it needs prognostic aerosol number. |
 
 The public Seifert–Beheng bridge forwards `icon_2mom_lprogmelt` and
 `icon_2mom_luse_mu_Dm_rain`. Both default to false. The tracer registry

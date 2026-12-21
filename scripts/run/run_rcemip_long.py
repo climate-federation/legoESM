@@ -442,6 +442,7 @@ def _compose_nh_moist_physics(model_type: str, dt: float,
 
     if options:
         physics_fn.option_tracer_slots = options
+        physics_fn.icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
     return physics_fn
 
 
