@@ -684,14 +684,14 @@ def lightning_scales(bank):
     from switch_scales import measure, p2
 
     # The exported width defaults are Python keyword defaults. Pass the recorder's
-    # temporary widths explicitly while tracing, so each site keeps its own class.
+    # temporary widths explicitly while tracing.
     def run():
         widths = {
             "lpi": dict(t_low_width=LPI._W_T_LPI_LOW, t_high_width=LPI._W_T_LPI_HIGH,
                         snow_root_width=LPI._W_SNOW, ice_root_width=LPI._W_ICE,
                         liquid_root_width=LPI._W_LIQUID),
             "mlpi": dict(p800_width=LPI._W_P_800, p500_width=LPI._W_P_500, p700_width=LPI._W_P_700,
-                         surface800_width=LPI._W_PS_800, surface500_width=LPI._W_PS_500,
+                         surface500_width=LPI._W_PS_500,
                          lpi_width=LPI._W_LPI, min_width=LPI._W_AB, power_width=LPI._W_POWER),
             "lfd": dict(t_low_width=LFD._W_T_LFD_LOW, t_high_width=LFD._W_T_LFD_HIGH,
                         cape_width=LFD._W_CAPE, base_width=LFD._W_BASE),

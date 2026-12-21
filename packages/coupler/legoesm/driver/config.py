@@ -2702,6 +2702,8 @@ class ExperimentConfig(NamedTuple):
 
     kessler_variant: str = "escomp"  # escomp, icon
     seifert_beheng_variant: str = "gsam_m2005"  # gsam_m2005 | icon_2mom
+    bechtold_icon_lpi: bool = False
+    bechtold_icon_lfd: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2867,6 +2869,10 @@ class ExperimentConfig(NamedTuple):
             errors.append(f"Unknown bechtold_ifs_variant {self.bechtold_ifs_variant!r}")
         if self.bechtold_ifs_variant == "icon" and not self.bechtold_use_ifs_ascent:
             errors.append("bechtold_ifs_variant='icon' requires bechtold_use_ifs_ascent=True")
+        if ((self.bechtold_icon_lpi or self.bechtold_icon_lfd)
+                and (self.convection != "bechtold" or self.bechtold_ifs_variant != "icon")):
+            errors.append("bechtold_icon_lpi and bechtold_icon_lfd require "
+                          "convection='bechtold' with bechtold_ifs_variant='icon'")
         if (self.convection == "bechtold" and self.bechtold_use_ifs_ascent
                 and self.microphysics not in ("morrison", "thompson",
                                               "ifs_cloudsc")):
@@ -6766,6 +6772,8 @@ class ExperimentConfig(NamedTuple):
                 amip_cfg, 'bechtold_use_ifs_capdcycl', True),
             bechtold_ifs_shallow_nosupply=amip_cfg.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=amip_cfg.bechtold_ifs_hard_switches,
+            bechtold_icon_lpi=getattr(amip_cfg, 'bechtold_icon_lpi', False),
+            bechtold_icon_lfd=getattr(amip_cfg, 'bechtold_icon_lfd', False),
             bechtold_ifs_openifs_cloud_top_fixer=(
                 amip_cfg.bechtold_ifs_openifs_cloud_top_fixer),
             bechtold_ifs_enthalpy_correction=(
@@ -6973,6 +6981,8 @@ class ExperimentConfig(NamedTuple):
             bechtold_use_ifs_capdcycl=self.bechtold_use_ifs_capdcycl,
             bechtold_ifs_shallow_nosupply=self.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=self.bechtold_ifs_hard_switches,
+            bechtold_icon_lpi=self.bechtold_icon_lpi,
+            bechtold_icon_lfd=self.bechtold_icon_lfd,
             bechtold_ifs_openifs_cloud_top_fixer=self.bechtold_ifs_openifs_cloud_top_fixer,
             bechtold_ifs_enthalpy_correction=self.bechtold_ifs_enthalpy_correction,
             bechtold_use_ifs_land_rhebc=self.bechtold_use_ifs_land_rhebc,

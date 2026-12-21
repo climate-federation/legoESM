@@ -124,6 +124,11 @@ class ConvectionOutput(NamedTuple):
     """Optional detrained cloud-ICE source [kg/kg/s], (ncol, nlev) (WRF
     Tiedtke's ice share of the detrained condensate).  Hosts add it to the
     ``q_i`` species and refuse a state without one.  ``None`` = none."""
+    # Optional ICON lightning diagnostics, each with shape (ncol,).
+    lpi: jax.Array | None = None   # lightning potential index [J/kg]
+    mlpi: jax.Array | None = None  # modified lightning potential index [J/kg]
+    koi: jax.Array | None = None   # equivalent potential temperature index [K]
+    lfd: jax.Array | None = None   # flash density [flashes day-1 km-2]
 
 
 def split_convective_rain(dq_c_conv_dt, precip_efficiency):

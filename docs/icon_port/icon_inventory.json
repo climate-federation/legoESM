@@ -2759,7 +2759,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "N/A for this stream, ART/ComIn tracer transport scope open (vote C12)"
+    "note": "N/A: ART/ComIn add-on, out of scope by ASKED user decision 'Add-ons: none'"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",

@@ -1761,6 +1761,8 @@ class BechtoldConfig(NamedTuple):
     rprcon: float = 1.4e-3    # IFS RPRCON conversion rate [1/m]
     dnoprc: float = 3.0e-4    # IFS ZDNOPRC precip-onset condensate [kg/kg]
     ifs_variant: str = "openifs"  # openifs | icon
+    icon_lpi: bool = False  # LPI, MLPI and KOI diagnostics
+    icon_lfd: bool = False  # lightning flash density diagnostic
 
 
 class ConvectiveEDMFConfig(NamedTuple):

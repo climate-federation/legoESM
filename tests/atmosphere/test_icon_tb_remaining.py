@@ -218,7 +218,6 @@ def test_temperature_window_gradients(edge, run, level, threshold, width):
     (5, lpi._P_LOW, lpi._W_P_800),
     (2, lpi._P_MID_TOP, lpi._W_P_500),
     (4, lpi._P_MID_BOTTOM, lpi._W_P_700),
-    (6, lpi._P_LOW, lpi._W_PS_800),
     (6, lpi._P_MID_TOP, lpi._W_PS_500),
 ])
 def test_mlpi_pressure_gradients(edge, level, threshold, width):
@@ -228,6 +227,21 @@ def test_mlpi_pressure_gradients(edge, level, threshold, width):
         p = _at_level(p, p.size - 2, threshold - width * 0.2)
     _normalized_fd(lambda a: _mlpi({**edge, "pap": _at_level(p, level, threshold + a * width)})[0],
                    rtol=1e-3)
+
+
+def test_mlpi_800_hpa_surface_override_gradient(edge):
+    from jax.test_util import check_grads
+
+    width = lpi._W_P_800
+    p = _at_level(edge["pap"], 5, lpi._P_LOW - 0.2 * width)
+
+    def koi(offset):
+        return _mlpi({**edge, "pap": _at_level(p, 6, lpi._P_LOW + offset * width)})[0]
+
+    offset = jnp.asarray(0.17, dtype=p.dtype)
+    slope = jax.grad(koi)(offset)
+    assert jnp.isfinite(slope) and slope != 0
+    check_grads(koi, (offset,), order=1, eps=1e-4, atol=2e-9, rtol=1e-3)
 
 
 def test_mlpi_lpi_cap_gradient(edge):

@@ -209,6 +209,26 @@ def test_hard_seam_routes_ice_and_liquid_bitwise():
     assert np.any(np.asarray(y.dq_i_conv_dt) != 0.0)
 
 
+def test_seam_lightning_fields_preserve_all_other_outputs():
+    x = _fixture("L32")
+    off, mu_off = jax.jit(partial(_run_seam, config=ICON))(x)
+    enabled = ICON._replace(icon_lpi=True, icon_lfd=True)
+    on, mu_on = jax.jit(partial(_run_seam, config=enabled))(x)
+    names = {"lpi", "mlpi", "koi", "lfd"}
+    for key in off._fields:
+        before, after = getattr(off, key), getattr(on, key)
+        if key in names:
+            assert before is None
+            assert after.shape == (x["pten"].shape[0],)
+            assert np.all(np.isfinite(after))
+        elif before is None:
+            assert after is None
+        else:
+            _bitwise(before, after)
+    assert np.any(on.lpi > 0) and np.any(on.lfd > 0)
+    _bitwise(mu_off, mu_on)
+
+
 def test_smooth_seam_temperature_gradient():
     x = jax.tree.map(lambda a: a[:1], _fixture("L32"))
 
@@ -292,16 +312,27 @@ def test_default_convection_bitwise_pin(current_pin):
     with np.load(current_pin) as actual, np.load(PIN_DATA) as expected:
         assert set(actual.files) == set(expected.files)
         for key in actual.files:
-            _bitwise(actual[key], expected[key])
+            reference = expected[key]
+            if key.endswith("_tree"):
+                # The four appended diagnostic slots must all be None. Preserve
+                # the structure of every original slot and all pinned leaves.
+                fields, end, carries = reference.item().rpartition("]),")
+                assert end
+                reference = np.asarray(fields + ", None, None, None, None" + end + carries)
+            _bitwise(actual[key], reference)
 
 
 @pytest.fixture(scope="module")
 def icon_deck():
+    return _load_icon_deck("amip_icon_tb.yaml")
+
+
+def _load_icon_deck(name):
     from legoesm.driver.run_config_yaml import load_yaml_config
     from scripts.run import run_amip
 
     parser = run_amip.build_arg_parser()
-    defaults = load_yaml_config(str(ROOT / "config/amip/amip_icon_tb.yaml"), parser)
+    defaults = load_yaml_config(str(ROOT / "config/amip" / name), parser)
     parser.set_defaults(**defaults, _config_keys=frozenset(defaults))
     # Supply the path arguments the production launcher normally provides.
     # Only the shipped orography is read for this one-step smoke.
@@ -317,6 +348,13 @@ def icon_deck():
     config = run_amip.build_config_from_args(run_amip._postprocess_args(args, parser, argv))
     config.validate_strict()
     return config
+
+
+def test_lightning_deck_only_enables_lightning(icon_deck):
+    enabled = _load_icon_deck("amip_icon_tb_lightning.yaml")
+    assert enabled.bechtold_icon_lpi is True
+    assert enabled.bechtold_icon_lfd is True
+    assert enabled._replace(bechtold_icon_lpi=False, bechtold_icon_lfd=False) == icon_deck
 
 
 def _terrain(grid):

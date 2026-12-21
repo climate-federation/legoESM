@@ -4,10 +4,11 @@ Profiles have one unused leading slot, as in CUMASTRN. The diagnostics
 integrate in increasing ICON level order. The supplied IfsSmooth selects the
 hard oracle or the C1 form for temperature, pressure and MLPI switches.
 KNOWN DIFFERENCES at the default widths: maximum absolute LPI/KOI/MLPI
-gaps on the 192 traced ICON columns are 2.73e-6 J/kg, 0 K and 1.78e-15 J/kg.
-The 80 synthetic edge columns reach 3.35 J/kg, 13.98 K and 39.22 J/kg,
-respectively. The smooth pressure means and surface overrides can change KOI
-where a pressure band acquires or loses a layer. The root and power bridges
+gaps on the 192 traced ICON columns are 2.727e-6 J/kg, 0 K and 1.776e-15 J/kg.
+The 80 synthetic edge columns reach 3.349 J/kg, 13.975 K and 39.211 J/kg,
+respectively. The 800 hPa surface override shares the band-membership width
+of 20.858 Pa. The eight edge columns affected by this width have maximum
+gaps of 7.885 K for KOI and 0.380 J/kg for MLPI. The root and power bridges
 keep their derivatives finite at zero. IfsSmooth(hard=True) reproduces the
 binary64 Fortran oracle with the test-only pow and tanh hooks.
 """
@@ -46,13 +47,13 @@ _P_REFERENCE, _P_LOW, _P_MID_TOP, _P_MID_BOTTOM = 100000.0, 80000.0, 50000.0, 70
 # C3/R4: 0.01 times the fixture P2, or 0.01 times an O(1) threshold.
 _S_T_LPI_LOW, _S_T_LPI_HIGH = 2.09082280745, 0.873817658143
 _S_P_800, _S_P_500, _S_P_700 = 2085.83686501, 2048.2750088, 2188.38444061
-_S_PS_800, _S_PS_500 = 0.125, 1000.0
+_S_PS_500 = 1000.0
 _S_SNOW, _S_ICE, _S_LIQUID = 3.02400886538e-11, 2.62145121821e-11, 1.12596293831e-11
 _S_AB, _S_POWER, _S_LPI = 7.73290762339e-5, 1.0e-4, 0.04277
 _W_REL = 0.01
 _W_T_LPI_LOW, _W_T_LPI_HIGH = _W_REL * _S_T_LPI_LOW, _W_REL * _S_T_LPI_HIGH
 _W_P_800, _W_P_500, _W_P_700 = _W_REL * _S_P_800, _W_REL * _S_P_500, _W_REL * _S_P_700
-_W_PS_800, _W_PS_500 = _W_REL * _S_PS_800, _W_REL * _S_PS_500
+_W_PS_500 = _W_REL * _S_PS_500
 _W_SNOW, _W_ICE, _W_LIQUID = _W_REL * _S_SNOW, _W_REL * _S_ICE, _W_REL * _S_LIQUID
 _W_AB, _W_POWER, _W_LPI = _W_REL * _S_AB, _W_REL * _S_POWER, _W_REL * _S_LPI
 
@@ -130,7 +131,7 @@ def _power_c1(x, exponent, width):
 def icon_cucalcmlpi(
     th, lpi, zten, zqen, pap, paph, *, sm=None,
     p800_width=_W_P_800, p500_width=_W_P_500, p700_width=_W_P_700,
-    surface800_width=_W_PS_800, surface500_width=_W_PS_500,
+    surface500_width=_W_PS_500,
     lpi_width=_W_LPI, min_width=_W_AB, power_width=_W_POWER,
 ):
     """Return (koi, mlpi) in the order of the ICON output arguments."""
@@ -168,7 +169,7 @@ def icon_cucalcmlpi(
         fa = _FG * _pow(lpi, _FH)
         fb = jnp.minimum(fa, _FI * _pow(lpi, _FJ))
     else:
-        t900 = sm.sel(sm.le(p[-1], _P_LOW, surface800_width), theta[-1], t900)
+        t900 = sm.sel(sm.le(p[-1], _P_LOW, p800_width), theta[-1], t900)
         t600 = sm.sel(sm.le(p[-1], _P_MID_TOP, surface500_width), theta[-1], t600)
         fa = _FG * _power_c1(lpi, _FH, power_width)
         candidate = _FI * _power_c1(lpi, _FJ, power_width)

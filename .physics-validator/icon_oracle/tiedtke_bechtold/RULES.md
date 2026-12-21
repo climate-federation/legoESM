@@ -422,14 +422,14 @@ oracle harness are codex-authored; Claude orchestrates and reviews with GLM.
 | C9 | N/A for four routines with no live caller. | A | A | A |
 | C10 | N/A for the disabled linearized adjustment. | A | A | A |
 | C11 | N/A for profiling and dummy vector wrappers. Record T19. | A | A | A |
-| C12 | Leave ART/ComIn tracer transport open for a scope decision. | A | A | A |
+| C12 | N/A: ART/ComIn add-on, out of scope by ASKED user decision 'Add-ons: none'. | A | A | A |
 | C13 | N/A for MS-GWaM heating. | A | A | A |
 | C14 | Extend the default convection pin with the public Tiedtke arm. | A | A | A |
 | C15 | Plant the graupel fall speed, FOE liquid-offset and SUPHLI coefficient mutants. | A | A | B: Use the Vgraup mutant and verify that it trips the oracle check. Drop the mutants for C5 and C6 if those ports are voted N/A. |
 
-A carried by majority on every item.
+A carried by majority on every item. The ASKED scope decision supersedes the
+original C12 outcome.
 
-The host interface and driver have no lightning option or output channel.
 At the one-column CUMASTRN seam, `hard_switches` controls the entire column,
 including its lightning diagnostics, and defaults to the exact mode (`True`).
 The lightning flags only select which diagnostics are computed. Direct
@@ -437,6 +437,15 @@ diagnostic calls default to the smooth forms. FOE helpers use `sm=None` for
 exact calls. SUVDF and SUPHLI return module assignments with Python floats
 and bools. SUGWD returns the 12
 assignments to `phy_params` with the existing `IconSSOConfig` tuning.
+
+AMIP passes `--bechtold-icon-lpi` and `--bechtold-icon-lfd` through
+`ExperimentConfig` to the ICON convection seam. LPI enables `lpi`, `mlpi`
+and `koi`. LFD enables `lfd`. Each enabled field is one value per column.
+The switches default to false and disabled fields are `None`.
+`bechtold_ifs_hard_switches=True` selects the exact form for the AMIP column
+and its diagnostics.
+AMIP file output awaits a routing decision. This branch returns CAPE at the
+convection seam and drops it before the driver's diagnostic writer.
 
 ### Widths and switch checks
 
@@ -457,7 +466,7 @@ ratio uses 0.01 × 1.8 by R4. The pressure thresholds are in Pa.
 | MLPI full-level pressure at 800 hPa | 2085.83686501 | 5428 | 20.8583686501 |
 | MLPI full-level pressure at 500 hPa | 2048.2750088 | 5424 | 20.482750088 |
 | MLPI full-level pressure at 700 hPa | 2188.38444061 | 5428 | 21.8838444061 |
-| MLPI surface pressure at 800 hPa | 0.125 | 140 | 0.00125 |
+| MLPI surface pressure at 800 hPa | Shared with full-level 800 hPa | — | 20.8583686501 |
 | MLPI surface pressure at 500 hPa | 1000 | 140 | 10 |
 | MLPI identity threshold (J/kg) | 0.04277 | 140 | 0.0004277 |
 | MLPI minimum of the fits (J/kg) | 7.73290762339e-5 | 71 | 7.73290762339e-7 |
@@ -490,8 +499,12 @@ ratio uses 0.01 × 1.8 by R4. The pressure thresholds are in Pa.
   arrays match bitwise. Graupel fall speed 3.0 → 3.1 differs on 24/64.
   The FOE helpers match 24/24 arrays. FOELES_V with R4IES in place of
   R4LES differs on 12/24 (including the dependent mixed outputs).
-- The CUMASTRN diagnostic and direct banks use the no-flag binary64
-  library (`3cf87151a9d3be38`). The historical `-fdefault-real-8` build
+- The CUMASTRN diagnostic and direct banks are certified against the no-flag
+  binary64 library (`3cf87151a9d3be38`, L1). ICON's double build sets `wp = dp`
+  with `dp = c_double` (`mo_kind.f90:43,65`). The `D0` literals in
+  `mo_cucalclpi.f90:248,265–288` stay binary64 in this build.
+  With `-fdefault-real-8`, gfortran promotes `D0` literals to `REAL(16)`.
+  That historical build
   (`d7bbef5925029b06`) calls `powq` in CUCALCMLPI (confirmed with
   `nm -u mo_cucalclpi.o`). Relative to binary64, 91/320 CUMASTRN
   diagnostic arrays and 18/64 direct arrays differ, all in KOI or MLPI.
@@ -528,9 +541,12 @@ ratio uses 0.01 × 1.8 by R4. The pressure thresholds are in Pa.
 ### KNOWN DIFFERENCES
 
 In the 192 direct trace columns the largest absolute smooth-minus-hard
-differences are LPI 2.727e-6 J/kg, KOI 0 K, MLPI 1.777e-15 J/kg and
+differences are LPI 2.727e-6 J/kg, KOI 0 K, MLPI 1.776e-15 J/kg and
 LFD 0 flashes/day/km². The 80 synthetic edge columns reach 3.349 J/kg,
-13.975 K, 39.211 J/kg and 0.520 flashes/day/km², respectively.
+13.975 K, 39.211 J/kg and 0.519 flashes/day/km², respectively.
+The shared 800 hPa width changes the KOI and MLPI gaps in eight edge
+columns. Across those eight, the maximum KOI gap goes from 10.828 K to
+7.885 K and the maximum MLPI gap from 2.098 J/kg to 0.380 J/kg.
 Near zero the C1 root/power bridges change the fitted diagnostic values.
 The smooth zero-volume and phase-ratio divisions use `core.smooth.stable_div`
 to retain the Fortran forward value and avoid squaring 1e-20 in fp32
@@ -545,9 +561,10 @@ the exact phase tie. FOEEWM_V and FOEEWMCU_V use the existing cold-side
 phase ramp at RTWAT and differ by up to 7.085e-6 and 4.289e-6 Pa.
 FOELES_V and FOEIES_V have zero smooth-hard gap. The 80 full CUMASTRN
 sets contribute 704 columns. With the whole column in its smooth mode,
-the largest absolute gaps are 271.333 J/kg (LPI and MLPI), 2.726e-5 K
-(KOI), and 2.566 flashes/day/km² (LFD). These include changes from the
-rest of CUMASTRN. The pin stores 5,672 direct and FOE entries and 2,816
+the largest absolute gaps are 271.332 J/kg (LPI and MLPI), 2.726e-5 K
+(KOI), and 2.565 flashes/day/km² (LFD). These include changes from the
+rest of CUMASTRN. The shared 800 hPa width changes none of the full-column
+gaps. The pin stores 5,672 direct and FOE entries and 2,816
 full-column entries in `banked/lightning_smooth_gaps.json`, with absolute
 gaps for every reference and relative gaps on nonzero references.
 
@@ -556,10 +573,9 @@ gaps for every reference and relative gaps on nonzero references.
 The coverage library (`2034a37b37d6afef`) executes 64/64 lines and takes
 48/48 gcov branches in mo_cucalclpi, and executes 24/24 lines and takes
 28/28 branches in mo_cucalclfd. No uncovered CPU branches in those two
-files. OpenACC execution and diagnostic host routing remain outside
-this lane. The direct synthetic pressure ties cover the CPU branch
-outcomes. Narrow smooth bands can also be resolved by the local
-finite-difference sweeps when a live fixture misses a band.
+files. OpenACC execution remains outside this lane. The direct synthetic
+pressure ties cover the CPU branch outcomes. The local finite-difference
+sweeps resolve narrow smooth bands when a live fixture misses one.
 
 ### N/A with source evidence
 
@@ -585,18 +601,31 @@ finite-difference sweeps when a live fixture misses a band.
 - C11. `dr_hook` is a profiling stub (`mo_cuparameters.f90:2246`).
   `vdiv/vexp/vrec/vlog` have no live call sites in the convection
   source and translate elementwise under T19.
-- C12. `mo_cumaster.f90:2373–2374` runs CUCTRACER only when
-  `ktrac > 0`. Scope question remains open for a separate ART/ComIn
-  tracer-transport port.
+- C12. CUCTRACER is N/A: ART/ComIn add-on, out of scope by ASKED user
+  decision 'Add-ons: none'. This supersedes the original C12 outcome.
+  `mo_cumaster.f90:2373–2374` runs CUCTRACER only when `ktrac > 0`.
 - C13. `mo_cumaster.f90:1950–1952` gates
   `compute_msgwam_heating` on `__MSGWAM` and `lmsgwam`.
   MS-GWaM is outside the voted scope.
+- Other MIP drivers are N/A (L5). `run_amip.py` exposes the ICON Bechtold
+  options and the opt-in `amip_icon_tb_lightning.yaml` deck.
 
 ## tb-rem review record (2026-12-21)
 
 Codex authored 8504b3d299 and 083a853072. Claude reviewed round 1 and found one defect: with
 `hard_switches` omitted, `hard_switches=None` made the lightning flags switch the whole column to the
 smooth form. Fixed in 083a853072 with a non-vacuity-checked test. Claude verdict on 083a853072: SHIP.
-GLM (glm-5.4) reviewed 083a853072: SHIP, no defects. The 1.25e-3 Pa surface-override width is acceptable
-(per-site R4 rule; finite gradients). Its check that the MLPI threshold is exactly 86.15723 in source
-was confirmed (`_LPI_CONST`).
+GLM (glm-5.4) reviewed 083a853072 and gave a SHIP verdict. Its check that the
+MLPI threshold is exactly 86.15723 in source was confirmed (`_LPI_CONST`).
+Round 2 vote L2 selected the 800 hPa band-membership width for the surface
+override. Both smooth comparisons share `p800_width` (20.8583686501 Pa).
+The 500 hPa override retains its 10 Pa width.
+
+Round 2 rebanking reproduced all three binary64 oracle archives byte for
+byte. The hard port comparisons passed 64/64 direct arrays, 320/320 lightning
+arrays inside CUMASTRN, and 2,400/2,400 other CUMASTRN arrays. The updated
+remaining-routines suite passed 37 tests. The wiring suite passed 38 tests
+with the oracle flags, including the default bitwise pins. The MPAS combined
+smoke passed separately with algebraic simplification enabled. The CLI
+suite reported 501 passed and two skipped with algebraic simplification
+enabled. The five requested ratchets passed all 310 tests.
