@@ -319,6 +319,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V136 | S7 cube gridpoint pipeline tests | a/a/a | direct-API test plus public dispatch test via FV3-duo |
 | V137 | S7 goldens on plane CRM and MPAS-NH (main drops precipitation there) | b/a/a | compare returned tendencies and carried state only (author: also spy precipitation) |
 | V138 | S7 LES golden initial state | b/b/b | the runner's perturbation with a fixed seed on both sides |
+| V139 | S7 FV3-duo omga (supersedes V128) | a/a/a | the bridge receives post-remap omga on full levels (fv_mapz.F90:504-523 interpolates it to the remapped cell centres); consume it directly with diagnose_grid_w_from_omega, then V114. V128 was cast on the false premise of interface omga and its average shifted w by half a level in 68c7efa95e |
 | U1 | S7 hybrid-coordinate lanes (hybrid spectral, FV3-duo, flattened column views) | ASKED (user 2026-12-20) | each dycore's native pressure velocity converted to w; KNOWN DIFFERENCE per lane |
 | U2 | S7 n_inact borrowing on MPAS-NH and centred-advection plane CRM | ASKED (user 2026-12-20) | shared carry applies the existing conservative borrowing; existing cloudice2mom results change; test fails on the old behaviour |
 | U3 | S7 hybrid MPAS PE w source | ASKED (user 2026-12-20) | icon_2mom shares cloudice2mom's native pressure-velocity source |
