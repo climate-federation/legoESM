@@ -9922,7 +9922,6 @@ class ModelDriver:
                 raise FileNotFoundError(
                     f"MPAS checkpoint not found (or is a directory): {path}"
                 )
-            import jax.numpy as jnp
             from legoesm.core.state import HydrostaticState
             from legoesm.core.field import Field
             d = np.load(path)
@@ -10764,7 +10763,6 @@ class ModelDriver:
                 self._restore_land_ml_from_carry_aux()
                 from legoesm.core.state import HydrostaticState
                 from legoesm.core.field import Field
-                import jax.numpy as jnp
                 self.state = HydrostaticState(
                     T=Field(data=jnp.asarray(arrays["T"]),
                             name="T", dims=("face", "x", "y", "level"),

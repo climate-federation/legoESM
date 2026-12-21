@@ -24,28 +24,37 @@ from legoesm.driver.config import (  # noqa: E402
     OutputConfig,
 )
 from legoesm.driver.model_driver import ModelDriver  # noqa: E402
+from legoesm.driver.restart import collective_root_gate  # noqa: E402
 
 
-def test_latlon_mpi_checkpoint_round_trips_icon_2mom_tracers():
-    """A global restart restores each rank's ICON option tracers bit for bit."""
-    comm = MPI.COMM_WORLD
-    assert comm.Get_size() == 2, "Run this test with exactly two MPI ranks (srun -n 2)"
-    rank = comm.Get_rank()
-    names = ("N_s", "N_g", "q_h", "N_h", "n_inact")
+OPTION_NAMES = ("N_s", "N_g", "q_h", "N_h", "n_inact")
+
+
+@pytest.fixture
+def icon_2mom_config():
     dt = 600.0
-    day = dt / 86400.0
-    config = ExperimentConfig(
+    return ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=16, nlev=20,
                         vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="finite_volume", dt=dt,
                             energy_fixer=False),
         output=OutputConfig(diag_days=0, checkpoint_days=0, checkpoint_format="npz"),
-        days=day, start_day=0.0, dataset="analytical", ic="standard",
+        days=dt / 86400.0, start_day=0.0, dataset="analytical", ic="standard",
         precision="fp64", distributed=True, distributed_mode="mpi",
         radiation="none", convection="none", turbulence="none",
         gravity_wave_drag="none", microphysics="seifert_beheng",
         seifert_beheng_variant="icon_2mom",
     )
+
+
+def test_latlon_mpi_checkpoint_round_trips_icon_2mom_tracers(icon_2mom_config):
+    """A global restart restores each rank's ICON option tracers bit for bit."""
+    comm = MPI.COMM_WORLD
+    assert comm.Get_size() == 2, "Run this test with exactly two MPI ranks (srun -n 2)"
+    rank = comm.Get_rank()
+    names = OPTION_NAMES
+    config = icon_2mom_config
+    day = config.days
 
     # Rank 0 owns the temporary directory on the shared checkout filesystem.
     shared = (TemporaryDirectory(prefix="latlon-ckpt-", dir=Path.cwd() / "results")
@@ -87,3 +96,56 @@ def test_latlon_mpi_checkpoint_round_trips_icon_2mom_tracers():
                 after.ravel().view(np.uint8), before.ravel().view(np.uint8),
                 err_msg=f"rank {rank}, tracer {name}",
             )
+
+
+def test_latlon_mpi_checkpoint_zero_fills_missing_icon_2mom_tracers(icon_2mom_config):
+    """A GSAM-M2005 checkpoint restores standard tracers and zeros ICON extras."""
+    comm = MPI.COMM_WORLD
+    assert comm.Get_size() == 2, "Run this test with exactly two MPI ranks (srun -n 2)"
+    rank = comm.Get_rank()
+    day = icon_2mom_config.days
+
+    shared = (TemporaryDirectory(prefix="latlon-ckpt-", dir=Path.cwd() / "results")
+              if rank == 0 else nullcontext())
+    with shared as root_dir:
+        root = Path(comm.bcast(root_dir, root=0))
+
+        # The banded writer refuses legacy double-moment runs. The serial
+        # writer supplies a global NPZ with all standard tracers.
+        # Both ranks join setup's provenance check, using distinct output dirs.
+        legacy_config = icon_2mom_config._replace(
+            distributed=False, n_devices=1, seifert_beheng_variant="gsam_m2005")
+        source = ModelDriver(legacy_config, output_dir=root / f"source-{rank}")
+        source.setup()
+        nlat = source.q_v.shape[0]
+        for index, name in enumerate(source.tracer_registry.names, start=1):
+            tracer = source.tracers[name]
+            rows = jnp.arange(nlat, dtype=tracer.dtype)[:, None, None]
+            source.tracers[name] = jnp.broadcast_to(
+                1e-6 * (index * nlat + rows), tracer.shape)
+        collective_root_gate(
+            lambda: source.save_checkpoint(step=1, day=day), "write GSAM-M2005 checkpoint")
+
+        restored = ModelDriver(icon_2mom_config, output_dir=root / "restored")
+        restored.setup()
+        assert restored._is_latlon_mpi()
+        for name in OPTION_NAMES:
+            restored.tracers[name] = jnp.ones_like(restored.tracers[name])
+        path = root / "source-0" / "checkpoint_day_0000.npz"
+        assert restored.load_checkpoint(path) == (1, day)
+        assert set(OPTION_NAMES).isdisjoint(source.tracers)
+
+        band = slice(restored._layout.lat_start, restored._layout.lat_end)
+        for name in source.tracer_registry.names:
+            before = np.asarray(source.tracers[name])[band]
+            after = np.asarray(restored.tracers[name])
+            assert after.shape == before.shape, name
+            assert after.dtype == before.dtype, name
+            np.testing.assert_array_equal(
+                after.ravel().view(np.uint8), before.ravel().view(np.uint8),
+                err_msg=f"rank {rank}, tracer {name}",
+            )
+        for name in OPTION_NAMES:
+            assert restored.tracers[name].shape == restored.q_v.shape, name
+            np.testing.assert_array_equal(
+                restored.tracers[name], 0.0, err_msg=f"rank {rank}, tracer {name}")
