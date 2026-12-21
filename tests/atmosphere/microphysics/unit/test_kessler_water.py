@@ -110,7 +110,7 @@ def test_check_grads_through_the_saturation_band(target, cloud_fraction):
     hard_derivative = jax.grad(lambda v: cell_after(u, v, u, k=1e30)[2])(u)
     assert bool(jnp.isfinite(derivative)) and derivative != 0.0
     assert abs(derivative - hard_derivative) > 1e-8 * abs(hard_derivative)
-    check_grads(cell_after, inputs, order=2, modes=("fwd", "rev"))
+    check_grads(jax.jit(cell_after), inputs, order=2, modes=("fwd", "rev"))
     if cloud_fraction > 0.0:
         # KNOWN DIFFERENCE: this supersaturated thin cloud loses cloud under the
         # taper while the reference condenses.
@@ -179,7 +179,7 @@ def test_check_grads_through_the_autoconversion_band(target):
         derivative = jax.grad(lambda dqc: cell_after(dqc, zero)[1])(zero)
         hard_derivative = jax.grad(lambda dqc: cell_after(dqc, zero, aw=0.0)[1])(zero)
         assert abs(derivative - hard_derivative) > 1e-8 * abs(hard_derivative)
-    check_grads(cell_after, (zero, zero), order=2, modes=("fwd", "rev"))
+    check_grads(jax.jit(cell_after), (zero, zero), order=2, modes=("fwd", "rev"))
 
 
 def test_no_rain_at_or_below_the_autoconversion_threshold():
