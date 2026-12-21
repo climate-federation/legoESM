@@ -123,23 +123,29 @@ jobs:
       # self-enable it at module scope (e.g. test_spectral_plane_ops.py,
       # test_precision_modes.py). Setting it job-wide would change what the
       # fp32 paths test. x64 jobs: top-level-fidelity-tests.
-      # Known wart: a module-level jax.config.update("jax_enable_x64", True)
-      # leaks across the pytest session for subsequently-imported modules.
       # Files are balanced over shards by scripts/matrix/unit_test_durations.json
       # (refresh with unit_test_shards.py --update-from a JUnit report); new
-      # files are dealt round-robin. Two workers per shard: one long process
-      # segfaults in XLA compilation (see the top-level job), and four workers
-      # ran the 16 GB runner out of memory.
+      # files are dealt round-robin. Each file runs in its own process, two at
+      # a time: compiled programs pile up in a long-lived worker (runners were
+      # lost late in the run), and a module-level jax_enable_x64 would leak
+      # into the next file. pytest exit code 5 (nothing ran) passes only when
+      # tests were deselected or skipped, so a file that collects nothing fails.
       - name: Run unit tests
         run: |
           list=$(python scripts/matrix/unit_test_shards.py \
             --shards "${{ strategy.job-total }}" --index "${{ strategy.job-index }}")
-          mapfile -t files <<< "$list"
-          python -m pytest "${files[@]}" --timeout=300 \
-            -k "not test_coupler_with_3d_ocean_fc_gram" \
-            --tb=short -q -n 2 --dist loadfile
+          run_file() {
+            local out rc=0
+            echo "-- start $1"
+            out=$(python -m pytest "$1" --timeout=900 \
+              -k "not test_coupler_with_3d_ocean_fc_gram" --tb=short -q 2>&1) || rc=$?
+            printf '%s\n%s\n' "== $1 (exit $rc)" "$out"
+            [ "$rc" -eq 0 ] || { [ "$rc" -eq 5 ] && grep -qE '[0-9]+ (deselected|skipped)' <<< "$out"; }
+          }
+          export -f run_file
+          xargs -P 2 -I{} bash -c 'run_file "$1"' _ {} <<< "$list"
         shell: bash
-        timeout-minutes: 30
+        timeout-minutes: 75
       - name: Memory at failure
         if: failure()
         run: free -m
