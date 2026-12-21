@@ -2649,7 +2649,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "call site commented out in ICON 2026.10 (dead), not ported (vote D9)"
+    "note": "N/A, no live call sites (vote C9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
@@ -2659,7 +2659,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "call site commented out in ICON 2026.10 (dead), not ported (vote D9)"
+    "note": "N/A, no live call sites (vote C9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuascn.f90",
@@ -2669,34 +2669,37 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "call site commented out in ICON 2026.10 (dead), not ported (vote D9)"
+    "note": "N/A, no live call sites (vote C9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cucalclfd.f90",
     "line": 24,
     "name": "cucalclfd",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
     "line": 25,
     "name": "cucalclpi",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
     "line": 171,
     "name": "cucalcmlpi",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cudescn.f90",
@@ -2756,7 +2759,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "runs only with ART/ComIn convective tracers (ktrac>0); out of the default path, not ported (D9)"
+    "note": "N/A for this stream, ART/ComIn tracer transport scope open (vote C12)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
@@ -2776,27 +2779,27 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "MS-GWaM only (out of scope), not ported (D9)"
+    "note": "N/A, MS-GWaM heating is outside this port (vote C13)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 132,
     "name": "foedelta",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "FOE phase helpers, hard binary64 oracle bitwise and R5 phase width tested (vote C5)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 139,
     "name": "foeldcp",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "FOE phase helpers, hard binary64 oracle bitwise and R5 phase width tested (vote C5)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2912,41 +2915,41 @@
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 328,
     "name": "foeles_v",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 335,
     "name": "foeies_v",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 342,
     "name": "foeewm_v",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
     "line": 350,
     "name": "foeewmcu_v",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cufunctions.f90",
@@ -2956,7 +2959,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the default convection call path (no caller in mo_cu*/mo_adjust), not ported (vote D9)"
+    "note": "N/A, no live call sites (vote C9)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuinit.f90",
@@ -2996,7 +2999,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3006,7 +3009,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3016,7 +3019,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3026,7 +3029,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, print-only saturation-curve duplicates (vote C8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3036,7 +3039,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, print-only saturation-curve duplicates (vote C8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3046,7 +3049,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, print-only saturation-curve duplicates (vote C8)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3056,7 +3059,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3066,7 +3069,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3076,7 +3079,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3086,7 +3089,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3096,7 +3099,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3106,7 +3109,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3116,7 +3119,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3126,7 +3129,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3136,7 +3139,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3146,7 +3149,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3156,7 +3159,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3166,7 +3169,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3176,7 +3179,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3186,7 +3189,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3196,7 +3199,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3206,7 +3209,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3216,7 +3219,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3226,7 +3229,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3236,7 +3239,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3246,7 +3249,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3256,7 +3259,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3266,7 +3269,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3276,7 +3279,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3286,7 +3289,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3296,7 +3299,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3336,27 +3339,27 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
     "line": 1661,
     "name": "suphli",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "tested": true,
+    "note": "Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
     "line": 1788,
     "name": "suvdf",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "tested": true,
+    "note": "Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3366,17 +3369,17 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
     "line": 2063,
     "name": "sugwd",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "tested": true,
+    "note": "Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3386,7 +3389,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, profiling stub (vote C11)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3396,7 +3399,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3406,7 +3409,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3416,7 +3419,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
    },
    {
     "file": "src/atm_phy_schemes/mo_cuparameters.f90",
@@ -3426,7 +3429,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "not on the convection call path (sucst print/astronomy, other schemes' setup, hooks), not ported (vote D9)"
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
    },
    {
     "file": "src/atm_phy_schemes/mo_adjust.f90",
@@ -3456,7 +3459,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "called only with lphylin=.TRUE. (ICON sets .FALSE.), not ported (vote D9)"
+    "note": "N/A, guarded by LPHYLIN which SUPHLI sets false (vote C10)"
    }
   ],
   "nwp_sso_lott_miller": [

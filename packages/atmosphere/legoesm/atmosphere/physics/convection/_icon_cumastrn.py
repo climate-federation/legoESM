@@ -3,7 +3,7 @@
 Port of ICON 2026.10 (7de853356c) ``src/atm_phy_schemes/mo_cumaster.f90::cumastrn`` in
 ICON's default NWP configuration (mo_nwp_phy_nml / mo_cuparameters defaults):
 icapdcycl = 0, lmfit = lmfwstar = .FALSE., lmfdd = lmfdudv = LMFUVDIS = lmfscv = lmfpen
-= .TRUE., rmfsoltq = rmfsoluv = 1, no stochastic/SPP/tracer/MS-GWaM/LPI/LFD paths,
+= .TRUE., rmfsoltq = rmfsoluv = 1, no stochastic/SPP/tracer/MS-GWaM paths,
 lgrayzone_deepconv = lvv_shallow_deep = lvvcouple = lmfdsnow = lconv_cdnc_interp =
 .FALSE.; any other value of those static switches raises.  Callees: CUININ/CUBASEN
 (:mod:`._icon_cuinit`), CUASCN (:mod:`._icon_cuascn`), CUDLFSN/CUDDRAFN
@@ -25,7 +25,12 @@ so the jump is <= max(w/2, 1 - rho) of s: <= w/2 once rho >= 1 - w/2 (lim >= ~2e
 half of s at lim = 1e-15, all of s as lim / 1e-15 -> 0; the
 sequential caps never exceed their cap (smooth_min_c1), the other smoothed bounds may
 by <= 4/27 of their window (vote F2).  Discarded lanes get finite operands before any
-division so smooth gradients stay finite (G4).  Host wiring (BechtoldConfig) pending.
+division so smooth gradients stay finite (G4). Optional lightning diagnostics
+run with the column's switch mode. KNOWN DIFFERENCES on the full CUMASTRN
+bank at default widths include maximum absolute gaps of 271.333 J/kg (LPI
+and MLPI), 2.726e-5 K (KOI), and 2.566 flashes/day/km² (LFD). The diagnostic
+docstrings report gaps on fixed inputs. The host convection and
+driver interfaces do not expose the diagnostic flags.
 
 Preconditions (as the callee ports): ZDGEOH != 0 on KTDIA..KLEV (layer thickness);
 KCBOT <= KLEV-1 and KCTOP0 >= 1 in convecting
@@ -43,6 +48,8 @@ from .. import _ifs_thermo as T
 from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import foealfcu
 from ._icon_cuascn import icon_cuascn
+from ._icon_cucalclfd import icon_cucalclfd
+from ._icon_cucalclpi import icon_cucalclpi, icon_cucalcmlpi
 from ._icon_cudescn import icon_cuddrafn, icon_cudlfsn
 from ._icon_cuflxn import icon_cudtdqn, icon_cududv, icon_cuflxn
 from ._icon_cuinit import icon_cubasen, icon_cuinin
@@ -179,8 +186,6 @@ def _check_defaults(sw, p, x):
         lspp=False,
         ltrac=False,
         llconscheck=False,
-        l_lpi=False,
-        l_lfd=False,
         itype_parcel_ascent=1,
         lstoch_expl=False,
         lstoch_sde=False,
@@ -313,7 +318,10 @@ def icon_sucumf(rsltn_m, pmean, rg, *, icapdcycl=0, itype_parcel_ascent=1, tune=
     return p
 
 
-def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=True, **switches):
+def icon_cumastrn(
+    th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=None,
+    l_lpi=False, l_lfd=False, **switches,
+):
     """``p``: phy_params/yoecumf/tuning values (kcon1, kcon2, mfcfl, entrorg, detrpen,
     rprcon, lmfmid, entstpc1, entstpc2, rdepths, texc, qexc, tau, rhebc_*, rcucov*,
     eiscrit, entrdd, rmfdeps*, rmfcmin, rmfcmax, rmflic, rmflia, rmflmax, rmfdef,
@@ -322,10 +330,16 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     ``hard_switches`` (static bool): True = ICON's exact switches (the oracle form);
     False = the RULE 5 C1 forms of the glue's value switches (structural level / type /
     flag switches stay exact either way: KNOWN DIFFERENCE, as the IFS port).
+    ``l_lpi`` and ``l_lfd`` are static optional lightning diagnostics. They
+    use the same switch mode as the rest of the column. If no switch mode is
+    supplied, enabling either diagnostic selects the smooth column. Legacy
+    calls without diagnostics keep their exact default.
     Returns ``x`` updated with every INOUT/OUT the Fortran writes.  INTENT(OUT) arrays the
     Fortran leaves undefined at the default (MF_BULK, MF_PERTURB, MF_NUM; PDTKE_CON with
     ``ltkecon`` False) come back as passed in: not compared, not a result."""
     _check_defaults(switches, p, x)
+    if hard_switches is None:
+        hard_switches = not (l_lpi or l_lfd)
     if not isinstance(hard_switches, bool):
         raise ValueError(f"hard_switches must be a python bool (static), got {hard_switches!r}")
     sm = IfsSmooth(hard_switches)
@@ -1012,8 +1026,19 @@ def icon_cumastrn(th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=Tru
     dgeoh = jnp.where(wr, x["zdgeoh"], 1.0)  # G4
     rhol = plude * rg / dgeoh
     rhoi = (1.0 - foealfcu(th, pten, None if sm.hard else sm)) * rhol  # G5
+    # --- optional lightning diagnostics (mo_cumaster.f90:2512–2533)
+    diagnostics = {}
+    if l_lpi:
+        lpi = icon_cucalclpi(th, ktype, ptu, plu, zkineu, pmflxs, pten, pap, x["zdgeoh"], ldland, sm=sm)
+        koi, mlpi = icon_cucalcmlpi(th, lpi, pten, pqen, pap, paph, sm=sm)
+        diagnostics.update(lpi=lpi, koi=koi, mlpi=mlpi)
+    if l_lfd:
+        diagnostics["lfd"] = icon_cucalclfd(
+            th, ktype, ptu, plu, kcbot, pcape, pmflxs, pten, pap, x["zdgeoh"], pgeoh, ldland, sm=sm,
+        )
     return dict(
         x,
+        **diagnostics,
         ptent=ptent,
         ptenq=ptenq,
         ptenu=ptenu,

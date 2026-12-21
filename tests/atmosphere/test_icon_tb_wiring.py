@@ -277,18 +277,19 @@ def current_pin(tmp_path_factory):
     return output
 
 
-def test_pin_default_script_writes_both_outputs_and_carries(current_pin):
+def test_pin_default_script_writes_all_outputs_and_carries(current_pin):
     with np.load(current_pin) as f:
         for arm in ("default", "openifs"):
             for suffix in ("[0].dT_dt", "[0].dq_v_dt", "[1]", "[2]", "_tree"):
                 assert arm + suffix in f.files
+        for suffix in ("[0].dT_dt", "[0].dq_v_dt", "[1]", "_tree"):
+            assert "tiedtke" + suffix in f.files
+        assert np.any(f["tiedtke[0].convective_mask"] > 0)
         assert np.any(f["default[0].dT_dt"] != f["openifs[0].dT_dt"])
 
 
-def test_default_bechtold_bitwise_pin(request):
-    if not PIN_DATA.is_file():
-        pytest.skip("bechtold_default_pin.npz is pending generation from merge-base 00adb26c3f")
-    with np.load(request.getfixturevalue("current_pin")) as actual, np.load(PIN_DATA) as expected:
+def test_default_convection_bitwise_pin(current_pin):
+    with np.load(current_pin) as actual, np.load(PIN_DATA) as expected:
         assert set(actual.files) == set(expected.files)
         for key in actual.files:
             _bitwise(actual[key], expected[key])
