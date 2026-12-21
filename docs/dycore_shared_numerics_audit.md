@@ -253,8 +253,7 @@ moisture); plane CE EOS/PGF dry, moisture only via SAM linear `b_moist` (DELIB).
   refuses the shared HS on the duo lane).
 - DCMIP-2016 baroclinic wave: FV3 oracle `C/fv3_native_dcmip16_bc.py` **DELIB**; JAX
   `G/cubed_sphere.py:2474-2645` test-only (**DEAD** in production); all-grid IC lives in
-  `tests/test_cases/baroclinic_wave.py` and is imported by production code
-  (`idealized/held_suarez_topo.py:177`) -- layering defect. DCMIP-2025 single-sourced.
+  `packages/atmosphere/legoesm/atmosphere/idealized/baroclinic_wave.py`. DCMIP-2025 single-sourced.
 
 ## 8. Mass / energy diagnostics and fixers
 - Dry-mass: `C/conservation.py` `fix_mass_hydrostatic(_target)`/`fix_ps_mass(_target)`

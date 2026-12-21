@@ -16,7 +16,8 @@ import pytest
 from legoesm import constants as canonical_constants
 from legoesm.ice import bitz_lipscomb as bl
 from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
-from tests.ice.unit import test_si3_o9_zdf_dh_temp as o9_fixture
+from scripts.shared.si3_columns import NML
+from scripts.shared import si3_columns as o9_fixture
 
 
 RDT = 10800.0
@@ -26,23 +27,6 @@ RHO_I = 917.0
 RHO_S = 330.0
 RHO_W = 1000.0
 GRAVITY = canonical_constants.g_nemo
-NML = {
-    "nn_icesal": 4,
-    "ln_drainage": True,
-    "ln_flushing": True,
-    "rn_simin": 0.1,
-    "rn_sinew": 0.75,
-    "rn_sal_himin": 0.1,
-    "nn_liquidus": 2,
-    "nn_drainage": 50,
-    "nn_flushing": 5,
-    "rn_flushrate": 0.3,
-    "rn_vbrc": 0.05,
-    "nn_sal_scheme": 1,
-    "rn_alpha_RJW": 0.03,
-    "rn_Rc_RJW": 8.0,
-    "ln_sal_chk": False,
-}
 
 
 def _fmax(dst, src):

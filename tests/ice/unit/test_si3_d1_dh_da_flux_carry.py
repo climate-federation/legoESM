@@ -10,7 +10,7 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ice import si3_thd_pnd as pnd_mod
 from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
 
-from tests.ice.unit import test_si3_o9_zdf_dh_temp as o9_fixture
+from scripts.shared import si3_columns as o9_fixture
 from tests.ice.unit import test_si3_o10_salinity as o10_fixture
 
 
@@ -26,7 +26,7 @@ def _libm_cpu():
 def _fixture():
     namelist = {
         **o9_fixture._deck(),
-        **o10_fixture.NML,
+        **o9_fixture.NML,
         "ln_icedA": True,
         "rn_beta": 0.5,
         "rn_dmin": 8.0,

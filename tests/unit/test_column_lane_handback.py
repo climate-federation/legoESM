@@ -396,7 +396,8 @@ def test_radiation_refuses_an_incomplete_or_unusable_boundary(
 # --------------------------------------------------------------------------
 
 def _driver(tmp_path, monkeypatch, radiation="rrtmgp", days=None, **extra):
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.shared import mpas_land as lp
+    from tests.unit.test_mpas_multilayer_land_port import TWO_STEPS_DAYS
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
     )
@@ -407,7 +408,7 @@ def _driver(tmp_path, monkeypatch, radiation="rrtmgp", days=None, **extra):
                         nlev=lp.MPAS_NLEV, vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="mpas", dt=lp.DT),
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=1),
-        days=lp.TWO_STEPS_DAYS if days is None else days, dataset="analytical",
+        days=TWO_STEPS_DAYS if days is None else days, dataset="analytical",
         radiation=radiation,
         convection="none", turbulence="louis", precision="fp64",
         land_mask_path="synthetic.nc", use_multilayer_land=True,
@@ -426,7 +427,7 @@ def _couple(d, H, window_s=None):
     """What the coupled driver installs: a window callback, the window
     length, and the handback hook."""
     import math
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.shared import mpas_land as lp
     if window_s is None:
         k = math.lcm(int(1800 / lp.DT), max(1, d.config.rad_update_steps),
                      max(1, d.config.physics_update_steps))
@@ -487,7 +488,8 @@ def _ocean_driver(tmp_path, monkeypatch, **extra):
     """An all-ocean MPAS column loop with no land model, as the aquaplanet
     geography runs: the land-fraction loader returns zeros."""
     import legoesm.grids.topography as topo
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.shared import mpas_land as lp
+    from tests.unit.test_mpas_multilayer_land_port import TWO_STEPS_DAYS
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
     )
@@ -502,7 +504,7 @@ def _ocean_driver(tmp_path, monkeypatch, **extra):
                         nlev=lp.MPAS_NLEV, vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="mpas", dt=lp.DT),
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=1),
-        days=extra.pop("days", lp.TWO_STEPS_DAYS), dataset="analytical",
+        days=extra.pop("days", TWO_STEPS_DAYS), dataset="analytical",
         radiation="rrtmgp", convection="none", turbulence="louis",
         precision="fp64", land_mask_path="synthetic.nc",
         use_multilayer_land=False, **extra)

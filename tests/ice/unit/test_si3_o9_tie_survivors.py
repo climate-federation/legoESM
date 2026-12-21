@@ -23,6 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import test_si3_o9_zdf_dh_temp as o9
+from scripts.shared import si3_columns
 
 from legoesm.core.nemo_namelist import overlay, parse_namelist
 
@@ -93,7 +94,7 @@ def test_every_site_instruction_has_exactly_one_verdict():
 
 
 def _deck_value(name):
-    v = overlay(parse_namelist(o9.DATA / "namelist_ice_ref", "ice"), parse_namelist(o9.DATA / "namelist_ice_cfg", "ice"))
+    v = overlay(parse_namelist(si3_columns.DATA / "namelist_ice_ref", "ice"), parse_namelist(si3_columns.DATA / "namelist_ice_cfg", "ice"))
     hits = [val[0] for key, val in v.items() if key[2] == name]
     assert len(hits) == 1, name
     return hits[0]
@@ -212,7 +213,7 @@ def _flipping(fn, sites, hits):
 
 def _flip_report(tags):
     """tag -> (cells where the site's zero result was negated, cells whose output bits changed)."""
-    nml = o9._deck()
+    nml = si3_columns._deck()
     out = {t: [0, 0] for t in tags}
     maxsd, minsd = o9.MAXSD, o9.MINSD
     for cell in _flip_cells():
@@ -276,14 +277,14 @@ def o9_cell(hexcell):
 
 
 def _oracle(cell, swap=()):
-    o9.SWAP.clear()
-    o9.SWAP.update(swap)
-    o9.TIES.clear()
+    si3_columns.SWAP.clear()
+    si3_columns.SWAP.update(swap)
+    si3_columns.TIES.clear()
     try:
-        leaves = o9._oracle_leaves(o9._oracle_rows([cell], o9._deck()))
+        leaves = o9._oracle_leaves(o9._oracle_rows([cell], si3_columns._deck()))
     finally:
-        o9.SWAP.clear()
-    return {k: o9._bits(v) for k, v in leaves.items()}, dict(o9.TIES)
+        si3_columns.SWAP.clear()
+    return {k: o9._bits(v) for k, v in leaves.items()}, dict(si3_columns.TIES)
 
 
 def test_fixture_covers_the_found_and_masked_sites():
@@ -314,8 +315,8 @@ def test_masked_tie_leaves_output_bits(site):
 def _model_mismatches():
     sites = list(FOUND) + list(MASKED)
     cells = [_cells("found" if s in FOUND else "masked")[s] for s in sites]
-    oracle = o9._oracle_leaves(o9._oracle_rows(cells, o9._deck()))
-    model = o9._leaves(o9._model(cells, o9._deck()))
+    oracle = o9._oracle_leaves(o9._oracle_rows(cells, si3_columns._deck()))
+    model = o9._leaves(o9._model(cells, si3_columns._deck()))
     return {k: [sites[i] for i in np.nonzero(np.atleast_2d(o9._bits(model[k]) != o9._bits(v))
                                              .reshape(len(cells), -1).any(axis=1))[0]]
             for k, v in oracle.items() if not np.array_equal(o9._bits(model[k]), o9._bits(v))}

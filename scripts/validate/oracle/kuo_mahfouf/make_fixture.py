@@ -188,8 +188,7 @@ def build_columns(oracle, zm_columns):
 
     jax.config.update("jax_enable_x64", True)  # the sounding is built with jnp
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # repo root
-    from tests._kuo_sounding import build_sounding
-    from tests.unit.test_kuo_oracle_faithful import _build_sounding_with_rh
+    from scripts.shared.kuo_sounding import build_sounding, _build_sounding_with_rh
 
     C = {}
     for nm, cols in (  # the unit-test sounding (w = moisture convergence)

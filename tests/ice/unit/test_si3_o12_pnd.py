@@ -9,7 +9,6 @@ import hashlib
 import inspect
 import math
 import pathlib
-import re
 import textwrap
 from types import SimpleNamespace
 
@@ -28,8 +27,7 @@ from legoesm.ice import si3_thd_pnd as pnd_mod
 from legoesm.ice.config import MeltPondConfig, SeaIceConfig, SI3PondConfig, SnowConfig
 from legoesm.ice.constants_config import IceConstantsConfig, NEMO_SI3_CONSTANTS_CONFIG
 from legoesm.ice.state import init_dynamic_ice_state
-from tests.ice.unit import test_si3_o9_zdf_dh_temp as o9_fixture
-from tests.ice.unit import test_si3_o10_salinity as o10_fixture
+from scripts.shared import si3_columns as o9_fixture
 
 
 @pytest.fixture(autouse=True)
@@ -59,68 +57,11 @@ _LIBM_EXP = _LIBM.exp
 _LIBM_EXP.argtypes = (ctypes.c_double,)
 _LIBM_EXP.restype = ctypes.c_double
 
-# Independent oracle physical constants transcribed directly from the NEMO 5.0.2
-# record build (ORCA2_SAS_ICE_O7_REF/BLD/ppsrc/nemo/phycst.f90:49-50,68-75,
-# eosbn2.f90:1945, par_ice.f90:134-135) — NEVER imported from legoesm.constants
-# or NEMO_SI3_CONSTANTS_CONFIG.
-_ORACLE_RT0 = 273.15  # const-ok: independent oracle transcribes the record build's phycst.f90:50 literal, never the model's constants
-_ORACLE_GRAV = 9.80665  # phycst.f90:49 grav
-_ORACLE_RHOW = 1000.0  # phycst.f90:68 rhow
-_ORACLE_RHO0 = 1026.0  # eosbn2.f90:1945 rn_rho0
-_ORACLE_RHOI = 917.0  # phycst.f90:70 rhoi
-_ORACLE_RHOS = 330.0  # phycst.f90:71 rhos
-_ORACLE_RLFUS = 0.3333601e6  # const-ok: independent oracle transcribes the record build's phycst.f90:75 literal, never the model's constants
-_ORACLE_RCND_I = 2.034396  # par_ice.f90:135 rcnd_i
-
-RDT = 10800.0
-R1_RDT = 1.0 / RDT
-R1_NLAY_I = 1.0 / 10.0
-R1_NLAY_S = 1.0 / 5.0
-RHO_I = _ORACLE_RHOI
-RHO_S = _ORACLE_RHOS
-RHO_W = _ORACLE_RHOW
-RHO_0 = _ORACLE_RHO0
-GRAVITY = _ORACLE_GRAV
-
-
-def _parse_independent_pnd_namelist() -> dict[str, float | bool]:
-    """Parse &namthd and &namthd_pnd directly from the committed NEMO namelist files."""
-    data_dir = pathlib.Path(__file__).resolve().parent / "data" / "orca2_sas_ice_expref"
-    values: dict[str, float | bool] = {}
-    keys = {
-        "ln_icedH",
-        "rn_himin",
-        "ln_pnd",
-        "ln_pnd_LEV",
-        "rn_apnd_min",
-        "rn_apnd_max",
-        "rn_pnd_flush",
-        "ln_pnd_lids",
-        "ln_pnd_rain",
-        "ln_pnd_CST",
-        "rn_apnd",
-        "rn_hpnd",
-        "ln_pnd_TOPO",
-        "ln_pnd_alb",
-        "rn_pnd_hl_min",
-        "rn_pnd_hl_max",
-        "ln_icediachk",
-    }
-    for fname in ("namelist_ice_ref", "namelist_ice_cfg"):
-        for raw_line in (data_dir / fname).read_text().splitlines():
-            code = raw_line.split("!", 1)[0].strip()
-            m = re.match(r"^([A-Za-z0-9_]+)\s*=\s*(\S+)", code)
-            if not m or m.group(1) not in keys:
-                continue
-            key, tok = m.group(1), m.group(2).rstrip(",")
-            if tok.lower() in (".true.", ".false."):
-                values[key] = tok.lower() == ".true."
-            else:
-                values[key] = float(tok.replace("d", "e").replace("D", "E"))
-    return values
-
-
-DECK_PND_NML = _parse_independent_pnd_namelist()
+from scripts.shared.si3_ponds import (
+    DECK_PND_NML, GRAVITY, R1_NLAY_I, R1_NLAY_S, R1_RDT, RDT, RHO_0,
+    RHO_I, RHO_S, RHO_W, _ORACLE_GRAV, _ORACLE_RCND_I, _ORACLE_RHO0,
+    _ORACLE_RHOI, _ORACLE_RHOS, _ORACLE_RHOW, _ORACLE_RLFUS, _ORACLE_RT0,
+)
 
 
 def _fmax(dst: float, src: float) -> float:
@@ -1424,7 +1365,7 @@ def test_masked_and_signed_zero_paths_are_verified_through_pnd_lev(monkeypatch):
 def test_five_category_o9_o10_o11_1d2d_o12_composition_matches_scalar_oracle(monkeypatch):
     namelist = {
         **o9_fixture._deck(),
-        **o10_fixture.NML,
+        **o9_fixture.NML,
         **DECK_PND_NML,
         "ln_icedA": True,
         "rn_beta": 0.5,
@@ -1609,7 +1550,7 @@ def test_o12_composer_calls_o10_then_da_then_1d2d_then_pnd(monkeypatch):
 
     namelist = {
         **o9_fixture._deck(),
-        **o10_fixture.NML,
+        **o9_fixture.NML,
         **DECK_PND_NML,
         "ln_icedA": True,
         "rn_beta": 0.5,

@@ -20,7 +20,7 @@ Isothermal simplification (rest_state_topography_init*)
 - u = v = 0
 - T(λ, φ, z) = T_0 = 300 K  (isothermal)
 - φ_s(λ, φ) = g · z_s(λ, φ)  with z_s from
-  :func:`tests.test_cases._terrain_helpers.dcmip_2_0_0_mountain`
+  :func:`legoesm.atmosphere.idealized.topography.dcmip_2_0_0_mountain`
 - p_s(λ, φ) = p_0 · exp(-φ_s / (R_d · T_0))  (hydrostatic balance)
 - p(level k) = p_s · sigma_full[k] for sigma coords; for hybrid
   coordinates the relation

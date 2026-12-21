@@ -23,10 +23,9 @@ from scripts.validate.ocean_fidelity.testcases.nemo_si3_o17_ad_probe import (
     DEFAULT_MASTER,
     _case,
 )
-from tests.ice.unit import test_si3_o9_zdf_dh_temp as o9_fixture
-from tests.ice.unit import test_si3_o10_salinity as o10_fixture
-from tests.ice.unit.test_si3_d194_traced_loops import _fixture as d194_fixture
-from tests.ice.unit.test_si3_o12_pnd import (
+from scripts.shared import si3_columns
+from scripts.shared.si3_loops import _fixture as d194_fixture
+from scripts.shared.si3_ponds import (
     DECK_PND_NML,
     GRAVITY,
     R1_NLAY_I,
@@ -37,6 +36,8 @@ from tests.ice.unit.test_si3_o12_pnd import (
     RHO_S,
     RHO_W,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 REPO = Path(__file__).resolve().parents[2] / "claude_rounds/si3_nanfix/repo"
 OUT_PATH = Path(
@@ -91,16 +92,16 @@ def _load_parent_o12_stages():
 
 
 def _o12_five_cat_fixture():
-    namelist = {**o9_fixture._deck(), **o10_fixture.NML, **DECK_PND_NML,
+    namelist = {**si3_columns._deck(), **si3_columns.NML, **DECK_PND_NML,
                 "ln_icedA": True, "rn_beta": 0.5, "rn_dmin": 8.0}
-    categories = o9_fixture._categories(seed=19)
+    categories = si3_columns._categories(seed=19)
     rng = np.random.default_rng(20261119)
     ny, nx = 5, 6
     entries = []
     fluxes = []
     for jl in range(5):
         cells = [categories[jl][i % len(categories[jl])] for i in range(ny * nx)]
-        e1, f1 = o9_fixture._entry(cells)
+        e1, f1 = si3_columns._entry(cells)
         entry = {k: v.reshape((ny, nx) + v.shape[1:]) for k, v in e1.items()}
         entry.update(
             at_i=jnp.full((ny, nx), 0.75),

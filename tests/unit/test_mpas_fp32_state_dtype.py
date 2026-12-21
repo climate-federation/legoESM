@@ -5,8 +5,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from scripts.shared.mpas_land import _patch_land_loaders
 from tests.unit.test_mpas_multilayer_land_port import (
-    _build_driver, _patch_land_loaders, TWO_STEPS_DAYS)
+    _build_driver, TWO_STEPS_DAYS)
 
 
 def test_fp32_mpas_state_stays_float32_with_x64(monkeypatch, tmp_path):

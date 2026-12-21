@@ -153,7 +153,7 @@ def test_ppm_sweep_tiling_real_crossface_kt3():
     from legoesm.grids.cubed_sphere import create_cubed_sphere
     from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
     from legoesm.core.fv3_sw_core import _pad_halo_dgrid_for_ppm
-    from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+    from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 
     kt, nl, h3, eh = 3, 6, 4, 2
     n = kt * nl
