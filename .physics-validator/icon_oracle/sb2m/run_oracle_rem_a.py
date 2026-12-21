@@ -1,10 +1,11 @@
 """Generate rem-a fixtures using the compiled ICON oracle in the current run directory."""
 import argparse
+import ctypes
 from pathlib import Path
 
 import numpy as np
 
-from run_oracle import ICON_C1ES, ICON_C3IES, ICON_C4IES, INOUT_2D, PREC, Oracle, _D, _I, _P
+from run_oracle import ICON_C1ES, ICON_C3IES, ICON_C4IES, INOUT_2D, PREC, RHO0, RHO_VEL, Oracle, _D, _I, _P
 from legoesm import constants
 
 BANK = Path(__file__).resolve().parent / "banked" / "fixtures"
@@ -23,6 +24,8 @@ PROC_ARGS = ("rhocld", "rhocorr", "pres", "tk", "w", "tke", "qv", "qc", "qnc", "
 WHOLE_ARGS = ("dz", "hhl", "rho", "pres", "w", "tke", *WHOLE_OUT)
 ONISHI_IN = ("nu", "tke", "dc", "xr")
 ONISHI_OUT = ("coeffs", "diss", "au", "ac")
+SEDI_IN = ("adz", "rhocorr", "vn", "vq", "q", "n")
+SEDI_OUT = ("q", "n", "prec", "prec3d", "cmax", "amount")
 
 
 def bank_input(name):
@@ -159,13 +162,15 @@ def invoke_proc(lib, pid, a, season, turbulent):
     return r
 
 
-def invoke_whole(lib, a, options):
+def invoke_whole(lib, a, options, dt=DT, lhn=False):
     nc, nk = a["tk"].shape
     r = mutable(a)
     r.update({k: np.zeros(nc, order="F") for k in PREC})
     if "qrsflux" not in r:
         r["qrsflux"] = np.zeros((nc, nk), order="F")
-    lib.oracle_rem_a_mcrph(nc, nk, DT, *options, TURB_LEN, *(r[k] for k in WHOLE_ARGS))
+    lib.oracle_set_lhn(int(lhn))
+    lib.oracle_rem_a_mcrph(nc, nk, dt, *options, TURB_LEN, *(r[k] for k in WHOLE_ARGS))
+    lib.oracle_set_lhn(0)
     return {k: r[k] for k in WHOLE_OUT}
 
 
@@ -180,21 +185,118 @@ def require_live(name, cells):
     print(f"RESULT reached {name}: {count} cells", flush=True)
 
 
-def save(out, name, a, r, **metadata):
+def save(out, name, a, r, dt=DT, **metadata):
     for key, value in r.items():
         if not np.isfinite(value).all():
             raise FloatingPointError(f"{name}/{key}: non-finite oracle result")
-    np.savez(out / f"{name}.npz", dt=DT, turb_len=TURB_LEN, **metadata,
+    np.savez(out / f"{name}.npz", dt=dt, turb_len=TURB_LEN, **metadata,
              **{f"in_{k}": v for k, v in a.items()}, **{f"out_{k}": v for k, v in r.items()})
+
+
+def sedi_inputs(name, suffix, dt, co):
+    bank = bank_input("mcrph_dt30" if suffix == "r" else "mcrph_ice_dt30")
+    # Keep 13 natural profiles, adding columns with thin nonuniform layers.
+    natural = slice(0, 13)
+    rho = bank["rho"][natural]
+    q = bank[f"q{suffix}"][natural] * rho
+    n = bank[f"qn{suffix}"][natural] * rho
+    adz = 1. / bank["dz"][natural]
+    rhocorr = (np.maximum(rho, 1e-6) / RHO0) ** -RHO_VEL
+    nlev = q.shape[1]
+    lev = np.arange(nlev)
+    dz = np.broadcast_to(15. + 5. * (lev % 5), (6, nlev)).copy()
+    mass = np.broadcast_to(2e-4 * (1. + lev % 7), dz.shape).copy()
+    number = mass / np.geomspace(1e-15, 1e-3, nlev)
+    mass[0, :6] = [0., 1e-9, 1.05e-9, 1.25e-9, 1.5e-9, 2e-9]
+    number[0, :6] = mass[0, :6] / 1e-8
+    mass[1, 1:4] = 0.
+    number[1, 1:4] = 0.
+    # Isolate speed crossings at zero travel, one-layer transport, and
+    # departure beyond several faces, including a sharp outgoing cap.
+    cfl = np.broadcast_to(np.take([0., 0.4, 0.995, 1., 1.005, 1.01, 1.3, 4.], lev % 8), dz.shape).copy()
+    cfl[1, :5] = [4., 0., 0., 0., 0.]
+    cfl[2, :3] = [0., 0.995, 1.01]
+    cfl[3, :3] = [0.995, 1.005, 1.4]
+    cfl[4, :3] = [0.995, 0., 0.995]
+    mass[4, :3] = [0.0, 1e-6, 1e-3]
+    number[4, :3] = mass[4, :3] / 1e-7
+    ties = np.array([0.995, 1., 1.005])
+    if name == "rain":
+        # Invert the number fall-speed formula to straddle its lower bound.
+        mue = (co["rain_nu"] + 1.) / co["rain_b_geo"] - 1.
+        shape = ((mue + 3.) * (mue + 2.) * (mue + 1.)) ** (-1. / 3.)
+        dp = (((co["rain_coeffs_alfa"] - co["rain_vsedi_min"] * ties)
+               / co["rain_coeffs_beta"]) ** (-1. / (mue + 1.)) - 1.) / co["rain_coeffs_gama"]
+        x = (dp / (shape * co["rain_a_geo"])) ** (1. / co["rain_b_geo"])
+        number[5, :3] = mass[5, :3] / x
+        number[5, 3:6] = mass[5, 3:6] / (co["rain_x_min"] * ties)
+    elif name == "snow":
+        x = ((co["snow_vsedi_max"] * ties / co["snow_coeffs_coeff_alfa_n"]) **
+             (1. / co["snow_b_vel"]) / co["snow_coeffs_coeff_lambda"])
+        number[5, :3] = mass[5, :3] / x
+        dz[5, :5] = 200.  # keep partial transfer so the number flux survives at the source
+    elif name == "core":
+        # The first upstream donor gets a residual CFL on either side of 1.
+        k = np.array([1, 3, 5])
+        cfl[5, k - 1] = 0.75  # upstream inflow exceeds the remaining donor mass
+        cfl[5, k] = 1. + ties * dz[5, k - 1] / dz[5, k]
+    v = -cfl * dz / dt
+    natural_v = -np.broadcast_to(np.linspace(0., 8., nlev), q.shape)
+    return {key: np.concatenate((a, b)) for key, a, b in zip(
+        SEDI_IN, (adz, rhocorr, natural_v, natural_v, q, n),
+        (1. / dz, np.broadcast_to(np.linspace(0.8, 1.8, nlev), dz.shape), v * 0.8, v, mass, number))}
+
+
+def invoke_sedi(lib, sid, a, dt, substep):
+    nc, nk = a["q"].shape
+    r = mutable(a)
+    r["prec3d"] = np.zeros((nc, nk), order="F")
+    r.update({key: np.zeros(nc) for key in ("prec", "cmax", "amount")})
+    ntsedi = _I()
+    lib.oracle_rem_a_sedi(sid, nc, nk, dt, int(substep), ctypes.byref(ntsedi),
+                          *(r[k] for k in (*SEDI_IN, *SEDI_OUT[2:])))
+    return {k: r[k] for k in SEDI_OUT}, ntsedi.value
+
+
+def bank_sedi(lib, out, co):
+    for sid, (name, suffix) in enumerate((
+        ("rain", "r"), ("ice", "i"), ("snow", "s"), ("graupel", "g"), ("hail", "h"),
+        ("core", "r"), ("box_core", "r"),
+    ), 1):
+        a = sedi_inputs(name, suffix, DT, co)
+        r, ntsedi = invoke_sedi(lib, sid, a, DT, False)
+        assert ntsedi == 1
+        require_live("sedi_" + name + "/transport", changed(r, a, ("q", "n")))
+        require_live("sedi_" + name + "/lower boundary", r["prec"] > 0.)
+        require_live("sedi_" + name + "/CFL above one", r["cmax"] > 1.)
+        if sid >= 6:
+            require_live("sedi_" + name + "/zero distance", a["vq"] == 0.)
+            require_live("sedi_" + name + "/positive CFL below one",
+                         (-a["vq"] * a["adz"] * DT > 0.) & (-a["vq"] * a["adz"] * DT < 1.))
+            require_live("sedi_" + name + "/depleted donor", (a["q"] > 0.) & (abs(r["q"]) < 1e-16))
+        else:
+            require_live("sedi_" + name + "/absent species cells", a["q"] == 0.)
+            require_live("sedi_" + name + "/present species cells", a["q"] > 1e-9)
+        if sid == 7:
+            require_live("sedi_box_core/multi-face from isolated donor", r["prec3d"][14, 1:3] > 0.)
+        save(out, "sedi_" + name, a, r, sedi_id=sid, ntsedi=ntsedi)
+        if sid in (1, 4, 5):
+            sub, ntsedi = invoke_sedi(lib, sid, a, DT, True)
+            if ntsedi <= 1:
+                raise RuntimeError("CFL fixture did not enter substepping")
+            require_live(f"sedi_{name}/ntsedi={ntsedi}", changed(sub, r, ("q", "n")))
+            save(out, "sedi_" + name + "_substep", a, sub, sedi_id=sid, ntsedi=ntsedi)
 
 
 def run(libpath, out):
     oracle = Oracle(libpath)
     lib = oracle.lib
     lib.oracle_rem_a_proc.argtypes = [_I] * 3 + [_D] + [_I] * 3 + [_D] + [_P] * len(PROC_ARGS)
-    lib.oracle_rem_a_mcrph.argtypes = [_I] * 2 + [_D] + [_I] * 4 + [_D] + [_P] * len(WHOLE_ARGS)
+    lib.oracle_rem_a_mcrph.argtypes = [_I] * 2 + [_D] + [_I] * 5 + [_D] + [_P] * len(WHOLE_ARGS)
+    lib.oracle_rem_a_sedi.argtypes = [_I] * 3 + [_D, _I, ctypes.POINTER(_I)] + [_P] * 10
     lib.oracle_rem_a_onishi.argtypes = [_I] * 2 + [_D] + [_P] * (len(ONISHI_IN) + len(ONISHI_OUT))
     lib.oracle_rem_a_proc.restype = lib.oracle_rem_a_mcrph.restype = lib.oracle_rem_a_onishi.restype = None
+    lib.oracle_rem_a_sedi.restype = None
     out.mkdir(parents=True, exist_ok=True)
 
     for pid, name in enumerate(PROC_NAMES, 1):
@@ -250,7 +352,7 @@ def run(libpath, out):
     require_live("kturb_onishi_ac", r["ac"] > 1.)
     save(out, "onishi", a, r)
 
-    default = (3, 6, 6, 0)
+    default = (3, 7, 6, 0, 1)
     warm = bank_input("mcrph_dt30")
     warm["tke"] = np.zeros_like(warm["w"])
     with np.load(BANK / "mcrph_dt30.npz") as f:
@@ -263,17 +365,40 @@ def run(libpath, out):
     a = whole_inputs()
     ref = invoke_whole(lib, a, default)
     options = {
-        "kb": (1, 6, 6, 0), "kk": (2, 6, 6, 0), "as": (4, 6, 6, 0),
-        "sb_turb": (3, 6, 6, 1), "as_turb": (4, 6, 6, 1),
-        "kb_turb": (1, 6, 6, 1), "kk_turb": (2, 6, 6, 1),
+        "kb": (1, 7, 6, 0), "kk": (2, 7, 6, 0), "as": (4, 7, 6, 0),
+        "sb_turb": (3, 7, 6, 1), "as_turb": (4, 7, 6, 1),
+        "kb_turb": (1, 7, 6, 1), "kk_turb": (2, 7, 6, 1),
+        "warm_off": (0, 7, 6, 0),
     }
     options.update({f"ccn_{i}": (3, i, 6, 0) for i in range(1, 6)})
-    options.update({f"ice_{i}": (3, 6, i, 0) for i in range(1, 6)})
+    options.update({f"ice_{i}": (3, 7, i, 0) for i in range(1, 6)})
     for name, opts in options.items():
+        opts = (*opts, 1)
         r = invoke_whole(lib, a, opts)
-        control = invoke_whole(lib, a, (*opts[:3], 0)) if opts[3] else ref
+        control = invoke_whole(lib, a, (*opts[:3], 0, 1)) if opts[3] else ref
         require_live("whole_" + name, changed(r, control, ("qc", "qnc", "qr", "qni", "qv")))
+        if name == "warm_off":
+            require_live("whole_warm_off/rain evaporation",
+                         (a["tk"][:13] > constants.T_freeze) & (a["qc"][:13] == 0.)
+                         & (r["qv"][:13] > a["qv"][:13]))
         save(out, "whole_" + name, a, r, options=np.asarray(opts))
+    for phase in ("warm", "ice"):
+        for dt in (30., 60.):
+            name = f"mcrph{'_ice' if phase == 'ice' else ''}_dt{int(dt)}"
+            a = bank_input(name)
+            a["tke"] = np.zeros_like(a["w"])
+            opts = (*default[:4], 0)
+            r = invoke_whole(lib, a, opts, dt)
+            control = invoke_whole(lib, a, default, dt)
+            require_live(f"whole_explicit_{phase}_{int(dt)}/top microphysics", changed(r, control, ("tk", "qv"))[:, 0])
+            for k in (("prec_r",) if phase == "warm" else PREC):
+                require_live(f"whole_explicit_{phase}_{int(dt)}/{k}", r[k] > 0.)
+            save(out, f"whole_explicit_{phase}_dt{int(dt)}", a, r, dt=dt, options=np.asarray(opts))
+            if phase == "ice" and dt == DT:
+                with_lhn = invoke_whole(lib, a, opts, dt, lhn=True)
+                require_live("whole_explicit_ice/LHN", with_lhn["qrsflux"] > 0.)
+                save(out, "whole_explicit_ice_lhn", a, with_lhn, dt=dt, options=np.asarray(opts), lhn=True)
+    bank_sedi(lib, out, co)
     print(f"RESULT rem-a oracle fixtures: {len(list(out.glob('*.npz')))} npz", flush=True)
 
 

@@ -61,8 +61,29 @@ build() {  # build <name> <flags>
     local source="$ICON/src/$s"
     if [[ $s == */mo_2mom_mcrph_processes.f90 ]]; then
       # Only accessibility changes in this scratch copy. The compiled routine bodies are pinned.
-      sed '/^  PUBLIC :: q_crit$/a\  PUBLIC :: init_onishi, eddy_dissipation_rate, kturb_onishi_au, kturb_onishi_ac, ice_nucleation_het_hdcp2' \
+      sed '/^  PUBLIC :: q_crit$/a\  PUBLIC :: init_onishi, eddy_dissipation_rate, kturb_onishi_au, kturb_onishi_ac, ice_nucleation_het_hdcp2\n  PUBLIC :: sedi_icon_core, sedi_icon_box_core' \
         "$source" > "$O/mo_2mom_mcrph_processes.f90"
+      "$PY" - "$source" "$O/mo_2mom_mcrph_processes.f90" <<'PYTHON'
+import sys
+from pathlib import Path
+
+original, scratch = (Path(path).read_bytes().splitlines(keepends=True) for path in sys.argv[1:])
+index = 0
+public_added = 0
+for line in scratch:
+    if index < len(original) and line == original[index]:
+        index += 1
+    elif line.startswith(b"  PUBLIC :: ") and all(
+        ident.strip().isascii() and ident.strip().replace(b"_", b"a").isalnum()
+        for ident in line.removeprefix(b"  PUBLIC :: ").split(b",")
+    ):
+        public_added += 1
+    else:
+        raise SystemExit("GATE FAILED: scratch processes.f90 contains a non-PUBLIC change")
+if index != len(original) or not public_added:
+    raise SystemExit("GATE FAILED: scratch processes.f90 must preserve all pinned source lines")
+print(f"RESULT processes.f90 scratch check: {public_added} PUBLIC lines added")
+PYTHON
       sed -n '/TYPE(dep_imm_coeffs), PARAMETER :: hdcp2_nuc_coeffs/,/bet_dep = 2.0341_wp) \/)/p' \
         "$source" > "$O/hdcp2_nuc_coeffs.inc"
       source="$O/mo_2mom_mcrph_processes.f90"

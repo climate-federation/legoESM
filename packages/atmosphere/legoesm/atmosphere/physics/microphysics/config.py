@@ -422,6 +422,7 @@ __param_spec__ = {
     "SeifertBehengConfig": {
         "scheme_key": "atm.micro.SeifertBehengConfig",
         "excluded": {
+            "icon_2mom_turb_len": "supplied by the caller's turbulence scheme, with ICON's 300 m reference scale as default",
             "gsam_satadj_excess_sharpness": "numerics: smooth-switch sharpness (RULE 5), value approved by user 2026-10-21",
             "gsam_satadj_qc_floor_sharpness": "numerics: smooth-switch sharpness (RULE 5), value approved by user 2026-10-21",
             "gsam_satadj_p_min_width_pa": "numerics: smooth-switch width (RULE 5), value approved by user 2026-10-21",
@@ -590,9 +591,10 @@ class SeifertBehengConfig(NamedTuple):
 
     The default ``gsam_m2005`` variant is gSAM 1.8.8 M2005 (liquid
     only, SB2001 warm rain, specified droplet number). The ``icon_2mom``
-    variant is ICON's mixed-phase two-moment scheme and reads the nested
-    smoothing widths. Leave fields unused by the selected variant at their
-    defaults.
+    variant reads the nested smoothing widths and ICON's static warm-rain,
+    CCN, ice nucleation, and sedimentation selectors. Its Onishi enhancement
+    uses half-level TKE supplied to the tendency call and the length scale in
+    metres. Leave fields unused by the selected variant at their defaults.
     """
     k_au: float = 6e2                # Autoconversion rate [1/(kg*s)]
     x_star: float = 2.6e-10          # Separation mass [kg]
@@ -638,6 +640,12 @@ class SeifertBehengConfig(NamedTuple):
     sb2001_accretion_qc_ramp_top: float = 2.0e-8
     variant: str = "gsam_m2005"
     icon_2mom: Icon2momConfig = Icon2momConfig()
+    icon_2mom_auto_typ: int = 3
+    icon_2mom_nuc_c_typ: int = 7
+    icon_2mom_nuc_typ: int = 6
+    icon_2mom_i2mom_solver: int = 1
+    icon_2mom_lturb_enhc: bool = False
+    icon_2mom_turb_len: float = 300.0  # m, ICON mo_2mom_mcrph_config_default.f90:96
 
 
 # Unset Morrison DCS per flavour [m] (MorrisonConfig.ice_snow_d_auto=None,

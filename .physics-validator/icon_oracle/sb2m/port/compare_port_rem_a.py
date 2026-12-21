@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import compare_port as base
+from legoesm.atmosphere.physics.microphysics import _icon_2mom_sedi_explicit as sedi
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_nuc_alt as nuc
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_warm_alt as warm
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches
@@ -21,7 +22,9 @@ CCN_OUT = ("qv", "qc", "qnc")
 ICE_OUT = ("qv", "qi", "qni", "ninact", "nuc_na")
 ONISHI_OUT = ("coeffs", "diss", "au", "ac")
 HARD = m.ICON_2MOM_HARD_LIMIT
-WHOLE_CASES = ("as", "as_turb", "kb", "kb_turb", "kk", "kk_turb", "sb_turb",
+WHOLE_CASES = ("as", "as_turb", "kb", "kb_turb", "kk", "kk_turb", "sb_turb", "warm_off",
+               *(f"explicit_{phase}_dt{dt}" for phase in ("warm", "ice") for dt in (30, 60)),
+               "explicit_ice_lhn",
                *(f"{kind}_{i}" for kind in ("ccn", "ice") for i in range(1, 6)))
 PROCESS_CASES = ("onishi", *(f"proc_{name}" for name in (
     "accretionAS", "accretionAS_turb", "accretionKB", "accretionKK", "accretionSB_turb",
@@ -29,7 +32,9 @@ PROCESS_CASES = ("onishi", *(f"proc_{name}" for name in (
     "autoconversionSB_turb", "ccn_activation_hdcp2", "rain_selfcollectionSB_turb",
     *(f"ice_nucleation_het_hdcp2_{i}" for i in range(1, 6)),
 )))
-NEW_MODULES = ("_icon_2mom_warm_alt.py", "_icon_2mom_nuc_alt.py")
+SEDI_CASES = ("rain", "ice", "snow", "graupel", "hail", "core", "box_core",
+              "rain_substep", "graupel_substep", "hail_substep")
+NEW_MODULES = ("_icon_2mom_warm_alt.py", "_icon_2mom_nuc_alt.py", "_icon_2mom_sedi_explicit.py")
 
 
 @cache
@@ -56,11 +61,13 @@ class _SiteWidths(dict):
         primitive = frame.f_code.co_name
         while frame.f_code.co_filename.endswith("/icon_switches.py"):
             frame = frame.f_back
-        if not frame.f_code.co_filename.endswith(NEW_MODULES):
+        if not (frame.f_code.co_filename.endswith(NEW_MODULES) or
+                frame.f_code.co_name in ("_sedi_vel_rain", "_sedi_vel_sphere") or
+                (frame.f_code.co_name == "_meanmass" and frame.f_back.f_code.co_name.startswith("_sedi_vel_"))):
             return value
         line, end_col = _position(frame.f_code, frame.f_lasti)
         site = f"{frame.f_code.co_name}+{line}:{end_col}/{primitive}/{field}"
-        if frame.f_code.co_name in ("_temperature_floor", "_mean_mass", "_number_positive"):
+        if frame.f_code.co_name in ("_temperature_floor", "_mean_mass", "_number_positive", "_meanmass"):
             caller = frame.f_back
             line, end_col = _position(caller.f_code, caller.f_lasti)
             site += f"@{caller.f_code.co_name}+{line}:{end_col}"
@@ -121,12 +128,34 @@ def process(c, a, dt, turb_len, *, pid, nuc_typ=1, turbulent=False, widths=None,
                 ac=warm.kturb_onishi_ac(c, a["tke"], a["xr"], turb_len, sw))
 
 
-def whole(c, a, dt, turb_len, *, options):
-    auto, ccn, ice, turbulent = options
+def sedimentation(c, a, dt, turb_len, *, sedi_id, ntsedi, widths=None, switches=Switches):
+    sw = switches(m.icon_2mom_widths() if widths is None else widths)
+    q, n, adz = (a[k] for k in ("q", "n", "adz"))
+    if sedi_id == 1:
+        values = sedi.sedi_icon_rain(q, n, adz, dt, sw, lambda q, n: m._sedi_vel_rain(
+            c, q, n, a["rhocorr"], sw, explicit=True), substeps=ntsedi)
+    elif sedi_id in (2, 3, 4, 5):
+        sp = ("ice", "snow", "graupel", "hail")[sedi_id - 2]
+        values = sedi.sedi_icon_sphere(q, n, adz, dt, sw,
+                                      lambda q, n: m._sedi_vel_sphere(c, sp, q, n, a["rhocorr"], sw),
+                                      c[f"{sp}_x_min"], c[f"{sp}_x_max"], substeps=ntsedi)
+    else:
+        core = sedi.sedi_icon_core if sedi_id == 6 else sedi.sedi_icon_box_core
+        values = core(q, n, a["vn"], a["vq"], adz, dt, sw)
+        amount = values[2] * dt
+        if not sw.diff:
+            # The oracle probe accumulates into an initially positive zero.
+            amount = jnp.where(amount == 0.0, 0.0, amount)
+        values = (*values, amount)
+    return dict(zip(("q", "n", "prec", "prec3d", "cmax", "amount"), values))
+
+
+def whole(c, a, dt, turb_len, *, options, lhn=False):
+    auto, ccn, ice, turbulent, solver = options
     a = dict(a)
     tke = a.pop("tke")
-    out = m.icon_2mom(a, c, dt, widths=HARD, auto_typ=auto, nuc_c_typ=ccn, nuc_typ=ice,
-                      lturb_enhc=bool(turbulent), tke=tke, turb_len=turb_len)
+    out = m.icon_2mom(a, c, dt, ldass_lhn=lhn, widths=HARD, auto_typ=auto, nuc_c_typ=ccn,
+                      nuc_typ=ice, i2mom_solver=solver, lturb_enhc=bool(turbulent), tke=tke, turb_len=turb_len)
     return {k: out[k] for k in base.OUT_MCRPH}
 
 
@@ -135,7 +164,9 @@ def read(path):
         a = {k[3:]: f[k] for k in f.files if k.startswith("in_")}
         ref = {k[4:]: f[k] for k in f.files if k.startswith("out_")}
         if "options" in f.files:
-            opts = dict(options=tuple(int(x) for x in f["options"]))
+            opts = dict(options=tuple(int(x) for x in f["options"]), lhn=bool(f.get("lhn", False)))
+        elif "sedi_id" in f.files:
+            opts = dict(sedi_id=int(f["sedi_id"]), ntsedi=int(f["ntsedi"]))
         elif "pid" in f.files:
             opts = dict(pid=int(f["pid"]), nuc_typ=int(f["nuc_typ"]), turbulent=bool(f["turbulent"]))
         else:
@@ -143,9 +174,13 @@ def read(path):
         return a, ref, f["dt"], f["turb_len"], opts
 
 
+def routine(opts):
+    return sedimentation if "sedi_id" in opts else process
+
+
 def compare(path, c):
     a, ref, dt, length, opts = read(path)
-    fn = partial(whole, **opts) if "options" in opts else partial(process, widths=HARD, **opts)
+    fn = partial(whole, **opts) if "options" in opts else partial(routine(opts), widths=HARD, **opts)
     out = jax.jit(fn)(c, a, dt, length)
     if set(out) != set(ref):
         raise ValueError(f"{path.stem}: outputs {sorted(out)} != expected {sorted(ref)}")
@@ -166,6 +201,7 @@ def compare(path, c):
 def column_gaps(path, c):
     """Per-column relative gaps for each field alone and for the actual defaults."""
     a, _, dt, length, opts = read(path)
+    process = routine(opts)
     widths = m.icon_2mom_widths()
     hard = jax.jit(partial(process, widths=HARD, **opts))(c, a, dt, length)
     runs = {field: dict(HARD, **{field: value}) for field, value in widths.items()}
@@ -198,13 +234,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--mutant", action="store_true")
+    parser.add_argument("--sedi-mutant", action="store_true")
     parser.add_argument("--process-only", action="store_true")
     parser.add_argument("--write-gaps", type=Path)
     args = parser.parse_args()
     if not args.write_gaps:
         install_libm()
     c = {k: jnp.asarray(v) for k, v in m.icon_2mom_constants().items()}
-    expected = {*PROCESS_CASES, *(f"whole_{name}" for name in WHOLE_CASES)}
+    expected = {*PROCESS_CASES, *(f"whole_{name}" for name in WHOLE_CASES),
+                *(f"sedi_{name}" for name in SEDI_CASES)}
     paths = sorted(args.fixtures.glob("*.npz"))
     if {p.stem for p in paths} != expected:
         raise ValueError("rem-a fixture set differs from the required process and whole cases")
@@ -219,12 +257,20 @@ def main():
     if args.mutant:
         warm._KB_AC *= 1.0 + 2.0 ** -50
         paths = [args.fixtures / "proc_accretionKB.npz"]
+    elif args.sedi_mutant:
+        update = sedi._flux_update
+
+        def omit_flux_divergence(moments, proposal, incoming, adz, dz, dt, odt, sw):
+            return update(moments, proposal, 0.0 * incoming, adz, dz, dt, odt, sw)
+
+        sedi._flux_update = omit_flux_divergence
+        paths = [args.fixtures / "sedi_box_core.npz"]
     elif args.process_only:
         paths = [p for p in paths if not p.stem.startswith("whole_")]
     if not paths:
         raise ValueError("no rem-a fixtures")
     mismatches = sum(compare(p, c) > 0 for p in paths)
-    print(f"RESULT rem-a lane {'mutant' if args.mutant else 'B'}: "
+    print(f"RESULT rem-a lane {'mutant' if args.mutant or args.sedi_mutant else 'B'}: "
           f"{len(paths) - mismatches}/{len(paths)} fixtures BITWISE", flush=True)
     return base.MISMATCH_EXIT if mismatches else 0
 

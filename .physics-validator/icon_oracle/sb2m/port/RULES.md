@@ -583,8 +583,8 @@ OPEN (non-blocking, from this review):
 | RA1 | `MAX(0.5_wp*(atmo%tke(i,k)+atmo%tke(i,k+1)),tke_min)` (`mo_2mom_mcrph_processes.f90:518,591,660,729,789`) | explicit half-level TKE and scalar turbulence length | align the adjacent half levels in the existing scan, then apply the limiter-width floor in the process |
 | RA2 | mixed-kind `1e-3` in KB conversion, `1.15` in KK accretion and winter `bet_dep=1.6943` (`:849,971,1376`) | gfortran without `-fdefault-real-8` | S1/S12 binary32 rounding, then widen to binary64 |
 | RA3 | real(8) `ATAN` in Hande fits (`:1765,4791-4796`) | variable arguments | `jnp.arctan` with a glibc hook in lane B, extending S2 |
-| RA4 | KB/KK/AS selectors and common rain self-collection (`mo_2mom_mcrph_main.f90:690-712`) | `auto_typ=1:4`, explicit TKE with `lturb_enhc` | static selection, shared SB self-collection after each pair. Its turbulent factor uses the same formula as Onishi accretion (`processes:789-794`) |
-| RA5 | HDCP2 selectors (`main:528-550`, `processes:1419-1431`) | diagnostic CCN and IN | types 1–5 use HDCP2, existing kernel selector 6 retains banked Segal-Khain and Phillips respectively. The oracle maps CCN selector 6 to source type 7 for the banked coefficients. The KHL06 call follows either heterogeneous formulation |
+| RA4 | KB/KK/AS selectors and common rain self-collection (`mo_2mom_mcrph_main.f90:690-718`) | `auto_typ=0:4`, explicit TKE with `lturb_enhc` | static selection. Modes 1–4 call SB self-collection after each pair. Its turbulent factor uses the Onishi accretion formula (`processes:789-794`). Mode 0 skips all three warm-rain transfers and reaches rain evaporation |
+| RA5 | HDCP2 selectors (`main:528-550`, `processes:1419-1431`) | diagnostic CCN and IN | types 1–5 use HDCP2. CCN type 7 selects the banked Segal-Khain parameters. Types 6, 8 and 9 require rem-b's `set_ccn_cloud_type`. Ice type 6 selects Phillips. KHL06 follows either heterogeneous formulation |
 | RA6 | `MAX(T_a,237.1501_wp)` / `MAX(T_a,220.001_wp)` (`processes:1748,1757`) | positive offset into each logarithm | absolute Kelvin smoothing via the existing temperature width and positive-part helper. The hard path keeps the original MAX |
 | RA7 | masked KK negative power and AS liquid fraction (`processes:930,665`) | smooth KK capped plateau for finite nonnegative droplet numbers and positive timestep, inactive AS cloud cells | use the exact plateau once the raw KK rate exceeds four times cloud mass, past the entire allowed limiter band. Guard the inactive AS denominator and evaluate the equivalent rain-over-total ratio in smooth mode to avoid cancellation near dry rain. All-hard follows the source arithmetic |
 | RA8 | Fortran PRIVATE entry points and the local seasonal PARAMETER table | oracle-only scratch compilation at pinned source | export the four Onishi calls and HDCP2 heterogeneous ice in the scratch source and extract the seasonal table verbatim. Bitwise-check the wrapper's default against the existing bank |
@@ -654,3 +654,105 @@ User decision (ASKED, 2026-12-21, via coordinator): port the LWF routines and ad
 option-only state (carried only when an LWF sub-option is selected; defaults unchanged), via the S7
 option-tracer carry on every wired lane, checkpoint round-trip, old-checkpoint zero-fill, default-unchanged
 test; lanes that cannot carry it refuse with a reason (ICON-NH, AIMIP spectral). Owned by rem-a, stage 3.
+
+### Stage 2 explicit sedimentation and option wiring
+
+| id | ICON pattern | guard | port |
+|---|---|---|---|
+| RA9 | `driver:396–478` completes microphysics and latent heating before `sedimentation_explicit` | `i2mom_solver=0`, constant latent heats as in the NWP oracle | run the existing per-level process chain over every level, including `kts`. Segal–Khain reads the prepared next level. Add the combined latent heat increment in source order before moving hydrometeors |
+| RA10 | `processes:5008–5171`, negative sedimentation velocities, and the rain factor `-1.0_wp/3.0_wp` | box tracking, fixed rain shape parameter, dry ice species | reuse the fall-speed formulas with the working-precision third in explicit rain. The older implicit routine uses a default-REAL third. Apply the sphere's number bounds after each step |
+| RA11 | non-NEC `sedi_icon_core` (`processes:5484`) reads preceding levels after their flux update | downward velocities and positive cell thickness | bounded donor traversal and top-down update with `lax.scan`. Use the configured positive-part width for residual Courant number and the limiter width for unit-distance and outgoing-flux caps |
+| RA12 | non-NEC `sedi_icon_box_core` (`processes:5697`) sums the overlap at each destination face in donor order | downward velocities and positive cell thickness | nested bounded scans preserve the thickness sum and the accumulation order. The configured positive-part width smooths remaining travel distance and the limiter width smooths geometric and available-mass caps. A single outgoing flux supplies both sides of an internal face |
+| RA13 | `driver:957,970–981` fixes `lfullyexplicit=.FALSE.`; `processes:5027,5113` fixes box tracking on | pinned whole-call oracle | production uses one step per species. Direct probes call both non-NEC cores and repeat the rain, graupel and hail calls using the source's dormant `CEILING(vsedi_max * (max(1/dz) * dt))` count. Speeds and sphere number bounds are refreshed at every substep |
+| RA14 | CPU `ANY(q>0)` guards in `driver:990–1140` | zero mass and number for an empty species | keep the guard's exact signed-zero behavior in the hard limit. Use the zero transport map directly at smooth widths. The maximum diagnosed CFL does not set the production step count |
+| RA15 | stock branch preserves initial `qrsflux` when LHN is off, otherwise accumulates rates in species order | same output keys as the semi-implicit driver | explicit surface rates are interval means. Return the same rate in `prec_*` and `*_flux_now` so the existing host water-budget average applies to either integrator |
+
+**DETAIL DECISIONS.** `SeifertBehengConfig` is the public leaf for these
+static options, and `icon_2mom` owns their membership guards. The
+`ExperimentConfig.validate_strict` surface remains the S7 variant selector.
+The length scale is the 300 m caller-supplied turbulence reference
+(`mo_2mom_mcrph_config_default.f90:96`), excluded from calibration. The
+public tendency entry accepts explicit half-level float64 TKE when requested.
+All existing grid lanes omit it and the ICON tendency entry raises. The
+five source turbulence arms at `processes:516,590,658,728,788` were already
+covered in stage 1 by SB/AS conversion and accretion and the common rain
+self-collection fixtures.
+
+**UNCOVERED.** NEC twins remain RV3 N/A. The stock driver cannot reach its
+`ntsedi>1` parameter branch or choose the non-box core. The direct fixtures
+exercise those operations without modifying the source driver. Rain
+`luse_mu_Dm_rain`, liquid-on-ice and prognostic aerosol remain gated on
+the rem-b setup and utility ports. TKE sourcing in the grid lanes awaits
+a user decision. Three of the 20 sedimentation switch sites have zero
+measured gaps. At the rain mass-speed floor and both sphere speed floors,
+the smallest velocity permitted by the particle mean-mass bounds is above
+the floor by more than the default limiter band. Their zero gaps are
+recorded per case. The ledger includes gradient witnesses for the other
+17 sites.
+The explicit whole-call fixtures pair this solver with the default process
+selectors. The alternative process selectors have separate whole-call
+coverage in the semi-implicit solver.
+
+**KNOWN DIFFERENCES.** The gap is dimensionless and uses the fixture-wide
+hard-limit maximum of each output field as denominator. The oracle comparison
+uses all widths at zero. The first 13 columns are the natural banked profiles.
+The subsequent columns are the threshold and CFL probes.
+
+| Smooth-default peak | Natural 13 | Targeted |
+|---|---:|---:|
+| HDCP2 CCN | 0.731031 | 0.140355 |
+| HDCP2 heterogeneous ice | 0 | 0.625695 |
+| Warm rain and Onishi | 2.16959e-7 | 0.0025 |
+| Explicit sedimentation | 0.00540253 | 0.00849336 |
+
+The explicit transport gap comes from the smoothed presence gate, particle
+bounds, remaining travel distance, and flux caps. The same flux is used in
+both cells at every internal face. Whole-column closure uses the state after
+the shared entry clip, whose smooth positive trace sink is at most
+`4/27 * presence_width` per precipitating species.
+
+**Evidence.** Inline CPU build on g205 from ICON
+`7de853356c97db40d9f57105c58e72c3bf822cb0`, gfortran 8.5.0, with x64
+CPU JAX and the stage-1 libm recipe. The build printed
+`RESULT processes.f90 scratch check: 2 PUBLIC lines added` and
+`RESULT rem-a oracle fixtures: 51 npz`. Changing a body line in a scratch
+copy failed the PUBLIC-only check. The four banked warm and mixed-phase
+whole calls use the original 30 s and 60 s inputs. The fifth explicit
+whole-call fixture enables LHN. Warm mode 0 reached rain evaporation in
+91 warm-bank cells. The CFL probes selected 40 rain, 160 graupel and 60 hail
+substeps, and the isolated box-core donor crossed two lower faces.
+
+The inline delivery script printed `RESULT rem-a lane B: 51/51 fixtures BITWISE`
+and `RESULT port-vs-oracle (libm=True): ALL BITWISE` on the final bank.
+The KB coefficient mutant changed 90 elements and the box flux-divergence
+mutant changed 804. Both exited 4. The default-golden suite returned
+`7 passed`, and the nine requested repository ratchets returned
+`8066 passed, 2 skipped`.
+
+The pinned build provenance and manifest are in
+`build/oracle-rem-a-stage2-thresholds` under the rem-a build root. A repeat
+fixture generation printed `RESULT delivery oracle manifest reproduced byte-for-byte`.
+
+The explicit water checks compare the integrated surface flux with loss
+from each column at a relative tolerance of `1e-12`, both at zero widths
+and at smooth defaults. The negative controls removed inflow from the
+transport update, hardened the individual width sites, or reverted the
+option guards. All 48 routine controls, all four whole-call closure
+controls and all 15 selector and config controls failed. The corrected
+gradient probe selects a resolvable tangent on the scale of the output
+field, so a depleted donor's roundoff cannot dominate the witness. All
+17 gradient checks passed, and all 17 fail when their measured sites are hardened.
+
+An additional zero-Courant probe preserves the sign of the core's untouched
+flux accumulation and the initial positive zero of the maximum CFL
+diagnostic. Eight direct Fortran comparisons passed bitwise. Both signed-zero
+tests failed with the correction reverted, and the 28 routine fixtures
+passed lane B after the correction. The five explicit whole calls passed
+the post-correction rerun.
+
+The existing ICON test files returned `82 passed` on CPU x64. The five
+whole-column AD and JIT checks also passed in the separate compiler run.
+The final bank rerun returned `13 passed` for targeted gap
+and routine budget checks, `17 passed` for the sedimentation gradients,
+and `2 passed` for the signed-zero checks. The four explicit whole-call
+closure cases passed at the smooth defaults and hard limit.

@@ -3,13 +3,15 @@ MODULE oracle_sb2m_rem_a
   USE ISO_C_BINDING
   USE mo_kind, ONLY: wp
   USE mo_2mom_mcrph_driver, ONLY: two_moment_mcrph
-  USE mo_2mom_mcrph_main, ONLY: init_2mom_scheme, cloud_coeffs
-  USE mo_2mom_mcrph_types, ONLY: particle, atmosphere, dep_imm_coeffs
+  USE mo_2mom_mcrph_main, ONLY: init_2mom_scheme, cloud_coeffs, rain_coeffs, ice_coeffs, &
+       snow_coeffs, graupel_coeffs, hail_coeffs
+  USE mo_2mom_mcrph_types, ONLY: particle, particle_coeffs, atmosphere, dep_imm_coeffs
   USE mo_2mom_mcrph_setup, ONLY: cfg_params
   USE mo_2mom_mcrph_processes, ONLY: auto_typ, nuc_c_typ, nuc_i_typ, &
        autoconversionKB, accretionKB, autoconversionKK, accretionKK, autoconversionAS, accretionAS, &
        autoconversionSB, accretionSB, rain_selfcollectionSB, ccn_activation_hdcp2, ice_nucleation_het_hdcp2, &
-       init_onishi, eddy_dissipation_rate, kturb_onishi_au, kturb_onishi_ac
+       init_onishi, eddy_dissipation_rate, kturb_onishi_au, kturb_onishi_ac, &
+       sedi_icon_rain, sedi_icon_sphere, sedi_icon_core, sedi_icon_box_core
   IMPLICIT NONE
   PRIVATE
   INCLUDE 'hdcp2_nuc_coeffs.inc'
@@ -21,11 +23,10 @@ CONTAINS
     cfg_params%iwarmrain = iwarm
     cfg_params%lturb_enhc = iturb /= 0
     cfg_params%turb_len = tlen
-    ! Normally decoded once from cloud_type in init_2mom_scheme_once. Keep the
-    ! banked intermediate Segal-Khain coefficients when the API selector is 6.
+    ! Normally decoded once from cloud_type in init_2mom_scheme_once.
+    cfg_params%i2mom_solver = 1
     auto_typ = cfg_params%iwarmrain
     nuc_c_typ = iccn
-    IF (iccn == 6) nuc_c_typ = 7
     nuc_i_typ = inuc
   END SUBROUTINE select_options
 
@@ -86,10 +87,70 @@ CONTAINS
     ac = kturb_onishi_ac(ra, xr, tke, tlen)
   END SUBROUTINE oracle_rem_a_onishi
 
-  SUBROUTINE oracle_rem_a_mcrph(ncol, nlev, dt, iwarm, iccn, inuc, iturb, tlen, &
+  SUBROUTINE oracle_rem_a_sedi(id, ncol, nlev, dt, substep, ntsedi, &
+       adz, rhocorr, vn, vq, q, n, prec, prec3d, cmax, amount) BIND(C)
+    INTEGER(C_INT), VALUE :: id, ncol, nlev, substep
+    INTEGER(C_INT), INTENT(OUT) :: ntsedi
+    REAL(C_DOUBLE), VALUE :: dt
+    REAL(C_DOUBLE), INTENT(IN) :: adz(ncol,nlev), rhocorr(ncol,nlev), vn(ncol,nlev), vq(ncol,nlev)
+    REAL(C_DOUBLE), INTENT(INOUT) :: q(ncol,nlev), n(ncol,nlev), prec(ncol), prec3d(ncol,nlev), cmax(ncol), amount(ncol)
+    REAL(wp) :: vn_pad(ncol,0:nlev), vq_pad(ncol,0:nlev), qc(ncol,nlev), step_dt
+    TYPE(particle) :: cl, ra, ic, sn, gr, ha, sphere
+    TYPE(particle_coeffs) :: coeffs
+    INTEGER :: i, step
+
+    CALL select_options(3, 7, 6, 0, 300.0_wp)
+    CALL init_2mom_scheme(cl, ra, ic, sn, gr, ha)
+    SELECT CASE (id)
+    CASE (2); sphere = ic; coeffs = ice_coeffs
+    CASE (3); sphere = sn; coeffs = snow_coeffs
+    CASE (4); sphere = gr; coeffs = graupel_coeffs
+    CASE (5); sphere = ha; coeffs = hail_coeffs
+    END SELECT
+    ntsedi = 1
+    ! Exercise the driver's dormant lfullyexplicit step-count expression in
+    ! the direct routine probe. The stock whole call always uses ntsedi=1.
+    IF (substep /= 0) THEN
+      IF (id == 1) THEN
+        ntsedi = CEILING(ra%vsedi_max * (MAXVAL(adz) * dt))
+      ELSE IF (id == 4 .OR. id == 5) THEN
+        ntsedi = CEILING(sphere%vsedi_max * (MAXVAL(adz) * dt))
+      ELSE
+        ERROR STOP 'substep fixture requires rain, graupel or hail'
+      END IF
+    END IF
+    step_dt = dt / ntsedi
+    qc = 0.0_wp
+    vn_pad(:,0) = 0.0_wp; vn_pad(:,1:) = vn
+    vq_pad(:,0) = 0.0_wp; vq_pad(:,1:) = vq
+    prec = 0.0_wp; prec3d = 0.0_wp; cmax = 0.0_wp; amount = 0.0_wp
+    DO i = 1, ncol
+      DO step = 1, ntsedi
+        SELECT CASE (id)
+        CASE (1)
+          CALL sedi_icon_rain(ra, rain_coeffs, q, n, prec, prec3d, qc, rhocorr, adz, step_dt, &
+                              i, i, 1, nlev, cmax(i), lacc=.TRUE.)
+        CASE (2:5)
+          CALL sedi_icon_sphere(sphere, coeffs, q, n, prec, prec3d, rhocorr, adz, step_dt, &
+                                i, i, 1, nlev, cmax(i), lacc=.TRUE.)
+        CASE (6)
+          CALL sedi_icon_core(vn_pad(i:i,:), vq_pad(i:i,:), adz, step_dt, i, i, 1, nlev, &
+                              n, q, prec, prec3d, cmax(i))
+        CASE (7)
+          CALL sedi_icon_box_core(vn_pad(i:i,:), vq_pad(i:i,:), adz, step_dt, i, i, 1, nlev, &
+                                  n, q, prec, prec3d, cmax(i))
+        CASE DEFAULT
+          ERROR STOP 'invalid rem-a sedimentation id'
+        END SELECT
+        amount(i) = amount(i) + prec(i) * step_dt
+      END DO
+    END DO
+  END SUBROUTINE oracle_rem_a_sedi
+
+  SUBROUTINE oracle_rem_a_mcrph(ncol, nlev, dt, iwarm, iccn, inuc, iturb, isolver, tlen, &
        dz, hhl, rho, pres, w, tke, qv, qc, qnc, qr, qnr, qi, qni, &
        qs, qns, qg, qng, qh, qnh, ninact, tk, prec_r, prec_i, prec_s, prec_g, prec_h, qrsflux) BIND(C)
-    INTEGER(C_INT), VALUE :: ncol, nlev, iwarm, iccn, inuc, iturb
+    INTEGER(C_INT), VALUE :: ncol, nlev, iwarm, iccn, inuc, iturb, isolver
     REAL(C_DOUBLE), VALUE :: dt, tlen
     REAL(C_DOUBLE), INTENT(IN), TARGET :: dz(ncol,nlev), rho(ncol,nlev), pres(ncol,nlev), &
          hhl(ncol,nlev+1), w(ncol,nlev+1), tke(ncol,nlev+1)
@@ -99,6 +160,7 @@ CONTAINS
     REAL(C_DOUBLE), INTENT(INOUT) :: prec_r(ncol), prec_i(ncol), prec_s(ncol), prec_g(ncol), prec_h(ncol)
     REAL(wp), POINTER :: tke_ptr(:,:)
     CALL select_options(iwarm, iccn, inuc, iturb, tlen)
+    cfg_params%i2mom_solver = isolver
     NULLIFY(tke_ptr)
     IF (iturb /= 0) tke_ptr => tke
     CALL two_moment_mcrph(isize=ncol, ke=nlev, is=1, ie=ncol, ks=1, dt=dt, dz=dz, hhl=hhl, &

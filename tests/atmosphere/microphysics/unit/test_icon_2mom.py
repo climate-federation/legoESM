@@ -161,7 +161,9 @@ def test_seifert_beheng_icon_unit_bridge(monkeypatch):
     width_config = m.Icon2momConfig(**m.ICON_2MOM_HARD_LIMIT)
     increments = {key: i for i, key in enumerate(expected, start=1)}
 
-    def kernel(state, constants, kernel_dt, *, widths):
+    def kernel(state, constants, kernel_dt, *, widths, **options):
+        assert options == dict(auto_typ=3, nuc_c_typ=7, nuc_typ=6, i2mom_solver=1,
+                               lturb_enhc=False, tke=None, turb_len=300.0)
         assert kernel_dt.dtype == jnp.float64 and kernel_dt == dt
         assert widths == m.ICON_2MOM_HARD_LIMIT
         assert state.keys() == expected.keys()
@@ -196,6 +198,36 @@ def test_seifert_beheng_icon_unit_bridge(monkeypatch):
     np.testing.assert_array_equal(out.precip_frozen, 0.5 * 3 * sum(range(2, 6)))
     for i, (_, flux, _) in enumerate(SED, start=1):
         np.testing.assert_array_equal(getattr(out, flux), 2 * i, err_msg=flux)
+
+
+def test_seifert_beheng_rem_a_config_dispatch(monkeypatch):
+    args, kwargs = _sb_inputs()
+    tke = jnp.full_like(kwargs["w_half"], 0.25)
+    icon = SeifertBehengConfig(variant="icon_2mom", icon_2mom_auto_typ=0, icon_2mom_nuc_c_typ=2,
+                              icon_2mom_nuc_typ=4, icon_2mom_i2mom_solver=0,
+                              icon_2mom_lturb_enhc=True, icon_2mom_turb_len=250.)
+
+    def kernel(state, constants, dt, **options):
+        assert options.pop("tke") is tke
+        assert options == dict(widths=m.icon_2mom_widths(), auto_typ=0, nuc_c_typ=2, nuc_typ=4,
+                               i2mom_solver=0, lturb_enhc=True, turb_len=250.)
+        return state | {key: jnp.zeros_like(state["tk"][:, 0])
+                        for species, flux, _ in SED for key in (flux, f"{species}_flux_now")}
+
+    monkeypatch.setattr(sb, "icon_2mom", kernel)
+    _, fn, cfg = get_microphysics_fn(MicrophysicsConfig(scheme="seifert_beheng", seifert_beheng=icon))
+    with pytest.raises(ValueError, match="requires explicit half-level tke"):
+        fn(*args, cfg, **kwargs)
+    fn(*args, cfg, **kwargs, tke=tke)
+
+
+@pytest.mark.parametrize("field", ("icon_2mom_auto_typ", "icon_2mom_nuc_c_typ",
+                                  "icon_2mom_nuc_typ", "icon_2mom_i2mom_solver"))
+def test_seifert_beheng_rejects_unknown_rem_a_selectors(field):
+    args, kwargs = _sb_inputs()
+    config = SeifertBehengConfig(variant="icon_2mom")._replace(**{field: -1})
+    with pytest.raises(ValueError, match=field.removeprefix("icon_2mom_")):
+        sb.seifert_beheng_microphysics(*args, config, **kwargs)
 
 
 def test_seifert_beheng_icon_old_checkpoint():

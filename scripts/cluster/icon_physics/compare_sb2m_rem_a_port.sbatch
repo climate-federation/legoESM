@@ -28,6 +28,12 @@ cat "$OUT/mutant.log"
 [ "$rc" = 4 ] && grep -qE '^RESULT proc_accretionKB: [1-9][0-9]* cells differ' "$OUT/mutant.log" ||
   { echo "GATE FAILED: KB accretion mutant rc=$rc"; exit 1; }
 echo "RESULT rem-a mutant caught (rc=$rc)"
+rc=0
+"$PY" "$PV/port/compare_port_rem_a.py" "$FX" --sedi-mutant > "$OUT/sedi-mutant.log" 2>&1 || rc=$?
+cat "$OUT/sedi-mutant.log"
+[ "$rc" = 4 ] && grep -qE '^RESULT sedi_box_core: [1-9][0-9]* cells differ' "$OUT/sedi-mutant.log" ||
+  { echo "GATE FAILED: sedimentation flux-divergence mutant rc=$rc"; exit 1; }
+echo "RESULT rem-a sedimentation mutant caught (rc=$rc)"
 "$PY" "$PV/port/compare_port.py" "$PV/banked/fixtures" --libm | tee "$OUT/default-lane-b.log"
 grep -q '^RESULT port-vs-oracle (libm=True): ALL BITWISE$' "$OUT/default-lane-b.log"
 echo "REM_A_PORT_DONE $OUT"
