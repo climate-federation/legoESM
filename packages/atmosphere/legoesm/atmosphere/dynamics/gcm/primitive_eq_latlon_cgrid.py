@@ -1692,6 +1692,18 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             vertical_form=self.config.vertical_form,
         )
 
+    def host_pressure_velocity(self, state, dt, *, grid=None, sigma_coord=None,
+                               geom_pads=None):
+        """Native full-level pressure velocity [Pa/s] at the physics state.
+
+        KNOWN DIFFERENCE: native pressure velocity converted to w, not resolved.
+        The dycore handles the omega/p and AS83 conversions (V129/V134).
+        """
+        return cgrid_latlon_pe_tendencies(
+            state, self.grid if grid is None else grid,
+            self.sigma_coord if sigma_coord is None else sigma_coord, self.config,
+            geom_pads=geom_pads, dt=dt, include_host_omega=True)[-1]
+
     # ------------------------------------------------------------------
     # Internal C-grid stepping (raw-array CGridLatLonHydrostaticState)
     # ------------------------------------------------------------------
@@ -2145,9 +2157,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 phys_state = with_dyn_tendencies(
                     phys_state, cgrid_to_hydrostatic(state_c, grid), _hs_new, dt)
             if include_host_omega:
-                omega = cgrid_latlon_pe_tendencies(
-                    state_new, grid, sigma_coord, self.config,
-                    geom_pads=geom_pads, dt=dt, include_host_omega=True)[-1]
+                omega = self.host_pressure_velocity(
+                    state_new, dt, grid=grid, sigma_coord=sigma_coord, geom_pads=geom_pads)
                 _pr = physics_fn(_hs_new, grid, sigma_coord, phys_state, omega)
             else:
                 _pr = self._call_physics_raw(

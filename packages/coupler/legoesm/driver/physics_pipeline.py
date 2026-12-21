@@ -1219,10 +1219,13 @@ class PhysicsPipeline:
                             icon_vdiff_state=None, phis=None, T_sfc_override=None,
                             icon_vdiff_land=None, land_fraction=None,
                             icon_conv_precip=None, lon=None, icon_mtnmask=None,
-                            option_moisture=None):
+                            option_moisture=None, host_omega=None):
         """Convection + microphysics + BL exchange with held radiation.
 
-        KNOWN DIFFERENCE: continuity-derived w, not resolved.
+        KNOWN DIFFERENCE (sigma): continuity-derived w, not resolved.
+        KNOWN DIFFERENCE (hybrid lat-lon and cube ICON options): native pressure
+        velocity converted to w, not resolved. ``host_omega`` is the dycore's
+        full-level pressure velocity [Pa/s] on the physics grid.
 
         ``sundqvist_prev`` (microphysics='sundqvist' only): the previous
         step's gscond carry ``{"zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}``,
@@ -1949,14 +1952,25 @@ class PhysicsPipeline:
                         T_col, p_full_col, q_v_col)
 
                 if self.option_tracers:
+                    from legoesm.grids.vertical import HybridSigmaPressureCoordinate
+
+                    def option_w():
+                        if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
+                            if host_omega is None:
+                                raise ValueError(
+                                    f"microphysics={self._micro_scheme!r} on a hybrid grid "
+                                    "requires the dycore's native pressure velocity (host_omega)")
+                            return diagnose_grid_w_from_omega(
+                                ad.flatten_3d(host_omega), T_col, p_full_col, q_v_col)
+                        return continuity_w(f"microphysics={self._micro_scheme!r}")
+
                     names = tuple(t.name for t in self.option_tracers)
                     missing = [name for name in names if name not in (option_moisture or {})]
                     if missing:
                         raise ValueError(f"{self._micro_scheme!r} requires named tracers {missing}.")
                     columns = {name: ad.flatten_3d(option_moisture[name]) for name in names}
                     hydrometeors, option_kw = continuity_option_inputs(
-                        hydrometeors, columns, dz_col,
-                        lambda: continuity_w(f"microphysics={self._micro_scheme!r}"),
+                        hydrometeors, columns, dz_col, option_w,
                         phis, lat, self._micro_scheme)
                     _sq_kw.update(option_kw)
                 if isinstance(self.micro_config, ThompsonConfig):
@@ -3885,7 +3899,7 @@ class PhysicsPipeline:
                          turb_dq_v_prev=None, evap_sfc_prev=None,
                          zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None,
                          zm_pblh_prev=None, icon_vdiff_state=None, icon_vdiff_land=None,
-                         icon_mtnmask=None, option_moisture=None):
+                         icon_mtnmask=None, option_moisture=None, host_omega=None):
 
             # Sundqvist gscond carry (grid shape); all three or none.
             _zc_in = (zc_T_prev, zc_q_v_prev, zc_p_s_prev)
@@ -4001,6 +4015,7 @@ class PhysicsPipeline:
                     C_H=C_H, C_E=C_E, T_land=T_land,
                     q_i=q_i, q_s=q_s, q_g=q_g, N_c=N_c, N_r=N_r, N_i=N_i,
                     option_moisture=option_moisture,
+                    host_omega=host_omega,
                     aerosol_od=aerosol_od,
                     aerosol_ccn_aod=aerosol_ccn_aod,
                     sfc_shflx_override=sfc_shflx_override,
@@ -4085,6 +4100,7 @@ class PhysicsPipeline:
                     C_H=C_H, C_E=C_E, T_land=T_land,
                     q_i=q_i, q_s=q_s, q_g=q_g, N_c=N_c, N_r=N_r, N_i=N_i,
                     option_moisture=option_moisture,
+                    host_omega=host_omega,
                     aerosol_od=aerosol_od,
                     aerosol_ccn_aod=aerosol_ccn_aod,
                     sfc_shflx_override=sfc_shflx_override,

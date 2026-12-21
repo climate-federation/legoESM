@@ -724,14 +724,15 @@ class FV3DuoColumnModel:
         return fn(bundle, dt)
 
     def _option_pressure_velocity(self, faces):
-        """KNOWN DIFFERENCE: continuity-derived w, not resolved.
+        """KNOWN DIFFERENCE: native pressure velocity converted to w, not resolved.
 
-        V128 uses the native bottom-interface omga with a zero top interface.
+        V139 passes post-remap ``omga`` at full levels (fv_mapz.F90:504-523)
+        directly to the shared omega-to-w conversion. For icon_2mom, V114
+        then averages w to interior interfaces and sets both endpoints to zero.
         """
         ci = slice(self.ng, self.ng + self.n)
-        bot = faces["omga"][:, ci, ci, :].reshape(self.mesh.nCells, self.km)
-        half = jnp.pad(bot, ((0, 0), (1, 0)))
-        return self._pin(0.5 * (half[..., :-1] + half[..., 1:]), self._col_sharding)
+        omega = faces["omga"][:, ci, ci, :].reshape(self.mesh.nCells, self.km)
+        return self._pin(omega, self._col_sharding)
 
     def _physics_and_apply(self, bundle, dt, physics_fn, forcing, phys_state,
                            bundle_pre=None, bundle_dyn0=None, mom_in=None):

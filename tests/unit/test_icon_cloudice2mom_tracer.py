@@ -517,23 +517,27 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, m
                   <= 1e-12 * (before + entry_delta))
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("vertical_coord,scheme,variant", [
+    ("sigma", "seifert_beheng", "icon_2mom"),
+    ("sigma", "icon_cloudice2mom", "gsam_m2005"),
+    ("hybrid", "seifert_beheng", "icon_2mom"),
+    ("hybrid", "icon_cloudice2mom", "gsam_m2005"),
+    ("hybrid", "thompson", "gsam_m2005"),
 ])
 @pytest.mark.parametrize("grid_type", ["cubed_sphere", "latlon"])
-def test_gridpoint_option_column_closure(grid_type, scheme, variant):
+def test_gridpoint_option_column_closure(grid_type, scheme, variant, vertical_coord):
     import jax.numpy as jnp
     from legoesm import constants
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
     from legoesm.driver.physics_pipeline import build_physics_pipeline
     from legoesm.grids.cubed_sphere import create_cubed_sphere
     from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.grids.vertical import create_sigma_coordinate, standard_hybrid_levels
 
     cfg = config(scheme)._replace(seifert_beheng_variant=variant)
     grid = create_cubed_sphere(4) if grid_type == "cubed_sphere" else create_latlon_grid(4, 8)
-    sigma = create_sigma_coordinate(5)
+    sigma = (standard_hybrid_levels(5) if vertical_coord == "hybrid"
+             else create_sigma_coordinate(5))
     pipeline = build_physics_pipeline(grid, sigma, cfg)
     ps = jnp.full(grid.grid_lat.shape, constants.p_ref, dtype=jnp.float64)
     zeros = jnp.zeros_like(ps)
@@ -545,34 +549,77 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant):
     water_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
     dt = 1.0
     dp_g = sigma.layer_thickness_dp(ps) / constants.g
-    delta = jnp.zeros_like(ps)
+    switches = None
     if "q_h" in options:
         widths = icon.icon_2mom_widths(pipeline.micro_config.icon_2mom)
+        switches = icon.Switches(widths)
         options["q_h"] = z.at[..., -1].set(1e-3).at[..., -2].set(widths["presence_width"] / 3)
         options["N_h"] = z.at[..., -1].set(1e5)
         water_names += ("q_h",)
+
+    def step(**extra):
+        return pipeline.physics_step_no_rad(
+            T, ps, q["q_v"], q["q_c"], q["q_r"], zeros, z, z,
+            T[..., -1], zeros, grid.grid_lat, dt, z, zeros, zeros, zeros, zeros, zeros,
+            phis=zeros, option_moisture=options, sfc_evap_override=zeros,
+            sfc_shflx_override=zeros, sfc_lhflx_override=zeros,
+            **{k: q[k] for k in tuple(q)[3:]}, **extra)
+
+    inputs = {}
+    if vertical_coord == "hybrid":
+        omega = jnp.broadcast_to(-sigma.sigma_full, T.shape)
+        if scheme == "thompson":
+            with pytest.raises(ValueError, match="PURE-sigma.*hybrid"):
+                step(host_omega=omega)
+            return
+        with pytest.raises(ValueError, match="native pressure velocity"):
+            step()
+        # Exercise the full-level Pa/s hand-off independently of dycore dispatch.
+        from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
+
+        inputs["host_omega"] = omega
+        kernel = pipeline.micro_fn
+
+        def check_w(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs):
+            w = diagnose_grid_w_from_omega(omega.reshape(T.shape), T, p_full, q_v)
+            assert np.all(w > 0)
+            if switches is None:
+                np.testing.assert_array_equal(kwargs["w"], w)
+            else:
+                np.testing.assert_array_equal(kwargs["w_half"][:, 1:-1],
+                                              (w[:, :-1] + w[:, 1:]) / 2)
+                np.testing.assert_array_equal(kwargs["w_half"][:, [0, -1]], 0)
+                np.testing.assert_array_equal(kwargs["z_half"][:, -1], 0)
+                np.testing.assert_allclose(-jnp.diff(kwargs["z_half"], axis=-1), dz, rtol=1e-12)
+            return kernel(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs)
+
+        pipeline.micro_fn = check_w
+
+    for i in range(2):
+        out = step(**inputs)
+        assert set(out.option_tendencies) == set(options)
         water = {**q, **options}
-        delta = jnp.sum(sum(icon._entry_clip(icon.Switches(widths), water[n]) - water[n]
-                           for n in water_names[2:]) * dp_g, axis=-1)
-    out = pipeline.physics_step_no_rad(
-        T, ps, q["q_v"], q["q_c"], q["q_r"], zeros, z, z,
-        T[..., -1], zeros, grid.grid_lat, dt, z, zeros, zeros, zeros, zeros, zeros,
-        phis=zeros, option_moisture=options, sfc_evap_override=zeros,
-        sfc_shflx_override=zeros, sfc_lhflx_override=zeros,
-        **{k: q[k] for k in tuple(q)[3:]})
-    assert set(out.option_tendencies) == set(options)
-    water = {**q, **options}
-    rates = {k: (out.option_tendencies[k] if k in options else getattr(out, f"d{k}_dt"))
-             for k in water_names}
-    before = jnp.sum(sum(water[n] for n in water_names) * dp_g, axis=-1)
-    change = dt * jnp.sum(sum(rates.values()) * dp_g, axis=-1)
-    assert np.all(out.precip > 0)
-    if "q_h" in options:
-        assert np.all(np.abs(delta) > 1e-12 * before)
-    assert np.all(np.abs(change + dt * out.precip - delta) <= 1e-12 * (before + delta))
+        rates = {k: (out.option_tendencies[k] if k in options else getattr(out, f"d{k}_dt"))
+                 for k in water_names}
+        before = jnp.sum(sum(water[n] for n in water_names) * dp_g, axis=-1)
+        delta = jnp.zeros_like(before)
+        if switches is not None:
+            delta = jnp.sum(sum(icon._entry_clip(switches, water[n]) - water[n]
+                               for n in water_names[2:]) * dp_g, axis=-1)
+            if i == 0:
+                assert np.all(np.abs(delta) > 1e-12 * before)
+        change = dt * jnp.sum(sum(rates.values()) * dp_g, axis=-1)
+        assert np.all(out.precip > 0)
+        assert np.all(np.abs(change + dt * out.precip - delta) <= 1e-12 * (before + delta))
+        T += dt * out.dT_dt
+        q = {k: v + dt * getattr(out, f"d{k}_dt") for k, v in q.items()}
+        options = {k: v + dt * out.option_tendencies[k] for k, v in options.items()}
+        assert np.all(np.isfinite(T))
+        for value in options.values():
+            assert np.all(np.isfinite(value) & (value >= 0))
 
 
-def _audit_option_column_water(kernel, completed):
+def _audit_option_column_water(kernel, completed, entry_clips=None):
     import jax
     import jax.numpy as jnp
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
@@ -580,6 +627,8 @@ def _audit_option_column_water(kernel, completed):
     def check(before, entry_delta, change, precip):
         assert np.all(np.abs(change + precip - entry_delta) <= 1e-12 * (before + entry_delta))
         completed.append(bool(np.any(precip > 0)))
+        if entry_clips is not None:
+            entry_clips.append(bool(np.any(np.abs(entry_delta) > 1e-12 * before)))
 
     def audited(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs):
         out = kernel(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs)
@@ -593,7 +642,7 @@ def _audit_option_column_water(kernel, completed):
         if hydrometeors.q_h is not None:
             switches = icon.Switches(icon.icon_2mom_widths(config.icon_2mom))
             entry_delta = jnp.sum(sum(icon._entry_clip(switches, q) - q
-                                      for q in condensates) * weight, axis=-1)
+                                      for q in condensates[1:]) * weight, axis=-1)
         rates = out.dq_v_dt + sum(getattr(out, f"d{n}_dt") for n in names)
         change = dt * jnp.sum(rates * weight, axis=-1)
         jax.debug.callback(check, before, entry_delta, change, dt * out.precipitation)
@@ -605,20 +654,63 @@ def _audit_option_column_water(kernel, completed):
 def _s7b_driver_config(lane, scheme, variant):
     duo = lane.startswith("fv3")
     column = lane.endswith("column")
+    spmd = lane.startswith("spmd")
     dt = 300.0
     cfg = config(scheme)
     return cfg._replace(
         grid=cfg.grid._replace(grid_type="cubed_sphere" if duo else "latlon",
-                               resolution=12 if duo else 4, nlev=5,
-                               vertical_coord="sigma" if not duo and not column else
-                               cfg.grid.vertical_coord),
+                               resolution=12 if duo else 8 if spmd else 4, nlev=5,
+                               vertical_coord=("sigma" if lane in ("per-step", "compiled")
+                                               else cfg.grid.vertical_coord)),
         dycore=cfg.dycore._replace(
             discretization="fv3_duo" if duo else "latlon_cgrid",
             column_lane=column, energy_fixer=False, dt=dt,
             vertical_form="sb81_theta" if lane == "sb81-column" else "auto"),
-        output=cfg.output._replace(checkpoint_days=dt / 86400.0),
+        output=cfg.output._replace(checkpoint_days=0 if spmd else dt / 86400.0),
         days=2 * dt / 86400.0, seifert_beheng_variant=variant,
-        n_devices="auto" if duo else cfg.n_devices)
+        enable_latlon_spmd=spmd, latlon_spmd_compiled_segments=lane == "spmd-compiled-hybrid",
+        n_devices="auto" if duo else 2 if spmd else cfg.n_devices)
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_fv3_duo_option_uses_post_remap_full_level_omega(scheme, variant, tmp_path, monkeypatch):
+    import jax.numpy as jnp
+    from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
+    from legoesm.atmosphere.physics.microphysics import integration
+
+    cfg = _s7b_driver_config("fv3-column", scheme, variant)
+    driver = ModelDriver(cfg, output_dir=tmp_path)
+    driver.setup()
+    bundle = driver.state.native
+    # A vertically varying post-remap field detects the old half-level shift.
+    omega = -jnp.arange(1, cfg.grid.nlev + 1, dtype=bundle["omga"].dtype)
+    bundle = {**bundle, "omga": jnp.broadcast_to(omega, bundle["omga"].shape)}
+
+    micro_cfg = MicrophysicsConfig(scheme=scheme,
+                                   seifert_beheng=SeifertBehengConfig(variant=variant))
+    _, kernel, kernel_cfg = get_microphysics_fn(micro_cfg)
+    checked = []
+
+    def check_w(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs):
+        w = diagnose_grid_w_from_omega(jnp.broadcast_to(omega, T.shape), T, p_full, q_v)
+        if variant == "icon_2mom":
+            np.testing.assert_array_equal(kwargs["w_half"][:, 1:-1],
+                                          (w[:, :-1] + w[:, 1:]) / 2)
+            np.testing.assert_array_equal(kwargs["w_half"][:, [0, -1]], 0)
+        else:
+            np.testing.assert_array_equal(kwargs["w"], w)
+        checked.append(True)
+        return kernel(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs)
+
+    monkeypatch.setattr(integration, "_get_microphysics_fn",
+                        lambda _: (scheme, check_w, kernel_cfg))
+    micro = make_microphysics_physics(micro_cfg, "hydrostatic", dt=cfg.dycore.dt)
+    with jax.disable_jit():
+        driver.model.apply_column_physics(bundle, cfg.dycore.dt, micro)
+    assert checked
 
 
 @pytest.mark.parametrize("scheme,variant", [
@@ -627,11 +719,16 @@ def _s7b_driver_config(lane, scheme, variant):
 ])
 @pytest.mark.parametrize("lane", [
     "fv3-closed", "fv3-column", "sb81-column", "as83-column", "per-step", "compiled",
+    "per-step-hybrid", "compiled-hybrid",
+    "spmd-step-hybrid", "spmd-compiled-hybrid",
 ])
 def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
     import jax
     import jax.numpy as jnp
 
+    spmd = lane.startswith("spmd")
+    if spmd and jax.local_device_count() < 2:
+        pytest.skip("needs two devices for lat-band SPMD")
     cfg = _s7b_driver_config(lane, scheme, variant)
     opts = tuple(t.name for t in option_tracers(cfg))
     driver = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
@@ -641,14 +738,24 @@ def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
     assert legacy.tracer_registry.names == make_full_moisture_registry().names
     assert driver.tracer_registry.names == legacy.tracer_registry.names + opts
     completed = []
-    if lane.startswith("fv3") or lane.endswith("column"):
+    entry_clips = [] if lane.endswith("-hybrid") and "q_h" in opts else None
+    if spmd:
+        from importlib import import_module
+        from legoesm.driver.kernel_registry import MICROPHYSICS_REGISTRY
+
+        module, attr = MICROPHYSICS_REGISTRY[scheme]
+        module = import_module(module)
+        monkeypatch.setattr(module, attr, _audit_option_column_water(
+            getattr(module, attr), completed, entry_clips))
+    elif lane.startswith("fv3") or lane.endswith("column"):
         from legoesm.atmosphere.physics.microphysics import integration
         attr = f"{scheme}_microphysics"
         monkeypatch.setattr(integration, attr, _audit_option_column_water(
             getattr(integration, attr), completed))
     driver.setup()
-    if not (lane.startswith("fv3") or lane.endswith("column")):
-        driver.physics.micro_fn = _audit_option_column_water(driver.physics.micro_fn, completed)
+    if not (spmd or lane.startswith("fv3") or lane.endswith("column")):
+        driver.physics.micro_fn = _audit_option_column_water(
+            driver.physics.micro_fn, completed, entry_clips)
 
     seeds = {"q_r": 1e-3, "N_r": 1e5, "n_inact": 1e5}
     if lane == "fv3-closed":
@@ -670,9 +777,16 @@ def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
     else:
         driver.tracers.update({k: driver.tracers[k].at[..., -1].set(value)
                                for k, value in seeds.items()})
-    assert driver.run(compiled=lane != "per-step") == "COMPLETED"
+        if entry_clips is not None:
+            from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+            widths = icon.icon_2mom_widths(driver.physics.micro_config.icon_2mom)
+            driver.tracers["q_h"] = driver.tracers["q_h"].at[..., -2].set(
+                widths["presence_width"] / 3)
+    assert driver.run(compiled=not lane.startswith("per-step")) == "COMPLETED"
     jax.effects_barrier()
     assert any(completed)
+    if entry_clips is not None:
+        assert any(entry_clips)
     if lane == "fv3-closed":
         final = dict(zip(driver.tracer_registry.names, driver.state["q"], strict=True))
     elif lane.endswith("column"):
@@ -689,6 +803,10 @@ def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
             cells = cells[:, ng:ng + n, ng:ng + n, :]
         assert np.all(np.asarray(cells) >= 0)
     assert np.any(np.asarray(final["n_inact"]) > 0)
+    assert all(np.isfinite(array).all() for array in jax.tree.leaves(driver.state))
+
+    if spmd:
+        return  # This lane has no checkpoint writer.
 
     checkpoints = sorted(p for p in (tmp_path / "run").glob("*.npz")
                          if p.name.startswith(("checkpoint_", "fv3duo_ckpt_")))

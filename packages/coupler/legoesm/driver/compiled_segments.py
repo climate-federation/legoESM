@@ -53,8 +53,11 @@ from legoesm.core.field import Field
 # #1028: the D-grid -> cell-centre wind view used wherever the column physics
 # reads winds while the run carries FV3 D-staggered cube winds.
 from legoesm.core.operators_cdgrid import center_to_dgrid_vector, dgrid_to_center_vector
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import face_to_cell_winds
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+    face_to_cell_winds, facewind_to_cgrid,
+)
 from legoesm.core.tracers import make_full_moisture_registry, option_tracer_units
+from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.forcing.time_utils import day_to_calendar
 
@@ -1674,7 +1677,7 @@ def _clear_sky_toa_pass(clear_sky_fresh, need_rad,
 def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
                                need_rad, doy_step, sod_step, statics,
                                moist=None, u_cc=None, v_cc=None,
-                               lift_wind_increment=None):
+                               lift_wind_increment=None, host_omega=None):
     """The single-rank (``owned_face_ids is None``) operator-split physics body:
     ``step_unified`` on the whole column set, then the Euler write-back +
     accumulators.  Extraction of the former ``_single_step`` ``else`` body
@@ -1726,6 +1729,8 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     _dm_in = {}
     if carry.option_moisture is not None:
         _dm_in["option_moisture"] = {k: moist[k] for k in carry.option_moisture}
+    if host_omega is not None:
+        _dm_in["host_omega"] = host_omega
     for _nm in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
         if moist[_nm] is not None:
             _dm_in[_nm] = moist[_nm]
@@ -3080,13 +3085,21 @@ def build_segment_fn(
                 # physics — the module-scope body the SPMD lane reuses verbatim.
                 # ``moist`` passes the post-advection aliases (issue #771); with
                 # advect_moisture off they ARE carry.q_* -> byte-identical.
+                moist = {"q_v": q_v_dyn, "q_c": q_c_dyn, "q_r": q_r_dyn,
+                         "q_i": q_i_dyn, "q_s": q_s_dyn, "q_g": q_g_dyn,
+                         "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn,
+                         **(option_dyn or {})}
+                host_omega = None
+                if (option_dyn is not None and persistent_cgrid and isinstance(
+                        _dynamics_model.sigma_coord, HybridSigmaPressureCoordinate)):
+                    physics_state = facewind_to_cgrid(dyn_state)._replace(
+                        T=T_new, p_s=p_s_new,
+                        tracers={k: v for k, v in moist.items() if v is not None})
+                    host_omega = _dynamics_model.host_pressure_velocity(physics_state, _dt)
                 lz = split_physics_single_rank(
                     carry, T_new, u_new, v_new, p_s_new,
                     need_rad, _doy_step, _sod_step, _split_statics,
-                    moist={"q_v": q_v_dyn, "q_c": q_c_dyn, "q_r": q_r_dyn,
-                           "q_i": q_i_dyn, "q_s": q_s_dyn, "q_g": q_g_dyn,
-                           "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn,
-                     **(option_dyn or {})},
+                    moist=moist, host_omega=host_omega,
                     u_cc=u_cc, v_cc=v_cc,
                     lift_wind_increment=(
                         (lambda du, dv, *_: (*center_to_dgrid_vector(

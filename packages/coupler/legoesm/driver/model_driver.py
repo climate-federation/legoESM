@@ -23018,6 +23018,16 @@ class ModelDriver:
         FIX_DRY_MASS = cfg.dycore.fix_mass
         _dyn_model = (dycore_without_inner_mass_fixer(self.model)
                       if FIX_DRY_MASS else self.model)
+        from legoesm.grids.vertical import HybridSigmaPressureCoordinate
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
+
+        _host_omega = None
+        if (option_tracers(cfg) and self._persistent_cgrid_active()
+                and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
+            @jax.jit
+            def _host_omega(state):
+                return _dyn_model.host_pressure_velocity(facewind_to_cgrid(state), DT)
+
         _owned_mask = None
         if self._owned_face_ids is not None:
             _owned_mask = jnp.zeros(6, dtype=jnp.float32).at[
@@ -23105,6 +23115,8 @@ class ModelDriver:
         _dm_step_in = self._segment_tracer_inputs()
         if "option_moisture" in _dm_step_in:
             _dm_step_in["phis"] = self.state.phis.data
+        if _host_omega is not None:
+            _dm_step_in["host_omega"] = _host_omega(self.state)
         # step_unified returns a 4-tuple (issue: PR #650 added the 4th
         # ``land_ml`` multilayer-land state). Thread it exactly as the
         # compiled-segment path does (single-member only; ensemble carries
@@ -23265,6 +23277,8 @@ class ModelDriver:
             _dm_step_in = self._segment_tracer_inputs()
             if "option_moisture" in _dm_step_in:
                 _dm_step_in["phis"] = self.state.phis.data
+            if _host_omega is not None:
+                _dm_step_in["host_omega"] = _host_omega(self.state)
             # 4-tuple return (PR #650 land_ml); thread the multilayer-land
             # state like the compiled-segment path (single-member only).
             phys_out, (held_dT_rad, held_sw_net_sfc, held_lw_net_sfc,
