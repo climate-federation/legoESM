@@ -275,7 +275,7 @@ def test_cli_round_trip():
 # ---------------------------------------------------------------------------
 
 _MPAS_GRID = ("--grid-type", "voronoi", "--discretization", "mpas",
-              "--resolution", "3")
+              "--resolution", "3", "--nlev", "8")
 # Isolate the skin from the WRF Tiedtke input requirements.
 _SKIN_PHYSICS = ("--convection", "sbm", "--vertical-coord", "hybrid")
 
@@ -292,7 +292,7 @@ def _run_amip_mpas_skin(out_dir, extra=(), days=2):
     cmd = [
         sys.executable, str(repo / "scripts" / "run" / "run_amip.py"),
         "--dataset", "analytical", "--ic", "default", *_SKIN_PHYSICS,
-        *_MPAS_GRID, "--nlev", "8",
+        *_MPAS_GRID,
         "--days", str(days), "--checkpoint-days", "1",
         "--radiation", "gray", "--mpas-ice-skin-prognostic",
         "--output", str(out_dir), *extra,
@@ -361,7 +361,7 @@ def test_restart_refuses_nonfinite_checkpoint_skin(tmp_path):
     r = subprocess.run(
         [sys.executable, str(repo / "scripts" / "run" / "run_amip.py"),
          "--dataset", "analytical", "--ic", "default", *_SKIN_PHYSICS,
-         *_MPAS_GRID, "--nlev", "8",
+         *_MPAS_GRID,
          "--days", "2", "--radiation", "gray", "--mpas-ice-skin-prognostic",
          "--restart-from", str(bad), "--restart-start-day", "1",
          "--output", str(tmp_path / "corrupt_out")],
@@ -526,10 +526,12 @@ def _icy(lat_deg, day, T_ice=constants.T_freeze_ocean):
 an.analytical_sst_sic = _icy
 import os
 if os.environ.get("LEGOESM_TEST_COUNT_MU"):
+    import jax
     import legoesm.ice.shortwave as sw
     _mu = sw.maykut_untersteiner_albedo
     def _counted(T_sfc, h_ice, **kw):
-        print("MU_CALL", float(np.max(np.asarray(T_sfc))), flush=True)
+        # Count executions of the jitted refresh in step order.
+        jax.debug.print("MU_CALL {}", jnp.max(T_sfc), ordered=True)
         return _mu(T_sfc, h_ice, **kw)
     sw.maykut_untersteiner_albedo = _counted
 sys.argv = sys.argv[1:]
@@ -551,7 +553,7 @@ def _run_icy(out_dir, extra=(), days=1, start_day=172.0, env_extra=None,
     cmd = [sys.executable, "-c", _ICY_RUNNER,
            str(repo / "scripts" / "run" / "run_amip.py"),
            "--dataset", "analytical", "--ic", "default", *_SKIN_PHYSICS,
-           *grid, "--nlev", "8",
+           *grid,
            "--days", str(days), "--checkpoint-days", "1",
            "--start-day", str(start_day),
            "--radiation", "gray", *skin_flag,
@@ -651,12 +653,12 @@ def test_auto_is_resolved_into_the_recorded_config(tmp_path):
 
 @pytest.mark.parametrize("grid,extra", [
     (("--grid-type", "latlon", "--discretization", "centered",
-      "--resolution", "8"), ()),
+      "--resolution", "8", "--nlev", "8"), ()),
     (("--grid-type", "cubed_sphere", "--discretization", "fv3_duo",
       "--column-lane", "--precision", "fp64",
-      "--resolution", "8"), ()),
+      "--resolution", "8", "--nlev", "5"), ()),
     (("--grid-type", "latlon", "--discretization", "centered",
-      "--resolution", "8"), ("--per-step-rollout",)),
+      "--resolution", "8", "--nlev", "8"), ("--per-step-rollout",)),
 ], ids=["latlon_compiled", "fv3_duo_column", "latlon_per_step"])
 def test_structured_lane_skin_evolves_and_auto_resolves(tmp_path, grid, extra):
     """Every structured lane carries the shared skin with NO skin flag: the
@@ -906,7 +908,7 @@ if mode == "fp64_split":
         f.createVariable("lsm", "d", ("lat", "lon"))[:] = lsm
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="voronoi", resolution=2, nlev=5,
-                        vertical_coord="sigma"),
+                        vertical_coord="hybrid"),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="mpas",
                             dt=dt),
         output=OutputConfig(output_dir=str(out), diag_days=0,
@@ -932,7 +934,7 @@ if mode == "fp64_split":
 elif mode in ("fp32_cold", "fp32_resume_f64"):
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="voronoi", resolution=2, nlev=5,
-                        vertical_coord="sigma"),
+                        vertical_coord="hybrid"),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="mpas",
                             dt=dt),
         output=OutputConfig(output_dir=str(out), diag_days=0,
