@@ -39,6 +39,9 @@ Usage (one slurm task per invocation)::
     python scripts/run/tune_ec_stress_arms.py --arm phydro --init-id 3 --evaluate
     python scripts/run/tune_ec_stress_arms.py --arm phydro --init-id -1 --evaluate  # untuned defaults
     python scripts/run/tune_ec_stress_arms.py --verdict
+    python scripts/run/tune_ec_stress_arms.py --arm phydro --init-id 0 --holdout-site US-SRM
+    python scripts/run/tune_ec_stress_arms.py --arm phydro --init-id 0 --holdout-site US-SRM --evaluate
+    python scripts/run/tune_ec_stress_arms.py --loso-verdict
 
 ``--evaluate`` scores one (arm, init) cell on the TEST years only, one forward
 per site-year, and writes ``<arm>_init<k>_test.json`` (per-site per-year joint
@@ -52,6 +55,7 @@ and seed spread reported as secondary.
 from __future__ import annotations
 
 import argparse
+import glob
 import importlib.util
 import json
 import os
@@ -79,11 +83,14 @@ from legoesm.land.multilayer_land import (  # noqa: E402
     init_multilayer_land_state, step_multilayer_land_with_diagnostics)
 
 SITES = ["US-SRM", "US-Whs", "US-Ton", "US-Var", "FR-Pue"]
+LOSO_INIT_IDS = range(3)
 DRV = "/burg-archive/glab/users/jf3423/DifferBESS/data/sitelevel/nc"
 OUT_DIR = os.path.join(_ROOT, "results", "ec_stress_tuning")
 SPLIT_JSON = os.path.join(_ROOT, "docs", "land", "phydro_calibrated_year_split.json")  # committed (prereg)
 N_TRAIN_YEARS = 2
 MIN_TEST_COVER = 0.10   # prereg deviation 2: 0.20 left US-Whs with no test year
+VERDICT_MARGIN = 0.05
+VERDICT_MIN_SITES = 4
 
 # Tuned parameters: name -> (bounds_lo, bounds_hi), matching __param_spec__
 # (land.multilayer / land.phydro).  theta_fc is derived (= theta_wp + gap).
@@ -287,12 +294,16 @@ def site_loss_fn(site_pack, arm):
     return loss
 
 
-def _result_path(arm, init_id, suffix=""):
+def _result_dir(holdout_site):
+    return OUT_DIR if holdout_site is None else os.path.join(OUT_DIR, "loso", holdout_site)
+
+
+def _result_path(arm, init_id, suffix="", *, holdout_site=None):
     tag = "default" if init_id < 0 else f"init{init_id}"
-    return os.path.join(OUT_DIR, f"{arm}_{tag}{suffix}.json")
+    return os.path.join(_result_dir(holdout_site), f"{arm}_{tag}{suffix}.json")
 
 
-def evaluate(arm, init_id, split, sites):
+def evaluate(arm, init_id, split, sites, *, holdout_site=None):
     """Score one cell on TEST years: one forward per (site, year)."""
     if init_id < 0:
         # untuned defaults = what the harness runs: PER-SITE texture wp/fc,
@@ -300,7 +311,7 @@ def evaluate(arm, init_id, split, sites):
         raw = None
         train_loss = None
     else:
-        with open(_result_path(arm, init_id)) as fh:
+        with open(_result_path(arm, init_id, holdout_site=holdout_site)) as fh:
             tuned = json.load(fh)
         if tuned["status"] != "ok":
             raise SystemExit(f"{arm} init{init_id} status={tuned['status']}; "
@@ -320,70 +331,94 @@ def evaluate(arm, init_id, split, sites):
            "constrained": ({k: float(v) for k, v in constrain(raw, arm).items()}
                            if raw is not None else "per-site defaults"),
            "test_loss": per_site}
-    path = _result_path(arm, init_id, "_test")
+    path = _result_path(arm, init_id, "_test", holdout_site=holdout_site)
     with open(path, "w") as fh:
         json.dump(out, fh, indent=1)
     print(f"-> {path}")
 
 
-def verdict(margin=0.05, min_sites_consistent=4):
+def flat(r):
+    # a non-finite test forward is penalised (+inf), never masked
+    return {(s, y): (np.inf if v is None else v)
+            for s, ys in r["test_loss"].items() for y, v in ys.items()}
+
+
+def site_mean(r):
+    return float(np.mean(list(flat(r).values())))
+
+
+def paired(ra, rb):
+    """Relative paired differences (A-B)/A per site-year, >0 = B better;
+    both penalised -> 0, one penalised -> +/-1 (capped)."""
+    fa, fb = flat(ra), flat(rb)
+    keys = sorted(set(fa) & set(fb))
+    rel = {}
+    for k in keys:
+        if np.isinf(fa[k]) and np.isinf(fb[k]):
+            rel[k] = 0.0
+        elif np.isinf(fb[k]):
+            rel[k] = -1.0
+        elif np.isinf(fa[k]):
+            rel[k] = 1.0
+        else:
+            rel[k] = (fa[k] - fb[k]) / fa[k]
+    return rel
+
+
+def rule(rel):
+    med = float(np.median(list(rel.values())))
+    sites = sorted({s for s, _y in rel})
+    site_medians = {s: float(np.median([v for (ss, _y), v in rel.items()
+                                       if ss == s])) for s in sites}
+    sign = [int(np.sign(v)) for v in site_medians.values()]
+    n_pos = sum(v > 0 for v in sign)
+    n_neg = sum(v < 0 for v in sign)
+    return med, n_pos, n_neg, site_medians
+
+
+def _n_penalised(ra, rb, rel):
+    fa, fb = flat(ra), flat(rb)
+    return sum(np.isinf(fa[k]) or np.isinf(fb[k]) for k in rel)
+
+
+def _comparison(med, n_pos, n_neg, margin, min_sites_consistent):
+    win = med > margin and n_pos >= min_sites_consistent
+    lose = med < -margin and n_neg >= min_sites_consistent
+    return ("P-hydro WINS (tuned vs tuned)" if win else
+            "beta_theta WINS (tuned vs tuned)" if lose else
+            "no demonstrated advantage of the hydraulic optimum "
+            "over the tuned empirical stress at these sites")
+
+
+def _selected_seed(arm, holdout_site=None):
+    train_all = {}
+    for p in glob.glob(os.path.join(_result_dir(holdout_site), f"{arm}_init*.json")):
+        if p.endswith("_test.json"):
+            continue
+        with open(p) as fh:
+            t = json.load(fh)
+        if holdout_site is not None and t["init_id"] not in LOSO_INIT_IDS:
+            continue
+        if t["status"] == "ok":
+            train_all[t["init_id"]] = min(
+                h["loss"] for h in t["eval_history"] if h["finite"])
+    return min(train_all, key=train_all.get) if train_all else None
+
+
+def verdict(margin=VERDICT_MARGIN, min_sites_consistent=VERDICT_MIN_SITES):
     """Pre-registered verdict rule, applied to whatever test files exist."""
-    import glob
     cells = {}
     for p in glob.glob(os.path.join(OUT_DIR, "*_test.json")):
         with open(p) as fh:
             r = json.load(fh)
         cells.setdefault(r["arm"], {})[r["init_id"]] = r
 
-    def flat(r):
-        # a non-finite test forward is penalised (+inf), never masked
-        return {(s, y): (np.inf if v is None else v)
-                for s, ys in r["test_loss"].items() for y, v in ys.items()}
-
-    def site_mean(r):
-        return float(np.mean(list(flat(r).values())))
-
-    def paired(ra, rb):
-        """Relative paired differences (A-B)/A per site-year, >0 = B better;
-        both penalised -> 0, one penalised -> +/-1 (capped)."""
-        fa, fb = flat(ra), flat(rb)
-        keys = sorted(set(fa) & set(fb))
-        rel = {}
-        for k in keys:
-            if np.isinf(fa[k]) and np.isinf(fb[k]):
-                rel[k] = 0.0
-            elif np.isinf(fb[k]):
-                rel[k] = -1.0
-            elif np.isinf(fa[k]):
-                rel[k] = 1.0
-            else:
-                rel[k] = (fa[k] - fb[k]) / fa[k]
-        return rel
-
-    def rule(rel):
-        med = float(np.median(list(rel.values())))
-        sites = sorted({s for s, _y in rel})
-        sign = {s: int(np.sign(np.median([v for (ss, _y), v in rel.items()
-                                          if ss == s]))) for s in sites}
-        n_pos = sum(v > 0 for v in sign.values())
-        n_neg = sum(v < 0 for v in sign.values())
-        return med, n_pos, n_neg
-
     summary = {}
     for arm, by_init in cells.items():
         tuned = {k: r for k, r in by_init.items() if k >= 0}
         # selection over ALL ok tuning artifacts (not only those already
         # scored on test), then require the selected seed's test artifact
-        train_all = {}
-        for p in glob.glob(os.path.join(OUT_DIR, f"{arm}_init*.json")):
-            if p.endswith("_test.json"):
-                continue
-            with open(p) as fh:
-                t = json.load(fh)
-            if t["status"] == "ok":
-                train_all[t["init_id"]] = min(
-                    h["loss"] for h in t["eval_history"] if h["finite"])
-        sel = min(train_all, key=train_all.get) if train_all else None
+        sel = _selected_seed(arm)
         if sel is not None and sel not in tuned:
             raise SystemExit(f"{arm}: best-train seed {sel} has no test "
                              "artifact; run --evaluate for it first")
@@ -411,12 +446,12 @@ def verdict(margin=0.05, min_sites_consistent=4):
         print(f"VERDICT: INCOMPLETE — paired test coverage only for {covered}; "
               f"the >=4/5 rule needs all of {SITES}")
         return
-    n_pen = sum(np.isinf(flat(ra)[k]) or np.isinf(flat(rb)[k]) for k in rel)
+    n_pen = _n_penalised(ra, rb, rel)
     if n_pen:
         print(f"VERDICT: WITHHELD — {n_pen} paired site-years penalised "
               "(non-finite forward) in the selected seeds")
         return
-    med, n_pos, n_neg = rule(rel)
+    med, n_pos, n_neg, _site_medians = rule(rel)
     # site-level cluster bootstrap of the median (sites are the independent
     # units; seeds fixed at the selected ones)
     sites = sorted({s for s, _y in rel})
@@ -440,12 +475,79 @@ def verdict(margin=0.05, min_sites_consistent=4):
         print(f"SECONDARY matched-seed medians (A-B)/A: "
               + " ".join(f"seed{k}={m:+.4f}" for k, m in zip(common, pop))
               + f"  -> median over seeds {np.median(pop):+.4f}")
-    win = med > margin and n_pos >= min_sites_consistent
-    lose = med < -margin and n_neg >= min_sites_consistent
-    print("VERDICT: " + ("P-hydro WINS (tuned vs tuned)" if win else
-                         "beta_theta WINS (tuned vs tuned)" if lose else
-                         "no demonstrated advantage of the hydraulic optimum "
-                         "over the tuned empirical stress at these sites"))
+    print("VERDICT: " + _comparison(med, n_pos, n_neg, margin, min_sites_consistent))
+
+
+def loso_verdict():
+    """Apply the paired rule to the train-selected seeds across all five folds."""
+    with open(SPLIT_JSON) as fh:
+        split = json.load(fh)
+    arms = ("beta_theta", "phydro")
+    original_seeds = [_selected_seed(arm) for arm in arms]
+    original = []
+    for arm, seed in zip(arms, original_seeds):
+        path = _result_path(arm, seed, "_test") if seed is not None else None
+        if path is not None and os.path.exists(path):
+            with open(path) as fh:
+                original.append(json.load(fh)["test_loss"])
+        else:
+            original.append({})
+
+    rel = {}
+    n_pen = 0
+    incomplete = []
+    for site in SITES:
+        seeds = [_selected_seed(arm, site) for arm in arms]
+        print(f"{site} selected seeds A={seeds[0]} B={seeds[1]}")
+        for arm, seed, test_loss in zip(arms, original_seeds, original):
+            if test_loss.get(site):
+                loss = site_mean({"test_loss": {site: test_loss[site]}})
+                print(f"{site} original in-sample-site {arm} init{seed} "
+                      f"mean test loss={loss:.5f}")
+
+        tests = []
+        for arm, seed in zip(arms, seeds):
+            if seed is None:
+                incomplete.append(f"{site} {arm}: no ok tuned seed")
+                continue
+            path = _result_path(arm, seed, "_test", holdout_site=site)
+            if not os.path.exists(path):
+                incomplete.append(f"{site} {arm}: best-train seed {seed} has no test artifact")
+                continue
+            with open(path) as fh:
+                test = json.load(fh)
+            if test.get("arm") != arm or test.get("init_id") != seed:
+                incomplete.append(f"{site} {arm}: test artifact does not match seed {seed}")
+                continue
+            tests.append(test)
+        if len(tests) != len(arms):
+            continue
+
+        ra, rb = tests
+        expected = {(site, str(year)) for year in split[site]["test"]}
+        if not expected or set(flat(ra)) != expected or set(flat(rb)) != expected:
+            incomplete.append(f"{site}: selected seeds must cover the frozen test years")
+            continue
+        fold = paired(ra, rb)
+        rel.update(fold)
+        n_pen += _n_penalised(ra, rb, fold)
+
+    if incomplete:
+        for reason in incomplete:
+            print(f"LOSO VERDICT: INCOMPLETE — {reason}")
+        return
+
+    med, n_pos, n_neg, site_medians = rule(rel)
+    for site in SITES:
+        print(f"{site} median (A-B)/A = {site_medians[site]:+.4f}")
+    if n_pen:
+        print(f"LOSO VERDICT: WITHHELD — {n_pen} paired site-years penalised "
+              "(non-finite forward) in the selected seeds")
+        return
+    print(f"LOSO HEADLINE median (A-B)/A = {med:+.4f} over {len(rel)} site-years; "
+          f"sites B better={n_pos} A better={n_neg}")
+    print("LOSO VERDICT: " + _comparison(
+        med, n_pos, n_neg, VERDICT_MARGIN, VERDICT_MIN_SITES))
 
 
 _SIMPLEX_WIDTH_RAW = 1.0
@@ -474,12 +576,28 @@ def _recv(conn):
     return payload
 
 
+def _resolve_sites(ap, args):
+    if args.holdout_site is None:
+        return SITES if args.sites is None else args.sites
+    if args.sites is not None:
+        ap.error("--sites cannot be combined with --holdout-site")
+    if args.init_id not in LOSO_INIT_IDS:
+        ap.error("--holdout-site requires --init-id 0, 1 or 2")
+    if args.evaluate:
+        return [args.holdout_site]
+    return [site for site in SITES if site != args.holdout_site]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--write-year-split", action="store_true")
     ap.add_argument("--evaluate", action="store_true",
                     help="score (arm, init) on TEST years; init -1 = untuned")
     ap.add_argument("--verdict", action="store_true")
+    ap.add_argument("--loso-verdict", action="store_true",
+                    help="compare the train-selected seeds across the five LOSO folds")
+    ap.add_argument("--holdout-site", choices=SITES,
+                    help="exclude this site from tuning or evaluate only this site")
     ap.add_argument("--arm", choices=["beta_theta", "phydro"])
     ap.add_argument("--init-id", type=int, default=0, choices=range(-1, 6),
                     help="0 = defaults init (global-mean texture wp/fc); "
@@ -487,14 +605,18 @@ def main():
                          "defaults (--evaluate only)")
     ap.add_argument("--evals", type=int, default=80,
                     help="Nelder-Mead function-evaluation budget")
-    ap.add_argument("--sites", nargs="+", default=SITES)
+    ap.add_argument("--sites", nargs="+")
     args = ap.parse_args()
+    args.sites = _resolve_sites(ap, args)
 
     if args.write_year_split:
         write_year_split()
         return 0
     if args.verdict:
         verdict()
+        return 0
+    if args.loso_verdict:
+        loso_verdict()
         return 0
     if not args.arm:
         raise SystemExit("--arm required (or --write-year-split / --verdict)")
@@ -503,7 +625,8 @@ def main():
         split = json.load(fh)
 
     if args.evaluate:
-        evaluate(args.arm, args.init_id, split, args.sites)
+        evaluate(args.arm, args.init_id, split, args.sites,
+                 holdout_site=args.holdout_site)
         return 0
     if args.init_id < 0:
         raise SystemExit("--init-id -1 only valid with --evaluate")
@@ -538,8 +661,8 @@ def main():
     history = []
     t0 = time.time()
 
-    os.makedirs(OUT_DIR, exist_ok=True)
-    path = os.path.join(OUT_DIR, f"{args.arm}_init{args.init_id}.json")
+    path = _result_path(args.arm, args.init_id, holdout_site=args.holdout_site)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
 
     def write_artifact(status, res=None):
         """Written after EVERY eval (status 'running') so a walltime kill
