@@ -13,13 +13,10 @@ VERTICAL parts of ``mo_vdf.f90`` ``Compute_diffusion_hydrometeors`` /
 ``Compute_diffusion_temperature``; :func:`update_energy_tendencies` is
 ``Update_energy_tendencies`` (kinetic-energy dissipation heating).
 
-STAGE 1 SCOPE (vote V7): TMX is a 3D scheme on ICON's triangular grid.  Its shear
-production ``mech_prod`` (velocity-gradient tensor on edges / vertices, RBF
-interpolation), the horizontal diffusion terms and the edge-based wind diffusion
-are stage 2; here ``mech_prod`` is an INPUT, and the composites equal ICON's
-routines where the horizontal gradient terms vanish.  Surface fluxes come from the
-repo's surface code (fixed decision), so ``mo_tmx_surface`` / ``mo_vdf_sfc`` /
-``mo_vdf_diag_smag`` are not ported.
+Column scope (votes V7 and V41): the wind diffusion kernels take the horizontal
+contributions as inputs. The diagnostic chain takes cell-centred shear and stress
+divergence, and the column step takes the edge-to-cell wind reconstruction from
+the caller. Surface fluxes and surface-layer quantities come from surface/land code.
 
 Arrays are ``[ncol, nlev]`` (full levels) or ``[ncol, nlev+1]`` (half levels),
 index 0 = model top (ICON's ``jk = 1``).  Every expression keeps the Fortran
@@ -185,6 +182,13 @@ _MEAN_AREA_R2B8 = 97294071.23714285   # compute_scaling_factor_louis [m^2]
 _EPS_LOUIS = 1.0e-28                  # eps_louis (division floor) [1/s^2]
 _LOUIS_EXP = 4.0                      # (1/(1+b s |Ri|))**4._wp
 _FRACT_CUT = 0.5                      # fract_land / fract_ice > 0.5_wp
+
+# --- mo_vdf.f90 / mo_vdf_atmo.f90 coefficients ---
+_Z_1BY3 = 1.0 / 3.0                  # mo_vdf.f90:1618
+_NORMAL_STRESS = 2.0                 # mo_vdf.f90:1712,1729,1738-1739
+_SHEAR_DIAGONAL = 4.0                # mo_vdf_atmo.f90:1464
+_SHEAR_OFF_DIAGONAL = 2.0            # mo_vdf_atmo.f90:1467
+_SQUARE_EXP = 2.0                    # ICON REAL exponent, see RULES.md T1
 
 # --- elementwise hook the oracle compare swaps for glibc pow (RULES.md A1) ---
 _pow = jnp.power
@@ -474,12 +478,16 @@ def _solve(solver_type, a, b, c, rhs, rdtime, var, tend):
 
 
 # ---------------------------------------------------------------- mo_nh_vert_interp_les
+def _full_to_half_interior(var, wgtfac_c):
+    w = wgtfac_c[:, 1:-1]
+    return w * var[:, 1:] + (1.0 - w) * var[:, :-1]
+
+
 def full_to_half(var, wgtfac_c, wgtfacq_c, wgtfacq1_c):
     """``vert_intp_full2half_cell_3d``: linear interior weights, quadratic
     extrapolation to the top (``wgtfacq1_c``, levels 1..3) and surface (``wgtfacq_c``,
     levels nlev, nlev-1, nlev-2)."""
-    w = wgtfac_c[:, 1:-1]
-    mid = w * var[:, 1:] + (1.0 - w) * var[:, :-1]
+    mid = _full_to_half_interior(var, wgtfac_c)
     top = wgtfacq1_c[:, 0] * var[:, 0] + wgtfacq1_c[:, 1] * var[:, 1] + wgtfacq1_c[:, 2] * var[:, 2]
     bot = wgtfacq_c[:, 0] * var[:, -1] + wgtfacq_c[:, 1] * var[:, -2] + wgtfacq_c[:, 2] * var[:, -3]
     return jnp.concatenate([top[:, None], mid, bot[:, None]], axis=1)
@@ -489,8 +497,7 @@ def brunt_vaisala(theta_v, wgtfac_c, wgtfacq_c, wgtfacq1_c, inv_ddqz_z_half):
     """``brunt_vaisala_freq``: ``g (thv(k-1) - thv(k)) inv_dz_half / thv_ic`` on the
     interior half levels; ICON does not write the top and surface half levels, they
     are returned as 0."""
-    w = wgtfac_c[:, 1:-1]          # interior of full_to_half only: the boundary extrapolation is unused
-    th_ic = w * theta_v[:, 1:] + (1.0 - w) * theta_v[:, :-1]
+    th_ic = _full_to_half_interior(theta_v, wgtfac_c)
     n2 = _GRAV * (theta_v[:, :-1] - theta_v[:, 1:]) * inv_ddqz_z_half[:, 1:-1] / th_ic
     zero = jnp.zeros_like(n2[:, :1])
     return jnp.concatenate([zero, n2, zero], axis=1)
@@ -552,3 +559,160 @@ def update_energy_tendencies(dtime, dissipation_factor, mair, cvair, q_snocpymlt
     heating = melt + dke
     tend = tend_ta + heating / cvair
     return heating, dke, tend, state_ta + tend * dtime
+
+
+def vdiff_vert_wind(dtime, rho_ic, inv_dzh, inv_dzf, km_c, div_c, state, horizontal_tend=None):
+    """Vertical part of ``Compute_diffusion_vert_wind`` (mo_vdf.f90:1690-1900).
+
+    Solve implicitly on interfaces 2..nlev, with zero wind and tendency at the
+    two bounding interfaces. ``horizontal_tend`` is the e_bln_c_s-weighted edge
+    contribution before division by density. Returns ``(tend, new_state)``.
+    """
+    rdtime = 1.0 / dtime
+    inv_rho_ic = 1.0 / rho_ic[:, 1:-1]
+    inv_mair_ic = inv_rho_ic * inv_dzh[:, 1:-1]
+    stress = km_c * _Z_1BY3 * div_c
+    rhs = _NORMAL_STRESS * inv_mair_ic * (stress[:, 1:] - stress[:, :-1])
+    # Shift the origin of both coefficient arrays to minlvl=2.
+    a, b, c = diffusion_matrix(inv_mair_ic, inv_dzf[:, 1:], km_c[:, 1:],
+                               zprefac=_NORMAL_STRESS, lhalflvl=True)
+    b = b.at[:, 0].add(_NORMAL_STRESS * km_c[:, 0] * inv_dzf[:, 0] * inv_mair_ic[:, 0])
+    b = b.at[:, -1].add(_NORMAL_STRESS * km_c[:, -1] * inv_dzf[:, -1] * inv_mair_ic[:, -1])
+    w = state[:, 1:-1]
+    tend = diffuse_vertical_implicit(a, c, b, rhs, rdtime, w, jnp.zeros_like(w))
+    if horizontal_tend is not None:
+        tend = tend + inv_rho_ic * horizontal_tend[:, 1:-1]
+    zero = jnp.zeros_like(state[:, :1])
+    return (jnp.concatenate((zero, tend, zero), axis=1),
+            jnp.concatenate((zero, w + tend * dtime, zero), axis=1))
+
+
+def vdiff_hor_wind(solver_type, dtime, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference,
+                   inv_dual_edge_length, flux_dn_e, tot_tend, vn):
+    """Vertical part of ``Compute_diffusion_hor_wind`` on edge-normal columns.
+
+    Supply the horizontal w gradient as ``(w_difference, inv_dual_edge_length)``,
+    so the flux can be evaluated as ``(Km * inverse_length) * difference`` in
+    ICON's order. The difference lives on half levels. ``flux_dn_e`` is the
+    bottom normal stress and ``tot_tend`` is the horizontal edge tendency.
+    Returns the updated edge tendency and its Euler state on full levels.
+    """
+    rdtime = 1.0 / dtime
+    inv_rhoe = 1.0 / rho_e
+    inv_maire_mid = inv_dzf_e[:, 1:-1] * inv_rhoe[:, 1:-1]
+    km_dw = km_ie[:, 1:-1] * inv_dual_edge_length[:, None]
+    dw = w_difference[:, 1:-1]
+    flux = km_dw * dw
+    rhs_mid = (flux[:, :-1] - flux[:, 1:]) * inv_maire_mid
+    inv_maire_top = inv_rhoe[:, :1] * inv_dzf_e[:, :1]
+    rhs_top = ((-km_ie[:, 1:2] * inv_dual_edge_length[:, None]) * dw[:, :1]) * inv_maire_top
+    inv_maire_bottom = inv_rhoe[:, -1:] * inv_dzf_e[:, -1:]
+    rhs_bottom = flux[:, -1:] * inv_maire_bottom - flux_dn_e[:, None] * inv_maire_bottom
+    rhs = jnp.concatenate((rhs_top, rhs_mid, rhs_bottom), axis=1)
+    inv_maire = jnp.concatenate((inv_maire_top, inv_maire_mid, inv_maire_bottom), axis=1)
+    a, b, c = diffusion_matrix(inv_maire, inv_dzh_e, km_ie)
+    tend = _solve(solver_type, a, b, c, rhs, rdtime, vn, tot_tend)
+    return tend, vn + tend * dtime
+
+
+def compute_shear(vel_grad):
+    """Pointwise ``compute_shear`` (mo_vdf_atmo.f90:1459-1473).
+
+    ``vel_grad[..., i, j]`` carries ICON tensor component (i+1,j+1). Returns
+    shear and the trace of the strain rate (ICON's ``div_of_stress``).
+    """
+    d11, d22, d33 = vel_grad[..., 0, 0], vel_grad[..., 1, 1], vel_grad[..., 2, 2]
+    d12 = vel_grad[..., 0, 1] + vel_grad[..., 1, 0]
+    d13 = vel_grad[..., 0, 2] + vel_grad[..., 2, 0]
+    d23 = vel_grad[..., 1, 2] + vel_grad[..., 2, 1]
+    diagonal = _pow(d11, _SQUARE_EXP) + _pow(d22, _SQUARE_EXP) + _pow(d33, _SQUARE_EXP)
+    off_diagonal = _pow(d12, _SQUARE_EXP) + _pow(d13, _SQUARE_EXP) + _pow(d23, _SQUARE_EXP)
+    shear = _SHEAR_DIAGONAL * diagonal + _SHEAR_OFF_DIAGONAL * off_diagonal
+    return shear, d11 + d22 + d33
+
+
+def update_viscosity_diagnostics(cfg, km_ic, kh_ic, km_sfc, kh_sfc):
+    """Full-level Km and Kh from ``mo_vdf.Update_diagnostics``, excluding tile diagnostics."""
+    if cfg.use_km_const:
+        km_sfc = jnp.full_like(km_ic[:, 0], cfg.km_const)
+        kh_sfc = jnp.full_like(kh_ic[:, 0], cfg.km_const * rturb_prandtl(cfg))
+    return (jnp.concatenate((km_ic[:, 1:-1], km_sfc[:, None]), axis=1),
+            jnp.concatenate((kh_ic[:, 1:-1], kh_sfc[:, None]), axis=1))
+
+
+def update_column_energy_diagnostics(dtime, rho, dz, ghf, qr, qs, qg, temp, qv, qc, qi,
+                                     temp_new, qv_new, qc_new, qi_new, dissip_ke):
+    """Return ``(ctgzvi, dissip_ke_vi, int_energy_vi_tend)`` (mo_vdf_atmo.f90:562-604)."""
+    ctgz = static_energy(_CPD, temp_new, ghf)
+    old_ie = internal_energy_vi(rho, dz, qr, qs, qg, temp, qv, qc, qi)
+    new_ie = internal_energy_vi(rho, dz, qr, qs, qg, temp_new, qv_new, qc_new, qi_new)
+    ctgzvi = jnp.zeros_like(ctgz[:, 0])
+    dissip_ke_vi = jnp.zeros_like(dissip_ke[:, 0])
+    for k in range(ctgz.shape[1]):
+        ctgzvi = ctgzvi + ctgz[:, k] * rho[:, k] * dz[:, k]
+        dissip_ke_vi = dissip_ke_vi + dissip_ke[:, k]
+    return ctgzvi, dissip_ke_vi, (new_ie - old_ie) / dtime
+
+
+def compute_column_diagnostics(cfg, zf, zh, temp, temp_virt, pres, rho, wgtfac_c, wgtfacq_c,
+                               wgtfacq1_c, inv_dzh, shear, div_c, mix_len_sq, louis_factor,
+                               fract_land, fract_ice):
+    """Vertical chain of ``mo_vdf_atmo.Compute_diagnostics``.
+
+    ``shear`` is already horizontally averaged to full-level cells, and
+    ``div_c`` is the full-level cell stress divergence. Mixing lengths and
+    Louis factors are supplied from the initialization kernels.
+
+    KNOWN DIFFERENCE: the default inherits the smooth Smagorinsky switches.
+    The V41 ``louis_ice_off`` fixture has a maximum ``kh_ic`` gap of 123.9
+    kg m-1 s-1 in the ice ramp. The existing hard-limit widths recover ICON.
+    """
+    ghf = geopotential_height_above_ground(zf, zh)
+    ctgz = static_energy(_CPD, temp, ghf)
+    theta_v = virtual_potential_temperature(temp_virt, pres)
+    rho_ic = full_to_half(rho, wgtfac_c, wgtfacq_c, wgtfacq1_c)
+    bruvais = brunt_vaisala(theta_v, wgtfac_c, wgtfacq_c, wgtfacq1_c, inv_dzh)
+    shear_ic = _full_to_half_interior(shear, wgtfac_c)
+    zero = jnp.zeros_like(shear[:, :1])
+    mech_prod = jnp.concatenate((zero, shear_ic, zero), axis=1)
+    km_ic, kh_ic = eddy_viscosity_tmx(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor,
+                                     fract_land, fract_ice)
+    km_c = eddy_viscosity_to_cell(cfg, km_ic)
+    return dict(ghf=ghf, ctgz=ctgz, theta_v=theta_v, rho_ic=rho_ic, bruvais=bruvais, div_c=div_c,
+                mech_prod=mech_prod, km_ic=km_ic, kh_ic=kh_ic, km_c=km_c)
+
+
+def tmx_column_step(cfg, dtime, *, mair, cvair, inv_dzh, inv_dzf, kh_ic, km_c, ghf,
+                    evapotrans, shfl, ufts, ufvs, q_snocpymlt, qr, qs, qg, qv, qc, qi, temp,
+                    rho_ic, div_c, w, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference,
+                    inv_dual_edge_length, flux_dn_e, tot_tend, vn, u, v, reconstruct_uv,
+                    horizontal_tend=None, co2=None):
+    """Column diffusion sequence of ``mo_vdf.Compute`` (mo_vdf.f90:240-272).
+
+    The caller supplies the start-of-step diagnostics and surface fluxes.
+    ``reconstruct_uv`` maps edge tendencies to cell (u, v) tendencies as a JAX
+    callable. ``co2``, when supplied, is the pair (state, surface flux). Each
+    state entry returns (tendency, new state), alongside the two heating fields.
+    """
+    zero_flux = jnp.zeros_like(evapotrans)
+    qv_result = vdiff_tracer(cfg.solver_type, dtime, mair, inv_dzh, kh_ic, evapotrans, qv)
+    qc_result = vdiff_tracer(cfg.solver_type, dtime, mair, inv_dzh, kh_ic, zero_flux, qc)
+    qi_result = vdiff_tracer(cfg.solver_type, dtime, mair, inv_dzh, kh_ic, zero_flux, qi)
+    tracers = dict(qv=qv_result, qc=qc_result, qi=qi_result)
+    if co2 is not None:
+        state, flux = co2
+        tracers["co2"] = vdiff_tracer(
+            cfg.solver_type, dtime, mair, inv_dzh, kh_ic, flux, state, co2_sign=True)
+    tend_ta, _ = vdiff_temperature(
+        cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, qr, qs, qg,
+        qv, qc, qi, qv_result[1], qc_result[1], qi_result[1], temp)
+    vn_result = vdiff_hor_wind(
+        cfg.solver_type, dtime, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference,
+        inv_dual_edge_length, flux_dn_e, tot_tend, vn)
+    tend_u, tend_v = reconstruct_uv(vn_result[0])
+    new_u, new_v = u + tend_u * dtime, v + tend_v * dtime
+    w_result = vdiff_vert_wind(dtime, rho_ic, inv_dzh, inv_dzf, km_c, div_c, w, horizontal_tend)
+    heating, dissip_ke, tend_ta, new_ta = update_energy_tendencies(
+        dtime, cfg.dissipation_factor, mair, cvair, q_snocpymlt, u, new_u, v, new_v, temp, tend_ta)
+    return dict(tracers, temp=(tend_ta, new_ta), vn=vn_result, u=(tend_u, new_u), v=(tend_v, new_v),
+                w=w_result, heating=heating, dissip_ke=dissip_ke)

@@ -1,14 +1,12 @@
-! BIND(C) entry points for the compiled ICON AES TMX oracle (stage 1, column routines).
+! BIND(C) entry points for the compiled ICON AES TMX column oracle.
 !
 ! Arrays are explicit-shape column-major buffers owned by the caller, one ICON block
 ! (nproma = ncol, nblks = 1): full levels (ncol, nlev, 1), half levels (ncol, nlev+1, 1),
 ! level 1 = model top.  The entries forward to ICON's own routines: the real
 ! mo_tmx_smagorinsky / mo_tmx_numerics modules and the verbatim extracts of
-! mo_vdf_atmo / mo_nh_vert_interp_les (extract.py).  The two COMPOSITE entries
-! (vdiff_tracer, vdiff_temperature) sequence those routines as mo_vdf.f90's
-! Compute_diffusion_hydrometeors / Compute_diffusion_temperature do; their glue
-! statements are TRANSCRIBED from the cited mo_vdf.f90 lines (RULES.md O3), and the
-! horizontal-diffusion term of those routines is not included (stage 2).
+! mo_vdf_atmo / mo_nh_vert_interp_les (extract.py). The composite entries sequence
+! the compiled routines using source-cited glue (RULES.md O3 and O4). Stage 2
+! uses the supplied horizontal and surface fields and a fixture reconstruction.
 MODULE icon_tmx_oracle
   USE, INTRINSIC :: iso_c_binding, ONLY: c_int, c_double
   USE mo_kind, ONLY: wp
@@ -355,5 +353,479 @@ CONTAINS
       mn(i) = MIN(a(i), b(i))
     END DO
   END SUBROUTINE oracle_minmax
+
+
+  SUBROUTINE oracle_vert_wind(ncol, nlev, dtime, rho_ic, inv_dzh, inv_dzf, km_c, div_c, pwp1, &
+       horizontal_tend, tend, new_state) BIND(C, name='oracle_vert_wind')
+    INTEGER(c_int), VALUE :: ncol, nlev
+    REAL(c_double), VALUE :: dtime
+    REAL(c_double), INTENT(IN) :: rho_ic(ncol,nlev+1,1), inv_dzh(ncol,nlev+1,1), inv_dzf(ncol,nlev,1), &
+         km_c(ncol,nlev,1), div_c(ncol,nlev,1), horizontal_tend(ncol,nlev+1,1)
+        REAL(c_double), INTENT(IN), TARGET :: pwp1(ncol,nlev+1,1)
+    REAL(wp), POINTER :: state(:,:,:)
+    REAL(c_double), INTENT(OUT) :: tend(ncol,nlev+1,1), new_state(ncol,nlev+1,1)
+    REAL(wp) :: inv_rho_ic(ncol,nlev+1,1), inv_mair_ic(ncol,nlev+1,1), rhs(ncol,nlev+1,1), &
+         a(ncol,nlev+1,1), b(ncol,nlev+1,1), c(ncol,nlev+1,1), rdtime
+        INTEGER :: jc, jk, jb, i_startidx_c(1), i_endidx_c(1)
+    ! @icon mo_vdf.f90:1618-1618
+    REAL(wp),         PARAMETER :: z_1by3  = 1._wp/3._wp
+    ! @end
+    jb = 1; i_startidx_c = 1; i_endidx_c = ncol
+    state => pwp1
+    ! @icon mo_vdf.f90:1690-1690
+    rdtime = 1._wp / dtime
+    ! @end
+    ! @icon mo_vdf.f90:1693-1695
+    tend = 0._wp
+    new_state = 0._wp
+    rhs = 0._wp
+    ! @end
+    ! @icon mo_vdf.f90:1708-1717
+    DO jk = 2, nlev
+      DO jc = i_startidx_c(jb), i_endidx_c(jb)
+        inv_rho_ic(jc,jk,jb) = 1._wp / rho_ic(jc,jk,jb)
+        inv_mair_ic(jc,jk,jb) = inv_rho_ic(jc,jk,jb) * inv_dzh(jc,jk,jb)
+        rhs(jc,jk,jb) = 2._wp * inv_mair_ic(jc,jk,jb)                       &
+            * (   km_c(jc,jk,jb)   * z_1by3 * div_c(jc,jk,jb)   &
+            - km_c(jc,jk-1,jb) * z_1by3 * div_c(jc,jk-1,jb) &
+            )
+      END DO
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:1722-1733
+    CALL prepare_diffusion_matrix_wp( &
+        & ics=i_startidx_c(jb), ice=i_endidx_c(jb), &
+        & minlvl=2, maxlvl=nlev,                    &
+        & lhalflvl=.TRUE.,                          &
+        & inv_mair=inv_mair_ic(:,:,jb),             &
+        & inv_dz=inv_dzf(:,:,jb),                   &
+        & zk=km_c(:,:,jb),                          &
+        & zprefac=2._wp,                            &
+        & a=a(:,:,jb),                              &
+        & b=b(:,:,jb),                              &
+        & c=c(:,:,jb)                               &
+        & )
+    ! @end
+    ! @icon mo_vdf.f90:1736-1740
+    DO jc = i_startidx_c(jb), i_endidx_c(jb)
+      b(jc,2,jb)    = b(jc,2,jb)    + 2._wp * km_c(jc,1,jb)    * inv_dzf(jc,1,jb)    * inv_mair_ic(jc,2,jb)
+      b(jc,nlev,jb) = b(jc,nlev,jb) + 2._wp * km_c(jc,nlev,jb) * inv_dzf(jc,nlev,jb) * inv_mair_ic(jc,nlev,jb)
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:1753-1764
+    CALL diffuse_vertical_implicit( &
+        & ics=i_startidx_c(jb),       &
+        & ice=i_endidx_c(jb),         &
+        & minlvl=2, maxlvl=nlev,      &
+        & a=a(:,:,jb),                &
+        & c=c(:,:,jb),                &
+        & bb=b(:,:,jb),               &
+        & rhs=rhs(:,:,jb),            &
+        & rdtime=rdtime,              &
+        & var=pwp1(:,:,jb),           &
+        & tend=tend(:,:,jb)           &
+        & )
+    ! @end
+    ! @icon mo_vdf.f90:1881-1891
+    DO jk = 2, nlev
+      DO jc = i_startidx_c(jb), i_endidx_c(jb)
+        tend(jc,jk,jb) = tend(jc,jk,jb)                                                                  &
+            + inv_rho_ic(jc,jk,jb)                                                          &
+            * horizontal_tend(jc,jk,jb)
+      END DO
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:1898-1902
+    DO jk = 2, nlev
+      DO jc = i_startidx_c(jb), i_endidx_c(jb)
+        new_state(jc,jk,jb) = state(jc,jk,jb) + tend(jc,jk,jb) * dtime
+      END DO
+    END DO
+    ! @end
+  END SUBROUTINE oracle_vert_wind
+
+  SUBROUTINE oracle_hor_wind(ncol, nlev, solver_type, dtime, rho_e, inv_ddqz_z_full_e, inv_ddqz_z_half_e, &
+       km_ie, w_difference, inv_dual_edge_length, surface_stress, horizontal_tend, vn, &
+       tot_tend, new_vn) BIND(C, name='oracle_hor_wind')
+    INTEGER(c_int), VALUE :: ncol, nlev, solver_type
+    REAL(c_double), VALUE :: dtime
+    REAL(c_double), INTENT(IN) :: rho_e(ncol,nlev,1), inv_ddqz_z_full_e(ncol,nlev,1), &
+         inv_ddqz_z_half_e(ncol,nlev+1,1), km_ie(ncol,nlev+1,1), w_difference(ncol,nlev+1,1), &
+         inv_dual_edge_length(ncol,1), surface_stress(ncol,1), horizontal_tend(ncol,nlev,1), vn(ncol,nlev,1)
+        REAL(c_double), INTENT(OUT) :: tot_tend(ncol,nlev,1), new_vn(ncol,nlev,1)
+    REAL(wp) :: inv_rhoe(ncol,nlev,1), inv_maire(ncol,nlev,1), zrhs(ncol,nlev,1), &
+         za(ncol,nlev,1), zb(ncol,nlev,1), zc(ncol,nlev,1), rdtime, dwdn
+        INTEGER :: jb, je, jk, i_startidx, i_endidx
+    jb = 1; i_startidx = 1; i_endidx = ncol
+    inv_rhoe = rho_e    ! input replaces the cells2edges_scalar call (mo_vdf.f90:1324-1325)
+    tot_tend = horizontal_tend    ! input replaces the horizontal operator (mo_vdf.f90:1421-1424)
+    ! @icon mo_vdf.f90:1311-1311
+    rdtime = 1._wp / dtime
+    ! @end
+    ! @icon mo_vdf.f90:1338-1342
+    DO jk = 1, nlev
+      DO je = i_startidx, i_endidx
+        inv_rhoe(je,jk,jb) = 1._wp / inv_rhoe(je,jk,jb)
+      END DO
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:1435-1435
+    zrhs = 0._wp
+    ! @end
+    ! @icon mo_vdf.f90:1449-1458
+    DO jk = 2, nlev-1
+      DO je = i_startidx, i_endidx
+        inv_maire(je,jk,jb) = inv_ddqz_z_full_e(je,jk,jb) * inv_rhoe(je,jk,jb)
+        zrhs(je,jk,jb) = (  km_ie(je,jk,jb) * inv_dual_edge_length(je,jb)                                    &
+            * w_difference(je,jk,jb)    &
+            - km_ie(je,jk+1,jb) * inv_dual_edge_length(je,jb)                                  &
+            * w_difference(je,jk+1,jb)&
+            ) * inv_maire(je,jk,jb)
+      END DO
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:1462-1467
+    DO je = i_startidx, i_endidx
+      inv_maire(je,1,jb) = inv_rhoe(je,1,jb) * inv_ddqz_z_full_e(je,1,jb)
+      zrhs(je,1,jb) = ( - km_ie(je,2,jb) * inv_dual_edge_length(je,jb)                              &
+          * w_difference(je,2,jb) &
+          ) * inv_maire(je,1,jb)
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:1472-1478
+    DO je = i_startidx, i_endidx
+      inv_maire(je,nlev,jb) = inv_rhoe(je,nlev,jb) * inv_ddqz_z_full_e(je,nlev,jb)
+      dwdn = km_ie(je,nlev,jb) * inv_dual_edge_length(je,jb)                                   &
+          * w_difference(je,nlev,jb) &
+          * inv_maire(je,nlev,jb)
+    ! @end
+    ! @icon mo_vdf.f90:1492-1493
+    zrhs(je,nlev,jb) = dwdn - surface_stress(je,jb) * inv_maire(je,nlev,jb)
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:1502-1512
+    CALL prepare_diffusion_matrix_wp(                      &
+        & ics=i_startidx, ice=i_endidx,                   &
+        & minlvl=1, maxlvl=nlev,                          &
+        & lhalflvl=.FALSE.,                               &
+        & inv_mair=inv_maire(:,:,jb),                     &
+        & inv_dz=inv_ddqz_z_half_e(:,:,jb),  &
+        & zk=km_ie(:,:,jb),                               &
+        & a=za(:,:,jb),                                   &
+        & b=zb(:,:,jb),                                   &
+        & c=zc(:,:,jb)                                    &
+        & )
+    ! @end
+    ! @icon mo_vdf.f90:1517-1517
+    IF ( SOLVER_TYPE == 1 ) THEN
+    ! @end
+    ! @icon mo_vdf.f90:1525-1535
+    CALL diffuse_vertical_explicit( &
+        & ics=i_startidx,             &
+        & ice=i_endidx,               &
+        & minlvl=1, maxlvl=nlev,      &
+        & a=za(:,:,jb),               &
+        & b=zb(:,:,jb),               &
+        & c=zc(:,:,jb),               &
+        & rhs=zrhs(:,:,jb),           &
+        & var=vn(:,:,jb),             &
+        & tend=tot_tend(:,:,jb)       &
+        & )
+    ! @end
+    ! @icon mo_vdf.f90:1540-1540
+    ELSE
+    ! @end
+    ! @icon mo_vdf.f90:1548-1559
+    CALL diffuse_vertical_implicit( &
+        & ics=i_startidx,             &
+        & ice=i_endidx,               &
+        & minlvl=1, maxlvl=nlev,      &
+        & a=za(:,:,jb),               &
+        & c=zc(:,:,jb),               &
+        & bb=zb(:,:,jb),              &
+        & rhs=zrhs(:,:,jb),           &
+        & rdtime=rdtime,              &
+        & var=vn(:,:,jb),             &
+        & tend=tot_tend(:,:,jb)       &
+        & )
+    ! @end
+    ! @icon mo_vdf.f90:1564-1564
+    END IF
+    ! @end
+    ! Edge Euler state uses the same update as the reconstructed wind (mo_vdf.f90:1575).
+    ! @icon mo_vdf.f90:1575-1575
+    new_vn = vn + tot_tend * dtime
+    ! @end
+  END SUBROUTINE oracle_hor_wind
+
+  SUBROUTINE oracle_shear(ncol, nlev, gradient, shear, div_of_stress) BIND(C, name='oracle_shear')
+    INTEGER(c_int), VALUE :: ncol, nlev
+    REAL(c_double), INTENT(IN), TARGET :: gradient(ncol,nlev,1,3,3)
+    REAL(c_double), INTENT(OUT) :: shear(ncol,nlev,1), div_of_stress(ncol,nlev,1)
+    TYPE :: t_component
+      REAL(wp), POINTER :: ptr(:,:,:)
+    END TYPE t_component
+    TYPE(t_component) :: vel_grad_e(3,3)
+    REAL(wp) :: D_12, D_13, D_23
+    INTEGER :: i, j, jb, jk, je, i_startidx, i_endidx
+    jb = 1; i_startidx = 1; i_endidx = ncol
+    DO j = 1, 3
+      DO i = 1, 3
+        vel_grad_e(i,j)%ptr => gradient(:,:,:,i,j)
+      END DO
+    END DO
+    ! @icon mo_vdf_atmo.f90:1451-1452
+    DO jk = 1, nlev
+      DO je = i_startidx, i_endidx
+    ! @end
+    ! @icon mo_vdf_atmo.f90:1459-1475
+    D_12       = vel_grad_e(1,2)%ptr(je,jk,jb) + vel_grad_e(2,1)%ptr(je,jk,jb)
+    D_13       = vel_grad_e(1,3)%ptr(je,jk,jb) + vel_grad_e(3,1)%ptr(je,jk,jb)
+    D_23       = vel_grad_e(2,3)%ptr(je,jk,jb) + vel_grad_e(3,2)%ptr(je,jk,jb)
+    shear(je,jk,jb) = 4._wp * (  vel_grad_e(1,1)%ptr(je,jk,jb)**2._wp  &
+        + vel_grad_e(2,2)%ptr(je,jk,jb)**2._wp  &
+        + vel_grad_e(3,3)%ptr(je,jk,jb)**2._wp) &
+        + 2._wp * ( D_12**2._wp + D_13**2._wp + D_23**2._wp)
+    div_of_stress(je,jk,jb) =   vel_grad_e(1,1)%ptr(je,jk,jb) &
+        + vel_grad_e(2,2)%ptr(je,jk,jb) &
+        + vel_grad_e(3,3)%ptr(je,jk,jb)
+    ENDDO
+    ENDDO
+    ! @end
+  END SUBROUTINE oracle_shear
+
+  SUBROUTINE oracle_viscosity_diagnostics(ncol, nlev, use_const, km_const, rturb_prandtl, km_ic, kh_ic, &
+       km_sfc, kh_sfc, km, kh) BIND(C, name='oracle_viscosity_diagnostics')
+    INTEGER(c_int), VALUE :: ncol, nlev, use_const
+    REAL(c_double), VALUE :: km_const, rturb_prandtl
+    REAL(c_double), INTENT(IN) :: km_ic(ncol,nlev+1,1), kh_ic(ncol,nlev+1,1), km_sfc(ncol,1), kh_sfc(ncol,1)
+    REAL(c_double), INTENT(OUT) :: km(ncol,nlev,1), kh(ncol,nlev,1)
+    INTEGER :: jc, jk, jb, nlevm1
+    LOGICAL :: use_km_const
+    CALL setup(ncol, nlev)
+    jb = 1; use_km_const = use_const /= 0
+    ! @icon mo_vdf.f90:498-498
+    nlevm1 = nlev - 1
+    ! @end
+    ! @icon mo_vdf.f90:540-562
+    DO jk = 1, nlevm1
+      DO jc = domain%i_startidx_c(jb), domain%i_endidx_c(jb)
+        km(jc,jk,jb) = km_ic(jc,jk+1,jb)
+        kh(jc,jk,jb) = kh_ic(jc,jk+1,jb)
+      END DO
+    END DO
+    IF (use_km_const) THEN
+      DO jc = domain%i_startidx_c(jb), domain%i_endidx_c(jb)
+        km(jc,nlev,jb) = km_const
+        kh(jc,nlev,jb) = km_const * rturb_prandtl
+      END DO
+    ELSE
+      DO jc = domain%i_startidx_c(jb), domain%i_endidx_c(jb)
+        km(jc,nlev,jb) = km_sfc(jc,jb)
+        kh(jc,nlev,jb) = kh_sfc(jc,jb)
+      END DO
+    END IF
+    ! @end
+  END SUBROUTINE oracle_viscosity_diagnostics
+
+  SUBROUTINE oracle_column_energy_diagnostics(ncol, nlev, dtime, rho, dz, ghf, pxrm1, pxsm1, pxgm1, &
+       state_ta, state_qv, state_qc, state_qi, new_state_ta, new_state_qv, new_state_qc, new_state_qi, &
+       dissip_ke, ctgzvi, dissip_ke_vi, int_energy_vi_tend) BIND(C, name='oracle_column_energy_diagnostics')
+    INTEGER(c_int), VALUE :: ncol, nlev
+    REAL(c_double), VALUE :: dtime
+    REAL(c_double), INTENT(IN) :: rho(ncol,nlev,1), dz(ncol,nlev,1), ghf(ncol,nlev,1), &
+         pxrm1(ncol,nlev,1), pxsm1(ncol,nlev,1), pxgm1(ncol,nlev,1), &
+         state_ta(ncol,nlev,1), state_qv(ncol,nlev,1), state_qc(ncol,nlev,1), state_qi(ncol,nlev,1), &
+         new_state_ta(ncol,nlev,1), new_state_qv(ncol,nlev,1), new_state_qc(ncol,nlev,1), new_state_qi(ncol,nlev,1), &
+         dissip_ke(ncol,nlev,1)
+        REAL(c_double), INTENT(OUT) :: ctgzvi(ncol,1), dissip_ke_vi(ncol,1), int_energy_vi_tend(ncol,1)
+    REAL(wp) :: ctgz(ncol,nlev,1), int_energy_vi(ncol,1), int_energy_vi_old(ncol,1)
+    TYPE(t_domain), POINTER :: dp
+    INTEGER :: jb, jc, jk
+    CALL setup(ncol, nlev)
+    dp => domain; jb = 1
+    ! @icon mo_vdf_atmo.f90:562-582
+    CALL compute_static_energy( &
+        & dp, &
+        & cpd, new_state_ta(:,:,:), ghf(:,:,:), &
+        & ctgz(:,:,:) &
+        & )
+    CALL compute_internal_energy_vi( &
+        & dp, &
+        & rho(:,:,:), dz(:,:,:), pxrm1(:,:,:), pxsm1(:,:,:), pxgm1(:,:,:), &
+        & state_ta(:,:,:), state_qv(:,:,:), state_qc(:,:,:), state_qi(:,:,:), &
+        & int_energy_vi_old(:,:) &
+        & )
+    CALL compute_internal_energy_vi( &
+        & dp, &
+        & rho(:,:,:), dz(:,:,:), pxrm1(:,:,:), pxsm1(:,:,:), pxgm1(:,:,:), &
+        & new_state_ta(:,:,:), new_state_qv(:,:,:), new_state_qc(:,:,:), new_state_qi(:,:,:), &
+        & int_energy_vi(:,:) &
+        & )
+    ! @end
+    ! @icon mo_vdf_atmo.f90:585-587
+    ctgzvi = 0._wp
+    dissip_ke_vi = 0._wp
+    int_energy_vi_tend = 0._wp
+    ! @end
+    ! @icon mo_vdf_atmo.f90:594-607
+    DO jk = 1,domain%nlev
+      DO jc = domain%i_startidx_c(jb),domain%i_endidx_c(jb)
+        ctgzvi(jc,jb) = ctgzvi(jc,jb) + ctgz(jc,jk,jb) * rho(jc,jk,jb) * dz(jc,jk,jb)
+        dissip_ke_vi(jc,jb) = dissip_ke_vi(jc,jb) + dissip_ke(jc,jk,jb)
+        int_energy_vi_tend(jc,jb) = (int_energy_vi(jc,jb) - int_energy_vi_old(jc,jb)) / dtime
+      END DO
+    END DO
+    ! @end
+  END SUBROUTINE oracle_column_energy_diagnostics
+
+
+  SUBROUTINE oracle_column_diagnostics(ncol, nlev, use_const, km_const, rturb_prandtl, use_louis_in, &
+       use_land_in, use_ice_in, louis_constant_b, km_min, zf, zh, ptm1, vt, pres, rho, &
+       wgtfac_c, wgtfacq_c, wgtfacq1_c, inv_dzh, shear, mix_len_sq, louis_factor, fract_land, fract_ice, &
+       ghf, ctgz, theta, rho_ic, bruvais, mech_prod, km_ic, kh_ic, km_c) BIND(C, name='oracle_column_diagnostics')
+    INTEGER(c_int), VALUE :: ncol, nlev, use_const, use_louis_in, use_land_in, use_ice_in
+    REAL(c_double), VALUE :: km_const, rturb_prandtl, louis_constant_b, km_min
+    REAL(c_double), INTENT(IN) :: zf(ncol,nlev,1), zh(ncol,nlev+1,1), ptm1(ncol,nlev,1), rho(ncol,nlev,1), &
+         wgtfac_c(ncol,nlev+1,1), wgtfacq_c(ncol,3,1), wgtfacq1_c(ncol,3,1), inv_dzh(ncol,nlev+1,1), &
+         shear(ncol,nlev,1), mix_len_sq(ncol,nlev+1,1), louis_factor(ncol,1), fract_land(ncol,1), fract_ice(ncol,1)
+        REAL(c_double), INTENT(IN), TARGET :: vt(ncol,nlev,1), pres(ncol,nlev,1)
+    REAL(c_double), INTENT(OUT), TARGET :: ghf(ncol,nlev,1), ctgz(ncol,nlev,1), theta(ncol,nlev,1), &
+         rho_ic(ncol,nlev+1,1), bruvais(ncol,nlev+1,1), mech_prod(ncol,nlev+1,1), km_ic(ncol,nlev+1,1), &
+         kh_ic(ncol,nlev+1,1), km_c(ncol,nlev,1)
+        TYPE(t_domain), POINTER :: dp
+    TYPE(t_patch), POINTER :: pp
+    TYPE(t_nh_metrics) :: p_nh_metrics
+    REAL(wp), POINTER :: ptvm1(:,:,:), papm1(:,:,:), theta_v(:,:,:), kip(:,:,:), khp(:,:,:), kcp(:,:,:), shear_ic(:,:,:)
+    LOGICAL :: use_km_const, use_louis, use_louis_land, use_louis_ice
+    INTEGER :: jb, jk, jc, i_startidx, i_endidx, rl_start, rl_end, min_rlcell_int, grf_bdywidth_c
+    CALL setup(ncol, nlev)
+    dp => domain; pp => patch
+    ptvm1 => vt; papm1 => pres; theta_v => theta
+    kip => km_ic; khp => kh_ic; kcp => km_c; shear_ic => mech_prod
+    use_km_const = use_const /= 0
+    use_louis = use_louis_in /= 0; use_louis_land = use_land_in /= 0; use_louis_ice = use_ice_in /= 0
+    p_nh_metrics%wgtfac_c = wgtfac_c; p_nh_metrics%wgtfacq_c = wgtfacq_c; p_nh_metrics%wgtfacq1_c = wgtfacq1_c
+    p_nh_metrics%inv_ddqz_z_half = inv_dzh
+    jb = 1; i_startidx = 1; i_endidx = ncol
+    rl_start = 1; rl_end = 1; min_rlcell_int = 3; grf_bdywidth_c = 1
+    bruvais = 0._wp
+    mech_prod = 0._wp
+    ! @icon mo_vdf_atmo.f90:341-359
+    CALL compute_geopotential_height_above_ground(dp, zf, zh, ghf)
+    CALL compute_static_energy(dp, cpd, ptm1, ghf, ctgz)
+    CALL get_virtual_potential_temperature(pp, ptvm1, papm1, theta_v, &
+                                           rl_start, rl_end)
+        CALL vert_intp_full2half_cell_3d(pp, p_nh_metrics, rho, rho_ic, &
+                                     2, min_rlcell_int-2, lacc=.TRUE.)
+        CALL brunt_vaisala_freq(pp, p_nh_metrics, domain%nproma, theta_v, bruvais, &
+                            opt_rlstart=3, lacc=.TRUE.)
+    ! @end
+    ! mo_vdf_atmo.f90:429-430 calls this loop. Shear supplied after horizontal averaging.
+    ! @icon mo_vdf_atmo.f90:1624-1644
+    DO jk = 2, nlev
+      DO jc = i_startidx, i_endidx
+        shear_ic(jc,jk,jb) = &
+                p_nh_metrics%wgtfac_c(jc,jk,jb) &
+                * shear(jc,jk,jb) &
+              + ( 1._wp - p_nh_metrics%wgtfac_c(jc,jk,jb) ) &
+                * shear(jc,jk-1,jb)
+      END DO
+    END DO
+    ! @end
+    ! @icon mo_vdf_atmo.f90:439-442
+    km_c = 0._wp
+    kh_ic = 0._wp
+    km_ic = 0._wp
+    ! @end
+    ! @icon mo_vdf_atmo.f90:445-454
+    IF (.NOT. use_km_const) THEN
+      CALL Smagorinsky_model(domain, mech_prod, bruvais, rho_ic, &
+                             mix_len_sq, rturb_prandtl, use_louis, use_louis_land, use_louis_ice, &
+                             louis_constant_b, louis_factor, fract_land, fract_ice, &
+                             kip, khp)
+    ELSE
+      CALL Assign_constant_eddy_viscosity(domain, rho_ic, km_const, &
+                                          rturb_prandtl, &
+                                          km_ic, kh_ic)
+    END IF
+    ! @end
+    ! @icon mo_vdf_atmo.f90:462-463
+    CALL interpolate_eddy_viscosity2cell(kip, km_min, pp, grf_bdywidth_c, &
+                                         min_rlcell_int-1, kcp)
+    ! @end
+  END SUBROUTINE oracle_column_diagnostics
+
+  SUBROUTINE oracle_column_step(ncol, nlev, solver_type, energy_type, use_scale, with_co2, scale_flux, &
+       dtime, dissipation_factor, mair, cvair, inv_dzh, inv_dzf, kh_ic, km_c, ghf, evapotrans, &
+       co2flx, shfl, ufts, ufvs, q_snocpymlt, qr, qs, qg, tracer, state_ta, rho_ic, div_c, w, &
+       rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference, inv_dual_edge_length, flux_dn_e, edge_tend, &
+       vn, state_u, state_v, v_reconstruction, horizontal_tend, trac_tend, new_tracer, tend_ta, &
+       new_state_ta, vn_tend, new_vn, w_tend, new_w, tend_u, new_state_u, tend_v, new_state_v, &
+       heating, dissip_ke) BIND(C, name='oracle_column_step')
+    INTEGER(c_int), VALUE :: ncol, nlev, solver_type, energy_type, use_scale, with_co2
+    REAL(c_double), VALUE :: scale_flux, dtime, dissipation_factor
+    REAL(c_double), INTENT(IN) :: mair(ncol,nlev), cvair(ncol,nlev), inv_dzh(ncol,nlev+1), inv_dzf(ncol,nlev), &
+         kh_ic(ncol,nlev+1), km_c(ncol,nlev), ghf(ncol,nlev), evapotrans(ncol), co2flx(ncol), shfl(ncol), &
+         ufts(ncol), ufvs(ncol), q_snocpymlt(ncol), qr(ncol,nlev), qs(ncol,nlev), qg(ncol,nlev), &
+         tracer(ncol,nlev,4), state_ta(ncol,nlev), rho_ic(ncol,nlev+1), div_c(ncol,nlev), w(ncol,nlev+1), &
+         rho_e(ncol,nlev), inv_dzf_e(ncol,nlev), inv_dzh_e(ncol,nlev+1), km_ie(ncol,nlev+1), &
+         w_difference(ncol,nlev+1), inv_dual_edge_length(ncol), flux_dn_e(ncol), edge_tend(ncol,nlev), &
+         vn(ncol,nlev), state_u(ncol,nlev), state_v(ncol,nlev), v_reconstruction(ncol,nlev), horizontal_tend(ncol,nlev+1)
+        REAL(c_double), INTENT(OUT) :: trac_tend(ncol,nlev,4), new_tracer(ncol,nlev,4), tend_ta(ncol,nlev), &
+         new_state_ta(ncol,nlev), vn_tend(ncol,nlev), new_vn(ncol,nlev), w_tend(ncol,nlev+1), new_w(ncol,nlev+1), &
+         tend_u(ncol,nlev), new_state_u(ncol,nlev), tend_v(ncol,nlev), new_state_v(ncol,nlev), &
+         heating(ncol,nlev), dissip_ke(ncol,nlev)
+        REAL(wp) :: sfc_flx(ncol)
+    INTEGER :: itrac, no_of_tracers, jc, jk, jb, i_startidx_c(1), i_endidx_c(1)
+    jb = 1; i_startidx_c = 1; i_endidx_c = ncol
+    trac_tend = 0._wp; new_tracer = 0._wp
+    ! mo_vdf.f90:240-242 calls the tracer sequence below.
+    ! @icon mo_vdf.f90:707-733
+    no_of_tracers = 3
+    IF (with_co2 /= 0) no_of_tracers = 4
+    DO itrac = 1, no_of_tracers
+      SELECT CASE(itrac)
+      CASE (1)
+        sfc_flx = evapotrans
+      CASE (2)
+        sfc_flx = 0._wp
+      CASE (3)
+        sfc_flx = 0._wp
+      CASE (4)
+        sfc_flx = co2flx
+      END SELECT
+    ! @end
+      ! The existing O3 tracer entry implements mo_vdf.f90:736-795,880-888.
+      CALL oracle_vdiff_tracer(ncol, nlev, solver_type, MERGE(1, 0, itrac == 4), dtime, mair, inv_dzh, kh_ic, &
+                               sfc_flx, tracer(:,:,itrac), trac_tend(:,:,itrac), new_tracer(:,:,itrac))
+    END DO ! mo_vdf.f90:895
+    ! @icon mo_vdf.f90:251-253
+    CALL oracle_vdiff_temperature(ncol, nlev, solver_type, energy_type, use_scale, scale_flux, dtime, &
+         mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, qr, qs, qg, tracer(:,:,1), tracer(:,:,2), tracer(:,:,3), &
+         new_tracer(:,:,1), new_tracer(:,:,2), new_tracer(:,:,3), state_ta, tend_ta, new_state_ta)
+    ! @end
+    ! @icon mo_vdf.f90:258-260
+    CALL oracle_hor_wind(ncol, nlev, solver_type, dtime, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference, &
+                         inv_dual_edge_length, flux_dn_e, edge_tend, vn, vn_tend, new_vn)
+    ! @end
+    ! The fixture's reconstruction takes the edge tendency as u and supplies v.
+    tend_u = vn_tend; tend_v = v_reconstruction
+    ! @icon mo_vdf.f90:1573-1578
+    DO jk = 1, nlev
+      DO jc = i_startidx_c(jb), i_endidx_c(jb)
+        new_state_u(jc,jk) = state_u(jc,jk) + tend_u(jc,jk) * dtime
+        new_state_v(jc,jk) = state_v(jc,jk) + tend_v(jc,jk) * dtime
+      END DO
+    END DO
+    ! @end
+    ! @icon mo_vdf.f90:265-266
+    CALL oracle_vert_wind(ncol, nlev, dtime, rho_ic, inv_dzh, inv_dzf, km_c, div_c, w, horizontal_tend, w_tend, new_w)
+    ! @end
+    ! @icon mo_vdf.f90:271-272
+    CALL oracle_energy_tendencies(ncol, nlev, dtime, dissipation_factor, mair, cvair, q_snocpymlt, &
+         state_u, new_state_u, state_v, new_state_v, state_ta, heating, dissip_ke, tend_ta, new_state_ta)
+    ! @end
+  END SUBROUTINE oracle_column_step
 
 END MODULE icon_tmx_oracle

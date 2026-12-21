@@ -7,7 +7,7 @@
 #SBATCH --job-name=icon_tmx_oracle
 #SBATCH --output=/burg/glab/users/pg2328/_icon_oracle_build/logs/tmx-oracle-%j.out
 #
-# Build + run the compiled ICON AES TMX oracle, stage 1 (column routines; ForTress,
+# Build + run the compiled ICON AES TMX oracle (column routines; ForTress,
 # CLAUDE.md RULE 6; .physics-validator/icon_oracle/aes_tmx/RULES.md).
 #   sbatch --export=ALL,EXPECT_SHA=$(git -C <worktree> rev-parse HEAD) build_run_tmx_oracle.sbatch
 # Builds (gfortran 10.2, -O0 -ffp-contract=off):
@@ -37,7 +37,7 @@ export LD_LIBRARY_PATH=$GCC/lib64:${LD_LIBRARY_PATH:-}
 CMAKE=/burg/opt/anaconda3-2020.11/anaconda3/bin/cmake
 FLAGS_ORACLE="-O0 -ffp-contract=off"
 FLAGS_R8="-O0 -ffp-contract=off -fdefault-real-8"
-OUT=$B/out/tmx_${SLURM_JOB_ID:-manual}
+OUT=${OUT:-$B/out/tmx_${SLURM_JOB_ID:-manual}}
 
 if [ -z "${DEV:-}" ]; then   # DEV=1: development build of the working tree, never banked
   [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
@@ -57,6 +57,7 @@ fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
 echo "node $(hostname)  wt ${EXPECT_SHA:-DEV}  icon $ICON_SHA  $($FC --version | head -1)"
 
 $PY "$PV/extract.py" "$ICON/src" "$OUT/extract" | tee "$OUT/extract_manifest.txt"
+$PY "$PV/check_transcription.py" "$ICON/src/atm_phy_aes/tmx" | tee "$OUT/transcription.log"
 
 SRCS="shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90
 physics_granules/common/mo_granules_phys.f90 shared/mo_physical_constants.f90
@@ -104,10 +105,14 @@ build cov "$FLAGS_ORACLE --coverage"
 for n in oracle r8 cov; do
   $PY "$PV/run_oracle.py" fixtures "$OUT/build/tmx_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n exit $?"
   cat "$OUT/fix_$n.log"
+  $PY "$PV/run_oracle.py" fixtures-stage2 "$OUT/build/tmx_$n/liboracle.so" "$OUT/stage2_$n" 2>&1 | tee "$OUT/stage2_$n.log" || fail "stage 2 fixtures $n"
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "compare oracle vs r8"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
-(cd "$OUT/build/tmx_cov/obj" && for f in mo_tmx_smagorinsky mo_tmx_numerics tmx_vdf_atmo_x tmx_vert_interp_les_x mo_math_utilities; do
+for n in r8 cov; do
+  $PY "$PV/run_oracle.py" compare "$OUT/stage2_oracle" "$OUT/stage2_$n" 2>&1 | tee "$OUT/compare_stage2_$n.log" || fail "stage 2 oracle vs $n"
+done
+(cd "$OUT/build/tmx_cov/obj" && for f in mo_tmx_smagorinsky mo_tmx_numerics tmx_vdf_atmo_x tmx_vert_interp_les_x mo_math_utilities oracle_wrapper; do
    $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || true; done; cp -f ./*.gcov "$OUT/" 2>/dev/null || true)
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

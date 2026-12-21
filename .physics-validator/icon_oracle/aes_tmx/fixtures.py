@@ -118,3 +118,39 @@ CASES = [
     ("nan_signed_zero", dict(seed=9, nan_zero=True), {}),
     ("nan_signed_zero_classic", dict(seed=10, nan_zero=True), dict(use_louis=0)),
 ]
+
+
+def stage2_inputs(fx, seed):
+    """Append wind and diagnostic inputs without changing the existing draws."""
+    rng = np.random.default_rng(seed)
+    n, k = fx["ncol"], fx["nlev"]
+    w = rng.normal(0.0, 0.2, (n, k + 1))
+    w[:, (0, -1)] = 0.0
+    # Both the zero and nonzero optional horizontal forcing paths, on existing cases.
+    horizontal_w = rng.normal(0.0, 2e-6, (n, k + 1)) if seed else np.zeros_like(w)
+    return dict(fx, gradient=rng.normal(0.0, 0.004, (n, k, 3, 3)), w=w, horizontal_w=horizontal_w,
+                div_c=rng.normal(0.0, 0.003, (n, k)), inv_dzf=1.0 / fx["dz"],
+                rho_e=fx["rho"], km_ie=rng.uniform(0.05, 1.5, (n, k + 1)),
+                w_difference=rng.normal(0.0, 0.1, (n, k + 1)),
+                inv_dual_edge_length=rng.uniform(1e-5, 1e-3, n),
+                flux_dn_e=rng.uniform(-0.1, 0.1, n), tot_tend=rng.normal(0.0, 2e-6, (n, k)),
+                v_reconstruction=rng.normal(0.0, 2e-6, (n, k)),
+                km_sfc=rng.uniform(0.05, 1.0, n), kh_sfc=rng.uniform(0.05, 1.0, n),
+                with_co2=bool(seed % 2), with_horizontal_w=bool(seed),
+                co2=fx["qv"] * 0.025, co2flx=fx["evapotrans"] * 0.025)
+
+
+STAGE2_OUTPUTS = {
+    "P1": ("w_tend", "w_new"),
+    "P2": ("vn_tend", "vn_new"),
+    "P3": ("shear", "div_of_stress"),
+    "P4": ("km", "kh"),
+    "P5": ("ctgzvi", "dissip_ke_vi", "int_energy_vi_tend"),
+    "P6": ("ghf", "ctgz", "theta_v", "rho_ic", "bruvais", "mech_prod", "km_ic", "kh_ic", "km_c"),
+    "P7": (
+        "step_qv_tend", "step_qv_new", "step_qc_tend", "step_qc_new", "step_qi_tend", "step_qi_new",
+        "step_temp_tend", "step_temp_new", "step_vn_tend", "step_vn_new", "step_w_tend", "step_w_new",
+        "step_u_tend", "step_u_new", "step_v_tend", "step_v_new", "step_heating", "step_dissip_ke",
+    ),
+}
+STAGE2_CO2_OUTPUTS = ("step_co2_tend", "step_co2_new")

@@ -10,6 +10,9 @@
 --swap-site  control: ONE hard MIN/MAX call site (SITES) with its operands swapped; the
            nan_* cases must then differ for every site whose order any input can see
            (votes V27, round 4)
+--stage2     compare a P1-P7 oracle fixture directory
+--routine    report P1, P2, ..., P7 individually (Stage 2)
+--mutate-stage2  plant a fault in the selected routine and run the ordinary hard gate
 Prints one line per (case, array): BITWISE or the max abs / rel difference.  Where the
 oracle has NaN, BITWISE means NaN at the same positions (payloads are not compared) and
 every other element bitwise.
@@ -17,19 +20,22 @@ every other element bitwise.
 import argparse
 import ctypes
 import ctypes.util
+import inspect
 import json
 import os
 import pathlib
-import inspect
 import platform
 import subprocess
+import sys
 import textwrap
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-
 from legoesm.atmosphere.physics.turbulence import icon_tmx as tmx
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from fixtures import STAGE2_CO2_OUTPUTS, STAGE2_OUTPUTS  # noqa: E402
 
 
 def glibc_pow():
@@ -115,6 +121,77 @@ def run_port(fx, cfg):
     return out
 
 
+def run_port_stage2(fx, cfg):
+    """Exercise the vertical chain with the horizontal and surface inputs in the fixture."""
+    args = {name: jnp.asarray(value) for name, value in fx.items()}
+    dt = float(fx["dtime"])
+
+    def get(*names):
+        return tuple(args[name] for name in names)
+
+    def named(routine, outputs):
+        return dict(zip(STAGE2_OUTPUTS[routine], outputs, strict=True))
+
+    out = named("P3", tmx.compute_shear(args["gradient"]))
+    diags = tmx.compute_column_diagnostics(cfg, *get(
+        "zf", "zh", "temp", "temp_virt", "pres", "rho", "wgtfac_c", "wgtfacq_c", "wgtfacq1_c",
+        "inv_dz_ic", "shear_c", "div_c", "mix_len_sq", "louis_factor", "fract_land", "fract_ice"))
+    out.update({name: diags[name] for name in STAGE2_OUTPUTS["P6"]})
+    out.update(named("P4", tmx.update_viscosity_diagnostics(
+        cfg, diags["km_ic"], diags["kh_ic"], *get("km_sfc", "kh_sfc"))))
+    horizontal_w = args["horizontal_w"] if fx["with_horizontal_w"] else None
+    w_result = tmx.vdiff_vert_wind(
+        dt, diags["rho_ic"], *get("inv_dz_ic", "inv_dzf"), diags["km_c"], *get("div_c", "w"),
+        horizontal_w)
+    out.update(named("P1", w_result))
+    out.update(named("P2", tmx.vdiff_hor_wind(cfg.solver_type, dt, *get(
+        "rho_e", "inv_dzf", "inv_dz_ic", "km_ie", "w_difference", "inv_dual_edge_length",
+        "flux_dn_e", "tot_tend", "u"))))
+
+    def reconstruct_uv(tend):
+        return tend, args["v_reconstruction"]
+
+    step = tmx.tmx_column_step(
+        cfg, dt, **{name: args[name] for name in (
+            "mair", "cvair", "inv_dzf", "evapotrans", "shfl", "ufts", "ufvs", "q_snocpymlt",
+            "qr", "qs", "qg", "qv", "qc", "qi", "temp", "div_c", "w", "rho_e", "km_ie",
+            "w_difference", "inv_dual_edge_length", "flux_dn_e", "tot_tend", "u", "v")},
+        inv_dzh=args["inv_dz_ic"], inv_dzf_e=args["inv_dzf"], inv_dzh_e=args["inv_dz_ic"],
+        kh_ic=diags["kh_ic"], km_c=diags["km_c"], ghf=diags["ghf"], rho_ic=diags["rho_ic"],
+        vn=args["u"], reconstruct_uv=reconstruct_uv, horizontal_tend=horizontal_w,
+        co2=get("co2", "co2flx") if fx["with_co2"] else None)
+    for name, pair in step.items():
+        if name in ("heating", "dissip_ke"):
+            out[f"step_{name}"] = pair
+        else:
+            out[f"step_{name}_tend"], out[f"step_{name}_new"] = pair
+    out.update(named("P5", tmx.update_column_energy_diagnostics(
+        dt, *get("rho", "dz"), diags["ghf"], *get("qr", "qs", "qg", "temp", "qv", "qc", "qi"),
+        step["temp"][1], step["qv"][1], step["qc"][1], step["qi"][1], step["dissip_ke"])))
+    return out
+
+
+# Each control changes one site's physics or call wiring. --mutate-stage2 uses the
+# ordinary hard gate, so observing a mismatch still returns a failing status.
+STAGE2_MUTANTS = {
+    "P1": ("vdiff_vert_wind", "b = b.at[:, 0].add(", "b = b.at[:, 0].subtract("),
+    "P2": ("vdiff_hor_wind", " - flux_dn_e[:, None]", " + flux_dn_e[:, None]"),
+    "P3": ("compute_shear", "+ _SHEAR_OFF_DIAGONAL", "- _SHEAR_OFF_DIAGONAL"),
+    "P4": ("update_viscosity_diagnostics", "km_ic[:, 1:-1]", "km_ic[:, :-2]"),
+    "P5": ("update_column_energy_diagnostics",
+           "ctgz[:, k] * rho[:, k] * dz[:, k]", "ctgz[:, k] * rho[:, k]"),
+    "P6": ("compute_column_diagnostics", "brunt_vaisala(theta_v,", "brunt_vaisala(temp,"),
+    "P7": ("tmx_column_step", "qv_result[1], qc_result[1], qi_result[1], temp",
+           "qv, qc_result[1], qi_result[1], temp"),
+}
+
+
+def replace_site(fn, old, new):
+    src = textwrap.dedent(inspect.getsource(getattr(tmx, fn)))
+    assert src.count(old) == 1, (fn, old)
+    exec(compile(src.replace(old, new), f"<control {fn}>", "exec"), vars(tmx))
+
+
 # hard MIN/MAX call sites: (port function, exact call text, the same call with operands swapped)
 SITES = {
     "classic_max0": ("stability_term_classic", "fmax(x, 0.0)", "fmax(0.0, x)"),
@@ -129,12 +206,10 @@ SITES = {
 def swap_site(name):
     """Redefine the one port function holding site ``name`` with that call's operands swapped."""
     fn, old, new = SITES[name]
-    src = textwrap.dedent(inspect.getsource(getattr(tmx, fn)))
-    assert src.count(old) == 1, (name, src)
     ns = vars(tmx)
     ns["_swap_fmin"] = lambda x, y: tmx.fmin(y, x)
     ns["_swap_max"] = lambda sw, x, y: tmx._max(sw, y, x)
-    exec(compile(src.replace(old, new), f"<swap {name}>", "exec"), ns)
+    replace_site(fn, old, new)
 
 
 def column_gap(o, p, require_finite):
@@ -159,8 +234,19 @@ def main():
     ap.add_argument("--mutant", action="store_true")
     ap.add_argument("--swap-site", choices=sorted(SITES))
     ap.add_argument("--gap-json")
+    ap.add_argument("--stage2", action="store_true", help="compare the P1-P7 fixture suite")
+    ap.add_argument("--routine", choices=STAGE2_OUTPUTS, help="report one stage 2 routine")
+    ap.add_argument("--mutate-stage2", choices=STAGE2_MUTANTS, help="plant one stage 2 fault")
     a = ap.parse_args()
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
+    stage2 = a.stage2 or a.routine or a.mutate_stage2
+    if a.mutate_stage2:
+        if a.widths != "hard" or a.mutant or a.swap_site:
+            ap.error("--mutate-stage2 requires the hard comparison without stage 1 controls")
+        if a.routine and a.routine != a.mutate_stage2:
+            ap.error("--routine and --mutate-stage2 must select the same routine")
+        a.routine = a.mutate_stage2
+        replace_site(*STAGE2_MUTANTS[a.mutate_stage2])
     if a.libm:
         tmx._pow = glibc_pow()
     if a.mutant:
@@ -172,20 +258,28 @@ def main():
     sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
                          cwd=pathlib.Path(__file__).parent).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
-          f"libm={a.libm} widths={a.widths} mutant={a.mutant} node {platform.node()}")
+          f"libm={a.libm} widths={a.widths} mutant={a.mutant or a.mutate_stage2} "
+          f"node {platform.node()}")
     n_bad, n_tot, gaps, n_schema = 0, 0, {}, 0
     skip = ("probe_",) if a.widths == "hard" else ("probe_", "nan_")     # nan_* cases: hard limit only
     for f in sorted(p for p in pathlib.Path(a.fixdir).glob("*.npz") if not p.name.startswith(skip)):
         z = np.load(f)
         fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
         st = {k[4:]: z[k] for k in z.files if k.startswith("set_")}
-        port = run_port(fx, config(st, a.widths))
+        runner = run_port_stage2 if stage2 else run_port
+        port = runner(fx, config(st, a.widths))
         gaps[f.stem] = {}
         banked = {k[4:] for k in z.files if k.startswith("out_")}
         if banked != set(port):
             print(f"{f.stem}: KEYS banked-only {sorted(banked - set(port))} port-only {sorted(set(port) - banked)}")
             n_schema += 1
-        for k in sorted(banked & set(port)):
+        selected = banked & set(port)
+        if a.routine:
+            names = STAGE2_OUTPUTS[a.routine]
+            if a.routine == "P7" and fx["with_co2"]:
+                names += STAGE2_CO2_OUTPUTS
+            selected &= set(names)
+        for k in sorted(selected):
             o, p = z[f"out_{k}"], np.asarray(port[k])
             n_tot += 1
             if o.shape != p.shape or o.dtype != p.dtype:

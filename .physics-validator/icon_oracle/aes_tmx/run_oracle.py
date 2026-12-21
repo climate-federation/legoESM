@@ -1,13 +1,13 @@
 """Run the compiled ICON AES TMX oracle on the fixtures, or compare two banked runs.
 
     python run_oracle.py fixtures <liboracle.so> <outdir>
+    python run_oracle.py fixtures-stage2 <liboracle.so> <outdir>
     python run_oracle.py compare <dirA> <dirB>       # bitwise, every array of every case
 
 Each case writes <outdir>/<case>.npz holding the fixture inputs (``in_*``), the
 scheme settings (``set_*``) and every oracle output (``out_*``).
 """
 import ctypes
-import json
 import pathlib
 import sys
 
@@ -114,7 +114,82 @@ def run_case(lib, fx, st):
     return out
 
 
-def fixtures_mode(lib_path, outdir):
+def run_stage2(lib, fx, st):
+    n, k = fx["ncol"], fx["nlev"]
+    dims = (I(n), I(k))
+    dt = D(fx["dtime"])
+    rpr = D(1.0 / st["turb_prandtl"])
+    real = {name: F(v) for name, v in fx.items() if isinstance(v, np.ndarray)}
+    out = {}
+
+    def outputs(names, *shape):
+        for name in names:
+            out[name] = np.zeros(shape, order="F")
+        return tuple(ptr(out[name]) for name in names)
+
+    def ins(*names):
+        return tuple(ptr(real[name]) for name in names)
+
+    lib.oracle_shear(*dims, *ins("gradient"), *outputs(fixtures.STAGE2_OUTPUTS["P3"], n, k))
+    diag = fixtures.STAGE2_OUTPUTS["P6"]
+    for name in diag:
+        width = k + 1 if name in ("rho_ic", "bruvais", "mech_prod", "km_ic", "kh_ic") else k
+        outputs((name,), n, width)
+    lib.oracle_column_diagnostics(
+        *dims, I(st["use_km_const"]), D(st["km_const"]), rpr, I(st["use_louis"]),
+        I(st["use_louis_land"]), I(st["use_louis_ice"]), D(st["louis_constant_b"]), D(st["km_min"]),
+        *ins("zf", "zh", "temp", "temp_virt", "pres", "rho", "wgtfac_c", "wgtfacq_c", "wgtfacq1_c",
+             "inv_dz_ic", "shear_c", "mix_len_sq", "louis_factor", "fract_land", "fract_ice"),
+        *(ptr(out[name]) for name in diag))
+    lib.oracle_viscosity_diagnostics(*dims, I(st["use_km_const"]), D(st["km_const"]), rpr,
+                                     ptr(out["km_ic"]), ptr(out["kh_ic"]), *ins("km_sfc", "kh_sfc"),
+                                     *outputs(fixtures.STAGE2_OUTPUTS["P4"], n, k))
+    lib.oracle_vert_wind(
+        *dims, dt, ptr(out["rho_ic"]), *ins("inv_dz_ic", "inv_dzf"), ptr(out["km_c"]),
+        *ins("div_c", "w", "horizontal_w"), *outputs(fixtures.STAGE2_OUTPUTS["P1"], n, k + 1))
+    lib.oracle_hor_wind(
+        *dims, I(st["solver_type"]), dt, *ins("rho_e", "inv_dzf", "inv_dz_ic", "km_ie",
+        "w_difference", "inv_dual_edge_length", "flux_dn_e", "tot_tend", "u"),
+        *outputs(fixtures.STAGE2_OUTPUTS["P2"], n, k))
+    tracer = F(np.stack([fx[name] for name in ("qv", "qc", "qi", "co2")], axis=-1))
+    trac_tend, new_tracer = (np.zeros((n, k, 4), order="F") for _ in range(2))
+    step = fixtures.STAGE2_OUTPUTS["P7"]
+    for name in step[6:]:
+        outputs((name,), n, k + int(name.startswith("step_w_")))
+    lib.oracle_column_step(
+        *dims, I(st["solver_type"]), I(st["energy_type"]), I(st["use_scale_turb_energy_flux"]),
+        I(fx["with_co2"]), D(st["scale_turb_energy_flux"]), dt, D(st["dissipation_factor"]),
+        *ins("mair", "cvair", "inv_dz_ic", "inv_dzf"), ptr(out["kh_ic"]), ptr(out["km_c"]),
+        ptr(out["ghf"]), *ins("evapotrans", "co2flx", "shfl", "ufts", "ufvs", "q_snocpymlt",
+                             "qr", "qs", "qg"), ptr(tracer), *ins("temp"), ptr(out["rho_ic"]),
+        *ins("div_c", "w", "rho_e", "inv_dzf", "inv_dz_ic", "km_ie", "w_difference",
+             "inv_dual_edge_length", "flux_dn_e", "tot_tend", "u", "u", "v", "v_reconstruction",
+             "horizontal_w"), ptr(trac_tend), ptr(new_tracer), *(ptr(out[name]) for name in step[6:]))
+    for i, name in enumerate(("qv", "qc", "qi", "co2") if fx["with_co2"] else ("qv", "qc", "qi")):
+        out[f"step_{name}_tend"] = trac_tend[:, :, i]
+        out[f"step_{name}_new"] = new_tracer[:, :, i]
+    lib.oracle_column_energy_diagnostics(
+        *dims, dt, *ins("rho", "dz"), ptr(out["ghf"]),
+        *ins("qr", "qs", "qg", "temp", "qv", "qc", "qi"),
+        ptr(out["step_temp_new"]), ptr(out["step_qv_new"]), ptr(out["step_qc_new"]),
+        ptr(out["step_qi_new"]), ptr(out["step_dissip_ke"]),
+        *outputs(fixtures.STAGE2_OUTPUTS["P5"], n))
+    return out
+
+
+def stage2_fixture(lib, fx, st, seed):
+    fx = fixtures.stage2_inputs(fx, seed)
+    n, k = fx["ncol"], fx["nlev"]
+    mix_len_sq, louis_factor = np.zeros((n, k + 1), order="F"), np.zeros(n)
+    lib.oracle_smag_init(
+        I(n), I(k), D(st["smag_constant"]), D(st["max_turb_scale"]), I(st["use_louis"]),
+        *(ptr(F(fx[nm])) for nm in ("dz_ic", "geopot_agl_ic", "area")),
+        ptr(mix_len_sq), ptr(louis_factor))
+    fx.update(mix_len_sq=mix_len_sq, louis_factor=louis_factor, shear_c=fx["mech_prod"][:, 1:])
+    return fx
+
+
+def fixtures_mode(lib_path, outdir, stage2=False):
     lib = ctypes.CDLL(str(lib_path))
     assert lib.oracle_wp_ok() == 1
     outdir = pathlib.Path(outdir)
@@ -122,15 +197,20 @@ def fixtures_mode(lib_path, outdir):
     for name, mk, over in fixtures.CASES:
         fx = fixtures.make(**mk)
         st = dict(fixtures.DEFAULT, **over)
-        out = run_case(lib, fx, st)
+        if stage2:
+            fx = stage2_fixture(lib, fx, st, mk["seed"])
+        out = run_stage2(lib, fx, st) if stage2 else run_case(lib, fx, st)
         bad = [k for k, v in out.items() if not np.all(np.isfinite(v))]
         if bad and not name.startswith("nan_"):      # V38: only the designed nan_* cases carry NaN
             raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; no fixture written")
-        arrs = {f"in_{k}": np.asarray(v) for k, v in fx.items()}
+        arrs = {f"in_{k}": np.asarray(v, order="C") for k, v in fx.items()}
         arrs.update({f"set_{k}": np.asarray(v) for k, v in st.items()})
         arrs.update({f"out_{k}": np.ascontiguousarray(v) for k, v in out.items()})
         np.savez_compressed(outdir / f"{name}.npz", **arrs)
         print(f"case {name}: {len(out)} outputs, non-finite: {bad}")
+    if stage2:
+        print(f"RESULT stage2 fixtures {len(fixtures.CASES)} cases written to {outdir}")
+        return
     v = np.array([np.nan, 1.0, -1.0, 0.0, -0.0, np.inf, -np.inf])
     a, b = (F(x.ravel()) for x in np.meshgrid(v, v, indexing="ij"))
     mx, mn = F(np.zeros(a.size)), F(np.zeros(a.size))
@@ -156,7 +236,7 @@ def compare_mode(a, b):
                 bad += 1
                 print(f"DIFF {fa.stem}/{k}: missing / shape / dtype")
                 continue
-            if not np.array_equal(np.atleast_1d(za[k]).view(np.uint8), np.atleast_1d(zb[k]).view(np.uint8)):
+            if za[k].tobytes() != zb[k].tobytes():
                 bad += 1
                 print(f"DIFF {fa.stem}/{k}")
     print(f"RESULT compare {'BITWISE' if bad == 0 else f'{bad} arrays differ'}")
@@ -166,6 +246,8 @@ def compare_mode(a, b):
 if __name__ == "__main__":
     if sys.argv[1] == "fixtures":
         fixtures_mode(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "fixtures-stage2":
+        fixtures_mode(sys.argv[2], sys.argv[3], stage2=True)
     elif sys.argv[1] == "compare":
         sys.exit(0 if compare_mode(sys.argv[2], sys.argv[3]) else 1)
     else:

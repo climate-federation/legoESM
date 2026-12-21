@@ -29,9 +29,17 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | T6 | `brunt_vaisala_freq` leaves levels 1, nlevp1 unwritten | oracle wrapper zero-initialises | port returns 0 there (pinned init in both, RULE 6 trap) |
 | T7 | ICON constants | mo_physical_constants / mo_granules_phys | `constants.g_icon`, `R_d_icon`, `p0ref_icon` (turbdiff block, byte-identical, V4); `cpd = constants.c_pd`; `cvd = cpd - rd`, `rd_o_cpd`, `rgrav` folded in Python (same IEEE ops as the PARAMETER folds; bitwise confirmed) |
 | T8 | `compute_internal_energy` | mo_aes_thermo `internal_energy(.., 1, 1)` | repo `icon_aes_graupel.internal_energy` (renamed public; no duplicate, RULE 4) |
+| T10 | `minlvl=2,maxlvl=nlev,lhalflvl=.TRUE.` and two diagonal boundary additions | mo_vdf.f90:1708-1764, w on interior half levels, nlev >= 3 | slice the active unknowns and shift the origin of both coefficient arrays by one when calling `diffusion_matrix`; add the top and bottom terms in ICON's order, call `diffuse_vertical_implicit`, then pad the two untouched interfaces with zero |
+| T11 | edge `Km * inv_dual_edge_length * (w_2 - w_1)` | mo_vdf.f90:1449-1493, precomputed edge differences and inverse length supplied separately | multiply the two factors in source order before taking the vertical difference. Keep the top unary minus and bottom `dwdn - stress * inv_maire`; pass the existing `tot_tend` to the chosen solver |
+| T12 | six instances of `x**2._wp` in `compute_shear` | mo_vdf_atmo.f90:1459-1473, gfortran 10.2.0 at `-O0 -ffp-contract=off`; `objdump -dr oracle_wrapper.o` shows six `R_X86_64_PLT32 pow` relocations in `oracle_shear` | apply T1 at each site, then left-associative diagonal/off-diagonal sums and trace |
+| T13 | sequential diagnostics and invariant tendency assignment inside the loop | mo_vdf_atmo.f90:594-607, inputs fixed across levels | accumulate `ctgz * rho * dz` and `dissip_ke` top to bottom; compute the invariant internal-energy tendency once, using division |
+| T14 | vertical interpolation of edge shear after cell averaging | mo_vdf_atmo.f90:1624-1644, full-level cell averages supplied | reuse the linear interior operation from `full_to_half`; initialize the two unused diagnostic endpoints to zero |
+| T15 | full-level Km/Kh copy with lowest-level override | mo_vdf.f90:540-562, static `use_km_const` | take interfaces 2..nlev and append surface values, or the constant pair in the constant branch |
+| T16 | `Compute` diffusion dispatch and energy update | mo_vdf.f90:240-272, supplied diagnostics and surface fluxes | advance qv/qc/qi and optional CO2, convert the diffused energy with updated moisture, update edge wind and reconstruct the cell tendencies, advance w, then heat using the updated cell winds |
 | O1 | routines in modules with unbuildable deps (memman, mo_intp) | verbatim span, sha256 checked | `extract.py` |
 | O2 | framework types (`t_patch`, `t_domain`, `t_fld`, `t_vdf_atmo_config`) | no arithmetic | `stubs.f90` |
-| O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) excluded (stage 2) |
+| O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) belong to the dycore |
+| O4 | V41 column loops and call sequence | one block, cited `@icon FILE:START-END` spans, real compiled numerics | `check_transcription.py` compares the executable glue to the cited source after whitespace/comment normalization and explicit adapters for supplied horizontal contractions, array/pointer arguments, init and process calls |
 
 ## Scope (vote V7)
 
@@ -47,10 +55,23 @@ Ported (stage 1: 22 of the 90 inventory routines fully, 2 vertical parts, `prepa
 `Update_energy_tendencies` (transcribed oracle, O3), plus the vertical parts of
 `Compute_diffusion_hydrometeors` / `Compute_diffusion_temperature`.
 
-Stage 2 (ICON triangular grid, not ported yet): shear production / velocity-gradient tensor
-(`compute_mech_prod`, edge/vertex interpolation, RBF), horizontal diffusion terms, edge-based
-wind diffusion (`Compute_diffusion_hor_wind`, `Compute_diffusion_vert_wind`),
-`mo_tmx_numerics` edge/vertex helpers.
+Stage 2 column scope (V41.1), with the oracle entry points in `oracle_wrapper.f90`:
+
+| ID | ICON routine and source span | JAX kernel | Compiled oracle entry |
+|---|---|---|---|
+| P1 | `mo_vdf.Compute_diffusion_vert_wind:1594-1914`, vertical and supplied horizontal summand | `vdiff_vert_wind` | `oracle_vert_wind` |
+| P2 | `mo_vdf.Compute_diffusion_hor_wind:1200-1590`, vertical edge column with supplied gradient factors, surface stress and horizontal tendency | `vdiff_hor_wind` | `oracle_hor_wind` |
+| P3 | `mo_vdf_atmo.compute_shear:1417-1480`, pointwise | `compute_shear` | `oracle_shear` |
+| P4 | `mo_vdf.Update_diagnostics:347-572`, full-level Km/Kh | `update_viscosity_diagnostics` | `oracle_viscosity_diagnostics` |
+| P5 | `mo_vdf_atmo.Update_diagnostics:480-623`, column energy diagnostics | `update_column_energy_diagnostics` | `oracle_column_energy_diagnostics` |
+| P6 | `mo_vdf_atmo.Compute_diagnostics:182-475`, vertical chain with supplied cell shear and stress divergence | `compute_column_diagnostics` | `oracle_column_diagnostics` |
+| P7 | `mo_vdf.Compute:182-281`, diffusion and heating sequence (:240-272) | `tmx_column_step` | `oracle_column_step` |
+
+The shared dycore helper supplies horizontal shear/deformation and grid operators per V41.4.
+The inventory marks framework routines, dead routines and surface routines under V41.2,
+V41.3 and V41.5. P7 receives the start-of-step diagnostics and surface fluxes, then calls
+the supplied edge-to-cell reconstruction after the P2 solve. The fixture reconstruction
+uses the solved edge tendency for u and a supplied column for v.
 
 SKIPPED, surface (fixed decision: surface fluxes come from the repo's surface/land code):
 `mo_tmx_surface.f90` (all 12: land/ocean/ice tile bulk fluxes, roughness, tile aggregation —
@@ -85,7 +106,55 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
   floor binds on the zero-shear cells, mixing-length `MIN` both only thanks to `fine_grid`);
   `MIN(1, f)` never takes the `1` arm except at `Ri = 0` ties (f <= 1 identically).
 
+### V41 development audit
+
+- The `DEV=1` run in `_icon_oracle_build/tmx/out/stage2_final` used ICON
+  `7de853356c97db40d9f57105c58e72c3bf822cb0`, gfortran 10.2.0 and the original
+  working-precision, default-real-8 and coverage build recipes. The two control builds
+  matched the working-precision build byte for byte for Stage 1 and V41. The source audit
+  passed all 41 cited spans. The audit test also changes the vertical-wind RHS prefactor
+  and requires a rejection at `mo_vdf.f90:1708-1717`.
+- Reused the 11 fixture cases (24 columns by 40 levels), with append-only wind and
+  diagnostic inputs. Each of P1–P7 matched all 11 cases in x64 eager mode at the
+  hard limit, with and without glibc `pow`. Counts in P1–P7 order are 22, 22, 22,
+  22, 33, 99 and 208 arrays (428 total). Designed NaNs are compared by location.
+  The P5 JIT internal-energy tendency differs from eager by `5.82e-11` on the
+  direct dry-column test. Its JIT check uses a pre-subtraction energy-scale
+  roundoff bound. The compiled-oracle gate remains bitwise.
+- At the existing smooth defaults, P6 has 21 differing arrays out of 81 on the nine
+  finite cases (`p6_smooth.log`). The largest gaps in `louis_ice_off` are 123.904 for
+  `kh_ic`, 41.3013 for `km_ic`, and 39.2384 for `km_c` (kg m-1 s-1). Their peak
+  occurs at the 0.502 ice-fraction column. Setting only the existing
+  `comparison_rel_width` to zero reduces the maximum `kh_ic` gap in that case to
+  1.92132 (`p6_ice_isolation.log`). These gaps use V41's full-level shear and
+  diagnosed stratification. The existing Stage 1 gap table uses separate closure inputs.
+- Seven independent controls ran through the hard gate and each returned a mismatch:
+  reversed upper w boundary diagonal increment, reversed vn surface-stress sign,
+  reversed the off-diagonal shear contribution, shifted full-level Km one interface,
+  omitted layer thickness from the static-energy sum, substituted temperature for
+  virtual potential temperature in Brunt–Väisälä, and bypassed diffused vapor in the
+  step's temperature conversion.
+- Coverage from the combined Stage 1/V41 fixture runs is 340/340 executable
+  wrapper lines and 63.04% of `mo_tmx_numerics` lines. V41 cases execute both P2
+  solvers, both P4/P6 viscosity branches, nonzero and zero P1 horizontal
+  contributions, and the P7 three- and four-tracer paths.
+- UNCOVERED for this stage are the ICON horizontal flux, edge/vertex, halo and RBF
+  reconstruction operators, tile exchange and screen-level diagnostics, the
+  mixed-precision matrix, and the OpenACC and distributed block paths. The fixture
+  uses one block and supplied horizontal fields. The no-`opt_rlstart`
+  `brunt_vaisala_freq` branch and the Stage 1 unused numerics remain uncovered.
+- The DEV fixtures and provenance are in the run directory. The tests resolve
+  `banked/stage2` by default and accept a DEV fixture directory through
+  `ICON_TMX_STAGE2_FIXTURES`.
+
+The P1 wrapper aliases `state` and `pwp1` because `mo_interface_aes_tmx.f90:224,228,252`
+binds both to the same `w` time level immediately before calling `Compute`.
+
 ## RULE 5 switches (votes V8-V11, V14)
+
+V41 adds no traced-state switches. Solver and constant-viscosity selection are static
+configuration, and optional arguments are structural choices at trace time. P6 reuses the
+existing smooth closure and hard-limit settings.
 
 | switch | form at default | width field | kept hard (why) |
 |---|---|---|---|
@@ -146,6 +215,10 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V38 | run_oracle: non-finite oracle output outside nan_* cases fails before the fixture is written (A) vs log only (B) | A | A | A |
 | V39 | CI for the ICON port tests: step for TMX in this PR (A) vs one separate PR adding a single job for all ICON port suites after a GitHub-runner bitwise portability check (B) vs non-bitwise TMX tests only (C); supersedes V25 | B | B | B |
 | V40 | float32 forward-mode NaN of `abs_tanh` at x = 0 and of `sign_tanh` where tanh rounds to +-1 (dx/width overflow times a zero factor): custom_jvp with tangents (tanh y + y sech^2 y) dx and sech^2(y) dx / width, sech^2 = 1/cosh^2 on the masked y (A) vs document (B) | A | A | A |
+
+V41 dispositions supplied for this stage: V41.1 = A (P1–P7 as column kernels), V41.2
+framework, V41.3 dead code, V41.4 dycore horizontal operators, V41.5 repo surface/land
+ownership, and V41.6 = A (source-cited oracle glue calling the compiled kernels).
 
 ## Review record
 
@@ -282,6 +355,5 @@ slope-first scaling in `sign_tanh` can underflow at huge widths (float32 width 1
 "Dycore 3D shear": the shear production / horizontal deformation TMX consumes comes from each repo
 grid's own operators, as for ICON NWP turbulence, via ONE shared grid-generic helper (cell-centre
 hdef2 + hdiv from existing operators) being built on feat/icon-physics-turbdiff; this port does not
-build its own. Stage 2 (porting ICON's edge-based horizontal terms, `compute_mech_prod`, edge/vertex
-helpers) is NOT needed: the dycore supplies them. TMX wiring and the driver-lane multi-step drift test
-start once that helper lands.
+build its own. The dycore supplies the horizontal inputs to the V41 column kernels.
+TMX wiring and the driver-lane multi-step drift test start once that helper lands.
