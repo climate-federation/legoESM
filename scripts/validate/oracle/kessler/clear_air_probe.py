@@ -67,13 +67,13 @@ def _cells(T, qv, qc):
     return T, qv, qc, jnp.zeros_like(T), p, rho, jnp.full_like(T, DZ_M)
 
 
-def step(T, qv, qc, sharpness, dt, autoconversion_width=None):
+def step(T, qv, qc, sharpness, dt, autoconversion_rel_width=None):
     """One Kessler call on single-cell columns; returns (T, q_v, q_c, q_r) of level 1."""
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
     cfg = KesslerConfig(saturation_sharpness=sharpness)
-    if autoconversion_width is not None:
-        cfg = cfg._replace(autoconversion_width=autoconversion_width)
+    if autoconversion_rel_width is not None:
+        cfg = cfg._replace(autoconversion_rel_width=autoconversion_rel_width)
     out = kessler_step_states(*_cells(T, qv, qc), dt, cfg)
     return tuple(o[:, 1] for o in out[:4])
 
@@ -84,8 +84,8 @@ def kessler_saturation(T, dt):
     T = jnp.asarray(T, jnp.float64)
     q1, q2 = jnp.full_like(T, 0.05), jnp.full_like(T, 0.06)
     zero = jnp.zeros_like(T)
-    c1 = step(T, q1, zero, HARD, dt, autoconversion_width=0.0)[2]
-    c2 = step(T, q2, zero, HARD, dt, autoconversion_width=0.0)[2]
+    c1 = step(T, q1, zero, HARD, dt, autoconversion_rel_width=0.0)[2]
+    c2 = step(T, q2, zero, HARD, dt, autoconversion_rel_width=0.0)[2]
     D = (q2 - q1) / (c2 - c1)
     return q1 - c1 * D, D
 
@@ -143,14 +143,14 @@ def default_gaps():
     for label, fraction in (("clear", 0.0), ("cloudy", 0.5)):
         temperature, qv, qc, _ = band_cells(targets, fraction)
         default = step(temperature, qv, qc, cfg.saturation_sharpness, CELL_DT)[2]
-        hard = step(temperature, qv, qc, HARD, CELL_DT, autoconversion_width=0.0)[2]
+        hard = step(temperature, qv, qc, HARD, CELL_DT, autoconversion_rel_width=0.0)[2]
         band[label] = dict(zip(map(str, targets), np.abs(default - hard).tolist()))
 
     temperature = jnp.full((len(targets),), 290.0, dtype=jnp.float64)
     qv, _ = kessler_saturation(temperature, CELL_DT)
-    qc = cfg.autoconversion_threshold + jnp.asarray(targets) * cfg.autoconversion_width
+    qc = cfg.autoconversion_threshold * (1.0 + jnp.asarray(targets) * cfg.autoconversion_rel_width)
     default = step(temperature, qv, qc, cfg.saturation_sharpness, CELL_DT)
-    hard = step(temperature, qv, qc, HARD, CELL_DT, autoconversion_width=0.0)
+    hard = step(temperature, qv, qc, HARD, CELL_DT, autoconversion_rel_width=0.0)
     autoconversion_band = {
         str(target): {field: float(np.abs(default[i][j] - hard[i][j]))
                       for i, field in enumerate(("q_c", "q_r"), start=2)}

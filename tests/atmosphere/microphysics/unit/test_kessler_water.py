@@ -98,7 +98,7 @@ def test_check_grads_through_the_saturation_band(target, cloud_fraction):
         temp_after, qv_after, qc_after, _ = PROBE["step"](
             temperature + dtemp, qv + dvapour * (1e-3 * width),
             qc + dcloud * (1e-3 * width), k, PROBE["CELL_DT"],
-            autoconversion_width=None if k == sharpness else 0.0)
+            autoconversion_rel_width=None if k == sharpness else 0.0)
         return ((temp_after - temperature)[0], ((qv_after - qv) / width)[0],
                 (qc_after / width)[0])
 
@@ -157,29 +157,37 @@ def test_check_grads_through_the_autoconversion_band(target):
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
 
     cfg = KesslerConfig()
-    width = cfg.autoconversion_width
+    rw = cfg.autoconversion_rel_width
     threshold = cfg.autoconversion_threshold
+    band = rw * threshold
     temperature = jnp.full((1,), 290.0)
     dt = PROBE["CELL_DT"]
     qv, _ = PROBE["kessler_saturation"](temperature, dt)
-    qc = jnp.full_like(temperature, threshold + target * width)
+    qc = jnp.full_like(temperature, threshold * (1.0 + target * rw))
 
-    def cell_after(dqc, dthr, *, aw=width):
-        inputs = PROBE["_cells"](temperature, qv, qc + dqc * (1e-3 * width))
+    def cell_after(dqc, dthr, *, rel_width=rw):
+        inputs = PROBE["_cells"](temperature, qv, qc + dqc * (1e-3 * band))
         out = kessler_step_states(
             *inputs, dt, KesslerConfig(
-                autoconversion_threshold=threshold + dthr * (1e-3 * width),
-                autoconversion_width=aw))
-        return out[2][0, 1] / width, out[3][0, 1] / width
+                autoconversion_threshold=threshold + dthr * (1e-3 * band),
+                autoconversion_rel_width=rel_width))
+        return out[2][0, 1] / band, out[3][0, 1] / band
 
     zero = jnp.asarray(0.0)
     qc_after, qr_after = cell_after(zero, zero)
-    np.testing.assert_allclose((qc_after + qr_after) * width, qc[0], rtol=1e-12, atol=0)
-    if 0.0 < target < 1.0:   # at the joins both forms share value and slope
+    np.testing.assert_allclose((qc_after + qr_after) * band, qc[0], rtol=1e-12, atol=0)
+    cell_after_jit = jax.jit(cell_after)
+    interior = 0.0 < target < 1.0
+    if interior:
         derivative = jax.grad(lambda dqc: cell_after(dqc, zero)[1])(zero)
-        hard_derivative = jax.grad(lambda dqc: cell_after(dqc, zero, aw=0.0)[1])(zero)
+        hard_derivative = jax.grad(lambda dqc: cell_after(dqc, zero, rel_width=0.0)[1])(zero)
         assert abs(derivative - hard_derivative) > 1e-8 * abs(hard_derivative)
-    check_grads(jax.jit(cell_after), (zero, zero), order=2, modes=("fwd", "rev"))
+        # Moving cloud and threshold together keeps the excess fixed.
+        one = jnp.ones_like(zero)
+        _, (_, rain_tangent) = jax.jvp(cell_after_jit, (zero, zero), (one, one))
+        expected = -2.0 * cfg.autoconversion_rate * dt * 1e-3 * rw * target**2 * (1.0 - target)
+        np.testing.assert_allclose(rain_tangent, expected, rtol=1e-8, atol=0)
+    check_grads(cell_after_jit, (zero, zero), order=2, modes=("fwd", "rev"))
 
 
 def test_no_rain_at_or_below_the_autoconversion_threshold():
@@ -217,6 +225,6 @@ def test_subsaturated_cloud_evaporates():
     qv = 0.9 * qvs
     qc = jnp.asarray([1e-5, 5e-3])
     after = PROBE["step"](temperature, qv, qc, KesslerConfig().saturation_sharpness, dt)[2]
-    hard = PROBE["step"](temperature, qv, qc, PROBE["HARD"], dt, autoconversion_width=0.0)[2]
+    hard = PROBE["step"](temperature, qv, qc, PROBE["HARD"], dt, autoconversion_rel_width=0.0)[2]
     assert bool(jnp.all(after < qc))
     np.testing.assert_allclose(after, hard, rtol=1e-12, atol=0)

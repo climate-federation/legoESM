@@ -21,7 +21,7 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURE = ROOT / "tests/atmosphere/oracle_fixtures/kessler.npz"
-HARD = dict(saturation_sharpness=1.0e30, autoconversion_width=0.0)
+HARD = dict(saturation_sharpness=1.0e30, autoconversion_rel_width=0.0)
 CONSERVE_RTOL = 1.0e-10        # of the column's surface rain (voted 3-0)
 # (column water change + surface rain) / surface rain, oracle form, hard limit;
 # 0.0 is the fixture's rain-free column.

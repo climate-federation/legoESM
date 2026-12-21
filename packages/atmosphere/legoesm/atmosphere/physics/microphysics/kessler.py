@@ -34,8 +34,9 @@ Mapping onto legoESM (each one a recorded convention, not oracle physics):
   the water density cancels against its ``/rhoqr``).
 
 Differentiability: fractional powers go through ``safe_pow``. Saturation
-adjustment and autoconversion use C2 tapers. The other ESCOMP switches
-use piecewise-differentiable ``jnp.maximum`` / ``jnp.minimum``. The saturation taper is
+adjustment uses a C2 taper and autoconversion uses a C1 taper. The other
+ESCOMP switches use piecewise-differentiable ``jnp.maximum`` / ``jnp.minimum``.
+The saturation taper is
 ``-q_c + q_vs * zero_at_or_below(x, 0, 1/k)``, with
 ``x = (prod + q_c) / q_vs`` and ``k = KesslerConfig.saturation_sharpness``.
 
@@ -66,18 +67,20 @@ limit was 2.95 % and 3.11 % with Holtslag–Boville and 2.07 % and 2.73 %
 with Louis. Softplus at k = 100 gave 14.3 % and 14.5 %, respectively.
 
 KNOWN DIFFERENCE (autoconversion cutoff smoothing)
-The reference uses ``max(k1 * (q_c - thr), 0)``. The port uses a C2 taper
-over ``B = autoconversion_width`` (default 1e-5 kg/kg). The rate is exactly
-zero at or below ``thr`` and equals the reference from ``thr + B`` upward.
-It never exceeds the reference rate. The maximum shortfall is about
-``0.273 * k1 * B`` (bounded by ``0.2731 * k1 * B``).
-Set ``autoconversion_width=0`` to recover the reference.
+The reference uses ``max(k1 * (q_c - thr), 0)``. The port uses the C1 rate
+``k1 * x * t * (2 - t)`` for ``x = q_c - thr`` and ``t = x / (w * thr)``
+inside the band. The band follows the traced threshold with relative width
+``w = autoconversion_rel_width`` (default 0.01). The rate is exactly zero
+at or below ``thr`` and equals the reference from ``thr * (1 + w)`` upward.
+It never exceeds the reference rate. The peak shortfall is
+``(4 / 27) * k1 * w * thr``.
+Set ``autoconversion_rel_width=0`` to recover the reference.
 Autoconversion transfers the same amount from cloud to rain. With both tapers
 enabled and oracle sedimentation, the maximum absolute fixture gaps over
 300 s and 1200 s are 0.109655 K in T, 4.40480e-5, 2.72918e-5 and
 9.12655e-6 kg/kg in q_v, q_c and q_r, respectively, and 3.96949e-5
 kg m-2 s-1 in precipitation. The 290 K autoconversion-band cells have a
-maximum absolute gap of 2.50e-9 kg/kg each in q_c and q_r.
+maximum absolute gap of 1.40625e-9 kg/kg each in q_c and q_r.
 
 DEPARTURE FROM THE ORACLE (user decision 2026-11-09):
 ``KesslerConfig.conserving_sedimentation`` (default True) divides the
@@ -189,7 +192,7 @@ from legoesm.atmosphere.physics.microphysics.output import (
     HydrometeorState,
     MicrophysicsOutput,
 )
-from legoesm.core.smooth import validate_smoothing_width, zero_at_or_below
+from legoesm.core.smooth import positive_part_rel, validate_smoothing_width, zero_at_or_below
 
 # --- KW78 / DK83 coefficients as coded in atmos_phys0_31_000 kessler.F90 ---
 _KESSLER_ACCR_EXP = 0.875      # collection exponent on q_r (KW78 2.13b)
@@ -402,8 +405,8 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     """
     if config.variant != "escomp":
         raise ValueError(f"Unknown ESCOMP step variant {config.variant!r}; use kessler_microphysics")
-    aw = config.autoconversion_width
-    validate_smoothing_width("KesslerConfig.autoconversion_width", aw)
+    rw = config.autoconversion_rel_width
+    validate_smoothing_width("KesslerConfig.autoconversion_rel_width", rw)
     # k1 * taper(q_c - thr) would move rain back into cloud for k1 < 0 and
     # create water at the rain floor; a traced (trained, sigmoid-bounded) k1
     # is not checked.
@@ -482,7 +485,7 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         sed_top = -dt0 * qr[:, 0] * vel[:, 0] / div_top
         sed = jnp.concatenate([sed_top[:, None], sed_below], axis=1)
         # autoconversion + semi-implicit collection (KW78 2.13a,b)
-        autoconversion = k1 * zero_at_or_below(qc - qc_thr, 0.0, aw)
+        autoconversion = k1 * positive_part_rel(qc - qc_thr, qc_thr, rw)
         qrprod = qc - (qc - dt0c * autoconversion) / (
             1.0 + dt0c * k2 * safe_pow(qr, _KESSLER_ACCR_EXP))
         qc_n = jnp.maximum(qc - qrprod, 0.0)
