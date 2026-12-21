@@ -844,3 +844,11 @@ has no dedicated whole-call fixture. The inherited mean-mass caps and the
 two fall-speed floors have zero isolated gaps in the new mu-enabled
 sedimentation fixtures. `lprogmelt=True` still raises pending
 the decisions on shedding water creation, the `qg` convention and `vl`.
+
+### LWF (lprogmelt) decision record
+
+| id | item | outcome |
+|---|---|---|
+| RL1 | Claim review before code (GLM, 2026-12-21, source lines pasted) | CONFIRMED all three: (A) `particle_melting_lwf` (processes.f90:3395-3416) adds (qconv+qshed)*dt to rain, debits the particle only qconv*dt: +qshed*dt created per cell when the floors are inactive; (B) melting treats `q` as total particle mass (`qice = q - l`) while sedimentation reports `q_flux + ql_flux` (processes.f90 ~6052/~6315, driver.f90:914-918): liquid counted twice; (C) `sedi_vel_lwf` (l.335-356) leaves `vl` unset for q <= q_crit and the driver passes it to `implicit_core`. GLM extra: independent advection of q and ql can break ql <= q. Claude re-read every cited line: agrees. |
+| RL2 | LWF behaviour (USER, ASKED 2026-12-21 via coordinator) | conserves water by default: qg/qh = TOTAL particle mass (qgl/qhl a subset), shedding debited from the particle liquid, precipitation = q flux only; ICON raw behaviour reachable through a hard static switch tested bitwise against the oracle; raw-ICON closure residual recorded as KNOWN DIFFERENCE; lanes count qgl/qhl inside qg/qh, not as extra water |
+| RL3 | unset `vl` (RULE 6 trap "uninitialised memory") | pin to 0 in both oracle and port, both arms |
