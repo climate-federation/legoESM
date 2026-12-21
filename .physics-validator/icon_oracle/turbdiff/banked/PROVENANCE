@@ -1,0 +1,35 @@
+banked from job 11787949 (dev build of 3516176e4d + stage-2a review-round-1 fixes);
+pure.npz reproduced byte-for-byte by pinned job 11787958 at c86b2ddb13.
+oracle: GNU Fortran (GCC) 10.2.0, -O0 -ffp-contract=off; ICON 7de853356c
+host: Ginsburg compute node, GNU libc 2.28 (exp/log of oracle and of the --libm port hooks)
+port side: jax 0.9.1, jaxlib 0.9.1, XLA_FLAGS --xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp
+
+stage 2b (turbtran): calls/calls.json replaced by job 11788522's copy (DEV rebuild whose
+oracle_setup also dumps the full turbdiff_config as calls.json["cfg"]["turb"]); every
+calls/*.npz and pure.npz byte-identical to the previous bank (cmp). Port vs oracle on the
+6 banked turbtran calls: RESULT turbtran: BITWISE_EQUAL (compare_port.py --libm --routine turbtran).
+
+stage 2b review round 1 (vote F4): fixtures grow to 10 columns (7 lake, 8 glacier, 9 with a
+40 m lowest layer); the whole bank (calls/*, pure.npz) re-banked by DEV job 11788750 (r8
+control bitwise, all 6 bank mutants exit as required).  The oracle now executes the lake
+alpha0 arm, the glacier rat_glac factor and the 10 m surface-layer arm (gcov turb_transfer
+lines 975, 1100, 2012/2034).  Port: RESULT turbtran BITWISE_EQUAL, RESULT pure BITWISE_EQUAL.
+Correction to the stage-2b commit message: the 10 m surface-layer arm was uncovered because
+every column had h_atm = 9.375 m < 10 m (the message said >= 10 m).
+
+stage 2b RULE 5 smoothing: bank unchanged.  At ICON_TURB_HARD_LIMIT the port is still
+RESULT turbtran BITWISE_EQUAL (glibc hooks); smooth-default gaps written by smooth_gaps.py
+to tests/atmosphere/physics/turbulence/icon_turb_transfer_smooth_gaps.json.
+
+review round 2 (R1-R9): bank unchanged; gaps JSON regenerated per output and column (R6)
+by DEV job 11789345; the hard limit is re-checked bitwise by the pinned job on this head.
+
+stage 3a (turbdiff, vote T5b): calls/01,02,05,08,11,14_turbdiff.npz and calls.json replaced
+by DEV job 11793805's re-bank (build of 8eff8d6b5f): the wrapper associates edr and
+tur_len_scale (ldiagnose_tke = T path; new out_edr/out_len_scale) and oracle_cfg dumps the
+turbdiff_config fields.  run_oracle.py --superset vs the previous bank: BITWISE_EQUAL (every
+old array and calls.json entry byte-identical, so associating them feeds back into nothing);
+turbtran/vertdiff npz and pure.npz byte-identical files.  r8 control bitwise, all 6 bank
+mutants exit as required.  edr level 1 (top) is left undefined by ICON (k_st = 2), measured.
+Port: RESULT turbdiff BITWISE_EQUAL, RESULT turbtran BITWISE_EQUAL, RESULT pure
+BITWISE_EQUAL; compare_port --routine turbdiff --mutant c_diff exits 10 (len_scale, tketens).

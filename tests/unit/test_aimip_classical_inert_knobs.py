@@ -241,6 +241,8 @@ def test_gate_passes_with_frozen_families_and_aborts_without(tmp_path):
     ("icon_cloudice2mom", "gsam_m2005", None),
     ("seifert_beheng", "gsam_m2005",
      {"atm.micro.SeifertBehengConfig": {"variant": "icon_2mom"}}),
+    ("seifert_beheng", "icon_2mom",
+     {"atm.micro.SeifertBehengConfig": {"icon_2mom_lprogmelt": True}}),
 ])
 def test_aimip_spectral_rejects_option_tracers(scheme, variant, overrides):
     from legoesm.grids.gaussian import create_gaussian_grid

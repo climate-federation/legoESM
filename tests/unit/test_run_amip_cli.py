@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import sys
 
 import pytest
@@ -21,6 +22,23 @@ from scripts.run.run_amip import (
     build_arg_parser,
     build_config_from_args,
 )
+
+
+def test_icon_turbulence_selector():
+    from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
+    from legoesm.atmosphere.physics.turbulence.integration import get_turbulence_fn
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--turbulence", "icon_turb"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+    cfg.validate_strict()
+    turbulence = turbulence_config_for(cfg)
+    name, kernel, _ = get_turbulence_fn(turbulence)
+    assert name == cfg.turbulence == "icon_turb"
+    assert kernel is icon_turb_turbulence
+    with pytest.raises(ValueError, match="Unknown turbulence scheme"):
+        get_turbulence_fn(turbulence._replace(scheme="icon_typo"))
 
 
 def test_spectral_scheme_fallback():
@@ -46,19 +64,38 @@ def test_spectral_scheme_fallback():
     assert a3.convection == "tiedtke", "non-spectral grid wrongly swapped schemes"
 
 
-def test_seifert_beheng_variant_round_trip():
+def test_seifert_beheng_variant_round_trip(tmp_path):
     from legoesm.driver.model_driver import _spectral_micro_config
     from legoesm.driver.physics_pipeline import _resolve_microphysics
 
     parser = build_arg_parser()
     argv = ["--dataset", "analytical", "--microphysics", "seifert_beheng"]
-    for options, variant in (([], "gsam_m2005"),
-                             (["--seifert-beheng-variant", "icon_2mom"], "icon_2mom")):
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    for options, variant, enabled in (
+        ([], "gsam_m2005", False),
+        (["--seifert-beheng-variant", "icon_2mom"], "icon_2mom", False),
+        (["--seifert-beheng-variant", "icon_2mom", "--icon-2mom-lprogmelt",
+          "--icon-2mom-luse-mu-dm-rain"], "icon_2mom", True),
+    ):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv + options), parser))
         assert cfg.seifert_beheng_variant == variant
         cfg.validate_strict()
-        assert _spectral_micro_config(cfg).seifert_beheng.variant == variant
-        assert _resolve_microphysics(cfg)[1].variant == variant
+        for leaf in (_spectral_micro_config(cfg).seifert_beheng, _resolve_microphysics(cfg)[1]):
+            assert leaf.variant == variant
+            assert leaf.icon_2mom_lprogmelt is enabled
+            assert leaf.icon_2mom_luse_mu_Dm_rain is enabled
+
+    deck = Path(__file__).resolve().parents[2] / "config/amip/amip_icon_2mom_lwf.yaml"
+    override = tmp_path / deck.name
+    override.write_text(deck.read_text() + "\nicon_2mom_lwf_bound_width_rel: 0.0\n")
+    parser.set_defaults(**load_yaml_config(override, parser))
+    args = parser.parse_args(["--config", str(override)])
+    cfg = build_config_from_args(_postprocess_args(args, parser))
+    cfg.validate_strict()
+    assert cfg.icon_2mom_lprogmelt and cfg.icon_2mom_luse_mu_Dm_rain
+    for leaf in (_spectral_micro_config(cfg).seifert_beheng, _resolve_microphysics(cfg)[1]):
+        assert leaf.icon_2mom_lwf_bound_width_rel == 0.0
 
 
 @pytest.mark.parametrize("scheme", ("kessler", "none"))
@@ -3806,6 +3843,36 @@ def test_cloud_saturation_scheme_validate():
     ExperimentConfig(cloud_saturation_scheme="mixed_phase").validate_strict()
 
 
+def test_cloud_r_eff_scheme_round_trips_threads_and_validates():
+    """--cloud-r-eff-scheme / --cloud-icon-reff-hard-limit round-trip into
+    ExperimentConfig and thread into the CloudConfig the radiation path builds;
+    unset = 'repo' (unchanged radii); an unknown scheme fails validate_strict."""
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    from legoesm.driver.config import ExperimentConfig
+    from types import SimpleNamespace
+    from legoesm.driver.model_driver import _standalone_cloud_config
+    from legoesm.driver.physics_pipeline import PhysicsPipeline
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cloud-r-eff-scheme", "icon_nwp",
+        "--cloud-icon-reff-hard-limit"]), parser))
+    assert (cfg.cloud_r_eff_scheme, cfg.cloud_icon_reff_hard_limit) == ("icon_nwp", True)
+    # both radiation lanes: the standalone (MPAS / spectral) builder and the FV
+    # pipeline's (attributes as build_physics_pipeline sets them)
+    pipe = SimpleNamespace(_cloud_r_eff_scheme=cfg.cloud_r_eff_scheme,
+                           _cloud_icon_reff_hard_limit=cfg.cloud_icon_reff_hard_limit)
+    for cc in (_standalone_cloud_config(cfg, "sundqvist"),
+               PhysicsPipeline.resolved_cloud_config(pipe, "sundqvist", False)):
+        assert (cc.r_eff_scheme, cc.icon_reff_hard_limit) == ("icon_nwp", True)
+    d = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert (d.cloud_r_eff_scheme, d.cloud_icon_reff_hard_limit) == ("repo", False)
+    assert build_cloud_config(d.cloud_scheme).r_eff_scheme == "repo"
+    with pytest.raises(ValueError, match="cloud_r_eff_scheme"):
+        ExperimentConfig(cloud_r_eff_scheme="bogus").validate_strict()
+    ExperimentConfig(cloud_r_eff_scheme="icon_nwp").validate_strict()
+
+
 def test_louis_cloudtop_entrainment_efficiency_flows_to_config():
     """--cloudtop-entrainment-efficiency round-trips (marine-Sc BL-top
     ventilation: thins excess Sc liquid cloud without an evap trade; the
@@ -7442,6 +7509,46 @@ def test_physics_gradient_refuses_the_lossy_legacy_export():
         parser.parse_args(["--dataset", "analytical"]), parser))
     with pytest.raises(ValueError, match="physics_gradient"):
         cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_icon_koe_cli_round_trip_and_cadence_guard():
+    parser = build_arg_parser()
+    opts = ["--dataset", "analytical", "--turbulence", "icon_turb",
+            "--clouds", "icon_koe", "--radiation", "rrtmgp"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(opts), parser))
+    cfg.validate_strict()
+    assert cfg.cloud_scheme == "icon_koe"
+    assert cfg.turbulence == "icon_turb"
+    cfg._replace(rad_update_steps=2).validate_strict()
+
+
+def test_amip_icon_turb_deck_loads_and_validates():
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    folder = _repo_root() / "config" / "amip"
+    parser = build_arg_parser()
+    source = load_yaml_config(str(folder / "amip_sundqvist_l36.yaml"), parser)
+    deck = load_yaml_config(str(folder / "amip_icon_turb.yaml"), parser)
+    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press"}
+    assert set(source) - set(deck) == removed
+    assert set(deck) - set(source) == set()
+    assert {key: value for key, value in deck.items() if value != source[key]} == {
+        "turbulence": "icon_turb", "clouds": "icon_koe",
+    }
+    parser.set_defaults(**deck)
+    args = _postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser)
+    cfg = build_config_from_args(args)
+    cfg.validate_strict()
+    assert cfg.turbulence == "icon_turb"
+    assert cfg.cloud_scheme == "icon_koe"
+    assert turbulence_config_for(cfg).scheme == "icon_turb"
+    with pytest.raises(ValueError, match="clubb_prognostic=True requires turbulence='clubb'"):
+        turbulence_config_for(cfg._replace(clubb_prognostic=source["clubb_prognostic"]))
+    with pytest.raises(ValueError, match="clubb_trop_cloud_top_press is a CLUBB field"):
+        cfg._replace(
+            clubb_trop_cloud_top_press=source["clubb_trop_cloud_top_press"]
+        ).validate_strict()
 
 
 def test_latlon_default_convection_is_kain_fritsch():

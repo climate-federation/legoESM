@@ -296,7 +296,13 @@ def reconstruct_spectral_state_from_npz(
 
     tracers = None
     names = [_name(n) for n in d["tracer_names"]] if "tracer_names" in keys else None
-    from legoesm.core.tracers import N_INACT_TRACER
+    from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
+    if template is not None:
+        absent = [name for name, _ in PARTICLE_LIQUID_PARENTS
+                  if (name in (names or ()) or f"trc_{name}" in keys)
+                  and name not in (template.tracers or {})]
+        if absent:
+            raise ValueError(f"Checkpoint carries option tracers {absent} absent from the configured run.")
     selected = tuple(dict.fromkeys((*option_names, N_INACT_TRACER)))
     for name in selected:
         if (name in (names or ())) != (f"trc_{name}" in keys):
@@ -485,6 +491,7 @@ class SpectralPEConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
 
 # =============================================================================
@@ -2241,6 +2248,7 @@ class SpectralPrimitiveEquationModel:
             dp = self._tracer_layer_mass(state)
         tracers_out, _ = apply_water_positivity(
             state.tracers, None, dp,
+            width_rel=self.config.icon_2mom_lwf_bound_width_rel,
             conservative=self.config.conservative_tracer_clamp,
             energy_consistent=False,  # T is spectral here — borrow is the E-C path
             area=self.grid.grid_area)
@@ -2719,7 +2727,7 @@ class SpectralPrimitiveEquationModel:
                 phys_state=phys_state, forcing=forcing_data,
                 **({"return_sfc_precip": True} if _emits else {}))
             _phys_tend_now, _phys_state_out = _r[0], _r[1]
-            _sfc_now = _r[2] if _emits else None
+            _sfc_now = _r[-1] if _emits else None
             self._phys_state = _phys_state_out
             if self._state_prev is None or self._prev_phys_tend is None:
                 _phys_tend = _phys_tend_now          # Euler startup: forward (n)

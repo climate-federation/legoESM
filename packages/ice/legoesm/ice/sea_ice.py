@@ -39,6 +39,7 @@ from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.smooth import max_c1, min_c1
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.grids.cubed_sphere import CubedSphereGrid
+from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm.grids.latlon import LatLonCGridGeometry, LatLonGrid
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ice.bitz_lipscomb import (
@@ -64,7 +65,6 @@ from legoesm.ice.itd import (
     si3_ice_itd_rem,
 )
 from legoesm.ice.ponds import step_ponds
-from legoesm.ice.rheology import strain_rates
 from legoesm.ice.ridging import apply_ridging
 from legoesm.ice.shortwave import compute_ice_sw
 from legoesm.ice.si3_orca2_state import fortran_sum_categories

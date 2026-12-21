@@ -1024,6 +1024,7 @@ def _call_radiation_backend(
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
     gradient=None,
+    icon_koe_clouds=None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -1234,6 +1235,7 @@ def _call_radiation_backend(
             q_snow=q_snow,
             n_snow=n_snow,
             n_cloud_specified=n_cloud_specified,
+            icon_koe_clouds=icon_koe_clouds,
         )
         cloud_props = apply_stop_site("cloud_properties", cloud_props, gradient)
         if cloud_config.cap_floor_on:
@@ -2223,6 +2225,14 @@ def _make_hydrostatic_radiation(
                 q_cloud_col=q_cloud_col, q_ice_col=q_ice_col, cf_col=_cf_ovr,
                 eccf=eccf, tsi=_tsi_ext, o3_vmr_col=_o3_ext, ghg_vmr=_ghg_ext)
 
+        icon_clouds = None
+        if radiation_config.cloud_scheme == "icon_koe":
+            icon_clouds = None if forcing is None else forcing.get("icon_koe_clouds")
+            if icon_clouds is None:
+                raise ValueError("ICON KOE radiation requires cc_tot, qc_tot and qi_tot profiles")
+            if column_mesh is not None:
+                icon_clouds = jax.tree.map(lambda x: shard_columns(x, column_mesh), icon_clouds)
+
         rad_out = _call_radiation_backend(
             radiation_config=radiation_config,
             eccf=eccf,
@@ -2270,7 +2280,7 @@ def _make_hydrostatic_radiation(
             q_snow=q_snow_col,
             n_snow=n_snow_col,
             n_cloud_specified=_nc_specified,
-            gradient=gradient,
+            gradient=gradient, icon_koe_clouds=icon_clouds,
         )
 
         # #843 lean-lane clear-sky second pass: SAME column state and
@@ -3571,6 +3581,7 @@ def _make_spectral_pe_radiation(
             mf_qc=_mf_qc_col,
             column_mesh=column_mesh,
             clubb_config=clubb_config,
+            icon_koe_clouds=None if forcing is None else forcing.get("icon_koe_clouds"),
         )
 
         # Reshape heating rate back to (n_lat, n_lon, nlev)

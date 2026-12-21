@@ -161,7 +161,10 @@ def test_seifert_beheng_icon_unit_bridge(monkeypatch):
     width_config = m.Icon2momConfig(**m.ICON_2MOM_HARD_LIMIT)
     increments = {key: i for i, key in enumerate(expected, start=1)}
 
-    def kernel(state, constants, kernel_dt, *, widths):
+    def kernel(state, constants, kernel_dt, *, widths, **options):
+        assert options == dict(auto_typ=3, nuc_c_typ=7, nuc_typ=6, i2mom_solver=1,
+                               lturb_enhc=False, tke=None, turb_len=300.0,
+                               lprogmelt=False, luse_mu_Dm_rain=False)
         assert kernel_dt.dtype == jnp.float64 and kernel_dt == dt
         assert widths == m.ICON_2MOM_HARD_LIMIT
         assert state.keys() == expected.keys()
@@ -198,6 +201,82 @@ def test_seifert_beheng_icon_unit_bridge(monkeypatch):
         np.testing.assert_array_equal(getattr(out, flux), 2 * i, err_msg=flux)
 
 
+def test_seifert_beheng_rem_a_config_dispatch(monkeypatch):
+    args, kwargs = _sb_inputs()
+    tke = jnp.full_like(kwargs["w_half"], 0.25)
+    hydro = args[2]
+    args = (*args[:2], hydro._replace(qgl=hydro.q_g * 0.25, qhl=hydro.q_h * 0.5), *args[3:])
+    icon = SeifertBehengConfig(variant="icon_2mom", icon_2mom_auto_typ=0, icon_2mom_nuc_c_typ=2,
+                              icon_2mom_nuc_typ=4, icon_2mom_i2mom_solver=0,
+                              icon_2mom_lturb_enhc=True, icon_2mom_turb_len=250.,
+                              icon_2mom_lprogmelt=True, icon_2mom_luse_mu_Dm_rain=True)
+
+    def kernel(state, constants, dt, **options):
+        assert options.pop("tke") is tke
+        assert options == dict(widths=m.icon_2mom_widths(), auto_typ=0, nuc_c_typ=2, nuc_typ=4,
+                               i2mom_solver=0, lturb_enhc=True, turb_len=250.,
+                               lprogmelt=True, luse_mu_Dm_rain=True)
+        np.testing.assert_array_equal(state["qgl"], hydro.q_g * 0.25)
+        np.testing.assert_array_equal(state["qhl"], hydro.q_h * 0.5)
+        return state | {key: jnp.zeros_like(state["tk"][:, 0])
+                        for species, flux, _ in SED for key in (flux, f"{species}_flux_now")}
+
+    monkeypatch.setattr(sb, "icon_2mom", kernel)
+    _, fn, cfg = get_microphysics_fn(MicrophysicsConfig(scheme="seifert_beheng", seifert_beheng=icon))
+    with pytest.raises(ValueError, match="requires explicit half-level tke"):
+        fn(*args, cfg, **kwargs)
+    fn(*args, cfg, **kwargs, tke=tke)
+
+
+@pytest.mark.parametrize("ccn_type", [6, 7, 8, 9])
+def test_seifert_beheng_segal_khain_cloud_types(ccn_type, monkeypatch):
+    args, kwargs = _sb_inputs()
+    setup = m._setup_ext.set_ccn_cloud_type
+    selected = []
+
+    def record(**options):
+        selected.append(options["ccn_type"])
+        return setup(**options)
+
+    monkeypatch.setattr(m._setup_ext, "set_ccn_cloud_type", record)
+    config = SeifertBehengConfig(variant="icon_2mom", icon_2mom_nuc_c_typ=ccn_type)
+    out = sb.seifert_beheng_microphysics(*args, config, **kwargs)
+    assert selected == [ccn_type]
+    assert np.all(np.isfinite(out.dN_c_dt))
+
+
+@pytest.mark.parametrize("field", ("icon_2mom_auto_typ", "icon_2mom_nuc_c_typ",
+                                  "icon_2mom_nuc_typ", "icon_2mom_i2mom_solver",
+                                  "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain"))
+def test_seifert_beheng_rejects_unknown_rem_a_selectors(field):
+    args, kwargs = _sb_inputs()
+    config = SeifertBehengConfig(variant="icon_2mom")._replace(**{field: -1})
+    with pytest.raises(ValueError, match=field.removeprefix("icon_2mom_")):
+        sb.seifert_beheng_microphysics(*args, config, **kwargs)
+
+
+@pytest.mark.parametrize("solver", [0, 1])
+def test_seifert_beheng_lwf_surface_phase_export(solver):
+    """RV31 counts the whole graupel and hail flux as frozen precipitation."""
+    args, kwargs = _sb_inputs()
+    T, qv, hydro, p_full, p_half, rho, dz, dt = args
+    hydro = hydro._replace(qgl=0.25 * hydro.q_g, qhl=0.5 * hydro.q_h)
+    cfg = SeifertBehengConfig(variant="icon_2mom", icon_2mom_i2mom_solver=solver,
+                             icon_2mom_lprogmelt=True)
+    out = sb.seifert_beheng_microphysics(T, qv, hydro, p_full, p_half, rho, dz, dt, cfg, **kwargs)
+    water_rate = sum(getattr(out, f"d{key}_dt")
+                     for key in ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "q_h"))
+    residual = jnp.sum(water_rate * rho * dz, axis=-1) + out.precipitation
+    assert np.max(np.abs(residual)) < 1e-12
+    assert np.any(np.asarray(out.prec_g + out.prec_h) > 0.0)
+    assert np.all(np.asarray(out.precip_frozen) >= 0.0)
+    frozen = out.prec_i + out.prec_s + out.prec_g + out.prec_h
+    np.testing.assert_array_equal(out.precip_frozen, frozen)
+    np.testing.assert_array_equal(out.precipitation, out.prec_r + frozen)
+    np.testing.assert_allclose(
+        out.precipitation - out.precip_frozen, out.prec_r, rtol=1e-12, atol=1e-15)
+
+
 def test_seifert_beheng_icon_old_checkpoint():
     args, kwargs = _sb_inputs()
     *columns, dt = args
@@ -214,7 +293,8 @@ def test_seifert_beheng_icon_old_checkpoint():
         SeifertBehengConfig(variant="icon_2mom"), **kwargs,
     )
 
-    state = dict(q_v=q_v, **hydro._asdict(), n_inact=kwargs["n_inact"])
+    state = {key: value for key, value in hydro._asdict().items() if value is not None}
+    state.update(q_v=q_v, n_inact=kwargs["n_inact"])
     tendencies = tuple(f"d{field}_dt" for field in state)
     fluxes = ("precipitation", "precip_frozen", *(flux for _, flux, _ in SED))
     for field in ("dT_dt", *tendencies, *fluxes):
@@ -230,22 +310,32 @@ def test_seifert_beheng_icon_requires_x64():
         sb.seifert_beheng_microphysics(*args, SeifertBehengConfig(variant="icon_2mom"), **kwargs)
 
 
-@pytest.mark.parametrize("missing", ("w_half", "z_half", "n_inact", "N_s", "N_g", "q_h", "N_h"))
+@pytest.mark.parametrize("missing", ("w_half", "z_half", "n_inact", "N_s", "N_g", "q_h", "N_h",
+                                     "qgl", "qhl"))
 def test_seifert_beheng_icon_requires_inputs(missing):
     args, kwargs = _sb_inputs()
+    lwf = missing in ("qgl", "qhl")
+    if lwf:
+        hydro = args[2]
+        args = (*args[:2], hydro._replace(qgl=jnp.zeros_like(hydro.q_g),
+                                         qhl=jnp.zeros_like(hydro.q_h)), *args[3:])
     if missing in kwargs:
         del kwargs[missing]
     else:
         args = (*args[:2], args[2]._replace(**{missing: None}), *args[3:])
     with pytest.raises(ValueError, match=f"requires {missing}"):
-        sb.seifert_beheng_microphysics(*args, SeifertBehengConfig(variant="icon_2mom"), **kwargs)
+        sb.seifert_beheng_microphysics(
+            *args, SeifertBehengConfig(variant="icon_2mom", icon_2mom_lprogmelt=lwf), **kwargs)
 
 
 def test_seifert_beheng_variant_rejects_fields_without_counterpart():
     args, kwargs = _sb_inputs()
-    gsam = SeifertBehengConfig(icon_2mom=m.Icon2momConfig(**m.ICON_2MOM_HARD_LIMIT))
-    with pytest.raises(ValueError, match="no counterpart.*icon_2mom"):
-        sb.seifert_beheng_microphysics(*args, gsam)
+    for field, value in (
+        ("icon_2mom", m.Icon2momConfig(**m.ICON_2MOM_HARD_LIMIT)),
+        ("icon_2mom_lprogmelt", True), ("icon_2mom_luse_mu_Dm_rain", True),
+    ):
+        with pytest.raises(ValueError, match=f"no counterpart.*{field}"):
+            sb.seifert_beheng_microphysics(*args, SeifertBehengConfig(**{field: value}))
     icon = SeifertBehengConfig(variant="icon_2mom", Nc_0=2 * SeifertBehengConfig().Nc_0)
     with pytest.raises(ValueError, match="no counterpart.*Nc_0"):
         sb.seifert_beheng_microphysics(*args, icon, **kwargs)
@@ -259,13 +349,19 @@ def test_seifert_beheng_variant_rejects_fields_without_counterpart():
     ("icon_cloudice2mom", "gsam_m2005", (("n_inact", "1/kg"),)),
     ("morrison", "icon_2mom", ()),
 ))
-def test_seifert_beheng_option_tracers(scheme, variant, expected):
-    cfg = MicrophysicsConfig(scheme=scheme, seifert_beheng=SeifertBehengConfig(variant=variant))
+@pytest.mark.parametrize("lwf", [False, True])
+def test_seifert_beheng_option_tracers(scheme, variant, expected, lwf):
+    cfg = MicrophysicsConfig(scheme=scheme, seifert_beheng=SeifertBehengConfig(
+        variant=variant, icon_2mom_lprogmelt=lwf))
+    if lwf and scheme == "seifert_beheng" and variant == "icon_2mom":
+        expected += (("qgl", "kg/kg"), ("qhl", "kg/kg"))
     tracers = option_tracers(cfg)
+    mu = cfg.seifert_beheng._replace(icon_2mom_luse_mu_Dm_rain=True)
+    assert option_tracers(cfg._replace(seifert_beheng=mu)) == tracers
     assert tuple((t.name, t.units) for t in tracers) == expected
     assert needs_n_inact(cfg) == bool(expected)
     if expected:
-        assert tracers[-1] is N_INACT_INFO
+        assert any(t is N_INACT_INFO for t in tracers)
         assert all(t.positive_definite and t.transported for t in tracers)
         assert all(is_borrow_eligible_tracer(t.name) for t in tracers)
 

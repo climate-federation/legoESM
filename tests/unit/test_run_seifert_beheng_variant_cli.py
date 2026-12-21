@@ -15,6 +15,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _DECK = _ROOT / "config/aimip/sweep/stage1/combo_micro_seifert_beheng_icon_2mom/suite.yaml"
 _VARIANT_FLAG = ["--seifert-beheng-variant", "icon_2mom"]
 _FLAG = ["--microphysics", "seifert_beheng", *_VARIANT_FLAG]
+_ICON_OPTIONS = ["--icon-2mom-lprogmelt", "--icon-2mom-luse-mu-dm-rain"]
 _WRONG_SCHEME = ["--microphysics", "kessler", *_VARIANT_FLAG]
 _CLI_ERROR = "requires --microphysics seifert_beheng"
 _AIMIP_ERROR = "requires aimip_microphysics='seifert_beheng'"
@@ -31,10 +32,14 @@ class _ConfigReached(Exception):
     """Stop a CLI test at the configuration hand-off."""
 
 
-def test_run_coupled_seifert_beheng_variant(load_driver):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_run_coupled_seifert_beheng_variant(load_driver, enabled):
     mod = load_driver("run_coupled")
-    args = mod.build_parser().parse_args(_FLAG)
-    assert mod._coupled_atm_config(args).seifert_beheng_variant == "icon_2mom"
+    args = mod.build_parser().parse_args(_FLAG + (_ICON_OPTIONS if enabled else []))
+    cfg = mod._coupled_atm_config(args)
+    assert cfg.seifert_beheng_variant == "icon_2mom"
+    assert cfg.icon_2mom_lprogmelt is enabled
+    assert cfg.icon_2mom_luse_mu_Dm_rain is enabled
 
 
 def test_run_coupled_seifert_beheng_variant_requires_matching_scheme(load_driver):
@@ -54,12 +59,17 @@ def test_experiment_flags_seifert_beheng_variant_requires_matching_scheme():
             KesslerConfig(), "kessler", seifert_beheng_variant="icon_2mom")
 
 
-def test_run_rcemip_plane_seifert_beheng_variant(load_driver):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_run_rcemip_plane_seifert_beheng_variant(load_driver, enabled):
     mod = load_driver("run_rcemip_plane")
-    args = mod.parse_args(_FLAG)
+    args = mod.parse_args(_FLAG + (_ICON_OPTIONS if enabled else []))
     cfg = mod._build_microphysics_config(
-        args.microphysics, seifert_beheng_variant=args.seifert_beheng_variant)
+        args.microphysics, seifert_beheng_variant=args.seifert_beheng_variant,
+        icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain)
     assert cfg.seifert_beheng.variant == "icon_2mom"
+    assert cfg.seifert_beheng.icon_2mom_lprogmelt is enabled
+    assert cfg.seifert_beheng.icon_2mom_luse_mu_Dm_rain is enabled
 
 
 def test_run_rcemip_plane_seifert_beheng_variant_requires_matching_scheme(load_driver):
@@ -68,6 +78,36 @@ def test_run_rcemip_plane_seifert_beheng_variant_requires_matching_scheme(load_d
     with pytest.raises(ValueError, match=_CLI_ERROR):
         mod._build_microphysics_config(
             args.microphysics, seifert_beheng_variant=args.seifert_beheng_variant)
+
+
+def test_run_rce_mpi_icon_2mom_options(load_driver, monkeypatch):
+    pytest.importorskip("mpi4py.MPI")
+    mod = load_driver("run_rce_mpi_long")
+    monkeypatch.setattr(sys, "argv", [mod.__file__, *_FLAG, *_ICON_OPTIONS])
+    leaf = mod.microphysics_config_for_args(mod.parse_args()).seifert_beheng
+    assert leaf.icon_2mom_lprogmelt and leaf.icon_2mom_luse_mu_Dm_rain
+
+
+@pytest.mark.parametrize("grid", ["mpas", "cubed_sphere"])
+def test_run_rcemip_long_icon_2mom_options(grid, load_driver, monkeypatch, tmp_path):
+    mod = load_driver("run_rcemip_long")
+
+    def check_config(*_, microphysics_config, **kwargs):
+        leaf = microphysics_config.seifert_beheng
+        assert leaf.icon_2mom_lprogmelt and leaf.icon_2mom_luse_mu_Dm_rain
+        raise _ConfigReached
+
+    monkeypatch.setattr(mod, "_run_mpas", check_config)
+    monkeypatch.setattr(sys, "argv", [
+        mod.__file__, "--grid", grid, "--moist", "--output", str(tmp_path),
+        *_FLAG, *_ICON_OPTIONS,
+    ])
+    if grid == "mpas":
+        with pytest.raises(_ConfigReached):
+            mod.main()
+    else:
+        with pytest.raises(ValueError, match="nonhydrostatic cube adapter is retired"):
+            mod.main()
 
 
 @pytest.mark.parametrize("name", ("gate", "lba"))
@@ -94,11 +134,13 @@ def test_run_sam_plane_seifert_beheng_variant(
         cfg = build_config(*args, **kwargs)
         if not wrong_scheme:
             assert cfg.seifert_beheng.variant == "icon_2mom"
+            assert cfg.seifert_beheng.icon_2mom_lprogmelt
+            assert cfg.seifert_beheng.icon_2mom_luse_mu_Dm_rain
         raise _ConfigReached
 
     monkeypatch.setattr(mod.rcp, "_build_microphysics_config", check_config)
     monkeypatch.setattr(sys, "argv", [
-        mod.__file__, *(_WRONG_SCHEME if wrong_scheme else _FLAG),
+        mod.__file__, *(_WRONG_SCHEME if wrong_scheme else _FLAG + _ICON_OPTIONS),
         "--case-dir", str(tmp_path), "--output", str(tmp_path),
     ])
     with pytest.raises(ValueError if wrong_scheme else _ConfigReached,
@@ -125,23 +167,29 @@ def test_run_les_seifert_beheng_variant(name, wrong_scheme, load_driver, monkeyp
     def check_config(cfg, *_, **kwargs):
         if not wrong_scheme:
             assert cfg.scheme == "seifert_beheng"
-            assert cfg.seifert_beheng == SeifertBehengConfig(variant="icon_2mom")
+            assert cfg.seifert_beheng == SeifertBehengConfig(
+                variant="icon_2mom", icon_2mom_lprogmelt=True, icon_2mom_luse_mu_Dm_rain=True)
             assert kwargs["z_f"] is grid.z_f
         raise _ConfigReached
 
     monkeypatch.setattr(mod, "make_les_microphysics_fn", check_config)
     monkeypatch.setattr(sys, "argv", [
-        mod.__file__, *(_WRONG_SCHEME if wrong_scheme else _FLAG), "--output", str(tmp_path),
+        mod.__file__, *(_WRONG_SCHEME if wrong_scheme else _FLAG + _ICON_OPTIONS),
+        "--output", str(tmp_path),
     ])
     with pytest.raises(ValueError if wrong_scheme else _ConfigReached,
                        match=_CLI_ERROR if wrong_scheme else None):
         mod.main()
 
 
-def test_run_aimip_latlon_seifert_beheng_variant(load_driver):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_run_aimip_latlon_seifert_beheng_variant(load_driver, enabled):
     mod = load_driver("run_aimip_latlon")
-    args = mod.build_parser().parse_args(_FLAG)
-    assert mod.build_latlon_config(args).seifert_beheng_variant == "icon_2mom"
+    args = mod.build_parser().parse_args(_FLAG + (_ICON_OPTIONS if enabled else []))
+    cfg = mod.build_latlon_config(args)
+    assert cfg.seifert_beheng_variant == "icon_2mom"
+    assert cfg.icon_2mom_lprogmelt is enabled
+    assert cfg.icon_2mom_luse_mu_Dm_rain is enabled
 
 
 def test_run_aimip_latlon_seifert_beheng_variant_requires_matching_scheme(load_driver):
@@ -164,7 +212,8 @@ def test_aimip_factory_seifert_beheng_variant_requires_matching_scheme(monkeypat
             microphysics_scheme="sundqvist", seifert_beheng_variant="icon_2mom")
 
 
-def test_run_aimip_spectral_refuses_seifert_beheng_icon_2mom(load_driver, monkeypatch, tmp_path):
+@pytest.mark.parametrize("lwf", [False, True])
+def test_run_aimip_spectral_refuses_seifert_beheng_icon_2mom(load_driver, monkeypatch, tmp_path, lwf):
     from legoesm.atmosphere.physics import combined
     from legoesm.training import aimip_spatial, neural_gcm_spectral
 
@@ -175,6 +224,11 @@ def test_run_aimip_spectral_refuses_seifert_beheng_icon_2mom(load_driver, monkey
     config = mod._apply_smoke_overrides(config)
     config.update(
         output_dir=str(tmp_path), aimip_variant="classical", aimip_rad_update_interval=1)
+    if lwf:
+        config["aimip_icon_2mom_lprogmelt"] = True
+        with pytest.raises(ValueError, match="warm tracers only.*qgl/qhl"):
+            mod._build_spectral_config(config)
+        return
     spec_cfg = mod._build_spectral_config(config)
 
     def check_config(cfg, **kwargs):

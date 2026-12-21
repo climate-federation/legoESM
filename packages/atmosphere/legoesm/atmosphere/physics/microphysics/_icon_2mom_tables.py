@@ -125,6 +125,7 @@ _PARTICLE_SRC = {
 }
 PARTICLES = {sp: dict(zip(PARTICLE_FIELDS, (_f32(v) if isinstance(v, str) else v for v in vals)))
              for sp, vals in _PARTICLE_SRC.items()}
+_HAIL_VIVEK = dict(x_max=5.40e-4, a_geo=1.28e-1)  # main.f90:256,258 (double literals)
 
 # rainSBBcoeffs (alfa, beta default REAL; the rest double) and cfg_2mom_default rain_cmu*
 _RAIN_SBB = dict(alfa=_f32("9.292000"), beta=_f32("9.623000"), gama=6.222e+2, cmu2=1.000e+3,
@@ -236,13 +237,13 @@ def _collection(pa, pb, typ):
     return {k: d[k] for k in (COLL1_FIELDS if typ == 1 else COLL2_FIELDS)}
 
 
-def _particle_coeffs():
+def _particle_coeffs(particles=PARTICLES):
     """init_2mom_scheme_once: every species' particle_coeffs, in call order."""
-    pc = {sp: dict.fromkeys(PCOEFF_FIELDS, _MISSING) for sp in PARTICLES}
+    pc = {sp: dict.fromkeys(PCOEFF_FIELDS, _MISSING) for sp in particles}
     pc["rain"]["cmu5"] = _RAIN_SBB["cmu5"]
 
     def setup(sp):                      # setup_particle_coeffs
-        p = PARTICLES[sp]
+        p = particles[sp]
         pc[sp].update(c_i=1.0 / p["cap"], a_f=_vent_coeff_a(p, 1),
                       b_f=_vent_coeff_b(p, 1) * _NSC_NF_SQRT_NUL[0] / _NSC_NF_SQRT_NUL[1],
                       c_z=_moment_gamma(p, 2))
@@ -252,7 +253,7 @@ def _particle_coeffs():
                       cmu2=_RAIN_SBB["cmu2"], cmu0=_CFG["rain_cmu0"], cmu1=_CFG["rain_cmu1"],
                       cmu3=_CFG["rain_cmu3"], cmu4=_CFG["rain_cmu4"])
     for sp in ("ice", "snow", "graupel", "hail"):     # init_2mom_sedi_vel (INTENT(OUT))
-        p = PARTICLES[sp]
+        p = particles[sp]
         g1, g2 = _g12(p)
         pc[sp].update(
             coeff_alfa_n=p["a_vel"] * _gamma((p["nu"] + p["b_vel"] + 1.0) / p["mu"]) / g1,
@@ -260,21 +261,21 @@ def _particle_coeffs():
             coeff_lambda=g1 / g2)
     for sp in ("ice", "graupel", "hail", "snow"):
         setup(sp)
-    g = PARTICLES["graupel"]                          # setup_graupel_selfcollection
+    g = particles["graupel"]                          # setup_graupel_selfcollection
     delta_n = 2.0 * _coll_delta(g, 0) + _coll_delta_12(g, g, 0)
     theta_n = (2.0 * _coll_theta(g, 0) - _coll_theta_12(g, g, 0)) ** 0.5
     pc["graupel"]["sc_coll_n"] = _PI8 * delta_n * theta_n
-    s = PARTICLES["snow"]                             # setup_snow_selfcollection
+    s = particles["snow"]                             # setup_snow_selfcollection
     pc["snow"].update(sc_delta_n=2.0 * _coll_delta(s, 0) + _coll_delta_12(s, s, 0),
                       sc_theta_n=2.0 * _coll_theta(s, 0) - _coll_theta_12(s, s, 0))
-    i = PARTICLES["ice"]                              # setup_ice_selfcollection
+    i = particles["ice"]                              # setup_ice_selfcollection
     pc["ice"].update(
         sc_delta_n=_coll_delta(i, 0) + _coll_delta_12(i, i, 0) + _coll_delta(i, 0),
         sc_delta_q=_coll_delta(i, 0) + _coll_delta_12(i, i, 1) + _coll_delta(i, 1),
         sc_theta_n=_coll_theta(i, 0) - _coll_theta_12(i, i, 0) + _coll_theta(i, 0),
         sc_theta_q=_coll_theta(i, 0) - _coll_theta_12(i, i, 1) + _coll_theta(i, 1))
     setup("cloud")
-    c = PARTICLES["cloud"]                            # setup_cloud_autoconversion_sb, mu == 1
+    c = particles["cloud"]                            # setup_cloud_autoconversion_sb, mu == 1
     if c["mu"] != 1.0:
         raise ValueError("cloud mu /= 1: the Seifert (2002) k_au branch is not ported")
     nu = c["nu"]
@@ -282,6 +283,19 @@ def _particle_coeffs():
         k_au=_KC_AUTOCON / c["x_max"] * _AU_TWENTIETH * (nu + 2.0) * (nu + 4.0) / ((nu + 1.0) * (nu + 1.0)),
         k_sc=_KC_AUTOCON * (nu + 2.0) / (nu + 1.0))
     return pc
+
+
+def lwf_hail_coefficients():
+    """Kernel fields changed by the gscp=7 hail_vivek geometry (main.f90:252)."""
+    hail = PARTICLES["hail"] | _HAIL_VIVEK
+    particles = dict(PARTICLES, hail=hail)
+    pc = _particle_coeffs(particles)["hail"]
+    return dict(
+        hail_x_max=hail["x_max"], hail_a_geo=hail["a_geo"],
+        hail_a_f=pc["a_f"], hail_b_f=pc["b_f"], hail_af_aven=pc["a_f"] / hail["a_ven"],
+        **{f"{name}_{key}": value for name, a, b, typ in COLL_PAIRS if "hail" in (a, b)
+           for key, value in _collection(particles[a], particles[b], typ).items()},
+    )
 
 
 # --- incomplete-gamma lookup tables (mo_2mom_mcrph_util.f90:137-419) ---

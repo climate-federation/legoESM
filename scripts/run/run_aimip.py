@@ -174,6 +174,9 @@ def _classical_default_schemes() -> dict[str, str]:
 
 def _build_spectral_config(cfg: dict[str, Any]):
     """Translate AIMIP YAML dict into NeuralGCMSpectralConfig."""
+    if cfg.get("aimip_icon_2mom_lprogmelt", False) or cfg.get("aimip_icon_2mom_luse_mu_Dm_rain", False):
+        raise ValueError("AIMIP spectral training and inference carry warm tracers only. "
+                         "The ICON 2-moment options require cold tracers, including qgl/qhl for lprogmelt.")
     if (str(cfg.get("aimip_seifert_beheng_variant", "gsam_m2005")) != "gsam_m2005"
             and str(cfg.get("aimip_microphysics")) != "seifert_beheng"):
         raise ValueError(
