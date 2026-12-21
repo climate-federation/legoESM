@@ -11,7 +11,7 @@ from legoesm.atmosphere.physics.radiation import ozone_cariolle as oc
 
 from legoesm import constants
 
-OUT = ("padded", "lat_weights", "lat_indices", "p_weights", "p_indices",
+OUT = ("geometry", "delta_lat", "padded", "lat_weights", "lat_indices", "p_weights", "p_indices",
        "vmr", "vmr2molm2", "init_o3", "column", "column_up", "source", "tendency")
 
 
@@ -22,10 +22,10 @@ def cases(directory):
 
 
 @partial(jax.jit, static_argnames=("width", "mutant"))
-def evaluate(coeff, lat, geometry, delta_lat, p_full, p_half, plev, temperature, ozone,
+def evaluate(coeff, lat, geometry, delta_lat, l_lat_sn, p_full, p_half, plev, temperature, ozone,
              mu0, g, month1, month2, w1, w2, *, width, mutant=False):
     padded = oc.read_fill_array(coeff)
-    lw = oc.lcariolle_lat_intp_li(lat, geometry, delta_lat, geometry[0] < geometry[-1])
+    lw = oc.lcariolle_lat_intp_li(lat, geometry, delta_lat, l_lat_sn)
     pw = oc.lcariolle_pres_intp_li(p_full, plev)
     interp = oc.lcariolle_interpolate(padded, p_full, plev, lw, month1, month2, w1, w2)
     if mutant:
@@ -47,10 +47,12 @@ def evaluate(coeff, lat, geometry, delta_lat, p_full, p_half, plev, temperature,
 
 
 def outputs(z, *, width=0.0, mutant=False):
-    return evaluate(*(z[k] for k in (
-        "coeff", "lat", "out_geometry", "out_delta_lat", "p_full", "p_half", "plev",
-        "T", "ozone", "mu0", "g", "month1", "month2", "w1", "w2")),
-        width=width, mutant=mutant)
+    geometry, delta_lat, l_lat_sn = oc.lcariolle_init_geometry(z["lat_deg"])
+    result = evaluate(z["coeff"], z["lat"], geometry, delta_lat, l_lat_sn,
+                      *(z[k] for k in ("p_full", "p_half", "plev", "T", "ozone", "mu0", "g",
+                                       "month1", "month2", "w1", "w2")),
+                      width=width, mutant=mutant)
+    return dict(result, geometry=geometry, delta_lat=delta_lat)
 
 
 def mismatches(z, result):
