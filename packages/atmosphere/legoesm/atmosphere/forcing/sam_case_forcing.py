@@ -202,7 +202,19 @@ def read_sam_snd(path) -> SAMSounding:
     relative-humidity convention (negative q) is rejected (see below).
     """
     _, data = _parse_blocks(Path(path), n_cols=6)
-    blk = data[0]  # (n_lev, 6) — soundings use the first (day-0) block
+    return _sounding_from_block(path, data[0], _read_pres0(path))
+
+
+def read_sam_snd_series(path) -> tuple[np.ndarray, tuple[SAMSounding, ...]]:
+    """Read the times and profiles of all blocks in a SAM sounding."""
+    days, data = _parse_blocks(Path(path), n_cols=6)
+    if not np.all(np.isfinite(days)) or not np.all(np.diff(days) > 0.0):
+        raise ValueError(f"{path}: sounding days must be finite and strictly increasing.")
+    pres0 = _read_pres0(path)
+    return days, tuple(_sounding_from_block(path, block, pres0) for block in data)
+
+
+def _sounding_from_block(path, blk, pres0):
     # Finite guard BEFORE the sign checks (codex iter-56 LOW): a NaN slips
     # through ``theta[0] < 0`` / ``q < 0`` (both False for NaN) and would silently
     # propagate into the IC; reject non-finite sounding values up front.
@@ -235,7 +247,7 @@ def read_sam_snd(path) -> SAMSounding:
         z=blk[:, 0], p=blk[:, 1], theta=theta,
         q_v=q_raw * 1.0e-3,               # g/kg → kg/kg
         u=blk[:, 4], v=blk[:, 5],
-        pres0=_read_pres0(path),
+        pres0=pres0,
     )
 
 

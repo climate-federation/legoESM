@@ -166,7 +166,14 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     assert mp.scheme == "kessler"
     assert art.les_setup["microphysics"]["kessler"] == dict(mp.kessler._asdict())
     if label in ("astex_sc", "bomex_cu"):
-        assert art.les_setup["deck_record_version"] == 1
+        assert art.les_setup["deck_record_version"] == 2
+        assert art.les_setup["upper_boundary_nudging"] == {
+            "rule": "SAM upperbound.f90 dolargescale",
+            "levels": "top two centres",
+            "fields": ["theta_l", "q_t"],
+            "tau_s": 3600.0,
+            "target": "deck snd (time-interpolated)",
+        }
         assert art.les_setup["precipitation_on"] is False
         assert mp.kessler.autoconversion_rate == 0.0
         if label == "astex_sc":
@@ -212,6 +219,7 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
         assert "kessler_autoconversion" not in art.les_setup
     else:
         assert "deck_record_version" not in art.les_setup
+        assert art.les_setup["upper_boundary_nudging"] is None
     # subsidence sinks (positive-up convention) wherever it is applied
     assert float(np.min(np.asarray(art.subsidence_w))) < 0.0
     rows = _budget_lines(out)

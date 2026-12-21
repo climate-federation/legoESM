@@ -70,6 +70,7 @@ from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
     read_sam_lsf,
     read_sam_sfc,
     read_sam_snd,
+    read_sam_snd_series,
     surface_at_day,
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
@@ -381,7 +382,11 @@ def build(args, dtype):
             f"{'ASTEX' if args.case == 'astex' else 'DYCOMSII'}\n"
             f"  or point at a checkout: LEGOESM_GSAM_ROOT=<root containing "
             f"CASES/>, or --case-dir <path/to/CASES/DYCOMS_RF01>.")
-    snd = read_sam_snd(case / "snd")
+    if args.case == "astex":
+        snd_days, soundings = read_sam_snd_series(case / "snd")
+        snd = soundings[0]
+    else:
+        snd = read_sam_snd(case / "snd")
     lsf = read_sam_lsf(case / "lsf")
     sfc0 = surface_at_day(read_sam_sfc(case / "sfc"), day=0.0)
 
@@ -458,6 +463,8 @@ def build(args, dtype):
                 hydrostatic_residual_Pa=hydrostatic_residual)
     if args.case == "astex":
         forc["lsf_w_table"] = w_table
+        forc["upper_boundary_sounding"] = sam_les_setup.upper_boundary_sounding(
+            snd_days, soundings, g.z_c, ref.exner_c, dtype)
     return g, st, ref, forc
 
 
@@ -542,7 +549,7 @@ def main():
         return column_contents(state, g, ref) if emit else zcol
 
     @partial(jax.jit, static_argnames=("first", "do_micro", "do_rad"))
-    def step(state, dt, first=False, do_micro=True, do_rad=True):
+    def step(state, dt, time_s, first=False, do_micro=True, do_rad=True):
         out = sl.step(state, g=g, dt=dt,
                       u_geo=(forc["ug"], forc["vg"]), f_cor=args.f_cor,
                       first=first, force=(0.0, 0.0),
@@ -568,6 +575,14 @@ def main():
             if emit:                       # applied Δθ profile [K] (artifact theta_adv)
                 rad_prof = rad_inc.mean((0, 1))
         c2 = _cols(state)
+        if args.case == "astex":
+            # SAM main.f90:239–249: after advection/SGS and before microphysics.
+            state = sam_les_setup.sam_upper_boundary_step(
+                state, dt, time_s, exner_pos, forc["upper_boundary_sounding"],
+                day0=0.0)  # ASTEX209 prm
+            before_micro = _cols(state)
+        else:
+            before_micro = c2
         d_micro = d_pos = zcol
         precip = jnp.asarray(0.0, state.theta.dtype)
         if do_micro:
@@ -581,7 +596,7 @@ def main():
             trn, th, created = conserving_positive(trn, state.theta, rho_pos, exner_pos,
                                                    g.dz)
             state = state._replace(tracers=trn, theta=th)
-            d_micro = c3 - c2
+            d_micro = c3 - before_micro
             d_pos = _cols(state) - c3
             precip = dt * args.micro_every * jnp.mean(pr)
         else:
@@ -595,6 +610,7 @@ def main():
             d_ls = c1 - c0
             dycore_budget = out[2]
             if args.case == "astex":
+                d_ls = d_ls + (before_micro - c2)
                 dycore_budget = sam_les_setup.record_subsidence_momentum(dycore_budget, d_ls)
             budget = moist_step_budget(dycore_budget, ls=d_ls, rad=c2 - c1, micro=d_micro,
                                        positivity=d_pos, sponge=_cols(state) - c4,
@@ -699,7 +715,7 @@ def main():
     while t < T:
         do_micro = (i + 1) % args.micro_every == 0
         st, us, created, budget, precip, rad_prof = step(
-            st, dt, first=(i == 0), do_micro=do_micro,
+            st, dt, t + dt0, first=(i == 0), do_micro=do_micro,
             do_rad=((i + 1) % args.rad_every == 0))
         created_tot += float(created)
         if emitter is not None:
@@ -816,6 +832,8 @@ def main():
                 "subsidence_species": (list(sam_les_setup.WATER_SPECIES[:g.cfg.n_tracers])
                                        if args.case == "astex" else ["q_v", "q_c"]),
                 "micro_scheme_dt_s": float(dt0 * args.micro_every),
+                "upper_boundary_nudging": (
+                    sam_les_setup.UPPER_BOUNDARY_NUDGING_SETUP if args.case == "astex" else None),
                 **({
                     "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
                     "initial_noise": {

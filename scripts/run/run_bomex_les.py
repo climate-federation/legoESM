@@ -72,6 +72,7 @@ from legoesm.atmosphere.physics.microphysics.sdm import (  # noqa: E402
 from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
     read_sam_lsf,
     read_sam_snd,
+    read_sam_snd_series,
     read_sam_sfc,
     surface_at_day,
 )
@@ -313,10 +314,14 @@ def build(args, dtype):
             f"containing CASES/>, or --case-dir <path/to/CASES/BOMEX>.\n"
             f"  (Same applies to the sibling rico/dycoms/gate/lba LES drivers.)"
         )
-    snd = read_sam_snd(case / "snd")
+    sam_bomex_deck = getattr(args, "sam_bomex_deck", False)
+    if sam_bomex_deck:
+        snd_days, soundings = read_sam_snd_series(case / "snd")
+        snd = soundings[0]
+    else:
+        snd = read_sam_snd(case / "snd")
     lsf = read_sam_lsf(case / "lsf")
     sfc0 = surface_at_day(read_sam_sfc(case / "sfc"), day=0.0)
-    sam_bomex_deck = getattr(args, "sam_bomex_deck", False)
 
     cfg = sl.SpectralLESConfig(
         nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
@@ -401,6 +406,8 @@ def build(args, dtype):
                 th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0, p_sfc=p_sfc)
     if sam_bomex_deck:
         forc["sam_bomex_deck"] = True
+        forc["upper_boundary_sounding"] = sam_les_setup.upper_boundary_sounding(
+            snd_days, soundings, g.z_c, ref.exner_c, dtype)
         forc["lsf_w_table"] = w_table
     return g, st, ref, forc, th_prof
 
@@ -458,6 +465,8 @@ def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc, *, lsf_w_table=None):
                                    * args.micro_relax_factor),
     }
     fixed = g.cfg.fixed_surface_stress
+    setup["upper_boundary_nudging"] = (
+        sam_les_setup.UPPER_BOUNDARY_NUDGING_SETUP if fixed is not None else None)
     if fixed is not None:
         setup.update({
             "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
@@ -838,6 +847,7 @@ def main():
     rate_c, rate_f = sam_les_setup.sam_sponge_rates(g.z_c)
 
     exner_c = jnp.asarray(ref.exner_c, dtype)
+    upper_sounding = forc.get("upper_boundary_sounding")
 
     def _positive(tr, th):
         if args.positive_mode == "clip":
@@ -886,7 +896,7 @@ def main():
         return state, _cols(state) - c0
 
     @partial(jax.jit, static_argnames=("first", "do_micro"))
-    def step(state, dt, first=False, do_micro=True):
+    def step(state, dt, time_s, first=False, do_micro=True):
         created = jnp.asarray(0.0, state.theta.dtype)
         d_ls = d_micro = d_pos = zcol
         precip = jnp.asarray(0.0, state.theta.dtype)
@@ -902,8 +912,15 @@ def main():
         state, us = out[0], out[1]
         if args.micro_order == "post":
             state, d_ls = _forcing(state, dt)
-            if do_micro:
-                state, created, d_micro, d_pos, precip = _apply_micro(state, dt)
+        if upper_sounding is not None:
+            # SAM main.f90:239–249: after advection/SGS, before the next
+            # microphysics call. With pre splitting, that call is next step.
+            before_nudging = _cols(state)
+            state = sam_les_setup.sam_upper_boundary_step(
+                state, dt, time_s, exner_c, upper_sounding, day0=180.0)  # BOMEX prm
+            d_ls = d_ls + (_cols(state) - before_nudging)
+        if args.micro_order == "post" and do_micro:
+            state, created, d_micro, d_pos, precip = _apply_micro(state, dt)
         c0 = _cols(state)
         state = sam_les_setup.sponge_step(state, dt, g, dt * rate_c, dt * rate_f)
         budget = None
@@ -1000,7 +1017,7 @@ def main():
         # micro fires on every micro_every-th step, never on a partial first
         # increment (codex (f): uniform cadence from step 1).
         do_micro = (i + 1) % args.micro_every == 0
-        st, us, created, budget, precip = step(st, dt, first=(i == 0),
+        st, us, created, budget, precip = step(st, dt, t + dt0, first=(i == 0),
                                                do_micro=do_micro)
         created_tot += float(created)
         if emitter is not None:

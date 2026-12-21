@@ -9,11 +9,24 @@ from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl
 from legoesm.atmosphere.forcing.idealized.large_scale_forcing import (
     subsidence_tendency_top2bottom,
 )
+from legoesm.atmosphere.forcing.sam_case_forcing import (
+    interp_sounding_to_levels,
+    us_standard_atmosphere_temperature,
+)
 from legoesm.atmosphere.les_suite.scm_coupling import liquid_water_theta
 from legoesm.core.tracers import make_full_moisture_registry
 
 
-DECK_RECORD_VERSION = 1
+DECK_RECORD_VERSION = 2
+UPPER_BOUNDARY_NUDGING_SETUP = {
+    "rule": "SAM upperbound.f90 dolargescale",
+    "levels": "top two centres",
+    "fields": ["theta_l", "q_t"],
+    "tau_s": 3600.0,
+    "target": "deck snd (time-interpolated)",
+}
+_SECONDS_PER_DAY = 86400.0
+_SOUNDING_MOISTURE_SCALE_HEIGHT_M = 3000.0  # SAM forcing.f90:86
 SPONGE_SETUP = {
     "rule": "SAM damping.f90",
     "tau_min_s": 60.0,
@@ -117,6 +130,55 @@ def sam_subsidence_step(state, dt, w_ls, dz, exner):
     return state._replace(
         u=state.u + dt * tendency(state.u), v=state.v + dt * tendency(state.v),
         theta=state.theta + dt * dtheta, tracers=tr,
+    )
+
+
+def upper_boundary_sounding(days, soundings, z_c, exner, dtype):
+    """Precompute the two upper-boundary targets for every sounding time."""
+    z_c, exner = np.asarray(z_c), np.asarray(exner)
+    profiles = []
+    for snd in soundings:
+        profile = interp_sounding_to_levels(snd, z_c)
+        theta_l, q_t = profile["theta"], profile["q_v"]
+        first_above = np.searchsorted(z_c, snd.z[-1], side="right")
+        if first_above < z_c.size:
+            if first_above == 0:
+                raise ValueError("SAM upper-boundary sounding must cover the lowest centre")
+            # forcing.f90:81–86 extrapolates from the last in-range model level.
+            base = first_above - 1
+            above = slice(first_above, None)
+            t_std = us_standard_atmosphere_temperature(z_c[base:])
+            theta_l[above] = (theta_l[base] * exner[base] * (t_std[1:] / t_std[0])
+                              / exner[above])
+            q_t[above] = q_t[base] * np.exp(
+                -(z_c[above] - z_c[base]) / _SOUNDING_MOISTURE_SCALE_HEIGHT_M)
+        profiles.append((theta_l[-2:], q_t[-2:]))
+    return jnp.asarray(days, dtype), jnp.asarray(np.stack(profiles), dtype)
+
+
+def sam_upper_boundary_step(state, dt, time_s, exner, sounding, *, day0):
+    """SAM upperbound.f90:24–38 at fixed Exner with cloud water held fixed."""
+    days, targets = sounding
+    target = targets[0]
+    if days.size > 1:
+        # Use elapsed days on both sides to retain substep precision when day0 is large.
+        days = days - day0
+        day = time_s / _SECONDS_PER_DAY
+        # forcing.f90:36–41,96–100 uses the end pair outside the time table.
+        k = jnp.clip(jnp.searchsorted(days, day, side="left") - 1, 0, days.size - 2)
+        fraction = (day - days[k]) / (days[k + 1] - days[k])
+        target = targets[k] + fraction * (targets[k + 1] - targets[k])
+    theta_target, qt_target = target
+
+    theta = state.theta[..., -2:]
+    q_v = state.tracers[..., -2:, 0]
+    q_c = state.tracers[..., -2:, 1]
+    theta_l = liquid_water_theta(theta, q_c, exner[-2:])
+    coef = dt / UPPER_BOUNDARY_NUDGING_SETUP["tau_s"]
+    # At fixed Exner and q_c, Δtheta = Δtheta_l and Δq_v = Δq_t.
+    return state._replace(
+        theta=state.theta.at[..., -2:].add(coef * (theta_target - theta_l)),
+        tracers=state.tracers.at[..., -2:, 0].add(coef * (qt_target - (q_v + q_c))),
     )
 
 

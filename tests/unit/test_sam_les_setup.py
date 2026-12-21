@@ -26,6 +26,7 @@ def drivers(monkeypatch):
     return SimpleNamespace(
         bomex=importlib.import_module("run_bomex_les"),
         dycoms=importlib.import_module("run_dycoms_les"),
+        rico=importlib.import_module("run_rico_les"),
         setup=importlib.import_module("sam_les_setup"),
     )
 
@@ -105,6 +106,135 @@ def test_sam_subsidence_local_upwind(drivers):
     dry = state._replace(theta=theta_l, tracers=tr.at[..., 0].set(q_t).at[..., 1].set(0))
     out_dry = step(dry, dt, w_ls, dz, exner)
     np.testing.assert_allclose(out_dry.theta, expected(theta_l), rtol=0, atol=1e-12)
+
+
+def test_sam_upper_boundary_relaxes_top_two_to_time_interpolated_sounding(drivers,
+                                                                           tmp_path):
+    snd = tmp_path / "snd"
+    snd.write_text(
+        "z p tp q u v\n"
+        "0., 3, 1000. day,levels,pres0\n"
+        "0 -999 280 6 0 0\n100 -999 290 8 0 0\n200 -999 300 10 0 0\n"
+        "4., 3, 1000. day,levels,pres0\n"
+        "0 -999 300 10 0 0\n125 -999 310 15 0 0\n250 -999 320 20 0 0\n")
+    z_c = jnp.array([25., 75., 125., 175.])
+    exner = jnp.array([1., 0.99, 0.98, 0.97])
+    days, profiles = drivers.bomex.read_sam_snd_series(snd)
+    sounding = drivers.setup.upper_boundary_sounding(days, profiles, z_c, exner, _DTYPE)
+    theta = jnp.array([[[285., 289., 291., 292.], [290., 294., 299., 311.]]])
+    tracers = jnp.broadcast_to(jnp.array([0.01, 0.001, 0.0001, 25.]), (*theta.shape, 4))
+    state = sl.SpectralLESState(
+        theta=theta, tracers=tracers, u=theta, v=-theta,
+        w=jnp.zeros((1, 2, 5)), rhs_u_prev=None, rhs_v_prev=None, rhs_w_prev=None)
+    dt, time_s = 18., jnp.asarray(86400.)
+    coef = dt / 3600.
+    # day0 + elapsed = day 2. The two blocks use different height grids.
+    th_target = np.array([301.25, 305.75])
+    qt_target = np.array([0.01175, 0.01325])
+    old_thl = theta[..., -2:] - constants.L_v * 0.001 / (constants.c_pd * exner[-2:])
+    step = drivers.setup.sam_upper_boundary_step
+    out = jax.jit(step, static_argnames=("day0",))(state, dt, time_s, exner, sounding, day0=1.)
+    eager = step(state, dt, time_s, exner, sounding, day0=1.)
+    np.testing.assert_allclose(out.theta, eager.theta, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(out.tracers, eager.tracers, rtol=0, atol=2e-18)
+    np.testing.assert_allclose(out.theta[..., -2:] - theta[..., -2:],
+                               coef * (th_target - old_thl), rtol=0, atol=3e-14)
+    old_qt = tracers[..., -2:, :2].sum(-1)
+    np.testing.assert_allclose(out.tracers[..., -2:, :2].sum(-1) - old_qt,
+                               coef * (qt_target - old_qt), rtol=0, atol=3e-18)
+    np.testing.assert_array_equal(out.theta[..., :-2], theta[..., :-2])
+    np.testing.assert_array_equal(out.tracers[..., :-2, :], tracers[..., :-2, :])
+    np.testing.assert_array_equal(out.tracers[..., 1:], tracers[..., 1:])
+    for name in ("u", "v", "w"):
+        np.testing.assert_array_equal(getattr(out, name), getattr(state, name))
+    dtheta_dt = jax.grad(lambda t: step(state, dt, t, exner, sounding, day0=1.).theta.sum())(time_s)
+    np.testing.assert_allclose(dtheta_dt, 2 * coef * (17.5 + 16.5) / (4 * 86400.),
+                               rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("driver, flags, deck", [
+    ("bomex", ("--micro-order", "pre"), "BOMEX"),
+    ("bomex", ("--micro-order", "post"), "BOMEX"),
+    ("dycoms", ("--case", "astex"), "ASTEX209"),
+    ("dycoms", ("--case", "dycoms"), "DYCOMS_RF01"),
+    ("dycoms", ("--case", "rf02"), "DYCOMS_RF02"),
+    ("rico", (), "RICO"),
+], ids=["bomex-pre", "bomex-post", "astex", "rf01", "rf02", "rico"])
+def test_upper_boundary_driver_step(drivers, monkeypatch, tmp_path, driver, flags, deck):
+    mod = getattr(drivers, driver)
+    is_deck = deck in ("BOMEX", "ASTEX209")
+    args = _args(monkeypatch, mod, deck, *flags, "--microphysics", "kessler",
+                 "--nz", "12", "--dt", "1", "--hours", "0.001", "--micro-every", "2",
+                 "--record-frames", "0", "--output", str(tmp_path))
+    monkeypatch.setattr(mod, "parse_args", lambda: args)
+    shared = drivers.bomex if driver in ("bomex", "rico") else mod
+    built = shared.build(args, _DTYPE)
+    g, _, ref, forc = built[:4]
+    monkeypatch.setattr(shared, "build", lambda *_: built)
+    if driver == "dycoms":
+        forc["w_ls"] = jnp.zeros_like(g.z_c)
+        monkeypatch.setattr(mod, "make_stevens_lw", lambda *_: lambda tr: jnp.zeros_like(tr[..., 0]))
+    else:
+        monkeypatch.setattr(shared, "make_forcing_fn", lambda *_, **kw: lambda state, dt: state)
+
+    states = []
+
+    def dycore(state, **kwargs):
+        states.append(state)
+        return state, jnp.asarray(0.)
+
+    monkeypatch.setattr(sl, "step", dycore)
+    monkeypatch.setattr(sl, "project", lambda u, v, w, **kw: (u, v, w))
+    if is_deck:
+        # Each dycore step starts with an existing deficit or surplus at the
+        # lid. The first step skips microphysics, so its nudge must persist.
+        snd = shared.read_sam_snd(_DECKS / deck / "snd")
+        th_target = np.interp(g.z_c[-2:], snd.z, snd.theta)
+        qt_target = np.interp(g.z_c[-2:], snd.z, snd.q_v)
+        day0 = 180. if driver == "bomex" else 0.
+        targets = jnp.array([th_target, qt_target])
+        # Use a changing sounding so the driver must pass its elapsed time
+        # and the case's day0 on every step.
+        change = jnp.array([[1., 2.], [0.0005, 0.00075]])
+        forc["upper_boundary_sounding"] = (
+            jnp.array([day0, day0 + 1.]),
+            jnp.stack([targets, targets + change]))
+        state = built[1]
+        theta = state.theta.at[..., -2:].set(th_target + 2.)
+        tracers = state.tracers.at[..., -2:, 0].set(qt_target + 0.001)
+        built = (g, state._replace(theta=theta, tracers=tracers), *built[2:])
+
+    class ReachedMicrophysics(Exception):
+        pass
+
+    def micro(theta, tracers):
+        first = states[0]
+        if is_deck:
+            q_c = first.tracers[..., -2:, 1]
+            thl = first.theta[..., -2:] - constants.L_v * q_c / (constants.c_pd * ref.exner_c[-2:])
+            qt = first.tracers[..., -2:, :2].sum(-1)
+            # Pre splitting sees step 1's nudge. Post splitting sees two.
+            count = 1 if flags == ("--micro-order", "pre") else 2
+            expected_thl, expected_qt = thl, qt
+            for n in range(1, count + 1):
+                target_thl, target_qt = targets + n / 86400. * change
+                expected_thl = expected_thl + (target_thl - expected_thl) / 3600.
+                expected_qt = expected_qt + (target_qt - expected_qt) / 3600.
+            np.testing.assert_allclose(theta[..., -2:] - first.theta[..., -2:],
+                                       expected_thl - thl, rtol=0, atol=1e-13)
+            np.testing.assert_allclose(tracers[..., -2:, :2].sum(-1) - qt,
+                                       expected_qt - qt, rtol=0, atol=5e-18)
+        else:
+            np.testing.assert_array_equal(np.asarray(theta).view(np.uint64),
+                                          np.asarray(first.theta).view(np.uint64))
+            np.testing.assert_array_equal(np.asarray(tracers).view(np.uint64),
+                                          np.asarray(first.tracers).view(np.uint64))
+        raise ReachedMicrophysics
+
+    micro.scheme_name = "kessler"
+    monkeypatch.setattr(mod, "make_les_microphysics_fn", lambda *_: micro)
+    with jax.disable_jit(), pytest.raises(ReachedMicrophysics):
+        mod.main()
 
 
 def test_astex_noise_lowest_five_levels(drivers, monkeypatch):
@@ -256,6 +386,7 @@ def test_dycoms_setup_is_bitwise_legacy(drivers, monkeypatch, case, deck, noise_
     dy = drivers.dycoms
     args = _args(monkeypatch, dy, deck, "--case", case)
     g, _, ref, forc = dy.build(args, _DTYPE)
+    assert "upper_boundary_sounding" not in forc
     expected_w = (-3.75e-6 * g.z_c).astype(_DTYPE)
     shape = (args.ny, args.nx, args.nz)
     seed = (g.z_c < noise_top).astype(_DTYPE)
@@ -286,6 +417,7 @@ def test_legacy_shared_setup_record_without_fixed_stress(drivers, monkeypatch):
     assert g.cfg.fixed_surface_stress is None
     setup = bx._les_setup(args, g, args.dt, bx.MicrophysicsConfig(), ref, forc["p_sfc"])
     assert "deck_record_version" not in setup
+    assert setup["upper_boundary_nudging"] is None
     assert setup["subsidence_species"] == ["q_v"]
 
 

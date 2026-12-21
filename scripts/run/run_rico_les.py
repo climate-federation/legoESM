@@ -413,6 +413,7 @@ def main():
                 "micro_every": int(args.micro_every),
                 "subsidence_species": ["q_v"],
                 "micro_scheme_dt_s": float(dt0 * args.micro_every),
+                "upper_boundary_nudging": None,
                 "surface": "interactive bulk (van Zanten 2011 C_h, C_q) over fixed SST; "
                            "the realised flux series is recorded",
             })
