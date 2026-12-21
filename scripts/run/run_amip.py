@@ -2171,6 +2171,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Warm-rain implementation for --microphysics kessler")
     parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                         default="gsam_m2005", help="Implementation for --microphysics seifert_beheng")
+    parser.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    parser.add_argument("--icon-2mom-lwf-bound-width-rel", type=float, default=None,
+                        help="Relative host liquid subset smoothing width (0 selects the hard limit).")
+    parser.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
@@ -3826,6 +3833,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         microphysics=args.microphysics,
         kessler_variant=args.kessler_variant,
         seifert_beheng_variant=args.seifert_beheng_variant,
+        icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+        icon_2mom_lwf_bound_width_rel=args.icon_2mom_lwf_bound_width_rel,
+        icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,

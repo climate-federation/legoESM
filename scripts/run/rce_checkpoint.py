@@ -13,7 +13,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.tracers import N_INACT_PACKED_SLOT, N_INACT_TRACER
+from legoesm.core.tracers import N_INACT_PACKED_SLOT, N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
 
 _FIELDS = ("u", "v", "w", "theta_prime", "rho_prime", "phis", "tracers")
 _NUCLEI_SLOT_STAMP = f"tracer_slot_{N_INACT_PACKED_SLOT}"
@@ -149,6 +149,10 @@ def load(path, state, reset_condensate: bool = False,
         str(d[key]): int(key.removeprefix("tracer_slot_")) for key in d.files
         if key.startswith("tracer_slot_")
     }
+    absent = sorted(liquid for liquid, _ in PARTICLE_LIQUID_PARENTS
+                    if liquid in saved_options and liquid not in options)
+    if absent:
+        raise ValueError(f"Checkpoint carries option tracers {absent} absent from the configured run.")
     if auto_reset_condensate:
         saved_scheme = d["microphysics"] if "microphysics" in d else None
         same_scheme = (

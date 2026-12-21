@@ -1355,6 +1355,7 @@ def make_voronoi_mpi_step(
             # per-tracer allreduces in the SAME order (a cross-rank contract).
             _tr_out, _T_out = apply_water_positivity(
                 state_new.tracers, state_new.T.data, _dp,
+                width_rel=config.icon_2mom_lwf_bound_width_rel,
                 conservative=getattr(
                     config, "conservative_tracer_clamp", False),
                 energy_consistent=getattr(

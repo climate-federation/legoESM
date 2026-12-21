@@ -137,6 +137,7 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
     {
         ("packages/core/legoesm/grids/horizontal_kinematics.py", "horizontal_deformation_divergence"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/seifert_beheng.py", "seifert_beheng_microphysics"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py", "icon_2mom"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/kessler.py", "kessler_microphysics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/kessler.py",
          "kessler_step_states"),  # ESCOMP variant and saturation formula

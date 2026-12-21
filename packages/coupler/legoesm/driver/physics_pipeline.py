@@ -4342,7 +4342,10 @@ class PhysicsPipeline:
                 return _no_rad_branch(args)
             return jax.lax.cond(need_rad, _rad_branch, _no_rad_branch, args)
 
-        return jax.jit(step_unified) if jit else step_unified
+        step = jax.jit(step_unified) if jit else step_unified
+        if any(tracer.name == "qgl" for tracer in self.option_tracers):
+            step.icon_2mom_lwf_bound_width_rel = self.micro_config.icon_2mom_lwf_bound_width_rel
+        return step
 
 
 # ---------------------------------------------------------------------------
@@ -5259,7 +5262,9 @@ def registry_scheme_config(config):
     if leaf is None:
         return None
     if config.microphysics == "seifert_beheng":
-        leaf = leaf._replace(variant=config.seifert_beheng_variant)
+        leaf = leaf._replace(variant=config.seifert_beheng_variant,
+                             icon_2mom_lprogmelt=config.icon_2mom_lprogmelt,
+                             icon_2mom_luse_mu_Dm_rain=config.icon_2mom_luse_mu_Dm_rain)
     return thread_morrison_scalars(config, config.microphysics, leaf)
 
 
@@ -5446,6 +5451,14 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_mg2_snow_accretes_ice=_acc_ice)
 
 
+def resolve_lwf_bound_width(config):
+    """Read the host subset width from the resolved run microphysics leaf."""
+    if not config.icon_2mom_lprogmelt:
+        return None
+    _, leaf = _resolve_microphysics(config)
+    return leaf.icon_2mom_lwf_bound_width_rel
+
+
 def _resolve_microphysics(config):
     """Resolve microphysics kernel and config from ExperimentConfig.
 
@@ -5553,6 +5566,9 @@ def _resolve_microphysics(config):
         micro_config, scheme,
         kessler_variant=getattr(config, "kessler_variant", "escomp"),
         seifert_beheng_variant=getattr(config, "seifert_beheng_variant", "gsam_m2005"),
+        icon_2mom_lprogmelt=config.icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=config.icon_2mom_luse_mu_Dm_rain,
+        icon_2mom_lwf_bound_width_rel=config.icon_2mom_lwf_bound_width_rel,
         hard_sat_adjust_threshold=_hs_thr,
         hard_sat_max_heating_K=_hs_cap,
         homogeneous_ice_nucleation=_hom_nuc,

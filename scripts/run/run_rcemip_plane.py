@@ -568,6 +568,7 @@ def make_rcemip_physics(
 
     if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
         physics_fn.option_tracer_slots = mic.option_tracer_slots
+        physics_fn.icon_2mom_lwf_bound_width_rel = mic.icon_2mom_lwf_bound_width_rel
     return physics_fn
 
 
@@ -629,6 +630,7 @@ def split_rad_from_other_physics(
             rad_physics_fn = _in_fp64(rad_physics_fn)
     if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
         non_rad_physics_fn.option_tracer_slots = mic.option_tracer_slots
+        non_rad_physics_fn.icon_2mom_lwf_bound_width_rel = mic.icon_2mom_lwf_bound_width_rel
     return non_rad_physics_fn, rad_physics_fn
 
 
@@ -1171,11 +1173,17 @@ def _build_microphysics_config(
     saturation_sharpness: float | None = None,
     *, kessler_variant: str = "escomp",
     seifert_beheng_variant: str = "gsam_m2005",
+    icon_2mom_lprogmelt: bool = False,
+    icon_2mom_luse_mu_Dm_rain: bool = False,
 ) -> MicrophysicsConfig | None:
     if kessler_variant != "escomp" and scheme != "kessler":
         raise ValueError("--kessler-variant requires --microphysics kessler.")
     if seifert_beheng_variant != "gsam_m2005" and scheme != "seifert_beheng":
         raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    if (icon_2mom_lprogmelt or icon_2mom_luse_mu_Dm_rain) and (
+            scheme != "seifert_beheng" or seifert_beheng_variant != "icon_2mom"):
+        raise ValueError("ICON 2-moment switches require --microphysics seifert_beheng "
+                         "--seifert-beheng-variant icon_2mom.")
     if scheme == "none":
         return None
     if scheme not in _PLANE_MICROPHYSICS:
@@ -1258,7 +1266,9 @@ def _build_microphysics_config(
             cfg.kessler, scheme, kessler_variant=kessler_variant))
     if scheme == "seifert_beheng":
         cfg = cfg._replace(seifert_beheng=apply_microphysics_experiment_flags(
-            cfg.seifert_beheng, scheme, seifert_beheng_variant=seifert_beheng_variant))
+            cfg.seifert_beheng, scheme, seifert_beheng_variant=seifert_beheng_variant,
+            icon_2mom_lprogmelt=icon_2mom_lprogmelt,
+            icon_2mom_luse_mu_Dm_rain=icon_2mom_luse_mu_Dm_rain))
     return cfg
 
 
@@ -1916,6 +1926,11 @@ def parse_args(argv=None):
                    help="Microphysics scheme. 'none' skips the branch.")
     p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                    default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                    help="Kessler backend used with --microphysics kessler.")
     # --- Hard (iterated) saturation-adjustment guard -----------------------
@@ -2271,7 +2286,10 @@ def main():
         hard_sat_max_heating_K=args.hard_sat_max_heating_k,
         saturation_sharpness=args.saturation_sharpness,
         kessler_variant=args.kessler_variant,
-        seifert_beheng_variant=args.seifert_beheng_variant)
+        seifert_beheng_variant=args.seifert_beheng_variant,
+        icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+    )
     if args.no_physics:
         physics_fn = None
         rad_physics_fn = None

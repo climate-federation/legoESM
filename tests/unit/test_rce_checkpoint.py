@@ -188,11 +188,12 @@ def test_unstamped_checkpoint_loads_into_nuclei_layout(tmp_path):
                                   src.tracers.data[..., :N_INACT_PACKED_SLOT])
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
 ])
-def test_option_checkpoint_roundtrip_and_zero_fills_missing_names(tmp_path, scheme, variant):
+def test_option_checkpoint_roundtrip_and_zero_fills_missing_names(tmp_path, scheme, variant, lwf):
     import rce_checkpoint
     from legoesm.atmosphere.physics.microphysics.config import (
         MicrophysicsConfig, SeifertBehengConfig,
@@ -200,7 +201,7 @@ def test_option_checkpoint_roundtrip_and_zero_fills_missing_names(tmp_path, sche
     from legoesm.core.tracers import option_tracer_slots
 
     cfg = MicrophysicsConfig(scheme=scheme,
-                             seifert_beheng=SeifertBehengConfig(variant=variant))
+                             seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
     slots = option_tracer_slots(cfg)
     state, hc = _state(max(slots.values()) + 1)
     state = _cloudy(state)
@@ -217,6 +218,20 @@ def test_option_checkpoint_roundtrip_and_zero_fills_missing_names(tmp_path, sche
     assert (step, time) == (1, 1.0)
     for saved, loaded in zip(jax.tree.leaves(state), jax.tree.leaves(restored)):
         np.testing.assert_array_equal(loaded, saved)
+
+    if lwf:
+        dry_slots = option_tracer_slots(cfg._replace(seifert_beheng=SeifertBehengConfig(variant=variant)))
+        dry, _ = _state(max(dry_slots.values()) + 1)
+        with pytest.raises(ValueError, match="option tracers.*qgl.*qhl"):
+            rce_checkpoint.load(path, dry, hc=hc, has_snow_number=False, option_slots=dry_slots)
+        old_icon = state._replace(tracers=state.tracers.replace(data=tr[..., :14]))
+        old_icon_path = rce_checkpoint.save(
+            tmp_path, 3, 3.0, old_icon, microphysics=scheme, option_slots=dry_slots)
+        restored, _, _ = rce_checkpoint.load(
+            old_icon_path, state, hc=hc, has_snow_number=False, microphysics=scheme,
+            auto_reset_condensate=True, option_slots=slots)
+        np.testing.assert_array_equal(restored.tracers.data[..., :14], tr[..., :14])
+        np.testing.assert_array_equal(restored.tracers.data[..., 14:], 0.0)
 
     # Same base water and number tracers in a pre-option checkpoint.
     old = state._replace(tracers=state.tracers.replace(data=tr[..., :9]))

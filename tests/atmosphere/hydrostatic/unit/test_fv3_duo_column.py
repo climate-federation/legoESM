@@ -1338,6 +1338,34 @@ def test_column_positivity_stage_is_the_mpas_borrow(moist):
     _assert_bundle_equal({**out, "q": raw["q"]}, raw)
 
 
+def test_column_positivity_bounds_nonnegative_particle_liquid(moist):
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig, SeifertBehengConfig,
+    )
+    from legoesm.core.tracers import (
+        PARTICLE_LIQUID_PARENTS, make_full_moisture_registry, option_tracers,
+    )
+
+    dyn, _, ic = moist
+    micro = MicrophysicsConfig(scheme="seifert_beheng", seifert_beheng=SeifertBehengConfig(
+        variant="icon_2mom", icon_2mom_lprogmelt=True))
+    names = make_full_moisture_registry().names + tuple(t.name for t in option_tracers(micro))
+    col = FV3DuoColumnModel(dyn, tracer_names=names, microphysics_config=micro)
+    q = [jnp.zeros_like(ic["q"][0]) for _ in names]
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        q[names.index(parent)] = jnp.full_like(q[0], 1e-4)
+        q[names.index(liquid)] = jnp.full_like(q[0], 2e-4)
+
+    corrected = col._positivity(ic["state"], q)
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        total = names.index(parent)
+        np.testing.assert_array_equal(corrected[total], q[total])
+        cap = q[total][:, CI, CI]
+        expected = cap + (micro.seifert_beheng.icon_2mom_lwf_bound_width_rel / 2) * cap
+        np.testing.assert_array_equal(corrected[names.index(liquid)][:, CI, CI], expected)
+
+
 def test_column_positivity_global_residual_is_area_weighted(moist):
     """A column made WHOLLY negative in q_c (nothing to borrow locally):
     the shared stage floors it and takes the invented mass back from

@@ -11,6 +11,7 @@ References
 
 from __future__ import annotations
 
+import numbers
 from typing import NamedTuple
 
 import jax
@@ -25,13 +26,13 @@ def _tiny(x=None):
 # causing 0*Inf=NaN in the backward pass when jnp.maximum clamps KE_target to 0.
 _EPS_ENERGY = 1e-20
 
-from legoesm.core.tracers import N_INACT_TRACER
+from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
 from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
 from legoesm.core.operators_voronoi import kinetic_energy_cell, kinetic_energy_cell_3d
 from legoesm.grids.halo import get_halo_backend, get_mpi_topology, get_spmd_mesh
 from legoesm.core.precision import resolve_dtype, get_policy
-from legoesm.core.smooth import stable_div
+from legoesm.core.smooth import smooth_min_c1, stable_div
 from legoesm.core.state import ShallowWaterState, HydrostaticState
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.vertical import compute_geopotential
@@ -102,12 +103,66 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
 BORROW_ELIGIBLE_TRACERS = frozenset(
     {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "q_h",
      "N_c", "N_r", "N_i", "N_s", "N_g", "N_h",
-     "o3_ifs", N_INACT_TRACER})
+     "o3_ifs", N_INACT_TRACER} | {liquid for liquid, _ in PARTICLE_LIQUID_PARENTS})
 
 
 def is_borrow_eligible_tracer(name: str) -> bool:
     """True for a per-mass tracer, tolerating a ``trc_`` prefix."""
     return str(name).removeprefix("trc_") in BORROW_ELIGIBLE_TRACERS
+
+
+def _bound_liquid(ql, q, width_rel):
+    if width_rel is None:
+        raise ValueError("Liquid-on-ice tracers require a configured bound width")
+    cap = jnp.maximum(q, 0.0)
+    static_width = isinstance(width_rel, numbers.Real)
+    if static_width and width_rel == 0:
+        return jnp.clip(ql, 0.0, cap)
+    width = width_rel * cap
+    half_width = 0.5 * width
+    # Work in excess coordinates to preserve the joins for small parent masses.
+    upper = cap + smooth_min_c1(ql - cap, half_width, width)
+    lower = -smooth_min_c1(-ql, half_width, width)
+    bounded = jnp.where(ql > cap, upper, jnp.where(ql < 0.0, lower, ql))
+    bounded = jnp.where(q > 0.0, bounded, 0.0)
+    if static_width:
+        return bounded
+    return jnp.where(width_rel == 0, jnp.clip(ql, 0.0, cap), bounded)
+
+
+def bound_particle_liquid(tracers, *, width_rel):
+    """Bound liquid subsets after independent updates at fixed parent mass.
+
+    KNOWN DIFFERENCE. For positive parent mass q the hard path clips to
+    [0, q]. The default preserves that interval exactly and maps exterior
+    values with C1 joins, allowing up to 0.5% of the parent beyond either
+    endpoint. Both paths return zero for nonpositive parent mass.
+    At the default width the measured max difference from the hard clip
+    was zero on corrected kernel columns, 3.37e-14 kg/kg on short host
+    runs, and 8.33e-7 kg/kg in the existing parent-borrow control.
+    Set icon_2mom_lwf_bound_width_rel to zero for the bitwise hard clip.
+    """
+    out = tracers
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        ql, q = tracers.get(liquid), tracers.get(parent)
+        if ql is None or q is None:
+            continue
+        bounded = _bound_liquid(
+            ql.data if hasattr(ql, "replace") else ql,
+            q.data if hasattr(q, "replace") else q, width_rel)
+        out = {**out, liquid: ql.replace(data=bounded) if hasattr(ql, "replace") else bounded}
+    return out
+
+
+def bound_packed_particle_liquid(tracers, slots, *, width_rel):
+    """Apply the subset bounds in the standard packed moisture layout."""
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        if liquid in slots:
+            q = tracers[..., 5 if parent == "q_g" else slots[parent]]
+            slot = slots[liquid]
+            tracers = tracers.at[..., slot].set(
+                _bound_liquid(tracers[..., slot], q, width_rel))
+    return tracers
 
 
 #: Per-species latent-heat coefficient in the frozen moist static energy
@@ -131,7 +186,7 @@ _FLOOR_LATENT_COEF = {
 }
 
 
-def energy_consistent_water_floor(tracers, T, *, condensate=None):
+def energy_consistent_water_floor(tracers, T, *, condensate=None, width_rel=None):
     """Hard-floor every water tracer to zero, conserving frozen MSE.
 
     The hard-floor, all-species form of the per-cell MSE bookkeeping in
@@ -169,7 +224,7 @@ def energy_consistent_water_floor(tracers, T, *, condensate=None):
         out[name] = f.replace(data=floored) if hasattr(f, "replace") else floored
     T_out = (T.replace(data=T_data + dT) if hasattr(T, "replace")
              else T_data + dT)
-    return out, T_out
+    return bound_particle_liquid(out, width_rel=width_rel), T_out
 
 
 CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
@@ -261,7 +316,7 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
 
 def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                            area, area_ref=None, sum_fn=None,
-                           condensate_from_vapour=True, condensate=None):
+                           condensate_from_vapour=True, condensate=None, width_rel=None):
     """Single positivity stage for every atmospheric dycore (MPAS/cube/spectral/
     lat-lon), so the three grids stay bit-equivalent by construction.
 
@@ -291,6 +346,7 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
     temperature is not grid-point, e.g. spectral, the FV3 duo column) keep
     the legacy borrow.
 
+    ``width_rel`` supplies the configured subset bound for liquid-on-ice tracers.
     Returns ``(tracers_out, T_out)``.
     """
     if condensate_from_vapour and conservative and T is not None:
@@ -309,25 +365,28 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                 clipped = jnp.maximum(data, 0.0)
             out[name] = (f.replace(data=clipped) if hasattr(f, "replace")
                          else clipped)
-        return out, T
+        return bound_particle_liquid(out, width_rel=width_rel), T
     if energy_consistent:
-        return energy_consistent_water_floor(tracers, T, condensate=condensate)
+        return energy_consistent_water_floor(tracers, T, condensate=condensate, width_rel=width_rel)
     out = {
         name: (f.replace(data=jnp.maximum(f.data, 0.0))
                if hasattr(f, "replace")
                else jnp.maximum(f, 0.0))
         for name, f in tracers.items()
     }
-    return out, T
+    return bound_particle_liquid(out, width_rel=width_rel), T
 
 
-def apply_packed_option_positivity(tracers, slots, layer_mass, *, area=None,
+def apply_packed_option_positivity(tracers, slots, layer_mass, *, width_rel, area=None,
                                    sum_fn=None):
-    """Apply the shared per-mass borrow to the selected packed option tracers."""
+    """Borrow for packed option tracers and any parents they depend on."""
+    if "qgl" in slots:
+        # Graupel occupies slot 5 in the shared packed layout.
+        slots = {**slots, "q_g": 5}
     fixed, _ = apply_water_positivity(
         {name: tracers[..., slot] for name, slot in slots.items()},
         None, layer_mass, conservative=True, energy_consistent=False, area=area,
-        sum_fn=sum_fn)
+        sum_fn=sum_fn, width_rel=width_rel)
     for name, slot in slots.items():
         tracers = tracers.at[..., slot].set(fixed[name])
     return tracers
@@ -1655,6 +1714,8 @@ def fix_total_water(
     dsigma: jax.Array,
     grid,
     water_names: tuple[str, ...] = ("q_v", "q_c", "q_r"),
+    *,
+    width_rel,
 ) -> dict[str, jax.Array]:
     """Fix total water (vapor + condensate) conservation.
 
@@ -1664,7 +1725,8 @@ def fix_total_water(
     Parameters
     ----------
     tracers : dict[str, jax.Array]
-        Tracer dict; only entries whose keys are in *water_names* are scaled.
+        Tracer dict. Each tracer in *water_names* and its liquid subset,
+        when present, are scaled together.
     target_total_water : jax.Array
         Target global total water integral [kg].
     p_s : jax.Array
@@ -1674,6 +1736,8 @@ def fix_total_water(
     grid : CubedSphereGrid or similar
     water_names : tuple[str, ...]
         Names of water-species tracers to include.
+    width_rel : float
+        Configured relative width of the liquid subset bound.
 
     Returns
     -------
@@ -1688,7 +1752,10 @@ def fix_total_water(
     for name in water_names:
         if name in result:
             result[name] = result[name] * scale
-    return result
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        if liquid in result and parent in tracers and parent in water_names:
+            result[liquid] = tracers[liquid] * scale
+    return bound_particle_liquid(result, width_rel=width_rel)
 
 
 def fix_mass_hydrostatic_target(

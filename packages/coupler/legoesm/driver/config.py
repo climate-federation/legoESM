@@ -2723,6 +2723,9 @@ class ExperimentConfig(NamedTuple):
     icon_koe: IconCloudCoverConfig | None = None
     bechtold_icon_lpi: bool = False
     bechtold_icon_lfd: bool = False
+    icon_2mom_lprogmelt: bool = False
+    icon_2mom_luse_mu_Dm_rain: bool = False
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4133,6 +4136,21 @@ class ExperimentConfig(NamedTuple):
                 f"seifert_beheng_variant={self.seifert_beheng_variant!r} "
                 "requires microphysics='seifert_beheng'"
             )
+        if not isinstance(self.icon_2mom_lprogmelt, bool) or not isinstance(self.icon_2mom_luse_mu_Dm_rain, bool):
+            errors.append("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain must be static booleans")
+        elif ((self.icon_2mom_lprogmelt or self.icon_2mom_luse_mu_Dm_rain)
+              and (self.microphysics != "seifert_beheng" or self.seifert_beheng_variant != "icon_2mom")):
+            errors.append("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain require "
+                          "microphysics='seifert_beheng' with variant='icon_2mom'")
+        if self.icon_2mom_lwf_bound_width_rel is not None:
+            from legoesm.core.smooth import validate_smoothing_width
+            try:
+                validate_smoothing_width("icon_2mom_lwf_bound_width_rel",
+                                         self.icon_2mom_lwf_bound_width_rel)
+            except ValueError as exc:
+                errors.append(str(exc))
+            if self.microphysics != "seifert_beheng":
+                errors.append("icon_2mom_lwf_bound_width_rel requires microphysics='seifert_beheng'")
         # Physics-scheme membership (mirror the integration.py factory sets so
         # a typo fails here, not only at JIT-compile inside integration.py).
         _valid_convection = VALID_CONVECTION_SCHEMES

@@ -165,6 +165,8 @@ def build_latlon_config(args):
         "--turbulence", args.turbulence,
         "--microphysics", args.microphysics,
         "--seifert-beheng-variant", args.seifert_beheng_variant,
+        *(["--icon-2mom-lprogmelt"] if args.icon_2mom_lprogmelt else []),
+        *(["--icon-2mom-luse-mu-dm-rain"] if args.icon_2mom_luse_mu_Dm_rain else []),
         # Pinned kk2000: an unset law resolves to kk2000_cam6 under mg (needs CLUBB relvar).
         *(["--morrison-warm-rain-scheme", "kk2000"]
           if args.microphysics == "morrison" else []),
@@ -696,6 +698,11 @@ def build_parser():
     p.add_argument("--microphysics", default="kessler")
     p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                    default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument("--clouds", default="xu_randall")
     p.add_argument("--gravity-wave-drag", default="hines")
     p.add_argument("--allow-unfilled-families", action="store_true",

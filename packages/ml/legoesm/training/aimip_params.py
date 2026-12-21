@@ -1406,6 +1406,8 @@ def make_aimip_classical_spectral_physics(
     gwd_scheme: str = "mcfarlane",
     microphysics_scheme: str = "sundqvist",
     seifert_beheng_variant: str = "gsam_m2005",
+    icon_2mom_lprogmelt: bool = False,
+    icon_2mom_luse_mu_Dm_rain: bool = False,
     cloud_scheme: str = "xu_randall",
     # CAM ``trop_cloud_top_press`` [Pa] for turbulence_scheme="clubb": the
     # pressure above which CLUBB's mixing tapers to zero. None keeps
@@ -1467,6 +1469,10 @@ def make_aimip_classical_spectral_physics(
     ``PhysicsPipeline`` cannot host (see
     ``physics_pipeline.py:897`` ``_PIPELINE_UNSUPPORTED_CONVECTION``).
     """
+    if icon_2mom_lprogmelt or icon_2mom_luse_mu_Dm_rain:
+        raise ValueError("AIMIP spectral training and inference carry warm tracers only. "
+                         "The ICON 2-moment options require cold tracers including n_inact "
+                         "and prognostic melting also requires qgl and qhl.")
     if seifert_beheng_variant != "gsam_m2005" and microphysics_scheme != "seifert_beheng":
         raise ValueError("The Seifert-Beheng variant requires microphysics='seifert_beheng'")
     # Enforced HERE, not in a single runner: the ablation drivers, the AMIP

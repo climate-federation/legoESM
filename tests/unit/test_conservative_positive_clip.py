@@ -641,7 +641,7 @@ class TestConservingFormAlways:
         )
         raw, T, p_s, dsigma = self._raw_columns()
         out, T_out, p_s_out = floor_moist_with_mass(
-            raw, T, p_s, dsigma, energy_consistent)
+            raw, T, p_s, dsigma, energy_consistent, width_rel=0.0)
         np.testing.assert_allclose(p_s_out, p_s, rtol=0, atol=1e-9)
         for name in MOIST_FIELDS:
             assert bool((out[name] >= 0.0).all()), name
@@ -668,7 +668,7 @@ class TestConservingFormAlways:
 
         def vapour_mass(q_v):
             out, temp, ps = floor_moist_with_mass(
-                {**raw, "q_v": q_v}, T, p_s, dsigma, True)
+                {**raw, "q_v": q_v}, T, p_s, dsigma, True, width_rel=0.0)
             return jnp.sum(out["q_v"] * ps[:, None] * dsigma), (out, temp, ps)
 
         grad, (out, T_out, ps_out) = jax.grad(vapour_mass, has_aux=True)(raw["q_v"])
@@ -678,8 +678,8 @@ class TestConservingFormAlways:
         np.testing.assert_allclose(T_out, T, rtol=tol)
         for k in raw:
             np.testing.assert_allclose(out[k], ref[k], rtol=tol, err_msg=k)
-        water_in = p_s * jnp.sum(dsigma * sum(raw[k] for k in WATER_MASS_SPECIES), axis=-1)
-        water_out = ps_out * jnp.sum(dsigma * sum(out[k] for k in WATER_MASS_SPECIES), axis=-1)
+        water_in = p_s * jnp.sum(dsigma * sum(raw[k] for k in WATER_MASS_SPECIES if k in raw), axis=-1)
+        water_out = ps_out * jnp.sum(dsigma * sum(out[k] for k in WATER_MASS_SPECIES if k in out), axis=-1)
         np.testing.assert_allclose(water_out, water_in, rtol=tol)
         np.testing.assert_allclose(ps_out - water_out, p_s - water_in, rtol=tol)
 
@@ -730,7 +730,7 @@ class TestConservingFormAlways:
         from legoesm.driver.compiled_segments import floor_moist_with_mass
         raw, T, p_s, dsigma = self._net_negative_columns()
         out, T_out, p_s_out = floor_moist_with_mass(
-            raw, T, p_s, dsigma, energy_consistent)
+            raw, T, p_s, dsigma, energy_consistent, width_rel=0.0)
         assert bool((out["q_v"][0] == 0.0).all())
         assert bool((out["N_c"][0] == 0.0).all())
         created = -float(jnp.sum(raw["q_v"][0] * dsigma)) * float(p_s[0])

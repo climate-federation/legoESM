@@ -182,6 +182,9 @@ def main():
     )
 
     cfg = _merged_cfg(args.suite, args.variant)
+    if cfg.get("aimip_icon_2mom_lprogmelt", False) or cfg.get("aimip_icon_2mom_luse_mu_Dm_rain", False):
+        raise ValueError("AIMIP spectral training and inference carry warm tracers only. "
+                         "The ICON 2-moment options require cold tracers, including qgl/qhl for lprogmelt.")
     seifert_beheng_variant = str(cfg.get("aimip_seifert_beheng_variant", "gsam_m2005"))
     if (seifert_beheng_variant != "gsam_m2005"
             and str(cfg.get("aimip_microphysics")) != "seifert_beheng"):
