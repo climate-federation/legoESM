@@ -415,8 +415,8 @@ oracle harness are codex-authored; Claude orchestrates and reviews with GLM.
 | C2 | Check the enabled CUMASTRN fixture banks and direct calls against compiled ICON. | A | A | A |
 | C3 | Smooth traced lightning switches and keep type and cloud-base presence structural. | A | A | A |
 | C4 | Keep diagnostic widths as routine keywords with measured module defaults. | A | A | A |
-| C5 | Port the six remaining FOE helpers and use the existing R5 temperature width. | A | A | A |
-| C6 | Port the three static setup routines and compare them to the setup oracle. | A | A | A |
+| C5 | Port the six remaining FOE helpers and use the existing R5 temperature width. | A | A | B: All six helpers lack live callers, so record them as N/A. |
+| C6 | Port the three static setup routines and compare them to the setup oracle. | A | A | B: The port already supplies the values its live paths consume. Record the setup routines as N/A. |
 | C7 | N/A for unused setup, print and time helpers. | A | A | A |
 | C8 | N/A for the three duplicate saturation curves. | A | A | A |
 | C9 | N/A for four routines with no live caller. | A | A | A |
@@ -425,15 +425,17 @@ oracle harness are codex-authored; Claude orchestrates and reviews with GLM.
 | C12 | Leave ART/ComIn tracer transport open for a scope decision. | A | A | A |
 | C13 | N/A for MS-GWaM heating. | A | A | A |
 | C14 | Extend the default convection pin with the public Tiedtke arm. | A | A | A |
-| C15 | Plant the graupel fall speed, FOE liquid-offset and SUPHLI coefficient mutants. | A | A | A |
+| C15 | Plant the graupel fall speed, FOE liquid-offset and SUPHLI coefficient mutants. | A | A | B: Use the Vgraup mutant and verify that it trips the oracle check. Drop the mutants for C5 and C6 if those ports are voted N/A. |
+
+A carried by majority on every item.
 
 The host interface and driver have no lightning option or output channel.
-At the one-column CUMASTRN seam, an explicit `hard_switches` controls the entire
-calculation and its diagnostics. When omitted, enabling either diagnostic
-selects smooth CUMASTRN, while calls without either diagnostic keep the
-legacy exact default. Direct diagnostic calls default to the same smooth
-forms. FOE helpers use `sm=None` for exact calls. SUVDF and SUPHLI return
-module assignments with Python floats and bools. SUGWD returns the 12
+At the one-column CUMASTRN seam, `hard_switches` controls the entire column,
+including its lightning diagnostics, and defaults to the exact mode (`True`).
+The lightning flags only select which diagnostics are computed. Direct
+diagnostic calls default to the smooth forms. FOE helpers use `sm=None` for
+exact calls. SUVDF and SUPHLI return module assignments with Python floats
+and bools. SUGWD returns the 12
 assignments to `phy_params` with the existing `IconSSOConfig` tuning.
 
 ### Widths and switch checks
@@ -510,11 +512,16 @@ ratio uses 0.01 × 1.8 by R4. The pressure thresholds are in Pa.
   The other 36 regular wiring tests and the three 48-step tests passed
   under those flags. The isolated MPAS smoke passed with
   `--xla_cpu_max_isa=SSE4_2` and algebraic simplification enabled.
-  An eager scatter in the existing CUDTDQN test fixture also segfaulted
-  under the full oracle flags on both checkouts. The legacy oracle test
-  file reported 94 passed and 3 CUDTDQN worker crashes. All three focused
-  CUDTDQN tests passed with algebraic simplification enabled. The oracle
-  subprocess comparisons retain both required XLA flags.
+  The legacy oracle suite reported 94 passed and three pre-existing CUDTDQN
+  compiler segfaults under the full oracle flags. The compiler segfault in
+  their shared eager scatter reproduced on untouched `f0ed885b76`.
+  The affected test IDs in
+  `tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py` were
+  `test_cudtdqn_smooth_phase_ramp_forward[warm]`,
+  `test_cudtdqn_smooth_phase_ramp_forward[cold]`, and
+  `test_cudtdqn_smooth_liquid_fraction_check_grads`. All three passed with
+  algebraic simplification enabled. The oracle subprocess comparisons retain
+  both required XLA flags.
 - The new test file reported 35 passed under the oracle flags. The five
   requested ratchet files reported 7,865 passed and 2 skipped.
 

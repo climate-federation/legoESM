@@ -319,7 +319,7 @@ def icon_sucumf(rsltn_m, pmean, rg, *, icapdcycl=0, itype_parcel_ascent=1, tune=
 
 
 def icon_cumastrn(
-    th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=None,
+    th, K, ktdia, ptsphy, p, x, *, ltkecon=True, hard_switches=True,
     l_lpi=False, l_lfd=False, **switches,
 ):
     """``p``: phy_params/yoecumf/tuning values (kcon1, kcon2, mfcfl, entrorg, detrpen,
@@ -331,15 +331,12 @@ def icon_cumastrn(
     False = the RULE 5 C1 forms of the glue's value switches (structural level / type /
     flag switches stay exact either way: KNOWN DIFFERENCE, as the IFS port).
     ``l_lpi`` and ``l_lfd`` are static optional lightning diagnostics. They
-    use the same switch mode as the rest of the column. If no switch mode is
-    supplied, enabling either diagnostic selects the smooth column. Legacy
-    calls without diagnostics keep their exact default.
+    use the same switch mode as the rest of the column. The default is exact
+    for every combination of diagnostic flags.
     Returns ``x`` updated with every INOUT/OUT the Fortran writes.  INTENT(OUT) arrays the
     Fortran leaves undefined at the default (MF_BULK, MF_PERTURB, MF_NUM; PDTKE_CON with
     ``ltkecon`` False) come back as passed in: not compared, not a result."""
     _check_defaults(switches, p, x)
-    if hard_switches is None:
-        hard_switches = not (l_lpi or l_lfd)
     if not isinstance(hard_switches, bool):
         raise ValueError(f"hard_switches must be a python bool (static), got {hard_switches!r}")
     sm = IfsSmooth(hard_switches)

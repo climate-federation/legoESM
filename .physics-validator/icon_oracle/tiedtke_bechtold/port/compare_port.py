@@ -581,7 +581,7 @@ def lightning_glue_cases(fix, tdir, *, hard):
     def compile_case(th, k, ktdia, dt, params):
         def column(x):
             out = M.icon_cumastrn(th, k, ktdia, dt, dict(params), x, l_lpi=True, l_lfd=True,
-                                  hard_switches=True if hard else None)
+                                  hard_switches=hard)
             return out if hard else {key: out[key] for key in ("lpi", "koi", "mlpi", "lfd")}
 
         return jax.jit(jax.vmap(column))

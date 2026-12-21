@@ -87,12 +87,44 @@ def test_lightning_switches_independent(harness, monkeypatch):
     for a, b, expected in ((False, False, set()), (True, False, set(NAMES[:3])),
                            (False, True, {"lfd"}), (True, True, set(NAMES))):
         out = jax.eval_shape(
-            lambda x: cum.icon_cumastrn(th, k, ktdia, dt, p, x, l_lpi=a, l_lfd=b),
+            lambda x: cum.icon_cumastrn(th, k, ktdia, dt, p, x, hard_switches=False, l_lpi=a, l_lfd=b),
             x,
         )
         assert set(out) & set(NAMES) == expected
         assert seen == [False] * (2 * a + b)
         seen.clear()
+
+
+@pytest.mark.parametrize("hard_switches", [True, False])
+def test_lightning_preserves_cumastrn_outputs(harness, hard_switches):
+    """Both flags preserve every original output bitwise in either explicit mode.
+
+    With the mode omitted, the enabled call must also match the exact baseline.
+    Restoring the None default and its diagnostic-dependent branch fails this
+    check because the enabled call switches the column to smooth physics.
+    """
+    same = importlib.import_module("run_oracle").same
+    _, th, k, ktdia, dt, p, x, _ = next(harness.cumastrn_cases(
+        BANK / "fixtures", BANK / "trace", ["L32"],
+    ))
+    x = {name: data for name, data in x.items() if name not in NAMES}
+
+    def run(enabled, **mode):
+        def column(col):
+            return cum.icon_cumastrn(th, k, ktdia, dt, p, col, l_lpi=enabled, l_lfd=enabled, **mode)
+
+        return jax.jit(jax.vmap(column))(x)
+
+    without = run(False, hard_switches=hard_switches)
+    with_lightning = run(True, hard_switches=hard_switches)
+    assert with_lightning.keys() == without.keys() | set(NAMES)
+    changed = [key for key in without if not same(without[key], with_lightning[key])]
+    assert not changed, f"Lightning changed CUMASTRN outputs with {hard_switches=}: {changed}"
+
+    if hard_switches:
+        default = run(True)
+        changed = [key for key in without if not same(without[key], default[key])]
+        assert not changed, f"Lightning changed default CUMASTRN outputs: {changed}"
 
 
 def test_foe_vector_bitwise(harness, libm):
