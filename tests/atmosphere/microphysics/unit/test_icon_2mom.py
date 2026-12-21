@@ -198,6 +198,32 @@ def test_seifert_beheng_icon_unit_bridge(monkeypatch):
         np.testing.assert_array_equal(getattr(out, flux), 2 * i, err_msg=flux)
 
 
+def test_seifert_beheng_icon_old_checkpoint():
+    args, kwargs = _sb_inputs()
+    *columns, dt = args
+    columns, kwargs = jax.tree.map(lambda x: x[6:9], (columns, kwargs))
+    T, q_v, hydro, p_full, p_half, rho, dz = columns
+    # Each column has snow, graupel, and hail together below the top level.
+    mixed_ice = (hydro.q_s[:, 1:] > 0) & (hydro.q_g[:, 1:] > 0) & (hydro.q_h[:, 1:] > 0)
+    assert np.any(mixed_ice, axis=1).all()
+    zero = jnp.zeros_like(hydro.q_s)
+    hydro = hydro._replace(N_s=zero, N_g=zero, N_h=zero)
+    kwargs["n_inact"] = zero
+    out = sb.seifert_beheng_microphysics(
+        T, q_v, hydro, p_full, p_half, rho, dz, dt,
+        SeifertBehengConfig(variant="icon_2mom"), **kwargs,
+    )
+
+    state = dict(q_v=q_v, **hydro._asdict(), n_inact=kwargs["n_inact"])
+    tendencies = tuple(f"d{field}_dt" for field in state)
+    fluxes = ("precipitation", "precip_frozen", *(flux for _, flux, _ in SED))
+    for field in ("dT_dt", *tendencies, *fluxes):
+        assert np.isfinite(getattr(out, field)).all(), f"non-finite {field}"
+    for field, initial in state.items():
+        final = initial + dt * getattr(out, f"d{field}_dt")
+        assert np.all(final >= 0), f"negative {field} after one step"
+
+
 def test_seifert_beheng_icon_requires_x64():
     args, kwargs = _sb_inputs(jnp.float32)
     with jax.enable_x64(False), pytest.raises(ValueError, match="requires JAX x64"):
